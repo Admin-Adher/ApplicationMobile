@@ -180,6 +180,7 @@ export async function sendPasswordChangedEmail(params: {
 }
 
 export interface PdfReportPayload {
+  usePlanPinNumbers?: boolean;
   chantierName: string;
   companyFilter: string | null;
   companies?: PdfCompany[];
