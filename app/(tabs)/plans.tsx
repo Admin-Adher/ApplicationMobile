@@ -1,3 +1,4 @@
+import { checkedReportRows, globalReportRows, toggleReportStatus, type ReportSelection } from '@/lib/nativeReportSelection';
 import { getPdfCompanyPalette, getPdfReservePinColor, renderPdfCompanyLabel, renderPdfReserveCompanies } from '@/lib/pdfCompanyColors';
 import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import {
@@ -521,13 +522,13 @@ ${fallbackCanvasScript ? `<script>${fallbackCanvasScript}<\/script>` : ''}
 async function exportGlobalReport(
   chantierName: string,
   chantierPlans: SitePlan[],
-  allChantierReserves: Reserve[],
+  filteredReserves: Reserve[],
   numberMap: ReadonlyMap<string, number>,
   companyFilter: string | null,
   companiesForColor: Array<{ name: string; color: string }>,
   action: 'share' | 'print' = 'share',
   onProgress?: (current: number, total: number, planName: string) => void,
-  statusFilter?: Set<string>,
+  statusFilter: ReportSelection = null,
   preRenderedImages?: Map<string, string>,
   t?: TFunc,
   locale: string = 'fr-FR',
@@ -537,18 +538,8 @@ async function exportGlobalReport(
 
   const companyPalette = getPdfCompanyPalette(companiesForColor);
 
-  // 1. Filter reserves by company + status
-  // Match against r.company (single string) OR r.companies (multi-company array).
-  const matchesCompany = (r: Reserve, filter: string | null): boolean => {
-    if (filter === null) return true;
-    if ((r.company ?? '').trim() === filter) return true;
-    const arr = (r as any).companies;
-    if (Array.isArray(arr) && arr.some((c: any) => typeof c === 'string' && c.trim() === filter)) return true;
-    return false;
-  };
-  const filteredReserves = allChantierReserves
-    .filter(r => matchesCompany(r, companyFilter))
-    .filter(r => !statusFilter || statusFilter.size === 0 || statusFilter.has(r.status));
+  // The dialog already applied both filters. Use exactly the rows in the preview.
+  if (!filteredReserves.length) return;
 
   // Photos are now compressed via loadPhotoAsDataUrlForPdf (800px / JPEG 0.55)
   // before being embedded → ~40–80 KB each instead of 500 KB–2 MB.
@@ -805,7 +796,7 @@ async function exportGlobalReport(
 
   const dateStr = new Date().toLocaleDateString(locale, { day: '2-digit', month: 'long', year: 'numeric' });
   const companyLabel = companyFilter ?? tOr(t, 'plansScreen.pdf.allCompanies', 'All companies');
-  const statusLabel = (!statusFilter || statusFilter.size === 0)
+  const statusLabel = statusFilter === null
     ? null
     : Array.from(statusFilter).map(s => reserveStatusLabelForPdf(s, t)).join(', ');
   // Cover stats: only count buildings/plans that actually contain reserves
@@ -1012,7 +1003,7 @@ export default function PlansScreen() {
   const [globalReportProgress, setGlobalReportProgress] = useState<{ current: number; total: number; planName: string } | null>(null);
   // Global report state
   const [globalReportCompany, setGlobalReportCompany] = useState<string | null>(null);
-  const [globalReportStatusFilter, setGlobalReportStatusFilter] = useState<Set<string>>(new Set());
+  const [globalReportStatusFilter, setGlobalReportStatusFilter] = useState<ReportSelection>(null);
   const [globalReportEmailTo, setGlobalReportEmailTo] = useState('');
   const [globalReportEmailLoading, setGlobalReportEmailLoading] = useState(false);
   const [pinSizes, setPinSizes] = useState<Record<string, number>>({});
@@ -1665,7 +1656,7 @@ export default function PlansScreen() {
       });
     }
     if (pdfMode === 'manual') {
-      return planReserves.filter(r => pdfManualSelection.has(r.id));
+      return checkedReportRows(planReserves, pdfManualSelection);
     }
     return planReserves;
   }, [planReserves, pdfMode, pdfCompanySingle, pdfCompaniesMulti, pdfManualSelection]);
@@ -1713,20 +1704,12 @@ export default function PlansScreen() {
       .sort((a, b) => a.label.localeCompare(b.label, 'fr'));
   }, [chantierReserves]);
 
-  // How many reserves will appear in the global report with the current company + status filters.
-  // Matches r.company (string) OR r.companies (array) for consistency with exportGlobalReport.
-  const globalReportPreviewCount = useMemo(() => {
-    let rs = chantierReserves;
-    if (globalReportCompany !== null) {
-      rs = rs.filter(r => {
-        if ((r.company ?? '').trim() === globalReportCompany) return true;
-        const arr = (r as any).companies;
-        return Array.isArray(arr) && arr.some((c: any) => typeof c === 'string' && c.trim() === globalReportCompany);
-      });
-    }
-    if (globalReportStatusFilter.size > 0) rs = rs.filter(r => globalReportStatusFilter.has(r.status));
-    return rs.length;
-  }, [chantierReserves, globalReportCompany, globalReportStatusFilter]);
+  // Preview, plan capture, print, sharing and email use the same selection.
+  const globalSelection = useMemo(
+    () => globalReportRows(chantierReserves, globalReportCompany, globalReportStatusFilter),
+    [chantierReserves, globalReportCompany, globalReportStatusFilter],
+  );
+  const globalReportPreviewCount = globalSelection.length;
 
   const openPdfModal = useCallback(() => {
     setPdfScope('plan');
@@ -1735,7 +1718,7 @@ export default function PlansScreen() {
     setPdfCompaniesMulti(new Set());
     setPdfManualSelection(new Set());
     setGlobalReportCompany(null);
-    setGlobalReportStatusFilter(new Set());
+    setGlobalReportStatusFilter(null);
     setPdfModalVisible(true);
   }, []);
 
@@ -1749,21 +1732,13 @@ export default function PlansScreen() {
       setPdfLoading(true);
       setGlobalReportProgress(null);
       try {
-        const exportChantierReserves = enrichReservesForPdf(chantierReserves);
+        const filteredReserves = enrichReservesForPdf(globalSelection);
         // ── Native: pre-render each PDF plan image using the hidden PdfPlanViewer ──
         // On web, PDF.js renders plans directly inside exportGlobalReport.
         // On native, preRenderPdfPageToDataUrl() returns null (no DOM), so we must
         // pre-render each plan in a hidden WebView and capture it as a JPEG.
         const preRenderedImages = new Map<string, string>();
         if (Platform.OS !== 'web') {
-          const filteredReserves = exportChantierReserves
-            .filter(r => {
-              if (globalReportCompany === null) return true;
-              if ((r.company ?? '').trim() === globalReportCompany) return true;
-              const arr = (r as any).companies;
-              return Array.isArray(arr) && arr.some((c: any) => typeof c === 'string' && c.trim() === globalReportCompany);
-            })
-            .filter(r => !globalReportStatusFilter || globalReportStatusFilter.size === 0 || globalReportStatusFilter.has(r.status));
           const reservedPlanIds = new Set(filteredReserves.map(r => r.planId).filter(Boolean) as string[]);
           const plansToCapture = chantierPlans.filter(
             p => !!p.uri
@@ -1787,7 +1762,7 @@ export default function PlansScreen() {
         await exportGlobalReport(
           activeChantier?.name ?? '',
           chantierPlans,
-          exportChantierReserves,
+          filteredReserves,
           getGlobalPinNumbers(),
           globalReportCompany,
           companies,
@@ -1838,7 +1813,7 @@ export default function PlansScreen() {
     } finally {
       setPdfLoading(false);
     }
-  }, [pdfScope, getGlobalPinNumbers, globalReportPreviewCount, activeChantier, chantierPlans, chantierReserves, globalReportCompany, globalReportStatusFilter, companies, pdfFilteredList, currentPlan, pinNumberMap, pinSizeScale, capturePreRenderPlan, enrichReservesForPdf, exportT, pdfLocale, t]);
+  }, [pdfScope, getGlobalPinNumbers, globalReportPreviewCount, activeChantier, chantierPlans, globalSelection, globalReportCompany, globalReportStatusFilter, companies, pdfFilteredList, currentPlan, pinNumberMap, pinSizeScale, capturePreRenderPlan, enrichReservesForPdf, exportT, pdfLocale, t]);
 
   const handleEmailReport = useCallback(async () => {
     const emails = globalReportEmailTo
@@ -1857,18 +1832,7 @@ export default function PlansScreen() {
 
     setGlobalReportEmailLoading(true);
     try {
-      const exportChantierReserves = enrichReservesForPdf(chantierReserves);
-      const filteredReserves = exportChantierReserves.filter(r => {
-        if (globalReportCompany !== null) {
-          const mainMatch = (r.company ?? '').trim() === globalReportCompany;
-          const arrMatch = Array.isArray((r as any).companies) &&
-            (r as any).companies.some((c: any) => typeof c === 'string' && c.trim() === globalReportCompany);
-          if (!mainMatch && !arrMatch) return false;
-        }
-        if (globalReportStatusFilter.size > 0 && !globalReportStatusFilter.has(r.status)) return false;
-        return true;
-      });
-
+      const filteredReserves = enrichReservesForPdf(globalSelection);
       if (hasPendingPlanNumbers(filteredReserves)) {
         Alert.alert(t('plansScreen.alerts.unsyncedItemsTitle'), pendingPlanNumberMessage(i18n.resolvedLanguage ?? i18n.language));
         return;
@@ -1978,7 +1942,7 @@ export default function PlansScreen() {
     } finally {
       setGlobalReportEmailLoading(false);
     }
-  }, [globalReportEmailTo, i18n, getGlobalPinNumbers, globalReportPreviewCount, chantierReserves, chantierPlans, globalReportCompany, globalReportStatusFilter, activeChantier, enrichReservesForPdf, exportLanguage, t, commonReserveText]);
+  }, [globalReportEmailTo, i18n, getGlobalPinNumbers, globalReportPreviewCount, globalSelection, chantierPlans, globalReportCompany, companies, activeChantier, enrichReservesForPdf, exportLanguage, t, commonReserveText]);
 
   const pinSize = Math.max(isTablet ? 11 : 9, Math.min(isTablet ? 18 : 14, Math.round((isTablet ? 15 : 11) * pinSizeScale)));
   const clusterSize = Math.max(isTablet ? 18 : 15, Math.min(isTablet ? 28 : 22, Math.round((isTablet ? 23 : 18) * pinSizeScale)));
@@ -4396,13 +4360,9 @@ export default function PlansScreen() {
                     { key: 'verification', label: getStatusLabel('verification'), color: RESERVE_STATUS_COLORS.verification },
                     { key: 'closed',       label: getStatusLabel('closed'),       color: RESERVE_STATUS_COLORS.closed },
                   ];
-                  const allSelected = globalReportStatusFilter.size === 0;
+                  const allSelected = globalReportStatusFilter === null;
                   const toggleStatus = (key: string) => {
-                    setGlobalReportStatusFilter(prev => {
-                      const next = new Set(prev);
-                      if (next.has(key)) { next.delete(key); } else { next.add(key); }
-                      return next;
-                    });
+                    setGlobalReportStatusFilter(prev => toggleReportStatus(prev, key));
                   };
                   return (
                     <View style={{ marginTop: 12 }}>
@@ -4411,7 +4371,7 @@ export default function PlansScreen() {
                       </Text>
                       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                         <TouchableOpacity
-                          onPress={() => setGlobalReportStatusFilter(new Set())}
+                          onPress={() => setGlobalReportStatusFilter(null)}
                           style={{
                             paddingHorizontal: 10, paddingVertical: 5, borderRadius: 14,
                             backgroundColor: allSelected ? C.primary : '#F1F5F9',
@@ -4423,7 +4383,7 @@ export default function PlansScreen() {
                           </Text>
                         </TouchableOpacity>
                         {STATUS_OPTIONS.map(s => {
-                          const active = globalReportStatusFilter.has(s.key);
+                          const active = globalReportStatusFilter?.has(s.key) ?? false;
                           return (
                             <TouchableOpacity
                               key={s.key}
@@ -4582,7 +4542,7 @@ export default function PlansScreen() {
               const suffix = pdfScope === 'global'
                 ? ` · ${commonPlanText(chantierPlans.length)}`
                 : '';
-              const statusHint = pdfScope === 'global' && globalReportStatusFilter.size > 0
+              const statusHint = pdfScope === 'global' && globalReportStatusFilter !== null && globalReportStatusFilter.size > 0
                 ? ` (${t(globalReportStatusFilter.size === 1 ? 'plansScreen.pdf.statusSelected_one' : 'plansScreen.pdf.statusSelected_other', { count: globalReportStatusFilter.size })})`
                 : '';
               return (

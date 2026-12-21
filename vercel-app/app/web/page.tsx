@@ -1,4 +1,5 @@
 'use client';
+import { acceptsReportStatus, planExportIds, type PlanSelection } from '../../lib/plan-export-selection';
 import { orderedPlanSelection, planNumberForReport, reserveReference, storedPlanNumber } from '../../lib/plan-numbers';
 import { projectMessageReactions } from '../../../lib/messageReactions';
 
@@ -8801,8 +8802,8 @@ function ReservesView(props: {
             {props.canExport && (
               <button
                 type="button"
-                onClick={() => { setPdfMode(checkedReserves.length ? 'batch' : 'view'); setPdfModalOpen(true); }}
-                disabled={isTrashView || (reserves.length === 0 && !selectedReserve)}
+                onClick={() => { setPdfMode(batchSelectionOpen ? 'batch' : 'view'); setPdfModalOpen(true); }}
+                disabled={isTrashView || (batchSelectionOpen ? !checkedReserves.length : reserves.length === 0 && !selectedReserve)}
               >
                 <WorkspaceIcon name="document" size={17} />
                 {workspaceCopy.export}
@@ -9311,9 +9312,6 @@ function ReservesView(props: {
                         onClick={() => {
                           setPdfMode(option.key);
                           if (option.key === 'company' && !pdfCompany) setPdfCompany(pdfCompanies[0] ?? '');
-                          if (option.key === 'company_multi' && pdfCompaniesMulti.size === 0 && pdfCompanies[0]) {
-                            setPdfCompaniesMulti(new Set([pdfCompanies[0]]));
-                          }
                         }}
                       >
                         <span>{option.label}</span>
@@ -11229,9 +11227,9 @@ function PlansView({
   const [plansPdfMode, setPlansPdfMode] = useState<'all' | 'company_single' | 'company_multi' | 'manual'>('all');
   const [plansPdfCompanySingle, setPlansPdfCompanySingle] = useState('');
   const [plansPdfCompaniesMulti, setPlansPdfCompaniesMulti] = useState<Set<string>>(new Set());
-  const [plansPdfManualSelection, setPlansPdfManualSelection] = useState<Set<string>>(new Set());
+  const [manualPlanSnapshot, setManualPlanSnapshot] = useState<PlanSelection | null>(null);
   const [plansPdfGlobalCompany, setPlansPdfGlobalCompany] = useState<string | null>(null);
-  const [plansPdfStatusFilter, setPlansPdfStatusFilter] = useState<Set<string>>(new Set());
+  const [plansPdfStatusFilter, setPlansPdfStatusFilter] = useState<Set<string> | null>(null);
   const [plansPdfLanguage, setPlansPdfLanguage] = useState<TextLang>(defaultReportLanguage ?? 'fr');
   const [planModalMode, setPlanModalMode] = useState<'create' | 'edit' | 'revision' | null>(null);
   const [planDraft, setPlanDraft] = useState<any>({});
@@ -11442,15 +11440,23 @@ function PlansView({
     ],
   );
   const exportablePlanReserves = useMemo(
-    () => planReserves.filter((reserve: any) => !isReserveArchived(reserve)),
+    () => planReserves.filter((reserve: any) => !isReserveArchived(reserve) && !isReserveDeleted(reserve)),
     [planReserves],
   );
+  const manualPlanScope = JSON.stringify([authUserId, selectedProjectId, selectedPlan?.id]);
+  const plansPdfManualSelection = useMemo(
+    () => planExportIds(exportablePlanReserves, manualPlanScope, manualPlanSnapshot),
+    [exportablePlanReserves, manualPlanScope, manualPlanSnapshot],
+  );
+  function setPlansPdfManualSelection(ids: Set<string>) {
+    setManualPlanSnapshot({ scope: manualPlanScope, ids });
+  }
   const manualPlanRows = useMemo(() => {
     if (!plansPdfOpen || plansPdfMode !== 'manual') return [];
     return orderedPlanSelection<any>(exportablePlanReserves);
   }, [exportablePlanReserves, plansPdfOpen, plansPdfMode]);
   const exportableProjectReserves = useMemo(
-    () => reserves.filter((reserve: any) => !isReserveArchived(reserve)),
+    () => reserves.filter((reserve: any) => !isReserveArchived(reserve) && !isReserveDeleted(reserve)),
     [reserves],
   );
   const selectedPlanReserve = planReserves.find((reserve: any) => reserve.id === selectedPlanReserveId) ?? null;
@@ -11763,8 +11769,7 @@ function PlansView({
 
     return exportableProjectReserves.filter((reserve: any) => {
       if (plansPdfGlobalCompany && !reserveMatchesCompanyName(reserve, plansPdfGlobalCompany)) return false;
-      if (plansPdfStatusFilter.size > 0 && !plansPdfStatusFilter.has(String(reserve.status ?? 'open'))) return false;
-      return true;
+      return acceptsReportStatus(plansPdfStatusFilter, reserve.status);
     });
   }, [
     exportablePlanReserves,
@@ -11799,7 +11804,7 @@ function PlansView({
           : plansPdfMode === 'manual'
             ? 'Sélection manuelle'
             : null;
-  const plansPdfStatusLabel = plansPdfStatusFilter.size > 0
+  const plansPdfStatusLabel = plansPdfScope === 'global' && plansPdfStatusFilter?.size
     ? [...plansPdfStatusFilter].map(status => STATUS_LABELS[status] ?? status).join(', ')
     : null;
 
@@ -11808,11 +11813,10 @@ function PlansView({
   }, [defaultReportLanguage]);
 
   useEffect(() => {
-    setPlansPdfManualSelection(new Set(exportablePlanReserves.map((reserve: any) => String(reserve.id))));
     if (plansPdfCompanySingle && !planPdfCompanies.some(company => company.name === plansPdfCompanySingle)) {
-      setPlansPdfCompanySingle(planPdfCompanies[0]?.name ?? '');
+      setPlansPdfCompanySingle('');
     }
-  }, [exportablePlanReserves, planPdfCompanies, plansPdfCompanySingle]);
+  }, [planPdfCompanies, plansPdfCompanySingle]);
 
   async function handlePlansPdfExport() {
     if (!planCanExport) return;
@@ -12704,8 +12708,8 @@ function PlansView({
                             if (option.key === 'company_single' && !plansPdfCompanySingle) {
                               setPlansPdfCompanySingle(planPdfCompanies[0]?.name ?? '');
                             }
-                            if (option.key === 'company_multi' && plansPdfCompaniesMulti.size === 0 && planPdfCompanies[0]) {
-                              setPlansPdfCompaniesMulti(new Set([planPdfCompanies[0].name]));
+                            if (option.key === 'manual' && manualPlanSnapshot?.scope !== manualPlanScope) {
+                              setPlansPdfManualSelection(plansPdfManualSelection);
                             }
                           }}
                         >
@@ -12781,16 +12785,15 @@ function PlansView({
                             <button
                               key={reserve.id}
                               type="button"
+                              aria-pressed={checked}
                               className={checked ? styles.reservePdfCompanyActiveWeb : ''}
                               disabled={plansPdfBusy}
                               onClick={() => {
-                                setPlansPdfManualSelection(prev => {
-                                  const next = new Set(prev);
-                                  const id = String(reserve.id);
-                                  if (next.has(id)) next.delete(id);
-                                  else next.add(id);
-                                  return next;
-                                });
+                                const next = new Set(plansPdfManualSelection);
+                                const id = String(reserve.id);
+                                if (next.has(id)) next.delete(id);
+                                else next.add(id);
+                                setPlansPdfManualSelection(next);
                               }}
                             >
                               <span>{checked ? '✓' : ''}</span>
@@ -12839,16 +12842,23 @@ function PlansView({
                     <div className={styles.reservePdfSectionHeaderWeb}>
                       <strong>Filtrer par statut</strong>
                       <div>
-                        <button type="button" onClick={() => setPlansPdfStatusFilter(new Set())} disabled={plansPdfBusy}>Tous</button>
+                        <button
+                          type="button"
+                          className={plansPdfStatusFilter === null ? styles.reservePdfLangActiveWeb : ''}
+                          aria-pressed={plansPdfStatusFilter === null}
+                          onClick={() => setPlansPdfStatusFilter(null)}
+                          disabled={plansPdfBusy}
+                        >Tous</button>
                       </div>
                     </div>
                     <div className={styles.plansPdfStatusGridWeb}>
                       {STATUS_OPTIONS.map(([status, label]) => {
-                        const checked = plansPdfStatusFilter.has(status);
+                        const checked = plansPdfStatusFilter?.has(status) ?? false;
                         return (
                           <button
                             key={status}
                             type="button"
+                            aria-pressed={checked}
                             className={checked ? styles.reservePdfLangActiveWeb : ''}
                             disabled={plansPdfBusy}
                             onClick={() => {
@@ -12892,7 +12902,7 @@ function PlansView({
               <div className={styles.reservePdfPreviewWeb}>
                 <div>
                   <strong>{plansPdfTargetReserves.length}</strong>
-                  <span>réserves seront exportées</span>
+                  <span>{plansPdfTargetReserves.length ? 'réserves seront exportées' : 'réserve à exporter · vérifiez votre sélection'}</span>
                 </div>
                 <small>{plansPdfTargetPlans.length} plan{plansPdfTargetPlans.length > 1 ? 's' : ''} · {plansPdfLanguage.toUpperCase()}</small>
               </div>

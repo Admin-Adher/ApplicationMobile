@@ -1,3 +1,4 @@
+import { checkedReportRows, reportCompanyKeys, reportRowsForCompanies } from '@/lib/nativeReportSelection';
 import { planReference, storedPlanNumber, hasPendingPlanNumbers, pendingPlanNumberMessage } from '@/lib/nativeReportPins';
 import { getPdfCompanyPalette, renderPdfCompanyLabel, renderPdfReserveCompanies, type PdfCompany } from '@/lib/pdfCompanyColors';
 import { getReserveCompanyNames } from '@/lib/planPinColor';
@@ -577,8 +578,9 @@ export default function ReservesScreen() {
   );
 
   function handleExportCSV() {
+    if (!exportBase.length) return;
     const exportT = getExportTranslator(exportLanguage) as unknown as TranslateFn;
-    const csv = buildReservesCSV(filtered, exportT, localeForExportLanguage(exportLanguage));
+    const csv = buildReservesCSV(exportBase, exportT, localeForExportLanguage(exportLanguage));
     if (Platform.OS === 'web') {
       const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
@@ -593,7 +595,7 @@ export default function ReservesScreen() {
   }
 
   async function handleExportPDFForList(list: Reserve[], action: 'share' | 'print' = 'share') {
-    if (pdfLoading) return;
+    if (pdfLoading || !list.length) return;
     setPdfLoading(true);
     try {
       const chantierName = chantierFilter !== 'all'
@@ -931,57 +933,33 @@ export default function ReservesScreen() {
     );
   }, [runTranslateReserves, selectedAssistantLanguage, t, translationCandidateCount]);
 
-  const isSansEntrepriseReserve = useCallback((r: Reserve) => {
-    const names = r.companies ?? (r.company ? [r.company] : []);
-    return names.length === 0;
-  }, []);
+  // The Actions menu and the selection toolbar must start from the same checked rows.
+  const exportBase = useMemo(
+    () => checkedReportRows(filtered, isSelectMode ? selectedIds : null),
+    [filtered, isSelectMode, selectedIds],
+  );
+  const pdfRows = useMemo(() => {
+    if (pdfExportMode === 'all') return exportBase;
+    if (pdfExportMode === 'company_none') return reportRowsForCompanies(exportBase, new Set(['—']));
+    if (pdfExportMode === 'company_single') {
+      return pdfCompanySingle ? reportRowsForCompanies(exportBase, new Set([pdfCompanySingle])) : [];
+    }
+    if (pdfExportMode === 'company_multi') return reportRowsForCompanies(exportBase, pdfCompaniesMulti);
+    return [];
+  }, [exportBase, pdfCompaniesMulti, pdfCompanySingle, pdfExportMode]);
+  const pdfPreviewCount = pdfRows.length;
 
   const handleConfirmPdfExport = useCallback(async (action: 'share' | 'print' = 'share') => {
-    if (pdfExportMode === 'all') {
+    if (pdfExportMode === 'manual') {
       setPdfExportModalVisible(false);
-      await handleExportPDFForList(filtered, action);
+      if (!isSelectMode) setSelectedIds(new Set());
+      setIsSelectMode(true);
       return;
     }
-
-    if (pdfExportMode === 'company_none') {
-      const list = filtered.filter(isSansEntrepriseReserve);
-      if (list.length === 0) return;
-      setPdfExportModalVisible(false);
-      await handleExportPDFForList(list, action);
-      return;
-    }
-
-    if (pdfExportMode === 'company_single') {
-      const companyName = pdfCompanySingle;
-      if (!companyName) return;
-      const list = companyName === '—'
-        ? filtered.filter(isSansEntrepriseReserve)
-        : filtered.filter(r => (r.companies ?? (r.company ? [r.company] : [])).includes(companyName));
-      if (list.length === 0) return;
-      setPdfExportModalVisible(false);
-      await handleExportPDFForList(list, action);
-      return;
-    }
-
-    if (pdfExportMode === 'company_multi') {
-      const selected = Array.from(pdfCompaniesMulti);
-      if (selected.length === 0) return;
-      const list = filtered.filter(r => {
-        if (selected.includes('—') && isSansEntrepriseReserve(r)) return true;
-        const names = r.companies ?? (r.company ? [r.company] : []);
-        return selected.some(cn => cn !== '—' && names.includes(cn));
-      });
-      if (list.length === 0) return;
-      setPdfExportModalVisible(false);
-      await handleExportPDFForList(list, action);
-      return;
-    }
-
-    // manual
+    if (!pdfRows.length) return;
     setPdfExportModalVisible(false);
-    setIsSelectMode(true);
-    setSelectedIds(new Set());
-  }, [filtered, handleExportPDFForList, pdfCompaniesMulti, pdfCompanySingle, pdfExportMode]);
+    await handleExportPDFForList(pdfRows, action);
+  }, [pdfRows, handleExportPDFForList, isSelectMode, pdfExportMode]);
 
   const groupedByStatus = useMemo(() => {
     const ORDER: ReserveStatus[] = ['open', 'in_progress', 'waiting', 'verification', 'closed'];
@@ -991,11 +969,10 @@ export default function ReservesScreen() {
     }).filter(s => s.data.length > 0);
   }, [filtered, t]);
 
-  const groupedByCompany = useMemo(() => {
+  const groupByCompany = useCallback((rows: Reserve[]) => {
     const coMap: Record<string, Reserve[]> = {};
-    for (const r of filtered) {
-      const names = r.companies && r.companies.length > 0 ? r.companies : r.company ? [r.company] : ['—'];
-      for (const name of names) {
+    for (const r of rows) {
+      for (const name of reportCompanyKeys(r)) {
         if (!coMap[name]) coMap[name] = [];
         coMap[name].push(r);
       }
@@ -1006,28 +983,12 @@ export default function ReservesScreen() {
         const co = companies.find(c => c.name === company);
         return { title: company, key: company, data, color: co?.color ?? C.primary };
       });
-  }, [filtered, companies]);
-
-  const getSelectedReservesForEmail = useCallback((): Reserve[] => {
-    if (pdfExportMode === 'all') return filtered;
-    if (pdfExportMode === 'company_none') return filtered.filter(isSansEntrepriseReserve);
-    if (pdfExportMode === 'company_single') {
-      if (!pdfCompanySingle) return [];
-      return pdfCompanySingle === '—'
-        ? filtered.filter(isSansEntrepriseReserve)
-        : filtered.filter(r => (r.companies ?? (r.company ? [r.company] : [])).includes(pdfCompanySingle));
-    }
-    if (pdfExportMode === 'company_multi') {
-      const selected = Array.from(pdfCompaniesMulti);
-      if (selected.length === 0) return [];
-      return filtered.filter(r => {
-        if (selected.includes('—') && isSansEntrepriseReserve(r)) return true;
-        const names = r.companies ?? (r.company ? [r.company] : []);
-        return selected.some(cn => cn !== '—' && names.includes(cn));
-      });
-    }
-    return filtered;
-  }, [filtered, isSansEntrepriseReserve, pdfCompaniesMulti, pdfCompanySingle, pdfExportMode]);
+  }, [companies]);
+  const groupedByCompany = useMemo(() => groupByCompany(filtered), [filtered, groupByCompany]);
+  const pdfCompanyGroups = useMemo(
+    () => exportBase === filtered ? groupedByCompany : groupByCompany(exportBase),
+    [exportBase, filtered, groupedByCompany, groupByCompany],
+  );
 
   const handleSendReservesReport = useCallback(async () => {
     const emails = emailReportTo.split(/[,;\s]+/).map(e => e.trim()).filter(e => e.includes('@'));
@@ -1035,7 +996,7 @@ export default function ReservesScreen() {
       Alert.alert(t('reservesScreen.email.emailRequiredTitle'), t('reservesScreen.email.emailRequiredMessage'));
       return;
     }
-    const list = enrichReserveListForPdf(getSelectedReservesForEmail(), photos);
+    const list = enrichReserveListForPdf(pdfRows, photos);
     if (list.length === 0) {
       Alert.alert(t('reservesScreen.email.noReserveTitle'), t('reservesScreen.email.noReserveMessage'));
       return;
@@ -1126,27 +1087,7 @@ export default function ReservesScreen() {
     } finally {
       setEmailReportLoading(false);
     }
-  }, [emailReportTo, i18n, exportLanguage, getSelectedReservesForEmail, photos, companies, chantierFilter, chantiers, pdfExportMode, pdfCompanySingle, t]);
-
-  const pdfPreviewCount = useMemo(() => {
-    if (pdfExportMode === 'all') return filtered.length;
-    if (pdfExportMode === 'company_none') return filtered.filter(isSansEntrepriseReserve).length;
-    if (pdfExportMode === 'company_single') {
-      if (!pdfCompanySingle) return 0;
-      if (pdfCompanySingle === '—') return filtered.filter(isSansEntrepriseReserve).length;
-      return filtered.filter(r => (r.companies ?? (r.company ? [r.company] : [])).includes(pdfCompanySingle)).length;
-    }
-    if (pdfExportMode === 'company_multi') {
-      if (pdfCompaniesMulti.size === 0) return 0;
-      const selected = Array.from(pdfCompaniesMulti);
-      return filtered.filter(r => {
-        if (selected.includes('—') && isSansEntrepriseReserve(r)) return true;
-        const names = r.companies ?? (r.company ? [r.company] : []);
-        return selected.some(cn => cn !== '—' && names.includes(cn));
-      }).length;
-    }
-    return 0;
-  }, [filtered, isSansEntrepriseReserve, pdfCompaniesMulti, pdfCompanySingle, pdfExportMode]);
+  }, [emailReportTo, i18n, exportLanguage, pdfRows, photos, companies, chantierFilter, chantiers, pdfExportMode, pdfCompanySingle, t]);
 
   const isSortActive = sortKey !== 'date_desc';
   const obsCount = useMemo(() => chantierReserves.filter(r => r.kind === 'observation').length, [chantierReserves]);
@@ -1158,7 +1099,7 @@ export default function ReservesScreen() {
   );
   const hasReserveActions =
     !showTrash && (
-      (permissions.canExport && filtered.length > 0) ||
+      (permissions.canExport && exportBase.length > 0) ||
       (permissions.canEdit && filtered.length > 0) ||
       (canUseReserveAssistant && chantierReserves.length > 0) ||
       chantierReserves.length > 0
@@ -2236,11 +2177,9 @@ export default function ReservesScreen() {
               <TouchableOpacity
                 style={styles.batchBarBtn}
                 onPress={() => {
-                  const list = filtered.filter(r => selectedIds.has(r.id));
-                  if (list.length === 0) return;
-                  void handleExportPDFForList(list);
+                  void handleExportPDFForList(exportBase);
                 }}
-                disabled={pdfLoading}
+                disabled={pdfLoading || !exportBase.length}
               >
                 <Ionicons name="document-text-outline" size={14} color="#fff" />
                 <Text style={styles.batchBarBtnText}>PDF</Text>
@@ -2401,7 +2340,7 @@ export default function ReservesScreen() {
               </TouchableOpacity>
             )}
 
-            {permissions.canExport && filtered.length > 0 && (
+            {permissions.canExport && exportBase.length > 0 && (
               <>
                 <TouchableOpacity
                   style={styles.contextItem}
@@ -2689,7 +2628,7 @@ export default function ReservesScreen() {
                 onPress={() => setPdfExportMode('all')}
               >
                 <Ionicons name="albums-outline" size={14} color={pdfExportMode === 'all' ? '#fff' : C.text} />
-                <Text style={[styles.pdfOptionText, pdfExportMode === 'all' && styles.pdfOptionTextActive]}>{t('reservesScreen.pdf.allFiltered')}</Text>
+                <Text style={[styles.pdfOptionText, pdfExportMode === 'all' && styles.pdfOptionTextActive]}>{t(isSelectMode ? 'reservesScreen.assistant.scopeSelected' : 'reservesScreen.pdf.allFiltered')}</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -2728,10 +2667,10 @@ export default function ReservesScreen() {
             {pdfExportMode === 'company_single' && (
               <View style={styles.pdfPickerWrap}>
                 <ScrollView>
-                  {groupedByCompany.length === 0 && (
+                  {pdfCompanyGroups.length === 0 && (
                     <Text style={styles.pdfEmptyHint}>{t('reservesScreen.pdf.emptySelection')}</Text>
                   )}
-                  {groupedByCompany.map(g => {
+                  {pdfCompanyGroups.map(g => {
                     const active = pdfCompanySingle === g.key;
                     return (
                       <TouchableOpacity
@@ -2758,7 +2697,7 @@ export default function ReservesScreen() {
                 <View style={styles.pdfPickActions}>
                   <TouchableOpacity
                     style={styles.pdfPickActionBtn}
-                    onPress={() => setPdfCompaniesMulti(new Set(groupedByCompany.map(g => g.key)))}
+                    onPress={() => setPdfCompaniesMulti(new Set(pdfCompanyGroups.map(g => g.key)))}
                   >
                     <Text style={styles.pdfPickActionBtnText}>{t('reservesScreen.all')}</Text>
                   </TouchableOpacity>
@@ -2770,10 +2709,10 @@ export default function ReservesScreen() {
                   </TouchableOpacity>
                 </View>
                 <ScrollView>
-                  {groupedByCompany.length === 0 && (
+                  {pdfCompanyGroups.length === 0 && (
                     <Text style={styles.pdfEmptyHint}>{t('reservesScreen.pdf.emptySelection')}</Text>
                   )}
-                  {groupedByCompany.map(g => {
+                  {pdfCompanyGroups.map(g => {
                     const checked = pdfCompaniesMulti.has(g.key);
                     return (
                       <TouchableOpacity
