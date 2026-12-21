@@ -1,3 +1,4 @@
+import { storedPlanNumber, planReference } from '@/lib/nativeReportPins';
 import { View, Text, StyleSheet, TouchableOpacity, Platform, Image, Animated } from 'react-native';
 import { MediaImage } from '@/components/MediaImage';
 import { useRouter } from 'expo-router';
@@ -126,7 +127,7 @@ export default function ReserveCard({ reserve, onPress, onLongPress, onSwipeRigh
       activeOpacity={0.75}
       accessibilityRole="button"
       accessibilityLabel={t('reserveCard.accessibilityLabel', {
-        id: reserve.id,
+        id: planReference(reserve),
         title: reserve.title,
         status: statusLabel,
         companies: (reserve.companies ?? (reserve.company ? [reserve.company] : [])).join(', '),
@@ -278,7 +279,7 @@ export default function ReserveCard({ reserve, onPress, onLongPress, onSwipeRigh
               accessibilityLabel={t('reserveCard.viewOnPlan')}
             >
               <Ionicons name="location" size={12} color={C.primary} />
-              <Text style={styles.planPinText}>{t('reserveCard.plan')}</Text>
+              <Text style={styles.planPinText}>{t('reserveCard.plan')}{reserve.planId ? ` #${storedPlanNumber(reserve) ?? '…'}` : ''}</Text>
               <View style={styles.planPinnedDot} />
             </TouchableOpacity>
           ) : hasPlansAvailable ? (
@@ -294,7 +295,7 @@ export default function ReserveCard({ reserve, onPress, onLongPress, onSwipeRigh
               accessibilityLabel={t('reserveCard.notPinnedA11y')}
             >
               <Ionicons name="location-outline" size={12} color="#B45309" />
-              <Text style={styles.planUnpinnedText}>{t('reserveCard.plan')}</Text>
+              <Text style={styles.planUnpinnedText}>{t('reserveCard.plan')}{reserve.planId ? ` #${storedPlanNumber(reserve) ?? '…'}` : ''}</Text>
               <View style={styles.planUnpinnedDot}>
                 <Text style={styles.planUnpinnedDotText}>!</Text>
               </View>

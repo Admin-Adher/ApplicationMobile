@@ -11,6 +11,8 @@ export interface PdfReservePhoto {
 export interface PdfReserveItem {
   id: string;
   num: number;
+  planNumber?: number | null;
+  plan_number?: number | null;
   title: string;
   company: string;
   companies?: string[];

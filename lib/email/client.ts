@@ -197,6 +197,7 @@ export interface PdfReportPayload {
   reserves: Array<{
     id: string;
     num: number;
+    planNumber?: number;
     title: string;
     company: string;
     companies?: string[];
@@ -244,6 +245,8 @@ export interface GlobalReservesPayload {
   language?: string | null;
   reserves: Array<{
     id: string;
+    planId?: string;
+    planNumber?: number;
     title: string;
     company?: string;
     companies?: string[];
@@ -293,6 +296,8 @@ export interface IndividualReservePayload {
   pinNum?: number;
   reserve: {
     id: string;
+    planId?: string;
+    planNumber?: number;
     title: string;
     company?: string;
     companies?: string[];

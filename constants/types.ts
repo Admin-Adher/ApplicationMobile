@@ -407,6 +407,8 @@ export interface Reserve {
   deletedBy?: string;
   chantierId?: string;
   planId?: string;
+  /** Assigned by the server per plan. Null while placement is awaiting sync. */
+  planNumber?: number | null;
   buildingId?: string;
   levelId?: string;
   enterpriseSignature?: string;

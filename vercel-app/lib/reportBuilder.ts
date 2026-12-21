@@ -1,4 +1,5 @@
 import { visitSignatureImageSource } from './visit-signature';
+import { hasPlanNumberField, isPlanNumber, storedPlanNumber } from './plan-numbers';
 ﻿import { getPdfCompanyPalette, getPdfReservePinColor, renderPdfCompanyLabel, renderPdfReserveCompanies } from '../../lib/pdfCompanyColors';
 import { getReserveCompanyNames } from '../../lib/planPinColor';
 import type { PdfReportPayload, PdfPlanItem, PdfReserveItem } from '../types/pdfReport';
@@ -12,6 +13,24 @@ import {
 import { getReserveDescriptionText, hasCustomReserveDescription } from './reserveDescription';
 
 type ReportLanguage = 'fr' | 'en' | 'es';
+
+// Keep positional labels only for legacy requests and rows outside a plan.
+function reportNumber(row: any, legacyNumber: unknown) {
+  const saved = storedPlanNumber(row);
+  if (saved !== undefined) return saved;
+  if ((row.plan_id ?? row.planId) && hasPlanNumberField(row)) return '…';
+  return isPlanNumber(legacyNumber) ? legacyNumber : '…';
+}
+
+function reportReserveId(row: any): string {
+  return row.id && hasPlanNumberField(row) && (row.plan_id ?? row.planId)
+    ? `<div style="font-size:9px;color:#64748b;font-weight:400">${escapeHtml(String(row.id))}</div>`
+    : '';
+}
+
+function offPlanReference(row: any) {
+  return `<span style="font-size:9px;font-weight:700;overflow-wrap:anywhere">${escapeHtml(row.id || '—')}</span>`;
+}
 
 // Un <img> n'est inliné dans le PDF que si son URL est distante ou déjà une
 // data-URL (le pipeline serveur bloque les hôtes non autorisés / blob:).
@@ -230,9 +249,9 @@ export function buildGlobalReservesHtml(payload: any): string {
       const descHtml = desc ? `<div style="color:#64748b;font-size:10px;margin-top:2px">${escHtml(desc.length > 240 ? desc.slice(0, 240) + '…' : desc)}</div>` : '';
       return `<tr style="background:${bg}">
         <td style="text-align:center;width:36px;padding:6px 8px;vertical-align:top">
-          <span style="display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:#003082;color:#fff;font-weight:700;font-size:10px">${i + 1}</span>
+          ${(r.plan_id ?? r.planId) || storedPlanNumber(r) ? `<span style="display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;border-radius:10px;background:#003082;color:#fff;font-weight:700;font-size:10px">${reportNumber(r, i + 1)}</span>` : offPlanReference(r)}
         </td>
-        <td style="padding:6px 8px;font-size:11px;vertical-align:top;min-width:150px"><div style="font-weight:600">${escHtml(r.title)}</div>${descHtml}${photoStack}</td>
+        <td style="padding:6px 8px;font-size:11px;vertical-align:top;min-width:150px"><div style="font-weight:600">${escHtml(r.title)}</div>${reportReserveId(r)}${descHtml}${photoStack}</td>
         <td style="padding:6px 8px;font-size:11px;vertical-align:top">${renderPdfReserveCompanies(r, palette, copy.noValue)}</td>
         <td style="padding:6px 8px;font-size:11px;vertical-align:top">${copy.buildingShort} ${escHtml(r.building || '?')} · ${escHtml(r.level || copy.noValue)}</td>
         <td style="padding:6px 8px;vertical-align:top"><span style="color:${sc};font-weight:600;font-size:10px">${S_FR[r.status] ?? r.status}</span></td>
@@ -331,7 +350,7 @@ export function buildIndividualReserveHtml(payload: any): string {
           <img src="${escHtml(planUri)}" style="width:100%;height:auto;display:block" onerror="this.style.display='none'"/>
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" preserveAspectRatio="none" style="position:absolute;top:0;left:0;width:100%;height:100%">
             <circle cx="${planX}" cy="${planY}" r="2.2" fill="${pinColor}" stroke="#fff" stroke-width="0.55"/>
-            <text x="${planX}" y="${planY}" text-anchor="middle" dominant-baseline="central" fill="#fff" font-size="3.5" font-weight="bold" font-family="Arial,sans-serif">${pinNum || 1}</text>
+            <text x="${planX}" y="${planY}" text-anchor="middle" dominant-baseline="central" fill="#fff" font-size="3.5" font-weight="bold" font-family="Arial,sans-serif">${reportNumber(reserve, pinNum)}</text>
           </svg>
         </div>
       </div>`;
@@ -636,8 +655,8 @@ export function buildVisitReportHtml(payload: any): string {
         const statusColor = STATUS_COLORS[reserve.status] ?? '#6b7280';
         const priorityColor = PRIORITY_COLORS[reserve.priority] ?? '#6b7280';
         return `<tr style="background:${index % 2 === 0 ? '#ffffff' : '#f8fafc'}">
-          <td style="padding:8px 10px;font-weight:800;color:#003082">#${index + 1}</td>
-          <td style="padding:8px 10px;font-weight:700">${escapeHtml(reserve.title)}</td>
+          <td style="padding:8px 10px;font-weight:800;color:#003082">${(reserve.plan_id ?? reserve.planId) || storedPlanNumber(reserve) ? '#' + reportNumber(reserve, index + 1) : offPlanReference(reserve)}</td>
+          <td style="padding:8px 10px;font-weight:700">${escapeHtml(reserve.title)}${reportReserveId(reserve)}</td>
           <td style="padding:8px 10px">${renderPdfReserveCompanies(reserve, palette, common.noValue)}</td>
           <td style="padding:8px 10px">${escapeHtml([reserve.building, reserve.level, reserve.zone].filter(Boolean).join(' · ') || common.noValue)}</td>
           <td style="padding:8px 10px;color:${statusColor};font-weight:700">${statusLabel(reserve.status, lang)}</td>
@@ -745,7 +764,7 @@ function buildReserveRow(r: PdfReserveItem, idx: number, palette: ReadonlyMap<st
   const descHtml = desc ? `<div style="color:#64748b;font-size:10px;margin-top:2px">${escapeHtml(desc.length > 240 ? desc.slice(0, 240) + '…' : desc)}</div>` : '';
   return `<tr style="background:${bg}">
     <td style="text-align:center;width:36px;padding:7px 10px;vertical-align:top">
-      <span style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:${getPdfReservePinColor(r, palette)};color:#fff;font-weight:700;font-size:11px">${r.num}</span>
+      <span style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:${getPdfReservePinColor(r, palette)};color:#fff;font-weight:700;font-size:11px">${r.num || '…'}</span>
     </td>
     <td style="padding:7px 10px;vertical-align:top;min-width:150px"><div style="font-weight:600">${escapeHtml(r.title)}</div>${descHtml}${photoStack}</td>
     <td style="padding:7px 10px;vertical-align:top">${renderPdfReserveCompanies(r, palette, copy.noValue)}</td>
@@ -783,7 +802,7 @@ function buildPlanBlock(plan: PdfPlanItem, planReserves: PdfReserveItem[], palet
           fill="${getPdfReservePinColor(r, palette)}" stroke="rgba(255,255,255,0.85)" stroke-width="1.5"/>
         <text x="${r.planX}%" y="${r.planY}%"
           text-anchor="middle" dominant-baseline="central"
-          fill="#fff" font-size="9" font-weight="bold" font-family="Arial,sans-serif">${r.num}</text>`)
+          fill="#fff" font-size="9" font-weight="bold" font-family="Arial,sans-serif">${r.num || '…'}</text>`)
       .join('');
     planImgHtml = `
       <div style="position:relative;width:100%;margin:12px 0">
@@ -798,7 +817,7 @@ function buildPlanBlock(plan: PdfPlanItem, planReserves: PdfReserveItem[], palet
   }
 
   // Preserve the drawing order of overlapping pins. Sort only the table.
-  const rows = [...planReserves].sort((a, b) => a.num - b.num)
+  const rows = [...planReserves].sort((a, b) => (a.num || Infinity) - (b.num || Infinity))
     .map((r, i) => buildReserveRow(r, i, palette, lang)).join('');
 
   return `
@@ -859,12 +878,15 @@ export function buildGlobalReportHtml(payload: PdfReportPayload): string {
       const planReserves = reservesByPlan.get(plan.id) ?? [];
       if (planReserves.length === 0) continue;
       buildingReserveCount += planReserves.length;
-      // Validate the entire plan before interpolating numbers into HTML.
-      // Legacy clients retain their original per-plan numbering.
-      const usePins = payload.usePlanPinNumbers === true
-        && planReserves.every(r => Number.isSafeInteger(r.num) && r.num > 0)
+      // Never replace a stored number with a position, even for a partial
+      // selection or a plan containing a pin still waiting for sync.
+      const persisted = planReserves.some(hasPlanNumberField);
+      const legacyPins = !persisted && payload.usePlanPinNumbers === true
+        && planReserves.every(r => isPlanNumber(r.num))
         && new Set(planReserves.map(r => r.num)).size === planReserves.length;
-      const numbered = usePins ? planReserves : planReserves.map((r, i) => ({ ...r, num: i + 1 }));
+      const numbered = planReserves.map((r, i) => ({
+        ...r, num: persisted ? (storedPlanNumber(r) ?? 0) : legacyPins ? r.num : i + 1,
+      }));
       planBlocks.push(buildPlanBlock(plan, numbered, palette, lang));
     }
 
@@ -898,7 +920,7 @@ export function buildGlobalReportHtml(payload: PdfReportPayload): string {
         const descHtml = desc ? `<div style="color:#64748b;font-size:10px;margin-top:2px">${escapeHtml(desc.length > 240 ? desc.slice(0, 240) + '…' : desc)}</div>` : '';
         return `<tr style="background:${bg}">
           <td style="text-align:center;width:36px;padding:7px 10px;vertical-align:top">
-            <span style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:#475569;color:#fff;font-weight:700;font-size:11px">${i + 1}</span>
+            ${offPlanReference(r)}
           </td>
           <td style="padding:7px 10px;vertical-align:top;min-width:150px"><div style="font-weight:600">${escapeHtml(r.title)}</div>${descHtml}${photoStack}</td>
           <td style="padding:7px 10px;vertical-align:top">${renderPdfReserveCompanies(r, palette, copy.noValue)}</td>

@@ -100,5 +100,15 @@ export function projectPendingRowPatches<T extends Record<string, unknown>>(
     patches.set(rowId, { ...patches.get(rowId), ...(patch as Record<string, unknown>) });
   }
   if (!patches.size) return rows;
-  return rows.map(row => patches.has(row.id) ? { ...row, ...patches.get(row.id) } : row);
+  return rows.map(row => {
+    const patch = patches.get(row.id);
+    if (!patch) return row;
+    const next = { ...row, ...patch };
+    if (kind === 'reserve_pin' && patch.plan_id !== undefined
+      && String(patch.plan_id ?? '') !== String(row.plan_id ?? row.planId ?? '')) {
+      // The target plan owns its own sequence. Wait for the database response.
+      return { ...next, plan_number: null, planNumber: null };
+    }
+    return next;
+  });
 }

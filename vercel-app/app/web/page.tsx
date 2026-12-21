@@ -1,4 +1,5 @@
 'use client';
+import { orderedPlanSelection, planNumberForReport, reserveReference, storedPlanNumber } from '../../lib/plan-numbers';
 import { projectMessageReactions } from '../../../lib/messageReactions';
 
 import NextImage from 'next/image';
@@ -324,7 +325,7 @@ type ReservePinDraft = {
 
 type PlanPin = {
   reserve: any;
-  number: number;
+  number: number | '…';
   x: number;
   y: number;
   color: string;
@@ -1286,45 +1287,10 @@ function isReserveClosed(reserve: any) {
   return String(reserve?.status ?? '').toLowerCase() === 'closed';
 }
 
-function getReserveCreatedSortKey(reserve: any) {
-  const raw = String(reserve?.createdAt ?? reserve?.created_at ?? reserve?.created ?? reserve?.date ?? '');
-  const parsed = parseDateSafe(raw);
-  return parsed ? parsed.toISOString() : raw;
-}
-
-function comparePlanPinReserveOrder(a: any, b: any) {
-  const byCreated = getReserveCreatedSortKey(a).localeCompare(getReserveCreatedSortKey(b));
-  if (byCreated !== 0) return byCreated;
-  return String(a?.id ?? '').localeCompare(String(b?.id ?? ''));
-}
-
 function shouldNumberReserveOnPlan(reserve: any, focusedReserveId?: string | null) {
   const reserveId = String(reserve?.id ?? '');
   const focusedId = focusedReserveId ? String(focusedReserveId) : '';
   return !isReserveArchived(reserve) && (!isReserveClosed(reserve) || Boolean(focusedId && reserveId === focusedId));
-}
-
-function createPlanPinNumberMap(reserves: any[]) {
-  const map = new Map<string, number>();
-  [...reserves].sort(comparePlanPinReserveOrder).forEach((reserve, index) => {
-    const id = String(reserve?.id ?? '');
-    if (id) map.set(id, index + 1);
-  });
-  return map;
-}
-
-function getPlanPinNumber(numberMap: Map<string, number>, reserve: any) {
-  return numberMap.get(String(reserve?.id ?? ''));
-}
-
-// Keep the viewer's numbers, including a focused closed reserve. Other closed
-// reserves can be exported too, but must never renumber visible pins.
-function createPlanReportNumberMap(planReserves: any[], focusedReserveId?: string | null) {
-  const visible = planReserves.filter(r => shouldNumberReserveOnPlan(r, focusedReserveId));
-  const numbers = createPlanPinNumberMap(visible);
-  const hidden = planReserves.filter(r => isReserveClosed(r) && !numbers.has(String(r.id)));
-  hidden.sort(comparePlanPinReserveOrder).forEach(r => numbers.set(String(r.id), numbers.size + 1));
-  return numbers;
 }
 
 function isReserveOverdue(reserve: any) {
@@ -2077,7 +2043,8 @@ function visibleReservesForProfile(reserves: any[], profile: Profile | null, com
 function toPdfReserveItem(reserve: any, index = 0) {
   return {
     id: String(reserve?.id ?? `reserve-${index + 1}`),
-    num: index + 1,
+    num: storedPlanNumber(reserve) ?? 0,
+    planNumber: storedPlanNumber(reserve) ?? null,
     title: String(reserve?.title ?? reserve?.description ?? 'Reserve'),
     company: String(reserve?.company ?? ''),
     companies: reserveCompanies(reserve),
@@ -2301,33 +2268,13 @@ async function withPdfEmbeddedVisitMedia(visit: any) {
   };
 }
 
-async function toPdfReserveItemsForPlanReport(
-  reserves: any[],
-  scopedReserves: any[],
-  focusedReserveId?: string | null,
-) {
+async function toPdfReserveItemsForPlanReport(reserves: any[]) {
   const maxPhotosPerReserve = reserves.length === 0
     ? 0
     : Math.min(
         REPORT_MAX_PHOTOS_PER_RESERVE,
         Math.floor(REPORT_MAX_TOTAL_REMOTE_PHOTOS / reserves.length),
       );
-  // Only the numbering uses the full authorized scope. Photos and report rows
-  // below must stay restricted to the user's selection.
-  const selectedPlanIds = new Set(reserves.map(getReservePlanId).filter(Boolean));
-  const planReserveBuckets = new Map<string, any[]>();
-  for (const reserve of scopedReserves) {
-    const planId = getReservePlanId(reserve);
-    if (!selectedPlanIds.has(planId) || isReserveArchived(reserve) || isReserveDeleted(reserve)) continue;
-    const bucket = planReserveBuckets.get(planId) ?? [];
-    bucket.push(reserve);
-    planReserveBuckets.set(planId, bucket);
-  }
-  const pinNumberMapsByPlan = new Map<string, Map<string, number>>();
-  for (const [planId, planReserves] of planReserveBuckets) {
-    pinNumberMapsByPlan.set(planId, createPlanReportNumberMap(planReserves, focusedReserveId));
-  }
-
   const selectedPhotosByReserve = new Map<string, any[]>();
   const allSelectedPhotos: any[] = [];
   reserves.forEach((reserve, index) => {
@@ -2348,11 +2295,7 @@ async function toPdfReserveItemsForPlanReport(
   });
 
   return reserves.map((reserve, index) => {
-    const planPinNumber = pinNumberMapsByPlan.get(getReservePlanId(reserve))?.get(String(reserve?.id ?? ''));
-    const item = {
-      ...toPdfReserveItem(reserve, index),
-      ...(planPinNumber ? { num: planPinNumber } : {}),
-    };
+    const item = toPdfReserveItem(reserve, index);
     if (maxPhotosPerReserve <= 0 || item.photos.length === 0) {
       return { ...item, photos: [] };
     }
@@ -5736,7 +5679,6 @@ function BuildTrackWebWorkspace() {
     reserve?: any;
     reserves?: any[];
     plans?: any[];
-    focusedPlanReserveId?: string | null;
     companyFilter?: string | null;
     statusFilter?: string | null;
     recipients?: string[];
@@ -5761,15 +5703,7 @@ function BuildTrackWebWorkspace() {
       const reservePlanId = targetReserve?.plan_id ?? targetReserve?.planId;
       const reservePlan = reservePlanId ? projectScoped.plans.find((plan: any) => String(plan.id) === String(reservePlanId)) : null;
       const reportCompanies = data.companies.map(({ id, name, color }: any) => ({ id, name, color }));
-      const planPins = reservePlanId
-        ? projectScoped.reserves.filter((reserve: any) =>
-            String(reserve.plan_id ?? reserve.planId ?? '') === String(reservePlanId) &&
-            // The viewer numbers even rows without coordinates. Only the marker needs a position.
-            shouldNumberReserveOnPlan(reserve, targetReserve?.id)
-          )
-        : [];
-      const planPinNumberMap = createPlanPinNumberMap(planPins);
-      const pinNum = targetReserve ? planPinNumberMap.get(String(targetReserve.id)) : undefined;
+      const pinNum = storedPlanNumber(targetReserve);
       const reservePlanImageUri = type === 'individual_reserve' && reservePlan
         ? await getPlanImageForReserveReport(reservePlan)
         : null;
@@ -5777,7 +5711,7 @@ function BuildTrackWebWorkspace() {
         ? await toPdfPlanItemsForReport(targetPlans, targetReserves)
         : [];
       const reportReserves = type === 'plans'
-        ? await toPdfReserveItemsForPlanReport(targetReserves, projectScoped.reserves, options?.focusedPlanReserveId)
+        ? await toPdfReserveItemsForPlanReport(targetReserves)
         : type === 'global_reserves' || type === 'company_slip'
           ? await withPdfRemoteReservePhotoList(targetReserves, type === 'company_slip' ? 1 : REPORT_MAX_PHOTOS_PER_RESERVE)
           : targetReserves;
@@ -5791,7 +5725,7 @@ function BuildTrackWebWorkspace() {
         ? {
             type,
             chantierName: selectedProjectName,
-            reserve: reportReserve,
+            reserve: reportReserve && planNumberForReport(reportReserve),
             companies: reportCompanies,
             planUri: reservePlanImageUri,
             planName: reservePlan?.name ?? null,
@@ -5809,7 +5743,7 @@ function BuildTrackWebWorkspace() {
               reserves: projectScoped.reserves.filter((reserve: any) => {
                 const visitReserveIds = reportVisit?.reserve_ids ?? [];
                 return reserve.visite_id === reportVisit?.id || visitReserveIds.includes(reserve.id);
-              }),
+              }).map(planNumberForReport),
               companies: reportCompanies,
               language,
               generatedAt: new Date().toISOString(),
@@ -5817,7 +5751,7 @@ function BuildTrackWebWorkspace() {
         : {
             type,
             chantierName: selectedProjectName,
-            reserves: reportReserves,
+            reserves: type === 'global_reserves' ? reportReserves.map(planNumberForReport) : reportReserves,
             plans: reportPlans,
             ...(type === 'plans' ? { usePlanPinNumbers: true } : {}),
             companies: reportCompanies,
@@ -6359,8 +6293,9 @@ function BuildTrackWebWorkspace() {
             ? { ...plan, is_latest_revision: false, replaced_by_plan_id: saved.id, revision_number: plan.revision_number ?? (saved.revision_number - 1) } : plan)],
           reserves: previous.reserves.map(reserve => Number(result.migrated_count) > 0 && getReservePlanId(reserve) === parentId
             && reserve.status != null && !isReserveClosed(reserve) && !isReserveArchived(reserve) && !isReserveDeleted(reserve)
-            ? { ...reserve, plan_id: saved.id } : reserve),
+            ? { ...reserve, plan_id: saved.id, plan_number: null, planNumber: null } : reserve),
         }));
+        if (Number(result.migrated_count) > 0 && authUser) await loadEverything(authUser, { background: true });
       }
       setNotice(Number(result.migrated_count) > 0
         ? `Révision enregistrée. ${result.migrated_count} réserve(s) migrée(s).`
@@ -7153,7 +7088,7 @@ function BuildTrackWebWorkspace() {
       if (!matchesReserveListFilters(r, reserveListFilters)) return false;
       if (!q) return true;
       const haystack = normalizeSearchText([
-        r.id,
+        reserveReference(r),
         r.title,
         r.description,
         getReserveBuildingInfo(r, reserveFilterPlansById, activeProjectForReserveFilters).name,
@@ -7712,8 +7647,8 @@ function BuildTrackWebWorkspace() {
                 onDeletePlanFile={deleteSitePlanFileWeb}
                 onDeletePlan={deleteSitePlanWeb}
                 onCreateRevision={createSitePlanRevisionWeb}
-                onGeneratePlansPdf={(plans: any[], reserves: any[], language: TextLang, companyFilter?: string | null, statusFilter?: string | null, focusedPlanReserveId?: string | null) =>
-                  generateWebReport('plans', { plans, reserves, language, companyFilter, statusFilter, focusedPlanReserveId })
+                onGeneratePlansPdf={(plans: any[], reserves: any[], language: TextLang, companyFilter?: string | null, statusFilter?: string | null) =>
+                  generateWebReport('plans', { plans, reserves, language, companyFilter, statusFilter })
                 }
                 generatingReport={generatingReport}
                 defaultReportLanguage={reportLanguage}
@@ -9051,7 +8986,7 @@ function ReservesView(props: {
               <div>
                 <span className={`${styles.dot} ${styles[`priority_${reserve.priority}`] ?? ''}`} aria-hidden="true" />
                 <span className={styles.srOnly}>Priorité {PRIORITY_LABELS[reserve.priority] ?? reserve.priority ?? 'non définie'}</span>
-                <strong>{reserve.id}</strong>
+                <strong>{reserveReference(reserve)}</strong>
               </div>
               <div>
                 <strong>{reserve.title}</strong>
@@ -9216,7 +9151,7 @@ function ReservesView(props: {
                   <div className={styles.reserveAssistantPreviewWeb}>
                     {assistantMissingDescriptionReserves.slice(0, 3).map(reserve => (
                       <div key={reserve.id}>
-                        <strong>{reserve.id}</strong>
+                        <strong>{reserveReference(reserve)}</strong>
                         <span>{reserve.title}</span>
                       </div>
                     ))}
@@ -9266,7 +9201,7 @@ function ReservesView(props: {
                     <small>{assistantTranslationCandidates.length} réserve{assistantTranslationCandidates.length > 1 ? 's' : ''} avec texte à traduire</small>
                     {assistantTranslationCandidates.slice(0, 3).map(reserve => (
                       <div key={reserve.id}>
-                        <strong>{reserve.id}</strong>
+                        <strong>{reserveReference(reserve)}</strong>
                         <span>{reserve.title}</span>
                       </div>
                     ))}
@@ -9461,7 +9396,7 @@ function ReservesView(props: {
           <>
             <div className={styles.reserveDetailHeader} data-prw-detail-header>
               <div>
-                <p className={styles.eyebrow}>{detailReserve.id}</p>
+                <p className={styles.eyebrow}>{reserveReference(detailReserve)}</p>
                 <h2 ref={reserveDetailHeadingRef} tabIndex={-1}>{detailReserve.title}</h2>
                 <span>{[detailReserve.building, detailReserve.level, detailReserve.zone].filter(Boolean).join(' · ') || 'Sans localisation'}</span>
               </div>
@@ -11388,10 +11323,6 @@ function PlansView({
     () => planReserves.filter((reserve: any) => shouldNumberReserveOnPlan(reserve, selectedPlanReserveId ?? focusedPlanReserveId)),
     [focusedPlanReserveId, planReserves, selectedPlanReserveId],
   );
-  const planPinNumberMap = useMemo(
-    () => createPlanPinNumberMap(displayPlanReserves),
-    [displayPlanReserves],
-  );
   const planReserveNavigatorScopeKey = selectedPlan ? String(selectedPlan.id) : 'none';
   const syncedPlanReserveNavigatorState = syncPlanReserveNavigatorScope(
     planReserveNavigatorState,
@@ -11401,12 +11332,11 @@ function PlansView({
     () => buildPlanReserveNavigatorModel(displayPlanReserves, syncedPlanReserveNavigatorState, {
       compact: isCompactPlanView,
       selectedId: selectedPlanReserveId,
-      getNumber: reserve => getPlanPinNumber(planPinNumberMap, reserve),
+      getNumber: reserve => storedPlanNumber(reserve),
     }),
     [
       displayPlanReserves,
       isCompactPlanView,
-      planPinNumberMap,
       selectedPlanReserveId,
       syncedPlanReserveNavigatorState,
     ],
@@ -11417,11 +11347,8 @@ function PlansView({
   );
   const manualPlanRows = useMemo(() => {
     if (!plansPdfOpen || plansPdfMode !== 'manual') return [];
-    const numbers = createPlanReportNumberMap(exportablePlanReserves, selectedPlanReserveId ?? focusedPlanReserveId);
-    return (exportablePlanReserves as any[])
-      .map(reserve => ({ reserve, number: getPlanPinNumber(numbers, reserve) }))
-      .sort((a, b) => (a.number ?? Infinity) - (b.number ?? Infinity));
-  }, [exportablePlanReserves, selectedPlanReserveId, focusedPlanReserveId, plansPdfOpen, plansPdfMode]);
+    return orderedPlanSelection<any>(exportablePlanReserves);
+  }, [exportablePlanReserves, plansPdfOpen, plansPdfMode]);
   const exportableProjectReserves = useMemo(
     () => reserves.filter((reserve: any) => !isReserveArchived(reserve)),
     [reserves],
@@ -11681,7 +11608,7 @@ function PlansView({
       const ratioMode = Number.isFinite(rawX) && Number.isFinite(rawY) && Math.abs(rawX) <= 1 && Math.abs(rawY) <= 1;
       return {
         reserve,
-        number: getPlanPinNumber(planPinNumberMap, reserve) ?? 0,
+        number: storedPlanNumber(reserve) ?? '…',
         x: planCoordinateToPercent(reserve.plan_x, ratioMode),
         y: planCoordinateToPercent(reserve.plan_y, ratioMode),
         color,
@@ -11796,7 +11723,6 @@ function PlansView({
       plansPdfLanguage,
       plansPdfCompanyLabel,
       plansPdfStatusLabel,
-      selectedPlanReserveId ?? focusedPlanReserveId,
     );
   }
 
@@ -11841,7 +11767,7 @@ function PlansView({
             className={styles.planReserveNumber}
             style={{ background: markerColor, color: getPlanReserveMarkerTextColor(markerColor) }}
           >
-            {getPlanPinNumber(planPinNumberMap, reserve) ?? '—'}
+            {storedPlanNumber(reserve) ?? '…'}
           </span>
           <div>
             <strong>{reserve.title}</strong>
@@ -12413,7 +12339,7 @@ function PlansView({
                               className={styles.planReserveNumber}
                               style={{ background: markerColor, color: getPlanReserveMarkerTextColor(markerColor) }}
                             >
-                              {getPlanPinNumber(planPinNumberMap, reserve) ?? '—'}
+                              {storedPlanNumber(reserve) ?? '…'}
                             </span>
                             <span>
                               <strong>{reserve.title}</strong>
@@ -12729,7 +12655,7 @@ function PlansView({
                               }}
                             >
                               <span>{checked ? '✓' : ''}</span>
-                              <strong>{number ?? '—'}. {reserve.title}</strong>
+                              <strong>{number ?? '…'}. {reserve.title}</strong>
                               <em>{reserve.id}</em>
                             </button>
                           );
@@ -13599,7 +13525,7 @@ function VisitesView({
                 {selectedVisitReserves.map((reserve: any) => (
                   <article key={reserve.id}>
                     <button type="button" onClick={() => onOpenReserve(reserve)}>
-                      <strong>{reserve.id}</strong>
+                      <strong>{reserveReference(reserve)}</strong>
                       <span>{reserve.title}</span>
                       <small>{[STATUS_LABELS[reserve.status] ?? reserve.status, reserve.company, reserve.building].filter(Boolean).join(' · ')}</small>
                     </button>
@@ -13878,7 +13804,7 @@ function VisitesView({
                       onClick={() => toggleAttachSelection(reserve.id)}
                     >
                       <span>{active ? '✓' : ''}</span>
-                      <strong>{reserve.id}</strong>
+                      <strong>{reserveReference(reserve)}</strong>
                       <div>
                         <b>{reserve.title}</b>
                         <small>{[reserve.company, reserve.building, reserve.level].filter(Boolean).join(' · ')}</small>
@@ -15199,8 +15125,8 @@ function SearchView({ scoped, data, restricted, setTab, onOpenReserve, setSelect
   const results = useMemo(() => !hasSearch ? [] : [
     ...scoped.reserves.filter((item: any) => shortcut === 'open'
       ? item.status !== 'closed' && !isReserveArchived(item)
-      : matchesSearchText(q, item.id, item.title, item.description, item.building, item.level, item.zone, ...reserveCompanies(item)))
-      .map((item: any) => ({ type: 'Réserve', title: item.title, meta: item.id, action: () => onOpenReserve(item.id) })),
+      : matchesSearchText(q, reserveReference(item), item.title, item.description, item.building, item.level, item.zone, ...reserveCompanies(item)))
+      .map((item: any) => ({ type: 'Réserve', title: item.title, meta: reserveReference(item), action: () => onOpenReserve(item.id) })),
     ...scoped.plans.filter((item: any) => !item.deleted_at && !item.file_deleted_at &&
       (shortcut === 'plans' || matchesSearchText(q, item.name, item.building, item.level, item.revision_code, item.file_type, item.dxf_name)))
       .map((item: any) => ({ type: 'Plan', title: item.name, meta: getPlanDisplayLocation(item, data.chantiers.find((project: any) => project.id === item.chantier_id)).building, action: () => { setSelectedPlanId(item.id); setTab('plans'); } })),

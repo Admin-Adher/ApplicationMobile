@@ -1,3 +1,4 @@
+import { nativePlanNumbers } from '@/lib/nativeReportPins';
 import {
   View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity,
   Alert, Platform, Image, ActivityIndicator, KeyboardAvoidingView, Modal,
@@ -313,6 +314,7 @@ export default function NewReserveScreen() {
       planY: draftPin.y,
       chantierId: effectiveChantierId,
       planId: selectedPlanId,
+      planNumber: null,
       buildingId: selectedBuildingObj?.id ?? params.buildingId ?? undefined,
       levelId: selectedLevelObj?.id ?? params.levelId ?? undefined,
       lotId: lotId || undefined,
@@ -343,12 +345,10 @@ export default function NewReserveScreen() {
     () => draftPinReserve ? [...selectedPlanPinnedReserves, draftPinReserve] : selectedPlanPinnedReserves,
     [selectedPlanPinnedReserves, draftPinReserve]
   );
-  const pinViewerNumberMap = useMemo(() => {
-    const map = new Map<string, number>();
-    selectedPlanPinnedReserves.forEach((r, index) => map.set(r.id, index + 1));
-    map.set(DRAFT_PIN_ID, selectedPlanPinnedReserves.length + 1);
-    return map;
-  }, [selectedPlanPinnedReserves]);
+  const pinViewerNumberMap = useMemo(
+    () => nativePlanNumbers(selectedPlanPinnedReserves),
+    [selectedPlanPinnedReserves],
+  );
 
   // Filter plans: show plans matching the selected level, plus general plans (no levelId)
   const filteredPlans = useMemo(() => {
@@ -695,6 +695,7 @@ export default function NewReserveScreen() {
         photos: photos.length > 0 ? photos : undefined,
         chantierId: effectiveChantierId,
         planId: selectedPlanId || undefined,
+        planNumber: null,
         buildingId: selectedBuildingObj?.id ?? params.buildingId ?? undefined,
         levelId: selectedLevelObj?.id ?? params.levelId ?? undefined,
         lotId: lotId || undefined,

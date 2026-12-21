@@ -101,6 +101,9 @@ export function toReserve(row: any): Reserve {
     kind: row.kind ?? undefined,
     chantierId: row.chantier_id ?? undefined,
     planId: row.plan_id ?? undefined,
+    planNumber: row.plan_id && Number.isSafeInteger(row.plan_number) && row.plan_number > 0
+      ? row.plan_number
+      : null,
     buildingId: row.building_id ?? undefined,
     levelId: row.level_id ?? undefined,
     visiteId: row.visite_id ?? undefined,
