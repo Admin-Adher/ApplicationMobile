@@ -218,3 +218,8 @@ jobs:
 
       - name: Verify collaborative terrain mutations
         run: psql -v ON_ERROR_STOP=1 -f supabase/tests/terrain_collaboration.sql
+
+      - name: Verify inspection authorization, evidence, quota and replay in a disposable database
+        run: |
+          createdb inspection_tests
+          psql -X -v ON_ERROR_STOP=1 -d inspection_tests -f supabase/tests/video_inspections.sql

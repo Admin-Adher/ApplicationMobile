@@ -1,0 +1,328 @@
+-- Disposable PostgreSQL 17 only. All identities and physical rows are synthetic.
+-- createdb inspection_tests
+-- psql -X -v ON_ERROR_STOP=1 -d inspection_tests -f supabase/tests/video_inspections.sql
+\set ON_ERROR_STOP on
+begin;
+do $bootstrap$
+begin
+  if current_database() <> 'inspection_tests' or to_regclass('public.reserves') is not null then
+    raise exception 'An empty disposable inspection_tests database is required';
+  end if;
+  if not exists (select from pg_roles where rolname='anon') then create role anon nologin; end if;
+  if not exists (select from pg_roles where rolname='authenticated') then create role authenticated nologin; end if;
+  if not exists (select from pg_roles where rolname='service_role') then create role service_role nologin bypassrls; end if;
+end
+$bootstrap$;
+
+create schema auth;
+create schema storage;
+create schema private;
+grant usage on schema auth,storage,private to authenticated;
+grant usage on schema storage to anon;
+create function auth.uid() returns uuid language sql stable as $$
+  select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid
+$$;
+create function public.auth_user_org() returns uuid language sql stable as $$
+  select nullif(current_setting('test.org',true),'')::uuid
+$$;
+create function public.auth_user_role() returns text language sql stable as $$
+  select current_setting('test.role',true)
+$$;
+create function public.auth_user_has_permission(text) returns boolean language sql stable as $$
+  select $1='canCreate' and current_setting('test.can_create',true)='yes'
+$$;
+create function public.auth_has_active_membership(uuid) returns boolean language sql stable as $$
+  select $1=public.auth_user_org() and auth.uid() is not null and current_setting('test.active',true)='yes'
+$$;
+create function public.chantier_visible_to_current_user(uuid,jsonb) returns boolean language sql stable as $$
+  select $1=public.auth_user_org()
+$$;
+create table storage.buckets (
+  id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]
+);
+create table storage.objects (bucket_id text, name text, metadata jsonb);
+alter table storage.objects enable row level security;
+-- An unrelated policy must not make captured videos public.
+create policy fixture_allow_all on storage.objects for all to authenticated,anon using(true) with check(true);
+grant select,insert,update,delete on storage.objects to authenticated,anon;
+create table public.chantiers(id text primary key,organization_id uuid,company_ids jsonb,unique(organization_id,id));
+create table public.site_plans(
+  id text primary key, organization_id uuid, chantier_id text, building text, level text, building_id text, level_id text,
+  uri text, file_type text, revision_code text, revision_number integer, is_latest_revision boolean default true,
+  parent_plan_id text, unique(organization_id,id)
+);
+create table public.companies(id text primary key,organization_id uuid,name text,unique(organization_id,id));
+create table public.lots(id text primary key,organization_id uuid,chantier_id text,code text,company_id text,unique(organization_id,id));
+create table public.profiles(id uuid primary key,name text);
+create table public.tenant_media_objects(
+  id uuid primary key, organization_id uuid, owner_user_id uuid, status text, content_type text,
+  actual_size bigint, deleted_at timestamptz, bucket text default 'photos', provider text default 'supabase'
+);
+create table public.reserves(
+  id text primary key, title text, description text, building text, zone text, level text, company text,
+  companies jsonb, priority text, status text, created_at text, deadline text, comments jsonb, history jsonb,
+  plan_x integer, plan_y integer, photo_uri text, responsable_nom text, chantier_id text, plan_id text,
+  lot_id text, kind text, visite_id text, linked_task_id text, photos jsonb, photo_annotations jsonb,
+  enterprise_signature text, enterprise_signataire text, enterprise_acknowledged_at text, closed_at text,
+  closed_by text, company_signatures jsonb, organization_id uuid, archived_at timestamptz,
+  archived_by text, deleted_at timestamptz, deleted_by text, building_id text, level_id text,
+  unique(organization_id,id)
+);
+create table public.photos(
+  id text primary key, comment text, location text, taken_at text, taken_by text, color_code text,
+  uri text, reserve_id text, organization_id uuid
+);
+grant select on public.profiles,public.site_plans,public.chantiers,public.companies,public.lots to authenticated;
+grant select,insert,update on public.reserves,public.photos to authenticated;
+alter table public.site_plans enable row level security;
+create policy visible_plan on public.site_plans for select to authenticated using (organization_id=public.auth_user_org());
+alter table public.reserves enable row level security;
+create policy fixture_reserves on public.reserves for all to authenticated
+  using (organization_id=public.auth_user_org()) with check (organization_id=public.auth_user_org());
+alter table public.photos enable row level security;
+create policy fixture_photos on public.photos for all to authenticated
+  using (organization_id=public.auth_user_org())
+  with check (organization_id=public.auth_user_org() and current_setting('test.photo',true)='yes');
+
+-- The actual reserve/photo transaction, retry wrapper and immutable numbering
+-- migration are reused. Only unrelated legacy triggers are placeholders.
+\ir ../migrations/20260609133000_complete_anti_loss_guardrails.sql
+alter function public.create_reserve_with_photos(jsonb,jsonb) rename to create_reserve_with_photos_unconditional_v1;
+\ir ../migrations/20260724105141_make_reserve_create_retry_insert_only.sql
+create function private.noop() returns trigger language plpgsql as $$ begin return new; end $$;
+create trigger trg_bump_reserve_version before update on public.reserves for each row execute function private.noop();
+create trigger sync_media_resource_links after insert or update on public.reserves for each row execute function private.noop();
+
+set local "request.jwt.claim.sub"='00000000-0000-4000-8000-000000000001';
+set local "test.org"='10000000-0000-4000-8000-000000000001';
+set local "test.role"='conducteur';
+set local "test.can_create"='yes';
+set local "test.active"='yes';
+set local "test.photo"='yes';
+insert into public.profiles values(auth.uid(),'Test');
+insert into public.chantiers values ('A',public.auth_user_org(),'["one","two"]'),('B',public.auth_user_org(),'[]');
+insert into public.site_plans(id,organization_id,chantier_id,building,level,building_id,level_id,uri,file_type,revision_code,revision_number)
+  values ('p',public.auth_user_org(),'A','B1','RDC','b1','l1','private','pdf','D',4);
+insert into public.companies values
+  ('one',public.auth_user_org(),'Aire'),('two',public.auth_user_org(),'Courant'),('other',public.auth_user_org(),'Offsite'),
+  ('foreign','10000000-0000-4000-8000-000000000002','Foreign');
+insert into public.lots values
+  ('hvac',public.auth_user_org(),'A','CVC','one'),('electric',public.auth_user_org(),'A','CFO','two'),
+  ('other',public.auth_user_org(),'B','CVC','two');
+insert into public.reserves(id,organization_id,chantier_id,plan_id,status,created_at)
+  values('prior',public.auth_user_org(),'A','p','closed','2026-01-01');
+\ir ../migrations/20261221154854_permanent_reserve_plan_numbers.sql
+\ir ../migrations/20261221163631_video_inspections.sql
+
+insert into storage.objects values ('inspection-videos','private/clip','{}'),('other','unrelated','{}');
+do $boundaries$
+begin
+  if not exists (select from storage.buckets where id='inspection-videos' and public=false and file_size_limit=41943040)
+    or has_table_privilege('authenticated','public.video_inspections','SELECT')
+    or has_table_privilege('authenticated','public.inspection_projects','UPDATE')
+    or has_table_privilege('authenticated','public.inspection_responsibilities','INSERT')
+    or has_function_privilege('anon','public.commit_video_inspection(uuid,integer,jsonb)','EXECUTE')
+    or has_function_privilege('authenticated','public.claim_inspection_quota(uuid,text,integer)','EXECUTE')
+    or has_function_privilege('service_role','public.commit_video_inspection(uuid,integer,jsonb)','EXECUTE')
+    then raise exception 'Unexpected inspection grants'; end if;
+end
+$boundaries$;
+set local role authenticated;
+do $opt_in$
+begin
+  if public.can_create_video_inspection('p') then raise exception 'Missing opt-in'; end if;
+  if (select count(*) from storage.objects) <> 1 or exists (select from storage.objects where bucket_id='inspection-videos')
+    then raise exception 'Incorrect storage isolation'; end if;
+  begin
+    insert into storage.objects values ('inspection-videos','unauthorized','{}');
+    raise exception 'Direct upload accepted';
+  exception when insufficient_privilege then null;
+  end;
+end
+$opt_in$;
+reset role;
+set local role service_role;
+do $quota$
+declare org uuid := '10000000-0000-4000-8000-000000000001';
+begin
+  if not public.claim_inspection_quota(org,'start',1) then raise exception 'First quota denied'; end if;
+  if public.claim_inspection_quota(org,'start',1) then raise exception 'Quota overrun'; end if;
+  for i in 1..3 loop
+    if not public.claim_inspection_quota(org,'analyze',3) then raise exception 'Analysis denied too soon'; end if;
+  end loop;
+  if public.claim_inspection_quota(org,'analyze',3) then raise exception 'Daily quota exceeded'; end if;
+end
+$quota$;
+reset role;
+do $windows$
+begin
+  if not exists (select from private.inspection_quota where action='analyze' and used=3
+      and window_start=date_trunc('day',statement_timestamp(),'UTC'))
+    or not exists (select from private.inspection_quota where action='start' and used=1
+      and window_start=date_trunc('hour',statement_timestamp(),'UTC')) then
+    raise exception 'Incorrect UTC quota windows';
+  end if;
+  update private.inspection_quota set window_start=window_start - interval '24 hours';
+  if not public.claim_inspection_quota(public.auth_user_org(),'analyze',3)
+    or not public.claim_inspection_quota(public.auth_user_org(),'start',1) then
+    raise exception 'Expired quota not renewed';
+  end if;
+  if (select count(*) from private.inspection_quota where used=1)<>2 then raise exception 'Bad renewal count'; end if;
+end
+$windows$;
+insert into public.inspection_projects(organization_id,chantier_id,enabled) values(public.auth_user_org(),'A',true);
+insert into public.tenant_media_objects(id,organization_id,owner_user_id,status,content_type,actual_size)
+  values ('a0000000-0000-4000-8000-000000000001',public.auth_user_org(),auth.uid(),'ready','image/jpeg',1800),
+         ('a0000000-0000-4000-8000-000000000002',public.auth_user_org(),auth.uid(),'ready','image/jpeg',2000);
+insert into public.video_inspections(id,organization_id,owner_id,chantier_id,plan_id,revision,status,start_data,frames,items)
+  values('b0000000-0000-4000-8000-000000000001',public.auth_user_org(),auth.uid(),'A','p','D','review',
+  '{"id":"b0000000-0000-4000-8000-000000000001","planId":"p","revision":"D","duration":36,"size":150000,"mime":"video/mp4","language":"fr","zones":[{"at":0,"x":1,"y":1,"label":"Local A"}],"allowAI":false}',
+  '{"c0000000-0000-4000-8000-000000000001":"btmedia://a0000000-0000-4000-8000-000000000001","c0000000-0000-4000-8000-000000000002":"btmedia://a0000000-0000-4000-8000-000000000002"}',
+  '[{"title":"Initial draft"}]');
+create function public.fixture_items() returns jsonb language sql immutable as $$
+  select '[
+    {"id":"c0000000-0000-4000-8000-000000000001","at":1.5,"x":2.4,"y":90.8,"zone":"Local A",
+     "title":"Gaine","description":"Fixation manquante","priority":"medium","action":"Corriger",
+     "companyId":"one","lotId":"hvac","selected":true,"confirmed":true,"deadline":"2027-01-01",
+     "photoRef":"btmedia://a0000000-0000-4000-8000-000000000001"},
+    {"id":"c0000000-0000-4000-8000-000000000002","at":34,"x":100,"y":0,"zone":"Local B",
+     "title":"Boîte","description":"Couvercle absent","priority":"high","companyId":"two","lotId":"electric",
+     "selected":true,"confirmed":true,"photoRef":"btmedia://a0000000-0000-4000-8000-000000000002"}
+  ]'::jsonb
+$$;
+create function public.expect_video_rejection(expected text,items jsonb default public.fixture_items(),version integer default 1)
+returns void language plpgsql security invoker as $$
+begin
+  begin
+    perform public.commit_video_inspection('b0000000-0000-4000-8000-000000000001',version,items);
+  exception when others then
+    if sqlstate = expected then return; end if;
+    raise;
+  end;
+  raise exception 'Expected a rejection with SQLSTATE %',expected;
+end
+$$;
+
+set local role authenticated;
+do $$ begin
+  if public.can_create_video_inspection('p') is not true then raise exception 'Opt-in not effective'; end if;
+end $$;
+set local "request.jwt.claim.sub"='00000000-0000-4000-8000-000000000002';
+select public.expect_video_rejection('42501');
+set local "request.jwt.claim.sub"='00000000-0000-4000-8000-000000000001';
+set local "test.org"='10000000-0000-4000-8000-000000000002';
+select public.expect_video_rejection('42501');
+set local "test.org"='10000000-0000-4000-8000-000000000001';
+set local "test.role"='sous_traitant';
+select public.expect_video_rejection('42501');
+set local "test.role"='conducteur';
+set local "test.can_create"='no';
+select public.expect_video_rejection('42501');
+set local "test.can_create"='yes';
+set local "test.active"='no';
+select public.expect_video_rejection('42501');
+set local "test.active"='yes';
+select public.expect_video_rejection('P0001',public.fixture_items(),2);
+select public.expect_video_rejection('22023','[]');
+select public.expect_video_rejection('22023',public.fixture_items()||public.fixture_items());
+select public.expect_video_rejection('22023',jsonb_set(public.fixture_items(),'{0,confirmed}','false'));
+select public.expect_video_rejection('22023',jsonb_set(public.fixture_items(),'{0,at}','36.1'));
+select public.expect_video_rejection('22023',jsonb_set(public.fixture_items(),'{0,x}','101'));
+select public.expect_video_rejection('22023',jsonb_set(public.fixture_items(),'{0,photoRef}',public.fixture_items()#>'{1,photoRef}'));
+select public.expect_video_rejection('42501',jsonb_set(public.fixture_items(),'{1,lotId}','"other"'));
+select public.expect_video_rejection('42501',jsonb_set(public.fixture_items(),'{1,companyId}','"other"'));
+select public.expect_video_rejection('42501',jsonb_set(public.fixture_items(),'{1,companyId}','"foreign"'));
+-- A failing gallery RLS check must roll back even the reserve insert and number.
+set local "test.photo"='no';
+select public.expect_video_rejection('42501');
+set local "test.photo"='yes';
+reset role;
+
+update public.site_plans set revision_code='E' where id='p';
+set local role authenticated;
+select public.expect_video_rejection('P0001');
+reset role;
+update public.site_plans set revision_code='D',uri='replacement' where id='p';
+set local role authenticated;
+select public.expect_video_rejection('P0001');
+reset role;
+update public.site_plans set uri='private' where id='p';
+update public.tenant_media_objects set status='pending';
+set local role authenticated;
+select public.expect_video_rejection('42501');
+reset role;
+update public.tenant_media_objects set status='ready',bucket='documents';
+set local role authenticated;
+select public.expect_video_rejection('42501');
+reset role;
+update public.tenant_media_objects set bucket='photos',provider='r2';
+set local role authenticated;
+select public.expect_video_rejection('42501');
+reset role;
+update public.tenant_media_objects set provider='supabase';
+update public.video_inspections set expires_at=now()-interval '1 minute';
+set local role authenticated;
+select public.expect_video_rejection('P0001');
+reset role;
+update public.video_inspections set expires_at=now()+interval '30 days';
+update public.inspection_projects set enabled=false;
+set local role authenticated;
+select public.expect_video_rejection('P0001');
+reset role;
+update public.inspection_projects set enabled=true;
+do $$ begin
+  if (select count(*) from public.reserves)<>1 or exists (select from public.photos)
+    or exists (select from private.video_inspection_receipts) then raise exception 'Failed batch leaked rows'; end if;
+end $$;
+
+do $immutability$
+begin
+  begin
+    update public.video_inspections set start_data=jsonb_set(start_data,'{duration}','4');
+    raise exception 'Changed capture duration';
+  exception when check_violation then null; end;
+  if not exists (select from public.video_inspections where source_ref='private') then
+    raise exception 'Source not captured';
+  end if;
+  begin
+    update public.video_inspections set source_ref='replacement';
+    raise exception 'Source was mutable';
+  exception when check_violation then null; end;
+  update public.video_inspections set start_data=jsonb_set(start_data,'{allowAI}','true');
+end
+$immutability$;
+set local role authenticated;
+do $commit$
+declare
+  result jsonb;
+  replay jsonb;
+begin
+  result:=public.commit_video_inspection('b0000000-0000-4000-8000-000000000001',1,public.fixture_items());
+  replay:=public.commit_video_inspection('b0000000-0000-4000-8000-000000000001',1,public.fixture_items());
+  if result->'replayed' is distinct from 'false'::jsonb or replay->'replayed' is distinct from 'true'::jsonb
+    or result->'created' is distinct from replay->'created' or jsonb_array_length(result->'created')<>2
+    or result#>>'{created,0,number}' is distinct from '2' or result#>>'{created,1,number}' is distinct from '3' then
+      raise exception 'Bad receipt or replay: %',result;
+  end if;
+end
+$commit$;
+reset role;
+do $results$
+begin
+  if (select count(*) from public.reserves)<>3 or (select count(*) from public.photos)<>2
+    or not exists(select from public.reserves where id='prior' and plan_number=1)
+    or not exists(select from public.reserves where plan_number=2 and company='Aire' and companies='["Aire"]'
+      and plan_x=2 and plan_y=91 and history#>>'{0,videoAt}'='1.5' and history#>>'{0,planRevision}'='D')
+    or not exists(select from public.reserves where plan_number=3 and company='Courant' and plan_x=100 and plan_y=0)
+    or not exists(select from public.video_inspections where status='committed' and version=2 and jsonb_array_length(created_reserves)=2)
+    or not exists(select from private.video_inspection_receipts where previous_items#>>'{0,title}'='Initial draft' and confirmed_items=public.fixture_items())
+    then raise exception 'Incomplete or duplicate batch'; end if;
+  begin
+    delete from public.video_inspections;
+    raise exception 'Committed inspection deleted';
+  exception when check_violation then null; end;
+  update public.video_inspections set video_deleted_at=now();
+end
+$results$;
+rollback;
+\echo 'Video inspection checks passed'
