@@ -7,6 +7,7 @@ export const COMPACT_WORKSPACE_QUERY = '(max-width: 1180px)';
 type ResponsiveWorkspaceOptions = {
   hasDetail: boolean;
   initialDetailOpen?: boolean;
+  preserveDetailOnResize?: boolean;
   forceDetailOpen?: boolean;
   detailOpen?: boolean;
   onDetailOpenChange?: (open: boolean) => void;
@@ -32,6 +33,7 @@ export function useMediaQuery(query: string, serverFallback = true) {
 export function useResponsiveWorkspaceNavigation({
   hasDetail,
   initialDetailOpen = false,
+  preserveDetailOnResize = false,
   forceDetailOpen = false,
   detailOpen: controlledDetailOpen,
   onDetailOpenChange,
@@ -47,8 +49,9 @@ export function useResponsiveWorkspaceNavigation({
   }, [controlledDetailOpen, onDetailOpenChange]);
 
   useEffect(() => {
-    if (!isCompact) setDetailOpen(false);
-  }, [isCompact, setDetailOpen]);
+    // Keep an already mounted plan and its zoom when crossing the compact breakpoint.
+    if (!isCompact) setDetailOpen(preserveDetailOnResize && hasDetail);
+  }, [isCompact, preserveDetailOnResize, hasDetail, setDetailOpen]);
 
   useEffect(() => {
     if (detailOpen && !hasDetail) setDetailOpen(false);

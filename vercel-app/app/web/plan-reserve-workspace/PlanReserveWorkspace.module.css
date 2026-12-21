@@ -434,18 +434,14 @@
 }
 
 .planRoot [data-prw-plan-preview-header] {
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 1rem;
-  margin-bottom: 0.85rem;
-  padding-bottom: 1rem;
   border-bottom: 1px solid var(--prw-border);
 }
 
 .planRoot [data-prw-plan-preview-header] h2 {
   max-width: 58rem;
-  margin-top: 0.1rem;
+  margin: 0;
   color: var(--prw-ink);
-  font-size: 1.25rem;
+  font-size: 1rem;
   font-weight: 780;
   letter-spacing: -0.02em;
   line-height: 1.25;
@@ -453,14 +449,10 @@
 
 .planRoot [data-prw-plan-preview-header] h2 + span {
   display: block;
-  margin-top: 0.35rem;
+  margin-top: 2px;
   color: var(--prw-muted);
   font-size: 0.75rem;
   line-height: 1.4;
-}
-
-.planRoot [data-prw-plan-actions] {
-  gap: 0.45rem;
 }
 
 .planRoot [data-prw-plan-actions] button,
@@ -475,32 +467,6 @@
   display: none;
 }
 
-.planRoot [data-prw-pin-guidance] {
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 1rem;
-  margin-bottom: 0.75rem;
-  padding: 0.75rem 0.9rem;
-  border: 1px solid #dfe7ef;
-  border-radius: 0.5rem;
-  background: #f8fafc;
-}
-
-.planRoot [data-prw-pin-guidance] > div:last-child {
-  min-height: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  padding: 0;
-}
-
-.planRoot [data-prw-pin-guidance] > div:last-child > span {
-  width: 2.25rem;
-  height: 2.25rem;
-  border-radius: 0.45rem;
-  background: var(--prw-orange);
-}
-
 .planRoot [data-prw-placement-banner] {
   border: 1px solid #a9c1df;
   border-radius: 0.5rem;
@@ -509,7 +475,7 @@
 }
 
 .planRoot [data-prw-plan-workarea] {
-  flex: 1 1 20rem;
+  flex: 1 1 0;
   height: auto;
   min-height: 0;
   gap: 0.75rem;
@@ -601,33 +567,12 @@
     grid-row: 2;
   }
 
-  .reserveRoot [data-prw-reserve-detail],
-  .planRoot [data-prw-plan-preview] {
+  .reserveRoot [data-prw-reserve-detail] {
     overflow: visible;
   }
 
-  .planRoot [data-prw-plan-workarea] {
-    flex: 0 0 auto;
-    height: auto;
-    min-height: clamp(24rem, 60dvh, 44rem);
-    grid-template-rows: auto auto;
-  }
-
-  .planRoot [data-prw-plan-workarea][data-reserves-open='true'],
-  .planRoot [data-prw-plan-workarea][data-reserves-open='false'] {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .planRoot [data-prw-plan-reserve-rail] {
-    width: 100%;
-    min-height: 3.75rem;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    padding: 0.55rem 0.75rem;
-  }
-
-  .planRoot [data-prw-plan-reserve-rail] span {
-    writing-mode: horizontal-tb;
-    transform: none;
+  .planRoot[data-compact-detail='true'] [data-prw-plan-preview] {
+    grid-row: 1;
   }
 }
 
@@ -674,42 +619,29 @@
   .reserveRoot [data-prw-meta] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
 
-  .planRoot [data-prw-plan-preview-header] {
+/* In landscape keep the rail beside the drawing to preserve its height. */
+@media (max-width: 539px), (max-width: 760px) and (min-height: 521px) {
+  .planRoot [data-prw-plan-workarea][data-reserves-open] {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) 48px;
   }
 
-  .planRoot [data-prw-plan-actions] {
-    justify-content: flex-start;
-  }
-
-  .planRoot [data-prw-plan-actions] > * {
-    flex: 1 1 auto;
-  }
-
-  .planRoot [data-prw-pin-guidance] {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .planRoot [data-prw-plan-workarea] {
-    flex: 0 0 auto;
-    height: auto;
-    min-height: 0;
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto;
-    overflow: visible;
-  }
-
-  .planRoot [data-prw-plan-workarea] > [data-prw-plan-canvas] {
-    min-height: 0;
-  }
-
-  .planRoot [data-prw-plan-reserves] {
-    min-height: 0;
+  .planRoot [data-prw-plan-workarea][data-reserves-open='true'] {
+    grid-template-rows: minmax(0, 1fr) minmax(0, 36%);
   }
 
   .planRoot [data-prw-plan-reserve-rail] {
-    min-height: 3.75rem;
+    width: 100%;
+    min-height: 44px;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    padding: 4px 10px;
+  }
+
+  .planRoot [data-prw-plan-reserve-rail] span {
+    writing-mode: horizontal-tb;
+    transform: none;
   }
 }
 
