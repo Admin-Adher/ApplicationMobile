@@ -745,7 +745,7 @@ function buildReserveRow(r: PdfReserveItem, idx: number, palette: ReadonlyMap<st
   const descHtml = desc ? `<div style="color:#64748b;font-size:10px;margin-top:2px">${escapeHtml(desc.length > 240 ? desc.slice(0, 240) + '…' : desc)}</div>` : '';
   return `<tr style="background:${bg}">
     <td style="text-align:center;width:36px;padding:7px 10px;vertical-align:top">
-      <span style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:${getPdfReservePinColor(r, palette)};color:#fff;font-weight:700;font-size:11px">${idx + 1}</span>
+      <span style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:${getPdfReservePinColor(r, palette)};color:#fff;font-weight:700;font-size:11px">${r.num}</span>
     </td>
     <td style="padding:7px 10px;vertical-align:top;min-width:150px"><div style="font-weight:600">${escapeHtml(r.title)}</div>${descHtml}${photoStack}</td>
     <td style="padding:7px 10px;vertical-align:top">${renderPdfReserveCompanies(r, palette, copy.noValue)}</td>
@@ -778,12 +778,12 @@ function buildPlanBlock(plan: PdfPlanItem, planReserves: PdfReserveItem[], palet
   let planImgHtml = '';
   if (plan.uri && plan.fileType !== 'pdf' && plan.fileType !== 'dxf') {
     const circles = planReserves
-      .map((r, i) => r.planX == null || r.planY == null ? '' : `
+      .map(r => r.planX == null || r.planY == null ? '' : `
         <circle cx="${r.planX}%" cy="${r.planY}%" r="10"
           fill="${getPdfReservePinColor(r, palette)}" stroke="rgba(255,255,255,0.85)" stroke-width="1.5"/>
         <text x="${r.planX}%" y="${r.planY}%"
           text-anchor="middle" dominant-baseline="central"
-          fill="#fff" font-size="9" font-weight="bold" font-family="Arial,sans-serif">${i + 1}</text>`)
+          fill="#fff" font-size="9" font-weight="bold" font-family="Arial,sans-serif">${r.num}</text>`)
       .join('');
     planImgHtml = `
       <div style="position:relative;width:100%;margin:12px 0">
@@ -797,7 +797,9 @@ function buildPlanBlock(plan: PdfPlanItem, planReserves: PdfReserveItem[], palet
       </div>`;
   }
 
-  const rows = planReserves.map((r, i) => buildReserveRow(r, i, palette, lang)).join('');
+  // Preserve the drawing order of overlapping pins. Sort only the table.
+  const rows = [...planReserves].sort((a, b) => a.num - b.num)
+    .map((r, i) => buildReserveRow(r, i, palette, lang)).join('');
 
   return `
     <div style="background:#fff;border-radius:8px;border:1px solid #e2e8f0;margin-bottom:14px;overflow:hidden">
@@ -857,7 +859,13 @@ export function buildGlobalReportHtml(payload: PdfReportPayload): string {
       const planReserves = reservesByPlan.get(plan.id) ?? [];
       if (planReserves.length === 0) continue;
       buildingReserveCount += planReserves.length;
-      planBlocks.push(buildPlanBlock(plan, planReserves, palette, lang));
+      // Validate the entire plan before interpolating numbers into HTML.
+      // Legacy clients retain their original per-plan numbering.
+      const usePins = payload.usePlanPinNumbers === true
+        && planReserves.every(r => Number.isSafeInteger(r.num) && r.num > 0)
+        && new Set(planReserves.map(r => r.num)).size === planReserves.length;
+      const numbered = usePins ? planReserves : planReserves.map((r, i) => ({ ...r, num: i + 1 }));
+      planBlocks.push(buildPlanBlock(plan, numbered, palette, lang));
     }
 
     if (buildingReserveCount === 0) continue;

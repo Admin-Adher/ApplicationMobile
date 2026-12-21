@@ -36,6 +36,8 @@ export interface PdfPlanItem {
 }
 
 export interface PdfReportPayload {
+  // Older clients send a report-wide index in num, not a per-plan pin.
+  usePlanPinNumbers?: boolean;
   chantierName: string;
   companyFilter: string | null;
   companies?: PdfCompany[];
