@@ -282,6 +282,25 @@ it('keeps the video local to BuildTrack when consent, configuration or quota is 
   }
 });
 
+it('allows a new explicit request after the daily limit resets without automatic AI work or another upload', async () => {
+  const f = fixture();
+  f.controls.analyzeQuota = false;
+  assert.equal((await f.begin(true)).status, 'failed');
+  assert.equal((await f.call('get')).error, 'ai_quota');
+  f.drafts[0].updated_at = new Date(Date.now() - 86400000).toISOString();
+  assert.equal((await f.call('get')).error, 'ai_deferred');
+  assert.equal((await f.call('list', {planId})).inspections[0].aiQuota, undefined);
+  assert.equal(f.jobs.length, 0);
+  assert.equal((await f.call('complete')).status, 'failed');
+  assert.deepEqual(f.events.quotas, ['start','analyze']);
+  f.controls.analyzeQuota = true;
+  await assert.rejects(f.call('analyze', { allowAI:false }), { code:'CONSENT' });
+  assert.equal((await f.call('analyze', { allowAI:true })).status, 'analyzing');
+  assert.equal(f.jobs.length, 1);
+  assert.equal(f.events.tickets.length, 1);
+  assert.deepEqual(f.events.quotas, ['start','analyze','analyze']);
+});
+
 it('rechecks permission at task execution and delivers only suggestions before human review', async () => {
   for (const revoked of [true, false]) {
     const f = fixture();

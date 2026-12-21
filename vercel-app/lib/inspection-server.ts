@@ -50,10 +50,18 @@ async function scope(s:Session, planId:string): Promise<Scope|null> {
   return { ...s,plan,ai:config.ai_enabled === true && isInspectionAIConfigured(),
     manualIds:Array.isArray(config.manual_company_ids) ? config.manual_company_ids : [] };
 }
+// The quota is claimed per UTC day. A previous refusal should not permanently
+// hide the explicit retry button. Only an authenticated retry claims a new slot.
+function currentError(row:Row) {
+  if (row.error === 'ai_quota' && Math.floor(Date.parse(row.updated_at)/86400000) < Math.floor(Date.now()/86400000)) {
+    return 'ai_deferred';
+  }
+  return row.error;
+}
 function info(row:Row):InspectionSummary {
   return {id:row.id,planId:row.plan_id,status:row.status,revision:row.revision,createdAt:row.created_at,
     duration:row.start_data.duration,language:row.start_data.language,count:row.items.length,
-    ...(row.error==='ai_quota' ? {aiQuota:true} : {})};
+    ...(currentError(row)==='ai_quota' ? {aiQuota:true} : {})};
 }
 async function load(s:Session,id:string):Promise<Row|null> {
   const {data,error} = await active(s).eq('id',id).maybeSingle();
@@ -175,7 +183,7 @@ async function detail(s:Scope,row:Row):Promise<InspectionDetail> {
   ]);
   if(!video.data?.signedUrl) unavailable();
   return {...info(row),version:row.version,zones:row.start_data.zones,context:ctx,
-    items:row.items,videoUrl:video.data.signedUrl,planUrl:plans[0]?.url || '',error:row.error,
+    items:row.items,videoUrl:video.data.signedUrl,planUrl:plans[0]?.url || '',error:currentError(row),
     created:row.created_reserves,aiAvailable:s.ai && row.attempts<3};
 }
 
