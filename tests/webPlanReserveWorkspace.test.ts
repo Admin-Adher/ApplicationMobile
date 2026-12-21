@@ -47,7 +47,7 @@ describe('BuildTrack web plan and reserve workspaces', () => {
     expect(css).toContain('.pin::before');
   });
 
-  it('keeps the compact PDF reader intrinsic, single-line, and responsive to viewport width', () => {
+  it('keeps the compact reader responsive to both axes without zooming on selection', () => {
     const page = read('vercel-app/app/web/page.tsx');
     const css = read('vercel-app/app/web/web.module.css');
     const workspaceCss = read('vercel-app/app/web/plan-reserve-workspace/PlanReserveWorkspace.module.css');
@@ -57,6 +57,13 @@ describe('BuildTrack web plan and reserve workspaces', () => {
     expect(reader).toContain('fitModeRef.current = \'manual\'');
     expect(reader).toContain('new ResizeObserver');
     expect(reader).toContain('shouldRefitPdfOnResize(fitModeRef.current');
+    expect(reader).toContain('previous.height, next.height');
+    expect(reader).toContain('calculatePdfFitScale(space.width, width, space.height, height)');
+    expect(reader).toContain('measureFit(cachedPreview.width, cachedPreview.height)');
+    expect(reader).toContain('image.naturalHeight');
+    expect(reader).toContain('centerPlanPoint(focusedX / 100, focusedY / 100, true)');
+    expect(reader).not.toContain('current * 1.8');
+    expect(reader).not.toContain('Math.max(0.08');
     expect(reader).toContain('observer.disconnect()');
     expect(reader).toContain('window.cancelAnimationFrame(resizeFrameRef.current)');
     expect(reader).toContain('data-web-pdf-primary-actions');
@@ -65,9 +72,17 @@ describe('BuildTrack web plan and reserve workspaces', () => {
     expect(reader).toMatch(/\{uri \? \(\s*<a[^>]*href=\{uri\}/);
     expect(reader).not.toContain('href={selectedPlan.uri}');
     expect(interaction).toContain("export type PdfZoomMode = 'fit' | 'manual'");
-    expect(css).toMatch(/@media \(max-width: 1180px\)[\s\S]*?\.plansPreviewPanel \.planCanvas \{[\s\S]*?height: auto;/);
-    expect(workspaceCss).toMatch(/@media \(max-width: 1180px\)[\s\S]*?\[data-prw-plan-workarea\] \{[\s\S]*?flex: 0 0 auto;[\s\S]*?grid-template-rows: auto auto;/);
-    expect(workspaceCss).toMatch(/@media \(max-width: 760px\)[\s\S]*?\[data-prw-plan-workarea\] \{[\s\S]*?flex: 0 0 auto;[\s\S]*?grid-template-rows: auto auto;/);
+    expect(css).toMatch(/\.plansLayout\[data-has-plan='true'\] \.planCanvas,[^{]+\{[^}]*height: 100%;[^}]*min-height: 0;/);
+    expect(css).not.toMatch(/\.plansLayout[^{]*\{[^}]*min-height: 720px;/);
+    expect(css).toContain(".plansLayout[data-library-hidden='true'] [data-prw-plan-nav]");
+    expect(page).toContain('aria-controls={planLibraryId}');
+    expect(page).toContain('aria-expanded={!libraryHidden}');
+    expect(page).toContain('hidden={libraryHidden}');
+    expect(page).toContain('preserveDetailOnResize: true');
+    expect(workspaceCss).toMatch(/\[data-prw-plan-workarea\] \{[^}]*flex: 1 1 0;[^}]*min-height: 0;/);
+    expect(workspaceCss).toMatch(/\[data-compact-detail='true'\] \[data-prw-plan-preview\] \{\s*grid-row: 1;/);
+    expect(workspaceCss).toContain('grid-template-rows: minmax(0, 1fr) 48px;');
+    expect(workspaceCss).toContain('grid-template-rows: minmax(0, 1fr) minmax(0, 36%);');
     expect(css).toMatch(/\.webPdfToolbarPrimary \{[\s\S]*?overflow-x: auto;/);
     expect(css).toMatch(/\.webPdfAnnotateControls \{[\s\S]*?position: absolute;/);
     expect(css).toMatch(/@media \(max-width: 1180px\)[\s\S]*?\.webPdfAnnotateControls \{[\s\S]*?overflow: auto;/);

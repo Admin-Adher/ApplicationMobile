@@ -860,6 +860,14 @@ const PLAN_RESERVE_WORKSPACE_COPY: Record<SupportedLang, {
     buildings: string;
     pins: string;
     newPlan: string;
+    actions: string;
+    hideList: string;
+    showList: string;
+    placePin: string;
+    pinActive: string;
+    placeHint: string;
+    createReserve: string;
+    progress: string;
     back: string;
   };
 }> = {
@@ -883,6 +891,14 @@ const PLAN_RESERVE_WORKSPACE_COPY: Record<SupportedLang, {
       buildings: 'Bâtiments',
       pins: 'Épingles',
       newPlan: 'Nouveau plan',
+      actions: 'Actions',
+      hideList: 'Masquer la liste',
+      showList: 'Afficher la liste',
+      placePin: 'Placer',
+      pinActive: 'Placement actif',
+      placeHint: 'Cliquez sur le plan pour créer une réserve. Cliquez à nouveau sur Placement actif pour annuler.',
+      createReserve: 'Créer une réserve',
+      progress: 'Avancement',
       back: 'Retour à la bibliothèque',
     },
   },
@@ -906,6 +922,14 @@ const PLAN_RESERVE_WORKSPACE_COPY: Record<SupportedLang, {
       buildings: 'Buildings',
       pins: 'Pins',
       newPlan: 'New plan',
+      actions: 'Actions',
+      hideList: 'Hide plan list',
+      showList: 'Show plan list',
+      placePin: 'Place pin',
+      pinActive: 'Placing pin',
+      placeHint: 'Click the plan to create an issue. Click Placing pin again to cancel.',
+      createReserve: 'Create issue',
+      progress: 'Progress',
       back: 'Back to the library',
     },
   },
@@ -929,6 +953,14 @@ const PLAN_RESERVE_WORKSPACE_COPY: Record<SupportedLang, {
       buildings: 'Edificios',
       pins: 'Pines',
       newPlan: 'Nuevo plano',
+      actions: 'Acciones',
+      hideList: 'Ocultar lista',
+      showList: 'Mostrar lista',
+      placePin: 'Ubicar',
+      pinActive: 'Ubicación activa',
+      placeHint: 'Pulsa en el plano para crear una reserva. Pulsa de nuevo en Ubicación activa para cancelar.',
+      createReserve: 'Crear reserva',
+      progress: 'Avance',
       back: 'Volver a la biblioteca',
     },
   },
@@ -10022,6 +10054,8 @@ function WebPdfPlan({
   const { t } = useWebI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const pageElementRef = useRef<HTMLDivElement | null>(null);
+  const zoomAnchorRef = useRef<{ x: number; y: number } | null>(null);
   const actionMenuRef = useRef<HTMLDivElement | null>(null);
   const actionMenuButtonRef = useRef<HTMLButtonElement | null>(null);
   const fullscreenButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -10030,10 +10064,9 @@ function WebPdfPlan({
   const imageRef = useRef<HTMLImageElement | null>(null);
   const fitModeRef = useRef<PdfZoomMode>('fit');
   const resizeFrameRef = useRef<number | null>(null);
-  const lastViewportWidthRef = useRef(0);
   const capturedPreviewKeyRef = useRef('');
   const capturingPreviewKeyRef = useRef('');
-  const lastFocusZoomRef = useRef('');
+  const centeredPinRef = useRef('');
   const drawingPointerRef = useRef<number | null>(null);
   const liveDrawingRef = useRef<PlanDrawing | null>(null);
   const liveDrawingFrameRef = useRef<number | null>(null);
@@ -10086,28 +10119,53 @@ function WebPdfPlan({
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const actionMenuId = useId();
 
-  const fitCachedPreviewToViewport = useCallback((width: number, height: number) => {
-    if (!width || !height || pdfPageRef.current || imageRef.current) return;
-    const viewportWidth = viewportRef.current?.clientWidth ?? Math.min(width, 900);
-    const availableWidth = Math.max(1, viewportWidth - 32);
-    const previewScale = Math.min(1, availableWidth / width);
-    setPageSize({ width: width * previewScale, height: height * previewScale });
+  // Both the preview and the final canvas occupy the content box of webPdfPage.
+  // clientWidth/Height exclude scrollbars, but still include viewport padding.
+  const readPlanSpace = useCallback(() => {
+    const viewport = viewportRef.current;
+    const element = pageElementRef.current;
+    if (!viewport || !element) return { width: 0, height: 0 };
+    const style = window.getComputedStyle(viewport);
+    const pageStyle = window.getComputedStyle(element);
+    const px = (value: string) => Number.parseFloat(value) || 0;
+    const width = viewport.clientWidth - px(style.paddingLeft) - px(style.paddingRight)
+      - px(pageStyle.borderLeftWidth) - px(pageStyle.borderRightWidth);
+    const height = viewport.clientHeight - px(style.paddingTop) - px(style.paddingBottom)
+      - px(pageStyle.borderTopWidth) - px(pageStyle.borderBottomWidth);
+    return { width: Math.floor(width), height: Math.floor(height) };
   }, []);
 
+  const measureFit = useCallback((width: number, height: number) => {
+    const space = readPlanSpace();
+    if (!(space.width > 0 && space.height > 0 && width > 0 && height > 0)) return null;
+    return calculatePdfFitScale(space.width, width, space.height, height);
+  }, [readPlanSpace]);
+
+  const currentFitScale = useCallback(() => {
+    const image = imageRef.current;
+    const original = image ? { width: image.naturalWidth, height: image.naturalHeight }
+      : pdfPageRef.current?.getViewport({ scale: 1 });
+    return original ? measureFit(original.width, original.height) : null;
+  }, [measureFit]);
+
   const fitPdfToViewport = useCallback(() => {
-    const page = pdfPageRef.current;
-    const width = imageRef.current?.naturalWidth ?? page?.getViewport({ scale: 1 }).width;
-    if (!width) return;
-    const viewportWidth = viewportRef.current?.clientWidth ?? 900;
-    const horizontalPadding = viewportRef.current
-      ? parseFloat(window.getComputedStyle(viewportRef.current).paddingLeft || '0')
-        + parseFloat(window.getComputedStyle(viewportRef.current).paddingRight || '0')
-      : 0;
-    setScale(calculatePdfFitScale(viewportWidth - horizontalPadding, width));
-  }, []);
+    if (fitModeRef.current !== 'fit') return;
+    if (pdfPageRef.current || imageRef.current) {
+      const next = currentFitScale();
+      if (next != null) setScale(next);
+      return;
+    }
+    if (!cachedPreview) return;
+    const next = measureFit(cachedPreview.width, cachedPreview.height);
+    if (next == null) return;
+    const width = cachedPreview.width * next;
+    const height = cachedPreview.height * next;
+    setPageSize(old => old.width === width && old.height === height ? old : { width, height });
+  }, [cachedPreview, currentFitScale, measureFit]);
 
   const activatePdfFit = useCallback(() => {
     fitModeRef.current = 'fit';
+    zoomAnchorRef.current = null;
     fitPdfToViewport();
   }, [fitPdfToViewport]);
 
@@ -10130,48 +10188,38 @@ function WebPdfPlan({
     setMoveMode(false);
     setMovePreview(null);
     setActionMenuOpen(false);
-    lastFocusZoomRef.current = '';
+    centeredPinRef.current = '';
+    zoomAnchorRef.current = null;
   }, [uri, isImage]);
 
   useEffect(() => {
-    if (!cachedPreview || pdfPageRef.current) return;
-    const frame = window.requestAnimationFrame(() => {
-      fitCachedPreviewToViewport(cachedPreview.width, cachedPreview.height);
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [cachedPreview, fitCachedPreviewToViewport, isFullscreen, uri]);
-
-  useEffect(() => {
     const viewport = viewportRef.current;
-    if (!viewport || typeof ResizeObserver === 'undefined') return;
-
-    lastViewportWidthRef.current = viewport.clientWidth;
-    const observer = new ResizeObserver(entries => {
-      const nextWidth = entries[0]?.contentRect.width ?? viewport.clientWidth;
-      const previousWidth = lastViewportWidthRef.current;
-      lastViewportWidthRef.current = nextWidth;
-      if (!shouldRefitPdfOnResize(fitModeRef.current, previousWidth, nextWidth)) return;
-
+    if (!viewport) return;
+    let previous = { width: 0, height: 0 };
+    const resize = () => {
+      const next = readPlanSpace();
+      const refit = shouldRefitPdfOnResize(fitModeRef.current, previous.width, next.width, previous.height, next.height);
+      previous = next;
+      if (!refit) return;
       if (resizeFrameRef.current != null) window.cancelAnimationFrame(resizeFrameRef.current);
       resizeFrameRef.current = window.requestAnimationFrame(() => {
         resizeFrameRef.current = null;
-        if (pdfPageRef.current || imageRef.current) {
-          fitPdfToViewport();
-        } else if (cachedPreview) {
-          fitCachedPreviewToViewport(cachedPreview.width, cachedPreview.height);
-        }
+        fitPdfToViewport();
       });
-    });
-
-    observer.observe(viewport);
+    };
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    if (observer) observer.observe(viewport);
+    else window.addEventListener('resize', resize);
+    resize();
     return () => {
-      observer.disconnect();
+      if (observer) observer.disconnect();
+      else window.removeEventListener('resize', resize);
       if (resizeFrameRef.current != null) {
         window.cancelAnimationFrame(resizeFrameRef.current);
         resizeFrameRef.current = null;
       }
     };
-  }, [cachedPreview, fitCachedPreviewToViewport, fitPdfToViewport, isFullscreen, uri]);
+  }, [fitPdfToViewport, readPlanSpace, isFullscreen, uri]);
 
   useEffect(() => {
     if (pendingAnnotationWrites) return;
@@ -10238,31 +10286,46 @@ function WebPdfPlan({
     };
   }, []);
 
-  useEffect(() => {
-    if (!focusedReserveId || scale == null) return;
-    const key = `${uri}:${focusedReserveId}`;
-    if (lastFocusZoomRef.current === key) return;
-    lastFocusZoomRef.current = key;
-    fitModeRef.current = 'manual';
-    setScale(value => {
-      const current = value ?? scale ?? 1;
-      return Math.min(3, Number((current * 1.8).toFixed(2)));
+  const focusedPin = focusedReserveId ? pins.find(pin => pin.reserve.id === focusedReserveId) : null;
+  const focusedX = focusedPin?.x;
+  const focusedY = focusedPin?.y;
+
+  // Use measured page coordinates, including auto margins, borders and scroll.
+  // A new pins array, a refresh or a drag must not restart a previous pan.
+  const centerPlanPoint = useCallback((x: number, y: number, animate: boolean) => {
+    const viewport = viewportRef.current;
+    const page = pageElementRef.current;
+    if (!viewport || !page || !page.clientWidth || !page.clientHeight) return;
+    const box = viewport.getBoundingClientRect();
+    const sheet = page.getBoundingClientRect();
+    const dx = sheet.left + page.clientLeft + page.clientWidth * x
+      - (box.left + viewport.clientLeft + viewport.clientWidth / 2);
+    const dy = sheet.top + page.clientTop + page.clientHeight * y
+      - (box.top + viewport.clientTop + viewport.clientHeight / 2);
+    const left = Math.max(0, Math.min(viewport.scrollWidth - viewport.clientWidth, viewport.scrollLeft + dx));
+    const top = Math.max(0, Math.min(viewport.scrollHeight - viewport.clientHeight, viewport.scrollTop + dy));
+    if (Math.abs(viewport.scrollLeft - left) < 1 && Math.abs(viewport.scrollTop - top) < 1) return;
+    viewport.scrollTo({
+      left, top,
+      behavior: animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto',
     });
-  }, [focusedReserveId, scale, uri]);
+  }, []);
 
   useEffect(() => {
-    if (!focusedReserveId || !pageSize.width || !pageSize.height || !viewportRef.current) return;
-    const pin = pins.find(item => item.reserve.id === focusedReserveId);
-    if (!pin) return;
-    const viewport = viewportRef.current;
-    const left = (pin.x / 100) * pageSize.width;
-    const top = (pin.y / 100) * pageSize.height;
-    viewport.scrollTo({
-      left: Math.max(0, left - viewport.clientWidth / 2),
-      top: Math.max(0, top - viewport.clientHeight / 2),
-      behavior: 'smooth',
-    });
-  }, [focusedReserveId, pageSize.height, pageSize.width, pins]);
+    const anchor = zoomAnchorRef.current;
+    if (!anchor || !pageSize.width || !pageSize.height) return;
+    zoomAnchorRef.current = null;
+    centerPlanPoint(anchor.x, anchor.y, false);
+  }, [pageSize, centerPlanPoint]);
+
+  useEffect(() => {
+    if (!focusedReserveId) { centeredPinRef.current = ''; return; }
+    if (focusedX == null || focusedY == null || !pageSize.width || !pageSize.height) return;
+    if (!renderReady && !cachedPreview) return;
+    if (centeredPinRef.current === focusedReserveId) return;
+    centeredPinRef.current = focusedReserveId;
+    centerPlanPoint(focusedX / 100, focusedY / 100, true);
+  }, [focusedReserveId, focusedX, focusedY, pageSize.width, pageSize.height, renderReady, cachedPreview, centerPlanPoint]);
 
   useEffect(() => {
     if (requestedPlacement || requestedCreateMode || focusedReserveId) setPageNumber(1);
@@ -10353,14 +10416,22 @@ function WebPdfPlan({
   useEffect(() => {
     if (!pdfPageRef.current && !imageRef.current) return;
     if (fitModeRef.current !== 'fit') return;
-    const frame = window.requestAnimationFrame(activatePdfFit);
+    const frame = window.requestAnimationFrame(fitPdfToViewport);
     return () => window.cancelAnimationFrame(frame);
-  }, [activatePdfFit, isFullscreen, pdfPageVersion]);
+  }, [fitPdfToViewport, isFullscreen, pdfPageVersion]);
 
   useEffect(() => {
     const page = pdfPageRef.current;
     const image = imageRef.current;
     if ((!page && !image) || scale == null || !canvasRef.current) return;
+    // Never draw a new sheet or fullscreen canvas at the previous fit first.
+    if (fitModeRef.current === 'fit') {
+      const fitted = currentFitScale();
+      if (fitted !== scale) {
+        setScale(fitted);
+        return;
+      }
+    }
     let cancelled = false;
 
     async function renderPdfPage(renderScale: number) {
@@ -10383,9 +10454,13 @@ function WebPdfPlan({
         const context = canvas.getContext('2d');
         if (!context) throw new Error('Canvas PDF indisponible');
 
-        const outputScale = Math.min(window.devicePixelRatio || 1, 2);
-        canvas.width = Math.floor(viewport.width * outputScale);
-        canvas.height = Math.floor(viewport.height * outputScale);
+        // Large scans can exceed browser canvas limits at high manual zoom.
+        // Bound only the backing store. The page, pins and drawing layer share CSS dimensions.
+        const outputScale = Math.min(window.devicePixelRatio || 1, 2,
+          8192 / viewport.width, 8192 / viewport.height,
+          Math.sqrt(16_000_000 / (viewport.width * viewport.height)));
+        canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
+        canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
         canvas.style.width = `${viewport.width}px`;
         canvas.style.height = `${viewport.height}px`;
         setPageSize({ width: viewport.width, height: viewport.height });
@@ -10699,12 +10774,32 @@ function WebPdfPlan({
     applyAnnotationSession(clearPlanDrawings(annotationSessionRef.current), true);
   }
 
-  const focusedPin = focusedReserveId ? pins.find(pin => pin.reserve.id === focusedReserveId) : null;
   const activePreview = placementPreview ?? movePreview;
   const pageAnnotations = filterPlanDrawingsByPage(annotationSession.drawings, pageNumber);
   const selectedPageAnnotation = pageAnnotations.find(drawing => drawing.id === annotationSession.selectedId) ?? null;
   const zoomReady = !loading && !error && scale != null && pageSize.width > 0 && pageSize.height > 0;
-  const zoomLabel = zoomReady && scale != null ? `${Math.round(scale * 100)}%` : '—';
+  const zoomLabel = zoomReady && scale != null
+    ? (scale < 0.0001 ? '<0.01%' : Number((scale * 100).toFixed(scale < 0.01 ? 2 : scale < 0.1 ? 1 : 0)) + '%')
+    : '—';
+
+  function changePlanZoom(direction: -1 | 1) {
+    const viewport = viewportRef.current;
+    const page = pageElementRef.current;
+    if (!viewport || !page || !scale || !page.clientWidth || !page.clientHeight) return;
+    const minimum = Math.min(0.08, (currentFitScale() ?? scale) / 2, scale);
+    const next = direction === 1 ? Math.min(3, scale * 1.25) : Math.max(minimum, scale / 1.25);
+    if (next === scale) return;
+    const box = viewport.getBoundingClientRect();
+    const sheet = page.getBoundingClientRect();
+    const cx = box.left + viewport.clientLeft + viewport.clientWidth / 2 - sheet.left - page.clientLeft;
+    const cy = box.top + viewport.clientTop + viewport.clientHeight / 2 - sheet.top - page.clientTop;
+    zoomAnchorRef.current = {
+      x: Math.max(0, Math.min(1, cx / page.clientWidth)),
+      y: Math.max(0, Math.min(1, cy / page.clientHeight)),
+    };
+    fitModeRef.current = 'manual';
+    setScale(next);
+  }
 
   function retryPdfLoad() {
     fitModeRef.current = 'fit';
@@ -10728,20 +10823,14 @@ function WebPdfPlan({
               type="button"
               aria-label={t('plans.zoomOut')}
               disabled={!zoomReady}
-              onClick={() => {
-                fitModeRef.current = 'manual';
-                setScale(value => Math.max(0.08, Number(((value ?? 1) - 0.1).toFixed(2))));
-              }}
+              onClick={() => changePlanZoom(-1)}
             >−</button>
             <strong aria-live="polite" aria-label={t('plans.zoomLevel')}>{zoomLabel}</strong>
             <button
               type="button"
               aria-label={t('plans.zoomIn')}
               disabled={!zoomReady}
-              onClick={() => {
-                fitModeRef.current = 'manual';
-                setScale(value => Math.min(3, Number(((value ?? 1) + 0.1).toFixed(2))));
-              }}
+              onClick={() => changePlanZoom(1)}
             >+</button>
           </div>
           {pageCount > 1 && (
@@ -10968,8 +11057,9 @@ function WebPdfPlan({
         onPointerCancel={finishViewportPan}
       >
         <div
+          ref={pageElementRef}
           className={styles.webPdfPage}
-          style={pageSize.width && pageSize.height ? { width: pageSize.width, height: pageSize.height } : undefined}
+          style={{ boxSizing: 'content-box', ...(pageSize.width && pageSize.height ? pageSize : {}) }}
           onClick={handlePageClick}
           aria-label={name}
           data-plan-render-state={renderReady ? 'ready' : cachedPreview ? 'preview' : 'loading'}
@@ -11105,6 +11195,7 @@ function PlansView({
   const planWorkspace = useResponsiveWorkspaceNavigation({
     hasDetail: Boolean(selectedPlan),
     initialDetailOpen: Boolean(openLinkedPlan && selectedPlan),
+    preserveDetailOnResize: true,
     forceDetailOpen: Boolean(placementReserve && selectedPlan),
   });
   const isCompactPlanView = planWorkspace.isCompact;
@@ -11120,6 +11211,9 @@ function PlansView({
   const [recentBuildingKeys, setRecentBuildingKeys] = useState<string[]>(() => readStoredStringList(WEB_RECENT_BUILDINGS_KEY));
   const [selectedPlanReserveId, setSelectedPlanReserveId] = useState<string | null>(null);
   const [planReservePanelOpen, setPlanReservePanelOpen] = useState(false);
+  const [libraryCollapsed, setLibraryCollapsed] = useState(false);
+  const planLibraryId = useId();
+  const libraryHidden = Boolean(libraryCollapsed && selectedPlan && !isCompactPlanView);
   const [planReserveNavigatorState, setPlanReserveNavigatorState] = useState(() => createPlanReserveNavigatorState('none'));
   const [focusedPlanReserveId, setFocusedPlanReserveId] = useState<string | null>(null);
   const planReservePanelId = useId();
@@ -11164,6 +11258,7 @@ function PlansView({
   }, [isCompactPlanView, mobilePlanOpen, plans.length]);
 
   useEffect(() => {
+    setLibraryCollapsed(false);
     setMobileBuildingLimit(WEB_PLAN_MOBILE_BUILDING_BATCH_SIZE);
     setCompactExpandedBuildingKey(null);
     setSelectedBuildingKey('all');
@@ -11800,6 +11895,9 @@ function PlansView({
     <div
       className={`${styles.twoCols} ${styles.plansLayout} ${workspaceStyles.planRoot}`}
       data-testid="web-plans-workspace"
+      data-has-plan={Boolean(selectedPlan)}
+      data-library-hidden={libraryHidden}
+      data-compact-detail={isCompactPlanView && mobilePlanOpen}
     >
       <WorkspacePageHeader
         eyebrow={workspaceCopy.eyebrow}
@@ -11810,11 +11908,26 @@ function PlansView({
           { label: workspaceCopy.buildings, value: planLibrary.groups.length, tone: 'orange' },
           { label: workspaceCopy.pins, value: planLibrary.pinnedCount, tone: 'green' },
         ]}
-        actions={planCanCreate ? (
-          <button type="button" data-primary="true" onClick={() => openPlanModal('create')}>
-            <WorkspaceIcon name="plus" size={19} />
-            <span>{workspaceCopy.newPlan}</span>
-          </button>
+        actions={(planCanCreate || (selectedPlan && !isCompactPlanView)) ? (
+          <>
+            {selectedPlan && !isCompactPlanView && (
+              <button
+                type="button"
+                aria-expanded={!libraryHidden}
+                aria-controls={planLibraryId}
+                onClick={() => setLibraryCollapsed(hidden => !hidden)}
+              >
+                <WorkspaceIcon name="plan" size={18} />
+                <span>{libraryHidden ? workspaceCopy.showList : workspaceCopy.hideList}</span>
+              </button>
+            )}
+            {planCanCreate && (
+              <button type="button" data-primary="true" onClick={() => openPlanModal('create')}>
+                <WorkspaceIcon name="plus" size={19} />
+                <span>{workspaceCopy.newPlan}</span>
+              </button>
+            )}
+          </>
         ) : null}
         compactDetail={isCompactPlanView && mobilePlanOpen}
       />
@@ -11831,7 +11944,13 @@ function PlansView({
           lots={(progressContext.lots ?? []).filter((row: any) => !row.chantier_id || row.chantier_id === selectedPlan.chantier_id)}
           onClose={() => { setProgressAction(null);setProgressOpen(false); if (isCompactPlanView && selectedPlan) planWorkspace.openDetail(); }} /> : null}
       {planWorkspace.showList && (
-      <section className={`${styles.panel} ${styles.plansListPanel}`} data-prw-panel data-prw-plan-nav>
+      <section
+        id={planLibraryId}
+        hidden={libraryHidden}
+        className={`${styles.panel} ${styles.plansListPanel}`}
+        data-prw-panel
+        data-prw-plan-nav
+      >
         <div className={styles.buildingRailHeaderWeb} data-prw-plan-nav-header>
           <div>
             <span>{t('plans.buildings')}</span>
@@ -12065,16 +12184,23 @@ function PlansView({
           <>
             <div className={`${styles.sectionHeader} ${styles.planPreviewHeader}`} data-prw-plan-preview-header>
               <div className={styles.planPreviewTitle}>
-                <p className={styles.eyebrow}>{selectedPlan.file_type ?? 'plan'}</p>
-                <h2>{selectedPlan.name}</h2>
+                <h2 title={selectedPlan.name}>{selectedPlan.name}</h2>
                 <span>{[getPlanBuildingName(selectedPlan), getPlanLevelName(selectedPlan), selectedPlan.revision_code].filter(Boolean).join(' · ')}</span>
               </div>
               <div className={styles.planHeaderActions} data-prw-plan-actions>
-                {progressContext && canTrackPdfPlan(selectedPlan) ? <button type="button" className={styles.planActionPrimary} onClick={() => {setProgressAction(null);setProgressOpen(true);}}><span>Avancement</span></button> : null}
+                {progressContext && canTrackPdfPlan(selectedPlan) ? (
+                  <button type="button" className={styles.planActionPrimary} title={workspaceCopy.progress}
+                    onClick={() => { setProgressAction(null); setProgressOpen(true); }}>
+                    <WorkspaceIcon name="check" size={18} />
+                    <span>{workspaceCopy.progress}</span>
+                  </button>
+                ) : null}
                 {planCanExport ? (
                   <button
                     type="button"
                     className={styles.planActionPrimary}
+                    data-prw-export
+                    title="PDF"
                     onClick={() => setPlansPdfOpen(true)}
                     disabled={!selectedPlan || exportableProjectReserves.length === 0}
                   >
@@ -12083,13 +12209,26 @@ function PlansView({
                   </button>
                 ) : null}
                 {planCanCreate ? (
-                  <button type="button" className={styles.planActionPrimary} onClick={() => onCreateReserve(selectedPlan)}>
-                    <WorkspaceIcon name="plus" size={18} />
-                    <span>Créer une réserve</span>
-                  </button>
+                  <>
+                    <button type="button" className={styles.planActionPrimary} title={workspaceCopy.createReserve}
+                      onClick={() => onCreateReserve(selectedPlan)}>
+                      <WorkspaceIcon name="plus" size={18} />
+                      <span>{workspaceCopy.createReserve}</span>
+                    </button>
+                    <button type="button" className={styles.planActionSecondary}
+                      aria-pressed={pinCreateMode}
+                      title={pinCreateMode ? workspaceCopy.placeHint : workspaceCopy.placePin}
+                      onClick={() => {
+                        setPinCreateMode(active => !active);
+                        setFocusedPlanReserveId(null);
+                      }}>
+                      <WorkspaceIcon name="pin" size={18} />
+                      <span>{pinCreateMode ? workspaceCopy.pinActive : workspaceCopy.placePin}</span>
+                    </button>
+                  </>
                 ) : null}
                 {selectedPlanResolvedUri ? (
-                  <a className={styles.planActionSecondary} href={selectedPlanResolvedUri} target="_blank" rel="noreferrer">
+                  <a className={styles.planActionSecondary} title={t('plans.openFile')} href={selectedPlanResolvedUri} target="_blank" rel="noreferrer">
                     <WorkspaceIcon name="document" size={18} />
                     <span>{t('plans.openFile')}</span>
                   </a>
@@ -12100,11 +12239,12 @@ function PlansView({
                       type="button"
                       className={styles.planActionMenuButton}
                       data-prw-more-action
+                      title={workspaceCopy.actions}
                       aria-expanded={planActionsOpen}
                       onClick={() => setPlanActionsOpen(value => !value)}
                     >
                       <WorkspaceIcon name="more" size={19} />
-                      <span>Actions</span>
+                      <span>{workspaceCopy.actions}</span>
                     </button>
                     {planActionsOpen && (
                       <div className={styles.planActionMenu}>
@@ -12142,28 +12282,8 @@ function PlansView({
                 ) : null}
               </div>
             </div>
-            {planCanCreate && (
-              <div className={styles.pinToolbar} data-prw-pin-guidance>
-                <div className={styles.pinToolbarIntro}>
-                  <strong>Créer une réserve épinglée</strong>
-                  <span>Activez le placement, puis touchez l’endroit exact sur le plan.</span>
-                </div>
-                <button
-                  type="button"
-                  className={`${styles.pinToolbarAction} ${pinCreateMode ? styles.pinToolbarActionActive : ''}`}
-                  aria-pressed={pinCreateMode}
-                  onClick={() => {
-                    setPinCreateMode(active => !active);
-                    setFocusedPlanReserveId(null);
-                  }}
-                >
-                  <span><WorkspaceIcon name="pin" size={21} /></span>
-                  <div>
-                    <strong>{pinCreateMode ? 'Touchez le plan' : 'Placer une réserve'}</strong>
-                    <small>{pinCreateMode ? 'Le prochain toucher ouvre le formulaire.' : 'Aucun toucher ne crée de réserve tant que ce mode est inactif.'}</small>
-                  </div>
-                </button>
-              </div>
+            {planCanCreate && pinCreateMode && (
+              <p className={styles.planPlacementHint} role="status">{workspaceCopy.placeHint}</p>
             )}
             {placementActive && (
               <div className={styles.planPlacementBanner} data-prw-placement-banner>

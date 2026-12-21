@@ -9,22 +9,35 @@ export type PlanCanvasTapIntent =
   | 'create-reserve'
   | 'none';
 
-export function calculatePdfFitScale(viewportWidth: number, pageWidth: number) {
-  if (!Number.isFinite(viewportWidth) || !Number.isFinite(pageWidth) || viewportWidth <= 0 || pageWidth <= 0) {
-    return 1;
-  }
-  return Number(Math.min(1.2, Math.max(0.08, viewportWidth / pageWidth)).toFixed(3));
+export function calculatePdfFitScale(
+  viewportWidth: number,
+  pageWidth: number,
+  viewportHeight?: number,
+  pageHeight?: number,
+) {
+  if (![viewportWidth, pageWidth].every(value => Number.isFinite(value) && value > 0)) return 1;
+  const widthScale = viewportWidth / pageWidth;
+  if (viewportHeight === undefined || pageHeight === undefined) return Math.min(1.2, widthScale);
+  if (![viewportHeight, pageHeight].every(value => Number.isFinite(value) && value > 0)) return 1;
+  // Keep the full precision for layout. A minimum scale or rounded percentage
+  // can introduce a scrollbar even on a page that should fit exactly.
+  return Math.min(1.2, widthScale, viewportHeight / pageHeight);
 }
 
 export function shouldRefitPdfOnResize(
   mode: PdfZoomMode,
   previousWidth: number,
   nextWidth: number,
+  previousHeight = 1,
+  nextHeight = 1,
 ) {
   return mode === 'fit'
     && Number.isFinite(nextWidth)
+    && Number.isFinite(nextHeight)
     && nextWidth > 0
-    && Math.round(previousWidth) !== Math.round(nextWidth);
+    && nextHeight > 0
+    && (Math.round(previousWidth) !== Math.round(nextWidth)
+      || Math.round(previousHeight) !== Math.round(nextHeight));
 }
 
 export function resolvePlanCanvasTapIntent({
