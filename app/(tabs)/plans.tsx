@@ -1716,7 +1716,7 @@ export default function PlansScreen() {
           output,
           exportT,
           pdfLocale,
-          currentPlan.annotations ?? [],
+          currentPlan?.annotations ?? [],
         );
       }
       setPdfModalVisible(false);
