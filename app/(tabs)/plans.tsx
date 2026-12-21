@@ -33,7 +33,7 @@ import { genId, formatDateFR } from '@/lib/utils';
 import { loadFileAsDataUrl, loadPhotoAsDataUrl, loadPhotoAsDataUrlForPdf, preRenderPdfPageToDataUrl, preRenderPlanImageWithAnnotationsToDataUrl, exportPDF as exportPDFHelper, printPDF as printPDFHelper, escapeHtml } from '@/lib/pdfBase';
 import { generateAndSendPdfReport } from '@/lib/email/client';
 import { compareLevels } from '@/lib/reserveUtils';
-import { nativePlanNumbers, nativeReportNumbers } from '@/lib/nativeReportPins';
+import { nativePlanNumbers, nativeReportNumbers, numberAfterPlacement, hasPendingPlanNumbers, pendingPlanNumberMessage } from '@/lib/nativeReportPins';
 import { parseDxf, DxfParseResult } from '@/lib/dxfParser';
 import { openChantierSwitcher } from '@/components/ChantierSwitcherSheet';
 import QRCodeDisplay from '@/components/QRCodeDisplay';
@@ -98,7 +98,7 @@ interface PinCluster {
   items: Reserve[];
   dominantStatus: string;
   dominantCompany: string;
-  number: number;
+  number: number | '…';
 }
 
 function computeClusters(reserves: Reserve[], scale: number, numberMap: Map<string, number>, focusedId?: string | null): PinCluster[] {
@@ -150,7 +150,7 @@ function computeClusters(reserves: Reserve[], scale: number, numberMap: Map<stri
         (STO[cur.status] ?? 9) < (STO[prev.status] ?? 9) ? cur : prev
       );
       const dominantCompany = getClusterCompanyKey(group);
-      clusters.push({ cx, cy, items: group, dominantStatus: dominant.status, dominantCompany, number: numberMap.get(r.id) ?? clusters.length + 1 });
+      clusters.push({ cx, cy, items: group, dominantStatus: dominant.status, dominantCompany, number: numberMap.get(r.id) ?? '…' });
     }
   }
   if (focusedPin) {
@@ -160,7 +160,7 @@ function computeClusters(reserves: Reserve[], scale: number, numberMap: Map<stri
       items: [focusedPin],
       dominantStatus: focusedPin.status,
       dominantCompany: getClusterCompanyKey([focusedPin]),
-      number: numberMap.get(focusedPin.id) ?? clusters.length + 1,
+      number: numberMap.get(focusedPin.id) ?? '…',
     });
   }
   return clusters;
@@ -294,7 +294,7 @@ async function exportPlanPDF(
   const pinData = pinsWithCoords.map(r => ({
     pctX: r.planX!,
     pctY: r.planY!,
-    n: numberMap.get(r.id) ?? 0,
+    n: numberMap.get(r.id) ?? '…',
     color: getPdfReservePinColor(r, companyPalette),
   }));
 
@@ -307,7 +307,7 @@ async function exportPlanPDF(
 
   const tableReserves = [...reserves].sort((a, b) => (numberMap.get(a.id) ?? Infinity) - (numberMap.get(b.id) ?? Infinity));
   const rowsAndPhotos = await Promise.all(tableReserves.map(async (r) => {
-    const n = numberMap.get(r.id) ?? '-';
+    const n = numberMap.get(r.id) ?? '…';
     const color = getPdfReservePinColor(r, companyPalette);
     const companyLabel = renderPdfReserveCompanies(r, companyPalette);
     const rawPhotos = getReservePdfPhotos(r);
@@ -613,7 +613,7 @@ async function exportGlobalReport(
         const pinsWithCoords = planReserves.filter(r => r.planX != null && r.planY != null);
         const circles = pinsWithCoords.map(r => {
           const color = getPdfReservePinColor(r, companyPalette);
-          const n = numberMap.get(r.id) ?? '-';
+          const n = numberMap.get(r.id) ?? '…';
           return (
             `<circle cx="${r.planX}%" cy="${r.planY}%" r="${PIN_R_G}" fill="${color}" stroke="rgba(255,255,255,0.85)" stroke-width="1.5"/>` +
             `<text x="${r.planX}%" y="${r.planY}%" text-anchor="middle" dominant-baseline="central" fill="#fff" font-size="${PIN_FONT_G}" font-weight="bold" font-family="Arial,sans-serif">${n}</text>`
@@ -681,7 +681,7 @@ async function exportGlobalReport(
       const MAX_PHOTOS_GLOBAL = maxPhotosPerReserve;
       const tableReserves = [...planReserves].sort((a, b) => (numberMap.get(a.id) ?? Infinity) - (numberMap.get(b.id) ?? Infinity));
       const rows = (await Promise.all(tableReserves.map(async r => {
-        const n = numberMap.get(r.id) ?? '-';
+        const n = numberMap.get(r.id) ?? '…';
         const color = getPdfReservePinColor(r, companyPalette);
         const statusColor = STATUS_COLORS[r.status] ?? '#6b7280';
         const priorityColor = PRIORITY_COLORS[r.priority] ?? '#6b7280';
@@ -739,9 +739,7 @@ async function exportGlobalReport(
   let orphanSectionHtml = '';
   if (orphanReserves.length > 0) {
     const MAX_PHOTOS_ORPHAN = maxPhotosPerReserve;
-    const orphanRows = (await Promise.all(orphanReserves.map(async (r, i) => {
-      const n = i + 1;
-      const color = getPdfReservePinColor(r, companyPalette);
+    const orphanRows = (await Promise.all(orphanReserves.map(async r => {
       const statusColor = STATUS_COLORS[r.status] ?? '#6b7280';
       const priorityColor = PRIORITY_COLORS[r.priority] ?? '#6b7280';
       const companyLabel = renderPdfReserveCompanies(r, companyPalette);
@@ -758,7 +756,7 @@ async function exportGlobalReport(
         },
       );
       return `<tr class="obs-row">
-        <td style="text-align:center;width:36px;"><span style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:${color};color:#fff;font-weight:700;font-size:11px;">${n}</span></td>
+        <td style="text-align:center;font-weight:700;">${escapeHtml(r.id)}</td>
         <td style="min-width:150px;"><div style="font-weight:600;">${escapeHtml(r.title)}</div>${photoStack}</td>
         <td>${companyLabel}</td>
         <td>${escapeHtml(r.building || '-')}</td>
@@ -901,7 +899,7 @@ ${orphanSectionHtml}
 }
 
 export default function PlansScreen() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { exportLanguage, setExportLanguage } = useLanguage();
   const exportT = useMemo(() => getExportTranslator(exportLanguage) as unknown as TFunc, [exportLanguage]);
   const pdfLocale = useMemo(() => localeForExportLanguage(exportLanguage), [exportLanguage]);
@@ -1585,7 +1583,7 @@ export default function PlansScreen() {
     //  - réserves clôturées (statut 'closed') : masquées par défaut, mais
     //    affichées si l'utilisateur sélectionne explicitement le filtre
     //    "Clôturé" ou lorsqu'un focus direct cible cette réserve
-    //  - réserves supprimées : déjà absentes (suppression définitive en BD)
+    //  - réserves supprimées : écartées dès la mise à la corbeille
     let list = reserves.filter(r => r.planId === currentPlanId && (!r.archivedAt || r.id === focusedPinId));
     if (statusFilter !== 'closed') {
       list = list.filter(r => r.status !== 'closed' || r.id === focusedPinId);
@@ -1598,15 +1596,7 @@ export default function PlansScreen() {
     }
     return list;
   }, [reserves, currentPlanId, isSousTraitant, sousTraitantCompanyName, statusFilter, focusedPinId]);
-  const pinNumberMap = useMemo(() => {
-    const map = nativePlanNumbers(allPlanReserves);
-    // Pastille provisoire du mode placement : numéro suivant (celui qu'elle
-    // recevra une fois validée) plutôt qu'un « ? » disgracieux.
-    if (placementReserveId && !map.has(placementReserveId)) {
-      map.set(placementReserveId, allPlanReserves.length + 1);
-    }
-    return map;
-  }, [allPlanReserves, placementReserveId]);
+  const pinNumberMap = useMemo(() => nativePlanNumbers(allPlanReserves), [allPlanReserves]);
 
   const planReserves = useMemo(() => {
     let list = allPlanReserves;
@@ -1633,6 +1623,7 @@ export default function PlansScreen() {
     const draftPin: Reserve = {
       ...placementReserve,
       planId: currentPlanId,
+      planNumber: numberAfterPlacement(placementReserve, currentPlanId),
       planX: placementDraftOnPlan.x,
       planY: placementDraftOnPlan.y,
     };
@@ -1688,8 +1679,8 @@ export default function PlansScreen() {
   );
 
   const getGlobalPinNumbers = useCallback(
-    () => nativeReportNumbers(chantierReserves, currentPlanId, pinNumberMap, statusFilter === 'closed'),
-    [chantierReserves, currentPlanId, pinNumberMap, statusFilter],
+    () => nativeReportNumbers(chantierReserves),
+    [chantierReserves],
   );
 
   const enrichReservesForPdf = useCallback(
@@ -1874,6 +1865,10 @@ export default function PlansScreen() {
         return true;
       });
 
+      if (hasPendingPlanNumbers(filteredReserves)) {
+        Alert.alert(t('plansScreen.alerts.unsyncedItemsTitle'), pendingPlanNumberMessage(i18n.resolvedLanguage ?? i18n.language));
+        return;
+      }
       const localOnlyPhotoCount = countLocalOnlyReservePhotos(filteredReserves);
       const localOnlyPlanCount = chantierPlans.filter(p => p.uri && !isRemotePdfAssetUri(p.uri)).length;
       if (localOnlyPhotoCount > 0 || localOnlyPlanCount > 0) {
@@ -1894,12 +1889,12 @@ export default function PlansScreen() {
       }
 
       const numbers = getGlobalPinNumbers();
-      let orphanNumber = 0;
       const reservesPayload = filteredReserves.map(r => {
         const remotePhotos = getRemoteReservePhotosForPdf(r, 2);
         return {
           id: r.id,
-          num: r.planId ? numbers.get(r.id)! : ++orphanNumber,
+          num: r.planId ? numbers.get(r.id)! : 0,
+          planNumber: r.planId ? numbers.get(r.id) : undefined,
           title: r.title,
           company: r.company ?? '',
           companies: r.companies,
@@ -1979,7 +1974,7 @@ export default function PlansScreen() {
     } finally {
       setGlobalReportEmailLoading(false);
     }
-  }, [globalReportEmailTo, getGlobalPinNumbers, globalReportPreviewCount, chantierReserves, chantierPlans, globalReportCompany, globalReportStatusFilter, activeChantier, enrichReservesForPdf, exportLanguage, t, commonReserveText]);
+  }, [globalReportEmailTo, i18n, getGlobalPinNumbers, globalReportPreviewCount, chantierReserves, chantierPlans, globalReportCompany, globalReportStatusFilter, activeChantier, enrichReservesForPdf, exportLanguage, t, commonReserveText]);
 
   const pinSize = Math.max(isTablet ? 11 : 9, Math.min(isTablet ? 18 : 14, Math.round((isTablet ? 15 : 11) * pinSizeScale)));
   const clusterSize = Math.max(isTablet ? 18 : 15, Math.min(isTablet ? 28 : 22, Math.round((isTablet ? 23 : 18) * pinSizeScale)));
@@ -2476,6 +2471,7 @@ export default function PlansScreen() {
     updateReserveFields({
       ...placementReserve,
       planId: placementDraftOnPlan.planId,
+      planNumber: numberAfterPlacement(placementReserve, placementDraftOnPlan.planId),
       planX: Math.round(placementDraftOnPlan.x),
       planY: Math.round(placementDraftOnPlan.y),
     });
@@ -2749,7 +2745,7 @@ export default function PlansScreen() {
         style: 'destructive',
         onPress: () => {
           linkedReserves.forEach(r => {
-            updateReserveFields({ ...r, planId: undefined, planX: undefined, planY: undefined });
+            updateReserveFields({ ...r, planId: undefined, planNumber: null, planX: undefined, planY: undefined });
           });
           deleteSitePlan(currentPlanId);
           setDxfData(prev => {
@@ -3517,7 +3513,7 @@ export default function PlansScreen() {
                 <View style={styles.pinSizeRow}>
                   {focusedPinId && (
                     <Text style={{ fontSize: 10, color: '#FBBF24', fontFamily: 'Inter_600SemiBold', marginRight: 2 }}>
-                      #{pinNumberMap.get(focusedPinId) ?? '?'}
+                      #{pinNumberMap.get(focusedPinId) ?? '…'}
                     </Text>
                   )}
                   {(() => {
@@ -3934,7 +3930,7 @@ export default function PlansScreen() {
 
                   {draggingPinId && (() => {
                     const reserve = reserves.find(r => r.id === draggingPinId);
-                    const num = pinNumberMap.get(draggingPinId) ?? '?';
+                    const num = pinNumberMap.get(draggingPinId) ?? '…';
                     const color = getReservePinColor(reserve, companies);
                     const sz = getPinDisplaySize(draggingPinId, pinSize);
                     const half = sz / 2;
@@ -4097,7 +4093,7 @@ export default function PlansScreen() {
                   <ScrollView contentContainerStyle={styles.tabletDetailContent} showsVerticalScrollIndicator={false}>
                     <View style={styles.tabletDetailHeaderRow}>
                       <View style={[styles.pinBadge, { backgroundColor: getReservePinColor(detailReserve, companies), width: 40, height: 40, borderRadius: 20, marginRight: 10 }]}>
-                        <Text style={[styles.pinBadgeText, { fontSize: 16 }]}>{pinNumberMap.get(detailReserve.id) ?? '—'}</Text>
+                        <Text style={[styles.pinBadgeText, { fontSize: 16 }]}>{pinNumberMap.get(detailReserve.id) ?? '…'}</Text>
                       </View>
                       <Text style={styles.tabletDetailTitle} numberOfLines={3}>{detailReserve.title}</Text>
                     </View>
@@ -4172,7 +4168,7 @@ export default function PlansScreen() {
                     renderItem={({ item: r }) => (
                       <TouchableOpacity style={[styles.reserveRow, highlightedReserveId === r.id && styles.tabletReserveRowSelected]} onPress={() => { setHighlightedReserveId(r.id); setPanelView('detail'); }} activeOpacity={0.75} accessibilityLabel={t('plansUi.reserveAccessibility', { title: r.title })}>
                         <View style={[styles.pinBadge, { backgroundColor: getReservePinColor(r, companies), width: 34, height: 34, borderRadius: 17 }]}>
-                          <Text style={styles.pinBadgeText}>{pinNumberMap.get(r.id) ?? '—'}</Text>
+                          <Text style={styles.pinBadgeText}>{pinNumberMap.get(r.id) ?? '…'}</Text>
                         </View>
                         <View style={styles.reserveInfo}>
                           <Text style={styles.reserveTitle} numberOfLines={2}>{r.title}</Text>
@@ -4538,7 +4534,7 @@ export default function PlansScreen() {
                           {checked && <Ionicons name="checkmark" size={12} color="#fff" />}
                         </View>
                         <View style={[styles.pdfPinBadge, { backgroundColor: getReservePinColor(r, companies) }]}>
-                          <Text style={styles.pdfPinBadgeText}>{num ?? '—'}</Text>
+                          <Text style={styles.pdfPinBadgeText}>{num ?? '…'}</Text>
                         </View>
                         <View style={{ flex: 1 }}>
                           <Text style={styles.pdfPickRowText} numberOfLines={1}>{r.title}</Text>
@@ -4684,7 +4680,7 @@ export default function PlansScreen() {
             <TouchableOpacity activeOpacity={1} style={styles.modalCard} onPress={() => {}}>
               <View style={styles.modalHeader}>
                 <View style={[styles.modalPin, { backgroundColor: getReservePinColor(selected, companies) }]}>
-                  <Text style={styles.modalPinText}>{pinNumberMap.get(selected.id) ?? '#'}</Text>
+                  <Text style={styles.modalPinText}>{pinNumberMap.get(selected.id) ?? '…'}</Text>
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.modalTitle} numberOfLines={2}>{selected.title}</Text>

@@ -6,6 +6,7 @@ import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { useNetwork } from '@/context/NetworkContext';
 import { queryKeys } from '@/lib/queryKeys';
+import { RESERVES_CACHE_KEY } from '@/lib/cacheKeys';
 import { toChantier, toSitePlan } from '@/lib/mappers';
 import { Chantier, SitePlan, Channel, Reserve } from '@/constants/types';
 import { uploadLocalPhotosInPayload } from '@/lib/storage';
@@ -715,13 +716,16 @@ export function useChantiers() {
   }, [queryClient, user, isOnlineRef, enqueueOperation]);
 
   const migrateReservesToPlan = useCallback(async (fromPlanId: string, toPlanId: string): Promise<number> => {
-    const reserves = queryClient.getQueryData<any[]>(queryKeys.reserves()) ?? [];
+    if (fromPlanId === toPlanId) return 0;
+    const reserves = queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [];
     const toMigrate = reserves.filter(r => r.planId === fromPlanId && r.status !== 'closed');
     if (toMigrate.length === 0) return 0;
-    const migrated = toMigrate.map(r => ({ ...r, planId: toPlanId }));
-    queryClient.setQueryData<any[]>(queryKeys.reserves(), old =>
-      (old ?? []).map(r => { const m = migrated.find(x => x.id === r.id); return m ?? r; })
+    const migrated = toMigrate.map(r => ({ ...r, planId: toPlanId, planNumber: null }));
+    const byId = new Map(migrated.map(r => [r.id, r] as const));
+    const next = queryClient.setQueryData<Reserve[]>(queryKeys.reserves(), old =>
+      (old ?? []).map(r => byId.get(r.id) ?? r)
     );
+    if (next) void writeCache(RESERVES_CACHE_KEY, next, userId);
     const queueReserveMove = (r: any) => enqueueOperation({
       table: 'reserves',
       op: 'update',
@@ -743,13 +747,16 @@ export function useChantiers() {
           console.warn('[sync] migrateReservesToPlan errors:', failed.map((res: any) => res.error?.message).join('; '));
           failed.forEach((res: any) => queueReserveMove(res.reserve));
         }
+        if (failed.length < migrated.length && activeUserIdRef.current === userId) {
+          void queryClient.invalidateQueries({ queryKey: queryKeys.reserves(), refetchType: 'active' });
+        }
       }).catch((error: any) => {
         console.warn('[sync] migrateReservesToPlan error:', error?.message ?? error);
         migrated.forEach(queueReserveMove);
       });
     }
     return migrated.length;
-  }, [queryClient, isOnlineRef, enqueueOperation]);
+  }, [queryClient, isOnlineRef, enqueueOperation, userId]);
 
   // Synchronisation temps réel : rechargement automatique quand un chantier change
   useEffect(() => {

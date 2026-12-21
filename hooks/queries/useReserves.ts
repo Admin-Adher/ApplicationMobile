@@ -7,6 +7,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useNetwork } from '@/context/NetworkContext';
 import { queryKeys } from '@/lib/queryKeys';
 import { toReserve } from '@/lib/mappers';
+import { numberForPlacement, readReservePages, syncPendingPlanNumbers } from '@/lib/reservePlanSync';
 import { Reserve, ReserveStatus, Comment } from '@/constants/types';
 import { genId } from '@/lib/utils';
 import { genReserveId, toIsoDeadline } from '@/lib/reserveUtils';
@@ -339,12 +340,14 @@ export function useReserves() {
 
       // Try online fetch; merge with cache to keep local-only (offline-created) items.
       try {
-        let q = ((supabase as any).from('reserves') as any).select('*').order('created_at', { ascending: false });
-        if (user!.role !== 'super_admin' && user!.organizationId) {
-          q = q.eq('organization_id', user!.organizationId);
-        }
-        const { data, error } = await q;
-        if (error) throw error;
+        const data = await readReservePages(async (from, to) => {
+          let q = (supabase as any).from('reserves').select('*', { count: 'exact' })
+            .order('created_at', { ascending: false }).order('id', { ascending: true });
+          if (user!.role !== 'super_admin' && user!.organizationId) {
+            q = q.eq('organization_id', user!.organizationId);
+          }
+          return await q.range(from, to);
+        });
         const currentQueue = queueRef.current ?? [];
         const pendingDeletePayloads = pendingReserveDeletionPayloads(currentQueue);
         const fresh = ((data ?? []).map(toReserve) as Reserve[])
@@ -359,7 +362,9 @@ export function useReserves() {
             };
           });
         const pendingIds = pendingIdsForTable(currentQueue, 'reserves');
-        const merged = mergeWithCache<Reserve>(fresh, cached, pendingIds, { queueLoaded });
+        const merged = syncPendingPlanNumbers(
+          mergeWithCache<Reserve>(fresh, cached, pendingIds, { queueLoaded }), fresh, pendingIds,
+        );
         await writeCache(RESERVES_CACHE_KEY, merged, userId);
         clearServerRetry();
         return merged;
@@ -406,6 +411,7 @@ export function useReserves() {
     const orgId = user?.organizationId ?? null;
     const reserve: Reserve = {
       ...r,
+      planNumber: null,
       title: r.title.trim(),
       description: getReserveDescriptionText(r.description, r.title, ''),
     };
@@ -754,6 +760,7 @@ export function useReserves() {
       .find(item => item.id === r.id) ?? null;
     const reserve: Reserve = {
       ...r,
+      planNumber: numberForPlacement(r, previousReserve),
       title: r.title.trim(),
       description: getReserveDescriptionText(r.description, r.title, ''),
     };
@@ -763,6 +770,12 @@ export function useReserves() {
     persist(queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? []);
     const payload = reserveUpdatePayload(reserve);
     const previousPayload = previousReserve ? reserveUpdatePayload(previousReserve) : null;
+    // Direct updates do not pass through the queue's end-of-pass refetch.
+    const refreshPlacement = () => {
+      if (reserve.planId && reserve.planNumber == null) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.reserves(), refetchType: 'active' });
+      }
+    };
     const queuePendingCreatePatch = (patch: Record<string, any>) => {
       const changedPatch = previousPayload
         ? Object.fromEntries(Object.entries(patch).filter(([key, value]) =>
@@ -882,6 +895,7 @@ export function useReserves() {
               },
             });
           }
+          refreshPlacement();
           return;
         }
         if (!rpcResult.error || !isReserveMutationRpcUnavailable(rpcResult.error)) {
@@ -897,6 +911,8 @@ export function useReserves() {
       if (error) {
         console.warn('[sync] updateReserve error, queuing for retry:', error.message);
         queuePatch(prep.data!);
+      } else {
+        refreshPlacement();
       }
     }
   }, [queryClient, userId, isOnlineRef, enqueueOperation, persist, applyUploadedPhotoPayload]);

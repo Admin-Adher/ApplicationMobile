@@ -297,7 +297,7 @@ function buildMobileHtml(
       planX: r.planX,
       planY: r.planY,
       color: getReservePinColor(r, companies),
-      num: pinMap.get(r.id) ?? '?',
+      num: pinMap.get(r.id) ?? '…',
       size: Math.max(8, Math.round(pinSize * (pinSizes[r.id] ?? 1.0))),
     }));
 
@@ -308,7 +308,7 @@ function buildMobileHtml(
       planX: r.planX,
       planY: r.planY,
       color: getReservePinColor(r, companies),
-      num: pinMap.get(r.id) ?? '?',
+      num: pinMap.get(r.id) ?? '…',
       size: Math.max(8, Math.round(pinSize * (pinSizes[r.id] ?? 1.0))),
     }));
 
@@ -1625,7 +1625,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
       .map(r => ({
         id: r.id, planX: r.planX, planY: r.planY,
         color: getReservePinColor(r, companies),
-        num: pinNumberMap.get(r.id) ?? '?',
+        num: pinNumberMap.get(r.id) ?? '…',
         size: Math.max(8, Math.round(pinSize * (pinSizes[r.id] ?? 1.0))),
       }));
     const ghostData = ghostReserves
@@ -1634,7 +1634,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
         id: r.id,
         planX: r.planX, planY: r.planY,
         color: getReservePinColor(r, companies),
-        num: pinNumberMap.get(r.id) ?? '?',
+        num: pinNumberMap.get(r.id) ?? '…',
         size: Math.max(8, Math.round(pinSize * (pinSizes[r.id] ?? 1.0))),
       }));
     inject(`window.updatePins(${serializeForInlineScript(pinsData)},${serializeForInlineScript(ghostData)});`);
@@ -2927,7 +2927,7 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
             )}
             {cw > 0 && ghostPinsOnPage.map(r => {
               const col = getReservePinColor(r, companies);
-              const num = pinNumberMap.get(r.id) ?? '?';
+              const num = pinNumberMap.get(r.id) ?? '…';
               const sz = Math.max(8, Math.round(pinSize * (pinSizes[r.id] ?? 1.0)));
               return (
                 <div
@@ -2954,7 +2954,7 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
             })}
             {cw > 0 && pinsOnPage.map(r => {
               const col = getReservePinColor(r, companies);
-              const num = pinNumberMap.get(r.id) ?? '?';
+              const num = pinNumberMap.get(r.id) ?? '…';
               const sz = Math.max(8, Math.round(pinSize * (pinSizes[r.id] ?? 1.0)));
               const isFocused = focusedPinId === r.id;
               return (

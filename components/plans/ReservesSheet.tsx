@@ -120,7 +120,7 @@ export default function ReservesSheet({
           r.title.toLowerCase().includes(q) ||
           companiesText.includes(q) ||
           (r.description ?? '').toLowerCase().includes(q) ||
-          (num !== undefined && String(num).includes(q))
+          (num !== undefined && (q.startsWith('#') ? '#' + num === q : String(num).includes(q)))
         );
       })
     : reserves;
@@ -235,7 +235,7 @@ export default function ReservesSheet({
                 accessibilityRole="button"
               >
                 <View style={[styles.pinBadge, { backgroundColor: getReservePinColor(r, companies) }]}>
-                  <Text style={styles.pinText}>{pinNumberMap.get(r.id) ?? '—'}</Text>
+                  <Text style={styles.pinText}>{pinNumberMap.get(r.id) ?? '…'}</Text>
                 </View>
                 <View style={styles.info}>
                   <Text style={styles.title} numberOfLines={1}>{r.title}</Text>

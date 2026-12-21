@@ -1,3 +1,4 @@
+import { storedPlanNumber, pendingPlanNumberMessage, planReference } from '@/lib/nativeReportPins';
 import { getPdfCompanyPalette, getPdfReservePinColor, renderPdfReserveCompanies, type PdfCompany } from '@/lib/pdfCompanyColors';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
@@ -16,7 +17,7 @@ import { useApp } from '@/context/AppContext';
 import { PhotoAnnotation, PlanDrawing, Reserve, ReservePriority, ReserveStatus, ReservePhoto, SitePlan } from '@/constants/types';
 import {
   loadPhotoAsDataUrl, loadPhotoAsDataUrlForPdf,
-  loadFileAsDataUrl,
+  loadFileAsDataUrl, escapeHtml,
   exportPDF as exportPDFHelper,
   buildPhotoGrid,
   PDF_BASE_CSS,
@@ -319,13 +320,13 @@ function buildReservePDF(
   companies: PdfCompany[],
   resolvedPhotoSrcs?: string[],
   planData?: PlanData,
-  pinNum: number = 1,
   options: {
     language?: string | null;
     statusLabels?: Record<string, string>;
     priorityLabels?: Record<string, string>;
   } = {},
 ): string {
+  const pinNum = storedPlanNumber(reserve) ?? '…';
   const pdfLang = reservePdfLanguage(options.language);
   const copy = RESERVE_PDF_COPY[pdfLang];
   const locale = reservePdfLocale(pdfLang);
@@ -553,7 +554,7 @@ document.head.appendChild(s);
     <div class="top-bar">
       <div>
         <div style="font-size:8px;color:#6B7280;text-transform:uppercase;letter-spacing:1px;margin-bottom:2px">${copy.titlePrefix} · BuildTrack</div>
-        <div style="font-size:22px;font-weight:900;color:#003082;line-height:1">${reserve.id}</div>
+        <div style="font-size:22px;font-weight:900;color:#003082;line-height:1">${escapeHtml(planReference(reserve))}</div>
         <div style="font-size:14px;font-weight:700;color:#1A2742;margin-top:2px">${reserve.title}</div>
         <div style="font-size:10px;color:#6B7280">${projectName}</div>
         <div style="display:flex;gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap">
@@ -637,7 +638,7 @@ export default function ReserveDetailScreen() {
   const insets = useSafeAreaInsets();
   const { id, requestLift } = useLocalSearchParams<{ id: string; requestLift?: string }>();
   const router = useRouter();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { reserves, tasks, updateReserveStatus, updateReserveFields, deleteReserve, addComment, updateComment, deleteComment, companies, channels, addPhoto, sitePlans, activeChantierId, chantiers, photos } = useApp();
   const { user, permissions } = useAuth();
   const { exportLanguage } = useLanguage();
@@ -1279,14 +1280,8 @@ export default function ReserveDetailScreen() {
         }
       }
 
-      // Compute this reserve's sequential pin number (same logic as plans.tsx pinNumberMap)
-      const planReservesForNum = reserves
-        .filter(r => r.planId === reserve.planId && r.planX != null && r.planY != null)
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-      const pinNumInPlan = (planReservesForNum.findIndex(r => r.id === reserve.id) + 1) || 1;
-
       const exportT = getExportTranslator(exportLanguage);
-      const html = buildReservePDF(reserve, projectName, companies, resolvedSrcs, planData, pinNumInPlan, {
+      const html = buildReservePDF(reserve, projectName, companies, resolvedSrcs, planData, {
         language: exportLanguage,
         statusLabels: {
           open: exportT('reserveLabels.status.open'), in_progress: exportT('reserveLabels.status.in_progress'), waiting: exportT('reserveLabels.status.waiting'), verification: exportT('reserveLabels.status.verification'), closed: exportT('reserveLabels.status.closed'),
@@ -1308,6 +1303,11 @@ export default function ReserveDetailScreen() {
     const emails = emailTo.split(/[,;\s]+/).map(e => e.trim()).filter(e => e.includes('@'));
     if (emails.length === 0) {
       Alert.alert(t('reserveDetail.alerts.emailRequiredTitle'), t('reserveDetail.alerts.emailRequiredText'));
+      return;
+    }
+    const pinNum = storedPlanNumber(reserve);
+    if (reserve.planId && pinNum === undefined) {
+      Alert.alert(t('reserveDetail.alerts.unsyncedTitle'), pendingPlanNumberMessage(i18n.resolvedLanguage ?? i18n.language));
       return;
     }
     const localEmailPhotoCount = getReservePdfPhotos(reserve).filter(p => p.uri && !isRemotePdfAssetUri(p.uri)).length;
@@ -1343,7 +1343,6 @@ export default function ReserveDetailScreen() {
       let planX: number | undefined;
       let planY: number | undefined;
       let planName: string | undefined;
-      let pinNum = 1;
       if (reserve.planId && reserve.planX !== undefined && reserve.planY !== undefined) {
         const matchedPlan = sitePlans.find(p => p.id === reserve.planId);
         if (matchedPlan?.uri && typeof matchedPlan.uri === 'string' && matchedPlan.uri.startsWith('http')) {
@@ -1351,10 +1350,6 @@ export default function ReserveDetailScreen() {
           planX = reserve.planX;
           planY = reserve.planY;
           planName = matchedPlan.name ?? 'Plan';
-          const planReservesForNum = reserves
-            .filter(r => r.planId === reserve.planId && r.planX != null && r.planY != null)
-            .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-          pinNum = (planReservesForNum.findIndex(r => r.id === reserve.id) + 1) || 1;
         }
       }
 
@@ -1369,6 +1364,8 @@ export default function ReserveDetailScreen() {
         pinNum,
         reserve: {
           id: reserve.id,
+          planId: reserve.planId,
+          planNumber: pinNum,
           title: reserve.title,
           company: reserve.company ?? undefined,
           companies: reserve.companies ?? undefined,
@@ -1618,7 +1615,7 @@ export default function ReserveDetailScreen() {
         </View>
       ) : null}
       <Header
-        title={reserve.id}
+        title={planReference(reserve)}
         subtitle={reserve.title}
         showBack
         rightLabel={permissions.canEdit ? t('reserveDetail.edit') : undefined}

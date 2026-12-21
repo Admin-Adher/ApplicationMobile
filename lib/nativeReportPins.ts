@@ -1,40 +1,42 @@
 import type { Reserve } from '../constants/types';
 
-type PlanIssue = Pick<Reserve, 'id' | 'createdAt' | 'planId' | 'status'>;
+type PlanIssue = Pick<Reserve, 'id' | 'planId' | 'planNumber'>;
 
-// Keep the native viewer's stable ordering when several dates are equal.
-export function nativePlanNumbers(issues: readonly Pick<PlanIssue, 'id' | 'createdAt'>[]) {
-  const sorted = [...issues].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  return new Map(sorted.map((r, i) => [r.id, i + 1] as const));
+// The server owns the sequence. A draft, an unsynced placement or an old
+// offline cache must not guess a number from the currently visible reserves.
+export function storedPlanNumber(issue: Pick<PlanIssue, 'planId' | 'planNumber'>): number | undefined {
+  const n = issue.planNumber;
+  return issue.planId && typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : undefined;
 }
 
-// Use the authorized project list before applying any report filter. IDs are
-// unique across plans, while each plan starts its own sequence.
-export function nativeReportNumbers(
-  issues: readonly PlanIssue[],
-  currentPlanId: string | null,
-  currentNumbers: ReadonlyMap<string, number>,
-  includeClosed: boolean,
-) {
-  const plans = new Map<string, PlanIssue[]>();
-  for (const r of issues) {
-    if (!r.planId) continue;
-    const group = plans.get(r.planId) ?? [];
-    group.push(r);
-    plans.set(r.planId, group);
+export function nativePlanNumbers(issues: readonly PlanIssue[]): Map<string, number> {
+  const numbers = new Map<string, number>();
+  for (const issue of issues) {
+    const n = storedPlanNumber(issue);
+    if (n !== undefined) numbers.set(issue.id, n);
   }
+  return numbers;
+}
 
-  const result = new Map<string, number>();
-  for (const [planId, group] of plans) {
-    const visible = planId === currentPlanId
-      ? currentNumbers
-      : nativePlanNumbers(group.filter(r => includeClosed || r.status !== 'closed'));
-    // A report may include closed issues hidden from the viewer. Append them
-    // without shifting a visible number, even when a closed issue has focus.
-    const extra = nativePlanNumbers(group.filter(r => !visible.has(r.id)));
-    for (const r of group) {
-      result.set(r.id, visible.get(r.id) ?? (visible.size + extra.get(r.id)!));
-    }
-  }
-  return result;
+// A report uses exactly the same assignments as the viewer, including
+// filtered, archived or closed reserves. The same number can exist on two plans.
+export const nativeReportNumbers = nativePlanNumbers;
+
+export function planReference(issue: PlanIssue) {
+  return issue.planId ? `${issue.id} · #${storedPlanNumber(issue) ?? '…'}` : issue.id;
+}
+
+export function numberAfterPlacement(issue: PlanIssue, destination: string | null | undefined) {
+  return destination && destination === issue.planId ? storedPlanNumber(issue) ?? null : null;
+}
+
+export function hasPendingPlanNumbers(issues: readonly PlanIssue[]) {
+  return issues.some(issue => !!issue.planId && storedPlanNumber(issue) === undefined);
+}
+
+export function pendingPlanNumberMessage(language?: string | null) {
+  const lang = language?.toLowerCase().split(/[-_]/)[0];
+  if (lang === 'es') return 'Hay reservas sin número de plano confirmado. Conéctate a internet, espera a que termine la sincronización y vuelve a intentar el envío.';
+  if (lang === 'en') return 'Some plan pin numbers are pending. Connect to the internet, wait for the sync to finish and try sending again.';
+  return 'Certains numéros de repère sont en attente. Connectez-vous à Internet, attendez la fin de la synchronisation, puis réessayez l’envoi.';
 }

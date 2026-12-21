@@ -2,6 +2,7 @@ export interface PendingIdQueuedOperation {
   table: string;
   op: 'insert' | 'update' | 'upsert' | 'delete' | 'rpc';
   data?: any;
+  terminal?: boolean;
   rpc?: { fn: string; args?: Record<string, any> };
   filter?: { column: string; value: string };
 }
@@ -14,6 +15,11 @@ export function pendingIdsForTable(
   const ids = new Set<string>();
   for (const operation of queue) {
     const rpcFn = operation.op === 'rpc' ? operation.rpc?.fn : undefined;
+    if (table === 'reserves' && operation.table === table && rpcFn === 'create_reserve_with_photos') {
+      const reserveId = operation.rpc?.args?.p_reserve?.id ?? operation.data?.id;
+      if (reserveId && !operation.terminal) ids.add(String(reserveId));
+      continue;
+    }
     if (table === 'reserves' && rpcFn === 'append_reserve_status_event') {
       const reserveId = operation.rpc?.args?.p_event?.reserve_id ?? operation.data?.id ?? operation.filter?.value;
       if (reserveId) ids.add(String(reserveId));

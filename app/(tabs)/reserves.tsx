@@ -1,3 +1,4 @@
+import { planReference, storedPlanNumber, hasPendingPlanNumbers, pendingPlanNumberMessage } from '@/lib/nativeReportPins';
 import { getPdfCompanyPalette, renderPdfCompanyLabel, renderPdfReserveCompanies, type PdfCompany } from '@/lib/pdfCompanyColors';
 import { getReserveCompanyNames } from '@/lib/planPinColor';
 import {
@@ -188,7 +189,7 @@ async function generateReportPDF(action: 'share' | 'print',
       : '';
 
     return `<tr class="obs-row" style="${overdue ? 'background:#FFF1F2' : ''}">
-      <td style="font-weight:bold;color:${PDF_BRAND_COLOR};white-space:nowrap;">${escapeHtml(r.id)}</td>
+      <td style="font-weight:bold;color:${PDF_BRAND_COLOR};white-space:nowrap;">${escapeHtml(r.id)}${r.planId ? `<br>#${storedPlanNumber(r) ?? '…'}` : ''}</td>
       <td><span style="background:${STATUS_COLORS[r.status]}20;color:${STATUS_COLORS[r.status]};padding:2px 8px;border-radius:8px;font-size:10px;font-weight:bold;white-space:nowrap;">${escapeHtml(reserveStatusLabel(t, r.status))}</span></td>
       <td>${lotLabel}</td>
       <td>${escapeHtml(formatReserveLocation(r))}</td>
@@ -260,7 +261,7 @@ async function generateReportPDF(action: 'share' | 'print',
 }
 
 export default function ReservesScreen() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { company: companyParam, status: statusParam, priority: priorityParam } = useLocalSearchParams<{ company?: string; status?: string; priority?: string }>();
@@ -699,6 +700,7 @@ export default function ReservesScreen() {
       const matchSearch = !q ||
         r.title.toLowerCase().includes(q) ||
         r.id.toLowerCase().includes(q) ||
+        (q.startsWith('#') && storedPlanNumber(r) === Number(q.slice(1))) ||
         (r.companies ?? (r.company ? [r.company] : [])).some(c => c.toLowerCase().includes(q)) ||
         r.building.toLowerCase().includes(q) ||
         r.description.toLowerCase().includes(q) ||
@@ -1038,6 +1040,10 @@ export default function ReservesScreen() {
       Alert.alert(t('reservesScreen.email.noReserveTitle'), t('reservesScreen.email.noReserveMessage'));
       return;
     }
+    if (hasPendingPlanNumbers(list)) {
+      Alert.alert(t('plansScreen.alerts.unsyncedItemsTitle'), pendingPlanNumberMessage(i18n.resolvedLanguage ?? i18n.language));
+      return;
+    }
     const localOnlyPhotoCount = countLocalOnlyReservePhotos(list);
     if (localOnlyPhotoCount > 0) {
       const shouldContinue = await new Promise<boolean>((resolve) => {
@@ -1064,6 +1070,8 @@ export default function ReservesScreen() {
         const remotePhotos = getRemoteReservePhotosForPdf(r, 2);
         return {
           id: r.id,
+          planId: r.planId,
+          planNumber: storedPlanNumber(r),
           title: r.title,
           company: r.company ?? '',
           companies: r.companies,
@@ -1118,7 +1126,7 @@ export default function ReservesScreen() {
     } finally {
       setEmailReportLoading(false);
     }
-  }, [emailReportTo, exportLanguage, getSelectedReservesForEmail, photos, companies, chantierFilter, chantiers, pdfExportMode, pdfCompanySingle, t]);
+  }, [emailReportTo, i18n, exportLanguage, getSelectedReservesForEmail, photos, companies, chantierFilter, chantiers, pdfExportMode, pdfCompanySingle, t]);
 
   const pdfPreviewCount = useMemo(() => {
     if (pdfExportMode === 'all') return filtered.length;
@@ -1289,6 +1297,7 @@ export default function ReservesScreen() {
     const newR: Reserve = {
       ...reserve,
       id: newId,
+      planNumber: null,
       title: t('reservesScreen.context.copyTitle', { title: reserve.title }),
       status: 'open',
       createdAt: new Date().toISOString().split('T')[0],
@@ -2004,7 +2013,7 @@ export default function ReservesScreen() {
               <ScrollView contentContainerStyle={styles.detailContent} showsVerticalScrollIndicator={false}>
                 <View style={styles.detailHeader}>
                   <View style={styles.detailIdRow}>
-                    <View style={styles.detailIdWrap}><Text style={styles.detailId}>{selectedReserve.id}</Text></View>
+                    <View style={styles.detailIdWrap}><Text style={styles.detailId}>{planReference(selectedReserve)}</Text></View>
                     {selectedReserve.kind === 'observation' && (
                       <View style={styles.detailObsBadge}><Ionicons name="eye-outline" size={11} color="#0EA5E9" /><Text style={styles.detailObsText}>{t('reservesScreen.detail.observation')}</Text></View>
                     )}
@@ -3096,7 +3105,7 @@ export default function ReservesScreen() {
                   <View style={{ flex: 1 }}>
                     <View style={styles.pinSheetReserveRow}>
                       <View style={styles.pinSheetIdWrap}>
-                        <Text style={styles.pinSheetId}>{pinSheetReserve.id}</Text>
+                        <Text style={styles.pinSheetId}>{planReference(pinSheetReserve)}</Text>
                       </View>
                       <Text style={styles.pinSheetReserveTitle} numberOfLines={1}>{pinSheetReserve.title}</Text>
                     </View>
@@ -3168,7 +3177,7 @@ export default function ReservesScreen() {
               <>
                 <View style={styles.sheetTitleRow}>
                   <View style={styles.contextIdWrap}>
-                    <Text style={styles.contextId}>{contextMenuReserve.id}</Text>
+                    <Text style={styles.contextId}>{planReference(contextMenuReserve)}</Text>
                   </View>
                   <Text style={styles.contextTitle} numberOfLines={1}>{contextMenuReserve.title}</Text>
                 </View>
