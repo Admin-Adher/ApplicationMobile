@@ -1,10 +1,10 @@
 import React, { forwardRef, useImperativeHandle, useRef, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { SitePlan } from '@/constants/types';
 import { pin, type InspectionLanguage, type InspectionZone } from '@/lib/videoInspection';
-import { flushRecordings, isSending, queueRecording, removeLocalRecording } from '@/lib/videoInspectionQueue';
+import { flushRecordings, isSending, queueRecording, removeLocalRecording, transferState } from '@/lib/videoInspectionQueue';
 import { useInspections } from './useInspections';
 import { copyFor, languageFor } from './copy';
 import Capture, { Action, formatTime, ZonePicker } from './Capture';
@@ -17,6 +17,38 @@ type Props = {
 };
 type Screen = 'choice' | 'library' | 'locate' | 'camera' | 'review' | null;
 const languages = { fr: 'Français', en: 'English', es: 'Español' };
+
+function TransferStatus({ owner, id, online, c }: {
+  owner: string; id: string; online: boolean; c: ReturnType<typeof copyFor>;
+}) {
+  const transfer = transferState(id);
+  const phase = transfer?.phase;
+  const percent = phase === 'sending' && typeof transfer?.percent === 'number'
+    ? Math.max(0, Math.min(100, Math.round(transfer.percent))) : null;
+  const error = online && phase === 'error';
+  const status = !online ? c.waiting
+    : error ? c.transferError[transfer?.reason ?? 'server']
+    : phase === 'checking' || phase === 'confirming' || phase === 'queued' ? c[phase]
+    : phase === 'sending' || isSending(id) ? c.uploading : c.pending;
+
+  function retry() {
+    // Double taps can arrive before the first queue event has been rendered.
+    if (!online || isSending(id) || transferState(id)?.phase === 'queued') return;
+    void flushRecordings(owner, id);
+  }
+  return (
+    <>
+      <Text style={error ? styles.warn : styles.item}>{status}{online && percent !== null ? ' ' + percent + ' %' : ''}</Text>
+      {online && percent !== null && (
+        <View accessibilityRole="progressbar" accessibilityLabel={c.uploading}
+          accessibilityValue={{ min: 0, max: 100, now: percent }} style={styles.track}>
+          <View style={[styles.fill, { width: `${percent}%` }]} />
+        </View>
+      )}
+      {online && !isSending(id) && phase !== 'queued' && <Action secondary icon="reload" label={c.retry} onPress={retry} />}
+    </>
+  );
+}
 
 export const VideoInspection = forwardRef<InspectionHandle, Props>(function VideoInspection(
   { owner, plan, locale, onReserve, onProgress }, ref,
@@ -31,7 +63,7 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
   const camera = useRef<{ back(): void }>(null);
   const { top, bottom } = useSafeAreaInsets();
   const catalog = useInspections(owner, plan.id, screen === 'library');
-  const { enabled, aiAvailable, local, remote, isOnline, reload } = catalog;
+  const { enabled, aiAvailable, local, remote, isOnline, refresh, refreshing } = catalog;
   const inspectionLabel = aiAvailable ? c.inspect : c.video;
   const revision = String(plan.revisionCode?.trim() || plan.revisionNumber || '');
   const openCount = remote.filter(r => ['ready', 'review', 'failed'].includes(r.status)).length;
@@ -119,8 +151,10 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
                 <Text style={styles.title} numberOfLines={1}>{screen === 'choice' ? c.actions : c.title}</Text>
                 <Text style={styles.sub} numberOfLines={1}>{[plan.name, plan.level, revision].filter(Boolean).join(' · ')}</Text>
               </View>
-              {screen === 'library' && <Pressable style={styles.icon} accessibilityRole="button" accessibilityLabel={c.retry}
-                onPress={() => void reload()}><Ionicons name="refresh" color="#153568" size={21} /></Pressable>}
+              {screen === 'library' && <Pressable style={styles.icon} accessibilityRole="button" accessibilityLabel={c.refresh}
+                disabled={refreshing} accessibilityState={{ busy: refreshing }} onPress={() => void refresh()}>
+                {refreshing ? <ActivityIndicator color="#153568" /> : <Ionicons name="refresh" color="#153568" size={21} />}
+              </Pressable>}
             </View>
           )}
           {screen === 'choice' && initial && (
@@ -157,15 +191,11 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
                       <Text style={styles.item}>{timestamp(capturedAt)} · {formatTime(start.duration)}</Text>
                       <Text style={styles.sub}>{languages[start.language]} · {c.zone} × {start.zones.length} · {(start.size / 1048576).toFixed(1)} MB</Text>
                     </View>
-                    {!isSending(start.id) && <Pressable style={styles.icon} accessibilityRole="button" accessibilityLabel={c.deleteLocal}
+                    {!isSending(start.id) && transferState(start.id)?.phase !== 'queued' && <Pressable style={styles.icon} accessibilityRole="button" accessibilityLabel={c.deleteLocal}
                       onPress={() => remove(start.id)}><Ionicons name="trash-outline" size={20} color="#A32E3B" /></Pressable>}
                   </View>
                   {queued ? (
-                    <>
-                      <Text style={styles.item}>{isSending(start.id) ? c.uploading : c.pending}</Text>
-                      {isOnline && !isSending(start.id) && <Action secondary icon="reload" label={c.retry}
-                        onPress={() => void flushRecordings(owner, start.id)} />}
-                    </>
+                    <TransferStatus id={start.id} owner={owner} online={isOnline} c={c} />
                   ) : (
                     <>
                       <Text style={styles.sub}>{c.saved} · {c.notice}</Text>
@@ -179,13 +209,14 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
               <Text style={styles.section}>{c.remote}</Text>
               {!isOnline && <Text style={styles.sub}>{c.connect}</Text>}
               {isOnline && !remote.length && <Text style={styles.sub}>{c.empty}</Text>}
-              {remote.filter(s => !local.some(row => row.start.id === s.id)).map(row => (
+              {remote.filter(s => s.status !== 'uploading' || !local.some(row => row.start.id === s.id)).map(row => (
                 <Pressable key={row.id} style={[styles.card, styles.row]} accessibilityRole="button"
                   disabled={!isOnline || row.status === 'uploading'} onPress={() => { setReview(row.id); setScreen('review'); }}>
                   <Ionicons name={row.status === 'committed' ? 'checkmark-circle' : 'play-circle-outline'} size={26} color="#153568" />
                   <View style={{ flex: 1, gap: 3 }}>
-                    <Text style={styles.item}>{c[row.status]}{row.count ? ' · ' + row.count + ' ' + c.count : ''}</Text>
+                    <Text style={styles.item}>{row.aiQuota ? c.ready : c[row.status]}{row.count ? ' · ' + row.count + ' ' + c.count : ''}</Text>
                     <Text style={styles.sub}>{timestamp(row.createdAt)} · {formatTime(row.duration)} · {row.revision}</Text>
+                    {row.aiQuota && <Text style={styles.warn}>{c.aiQuota}</Text>}
                   </View>
                   {row.status !== 'uploading' && <Ionicons name="chevron-forward" size={19} color="#41577D" />}
                 </Pressable>
@@ -216,6 +247,8 @@ const styles = StyleSheet.create({
   item: { fontWeight: '700', fontSize: 15, color: '#0B244A' },
   sub: { fontSize: 13, lineHeight: 19, color: '#52647D' },
   warn: { padding: 10, borderRadius: 10, fontSize: 13, lineHeight: 19, color: '#794011', backgroundColor: '#FFF2D4' },
+  track: { height: 6, backgroundColor: '#E4ECFA', borderRadius: 3, overflow: 'hidden' },
+  fill: { height: 6, backgroundColor: '#2053AA', borderRadius: 3 },
   icon: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   content: { padding: 16, gap: 12, maxWidth: 710, width: '100%', alignSelf: 'center', paddingBottom: 80 },
   card: { padding: 14, gap: 11, backgroundColor: 'white', borderRadius: 15, borderWidth: 1, borderColor: '#DDE6F4' },

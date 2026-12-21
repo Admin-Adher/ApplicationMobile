@@ -50,9 +50,18 @@ async function scope(s:Session, planId:string): Promise<Scope|null> {
   return { ...s,plan,ai:config.ai_enabled === true && isInspectionAIConfigured(),
     manualIds:Array.isArray(config.manual_company_ids) ? config.manual_company_ids : [] };
 }
+// The quota is claimed per UTC day. A previous refusal should not permanently
+// hide the explicit retry button. Only an authenticated retry claims a new slot.
+function currentError(row:Row) {
+  if (row.error === 'ai_quota' && Math.floor(Date.parse(row.updated_at)/86400000) < Math.floor(Date.now()/86400000)) {
+    return 'ai_deferred';
+  }
+  return row.error;
+}
 function info(row:Row):InspectionSummary {
   return {id:row.id,planId:row.plan_id,status:row.status,revision:row.revision,createdAt:row.created_at,
-    duration:row.start_data.duration,language:row.start_data.language,count:row.items.length};
+    duration:row.start_data.duration,language:row.start_data.language,count:row.items.length,
+    ...(currentError(row)==='ai_quota' ? {aiQuota:true} : {})};
 }
 async function load(s:Session,id:string):Promise<Row|null> {
   const {data,error} = await active(s).eq('id',id).maybeSingle();
@@ -129,7 +138,7 @@ async function start(s:Scope, capture:InspectionStart) {
   const store=s.admin.storage.from(bucket);
   const path=storageKey(row);
   const uploaded=await store.info(path);
-  if (uploaded.data) { verifyUpload(uploaded.data.metadata,capture); return result; }
+  if (uploaded.data) { verifyUpload(uploaded.data,capture); return result; }
   const {data,error}=await store.createSignedUploadUrl(path,{upsert:false});
   if(error || !data?.signedUrl) unavailable();
   return {...result,uploadUrl:data.signedUrl};
@@ -157,7 +166,7 @@ async function processClip(s:Scope, row:Row, schedule:Schedule, explicit:boolean
   if(row.status==='uploading') {
     const checkFile=await s.admin.storage.from(bucket).info(storageKey(row));
     check(checkFile.data,'UPLOAD',409,'Vidéo pas encore reçue.');
-    verifyUpload(checkFile.data.metadata,row.start_data);
+    verifyUpload(checkFile.data,row.start_data);
   }
   if (!explicit && (!row.start_data.allowAI || !s.ai)) return update(s,row,{status:'review'});
   check(s.ai && row.attempts<3,'UNAVAILABLE',409,'Analyse indisponible pour cette vidéo.');
@@ -174,7 +183,7 @@ async function detail(s:Scope,row:Row):Promise<InspectionDetail> {
   ]);
   if(!video.data?.signedUrl) unavailable();
   return {...info(row),version:row.version,zones:row.start_data.zones,context:ctx,
-    items:row.items,videoUrl:video.data.signedUrl,planUrl:plans[0]?.url || '',error:row.error,
+    items:row.items,videoUrl:video.data.signedUrl,planUrl:plans[0]?.url || '',error:currentError(row),
     created:row.created_reserves,aiAvailable:s.ai && row.attempts<3};
 }
 

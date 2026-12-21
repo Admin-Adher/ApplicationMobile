@@ -22,6 +22,7 @@ export type InspectionItem = {
   photoRef?: string;
 };
 export type InspectionSummary = {
+  aiQuota?: boolean;
   id: string; planId: string; status: 'uploading' | 'ready' | 'analyzing' | 'review' | 'failed' | 'committed';
   revision: string; createdAt: string; duration: number; language: InspectionLanguage; count: number;
 };

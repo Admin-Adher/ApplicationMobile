@@ -90,7 +90,8 @@ function fixture() {
     reserves: [], site_plan_progress: [],
   };
   const drafts: RecordRow[] = [];
-  const controls = { allowed: true, uploadSize: 0, analyzeQuota: true, startQuota: true, replay: false };
+  const controls = { allowed: true, uploadSize: 0, contentType: String(clip.mime),
+    custom: null as RecordRow | null, analyzeQuota: true, startQuota: true, replay: false };
   const events = { quotas: [] as string[], tickets: [] as string[], downloads: 0, commits: 0, notifications: [] as string[][] };
   const jobs: (() => Promise<void>)[] = [];
   const created = [{ id: 'RSV-1', itemId: item.id, number: 69 }, { id: 'RSV-2', itemId: alternative, number: 70 }];
@@ -135,7 +136,7 @@ function fixture() {
         return {
           info(path: string) {
             assert.equal(path, key);
-            return controls.uploadSize ? { data: { metadata: { size: controls.uploadSize, mimetype: clip.mime } } }
+            return controls.uploadSize ? { data: { size: controls.uploadSize, contentType: controls.contentType, metadata: controls.custom } }
               : { data: null, error: { status: 404 } };
           },
           createSignedUploadUrl(path: string, options: object) {
@@ -241,6 +242,25 @@ it('resumes one upload without creating another draft or charging a second captu
   assert.deepEqual(f.events.quotas, ['start', 'start']);
 });
 
+it('verifies actual object properties on both resume and completion, ignoring custom metadata', async () => {
+  const f = fixture();
+  await f.call('start', clip);
+  f.controls.custom = { size: clip.size, mimetype: clip.mime };
+  for (const [size, type] of [[clip.size - 1, clip.mime], [clip.size, 'text/plain']] as const) {
+    f.controls.uploadSize = size;
+    f.controls.contentType = type;
+    await assert.rejects(f.call('start', clip), { code: 'UPLOAD' });
+    await assert.rejects(f.call('complete'), { code: 'UPLOAD' });
+    assert.equal(f.drafts[0].status, 'uploading');
+  }
+  f.controls.contentType = 'video/mp4; charset=binary';
+  f.controls.custom = { size: 1, mimetype: 'text/plain' };
+  assert.equal((await f.call('start', clip)).uploadUrl, undefined);
+  assert.equal((await f.call('complete')).status, 'review');
+  assert.equal(f.events.tickets.length, 1);
+  assert.equal(f.events.downloads, 0);
+});
+
 it('keeps the video local to BuildTrack when consent, configuration or quota is missing', async () => {
   for (const reason of ['consent', 'project', 'configuration', 'quota']) {
     const f = fixture();
@@ -251,6 +271,7 @@ it('keeps the video local to BuildTrack when consent, configuration or quota is 
     assert.equal(receipt.status, reason === 'quota' ? 'failed' : 'review');
     if (reason === 'quota') {
       assert.equal(f.drafts[0].error, 'ai_quota');
+      assert.equal((await f.call('list', { planId })).inspections[0].aiQuota, true);
       await assert.rejects(f.call('analyze', { allowAI: false }), { code: 'CONSENT' });
       await assert.rejects(f.call('analyze', { allowAI: 'true' }), { code: 'CONSENT' });
       assert.deepEqual(f.events.quotas, ['start', 'analyze']);
@@ -259,6 +280,25 @@ it('keeps the video local to BuildTrack when consent, configuration or quota is 
     assert.equal(f.events.downloads, 0);
     assert.equal(mocks.sent, 0);
   }
+});
+
+it('allows a new explicit request after the daily limit resets without automatic AI work or another upload', async () => {
+  const f = fixture();
+  f.controls.analyzeQuota = false;
+  assert.equal((await f.begin(true)).status, 'failed');
+  assert.equal((await f.call('get')).error, 'ai_quota');
+  f.drafts[0].updated_at = new Date(Date.now() - 86400000).toISOString();
+  assert.equal((await f.call('get')).error, 'ai_deferred');
+  assert.equal((await f.call('list', {planId})).inspections[0].aiQuota, undefined);
+  assert.equal(f.jobs.length, 0);
+  assert.equal((await f.call('complete')).status, 'failed');
+  assert.deepEqual(f.events.quotas, ['start','analyze']);
+  f.controls.analyzeQuota = true;
+  await assert.rejects(f.call('analyze', { allowAI:false }), { code:'CONSENT' });
+  assert.equal((await f.call('analyze', { allowAI:true })).status, 'analyzing');
+  assert.equal(f.jobs.length, 1);
+  assert.equal(f.events.tickets.length, 1);
+  assert.deepEqual(f.events.quotas, ['start','analyze','analyze']);
 });
 
 it('rechecks permission at task execution and delivers only suggestions before human review', async () => {

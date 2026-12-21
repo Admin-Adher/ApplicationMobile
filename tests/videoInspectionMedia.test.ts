@@ -14,7 +14,10 @@ const asset = '0b64d90e-e39d-4c64-b604-9914bd014bff';
 const mediaRef = 'btmedia://' + asset;
 const objectKey = org + '/photo/' + asset + '/inspection-' + inspection + '-' + item + '.jpg';
 
-function uploader(opts: { orgId?: string; bucket?: string; mime?: string; uploaded?: number; finalized?: boolean } = {}) {
+function uploader(opts: {
+  orgId?: string; bucket?: string; mime?: string; uploaded?: number; finalized?: boolean;
+  info?: Record<string, unknown>; expectedEtag?: string | null;
+} = {}) {
   const calls: string[] = [];
   const auth = {
     authority: { organizationId: org, userId: user },
@@ -34,7 +37,7 @@ function uploader(opts: { orgId?: string; bucket?: string; mime?: string; upload
         assert.equal(method, 'server_complete_media_upload');
         assert.equal(args.p_asset_id, asset);
         assert.equal(args.p_actual_size, size);
-        assert.equal(args.p_etag, 'private-etag');
+        assert.equal(args.p_etag, opts.expectedEtag === undefined ? 'private-etag' : opts.expectedEtag);
         return { data: opts.finalized ?? true };
       },
       storage: {
@@ -50,7 +53,10 @@ function uploader(opts: { orgId?: string; bucket?: string; mime?: string; upload
             },
             async info(path: string) {
               assert.equal(path, objectKey);
-              return { data: { metadata: { size: opts.uploaded ?? size, mimetype: opts.mime ?? 'image/jpeg', eTag: 'private-etag' } } };
+              return { data: opts.info ?? {
+                size: opts.uploaded ?? size, contentType: opts.mime ?? 'image/jpeg',
+                etag: 'private-etag', metadata: null,
+              } };
             },
           };
         },
@@ -91,6 +97,25 @@ it('pins uploads to the private Supabase photos bucket and rejects a different s
   const wrongMime = uploader({ mime: 'text/html' });
   await assert.rejects(storeInspectionFrame(wrongMime.auth, inspection, item, jpeg));
   assert.deepEqual(wrongMime.calls, ['server_begin_media_upload', 'upload']);
+});
+
+it('uses only Storage object fields for the JPEG size, MIME and ETag', async () => {
+  const metadata = { size, mimetype: 'image/jpeg', eTag: 'user-supplied' };
+  for (const info of [
+    { metadata },
+    { size: size - 1, contentType: 'image/jpeg', metadata },
+    { size, contentType: 'text/html', metadata },
+  ]) {
+    const { auth, calls } = uploader({ info });
+    await assert.rejects(storeInspectionFrame(auth, inspection, item, jpeg));
+    assert.deepEqual(calls, ['server_begin_media_upload', 'upload']);
+  }
+  const valid = uploader({
+    info: { size, contentType: 'image/jpeg', metadata: { ...metadata, size: 1, mimetype: 'text/plain' } },
+    expectedEtag: null,
+  });
+  assert.equal(await storeInspectionFrame(valid.auth, inspection, item, jpeg), mediaRef);
+  assert.deepEqual(valid.calls, ['server_begin_media_upload', 'upload', 'server_complete_media_upload']);
 });
 
 function collector(removeError = false, writeError = false) {

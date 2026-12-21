@@ -26,16 +26,42 @@ let online = false;
 let generation = 0;
 const sending = new Set<string>();
 const approving = new Set<string>();
-const listeners = new Set<() => void>();
-const change = () => listeners.forEach(fn => fn());
+const listeners = new Set<(refreshRemote: boolean) => void>();
+const change = (refreshRemote = false) => listeners.forEach(fn => fn(refreshRemote));
+type Transfer = {
+  phase: 'queued' | 'checking' | 'sending' | 'confirming' | 'error';
+  percent?: number;
+  reason?: 'network' | 'timeout' | 'session' | 'permission' | 'revision' | 'quota' | 'verify' | 'server';
+};
+const states = new Map<string, Transfer>();
+const progressListeners = new Set<() => void>();
+const priority = new Set<string>();
+const retryAfter = new Map<string, number>();
+const cancelActive = new Set<() => void>();
+export function transferState(id: string) { return states.get(id); }
+export function watchTransfers(fn: () => void) {
+  progressListeners.add(fn);
+  return () => { progressListeners.delete(fn); };
+}
+function setTransfer(id: string, value?: Transfer) {
+  if (value) states.set(id, value);
+  else states.delete(id);
+  progressListeners.forEach(fn => fn());
+}
 
-export function watchRecordings(fn: () => void) {
+export function watchRecordings(fn: (refreshRemote: boolean) => void) {
   listeners.add(fn);
   return () => { listeners.delete(fn); };
 }
 
 export function setInspectionSession(owner: string, connected: boolean) {
-  if (activeOwner !== owner) generation++;
+  if (activeOwner !== owner || (online && !connected)) {
+    generation++;
+    for (const cancel of cancelActive) cancel();
+    priority.clear();
+    states.clear();
+    retryAfter.clear();
+  }
   activeOwner = owner;
   online = connected;
 }
@@ -43,26 +69,100 @@ export function setInspectionSession(owner: string, connected: boolean) {
 export async function inspectionApi<T>(owner: string, body: Record<string, unknown>, retry = true): Promise<T> {
   const base = inspectionOrigin();
   const epoch = generation;
-  const current = () => owner && owner === activeOwner && epoch === generation;
+  const current = () => owner && online && owner === activeOwner && epoch === generation;
   if (!base || !current() || !online) throw new InspectionError(0, {});
-  const session = await getSupabaseAuthenticatedSession({ forceRefresh: !retry });
+  const session = await bounded(getSupabaseAuthenticatedSession({ forceRefresh: !retry }), 20_000);
   if (!current() || session?.userId !== owner.split('/')[0] || !session?.accessToken) {
     throw new InspectionError(401, {});
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), body.action === 'list' ? 15000 : 100000);
-  try {
+  const request = async () => {
     const response = await fetch(base + '/api/inspections', {
       method: 'POST',
       headers: { ...privateMediaClientHeaders(), 'Content-Type': 'application/json', Authorization: 'Bearer ' + session.accessToken },
       signal: controller.signal, body: JSON.stringify(body),
     });
     const data = await response.json().catch(() => null);
-    if (!current()) throw new InspectionError(401, {});
-    if (response.status === 401 && retry) return inspectionApi<T>(owner, body, false);
-    if (!response.ok || !data) throw new InspectionError(response.status, data ?? {});
-    return data as T;
-  } finally { clearTimeout(timer); }
+    return { response, data };
+  };
+  const timeout = body.action === 'list' ? 15_000 : ['start','complete'].includes(String(body.action)) ? 35_000 : 100_000;
+  const { response, data } = await bounded(request(), timeout, () => controller.abort());
+  if (!current()) throw new InspectionError(401, {});
+  if (response.status === 401 && retry) return inspectionApi<T>(owner, body, false);
+  if (!response.ok || !data) throw new InspectionError(response.status, data ?? {});
+  return data as T;
+}
+
+// React Native can leave a network promise pending even after cancellation.
+// Invalidate the attempt locally as well, so it cannot resume a later session.
+async function bounded<T>(work: Promise<T>, timeout: number, stop?: () => void): Promise<T> {
+  let cancel!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => {
+      reject(new InspectionError(0, { code: 'TIMEOUT' }));
+      stop?.();
+    };
+  });
+  const timer = setTimeout(cancel, timeout);
+  cancelActive.add(cancel);
+  try { return await Promise.race([work, cancelled]); }
+  finally { cancelActive.delete(cancel); clearTimeout(timer); }
+}
+
+async function sendFile(url: string, file: string, row: LocalRecording, current: () => boolean) {
+  const { id, mime, size } = row.start;
+  let bytes = 0;
+  let live = true;
+  let cancel!: () => void;
+  let idle: ReturnType<typeof setTimeout>;
+  const task = FS.createUploadTask(url, file, {
+    httpMethod: 'PUT', uploadType: FS.FileSystemUploadType.BINARY_CONTENT,
+    headers: { 'Content-Type': mime, 'x-upsert': 'false' },
+  }, event => {
+    if (!live || !current() || !(event.totalBytesSent > bytes)) return;
+    bytes = event.totalBytesSent;
+    clearTimeout(idle);
+    idle = setTimeout(cancel, 60_000);
+    const percent = Math.min(100, Math.floor(100 * bytes / size));
+    if (states.get(id)?.percent !== percent) setTransfer(id, { phase: 'sending', percent });
+  });
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => {
+      if (!live) return;
+      live = false;
+      reject(new InspectionError(0, { code: 'TIMEOUT' }));
+      void task.cancelAsync().catch(() => undefined);
+    };
+  });
+  cancelActive.add(cancel);
+  const limit = setTimeout(cancel, 600_000);
+  idle = setTimeout(cancel, 60_000);
+  try {
+    setTransfer(id, { phase: 'sending', percent: 0 });
+    const result = await Promise.race([task.uploadAsync(), cancelled]);
+    if (!live || !current() || !result) throw new InspectionError(0, {});
+    if (result.status !== 400 && result.status !== 409 && (result.status < 200 || result.status >= 300)) {
+      throw new InspectionError(result.status, {});
+    }
+    return result.status;
+  } finally {
+    live = false;
+    clearTimeout(idle);
+    clearTimeout(limit);
+    cancelActive.delete(cancel);
+  }
+}
+
+function failureReason(error: unknown): Transfer['reason'] {
+  if (!(error instanceof InspectionError)) return 'network';
+  const code = error.data.code;
+  if (code === 'TIMEOUT') return 'timeout';
+  if (code === 'REVISION') return 'revision';
+  if (code === 'UPLOAD' || code === 'CONFLICT' || error.status === 409) return 'verify';
+  if (error.status === 401) return 'session';
+  if (error.status === 403) return 'permission';
+  if (error.status === 429) return 'quota';
+  return error.status ? 'server' : 'network';
 }
 
 const folder = (owner: string, id?: string) => recordingPath(FS.documentDirectory, owner, id);
@@ -109,6 +209,9 @@ export async function recordings(owner: string) {
 export async function removeLocalRecording(owner: string, id: string) {
   if (!owner || activeOwner !== owner || sending.has(id) || approving.has(id)) throw new Error('Recording unavailable');
   await FS.deleteAsync(folder(owner, id), { idempotent: true });
+  priority.delete(id);
+  retryAfter.delete(id);
+  setTransfer(id);
   change();
 }
 
@@ -131,13 +234,17 @@ export async function queueRecording(owner: string, id: string, allowAI: boolean
 }
 
 const workers = new Map<string, Promise<void>>();
-const retryAfter = new Map<string, number>();
 const wake = new Set<string>();
 
 export function flushRecordings(owner: string, retryId?: string): Promise<void> {
-  if (retryId) retryAfter.delete(retryId);
   if (!owner || activeOwner !== owner || !online) return Promise.resolve();
   const working = workers.get(owner);
+  if (retryId && validId(retryId)) {
+    if (sending.has(retryId) || priority.has(retryId)) return working ?? Promise.resolve();
+    retryAfter.delete(retryId);
+    priority.add(retryId);
+    setTransfer(retryId, { phase: 'queued' });
+  }
   if (working) {
     wake.add(owner);
     return working;
@@ -147,37 +254,51 @@ export function flushRecordings(owner: string, retryId?: string): Promise<void> 
   async function run() {
     do {
       wake.delete(owner);
-      const pending = (await recordings(owner)).reverse();
-      for (const row of pending) {
-        const { id } = row.start;
+      const pending = (await recordings(owner)).reverse().filter(row => row.queued);
+      if (!current()) return;
+      for (const id of priority) {
+        if (!pending.some(r => r.start.id === id)) { priority.delete(id); setTransfer(id); }
+      }
+      while (pending.length) {
         if (!current()) return;
-        if (!row.queued || (retryAfter.get(id) ?? 0) > Date.now()) continue;
+        // A manual retry goes next, without interrupting or duplicating a live PUT.
+        const index = priority.size ? pending.findIndex(r => priority.has(r.start.id)) : -1;
+        const [row] = pending.splice(Math.max(0, index), 1);
+        const { id } = row.start;
+        priority.delete(id);
+        if ((retryAfter.get(id) ?? 0) > Date.now()) continue;
         sending.add(id);
-        change();
+        setTransfer(id, { phase: 'checking' });
+        let received = false;
         try {
           const dir = folder(owner, id);
           // The user may have discarded it after this worker read the directory.
-          if (!(await FS.getInfoAsync(dir + 'send')).exists) continue;
+          if (!(await FS.getInfoAsync(dir + 'send')).exists || !current()) continue;
           await uploadRecording(row, {
             base: SUPABASE_URL, current,
             start: start => inspectionApi(owner, { ...start, action: 'start' }),
-            put: async (url, mime) => {
-              const result = await FS.uploadAsync(url, dir + 'video', {
-                httpMethod: 'PUT', uploadType: FS.FileSystemUploadType.BINARY_CONTENT,
-                headers: { 'Content-Type': mime, 'x-upsert': 'false' },
-              });
-              return result.status;
+            put: url => sendFile(url, dir + 'video', row, current),
+            complete: recordingId => {
+              setTransfer(id, { phase: 'confirming' });
+              return inspectionApi(owner, { action: 'complete', id: recordingId });
             },
-            complete: recordingId => inspectionApi(owner, { action: 'complete', id: recordingId }),
           });
+          if (!current()) return;
+          received = true;
           retryAfter.delete(id);
           await FS.deleteAsync(dir, { idempotent: true });
         } catch (error) {
+          if (!current()) return;
           const blocked = error instanceof InspectionError && [400, 403, 404, 409, 413, 422].includes(error.status);
-          retryAfter.set(id, Date.now() + (blocked ? 30 * 60_000 : 25_000));
+          const delay = blocked ? 30 * 60_000 : error instanceof InspectionError && error.status === 429 ? 5 * 60_000 : 25_000;
+          retryAfter.set(id, Date.now() + delay);
+          setTransfer(id, { phase: 'error', reason: failureReason(error) });
         } finally {
           sending.delete(id);
-          change();
+          if (current()) {
+            if (states.get(id)?.phase !== 'error') setTransfer(id);
+            change(received);
+          }
         }
       }
     } while (wake.has(owner) && current());

@@ -3,7 +3,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState } from 'react-native';
 import { useNetwork } from '@/context/NetworkContext';
 import { validId, type InspectionSummary, type LocalRecording } from '@/lib/videoInspection';
-import { inspectionApi, InspectionError, inspectionOrigin, recordings, watchRecordings } from '@/lib/videoInspectionQueue';
+import {
+  flushRecordings, inspectionApi, InspectionError, inspectionOrigin, recordings, watchRecordings, watchTransfers,
+} from '@/lib/videoInspectionQueue';
 
 type Access = { enabled: boolean; aiAvailable: boolean };
 type Catalog = Access & { inspections: InspectionSummary[] };
@@ -14,6 +16,9 @@ export function useInspections(owner: string, planId: string, visible: boolean) 
   const [remote, setRemote] = useState<InspectionSummary[]>([]);
   const [local, setLocal] = useState<LocalRecording[]>([]);
   const [failed, setFailed] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [, renderProgress] = useState(0);
+  const refreshLock = useRef(false);
   const stamp = useRef(0);
   const seq = useRef(0);
   const key = 'inspection-enabled-v1/' + owner + '/' + planId;
@@ -60,6 +65,20 @@ export function useInspections(owner: string, planId: string, visible: boolean) 
     }
   }, [owner, planId, key, isOnline]);
 
+  const refresh = async () => {
+    if (refreshLock.current) return;
+    refreshLock.current = true;
+    setRefreshing(true);
+    try {
+      // Do not keep the refresh control blocked until every upload finishes.
+      if (isOnline) void flushRecordings(owner);
+      await Promise.all([readLocal(), reload()]);
+    } finally {
+      refreshLock.current = false;
+      setRefreshing(false);
+    }
+  };
+
   useEffect(() => {
     void reload();
     const sub = AppState.addEventListener('change', state => { if (state === 'active') void reload(); });
@@ -68,14 +87,16 @@ export function useInspections(owner: string, planId: string, visible: boolean) 
   useEffect(() => {
     if (!visible) return;
     void readLocal();
-    const unsubscribe = watchRecordings(() => {
+    const unsubscribe = watchRecordings(refreshRemote => {
       void readLocal();
-      void reload();
+      if (refreshRemote) void reload();
     });
+    // The individual upload progress events do not need file or network reads.
+    const unsubscribeProgress = watchTransfers(() => renderProgress(n => n + 1));
     const timer = setInterval(() => {
       if (AppState.currentState === 'active') void reload();
     }, 14000);
-    return () => { seq.current++; unsubscribe(); clearInterval(timer); };
+    return () => { seq.current++; unsubscribe(); unsubscribeProgress(); clearInterval(timer); };
   }, [readLocal, visible, reload]);
-  return { ...access, remote, local, failed, reload, isOnline };
+  return { ...access, remote, local, failed, refresh, refreshing, isOnline };
 }
