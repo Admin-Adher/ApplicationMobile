@@ -1317,6 +1317,16 @@ function getPlanPinNumber(numberMap: Map<string, number>, reserve: any) {
   return numberMap.get(String(reserve?.id ?? ''));
 }
 
+// Keep the viewer's numbers, including a focused closed reserve. Other closed
+// reserves can be exported too, but must never renumber visible pins.
+function createPlanReportNumberMap(planReserves: any[], focusedReserveId?: string | null) {
+  const visible = planReserves.filter(r => shouldNumberReserveOnPlan(r, focusedReserveId));
+  const numbers = createPlanPinNumberMap(visible);
+  const hidden = planReserves.filter(r => isReserveClosed(r) && !numbers.has(String(r.id)));
+  hidden.sort(comparePlanPinReserveOrder).forEach(r => numbers.set(String(r.id), numbers.size + 1));
+  return numbers;
+}
+
 function isReserveOverdue(reserve: any) {
   if (!reserve?.deadline || ['closed', 'verification'].includes(String(reserve?.status ?? ''))) return false;
   const deadline = parseDateSafe(String(reserve.deadline));
@@ -2291,24 +2301,31 @@ async function withPdfEmbeddedVisitMedia(visit: any) {
   };
 }
 
-async function toPdfReserveItemsForPlanReport(reserves: any[]) {
+async function toPdfReserveItemsForPlanReport(
+  reserves: any[],
+  scopedReserves: any[],
+  focusedReserveId?: string | null,
+) {
   const maxPhotosPerReserve = reserves.length === 0
     ? 0
     : Math.min(
         REPORT_MAX_PHOTOS_PER_RESERVE,
         Math.floor(REPORT_MAX_TOTAL_REMOTE_PHOTOS / reserves.length),
       );
+  // Only the numbering uses the full authorized scope. Photos and report rows
+  // below must stay restricted to the user's selection.
+  const selectedPlanIds = new Set(reserves.map(getReservePlanId).filter(Boolean));
   const planReserveBuckets = new Map<string, any[]>();
-  for (const reserve of reserves) {
+  for (const reserve of scopedReserves) {
     const planId = getReservePlanId(reserve);
-    if (!planId) continue;
+    if (!selectedPlanIds.has(planId) || isReserveArchived(reserve) || isReserveDeleted(reserve)) continue;
     const bucket = planReserveBuckets.get(planId) ?? [];
     bucket.push(reserve);
     planReserveBuckets.set(planId, bucket);
   }
   const pinNumberMapsByPlan = new Map<string, Map<string, number>>();
   for (const [planId, planReserves] of planReserveBuckets) {
-    pinNumberMapsByPlan.set(planId, createPlanPinNumberMap(planReserves));
+    pinNumberMapsByPlan.set(planId, createPlanReportNumberMap(planReserves, focusedReserveId));
   }
 
   const selectedPhotosByReserve = new Map<string, any[]>();
@@ -5719,6 +5736,7 @@ function BuildTrackWebWorkspace() {
     reserve?: any;
     reserves?: any[];
     plans?: any[];
+    focusedPlanReserveId?: string | null;
     companyFilter?: string | null;
     statusFilter?: string | null;
     recipients?: string[];
@@ -5746,9 +5764,8 @@ function BuildTrackWebWorkspace() {
       const planPins = reservePlanId
         ? projectScoped.reserves.filter((reserve: any) =>
             String(reserve.plan_id ?? reserve.planId ?? '') === String(reservePlanId) &&
-            shouldNumberReserveOnPlan(reserve, targetReserve?.id) &&
-            normalizePlanPercent(reserve.plan_x ?? reserve.planX) != null &&
-            normalizePlanPercent(reserve.plan_y ?? reserve.planY) != null
+            // The viewer numbers even rows without coordinates. Only the marker needs a position.
+            shouldNumberReserveOnPlan(reserve, targetReserve?.id)
           )
         : [];
       const planPinNumberMap = createPlanPinNumberMap(planPins);
@@ -5760,7 +5777,7 @@ function BuildTrackWebWorkspace() {
         ? await toPdfPlanItemsForReport(targetPlans, targetReserves)
         : [];
       const reportReserves = type === 'plans'
-        ? await toPdfReserveItemsForPlanReport(targetReserves)
+        ? await toPdfReserveItemsForPlanReport(targetReserves, projectScoped.reserves, options?.focusedPlanReserveId)
         : type === 'global_reserves' || type === 'company_slip'
           ? await withPdfRemoteReservePhotoList(targetReserves, type === 'company_slip' ? 1 : REPORT_MAX_PHOTOS_PER_RESERVE)
           : targetReserves;
@@ -5802,6 +5819,7 @@ function BuildTrackWebWorkspace() {
             chantierName: selectedProjectName,
             reserves: reportReserves,
             plans: reportPlans,
+            ...(type === 'plans' ? { usePlanPinNumbers: true } : {}),
             companies: reportCompanies,
             companyFilter: [options?.companyFilter, options?.statusFilter].filter(Boolean).join(' · ') || null,
             statusFilter: options?.statusFilter ?? null,
@@ -7694,8 +7712,8 @@ function BuildTrackWebWorkspace() {
                 onDeletePlanFile={deleteSitePlanFileWeb}
                 onDeletePlan={deleteSitePlanWeb}
                 onCreateRevision={createSitePlanRevisionWeb}
-                onGeneratePlansPdf={(plans: any[], reserves: any[], language: TextLang, companyFilter?: string | null, statusFilter?: string | null) =>
-                  generateWebReport('plans', { plans, reserves, language, companyFilter, statusFilter })
+                onGeneratePlansPdf={(plans: any[], reserves: any[], language: TextLang, companyFilter?: string | null, statusFilter?: string | null, focusedPlanReserveId?: string | null) =>
+                  generateWebReport('plans', { plans, reserves, language, companyFilter, statusFilter, focusedPlanReserveId })
                 }
                 generatingReport={generatingReport}
                 defaultReportLanguage={reportLanguage}
@@ -11397,6 +11415,13 @@ function PlansView({
     () => planReserves.filter((reserve: any) => !isReserveArchived(reserve)),
     [planReserves],
   );
+  const manualPlanRows = useMemo(() => {
+    if (!plansPdfOpen || plansPdfMode !== 'manual') return [];
+    const numbers = createPlanReportNumberMap(exportablePlanReserves, selectedPlanReserveId ?? focusedPlanReserveId);
+    return (exportablePlanReserves as any[])
+      .map(reserve => ({ reserve, number: getPlanPinNumber(numbers, reserve) }))
+      .sort((a, b) => (a.number ?? Infinity) - (b.number ?? Infinity));
+  }, [exportablePlanReserves, selectedPlanReserveId, focusedPlanReserveId, plansPdfOpen, plansPdfMode]);
   const exportableProjectReserves = useMemo(
     () => reserves.filter((reserve: any) => !isReserveArchived(reserve)),
     [reserves],
@@ -11771,6 +11796,7 @@ function PlansView({
       plansPdfLanguage,
       plansPdfCompanyLabel,
       plansPdfStatusLabel,
+      selectedPlanReserveId ?? focusedPlanReserveId,
     );
   }
 
@@ -12684,7 +12710,7 @@ function PlansView({
                         </div>
                       </div>
                       <div className={styles.reservePdfCompanyGridWeb}>
-                        {exportablePlanReserves.map((reserve: any, index: number) => {
+                        {manualPlanRows.map(({ reserve, number }) => {
                           const checked = plansPdfManualSelection.has(String(reserve.id));
                           return (
                             <button
@@ -12703,7 +12729,7 @@ function PlansView({
                               }}
                             >
                               <span>{checked ? '✓' : ''}</span>
-                              <strong>{index + 1}. {reserve.title}</strong>
+                              <strong>{number ?? '—'}. {reserve.title}</strong>
                               <em>{reserve.id}</em>
                             </button>
                           );
