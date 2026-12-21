@@ -1,3 +1,4 @@
+import type { ReportSelection } from '@/lib/nativeReportSelection';
 import { getPdfCompanyPalette, getPdfReservePinColor, renderPdfCompanyLabel, renderPdfReserveCompanies } from '@/lib/pdfCompanyColors';
 import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import {
@@ -24,7 +25,8 @@ import { useInspectionOwner } from '@/components/inspection/InspectionQueueWorke
 import { canTrackPdfPlan } from '@/lib/plan-progress/core';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
-import ExportLanguageSelector from '@/components/ExportLanguageSelector';
+import ReportPicker from '@/components/ReportPicker';
+import type { PickerProps, ReportSnapshot } from '@/lib/reportPicker';
 import { Reserve, SitePlan, ReserveStatus } from '@/constants/types';
 import StatusBadge from '@/components/StatusBadge';
 import { STATUS_CONFIG } from '@/components/StatusBadge';
@@ -521,13 +523,13 @@ ${fallbackCanvasScript ? `<script>${fallbackCanvasScript}<\/script>` : ''}
 async function exportGlobalReport(
   chantierName: string,
   chantierPlans: SitePlan[],
-  allChantierReserves: Reserve[],
+  filteredReserves: Reserve[],
   numberMap: ReadonlyMap<string, number>,
   companyFilter: string | null,
   companiesForColor: Array<{ name: string; color: string }>,
   action: 'share' | 'print' = 'share',
   onProgress?: (current: number, total: number, planName: string) => void,
-  statusFilter?: Set<string>,
+  statusFilter: ReportSelection = null,
   preRenderedImages?: Map<string, string>,
   t?: TFunc,
   locale: string = 'fr-FR',
@@ -537,18 +539,8 @@ async function exportGlobalReport(
 
   const companyPalette = getPdfCompanyPalette(companiesForColor);
 
-  // 1. Filter reserves by company + status
-  // Match against r.company (single string) OR r.companies (multi-company array).
-  const matchesCompany = (r: Reserve, filter: string | null): boolean => {
-    if (filter === null) return true;
-    if ((r.company ?? '').trim() === filter) return true;
-    const arr = (r as any).companies;
-    if (Array.isArray(arr) && arr.some((c: any) => typeof c === 'string' && c.trim() === filter)) return true;
-    return false;
-  };
-  const filteredReserves = allChantierReserves
-    .filter(r => matchesCompany(r, companyFilter))
-    .filter(r => !statusFilter || statusFilter.size === 0 || statusFilter.has(r.status));
+  // The dialog already applied the filters and manual selection. Use exactly the rows in the preview.
+  if (!filteredReserves.length) return;
 
   // Photos are now compressed via loadPhotoAsDataUrlForPdf (800px / JPEG 0.55)
   // before being embedded → ~40–80 KB each instead of 500 KB–2 MB.
@@ -565,8 +557,9 @@ async function exportGlobalReport(
   // 2. Group reserves by planId — reserves with no planId are "orphans"
   const reservesByPlan = new Map<string, Reserve[]>();
   const orphanReserves: Reserve[] = [];
+  const knownPlans = new Set(chantierPlans.map(plan => plan.id));
   for (const r of filteredReserves) {
-    if (!r.planId) {
+    if (!r.planId || !knownPlans.has(r.planId)) {
       orphanReserves.push(r);
       continue;
     }
@@ -805,7 +798,7 @@ async function exportGlobalReport(
 
   const dateStr = new Date().toLocaleDateString(locale, { day: '2-digit', month: 'long', year: 'numeric' });
   const companyLabel = companyFilter ?? tOr(t, 'plansScreen.pdf.allCompanies', 'All companies');
-  const statusLabel = (!statusFilter || statusFilter.size === 0)
+  const statusLabel = statusFilter === null
     ? null
     : Array.from(statusFilter).map(s => reserveStatusLabelForPdf(s, t)).join(', ');
   // Cover stats: only count buildings/plans that actually contain reserves
@@ -1003,18 +996,10 @@ export default function PlansScreen() {
 
   // PDF export modal state
   const [pdfModalVisible, setPdfModalVisible] = useState(false);
-  const [pdfScope, setPdfScope] = useState<'plan' | 'global'>('plan');
-  const [pdfMode, setPdfMode] = useState<'all' | 'company_single' | 'company_multi' | 'company_none' | 'manual'>('all');
-  const [pdfCompanySingle, setPdfCompanySingle] = useState<string | null>(null);
-  const [pdfCompaniesMulti, setPdfCompaniesMulti] = useState<Set<string>>(new Set());
-  const [pdfManualSelection, setPdfManualSelection] = useState<Set<string>>(new Set());
+  const submittingReport = useRef(false);
+  const reportSelection = useRef<ReportSnapshot | null>(null);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [globalReportProgress, setGlobalReportProgress] = useState<{ current: number; total: number; planName: string } | null>(null);
-  // Global report state
-  const [globalReportCompany, setGlobalReportCompany] = useState<string | null>(null);
-  const [globalReportStatusFilter, setGlobalReportStatusFilter] = useState<Set<string>>(new Set());
-  const [globalReportEmailTo, setGlobalReportEmailTo] = useState('');
-  const [globalReportEmailLoading, setGlobalReportEmailLoading] = useState(false);
   const [pinSizes, setPinSizes] = useState<Record<string, number>>({});
   const [focusedPinId, setFocusedPinId] = useState<string | null>(null);
   const [draggingPinId, setDraggingPinId] = useState<string | null>(null);
@@ -1634,137 +1619,54 @@ export default function PlansScreen() {
     return [...planReserves.filter(r => r.id !== placementReserve.id), draftPin];
   }, [planReserves, placementReserve, placementDraftOnPlan, currentPlanId]);
 
-  // PDF export: groupings & filtered list based on chosen mode
-  const pdfGroupedByCompany = useMemo(() => {
-    const groups = new Map<string, { key: string; title: string; data: Reserve[] }>();
-    planReserves.forEach(r => {
-      const names = getReserveCompanyNames(r);
-      const keys = names.length > 0 ? names : ['—'];
-      for (const key of keys) {
-        const title = key === '—' ? tOr(t, 'plansScreen.pdf.noCompany', 'No company') : key;
-        if (!groups.has(key)) groups.set(key, { key, title, data: [] });
-        groups.get(key)!.data.push(r);
-      }
-    });
-    return Array.from(groups.values()).sort((a, b) => a.title.localeCompare(b.title, 'fr'));
-  }, [planReserves]);
-
-  const pdfFilteredList = useMemo<Reserve[]>(() => {
-    if (pdfMode === 'all') return planReserves;
-    if (pdfMode === 'company_none') return planReserves.filter(r => getReserveCompanyNames(r).length === 0);
-    if (pdfMode === 'company_single') {
-      if (!pdfCompanySingle) return [];
-      return planReserves.filter(r => reserveMatchesCompany(r, pdfCompanySingle));
-    }
-    if (pdfMode === 'company_multi') {
-      if (pdfCompaniesMulti.size === 0) return [];
-      return planReserves.filter(r => {
-        const keys = getReserveCompanyNames(r);
-        if (keys.length === 0) return pdfCompaniesMulti.has('—');
-        return keys.some(key => pdfCompaniesMulti.has(key));
-      });
-    }
-    if (pdfMode === 'manual') {
-      return planReserves.filter(r => pdfManualSelection.has(r.id));
-    }
-    return planReserves;
-  }, [planReserves, pdfMode, pdfCompanySingle, pdfCompaniesMulti, pdfManualSelection]);
-
-  const pdfPreviewCount = pdfFilteredList.length;
-
-  // All reserves for the current chantier (used by the global report)
+  // Exports include closed rows even when the map hides their pins.
   const chantierReserves = useMemo(
-    () => (activeChantierId
+    () => (activeChantierId && (!isSousTraitant || sousTraitantCompanyName)
       ? reserves.filter(r => r.chantierId === activeChantierId && !r.archivedAt && !r.deletedAt
           && (!sousTraitantCompanyName || getReserveCompanyNames(r).some(name =>
             normalizeCompanyName(name) === normalizeCompanyName(sousTraitantCompanyName))))
       : []),
-    [reserves, activeChantierId, sousTraitantCompanyName],
+    [reserves, activeChantierId, isSousTraitant, sousTraitantCompanyName],
   );
 
-  const getGlobalPinNumbers = useCallback(
-    () => nativeReportNumbers(chantierReserves),
-    [chantierReserves],
+  const reportRows = useMemo(
+    () => pdfModalVisible ? enrichReserveListForPdf(chantierReserves, photos) : [],
+    [pdfModalVisible, chantierReserves, photos],
   );
-
-  const enrichReservesForPdf = useCallback(
-    (items: Reserve[]): Reserve[] => enrichReserveListForPdf(items, photos),
-    [photos],
-  );
-
-  // Unique companies across the whole chantier (for the global report company picker).
-  // Checks both r.company (single string) and r.companies (multi-company array) so
-  // reserves created via either pathway are counted.
-  const globalReportCompanies = useMemo(() => {
-    const countMap = new Map<string, number>();
-    for (const r of chantierReserves) {
-      const names: string[] = [];
-      if (r.company && r.company.trim()) names.push(r.company.trim());
-      const arr = (r as any).companies;
-      if (Array.isArray(arr)) {
-        for (const c of arr) {
-          if (c && typeof c === 'string' && c.trim() && !names.includes(c.trim())) names.push(c.trim());
-        }
-      }
-      for (const key of names) countMap.set(key, (countMap.get(key) ?? 0) + 1);
+  const reportScopeKey = JSON.stringify([user?.id, activeChantierId, currentPlanId]);
+  function openPdfModal() {
+    if (!permissions.canExport) {
+      Alert.alert(t('common.error'), t('common.accessDenied', { defaultValue:
+        i18n.language.startsWith('es') ? 'Exportación no autorizada.' :
+          i18n.language.startsWith('en') ? 'You cannot export reports.' : 'Export non autorisé.',
+      }));
+      return;
     }
-    return Array.from(countMap.entries())
-      .map(([key, count]) => ({ key, label: key, count }))
-      .sort((a, b) => a.label.localeCompare(b.label, 'fr'));
-  }, [chantierReserves]);
+    if (currentPlan && !submittingReport.current) setPdfModalVisible(true);
+  }
 
-  // How many reserves will appear in the global report with the current company + status filters.
-  // Matches r.company (string) OR r.companies (array) for consistency with exportGlobalReport.
-  const globalReportPreviewCount = useMemo(() => {
-    let rs = chantierReserves;
-    if (globalReportCompany !== null) {
-      rs = rs.filter(r => {
-        if ((r.company ?? '').trim() === globalReportCompany) return true;
-        const arr = (r as any).companies;
-        return Array.isArray(arr) && arr.some((c: any) => typeof c === 'string' && c.trim() === globalReportCompany);
-      });
-    }
-    if (globalReportStatusFilter.size > 0) rs = rs.filter(r => globalReportStatusFilter.has(r.status));
-    return rs.length;
-  }, [chantierReserves, globalReportCompany, globalReportStatusFilter]);
-
-  const openPdfModal = useCallback(() => {
-    setPdfScope('plan');
-    setPdfMode('all');
-    setPdfCompanySingle(null);
-    setPdfCompaniesMulti(new Set());
-    setPdfManualSelection(new Set());
-    setGlobalReportCompany(null);
-    setGlobalReportStatusFilter(new Set());
-    setPdfModalVisible(true);
-  }, []);
-
-  const handleConfirmPdfExport = useCallback(async (action: 'share' | 'print' = 'share') => {
-    // ── Global report mode ──────────────────────────────────────────────────
-    if (pdfScope === 'global') {
-      if (globalReportPreviewCount === 0) {
-        Alert.alert(t('plansScreen.alerts.noReserveTitle'), t('plansScreen.alerts.noReserveSelection'));
+  const submitPlanReport: PickerProps<Reserve>['onSubmit'] = async (rows, scope, action, email, meta) => {
+    if (!permissions.canExport || !currentPlan || submittingReport.current || !rows.length || scope === 'list') return;
+    const available = new Set(reportRows);
+    if (rows.some(row => !available.has(row) || (scope === 'plan' && row.planId !== currentPlan.id))) return;
+    if (action === 'email' && scope !== 'global') return;
+    submittingReport.current = true;
+    setPdfLoading(true);
+    try {
+      if (action === 'email') {
+        await handleEmailReport(rows, email, meta.company);
         return;
       }
-      setPdfLoading(true);
-      setGlobalReportProgress(null);
-      try {
-        const exportChantierReserves = enrichReservesForPdf(chantierReserves);
+      const output = action === 'print' ? 'print' : 'share';
+      const numbers = nativeReportNumbers(rows);
+      if (scope === 'global') {
         // ── Native: pre-render each PDF plan image using the hidden PdfPlanViewer ──
         // On web, PDF.js renders plans directly inside exportGlobalReport.
         // On native, preRenderPdfPageToDataUrl() returns null (no DOM), so we must
         // pre-render each plan in a hidden WebView and capture it as a JPEG.
         const preRenderedImages = new Map<string, string>();
         if (Platform.OS !== 'web') {
-          const filteredReserves = exportChantierReserves
-            .filter(r => {
-              if (globalReportCompany === null) return true;
-              if ((r.company ?? '').trim() === globalReportCompany) return true;
-              const arr = (r as any).companies;
-              return Array.isArray(arr) && arr.some((c: any) => typeof c === 'string' && c.trim() === globalReportCompany);
-            })
-            .filter(r => !globalReportStatusFilter || globalReportStatusFilter.size === 0 || globalReportStatusFilter.has(r.status));
-          const reservedPlanIds = new Set(filteredReserves.map(r => r.planId).filter(Boolean) as string[]);
+          const reservedPlanIds = new Set(rows.map(r => r.planId));
           const plansToCapture = chantierPlans.filter(
             p => !!p.uri
               && reservedPlanIds.has(p.id)
@@ -1787,94 +1689,62 @@ export default function PlansScreen() {
         await exportGlobalReport(
           activeChantier?.name ?? '',
           chantierPlans,
-          exportChantierReserves,
-          getGlobalPinNumbers(),
-          globalReportCompany,
+          rows,
+          numbers,
+          meta.company,
           companies,
-          action,
+          output,
           (current, total, planName) => setGlobalReportProgress({ current, total, planName }),
-          globalReportStatusFilter,
+          meta.statuses,
           preRenderedImages,
-          t,
+          exportT,
           pdfLocale,
         );
-        setPdfModalVisible(false);
-      } catch {
-        Alert.alert(t('common.error'), t('plansScreen.alerts.globalPdfFailed'));
-      } finally {
-        setPdfLoading(false);
-        setGlobalReportProgress(null);
+      } else {
+        await exportPlanPDF(
+          currentPlan.name ?? 'Plan',
+          activeChantier?.name ?? '',
+          currentPlan.building ?? null,
+          currentPlan.level ?? null,
+          rows,
+          numbers,
+          currentPlan.uri ?? null,
+          currentPlan.fileType ?? null,
+          pinSizeScale,
+          companies,
+          pdfViewerRef,
+          output,
+          exportT,
+          pdfLocale,
+          currentPlan?.annotations ?? [],
+        );
       }
-      return;
-    }
-    // ── Per-plan mode (existing behaviour) ──────────────────────────────────
-    if (pdfFilteredList.length === 0) {
-      Alert.alert(t('plansScreen.alerts.noReserveTitle'), t('plansScreen.alerts.noReserveSelection'));
-      return;
-    }
-    setPdfLoading(true);
-    try {
-      const exportFilteredList = enrichReservesForPdf(pdfFilteredList);
-      await exportPlanPDF(
-        currentPlan?.name ?? 'Plan',
-        activeChantier?.name ?? '',
-        currentPlan?.building ?? null,
-        currentPlan?.level ?? null,
-        exportFilteredList,
-        pinNumberMap,
-        currentPlan?.uri ?? null,
-        currentPlan?.fileType ?? null,
-        pinSizeScale,
-        companies,
-        pdfViewerRef,
-        action,
-        exportT,
-        pdfLocale,
-        currentPlan?.annotations ?? [],
-      );
       setPdfModalVisible(false);
     } catch {
-      Alert.alert(t('common.error'), t('plansScreen.alerts.pdfFailed'));
+      Alert.alert(t('common.error'), scope === 'global' ? t('plansScreen.alerts.globalPdfFailed') : t('plansScreen.alerts.pdfFailed'));
     } finally {
+      submittingReport.current = false;
       setPdfLoading(false);
+      setGlobalReportProgress(null);
     }
-  }, [pdfScope, getGlobalPinNumbers, globalReportPreviewCount, activeChantier, chantierPlans, chantierReserves, globalReportCompany, globalReportStatusFilter, companies, pdfFilteredList, currentPlan, pinNumberMap, pinSizeScale, capturePreRenderPlan, enrichReservesForPdf, exportT, pdfLocale, t]);
+  };
 
-  const handleEmailReport = useCallback(async () => {
-    const emails = globalReportEmailTo
-      .split(/[,;\s]+/)
-      .map(e => e.trim().toLowerCase())
-      .filter(e => e.includes('@') && e.includes('.'));
-
-    if (emails.length === 0) {
+  async function handleEmailReport(filteredReserves: Reserve[], recipients: string, company: string | null) {
+    const emails = recipients.split(/[,;\s]+/).map(e => e.trim().toLowerCase()).filter(Boolean);
+    if (!emails.length || emails.some(e => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))) {
       Alert.alert(t('plansScreen.alerts.emailRequiredTitle'), t('plansScreen.alerts.emailRequired'));
       return;
     }
-    if (globalReportPreviewCount === 0) {
-      Alert.alert(t('plansScreen.alerts.noReserveTitle'), t('plansScreen.alerts.noReserveSelection'));
-      return;
-    }
 
-    setGlobalReportEmailLoading(true);
     try {
-      const exportChantierReserves = enrichReservesForPdf(chantierReserves);
-      const filteredReserves = exportChantierReserves.filter(r => {
-        if (globalReportCompany !== null) {
-          const mainMatch = (r.company ?? '').trim() === globalReportCompany;
-          const arrMatch = Array.isArray((r as any).companies) &&
-            (r as any).companies.some((c: any) => typeof c === 'string' && c.trim() === globalReportCompany);
-          if (!mainMatch && !arrMatch) return false;
-        }
-        if (globalReportStatusFilter.size > 0 && !globalReportStatusFilter.has(r.status)) return false;
-        return true;
-      });
-
       if (hasPendingPlanNumbers(filteredReserves)) {
         Alert.alert(t('plansScreen.alerts.unsyncedItemsTitle'), pendingPlanNumberMessage(i18n.resolvedLanguage ?? i18n.language));
         return;
       }
+      const includedPlans = new Set(filteredReserves.map(row => row.planId));
+      const reportPlans = chantierPlans.filter(plan => includedPlans.has(plan.id));
       const localOnlyPhotoCount = countLocalOnlyReservePhotos(filteredReserves);
-      const localOnlyPlanCount = chantierPlans.filter(p => p.uri && !isRemotePdfAssetUri(p.uri)).length;
+      const localOnlyPlanCount = reportPlans.filter(p => p.uri && !isRemotePdfAssetUri(p.uri)).length;
       if (localOnlyPhotoCount > 0 || localOnlyPlanCount > 0) {
         const shouldContinue = await new Promise<boolean>((resolve) => {
           Alert.alert(
@@ -1892,7 +1762,7 @@ export default function PlansScreen() {
         if (!shouldContinue) return;
       }
 
-      const numbers = getGlobalPinNumbers();
+      const numbers = nativeReportNumbers(filteredReserves);
       const reservesPayload = filteredReserves.map(r => {
         const remotePhotos = getRemoteReservePhotosForPdf(r, 2);
         return {
@@ -1915,7 +1785,7 @@ export default function PlansScreen() {
         };
       });
 
-      const plansPayload = chantierPlans.map(p => ({
+      const plansPayload = reportPlans.map(p => ({
         id: p.id,
         name: p.name,
         building: p.building ?? undefined,
@@ -1927,7 +1797,7 @@ export default function PlansScreen() {
       const result = await generateAndSendPdfReport({
         usePlanPinNumbers: true,
         chantierName: activeChantier?.name ?? '',
-        companyFilter: globalReportCompany,
+        companyFilter: company,
         generatedAt: new Date().toISOString(),
         language: exportLanguage,
         plans: plansPayload,
@@ -1953,7 +1823,6 @@ export default function PlansScreen() {
           });
           const canShare = await Sharing.isAvailableAsync();
           if (canShare) {
-            setGlobalReportEmailTo('');
             setPdfModalVisible(false);
             await Sharing.shareAsync(fileUri, {
               mimeType: 'application/pdf',
@@ -1971,14 +1840,11 @@ export default function PlansScreen() {
         t('plansScreen.alerts.reportSentTitle'),
         t('plansScreen.alerts.reportSentMessage', { count, reserveText: commonReserveText(count), emails: emails.join('\n') })
       );
-      setGlobalReportEmailTo('');
       setPdfModalVisible(false);
     } catch (err: any) {
       Alert.alert(t('common.error'), err?.message ?? t('plansScreen.alerts.sendReportFailed'));
-    } finally {
-      setGlobalReportEmailLoading(false);
     }
-  }, [globalReportEmailTo, i18n, getGlobalPinNumbers, globalReportPreviewCount, chantierReserves, chantierPlans, globalReportCompany, globalReportStatusFilter, activeChantier, enrichReservesForPdf, exportLanguage, t, commonReserveText]);
+  }
 
   const pinSize = Math.max(isTablet ? 11 : 9, Math.min(isTablet ? 18 : 14, Math.round((isTablet ? 15 : 11) * pinSizeScale)));
   const clusterSize = Math.max(isTablet ? 18 : 15, Math.min(isTablet ? 28 : 22, Math.round((isTablet ? 23 : 18) * pinSizeScale)));
@@ -4169,10 +4035,12 @@ export default function PlansScreen() {
                   <View style={styles.tabletPanelHdr}>
                     <Ionicons name="list-outline" size={14} color={C.primary} />
                     <Text style={styles.tabletPanelTitle}>{planReserves.length > 0 ? commonReserveText(planReserves.length) : t('plansUi.reserves')}</Text>
-                    <TouchableOpacity style={styles.exportBtn} onPress={openPdfModal} accessibilityLabel={t('plansUi.exportPdf')}>
-                      <Ionicons name="document-text-outline" size={13} color={C.primary} />
-                      <Text style={styles.exportBtnText}>PDF</Text>
-                    </TouchableOpacity>
+                    {permissions.canExport && (
+                      <TouchableOpacity style={styles.exportBtn} onPress={openPdfModal} accessibilityLabel={t('plansUi.exportPdf')}>
+                        <Ionicons name="document-text-outline" size={13} color={C.primary} />
+                        <Text style={styles.exportBtnText}>PDF</Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
                   <FlatList
                     ref={reserveListRef}
@@ -4250,456 +4118,28 @@ export default function PlansScreen() {
         </TouchableOpacity>
       )}
 
-      {/* PDF export modal */}
-      <Modal
-        visible={pdfModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setPdfModalVisible(false)}
-      >
-        <Pressable style={styles.pdfModalOverlay} onPress={() => setPdfModalVisible(false)}>
-          <Pressable style={styles.pdfModalCard} onPress={() => {}}>
-            <View style={styles.pdfModalHeaderRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.modalTitle}>{t('plansScreen.pdf.title')}</Text>
-                <Text style={styles.modalMeta}>
-                  {pdfScope === 'plan'
-                    ? t('plansScreen.pdf.planMeta', { name: currentPlan?.name ?? '—' })
-                    : t('plansScreen.pdf.chantierMeta', { name: activeChantier?.name ?? '—' })}
-                </Text>
-              </View>
-              <TouchableOpacity onPress={() => setPdfModalVisible(false)} accessibilityLabel={t('common.close')}>
-                <Ionicons name="close" size={20} color={C.textMuted} />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 12, paddingBottom: 4 }} keyboardShouldPersistTaps="handled">
-            <View style={styles.pdfLanguageCard}>
-              <ExportLanguageSelector value={exportLanguage} onChange={setExportLanguage} />
-            </View>
-            {/* Scope toggle: Ce plan / Rapport global */}
-            <View style={styles.pdfScopeRow}>
-              <TouchableOpacity
-                style={[styles.pdfScopeBtn, pdfScope === 'plan' && styles.pdfScopeBtnActive]}
-                onPress={() => setPdfScope('plan')}
-              >
-                <Ionicons name="map-outline" size={13} color={pdfScope === 'plan' ? '#fff' : C.textMuted} />
-                <Text style={[styles.pdfScopeBtnText, pdfScope === 'plan' && styles.pdfScopeBtnTextActive]}>
-                  {t('plansScreen.pdf.thisPlan')}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.pdfScopeBtn, pdfScope === 'global' && styles.pdfScopeBtnActive]}
-                onPress={() => setPdfScope('global')}
-              >
-                <Ionicons name="layers-outline" size={13} color={pdfScope === 'global' ? '#fff' : C.textMuted} />
-                <Text style={[styles.pdfScopeBtnText, pdfScope === 'global' && styles.pdfScopeBtnTextActive]}>
-                  {t('plansScreen.pdf.globalReport')}
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            {pdfScope === 'plan' && (
-              <View style={styles.pdfOptionGroup}>
-                <TouchableOpacity
-                  style={[styles.pdfOption, pdfMode === 'all' && styles.pdfOptionActive]}
-                  onPress={() => setPdfMode('all')}
-                >
-                  <Ionicons name="albums-outline" size={14} color={pdfMode === 'all' ? '#fff' : C.text} />
-                  <Text style={[styles.pdfOptionText, pdfMode === 'all' && styles.pdfOptionTextActive]}>
-                    {t('plansScreen.pdf.allPlanReserves')}
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.pdfOption, pdfMode === 'company_single' && styles.pdfOptionActive]}
-                  onPress={() => setPdfMode('company_single')}
-                >
-                  <Ionicons name="business-outline" size={14} color={pdfMode === 'company_single' ? '#fff' : C.text} />
-                  <Text style={[styles.pdfOptionText, pdfMode === 'company_single' && styles.pdfOptionTextActive]}>
-                    {t('plansScreen.pdf.oneCompany')}
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.pdfOption, pdfMode === 'company_multi' && styles.pdfOptionActive]}
-                  onPress={() => setPdfMode('company_multi')}
-                >
-                  <Ionicons name="people-outline" size={14} color={pdfMode === 'company_multi' ? '#fff' : C.text} />
-                  <Text style={[styles.pdfOptionText, pdfMode === 'company_multi' && styles.pdfOptionTextActive]}>
-                    {t('plansScreen.pdf.multipleCompanies')}
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.pdfOption, pdfMode === 'manual' && styles.pdfOptionActive]}
-                  onPress={() => setPdfMode('manual')}
-                >
-                  <Ionicons name="checkbox-outline" size={14} color={pdfMode === 'manual' ? '#fff' : C.text} />
-                  <Text style={[styles.pdfOptionText, pdfMode === 'manual' && styles.pdfOptionTextActive]}>
-                    {t('plansScreen.pdf.manualSelection')}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {pdfScope === 'global' && (
-              <View>
-                <Text style={styles.globalReportDesc}>
-                  {t('plansScreen.pdf.globalReportDesc')}
-                </Text>
-                <View style={styles.pdfPickerWrap}>
-                  <ScrollView showsVerticalScrollIndicator={false} nestedScrollEnabled>
-                  {/* All companies option */}
-                  <TouchableOpacity
-                    style={[styles.pdfPickRow, globalReportCompany === null && styles.pdfPickRowActive]}
-                    onPress={() => setGlobalReportCompany(null)}
-                  >
-                    <View style={[styles.pdfRadio, globalReportCompany === null && styles.pdfRadioActive]}>
-                      {globalReportCompany === null && <View style={styles.pdfRadioDot} />}
-                    </View>
-                    <Text style={[styles.pdfPickRowText, globalReportCompany === null && styles.pdfPickRowTextActive]}>
-                      {t('plansScreen.pdf.allCompanies')}
-                    </Text>
-                    <Text style={styles.pdfPickRowCount}>{chantierReserves.length}</Text>
-                  </TouchableOpacity>
-                  {globalReportCompanies.map(c => {
-                    const active = globalReportCompany === c.key;
-                    return (
-                      <TouchableOpacity
-                        key={c.key}
-                        style={[styles.pdfPickRow, active && styles.pdfPickRowActive]}
-                        onPress={() => setGlobalReportCompany(c.key)}
-                      >
-                        <View style={[styles.pdfRadio, active && styles.pdfRadioActive]}>
-                          {active && <View style={styles.pdfRadioDot} />}
-                        </View>
-                        <Text style={[styles.pdfPickRowText, active && styles.pdfPickRowTextActive]} numberOfLines={1}>
-                          {c.label}
-                        </Text>
-                        <Text style={styles.pdfPickRowCount}>{c.count}</Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                  {globalReportCompanies.length === 0 && (
-                    <Text style={styles.pdfEmptyHint}>{t('plansScreen.pdf.noReserveOnChantier')}</Text>
-                  )}
-                  </ScrollView>
-                </View>
-
-                {/* Status filter chips */}
-                {(() => {
-                  const STATUS_OPTIONS = [
-                    { key: 'open',         label: getStatusLabel('open'),         color: RESERVE_STATUS_COLORS.open },
-                    { key: 'in_progress',  label: getStatusLabel('in_progress'),  color: RESERVE_STATUS_COLORS.in_progress },
-                    { key: 'waiting',      label: getStatusLabel('waiting'),      color: RESERVE_STATUS_COLORS.waiting },
-                    { key: 'verification', label: getStatusLabel('verification'), color: RESERVE_STATUS_COLORS.verification },
-                    { key: 'closed',       label: getStatusLabel('closed'),       color: RESERVE_STATUS_COLORS.closed },
-                  ];
-                  const allSelected = globalReportStatusFilter.size === 0;
-                  const toggleStatus = (key: string) => {
-                    setGlobalReportStatusFilter(prev => {
-                      const next = new Set(prev);
-                      if (next.has(key)) { next.delete(key); } else { next.add(key); }
-                      return next;
-                    });
-                  };
-                  return (
-                    <View style={{ marginTop: 12 }}>
-                      <Text style={{ fontSize: 11, fontFamily: 'Inter_600SemiBold', color: C.textSub, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 7 }}>
-                        {t('plansScreen.pdf.filterByStatus')}
-                      </Text>
-                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                        <TouchableOpacity
-                          onPress={() => setGlobalReportStatusFilter(new Set())}
-                          style={{
-                            paddingHorizontal: 10, paddingVertical: 5, borderRadius: 14,
-                            backgroundColor: allSelected ? C.primary : '#F1F5F9',
-                            borderWidth: 1, borderColor: allSelected ? C.primary : '#E2E8F0',
-                          }}
-                        >
-                          <Text style={{ fontSize: 11, fontFamily: 'Inter_600SemiBold', color: allSelected ? '#fff' : C.textSub }}>
-                            {t('plansUi.all')}
-                          </Text>
-                        </TouchableOpacity>
-                        {STATUS_OPTIONS.map(s => {
-                          const active = globalReportStatusFilter.has(s.key);
-                          return (
-                            <TouchableOpacity
-                              key={s.key}
-                              onPress={() => toggleStatus(s.key)}
-                              style={{
-                                paddingHorizontal: 10, paddingVertical: 5, borderRadius: 14,
-                                backgroundColor: active ? s.color : '#F1F5F9',
-                                borderWidth: 1, borderColor: active ? s.color : '#E2E8F0',
-                              }}
-                            >
-                              <Text style={{ fontSize: 11, fontFamily: 'Inter_600SemiBold', color: active ? '#fff' : C.textSub }}>
-                                {s.label}
-                              </Text>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </View>
-                    </View>
-                  );
-                })()}
-              </View>
-            )}
-
-            {pdfScope === 'plan' && pdfMode === 'company_single' && (
-              <View style={styles.pdfPickerWrap}>
-                <ScrollView>
-                  {pdfGroupedByCompany.length === 0 && (
-                    <Text style={styles.pdfEmptyHint}>{t('plansUi.noReserveOnPlan')}</Text>
-                  )}
-                  {pdfGroupedByCompany.map(g => {
-                    const active = pdfCompanySingle === g.key;
-                    return (
-                      <TouchableOpacity
-                        key={g.key}
-                        style={[styles.pdfPickRow, active && styles.pdfPickRowActive]}
-                        onPress={() => setPdfCompanySingle(g.key)}
-                      >
-                        <View style={[styles.pdfRadio, active && styles.pdfRadioActive]}>
-                          {active && <View style={styles.pdfRadioDot} />}
-                        </View>
-                        <Text style={[styles.pdfPickRowText, active && styles.pdfPickRowTextActive]} numberOfLines={1}>
-                          {g.title}
-                        </Text>
-                        <Text style={styles.pdfPickRowCount}>{g.data.length}</Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
-              </View>
-            )}
-
-            {pdfScope === 'plan' && pdfMode === 'company_multi' && (
-              <View style={styles.pdfPickerWrap}>
-                <View style={styles.pdfPickActions}>
-                  <TouchableOpacity
-                    style={styles.pdfPickActionBtn}
-                    onPress={() => setPdfCompaniesMulti(new Set(pdfGroupedByCompany.map(g => g.key)))}
-                  >
-                    <Text style={styles.pdfPickActionBtnText}>{t('plansScreen.pdf.all')}</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.pdfPickActionBtn}
-                    onPress={() => setPdfCompaniesMulti(new Set())}
-                  >
-                    <Text style={styles.pdfPickActionBtnText}>{t('sharedPicker.none')}</Text>
-                  </TouchableOpacity>
-                </View>
-                <ScrollView>
-                  {pdfGroupedByCompany.length === 0 && (
-                    <Text style={styles.pdfEmptyHint}>{t('plansUi.noReserveOnPlan')}</Text>
-                  )}
-                  {pdfGroupedByCompany.map(g => {
-                    const checked = pdfCompaniesMulti.has(g.key);
-                    return (
-                      <TouchableOpacity
-                        key={g.key}
-                        style={styles.pdfPickRow}
-                        onPress={() => {
-                          setPdfCompaniesMulti(prev => {
-                            const next = new Set(prev);
-                            if (next.has(g.key)) next.delete(g.key);
-                            else next.add(g.key);
-                            return next;
-                          });
-                        }}
-                      >
-                        <View style={[styles.pdfCheckbox, checked && styles.pdfCheckboxChecked]}>
-                          {checked && <Ionicons name="checkmark" size={12} color="#fff" />}
-                        </View>
-                        <Text style={styles.pdfPickRowText} numberOfLines={1}>{g.title}</Text>
-                        <Text style={styles.pdfPickRowCount}>{g.data.length}</Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
-              </View>
-            )}
-
-            {pdfScope === 'plan' && pdfMode === 'manual' && (
-              <View style={styles.pdfPickerWrap}>
-                <View style={styles.pdfPickActions}>
-                  <TouchableOpacity
-                    style={styles.pdfPickActionBtn}
-                    onPress={() => setPdfManualSelection(new Set(planReserves.map(r => r.id)))}
-                  >
-                    <Text style={styles.pdfPickActionBtnText}>{t('plansScreen.pdf.all')}</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.pdfPickActionBtn}
-                    onPress={() => setPdfManualSelection(new Set())}
-                  >
-                    <Text style={styles.pdfPickActionBtnText}>{t('sharedPicker.none')}</Text>
-                  </TouchableOpacity>
-                </View>
-                <ScrollView>
-                  {planReserves.length === 0 && (
-                    <Text style={styles.pdfEmptyHint}>{t('plansUi.noReserveOnPlan')}</Text>
-                  )}
-                  {planReserves.map(r => {
-                    const checked = pdfManualSelection.has(r.id);
-                    const num = pinNumberMap.get(r.id);
-                    return (
-                      <TouchableOpacity
-                        key={r.id}
-                        style={styles.pdfPickRow}
-                        onPress={() => {
-                          setPdfManualSelection(prev => {
-                            const next = new Set(prev);
-                            if (next.has(r.id)) next.delete(r.id);
-                            else next.add(r.id);
-                            return next;
-                          });
-                        }}
-                      >
-                        <View style={[styles.pdfCheckbox, checked && styles.pdfCheckboxChecked]}>
-                          {checked && <Ionicons name="checkmark" size={12} color="#fff" />}
-                        </View>
-                        <View style={[styles.pdfPinBadge, { backgroundColor: getReservePinColor(r, companies) }]}>
-                          <Text style={styles.pdfPinBadgeText}>{num ?? '…'}</Text>
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.pdfPickRowText} numberOfLines={1}>{r.title}</Text>
-                          <Text style={styles.pdfPickRowSub} numberOfLines={1}>
-                            {getReserveCompanyLabel(r)} · {r.level || '—'}
-                          </Text>
-                        </View>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
-              </View>
-            )}
-
-            {(() => {
-              const count = pdfScope === 'global' ? globalReportPreviewCount : pdfPreviewCount;
-              const suffix = pdfScope === 'global'
-                ? ` · ${commonPlanText(chantierPlans.length)}`
-                : '';
-              const statusHint = pdfScope === 'global' && globalReportStatusFilter.size > 0
-                ? ` (${t(globalReportStatusFilter.size === 1 ? 'plansScreen.pdf.statusSelected_one' : 'plansScreen.pdf.statusSelected_other', { count: globalReportStatusFilter.size })})`
-                : '';
-              return (
-                <Text style={styles.pdfPreview}>
-                  {t(count === 1 ? 'plansScreen.pdf.preview_one' : 'plansScreen.pdf.preview_other', { count })}{suffix}{statusHint}.
-                </Text>
-              );
-            })()}
-
-            <View style={styles.pdfModalActions}>
-              {(() => {
-                const count = pdfScope === 'global' ? globalReportPreviewCount : pdfPreviewCount;
-                const disabled = pdfLoading || count === 0;
-                return (
-                  <>
-                    <TouchableOpacity
-                      style={[styles.pdfDownloadBtn, disabled && { opacity: 0.5 }]}
-                      onPress={() => { void handleConfirmPdfExport('print'); }}
-                      disabled={disabled}
-                    >
-                      <Ionicons name="download-outline" size={15} color={C.primary} />
-                      <Text style={styles.pdfDownloadBtnText}>{t('plansScreen.pdf.download')}</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.pdfConfirmBtn, disabled && { opacity: 0.5 }]}
-                      onPress={() => { void handleConfirmPdfExport('share'); }}
-                      disabled={disabled}
-                    >
-                      {pdfLoading
-                        ? <ActivityIndicator size="small" color="#fff" />
-                        : <Ionicons name="share-social-outline" size={15} color="#fff" />}
-                      <Text style={styles.pdfConfirmBtnText}>{t('plansScreen.pdf.share')}</Text>
-                    </TouchableOpacity>
-                  </>
-                );
-              })()}
-            </View>
-
-            {pdfScope === 'global' && (
-              <View style={{ marginTop: 14 }}>
-                <View style={{ height: 1, backgroundColor: C.border, marginBottom: 14 }} />
-                <Text style={{ fontSize: 11, fontFamily: 'Inter_600SemiBold', color: C.textSub, marginBottom: 6 }}>
-                  {t('plansScreen.pdf.sendByEmail')}
-                </Text>
-                <TextInput
-                  style={{
-                    borderWidth: 1,
-                    borderColor: C.border,
-                    borderRadius: 8,
-                    paddingHorizontal: 12,
-                    paddingVertical: 9,
-                    fontSize: 13,
-                    fontFamily: 'Inter_400Regular',
-                    color: C.text,
-                    backgroundColor: C.surface,
-                    marginBottom: 8,
-                  }}
-                  placeholder={t('plansScreen.pdf.emailPlaceholder')}
-                  placeholderTextColor={C.textMuted}
-                  value={globalReportEmailTo}
-                  onChangeText={setGlobalReportEmailTo}
-                  keyboardType="email-address"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-                <Text style={{ fontSize: 10, color: C.textMuted, fontFamily: 'Inter_400Regular', marginBottom: 10 }}>
-                  {t('plansScreen.pdf.emailHint')}
-                </Text>
-                <TouchableOpacity
-                  style={[
-                    styles.pdfConfirmBtn,
-                    { backgroundColor: '#0f766e' },
-                    (globalReportEmailLoading || globalReportPreviewCount === 0 || !globalReportEmailTo.trim()) && { opacity: 0.4 },
-                  ]}
-                  onPress={() => { void handleEmailReport(); }}
-                  disabled={globalReportEmailLoading || globalReportPreviewCount === 0 || !globalReportEmailTo.trim()}
-                >
-                  {globalReportEmailLoading
-                    ? <ActivityIndicator size="small" color="#fff" />
-                    : <Ionicons name="mail-outline" size={15} color="#fff" />}
-                  <Text style={styles.pdfConfirmBtnText}>
-                    {globalReportEmailLoading ? t('plansScreen.pdf.generating') : t('plansScreen.pdf.sendByEmail')}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {pdfLoading && pdfScope === 'global' && (
-              <View style={{ alignItems: 'center', paddingTop: 10, paddingBottom: 2 }}>
-                {globalReportProgress && globalReportProgress.total > 0 ? (
-                  <>
-                    <Text style={{ fontSize: 11, color: C.textSub, fontFamily: 'Inter_500Medium', marginBottom: 6 }}>
-                      {t('plansScreen.pdf.renderingPlan', { current: globalReportProgress.current, total: globalReportProgress.total })}
-                    </Text>
-                    <View style={{ width: '100%', height: 4, backgroundColor: '#E8F0FE', borderRadius: 4, overflow: 'hidden' }}>
-                      <View style={{
-                        height: 4,
-                        borderRadius: 4,
-                        backgroundColor: C.primary,
-                        width: `${Math.round((globalReportProgress.current / globalReportProgress.total) * 100)}%`,
-                      }} />
-                    </View>
-                    <Text style={{ fontSize: 10, color: C.textMuted, fontFamily: 'Inter_400Regular', marginTop: 4 }} numberOfLines={1}>
-                      {globalReportProgress.planName}
-                    </Text>
-                  </>
-                ) : (
-                  <Text style={{ fontSize: 11, color: C.textSub, fontFamily: 'Inter_400Regular' }}>
-                    {t('plansScreen.pdf.preparingReport')}
-                  </Text>
-                )}
-              </View>
-            )}
-            </ScrollView>
-          </Pressable>
-        </Pressable>
-      </Modal>
+      {pdfModalVisible && currentPlan && permissions.canExport && (
+        <ReportPicker<Reserve>
+          key={reportScopeKey}
+          scopeKey={reportScopeKey}
+          selectionRef={reportSelection}
+          rows={reportRows}
+          plans={chantierPlans}
+          planId={currentPlan.id}
+          planName={currentPlan.name}
+          projectName={activeChantier?.name}
+          language={exportLanguage}
+          onLanguage={setExportLanguage}
+          uiLanguage={i18n.resolvedLanguage ?? i18n.language}
+          busy={pdfLoading}
+          allowEmail="global"
+          progress={globalReportProgress ? t('plansScreen.pdf.renderingPlan', {
+            current: globalReportProgress.current, total: globalReportProgress.total,
+          }) + ' · ' + globalReportProgress.planName : undefined}
+          onClose={() => { if (!submittingReport.current) setPdfModalVisible(false); }}
+          onSubmit={submitPlanReport}
+        />
+      )}
 
       {/* Mobile reserve popup with status buttons */}
       <Modal visible={!!selected} transparent animationType="slide" onRequestClose={() => setSelected(null)}>
@@ -5455,48 +4895,5 @@ const styles = StyleSheet.create({
   structureLevelAddBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: C.primaryBg, borderWidth: 1, borderColor: C.primary + '40' },
   structureLevelAddText: { fontSize: 12, fontFamily: 'Inter_600SemiBold', color: C.primary },
 
-  pdfModalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center', padding: 16 },
-  pdfModalCard: { backgroundColor: C.surface, borderRadius: 18, padding: 16, gap: 12, maxHeight: '90%', width: '100%', maxWidth: 560 },
-  pdfModalHeaderRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
-  pdfLanguageCard: { padding: 12, borderRadius: 14, borderWidth: 1, borderColor: C.borderLight, backgroundColor: C.bg },
-  pdfOptionGroup: { gap: 6 },
-  pdfOption: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
-  pdfOptionActive: { backgroundColor: C.primary, borderColor: C.primary },
-  pdfOptionText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.text, flex: 1 },
-  pdfOptionTextActive: { color: '#fff', fontFamily: 'Inter_600SemiBold' },
-  pdfPickerWrap: { maxHeight: 240, borderWidth: 1, borderColor: C.border, borderRadius: 10, padding: 6, backgroundColor: C.surface2 },
-  pdfPickActions: { flexDirection: 'row', gap: 6, marginBottom: 6 },
-  pdfPickActionBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 7, backgroundColor: C.primaryBg, borderWidth: 1, borderColor: C.primary + '40' },
-  pdfPickActionBtnText: { fontSize: 11, fontFamily: 'Inter_600SemiBold', color: C.primary },
-  pdfPickRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 8 },
-  pdfPickRowActive: { backgroundColor: C.primaryBg },
-  pdfPickRowText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.text, flex: 1 },
-  pdfPickRowTextActive: { color: C.primary, fontFamily: 'Inter_600SemiBold' },
-  pdfPickRowSub: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted, marginTop: 1 },
-  pdfPickRowCount: { fontSize: 11, fontFamily: 'Inter_600SemiBold', color: C.textMuted, paddingHorizontal: 7, paddingVertical: 2, backgroundColor: C.surface, borderRadius: 6, borderWidth: 1, borderColor: C.border },
-  pdfRadio: { width: 16, height: 16, borderRadius: 8, borderWidth: 1.5, borderColor: C.border, alignItems: 'center', justifyContent: 'center' },
-  pdfRadioActive: { borderColor: C.primary },
-  pdfRadioDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: C.primary },
-  pdfCheckbox: { width: 18, height: 18, borderRadius: 5, borderWidth: 1.5, borderColor: C.border, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface },
-  pdfCheckboxChecked: { backgroundColor: C.primary, borderColor: C.primary },
-  pdfPinBadge: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  pdfPinBadgeText: { fontSize: 10, fontFamily: 'Inter_700Bold', color: '#fff' },
-  pdfEmptyHint: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textMuted, textAlign: 'center', padding: 16 },
-  pdfPreview: { fontSize: 12, fontFamily: 'Inter_500Medium', color: C.textSub, textAlign: 'center' },
-  pdfModalActions: { flexDirection: 'row', gap: 10, marginTop: 4 },
-  pdfCancelBtn: { flex: 1, paddingVertical: 12, borderRadius: 12, borderWidth: 1, borderColor: C.border, alignItems: 'center', justifyContent: 'center' },
-  pdfCancelBtnText: { fontSize: 14, fontFamily: 'Inter_500Medium', color: C.textSub },
-  pdfDownloadBtn: { flex: 1, flexDirection: 'row', gap: 6, paddingVertical: 12, borderRadius: 12, borderWidth: 1.5, borderColor: C.primary, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
-  pdfDownloadBtnText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.primary },
-  pdfConfirmBtn: { flex: 1, flexDirection: 'row', gap: 6, paddingVertical: 12, borderRadius: 12, backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center' },
-  pdfConfirmBtnText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: '#fff' },
 
-  // Scope toggle (Ce plan / Rapport global)
-  pdfScopeRow: { flexDirection: 'row', gap: 8, padding: 4, backgroundColor: C.surface2, borderRadius: 12, borderWidth: 1, borderColor: C.border },
-  pdfScopeBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 9, borderRadius: 9 },
-  pdfScopeBtnActive: { backgroundColor: C.primary, shadowColor: C.primary, shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.25, shadowRadius: 4, elevation: 3 },
-  pdfScopeBtnText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.textMuted },
-  pdfScopeBtnTextActive: { color: '#fff', fontFamily: 'Inter_600SemiBold' },
-  // Global report description text
-  globalReportDesc: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textSub, lineHeight: 17, paddingHorizontal: 2, paddingBottom: 6 },
 });
