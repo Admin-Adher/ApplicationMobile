@@ -8,6 +8,8 @@ create table public.inspection_projects (
   chantier_id text not null,
   enabled boolean not null default false,
   ai_enabled boolean not null default false,
+  -- Optional manual assignees only. Never used to grant site access or infer an assignment.
+  manual_company_ids text[] not null default '{}',
   primary key (organization_id, chantier_id),
   foreign key (organization_id, chantier_id)
     references public.chantiers(organization_id, id) on delete cascade
@@ -225,6 +227,8 @@ returns trigger language plpgsql security definer set search_path = ''
 as $lock$
 declare
   draft public.video_inspections%rowtype;
+  project_companies jsonb;
+  manual_companies text[];
   item jsonb;
   item_id text;
   photo_ref text;
@@ -243,7 +247,8 @@ begin
 
   -- Pin the opt-in, exact plan index and project while saving. The next
   -- trigger also checks their visibility with the caller's normal RLS.
-  perform 1 from public.inspection_projects i
+  select c.company_ids, i.manual_company_ids into project_companies, manual_companies
+    from public.inspection_projects i
     join public.chantiers c on c.organization_id=i.organization_id and c.id=i.chantier_id
     join public.site_plans p on p.organization_id=i.organization_id and p.chantier_id=i.chantier_id
     where i.enabled and i.organization_id=draft.organization_id and i.chantier_id=draft.chantier_id
@@ -285,6 +290,13 @@ begin
     ) is not true then
       raise exception 'inspection_invalid_item' using errcode='22023';
     end if;
+    -- The allowlist only supplements the normal project selection. The
+    -- following invoker trigger still has to resolve the chosen id via RLS.
+    if (project_companies is null or project_companies='[]'::jsonb
+        or project_companies @> jsonb_build_array(item->>'companyId')
+        or (item->>'companyId') = any(manual_companies)) is not true then
+      raise exception 'inspection_company_unavailable' using errcode='42501';
+    end if;
     if (photo_ref = item->>'photoRef' and photo_ref ~ '^btmedia://[a-f0-9-]{36}$') is not true then
       raise exception 'inspection_frame_missing' using errcode='22023';
     end if;
@@ -311,7 +323,6 @@ returns trigger language plpgsql security invoker set search_path = ''
 as $write$
 declare
   plan public.site_plans%rowtype;
-  ids jsonb;
   actor_name text;
   company_name text;
   item jsonb;
@@ -329,8 +340,6 @@ begin
   end if;
   select * into strict plan from public.site_plans p
     where p.id=new.plan_id and p.organization_id=new.organization_id;
-  select c.company_ids into strict ids from public.chantiers c
-    where c.id=plan.chantier_id and c.organization_id=new.organization_id;
   select p.name into actor_name from public.profiles p where p.id=auth.uid();
   actor_name := coalesce(nullif(btrim(actor_name),''),'BuildTrack');
   revision := coalesce(nullif(btrim(plan.revision_code),''),nullif(plan.revision_number,0)::text,'');
@@ -340,8 +349,7 @@ begin
     -- The API accepts company ids. The existing reserve and subcontractor
     -- visibility contract stores the resolved company NAME.
     select c.name into company_name from public.companies c
-      where c.organization_id=new.organization_id and c.id=item->>'companyId'
-      and (ids is null or ids='[]'::jsonb or ids @> jsonb_build_array(c.id));
+      where c.organization_id=new.organization_id and c.id=item->>'companyId';
     if nullif(btrim(company_name),'') is null then
       raise exception 'inspection_company_unavailable' using errcode='42501';
     end if;

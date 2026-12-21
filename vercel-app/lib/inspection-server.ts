@@ -16,7 +16,7 @@ type Row = {
   created_at:string; updated_at:string; expires_at:string;
 };
 type Session = { auth:AuthenticatedRequest; user:SupabaseClient; admin:SupabaseClient; userId:string; org:string };
-type Scope = Session & { plan:AnyRow; ai:boolean };
+type Scope = Session & { plan:AnyRow; ai:boolean; manualIds:string[] };
 type Schedule = (task:()=>Promise<void>)=>void;
 type Notify = (ids:string[])=>Promise<void>;
 function unavailable(): never {
@@ -44,10 +44,11 @@ async function scope(s:Session, planId:string): Promise<Scope|null> {
     .select('id,organization_id,chantier_id,building,level,name,revision_code,revision_number,uri,file_type')
     .eq('id',planId).eq('organization_id',s.org).is('deleted_at',null).maybeSingle();
   if (!plan) return null;
-  const { data: config } = await s.admin.from('inspection_projects').select('enabled,ai_enabled')
+  const { data: config } = await s.admin.from('inspection_projects').select('enabled,ai_enabled,manual_company_ids')
     .eq('organization_id',s.org).eq('chantier_id',plan.chantier_id).maybeSingle();
   if (!config?.enabled) return null;
-  return { ...s,plan,ai:config.ai_enabled === true && isInspectionAIConfigured() };
+  return { ...s,plan,ai:config.ai_enabled === true && isInspectionAIConfigured(),
+    manualIds:Array.isArray(config.manual_company_ids) ? config.manual_company_ids : [] };
 }
 function info(row:Row):InspectionSummary {
   return {id:row.id,planId:row.plan_id,status:row.status,revision:row.revision,createdAt:row.created_at,
@@ -86,8 +87,9 @@ async function context(s:Scope): Promise<InspectionContext> {
   ]);
   if (!ch.data || co.error || lt.error || rr.error || res.error) unavailable();
   const ids = ch.data.company_ids;
-  const companies = (co.data || []).filter(r=>!Array.isArray(ids) || !ids.length || ids.includes(r.id));
-  const companySet = new Set(companies.map(r=>r.id));
+  // Extra companies are visible only for a manual choice. Never use them for a suggestion.
+  const companySet = new Set((co.data || []).filter(r=>!Array.isArray(ids) || !ids.length || ids.includes(r.id)).map(r=>r.id));
+  const companies = (co.data || []).filter(r=>companySet.has(r.id) || s.manualIds.includes(r.id));
   const lots = (lt.data || []).map(r=>({id:r.id,name:r.name,companyId:companySet.has(r.company_id)?r.company_id:undefined}));
   const lotSet = new Set(lots.map(r=>r.id));
   const elements = progress.data?.document?.elements;

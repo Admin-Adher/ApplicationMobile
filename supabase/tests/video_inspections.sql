@@ -74,6 +74,8 @@ create table public.photos(
 );
 grant select on public.profiles,public.site_plans,public.chantiers,public.companies,public.lots to authenticated;
 grant select,insert,update on public.reserves,public.photos to authenticated;
+alter table public.companies enable row level security;
+create policy visible_company on public.companies for select to authenticated using (id <> 'hidden');
 alter table public.site_plans enable row level security;
 create policy visible_plan on public.site_plans for select to authenticated using (organization_id=public.auth_user_org());
 alter table public.reserves enable row level security;
@@ -105,7 +107,7 @@ insert into public.site_plans(id,organization_id,chantier_id,building,level,buil
   values ('p',public.auth_user_org(),'A','B1','RDC','b1','l1','private','pdf','D',4);
 insert into public.companies values
   ('one',public.auth_user_org(),'Aire'),('two',public.auth_user_org(),'Courant'),('other',public.auth_user_org(),'Offsite'),
-  ('foreign','10000000-0000-4000-8000-000000000002','Foreign');
+  ('hidden',public.auth_user_org(),'Restricted'),('foreign','10000000-0000-4000-8000-000000000002','Foreign');
 insert into public.lots values
   ('hvac',public.auth_user_org(),'A','CVC','one'),('electric',public.auth_user_org(),'A','CFO','two'),
   ('other',public.auth_user_org(),'B','CVC','two');
@@ -237,6 +239,25 @@ set local "test.photo"='no';
 select public.expect_video_rejection('42501');
 set local "test.photo"='yes';
 reset role;
+
+-- The extra company was denied above. Explicitly allow a manual choice
+-- without changing the project's companies or bypassing tenant and row checks.
+savepoint manual_assignment;
+update public.inspection_projects set manual_company_ids=array['other','foreign','hidden'] where chantier_id='A';
+set local role authenticated;
+select public.expect_video_rejection('42501',jsonb_set(public.fixture_items(),'{1,companyId}','"foreign"'));
+select public.expect_video_rejection('42501',jsonb_set(public.fixture_items(),'{1,companyId}','"hidden"'));
+select public.expect_video_rejection('22023',jsonb_set(public.fixture_items(),'{1,companyId}','""'));
+select public.commit_video_inspection('b0000000-0000-4000-8000-000000000001',1,
+  jsonb_set(public.fixture_items(),'{1,companyId}','"other"'));
+do $$ begin
+  if not exists (select from public.reserves where company='Offsite' and plan_number=3)
+    or not exists (select from public.chantiers where id='A' and company_ids='["one","two"]'::jsonb)
+    then raise exception 'Manual choice failed or altered project visibility'; end if;
+end $$;
+reset role;
+rollback to savepoint manual_assignment;
+release savepoint manual_assignment;
 
 update public.site_plans set revision_code='E' where id='p';
 set local role authenticated;
