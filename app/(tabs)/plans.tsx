@@ -19,6 +19,8 @@ import { useTranslation } from 'react-i18next';
 import { C } from '@/constants/colors';
 import { MediaImage } from '@/components/MediaImage';
 import { useApp } from '@/context/AppContext';
+import { VideoInspection, type InspectionHandle } from '@/components/inspection/VideoInspection';
+import { useInspectionOwner } from '@/components/inspection/InspectionQueueWorker';
 import { canTrackPdfPlan } from '@/lib/plan-progress/core';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
@@ -919,6 +921,8 @@ export default function PlansScreen() {
     updateReserveStatus, updateReserveFields,
   } = useApp();
   const { permissions, user } = useAuth();
+  const inspectionOwner = useInspectionOwner();
+  const inspection = useRef<InspectionHandle>(null);
   const canMovePins: boolean = Object.prototype.hasOwnProperty.call(permissions, 'canMovePins')
     ? (permissions as any).canMovePins
     : true;
@@ -2491,6 +2495,19 @@ export default function PlansScreen() {
     setFocusedPinId(null);
   }
 
+  function createAtPoint(x: number, y: number) {
+    if (!permissions.canCreate) return;
+    router.push({
+      pathname: '/reserve/new',
+      params: {
+        planId: currentPlanId ?? '', chantierId: activeChantierId ?? '',
+        planX: String(Math.round(x)), planY: String(Math.round(y)),
+        building: currentPlan?.building ?? '', level: currentPlan?.level ?? '',
+        buildingId: currentPlan?.buildingId ?? '', levelId: currentPlan?.levelId ?? '',
+      },
+    } as any);
+  }
+
   function handlePlanTap(e: any) {
     if (suppressNextPlanTapRef.current) { suppressNextPlanTapRef.current = false; return; }
     if (Date.now() < suppressPlanTapUntilRef.current) return;
@@ -3546,7 +3563,17 @@ export default function PlansScreen() {
                 )}
               </View>
               {(hasVersions || (currentPlan?.uri && (permissions.canCreate || canTrackPdfPlan(currentPlan))) || (permissions.canDelete && (currentPlan?.uri || currentPlanId))) && (
-                <View style={styles.planActionsRow}>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.planActionsRow}>
+                  {inspectionOwner && currentPlan?.uri && isPlanFile && !placementReserveId ? (
+                    <VideoInspection
+                      key={inspectionOwner + '/' + currentPlan.id + '/' + (currentPlan.revisionCode || currentPlan.revisionNumber || '')}
+                      ref={inspection} owner={inspectionOwner} plan={currentPlan} locale={i18n.language}
+                      onReserve={createAtPoint}
+                      onProgress={canTrackPdfPlan(currentPlan) ? () => router.push({
+                        pathname: '/plan-progress', params: { planId: currentPlan.id },
+                      }) : undefined}
+                    />
+                  ) : null}
                   {currentPlan?.uri && canTrackPdfPlan(currentPlan) && <TouchableOpacity
                     accessibilityRole="button" accessibilityLabel="Avancement des ouvrages sur ce plan"
                     style={[styles.versionBtn, { minHeight: 48, paddingHorizontal: 14 }]}
@@ -3599,7 +3626,7 @@ export default function PlansScreen() {
                       )}
                     </>
                   )}
-                </View>
+                </ScrollView>
               )}
             </View>
 
@@ -3712,7 +3739,8 @@ export default function PlansScreen() {
                   }
                   if (focusedPinId) { setFocusedPinId(null); return; }
                   if (!permissions.canCreate) return;
-                  router.push({ pathname: '/reserve/new', params: { planId: currentPlanId ?? '', chantierId: activeChantierId ?? '', planX: String(Math.round(px)), planY: String(Math.round(py)), building: currentPlan?.building ?? '', level: currentPlan?.level ?? '', buildingId: currentPlan?.buildingId ?? '', levelId: currentPlan?.levelId ?? '' } } as any);
+                  // The inspection sheet is absent when the feature is not available.
+                  if (!inspection.current?.choose(px, py)) createAtPoint(px, py);
                 }}
                 onPinMove={(reserveId, planX, planY) => {
                   // Pastille provisoire : le glisser ajuste la position candidate,
@@ -5266,7 +5294,7 @@ const styles = StyleSheet.create({
 
   planTitleRow: { flexDirection: 'column', paddingHorizontal: 16, paddingTop: 8, paddingBottom: 8, backgroundColor: C.surface, borderBottomWidth: 1, borderBottomColor: C.border },
   planTitleTopRow: { flexDirection: 'row', alignItems: 'center', gap: 8, overflow: 'hidden' as any },
-  planActionsRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 6 },
+  planActionsRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingTop: 6, paddingRight: 12 },
   planTitle: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.text },
   planSubtitle: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted, marginTop: 2 },
   pinSizeRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginHorizontal: 8 },

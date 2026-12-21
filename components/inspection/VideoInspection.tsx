@@ -1,0 +1,228 @@
+import React, { forwardRef, useImperativeHandle, useRef, useState } from 'react';
+import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { SitePlan } from '@/constants/types';
+import { pin, type InspectionLanguage, type InspectionZone } from '@/lib/videoInspection';
+import { flushRecordings, isSending, queueRecording, removeLocalRecording } from '@/lib/videoInspectionQueue';
+import { useInspections } from './useInspections';
+import { copyFor, languageFor } from './copy';
+import Capture, { Action, formatTime, ZonePicker } from './Capture';
+import InspectionReview from './InspectionReview';
+
+export type InspectionHandle = { choose: (x: number, y: number) => boolean };
+type Props = {
+  owner: string; plan: SitePlan; locale: string;
+  onReserve: (x: number, y: number) => void; onProgress?: () => void;
+};
+type Screen = 'choice' | 'library' | 'locate' | 'camera' | 'review' | null;
+const languages = { fr: 'Français', en: 'English', es: 'Español' };
+
+export const VideoInspection = forwardRef<InspectionHandle, Props>(function VideoInspection(
+  { owner, plan, locale, onReserve, onProgress }, ref,
+) {
+  const language = languageFor(locale);
+  const c = copyFor(language);
+  const [targetLanguage, setTargetLanguage] = useState<InspectionLanguage>(language);
+  const [screen, setScreen] = useState<Screen>(null);
+  const [initial, setInitial] = useState<InspectionZone>();
+  const [review, setReview] = useState('');
+  const [busy, setBusy] = useState(false);
+  const camera = useRef<{ back(): void }>(null);
+  const { top, bottom } = useSafeAreaInsets();
+  const catalog = useInspections(owner, plan.id, screen === 'library');
+  const { enabled, aiAvailable, local, remote, isOnline, reload } = catalog;
+  const inspectionLabel = aiAvailable ? c.inspect : c.video;
+  const revision = String(plan.revisionCode?.trim() || plan.revisionNumber || '');
+  const openCount = remote.filter(r => ['ready', 'review', 'failed'].includes(r.status)).length;
+  const languageChoice = (
+    <View style={{ gap: 8 }}>
+      <Text style={styles.sub}>{c.language}</Text>
+      <View style={styles.languages}>
+        {(['fr', 'es', 'en'] as const).map(tag => (
+          <Pressable key={tag} accessibilityRole="radio" accessibilityState={{ checked: targetLanguage === tag }}
+            onPress={() => setTargetLanguage(tag)} style={[styles.lang, targetLanguage === tag && styles.selected]}>
+            <Text style={styles.langText}>{languages[tag]}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
+
+  useImperativeHandle(ref, () => ({
+    choose(x, y) {
+      if (!enabled) return false;
+      setInitial(pin(x, y, 0));
+      setScreen('choice');
+      return true;
+    },
+  }), [enabled]);
+
+  function back() {
+    if (screen === 'camera') { camera.current?.back(); return; }
+    if (screen === 'review') {
+      Alert.alert(c.leave, '', [
+        { text: c.cancel, style: 'cancel' },
+        { text: c.close, onPress: () => setScreen('library') },
+      ]);
+      return;
+    }
+    if (screen === 'locate') { setScreen('library'); return; }
+    setScreen(null);
+  }
+  async function send(id: string, allowAI: boolean) {
+    if (busy) return;
+    setBusy(true);
+    try { await queueRecording(owner, id, allowAI); }
+    catch { Alert.alert(c.error); }
+    finally { setBusy(false); }
+  }
+  function analyze(id: string) {
+    Alert.alert(c.ai, c.aiNotice, [
+      { text: c.cancel, style: 'cancel' },
+      { text: c.send, onPress: () => void send(id, true) },
+    ]);
+  }
+  function remove(id: string) {
+    Alert.alert(c.deleteLocal, c.deleteNotice, [
+      { text: c.cancel, style: 'cancel' },
+      { text: c.delete, style: 'destructive', onPress: () => {
+        void removeLocalRecording(owner, id).catch(() => Alert.alert(c.error));
+      } },
+    ]);
+  }
+  function timestamp(value: number | string) {
+    return new Date(value).toLocaleString(language, {
+      day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+    });
+  }
+
+  return (
+    <>
+      {enabled && (
+        <Pressable accessibilityRole="button" onPress={() => { setInitial(undefined); setScreen('library'); }}
+          style={({ pressed }) => [styles.trigger, pressed && { opacity: 0.75 }]}>
+          <Ionicons name="videocam-outline" color="white" size={18} />
+          <Text style={styles.triggerLabel}>{inspectionLabel}{openCount ? ' · ' + openCount : ''}</Text>
+        </Pressable>
+      )}
+      <Modal visible={!!screen} animationType="slide" onRequestClose={back}
+        supportedOrientations={['portrait', 'landscape']}>
+        <KeyboardAvoidingView style={[styles.root, { paddingTop: top, paddingBottom: bottom }]}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          {screen !== 'camera' && (
+            <View style={styles.heading}>
+              <Pressable accessibilityRole="button" accessibilityLabel={c.back} style={styles.icon} onPress={back}>
+                <Ionicons name={screen === 'library' || screen === 'choice' ? 'close' : 'chevron-back'} size={23} color="#153568" />
+              </Pressable>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.title} numberOfLines={1}>{screen === 'choice' ? c.actions : c.title}</Text>
+                <Text style={styles.sub} numberOfLines={1}>{[plan.name, plan.level, revision].filter(Boolean).join(' · ')}</Text>
+              </View>
+              {screen === 'library' && <Pressable style={styles.icon} accessibilityRole="button" accessibilityLabel={c.retry}
+                onPress={() => void reload()}><Ionicons name="refresh" color="#153568" size={21} /></Pressable>}
+            </View>
+          )}
+          {screen === 'choice' && initial && (
+            <ScrollView contentContainerStyle={styles.content}>
+              <View style={styles.card}>
+                <Action icon="add-circle-outline" label={c.reserve} secondary onPress={() => {
+                  setScreen(null); onReserve(initial.x, initial.y);
+                }} />
+                <Action icon="videocam-outline" label={inspectionLabel} onPress={() => setScreen('camera')} />
+                {onProgress && <Action secondary icon="stats-chart-outline" label={c.progress}
+                  onPress={() => { setScreen(null); onProgress(); }} />}
+              </View>
+              <Text style={styles.sub}>{c.speaking} {c.limit}</Text>
+              {!aiAvailable && <Text style={styles.warn}>{c.noAI}</Text>}
+              {languageChoice}
+            </ScrollView>
+          )}
+          {screen === 'library' && (
+            <ScrollView contentContainerStyle={styles.content}>
+              {!isOnline && <Text style={styles.warn}>{c.offline}</Text>}
+              {catalog.failed && isOnline && <Text style={styles.warn}>{c.unavailable}</Text>}
+              <View style={styles.card}>
+                {languageChoice}
+                <Action icon="location-outline" label={c.start} disabled={!enabled}
+                  onPress={() => { setInitial(undefined); setScreen('locate'); }} />
+                <Text style={styles.sub}>{c.speaking} {c.limit}</Text>
+                {!aiAvailable && <Text style={styles.warn}>{c.noAI}</Text>}
+              </View>
+              {local.length > 0 && <Text style={styles.section}>{c.local}</Text>}
+              {local.map(({ start, capturedAt, queued }) => (
+                <View key={start.id} style={styles.card}>
+                  <View style={styles.row}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.item}>{timestamp(capturedAt)} · {formatTime(start.duration)}</Text>
+                      <Text style={styles.sub}>{languages[start.language]} · {c.zone} × {start.zones.length} · {(start.size / 1048576).toFixed(1)} MB</Text>
+                    </View>
+                    {!isSending(start.id) && <Pressable style={styles.icon} accessibilityRole="button" accessibilityLabel={c.deleteLocal}
+                      onPress={() => remove(start.id)}><Ionicons name="trash-outline" size={20} color="#A32E3B" /></Pressable>}
+                  </View>
+                  {queued ? (
+                    <>
+                      <Text style={styles.item}>{isSending(start.id) ? c.uploading : c.pending}</Text>
+                      {isOnline && !isSending(start.id) && <Action secondary icon="reload" label={c.retry}
+                        onPress={() => void flushRecordings(owner, start.id)} />}
+                    </>
+                  ) : (
+                    <>
+                      <Text style={styles.sub}>{c.saved} · {c.notice}</Text>
+                      {aiAvailable && <Action icon="sparkles-outline" disabled={busy || !enabled} label={c.ai} onPress={() => analyze(start.id)} />}
+                      <Action secondary={aiAvailable} icon="cloud-upload-outline" disabled={busy || !enabled}
+                        label={c.manual} onPress={() => void send(start.id, false)} />
+                    </>
+                  )}
+                </View>
+              ))}
+              <Text style={styles.section}>{c.remote}</Text>
+              {!isOnline && <Text style={styles.sub}>{c.connect}</Text>}
+              {isOnline && !remote.length && <Text style={styles.sub}>{c.empty}</Text>}
+              {remote.filter(s => !local.some(row => row.start.id === s.id)).map(row => (
+                <Pressable key={row.id} style={[styles.card, styles.row]} accessibilityRole="button"
+                  disabled={!isOnline || row.status === 'uploading'} onPress={() => { setReview(row.id); setScreen('review'); }}>
+                  <Ionicons name={row.status === 'committed' ? 'checkmark-circle' : 'play-circle-outline'} size={26} color="#153568" />
+                  <View style={{ flex: 1, gap: 3 }}>
+                    <Text style={styles.item}>{c[row.status]}{row.count ? ' · ' + row.count + ' ' + c.count : ''}</Text>
+                    <Text style={styles.sub}>{timestamp(row.createdAt)} · {formatTime(row.duration)} · {row.revision}</Text>
+                  </View>
+                  {row.status !== 'uploading' && <Ionicons name="chevron-forward" size={19} color="#41577D" />}
+                </Pressable>
+              ))}
+            </ScrollView>
+          )}
+          {screen === 'locate' && <ZonePicker plan={plan} language={language} zoneNumber={1} at={0} cancel={back}
+            onPick={point => { setInitial(point); setScreen('camera'); }} />}
+          {screen === 'camera' && initial && <Capture ref={camera} owner={owner} plan={plan} language={language}
+            targetLanguage={targetLanguage} initial={initial} onSaved={() => setScreen('library')} onBack={() => setScreen('library')} />}
+          {screen === 'review' && review && <InspectionReview id={review} planId={plan.id} language={language}
+            owner={owner} close={() => setScreen('library')} />}
+        </KeyboardAvoidingView>
+      </Modal>
+    </>
+  );
+});
+
+const styles = StyleSheet.create({
+  trigger: { minHeight: 48, borderRadius: 10, paddingHorizontal: 13, backgroundColor: '#153975',
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
+  triggerLabel: { fontWeight: '700', fontSize: 13, color: 'white' },
+  root: { flex: 1, backgroundColor: '#F3F6FB' },
+  heading: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 8, gap: 8,
+    backgroundColor: 'white', borderBottomWidth: 1, borderColor: '#DAE2F0' },
+  title: { fontWeight: '800', fontSize: 18, color: '#0A2042' },
+  section: { fontWeight: '800', fontSize: 16, color: '#153568', marginTop: 6 },
+  item: { fontWeight: '700', fontSize: 15, color: '#0B244A' },
+  sub: { fontSize: 13, lineHeight: 19, color: '#52647D' },
+  warn: { padding: 10, borderRadius: 10, fontSize: 13, lineHeight: 19, color: '#794011', backgroundColor: '#FFF2D4' },
+  icon: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  content: { padding: 16, gap: 12, maxWidth: 710, width: '100%', alignSelf: 'center', paddingBottom: 80 },
+  card: { padding: 14, gap: 11, backgroundColor: 'white', borderRadius: 15, borderWidth: 1, borderColor: '#DDE6F4' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  languages: { flexDirection: 'row', gap: 6 },
+  lang: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 44, borderRadius: 10,
+    backgroundColor: '#F6F8FD', borderWidth: 1, borderColor: '#DAE2F0' },
+  selected: { backgroundColor: '#E8F0FF', borderColor: '#204B8F' },
+  langText: { fontSize: 13, fontWeight: '600', color: '#17386E' },
+});

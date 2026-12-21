@@ -1,0 +1,73 @@
+.dialog, .native {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  color: #0c2343;
+  background: #f5f8fc;
+  font: 500 14px/1.45 var(--font-buildtrack-body, Arial), sans-serif;
+  border: none;
+  margin: 0;
+}
+.dialog::backdrop { background: #142946b3; }
+.native { position: fixed; inset: 0; }
+.body, .native {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+.body { overflow: hidden; }
+.dialog { overscroll-behavior: contain; }
+.home { margin: auto; color: #003082; }
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 5px 8px;
+  white-space: nowrap;
+  font: inherit;
+  font-weight: 750;
+  border: 1px solid #003082;
+  border-radius: 8px;
+  color: white;
+  background: #003082;
+  cursor: pointer;
+}
+.trigger:hover { background:#002765; }
+.trigger:focus-visible { outline: 3px solid #72baff; }
+@container plan-preview (max-width: 980px) {
+  .trigger { padding-inline: 5px; }
+  .trigger span { display: none; }
+}
+.center,.homePanel {
+  box-sizing: border-box;
+  flex: 1 1 0;
+  min-height: 0;
+  width: min(100%, 680px);
+  margin: 0 auto;
+  padding: clamp(16px,4vw,36px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.center { display: flex; flex-direction: column; justify-content: safe center; align-items: center; gap: 12px; text-align:center; }
+.title,.homePanel article { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.title { margin-bottom: 20px; }
+.title > div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.homePanel h2 { font-size: 24px; margin: 2px 0; letter-spacing: -.02em; }
+.homePanel h3 { margin-top: 24px; font-size: 16px; }
+.homePanel p, .homePanel small, .center small { display: block; color: #52667e; font-weight: 500; font-size: 13px; }
+.homePanel article { padding: 12px; background: white; border: 1px solid #d9e2ec; border-radius: 12px; margin: 8px 0; }
+.homePanel button, .center button {
+  background:white; color:#003082; border-radius:9px; border:1px solid #c8d6e5; cursor:pointer;
+  min-height:44px; padding: 8px 12px; font: inherit; font-weight:700;
+}
+.homePanel button[data-primary],.center button[data-primary] { background:#003082; color:white; border: 0; padding: 12px 20px; }
+.homePanel button[data-primary] { width:100%; }
+.homePanel button.item { border:none; flex:1; text-align:left; padding: 0; }
+.homePanel button:hover, .center button:hover { box-shadow:0 0 0 3px #00308222; }
