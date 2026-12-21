@@ -1,6 +1,7 @@
 'use client';
-import { acceptsReportStatus, planExportIds, type PlanSelection } from '../../lib/plan-export-selection';
-import { orderedPlanSelection, planNumberForReport, reserveReference, storedPlanNumber } from '../../lib/plan-numbers';
+import ReportPicker from './ReportPicker';
+import { localize, reportLanguage as normalizeReportLang, reportStatusLabel } from '../../../lib/reportPicker';
+import { planNumberForReport, reserveReference, storedPlanNumber } from '../../lib/plan-numbers';
 import { projectMessageReactions } from '../../../lib/messageReactions';
 
 import NextImage from 'next/image';
@@ -2111,6 +2112,16 @@ function getPdfReservePhotoItems(reserve: any) {
       return uri ? { ...photo, uri } : null;
     })
     .filter(Boolean);
+}
+
+function reportRowHasPhoto(reserve: any) {
+  return getPdfReservePhotoItems(reserve).length > 0;
+}
+
+function reportStatusFilterLabel(statuses: Set<string> | null, language: TextLang) {
+  return statuses?.size
+    ? Array.from(statuses, status => reportStatusLabel(status, language)).join(', ')
+    : null;
 }
 
 function getPdfReservePhotoUrls(reserve: any) {
@@ -5717,6 +5728,7 @@ function BuildTrackWebWorkspace() {
     statusFilter?: string | null;
     recipients?: string[];
     language?: 'fr' | 'en' | 'es';
+    throwOnError?: boolean;
   }) {
     if (!canExport(profile)) {
       setError('Export PDF non autorisé pour ce profil.');
@@ -5901,6 +5913,7 @@ function BuildTrackWebWorkspace() {
       }
       setNotice('PDF généré.');
     } catch (err: any) {
+      if (options?.throwOnError) throw err;
       setError(err?.message ?? 'Génération PDF impossible.');
     } finally {
       setGeneratingReport(null);
@@ -7567,6 +7580,8 @@ function BuildTrackWebWorkspace() {
             )}
             {activeTab === 'reserves' && (
               <ReservesView
+                plans={projectScoped.plans}
+                projectName={projectName()}
                 allReserves={scopedAllReserves}
                 reserves={filteredReserves}
                 photos={projectScoped.photos}
@@ -7628,8 +7643,10 @@ function BuildTrackWebWorkspace() {
                 onBatchChange={changeReserveBatchWeb}
                 onFillDescriptions={fillMissingReserveDescriptions}
                 onTranslateReserves={translateReserveTexts}
-                onGenerateReservesPdf={(reserves: any[], language: TextLang, companyFilter?: string | null) => generateWebReport('global_reserves', { reserves, language, companyFilter })}
-                onGenerateReservePdf={(reserve: any, language: TextLang) => generateWebReport('individual_reserve', { reserve, language })}
+                onGenerateReservesPdf={(reserves, language, companyFilter, statusFilter) =>
+                  generateWebReport('global_reserves', { reserves, language, companyFilter, statusFilter, throwOnError: true })
+                }
+                onGenerateReservePdf={(reserve: any, language: TextLang) => generateWebReport('individual_reserve', { reserve, language, throwOnError: true })}
                 onEmailReservePdf={emailReservePdf}
                 generatingReport={generatingReport}
                 defaultReportLanguage={reportLanguage}
@@ -7648,6 +7665,7 @@ function BuildTrackWebWorkspace() {
             )}
             {activeTab === 'plans' && (
               <PlansView
+                reportProjectName={projectName()}
                 inspectionOrganizationId={profile?.organization_id}
                 onInspectionCreated={() => { if (session.user) void loadEverything(session.user, { background: true }); }}
                 authUserId={authUser?.id ?? ''}
@@ -7684,7 +7702,7 @@ function BuildTrackWebWorkspace() {
                 onDeletePlan={deleteSitePlanWeb}
                 onCreateRevision={createSitePlanRevisionWeb}
                 onGeneratePlansPdf={(plans: any[], reserves: any[], language: TextLang, companyFilter?: string | null, statusFilter?: string | null) =>
-                  generateWebReport('plans', { plans, reserves, language, companyFilter, statusFilter })
+                  generateWebReport('plans', { plans, reserves, language, companyFilter, statusFilter, throwOnError: true })
                 }
                 generatingReport={generatingReport}
                 defaultReportLanguage={reportLanguage}
@@ -8007,6 +8025,10 @@ function BuildTrackWebWorkspace() {
             )}
             {activeTab === 'rapports' && (
               <RapportsView
+                reportScopeKey={JSON.stringify([authUser?.id, selectedProjectId, effectiveStatusFilter,
+                  priorityFilter, companyFilter, buildingFilter, pinFilter, reserveListFilters, deferredReserveSearch])}
+                projectName={projectName()}
+                includeArchived={effectiveStatusFilter === 'archived'}
                 stats={stats}
                 reserves={filteredReserves}
                 plans={projectScoped.plans}
@@ -8163,6 +8185,8 @@ function Quick({ label, value, onClick }: { label: string; value: number; onClic
 }
 
 function ReservesView(props: {
+  plans: any[];
+  projectName: string;
   allReserves: any[];
   reserves: any[];
   photos: any[];
@@ -8214,7 +8238,7 @@ function ReservesView(props: {
   onBatchChange: (ids: string[], change: ReserveBatchChange) => Promise<void>;
   onFillDescriptions: (reserves: any[]) => Promise<void> | void;
   onTranslateReserves: (reserves: any[], language: TextLang) => Promise<void> | void;
-  onGenerateReservesPdf: (reserves: any[], language: TextLang, companyFilter?: string | null) => Promise<void> | void;
+  onGenerateReservesPdf: (reserves: any[], language: TextLang, companyFilter?: string | null, statusFilter?: string | null) => Promise<void> | void;
   onGenerateReservePdf: (reserve: any, language: TextLang) => Promise<void> | void;
   onEmailReservePdf: (reserve: any, language: TextLang) => Promise<void>;
   generatingReport: string | null;
@@ -8248,11 +8272,7 @@ function ReservesView(props: {
   const [commentText, setCommentText] = useState('');
   const [commentBusy, setCommentBusy] = useState(false);
   const [assistantLanguage, setAssistantLanguage] = useState<TextLang>('fr');
-  const [pdfLanguage, setPdfLanguage] = useState<TextLang>(props.defaultReportLanguage);
-  const [pdfModalOpen, setPdfModalOpen] = useState(false);
-  const [pdfMode, setPdfMode] = useState<'view' | 'selected' | 'batch' | 'company' | 'company_multi' | 'no_company'>('view');
-  const [pdfCompany, setPdfCompany] = useState('');
-  const [pdfCompaniesMulti, setPdfCompaniesMulti] = useState<Set<string>>(new Set());
+  const [pdfRequest, setPdfRequest] = useState<{ scope: string; individualId?: string } | null>(null);
   const [assistantScope, setAssistantScope] = useState<'view' | 'project' | 'selected' | 'batch'>('view');
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [assistantVisible, setAssistantVisible] = useState(false);
@@ -8381,27 +8401,15 @@ function ReservesView(props: {
     enabled: Boolean(lightboxPhoto),
     priority: 'critical',
   });
-  const pdfCompanies = props.structuredFilters.companies;
-  const pdfTargetReserves = useMemo(() => {
-    if (pdfMode === 'batch') return checkedReserves;
-    if (pdfMode === 'selected') return selectedReserve ? [selectedReserve] : [];
-    if (pdfMode === 'company') {
-      if (!pdfCompany) return [];
-      return reserves.filter(reserve => reserveCompanies(reserve).includes(pdfCompany));
-    }
-    if (pdfMode === 'company_multi') {
-      if (pdfCompaniesMulti.size === 0) return [];
-      return reserves.filter(reserve => reserveCompanies(reserve).some(company => pdfCompaniesMulti.has(company)));
-    }
-    if (pdfMode === 'no_company') {
-      return reserves.filter(reserve => reserveCompanies(reserve).length === 0);
-    }
-    return reserves;
-  }, [checkedReserves, pdfCompaniesMulti, pdfCompany, pdfMode, reserves, selectedReserve]);
-  const pdfCompanyPreviewCount = pdfCompany ? reserves.filter(reserve => reserveCompanies(reserve).includes(pdfCompany)).length : 0;
-  const pdfCompaniesMultiPreviewCount = pdfCompaniesMulti.size
-    ? reserves.filter(reserve => reserveCompanies(reserve).some(company => pdfCompaniesMulti.has(company))).length
-    : 0;
+  // A refresh of the same view keeps manual choices. An explicit change of
+  // source (notably a different batch) starts a separate report.
+  const pdfContext = JSON.stringify([props.profile?.id, reserveNavigatorScopeKey, batchSelectionOpen ? batchSelection : null]);
+  const individualId = pdfRequest?.individualId;
+  const reportRows = useMemo(() => {
+    if (individualId) return allReserves.filter(row => row.id === individualId && !isReserveDeleted(row));
+    return batchSelectionOpen ? checkedReserves : reserves;
+  }, [allReserves, batchSelectionOpen, checkedReserves, individualId, reserves]);
+  const pdfBusy = Boolean(props.generatingReport);
   const detailReserveCompanies = detailReserve ? reserveCompanies(detailReserve) : [];
   const detailReserveSignatures = detailReserve ? reserveCompanySignatures(detailReserve) : {};
   const detailReserveAckAt = detailReserve?.enterprise_acknowledged_at ?? detailReserve?.enterpriseAcknowledgedAt ?? null;
@@ -8414,19 +8422,6 @@ function ReservesView(props: {
   const canUseSubcontractorWorkflow = isSubcontractor(props.profile);
   const canUseReserveWorkflow = canEditReserveWorkflow || canUseSubcontractorWorkflow;
   const canSignCompany = (companyName?: string) => canSignReserveCompany(props.profile, props.companies, companyName);
-  const pdfScopeLabel =
-    pdfMode === 'batch' ? 'Réserves cochées' : pdfMode === 'selected'
-      ? selectedReserve?.id ?? 'Aucune réserve'
-      : pdfMode === 'company'
-        ? pdfCompany || 'Entreprise à choisir'
-        : pdfMode === 'company_multi'
-          ? `${pdfCompaniesMulti.size} entreprises`
-        : pdfMode === 'no_company'
-          ? 'Sans entreprise'
-          : 'Vue actuelle';
-  const pdfBusy =
-    props.generatingReport === `global_reserves-${pdfLanguage}` ||
-    props.generatingReport === `individual_reserve-${pdfLanguage}`;
   const reserveFilterOptions = useMemo(
     () => RESERVE_FILTER_OPTIONS.filter(option => option.key !== 'deleted' || props.canViewTrash),
     [props.canViewTrash],
@@ -8510,10 +8505,6 @@ function ReservesView(props: {
     setCommentText('');
     setPhotoLightboxIndex(null);
   }
-
-  useEffect(() => {
-    setPdfLanguage(props.defaultReportLanguage);
-  }, [props.defaultReportLanguage]);
 
   useEffect(() => {
     if (reserveDetailOpen && !explicitlySelectedReserve) {
@@ -8765,26 +8756,6 @@ function ReservesView(props: {
     }
   }
 
-  async function handleReservePdfExport() {
-    if (!props.canExport) return;
-    if (pdfBusy || pdfTargetReserves.length === 0) return;
-    if (pdfMode === 'selected' && selectedReserve) {
-      await props.onGenerateReservePdf(selectedReserve, pdfLanguage);
-      return;
-    }
-    await props.onGenerateReservesPdf(
-      pdfTargetReserves,
-      pdfLanguage,
-      pdfMode === 'company'
-        ? pdfCompany
-        : pdfMode === 'company_multi'
-          ? `${pdfCompaniesMulti.size} entreprises`
-          : pdfMode === 'no_company'
-            ? 'Sans entreprise'
-            : null,
-    );
-  }
-
   return (
     <div className={`${styles.reservesLayout} ${workspaceStyles.reserveRoot} ${showMobileReserveDetail ? styles.reservesLayoutMobileDetail : ''}`} data-testid="web-reserves-workspace">
       <WorkspacePageHeader
@@ -8802,8 +8773,8 @@ function ReservesView(props: {
             {props.canExport && (
               <button
                 type="button"
-                onClick={() => { setPdfMode(batchSelectionOpen ? 'batch' : 'view'); setPdfModalOpen(true); }}
-                disabled={isTrashView || (batchSelectionOpen ? !checkedReserves.length : reserves.length === 0 && !selectedReserve)}
+                onClick={() => setPdfRequest({ scope: pdfContext })}
+                disabled={pdfBusy || isTrashView || (batchSelectionOpen ? !checkedReserves.length : !reserves.length)}
               >
                 <WorkspaceIcon name="document" size={17} />
                 {workspaceCopy.export}
@@ -8957,7 +8928,7 @@ function ReservesView(props: {
                 <button type="button" disabled={batchBusy} onClick={() => setBatchSelection(
                   reserves.filter(row => !isReserveArchived(row) && !isReserveDeleted(row)).map(row => String(row.id)),
                 )}>Tout sélectionner dans cette liste</button>
-                {props.canExport && <button type="button" disabled={!checkedReserves.length || pdfBusy} onClick={() => { setPdfMode('batch'); setPdfModalOpen(true); }}>PDF de la sélection</button>}
+                {props.canExport && <button type="button" disabled={!checkedReserves.length || pdfBusy} onClick={() => setPdfRequest({ scope: pdfContext })}>PDF de la sélection</button>}
                 {props.canUseAssistant && <button type="button" disabled={!checkedReserves.length || props.saving} onClick={() => { setAssistantScope('batch'); setAssistantVisible(true); }}>Assistant sur la sélection</button>}
               </div>
             {props.editable && <form onSubmit={async event => {
@@ -9266,155 +9237,35 @@ function ReservesView(props: {
         </div>
       )}
 
-      {pdfModalOpen && props.canExport && (
-        <div
-          className={styles.modalBackdrop}
-          role="dialog"
-          aria-modal="true"
-          onMouseDown={() => {
-            if (!pdfBusy) setPdfModalOpen(false);
+      {props.canExport && !isTrashView && (
+        <ReportPicker
+          key={JSON.stringify([pdfContext, individualId])}
+          open={pdfRequest?.scope === pdfContext}
+          rows={reportRows}
+          includeArchived={props.statusFilter === 'archived'}
+          plans={props.plans}
+          projectName={props.projectName}
+          language={props.defaultReportLanguage}
+          onLanguage={props.onReportLanguageChange}
+          uiLanguage={lang}
+          hasPhoto={reportRowHasPhoto}
+          busy={pdfBusy}
+          onClose={() => setPdfRequest(null)}
+          onSubmit={async (rows, scope, action, _email, meta) => {
+            if (pdfBusy || !props.canExport || pdfRequest?.scope !== pdfContext ||
+                action !== 'download' || scope !== 'list' || !rows.length) return;
+            if (individualId) {
+              if (rows.length === 1 && rows[0].id === individualId) {
+                await props.onGenerateReservePdf(rows[0], props.defaultReportLanguage);
+              }
+              return;
+            }
+            await props.onGenerateReservesPdf(
+              rows, props.defaultReportLanguage, meta.company,
+              reportStatusFilterLabel(meta.statuses, props.defaultReportLanguage),
+            );
           }}
-        >
-          <section className={`${styles.modalPanel} ${styles.reservePdfModalWeb}`} onMouseDown={event => event.stopPropagation()}>
-            <div className={styles.modalHeader}>
-              <div>
-                <p className={styles.eyebrow}>Export PDF</p>
-                <h2>Réserves</h2>
-                <span>Générez une fiche individuelle ou un rapport global comme sur mobile.</span>
-              </div>
-              <button type="button" onClick={() => setPdfModalOpen(false)} disabled={pdfBusy}>Fermer</button>
-            </div>
-            <div className={styles.reservePdfBodyWeb}>
-              <section className={styles.reservePdfSectionWeb}>
-                <strong>Périmètre</strong>
-                <div className={styles.reservePdfScopeGridWeb}>
-                  {[
-                    { key: 'view' as const, label: 'Vue actuelle', hint: 'Filtres actifs', count: reserves.length },
-                    { key: 'batch' as const, label: 'Réserves cochées', hint: 'Sélection multiple', count: checkedReserves.length },
-                    { key: 'selected' as const, label: 'Fiche réserve', hint: selectedReserve?.id ?? 'Aucune réserve', count: selectedReserve ? 1 : 0 },
-                    { key: 'company' as const, label: 'Entreprise', hint: pdfCompany || 'À choisir', count: pdfCompanyPreviewCount },
-                    { key: 'company_multi' as const, label: 'Plusieurs entreprises', hint: `${pdfCompaniesMulti.size} sélectionnée${pdfCompaniesMulti.size > 1 ? 's' : ''}`, count: pdfCompaniesMultiPreviewCount },
-                    { key: 'no_company' as const, label: 'Sans entreprise', hint: 'Réserves non assignées', count: pdfMode === 'no_company' ? pdfTargetReserves.length : reserves.filter(reserve => reserveCompanies(reserve).length === 0).length },
-                  ].map(option => {
-                    const active = pdfMode === option.key;
-                    const disabled = option.key === 'batch' ? !checkedReserves.length : option.key === 'selected'
-                      ? !selectedReserve
-                      : option.key === 'company' || option.key === 'company_multi'
-                        ? pdfCompanies.length === 0
-                        : false;
-                    return (
-                      <button
-                        key={option.key}
-                        type="button"
-                        className={active ? styles.reservePdfScopeActiveWeb : ''}
-                        aria-pressed={active}
-                        disabled={disabled || pdfBusy}
-                        onClick={() => {
-                          setPdfMode(option.key);
-                          if (option.key === 'company' && !pdfCompany) setPdfCompany(pdfCompanies[0] ?? '');
-                        }}
-                      >
-                        <span>{option.label}</span>
-                        <small>{option.hint}</small>
-                        <em>{option.count}</em>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              {pdfMode === 'company' && (
-                <section className={styles.reservePdfSectionWeb}>
-                  <strong>Entreprise</strong>
-                  <select value={pdfCompany} onChange={event => setPdfCompany(event.target.value)} disabled={pdfBusy}>
-                    <option value="">Choisir une entreprise</option>
-                    {pdfCompanies.map(company => (
-                      <option key={company} value={company}>{company}</option>
-                    ))}
-                  </select>
-                </section>
-              )}
-
-              {pdfMode === 'company_multi' && (
-                <section className={styles.reservePdfSectionWeb}>
-                  <div className={styles.reservePdfSectionHeaderWeb}>
-                    <strong>Entreprises</strong>
-                    <div>
-                      <button type="button" onClick={() => setPdfCompaniesMulti(new Set(pdfCompanies))} disabled={pdfBusy}>Tout</button>
-                      <button type="button" onClick={() => setPdfCompaniesMulti(new Set())} disabled={pdfBusy}>Effacer</button>
-                    </div>
-                  </div>
-                  <div className={styles.reservePdfCompanyGridWeb}>
-                    {pdfCompanies.map(company => {
-                      const checked = pdfCompaniesMulti.has(company);
-                      const count = reserves.filter(reserve => reserveCompanies(reserve).includes(company)).length;
-                      return (
-                        <button
-                          key={company}
-                          type="button"
-                          className={checked ? styles.reservePdfCompanyActiveWeb : ''}
-                          disabled={pdfBusy}
-                          onClick={() => {
-                            setPdfCompaniesMulti(prev => {
-                              const next = new Set(prev);
-                              if (next.has(company)) next.delete(company);
-                              else next.add(company);
-                              return next;
-                            });
-                          }}
-                        >
-                          <span>{checked ? '✓' : ''}</span>
-                          <strong>{company}</strong>
-                          <em>{count}</em>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
-
-              <section className={styles.reservePdfSectionWeb}>
-                <strong>Langue du PDF</strong>
-                <div className={styles.reservePdfLangRowWeb}>
-                  {TEXT_LANG_OPTIONS.map(option => (
-                    <button
-                      key={option.value}
-                      type="button"
-                      className={pdfLanguage === option.value ? styles.reservePdfLangActiveWeb : ''}
-                      disabled={pdfBusy}
-                      onClick={() => {
-                        setPdfLanguage(option.value);
-                        props.onReportLanguageChange(option.value);
-                      }}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-              </section>
-
-              <div className={styles.reservePdfPreviewWeb}>
-                <div>
-                  <strong>{pdfTargetReserves.length}</strong>
-                  <span>{pdfMode === 'selected' ? 'fiche individuelle' : 'réserves dans le rapport'}</span>
-                </div>
-                <small>{pdfScopeLabel} · {pdfLanguage.toUpperCase()}</small>
-              </div>
-
-              <div className={styles.reservePdfActionsWeb}>
-                <button type="button" onClick={() => setPdfModalOpen(false)} disabled={pdfBusy}>Annuler</button>
-                <button
-                  type="button"
-                  className={styles.reservePdfPrimaryWeb}
-                  disabled={pdfBusy || pdfTargetReserves.length === 0}
-                  onClick={() => void handleReservePdfExport()}
-                >
-                  {pdfBusy ? 'Génération...' : 'Télécharger PDF'}
-                </button>
-              </div>
-            </div>
-          </section>
-        </div>
+        />
       )}
 
       {(!isCompactReserveView || showMobileReserveDetail) && (
@@ -9625,10 +9476,7 @@ function ReservesView(props: {
             {!isTrashView && props.canExport && <div className={styles.reserveDetailExportRow}>
               <button
                 type="button"
-                onClick={() => {
-                  setPdfMode('selected');
-                  setPdfModalOpen(true);
-                }}
+                onClick={() => setPdfRequest({ scope: pdfContext, individualId: detailReserve.id })}
                 disabled={pdfBusy}
               >
                 Fiche PDF
@@ -11157,6 +11005,7 @@ function WebPdfPlan({
 }
 
 function PlansView({
+  reportProjectName,
   inspectionOrganizationId,
   onInspectionCreated,
   authUserId,
@@ -11222,15 +11071,8 @@ function PlansView({
   const planReservePanelId = useId();
   const planReserveHeadingId = useId();
   const [pinPlacementPreview, setPinPlacementPreview] = useState<PinPlacementPreview | null>(null);
-  const [plansPdfOpen, setPlansPdfOpen] = useState(false);
-  const [plansPdfScope, setPlansPdfScope] = useState<'plan' | 'global'>('plan');
-  const [plansPdfMode, setPlansPdfMode] = useState<'all' | 'company_single' | 'company_multi' | 'manual'>('all');
-  const [plansPdfCompanySingle, setPlansPdfCompanySingle] = useState('');
-  const [plansPdfCompaniesMulti, setPlansPdfCompaniesMulti] = useState<Set<string>>(new Set());
-  const [manualPlanSnapshot, setManualPlanSnapshot] = useState<PlanSelection | null>(null);
-  const [plansPdfGlobalCompany, setPlansPdfGlobalCompany] = useState<string | null>(null);
-  const [plansPdfStatusFilter, setPlansPdfStatusFilter] = useState<Set<string> | null>(null);
-  const [plansPdfLanguage, setPlansPdfLanguage] = useState<TextLang>(defaultReportLanguage ?? 'fr');
+  const plansPdfContext = JSON.stringify([authUserId, selectedProjectId, selectedPlan?.id]);
+  const [plansPdfOpenFor, setPlansPdfOpenFor] = useState<string | null>(null);
   const [planModalMode, setPlanModalMode] = useState<'create' | 'edit' | 'revision' | null>(null);
   const [planDraft, setPlanDraft] = useState<any>({});
   const [planFile, setPlanFile] = useState<File | null>(null);
@@ -11439,22 +11281,6 @@ function PlansView({
       syncedPlanReserveNavigatorState,
     ],
   );
-  const exportablePlanReserves = useMemo(
-    () => planReserves.filter((reserve: any) => !isReserveArchived(reserve) && !isReserveDeleted(reserve)),
-    [planReserves],
-  );
-  const manualPlanScope = JSON.stringify([authUserId, selectedProjectId, selectedPlan?.id]);
-  const plansPdfManualSelection = useMemo(
-    () => planExportIds(exportablePlanReserves, manualPlanScope, manualPlanSnapshot),
-    [exportablePlanReserves, manualPlanScope, manualPlanSnapshot],
-  );
-  function setPlansPdfManualSelection(ids: Set<string>) {
-    setManualPlanSnapshot({ scope: manualPlanScope, ids });
-  }
-  const manualPlanRows = useMemo(() => {
-    if (!plansPdfOpen || plansPdfMode !== 'manual') return [];
-    return orderedPlanSelection<any>(exportablePlanReserves);
-  }, [exportablePlanReserves, plansPdfOpen, plansPdfMode]);
   const exportableProjectReserves = useMemo(
     () => reserves.filter((reserve: any) => !isReserveArchived(reserve) && !isReserveDeleted(reserve)),
     [reserves],
@@ -11725,111 +11551,6 @@ function PlansView({
   const activePlacementPreview = selectedPlan && pinPlacementPreview?.planId === selectedPlan.id
     ? pinPlacementPreview
     : null;
-  const planPdfCompanies = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const reserve of exportablePlanReserves) {
-      for (const company of reserveCompanies(reserve)) {
-        map.set(company, (map.get(company) ?? 0) + 1);
-      }
-    }
-    return [...map.entries()]
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true, sensitivity: 'base' }));
-  }, [exportablePlanReserves]);
-  const globalPdfCompanies = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const reserve of exportableProjectReserves) {
-      for (const company of reserveCompanies(reserve)) {
-        map.set(company, (map.get(company) ?? 0) + 1);
-      }
-    }
-    return [...map.entries()]
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true, sensitivity: 'base' }));
-  }, [exportableProjectReserves]);
-  const plansPdfTargetReserves = useMemo(() => {
-    if (plansPdfScope === 'plan') {
-      if (plansPdfMode === 'company_single') {
-        return plansPdfCompanySingle
-          ? exportablePlanReserves.filter((reserve: any) => reserveMatchesCompanyName(reserve, plansPdfCompanySingle))
-          : [];
-      }
-      if (plansPdfMode === 'company_multi') {
-        if (plansPdfCompaniesMulti.size === 0) return [];
-        return exportablePlanReserves.filter((reserve: any) =>
-          reserveCompanies(reserve).some(company => plansPdfCompaniesMulti.has(company))
-        );
-      }
-      if (plansPdfMode === 'manual') {
-        if (plansPdfManualSelection.size === 0) return [];
-        return exportablePlanReserves.filter((reserve: any) => plansPdfManualSelection.has(String(reserve.id)));
-      }
-      return exportablePlanReserves;
-    }
-
-    return exportableProjectReserves.filter((reserve: any) => {
-      if (plansPdfGlobalCompany && !reserveMatchesCompanyName(reserve, plansPdfGlobalCompany)) return false;
-      return acceptsReportStatus(plansPdfStatusFilter, reserve.status);
-    });
-  }, [
-    exportablePlanReserves,
-    exportableProjectReserves,
-    plansPdfCompaniesMulti,
-    plansPdfCompanySingle,
-    plansPdfGlobalCompany,
-    plansPdfManualSelection,
-    plansPdfMode,
-    plansPdfScope,
-    plansPdfStatusFilter,
-  ]);
-  const plansPdfTargetPlanIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const reserve of plansPdfTargetReserves) {
-      const planId = getReservePlanId(reserve);
-      if (planId) ids.add(planId);
-    }
-    return ids;
-  }, [plansPdfTargetReserves]);
-  const plansPdfTargetPlans = plansPdfScope === 'plan'
-    ? (selectedPlan ? [selectedPlan] : [])
-    : plans.filter((plan: any) => plansPdfTargetPlanIds.has(String(plan.id)));
-  const plansPdfBusy = generatingReport === `plans-${plansPdfLanguage}`;
-  const plansPdfCompanyLabel =
-    plansPdfScope === 'global'
-      ? plansPdfGlobalCompany
-      : plansPdfMode === 'company_single'
-        ? plansPdfCompanySingle || null
-        : plansPdfMode === 'company_multi'
-          ? `${plansPdfCompaniesMulti.size} entreprises`
-          : plansPdfMode === 'manual'
-            ? 'Sélection manuelle'
-            : null;
-  const plansPdfStatusLabel = plansPdfScope === 'global' && plansPdfStatusFilter?.size
-    ? [...plansPdfStatusFilter].map(status => STATUS_LABELS[status] ?? status).join(', ')
-    : null;
-
-  useEffect(() => {
-    setPlansPdfLanguage(defaultReportLanguage ?? 'fr');
-  }, [defaultReportLanguage]);
-
-  useEffect(() => {
-    if (plansPdfCompanySingle && !planPdfCompanies.some(company => company.name === plansPdfCompanySingle)) {
-      setPlansPdfCompanySingle('');
-    }
-  }, [planPdfCompanies, plansPdfCompanySingle]);
-
-  async function handlePlansPdfExport() {
-    if (!planCanExport) return;
-    if (plansPdfBusy || plansPdfTargetReserves.length === 0) return;
-    await onGeneratePlansPdf(
-      plansPdfTargetPlans,
-      plansPdfTargetReserves,
-      plansPdfLanguage,
-      plansPdfCompanyLabel,
-      plansPdfStatusLabel,
-    );
-  }
-
   function selectPlanReserve(reserveId: string) {
     setSelectedPlanReserveId(reserveId);
     setFocusedPlanReserveId(reserveId);
@@ -12224,8 +11945,8 @@ function PlansView({
                     className={styles.planActionPrimary}
                     data-prw-export
                     title="PDF"
-                    onClick={() => setPlansPdfOpen(true)}
-                    disabled={!selectedPlan || exportableProjectReserves.length === 0}
+                    onClick={() => setPlansPdfOpenFor(plansPdfContext)}
+                    disabled={Boolean(generatingReport) || !selectedPlan || exportableProjectReserves.length === 0}
                   >
                     <WorkspaceIcon name="document" size={18} />
                     <span>PDF</span>
@@ -12642,285 +12363,35 @@ function PlansView({
         </div>
       )}
 
-      {plansPdfOpen && planCanExport && (
-        <div
-          className={styles.modalBackdrop}
-          role="dialog"
-          aria-modal="true"
-          onMouseDown={() => {
-            if (!plansPdfBusy) setPlansPdfOpen(false);
+      {planCanExport && selectedPlan && (
+        <ReportPicker
+          key={plansPdfContext}
+          open={plansPdfOpenFor === plansPdfContext}
+          rows={exportableProjectReserves}
+          plans={plans}
+          planId={String(selectedPlan.id)}
+          planName={selectedPlan.name}
+          projectName={reportProjectName}
+          language={defaultReportLanguage}
+          onLanguage={onReportLanguageChange}
+          uiLanguage={lang}
+          hasPhoto={reportRowHasPhoto}
+          busy={Boolean(generatingReport)}
+          onClose={() => setPlansPdfOpenFor(null)}
+          onSubmit={async (rows, scope, action, _email, meta) => {
+            if (!planCanExport || generatingReport || plansPdfOpenFor !== plansPdfContext ||
+                action !== 'download' || scope === 'list' || !rows.length) return;
+            const planIds = new Set(rows.map(getReservePlanId));
+            if (scope === 'plan' && (planIds.size !== 1 || !planIds.has(String(selectedPlan.id)))) return;
+            const targetPlans = scope === 'plan'
+              ? [selectedPlan]
+              : plans.filter((plan: any) => planIds.has(String(plan.id)));
+            await onGeneratePlansPdf(
+              targetPlans, rows, defaultReportLanguage, meta.company,
+              reportStatusFilterLabel(meta.statuses, defaultReportLanguage),
+            );
           }}
-        >
-          <section className={`${styles.modalPanel} ${styles.reservePdfModalWeb} ${styles.plansPdfModalWeb}`} onMouseDown={event => event.stopPropagation()}>
-            <div className={styles.modalHeader}>
-              <div>
-                <p className={styles.eyebrow}>Export PDF</p>
-                <h2>Plans</h2>
-                <span>
-                  {plansPdfScope === 'plan'
-                    ? `Plan : ${selectedPlan?.name ?? '—'}`
-                    : 'Rapport global du chantier avec les réserves par bâtiment et par plan.'}
-                </span>
-              </div>
-              <button type="button" onClick={() => setPlansPdfOpen(false)} disabled={plansPdfBusy}>Fermer</button>
-            </div>
-            <div className={styles.reservePdfBodyWeb}>
-              <section className={styles.reservePdfSectionWeb}>
-                <strong>Périmètre</strong>
-                <div className={`${styles.reservePdfScopeGridWeb} ${styles.plansPdfScopeGridWeb}`}>
-                  {[
-                    { key: 'plan' as const, label: 'Ce plan', hint: selectedPlan?.name ?? 'Aucun plan', count: exportablePlanReserves.length },
-                    { key: 'global' as const, label: 'Rapport global', hint: 'Tous bâtiments et plans', count: exportableProjectReserves.length },
-                  ].map(option => (
-                    <button
-                      key={option.key}
-                      type="button"
-                      className={plansPdfScope === option.key ? styles.reservePdfScopeActiveWeb : ''}
-                      disabled={plansPdfBusy || (option.key === 'plan' && !selectedPlan)}
-                      onClick={() => setPlansPdfScope(option.key)}
-                    >
-                      <span>{option.label}</span>
-                      <small>{option.hint}</small>
-                      <em>{option.count}</em>
-                    </button>
-                  ))}
-                </div>
-              </section>
-
-              {plansPdfScope === 'plan' ? (
-                <>
-                  <section className={styles.reservePdfSectionWeb}>
-                    <strong>Réserves du plan</strong>
-                    <div className={styles.plansPdfModeGridWeb}>
-                      {[
-                        { key: 'all' as const, label: 'Toutes', count: exportablePlanReserves.length },
-                        { key: 'company_single' as const, label: 'Une entreprise', count: plansPdfCompanySingle ? exportablePlanReserves.filter((reserve: any) => reserveMatchesCompanyName(reserve, plansPdfCompanySingle)).length : 0 },
-                        { key: 'company_multi' as const, label: 'Plusieurs', count: plansPdfCompaniesMulti.size ? exportablePlanReserves.filter((reserve: any) => reserveCompanies(reserve).some(company => plansPdfCompaniesMulti.has(company))).length : 0 },
-                        { key: 'manual' as const, label: 'Sélection', count: plansPdfManualSelection.size },
-                      ].map(option => (
-                        <button
-                          key={option.key}
-                          type="button"
-                          className={plansPdfMode === option.key ? styles.reservePdfLangActiveWeb : ''}
-                          disabled={plansPdfBusy || (option.key !== 'all' && exportablePlanReserves.length === 0)}
-                          onClick={() => {
-                            setPlansPdfMode(option.key);
-                            if (option.key === 'company_single' && !plansPdfCompanySingle) {
-                              setPlansPdfCompanySingle(planPdfCompanies[0]?.name ?? '');
-                            }
-                            if (option.key === 'manual' && manualPlanSnapshot?.scope !== manualPlanScope) {
-                              setPlansPdfManualSelection(plansPdfManualSelection);
-                            }
-                          }}
-                        >
-                          <span>{option.label}</span>
-                          <em>{option.count}</em>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-
-                  {plansPdfMode === 'company_single' && (
-                    <section className={styles.reservePdfSectionWeb}>
-                      <strong>Entreprise</strong>
-                      <select value={plansPdfCompanySingle} onChange={event => setPlansPdfCompanySingle(event.target.value)} disabled={plansPdfBusy}>
-                        <option value="">Choisir une entreprise</option>
-                        {planPdfCompanies.map(company => (
-                          <option key={company.name} value={company.name}>{company.name} ({company.count})</option>
-                        ))}
-                      </select>
-                    </section>
-                  )}
-
-                  {plansPdfMode === 'company_multi' && (
-                    <section className={styles.reservePdfSectionWeb}>
-                      <div className={styles.reservePdfSectionHeaderWeb}>
-                        <strong>Entreprises</strong>
-                        <div>
-                          <button type="button" onClick={() => setPlansPdfCompaniesMulti(new Set(planPdfCompanies.map(company => company.name)))} disabled={plansPdfBusy}>Tout</button>
-                          <button type="button" onClick={() => setPlansPdfCompaniesMulti(new Set())} disabled={plansPdfBusy}>Effacer</button>
-                        </div>
-                      </div>
-                      <div className={styles.reservePdfCompanyGridWeb}>
-                        {planPdfCompanies.map(company => {
-                          const checked = plansPdfCompaniesMulti.has(company.name);
-                          return (
-                            <button
-                              key={company.name}
-                              type="button"
-                              className={checked ? styles.reservePdfCompanyActiveWeb : ''}
-                              disabled={plansPdfBusy}
-                              onClick={() => {
-                                setPlansPdfCompaniesMulti(prev => {
-                                  const next = new Set(prev);
-                                  if (next.has(company.name)) next.delete(company.name);
-                                  else next.add(company.name);
-                                  return next;
-                                });
-                              }}
-                            >
-                              <span>{checked ? '✓' : ''}</span>
-                              <strong>{company.name}</strong>
-                              <em>{company.count}</em>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </section>
-                  )}
-
-                  {plansPdfMode === 'manual' && (
-                    <section className={styles.reservePdfSectionWeb}>
-                      <div className={styles.reservePdfSectionHeaderWeb}>
-                        <strong>Sélection manuelle</strong>
-                        <div>
-                          <button type="button" onClick={() => setPlansPdfManualSelection(new Set(exportablePlanReserves.map((reserve: any) => String(reserve.id))))} disabled={plansPdfBusy}>Tout</button>
-                          <button type="button" onClick={() => setPlansPdfManualSelection(new Set())} disabled={plansPdfBusy}>Effacer</button>
-                        </div>
-                      </div>
-                      <div className={styles.reservePdfCompanyGridWeb}>
-                        {manualPlanRows.map(({ reserve, number }) => {
-                          const checked = plansPdfManualSelection.has(String(reserve.id));
-                          return (
-                            <button
-                              key={reserve.id}
-                              type="button"
-                              aria-pressed={checked}
-                              className={checked ? styles.reservePdfCompanyActiveWeb : ''}
-                              disabled={plansPdfBusy}
-                              onClick={() => {
-                                const next = new Set(plansPdfManualSelection);
-                                const id = String(reserve.id);
-                                if (next.has(id)) next.delete(id);
-                                else next.add(id);
-                                setPlansPdfManualSelection(next);
-                              }}
-                            >
-                              <span>{checked ? '✓' : ''}</span>
-                              <strong>{number ?? '…'}. {reserve.title}</strong>
-                              <em>{reserve.id}</em>
-                            </button>
-                          );
-                        })}
-                        {!exportablePlanReserves.length && <p className={styles.empty}>{t('empty.noReserveOnPlan')}</p>}
-                      </div>
-                    </section>
-                  )}
-                </>
-              ) : (
-                <>
-                  <section className={styles.reservePdfSectionWeb}>
-                    <strong>Entreprise</strong>
-                    <div className={styles.reservePdfCompanyGridWeb}>
-                      <button
-                        type="button"
-                        className={plansPdfGlobalCompany === null ? styles.reservePdfCompanyActiveWeb : ''}
-                        disabled={plansPdfBusy}
-                        onClick={() => setPlansPdfGlobalCompany(null)}
-                      >
-                        <span>{plansPdfGlobalCompany === null ? '✓' : ''}</span>
-                        <strong>Toutes les entreprises</strong>
-                        <em>{exportableProjectReserves.length}</em>
-                      </button>
-                      {globalPdfCompanies.map(company => (
-                        <button
-                          key={company.name}
-                          type="button"
-                          className={plansPdfGlobalCompany === company.name ? styles.reservePdfCompanyActiveWeb : ''}
-                          disabled={plansPdfBusy}
-                          onClick={() => setPlansPdfGlobalCompany(company.name)}
-                        >
-                          <span>{plansPdfGlobalCompany === company.name ? '✓' : ''}</span>
-                          <strong>{company.name}</strong>
-                          <em>{company.count}</em>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-
-                  <section className={styles.reservePdfSectionWeb}>
-                    <div className={styles.reservePdfSectionHeaderWeb}>
-                      <strong>Filtrer par statut</strong>
-                      <div>
-                        <button
-                          type="button"
-                          className={plansPdfStatusFilter === null ? styles.reservePdfLangActiveWeb : ''}
-                          aria-pressed={plansPdfStatusFilter === null}
-                          onClick={() => setPlansPdfStatusFilter(null)}
-                          disabled={plansPdfBusy}
-                        >Tous</button>
-                      </div>
-                    </div>
-                    <div className={styles.plansPdfStatusGridWeb}>
-                      {STATUS_OPTIONS.map(([status, label]) => {
-                        const checked = plansPdfStatusFilter?.has(status) ?? false;
-                        return (
-                          <button
-                            key={status}
-                            type="button"
-                            aria-pressed={checked}
-                            className={checked ? styles.reservePdfLangActiveWeb : ''}
-                            disabled={plansPdfBusy}
-                            onClick={() => {
-                              setPlansPdfStatusFilter(prev => {
-                                const next = new Set(prev);
-                                if (next.has(status)) next.delete(status);
-                                else next.add(status);
-                                return next;
-                              });
-                            }}
-                          >
-                            {label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </section>
-                </>
-              )}
-
-              <section className={styles.reservePdfSectionWeb}>
-                <strong>Langue du PDF</strong>
-                <div className={styles.reservePdfLangRowWeb}>
-                  {TEXT_LANG_OPTIONS.map(option => (
-                    <button
-                      key={option.value}
-                      type="button"
-                      className={plansPdfLanguage === option.value ? styles.reservePdfLangActiveWeb : ''}
-                      disabled={plansPdfBusy}
-                      onClick={() => {
-                        setPlansPdfLanguage(option.value);
-                        onReportLanguageChange(option.value);
-                      }}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-              </section>
-
-              <div className={styles.reservePdfPreviewWeb}>
-                <div>
-                  <strong>{plansPdfTargetReserves.length}</strong>
-                  <span>{plansPdfTargetReserves.length ? 'réserves seront exportées' : 'réserve à exporter · vérifiez votre sélection'}</span>
-                </div>
-                <small>{plansPdfTargetPlans.length} plan{plansPdfTargetPlans.length > 1 ? 's' : ''} · {plansPdfLanguage.toUpperCase()}</small>
-              </div>
-
-              <div className={styles.reservePdfActionsWeb}>
-                <button type="button" onClick={() => setPlansPdfOpen(false)} disabled={plansPdfBusy}>Annuler</button>
-                <button
-                  type="button"
-                  className={styles.reservePdfPrimaryWeb}
-                  disabled={plansPdfBusy || plansPdfTargetReserves.length === 0}
-                  onClick={() => void handlePlansPdfExport()}
-                >
-                  {plansPdfBusy ? 'Génération...' : 'Télécharger PDF'}
-                </button>
-              </div>
-            </div>
-          </section>
-        </div>
+        />
       )}
     </div>
   );
@@ -14200,6 +13671,9 @@ function MediaView({ photos, documents, isSubcontractor, channels, onAddPhoto, o
 }
 
 function RapportsView({
+  reportScopeKey,
+  projectName,
+  includeArchived,
   stats,
   reserves,
   plans,
@@ -14216,6 +13690,18 @@ function RapportsView({
   onDownloadCsv,
 }: any) {
   const disabled = Boolean(generatingReport) || !canExport;
+  const { lang } = useWebI18n();
+  const [pdfRequest, setPdfRequest] = useState<{ scope: string; type: 'global_reserves' | 'plans' } | null>(null);
+  const pdfRows = useMemo(() => reserves.filter((row: any) =>
+    !isReserveDeleted(row) && (includeArchived || !isReserveArchived(row))
+  ), [reserves, includeArchived]);
+  const pdfPlanIds = new Set(pdfRows.map(getReservePlanId));
+  const pdfPlans = plans.filter((plan: any) => pdfPlanIds.has(String(plan.id)));
+  const pdfPlanRows = useMemo(() => {
+    const ids = new Set(plans.map((plan: any) => String(plan.id)));
+    return pdfRows.filter((row: any) => ids.has(getReservePlanId(row)));
+  }, [plans, pdfRows]);
+  const pdfScopeLabel = localize(normalizeReportLang(lang), 'Vue filtrée', 'Filtered view', 'Vista filtrada');
   const [selectedVisitId, setSelectedVisitId] = useState('');
   const selectedVisit = visites.find((visit: any) => visit.id === selectedVisitId) ?? visites[0] ?? null;
   const [selectedIncidentId, setSelectedIncidentId] = useState('');
@@ -14225,7 +13711,7 @@ function RapportsView({
   return (
     <div className={styles.stack}>
       <div className={styles.kpiGrid}>
-        <Kpi title="Réserves exportables" value={reserves.length} hint={`${stats.closed} clôturées`} />
+        <Kpi title="Réserves exportables" value={pdfRows.length} hint={`${stats.closed} clôturées`} />
         <Kpi title="Plans" value={plans.length} hint="Avec réserves et épingles" tone="green" />
         <Kpi title="Visites" value={visites.length} hint="Comptes rendus" tone="amber" />
         <Kpi title="Incidents" value={incidents.length} hint="Suivi sécurité" tone="red" />
@@ -14273,18 +13759,20 @@ function RapportsView({
           <ReportCard
             title="Rapport réserves"
             text="Liste détaillée, synthèse par statut et par entreprise."
-            meta={`${reserves.length} réserves`}
-            disabled={disabled}
+            meta={`${pdfRows.length} réserves · ${pdfScopeLabel}`}
+            disabled={disabled || !pdfRows.length}
             loading={generatingReport === `global_reserves-${language}`}
-            onClick={() => onGenerate('global_reserves')}
+            actionLabel="Préparer le PDF"
+            onClick={() => setPdfRequest({ scope: reportScopeKey, type: 'global_reserves' })}
           />
           <ReportCard
             title="Rapport plans"
             text="Plans, épingles et réserves associées."
-            meta={`${plans.length} plans`}
-            disabled={disabled}
+            meta={`${pdfPlans.length} plans · ${pdfScopeLabel}`}
+            disabled={disabled || !pdfPlanRows.length}
             loading={generatingReport === `plans-${language}`}
-            onClick={() => onGenerate('plans')}
+            actionLabel="Préparer le PDF"
+            onClick={() => setPdfRequest({ scope: reportScopeKey, type: 'plans' })}
           />
           <ReportCard
             title="Fiche réserve"
@@ -14313,17 +13801,46 @@ function RapportsView({
           </article>
         </div>
       </section>
+      {canExport && (['global_reserves', 'plans'] as const).map(type => (
+        <ReportPicker
+          key={JSON.stringify([reportScopeKey, type])}
+          open={pdfRequest?.scope === reportScopeKey && pdfRequest?.type === type}
+          rows={type === 'plans' ? pdfPlanRows : pdfRows}
+          includeArchived={includeArchived}
+          plans={plans}
+          projectName={[pdfScopeLabel, projectName].join(' · ')}
+          language={language}
+          onLanguage={setLanguage}
+          uiLanguage={lang}
+          hasPhoto={reportRowHasPhoto}
+          busy={Boolean(generatingReport)}
+          onClose={() => setPdfRequest(null)}
+          onSubmit={async (rows, scope, action, _email, meta) => {
+            if (disabled || pdfRequest?.type !== type || pdfRequest.scope !== reportScopeKey ||
+                action !== 'download' || scope !== 'list' || !rows.length) return;
+            const planIds = new Set(rows.map(getReservePlanId));
+            await onGenerate(type, {
+              reserves: rows,
+              plans: type === 'plans' ? plans.filter((plan: any) => planIds.has(String(plan.id))) : undefined,
+              language,
+              companyFilter: meta.company,
+              statusFilter: reportStatusFilterLabel(meta.statuses, language),
+              throwOnError: true,
+            });
+          }}
+        />
+      ))}
     </div>
   );
 }
 
-function ReportCard({ title, text, meta, disabled, loading, onClick }: any) {
+function ReportCard({ title, text, meta, disabled, loading, actionLabel, onClick }: any) {
   return (
     <article className={styles.reportCard}>
       <strong>{title}</strong>
       <p>{text}</p>
       <small>{meta}</small>
-      <button type="button" disabled={disabled} onClick={onClick}>{loading ? 'Génération...' : 'Télécharger PDF'}</button>
+      <button type="button" disabled={disabled} onClick={onClick}>{loading ? 'Génération...' : (actionLabel ?? 'Télécharger PDF')}</button>
     </article>
   );
 }
