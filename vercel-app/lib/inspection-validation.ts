@@ -71,9 +71,11 @@ export function sameCapture(a: InspectionStart, b: InspectionStart) {
   // Compare whitelisted fields in a fixed order even when JSONB reordered keys.
   return JSON.stringify(readStart(a)) === JSON.stringify(readStart(b));
 }
-export function verifyUpload(meta: Record<string, unknown> | undefined, start: InspectionStart) {
-  requireInspection(Number(meta?.size ?? meta?.contentLength) === start.size &&
-    String(meta?.mimetype || meta?.contentType || '').split(';')[0].trim().toLowerCase() === start.mime,
+// Storage.info() returns the server's object properties at the root. The nested
+// metadata field is optional user input and cannot attest to the stored object.
+export function verifyUpload(file: { size?: unknown; contentType?: unknown } | null, start: InspectionStart) {
+  requireInspection(file?.size === start.size && typeof file.contentType === 'string' &&
+    file.contentType.split(';')[0].trim().toLowerCase() === start.mime,
   'UPLOAD', 409, 'Vidéo incomplète ou de format différent.');
 }
 export function checkVideoSignature(bytes: Uint8Array, start: InspectionStart) {

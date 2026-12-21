@@ -78,13 +78,12 @@ export async function storeInspectionFrame(
   const bucket = supabase.storage.from('photos');
   const written = await bucket.upload(asset.object_key, bytes, { contentType, upsert: false });
   if (written.error || written.data?.path !== asset.object_key) throw failed;
-  const metadata = await bucket.info(asset.object_key);
-  const info = metadata.data?.metadata;
-  if (metadata.error || Number(info?.size ?? info?.contentLength) !== bytes.byteLength
-    || (info?.mimetype ?? info?.contentType) !== contentType) throw failed;
-  const etag = String(info?.eTag ?? info?.etag ?? '') || null;
+  // Storage info() exposes the verified object fields at the top level.
+  // Its nested metadata is supplied by the uploader and must not attest evidence.
+  const { data: info, error } = await bucket.info(asset.object_key);
+  if (error || !info || info.size !== bytes.byteLength || info.contentType !== contentType) throw failed;
   const done = await supabase.rpc('server_complete_media_upload', {
-    p_user_id: userId, p_asset_id: asset.asset_id, p_actual_size: bytes.byteLength, p_etag: etag,
+    p_user_id: userId, p_asset_id: asset.asset_id, p_actual_size: bytes.byteLength, p_etag: info.etag || null,
   });
   if (done.error || done.data !== true) throw failed;
   return asset.media_ref;

@@ -52,7 +52,8 @@ async function scope(s:Session, planId:string): Promise<Scope|null> {
 }
 function info(row:Row):InspectionSummary {
   return {id:row.id,planId:row.plan_id,status:row.status,revision:row.revision,createdAt:row.created_at,
-    duration:row.start_data.duration,language:row.start_data.language,count:row.items.length};
+    duration:row.start_data.duration,language:row.start_data.language,count:row.items.length,
+    ...(row.error==='ai_quota' ? {aiQuota:true} : {})};
 }
 async function load(s:Session,id:string):Promise<Row|null> {
   const {data,error} = await active(s).eq('id',id).maybeSingle();
@@ -129,7 +130,7 @@ async function start(s:Scope, capture:InspectionStart) {
   const store=s.admin.storage.from(bucket);
   const path=storageKey(row);
   const uploaded=await store.info(path);
-  if (uploaded.data) { verifyUpload(uploaded.data.metadata,capture); return result; }
+  if (uploaded.data) { verifyUpload(uploaded.data,capture); return result; }
   const {data,error}=await store.createSignedUploadUrl(path,{upsert:false});
   if(error || !data?.signedUrl) unavailable();
   return {...result,uploadUrl:data.signedUrl};
@@ -157,7 +158,7 @@ async function processClip(s:Scope, row:Row, schedule:Schedule, explicit:boolean
   if(row.status==='uploading') {
     const checkFile=await s.admin.storage.from(bucket).info(storageKey(row));
     check(checkFile.data,'UPLOAD',409,'Vidéo pas encore reçue.');
-    verifyUpload(checkFile.data.metadata,row.start_data);
+    verifyUpload(checkFile.data,row.start_data);
   }
   if (!explicit && (!row.start_data.allowAI || !s.ai)) return update(s,row,{status:'review'});
   check(s.ai && row.attempts<3,'UNAVAILABLE',409,'Analyse indisponible pour cette vidéo.');
