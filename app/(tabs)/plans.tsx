@@ -33,6 +33,7 @@ import { genId, formatDateFR } from '@/lib/utils';
 import { loadFileAsDataUrl, loadPhotoAsDataUrl, loadPhotoAsDataUrlForPdf, preRenderPdfPageToDataUrl, preRenderPlanImageWithAnnotationsToDataUrl, exportPDF as exportPDFHelper, printPDF as printPDFHelper, escapeHtml } from '@/lib/pdfBase';
 import { generateAndSendPdfReport } from '@/lib/email/client';
 import { compareLevels } from '@/lib/reserveUtils';
+import { nativePlanNumbers, nativeReportNumbers } from '@/lib/nativeReportPins';
 import { parseDxf, DxfParseResult } from '@/lib/dxfParser';
 import { openChantierSwitcher } from '@/components/ChantierSwitcherSheet';
 import QRCodeDisplay from '@/components/QRCodeDisplay';
@@ -304,7 +305,8 @@ async function exportPlanPDF(
     ? 0
     : Math.min(3, Math.floor(MAX_TOTAL_PHOTOS / reserves.length));
 
-  const rowsAndPhotos = await Promise.all(reserves.map(async (r) => {
+  const tableReserves = [...reserves].sort((a, b) => (numberMap.get(a.id) ?? Infinity) - (numberMap.get(b.id) ?? Infinity));
+  const rowsAndPhotos = await Promise.all(tableReserves.map(async (r) => {
     const n = numberMap.get(r.id) ?? '-';
     const color = getPdfReservePinColor(r, companyPalette);
     const companyLabel = renderPdfReserveCompanies(r, companyPalette);
@@ -518,6 +520,7 @@ async function exportGlobalReport(
   chantierName: string,
   chantierPlans: SitePlan[],
   allChantierReserves: Reserve[],
+  numberMap: ReadonlyMap<string, number>,
   companyFilter: string | null,
   companiesForColor: Array<{ name: string; color: string }>,
   action: 'share' | 'print' = 'share',
@@ -608,9 +611,9 @@ async function exportGlobalReport(
       const PIN_FONT_G = 9;
       const buildGlobalPlanImg = (imgDataUrl: string): string => {
         const pinsWithCoords = planReserves.filter(r => r.planX != null && r.planY != null);
-        const circles = pinsWithCoords.map((r, i) => {
+        const circles = pinsWithCoords.map(r => {
           const color = getPdfReservePinColor(r, companyPalette);
-          const n = i + 1;
+          const n = numberMap.get(r.id) ?? '-';
           return (
             `<circle cx="${r.planX}%" cy="${r.planY}%" r="${PIN_R_G}" fill="${color}" stroke="rgba(255,255,255,0.85)" stroke-width="1.5"/>` +
             `<text x="${r.planX}%" y="${r.planY}%" text-anchor="middle" dominant-baseline="central" fill="#fff" font-size="${PIN_FONT_G}" font-weight="bold" font-family="Arial,sans-serif">${n}</text>`
@@ -674,11 +677,11 @@ async function exportGlobalReport(
         }
       }
 
-      // Build reserve rows (numbered 1..N per plan) — photos stacked inside the
-      // observation cell (mise en page « rapport de pendientes »).
+      // Keep gaps from the filters, without changing the pin drawing order.
       const MAX_PHOTOS_GLOBAL = maxPhotosPerReserve;
-      const rows = (await Promise.all(planReserves.map(async (r, i) => {
-        const n = i + 1;
+      const tableReserves = [...planReserves].sort((a, b) => (numberMap.get(a.id) ?? Infinity) - (numberMap.get(b.id) ?? Infinity));
+      const rows = (await Promise.all(tableReserves.map(async r => {
+        const n = numberMap.get(r.id) ?? '-';
         const color = getPdfReservePinColor(r, companyPalette);
         const statusColor = STATUS_COLORS[r.status] ?? '#6b7280';
         const priorityColor = PRIORITY_COLORS[r.priority] ?? '#6b7280';
@@ -1596,13 +1599,11 @@ export default function PlansScreen() {
     return list;
   }, [reserves, currentPlanId, isSousTraitant, sousTraitantCompanyName, statusFilter, focusedPinId]);
   const pinNumberMap = useMemo(() => {
-    const map = new Map<string, number>();
-    const sorted = [...allPlanReserves].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    sorted.forEach((r, i) => map.set(r.id, i + 1));
+    const map = nativePlanNumbers(allPlanReserves);
     // Pastille provisoire du mode placement : numéro suivant (celui qu'elle
     // recevra une fois validée) plutôt qu'un « ? » disgracieux.
     if (placementReserveId && !map.has(placementReserveId)) {
-      map.set(placementReserveId, sorted.length + 1);
+      map.set(placementReserveId, allPlanReserves.length + 1);
     }
     return map;
   }, [allPlanReserves, placementReserveId]);
@@ -1679,9 +1680,16 @@ export default function PlansScreen() {
   // All reserves for the current chantier (used by the global report)
   const chantierReserves = useMemo(
     () => (activeChantierId
-      ? reserves.filter(r => r.chantierId === activeChantierId && !r.archivedAt)
+      ? reserves.filter(r => r.chantierId === activeChantierId && !r.archivedAt && !r.deletedAt
+          && (!sousTraitantCompanyName || getReserveCompanyNames(r).some(name =>
+            normalizeCompanyName(name) === normalizeCompanyName(sousTraitantCompanyName))))
       : []),
-    [reserves, activeChantierId],
+    [reserves, activeChantierId, sousTraitantCompanyName],
+  );
+
+  const getGlobalPinNumbers = useCallback(
+    () => nativeReportNumbers(chantierReserves, currentPlanId, pinNumberMap, statusFilter === 'closed'),
+    [chantierReserves, currentPlanId, pinNumberMap, statusFilter],
   );
 
   const enrichReservesForPdf = useCallback(
@@ -1785,6 +1793,7 @@ export default function PlansScreen() {
           activeChantier?.name ?? '',
           chantierPlans,
           exportChantierReserves,
+          getGlobalPinNumbers(),
           globalReportCompany,
           companies,
           action,
@@ -1834,7 +1843,7 @@ export default function PlansScreen() {
     } finally {
       setPdfLoading(false);
     }
-  }, [pdfScope, globalReportPreviewCount, activeChantier, chantierPlans, chantierReserves, globalReportCompany, globalReportStatusFilter, companies, pdfFilteredList, currentPlan, pinNumberMap, pinSizeScale, capturePreRenderPlan, enrichReservesForPdf, exportT, pdfLocale, t]);
+  }, [pdfScope, getGlobalPinNumbers, globalReportPreviewCount, activeChantier, chantierPlans, chantierReserves, globalReportCompany, globalReportStatusFilter, companies, pdfFilteredList, currentPlan, pinNumberMap, pinSizeScale, capturePreRenderPlan, enrichReservesForPdf, exportT, pdfLocale, t]);
 
   const handleEmailReport = useCallback(async () => {
     const emails = globalReportEmailTo
@@ -1884,11 +1893,13 @@ export default function PlansScreen() {
         if (!shouldContinue) return;
       }
 
-      const reservesPayload = filteredReserves.map((r, i) => {
+      const numbers = getGlobalPinNumbers();
+      let orphanNumber = 0;
+      const reservesPayload = filteredReserves.map(r => {
         const remotePhotos = getRemoteReservePhotosForPdf(r, 2);
         return {
           id: r.id,
-          num: i + 1,
+          num: r.planId ? numbers.get(r.id)! : ++orphanNumber,
           title: r.title,
           company: r.company ?? '',
           companies: r.companies,
@@ -1915,6 +1926,7 @@ export default function PlansScreen() {
       }));
 
       const result = await generateAndSendPdfReport({
+        usePlanPinNumbers: true,
         chantierName: activeChantier?.name ?? '',
         companyFilter: globalReportCompany,
         generatedAt: new Date().toISOString(),
@@ -1967,7 +1979,7 @@ export default function PlansScreen() {
     } finally {
       setGlobalReportEmailLoading(false);
     }
-  }, [globalReportEmailTo, globalReportPreviewCount, chantierReserves, chantierPlans, globalReportCompany, globalReportStatusFilter, activeChantier, enrichReservesForPdf, exportLanguage, t, commonReserveText]);
+  }, [globalReportEmailTo, getGlobalPinNumbers, globalReportPreviewCount, chantierReserves, chantierPlans, globalReportCompany, globalReportStatusFilter, activeChantier, enrichReservesForPdf, exportLanguage, t, commonReserveText]);
 
   const pinSize = Math.max(isTablet ? 11 : 9, Math.min(isTablet ? 18 : 14, Math.round((isTablet ? 15 : 11) * pinSizeScale)));
   const clusterSize = Math.max(isTablet ? 18 : 15, Math.min(isTablet ? 28 : 22, Math.round((isTablet ? 23 : 18) * pinSizeScale)));
