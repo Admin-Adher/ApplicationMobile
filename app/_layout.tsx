@@ -27,6 +27,7 @@ import { PointageProvider } from '@/context/PointageContext';
 import { ReglementaireProvider } from '@/context/ReglementaireContext';
 import { SubscriptionProvider } from '@/context/SubscriptionContext';
 import { SupportSessionProvider, useSupportSession } from '@/context/SupportSessionContext';
+import InspectionQueueWorker from '@/components/inspection/InspectionQueueWorker';
 import { NetworkProvider } from '@/context/NetworkContext';
 import { NotificationsProvider } from '@/context/NotificationsContext';
 import { NotificationPreferencesProvider } from '@/context/NotificationPreferencesContext';
@@ -347,6 +348,7 @@ export default function RootLayout() {
         <SubscriptionProvider>
         <SupportSessionProvider>
         <NetworkProvider>
+        <InspectionQueueWorker />
         <NotificationPreferencesProvider>
         <AppProvider>
           <SettingsProvider>

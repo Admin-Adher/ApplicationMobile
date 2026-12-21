@@ -33,6 +33,7 @@ import {
   pdfApiErrorMessage,
   type WebPdfReportType,
 } from '@/lib/pdf-report-batching';
+import InspectionEntry from '../inspection/InspectionEntry';
 import { BuildTrackAccess, BuildTrackAccessLoading } from './BuildTrackAccess';
 import { useAuthenticatedWorkspaceSession } from './AuthenticatedWorkspaceSession';
 import { WorkspaceChrome } from './WorkspaceChrome';
@@ -7646,6 +7647,8 @@ function BuildTrackWebWorkspace() {
             )}
             {activeTab === 'plans' && (
               <PlansView
+                inspectionOrganizationId={profile?.organization_id}
+                onInspectionCreated={() => { if (session.user) void loadEverything(session.user, { background: true }); }}
                 authUserId={authUser?.id ?? ''}
                 progressContext={profile?.organization_id && outboxOwner ? {
                   owner: outboxOwner, userId: authUser?.id ?? '', organizationId: profile.organization_id,
@@ -11156,6 +11159,8 @@ function WebPdfPlan({
 }
 
 function PlansView({
+  inspectionOrganizationId,
+  onInspectionCreated,
   authUserId,
   progressContext,
   plans,
@@ -12188,6 +12193,20 @@ function PlansView({
                 <span>{[getPlanBuildingName(selectedPlan), getPlanLevelName(selectedPlan), selectedPlan.revision_code].filter(Boolean).join(' · ')}</span>
               </div>
               <div className={styles.planHeaderActions} data-prw-plan-actions>
+                {planCanCreate && inspectionOrganizationId && authUserId && selectedPlanResolvedUri
+                  && ['pdf','image'].includes(selectedPlan.file_type) && selectedPlan.is_latest_revision !== false && (
+                  <InspectionEntry
+                    key={JSON.stringify([authUserId, inspectionOrganizationId, selectedPlan.id, selectedPlan.uri])}
+                    owner={authUserId + '/' + inspectionOrganizationId}
+                    language={lang}
+                    planId={String(selectedPlan.id)}
+                    revision={String(String(selectedPlan.revision_code || '').trim() || selectedPlan.revision_number || '')}
+                    planName={selectedPlan.name}
+                    planUrl={selectedPlanResolvedUri}
+                    fileType={selectedPlan.file_type}
+                    onRefresh={onInspectionCreated}
+                  />
+                )}
                 {progressContext && canTrackPdfPlan(selectedPlan) ? (
                   <button type="button" className={styles.planActionPrimary} title={workspaceCopy.progress}
                     onClick={() => { setProgressAction(null); setProgressOpen(true); }}>

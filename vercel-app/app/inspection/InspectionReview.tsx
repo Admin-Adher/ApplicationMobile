@@ -1,0 +1,608 @@
+'use client';
+
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { matchInspection } from '../../lib/inspection-matching';
+import type {
+  CreatedInspectionReserve, InspectionDetail, InspectionItem, InspectionLanguage,
+} from '../../lib/inspection-types';
+import PlanLocator from './PlanLocator';
+import { clipTime, inspectFrame, snapshot } from './review-frame';
+import { clock, mergeFindings, newFinding, revise } from './review-model';
+import { reviewCopy } from './review-copy';
+import styles from './InspectionReview.module.css';
+
+export type InspectionReviewProps = {
+  detail: InspectionDetail;
+  language: InspectionLanguage;
+  onSave: (items: InspectionItem[]) => Promise<void>;
+  onCommit: (items: InspectionItem[], photos: Map<string, Blob>) => Promise<CreatedInspectionReserve[]>;
+  onClose: () => void;
+};
+
+type MediaTab = 'video' | 'snapshot' | 'location';
+type DialogMode = 'confirm' | 'merge' | 'remove' | 'leave';
+type Frame = { at: number; photo: Blob | null };
+
+const paths = {
+  close: 'M6 6l12 12M6 18 18 6',
+  check: 'm4 12 5 5L20 6',
+  previous: 'm14 6-6 6 6 6',
+  next: 'm10 6 6 6-6 6',
+  add: 'M12 5v14M5 12h14',
+  camera: 'M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+  video: 'M3 6h12v12H3z M15 10l6-3v10l-6-3',
+  snapshot: 'M3 4h18v16H3z M3 17l5-5 3 3 5-6 5 6 M8 8h1',
+  location: 'M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0 M15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  merge: 'M5 19v-3c0-5 7-3 7-8V3m7 16v-3c0-5-7-3-7-8M8 7l4-4 4 4',
+  remove: 'M3 6h18M9 6V3h6v3m-9 0 1 15h10l1-15 M10 10v7m4-7v7',
+  warning: 'M12 3 2 21h20L12 3z M12 10v4m0 3v.2',
+};
+
+function Icon({ name }: { name: keyof typeof paths }) {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.85" aria-hidden="true"><path d={paths[name]} /></svg>;
+}
+
+function Photo({ blob, alt }: { blob: Blob; alt: string }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    const src = URL.createObjectURL(blob);
+    setUrl(src);
+    return () => URL.revokeObjectURL(src);
+  }, [blob]);
+  return url ? <img src={url} alt={alt} /> : null;
+}
+
+function Prompt({ title, children, busy, onCancel }: {
+  title: string; children: ReactNode; busy: boolean; onCancel: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const node = ref.current;
+    node?.showModal();
+    return () => { node?.close(); };
+  }, []);
+  return (
+    <dialog className={styles.prompt} ref={ref} aria-label={title} onCancel={event => {
+      event.preventDefault();
+      if (!busy) onCancel();
+    }}>
+      <h3>{title}</h3>
+      {children}
+    </dialog>
+  );
+}
+
+export default function InspectionReview(props: InspectionReviewProps) {
+  return <ReviewSession key={props.detail.id} {...props} />;
+}
+
+function ReviewSession({ detail, language, onSave, onCommit, onClose }: InspectionReviewProps) {
+  const t = useMemo(() => reviewCopy(language), [language]);
+  const { context, videoUrl } = detail;
+  const { plan, companies, lots } = context;
+  const [created, setCreated] = useState<CreatedInspectionReserve[] | null>(null);
+  const readonly = detail.status === 'committed' || created !== null;
+  const numbers = created ?? detail.created;
+  const [items, setItems] = useState<InspectionItem[]>(() => detail.items);
+  const [activeId, setActiveId] = useState(detail.items[0]?.id ?? '');
+  const [tab, setTab] = useState<MediaTab>('video');
+  const [showPlan, setShowPlan] = useState(false);
+  const [prompt, setPrompt] = useState<DialogMode | null>(null);
+  const [mergeId, setMergeId] = useState('');
+  const [busy, setBusy] = useState<'save' | 'commit' | null>(null);
+  const [notice, setNotice] = useState('');
+  const [problem, setProblem] = useState('');
+  const [dirty, setDirty] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(!videoUrl);
+  const [frames, setFrames] = useState(new Map<string, Frame>());
+  const [clipReady, setClipReady] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const player = useRef<HTMLVideoElement>(null);
+  const decoder = useRef<HTMLVideoElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const rail = useRef<HTMLDivElement>(null);
+  const editor = useRef<HTMLDivElement>(null);
+  const warnings = useRef<HTMLDivElement>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const inFlight = useRef(false);
+  const initialTime = useRef(detail.items[0]?.at ?? 0);
+  const frameCache = useRef(frames);
+  const current = items.find(row => row.id === activeId);
+  const activeIndex = items.findIndex(row => row.id === activeId);
+  const selected = items.filter(row => row.selected);
+  const activeFrame = current ? frameOf(current) : undefined;
+  const other = items.find(item => item.id === mergeId && item.id !== current?.id);
+  const combined = current && other ? mergeFindings(current, other) : null;
+
+  // Use one separate decoder for all thumbnails. User playback must not jump
+  // as the next card is prepared. Only the timestamps drive this work.
+  const signature = JSON.stringify(items.map(item => [item.id, item.at]));
+  useEffect(() => {
+    const video = decoder.current;
+    if (!video || !videoUrl) return;
+    const pending = JSON.parse(signature) as [string, number][];
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function run(target: HTMLVideoElement) {
+      for (const [id, at] of pending) {
+        if (signal.aborted) return;
+        const cached = frameCache.current.get(id);
+        if (cached?.at === at && cached.photo) continue;
+        const photo = await inspectFrame(target, at, signal).catch(() => null);
+        if (signal.aborted) return;
+        const latest = frameCache.current.get(id);
+        if (latest?.at !== at || !latest.photo) remember(id, { at, photo });
+      }
+    }
+    void run(video);
+    return () => controller.abort();
+  }, [signature, videoUrl]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
+  useEffect(() => {
+    const target = rail.current?.querySelector<HTMLElement>('[data-current="true"]');
+    target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    editor.current?.scrollTo({ top: 0 });
+  }, [activeId]);
+
+  function remember(id: string, frame: Frame) {
+    const next = new Map(frameCache.current);
+    next.set(id, frame);
+    frameCache.current = next;
+    setFrames(next);
+  }
+
+  function frameOf(item: InspectionItem) {
+    const frame = frames.get(item.id);
+    return frame?.at === item.at ? frame : undefined;
+  }
+
+  const matched = useMemo(() => new Map(items.map(item => {
+    const result = matchInspection(item, context, language);
+    const changed = Boolean(result.companyId && result.companyId !== item.companyId);
+    return [item.id, {
+      warnings: [...new Set([...item.warnings, ...result.warnings, ...(changed ? [t.otherChoice] : [])])],
+      duplicates: [...new Set([...item.duplicateIds, ...result.duplicateIds])],
+    }] as const;
+  })), [items, context, language, t]);
+
+  const alerts = current && matched.get(current.id);
+  const hasWarnings = (item: InspectionItem) => {
+    const match = matched.get(item.id);
+    return !item.lotId || !!match?.warnings.length || !!match?.duplicates.length;
+  };
+  function blocker(item: InspectionItem) {
+    if (!item.title.trim() || !item.description.trim() || !companies.some(company => company.id === item.companyId)) return t.missing;
+    if ([item.zone, item.title, item.description, item.trade, item.action, item.responsible]
+      .some(text => /(?:https?|btmedia):\/\//i.test(text))) return t.noLinks;
+    if (hasWarnings(item) && !item.confirmed) return t.checkWarning;
+    if (!frameOf(item)?.photo) return t.checkFrame;
+    return '';
+  }
+
+  function markChanged() {
+    setNotice('');
+    setProblem('');
+    setDirty(true);
+  }
+
+  function edit(changes: Partial<InspectionItem>) {
+    if (readonly || !current || inFlight.current) return;
+    const id = current.id;
+    setItems(rows => rows.map(row => row.id === id ? revise(row, changes, context, language) : row));
+    markChanged();
+  }
+
+  function flag(id: string | null, change: Pick<InspectionItem, 'selected'> | Pick<InspectionItem, 'confirmed'>) {
+    if (readonly || inFlight.current) return;
+    setItems(rows => rows.map(row => !id || row.id === id ? { ...row, ...change } : row));
+    markChanged();
+  }
+
+  function seek(time: number, play = false) {
+    initialTime.current = time;
+    const video = player.current;
+    setTab('video');
+    if (!video || video.readyState < 1) return;
+    video.pause();
+    video.currentTime = clipTime(video, time);
+    if (play) void video.play().catch(() => undefined);
+  }
+
+  function activate(row: InspectionItem) {
+    setProblem('');
+    setActiveId(row.id);
+    seek(row.at);
+    scroll.current?.scrollTo({ top: 0 });
+  }
+
+  function add() {
+    if (items.length >= 20 || inFlight.current || readonly) return;
+    const row = newFinding(detail, player.current?.currentTime ?? 0);
+    setItems(rows => [...rows, row]);
+    activate(row);
+    markChanged();
+  }
+
+  async function takePhoto() {
+    const video = player.current;
+    if (!video || !current || readonly || inFlight.current) return;
+    video.pause();
+    const at = Math.min(detail.duration, Math.round(video.currentTime * 100) / 100);
+    try {
+      const photo = await snapshot(video);
+      if (inFlight.current) return;
+      remember(current.id, { at, photo });
+      const zoneFor = (at: number) => detail.zones.reduce((active, z, i) => z.at <= at ? i : active, 0);
+      edit(zoneFor(at) === zoneFor(current.at) ? { at } : {
+        at, warnings: [...new Set([...current.warnings, t.locationCheck])],
+      });
+      setTab('snapshot');
+    } catch { setProblem(t.frameFailed); }
+  }
+
+  function resolveRemoval() {
+    if (readonly || !current || inFlight.current) return;
+    if (prompt === 'merge' && (!other || !combined)) return;
+    const removeId = prompt === 'merge' ? mergeId : current.id;
+    const rows = items.filter(row => row.id !== removeId).map(row =>
+      row.id === current.id && combined ? revise(row, combined, context, language) : row);
+    setItems(rows);
+    const next = rows.find(row => row.id === current.id) ?? rows[Math.min(activeIndex, rows.length - 1)];
+    if (next) activate(next);
+    else { setActiveId(''); setTab('video'); }
+    const cache = new Map(frameCache.current);
+    cache.delete(removeId);
+    frameCache.current = cache;
+    setFrames(cache);
+    markChanged();
+    setPrompt(null);
+  }
+
+  async function save() {
+    if (readonly || inFlight.current) return;
+    inFlight.current = true;
+    setBusy('save');
+    setProblem('');
+    try {
+      await onSave(items);
+      setDirty(false);
+      setNotice(t.saved);
+    } catch { setProblem(t.saveError); }
+    finally { inFlight.current = false; setBusy(null); }
+  }
+
+  function checkSelection() {
+    if (!selected.length || inFlight.current || readonly) return;
+    const incomplete = selected.find(row => blocker(row));
+    if (incomplete) {
+      activate(incomplete);
+      const message = blocker(incomplete);
+      setProblem(message);
+      requestAnimationFrame(() => {
+        if (message === t.checkWarning) warnings.current?.scrollIntoView({ block: 'center' });
+        else if (message === t.checkFrame) stage.current?.scrollIntoView({ block: 'nearest' });
+        else if (message === t.noLinks) editor.current?.scrollIntoView({ block: 'nearest' });
+        else {
+          const field = !incomplete.title.trim() ? 'input[required]' : !incomplete.description.trim() ?
+            'textarea[required]' : 'select[required]';
+          editor.current?.querySelector<HTMLElement>(field)?.focus();
+        }
+      });
+      return;
+    }
+    player.current?.pause();
+    setProblem('');
+    setPrompt('confirm');
+  }
+
+  async function submit() {
+    if (inFlight.current || readonly || !selected.length || prompt !== 'confirm') return;
+    const photos = new Map<string, Blob>();
+    for (const row of selected) {
+      const blob = frameOf(row)?.photo;
+      if (!blob || blocker(row)) { setPrompt(null); checkSelection(); return; }
+      photos.set(row.id, blob);
+    }
+    inFlight.current = true;
+    setBusy('commit');
+    setProblem('');
+    try {
+      const approved = selected.map(row => ({
+        ...row, confirmed: true, title: row.title.trim(), description: row.description.trim(),
+      }));
+      const result = await onCommit(approved, photos);
+      setItems(approved);
+      setCreated(result);
+      setDirty(false);
+      setNotice('');
+      setPrompt(null);
+      activate(approved.find(row => row.id === activeId) ?? approved[0]);
+    } catch { setProblem(t.commitError); }
+    finally { inFlight.current = false; setBusy(null); }
+  }
+
+  const companyName = (item: InspectionItem) => companies.find(c => c.id === item.companyId)?.name;
+  const numberOf = (item: InspectionItem) => numbers.find(r => r.itemId === item.id)?.number;
+  const currentNumber = current && numberOf(current);
+  const close = () => dirty ? setPrompt('leave') : onClose();
+  const zoneIndex = detail.zones.reduce((active, z, i) => z.at <= elapsed ? i : active, 0);
+  const modalTitle = prompt === 'remove' ? t.removeInfo : prompt === 'merge' ? t.merge :
+    prompt === 'confirm' ? t.confirmTitle : t.leave;
+
+  return (
+    <div className={styles.review} lang={language} data-bt-i18n-skip="true">
+      <header className={styles.head}>
+        <div>
+          <h2>{readonly ? t.done : t.review}</h2>
+          <div className={styles.context}>{[plan.name, plan.building, plan.level,
+            detail.revision ? t.revision + ' ' + detail.revision : ''].filter(Boolean).join(' · ')}</div>
+        </div>
+        <button type="button" aria-label={t.close} title={t.close} onClick={close} disabled={!!busy}><Icon name="close" /></button>
+      </header>
+
+      {readonly && <div role="status" className={styles.success}><Icon name="check" />{t.doneDetail}</div>}
+
+      <div className={styles.workspace} ref={scroll}>
+        {items.length > 0 && (
+          <section aria-label={t.list} className={styles.library}>
+            <div className={styles.counts}>
+              <strong>{readonly ? t.done : t.selected} · {readonly ? numbers.length : selected.length + '/' + items.length}</strong>
+              {!readonly && <button type="button" className={styles.link} disabled={!!busy}
+                onClick={() => flag(null, { selected: selected.length !== items.length })}>
+                {selected.length === items.length ? t.deselectAll : t.selectAll}
+              </button>}
+            </div>
+            <div className={styles.rail} ref={rail}>
+              {items.map((item, index) => {
+                const frame = frameOf(item);
+                const number = numberOf(item);
+                const pending = !readonly && blocker(item);
+                const label = item.title || t.item + ' ' + (index + 1);
+                return (
+                  <div className={styles.card} key={item.id} data-current={item.id === activeId}>
+                    {!readonly && (
+                      <label className={styles.pick}>
+                        <input type="checkbox" checked={item.selected} disabled={!!busy}
+                          aria-label={t.select + ' ' + label} onChange={e => flag(item.id, { selected: e.target.checked })} />
+                      </label>
+                    )}
+                    <button className={styles.cardBody} type="button" aria-current={item.id === activeId} onClick={() => activate(item)}>
+                      <span className={styles.thumb}>
+                        {frame?.photo ? <Photo blob={frame.photo} alt="" /> : <Icon name="snapshot" />}
+                        <time>{clock(item.at)}</time>
+                      </span>
+                      <span className={styles.details}>
+                        <strong>{number != null ? '#' + number + ' · ' : ''}{label}</strong>
+                        <small>{companyName(item) || item.trade || item.zone || t.unassigned}</small>
+                        {!readonly && <span data-attention={!!pending}>
+                          {pending ? pending === t.checkWarning ? t.warnings : pending === t.checkFrame && !frame ? t.taking : t.incomplete : item.confirmed ? t.checked : t.ready}
+                        </span>}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        <div ref={stage} className={styles.stage} data-empty={!current}>
+          <div className={styles.switch}>
+            {(['video', 'snapshot', 'location'] as const).map(key => (
+              <button type="button" key={key} aria-pressed={tab === key}
+                disabled={!current && key !== 'video'} onClick={() => {
+                  player.current?.pause();
+                  if (key === 'location') setShowPlan(true);
+                  setTab(key);
+                }}>
+                <Icon name={key} />{t[key]}
+              </button>
+            ))}
+          </div>
+          <video ref={decoder} className={styles.decoder} playsInline muted crossOrigin="anonymous" preload="auto"
+            src={videoUrl || undefined} aria-hidden="true" tabIndex={-1} />
+          <div className={styles.playback} hidden={tab !== 'video'}>
+            <video ref={player} src={videoUrl || undefined} crossOrigin="anonymous" controls playsInline
+              aria-label={t.video} preload="auto"
+              onLoadedMetadata={event => {
+                const video = event.currentTarget;
+                setVideoFailed(false);
+                video.currentTime = clipTime(video, initialTime.current);
+              }}
+              onLoadedData={() => setClipReady(true)}
+              onTimeUpdate={event => setElapsed(event.currentTarget.currentTime)}
+              onError={() => { setVideoFailed(true); setClipReady(false); }} />
+            {videoFailed && <p role="alert">{t.badVideo}</p>}
+            {current && (
+              <div className={styles.videoButtons}>
+                <button type="button" title={t.jump} onClick={() => seek(current.at, true)}>
+                  <Icon name="video" />{clock(current.at)}
+                </button>
+                {!readonly && <button type="button" onClick={takePhoto} disabled={!clipReady || !!busy}>
+                  <Icon name="camera" />{t.snap}
+                </button>}
+              </div>
+            )}
+          </div>
+          {current && tab === 'snapshot' && (
+            <figure className={styles.still}>
+              {activeFrame?.photo ? <Photo blob={activeFrame.photo} alt={current.title || t.snapshot} />
+                : <p>{activeFrame ? t.frameFailed : t.taking}</p>}
+              <figcaption>
+                <button type="button" onClick={() => seek(current.at, true)}><Icon name="video" />{t.jump} · {clock(current.at)}</button>
+              </figcaption>
+            </figure>
+          )}
+          {current && showPlan && (
+            <div hidden={tab !== 'location'}>
+              <PlanLocator language={language} planUrl={detail.planUrl} fileType={plan.fileType}
+                readOnly={readonly || !!busy} value={current} onChange={point => edit(point)}
+                label={readonly ? t.location : t.setPoint} />
+            </div>
+          )}
+          {detail.zones.length > 0 && (
+            <div className={styles.timeline} aria-label={t.zones}>
+              {detail.zones.map((zone, i) => {
+                const setZone = tab === 'location' && !readonly && current;
+                const same = current?.x === zone.x && current.y === zone.y;
+                return <button type="button" key={i} disabled={!!busy} title={setZone ? t.moveZone : t.jump}
+                  aria-pressed={tab === 'location' ? same : zoneIndex === i}
+                  onClick={() => setZone ? edit({ zone: zone.label, x: zone.x, y: zone.y }) : seek(zone.at, true)}>
+                  <Icon name="location" /><time>{clock(zone.at)}</time>{zone.label || t.location + ' ' + (i + 1)}
+                </button>;
+              })}
+            </div>
+          )}
+          {!readonly && items.length < 20 && <button type="button" className={styles.add}
+            onClick={add} disabled={!!busy || !clipReady}><Icon name="add" />{t.add} · {clock(elapsed)}</button>}
+          {!current && !readonly && <p className={styles.empty}><strong>{t.empty}</strong>{t.emptyAction}</p>}
+        </div>
+
+        {current && (
+          <div className={styles.form} ref={editor}>
+            <div className={styles.pager}>
+              <strong>{currentNumber != null ? '#' + currentNumber : t.item + ' ' + (activeIndex + 1) + '/' + items.length}</strong>
+              <button type="button" aria-label={t.previous} disabled={!activeIndex} onClick={() => activate(items[activeIndex - 1])}>
+                <Icon name="previous" />
+              </button>
+              <button type="button" aria-label={t.next} disabled={activeIndex === items.length - 1} onClick={() => activate(items[activeIndex + 1])}>
+                <Icon name="next" />
+              </button>
+            </div>
+            <fieldset className={styles.fields} disabled={readonly || !!busy}>
+              <label className={styles.wide}>{t.title} *
+                <input required value={current.title} maxLength={150} onChange={event => edit({ title: event.target.value })} />
+              </label>
+              <label className={styles.wide}>{t.description} *
+                <textarea required rows={3} value={current.description} maxLength={1500} onChange={event => edit({ description: event.target.value })} />
+              </label>
+              <label className={styles.wide}>{t.action}
+                <textarea rows={2} value={current.action} maxLength={600} onChange={event => edit({ action: event.target.value })} />
+              </label>
+              <label>{t.zone}
+                <input value={current.zone} maxLength={120} onChange={event => edit({ zone: event.target.value })} />
+              </label>
+              <label>{t.trade}
+                <input value={current.trade} maxLength={120} onChange={event => edit({ trade: event.target.value })} />
+              </label>
+              <label>{t.lot}
+                <select value={current.lotId} onChange={event => edit({ lotId: event.target.value })}>
+                  <option value="">{t.unassigned}</option>
+                  {lots.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+                </select>
+              </label>
+              <label>{t.company} *
+                <select required value={current.companyId} onChange={event => edit({ companyId: event.target.value })}>
+                  <option value="">{t.choose}</option>
+                  {companies.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+                </select>
+              </label>
+              <label className={styles.wide}>{t.responsible}
+                <input value={current.responsible} maxLength={120} onChange={event => edit({ responsible: event.target.value })} />
+              </label>
+              <label>{t.priority}
+                <select value={current.priority} onChange={event => edit({ priority: event.target.value as InspectionItem['priority'] })}>
+                  {(['low', 'medium', 'high', 'critical'] as const).map(key => <option key={key} value={key}>{t[key]}</option>)}
+                </select>
+              </label>
+              <label>{t.deadline}
+                <input type="date" value={current.deadline} onChange={event => edit({ deadline: event.target.value })} />
+              </label>
+            </fieldset>
+
+            {!readonly && alerts && hasWarnings(current) && (
+              <div className={styles.warnings} ref={warnings} data-confirmed={current.confirmed}>
+                <strong><Icon name={current.confirmed ? 'check' : 'warning'} />{current.confirmed ? t.checked : t.warnings}</strong>
+                <ul>
+                  {!alerts.warnings.length && !current.lotId && <li>{t.noLot}</li>}
+                  {alerts.warnings.map(message => <li key={message}>{message}</li>)}
+                  {alerts.duplicates.map(id => {
+                    const match = context.existing.find(item => item.id === id);
+                    return <li key={id}>{t.duplicates} {match?.number != null ? '#' + match.number : ''} {match?.title}</li>;
+                  })}
+                </ul>
+                <label className={styles.ack}>
+                  <input type="checkbox" checked={current.confirmed} disabled={!!busy}
+                    onChange={event => flag(current.id, { confirmed: event.target.checked })} />
+                  {t.verify}
+                </label>
+              </div>
+            )}
+            {!readonly && (
+              <div className={styles.editActions}>
+                {items.length > 1 && <button type="button" disabled={!!busy} onClick={() => {
+                  setMergeId(items.find(row => row.id !== current.id)?.id ?? '');
+                  setPrompt('merge');
+                }}><Icon name="merge" />{t.merge}</button>}
+                <button type="button" disabled={!!busy} className={styles.danger} onClick={() => setPrompt('remove')}>
+                  <Icon name="remove" />{t.remove}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      {!readonly && (
+        <footer className={styles.foot}>
+          {problem && !prompt && <p role="alert">{problem}</p>}
+          <span role="status">{notice || (dirty ? t.pending : t.draft)}</span>
+          <button type="button" onClick={save} disabled={!dirty || !!busy}>{busy === 'save' ? t.saving : notice || t.save}</button>
+          <button type="button" className={styles.primary} onClick={checkSelection} disabled={!selected.length || !!busy}>
+            <Icon name="check" />{t.confirm} ({selected.length})
+          </button>
+        </footer>
+      )}
+
+      {prompt && (
+        <Prompt title={modalTitle} busy={!!busy} onCancel={() => setPrompt(null)}>
+          {prompt === 'confirm' && (
+            <>
+              <ol className={styles.summary}>
+                {selected.map(item => (
+                  <li key={item.id}>
+                    <strong>{item.title}</strong>
+                    <span>{[clock(item.at), companyName(item), item.zone, t[item.priority], item.deadline].filter(Boolean).join(' · ')}</span>
+                  </li>
+                ))}
+              </ol>
+              <p>{t.confirmInfo}</p>
+              {problem && <p role="alert">{problem}</p>}
+            </>
+          )}
+          {prompt === 'merge' && (
+            <>
+              <p>{t.mergeInfo}</p>
+              <select aria-label={t.merge} value={mergeId} onChange={event => setMergeId(event.target.value)}>
+                {items.filter(row => row.id !== current?.id).map(row =>
+                  <option key={row.id} value={row.id}>{clock(row.at)} · {row.title || t.item}</option>)}
+              </select>
+              {!combined && <p role="alert">{t.tooLong}</p>}
+            </>
+          )}
+          {prompt === 'remove' && current && <p>{clock(current.at)} · {current.title || t.item}</p>}
+          <div className={styles.promptActions}>
+            <button type="button" onClick={() => setPrompt(null)} disabled={!!busy}>{t.cancel}</button>
+            {prompt === 'confirm' ? (
+              <button type="button" className={styles.primary} onClick={submit} disabled={!!busy}>
+                {busy === 'commit' ? t.creating : t.create + ' (' + selected.length + ')'}
+              </button>
+            ) : prompt === 'leave' ? (
+              <button type="button" className={styles.danger} onClick={onClose}>{t.exit}</button>
+            ) : (
+              <button type="button" className={prompt === 'remove' ? styles.danger : styles.primary}
+                onClick={resolveRemoval} disabled={prompt === 'merge' && !combined}>{t[prompt]}</button>
+            )}
+          </div>
+        </Prompt>
+      )}
+    </div>
+  );
+}

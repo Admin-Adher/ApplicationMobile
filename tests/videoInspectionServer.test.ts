@@ -1,0 +1,307 @@
+import { strict as assert } from 'node:assert';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { it, vi } from 'vitest';
+import type { InspectionItem, InspectionStart } from '../vercel-app/lib/inspection-types';
+
+// Keep the web server's module resolution separate from the Expo test project.
+// The service, input validators and transition guards run unmodified.
+const service = pathToFileURL(resolve(import.meta.dirname, '../vercel-app/lib/inspection-server.ts')).href;
+const mocks = vi.hoisted(() => ({
+  user: null as unknown, configured: true, suggestions: [] as InspectionItem[],
+  sent: 0, frames: 0,
+}));
+vi.mock('../vercel-app/lib/server-auth', () => ({
+  createUserScopedClient: (token: string) => token === 'user-session' ? mocks.user : null,
+}));
+vi.mock('../vercel-app/lib/private-media-server', () => ({
+  resolveAuthorizedMediaRefs: async () => [{ url: 'https://storage.invalid/plan' }],
+}));
+vi.mock('../vercel-app/lib/inspection-ai', () => ({
+  isInspectionAIConfigured: () => mocks.configured,
+  InspectionAIError: class extends Error {},
+  analyzeInspection: async () => { mocks.sent++; return mocks.suggestions; },
+}));
+vi.mock('../vercel-app/lib/inspection-media', () => ({
+  storeInspectionFrame: async (_auth: unknown, _id: string, itemId: string) => {
+    mocks.frames++;
+    return 'btmedia://' + itemId;
+  },
+}));
+
+const org = '00000000-0000-0000-0000-000000000002';
+const owner = '5e4498c7-d7a8-4fc7-8fd5-d0d7739006dd';
+const id = '1a8ca417-21ab-45a1-8603-b22d7d092f21';
+const alternative = '5171220b-9abc-4a63-a5af-c36b9c15bc6f';
+const project = 'site-1';
+const planId = 'plan-1';
+const clip: InspectionStart = {
+  id, planId, revision: 'A', language: 'es', duration: 45, size: 32, mime: 'video/mp4',
+  zones: [{ at: 0, x: 10, y: 80, label: 'Local 1' }, { at: 20, x: 60, y: 90, label: 'Local 2' }],
+  allowAI: false,
+};
+const item: InspectionItem = {
+  id: '935d0a6e-819f-4d18-80c2-60c45321f829', at: 3, x: 10, y: 80, zone: 'Local 1',
+  title: 'Conducto', description: 'Conducto suelto', action: 'Fijar', companyId: 'company', trade: 'CVC',
+  lotId: 'air', responsible: '', priority: 'medium', deadline: '', warnings: [], duplicateIds: [],
+  selected: true, confirmed: false,
+};
+
+type RecordRow = Record<string, any>;
+
+// In-memory PostgREST subset. Filters really apply, so removing an owner,
+// organization, expiry, version or source predicate changes test outcomes.
+function query(rows: RecordRow[], insert?: (input: RecordRow) => void) {
+  const matchers: ((r: RecordRow) => boolean)[] = [];
+  let patch: RecordRow | undefined;
+  function result() {
+    const matches = rows.filter(row => matchers.every(matchesRow => matchesRow(row)));
+    if (patch) matches.forEach(row => Object.assign(row, patch));
+    return structuredClone(matches);
+  }
+  return {
+    select() { return this; },
+    limit() { return this; },
+    order() { return this; },
+    eq(key: string, value: unknown) { matchers.push(r => r[key] === value); return this; },
+    is(key: string, value: unknown) { return this.eq(key, value); },
+    gt(key: string, value: string) { matchers.push(r => r[key] > value); return this; },
+    neq(key: string, value: unknown) { matchers.push(r => r[key] !== value); return this; },
+    insert(input: RecordRow) { assert.ok(insert); insert(input); return { error: null }; },
+    update(input: RecordRow) { patch = input; return this; },
+    maybeSingle() { return { data: result()[0] ?? null, error: null }; },
+    then(resolveRows: (res: { data: RecordRow[]; error: null }) => void) {
+      resolveRows({ data: result(), error: null });
+    },
+  };
+}
+
+function fixture() {
+  Object.assign(mocks, { configured: true, suggestions: [item], sent: 0, frames: 0 });
+  const plan = {
+    id: planId, organization_id: org, chantier_id: project, deleted_at: null,
+    name: 'SPA', revision_code: clip.revision, uri: 'btmedia://' + alternative, file_type: 'pdf',
+  };
+  const config = { organization_id: org, chantier_id: project, enabled: true, ai_enabled: true, manual_company_ids: [] as string[] };
+  const tables: Record<string, RecordRow[]> = {
+    site_plans: [plan], chantiers: [{ id: project, organization_id: org, company_ids: ['company'], deleted_at: null }],
+    companies: ['company', 'excluded'].map(cid => ({ id: cid, organization_id: org, name: cid })),
+    lots: [{ id: 'air', organization_id: org, chantier_id: project, name: 'Air', company_id: 'company' }],
+    reserves: [], site_plan_progress: [],
+  };
+  const drafts: RecordRow[] = [];
+  const controls = { allowed: true, uploadSize: 0, analyzeQuota: true, startQuota: true, replay: false };
+  const events = { quotas: [] as string[], tickets: [] as string[], downloads: 0, commits: 0, notifications: [] as string[][] };
+  const jobs: (() => Promise<void>)[] = [];
+  const created = [{ id: 'RSV-1', itemId: item.id, number: 69 }, { id: 'RSV-2', itemId: alternative, number: 70 }];
+  const key = [org, owner, id, 'video'].join('/');
+  mocks.user = {
+    from(name: string) { assert.ok(tables[name]); return query(tables[name]); },
+    async rpc(name: string, args: RecordRow) {
+      if (name === 'can_create_video_inspection') return { data: controls.allowed && args.p_plan_id === planId };
+      assert.equal(name, 'commit_video_inspection');
+      assert.equal(args.p_id, id);
+      assert.equal(args.p_version, drafts[0].version);
+      assert.deepEqual(args.p_items.map((r: InspectionItem) => r.id), [item.id, alternative]);
+      events.commits++;
+      Object.assign(drafts[0], { status: 'committed', created_reserves: created, version: args.p_version + 1 });
+      return { data: { created, replayed: controls.replay } };
+    },
+  };
+  const admin = {
+    from(name: string) {
+      if (name === 'inspection_projects') return query([config]);
+      if (name === 'inspection_responsibilities') return query([]);
+      assert.equal(name, 'video_inspections');
+      return query(drafts, input => {
+        assert.equal(input.owner_id, owner);
+        assert.equal(input.organization_id, org);
+        assert.equal(input.chantier_id, project);
+        assert.ok(!drafts.some(row => row.id === input.id));
+        drafts.push({ ...structuredClone(input), source_ref: plan.uri, version: 1, status: 'uploading',
+          created_at: new Date().toISOString(), updated_at: new Date().toISOString(), expires_at: '2100-01-01',
+          video_deleted_at: null, attempts: 0, frames: {}, items: [], created_reserves: [], error: '' });
+      });
+    },
+    async rpc(name: string, args: RecordRow) {
+      assert.equal(name, 'claim_inspection_quota');
+      assert.equal(args.p_organization_id, org);
+      events.quotas.push(args.p_action);
+      return { data: args.p_action === 'analyze' ? controls.analyzeQuota : controls.startQuota };
+    },
+    storage: {
+      from(bucket: string) {
+        assert.equal(bucket, 'inspection-videos');
+        return {
+          info(path: string) {
+            assert.equal(path, key);
+            return controls.uploadSize ? { data: { metadata: { size: controls.uploadSize, mimetype: clip.mime } } }
+              : { data: null, error: { status: 404 } };
+          },
+          createSignedUploadUrl(path: string, options: object) {
+            assert.equal(path, key);
+            assert.deepEqual(options, { upsert: false });
+            events.tickets.push(path);
+            return { data: { signedUrl: 'https://storage.invalid/upload/' + events.tickets.length } };
+          },
+          createSignedUrl(path: string) { assert.equal(path, key); return { data: { signedUrl: 'https://storage.invalid/video' } }; },
+          async download(path: string) {
+            assert.equal(path, key);
+            events.downloads++;
+            return { data: new Blob([Uint8Array.from(Buffer.from('000000206674797069736f6d0000000069736f6d6d70343269736f3261766331', 'hex'))]) };
+          },
+        };
+      },
+    },
+  };
+  const authority = { organizationId: org, userId: owner, membershipStatus: 'active' };
+  const auth = { token: 'user-session', authority, supabase: admin };
+  async function call(action: string, params: RecordRow = {}) {
+    const { inspectVideo } = await import(/* @vite-ignore */ service);
+    return inspectVideo(auth, { action, id, ...params }, (job: () => Promise<void>) => jobs.push(job),
+      async (ids: string[]) => { events.notifications.push(ids); });
+  }
+  async function begin(allowAI = false) {
+    await call('start', { ...clip, allowAI });
+    controls.uploadSize = clip.size;
+    return call('complete');
+  }
+  async function flush() { while (jobs.length) await jobs.shift()!(); }
+  return { plan, config, tables, authority, drafts, controls, events, jobs, created, call, begin, flush };
+}
+
+it('allows a listed manual choice without adding any automatic lot assignment', async () => {
+  const f = fixture();
+  f.config.manual_company_ids.push('excluded', 'other-org');
+  f.tables.companies.push({ id: 'other-org', organization_id: alternative, name: 'other' });
+  f.tables.lots[0].company_id = 'excluded';
+  await f.begin();
+  const review = await f.call('get');
+  assert.deepEqual(review.context.companies.map((c: RecordRow) => c.id), ['company', 'excluded']);
+  assert.equal(review.context.lots[0].companyId, undefined);
+  assert.deepEqual(review.context.rules, []);
+});
+
+it('requires active plan access and an enabled project before issuing any ticket', async () => {
+  const f = fixture();
+  for (const disabled of ['membership', 'plan', 'project', 'organization']) {
+    f.authority.membershipStatus = disabled === 'membership' ? 'inactive' : 'active';
+    f.controls.allowed = disabled !== 'plan';
+    f.config.enabled = disabled !== 'project';
+    f.config.organization_id = disabled === 'organization' ? alternative : org;
+    await assert.rejects(f.call('start', clip), { code: 'FORBIDDEN' });
+    if (disabled !== 'membership') {
+      assert.deepEqual(await f.call('list', { planId }), { enabled: false, inspections: [], aiAvailable: false });
+    }
+  }
+  assert.equal(f.drafts.length, 0);
+  assert.deepEqual(f.events.tickets, []);
+});
+
+it('binds drafts to the current user, organization, source, plan and expiry', async () => {
+  const f = fixture();
+  await f.begin();
+  const base = structuredClone(f.drafts[0]);
+  for (const patch of [
+    { owner_id: alternative }, { organization_id: alternative }, { plan_id: 'other' },
+    { chantier_id: 'other' }, { source_ref: 'changed' }, { revision: 'B' },
+    { expires_at: '2000-01-01' }, { video_deleted_at: new Date().toISOString() },
+  ]) {
+    const rowId = alternative.slice(0, -1) + String(f.drafts.length);
+    f.drafts.push({ ...base, ...patch, id: rowId });
+    const code = 'source_ref' in patch || 'revision' in patch ? 'REVISION' : 'FORBIDDEN';
+    await assert.rejects(f.call('get', { id: rowId }), { code });
+  }
+  const list = await f.call('list', { planId });
+  assert.deepEqual(list.inspections.map((entry: RecordRow) => entry.id), [id]);
+  await assert.rejects(f.call('get', { owner: alternative + '/' + org }), { code: 'FORBIDDEN' });
+  f.plan.uri = 'replaced';
+  await assert.rejects(f.call('get'), { code: 'REVISION' });
+  assert.deepEqual((await f.call('list', { planId })).inspections, []);
+});
+
+it('resumes one upload without creating another draft or charging a second capture', async () => {
+  const f = fixture();
+  f.controls.startQuota = false;
+  await assert.rejects(f.call('start', clip), { code: 'QUOTA' });
+  f.controls.startQuota = true;
+  await assert.rejects(f.call('start', { ...clip, revision: 'stale' }), { code: 'REVISION' });
+  const first = await f.call('start', clip);
+  const retry = await f.call('start', clip);
+  assert.ok(first.uploadUrl && retry.uploadUrl && retry.uploadUrl !== first.uploadUrl);
+  await assert.rejects(f.call('start', { ...clip, duration: 51 }), { code: 'CONFLICT' });
+  f.controls.uploadSize = clip.size - 1;
+  await assert.rejects(f.call('complete'), { code: 'UPLOAD' });
+  f.controls.uploadSize = clip.size;
+  assert.equal((await f.call('start', clip)).uploadUrl, undefined);
+  assert.equal((await f.call('complete')).status, 'review');
+  assert.equal((await f.call('complete')).status, 'review');
+  assert.equal(f.drafts.length, 1);
+  assert.equal(f.drafts[0].version, 2);
+  assert.deepEqual(f.events.quotas, ['start', 'start']);
+});
+
+it('keeps the video local to BuildTrack when consent, configuration or quota is missing', async () => {
+  for (const reason of ['consent', 'project', 'configuration', 'quota']) {
+    const f = fixture();
+    f.config.ai_enabled = reason !== 'project';
+    mocks.configured = reason !== 'configuration';
+    f.controls.analyzeQuota = reason !== 'quota';
+    const receipt = await f.begin(reason !== 'consent');
+    assert.equal(receipt.status, reason === 'quota' ? 'failed' : 'review');
+    if (reason === 'quota') {
+      assert.equal(f.drafts[0].error, 'ai_quota');
+      await assert.rejects(f.call('analyze', { allowAI: false }), { code: 'CONSENT' });
+      await assert.rejects(f.call('analyze', { allowAI: 'true' }), { code: 'CONSENT' });
+      assert.deepEqual(f.events.quotas, ['start', 'analyze']);
+    } else assert.deepEqual(f.events.quotas, ['start']);
+    await f.flush();
+    assert.equal(f.events.downloads, 0);
+    assert.equal(mocks.sent, 0);
+  }
+});
+
+it('rechecks permission at task execution and delivers only suggestions before human review', async () => {
+  for (const revoked of [true, false]) {
+    const f = fixture();
+    assert.equal((await f.begin(true)).status, 'analyzing');
+    await f.call('complete');
+    assert.equal(f.jobs.length, 1);
+    f.controls.allowed = !revoked;
+    await f.flush();
+    assert.equal(f.events.downloads, revoked ? 0 : 1);
+    assert.equal(mocks.sent, revoked ? 0 : 1);
+    assert.equal(f.events.commits, 0);
+    assert.deepEqual(f.events.notifications, []);
+    if (!revoked) {
+      const review = await f.call('get');
+      assert.equal(review.status, 'review');
+      assert.equal(review.items[0].confirmed, false);
+      assert.deepEqual(review.context.companies.map((c: RecordRow) => c.id), ['company']);
+    }
+  }
+});
+
+it('confirms two independent frames atomically and never notifies twice on either replay path', async () => {
+  for (const replay of [false, true]) {
+    const f = fixture();
+    await f.begin();
+    const version = (await f.call('save', { version: 2, items: [item] })).version;
+    await assert.rejects(f.call('save', { version: 2, items: [] }), { code: 'CONFLICT' });
+    const items: InspectionItem[] = [];
+    for (const itemId of [item.id, alternative]) {
+      const { photoRef } = await f.call('frame', { itemId, version, jpeg: 'mock' });
+      items.push({ ...item, id: itemId, photoRef, confirmed: true });
+    }
+    assert.equal(mocks.frames, 2);
+    await assert.rejects(f.call('commit', { version, items: [{ ...items[0], confirmed: false }] }), { code: 'CONFIRM' });
+    await assert.rejects(f.call('commit', { version, items: [{ ...items[0], photoRef: items[1].photoRef }] }), { code: 'PHOTO' });
+    assert.equal(f.events.commits, 0);
+    f.controls.replay = replay;
+    assert.deepEqual(await f.call('commit', { version, items }), { created: f.created, replayed: replay });
+    assert.deepEqual(await f.call('commit', { version, items }), { created: f.created, replayed: true });
+    await f.flush();
+    assert.equal(f.events.commits, 1);
+    assert.deepEqual(f.events.notifications, replay ? [] : [['RSV-1', 'RSV-2']]);
+  }
+});

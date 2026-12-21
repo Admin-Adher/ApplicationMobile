@@ -1,0 +1,253 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { AuthenticatedRequest } from './server-auth';
+import { createUserScopedClient } from './server-auth';
+import { resolveAuthorizedMediaRefs } from './private-media-server';
+import { analyzeInspection, isInspectionAIConfigured, InspectionAIError } from './inspection-ai';
+import { storeInspectionFrame } from './inspection-media';
+import { InspectionError, requireInspection as check, validId, readStart, readItems, verifyUpload, sameCapture } from './inspection-validation';
+import type { InspectionStart, InspectionContext, InspectionSummary, InspectionDetail, InspectionItem, CreatedInspectionReserve } from './inspection-types';
+
+const bucket = 'inspection-videos';
+type AnyRow = Record<string, any>;
+type Row = {
+  id:string; organization_id:string; owner_id:string; chantier_id:string; plan_id:string; revision:string; source_ref:string;
+  start_data:InspectionStart; status:InspectionSummary['status']; version:number; items:InspectionItem[];
+  error:string; frames:Record<string,string>; attempts:number; created_reserves:CreatedInspectionReserve[];
+  created_at:string; updated_at:string; expires_at:string;
+};
+type Session = { auth:AuthenticatedRequest; user:SupabaseClient; admin:SupabaseClient; userId:string; org:string };
+type Scope = Session & { plan:AnyRow; ai:boolean; manualIds:string[] };
+type Schedule = (task:()=>Promise<void>)=>void;
+type Notify = (ids:string[])=>Promise<void>;
+function unavailable(): never {
+  throw new InspectionError(503, 'UNAVAILABLE', 'Inspection temporairement indisponible.');
+}
+function conflict(): never {
+  throw new InspectionError(409, 'CONFLICT', 'Inspection modifiée. Rouvrez-la avant de continuer.');
+}
+function authorized(ok: unknown): asserts ok {
+  check(ok, 'FORBIDDEN', 403, 'Accès à cette inspection indisponible.');
+}
+function active(s:Session) {
+  return s.admin.from('video_inspections').select('*').eq('organization_id',s.org)
+    .eq('owner_id',s.userId).gt('expires_at',new Date().toISOString()).is('video_deleted_at',null);
+}
+function revision(plan:AnyRow) { return String(String(plan.revision_code || '').trim() || plan.revision_number || ''); }
+function unchanged(s: Scope, row: Row) {
+  authorized(row.owner_id === s.userId && row.organization_id === s.org && row.chantier_id === s.plan.chantier_id && row.plan_id === s.plan.id);
+  check(row.source_ref === s.plan.uri && row.revision === revision(s.plan), 'REVISION', 409, 'La révision du plan a changé.');
+}
+async function scope(s:Session, planId:string): Promise<Scope|null> {
+  const { data: permitted, error } = await s.user.rpc('can_create_video_inspection',{p_plan_id:planId});
+  if (error || permitted !== true) return null;
+  const {data:plan} = await s.user.from('site_plans')
+    .select('id,organization_id,chantier_id,building,level,name,revision_code,revision_number,uri,file_type')
+    .eq('id',planId).eq('organization_id',s.org).is('deleted_at',null).maybeSingle();
+  if (!plan) return null;
+  const { data: config } = await s.admin.from('inspection_projects').select('enabled,ai_enabled,manual_company_ids')
+    .eq('organization_id',s.org).eq('chantier_id',plan.chantier_id).maybeSingle();
+  if (!config?.enabled) return null;
+  return { ...s,plan,ai:config.ai_enabled === true && isInspectionAIConfigured(),
+    manualIds:Array.isArray(config.manual_company_ids) ? config.manual_company_ids : [] };
+}
+function info(row:Row):InspectionSummary {
+  return {id:row.id,planId:row.plan_id,status:row.status,revision:row.revision,createdAt:row.created_at,
+    duration:row.start_data.duration,language:row.start_data.language,count:row.items.length};
+}
+async function load(s:Session,id:string):Promise<Row|null> {
+  const {data,error} = await active(s).eq('id',id).maybeSingle();
+  if (error) unavailable();
+  return data as Row|null;
+}
+async function update(s:Scope,row:Row,patch:Partial<Row>,increment = true) {
+  const {data,error} = await s.admin.from('video_inspections').update({...patch,
+    updated_at:new Date().toISOString(),version:row.version + (increment ? 1 : 0)})
+    .eq('id',row.id).eq('organization_id',s.org).eq('owner_id',s.userId).eq('plan_id',s.plan.id)
+    .eq('version',row.version).eq('updated_at',row.updated_at).eq('status',row.status)
+    .gt('expires_at',new Date().toISOString()).select('*').maybeSingle();
+  if (error) unavailable();
+  if (!data) conflict();
+  return data as Row;
+}
+function storageKey(row:Row) { return [row.organization_id,row.owner_id,row.id,'video'].join('/'); }
+
+async function context(s:Scope): Promise<InspectionContext> {
+  const {user,plan,org,admin}=s;
+  const [ch,co,lt,rr,res,progress] = await Promise.all([
+    user.from('chantiers').select('company_ids').eq('id',plan.chantier_id).eq('organization_id',org).is('deleted_at',null).maybeSingle(),
+    user.from('companies').select('id,name').eq('organization_id',org).order('name'),
+    user.from('lots').select('id,name,company_id').eq('organization_id',org).eq('chantier_id',plan.chantier_id).order('name'),
+    admin.from('inspection_responsibilities').select('lot_id,company_id,building,level,zone,responsible')
+      .eq('organization_id',org).eq('chantier_id',plan.chantier_id),
+    user.from('reserves').select('id,title,plan_x,plan_y,lot_id,plan_number')
+      .eq('organization_id',org).eq('chantier_id',plan.chantier_id).eq('plan_id',plan.id).is('deleted_at',null)
+      .is('archived_at',null).neq('status','closed').order('created_at',{ascending:false}).limit(1000),
+    user.from('site_plan_progress').select('document').eq('organization_id',org).eq('plan_id',plan.id)
+      .eq('source_ref',plan.uri).maybeSingle(),
+  ]);
+  if (!ch.data || co.error || lt.error || rr.error || res.error) unavailable();
+  const ids = ch.data.company_ids;
+  // Extra companies are visible only for a manual choice. Never use them for a suggestion.
+  const companySet = new Set((co.data || []).filter(r=>!Array.isArray(ids) || !ids.length || ids.includes(r.id)).map(r=>r.id));
+  const companies = (co.data || []).filter(r=>companySet.has(r.id) || s.manualIds.includes(r.id));
+  const lots = (lt.data || []).map(r=>({id:r.id,name:r.name,companyId:companySet.has(r.company_id)?r.company_id:undefined}));
+  const lotSet = new Set(lots.map(r=>r.id));
+  const elements = progress.data?.document?.elements;
+  return {
+    plan:{id:plan.id, name:plan.name, building:plan.building || '',level:plan.level || '',revision:revision(plan),fileType:plan.file_type},
+    companies,lots,
+    rules:(rr.data||[]).filter(r=>lotSet.has(r.lot_id)&&companySet.has(r.company_id)).map(r=>({
+      lotId:r.lot_id,companyId:r.company_id,building:r.building,level:r.level,zone:r.zone,responsible:r.responsible,
+    })),
+    existing:(res.data||[]).filter(r=>r.plan_x!=null && r.plan_y!=null).map(r=>({
+      id:r.id,title:r.title,x:Number(r.plan_x),y:Number(r.plan_y),number:r.plan_number,lotId:r.lot_id || undefined,
+    })),
+    mep:(Array.isArray(elements) ? elements : []).filter((el:AnyRow)=>el?.mep && el.id).slice(0,1000)
+      .map((el:AnyRow)=>({ id:String(el.id),label:String(el.label||el.name||el.mep?.tag||'').slice(0,120),
+        status:String(el.status||el.mep?.status||'').slice(0,50) })),
+  };
+}
+async function quota(s:Scope, action:'start'|'analyze', max:number) {
+  const {data,error}=await s.admin.rpc('claim_inspection_quota',{p_organization_id:s.org,p_action:action,p_limit:max});
+  if (error) unavailable();
+  return data === true;
+}
+async function start(s:Scope, capture:InspectionStart) {
+  check(capture.revision===revision(s.plan),'REVISION',409,'Vérifiez l’indice du plan.');
+  let row=await load(s,capture.id);
+  if (!row) {
+    check(await quota(s,'start',20),'QUOTA',429,'Limite de captures atteinte. Réessayez plus tard.');
+    const {error}=await s.admin.from('video_inspections').insert({id:capture.id,plan_id:capture.planId,
+      organization_id:s.org,owner_id:s.userId,chantier_id:s.plan.chantier_id,revision:capture.revision,start_data:capture});
+    if (error && error.code!=='23505') unavailable();
+    row=await load(s,capture.id);
+  }
+  if (!row || !sameCapture(row.start_data,capture)) conflict();
+  unchanged(s,row);
+  const result={id:row.id,status:row.status};
+  if(row.status!=='uploading') return result;
+  const store=s.admin.storage.from(bucket);
+  const path=storageKey(row);
+  const uploaded=await store.info(path);
+  if (uploaded.data) { verifyUpload(uploaded.data.metadata,capture); return result; }
+  const {data,error}=await store.createSignedUploadUrl(path,{upsert:false});
+  if(error || !data?.signedUrl) unavailable();
+  return {...result,uploadUrl:data.signedUrl};
+}
+async function runAnalysis(s:Scope, claimed:Row) {
+  let items:InspectionItem[]=[];
+  let failure='';
+  try {
+    const current=await scope(s,claimed.plan_id);
+    const fresh=await load(s,claimed.id);
+    if(!current?.ai || !fresh || fresh.status!=='analyzing' || !fresh.start_data.allowAI || fresh.version!==claimed.version) throw Error();
+    unchanged(current,fresh);
+    const [ctx,clip]=await Promise.all([context(current),s.admin.storage.from(bucket).download(storageKey(claimed))]);
+    if(!clip.data || clip.data.size!==claimed.start_data.size) throw Error();
+    const video=new Uint8Array(await clip.data.arrayBuffer());
+    const suggestions=await analyzeInspection({start:claimed.start_data,video,context:ctx});
+    items=readItems(suggestions,claimed.start_data.duration,false);
+  } catch(e) { failure=e instanceof InspectionAIError ? e.code : 'ai_failed'; }
+  // An expired lease cannot overwrite an analyst's more recent edit.
+  await update(s,claimed,{status:failure?'failed':'review',error:failure,items}).catch(()=>undefined);
+}
+async function processClip(s:Scope, row:Row, schedule:Schedule, explicit:boolean) {
+  if (explicit && !['failed','ready'].includes(row.status)) conflict();
+  if (!explicit && !['uploading','ready'].includes(row.status)) return row;
+  if(row.status==='uploading') {
+    const checkFile=await s.admin.storage.from(bucket).info(storageKey(row));
+    check(checkFile.data,'UPLOAD',409,'Vidéo pas encore reçue.');
+    verifyUpload(checkFile.data.metadata,row.start_data);
+  }
+  if (!explicit && (!row.start_data.allowAI || !s.ai)) return update(s,row,{status:'review'});
+  check(s.ai && row.attempts<3,'UNAVAILABLE',409,'Analyse indisponible pour cette vidéo.');
+  if(!await quota(s,'analyze',3)) return update(s,row,{status:'failed',error:'ai_quota'});
+  const claimed=await update(s,row,{status:'analyzing',error:'',start_data:{...row.start_data,allowAI:true},attempts:row.attempts+1});
+  schedule(()=>runAnalysis(s,claimed));
+  return claimed;
+}
+
+async function detail(s:Scope,row:Row):Promise<InspectionDetail> {
+  const [ctx,video,plans]=await Promise.all([
+    context(s),s.admin.storage.from(bucket).createSignedUrl(storageKey(row),1800),
+    resolveAuthorizedMediaRefs(s.auth,[s.plan.uri],900),
+  ]);
+  if(!video.data?.signedUrl) unavailable();
+  return {...info(row),version:row.version,zones:row.start_data.zones,context:ctx,
+    items:row.items,videoUrl:video.data.signedUrl,planUrl:plans[0]?.url || '',error:row.error,
+    created:row.created_reserves,aiAvailable:s.ai && row.attempts<3};
+}
+
+export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, schedule:Schedule, notify:Notify) {
+  const {organizationId:org,userId,membershipStatus}=auth.authority;
+  const user=createUserScopedClient(auth.token);
+  authorized(user && org && userId && membershipStatus==='active');
+  if(body.owner!==undefined) authorized(body.owner===userId+'/'+org);
+  const session:Session={auth,user,org,userId,admin:auth.supabase};
+  const action=body.action;
+  if (action==='list' || action==='start') {
+    check(typeof body.planId==='string' && body.planId.length>0 && body.planId.length<=255);
+    const s=await scope(session,body.planId);
+    if(!s && action==='list') return {enabled:false,inspections:[],aiAvailable:false};
+    authorized(s);
+    if(action==='start') return start(s,readStart(body));
+    const {data,error}=await active(s).eq('plan_id',s.plan.id).eq('chantier_id',s.plan.chantier_id)
+      .eq('revision',revision(s.plan)).eq('source_ref',s.plan.uri).order('created_at',{ascending:false}).limit(100);
+    if(error) unavailable();
+    return {enabled:true,inspections:((data||[]) as Row[]).map(info),aiAvailable:s.ai};
+  }
+  check(['complete','analyze','get','frame','save','commit','discard'].includes(action));
+  const id=validId(body.id);
+  let row=await load(session,id);
+  authorized(row);
+  const s=await scope(session,row.plan_id);
+  authorized(s);
+  unchanged(s,row);
+  if(action==='complete'||action==='analyze') {
+    if(action==='analyze') check(body.allowAI===true,'CONSENT');
+    const next=await processClip(s,row,schedule,action==='analyze');
+    return {id,status:next.status};
+  }
+  if(action==='get') {
+    if(row.status==='analyzing' && Date.parse(row.updated_at)<Date.now()-180_000) {
+      row=await update(s,row,{status:'failed',error:'ai_timeout'});
+    }
+    check(row.status!=='uploading','UPLOAD',409,'Terminez l’envoi de cette vidéo.');
+    if (row.status==='analyzing') return {...info(row),version:row.version};
+    return detail(s,row);
+  }
+  if(action==='discard') {
+    check(!['committed','analyzing'].includes(row.status),'LOCKED',409,'Cette inspection est verrouillée.');
+    await update(s,row,{expires_at:new Date().toISOString(),status:'uploading'});
+    // Keep an expired tombstone for a second pass after the upload ticket expires.
+    await s.admin.storage.from(bucket).remove([storageKey(row)]).catch(()=>undefined);
+    return {ok:true};
+  }
+  if(action==='commit' && row.status==='committed') return {created:row.created_reserves,replayed:true};
+  if(!['review','failed'].includes(row.status) || body.version!==row.version) conflict();
+  if(action==='save') {
+    const items=readItems(body.items,row.start_data.duration,false);
+    const next=await update(s,row,{items,status:'review',error:''});
+    return {version:next.version};
+  }
+  if(action==='frame') {
+    const itemId=validId(body.itemId);
+    check(typeof body.jpeg==='string' && body.jpeg.length<=2_100_000);
+    check(Object.keys(row.frames).length<60 || row.frames[itemId]);
+    const photoRef=await storeInspectionFrame(auth,id,itemId,body.jpeg);
+    await update(s,row,{frames:{...row.frames,[itemId]:photoRef}},false);
+    return {photoRef};
+  }
+  if(row.status!=='review') conflict();
+  const items=readItems(body.items,row.start_data.duration,true,row.frames);
+  const {data,error}=await s.user.rpc('commit_video_inspection',{p_id:id,p_version:row.version,p_items:items});
+  if (error || !Array.isArray(data?.created)) {
+    if(error?.code==='42501') throw new InspectionError(403,'ASSIGNMENT','Vérifiez les droits et les entreprises du chantier.');
+    conflict();
+  }
+  if(data.replayed===false && data.created.length) {
+    const ids=data.created.map((r:CreatedInspectionReserve)=>r.id);
+    schedule(()=>notify(ids));
+  }
+  return data;
+}

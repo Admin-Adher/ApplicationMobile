@@ -3020,7 +3020,7 @@
   padding: 5px 8px;
 }
 
-@container plan-preview (max-width: 840px) {
+@container plan-preview (max-width: 980px) {
   .planHeaderActions [data-prw-export] > svg {
     display: none;
   }
@@ -3034,6 +3034,13 @@
   }
   .plansPreviewPanel .planHeaderActions :is(.planActionPrimary, .planActionSecondary, .planActionMenuButton) {
     padding-inline: 5px;
+  }
+}
+
+@container plan-preview (max-width: 326px) {
+  /* The reader's overflow menu also offers this link. */
+  .planHeaderActions:has([data-inspection-button]) > a.planActionSecondary {
+    display: none;
   }
 }
 

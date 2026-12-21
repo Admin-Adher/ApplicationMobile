@@ -1,0 +1,96 @@
+.locator {
+  width: 100%;
+  min-width: 0;
+  color: #071b3a;
+  border: 1px solid #d9e2ec;
+  background: #fff;
+  border-radius: 12px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.locator *, .locator *::before { box-sizing: border-box; }
+
+.toolbar {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 5px;
+  border-bottom: 1px solid #d9e2ec;
+}
+
+.toolbar span {
+  flex: 1;
+  font-size: 0.8rem;
+  font-weight: 650;
+  line-height: 1.3;
+  min-width: 0;
+  margin-left: 6px;
+  overflow-wrap: anywhere;
+}
+
+.toolbar button {
+  min-width: 44px;
+  min-height: 44px;
+  flex: none;
+  border: 1px solid #d9e2ec;
+  border-radius: 8px;
+  background: #fff;
+  color: #003082;
+  padding: 6px;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.toolbar button:first-of-type, .toolbar button:last-child { font-size: 1.25rem; }
+.toolbar button:disabled { opacity: 0.45; cursor: default; }
+.locator button:focus-visible { outline: 3px solid #2563eb; outline-offset: -3px; }
+
+.view {
+  height: var(--plan-locator-height, clamp(220px, 42dvh, 500px));
+  background: #eef3fa;
+  overflow: auto;
+  display: flex;
+  padding: 8px;
+  overscroll-behavior: contain;
+}
+
+.view > span { margin: auto; padding: 14px; text-align: center; font-size: 0.875rem; }
+.view .sheet {
+  position: relative;
+  flex: none;
+  display: block;
+  background: white;
+  padding: 0;
+  margin: auto;
+  max-width: none;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: 0 2px 6px #071b3a22;
+  cursor: crosshair;
+  user-select: none;
+}
+.view .sheet:disabled { opacity: 1; cursor: default; }
+.sheet img { width: 100%; height: 100%; display: block; pointer-events: none; }
+.marker {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border: 3px solid #fff;
+  background: #003082;
+  box-shadow: 0 0 0 2px #003082, 0 0 0 6px #337bfc3d;
+  pointer-events: none;
+}
+.marker::before {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border-radius: 50%;
+  background: #fff;
+}
