@@ -28,9 +28,13 @@ export type InspectionSummary = {
   revision: string; createdAt: string; duration: number; language: InspectionLanguage; count: number;
 };
 export type CreatedInspectionReserve = { id: string; number: number; itemId: string };
+export type InspectionAIBudget = {
+  used: number; limit: number; remaining: number; blocked: boolean;
+  measuredAt?: string; estimated?: boolean;
+};
 export type InspectionDetail = InspectionSummary & {
   version: number; zones: InspectionZone[]; context: InspectionContext;
   items: InspectionItem[]; videoUrl: string; planUrl: string; error: string;
   created: CreatedInspectionReserve[]; aiAvailable: boolean;
-  aiRemaining?: number; aiAttemptsRemaining?: number;
+  aiBudget?: InspectionAIBudget; aiAttemptsRemaining?: number;
 };

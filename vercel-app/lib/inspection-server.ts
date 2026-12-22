@@ -1,11 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { AuthenticatedRequest } from './server-auth';
 import { createUserScopedClient } from './server-auth';
 import { resolveAuthorizedMediaRefs } from './private-media-server';
-import { analyzeInspection, isInspectionAIConfigured, InspectionAIError } from './inspection-ai';
+import { analyzeInspection, isInspectionAIConfigured, InspectionAIError, inspectionMaxNeurons } from './inspection-ai';
 import { storeInspectionFrame } from './inspection-media';
 import { InspectionError, requireInspection as check, validId, readStart, readItems, verifyUpload, sameCapture } from './inspection-validation';
-import type { InspectionStart, InspectionContext, InspectionSummary, InspectionDetail, InspectionItem, CreatedInspectionReserve } from './inspection-types';
+import type { InspectionStart, InspectionContext, InspectionSummary, InspectionDetail, InspectionItem, CreatedInspectionReserve, InspectionAIBudget } from './inspection-types';
 
 const bucket = 'inspection-videos';
 type AnyRow = Record<string, any>;
@@ -55,19 +56,17 @@ async function scope(s:Session, planId:string): Promise<Scope|null> {
   return { ...s,plan,ai:config.ai_enabled === true && isInspectionAIConfigured(),
     manualIds:Array.isArray(config.manual_company_ids) ? config.manual_company_ids : [] };
 }
-// The quota is claimed per UTC day. A previous refusal should not permanently
-// hide the explicit retry button. Only an authenticated retry claims a new slot.
+// Historical refusals (including the old three-launch quota) are not a
+// measurement. Only a current balance can disable a new manual request.
 type SummaryRow=Pick<Row,'id'|'plan_id'|'status'|'revision'|'created_at'|'updated_at'|'start_data'|'items'|'error'>;
-function currentError(row:SummaryRow) {
-  if (row.error === 'ai_quota' && Math.floor(Date.parse(row.updated_at)/86400000) < Math.floor(Date.now()/86400000)) {
-    return 'ai_deferred';
-  }
+function currentError(row:SummaryRow,budget?:InspectionAIBudget) {
+  if(row.error==='ai_quota' || (row.error==='ai_budget' && !budget?.blocked)) return 'ai_deferred';
   return row.error;
 }
-function info(row:SummaryRow):InspectionSummary {
+function info(row:SummaryRow,budget?:InspectionAIBudget):InspectionSummary {
   return {id:row.id,planId:row.plan_id,status:row.status,revision:row.revision,createdAt:row.created_at,
     duration:row.start_data.duration,language:row.start_data.language,count:row.items.length,
-    ...(currentError(row)==='ai_quota' ? {aiQuota:true} : {})};
+    ...(budget?.remaining===0 && ['ready','review','failed'].includes(row.status) ? {aiQuota:true} : {})};
 }
 async function load(s:Session,id:string):Promise<Row|null> {
   const {data,error} = await active(s).eq('id',id).maybeSingle();
@@ -122,8 +121,8 @@ async function context(s:Scope): Promise<InspectionContext> {
         status:String(el.status||el.mep?.status||'').slice(0,50) })),
   };
 }
-async function quota(s:Scope, action:'start'|'analyze', max:number) {
-  const {data,error}=await s.admin.rpc('claim_inspection_quota',{p_organization_id:s.org,p_action:action,p_limit:max});
+async function captureQuota(s:Scope) {
+  const {data,error}=await s.admin.rpc('claim_inspection_quota',{p_organization_id:s.org,p_action:'start',p_limit:20});
   if (error) unavailable();
   return data === true;
 }
@@ -131,7 +130,7 @@ async function start(s:Scope, capture:InspectionStart, resume?: Schedule) {
   check(capture.revision===revision(s.plan),'REVISION',409,'Vérifiez l’indice du plan.');
   let row=await load(s,capture.id);
   if (!row) {
-    check(await quota(s,'start',20),'QUOTA',429,'Limite de captures atteinte. Réessayez plus tard.');
+    check(await captureQuota(s),'QUOTA',429,'Limite de captures atteinte. Réessayez plus tard.');
     const {error}=await s.admin.from('video_inspections').insert({id:capture.id,plan_id:capture.planId,
       organization_id:s.org,owner_id:s.userId,chantier_id:s.plan.chantier_id,revision:capture.revision,start_data:capture});
     if (error && error.code!=='23505') unavailable();
@@ -180,9 +179,38 @@ function appendSuggestions(row:Row, suggestions:InspectionItem[]) {
   }
   return items;
 }
-async function runAnalysis(s:Scope, claimed:Row, explicit:boolean) {
+// A single ledger covers every project using this Workers AI account. Only
+// the server can supply a reservation ID or settle a receipt.
+async function aiBudget(s:Scope, duration:number, reservation?:string) {
+  if(!s.ai) return undefined;
+  try {
+    const neurons=inspectionMaxNeurons(duration);
+    const {data,error}=await s.admin.rpc('inspection_ai_budget',{
+      p_operation:reservation?'reserve':'read',p_neurons:neurons,
+      ...(reservation ? {p_reservation:reservation} : {}),
+    });
+    if(error || !data || typeof data.ok!=='boolean' || typeof data.blocked!=='boolean' ||
+       data.limit!==8000 || !Number.isFinite(data.used) || data.used<0 ||
+       !Number.isFinite(data.remaining) || data.remaining<0 || data.remaining>data.limit) return undefined;
+    const budget:InspectionAIBudget={
+      used:data.used,limit:data.limit,remaining:data.remaining,blocked:data.blocked || data.remaining<neurons,
+      measuredAt:typeof data.measuredAt==='string'?data.measuredAt:undefined,estimated:data.estimated!==false,
+    };
+    // A successful last reservation can leave a zero post-debit balance.
+    return {ok:data.ok as boolean,budget};
+  } catch {
+    // A ledger outage blocks spending, not manual review or draft saves.
+    return undefined;
+  }
+}
+async function dailyAllowance(s:Scope,duration:number) {
+  const result=await aiBudget(s,duration);
+  return result?.ok ? result.budget : undefined;
+}
+async function runAnalysis(s:Scope, claimed:Row, explicit:boolean, reservation:string) {
   let items:InspectionItem[]|undefined;
   let failure='';
+  let neurons:number|undefined;
   try {
     const current=await scope(s,claimed.plan_id);
     const fresh=await load(s,claimed.id);
@@ -193,9 +221,16 @@ async function runAnalysis(s:Scope, claimed:Row, explicit:boolean) {
     const video=new Uint8Array(await clip.data.arrayBuffer());
     // A one-time consent does not change the original upload receipt.
     const start={...claimed.start_data,allowAI:explicit || fresh.start_data.allowAI};
-    const suggestions=await analyzeInspection({start,video,context:ctx});
+    const suggestions=await analyzeInspection({start,video,context:ctx},value=>{neurons=value;});
     items=appendSuggestions(fresh,readItems(suggestions,start.duration,false));
   } catch(e) { failure=e instanceof InspectionAIError ? e.code : 'ai_failed'; }
+  // An absent receipt, ambiguous failure or failed settlement leaves the
+  // entire hold intact. Never resend a generation to obtain a receipt.
+  if(neurons!==undefined && Number.isFinite(neurons) && neurons>0) {
+    try {
+      await s.admin.rpc('inspection_ai_budget',{p_operation:'settle',p_reservation:reservation,p_neurons:neurons});
+    } catch { /* The ledger still holds the pre-authorized amount. */ }
+  }
   // An expired lease cannot overwrite an analyst's more recent edit.
   await update(s,claimed,items ? {status:'review',error:'',items} : {status:'failed',error:failure}).catch(()=>undefined);
 }
@@ -211,36 +246,27 @@ async function processClip(s:Scope, row:Row, schedule:Schedule, explicit:boolean
   if (!explicit && (!row.start_data.allowAI || !s.ai)) return update(s,row,{status:'review'});
   check(s.ai && row.attempts<3,'UNAVAILABLE',409,'Analyse indisponible pour cette vidéo.');
   check(row.items.length<20,'LIMIT',409,'Limite de 20 constats atteinte.');
-  // Acquire the versioned lease BEFORE spending a daily slot. Two devices
-  // acting on one draft cannot both claim a slot or overwrite one another.
+  // Acquire the versioned lease before reserving neurons. Simultaneous
+  // requests for one draft cannot both reserve or start inference.
   const claimed=await update(s,row,{status:'analyzing',error:'',attempts:row.attempts+1});
-  let allowed:boolean;
-  try { allowed=await quota(s,'analyze',3); }
-  catch { return update(s,claimed,{status:'failed',error:'ai_unavailable',attempts:row.attempts}); }
-  if(!allowed) return update(s,claimed,{status:'failed',error:'ai_quota',attempts:row.attempts});
-  schedule(()=>runAnalysis(s,claimed,explicit));
+  const reservation=randomUUID();
+  const hold=await aiBudget(s,row.start_data.duration,reservation);
+  if(!hold?.ok) return update(s,claimed,{status:'failed',
+    error:hold?.budget.blocked?'ai_budget':'ai_unavailable',attempts:row.attempts});
+  schedule(()=>runAnalysis(s,claimed,explicit,reservation));
   return claimed;
 }
 
-async function dailyAllowance(s:Scope,row:Row) {
-  if(!s.ai || row.status==='committed') return undefined;
-  if(currentError(row)==='ai_quota') return 0;
-  try {
-    const {data,error}=await s.admin.rpc('inspection_ai_remaining',{p_organization_id:s.org});
-    if(!error && typeof data==='number' && Number.isInteger(data) && data>=0 && data<=3) return data;
-  } catch { /* An unavailable counter must never interrupt manual work. */ }
-  return undefined;
-}
 async function detail(s:Scope,row:Row):Promise<InspectionDetail> {
-  const [ctx,video,plans,aiRemaining]=await Promise.all([
+  const [ctx,video,plans,budget]=await Promise.all([
     context(s),s.admin.storage.from(bucket).createSignedUrl(storageKey(row),1800),
-    resolveAuthorizedMediaRefs(s.auth,[s.plan.uri],900),dailyAllowance(s,row),
+    resolveAuthorizedMediaRefs(s.auth,[s.plan.uri],900),row.status==='committed'?undefined:dailyAllowance(s,row.start_data.duration),
   ]);
   if(!video.data?.signedUrl) unavailable();
-  return {...info(row),version:row.version,zones:row.start_data.zones,context:ctx,
-    items:row.items,videoUrl:video.data.signedUrl,planUrl:plans[0]?.url || '',error:currentError(row),
-    created:row.created_reserves,aiAvailable:s.ai && row.attempts<3 && row.status!=='committed',
-    aiRemaining,aiAttemptsRemaining:Math.max(0,3-row.attempts)};
+  return {...info(row,budget),version:row.version,zones:row.start_data.zones,context:ctx,
+    items:row.items,videoUrl:video.data.signedUrl,planUrl:plans[0]?.url || '',error:currentError(row,budget),
+    created:row.created_reserves,aiAvailable:s.ai && row.attempts<3 && budget?.blocked===false,
+    aiBudget:budget,aiAttemptsRemaining:Math.max(0,3-row.attempts)};
 }
 
 export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, schedule:Schedule, notify:Notify) {
@@ -263,7 +289,10 @@ export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, sched
       .eq('plan_id',s.plan.id).eq('chantier_id',s.plan.chantier_id)
       .eq('revision',revision(s.plan)).eq('source_ref',s.plan.uri).order('created_at',{ascending:false}).limit(100);
     if(error) unavailable();
-    return {enabled:true,inspections:((data||[]) as SummaryRow[]).map(info),aiAvailable:s.ai};
+    // A single ledger read covers the entire catalog.
+    const budget=await dailyAllowance(s,1);
+    return {enabled:true,inspections:((data||[]) as SummaryRow[]).map(row=>info(row,budget)),
+      aiAvailable:s.ai && budget?.blocked===false};
   }
   check(['complete','analyze','get','frame','save','commit','discard'].includes(action));
   const id=validId(body.id);

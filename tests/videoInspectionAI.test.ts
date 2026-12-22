@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, it, vi } from 'vitest';
-import { analyzeInspection, isInspectionAIConfigured } from '../vercel-app/lib/inspection-ai';
+import { analyzeInspection, inspectionMaxNeurons, isInspectionAIConfigured } from '../vercel-app/lib/inspection-ai';
 import { inspectionSourceWarnings, matchInspection } from '../vercel-app/lib/inspection-matching';
 import type { InspectionContext, InspectionStart } from '../vercel-app/lib/inspection-types';
 
@@ -49,10 +49,11 @@ let vision: { max_completion_tokens: number; response_format: { type: string } }
 let completion: unknown;
 let failure: (() => Response) | undefined;
 let noAudio = false;
+let silent = false;
 let noVideo = false;
 let oversized = false;
 function respond(items: unknown[], finishReason = 'stop', overflow = false) {
-  completion = { choices: [{ finish_reason: finishReason, message: { content: JSON.stringify({ items, overflow }) } }] };
+  completion = { usage: { neurons: 6.5 }, choices: [{ finish_reason: finishReason, message: { content: JSON.stringify({ items, overflow }) } }] };
 }
 
 // Exercise the deployed entry point as an ES module. Only the two platform bindings are doubles.
@@ -86,7 +87,8 @@ const env = {
       if (model === '@cf/openai/whisper-large-v3-turbo') {
         assert.equal(payload.audio, Buffer.from('AAC').toString('base64'));
         assert.equal(payload.task, 'transcribe');
-        return { text: 'Défaut constaté.', segments: [{ start: 1.25, end: 5, text: 'Défaut constaté.' }] };
+        if (silent) return { text: '', usage: { neurons: 12.25 } };
+        return { usage: { neurons: 12.25 }, text: 'Défaut constaté.', segments: [{ start: 1.25, end: 5, text: 'Défaut constaté.' }] };
       }
       assert.equal(model, '@cf/google/gemma-4-26b-a4b-it');
       prompt = JSON.stringify(payload.messages);
@@ -105,7 +107,7 @@ beforeEach(() => {
   mediaStreams.length = 0;
   transforms.length = 0;
   models.length = 0;
-  noVideo = noAudio = oversized = false;
+  silent = noVideo = noAudio = oversized = false;
   failure = undefined;
   respond([duct]);
   vi.stubEnv('BUILDTRACK_INSPECTION_SECRET', secret);
@@ -140,7 +142,7 @@ it('runs a private binary inspection through both Cloudflare bindings with no pr
   assert.equal(options.redirect, 'error');
   assert.ok(options.signal);
   assert.deepEqual(Buffer.from(await new Response(options.body).arrayBuffer()), data.video);
-  assert.deepEqual(mediaStreams, [data.video.length, data.video.length]);
+  assert.deepEqual(mediaStreams, [data.video.length, data.video.length, data.video.length]);
   assert.doesNotMatch(prompt, /inspection-test-only|Suite 41|Local 800|Entreprise A|Responsable A|private-|CTA-34|Gaine non raccordée|Electricidad/i);
   assert.match(prompt, /Spanish/);
   assert.match(prompt, /Défaut constaté/);
@@ -248,7 +250,7 @@ it('fails closed on truncated, blocked, malformed, unsafe or out-of-range observ
 
 it('redacts upstream errors and never retries a billable generation implicitly', async () => {
   failure = () => new Response('secret upstream message', { status: 429 });
-  await assert.rejects(analyzeInspection(sample()), { code: 'ai_quota', message: 'ai_quota' });
+  await assert.rejects(analyzeInspection(sample()), { code: 'ai_rate', message: 'ai_rate' });
   assert.equal(calls.length, 1);
   failure = () => { throw new Error('secret upstream message'); };
   await assert.rejects(analyzeInspection(sample()), { code: 'ai_provider', message: 'ai_provider' });
@@ -256,6 +258,27 @@ it('redacts upstream errors and never retries a billable generation implicitly',
   failure = () => { throw Object.assign(new Error('secret upstream message'), { name: 'TimeoutError' }); };
   await assert.rejects(analyzeInspection(sample()), { code: 'ai_timeout', message: 'ai_timeout' });
   assert.equal(calls.length, 3);
+});
+
+it('uses only positive receipts, including billed generations with rejected proposals',async()=>{
+  const observed:number[]=[];
+  const onUsage=(n:number)=>{observed.push(n);};
+  const data=sample();
+  assert.ok(inspectionMaxNeurons(data.start.duration)>0);
+  assert.ok(inspectionMaxNeurons(90)>=inspectionMaxNeurons(1));
+  assert.throws(()=>inspectionMaxNeurons(91),{code:'ai_input'});
+  const result={items:[],overflow:false,missingAudio:false};
+  for (const usage of [null,{}, {neurons:-8}, {neurons:0}, {neurons:'3'}, {neurons:18.239}]) {
+    failure=()=>Response.json({...result,usage});
+    assert.deepEqual(await analyzeInspection(data,onUsage),[]);
+  }
+  failure=()=>Response.json({...result,items:[{...duct,at:99}],usage:{neurons:4}});
+  await assert.rejects(analyzeInspection(data,onUsage),{code:'ai_result'});
+  failure=()=>Response.json({usage:{neurons:5}},{status:422});
+  await assert.rejects(analyzeInspection(data,onUsage),{code:'ai_result'});
+  failure=()=>Response.json({usage:{neurons:-9}},{status:422});
+  await assert.rejects(analyzeInspection(data,onUsage),{code:'ai_result'});
+  assert.deepEqual(observed,[18.239,4,5]);
 });
 
 it('checks English output language and warns when the provider reached the limit', async () => {
@@ -272,11 +295,11 @@ it('checks English output language and warns when the provider reached the limit
   assert.equal(calls.length, 1);
   assert.match(prompt, /English/);
   assert.match(prompt, /61.25/);
-  assert.equal(mediaStreams.length, 4);
+  assert.equal(mediaStreams.length, 6);
   assert.equal(models.length, 3);
   assert.deepEqual(transforms.map(x => [x.mode, x.time, x.duration]), [
-    ['spritesheet','0s','60s'], ['audio','0s','60s'],
-    ['spritesheet','60s','30s'], ['audio','60s','30s'],
+    ['spritesheet','0s','30s'], ['spritesheet','30s','30s'], ['audio','0s','60s'],
+    ['spritesheet','60s','15s'], ['spritesheet','75s','15s'], ['audio','60s','30s'],
   ]);
 });
 
@@ -307,5 +330,56 @@ it('warns about a missing track, refuses invented speech, and fails safely witho
   await assert.rejects(analyzeInspection(sample()), { code: 'ai_provider' });
   noVideo = false;
   oversized = true;
+  await assert.rejects(analyzeInspection(sample()), { code: 'ai_result' });
+});
+
+it('meters both bindings once, including multiple audio tracks and a rejected generation', async () => {
+  const values: number[] = [];
+  const bill = (n: number) => { values.push(n); };
+  const data = sample();
+  data.start.duration = 17;
+  respond([{ ...duct, source: 'visual', uncertain: false, trade: 'medium' }], 'stop', true);
+  const items = await analyzeInspection(data, bill);
+  assert.deepEqual(transforms.map(x => [x.time, x.duration, x.imageCount]), [
+    ['0s', '9s', 2], ['9s', '8s', 2], ['0s', '17s', undefined],
+  ]);
+  assert.deepEqual([items[0].lotId, items[0].companyId, items[0].trade], ['', '', '']);
+  assert.match(items[0].warnings.join(' '), /Verifique/);
+  assert.doesNotMatch(items[0].warnings.join(' '), /20 propuestas/);
+  data.start.duration = 90;
+  await analyzeInspection(data, bill);
+  respond([duct], 'length');
+  await assert.rejects(analyzeInspection(data, bill), { code: 'ai_result' });
+  completion = { choices: [{ finish_reason: 'stop', message: { content: '{"items":[],"overflow":false}' } }] };
+  await analyzeInspection(data, bill);
+  assert.deepEqual(values, [18.75, 31, 31]); // No partial receipt.
+});
+
+it('bounds concurrent reads at segment boundaries and never loses the tail', async () => {
+  silent = true;
+  for (const duration of [0.8, 1, 5, 6, 30, 30.5, 60, 60.25, 80, 81, 90]) {
+    const data = sample();
+    data.start.duration = duration;
+    data.start.zones.length = 1;
+    transforms.length = 0;
+    respond([]);
+    await analyzeInspection(data);
+    assert.ok(transforms.length <= 6);
+    const audio = transforms.filter(t => t.mode === 'audio');
+    assert.equal(audio.reduce((n, t) => n + parseInt(t.duration || '0'), 0), Math.ceil(duration));
+    const picture = transforms.filter(t => t.mode !== 'audio').at(-1)!;
+    assert.equal(parseInt(picture.time) + parseInt(picture.duration || '1'), Math.ceil(duration));
+  }
+});
+
+it('keeps silent footage in human review without assigning trades or assuming severity', async () => {
+  silent = true;
+  respond([{ at: 4, title: 'Cable', description: 'Cable vertical', action: 'Verificar recorrido' }]);
+  const result = await analyzeInspection(sample());
+  assert.equal(result.length, 1);
+  assert.deepEqual([result[0].priority, result[0].confirmed, result[0].lotId, result[0].companyId, result[0].trade],
+    ['low', false, '', '', '']);
+  assert.match(result[0].warnings.join(' '), /Verifique/);
+  respond([duct]);
   await assert.rejects(analyzeInspection(sample()), { code: 'ai_result' });
 });
