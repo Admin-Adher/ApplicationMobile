@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { afterEach, beforeEach, describe, it, vi } from 'vitest';
 import { ownerKey, type LocalRecording } from '../lib/videoInspection';
-import { flushRecordings, isSending, setInspectionSession, transferState } from '../lib/videoInspectionQueue';
+import { flushRecordings, inspectionApi, isSending, recordings, setInspectionSession, transferState } from '../lib/videoInspectionQueue';
 
 const user = '71000000-0000-4000-8000-000000000001';
 const org = '71000000-0000-4000-8000-000000000002';
@@ -15,6 +15,11 @@ const removed: string[] = [];
 const cancelled: string[] = [];
 let progress: (bytes: number) => void;
 let beforeAuth: () => Promise<void>;
+let readSession: () => string | null;
+let beforeDirectory: () => Promise<void>;
+let beforeRead: (path: string) => Promise<void>;
+let beforeList: () => Promise<void>;
+let startReply: (id: string) => Record<string, unknown> | undefined;
 let beforeStart: (id: string) => Promise<void>;
 let put: (id: string) => Promise<number>;
 let receipt: (id: string) => Promise<{id: string; status: string}>;
@@ -43,7 +48,8 @@ vi.mock('../lib/supabase', () => ({ SUPABASE_URL: 'https://storage.example.test'
 vi.mock('../lib/supabaseRest', () => ({
   getSupabaseAuthenticatedSession: async () => {
     await beforeAuth();
-    return { userId: user, accessToken: 'test-only' };
+    const userId = readSession();
+    return userId && { userId, accessToken: 'test-only' };
   },
 }));
 vi.mock('expo-file-system/legacy', () => {
@@ -60,9 +66,14 @@ vi.mock('expo-file-system/legacy', () => {
       exists: files.has(path) || [...files.keys()].some(k => k.startsWith(path + (path.endsWith('/') ? '' : '/'))),
       size: files.get(path),
     }),
-    readDirectoryAsync: async (dir: string) =>
-      [...new Set([...files.keys()].filter(k => k.startsWith(dir)).map(k => k.slice(dir.length).split('/')[0]))],
-    readAsStringAsync: async (path: string) => files.get(path),
+    readDirectoryAsync: async (dir: string) => {
+      await beforeDirectory();
+      return [...new Set([...files.keys()].filter(k => k.startsWith(dir)).map(k => k.slice(dir.length).split('/')[0]))];
+    },
+    readAsStringAsync: async (path: string) => {
+      await beforeRead(path);
+      return files.get(path);
+    },
     deleteAsync: async (dir: string) => {
       removed.push(dir);
       for (const k of files.keys()) if (k.startsWith(dir)) files.delete(k);
@@ -86,18 +97,28 @@ beforeEach(() => {
   uploaded.clear();
   starts.length = puts.length = confirms.length = removed.length = cancelled.length = 0;
   beforeAuth = async () => {};
+  readSession = () => user;
+  beforeDirectory = async () => {};
+  beforeRead = async () => {};
+  beforeList = async () => {};
+  startReply = () => undefined;
   beforeStart = async () => {};
   progress = () => { throw Error('No active upload'); };
   put = async () => 200;
   receipt = async id => ({ id, status: 'ready' });
   vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
-    const { action, id, allowAI } = JSON.parse(init.body);
+    const { action, id, allowAI, resumeIfReceived } = JSON.parse(init.body);
+    if (action === 'list') {
+      await beforeList();
+      return Response.json({ enabled: true, inspections: [] });
+    }
     if (action === 'start') {
+      assert.equal(resumeIfReceived, true);
       starts.push({ id, allowAI });
       await beforeStart(id);
       const uploadUrl = 'https://storage.example.test/storage/v1/object/upload/sign/inspection-videos/'
         + org + '/' + user + '/' + id + '/video?token=sample';
-      return Response.json(uploaded.has(id) ? { id, status: 'ready' } : { id, status: 'uploading', uploadUrl });
+      return Response.json(startReply(id) ?? (uploaded.has(id) ? { id, status: 'ready' } : { id, status: 'uploading', uploadUrl }));
     }
     if (action !== 'complete') throw Error('Unexpected request');
     confirms.push(id);
@@ -113,6 +134,102 @@ afterEach(() => {
 });
 
 describe('Offline inspection transfer queue', () => {
+  it('releases manual retries after a refused or stalled directory read without losing consent', async () => {
+    const a = saved(31, 'ai');
+    beforeDirectory = async () => { throw Error('Read failed'); };
+    await flushRecordings(owner, a.id);
+    assert.deepEqual(transferState(a.id), { phase: 'error', reason: 'local' });
+    await assert.rejects(recordings(owner), { status: 0 });
+    beforeDirectory = () => new Promise<void>(() => {});
+    const pending = flushRecordings(owner, a.id);
+    await vi.advanceTimersByTimeAsync(10_001);
+    await pending;
+    assert.deepEqual(transferState(a.id), { phase: 'error', reason: 'local' });
+    assert.equal(files.get(a.path + 'send'), 'ai');
+    assert.deepEqual(starts, []);
+    assert.deepEqual(removed, []);
+    beforeDirectory = async () => {};
+    await flushRecordings(owner, a.id);
+    assert.deepEqual(starts, [{ id: a.id, allowAI: true }]);
+    assert.deepEqual(removed, [a.path]);
+  });
+
+  it('continues past one stalled consent file and does not send its late result', async () => {
+    const a = saved(32), b = saved(33);
+    let release!: () => void;
+    const delayed = new Promise<void>(done => { release = done; });
+    beforeRead = async path => { if (path === a.path + 'send') await delayed; };
+    const pending = flushRecordings(owner, a.id);
+    await vi.advanceTimersByTimeAsync(10_001);
+    await pending;
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepEqual(transferState(a.id), { phase: 'error', reason: 'local' });
+    assert.deepEqual(puts, [b.id]);
+    assert.deepEqual(removed, [b.path]);
+    assert.ok(files.has(a.path + 'video'));
+    await flushRecordings(owner, a.id);
+    assert.deepEqual(puts, [b.id, a.id]);
+  });
+
+  it('drops old reads immediately when switching accounts and never replays their priority', async () => {
+    const a = saved(34);
+    let release!: () => void;
+    const delayed = new Promise<void>(done => { release = done; });
+    beforeRead = () => delayed;
+    const pending = flushRecordings(owner, a.id);
+    await vi.advanceTimersByTimeAsync(0);
+    setInspectionSession(other, true);
+    await pending;
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(transferState(a.id), undefined);
+    assert.deepEqual(starts, []);
+    assert.ok(files.has(a.path + 'video'));
+  });
+
+  it('accepts a slow list response and releases an unresponsive list at 35 seconds', async () => {
+    beforeList = () => new Promise<void>(done => setTimeout(done, 21_000));
+    const first = inspectionApi(owner, { action: 'list', planId: 'villa' });
+    await vi.advanceTimersByTimeAsync(21_001);
+    assert.deepEqual(await first, { enabled: true, inspections: [] });
+    beforeList = () => new Promise<void>(() => {});
+    const second = assert.rejects(inspectionApi(owner, { action: 'list', planId: 'villa' }), { message: 'TIMEOUT' });
+    await vi.advanceTimersByTimeAsync(35_001);
+    await second;
+  });
+
+  it('rechecks a missing session once, never sends anonymously or retries a different identity', async () => {
+    const a = saved(35, 'ai');
+    let calls = 0;
+    readSession = () => { calls++; return null; };
+    await flushRecordings(owner, a.id);
+    assert.equal(calls, 2);
+    assert.equal(transferState(a.id)?.reason, 'network');
+    readSession = () => { calls++; return org; };
+    await flushRecordings(owner, a.id);
+    assert.equal(calls, 3);
+    assert.equal(transferState(a.id)?.reason, 'session');
+    assert.deepEqual(starts, []);
+    assert.deepEqual(removed, []);
+    readSession = () => ++calls === 4 ? null : user;
+    await flushRecordings(owner, a.id);
+    assert.deepEqual(starts, [{ id: a.id, allowAI: true }]);
+    assert.deepEqual(removed, [a.path]);
+  });
+
+  it('uses only explicit, valid resume receipts and confirms old server replies normally', async () => {
+    const good = saved(36, 'ai'), wrong = saved(37), pending = saved(38), legacy = saved(39);
+    startReply = id => id === legacy.id ? { id, status: 'ready' } : {
+      id: id === wrong.id ? good.id : id, confirmed: true, status: id === pending.id ? 'uploading' : 'review',
+    };
+    await flushRecordings(owner);
+    assert.deepEqual(puts, []);
+    assert.deepEqual(confirms, [legacy.id]);
+    assert.deepEqual(removed, [good.path, legacy.path]);
+    assert.ok(files.has(wrong.path + 'video') && files.has(pending.path + 'send'));
+  });
+
   it('resumes previously approved recordings on reconnection, leaving drafts and other tenants alone', async () => {
     const a = saved(1), b = saved(2, 'ai'), draft = saved(3, 'draft'), foreign = saved(4, 'manual', other);
     setInspectionSession(owner, false);

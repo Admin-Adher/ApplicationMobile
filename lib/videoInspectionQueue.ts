@@ -31,8 +31,9 @@ const change = (refreshRemote = false) => listeners.forEach(fn => fn(refreshRemo
 type Transfer = {
   phase: 'queued' | 'checking' | 'sending' | 'confirming' | 'error';
   percent?: number;
-  reason?: 'network' | 'timeout' | 'session' | 'permission' | 'revision' | 'quota' | 'verify' | 'server';
+  reason?: 'network' | 'timeout' | 'session' | 'permission' | 'revision' | 'quota' | 'verify' | 'server' | 'local';
 };
+type StartTicket = { id: string; status: string; uploadUrl?: string; confirmed?: boolean };
 const states = new Map<string, Transfer>();
 const progressListeners = new Set<() => void>();
 const priority = new Set<string>();
@@ -71,7 +72,13 @@ export async function inspectionApi<T>(owner: string, body: Record<string, unkno
   const epoch = generation;
   const current = () => owner && online && owner === activeOwner && epoch === generation;
   if (!base || !current() || !online) throw new InspectionError(0, {});
-  const session = await bounded(getSupabaseAuthenticatedSession({ forceRefresh: !retry }), 20_000);
+  let session = await bounded(getSupabaseAuthenticatedSession({ forceRefresh: !retry }), 20_000);
+  // A concurrent token rotation can invalidate the first lookup. Re-read the
+  // current session once, without another forced refresh or an anonymous request.
+  if (!session && retry && current()) {
+    session = await bounded(getSupabaseAuthenticatedSession({ forceRefresh: false }), 20_000);
+  }
+  if (!session && current()) throw new InspectionError(0, {});
   if (!current() || session?.userId !== owner.split('/')[0] || !session?.accessToken) {
     throw new InspectionError(401, {});
   }
@@ -85,7 +92,7 @@ export async function inspectionApi<T>(owner: string, body: Record<string, unkno
     const data = await response.json().catch(() => null);
     return { response, data };
   };
-  const timeout = body.action === 'list' ? 15_000 : ['start','complete'].includes(String(body.action)) ? 35_000 : 100_000;
+  const timeout = ['list','start','complete'].includes(String(body.action)) ? 35_000 : 100_000;
   const { response, data } = await bounded(request(), timeout, () => controller.abort());
   if (!current()) throw new InspectionError(401, {});
   if (response.status === 401 && retry) return inspectionApi<T>(owner, body, false);
@@ -93,7 +100,7 @@ export async function inspectionApi<T>(owner: string, body: Record<string, unkno
   return data as T;
 }
 
-// React Native can leave a network promise pending even after cancellation.
+// React Native can leave a network or filesystem promise pending after cancellation.
 // Invalidate the attempt locally as well, so it cannot resume a later session.
 async function bounded<T>(work: Promise<T>, timeout: number, stop?: () => void): Promise<T> {
   let cancel!: () => void;
@@ -156,6 +163,7 @@ async function sendFile(url: string, file: string, row: LocalRecording, current:
 function failureReason(error: unknown): Transfer['reason'] {
   if (!(error instanceof InspectionError)) return 'network';
   const code = error.data.code;
+  if (code === 'LOCAL') return 'local';
   if (code === 'TIMEOUT') return 'timeout';
   if (code === 'REVISION') return 'revision';
   if (code === 'UPLOAD' || code === 'CONFLICT' || error.status === 409) return 'verify';
@@ -184,13 +192,24 @@ export async function persistRecording(owner: string, source: string, draft: Omi
   return value;
 }
 
+// A native read can stall even after the connection returns. Race each read
+// independently so one broken capture never holds the entire queue indefinitely.
+async function localOperation<T>(run: () => Promise<T>): Promise<T> {
+  const epoch = generation;
+  try {
+    const value = await bounded(run(), 10_000);
+    if (epoch === generation) return value;
+  } catch { /* Treat file access failures separately from server errors. */ }
+  throw new InspectionError(0, { code: 'LOCAL' });
+}
+
 async function readRecording(owner: string, id: string) {
   const dir = folder(owner, id);
-  const local: LocalRecording = JSON.parse(await FS.readAsStringAsync(dir + 'capture.json'));
-  const info = await FS.getInfoAsync(dir + 'video');
+  const local: LocalRecording = JSON.parse(await localOperation(() => FS.readAsStringAsync(dir + 'capture.json')));
+  const info = await localOperation(() => FS.getInfoAsync(dir + 'video'));
   if (!info.exists || !validRecording(local, owner, id, info.size) || local.queued) return null;
-  if ((await FS.getInfoAsync(dir + 'send')).exists) {
-    const consent = await FS.readAsStringAsync(dir + 'send');
+  if ((await localOperation(() => FS.getInfoAsync(dir + 'send'))).exists) {
+    const consent = await localOperation(() => FS.readAsStringAsync(dir + 'send'));
     if (!['manual', 'ai'].includes(consent)) return null;
     local.start.allowAI = consent === 'ai';
     local.queued = true;
@@ -198,12 +217,24 @@ async function readRecording(owner: string, id: string) {
   return local;
 }
 
-export async function recordings(owner: string) {
+async function scanRecordings(owner: string, unreadable: Set<string>) {
+  const epoch = generation;
   const dir = folder(owner);
-  if (!(await FS.getInfoAsync(dir)).exists) return [];
-  const ids = await FS.readDirectoryAsync(dir);
-  const all = await Promise.all(ids.filter(validId).map(id => readRecording(owner, id).catch(() => null)));
+  if (!(await localOperation(() => FS.getInfoAsync(dir))).exists) return [];
+  const ids = await localOperation(() => FS.readDirectoryAsync(dir));
+  const all = await Promise.all(ids.filter(validId).map(id => readRecording(owner, id).catch(() => {
+    unreadable.add(id);
+    return null;
+  })));
+  if (epoch !== generation) throw new InspectionError(0, { code: 'LOCAL' });
   return all.filter((row): row is LocalRecording => !!row).sort((a, b) => b.capturedAt - a.capturedAt);
+}
+
+export async function recordings(owner: string) {
+  const unreadable = new Set<string>();
+  const rows = await scanRecordings(owner, unreadable);
+  if (!rows.length && unreadable.size) throw new InspectionError(0, { code: 'LOCAL' });
+  return rows;
 }
 
 export async function removeLocalRecording(owner: string, id: string) {
@@ -254,10 +285,14 @@ export function flushRecordings(owner: string, retryId?: string): Promise<void> 
   async function run() {
     do {
       wake.delete(owner);
-      const pending = (await recordings(owner)).reverse().filter(row => row.queued);
+      const unreadable = new Set<string>();
+      const pending = (await scanRecordings(owner, unreadable)).reverse().filter(row => row.queued);
       if (!current()) return;
       for (const id of priority) {
-        if (!pending.some(r => r.start.id === id)) { priority.delete(id); setTransfer(id); }
+        if (!pending.some(r => r.start.id === id)) {
+          priority.delete(id);
+          setTransfer(id, unreadable.has(id) ? { phase: 'error', reason: 'local' } : undefined);
+        }
       }
       while (pending.length) {
         if (!current()) return;
@@ -273,20 +308,27 @@ export function flushRecordings(owner: string, retryId?: string): Promise<void> 
         try {
           const dir = folder(owner, id);
           // The user may have discarded it after this worker read the directory.
-          if (!(await FS.getInfoAsync(dir + 'send')).exists || !current()) continue;
+          if (!(await localOperation(() => FS.getInfoAsync(dir + 'send'))).exists || !current()) continue;
+          let confirmed: StartTicket | undefined;
           await uploadRecording(row, {
             base: SUPABASE_URL, current,
-            start: start => inspectionApi(owner, { ...start, action: 'start' }),
+            start: async start => {
+              const ticket = await inspectionApi<StartTicket>(owner, { ...start, action: 'start', resumeIfReceived: true });
+              if (ticket.confirmed === true && ticket.uploadUrl === undefined) confirmed = ticket;
+              return ticket;
+            },
             put: url => sendFile(url, dir + 'video', row, current),
             complete: recordingId => {
               setTransfer(id, { phase: 'confirming' });
-              return inspectionApi(owner, { action: 'complete', id: recordingId });
+              // Keep the exact same receipt ID, status and session checks on both routes.
+              return confirmed ? Promise.resolve(confirmed)
+                : inspectionApi<StartTicket>(owner, { action: 'complete', id: recordingId });
             },
           });
           if (!current()) return;
           received = true;
           retryAfter.delete(id);
-          await FS.deleteAsync(dir, { idempotent: true });
+          await localOperation(() => FS.deleteAsync(dir, { idempotent: true }));
         } catch (error) {
           if (!current()) return;
           const blocked = error instanceof InspectionError && [400, 403, 404, 409, 413, 422].includes(error.status);
@@ -303,7 +345,14 @@ export function flushRecordings(owner: string, retryId?: string): Promise<void> 
       }
     } while (wake.has(owner) && current());
   }
-  const task = run().catch(() => undefined).finally(() => {
+  const task = run().catch(() => {
+    if (!current()) return;
+    // Keep originals and consent intact. The next tap must be able to retry.
+    for (const id of priority) {
+      priority.delete(id);
+      setTransfer(id, { phase: 'error', reason: 'local' });
+    }
+  }).finally(() => {
     workers.delete(owner);
     if (wake.delete(owner)) void flushRecordings(owner);
   });

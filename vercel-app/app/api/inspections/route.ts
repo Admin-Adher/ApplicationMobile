@@ -34,10 +34,13 @@ async function payload(req:NextRequest) {
 
 export async function POST(req:NextRequest) {
   try {
-    const auth=await authenticateRequest(req);
+    const auth=await authenticateRequest(req, undefined, { reportUnavailable: true });
     if(!auth) throw new InspectionError(401,'SESSION','Connexion requise.');
     const gate=await enforcePrivateMediaClient(req,auth.supabase);
-    if(!gate.allowed) throw new InspectionError(gate.status,'CLIENT','Mise à jour de BuildTrack requise.');
+    if(!gate.allowed) {
+      if(gate.status===503) throw new InspectionError(503,'UNAVAILABLE','Service temporairement indisponible.');
+      throw new InspectionError(gate.status,'CLIENT','Mise à jour de BuildTrack requise.');
+    }
     const body=await payload(req);
     const frame=body.action==='frame';
     const rate=checkRateLimit('inspection:'+(frame?'images:':'requests:')+auth.authority.userId,frame?60:180,60_000);

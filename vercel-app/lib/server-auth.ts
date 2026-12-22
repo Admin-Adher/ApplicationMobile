@@ -64,19 +64,25 @@ export function bearerToken(request: Request): string | null {
 export async function authenticateRequest(
   request: Request,
   client: SupabaseClient | null = createServiceClient(),
+  options?: { reportUnavailable?: boolean },
 ): Promise<AuthenticatedRequest | null> {
+  if (!client && options?.reportUnavailable) throw new Error('Authentication service unavailable');
   if (!client) return null;
   const token = bearerToken(request);
   if (!token) return null;
 
   const { data: userData, error: userError } = await client.auth.getUser(token);
   const authUser = userData?.user;
+  if (userError && options?.reportUnavailable && (!userError.status || userError.status >= 500 || userError.status === 429)) {
+    throw new Error('Authentication service unavailable');
+  }
   if (userError || !authUser?.id) return null;
 
   const { data, error } = await client.rpc('get_authorization_context_for_user', {
     p_user_id: authUser.id,
   });
   const row = Array.isArray(data) ? data[0] : data;
+  if (error && options?.reportUnavailable) throw new Error('Authorization service unavailable');
   if (error || !row) return null;
 
   return {

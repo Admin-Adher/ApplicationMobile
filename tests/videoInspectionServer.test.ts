@@ -90,7 +90,7 @@ function fixture() {
     reserves: [], site_plan_progress: [],
   };
   const drafts: RecordRow[] = [];
-  const controls = { allowed: true, uploadSize: 0, contentType: String(clip.mime),
+  const controls = { allowed: true, lookupFailure: false, storageFailure: false, uploadSize: 0, contentType: String(clip.mime),
     custom: null as RecordRow | null, analyzeQuota: true, startQuota: true, replay: false };
   const events = { quotas: [] as string[], tickets: [] as string[], downloads: 0, commits: 0, notifications: [] as string[][] };
   const jobs: (() => Promise<void>)[] = [];
@@ -99,7 +99,9 @@ function fixture() {
   mocks.user = {
     from(name: string) { assert.ok(tables[name]); return query(tables[name]); },
     async rpc(name: string, args: RecordRow) {
-      if (name === 'can_create_video_inspection') return { data: controls.allowed && args.p_plan_id === planId };
+      if (name === 'can_create_video_inspection') return controls.lookupFailure
+        ? { data: null, error: { code:'TIMEOUT' } }
+        : { data: controls.allowed && args.p_plan_id === planId };
       assert.equal(name, 'commit_video_inspection');
       assert.equal(args.p_id, id);
       assert.equal(args.p_version, drafts[0].version);
@@ -136,6 +138,7 @@ function fixture() {
         return {
           info(path: string) {
             assert.equal(path, key);
+            if (controls.storageFailure) return {data:null,error:{status:503}};
             return controls.uploadSize ? { data: { size: controls.uploadSize, contentType: controls.contentType, metadata: controls.custom } }
               : { data: null, error: { status: 404 } };
           },
@@ -219,6 +222,68 @@ it('binds drafts to the current user, organization, source, plan and expiry', as
   f.plan.uri = 'replaced';
   await assert.rejects(f.call('get'), { code: 'REVISION' });
   assert.deepEqual((await f.call('list', { planId })).inspections, []);
+});
+
+it('distinguishes an unavailable access check or storage read from revocation or a missing file', async () => {
+  const f=fixture();
+  f.controls.lookupFailure=true;
+  await assert.rejects(f.call('list',{planId}), {status:503,code:'UNAVAILABLE'});
+  await assert.rejects(f.call('start',clip), {status:503});
+  f.controls.lookupFailure=false;
+  assert.equal((await f.call('list',{planId})).enabled,true);
+  f.controls.storageFailure=true;
+  await assert.rejects(f.call('start',clip), {status:503});
+  assert.deepEqual(f.events.tickets,[]);
+  assert.deepEqual(f.jobs,[]);
+});
+
+it('combines resume and receipt only for the same verified recording, retaining legacy clients',async()=>{
+  const f=fixture();
+  const body={...clip,resumeIfReceived:true};
+  const ticket=await f.call('start',body);
+  assert.ok(ticket.uploadUrl);
+  assert.equal(ticket.confirmed,undefined);
+  f.controls.uploadSize=clip.size-1;
+  await assert.rejects(f.call('start',body),{code:'UPLOAD'});
+  f.controls.uploadSize=clip.size;
+  const legacy=await f.call('start',clip);
+  assert.equal(legacy.confirmed,undefined);
+  assert.equal(legacy.status,'uploading');
+  await assert.rejects(f.call('start',{...body,allowAI:true}),{code:'CONFLICT'});
+  const receipt={id,status:'review',confirmed:true};
+  assert.deepEqual(await f.call('start',body),receipt);
+  assert.deepEqual(await f.call('start',body),receipt);
+  assert.deepEqual(f.events.quotas,['start']);
+  assert.equal(f.events.tickets.length,1);
+  assert.equal(f.jobs.length,0);
+});
+
+it('keeps restored files available without automatically using AI, including a late client receipt',async()=>{
+  for(const manual of [true,false]){
+    const f=fixture();
+    const body={...clip,allowAI:true};
+    await f.call('start',body);
+    f.controls.uploadSize=clip.size;
+    Object.assign(f.drafts[0],{status:'ready',version:2});
+    assert.deepEqual(await f.call('start',{...body,resumeIfReceived:true}),{id,status:'ready',confirmed:true});
+    assert.deepEqual(await f.call('complete'),{id,status:'ready'});
+    assert.equal((await f.call('get')).status,'ready');
+    assert.equal(f.jobs.length,0);
+    assert.deepEqual(f.events.quotas,['start']);
+    await assert.rejects(f.call('save',{items:[item],version:2}),{code:'CONFLICT'});
+    await assert.rejects(f.call('save',{items:[],version:1}),{code:'CONFLICT'});
+    await assert.rejects(f.call('analyze',{allowAI:false}),{code:'CONSENT'});
+    if(manual){
+      assert.equal((await f.call('save',{items:[],version:2})).version,3);
+      assert.equal((await f.call('get')).status,'review');
+      assert.equal(f.jobs.length,0);
+    } else {
+      assert.equal((await f.call('analyze',{allowAI:true})).status,'analyzing');
+      assert.equal(f.jobs.length,1);
+    }
+    assert.equal(f.events.commits,0);
+    assert.equal(f.events.notifications.length,0);
+  }
 });
 
 it('resumes one upload without creating another draft or charging a second capture', async () => {

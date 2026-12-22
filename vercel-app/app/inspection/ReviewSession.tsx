@@ -11,10 +11,17 @@ const copy={
   es:['Inspección de vídeo','Analizando imágenes y voz…','Puedes cerrar esta pantalla. La grabación está guardada y el análisis continúa.','Volver','Reintentar','No se puede abrir la inspección. Verifica la conexión y los permisos de la obra.','Análisis no disponible. Puedes señalar defectos en el vídeo.','Revisar manualmente','Reintentar con Cloudflare Workers AI','¿Enviar vídeo y sonido a Cloudflare Workers AI para un nuevo análisis?','Límite diario alcanzado. Vuelve a intentarlo mañana.','Cargando el plano y el vídeo…'],
 };
 type Props={ id:string; language:InspectionLanguage; call:CallInspection; onClose:(committed:boolean)=>void };
+const received={
+  fr:['Vidéo reçue. Ouvrez-la pour vérifier les images et relever les défauts.','Analyser avec l’IA'],
+  en:['Video received. Open it to review the footage and record issues.','Analyze with AI'],
+  es:['Vídeo recibido. Ábrelo para revisar las imágenes y registrar incidencias.','Analizar con IA'],
+};
 export default function ReviewSession({id,language,call,onClose}:Props) {
   const c=copy[language];
   const [detail,setDetail]=useState<InspectionDetail|null>(null);
-  const [state,setState]=useState<'load'|'analyzing'|'error'|'failed'|'review'>('load');
+  const [state,setState]=useState<'load'|'analyzing'|'error'|'failed'|'ready'|'review'>('load');
+  const choice=state==='failed'||state==='ready';
+  const submitting=useRef(false);
   const [refresh,setRefresh]=useState(0);
   const version=useRef(0);
   const committed=useRef(false);
@@ -34,7 +41,7 @@ export default function ReviewSession({id,language,call,onClose}:Props) {
         version.current=response.version;
         committed.current=response.status==='committed';
         setDetail(response);
-        setState(response.status==='failed'?'failed':'review');
+        setState(response.status==='failed'||response.status==='ready'?response.status:'review');
       } catch { if(live) setState('error'); }
     }
     void read();
@@ -59,21 +66,23 @@ export default function ReviewSession({id,language,call,onClose}:Props) {
     return result.created;
   }
   async function retry(manual=false) {
-    if(state==='failed' && !manual && !window.confirm(c[9])) return;
+    if(submitting.current || (choice && !manual && !window.confirm(c[9]))) return;
+    submitting.current=true;
     setState('load');
     try {
       if(manual) await save([]);
-      else if(state==='failed') await call({action:'analyze',id,allowAI:true});
+      else if(choice) await call({action:'analyze',id,allowAI:true});
       setRefresh(n=>n+1);
     } catch {setState('error');}
+    finally { submitting.current=false; }
   }
   if(state==='review'&&detail) return <InspectionReview detail={detail} language={language} onSave={save} onCommit={commit} onClose={()=>onClose(committed.current)} />;
   return <section className={styles.center}>
     <strong>{c[0]}</strong>
-    <p role="status">{state==='failed'?(detail?.error==='ai_quota'?c[10]:c[6]):state==='error'?c[5]:state==='analyzing'?c[1]:c[11]}</p>
+    <p role="status">{state==='ready'?received[language][0]:state==='failed'?(detail?.error==='ai_quota'?c[10]:c[6]):state==='error'?c[5]:state==='analyzing'?c[1]:c[11]}</p>
     {state==='analyzing'&&<small>{c[2]}</small>}
-    {state==='failed'&&<button data-primary onClick={()=>void retry(true)}>{c[7]}</button>}
-    {state==='failed' && detail?.aiAvailable && detail.error!=='ai_quota' && <button onClick={()=>void retry()}>{c[8]}</button>}
+    {choice&&<button data-primary onClick={()=>void retry(true)}>{c[7]}</button>}
+    {choice && detail?.aiAvailable && detail.error!=='ai_quota' && <button onClick={()=>void retry()}>{state==='ready'?received[language][1]:c[8]}</button>}
     {state==='error'&&<button data-primary onClick={()=>void retry()}>{c[4]}</button>}
     <button onClick={()=>onClose(committed.current)}>{c[3]}</button>
   </section>;
