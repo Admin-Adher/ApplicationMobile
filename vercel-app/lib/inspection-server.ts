@@ -28,9 +28,8 @@ function conflict(): never {
 function authorized(ok: unknown): asserts ok {
   check(ok, 'FORBIDDEN', 403, 'Accès à cette inspection indisponible.');
 }
-const summaryFields = 'id,plan_id,status,revision,created_at,updated_at,start_data,items,error';
-function active(s:Session, fields: string = '*') {
-  return s.admin.from('video_inspections').select(fields).eq('organization_id',s.org)
+function active(s:Session) {
+  return s.admin.from('video_inspections').select('*').eq('organization_id',s.org)
     .eq('owner_id',s.userId).gt('expires_at',new Date().toISOString()).is('video_deleted_at',null);
 }
 function revision(plan:AnyRow) { return String(String(plan.revision_code || '').trim() || plan.revision_number || ''); }
@@ -58,13 +57,14 @@ async function scope(s:Session, planId:string): Promise<Scope|null> {
 }
 // The quota is claimed per UTC day. A previous refusal should not permanently
 // hide the explicit retry button. Only an authenticated retry claims a new slot.
-function currentError(row:Row) {
+type SummaryRow=Pick<Row,'id'|'plan_id'|'status'|'revision'|'created_at'|'updated_at'|'start_data'|'items'|'error'>;
+function currentError(row:SummaryRow) {
   if (row.error === 'ai_quota' && Math.floor(Date.parse(row.updated_at)/86400000) < Math.floor(Date.now()/86400000)) {
     return 'ai_deferred';
   }
   return row.error;
 }
-function info(row:Row):InspectionSummary {
+function info(row:SummaryRow):InspectionSummary {
   return {id:row.id,planId:row.plan_id,status:row.status,revision:row.revision,createdAt:row.created_at,
     duration:row.start_data.duration,language:row.start_data.language,count:row.items.length,
     ...(currentError(row)==='ai_quota' ? {aiQuota:true} : {})};
@@ -218,10 +218,14 @@ export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, sched
     if(!s && action==='list') return {enabled:false,inspections:[],aiAvailable:false};
     authorized(s);
     if(action==='start') return start(s,readStart(body), body.resumeIfReceived===true ? schedule : undefined);
-    const {data,error}=await active(s,summaryFields).eq('plan_id',s.plan.id).eq('chantier_id',s.plan.chantier_id)
+    const {data,error}=await s.admin.from('video_inspections')
+      .select('id,plan_id,status,revision,created_at,updated_at,start_data,items,error')
+      .eq('organization_id',s.org).eq('owner_id',s.userId)
+      .gt('expires_at',new Date().toISOString()).is('video_deleted_at',null)
+      .eq('plan_id',s.plan.id).eq('chantier_id',s.plan.chantier_id)
       .eq('revision',revision(s.plan)).eq('source_ref',s.plan.uri).order('created_at',{ascending:false}).limit(100);
     if(error) unavailable();
-    return {enabled:true,inspections:((data||[]) as Row[]).map(info),aiAvailable:s.ai};
+    return {enabled:true,inspections:((data||[]) as SummaryRow[]).map(info),aiAvailable:s.ai};
   }
   check(['complete','analyze','get','frame','save','commit','discard'].includes(action));
   const id=validId(body.id);
