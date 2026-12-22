@@ -152,12 +152,13 @@ export default function FiltersSheet({
                           styles.chip,
                           isActive && { backgroundColor: s.color + '20', borderColor: s.color },
                         ]}
+                        accessibilityRole="button"
                         onPress={() => onStatusFilterChange(s.key)}
                         accessibilityLabel={`${t('plansUi.status')} : ${statusLabels[s.key]}`}
                         accessibilityState={{ selected: isActive }}
                       >
                         <View style={[styles.statusDot, { backgroundColor: s.color }]} />
-                        <Text style={[styles.chipText, isActive && { color: s.color, fontFamily: 'Inter_600SemiBold' }]}>
+                        <Text style={[styles.chipText, isActive && styles.tintedTextActive]}>
                           {statusLabels[s.key]}
                         </Text>
                       </TouchableOpacity>
@@ -177,8 +178,10 @@ export default function FiltersSheet({
                   <View style={styles.chipRow}>
                     <TouchableOpacity
                       style={[styles.chip, selectedBuilding === 'all' && styles.chipActive]}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: selectedBuilding === 'all' }}
                       onPress={() => onBuildingChange('all')}
-                      accessibilityLabel={t('plansUi.building')}
+                      accessibilityLabel={`${t('plansUi.building')} · ${t('plansUi.all')}`}
                     >
                       <Ionicons name="grid-outline" size={12} color={selectedBuilding === 'all' ? '#fff' : C.textSub} />
                       <Text style={[styles.chipText, selectedBuilding === 'all' && styles.chipTextActive]}>{t('plansUi.all')}</Text>
@@ -187,8 +190,10 @@ export default function FiltersSheet({
                       <TouchableOpacity
                         key={b}
                         style={[styles.chip, selectedBuilding === b && styles.chipActive]}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: selectedBuilding === b }}
                         onPress={() => onBuildingChange(b)}
-                        accessibilityLabel={`Bâtiment ${b}`}
+                        accessibilityLabel={`${t('plansUi.building')} · ${b}`}
                       >
                         <Ionicons name="business-outline" size={12} color={selectedBuilding === b ? '#fff' : C.textSub} />
                         <Text style={[styles.chipText, selectedBuilding === b && styles.chipTextActive]} numberOfLines={1}>{b}</Text>
@@ -209,17 +214,21 @@ export default function FiltersSheet({
                   <View style={styles.chipRow}>
                     <TouchableOpacity
                       style={[styles.chip, styles.levelChip, selectedLevel === 'all' && styles.levelChipActive]}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: selectedLevel === 'all' }}
                       onPress={() => onLevelChange('all')}
                     >
-                      <Text style={[styles.chipText, selectedLevel === 'all' && { color: '#8B5CF6' }]}>{t('plansUi.all')}</Text>
+                      <Text style={[styles.chipText, selectedLevel === 'all' && styles.tintedTextActive]}>{t('plansUi.all')}</Text>
                     </TouchableOpacity>
                     {planLevels.map(lvl => (
                       <TouchableOpacity
                         key={lvl}
                         style={[styles.chip, styles.levelChip, selectedLevel === lvl && styles.levelChipActive]}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: selectedLevel === lvl }}
                         onPress={() => onLevelChange(lvl)}
                       >
-                        <Text style={[styles.chipText, selectedLevel === lvl && { color: '#8B5CF6' }]}>{lvl}</Text>
+                        <Text style={[styles.chipText, selectedLevel === lvl && styles.tintedTextActive]}>{lvl}</Text>
                       </TouchableOpacity>
                     ))}
                   </View>
@@ -237,6 +246,8 @@ export default function FiltersSheet({
                   <View style={styles.chipRow}>
                     <TouchableOpacity
                       style={[styles.chip, companyFilter === 'all' && styles.chipActive]}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: companyFilter === 'all' }}
                       onPress={() => onCompanyChange('all')}
                     >
                       <Text style={[styles.chipText, companyFilter === 'all' && styles.chipTextActive]}>{t('plansUi.allFem')}</Text>
@@ -245,11 +256,13 @@ export default function FiltersSheet({
                       <TouchableOpacity
                         key={c.id}
                         style={[styles.chip, companyFilter === c.name && { backgroundColor: c.color + '20', borderColor: c.color }]}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: companyFilter === c.name }}
                         onPress={() => onCompanyChange(companyFilter === c.name ? 'all' : c.name)}
                         accessibilityLabel={c.name}
                       >
                         <View style={[styles.dot, { backgroundColor: c.color }]} />
-                        <Text style={[styles.chipText, companyFilter === c.name && { color: c.color }]}>{c.shortName}</Text>
+                        <Text style={[styles.chipText, companyFilter === c.name && styles.tintedTextActive]}>{c.shortName}</Text>
                       </TouchableOpacity>
                     ))}
                   </View>
@@ -267,17 +280,21 @@ export default function FiltersSheet({
                   <View style={styles.chipRow}>
                     <TouchableOpacity
                       style={[styles.chip, styles.levelChip, levelFilter === 'all' && styles.levelChipActive]}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: levelFilter === 'all' }}
                       onPress={() => onLevelFilterChange('all')}
                     >
-                      <Text style={[styles.chipText, levelFilter === 'all' && { color: '#8B5CF6' }]}>{t('plansUi.all')}</Text>
+                      <Text style={[styles.chipText, levelFilter === 'all' && styles.tintedTextActive]}>{t('plansUi.all')}</Text>
                     </TouchableOpacity>
                     {reserveLevels.map(lvl => (
                       <TouchableOpacity
                         key={lvl}
                         style={[styles.chip, styles.levelChip, levelFilter === lvl && styles.levelChipActive]}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: levelFilter === lvl }}
                         onPress={() => onLevelFilterChange(levelFilter === lvl ? 'all' : lvl)}
                       >
-                        <Text style={[styles.chipText, levelFilter === lvl && { color: '#8B5CF6' }]}>{lvl}</Text>
+                        <Text style={[styles.chipText, levelFilter === lvl && styles.tintedTextActive]}>{lvl}</Text>
                       </TouchableOpacity>
                     ))}
                   </View>
@@ -295,6 +312,8 @@ export default function FiltersSheet({
                 <View style={styles.layerGrid}>
                   <TouchableOpacity
                     style={[styles.layerChip, visibleLayers.length === 0 && styles.layerChipActive]}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: visibleLayers.length === 0 }}
                     onPress={() => onLayersChange([])}
                   >
                     <Text style={[styles.chipText, visibleLayers.length === 0 && styles.chipTextActive]}>{t('plansUi.all')}</Text>
@@ -305,12 +324,14 @@ export default function FiltersSheet({
                       <TouchableOpacity
                         key={layer}
                         style={[styles.layerChip, isActive && styles.layerChipActive]}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: isActive }}
                         onPress={() => {
                           const next = isActive ? visibleLayers.filter(l => l !== layer) : [...visibleLayers, layer];
                           onLayersChange(next);
                         }}
                       >
-                        <View style={[styles.layerDot, { backgroundColor: isActive ? C.primary : C.textMuted }]} />
+                        <View style={[styles.layerDot, { backgroundColor: isActive ? C.surface : C.textMuted }]} />
                         <Text style={[styles.chipText, isActive && styles.chipTextActive]} numberOfLines={1}>{layer || t('plansUi.defaultLayer')}</Text>
                       </TouchableOpacity>
                     );
@@ -358,15 +379,16 @@ const styles = StyleSheet.create({
   chipRow: { flexDirection: 'row', gap: 6 },
   chip: { minWidth: 48, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, backgroundColor: C.surface2, borderWidth: 1.5, borderColor: C.border },
   chipActive: { backgroundColor: C.primary, borderColor: C.primary },
-  chipText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.textSub },
+  chipText: { flexShrink: 1, fontSize: 13, fontFamily: 'Inter_500Medium', color: C.textSub },
+  tintedTextActive: { color: C.primaryDark, fontFamily: 'Inter_600SemiBold' },
   chipTextActive: { color: '#fff', fontFamily: 'Inter_600SemiBold' },
   levelChip: { backgroundColor: C.surface2, borderColor: C.border },
   levelChipActive: { backgroundColor: '#8B5CF620', borderColor: '#8B5CF6' },
   dot: { width: 8, height: 8, borderRadius: 4 },
   statusDot: { width: 7, height: 7, borderRadius: 4 },
   layerGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  layerChip: { minWidth: 48, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 16, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
-  layerChipActive: { backgroundColor: C.primaryBg, borderColor: C.primary + '60' },
+  layerChip: { maxWidth: '100%', minWidth: 48, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 16, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
+  layerChipActive: { backgroundColor: C.primary, borderColor: C.primary },
   layerDot: { width: 7, height: 7, borderRadius: 4 },
   applyBtn: { minHeight: 48, justifyContent: 'center', backgroundColor: C.primary, borderRadius: 14, paddingVertical: 14, alignItems: 'center' },
   applyBtnText: { fontSize: 15, fontFamily: 'Inter_600SemiBold', color: '#fff' },

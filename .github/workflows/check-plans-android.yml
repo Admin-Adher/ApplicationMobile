@@ -60,18 +60,20 @@ jobs:
           function Example() {
             const [visible,show] = React.useState(true);
             const [status,select] = React.useState('all');
+            const [layers,setLayers] = React.useState([]);
             const [loaded,error] = useFonts({Inter_400Regular,Inter_500Medium,Inter_600SemiBold,Inter_700Bold,...Ionicons.font});
             if (!loaded && !error) return null;
             return <SafeAreaProvider>
               <View style={{flex:1,paddingTop:70,paddingHorizontal:20,backgroundColor:'#F4F7FB'}}>
                 <Text style={{fontWeight:'bold',fontSize:26}}>Plans</Text>
                 <Text>Test local · {status}</Text>
+                <Text>{layers.includes('Repère final')?'layer-selected':'all-layers'}</Text>
                 <FiltersSheet visible={visible} onClose={()=>show(false)} statusFilter={status} onStatusFilterChange={select}
                   buildings={['Bâtiment A','Bâtiment B','Bâtiment C']} selectedBuilding="all" onBuildingChange={noop}
                   companies={['Nord','Sud','Ouest'].map((name,i)=>({id:String(i),name,shortName:name,color:'#008367'}))}
                   companyFilter="all" onCompanyChange={noop} planLevels={['RDC','Étage 1']} selectedLevel="all" onLevelChange={noop}
                   reserveLevels={['RDC','Étage 1']} levelFilter="all" onLevelFilterChange={noop}
-                  dxfLayers={['Plomberie','Ventilation','Électricité','Repère final']} visibleLayers={[]} onLayersChange={noop}
+                  dxfLayers={['Plomberie','Ventilation','Électricité','Repère final']} visibleLayers={layers} onLayersChange={setLayers}
                   onReset={()=>select('all')} activeFiltersCount={status==='all'?0:1}/>
               </View>
             </SafeAreaProvider>
@@ -191,18 +193,26 @@ jobs:
                       time.sleep(1)
                       root=dump()
                       r=check(root,h,nav)
-                      for _ in range(7):
-                          if pick(root,'Repère final'):break
-                          sh('input','swipe',w//2,r[1]-44,w//2,int(h*.39),450)
-                          time.sleep(.6)
-                          root=dump()
+                      # A label can exist behind the fixed footer. Scroll to the end,
+                      # require the complete target above it and activate that target.
+                      for _ in range(4):
+                          sh('input','swipe',w//2,r[1]-56,w//2,int(h*.39),350)
+                          time.sleep(.45)
+                      time.sleep(.5)
+                      root=dump()
+                      last=pick(root,'Repère final')
+                      print('Final layer',last)
+                      assert last and last[3]<=r[1]-20 and last[3]-last[1]>=95, last
+                      sh('input','tap',(last[0]+last[2])//2,(last[1]+last[3])//2)
+                      time.sleep(.75)
+                      root=dump()
                       snap(name+'-last')
-                      assert pick(root,'Repère final')
                       assert check(root,h,nav)==r
                       sh('input','tap',w//2,r[3]-8)
                       time.sleep(1)
                       root=dump()
                       assert not pick(root,'Appliquer') and pick(root,'open'), 'tap or state failed'
+                      assert pick(root,'layer-selected'), 'last layer tap failed'
                       print('PASS',name,flush=True)
                   except Exception as exc:
                       failures.append((name,str(exc)))
