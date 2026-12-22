@@ -575,7 +575,7 @@ export default DictationTextInput;
 
 const styles = StyleSheet.create({
   container: { width: '100%' },
-  controls: {
+  controls: { flexWrap: 'wrap',
     marginTop: 6,
     flexDirection: 'row',
     alignItems: 'center',
@@ -665,9 +665,9 @@ const styles = StyleSheet.create({
     color: C.primary,
   },
   micButton: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 48,
+    height: 48,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: C.primary,
@@ -699,9 +699,9 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter_700Bold',
   },
   undoButton: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 48,
+    height: 48,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
@@ -709,9 +709,9 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
   },
   assistButton: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 48,
+    height: 48,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,

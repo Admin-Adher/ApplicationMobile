@@ -1,4 +1,5 @@
-import { View, Text, StyleSheet, ActivityIndicator, TouchableOpacity, Platform } from 'react-native';
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
+import { View, Text, StyleSheet, ActivityIndicator, TouchableOpacity, ScrollView } from 'react-native';
 import { useEffect, useState } from 'react';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -16,6 +17,7 @@ type LookupState =
 
 export default function InviteLandingScreen() {
   const { t } = useTranslation();
+  const bottomInset = useBottomNavigationInset();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams<{ token?: string }>();
@@ -95,7 +97,7 @@ export default function InviteLandingScreen() {
   }
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top }]}>
+    <ScrollView style={styles.container} contentContainerStyle={{ flexGrow: 1, paddingTop: insets.top }} keyboardShouldPersistTaps="handled">
       <View style={styles.hero}>
         <View style={styles.logoRow}>
           <View style={styles.logoBox}><Text style={styles.logoLetter}>B</Text></View>
@@ -108,7 +110,7 @@ export default function InviteLandingScreen() {
         <Text style={styles.heroTitle}>{t('invite.heroTitle')}</Text>
       </View>
 
-      <View style={styles.body}>
+      <View style={[styles.body, { paddingBottom: bottomInset + 24 }]}>
         {state.status === 'loading' && (
           <View style={styles.center}>
             <ActivityIndicator size="large" color={C.primary} />
@@ -181,7 +183,7 @@ export default function InviteLandingScreen() {
           </View>
         )}
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
@@ -200,7 +202,7 @@ const styles = StyleSheet.create({
   heroTitle: { fontSize: 28, fontFamily: 'Inter_700Bold', color: '#FFFFFF', letterSpacing: -0.3 },
 
   body: {
-    flex: 1, backgroundColor: C.bg, borderTopLeftRadius: 28, borderTopRightRadius: 28,
+    flexGrow: 1, backgroundColor: C.bg, borderTopLeftRadius: 28, borderTopRightRadius: 28,
     paddingHorizontal: 24, paddingTop: 40, justifyContent: 'flex-start',
   },
   center: { alignItems: 'center', paddingHorizontal: 8 },

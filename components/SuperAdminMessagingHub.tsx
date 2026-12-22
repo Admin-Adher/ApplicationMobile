@@ -412,7 +412,7 @@ export default function SuperAdminMessagingHub() {
       {/* ── En-tête ── */}
       <View style={styles.header}>
         <View style={styles.headerRow}>
-          <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
+          <TouchableOpacity onPress={() => router.back()} accessibilityRole="button" accessibilityLabel={t('common.back')} style={styles.backBtn}>
             <Ionicons name="chevron-back" size={22} color={C.text} />
           </TouchableOpacity>
           <View style={{ flex: 1 }}>
@@ -421,16 +421,16 @@ export default function SuperAdminMessagingHub() {
           </View>
           {activeTab === 'mine' && (
             <>
-              <TouchableOpacity style={styles.headerBtn} onPress={() => setShowNewDM(true)}>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('messages.directMessage')} style={[styles.headerBtn]} onPress={() => setShowNewDM(true)}>
                 <Ionicons name="chatbubble-ellipses-outline" size={20} color={C.primary} />
               </TouchableOpacity>
-              <TouchableOpacity style={styles.headerBtn} onPress={() => setShowNewGroup(true)}>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('messages.createGroup')} style={[styles.headerBtn]} onPress={() => setShowNewGroup(true)}>
                 <Ionicons name="people-outline" size={20} color={C.primary} />
               </TouchableOpacity>
             </>
           )}
           {activeTab === 'orgs' && (
-            <TouchableOpacity style={styles.headerBtn} onPress={loadOrgsAndChannels}>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('common.retry')} style={[styles.headerBtn]} onPress={loadOrgsAndChannels}>
               <Ionicons name="refresh-outline" size={20} color={C.primary} />
             </TouchableOpacity>
           )}
@@ -764,11 +764,11 @@ const styles = StyleSheet.create({
   // Header
   header: { backgroundColor: C.surface, borderBottomWidth: 1, borderBottomColor: C.border, paddingBottom: 8 },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 12 },
-  backBtn: { padding: 4 },
+  backBtn: { justifyContent: 'center', alignItems: 'center', borderRadius: 14, height: 48, width: 48, padding: 4 },
   title: { fontSize: 20, fontFamily: 'Inter_700Bold', color: C.text },
   subtitle: { fontSize: 11, fontFamily: 'Inter_500Medium', color: C.primary, marginTop: 1 },
   headerBtn: {
-    width: 38, height: 38, borderRadius: 19,
+    width: 48, height: 48, borderRadius: 14,
     backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center',
   },
   searchWrap: {

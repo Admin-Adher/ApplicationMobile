@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { oprPdfCopy, pdfLocale } from '@/lib/oprPdfCopy';
 import { getPdfCompanyPalette, renderPdfCompanyLabel, type PdfCompany } from '@/lib/pdfCompanyColors';
 import {
@@ -448,6 +449,7 @@ function buildConvocationPDF(opr: Opr, projectName: string, companies: PdfCompan
 
 export default function OprScreen() {
   const { t } = useTranslation();
+  const bottomInset = useBottomNavigationInset();
   const { oprs, addOpr, updateOpr, deleteOpr, lots, reserves, companies, activeChantierId, activeChantier, photos } = useApp();
   const { user, permissions } = useAuth();
   const { exportLanguage } = useLanguage();
@@ -1126,7 +1128,8 @@ export default function OprScreen() {
                           (opr.visitParticipants ?? []).map(p => (
                             <View key={p.id} style={styles.participantRow}>
                               <TouchableOpacity
-                                style={[styles.presenceBtn, p.present && styles.presenceBtnActive]}
+                              style={{ flex: 1, flexDirection: 'row', gap: 8, minHeight: 48, alignItems: 'center' }}
+                              disabled={!permissions.canEdit || opr.status === 'signed'}
                                 onPress={() => toggleParticipantPresent(opr, p.id)}
                                 accessibilityRole="checkbox"
                                 accessibilityLabel={t('oprScreen.markParticipantA11y', {
@@ -1135,8 +1138,9 @@ export default function OprScreen() {
                                 })}
                                 accessibilityState={{ checked: p.present }}
                               >
-                                <Ionicons name={p.present ? 'checkmark' : 'close'} size={10} color={p.present ? '#fff' : C.textMuted} />
-                              </TouchableOpacity>
+                              <View style={[styles.presenceBtn, p.present && styles.presenceBtnActive]}>
+                                <Ionicons name={p.present ? 'checkmark' : 'close'} size={14} color={p.present ? '#fff' : C.textSub} />
+                              </View>
                               <View style={{ flex: 1 }}>
                                 <Text style={styles.participantName}>{p.name}</Text>
                                 {p.company ? <Text style={styles.participantCompany}>{p.company}</Text> : null}
@@ -1144,10 +1148,11 @@ export default function OprScreen() {
                               <Text style={[styles.participantBadge, p.present ? styles.participantPresent : styles.participantAbsent]}>
                                 {p.present ? t('oprScreen.present') : t('oprScreen.absent')}
                               </Text>
+                            </TouchableOpacity>
                               {permissions.canEdit && opr.status !== 'signed' && (
                                 <TouchableOpacity
                                   onPress={() => removeParticipant(opr, p.id)}
-                                  hitSlop={8}
+                                style={{ width: 48, height: 48, justifyContent: 'center', alignItems: 'center' }}
                                   accessibilityLabel={`Retirer ${p.name} des participants`}
                                   accessibilityRole="button"
                                 >
@@ -1259,7 +1264,7 @@ export default function OprScreen() {
                       <View key={item.id}>
                         <View style={[styles.itemRow, item.status === 'reserve' && overdue && !isLevee && styles.itemRowOverdue]}>
                           <TouchableOpacity
-                            style={{ flex: 1 }}
+                              style={{ flexGrow: 1, flexBasis: 140, minHeight: 48, justifyContent: 'center' }}
                             onPress={item.status === 'reserve' ? () => toggleItemExpand(opr, item.id) : undefined}
                             activeOpacity={item.status === 'reserve' ? 0.7 : 1}
                             accessibilityRole={item.status === 'reserve' ? 'button' : undefined}
@@ -1297,7 +1302,7 @@ export default function OprScreen() {
                                     accessibilityLabel={t('oprScreen.itemStatusAccessibility', { status: t(cfg.labelKey), lot: item.lotName })}
                                     accessibilityState={{ selected: active }}
                                   >
-                                    <Ionicons name={cfg.icon as any} size={14} color={active ? cfg.color : C.textMuted} />
+                                    <Ionicons name={cfg.icon as any} size={19} color={active ? cfg.color : C.textSub} />
                                   </TouchableOpacity>
                                 );
                               })}
@@ -1625,7 +1630,7 @@ export default function OprScreen() {
       <Modal visible={inviteModal !== null} transparent animationType="slide" onRequestClose={() => setInviteModal(null)}>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
           <View style={styles.inviteOverlay}>
-            <View style={styles.inviteSheet}>
+          <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: '92%', flexGrow: 0, width: '100%', maxWidth: 640 }} contentContainerStyle={[styles.inviteSheet, { paddingBottom: bottomInset + 16 }]}>
               <View style={styles.modalHandle} />
               <Text style={styles.inviteTitle}>{t('oprScreen.inviteSignatoryTitle')}</Text>
               <Text style={styles.modalLabel}>{t('oprScreen.fullName')}</Text>
@@ -1687,7 +1692,7 @@ export default function OprScreen() {
                   <Text style={styles.createBtnText}>{t('oprScreen.add')}</Text>
                 </TouchableOpacity>
               </View>
-            </View>
+          </ScrollView>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -1699,7 +1704,7 @@ export default function OprScreen() {
         onRequestClose={() => setLinkReserveModal(null)}
       >
         <View style={styles.modalOverlay}>
-          <View style={[styles.inviteSheet, { maxHeight: '75%' }]}>
+          <View style={[styles.inviteSheet, { maxHeight: '75%', paddingBottom: bottomInset + 16 }]}>
             <View style={styles.modalHandle} />
             <Text style={styles.inviteTitle}>{t('oprScreen.linkExistingReserve')}</Text>
             <Text style={[styles.label, { marginBottom: 10 }]}>{t('oprScreen.selectReserveForLot')}</Text>
@@ -1767,7 +1772,7 @@ export default function OprScreen() {
         <View style={styles.modalOverlay}>
           <ScrollView
             style={styles.modalScrollWrap}
-            contentContainerStyle={styles.modalSheet}
+            contentContainerStyle={[styles.modalSheet, { paddingBottom: bottomInset + 16 }]}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
@@ -1998,7 +2003,7 @@ const styles = StyleSheet.create({
   oprStatSep: { color: C.border, fontSize: 14 },
 
   itemsList: { gap: 1, marginBottom: 10, backgroundColor: C.bg, borderRadius: 10, overflow: 'hidden', borderWidth: 1, borderColor: C.border },
-  itemRow: {
+  itemRow: { flexWrap: 'wrap',
     flexDirection: 'row', alignItems: 'center', gap: 10,
     paddingVertical: 9, paddingHorizontal: 12,
     backgroundColor: C.surface,
@@ -2069,7 +2074,7 @@ const styles = StyleSheet.create({
   inviteOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end', alignItems: 'center' },
   inviteSheet: { backgroundColor: C.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20, paddingBottom: 40, width: '100%', maxWidth: 640 },
   inviteTitle: { fontSize: 17, fontFamily: 'Inter_700Bold', color: C.text, marginBottom: 14 },
-  inviteActions: { flexDirection: 'row', gap: 10, marginTop: 8 },
+  inviteActions: { flexWrap: 'wrap', flexDirection: 'row', gap: 10, marginTop: 8 },
 
   modalActions: { flexDirection: 'row', gap: 10 },
   modalCancelBtn: { flex: 1, alignItems: 'center', paddingVertical: 13, borderRadius: 12, borderWidth: 1, borderColor: C.border },
@@ -2172,9 +2177,9 @@ const styles = StyleSheet.create({
   suiviBadgePending: { backgroundColor: C.bg },
   suiviBadgeText: { fontSize: 10, fontFamily: 'Inter_600SemiBold' },
 
-  statusBtnGroup: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  statusBtnGroup: { flexWrap: 'wrap', flexDirection: 'row', alignItems: 'center', gap: 4 },
   statusBtn: {
-    width: 30, height: 30, borderRadius: 8,
+    width: 48, height: 48, borderRadius: 14,
     alignItems: 'center', justifyContent: 'center',
     borderWidth: 1.5, borderColor: C.border, backgroundColor: C.bg,
   },
@@ -2204,7 +2209,7 @@ const styles = StyleSheet.create({
   },
   addLotRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
   addLotBtn: {
-    width: 38, height: 38, borderRadius: 9,
+    width: 48, height: 48, borderRadius: 14,
     alignItems: 'center', justifyContent: 'center',
     borderWidth: 1.5, borderColor: C.primary, backgroundColor: C.primaryBg,
   },
@@ -2229,7 +2234,7 @@ const styles = StyleSheet.create({
   participantAbsent: { backgroundColor: C.openBg, color: C.open },
   addParticipantRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: C.border },
   addParticipantBtn: {
-    width: 36, height: 36, borderRadius: 9,
+    width: 48, height: 48, borderRadius: 14,
     alignItems: 'center', justifyContent: 'center',
     backgroundColor: C.primaryBg, borderWidth: 1, borderColor: C.primary + '40',
   },

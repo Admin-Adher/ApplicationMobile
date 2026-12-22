@@ -25,6 +25,9 @@ const STATUSES = [
 interface FiltersSheetProps {
   visible: boolean;
   onClose: () => void;
+  onApply?: () => void;
+  buildingLabel?: (id: string) => string;
+  levelLabel?: (id: string) => string;
   statusFilter: string;
   onStatusFilterChange: (s: string) => void;
   buildings: string[];
@@ -63,7 +66,7 @@ function FilterFooter({ label, onApply }: { label: string; onApply: () => void }
 }
 
 export default function FiltersSheet({
-  visible, onClose,
+  visible, onClose, onApply = onClose, buildingLabel = id => id, levelLabel = id => id,
   statusFilter, onStatusFilterChange,
   buildings, selectedBuilding, onBuildingChange,
   planLevels, selectedLevel, onLevelChange,
@@ -193,10 +196,10 @@ export default function FiltersSheet({
                         accessibilityRole="button"
                         accessibilityState={{ selected: selectedBuilding === b }}
                         onPress={() => onBuildingChange(b)}
-                        accessibilityLabel={`${t('plansUi.building')} · ${b}`}
+                        accessibilityLabel={`${t('plansUi.building')} · ${buildingLabel(b)}`}
                       >
                         <Ionicons name="business-outline" size={12} color={selectedBuilding === b ? '#fff' : C.textSub} />
-                        <Text style={[styles.chipText, selectedBuilding === b && styles.chipTextActive]} numberOfLines={1}>{b}</Text>
+                        <Text style={[styles.chipText, selectedBuilding === b && styles.chipTextActive]} numberOfLines={1}>{buildingLabel(b)}</Text>
                       </TouchableOpacity>
                     ))}
                   </View>
@@ -204,7 +207,7 @@ export default function FiltersSheet({
               </View>
             )}
 
-            {planLevels.length >= 2 && (
+            {(planLevels.length >= 2 || selectedLevel !== 'all') && (
               <View style={styles.section}>
                 <View style={styles.sectionHeader}>
                   <Ionicons name="layers-outline" size={13} color={C.textSub} />
@@ -228,7 +231,7 @@ export default function FiltersSheet({
                         accessibilityState={{ selected: selectedLevel === lvl }}
                         onPress={() => onLevelChange(lvl)}
                       >
-                        <Text style={[styles.chipText, selectedLevel === lvl && styles.tintedTextActive]}>{lvl}</Text>
+                        <Text style={[styles.chipText, selectedLevel === lvl && styles.tintedTextActive]}>{levelLabel(lvl)}</Text>
                       </TouchableOpacity>
                     ))}
                   </View>
@@ -342,7 +345,7 @@ export default function FiltersSheet({
 
           </ScrollView>
 
-          <FilterFooter label={t('plansUi.apply')} onApply={onClose} />
+          <FilterFooter label={t('plansUi.apply')} onApply={onApply} />
         </SafeAreaView>
       </SafeAreaProvider>
     </Modal>

@@ -171,6 +171,9 @@ export interface PdfPlanViewerProps {
   onPinFocus?: (reserveId: string | null) => void;
   canAnnotate: boolean;
   canCreate: boolean;
+  reserveFab?: boolean;
+  placing?: boolean;
+  onAnnotatingChange?: (active: boolean) => void;
   canMovePins?: boolean;
   pinSize?: number;
   onZoomChange?: (zoom: number) => void;
@@ -297,7 +300,7 @@ function buildMobileHtml(
       planX: r.planX,
       planY: r.planY,
       color: getReservePinColor(r, companies),
-      num: pinMap.get(r.id) ?? '…',
+      num: r.id === '__draft_reserve_pin__' ? '+' : pinMap.get(r.id) ?? '…',
       size: Math.max(8, Math.round(pinSize * (pinSizes[r.id] ?? 1.0))),
     }));
 
@@ -1289,7 +1292,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   planUri, planId, annotations, onAnnotationsChange,
   reserves, ghostReserves = [], pinNumberMap, pinSizes = {}, focusedPinId,
   onReserveSelect, onPlanTap, onPinMove, onPinFocus,
-  canAnnotate, canCreate, canMovePins = true, pinSize = 22, onZoomChange, isImagePlan = false, onReady,
+  canAnnotate, canCreate, reserveFab = false, placing = false, onAnnotatingChange, canMovePins = true, pinSize = 22, onZoomChange, isImagePlan = false, onReady,
   companies = [],
 }, ref) {
   const { t } = useTranslation();
@@ -1548,6 +1551,14 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   }, [planUri, planId, isImagePlan, isLocalUri, isRemoteUri, forcedInlineLocalUri]);
 
   const [mode, setMode] = useState<'view' | 'annotate'>('view');
+  useEffect(() => {
+    if (placing || !canAnnotate) setMode('view');
+  }, [placing, canAnnotate]);
+  useEffect(() => {
+    if (mode !== 'annotate' || !onAnnotatingChange) return;
+    onAnnotatingChange(true);
+    return () => onAnnotatingChange(false);
+  }, [mode, onAnnotatingChange]);
   const [tool, setTool] = useState<PlanDrawingTool>('pen');
   const [color, setColor] = useState('#EF4444');
   const [sw, setSw] = useState(3);
@@ -1625,7 +1636,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
       .map(r => ({
         id: r.id, planX: r.planX, planY: r.planY,
         color: getReservePinColor(r, companies),
-        num: pinNumberMap.get(r.id) ?? '…',
+        num: r.id === '__draft_reserve_pin__' ? '+' : pinNumberMap.get(r.id) ?? '…',
         size: Math.max(8, Math.round(pinSize * (pinSizes[r.id] ?? 1.0))),
       }));
     const ghostData = ghostReserves
@@ -1888,7 +1899,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
 
       <View style={mob.barWrap}>
         {mode !== 'annotate' ? (
-          <View style={mob.barRow}>
+          <View style={[mob.barRow, reserveFab && { paddingRight: 80 }]}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={mob.viewControlsScroll} contentContainerStyle={mob.viewControlsContent}>
           {pageCount > 1 && (
             <View style={mob.pageNav}>
@@ -1930,7 +1941,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
             </TouchableOpacity>
           </View>
           </ScrollView>
-          {canAnnotate && (
+          {canAnnotate && !placing && (
             <TouchableOpacity
               style={mob.modeBtn}
               onPress={() => {
@@ -2112,7 +2123,7 @@ const mob = StyleSheet.create({
   widthSample: { width: 50, borderRadius: 3 },
 });
 
-const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function WebViewerInner({ planUri, planId, annotations, onAnnotationsChange, reserves, ghostReserves = [], pinNumberMap, pinSizes = {}, focusedPinId, onReserveSelect, onPlanTap, onPinMove, onPinFocus, canAnnotate, canCreate, canMovePins = true, pinSize = 22, onZoomChange, isImagePlan = false, onReady, companies = [] }, ref) {
+const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function WebViewerInner({ planUri, planId, annotations, onAnnotationsChange, reserves, ghostReserves = [], pinNumberMap, pinSizes = {}, focusedPinId, onReserveSelect, onPlanTap, onPinMove, onPinFocus, canAnnotate, canCreate, reserveFab = false, placing = false, onAnnotatingChange, canMovePins = true, pinSize = 22, onZoomChange, isImagePlan = false, onReady, companies = [] }, ref) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
@@ -2130,6 +2141,14 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
   const [ch, setCh] = useState(0);
 
   const [mode, setMode] = useState<'view' | 'annotate'>('view');
+  useEffect(() => {
+    if (placing || !canAnnotate) setMode('view');
+  }, [placing, canAnnotate]);
+  useEffect(() => {
+    if (mode !== 'annotate' || !onAnnotatingChange) return;
+    onAnnotatingChange(true);
+    return () => onAnnotatingChange(false);
+  }, [mode, onAnnotatingChange]);
   const [tool, setTool] = useState<PlanDrawingTool>('pen');
   const [color, setColor] = useState('#EF4444');
   const [sw, setSw] = useState(3);
@@ -2954,7 +2973,7 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
             })}
             {cw > 0 && pinsOnPage.map(r => {
               const col = getReservePinColor(r, companies);
-              const num = pinNumberMap.get(r.id) ?? '…';
+              const num = r.id === '__draft_reserve_pin__' ? '+' : pinNumberMap.get(r.id) ?? '…';
               const sz = Math.max(8, Math.round(pinSize * (pinSizes[r.id] ?? 1.0)));
               const isFocused = focusedPinId === r.id;
               return (
@@ -3014,7 +3033,9 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
 
       <View style={s.barWrap}>
         {/* Row 1: navigation + zoom + mode toggle */}
-        <View style={s.barRow}>
+        <View style={[s.barRow, reserveFab && { paddingRight: 80 }]}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={mob.viewControlsScroll}
+            contentContainerStyle={mob.viewControlsContent}>
           {pageCount > 1 && (
             <View style={s.pageNav}>
               <TouchableOpacity style={[s.ib, page === 1 && s.ibOff]} onPress={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1}>
@@ -3027,12 +3048,12 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
             </View>
           )}
           <View style={s.zoomRow}>
-            <TouchableOpacity style={[s.ib, !viewerReady && s.ibOff]} disabled={!viewerReady} onPress={() => doZoom(1 / 1.3)}><Ionicons name="remove" size={15} color={viewerReady ? C.text : C.textMuted} /></TouchableOpacity>
-            <TouchableOpacity style={[s.ib, !viewerReady && s.ibOff]} disabled={!viewerReady} onPress={resetView}><Ionicons name="scan-outline" size={13} color={viewerReady ? C.text : C.textMuted} /></TouchableOpacity>
-            <TouchableOpacity style={[s.ib, !viewerReady && s.ibOff]} disabled={!viewerReady} onPress={() => doZoom(1.3)}><Ionicons name="add" size={15} color={viewerReady ? C.text : C.textMuted} /></TouchableOpacity>
+            <TouchableOpacity style={[s.ib, !viewerReady && s.ibOff]} disabled={!viewerReady} accessibilityRole="button" accessibilityLabel={t('plansScreen.a11y.zoomOut')} onPress={() => doZoom(1 / 1.3)}><Ionicons name="remove" size={15} color={viewerReady ? C.text : C.textMuted} /></TouchableOpacity>
+            <TouchableOpacity style={[s.ib, !viewerReady && s.ibOff]} disabled={!viewerReady} accessibilityRole="button" accessibilityLabel={t('plansScreen.a11y.resetZoom')} onPress={resetView}><Ionicons name="scan-outline" size={13} color={viewerReady ? C.text : C.textMuted} /></TouchableOpacity>
+            <TouchableOpacity style={[s.ib, !viewerReady && s.ibOff]} disabled={!viewerReady} accessibilityRole="button" accessibilityLabel={t('plansScreen.a11y.zoomIn')} onPress={() => doZoom(1.3)}><Ionicons name="add" size={15} color={viewerReady ? C.text : C.textMuted} /></TouchableOpacity>
           </View>
-          <View style={{ flex: 1 }} />
-          {canAnnotate && (
+          </ScrollView>
+          {canAnnotate && !placing && (
             <TouchableOpacity
               style={[s.modeBtn, mode === 'annotate' && s.modeBtnOn, !viewerReady && s.ibOff]}
               disabled={!viewerReady}
@@ -3058,17 +3079,17 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
               ))}
             </ScrollView>
             <View style={s.annActions}>
-              <TouchableOpacity style={s.colorBtn} onPress={() => { setShowPalette(v => !v); setShowWidths(false); }}>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('photoAnnotator.colorLabel') + " " + t(paletteAccessibilityKey(color))} style={s.colorBtn} onPress={() => { setShowPalette(v => !v); setShowWidths(false); }}>
                 <View style={[s.colorDot, { backgroundColor: color }]} />
               </TouchableOpacity>
-              <TouchableOpacity style={s.widthBtn} onPress={() => { setShowWidths(v => !v); setShowPalette(false); }}>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('photoAnnotator.strokeLabel') + " " + t(strokeWidthAccessibilityKey(sw))} style={s.widthBtn} onPress={() => { setShowWidths(v => !v); setShowPalette(false); }}>
                 <View style={[s.widthLine, { height: sw + 2, backgroundColor: color }]} />
               </TouchableOpacity>
               <View style={s.sep} />
-              <TouchableOpacity style={[s.ib, !undos.length && s.ibOff]} onPress={undo} disabled={!undos.length}>
+              <TouchableOpacity style={[s.ib, !undos.length && s.ibOff]} accessibilityRole="button" accessibilityLabel={t('pdfPlanViewer.undo')} onPress={undo} disabled={!undos.length}>
                 <Ionicons name="arrow-undo" size={13} color={!undos.length ? C.textMuted : C.text} />
               </TouchableOpacity>
-              <TouchableOpacity style={[s.ib, !draws.length && s.ibOff]} onPress={clearAll} disabled={!draws.length}>
+              <TouchableOpacity style={[s.ib, !draws.length && s.ibOff]} accessibilityRole="button" accessibilityLabel={t('pdfPlanViewer.clearPage')} onPress={clearAll} disabled={!draws.length}>
                 <Ionicons name="trash-outline" size={13} color={!draws.length ? C.textMuted : '#EF4444'} />
               </TouchableOpacity>
             </View>
@@ -3079,7 +3100,7 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
       {showPalette && mode === 'annotate' && (
         <View style={s.palette}>
           {PALETTE.map(c => (
-            <TouchableOpacity key={c} style={[s.palSwatch, { backgroundColor: c }, color === c && s.palSwatchOn]}
+            <TouchableOpacity key={c} accessibilityRole="button" accessibilityLabel={t('photoAnnotator.colorLabel') + " " + t(paletteAccessibilityKey(c))} style={[s.palSwatch, { backgroundColor: c }, color === c && s.palSwatchOn]}
               onPress={() => { setColor(c); setShowPalette(false); }}>
               {color === c && <Ionicons name="checkmark" size={11} color={c === '#FFFFFF' ? '#000' : '#fff'} />}
             </TouchableOpacity>
@@ -3090,7 +3111,7 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
       {showWidths && mode === 'annotate' && (
         <View style={s.widthPanel}>
           {WIDTHS.map(w => (
-            <TouchableOpacity key={w} style={[s.widthRow, sw === w && s.widthRowOn]} onPress={() => { setSw(w); setShowWidths(false); }}>
+            <TouchableOpacity key={w} accessibilityRole="button" accessibilityLabel={t('photoAnnotator.strokeLabel') + " " + t(strokeWidthAccessibilityKey(w))} style={[s.widthRow, sw === w && s.widthRowOn]} onPress={() => { setSw(w); setShowWidths(false); }}>
               <View style={[s.widthSample, { height: w + 2, backgroundColor: color }]} />
             </TouchableOpacity>
           ))}
@@ -3110,7 +3131,7 @@ const s = StyleSheet.create({
   barRow: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 5 },
   annBar: { flexDirection: 'row', alignItems: 'center', borderTopWidth: 1, borderTopColor: C.border, paddingVertical: 4, paddingLeft: 6, paddingRight: 6 },
   toolScroll: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingRight: 6 },
-  toolChip: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
+  toolChip: { justifyContent: 'center', minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
   toolChipOn: { backgroundColor: C.primary, borderColor: C.primary },
   toolChipLbl: { fontSize: 11, fontFamily: 'Inter_500Medium', color: C.textSub },
   toolChipLblOn: { color: '#fff' },
@@ -3118,22 +3139,22 @@ const s = StyleSheet.create({
   pageNav: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   pageLabel: { fontSize: 11, fontFamily: 'Inter_500Medium', color: C.textSub, paddingHorizontal: 3 },
   zoomRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  ib: { width: 27, height: 27, borderRadius: 6, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface2 },
+  ib: { width: 48, height: 48, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface2 },
   ibOff: { opacity: 0.35 },
-  modeBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8, borderWidth: 1.5, borderColor: C.primary },
+  modeBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8, borderWidth: 1.5, borderColor: C.primary },
   modeBtnOn: { backgroundColor: C.primary },
   modeTxt: { fontSize: 11, fontFamily: 'Inter_600SemiBold', color: C.primary },
   modeTxtOn: { color: '#fff' },
   sep: { width: 1, height: 18, backgroundColor: C.border, marginHorizontal: 2 },
-  colorBtn: { width: 30, height: 30, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
+  colorBtn: { width: 48, height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
   colorDot: { width: 17, height: 17, borderRadius: 9, borderWidth: 1.5, borderColor: C.border },
-  widthBtn: { width: 30, height: 30, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface2, paddingHorizontal: 4, borderWidth: 1, borderColor: C.border },
+  widthBtn: { width: 48, height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface2, paddingHorizontal: 4, borderWidth: 1, borderColor: C.border },
   widthLine: { width: 18, borderRadius: 3 },
-  palette: { position: 'absolute' as any, bottom: 82, left: 8, flexDirection: 'row', gap: 6, backgroundColor: C.surface, borderRadius: 12, borderWidth: 1, borderColor: C.border, padding: 8, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.18, shadowRadius: 8, elevation: 8, zIndex: 100 },
-  palSwatch: { width: 26, height: 26, borderRadius: 13, borderWidth: 2, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
+  palette: { position: 'absolute' as any, bottom: 64, left: 8, right: 8, flexWrap: 'wrap', flexDirection: 'row', gap: 6, backgroundColor: C.surface, borderRadius: 12, borderWidth: 1, borderColor: C.border, padding: 8, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.18, shadowRadius: 8, elevation: 8, zIndex: 100 },
+  palSwatch: { width: 48, height: 48, borderRadius: 24, borderWidth: 2, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
   palSwatchOn: { borderColor: C.text },
-  widthPanel: { position: 'absolute' as any, bottom: 82, left: 8, backgroundColor: C.surface, borderRadius: 12, borderWidth: 1, borderColor: C.border, padding: 6, gap: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.15, shadowRadius: 8, elevation: 8, zIndex: 100, minWidth: 80 },
-  widthRow: { paddingVertical: 8, paddingHorizontal: 10, borderRadius: 6, alignItems: 'center' },
+  widthPanel: { position: 'absolute' as any, bottom: 64, left: 8, backgroundColor: C.surface, borderRadius: 12, borderWidth: 1, borderColor: C.border, padding: 6, gap: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.15, shadowRadius: 8, elevation: 8, zIndex: 100, minWidth: 80 },
+  widthRow: { justifyContent: 'center', minHeight: 48, paddingVertical: 8, paddingHorizontal: 10, borderRadius: 6, alignItems: 'center' },
   widthRowOn: { backgroundColor: C.primaryBg },
   widthSample: { width: 50, borderRadius: 3 },
 });

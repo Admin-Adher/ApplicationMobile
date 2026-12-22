@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, Platform,
   ActivityIndicator, Linking, Modal, TextInput, Alert, KeyboardAvoidingView,
@@ -48,9 +49,10 @@ const SECURITY_ITEMS = [
 
 export default function SubscriptionScreen() {
   const { t } = useTranslation();
+  const bottomInset = useBottomNavigationInset();
   const insets = useSafeAreaInsets();
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
-  const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
+  const bottomPad = Platform.OS === 'web' ? 34 : bottomInset;
   const router = useRouter();
   const [slugCopied, setSlugCopied] = useState(false);
   const [createModal, setCreateModal] = useState(false);
@@ -413,7 +415,7 @@ export default function SubscriptionScreen() {
           style={{ flex: 1 }}
         >
           <View style={styles.modalOverlay}>
-            <View style={styles.modalSheet}>
+          <ScrollView keyboardShouldPersistTaps="handled" style={{ flexGrow: 0, maxHeight: '94%' }} contentContainerStyle={[styles.modalSheet, { paddingBottom: bottomPad + 16 }]}>
               <View style={styles.modalHeader}>
                 <View style={styles.modalTitleRow}>
                   <View style={styles.modalIconWrap}>
@@ -477,7 +479,7 @@ export default function SubscriptionScreen() {
                   </>
                 )}
               </TouchableOpacity>
-            </View>
+          </ScrollView>
           </View>
         </KeyboardAvoidingView>
       </Modal>

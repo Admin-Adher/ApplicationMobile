@@ -1,7 +1,7 @@
+import { FieldAction } from '@/components/FieldActions';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, RefreshControl,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useState, useMemo, useCallback } from 'react';
 import { useRouter } from 'expo-router';
@@ -58,7 +58,6 @@ type FilterSeverity = IncidentSeverity | 'all';
 type FilterStatus = IncidentStatus | 'all';
 
 export default function IncidentsScreen() {
-  const insets = useSafeAreaInsets();
   const router = useRouter();
   const { t } = useTranslation();
   const { permissions, user } = useAuth();
@@ -97,7 +96,7 @@ export default function IncidentsScreen() {
 
   if (user?.role === 'sous_traitant') {
     return (
-      <View style={[styles.container, { paddingBottom: insets.bottom }]}>
+      <View style={styles.container}>
         <Header title={t('incidentsScreen.title')} showBack />
         <View style={styles.empty}>
           <Ionicons name="lock-closed-outline" size={48} color={C.textMuted} />
@@ -133,7 +132,7 @@ export default function IncidentsScreen() {
   }
 
   return (
-    <View style={[styles.container, { paddingBottom: insets.bottom }]}>
+    <View style={styles.container}>
       <Header
         title={t('incidentsScreen.title')}
         subtitle={t('incidentsScreen.subtitleUnresolved', { count: openCount })}
@@ -335,17 +334,11 @@ export default function IncidentsScreen() {
             );
           })
         )}
-        <View style={{ height: 96 }} />
+        <View style={{ height: 116 }} />
       </ScrollView>
 
       {permissions.canCreate && (
-        <TouchableOpacity
-          style={[styles.fab, { bottom: Math.max(insets.bottom + 72, 80) }]}
-          onPress={() => router.push('/incident/new' as any)}
-          activeOpacity={0.85}
-        >
-          <Ionicons name="add" size={28} color="#fff" />
-        </TouchableOpacity>
+          <FieldAction label={t('controls.reportIncident')} onPress={() => router.push('/incident/new' as any)} />
       )}
       </PageContainer>
     </View>
@@ -432,10 +425,4 @@ const styles = StyleSheet.create({
   },
   createReserveBtnText: { fontSize: 12, fontFamily: 'Inter_600SemiBold', color: C.open },
 
-  fab: {
-    position: 'absolute', right: 20,
-    width: 56, height: 56, borderRadius: 28,
-    backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center',
-    ...({ boxShadow: '0 4px 12px rgba(0,0,0,0.2)' } as any),
-  },
 });

@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, Alert, Image, KeyboardAvoidingView, Linking, Platform, ScrollView,
@@ -7,7 +8,6 @@ import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import Header from '@/components/Header';
 import { InventoryLocationScanModal } from '@/components/inventory/InventoryLocationScanModal';
@@ -74,7 +74,7 @@ function Chip({ selected, label, onPress }: { selected: boolean; label: string; 
 
 export default function InventoryMovementScreen() {
   const router = useRouter();
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomNavigationInset();
   const copy = useInventoryCopy();
   const { i18n } = useTranslation();
   const params = useLocalSearchParams<{
@@ -430,7 +430,7 @@ export default function InventoryMovementScreen() {
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <Header title={mode === 'in' ? copy.newEntry : copy.newExit} subtitle={activeChantier?.name} showBack backFallback="/inventory" />
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 110 }]} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomInset + 110 }]} keyboardShouldPersistTaps="handled">
         <View style={[styles.modeBanner, { backgroundColor: mode === 'in' ? C.closedBg : C.openBg }]}>
           <Ionicons name={mode === 'in' ? 'arrow-down-circle' : 'arrow-up-circle'} size={24} color={mode === 'in' ? C.closed : C.open} />
           <Text style={[styles.modeText, { color: mode === 'in' ? C.closed : C.open }]}>{mode === 'in' ? copy.entry : copy.exit}</Text>
@@ -672,7 +672,7 @@ export default function InventoryMovementScreen() {
           <Field label={copy.comment} optional={copy.optional}><TextInput style={[styles.input, styles.textArea]} value={comment} onChangeText={setComment} placeholder={copy.comment} placeholderTextColor={C.textMuted} multiline textAlignVertical="top" /></Field>
         </View>
       </ScrollView>
-      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 10) }]}>
+      <View style={[styles.footer, { paddingBottom: bottomInset + 12 }]}>
         <TouchableOpacity style={[styles.submitButton, { backgroundColor: mode === 'in' ? C.closed : C.open }, submitting && styles.disabled]} onPress={handleSubmit} disabled={submitting} activeOpacity={0.82}>
           {submitting ? <ActivityIndicator color="#fff" /> : <><Ionicons name="checkmark-circle" size={22} color="#fff" /><Text style={styles.submitText}>{mode === 'in' ? copy.validateEntry : copy.validateExit}</Text></>}
         </TouchableOpacity>
@@ -757,7 +757,7 @@ const styles = StyleSheet.create({
   lookupLink: { borderRadius: 9, backgroundColor: '#fff', paddingHorizontal: 9, paddingVertical: 7 },
   lookupLinkText: { color: C.primary, fontFamily: 'Inter_600SemiBold', fontSize: 9 },
   photoButton: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: C.border, borderRadius: 12, padding: 8 }, photoPreview: { width: 48, height: 48, borderRadius: 9 }, photoPlaceholder: { width: 48, height: 48, borderRadius: 9, backgroundColor: C.primaryBg, alignItems: 'center', justifyContent: 'center' }, photoButtonText: { flex: 1, color: C.primary, fontFamily: 'Inter_600SemiBold', fontSize: 12 },
-  quantityRow: { flexDirection: 'row', alignItems: 'center', gap: 7 }, stockSummary: { flex: 1, minWidth: 65, backgroundColor: C.surface2, borderRadius: 12, padding: 9, alignItems: 'center' }, stockSummaryDanger: { backgroundColor: C.openBg }, stockSummaryLabel: { color: C.textSub, fontFamily: 'Inter_500Medium', fontSize: 8, textTransform: 'uppercase', textAlign: 'center' }, stockSummaryValue: { color: C.primary, fontFamily: 'Inter_700Bold', fontSize: 20, marginTop: 2 }, quantityStepper: { flexDirection: 'row', alignItems: 'center', gap: 4 }, stepperBtn: { width: 36, height: 44, borderRadius: 11, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center' }, quantityInput: { width: 64, height: 56, borderRadius: 13, borderWidth: 2, borderColor: C.primary, backgroundColor: '#fff', color: C.text, fontFamily: 'Inter_700Bold', fontSize: 22, textAlign: 'center' }, inputDanger: { borderColor: C.open, color: C.open },
+  quantityRow: { flexWrap: 'wrap', flexDirection: 'row', alignItems: 'center', gap: 7 }, stockSummary: { flex: 1, minWidth: 65, backgroundColor: C.surface2, borderRadius: 12, padding: 9, alignItems: 'center' }, stockSummaryDanger: { backgroundColor: C.openBg }, stockSummaryLabel: { color: C.textSub, fontFamily: 'Inter_500Medium', fontSize: 8, textTransform: 'uppercase', textAlign: 'center' }, stockSummaryValue: { color: C.primary, fontFamily: 'Inter_700Bold', fontSize: 20, marginTop: 2 }, quantityStepper: { flexDirection: 'row', alignItems: 'center', gap: 4 }, stepperBtn: { width: 48, height: 48, borderRadius: 14, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center' }, quantityInput: { width: 64, height: 56, borderRadius: 13, borderWidth: 2, borderColor: C.primary, backgroundColor: '#fff', color: C.text, fontFamily: 'Inter_700Bold', fontSize: 22, textAlign: 'center' }, inputDanger: { borderColor: C.open, color: C.open },
   warningBox: { flexDirection: 'row', gap: 9, alignItems: 'flex-start', borderRadius: 12, backgroundColor: C.openBg, padding: 11 }, warningTitle: { color: C.open, fontFamily: 'Inter_700Bold', fontSize: 12 }, warningText: { color: C.open, fontFamily: 'Inter_400Regular', fontSize: 10, marginTop: 2 }, checkRow: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingVertical: 3 }, checkText: { flex: 1, color: C.open, fontFamily: 'Inter_500Medium', fontSize: 12 },
   chips: { gap: 7, paddingRight: 8 }, chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 8 }, chip: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 22, borderWidth: 1, borderColor: C.border, backgroundColor: C.surface }, chipSelected: { borderColor: C.primary, backgroundColor: C.primaryBg }, chipText: { color: C.textSub, fontFamily: 'Inter_500Medium', fontSize: 11 }, chipTextSelected: { color: C.primary, fontFamily: 'Inter_600SemiBold' },
   textArea: { minHeight: 84, paddingTop: 12 },

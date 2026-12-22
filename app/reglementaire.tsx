@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import {
   View, Text, StyleSheet, SectionList, TouchableOpacity, Modal,
   TextInput, Platform, TouchableWithoutFeedback, ScrollView, KeyboardAvoidingView,
@@ -42,6 +43,7 @@ function getTypeInfo(type: RegDocType) {
 
 export default function ReglementaireScreen() {
   const { t } = useTranslation();
+  const bottomInset = useBottomNavigationInset();
   const router = useRouter();
   const { focusDocumentId } = useLocalSearchParams<{ focusDocumentId?: string }>();
   const { user, permissions } = useAuth();
@@ -300,7 +302,7 @@ export default function ReglementaireScreen() {
           <TouchableWithoutFeedback onPress={closeModal}>
             <View style={StyleSheet.absoluteFill} />
           </TouchableWithoutFeedback>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, { paddingBottom: bottomInset + 16 }]}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>{editTarget ? t('regulatory.editDocument') : t('regulatory.newDocument')}</Text>
               <TouchableOpacity onPress={closeModal}>
@@ -308,7 +310,7 @@ export default function ReglementaireScreen() {
               </TouchableOpacity>
             </View>
 
-            <ScrollView showsVerticalScrollIndicator={false}>
+            <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
               <Text style={styles.fieldLabel}>{t('regulatory.documentType')}</Text>
               <View style={styles.typeGrid}>
                 {DOC_TYPES.map(docType => (

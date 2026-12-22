@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { usePathname } from 'expo-router';
-import { Animated, View, Text, StyleSheet, Platform, useWindowDimensions } from 'react-native';
+import { Animated, View, Text, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -12,8 +11,6 @@ export default function OfflineBanner() {
   const { t } = useTranslation();
   const { isOnline, queueCount } = useNetwork();
   const insets = useSafeAreaInsets();
-  const pathname = usePathname();
-  const { width } = useWindowDimensions();
   const translateY = useRef(new Animated.Value(60)).current;
   const wasOffline = useRef(false);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -37,7 +34,7 @@ export default function OfflineBanner() {
       toValue: 60,
       duration: 300,
       useNativeDriver: true,
-    }).start(() => onDone?.());
+    }).start(({ finished }) => { if (finished) onDone?.(); });
   };
 
   // ── Connectivity transition effect ────────────────────────────────────────
@@ -102,14 +99,6 @@ export default function OfflineBanner() {
     };
   }, [queueCount]);
 
-  const isTablet = width >= 768;
-  const isTabsRoute =
-    pathname === '/' ||
-    pathname === '/index' ||
-    pathname.startsWith('/(tabs)') ||
-    ['/plans', '/reserves', '/messages', '/more', '/incidents', '/equipes', '/admin'].some(route => pathname === route || pathname.startsWith(`${route}/`));
-  const tabBarOffset = !isTablet && isTabsRoute ? (Platform.OS === 'web' ? 90 : 84) : 0;
-  const bottomPad = (Platform.OS === 'web' ? 16 : insets.bottom + 8) + tabBarOffset;
 
   const bannerColor = showReconnect
     ? '#10B981'
@@ -142,7 +131,7 @@ export default function OfflineBanner() {
   return (
     <>
       {!isSupabaseConfigured && (
-        <View style={[styles.demoWrapper, { bottom: visible ? bottomPad + 52 : bottomPad, pointerEvents: 'none' } as any]}>
+        <View style={[styles.demoWrapper, { paddingBottom: visible ? 4 : insets.bottom + 4, pointerEvents: 'none' } as any]}>
           <View style={styles.demoBanner}>
             <Ionicons name="flask-outline" size={13} color="#7C3AED" />
             <Text style={styles.demoText}>{t('offlineBanner.demo')}</Text>
@@ -151,7 +140,7 @@ export default function OfflineBanner() {
       )}
       {visible && (
         <Animated.View
-          style={[styles.wrapper, { bottom: bottomPad, transform: [{ translateY }], pointerEvents: 'none' as any }]}
+          style={[styles.wrapper, { paddingBottom: insets.bottom + 4, opacity: translateY.interpolate({ inputRange: [0, 60], outputRange: [1, 0], extrapolate: 'clamp' }), pointerEvents: 'none' as any }]}
         >
           <View style={[styles.banner, bannerStyle]}>
             <Ionicons name={bannerIcon as any} size={16} color={bannerColor} />
@@ -167,17 +156,14 @@ export default function OfflineBanner() {
 
 const styles = StyleSheet.create({
   wrapper: {
-    position: 'absolute',
-    left: 12,
-    right: 12,
-    zIndex: 9998,
+    paddingHorizontal: 10,
   },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     borderRadius: 12,
-    paddingVertical: 10,
+    paddingVertical: 6,
     paddingHorizontal: 14,
     borderWidth: 1,
   },
@@ -199,10 +185,7 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter_500Medium',
   },
   demoWrapper: {
-    position: 'absolute',
-    left: 12,
-    right: 12,
-    zIndex: 9997,
+    paddingHorizontal: 10,
   },
   demoBanner: {
     flexDirection: 'row',

@@ -1,8 +1,10 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
+import { ChoiceSheet } from '@/components/FieldActions';
 import { MESSAGE_REACTION_CHOICES } from '@/lib/messageReactions';
 import { messageDateLabel as formatTimestampLabel, messageDateKey as getDateFromTimestamp } from '@/lib/messageTimestamp';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, Alert,
-  Modal, Platform, ActivityIndicator, Animated, KeyboardAvoidingView,
+  Modal, Keyboard, Platform, ActivityIndicator, Animated, KeyboardAvoidingView,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -160,6 +162,8 @@ function selectChannelMessagesForRender(
 export default function ChannelScreen() {
   const { t, i18n } = useTranslation();
   const insets = useSafeAreaInsets();
+  const bottomInset = useBottomNavigationInset();
+  const [addVisible, setAddVisible] = useState(false);
   const {
     id: channelId, name: channelName, color: channelColor, icon: channelIcon,
     isDM, isGroup, members: membersParam, readOnly,
@@ -796,7 +800,7 @@ export default function ChannelScreen() {
     <View style={styles.container}>
       {/* ── HEADER ── */}
       <View style={[styles.header, { paddingTop: Platform.OS === 'web' ? 16 : insets.top + 8 }]}>
-        <TouchableOpacity onPress={handleBack} style={styles.backBtn}>
+        <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('common.back')} onPress={handleBack} style={styles.backBtn}>
           <Ionicons name="chevron-back" size={22} color={C.text} />
         </TouchableOpacity>
         {isDMChannel ? (
@@ -829,15 +833,15 @@ export default function ChannelScreen() {
         </View>
         <View style={styles.headerActions}>
           {pinnedMessages.length > 0 && (
-            <TouchableOpacity style={styles.headerBtn} onPress={() => setPinnedModalVisible(true)}>
+            <TouchableOpacity style={styles.headerBtn} accessibilityRole="button" accessibilityLabel={t('channel.pinnedMessage')} onPress={() => setPinnedModalVisible(true)}>
               <Ionicons name="pin" size={16} color={C.waiting} />
               <Text style={styles.headerBtnCount}>{pinnedMessages.length}</Text>
             </TouchableOpacity>
           )}
-          <TouchableOpacity style={styles.headerBtn} onPress={() => { setSearchMode(!searchMode); setSearchQuery(''); }}>
+          <TouchableOpacity style={styles.headerBtn} accessibilityRole="button" accessibilityLabel={t('controls.search')} onPress={() => { setSearchMode(!searchMode); setSearchQuery(''); }}>
             <Ionicons name={searchMode ? 'close' : 'search'} size={18} color={searchMode ? C.open : C.text} />
           </TouchableOpacity>
-          <TouchableOpacity style={styles.headerBtn} onPress={() => setMembersVisible(true)}>
+          <TouchableOpacity style={styles.headerBtn} accessibilityRole="button" accessibilityLabel={t('controls.members')} onPress={() => setMembersVisible(true)}>
             <Ionicons name="people-outline" size={18} color={C.text} />
           </TouchableOpacity>
         </View>
@@ -955,12 +959,12 @@ export default function ChannelScreen() {
         )}
 
         {isReadOnly ? (
-          <View style={[styles.readOnlyBar, { paddingBottom: insets.bottom + 8 }]}>
+          <View style={[styles.readOnlyBar, { paddingBottom: bottomInset + 8 }]}>
             <Ionicons name="eye-outline" size={16} color={C.textMuted} />
             <Text style={styles.readOnlyText}>{t('channel.readOnly')}</Text>
           </View>
         ) : (
-          <View style={[styles.inputRow, { paddingBottom: insets.bottom + 8 }]}>
+          <View style={[styles.inputRow, { paddingBottom: bottomInset + 8 }]}>
             <DictationTextInput
               ref={inputRef}
               inputStyle={[styles.input, styles.messageInput]}
@@ -968,22 +972,13 @@ export default function ChannelScreen() {
               controlsStyle={styles.messageInputControls}
               compactControls
               controlsLeading={(
-                <View style={styles.composerActionGroup}>
-                  <TouchableOpacity style={styles.composerAttachBtn} onPress={handleCamera} disabled={attachmentUploading}>
-                    <Ionicons name="camera-outline" size={20} color={C.textSub} />
-                  </TouchableOpacity>
-                  <TouchableOpacity style={styles.composerAttachBtn} onPress={handlePickPhoto} disabled={attachmentUploading}>
-                    {attachmentUploading
-                      ? <ActivityIndicator size="small" color={C.primary} />
-                      : <Ionicons name="image-outline" size={20} color={C.textSub} />}
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.composerAttachBtn, linkedItem && { backgroundColor: itemColor + '18', borderRadius: 17 }]}
-                    onPress={() => setAttachItemVisible(true)}
-                  >
-                    <Ionicons name="link-outline" size={20} color={linkedItem ? itemColor : C.textSub} />
-                  </TouchableOpacity>
-                </View>
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('controls.attachment')}
+                  style={[styles.composerAttachBtn, linkedItem && { backgroundColor: itemColor + '18' }]}
+                  onPress={() => { Keyboard.dismiss(); setAddVisible(true); }} disabled={attachmentUploading}>
+                  {attachmentUploading
+                    ? <ActivityIndicator size="small" color={C.primary} />
+                    : <Ionicons name="add" size={26} color={linkedItem ? itemColor : C.primary} />}
+                </TouchableOpacity>
               )}
               controlsTrailing={(
                 <TouchableOpacity
@@ -1010,6 +1005,13 @@ export default function ChannelScreen() {
         )}
       </KeyboardAvoidingView>
 
+      <ChoiceSheet visible={addVisible} title={t('controls.attachment')} onClose={() => setAddVisible(false)}
+        choices={[
+          { icon: 'camera-outline', label: t('controls.takePhoto'), onPress: handleCamera },
+          { icon: 'image-outline', label: t('controls.pickPhoto'), onPress: handlePickPhoto },
+          { icon: 'link-outline', label: t('controls.linkItem'), onPress: () => setAttachItemVisible(true) },
+        ]} />
+
       {/* ── MODAL ATTACHER UN ÉLÉMENT ── */}
       <AttachItemModal
         visible={attachItemVisible}
@@ -1026,7 +1028,7 @@ export default function ChannelScreen() {
       {/* ── MODAL ACTIONS ── */}
       <Modal visible={actionModalVisible} transparent animationType="slide" onRequestClose={() => setActionModalVisible(false)}>
         <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setActionModalVisible(false)}>
-          <View style={[styles.actionSheet, { paddingBottom: insets.bottom + 8 }]}>
+          <View style={[styles.actionSheet, { paddingBottom: bottomInset + 8 }]}>
             <View style={styles.actionSheetHandle} />
             {selectedMsg && (
               <View style={styles.actionPreview}>
@@ -1092,7 +1094,7 @@ export default function ChannelScreen() {
       {/* ── MODAL EMOJI ── */}
       <Modal visible={emojiModalVisible} transparent animationType="fade" onRequestClose={() => setEmojiModalVisible(false)}>
         <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setEmojiModalVisible(false)}>
-          <View style={[styles.emojiSheet, { paddingBottom: insets.bottom + 8 }]}>
+          <View style={[styles.emojiSheet, { paddingBottom: bottomInset + 8 }]}>
             <Text style={styles.emojiTitle}>{t('channel.reactTitle')}</Text>
             <View style={styles.emojiRow}>
               {REACTIONS.map(emoji => (
@@ -1111,7 +1113,7 @@ export default function ChannelScreen() {
       {/* ── MODAL ÉPINGLÉS ── */}
       <Modal visible={pinnedModalVisible} transparent animationType="slide" onRequestClose={() => setPinnedModalVisible(false)}>
         <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setPinnedModalVisible(false)}>
-          <View style={[styles.actionSheet, { paddingBottom: insets.bottom + 8 }]}>
+          <View style={[styles.actionSheet, { paddingBottom: bottomInset + 8 }]}>
             <View style={styles.actionSheetHandle} />
             <Text style={styles.pinnedSheetTitle}>{t('channel.pinnedTitle', { count: pinnedMessages.length })}</Text>
             {pinnedMessages.map(m => (
@@ -1202,7 +1204,7 @@ export default function ChannelScreen() {
       {/* ── MODAL AJOUTER MEMBRE ── */}
       <Modal visible={addMemberVisible && canManageChannelMembers && !isCompanyChannel} transparent animationType="slide" onRequestClose={() => setAddMemberVisible(false)}>
         <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setAddMemberVisible(false)}>
-          <TouchableOpacity activeOpacity={1} style={[styles.actionSheet, { maxHeight: '75%', paddingBottom: insets.bottom + 8 }]}>
+          <TouchableOpacity activeOpacity={1} style={[styles.actionSheet, { maxHeight: '75%', paddingBottom: bottomInset + 8 }]}>
             <View style={styles.actionSheetHandle} />
             <Text style={styles.pinnedSheetTitle}>{t('channel.addMemberTitle')}</Text>
             {addMemberCandidates.length === 0 ? (
@@ -1252,13 +1254,13 @@ export default function ChannelScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: C.bg },
   header: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: C.border, backgroundColor: C.surface },
-  backBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center' },
+  backBtn: { width: 48, height: 48, borderRadius: 16, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center' },
   headerIcon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   headerIconText: { fontSize: 18, fontFamily: 'Inter_700Bold' },
   headerName: { fontSize: 16, fontFamily: 'Inter_700Bold', color: C.text },
   headerSub: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted },
   headerActions: { flexDirection: 'row', gap: 4 },
-  headerBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 2 },
+  headerBtn: { width: 48, height: 48, borderRadius: 16, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 2 },
   headerBtnCount: { fontSize: 10, fontFamily: 'Inter_700Bold', color: C.waiting },
   searchBar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: C.border, backgroundColor: C.surface },
   searchInput: { flex: 1, fontSize: 14, fontFamily: 'Inter_400Regular', color: C.text },
@@ -1289,10 +1291,9 @@ const styles = StyleSheet.create({
   input: { flex: 1, maxHeight: 100, backgroundColor: C.surface2, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 8, fontSize: 14, fontFamily: 'Inter_400Regular', color: C.text, borderWidth: 1, borderColor: C.border },
   messageInputContainer: { width: '100%', minWidth: 0 },
   messageInput: { flex: 0, width: '100%', minHeight: 42, textAlignVertical: 'top' },
-  messageInputControls: { marginTop: 8, minHeight: 36, gap: 6, justifyContent: 'space-between' },
-  composerActionGroup: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  composerAttachBtn: { width: 31, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
-  sendBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  messageInputControls: { marginTop: 8, minHeight: 48, flexWrap: 'wrap', gap: 6, justifyContent: 'space-between' },
+  composerAttachBtn: { width: 48, height: 48, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  sendBtn: { width: 48, height: 48, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   empty: { alignItems: 'center', paddingTop: 80, gap: 12 },
   emptyIcon: { width: 64, height: 64, borderRadius: 32, alignItems: 'center', justifyContent: 'center' },
   emptyTitle: { fontSize: 18, fontFamily: 'Inter_700Bold', color: C.text },

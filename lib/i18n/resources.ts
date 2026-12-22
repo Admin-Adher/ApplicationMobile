@@ -1,6 +1,21 @@
 export const resources = {
   fr: {
     translation: {
+      controls: {
+        reportIncident: 'Déclarer un incident',
+        attachment: 'Ajouter une pièce jointe',
+        linkItem: 'Lier un élément',
+        takePhoto: 'Prendre une photo',
+        pickPhoto: 'Choisir une photo',
+        search: 'Rechercher',
+        members: 'Membres',
+        alerts: 'Notifications',
+        actions: 'Autres actions',
+        showPassword: 'Afficher le mot de passe',
+        hidePassword: 'Masquer le mot de passe',
+        less: 'Diminuer',
+        more: 'Augmenter',
+      },
       common: {
         automatic: 'Automatique',
         add: 'Ajouter',
@@ -2060,6 +2075,7 @@ export const resources = {
           unpinned: 'Non épinglées',
         },
         empty: {
+          createFirst: 'Créer ma première réserve',
           noReserve: 'Aucune réserve',
           noResult: 'Aucun résultat',
           createReserve: 'Créer une réserve',
@@ -2114,6 +2130,7 @@ export const resources = {
         },
       },
       reserveNew: {
+        undoPhotoRemoval: 'Annuler le retrait',
         titleReserve: 'Nouvelle réserve',
         titleObservation: 'Nouvelle observation',
         create: 'Créer',
@@ -4721,6 +4738,21 @@ export const resources = {
   },
   en: {
     translation: {
+      controls: {
+        reportIncident: 'Report incident',
+        attachment: 'Add attachment',
+        linkItem: 'Link an item',
+        takePhoto: 'Take a photo',
+        pickPhoto: 'Choose photo',
+        search: 'Search',
+        members: 'Members',
+        alerts: 'Notifications',
+        actions: 'More actions',
+        showPassword: 'Show password',
+        hidePassword: 'Hide password',
+        less: 'Decrease',
+        more: 'Increase',
+      },
       common: {
         automatic: 'Automatic',
         add: 'Add',
@@ -6780,6 +6812,7 @@ export const resources = {
           unpinned: 'Not pinned',
         },
         empty: {
+          createFirst: 'Create my first issue',
           noReserve: 'No punch item',
           noResult: 'No result',
           createReserve: 'Create an item',
@@ -6834,6 +6867,7 @@ export const resources = {
         },
       },
       reserveNew: {
+        undoPhotoRemoval: 'Undo removal',
         titleReserve: 'New punch item',
         titleObservation: 'New observation',
         create: 'Create',
@@ -9440,6 +9474,21 @@ export const resources = {
   },
   es: {
     translation: {
+      controls: {
+        reportIncident: 'Declarar incidente',
+        attachment: 'Adjuntar archivo',
+        linkItem: 'Vincular elemento',
+        takePhoto: 'Tomar una foto',
+        pickPhoto: 'Elegir foto',
+        search: 'Buscar',
+        members: 'Miembros',
+        alerts: 'Notificaciones',
+        actions: 'Más acciones',
+        showPassword: 'Mostrar contraseña',
+        hidePassword: 'Ocultar contraseña',
+        less: 'Disminuir',
+        more: 'Aumentar',
+      },
       common: {
         automatic: 'Automático',
         add: 'Añadir',
@@ -11499,6 +11548,7 @@ export const resources = {
           unpinned: 'Sin pin',
         },
         empty: {
+          createFirst: 'Crear mi primera reserva',
           noReserve: 'Sin incidencias',
           noResult: 'Sin resultados',
           createReserve: 'Crear incidencia',
@@ -11553,6 +11603,7 @@ export const resources = {
         },
       },
       reserveNew: {
+        undoPhotoRemoval: 'Deshacer eliminación',
         titleReserve: 'Nueva incidencia',
         titleObservation: 'Nueva observación',
         create: 'Crear',

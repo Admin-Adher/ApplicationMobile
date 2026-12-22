@@ -207,7 +207,7 @@ export default function MoreScreen() {
       </View>
 
       <ScrollView
-        contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 120 }]}
+        contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 24 }]}
         showsVerticalScrollIndicator={false}
       >
         {/* Bandeau mise à jour APK */}
@@ -305,16 +305,6 @@ export default function MoreScreen() {
         </TouchableOpacity>
       </ScrollView>
 
-      {permissions.canCreate && (
-        <TouchableOpacity
-          style={[styles.fab, { bottom: Platform.OS === 'web' ? 104 : insets.bottom + 12 }]}
-          onPress={() => router.push('/reserve/new' as any)}
-          activeOpacity={0.85}
-          accessibilityLabel={t('moreScreen.reserveFab')}
-        >
-          <Ionicons name="add" size={22} color="#fff" />
-        </TouchableOpacity>
-      )}
     </View>
   );
 }
@@ -409,20 +399,4 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: C.open + '30',
   },
   logoutFullText: { fontSize: 15, fontFamily: 'Inter_600SemiBold', color: C.open },
-  fab: {
-    position: 'absolute',
-    right: 12,
-    zIndex: 100,
-    width: 56,
-    height: 56,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: C.primary,
-    borderRadius: 28,
-    elevation: 6,
-    ...Platform.select({
-      web: { boxShadow: '0px 4px 16px rgba(0,48,130,0.30)' } as any,
-      default: { shadowColor: C.primary, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.35, shadowRadius: 10 },
-    }),
-  },
 });

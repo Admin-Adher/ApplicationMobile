@@ -518,6 +518,81 @@ button,input,select,textarea{touch-action:manipulation}
 .mep-layer-actions{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.mep-layer-actions button{flex:1;min-width:110px;white-space:normal}.mep-layer-dialog>button:last-child{margin-top:16px}
 .mep-reference-layer{pointer-events:none;mix-blend-mode:multiply;user-select:none}
 @media(max-width:370px){.mep-layer-dialog{padding:16px}.mep-layer-alignment{gap:8px}.mep-layer-dialog h2{font-size:21px}}
+
+/* The map toolbar owns navigation. The drawing dock owns validation. */
+.terrain-mode #layersShortcut{min-height:48px;min-width:0;padding:6px 10px;gap:6px;pointer-events:auto}
+.terrain-mode.is-drawing #layersShortcut{display:none}
+.terrain-mode .plan-footer .zoom-controls button,
+.terrain-mode #planMenuButton,.mep-layer-dialog :is(button,select,summary,input){min-height:48px;min-width:48px}
+.terrain-mode .plan-footer .zoom-controls button{width:48px;height:48px}
+.terrain-mode .plan-footer .zoom-controls{flex:none}
+.terrain-mode .terrain-tools .terrain-button{min-height:48px}
+.mep-layer-dialog .modal-top{position:sticky;top:0;background:#fff;z-index:2}
+.mep-layer-dialog [data-mep-layer-close]{font-size:24px;width:48px}
+.mep-layer-dialog .mep-layer-actions button{min-width:min(100%,130px)}
+.terrain-mode.is-drawing #shapeOptions{scroll-padding-inline:8px;overscroll-behavior-inline:contain}
+.terrain-mode.is-drawing #shapeOptions button,.terrain-mode.is-drawing #drawingMessage button,
+.terrain-mode .mep-portion-controls button{min-height:48px;white-space:normal}
+.terrain-mode.is-drawing #drawingDock:not([hidden]){
+  order:2;display:flex;flex-direction:column;align-items:stretch;
+  background:#fff;padding-bottom:max(6px,env(safe-area-inset-bottom))!important;
+}
+.terrain-mode.is-drawing #drawingDock .drawing-dock-actions{
+  flex:none;grid-template-columns:48px minmax(78px,1fr) minmax(112px,1.35fr);
+  max-width:540px;align-self:center;align-items:stretch;
+}
+.terrain-mode.is-drawing #drawingDock .drawing-dock-actions button{
+  min-height:48px;min-width:0;padding:7px;line-height:1.25;white-space:normal;
+}
+.terrain-mode.is-drawing #drawingDock #removeLastPoint{width:48px;min-width:48px}
+.terrain-mode.is-drawing #drawingDock .drawing-dock-actions:has(#finishDrawing[hidden]){
+  grid-template-columns:48px minmax(0,1fr)
+}
+.terrain-mode.is-drawing #drawingDock>div:first-child{align-items:center;justify-content:center;gap:2px 8px}
+.terrain-mode.is-drawing #drawingDock #draftCount,.terrain-mode.is-drawing #drawingDock #draftMeasure{margin:0}
+.terrain-mode.is-drawing #drawingDock #finishDrawing:disabled{background:#e8eef6;color:#526682;opacity:1;border-color:#d4dfef}
+@media(max-width:740px){
+  .terrain-mode .plan-footer #layersShortcut{padding:6px 8px;font-size:13px}
+  .terrain-mode .plan-footer .plan-focus-actions{min-width:0;gap:0}
+  .terrain-mode .plan-footer .zoom-controls{margin-left:auto}
+  .terrain-mode:not(.is-drawing) .terrain-tools>.terrain-button{min-height:48px}
+  .terrain-mode.is-drawing #shapeOptions:not([hidden]){padding-inline:6px;gap:4px;overflow-x:auto}
+  .terrain-mode.is-drawing #shapeOptions button{font-size:12px;padding:5px 7px;min-width:48px}
+  .terrain-mode.is-drawing #drawingMessage:not([hidden]){flex-wrap:wrap;gap:4px 8px}
+  .terrain-mode.is-drawing #drawingMessage>span{flex:1 1 152px}
+  .terrain-mode.is-drawing #drawingMessage>button{flex:1 0 74px}
+}
+@media(max-width:379px){
+  .terrain-mode .plan-footer #layersShortcut svg,.terrain-mode #drawingDock #finishDrawing svg{display:none}
+  .terrain-mode .plan-footer #layersShortcut{flex:0 0 auto}
+  .terrain-mode .plan-footer .zoom-controls span{width:38px}
+  .terrain-mode.is-drawing #shapeOptions button{font-size:12px;padding-inline:5px}
+  .terrain-mode .mep-portion-controls{grid-template-columns:64px 90px minmax(0,1fr);gap:4px}
+}
+@media(max-height:500px){
+  /* The zoom controls must never float over Finish in landscape. */
+  .terrain-mode.is-drawing:not(.is-adjusting)[data-view=plan] .plan-footer{position:static;pointer-events:auto;min-height:48px}
+  .terrain-mode.is-drawing #drawingDock:not([hidden]){flex-direction:row;align-items:center;justify-content:center}
+  .terrain-mode.is-drawing #drawingDock .drawing-dock-actions{width:min(100%,360px)}
+  .terrain-mode.is-drawing #drawingDock>div:first-child{min-width:0}
+  .terrain-mode.is-drawing #drawingDock #draftMeasure{display:none}
+}
+@media(max-height:500px) and (max-width:560px){
+  .terrain-mode.is-drawing #drawingDock>div:first-child{display:none}
+}
+@media(min-width:540px) and (max-height:360px) {
+  /* On a short landscape viewport the controls share the header and footer. */
+  .terrain-mode.is-drawing[data-view=plan] .plan-panel:has(#drawingDock:not([hidden])){
+    display:grid;grid-template-columns:minmax(0,1fr) minmax(296px,50%);
+    grid-template-rows:auto minmax(0,1fr) auto;
+  }
+  .is-drawing #drawingMessage{grid-area:1/1}
+  .is-drawing #shapeOptions{grid-area:1/2}
+  .is-drawing #planViewport{grid-area:2/1/3/-1}
+  .is-drawing .plan-footer{grid-area:3/1}
+  .is-drawing #drawingDock{grid-area:3/2}
+  .terrain-mode.is-drawing #drawingDock>div:first-child{display:none}
+}
 </style>
 </head>
 <body class="terrain-mode" data-view="plan">
@@ -558,10 +633,10 @@ button,input,select,textarea{touch-action:manipulation}
           <div class="plan-header">
             <div class="plan-file"><i data-icon="file"></i><div><label class="sr-only" for="documentSelect">Document PDF</label><select id="documentSelect"></select><span id="documentDetail">Chargement du plan…</span></div></div>
             <label class="page-picker"><i data-icon="building"></i><select id="pageSelect" aria-label="Niveau ou page"></select></label>
-            <label class="terrain-lot-picker"><span class="sr-only">Lot affiché</span><select id="terrainLotSelect" aria-label="Lot affiché"><option value="all">Toutes les entreprises / lots</option></select></label>
+            <label class="terrain-lot-picker"><span class="sr-only">Lot affiché</span><select id="terrainLotSelect" aria-label="Lot affiché"><option value="all">Tous les lots</option></select></label>
           </div>
           <div class="plan-filters"><div class="lot-filters" id="lotFilters" aria-label="Filtrer par lot"></div><button id="multiButton" class="compact-button" aria-pressed="false"><i data-icon="select"></i>Sélection multiple</button></div>
-          <div class="terrain-tools" aria-label="Actions du plan"><p id="terrainHint">Touchez un ouvrage</p><button class="terrain-button" data-open-works><i data-icon="layers"></i>Liste</button><button class="terrain-button" data-undo id="terrainUndo"><i data-icon="undo"></i>Annuler</button><button class="terrain-button" data-view="tracking"><i data-icon="chart"></i>Suivi</button><button class="terrain-button" id="mepToolsButton" data-mep-open-filters>Réseaux / MEP</button><button class="terrain-button" id="finishMultiSelection" data-proxy="multiButton" hidden><i data-icon="check"></i>Terminer la sélection multiple</button></div>
+          <div class="terrain-tools" role="group" aria-label="Navigation du plan"><p id="terrainHint">Touchez un ouvrage</p><button class="terrain-button" data-open-works><i data-icon="layers"></i>Liste</button><button class="terrain-button" data-undo id="terrainUndo" aria-label="Annuler la dernière modification enregistrée"><i data-icon="undo"></i>Annuler</button><button class="terrain-button" data-view="tracking"><i data-icon="chart"></i>Suivi</button><button class="terrain-button" id="mepToolsButton" data-mep-open-filters>Réseaux / MEP</button><button class="terrain-button" id="finishMultiSelection" data-proxy="multiButton" hidden><i data-icon="check"></i>Terminer la sélection multiple</button></div>
           <div class="drawing-tools" aria-label="Outils du plan"><div class="tools-group"><button class="tool active" data-tool="select" title="Sélectionner un ouvrage"><i data-icon="cursor"></i><span>Sélectionner</span></button><button class="tool" data-tool="pan" title="Déplacer le plan"><i data-icon="hand"></i><span>Déplacer</span></button><button class="tool" data-tool="point" title="Ajouter un équipement à l’unité"><i data-icon="pin"></i><span>Point</span></button><button class="tool" data-tool="line" data-line-variant="segment" title="Tracer un segment droit"><i data-icon="line"></i><span>Longueur</span></button><button class="tool" data-tool="line" data-line-variant="path" title="Tracer un cheminement avec des coudes"><i data-icon="route"></i><span>Cheminement</span></button><button class="tool" data-tool="area" title="Délimiter une surface"><i data-icon="area"></i><span>Surface</span></button></div><button class="tool" data-tool="calibrate" title="Régler l’échelle à partir d’une distance connue"><i data-icon="ruler"></i><span>Échelle</span></button></div>
           <div class="shape-options" id="shapeOptions" hidden></div>
           <div class="drawing-message" id="drawingMessage" role="status" hidden></div>
@@ -571,7 +646,7 @@ button,input,select,textarea{touch-action:manipulation}
             <div class="plan-loading" id="planLoading" role="status"><div class="loading-mark"></div><strong>Ouverture du plan PDF…</strong></div>
             <div class="plan-error" id="planError" role="alert" hidden></div>
           </div>
-          <div class="drawing-dock" id="drawingDock" hidden aria-label="Validation du tracé"><div><strong id="draftCount">0 point</strong><span id="draftMeasure">Placez vos sommets sur le plan</span></div><div class="drawing-dock-actions"><button class="compact-button" id="removeLastPoint"><i data-icon="undo"></i>Dernier point</button><button class="button secondary" data-cancel-drawing>Annuler</button><button class="button primary" id="finishDrawing" data-finish disabled><i data-icon="check"></i>Valider la surface</button></div></div>
+          <div class="drawing-dock" id="drawingDock" hidden aria-label="Validation du tracé"><div><strong id="draftCount" aria-live="polite">0 point</strong><span id="draftMeasure">Placez vos sommets sur le plan</span></div><div class="drawing-dock-actions" role="group" aria-label="Modifier ou terminer le tracé"><button class="compact-button" id="removeLastPoint" aria-label="Retirer le dernier point du tracé"><i data-icon="undo"></i>Dernier point</button><button class="button secondary" data-cancel-drawing>Annuler</button><button class="button primary" id="finishDrawing" data-finish disabled><i data-icon="check"></i>Valider la surface</button></div></div>
           <canvas id="precisionLoupe" class="precision-loupe" width="240" height="240" aria-label="Loupe du point en cours de déplacement" hidden></canvas>
 <section id="adjustDock" class="adjust-dock" hidden aria-label="Réglages du tracé">
   <div class="precision-overview"><div class="precision-selected"><label for="precisionPoint">Point à déplacer</label><select id="precisionPoint"></select></div><button class="precision-settings-toggle" data-precision-settings aria-expanded="false" aria-controls="precisionSettings"><i data-icon="ruler"></i>Réglage fin<i data-icon="chevron"></i></button></div>
@@ -583,7 +658,7 @@ button,input,select,textarea{touch-action:manipulation}
   <p id="precisionMeasure" role="status"></p>
 </section>
 <div class="near-finish" id="nearFinish" hidden><button data-finish><i data-icon="check"></i>Fermer la surface</button><span>ou touchez le premier point</span></div>
-          <div class="plan-footer"><div class="legend" id="legend"></div><div class="plan-focus-actions"><button class="compact-button" id="focusBuilding" hidden><i data-icon="building"></i>Bâtiment</button><button class="compact-button" id="focusDetail" hidden>Essai local 105</button><button class="compact-button" data-tool="focus" title="Agrandir une zone du plan"><i data-icon="select"></i>Zone</button></div><div class="zoom-controls"><button id="zoomOut" aria-label="Réduire le plan"><i data-icon="minus"></i></button><span id="zoomValue">100 %</span><button id="zoomIn" aria-label="Agrandir le plan"><i data-icon="plus"></i></button><button id="fitButton" aria-label="Ajuster le plan à la fenêtre" title="Afficher la feuille entière"><i data-icon="fit"></i></button></div></div>
+          <div class="plan-footer"><div class="legend" id="legend"></div><div class="plan-focus-actions"><button class="compact-button" id="focusBuilding" hidden><i data-icon="building"></i>Bâtiment</button><button class="compact-button" id="focusDetail" hidden>Essai local 105</button><button class="compact-button" data-tool="focus" title="Agrandir une zone du plan"><i data-icon="select"></i>Zone</button></div><button type="button" class="terrain-button" id="layersShortcut" data-proxy="openMepLayers" aria-haspopup="dialog" aria-controls="mepLayersDialog"><i data-icon="layers"></i>Calques</button><div class="zoom-controls" role="group" aria-label="Zoom du plan"><button id="zoomOut" aria-label="Réduire le plan"><i data-icon="minus"></i></button><span id="zoomValue">100 %</span><button id="zoomIn" aria-label="Agrandir le plan"><i data-icon="plus"></i></button><button id="fitButton" aria-label="Ajuster le plan à la fenêtre" title="Afficher la feuille entière"><i data-icon="fit"></i></button></div></div>
         </div>
         <aside class="inspector" id="inspector" aria-label="Détails et avancement"></aside>
       </section>
@@ -999,7 +1074,7 @@ function updateMode(pointCount = drawing?.points.length || 0) {
     }
     const instructions = { point: 'Touchez le plan pour placer votre équipement.', pan: 'Glissez pour déplacer le plan. Ctrl + molette pour zoomer.', line: variants.line === 'path' ? 'Placez le départ, les coudes et l’arrivée, puis « Terminer ».' : 'Placez le départ, puis l’arrivée du segment droit.', area: variants.area === 'rotated' ? 'Placez le départ du mur, sa direction, puis la largeur.' : variants.area === 'rectangle' ? 'Touchez deux coins opposés : le rectangle se ferme tout seul.' : 'Touchez les coins, puis « Terminer la surface ».', calibrate: 'Placez deux points aux extrémités d’une distance connue.', focus: 'Touchez deux coins opposés de la zone à agrandir.' };
     $('drawingMessage').hidden = mode === 'select';
-    $('drawingMessage').innerHTML = mode === 'select' ? '' : `<span><strong>${editingTargetId ? 'Corriger le tracé' : { point: 'Placer un équipement', line: 'Tracer un cheminement', area: 'Délimiter une surface', calibrate: 'Régler l’échelle', focus: 'Agrandir une zone', pan: 'Déplacer le plan' }[mode]}</strong>${instructions[mode]}<small class="touch-plan-hint">Deux doigts pour déplacer et zoomer.</small></span>${mode === 'calibrate' && ['line', 'area'].includes(pendingTool) ? '<button data-mep-unscaled>Tracer sans métrage</button>' : ''}${['area', 'line'].includes(mode) ? '' : '<button data-cancel-drawing>Annuler</button>'}`;
+    $('drawingMessage').innerHTML = mode === 'select' ? '' : `<span><strong>${editingTargetId ? 'Corriger le tracé' : { point: 'Placer un équipement', line: 'Tracer un cheminement', area: 'Délimiter une surface', calibrate: 'Régler l’échelle', focus: 'Agrandir une zone', pan: 'Déplacer le plan' }[mode]}</strong> ${instructions[mode]}<small class="touch-plan-hint">Deux doigts pour déplacer et zoomer.</small></span>${mode === 'calibrate' && ['line', 'area'].includes(pendingTool) ? '<button data-mep-unscaled>Tracer sans métrage</button>' : ''}${['area', 'line'].includes(mode) ? '' : '<button data-cancel-drawing>Annuler</button>'}`;
     $('shapeOptions').hidden = !['area', 'line'].includes(mode);
     const options = mode === 'area' ? [['polygon', 'Contour'], ['rectangle', 'Rectangle'], ['rotated', 'Rect. orienté']] : [['segment', 'Segment'], ['path', 'Cheminement']];
     $('shapeOptions').innerHTML = ['area', 'line'].includes(mode) ? options.map(([value, label]) => `<button data-variant="${value}" aria-pressed="${variants[mode] === value}" class="${variants[mode] === value ? 'active' : ''}">${label}</button>`).join('') + (mode === 'line' && variants.line === 'path' ? `<div class="angle-options" role="group" aria-label="Direction du cheminement"><button data-angle="free" aria-pressed="${!rightAngles}">Libre</button><button data-angle="right_angles" aria-pressed="${rightAngles}">Équerre</button></div>` : '') : '';
@@ -1858,7 +1933,7 @@ function deleteSelected() {
     }
     record(`${ids.size} ouvrage${ids.size > 1 ? 's' : ''} retiré${ids.size > 1 ? 's' : ''}`, `${pageLabel()} · suppression annulable`, () => { state.elements = state.elements.filter(el => !ids.has(el.id)); selected.clear(); }, 'trash');
 }
-$('terrainLotSelect').innerHTML = '<option value="all">Toutes les entreprises / lots</option>' + model_js_1.LOTS.map(lot => `<option value="${(0, model_js_1.escapeHtml)(lot.id)}">${(0, model_js_1.escapeHtml)(lot.company)} · ${(0, model_js_1.escapeHtml)(lot.name)}</option>`).join('');
+$('terrainLotSelect').innerHTML = '<option value="all">Tous les lots</option>' + model_js_1.LOTS.map(lot => `<option value="${(0, model_js_1.escapeHtml)(lot.id)}">${(0, model_js_1.escapeHtml)(lot.company)} · ${(0, model_js_1.escapeHtml)(lot.name)}</option>`).join('');
 mep = (0, mep_ui_js_1.createMepUI)({ locateWork: async (el) => { if (saving || unconfirmed || el.docId !== state.currentDoc)
         return; filter = 'all'; setView('plan'); await setPage(el.page); selectElement(el.id); }, getState: () => state, getSelected: () => selected, getDoc: doc, record, toast, render, setView, isBusy: () => saving || unconfirmed, clearSelection: () => { selected.clear(); }, beginPositioning: () => { mode = 'mep-blocker'; document.body.classList.add('is-mep-positioning'); setView('plan'); render(); }, endPositioning: () => { mode = 'select'; document.body.classList.remove('is-mep-positioning'); render(); }, beginPortion: () => { mode = 'mep-portion'; document.body.classList.add('is-mep-positioning', 'is-mep-portion'); setView('plan'); render(); }, endPortion: () => { mode = 'select'; document.body.classList.remove('is-mep-positioning', 'is-mep-portion'); render(); } });
 (0, icons_js_1.fillIcons)();
@@ -4475,6 +4550,7 @@ function attachMepLayers({ getState, getViewer, toast, isBusy = () => false }) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'terrain-button';
+    button.id = 'openMepLayers';
     button.dataset.mepLayers = '';
     button.textContent = 'Superposer un plan';
     document.querySelector('#planMenuDialog .plan-menu-list')?.append(button);

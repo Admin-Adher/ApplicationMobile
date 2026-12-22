@@ -1,8 +1,8 @@
 import { Tabs, usePathname, useRouter } from 'expo-router';
-import { InteractionManager, Platform, View, Text, StyleSheet, TouchableOpacity, useWindowDimensions, Image } from 'react-native';
+import { InteractionManager, Platform, View, Text, StyleSheet, TouchableOpacity, useWindowDimensions, Image, ScrollView } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useEffect, type ComponentProps } from 'react';
+import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { C } from '@/constants/colors';
 import { useAppTabBadges } from '@/context/AppContext';
@@ -12,22 +12,7 @@ import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { useAuth } from '@/context/AuthContext';
 import { isConducteurRole, isOrgAdminRole } from '@/lib/roleNavigation';
 
-type TabIconName = ComponentProps<typeof Ionicons>['name'];
-type TabItem = {
-  name: string;
-  titleKey: string;
-  icon: TabIconName;
-  iconOutline: TabIconName;
-  path: string;
-};
-
-const TAB_ITEMS: TabItem[] = [
-  { name: 'index',    titleKey: 'tabs.dashboard', icon: 'sunny',         iconOutline: 'sunny-outline',       path: '/(tabs)/' },
-  { name: 'plans',    titleKey: 'tabs.plans',     icon: 'map',           iconOutline: 'map-outline',         path: '/(tabs)/plans' },
-  { name: 'reserves', titleKey: 'tabs.reserves',  icon: 'warning',       iconOutline: 'warning-outline',     path: '/(tabs)/reserves' },
-  { name: 'messages', titleKey: 'tabs.messages',  icon: 'chatbubbles',   iconOutline: 'chatbubbles-outline', path: '/(tabs)/messages' },
-  { name: 'more',     titleKey: 'tabs.more',      icon: 'hammer',        iconOutline: 'hammer-outline',      path: '/(tabs)/more' },
-];
+import { TAB_ITEMS, visibleTabItems, tabBadge } from '@/lib/fieldNavigation';
 
 const PREFETCH_TAB_PATHS = ['/(tabs)/plans', '/(tabs)/reserves', '/(tabs)/messages', '/(tabs)/more'] as const;
 
@@ -42,16 +27,6 @@ function TabIcon({ name, color, size, badge }: { name: any; color: string; size:
       ) : null}
     </View>
   );
-}
-
-function visibleTabItems(role?: string | null): TabItem[] {
-  if (isOrgAdminRole(role)) {
-    return [
-      { name: 'admin', titleKey: 'tabs.pilotage', icon: 'briefcase', iconOutline: 'briefcase-outline', path: '/(tabs)/admin' },
-      ...TAB_ITEMS.filter(tab => tab.name !== 'messages'),
-    ];
-  }
-  return isConducteurRole(role) ? TAB_ITEMS.filter(tab => tab.name !== 'messages') : TAB_ITEMS;
 }
 
 function TabletSidebar() {
@@ -75,15 +50,17 @@ function TabletSidebar() {
         return tab.name;
       }
     }
-    return 'index';
+    return 'more';
   }
 
   const activeTab = getActiveTab();
+  const bottom = useBottomNavigationInset();
 
   return (
-    <View style={[styles.sidebar, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8 }]}>
+    <ScrollView style={styles.sidebar} contentContainerStyle={{ alignItems: 'center', paddingTop: insets.top + 8, paddingBottom: bottom + 8 }}>
+
       <TouchableOpacity
-        style={styles.sidebarLogo}
+        accessibilityRole="button" accessibilityLabel={t('tabs.dashboard')} style={styles.sidebarLogo}
         onPress={() => router.navigate('/(tabs)/' as any)}
         activeOpacity={0.7}
         hitSlop={8}
@@ -99,16 +76,15 @@ function TabletSidebar() {
 
       {visibleTabItems(user?.role).map(tab => {
         const isFocused = activeTab === tab.name;
-        const badgeCount =
-          tab.name === 'messages' ? unreadMessagesCount :
-          tab.name === 'reserves' ? openReserveCount :
-          tab.name === 'more' ? openIncidentsCount :
-          0;
+        const badgeCount = tabBadge(tab.name, openReserveCount, unreadMessagesCount, openIncidentsCount);
         const hasBadge = badgeCount > 0;
 
         return (
           <TouchableOpacity
             key={tab.name}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: isFocused }}
+            accessibilityLabel={t(tab.titleKey) + (hasBadge ? ' · ' + badgeCount : '')}
             style={[styles.sidebarItem, isFocused && styles.sidebarItemActive]}
             onPress={() => router.navigate(tab.path as any)}
             activeOpacity={0.75}
@@ -131,7 +107,7 @@ function TabletSidebar() {
           </TouchableOpacity>
         );
       })}
-    </View>
+    </ScrollView>
   );
 }
 
@@ -263,18 +239,14 @@ export default function TabLayout() {
   const { width } = useWindowDimensions();
   const isTablet = width >= 768;
 
-  if (isTablet) {
-    return (
-      <View style={styles.tabletWrapper}>
-        <TabletSidebar />
-        <View style={styles.tabletContent}>
-          <TabsNavigator />
-        </View>
+  return (
+    <View style={styles.tabletWrapper}>
+      {isTablet && <TabletSidebar />}
+      <View style={styles.tabletContent}>
+        <TabsNavigator />
       </View>
-    );
-  }
-
-  return <TabsNavigator />;
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
@@ -307,7 +279,7 @@ const styles = StyleSheet.create({
     backgroundColor: C.tabBar,
     borderRightWidth: 1,
     borderRightColor: C.tabBorder,
-    alignItems: 'center',
+    flexGrow: 0,
     ...Platform.select({
       web: { boxShadow: '1px 0 4px rgba(0,0,0,0.08)' } as any,
       default: { shadowColor: '#000', shadowOffset: { width: 1, height: 0 }, shadowOpacity: 0.08, shadowRadius: 4 },

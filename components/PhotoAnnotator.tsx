@@ -1,8 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
   View, Text, StyleSheet, Modal, TouchableOpacity, Image,
-  Platform, TextInput, ScrollView, Alert,
+  Platform, TextInput, ScrollView, Alert, useWindowDimensions, KeyboardAvoidingView, Pressable,
 } from 'react-native';
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { MediaImage } from '@/components/MediaImage';
 import Svg, { Polyline } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -14,13 +15,13 @@ import { genId } from '@/lib/utils';
 import { useNetwork } from '@/context/NetworkContext';
 
 const MARKER_COLORS = [
-  { value: '#EF4444' },
-  { value: '#F59E0B' },
-  { value: '#3B82F6' },
-  { value: '#10B981' },
-  { value: '#8B5CF6' },
-  { value: '#FFFFFF' },
-  { value: '#000000' },
+  { value: '#EF4444', name: 'red' },
+  { value: '#F59E0B', name: 'orange' },
+  { value: '#3B82F6', name: 'blue' },
+  { value: '#10B981', name: 'green' },
+  { value: '#8B5CF6', name: 'purple' },
+  { value: '#FFFFFF', name: 'white' },
+  { value: '#000000', name: 'black' },
 ];
 
 type AnnotationTool = 'point' | 'text' | 'arrow' | 'rect' | 'measure' | 'pen';
@@ -163,6 +164,9 @@ export function PhotoAnnotationOverlay({
   visible,
 }: Props) {
   const insets = useSafeAreaInsets();
+  const bottomInset = useBottomNavigationInset();
+  const { height } = useWindowDimensions();
+  const compact = height - insets.top - bottomInset < 460;
   const { t } = useTranslation();
   const [markers, setMarkers] = useState<PhotoAnnotation[]>(annotations);
   const [selectedColor, setSelectedColor] = useState(MARKER_COLORS[0].value);
@@ -454,9 +458,10 @@ export function PhotoAnnotationOverlay({
       presentationStyle={editable ? 'fullScreen' : 'pageSheet'}
       onRequestClose={handleRequestClose}
     >
-      <View style={[styles.container, { paddingBottom: insets.bottom }]}>
+      <View style={[styles.container, { paddingBottom: bottomInset, paddingLeft: insets.left, paddingRight: insets.right }]}>
         <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
-          <TouchableOpacity onPress={handleRequestClose} style={styles.closeBtn}>
+          <TouchableOpacity onPress={handleRequestClose} style={styles.closeBtn}
+            accessibilityRole="button" accessibilityLabel={t('common.close')}>
             <Ionicons name="close" size={22} color={C.text} />
           </TouchableOpacity>
           <Text style={styles.title}>
@@ -483,7 +488,7 @@ export function PhotoAnnotationOverlay({
               <Text style={styles.toolbarLabel}>{t('photoAnnotator.toolLabel')}</Text>
               {TOOLS.map(tool => (
                 <TouchableOpacity
-                  key={tool.key}
+                  key={tool.key} accessibilityRole="button" accessibilityState={{ selected: activeTool === tool.key }}
                   style={[styles.toolBtn, activeTool === tool.key && styles.toolBtnActive]}
                   onPress={() => setActiveTool(tool.key)}
                 >
@@ -496,31 +501,37 @@ export function PhotoAnnotationOverlay({
             </ScrollView>
 
             <View style={styles.colorRow}>
-              <Text style={styles.toolbarLabel}>{t('photoAnnotator.colorLabel')}</Text>
-              {MARKER_COLORS.map(c => (
-                <TouchableOpacity
-                  key={c.value}
-                  style={[
-                    styles.colorDot,
-                    { backgroundColor: c.value, borderWidth: selectedColor === c.value ? 3 : 1, borderColor: selectedColor === c.value ? C.primary : (c.value === '#FFFFFF' ? C.border : 'transparent') },
-                  ]}
-                  onPress={() => setSelectedColor(c.value)}
-                />
-              ))}
-              <View style={{ flex: 1 }} />
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.palette}>
+                <Text style={styles.toolbarLabel}>{t('photoAnnotator.colorLabel')}</Text>
+                {MARKER_COLORS.map(c => (
+                  <TouchableOpacity
+                    key={c.value} style={styles.colorTarget}
+                    accessibilityRole="radio" accessibilityState={{ checked: selectedColor === c.value }}
+                    accessibilityLabel={t('photoAnnotator.colors.' + c.name)}
+                    onPress={() => setSelectedColor(c.value)}
+                  >
+                    <View style={[styles.colorDot, {
+                      backgroundColor: c.value,
+                      borderWidth: selectedColor === c.value ? 3 : 1,
+                      borderColor: selectedColor === c.value ? C.primary : C.border,
+                    }]} />
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
               {markers.length > 0 && (
-                <TouchableOpacity onPress={handleClearAll} style={styles.clearBtn}>
-                  <Ionicons name="trash-outline" size={16} color={C.open} />
+                <TouchableOpacity onPress={handleClearAll} style={styles.clearBtn}
+                  accessibilityRole="button" accessibilityLabel={t('photoAnnotator.clearAllTitle')}>
+                  <Ionicons name="trash-outline" size={20} color={C.open} />
                 </TouchableOpacity>
               )}
             </View>
 
             {activeTool === 'pen' && (
-              <View style={styles.strokeRow}>
+              <ScrollView horizontal style={{ flexGrow: 0 }} contentContainerStyle={styles.strokeRow}>
                 <Text style={styles.toolbarLabel}>{t('photoAnnotator.strokeLabel')}</Text>
                 {STROKE_WIDTHS.map(size => (
                   <TouchableOpacity
-                    key={size}
+                    key={size} accessibilityRole="radio" accessibilityState={{ checked: selectedStrokeWidth === size }}
                     style={[styles.strokeBtn, selectedStrokeWidth === size && styles.strokeBtnActive]}
                     onPress={() => setSelectedStrokeWidth(size)}
                   >
@@ -528,7 +539,7 @@ export function PhotoAnnotationOverlay({
                     <Text style={[styles.strokeBtnText, selectedStrokeWidth === size && styles.strokeBtnTextActive]}>{size}</Text>
                   </TouchableOpacity>
                 ))}
-              </View>
+              </ScrollView>
             )}
           </>
         )}
@@ -562,7 +573,7 @@ export function PhotoAnnotationOverlay({
           </View>
         </View>
 
-        {editable && (
+        {editable && !compact && (
           <View style={styles.hint}>
             <Ionicons name="information-circle-outline" size={14} color={C.textMuted} />
             <Text style={styles.hintText}>
@@ -572,7 +583,7 @@ export function PhotoAnnotationOverlay({
         )}
 
         {markers.length > 0 && (
-          <ScrollView style={styles.legend} showsVerticalScrollIndicator={false}>
+          <ScrollView style={[styles.legend, editable && { maxHeight: compact ? 48 : 100 }]} showsVerticalScrollIndicator={false}>
             {markers.map(m => (
               <View key={m.id} style={styles.legendRow}>
                 <View style={[styles.legendDot, { backgroundColor: m.color }]}>
@@ -602,9 +613,12 @@ export function PhotoAnnotationOverlay({
         )}
 
         {editingId && (
-          <Modal visible transparent animationType="fade">
-            <TouchableOpacity style={styles.editOverlay} activeOpacity={1} onPress={() => setEditingId(null)}>
-              <View style={styles.editModal}>
+          <Modal visible transparent animationType="fade" onRequestClose={() => setEditingId(null)}>
+            <KeyboardAvoidingView style={[styles.editOverlay, { paddingTop: insets.top, paddingBottom: bottomInset }]}
+              behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+              <Pressable style={StyleSheet.absoluteFill} accessible={false} onPress={() => setEditingId(null)} />
+              <ScrollView style={styles.editModal} contentContainerStyle={{ padding: 20, gap: 14 }}
+                keyboardShouldPersistTaps="handled">
                 <Text style={styles.editTitle}>{t('photoAnnotator.editAnnotation')}</Text>
                 <TextInput
                   style={styles.editInput}
@@ -624,15 +638,18 @@ export function PhotoAnnotationOverlay({
                     <Text style={styles.editConfirmText}>OK</Text>
                   </TouchableOpacity>
                 </View>
-              </View>
-            </TouchableOpacity>
+              </ScrollView>
+            </KeyboardAvoidingView>
           </Modal>
         )}
 
         {pendingTextPos && (
-          <Modal visible transparent animationType="fade">
-            <TouchableOpacity style={styles.editOverlay} activeOpacity={1} onPress={() => setPendingTextPos(null)}>
-              <View style={styles.editModal}>
+          <Modal visible transparent animationType="fade" onRequestClose={() => setPendingTextPos(null)}>
+            <KeyboardAvoidingView style={[styles.editOverlay, { paddingTop: insets.top, paddingBottom: bottomInset }]}
+              behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+              <Pressable style={StyleSheet.absoluteFill} accessible={false} onPress={() => setPendingTextPos(null)} />
+              <ScrollView style={styles.editModal} contentContainerStyle={{ padding: 20, gap: 14 }}
+                keyboardShouldPersistTaps="handled">
                 <Text style={styles.editTitle}>{t('photoAnnotator.addTextAnnotation')}</Text>
                 <TextInput
                   style={styles.editInput}
@@ -652,8 +669,8 @@ export function PhotoAnnotationOverlay({
                     <Text style={styles.editConfirmText}>{t('locationTreeEditor.add')}</Text>
                   </TouchableOpacity>
                 </View>
-              </View>
-            </TouchableOpacity>
+              </ScrollView>
+            </KeyboardAvoidingView>
           </Modal>
         )}
       </View>
@@ -811,22 +828,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16, paddingTop: Platform.OS === 'ios' ? 20 : 16, paddingBottom: 12,
     borderBottomWidth: 1, borderBottomColor: C.border,
   },
-  closeBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center' },
-  title: { fontSize: 16, fontFamily: 'Inter_600SemiBold', color: C.text },
-  saveBtn: { backgroundColor: C.primary, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10 },
+  closeBtn: { width: 48, height: 48, borderRadius: 24, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center' },
+  title: { flex: 1, paddingHorizontal: 6, textAlign: 'center', fontSize: 16, fontFamily: 'Inter_600SemiBold', color: C.text },
+  saveBtn: { minHeight: 48, justifyContent: 'center', backgroundColor: C.primary, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10 },
   saveBtnText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: '#fff' },
 
   toolbarRow: {
-    borderBottomWidth: 1, borderBottomColor: C.border,
+    flexGrow: 0, borderBottomWidth: 1, borderBottomColor: C.border,
     backgroundColor: C.surface2,
   },
   toolbarRowContent: {
     flexDirection: 'row', alignItems: 'center', gap: 6,
-    paddingHorizontal: 12, paddingVertical: 8,
+    paddingHorizontal: 12, paddingVertical: 3,
   },
   toolbarLabel: { fontSize: 11, fontFamily: 'Inter_500Medium', color: C.textMuted, marginRight: 2 },
   toolBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 4,
+    minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4,
     paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10,
     backgroundColor: C.surface, borderWidth: 1, borderColor: C.border,
   },
@@ -836,18 +853,20 @@ const styles = StyleSheet.create({
 
   colorRow: {
     flexDirection: 'row', alignItems: 'center', gap: 8,
-    paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: C.border,
+    paddingHorizontal: 12, paddingVertical: 3, borderBottomWidth: 1, borderBottomColor: C.border,
   },
+  palette: { flexDirection: 'row', alignItems: 'center' },
+  colorTarget: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   colorDot: { width: 26, height: 26, borderRadius: 13 },
-  clearBtn: { width: 32, height: 32, borderRadius: 8, backgroundColor: C.open + '18', alignItems: 'center', justifyContent: 'center' },
+  clearBtn: { width: 48, height: 48, borderRadius: 8, backgroundColor: C.open + '18', alignItems: 'center', justifyContent: 'center' },
   strokeRow: {
     flexDirection: 'row', alignItems: 'center', gap: 8,
-    paddingHorizontal: 12, paddingVertical: 8,
+    paddingHorizontal: 12, paddingVertical: 3,
     borderBottomWidth: 1, borderBottomColor: C.border,
     backgroundColor: C.surface,
   },
   strokeBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
+    minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8,
     paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10,
     backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border,
   },
@@ -912,7 +931,7 @@ const styles = StyleSheet.create({
   hint: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, paddingHorizontal: 16, paddingVertical: 8 },
   hintText: { flex: 1, fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted, lineHeight: 16 },
 
-  legend: { maxHeight: 130, paddingHorizontal: 16, paddingBottom: 8 },
+  legend: { flexGrow: 0, maxHeight: 130, paddingHorizontal: 16, paddingBottom: 8 },
   legendRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 },
   legendDot: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   legendDotText: { fontSize: 10, fontFamily: 'Inter_700Bold', color: '#fff' },
@@ -920,16 +939,16 @@ const styles = StyleSheet.create({
   legendToolText: { fontSize: 10, fontFamily: 'Inter_400Regular', color: C.textMuted },
 
   editOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center' },
-  editModal: { backgroundColor: C.surface, borderRadius: 16, padding: 20, width: '88%', maxWidth: 360, gap: 14 },
+  editModal: { flexGrow: 0, backgroundColor: C.surface, borderRadius: 16, width: '88%', maxWidth: 360 },
   editTitle: { fontSize: 15, fontFamily: 'Inter_600SemiBold', color: C.text, textAlign: 'center' },
   editInput: {
     backgroundColor: C.surface2, borderRadius: 10, padding: 12, fontSize: 14,
     fontFamily: 'Inter_400Regular', color: C.text, borderWidth: 1, borderColor: C.border, minHeight: 60, textAlignVertical: 'top',
   },
   editActions: { flexDirection: 'row', gap: 10 },
-  editCancel: { flex: 1, padding: 12, borderRadius: 10, backgroundColor: C.surface2, alignItems: 'center' },
+  editCancel: { flex: 1, minHeight: 48, justifyContent: 'center', padding: 12, borderRadius: 10, backgroundColor: C.surface2, alignItems: 'center' },
   editCancelText: { fontSize: 14, fontFamily: 'Inter_500Medium', color: C.textSub },
-  editConfirm: { flex: 1, padding: 12, borderRadius: 10, backgroundColor: C.primary, alignItems: 'center' },
+  editConfirm: { flex: 1, minHeight: 48, justifyContent: 'center', padding: 12, borderRadius: 10, backgroundColor: C.primary, alignItems: 'center' },
   editConfirmText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: '#fff' },
 
   thumbMarker: {

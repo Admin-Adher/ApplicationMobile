@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { getPdfCompanyPalette, renderPdfCompanyLabel, renderPdfReserveCompanies, type PdfCompany } from '@/lib/pdfCompanyColors';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Platform, Modal, TextInput, ActivityIndicator, KeyboardAvoidingView, Image, FlatList } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -841,6 +842,7 @@ function buildVisitePDF(
 export default function VisiteDetailScreen() {
   const router = useRouter();
   const { t } = useTranslation();
+  const bottomInset = useBottomNavigationInset();
   const { exportLanguage, setExportLanguage } = useLanguage();
   const { id } = useLocalSearchParams<{ id: string }>();
   const {
@@ -1544,20 +1546,20 @@ export default function VisiteDetailScreen() {
           </View>
         )}
 
-        <View style={styles.sectionHeader}>
+          <View style={{ marginBottom: 12, gap: 12 }}>
           <Text style={styles.sectionTitle}>{t('visits.detail.visitReserves', { count: visiteReserves.length })}</Text>
           {permissions.canCreate && (
             <View style={styles.sectionActions}>
-              <TouchableOpacity style={styles.secondaryAddBtn} onPress={openAttachModal}>
-                <Ionicons name="link-outline" size={14} color={C.primary} />
-                <Text style={styles.secondaryAddBtnText}>{t('visits.detail.existing')}</Text>
-              </TouchableOpacity>
               <TouchableOpacity
                 style={styles.addBtn}
                 onPress={() => router.push(`/reserve/new?visiteId=${visite.id}` as any)}
               >
-                <Ionicons name="add" size={15} color={C.primary} />
+                <Ionicons name="add" size={19} color="#fff" />
                 <Text style={styles.addBtnText}>{t('visits.detail.newReserve')}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.secondaryAddBtn} onPress={openAttachModal}>
+                <Ionicons name="link-outline" size={14} color={C.primary} />
+                <Text style={styles.secondaryAddBtnText}>{t('oprScreen.linkExistingReserve')}</Text>
               </TouchableOpacity>
             </View>
           )}
@@ -1753,7 +1755,7 @@ export default function VisiteDetailScreen() {
       <Modal visible={editMetaVisible} transparent animationType="slide" onRequestClose={() => setEditMetaVisible(false)}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <View style={styles.modalOverlay}>
-            <View style={styles.signModal}>
+            <ScrollView keyboardShouldPersistTaps="handled" style={{ flexGrow: 0, maxHeight: '90%' }} contentContainerStyle={[styles.signModal, { maxHeight: undefined, paddingBottom: bottomInset + 16 }]}>
               <Text style={styles.statusModalTitle}>{t('common.edit')}</Text>
               <TextInput style={styles.editInput} value={editTitle} onChangeText={setEditTitle} placeholder={t('visits.new.title')} />
               <TextInput style={styles.editInput} value={editDate} onChangeText={setEditDate} placeholder={t('visits.new.date')} />
@@ -1766,7 +1768,7 @@ export default function VisiteDetailScreen() {
                   <Text style={styles.startBtnTxt}>{t('common.save')}</Text>
                 </TouchableOpacity>
               </View>
-            </View>
+            </ScrollView>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -1774,7 +1776,7 @@ export default function VisiteDetailScreen() {
       <Modal visible={signModalVisible} transparent animationType="slide" onRequestClose={() => setSignModalVisible(false)}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <View style={styles.modalOverlay}>
-          <View style={styles.signModal}>
+          <View style={[styles.signModal, { paddingBottom: bottomInset + 16 }]}>
             <View style={styles.signModalHeader}>
               <Text style={styles.signModalTitle}>{t('visits.detail.signModalTitle')}</Text>
               <TouchableOpacity onPress={() => setSignModalVisible(false)}>
@@ -1859,7 +1861,7 @@ export default function VisiteDetailScreen() {
       <Modal visible={editLocModal} transparent animationType="slide" onRequestClose={() => setEditLocModal(false)}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <View style={styles.modalOverlay}>
-            <View style={styles.locModal}>
+            <View style={[styles.locModal, { paddingBottom: bottomInset + 16 }]}>
               <View style={styles.locModalHeader}>
                 <Text style={styles.locModalTitle}>{t('visits.detail.editLocation')}</Text>
                 <TouchableOpacity onPress={() => setEditLocModal(false)}>
@@ -1889,7 +1891,7 @@ export default function VisiteDetailScreen() {
       <Modal visible={attachModalVisible} transparent animationType="slide" onRequestClose={() => setAttachModalVisible(false)}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <View style={styles.modalOverlay}>
-            <View style={styles.attachModal}>
+            <View style={[styles.attachModal, { paddingBottom: bottomInset + 16 }]}>
               <View style={styles.attachHandle} />
               <View style={styles.attachModalHeader}>
                 <View style={{ flex: 1 }}>
@@ -2050,15 +2052,15 @@ const styles = StyleSheet.create({
 
   sectionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 },
   sectionTitle: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.text, flexShrink: 1 },
-  sectionActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  addBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  addBtnText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.primary },
-  secondaryAddBtn: {
+  sectionActions: { flexWrap: 'wrap', flexDirection: 'row', alignItems: 'center', gap: 8},
+  addBtn: { backgroundColor: C.primary, borderRadius: 14, paddingHorizontal: 10, justifyContent: 'center', flexBasis: 158, flexGrow: 1, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  addBtnText: { flexShrink: 1, fontSize: 14, fontFamily: 'Inter_600SemiBold', color: '#fff'},
+  secondaryAddBtn: { justifyContent: 'center', flexBasis: 158, flexGrow: 1, minHeight: 48,
     flexDirection: 'row', alignItems: 'center', gap: 4,
-    backgroundColor: C.primary + '10', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6,
+    backgroundColor: C.primary + '10', borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6,
     borderWidth: 1, borderColor: C.primary + '25',
   },
-  secondaryAddBtnText: { fontSize: 12, fontFamily: 'Inter_600SemiBold', color: C.primary },
+  secondaryAddBtnText: { flexShrink: 1, fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.primary },
 
   emptyReserves: { alignItems: 'center', padding: 32, gap: 8, backgroundColor: C.surface, borderRadius: 14, borderWidth: 1, borderColor: C.border, marginBottom: 16 },
   emptyText: { fontSize: 14, fontFamily: 'Inter_500Medium', color: C.text },
@@ -2283,7 +2285,7 @@ const styles = StyleSheet.create({
   attachModalTitle: { fontSize: 18, fontFamily: 'Inter_800ExtraBold', color: C.text },
   attachModalSubtitle: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textSub, marginTop: 4, lineHeight: 17 },
   attachCloseBtn: {
-    width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center',
+    width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center',
     backgroundColor: C.surface2, marginLeft: 12,
   },
   attachSearchBox: {

@@ -394,7 +394,7 @@ function AgendaView({ tasks, onTaskPress }: { tasks: Task[]; onTaskPress: (id: s
 
 const G_LABEL = 130;
 const G_CO_H = 30;
-const G_TASK_H = 40;
+const G_TASK_H = 50;
 const G_HEADER_H = 32;
 const G_MILESTONE_H = 22;
 const DAY_W: Record<Granularity, number> = { week: 26, month: 9 };
@@ -646,6 +646,7 @@ function GanttView({ tasks, onTaskPress }: { tasks: Task[]; onTaskPress: (id: st
                     return (
                       <View key={t.id} style={gStyles.taskTimeRow}>
                         <TouchableOpacity
+                          accessibilityRole="button" hitSlop={{ top: 11, bottom: 11, left: 8, right: 8 }}
                           style={[gStyles.bar, { left, width: rawW, backgroundColor: cfg.color + '22', borderColor: cfg.color }]}
                           onPress={() => onTaskPress(t.id)}
                           activeOpacity={0.75}
@@ -1196,7 +1197,7 @@ const gStyles = StyleSheet.create({
     borderBottomWidth: 1, borderBottomColor: C.border + '60',
   },
   bar: {
-    position: 'absolute', top: 8, height: 26, borderRadius: 6,
+    position: 'absolute', top: 12, height: 26, borderRadius: 6,
     borderWidth: 1, overflow: 'hidden', justifyContent: 'center', minWidth: 32,
   },
   barFill: { position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: 6 },

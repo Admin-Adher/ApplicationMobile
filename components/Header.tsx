@@ -95,7 +95,7 @@ export default function Header({
     <View style={[styles.container, { paddingTop: topPad + 8 }]}>
       <View style={styles.row}>
         {(showBack || onBack) && (
-          <TouchableOpacity onPress={handleBack} style={styles.backBtn} hitSlop={8}>
+          <TouchableOpacity onPress={handleBack} accessibilityRole="button" accessibilityLabel={t('common.back')} style={styles.backBtn}>
             <Ionicons name="chevron-back" size={22} color={C.text} />
           </TouchableOpacity>
         )}
@@ -123,12 +123,18 @@ export default function Header({
         </View>
         <View style={styles.rightActions}>
           {showSearch && (
-            <TouchableOpacity onPress={handleSearch} style={styles.iconBtn} hitSlop={8}>
+            <TouchableOpacity onPress={handleSearch} accessibilityRole="button" accessibilityLabel={t('controls.search')} style={styles.iconBtn}>
               <Ionicons name="search-outline" size={20} color={C.primary} />
             </TouchableOpacity>
           )}
           {rightActions ?? rightElement ?? ((rightIcon || rightLabel) ? (
-            <TouchableOpacity onPress={onRightPress} style={rightLabel ? styles.rightPillBtn : styles.rightBtn} hitSlop={8}>
+            <TouchableOpacity onPress={onRightPress} style={rightLabel ? styles.rightPillBtn : styles.rightBtn}
+              accessibilityRole="button" accessibilityLabel={rightLabel || t(
+                rightIcon === 'camera-outline' ? 'controls.takePhoto' :
+                rightIcon === 'download-outline' ? 'reservesScreen.exportPdfAction' :
+                rightIcon === 'settings-outline' ? 'common.settings' :
+                rightIcon === 'checkmark-circle-outline' ? 'notifications.markAllRead' :
+                rightIcon === 'hourglass-outline' ? 'common.loading' : 'common.add')}>
               {rightLabel ? (
                 <Text style={styles.rightPillText}>{rightLabel}</Text>
               ) : (
@@ -207,13 +213,13 @@ const styles = StyleSheet.create({
     gap: 4,
     marginLeft: 8,
   },
-  iconBtn: {
+  iconBtn: { minHeight: 48, justifyContent: 'center', alignItems: 'center', borderRadius: 14, height: 48, width: 48,
     padding: 4,
   },
-  rightBtn: {
+  rightBtn: { minHeight: 48, justifyContent: 'center', alignItems: 'center', borderRadius: 14, height: 48, width: 48,
     padding: 4,
   },
-  rightPillBtn: {
+  rightPillBtn: { minHeight: 48, justifyContent: 'center', alignItems: 'center',
     backgroundColor: C.primary,
     borderRadius: 20,
     paddingHorizontal: 14,

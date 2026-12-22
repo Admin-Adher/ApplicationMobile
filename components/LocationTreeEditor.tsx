@@ -215,33 +215,37 @@ export default function LocationTreeEditor({ buildings, onChange }: Props) {
             <Text style={styles.counterLabel}>{t('locationTreeEditor.basements')}</Text>
             <View style={styles.counterRow}>
               <TouchableOpacity
-                style={styles.counterBtn}
+                accessibilityRole="button" accessibilityLabel={t('locationTreeEditor.basements') + ' · ' + t('controls.less')}
+                style={[styles.counterBtn]}
                 onPress={() => setBasements(Math.max(0, basements - 1))}
               >
                 <Ionicons name="remove" size={14} color={C.text} />
               </TouchableOpacity>
               <Text style={styles.counterValue}>{basements}</Text>
               <TouchableOpacity
-                style={styles.counterBtn}
+                accessibilityRole="button" accessibilityLabel={t('locationTreeEditor.basements') + ' · ' + t('controls.more')}
+                style={[styles.counterBtn]}
                 onPress={() => setBasements(basements + 1)}
               >
                 <Ionicons name="add" size={14} color={C.text} />
               </TouchableOpacity>
             </View>
           </View>
-          <View style={styles.counterSep} />
+          
           <View style={styles.counterGroup}>
             <Text style={styles.counterLabel}>{t('locationTreeEditor.floors')}</Text>
             <View style={styles.counterRow}>
               <TouchableOpacity
-                style={styles.counterBtn}
+                accessibilityRole="button" accessibilityLabel={t('locationTreeEditor.floors') + ' · ' + t('controls.less')}
+                style={[styles.counterBtn]}
                 onPress={() => setFloors(Math.max(0, floors - 1))}
               >
                 <Ionicons name="remove" size={14} color={C.text} />
               </TouchableOpacity>
               <Text style={styles.counterValue}>{floors}</Text>
               <TouchableOpacity
-                style={styles.counterBtn}
+                accessibilityRole="button" accessibilityLabel={t('locationTreeEditor.floors') + ' · ' + t('controls.more')}
+                style={[styles.counterBtn]}
                 onPress={() => setFloors(floors + 1)}
               >
                 <Ionicons name="add" size={14} color={C.text} />
@@ -328,7 +332,7 @@ export default function LocationTreeEditor({ buildings, onChange }: Props) {
                   returnKeyType="done"
                 />
                 <TouchableOpacity
-                  style={[styles.addBtn, !(newLevelName[building.id] ?? '').trim() && styles.addBtnDisabled]}
+                  accessibilityRole="button" accessibilityLabel={t('common.add')} style={[styles.addBtn, !(newLevelName[building.id] ?? '').trim() && styles.addBtnDisabled]}
                   onPress={() => addLevel(building.id)}
                   disabled={!(newLevelName[building.id] ?? '').trim()}
                 >
@@ -410,7 +414,7 @@ function BuildingHeader({
       <TouchableOpacity
         onPress={onToggle}
         activeOpacity={0.8}
-        style={styles.buildingIconWrap}
+        accessibilityRole="button" accessibilityLabel={building.name} style={styles.buildingIconWrap}
       >
         <Ionicons name="business-outline" size={16} color={C.primary} />
       </TouchableOpacity>
@@ -605,7 +609,7 @@ function LevelRow({
               returnKeyType="done"
             />
             <TouchableOpacity
-              style={[styles.zoneAddBtn, !(newZoneName[key] ?? '').trim() && styles.addBtnDisabled]}
+              accessibilityRole="button" accessibilityLabel={t('common.add')} style={[styles.zoneAddBtn, !(newZoneName[key] ?? '').trim() && styles.addBtnDisabled]}
               onPress={onAddZone}
               disabled={!(newZoneName[key] ?? '').trim()}
             >
@@ -691,12 +695,12 @@ const styles = StyleSheet.create({
   },
   generatorHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 12 },
   generatorTitle: { fontSize: 13, fontFamily: 'Inter_600SemiBold', color: C.primary },
-  generatorRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
-  counterGroup: { flex: 1, alignItems: 'center' },
+  generatorRow: { gap: 10, flexWrap: 'wrap', flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
+  counterGroup: { minWidth: 154, flex: 1, alignItems: 'center' },
   counterLabel: { fontSize: 11, fontFamily: 'Inter_500Medium', color: C.textSub, marginBottom: 6 },
   counterRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   counterBtn: {
-    width: 28, height: 28, borderRadius: 14, backgroundColor: C.surface,
+    width: 48, height: 48, borderRadius: 14, backgroundColor: C.surface,
     borderWidth: 1, borderColor: C.border, alignItems: 'center', justifyContent: 'center',
   },
   counterValue: { fontSize: 20, fontFamily: 'Inter_700Bold', color: C.text, minWidth: 32, textAlign: 'center' },
@@ -712,7 +716,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', gap: 10, padding: 14,
   },
   buildingIconWrap: {
-    width: 32, height: 32, borderRadius: 8,
+    width: 48, height: 48, borderRadius: 14,
     backgroundColor: C.primaryBg, alignItems: 'center', justifyContent: 'center',
   },
   buildingNameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
@@ -768,7 +772,7 @@ const styles = StyleSheet.create({
     borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6,
   },
   zoneAddBtn: {
-    width: 28, height: 28, borderRadius: 8,
+    width: 48, height: 48, borderRadius: 14,
     backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center',
   },
 
@@ -779,7 +783,7 @@ const styles = StyleSheet.create({
     borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8,
   },
   addBtn: {
-    width: 36, height: 36, borderRadius: 10,
+    width: 48, height: 48, borderRadius: 14,
     backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center',
   },
   addBtnDisabled: { backgroundColor: C.border },

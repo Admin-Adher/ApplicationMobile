@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { useMemo, useState } from 'react';
 import {
   ActivityIndicator, Alert, FlatList, Modal, RefreshControl, StyleSheet, Text,
@@ -5,7 +6,6 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Header from '@/components/Header';
 import ExportLanguageSelector from '@/components/ExportLanguageSelector';
 import { InventoryEmpty, InventoryProductCard, InventorySearch } from '@/components/inventory/InventoryCards';
@@ -19,7 +19,7 @@ import { useInventoryCopy } from '@/lib/inventoryI18n';
 
 export default function InventoryStockScreen() {
   const router = useRouter();
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomNavigationInset();
   const params = useLocalSearchParams<{ low?: string }>();
   const copy = useInventoryCopy();
   const { activeChantier } = useApp();
@@ -76,7 +76,7 @@ export default function InventoryStockScreen() {
         keyExtractor={item => item.id}
         renderItem={({ item }) => <InventoryProductCard product={item} onPress={() => router.push(`/inventory/product/${item.id}` as any)} />}
         ItemSeparatorComponent={() => <View style={{ height: 9 }} />}
-        contentContainerStyle={[styles.listContent, { paddingBottom: insets.bottom + (permissions.canRecordInventory ? 96 : 28) }]}
+        contentContainerStyle={[styles.listContent, { paddingBottom: bottomInset + (permissions.canRecordInventory ? 96 : 28) }]}
         refreshControl={<RefreshControl refreshing={inventory.isRefreshing} onRefresh={inventory.refresh} tintColor={C.primary} />}
         ListHeaderComponent={
           <View style={styles.listHeader}>
@@ -93,7 +93,7 @@ export default function InventoryStockScreen() {
       />
 
       {permissions.canRecordInventory && (
-        <View style={[styles.fabRow, { bottom: Math.max(insets.bottom, 12) }]}>
+        <View style={[styles.fabRow, { bottom: bottomInset + 12 }]}>
           <TouchableOpacity style={[styles.fab, { backgroundColor: C.closed }]} onPress={() => router.push('/inventory/scan?mode=in' as any)}><Ionicons name="arrow-down" size={22} color="#fff" /><Text style={styles.fabText}>{copy.entry}</Text></TouchableOpacity>
           <TouchableOpacity style={[styles.fab, { backgroundColor: C.open }]} onPress={() => router.push('/inventory/scan?mode=out' as any)}><Ionicons name="arrow-up" size={22} color="#fff" /><Text style={styles.fabText}>{copy.exit}</Text></TouchableOpacity>
         </View>

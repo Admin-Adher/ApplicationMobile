@@ -12,7 +12,7 @@ export function useBottomNavigationInset(): number {
 
   if (Platform.OS === 'web') return 0;
   if (Platform.OS === 'android') {
-    return Math.max(insets.bottom, ANDROID_NAVIGATION_BAR_FALLBACK);
+    return insets.bottom > 0 ? insets.bottom : ANDROID_NAVIGATION_BAR_FALLBACK;
   }
 
   return insets.bottom;

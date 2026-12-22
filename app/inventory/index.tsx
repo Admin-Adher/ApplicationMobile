@@ -1,8 +1,8 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Header from '@/components/Header';
 import { InventoryEmpty, InventoryMovementCard, InventoryProductCard, InventorySearch } from '@/components/inventory/InventoryCards';
 import { openChantierSwitcher } from '@/components/ChantierSwitcherSheet';
@@ -17,7 +17,7 @@ import { isWarehouseRole } from '@/lib/roleNavigation';
 
 export default function InventoryHomeScreen() {
   const router = useRouter();
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomNavigationInset();
   const copy = useInventoryCopy();
   const { activeChantier } = useApp();
   const { permissions, user } = useAuth();
@@ -110,7 +110,7 @@ export default function InventoryHomeScreen() {
         onRightPress={!isWarehouseUser && permissions.canExportInventory ? handlePdfExport : undefined}
       />
       <ScrollView
-        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + (permissions.canRecordInventory ? 96 : 32) }]}
+        contentContainerStyle={[styles.content, { paddingBottom: bottomInset + (permissions.canRecordInventory ? 96 : 32) }]}
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={inventory.isRefreshing} onRefresh={() => void inventory.refresh()} tintColor={C.primary} />}
       >
@@ -182,7 +182,7 @@ export default function InventoryHomeScreen() {
         </View>
       </ScrollView>
       {permissions.canRecordInventory && (
-        <View style={[styles.fabRow, { bottom: Math.max(insets.bottom, 12) }]}>
+        <View style={[styles.fabRow, { bottom: bottomInset + 12 }]}>
           <TouchableOpacity style={[styles.fab, { backgroundColor: C.closed }]} onPress={() => router.push('/inventory/scan?mode=in' as any)}><Ionicons name="arrow-down" size={22} color="#fff" /><Text style={styles.fabText}>{copy.entry}</Text></TouchableOpacity>
           <TouchableOpacity style={[styles.fab, { backgroundColor: C.open }]} onPress={() => router.push('/inventory/scan?mode=out' as any)}><Ionicons name="arrow-up" size={22} color="#fff" /><Text style={styles.fabText}>{copy.exit}</Text></TouchableOpacity>
         </View>
@@ -196,7 +196,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
   content: { padding: 16, gap: 16 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  headerAction: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: C.primaryBg },
+  headerAction: { width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: C.primaryBg },
   siteButton: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 13, paddingVertical: 11, borderRadius: 13, borderWidth: 1, borderColor: C.border, backgroundColor: C.surface },
   siteButtonText: { flex: 1, color: C.text, fontFamily: 'Inter_600SemiBold', fontSize: 13 },
   primaryButton: { alignSelf: 'center', backgroundColor: C.primary, paddingHorizontal: 20, paddingVertical: 13, borderRadius: 13 },

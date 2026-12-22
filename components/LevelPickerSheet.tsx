@@ -1,10 +1,10 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, Modal,
   ScrollView, TextInput, Platform, PanResponder, useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { C } from '@/constants/colors';
 
@@ -55,7 +55,7 @@ function sortLevels(a: LevelItem, b: LevelItem) {
 export default function LevelPickerSheet({
   visible, onClose, buildingName, levels, selectedId, recentIds, onSelect,
 }: Props) {
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomNavigationInset();
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
 
@@ -106,7 +106,7 @@ export default function LevelPickerSheet({
     onClose();
   }
 
-  const bottomPad = Platform.OS === 'web' ? 24 : Math.max(insets.bottom + 16, 32);
+  const bottomPad = Platform.OS === 'web' ? 24 : bottomInset + 16;
   const showGrid = !query;
 
   return (
@@ -139,7 +139,7 @@ export default function LevelPickerSheet({
               {t('levelPicker.subtitle', { building: buildingName, count: levels.length })}
             </Text>
           </View>
-          <TouchableOpacity onPress={() => { setQuery(''); onClose(); }} style={styles.closeBtn}>
+          <TouchableOpacity onPress={() => { setQuery(''); onClose(); }} accessibilityRole="button" accessibilityLabel={t('common.close')} style={styles.closeBtn}>
             <Ionicons name="close" size={18} color={C.textSub} />
           </TouchableOpacity>
         </View>
@@ -386,7 +386,7 @@ const styles = StyleSheet.create({
   title: { fontSize: 17, fontFamily: 'Inter_700Bold', color: C.text },
   subtitle: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textMuted, marginTop: 2 },
   closeBtn: {
-    width: 30, height: 30, borderRadius: 15,
+    width: 48, height: 48, borderRadius: 14,
     backgroundColor: C.surface2,
     alignItems: 'center', justifyContent: 'center',
   },

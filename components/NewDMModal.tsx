@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { View, Text, StyleSheet, Modal, TouchableOpacity, TextInput, FlatList, Platform } from 'react-native';
 import { useState, useMemo } from 'react';
 import { Ionicons } from '@expo/vector-icons';
@@ -26,6 +27,7 @@ interface Props {
 
 export default function NewDMModal({ visible, onClose, profiles, currentUserId, currentUserName, onSelect }: Props) {
   const { t } = useTranslation();
+  const bottomInset = useBottomNavigationInset();
   const insets = useSafeAreaInsets();
   const [search, setSearch] = useState('');
 
@@ -55,7 +57,7 @@ export default function NewDMModal({ visible, onClose, profiles, currentUserId, 
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={handleClose}>
       <View style={styles.container}>
         <View style={[styles.header, Platform.OS === 'android' && { paddingTop: insets.top + 14 }]}>
-          <TouchableOpacity onPress={handleClose} style={styles.closeBtn}>
+          <TouchableOpacity onPress={handleClose} accessibilityRole="button" accessibilityLabel={t('common.close')} style={styles.closeBtn}>
             <Ionicons name="close" size={22} color={C.text} />
           </TouchableOpacity>
           <Text style={styles.title}>{t('conversationModals.directMessage')}</Text>
@@ -82,7 +84,7 @@ export default function NewDMModal({ visible, onClose, profiles, currentUserId, 
         <FlatList
           data={filtered}
           keyExtractor={p => p.id}
-          contentContainerStyle={styles.list}
+          contentContainerStyle={[styles.list, { paddingBottom: bottomInset + 20 }]}
           showsVerticalScrollIndicator={false}
           ListEmptyComponent={() => (
             <View style={styles.empty}>
@@ -122,7 +124,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1, borderBottomColor: C.border,
     backgroundColor: C.surface,
   },
-  closeBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center' },
+  closeBtn: { width: 48, height: 48, borderRadius: 14, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: 16, fontFamily: 'Inter_700Bold', color: C.text },
   searchWrap: {
     flexDirection: 'row', alignItems: 'center', gap: 8,

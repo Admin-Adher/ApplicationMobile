@@ -1181,7 +1181,7 @@ export default function NewVisiteScreen() {
               returnKeyType="done"
             />
             <TouchableOpacity
-              style={[styles.checklistAddBtn, !newChecklistLabel.trim() && { opacity: 0.35 }]}
+              accessibilityRole="button" accessibilityLabel={t('common.add')} style={[styles.checklistAddBtn, !newChecklistLabel.trim() && { opacity: 0.35 }]}
               onPress={addChecklistItem}
               disabled={!newChecklistLabel.trim()}
             >
@@ -1379,7 +1379,7 @@ export default function NewVisiteScreen() {
               returnKeyType="done"
             />
             <TouchableOpacity
-              style={[styles.checklistAddBtn, !newTag.trim() && { opacity: 0.35 }]}
+              accessibilityRole="button" accessibilityLabel={t('common.add')} style={[styles.checklistAddBtn, !newTag.trim() && { opacity: 0.35 }]}
               onPress={addTag}
               disabled={!newTag.trim()}
             >
@@ -1617,7 +1617,7 @@ const styles = StyleSheet.create({
   titleInputWrap: { flex: 1, minWidth: 0 },
   titleInput: { flex: 1, marginBottom: 0 },
   suggestBtn: {
-    width: 38, height: 38, borderRadius: 10, borderWidth: 1,
+    width: 48, height: 48, borderRadius: 14, borderWidth: 1,
     borderColor: C.primary + '40', backgroundColor: C.primaryBg,
     alignItems: 'center', justifyContent: 'center', flexShrink: 0,
   },
@@ -1701,7 +1701,7 @@ const styles = StyleSheet.create({
   checklistLabelChecked: { color: C.textMuted, textDecorationLine: 'line-through' },
   checklistAddRow: { flexDirection: 'row', gap: 8, marginTop: 10, alignItems: 'center' },
   checklistAddBtn: {
-    width: 40, height: 40, borderRadius: 10, backgroundColor: C.primary,
+    width: 48, height: 48, borderRadius: 14, backgroundColor: C.primary,
     alignItems: 'center', justifyContent: 'center', flexShrink: 0,
   },
 

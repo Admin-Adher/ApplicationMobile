@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, Modal,
   TextInput, Platform, TouchableWithoutFeedback, KeyboardAvoidingView,
@@ -111,6 +112,7 @@ type ViewMode = 'list' | 'grid';
 
 export default function PointageScreen() {
   const { t } = useTranslation();
+  const bottomInset = useBottomNavigationInset();
   const { companies, tasks } = useApp();
   const { user, permissions } = useAuth();
   const { exportLanguage } = useLanguage();
@@ -905,7 +907,7 @@ export default function PointageScreen() {
           </TouchableWithoutFeedback>
           <ScrollView
             style={styles.modalCard}
-            contentContainerStyle={{ paddingBottom: 24 }}
+            contentContainerStyle={{ paddingBottom: bottomInset + 16 }}
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
           >
@@ -1201,10 +1203,12 @@ export default function PointageScreen() {
           <TouchableWithoutFeedback onPress={() => setDepartureModal(null)}>
             <View style={StyleSheet.absoluteFill} />
           </TouchableWithoutFeedback>
-          <View style={[styles.modalCard, { maxHeight: 280 }]}>
+          <ScrollView style={[styles.modalCard, { flexGrow: 0 }]} keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ paddingBottom: bottomInset + 16 }}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>{t('pointage.departureTimeTitle')}</Text>
-              <TouchableOpacity onPress={() => setDepartureModal(null)}>
+              <TouchableOpacity accessibilityLabel={t('common.close')} accessibilityRole="button"
+                style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }} onPress={() => setDepartureModal(null)}>
                 <Ionicons name="close" size={22} color={C.textSub} />
               </TouchableOpacity>
             </View>
@@ -1239,7 +1243,7 @@ export default function PointageScreen() {
             <TouchableOpacity style={styles.saveBtn} onPress={handleSetDeparture}>
               <Text style={styles.saveBtnText}>{t('pointage.saveDeparture')}</Text>
             </TouchableOpacity>
-          </View>
+          </ScrollView>
         </KeyboardAvoidingView>
       </Modal>
 
@@ -1249,10 +1253,12 @@ export default function PointageScreen() {
           <TouchableWithoutFeedback onPress={() => setBulkDepModal(false)}>
             <View style={StyleSheet.absoluteFill} />
           </TouchableWithoutFeedback>
-          <View style={[styles.modalCard, { maxHeight: 320 }]}>
+          <ScrollView style={[styles.modalCard, { flexGrow: 0 }]} keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ paddingBottom: bottomInset + 16 }}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>{t('pointage.bulkDepartureTitle')}</Text>
-              <TouchableOpacity onPress={() => setBulkDepModal(false)}>
+              <TouchableOpacity accessibilityLabel={t('common.close')} accessibilityRole="button"
+                style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }} onPress={() => setBulkDepModal(false)}>
                 <Ionicons name="close" size={22} color={C.textSub} />
               </TouchableOpacity>
             </View>
@@ -1289,7 +1295,7 @@ export default function PointageScreen() {
               <Ionicons name="log-out-outline" size={16} color="#fff" />
               <Text style={styles.saveBtnText}>{t('pointage.bulkSaveDeparture', { count: actifs })}</Text>
             </TouchableOpacity>
-          </View>
+          </ScrollView>
         </KeyboardAvoidingView>
       </Modal>
 
@@ -1610,7 +1616,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     marginBottom: 16,
   },
-  modalTitle: { fontSize: 17, fontFamily: 'Inter_700Bold', color: C.text },
+  modalTitle: { flexShrink: 1, fontSize: 17, fontFamily: 'Inter_700Bold', color: C.text },
   modalSub: {
     fontSize: 13, fontFamily: 'Inter_400Regular', color: C.textSub,
     marginBottom: 14,
@@ -1629,7 +1635,7 @@ const styles = StyleSheet.create({
   },
 
   presetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
-  presetChip: {
+  presetChip: { justifyContent: 'center', minHeight: 48,
     paddingHorizontal: 14, paddingVertical: 7,
     borderRadius: 20, borderWidth: 1, borderColor: C.border,
     backgroundColor: C.surface2,
@@ -1660,7 +1666,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row', justifyContent: 'center', gap: 8,
   },
   saveBtnDisabled: { opacity: 0.4 },
-  saveBtnText: { fontSize: 15, fontFamily: 'Inter_700Bold', color: '#fff' },
+  saveBtnText: { flexShrink: 1, fontSize: 15, fontFamily: 'Inter_700Bold', color: '#fff' },
 
   modalDateSub: {
     fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted, marginTop: 2,

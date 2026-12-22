@@ -277,7 +277,7 @@ const styles = StyleSheet.create({
   templateRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: C.border },
   templateText: { flex: 1, fontSize: 13, fontFamily: 'Inter_400Regular', color: C.text },
   addItemRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10, marginBottom: 14 },
-  addItemBtn: { width: 40, height: 44, backgroundColor: C.primary, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  addItemBtn: { width: 48, height: 48, backgroundColor: C.primary, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   createBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: C.primary, borderRadius: 12, paddingVertical: 14 },
   createBtnText: { fontSize: 15, fontFamily: 'Inter_600SemiBold', color: '#fff' },
   emptyBox: { alignItems: 'center', paddingVertical: 60, gap: 12 },

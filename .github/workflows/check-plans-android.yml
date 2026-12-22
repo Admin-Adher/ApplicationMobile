@@ -2,11 +2,42 @@ name: Plans Android layout check
 on:
   pull_request:
     paths:
+      - lib/plan-progress/editor/**
+      - scripts/test-plan-progress-layout.cjs
       - components/plans/FiltersSheet.tsx
+      - components/ReserveCreateButton.tsx
+      - hooks/useBottomNavigationInset.ts
+      - components/inspection/InspectionReview.tsx
+      - lib/videoInspection.ts
+      - vercel-app/app/inspection/native.ts
       - .github/workflows/check-plans-android.yml
 permissions:
   contents: read
 jobs:
+  editor:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check the distributed editor in Chrome with a synthetic plan
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ui" --no-fund --no-audit --ignore-scripts playwright-core@1.56.1
+          export NODE_PATH="$RUNNER_TEMP/ui/node_modules"
+          CHROME_BIN="$(command -v google-chrome)"
+          export CHROME_BIN
+          node scripts/test-plan-progress-layout.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plan-editor-images
+          path: /tmp/ux-mep-*.png
+          retention-days: 2
   assemble:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
@@ -32,7 +63,7 @@ jobs:
           const fs=require('node:fs'), p=require('./package.json'), a=require('./app.json');
           p.main='fixture.js';
           // Limit the native build to the dependencies of this isolated route.
-          const keep=new Set(['expo-asset','expo-constants','expo-file-system','expo-font','expo-localization','expo-build-properties','react-native-safe-area-context']);
+          const keep=new Set(['expo-asset','expo-constants','expo-file-system','expo-font','expo-localization','expo-build-properties','react-native-safe-area-context','react-native-webview']);
           const exclude=Object.keys(p.dependencies).filter(name=>/^(expo-|react-native-|@infinitered\/|@react-native-async-storage\/)/.test(name)&&!keep.has(name));
           exclude.push('@infinitered/react-native-mlkit-core','expo-updates-interface','expo-dev-launcher','expo-dev-menu');
           p.expo={autolinking:{exclude}};
@@ -45,6 +76,30 @@ jobs:
           delete a.expo.extra;
           fs.writeFileSync('package.json',JSON.stringify(p));
           fs.writeFileSync('app.json',JSON.stringify(a));
+          // Inline the actual client in a network-free document. No real API, cookies,
+          // media or account are used. Only this script is allowed to execute.
+          const ts=require('typescript');
+          const client=ts.transpileModule(fs.readFileSync('vercel-app/app/inspection/native.ts','utf8'),{
+            compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}
+          }).outputText;
+          if (/require\(|<\/script/i.test(client)) throw Error('Expected self-contained native bridge');
+          const js='(function(exports){\n'+client+'\n'+`
+            const id=new URL(location.href).searchParams.get('id');
+            const session=exports.nativeReview(id);
+            async function test() {
+              const read=()=>session.call({action:'get',id});
+              const first=await read().then(()=>'',err=>err.message);
+              if (first!=='NETWORK') throw Error('Expected the simulated interruption');
+              const row=await read();
+              if(row.id!==id || row.status!=='ready') throw Error('Wrong inspection');
+              const saved=await session.call({action:'save',id,version:1,items:[]});
+              if(saved.version!==2) throw Error('Wrong response');
+            }
+            test().then(()=>session.onClose(true),()=>session.onClose(false));
+          })({});`;
+          const hash=require('node:crypto').createHash('sha256').update(js).digest('base64');
+          const html=`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${hash}'"><script>${js}</script>`;
+          fs.writeFileSync('review-page.js','export default '+JSON.stringify(html)+';');
           JS
           cat > fixture.js <<'FIXTURE'
           import React from 'react';
@@ -54,9 +109,59 @@ jobs:
           import {Inter_400Regular,Inter_500Medium,Inter_600SemiBold,Inter_700Bold,useFonts} from '@expo-google-fonts/inter';
           import {Ionicons} from '@expo/vector-icons';
           import i18n from './lib/i18n';
+          import ReserveCreateButton from './components/ReserveCreateButton';
+          import {useBottomNavigationInset} from './hooks/useBottomNavigationInset';
           import FiltersSheet from './components/plans/FiltersSheet';
+          import WebView from 'react-native-webview';
+          import {parseReviewMessage,reviewResponseScript,reviewUrl} from './lib/videoInspection';
+          import html from './review-page';
           void i18n.changeLanguage('fr');
           const noop=()=>{};
+          const id='71000000-0000-4000-8000-000000000001';
+          const proof='71000000-0000-4000-8000-000000000002';
+          const target=reviewUrl('https://inspection.invalid',id,'fr');
+          const source={html,baseUrl:target};
+          function ReviewFixture(){
+            const ref=React.useRef(null);
+            const counters=React.useRef({challenges:0,reads:0,saves:0});
+            const [result,finish]=React.useState('');
+            function receive({nativeEvent:{data,url}}){
+              const c=counters.current;
+              const msg=parseReviewMessage(url,target,data,id,proof);
+              if(!msg) return finish('bridge-invalid-message');
+              const reply=detail=>ref.current?.injectJavaScript(reviewResponseScript(target,detail));
+              if(msg.type==='inspection.close'){
+                if(!msg.committed || c.reads!==2 || c.saves!==1) return finish('bridge-invalid-sequence');
+                return finish(c.challenges===1?'bridge-pass-origin':'bridge-pass-full-url');
+              }
+              const {requestId}=msg;
+              if(msg.type==='inspection.challenge'){
+                if(++c.challenges!==1 || c.reads!==0) return finish('bridge-invalid-challenge');
+                return reply({requestId,challenge:proof});
+              }
+              const {action}=msg.body;
+              if(action==='get' && ++c.reads===1) return reply({requestId,ok:false,data:{code:'NETWORK'}});
+              if(action==='get' && c.reads===2) return reply({requestId,ok:true,data:{id,status:'ready'}});
+              if(action==='save' && c.reads===2 && ++c.saves===1) return reply({requestId,ok:true,data:{version:2}});
+              finish('bridge-unexpected-action');
+            }
+            return result ? <Text>{result}</Text> : <WebView ref={ref} source={source} incognito cacheEnabled={false}
+              sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false} allowFileAccess={false}
+              allowUniversalAccessFromFileURLs={false} javaScriptCanOpenWindowsAutomatically={false} mixedContentMode="never"
+              onOpenWindow={noop} originWhitelist={['*']} onShouldStartLoadWithRequest={request=>request.url===target}
+              onMessage={receive} onError={()=>finish('bridge-webview-error')}/>;
+          }
+          function ReserveFixture(){
+            const [mode,change]=React.useState('initial');
+            const bottom=useBottomNavigationInset();
+            if(mode==='review') return <ReviewFixture/>;
+            return <View style={{flex:1,marginBottom:72+bottom}}>
+              <Text>destination-{mode}</Text>
+              <ReserveCreateButton canCreate={mode!=='readonly'} isSelectMode={mode==='select'} showTrash={mode==='trash'}
+                hasPlans empty={false} onQuickPhoto={()=>change('photo')} onFromPlan={()=>change('plan')} onFullForm={()=>change('form')}/>
+              {['select','trash','readonly','review'].map(key=><Text key={key} style={{padding:10}} onPress={()=>change(key)}>case-{key}</Text>)}
+            </View>
+          }
           function Example() {
             const [visible,show] = React.useState(true);
             const [status,select] = React.useState('all');
@@ -68,6 +173,7 @@ jobs:
                 <Text style={{fontWeight:'bold',fontSize:26}}>Plans</Text>
                 <Text>Test local · {status}</Text>
                 <Text>{layers.includes('Repère final')?'layer-selected':'all-layers'}</Text>
+                {!visible && <ReserveFixture/>}
                 <FiltersSheet visible={visible} onClose={()=>show(false)} statusFilter={status} onStatusFilterChange={select}
                   buildings={['Bâtiment A','Bâtiment B','Bâtiment C']} selectedBuilding="all" onBuildingChange={noop}
                   companies={['Nord','Sud','Ouest'].map((name,i)=>({id:String(i),name,shortName:name,color:'#008367'}))}
@@ -134,7 +240,10 @@ jobs:
           adb shell input keyevent 82
           adb shell cmd connectivity airplane-mode enable
           adb shell svc wifi disable
-          adb shell svc data disable
+          # Wi-Fi-only test devices can boot without the telephony service.
+          if adb shell service check phone | grep -q 'phone: found'; then
+            adb shell svc data disable
+          fi
           test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
           mkdir -p proof
           adb install test-apk/*.apk
@@ -213,7 +322,38 @@ jobs:
                       root=dump()
                       assert not pick(root,'Appliquer') and pick(root,'open'), 'tap or state failed'
                       assert pick(root,'layer-selected'), 'last layer tap failed'
-                      print('PASS',name,flush=True)
+                      def tap(bounds):
+                          assert bounds, 'target missing'
+                          x,y,r,b=bounds
+                          sh('input','tap',(x+r)//2,(y+b)//2)
+                          time.sleep(.8)
+                          return dump()
+                      title='Créer une nouvelle réserve'
+                      fab=pick(root,title)
+                      assert fab and fab[2]-fab[0]>=110 and fab[3]-fab[1]>=110 and fab[3]<=h-2*(nav+72+15),fab
+                      snap(name+'-fab')
+                      choices=[('Photo rapide','photo'),('Depuis le plan','plan'),('Formulaire complet','form')]
+                      menu=tap(fab)
+                      snap(name+'-choices')
+                      bounds=[pick(menu,label) for label,_ in choices]
+                      assert all(b and b[3]-b[1]>=95 and b[3]<=h-2*(nav+11) for b in bounds),bounds
+                      assert bounds[0][3]<=bounds[1][1] and bounds[1][3]<=bounds[2][1],bounds
+                      index=[686,640,824].index(w)
+                      root=tap(bounds[index])
+                      assert pick(root,'destination-'+choices[index][1]), 'wrong reserve route'
+                      for state in ['select','trash','readonly']:
+                          root=tap(pick(root,'case-'+state))
+                          assert pick(root,'destination-'+state) and not pick(root,title),state
+                      print('PASS',name,choices[index][1],'selection, trash and read-only',flush=True)
+                      if w==686:
+                          root=tap(pick(root,'case-review'))
+                          for _ in range(5):
+                              if pick(root,'bridge-'): break
+                              time.sleep(1)
+                              root=dump()
+                          snap(name+'-inspection')
+                          assert pick(root,'bridge-pass-'), 'offline inspection handshake, retry, save or close failed'
+                          print('PASS',name,'WebView', 'origin challenge' if pick(root,'bridge-pass-origin') else 'full URL',flush=True)
                   except Exception as exc:
                       failures.append((name,str(exc)))
                       print('FAIL',name,repr(exc),flush=True)

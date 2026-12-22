@@ -3,7 +3,6 @@ import { supabaseBrowser } from '../../lib/supabase-browser';
 
 type Body = Record<string, unknown>;
 export type CallInspection = (body:Body)=>Promise<any>;
-type NativeWindow = Window & {ReactNativeWebView?:{postMessage:(input:string)=>void}};
 export function webInspection(owner:string): CallInspection {
   return async body => {
     const { data:{session} }=await supabaseBrowser.auth.getSession();
@@ -17,35 +16,6 @@ export function webInspection(owner:string): CallInspection {
     if(!req.ok) throw Error(data?.code || 'NETWORK');
     return data;
   };
-}
-function nativeSend(message:Body) {
-  const native=(window as NativeWindow).ReactNativeWebView;
-  if (!native) throw Error('SESSION');
-  native.postMessage(JSON.stringify(message));
-}
-export function nativeClose(id:string,committed:boolean) {
-  nativeSend({type:'inspection.close',id,committed});
-}
-export function nativeInspection(id:string): CallInspection {
-  return body=>new Promise((resolve,reject)=>{
-    if (body.id!==id) { reject(Error('SESSION')); return; }
-    const requestId=crypto.randomUUID();
-    function cleanup() {
-      clearTimeout(timer);
-      window.removeEventListener('inspection.response',respond);
-    }
-    function respond(event:Event) {
-      const res=(event as CustomEvent).detail;
-      if (res?.requestId!==requestId) return;
-      cleanup();
-      if(res.ok) resolve(res.data);
-      else reject(Error(res.data?.code || 'NETWORK'));
-    }
-    const timer=setTimeout(()=>{cleanup();reject(Error('TIMEOUT'));},65000);
-    window.addEventListener('inspection.response',respond);
-    try { nativeSend({type:'inspection.request',requestId,body}); }
-    catch(error) { cleanup();reject(error); }
-  });
 }
 export function encodePhoto(blob:Blob) {
   return new Promise<string>((resolve,reject)=>{

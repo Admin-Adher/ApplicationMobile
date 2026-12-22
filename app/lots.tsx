@@ -138,7 +138,7 @@ export default function LotsScreen() {
                 {LOT_COLORS.map(col => (
                   <TouchableOpacity
                     key={col}
-                    style={[styles.colorDot, { backgroundColor: col }, newColor === col && styles.colorDotSelected]}
+                    accessibilityRole="radio" accessibilityLabel={col} accessibilityState={{ selected: newColor === col }} style={[styles.colorDot, { backgroundColor: col }, newColor === col && styles.colorDotSelected]}
                     onPress={() => setNewColor(col)}
                   />
                 ))}
@@ -221,8 +221,8 @@ const styles = StyleSheet.create({
     borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10,
     fontSize: 14, fontFamily: 'Inter_400Regular', color: C.text, marginBottom: 10,
   },
-  colorRow: { flexDirection: 'row', gap: 10, paddingVertical: 4 },
-  colorDot: { width: 30, height: 30, borderRadius: 15 },
+  colorRow: { flexWrap: 'wrap', flexDirection: 'row', gap: 10, paddingVertical: 4 },
+  colorDot: { width: 48, height: 48, borderRadius: 24},
   colorDotSelected: { borderWidth: 3, borderColor: '#fff', transform: [{ scale: 1.15 }] },
   formActions: { flexDirection: 'row', gap: 10, marginTop: 6 },
   cancelBtn: { flex: 1, alignItems: 'center', paddingVertical: 11, borderRadius: 10, borderWidth: 1, borderColor: C.border },
