@@ -28,8 +28,8 @@ function conflict(): never {
 function authorized(ok: unknown): asserts ok {
   check(ok, 'FORBIDDEN', 403, 'Accès à cette inspection indisponible.');
 }
-function active(s:Session, summary=false) {
-  const fields = summary ? 'id,plan_id,status,revision,created_at,updated_at,start_data,items,error' : '*';
+const summaryFields = 'id,plan_id,status,revision,created_at,updated_at,start_data,items,error';
+function active(s:Session, fields: string = '*') {
   return s.admin.from('video_inspections').select(fields).eq('organization_id',s.org)
     .eq('owner_id',s.userId).gt('expires_at',new Date().toISOString()).is('video_deleted_at',null);
 }
@@ -218,7 +218,7 @@ export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, sched
     if(!s && action==='list') return {enabled:false,inspections:[],aiAvailable:false};
     authorized(s);
     if(action==='start') return start(s,readStart(body), body.resumeIfReceived===true ? schedule : undefined);
-    const {data,error}=await active(s,true).eq('plan_id',s.plan.id).eq('chantier_id',s.plan.chantier_id)
+    const {data,error}=await active(s,summaryFields).eq('plan_id',s.plan.id).eq('chantier_id',s.plan.chantier_id)
       .eq('revision',revision(s.plan)).eq('source_ref',s.plan.uri).order('created_at',{ascending:false}).limit(100);
     if(error) unavailable();
     return {enabled:true,inspections:((data||[]) as Row[]).map(info),aiAvailable:s.ai};
