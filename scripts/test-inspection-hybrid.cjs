@@ -8,9 +8,9 @@ const { chromium } = require('playwright-core');
 const id = '00000000-0000-4000-8000-000000000001';
 const planId = '00000000-0000-4000-8000-000000000002';
 const title = 'Joint à reprendre côté porte';
-// Three seconds of solid blue, no sound. Generated with ffmpeg -f lavfi
-// -i color=c=0x0b2548:size=160x90:rate=1:duration=3 -c:v libvpx test.webm
-const clip = 'data:video/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAI+EU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggETTbuMU6uEHFO7a1OsggIo7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiECncAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhDuaygDgkLCBoLqBWpqBAlWwhFW5gQESVMNn0HNzzWPAi2PFiAAAAAAAAAABZ8iYRaOHRU5DT0RFUkSHi0xhdmMgbGlidnB4Z8ihRaOIRFVSQVRJT05Eh5MwMDowMDowMy4wMDAwMDAwMDAAH0O2dUC654EAo9GBAACA8AUAnQEqoABaAABHCIWFiJmEiAICAnWqA/gCBpoWpOevRl4jnr0ZeI569GXiOevRl4jnr0ZeI5QA/v8igP/npmvMH+Tn/zBK/IN1yACjsYED6ACxAwAFEKwAGAdv8DP+5pmACDQAFgALAAWAAsABYACv8P7xlYwJiOkH1JnEo+Cjr4EH0ABxAwAFEKwAGAAYt/QMAAQaAAsABYACwAFgALAAV/j+8ZWMCYjpB9SZxKPgHFO7a5G7j7OBALeK94EB8YIBaPCBAw==';
+// Synthetic VP8, three keyframes at 1 fps, no audio. Blue at 0 s, green at
+// 1 s (the reviewer's choice), amber at 2 s (the proposed finding).
+const clip = 'data:video/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAKqEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggETTbuMU6uEHFO7a1OsggJw7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiECncAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhDuaygDgkLCBoLqBWpqBAlWwhFW5gQESVMNn0HNzzWPAi2PFiAAAAAAAAAABZ8iYRaOHRU5DT0RFUkSHi0xhdmMgbGlidnB4Z8ihRaOIRFVSQVRJT05Eh5MwMDowMDowMy4wMDAwMDAwMDAAH0O2dUEC54EAo9SBAACAMAYAnQEqoABaAABHCIWFiJmEiAICAnWqA/gD+AIGypak569GXiOevRl4jnr0ZeI569GXiOevRl4jlAD+/tBUP/ewWCc+/9bv/00UYUx9tACjz4ED6IBwBQCdASqgAFoAAEcIhYWImYSIAgICdPJA6CxqqTXcQ6qk13EOqpNdxDqqTXcQ6qk13EOmAP7nMO9y0Uiv/w2b//w2b//w2b/4YUCj1oEH0IAwBgCdASqgAFoAAEcIhYWImYSIAgICdaoD+AP6AgbKlaYaqk13EOqpNdxDqqTXcQ6qk13EOqpNdxDeAP782gX/42tJe2mf/G1//0cSxWkz/0XAHFO7a7W7j7OBALeK94EB8YIBaPCBA7uQs4ID6LeK94EB8YIBaPCBWbuQs4IH0LeK94EB8YIBaPCBqg==';
 
 async function bundle() {
   const { outputFiles } = await esbuild.build({
@@ -74,7 +74,10 @@ function fixture(scenario) {
     assert.equal(body.id, id);
     if (body.action === 'get') {
       if (detail.status === 'analyzing') {
-        if (!polls++) return { id, status: 'analyzing', version: detail.version };
+        polls++;
+        if (scenario === 'interrupted') {
+          if (polls <= 4) throw Error('NETWORK');
+        } else if (polls === 1) return { id, status: 'analyzing', version: detail.version };
         detail.version++;
         detail.aiRemaining--;
         detail.aiAttemptsRemaining--;
@@ -107,7 +110,19 @@ function fixture(scenario) {
     detail.version++;
     return { id, status: detail.status };
   }
-  return { call, detail, writes };
+  return { call, detail, writes, get polls() { return polls; } };
+}
+
+// Decode actual JPEG previews. Checking the time alone would miss a stale
+// thumbnail or an accidental replacement with a proposed frame.
+async function checkChosenPhoto(image) {
+  const [r, g, b] = await image.evaluate(async img => {
+    await img.decode();
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.drawImage(img, 0, 0, 1, 1);
+    return [...ctx.getImageData(0, 0, 1, 1).data];
+  });
+  assert.ok(g > r + 60 && g > b + 25, 'expected the selected green frame, got ' + [r, g, b]);
 }
 
 async function check(browser, files, width, height, scenario) {
@@ -120,8 +135,8 @@ async function check(browser, files, width, height, scenario) {
   const service = body => {
     try { return { ok: true, data: api.call(body) }; }
     catch (e) {
-      if (e.message !== 'CONFLICT') errors.push(e.message);
-      return { ok: false, data: { code: 'CONFLICT' } };
+      if (!['CONFLICT', 'NETWORK'].includes(e.message)) errors.push(e.message);
+      return { ok: false, data: { code: e.message } };
     }
   };
   if (mobile) {
@@ -146,13 +161,14 @@ async function check(browser, files, width, height, scenario) {
         contentType: url.pathname.endsWith('.css') ? 'text/css' : 'text/javascript; charset=utf-8' });
       if (!mobile && url.pathname === '/api/inspections' && req.method() === 'POST') {
         const res = service(req.postDataJSON());
-        return route.fulfill({ status: res.ok ? 200 : 409, json: res.data });
+        return route.fulfill({ status: res.ok ? 200 : res.data.code === 'NETWORK' ? 503 : 409, json: res.data });
       }
     }
     errors.push('Unexpected request: ' + url.origin + url.pathname);
     return route.abort();
   });
   const control = key => page.getByTestId('review-' + key);
+  const originalPhoto = control('card').first().locator('img');
   const click = key => mobile ? control(key).tap() : control(key).click();
   const shot = name => page.screenshot({ path: '/tmp/inspection-hybrid-' + width + '-' + scenario + '-' + name + '.png' });
   const back = async () => {
@@ -192,6 +208,19 @@ async function check(browser, files, width, height, scenario) {
       await click('add');
       await control('title').fill('Reprise manuelle');
       await control('card').first().click();
+    }
+    if (scenario === 'success' || scenario === 'interrupted') {
+      await page.waitForFunction(() => document.querySelector('video[controls]')?.readyState >= 2);
+      await page.locator('video[controls]').evaluate(video => {
+        video.pause();
+        video.currentTime = 1.25;
+      });
+      await page.waitForFunction(() => {
+        const video = document.querySelector('video[controls]');
+        return video && !video.seeking && video.readyState >= 2 && Math.abs(video.currentTime - 1.25) < 0.1;
+      });
+      await page.getByRole('button', { name: 'Choisir cette image' }).click();
+      await checkChosenPhoto(page.locator('figure img'));
       await shot('manual');
     }
     await click('mode-ai');
@@ -215,6 +244,28 @@ async function check(browser, files, width, height, scenario) {
     await click('mode-ai');
     await click('analyze');
     await click('ai-consent');
+    if (scenario === 'interrupted') {
+      await control('resume').waitFor({ timeout: 24000 });
+      assert.equal(api.polls, 4);
+      assert.deepEqual(api.writes, ['save', 'analyze']);
+      assert.equal(await control('analyze').count(), 0);
+      assert.equal(await control('title').isDisabled(), true);
+      assert.equal(await control('title').inputValue(), title);
+      await checkChosenPhoto(originalPhoto);
+      await shot('waiting');
+      await click('resume');
+      await control('mode-manual').waitFor();
+      assert.equal(await control('title').inputValue(), title);
+      assert.equal(await control('title').isEditable(), true);
+      await checkChosenPhoto(originalPhoto);
+      await click('mode-ai');
+      await click('proposals');
+      assert.equal(await control('title').inputValue(), 'Plinthe décalée');
+      assert.equal(api.polls, 5);
+      assert.deepEqual(api.writes, ['save', 'analyze'], 'reopening must only read the result');
+      await shot('resumed');
+      return;
+    }
     if (scenario === 'failed' || scenario === 'save-error') {
       await control('ai-error').waitFor();
       await shot('error');
@@ -236,6 +287,7 @@ async function check(browser, files, width, height, scenario) {
       assert.equal(await control('card').count(), 2);
       return;
     }
+    await checkChosenPhoto(originalPhoto);
     await control('title').fill(title + ' RDC');
     await back();
     await click('save-leave');
@@ -244,6 +296,7 @@ async function check(browser, files, width, height, scenario) {
     assert.deepEqual(api.writes, ['save', 'analyze', 'save']);
     await open();
     assert.equal(await control('title').inputValue(), title + ' RDC');
+    await checkChosenPhoto(originalPhoto);
     assert.deepEqual(await control('card').evaluateAll(cards => cards.map(c => c.dataset.source)), ['legacy', 'manual', 'ai']);
     assert.deepEqual(api.detail.items.map(i => [i.title, i.selected]), [
       [title + ' RDC', true], ['Reprise manuelle', true], ['Plinthe décalée', false],
@@ -266,6 +319,7 @@ async function run() {
     for (const [width, height, scenario] of [
       [320, 568, 'success'], [1280, 720, 'success'], [390, 740, 'failed'], [390, 740, 'ready'],
       [1280, 720, 'save-error'], [360, 640, 'quota'], [1280, 720, 'attempts'], [390, 740, 'committed'],
+      [390, 740, 'interrupted'], [1280, 720, 'interrupted'],
     ]) {
       console.log(width, height, scenario);
       await check(browser, files, width, height, scenario);

@@ -18,6 +18,12 @@ const labels = {
   again: ['Relancer l’analyse', 'Repetir análisis', 'Analyze again'],
   analyzing: ['Analyse en cours…', 'Análisis en curso…', 'Analyzing…'],
   pending: ['Brouillon enregistré. Vous pouvez fermer cet écran pendant l’analyse.', 'Borrador guardado. Puede cerrar esta pantalla durante el análisis.', 'Draft saved. You can close this screen during analysis.'],
+  waiting: [
+    'Brouillon enregistré. Dès que la connexion revient, actualisez l’inspection pour vérifier l’état de l’analyse.',
+    'Borrador guardado. Cuando vuelva la conexión, actualice la inspección para comprobar el estado del análisis.',
+    'Draft saved. Once you’re back online, refresh the inspection to check the analysis status.',
+  ],
+  resume: ['Actualiser l’inspection', 'Actualizar inspección', 'Refresh inspection'],
   inDraft: ['Doublon possible dans le brouillon', 'Posible duplicado en el borrador', 'Possible duplicate in this draft'],
   proposals: ['Voir les propositions', 'Ver propuestas', 'View suggestions'],
   nextProposal: ['Proposition suivante', 'Siguiente propuesta', 'Next suggestion'],

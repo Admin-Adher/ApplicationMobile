@@ -105,7 +105,12 @@ export default function ReviewSession({id,language,call,onClose}:Props) {
       }
       if(!mounted.current) throw Error('SESSION');
       const base=version.current;
-      const receipt=await call({action:'analyze',allowAI:true,version:base,id});
+      const receipt=await call({action:'analyze',allowAI:true,version:base,id}).catch(error=>{
+        const code=issueCode(error);
+        // A missing receipt is ambiguous. Reload the persisted draft instead
+        // of resending the video or assuming the launch failed.
+        throw Error(['NETWORK','TIMEOUT','BRIDGE','UNAVAILABLE'].includes(code)?'PENDING':code);
+      });
       if(receipt?.id!==id || !['analyzing','failed'].includes(receipt.status)) throw Error('CONFLICT');
       // The server has acknowledged the draft. Leaving now is safe. Only
       // reads are retried, never a save, an AI request or a commitment.
@@ -119,7 +124,8 @@ export default function ReviewSession({id,language,call,onClose}:Props) {
           failures=0;
         } catch(error) {
           const code=issueCode(error);
-          if(++failures>3 || !['NETWORK','TIMEOUT','BRIDGE','UNAVAILABLE'].includes(code)) throw Error(code);
+          if(!['NETWORK','TIMEOUT','BRIDGE','UNAVAILABLE'].includes(code)) throw Error(code);
+          if(++failures>3) throw Error('PENDING');
           await new Promise(resolve=>window.setTimeout(resolve,1500*failures));
           continue;
         }
@@ -135,7 +141,7 @@ export default function ReviewSession({id,language,call,onClose}:Props) {
         version.current=result.version;
         return result;
       }
-      throw Error('TIMEOUT');
+      throw Error('PENDING');
     } finally {
       submitting.current=false;
       if(mounted.current) setAnalysisPending(false);
@@ -157,14 +163,18 @@ export default function ReviewSession({id,language,call,onClose}:Props) {
     committed.current=true;
     return result.created;
   }
+  function resume() {
+    setState('load');
+    setRefresh(n=>n+1);
+  }
   if(state==='review'&&detail) return <InspectionReview detail={detail} language={language} onSave={save}
-    onAnalyze={analyze} analysisPending={analysisPending} onCommit={commit} onClose={()=>onClose(committed.current)} />;
+    onAnalyze={analyze} onResume={resume} analysisPending={analysisPending} onCommit={commit} onClose={()=>onClose(committed.current)} />;
   return <section className={styles.center}>
     <strong>{c[0]}</strong>
     {(state==='load'||state==='analyzing') && <span className={styles.spinner} aria-hidden="true"/>}
     <p role={state==='error'?'alert':'status'}>{state==='error'?(issues[issue]?.[language] || c[5]):state==='analyzing'?c[1]:c[6]}</p>
     {state==='analyzing'&&<small>{c[2]}</small>}
-    {state==='error'&&<button data-primary onClick={()=>{setState('load');setRefresh(n=>n+1);}}>{c[4]}</button>}
+    {state==='error'&&<button data-primary onClick={resume}>{c[4]}</button>}
     <button onClick={()=>onClose(committed.current)}>{c[3]}</button>
   </section>;
 }

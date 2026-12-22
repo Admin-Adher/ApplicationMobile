@@ -18,6 +18,7 @@ export type InspectionReviewProps = {
   onSave: (items: InspectionItem[]) => Promise<void>;
   onAnalyze: (items: InspectionItem[], dirty: boolean) => Promise<InspectionDetail>;
   analysisPending?: boolean;
+  onResume?: () => void;
   onCommit: (items: InspectionItem[], photos: Map<string, Blob>, draft: InspectionItem[]) => Promise<CreatedInspectionReserve[]>;
   onClose: () => void;
 };
@@ -82,13 +83,15 @@ export default function InspectionReview(props: InspectionReviewProps) {
   return <ReviewSession key={props.detail.id} {...props} />;
 }
 
-function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, onCommit, onClose }: InspectionReviewProps) {
+function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, onResume, onCommit, onClose }: InspectionReviewProps) {
   const t = useMemo(() => reviewCopy(language), [language]);
   const m = useMemo(() => reviewModeCopy(language), [language]);
   const { context, videoUrl } = detail;
   const { plan, companies, lots } = context;
   const [created, setCreated] = useState<CreatedInspectionReserve[] | null>(null);
-  const readonly = detail.status === 'committed' || created !== null;
+  const [waiting, setWaiting] = useState(false);
+  const committed = detail.status === 'committed' || created !== null;
+  const readonly = committed || waiting;
   const numbers = created ?? detail.created;
   const [items, setItems] = useState<InspectionItem[]>(() => detail.items);
   const [activeId, setActiveId] = useState(detail.items[0]?.id ?? '');
@@ -377,7 +380,12 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
       setDirty(false);
       setNotice(t.saved);
     } catch (error) {
-      setAnalysisError(failureMessage(error, m.analysisError));
+      if (error instanceof Error && error.message === 'PENDING') {
+        // The draft is saved but the server may have claimed this version.
+        // Read its current status before permitting another write.
+        setDirty(false);
+        setWaiting(true);
+      } else setAnalysisError(failureMessage(error, m.analysisError));
     } finally { inFlight.current = false; setBusy(null); }
   }
 
@@ -442,7 +450,7 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
     <div className={styles.review} lang={language} data-bt-i18n-skip="true">
       <header className={styles.head}>
         <div>
-          <h2>{readonly ? t.done : t.review}</h2>
+          <h2>{committed ? t.done : t.review}</h2>
           <div className={styles.context}>{[plan.name, plan.building, plan.level,
             detail.revision ? t.revision + ' ' + detail.revision : ''].filter(Boolean).join(' · ')}</div>
         </div>
@@ -458,7 +466,17 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
           disabled={!!busy && !safeToLeave}><Icon name="close" /></button>
       </header>
 
-      {readonly && <div role="status" className={styles.success}><Icon name="check" />{t.doneDetail}</div>}
+      {committed && <div role="status" className={styles.success}><Icon name="check" />{t.doneDetail}</div>}
+
+      {waiting && (
+        <div className={styles.analysis} data-testid="review-ai-waiting">
+          <div role="status">{m.waiting}</div>
+          {onResume && <button type="button" className={styles.primary} data-testid="review-resume" onClick={onResume}>
+            {m.resume}
+          </button>}
+          <button type="button" onClick={close}>{t.close}</button>
+        </div>
+      )}
 
       {aiMode && !readonly && (
         <section className={styles.analysis} aria-label={m.aiMode}>
@@ -489,7 +507,7 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
         {items.length > 0 && (
           <section aria-label={t.list} className={styles.library}>
             <div className={styles.counts}>
-              <strong>{readonly ? t.done : t.selected} · {readonly ? numbers.length : selected.length + '/' + items.length}</strong>
+              <strong>{committed ? t.done : t.selected} · {committed ? numbers.length : selected.length + '/' + items.length}</strong>
               {!readonly && <button type="button" className={styles.link} disabled={!!busy}
                 onClick={() => flag(null, { selected: selected.length !== items.length })}>
                 {selected.length === items.length ? t.deselectAll : t.selectAll}
