@@ -4,7 +4,7 @@ import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react'
 import {
   View, Text, StyleSheet, TouchableOpacity, ScrollView, FlatList, Platform,
   Modal, PanResponder, Animated, Image, KeyboardAvoidingView, Keyboard,
-  ActivityIndicator, Alert, TextInput, useWindowDimensions, Pressable,
+  ActivityIndicator, Alert, BackHandler, TextInput, useWindowDimensions, Pressable,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
@@ -14,7 +14,7 @@ import * as Sharing from 'expo-sharing';
 import { TABLET_RESERVE_PANEL_W } from '@/lib/useTablet';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
 import { useTranslation } from 'react-i18next';
 import { C } from '@/constants/colors';
@@ -43,6 +43,7 @@ import { openChantierSwitcher } from '@/components/ChantierSwitcherSheet';
 import QRCodeDisplay from '@/components/QRCodeDisplay';
 import PdfPlanViewer, { type PdfPlanViewerHandle } from '@/components/PdfPlanViewer';
 import DxfCanvasOverlay from '@/components/plans/DxfCanvasOverlay';
+import { clearedFilters, countFilters, matchesPlan, planCopy, planTabName, switchScope, type PlanFilters } from '@/components/plans/planControls';
 import FiltersSheet from '@/components/plans/FiltersSheet';
 import ReservesSheet from '@/components/plans/ReservesSheet';
 import BuildingPickerSheet, { type BuildingItem } from '@/components/BuildingPickerSheet';
@@ -74,6 +75,7 @@ import {
 import { sanitizePlanDrawings } from '@/lib/plan-annotations/model';
 import { requireAnnotatedPlanCapture } from '@/lib/plan-annotations/report-capture';
 
+const DRAFT_PIN_ID = '__draft_reserve_pin__';
 const HINT_KEY = 'plans_hint_seen';
 const PIN_SIZE_KEY = 'plans_pin_size_scale';
 const PIN_SIZES_KEY = 'plans_pin_sizes_v2';
@@ -895,6 +897,7 @@ ${orphanSectionHtml}
 
 export default function PlansScreen() {
   const { t, i18n } = useTranslation();
+  const copy = planCopy(i18n.resolvedLanguage ?? i18n.language ?? 'fr');
   const { exportLanguage, setExportLanguage } = useLanguage();
   const exportT = useMemo(() => getExportTranslator(exportLanguage) as unknown as TFunc, [exportLanguage]);
   const pdfLocale = useMemo(() => localeForExportLanguage(exportLanguage), [exportLanguage]);
@@ -907,7 +910,8 @@ export default function PlansScreen() {
     placeReserveId: placeReserveIdParam,
     placePlanId: placePlanIdParam,
     placeNonce: placeNonceParam,
-  } = useLocalSearchParams<{ focusPlanId?: string; focusReserveId?: string; focusPlanRequest?: string; placeReserveId?: string; placePlanId?: string; placeNonce?: string }>();
+    createReserve,
+  } = useLocalSearchParams<{ focusPlanId?: string; focusReserveId?: string; focusPlanRequest?: string; placeReserveId?: string; placePlanId?: string; placeNonce?: string; createReserve?: string }>();
   const {
     reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
     addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
@@ -972,7 +976,14 @@ export default function PlansScreen() {
   const [companyFilter, setCompanyFilter] = useState<string>('all');
   const [levelFilter, setLevelFilter] = useState<string>('all');
   const [importing, setImporting] = useState(false);
-  const [showFilters, setShowFilters] = useState(false);
+  const [filtersDraft, setFiltersDraft] = useState<PlanFilters | null>(null);
+  const showFilters = filtersDraft !== null;
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [planQuery, setPlanQuery] = useState('');
+  const [showPlanActions, setShowPlanActions] = useState(false);
+  const [annotating, setAnnotating] = useState(false);
+  const [availableHeight, setAvailableHeight] = useState(screenHeight);
+  const placingNew = placementReserveId === DRAFT_PIN_ID;
   const [dxfData, setDxfData] = useState<Record<string, DxfParseResult>>({});
   const [visibleLayers, setVisibleLayers] = useState<Record<string, string[]>>({});
   const [showQRModal, setShowQRModal] = useState<{ x: number; y: number } | null>(null);
@@ -1117,6 +1128,11 @@ export default function PlansScreen() {
     const saved = activeChantierId ? lastViewByChantier[activeChantierId] : null;
 
     if (isNewChantier) {
+      setPlacementReserveId(null);
+      setPlacementDraft(null);
+      setFiltersDraft(null);
+      setPickerOpen(false);
+      setShowPlanActions(false);
       hasAutoSelectedBuildingRef.current = false;
       setStatusFilter('all');
       setCompanyFilter('all');
@@ -1251,7 +1267,7 @@ export default function PlansScreen() {
 
   const showBuildingChips = chantierHierarchyBuildings.length > 1 || hasOrphanPlans;
   const useHybridPicker = chantierHierarchyBuildings.length >= HYBRID_PICKER_THRESHOLD;
-  const showBuildingRail = showBuildingChips && useHybridPicker && isTablet && !fullscreen;
+  const showBuildingRail = showBuildingChips && useHybridPicker && isTablet && !fullscreen && !placementReserveId;
 
   const handleSelectAllBuildings = () => {
     setSelectedBuilding('all');
@@ -1596,10 +1612,20 @@ export default function PlansScreen() {
   }, [allPlanReserves, statusFilter, companyFilter, levelFilter, focusedPinId]);
 
   // ── Pastille provisoire du mode placement ───────────────────────────────────
-  const placementReserve = useMemo(
-    () => (placementReserveId ? reserves.find(r => r.id === placementReserveId) ?? null : null),
-    [reserves, placementReserveId],
-  );
+  // Only for the viewer. No reserve ID or plan number is allocated before the form is saved.
+  const placementReserve = useMemo<Reserve | null>(() => {
+    if (!placingNew) return placementReserveId
+      ? reserves.find(r => r.id === placementReserveId && r.chantierId === activeChantierId) ?? null
+      : null;
+    if (!permissions.canCreate || !activeChantierId || !currentPlan) return null;
+    return {
+      id: DRAFT_PIN_ID, kind: 'reserve', title: t('reserveNew.draftReserveTitle'),
+      description: '', building: currentPlan.building ?? '', level: currentPlan.level ?? '',
+      zone: '', companies: [], company: '', priority: 'medium', status: 'open',
+      createdAt: new Date().toISOString().slice(0, 10), deadline: '—', comments: [], history: [],
+      chantierId: activeChantierId, planId: currentPlan.id, planNumber: null,
+    };
+  }, [placingNew, placementReserveId, permissions.canCreate, activeChantierId, currentPlan, reserves, t]);
   // Position provisoire valable pour le plan actuellement affiché uniquement.
   const placementDraftOnPlan = placementDraft && currentPlanId && placementDraft.planId === currentPlanId
     ? placementDraft
@@ -1612,12 +1638,12 @@ export default function PlansScreen() {
     const draftPin: Reserve = {
       ...placementReserve,
       planId: currentPlanId,
-      planNumber: numberAfterPlacement(placementReserve, currentPlanId),
+      planNumber: placingNew ? null : numberAfterPlacement(placementReserve, currentPlanId),
       planX: placementDraftOnPlan.x,
       planY: placementDraftOnPlan.y,
     };
     return [...planReserves.filter(r => r.id !== placementReserve.id), draftPin];
-  }, [planReserves, placementReserve, placementDraftOnPlan, currentPlanId]);
+  }, [planReserves, placementReserve, placementDraftOnPlan, currentPlanId, placingNew]);
 
   // Exports include closed rows even when the map hides their pins.
   const chantierReserves = useMemo(
@@ -1852,8 +1878,8 @@ export default function PlansScreen() {
   const dynH = planDimensions.height;
 
   const pinClusters = useMemo(
-    () => computeClusters(planReservesForViewer, displayScale, pinNumberMap, focusedPinId),
-    [planReservesForViewer, displayScale, pinNumberMap, focusedPinId]
+    () => computeClusters(planReservesForViewer, displayScale, pinNumberMap, placementReserveId ?? focusedPinId),
+    [planReservesForViewer, displayScale, pinNumberMap, placementReserveId, focusedPinId]
   );
   const ghostReserves = useMemo(() => {
     const activeIds = new Set(planReserves.map(r => r.id));
@@ -1879,10 +1905,6 @@ export default function PlansScreen() {
     [allPlanReserves, companies]
   );
 
-  const activeFilters = [statusFilter, companyFilter, levelFilter].filter(f => f !== 'all').length
-    + (chantierHierarchyBuildings.length === 0 && selectedBuilding !== 'all' ? 1 : 0)
-    + (chantierHierarchyBuildings.length === 0 && selectedLevel !== 'all' ? 1 : 0);
-
   const planLevels = useMemo(() => {
     const lvls = reserves.filter(r => r.planId === currentPlanId).map(r => r.level);
     return Array.from(new Set(lvls)).filter(Boolean).sort(compareLevels) as string[];
@@ -1891,6 +1913,47 @@ export default function PlansScreen() {
   const currentDxfLayers = currentPlanId && dxfData[currentPlanId]
     ? dxfData[currentPlanId].layers : [];
   const currentVisibleLayers = currentPlanId ? (visibleLayers[currentPlanId] ?? []) : [];
+
+  const hierarchy = chantierHierarchyBuildings.length > 0;
+  const filterBuildings = hierarchy
+    ? [...chantierHierarchyBuildings.map(b => b.id), ...(hasOrphanPlans ? ['__none__'] : [])]
+    : buildings;
+  const appliedFilters: PlanFilters = {
+    building: selectedBuilding, planLevel: selectedLevel, status: statusFilter,
+    company: companyFilter, reserveLevel: levelFilter, layers: currentVisibleLayers,
+  };
+  const draft = filtersDraft ?? appliedFilters;
+  const draftBuilding = chantierHierarchyBuildings.find(b => b.id === draft.building);
+  const filterLevels = useMemo(() => {
+    if (hierarchy) return draftBuilding?.levels.map(level => level.id) ?? [];
+    if (draft.building === selectedBuilding) return planLevelsForBuilding;
+    const plans = chantierPlans.filter(p => draft.building === 'all' || p.building === draft.building);
+    return Array.from(new Set(plans.map(p => p.level).filter(Boolean) as string[])).sort(compareLevels);
+  }, [hierarchy, draftBuilding, draft.building, selectedBuilding, chantierPlans, planLevelsForBuilding]);
+  const scopeChanged = draft.building !== selectedBuilding || draft.planLevel !== selectedLevel;
+  const activeFilters = countFilters(appliedFilters, filterBuildings.length > 1, true);
+  function editFilters(patch: Partial<PlanFilters>) {
+    setFiltersDraft(prev => prev && { ...prev, ...patch });
+  }
+  function applyFilters() {
+    if (!filtersDraft) return;
+    setStatusFilter(draft.status);
+    setCompanyFilter(draft.company);
+    setLevelFilter(draft.reserveLevel);
+    if (scopeChanged) {
+      setSelectedBuilding(draft.building);
+      setSelectedLevel(draft.planLevel);
+      // Resetting the scope must not jump to a different file.
+      setActivePlanId(draft.building === 'all' && draft.planLevel === 'all' ? currentPlanId : null);
+    }
+    if (currentPlanId && draft.layers !== currentVisibleLayers) {
+      setVisibleLayers(prev => ({ ...prev, [currentPlanId]: draft.layers }));
+    }
+    setFiltersDraft(null);
+  }
+  const planResults = useMemo(() => pickerOpen
+    ? chantierPlans.filter(plan => matchesPlan(plan, planQuery)) : [],
+    [pickerOpen, chantierPlans, planQuery]);
 
   const scale = useRef(new Animated.Value(1)).current;
   const translateX = useRef(new Animated.Value(0)).current;
@@ -2094,7 +2157,7 @@ export default function PlansScreen() {
   // le mode placement — le prochain tap sur le plan pose la pastille provisoire.
   const handledPlaceParamsRef = useRef<string>('');
   React.useEffect(() => {
-    if (!placeReserveIdParam) return;
+    if (!placeReserveIdParam || !permissions.canEdit || !canMovePins) return;
     const key = `${placeReserveIdParam}|${placePlanIdParam ?? ''}|${placeNonceParam ?? ''}`;
     if (handledPlaceParamsRef.current === key) return;
     if (reserves.length === 0) return; // pas encore chargé
@@ -2145,7 +2208,64 @@ export default function PlansScreen() {
     setSelected(null);
     setPlacementDraft(null);
     setPlacementReserveId(placeReserveIdParam);
-  }, [placeReserveIdParam, placePlanIdParam, placeNonceParam, chantierPlans, chantierHierarchyBuildingsEarly, reserves]);
+  }, [placeReserveIdParam, placePlanIdParam, placeNonceParam, chantierPlans, chantierHierarchyBuildingsEarly, reserves, permissions.canEdit, canMovePins]);
+
+  const startNewPlacement = useCallback(() => {
+    if (!permissions.canCreate || !activeChantierId) return;
+    Keyboard.dismiss();
+    setSelected(null);
+    setShowVersionHistory(false);
+    setFiltersDraft(null);
+    setShowPlanActions(false);
+    setFocusedPinId(null);
+    setPlacementDraft(null);
+    setPlacementReserveId(DRAFT_PIN_ID);
+  }, [permissions.canCreate, activeChantierId]);
+
+  // A new request from Réserves is consumed once, even if the screen stays mounted.
+  const consumedCreate = useRef(false);
+  useEffect(() => {
+    if (createReserve !== '1') { consumedCreate.current = false; return; }
+    if (consumedCreate.current || isLoading || !lastViewHydrated) return;
+    consumedCreate.current = true;
+    router.setParams({ createReserve: undefined });
+    if (!permissions.canCreate || !activeChantierId) return;
+    if (!chantierPlans.length) {
+      Alert.alert(t('plansScreen.actions.newReserve'), copy.noPlan, [
+        { text: t('common.cancel'), style: 'cancel' },
+        { text: copy.without, onPress: () => router.push({
+          pathname: '/reserve/new', params: { chantierId: activeChantierId },
+        }) },
+      ]);
+      return;
+    }
+    if (!currentPlan) {
+      setSelectedBuilding('all');
+      setSelectedLevel('all');
+      setActivePlanId(chantierPlans[0].id);
+    }
+    setFullscreen(false);
+    startNewPlacement();
+  }, [createReserve, isLoading, lastViewHydrated, permissions.canCreate, activeChantierId, chantierPlans,
+      currentPlan, router, startNewPlacement, t, copy.noPlan, copy.without]);
+
+  useEffect(() => {
+    if (placementReserveId && (placingNew ? !permissions.canCreate : !permissions.canEdit || !canMovePins)) {
+      setPlacementReserveId(null);
+      setPlacementDraft(null);
+    }
+  }, [placementReserveId, placingNew, permissions.canCreate, permissions.canEdit, canMovePins]);
+
+  useFocusEffect(useCallback(() => {
+    if (!placementReserveId || Platform.OS !== 'android') return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      setPlacementReserveId(null);
+      setPlacementDraft(null);
+      setFocusedPinId(null);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [placementReserveId]));
 
   // Auto-load DXF when plan has fileType=dxf and is not yet parsed in memory
   React.useEffect(() => {
@@ -2337,7 +2457,14 @@ export default function PlansScreen() {
   }
 
   function confirmPlacement() {
-    if (!placementReserve || !placementDraftOnPlan) return;
+    if (!placementReserve || !placementDraftOnPlan || !currentPlan) return;
+    if (placingNew) {
+      if (!permissions.canCreate) return;
+      cancelPlacement();
+      createAtPoint(placementDraftOnPlan.x, placementDraftOnPlan.y);
+      return;
+    }
+    if (!permissions.canEdit || !canMovePins) return;
     updateReserveFields({
       ...placementReserve,
       planId: placementDraftOnPlan.planId,
@@ -3036,10 +3163,23 @@ export default function PlansScreen() {
   }
 
   const hasVersions = allVersions.length > 0 || currentPlan?.revisionCode;
+  const canAddOnPlan = permissions.canCreate && !!currentPlan && !placementReserveId && !annotating;
+  const hasPlanActions = !!(hasVersions || (currentPlan?.uri && permissions.canCreate) || (currentPlanId && permissions.canDelete));
+  const compact = availableHeight < 540;
+  const openPlans = () => { setPlanQuery(''); setPickerOpen(true); };
+  function selectFromAllPlans(plan: SitePlan) {
+    const building = chantierHierarchyBuildings.find(b => plan.buildingId ? b.id === plan.buildingId : b.name === plan.building);
+    const level = building?.levels.find(l => plan.levelId ? l.id === plan.levelId : l.name === plan.level);
+    setSelectedBuilding(hierarchy ? building?.id ?? 'all' : plan.building || 'all');
+    setSelectedLevel(level?.id ?? 'all');
+    handleSelectPlan(plan.id);
+    setPickerOpen(false);
+    setShowVersionHistory(false);
+  }
 
   return (
-    <View style={styles.container}>
-      {!fullscreen && (
+    <View style={styles.container} onLayout={e => setAvailableHeight(e.nativeEvent.layout.height)}>
+      {!fullscreen && !placementReserveId && (
         <View style={[styles.header, { paddingTop: topPad + 8 }]}>
           {/* Row 1: Title + filter button */}
           <View style={styles.headerTop}>
@@ -3054,7 +3194,8 @@ export default function PlansScreen() {
             </View>
             <TouchableOpacity
               style={[styles.filterBtn, showFilters && styles.filterBtnActive]}
-              onPress={() => setShowFilters(v => !v)}
+              accessibilityRole="button"
+              onPress={() => setFiltersDraft({ ...appliedFilters, layers: [...currentVisibleLayers] })}
               accessibilityLabel={t('plansScreen.a11y.filters', { count: activeFilters })}
             >
               <Ionicons name="options-outline" size={15} color={showFilters || activeFilters > 0 ? C.primary : C.text} />
@@ -3065,6 +3206,7 @@ export default function PlansScreen() {
             </TouchableOpacity>
           </View>
 
+          {!compact && <>
           {/* Hierarchy navigation — building chips (masqué si 1 seul bâtiment et aucun plan orphelin) */}
           {showBuildingChips && !showBuildingRail && !useHybridPicker && (
             <View style={styles.hierarchyRow}>
@@ -3210,6 +3352,7 @@ export default function PlansScreen() {
             </View>
           )}
 
+          </>}
           {/* Row 2: Plan tabs with thumbnails */}
           <View style={styles.planTabsBar}>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }}>
@@ -3227,6 +3370,7 @@ export default function PlansScreen() {
                     <TouchableOpacity
                       key={plan.id}
                       style={[styles.planTab, isActive && styles.planTabActive, { position: 'relative' }]}
+                      accessibilityRole="tab"
                       onPress={() => handleSelectPlan(plan.id)}
                       accessibilityLabel={t('plansScreen.a11y.planTab', { name: plan.name, reserves: planReserveCount > 0 ? commonReserveText(planReserveCount) : '', unsynced: isUnsynced ? t('plansScreen.a11y.unsynced') : '' })}
                       accessibilityState={{ selected: isActive }}
@@ -3247,12 +3391,14 @@ export default function PlansScreen() {
                           <Ionicons name="cloud-offline" size={9} color="#fff" />
                         </View>
                       )}
-                      <Text style={[styles.planTabText, isActive && styles.planTabTextActive]} numberOfLines={1} ellipsizeMode="tail">
-                        {plan.name}
-                      </Text>
-                      {plan.level && selectedLevel === 'all' && (
-                        <Text style={styles.planTabLevelBadge} numberOfLines={1}>{plan.level}</Text>
-                      )}
+                      <View style={{ minWidth: 68, flexShrink: 1 }}>
+                        <Text style={[styles.planTabText, isActive && styles.planTabTextActive]} numberOfLines={1} ellipsizeMode="middle">
+                          {planTabName(plan.name) || t('plansScreen.plan')}
+                        </Text>
+                        {plan.level && selectedLevel === 'all' && (
+                          <Text style={styles.planTabLevelBadge} numberOfLines={1}>{plan.level}</Text>
+                        )}
+                      </View>
                       {planReserveCount > 0 && (
                         <View style={[styles.planTabBadge, isActive && { backgroundColor: C.primary }]}>
                           <Text style={[styles.planTabBadgeText, isActive && { color: '#fff' }]}>{planReserveCount}</Text>
@@ -3265,6 +3411,10 @@ export default function PlansScreen() {
             </ScrollView>
 
             <View style={styles.planActions}>
+              <TouchableOpacity style={styles.iconTarget} accessibilityRole="button"
+                accessibilityLabel={copy.all} onPress={openPlans}>
+                <Ionicons name="search-outline" size={21} color={C.primary} />
+              </TouchableOpacity>
               {permissions.canCreate && !currentPlan?.uri && (
                 <TouchableOpacity style={[styles.importBtn, importing && { opacity: 0.5 }]} onPress={handleImportPlan} disabled={importing || !currentPlanId} accessibilityLabel={t('plansScreen.actions.importPlan')}>
                   {importing ? <ActivityIndicator size="small" color={C.primary} /> : (
@@ -3378,12 +3528,12 @@ export default function PlansScreen() {
           </View>
         )}
         <View style={{ flex: 1 }}>
-          {!fullscreen && (
+          {!fullscreen && !placementReserveId && (
             <>
             <View style={styles.planTitleRow}>
               <View style={styles.planTitleTopRow}>
                 <View style={{ flex: 1, minWidth: 0, overflow: 'hidden' as any }}>
-                  <Text style={styles.planTitle} numberOfLines={1} ellipsizeMode="tail">
+                  <Text style={styles.planTitle} numberOfLines={compact ? 1 : 2} ellipsizeMode="tail">
                     {currentPlan?.name ?? t('plansScreen.plan')}
                   </Text>
                   {currentPlan?.uri ? (
@@ -3392,7 +3542,7 @@ export default function PlansScreen() {
                     <Text style={styles.planSubtitle}>{t('plansScreen.fileTypes.schematic')} · {currentPlan?.uploadedAt ?? ''}</Text>
                   )}
                 </View>
-                {hasPlanPins && (
+                {hasPlanPins && !compact && (
                 <View style={styles.pinSizeRow}>
                   {focusedPinId && (
                     <Text style={{ fontSize: 10, color: '#FBBF24', fontFamily: 'Inter_600SemiBold', marginRight: 2 }}>
@@ -3428,8 +3578,9 @@ export default function PlansScreen() {
                 </View>
                 )}
               </View>
-              {(hasVersions || (currentPlan?.uri && (permissions.canCreate || canTrackPdfPlan(currentPlan))) || (permissions.canDelete && (currentPlan?.uri || currentPlanId))) && (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.planActionsRow}>
+              {((inspectionOwner && currentPlan?.uri && isPlanFile) || (currentPlan?.uri && canTrackPdfPlan(currentPlan)) || hasPlanActions) && (
+                <View style={styles.planActionsRow}>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ alignItems: 'center', gap: 6 }}>
                   {inspectionOwner && currentPlan?.uri && isPlanFile && !placementReserveId ? (
                     <VideoInspection
                       key={inspectionOwner + '/' + currentPlan.id + '/' + (currentPlan.revisionCode || currentPlan.revisionNumber || '')}
@@ -3441,58 +3592,20 @@ export default function PlansScreen() {
                     />
                   ) : null}
                   {currentPlan?.uri && canTrackPdfPlan(currentPlan) && <TouchableOpacity
-                    accessibilityRole="button" accessibilityLabel="Avancement des ouvrages sur ce plan"
+                    accessibilityRole="button" accessibilityLabel={copy.progress}
                     style={[styles.versionBtn, { minHeight: 48, paddingHorizontal: 14 }]}
                     onPress={() => router.push({ pathname: '/plan-progress', params: { planId: currentPlan.id } })}>
                     <Ionicons name="stats-chart-outline" size={18} color={C.primary} />
-                    <Text style={[styles.versionBtnText, { color: C.primary }]}>Avancement</Text>
+                    <Text style={[styles.versionBtnText, { color: C.primary }]}>{copy.progress}</Text>
                   </TouchableOpacity>}
-                  {hasVersions && (
-                    <TouchableOpacity
-                      style={[styles.versionBtn, showVersionHistory && styles.versionBtnActive]}
-                      onPress={() => setShowVersionHistory(v => !v)}
-                      accessibilityLabel={t('plansScreen.a11y.revisionHistory', { code: currentPlan?.revisionCode ?? 'R01' })}
-                      accessibilityRole="button"
-                    >
-                      <Ionicons name="time-outline" size={13} color={showVersionHistory ? C.primary : C.textSub} />
-                      <Text style={[styles.versionBtnText, showVersionHistory && { color: C.primary }]}>
-                        {currentPlan?.revisionCode ?? 'R01'}
-                      </Text>
+                  </ScrollView>
+                  {hasPlanActions && (
+                    <TouchableOpacity style={styles.iconTarget} accessibilityRole="button"
+                      accessibilityLabel={copy.options} onPress={() => setShowPlanActions(true)}>
+                      <Ionicons name="ellipsis-horizontal" size={22} color={C.text} />
                     </TouchableOpacity>
                   )}
-                  {currentPlan?.uri && permissions.canCreate && (
-                    <TouchableOpacity style={[styles.removePlanBtn, importing && { opacity: 0.5 }]} onPress={handleRemovePlan} disabled={importing} accessibilityLabel={t('plansScreen.actions.replacePlan')}>
-                      {importing
-                        ? <ActivityIndicator size="small" color={C.primary} />
-                        : <><Ionicons name="swap-horizontal-outline" size={13} color={C.textSub} /><Text style={styles.removePlanText}>{t('plansScreen.actions.replace')}</Text></>
-                      }
-                    </TouchableOpacity>
-                  )}
-                  {permissions.canDelete && (currentPlan?.uri || currentPlanId) && (
-                    <>
-                      {currentPlan?.uri && (
-                        <TouchableOpacity
-                          style={styles.removePlanBtn}
-                          onPress={handleDeletePlanFile}
-                          accessibilityLabel={t('plansScreen.actions.removePlanFile')}
-                        >
-                          <Ionicons name="document-outline" size={13} color="#F59E0B" />
-                          <Text style={[styles.removePlanText, { color: '#F59E0B' }]}>{t('plansScreen.actions.remove')}</Text>
-                        </TouchableOpacity>
-                      )}
-                      {currentPlanId && (
-                        <TouchableOpacity
-                          style={styles.removePlanBtn}
-                          onPress={handleDeletePlan}
-                          accessibilityLabel={t('plansScreen.actions.deletePlan')}
-                        >
-                          <Ionicons name="trash-outline" size={13} color="#EF4444" />
-                          <Text style={[styles.removePlanText, { color: '#EF4444' }]}>{t('plansScreen.plan')}</Text>
-                        </TouchableOpacity>
-                      )}
-                    </>
-                  )}
-                </ScrollView>
+                </View>
               )}
             </View>
 
@@ -3530,6 +3643,20 @@ export default function PlansScreen() {
             </>
           )}
 
+          {placementReserveId && (
+            <View style={[styles.placementBanner, { paddingTop: topPad + 4 }]}>
+              <TouchableOpacity style={{ flex: 1, minHeight: 48, justifyContent: 'center' }}
+                accessibilityRole="button" accessibilityLabel={copy.all} onPress={openPlans}>
+                <Text style={styles.placementTitle} numberOfLines={1}>
+                  {placingNew ? t('plansScreen.actions.newReserve') : placementReserve?.title ?? t('plansScreen.placement.fallbackTitle')}
+                </Text>
+                <Text style={styles.placementHint} numberOfLines={1}>{currentPlan?.name ?? copy.all} ▾</Text>
+              </TouchableOpacity>
+              <Text style={[styles.placementHint, { flex: 1 }]} accessibilityLiveRegion="polite">
+                {placementDraftOnPlan ? t('plansScreen.placement.draftHint') : t('plansScreen.placement.tapHint')}
+              </Text>
+            </View>
+          )}
           {/* Plan viewport — takes all remaining space */}
           <View
             style={{ flex: 1, overflow: 'hidden' as any }}
@@ -3591,7 +3718,7 @@ export default function PlansScreen() {
                 onReserveSelect={(r) => {
                   // En mode placement, un tap sur la pastille provisoire ne doit
                   // pas ouvrir la fiche — la position se règle par tap sur le plan.
-                  if (placementReserveId && r.id === placementReserveId) return;
+                  if (placementReserveId) return;
                   if (isTablet) { setHighlightedReserveId(r.id); setPanelView('detail'); }
                   else { setSelected(r); }
                 }}
@@ -3620,10 +3747,12 @@ export default function PlansScreen() {
                     });
                     return;
                   }
+                  if (placementReserveId || reserveId === DRAFT_PIN_ID) return;
                   const reserve = reservesRef.current.find(r => r.id === reserveId);
                   if (reserve) updateReserveFieldsRef.current({ ...reserve, planX: Math.round(planX), planY: Math.round(planY) });
                 }}
                 onPinFocus={(reserveId) => {
+                  if (placementReserveId) return;
                   setFocusedPinIdRef.current(reserveId);
                   if (focusedPinTimerRef.current) clearTimeout(focusedPinTimerRef.current);
                   if (reserveId) {
@@ -3632,6 +3761,9 @@ export default function PlansScreen() {
                 }}
                 pinSizes={pinSizes}
                 focusedPinId={focusedPinId}
+                reserveFab={!isTablet && !fullscreen && canAddOnPlan}
+                onAnnotatingChange={setAnnotating}
+                placing={!!placementReserveId}
                 canAnnotate={permissions.canCreate}
                 // En mode placement, les taps doivent traverser le viewer même
                 // pour les profils sans droit de création (le placement est
@@ -3776,7 +3908,7 @@ export default function PlansScreen() {
                             const reserve = cluster.items[0];
                             // Pastille provisoire du mode placement : sa position se
                             // règle par tap sur le plan, pas en ouvrant la fiche.
-                            if (placementReserveId && reserve.id === placementReserveId) return;
+                            if (placementReserveId) return;
                             if (isTablet) { setHighlightedReserveId(reserve.id); setPanelView('detail'); }
                             else { setSelected(reserve); }
                           }
@@ -3785,7 +3917,7 @@ export default function PlansScreen() {
                           if (!isCluster) {
                             // Pastille provisoire : pas de drag natif — la position
                             // s'ajuste par tap, puis « Valider » l'enregistre.
-                            if (placementReserveId && cluster.items[0]?.id === placementReserveId) return;
+                            if (placementReserveId) return;
                             suppressNextPlanTapRef.current = true;
                             // Block plan tap for 1.2s so Android double touch-end doesn't clear focus
                             suppressPlanTapUntilRef.current = Date.now() + 1200;
@@ -3816,7 +3948,7 @@ export default function PlansScreen() {
                         accessibilityLabel={isCluster ? t('plansScreen.a11y.reserveGroup', { count: cluster.items.length }) : t('plansScreen.a11y.reservePin', { number: cluster.number })}
                       >
                         <Text style={{ fontSize: getPinLabelSize(sz), fontFamily: 'Inter_700Bold', color: '#fff' }}>
-                          {isCluster ? cluster.items.length : cluster.number}
+                          {isCluster ? cluster.items.length : pinId === DRAFT_PIN_ID ? '+' : cluster.number}
                         </Text>
                       </TouchableOpacity>
                     );
@@ -3882,72 +4014,18 @@ export default function PlansScreen() {
               </View>
             )}
 
-            {/* Bannière du mode « placement de pastille » */}
-            {placementReserveId && (
-              <View style={[styles.placementOverlay, fullscreen && { top: insets.top + 10 }]} pointerEvents="box-none">
-                <View style={styles.placementBanner}>
-                  <View style={[styles.placementIconWrap, placementDraftOnPlan && styles.placementIconWrapReady]}>
-                    <Ionicons name={placementDraftOnPlan ? 'checkmark' : 'location'} size={15} color="#fff" />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.placementTitle} numberOfLines={1}>
-                      {placementReserve
-                        ? `${placementReserve.id} — ${placementReserve.title}`
-                        : t('plansScreen.placement.fallbackTitle')}
-                    </Text>
-                    <Text style={styles.placementHint} numberOfLines={2}>
-                      {placementDraftOnPlan
-                        ? t('plansScreen.placement.draftHint')
-                        : t('plansScreen.placement.tapHint')}
-                    </Text>
-                  </View>
-                  <TouchableOpacity
-                    onPress={cancelPlacement}
-                    hitSlop={8}
-                    style={styles.placementCancelBtn}
-                    accessibilityRole="button"
-                    accessibilityLabel={t('common.cancel')}
-                  >
-                    <Ionicons name="close" size={16} color="#fff" />
-                  </TouchableOpacity>
-                </View>
-                {placementDraftOnPlan && (
-                  <View style={styles.placementActionsRow}>
-                    <TouchableOpacity
-                      style={styles.placementValidateBtn}
-                      onPress={confirmPlacement}
-                      accessibilityRole="button"
-                      accessibilityLabel={t('plansScreen.placement.validateA11y')}
-                    >
-                      <Ionicons name="checkmark-circle" size={16} color="#fff" />
-                      <Text style={styles.placementValidateText}>{t('plansScreen.placement.validate')}</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.placementRetryBtn}
-                      onPress={() => { setPlacementDraft(null); setFocusedPinId(null); }}
-                      accessibilityRole="button"
-                      accessibilityLabel={t('plansScreen.placement.retryA11y')}
-                    >
-                      <Ionicons name="refresh" size={14} color={C.primary} />
-                      <Text style={styles.placementRetryText}>{t('plansScreen.placement.retry')}</Text>
-                    </TouchableOpacity>
-                  </View>
-                )}
-              </View>
-            )}
-
             {/* Zoom controls overlay — bottom right (only for schematic/DXF, PDF viewer has its own) */}
             {!isPlanFile && !!currentPlanId && (
               <View style={styles.zoomOverlay}>
                 <View style={styles.zoomOverlayGroup}>
-                  <TouchableOpacity style={styles.zoomOverlayBtn} onPress={() => doZoom('out')} accessibilityLabel={t('plansScreen.a11y.zoomOut')}>
+                  <TouchableOpacity style={styles.zoomOverlayBtn} accessibilityRole="button" onPress={() => doZoom('out')} accessibilityLabel={t('plansScreen.a11y.zoomOut')}>
                     <Ionicons name="remove" size={14} color={C.text} />
                   </TouchableOpacity>
-                  <TouchableOpacity style={styles.zoomOverlayBtn} onPress={() => doZoom('reset')} accessibilityLabel={t('plansScreen.a11y.resetZoom')}>
+                  <TouchableOpacity style={styles.zoomOverlayBtn} accessibilityRole="button" onPress={() => doZoom('reset')} accessibilityLabel={t('plansScreen.a11y.resetZoom')}>
                     <Ionicons name="scan-outline" size={12} color={C.text} />
                   </TouchableOpacity>
                   <Text style={styles.zoomOverlayPct}>{currentZoomPct}</Text>
-                  <TouchableOpacity style={styles.zoomOverlayBtn} onPress={() => doZoom('in')} accessibilityLabel={t('plansScreen.a11y.zoomIn')}>
+                  <TouchableOpacity style={styles.zoomOverlayBtn} accessibilityRole="button" onPress={() => doZoom('in')} accessibilityLabel={t('plansScreen.a11y.zoomIn')}>
                     <Ionicons name="add" size={14} color={C.text} />
                   </TouchableOpacity>
                 </View>
@@ -3955,7 +4033,7 @@ export default function PlansScreen() {
             )}
 
             {/* Fullscreen toggle — top right */}
-            {!!currentPlanId && (
+            {!!currentPlanId && !placementReserveId && (
               <TouchableOpacity
                 style={[styles.fullscreenBtn, fullscreen && { top: insets.top + 10 }]}
                 onPress={() => setFullscreen(v => !v)}
@@ -3968,7 +4046,7 @@ export default function PlansScreen() {
         </View>
 
         {/* Tablet side panel */}
-        {isTablet && (() => {
+        {isTablet && !placementReserveId && (() => {
           const detailReserve = planReserves.find(r => r.id === highlightedReserveId)
             ?? allPlanReserves.find(r => r.id === highlightedReserveId);
           return (
@@ -4053,12 +4131,6 @@ export default function PlansScreen() {
                       <View style={[styles.noReservesCard, { marginTop: 16 }]}>
                         <Ionicons name="checkmark-circle-outline" size={28} color={C.closed} />
                         <Text style={styles.noReservesText}>{t('plansUi.noReserveOnPlan')}</Text>
-                        {permissions.canCreate && (
-                          <TouchableOpacity style={styles.addReserveFromPlanBtn} onPress={() => router.push({ pathname: '/reserve/new', params: { planId: currentPlanId ?? '', chantierId: activeChantierId ?? '', building: currentPlan?.building ?? '', level: currentPlan?.level ?? '', buildingId: currentPlan?.buildingId ?? '', levelId: currentPlan?.levelId ?? '' } } as any)}>
-                            <Ionicons name="add" size={14} color={C.primary} />
-                            <Text style={styles.addReserveFromPlanText}>{t('common.add')}</Text>
-                          </TouchableOpacity>
-                        )}
                       </View>
                     }
                     renderItem={({ item: r }) => (
@@ -4074,8 +4146,8 @@ export default function PlansScreen() {
                       </TouchableOpacity>
                     )}
                   />
-                  {permissions.canCreate && (
-                    <TouchableOpacity style={styles.tabletAddBtn} onPress={() => router.push({ pathname: '/reserve/new', params: { planId: currentPlanId ?? '', chantierId: activeChantierId ?? '', building: currentPlan?.building ?? '', level: currentPlan?.level ?? '', buildingId: currentPlan?.buildingId ?? '', levelId: currentPlan?.levelId ?? '' } } as any)}>
+                  {canAddOnPlan && (
+                    <TouchableOpacity style={styles.tabletAddBtn} onPress={startNewPlacement} accessibilityRole="button">
                       <Ionicons name="add" size={18} color="#fff" />
                       <Text style={styles.tabletAddBtnText}>{t('plansScreen.actions.newReserve')}</Text>
                     </TouchableOpacity>
@@ -4088,7 +4160,7 @@ export default function PlansScreen() {
       </View>
 
       {/* Mobile: reserve bottom sheet */}
-      {!isTablet && !fullscreen && !!currentPlanId && (
+      {!isTablet && !fullscreen && !placementReserveId && !!currentPlanId && (
         <ReservesSheet
           reserves={planReserves}
           allReserves={allPlanReserves}
@@ -4097,26 +4169,116 @@ export default function PlansScreen() {
           onSearchChange={setSearchQuery}
           onReservePress={(r) => { setSelected(r); }}
           onExport={openPdfModal}
-          canCreate={permissions.canCreate}
-          currentPlan={currentPlan}
-          activeChantierId={activeChantierId}
+          canCreate={canAddOnPlan}
+          canExport={permissions.canExport}
+          onAdd={startNewPlacement}
           highlightedReserveId={highlightedReserveId}
-          sheetHeight={screenHeight}
+          sheetHeight={availableHeight}
           companies={companies}
         />
       )}
 
-      {/* Mobile FAB */}
-      {permissions.canCreate && !isTablet && !fullscreen && !!currentPlanId && (
-        <TouchableOpacity
-          style={[styles.fab, { bottom: Platform.OS === 'web' ? 100 : insets.bottom + (isPlanFile ? 150 : 80) }]}
-          onPress={() => router.push({ pathname: '/reserve/new', params: { planId: currentPlanId ?? '', chantierId: activeChantierId ?? '', building: currentPlan?.building ?? '', level: currentPlan?.level ?? '', buildingId: currentPlan?.buildingId ?? '', levelId: currentPlan?.levelId ?? '' } } as any)}
-          activeOpacity={0.85}
-          accessibilityLabel={t('plansScreen.actions.createNewReserve')}
-        >
-          <Ionicons name="add" size={26} color="#fff" />
-        </TouchableOpacity>
+      {placementReserveId && (
+        <View style={styles.placementActionsRow}>
+          <TouchableOpacity style={styles.placementRetryBtn} onPress={cancelPlacement} accessibilityRole="button">
+            <Text style={styles.placementRetryText}>{t('common.cancel')}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[styles.placementValidateBtn, !placementDraftOnPlan && { opacity: 0.45 }]}
+            onPress={confirmPlacement} disabled={!placementDraftOnPlan}
+            accessibilityRole="button" accessibilityState={{ disabled: !placementDraftOnPlan }}
+            accessibilityLabel={t('plansScreen.placement.validateA11y')}>
+            <Ionicons name="checkmark-circle" size={18} color="#fff" />
+            <Text style={styles.placementValidateText}>{t('plansScreen.placement.validate')}</Text>
+          </TouchableOpacity>
+        </View>
       )}
+
+      <Modal visible={pickerOpen || showPlanActions} transparent animationType="fade"
+        onRequestClose={() => { setPickerOpen(false); setShowPlanActions(false); }}>
+        <KeyboardAvoidingView style={styles.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <Pressable style={StyleSheet.absoluteFill} accessible={false}
+            onPress={() => { setPickerOpen(false); setShowPlanActions(false); }} />
+          <View style={[styles.modalCard, { marginBottom: insets.bottom }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.planTitle, { flex: 1 }]}>{pickerOpen ? copy.all : copy.options}</Text>
+              <TouchableOpacity style={styles.iconTarget} accessibilityRole="button" accessibilityLabel={t('common.close')}
+                onPress={() => { setPickerOpen(false); setShowPlanActions(false); }}>
+                <Ionicons name="close" size={22} color={C.text} />
+              </TouchableOpacity>
+            </View>
+            {pickerOpen ? (
+              <>
+                <TextInput value={planQuery} onChangeText={setPlanQuery} style={styles.planSearch}
+                  placeholder={copy.search} placeholderTextColor={C.textSub} accessibilityLabel={copy.search}
+                  autoCorrect={false} clearButtonMode="while-editing" />
+                <FlatList data={planResults} keyExtractor={plan => plan.id} style={{ flexGrow: 0 }}
+                  keyboardShouldPersistTaps="handled"
+                  ListEmptyComponent={<Text style={styles.planSubtitle}>{copy.empty}</Text>}
+                  renderItem={({ item: plan }) => (
+                    <TouchableOpacity style={[styles.planResult, plan.id === currentPlanId && styles.planTabActive]}
+                      onPress={() => selectFromAllPlans(plan)} accessibilityRole="button"
+                      accessibilityState={{ selected: plan.id === currentPlanId }}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.planTitle}>{plan.name}</Text>
+                        <Text style={styles.planSubtitle}>{[plan.building, plan.level, plan.revisionCode].filter(Boolean).join(' · ')}</Text>
+                      </View>
+                      {plan.id === currentPlanId && <Ionicons name="checkmark" size={20} color={C.primary} />}
+                    </TouchableOpacity>
+                  )} />
+              </>
+            ) : (
+              <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 8 }}>
+                <Text style={styles.planTitle}>{currentPlan?.name}</Text>
+                  {hasVersions && (
+                    <TouchableOpacity
+                      style={[styles.versionBtn, showVersionHistory && styles.versionBtnActive]}
+                      onPress={() => { setShowPlanActions(false); setShowVersionHistory(v => !v); }}
+                      accessibilityLabel={t('plansScreen.a11y.revisionHistory', { code: currentPlan?.revisionCode ?? 'R01' })}
+                      accessibilityRole="button"
+                    >
+                      <Ionicons name="time-outline" size={18} color={showVersionHistory ? C.primary : C.textSub} />
+                      <Text style={[styles.versionBtnText, showVersionHistory && { color: C.primary }]}>
+                        {t('plansScreen.a11y.revisionHistory', { code: currentPlan?.revisionCode ?? 'R01' })}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  {currentPlan?.uri && permissions.canCreate && (
+                    <TouchableOpacity style={[styles.removePlanBtn, importing && { opacity: 0.5 }]} accessibilityRole="button" onPress={() => { setShowPlanActions(false); handleRemovePlan(); }} disabled={importing} accessibilityLabel={t('plansScreen.actions.replacePlan')}>
+                      {importing
+                        ? <ActivityIndicator size="small" color={C.primary} />
+                        : <><Ionicons name="swap-horizontal-outline" size={18} color={C.textSub} /><Text style={styles.removePlanText}>{t('plansScreen.actions.replacePlan')}</Text></>
+                      }
+                    </TouchableOpacity>
+                  )}
+                  {permissions.canDelete && (currentPlan?.uri || currentPlanId) && (
+                    <>
+                      {currentPlan?.uri && (
+                        <TouchableOpacity
+                          style={styles.removePlanBtn}
+                          accessibilityRole="button" onPress={() => { setShowPlanActions(false); handleDeletePlanFile(); }}
+                          accessibilityLabel={t('plansScreen.actions.removePlanFile')}
+                        >
+                          <Ionicons name="document-outline" size={18} color="#915300" />
+                          <Text style={[styles.removePlanText, { color: '#915300' }]}>{t('plansScreen.actions.removePlanFile')}</Text>
+                        </TouchableOpacity>
+                      )}
+                      {currentPlanId && (
+                        <TouchableOpacity
+                          style={styles.removePlanBtn}
+                          accessibilityRole="button" onPress={() => { setShowPlanActions(false); handleDeletePlan(); }}
+                          accessibilityLabel={t('plansScreen.actions.deletePlan')}
+                        >
+                          <Ionicons name="trash-outline" size={18} color="#BB2633" />
+                          <Text style={[styles.removePlanText, { color: '#BB2633' }]}>{t('plansScreen.actions.deletePlan')}</Text>
+                        </TouchableOpacity>
+                      )}
+                    </>
+                  )}
+              </ScrollView>
+            )}
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
 
       {pdfModalVisible && currentPlan && permissions.canExport && (
         <ReportPicker<Reserve>
@@ -4446,39 +4608,35 @@ export default function PlansScreen() {
         />
       )}
 
-      {/* Filters sheet */}
+      {/* Closing the modal by any path discards its draft. Only Apply commits it. */}
       <FiltersSheet
         visible={showFilters}
-        onClose={() => setShowFilters(false)}
-        statusFilter={statusFilter}
-        onStatusFilterChange={setStatusFilter}
-        buildings={buildings}
-        selectedBuilding={selectedBuilding}
-        onBuildingChange={(b) => {
-          if (b === 'all') handleSelectAllBuildings();
-          else if (b === '__none__') handleSelectOrphanPlans();
-          else handleSelectBuilding(b);
+        onClose={() => setFiltersDraft(null)}
+        onApply={applyFilters}
+        statusFilter={draft.status}
+        onStatusFilterChange={status => editFilters({ status })}
+        buildings={filterBuildings}
+        buildingLabel={id => id === '__none__' ? t('plansScreen.general')
+          : chantierHierarchyBuildings.find(b => b.id === id)?.name ?? id}
+        selectedBuilding={draft.building}
+        onBuildingChange={id => {
+          if (id !== draft.building) setFiltersDraft(switchScope(draft, id, pickInitialLevelForBuilding(id)));
         }}
-        planLevels={planLevelsForBuilding}
-        selectedLevel={selectedLevel}
-        onLevelChange={(l) => { setSelectedLevel(l); setActivePlanId(null); }}
+        planLevels={filterLevels}
+        levelLabel={id => draftBuilding?.levels.find(l => l.id === id)?.name ?? id}
+        selectedLevel={draft.planLevel}
+        onLevelChange={level => setFiltersDraft(switchScope(draft, draft.building, level))}
         companies={companies}
-        companyFilter={companyFilter}
-        onCompanyChange={setCompanyFilter}
-        reserveLevels={planLevels}
-        levelFilter={levelFilter}
-        onLevelFilterChange={setLevelFilter}
-        dxfLayers={currentDxfLayers}
-        visibleLayers={currentVisibleLayers}
-        onLayersChange={(layers) => {
-          if (currentPlanId) setVisibleLayers(prev => ({ ...prev, [currentPlanId]: layers }));
-        }}
-        onReset={() => {
-          setSelectedBuilding('all'); setSelectedLevel('all');
-          setStatusFilter('all'); setCompanyFilter('all'); setLevelFilter('all');
-          setActivePlanId(null);
-        }}
-        activeFiltersCount={activeFilters}
+        companyFilter={draft.company}
+        onCompanyChange={company => editFilters({ company })}
+        reserveLevels={scopeChanged ? [] : planLevels}
+        levelFilter={draft.reserveLevel}
+        onLevelFilterChange={reserveLevel => editFilters({ reserveLevel })}
+        dxfLayers={scopeChanged ? [] : currentDxfLayers}
+        visibleLayers={draft.layers}
+        onLayersChange={layers => editFilters({ layers })}
+        onReset={() => setFiltersDraft(clearedFilters())}
+        activeFiltersCount={countFilters(draft, filterBuildings.length > 1, true)}
       />
 
       {/* Hidden PDF plan viewer — pre-renders each PDF plan page to JPEG for the
@@ -4516,7 +4674,7 @@ const styles = StyleSheet.create({
   title: { fontSize: 22, fontFamily: 'Inter_700Bold', color: C.text },
   chantierLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
   chantierLabel: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textMuted },
-  filterBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
+  filterBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
   filterBtnActive: { backgroundColor: C.primaryBg, borderColor: C.primary + '60' },
   filterBtnText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.text },
   filterBadge: { width: 18, height: 18, borderRadius: 9, backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center' },
@@ -4548,12 +4706,12 @@ const styles = StyleSheet.create({
   hierarchyChipLevelText: { fontSize: 11, fontFamily: 'Inter_500Medium', color: C.textSub },
   planTabsBar: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: C.border },
   planTabsRow: { flexDirection: 'row', paddingHorizontal: 12, gap: 6 },
-  planTab: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border, maxWidth: 155, minWidth: 60 },
+  planTab: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border, maxWidth: 224, minWidth: 132, minHeight: 48 },
   planTabActive: { backgroundColor: C.primaryBg, borderColor: C.primary + 'A0' },
   planTabThumb: { width: 20, height: 16, borderRadius: 3, backgroundColor: C.surface, borderWidth: 1, borderColor: C.border, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flexShrink: 0 },
   planTabSyncDot: { position: 'absolute', top: 2, left: 16, width: 12, height: 12, borderRadius: 6, backgroundColor: '#DC2626', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#fff' },
   planTabThumbImg: { width: 20, height: 16 },
-  planTabText: { fontSize: 12, fontFamily: 'Inter_500Medium', color: C.textSub, flex: 1, minWidth: 0 },
+  planTabText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.textSub },
   planTabTextActive: { color: C.primary, fontFamily: 'Inter_600SemiBold' },
   planTabLevelBadge: { fontSize: 9, fontFamily: 'Inter_500Medium', color: C.textMuted, backgroundColor: C.surface, paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4, overflow: 'hidden', flexShrink: 0 },
   planTabBadge: { paddingHorizontal: 5, paddingVertical: 1, borderRadius: 8, backgroundColor: C.border, minWidth: 17, alignItems: 'center', flexShrink: 0 },
@@ -4562,11 +4720,11 @@ const styles = StyleSheet.create({
   planTabsEmptyText: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted, fontStyle: 'italic' },
 
   planActions: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 12 },
-  importBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10, backgroundColor: C.primaryBg, borderWidth: 1, borderColor: C.primary + '40' },
+  importBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 10, backgroundColor: C.primaryBg, borderWidth: 1, borderColor: C.primary + '40' },
   importBtnText: { fontSize: 12, fontFamily: 'Inter_600SemiBold', color: C.primary },
   addPlanBtn: { width: 34, height: 34, borderRadius: 10, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border, alignItems: 'center', justifyContent: 'center' },
 
-  versionBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: C.surface2, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 9, borderWidth: 1, borderColor: C.border },
+  versionBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: C.surface2, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 9, borderWidth: 1, borderColor: C.border },
   versionBtnActive: { backgroundColor: C.primaryBg, borderColor: C.primary + '60' },
   versionBtnText: { fontSize: 11, fontFamily: 'Inter_600SemiBold', color: C.textSub },
   versionPanel: { backgroundColor: C.surface, borderBottomWidth: 1, borderBottomColor: C.border, padding: 12, gap: 2 },
@@ -4738,9 +4896,12 @@ const styles = StyleSheet.create({
   planTitle: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.text },
   planSubtitle: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted, marginTop: 2 },
   pinSizeRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginHorizontal: 8 },
-  pinSizeBtn: { padding: 4 },
-  removePlanBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
-  removePlanText: { fontSize: 11, fontFamily: 'Inter_500Medium', color: C.textSub },
+  pinSizeBtn: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  iconTarget: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: C.surface2 },
+  planSearch: { minHeight: 48, borderRadius: 12, paddingHorizontal: 12, backgroundColor: C.surface2, color: C.text },
+  planResult: { minHeight: 56, flexDirection: 'row', alignItems: 'center', padding: 12, borderRadius: 12 },
+  removePlanBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
+  removePlanText: { flexShrink: 1, fontSize: 14, fontFamily: 'Inter_500Medium', color: C.textSub },
   importHintBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, marginHorizontal: 14, marginTop: 10, marginBottom: 0, backgroundColor: C.primaryBg, borderRadius: 10, padding: 12, borderWidth: 1, borderColor: C.primary + '30' },
   importHintText: { flex: 1, fontSize: 12, fontFamily: 'Inter_400Regular', color: C.primary, lineHeight: 16 },
 
@@ -4749,31 +4910,12 @@ const styles = StyleSheet.create({
   hintText: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textMuted, flex: 1 },
 
   // ── Mode « placement de pastille » ─────────────────────────────────────────
-  placementOverlay: { position: 'absolute', top: 10, left: 10, right: 54, zIndex: 40, gap: 8, pointerEvents: 'box-none' as any },
-  placementBanner: {
-    flexDirection: 'row', alignItems: 'center', gap: 10,
-    backgroundColor: 'rgba(0,48,130,0.94)', borderRadius: 14,
-    paddingHorizontal: 12, paddingVertical: 10,
-    borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)',
-    ...Platform.select({
-      web: { boxShadow: '0px 4px 14px rgba(0,0,0,0.25)' } as any,
-      default: { shadowColor: '#000', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.25, shadowRadius: 8, elevation: 6 },
-    }),
-  },
-  placementIconWrap: {
-    width: 28, height: 28, borderRadius: 14, backgroundColor: '#F59E0B',
-    alignItems: 'center', justifyContent: 'center',
-  },
-  placementIconWrapReady: { backgroundColor: '#22C55E' },
-  placementTitle: { fontSize: 12, fontFamily: 'Inter_700Bold', color: '#fff' },
-  placementHint: { fontSize: 11, fontFamily: 'Inter_400Regular', color: 'rgba(255,255,255,0.85)', marginTop: 1 },
-  placementCancelBtn: {
-    width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(255,255,255,0.16)',
-    alignItems: 'center', justifyContent: 'center',
-  },
-  placementActionsRow: { flexDirection: 'row', gap: 8 },
+  placementBanner: { backgroundColor: C.primaryDark, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 8, gap: 14 },
+  placementTitle: { fontSize: 14, fontFamily: 'Inter_700Bold', color: '#fff' },
+  placementHint: { fontSize: 12, fontFamily: 'Inter_500Medium', color: '#fff', marginTop: 2 },
+  placementActionsRow: { backgroundColor: C.surface, padding: 10, flexDirection: 'row', gap: 8 },
   placementValidateBtn: {
-    flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    minHeight: 48, flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
     backgroundColor: '#16A34A', borderRadius: 12, paddingVertical: 11,
     borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)',
     ...Platform.select({
@@ -4781,9 +4923,9 @@ const styles = StyleSheet.create({
       default: { shadowColor: '#16A34A', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.3, shadowRadius: 6, elevation: 4 },
     }),
   },
-  placementValidateText: { fontSize: 13, fontFamily: 'Inter_700Bold', color: '#fff' },
+  placementValidateText: { flexShrink: 1, textAlign: 'center', fontSize: 13, fontFamily: 'Inter_700Bold', color: '#fff' },
   placementRetryBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5,
+    minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5,
     backgroundColor: C.surface, borderRadius: 12, paddingVertical: 11, paddingHorizontal: 14,
     borderWidth: 1, borderColor: C.primary + '40',
   },
@@ -4791,7 +4933,7 @@ const styles = StyleSheet.create({
 
   zoomOverlay: { position: 'absolute', bottom: 12, left: 12, zIndex: 20, pointerEvents: 'box-none' as any },
   zoomOverlayGroup: { flexDirection: 'row', alignItems: 'center', gap: 2, backgroundColor: 'rgba(15,17,23,0.82)', borderRadius: 10, paddingHorizontal: 4, paddingVertical: 4, borderWidth: 1, borderColor: C.border },
-  zoomOverlayBtn: { width: 28, height: 28, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface2 },
+  zoomOverlayBtn: { width: 48, height: 48, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface2 },
   zoomOverlayPct: { fontSize: 10, fontFamily: 'Inter_600SemiBold', color: C.textMuted, minWidth: 34, textAlign: 'center' },
 
   fullscreenBtn: { position: 'absolute', top: 10, right: 10, width: 48, height: 48, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.55)', alignItems: 'center', justifyContent: 'center', zIndex: 30, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },
@@ -4812,15 +4954,6 @@ const styles = StyleSheet.create({
   addReserveFromPlanText: { fontSize: 13, fontFamily: 'Inter_600SemiBold', color: C.primary },
   exportBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: C.primaryBg, borderWidth: 1, borderColor: C.primary + '40' },
   exportBtnText: { fontSize: 11, fontFamily: 'Inter_600SemiBold', color: C.primary },
-
-  fab: {
-    position: 'absolute', right: 20, width: 56, height: 56, borderRadius: 28,
-    backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center',
-    ...Platform.select({
-      web: { boxShadow: '0px 4px 16px rgba(0,48,130,0.30)' } as any,
-      default: { shadowColor: '#003082', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.30, shadowRadius: 10, elevation: 8 },
-    }),
-  },
 
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end', padding: 16, alignItems: 'center' },
   modalCard: { backgroundColor: C.surface, borderRadius: 18, padding: 16, gap: 12, maxHeight: '90%', width: '100%', maxWidth: 560 },

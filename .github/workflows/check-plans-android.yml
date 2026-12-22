@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - components/plans/FiltersSheet.tsx
+      - components/ReserveCreateButton.tsx
+      - hooks/useBottomNavigationInset.ts
       - .github/workflows/check-plans-android.yml
 permissions:
   contents: read
@@ -54,9 +56,21 @@ jobs:
           import {Inter_400Regular,Inter_500Medium,Inter_600SemiBold,Inter_700Bold,useFonts} from '@expo-google-fonts/inter';
           import {Ionicons} from '@expo/vector-icons';
           import i18n from './lib/i18n';
+          import ReserveCreateButton from './components/ReserveCreateButton';
+          import {useBottomNavigationInset} from './hooks/useBottomNavigationInset';
           import FiltersSheet from './components/plans/FiltersSheet';
           void i18n.changeLanguage('fr');
           const noop=()=>{};
+          function ReserveFixture(){
+            const [mode,change]=React.useState('initial');
+            const bottom=useBottomNavigationInset();
+            return <View style={{flex:1,marginBottom:72+bottom}}>
+              <Text>destination-{mode}</Text>
+              <ReserveCreateButton canCreate={mode!=='readonly'} isSelectMode={mode==='select'} showTrash={mode==='trash'}
+                hasPlans empty={false} onQuickPhoto={()=>change('photo')} onFromPlan={()=>change('plan')} onFullForm={()=>change('form')}/>
+              {['select','trash','readonly'].map(key=><Text key={key} style={{padding:10}} onPress={()=>change(key)}>case-{key}</Text>)}
+            </View>
+          }
           function Example() {
             const [visible,show] = React.useState(true);
             const [status,select] = React.useState('all');
@@ -68,6 +82,7 @@ jobs:
                 <Text style={{fontWeight:'bold',fontSize:26}}>Plans</Text>
                 <Text>Test local · {status}</Text>
                 <Text>{layers.includes('Repère final')?'layer-selected':'all-layers'}</Text>
+                {!visible && <ReserveFixture/>}
                 <FiltersSheet visible={visible} onClose={()=>show(false)} statusFilter={status} onStatusFilterChange={select}
                   buildings={['Bâtiment A','Bâtiment B','Bâtiment C']} selectedBuilding="all" onBuildingChange={noop}
                   companies={['Nord','Sud','Ouest'].map((name,i)=>({id:String(i),name,shortName:name,color:'#008367'}))}
@@ -213,7 +228,29 @@ jobs:
                       root=dump()
                       assert not pick(root,'Appliquer') and pick(root,'open'), 'tap or state failed'
                       assert pick(root,'layer-selected'), 'last layer tap failed'
-                      print('PASS',name,flush=True)
+                      def tap(bounds):
+                          assert bounds, 'target missing'
+                          x,y,r,b=bounds
+                          sh('input','tap',(x+r)//2,(y+b)//2)
+                          time.sleep(.8)
+                          return dump()
+                      title='Créer une nouvelle réserve'
+                      fab=pick(root,title)
+                      assert fab and fab[2]-fab[0]>=110 and fab[3]-fab[1]>=110 and fab[3]<=h-2*(nav+72+15),fab
+                      snap(name+'-fab')
+                      choices=[('Photo rapide','photo'),('Depuis le plan','plan'),('Formulaire complet','form')]
+                      menu=tap(fab)
+                      snap(name+'-choices')
+                      bounds=[pick(menu,label) for label,_ in choices]
+                      assert all(b and b[3]-b[1]>=95 and b[3]<=h-2*(nav+11) for b in bounds),bounds
+                      assert bounds[0][3]<=bounds[1][1] and bounds[1][3]<=bounds[2][1],bounds
+                      index=[686,640,824].index(w)
+                      root=tap(bounds[index])
+                      assert pick(root,'destination-'+choices[index][1]), 'wrong reserve route'
+                      for state in ['select','trash','readonly']:
+                          root=tap(pick(root,'case-'+state))
+                          assert pick(root,'destination-'+state) and not pick(root,title),state
+                      print('PASS',name,choices[index][1],'selection, trash and read-only',flush=True)
                   except Exception as exc:
                       failures.append((name,str(exc)))
                       print('FAIL',name,repr(exc),flush=True)

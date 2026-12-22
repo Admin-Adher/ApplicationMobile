@@ -171,6 +171,9 @@ export interface PdfPlanViewerProps {
   onPinFocus?: (reserveId: string | null) => void;
   canAnnotate: boolean;
   canCreate: boolean;
+  reserveFab?: boolean;
+  placing?: boolean;
+  onAnnotatingChange?: (active: boolean) => void;
   canMovePins?: boolean;
   pinSize?: number;
   onZoomChange?: (zoom: number) => void;
@@ -297,7 +300,7 @@ function buildMobileHtml(
       planX: r.planX,
       planY: r.planY,
       color: getReservePinColor(r, companies),
-      num: pinMap.get(r.id) ?? '…',
+      num: r.id === '__draft_reserve_pin__' ? '+' : pinMap.get(r.id) ?? '…',
       size: Math.max(8, Math.round(pinSize * (pinSizes[r.id] ?? 1.0))),
     }));
 
@@ -1289,7 +1292,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   planUri, planId, annotations, onAnnotationsChange,
   reserves, ghostReserves = [], pinNumberMap, pinSizes = {}, focusedPinId,
   onReserveSelect, onPlanTap, onPinMove, onPinFocus,
-  canAnnotate, canCreate, canMovePins = true, pinSize = 22, onZoomChange, isImagePlan = false, onReady,
+  canAnnotate, canCreate, reserveFab = false, placing = false, onAnnotatingChange, canMovePins = true, pinSize = 22, onZoomChange, isImagePlan = false, onReady,
   companies = [],
 }, ref) {
   const { t } = useTranslation();
@@ -1548,6 +1551,14 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   }, [planUri, planId, isImagePlan, isLocalUri, isRemoteUri, forcedInlineLocalUri]);
 
   const [mode, setMode] = useState<'view' | 'annotate'>('view');
+  useEffect(() => {
+    if (placing || !canAnnotate) setMode('view');
+  }, [placing, canAnnotate]);
+  useEffect(() => {
+    if (mode !== 'annotate' || !onAnnotatingChange) return;
+    onAnnotatingChange(true);
+    return () => onAnnotatingChange(false);
+  }, [mode, onAnnotatingChange]);
   const [tool, setTool] = useState<PlanDrawingTool>('pen');
   const [color, setColor] = useState('#EF4444');
   const [sw, setSw] = useState(3);
@@ -1625,7 +1636,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
       .map(r => ({
         id: r.id, planX: r.planX, planY: r.planY,
         color: getReservePinColor(r, companies),
-        num: pinNumberMap.get(r.id) ?? '…',
+        num: r.id === '__draft_reserve_pin__' ? '+' : pinNumberMap.get(r.id) ?? '…',
         size: Math.max(8, Math.round(pinSize * (pinSizes[r.id] ?? 1.0))),
       }));
     const ghostData = ghostReserves
@@ -1888,7 +1899,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
 
       <View style={mob.barWrap}>
         {mode !== 'annotate' ? (
-          <View style={mob.barRow}>
+          <View style={[mob.barRow, reserveFab && { paddingRight: 80 }]}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={mob.viewControlsScroll} contentContainerStyle={mob.viewControlsContent}>
           {pageCount > 1 && (
             <View style={mob.pageNav}>
@@ -1930,7 +1941,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
             </TouchableOpacity>
           </View>
           </ScrollView>
-          {canAnnotate && (
+          {canAnnotate && !placing && (
             <TouchableOpacity
               style={mob.modeBtn}
               onPress={() => {
@@ -2112,7 +2123,7 @@ const mob = StyleSheet.create({
   widthSample: { width: 50, borderRadius: 3 },
 });
 
-const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function WebViewerInner({ planUri, planId, annotations, onAnnotationsChange, reserves, ghostReserves = [], pinNumberMap, pinSizes = {}, focusedPinId, onReserveSelect, onPlanTap, onPinMove, onPinFocus, canAnnotate, canCreate, canMovePins = true, pinSize = 22, onZoomChange, isImagePlan = false, onReady, companies = [] }, ref) {
+const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function WebViewerInner({ planUri, planId, annotations, onAnnotationsChange, reserves, ghostReserves = [], pinNumberMap, pinSizes = {}, focusedPinId, onReserveSelect, onPlanTap, onPinMove, onPinFocus, canAnnotate, canCreate, reserveFab = false, placing = false, onAnnotatingChange, canMovePins = true, pinSize = 22, onZoomChange, isImagePlan = false, onReady, companies = [] }, ref) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
@@ -2130,6 +2141,14 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
   const [ch, setCh] = useState(0);
 
   const [mode, setMode] = useState<'view' | 'annotate'>('view');
+  useEffect(() => {
+    if (placing || !canAnnotate) setMode('view');
+  }, [placing, canAnnotate]);
+  useEffect(() => {
+    if (mode !== 'annotate' || !onAnnotatingChange) return;
+    onAnnotatingChange(true);
+    return () => onAnnotatingChange(false);
+  }, [mode, onAnnotatingChange]);
   const [tool, setTool] = useState<PlanDrawingTool>('pen');
   const [color, setColor] = useState('#EF4444');
   const [sw, setSw] = useState(3);
@@ -2954,7 +2973,7 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
             })}
             {cw > 0 && pinsOnPage.map(r => {
               const col = getReservePinColor(r, companies);
-              const num = pinNumberMap.get(r.id) ?? '…';
+              const num = r.id === '__draft_reserve_pin__' ? '+' : pinNumberMap.get(r.id) ?? '…';
               const sz = Math.max(8, Math.round(pinSize * (pinSizes[r.id] ?? 1.0)));
               const isFocused = focusedPinId === r.id;
               return (
@@ -3014,7 +3033,9 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
 
       <View style={s.barWrap}>
         {/* Row 1: navigation + zoom + mode toggle */}
-        <View style={s.barRow}>
+        <View style={[s.barRow, reserveFab && { paddingRight: 80 }]}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={mob.viewControlsScroll}
+            contentContainerStyle={mob.viewControlsContent}>
           {pageCount > 1 && (
             <View style={s.pageNav}>
               <TouchableOpacity style={[s.ib, page === 1 && s.ibOff]} onPress={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1}>
@@ -3027,12 +3048,12 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
             </View>
           )}
           <View style={s.zoomRow}>
-            <TouchableOpacity style={[s.ib, !viewerReady && s.ibOff]} disabled={!viewerReady} onPress={() => doZoom(1 / 1.3)}><Ionicons name="remove" size={15} color={viewerReady ? C.text : C.textMuted} /></TouchableOpacity>
-            <TouchableOpacity style={[s.ib, !viewerReady && s.ibOff]} disabled={!viewerReady} onPress={resetView}><Ionicons name="scan-outline" size={13} color={viewerReady ? C.text : C.textMuted} /></TouchableOpacity>
-            <TouchableOpacity style={[s.ib, !viewerReady && s.ibOff]} disabled={!viewerReady} onPress={() => doZoom(1.3)}><Ionicons name="add" size={15} color={viewerReady ? C.text : C.textMuted} /></TouchableOpacity>
+            <TouchableOpacity style={[s.ib, !viewerReady && s.ibOff]} disabled={!viewerReady} accessibilityRole="button" accessibilityLabel={t('plansScreen.a11y.zoomOut')} onPress={() => doZoom(1 / 1.3)}><Ionicons name="remove" size={15} color={viewerReady ? C.text : C.textMuted} /></TouchableOpacity>
+            <TouchableOpacity style={[s.ib, !viewerReady && s.ibOff]} disabled={!viewerReady} accessibilityRole="button" accessibilityLabel={t('plansScreen.a11y.resetZoom')} onPress={resetView}><Ionicons name="scan-outline" size={13} color={viewerReady ? C.text : C.textMuted} /></TouchableOpacity>
+            <TouchableOpacity style={[s.ib, !viewerReady && s.ibOff]} disabled={!viewerReady} accessibilityRole="button" accessibilityLabel={t('plansScreen.a11y.zoomIn')} onPress={() => doZoom(1.3)}><Ionicons name="add" size={15} color={viewerReady ? C.text : C.textMuted} /></TouchableOpacity>
           </View>
-          <View style={{ flex: 1 }} />
-          {canAnnotate && (
+          </ScrollView>
+          {canAnnotate && !placing && (
             <TouchableOpacity
               style={[s.modeBtn, mode === 'annotate' && s.modeBtnOn, !viewerReady && s.ibOff]}
               disabled={!viewerReady}
@@ -3118,9 +3139,9 @@ const s = StyleSheet.create({
   pageNav: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   pageLabel: { fontSize: 11, fontFamily: 'Inter_500Medium', color: C.textSub, paddingHorizontal: 3 },
   zoomRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  ib: { width: 27, height: 27, borderRadius: 6, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface2 },
+  ib: { width: 48, height: 48, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface2 },
   ibOff: { opacity: 0.35 },
-  modeBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8, borderWidth: 1.5, borderColor: C.primary },
+  modeBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8, borderWidth: 1.5, borderColor: C.primary },
   modeBtnOn: { backgroundColor: C.primary },
   modeTxt: { fontSize: 11, fontFamily: 'Inter_600SemiBold', color: C.primary },
   modeTxtOn: { color: '#fff' },
