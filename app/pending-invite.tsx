@@ -1,4 +1,5 @@
-import { View, Text, StyleSheet, TouchableOpacity, Platform } from 'react-native';
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
+import { View, Text, StyleSheet, TouchableOpacity, Platform, ScrollView } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -8,15 +9,16 @@ import { useAuth } from '@/context/AuthContext';
 
 export default function PendingInviteScreen() {
   const { t } = useTranslation();
+  const bottomInset = useBottomNavigationInset();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, logout } = useAuth();
 
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
-  const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
+  const bottomPad = Platform.OS === 'web' ? 34 : bottomInset;
 
   return (
-    <View style={[styles.container, { paddingTop: topPad, paddingBottom: bottomPad }]}>
+    <ScrollView contentContainerStyle={[styles.container, { paddingTop: topPad + 16, paddingBottom: bottomPad + 16 }]}>
       <View style={styles.content}>
         <View style={styles.iconWrap}>
           <Ionicons name="mail-unread-outline" size={52} color={C.primary} />
@@ -68,13 +70,13 @@ export default function PendingInviteScreen() {
           <Text style={styles.logoutLinkText}>{t('pendingInvite.logout')}</Text>
         </TouchableOpacity>
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    flex: 1,
+    flexGrow: 1,
     backgroundColor: C.bg,
     justifyContent: 'center',
   },
@@ -179,7 +181,7 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter_600SemiBold',
     color: '#fff',
   },
-  logoutLink: {
+  logoutLink: { justifyContent: 'center', minHeight: 48,
     paddingVertical: 8,
   },
   logoutLinkText: {

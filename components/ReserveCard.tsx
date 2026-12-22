@@ -25,6 +25,7 @@ interface Props {
   selected?: boolean;
   isFlashed?: boolean;
   hasPlansAvailable?: boolean;
+  selectionMode?: boolean;
   showEnterpriseTracking?: boolean;
   /**
    * Appelé quand l'utilisateur touche la puce « Plan » d'une réserve NON
@@ -35,7 +36,7 @@ interface Props {
   onRequestPin?: (reserve: Reserve) => void;
 }
 
-export default function ReserveCard({ reserve, onPress, onLongPress, onSwipeRight, onSwipeLeft, selected, isFlashed, hasPlansAvailable, showEnterpriseTracking, onRequestPin }: Props) {
+export default function ReserveCard({ reserve, onPress, onLongPress, onSwipeRight, onSwipeLeft, selected, isFlashed, hasPlansAvailable, selectionMode, showEnterpriseTracking, onRequestPin }: Props) {
   const isArchived = !!reserve.archivedAt;
   const router = useRouter();
   const { t } = useTranslation();
@@ -274,7 +275,7 @@ export default function ReserveCard({ reserve, onPress, onLongPress, onSwipeRigh
                 event.stopPropagation();
                 router.push({ pathname: '/(tabs)/plans', params: { focusPlanId: reserve.planId, focusReserveId: reserve.id } } as any);
               }}
-              hitSlop={8}
+              disabled={selectionMode}
               accessibilityRole="button"
               accessibilityLabel={t('reserveCard.viewOnPlan')}
             >
@@ -290,7 +291,7 @@ export default function ReserveCard({ reserve, onPress, onLongPress, onSwipeRigh
                 if (onRequestPin) onRequestPin(reserve);
                 else router.push('/(tabs)/plans' as any);
               }}
-              hitSlop={8}
+              disabled={selectionMode}
               accessibilityRole="button"
               accessibilityLabel={t('reserveCard.notPinnedA11y')}
             >
@@ -324,7 +325,7 @@ export default function ReserveCard({ reserve, onPress, onLongPress, onSwipeRigh
     </TouchableOpacity>
   );
 
-  if (Platform.OS === 'web') return card;
+  if (Platform.OS === 'web' || (!onSwipeRight && !onSwipeLeft)) return card;
 
   return (
     <Swipeable
@@ -565,7 +566,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   rightRow: {
-    flexDirection: 'row',
+    maxWidth: '100%', flexWrap: 'wrap', justifyContent: 'flex-end', flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
@@ -621,7 +622,7 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter_500Medium',
   },
   planPinBtn: {
-    flexDirection: 'row',
+    minHeight: 48, minWidth: 48, justifyContent: 'center', flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
     backgroundColor: C.primaryBg,
@@ -644,7 +645,7 @@ const styles = StyleSheet.create({
     marginLeft: 1,
   },
   planUnpinnedBtn: {
-    flexDirection: 'row',
+    minHeight: 48, minWidth: 48, justifyContent: 'center', flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
     backgroundColor: '#FFFBEB',

@@ -5,6 +5,7 @@ import {
 import { showAlert } from '@/lib/appAlert';
 import PageContainer from '@/components/PageContainer';
 import { useState, useMemo, useRef } from 'react';
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { Ionicons } from '@expo/vector-icons';
@@ -177,6 +178,7 @@ const ghStyles = StyleSheet.create({
 
 export default function EquipesScreen() {
   const insets = useSafeAreaInsets();
+  const bottomInset = useBottomNavigationInset();
   const router = useRouter();
   const { t, i18n } = useTranslation();
   const { user, permissions } = useAuth();
@@ -186,7 +188,7 @@ export default function EquipesScreen() {
   } = useApp();
   const { saveAttendanceSnapshot, attendanceHistory, standardDayHours } = useSettings();
   const topPad = insets.top;
-  const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
+  const bottomPad = Platform.OS === 'web' ? 34 : bottomInset;
 
   const [workerModal, setWorkerModal] = useState<{ id: string; name: string; current: number } | null>(null);
   const [workerInput, setWorkerInput] = useState('');
@@ -708,7 +710,7 @@ export default function EquipesScreen() {
 
             <Text style={styles.fieldLabel}>{t('teamsScreen.peoplePresent')}</Text>
             <View style={styles.stepperRow}>
-              <TouchableOpacity style={styles.stepperBtn} onPress={() => stepWorker(-1)}>
+              <TouchableOpacity style={styles.stepperBtn} accessibilityRole="button" accessibilityLabel={t('controls.less')} onPress={() => stepWorker(-1)}>
                 <Ionicons name="remove" size={20} color={C.primary} />
               </TouchableOpacity>
               <TextInput
@@ -717,7 +719,7 @@ export default function EquipesScreen() {
                 onChangeText={setWorkerInput}
                 keyboardType="number-pad"
               />
-              <TouchableOpacity style={styles.stepperBtn} onPress={() => stepWorker(1)}>
+              <TouchableOpacity style={styles.stepperBtn} accessibilityRole="button" accessibilityLabel={t('controls.more')} onPress={() => stepWorker(1)}>
                 <Ionicons name="add" size={20} color={C.primary} />
               </TouchableOpacity>
             </View>
@@ -929,7 +931,7 @@ const styles = StyleSheet.create({
   fieldLabel: { fontSize: 13, fontFamily: 'Inter_600SemiBold', color: C.text, marginBottom: 8 },
   stepperRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   stepperBtn: {
-    width: 42, height: 42, borderRadius: 10,
+    width: 48, height: 48, borderRadius: 14,
     backgroundColor: C.primaryBg, borderWidth: 1, borderColor: C.primary + '40',
     alignItems: 'center', justifyContent: 'center',
   },

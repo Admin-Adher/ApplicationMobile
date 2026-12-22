@@ -43,7 +43,7 @@ import { openChantierSwitcher } from '@/components/ChantierSwitcherSheet';
 import QRCodeDisplay from '@/components/QRCodeDisplay';
 import PdfPlanViewer, { type PdfPlanViewerHandle } from '@/components/PdfPlanViewer';
 import DxfCanvasOverlay from '@/components/plans/DxfCanvasOverlay';
-import { clearedFilters, countFilters, matchesPlan, planCopy, planTabName, switchScope, type PlanFilters } from '@/components/plans/planControls';
+import { clearedFilters, confirmedPoint, countFilters, matchesPlan, planCopy, planTabName, switchScope, type PlanFilters } from '@/components/plans/planControls';
 import FiltersSheet from '@/components/plans/FiltersSheet';
 import ReservesSheet from '@/components/plans/ReservesSheet';
 import BuildingPickerSheet, { type BuildingItem } from '@/components/BuildingPickerSheet';
@@ -1946,7 +1946,7 @@ export default function PlansScreen() {
       // Resetting the scope must not jump to a different file.
       setActivePlanId(draft.building === 'all' && draft.planLevel === 'all' ? currentPlanId : null);
     }
-    if (currentPlanId && draft.layers !== currentVisibleLayers) {
+    if (currentPlanId && (draft.layers.length || currentVisibleLayers.length)) {
       setVisibleLayers(prev => ({ ...prev, [currentPlanId]: draft.layers }));
     }
     setFiltersDraft(null);
@@ -2228,7 +2228,7 @@ export default function PlansScreen() {
     if (createReserve !== '1') { consumedCreate.current = false; return; }
     if (consumedCreate.current || isLoading || !lastViewHydrated) return;
     consumedCreate.current = true;
-    router.setParams({ createReserve: undefined });
+    router.setParams({ createReserve: '' });
     if (!permissions.canCreate || !activeChantierId) return;
     if (!chantierPlans.length) {
       Alert.alert(t('plansScreen.actions.newReserve'), copy.noPlan, [
@@ -2457,20 +2457,19 @@ export default function PlansScreen() {
   }
 
   function confirmPlacement() {
-    if (!placementReserve || !placementDraftOnPlan || !currentPlan) return;
+    const point = confirmedPoint(placementDraft, currentPlanId, placingNew, permissions, canMovePins);
+    if (!point || !placementReserve || !currentPlan) return;
     if (placingNew) {
-      if (!permissions.canCreate) return;
       cancelPlacement();
-      createAtPoint(placementDraftOnPlan.x, placementDraftOnPlan.y);
+      createAtPoint(point.x, point.y);
       return;
     }
-    if (!permissions.canEdit || !canMovePins) return;
     updateReserveFields({
       ...placementReserve,
-      planId: placementDraftOnPlan.planId,
-      planNumber: numberAfterPlacement(placementReserve, placementDraftOnPlan.planId),
-      planX: Math.round(placementDraftOnPlan.x),
-      planY: Math.round(placementDraftOnPlan.y),
+      planId: point.planId,
+      planNumber: numberAfterPlacement(placementReserve, point.planId),
+      planX: point.x,
+      planY: point.y,
     });
     const placedId = placementReserve.id;
     setPlacementReserveId(null);
@@ -3164,8 +3163,9 @@ export default function PlansScreen() {
 
   const hasVersions = allVersions.length > 0 || currentPlan?.revisionCode;
   const canAddOnPlan = permissions.canCreate && !!currentPlan && !placementReserveId && !annotating;
-  const hasPlanActions = !!(hasVersions || (currentPlan?.uri && permissions.canCreate) || (currentPlanId && permissions.canDelete));
-  const compact = availableHeight < 540;
+  const hasPlanActions = !!(hasVersions || (currentPlanId && (permissions.canCreate || permissions.canDelete)));
+  const compact = availableHeight < 620;
+  const landscape = availableHeight < 420;
   const openPlans = () => { setPlanQuery(''); setPickerOpen(true); };
   function selectFromAllPlans(plan: SitePlan) {
     const building = chantierHierarchyBuildings.find(b => plan.buildingId ? b.id === plan.buildingId : b.name === plan.building);
@@ -3179,7 +3179,7 @@ export default function PlansScreen() {
 
   return (
     <View style={styles.container} onLayout={e => setAvailableHeight(e.nativeEvent.layout.height)}>
-      {!fullscreen && !placementReserveId && (
+      {!fullscreen && !placementReserveId && !landscape && (
         <View style={[styles.header, { paddingTop: topPad + 8 }]}>
           {/* Row 1: Title + filter button */}
           <View style={styles.headerTop}>
@@ -3286,7 +3286,7 @@ export default function PlansScreen() {
           {/* Hierarchy navigation — level chips (uniquement si un bâtiment réel est sélectionné) */}
           {activeBuildingForLevels && activeBuildingForLevels.levels.length > 0 && !useHybridLevelPicker && (
             <View style={styles.hierarchyRowLevel}>
-              <View style={styles.hierarchyChipsLevel}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.hierarchyChipsLevel}>
                 <TouchableOpacity
                   style={[styles.hierarchyChipLevel, selectedLevel === 'all' && styles.hierarchyChipLevelActive]}
                   onPress={() => { setSelectedLevel('all'); setActivePlanId(null); }}
@@ -3302,7 +3302,7 @@ export default function PlansScreen() {
                     <Text style={[styles.hierarchyChipLevelText, selectedLevel === l.id && { color: C.primary, fontFamily: 'Inter_600SemiBold' }]}>{l.name}</Text>
                   </TouchableOpacity>
                 ))}
-              </View>
+              </ScrollView>
             </View>
           )}
 
@@ -3439,7 +3439,7 @@ export default function PlansScreen() {
                 </Text>
               </View>
               <TouchableOpacity
-                style={styles.buildingRailPickerBtn}
+                accessibilityRole="button" style={styles.buildingRailPickerBtn}
                 onPress={() => setBuildingPickerOpen(true)}
                 accessibilityLabel={t('plansScreen.a11y.viewAllBuildings', { count: chantierHierarchyBuildings.length })}
               >
@@ -3530,8 +3530,19 @@ export default function PlansScreen() {
         <View style={{ flex: 1 }}>
           {!fullscreen && !placementReserveId && (
             <>
-            <View style={styles.planTitleRow}>
-              <View style={styles.planTitleTopRow}>
+            <View style={[styles.planTitleRow, landscape && { flexDirection: 'row', alignItems: 'center', paddingTop: topPad + 4, paddingHorizontal: 6 }]}>
+              <View style={[styles.planTitleTopRow, landscape && { flex: 1 }]}>
+                {landscape && <>
+                  <TouchableOpacity style={styles.iconTarget} accessibilityRole="button"
+                    accessibilityLabel={copy.all} onPress={openPlans}>
+                    <Ionicons name="search-outline" size={20} color={C.primary} />
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.iconTarget} accessibilityRole="button"
+                    accessibilityLabel={t('plansScreen.a11y.filters', { count: activeFilters })}
+                    onPress={() => setFiltersDraft({ ...appliedFilters, layers: [...currentVisibleLayers] })}>
+                    <Ionicons name="options-outline" size={20} color={C.primary} />
+                  </TouchableOpacity>
+                </>}
                 <View style={{ flex: 1, minWidth: 0, overflow: 'hidden' as any }}>
                   <Text style={styles.planTitle} numberOfLines={compact ? 1 : 2} ellipsizeMode="tail">
                     {currentPlan?.name ?? t('plansScreen.plan')}
@@ -3579,7 +3590,7 @@ export default function PlansScreen() {
                 )}
               </View>
               {((inspectionOwner && currentPlan?.uri && isPlanFile) || (currentPlan?.uri && canTrackPdfPlan(currentPlan)) || hasPlanActions) && (
-                <View style={styles.planActionsRow}>
+                <View style={[styles.planActionsRow, landscape && { flex: 1.5, paddingTop: 0, paddingRight: 0 }]}>
                   <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ alignItems: 'center', gap: 6 }}>
                   {inspectionOwner && currentPlan?.uri && isPlanFile && !placementReserveId ? (
                     <VideoInspection
@@ -4014,7 +4025,7 @@ export default function PlansScreen() {
               </View>
             )}
 
-            {/* Zoom controls overlay — bottom right (only for schematic/DXF, PDF viewer has its own) */}
+            {/* Zoom controls overlay — bottom left (only for schematic/DXF, PDF viewer has its own) */}
             {!isPlanFile && !!currentPlanId && (
               <View style={styles.zoomOverlay}>
                 <View style={styles.zoomOverlayGroup}>
@@ -4229,6 +4240,13 @@ export default function PlansScreen() {
             ) : (
               <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 8 }}>
                 <Text style={styles.planTitle}>{currentPlan?.name}</Text>
+                  {permissions.canCreate && !currentPlan?.uri && (
+                    <TouchableOpacity style={styles.removePlanBtn} accessibilityRole="button" disabled={importing}
+                      onPress={() => { setShowPlanActions(false); handleImportPlan(); }}>
+                      <Ionicons name="cloud-upload-outline" size={18} color={C.primary} />
+                      <Text style={styles.removePlanText}>{t('plansScreen.actions.importPlan')}</Text>
+                    </TouchableOpacity>
+                  )}
                   {hasVersions && (
                     <TouchableOpacity
                       style={[styles.versionBtn, showVersionHistory && styles.versionBtnActive]}
@@ -4680,11 +4698,11 @@ const styles = StyleSheet.create({
   filterBadge: { width: 18, height: 18, borderRadius: 9, backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center' },
   filterBadgeText: { fontSize: 10, fontFamily: 'Inter_700Bold', color: '#fff' },
 
-  hierarchyRow: { paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: C.border + '60' },
-  hierarchyRowLevel: { paddingVertical: 8, paddingHorizontal: 0, borderBottomWidth: 1, borderBottomColor: C.border + '60' },
+  hierarchyRow: { paddingHorizontal: 12, paddingVertical: 2, borderBottomWidth: 1, borderBottomColor: C.border + '60' },
+  hierarchyRowLevel: { paddingVertical: 2, paddingHorizontal: 0, borderBottomWidth: 1, borderBottomColor: C.border + '60' },
   hierarchyChips: { flexDirection: 'row', gap: 6, paddingVertical: 2 },
-  hierarchyChipsLevel: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingHorizontal: 12, paddingVertical: 2 },
-  hierarchyChip: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 16, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
+  hierarchyChipsLevel: { flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingVertical: 2 },
+  hierarchyChip: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 16, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
   hierarchyChipActive: { backgroundColor: C.primaryBg, borderColor: C.primary },
   hierarchyChipText: { fontSize: 12, fontFamily: 'Inter_500Medium', color: C.textSub },
   hierarchyChipTextActive: { color: C.primary, fontFamily: 'Inter_600SemiBold' },
@@ -4695,16 +4713,16 @@ const styles = StyleSheet.create({
   },
   hierarchyChipBadgeText: { fontSize: 9, fontFamily: 'Inter_700Bold', color: '#fff' },
   hierarchyChipAll: {
-    flexDirection: 'row', alignItems: 'center', gap: 4,
+    minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4,
     paddingHorizontal: 12, paddingVertical: 5, borderRadius: 16,
     backgroundColor: C.primary,
   },
   hierarchyChipAllActive: { backgroundColor: C.primaryDark ?? C.primary },
   hierarchyChipAllText: { fontSize: 12, fontFamily: 'Inter_700Bold', color: '#fff' },
-  hierarchyChipLevel: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, backgroundColor: C.surface, borderWidth: 1, borderColor: C.border },
+  hierarchyChipLevel: { minHeight: 48, minWidth: 48, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, backgroundColor: C.surface, borderWidth: 1, borderColor: C.border },
   hierarchyChipLevelActive: { backgroundColor: C.primaryBg, borderColor: C.primary },
   hierarchyChipLevelText: { fontSize: 11, fontFamily: 'Inter_500Medium', color: C.textSub },
-  planTabsBar: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: C.border },
+  planTabsBar: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4, borderBottomWidth: 1, borderBottomColor: C.border },
   planTabsRow: { flexDirection: 'row', paddingHorizontal: 12, gap: 6 },
   planTab: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border, maxWidth: 224, minWidth: 132, minHeight: 48 },
   planTabActive: { backgroundColor: C.primaryBg, borderColor: C.primary + 'A0' },
@@ -4731,7 +4749,7 @@ const styles = StyleSheet.create({
   versionPanelHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10 },
   versionPanelTitle: { flex: 1, fontSize: 12, fontFamily: 'Inter_600SemiBold', color: C.textSub },
   versionEmpty: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textMuted, fontStyle: 'italic', paddingVertical: 8 },
-  versionRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.border },
+  versionRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.border },
   versionRowActive: { backgroundColor: C.primaryBg, marginHorizontal: -12, paddingHorizontal: 12, borderRadius: 8, borderColor: 'transparent' },
   versionBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
   versionBadgeLatest: { backgroundColor: C.closed + '18', borderColor: C.closed + '40' },
@@ -4741,7 +4759,7 @@ const styles = StyleSheet.create({
   versionDate: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted, marginTop: 1 },
   latestChip: { backgroundColor: C.closed + '15', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
   latestChipText: { fontSize: 10, fontFamily: 'Inter_600SemiBold', color: C.closed },
-  newVersionBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, justifyContent: 'center', paddingVertical: 10, marginTop: 6, borderRadius: 10, borderWidth: 1, borderColor: C.primary + '30', backgroundColor: C.primaryBg },
+  newVersionBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 6, justifyContent: 'center', paddingVertical: 10, marginTop: 6, borderRadius: 10, borderWidth: 1, borderColor: C.primary + '30', backgroundColor: C.primaryBg },
   newVersionBtnText: { fontSize: 12, fontFamily: 'Inter_600SemiBold', color: C.primary },
 
   tabletBodyRow: { flex: 1, flexDirection: 'row' },
@@ -4776,9 +4794,9 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   buildingRailPickerBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+    width: 48,
+    height: 48,
+    borderRadius: 14,
     backgroundColor: C.primaryBg,
     borderWidth: 1,
     borderColor: C.primary + '30',
@@ -4870,7 +4888,7 @@ const styles = StyleSheet.create({
   tabletPanelTitle: { flex: 1, fontSize: 13, fontFamily: 'Inter_600SemiBold', color: C.textSub, textTransform: 'uppercase', letterSpacing: 0.4 },
   tabletPanelContent: { padding: 10, paddingBottom: 80, gap: 6 },
   tabletReserveRowSelected: { backgroundColor: C.primaryBg, borderColor: C.primary + '60' },
-  tabletAddBtn: { position: 'absolute', bottom: 16, left: 12, right: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: C.primary, borderRadius: 12, paddingVertical: 13 },
+  tabletAddBtn: { minHeight: 48, position: 'absolute', bottom: 16, left: 12, right: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: C.primary, borderRadius: 12, paddingVertical: 13 },
   tabletAddBtnText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: '#fff' },
   tabletBackBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, flex: 1 },
   tabletBackBtnText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.primary },
@@ -4890,9 +4908,9 @@ const styles = StyleSheet.create({
   tabletDetailOpenBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: C.primary, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 10 },
   tabletDetailOpenBtnText: { fontSize: 13, fontFamily: 'Inter_600SemiBold', color: '#fff' },
 
-  planTitleRow: { flexDirection: 'column', paddingHorizontal: 16, paddingTop: 8, paddingBottom: 8, backgroundColor: C.surface, borderBottomWidth: 1, borderBottomColor: C.border },
+  planTitleRow: { flexDirection: 'column', paddingHorizontal: 12, paddingTop: 4, paddingBottom: 4, backgroundColor: C.surface, borderBottomWidth: 1, borderBottomColor: C.border },
   planTitleTopRow: { flexDirection: 'row', alignItems: 'center', gap: 8, overflow: 'hidden' as any },
-  planActionsRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingTop: 6, paddingRight: 12 },
+  planActionsRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 6, paddingTop: 6, paddingRight: 12 },
   planTitle: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.text },
   planSubtitle: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted, marginTop: 2 },
   pinSizeRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginHorizontal: 8 },
@@ -4934,7 +4952,7 @@ const styles = StyleSheet.create({
   zoomOverlay: { position: 'absolute', bottom: 12, left: 12, zIndex: 20, pointerEvents: 'box-none' as any },
   zoomOverlayGroup: { flexDirection: 'row', alignItems: 'center', gap: 2, backgroundColor: 'rgba(15,17,23,0.82)', borderRadius: 10, paddingHorizontal: 4, paddingVertical: 4, borderWidth: 1, borderColor: C.border },
   zoomOverlayBtn: { width: 48, height: 48, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface2 },
-  zoomOverlayPct: { fontSize: 10, fontFamily: 'Inter_600SemiBold', color: C.textMuted, minWidth: 34, textAlign: 'center' },
+  zoomOverlayPct: { maxWidth: 42, fontSize: 10, fontFamily: 'Inter_600SemiBold', color: '#fff', minWidth: 34, textAlign: 'center' },
 
   fullscreenBtn: { position: 'absolute', top: 10, right: 10, width: 48, height: 48, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.55)', alignItems: 'center', justifyContent: 'center', zIndex: 30, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },
 
@@ -4952,7 +4970,7 @@ const styles = StyleSheet.create({
   noReservesText: { fontSize: 14, fontFamily: 'Inter_500Medium', color: C.textSub },
   addReserveFromPlanBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 10, backgroundColor: C.primaryBg, borderWidth: 1, borderColor: C.primary + '40' },
   addReserveFromPlanText: { fontSize: 13, fontFamily: 'Inter_600SemiBold', color: C.primary },
-  exportBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: C.primaryBg, borderWidth: 1, borderColor: C.primary + '40' },
+  exportBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: C.primaryBg, borderWidth: 1, borderColor: C.primary + '40' },
   exportBtnText: { fontSize: 11, fontFamily: 'Inter_600SemiBold', color: C.primary },
 
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end', padding: 16, alignItems: 'center' },

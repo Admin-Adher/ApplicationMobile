@@ -374,9 +374,10 @@ export default function SousTraitantScreen() {
               <Text style={styles.filterTitle}>
                 {t(showClosed ? 'subcontractorScreen.allReserves' : 'subcontractorScreen.activeReserves', { count: companyReserves.length })}
               </Text>
-              <TouchableOpacity style={styles.toggleBtn} onPress={() => setShowClosed(v => !v)}>
-                <Ionicons name={showClosed ? 'eye-off-outline' : 'eye-outline'} size={14} color={C.primary} />
-                <Text style={styles.toggleBtnText}>{t(showClosed ? 'subcontractorScreen.hideClosed' : 'subcontractorScreen.showClosed')}</Text>
+              <TouchableOpacity style={[styles.toggleBtn, showClosed && { backgroundColor: C.primary }]}
+                accessibilityRole="checkbox" accessibilityState={{checked: showClosed}} onPress={() => setShowClosed(v => !v)}>
+                <Ionicons name={showClosed ? 'checkbox' : 'square-outline'} size={19} color={showClosed ? '#fff' : C.primary} />
+                <Text style={[styles.toggleBtnText, showClosed && { color: '#fff' }]}>{t('subcontractorScreen.showClosed')}</Text>
               </TouchableOpacity>
             </View>
 
@@ -482,10 +483,10 @@ const styles = StyleSheet.create({
   },
   copyBtnText: { fontSize: 12, fontFamily: 'Inter_600SemiBold', color: C.primary },
 
-  filterRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
+  filterRow: { gap: 8, flexWrap: 'wrap', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
   filterTitle: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.text },
-  toggleBtn: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  toggleBtnText: { fontSize: 12, fontFamily: 'Inter_500Medium', color: C.primary },
+  toggleBtn: { paddingHorizontal: 12, backgroundColor: C.primaryBg, borderRadius: 14, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  toggleBtnText: { flexShrink: 1, fontSize: 14, fontFamily: 'Inter_500Medium', color: C.primary },
 
   card: {
     backgroundColor: C.surface, borderRadius: 12, padding: 14,

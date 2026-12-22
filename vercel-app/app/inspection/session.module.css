@@ -55,7 +55,23 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
-.center { display: flex; flex-direction: column; justify-content: safe center; align-items: center; gap: 12px; text-align:center; }
+.center {
+  display: flex; flex-direction: column; justify-content: safe center; align-items: center;
+  gap: 12px; text-align: center;
+}
+.center,.homePanel {
+  padding-bottom: max(20px, calc(env(safe-area-inset-bottom) + 10px));
+}
+.center > * { flex: none; }
+.center strong { font-size: 19px; line-height: 1.3; }
+.center p { margin: 0 0 8px; max-width: 40ch; line-height: 1.55; color: #435976; }
+.center [role="alert"] { color: #7a4016; background: #fff3dc; padding: 14px; border-radius: 12px; }
+.spinner {
+  width: 26px; height: 26px; border: 3px solid #d5e0f2; border-top-color: #003082;
+  border-radius: 50%; animation: rotation 900ms linear infinite;
+}
+@keyframes rotation { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 .title,.homePanel article { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .title { margin-bottom: 20px; }
 .title > div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
@@ -65,8 +81,10 @@
 .homePanel article { padding: 12px; background: white; border: 1px solid #d9e2ec; border-radius: 12px; margin: 8px 0; }
 .homePanel button, .center button {
   background:white; color:#003082; border-radius:9px; border:1px solid #c8d6e5; cursor:pointer;
-  min-height:44px; padding: 8px 12px; font: inherit; font-weight:700;
+  min-height:48px; min-width:48px; padding: 8px 12px; font: inherit; font-weight:700; touch-action: manipulation;
 }
+.center button { width: min(100%, 340px); }
+.center button:focus-visible, .homePanel button:focus-visible { outline: 3px solid #6699fa; outline-offset: 2px; }
 .homePanel button[data-primary],.center button[data-primary] { background:#003082; color:white; border: 0; padding: 12px 20px; }
 .homePanel button[data-primary] { width:100%; }
 .homePanel button.item { border:none; flex:1; text-align:left; padding: 0; }

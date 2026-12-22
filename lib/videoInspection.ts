@@ -107,23 +107,44 @@ export function reviewUrl(origin: string, id: string, language: InspectionLangua
 }
 
 type ReviewMessage =
+  | { type: 'inspection.challenge'; requestId: string }
   | { type: 'inspection.close'; id: string; committed: boolean }
   | { type: 'inspection.request'; requestId: string; body: Record<string, unknown> };
 
-export function parseReviewMessage(url: string, expected: string, raw: string, id: string): ReviewMessage | null {
-  if (url !== expected || !validId(id) || typeof raw !== 'string' || raw.length > 2_200_000) return null;
+// AndroidX WebMessageListener reports only the sender's origin. Never treat an
+// origin as an authenticated page. Challenge the exact top document first and
+// accept its proof only on this WebView. Legacy full-URL events stay strict.
+export function parseReviewMessage(url: string, expected: string, raw: string, id: string, androidProof?: string): ReviewMessage | null {
+  if (!validId(id) || typeof raw !== 'string' || raw.length > 2_200_000) return null;
+  const origin = expected.match(/^https:\/\/[a-z\d.-]+(?::\d+)?(?=\/inspection\?)/i)?.[0];
+  const originOnly = url !== expected;
+  if (originOnly && (!androidProof || !origin || (url !== origin && url !== origin + '/'))) return null;
   try {
     const message = JSON.parse(raw);
+    const requestId = message?.requestId;
+    const validRequest = typeof requestId === 'string' && /^[\w.:-]{1,128}$/.test(requestId);
+    const challenge = originOnly && message?.proof !== androidProof;
+    if (challenge && (!validRequest || message?.proof !== undefined)) return null;
     if (message?.type === 'inspection.close') {
-      return message.id === id && typeof message.committed === 'boolean' ? message : null;
+      if (message.id !== id || typeof message.committed !== 'boolean') return null;
+      return challenge ? { type: 'inspection.challenge', requestId } : message;
     }
     const body = message?.body;
-    if (message?.type !== 'inspection.request' || typeof message.requestId !== 'string'
-      || !/^[\w.:-]{1,128}$/.test(message.requestId) || body?.id !== id
+    if (message?.type !== 'inspection.request' || !validRequest || body?.id !== id
       || !['get', 'analyze', 'save', 'frame', 'commit'].includes(body.action)
       || (body.action === 'analyze' && body.allowAI !== true)) return null;
+    if (challenge) return body.action === 'get' ? { type: 'inspection.challenge', requestId } : null;
     return message;
   } catch {
     return null;
   }
+}
+
+// Neither the proof nor private media URLs may be sent to a different
+// document when a request completes during a navigation.
+export function reviewResponseScript(target: string, value: Record<string, unknown>) {
+  const detail = JSON.stringify(value).replace(/[<\u2028\u2029]/g, c =>
+    '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  return 'if(window.top===window&&location.href===' + JSON.stringify(target)
+    + '){window.dispatchEvent(new CustomEvent("inspection.response",{detail:' + detail + '}));}true;';
 }

@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { View, Text, StyleSheet, Modal, TouchableOpacity, TextInput, ScrollView, Alert, Platform } from 'react-native';
 import { useState } from 'react';
 import { Ionicons } from '@expo/vector-icons';
@@ -25,6 +26,7 @@ interface Props {
 
 export default function NewChannelModal({ visible, onClose, onCreate }: Props) {
   const { t } = useTranslation();
+  const bottomInset = useBottomNavigationInset();
   const insets = useSafeAreaInsets();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -67,7 +69,7 @@ export default function NewChannelModal({ visible, onClose, onCreate }: Props) {
           </TouchableOpacity>
         </View>
 
-        <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomInset + 20 }]} showsVerticalScrollIndicator={false}>
           <View style={[styles.preview, { backgroundColor: selectedColor + '15', borderColor: selectedColor + '40' }]}>
             <View style={[styles.previewIcon, { backgroundColor: selectedColor + '25' }]}>
               <Ionicons name={selectedIcon as any} size={30} color={selectedColor} />
@@ -103,7 +105,7 @@ export default function NewChannelModal({ visible, onClose, onCreate }: Props) {
             {COLORS.map(col => (
               <TouchableOpacity
                 key={col}
-                style={[styles.colorDot, { backgroundColor: col }, selectedColor === col && styles.colorDotSelected]}
+                accessibilityRole="radio" accessibilityLabel={col} accessibilityState={{ selected: selectedColor === col }} style={[styles.colorDot, { backgroundColor: col }, selectedColor === col && styles.colorDotSelected]}
                 onPress={() => setSelectedColor(col)}
                 activeOpacity={0.8}
               >
@@ -164,7 +166,7 @@ const styles = StyleSheet.create({
   inputMulti: { minHeight: 72, textAlignVertical: 'top' },
   colorRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginBottom: 24 },
   colorDot: {
-    width: 38, height: 38, borderRadius: 19,
+    width: 48, height: 48, borderRadius: 24,
     alignItems: 'center', justifyContent: 'center',
     borderWidth: 3, borderColor: 'transparent',
   },

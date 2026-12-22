@@ -199,6 +199,30 @@ describe('Offline inspection transfer queue', () => {
     await second;
   });
 
+  it('bounds the full review read including token refresh and releases the next retry', async () => {
+    let attempts = 0;
+    let cancelled = false;
+    vi.stubGlobal('fetch', async (_url:string, init:{signal:AbortSignal}) => {
+      if (++attempts === 1) {
+        await new Promise(resolve => setTimeout(resolve, 19_000));
+        return Response.json({ code: 'SESSION' }, { status: 401 });
+      }
+      if (attempts === 2) {
+        init.signal.addEventListener('abort', () => { cancelled = true; });
+        return new Promise(() => {});
+      }
+      return Response.json({ status: 'ready' });
+    });
+    const body = { action: 'get', id: '72000000-0000-4000-8000-000000000041' };
+    const pending = assert.rejects(inspectionApi(owner, body), { message: 'TIMEOUT' });
+    await vi.advanceTimersByTimeAsync(30_001);
+    await pending;
+    assert.equal(cancelled, true);
+    assert.deepEqual(await inspectionApi(owner, body), { status: 'ready' });
+    assert.equal(attempts, 3);
+    assert.deepEqual(removed, []);
+  });
+
   it('rechecks a missing session once, never sends anonymously or retries a different identity', async () => {
     const a = saved(35, 'ai');
     let calls = 0;

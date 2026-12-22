@@ -12,7 +12,8 @@ import { useTranslation } from 'react-i18next';
 import { showAlert } from '@/lib/appAlert';
 import * as ImagePicker from 'expo-image-picker';
 import { C } from '@/constants/colors';
-import { MediaImage } from '@/components/MediaImage';
+import DraftPhotoControls from '@/components/DraftPhotoControls';
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { useApp } from '@/context/AppContext';
 import { PhotoAnnotation, PlanDrawing, Reserve, ReservePriority, ReserveStatus, ReservePhoto, SitePlan } from '@/constants/types';
 import {
@@ -636,6 +637,8 @@ document.head.appendChild(s);
 
 export default function ReserveDetailScreen() {
   const insets = useSafeAreaInsets();
+  const bottomInset = useBottomNavigationInset();
+  const sheetInsets = { paddingLeft: insets.left, paddingRight: insets.right };
   const { id, requestLift } = useLocalSearchParams<{ id: string; requestLift?: string }>();
   const router = useRouter();
   const { t, i18n } = useTranslation();
@@ -652,6 +655,7 @@ export default function ReserveDetailScreen() {
   const [emailModalVisible, setEmailModalVisible] = useState(false);
   const [emailTo, setEmailTo] = useState('');
   const [emailLoading, setEmailLoading] = useState(false);
+  const [pdfLoading, setPdfLoading] = useState(false);
   const [photoFullScreen, setPhotoFullScreen] = useState(false);
   const [selectedPhotoIndex, setSelectedPhotoIndex] = useState(0);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -980,14 +984,6 @@ export default function ReserveDetailScreen() {
     setEditPhotos(prev => prev.map(p => p.id === photoId ? { ...p, kind: p.kind === 'defect' ? 'resolution' : 'defect' } : p));
   }
 
-  function removeEditPhoto(photoId: string) {
-    setEditPhotos(prev => prev.filter(p => p.id !== photoId));
-  }
-
-  function removeLiftPhoto() {
-    setLiftPhoto(null);
-  }
-
   function openLiftRequestModal() {
     if (!reserve || user?.role !== 'sous_traitant') return;
     if (!LIFT_REQUEST_STATUSES.includes(reserve.status)) return;
@@ -1217,8 +1213,9 @@ export default function ReserveDetailScreen() {
   }
 
   async function handleExportPDF() {
-    if (!reserve) return;
+    if (!reserve || pdfLoading || emailLoading) return;
     if (!permissions.canExport) return;
+    setPdfLoading(true);
     try {
       const rawPhotos = getReservePdfPhotos(reserve);
       const resolvedSrcs = (await Promise.all(rawPhotos.slice(0, 3).map(p => loadPhotoAsDataUrlForPdf(p.uri))))
@@ -1294,6 +1291,8 @@ export default function ReserveDetailScreen() {
     } catch (e: any) {
       console.error('[exportPDF] Fiche réserve', e);
       Alert.alert(t('common.error'), e?.message ?? t('reserveDetail.alerts.pdfError'));
+    } finally {
+      setPdfLoading(false);
     }
   }
 
@@ -1629,7 +1628,7 @@ export default function ReserveDetailScreen() {
         </View>
       )}
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomInset + 24 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         {overdue && (
           <View style={styles.overdueBanner}>
             <Ionicons name="warning" size={16} color={C.open} />
@@ -1643,6 +1642,20 @@ export default function ReserveDetailScreen() {
           <StatusBadge status={reserve.status} />
           <PriorityBadge priority={reserve.priority} />
         </View>
+
+        {permissions.canExport && (
+          <View style={styles.shareRow}>
+            <TouchableOpacity accessibilityRole="button" style={styles.exportPdfBtn} onPress={handleExportPDF}
+              accessibilityState={{ busy: pdfLoading }} disabled={pdfLoading || emailLoading}>
+              {pdfLoading ? <ActivityIndicator size="small" color={C.primary} /> : <Ionicons name="share-outline" size={19} color={C.primary} />}
+              <Text style={styles.exportPdfBtnText}>{t('reserveDetail.exportPdf')}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity accessibilityRole="button" style={styles.exportPdfBtn} disabled={pdfLoading || emailLoading} onPress={() => setEmailModalVisible(true)}>
+              <Ionicons name="mail-outline" size={19} color={C.primary} />
+              <Text style={styles.exportPdfBtnText}>{t('reserveDetail.sendEmail')}</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* PHOTO GALLERY — multi-photo with defect/resolution badges */}
         {allPhotos.length > 0 && (
@@ -1669,6 +1682,7 @@ export default function ReserveDetailScreen() {
                 {allPhotos.map((photo, idx) => (
                   <View key={photo.id} style={styles.photoThumb}>
                     <TouchableOpacity
+                      accessibilityRole="button" accessibilityLabel={t('reserveNew.photo') + ' ' + (idx + 1)}
                       onPress={() => { setSelectedPhotoIndex(idx); setPhotoFullScreen(true); }}
                       activeOpacity={0.85}
                     >
@@ -1683,12 +1697,13 @@ export default function ReserveDetailScreen() {
                       </View>
                     </TouchableOpacity>
                     {permissions.canEdit && (
-                      <TouchableOpacity style={styles.annotateBtn} onPress={() => setAnnotatorPhoto(photo)}>
-                        <Ionicons name="pencil" size={11} color="#fff" />
+                      <TouchableOpacity style={styles.annotateBtn} onPress={() => setAnnotatorPhoto(photo)}
+                        accessibilityRole="button" accessibilityLabel={t('photoAnnotator.titleEdit') + ' ' + (idx + 1)}>
+                        <Ionicons name="pencil-outline" size={18} color={C.primary} />
                       </TouchableOpacity>
                     )}
                     {photo.annotations && photo.annotations.length > 0 && (
-                      <View style={styles.annotatedIndicator}>
+                      <View pointerEvents="none" style={styles.annotatedIndicator}>
                         <Ionicons name="brush-outline" size={9} color="#fff" />
                       </View>
                     )}
@@ -2051,7 +2066,8 @@ export default function ReserveDetailScreen() {
             {permissions.canCreate && (
               <TouchableOpacity
                 onPress={() => setShowCommentBox(!showCommentBox)}
-                style={styles.addCommentBtn}
+                style={styles.addCommentBtn} accessibilityRole="button"
+                accessibilityLabel={showCommentBox ? t('common.close') : t('reservesScreen.detail.addComment')}
               >
                 <Ionicons name={showCommentBox ? 'close' : 'add'} size={18} color={C.primary} />
               </TouchableOpacity>
@@ -2073,7 +2089,8 @@ export default function ReserveDetailScreen() {
                 textAssistContext="comment"
                 autoFocus
               />
-              <TouchableOpacity style={styles.sendBtn} onPress={handleAddComment}>
+              <TouchableOpacity style={styles.sendBtn} onPress={handleAddComment}
+                accessibilityRole="button" accessibilityLabel={t('channel.sendAccessibility')}>
                 <Ionicons name="send" size={16} color="#fff" />
               </TouchableOpacity>
             </View>
@@ -2182,29 +2199,17 @@ export default function ReserveDetailScreen() {
           </ScrollView>
         </View>
 
-        {permissions.canExport && (
-          <TouchableOpacity style={styles.exportPdfBtn} onPress={handleExportPDF}>
-            <Ionicons name="document-text-outline" size={16} color={C.primary} />
-            <Text style={styles.exportPdfBtnText}>{t('reserveDetail.exportPdf')}</Text>
-          </TouchableOpacity>
-        )}
-        {permissions.canExport && (
-          <TouchableOpacity style={[styles.exportPdfBtn, { borderColor: '#0EA5E9' + '50', backgroundColor: '#0EA5E9' + '08', marginBottom: 10 }]} onPress={() => setEmailModalVisible(true)}>
-            <Ionicons name="mail-outline" size={16} color="#0EA5E9" />
-            <Text style={[styles.exportPdfBtnText, { color: '#0EA5E9' }]}>{t('reserveDetail.sendEmail')}</Text>
-          </TouchableOpacity>
-        )}
-
         <Modal visible={emailModalVisible} transparent animationType="fade" onRequestClose={() => setEmailModalVisible(false)}>
           <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-            <Pressable style={styles.emailModalOverlay} onPress={() => setEmailModalVisible(false)}>
-              <Pressable style={styles.emailModalCard} onPress={() => {}}>
+            <View style={[styles.emailModalOverlay, { paddingBottom: bottomInset + 12, paddingTop: insets.top + 12 }]}>
+              <Pressable style={StyleSheet.absoluteFill} accessible={false} onPress={() => setEmailModalVisible(false)} />
+              <ScrollView style={styles.emailModalCard} contentContainerStyle={{ padding: 18 }} keyboardShouldPersistTaps="handled">
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.emailModalTitle}>{t('reserveDetail.emailTitle')}</Text>
                     <Text style={styles.emailModalSubtitle}>{t('reserveDetail.emailSubtitle')}</Text>
                   </View>
-                  <TouchableOpacity onPress={() => setEmailModalVisible(false)}>
+                  <TouchableOpacity onPress={() => setEmailModalVisible(false)} style={mStyles.closeBtn} accessibilityRole="button" accessibilityLabel={t('common.close')}>
                     <Ionicons name="close" size={20} color={C.textMuted} />
                   </TouchableOpacity>
                 </View>
@@ -2236,35 +2241,37 @@ export default function ReserveDetailScreen() {
                     <Text style={styles.emailSendBtnText}>{t('reserveDetail.send')}</Text>
                   </TouchableOpacity>
                 </View>
-              </Pressable>
-            </Pressable>
+              </ScrollView>
+            </View>
           </KeyboardAvoidingView>
         </Modal>
 
         {permissions.canDelete && (
-          <TouchableOpacity style={styles.deleteBtn} onPress={handleDelete}>
-            <Ionicons name="trash-outline" size={16} color={C.open} />
-            <Text style={styles.deleteBtnText}>{t('reserveDetail.deleteReserve')}</Text>
-          </TouchableOpacity>
+          <View style={styles.dangerZone}>
+            <TouchableOpacity accessibilityRole="button" style={styles.deleteBtn} onPress={handleDelete}>
+              <Ionicons name="trash-outline" size={18} color={C.open} />
+              <Text style={styles.deleteBtnText}>{t('reserveDetail.deleteReserve')}</Text>
+            </TouchableOpacity>
+          </View>
         )}
       </ScrollView>
 
       {/* Modal d'édition */}
       <Modal visible={editModalVisible} transparent animationType="slide" onRequestClose={() => setEditModalVisible(false)}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <View style={mStyles.overlay}>
+        <View style={[mStyles.overlay, sheetInsets]}>
           <View style={mStyles.sheet}>
             <View style={mStyles.sheetHeader}>
-              <TouchableOpacity onPress={() => setEditModalVisible(false)} style={mStyles.closeBtn}>
+              <TouchableOpacity onPress={() => setEditModalVisible(false)} style={mStyles.closeBtn} accessibilityRole="button" accessibilityLabel={t('common.close')}>
                 <Ionicons name="close" size={20} color={C.textSub} />
               </TouchableOpacity>
               <Text style={mStyles.sheetTitle}>{t('reserveDetail.editSheetTitle')}</Text>
-              <TouchableOpacity onPress={handleSaveEdit} style={mStyles.saveBtn}>
+              <TouchableOpacity onPress={handleSaveEdit} disabled={editPhotoUploading} style={[mStyles.saveBtn, editPhotoUploading && { opacity: 0.6 }]}>
                 <Text style={mStyles.saveBtnText}>{t('common.save')}</Text>
               </TouchableOpacity>
             </View>
 
-            <ScrollView contentContainerStyle={[mStyles.content, { paddingBottom: insets.bottom + 24 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+            <ScrollView contentContainerStyle={[mStyles.content, { paddingBottom: bottomInset + 12 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
               <Text style={mStyles.label}>{t('reserveDetail.title')}</Text>
               <DictationTextInput
                 inputStyle={mStyles.input}
@@ -2290,24 +2297,11 @@ export default function ReserveDetailScreen() {
               />
 
               <Text style={mStyles.label}>{t('reserveDetail.photosLabel', { count: editPhotos.length })}</Text>
-              {editPhotos.length > 0 && (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
-                    {editPhotos.map(p => (
-                      <View key={p.id} style={mStyles.photoThumb}>
-                        <TouchableOpacity onPress={() => toggleEditPhotoKind(p.id)} activeOpacity={0.85}>
-                          <MediaImage source={{ uri: p.uri }} style={mStyles.photoThumbImg} resizeMode="cover" onError={() => {}} />
-                          <View style={[mStyles.photoKindBadge, { backgroundColor: p.kind === 'defect' ? '#EF444488' : '#22C55E88' }]}>
-                            <Text style={mStyles.photoKindText}>{p.kind === 'defect' ? t('reserveNew.photoDefect') : t('reserveNew.photoResolved')}</Text>
-                          </View>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={mStyles.photoRemoveBtn} onPress={() => removeEditPhoto(p.id)}>
-                          <Ionicons name="close" size={10} color="#fff" />
-                        </TouchableOpacity>
-                      </View>
-                    ))}
-                  </View>
-                </ScrollView>
+              {editModalVisible && (
+                <DraftPhotoControls
+                  photos={editPhotos} onChange={setEditPhotos} disabled={editPhotoUploading}
+                  onToggleKind={toggleEditPhotoKind}
+                />
               )}
               {editPhotos.length < 6 && (
                 <View style={mStyles.photoRow}>
@@ -2378,7 +2372,8 @@ export default function ReserveDetailScreen() {
       <Modal visible={photoFullScreen} transparent animationType="fade" onRequestClose={() => setPhotoFullScreen(false)}>
         <View style={styles.photoModal}>
           <TouchableOpacity
-            style={[styles.photoCloseBtn, { top: insets.top + 12 }]}
+            style={[styles.photoCloseBtn, { top: insets.top + 12, right: insets.right + 16 }]}
+            accessibilityRole="button" accessibilityLabel={t('common.close')}
             onPress={() => setPhotoFullScreen(false)}
           >
             <Ionicons name="close" size={22} color="#fff" />
@@ -2393,21 +2388,23 @@ export default function ReserveDetailScreen() {
                 variant="viewer"
                 showBadge={false}
               />
-              <View style={[styles.photoNavRow, { bottom: insets.bottom + 24 }]}>
+              <View style={[styles.photoNavRow, { bottom: bottomInset + 12 }]}>
                 <TouchableOpacity
                   onPress={() => setSelectedPhotoIndex(i => Math.max(0, i - 1))}
+                  accessibilityRole="button" accessibilityLabel={t('incidentForm.previous')}
                   disabled={selectedPhotoIndex === 0}
                   style={[styles.photoNavBtn, selectedPhotoIndex === 0 && { opacity: 0.3 }]}
                 >
                   <Ionicons name="chevron-back" size={22} color="#fff" />
                 </TouchableOpacity>
-                <View style={[styles.photoKindBadge, { backgroundColor: allPhotos[selectedPhotoIndex]?.kind === 'defect' ? '#EF444488' : '#22C55E88', paddingHorizontal: 14, paddingVertical: 5 }]}>
+                <View style={[styles.photoCaption, { backgroundColor: allPhotos[selectedPhotoIndex]?.kind === 'defect' ? '#EF444488' : '#22C55E88', paddingHorizontal: 14, paddingVertical: 5 }]}>
                   <Text style={styles.photoKindBadgeText}>
                     {allPhotos[selectedPhotoIndex]?.kind === 'defect' ? t('reserveNew.photoDefect') : t('reserveNew.photoResolved')} · {selectedPhotoIndex + 1}/{allPhotos.length}
                   </Text>
                 </View>
                 <TouchableOpacity
                   onPress={() => setSelectedPhotoIndex(i => Math.min(allPhotos.length - 1, i + 1))}
+                  accessibilityRole="button" accessibilityLabel={t('incidentForm.next')}
                   disabled={selectedPhotoIndex === allPhotos.length - 1}
                   style={[styles.photoNavBtn, selectedPhotoIndex === allPhotos.length - 1 && { opacity: 0.3 }]}
                 >
@@ -2422,10 +2419,10 @@ export default function ReserveDetailScreen() {
       {/* Modal demande de levee */}
       <Modal visible={liftModalVisible} transparent animationType="slide" onRequestClose={() => setLiftModalVisible(false)}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <View style={mStyles.overlay}>
+        <View style={[mStyles.overlay, sheetInsets]}>
           <View style={mStyles.sheet}>
             <View style={mStyles.sheetHeader}>
-              <TouchableOpacity onPress={() => setLiftModalVisible(false)} style={mStyles.closeBtn} disabled={liftSubmitting}>
+              <TouchableOpacity onPress={() => setLiftModalVisible(false)} style={mStyles.closeBtn} accessibilityRole="button" accessibilityLabel={t('common.close')} disabled={liftSubmitting}>
                 <Ionicons name="close" size={20} color={C.textSub} />
               </TouchableOpacity>
               <Text style={mStyles.sheetTitle}>{t('reserveDetail.alerts.requestLiftTitle')}</Text>
@@ -2442,7 +2439,7 @@ export default function ReserveDetailScreen() {
               </TouchableOpacity>
             </View>
 
-            <ScrollView contentContainerStyle={[mStyles.content, { paddingBottom: insets.bottom + 24 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+            <ScrollView contentContainerStyle={[mStyles.content, { paddingBottom: bottomInset + 12 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
               <View style={styles.sigInfoBox}>
                 <Ionicons name="information-circle-outline" size={16} color={C.primary} />
                 <Text style={styles.sigInfoText}>
@@ -2464,21 +2461,13 @@ export default function ReserveDetailScreen() {
               />
 
               <Text style={mStyles.label}>{t('reserveDetail.liftRequest.photoOptional')}</Text>
-              {liftPhoto ? (
-                <View style={{ marginBottom: 10, alignSelf: 'flex-start' }}>
-                  <View style={mStyles.photoThumb}>
-                    <MediaImage source={{ uri: liftPhoto.uri }} style={mStyles.photoThumbImg} resizeMode="cover" onError={() => {}} />
-                    <View style={[mStyles.photoKindBadge, { backgroundColor: '#22C55E88' }]}>
-                      <Text style={mStyles.photoKindText}>{t('reserveNew.photoResolved')}</Text>
-                    </View>
-                    <TouchableOpacity style={mStyles.photoRemoveBtn} onPress={removeLiftPhoto} disabled={liftSubmitting}>
-                      <Ionicons name="close" size={10} color="#fff" />
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              ) : (
-                <Text style={[mStyles.hint, { marginBottom: 8 }]}>{t('reserveDetail.liftRequest.noPhoto')}</Text>
+              {liftModalVisible && (
+                <DraftPhotoControls
+                  photos={liftPhoto ? [liftPhoto] : []} onChange={next => setLiftPhoto(next[0] ?? null)}
+                  disabled={liftSubmitting || liftPhotoUploading} limit={1}
+                />
               )}
+              {!liftPhoto && <Text style={[mStyles.hint, { marginBottom: 8 }]}>{t('reserveDetail.liftRequest.noPhoto')}</Text>}
               <View style={mStyles.photoRow}>
                 <TouchableOpacity style={mStyles.photoBtn} onPress={() => handleAddLiftPhoto(true)} disabled={liftPhotoUploading || liftSubmitting}>
                   <Ionicons name="camera" size={16} color={C.primary} />
@@ -2503,7 +2492,7 @@ export default function ReserveDetailScreen() {
 
       <Modal visible={showRejectModal} transparent animationType="slide" onRequestClose={() => setShowRejectModal(false)}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-          <View style={mStyles.overlay}>
+          <View style={[mStyles.overlay, sheetInsets]}>
             <View style={mStyles.sheet} accessibilityViewIsModal>
               <View style={mStyles.sheetHeader}>
                 <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('common.cancel')}
@@ -2516,7 +2505,7 @@ export default function ReserveDetailScreen() {
                   <Text style={mStyles.saveBtnText}>{t('reserveDetail.reject')}</Text>
                 </TouchableOpacity>
               </View>
-              <View style={[mStyles.content, { paddingBottom: insets.bottom + 24 }]}>
+              <ScrollView contentContainerStyle={[mStyles.content, { paddingBottom: bottomInset + 12 }]} keyboardShouldPersistTaps="handled">
                 <Text style={mStyles.label}>{t('reserveDetail.rejectReason')}</Text>
                 <TextInput
                   accessibilityLabel={t('reserveDetail.rejectReason')}
@@ -2526,7 +2515,7 @@ export default function ReserveDetailScreen() {
                   multiline
                   maxLength={2000}
                 />
-              </View>
+              </ScrollView>
             </View>
           </View>
         </KeyboardAvoidingView>
@@ -2535,10 +2524,10 @@ export default function ReserveDetailScreen() {
       {/* Modal signature de levee */}
       <Modal visible={signatureModalVisible} transparent animationType="slide" onRequestClose={() => setSignatureModalVisible(false)}>
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <View style={mStyles.overlay}>
+        <View style={[mStyles.overlay, sheetInsets]}>
           <View style={mStyles.sheet}>
             <View style={mStyles.sheetHeader}>
-              <TouchableOpacity onPress={() => setSignatureModalVisible(false)} style={mStyles.closeBtn}>
+              <TouchableOpacity onPress={() => setSignatureModalVisible(false)} style={mStyles.closeBtn} accessibilityRole="button" accessibilityLabel={t('common.close')}>
                 <Ionicons name="close" size={20} color={C.textSub} />
               </TouchableOpacity>
               <Text style={mStyles.sheetTitle}>
@@ -2548,7 +2537,7 @@ export default function ReserveDetailScreen() {
                 <Text style={mStyles.saveBtnText}>{t('reserveDetail.validate')}</Text>
               </TouchableOpacity>
             </View>
-            <ScrollView contentContainerStyle={[mStyles.content, { paddingBottom: insets.bottom + 24 }]} showsVerticalScrollIndicator={false}>
+            <ScrollView contentContainerStyle={[mStyles.content, { paddingBottom: bottomInset + 12 }]} showsVerticalScrollIndicator={false}>
               <View style={styles.sigInfoBox}>
                 <Ionicons name="information-circle-outline" size={16} color={C.primary} />
                 <Text style={styles.sigInfoText}>
@@ -2637,15 +2626,11 @@ const styles = StyleSheet.create({
   photoBadgeResolution: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#22C55E15', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
   photoBadgeDot: { width: 6, height: 6, borderRadius: 3 },
   photoBadgeText: { fontSize: 11, fontFamily: 'Inter_600SemiBold' },
-  photoThumb: { width: 110, height: 90, borderRadius: 10, overflow: 'hidden', position: 'relative' },
+  photoThumb: { width: 110, borderRadius: 10, overflow: 'hidden', position: 'relative' },
   photoThumbImg: { width: 110, height: 90 },
   photoKindBadge: { position: 'absolute', bottom: 0, left: 0, right: 0, paddingVertical: 3, alignItems: 'center' },
   photoKindBadgeText: { fontSize: 10, fontFamily: 'Inter_600SemiBold', color: '#fff' },
-  annotateBtn: {
-    position: 'absolute', top: 5, right: 5,
-    backgroundColor: 'rgba(0,0,0,0.55)', width: 22, height: 22, borderRadius: 11,
-    alignItems: 'center', justifyContent: 'center',
-  },
+  annotateBtn: { minHeight: 48, backgroundColor: C.primaryBg, alignItems: 'center', justifyContent: 'center' },
   annotatedIndicator: {
     position: 'absolute', top: 5, left: 5,
     backgroundColor: C.primary + 'CC', width: 18, height: 18, borderRadius: 9,
@@ -2653,7 +2638,7 @@ const styles = StyleSheet.create({
   },
   photoHintSmall: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted, marginTop: 8 },
   statusGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  statusBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, borderWidth: 1.5 },
+  statusBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, borderWidth: 1.5 },
   statusDot: { width: 7, height: 7, borderRadius: 4 },
   statusBtnText: { fontSize: 12, fontFamily: 'Inter_600SemiBold' },
   workflowStep: { flexDirection: 'row', gap: 14, alignItems: 'flex-start', marginBottom: 4 },
@@ -2668,7 +2653,7 @@ const styles = StyleSheet.create({
   workflowStepTitle: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.text, marginBottom: 4 },
   workflowStepDesc: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textMuted, marginBottom: 8 },
   workflowStepDone: { fontSize: 12, fontFamily: 'Inter_500Medium', color: C.closed },
-  workflowBtn: {
+  workflowBtn: { minHeight: 48,
     flexDirection: 'row', alignItems: 'center', gap: 6,
     backgroundColor: C.primaryBg, borderRadius: 8, paddingVertical: 8, paddingHorizontal: 12,
     borderWidth: 1, borderColor: C.primary + '40', alignSelf: 'flex-start',
@@ -2686,17 +2671,17 @@ const styles = StyleSheet.create({
   },
   sigInfoText: { flex: 1, fontSize: 13, fontFamily: 'Inter_400Regular', color: C.text, lineHeight: 20 },
   sigPadWrap: { borderRadius: 10, overflow: 'hidden', borderWidth: 1.5, borderColor: C.border, marginBottom: 10 },
-  clearSigBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'center', paddingVertical: 6 },
+  clearSigBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'center', paddingVertical: 6 },
   clearSigText: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textSub },
   commentHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  addCommentBtn: { padding: 4 },
+  addCommentBtn: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   commentBox: { flexDirection: 'row', gap: 8, marginBottom: 12, alignItems: 'flex-end' },
   commentInput: {
     flex: 1, backgroundColor: C.surface2, borderRadius: 10, padding: 10,
     color: C.text, fontFamily: 'Inter_400Regular', fontSize: 14,
     maxHeight: 100, borderWidth: 1, borderColor: C.border,
   },
-  sendBtn: { backgroundColor: C.primary, width: 38, height: 38, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  sendBtn: { backgroundColor: C.primary, width: 48, minHeight: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   emptyText: { fontSize: 13, fontFamily: 'Inter_400Regular', color: C.textMuted },
   commentCard: { backgroundColor: C.surface2, borderRadius: 10, padding: 12, marginTop: 8 },
   commentTop: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 },
@@ -2705,26 +2690,28 @@ const styles = StyleSheet.create({
   commentAuthor: { fontSize: 13, fontFamily: 'Inter_600SemiBold', color: C.text },
   commentDate: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted },
   commentContent: { fontSize: 13, fontFamily: 'Inter_400Regular', color: C.textSub, lineHeight: 20 },
-  commentActionBtn: { padding: 6, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
+  commentActionBtn: { width: 48, height: 48, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
   historyItem: { flexDirection: 'row', gap: 10, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: C.border },
   historyDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: C.primary, marginTop: 4 },
   historyAction: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.text },
   historyValues: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textSub, marginTop: 2 },
   historyMeta: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted, marginTop: 3 },
-  contactBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12, paddingVertical: 11, paddingHorizontal: 14, borderRadius: 10, borderWidth: 1.5 },
+  contactBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12, paddingVertical: 11, paddingHorizontal: 14, borderRadius: 10, borderWidth: 1.5 },
   contactBtnText: { flex: 1, fontSize: 14, fontFamily: 'Inter_600SemiBold' },
-  exportPdfBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 12, borderWidth: 1.5, borderColor: C.primary + '50', backgroundColor: C.primary + '08', marginBottom: 10 },
-  exportPdfBtnText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.primary },
+  shareRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 },
+  dangerZone: { borderTopWidth: 1, borderTopColor: C.border, paddingTop: 16, marginTop: 8 },
+  exportPdfBtn: { flexGrow: 1, flexBasis: 132, minHeight: 48, paddingHorizontal: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 12, borderWidth: 1.5, borderColor: C.primary + '50', backgroundColor: C.primary + '08' },
+  exportPdfBtnText: { flexShrink: 1, textAlign: 'center', fontSize: 13, fontFamily: 'Inter_600SemiBold', color: C.primary },
   emailModalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', alignItems: 'center', padding: 24 },
-  emailModalCard: { backgroundColor: C.surface, borderRadius: 20, padding: 20, width: '100%', maxWidth: 480, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8 },
+  emailModalCard: { backgroundColor: C.surface, borderRadius: 20, flexGrow: 0, width: '100%', maxWidth: 480, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8 },
   emailModalTitle: { fontSize: 16, fontFamily: 'Inter_700Bold', color: C.text },
   emailModalSubtitle: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textMuted, marginTop: 2 },
   emailInput: { borderWidth: 1, borderColor: C.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, fontFamily: 'Inter_400Regular', color: C.text, backgroundColor: C.surface },
-  emailCancelBtn: { flex: 1, paddingVertical: 12, borderRadius: 12, borderWidth: 1, borderColor: C.border, alignItems: 'center', justifyContent: 'center' },
+  emailCancelBtn: { minHeight: 48, flex: 1, paddingVertical: 12, borderRadius: 12, borderWidth: 1, borderColor: C.border, alignItems: 'center', justifyContent: 'center' },
   emailCancelBtnText: { fontSize: 14, fontFamily: 'Inter_500Medium', color: C.textSub },
-  emailSendBtn: { flex: 1, flexDirection: 'row', gap: 6, paddingVertical: 12, borderRadius: 12, backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center' },
+  emailSendBtn: { minHeight: 48, flex: 1, flexDirection: 'row', gap: 6, paddingVertical: 12, borderRadius: 12, backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center' },
   emailSendBtnText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: '#fff' },
-  deleteBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 12, borderWidth: 1.5, borderColor: C.open + '50', backgroundColor: C.open + '08' },
+  deleteBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 12, borderWidth: 1.5, borderColor: C.open + '50', backgroundColor: C.open + '08' },
   deleteBtnText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.open },
   taskLink: { flexDirection: 'row', alignItems: 'center', backgroundColor: C.surface2, borderRadius: 12, padding: 14, borderWidth: 1, borderColor: C.border },
   taskStatusDot: { width: 8, height: 8, borderRadius: 4 },
@@ -2734,13 +2721,14 @@ const styles = StyleSheet.create({
   taskMeta: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textMuted, marginBottom: 8 },
   taskProgressBar: { height: 4, backgroundColor: C.border, borderRadius: 2, overflow: 'hidden' },
   taskProgressFill: { height: 4, borderRadius: 2 },
-  createTaskBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: C.primaryBg, borderRadius: 10, paddingVertical: 13, borderWidth: 1, borderColor: C.primary + '40' },
+  createTaskBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: C.primaryBg, borderRadius: 10, paddingVertical: 13, borderWidth: 1, borderColor: C.primary + '40' },
   createTaskBtnText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.primary },
   photoModal: { flex: 1, backgroundColor: 'rgba(0,0,0,0.95)', justifyContent: 'center', alignItems: 'center' },
-  photoCloseBtn: { position: 'absolute', top: 52, right: 20, zIndex: 10, padding: 8, backgroundColor: 'rgba(255,255,255,0.15)', borderRadius: 20 },
+  photoCaption: { flexShrink: 1, borderRadius: 12 },
+  photoCloseBtn: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', position: 'absolute', top: 52, right: 20, zIndex: 10, padding: 8, backgroundColor: 'rgba(255,255,255,0.15)', borderRadius: 20 },
   photoFull: { width: '100%', height: '70%' },
   photoNavRow: { flexDirection: 'row', alignItems: 'center', gap: 16, position: 'absolute', bottom: 60 },
-  photoNavBtn: { padding: 10, backgroundColor: 'rgba(255,255,255,0.15)', borderRadius: 20 },
+  photoNavBtn: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.15)', borderRadius: 20 },
 });
 
 const mStyles = StyleSheet.create({
@@ -2751,9 +2739,9 @@ const mStyles = StyleSheet.create({
     paddingHorizontal: 16, paddingVertical: 14,
     borderBottomWidth: 1, borderBottomColor: C.border,
   },
-  sheetTitle: { fontSize: 16, fontFamily: 'Inter_700Bold', color: C.text },
-  closeBtn: { padding: 4 },
-  saveBtn: { backgroundColor: C.primary, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10 },
+  sheetTitle: { flex: 1, paddingHorizontal: 6, textAlign: 'center', fontSize: 16, fontFamily: 'Inter_700Bold', color: C.text },
+  closeBtn: { minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+  saveBtn: { minHeight: 48, justifyContent: 'center', backgroundColor: C.primary, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10 },
   saveBtnText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: '#fff' },
   content: { padding: 16, paddingBottom: 32 },
   label: { fontSize: 11, fontFamily: 'Inter_600SemiBold', color: C.textMuted, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 6, marginTop: 14 },
@@ -2764,21 +2752,12 @@ const mStyles = StyleSheet.create({
     borderWidth: 1, borderColor: C.border,
   },
   textArea: { minHeight: 80, textAlignVertical: 'top' },
-  chip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, borderWidth: 1.5, borderColor: C.border, backgroundColor: C.surface2, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  chip: { minHeight: 48, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, borderWidth: 1.5, borderColor: C.border, backgroundColor: C.surface2, flexDirection: 'row', alignItems: 'center', gap: 5 },
   chipText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.textSub },
   photoRow: { flexDirection: 'row', gap: 8, marginBottom: 4 },
-  photoBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: C.surface2, borderRadius: 10, paddingVertical: 12, borderWidth: 1.5, borderColor: C.border },
+  photoBtn: { minHeight: 48, flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: C.surface2, borderRadius: 10, paddingVertical: 12, borderWidth: 1.5, borderColor: C.border },
   photoBtnText: { fontSize: 13, fontFamily: 'Inter_600SemiBold', color: C.primary },
-  photoThumb: { width: 88, height: 72, borderRadius: 8, overflow: 'hidden', position: 'relative' },
-  photoThumbImg: { width: 88, height: 72 },
-  photoKindBadge: { position: 'absolute', bottom: 0, left: 0, right: 0, paddingVertical: 2, alignItems: 'center' },
-  photoKindText: { fontSize: 9, fontFamily: 'Inter_600SemiBold', color: '#fff' },
-  photoRemoveBtn: {
-    position: 'absolute', top: 3, right: 3,
-    backgroundColor: 'rgba(0,0,0,0.55)', width: 18, height: 18, borderRadius: 9,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  coRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 9, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: C.border, backgroundColor: C.surface2, marginBottom: 6 },
+  coRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 9, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, borderColor: C.border, backgroundColor: C.surface2, marginBottom: 6 },
   coRowText: { flex: 1, fontSize: 13, fontFamily: 'Inter_500Medium', color: C.text },
   coCheck: { width: 20, height: 20, borderRadius: 5, borderWidth: 1.5, borderColor: C.border, backgroundColor: C.surface, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
 });

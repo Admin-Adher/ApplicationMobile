@@ -3,6 +3,7 @@ import {
   ActivityIndicator, Alert, FlatList, Keyboard, KeyboardAvoidingView, Modal, Platform,
   Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions,
 } from 'react-native';
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -80,6 +81,7 @@ export default function ReportPicker<T extends ReportSource>(props: PickerProps<
   const p = useReportPicker(props);
   const c = words[p.lang];
   const insets = useSafeAreaInsets();
+  const bottomInset = useBottomNavigationInset();
   const { width } = useWindowDimensions();
   const [expanded, setExpanded] = useState(false);
   const [search, setSearch] = useState(false);
@@ -98,7 +100,7 @@ export default function ReportPicker<T extends ReportSource>(props: PickerProps<
   const canEmail = props.allowEmail === p.scope;
   const scopeName = p.scope === 'plan' ? props.planName || c.plan : c[p.scope];
   const language = languages[props.language];
-  const small = width < 360;
+  const small = width - insets.left - insets.right < 360;
   const closePanel = () => {
     Keyboard.dismiss();
     setPanel(null);
@@ -170,8 +172,9 @@ export default function ReportPicker<T extends ReportSource>(props: PickerProps<
     <Modal visible animationType="slide" onRequestClose={back}
       supportedOrientations={['portrait', 'landscape']} statusBarTranslucent navigationBarTranslucent>
       <KeyboardAvoidingView style={s.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <View style={[s.fill, { paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }]}>
-          <View style={s.frame} pointerEvents={panel || p.busy ? 'none' : 'auto'}
+        <View style={s.fill}>
+          <View style={[s.frame, { paddingTop: insets.top, paddingBottom: bottomInset,
+            paddingLeft: insets.left, paddingRight: insets.right }]} pointerEvents={panel || p.busy ? 'none' : 'auto'}
             accessibilityElementsHidden={!!panel} importantForAccessibility={panel ? 'no-hide-descendants' : 'auto'}>
             {!p.preview && !expanded && (
               <>
@@ -186,9 +189,13 @@ export default function ReportPicker<T extends ReportSource>(props: PickerProps<
                     {p.scope !== 'list' && <Ionicons name="chevron-down" size={14} color={blue} />}
                   </Pressable>
                   <Action icon="search-outline" accessibilityLabel={c.search} press={() => search ? clearSearch() : setSearch(true)} />
-                  <Pressable onPress={() => open('filters')} accessibilityRole="button" style={s.filtersButton}>
+                  <Pressable onPress={() => open('filters')} accessibilityRole="button"
+                    accessibilityLabel={c.filter + (p.chips.length ? ' (' + p.chips.length + ')' : '')}
+                    style={s.filtersButton}>
                     <Ionicons name="options-outline" size={18} color={blue} />
-                    <Text style={s.actionText}>{c.filter}{p.chips.length ? ' (' + p.chips.length + ')' : ''}</Text>
+                    {(!small || p.chips.length > 0) && (
+                      <Text style={s.actionText}>{small ? '' : c.filter}{p.chips.length ? ' (' + p.chips.length + ')' : ''}</Text>
+                    )}
                   </Pressable>
                 </View>
                 {search && (
@@ -224,7 +231,8 @@ export default function ReportPicker<T extends ReportSource>(props: PickerProps<
                   </Text>
                 </Pressable>
                 <Action label={p.all ? c.clear : c.select} disabled={!total} press={() => p.selectVisible(!p.all)} />
-                <Action label={expanded ? c.less : c.more} icon={expanded ? 'contract' : 'expand'} primary={expanded}
+                <Action label={small ? undefined : expanded ? c.less : c.more} accessibilityLabel={expanded ? c.less : c.more}
+                  icon={expanded ? 'contract' : 'expand'} primary={expanded}
                   press={() => { Keyboard.dismiss(); setExpanded(v => !v); }} />
               </View>
             )}
@@ -266,7 +274,7 @@ export default function ReportPicker<T extends ReportSource>(props: PickerProps<
             <View style={[s.scrim, { paddingTop: insets.top, paddingLeft: insets.left, paddingRight: insets.right }]}
               accessibilityViewIsModal pointerEvents={p.busy ? 'none' : 'auto'}>
               <Pressable style={StyleSheet.absoluteFill} onPress={closePanel} accessible={false} />
-              <View style={[s.sheet, { paddingBottom: Math.max(insets.bottom, 8) }]}>
+              <View style={[s.sheet, { paddingBottom: bottomInset + 12 }]}>
                 <View style={[s.header, s.rule]}>
                   <Text accessibilityRole="header" style={[s.fill, s.sheetTitle]}>{c[panel]}</Text>
                   <Action icon="close" accessibilityLabel={c.close} press={closePanel} />
@@ -370,23 +378,23 @@ const s = StyleSheet.create({
   fill: { flex: 1 },
   shrink: { flexShrink: 1 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 6, gap: 6 },
+  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 4, gap: 6 },
   rule: { borderBottomColor: line, borderBottomWidth: 1 },
-  scope: { minHeight: 44 },
+  scope: { minHeight: 48 },
   eyebrow: { color: blue, fontSize: 11, fontWeight: '700', marginBottom: 2 },
   heading: { color: ink, fontSize: 16, fontWeight: '700' },
   filtersButton: { backgroundColor: '#EFF5FF', borderColor: '#CFDEF4', borderRadius: 9, borderWidth: 1,
-    minHeight: 44, paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6 },
+    minHeight: 48, minWidth: 48, justifyContent: 'center', paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', gap: 6 },
   inputRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingBottom: 7 },
-  input: { flexGrow: 1, flexShrink: 1, minHeight: 44, borderWidth: 1, borderColor: line,
+  input: { flexGrow: 1, flexShrink: 1, minHeight: 48, borderWidth: 1, borderColor: line,
     paddingHorizontal: 10, paddingVertical: 8, color: ink, fontSize: 16, borderRadius: 9 },
   chips: { flexGrow: 0, flexShrink: 0 },
   chipContent: { paddingHorizontal: 12, paddingBottom: 6, gap: 6 },
   chip: { alignItems: 'center', flexDirection: 'row', gap: 4, paddingHorizontal: 10,
     backgroundColor: '#EFF5FF', minHeight: 36, borderRadius: 8 },
-  action: { minHeight: 44, paddingHorizontal: 9, alignItems: 'center', justifyContent: 'center',
+  action: { minHeight: 48, paddingHorizontal: 9, alignItems: 'center', justifyContent: 'center',
     flexDirection: 'row', gap: 5, borderRadius: 9 },
-  icon: { width: 44, paddingHorizontal: 0 },
+  icon: { width: 48, paddingHorizontal: 0 },
   actionText: { color: blue, fontSize: 12.5, fontWeight: '700', textAlign: 'center', flexShrink: 1 },
   dim: { opacity: 0.48 },
   primary: { backgroundColor: blue, borderColor: blue },
@@ -394,7 +402,7 @@ const s = StyleSheet.create({
   selection: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#F4F7FB',
     borderColor: line, borderTopWidth: 1, borderBottomWidth: 1, paddingLeft: 12, paddingRight: 6 },
   enlarged: { backgroundColor: '#E8F1FF', paddingVertical: 2 },
-  counter: { minHeight: 44 },
+  counter: { minHeight: 48 },
   counterText: { color: ink, fontSize: 13, fontWeight: '700', flexShrink: 1 },
   check: { width: 20, height: 20, borderRadius: 4, borderWidth: 1.5, borderColor: '#8899AC',
     backgroundColor: 'white', alignItems: 'center', justifyContent: 'center' },
@@ -415,7 +423,7 @@ const s = StyleSheet.create({
   deadline: { fontSize: 11.5, color: muted },
   late: { color: '#BB3526', fontWeight: '700' },
   footer: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'white',
-    borderTopColor: line, borderTopWidth: 1, paddingHorizontal: 10, paddingVertical: 8 },
+    borderTopColor: line, borderTopWidth: 1, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 },
   empty: { gap: 10, alignItems: 'center', padding: 18 },
   scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(8,31,66,0.42)', justifyContent: 'flex-end' },
   sheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, backgroundColor: 'white', alignSelf: 'center',
@@ -428,9 +436,9 @@ const s = StyleSheet.create({
   card: { borderWidth: 1, borderRadius: 10, borderColor: line, padding: 13 },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 6 },
   group: { borderTopColor: line, borderTopWidth: 1, paddingTop: 6, gap: 4 },
-  option: { width: '49%', minHeight: 44, paddingHorizontal: 1 },
+  option: { width: '49%', minHeight: 48, paddingHorizontal: 1 },
   optionText: { fontSize: 13, color: ink, flex: 1 },
-  quick: { width: '32.5%', minHeight: 44, justifyContent: 'center', borderColor: line,
+  quick: { width: '32.5%', minHeight: 48, justifyContent: 'center', borderColor: line,
     borderWidth: 1, borderRadius: 9, paddingHorizontal: 2 },
   quickLabel: { fontSize: 12, fontWeight: '700', textAlign: 'center', color: ink },
   quickSmall: { fontSize: 11 },

@@ -382,3 +382,14 @@
   .fields { grid-template-columns: 1fr; }
   .switch button svg, .foot button svg { display: none; }
 }
+
+@media (pointer: coarse) {
+  .review button, .pick, .ack { min-width: 48px; min-height: 48px; }
+  .fields :is(select,input,textarea), .prompt select { min-height: 48px; }
+}
+
+/* Preserve access to actions when the WebView shrinks above the keyboard. */
+@media (max-height: 340px) {
+  .review { overflow: auto; }
+  .workspace { flex: none; min-height: max-content; overflow: visible; }
+}

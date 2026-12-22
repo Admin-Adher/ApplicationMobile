@@ -108,10 +108,10 @@ export function ConducteurTodayQueue({
               </TouchableOpacity>
               {canEdit ? (
                 <View style={styles.actions}>
-                  <TouchableOpacity style={styles.approve} disabled={busyId === reserve.id} onPress={() => approve(reserve)}>
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('reserveDetail.approve')} style={styles.approve} disabled={busyId === reserve.id} onPress={() => approve(reserve)}>
                     <Ionicons name="checkmark" size={16} color="#059669" />
                   </TouchableOpacity>
-                  <TouchableOpacity style={styles.reject} disabled={busyId === reserve.id} onPress={() => reject(reserve)}>
+                  <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('reserveDetail.reject')} style={styles.reject} disabled={busyId === reserve.id} onPress={() => reject(reserve)}>
                     <Ionicons name="close" size={16} color="#DC2626" />
                   </TouchableOpacity>
                 </View>
@@ -190,8 +190,8 @@ const styles = StyleSheet.create({
   rowLabel: { color: C.textSub, fontFamily: 'Inter_600SemiBold', fontSize: 10, textTransform: 'uppercase' },
   rowTitle: { color: C.text, fontFamily: 'Inter_600SemiBold', fontSize: 13, marginTop: 1 },
   actions: { flexDirection: 'row', gap: 6 },
-  approve: { width: 36, height: 36, borderRadius: 10, backgroundColor: '#ECFDF5', alignItems: 'center', justifyContent: 'center' },
-  reject: { width: 36, height: 36, borderRadius: 10, backgroundColor: '#FEF2F2', alignItems: 'center', justifyContent: 'center' },
+  approve: { width: 48, height: 48, borderRadius: 14, backgroundColor: '#ECFDF5', alignItems: 'center', justifyContent: 'center' },
+  reject: { width: 48, height: 48, borderRadius: 14, backgroundColor: '#FEF2F2', alignItems: 'center', justifyContent: 'center' },
   more: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 6 },
   moreText: { color: C.primary, fontFamily: 'Inter_600SemiBold', fontSize: 13 },
 });

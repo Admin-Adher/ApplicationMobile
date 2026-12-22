@@ -55,3 +55,16 @@ export function planCopy(locale: string) {
     without: 'Sans plan',
   };
 }
+
+export function confirmedPoint(
+  draft: { x: number; y: number; planId: string } | null,
+  planId: string | null,
+  creating: boolean,
+  permissions: { canCreate: boolean; canEdit: boolean },
+  canMovePins: boolean,
+) {
+  if (!draft || !planId || draft.planId !== planId) return null;
+  if (creating ? !permissions.canCreate : !permissions.canEdit || !canMovePins) return null;
+  if (![draft.x, draft.y].every(n => Number.isFinite(n) && n >= 0 && n <= 100)) return null;
+  return { planId, x: Math.round(draft.x), y: Math.round(draft.y) };
+}

@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { View, Text, StyleSheet, TextInput, TouchableOpacity, Platform, ScrollView, Keyboard, KeyboardAvoidingView, ActivityIndicator } from 'react-native';
 import { useState, useEffect, useRef } from 'react';
 import { Ionicons } from '@expo/vector-icons';
@@ -16,6 +17,7 @@ type ForgotStatus = 'idle' | 'loading' | 'sent' | 'error';
 
 export default function LoginScreen() {
   const { t } = useTranslation();
+  const bottomInset = useBottomNavigationInset();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { login, user } = useAuth();
@@ -165,7 +167,9 @@ export default function LoginScreen() {
                     returnKeyType="done"
                     onSubmitEditing={handleLogin}
                   />
-                  <TouchableOpacity onPress={() => setShowPass(!showPass)} hitSlop={8}>
+                <TouchableOpacity onPress={() => setShowPass(!showPass)} accessibilityRole="button"
+                  accessibilityLabel={t(showPass ? 'controls.hidePassword' : 'controls.showPassword')}
+                  style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}>
                     <Ionicons name={showPass ? 'eye-off-outline' : 'eye-outline'} size={18} color={C.textMuted} />
                   </TouchableOpacity>
                 </View>
@@ -278,7 +282,7 @@ export default function LoginScreen() {
             <Text style={styles.registerLinkText}>{t('auth.newClientCreateAccount')}</Text>
           </TouchableOpacity>
 
-          <View style={{ height: insets.bottom + 24 }} />
+          <View style={{ height: bottomInset + 24 }} />
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -337,7 +341,7 @@ const styles = StyleSheet.create({
   },
   inputWrapError: { borderColor: C.open },
   input: { flex: 1, fontSize: 15, fontFamily: 'Inter_400Regular', color: C.text },
-  forgotLink: { alignSelf: 'flex-end', marginTop: 8 },
+  forgotLink: { justifyContent: 'center', minHeight: 48, alignSelf: 'flex-end', marginTop: 8 },
   forgotLinkText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.primary },
   loginBtn: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,

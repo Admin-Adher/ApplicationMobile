@@ -1,3 +1,4 @@
+import { FieldAction } from '@/components/FieldActions';
 import { View, Text, StyleSheet, ScrollView, Platform, TouchableOpacity, RefreshControl, ActivityIndicator } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -402,13 +403,13 @@ export default function DashboardScreen() {
               <View style={styles.realtimeDot} />
             )}
             <TouchableOpacity
-              style={styles.iconHeaderBtn}
+              accessibilityRole="button" accessibilityLabel={t('controls.search')} style={styles.iconHeaderBtn}
               onPress={() => setGlobalSearchVisible(true)}
             >
               <Ionicons name="search-outline" size={20} color={C.text} />
             </TouchableOpacity>
             <TouchableOpacity
-              style={styles.bellBtn}
+              accessibilityRole="button" accessibilityLabel={t('controls.alerts')} style={styles.bellBtn}
               onPress={() => router.push('/notifications' as any)}
             >
               <Ionicons name="notifications-outline" size={20} color={C.text} />
@@ -500,14 +501,7 @@ export default function DashboardScreen() {
       )}
 
       {viewMode === 'chantier' && permissions.canCreate && activeChantier && (
-        <TouchableOpacity
-          style={[styles.fab, { bottom: Platform.OS === 'web' ? 104 : insets.bottom + 61 }]}
-          onPress={() => router.push('/reserve/new' as any)}
-          activeOpacity={0.85}
-        >
-          <Ionicons name="add" size={28} color="#fff" />
-          <Text style={styles.fabLabel}>{t('dashboard.newReserve')}</Text>
-        </TouchableOpacity>
+        <FieldAction label={t('dashboard.newReserve')} onPress={() => router.push('/reserve/new' as any)} />
       )}
 
       {viewMode === 'chantier' && <ScrollView
@@ -1068,14 +1062,14 @@ const styles = StyleSheet.create({
     fontSize: 11,
   },
   iconHeaderBtn: {
-    width: 36, height: 36,
-    borderRadius: 10,
+    width: 48, height: 48,
+    borderRadius: 14,
     backgroundColor: C.surface2,
     alignItems: 'center', justifyContent: 'center',
   },
   bellBtn: {
-    width: 36, height: 36,
-    borderRadius: 10,
+    width: 48, height: 48,
+    borderRadius: 14,
     backgroundColor: C.surface2,
     alignItems: 'center', justifyContent: 'center',
     position: 'relative',
@@ -1192,7 +1186,7 @@ const styles = StyleSheet.create({
   scopeText: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.primary },
   scopeBold: { fontFamily: 'Inter_700Bold' },
 
-  content: { padding: 14, paddingBottom: 36 },
+  content: { padding: 14, paddingBottom: 116 },
   contentEmpty: { flexGrow: 1, padding: 0, paddingBottom: 0 },
   kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 10 },
   kpiTouchable: { flex: 1, minWidth: '44%' },
@@ -1440,26 +1434,4 @@ const styles = StyleSheet.create({
   delayItem: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, borderTopWidth: 1, borderTopColor: C.border },
   delayDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: C.waiting },
 
-  fab: {
-    position: 'absolute',
-    right: 18,
-    zIndex: 100,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: C.primary,
-    paddingVertical: 14,
-    paddingHorizontal: 20,
-    borderRadius: 30,
-    elevation: 6,
-    ...Platform.select({
-      web: { boxShadow: '0px 4px 16px rgba(0,48,130,0.30)' } as any,
-      default: { shadowColor: C.primary, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.35, shadowRadius: 10 },
-    }),
-  },
-  fabLabel: {
-    fontSize: 15,
-    fontFamily: 'Inter_700Bold',
-    color: '#fff',
-  },
 });

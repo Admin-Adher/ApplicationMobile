@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Camera, CameraView } from 'expo-camera';
 import { randomUUID } from 'expo-crypto';
 import { Ionicons } from '@expo/vector-icons';
@@ -186,11 +186,11 @@ const Capture = React.forwardRef<{ back(): void }, CaptureProps>(function Captur
         )}
         {permission === 'pending' && <ActivityIndicator color="white" />}
         {(permission === 'denied' || cameraError) && (
-          <View style={styles.error}>
+          <ScrollView contentContainerStyle={styles.error}>
             <Text style={styles.light}>{cameraError ? copy.retryCamera : copy.permission}</Text>
             {permission === 'denied' && <Action secondary icon="settings" label={copy.settings} onPress={() => void Linking.openSettings()} />}
             <Action icon="reload" label={copy.retry} onPress={() => { setCameraError(false); void allowCamera(); }} />
-          </View>
+          </ScrollView>
         )}
       </View>
       <View style={styles.footer}>
@@ -222,17 +222,17 @@ export default Capture;
 const styles = StyleSheet.create({
   capture: { flex: 1, backgroundColor: '#0A1730' },
   top: { paddingHorizontal: 10, flexDirection: 'row', alignItems: 'center', height: 54, gap: 8 },
-  back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  back: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   light: { color: 'white', flexShrink: 1, fontSize: 15, fontWeight: '600' },
   clock: { color: '#FFD4CD', marginLeft: 'auto', fontSize: 13, fontVariant: ['tabular-nums'] },
   footer: { padding: 14, alignItems: 'stretch', gap: 12 },
   row: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  button: { minHeight: 48, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 14, gap: 8,
+  button: { minHeight: 48, minWidth: 48, maxWidth: '100%', borderRadius: 12, paddingVertical: 10, paddingHorizontal: 12, gap: 8,
     alignItems: 'center', justifyContent: 'center', flexDirection: 'row', backgroundColor: '#163979' },
   secondary: { backgroundColor: '#E8EFFA' },
   stop: { backgroundColor: '#C52A30' },
-  error: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 20, gap: 12 },
+  error: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 20, gap: 12 },
   picker: { flex: 1, backgroundColor: '#F6F8FD', gap: 8, padding: 12 },
   hint: { fontSize: 14, lineHeight: 20, fontWeight: '600', color: '#193768' },
-  input: { paddingHorizontal: 12, minHeight: 46, borderColor: '#CCD8E8', borderWidth: 1, borderRadius: 10, backgroundColor: '#FFF', color: '#142342' },
+  input: { paddingHorizontal: 12, minHeight: 48, borderColor: '#CCD8E8', borderWidth: 1, borderRadius: 10, backgroundColor: '#FFF', color: '#142342' },
 });

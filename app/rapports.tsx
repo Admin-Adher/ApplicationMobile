@@ -329,12 +329,6 @@ export default function RapportsScreen() {
               <Text style={styles.reportTitle}>{t('reportsScreen.reservesReport')}</Text>
               <Text style={styles.reportDate}>{t('reportsScreen.totalReservesCount', { count: stats.total })}</Text>
             </View>
-            {permissions.canExport && (
-              <TouchableOpacity style={styles.exportBtn} onPress={exportCSV}>
-                <Ionicons name="download-outline" size={14} color={C.closed} />
-                <Text style={[styles.exportBtnText, { color: C.closed }]}>CSV</Text>
-              </TouchableOpacity>
-            )}
           </View>
 
           {(['open', 'in_progress', 'waiting', 'verification', 'closed'] as const).map(s => {
@@ -423,6 +417,6 @@ const styles = StyleSheet.create({
   statusBarBg: { flex: 1, height: 6, backgroundColor: C.border, borderRadius: 3, overflow: 'hidden' },
   statusBarFill: { height: '100%', borderRadius: 3 },
   statusCount: { fontSize: 13, fontFamily: 'Inter_600SemiBold', width: 20, textAlign: 'right' },
-  fullExportBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: C.primary, borderRadius: 12, paddingVertical: 12, marginTop: 10 },
-  fullExportBtnText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: '#fff' },
+  fullExportBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: C.primary, borderRadius: 12, paddingVertical: 12, marginTop: 10 },
+  fullExportBtnText: { flexShrink: 1, fontSize: 14, fontFamily: 'Inter_600SemiBold', color: '#fff' },
 });

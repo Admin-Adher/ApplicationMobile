@@ -303,21 +303,21 @@ export default function IntegrationsScreen() {
                 <Text style={styles.configBtnText}>{connection ? 'Remplacer l’URL' : 'Configurer le webhook'}</Text>
               </TouchableOpacity>
               {connection ? <>
-                <TouchableOpacity style={styles.configBtn} disabled={!!busy} onPress={() => void run('test')} accessibilityRole="button">
+                <TouchableOpacity style={[styles.configBtn, { backgroundColor: C.primaryBg }]} disabled={!!busy} onPress={() => void run('test')} accessibilityRole="button">
                   <Text style={styles.configBtnText}>{busy === 'test' ? 'Test…' : 'Tester la connexion'}</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={styles.configBtn} disabled={!!busy || !activeChantierId} onPress={() => showAlert(
+                <TouchableOpacity style={[styles.configBtn, { backgroundColor: C.primary, opacity: busy || !activeChantierId ? 0.55 : 1 }]} disabled={!!busy || !activeChantierId} onPress={() => showAlert(
                   'Envoyer le bilan du chantier',
                   'Le fournisseur recevra le nom du chantier et le nombre de réserves actives et clôturées pour « ' + (activeChantier?.name ?? activeChantierId) + ' ».',
                   [{ text: t('common.cancel'), style: 'cancel' }, { text: 'Envoyer le bilan', onPress: () => void run('send') }],
                 )} accessibilityRole="button">
-                  <Text style={styles.configBtnText}>{busy === 'send' ? 'Envoi…' : 'Envoyer le bilan du chantier'}</Text>
+                  <Ionicons name="send-outline" size={17} color="#fff" /><Text style={[styles.configBtnText, { color: '#fff' }]}>{busy === 'send' ? 'Envoi…' : 'Envoyer le bilan du chantier'}</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={styles.configBtn} disabled={!!busy} onPress={() => showAlert(
+                <TouchableOpacity style={[styles.configBtn, { borderColor: C.openBg, marginTop: 8, alignSelf: 'flex-start' }]} disabled={!!busy} onPress={() => showAlert(
                   'Retirer le webhook', 'L’URL enregistrée pour cette organisation sera supprimée.',
                   [{ text: t('common.cancel'), style: 'cancel' }, { text: 'Retirer', style: 'destructive', onPress: () => void run('remove') }],
                 )} accessibilityRole="button">
-                  <Text style={styles.configBtnText}>Retirer</Text>
+                  <Ionicons name="trash-outline" size={17} color={C.open} /><Text style={[styles.configBtnText, { color: C.open }]}>Retirer</Text>
                 </TouchableOpacity>
               </> : loadError ? <TouchableOpacity style={styles.configBtn} disabled={!!busy} onPress={() => void run('read')} accessibilityRole="button">
                 <Text style={styles.configBtnText}>Recharger</Text>
@@ -466,13 +466,13 @@ const styles = StyleSheet.create({
   },
   featureText: { fontSize: 10, fontFamily: 'Inter_400Regular', color: C.textSub },
 
-  cardActions: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
-  configBtn: {
+  cardActions: { flexDirection: 'column', alignItems: 'stretch', gap: 10, flexWrap: 'wrap' },
+  configBtn: { justifyContent: 'center', minHeight: 48,
     flexDirection: 'row', alignItems: 'center', gap: 4,
-    borderWidth: 1, borderColor: C.border, borderRadius: 8,
+    borderWidth: 1, borderColor: C.border, borderRadius: 12,
     paddingHorizontal: 10, paddingVertical: 6,
   },
-  configBtnText: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textSub },
+  configBtnText: { flexShrink: 1, fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.textSub },
   docsBtn: {
     flexDirection: 'row', alignItems: 'center', gap: 4,
     paddingHorizontal: 10, paddingVertical: 6,

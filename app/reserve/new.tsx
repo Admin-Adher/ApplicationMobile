@@ -10,7 +10,8 @@ import { useTranslation } from 'react-i18next';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { C } from '@/constants/colors';
-import { MediaImage } from '@/components/MediaImage';
+import DraftPhotoControls from '@/components/DraftPhotoControls';
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { useApp } from '@/context/AppContext';
 import { useAuth } from '@/context/AuthContext';
 import { useNetwork } from '@/context/NetworkContext';
@@ -83,6 +84,7 @@ function SelectRow<T extends string>({
 export default function NewReserveScreen() {
   const { t, i18n } = useTranslation();
   const insets = useSafeAreaInsets();
+  const bottomInset = useBottomNavigationInset();
   const router = useRouter();
   const { companies, addReserve, reserves, addPhoto, activeChantierId, chantiers, sitePlans, lots, linkReserveToVisite, visites, profiles } = useApp();
   const { user, permissions } = useAuth();
@@ -146,6 +148,9 @@ export default function NewReserveScreen() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [pinModalVisible, setPinModalVisible] = useState(false);
   const [draftPin, setDraftPin] = useState<DraftPin | null>(initialDraftPin);
+  // Only an explicit confirmation may change the point saved in the form.
+  const [previewPin, setPreviewPin] = useState<DraftPin | null>(null);
+  const previewPlanId = useRef<string | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
   const [expandedTemplateCat, setExpandedTemplateCat] = useState<string | null>(null);
   const [showLocationDetails, setShowLocationDetails] = useState(
@@ -292,7 +297,7 @@ export default function NewReserveScreen() {
     [reserves, selectedPlanId]
   );
   const draftPinReserve = useMemo<Reserve | null>(() => {
-    if (!draftPin || !selectedPlanId) return null;
+    if (!previewPin || !selectedPlanId) return null;
     const today = new Date().toISOString().split('T')[0];
     return {
       id: DRAFT_PIN_ID,
@@ -310,8 +315,8 @@ export default function NewReserveScreen() {
       deadline: deadline || '—',
       comments: [],
       history: [],
-      planX: draftPin.x,
-      planY: draftPin.y,
+      planX: previewPin.x,
+      planY: previewPin.y,
       chantierId: effectiveChantierId,
       planId: selectedPlanId,
       planNumber: null,
@@ -321,7 +326,7 @@ export default function NewReserveScreen() {
       visiteId: visiteId || undefined,
     };
   }, [
-    draftPin,
+    previewPin,
     selectedPlanId,
     kind,
     title,
@@ -401,6 +406,13 @@ export default function NewReserveScreen() {
       : filteredPlans[0]?.id ?? '';
     if (nextPlanId) setSelectedPlanId(nextPlanId);
   }, [filteredPlans, locationFromPlan, selectedPlanId, selectedBuildingObj]);
+
+  useEffect(() => {
+    if (pinModalVisible && previewPlanId.current !== selectedPlanId) {
+      setPreviewPin(null);
+      setPinModalVisible(false);
+    }
+  }, [selectedPlanId, pinModalVisible]);
 
   if (!permissions.canCreate) {
     return (
@@ -552,7 +564,25 @@ export default function NewReserveScreen() {
         return;
       }
     }
+    previewPlanId.current = selectedPlanId;
+    setPreviewPin(draftPin);
     setPinModalVisible(true);
+  }
+
+  function previewPoint(x: number, y: number) {
+    if (![x, y].every(n => Number.isFinite(n) && n >= 0 && n <= 100)) return;
+    setPreviewPin({ x: Math.round(x), y: Math.round(y) });
+  }
+
+  function cancelPinPlacement() {
+    setPreviewPin(null);
+    setPinModalVisible(false);
+  }
+
+  function confirmPinPlacement() {
+    if (!previewPin || previewPlanId.current !== selectedPlanId || !selectedPlanSupportsInlinePin || !selectedPlan?.uri) return;
+    setDraftPin(previewPin);
+    setPinModalVisible(false);
   }
 
   function removeDraftPin() {
@@ -613,10 +643,6 @@ export default function NewReserveScreen() {
     }
   }
 
-  function removePhoto(id: string) {
-    setPhotos(prev => prev.filter(p => p.id !== id));
-  }
-
   // Annotation possible dès la création : les annotations voyagent dans
   // l'état local `photos` puis dans le payload d'addReserve, aucune
   // dépendance à une réserve déjà persistée.
@@ -630,7 +656,7 @@ export default function NewReserveScreen() {
   }
 
   function handleSubmit() {
-    if (isSubmitting) return;
+    if (isSubmitting || photoUploading) return;
     if (!title.trim()) { Alert.alert(t('reserveNew.requiredTitle'), t('reserveNew.titleRequired')); return; }
     if (selectedCompanies.length === 0) { Alert.alert(t('reserveNew.requiredTitle'), t('reserveNew.companyRequired')); return; }
     if (visitHasScopedBuildings && (!building || !building.trim())) {
@@ -747,9 +773,9 @@ export default function NewReserveScreen() {
 
   return (
     <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-      <Header title={kind === 'observation' ? t('reserveNew.titleObservation') : t('reserveNew.titleReserve')} showBack onBack={handleBack} rightLabel={t('reserveNew.create')} onRightPress={handleSubmit} />
+      <Header title={kind === 'observation' ? t('reserveNew.titleObservation') : t('reserveNew.titleReserve')} showBack onBack={handleBack} rightLabel={photoUploading || isSubmitting ? undefined : t('reserveNew.create')} onRightPress={photoUploading || isSubmitting ? undefined : handleSubmit} />
 
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 32 }]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomInset + 24 }]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
 
         {sourceVisite ? (
           <View style={styles.visiteCard}>
@@ -798,41 +824,20 @@ export default function NewReserveScreen() {
               {photos.length > 0 && <Text style={styles.photoKindHint}>{t('reserveNew.photoToggleHint')}</Text>}
             </View>
 
-            {photos.length > 0 && (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
-                <View style={{ flexDirection: 'row', gap: 8 }}>
-                  {photos.map(p => (
-                    <View key={p.id} style={styles.photoThumb}>
-                      <TouchableOpacity onPress={() => togglePhotoKind(p.id)} activeOpacity={0.85}>
-                        <MediaImage source={{ uri: p.uri }} style={styles.photoThumbImg} resizeMode="cover" />
-                        <View style={[styles.photoKindBadge, { backgroundColor: p.kind === 'defect' ? '#EF444488' : '#22C55E88' }]}>
-                          <Text style={styles.photoKindBadgeText}>{p.kind === 'defect' ? t('reserveNew.photoDefect') : t('reserveNew.photoResolved')}</Text>
-                        </View>
-                      </TouchableOpacity>
-                      <TouchableOpacity style={styles.photoAnnotateBtn} onPress={() => setAnnotatorPhoto(p)}>
-                        <Ionicons name="pencil" size={11} color="#fff" />
-                        {(p.annotations?.length ?? 0) > 0 && (
-                          <Text style={styles.photoAnnotateCount}>{p.annotations!.length}</Text>
-                        )}
-                      </TouchableOpacity>
-                      <TouchableOpacity style={styles.photoRemoveBtn} onPress={() => removePhoto(p.id)}>
-                        <Ionicons name="close" size={11} color="#fff" />
-                      </TouchableOpacity>
-                    </View>
-                  ))}
-                </View>
-              </ScrollView>
-            )}
+            <DraftPhotoControls
+              photos={photos} onChange={setPhotos} disabled={photoUploading || isSubmitting}
+              onToggleKind={togglePhotoKind} onAnnotate={setAnnotatorPhoto}
+            />
 
             {photos.length < 6 && (
               <View style={styles.photoRow}>
-                <TouchableOpacity style={[styles.photoBtn, styles.photoBtnPrimary, { flex: 1 }]} onPress={handleCamera} disabled={photoUploading}>
+                <TouchableOpacity style={[styles.photoBtn, styles.photoBtnPrimary, { flex: 1 }]} onPress={handleCamera} disabled={photoUploading || isSubmitting}>
                   <View style={styles.photoIconBubble}>
                     <Ionicons name="camera" size={18} color="#fff" />
                   </View>
                   <Text style={[styles.photoBtnText, styles.photoBtnPrimaryText]}>{t('reserveNew.photo')}</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={[styles.photoBtn, styles.photoBtnSecondary, { flex: 1 }]} onPress={handlePickPhoto} disabled={photoUploading}>
+                <TouchableOpacity style={[styles.photoBtn, styles.photoBtnSecondary, { flex: 1 }]} onPress={handlePickPhoto} disabled={photoUploading || isSubmitting}>
                   <View style={[styles.photoIconBubble, styles.photoIconBubbleSecondary]}>
                     <Ionicons name="images-outline" size={18} color={C.primary} />
                   </View>
@@ -1154,9 +1159,9 @@ export default function NewReserveScreen() {
         </View>
 
         <TouchableOpacity
-          style={[styles.submitBtn, isSubmitting && { opacity: 0.6 }, kind === 'observation' && styles.submitBtnObservation]}
+          style={[styles.submitBtn, (isSubmitting || photoUploading) && { opacity: 0.6 }, kind === 'observation' && styles.submitBtnObservation]}
           onPress={handleSubmit}
-          disabled={isSubmitting}
+          disabled={isSubmitting || photoUploading}
         >
           <Ionicons name="add-circle" size={20} color="#fff" />
           <Text style={styles.submitBtnText}>
@@ -1169,13 +1174,13 @@ export default function NewReserveScreen() {
         visible={pinModalVisible}
         animationType="slide"
         presentationStyle="fullScreen"
-        onRequestClose={() => setPinModalVisible(false)}
+        onRequestClose={cancelPinPlacement}
       >
-        <View style={styles.pinModal}>
+        <View style={[styles.pinModal, { paddingLeft: insets.left, paddingRight: insets.right }]}>
           <View style={[styles.pinModalHeader, { paddingTop: insets.top + 8 }]}>
             <TouchableOpacity
               style={styles.pinModalIconBtn}
-              onPress={() => setPinModalVisible(false)}
+              onPress={cancelPinPlacement}
               accessibilityRole="button"
               accessibilityLabel={t('reserveNew.closePinPlacement')}
             >
@@ -1185,16 +1190,6 @@ export default function NewReserveScreen() {
               <Text style={styles.pinModalTitle}>{t('reserveNew.positionPin')}</Text>
               <Text style={styles.pinModalSubtitle} numberOfLines={1}>{selectedPlan?.name ?? t('reserveNew.plan')}</Text>
             </View>
-            <TouchableOpacity
-              style={[styles.pinModalValidateBtn, !draftPin && styles.pinModalValidateBtnDisabled]}
-              onPress={() => setPinModalVisible(false)}
-              disabled={!draftPin}
-              accessibilityRole="button"
-              accessibilityLabel={t('reserveNew.validatePinPosition')}
-            >
-              <Ionicons name="checkmark" size={17} color="#fff" />
-              <Text style={styles.pinModalValidateText}>{t('reserveNew.validate')}</Text>
-            </TouchableOpacity>
           </View>
 
           <View style={styles.pinModalViewer}>
@@ -1209,9 +1204,9 @@ export default function NewReserveScreen() {
                 reserves={pinViewerReserves}
                 pinNumberMap={pinViewerNumberMap}
                 onReserveSelect={() => {}}
-                onPlanTap={(x, y) => setDraftPin({ x: Math.round(x), y: Math.round(y) })}
+                onPlanTap={previewPoint}
                 onPinMove={(reserveId, x, y) => {
-                  if (reserveId === DRAFT_PIN_ID) setDraftPin({ x: Math.round(x), y: Math.round(y) });
+                  if (reserveId === DRAFT_PIN_ID) previewPoint(x, y);
                 }}
                 canAnnotate={false}
                 canCreate
@@ -1230,32 +1225,30 @@ export default function NewReserveScreen() {
             )}
           </View>
 
-          <View style={[styles.pinModalBottom, { paddingBottom: insets.bottom + 12 }]}>
+          <View style={[styles.pinModalBottom, { paddingBottom: bottomInset + 12 }]}>
             <View style={styles.pinModalHint}>
-              <Ionicons name={draftPin ? 'location' : 'finger-print-outline'} size={18} color={draftPin ? '#10B981' : C.primary} />
+              <Ionicons name={previewPin ? 'location' : 'finger-print-outline'} size={18} color={previewPin ? '#10B981' : C.primary} />
               <View style={{ flex: 1 }}>
                 <Text style={styles.pinModalHintTitle}>
-                  {draftPin ? t('reserveNew.pinPlaced') : t('reserveNew.tapPlan')}
+                  {previewPin ? t('reserveNew.pinPlaced') : t('reserveNew.tapPlan')}
                 </Text>
                 <Text style={styles.pinModalHintText}>
-                  {draftPin
-                    ? t('reserveNew.pinPositionPercent', { x: draftPin.x, y: draftPin.y })
+                  {previewPin
+                    ? t('reserveNew.pinPositionPercent', { x: previewPin.x, y: previewPin.y })
                     : t('reserveNew.tapPlanToCreatePin')}
                 </Text>
               </View>
             </View>
             <View style={styles.pinModalActions}>
-              <TouchableOpacity
-                style={styles.pinModalSecondaryBtn}
-                onPress={removeDraftPin}
-                disabled={!draftPin}
-              >
-                <Text style={[styles.pinModalSecondaryText, !draftPin && { color: C.textMuted }]}>{t('reserveNew.remove')}</Text>
+              <TouchableOpacity style={styles.pinModalSecondaryBtn} onPress={cancelPinPlacement} accessibilityRole="button">
+                <Text style={styles.pinModalSecondaryText}>{t('common.cancel')}</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.pinModalPrimaryBtn, !draftPin && styles.pinModalPrimaryBtnDisabled]}
-                onPress={() => setPinModalVisible(false)}
-                disabled={!draftPin}
+                style={[styles.pinModalPrimaryBtn, !previewPin && styles.pinModalPrimaryBtnDisabled]}
+                onPress={confirmPinPlacement}
+                disabled={!previewPin || !selectedPlanSupportsInlinePin || !selectedPlan?.uri}
+                accessibilityRole="button"
+                accessibilityLabel={t('reserveNew.validatePinPosition')}
               >
                 <Text style={styles.pinModalPrimaryText}>{t('reserveNew.useThisPosition')}</Text>
               </TouchableOpacity>
@@ -1309,13 +1302,7 @@ const styles = StyleSheet.create({
   photoBtnText: { fontSize: 13, fontFamily: 'Inter_600SemiBold', color: C.primary },
   photoBtnPrimaryText: { color: '#fff' },
   photoKindHint: { fontSize: 10, fontFamily: 'Inter_400Regular', color: C.textMuted },
-  photoThumb: { position: 'relative', width: 80, height: 80, borderRadius: 10, overflow: 'hidden', borderWidth: 1, borderColor: C.border },
-  photoThumbImg: { width: '100%', height: '100%' },
-  photoKindBadge: { position: 'absolute', bottom: 0, left: 0, right: 0, paddingVertical: 3, alignItems: 'center' },
-  photoKindBadgeText: { fontSize: 9, fontFamily: 'Inter_700Bold', color: '#fff' },
-  photoRemoveBtn: { position: 'absolute', top: 3, right: 3, width: 18, height: 18, borderRadius: 9, backgroundColor: 'rgba(0,0,0,0.65)', alignItems: 'center', justifyContent: 'center' },
-  photoAnnotateBtn: { position: 'absolute', top: 3, left: 3, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: 'rgba(0,0,0,0.65)', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3, gap: 2 },
-  photoAnnotateCount: { fontSize: 9, fontFamily: 'Inter_700Bold', color: '#fff' },
+
   gpsIndicator: { position: 'absolute', top: 3, left: 3, width: 16, height: 16, borderRadius: 8, backgroundColor: '#059669CC', alignItems: 'center', justifyContent: 'center' },
   uploadRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },
   uploadText: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textSub },
@@ -1334,7 +1321,7 @@ const styles = StyleSheet.create({
   idPreviewBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: C.surface2, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1, borderColor: C.border },
   idPreviewText: { fontSize: 11, fontFamily: 'Inter_600SemiBold', color: C.textSub },
   descriptionLabelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 10 },
-  reuseTitleBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: C.primaryBg, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 5, borderWidth: 1, borderColor: C.primary + '22' },
+  reuseTitleBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: C.primaryBg, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 5, borderWidth: 1, borderColor: C.primary + '22' },
   reuseTitleText: { fontSize: 11, fontFamily: 'Inter_600SemiBold', color: C.primary },
 
   lotAutoFillHint: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginTop: 8, backgroundColor: C.primaryBg, borderRadius: 8, padding: 10, borderWidth: 1, borderColor: C.primary + '30' },
@@ -1373,7 +1360,7 @@ const styles = StyleSheet.create({
   visiteCardMeta: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textSub, marginTop: 3, lineHeight: 15 },
 
   kindRow: { flexDirection: 'row', gap: 10 },
-  kindChip: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 11, borderRadius: 12, borderWidth: 1.5, borderColor: C.border, backgroundColor: C.surface2 },
+  kindChip: { minHeight: 48, flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 11, borderRadius: 12, borderWidth: 1.5, borderColor: C.border, backgroundColor: C.surface2 },
   kindChipReserve: { backgroundColor: '#EF444415', borderColor: '#EF4444' },
   kindChipObservation: { backgroundColor: '#0EA5E915', borderColor: '#0EA5E9' },
   kindChipText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.textSub },
@@ -1392,7 +1379,7 @@ const styles = StyleSheet.create({
   pinPlacementTitle: { fontSize: 13, fontFamily: 'Inter_700Bold', color: C.text },
   pinPlacementText: { marginTop: 2, fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textSub, lineHeight: 16 },
   pinPlacementActions: { flexDirection: 'row', gap: 8 },
-  pinPlacementBtn: { minHeight: 38, borderRadius: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 12 },
+  pinPlacementBtn: { minHeight: 48, borderRadius: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 12 },
   pinPlacementPrimary: { flex: 1, backgroundColor: C.primary },
   pinPlacementPrimaryText: { color: '#fff', fontSize: 12, fontFamily: 'Inter_700Bold' },
   pinPlacementSecondary: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#EF444455' },
@@ -1402,12 +1389,9 @@ const styles = StyleSheet.create({
   pinNudgeText: { flex: 1, fontSize: 11, fontFamily: 'Inter_400Regular', color: '#92400E', lineHeight: 16 },
   pinModal: { flex: 1, backgroundColor: '#0F172A' },
   pinModalHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingBottom: 10, backgroundColor: '#0B1220', borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.08)' },
-  pinModalIconBtn: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.10)' },
+  pinModalIconBtn: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.10)' },
   pinModalTitle: { color: '#fff', fontSize: 16, fontFamily: 'Inter_700Bold' },
   pinModalSubtitle: { color: '#93A4BD', fontSize: 12, fontFamily: 'Inter_400Regular', marginTop: 2 },
-  pinModalValidateBtn: { minHeight: 38, borderRadius: 19, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, backgroundColor: C.primary },
-  pinModalValidateBtnDisabled: { opacity: 0.45 },
-  pinModalValidateText: { color: '#fff', fontSize: 12, fontFamily: 'Inter_700Bold' },
   pinModalViewer: { flex: 1, backgroundColor: '#0F1117' },
   pinModalEmpty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 10 },
   pinModalEmptyTitle: { color: '#fff', fontSize: 16, fontFamily: 'Inter_700Bold' },
@@ -1417,9 +1401,9 @@ const styles = StyleSheet.create({
   pinModalHintTitle: { color: C.text, fontSize: 13, fontFamily: 'Inter_700Bold' },
   pinModalHintText: { color: C.textSub, fontSize: 12, fontFamily: 'Inter_400Regular', lineHeight: 17, marginTop: 2 },
   pinModalActions: { flexDirection: 'row', gap: 10 },
-  pinModalSecondaryBtn: { minHeight: 42, borderRadius: 12, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: C.border, backgroundColor: C.surface2 },
-  pinModalSecondaryText: { color: C.open, fontSize: 13, fontFamily: 'Inter_700Bold' },
-  pinModalPrimaryBtn: { flex: 1, minHeight: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: C.primary },
+  pinModalSecondaryBtn: { minHeight: 48, borderRadius: 12, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: C.border, backgroundColor: C.surface2 },
+  pinModalSecondaryText: { color: C.textSub, fontSize: 13, fontFamily: 'Inter_700Bold' },
+  pinModalPrimaryBtn: { minHeight: 48, flex: 1, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: C.primary },
   pinModalPrimaryBtnDisabled: { opacity: 0.45 },
-  pinModalPrimaryText: { color: '#fff', fontSize: 13, fontFamily: 'Inter_700Bold' },
+  pinModalPrimaryText: { textAlign: 'center', color: '#fff', fontSize: 13, fontFamily: 'Inter_700Bold' },
 });

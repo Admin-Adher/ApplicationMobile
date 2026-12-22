@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, Modal,
@@ -254,6 +255,7 @@ export default function BuildingPickerSheet({
   initialFamily, onFamilyChange,
 }: Props) {
   const { t, i18n } = useTranslation();
+  const bottomInset = useBottomNavigationInset();
   const insets = useSafeAreaInsets();
   const [query, setQuery] = useState('');
   const [activeFamily, setActiveFamily] = useState<string>(ALL_FAMILY);
@@ -355,7 +357,7 @@ export default function BuildingPickerSheet({
     onClose();
   }
 
-  const bottomPad = Platform.OS === 'web' ? 24 : Math.max(insets.bottom + 16, 32);
+  const bottomPad = Platform.OS === 'web' ? 24 : bottomInset + 16;
   const showRecents = !query && !familyView && recents.length > 0;
   const showOrphansEntry = !query && !familyView && hasOrphanPlans;
 
@@ -391,7 +393,7 @@ export default function BuildingPickerSheet({
               {t('buildingPicker.subtitle', { count: buildings.length })}
             </Text>
           </View>
-          <TouchableOpacity onPress={() => { setQuery(''); onClose(); }} style={styles.closeBtn}>
+          <TouchableOpacity onPress={() => { setQuery(''); onClose(); }} accessibilityRole="button" accessibilityLabel={t('common.close')} style={styles.closeBtn}>
             <Ionicons name="close" size={18} color={C.textSub} />
           </TouchableOpacity>
         </View>
@@ -820,7 +822,7 @@ const styles = StyleSheet.create({
   title: { fontSize: 17, fontFamily: 'Inter_700Bold', color: C.text },
   subtitle: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textMuted, marginTop: 2 },
   closeBtn: {
-    width: 30, height: 30, borderRadius: 15,
+    width: 48, height: 48, borderRadius: 14,
     backgroundColor: C.surface2,
     alignItems: 'center', justifyContent: 'center',
   },
@@ -875,7 +877,7 @@ const styles = StyleSheet.create({
   familiesScroll: {
     flexGrow: 0,
     flexShrink: 0,
-    height: 56,
+    height: 64,
   },
   familiesRow: {
     flexDirection: 'row',
@@ -892,8 +894,8 @@ const styles = StyleSheet.create({
     // height (et non minHeight) verrouille la hauteur du chip pour que
     // le rendu ne change pas selon les variations intrinsèques du badge
     // de comptage (Android RN peut produire des hauteurs Text instables).
-    height: 36,
-    borderRadius: 18,
+    height: 48,
+    borderRadius: 16,
     backgroundColor: C.surface2,
     borderWidth: 1,
     borderColor: C.border,

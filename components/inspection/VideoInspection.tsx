@@ -2,6 +2,7 @@ import React, { forwardRef, useImperativeHandle, useRef, useState } from 'react'
 import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import type { SitePlan } from '@/constants/types';
 import { pin, type InspectionLanguage, type InspectionZone } from '@/lib/videoInspection';
 import { isSending, queueRecording, removeLocalRecording, transferState } from '@/lib/videoInspectionQueue';
@@ -61,7 +62,8 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
   const [review, setReview] = useState('');
   const [busy, setBusy] = useState(false);
   const camera = useRef<{ back(): void }>(null);
-  const { top, bottom } = useSafeAreaInsets();
+  const { top, left, right } = useSafeAreaInsets();
+  const bottom = useBottomNavigationInset();
   const catalog = useInspections(owner, plan.id, screen === 'library');
   const { enabled, aiAvailable, local, remote, isOnline, refresh, refreshing } = catalog;
   const inspectionLabel = aiAvailable ? c.inspect : c.video;
@@ -140,8 +142,8 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
       )}
       <Modal visible={!!screen} animationType="slide" onRequestClose={back}
         supportedOrientations={['portrait', 'landscape']}>
-        <KeyboardAvoidingView style={[styles.root, { paddingTop: top, paddingBottom: bottom }]}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={[styles.root, { paddingTop: top, paddingBottom: bottom, paddingLeft: left, paddingRight: right }]}>
           {screen !== 'camera' && (
             <View style={styles.heading}>
               <Pressable accessibilityRole="button" accessibilityLabel={c.back} style={styles.icon} onPress={back}>
@@ -160,10 +162,10 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
           {screen === 'choice' && initial && (
             <ScrollView contentContainerStyle={styles.content}>
               <View style={styles.card}>
-                <Action icon="add-circle-outline" label={c.reserve} secondary onPress={() => {
+                <Action icon="add" label={c.reserve} onPress={() => {
                   setScreen(null); onReserve(initial.x, initial.y);
                 }} />
-                <Action icon="videocam-outline" label={inspectionLabel} onPress={() => setScreen('camera')} />
+                <Action icon="videocam-outline" label={inspectionLabel} secondary onPress={() => setScreen('camera')} />
                 {onProgress && <Action secondary icon="stats-chart-outline" label={c.progress}
                   onPress={() => { setScreen(null); onProgress(); }} />}
               </View>
@@ -211,7 +213,8 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
               {!isOnline && <Text style={styles.sub}>{c.connect}</Text>}
               {isOnline && !catalog.issue && !remote.length && !local.length && !catalog.localFailed && <Text style={styles.sub}>{c.empty}</Text>}
               {remote.map(row => (
-                <Pressable key={row.id} style={[styles.card, styles.row]} accessibilityRole="button"
+                <Pressable key={row.id} style={({ pressed }) => [styles.card, styles.row, pressed && styles.selected]} accessibilityRole="button"
+                  accessibilityState={{ disabled: !isOnline || row.status === 'uploading' }}
                   disabled={!isOnline || row.status === 'uploading'} onPress={() => { setReview(row.id); setScreen('review'); }}>
                   <Ionicons name={row.status === 'committed' ? 'checkmark-circle' : 'play-circle-outline'} size={26} color="#153568" />
                   <View style={{ flex: 1, gap: 3 }}>
@@ -231,8 +234,9 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
             onPick={point => { setInitial(point); setScreen('camera'); }} />}
           {screen === 'camera' && initial && <Capture ref={camera} owner={owner} plan={plan} language={language}
             targetLanguage={targetLanguage} initial={initial} onSaved={() => setScreen('library')} onBack={() => setScreen('library')} />}
-          {screen === 'review' && review && <InspectionReview id={review} planId={plan.id} language={language}
+          {screen === 'review' && review && <InspectionReview key={owner + '/' + plan.id + '/' + review} id={review} planId={plan.id} language={language}
             owner={owner} close={() => setScreen('library')} />}
+          </View>
         </KeyboardAvoidingView>
       </Modal>
     </>
@@ -253,12 +257,12 @@ const styles = StyleSheet.create({
   warn: { padding: 10, borderRadius: 10, fontSize: 13, lineHeight: 19, color: '#794011', backgroundColor: '#FFF2D4' },
   track: { height: 6, backgroundColor: '#E4ECFA', borderRadius: 3, overflow: 'hidden' },
   fill: { height: 6, backgroundColor: '#2053AA', borderRadius: 3 },
-  icon: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  content: { padding: 16, gap: 12, maxWidth: 710, width: '100%', alignSelf: 'center', paddingBottom: 80 },
+  icon: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  content: { padding: 16, gap: 12, maxWidth: 710, width: '100%', alignSelf: 'center', paddingBottom: 20 },
   card: { padding: 14, gap: 11, backgroundColor: 'white', borderRadius: 15, borderWidth: 1, borderColor: '#DDE6F4' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  languages: { flexDirection: 'row', gap: 6 },
-  lang: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 44, borderRadius: 10,
+  languages: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  lang: { flexGrow: 1, flexBasis: 78, alignItems: 'center', justifyContent: 'center', minHeight: 48, borderRadius: 10,
     backgroundColor: '#F6F8FD', borderWidth: 1, borderColor: '#DAE2F0' },
   selected: { backgroundColor: '#E8F0FF', borderColor: '#204B8F' },
   langText: { fontSize: 13, fontWeight: '600', color: '#17386E' },

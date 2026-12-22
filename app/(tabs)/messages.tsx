@@ -1,3 +1,5 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
+import { FieldAction, ChoiceSheet } from '@/components/FieldAction, ChoiceSheets';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput,
   Platform, Alert, Modal, TouchableWithoutFeedback, FlatList,
@@ -161,7 +163,13 @@ function ChannelItem({ channel, lastMsg, unread, isPinned, currentUserName, labe
 }
 
 export default function MessagesTabScreen() {
+  const { user } = useAuth();
+  return user?.role === 'super_admin' ? <SuperAdminMessagingHub /> : <MessageList />;
+}
+
+function MessageList() {
   const { t, i18n } = useTranslation();
+  const bottomInset = useBottomNavigationInset();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const {
@@ -170,7 +178,8 @@ export default function MessagesTabScreen() {
     pinnedChannelIds, pinChannel, unpinChannel, maxPinnedChannels,
     removeCustomChannel, removeGroupChannel, updateCustomChannel, hideDmChannel,
   } = useApp();
-  const { user, permissions } = useAuth();
+  const { user } = useAuth();
+  const [creating, setCreating] = useState(false);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
   const [companySearch, setCompanySearch] = useState('');
@@ -184,9 +193,6 @@ export default function MessagesTabScreen() {
   const [editChannel, setEditChannel] = useState<Channel | null>(null);
   const topPad = insets.top;
 
-  if (user?.role === 'super_admin') {
-    return <SuperAdminMessagingHub />;
-  }
 
   const totalUnread = Object.values(unreadByChannel).reduce((a, b) => a + b, 0);
   const collationLocale = i18n.language?.startsWith('en') ? 'en' : i18n.language?.startsWith('es') ? 'es' : 'fr';
@@ -723,15 +729,6 @@ export default function MessagesTabScreen() {
               <Text style={styles.subtitle}>{t('messages.unread', { count: totalUnread })}</Text>
             )}
           </View>
-          <TouchableOpacity style={styles.headerBtn} onPress={() => setShowNewDM(true)}>
-            <Ionicons name="chatbubble-ellipses-outline" size={20} color={C.primary} />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.headerBtn} onPress={() => setShowNewGroup(true)}>
-            <Ionicons name="people-outline" size={20} color={C.primary} />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.headerBtn} onPress={() => setShowNewChannel(true)}>
-            <Ionicons name="add-circle-outline" size={22} color={C.primary} />
-          </TouchableOpacity>
         </View>
         <View style={styles.searchWrap}>
           <Ionicons name="search-outline" size={16} color={C.textMuted} />
@@ -866,9 +863,9 @@ export default function MessagesTabScreen() {
             {showBuilding && renderSection(t('messages.chantierChannels'), buildingChannels)}
             {showCompanySummary && renderCompanySummarySection()}
             {showCompanyInbox && renderCompanyInboxSection()}
-            {showTeam && renderSection(t('messages.customChannels'), customChannels, () => setShowNewChannel(true), t('messages.new'))}
-            {showTeam && renderSection(t('messages.groups'), groupChannels, () => setShowNewGroup(true), t('messages.new'))}
-            {showTeam && renderSection(t('messages.directMessages'), dmChannels, () => setShowNewDM(true), t('messages.newDm'))}
+            {showTeam && renderSection(t('messages.customChannels'), customChannels)}
+            {showTeam && renderSection(t('messages.groups'), groupChannels)}
+            {showTeam && renderSection(t('messages.directMessages'), dmChannels)}
 
             {isSearching && globalSearchResults.length > 0 && (
               <>
@@ -918,33 +915,6 @@ export default function MessagesTabScreen() {
               </View>
             )}
 
-            {!search.trim() && filter === 'all' && (
-              <View style={styles.quickActions}>
-                <TouchableOpacity style={styles.quickBtn} onPress={() => setShowNewChannel(true)}>
-                  <View style={[styles.quickBtnIcon, { backgroundColor: C.primary + '20' }]}>
-                    <Ionicons name="add-circle" size={22} color={C.primary} />
-                  </View>
-                  <Text style={styles.quickBtnText}>{t('messages.createChannel')}</Text>
-                  <Ionicons name="chevron-forward" size={16} color={C.textMuted} />
-                </TouchableOpacity>
-                <View style={styles.divider} />
-                <TouchableOpacity style={styles.quickBtn} onPress={() => setShowNewGroup(true)}>
-                  <View style={[styles.quickBtnIcon, { backgroundColor: '#7C3AED' + '20' }]}>
-                    <Ionicons name="people-circle" size={22} color="#7C3AED" />
-                  </View>
-                  <Text style={styles.quickBtnText}>{t('messages.createGroup')}</Text>
-                  <Ionicons name="chevron-forward" size={16} color={C.textMuted} />
-                </TouchableOpacity>
-                <View style={styles.divider} />
-                <TouchableOpacity style={styles.quickBtn} onPress={() => setShowNewDM(true)}>
-                  <View style={[styles.quickBtnIcon, { backgroundColor: '#EC4899' + '20' }]}>
-                    <Ionicons name="chatbubble-ellipses" size={22} color="#EC4899" />
-                  </View>
-                  <Text style={styles.quickBtnText}>{t('messages.directMessage')}</Text>
-                  <Ionicons name="chevron-forward" size={16} color={C.textMuted} />
-                </TouchableOpacity>
-              </View>
-            )}
           </View>
       </ScrollView>
 
@@ -958,7 +928,7 @@ export default function MessagesTabScreen() {
           <TouchableWithoutFeedback onPress={() => setCompanyDirectoryVisible(false)}>
             <View style={styles.companyDirectoryBackdrop} />
           </TouchableWithoutFeedback>
-          <View style={[styles.companyDirectorySheet, { paddingBottom: insets.bottom + 12 }]}>
+          <View style={[styles.companyDirectorySheet, { paddingBottom: bottomInset + 12 }]}>
             <View style={styles.companyDirectoryHandle} />
             <View style={styles.companyDirectoryHeader}>
               <View style={styles.pinnedSectionTitle}>
@@ -1057,7 +1027,7 @@ export default function MessagesTabScreen() {
         <TouchableWithoutFeedback onPress={() => setActionSheet(null)}>
           <View style={styles.overlay}>
             <TouchableWithoutFeedback>
-              <View style={[styles.sheet, { paddingBottom: insets.bottom + 20 }]}>
+              <View style={[styles.sheet, { paddingBottom: bottomInset + 20 }]}>
                 {actionSheet && (
                   <>
                     <View style={styles.sheetHeader}>
@@ -1164,15 +1134,13 @@ export default function MessagesTabScreen() {
         </TouchableWithoutFeedback>
       </Modal>
 
-      {permissions.canCreate && (
-        <TouchableOpacity
-          style={styles.fab}
-          onPress={() => setShowNewChannel(true)}
-          activeOpacity={0.85}
-        >
-          <Ionicons name="add" size={26} color="#fff" />
-        </TouchableOpacity>
-      )}
+      <FieldAction label={t('messages.new')} onPress={() => setCreating(true)} />
+      <ChoiceSheet visible={creating} title={t('messages.new')} onClose={() => setCreating(false)}
+        choices={[
+          { icon: 'chatbubble-ellipses-outline', label: t('messages.directMessage'), onPress: () => setShowNewDM(true) },
+          { icon: 'people-outline', label: t('messages.createGroup'), onPress: () => setShowNewGroup(true) },
+          { icon: 'add-circle-outline', label: t('messages.createChannel'), onPress: () => setShowNewChannel(true) },
+        ]} />
     </View>
   );
 }
@@ -1185,7 +1153,6 @@ const styles = StyleSheet.create({
     backgroundColor: C.surface,
   },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },
-  headerBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: C.primaryBg, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: 22, fontFamily: 'Inter_700Bold', color: C.text },
   subtitle: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.primary, marginTop: 1 },
   searchWrap: {
@@ -1407,7 +1374,7 @@ const styles = StyleSheet.create({
     padding: 22,
     alignItems: 'center',
   },
-  content: { padding: 16, paddingBottom: 40 },
+  content: { padding: 16, paddingBottom: 124 },
   sectionHeader: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     marginBottom: 8, marginTop: 4,
@@ -1477,13 +1444,6 @@ const styles = StyleSheet.create({
   globalResultContent: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textSub, marginTop: 2, lineHeight: 17 },
   empty: { alignItems: 'center', paddingTop: 40, gap: 10 },
   emptyText: { fontSize: 14, fontFamily: 'Inter_400Regular', color: C.textMuted },
-  quickActions: {
-    backgroundColor: C.surface, borderRadius: 14, borderWidth: 1,
-    borderColor: C.border, overflow: 'hidden', marginBottom: 20,
-  },
-  quickBtn: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16 },
-  quickBtnIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  quickBtnText: { flex: 1, fontSize: 14, fontFamily: 'Inter_500Medium', color: C.text },
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end' },
   sheet: { backgroundColor: C.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20, paddingBottom: 36 },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 16 },
@@ -1506,22 +1466,5 @@ const styles = StyleSheet.create({
   demoBannerText: {
     flex: 1, fontSize: 12, fontFamily: 'Inter_400Regular',
     color: C.waiting, lineHeight: 17,
-  },
-  fab: {
-    position: 'absolute',
-    bottom: Platform.OS === 'web' ? 104 : 80,
-    right: 18,
-    zIndex: 100,
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: C.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    elevation: 6,
-    ...Platform.select({
-      web: { boxShadow: '0px 4px 16px rgba(0,48,130,0.30)' } as any,
-      default: { shadowColor: C.primary, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.35, shadowRadius: 10 },
-    }),
   },
 });

@@ -45,6 +45,7 @@
 }
 
 .toolbar button:first-of-type, .toolbar button:last-child { font-size: 1.25rem; }
+@media (pointer: coarse) { .toolbar button { min-width: 48px; min-height: 48px; } }
 .toolbar button:disabled { opacity: 0.45; cursor: default; }
 .locator button:focus-visible { outline: 3px solid #2563eb; outline-offset: -3px; }
 

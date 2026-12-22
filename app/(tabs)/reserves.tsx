@@ -5,7 +5,7 @@ import { getReserveCompanyNames } from '@/lib/planPinColor';
 import {
   View, Text, StyleSheet, FlatList, SectionList, TouchableOpacity, TextInput,
   Platform, ScrollView, Modal, ActivityIndicator, useWindowDimensions,
-  Image, Alert, Share, Animated, RefreshControl,
+  Image, Alert, Share, RefreshControl,
   SafeAreaView, Pressable, KeyboardAvoidingView,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
@@ -26,6 +26,8 @@ import ReportPicker from '@/components/ReportPicker';
 import type { PickerProps, ReportSnapshot } from '@/lib/reportPicker';
 import { Reserve, ReserveStatus, ReservePriority, ReserveKind, SitePlan as SitePlanType } from '@/constants/types';
 import ReserveCard from '@/components/ReserveCard';
+import ReserveCreateButton from '@/components/ReserveCreateButton';
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import DateInput from '@/components/DateInput';
 import DictationTextInput from '@/components/DictationTextInput';
 import { isOverdue, isDueSoon, formatDate, genReserveId, compareLevels, validateDeadline } from '@/lib/reserveUtils';
@@ -357,20 +359,18 @@ export default function ReservesScreen() {
   const topPad = insets.top;
   const { width, height: windowHeight } = useWindowDimensions();
   const isWideScreen = width >= 768;
-  const filterSheetBottomGap = Math.max(insets.bottom, Platform.OS === 'android' ? 56 : 8);
-  const filterFooterBottomPadding = Platform.OS === 'android'
-    ? Math.max(insets.bottom, 30)
-    : Math.max(insets.bottom + 14, 28);
-  const filterSheetHeight = Math.min(
-    windowHeight - filterSheetBottomGap,
-    Math.max(420, windowHeight - topPad - filterSheetBottomGap - 8),
-  );
-  const assistantSheetBottomGap = Math.max(insets.bottom, Platform.OS === 'android' ? 56 : 8);
-  const assistantSheetHeight = Math.min(
-    windowHeight - assistantSheetBottomGap,
-    Math.max(420, windowHeight - topPad - assistantSheetBottomGap - 8),
-  );
-  const assistantSheetBottomPadding = Platform.OS === 'android' ? 14 : Math.max(insets.bottom, 16);
+  const bottomInset = useBottomNavigationInset();
+  // The tablet layout replaces the bottom tabs with a sidebar. Reserve the
+  // navigation inset once on the parent, including batch actions and detail.
+  const listInsets = {
+    marginBottom: isWideScreen ? bottomInset : 0,
+    marginLeft: isWideScreen ? 0 : insets.left,
+    marginRight: insets.right,
+  };
+  // One safe area per sheet. Only the footer owns the bottom spacing.
+  const sheetInsets = { paddingLeft: insets.left, paddingRight: insets.right };
+  const sheetBottom = bottomInset + 12;
+  const sheetHeight = Math.max(0, windowHeight - topPad - 8);
   const [selectedReserveId, setSelectedReserveId] = useState<string | null>(null);
   const [nearDeadlineOnly, setNearDeadlineOnly] = useState(false);
 
@@ -399,8 +399,6 @@ export default function ReservesScreen() {
 
   const [flashId, setFlashId] = useState<string | null>(null);
 
-  const [fabOpen, setFabOpen] = useState(false);
-  const fabAnim = useRef(new Animated.Value(0)).current;
   const [refreshing, setRefreshing] = useState(false);
 
   const onRefresh = useCallback(async () => {
@@ -408,15 +406,7 @@ export default function ReservesScreen() {
     try { await Promise.resolve(reload()); } finally { setRefreshing(false); }
   }, [reload]);
 
-  function toggleFab() {
-    const toValue = fabOpen ? 0 : 1;
-    Animated.spring(fabAnim, { toValue, useNativeDriver: true, tension: 60, friction: 10 }).start();
-    setFabOpen(v => !v);
-  }
-
   async function handleQuickPhoto() {
-    setFabOpen(false);
-    Animated.spring(fabAnim, { toValue: 0, useNativeDriver: true, tension: 60, friction: 10 }).start();
     if (Platform.OS === 'web') {
       router.push('/reserve/new' as any);
       return;
@@ -1097,11 +1087,6 @@ export default function ReservesScreen() {
     setSelectedIds(new Set(filtered.map(r => r.id)));
   }, [filtered]);
 
-  const closeFabMenu = useCallback(() => {
-    setFabOpen(false);
-    Animated.spring(fabAnim, { toValue: 0, useNativeDriver: true, tension: 60, friction: 10 }).start();
-  }, [fabAnim]);
-
   function openPdfExportModal() {
     if (permissions.canExport && !showTrash && exportBase.length && !submittingReport.current) {
       setPdfExportModalVisible(true);
@@ -1156,6 +1141,34 @@ export default function ReservesScreen() {
     setSelectedIds(new Set());
     Alert.alert(t('reservesScreen.batch.updatedTitle'), t('reservesScreen.batch.updatedMessage', { count: ids.length }));
   }, [selectedIds, batchAction, batchStatus, batchCompany, batchDeadline, batchUpdateReserves, deleteReserve, t, user]);
+
+  // Keep the live counts while previewing filters. Back or close restores
+  // the exact state at opening, including archive/trash and deadline shortcuts.
+  const restoreFilters = useRef<(() => void) | null>(null);
+  function openFilters() {
+    restoreFilters.current = () => {
+      setBuildingFilter(buildingFilter);
+      setPriorityFilter(priorityFilter);
+      setCompanyFilter(companyFilter);
+      setZoneFilter(zoneFilter);
+      setLevelFilter(levelFilter);
+      setKindFilter(kindFilter);
+      setLotFilter(lotFilter);
+      setStatusFilter(statusFilter);
+      setEnterpriseFilter(enterpriseFilter);
+      setShowArchived(showArchived);
+      setShowTrash(showTrash);
+      setNearDeadlineOnly(nearDeadlineOnly);
+      setPinFilter(pinFilter);
+    };
+    setFilterModalVisible(true);
+  }
+
+  function closeFilters(apply: boolean) {
+    if (!apply) restoreFilters.current?.();
+    restoreFilters.current = null;
+    setFilterModalVisible(false);
+  }
 
   function resetAllFilters() {
     setBuildingFilter('all');
@@ -1371,12 +1384,14 @@ export default function ReservesScreen() {
         {isSelectMode && !showTrash && (
           <TouchableOpacity
             onPress={() => toggleId(item.id)}
-            style={[styles.checkbox, selectedIds.has(item.id) && styles.checkboxChecked]}
+            style={styles.checkTarget}
             accessibilityRole="checkbox"
             accessibilityLabel={t('reservesScreen.accessibility.selectReserve', { id: item.id })}
             accessibilityState={{ checked: selectedIds.has(item.id) }}
           >
-            {selectedIds.has(item.id) && <Ionicons name="checkmark" size={14} color="#fff" />}
+            <View style={[styles.checkbox, selectedIds.has(item.id) && styles.checkboxChecked]}>
+              {selectedIds.has(item.id) && <Ionicons name="checkmark" size={16} color="#fff" />}
+            </View>
           </TouchableOpacity>
         )}
         <View style={{ flex: 1 }}>
@@ -1389,11 +1404,12 @@ export default function ReservesScreen() {
               }
               isSelectMode ? toggleId(r.id) : (isWideScreen ? setSelectedReserveId(r.id === selectedReserveId ? null : r.id) : router.push(`/reserve/${r.id}` as any));
             }}
-            onLongPress={!showTrash && permissions.canEdit ? handleContextMenu : undefined}
-            onSwipeRight={!showTrash && permissions.canEdit ? handleQuickStatusChange : undefined}
-            onSwipeLeft={!showTrash && permissions.canEdit ? handleSwipeLeft : undefined}
+            onLongPress={!showTrash && !isSelectMode && permissions.canEdit ? handleContextMenu : undefined}
+            onSwipeRight={!showTrash && !isSelectMode && permissions.canEdit ? handleQuickStatusChange : undefined}
+            onSwipeLeft={!showTrash && !isSelectMode && permissions.canEdit ? handleSwipeLeft : undefined}
             selected={item.id === selectedReserveId}
             isFlashed={item.id === flashId}
+            selectionMode={isSelectMode || showTrash}
             hasPlansAvailable={hasPlansAvailable}
             showEnterpriseTracking={canTrackEnterpriseWorkflow}
             onRequestPin={canPinReserves && !showTrash && !isSelectMode ? r => setPinSheetReserve(r) : undefined}
@@ -1429,6 +1445,19 @@ export default function ReservesScreen() {
     );
   };
 
+  const createButton = (
+    <ReserveCreateButton
+      canCreate={!!permissions.canCreate && !isLoading}
+      isSelectMode={isSelectMode}
+      showTrash={showTrash}
+      empty={chantierReserves.length === 0}
+      hasPlans={activeSitePlans.length > 0}
+      onQuickPhoto={handleQuickPhoto}
+      onFromPlan={() => router.push({ pathname: '/(tabs)/plans', params: { createReserve: '1' } } as any)}
+      onFullForm={() => router.push('/reserve/new' as any)}
+    />
+  );
+
   const listEmpty = (
     <View style={styles.empty}>
       <View style={styles.emptyIcon}>
@@ -1441,22 +1470,11 @@ export default function ReservesScreen() {
       <Text style={styles.emptyText}>
         {showTrash ? t('reservesScreen.trash.emptyTitle') : chantierReserves.length === 0 ? t('reservesScreen.empty.noReserve') : t('reservesScreen.empty.noResult')}
       </Text>
-      <Text style={styles.emptyHint}>
-        {showTrash
-          ? t('reservesScreen.trash.emptyHint')
-          : chantierReserves.length === 0
-          ? t('reservesScreen.empty.createReserve')
-          : t('reservesScreen.empty.resetFilters')}
-      </Text>
-      {!showTrash && chantierReserves.length === 0 && permissions.canCreate && (
-        <TouchableOpacity
-          style={styles.emptyBtn}
-          onPress={toggleFab}
-        >
-          <Ionicons name="add-circle-outline" size={16} color="#fff" />
-          <Text style={styles.emptyBtnText}>{t('reservesScreen.empty.createReserve')}</Text>
-        </TouchableOpacity>
-      )}
+      {showTrash || chantierReserves.length > 0 ? (
+        <Text style={styles.emptyHint}>
+          {showTrash ? t('reservesScreen.trash.emptyHint') : t('reservesScreen.empty.resetFilters')}
+        </Text>
+      ) : createButton}
       {!showTrash && chantierReserves.length > 0 && (
         <TouchableOpacity style={styles.emptyBtnSecondary} onPress={resetAllFilters}>
           <Text style={styles.emptyBtnSecondaryText}>{t('reservesScreen.empty.resetFilters')}</Text>
@@ -1475,7 +1493,7 @@ export default function ReservesScreen() {
 
   if (!isLoading && !activeChantierId) {
     return (
-      <View style={styles.container}>
+      <View style={[styles.container, listInsets]}>
         <View style={[styles.header, { paddingTop: topPad + 12 }]}>
           <Text style={styles.title}>{t('reservesScreen.title')}</Text>
         </View>
@@ -1530,9 +1548,251 @@ export default function ReservesScreen() {
     );
   }
 
+  // Banners used to consume the entire viewport on short phones and sites
+  // with multiple alerts. Keep them reachable at the start of each list.
+  const listSummary = (
+    <View>
+      {chantierReserves.length > 0 && !isLoading && !headerCompact && (
+        <View style={styles.progressBanner}>
+          <View style={styles.progressTextRow}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+              <Ionicons name="checkmark-circle-outline" size={13} color={C.closed} />
+              <Text style={styles.progressLabel}>
+                <Text style={{ fontFamily: 'Inter_700Bold', color: C.closed }}>{closedCount}</Text>
+                <Text style={{ color: C.textSub }}>{t('reservesScreen.progressLifted', { total: chantierReserves.length })}</Text>
+              </Text>
+            </View>
+            <Text style={[
+              styles.progressPct,
+              { color: progressPct >= 75 ? C.closed : progressPct >= 40 ? C.inProgress : C.open },
+            ]}>
+              {progressPct} %
+            </Text>
+          </View>
+          <View style={styles.progressTrack}>
+            <View style={[
+              styles.progressFill,
+              {
+                width: `${progressPct}%` as any,
+                backgroundColor: progressPct >= 75 ? C.closed : progressPct >= 40 ? C.inProgress : C.open,
+              },
+            ]} />
+          </View>
+        </View>
+      )}
+
+      {showEnterpriseWorkflowSummary && (
+        <View style={styles.workflowSummaryBar}>
+          <View style={styles.workflowSummaryTitle}>
+            <Ionicons name="business-outline" size={13} color={C.primary} />
+            <Text style={styles.workflowSummaryTitleText}>{t('reservesScreen.enterpriseTracking')}</Text>
+          </View>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <View style={styles.workflowSummaryChips}>
+              {(enterpriseWorkflowStats.needs_validation > 0 || enterpriseFilter === 'needs_validation') && (
+                <TouchableOpacity
+                  style={[
+                    styles.workflowSummaryChip,
+                    enterpriseFilter === 'needs_validation' && { borderColor: C.verification, backgroundColor: C.verificationBg },
+                  ]}
+                  onPress={() => setEnterpriseFilter(enterpriseFilter === 'needs_validation' ? 'all' : 'needs_validation')}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: enterpriseFilter === 'needs_validation' }}
+                >
+                  <Ionicons name="shield-checkmark-outline" size={11} color={C.verification} />
+                  <Text style={[styles.workflowSummaryChipText, { color: C.verification }]}>
+                    {t('reservesScreen.needsValidation', { count: enterpriseWorkflowStats.needs_validation })}
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {(enterpriseWorkflowStats.ack_missing > 0 || enterpriseFilter === 'ack_missing') && (
+                <TouchableOpacity
+                  style={[
+                    styles.workflowSummaryChip,
+                    enterpriseFilter === 'ack_missing' && { borderColor: '#B45309', backgroundColor: '#FFFBEB' },
+                  ]}
+                  onPress={() => setEnterpriseFilter(enterpriseFilter === 'ack_missing' ? 'all' : 'ack_missing')}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: enterpriseFilter === 'ack_missing' }}
+                >
+                  <Ionicons name="mail-unread-outline" size={11} color="#B45309" />
+                  <Text style={[styles.workflowSummaryChipText, { color: '#B45309' }]}>
+                    {t('reservesScreen.ackMissing', { count: enterpriseWorkflowStats.ack_missing })}
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {enterpriseFilter !== 'all' && enterpriseFilter !== 'needs_validation' && enterpriseFilter !== 'ack_missing' && (
+                <TouchableOpacity
+                  style={[styles.workflowSummaryChip, { borderColor: activeEnterpriseWorkflowFilter.color, backgroundColor: activeEnterpriseWorkflowFilter.color + '10' }]}
+                  onPress={() => setEnterpriseFilter('all')}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: true }}
+                >
+                  <Ionicons name={activeEnterpriseWorkflowFilter.icon as any} size={11} color={activeEnterpriseWorkflowFilter.color} />
+                  <Text style={[styles.workflowSummaryChipText, { color: activeEnterpriseWorkflowFilter.color }]}>
+                    {t(activeEnterpriseWorkflowFilter.labelKey)}
+                  </Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={styles.workflowSummaryMore}
+                onPress={openFilters}
+                accessibilityRole="button"
+                accessibilityLabel={t('reservesScreen.accessibility.allEnterpriseFilters')}
+              >
+                <Text style={styles.workflowSummaryMoreText}>{t('reservesScreen.allPlural')}</Text>
+              </TouchableOpacity>
+            </View>
+          </ScrollView>
+        </View>
+      )}
+
+      {(archivedCount > 0 || showArchived) && (
+        <TouchableOpacity
+          style={[styles.archiveBanner, showArchived && styles.archiveBannerActive]}
+          onPress={() => {
+            const next = !showArchived;
+            setShowArchived(next);
+            if (next) setShowTrash(false);
+            if (next) {
+              setStatusFilter('all');
+              setEnterpriseFilter('all');
+              setNearDeadlineOnly(false);
+            }
+          }}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel={
+            showArchived
+              ? t('reservesScreen.archivedView')
+              : t('reservesScreen.archivedBanner', { count: archivedCount })
+          }
+        >
+          <Ionicons name={showArchived ? 'archive' : 'archive-outline'} size={14} color="#6B7280" />
+          <Text style={styles.archiveBannerText}>
+            {showArchived ? (
+              <>
+                <Text style={{ fontFamily: 'Inter_700Bold', color: '#6B7280' }}>{t('reservesScreen.archivedView')}</Text>
+                {' — '}
+                {t('reservesScreen.archivedViewText', { count: archivedCount })}
+              </>
+            ) : (
+              <>
+                <Text style={{ fontFamily: 'Inter_700Bold', color: '#6B7280' }}>{archivedCount}</Text>
+                {' '}
+                {t('reservesScreen.archivedBanner', { count: archivedCount }).replace(String(archivedCount), '').trim()}
+              </>
+            )}
+          </Text>
+          <Ionicons name={showArchived ? 'close-circle' : 'chevron-forward'} size={13} color="#6B7280" />
+        </TouchableOpacity>
+      )}
+
+      {(trashCount > 0 || showTrash) && permissions.canEdit && (
+        <TouchableOpacity
+          style={[styles.archiveBanner, showTrash && styles.trashBannerActive]}
+          onPress={() => {
+            const next = !showTrash;
+            setShowTrash(next);
+            if (next) {
+              setShowArchived(false);
+              setStatusFilter('all');
+              setEnterpriseFilter('all');
+              setNearDeadlineOnly(false);
+              setIsSelectMode(false);
+              setSelectedIds(new Set());
+            }
+          }}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel={showTrash ? t('reservesScreen.trash.viewA11y') : t('reservesScreen.trash.countA11y', { count: trashCount })}
+        >
+          <Ionicons name={showTrash ? 'trash' : 'trash-outline'} size={14} color="#B45309" />
+          <Text style={[styles.archiveBannerText, styles.trashBannerText]}>
+            {showTrash ? (
+              <>
+                <Text style={{ fontFamily: 'Inter_700Bold', color: '#B45309' }}>{t('reservesScreen.trash.title')}</Text>
+                {' — '}
+                {t('reservesScreen.trash.recoverable', { count: trashCount })}
+              </>
+            ) : (
+              <>
+                <Text style={{ fontFamily: 'Inter_700Bold', color: '#B45309' }}>{trashCount}</Text>
+                {' '}
+                {t('reservesScreen.trash.inTrash', { count: trashCount }).replace(String(trashCount), '').trim()}
+              </>
+            )}
+          </Text>
+          <Ionicons name={showTrash ? 'close-circle' : 'chevron-forward'} size={13} color="#B45309" />
+        </TouchableOpacity>
+      )}
+
+      {isSousTraitant && sousTraitantCompanyName && (
+        <View style={styles.stBanner}>
+          <Ionicons name="shield-checkmark-outline" size={13} color={C.primary} />
+          <Text style={styles.stBannerText}>
+            {t('reservesScreen.subcontractorScope', { company: sousTraitantCompanyName })}
+          </Text>
+        </View>
+      )}
+
+      {nearDeadlineReserves.length > 0 && !headerCompact && !showTrash && (
+        <TouchableOpacity
+          style={[styles.deadlineReminderBanner, nearDeadlineOnly && styles.deadlineReminderBannerActive]}
+          onPress={() => setNearDeadlineOnly(v => !v)}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel={t('reservesScreen.deadlineReminder', { count: nearDeadlineReserves.length })}
+        >
+          <Ionicons name="alarm-outline" size={14} color="#D97706" />
+          <Text style={styles.deadlineReminderText}>
+            <Text style={{ fontFamily: 'Inter_700Bold' }}>{t('reservesScreen.deadlineReminder', { count: nearDeadlineReserves.length })}</Text>
+            {nearDeadlineOnly ? t('reservesScreen.filterActive') : t('reservesScreen.see')}
+          </Text>
+          <Ionicons name={nearDeadlineOnly ? 'close-circle' : 'chevron-forward'} size={13} color="#D97706" />
+        </TouchableOpacity>
+      )}
+
+      {chantiers.length > 1 && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chantierBar}>
+          <TouchableOpacity
+            style={[styles.chantierChip, chantierFilter === 'all' && styles.chantierChipActive]}
+            onPress={() => setChantierFilter('all')}
+            accessibilityRole="button"
+            accessibilityLabel={t('reservesScreen.allProjects')}
+          >
+            <Ionicons name="layers-outline" size={11} color={chantierFilter === 'all' ? '#fff' : C.textSub} />
+            <Text style={[styles.chantierChipText, chantierFilter === 'all' && styles.chantierChipTextActive]}>
+              {t('reservesScreen.allProjects')}
+            </Text>
+          </TouchableOpacity>
+          {chantiers.map(c => (
+            <TouchableOpacity
+              key={c.id}
+              style={[styles.chantierChip, chantierFilter === c.id && styles.chantierChipActive]}
+              onPress={() => setChantierFilter(c.id)}
+              accessibilityRole="button"
+              accessibilityLabel={t('reservesScreen.accessibility.filterProject', { name: c.name })}
+            >
+              <View style={styles.chantierDot} />
+              <Text style={[styles.chantierChipText, chantierFilter === c.id && styles.chantierChipTextActive]} numberOfLines={1}>
+                {c.name}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      )}
+    </View>
+  );
+
   return (
-    <View style={styles.container}>
-      <View style={[styles.header, { paddingTop: topPad + 8 }]}>
+    <View style={[styles.container, listInsets]}>
+      <ScrollView
+        style={[styles.toolbar, { marginTop: topPad }]}
+        contentContainerStyle={[styles.header, { paddingTop: 8 }]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
         <View style={styles.headerRow}>
           <View style={{ flex: 1, minWidth: 0, marginRight: 8 }}>
             <Text style={styles.title} numberOfLines={1} ellipsizeMode="tail">{t('reservesScreen.title')}</Text>
@@ -1550,7 +1810,7 @@ export default function ReservesScreen() {
                 accessibilityRole="button"
                 accessibilityLabel={t('reservesScreen.actions')}
               >
-                <Ionicons name="ellipsis-horizontal" size={17} color={C.primary} />
+                <Ionicons name="ellipsis-horizontal" size={22} color={C.primary} />
                 {currentMissingDescriptionCount > 0 && canUseReserveAssistant && (
                   <View style={styles.headerActionsBadge}>
                     <Text style={styles.headerActionsBadgeText}>{currentMissingDescriptionCount > 9 ? '9+' : currentMissingDescriptionCount}</Text>
@@ -1563,254 +1823,23 @@ export default function ReservesScreen() {
 
         {!showTrash && isSelectMode && (
           <View style={styles.selectBar}>
-            <TouchableOpacity style={styles.selectBarBtn} onPress={selectAll} accessibilityLabel={t('reservesScreen.selectAll')}>
-              <Ionicons name="checkmark-done-outline" size={14} color={C.primary} />
+            <TouchableOpacity style={styles.selectBarBtn} onPress={selectAll} accessibilityRole="button"
+              accessibilityLabel={t('reservesScreen.selectAll')}>
               <Text style={styles.selectBarBtnText}>{t('reservesScreen.selectAll')}</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.selectBarBtn} onPress={() => setSelectedIds(new Set())} accessibilityLabel={t('reservesScreen.deselectAll')}>
-              <Ionicons name="close-outline" size={14} color={C.textSub} />
+            <TouchableOpacity style={styles.selectBarBtn} onPress={() => setSelectedIds(new Set())} accessibilityRole="button"
+              accessibilityLabel={t('reservesScreen.deselectAll')}>
               <Text style={styles.selectBarBtnText}>{t('reservesScreen.deselectAll')}</Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={[styles.selectBarBtn, styles.selectBarCancelBtn]}
+              style={styles.selectBarCancelBtn}
               onPress={() => { setIsSelectMode(false); setSelectedIds(new Set()); }}
+              accessibilityRole="button"
               accessibilityLabel={t('reservesScreen.cancelSelection')}
             >
-              <Ionicons name="close-circle-outline" size={14} color={C.open} />
-              <Text style={[styles.selectBarBtnText, { color: C.open }]}>{t('reservesScreen.cancelSelection')}</Text>
+              <Ionicons name="close" size={22} color={C.textSub} />
             </TouchableOpacity>
           </View>
-        )}
-
-        {chantierReserves.length > 0 && !isLoading && !headerCompact && (
-          <View style={styles.progressBanner}>
-            <View style={styles.progressTextRow}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                <Ionicons name="checkmark-circle-outline" size={13} color={C.closed} />
-                <Text style={styles.progressLabel}>
-                  <Text style={{ fontFamily: 'Inter_700Bold', color: C.closed }}>{closedCount}</Text>
-                  <Text style={{ color: C.textSub }}>{t('reservesScreen.progressLifted', { total: chantierReserves.length })}</Text>
-                </Text>
-              </View>
-              <Text style={[
-                styles.progressPct,
-                { color: progressPct >= 75 ? C.closed : progressPct >= 40 ? C.inProgress : C.open },
-              ]}>
-                {progressPct} %
-              </Text>
-            </View>
-            <View style={styles.progressTrack}>
-              <View style={[
-                styles.progressFill,
-                {
-                  width: `${progressPct}%` as any,
-                  backgroundColor: progressPct >= 75 ? C.closed : progressPct >= 40 ? C.inProgress : C.open,
-                },
-              ]} />
-            </View>
-          </View>
-        )}
-
-        {showEnterpriseWorkflowSummary && (
-          <View style={styles.workflowSummaryBar}>
-            <View style={styles.workflowSummaryTitle}>
-              <Ionicons name="business-outline" size={13} color={C.primary} />
-              <Text style={styles.workflowSummaryTitleText}>{t('reservesScreen.enterpriseTracking')}</Text>
-            </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <View style={styles.workflowSummaryChips}>
-                {(enterpriseWorkflowStats.needs_validation > 0 || enterpriseFilter === 'needs_validation') && (
-                  <TouchableOpacity
-                    style={[
-                      styles.workflowSummaryChip,
-                      enterpriseFilter === 'needs_validation' && { borderColor: C.verification, backgroundColor: C.verificationBg },
-                    ]}
-                    onPress={() => setEnterpriseFilter(enterpriseFilter === 'needs_validation' ? 'all' : 'needs_validation')}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: enterpriseFilter === 'needs_validation' }}
-                  >
-                    <Ionicons name="shield-checkmark-outline" size={11} color={C.verification} />
-                    <Text style={[styles.workflowSummaryChipText, { color: C.verification }]}>
-                      {t('reservesScreen.needsValidation', { count: enterpriseWorkflowStats.needs_validation })}
-                    </Text>
-                  </TouchableOpacity>
-                )}
-                {(enterpriseWorkflowStats.ack_missing > 0 || enterpriseFilter === 'ack_missing') && (
-                  <TouchableOpacity
-                    style={[
-                      styles.workflowSummaryChip,
-                      enterpriseFilter === 'ack_missing' && { borderColor: '#B45309', backgroundColor: '#FFFBEB' },
-                    ]}
-                    onPress={() => setEnterpriseFilter(enterpriseFilter === 'ack_missing' ? 'all' : 'ack_missing')}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: enterpriseFilter === 'ack_missing' }}
-                  >
-                    <Ionicons name="mail-unread-outline" size={11} color="#B45309" />
-                    <Text style={[styles.workflowSummaryChipText, { color: '#B45309' }]}>
-                      {t('reservesScreen.ackMissing', { count: enterpriseWorkflowStats.ack_missing })}
-                    </Text>
-                  </TouchableOpacity>
-                )}
-                {enterpriseFilter !== 'all' && enterpriseFilter !== 'needs_validation' && enterpriseFilter !== 'ack_missing' && (
-                  <TouchableOpacity
-                    style={[styles.workflowSummaryChip, { borderColor: activeEnterpriseWorkflowFilter.color, backgroundColor: activeEnterpriseWorkflowFilter.color + '10' }]}
-                    onPress={() => setEnterpriseFilter('all')}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: true }}
-                  >
-                    <Ionicons name={activeEnterpriseWorkflowFilter.icon as any} size={11} color={activeEnterpriseWorkflowFilter.color} />
-                    <Text style={[styles.workflowSummaryChipText, { color: activeEnterpriseWorkflowFilter.color }]}>
-                      {t(activeEnterpriseWorkflowFilter.labelKey)}
-                    </Text>
-                  </TouchableOpacity>
-                )}
-                <TouchableOpacity
-                  style={styles.workflowSummaryMore}
-                  onPress={() => setFilterModalVisible(true)}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('reservesScreen.accessibility.allEnterpriseFilters')}
-                >
-                  <Text style={styles.workflowSummaryMoreText}>{t('reservesScreen.allPlural')}</Text>
-                </TouchableOpacity>
-              </View>
-            </ScrollView>
-          </View>
-        )}
-
-        {(archivedCount > 0 || showArchived) && (
-          <TouchableOpacity
-            style={[styles.archiveBanner, showArchived && styles.archiveBannerActive]}
-            onPress={() => {
-              const next = !showArchived;
-              setShowArchived(next);
-              if (next) setShowTrash(false);
-              if (next) {
-                setStatusFilter('all');
-                setEnterpriseFilter('all');
-                setNearDeadlineOnly(false);
-              }
-            }}
-            activeOpacity={0.85}
-            accessibilityRole="button"
-            accessibilityLabel={
-              showArchived
-                ? t('reservesScreen.archivedView')
-                : t('reservesScreen.archivedBanner', { count: archivedCount })
-            }
-          >
-            <Ionicons name={showArchived ? 'archive' : 'archive-outline'} size={14} color="#6B7280" />
-            <Text style={styles.archiveBannerText}>
-              {showArchived ? (
-                <>
-                  <Text style={{ fontFamily: 'Inter_700Bold', color: '#6B7280' }}>{t('reservesScreen.archivedView')}</Text>
-                  {' — '}
-                  {t('reservesScreen.archivedViewText', { count: archivedCount })}
-                </>
-              ) : (
-                <>
-                  <Text style={{ fontFamily: 'Inter_700Bold', color: '#6B7280' }}>{archivedCount}</Text>
-                  {' '}
-                  {t('reservesScreen.archivedBanner', { count: archivedCount }).replace(String(archivedCount), '').trim()}
-                </>
-              )}
-            </Text>
-            <Ionicons name={showArchived ? 'close-circle' : 'chevron-forward'} size={13} color="#6B7280" />
-          </TouchableOpacity>
-        )}
-
-        {(trashCount > 0 || showTrash) && permissions.canEdit && (
-          <TouchableOpacity
-            style={[styles.archiveBanner, showTrash && styles.trashBannerActive]}
-            onPress={() => {
-              const next = !showTrash;
-              setShowTrash(next);
-              if (next) {
-                setShowArchived(false);
-                setStatusFilter('all');
-                setEnterpriseFilter('all');
-                setNearDeadlineOnly(false);
-                setIsSelectMode(false);
-                setSelectedIds(new Set());
-              }
-            }}
-            activeOpacity={0.85}
-            accessibilityRole="button"
-            accessibilityLabel={showTrash ? t('reservesScreen.trash.viewA11y') : t('reservesScreen.trash.countA11y', { count: trashCount })}
-          >
-            <Ionicons name={showTrash ? 'trash' : 'trash-outline'} size={14} color="#B45309" />
-            <Text style={[styles.archiveBannerText, styles.trashBannerText]}>
-              {showTrash ? (
-                <>
-                  <Text style={{ fontFamily: 'Inter_700Bold', color: '#B45309' }}>{t('reservesScreen.trash.title')}</Text>
-                  {' — '}
-                  {t('reservesScreen.trash.recoverable', { count: trashCount })}
-                </>
-              ) : (
-                <>
-                  <Text style={{ fontFamily: 'Inter_700Bold', color: '#B45309' }}>{trashCount}</Text>
-                  {' '}
-                  {t('reservesScreen.trash.inTrash', { count: trashCount }).replace(String(trashCount), '').trim()}
-                </>
-              )}
-            </Text>
-            <Ionicons name={showTrash ? 'close-circle' : 'chevron-forward'} size={13} color="#B45309" />
-          </TouchableOpacity>
-        )}
-
-        {isSousTraitant && sousTraitantCompanyName && (
-          <View style={styles.stBanner}>
-            <Ionicons name="shield-checkmark-outline" size={13} color={C.primary} />
-            <Text style={styles.stBannerText}>
-              {t('reservesScreen.subcontractorScope', { company: sousTraitantCompanyName })}
-            </Text>
-          </View>
-        )}
-
-        {nearDeadlineReserves.length > 0 && !headerCompact && !showTrash && (
-          <TouchableOpacity
-            style={[styles.deadlineReminderBanner, nearDeadlineOnly && styles.deadlineReminderBannerActive]}
-            onPress={() => setNearDeadlineOnly(v => !v)}
-            activeOpacity={0.85}
-            accessibilityRole="button"
-            accessibilityLabel={t('reservesScreen.deadlineReminder', { count: nearDeadlineReserves.length })}
-          >
-            <Ionicons name="alarm-outline" size={14} color="#D97706" />
-            <Text style={styles.deadlineReminderText}>
-              <Text style={{ fontFamily: 'Inter_700Bold' }}>{t('reservesScreen.deadlineReminder', { count: nearDeadlineReserves.length })}</Text>
-              {nearDeadlineOnly ? t('reservesScreen.filterActive') : t('reservesScreen.see')}
-            </Text>
-            <Ionicons name={nearDeadlineOnly ? 'close-circle' : 'chevron-forward'} size={13} color="#D97706" />
-          </TouchableOpacity>
-        )}
-
-        {chantiers.length > 1 && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chantierBar}>
-            <TouchableOpacity
-              style={[styles.chantierChip, chantierFilter === 'all' && styles.chantierChipActive]}
-              onPress={() => setChantierFilter('all')}
-              accessibilityRole="button"
-              accessibilityLabel={t('reservesScreen.allProjects')}
-            >
-              <Ionicons name="layers-outline" size={11} color={chantierFilter === 'all' ? '#fff' : C.textSub} />
-              <Text style={[styles.chantierChipText, chantierFilter === 'all' && styles.chantierChipTextActive]}>
-                {t('reservesScreen.allProjects')}
-              </Text>
-            </TouchableOpacity>
-            {chantiers.map(c => (
-              <TouchableOpacity
-                key={c.id}
-                style={[styles.chantierChip, chantierFilter === c.id && styles.chantierChipActive]}
-                onPress={() => setChantierFilter(c.id)}
-                accessibilityRole="button"
-                accessibilityLabel={t('reservesScreen.accessibility.filterProject', { name: c.name })}
-              >
-                <View style={styles.chantierDot} />
-                <Text style={[styles.chantierChipText, chantierFilter === c.id && styles.chantierChipTextActive]} numberOfLines={1}>
-                  {c.name}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
         )}
 
         <View style={styles.searchWrap}>
@@ -1824,7 +1853,7 @@ export default function ReservesScreen() {
             accessibilityLabel={t('reservesScreen.searchAccessibility')}
           />
           {search.length > 0 && (
-            <TouchableOpacity onPress={() => setSearch('')} accessibilityLabel={t('reservesScreen.clearSearch')}>
+            <TouchableOpacity style={styles.checkTarget} accessibilityRole="button" onPress={() => setSearch('')} accessibilityLabel={t('reservesScreen.clearSearch')}>
               <Ionicons name="close-circle" size={16} color={C.textMuted} />
             </TouchableOpacity>
           )}
@@ -1833,7 +1862,7 @@ export default function ReservesScreen() {
         {/* Status filter row */}
         <View style={styles.toolRow}>
           <View style={styles.filterScrollContainer}>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               {statusFilters.map(f => {
                 const isActive = !showArchived && !showTrash && statusFilter === f.key;
                 const isOverdueChip = f.key === 'overdue';
@@ -1865,11 +1894,11 @@ export default function ReservesScreen() {
 
           <TouchableOpacity
             style={[styles.toolBtn, activeFilterCount > 0 && styles.toolBtnActive]}
-            onPress={() => setFilterModalVisible(true)}
+            onPress={openFilters}
             accessibilityRole="button"
             accessibilityLabel={t('reservesScreen.filterButtonAccessibility', { count: activeFilterCount })}
           >
-            <Ionicons name="options-outline" size={15} color={activeFilterCount > 0 ? C.primary : C.textSub} />
+            <Ionicons name="options-outline" size={20} color={activeFilterCount > 0 ? C.primary : C.textSub} />
             {activeFilterCount > 0 && (
               <View style={styles.filterBadge}>
                 <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
@@ -1883,7 +1912,7 @@ export default function ReservesScreen() {
             accessibilityRole="button"
             accessibilityLabel={t('reservesScreen.sort')}
           >
-            <Ionicons name="swap-vertical-outline" size={15} color={isSortActive ? C.primary : C.textSub} />
+            <Ionicons name="swap-vertical-outline" size={20} color={isSortActive ? C.primary : C.textSub} />
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -1892,11 +1921,11 @@ export default function ReservesScreen() {
             accessibilityRole="button"
             accessibilityLabel={t('reservesScreen.accessibility.displayMode', { mode: VIEW_MODE_LABELS[viewMode] })}
           >
-            <Ionicons name={VIEW_MODE_ICONS[viewMode] as any} size={15} color={viewMode !== 'list' ? C.primary : C.textSub} />
+            <Ionicons name={VIEW_MODE_ICONS[viewMode] as any} size={20} color={viewMode !== 'list' ? C.primary : C.textSub} />
           </TouchableOpacity>
         </View>
 
-      </View>
+      </ScrollView>
 
       {isWideScreen ? (
         <View style={styles.splitRow}>
@@ -1912,7 +1941,8 @@ export default function ReservesScreen() {
                 stickySectionHeadersEnabled
                 contentContainerStyle={styles.listNarrow}
                 showsVerticalScrollIndicator={false}
-                ListEmptyComponent={() => listEmpty}
+                ListHeaderComponent={listSummary}
+                ListEmptyComponent={listEmpty}
                 refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} colors={[C.primary]} />}
               />
             ) : (
@@ -1922,10 +1952,12 @@ export default function ReservesScreen() {
                 renderItem={({ item }) => renderCard(item)}
                 contentContainerStyle={styles.listNarrow}
                 showsVerticalScrollIndicator={false}
-                ListEmptyComponent={() => listEmpty}
+                ListHeaderComponent={listSummary}
+                ListEmptyComponent={listEmpty}
                 refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} colors={[C.primary]} />}
               />
             )}
+            {chantierReserves.length > 0 && createButton}
           </View>
           <View style={styles.splitDetail}>
             {selectedReserve ? (
@@ -2127,7 +2159,8 @@ export default function ReservesScreen() {
             stickySectionHeadersEnabled
             contentContainerStyle={styles.list}
             showsVerticalScrollIndicator={false}
-            ListEmptyComponent={() => listEmpty}
+            ListHeaderComponent={listSummary}
+            ListEmptyComponent={listEmpty}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} colors={[C.primary]} />}
           />
         ) : (
@@ -2137,7 +2170,8 @@ export default function ReservesScreen() {
             renderItem={({ item }) => renderCard(item)}
             contentContainerStyle={styles.list}
             showsVerticalScrollIndicator={false}
-            ListEmptyComponent={() => listEmpty}
+            ListHeaderComponent={listSummary}
+            ListEmptyComponent={listEmpty}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} colors={[C.primary]} />}
           />
         )
@@ -2216,181 +2250,114 @@ export default function ReservesScreen() {
         </View>
       )}
 
-      {!isSelectMode && permissions.canCreate && (
-        <View style={[styles.fabContainer, { bottom: Platform.OS === 'web' ? 94 : insets.bottom + 55 }]}>
-          {fabOpen && (
-            <Animated.View style={[styles.fabSubRow, { opacity: fabAnim }]}>
-              <TouchableOpacity
-                style={styles.fabAction}
-                onPress={() => { closeFabMenu(); router.push('/reserve/new' as any); }}
-                activeOpacity={0.85}
-                accessibilityRole="button"
-                accessibilityLabel={t('reservesScreen.fab.fullForm')}
-              >
-                <View style={styles.fabActionIcon}>
-                  <Ionicons name="create-outline" size={18} color="#fff" />
-                </View>
-                <Text style={styles.fabSubLabelText}>{t('reservesScreen.fab.fullForm')}</Text>
-              </TouchableOpacity>
-            </Animated.View>
-          )}
-
-          {fabOpen && activeSitePlans.length > 0 && (
-            <Animated.View style={[styles.fabSubRow, { opacity: fabAnim }]}>
-              <TouchableOpacity
-                style={styles.fabAction}
-                onPress={() => { closeFabMenu(); router.push('/(tabs)/plans' as any); }}
-                activeOpacity={0.85}
-                accessibilityRole="button"
-                accessibilityLabel={t('reservesScreen.fab.fromPlan')}
-              >
-                <View style={[styles.fabActionIcon, { backgroundColor: '#16A34A' }]}>
-                  <Ionicons name="map-outline" size={18} color="#fff" />
-                </View>
-                <Text style={styles.fabSubLabelText}>{t('reservesScreen.fab.fromPlan')}</Text>
-              </TouchableOpacity>
-            </Animated.View>
-          )}
-
-          {fabOpen && (
-            <Animated.View style={[styles.fabSubRow, { opacity: fabAnim }]}>
-              <TouchableOpacity
-                style={styles.fabAction}
-                onPress={handleQuickPhoto}
-                activeOpacity={0.85}
-                accessibilityRole="button"
-                accessibilityLabel={t('reservesScreen.fab.quickPhoto')}
-              >
-                <View style={[styles.fabActionIcon, { backgroundColor: '#0EA5E9' }]}>
-                  <Ionicons name="camera-outline" size={18} color="#fff" />
-                </View>
-                <Text style={styles.fabSubLabelText}>{t('reservesScreen.fab.quickPhoto')}</Text>
-              </TouchableOpacity>
-            </Animated.View>
-          )}
-
-          {chantierReserves.length > 0 && (
-            <Animated.View style={{
-              transform: [{ rotate: fabAnim.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '45deg'] }) }],
-            }}>
-              <TouchableOpacity
-                style={styles.fab}
-                onPress={toggleFab}
-                activeOpacity={0.85}
-                accessibilityRole="button"
-                accessibilityLabel={fabOpen ? t('reservesScreen.fab.closeMenu') : t('reservesScreen.fab.createNew')}
-              >
-                <Ionicons name="add" size={26} color="#fff" />
-              </TouchableOpacity>
-            </Animated.View>
-          )}
-        </View>
-      )}
+      {!isWideScreen && chantierReserves.length > 0 && createButton}
 
       <Modal visible={actionsModalVisible} transparent animationType="slide" onRequestClose={() => setActionsModalVisible(false)}>
-        <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setActionsModalVisible(false)}>
-          <TouchableOpacity activeOpacity={1} style={[styles.bottomSheet, { paddingBottom: insets.bottom + 24 }]}>
-            <View style={styles.sheetHandle} />
-            <View style={styles.sheetTitleRow}>
-              <Text style={styles.sheetTitle}>{t('reservesScreen.actions')}</Text>
-              <TouchableOpacity style={styles.filtCloseBtn} onPress={() => setActionsModalVisible(false)}>
-                <Ionicons name="close" size={20} color={C.textMuted} />
-              </TouchableOpacity>
-            </View>
+        <TouchableOpacity style={[styles.modalOverlay, sheetInsets]} activeOpacity={1} onPress={() => setActionsModalVisible(false)}>
+          <TouchableOpacity activeOpacity={1} style={[styles.bottomSheet, { paddingBottom: sheetBottom }]}>
+            <ScrollView style={{ flexGrow: 0 }} keyboardShouldPersistTaps="handled">
+              <View style={styles.sheetHandle} />
+              <View style={styles.sheetTitleRow}>
+                <Text style={styles.sheetTitle}>{t('reservesScreen.actions')}</Text>
+                <TouchableOpacity style={styles.filtCloseBtn} accessibilityRole="button" accessibilityLabel={t('common.close')} onPress={() => setActionsModalVisible(false)}>
+                  <Ionicons name="close" size={20} color={C.textMuted} />
+                </TouchableOpacity>
+              </View>
 
-            {chantierReserves.length > 0 && (
-              <TouchableOpacity
-                style={styles.contextItem}
-                onPress={() => {
-                  setActionsModalVisible(false);
-                  toggleHeaderCompact();
-                }}
-              >
-                <View style={styles.contextItemIcon}>
-                  <Ionicons name={headerCompact ? 'eye-outline' : 'eye-off-outline'} size={18} color={C.primary} />
-                </View>
-                <Text style={styles.contextItemText}>
-                  {headerCompact ? t('reservesScreen.showIndicators') : t('reservesScreen.hideIndicators')}
-                </Text>
-                <Ionicons name="chevron-forward" size={16} color={C.textMuted} />
-              </TouchableOpacity>
-            )}
-
-            {permissions.canExport && exportBase.length > 0 && (
-              <>
+              {chantierReserves.length > 0 && (
                 <TouchableOpacity
                   style={styles.contextItem}
                   onPress={() => {
                     setActionsModalVisible(false);
-                    openPdfExportModal();
+                    toggleHeaderCompact();
                   }}
-                  disabled={pdfLoading}
                 >
                   <View style={styles.contextItemIcon}>
-                    {pdfLoading
-                      ? <ActivityIndicator size="small" color={C.primary} />
-                      : <Ionicons name="document-text-outline" size={18} color={C.primary} />}
+                    <Ionicons name={headerCompact ? 'eye-outline' : 'eye-off-outline'} size={18} color={C.primary} />
                   </View>
-                  <Text style={styles.contextItemText}>{t('reservesScreen.exportPdfAction')}</Text>
+                  <Text style={styles.contextItemText}>
+                    {headerCompact ? t('reservesScreen.showIndicators') : t('reservesScreen.hideIndicators')}
+                  </Text>
                   <Ionicons name="chevron-forward" size={16} color={C.textMuted} />
                 </TouchableOpacity>
+              )}
+
+              {permissions.canExport && exportBase.length > 0 && (
+                <>
+                  <TouchableOpacity
+                    style={styles.contextItem}
+                    onPress={() => {
+                      setActionsModalVisible(false);
+                      openPdfExportModal();
+                    }}
+                    disabled={pdfLoading}
+                  >
+                    <View style={styles.contextItemIcon}>
+                      {pdfLoading
+                        ? <ActivityIndicator size="small" color={C.primary} />
+                        : <Ionicons name="document-text-outline" size={18} color={C.primary} />}
+                    </View>
+                    <Text style={styles.contextItemText}>{t('reservesScreen.exportPdfAction')}</Text>
+                    <Ionicons name="chevron-forward" size={16} color={C.textMuted} />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.contextItem}
+                    onPress={() => {
+                      setActionsModalVisible(false);
+                      handleExportCSV();
+                    }}
+                  >
+                    <View style={styles.contextItemIcon}>
+                      <Ionicons name="download-outline" size={18} color={C.textSub} />
+                    </View>
+                    <Text style={styles.contextItemText}>{t('reservesScreen.exportCsvAction')}</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+
+              {permissions.canEdit && filtered.length > 0 && (
                 <TouchableOpacity
                   style={styles.contextItem}
                   onPress={() => {
                     setActionsModalVisible(false);
-                    handleExportCSV();
+                    setIsSelectMode(true);
                   }}
                 >
                   <View style={styles.contextItemIcon}>
-                    <Ionicons name="download-outline" size={18} color={C.textSub} />
+                    <Ionicons name="checkmark-circle-outline" size={18} color={C.inProgress} />
                   </View>
-                  <Text style={styles.contextItemText}>{t('reservesScreen.exportCsvAction')}</Text>
+                  <Text style={styles.contextItemText}>{t('reservesScreen.assistant.multipleSelection')}</Text>
+                  <Ionicons name="chevron-forward" size={16} color={C.textMuted} />
                 </TouchableOpacity>
-              </>
-            )}
+              )}
 
-            {permissions.canEdit && filtered.length > 0 && (
-              <TouchableOpacity
-                style={styles.contextItem}
-                onPress={() => {
-                  setActionsModalVisible(false);
-                  setIsSelectMode(true);
-                }}
-              >
-                <View style={styles.contextItemIcon}>
-                  <Ionicons name="checkmark-circle-outline" size={18} color={C.inProgress} />
-                </View>
-                <Text style={styles.contextItemText}>{t('reservesScreen.assistant.multipleSelection')}</Text>
-                <Ionicons name="chevron-forward" size={16} color={C.textMuted} />
+              {canUseReserveAssistant && chantierReserves.length > 0 && (
+                <TouchableOpacity
+                  style={styles.contextItem}
+                  onPress={() => {
+                    setActionsModalVisible(false);
+                    setAssistantVisible(true);
+                  }}
+                >
+                  <View style={styles.contextItemIcon}>
+                    <Ionicons name="sparkles-outline" size={18} color={C.primary} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.contextItemText}>{t('reservesScreen.assistant.title')}</Text>
+                    {currentMissingDescriptionCount > 0 && (
+                      <Text style={styles.actionItemHint}>
+                        {t('reservesScreen.assistant.descriptionsToComplete', { count: currentMissingDescriptionCount })}
+                      </Text>
+                    )}
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={C.textMuted} />
+                </TouchableOpacity>
+              )}
+
+              <TouchableOpacity style={styles.cancelBtn} onPress={() => setActionsModalVisible(false)}>
+                <Text style={styles.cancelText}>{t('common.close')}</Text>
               </TouchableOpacity>
-            )}
-
-            {canUseReserveAssistant && chantierReserves.length > 0 && (
-              <TouchableOpacity
-                style={styles.contextItem}
-                onPress={() => {
-                  setActionsModalVisible(false);
-                  setAssistantVisible(true);
-                }}
-              >
-                <View style={styles.contextItemIcon}>
-                  <Ionicons name="sparkles-outline" size={18} color={C.primary} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.contextItemText}>{t('reservesScreen.assistant.title')}</Text>
-                  {currentMissingDescriptionCount > 0 && (
-                    <Text style={styles.actionItemHint}>
-                      {t('reservesScreen.assistant.descriptionsToComplete', { count: currentMissingDescriptionCount })}
-                    </Text>
-                  )}
-                </View>
-                <Ionicons name="chevron-forward" size={16} color={C.textMuted} />
-              </TouchableOpacity>
-            )}
-
-            <TouchableOpacity style={styles.cancelBtn} onPress={() => setActionsModalVisible(false)}>
-              <Text style={styles.cancelText}>{t('common.close')}</Text>
-            </TouchableOpacity>
+            </ScrollView>
           </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
@@ -2403,13 +2370,13 @@ export default function ReservesScreen() {
         onRequestClose={() => !assistantBusy && setAssistantVisible(false)}
       >
         <Pressable
-          style={[styles.modalOverlay, { paddingBottom: assistantSheetBottomGap }]}
+          style={[styles.modalOverlay, sheetInsets]}
           onPress={() => { if (!assistantBusy) setAssistantVisible(false); }}
         >
           <Pressable
             style={[
               styles.assistantBottomSheet,
-              { height: assistantSheetHeight, paddingBottom: assistantSheetBottomPadding },
+              { height: sheetHeight, paddingBottom: sheetBottom },
             ]}
             onPress={() => {}}
           >
@@ -2596,45 +2563,47 @@ export default function ReservesScreen() {
 
       {/* Quick Status Modal */}
       <Modal visible={quickStatusVisible} transparent animationType="slide" onRequestClose={() => setQuickStatusVisible(false)}>
-        <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setQuickStatusVisible(false)}>
-          <TouchableOpacity activeOpacity={1} style={[styles.bottomSheet, { paddingBottom: insets.bottom + 32 }]}>
-            <View style={styles.sheetHandle} />
-            <View style={styles.sheetTitleRow}>
-              <Text style={styles.sheetTitle}>{t('reservesScreen.batch.changeStatus')}</Text>
-            </View>
-            {quickStatusReserve && (
-              <Text style={styles.batchDesc} numberOfLines={2}>{quickStatusReserve.title}</Text>
-            )}
-            {statusLabelEntries.map(([key, label]) => {
-              const isActive = quickStatusReserve?.status === key;
-              const color = STATUS_COLORS[key];
-              return (
-                <TouchableOpacity
-                  key={key}
-                  style={[styles.sheetItem, isActive && styles.sheetItemActive]}
-                  onPress={() => applyQuickStatus(key)}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('reservesScreen.batch.changeStatusTo', { status: label })}
-                >
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                    <View style={[styles.statusDot, { backgroundColor: color }]} />
-                    <Text style={[styles.sheetItemText, isActive && styles.sheetItemTextActive]}>{label}</Text>
-                  </View>
-                  {isActive && <Ionicons name="checkmark" size={16} color={C.primary} />}
-                </TouchableOpacity>
-              );
-            })}
-            <TouchableOpacity style={styles.cancelBtn} onPress={() => setQuickStatusVisible(false)}>
-              <Text style={styles.cancelText}>{t('common.cancel')}</Text>
-            </TouchableOpacity>
+        <TouchableOpacity style={[styles.modalOverlay, sheetInsets]} activeOpacity={1} onPress={() => setQuickStatusVisible(false)}>
+          <TouchableOpacity activeOpacity={1} style={[styles.bottomSheet, { paddingBottom: sheetBottom }]}>
+            <ScrollView style={{ flexGrow: 0 }} keyboardShouldPersistTaps="handled">
+              <View style={styles.sheetHandle} />
+              <View style={styles.sheetTitleRow}>
+                <Text style={styles.sheetTitle}>{t('reservesScreen.batch.changeStatus')}</Text>
+              </View>
+              {quickStatusReserve && (
+                <Text style={styles.batchDesc} numberOfLines={2}>{quickStatusReserve.title}</Text>
+              )}
+              {statusLabelEntries.map(([key, label]) => {
+                const isActive = quickStatusReserve?.status === key;
+                const color = STATUS_COLORS[key];
+                return (
+                  <TouchableOpacity
+                    key={key}
+                    style={[styles.sheetItem, isActive && styles.sheetItemActive]}
+                    onPress={() => applyQuickStatus(key)}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('reservesScreen.batch.changeStatusTo', { status: label })}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                      <View style={[styles.statusDot, { backgroundColor: color }]} />
+                      <Text style={[styles.sheetItemText, isActive && styles.sheetItemTextActive]}>{label}</Text>
+                    </View>
+                    {isActive && <Ionicons name="checkmark" size={16} color={C.primary} />}
+                  </TouchableOpacity>
+                );
+              })}
+              <TouchableOpacity style={styles.cancelBtn} onPress={() => setQuickStatusVisible(false)}>
+                <Text style={styles.cancelText}>{t('common.cancel')}</Text>
+              </TouchableOpacity>
+            </ScrollView>
           </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
 
       {/* Batch Modal */}
       <Modal visible={batchModalVisible} transparent animationType="slide" onRequestClose={() => setBatchModalVisible(false)}>
-        <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setBatchModalVisible(false)}>
-          <TouchableOpacity activeOpacity={1} style={[styles.bottomSheet, { paddingBottom: insets.bottom + 32 }]}>
+        <TouchableOpacity style={[styles.modalOverlay, sheetInsets]} activeOpacity={1} onPress={() => setBatchModalVisible(false)}>
+          <TouchableOpacity activeOpacity={1} style={[styles.bottomSheet, { paddingBottom: sheetBottom }]}>
             <View style={styles.sheetHandle} />
             <View style={styles.sheetTitleRow}>
               <Text style={styles.sheetTitle}>
@@ -2704,60 +2673,64 @@ export default function ReservesScreen() {
 
       {/* Sort Modal */}
       <Modal visible={sortModalVisible} transparent animationType="slide" onRequestClose={() => setSortModalVisible(false)}>
-        <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setSortModalVisible(false)}>
-          <TouchableOpacity activeOpacity={1} style={[styles.bottomSheet, { paddingBottom: insets.bottom + 32 }]}>
-            <View style={styles.sheetHandle} />
-            <View style={styles.sheetTitleRow}>
-              <Text style={styles.sheetTitle}>{t('reservesScreen.sort')}</Text>
-              {isSortActive && (
-                <TouchableOpacity onPress={() => { setSortKey('date_desc'); setSortModalVisible(false); }}>
-                  <Text style={styles.resetText}>{t('reservesScreen.reset')}</Text>
+        <TouchableOpacity style={[styles.modalOverlay, sheetInsets]} activeOpacity={1} onPress={() => setSortModalVisible(false)}>
+          <TouchableOpacity activeOpacity={1} style={[styles.bottomSheet, { paddingBottom: sheetBottom }]}>
+            <ScrollView style={{ flexGrow: 0 }} keyboardShouldPersistTaps="handled">
+              <View style={styles.sheetHandle} />
+              <View style={styles.sheetTitleRow}>
+                <Text style={styles.sheetTitle}>{t('reservesScreen.sort')}</Text>
+                {isSortActive && (
+                  <TouchableOpacity onPress={() => { setSortKey('date_desc'); setSortModalVisible(false); }}>
+                    <Text style={styles.resetText}>{t('reservesScreen.reset')}</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+              {sortOptions.map(opt => (
+                <TouchableOpacity
+                  key={opt.key}
+                  style={styles.sheetItem}
+                  onPress={() => { setSortKey(opt.key); setSortModalVisible(false); }}
+                >
+                  <Text style={[styles.sheetItemText, sortKey === opt.key && styles.sheetItemTextActive]}>
+                    {opt.label}
+                  </Text>
+                  {sortKey === opt.key && <Ionicons name="checkmark" size={16} color={C.primary} />}
                 </TouchableOpacity>
-              )}
-            </View>
-            {sortOptions.map(opt => (
-              <TouchableOpacity
-                key={opt.key}
-                style={styles.sheetItem}
-                onPress={() => { setSortKey(opt.key); setSortModalVisible(false); }}
-              >
-                <Text style={[styles.sheetItemText, sortKey === opt.key && styles.sheetItemTextActive]}>
-                  {opt.label}
-                </Text>
-                {sortKey === opt.key && <Ionicons name="checkmark" size={16} color={C.primary} />}
+              ))}
+              <TouchableOpacity style={styles.cancelBtn} onPress={() => setSortModalVisible(false)}>
+                <Text style={styles.cancelText}>{t('common.close')}</Text>
               </TouchableOpacity>
-            ))}
-            <TouchableOpacity style={styles.cancelBtn} onPress={() => setSortModalVisible(false)}>
-              <Text style={styles.cancelText}>{t('common.close')}</Text>
-            </TouchableOpacity>
+            </ScrollView>
           </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
 
       {/* View mode Modal */}
       <Modal visible={viewModeModalVisible} transparent animationType="slide" onRequestClose={() => setViewModeModalVisible(false)}>
-        <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setViewModeModalVisible(false)}>
-          <TouchableOpacity activeOpacity={1} style={[styles.bottomSheet, { paddingBottom: insets.bottom + 32 }]}>
-            <View style={styles.sheetHandle} />
-            <View style={styles.sheetTitleRow}>
-              <Text style={styles.sheetTitle}>{t('reservesScreen.displayMode')}</Text>
-            </View>
-            {(Object.entries(VIEW_MODE_LABELS) as [ViewMode, string][]).map(([mode, label]) => (
-              <TouchableOpacity
-                key={mode}
-                style={styles.sheetItem}
-                onPress={() => { setViewMode(mode); setViewModeModalVisible(false); }}
-              >
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                  <Ionicons name={VIEW_MODE_ICONS[mode] as any} size={18} color={viewMode === mode ? C.primary : C.textSub} />
-                  <Text style={[styles.sheetItemText, viewMode === mode && styles.sheetItemTextActive]}>{label}</Text>
-                </View>
-                {viewMode === mode && <Ionicons name="checkmark" size={16} color={C.primary} />}
+        <TouchableOpacity style={[styles.modalOverlay, sheetInsets]} activeOpacity={1} onPress={() => setViewModeModalVisible(false)}>
+          <TouchableOpacity activeOpacity={1} style={[styles.bottomSheet, { paddingBottom: sheetBottom }]}>
+            <ScrollView style={{ flexGrow: 0 }} keyboardShouldPersistTaps="handled">
+              <View style={styles.sheetHandle} />
+              <View style={styles.sheetTitleRow}>
+                <Text style={styles.sheetTitle}>{t('reservesScreen.displayMode')}</Text>
+              </View>
+              {(Object.entries(VIEW_MODE_LABELS) as [ViewMode, string][]).map(([mode, label]) => (
+                <TouchableOpacity
+                  key={mode}
+                  style={styles.sheetItem}
+                  onPress={() => { setViewMode(mode); setViewModeModalVisible(false); }}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                    <Ionicons name={VIEW_MODE_ICONS[mode] as any} size={18} color={viewMode === mode ? C.primary : C.textSub} />
+                    <Text style={[styles.sheetItemText, viewMode === mode && styles.sheetItemTextActive]}>{label}</Text>
+                  </View>
+                  {viewMode === mode && <Ionicons name="checkmark" size={16} color={C.primary} />}
+                </TouchableOpacity>
+              ))}
+              <TouchableOpacity style={styles.cancelBtn} onPress={() => setViewModeModalVisible(false)}>
+                <Text style={styles.cancelText}>{t('common.close')}</Text>
               </TouchableOpacity>
-            ))}
-            <TouchableOpacity style={styles.cancelBtn} onPress={() => setViewModeModalVisible(false)}>
-              <Text style={styles.cancelText}>{t('common.close')}</Text>
-            </TouchableOpacity>
+            </ScrollView>
           </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
@@ -2765,14 +2738,14 @@ export default function ReservesScreen() {
       {/* « Localiser sur un plan » — la réserve n'a pas encore de pastille : on
           propose de choisir un plan puis de placer la pastille dessus. */}
       <Modal visible={!!pinSheetReserve} transparent animationType="slide" onRequestClose={() => setPinSheetReserve(null)}>
-        <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={() => setPinSheetReserve(null)}>
-          <TouchableOpacity activeOpacity={1} style={[styles.bottomSheet, { paddingBottom: insets.bottom + 24 }]}>
+        <TouchableOpacity style={[styles.modalOverlay, sheetInsets]} activeOpacity={1} onPress={() => setPinSheetReserve(null)}>
+          <TouchableOpacity activeOpacity={1} style={[styles.bottomSheet, { paddingBottom: sheetBottom }]}>
             <View style={styles.sheetHandle} />
             {pinSheetReserve && (
               <>
                 <View style={styles.sheetTitleRow}>
                   <Text style={styles.sheetTitle}>{t('reserveCard.pinSheet.title')}</Text>
-                  <TouchableOpacity onPress={() => setPinSheetReserve(null)} hitSlop={8} accessibilityLabel={t('common.close')}>
+                  <TouchableOpacity onPress={() => setPinSheetReserve(null)} style={styles.filtCloseBtn} accessibilityLabel={t('common.close')}>
                     <Ionicons name="close" size={20} color={C.textMuted} />
                   </TouchableOpacity>
                 </View>
@@ -2846,113 +2819,115 @@ export default function ReservesScreen() {
       {/* Context Menu Modal */}
       <Modal visible={contextMenuVisible} transparent animationType="fade" onRequestClose={() => { setContextMenuVisible(false); setContextStatusSubVisible(false); }}>
         <TouchableOpacity
-          style={styles.modalOverlay}
+          style={[styles.modalOverlay, sheetInsets]}
           activeOpacity={1}
           onPress={() => { setContextMenuVisible(false); setContextStatusSubVisible(false); }}
         >
-          <TouchableOpacity activeOpacity={1} style={[styles.bottomSheet, { paddingBottom: insets.bottom + 24 }]}>
-            <View style={styles.sheetHandle} />
-            {contextMenuReserve && (
-              <>
-                <View style={styles.sheetTitleRow}>
-                  <View style={styles.contextIdWrap}>
-                    <Text style={styles.contextId}>{planReference(contextMenuReserve)}</Text>
+          <TouchableOpacity activeOpacity={1} style={[styles.bottomSheet, { paddingBottom: sheetBottom }]}>
+            <ScrollView style={{ flexGrow: 0 }} keyboardShouldPersistTaps="handled">
+              <View style={styles.sheetHandle} />
+              {contextMenuReserve && (
+                <>
+                  <View style={styles.sheetTitleRow}>
+                    <View style={styles.contextIdWrap}>
+                      <Text style={styles.contextId}>{planReference(contextMenuReserve)}</Text>
+                    </View>
+                    <Text style={styles.contextTitle} numberOfLines={1}>{contextMenuReserve.title}</Text>
                   </View>
-                  <Text style={styles.contextTitle} numberOfLines={1}>{contextMenuReserve.title}</Text>
-                </View>
 
-                {!contextStatusSubVisible ? (
-                  <>
-                    <TouchableOpacity
-                      style={styles.contextItem}
-                      onPress={() => { setContextMenuVisible(false); router.push(`/reserve/${contextMenuReserve.id}` as any); }}
-                    >
-                      <View style={styles.contextItemIcon}>
-                        <Ionicons name="open-outline" size={18} color={C.primary} />
-                      </View>
-                      <Text style={styles.contextItemText}>{t('reservesScreen.context.openDetail')}</Text>
-                      <Ionicons name="chevron-forward" size={16} color={C.textMuted} />
-                    </TouchableOpacity>
-
-                    {permissions.canEdit && (
+                  {!contextStatusSubVisible ? (
+                    <>
                       <TouchableOpacity
                         style={styles.contextItem}
-                        onPress={() => setContextStatusSubVisible(true)}
+                        onPress={() => { setContextMenuVisible(false); router.push(`/reserve/${contextMenuReserve.id}` as any); }}
                       >
                         <View style={styles.contextItemIcon}>
-                          <Ionicons name="swap-horizontal-outline" size={18} color={C.inProgress} />
+                          <Ionicons name="open-outline" size={18} color={C.primary} />
                         </View>
-                        <Text style={styles.contextItemText}>{t('reservesScreen.batch.changeStatus')}</Text>
+                        <Text style={styles.contextItemText}>{t('reservesScreen.context.openDetail')}</Text>
                         <Ionicons name="chevron-forward" size={16} color={C.textMuted} />
                       </TouchableOpacity>
-                    )}
 
-                    {permissions.canCreate && (
-                      <TouchableOpacity
-                        style={styles.contextItem}
-                        onPress={() => handleContextDuplicate(contextMenuReserve)}
-                      >
-                        <View style={styles.contextItemIcon}>
-                          <Ionicons name="copy-outline" size={18} color={C.textSub} />
-                        </View>
-                        <Text style={styles.contextItemText}>{t('reservesScreen.context.duplicate')}</Text>
-                      </TouchableOpacity>
-                    )}
-
-                    {permissions.canDelete && (
-                      <TouchableOpacity
-                        style={[styles.contextItem, styles.contextItemDanger]}
-                        onPress={() => handleContextDelete(contextMenuReserve)}
-                      >
-                        <View style={[styles.contextItemIcon, { backgroundColor: C.open + '18' }]}>
-                          <Ionicons name="trash-outline" size={18} color={C.open} />
-                        </View>
-                        <Text style={[styles.contextItemText, { color: C.open }]}>{t('common.delete')}</Text>
-                      </TouchableOpacity>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <TouchableOpacity style={styles.contextBackBtn} onPress={() => setContextStatusSubVisible(false)}>
-                      <Ionicons name="arrow-back" size={15} color={C.primary} />
-                      <Text style={styles.contextBackText}>{t('common.back')}</Text>
-                    </TouchableOpacity>
-                    {statusLabelEntries.map(([key, label]) => {
-                      const isActive = contextMenuReserve.status === key;
-                      const color = STATUS_COLORS[key];
-                      return (
+                      {permissions.canEdit && (
                         <TouchableOpacity
-                          key={key}
-                          style={[styles.sheetItem, isActive && styles.sheetItemActive]}
-                          onPress={() => handleContextStatusApply(key)}
+                          style={styles.contextItem}
+                          onPress={() => setContextStatusSubVisible(true)}
                         >
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                            <View style={[styles.statusDot, { backgroundColor: color }]} />
-                            <Text style={[styles.sheetItemText, isActive && styles.sheetItemTextActive]}>{label}</Text>
+                          <View style={styles.contextItemIcon}>
+                            <Ionicons name="swap-horizontal-outline" size={18} color={C.inProgress} />
                           </View>
-                          {isActive && <Ionicons name="checkmark" size={16} color={C.primary} />}
+                          <Text style={styles.contextItemText}>{t('reservesScreen.batch.changeStatus')}</Text>
+                          <Ionicons name="chevron-forward" size={16} color={C.textMuted} />
                         </TouchableOpacity>
-                      );
-                    })}
-                  </>
-                )}
+                      )}
 
-                <TouchableOpacity
-                  style={styles.cancelBtn}
-                  onPress={() => { setContextMenuVisible(false); setContextStatusSubVisible(false); }}
-                >
-                  <Text style={styles.cancelText}>{t('common.close')}</Text>
-                </TouchableOpacity>
-              </>
-            )}
+                      {permissions.canCreate && (
+                        <TouchableOpacity
+                          style={styles.contextItem}
+                          onPress={() => handleContextDuplicate(contextMenuReserve)}
+                        >
+                          <View style={styles.contextItemIcon}>
+                            <Ionicons name="copy-outline" size={18} color={C.textSub} />
+                          </View>
+                          <Text style={styles.contextItemText}>{t('reservesScreen.context.duplicate')}</Text>
+                        </TouchableOpacity>
+                      )}
+
+                      {permissions.canDelete && (
+                        <TouchableOpacity
+                          style={[styles.contextItem, styles.contextItemDanger]}
+                          onPress={() => handleContextDelete(contextMenuReserve)}
+                        >
+                          <View style={[styles.contextItemIcon, { backgroundColor: C.open + '18' }]}>
+                            <Ionicons name="trash-outline" size={18} color={C.open} />
+                          </View>
+                          <Text style={[styles.contextItemText, { color: C.open }]}>{t('common.delete')}</Text>
+                        </TouchableOpacity>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <TouchableOpacity style={styles.contextBackBtn} onPress={() => setContextStatusSubVisible(false)}>
+                        <Ionicons name="arrow-back" size={15} color={C.primary} />
+                        <Text style={styles.contextBackText}>{t('common.back')}</Text>
+                      </TouchableOpacity>
+                      {statusLabelEntries.map(([key, label]) => {
+                        const isActive = contextMenuReserve.status === key;
+                        const color = STATUS_COLORS[key];
+                        return (
+                          <TouchableOpacity
+                            key={key}
+                            style={[styles.sheetItem, isActive && styles.sheetItemActive]}
+                            onPress={() => handleContextStatusApply(key)}
+                          >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                              <View style={[styles.statusDot, { backgroundColor: color }]} />
+                              <Text style={[styles.sheetItemText, isActive && styles.sheetItemTextActive]}>{label}</Text>
+                            </View>
+                            {isActive && <Ionicons name="checkmark" size={16} color={C.primary} />}
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </>
+                  )}
+
+                  <TouchableOpacity
+                    style={styles.cancelBtn}
+                    onPress={() => { setContextMenuVisible(false); setContextStatusSubVisible(false); }}
+                  >
+                    <Text style={styles.cancelText}>{t('common.close')}</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+            </ScrollView>
           </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
 
       {/* Advanced Filters Modal */}
-      <Modal visible={filterModalVisible} transparent animationType="slide" onRequestClose={() => setFilterModalVisible(false)}>
-        <View style={[styles.modalOverlay, { paddingBottom: filterSheetBottomGap }]}>
-          <View style={[styles.filtersBottomSheet, { height: filterSheetHeight }]}>
+      <Modal visible={filterModalVisible} transparent animationType="slide" onRequestClose={() => closeFilters(false)}>
+        <View style={[styles.modalOverlay, sheetInsets]}>
+          <View style={[styles.filtersBottomSheet, { height: sheetHeight }]}>
 
             {/* Handle */}
             <View style={styles.filtHandleArea}>
@@ -2977,7 +2952,7 @@ export default function ReservesScreen() {
                     <Text style={styles.filtResetText}>{t('reservesScreen.reset')}</Text>
                   </TouchableOpacity>
                 )}
-                <TouchableOpacity style={styles.filtCloseBtn} onPress={() => setFilterModalVisible(false)}>
+                <TouchableOpacity style={styles.filtCloseBtn} accessibilityRole="button" accessibilityLabel={t('common.close')} onPress={() => closeFilters(false)}>
                   <Ionicons name="close" size={20} color={C.textMuted} />
                 </TouchableOpacity>
               </View>
@@ -3303,8 +3278,8 @@ export default function ReservesScreen() {
 
             </ScrollView>
 
-            <View style={[styles.filtFooter, { paddingBottom: filterFooterBottomPadding }]}>
-              <TouchableOpacity style={[styles.applyBtn, styles.filtApplyBtn]} onPress={() => setFilterModalVisible(false)}>
+            <View style={[styles.filtFooter, { paddingBottom: sheetBottom }]}>
+              <TouchableOpacity style={[styles.applyBtn, styles.filtApplyBtn]} onPress={() => closeFilters(true)}>
                 <Text style={styles.applyBtnText}>{t('reservesScreen.apply')}</Text>
               </TouchableOpacity>
             </View>
@@ -3317,8 +3292,9 @@ export default function ReservesScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: C.bg },
+  toolbar: { flexGrow: 0, maxHeight: '54%', backgroundColor: C.surface },
   header: {
-    paddingLeft: 24,
+    paddingLeft: 16,
     paddingRight: 16,
     paddingBottom: 4,
     borderBottomWidth: 1,
@@ -3329,8 +3305,8 @@ const styles = StyleSheet.create({
   title: { fontSize: 19, fontFamily: 'Inter_700Bold', color: C.text },
   subtitle: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textSub, marginTop: 1 },
   headerActionsBtn: {
-    width: 34,
-    height: 34,
+    width: 48,
+    height: 48,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
@@ -3357,20 +3333,18 @@ const styles = StyleSheet.create({
   selectBar: {
     flexDirection: 'row', gap: 10, marginBottom: 8,
   },
-  selectBarBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 5,
+  selectBarBtn: { minHeight: 48, flex: 1, alignItems: 'center', justifyContent: 'center',
     backgroundColor: C.primaryBg, paddingHorizontal: 12, paddingVertical: 6,
     borderRadius: 20, borderWidth: 1, borderColor: C.primary + '40',
   },
-  selectBarCancelBtn: { backgroundColor: C.open + '10', borderColor: C.open + '35' },
-  selectBarBtnText: { fontSize: 12, fontFamily: 'Inter_500Medium', color: C.primary },
+  selectBarCancelBtn: { width: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface2, borderRadius: 12 },
+  selectBarBtnText: { textAlign: 'center', fontSize: 12, fontFamily: 'Inter_500Medium', color: C.primary },
   searchWrap: {
     flexDirection: 'row', alignItems: 'center', gap: 8,
     backgroundColor: C.surface2, borderRadius: 8, paddingHorizontal: 10,
-    paddingVertical: 4, marginBottom: 6, borderWidth: 1, borderColor: C.border,
-    minHeight: 34,
+    marginBottom: 6, paddingRight: 0, borderWidth: 1, borderColor: C.border,
   },
-  searchInput: { flex: 1, fontSize: 13, fontFamily: 'Inter_400Regular', color: C.text, paddingVertical: 0 },
+  searchInput: { flex: 1, minHeight: 48, fontSize: 13, fontFamily: 'Inter_400Regular', color: C.text, paddingVertical: 0 },
   toolRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
   kindRow: { flexDirection: 'row', marginBottom: 4, paddingBottom: 2 },
   kindChip: {
@@ -3382,8 +3356,8 @@ const styles = StyleSheet.create({
   kindChipObs: { backgroundColor: '#0EA5E915', borderColor: '#0EA5E9' },
   kindChipText: { fontSize: 12, fontFamily: 'Inter_500Medium', color: C.textSub },
   kindChipTextActive: { color: '#fff' },
-  filterScrollContainer: { flex: 1, position: 'relative' },
-  filterChip: {
+  filterScrollContainer: { flex: 1, minHeight: 48, alignSelf: 'stretch' },
+  filterChip: { minHeight: 48,
     paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, flexDirection: 'row', alignItems: 'center', gap: 4,
     backgroundColor: C.surface2, marginRight: 6, borderWidth: 1, borderColor: C.border,
   },
@@ -3393,7 +3367,7 @@ const styles = StyleSheet.create({
   filterTextActive: { color: '#fff' },
   filterTextOverdue: { color: '#fff' },
   toolBtn: {
-    width: 34, height: 34, borderRadius: 10, backgroundColor: C.surface2,
+    width: 48, height: 48, borderRadius: 12, backgroundColor: C.surface2,
     alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: C.border,
   },
   toolBtnActive: { borderColor: C.primary, backgroundColor: C.primaryBg },
@@ -3402,14 +3376,14 @@ const styles = StyleSheet.create({
     backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center',
   },
   filterBadgeText: { fontSize: 9, fontFamily: 'Inter_700Bold', color: '#fff' },
-  chantierBar: { marginBottom: 8 },
+  chantierBar: { flexGrow: 0, marginBottom: 8 },
   stBanner: {
     flexDirection: 'row', alignItems: 'center', gap: 8,
     backgroundColor: C.primaryBg, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 6,
     marginBottom: 6, borderWidth: 1, borderColor: C.primary + '30',
   },
   stBannerText: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.text, flex: 1 },
-  chantierChip: {
+  chantierChip: { minHeight: 48,
     flexDirection: 'row', alignItems: 'center', gap: 6,
     paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20,
     backgroundColor: C.surface2, marginRight: 8, borderWidth: 1.5, borderColor: C.border,
@@ -3418,15 +3392,16 @@ const styles = StyleSheet.create({
   chantierChipText: { fontSize: 12, fontFamily: 'Inter_500Medium', color: C.textSub },
   chantierChipTextActive: { color: '#fff' },
   chantierDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: C.closed },
-  selectableRow: { flexDirection: 'row', alignItems: 'center', paddingLeft: 12 },
+  selectableRow: { flexDirection: 'row', alignItems: 'center' },
+  checkTarget: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   trashInlineActions: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: -2, marginBottom: 10 },
-  restoreInlineBtn: {
+  restoreInlineBtn: { minHeight: 48,
     flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
     backgroundColor: '#B45309', borderRadius: 10, paddingVertical: 10,
     borderWidth: 1, borderColor: '#92400E',
   },
   restoreInlineBtnText: { fontSize: 13, fontFamily: 'Inter_700Bold', color: '#fff' },
-  deleteForeverInlineBtn: {
+  deleteForeverInlineBtn: { minHeight: 48,
     flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
     backgroundColor: '#DC2626', borderRadius: 10, paddingVertical: 10,
     borderWidth: 1, borderColor: '#B91C1C',
@@ -3434,10 +3409,10 @@ const styles = StyleSheet.create({
   deleteForeverInlineBtnText: { fontSize: 13, fontFamily: 'Inter_700Bold', color: '#fff' },
   checkbox: {
     width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: C.border,
-    backgroundColor: C.surface, alignItems: 'center', justifyContent: 'center', marginRight: 8,
+    backgroundColor: C.surface, alignItems: 'center', justifyContent: 'center',
   },
   checkboxChecked: { backgroundColor: C.primary, borderColor: C.primary },
-  list: { padding: 16, paddingBottom: 120 },
+  list: { padding: 16, paddingBottom: 96 },
   empty: { alignItems: 'center', paddingTop: 60, gap: 10 },
   emptyIcon: {
     width: 72, height: 72, borderRadius: 36, backgroundColor: C.primaryBg,
@@ -3445,13 +3420,7 @@ const styles = StyleSheet.create({
   },
   emptyText: { fontSize: 16, fontFamily: 'Inter_600SemiBold', color: C.text },
   emptyHint: { fontSize: 13, fontFamily: 'Inter_400Regular', color: C.textMuted, textAlign: 'center' },
-  emptyBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
-    backgroundColor: C.primary, paddingHorizontal: 20, paddingVertical: 12,
-    borderRadius: 12, marginTop: 8,
-  },
-  emptyBtnText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: '#fff' },
-  emptyBtnSecondary: {
+  emptyBtnSecondary: { minHeight: 48,
     paddingHorizontal: 20, paddingVertical: 10, borderRadius: 10,
     borderWidth: 1, borderColor: C.border, marginTop: 4,
   },
@@ -3487,12 +3456,12 @@ const styles = StyleSheet.create({
   },
   batchBar: {
     position: 'absolute',
-    bottom: Platform.OS === 'web' ? 80 : 0,
+    bottom: 0,
     left: 0, right: 0,
     backgroundColor: C.primary,
     flexDirection: 'row', alignItems: 'center',
     paddingLeft: 12, paddingRight: 4, paddingVertical: 6, gap: 8,
-    paddingBottom: Platform.OS === 'ios' ? 18 : 6,
+    paddingBottom: 6,
     ...Platform.select({
       web: { boxShadow: '0px -4px 16px rgba(0,48,130,0.25)' } as any,
       default: { shadowColor: '#003082', shadowOffset: { width: 0, height: -4 }, shadowOpacity: 0.25, shadowRadius: 10, elevation: 10 },
@@ -3508,7 +3477,7 @@ const styles = StyleSheet.create({
   batchBarScroll: {
     flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 12,
   },
-  batchBarBtn: {
+  batchBarBtn: { minHeight: 48,
     flexDirection: 'row', alignItems: 'center', gap: 4,
     backgroundColor: 'rgba(255,255,255,0.20)', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8,
   },
@@ -3538,7 +3507,7 @@ const styles = StyleSheet.create({
   },
   sheetHandle: { width: 40, height: 4, borderRadius: 2, backgroundColor: C.border, alignSelf: 'center', marginBottom: 16 },
   sheetTitleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
-  sheetTitle: { fontSize: 17, fontFamily: 'Inter_700Bold', color: C.text },
+  sheetTitle: { flexShrink: 1, fontSize: 17, fontFamily: 'Inter_700Bold', color: C.text },
   assistantBottomSheet: {
     width: '100%',
     maxWidth: 640,
@@ -3610,14 +3579,14 @@ const styles = StyleSheet.create({
   assistantProgressFill: { height: '100%', borderRadius: 999, backgroundColor: C.primary },
   assistantProgressText: { marginTop: 4, fontSize: 11, fontFamily: 'Inter_500Medium', color: C.textSub },
   resetText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.open },
-  sheetItem: {
+  sheetItem: { minHeight: 48,
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
     paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: C.border,
   },
   sheetItemActive: { backgroundColor: C.primaryBg, borderRadius: 10, paddingHorizontal: 10, marginHorizontal: -10 },
   sheetItemText: { fontSize: 15, fontFamily: 'Inter_400Regular', color: C.text },
   sheetItemTextActive: { fontFamily: 'Inter_600SemiBold', color: C.primary },
-  cancelBtn: { marginTop: 12, alignItems: 'center', paddingVertical: 14, backgroundColor: C.surface2, borderRadius: 12 },
+  cancelBtn: { minHeight: 48, marginTop: 12, alignItems: 'center', paddingVertical: 14, backgroundColor: C.surface2, borderRadius: 12 },
   cancelText: { fontSize: 15, fontFamily: 'Inter_600SemiBold', color: C.textSub },
 
   // ── Feuille « Localiser sur un plan » ────────────────────────────────────
@@ -3675,19 +3644,19 @@ const styles = StyleSheet.create({
   chipText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.textSub },
   chipTextActive: { color: '#fff', fontFamily: 'Inter_600SemiBold' },
   dot: { width: 7, height: 7, borderRadius: 4 },
-  applyBtn: { marginTop: 12, marginBottom: 8, backgroundColor: C.primary, borderRadius: 14, paddingVertical: 14, alignItems: 'center', marginHorizontal: 0 },
+  applyBtn: { minHeight: 48, marginTop: 12, marginBottom: 8, backgroundColor: C.primary, borderRadius: 14, paddingVertical: 14, alignItems: 'center', marginHorizontal: 0 },
   applyBtnText: { fontSize: 15, fontFamily: 'Inter_600SemiBold', color: '#fff' },
 
   filtHandleArea: { alignSelf: 'stretch', alignItems: 'center', paddingVertical: 10 },
-  filtHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginHorizontal: -16, paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: C.border },
+  filtHeader: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', marginHorizontal: -16, paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: C.border },
   filtHeaderLeft: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   filtHeaderRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   filtTitle: { fontSize: 16, fontFamily: 'Inter_700Bold', color: C.text },
   filtBadge: { backgroundColor: C.primary, borderRadius: 10, width: 20, height: 20, alignItems: 'center', justifyContent: 'center' },
   filtBadgeText: { fontSize: 11, fontFamily: 'Inter_700Bold', color: '#fff' },
-  filtResetBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
+  filtResetBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
   filtResetText: { fontSize: 12, fontFamily: 'Inter_500Medium', color: C.textSub },
-  filtCloseBtn: { padding: 4 },
+  filtCloseBtn: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   filtScroll: { flex: 1, alignSelf: 'stretch' },
   filtContent: { paddingHorizontal: 0, paddingTop: 16, paddingBottom: 18, gap: 20 },
   filtFooter: {
@@ -3703,94 +3672,14 @@ const styles = StyleSheet.create({
   filtSectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   filtSectionTitle: { fontSize: 13, fontFamily: 'Inter_600SemiBold', color: C.text, flex: 1 },
   filtChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
-  filtChip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, backgroundColor: C.surface2, borderWidth: 1.5, borderColor: C.border, maxWidth: '100%' },
+  filtChip: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, backgroundColor: C.surface2, borderWidth: 1.5, borderColor: C.border, maxWidth: '100%' },
   filtChipActive: { backgroundColor: C.primary, borderColor: C.primary },
   filtChipText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.textSub, flexShrink: 1 },
   filtChipTextActive: { color: '#fff', fontFamily: 'Inter_600SemiBold' },
 
-  fabContainer: {
-    position: 'absolute',
-    right: 20,
-    alignItems: 'flex-end',
-    zIndex: 100,
-  },
-  fab: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: C.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    ...Platform.select({
-      web: { boxShadow: '0px 4px 16px rgba(0,48,130,0.30)' } as any,
-      default: { shadowColor: '#003082', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.30, shadowRadius: 10, elevation: 8 },
-    }),
-  },
-  fabSubRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    gap: 10,
-    marginBottom: 10,
-  },
-  fabAction: {
-    minWidth: 190,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-start',
-    gap: 10,
-    backgroundColor: C.surface,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderWidth: 1,
-    borderColor: C.border,
-    ...Platform.select({
-      web: { boxShadow: '0px 2px 10px rgba(0,0,0,0.12)' } as any,
-      default: { shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.12, shadowRadius: 7, elevation: 5 },
-    }),
-  },
-  fabActionIcon: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: C.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  fabSubBtn: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    backgroundColor: C.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    ...Platform.select({
-      web: { boxShadow: '0px 2px 10px rgba(0,48,130,0.25)' } as any,
-      default: { shadowColor: '#003082', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.25, shadowRadius: 6, elevation: 6 },
-    }),
-  },
-  fabSubLabel: {
-    backgroundColor: C.surface,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderWidth: 1,
-    borderColor: C.border,
-    ...Platform.select({
-      web: { boxShadow: '0px 2px 8px rgba(0,0,0,0.10)' } as any,
-      default: { shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.10, shadowRadius: 6, elevation: 4 },
-    }),
-  },
-  fabSubLabelText: {
-    fontSize: 13,
-    fontFamily: 'Inter_600SemiBold',
-    color: C.text,
-  },
-
   splitRow: { flex: 1, flexDirection: 'row' },
   splitList: { width: '42%', minWidth: 280, maxWidth: 420, borderRightWidth: 1, borderRightColor: C.border },
-  listNarrow: { padding: 10, paddingBottom: 100 },
+  listNarrow: { padding: 10, paddingBottom: 96 },
   splitDetail: { flex: 1, backgroundColor: C.bg },
   detailContent: { padding: 20, paddingBottom: 48, maxWidth: 600, alignSelf: 'center', width: '100%' },
   detailHeader: { marginBottom: 16 },
@@ -3843,7 +3732,7 @@ const styles = StyleSheet.create({
   detailEmptyHint: { fontSize: 13, fontFamily: 'Inter_400Regular', color: C.textMuted, textAlign: 'center', lineHeight: 19 },
 
   quickStatusRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
-  quickStatusBtn: {
+  quickStatusBtn: { minHeight: 48,
     paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, borderWidth: 1.5,
   },
   quickStatusBtnText: { fontSize: 12, fontFamily: 'Inter_600SemiBold' },
@@ -3855,12 +3744,12 @@ const styles = StyleSheet.create({
     minHeight: 56,
   },
   tabletCommentBtn: {
-    width: 44, height: 44, borderRadius: 22, backgroundColor: C.primary,
+    width: 48, height: 48, borderRadius: 24, backgroundColor: C.primary,
     alignItems: 'center', justifyContent: 'center',
   },
   tabletCommentBtnDisabled: { backgroundColor: C.border },
 
-  deadlineReminderBanner: {
+  deadlineReminderBanner: { minHeight: 48,
     flexDirection: 'row', alignItems: 'center', gap: 8,
     backgroundColor: '#FEF3C7', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 6,
     marginBottom: 6, borderWidth: 1, borderColor: '#FCD34D',
@@ -3872,7 +3761,7 @@ const styles = StyleSheet.create({
     flex: 1, fontSize: 11, fontFamily: 'Inter_400Regular', color: '#92400E',
   },
 
-  archiveBanner: {
+  archiveBanner: { minHeight: 48,
     flexDirection: 'row', alignItems: 'center', gap: 8,
     backgroundColor: '#F3F4F6', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 6,
     marginBottom: 6, borderWidth: 1, borderColor: '#D1D5DB',
@@ -3893,7 +3782,7 @@ const styles = StyleSheet.create({
     marginBottom: 6, borderWidth: 1, borderColor: C.border,
   },
   progressTextRow: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4,
+    flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4,
   },
   progressLabel: {
     fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textSub,
@@ -3908,8 +3797,8 @@ const styles = StyleSheet.create({
     height: 4, borderRadius: 2,
   },
   workflowSummaryBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: 'column',
+    alignItems: 'stretch',
     gap: 8,
     backgroundColor: '#FFFBEB',
     borderRadius: 10,
@@ -3936,7 +3825,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingRight: 2,
   },
-  workflowSummaryChip: {
+  workflowSummaryChip: { minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
@@ -3951,7 +3840,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontFamily: 'Inter_700Bold',
   },
-  workflowSummaryMore: {
+  workflowSummaryMore: { minHeight: 48, justifyContent: 'center',
     paddingHorizontal: 9,
     paddingVertical: 5,
     borderRadius: 999,
@@ -3979,7 +3868,7 @@ const styles = StyleSheet.create({
     paddingVertical: 14, paddingHorizontal: 4,
     borderBottomWidth: 1, borderBottomColor: C.border + '60',
   },
-  contextItemDanger: {},
+  contextItemDanger: { marginTop: 12, borderTopWidth: 1, borderTopColor: C.border },
   contextItemIcon: {
     width: 36, height: 36, borderRadius: 10, backgroundColor: C.surface2,
     alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: C.border,

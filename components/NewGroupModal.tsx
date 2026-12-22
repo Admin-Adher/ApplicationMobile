@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { View, Text, StyleSheet, Modal, TouchableOpacity, TextInput, FlatList, Platform } from 'react-native';
 import { useState, useMemo } from 'react';
 import { Ionicons } from '@expo/vector-icons';
@@ -27,6 +28,7 @@ interface Props {
 
 export default function NewGroupModal({ visible, onClose, profiles, currentUserId, currentUserName, onCreate }: Props) {
   const { t } = useTranslation();
+  const bottomInset = useBottomNavigationInset();
   const insets = useSafeAreaInsets();
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Profile[]>([]);
@@ -80,7 +82,7 @@ export default function NewGroupModal({ visible, onClose, profiles, currentUserI
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={handleClose}>
       <View style={styles.container}>
         <View style={[styles.header, Platform.OS === 'android' && { paddingTop: insets.top + 14 }]}>
-          <TouchableOpacity onPress={step === 'name' ? () => setStep('members') : handleClose} style={styles.closeBtn}>
+          <TouchableOpacity onPress={step === 'name' ? () => setStep('members') : handleClose} accessibilityRole="button" accessibilityLabel={t(step === 'name' ? 'common.back' : 'common.close')} style={styles.closeBtn}>
             <Ionicons name={step === 'name' ? 'chevron-back' : 'close'} size={22} color={C.text} />
           </TouchableOpacity>
           <Text style={styles.title}>{step === 'members' ? t('conversationModals.newGroup') : t('conversationModals.groupName')}</Text>
@@ -143,7 +145,7 @@ export default function NewGroupModal({ visible, onClose, profiles, currentUserI
             <FlatList
               data={filtered}
               keyExtractor={p => p.id}
-              contentContainerStyle={styles.list}
+              contentContainerStyle={[styles.list, { paddingBottom: bottomInset + 20 }]}
               showsVerticalScrollIndicator={false}
               ListEmptyComponent={() => (
                 <View style={styles.empty}>
@@ -205,7 +207,7 @@ export default function NewGroupModal({ visible, onClose, profiles, currentUserI
               {GROUP_COLORS.map(col => (
                 <TouchableOpacity
                   key={col}
-                  style={[styles.colorDot, { backgroundColor: col }, selectedColor === col && styles.colorDotSelected]}
+                  accessibilityRole="radio" accessibilityLabel={col} accessibilityState={{ selected: selectedColor === col }} style={[styles.colorDot, { backgroundColor: col }, selectedColor === col && styles.colorDotSelected]}
                   onPress={() => setSelectedColor(col)}
                   activeOpacity={0.8}
                 >
@@ -251,7 +253,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1, borderBottomColor: C.border,
     backgroundColor: C.surface,
   },
-  closeBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center' },
+  closeBtn: { width: 48, height: 48, borderRadius: 14, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center' },
   title: { fontSize: 16, fontFamily: 'Inter_700Bold', color: C.text },
   nextBtn: { paddingHorizontal: 16, paddingVertical: 7, borderRadius: 20, backgroundColor: C.primary },
   nextBtnDisabled: { backgroundColor: C.border },
@@ -319,7 +321,7 @@ const styles = StyleSheet.create({
   },
   colorRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 24 },
   colorDot: {
-    width: 36, height: 36, borderRadius: 18,
+    width: 48, height: 48, borderRadius: 24,
     alignItems: 'center', justifyContent: 'center',
     borderWidth: 3, borderColor: 'transparent',
   },

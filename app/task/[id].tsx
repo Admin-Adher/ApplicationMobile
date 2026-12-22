@@ -1,3 +1,4 @@
+import { ChoiceSheet } from '@/components/FieldActions';
 import {
   View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity,
   Alert, KeyboardAvoidingView, Platform,
@@ -62,6 +63,9 @@ export default function EditTaskScreen() {
   const [assignee, setAssignee] = useState(task?.assignee ?? '');
   const [companyId, setCompanyId] = useState(resolvedCompanyId);
   const [progress, setProgress] = useState(task?.progress ?? 0);
+  const [commentMenu, setCommentMenu] = useState<string | null>(null);
+  const menuItem = task?.comments?.find(c => c.id === commentMenu &&
+    (c.authorId ? c.authorId === user?.id : c.author === user?.name));
   const [newComment, setNewComment] = useState('');
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editingCommentText, setEditingCommentText] = useState('');
@@ -424,22 +428,10 @@ export default function EditTaskScreen() {
                     </Text>
                   </View>
                   {isOwner && !isEditing && (
-                    <View style={{ flexDirection: 'row', gap: 8 }}>
-                      <TouchableOpacity
-                        onPress={() => handleStartEditComment(c)}
-                        style={styles.commentActionBtn}
-                        accessibilityLabel={t('taskDetail.editCommentA11y')}
-                      >
-                        <Ionicons name="create-outline" size={16} color={C.primary} />
+                      <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('controls.actions')}
+                        onPress={() => setCommentMenu(c.id)} style={styles.commentActionBtn}>
+                        <Ionicons name="ellipsis-horizontal" size={20} color={C.text} />
                       </TouchableOpacity>
-                      <TouchableOpacity
-                        onPress={() => handleDeleteComment(c.id)}
-                        style={styles.commentActionBtn}
-                        accessibilityLabel={t('taskDetail.deleteCommentA11y')}
-                      >
-                        <Ionicons name="trash-outline" size={16} color={C.open} />
-                      </TouchableOpacity>
-                    </View>
                   )}
                 </View>
                 {isEditing ? (
@@ -454,7 +446,7 @@ export default function EditTaskScreen() {
                       textAssistContext="comment"
                       autoFocus
                     />
-                    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
                       <TouchableOpacity
                         onPress={handleCancelEditComment}
                         style={[styles.commentActionBtn, { paddingHorizontal: 12 }]}
@@ -492,6 +484,7 @@ export default function EditTaskScreen() {
               textAssistContext="comment"
             />
             <TouchableOpacity
+              accessibilityRole="button" accessibilityLabel={t('channel.sendAccessibility')}
               style={[styles.commentSendBtn, !newComment.trim() && { opacity: 0.4 }]}
               onPress={handleAddComment}
               disabled={!newComment.trim()}
@@ -517,6 +510,11 @@ export default function EditTaskScreen() {
           </View>
         )}
       </ScrollView>
+      <ChoiceSheet visible={!!menuItem} title={t('controls.actions')} onClose={() => setCommentMenu(null)}
+        choices={menuItem ? [
+          { label: t('taskDetail.editCommentA11y'), icon: 'create-outline', onPress: () => handleStartEditComment(menuItem) },
+          { label: t('taskDetail.deleteCommentA11y'), icon: 'trash-outline', onPress: () => handleDeleteComment(menuItem.id), destructive: true },
+        ] : []} />
     </KeyboardAvoidingView>
   );
 }
@@ -650,9 +648,9 @@ const styles = StyleSheet.create({
     fontSize: 14, fontFamily: 'Inter_400Regular', color: C.text,
     borderWidth: 1, borderColor: C.border, maxHeight: 100,
   },
-  commentSendBtn: { width: 40, height: 40, borderRadius: 10, backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center' },
+  commentSendBtn: { minHeight: 48, width: 48, height: 48, borderRadius: 10, backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center' },
   commentActionBtn: {
-    width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center',
+    minWidth: 48, minHeight: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center',
     backgroundColor: C.surface, borderWidth: 1, borderColor: C.border,
   },
 

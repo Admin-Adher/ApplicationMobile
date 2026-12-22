@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import React, { useState, useMemo } from 'react';
 import {
   View,
@@ -8,7 +9,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   Modal,
-  Pressable,
+  Pressable, ScrollView,
   TextStyle,
   ViewStyle,
 } from 'react-native';
@@ -102,6 +103,7 @@ export default function DateInput({
   showValidationIcon = true,
 }: DateInputProps) {
   const { t, i18n } = useTranslation();
+  const bottomInset = useBottomNavigationInset();
   const [focused, setFocused] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
 
@@ -227,11 +229,11 @@ export default function DateInput({
         // (le slide + la feuille collée en bas est une ergonomie mobile).
         animationType={IS_WEB ? 'fade' : 'slide'}
         onRequestClose={() => setCalendarOpen(false)}
-        statusBarTranslucent
+        statusBarTranslucent navigationBarTranslucent
       >
         <Pressable style={[styles.overlay, IS_WEB && styles.overlayWeb]} onPress={() => setCalendarOpen(false)}>
-          <Pressable style={[styles.modal, IS_WEB && styles.modalWeb]} onPress={e => e.stopPropagation()}>
-
+          <Pressable style={[styles.modal, { maxHeight: '93%', paddingBottom: bottomInset + 12 }, IS_WEB && styles.modalWeb]} onPress={e => e.stopPropagation()}>
+              <ScrollView keyboardShouldPersistTaps="handled" bounces={false}>
             {!IS_WEB && <View style={styles.modalHandle} />}
 
             <Text style={styles.modalTitle}>{t('dateInput.chooseDate')}</Text>
@@ -240,7 +242,7 @@ export default function DateInput({
               <TouchableOpacity
                 onPress={prevMonth}
                 style={styles.navBtn}
-                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+                accessibilityRole="button"
               >
                 <Ionicons name="chevron-back" size={20} color={C.primary} />
               </TouchableOpacity>
@@ -250,7 +252,7 @@ export default function DateInput({
               <TouchableOpacity
                 onPress={nextMonth}
                 style={styles.navBtn}
-                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+                accessibilityRole="button"
               >
                 <Ionicons name="chevron-forward" size={20} color={C.primary} />
               </TouchableOpacity>
@@ -314,7 +316,7 @@ export default function DateInput({
             >
               <Text style={styles.cancelBtnText}>{t('common.cancel')}</Text>
             </TouchableOpacity>
-
+              </ScrollView>
           </Pressable>
         </Pressable>
       </Modal>
@@ -419,8 +421,8 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   navBtn: {
-    width: 40,
-    height: 40,
+    width: 48,
+    height: 48,
     borderRadius: 12,
     backgroundColor: C.surface2,
     justifyContent: 'center',
@@ -476,7 +478,7 @@ const styles = StyleSheet.create({
     color: C.primary,
     fontFamily: 'Inter_600SemiBold',
   },
-  todayBtn: {
+  todayBtn: { minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -492,7 +494,7 @@ const styles = StyleSheet.create({
     fontFamily: 'Inter_600SemiBold',
     color: C.primary,
   },
-  cancelBtn: {
+  cancelBtn: { justifyContent: 'center', minHeight: 48,
     alignItems: 'center',
     paddingVertical: 12,
     marginTop: 8,
@@ -500,6 +502,6 @@ const styles = StyleSheet.create({
   cancelBtnText: {
     fontSize: 15,
     fontFamily: 'Inter_400Regular',
-    color: C.textMuted,
+    color: C.textSub,
   },
 });

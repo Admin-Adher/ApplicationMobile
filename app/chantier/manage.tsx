@@ -1,10 +1,11 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
+import { ChoiceSheet } from '@/components/FieldActions';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, Platform,
   Modal, KeyboardAvoidingView, TextInput,
 } from 'react-native';
 import { showAlert } from '@/lib/appAlert';
 import PageContainer from '@/components/PageContainer';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
@@ -42,13 +43,14 @@ interface EditState {
 }
 
 export default function ManageChantiersScreen() {
-  const insets = useSafeAreaInsets();
+  const bottomInset = useBottomNavigationInset();
   const router = useRouter();
   const { t } = useTranslation();
   const { chantiers, sitePlans, reserves, activeChantierId, deleteChantier, updateChantier, companies } = useApp();
   const { permissions } = useAuth();
 
   const [structureModal, setStructureModal] = useState<{ chantier: Chantier; buildings: ChantierBuilding[] } | null>(null);
+  const [moreSite, setMoreSite] = useState<Chantier | null>(null);
   const [editModal, setEditModal] = useState<EditState | null>(null);
 
   function handleDelete(id: string, name: string) {
@@ -123,7 +125,7 @@ export default function ManageChantiersScreen() {
     <View style={styles.container}>
       <Header title={t('manageSitesScreen.title')} showBack />
       <PageContainer maxWidth={800}>
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomInset + 20 }]} showsVerticalScrollIndicator={false}>
 
         {chantiers.length === 0 ? (
           <View style={styles.emptyState}>
@@ -142,6 +144,15 @@ export default function ManageChantiersScreen() {
           </View>
         ) : (
           <>
+            {permissions.canCreate && (
+              <TouchableOpacity
+                style={styles.addBtn}
+                onPress={() => router.push('/chantier/new' as any)}
+              >
+                <Ionicons name="add-circle-outline" size={18} color={C.primary} />
+                <Text style={styles.addBtnText}>{t('manageSitesScreen.addSite')}</Text>
+              </TouchableOpacity>
+            )}
             {chantiers.map(chantier => {
               const isActive = chantier.id === activeChantierId;
               const planCount = sitePlans.filter(p => p.chantierId === chantier.id).length;
@@ -236,31 +247,23 @@ export default function ManageChantiersScreen() {
                       </TouchableOpacity>
                     )}
                     {permissions.canDelete && (
-                      <TouchableOpacity
-                        style={[styles.actionBtn, { borderColor: C.open + '50' }]}
-                        onPress={() => handleDelete(chantier.id, chantier.name)}
-                      >
-                        <Ionicons name="trash-outline" size={14} color={C.open} />
-                        <Text style={[styles.actionBtnText, { color: C.open }]}>{t('common.delete')}</Text>
-                      </TouchableOpacity>
+                    <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('controls.actions')}
+                      style={styles.actionBtn} onPress={() => setMoreSite(chantier)}>
+                      <Ionicons name="ellipsis-horizontal" size={20} color={C.textSub} />
+                    </TouchableOpacity>
                     )}
                   </View>
                 </View>
               );
             })}
 
-            {permissions.canCreate && (
-              <TouchableOpacity
-                style={styles.addBtn}
-                onPress={() => router.push('/chantier/new' as any)}
-              >
-                <Ionicons name="add-circle-outline" size={18} color={C.primary} />
-                <Text style={styles.addBtnText}>{t('manageSitesScreen.addSite')}</Text>
-              </TouchableOpacity>
-            )}
           </>
         )}
       </ScrollView>
+      <ChoiceSheet visible={!!moreSite && permissions.canDelete} title={moreSite?.name ?? ''} onClose={() => setMoreSite(null)}
+        choices={moreSite ? [
+          { icon: 'trash-outline', label: t('common.delete'), destructive: true, onPress: () => handleDelete(moreSite.id, moreSite.name) },
+        ] : []} />
       </PageContainer>
 
       {/* ─── MODAL STRUCTURE ─── */}
@@ -290,7 +293,7 @@ export default function ManageChantiersScreen() {
             </View>
 
             <ScrollView
-              contentContainerStyle={styles.modalContent}
+              contentContainerStyle={[styles.modalContent, { paddingBottom: bottomInset + 20 }]}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
             >
@@ -484,9 +487,9 @@ const styles = StyleSheet.create({
   companyPillDot: { width: 6, height: 6, borderRadius: 3 },
   companyPillText: { fontSize: 11, fontFamily: 'Inter_600SemiBold' },
   chantierActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  actionBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: C.border },
+  actionBtn: { justifyContent: 'center', minWidth: 48, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: C.border },
   actionBtnText: { fontSize: 12, fontFamily: 'Inter_600SemiBold', color: C.primary },
-  addBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 16, borderRadius: 14, backgroundColor: C.primaryBg, borderWidth: 1.5, borderColor: C.primary + '40', borderStyle: 'dashed' },
+  addBtn: { marginBottom: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 16, borderRadius: 14, backgroundColor: C.primaryBg, borderWidth: 1.5, borderColor: C.primary + '40', borderStyle: 'dashed' },
   addBtnText: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.primary },
 
   modalContainer: { flex: 1, backgroundColor: C.bg },

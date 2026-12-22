@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, BackHandler, Pressable, Text, View } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -27,6 +28,7 @@ export default function PlanProgressScreen() {
   const { planId } = useLocalSearchParams<{ planId: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const bottomInset = useBottomNavigationInset();
   const app = useApp();
   const auth = useAuth();
   const network = useNetwork();
@@ -187,7 +189,7 @@ export default function PlanProgressScreen() {
     if (!rows.length && network.isOnline) web.current?.injectJavaScript('window.dispatchEvent(new MessageEvent("message",{data:' + JSON.stringify({ channel:'bt-plan-progress',nonce:bridge.current.nonce,type:'refreshAvailable' }) + '}));true;');
   }, [network.queue, network.isOnline, html, planId, plan?.uri]);
 
-  return <View style={{ flex: 1, backgroundColor: '#fff', paddingTop: insets.top, paddingBottom: insets.bottom }}>
+  return <View style={{ flex: 1, backgroundColor: '#fff', paddingTop: insets.top, paddingBottom: bottomInset }}>
     <Stack.Screen options={{ headerShown: false }} />
     <View style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, gap: 12 }}>
       <Pressable accessibilityRole="button" disabled={closing} onPress={() => close.current()} style={{ minHeight: 48, justifyContent: 'center', paddingHorizontal: 12 }}><Text style={{ color: '#003582', fontWeight: '700' }}>‹ Plans</Text></Pressable>

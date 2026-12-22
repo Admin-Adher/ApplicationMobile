@@ -1,3 +1,4 @@
+import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 ﻿import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput,
   Modal, Platform, ActivityIndicator, Linking, KeyboardAvoidingView,
@@ -83,8 +84,9 @@ function InitialAvatar({ name, color }: { name: string; color: string }) {
 export default function AdminScreen() {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
+  const bottomInset = useBottomNavigationInset();
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
-  const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
+  const bottomPad = Platform.OS === 'web' ? 34 : bottomInset;
   const router = useRouter();
 
   const { user, deleteUserProfile, usersLoaded, usersLoading, usersError, loadAllUsers } = useAuth();
@@ -1321,7 +1323,7 @@ export default function AdminScreen() {
       <Modal visible={!!companyModal} transparent animationType="slide" onRequestClose={tryCloseCompanyModal}>
         <SafeKAV>
           <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={tryCloseCompanyModal}>
-            <TouchableOpacity activeOpacity={1} style={styles.sheet}>
+            <TouchableOpacity activeOpacity={1} style={[styles.sheet, { maxHeight: '94%', paddingBottom: bottomPad + 16 }]}>
               <View style={styles.sheetHandle} />
               <Text style={styles.sheetTitle}>
                 {companyModal?.mode === 'edit' ? t('adminScreen.companyModal.editTitle') : t('adminScreen.companyModal.addTitle')}
@@ -1416,7 +1418,7 @@ export default function AdminScreen() {
                     {COMPANY_COLORS.map(c => (
                       <TouchableOpacity
                         key={c}
-                        style={[styles.colorDot, { backgroundColor: c }, selectedColor === c && styles.colorDotSelected]}
+                        accessibilityRole="radio" accessibilityLabel={c} accessibilityState={{ selected: selectedColor === c }} style={[styles.colorDot, { backgroundColor: c }, selectedColor === c && styles.colorDotSelected]}
                         onPress={() => setSelectedColor(c)}
                       >
                         {selectedColor === c && <Ionicons name="checkmark" size={14} color="#fff" />}
@@ -1442,7 +1444,7 @@ export default function AdminScreen() {
       <Modal visible={inviteModal} transparent animationType="slide" onRequestClose={handleCloseInviteModal}>
         <SafeKAV>
           <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={handleCloseInviteModal}>
-            <TouchableOpacity activeOpacity={1} style={styles.sheet}>
+            <TouchableOpacity activeOpacity={1} style={[styles.sheet, { maxHeight: '94%', paddingBottom: bottomPad + 16 }]}>
               <ScrollView style={{ maxHeight: MODAL_SCROLL_MAX_H }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" nestedScrollEnabled contentContainerStyle={{ gap: 10 }}>
                 <View style={styles.sheetHandle} />
                 {inviteToken ? (
@@ -1687,7 +1689,8 @@ export default function AdminScreen() {
       >
         <SafeKAV>
           <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={closeDeleteOrgModal}>
-            <TouchableOpacity activeOpacity={1} style={styles.sheet}>
+            <TouchableOpacity activeOpacity={1} style={[styles.sheet, { maxHeight: '94%', paddingBottom: bottomPad + 16 }]}>
+              <ScrollView keyboardShouldPersistTaps="handled">
               <View style={styles.sheetHandle} />
               <Text style={styles.sheetTitle}>{t('superAdminScreen.deleteModalTitle')}</Text>
               <Text style={styles.sheetSubtitle} numberOfLines={1}>{selectedOrg?.name ?? ''}</Text>
@@ -1746,6 +1749,7 @@ export default function AdminScreen() {
               <TouchableOpacity style={styles.cancelBtn} onPress={closeDeleteOrgModal} disabled={deletingOrg}>
                 <Text style={styles.cancelBtnText}>{t('common.cancel')}</Text>
               </TouchableOpacity>
+              </ScrollView>
             </TouchableOpacity>
           </TouchableOpacity>
         </SafeKAV>
@@ -1967,7 +1971,7 @@ const styles = StyleSheet.create({
 
   colorRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 4 },
   colorDot: {
-    width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center',
+    width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center',
   },
   colorDotSelected: {
     borderWidth: 2, borderColor: '#fff',
