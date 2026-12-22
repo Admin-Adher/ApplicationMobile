@@ -4,7 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { SitePlan } from '@/constants/types';
 import { pin, type InspectionLanguage, type InspectionZone } from '@/lib/videoInspection';
-import { flushRecordings, isSending, queueRecording, removeLocalRecording, transferState } from '@/lib/videoInspectionQueue';
+import { isSending, queueRecording, removeLocalRecording, transferState } from '@/lib/videoInspectionQueue';
 import { useInspections } from './useInspections';
 import { copyFor, languageFor } from './copy';
 import Capture, { Action, formatTime, ZonePicker } from './Capture';
@@ -18,8 +18,8 @@ type Props = {
 type Screen = 'choice' | 'library' | 'locate' | 'camera' | 'review' | null;
 const languages = { fr: 'Français', en: 'English', es: 'Español' };
 
-function TransferStatus({ owner, id, online, c }: {
-  owner: string; id: string; online: boolean; c: ReturnType<typeof copyFor>;
+function TransferStatus({ onRetry, id, online, c }: {
+  onRetry: (id: string) => void; id: string; online: boolean; c: ReturnType<typeof copyFor>;
 }) {
   const transfer = transferState(id);
   const phase = transfer?.phase;
@@ -34,7 +34,7 @@ function TransferStatus({ owner, id, online, c }: {
   function retry() {
     // Double taps can arrive before the first queue event has been rendered.
     if (!online || isSending(id) || transferState(id)?.phase === 'queued') return;
-    void flushRecordings(owner, id);
+    onRetry(id);
   }
   return (
     <>
@@ -175,7 +175,8 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
           {screen === 'library' && (
             <ScrollView contentContainerStyle={styles.content}>
               {!isOnline && <Text style={styles.warn}>{c.offline}</Text>}
-              {catalog.failed && isOnline && <Text style={styles.warn}>{c.unavailable}</Text>}
+              {catalog.issue && isOnline && <Text style={styles.warn}>{c.catalogError[catalog.issue]}</Text>}
+              {catalog.localFailed && <Text style={styles.warn}>{c.localFailed}</Text>}
               <View style={styles.card}>
                 {languageChoice}
                 <Action icon="location-outline" label={c.start} disabled={!enabled}
@@ -195,7 +196,7 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
                       onPress={() => remove(start.id)}><Ionicons name="trash-outline" size={20} color="#A32E3B" /></Pressable>}
                   </View>
                   {queued ? (
-                    <TransferStatus id={start.id} owner={owner} online={isOnline} c={c} />
+                    <TransferStatus id={start.id} onRetry={catalog.retry} online={isOnline} c={c} />
                   ) : (
                     <>
                       <Text style={styles.sub}>{c.saved} · {c.notice}</Text>
@@ -208,14 +209,17 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
               ))}
               <Text style={styles.section}>{c.remote}</Text>
               {!isOnline && <Text style={styles.sub}>{c.connect}</Text>}
-              {isOnline && !remote.length && <Text style={styles.sub}>{c.empty}</Text>}
-              {remote.filter(s => s.status !== 'uploading' || !local.some(row => row.start.id === s.id)).map(row => (
+              {isOnline && !catalog.issue && !remote.length && !local.length && !catalog.localFailed && <Text style={styles.sub}>{c.empty}</Text>}
+              {remote.map(row => (
                 <Pressable key={row.id} style={[styles.card, styles.row]} accessibilityRole="button"
                   disabled={!isOnline || row.status === 'uploading'} onPress={() => { setReview(row.id); setScreen('review'); }}>
                   <Ionicons name={row.status === 'committed' ? 'checkmark-circle' : 'play-circle-outline'} size={26} color="#153568" />
                   <View style={{ flex: 1, gap: 3 }}>
                     <Text style={styles.item}>{row.aiQuota ? c.ready : c[row.status]}{row.count ? ' · ' + row.count + ' ' + c.count : ''}</Text>
                     <Text style={styles.sub}>{timestamp(row.createdAt)} · {formatTime(row.duration)} · {row.revision}</Text>
+                    {catalog.copies.has(row.id) && <Text style={styles.sub}>{c.localCopy}</Text>}
+                    {catalog.copies.has(row.id) && transferState(row.id)?.phase === 'error' &&
+                      <Text style={styles.warn}>{c.transferError[transferState(row.id)?.reason ?? 'server']}</Text>}
                     {row.aiQuota && <Text style={styles.warn}>{c.aiQuota}</Text>}
                   </View>
                   {row.status !== 'uploading' && <Ionicons name="chevron-forward" size={19} color="#41577D" />}

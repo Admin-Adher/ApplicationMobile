@@ -28,8 +28,9 @@ function conflict(): never {
 function authorized(ok: unknown): asserts ok {
   check(ok, 'FORBIDDEN', 403, 'Accès à cette inspection indisponible.');
 }
-function active(s:Session) {
-  return s.admin.from('video_inspections').select('*').eq('organization_id',s.org)
+function active(s:Session, summary=false) {
+  const fields = summary ? 'id,plan_id,status,revision,created_at,updated_at,start_data,items,error' : '*';
+  return s.admin.from('video_inspections').select(fields).eq('organization_id',s.org)
     .eq('owner_id',s.userId).gt('expires_at',new Date().toISOString()).is('video_deleted_at',null);
 }
 function revision(plan:AnyRow) { return String(String(plan.revision_code || '').trim() || plan.revision_number || ''); }
@@ -38,14 +39,19 @@ function unchanged(s: Scope, row: Row) {
   check(row.source_ref === s.plan.uri && row.revision === revision(s.plan), 'REVISION', 409, 'La révision du plan a changé.');
 }
 async function scope(s:Session, planId:string): Promise<Scope|null> {
-  const { data: permitted, error } = await s.user.rpc('can_create_video_inspection',{p_plan_id:planId});
-  if (error || permitted !== true) return null;
-  const {data:plan} = await s.user.from('site_plans')
-    .select('id,organization_id,chantier_id,building,level,name,revision_code,revision_number,uri,file_type')
-    .eq('id',planId).eq('organization_id',s.org).is('deleted_at',null).maybeSingle();
-  if (!plan) return null;
-  const { data: config } = await s.admin.from('inspection_projects').select('enabled,ai_enabled,manual_company_ids')
+  // Both reads use the caller's RLS. A failed read is not a revocation.
+  const [permission, lookup] = await Promise.all([
+    s.user.rpc('can_create_video_inspection',{p_plan_id:planId}),
+    s.user.from('site_plans')
+      .select('id,organization_id,chantier_id,building,level,name,revision_code,revision_number,uri,file_type')
+      .eq('id',planId).eq('organization_id',s.org).is('deleted_at',null).maybeSingle(),
+  ]);
+  if (permission.error || lookup.error) unavailable();
+  const plan=lookup.data;
+  if (permission.data !== true || !plan) return null;
+  const { data: config, error } = await s.admin.from('inspection_projects').select('enabled,ai_enabled,manual_company_ids')
     .eq('organization_id',s.org).eq('chantier_id',plan.chantier_id).maybeSingle();
+  if (error) unavailable();
   if (!config?.enabled) return null;
   return { ...s,plan,ai:config.ai_enabled === true && isInspectionAIConfigured(),
     manualIds:Array.isArray(config.manual_company_ids) ? config.manual_company_ids : [] };
@@ -121,7 +127,7 @@ async function quota(s:Scope, action:'start'|'analyze', max:number) {
   if (error) unavailable();
   return data === true;
 }
-async function start(s:Scope, capture:InspectionStart) {
+async function start(s:Scope, capture:InspectionStart, resume?: Schedule) {
   check(capture.revision===revision(s.plan),'REVISION',409,'Vérifiez l’indice du plan.');
   let row=await load(s,capture.id);
   if (!row) {
@@ -134,11 +140,22 @@ async function start(s:Scope, capture:InspectionStart) {
   if (!row || !sameCapture(row.start_data,capture)) conflict();
   unchanged(s,row);
   const result={id:row.id,status:row.status};
-  if(row.status!=='uploading') return result;
+  if(row.status!=='uploading') return resume ? {...result,confirmed:true} : result;
   const store=s.admin.storage.from(bucket);
   const path=storageKey(row);
   const uploaded=await store.info(path);
-  if (uploaded.data) { verifyUpload(uploaded.data,capture); return result; }
+  if (uploaded.data) {
+    verifyUpload(uploaded.data,capture);
+    if (!resume) return result;
+    const next=await processClip(s,row,resume,false,true);
+    return {id:row.id,status:next.status,confirmed:true};
+  }
+  // A transient storage outage must not schedule another PUT for an existing file.
+  if (uploaded.error) {
+    const failure=uploaded.error as {status?:unknown;statusCode?:unknown;code?:unknown};
+    const status=Number(failure.statusCode ?? failure.status);
+    if (status!==404 && status!==400 && !['NoSuchKey','not_found'].includes(String(failure.code))) unavailable();
+  }
   const {data,error}=await store.createSignedUploadUrl(path,{upsert:false});
   if(error || !data?.signedUrl) unavailable();
   return {...result,uploadUrl:data.signedUrl};
@@ -160,10 +177,11 @@ async function runAnalysis(s:Scope, claimed:Row) {
   // An expired lease cannot overwrite an analyst's more recent edit.
   await update(s,claimed,{status:failure?'failed':'review',error:failure,items}).catch(()=>undefined);
 }
-async function processClip(s:Scope, row:Row, schedule:Schedule, explicit:boolean) {
+async function processClip(s:Scope, row:Row, schedule:Schedule, explicit:boolean, verified=false) {
   if (explicit && !['failed','ready'].includes(row.status)) conflict();
-  if (!explicit && !['uploading','ready'].includes(row.status)) return row;
-  if(row.status==='uploading') {
+  // A receipt for an already recovered recording never schedules analysis.
+  if (!explicit && row.status!=='uploading') return row;
+  if(!verified && (row.status==='uploading' || row.status==='ready')) {
     const checkFile=await s.admin.storage.from(bucket).info(storageKey(row));
     check(checkFile.data,'UPLOAD',409,'Vidéo pas encore reçue.');
     verifyUpload(checkFile.data,row.start_data);
@@ -199,8 +217,8 @@ export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, sched
     const s=await scope(session,body.planId);
     if(!s && action==='list') return {enabled:false,inspections:[],aiAvailable:false};
     authorized(s);
-    if(action==='start') return start(s,readStart(body));
-    const {data,error}=await active(s).eq('plan_id',s.plan.id).eq('chantier_id',s.plan.chantier_id)
+    if(action==='start') return start(s,readStart(body), body.resumeIfReceived===true ? schedule : undefined);
+    const {data,error}=await active(s,true).eq('plan_id',s.plan.id).eq('chantier_id',s.plan.chantier_id)
       .eq('revision',revision(s.plan)).eq('source_ref',s.plan.uri).order('created_at',{ascending:false}).limit(100);
     if(error) unavailable();
     return {enabled:true,inspections:((data||[]) as Row[]).map(info),aiAvailable:s.ai};
@@ -233,6 +251,11 @@ export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, sched
     return {ok:true};
   }
   if(action==='commit' && row.status==='committed') return {created:row.created_reserves,replayed:true};
+  if (row.status==='ready' && action==='save' && body.version===row.version &&
+      Array.isArray(body.items) && body.items.length===0 && row.items.length===0) {
+    const next=await update(s,row,{status:'review',error:''});
+    return {version:next.version};
+  }
   if(!['review','failed'].includes(row.status) || body.version!==row.version) conflict();
   if(action==='save') {
     const items=readItems(body.items,row.start_data.duration,false);
