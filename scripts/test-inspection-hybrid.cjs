@@ -1,0 +1,275 @@
+// No live project, credentials or uploads. Both entry points use the production
+// ReviewSession, InspectionReview, native bridge, web request client and CSS.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const esbuild = require('esbuild');
+const { chromium } = require('playwright-core');
+
+const id = '00000000-0000-4000-8000-000000000001';
+const planId = '00000000-0000-4000-8000-000000000002';
+const title = 'Joint à reprendre côté porte';
+// Three seconds of solid blue, no sound. Generated with ffmpeg -f lavfi
+// -i color=c=0x0b2548:size=160x90:rate=1:duration=3 -c:v libvpx test.webm
+const clip = 'data:video/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAI+EU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggETTbuMU6uEHFO7a1OsggIo7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiECncAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhDuaygDgkLCBoLqBWpqBAlWwhFW5gQESVMNn0HNzzWPAi2PFiAAAAAAAAAABZ8iYRaOHRU5DT0RFUkSHi0xhdmMgbGlidnB4Z8ihRaOIRFVSQVRJT05Eh5MwMDowMDowMy4wMDAwMDAwMDAAH0O2dUC654EAo9GBAACA8AUAnQEqoABaAABHCIWFiJmEiAICAnWqA/gCBpoWpOevRl4jnr0ZeI569GXiOevRl4jnr0ZeI5QA/v8igP/npmvMH+Tn/zBK/IN1yACjsYED6ACxAwAFEKwAGAdv8DP+5pmACDQAFgALAAWAAsABYACv8P7xlYwJiOkH1JnEo+Cjr4EH0ABxAwAFEKwAGAAYt/QMAAQaAAsABYACwAFgALAAV/j+8ZWMCYjpB9SZxKPgHFO7a5G7j7OBALeK94EB8YIBaPCBAw==';
+
+async function bundle() {
+  const { outputFiles } = await esbuild.build({
+    stdin: {
+      resolveDir: path.resolve('vercel-app/app/inspection'), loader: 'tsx',
+      contents: [
+        "import { createRoot } from 'react-dom/client';",
+        "import InspectionEntry from './InspectionEntry';",
+        "import InspectionPage from './page';",
+        "const props = { language:'fr', owner:'demo/demo', planId:'" + planId + "', planName:'Plan test',",
+        "revision:'A', planUrl:'', fileType:'png', onRefresh(){} };",
+        "createRoot(document.body).render(window.ReactNativeWebView ? <InspectionPage/> : <InspectionEntry {...props}/>);",
+      ].join('\n'),
+    },
+    nodePaths: (process.env.NODE_PATH || '').split(path.delimiter).filter(Boolean),
+    bundle: true, write: false, jsx: 'automatic', format: 'esm', outfile: 'review.js',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    loader: { '.module.css': 'local-css' },
+    // This review-only fixture neither records nor opens a PDF.
+    external: ['./WebCapture', '../web/plan-reserve-workspace/pdfjs-client', 'pdfjs-dist/*'],
+    plugins: [{
+      name: 'local-session',
+      setup(build) {
+        build.onResolve({ filter: /\/supabase-(browser|public-config)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
+        build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
+          contents: "export const supabaseUrl='https://buildtrack.test', supabaseBrowser={auth:{getSession:async()=>({data:{session:{user:{id:'demo'}}}})}};",
+        }));
+      },
+    }],
+  });
+  return new Map(outputFiles.map(file => ['/' + path.basename(file.path), file.text]));
+}
+
+function fixture(scenario) {
+  const row = {
+    id: '00000000-0000-4000-8000-000000000003', at: 0, zone: 'Entrée', x: 52, y: 38,
+    title: 'Joint de porte', description: 'Interstice visible', priority: 'medium', selected: true,
+    warnings: [], duplicateIds: [], confirmed: false, responsible: '', trade: '', companyId: '',
+    deadline: '', action: '', lotId: '',
+  };
+  const detail = {
+    id, planId, createdAt: '2026-01-02T09:00:00Z', duration: 3, revision: 'A', language: 'fr',
+    status: 'review', version: 5, count: 1, items: [row], created: [], error: '',
+    videoUrl: clip, planUrl: '', zones: [{ at: 0, x: 52, y: 38, label: row.zone }],
+    aiAvailable: true, aiRemaining: 2, aiAttemptsRemaining: 3,
+    context: {
+      plan: { id: planId, name: 'Plan test', revision: 'A', building: 'Villa', level: 'RDC', fileType: 'png' },
+      companies: [], lots: [], rules: [], existing: [], mep: [],
+    },
+  };
+  if (scenario === 'ready') Object.assign(detail, { status: 'ready', items: [], count: 0 });
+  if (scenario === 'quota') Object.assign(detail, { status: 'failed', aiQuota: true, aiRemaining: 0, error: 'ai_quota' });
+  if (scenario === 'attempts') Object.assign(detail, { aiAvailable: false, aiAttemptsRemaining: 0 });
+  if (scenario === 'committed') Object.assign(detail, {
+    status: 'committed', created: [{ itemId: row.id, id: 'created', number: 42 }],
+  });
+  const writes = [];
+  let polls = 0;
+  function call(body) {
+    if (body.action === 'list') return { enabled: true, aiAvailable: true, inspections: [detail] };
+    assert.equal(body.id, id);
+    if (body.action === 'get') {
+      if (detail.status === 'analyzing') {
+        if (!polls++) return { id, status: 'analyzing', version: detail.version };
+        detail.version++;
+        detail.aiRemaining--;
+        detail.aiAttemptsRemaining--;
+        if (scenario === 'failed') Object.assign(detail, { status: 'failed', error: 'ai_failed' });
+        else {
+          const ai = { ...row, id: '00000000-0000-4000-8000-000000000004', at: 2,
+            title: 'Plinthe décalée', source: 'ai', selected: false };
+          detail.items.push(ai);
+          Object.assign(detail, { status: 'review', aiAdded: 1, count: detail.items.length });
+        }
+      }
+      return detail;
+    }
+    writes.push(body.action);
+    assert.equal(body.version, detail.version, 'stale version');
+    if (body.action === 'save') {
+      assert.equal(body.editDraft, true);
+      if (scenario === 'ready') assert.equal(body.items[0].source, 'manual');
+      else assert.equal(body.items[0].id, row.id);
+      if (scenario === 'save-error') throw Error('CONFLICT');
+      detail.status = 'review';
+      detail.items = body.items;
+      detail.count = body.items.length;
+      return { version: ++detail.version };
+    }
+    assert.equal(body.action, 'analyze');
+    assert.equal(body.allowAI, true);
+    assert.equal(detail.items[0].title, title, 'analysis started without saving the draft');
+    detail.status = 'analyzing';
+    detail.version++;
+    return { id, status: detail.status };
+  }
+  return { call, detail, writes };
+}
+
+async function check(browser, files, width, height, scenario) {
+  const mobile = width < 600;
+  const page = await browser.newPage({ viewport: { width, height }, isMobile: mobile, hasTouch: mobile });
+  page.setDefaultTimeout(16000);
+  const api = fixture(scenario);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  const service = body => {
+    try { return { ok: true, data: api.call(body) }; }
+    catch (e) {
+      if (e.message !== 'CONFLICT') errors.push(e.message);
+      return { ok: false, data: { code: 'CONFLICT' } };
+    }
+  };
+  if (mobile) {
+    await page.exposeFunction('fixtureService', service);
+    await page.addInitScript(proof => {
+      window.ReactNativeWebView = { async postMessage(raw) {
+        const { type, requestId, body, proof: received } = JSON.parse(raw);
+        if (type === 'inspection.close') { window.closedReview = true; return; }
+        const reply = received === proof ? await window.fixtureService(body) : { challenge: proof };
+        window.dispatchEvent(new CustomEvent('inspection.response', { detail: { requestId, ...reply } }));
+      } };
+    }, planId);
+  }
+  await page.route('**/*', route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin === 'https://buildtrack.test') {
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+        '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">' +
+        '<link rel="icon" href="data:,"><link rel="stylesheet" href="/review.css"><body style="margin:0"><script type="module" src="/review.js"></script></body>' });
+      if (files.has(url.pathname)) return route.fulfill({ body: files.get(url.pathname),
+        contentType: url.pathname.endsWith('.css') ? 'text/css' : 'text/javascript; charset=utf-8' });
+      if (!mobile && url.pathname === '/api/inspections' && req.method() === 'POST') {
+        const res = service(req.postDataJSON());
+        return route.fulfill({ status: res.ok ? 200 : 409, json: res.data });
+      }
+    }
+    errors.push('Unexpected request: ' + url.origin + url.pathname);
+    return route.abort();
+  });
+  const control = key => page.getByTestId('review-' + key);
+  const click = key => mobile ? control(key).tap() : control(key).click();
+  const shot = name => page.screenshot({ path: '/tmp/inspection-hybrid-' + width + '-' + scenario + '-' + name + '.png' });
+  const back = async () => {
+    if (mobile) assert.equal(await page.evaluate(() =>
+      window.dispatchEvent(new CustomEvent('inspection.back', { cancelable: true }))), false);
+    else await page.keyboard.press('Escape');
+    await control('save-leave').waitFor();
+  };
+  async function open() {
+    await page.goto('https://buildtrack.test/' + (mobile ? '?native=1&lang=fr&id=' + id : ''));
+    if (!mobile) {
+      await page.locator('[data-inspection-button]').click();
+      await page.locator('dialog article button').first().click();
+    }
+    if (api.detail.status === 'ready') {
+      await click('add');
+      assert.deepEqual(api.writes, [], 'opening a new recording must not clear the draft');
+    }
+    await control('title').waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+  }
+  try {
+    await open();
+    if (scenario === 'committed') {
+      assert.equal(await control('mode-ai').count(), 0);
+      assert.equal(await control('title').isDisabled(), true);
+      assert.match(await control('card').innerText(), /#42/);
+      assert.deepEqual(api.writes, []);
+      return;
+    }
+    assert.equal(await control('mode-manual').getAttribute('aria-pressed'), 'true');
+    assert.equal(await control('card').getAttribute('data-source'), scenario === 'ready' ? 'manual' : 'legacy');
+    await control('title').fill(title);
+    if (scenario === 'success') {
+      await back();
+      await click('cancel');
+      await click('add');
+      await control('title').fill('Reprise manuelle');
+      await control('card').first().click();
+      await shot('manual');
+    }
+    await click('mode-ai');
+    if (scenario === 'quota' || scenario === 'attempts') {
+      assert.equal(await control('ai-blocked').getAttribute('data-reason'), scenario);
+      assert.equal(await control('analyze').count(), 0);
+      await shot('blocked');
+      await click('mode-manual');
+      assert.equal(await control('title').inputValue(), title);
+      assert.deepEqual(api.writes, []);
+      return;
+    }
+    await click('analyze');
+    await control('ai-consent').waitFor();
+    assert.match(await page.locator('dialog[open]').last().innerText(), /Cloudflare Workers AI/);
+    await shot('consent');
+    await click('cancel');
+    await click('mode-manual');
+    assert.equal(await control('title').inputValue(), title);
+    assert.deepEqual(api.writes, [], 'refusing consent must not start analysis');
+    await click('mode-ai');
+    await click('analyze');
+    await click('ai-consent');
+    if (scenario === 'failed' || scenario === 'save-error') {
+      await control('ai-error').waitFor();
+      await shot('error');
+      await click('mode-manual');
+      assert.equal(await control('title').inputValue(), title);
+      assert.deepEqual(api.writes, scenario === 'failed' ? ['save', 'analyze'] : ['save']);
+      return;
+    }
+    await control('ai-result').waitFor();
+    assert.equal(await control('ai-remaining').getAttribute('data-remaining'), '1');
+    assert.deepEqual(api.writes, ['save', 'analyze']);
+    await shot('suggestions');
+    await click('proposals');
+    assert.equal(await control('title').inputValue(), 'Plinthe décalée');
+    await click('mode-manual');
+    await control('card').first().click();
+    assert.equal(await control('title').inputValue(), title);
+    if (scenario === 'ready') {
+      assert.equal(await control('card').count(), 2);
+      return;
+    }
+    await control('title').fill(title + ' RDC');
+    await back();
+    await click('save-leave');
+    if (mobile) await page.waitForFunction(() => window.closedReview);
+    else await control('title').waitFor({ state: 'detached' });
+    assert.deepEqual(api.writes, ['save', 'analyze', 'save']);
+    await open();
+    assert.equal(await control('title').inputValue(), title + ' RDC');
+    assert.deepEqual(await control('card').evaluateAll(cards => cards.map(c => c.dataset.source)), ['legacy', 'manual', 'ai']);
+    assert.deepEqual(api.detail.items.map(i => [i.title, i.selected]), [
+      [title + ' RDC', true], ['Reprise manuelle', true], ['Plinthe décalée', false],
+    ]);
+    await shot('reopened');
+  } catch (e) {
+    await shot('failure').catch(() => {});
+    console.error((await page.locator('body').innerText()).slice(0, 1000), api.writes, errors);
+    throw e;
+  } finally {
+    await page.close();
+    assert.deepEqual(errors, [], 'runtime errors or unexpected requests');
+  }
+}
+
+async function run() {
+  const files = await bundle();
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true });
+  try {
+    for (const [width, height, scenario] of [
+      [320, 568, 'success'], [1280, 720, 'success'], [390, 740, 'failed'], [390, 740, 'ready'],
+      [1280, 720, 'save-error'], [360, 640, 'quota'], [1280, 720, 'attempts'], [390, 740, 'committed'],
+    ]) {
+      console.log(width, height, scenario);
+      await check(browser, files, width, height, scenario);
+    }
+  } finally { await browser.close(); }
+}
+run().catch(e => { console.error(e); process.exitCode = 1; });

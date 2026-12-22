@@ -9,7 +9,7 @@ import { isSending, queueRecording, removeLocalRecording, transferState } from '
 import { useInspections } from './useInspections';
 import { copyFor, languageFor } from './copy';
 import Capture, { Action, formatTime, ZonePicker } from './Capture';
-import InspectionReview from './InspectionReview';
+import InspectionReview, { type ReviewHandle } from './InspectionReview';
 
 export type InspectionHandle = { choose: (x: number, y: number) => boolean };
 type Props = {
@@ -62,6 +62,7 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
   const [review, setReview] = useState('');
   const [busy, setBusy] = useState(false);
   const camera = useRef<{ back(): void }>(null);
+  const reader = useRef<ReviewHandle>(null);
   const { top, left, right } = useSafeAreaInsets();
   const bottom = useBottomNavigationInset();
   const catalog = useInspections(owner, plan.id, screen === 'library');
@@ -94,13 +95,7 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
 
   function back() {
     if (screen === 'camera') { camera.current?.back(); return; }
-    if (screen === 'review') {
-      Alert.alert(c.leave, '', [
-        { text: c.cancel, style: 'cancel' },
-        { text: c.close, onPress: () => setScreen('library') },
-      ]);
-      return;
-    }
+    if (screen === 'review') { reader.current?.back(); return; }
     if (screen === 'locate') { setScreen('library'); return; }
     setScreen(null);
   }
@@ -205,6 +200,7 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
                       {aiAvailable && <Action icon="sparkles-outline" disabled={busy || !enabled} label={c.ai} onPress={() => analyze(start.id)} />}
                       <Action secondary={aiAvailable} icon="cloud-upload-outline" disabled={busy || !enabled}
                         label={c.manual} onPress={() => void send(start.id, false)} />
+                      {aiAvailable && <Text style={styles.sub}>{c.switchLater}</Text>}
                     </>
                   )}
                 </View>
@@ -218,12 +214,17 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
                   disabled={!isOnline || row.status === 'uploading'} onPress={() => { setReview(row.id); setScreen('review'); }}>
                   <Ionicons name={row.status === 'committed' ? 'checkmark-circle' : 'play-circle-outline'} size={26} color="#153568" />
                   <View style={{ flex: 1, gap: 3 }}>
-                    <Text style={styles.item}>{row.aiQuota ? c.ready : c[row.status]}{row.count ? ' · ' + row.count + ' ' + c.count : ''}</Text>
+                    <Text style={styles.item}>{row.aiQuota ? c.ready : c[row.status]}{row.count ? ' · ' + row.count + ' ' + (row.count === 1 ? c.one : c.count) : ''}</Text>
                     <Text style={styles.sub}>{timestamp(row.createdAt)} · {formatTime(row.duration)} · {row.revision}</Text>
                     {catalog.copies.has(row.id) && <Text style={styles.sub}>{c.localCopy}</Text>}
                     {catalog.copies.has(row.id) && transferState(row.id)?.phase === 'error' &&
                       <Text style={styles.warn}>{c.transferError[transferState(row.id)?.reason ?? 'server']}</Text>}
                     {row.aiQuota && <Text style={styles.warn}>{c.aiQuota}</Text>}
+                    {isOnline && row.status !== 'uploading' && (
+                      <Text style={styles.resume}>{row.status === 'committed' ? c.readOnly
+                        : row.status === 'analyzing' ? c.follow
+                        : aiAvailable && !row.aiQuota ? c.resumeHybrid : c.resumeManual}</Text>
+                    )}
                   </View>
                   {row.status !== 'uploading' && <Ionicons name="chevron-forward" size={19} color="#41577D" />}
                 </Pressable>
@@ -234,7 +235,7 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
             onPick={point => { setInitial(point); setScreen('camera'); }} />}
           {screen === 'camera' && initial && <Capture ref={camera} owner={owner} plan={plan} language={language}
             targetLanguage={targetLanguage} initial={initial} onSaved={() => setScreen('library')} onBack={() => setScreen('library')} />}
-          {screen === 'review' && review && <InspectionReview key={owner + '/' + plan.id + '/' + review} id={review} planId={plan.id} language={language}
+          {screen === 'review' && review && <InspectionReview ref={reader} key={owner + '/' + plan.id + '/' + review} id={review} planId={plan.id} language={language}
             owner={owner} close={() => setScreen('library')} />}
           </View>
         </KeyboardAvoidingView>
@@ -253,6 +254,7 @@ const styles = StyleSheet.create({
   title: { fontWeight: '800', fontSize: 18, color: '#0A2042' },
   section: { fontWeight: '800', fontSize: 16, color: '#153568', marginTop: 6 },
   item: { fontWeight: '700', fontSize: 15, color: '#0B244A' },
+  resume: { fontWeight: '700', fontSize: 14, lineHeight: 20, color: '#153975', marginTop: 4 },
   sub: { fontSize: 13, lineHeight: 19, color: '#52647D' },
   warn: { padding: 10, borderRadius: 10, fontSize: 13, lineHeight: 19, color: '#794011', backgroundColor: '#FFF2D4' },
   track: { height: 6, backgroundColor: '#E4ECFA', borderRadius: 3, overflow: 'hidden' },

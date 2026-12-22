@@ -15,6 +15,7 @@ export type InspectionContext = {
   mep: { id: string; label: string; status: string }[];
 };
 export type InspectionItem = {
+  source?: 'manual' | 'ai' | 'legacy';
   id: string; at: number; x: number; y: number; zone: string; title: string; description: string;
   trade: string; action: string; lotId: string; companyId: string; responsible: string;
   priority: 'low' | 'medium' | 'high' | 'critical'; deadline: string;
@@ -31,4 +32,5 @@ export type InspectionDetail = InspectionSummary & {
   version: number; zones: InspectionZone[]; context: InspectionContext;
   items: InspectionItem[]; videoUrl: string; planUrl: string; error: string;
   created: CreatedInspectionReserve[]; aiAvailable: boolean;
+  aiRemaining?: number; aiAttemptsRemaining?: number;
 };
