@@ -29,12 +29,41 @@ export function clipTime(video: HTMLVideoElement, seconds: number) {
   return Math.max(0, Math.min(last, seconds));
 }
 
+// A metadata-only seek can still leave frame zero on the drawing surface
+// when a WebView reopens a saved draft. Wait for a decoded frame first,
+// then for this seek to finish, and let the compositor present the result.
+function presentFrame(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let frame = 0;
+    const finish = () => {
+      clearTimeout(timer);
+      cancelAnimationFrame(frame);
+      signal.removeEventListener('abort', finish);
+      if (signal.aborted) reject(new DOMException('Aborted', 'AbortError'));
+      else resolve();
+    };
+    // Some mobile WebViews suspend animation callbacks on a hidden tab.
+    const timer = setTimeout(finish, 150);
+    signal.addEventListener('abort', finish, { once: true });
+    frame = requestAnimationFrame(() => { frame = requestAnimationFrame(finish); });
+    if (signal.aborted) finish();
+  });
+}
+
 export async function inspectFrame(video: HTMLVideoElement, seconds: number, signal: AbortSignal) {
   if (!Number.isFinite(seconds)) throw new Error('invalid_time');
-  await waitForFrame(video, () => video.readyState >= 1, signal);
-  const target = clipTime(video, seconds);
-  if (Math.abs(video.currentTime - target) > 0.001) video.currentTime = target;
   await waitForFrame(video, () => !video.seeking && video.readyState >= 2, signal);
+  const target = clipTime(video, seconds);
+  if (Math.abs(video.currentTime - target) > 0.001) {
+    let sought = false;
+    const onSeek = () => { sought = true; };
+    video.addEventListener('seeked', onSeek);
+    try {
+      video.currentTime = target;
+      await waitForFrame(video, () => sought && !video.seeking && video.readyState >= 2, signal);
+    } finally { video.removeEventListener('seeked', onSeek); }
+  }
+  await presentFrame(signal);
   if (Math.abs(video.currentTime - target) > 0.3) throw new Error('frame_mismatch');
   return snapshot(video);
 }

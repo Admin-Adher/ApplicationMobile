@@ -364,6 +364,11 @@ async function check(browser, files, width, height, scenario) {
       assert.equal(await control('title').inputValue(), title);
       assert.equal(await control('title').isEditable(), true);
       await checkChosenPhoto(originalPhoto);
+      // The decoder must keep the manually chosen frame after a fresh
+      // mount as well as after polling the interrupted session.
+      await open();
+      assert.equal(await control('title').inputValue(), title);
+      await checkChosenPhoto(originalPhoto);
       await click('mode-ai');
       await checkBudget();
       await click('proposals');
