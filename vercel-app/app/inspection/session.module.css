@@ -89,3 +89,10 @@
 .homePanel button[data-primary] { width:100%; }
 .homePanel button.item { border:none; flex:1; text-align:left; padding: 0; }
 .homePanel button:hover, .center button:hover { box-shadow:0 0 0 3px #00308222; }
+
+/* The native modal already supplies the plan title and its own back button. */
+.native {
+  --inspection-web-only: none;
+  --inspection-pager-order: 0;
+  --inspection-pager-width: 0px;
+}

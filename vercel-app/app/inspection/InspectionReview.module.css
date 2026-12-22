@@ -526,3 +526,53 @@
   .workspace { flex: none; min-height: max-content; overflow: visible; }
   .analysis { max-height: none; }
 }
+
+/* The focused reader and editor share the same draft, frame cache and video element. */
+.workspace[data-view] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  width: min(100%, 780px);
+  align-self: center;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.workspace[data-view] .stage, .workspace[data-view] .form {
+  min-height: 0;
+  padding: 14px;
+  overflow: auto;
+  outline: 0;
+}
+.workspace[data-view="media"] .form, .workspace[data-view="editor"] .stage { display: none; }
+.workspace[data-view="media"] video[controls], .workspace[data-view="media"] .still img {
+  height: clamp(135px, 52dvh, 500px);
+}
+.workspace[data-view] + .foot { justify-content: center; }
+.options { display: grid; gap: 10px; margin-top: 12px; }
+.options .analysis {
+  display: grid; gap: 12px; border-radius: 12px; max-height: none; overflow: visible;
+  grid-template-columns: minmax(0, 1fr); padding: 12px;
+}
+.options .reviewCounts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 12px; }
+.catalog { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+.review .catalog button {
+  text-align: left; justify-content: space-between; padding: 10px 12px;
+  font-size: 15px; color: var(--ink);
+}
+.catalog button[aria-current="true"] { border-color: #93b4e8; background: var(--soft); }
+.catalog small { display: block; font-size: 13px; font-weight: 550; color: var(--muted); margin-top: 3px; }
+.catalog small:last-child { color: var(--blue); font-weight: 700; }
+.panelButtons {
+  display: flex; gap: 8px; margin-top: 12px;
+  background: white; padding: 6px 0; align-items: stretch;
+}
+.review .panelButtons button { flex: 1 1 0; min-height: 48px; padding: 6px; }
+.prompt:has(.enlarged) { width: min(1040px, 97vw); max-height: 97dvh; }
+.enlarged img { display: block; background: #071629; object-fit: contain; width: 100%; max-height: 67dvh; margin-block: 10px; }
+@media (max-width: 720px) {
+  .prompt { padding: 15px; max-height: 94dvh; }
+  .workspace[data-view] { padding: 6px; }
+  .workspace[data-view] .form, .workspace[data-view] .stage { padding: 10px; }
+  .workspace[data-view] + .foot > .primary { max-width: 360px; }
+}
