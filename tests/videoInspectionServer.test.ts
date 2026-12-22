@@ -9,7 +9,7 @@ import type { InspectionItem, InspectionStart } from '../vercel-app/lib/inspecti
 const service = pathToFileURL(resolve(import.meta.dirname, '../vercel-app/lib/inspection-server.ts')).href;
 const mocks = vi.hoisted(() => ({
   user: null as unknown, configured: true, suggestions: [] as InspectionItem[],
-  sent: 0, frames: 0,
+  sent: 0, frames: 0, usage:18.24 as number|undefined,
 }));
 vi.mock('../vercel-app/lib/server-auth', () => ({
   createUserScopedClient: (token: string) => token === 'user-session' ? mocks.user : null,
@@ -20,7 +20,12 @@ vi.mock('../vercel-app/lib/private-media-server', () => ({
 vi.mock('../vercel-app/lib/inspection-ai', () => ({
   isInspectionAIConfigured: () => mocks.configured,
   InspectionAIError: class extends Error {},
-  analyzeInspection: async () => { mocks.sent++; return mocks.suggestions; },
+  inspectionMaxNeurons: () => 350,
+  analyzeInspection: async (_input:unknown,onUsage:(n:number)=>void) => {
+    mocks.sent++;
+    if(mocks.usage!==undefined) onUsage(mocks.usage);
+    return mocks.suggestions;
+  },
 }));
 vi.mock('../vercel-app/lib/inspection-media', () => ({
   storeInspectionFrame: async (_auth: unknown, _id: string, itemId: string) => {
@@ -77,7 +82,7 @@ function query(rows: RecordRow[], insert?: (input: RecordRow) => void) {
 }
 
 function fixture() {
-  Object.assign(mocks, { configured: true, suggestions: [item], sent: 0, frames: 0 });
+  Object.assign(mocks, { configured: true, suggestions: [item], sent: 0, frames: 0, usage:18.24 });
   const plan = {
     id: planId, organization_id: org, chantier_id: project, deleted_at: null,
     name: 'SPA', revision_code: clip.revision, uri: 'btmedia://' + alternative, file_type: 'pdf',
@@ -91,8 +96,10 @@ function fixture() {
   };
   const drafts: RecordRow[] = [];
   const controls = { allowed: true, lookupFailure: false, storageFailure: false, uploadSize: 0, contentType: String(clip.mime),
-    custom: null as RecordRow | null, analyzeQuota: true, startQuota: true, replay: false };
-  const events = { quotas: [] as string[], tickets: [] as string[], downloads: 0, commits: 0, notifications: [] as string[][] };
+    custom: null as RecordRow | null, analyzeQuota: true, startQuota: true, replay: false,
+    ledgerFailure:false, badLedger:false, failSettlement:false, spent:0 };
+  const events = { quotas: [] as string[], tickets: [] as string[], downloads: 0, commits: 0, notifications: [] as string[][],
+    ledger:[] as RecordRow[], holds:new Map<string,number>() };
   const jobs: (() => Promise<void>)[] = [];
   const created = [{ id: 'RSV-1', itemId: item.id, number: 69 }, { id: 'RSV-2', itemId: alternative, number: 70 }];
   const key = [org, owner, id, 'video'].join('/');
@@ -127,14 +134,34 @@ function fixture() {
       });
     },
     async rpc(name: string, args: RecordRow) {
-      if(name==='inspection_ai_remaining') {
-        assert.equal(args.p_organization_id, org);
-        return { data: controls.analyzeQuota ? Math.max(0,3-events.quotas.filter(a=>a==='analyze').length) : 0 };
+      if(name==='inspection_ai_budget') {
+        events.ledger.push(args);
+        const {p_operation:op,p_neurons:cost,p_reservation:key}=args;
+        if(controls.ledgerFailure) return {data:null,error:{code:'timeout'}};
+        if(controls.badLedger) return {data:{ok:true,remaining:8000}};
+        assert.ok(!('p_organization_id' in args));
+        assert.ok(!('p_account_total' in args) && !('p_measured_at' in args));
+        const remaining=()=>Math.max(0,8000-(controls.analyzeQuota?controls.spent:8000)-
+          [...events.holds.values()].reduce((a,b)=>a+b,0));
+        let ok=true;
+        if(op==='reserve') {
+          events.quotas.push('analyze');
+          assert.match(key,/^[0-9a-f-]{36}$/);
+          ok=cost<=remaining() && !events.holds.has(key);
+          if(ok) events.holds.set(key,cost);
+        } else if(op==='settle') {
+          if(controls.failSettlement) throw Error('settlement unavailable');
+          assert.ok(events.holds.delete(key));
+          controls.spent+=cost;
+        } else assert.equal(op,'read');
+        return {data:{ok,used:controls.analyzeQuota?controls.spent:8000,limit:8000,remaining:remaining(),
+          blocked:remaining()<cost,estimated:false}};
       }
       assert.equal(name, 'claim_inspection_quota');
       assert.equal(args.p_organization_id, org);
+      assert.equal(args.p_action,'start');
       events.quotas.push(args.p_action);
-      return { data: args.p_action === 'analyze' ? controls.analyzeQuota : controls.startQuota };
+      return { data: controls.startQuota };
     },
     storage: {
       from(bucket: string) {
@@ -339,7 +366,7 @@ it('keeps the video local to BuildTrack when consent, configuration or quota is 
     const receipt = await f.begin(reason !== 'consent');
     assert.equal(receipt.status, reason === 'quota' ? 'failed' : 'review');
     if (reason === 'quota') {
-      assert.equal(f.drafts[0].error, 'ai_quota');
+      assert.equal(f.drafts[0].error, 'ai_budget');
       assert.equal((await f.call('list', { planId })).inspections[0].aiQuota, true);
       await assert.rejects(f.call('analyze', { allowAI: false }), { code: 'CONSENT' });
       await assert.rejects(f.call('analyze', { allowAI: 'true' }), { code: 'CONSENT' });
@@ -355,14 +382,14 @@ it('allows a new explicit request after the daily limit resets without automatic
   const f = fixture();
   f.controls.analyzeQuota = false;
   assert.equal((await f.begin(true)).status, 'failed');
-  assert.equal((await f.call('get')).error, 'ai_quota');
+  assert.equal((await f.call('get')).error, 'ai_budget');
+  f.controls.analyzeQuota = true;
   f.drafts[0].updated_at = new Date(Date.now() - 86400000).toISOString();
   assert.equal((await f.call('get')).error, 'ai_deferred');
   assert.equal((await f.call('list', {planId})).inspections[0].aiQuota, undefined);
   assert.equal(f.jobs.length, 0);
   assert.equal((await f.call('complete')).status, 'failed');
   assert.deepEqual(f.events.quotas, ['start','analyze']);
-  f.controls.analyzeQuota = true;
   await assert.rejects(f.call('analyze', { allowAI:false }), { code:'CONSENT' });
   assert.equal((await f.call('analyze', { allowAI:true })).status, 'analyzing');
   assert.equal(f.jobs.length, 1);
@@ -422,7 +449,7 @@ it('resumes a restored video in manual mode and appends AI without replacing the
   const manual={...item,source:'ai',confirmed:true,responsible:'Ana',deadline:'2027-01-03',x:10.45};
   const {version}=await f.call('save',{items:[manual],version:2,editDraft:true});
   const first=await f.call('get');
-  assert.equal(first.aiRemaining,3);
+  assert.equal(first.aiBudget.remaining,8000);
   assert.equal(first.aiAttemptsRemaining,3);
   assert.deepEqual(first.items,[{...manual,source:'manual'}]);
   const {photoRef}=await f.call('frame',{version,itemId:item.id,jpeg:'mock'});
@@ -442,7 +469,7 @@ it('resumes a restored video in manual mode and appends AI without replacing the
   const after=await f.call('get');
   assert.equal(after.status,'review');
   assert.equal(after.version,version+2);
-  assert.equal(after.aiRemaining,2);
+  assert.equal(after.aiBudget.remaining,8000-18.24);
   assert.equal(after.aiAttemptsRemaining,2);
   assert.deepEqual(after.items,[first.items[0],{...suggestion,source:'ai',selected:false,confirmed:false}]);
   assert.equal(f.drafts[0].frames[item.id],photoRef);
@@ -484,7 +511,12 @@ it('preserves legacy drafts on quota refusal, invalid AI results, revoked access
     assert.deepEqual(result.items,[previous]);
     assert.deepEqual(f.drafts[0].frames,{[item.id]:'btmedia://'+item.id});
     assert.equal(result.aiAttemptsRemaining,reason==='quota'?3:2);
-    if(reason==='quota') assert.equal(result.aiRemaining,0);
+    if(reason==='quota') assert.equal(result.aiBudget.remaining,0);
+    if(reason==='malformed') {
+      assert.equal(result.aiBudget.used,18.24);
+      assert.equal(f.events.holds.size,0);
+      assert.equal(f.events.ledger.filter(v=>v.p_operation==='settle').length,1);
+    }
     assert.equal(mocks.sent,reason==='malformed'?1:0);
     await assert.rejects(f.call('save',{items:[],version:4}),{code:'CONFLICT'});
     const manual=await f.call('save',{items:[previous],version:4,editDraft:true});
@@ -514,4 +546,80 @@ it('suppresses repeat findings at the same instant, respects capacity and never 
   await assert.rejects(f.call('analyze',{version:result.version,allowAI:true}),{code:'CONFLICT'});
   assert.deepEqual(f.events.quotas,['start','analyze']);
   assert.equal(f.jobs.length,0);
+});
+
+it('preserves the initial ledger balance and settles one server hold even on an empty result',async()=>{
+  const f=fixture();
+  await f.begin();
+  Object.assign(f.drafts[0],{status:'failed',error:'ai_quota'});
+  f.controls.spent=44.079;
+  const opened=await f.call('get');
+  assert.equal(opened.error,'ai_deferred');
+  assert.equal(opened.aiAvailable,true);
+  assert.equal(opened.aiQuota,undefined);
+  assert.equal(opened.aiBudget.used,44.079);
+  assert.equal(opened.aiBudget.estimated,false);
+  assert.equal(f.events.ledger[0].p_operation,'read');
+  mocks.suggestions=[];
+  const request={version:opened.version,allowAI:true,p_reservation:id,p_neurons:0,p_account_total:0};
+  await f.call('analyze',request);
+  await assert.rejects(f.call('analyze',request),{code:'CONFLICT'});
+  await f.flush();
+  assert.equal(mocks.sent,1);
+  assert.deepEqual(f.events.ledger.map(row=>row.p_operation),['read','reserve','settle']);
+  const [,reserved,settled]=f.events.ledger;
+  assert.equal(reserved.p_account_total,undefined);
+  assert.equal(reserved.p_measured_at,undefined);
+  assert.notEqual(reserved.p_reservation,id);
+  assert.equal(reserved.p_neurons,350);
+  assert.deepEqual(settled,{p_operation:'settle',p_reservation:reserved.p_reservation,p_neurons:18.24});
+  assert.equal(f.events.holds.size,0);
+  assert.equal((await f.call('get')).aiBudget.used,44.079+18.24);
+});
+
+it('blocks spending on insufficient balance or unavailable ledger without preventing manual review',async()=>{
+  for(const reason of ['insufficient','timeout','malformed']) {
+    const f=fixture();
+    f.controls.spent=7991;
+    f.controls.ledgerFailure=reason==='timeout';
+    f.controls.badLedger=reason==='malformed';
+    assert.equal((await f.begin(true)).status,'failed');
+    const opened=await f.call('get');
+    assert.equal(opened.aiAvailable,false);
+    assert.equal(opened.aiAttemptsRemaining,3);
+    if(reason==='insufficient') {
+      assert.equal(opened.aiBudget.blocked,true);
+      assert.equal(opened.aiBudget.remaining,9);
+      assert.equal(opened.error,'ai_budget');
+    } else {
+      assert.equal(opened.aiBudget,undefined);
+      assert.equal(opened.error,'ai_unavailable');
+    }
+    await f.call('save',{version:opened.version,items:[item]});
+    assert.equal((await f.call('get')).items[0].title,item.title);
+    assert.equal(f.events.downloads,0);
+    assert.equal(f.events.holds.size,0);
+    assert.equal(f.jobs.length,0);
+    assert.equal(mocks.sent,0);
+  }
+});
+
+it('keeps the conservative hold on missing receipts or failed settlement without losing proposals',async()=>{
+  for(const reason of ['missing','timeout']) {
+    const f=fixture();
+    f.controls.spent=7650;
+    f.controls.failSettlement=reason==='timeout';
+    if(reason==='missing') mocks.usage=undefined;
+    assert.equal((await f.begin(true)).status,'analyzing');
+    assert.deepEqual([...f.events.holds.values()],[350]);
+    await f.flush();
+    const result=await f.call('get');
+    assert.equal(result.status,'review');
+    assert.equal(result.items.length,1);
+    assert.equal(result.aiBudget.blocked,true);
+    assert.equal(result.aiBudget.remaining,0);
+    assert.equal(f.events.holds.size,1);
+    assert.equal(f.events.ledger.filter(v=>v.p_operation==='settle').length,reason==='missing'?0:1);
+    assert.equal(mocks.sent,1);
+  }
 });

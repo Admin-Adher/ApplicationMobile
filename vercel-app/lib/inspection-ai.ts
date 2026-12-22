@@ -7,7 +7,7 @@ type Analysis = { video: Uint8Array; start: InspectionStart; context: Inspection
 const MAX_ITEMS = 20;
 const REQUEST_TIMEOUT_MS = 75_000;
 
-type Failure = 'ai_unavailable' | 'ai_input' | 'ai_quota' | 'ai_timeout' | 'ai_provider' | 'ai_result';
+type Failure = 'ai_unavailable' | 'ai_input' | 'ai_rate' | 'ai_timeout' | 'ai_provider' | 'ai_result';
 
 // Never forward provider payloads, headers, signed URLs or video details to clients or logs.
 export class InspectionAIError extends Error {
@@ -33,6 +33,13 @@ function settings() {
 
 export function isInspectionAIConfigured(): boolean {
   return settings() !== null;
+}
+
+// Upper bound for an authorized clip. The actual usage replaces this hold
+// only after a valid usage receipt. No estimate comes from the device.
+export function inspectionMaxNeurons(duration: number): number {
+  if (!Number.isFinite(duration) || duration <= 0 || duration > 90) throw new InspectionAIError('ai_input');
+  return 350;
 }
 
 function checkedStart({ video, start, context }: Analysis) {
@@ -146,7 +153,7 @@ function normalize(payload: unknown, start: InspectionStart, context: Inspection
 
 // One authenticated binary request. The Worker receives no record IDs, signed
 // URLs, coordinates, companies, lot labels, or other project metadata.
-export async function analyzeInspection(input: Analysis): Promise<InspectionItem[]> {
+export async function analyzeInspection(input: Analysis, onUsage?: (neurons: number) => void): Promise<InspectionItem[]> {
   const config = settings();
   if (!config) throw new InspectionAIError('ai_unavailable');
   const start = checkedStart(input);
@@ -163,12 +170,18 @@ export async function analyzeInspection(input: Analysis): Promise<InspectionItem
       body: video.buffer instanceof ArrayBuffer && video.byteOffset === 0 && video.byteLength === video.buffer.byteLength
         ? video.buffer : new Uint8Array(video),
     });
-    if (response.status === 422) invalid();
     if (response.status === 401 || response.status === 503) throw new InspectionAIError('ai_unavailable');
-    if (!response.ok) throw new InspectionAIError(response.status === 429 ? 'ai_quota' : 'ai_provider');
+    if (!response.ok && response.status !== 422) throw new InspectionAIError(response.status === 429 ? 'ai_rate' : 'ai_provider');
     const text = await response.text();
     if (text.length > 128000) invalid();
     try { result = JSON.parse(text); } catch { invalid(); }
+    // A generation can be billed even when its suggestions are rejected.
+    // Only the authenticated Worker's receipt can settle the hold.
+    const neurons = record(result) && record(result.usage) ? result.usage.neurons : undefined;
+    if (typeof neurons === 'number' && Number.isFinite(neurons) && neurons > 0 && neurons <= 1_000_000) {
+      onUsage?.(neurons);
+    }
+    if (response.status === 422) invalid();
   } catch (error) {
     if (signal.aborted || (error instanceof Error && error.name === 'TimeoutError')) throw new InspectionAIError('ai_timeout');
     if (error instanceof InspectionAIError) throw error;

@@ -109,9 +109,29 @@
   max-height: 34dvh;
   overflow: auto;
 }
-.analysis > div { flex: 1; }
+.analysis > div { flex: 1; min-width: 0; }
 .analysis p { color: var(--muted); }
 .analysis [role="status"] { color: #145c46; font-weight: 700; }
+.budget { max-width: 440px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.budget > div { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.budget span { margin-left: auto; font-weight: 650; }
+.budget small { font-size: 12px; color: var(--muted); }
+.budget progress {
+  display: block;
+  flex: 1;
+  min-width: 40px;
+  width: 0;
+  height: 6px;
+  margin: 5px 0;
+  border: none;
+  border-radius: 6px;
+  background: #d3e1f4;
+  overflow: hidden;
+  appearance: none;
+}
+.budget progress::-webkit-progress-bar { background-color: #d3e1f4; }
+.budget progress::-webkit-progress-value { background-color: var(--blue); }
+.budget progress::-moz-progress-bar { background-color: var(--blue); }
 .origin {
   color: #415674;
   background: #ecf1f7;

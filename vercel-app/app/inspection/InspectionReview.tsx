@@ -26,6 +26,49 @@ export type InspectionReviewProps = {
 type MediaTab = 'video' | 'snapshot' | 'location';
 type DialogMode = 'confirm' | 'merge' | 'remove' | 'leave' | 'analyze';
 type Frame = { at: number; photo: Blob | null };
+type Budget = NonNullable<InspectionDetail['aiBudget']>;
+
+// Older viewers counted video launches. Never convert that count to neurons.
+function availableBudget(value: InspectionDetail['aiBudget']) {
+  if (!value || !Number.isFinite(value.used) || value.used < 0 ||
+      !Number.isFinite(value.limit) || value.limit <= 0 ||
+      !Number.isFinite(value.remaining) || value.remaining < 0 || value.remaining > value.limit ||
+      typeof value.blocked !== 'boolean') return null;
+  return value;
+}
+
+function budgetBlock(budget: Budget | null) {
+  if (!budget) return 'unmeasured';
+  if (budget.used >= budget.limit) return 'quota';
+  if (budget.blocked || budget.remaining === 0) return 'insufficient';
+  return null;
+}
+
+function BudgetMeter({ budget, language }: { budget: Budget; language: InspectionLanguage }) {
+  const m = reviewModeCopy(language);
+  const format = new Intl.NumberFormat(language, { maximumFractionDigits: 2 });
+  const value = format.format(budget.used) + ' / ' + format.format(budget.limit) + ' ' + m.neurons;
+  const when = budget.measuredAt ? new Date(budget.measuredAt) : null;
+  const timestamp = when && Number.isFinite(when.getTime()) ? when : null;
+  return (
+    <div className={styles.budget} data-testid="review-ai-budget" data-estimated={!!budget.estimated}>
+      <div>
+        <strong>{m.dailyBudget}</strong>
+        <span>{value}</span>
+      </div>
+      <div>
+        <progress value={Math.min(budget.used, budget.limit)} max={budget.limit} aria-label={m.dailyBudget}
+          aria-valuetext={value} />
+        {(budget.estimated || timestamp) && <small>
+          {budget.estimated ? m.estimated : m.measured}
+          {timestamp && <time dateTime={timestamp.toISOString()}> · {timestamp.toLocaleTimeString(language, {
+            hour: '2-digit', minute: '2-digit',
+          })}</time>}
+        </small>}
+      </div>
+    </div>
+  );
+}
 
 const paths = {
   close: 'M6 6l12 12M6 18 18 6',
@@ -131,9 +174,9 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
   const proposals = items.filter(row => row.source === 'ai');
   const ai = analysis ?? detail;
   const safeToLeave = busy === 'analyze' && !!analysisPending;
-  const remaining = ai.aiRemaining ?? (ai.aiQuota || ai.error === 'ai_quota' ? 0 : undefined);
-  const blocked = items.length >= 20 ? 'limit' : remaining === 0 ? 'quota' :
-    ai.aiAttemptsRemaining === 0 ? 'attempts' : !ai.aiAvailable || !videoUrl ? 'video' : null;
+  const budget = availableBudget(ai.aiBudget);
+  const blocked = items.length >= 20 ? 'limit' : ai.aiAttemptsRemaining === 0 ? 'attempts' :
+    budgetBlock(budget) ?? (!ai.aiAvailable || !videoUrl ? 'video' : null);
   const sourceLabel = (item: InspectionItem) => m[item.source ?? 'legacy'];
   const failureMessage = (error: unknown, fallback: string) => {
     if (error instanceof TypeError) return m.network;
@@ -370,7 +413,10 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
       setAnalysis(result);
       if (!items.every(item => result.items.some(row => row.id === item.id))) throw Error('CONFLICT');
       if (result.status === 'failed' || result.error) {
-        if (result.error !== 'ai_quota') setAnalysisError(result.error === 'ai_timeout' ? m.timeout : m.analysisError);
+        // A provider rate limit can also return ai_quota while the day's budget is positive.
+        if (!budgetBlock(availableBudget(result.aiBudget))) {
+          setAnalysisError(result.error === 'ai_timeout' ? m.timeout : m.analysisError);
+        }
       } else {
         const appended = result.items.filter(item => !previous.has(item.id));
         setItems([...items, ...appended]);
@@ -481,7 +527,7 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
       {aiMode && !readonly && (
         <section className={styles.analysis} aria-label={m.aiMode}>
           <div>
-            {remaining != null && <strong data-testid="review-ai-remaining" data-remaining={remaining}>{m.remaining} · {remaining}</strong>}
+            {budget && <BudgetMeter budget={budget} language={language} />}
             <div role="status">
               {busy === 'analyze' ? (safeToLeave ? m.pending : m.analyzing) : added != null && (
                 <span data-testid="review-ai-result">{added ? m.proposed + ' · ' + added : m.empty}</span>
@@ -735,7 +781,7 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
               <p>{m.consent}</p>
               <p>{m.keep}</p>
               {dirty && <p>{m.saveFirst}</p>}
-              {remaining != null && <strong>{m.remaining} · {remaining}</strong>}
+              {budget && <BudgetMeter budget={budget} language={language} />}
             </>
           )}
           {prompt === 'leave' && problem && <p role="alert">{problem}</p>}

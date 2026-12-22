@@ -55,14 +55,19 @@ function fixture(scenario) {
     id, planId, createdAt: '2026-01-02T09:00:00Z', duration: 3, revision: 'A', language: 'fr',
     status: 'review', version: 5, count: 1, items: [row], created: [], error: '',
     videoUrl: clip, planUrl: '', zones: [{ at: 0, x: 52, y: 38, label: row.zone }],
-    aiAvailable: true, aiRemaining: 2, aiAttemptsRemaining: 3,
+    aiAvailable: true, aiAttemptsRemaining: 3,
+    aiBudget: { used: 44.08, limit: 8000, remaining: 7955.92, blocked: false, measuredAt: new Date().toISOString() },
     context: {
       plan: { id: planId, name: 'Plan test', revision: 'A', building: 'Villa', level: 'RDC', fileType: 'png' },
       companies: [], lots: [], rules: [], existing: [], mep: [],
     },
   };
   if (scenario === 'ready') Object.assign(detail, { status: 'ready', items: [], count: 0 });
-  if (scenario === 'quota') Object.assign(detail, { status: 'failed', aiQuota: true, aiRemaining: 0, error: 'ai_quota' });
+  if (scenario === 'quota') Object.assign(detail.aiBudget, { used: 8000, remaining: 0, blocked: true });
+  if (scenario === 'insufficient') Object.assign(detail.aiBudget, { used: 7997, remaining: 3, blocked: true });
+  if (scenario === 'unmeasured') Object.assign(detail, { aiBudget: undefined, aiRemaining: 2 });
+  if (scenario === 'malformed') detail.aiBudget.limit = 0;
+  if (scenario === 'ready') Object.assign(detail, { aiQuota: true, aiRemaining: 0 }); // A legacy quota must not override a live balance.
   if (scenario === 'attempts') Object.assign(detail, { aiAvailable: false, aiAttemptsRemaining: 0 });
   if (scenario === 'committed') Object.assign(detail, {
     status: 'committed', created: [{ itemId: row.id, id: 'created', number: 42 }],
@@ -79,7 +84,7 @@ function fixture(scenario) {
           if (polls <= 4) throw Error('NETWORK');
         } else if (polls === 1) return { id, status: 'analyzing', version: detail.version };
         detail.version++;
-        detail.aiRemaining--;
+        Object.assign(detail.aiBudget, { used: 65.57, remaining: 7934.43, estimated: true });
         detail.aiAttemptsRemaining--;
         if (scenario === 'failed') Object.assign(detail, { status: 'failed', error: 'ai_failed' });
         else {
@@ -168,6 +173,25 @@ async function check(browser, files, width, height, scenario) {
     return route.abort();
   });
   const control = key => page.getByTestId('review-' + key);
+  const checkBudget = async (container = page) => {
+    const meter = container.getByTestId('review-ai-budget');
+    const { used, limit, estimated, measuredAt } = api.detail.aiBudget;
+    const data = await meter.evaluate(element => {
+      const progress = element.querySelector('progress');
+      return {
+        used: progress.value, limit: progress.max, label: progress.getAttribute('aria-valuetext'),
+        estimated: element.dataset.estimated, time: element.querySelector('time')?.dateTime,
+        fits: element.scrollWidth <= element.clientWidth + 1 && progress.clientWidth > 0,
+      };
+    });
+    assert.equal(data.fits, true);
+    assert.equal(data.used, used);
+    assert.equal(data.limit, limit);
+    assert.equal(data.time, measuredAt);
+    assert.equal(data.estimated, String(!!estimated));
+    assert.match(data.label, /8\s*000 neurones/);
+    assert.match(await meter.innerText(), estimated ? /Estimation/ : /Mesuré/);
+  };
   const originalPhoto = control('card').first().locator('img');
   const click = key => mobile ? control(key).tap() : control(key).click();
   const shot = name => page.screenshot({ path: '/tmp/inspection-hybrid-' + width + '-' + scenario + '-' + name + '.png' });
@@ -224,18 +248,23 @@ async function check(browser, files, width, height, scenario) {
       await shot('manual');
     }
     await click('mode-ai');
-    if (scenario === 'quota' || scenario === 'attempts') {
-      assert.equal(await control('ai-blocked').getAttribute('data-reason'), scenario);
+    if (scenario === 'unmeasured' || scenario === 'malformed') {
+      assert.equal(await control('ai-budget').count(), 0);
+    } else await checkBudget();
+    if (['quota', 'attempts', 'insufficient', 'unmeasured', 'malformed'].includes(scenario)) {
+      assert.equal(await control('ai-blocked').getAttribute('data-reason'), scenario === 'malformed' ? 'unmeasured' : scenario);
       assert.equal(await control('analyze').count(), 0);
       await shot('blocked');
       await click('mode-manual');
       assert.equal(await control('title').inputValue(), title);
+      assert.equal(await control('title').isEditable(), true);
       assert.deepEqual(api.writes, []);
       return;
     }
     await click('analyze');
     await control('ai-consent').waitFor();
     assert.match(await page.locator('dialog[open]').last().innerText(), /Cloudflare Workers AI/);
+    await checkBudget(page.locator('dialog[open]').last());
     await shot('consent');
     await click('cancel');
     await click('mode-manual');
@@ -259,6 +288,7 @@ async function check(browser, files, width, height, scenario) {
       assert.equal(await control('title').isEditable(), true);
       await checkChosenPhoto(originalPhoto);
       await click('mode-ai');
+      await checkBudget();
       await click('proposals');
       assert.equal(await control('title').inputValue(), 'Plinthe décalée');
       assert.equal(api.polls, 5);
@@ -268,6 +298,7 @@ async function check(browser, files, width, height, scenario) {
     }
     if (scenario === 'failed' || scenario === 'save-error') {
       await control('ai-error').waitFor();
+      await checkBudget();
       await shot('error');
       await click('mode-manual');
       assert.equal(await control('title').inputValue(), title);
@@ -275,7 +306,7 @@ async function check(browser, files, width, height, scenario) {
       return;
     }
     await control('ai-result').waitFor();
-    assert.equal(await control('ai-remaining').getAttribute('data-remaining'), '1');
+    await checkBudget();
     assert.deepEqual(api.writes, ['save', 'analyze']);
     await shot('suggestions');
     await click('proposals');
@@ -319,6 +350,7 @@ async function run() {
     for (const [width, height, scenario] of [
       [320, 568, 'success'], [1280, 720, 'success'], [390, 740, 'failed'], [390, 740, 'ready'],
       [1280, 720, 'save-error'], [360, 640, 'quota'], [1280, 720, 'attempts'], [390, 740, 'committed'],
+      [320, 568, 'insufficient'], [390, 740, 'unmeasured'], [1280, 720, 'malformed'],
       [390, 740, 'interrupted'], [1280, 720, 'interrupted'],
     ]) {
       console.log(width, height, scenario);
