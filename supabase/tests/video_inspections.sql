@@ -115,6 +115,7 @@ insert into public.reserves(id,organization_id,chantier_id,plan_id,status,create
   values('prior',public.auth_user_org(),'A','p','closed','2026-01-01');
 \ir ../migrations/20261221154854_permanent_reserve_plan_numbers.sql
 \ir ../migrations/20261221163631_video_inspections.sql
+\ir ../migrations/20261222193000_inspection_ai_allowance.sql
 
 insert into storage.objects values ('inspection-videos','private/clip','{}'),('other','unrelated','{}');
 do $boundaries$
@@ -124,6 +125,8 @@ begin
     or has_table_privilege('authenticated','public.inspection_projects','UPDATE')
     or has_table_privilege('authenticated','public.inspection_responsibilities','INSERT')
     or has_function_privilege('anon','public.commit_video_inspection(uuid,integer,jsonb)','EXECUTE')
+    or has_function_privilege('authenticated','public.inspection_ai_remaining(uuid)','EXECUTE')
+    or has_function_privilege('anon','public.inspection_ai_remaining(uuid)','EXECUTE')
     or has_function_privilege('authenticated','public.claim_inspection_quota(uuid,text,integer)','EXECUTE')
     or has_function_privilege('service_role','public.commit_video_inspection(uuid,integer,jsonb)','EXECUTE')
     then raise exception 'Unexpected inspection grants'; end if;
@@ -147,11 +150,15 @@ set local role service_role;
 do $quota$
 declare org uuid := '10000000-0000-4000-8000-000000000001';
 begin
+  if public.inspection_ai_remaining(org) <> 3 then raise exception 'Unexpected initial balance'; end if;
   if not public.claim_inspection_quota(org,'start',1) then raise exception 'First quota denied'; end if;
   if public.claim_inspection_quota(org,'start',1) then raise exception 'Quota overrun'; end if;
   for i in 1..3 loop
     if not public.claim_inspection_quota(org,'analyze',3) then raise exception 'Analysis denied too soon'; end if;
   end loop;
+  if public.inspection_ai_remaining(org) <> 0 or public.inspection_ai_remaining(gen_random_uuid()) <> 3 then
+    raise exception 'Invalid analysis balance across organizations';
+  end if;
   if public.claim_inspection_quota(org,'analyze',3) then raise exception 'Daily quota exceeded'; end if;
 end
 $quota$;
@@ -165,6 +172,7 @@ begin
     raise exception 'Incorrect UTC quota windows';
   end if;
   update private.inspection_quota set window_start=window_start - interval '24 hours';
+  if public.inspection_ai_remaining(public.auth_user_org()) <> 3 then raise exception 'Prior day counted'; end if;
   if not public.claim_inspection_quota(public.auth_user_org(),'analyze',3)
     or not public.claim_inspection_quota(public.auth_user_org(),'start',1) then
     raise exception 'Expired quota not renewed';

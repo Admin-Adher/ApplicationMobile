@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { matchInspection } from '../../lib/inspection-matching';
 import type {
   CreatedInspectionReserve, InspectionDetail, InspectionItem, InspectionLanguage,
@@ -9,18 +9,22 @@ import PlanLocator from './PlanLocator';
 import { clipTime, inspectFrame, snapshot } from './review-frame';
 import { clock, mergeFindings, newFinding, revise } from './review-model';
 import { reviewCopy } from './review-copy';
+import { reviewModeCopy } from './review-mode-copy';
 import styles from './InspectionReview.module.css';
 
 export type InspectionReviewProps = {
   detail: InspectionDetail;
   language: InspectionLanguage;
   onSave: (items: InspectionItem[]) => Promise<void>;
-  onCommit: (items: InspectionItem[], photos: Map<string, Blob>) => Promise<CreatedInspectionReserve[]>;
+  onAnalyze: (items: InspectionItem[], dirty: boolean) => Promise<InspectionDetail>;
+  analysisPending?: boolean;
+  onResume?: () => void;
+  onCommit: (items: InspectionItem[], photos: Map<string, Blob>, draft: InspectionItem[]) => Promise<CreatedInspectionReserve[]>;
   onClose: () => void;
 };
 
 type MediaTab = 'video' | 'snapshot' | 'location';
-type DialogMode = 'confirm' | 'merge' | 'remove' | 'leave';
+type DialogMode = 'confirm' | 'merge' | 'remove' | 'leave' | 'analyze';
 type Frame = { at: number; photo: Blob | null };
 
 const paths = {
@@ -36,6 +40,8 @@ const paths = {
   merge: 'M5 19v-3c0-5 7-3 7-8V3m7 16v-3c0-5-7-3-7-8M8 7l4-4 4 4',
   remove: 'M3 6h18M9 6V3h6v3m-9 0 1 15h10l1-15 M10 10v7m4-7v7',
   warning: 'M12 3 2 21h20L12 3z M12 10v4m0 3v.2',
+  manual: 'm4 16 12-12 4 4L8 20l-5 1z M13 7l4 4',
+  ai: 'M10 4l2.4 6.6L19 13l-6.6 2.4L10 22l-2.4-6.6L1 13l6.6-2.4z M19 2v6 M16 5h6',
 };
 
 function Icon({ name }: { name: keyof typeof paths }) {
@@ -77,12 +83,15 @@ export default function InspectionReview(props: InspectionReviewProps) {
   return <ReviewSession key={props.detail.id} {...props} />;
 }
 
-function ReviewSession({ detail, language, onSave, onCommit, onClose }: InspectionReviewProps) {
+function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, onResume, onCommit, onClose }: InspectionReviewProps) {
   const t = useMemo(() => reviewCopy(language), [language]);
+  const m = useMemo(() => reviewModeCopy(language), [language]);
   const { context, videoUrl } = detail;
   const { plan, companies, lots } = context;
   const [created, setCreated] = useState<CreatedInspectionReserve[] | null>(null);
-  const readonly = detail.status === 'committed' || created !== null;
+  const [waiting, setWaiting] = useState(false);
+  const committed = detail.status === 'committed' || created !== null;
+  const readonly = committed || waiting;
   const numbers = created ?? detail.created;
   const [items, setItems] = useState<InspectionItem[]>(() => detail.items);
   const [activeId, setActiveId] = useState(detail.items[0]?.id ?? '');
@@ -90,7 +99,12 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
   const [showPlan, setShowPlan] = useState(false);
   const [prompt, setPrompt] = useState<DialogMode | null>(null);
   const [mergeId, setMergeId] = useState('');
-  const [busy, setBusy] = useState<'save' | 'commit' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'commit' | 'analyze' | 'frame' | null>(null);
+  const [aiMode, setAiMode] = useState(false);
+  const [analysis, setAnalysis] = useState<InspectionDetail | null>(null);
+  const [analysisError, setAnalysisError] = useState(() => detail.error === 'ai_failed' ? m.analysisError :
+    detail.error === 'ai_timeout' ? m.timeout : '');
+  const [added, setAdded] = useState<number | null>(null);
   const [notice, setNotice] = useState('');
   const [problem, setProblem] = useState('');
   const [dirty, setDirty] = useState(false);
@@ -114,6 +128,26 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
   const activeFrame = current ? frameOf(current) : undefined;
   const other = items.find(item => item.id === mergeId && item.id !== current?.id);
   const combined = current && other ? mergeFindings(current, other) : null;
+  const proposals = items.filter(row => row.source === 'ai');
+  const ai = analysis ?? detail;
+  const safeToLeave = busy === 'analyze' && !!analysisPending;
+  const remaining = ai.aiRemaining ?? (ai.aiQuota || ai.error === 'ai_quota' ? 0 : undefined);
+  const blocked = items.length >= 20 ? 'limit' : remaining === 0 ? 'quota' :
+    ai.aiAttemptsRemaining === 0 ? 'attempts' : !ai.aiAvailable || !videoUrl ? 'video' : null;
+  const sourceLabel = (item: InspectionItem) => m[item.source ?? 'legacy'];
+  const failureMessage = (error: unknown, fallback: string) => {
+    if (error instanceof TypeError) return m.network;
+    switch (error instanceof Error ? error.message : '') {
+      case 'CONFLICT': return m.conflict;
+      case 'NETWORK': return m.network;
+      case 'SESSION': return m.session;
+      case 'FORBIDDEN': return m.forbidden;
+      case 'SAVE': return t.saveError;
+      case 'TIMEOUT': return fallback === m.analysisError ? m.timeout : fallback;
+      case 'LIMIT': return m.limit;
+      default: return fallback;
+    }
+  };
 
   // Use one separate decoder for all thumbnails. User playback must not jump
   // as the next card is prepared. Only the timestamps drive this work.
@@ -140,11 +174,35 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
   }, [signature, videoUrl]);
 
   useEffect(() => {
-    if (!dirty) return;
+    if (safeToLeave || (!dirty && !busy)) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  }, [dirty, busy, safeToLeave]);
+
+  const close = useCallback(() => {
+    if (safeToLeave) { onClose(); return; }
+    if (inFlight.current) return;
+    if (prompt) setPrompt(null);
+    else if (dirty) { setProblem(''); setPrompt('leave'); }
+    else onClose();
+  }, [safeToLeave, prompt, dirty, onClose]);
+
+  // The Android back button and Escape follow the same rules as the close button.
+  // Consume the event even when locked so the host cannot unmount an active save.
+  useEffect(() => {
+    function back(event: Event) {
+      if (event instanceof KeyboardEvent && (event.key !== 'Escape' || event.isComposing || document.fullscreenElement)) return;
+      event.preventDefault();
+      if (!(event instanceof KeyboardEvent && event.repeat)) close();
+    }
+    window.addEventListener('inspection.back', back);
+    window.addEventListener('keydown', back);
+    return () => {
+      window.removeEventListener('inspection.back', back);
+      window.removeEventListener('keydown', back);
+    };
+  }, [close]);
 
   useEffect(() => {
     const target = rail.current?.querySelector<HTMLElement>('[data-current="true"]');
@@ -166,17 +224,22 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
 
   const matched = useMemo(() => new Map(items.map(item => {
     const result = matchInspection(item, context, language);
+    // Compare draft findings separately so their IDs never become persisted
+    // plan reserve references. All merges remain explicit.
+    const peers = items.filter(peer => peer.id !== item.id);
+    const nearby = matchInspection(item, { ...context, existing: peers }, language).duplicateIds;
     const changed = Boolean(result.companyId && result.companyId !== item.companyId);
     return [item.id, {
       warnings: [...new Set([...item.warnings, ...result.warnings, ...(changed ? [t.otherChoice] : [])])],
       duplicates: [...new Set([...item.duplicateIds, ...result.duplicateIds])],
+      peers: peers.filter(peer => nearby.includes(peer.id)),
     }] as const;
   })), [items, context, language, t]);
 
   const alerts = current && matched.get(current.id);
   const hasWarnings = (item: InspectionItem) => {
     const match = matched.get(item.id);
-    return !item.lotId || !!match?.warnings.length || !!match?.duplicates.length;
+    return !item.lotId || !!match?.warnings.length || !!match?.duplicates.length || !!match?.peers.length;
   };
   function blocker(item: InspectionItem) {
     if (!item.title.trim() || !item.description.trim() || !companies.some(company => company.id === item.companyId)) return t.missing;
@@ -223,6 +286,12 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
     scroll.current?.scrollTo({ top: 0 });
   }
 
+  function showProposal() {
+    const index = proposals.findIndex(row => row.id === activeId);
+    const next = proposals[(index + 1) % proposals.length];
+    if (next && !inFlight.current) activate(next);
+  }
+
   function add() {
     if (items.length >= 20 || inFlight.current || readonly) return;
     const row = newFinding(detail, player.current?.currentTime ?? 0);
@@ -234,18 +303,22 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
   async function takePhoto() {
     const video = player.current;
     if (!video || !current || readonly || inFlight.current) return;
+    inFlight.current = true;
+    setBusy('frame');
     video.pause();
     const at = Math.min(detail.duration, Math.round(video.currentTime * 100) / 100);
     try {
       const photo = await snapshot(video);
-      if (inFlight.current) return;
       remember(current.id, { at, photo });
       const zoneFor = (at: number) => detail.zones.reduce((active, z, i) => z.at <= at ? i : active, 0);
-      edit(zoneFor(at) === zoneFor(current.at) ? { at } : {
+      const changes = zoneFor(at) === zoneFor(current.at) ? { at } : {
         at, warnings: [...new Set([...current.warnings, t.locationCheck])],
-      });
+      };
+      setItems(rows => rows.map(row => row.id === current.id ? revise(row, changes, context, language) : row));
+      markChanged();
       setTab('snapshot');
     } catch { setProblem(t.frameFailed); }
+    finally { inFlight.current = false; setBusy(null); }
   }
 
   function resolveRemoval() {
@@ -266,7 +339,7 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
     setPrompt(null);
   }
 
-  async function save() {
+  async function save(leave = false) {
     if (readonly || inFlight.current) return;
     inFlight.current = true;
     setBusy('save');
@@ -275,8 +348,45 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
       await onSave(items);
       setDirty(false);
       setNotice(t.saved);
-    } catch { setProblem(t.saveError); }
+      if (leave) { setPrompt(null); onClose(); }
+    } catch (error) { setProblem(failureMessage(error, t.saveError)); }
     finally { inFlight.current = false; setBusy(null); }
+  }
+
+  async function analyze() {
+    if (readonly || !aiMode || prompt !== 'analyze' || blocked || inFlight.current) return;
+    inFlight.current = true;
+    setBusy('analyze');
+    setPrompt(null);
+    setProblem('');
+    setAnalysisError('');
+    setAdded(null);
+    try {
+      const result = await onAnalyze(items, dirty);
+      // Never replace an in-progress field, a previously amended suggestion or
+      // its cached photo with a normalized server copy. Only append new IDs.
+      const previous = new Set(items.map(item => item.id));
+      if (result.id !== detail.id || !['review', 'failed'].includes(result.status)) throw Error('CONFLICT');
+      setAnalysis(result);
+      if (!items.every(item => result.items.some(row => row.id === item.id))) throw Error('CONFLICT');
+      if (result.status === 'failed' || result.error) {
+        if (result.error !== 'ai_quota') setAnalysisError(result.error === 'ai_timeout' ? m.timeout : m.analysisError);
+      } else {
+        const appended = result.items.filter(item => !previous.has(item.id));
+        setItems([...items, ...appended]);
+        setAdded(appended.length);
+        if (!current && appended.length) activate(appended[0]);
+      }
+      setDirty(false);
+      setNotice(t.saved);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'PENDING') {
+        // The draft is saved but the server may have claimed this version.
+        // Read its current status before permitting another write.
+        setDirty(false);
+        setWaiting(true);
+      } else setAnalysisError(failureMessage(error, m.analysisError));
+    } finally { inFlight.current = false; setBusy(null); }
   }
 
   function checkSelection() {
@@ -318,43 +428,86 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
       const approved = selected.map(row => ({
         ...row, confirmed: true, title: row.title.trim(), description: row.description.trim(),
       }));
-      const result = await onCommit(approved, photos);
+      const result = await onCommit(approved, photos, items);
       setItems(approved);
       setCreated(result);
       setDirty(false);
       setNotice('');
       setPrompt(null);
       activate(approved.find(row => row.id === activeId) ?? approved[0]);
-    } catch { setProblem(t.commitError); }
+    } catch (error) { setProblem(failureMessage(error, t.commitError)); }
     finally { inFlight.current = false; setBusy(null); }
   }
 
   const companyName = (item: InspectionItem) => companies.find(c => c.id === item.companyId)?.name;
   const numberOf = (item: InspectionItem) => numbers.find(r => r.itemId === item.id)?.number;
   const currentNumber = current && numberOf(current);
-  const close = () => dirty ? setPrompt('leave') : onClose();
   const zoneIndex = detail.zones.reduce((active, z, i) => z.at <= elapsed ? i : active, 0);
   const modalTitle = prompt === 'remove' ? t.removeInfo : prompt === 'merge' ? t.merge :
-    prompt === 'confirm' ? t.confirmTitle : t.leave;
+    prompt === 'confirm' ? t.confirmTitle : prompt === 'analyze' ? m.consentTitle : m.leave;
 
   return (
     <div className={styles.review} lang={language} data-bt-i18n-skip="true">
       <header className={styles.head}>
         <div>
-          <h2>{readonly ? t.done : t.review}</h2>
+          <h2>{committed ? t.done : t.review}</h2>
           <div className={styles.context}>{[plan.name, plan.building, plan.level,
             detail.revision ? t.revision + ' ' + detail.revision : ''].filter(Boolean).join(' · ')}</div>
         </div>
-        <button type="button" aria-label={t.close} title={t.close} onClick={close} disabled={!!busy}><Icon name="close" /></button>
+        {!readonly && (
+          <div className={styles.modes} role="group" aria-label={m.mode}>
+            <button type="button" data-testid="review-mode-manual" aria-pressed={!aiMode} disabled={!!busy}
+              onClick={() => setAiMode(false)}><Icon name="manual" />{m.manualMode}</button>
+            <button type="button" data-testid="review-mode-ai" aria-pressed={aiMode} disabled={!!busy}
+              onClick={() => setAiMode(true)}><Icon name="ai" />{m.aiMode}</button>
+          </div>
+        )}
+        <button type="button" data-testid="review-close" aria-label={t.close} title={t.close} onClick={close}
+          disabled={!!busy && !safeToLeave}><Icon name="close" /></button>
       </header>
 
-      {readonly && <div role="status" className={styles.success}><Icon name="check" />{t.doneDetail}</div>}
+      {committed && <div role="status" className={styles.success}><Icon name="check" />{t.doneDetail}</div>}
+
+      {waiting && (
+        <div className={styles.analysis} data-testid="review-ai-waiting">
+          <div role="status">{m.waiting}</div>
+          {onResume && <button type="button" className={styles.primary} data-testid="review-resume" onClick={onResume}>
+            {m.resume}
+          </button>}
+          <button type="button" onClick={close}>{t.close}</button>
+        </div>
+      )}
+
+      {aiMode && !readonly && (
+        <section className={styles.analysis} aria-label={m.aiMode}>
+          <div>
+            {remaining != null && <strong data-testid="review-ai-remaining" data-remaining={remaining}>{m.remaining} · {remaining}</strong>}
+            <div role="status">
+              {busy === 'analyze' ? (safeToLeave ? m.pending : m.analyzing) : added != null && (
+                <span data-testid="review-ai-result">{added ? m.proposed + ' · ' + added : m.empty}</span>
+              )}
+            </div>
+            {analysisError && <p role="alert" data-testid="review-ai-error">{analysisError}</p>}
+            {blocked && <p data-testid="review-ai-blocked" data-reason={blocked}>{m[blocked]}</p>}
+          </div>
+          {!!proposals.length && <button type="button" data-testid="review-proposals" onClick={showProposal} disabled={!!busy}>
+            {current?.source === 'ai' && proposals.length > 1 ? m.nextProposal : m.proposals} ({proposals.length})
+          </button>}
+          {!blocked && <button type="button" data-testid="review-analyze" className={styles.primary} disabled={!!busy}
+            onClick={() => {
+              player.current?.pause();
+              setPrompt('analyze');
+            }}>
+            <Icon name="ai" />{busy === 'analyze' ? t.processing : analysisError ? m.retry : proposals.length || added != null ? m.again : m.analyze}
+          </button>}
+        </section>
+      )}
 
       <div className={styles.workspace} ref={scroll}>
         {items.length > 0 && (
           <section aria-label={t.list} className={styles.library}>
             <div className={styles.counts}>
-              <strong>{readonly ? t.done : t.selected} · {readonly ? numbers.length : selected.length + '/' + items.length}</strong>
+              <strong>{committed ? t.done : t.selected} · {committed ? numbers.length : selected.length + '/' + items.length}</strong>
               {!readonly && <button type="button" className={styles.link} disabled={!!busy}
                 onClick={() => flag(null, { selected: selected.length !== items.length })}>
                 {selected.length === items.length ? t.deselectAll : t.selectAll}
@@ -374,14 +527,17 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
                           aria-label={t.select + ' ' + label} onChange={e => flag(item.id, { selected: e.target.checked })} />
                       </label>
                     )}
-                    <button className={styles.cardBody} type="button" aria-current={item.id === activeId} onClick={() => activate(item)}>
+                    <button className={styles.cardBody} type="button" data-testid="review-card"
+                      data-source={item.source ?? 'legacy'} data-id={item.id} aria-current={item.id === activeId}
+                      disabled={!!busy} onClick={() => activate(item)}>
                       <span className={styles.thumb}>
                         {frame?.photo ? <Photo blob={frame.photo} alt="" /> : <Icon name="snapshot" />}
                         <time>{clock(item.at)}</time>
                       </span>
                       <span className={styles.details}>
                         <strong>{number != null ? '#' + number + ' · ' : ''}{label}</strong>
-                        <small>{companyName(item) || item.trade || item.zone || t.unassigned}</small>
+                        <small><b className={styles.origin} data-ai={item.source === 'ai'}>{sourceLabel(item)}</b>
+                          {companyName(item) || item.trade || item.zone || t.unassigned}</small>
                         {!readonly && <span data-attention={!!pending}>
                           {pending ? pending === t.checkWarning ? t.warnings : pending === t.checkFrame && !frame ? t.taking : t.incomplete : item.confirmed ? t.checked : t.ready}
                         </span>}
@@ -461,25 +617,27 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
               })}
             </div>
           )}
-          {!readonly && items.length < 20 && <button type="button" className={styles.add}
+          {!readonly && items.length < 20 && <button type="button" className={styles.add} data-testid="review-add"
             onClick={add} disabled={!!busy || !clipReady}><Icon name="add" />{t.add} · {clock(elapsed)}</button>}
+          {!readonly && !aiMode && items.length >= 20 && <p className={styles.empty}>{m.limit}</p>}
           {!current && !readonly && <p className={styles.empty}><strong>{t.empty}</strong>{t.emptyAction}</p>}
         </div>
 
         {current && (
           <div className={styles.form} ref={editor}>
             <div className={styles.pager}>
-              <strong>{currentNumber != null ? '#' + currentNumber : t.item + ' ' + (activeIndex + 1) + '/' + items.length}</strong>
-              <button type="button" aria-label={t.previous} disabled={!activeIndex} onClick={() => activate(items[activeIndex - 1])}>
+              <strong><b className={styles.origin} data-ai={current.source === 'ai'}>{sourceLabel(current)}</b>
+                {currentNumber != null ? '#' + currentNumber : t.item + ' ' + (activeIndex + 1) + '/' + items.length}</strong>
+              <button type="button" aria-label={t.previous} disabled={!!busy || !activeIndex} onClick={() => activate(items[activeIndex - 1])}>
                 <Icon name="previous" />
               </button>
-              <button type="button" aria-label={t.next} disabled={activeIndex === items.length - 1} onClick={() => activate(items[activeIndex + 1])}>
+              <button type="button" aria-label={t.next} disabled={!!busy || activeIndex === items.length - 1} onClick={() => activate(items[activeIndex + 1])}>
                 <Icon name="next" />
               </button>
             </div>
             <fieldset className={styles.fields} disabled={readonly || !!busy}>
               <label className={styles.wide}>{t.title} *
-                <input required value={current.title} maxLength={150} onChange={event => edit({ title: event.target.value })} />
+                <input required data-testid="review-title" value={current.title} maxLength={150} onChange={event => edit({ title: event.target.value })} />
               </label>
               <label className={styles.wide}>{t.description} *
                 <textarea required rows={3} value={current.description} maxLength={1500} onChange={event => edit({ description: event.target.value })} />
@@ -528,6 +686,15 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
                     const match = context.existing.find(item => item.id === id);
                     return <li key={id}>{t.duplicates} {match?.number != null ? '#' + match.number : ''} {match?.title}</li>;
                   })}
+                  {alerts.peers.map(peer => (
+                    <li key={peer.id} data-testid="review-draft-duplicate">
+                      {m.inDraft} · {sourceLabel(peer)} · {clock(peer.at)} · {peer.title}
+                      <button type="button" className={styles.link} disabled={!!busy} onClick={() => {
+                        setMergeId(peer.id);
+                        setPrompt('merge');
+                      }}><Icon name="merge" />{t.merge}</button>
+                    </li>
+                  ))}
                 </ul>
                 <label className={styles.ack}>
                   <input type="checkbox" checked={current.confirmed} disabled={!!busy}
@@ -554,7 +721,7 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
         <footer className={styles.foot}>
           {problem && !prompt && <p role="alert">{problem}</p>}
           <span role="status">{notice || (dirty ? t.pending : t.draft)}</span>
-          <button type="button" onClick={save} disabled={!dirty || !!busy}>{busy === 'save' ? t.saving : notice || t.save}</button>
+          <button type="button" data-testid="review-save" onClick={() => void save()} disabled={!dirty || !!busy}>{busy === 'save' ? t.saving : notice || t.save}</button>
           <button type="button" className={styles.primary} onClick={checkSelection} disabled={!selected.length || !!busy}>
             <Icon name="check" />{t.confirm} ({selected.length})
           </button>
@@ -563,6 +730,15 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
 
       {prompt && (
         <Prompt title={modalTitle} busy={!!busy} onCancel={() => setPrompt(null)}>
+          {prompt === 'analyze' && (
+            <>
+              <p>{m.consent}</p>
+              <p>{m.keep}</p>
+              {dirty && <p>{m.saveFirst}</p>}
+              {remaining != null && <strong>{m.remaining} · {remaining}</strong>}
+            </>
+          )}
+          {prompt === 'leave' && problem && <p role="alert">{problem}</p>}
           {prompt === 'confirm' && (
             <>
               <ol className={styles.summary}>
@@ -582,20 +758,30 @@ function ReviewSession({ detail, language, onSave, onCommit, onClose }: Inspecti
               <p>{t.mergeInfo}</p>
               <select aria-label={t.merge} value={mergeId} onChange={event => setMergeId(event.target.value)}>
                 {items.filter(row => row.id !== current?.id).map(row =>
-                  <option key={row.id} value={row.id}>{clock(row.at)} · {row.title || t.item}</option>)}
+                  <option key={row.id} value={row.id}>{sourceLabel(row)} · {clock(row.at)} · {row.title || t.item}</option>)}
               </select>
               {!combined && <p role="alert">{t.tooLong}</p>}
             </>
           )}
           {prompt === 'remove' && current && <p>{clock(current.at)} · {current.title || t.item}</p>}
-          <div className={styles.promptActions}>
-            <button type="button" onClick={() => setPrompt(null)} disabled={!!busy}>{t.cancel}</button>
+          <div className={styles.promptActions} data-mode={prompt}>
+            {prompt === 'leave' && (
+              <button type="button" data-testid="review-save-leave" className={styles.primary}
+                onClick={() => void save(true)} disabled={!!busy}>{busy === 'save' ? t.saving : m.saveLeave}</button>
+            )}
+            <button type="button" data-testid="review-cancel" onClick={() => setPrompt(null)} disabled={!!busy}>
+              {prompt === 'leave' ? m.stay : t.cancel}
+            </button>
             {prompt === 'confirm' ? (
               <button type="button" className={styles.primary} onClick={submit} disabled={!!busy}>
                 {busy === 'commit' ? t.creating : t.create + ' (' + selected.length + ')'}
               </button>
+            ) : prompt === 'analyze' ? (
+              <button type="button" data-testid="review-ai-consent" className={styles.primary} onClick={analyze} disabled={!!busy || !!blocked}>
+                {m.authorize}
+              </button>
             ) : prompt === 'leave' ? (
-              <button type="button" className={styles.danger} onClick={onClose}>{t.exit}</button>
+              <button type="button" data-testid="review-discard-leave" className={styles.danger} onClick={onClose} disabled={!!busy}>{t.exit}</button>
             ) : (
               <button type="button" className={prompt === 'remove' ? styles.danger : styles.primary}
                 onClick={resolveRemoval} disabled={prompt === 'merge' && !combined}>{t[prompt]}</button>

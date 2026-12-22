@@ -127,6 +127,10 @@ function fixture() {
       });
     },
     async rpc(name: string, args: RecordRow) {
+      if(name==='inspection_ai_remaining') {
+        assert.equal(args.p_organization_id, org);
+        return { data: controls.analyzeQuota ? Math.max(0,3-events.quotas.filter(a=>a==='analyze').length) : 0 };
+      }
       assert.equal(name, 'claim_inspection_quota');
       assert.equal(args.p_organization_id, org);
       events.quotas.push(args.p_action);
@@ -409,4 +413,105 @@ it('confirms two independent frames atomically and never notifies twice on eithe
     assert.equal(f.events.commits, 1);
     assert.deepEqual(f.events.notifications, replay ? [] : [['RSV-1', 'RSV-2']]);
   }
+});
+
+it('resumes a restored video in manual mode and appends AI without replacing the draft or its frame',async()=>{
+  const f=fixture();
+  await f.begin();
+  Object.assign(f.drafts[0],{status:'ready'});
+  const manual={...item,source:'ai',confirmed:true,responsible:'Ana',deadline:'2027-01-03',x:10.45};
+  const {version}=await f.call('save',{items:[manual],version:2,editDraft:true});
+  const first=await f.call('get');
+  assert.equal(first.aiRemaining,3);
+  assert.equal(first.aiAttemptsRemaining,3);
+  assert.deepEqual(first.items,[{...manual,source:'manual'}]);
+  const {photoRef}=await f.call('frame',{version,itemId:item.id,jpeg:'mock'});
+  const suggestion={...item,id:alternative,title:'Otra abertura',at:10,confirmed:true};
+  mocks.suggestions=[suggestion];
+  await assert.rejects(f.call('analyze',{version}),{code:'CONSENT'});
+  await assert.rejects(f.call('analyze',{allowAI:true}),{code:'CONFLICT'});
+  await assert.rejects(f.call('analyze',{allowAI:true,version:2}),{code:'CONFLICT'});
+  assert.deepEqual(f.events.quotas,['start']);
+  const request={version,allowAI:true};
+  const results=await Promise.allSettled([f.call('analyze',request),f.call('analyze',request)]);
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal((await f.call('get')).status,'analyzing');
+  await assert.rejects(f.call('save',{version,items:[]}),{code:'CONFLICT'});
+  assert.equal(f.jobs.length,1);
+  await f.flush();
+  const after=await f.call('get');
+  assert.equal(after.status,'review');
+  assert.equal(after.version,version+2);
+  assert.equal(after.aiRemaining,2);
+  assert.equal(after.aiAttemptsRemaining,2);
+  assert.deepEqual(after.items,[first.items[0],{...suggestion,source:'ai',selected:false,confirmed:false}]);
+  assert.equal(f.drafts[0].frames[item.id],photoRef);
+  assert.deepEqual(f.events.quotas,['start','analyze']);
+  assert.equal(mocks.sent,1);
+  assert.equal(f.events.commits,0);
+  assert.deepEqual(f.events.notifications,[]);
+  assert.equal((await f.call('start',{...clip,resumeIfReceived:true})).confirmed,true);
+  assert.equal(f.jobs.length,0);
+  const next=await f.call('save',{version:after.version,items:[after.items[0],{...after.items[1],source:'manual',description:'Revisado'}]});
+  await f.call('analyze',{version:next.version,allowAI:true});
+  await f.flush();
+  const reopened=await f.call('get');
+  assert.equal(reopened.items.length,2);
+  assert.equal(reopened.items[1].source,'ai');
+  assert.equal(reopened.items[1].description,'Revisado');
+});
+
+it('preserves legacy drafts on quota refusal, invalid AI results, revoked access, timeout and late completion',async()=>{
+  for(const reason of ['quota','malformed','revoked','timeout']) {
+    const f=fixture();
+    await f.begin();
+    const previous={...item,at:1.75,confirmed:true};
+    Object.assign(f.drafts[0],{items:[previous],frames:{[item.id]:'btmedia://'+item.id}});
+    f.controls.analyzeQuota=reason!=='quota';
+    if(reason==='malformed') mocks.suggestions=[{...item,id:alternative,at:120}];
+    await f.call('analyze',{version:2,allowAI:true});
+    if(reason==='revoked') f.controls.allowed=false;
+    if(reason==='timeout') {
+      f.drafts[0].updated_at=new Date(Date.now()-200_000).toISOString();
+      const expired=await f.call('get');
+      assert.equal(expired.error,'ai_timeout');
+    }
+    await f.flush();
+    f.controls.allowed=true;
+    const result=await f.call('get');
+    assert.equal(result.status,'failed');
+    assert.equal(result.version,4);
+    assert.deepEqual(result.items,[previous]);
+    assert.deepEqual(f.drafts[0].frames,{[item.id]:'btmedia://'+item.id});
+    assert.equal(result.aiAttemptsRemaining,reason==='quota'?3:2);
+    if(reason==='quota') assert.equal(result.aiRemaining,0);
+    assert.equal(mocks.sent,reason==='malformed'?1:0);
+    await assert.rejects(f.call('save',{items:[],version:4}),{code:'CONFLICT'});
+    const manual=await f.call('save',{items:[previous],version:4,editDraft:true});
+    assert.deepEqual((await f.call('get')).items,[{...previous,source:'legacy'}]);
+    assert.equal((await f.call('save',{version:manual.version,items:[],clearDraft:true})).version,6);
+  }
+});
+
+it('suppresses repeat findings at the same instant, respects capacity and never reopens a committed inspection',async()=>{
+  const f=fixture();
+  await f.begin();
+  const existing=Array.from({length:19},(_,i)=>({...item,id:alternative.slice(0,-4)+String(i).padStart(4,'0'),at:3+i}));
+  f.drafts[0].items=existing;
+  const suggestion={...item,id:owner,at:40,title:'Nueva'};
+  mocks.suggestions=[{...item,title:' CONDÚCTO '},suggestion,{...item,id:alternative,at:44,title:'Otra'}];
+  await f.call('analyze',{version:2,allowAI:true});
+  await f.flush();
+  const result=await f.call('get');
+  assert.equal(result.items.length,20);
+  assert.deepEqual(result.items.slice(0,19),existing);
+  assert.equal(result.items[19].title,suggestion.title);
+  await assert.rejects(f.call('analyze',{version:result.version,allowAI:true}),{code:'LIMIT'});
+  Object.assign(f.drafts[0],{items:[item],attempts:3});
+  await assert.rejects(f.call('analyze',{version:result.version,allowAI:true}),{code:'UNAVAILABLE'});
+  Object.assign(f.drafts[0],{status:'committed',attempts:1});
+  assert.equal((await f.call('get')).aiAvailable,false);
+  await assert.rejects(f.call('analyze',{version:result.version,allowAI:true}),{code:'CONFLICT'});
+  assert.deepEqual(f.events.quotas,['start','analyze']);
+  assert.equal(f.jobs.length,0);
 });

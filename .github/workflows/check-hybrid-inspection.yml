@@ -1,0 +1,40 @@
+name: Inspection review in Chrome
+on:
+  pull_request:
+    paths:
+      - .github/workflows/check-hybrid-inspection.yml
+      - scripts/test-inspection-hybrid.cjs
+      - vercel-app/app/inspection/**
+      - vercel-app/lib/inspection-*.ts
+      - vercel-app/package-lock.json
+      - components/inspection/**
+permissions:
+  contents: read
+jobs:
+  review:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Review a synthetic recording via web and mobile entry points
+        run: |
+          react="$(node -p "require('./vercel-app/package-lock.json').packages['node_modules/react'].version")"
+          dom="$(node -p "require('./vercel-app/package-lock.json').packages['node_modules/react-dom'].version")"
+          npm install --prefix "$RUNNER_TEMP/ui" --no-fund --no-audit --ignore-scripts \
+            "react@$react" "react-dom@$dom" playwright-core@1.56.1 esbuild@0.25.12
+          export NODE_PATH="$RUNNER_TEMP/ui/node_modules"
+          CHROME_BIN="$(command -v google-chrome)"
+          export CHROME_BIN
+          node scripts/test-inspection-hybrid.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inspection-hybrid-images
+          path: /tmp/inspection-hybrid-*.png
+          retention-days: 2

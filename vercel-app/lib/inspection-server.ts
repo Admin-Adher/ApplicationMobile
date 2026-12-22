@@ -160,49 +160,87 @@ async function start(s:Scope, capture:InspectionStart, resume?: Schedule) {
   if(error || !data?.signedUrl) unavailable();
   return {...result,uploadUrl:data.signedUrl};
 }
-async function runAnalysis(s:Scope, claimed:Row) {
-  let items:InspectionItem[]=[];
+// The stored provenance is authoritative. Never infer the origin of old
+// observations from consent, or let a client relabel an existing suggestion.
+function withOrigin(row:Row, items:InspectionItem[]):InspectionItem[] {
+  const sources=new Map(row.items.map(item=>[item.id,item.source ?? 'legacy']));
+  return items.map(item=>({...item,source:sources.get(item.id) ?? 'manual'}));
+}
+function appendSuggestions(row:Row, suggestions:InspectionItem[]) {
+  const items=row.items.slice();
+  const title=(value:string)=>value.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase().replace(/\s+/g,' ');
+  for(const candidate of suggestions) {
+    if(items.length>=20) break;
+    // Keep distinct observations at the same marker. Broader similarities
+    // are shown for comparison in the editor and never auto-merged.
+    if(items.some(saved=>saved.id===candidate.id ||
+      (Math.abs(saved.at-candidate.at)<=0.5 && Math.hypot(saved.x-candidate.x,saved.y-candidate.y)<0.1 &&
+       title(saved.title)===title(candidate.title) && !!title(candidate.title)))) continue;
+    items.push({...candidate,source:'ai',selected:false,confirmed:false});
+  }
+  return items;
+}
+async function runAnalysis(s:Scope, claimed:Row, explicit:boolean) {
+  let items:InspectionItem[]|undefined;
   let failure='';
   try {
     const current=await scope(s,claimed.plan_id);
     const fresh=await load(s,claimed.id);
-    if(!current?.ai || !fresh || fresh.status!=='analyzing' || !fresh.start_data.allowAI || fresh.version!==claimed.version) throw Error();
+    if(!current?.ai || !fresh || fresh.status!=='analyzing' || !(explicit || fresh.start_data.allowAI) || fresh.version!==claimed.version) throw Error();
     unchanged(current,fresh);
     const [ctx,clip]=await Promise.all([context(current),s.admin.storage.from(bucket).download(storageKey(claimed))]);
     if(!clip.data || clip.data.size!==claimed.start_data.size) throw Error();
     const video=new Uint8Array(await clip.data.arrayBuffer());
-    const suggestions=await analyzeInspection({start:claimed.start_data,video,context:ctx});
-    items=readItems(suggestions,claimed.start_data.duration,false);
+    // A one-time consent does not change the original upload receipt.
+    const start={...claimed.start_data,allowAI:explicit || fresh.start_data.allowAI};
+    const suggestions=await analyzeInspection({start,video,context:ctx});
+    items=appendSuggestions(fresh,readItems(suggestions,start.duration,false));
   } catch(e) { failure=e instanceof InspectionAIError ? e.code : 'ai_failed'; }
   // An expired lease cannot overwrite an analyst's more recent edit.
-  await update(s,claimed,{status:failure?'failed':'review',error:failure,items}).catch(()=>undefined);
+  await update(s,claimed,items ? {status:'review',error:'',items} : {status:'failed',error:failure}).catch(()=>undefined);
 }
 async function processClip(s:Scope, row:Row, schedule:Schedule, explicit:boolean, verified=false) {
-  if (explicit && !['failed','ready'].includes(row.status)) conflict();
+  if (explicit && !['failed','ready','review'].includes(row.status)) conflict();
   // A receipt for an already recovered recording never schedules analysis.
   if (!explicit && row.status!=='uploading') return row;
-  if(!verified && (row.status==='uploading' || row.status==='ready')) {
+  if(!verified && (row.status==='uploading' || explicit)) {
     const checkFile=await s.admin.storage.from(bucket).info(storageKey(row));
     check(checkFile.data,'UPLOAD',409,'Vidéo pas encore reçue.');
     verifyUpload(checkFile.data,row.start_data);
   }
   if (!explicit && (!row.start_data.allowAI || !s.ai)) return update(s,row,{status:'review'});
   check(s.ai && row.attempts<3,'UNAVAILABLE',409,'Analyse indisponible pour cette vidéo.');
-  if(!await quota(s,'analyze',3)) return update(s,row,{status:'failed',error:'ai_quota'});
-  const claimed=await update(s,row,{status:'analyzing',error:'',start_data:{...row.start_data,allowAI:true},attempts:row.attempts+1});
-  schedule(()=>runAnalysis(s,claimed));
+  check(row.items.length<20,'LIMIT',409,'Limite de 20 constats atteinte.');
+  // Acquire the versioned lease BEFORE spending a daily slot. Two devices
+  // acting on one draft cannot both claim a slot or overwrite one another.
+  const claimed=await update(s,row,{status:'analyzing',error:'',attempts:row.attempts+1});
+  let allowed:boolean;
+  try { allowed=await quota(s,'analyze',3); }
+  catch { return update(s,claimed,{status:'failed',error:'ai_unavailable',attempts:row.attempts}); }
+  if(!allowed) return update(s,claimed,{status:'failed',error:'ai_quota',attempts:row.attempts});
+  schedule(()=>runAnalysis(s,claimed,explicit));
   return claimed;
 }
 
+async function dailyAllowance(s:Scope,row:Row) {
+  if(!s.ai || row.status==='committed') return undefined;
+  if(currentError(row)==='ai_quota') return 0;
+  try {
+    const {data,error}=await s.admin.rpc('inspection_ai_remaining',{p_organization_id:s.org});
+    if(!error && typeof data==='number' && Number.isInteger(data) && data>=0 && data<=3) return data;
+  } catch { /* An unavailable counter must never interrupt manual work. */ }
+  return undefined;
+}
 async function detail(s:Scope,row:Row):Promise<InspectionDetail> {
-  const [ctx,video,plans]=await Promise.all([
+  const [ctx,video,plans,aiRemaining]=await Promise.all([
     context(s),s.admin.storage.from(bucket).createSignedUrl(storageKey(row),1800),
-    resolveAuthorizedMediaRefs(s.auth,[s.plan.uri],900),
+    resolveAuthorizedMediaRefs(s.auth,[s.plan.uri],900),dailyAllowance(s,row),
   ]);
   if(!video.data?.signedUrl) unavailable();
   return {...info(row),version:row.version,zones:row.start_data.zones,context:ctx,
     items:row.items,videoUrl:video.data.signedUrl,planUrl:plans[0]?.url || '',error:currentError(row),
-    created:row.created_reserves,aiAvailable:s.ai && row.attempts<3};
+    created:row.created_reserves,aiAvailable:s.ai && row.attempts<3 && row.status!=='committed',
+    aiRemaining,aiAttemptsRemaining:Math.max(0,3-row.attempts)};
 }
 
 export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, schedule:Schedule, notify:Notify) {
@@ -235,7 +273,11 @@ export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, sched
   authorized(s);
   unchanged(s,row);
   if(action==='complete'||action==='analyze') {
-    if(action==='analyze') check(body.allowAI===true,'CONSENT');
+    if(action==='analyze') {
+      check(body.allowAI===true,'CONSENT');
+      // Older viewers only sent unversioned requests for pristine ready/failed clips.
+      if(body.version!==row.version && (body.version!==undefined || row.status==='review' || row.items.length)) conflict();
+    }
     const next=await processClip(s,row,schedule,action==='analyze');
     return {id,status:next.status};
   }
@@ -255,17 +297,17 @@ export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, sched
     return {ok:true};
   }
   if(action==='commit' && row.status==='committed') return {created:row.created_reserves,replayed:true};
-  if (row.status==='ready' && action==='save' && body.version===row.version &&
-      Array.isArray(body.items) && body.items.length===0 && row.items.length===0) {
-    const next=await update(s,row,{status:'review',error:''});
-    return {version:next.version};
-  }
-  if(!['review','failed'].includes(row.status) || body.version!==row.version) conflict();
-  if(action==='save') {
-    const items=readItems(body.items,row.start_data.duration,false);
+  if(body.version!==row.version) conflict();
+  if(action==='save' && ['ready','review','failed'].includes(row.status)) {
+    // Older viewers sent an empty save to enter manual mode. Never let
+    // that transition clear an existing draft, even after a failed analysis.
+    if(row.items.length && Array.isArray(body.items) && !body.items.length && body.clearDraft!==true) conflict();
+    if(row.status==='ready' && body.items?.length && body.editDraft!==true) conflict();
+    const items=withOrigin(row,readItems(body.items,row.start_data.duration,false));
     const next=await update(s,row,{items,status:'review',error:''});
     return {version:next.version};
   }
+  if(!['review','failed'].includes(row.status)) conflict();
   if(action==='frame') {
     const itemId=validId(body.itemId);
     check(typeof body.jpeg==='string' && body.jpeg.length<=2_100_000);
@@ -275,7 +317,7 @@ export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, sched
     return {photoRef};
   }
   if(row.status!=='review') conflict();
-  const items=readItems(body.items,row.start_data.duration,true,row.frames);
+  const items=withOrigin(row,readItems(body.items,row.start_data.duration,true,row.frames));
   const {data,error}=await s.user.rpc('commit_video_inspection',{p_id:id,p_version:row.version,p_items:items});
   if (error || !Array.isArray(data?.created)) {
     if(error?.code==='42501') throw new InspectionError(403,'ASSIGNMENT','Vérifiez les droits et les entreprises du chantier.');

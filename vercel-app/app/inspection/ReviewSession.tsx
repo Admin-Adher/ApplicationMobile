@@ -6,9 +6,9 @@ import InspectionReview from './InspectionReview';
 import styles from './session.module.css';
 
 const copy={
-  fr:['Inspection vidéo','Analyse des images et de la voix…','Tu peux fermer cet écran. La vidéo reste enregistrée et le traitement continue.','Retour','Réessayer','Inspection temporairement indisponible. Réessayez dans un instant.','Analyse indisponible. Vous pouvez relever les défauts sur la vidéo.','Ouvrir en mode manuel','Relancer avec Cloudflare Workers AI','Autoriser l’envoi de cette vidéo et du son à Cloudflare Workers AI pour une nouvelle analyse ?','Limite quotidienne d’analyse atteinte. Vous pouvez reprendre demain.','Chargement du plan et de la vidéo…'],
-  en:['Video inspection','Analyzing video and voice…','You can close this screen. The recording is saved and processing continues.','Back','Retry','Inspection temporarily unavailable. Try again shortly.','Analysis unavailable. You can identify issues in the recording.','Review manually','Retry with Cloudflare Workers AI','Send this video and audio to Cloudflare Workers AI for a new analysis?','Daily limit reached. Try again tomorrow.','Loading the plan and video…'],
-  es:['Inspección de vídeo','Analizando imágenes y voz…','Puedes cerrar esta pantalla. La grabación está guardada y el análisis continúa.','Volver','Reintentar','Inspección no disponible temporalmente. Reintenta en un momento.','Análisis no disponible. Puedes señalar defectos en el vídeo.','Revisar manualmente','Reintentar con Cloudflare Workers AI','¿Enviar vídeo y sonido a Cloudflare Workers AI para un nuevo análisis?','Límite diario alcanzado. Vuelve a intentarlo mañana.','Cargando el plano y el vídeo…'],
+  fr:['Inspection vidéo','Analyse des images et de la voix…','Tu peux fermer cet écran. La vidéo reste enregistrée et le traitement continue.','Retour','Réessayer','Inspection temporairement indisponible. Réessayez dans un instant.','Chargement du plan et de la vidéo…'],
+  en:['Video inspection','Analyzing video and voice…','You can close this screen. The recording is saved and processing continues.','Back','Retry','Inspection temporarily unavailable. Try again shortly.','Loading the plan and video…'],
+  es:['Inspección de vídeo','Analizando imágenes y voz…','Puedes cerrar esta pantalla. La grabación está guardada y el análisis continúa.','Volver','Reintentar','Inspección no disponible temporalmente. Reintenta en un momento.','Cargando el plano y el vídeo…'],
 };
 type Props={ id:string; language:InspectionLanguage; call:CallInspection; onClose:(committed:boolean)=>void };
 const issues:Record<string, Record<InspectionLanguage,string>>={
@@ -31,21 +31,30 @@ function issueCode(error:unknown) {
   if (error instanceof Error) return error.name==='TimeoutError'?'TIMEOUT':error.message;
   return '';
 }
-const received={
-  fr:['Vidéo reçue. Ouvrez-la pour vérifier les images et relever les défauts.','Analyser avec l’IA'],
-  en:['Video received. Open it to review the footage and record issues.','Analyze with AI'],
-  es:['Vídeo recibido. Ábrelo para revisar las imágenes y registrar incidencias.','Analizar con IA'],
-};
 export default function ReviewSession({id,language,call,onClose}:Props) {
   const c=copy[language];
   const [detail,setDetail]=useState<InspectionDetail|null>(null);
   const [issue,setIssue]=useState('');
-  const [state,setState]=useState<'load'|'analyzing'|'error'|'failed'|'ready'|'review'>('load');
-  const choice=state==='failed'||state==='ready';
+  const [state,setState]=useState<'load'|'analyzing'|'error'|'review'>('load');
+  const [analysisPending,setAnalysisPending]=useState(false);
+  const mounted=useRef(false);
   const submitting=useRef(false);
   const [refresh,setRefresh]=useState(0);
   const version=useRef(0);
   const committed=useRef(false);
+  useEffect(()=>{
+    mounted.current=true;
+    return ()=>{mounted.current=false;};
+  },[]);
+  useEffect(()=>{
+    if(state==='review') return; // The editor handles its own dirty state.
+    function back(event:Event) {
+      event.preventDefault();
+      onClose(committed.current);
+    }
+    window.addEventListener('inspection.back',back);
+    return ()=>window.removeEventListener('inspection.back',back);
+  },[state,onClose]);
   useEffect(()=>{
     let live=true;
     let timer:number|undefined;
@@ -63,7 +72,7 @@ export default function ReviewSession({id,language,call,onClose}:Props) {
         version.current=response.version;
         committed.current=response.status==='committed';
         setDetail(response);
-        setState(response.status==='failed'||response.status==='ready'?response.status:'review');
+        setState('review');
       } catch(error) {
         if(!live) return;
         const code=issueCode(error);
@@ -82,10 +91,66 @@ export default function ReviewSession({id,language,call,onClose}:Props) {
   },[call,id,refresh]);
 
   async function save(items:InspectionItem[]) {
-    const saved=await call({id,action:'save',version:version.current,items});
+    const saved=await call({id,action:'save',version:version.current,items,editDraft:true,clearDraft:items.length===0});
+    if(saved?.version!==version.current+1) throw Error('CONFLICT');
     version.current=saved.version;
   }
-  async function commit(items:InspectionItem[],photos:Map<string,Blob>) {
+  async function analyze(items:InspectionItem[],dirty:boolean):Promise<InspectionDetail> {
+    if(submitting.current || committed.current) throw Error('CONFLICT');
+    submitting.current=true;
+    try {
+      if(dirty) {
+        try { await save(items); }
+        catch(error) { throw Error(issueCode(error)==='CONFLICT'?'CONFLICT':'SAVE'); }
+      }
+      if(!mounted.current) throw Error('SESSION');
+      const base=version.current;
+      const receipt=await call({action:'analyze',allowAI:true,version:base,id}).catch(error=>{
+        const code=issueCode(error);
+        // A missing receipt is ambiguous. Reload the persisted draft instead
+        // of resending the video or assuming the launch failed.
+        throw Error(['NETWORK','TIMEOUT','BRIDGE','UNAVAILABLE'].includes(code)?'PENDING':code);
+      });
+      if(receipt?.id!==id || !['analyzing','failed'].includes(receipt.status)) throw Error('CONFLICT');
+      // The server has acknowledged the draft. Leaving now is safe. Only
+      // reads are retried, never a save, an AI request or a commitment.
+      setAnalysisPending(true);
+      const deadline=Date.now()+205_000;
+      let failures=0;
+      while(mounted.current && Date.now()<deadline) {
+        let result:InspectionDetail;
+        try {
+          result=await call({action:'get',id});
+          failures=0;
+        } catch(error) {
+          const code=issueCode(error);
+          if(!['NETWORK','TIMEOUT','BRIDGE','UNAVAILABLE'].includes(code)) throw Error(code);
+          if(++failures>3) throw Error('PENDING');
+          await new Promise(resolve=>window.setTimeout(resolve,1500*failures));
+          continue;
+        }
+        if(result.id!==id) throw Error('CONFLICT');
+        if(result.status==='analyzing') {
+          await new Promise(resolve=>window.setTimeout(resolve,2400));
+          continue;
+        }
+        // One write claims the draft, a second finishes the job. Refuse
+        // to adopt a newer edit made on another device while we waited.
+        if(!['review','failed'].includes(result.status) || result.version!==base+2 ||
+           !items.every(item=>result.items.some(row=>row.id===item.id))) throw Error('CONFLICT');
+        version.current=result.version;
+        return result;
+      }
+      throw Error('PENDING');
+    } finally {
+      submitting.current=false;
+      if(mounted.current) setAnalysisPending(false);
+    }
+  }
+  async function commit(items:InspectionItem[],photos:Map<string,Blob>,draft:InspectionItem[]) {
+    // Persist the entire review (also unselected suggestions) before posting
+    // individual frames. A failed transfer can be resumed from the draft.
+    await save(draft);
     const prepared:InspectionItem[]=[];
     for(const item of items) {
       const photo=photos.get(item.id);
@@ -98,26 +163,18 @@ export default function ReviewSession({id,language,call,onClose}:Props) {
     committed.current=true;
     return result.created;
   }
-  async function retry(manual=false) {
-    if(submitting.current || (choice && !manual && !window.confirm(c[9]))) return;
-    submitting.current=true;
+  function resume() {
     setState('load');
-    try {
-      if(manual) await save([]);
-      else if(choice) await call({action:'analyze',id,allowAI:true});
-      setRefresh(n=>n+1);
-    } catch(error) {setIssue(issueCode(error));setState('error');}
-    finally { submitting.current=false; }
+    setRefresh(n=>n+1);
   }
-  if(state==='review'&&detail) return <InspectionReview detail={detail} language={language} onSave={save} onCommit={commit} onClose={()=>onClose(committed.current)} />;
+  if(state==='review'&&detail) return <InspectionReview detail={detail} language={language} onSave={save}
+    onAnalyze={analyze} onResume={resume} analysisPending={analysisPending} onCommit={commit} onClose={()=>onClose(committed.current)} />;
   return <section className={styles.center}>
     <strong>{c[0]}</strong>
     {(state==='load'||state==='analyzing') && <span className={styles.spinner} aria-hidden="true"/>}
-    <p role={state==='error'?'alert':'status'}>{state==='ready'?received[language][0]:state==='failed'?(detail?.error==='ai_quota'?c[10]:c[6]):state==='error'?(issues[issue]?.[language] || c[5]):state==='analyzing'?c[1]:c[11]}</p>
+    <p role={state==='error'?'alert':'status'}>{state==='error'?(issues[issue]?.[language] || c[5]):state==='analyzing'?c[1]:c[6]}</p>
     {state==='analyzing'&&<small>{c[2]}</small>}
-    {choice&&<button data-primary onClick={()=>void retry(true)}>{c[7]}</button>}
-    {choice && detail?.aiAvailable && detail.error!=='ai_quota' && <button onClick={()=>void retry()}>{state==='ready'?received[language][1]:c[8]}</button>}
-    {state==='error'&&<button data-primary onClick={()=>void retry()}>{c[4]}</button>}
+    {state==='error'&&<button data-primary onClick={resume}>{c[4]}</button>}
     <button onClick={()=>onClose(committed.current)}>{c[3]}</button>
   </section>;
 }

@@ -10,7 +10,7 @@ export function newFinding(detail: InspectionDetail, time: number): InspectionIt
   const at = Math.max(0, Math.min(detail.duration, Math.floor(time * 100) / 100));
   const zone = [...detail.zones].reverse().find(z => z.at <= at) ?? detail.zones[0];
   return {
-    id: crypto.randomUUID(), at, x: zone.x, y: zone.y, zone: zone.label,
+    source: 'manual', id: crypto.randomUUID(), at, x: zone.x, y: zone.y, zone: zone.label,
     title: '', description: '', action: '', trade: '', companyId: '', lotId: '', responsible: '',
     deadline: '', priority: 'medium', confirmed: false, selected: true, warnings: [], duplicateIds: [],
   };

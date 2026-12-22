@@ -9,9 +9,9 @@ import styles from './session.module.css';
 const WebCapture=lazy(()=>import('./WebCapture'));
 const ReviewSession=lazy(()=>import('./ReviewSession'));
 const labels={
-  fr:['Inspection vidéo','Filmer ou importer','Mes inspections','Fermer','Envoi de la vidéo…','À envoyer','Envoyer','Supprimer','Supprimer cette inspection et son enregistrement ?','Vidéo enregistrée sur cet appareil. Relancez l’envoi à la reconnexion.','Analyse en cours','À vérifier','Validée','Revue manuelle','Aucune inspection sur ce plan.','Les vidéos sont conservées 30 jours après leur envoi. Seules les réserves validées sont partagées.','Connexion indisponible.','Réseau rétabli.','Inspection IA'],
-  en:['Video inspection','Record or import','My inspections','Close','Uploading video…','Saved locally','Upload','Delete','Delete this inspection and its recording?','Video saved on this device. Retry the upload when connected.','Analyzing','To review','Approved','Manual review','No inspections on this plan.','Videos are kept for 30 days after upload. Only approved issues are shared.','Connection unavailable.','Back online.','AI inspection'],
-  es:['Inspección de vídeo','Grabar o importar','Mis inspecciones','Cerrar','Enviando vídeo…','Por enviar','Enviar','Eliminar','¿Eliminar la inspección y su grabación?','Vídeo guardado en este dispositivo. Reintenta el envío cuando tengas conexión.','En análisis','Por revisar','Validada','Revisión manual','Sin inspecciones en este plano.','Los vídeos se conservan 30 días tras el envío. Solo se comparten las incidencias validadas.','Sin conexión.','Conexión restablecida.','Inspección IA'],
+  fr:['Inspection vidéo','Filmer ou importer','Mes inspections','Fermer','Envoi de la vidéo…','À envoyer','Envoyer','Supprimer','Supprimer cette inspection et son enregistrement ?','Vidéo enregistrée sur cet appareil. Relancez l’envoi à la reconnexion.','Analyse en cours','À vérifier','Validée','Reprendre l’inspection','Aucune inspection sur ce plan.','Les vidéos sont conservées 30 jours après leur envoi. Seules les réserves validées sont partagées.','Connexion indisponible.','Réseau rétabli.','Inspection IA'],
+  en:['Video inspection','Record or import','My inspections','Close','Uploading video…','Saved locally','Upload','Delete','Delete this inspection and its recording?','Video saved on this device. Retry the upload when connected.','Analyzing','To review','Approved','Resume review','No inspections on this plan.','Videos are kept for 30 days after upload. Only approved issues are shared.','Connection unavailable.','Back online.','AI inspection'],
+  es:['Inspección de vídeo','Grabar o importar','Mis inspecciones','Cerrar','Enviando vídeo…','Por enviar','Enviar','Eliminar','¿Eliminar la inspección y su grabación?','Vídeo guardado en este dispositivo. Reintenta el envío cuando tengas conexión.','En análisis','Por revisar','Validada','Retomar inspección','Sin inspecciones en este plano.','Los vídeos se conservan 30 días tras el envío. Solo se comparten las incidencias validadas.','Sin conexión.','Conexión restablecida.','Inspección IA'],
 };
 type Props = {language:InspectionLanguage; owner:string; planId:string; revision:string; planName:string; planUrl:string;
   fileType:string; onRefresh:()=>void};
@@ -89,7 +89,8 @@ export default function InspectionEntry(props:Props) {
       <span>{title}</span>
     </button>
     {open && createPortal(<dialog data-bt-i18n-skip="true" ref={dialog} className={styles.dialog}
-      onCancel={e=>{e.preventDefault();if(mode==='home') setMode('closed');}} aria-label={c[0]} lang={language}>
+      onCancel={e=>{e.preventDefault();if(mode==='home') setMode('closed');
+        else if(mode==='review') window.dispatchEvent(new CustomEvent('inspection.back',{cancelable:true}));}} aria-label={c[0]} lang={language}>
       <div className={styles.body}>
       <Suspense fallback={<div className={styles.center} role="status">{c[0]}…</div>}>
         {mode==='home' && <section className={styles.homePanel}>
