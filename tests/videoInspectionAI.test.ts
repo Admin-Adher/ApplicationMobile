@@ -33,7 +33,7 @@ function sample() {
 }
 
 const duct = {
-  source: 'both', at: 3.25, title: 'Conducto sin conexión', description: 'El conducto CTA-34 está desconectado.',
+  source: 'both', frame: 1, speech: 0, at: 3.25, title: 'Conducto sin conexión', description: 'El conducto CTA-34 está desconectado.',
   priority: 'medium', discipline: 'hvac', trade: 'Ventilación', action: 'Revisar la conexión.', uncertain: false,
 };
 
@@ -47,6 +47,11 @@ const models: string[] = [];
 let prompt = '';
 let vision: { max_completion_tokens: number; response_format: { type: string } };
 let completion: unknown;
+let tail: unknown;
+let verification: unknown;
+let transcript: unknown;
+let coverage: unknown;
+let lastCheck = '';
 let failure: (() => Response) | undefined;
 let noAudio = false;
 let silent = false;
@@ -87,11 +92,23 @@ const env = {
       if (model === '@cf/openai/whisper-large-v3-turbo') {
         assert.equal(payload.audio, Buffer.from('AAC').toString('base64'));
         assert.equal(payload.task, 'transcribe');
+        if (transcript) return transcript;
         if (silent) return { text: '', usage: { neurons: 12.25 } };
-        return { usage: { neurons: 12.25 }, text: 'Défaut constaté.', segments: [{ start: 1.25, end: 5, text: 'Défaut constaté.' }] };
+        return { usage: { neurons: 12.25 }, text: 'Défaut constaté.', segments: [{ start: 1.25, end: 5, text: 'Défaut constaté.' }, {start: 8,end: 10,text:'Caja suelta.'}] };
       }
       assert.equal(model, '@cf/google/gemma-4-26b-a4b-it');
-      prompt = JSON.stringify(payload.messages);
+      const body = JSON.stringify(payload.messages);
+      if ((payload.response_format as {json_schema?:{name:string}}).json_schema?.name === 'coverage') {
+        lastCheck = body;
+        return coverage;
+      }
+      if ((payload.response_format as {json_schema?:{name:string}}).json_schema?.name === 'verification') {
+        lastCheck = body;
+        if (verification instanceof Error) throw verification;
+        return verification;
+      }
+      prompt = body;
+      if (body.includes('absoluteStart\\":60') && tail) return tail;
       vision = payload;
       return completion;
     },
@@ -109,6 +126,9 @@ beforeEach(() => {
   models.length = 0;
   silent = noVideo = noAudio = oversized = false;
   failure = undefined;
+  tail = transcript = coverage = undefined;
+  verifyWith([]);
+  lastCheck = '';
   respond([duct]);
   vi.stubEnv('BUILDTRACK_INSPECTION_SECRET', secret);
   vi.stubEnv('BUILDTRACK_INSPECTION_WORKER_URL', endpoint);
@@ -126,7 +146,7 @@ afterEach(() => {
 it('runs a private binary inspection through both Cloudflare bindings with no project metadata', async () => {
   const data = sample();
   respond([
-    { ...duct, source: 'speech', at: 8, title: 'Caja suelta', description: 'Se indica una caja suelta.', discipline: 'power' },
+    { ...duct, source: 'speech', frame: -1, speech: 1, at: 8, title: 'Caja suelta', description: 'Se indica una caja suelta.', discipline: 'power', trade: 'CFO' },
     { ...duct, x: 99, y: 22, companyId: 'two', responsible: 'Other', id: 'forced', confirmed: true,
       photoRef: 'btmedia://fake', deadline: '2027-01-01' },
   ]);
@@ -149,9 +169,9 @@ it('runs a private binary inspection through both Cloudflare bindings with no pr
   assert.match(prompt, /data:image\/jpeg;base64,SlBFRw==/);
   assert.equal(vision.response_format.type, 'json_schema');
   assert.ok(vision.max_completion_tokens <= 8192);
-  assert.deepEqual(models, ['@cf/openai/whisper-large-v3-turbo','@cf/google/gemma-4-26b-a4b-it']);
+  assert.deepEqual(models, ['@cf/openai/whisper-large-v3-turbo','@cf/google/gemma-4-26b-a4b-it','@cf/google/gemma-4-26b-a4b-it']);
   assert.deepEqual(result.map(r => [r.at, r.zone, r.x, r.y, r.lotId, r.companyId, r.responsible]), [
-    [3.25, 'Suite 41', 12, 34, 'air', 'one', 'Responsable A'],
+    [2.75, 'Suite 41', 12, 34, 'air', 'one', 'Responsable A'],
     [8, 'Local 800', 0, 100, 'cable', 'two', ''],
   ]);
   assert.deepEqual(result[0].duplicateIds, ['old']);
@@ -286,17 +306,21 @@ it('checks English output language and warns when the provider reached the limit
   data.start.language = 'en';
   data.start.duration = 90;
   data.start.zones = Array.from({ length: 20 }, (_, at) => ({ at, x: at, y: 1, label: 'Zone ' + at }));
-  const items = data.start.zones.map(z => ({ ...duct, at: z.at }));
-  respond(items, 'stop', true);
+  transcript={text:'Défaut constaté.',segments:Array.from({length:10},(_,i)=>({start:i===1?1.25:i,text:'Défaut '+i})),usage:{neurons:3}};
+  const items = data.start.zones.map(z => ({ ...duct, source:'speech', frame:-1, speech:z.at % 10, at:z.at }));
+  respond(items.slice(10).map(i => ({ ...i, at: i.at + 50 })), 'stop', true);
+  tail = completion;
+  respond(items.slice(0, 10), 'stop', true);
   const result = await analyzeInspection(data);
   assert.equal(result.length, 20);
   assert.equal(result[19].x, 19);
+  assert.equal(result[19].at, 69);
   assert.match(result[19].warnings.join(' '), /20 suggestions/);
   assert.equal(calls.length, 1);
   assert.match(prompt, /English/);
   assert.match(prompt, /61.25/);
   assert.equal(mediaStreams.length, 6);
-  assert.equal(models.length, 3);
+  assert.equal(models.length, 4);
   assert.deepEqual(transforms.map(x => [x.mode, x.time, x.duration]), [
     ['spritesheet','0s','30s'], ['spritesheet','30s','30s'], ['audio','0s','60s'],
     ['spritesheet','60s','15s'], ['spritesheet','75s','15s'], ['audio','60s','30s'],
@@ -323,7 +347,7 @@ it('warns about a missing track, refuses invented speech, and fails safely witho
   noAudio = true;
   respond([{ ...duct, source: 'visual' }]);
   assert.match((await analyzeInspection(sample()))[0].warnings.join(' '), /Audio no disponible/);
-  assert.deepEqual(models, ['@cf/google/gemma-4-26b-a4b-it']);
+  assert.deepEqual(models, ['@cf/google/gemma-4-26b-a4b-it','@cf/google/gemma-4-26b-a4b-it']);
   respond([duct]);
   await assert.rejects(analyzeInspection(sample()), { code: 'ai_result' });
   noVideo = true;
@@ -341,18 +365,22 @@ it('meters both bindings once, including multiple audio tracks and a rejected ge
   respond([{ ...duct, source: 'visual', uncertain: false, trade: 'medium' }], 'stop', true);
   const items = await analyzeInspection(data, bill);
   assert.deepEqual(transforms.map(x => [x.time, x.duration, x.imageCount]), [
-    ['0s', '9s', 2], ['9s', '8s', 2], ['0s', '17s', undefined],
+    ['0s', '9s', 3], ['9s', '8s', 3], ['0s', '17s', undefined],
   ]);
   assert.deepEqual([items[0].lotId, items[0].companyId, items[0].trade], ['', '', '']);
   assert.match(items[0].warnings.join(' '), /Verifique/);
   assert.doesNotMatch(items[0].warnings.join(' '), /20 propuestas/);
   data.start.duration = 90;
+  const first = completion;
+  respond([{ ...duct, at: 62 }]);
+  tail = completion;
+  completion = first;
   await analyzeInspection(data, bill);
   respond([duct], 'length');
   await assert.rejects(analyzeInspection(data, bill), { code: 'ai_result' });
   completion = { choices: [{ finish_reason: 'stop', message: { content: '{"items":[],"overflow":false}' } }] };
   await analyzeInspection(data, bill);
-  assert.deepEqual(values, [18.75, 31, 31]); // No partial receipt.
+  assert.deepEqual(values, [23.75, 42.5, 37.5]); // No partial receipt.
 });
 
 it('bounds concurrent reads at segment boundaries and never loses the tail', async () => {
@@ -374,7 +402,7 @@ it('bounds concurrent reads at segment boundaries and never loses the tail', asy
 
 it('keeps silent footage in human review without assigning trades or assuming severity', async () => {
   silent = true;
-  respond([{ at: 4, title: 'Cable', description: 'Cable vertical', action: 'Verificar recorrido' }]);
+  respond([{ at: 4, frame: 1, title: 'Cable', description: 'Cable vertical', action: 'Verificar recorrido' }]);
   const result = await analyzeInspection(sample());
   assert.equal(result.length, 1);
   assert.deepEqual([result[0].priority, result[0].confirmed, result[0].lotId, result[0].companyId, result[0].trade],
@@ -382,4 +410,149 @@ it('keeps silent footage in human review without assigning trades or assuming se
   assert.match(result[0].warnings.join(' '), /Verifique/);
   respond([duct]);
   await assert.rejects(analyzeInspection(sample()), { code: 'ai_result' });
+});
+
+function verifyWith(reviews: unknown[], neurons=5) {
+  verification = { usage:{neurons}, choices:[{finish_reason:'stop',message:{content:JSON.stringify({reviews})}}] };
+}
+
+it('selects a sharper frame within the targeted strip, retains the oral cue and bills both passes',async()=>{
+  const values:number[]=[];
+  respond([{...duct,frame:0,speech:0}]);
+  verifyWith([{index:0,frame:1,result:'supported'}]);
+  const [found]=await analyzeInspection(sample(),n=>values.push(n));
+  assert.deepEqual(found.evidence,{at:2.75,source:'both',speechAt:1.25,checked:true});
+  assert.equal(found.at,2.75);
+  assert.equal(found.confirmed,false);
+  assert.equal(models.length,3);
+  assert.equal(mediaStreams.length,3);
+  assert.equal((lastCheck.match(/image_url":\{/g)||[]).length,1);
+  assert.doesNotMatch(lastCheck,/private-plan|Suite 41|Entreprise A|Responsable A/);
+  assert.deepEqual(values,[23.75]);
+});
+
+it('keeps a reported issue when not visible and discards an unsupported visual guess',async()=>{
+  respond([{...duct,frame:0,speech:0},{...duct,frame:1,speech:-1,source:'visual'}]);
+  verifyWith([{index:0,frame:-1,result:'speech_only'},{index:1,frame:-1,result:'discard'}]);
+  const found=await analyzeInspection(sample());
+  assert.equal(found.length,1);
+  assert.deepEqual(found[0].evidence,{at:1.25,source:'speech',speechAt:1.25,checked:true});
+  assert.equal(found[0].lotId,'');
+  assert.match(found[0].warnings.join(' '),/oral/);
+});
+
+it('ignores a malformed verification in full, never creates a new issue or silently discounts usage',async()=>{
+  respond([{...duct,frame:0,speech:0}]);
+  const values:number[]=[];
+  for(const rows of [
+    [{index:2,frame:0,result:'supported'}],
+    [{index:0,frame:4,result:'supported'}],
+    [{index:0,frame:0,result:'new'}],
+    [{index:0,frame:0,result:'discard'},{index:0,frame:0,result:'supported'}],
+  ]){
+    verifyWith(rows);
+    const [found]=await analyzeInspection(sample(),n=>values.push(n));
+    assert.deepEqual(found.evidence,{at:0,source:'both',speechAt:1.25,checked:false});
+  }
+  verification=new Error('upstream');
+  const found=await analyzeInspection(sample(),n=>values.push(n));
+  assert.equal(found.length,1);
+  assert.deepEqual(values,[23.75,23.75,23.75,23.75]);
+});
+
+it('keeps individual speech cues inside one long segment without inventing timestamps',async()=>{
+  transcript={text:'Primero. Segundo.',segments:[{start:1,text:'Primero. Segundo.',
+    words:[{start:1,word:'Primero.'},{start:12,word:' Segundo.'}]}],usage:{neurons:5}};
+  respond([{...duct,source:'speech',speech:1,frame:-1}]);
+  const [found]=await analyzeInspection(sample());
+  assert.equal(found.at,12);
+  assert.equal(found.evidence?.speechAt,12);
+  assert.equal(found.zone,'Local 800');
+  assert.equal(models.length,2);
+  assert.equal(lastCheck,'');
+});
+
+it('rejects invented or out-of-range references and refuses client-like evidence fields',async()=>{
+  for(const change of [{frame:8,speech:0},{frame:0,speech:2},{frame:0.5,speech:0},{frame:-1,speech:0}]){
+    respond([{...duct,...change}]);
+    await assert.rejects(analyzeInspection(sample()),{code:'ai_result'});
+  }
+  respond([{...duct,checked:true,speechAt:12,evidence:{at:12}}]);
+  const [found]=await analyzeInspection(sample());
+  assert.deepEqual(found.evidence,{at:2.75,source:'both',speechAt:1.25,checked:false});
+  failure=()=>Response.json({items:[{...duct,speechAt:40}],missingAudio:false,overflow:false});
+  await assert.rejects(analyzeInspection(sample()),{code:'ai_result'});
+});
+
+it('rejects a dual-source assertion missing either reference, and honours an explicit negative review',async()=>{
+  for(const change of [{frame:undefined},{speech:undefined}]){
+    respond([{...duct,...change}]);
+    await assert.rejects(analyzeInspection(sample()),{code:'ai_result'});
+  }
+  respond([duct]);
+  verifyWith([{index:0,frame:-1,result:'discard'}]);
+  assert.deepEqual(await analyzeInspection(sample()),[]);
+});
+
+it('preserves a useful silent window if the other window has no audio or observations',async()=>{
+  noAudio=true;
+  const data=sample();
+  data.start.duration=85;
+  respond([]);
+  tail=completion;
+  respond([{...duct,source:'visual'}]);
+  const [found]=await analyzeInspection(data);
+  assert.ok(found.evidence && found.at<60);
+  assert.match(found.warnings.join(' '),/Audio no disponible/);
+  respond([]);
+  await assert.rejects(analyzeInspection(data),{code:'ai_result'});
+});
+
+it('excludes speech in the rounded media tail and rejects a falsely associated remark',async()=>{
+  const data=sample();
+  data.start.duration=17.4;
+  transcript={text:'Défaut. Bruit.',segments:[{start:1,text:'Défaut.'},{start:17.6,text:'Bruit.'}],usage:{neurons:4}};
+  respond([{...duct,source:'speech',speech:0}]);
+  const [found]=await analyzeInspection(data);
+  assert.equal(found.at,1);
+  assert.doesNotMatch(prompt,/Bruit/);
+  respond([{...duct,source:'speech',speech:1}]);
+  await assert.rejects(analyzeInspection(data),{code:'ai_result'});
+});
+
+it('rechecks unlinked speech once, accepting only anchored, distinct, unassigned suggestions', async()=>{
+  transcript={text:'Défaut. Étiquette manquante. Autre zone.',usage:{neurons:3},segments:[
+    {start:1,text:'Défaut.'},{start:9,text:'Étiquette manquante.'},{start:14,text:'Autre zone.'}]};
+  respond([{...duct,source:'speech',frame:-1,speech:0}]);
+  const candidate={cue:1,anchor:'Étiquette manquante',title:'Étiquetage',description:'Mention orale',action:'À vérifier'};
+  coverage={usage:{neurons:4},choices:[{finish_reason:'stop',message:{content:JSON.stringify({missing:[
+    candidate,{...candidate,cue:2,title:'Autre'},{...candidate,cue:0,title:'Nouveau',anchor:'Défaut.'},
+  ]})}}]};
+  const bill:number[]=[];
+  const found=await analyzeInspection(sample(),n=>bill.push(n));
+  assert.equal(found.length,2);
+  assert.deepEqual(found[1].evidence,{source:'speech',at:9,speechAt:9,checked:true});
+  assert.deepEqual([found[1].lotId,found[1].companyId,found[1].confirmed],['','',false]);
+  assert.equal(models.length,3);
+  assert.equal((lastCheck.match(/image_url":\{/g)||[]).length,1);
+  assert.doesNotMatch(lastCheck,/private-plan|Suite 41|Entreprise A|Responsable A/);
+  assert.deepEqual(bill,[13.5]);
+});
+
+it('treats a visual compliance claim as a check and strips unsupported replacement orders',async()=>{
+  const data=sample();
+  data.start.language='fr';
+  respond([{...duct,source:'visual',speech:-1,title:'Boîtier non conforme',
+    description:'Le boîtier nécessite un remplacement par le modèle XYZ.',action:'Installer le modèle XYZ.'}]);
+  const [found]=await analyzeInspection(data);
+  assert.equal(found.title,'Boîtier à vérifier');
+  assert.doesNotMatch(found.description+found.action,/XYZ|non conforme|installer/i);
+  assert.equal(found.priority,'low');
+  assert.equal(found.lotId,'');
+});
+
+it('does not route an electrical remark to a ceiling contractor on a mismatched model code',async()=>{
+  respond([{...duct,trade:'Electricidad',discipline:'hvac',source:'speech',frame:-1}]);
+  const [found]=await analyzeInspection(sample());
+  assert.deepEqual([found.lotId,found.companyId],['','']);
 });

@@ -623,3 +623,34 @@ it('keeps the conservative hold on missing receipts or failed settlement without
     assert.equal(mocks.sent,1);
   }
 });
+
+it('binds evidence to the initial proposal and separates pending, rejected, accepted and edited feedback',async()=>{
+  const f=fixture();
+  const evidence={source:'both' as const,at:3,checked:true,speechAt:2.5};
+  mocks.suggestions=[{...item,evidence}];
+  await f.begin(true);
+  await f.flush();
+  let view=await f.call('get');
+  assert.equal(view.items[0].decision,'pending');
+  const save=async(change:Partial<InspectionItem>)=>{
+    const row={...view.items[0],...change,source:'manual',evidence:{at:90,source:'speech',checked:false},wasEdited:false};
+    await f.call('save',{version:view.version,items:[row]});
+    view=await f.call('get');
+    assert.equal(view.items[0].source,'ai');
+    assert.deepEqual(view.items[0].evidence,evidence);
+    return view.items[0].decision;
+  };
+  assert.equal(await save({decision:'accepted'}),'pending');
+  assert.equal(await save({decision:'rejected',confirmed:true}),'rejected');
+  assert.equal(view.items[0].confirmed,false);
+  assert.equal(await save({decision:'pending'}),'pending');
+  assert.equal(await save({selected:true,responsible:'A'}),'accepted');
+  assert.equal(await save({at:10,title:'Correction'}),'edited');
+  assert.equal(await save({selected:false,decision:'rejected'}),'rejected');
+  assert.equal(await save({selected:true,decision:'accepted'}),'edited');
+  await f.call('save',{version:view.version,items:[...view.items,{...item,id:alternative,evidence,decision:'accepted',source:'ai'}]});
+  const manual=(await f.call('get')).items[1];
+  assert.equal(manual.source,'manual');
+  assert.equal(manual.evidence,undefined);
+  assert.equal(manual.decision,undefined);
+});
