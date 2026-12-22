@@ -51,5 +51,6 @@ export function chooseSuggestion(item: InspectionItem, selected: boolean, reject
 export function recordEdit(before: InspectionItem, after: InspectionItem): InspectionItem {
   const fields = ['title', 'description', 'action', 'at', 'x', 'y', 'zone', 'trade', 'priority', 'lotId'] as const;
   if (before.source !== 'ai' || !fields.some(key => before[key] !== after[key])) return after;
-  return { ...after, wasEdited: true, decision: 'edited' };
+  // Only reopening a dismissed finding should make it eligible for bulk selection.
+  return { ...after, wasEdited: true, decision: decisionOf(before) === 'rejected' ? 'rejected' : 'edited' };
 }
