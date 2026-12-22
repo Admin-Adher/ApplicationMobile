@@ -700,15 +700,24 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ steps.source.outputs.run }}
           name: fresh-install-${{ steps.source.outputs.build }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
       - name: Verify the BuildTrack production certificate before installation
         id: verify
         env:
           BUILD: ${{ steps.source.outputs.build }}
         run: |
           set -eo pipefail
-          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
-          "$tools/apksigner" verify --print-certs buildtrack-release.apk > "$RUNNER_TEMP/cert.txt"
-          grep -Fx 'Signer #1 certificate SHA-256 digest: f27c5ae06b0a1852d6fc230921a84ed1776badf6b5cd5a4f5d60fc5dba74612f' "$RUNNER_TEMP/cert.txt"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [ ! -x "$tools/apksigner" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          fi
+          "$tools/apksigner" verify --verbose --print-certs buildtrack-release.apk > "$RUNNER_TEMP/cert.txt"
+          grep 'certificate SHA-256 digest:' "$RUNNER_TEMP/cert.txt"
+          fingerprint=$(awk '/^Signer #1 certificate SHA-256 digest:/{print $NF}' "$RUNNER_TEMP/cert.txt")
+          test "$fingerprint" = "f27c5ae06b0a1852d6fc230921a84ed1776badf6b5cd5a4f5d60fc5dba74612f"
           "$tools/aapt" dump badging buildtrack-release.apk > "$RUNNER_TEMP/package.txt"
           grep -F "package: name='com.buildtrack.app' versionCode='$BUILD'" "$RUNNER_TEMP/package.txt"
           echo "checksum=$(sha256sum buildtrack-release.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
