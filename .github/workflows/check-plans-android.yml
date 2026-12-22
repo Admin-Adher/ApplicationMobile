@@ -29,7 +29,8 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/ui" --no-fund --no-audit --ignore-scripts playwright-core@1.56.1
           export NODE_PATH="$RUNNER_TEMP/ui/node_modules"
-          export CHROME_BIN="$(command -v google-chrome)"
+          CHROME_BIN="$(command -v google-chrome)"
+          export CHROME_BIN
           node scripts/test-plan-progress-layout.cjs
       - uses: actions/upload-artifact@v4
         if: always()
