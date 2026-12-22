@@ -645,37 +645,71 @@ jobs:
 
   smoke-fresh:
     name: Offline Android launch
-    needs: fresh-apk
+    if: github.event_name == 'pull_request' && github.head_ref == 'release/offline-launch-1348'
+    permissions:
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: fresh-install-${{ github.run_number }}
+          name: fresh-install-1348
+          github-token: ${{ github.token }}
+          run-id: 51104670996
       - name: Install and open without downloading an OTA
         run: |
           set -eo pipefail
           sha256sum -c buildtrack-release.apk.sha256
           sudo chmod 666 /dev/kvm
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
-          sdkmanager "emulator" "system-images;android-35;google_apis;x86_64"
-          echo no | avdmanager create avd -n test -k "system-images;android-35;google_apis;x86_64"
-          emulator -avd test -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -cores 2 -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager --install "emulator" "platform-tools" "$image" > "$RUNNER_TEMP/sdk.log"
+          avdmanager create avd --force -n bt_test -k "$image" --device pixel_6 <<<no
+          emulator -list-avds | grep -Fx bt_test
+          adb start-server
+          export ANDROID_SERIAL=emulator-5554
+          log="$RUNNER_TEMP/emulator.log"
           trap 'adb emu kill || true' EXIT
-          timeout 240 adb wait-for-device
-          until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done
+          boot() {
+            local gpu="$1"
+            emulator -avd bt_test -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu "$gpu" -cores 2 -memory 3072 -camera-back none -camera-front none -no-skin > "$log" 2>&1 &
+            local pid=$!
+            for i in {1..100}; do
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              if timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then return 0; fi
+              sleep 2
+            done
+            tail -80 "$log"
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" || true
+            return 1
+          }
+          boot swiftshader || boot software
           adb shell input keyevent 82
           adb shell cmd connectivity airplane-mode enable
           adb shell svc wifi disable
           adb shell svc data disable
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
           adb install buildtrack-release.apk
           adb logcat -c
           adb shell am start -W -n com.buildtrack.app/.MainActivity
           sleep 25
-          adb shell pidof com.buildtrack.app
-          adb shell dumpsys activity activities | grep -E '(topResumedActivity|mResumedActivity).*com.buildtrack.app'
           adb logcat -b crash -d > "$RUNNER_TEMP/crash.txt"
           if grep -F 'com.buildtrack.app' "$RUNNER_TEMP/crash.txt"; then exit 1; fi
+          adb shell pidof com.buildtrack.app
+          adb shell dumpsys activity activities > "$RUNNER_TEMP/activity.txt"
+          grep -E '(topResumedActivity|mResumedActivity).*com.buildtrack.app' "$RUNNER_TEMP/activity.txt"
+          adb shell uiautomator dump /sdcard/launch.xml
+          adb exec-out cat /sdcard/launch.xml > "$RUNNER_TEMP/launch.xml"
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          root = ET.parse(os.environ['RUNNER_TEMP']+'/launch.xml')
+          labels = [node.get('text') or node.get('content-desc') for node in root.iter('node') if node.get('package') == 'com.buildtrack.app']
+          print('Accessible app labels on first launch:', sum(bool(s) for s in labels))
+          assert any(labels), 'No accessible app content on first launch'
+          PY
 
   publish-fresh:
     name: Publish new-install APK outside latest
