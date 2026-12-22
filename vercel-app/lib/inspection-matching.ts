@@ -77,26 +77,115 @@ const equipmentAliases: Record<string, string> = {
   boitier: 'box', boite: 'box', caja: 'box', altavoz: 'speaker', parleur: 'speaker', detector: 'detecteur',
   ventana: 'window', fenetre: 'window', puerta: 'door', porte: 'door', prise: 'socket', enchufe: 'socket',
 };
-const equipment = new Set([...Object.values(equipmentAliases), 'sprinkler', 'ventilation', 'cable', 'grille', 'extracteur']);
 const ignored = new Set('les des une pas non sans sur pour dans avec the and not from con los las una falta missing absent poste travail'.split(' '));
 function identifiers(text: string) {
   return new Set(words(text).split(' ').filter(token => token.length >= 3 && !ignored.has(token))
     .map(token => Object.prototype.hasOwnProperty.call(equipmentAliases, token) ? equipmentAliases[token] : token));
 }
 
-// Existing reserves are already restricted to the same plan by the server.
-// A possible duplicate is only a prompt to compare, never an automatic merge.
-function nearbyMatches(item: MatchInput, existing: InspectionContext['existing']) {
-  const tokens = identifiers(item.title + ' ' + item.description);
-  const title = words(item.title);
-  if (!tokens.size || !title) return [];
-  return existing.filter(row => {
-    if (!Number.isFinite(row.x) || !Number.isFinite(row.y) || Math.hypot(row.x - item.x, row.y - item.y) > 2.5) return false;
-    if (item.lotId && row.lotId && row.lotId !== item.lotId) return false;
-    if (words(row.title) === title) return true;
-    const common = Array.from(identifiers(row.title)).filter(token => tokens.has(token));
-    return common.length >= 2 || common.some(token => equipment.has(token) || /[a-z]\d/.test(token));
-  }).slice(0, 5).map(row => row.id);
+// Only duplicate hints use translated terms. MEP lookup still requires the
+// actual label, and assignment rules still require the actual zone.
+const equipment = new Set([...Object.values(equipmentAliases), 'sprinkler', 'ventilation', 'cable',
+  'grille', 'extracteur', 'switch', 'panel', 'skirting', 'seal', 'tile']);
+const defects = {
+  disconnected: 'debranche debranchee deconnecte deconnectee desconectado desconectada unconnected',
+  loose: 'suelto suelta desserre desserree decroche decrochee fixer suspendu suspendue dangling hanging',
+  missing: 'absent absente manque manquant manquante falta faltante ausente',
+  broken: 'casse cassee brise brisee roto rota',
+  damaged: 'endommage endommagee abime abimee danado danada',
+  exposed: 'apparent apparente denude denudee expose exposee expuesto expuesta pelado pelada',
+  open: 'ouvert ouverte fermer abierto abierta cerrar',
+  crack: 'fissure fissuree cracked grieta fisura',
+  leak: 'fuite leaking fuga',
+  misaligned: 'decale decalee desalineado desalineada reglage regler ajustar',
+};
+const aliases = new Map(Object.entries(equipmentAliases));
+for (const [term, forms] of Object.entries({
+  ...defects, cable: 'cablage cableado wiring wire', switch: 'interrupteur interruptor',
+  bms: 'gtb', machine: 'maquina', panel: 'tableau cuadro', socket: 'outlet toma', grille: 'rejilla', extracteur: 'extractor',
+  seal: 'joint junta', tile: 'carreau carrelage baldosa', skirting: 'plinthe rodapie',
+  ceiling: 'plafond techo', wall: 'mur pared', floor: 'sol suelo', room: 'chambre habitacion',
+  zone: 'area zona', level: 'etage planta', kitchen: 'cuisine cocina', corridor: 'couloir pasillo',
+  left: 'gauche izquierdo izquierda', right: 'droite derecho derecha',
+  north: 'nord norte', south: 'sud', west: 'ouest oeste', east: 'este',
+})) for (const form of forms.split(' ')) aliases.set(form, term);
+const generic = new Set(('les des une pas non sans sur pour dans avec the and not from con los las una sin ' +
+  'verifier verification controler controle revoir reprendre reprise reserve anomalie probleme defaut constater ' +
+  'check verify inspect issue problem defect review revisar verificar comprobar problema defecto').split(' '));
+
+function terms(value: string) {
+  return words(value)
+    .replace(/\b(?:boites? de (?:jonction|derivation)|boites? electriques?|cajas? de (?:derivacion|conexiones)|junction box(?:es)?)\b/g, 'box')
+    .replace(/\b(?:non fermees?|non fermes?|sin cerrar|not closed)\b/g, 'open')
+    .replace(/\b(?:non raccordee?s?|a raccorder|sin conexion|sin conectar|not connected)\b/g, 'disconnected')
+    .replace(/\b(?:non fixees?|non fixes?|sin fijacion|not secured)\b/g, 'loose')
+    .replace(/([a-z])(\d)/g, '$1 $2').replace(/(\d)([a-z])/g, '$1 $2')
+    .replace(/\b0+(?=\d)/g, '').split(' ').map(word => {
+      const singular = word.replace(/s$/, '');
+      return aliases.get(word) ?? aliases.get(singular) ??
+        (equipment.has(singular) || Object.hasOwn(defects, singular) ? singular : word);
+    });
+}
+
+type Candidate = InspectionContext['existing'][number];
+const onPlan = (n: number) => Number.isFinite(n) && n >= 0 && n <= 100;
+const locations = [['left', 'right'], ['north', 'south'], ['west', 'east'],
+  ['corridor', 'kitchen'], ['wall', 'ceiling', 'floor'], ['bms', 'machine']];
+const locationTag = /\b(?:room|suite|level|zone|local) (?:\d+[a-z]?|[a-z])\b/g;
+
+function signature(row: Pick<Candidate, 'title' | 'zone'>) {
+  const title = terms(row.title);
+  const zone = row.zone ? terms(row.zone).join(' ') : '';
+  const tokens = new Set(title.filter(t => t.length >= 3 && !generic.has(t) && !/^\d+$/.test(t)));
+  const numbers = title.filter(t => /^\d+$/.test(t)).join(' ');
+  // Compare references in titles, never plan_number (the reserve's display number).
+  const text = title.join(' ');
+  const tags = text.match(/\b(?:[a-z]|cta|vmc|ahu|tgbt) \d+\b/g) ?? [];
+  const places = (text + ' ' + zone).match(locationTag) ?? [];
+  return { tokens, zone, numbers, tags, places,
+    objects: [...tokens].filter(t => equipment.has(t)),
+    issues: [...tokens].filter(t => Object.hasOwn(defects, t)) };
+}
+
+function similarity(a: ReturnType<typeof signature>, b: ReturnType<typeof signature>) {
+  if (a.zone && b.zone && a.zone !== b.zone) return 0;
+  if (a.numbers && b.numbers && a.numbers !== b.numbers) return 0;
+  if (a.tags.length && b.tags.length && a.tags.join() !== b.tags.join()) return 0;
+  for (const place of a.places) {
+    if (b.places.some(other => other !== place && other.split(' ')[0] === place.split(' ')[0])) return 0;
+  }
+  for (const group of locations) {
+    const here = group.filter(t => a.tokens.has(t));
+    if (here.length && group.some(t => b.tokens.has(t)) && !here.some(t => b.tokens.has(t))) return 0;
+  }
+  if (a.objects.length && b.objects.length && !a.objects.some(t => b.tokens.has(t))) return 0;
+  if (a.issues.length && b.issues.length && !a.issues.some(t => b.tokens.has(t))) return 0;
+
+  // Two findings can mention the same equipment in the same room. Require
+  // a second clue in the titles, not an incidental mention in a description.
+  const shared = [...a.tokens].filter(t => b.tokens.has(t));
+  if (!shared.length || (shared.length < 2 && !(a.numbers && b.numbers))) return 0;
+  const overlap = 2 * shared.length / (a.tokens.size + b.tokens.size);
+  return overlap >= 0.6 ? overlap : 0;
+}
+
+// Saved reserves are already scoped to this plan. Draft peers also have a
+// zone. Rank hints for human review, never change the items or merge them.
+function nearbyMatches(item: MatchInput & { id?: string }, existing: Candidate[]) {
+  if (!existing.length || !onPlan(item.x) || !onPlan(item.y)) return [];
+  const query = signature(item);
+  if (!query.tokens.size) return [];
+  const matches: { id: string; score: number; distance: number; sameLot: boolean }[] = [];
+  for (const row of existing) {
+    if (!row.id || row.id === item.id || !onPlan(row.x) || !onPlan(row.y)) continue;
+    if (item.lotId && row.lotId && row.lotId !== item.lotId) continue;
+    const distance = Math.hypot(row.x - item.x, row.y - item.y);
+    if (distance > 2.5) continue;
+    const score = similarity(query, signature(row));
+    if (score) matches.push({ id: row.id, score, distance, sameLot: !!item.lotId && row.lotId === item.lotId });
+  }
+  matches.sort((a, b) => b.score - a.score || Number(b.sameLot) - Number(a.sameLot) || a.distance - b.distance);
+  return [...new Set(matches.map(row => row.id))].slice(0, 5);
 }
 
 export function matchInspection(

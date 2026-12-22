@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { matchInspection } from '../../lib/inspection-matching';
+import { inspectionSourceWarnings, matchInspection } from '../../lib/inspection-matching';
 import type {
   CreatedInspectionReserve, InspectionDetail, InspectionItem, InspectionLanguage,
 } from '../../lib/inspection-types';
@@ -10,6 +10,7 @@ import { clipTime, inspectFrame, snapshot } from './review-frame';
 import { clock, mergeFindings, newFinding, revise } from './review-model';
 import { reviewCopy } from './review-copy';
 import { reviewModeCopy } from './review-mode-copy';
+import { chooseSuggestion, decisionOf, evidenceCopy, recordEdit } from './review-evidence';
 import styles from './InspectionReview.module.css';
 
 export type InspectionReviewProps = {
@@ -129,6 +130,7 @@ export default function InspectionReview(props: InspectionReviewProps) {
 function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, onResume, onCommit, onClose }: InspectionReviewProps) {
   const t = useMemo(() => reviewCopy(language), [language]);
   const m = useMemo(() => reviewModeCopy(language), [language]);
+  const e = useMemo(() => evidenceCopy(language), [language]);
   const { context, videoUrl } = detail;
   const { plan, companies, lots } = context;
   const [created, setCreated] = useState<CreatedInspectionReserve[] | null>(null);
@@ -172,6 +174,16 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
   const other = items.find(item => item.id === mergeId && item.id !== current?.id);
   const combined = current && other ? mergeFindings(current, other) : null;
   const proposals = items.filter(row => row.source === 'ai');
+  const counts = { pending: 0, accepted: 0, edited: 0, rejected: 0 };
+  for (const proposal of proposals) counts[decisionOf(proposal)]++;
+  const selectable = items.length - counts.rejected;
+  const decision = current?.source === 'ai' ? decisionOf(current) : null;
+  const evidence = current?.source === 'ai' ? current.evidence : undefined;
+  const speechAt = evidence?.speechAt;
+  const recordedZone = evidence ? detail.zones.reduce((active, z, i) => z.at <= evidence.at ? i : active, -1) : -1;
+  // The chosen report photo can change. Reuse it until then, and keep at most
+  // one additional original frame in memory, even on a long list of proposals.
+  const preview = evidence && [...frames.values()].find(frame => frame.at === evidence.at && frame.photo);
   const ai = analysis ?? detail;
   const safeToLeave = busy === 'analyze' && !!analysisPending;
   const budget = availableBudget(ai.aiBudget);
@@ -194,7 +206,10 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
 
   // Use one separate decoder for all thumbnails. User playback must not jump
   // as the next card is prepared. Only the timestamps drive this work.
-  const signature = JSON.stringify(items.map(item => [item.id, item.at]));
+  const signature = JSON.stringify([
+    ...items.map(item => [item.id, item.at]),
+    ...(evidence && evidence.at !== current?.at ? [['original', evidence.at]] : []),
+  ]);
   useEffect(() => {
     const video = decoder.current;
     if (!video || !videoUrl) return;
@@ -206,6 +221,7 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
         if (signal.aborted) return;
         const cached = frameCache.current.get(id);
         if (cached?.at === at && cached.photo) continue;
+        if (id === 'original' && [...frameCache.current.values()].some(frame => frame.at === at && frame.photo)) continue;
         const photo = await inspectFrame(target, at, signal).catch(() => null);
         if (signal.aborted) return;
         const latest = frameCache.current.get(id);
@@ -269,12 +285,12 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
     const result = matchInspection(item, context, language);
     // Compare draft findings separately so their IDs never become persisted
     // plan reserve references. All merges remain explicit.
-    const peers = items.filter(peer => peer.id !== item.id);
+    const peers = items.filter(peer => peer.id !== item.id && decisionOf(peer) !== 'rejected');
     const nearby = matchInspection(item, { ...context, existing: peers }, language).duplicateIds;
     const changed = Boolean(result.companyId && result.companyId !== item.companyId);
     return [item.id, {
-      warnings: [...new Set([...item.warnings, ...result.warnings, ...(changed ? [t.otherChoice] : [])])],
-      duplicates: [...new Set([...item.duplicateIds, ...result.duplicateIds])],
+      warnings: [...new Set([...inspectionSourceWarnings(item.warnings), ...result.warnings, ...(changed ? [t.otherChoice] : [])])],
+      duplicates: result.duplicateIds,
       peers: peers.filter(peer => nearby.includes(peer.id)),
     }] as const;
   })), [items, context, language, t]);
@@ -302,13 +318,22 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
   function edit(changes: Partial<InspectionItem>) {
     if (readonly || !current || inFlight.current) return;
     const id = current.id;
-    setItems(rows => rows.map(row => row.id === id ? revise(row, changes, context, language) : row));
+    setItems(rows => rows.map(row => row.id === id ? recordEdit(row, revise(row, changes, context, language)) : row));
     markChanged();
   }
 
   function flag(id: string | null, change: Pick<InspectionItem, 'selected'> | Pick<InspectionItem, 'confirmed'>) {
     if (readonly || inFlight.current) return;
-    setItems(rows => rows.map(row => !id || row.id === id ? { ...row, ...change } : row));
+    setItems(rows => rows.map(row => {
+      if (id ? row.id !== id : decisionOf(row) === 'rejected') return row;
+      return 'selected' in change ? chooseSuggestion(row, change.selected) : { ...row, ...change };
+    }));
+    markChanged();
+  }
+
+  function rejectSuggestion() {
+    if (readonly || !current || current.source !== 'ai' || inFlight.current) return;
+    setItems(rows => rows.map(row => row.id === current.id ? chooseSuggestion(row, false, decision !== 'rejected') : row));
     markChanged();
   }
 
@@ -327,6 +352,11 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
     setActiveId(row.id);
     seek(row.at);
     scroll.current?.scrollTo({ top: 0 });
+  }
+
+  function replayEvidence(at: number, play: boolean) {
+    seek(at, play);
+    requestAnimationFrame(() => player.current?.scrollIntoView({ block: 'center', inline: 'nearest' }));
   }
 
   function showProposal() {
@@ -352,12 +382,13 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
     const at = Math.min(detail.duration, Math.round(video.currentTime * 100) / 100);
     try {
       const photo = await snapshot(video);
+      if (evidence && preview && evidence.at !== at) remember('original', preview);
       remember(current.id, { at, photo });
       const zoneFor = (at: number) => detail.zones.reduce((active, z, i) => z.at <= at ? i : active, 0);
       const changes = zoneFor(at) === zoneFor(current.at) ? { at } : {
         at, warnings: [...new Set([...current.warnings, t.locationCheck])],
       };
-      setItems(rows => rows.map(row => row.id === current.id ? revise(row, changes, context, language) : row));
+      setItems(rows => rows.map(row => row.id === current.id ? recordEdit(row, revise(row, changes, context, language)) : row));
       markChanged();
       setTab('snapshot');
     } catch { setProblem(t.frameFailed); }
@@ -369,7 +400,7 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
     if (prompt === 'merge' && (!other || !combined)) return;
     const removeId = prompt === 'merge' ? mergeId : current.id;
     const rows = items.filter(row => row.id !== removeId).map(row =>
-      row.id === current.id && combined ? revise(row, combined, context, language) : row);
+      row.id === current.id && combined ? recordEdit(row, revise(row, combined, context, language)) : row);
     setItems(rows);
     const next = rows.find(row => row.id === current.id) ?? rows[Math.min(activeIndex, rows.length - 1)];
     if (next) activate(next);
@@ -533,6 +564,14 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
                 <span data-testid="review-ai-result">{added ? m.proposed + ' · ' + added : m.empty}</span>
               )}
             </div>
+            {proposals.length > 0 && (
+              <div className={styles.reviewCounts} data-testid="review-decisions" role="group" aria-label={e.review}>
+                <span>{e.pendingCount} <b>{counts.pending}</b></span>
+                <span>{e.acceptedCount} <b>{counts.accepted}</b></span>
+                <span>{e.editedCount} <b>{counts.edited}</b></span>
+                <span>{e.rejectedCount} <b>{counts.rejected}</b></span>
+              </div>
+            )}
             {analysisError && <p role="alert" data-testid="review-ai-error">{analysisError}</p>}
             {blocked && <p data-testid="review-ai-blocked" data-reason={blocked}>{m[blocked]}</p>}
           </div>
@@ -554,9 +593,9 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
           <section aria-label={t.list} className={styles.library}>
             <div className={styles.counts}>
               <strong>{committed ? t.done : t.selected} · {committed ? numbers.length : selected.length + '/' + items.length}</strong>
-              {!readonly && <button type="button" className={styles.link} disabled={!!busy}
-                onClick={() => flag(null, { selected: selected.length !== items.length })}>
-                {selected.length === items.length ? t.deselectAll : t.selectAll}
+              {!readonly && <button type="button" className={styles.link} disabled={!!busy || !selectable}
+                onClick={() => flag(null, { selected: selected.length !== selectable })}>
+                {selectable && selected.length === selectable ? t.deselectAll : counts.rejected ? e.exceptRejected : t.selectAll}
               </button>}
             </div>
             <div className={styles.rail} ref={rail}>
@@ -584,8 +623,10 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
                         <strong>{number != null ? '#' + number + ' · ' : ''}{label}</strong>
                         <small><b className={styles.origin} data-ai={item.source === 'ai'}>{sourceLabel(item)}</b>
                           {companyName(item) || item.trade || item.zone || t.unassigned}</small>
-                        {!readonly && <span data-attention={!!pending}>
-                          {pending ? pending === t.checkWarning ? t.warnings : pending === t.checkFrame && !frame ? t.taking : t.incomplete : item.confirmed ? t.checked : t.ready}
+                        {!readonly && <span data-attention={!!pending} data-decision={item.source === 'ai' ? decisionOf(item) : undefined}>
+                          {item.source === 'ai' && e[decisionOf(item)]}
+                          {item.source === 'ai' && item.selected && ' · '}
+                          {(item.source !== 'ai' || item.selected) && (pending ? pending === t.checkWarning ? t.warnings : pending === t.checkFrame && !frame ? t.taking : t.incomplete : item.confirmed ? t.checked : t.ready)}
                         </span>}
                       </span>
                     </button>
@@ -681,6 +722,48 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
                 <Icon name="next" />
               </button>
             </div>
+            {decision && (
+              <section className={styles.evidence} aria-label={e.review} data-testid="review-evidence" data-decision={decision}>
+                {evidence && (
+                  <>
+                    <button type="button" className={styles.replay} data-testid="review-replay" disabled={!!busy || videoFailed}
+                      onClick={() => replayEvidence(evidence.at, evidence.source === 'speech')}>
+                      <span className={styles.preview}>
+                        {preview?.photo ? <Photo key={evidence.at} blob={preview.photo} alt="" /> : <Icon name="snapshot" />}
+                      </span>
+                      <span>
+                        <strong>{e[evidence.source]}{evidence.checked && <small>{e.checked}</small>}</strong>
+                        {recordedZone >= 0 && <small>{e.recorded} · {detail.zones[recordedZone].label || t.location + ' ' + (recordedZone + 1)}</small>}
+                        <span>{evidence.source === 'speech' ? e.listen : e.replay} · <time>{clock(evidence.at)}</time></span>
+                      </span>
+                    </button>
+                    {evidence.source === 'both' && speechAt != null && (
+                      <button type="button" className={styles.listen} data-testid="review-listen" disabled={!!busy || videoFailed}
+                        onClick={() => replayEvidence(speechAt, true)}>
+                        <Icon name="video" />{e.listen} · {clock(speechAt)}
+                      </button>
+                    )}
+                  </>
+                )}
+                <div className={styles.verdict}>
+                  <strong role="status">{e[decision]}</strong>
+                  {!readonly && (
+                    <>
+                      {decision !== 'rejected' && (
+                        <button type="button" data-testid="review-accept" disabled={!!busy}
+                          onClick={() => flag(current.id, { selected: !current.selected })}>
+                          {!current.selected && <Icon name="check" />}{current.selected ? e.unselect : e.accept}
+                        </button>
+                      )}
+                      <button type="button" data-testid="review-reject" className={decision === 'rejected' ? undefined : styles.danger}
+                        disabled={!!busy} onClick={rejectSuggestion}>
+                        {decision === 'rejected' ? e.reopen : e.reject}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </section>
+            )}
             <fieldset className={styles.fields} disabled={readonly || !!busy}>
               <label className={styles.wide}>{t.title} *
                 <input required data-testid="review-title" value={current.title} maxLength={150} onChange={event => edit({ title: event.target.value })} />

@@ -72,6 +72,20 @@ function fixture(scenario) {
   if (scenario === 'committed') Object.assign(detail, {
     status: 'committed', created: [{ itemId: row.id, id: 'created', number: 42 }],
   });
+  if (scenario === 'evidence') {
+    detail.zones.push({ at: 1, x: 52, y: 38, label: 'Séjour' });
+    detail.zones.push({ at: 2, x: 20, y: 32, label: 'Cuisine' });
+    detail.context.existing.push({ id: 'existing', title: row.title, number: 412, x: row.x, y: row.y });
+    Object.assign(row, {
+      at: 1.25, zone: 'Séjour', source: 'ai', selected: false, decision: 'pending', duplicateIds: ['existing'],
+      evidence: { at: 1.25, source: 'both', speechAt: 0.1, checked: true },
+    });
+    detail.items.push({
+      ...row, id: '00000000-0000-4000-8000-000000000005', source: 'manual', title: 'Luminaire',
+      evidence: undefined, decision: undefined, duplicateIds: [], x: 20, y: 32, at: 2, zone: 'Cuisine',
+    });
+    detail.count++;
+  }
   const writes = [];
   let polls = 0;
   function call(body) {
@@ -216,6 +230,69 @@ async function check(browser, files, width, height, scenario) {
   }
   try {
     await open();
+    if (scenario === 'evidence') {
+      await click('mode-ai');
+      const state = () => control('evidence').getAttribute('data-decision');
+      const original = control('replay').locator('img');
+      assert.equal(await state(), 'pending');
+      assert.match(await control('decisions').innerText(), /En attente\s*1/);
+      assert.match(await control('replay').innerText(), /Image et commentaire/);
+      assert.match(await control('replay').innerText(), /Seconde lecture IA/);
+      assert.match(await control('replay').innerText(), /Séjour/);
+      await checkChosenPhoto(original);
+      await click('listen');
+      await page.waitForFunction(() => !document.querySelector('video[controls]').paused);
+      await click('replay');
+      await page.waitForFunction(() => {
+        const v = document.querySelector('video[controls]');
+        return v.paused && !v.seeking && Math.abs(v.currentTime - 1.25) < 0.05;
+      });
+      await click('accept');
+      assert.equal(await state(), 'accepted');
+      await click('accept');
+      assert.equal(await state(), 'pending');
+      await click('reject');
+      assert.equal(await state(), 'rejected');
+      await page.getByRole('button', { name: 'Sélectionner hors refus' }).click();
+      assert.equal(await state(), 'rejected', 'bulk selection must preserve explicit rejections');
+      await click('reject');
+      assert.equal(await state(), 'pending');
+      assert.match(await page.locator('body').innerText(), /#412/);
+      await control('title').fill('Carrelage à reprendre');
+      assert.equal(await state(), 'edited');
+      assert.doesNotMatch(await page.locator('body').innerText(), /#412/);
+      await page.locator('video[controls]').evaluate(video => { video.currentTime = 2.25; });
+      await page.waitForFunction(() => {
+        const v = document.querySelector('video[controls]');
+        return !v.seeking && Math.abs(v.currentTime - 2.25) < 0.05;
+      });
+      await page.getByRole('button', { name: 'Choisir cette image' }).click();
+      await page.locator('figure img').waitFor();
+      await checkChosenPhoto(original);
+      assert.match(await control('replay').innerText(), /Séjour/);
+      assert.equal(await control('evidence').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+      await control('evidence').scrollIntoViewIfNeeded();
+      await shot('edited');
+      await click('reject');
+      await click('save');
+      await page.getByText('Brouillon enregistré').first().waitFor({ state: 'attached' });
+      assert.deepEqual(api.writes, ['save']);
+      assert.equal(api.detail.items[0].selected, false);
+      assert.equal(api.detail.items[0].decision, 'rejected');
+      assert.equal(api.detail.items[0].wasEdited, true);
+      assert.equal(api.detail.items[0].at, 2.25);
+      assert.equal(api.detail.items[0].evidence.at, 1.25);
+      assert.equal(api.detail.items[1].decision, undefined);
+      await open();
+      assert.equal(await state(), 'rejected');
+      await checkChosenPhoto(original);
+      await click('reject');
+      await click('accept');
+      assert.equal(await state(), 'edited');
+      await click('mode-ai');
+      assert.match(await control('decisions').innerText(), /Modifiées\s*1/);
+      return;
+    }
     if (scenario === 'committed') {
       assert.equal(await control('mode-ai').count(), 0);
       assert.equal(await control('title').isDisabled(), true);
@@ -287,6 +364,11 @@ async function check(browser, files, width, height, scenario) {
       assert.equal(await control('title').inputValue(), title);
       assert.equal(await control('title').isEditable(), true);
       await checkChosenPhoto(originalPhoto);
+      // The decoder must keep the manually chosen frame after a fresh
+      // mount as well as after polling the interrupted session.
+      await open();
+      assert.equal(await control('title').inputValue(), title);
+      await checkChosenPhoto(originalPhoto);
       await click('mode-ai');
       await checkBudget();
       await click('proposals');
@@ -348,6 +430,7 @@ async function run() {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true });
   try {
     for (const [width, height, scenario] of [
+      [320, 568, 'evidence'], [1280, 720, 'evidence'],
       [320, 568, 'success'], [1280, 720, 'success'], [390, 740, 'failed'], [390, 740, 'ready'],
       [1280, 720, 'save-error'], [360, 640, 'quota'], [1280, 720, 'attempts'], [390, 740, 'committed'],
       [320, 568, 'insufficient'], [390, 740, 'unmeasured'], [1280, 720, 'malformed'],

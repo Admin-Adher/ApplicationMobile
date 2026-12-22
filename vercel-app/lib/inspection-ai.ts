@@ -110,37 +110,75 @@ const specialties: Record<string, RegExp> = {
   structure: /\b(gros oeuvre|structure|structural|estructura)\b/,
 };
 
+const reviewLanguage = {
+  fr: { ask:'à vérifier', description:'Comparer le détail visible sur la capture avec le plan ou le descriptif du chantier.',
+    action:'Vérifier sur place si une intervention est nécessaire.' },
+  en: { ask:'to review', description:'Compare the detail in the image with the project plan or specification.',
+    action:'Check on site whether any work is needed.' },
+  es: { ask:'por verificar', description:'Comparar el detalle visible con el plano o la especificación de la obra.',
+    action:'Comprobar en obra si se necesita una intervención.' },
+};
+const unsupported = /\b(?:non[ -]?conformes?|non[ -]?conformit[ée]s?|non[ -]?compliant|not to code|code violation|no conformes?|incumple|fuera de norma)\b/giu;
+const directive = /\b(?:n[ée]cessite|doit|doivent|remplac\w*|installer|r[ée]parer|requires?|must|needs?|replace|debe[n]?|reemplazar|instalar)\b/iu;
+const verifyOnly = /^(?:v[ée]rifier|confirmer|contr[ôo]ler|comparer|check|verify|confirm|compare|inspect|verificar|comprobar|confirmar|revisar)\b/iu;
+
+// A visual cue is a question, never a compliance verdict or a work order.
+// Discard speculative replacement instructions, including proposed brands.
+function visualCheck(title:string, description:string, action:string, lang:InspectionStart['language']) {
+  const local=reviewLanguage[lang];
+  const neutral=title.replace(unsupported,local.ask);
+  const unsupportedDetail = neutral!==title || description.replace(unsupported,'')!==description || directive.test(description);
+  return {
+    title:neutral.slice(0,150),
+    description:unsupportedDetail ? local.description : description,
+    action:!unsupportedDetail && verifyOnly.test(action) && !directive.test(action) && action.replace(unsupported,'')===action
+      ? action : local.action,
+  };
+}
+
 function normalize(payload: unknown, start: InspectionStart, context: InspectionContext): InspectionItem[] {
   if (!record(payload) || !Array.isArray(payload.items) || payload.items.length > MAX_ITEMS
     || typeof payload.missingAudio !== 'boolean' || typeof payload.overflow !== 'boolean' || (payload.overflow && !payload.items.length)) invalid();
   const t = copy[start.language];
   const items = payload.items.map((row: unknown): InspectionItem => {
     if (!record(row)) invalid();
-    const { at, discipline, priority, source, uncertain } = row;
+    const { at, discipline, priority, source, uncertain, speechAt, checked } = row;
     if (typeof at !== 'number' || !Number.isFinite(at) || at < 0 || at > start.duration
       || typeof discipline !== 'string' || (discipline !== 'other' && !Object.prototype.hasOwnProperty.call(specialties, discipline))
       || typeof uncertain !== 'boolean' || typeof source !== 'string' || !['visual', 'speech', 'both'].includes(source)
       || (priority !== 'low' && priority !== 'medium' && priority !== 'high' && priority !== 'critical')) invalid();
+    if (checked !== undefined && typeof checked !== 'boolean') invalid();
+    if (speechAt !== undefined && (source === 'visual' || typeof speechAt !== 'number'
+      || !Number.isFinite(speechAt) || speechAt < 0 || speechAt > start.duration)) invalid();
+    const evidence: InspectionItem['evidence'] = {
+      at, source: source as 'visual' | 'speech' | 'both', checked: checked === true,
+      ...(typeof speechAt === 'number' ? { speechAt } : {}),
+    };
 
     // Only the operator's timestamped points may determine a plan location.
     const zone = start.zones.reduce((active, point) => point.at <= at ? point : active);
     const pattern = specialties[discipline];
-    const matches = !uncertain && pattern ? context.lots.filter(row => pattern.test(row.name.toLowerCase()
+    const trade = clean(row.trade, 120, true);
+    const tradeLabel = trade.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const mismatch = pattern && !pattern.test(tradeLabel) && Object.values(specialties).some(p => p.test(tradeLabel));
+    const reviewOnly = uncertain || source === 'visual' || !!mismatch;
+    const matches = !reviewOnly && pattern ? context.lots.filter(row => pattern.test(row.name.toLowerCase()
       .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' '))) : [];
     const lot = matches.length === 1 ? matches[0] : undefined;
+    const title = clean(row.title, 150), description = clean(row.description, 1500), action = clean(row.action, 600, true);
     const draft = {
       at, x: zone.x, y: zone.y, zone: zone.label.slice(0, 120), lotId: lot?.id ?? '',
-      title: clean(row.title, 150), description: clean(row.description, 1500),
+      ...(source === 'visual' ? visualCheck(title,description,action,start.language) : {title,description,action}),
     };
     const match = matchInspection(draft, context, start.language);
     const warnings = [...match.warnings];
-    if (uncertain) warnings.push(t.uncertain);
+    if (reviewOnly) warnings.push(t.uncertain);
     if (source === 'speech') warnings.push(t.voice);
     if (payload.overflow) warnings.push(t.limit);
     if (payload.missingAudio) warnings.push(t.audio);
     return {
-      ...draft, ...match, id: randomUUID(), trade: clean(row.trade, 120, true), priority,
-      action: clean(row.action, 600, true), deadline: '', selected: true, confirmed: false, warnings,
+      ...draft, ...match, evidence, id: randomUUID(), trade:source === 'visual' ? '' : trade,
+      priority:source === 'visual' ? 'low' : priority, deadline: '', selected: true, confirmed: false, warnings,
     };
   });
   for (const item of items) {

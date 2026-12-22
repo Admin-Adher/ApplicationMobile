@@ -11,11 +11,14 @@ export type InspectionContext = {
   companies: InspectionOption[];
   lots: (InspectionOption & { companyId?: string })[];
   rules: { lotId: string; companyId: string; building?: string; level?: string; zone?: string; responsible?: string }[];
-  existing: { id: string; title: string; x: number; y: number; number?: number; lotId?: string }[];
+  existing: { id: string; title: string; x: number; y: number; number?: number; lotId?: string; zone?: string }[];
   mep: { id: string; label: string; status: string }[];
 };
 export type InspectionItem = {
   source?: 'manual' | 'ai' | 'legacy';
+  evidence?: { at: number; source: 'visual' | 'speech' | 'both'; checked: boolean; speechAt?: number };
+  decision?: 'pending' | 'accepted' | 'edited' | 'rejected';
+  wasEdited?: boolean;
   id: string; at: number; x: number; y: number; zone: string; title: string; description: string;
   trade: string; action: string; lotId: string; companyId: string; responsible: string;
   priority: 'low' | 'medium' | 'high' | 'critical'; deadline: string;

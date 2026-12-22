@@ -93,7 +93,7 @@ async function context(s:Scope): Promise<InspectionContext> {
     user.from('lots').select('id,name,company_id').eq('organization_id',org).eq('chantier_id',plan.chantier_id).order('name'),
     admin.from('inspection_responsibilities').select('lot_id,company_id,building,level,zone,responsible')
       .eq('organization_id',org).eq('chantier_id',plan.chantier_id),
-    user.from('reserves').select('id,title,plan_x,plan_y,lot_id,plan_number')
+    user.from('reserves').select('id,title,plan_x,plan_y,lot_id,plan_number,zone')
       .eq('organization_id',org).eq('chantier_id',plan.chantier_id).eq('plan_id',plan.id).is('deleted_at',null)
       .is('archived_at',null).neq('status','closed').order('created_at',{ascending:false}).limit(1000),
     user.from('site_plan_progress').select('document').eq('organization_id',org).eq('plan_id',plan.id)
@@ -114,7 +114,7 @@ async function context(s:Scope): Promise<InspectionContext> {
       lotId:r.lot_id,companyId:r.company_id,building:r.building,level:r.level,zone:r.zone,responsible:r.responsible,
     })),
     existing:(res.data||[]).filter(r=>r.plan_x!=null && r.plan_y!=null).map(r=>({
-      id:r.id,title:r.title,x:Number(r.plan_x),y:Number(r.plan_y),number:r.plan_number,lotId:r.lot_id || undefined,
+      id:r.id,title:r.title,zone:typeof r.zone==='string'?r.zone.slice(0,120):undefined,x:Number(r.plan_x),y:Number(r.plan_y),number:r.plan_number,lotId:r.lot_id || undefined,
     })),
     mep:(Array.isArray(elements) ? elements : []).filter((el:AnyRow)=>el?.mep && el.id).slice(0,1000)
       .map((el:AnyRow)=>({ id:String(el.id),label:String(el.label||el.name||el.mep?.tag||'').slice(0,120),
@@ -161,9 +161,24 @@ async function start(s:Scope, capture:InspectionStart, resume?: Schedule) {
 }
 // The stored provenance is authoritative. Never infer the origin of old
 // observations from consent, or let a client relabel an existing suggestion.
-function withOrigin(row:Row, items:InspectionItem[]):InspectionItem[] {
-  const sources=new Map(row.items.map(item=>[item.id,item.source ?? 'legacy']));
-  return items.map(item=>({...item,source:sources.get(item.id) ?? 'manual'}));
+const observationFields = ['title','description','action','at','x','y','zone','trade','priority','lotId'] as const;
+function withOrigin(row:Row, items:InspectionItem[], input?:unknown[]):InspectionItem[] {
+  const prior=new Map(row.items.map(item=>[item.id,item]));
+  return items.map((item,i)=>{
+    const original=prior.get(item.id);
+    if(!original) return {...item,source:'manual'};
+    if(original.source!=='ai') return {...item,source:original.source ?? 'legacy'};
+    // The device can explicitly decline or reopen an AI draft. It cannot
+    // manufacture evidence, erase a previous edit or promote itself to AI.
+    const raw=input?.[i] as {decision?:unknown}|undefined;
+    const wasEdited=original.wasEdited===true || original.decision==='edited' ||
+      observationFields.some(key=>original[key]!==item[key]);
+    const rejected=!item.selected && (raw?.decision==='rejected' ||
+      (raw?.decision===undefined && original.decision==='rejected'));
+    return {...item,source:'ai',wasEdited,...(original.evidence ? {evidence:original.evidence}:{}),
+      confirmed:!rejected && item.confirmed,
+      decision:rejected?'rejected':wasEdited?'edited':item.selected?'accepted':'pending'};
+  });
 }
 function appendSuggestions(row:Row, suggestions:InspectionItem[]) {
   const items=row.items.slice();
@@ -174,6 +189,8 @@ function appendSuggestions(row:Row, suggestions:InspectionItem[]) {
     // are shown for comparison in the editor and never auto-merged.
     if(items.some(saved=>saved.id===candidate.id ||
       (Math.abs(saved.at-candidate.at)<=0.5 && Math.hypot(saved.x-candidate.x,saved.y-candidate.y)<0.1 &&
+       (!saved.lotId || !candidate.lotId || saved.lotId===candidate.lotId) &&
+       (!saved.zone || !candidate.zone || title(saved.zone)===title(candidate.zone)) &&
        title(saved.title)===title(candidate.title) && !!title(candidate.title)))) continue;
     items.push({...candidate,source:'ai',selected:false,confirmed:false});
   }
@@ -222,7 +239,10 @@ async function runAnalysis(s:Scope, claimed:Row, explicit:boolean, reservation:s
     // A one-time consent does not change the original upload receipt.
     const start={...claimed.start_data,allowAI:explicit || fresh.start_data.allowAI};
     const suggestions=await analyzeInspection({start,video,context:ctx},value=>{neurons=value;});
-    items=appendSuggestions(fresh,readItems(suggestions,start.duration,false));
+    // readItems strips all client metadata. Restore only server-normalized evidence.
+    const normalized=readItems(suggestions,start.duration,false);
+    items=appendSuggestions(fresh,normalized.map((item,i)=>suggestions[i].evidence
+      ? {...item,evidence:suggestions[i].evidence,decision:'pending'} : item));
   } catch(e) { failure=e instanceof InspectionAIError ? e.code : 'ai_failed'; }
   // An absent receipt, ambiguous failure or failed settlement leaves the
   // entire hold intact. Never resend a generation to obtain a receipt.
@@ -332,7 +352,7 @@ export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, sched
     // that transition clear an existing draft, even after a failed analysis.
     if(row.items.length && Array.isArray(body.items) && !body.items.length && body.clearDraft!==true) conflict();
     if(row.status==='ready' && body.items?.length && body.editDraft!==true) conflict();
-    const items=withOrigin(row,readItems(body.items,row.start_data.duration,false));
+    const items=withOrigin(row,readItems(body.items,row.start_data.duration,false),body.items);
     const next=await update(s,row,{items,status:'review',error:''});
     return {version:next.version};
   }

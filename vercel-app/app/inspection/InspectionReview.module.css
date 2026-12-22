@@ -112,6 +112,15 @@
 .analysis > div { flex: 1; min-width: 0; }
 .analysis p { color: var(--muted); }
 .analysis [role="status"] { color: #145c46; font-weight: 700; }
+.reviewCounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 4px;
+}
+.reviewCounts b { color: var(--ink); font-variant-numeric: tabular-nums; }
 .budget { max-width: 440px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .budget > div { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
 .budget span { margin-left: auto; font-weight: 650; }
@@ -255,6 +264,51 @@
 .details small { font-size: 12px; color: var(--muted); font-weight: 550; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 .details span { font-size: 11px; color: #176f55; }
 .details span[data-attention="true"] { color: #95500d; }
+.details span[data-decision="pending"] { color: var(--muted); }
+.details span[data-decision="rejected"] { color: var(--danger); }
+.evidence {
+  background: #f5f8fc;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px;
+  margin-bottom: 12px;
+}
+.review button.replay {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(70px, 30%) minmax(0, 1fr);
+  gap: 10px;
+  border-color: transparent;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+}
+.preview {
+  display: grid;
+  place-items: center;
+  color: white;
+  background: #071629;
+  border-radius: 6px;
+  overflow: hidden;
+  height: 82px;
+}
+.preview img { width: 100%; height: 82px; object-fit: contain; }
+.replay strong { color: var(--ink); }
+.replay small { display: block; font-size: 12px; font-weight: 550; color: var(--muted); }
+.replay time, .review button.listen { font-variant-numeric: tabular-nums; }
+.review button.listen { width: 100%; margin-top: 6px; }
+.verdict {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.replay ~ .verdict { margin-top: 7px; }
+.verdict strong { margin-right: auto; color: var(--blue); }
+.evidence[data-decision="rejected"] .verdict strong { color: var(--danger); }
+.evidence[data-decision="accepted"] .verdict strong { color: #145c46; }
+.review .verdict button { padding-inline: 8px; }
 
 .stage { position: relative; }
 .switch {
@@ -457,6 +511,8 @@
   .fields { grid-template-columns: 1fr; }
   .switch button svg, .foot button svg, .modes button svg, .analysis button svg { display: none; }
   .promptActions[data-mode="analyze"] button { width: 100%; }
+  .verdict strong { width: 100%; }
+  .verdict button { flex: 1; }
 }
 
 @media (pointer: coarse) {
