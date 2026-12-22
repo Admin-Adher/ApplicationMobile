@@ -13,6 +13,10 @@ on:
   # limitee a main ET demandee explicitement.
   workflow_dispatch:
     inputs:
+      fresh_install:
+        description: "APK signé Expo pour nouvelles installations uniquement (préversion hors latest)"
+        type: boolean
+        default: false
       publish_ota:
         description: "Publier une mise a jour OTA en production"
         required: true
@@ -217,7 +221,7 @@ jobs:
         ) ||
         (
           github.event_name == 'workflow_dispatch' &&
-          inputs.publish_ota &&
+          inputs.publish_ota && !inputs.fresh_install &&
           (needs.detect-changes.outputs.native_changed != 'true' || inputs.force_ota)
         )
       )
@@ -263,7 +267,7 @@ jobs:
           github.event_name == 'push' &&
           needs.detect-changes.outputs.native_changed == 'true'
         ) ||
-        (github.event_name == 'workflow_dispatch' && inputs.build_apk)
+        (github.event_name == 'workflow_dispatch' && inputs.build_apk && !inputs.fresh_install)
       )
     environment: mobile-release
     # Publication de la GitHub Release : seul endroit qui exige l'ecriture.
@@ -513,3 +517,189 @@ jobs:
             release-assets/buildtrack-release.json
           make_latest: 'true'
           prerelease: false
+
+  # Une nouvelle signature Android ne doit pas être distribuée via releases/latest
+  # aux appareils du chantier qui possèdent encore la signature du build 1047.
+  fresh-apk:
+    name: Signed APK for new installations
+    needs: [gates, detect-changes]
+    if: >-
+      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
+      inputs.fresh_install && !inputs.build_apk && !inputs.publish_ota
+    environment: mobile-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    concurrency: buildtrack-fresh-apk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Prepare build tools
+        run: |
+          set -eu
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk/25.* /opt/ghc /usr/local/.ghcup
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" "platforms;android-36"
+          npm ci
+          npm install --prefix "$RUNNER_TEMP/tool" eas-cli@22.2.0
+          echo "$RUNNER_TEMP/tool/node_modules/.bin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/cli"
+          "$RUNNER_TEMP/cli/bin/pip" install pexpect==4.9.0
+          mkdir -p ~/.gradle
+          printf '%s\n' 'org.gradle.workers.max=2' 'org.gradle.jvmargs=-Xmx3500m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8' 'kotlin.daemon.jvmargs=-Xmx1536m' >> ~/.gradle/gradle.properties
+          df -h .
+      - name: Prepare local production APK profile
+        run: |
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const app = require('./app.json');
+          const eas = require('./eas.json');
+          const config = app.expo;
+          const build = Number(process.env.GITHUB_RUN_NUMBER);
+          if (config.extra.eas.projectId !== 'e3c73711-1793-4925-a2c2-c787a3ac739a' ||
+              config.android.package !== 'com.buildtrack.app' ||
+              config.updates.requestHeaders['expo-channel-name'] !== 'production' ||
+              !Number.isSafeInteger(build) || build <= 1047) throw Error('Unexpected project or version');
+          config.android.versionCode = build;
+          eas.cli.appVersionSource = 'local';
+          // Seules les valeurs publiques destinées au bundle sont transmises à Metro.
+          const env = {};
+          for (const key of ['EXPO_PUBLIC_SUPABASE_URL','EXPO_PUBLIC_SUPABASE_KEY','EXPO_PUBLIC_APP_URL','EXPO_PUBLIC_API_URL']) {
+            if (!process.env[key] || process.env[key].startsWith('$')) throw Error('Missing public config: ' + key);
+            env[key] = process.env[key];
+          }
+          eas.build.fresh = {channel:'production', environment:'production', env,
+            credentialsSource:'remote', android:{buildType:'apk'}};
+          for (const [file, value] of [['app.json',app],['eas.json',eas]]) fs.writeFileSync(file, JSON.stringify(value,null,2)+'\n');
+          NODE
+      - name: Reuse BuildTrack credentials or initialize the first Expo keystore
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          test -n "$EXPO_TOKEN"
+          "$RUNNER_TEMP/cli/bin/python" - <<'PY'
+          import os, pexpect, sys
+          env = dict(os.environ)
+          env.pop('CI', None)
+          cmd = pexpect.spawn('eas', ['credentials:configure-build','--platform','android','--profile','fresh'], env=env, encoding='utf-8', timeout=150)
+          # Only approve generation offered by EAS for an app without a default keystore.
+          result = cmd.expect_exact(['Generate a new Android Keystore?', pexpect.EOF, pexpect.TIMEOUT])
+          if result == 0:
+              print('First-time signing key setup in Expo')
+              cmd.sendline('y')
+              result = cmd.expect_exact([pexpect.EOF, pexpect.TIMEOUT]) + 1
+          if result != 1:
+              cmd.close(force=True)
+              sys.exit('Unexpected EAS setup prompt; inspect project configuration.')
+          cmd.close()
+          if cmd.exitstatus != 0:
+              sys.exit('EAS credential setup failed.')
+          print('Android signing configuration ready.')
+          PY
+      - name: Compile on the GitHub runner using Expo signing
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_LOCAL_BUILD_WORKINGDIR: ${{ runner.temp }}/local-build
+        run: |
+          mkdir -p "$RUNNER_TEMP/apk"
+          eas build --local --platform android --profile fresh --non-interactive --output "$RUNNER_TEMP/apk/buildtrack-release.apk"
+      - name: Check release signature, version, native libraries and embedded JS
+        run: |
+          set -eo pipefail
+          export PATH="$ANDROID_HOME/build-tools/36.0.0:$PATH"
+          cd "$RUNNER_TEMP/apk"
+          apk=buildtrack-release.apk
+          apksigner verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/cert.txt"
+          grep 'certificate SHA-256 digest:' "$RUNNER_TEMP/cert.txt"
+          if grep -qi 'Android Debug' "$RUNNER_TEMP/cert.txt"; then exit 1; fi
+          aapt dump badging "$apk" > "$RUNNER_TEMP/info.txt"
+          version=$(node -p "require('$GITHUB_WORKSPACE/app.json').expo.version")
+          grep -F "package: name='com.buildtrack.app' versionCode='$GITHUB_RUN_NUMBER' versionName='$version'" "$RUNNER_TEMP/info.txt"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/info.txt"; then exit 1; fi
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          import os
+          with ZipFile('buildtrack-release.apk') as apk:
+              assert apk.testzip() is None
+              js = apk.read('assets/index.android.bundle')
+              assert len(js) > 1000000
+              assert os.environ['EXPO_PUBLIC_SUPABASE_URL'].encode() in js
+              assert any(f.startswith('lib/arm64-v8a/') for f in apk.namelist())
+              assert any(f.startswith('lib/x86_64/') for f in apk.namelist())
+              print('Embedded JS bytes:', len(js))
+          PY
+          sha256sum "$apk" > buildtrack-release.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fresh-install-${{ github.run_number }}
+          path: ${{ runner.temp }}/apk/buildtrack-release.apk*
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke-fresh:
+    name: Offline Android launch
+    needs: fresh-apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fresh-install-${{ github.run_number }}
+      - name: Install and open without downloading an OTA
+        run: |
+          set -eo pipefail
+          sha256sum -c buildtrack-release.apk.sha256
+          sudo chmod 666 /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          sdkmanager "emulator" "system-images;android-35;google_apis;x86_64"
+          echo no | avdmanager create avd -n test -k "system-images;android-35;google_apis;x86_64"
+          emulator -avd test -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -cores 2 -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 240 adb wait-for-device
+          until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done
+          adb shell input keyevent 82
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb install buildtrack-release.apk
+          adb logcat -c
+          adb shell am start -W -n com.buildtrack.app/.MainActivity
+          sleep 25
+          adb shell pidof com.buildtrack.app
+          adb shell dumpsys activity activities | grep -E '(topResumedActivity|mResumedActivity).*com.buildtrack.app'
+          adb logcat -b crash -d > "$RUNNER_TEMP/crash.txt"
+          if grep -F 'com.buildtrack.app' "$RUNNER_TEMP/crash.txt"; then exit 1; fi
+
+  publish-fresh:
+    name: Publish new-install APK outside latest
+    needs: [fresh-apk, smoke-fresh]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.fresh_install
+    environment: mobile-release
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fresh-install-${{ github.run_number }}
+      - name: Publish signed APK by tag only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          sha256sum -c buildtrack-release.apk.sha256
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          previous=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          gh release create "android-fresh-$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "BuildTrack Android · $GITHUB_RUN_NUMBER · Nouvelles installations" \
+            --notes "APK signé pour une première installation. Signature différente du build 1047. Ne désinstallez pas une version existante contenant des données locales. Code intégré : $GITHUB_SHA." \
+            buildtrack-release.apk buildtrack-release.apk.sha256
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$previous"
