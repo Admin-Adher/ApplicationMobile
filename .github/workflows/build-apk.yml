@@ -17,6 +17,11 @@ on:
         description: "APK signé Expo pour nouvelles installations uniquement (préversion hors latest)"
         type: boolean
         default: false
+      retry_fresh_run:
+        description: "Optionnel avec fresh_install : ID du run signé à retester si seul le workflow a changé"
+        type: string
+        required: false
+        default: ""
       publish_ota:
         description: "Publier une mise a jour OTA en production"
         required: true
@@ -525,7 +530,7 @@ jobs:
     needs: [gates, detect-changes]
     if: >-
       github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
-      inputs.fresh_install && !inputs.build_apk && !inputs.publish_ota
+      inputs.fresh_install && !inputs.build_apk && !inputs.publish_ota && !inputs.retry_fresh_run
     environment: mobile-release
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -645,61 +650,153 @@ jobs:
 
   smoke-fresh:
     name: Offline Android launch
-    needs: fresh-apk
+    needs: [gates, detect-changes, fresh-apk]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
+      inputs.fresh_install && !inputs.build_apk && !inputs.publish_ota &&
+      needs.gates.result == 'success' && needs.detect-changes.result == 'success' &&
+      (needs.fresh-apk.result == 'success' || (inputs.retry_fresh_run && needs.fresh-apk.result == 'skipped'))
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      build: ${{ steps.source.outputs.build }}
+      commit: ${{ steps.source.outputs.commit }}
+      run: ${{ steps.source.outputs.run }}
+      checksum: ${{ steps.verify.outputs.checksum }}
     steps:
+      - name: Identify signed APK from the same application revision
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.retry_fresh_run }}
+        run: |
+          set -euo pipefail
+          run="${SOURCE_RUN:-$GITHUB_RUN_ID}"
+          [[ "$run" =~ ^[1-9][0-9]*$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/runs/$run" > "$RUNNER_TEMP/run.json"
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .head_repository.full_name == $repo and .head_branch == "main" and
+            .event == "workflow_dispatch" and .path == ".github/workflows/build-apk.yml"
+          ' "$RUNNER_TEMP/run.json"
+          build=$(jq -r .run_number "$RUNNER_TEMP/run.json")
+          commit=$(jq -r .head_sha "$RUNNER_TEMP/run.json")
+          [[ "$commit" =~ ^[0-9a-f]{40}$ && "$build" =~ ^[0-9]+$ ]]
+          if [ "$commit" != "$GITHUB_SHA" ]; then
+            gh api "$repo/compare/$commit...$GITHUB_SHA" | jq -e '
+              .status == "ahead" and (.files | length == 1) and .files[0].filename == ".github/workflows/build-apk.yml" and .files[0].status == "modified"'
+          fi
+          gh api "$repo/actions/runs/$run/jobs?per_page=100&filter=all" | jq -e '
+            any(.jobs[]; .name == "Signed APK for new installations" and .conclusion == "success")'
+          artifact=$(gh api "$repo/actions/runs/$run/artifacts" | jq -er --arg name "fresh-install-$build" '
+            [.artifacts[] | select(.name == $name and .expired == false)] | select(length == 1) | .[0].id')
+          echo "Signed artifact $artifact from run $run (version $build)"
+          printf 'run=%s\nbuild=%s\ncommit=%s\n' "$run" "$build" "$commit" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
-          name: fresh-install-${{ github.run_number }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run }}
+          name: fresh-install-${{ steps.source.outputs.build }}
+      - name: Verify the BuildTrack production certificate before installation
+        id: verify
+        env:
+          BUILD: ${{ steps.source.outputs.build }}
+        run: |
+          set -eo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs buildtrack-release.apk > "$RUNNER_TEMP/cert.txt"
+          grep -Fx 'Signer #1 certificate SHA-256 digest: f27c5ae06b0a1852d6fc230921a84ed1776badf6b5cd5a4f5d60fc5dba74612f' "$RUNNER_TEMP/cert.txt"
+          "$tools/aapt" dump badging buildtrack-release.apk > "$RUNNER_TEMP/package.txt"
+          grep -F "package: name='com.buildtrack.app' versionCode='$BUILD'" "$RUNNER_TEMP/package.txt"
+          echo "checksum=$(sha256sum buildtrack-release.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Install and open without downloading an OTA
         run: |
           set -eo pipefail
           sha256sum -c buildtrack-release.apk.sha256
           sudo chmod 666 /dev/kvm
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
-          sdkmanager "emulator" "system-images;android-35;google_apis;x86_64"
-          echo no | avdmanager create avd -n test -k "system-images;android-35;google_apis;x86_64"
-          emulator -avd test -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -cores 2 -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager --install "emulator" "platform-tools" "$image" > "$RUNNER_TEMP/sdk.log"
+          avdmanager create avd --force -n bt_test -k "$image" --device pixel_6 <<<no
+          emulator -list-avds | grep -Fx bt_test
+          adb start-server
+          export ANDROID_SERIAL=emulator-5554
+          log="$RUNNER_TEMP/emulator.log"
           trap 'adb emu kill || true' EXIT
-          timeout 240 adb wait-for-device
-          until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done
+          boot() {
+            local gpu="$1"
+            emulator -avd bt_test -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu "$gpu" -cores 2 -memory 3072 -camera-back none -camera-front none -no-skin > "$log" 2>&1 &
+            local pid=$!
+            for _ in {1..100}; do
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              if timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then return 0; fi
+              sleep 2
+            done
+            tail -80 "$log"
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" || true
+            return 1
+          }
+          boot swiftshader || boot software
           adb shell input keyevent 82
           adb shell cmd connectivity airplane-mode enable
           adb shell svc wifi disable
           adb shell svc data disable
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
           adb install buildtrack-release.apk
           adb logcat -c
           adb shell am start -W -n com.buildtrack.app/.MainActivity
           sleep 25
-          adb shell pidof com.buildtrack.app
-          adb shell dumpsys activity activities | grep -E '(topResumedActivity|mResumedActivity).*com.buildtrack.app'
           adb logcat -b crash -d > "$RUNNER_TEMP/crash.txt"
           if grep -F 'com.buildtrack.app' "$RUNNER_TEMP/crash.txt"; then exit 1; fi
+          adb shell pidof com.buildtrack.app
+          adb shell dumpsys activity activities > "$RUNNER_TEMP/activity.txt"
+          grep -E '(topResumedActivity|mResumedActivity).*com.buildtrack.app' "$RUNNER_TEMP/activity.txt"
+          adb shell uiautomator dump /sdcard/launch.xml
+          adb exec-out cat /sdcard/launch.xml > "$RUNNER_TEMP/launch.xml"
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          root = ET.parse(os.environ['RUNNER_TEMP']+'/launch.xml')
+          labels = [node.get('text') or node.get('content-desc') for node in root.iter('node') if node.get('package') == 'com.buildtrack.app']
+          print('Accessible app labels on first launch:', sum(bool(s) for s in labels))
+          assert any(labels), 'No accessible app content on first launch'
+          PY
 
   publish-fresh:
     name: Publish new-install APK outside latest
-    needs: [fresh-apk, smoke-fresh]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.fresh_install
+    needs: smoke-fresh
+    if: "!cancelled() && needs.smoke-fresh.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.fresh_install"
     environment: mobile-release
     permissions:
       contents: write
+      actions: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: fresh-install-${{ github.run_number }}
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.smoke-fresh.outputs.run }}
+          name: fresh-install-${{ needs.smoke-fresh.outputs.build }}
       - name: Publish signed APK by tag only
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNED_BUILD: ${{ needs.smoke-fresh.outputs.build }}
+          SIGNED_COMMIT: ${{ needs.smoke-fresh.outputs.commit }}
+          TESTED_SHA256: ${{ needs.smoke-fresh.outputs.checksum }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -eu
+          echo "$TESTED_SHA256  buildtrack-release.apk" | sha256sum -c -
           sha256sum -c buildtrack-release.apk.sha256
           test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
           previous=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
-          gh release create "android-fresh-$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "BuildTrack Android · $GITHUB_RUN_NUMBER · Nouvelles installations" \
-            --notes "APK signé pour une première installation. Signature différente du build 1047. Ne désinstallez pas une version existante contenant des données locales. Code intégré : $GITHUB_SHA." \
+          gh release create "android-fresh-$SIGNED_BUILD" --target "$SIGNED_COMMIT" --prerelease --latest=false \
+            --title "BuildTrack Android · $SIGNED_BUILD · Nouvelles installations" \
+            --notes "APK signé pour une première installation. Signature différente du build 1047. Ne désinstallez pas une version existante contenant des données locales. Code intégré : $SIGNED_COMMIT." \
             buildtrack-release.apk buildtrack-release.apk.sha256
           test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$previous"
