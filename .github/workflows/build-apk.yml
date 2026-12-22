@@ -732,7 +732,7 @@ jobs:
             local gpu="$1"
             emulator -avd bt_test -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu "$gpu" -cores 2 -memory 3072 -camera-back none -camera-front none -no-skin > "$log" 2>&1 &
             local pid=$!
-            for i in {1..100}; do
+            for _ in {1..100}; do
               if ! kill -0 "$pid" 2>/dev/null; then break; fi
               if timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then return 0; fi
               sleep 2
