@@ -23,6 +23,19 @@ const round=(n:number)=>Math.round(n*100)/100;
 const xy=(p:Point)=>({x:p.x,y:p.y});
 const labelPoint=(f:PlanFeature)=>({...xy(f),label:f.label});
 
+// In “the shower in bedroom 42”, bedroom 42 identifies the unit.
+// Treat only the requested subspace as a location. A missing subspace
+// must not fall through to a pin on the bed or to another unit.
+function roomSubject(q:string){
+  const nested=q.match(/\b(?:de|dans|pour|en|of|in|for) (?:la |l |the )?(?:chambre|habitacion|dormitorio|bedroom|room) (?:n |no |numero |number )?(\d+[a-z]?)\b/);
+  const unit=nested||q.match(/\b(?:chambre|habitacion|dormitorio|bedroom|room) (?:n |no |numero |number )?(\d+[a-z]?)\b/);
+  if(!unit)return;
+  const subject=q.replace(unit[0],' ').replace(/ +/g,' ').trim();
+  if(!/\b(salle de bain[s]?|sdb|bathroom|bano|wc|toilet|inodoro|douche|shower|ducha|terrasse|terrace|terraza|couloir|corridor|pasillo|passage|connector|conector)\b/.test(subject))return;
+  if(!nested && /\b(et|and|y|or)\b/.test(q))return;
+  return {id:unit[1],terms:expand(subject)};
+}
+
 export function spatial(input:Input,memory:PlanMemory,pins:PlanPin[]){
   const a=input.analysis!;
   const q=fold(input.question||''),expanded=expand(q),query=terms(expanded).slice(0,60);
@@ -39,17 +52,20 @@ export function spatial(input:Input,memory:PlanMemory,pins:PlanPin[]){
   let targets:PlanFeature[]=[];
   if(isBubble)targets=symbols;
   else if(position){
+    const subject=roomSubject(q);
     const choices=indexed.filter(({f,key})=>key.length>1&&f.kind!=='symbol'&&(
       has(expanded,key)||(f.kind==='room'&&has(expanded,key.replace(/ [a-z]?\d+([ ]\d+)?$/,''))) ||
       (f.kind==='network' && has(expanded,key.split(' ').pop()!) && /[a-z]$/.test(key))
     ));
-    const roomId=(key:string)=>key.match(/ (\d+)(?: \d+)?$/)?.[1];
+    const roomId=(key:string)=>key.match(/ (\d+[a-z]?)(?: \d+)?$/)?.[1];
+    const focused=subject ? choices.filter(({f,key})=>f.kind==='room' &&
+      roomId(key)===subject.id && has(subject.terms,key.replace(/ \d+[a-z]?(?: \d+)?$/,''))) : choices;
     const rank=({key,f}:typeof indexed[number])=>
       (f.kind==='room'&&roomId(key)&&refs.has(roomId(key)!)?12:0)+
       (has(q,key)?8:0)+(f.kind==='network'&&/\b(gaine|duct|conducto)\b/.test(expanded)?10:0)
       +(has(q,key.replace(/ [a-z]?\d+([ ]\d+)?$/,''))?2:0);
-    const top=Math.max(...choices.map(rank));
-    targets=choices.filter(t=>rank(t)===top).map(c=>c.f);
+    const top=Math.max(...focused.map(rank));
+    targets=focused.filter(t=>rank(t)===top).map(c=>c.f);
     if(refs.size && targets.length && targets.every(f=>f.reference && !refs.has(roomId(fold(f.label))||'')))targets=[];
     if(targets.length>1 && /\b(sous|below|debajo)\b/.test(q)){
       const anchors=choices.filter(c=>c.f.kind==='room'&&has(q,c.key));

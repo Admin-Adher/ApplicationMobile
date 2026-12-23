@@ -37,6 +37,19 @@ describe('Registered detail sheets and local review',()=>{
     const reviewed=locate(page,{...m,revisions:[{action:'reject',feature:detail}]},[]);
     expect(reviewed.map(f=>f.id)).toEqual(['ref-b']);
   });
+  it('resolves a requested subspace inside a numbered room, including a missing detail',()=>{
+    const shower={...detail,id:'shower',label:'SHOWER 401-03',x:32};
+    const wc={...detail,id:'other',label:'TOILET 402-04',x:64};
+    const m={...memory,references:[detail,shower,wc]};
+    const find=(question:string)=>spatial({...req,question},m,[]).targets.map(f=>f.id);
+    for(const text of ['Où est la douche de la chambre 401 ?', 'Where is the shower in bedroom 401?',
+      'Show room 401 shower','¿Dónde está la ducha de la habitación 401?']){
+      expect(find(text)).toEqual(['shower']);
+    }
+    expect(find('Où sont les WC de la chambre 401 ?')).toEqual([]);
+    expect(find('Où est la chambre 401 ?')).toEqual(['ref-a']);
+    expect(find('Show the bedroom and shower')).toHaveLength(2);
+  });
   it('never promotes an unnamed zone before explicit review, strips it before questions and remembers rejections',()=>{
     const m={version:0,revisions:[]};
     expect(locate(page,m,[pin])).toEqual([]);
