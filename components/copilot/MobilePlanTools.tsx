@@ -77,7 +77,7 @@ function usePageTools({ owner, projectId, lang }: Props, page?: Preview) {
     [page, projectId, lang]);
   const pins = useMemo(() => page ? pinsForPage(page.layer, page.page, page.pageCount).items : [], [page]);
   const request = useMemo(() => planMemoryRequest(owner), [owner]);
-  return usePlanTools(scope, page?.analysis, pins, request);
+  return usePlanTools(scope, page?.analysis, pins, request,React);
 }
 
 // A comparison uses only the authorized file preview and its saved reviews.

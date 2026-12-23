@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Catalog, Lang, PlanPin, Result, Source } from '../../../../lib/copilot/contracts';
 import { highlightsPin, pinLabels, pinsForPage, pinSize } from '../../../../lib/copilot/planPinView';
 import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligence';
@@ -145,7 +145,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const [draft,setDraft] = useState<DraftFeature>();
   const scope = useMemo(() => preview && {planId,projectId,page,assetId:preview.assetId,lang}, [preview,planId,projectId,page,lang]);
   const request = useMemo(() => requestPlanMemory(userId),[userId]);
-  const tools = usePlanTools(scope,preview?.analysis,layer.items,request);
+  const tools = usePlanTools(scope,preview?.analysis,layer.items,request,React);
   const inspecting = mode !== 'questions';
   const alternatives = catalog.plans.filter(item => item.id !== planId);
   const feature = draft ? (draft.placed || draft.feature.polygon?.length ? draft.feature : undefined) : target;

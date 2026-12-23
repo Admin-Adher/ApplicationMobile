@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Choice, Lang, PlanPin, Result } from '../../../../lib/copilot/contracts';
 import { comparePlans, featureName, type FeatureKind, type MemoryRequest, type PlanFeature,
   type PlanScope, type PlanTools, type ReviewAction } from '../../../../lib/copilot/plan-intelligence';
@@ -218,7 +218,7 @@ export function Comparison({userId,scope,request,alternatives,tools,partial,high
   const doc = useRef<PlanDocument | null>(null);
   const otherScope = preview && {planId,projectId,lang,assetId:preview.assetId,page};
   const pins = useMemo(() => pinsForPage(preview,page,count).items,[preview,page,count]);
-  const other = usePlanTools(otherScope,preview?.analysis,pins,request);
+  const other = usePlanTools(otherScope,preview?.analysis,pins,request,React);
   const diff = useMemo(() => comparePlans(tools.features,other.features),[tools.features,other.features]);
   const name = alternatives.find(choice => choice.id === planId)?.label || '';
   function select(id:string, next:number) {

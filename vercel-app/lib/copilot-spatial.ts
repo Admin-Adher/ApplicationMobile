@@ -115,11 +115,32 @@ export function ground(input:Input,s:ReturnType<typeof spatial>,result:Result,is
   const t=(fr:string,en:string,es:string)=>say(lang,fr,en,es);
   const r={...result,marker:undefined,reliability:'review'} as Result;
   const warnings=[r.warning];
+  // Retain original technical terms so they can be located in the legend.
+  if(lang!=='es'){
+    const glossary:[RegExp,string,string][]=[
+      [/\bbajante\s+p[l]?uvial\b/i,'descente pluviale','rainwater downpipe'],
+      [/\btomacorriente\b/i,'prise de courant','power outlet'],
+      [/\brepisa\b/i,'tablette','shelf'],
+      [/\bcenefa\b/i,'bandeau','fascia'],
+      [/\bpanel de acceso\b/i,'panneau d’accès','access panel'],
+      [/\brejilla\b/i,'grille','grille'],
+      [/\brociador\b/i,'sprinkleur','sprinkler'],
+      [/\bducto\b/i,'gaine','duct'],
+      [/\binodoro\b/i,'WC','toilet'],
+    ];
+    for(const [term,fr,en] of glossary){
+      const def=lang==='fr'?fr:en;
+      if(!has(fold(r.text),fold(def)))r.text=r.text.replace(term,m=>m+' ('+def+')');
+    }
+  }
   // Where a legend uses hours, make requested units explicit without
   // reporting a rating the drawing did not give.
   if(/\b(minutos?|minutes?)\b/.test(fold(input.question||''))){
-    r.text=r.text.replace(/\b(\d{1,2})(?:\s*\/\s*(\d{1,2}))?\s*(hr|hrs|hours?|heures?|horas?)\b/gi,
-      (match,n,den)=>Number(den)===0?match:match+' ('+round(Number(n)*60/Number(den||1))+' min)');
+    r.text=r.text.split('\n').map(line=>{
+      if(/\bmin(?:utes?|utos?)?\b/i.test(line))return line;
+      return line.replace(/\b(\d{1,3}(?:[.,]\d+)?)(?:\s*\/\s*(\d{1,2}))?\s*(hr|hrs|hours?|heures?|horas?)\b/i,
+        (match,n:string,den)=>Number(den)===0?match:match+' ('+round(Number(n.replace(',','.'))*60/Number(den||1))+' min)');
+    }).join('\n');
   }
   if(s.partial)warnings.push(t('Index partiel. Vérifiez le dessin.','Partial index. Check the drawing.','Índice parcial. Revise el dibujo.'));
   if(!issues && s.targets.length){

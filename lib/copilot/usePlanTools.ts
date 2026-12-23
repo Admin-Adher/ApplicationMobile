@@ -1,9 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { locate, mergeFeatures, type PlanAnalysis, type PlanMemory, type PlanScope, type PlanTools, type MemoryRequest, type PlanReview } from './plan-intelligence';
 import type { PlanPin } from './contracts';
 
+// Next and Expo use separate installations. Accept the active renderer
+// rather than requiring a second copy of React above the app directory.
+type Renderer={
+  useState<T>(initial:T):[T,(next:T|((prev:T)=>T))=>void];
+  useEffect(setup:()=>()=>void,deps:readonly unknown[]):void;
+  useRef<T>(value:T):{current:T};
+  useMemo<T>(create:()=>T,deps:readonly unknown[]):T;
+  useCallback<T extends (...args:never[])=>unknown>(callback:T,deps:readonly unknown[]):T;
+};
+
 type State={key:string;memory?:PlanMemory;busy:boolean;error?:string};
-export function usePlanTools(scope:PlanScope|undefined, analysis:PlanAnalysis|undefined, pins:PlanPin[], request:MemoryRequest):PlanTools{
+export function usePlanTools(scope:PlanScope|undefined, analysis:PlanAnalysis|undefined, pins:PlanPin[], request:MemoryRequest,
+  {useState,useRef,useMemo,useEffect,useCallback}:Renderer):PlanTools{
   const key=scope?JSON.stringify(scope):'';
   const [state,set]=useState<State>({key:'',busy:false});
   const active=useRef<AbortController|null>(null);
