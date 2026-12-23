@@ -7,7 +7,9 @@ import type {
 } from '../../lib/inspection-types';
 import PlanLocator from './PlanLocator';
 import { clipTime, inspectFrame, snapshot } from './review-frame';
-import { clock, mergeFindings, newFinding, revise } from './review-model';
+import FindingEditor, { findingIssue, FindingSummary, type FieldIssue } from './FindingEditor';
+import { findingCopy } from './finding-copy';
+import { clock, mergeFindings, newFinding, reviewMatch, revise } from './review-model';
 import { reviewCopy } from './review-copy';
 import { reviewModeCopy } from './review-mode-copy';
 import { chooseSuggestion, decisionOf, evidenceCopy, recordEdit } from './review-evidence';
@@ -22,7 +24,8 @@ export type InspectionReviewProps = {
   onAnalyze: (items: InspectionItem[], dirty: boolean) => Promise<InspectionDetail>;
   analysisPending?: boolean;
   onResume?: () => void;
-  onCommit: (items: InspectionItem[], photos: Map<string, Blob>, draft: InspectionItem[]) => Promise<CreatedInspectionReserve[]>;
+  onCommit: (items: InspectionItem[], photos: Map<string, Blob>, draft: InspectionItem[],
+    onDraftSaved: () => void) => Promise<CreatedInspectionReserve[]>;
   onClose: () => void;
 };
 
@@ -134,13 +137,14 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
   const m = useMemo(() => reviewModeCopy(language), [language]);
   const e = useMemo(() => evidenceCopy(language), [language]);
   const { context, videoUrl } = detail;
-  const { plan, companies, lots } = context;
+  const { plan, companies } = context;
   const [created, setCreated] = useState<CreatedInspectionReserve[] | null>(null);
   const [waiting, setWaiting] = useState(false);
   const committed = detail.status === 'committed' || created !== null;
   const readonly = committed || waiting;
   const numbers = created ?? detail.created;
   const [items, setItems] = useState<InspectionItem[]>(() => detail.items);
+  const [lastSaved, setLastSaved] = useState(detail.items);
   const copy = useMemo(() => readerCopy(language), [language]);
   const firstAI = detail.status === 'review' && (
     detail.items.find(row => row.source === 'ai' && selectionOf(row) === 'pending')
@@ -148,6 +152,10 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
   );
   const [activeId, setActiveId] = useState((firstAI || detail.items[0])?.id ?? '');
   const [view, setView] = useState<'workspace' | 'reader' | 'editor' | 'media'>(firstAI ? 'reader' : 'workspace');
+  const f = useMemo(() => findingCopy(language), [language]);
+  const [initialIssue, setInitialIssue] = useState<FieldIssue | null>(null);
+  const [snapshotAtOpen, setSnapshotAtOpen] = useState<{ row: InspectionItem; dirty: boolean; notice: string } | null>(null);
+  const [pointsAccepted, setPointsAccepted] = useState(false);
   const [panel, setPanel] = useState<ReaderPanel | null>(null);
   const [acknowledged, setAcknowledged] = useState(false);
   const [tab, setTab] = useState<MediaTab>('video');
@@ -192,7 +200,9 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
   const selectable = items.length - counts.rejected;
   const decision = current?.source === 'ai' ? decisionOf(current) : null;
   const reading = view === 'reader' && !!decision && !readonly && busy !== 'analyze';
-  const editing = (view === 'editor' || view === 'media') && !!decision && !readonly;
+  const sheetOpen = view === 'editor' && !!current && !readonly;
+  const editing = sheetOpen || (view === 'media' && !!current && !readonly);
+  const checkPoints = selected.some(row=>!row.pointVerified);
   const evidence = current?.source === 'ai' ? current.evidence : undefined;
   const speechAt = evidence?.speechAt;
   const recordedZone = evidence ? detail.zones.reduce((active, z, i) => z.at <= evidence.at ? i : active, -1) : -1;
@@ -262,15 +272,17 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
     else if (editing) {
       player.current?.pause();
       setProblem('');
-      setView('reader');
+      setSnapshotAtOpen(null);
+      setView(decision && aiMode ? 'reader' : 'workspace');
     } else if (dirty) { setProblem(''); setPrompt('leave'); }
     else onClose();
-  }, [safeToLeave, prompt, panel, editing, dirty, onClose]);
+  }, [safeToLeave, prompt, panel, editing, dirty, onClose, decision, aiMode]);
 
   // The Android back button and Escape follow the same rules as the close button.
   // Consume the event even when locked so the host cannot unmount an active save.
   useEffect(() => {
     function back(event: Event) {
+      if (document.querySelector('dialog[data-testid="finding-company-picker"][open]')) return;
       if (event instanceof KeyboardEvent && (event.key !== 'Escape' || event.isComposing || document.fullscreenElement)) return;
       event.preventDefault();
       if (!(event instanceof KeyboardEvent && event.repeat)) close();
@@ -303,14 +315,16 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
   }
 
   const matched = useMemo(() => new Map(items.map(item => {
-    const result = matchInspection(item, context, language);
+    const result = reviewMatch(item, context, language);
     // Compare draft findings separately so their IDs never become persisted
     // plan reserve references. All merges remain explicit.
     const peers = items.filter(peer => peer.id !== item.id && decisionOf(peer) !== 'rejected');
     const nearby = matchInspection(item, { ...context, existing: peers }, language).duplicateIds;
     const changed = Boolean(result.companyId && result.companyId !== item.companyId);
+    const sourceWarnings = inspectionSourceWarnings(item.warnings).filter(message =>
+      !item.pointVerified || message !== t.locationCheck);
     return [item.id, {
-      warnings: [...new Set([...inspectionSourceWarnings(item.warnings), ...result.warnings, ...(changed ? [t.otherChoice] : [])])],
+      warnings: [...new Set([...sourceWarnings, ...result.warnings, ...(changed ? [t.otherChoice] : [])])],
       duplicates: result.duplicateIds,
       peers: peers.filter(peer => nearby.includes(peer.id)),
     }] as const;
@@ -319,12 +333,11 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
   const alerts = current && matched.get(current.id);
   const hasWarnings = (item: InspectionItem) => {
     const match = matched.get(item.id);
-    return !item.lotId || !!match?.warnings.length || !!match?.duplicates.length || !!match?.peers.length;
+    return !!match?.warnings.length || !!match?.duplicates.length || !!match?.peers.length;
   };
   function blocker(item: InspectionItem) {
-    if (!item.title.trim() || !item.description.trim() || !companies.some(company => company.id === item.companyId)) return t.missing;
-    if ([item.zone, item.title, item.description, item.trade, item.action, item.responsible]
-      .some(text => /(?:https?|btmedia):\/\//i.test(text))) return t.noLinks;
+    const issue = findingIssue(item, detail, language);
+    if (issue) return issue.message;
     if (hasWarnings(item) && !item.confirmed) return t.checkWarning;
     if (!frameOf(item)?.photo) return t.checkFrame;
     return '';
@@ -336,10 +349,20 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
     setDirty(true);
   }
 
+  function markSaved() {
+    setLastSaved(items);
+    setDirty(false);
+    setNotice(t.saved);
+  }
+
+  function updated(row: InspectionItem, changes: Partial<InspectionItem>) {
+    return recordEdit(row, revise(row, changes, context, language), lastSaved.find(saved => saved.id === row.id));
+  }
+
   function edit(changes: Partial<InspectionItem>) {
     if (readonly || !current || inFlight.current) return;
     const id = current.id;
-    setItems(rows => rows.map(row => row.id === id ? recordEdit(row, revise(row, changes, context, language)) : row));
+    setItems(rows => rows.map(row => row.id === id ? updated(row, changes) : row));
     markChanged();
   }
 
@@ -398,20 +421,31 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
     if (next) showItem(next);
   }
 
+  function openEditor(row: InspectionItem, issue: FieldIssue | null = null) {
+    if (readonly || inFlight.current) return;
+    player.current?.pause();
+    setPanel(null);
+    setProblem('');
+    setInitialIssue(issue);
+    setSnapshotAtOpen({row, dirty, notice});
+    setView('editor');
+  }
+
+  function undoEditor() {
+    if (!snapshotAtOpen || inFlight.current || snapshotAtOpen.row.id !== activeId) return;
+    const {row, dirty: wasDirty, notice: previous} = snapshotAtOpen;
+    setItems(rows => rows.map(existing => existing.id === row.id ? row : existing));
+    setNotice(previous);
+    setDirty(wasDirty);
+    close();
+  }
+
   function readerAction(action: ReaderAction) {
     if (!current || inFlight.current) return;
     switch (action) {
       case 'close': close(); break;
       case 'save': void save(); break;
-      case 'edit':
-        setView('editor');
-        setProblem('');
-        requestAnimationFrame(() => {
-          scroll.current?.scrollTo({ top: 0 });
-          editor.current?.scrollTo({ top: 0 });
-          editor.current?.focus({ preventScroll: true });
-        });
-        break;
+      case 'edit': openEditor(current); break;
       case 'location':
         player.current?.pause();
         setShowPlan(true);
@@ -468,7 +502,7 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
       const changes = zoneFor(at) === zoneFor(current.at) ? { at } : {
         at, warnings: [...new Set([...current.warnings, t.locationCheck])],
       };
-      setItems(rows => rows.map(row => row.id === current.id ? recordEdit(row, revise(row, changes, context, language)) : row));
+      setItems(rows => rows.map(row => row.id === current.id ? updated(row, changes) : row));
       markChanged();
       setTab('snapshot');
     } catch { setProblem(t.frameFailed); }
@@ -480,10 +514,14 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
     if (prompt === 'merge' && (!other || !combined)) return;
     const removeId = prompt === 'merge' ? mergeId : current.id;
     const rows = items.filter(row => row.id !== removeId).map(row =>
-      row.id === current.id && combined ? recordEdit(row, revise(row, combined, context, language)) : row);
+      row.id === current.id && combined ? updated(row, combined) : row);
     setItems(rows);
     const next = rows.find(row => row.id === current.id) ?? rows[Math.min(activeIndex, rows.length - 1)];
-    if (editing && next?.source !== 'ai') { setView('workspace'); setAiMode(false); }
+    if (editing) {
+      setSnapshotAtOpen(null);
+      setView(next?.source === 'ai' && aiMode ? 'reader' : 'workspace');
+      if (next?.source !== 'ai') setAiMode(false);
+    }
     if (next) activate(next);
     else { setActiveId(''); setTab('video'); }
     const cache = new Map(frameCache.current);
@@ -494,15 +532,18 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
     setPrompt(null);
   }
 
-  async function save(leave = false) {
+  async function save(leave = false, finishEditor = false) {
     if (readonly || inFlight.current) return;
     inFlight.current = true;
     setBusy('save');
     setProblem('');
     try {
       await onSave(items);
-      setDirty(false);
-      setNotice(t.saved);
+      markSaved();
+      if (sheetOpen && current) {
+        setSnapshotAtOpen(finishEditor ? null : {row:current,dirty:false,notice:t.saved});
+        if (finishEditor) setView(decision && aiMode ? 'reader' : 'workspace');
+      }
       if (leave) { setPrompt(null); onClose(); }
     } catch (error) { setProblem(failureMessage(error, t.saveError)); }
     finally { inFlight.current = false; setBusy(null); }
@@ -525,6 +566,7 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
       if (result.id !== detail.id || !['review', 'failed'].includes(result.status)) throw Error('CONFLICT');
       setAnalysis(result);
       if (!items.every(item => result.items.some(row => row.id === item.id))) throw Error('CONFLICT');
+      setLastSaved(result.items);
       if (result.status === 'failed' || result.error) {
         // A provider rate limit can also return ai_quota while the day's budget is positive.
         if (!budgetBlock(availableBudget(result.aiBudget))) {
@@ -560,30 +602,23 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
     if (incomplete) {
       activate(incomplete);
       const message = blocker(incomplete);
-      if (reading) {
-        setView(incomplete.source !== 'ai' ? 'workspace' : message === t.checkFrame ? 'media' : 'editor');
-        setAiMode(incomplete.source === 'ai');
+      if (message === t.checkFrame) {
+        setView('media');
+        setProblem(message);
+      } else {
+        const issue = findingIssue(incomplete, detail, language);
+        openEditor(incomplete, issue ?? {step:'check',field:'ack',message});
       }
-      setProblem(message);
-      requestAnimationFrame(() => {
-        if (message === t.checkWarning) warnings.current?.scrollIntoView({ block: 'center' });
-        else if (message === t.checkFrame) stage.current?.scrollIntoView({ block: 'nearest' });
-        else if (message === t.noLinks) editor.current?.scrollIntoView({ block: 'nearest' });
-        else {
-          const field = !incomplete.title.trim() ? 'input[required]' : !incomplete.description.trim() ?
-            'textarea[required]' : 'select[required]';
-          editor.current?.querySelector<HTMLElement>(field)?.focus();
-        }
-      });
       return;
     }
     player.current?.pause();
     setProblem('');
+    setPointsAccepted(false);
     setPrompt('confirm');
   }
 
   async function submit() {
-    if (inFlight.current || readonly || !selected.length || prompt !== 'confirm') return;
+    if (inFlight.current || readonly || !selected.length || prompt !== 'confirm' || (checkPoints && !pointsAccepted)) return;
     const photos = new Map<string, Blob>();
     for (const row of selected) {
       const blob = frameOf(row)?.photo;
@@ -595,9 +630,9 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
     setProblem('');
     try {
       const approved = selected.map(row => ({
-        ...row, confirmed: true, title: row.title.trim(), description: row.description.trim(),
+        ...row, confirmed: true, pointVerified: true, title: row.title.trim(), description: row.description.trim(),
       }));
-      const result = await onCommit(approved, photos, items);
+      const result = await onCommit(approved, photos, items, markSaved);
       setItems(approved);
       setCreated(result);
       setDirty(false);
@@ -684,10 +719,26 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
           }}><Icon name="merge" />{t.merge}</button>}
         </li>
       ))}
-      {!alerts.warnings.length && !current.lotId && <li>{t.noLot}</li>}
       {alerts.warnings.map(message => <li key={message}>{message}</li>)}
     </ul>
   ) : null;
+  const actions = current && !readonly && (
+    <div className={styles.editActions}>
+      {items.length > 1 && <button type="button" disabled={!!busy} onClick={() => {
+        setMergeId(items.find(row => row.id !== current.id)?.id ?? '');
+        setPrompt('merge');
+      }}><Icon name="merge" />{t.merge}</button>}
+      <button type="button" disabled={!!busy} className={styles.danger} onClick={() => setPrompt('remove')}>
+        <Icon name="remove" />{f.remove}
+      </button>
+    </div>
+  );
+  const summaryOf = (item: InspectionItem) => {
+    const shot = frameOf(item)?.photo;
+    return <FindingSummary detail={detail} item={item} language={language}
+      shared={items.some(row=>row.id!==item.id && row.x===item.x && row.y===item.y)}
+      image={shot && <Photo blob={shot} alt={item.title || t.snapshot}/>} />;
+  };
   const panelTitle = panel === 'options' ? copy.options : panel === 'recap' ? copy.selection :
     panel === 'verify' ? copy.confirm : panel === 'zoom' ? copy.picked : copy.toList;
 
@@ -798,8 +849,15 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
         analysisControls
       )}
 
+      {sheetOpen && current && <FindingEditor key={current.id} language={language} detail={detail}
+        item={current} items={items} dirty={dirty} disabled={!!busy} saved={notice} problem={problem}
+        initialIssue={initialIssue} modified={snapshotAtOpen?.row !== current}
+        image={activeFrame?.photo && <Photo blob={activeFrame.photo} alt={current.title || t.snapshot} />}
+        onChange={edit} onReturn={close} onUndo={undoEditor} onSave={finish=>void save(false,finish)}
+        onConfirm={confirmed=>flag(current.id,{confirmed})} warnings={warningList} actions={actions} />}
+
       {/* Keep one mounted player and decoder when moving between review and editing. */}
-      <div className={styles.workspace} ref={scroll} hidden={reading} data-view={editing ? view : undefined}>
+      <div className={styles.workspace} ref={scroll} hidden={reading || sheetOpen} data-view={editing && !sheetOpen ? 'media' : undefined}>
         {items.length > 0 && (
           <section aria-label={t.list} className={styles.library} hidden={editing}>
             <div className={styles.counts}>
@@ -809,6 +867,10 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
                 {selectable && selected.length === selectable ? t.deselectAll : counts.rejected ? e.exceptRejected : t.selectAll}
               </button>}
             </div>
+            {!readonly && current && <button type="button" data-testid="finding-open"
+              className={styles.openEditor} disabled={!!busy} onClick={()=>openEditor(current)}>
+              {f.open} · {activeIndex+1}/{items.length} <Icon name="next"/>
+            </button>}
             <div className={styles.rail} ref={rail}>
               {items.map((item, index) => {
                 const frame = frameOf(item);
@@ -906,11 +968,12 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
             <div className={styles.timeline} aria-label={t.zones}>
               {detail.zones.map((zone, i) => {
                 const setZone = tab === 'location' && !readonly && current;
-                const same = current?.x === zone.x && current.y === zone.y;
+                const same = current?.x === zone.x && current.y === zone.y
+                  && detail.zones.filter(z=>z.x===zone.x && z.y===zone.y).length===1;
                 return <button type="button" key={i} disabled={!!busy} title={setZone ? t.moveZone : t.jump}
                   aria-pressed={tab === 'location' ? same : zoneIndex === i}
-                  onClick={() => setZone ? edit({ zone: zone.label, x: zone.x, y: zone.y }) : seek(zone.at, true)}>
-                  <Icon name="location" /><time>{clock(zone.at)}</time>{zone.label || t.location + ' ' + (i + 1)}
+                  onClick={() => setZone ? edit({ ...(zone.label.trim() ? { zone: zone.label } : {}), x: zone.x, y: zone.y }) : seek(zone.at, true)}>
+                  {setZone ? t.moveZone : t.jump}<time>{clock(zone.at)}</time>{zone.label || t.location + ' ' + (i + 1)}
                 </button>;
               })}
             </div>
@@ -959,45 +1022,11 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
               <label className={styles.wide}>{t.title} *
                 <input required data-testid="review-title" value={current.title} maxLength={150} onChange={event => edit({ title: event.target.value })} />
               </label>
-              <label className={styles.wide}>{t.description} *
-                <textarea required rows={3} value={current.description} maxLength={1500} onChange={event => edit({ description: event.target.value })} />
-              </label>
-              <label className={styles.wide}>{t.action}
-                <textarea rows={2} value={current.action} maxLength={600} onChange={event => edit({ action: event.target.value })} />
-              </label>
-              <label>{t.zone}
-                <input value={current.zone} maxLength={120} onChange={event => edit({ zone: event.target.value })} />
-              </label>
-              <label>{t.trade}
-                <input value={current.trade} maxLength={120} onChange={event => edit({ trade: event.target.value })} />
-              </label>
-              <label>{t.lot}
-                <select value={current.lotId} onChange={event => edit({ lotId: event.target.value })}>
-                  <option value="">{t.unassigned}</option>
-                  {lots.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
-                </select>
-              </label>
-              <label>{t.company} *
-                <select required value={current.companyId} onChange={event => edit({ companyId: event.target.value })}>
-                  <option value="">{t.choose}</option>
-                  {companies.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
-                </select>
-              </label>
-              <label className={styles.wide}>{t.responsible}
-                <input value={current.responsible} maxLength={120} onChange={event => edit({ responsible: event.target.value })} />
-              </label>
-              <label>{t.priority}
-                <select value={current.priority} onChange={event => edit({ priority: event.target.value as InspectionItem['priority'] })}>
-                  {(['low', 'medium', 'high', 'critical'] as const).map(key => <option key={key} value={key}>{t[key]}</option>)}
-                </select>
-              </label>
-              <label>{t.deadline}
-                <input type="date" value={current.deadline} onChange={event => edit({ deadline: event.target.value })} />
-              </label>
             </fieldset>
-
-            {!readonly && !reading && alerts && hasWarnings(current) && (
-              <div className={styles.warnings} ref={warnings} data-confirmed={current.confirmed}>
+            {readonly ? summaryOf(current) : !reading && !editing && <>
+              <button type="button" className={styles.openEditor} disabled={!!busy} onClick={()=>openEditor(current)}>
+                {f.open}<Icon name="next" /></button>
+              {warningList && <div className={styles.warnings} ref={warnings} data-confirmed={current.confirmed}>
                 <strong><Icon name={current.confirmed ? 'check' : 'warning'} />{current.confirmed ? t.checked : t.warnings}</strong>
                 {warningList}
                 <label className={styles.ack}>
@@ -1005,23 +1034,13 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
                     onChange={event => flag(current.id, { confirmed: event.target.checked })} />
                   {t.verify}
                 </label>
-              </div>
-            )}
-            {!readonly && (
-              <div className={styles.editActions}>
-                {items.length > 1 && <button type="button" disabled={!!busy} onClick={() => {
-                  setMergeId(items.find(row => row.id !== current.id)?.id ?? '');
-                  setPrompt('merge');
-                }}><Icon name="merge" />{t.merge}</button>}
-                <button type="button" disabled={!!busy} className={styles.danger} onClick={() => setPrompt('remove')}>
-                  <Icon name="remove" />{t.remove}
-                </button>
-              </div>
-            )}
+              </div>}
+              <details className={styles.secondary}><summary>{f.more}</summary>{actions}</details>
+            </>}
           </div>
         )}
       </div>
-      {!readonly && !reading && (
+      {!readonly && !reading && !sheetOpen && (
         <footer className={styles.foot}>
           {problem && !prompt && <p role="alert">{problem}</p>}
           <span role="status">{notice || (dirty ? t.pending : t.draft)}</span>
@@ -1050,22 +1069,33 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
               <ol className={styles.summary}>
                 {selected.map(item => (
                   <li key={item.id}>
-                    <strong>{item.title}</strong>
-                    <span>{[clock(item.at), companyName(item), item.zone, t[item.priority], item.deadline].filter(Boolean).join(' · ')}</span>
+                    {summaryOf(item)}
+                    {matched.get(item.id)?.duplicates.map(id => {
+                      const match = context.existing.find(x=>x.id===id);
+                      return <p key={id}>{t.duplicates} {match?.number != null ? '#' + match.number : ''} {match?.title}</p>;
+                    })}
+                    {matched.get(item.id)?.peers.map(row=><p key={row.id}>{m.inDraft} · {row.title}</p>)}
+                    <button type="button" disabled={!!busy} onClick={()=>{
+                      setPrompt(null);activate(item);openEditor(item);
+                    }}>{f.open}</button>
                   </li>
                 ))}
               </ol>
+              {checkPoints && <label className={styles.ack}>
+                <input type="checkbox" data-testid="finding-confirm-points" checked={pointsAccepted} disabled={!!busy}
+                  onChange={event=>setPointsAccepted(event.target.checked)} />{f.verifyPins}</label>}
               <p>{t.confirmInfo}</p>
               {problem && <p role="alert">{problem}</p>}
             </>
           )}
           {prompt === 'merge' && (
             <>
-              <p>{t.mergeInfo}</p>
+              <p>{t.mergeInfo}</p><p>{f.merge}</p>
               <select aria-label={t.merge} value={mergeId} onChange={event => setMergeId(event.target.value)}>
                 {items.filter(row => row.id !== current?.id).map(row =>
                   <option key={row.id} value={row.id}>{sourceLabel(row)} · {clock(row.at)} · {row.title || t.item}</option>)}
               </select>
+              {other && summaryOf(other)}
               {!combined && <p role="alert">{t.tooLong}</p>}
             </>
           )}
@@ -1079,7 +1109,7 @@ function ReviewSession({ detail, language, onSave, onAnalyze, analysisPending, o
               {prompt === 'leave' ? m.stay : t.cancel}
             </button>
             {prompt === 'confirm' ? (
-              <button type="button" className={styles.primary} onClick={submit} disabled={!!busy}>
+              <button type="button" className={styles.primary} onClick={submit} disabled={!!busy || (checkPoints && !pointsAccepted)}>
                 {busy === 'commit' ? t.creating : t.create + ' (' + selected.length + ')'}
               </button>
             ) : prompt === 'analyze' ? (

@@ -576,3 +576,16 @@
   .workspace[data-view] .form, .workspace[data-view] .stage { padding: 10px; }
   .workspace[data-view] + .foot > .primary { max-width: 360px; }
 }
+
+.review button.openEditor {
+  display: flex; width: 100%; background: var(--soft); border-color: #b7cfee;
+  border-radius: 9px; margin-block: 6px; min-height: 48px; font-size: 15px;
+}
+.library button.openEditor { margin: 4px 6px; width: calc(100% - 12px); flex: none; }
+.secondary summary { padding: 14px 0; min-height: 48px; cursor: pointer; color: var(--blue); font-weight: 700; }
+.summary { padding: 0; list-style: none; max-height: none; overflow: visible; }
+.summary li { padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.summary li > button { width: 100%; min-height: 48px; margin-top: 6px; }
+.prompt:has(.summary) { width: min(94vw,600px); }
+.prompt:has(.summary) .promptActions { flex-wrap: wrap; }
+.prompt:has(.summary) .promptActions button { flex: 1 1 110px; min-height: 48px; }

@@ -60,7 +60,8 @@ export function readItems(raw: unknown, duration: number, commit: boolean, frame
       requireInspection(selected && confirmed, 'CONFIRM', 409, 'Confirmez les réserves sélectionnées.');
       requireInspection(/^btmedia:\/\/[a-f0-9-]{36}$/i.test(frames[id] || '') && row.photoRef === frames[id], 'PHOTO', 409, 'Vérifiez les photos avant la validation.');
     }
-    return { ...point, id, selected, confirmed, zone: text(row.zone, 120), title: text(row.title, 150, commit),
+    return { ...point, id, selected, confirmed, ...(row.pointVerified === true ? { pointVerified: true } : {}),
+      zone: text(row.zone, 120), title: text(row.title, 150, commit),
       trade: text(row.trade, 120), description: text(row.description, 1500, commit), action: text(row.action, 600),
       responsible: text(row.responsible, 120), companyId: text(row.companyId, 255, commit), lotId: text(row.lotId, 255),
       priority: row.priority, deadline, warnings: identifiers(row.warnings, 20, 500),

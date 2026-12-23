@@ -43,7 +43,7 @@ async function scope(s:Session, planId:string): Promise<Scope|null> {
   const [permission, lookup] = await Promise.all([
     s.user.rpc('can_create_video_inspection',{p_plan_id:planId}),
     s.user.from('site_plans')
-      .select('id,organization_id,chantier_id,building,level,name,revision_code,revision_number,uri,file_type')
+      .select('id,organization_id,chantier_id,building,building_id,level,level_id,name,revision_code,revision_number,uri,file_type')
       .eq('id',planId).eq('organization_id',s.org).is('deleted_at',null).maybeSingle(),
   ]);
   if (permission.error || lookup.error) unavailable();
@@ -85,10 +85,33 @@ async function update(s:Scope,row:Row,patch:Partial<Row>,increment = true) {
 }
 function storageKey(row:Row) { return [row.organization_id,row.owner_id,row.id,'video'].join('/'); }
 
-async function context(s:Scope): Promise<InspectionContext> {
+// Read only the active level. The project may contain hundreds of other levels.
+function editorZones(raw: unknown, plan: AnyRow): string[] {
+  let tree = raw;
+  if (typeof raw === 'string') {
+    try { tree = JSON.parse(raw); } catch { return []; }
+  }
+  function resolve(nodes: unknown, id: unknown, label: unknown) {
+    if (!Array.isArray(nodes)) return;
+    const matches = nodes.filter(n => n && (id ? n.id === id : label && n.name === label));
+    if (matches.length === 1) return matches[0];
+  }
+  const building = resolve(tree, plan.building_id, plan.building);
+  const level = resolve(building?.levels, plan.level_id, plan.level);
+  if (!Array.isArray(level?.zones)) return [];
+  const names = new Set<string>();
+  for (const zone of level.zones) {
+    const name = typeof zone === 'string' ? zone : zone?.name;
+    if (typeof name === 'string' && name.trim() && name.trim().length <= 120) names.add(name.trim());
+  }
+  return [...names];
+}
+async function context(s:Scope, forReview = false): Promise<InspectionContext> {
   const {user,plan,org,admin}=s;
+  const project = user.from('chantiers');
+  const site = forReview ? project.select('company_ids,name,buildings') : project.select('company_ids');
   const [ch,co,lt,rr,res,progress] = await Promise.all([
-    user.from('chantiers').select('company_ids').eq('id',plan.chantier_id).eq('organization_id',org).is('deleted_at',null).maybeSingle(),
+    site.eq('id',plan.chantier_id).eq('organization_id',org).is('deleted_at',null).maybeSingle(),
     user.from('companies').select('id,name').eq('organization_id',org).order('name'),
     user.from('lots').select('id,name,company_id').eq('organization_id',org).eq('chantier_id',plan.chantier_id).order('name'),
     admin.from('inspection_responsibilities').select('lot_id,company_id,building,level,zone,responsible')
@@ -104,12 +127,20 @@ async function context(s:Scope): Promise<InspectionContext> {
   // Extra companies are visible only for a manual choice. Never use them for a suggestion.
   const companySet = new Set((co.data || []).filter(r=>!Array.isArray(ids) || !ids.length || ids.includes(r.id)).map(r=>r.id));
   const companies = (co.data || []).filter(r=>companySet.has(r.id) || s.manualIds.includes(r.id));
+  const names = new Map<string, number>();
+  if (forReview) for (const row of co.data || []) names.set(row.name, (names.get(row.name) ?? 0) + 1);
   const lots = (lt.data || []).map(r=>({id:r.id,name:r.name,companyId:companySet.has(r.company_id)?r.company_id:undefined}));
   const lotSet = new Set(lots.map(r=>r.id));
   const elements = progress.data?.document?.elements;
   return {
     plan:{id:plan.id, name:plan.name, building:plan.building || '',level:plan.level || '',revision:revision(plan),fileType:plan.file_type},
     companies,lots,
+    ...(forReview ? {
+      siteName: 'name' in ch.data ? String(ch.data.name ?? '') : '',
+      zoneNames: editorZones('buildings' in ch.data ? ch.data.buildings : null, plan),
+      manualCompanyIds: companies.filter(c=>!companySet.has(c.id)).map(c=>c.id),
+      ambiguousCompanyIds: companies.filter(c=>(names.get(c.name) ?? 0)>1).map(c=>c.id),
+    } : {}),
     rules:(rr.data||[]).filter(r=>lotSet.has(r.lot_id)&&companySet.has(r.company_id)).map(r=>({
       lotId:r.lot_id,companyId:r.company_id,building:r.building,level:r.level,zone:r.zone,responsible:r.responsible,
     })),
@@ -279,7 +310,7 @@ async function processClip(s:Scope, row:Row, schedule:Schedule, explicit:boolean
 
 async function detail(s:Scope,row:Row):Promise<InspectionDetail> {
   const [ctx,video,plans,budget]=await Promise.all([
-    context(s),s.admin.storage.from(bucket).createSignedUrl(storageKey(row),1800),
+    context(s,true),s.admin.storage.from(bucket).createSignedUrl(storageKey(row),1800),
     resolveAuthorizedMediaRefs(s.auth,[s.plan.uri],900),row.status==='committed'?undefined:dailyAllowance(s,row.start_data.duration),
   ]);
   if(!video.data?.signedUrl) unavailable();

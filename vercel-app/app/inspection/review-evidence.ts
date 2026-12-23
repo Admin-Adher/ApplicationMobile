@@ -48,9 +48,15 @@ export function chooseSuggestion(item: InspectionItem, selected: boolean, reject
 
 // Completing routing details such as the assignee or due date is not a
 // correction to the observation. Editing a suggestion never selects it.
-export function recordEdit(before: InspectionItem, after: InspectionItem): InspectionItem {
+export function recordEdit(before: InspectionItem, after: InspectionItem, saved: InspectionItem = before): InspectionItem {
   const fields = ['title', 'description', 'action', 'at', 'x', 'y', 'zone', 'trade', 'priority', 'lotId'] as const;
-  if (before.source !== 'ai' || !fields.some(key => before[key] !== after[key])) return after;
+  if (before.source !== 'ai') return after;
+  // Match the server's normalized, net edit. Retyping the same text must
+  // not create a temporary "edited" badge, nor clear an earlier saved edit.
+  const normalize = (value: string | number) => typeof value === 'string' ? value.trim() : value;
+  const wasEdited = !!saved.wasEdited || saved.decision === 'edited' ||
+    fields.some(key => normalize(saved[key]) !== normalize(after[key]));
   // Only reopening a dismissed finding should make it eligible for bulk selection.
-  return { ...after, wasEdited: true, decision: decisionOf(before) === 'rejected' ? 'rejected' : 'edited' };
+  return { ...after, wasEdited, decision: decisionOf(before) === 'rejected' ? 'rejected' :
+    wasEdited ? 'edited' : after.selected ? 'accepted' : 'pending' };
 }

@@ -7,6 +7,11 @@ export type InspectionStart = {
 };
 export type InspectionOption = { id: string; name: string };
 export type InspectionContext = {
+  // Optional editor metadata. Older saved drafts have no dependency on these lists.
+  siteName?: string;
+  zoneNames?: string[];
+  manualCompanyIds?: string[];
+  ambiguousCompanyIds?: string[];
   plan: InspectionOption & { building: string; level: string; revision: string; fileType: string; };
   companies: InspectionOption[];
   lots: (InspectionOption & { companyId?: string })[];
@@ -24,6 +29,7 @@ export type InspectionItem = {
   priority: 'low' | 'medium' | 'high' | 'critical'; deadline: string;
   warnings: string[]; duplicateIds: string[]; confirmed: boolean; selected: boolean;
   photoRef?: string;
+  pointVerified?: boolean;
 };
 export type InspectionSummary = {
   aiQuota?: boolean;

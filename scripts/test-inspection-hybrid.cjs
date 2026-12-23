@@ -9,6 +9,13 @@ const { chromium } = require('playwright-core');
 const id = '00000000-0000-4000-8000-000000000001';
 const planId = '00000000-0000-4000-8000-000000000002';
 const title = 'Joint à reprendre côté porte';
+const fieldScenarios = ['fields-ai', 'fields-manual', 'companies-only'];
+const edited = {
+  zone: 'Palier nord', title: 'Porte du palier', description: 'Un jour de 4 mm sous le vantail.',
+  action: 'Régler les paumelles.', trade: 'Menuiserie intérieure', lotId: 'lot-2',
+  companyId: 'atelier', responsible: 'Camille Martin', priority: 'high', deadline: '2032-04-19',
+  pointVerified: true,
+};
 // Synthetic VP8, three keyframes at 1 fps, no audio. Blue at 0 s, green at
 // 1 s (the reviewer's choice), amber at 2 s (the proposed finding).
 const clip = 'data:video/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAKqEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggETTbuMU6uEHFO7a1OsggJw7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiECncAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhDuaygDgkLCBoLqBWpqBAlWwhFW5gQESVMNn0HNzzWPAi2PFiAAAAAAAAAABZ8iYRaOHRU5DT0RFUkSHi0xhdmMgbGlidnB4Z8ihRaOIRFVSQVRJT05Eh5MwMDowMDowMy4wMDAwMDAwMDAAH0O2dUEC54EAo9SBAACAMAYAnQEqoABaAABHCIWFiJmEiAICAnWqA/gD+AIGypak569GXiOevRl4jnr0ZeI569GXiOevRl4jlAD+/tBUP/ewWCc+/9bv/00UYUx9tACjz4ED6IBwBQCdASqgAFoAAEcIhYWImYSIAgICdPJA6CxqqTXcQ6qk13EOqpNdxDqqTXcQ6qk13EOmAP7nMO9y0Uiv/w2b//w2b//w2b/4YUCj1oEH0IAwBgCdASqgAFoAAEcIhYWImYSIAgICdaoD+AP6AgbKlaYaqk13EOqpNdxDqqTXcQ6qk13EOqpNdxDeAP782gX/42tJe2mf/G1//0cSxWkz/0XAHFO7a7W7j7OBALeK94EB8YIBaPCBA7uQs4ID6LeK94EB8YIBaPCBWbuQs4IH0LeK94EB8YIBaPCBqg==';
@@ -73,7 +80,7 @@ function fixture(scenario) {
   if (scenario === 'committed') Object.assign(detail, {
     status: 'committed', created: [{ itemId: row.id, id: 'created', number: 42 }],
   });
-  if (['evidence', 'review', 'layout', 'commit', 'resume'].includes(scenario)) {
+  if (['evidence', 'review', 'layout', 'commit', 'frame-error', 'resume', ...fieldScenarios].includes(scenario)) {
     detail.zones.push({ at: 1, x: 52, y: 38, label: 'Séjour' });
     detail.zones.push({ at: 2, x: 20, y: 32, label: 'Cuisine' });
     detail.context.existing.push({ id: 'existing', title: row.title, number: 412, x: row.x, y: row.y });
@@ -107,6 +114,31 @@ function fixture(scenario) {
         duplicateIds: [], evidence: { at: 2.25, source: 'visual', checked: false },
         companyId: '', lotId: '', trade: '',
       });
+      if (fieldScenarios.includes(scenario)) {
+        detail.context.existing = [];
+        detail.context.companies.push({ id: 'atelier', name: 'Atelier du Bois' });
+        detail.context.lots.push({ id: 'lot-2', name: 'Portes', companyId: 'demo-co' });
+        row.duplicateIds = [];
+        detail.items[1].decision = 'rejected';
+        // A separate unfinished manual finding must survive editing and saving the first.
+        const draft = { ...detail.items[2], source: 'manual', title: '', responsible: 'À vérifier' };
+        delete draft.decision;
+        delete draft.evidence;
+        detail.items[2] = draft;
+        if (scenario === 'fields-manual') {
+          row.source = 'manual';
+          row.selected = true;
+          delete row.evidence;
+          delete row.decision;
+          detail.items.splice(1, 1);
+        }
+        if (scenario === 'companies-only') {
+          detail.context.lots = [];
+          detail.context.manualCompanyIds = ['atelier'];
+          for (const item of detail.items) item.lotId = '';
+          Object.assign(row, { companyId: '', warnings: ['Lot à préciser.'] });
+        }
+      }
       if (scenario === 'resume') {
         const source = detail.items[1];
         detail.items = Array.from({ length: 20 }, (_, i) => ({
@@ -148,22 +180,32 @@ function fixture(scenario) {
     }
     writes.push(body.action);
     assert.equal(body.version, detail.version, 'stale version');
-    if (scenario === 'commit' && body.action === 'frame') {
+    if (['commit', 'frame-error', 'companies-only'].includes(scenario) && body.action === 'frame') {
       assert.equal(body.itemId, row.id, 'never upload an unselected frame');
       assert.ok(!uploaded.has(body.itemId), 'a frame must be uploaded exactly once');
       assert.match(body.jpeg, /^data:image\/jpeg;base64,/);
+      if (scenario === 'frame-error') throw Error('NETWORK');
       const photoRef = 'btmedia://' + body.itemId;
       uploaded.set(body.itemId, photoRef);
       return { photoRef };
     }
-    if (scenario === 'commit' && body.action === 'commit') {
+    if (['commit', 'companies-only'].includes(scenario) && body.action === 'commit') {
       assert.deepEqual(body.items.map(item => item.id), [row.id]);
       assert.equal(detail.items.length, 3, 'all draft rows must be saved before commit');
-      assert.deepEqual(detail.items.map(item => item.decision), ['accepted', 'pending', 'pending']);
+      if (scenario === 'commit') {
+        assert.deepEqual(detail.items.map(item => item.decision), ['accepted', 'pending', 'pending']);
+        assert.equal(body.items[0].companyId, 'demo-co');
+      } else {
+        assert.equal(body.items[0].companyId, 'atelier');
+        assert.equal(body.items[0].lotId, '');
+        assert.doesNotMatch(body.items[0].warnings.join(' '), /\blot\b/i);
+        assert.equal(body.items[0].pointVerified, true);
+        assert.equal(detail.items[1].decision, 'rejected');
+        assert.equal(detail.items[2].title, '');
+      }
       assert.equal(uploaded.size, 1);
       assert.equal(body.items[0].photoRef, uploaded.get(row.id));
       assert.ok(body.items[0].selected && body.items[0].confirmed);
-      assert.equal(body.items[0].companyId, 'demo-co');
       detail.created = [{ itemId: row.id, id: 'created', number: 413 }];
       detail.status = 'committed';
       detail.version++;
@@ -271,7 +313,10 @@ async function check(browser, files, width, height, scenario, lang = 'fr', nativ
     assert.match(await meter.innerText(), estimated ? /Estimation/ : /Mesuré/);
   };
   const originalPhoto = control('card').first().locator('img');
-  const click = key => mobile ? visible(key).tap() : visible(key).click();
+  const press = locator => mobile ? locator.tap() : locator.click();
+  const click = key => press(visible(key));
+  const field = key => page.getByTestId('finding-' + key);
+  const useField = key => press(field(key));
   const shot = name => page.screenshot({ path: path.join(process.env.INSPECTION_SHOTS || tmpdir(),
     'inspection-hybrid-' + [width, height, native ? 'native' : 'web', lang, scenario, name].join('-') + '.png') });
   const dismiss = async () => {
@@ -289,6 +334,210 @@ async function check(browser, files, width, height, scenario, lang = 'fr', nativ
     await click('mode-manual');
     await control('title').waitFor();
     assert.equal(await control('mode-manual').getAttribute('aria-pressed'), 'true');
+  }
+  async function editTitle(value, keyboard = false) {
+    await click('edit');
+    await useField('tab-finding');
+    if (mobile && keyboard) await page.setViewportSize({ width, height: 285 });
+    await field('title').fill(value);
+    assert.equal(await field('title').evaluate(el => el === document.activeElement), true);
+    if (mobile && keyboard) await page.setViewportSize({ width, height });
+    await click('return');
+  }
+  async function selectCompany(id, query) {
+    await useField('company');
+    const search = field('company-search');
+    await search.fill(query.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+    const result = field('company-option').and(page.locator('[data-id="' + id + '"]'));
+    await result.waitFor();
+    assert.equal(await field('company-option').filter({ visible: true }).count(), 1);
+    await press(result);
+    await search.waitFor({ state: 'hidden' });
+    assert.match(await field('company').innerText(), new RegExp(query, 'i'));
+  }
+  async function checkStep(key) {
+    const control = field(key);
+    await control.waitFor();
+    const overflow = await control.evaluate(el => {
+      for (let node = el.parentElement; node; node = node.parentElement) {
+        if (node.scrollWidth > node.clientWidth + 1) return [node.tagName, node.className, node.scrollWidth, node.clientWidth];
+      }
+      return null;
+    });
+    assert.equal(overflow, null, key + ' horizontal overflow ' + JSON.stringify(overflow));
+  }
+  async function typeField(key, value, keyboard = false) {
+    const input = field(key);
+    await press(input);
+    if (mobile && keyboard) {
+      // Simulate the smaller visible viewport of an Android WebView with its IME open.
+      await page.setViewportSize({ width, height: Math.max(210, Math.round(height * 0.55)) });
+    }
+    if (keyboard) {
+      await page.keyboard.press('Control+a');
+      await page.keyboard.insertText(value);
+      await page.waitForFunction(key => {
+        const el = document.activeElement;
+        if (el?.dataset.testid !== 'finding-' + key) return false;
+        const r = el.getBoundingClientRect();
+        const body = el.closest('[data-testid="finding-body"]').getBoundingClientRect();
+        return r.left >= 0 && r.right <= innerWidth + 1 && r.top >= Math.max(0, body.top) - 1
+          && r.bottom <= Math.min(innerHeight, body.bottom) + 1
+          && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el;
+      }, key, { timeout: 3000 });
+      await shot('keyboard-' + key);
+      if (mobile) await page.setViewportSize({ width, height });
+    } else await input.fill(value);
+    assert.equal(await input.inputValue(), value, key);
+  }
+  async function testFields() {
+    const ai = scenario !== 'fields-manual';
+    const companiesOnly = scenario === 'companies-only';
+    const previous = structuredClone(api.detail.items);
+    const footer = field('editor').locator('footer button');
+    const launch = async () => {
+      if (ai) await click('edit');
+      else await useField('open');
+      await checkStep('zone');
+    };
+    const cancelTitleChange = async value => {
+      await field('title').fill(value);
+      await useField('cancel');
+      await field('editor').waitFor({ state: 'hidden' });
+    };
+    const assertNoLots = async () => {
+      assert.equal(await field('lot').count(), 0);
+      assert.doesNotMatch(await page.locator('body').innerText(), /lot à préciser|précise[rz] (?:le|un) lot|lot manquant/i);
+      assert.doesNotMatch((await page.getByRole('alert').allInnerTexts()).join(' '), /\blots?\b/i);
+    };
+    await launch();
+    const toolbar = await field('editor').evaluate(el => {
+      const buttons = el.querySelectorAll('nav button, footer button, [data-testid="review-save"], [data-testid="review-return"]');
+      return [...buttons].filter(button => {
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        return button.offsetWidth < 44 || button.offsetHeight < 44 || button.scrollWidth > button.clientWidth + 1
+          || new Set(Array.from(range.getClientRects(), line => Math.round(line.top))).size > 1;
+      }).map(button => button.innerText);
+    });
+    assert.deepEqual(toolbar, [], 'editor navigation labels must fit on one line with 44 px targets');
+    assert.equal(await field('zone').inputValue(), previous[0].zone);
+    assert.equal(await field('point-check').isChecked(), false);
+    await press(footer.first());
+    await field('editor').waitFor({ state: 'hidden' });
+    await launch();
+    // Discard changes to two sections, including an incomplete required field.
+    await press(field('zone-choice').filter({ hasText: 'Cuisine' }));
+    assert.equal(await field('zone').inputValue(), 'Cuisine');
+    await useField('point-check');
+    await press(field('recorded-point').last());
+    assert.equal(await field('point-check').isChecked(), false, 'moving a point invalidates its verification');
+    await useField('restore-point');
+    assert.equal(await field('zone').inputValue(), 'Cuisine', 'moving a point never overwrites the room name');
+    await useField('next');
+    await cancelTitleChange('');
+    assert.equal(await control('title').inputValue(), previous[0].title);
+    if (ai) assert.equal(await visible('evidence').getAttribute('data-decision'), 'pending');
+    assert.deepEqual(api.writes, []);
+    await launch();
+    assert.equal(await field('zone').inputValue(), previous[0].zone);
+    await typeField('zone', edited.zone);
+    await useField('point-check');
+    assert.equal(await field('point-check').isChecked(), true);
+    await shot('place');
+    await useField('next');
+    await checkStep('title');
+    await typeField('title', edited.title);
+    await typeField('description', edited.description, true);
+    await typeField('action', edited.action);
+    await typeField('trade', edited.trade);
+    await shot('finding');
+    await useField('next');
+    await checkStep('company');
+    if (companiesOnly) {
+      await assertNoLots();
+      await useField('company');
+      await field('company-search').fill('Entreprise introuvable');
+      assert.equal(await field('company-option').count(), 0);
+      await dismiss();
+      await field('company-search').waitFor({ state: 'hidden' });
+      assert.equal(await field('company').getAttribute('aria-expanded'), 'false');
+    } else await field('lot').selectOption(edited.lotId);
+    await selectCompany(edited.companyId, 'Atelier');
+    if (companiesOnly) assert.match(await field('company').innerText(), /Choix manuel/);
+    await typeField('responsible', edited.responsible, true);
+    if (!companiesOnly) {
+      await field('lot').selectOption('lot-1');
+      await field('lot').selectOption(edited.lotId);
+      assert.match(await field('company').innerText(), /Atelier du Bois/, 'a suggestion never overrides a chosen company');
+      assert.equal(await field('responsible').inputValue(), edited.responsible);
+    }
+    await field('priority').selectOption(edited.priority);
+    assert.match(await field('suggest-date').innerText(), /7 jours/);
+    await useField('suggest-date');
+    assert.match(await field('deadline').inputValue(), /^\d{4}-\d{2}-\d{2}$/);
+    await field('deadline').fill('2000-01-05');
+    await field('past-date').waitFor();
+    await useField('clear-date');
+    assert.equal(await field('deadline').inputValue(), '');
+    await field('deadline').fill(edited.deadline);
+    await shot('follow');
+    await useField('next');
+    await checkStep('tab-check');
+    assert.equal(await field('tab-check').getAttribute('aria-current'), 'step');
+    const summary = await field('editor').innerText();
+    for (const value of [edited.zone, edited.title, edited.description, edited.action, edited.trade,
+      companiesOnly ? 'Aucun lot configuré' : 'Portes', 'Atelier du Bois', edited.responsible, 'Haute', '19 avril 2032']) {
+      assert.ok(summary.includes(value), 'missing from the review step: ' + value);
+    }
+    if (companiesOnly) await assertNoLots();
+    await shot('check');
+    assert.deepEqual(api.writes, [], 'changing tabs never saves or submits');
+    await click('save');
+    await field('editor').getByRole('status').filter({ hasText: /Brouillon enregistré/ }).waitFor();
+    assert.deepEqual(api.writes, ['save']);
+    const saved = api.detail.items[0];
+    const expected = companiesOnly ? { ...edited, lotId: '' } : edited;
+    for (const [key, value] of Object.entries(expected)) assert.equal(saved[key], value, key);
+    for (const key of ['id', 'source', 'selected', 'at', 'x', 'y', 'evidence']) {
+      assert.deepEqual(saved[key], previous[0][key], 'preserve ' + key);
+    }
+    assert.deepEqual(api.detail.items.slice(1), previous.slice(1), 'preserve unrelated drafts and rejections');
+    if (ai) assert.equal(saved.decision, 'edited');
+    if (companiesOnly) assert.doesNotMatch(saved.warnings.join(' '), /\blot\b/i);
+    // Cancel must restore the latest successful save, not the initial snapshot.
+    await useField('tab-finding');
+    await cancelTitleChange('Modification abandonnée');
+    assert.equal(await control('title').inputValue(), edited.title);
+    await open();
+    await launch();
+    assert.equal(await field('zone').inputValue(), edited.zone);
+    assert.equal(await field('point-check').isChecked(), true);
+    await useField('tab-follow');
+    if (companiesOnly) await assertNoLots();
+    else assert.equal(await field('lot').inputValue(), edited.lotId);
+    assert.match(await field('company').innerText(), /Atelier du Bois/);
+    for (const key of ['responsible', 'priority', 'deadline']) assert.equal(await field(key).inputValue(), edited[key], key);
+    await useField('tab-finding');
+    for (const key of ['title', 'description', 'action', 'trade']) assert.equal(await field(key).inputValue(), edited[key], key);
+    await useField('tab-place');
+    assert.equal(await field('zone').inputValue(), edited.zone);
+    await useField('tab-check');
+    await press(footer.last());
+    await field('editor').waitFor({ state: 'hidden' });
+    assert.deepEqual(api.writes, ['save'], 'reopening and navigating are read-only');
+    if (companiesOnly) {
+      await click('accept');
+      await click('recap');
+      await click('verify');
+      const create = dialog.getByRole('button', { name: /Valider et créer/ });
+      await create.waitFor();
+      await assertNoLots();
+      assert.equal(await field('confirm-points').count(), 0, 'position already verified');
+      await press(create);
+      await control('card').filter({ hasText: '#413' }).waitFor();
+      assert.deepEqual(api.writes, ['save', 'save', 'frame', 'commit']);
+    }
   }
   async function compareDuplicate() {
     await click('accept');
@@ -321,6 +570,7 @@ async function check(browser, files, width, height, scenario, lang = 'fr', nativ
   }
   try {
     await open();
+    if (fieldScenarios.includes(scenario)) return await testFields();
     const state = () => visible('evidence').getAttribute('data-decision');
     const original = reader.getByTestId('review-replay').locator('img');
     const currentTitle = () => control('title').inputValue();
@@ -334,9 +584,7 @@ async function check(browser, files, width, height, scenario, lang = 'fr', nativ
       await shot('twenty');
       await click('prev');
       assert.equal(await state(), 'rejected');
-      await click('edit');
-      await control('title').fill('Constat corrigé');
-      await click('return');
+      await editTitle('Constat corrigé');
       assert.equal(await state(), 'rejected', 'edits must not override a dismissal');
       assert.equal(await visible('accept').isDisabled(), true);
       await click('save');
@@ -349,7 +597,7 @@ async function check(browser, files, width, height, scenario, lang = 'fr', nativ
       assert.deepEqual(api.writes, ['save']);
       return;
     }
-    if (['layout', 'review', 'commit'].includes(scenario)) {
+    if (['layout', 'review', 'commit', 'frame-error'].includes(scenario)) {
       await checkChosenPhoto(original);
       assert.equal(await currentTitle(), api.detail.items[0].title);
       assert.match(await reader.innerText(), /#412/);
@@ -413,7 +661,7 @@ async function check(browser, files, width, height, scenario, lang = 'fr', nativ
         assert.deepEqual(api.writes, []);
         return;
       }
-      if (scenario === 'commit') {
+      if (scenario === 'commit' || scenario === 'frame-error') {
         await click('recap');
         await click('verify');
         const create = page.getByRole('button', { name: /Valider et créer/ });
@@ -421,7 +669,37 @@ async function check(browser, files, width, height, scenario, lang = 'fr', nativ
         assert.match(await dialog.innerText(), /Joint de porte discontinu/);
         assert.doesNotMatch(await dialog.innerText(), /Plinthe décalée|Passage de gaine/);
         assert.deepEqual(api.writes, [], 'the summary must be read only');
+        assert.equal(await create.isDisabled(), true, 'explicitly acknowledge unchecked plan positions');
+        await useField('confirm-points');
+        assert.equal(await create.isEnabled(), true);
+        const otherDrafts = structuredClone(api.detail.items.slice(1));
         await create.click();
+        if (scenario === 'frame-error') {
+          await dialog.getByRole('alert').waitFor();
+          await shot('upload-error');
+          assert.deepEqual(api.writes, ['save', 'frame'], 'a failed upload never commits or retries');
+          assert.deepEqual(api.detail.created, []);
+          assert.deepEqual(api.detail.items.slice(1), otherDrafts);
+          await click('cancel');
+          await visible('save').and(page.locator(':disabled')).waitFor();
+          await dismiss();
+          if (native) await page.waitForFunction(() => window.closedReview);
+          else await control('title').waitFor({ state: 'detached' });
+          await open();
+          assert.equal(await control('recap').locator('b').innerText(), '1');
+          for (const draft of otherDrafts) {
+            assert.equal(await currentTitle(), draft.title);
+            assert.equal(await state(), 'pending');
+            if (draft !== otherDrafts.at(-1)) await click('next');
+          }
+          await click('prev');
+          await click('prev');
+          assert.equal(await currentTitle(), 'Joint de porte discontinu');
+          assert.equal(await state(), 'accepted');
+          await checkChosenPhoto(original);
+          assert.deepEqual(api.writes, ['save', 'frame'], 'closing and resuming must not re-submit the saved draft');
+          return;
+        }
         await control('card').filter({ hasText: '#413' }).waitFor();
         assert.deepEqual(api.writes, ['save', 'frame', 'commit']);
         assert.equal(await control('title').isDisabled(), true);
@@ -431,12 +709,7 @@ async function check(browser, files, width, height, scenario, lang = 'fr', nativ
       }
       await click('next');
       assert.equal(await currentTitle(), api.detail.items[1].title);
-      await click('edit');
-      if (mobile) await page.setViewportSize({ width, height: 285 });
-      await control('title').fill('Plinthe à reprendre');
-      assert.equal(await control('title').evaluate(el => el === document.activeElement), true);
-      if (mobile) await page.setViewportSize({ width, height });
-      await click('return');
+      await editTitle('Plinthe à reprendre', true);
       assert.equal(await state(), 'edited');
       assert.equal(await visible('evidence').getAttribute('data-selection'), 'pending');
       assert.equal(await visible('accept').getAttribute('aria-pressed'), 'false');
@@ -471,15 +744,15 @@ async function check(browser, files, width, height, scenario, lang = 'fr', nativ
       assert.equal(await state(), 'rejected');
       await click('recap');
       await click('verify');
-      const company = page.getByRole('combobox', { name: /Entreprise/ });
+      const company = field('company');
       await company.waitFor();
       assert.equal(await currentTitle(), 'Passage de gaine à vérifier');
-      await page.waitForFunction(() => document.activeElement?.matches('select[required]'));
-      assert.equal(await company.inputValue(), '');
-      assert.match(await page.getByRole('alert').innerText(), /entreprise/);
+      await page.waitForFunction(() => document.activeElement?.dataset.testid === 'finding-company');
+      assert.doesNotMatch(await company.innerText(), /Entreprise témoin/);
+      await page.getByRole('alert').filter({ hasText: /entreprise/i }).first().waitFor();
       await shot('missing-company');
       assert.deepEqual(api.writes, [], 'incomplete selections must not create reserves');
-      await company.selectOption('demo-co');
+      await selectCompany('demo-co', 'témoin');
       await click('return');
       assert.equal(await state(), 'accepted', 'assigning a company preserves the decision');
       await click('recap');
@@ -539,9 +812,7 @@ async function check(browser, files, width, height, scenario, lang = 'fr', nativ
       await click('reject');
       assert.equal(await state(), 'pending');
       assert.match(await page.locator('body').innerText(), /#412/);
-      await click('edit');
-      await control('title').fill('Carrelage à reprendre');
-      await click('return');
+      await editTitle('Carrelage à reprendre');
       assert.equal(await state(), 'edited');
       assert.doesNotMatch(await reader.innerText(), /#412/);
       await click('replay');
@@ -733,6 +1004,8 @@ async function run() {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true });
   try {
     for (const [width, height, scenario, lang, native] of [
+      ...[[320, 431], [360, 503], [390, 707], [412, 778], [740, 258], [1280, 720]]
+        .flatMap(([w, h]) => fieldScenarios.map(name => [w, h, name, 'fr', w !== 1280])),
       [320, 431, 'layout'], [360, 503, 'layout'], [360, 603, 'layout'],
       [390, 707, 'layout'], [412, 778, 'layout'], [430, 795, 'layout'],
       [740, 258, 'layout', 'fr', true], [390, 740, 'layout', 'es', false],
@@ -740,6 +1013,7 @@ async function run() {
       [320, 431, 'resume'], [360, 503, 'resume'], [481, 780, 'resume'],
       [360, 640, 'review'], [1280, 720, 'review'],
       [390, 740, 'commit'], [1280, 720, 'commit'],
+      [390, 707, 'frame-error'], [1280, 720, 'frame-error'],
       [390, 740, 'empty'],
       [320, 568, 'evidence'], [1280, 720, 'evidence'],
       [320, 568, 'success'], [1280, 720, 'success'], [390, 740, 'failed'], [390, 740, 'ready'],

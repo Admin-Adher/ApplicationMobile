@@ -147,10 +147,11 @@ export default function ReviewSession({id,language,call,onClose}:Props) {
       if(mounted.current) setAnalysisPending(false);
     }
   }
-  async function commit(items:InspectionItem[],photos:Map<string,Blob>,draft:InspectionItem[]) {
+  async function commit(items:InspectionItem[],photos:Map<string,Blob>,draft:InspectionItem[],onDraftSaved:()=>void) {
     // Persist the entire review (also unselected suggestions) before posting
     // individual frames. A failed transfer can be resumed from the draft.
     await save(draft);
+    onDraftSaved();
     const prepared:InspectionItem[]=[];
     for(const item of items) {
       const photo=photos.get(item.id);
