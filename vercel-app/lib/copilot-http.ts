@@ -4,10 +4,11 @@ import { checkRateLimit } from './rateLimit';
 import { CopilotError, readCopilotBody, check } from './copilot-input';
 import { modelConfigured, ModelError, readBudget } from './copilot-model';
 import { answer, catalog } from './copilot-engine';
+import { converse } from './copilot-conversations';
 import { openScope, resolveFile, snapshot } from './copilot-scope';
 
 const headers = {'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff'};
-const codes = { SESSION:401, FORBIDDEN:403, INVALID:400, UNAVAILABLE:503, LIMIT:429, RATE:429, INPUT:422,
+const codes = { MISSING:404, CONFLICT:409, SESSION:401, FORBIDDEN:403, INVALID:400, UNAVAILABLE:503, LIMIT:429, RATE:429, INPUT:422,
   TOO_LARGE:413, MODEL:502, NETWORK:503 };
 
 export async function copilotRequest(request:Request,fileOnly=false) {
@@ -23,6 +24,19 @@ export async function copilotRequest(request:Request,fileOnly=false) {
     // Recheck the selected private asset after extraction and immediately before use.
     if (input.assetId) await resolveFile(auth,scope,input);
     const enabled=scope.enabled && modelConfigured();
+    if (input.conversation) {
+      const result=await converse(input, operation => auth.supabase.rpc('site_conversations',{
+        p_owner:auth.authority.userId, p_org:scope.org, p_site:scope.projectId, p_input:operation,
+      }), async effective => {
+        check(enabled,'UNAVAILABLE');
+        const records=await snapshot(scope,effective);
+        check(!request.signal.aborted,'NETWORK');
+        const response=await answer(auth.supabase,effective,records,enabled);
+        check(!request.signal.aborted,'NETWORK');
+        return response;
+      });
+      return NextResponse.json(result,{headers});
+    }
     const d=await snapshot(scope,input);
     if (input.task==='catalog') {
       const budget=enabled ? await readBudget(auth.supabase) : undefined;
