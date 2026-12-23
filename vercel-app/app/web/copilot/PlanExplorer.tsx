@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Choice, Lang, PlanPin, Result } from '../../../../lib/copilot/contracts';
-import { comparePlans, featureName, matchesPlanFeature, roomTranslation, type FeatureKind, type LocatedFeature, type MemoryRequest, type PinRoom, type PlanFeature,
+import { sectorSummary, comparePlans, featureName, matchesPlanFeature, roomTranslation, type FeatureKind, type LocatedFeature, type MemoryRequest, type PinRoom, type PlanFeature,
   type PlanScope, type PlanTools, type ReviewAction } from '../../../../lib/copilot/plan-intelligence';
 import { usePlanTools } from '../../../../lib/copilot/usePlanTools';
 import { pinLabels, pinsForPage } from '../../../../lib/copilot/planPinView';
@@ -259,7 +259,7 @@ export function RoomPanel({tools,lang,writable,item,selected,preview,pick,choose
   const number = /^#?\d+$/.test(needle) ? Number(needle.replace('#','')) : undefined;
   const visible = rows.filter(row => (!pending || !row.room) &&
     (!needle || (number !== undefined ? row.pin.number === number :
-      searchText(row.pin.title+' '+(row.room ? name(row.room) : '')).includes(needle))))
+      searchText(row.pin.title+' '+(row.room ? name(row.room) : sectorSummary(row,lang))).includes(needle))))
     .sort((a,b) => Number(!!a.room)-Number(!!b.room) || a.pin.number-b.pin.number);
 
   async function save(action:'link'|'unlink'|'undo') {
@@ -292,7 +292,7 @@ export function RoomPanel({tools,lang,writable,item,selected,preview,pick,choose
           <span>#{row.pin.number} · {row.pin.title}
             <small data-pending={!row.room}>{state(row)}{row.room ? ' · '+name(row.room) : ''}</small>
             {row.suggested && <small>{words.suggested} · {name(row.suggested)}</small>}
-            {!row.candidates.length && row.sector && <small>{row.sector.label}</small>}
+            {!!row.sectors?.length && <small>{sectorSummary(row,lang)}</small>}
           </span>›</button>)}
       </> : <>
         <h3>#{item.pin.number} · {item.pin.title}</h3>
@@ -307,7 +307,8 @@ export function RoomPanel({tools,lang,writable,item,selected,preview,pick,choose
             {name(candidate)}
           </button>)}
         </>}
-        {!item.candidates.length && !item.room && <p>{item.sector ? words.sector : words.noRoom}</p>}
+        {!!item.sectors?.length && <p>{sectorSummary(item,lang)}</p>}
+        {!item.candidates.length && !item.room && <p>{item.sectors?.length ? words.sector : words.noRoom}</p>}
         <small>{editable ? words.privateLink : words.viewOnly}</small>
         {editable && !!item.candidates.length && (!item.manual || (selected && selected.id !== item.room?.id)) &&
           <button type="button" className={styles.bind} disabled={disabled || !selected} onClick={() => void save('link')}>{words.bind}</button>}

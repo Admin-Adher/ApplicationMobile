@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {locateWithPins,pinRange,type PlanFeature,type PlanAnalysis,type PlanMemory,type PlanReview} from '../lib/copilot/plan-intelligence';
+import {suggestZones,sectorSummary,locateWithPins,pinRange,type PlanFeature,type PlanAnalysis,type PlanMemory,type PlanReview} from '../lib/copilot/plan-intelligence';
 import type {Input} from '../lib/copilot/contracts';
 import {readPlanReview} from '../vercel-app/lib/copilot-input';
 import {roomAnswer,spatial,issueRoomAnswers} from '../vercel-app/lib/copilot-spatial';
@@ -66,11 +66,47 @@ describe('Reading near partitions',()=>{
     const found=locateWithPins(sheet,m,[pin]);
     expect(found.features[0].polygon).toEqual(fix.polygon);
     expect(found.pinRooms[0].candidates.map(f=>f.id)).toEqual(['two']);
+    const points=left.polygon!;
+    for(const ring of [points.slice(1).concat(points[0]),points.slice().reverse()]){
+      const equivalent={...left,polygon:ring};
+      expect(locateWithPins({...sheet,features:[equivalent]},m,[pin]).features[0].polygon).toEqual(fix.polygon);
+    }
     const revised={...left,polygon:box(11,21)};
     expect(locateWithPins({...sheet,features:[revised]},m,[pin]).features[0].polygon).toEqual(revised.polygon);
     expect(locateWithPins(sheet,{...m,revisions:[{action:'correct',feature:revised}]},[pin]).features[0].polygon).toEqual(revised.polygon);
     expect(locateWithPins({...sheet,features:[]},m,[pin]).features).toHaveLength(0);
     expect(sheet.features[0].polygon).toEqual(box(10,20.2));
+  });
+  it('guards a relocated room with no original outline by tag, position and absence of geometry',()=>{
+    const tag={...left,polygon:undefined};
+    const fix={...right,id:tag.id,label:tag.label,originalPoint:{x:tag.x,y:tag.y},originalPolygon:[]};
+    const read=(feature:PlanFeature,correction:PlanFeature=fix)=>locateWithPins({...sheet,features:[feature]},
+      {...memory,references:[correction]},[{...pin,x:23}]);
+    expect(read(tag).features).toHaveLength(1);
+    expect(read(tag).pinRooms[0].room).toMatchObject({x:23,label:tag.label});
+    for(const stale of [left,{...tag,x:13},{...tag,label:'OTHER'}])expect(read(stale).pinRooms[0].room).toBeUndefined();
+    expect(read(tag,{...fix,originalPoint:undefined}).features[0].polygon).toBeUndefined();
+    expect(read(tag,{...fix,x:4}).features[0].polygon).toBeUndefined();
+  });
+  it('keeps neighbouring and inferred zones tentative in the list and the answer',()=>{
+    const areas=[left,right].map(f=>({...f,candidate:true as const,reference:'axes',inferred:true as const}));
+    const m={...memory,references:areas};
+    const blank={...sheet,features:[]};
+    const [row,exact]=locateWithPins(blank,m,[pin,{...pin,x:20.1}]).pinRooms;
+    expect(row.room).toBeUndefined();
+    expect(row.candidates).toHaveLength(0);
+    expect(row.sector).toBeUndefined();
+    expect(row.sectors?.map(s=>s.id)).toEqual(['one','two']);
+    expect(suggestZones(blank,m,[],[pin],'fr').map(a=>a.pins)).toEqual([[31],[31]]);
+    const answer=roomAnswer(req,row,[]);
+    expect(answer.reliability).toBe('ambiguous');
+    expect(answer.text).toContain('Zones possibles');
+    expect(answer.text).toContain(left.label+' / '+right.label);
+    expect(exact.sector?.id).toBe(left.id);
+    expect(sectorSummary(exact,'en')).toContain('Inferred use');
+    expect(exact.room).toBeUndefined();
+    const reviewed={...m,revisions:[{action:'reject' as const,feature:left}]};
+    expect(locateWithPins(blank,reviewed,[pin]).pinRooms[0].sector?.id).toBe(right.id);
   });
   it('only accepts scoped links and strips client-supplied feature content and notes',async()=>{
     const scope={lang:'fr',projectId:'site',planId:'p',assetId:'asset',page:1,pinLinks:true};

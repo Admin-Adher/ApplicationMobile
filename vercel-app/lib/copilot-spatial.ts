@@ -1,5 +1,5 @@
 import type { Input,Result,PlanPin } from '../../lib/copilot/contracts';
-import { locateWithPins,roomTranslation,type PinRoom,type PlanMemory,type Point,type PlanFeature } from '../../lib/copilot/plan-intelligence';
+import { sectorSummary,locateWithPins,roomTranslation,type PinRoom,type PlanMemory,type Point,type PlanFeature } from '../../lib/copilot/plan-intelligence';
 import { fold,terms,relevance } from '../../lib/copilot/retrieval';
 import { issueNumbers } from './copilot-plan';
 import { say } from './copilot-evidence';
@@ -167,11 +167,12 @@ export function roomAnswer(input:Input,entry:PinRoom,source:Result['sources']):R
   const name=(f:PlanFeature)=>[roomTranslation(f,input.lang),f.label].filter(Boolean).join(' · ');
   const prefix=t('Réserve','Issue','Incidencia')+' #'+pin.number+' · ';
   const label=room?name(room):t('Pièce à vérifier','Room to check','Estancia por verificar');
+  const areas=sectorSummary(entry,input.lang);
   const message=manual?t('Vous avez confirmé cette pièce.','You confirmed this room.','Confirmaste esta estancia.')
     :room?room.reference?t('Le contour provient du plan de détail. Vérifiez les limites sur place.','The outline is projected from the detail drawing. Check boundaries on site.','El contorno procede del plano de detalle. Verifica los límites en obra.')
     :t('La position enregistrée est à l’intérieur du contour estimé.','The stored position is inside the estimated outline.','La posición registrada está dentro del contorno estimado.')
-    :candidates.length?t('Le repère est proche d’une limite ou de plusieurs pièces. Vérifiez les contours voisins.','The pin is near a boundary or multiple rooms. Check nearby outlines.','El marcador está cerca de un límite o de varias estancias. Verifica los contornos cercanos.')+' '+candidates.slice(0,4).map(name).join(' / ')
-    :entry.sector?entry.sector.label
+    :candidates.length?t('Le repère est proche d’une limite ou de plusieurs pièces. Vérifiez les contours voisins.','The pin is near a boundary or multiple rooms. Check nearby outlines.','El marcador está cerca de un límite o de varias estancias. Verifica los contornos cercanos.')+' '+candidates.slice(0,4).map(name).join(' / ')+(areas?'\n'+areas:'')
+    :areas?areas
     :t('Aucun contour de pièce fiable à cet endroit.','No reliable room outline at this location.','No hay un contorno de estancia fiable en este punto.');
   return {text:prefix+label+'\n'+message,mode:'rules',sources:source,
     reliability:manual?'anchored':room?'review':'ambiguous',

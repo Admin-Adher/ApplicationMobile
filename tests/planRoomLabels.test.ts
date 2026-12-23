@@ -62,6 +62,34 @@ describe('Room tags in construction drawings',()=>{
     const shifted=[text('CUARTO',120,118),text('B34',120,130)];
     expect(extractPlan(view,shifted,form).features[0]).toMatchObject({x:12,y:42});
   });
+  it('follows lateral leaders on either side of a numbered label, including an elbow in either order',()=>{
+    const lateral=[0,100,300,1,160,300];
+    const leg=[0,100,300,1,100,260];
+    const end=[0,100,260,1,160,260];
+    function read(y:number,paths:number[][]) {
+      const rows=[text('CUARTO',187.5,y-6),text('B34',187.5,y+6)];
+      return extractPlan(view,rows,{fnArray:[91,...paths.map(()=>91)],
+        argsArray:[[23,[disc]],...paths.map(p=>[20,[p]])]}).features[0];
+    }
+    expect(read(200,[lateral])).toMatchObject({x:10,y:40});
+    expect(read(240,[leg,end])).toMatchObject({x:10,y:40});
+    expect(read(240,[end,leg])).toMatchObject({x:10,y:40});
+    expect(read(240,[leg])).toMatchObject({x:18.75});
+    expect(read(210,[lateral])).toMatchObject({x:18.75});
+    expect(read(240,[leg,end,end])).toMatchObject({x:18.75});
+    const rows=[text('CUARTO',42.5,194),text('B34',42.5,206)];
+    const mirror={fnArray:[91,91],argsArray:[[23,[disc]],[20,[[0,100,300,1,70,300]]]]};
+    expect(extractPlan(view,rows,mirror).features[0]).toMatchObject({x:10,y:40});
+  });
+  it('uses the printed area under the code and preserves text and correction IDs',()=>{
+    const rows=[text('16 m²',100,132),...labels];
+    const ops={fnArray:[91,91],argsArray:[[23,[disc]],[20,[[0,100,300,1,100,362]]]]};
+    const original=extractPlan(view,rows,empty);
+    const page=extractPlan(view,rows,ops);
+    expect(page.features[0]).toMatchObject({id:original.features[0].id,x:10,y:40});
+    expect(page.lines).toEqual(original.lines);
+    expect(extractPlan(view,labels,ops).features[0]).toEqual(tag(empty));
+  });
   it('does not follow orphan lines, disconnected dots, hollow circles or ambiguous anchors',()=>{
     const source=tag(empty);
     expect(tag({fnArray:[91],argsArray:[[20,[leader]]]})).toEqual(source);

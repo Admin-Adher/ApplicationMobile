@@ -1,7 +1,7 @@
 import type { PlanFeature, Point } from './plan-intelligence';
 
 export type SheetPixels = {width:number;height:number;pixels:Uint32Array};
-export type Anchor = {feature:PlanFeature; w:number; h:number; u:number; v:number; leader?:{from:Point;to:Point}};
+export type Anchor = {feature:PlanFeature; w:number; h:number; u:number; v:number; leader?:{from:Point;to:Point;elbow?:Point}};
 
 const percent = (n:number,extent:number) => Math.round(n*100000/extent)/1000;
 const point = (r:SheetPixels,x:number,y:number) => ({x:percent(x,r.width),y:percent(y,r.height)});
@@ -19,12 +19,10 @@ export function wallMask({width:w,height:h,pixels}:SheetPixels, threshold=155,
     // the stroke parallel to the leader, preserving orthogonal crossings,
     // the original raster, and the measurements of other feature types.
     const skip=new Map<number,Uint8Array>();
-    for(const {leader} of rooms) {
-      if(!leader) continue;
-      const {from,to}=leader;
+    function omitLeg(from:Point,to:Point) {
       const x=dx===1?'x':'y', y=dx===1?'y':'x';
       const row=to[y]*rows/100;
-      if(Math.abs(row-from[y]*rows/100)>1) continue;
+      if(Math.abs(row-from[y]*rows/100)>1)return;
       const low=Math.floor(Math.min(from[x],to[x])*cols/100)-2;
       const high=Math.ceil(Math.max(from[x],to[x])*cols/100)+2;
       for(let j=Math.floor(row)-1;j<=Math.floor(row)+1;j++) {
@@ -32,6 +30,12 @@ export function wallMask({width:w,height:h,pixels}:SheetPixels, threshold=155,
         excluded.fill(1,Math.max(0,low),Math.min(cols,high));
         skip.set(j,excluded);
       }
+    }
+    for(const {leader} of rooms) {
+      if(!leader) continue;
+      const {from,to,elbow}=leader;
+      if(elbow)omitLeg(from,elbow);
+      omitLeg(elbow??from,to);
     }
     const thickness=Math.min(12,Math.max(4,Math.round(gap*.5)));
     function paired(row:number,left:number,right:number) {

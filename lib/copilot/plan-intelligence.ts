@@ -5,6 +5,8 @@ export type FeatureKind = 'room'|'equipment'|'network'|'symbol'|'note'|'label';
 export type PlanFeature = Point & {
   id:string; label:string; kind:FeatureKind;
   polygon?:Point[]; // room contour or network polyline
+  originalPoint?:Point; // guards re-centred labels, including those without a contour
+  inferred?:true; // function hypothesized from the drawing, never a printed name
   originalPolygon?:Point[]; // verified same-sheet adjustment, server only
   axis?:true; // aligned grid bubble
   reference?:string; // server-only overlay, never a printed label
@@ -27,7 +29,7 @@ export type MemoryRequest = (scope:PlanScope,signal:AbortSignal,change?:{version
 export type LocatedFeature = PlanFeature & { pins:number[]; area?:number; length?:number; room?:string };
 export type PinRoom = {
   pin:PlanPin; room?:LocatedFeature; manual:boolean; candidates:LocatedFeature[];
-  suggested?:LocatedFeature; sector?:LocatedFeature;
+  suggested?:LocatedFeature; sector?:LocatedFeature; sectors?:LocatedFeature[];
 };
 export type PlanTools = {
   pinRooms?:PinRoom[]; bindPin?:(pin:PlanPin,room?:LocatedFeature)=>Promise<boolean>;
@@ -75,6 +77,24 @@ export function pinRange(pin:Point){
   return Number.isInteger(pin.x)&&Number.isInteger(pin.y) ? .5 : .0005;
 }
 
+// Registered areas can touch at partitions. A personal change always
+// takes precedence, including dismissal of an unnamed area.
+function pendingAreas(memory:PlanMemory,features:LocatedFeature[]) {
+  const changed=new Set(memory.revisions.filter(r=>!r.pin).map(r=>r.feature.id));
+  const edits=features.filter(f=>f.confirmed && f.kind==='room' && f.polygon?.length);
+  return (memory.references??[]).filter(f=>f.candidate && f.polygon && f.polygon.length>=3 &&
+    !changed.has(f.id) && !edits.some(other=>overlaps(other.polygon!,f.polygon!)));
+}
+
+export function sectorSummary(item:PinRoom,lang:Lang){
+  const areas=item.sectors??(item.sector?[item.sector]:[]);
+  if(!areas.length)return '';
+  const variants=areas.length>1 ? ['Zones possibles','Possible areas','Zonas posibles']
+    :areas[0].inferred ? ['Usage supposé','Inferred use','Uso supuesto']
+    :['Zone à vérifier','Area to check','Zona por verificar'];
+  return variants[lang==='fr'?0:lang==='en'?1:2]+' · '+areas.map(f=>f.label).join(' / ');
+}
+
 // Pin decisions are separate from room corrections. Never transfer one
 // to a reused number, a moved pin or a room subsequently redrawn.
 export function roomMembership(features:LocatedFeature[],memory:PlanMemory,pins:PlanPin[],aspect=1):PinRoom[]{
@@ -96,8 +116,7 @@ export function roomMembership(features:LocatedFeature[],memory:PlanMemory,pins:
     }
     return d;
   };
-  const sectors=memory.references?.filter(f=>f.candidate&&f.polygon &&
-    !memory.revisions.some(r=>!r.pin&&r.feature.id===f.id))??[];
+  const areas=pendingAreas(memory,features);
   return pins.map(pin=>{
     const candidates:LocatedFeature[]=[],centers:LocatedFeature[]=[];
     const near=new Map<LocatedFeature,number>();
@@ -128,14 +147,29 @@ export function roomMembership(features:LocatedFeature[],memory:PlanMemory,pins:
     const clear=one && clearOfWall(pin,one.polygon!,margin(one)) &&
       !candidates.some(f=>f!==one && (!one.confirmed||f.confirmed) &&
         (centers.includes(f)||!clearOfWall(pin,f.polygon!,margin(f))));
-    const nearby=candidates.length?[]:sectors.filter(f=>contains(pin,f.polygon!));
-    const sector=nearby.length===1?{...nearby[0],pins:[pin.number]}:undefined;
-    return {pin,sector,room:clear?one:undefined,suggested:clear?undefined:one,manual:false,candidates};
+    // A rounded position may straddle more than one area even if its
+    // displayed centre lies squarely in one of them. Do not select a winner.
+    const sectors=clear?[]:areas.filter(f=>contains(pin,f.polygon!)||!clearOfWall(pin,f.polygon!,range))
+      .map(f=>({...f,pins:[pin.number]}));
+    const sector=sectors.length===1?sectors[0]:undefined;
+    return {pin,sector,sectors,room:clear?one:undefined,suggested:clear?undefined:one,manual:false,candidates};
   });
 }
 
 export function locate(analysis:PlanAnalysis,memory:PlanMemory,pins:PlanPin[]):LocatedFeature[]{
   return locateWithPins(analysis,memory,pins).features;
+}
+
+// A closed path can be emitted from any vertex and in either winding.
+// Never accept a shifted wall, removed corner or changed vertex count.
+function sameRing(points:Point[],original:Point[]){
+  if(points.length!==original.length)return false;
+  if(!points.length)return true;
+  const n=points.length;
+  const same=(a:Point,b:Point)=>Math.abs(a.x-b.x)<.00001 && Math.abs(a.y-b.y)<.00001;
+  return original.some((start,k)=>same(points[0],start) &&
+    (points.every((p,i)=>same(p,original[(k+i)%n])) ||
+     points.every((p,i)=>same(p,original[(k+n-i)%n]))));
 }
 
 // A geometric correction on the same asset must match the original label,
@@ -147,10 +181,16 @@ function sheetFeatures(analysis:PlanAnalysis,memory:PlanMemory){
   const features=analysis.features.map(f=>{
     const fix=corrections.get(f.id);
     const original=fix?.originalPolygon;
-    if(!fix||!original||!fix.polygon||f.kind!=='room'||f.label!==fix.label||
-       !f.polygon||f.polygon.length!==original.length)return f;
-    if(!f.polygon.every((p,i)=>Math.abs(p.x-original[i].x)<.00001 && Math.abs(p.y-original[i].y)<.00001))return f;
-    return {...f,polygon:fix.polygon};
+    const points=f.polygon??[];
+    if(!fix||!original||fix.candidate||f.kind!=='room'||fix.kind!==f.kind||f.label!==fix.label||
+       points.length!==original.length)return f;
+    const source=fix.originalPoint;
+    if(!source&&(!original.length||!fix.polygon))return f;
+    if(source&&(source.x!==f.x||source.y!==f.y))return f;
+    if(!sameRing(points,original))return f;
+    if(!source)return {...f,polygon:fix.polygon};
+    if(fix.polygon && (fix.polygon.length<3||!contains(fix,fix.polygon)))return f;
+    return {...f,x:fix.x,y:fix.y,polygon:fix.polygon};
   });
   return [...features,...overlays.filter(f=>!f.candidate&&!f.originalPolygon)];
 }
@@ -259,15 +299,15 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
   const rooms=features.filter(f=>f.kind==='room');
   const suggestions:LocatedFeature[]=[];
   const prefix=lang==='fr'?'Zone à nommer':lang==='en'?'Unnamed area':'Zona sin nombre';
-  function add(feature:PlanFeature) {
+  function add(feature:PlanFeature,registered=false) {
     const poly=feature.polygon!;
-    if(seen.has(feature.id)||rooms.some(f=>f.polygon?overlaps(poly,f.polygon):contains(f,poly))||
-       suggestions.some(f=>overlaps(poly,f.polygon!)))return;
-    const inside=pins.filter(p=>contains(p,poly));
+    if(seen.has(feature.id)||(!registered&&(rooms.some(f=>f.polygon?overlaps(poly,f.polygon):contains(f,poly))||
+       suggestions.some(f=>overlaps(poly,f.polygon!)))))return;
+    const inside=pins.filter(p=>contains(p,poly)||(registered&&!clearOfWall(p,poly,pinRange(p))));
     if(!feature.reference&&!inside.length)return;
     suggestions.push({...feature,candidate:true,pins:inside.map(p=>p.number)});
   }
-  for(const f of memory.references||[])if(f.candidate&&f.polygon)add(f);
+  for(const f of pendingAreas(memory,features))add(f,true);
   for(const polygon of analysis.zones||[]){
     if(polygon.length<3)continue;
     const pin=pins.find(p=>contains(p,polygon));

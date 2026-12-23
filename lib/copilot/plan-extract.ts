@@ -98,7 +98,7 @@ function prose(labels:Label[],i:number,name:string) {
 
 type Pos={x:number;y:number};
 type Dot=Pos&{r:number;op:number};
-type Leader={dot:Dot;tail:Pos};
+type Leader={dot:Dot;tail:Pos;elbow?:Pos};
 
 export function isPlanCallout(value:string) {
   return /^(?:\d{1,4}(?:[.,]\d{1,2})?[a-z]?|[a-z]{1,2}(?:[.,]?\d{1,3})?)$/i.test(value.trim());
@@ -185,6 +185,10 @@ function markAxes(bubbles:Bubble[]) {
 function roomLeaders(view:View,ops:Operators):Leader[] {
   const {fnArray,argsArray}=ops;
   const leaders:Leader[]=[], recent:Dot[]=[];
+  // Some CAD exporters draw the tail before the leg attached to the dot.
+  // Collect a bounded neighbourhood on either side of the first segment.
+  type Leg={from:Pos;to:Pos;op:number};
+  const nearby:Leg[]=[];
   let m=view.transform, stroke=true, fill=true, visible=true;
   const stack:{m:number[];stroke:boolean;fill:boolean;visible:boolean}[]=[];
   const extent=Math.max(view.width,view.height);
@@ -224,36 +228,69 @@ function roomLeaders(view:View,ops:Operators):Leader[] {
         // PDF drafting exports usually draw the endpoint, its outline and
         // then the extension. Keep the matching window and work bounded.
         const first=at(1),last=at(4);
+        if(nearby.length===12)nearby.shift();
+        const leg={from:first,to:last,op:i};
+        nearby.push(leg);
+        const extend=(dot:Dot,elbow:Pos,next:Leg)=>{
+          if(Math.abs(dot.op-next.op)>75||leaders.length>=2048)return;
+          const touches=(p:Pos)=>Math.hypot(p.x-elbow.x,p.y-elbow.y)<dot.r*.22;
+          const tail=touches(next.from)?next.to:touches(next.to)?next.from:undefined;
+          if(!tail)return;
+          const ax=tail.x-elbow.x,ay=tail.y-elbow.y,bx=dot.x-elbow.x,by=dot.y-elbow.y;
+          const firstLength=Math.hypot(ax,ay),secondLength=Math.hypot(bx,by);
+          if(firstLength>dot.r*2 && secondLength>dot.r*2 &&
+             Math.abs(ax*bx+ay*by)<.035*firstLength*secondLength)
+            leaders.push({dot,elbow,tail});
+        };
+        for(let j=leaders.length-1;j>=0&&j>=leaders.length-12;j--){
+          const prev=leaders[j];
+          if(!prev.elbow)extend(prev.dot,prev.tail,leg);
+        }
         for(const dot of recent) {
           if(i-dot.op>300)continue;
           const tail=Math.hypot(first.x-dot.x,first.y-dot.y)<.2*dot.r?last:
             Math.hypot(last.x-dot.x,last.y-dot.y)<.2*dot.r?first:undefined;
-          if(!tail||Math.hypot(dot.x-tail.x,dot.y-tail.y)<dot.r*7)continue;
+          if(!tail||Math.hypot(dot.x-tail.x,dot.y-tail.y)<dot.r*3)continue;
+          for(const next of nearby)if(next!==leg&&next.op>dot.op)extend(dot,tail,next);
           if(leaders.length>=2048)return [];
           leaders.push({dot,tail});
         }
       }
     }
   }
-  return leaders;
+  // The elbow itself must not compete with the true end of the callout.
+  const bent=new Set(leaders.filter(l=>l.elbow).map(l=>l.dot));
+  return leaders.filter(l=>l.elbow || (!bent.has(l.dot) &&
+    Math.hypot(l.dot.x-l.tail.x,l.dot.y-l.tail.y)>=l.dot.r*5));
 }
 
-// Match only a straight, centred extension of the *same* stack. An
-// ambiguous tag keeps its original location for the user to review.
-function roomLeader(top:Label,bottom:Label,leaders:Leader[]) {
-  let target:Leader|undefined;
+// Offsets are measured in units of printed character height, in the
+// label's own coordinate system. Score the attachment to the text box,
+// not the distance to the room (a leader may cross several partitions).
+function roomLeader(rows:Label[],leaders:Leader[]) {
+  const top=rows[0],bottom=rows[rows.length-1];
   const {u,v,h}=top;
-  for(const {dot,tail} of leaders) {
+  const halfWidth=Math.max(2.75,...rows.map(row=>row.w/(2*h)));
+  const span=((bottom.y-top.y)*u-(bottom.x-top.x)*v)/h;
+  let target:Leader|undefined;
+  for(const entry of leaders) {
+    const {dot,tail,elbow}=entry;
     if(dot.r<h*.12||dot.r>h*.55)continue;
-    const dx=dot.x-tail.x,dy=dot.y-tail.y;
-    if(Math.abs(dx*u+dy*v)>h*.6)continue;
-    const sign=dy*u-dx*v>0?1:-1;
-    const start=sign>0?bottom:top;
-    const x=tail.x-start.x,y=tail.y-start.y;
-    const gap=sign*(y*u-x*v);
-    if(gap<h*.3||gap>h*1.65||Math.abs(x*u+y*v)>h*.55)continue;
+    const leg=elbow??dot;
+    const dx=leg.x-tail.x,dy=leg.y-tail.y;
+    const across=dx*u+dy*v,along=dy*u-dx*v;
+    const lateral=Math.abs(across)>Math.abs(along);
+    if(Math.min(Math.abs(across),Math.abs(along))>.3*Math.hypot(dx,dy))continue;
+    const x=tail.x-top.x,y=tail.y-top.y;
+    const a=(x*u+y*v)/h,b=(y*u-x*v)/h;
+    const error=lateral?Math.abs(a*Math.sign(across)-halfWidth):Math.abs((along>0?b-span:-b)-.65);
+    const offset=lateral?Math.abs(b-span/2):Math.abs(a);
+    // Frozen two-variable logistic fit on annotated PDF leader pairs.
+    // Conservative logit cut-off. Never resolve competing dots by score.
+    const score=7.1051-4.0155*error-2.7369*offset;
+    if(!(score>=5.29) || offset>.35 || error>.36)continue;
     if(target)return;
-    target={dot,tail};
+    target=entry;
   }
   return target;
 }
@@ -298,7 +335,8 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
       const {u,v,w,h}=p as Label;
       const scale=raster.width/view.width;
       const anchor:Anchor={feature,u,v,w:w*scale,h:h*scale};
-      if(leader)anchor.leader={from:coords(leader.tail.x,leader.tail.y),to:{x,y}};
+      if(leader)anchor.leader={from:coords(leader.tail.x,leader.tail.y),to:{x,y},
+        elbow:leader.elbow&&coords(leader.elbow.x,leader.elbow.y)};
       anchors.push(anchor);
     }
     return feature;
@@ -331,7 +369,11 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
           (tag.numbered && (codedRoom.test(text) || tag.area) && !/\s\d+\.\d+$/.test(tag.label) && !prose(labels,i,tag.label)) ||
           (tag.numbered && i>0 && printedArea.test(labels[i-1].text) && stacked(labels[tag.end],labels[i-1]))) {
         if(tag.numbered&&operators&&!leaders)leaders=roomLeaders(view,operators);
-        const leader=tag.numbered&&leaders?.length?roomLeader(p,labels[tag.end],leaders):undefined;
+        const rows=labels.slice(i,tag.end+1);
+        if(tag.area)rows.push(labels[i-2],labels[i-1]);
+        else if(i>0&&printedArea.test(labels[i-1].text)&&stacked(labels[tag.end],labels[i-1]))
+          rows.push(labels[i-1]);
+        const leader=tag.numbered&&leaders?.length?roomLeader(rows,leaders):undefined;
         add('room',tag.label,p,leader);
         i=tag.end;
       }
