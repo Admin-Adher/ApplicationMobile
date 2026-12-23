@@ -37,7 +37,7 @@ describe('Choosing the plan and pin', () => {
   it('validates only the point on the visible plan and accepts the map edges', () => {
     const user = { canCreate: true, canEdit: false };
     const point = { planId: 'A', x: 0, y: 99.8 };
-    expect(confirmedPoint(point, 'A', true, user, false)).toEqual({ planId: 'A', x: 0, y: 100 });
+    expect(confirmedPoint(point, 'A', true, user, false)).toEqual(point);
     expect(confirmedPoint(point, 'B', true, user, false)).toBeNull();
     expect(confirmedPoint(null, 'A', true, user, false)).toBeNull();
     for (const x of [NaN, Infinity, -1, 101]) {

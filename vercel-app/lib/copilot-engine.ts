@@ -6,7 +6,7 @@ import { siteBrief } from './copilot-summary';
 import { check, civilDay } from './copilot-input';
 import { type ModelResult, ModelError, runModel } from './copilot-model';
 import type { Row, Snapshot } from './copilot-data';
-import { ground,spatial } from './copilot-spatial';
+import { ground,roomAnswer,spatial } from './copilot-spatial';
 import type { PlanMemory } from '../../lib/copilot/plan-intelligence';
 import { previewPins,planEvidence, type PlanSource } from './copilot-plan';
 
@@ -237,6 +237,10 @@ export async function answer(admin:SupabaseClient, input:Input, d:Snapshot, enab
   const today=input.today || new Date().toISOString().slice(0,10);
   const data=related(d,input,today);
   const page=task==='plan'&&input.analysis?spatial(input,memory,input.pageCount===1?previewPins(d.reserves,input.planId!).planPins:[]):undefined;
+  if(page?.specific){
+    const pin=page.specific.pin;
+    return roomAnswer(input,page.specific,data.sources.filter(s=>s.kind==='plan'||s.reserveNumber===pin.number));
+  }
   const packed=packEvidence(page?{...data,extra:{...data.extra,...page.geometry},
     sources:data.sources.map(s=>s.kind==='plan'&&page.excerpt?{...s,detail:page.excerpt}:s)}:data,today,d.site.name);
   const t=(fr:string,en:string,es:string)=>say(lang,fr,en,es);

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Choice, Lang, PlanPin, Result } from '../../../../lib/copilot/contracts';
-import { comparePlans, featureName, matchesPlanFeature, roomTranslation, type FeatureKind, type MemoryRequest, type PlanFeature,
+import { comparePlans, featureName, matchesPlanFeature, roomTranslation, type FeatureKind, type LocatedFeature, type MemoryRequest, type PinRoom, type PlanFeature,
   type PlanScope, type PlanTools, type ReviewAction } from '../../../../lib/copilot/plan-intelligence';
 import { usePlanTools } from '../../../../lib/copilot/usePlanTools';
 import { pinLabels, pinsForPage } from '../../../../lib/copilot/planPinView';
@@ -15,6 +15,30 @@ import styles from './PlanReader.module.css';
 export function planLabels(lang:Lang) {
   const l = (fr:string,en:string,es:string) => local(lang,[fr,en,es]);
   return {
+    byRoom:l('Réserves par pièce','Issues by room','Incidencias por estancia'),
+    pending:l('À vérifier','To check','Por verificar'),
+    manual:l('Lien manuel','Manual link','Vínculo manual'),
+    auto:l('Automatique','Automatic','Automático'),
+    suggested:l('Suggestion','Suggestion','Sugerencia'),
+    issueSearch:l('N° ou titre de la réserve','Issue number or title','Número o título de la incidencia'),
+    privateLink:l('Vos liens sont personnels. Le repère et son numéro restent inchangés.',
+      'Your links are private. The marker and its number stay unchanged.',
+      'Tus vínculos son personales. El marcador y su número no cambian.'),
+    margin:l('Le cadre bleu indique la marge d’incertitude du repère.',
+      'The blue box shows the marker’s position uncertainty.',
+      'El recuadro azul indica el margen de incertidumbre del marcador.'),
+    orange:l('Contour orange','Orange outline','Contorno naranja'),
+    sector:l('Zone indicative. Nommez cette zone dans « Éléments » avant de rattacher une réserve.',
+      'Approximate area. Name this area in Elements before linking an issue.',
+      'Zona orientativa. Nómbrala en Elementos antes de vincular una incidencia.'),
+    nearby:l('Choisir une pièce voisine','Choose a nearby room','Elegir una estancia cercana'),
+    bind:l('Rattacher à cette pièce','Link to this room','Vincular a esta estancia'),
+    unbind:l('Retirer le lien manuel','Remove manual link','Quitar el vínculo manual'),
+    skip:l('Laisser en attente','Leave pending','Dejar pendiente'),
+    noRoom:l('Aucune pièce voisine avec un contour. Vérifiez ou nommez une zone dans les éléments du plan.',
+      'No nearby room has an outline. Check or name an area in the plan elements.',
+      'No hay estancias cercanas con contorno. Verifica o nombra una zona en los elementos del plano.'),
+    viewOnly:l('Consultation uniquement pour cette réserve.','This issue is read-only.','Esta incidencia es de solo lectura.'),
     zone: l('Zone à vérifier', 'Area to check', 'Zona por verificar'),
     nameZone: l('Nommer la zone', 'Name this area', 'Nombrar la zona'),
     axis: l('Axe', 'Grid line', 'Eje'),
@@ -84,6 +108,7 @@ type ExplorerProps = {
   lang:Lang; tools:PlanTools; writable:boolean; pins:PlanPin[]; focusPin(pin:PlanPin):void; partial?:boolean;
   target?:PlanFeature; show(value?:PlanFeature):void; draft?:DraftFeature; edit(value?:DraftFeature):void;
   ask?:(question:string)=>void;
+  openRooms():void;
 };
 
 function Editor({lang,draft,edit,save,disabled}:{
@@ -121,7 +146,7 @@ function Editor({lang,draft,edit,save,disabled}:{
   </fieldset>;
 }
 
-export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,draft,edit,ask}:ExplorerProps) {
+export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,draft,edit,ask,openRooms}:ExplorerProps) {
   const words = planLabels(lang);
   const labels = pinLabels(lang);
   const [kind,setKind] = useState<FeatureKind|''|'axis'|'zone'>('');
@@ -180,6 +205,10 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
       {!selected.candidate && <button type="button" disabled={!ask || tools.busy} onClick={() => ask?.(words.ask+' · '+selected.label+
         ' ('+selected.x.toFixed(1)+' %, '+selected.y.toFixed(1)+' %)')}>{words.ask}</button>}
     </> : <>
+      {!!tools.pinRooms?.length && <button type="button" className={styles.byRoom} disabled={disabled} onClick={openRooms}>
+        <strong>{words.byRoom}</strong>
+        <span>{words.pending} · {tools.pinRooms.filter(item => !item.room).length}</span>
+      </button>}
       <div className={styles.actions}>
         <select aria-label={words.kind} value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
           <option value="">{words.all} · {features.length}</option>
@@ -207,6 +236,85 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
         <small>{[typeName(item),roomTranslation(item,lang),item.reference && !item.candidate && words.projected+' '+item.reference,item.room,item.pins.length && labels.count(item.pins.length),
           item.kind === 'symbol' && Math.round(item.x)+' %, '+Math.round(item.y)+' %'].filter(Boolean).join(' · ')}</small>
       </span>›</button>)}
+  </section>;
+}
+
+type RoomPanelProps = Pick<ExplorerProps,'tools'|'writable'|'lang'> & {
+  item?:PinRoom; selected?:LocatedFeature; preview?:LocatedFeature;
+  pick(number?:number):void; choose(id:string):void; changed():void;
+};
+
+export function RoomPanel({tools,lang,writable,item,selected,preview,pick,choose,changed}:RoomPanelProps) {
+  const words = planLabels(lang);
+  const labels = pinLabels(lang);
+  const [query,setQuery] = useState('');
+  const [pending,setPending] = useState(false);
+  const [saved,setSaved] = useState(false);
+  const rows = tools.pinRooms ?? [];
+  const name = (room:LocatedFeature) => [room.label,roomTranslation(room,lang)].filter(Boolean).join(' · ');
+  const state = (row:PinRoom) => !row.room ? words.pending : row.manual ? words.manual : words.auto;
+  const editable = writable && !!tools.bindPin && !!item?.pin.id;
+  const disabled = !tools.ready || tools.busy || !!tools.error;
+  const needle = searchText(query.trim());
+  const number = /^#?\d+$/.test(needle) ? Number(needle.replace('#','')) : undefined;
+  const visible = rows.filter(row => (!pending || !row.room) &&
+    (!needle || (number !== undefined ? row.pin.number === number :
+      searchText(row.pin.title+' '+(row.room ? name(row.room) : '')).includes(needle))))
+    .sort((a,b) => Number(!!a.room)-Number(!!b.room) || a.pin.number-b.pin.number);
+
+  async function save(action:'link'|'unlink'|'undo') {
+    if (disabled || !writable) return;
+    if (action !== 'undo' && (!editable || !item || (action === 'link' ? !selected : !item.manual))) return;
+    setSaved(false);
+    const ok = action === 'undo'
+      ? await tools.save({action,feature:{id:'undo',label:'undo',kind:'label',x:0,y:0}})
+      : item && await tools.bindPin?.(item.pin,action === 'link' ? selected : undefined);
+    if (ok) { changed(); setSaved(true); }
+  }
+  return <section className={styles.explorer} aria-label={words.byRoom}>
+    <MemoryStatus tools={tools} lang={lang}/>
+    {tools.ready && !tools.error && <>
+      {saved && <small role="status">{words.saved}</small>}
+      {!item ? <>
+        <input type="search" value={query} onChange={event => setQuery(event.target.value)}
+          aria-label={words.issueSearch} placeholder={words.issueSearch}/>
+        <div className={styles.actions}>
+          <button type="button" aria-pressed={!pending} onClick={() => setPending(false)}>{words.all} · {rows.length}</button>
+          <button type="button" aria-pressed={pending} onClick={() => setPending(!pending)}>
+            {words.pending} · {rows.filter(row => !row.room).length}
+          </button>
+        </div>
+        <small>{words.privateLink}</small>
+        {!visible.length && <p>{words.empty}</p>}
+        {visible.map(row => <button key={row.pin.number} type="button" className={styles.item} disabled={disabled}
+          aria-label={[labels.label(row.pin),state(row),row.room && name(row.room)].filter(Boolean).join(' · ')}
+          onClick={() => {setSaved(false);pick(row.pin.number);}}>
+          <span>#{row.pin.number} · {row.pin.title}
+            <small data-pending={!row.room}>{state(row)}{row.room ? ' · '+name(row.room) : ''}</small>
+            {row.suggested && <small>{words.suggested} · {name(row.suggested)}</small>}
+            {!row.candidates.length && row.sector && <small>{row.sector.label}</small>}
+          </span>›</button>)}
+      </> : <>
+        <h3>#{item.pin.number} · {item.pin.title}</h3>
+        <strong data-pending={!item.room} aria-live="polite">{state(item)}{item.room ? ' · '+name(item.room) : ''}</strong>
+        {editable && item.manual && <button type="button" disabled={disabled} onClick={() => void save('unlink')}>{words.unbind}</button>}
+        <small>{words.margin}</small>
+        {preview && <small className={styles.orange} aria-live="polite">{words.orange} · {name(preview)}</small>}
+        {!!item.candidates.length && <>
+          <strong>{words.nearby}</strong>
+          {item.candidates.map(candidate => <button type="button" key={candidate.id} className={styles.candidate}
+            aria-pressed={selected?.id === candidate.id} disabled={disabled} onClick={() => {setSaved(false);choose(candidate.id);}}>
+            {name(candidate)}
+          </button>)}
+        </>}
+        {!item.candidates.length && !item.room && <p>{item.sector ? words.sector : words.noRoom}</p>}
+        <small>{editable ? words.privateLink : words.viewOnly}</small>
+        {editable && !!item.candidates.length && (!item.manual || (selected && selected.id !== item.room?.id)) &&
+          <button type="button" className={styles.bind} disabled={disabled || !selected} onClick={() => void save('link')}>{words.bind}</button>}
+        {!item.room && <button type="button" disabled={disabled} onClick={() => {setSaved(false);pick();}}>{words.skip}</button>}
+      </>}
+      {writable && tools.canUndo && <button type="button" disabled={disabled} onClick={() => void save('undo')}>↶ {words.undo}</button>}
+    </>}
   </section>;
 }
 

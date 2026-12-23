@@ -22,6 +22,7 @@ const row: LocalRecording = {
 
 describe('Inspection video on mobile', () => {
   it('pins each zone from its timestamp, keeping only changes inside the recording', () => {
+    assert.deepEqual(row.start.zones[0], { x: 12.345, y: 90, at: 0, label: '' });
     assert.deepEqual(row.start.zones[1], { x: 93, y: 46, at: 22, label: 'Local 4' });
     assert.equal(zonesForClip(row.start.zones, 24).length, 2);
     assert.equal(zonesForClip(row.start.zones, 22).length, 1);

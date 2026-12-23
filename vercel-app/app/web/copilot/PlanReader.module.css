@@ -287,6 +287,32 @@
 }
 .reader .explorer button.item:hover { background: #f2f7ff; }
 .item small { display: block; margin-top: 3px; }
+.reader .explorer button.byRoom {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+  text-align: left; background: #eaf2ff; color: var(--blue); border-color: #ccddfb;
+}
+.byRoom span, .explorer [data-pending=true] { color: #854500; }
+.byRoom span { font-size: 13px; font-weight: 700; }
+.explorer .orange { color: #974200; }
+.explorer h3, .explorer strong, .explorer .item span, .explorer .candidate { overflow-wrap: anywhere; min-width: 0; }
+.reader .explorer .candidate { text-align: left; }
+.reader .explorer .candidate[aria-pressed=true], .reader .explorer .actions button[aria-pressed=true] {
+  border-color: #2564b6; background: #eaf2ff; color: var(--blue);
+}
+.reader .explorer .candidate[aria-pressed=true]::before { content: '✓ '; }
+.reader .explorer button.bind {
+  position: sticky; bottom: 6px; background: var(--blue); color: white; font-weight: 700;
+}
+.reader .explorer button.bind:disabled { background: #657f9d; opacity: 1; cursor: default; }
+.reviewPin {
+  position: absolute; transform: translate(-50%,-50%); pointer-events: none;
+  width: 9px; height: 9px; border: 1px solid white; border-radius: 50%; background: #003082;
+}
+.reviewPin b {
+  position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 2px 9px;
+  white-space: nowrap; border: 1px solid white; color: white; background: #003082; font-size: 12px; border-radius: 14px;
+}
+.reviewPin b[data-below=true] { top: 16px; bottom: auto; }
 .evidence {
   flex-wrap: wrap; padding: 9px; font-size: 13px; border-radius: 10px;
   color: #774100; background: #fff3e0; margin-bottom: 10px;

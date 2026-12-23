@@ -20,7 +20,7 @@ export function previewPins(rows:Row[], planId:string) {
   for (const row of issues) {
     const xy=point(row);
     if (!xy || !numbered(row)) continue;
-    planPins.push({number:row.plan_number, ...xy, title:clean(row.title), status:clean(row.status,32)});
+    planPins.push({...(typeof row.id==='string' && row.id?{id:row.id}:{}),number:row.plan_number, ...xy, title:clean(row.title), status:clean(row.status,32)});
   }
   planPins.sort((a,b)=>a.number-b.number);
   return {planPins, planPinsPartial:planPins.length!==issues.length};

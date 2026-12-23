@@ -1,4 +1,5 @@
 import type { InspectionLanguage, InspectionStart, InspectionZone } from '../vercel-app/lib/inspection-types';
+import { planPercent } from './planCoordinates';
 
 export type { InspectionLanguage, InspectionStart, InspectionSummary, InspectionZone } from '../vercel-app/lib/inspection-types';
 
@@ -38,7 +39,7 @@ export function pin(x: number, y: number, at: number, label = ''): InspectionZon
   if (!point(x) || !point(y) || !Number.isFinite(at) || at < 0 || at >= MAX_SECONDS) {
     throw new Error('Invalid inspection point');
   }
-  return { x: Number(x.toFixed(2)), y: Number(y.toFixed(2)), at: Math.floor(at), label: label.trim().slice(0, 60) };
+  return { x: planPercent(x), y: planPercent(y), at: Math.floor(at), label: label.trim().slice(0, 60) };
 }
 
 export function zonesForClip(zones: InspectionZone[], duration: number) {

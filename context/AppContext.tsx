@@ -106,7 +106,7 @@ interface AppContextValue {
   deleteSitePlan: (id: string) => void;
   addReserve: (r: Reserve) => void | Promise<Reserve | void>;
   updateReserve: (r: Reserve) => void;
-  updateReserveFields: (r: Reserve) => void;
+  updateReserveFields: (r: Reserve, intent?: 'placement') => void;
   deleteReserve: (id: string) => void;
   restoreReserve: (id: string, author?: string) => void;
   permanentlyDeleteReserve: (id: string) => Promise<void>;

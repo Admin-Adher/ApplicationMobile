@@ -222,9 +222,21 @@ export async function readPlanReview(req:Request):Promise<{scope:PlanScope;chang
   const {lang,change}=v;
   check(lang==='fr'||lang==='es'||lang==='en');
   const scope={projectId:id(v.projectId),planId:id(v.planId),page:pageNum(v.page),assetId:id(v.assetId),lang} as PlanScope;
+  if(v.pinLinks===true)scope.pinLinks=true;
   if(change===undefined)return {scope};
   check(record(change)&&record(change.review));
   const {action}=change.review;
+  if(action==='link'||action==='unlink'){
+    const {pin,feature:target}=change.review;
+    check(scope.pinLinks && scope.page===1 && record(pin) && record(target));
+    const key=action==='unlink'?'unlink':str(target.id,128);
+    check(/^[a-zA-Z0-9._:-]+$/.test(key));
+    const coords=point(pin);
+    return {scope,change:{version:index(change.version),review:{
+      action,pin:{id:id(pin.id),number:index(pin.number,1),...coords},
+      feature:{id:key,kind:'label',label:'pin',...coords},
+    }}};
+  }
   check(action==='confirm'||action==='correct'||action==='reject'||action==='add'||action==='undo');
   return {scope,change:{version:index(change.version),review:{action,feature:feature(change.review.feature)}}};
 }

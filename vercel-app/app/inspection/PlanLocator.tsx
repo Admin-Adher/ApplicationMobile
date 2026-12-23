@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { InspectionLanguage } from '../../lib/inspection-types';
+import { planPercent as percent } from '../../../lib/planCoordinates';
 import styles from './PlanLocator.module.css';
 
 type Point = { x: number; y: number };
@@ -35,10 +36,6 @@ const copy = {
     unavailable: 'Plan unavailable. Reopen the inspection to refresh the link.',
   },
 };
-
-function percent(n: number) {
-  return Math.max(0, Math.min(100, Math.round(n * 100) / 100));
-}
 
 // Older WebViews lack Map.getOrInsertComputed. Pick the matching local worker
 // before the compatibility build installs its polyfills, including on reopen.

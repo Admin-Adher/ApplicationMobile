@@ -1,5 +1,5 @@
 import type { Input,Result,PlanPin } from '../../lib/copilot/contracts';
-import { locate,roomTranslation,type PlanMemory,type Point,type PlanFeature } from '../../lib/copilot/plan-intelligence';
+import { locateWithPins,roomTranslation,type PinRoom,type PlanMemory,type Point,type PlanFeature } from '../../lib/copilot/plan-intelligence';
 import { fold,terms,relevance } from '../../lib/copilot/retrieval';
 import { say } from './copilot-evidence';
 
@@ -39,7 +39,7 @@ function roomSubject(q:string){
 export function spatial(input:Input,memory:PlanMemory,pins:PlanPin[]){
   const a=input.analysis!;
   const q=fold(input.question||''),expanded=expand(q),query=terms(expanded).slice(0,60);
-  const items=locate(a,memory,pins);
+  const {features:items,pinRooms:rooms}=locateWithPins(a,memory,pins);
   const refs=new Set(q.match(/\b\d+[a-z]?\b/g)||[]);
   const isBubble=/\b(bulles?|callouts?|burbujas?|circulos?|globos?|axes?|ejes?|grid)\b/.test(q);
   const count=/\b(combien|nombre|compter|how many|count|cuant[oa]s|cantidad)\b/.test(q);
@@ -126,7 +126,18 @@ export function spatial(input:Input,memory:PlanMemory,pins:PlanPin[]){
   const tally:Record<string,number>={};
   if(isBubble)for(const f of symbols)tally[f.label]=(tally[f.label]||0)+1;
   const projections=items.filter(f=>f.reference);
+  const number=q.match(/\b(?:reserve|repere|issue|pin|reserva|incidencia|marcador) (?:(?:n|no|numero|number) )?(\d+)\b/) ||
+    (input.question||'').match(/#\s*(\d+)/);
+  const requested=number?rooms.filter(r=>r.pin.number===Number(number[1])):[];
+  const specific=requested.length===1 && (q.match(/\b\d+\b/g)||[]).length===1 &&
+    /\b(?:quelle piece|piece de la reserve|which room|what room|que estancia|que habitacion|en que sala)\b/.test(q) &&
+    !/\b(?:et|and|y|or|ou bien|pourquoi|why|porque|combien|how many|cuantas)\b/.test(q)?requested[0]:undefined;
   const geometry={
+    issueLocations:rooms.length?{
+      rule:'Use only these room links for issues. Never infer a room from proximity. No link means unverified. Projected boundaries are estimates.',
+      links:(requested.length?requested:rooms.filter(r=>r.room)).slice(0,40).map(({pin,room,manual})=>
+        [pin.number,room?.label,manual?'user':room?room.reference?'projected':'contour':'unverified']),
+    }:undefined,
     crossSheet:projections.length?{
       method:'Projected via matching grid axes from same-level detail sheets. State the source and uncertainty. These are not names printed on the selected sheet. Never infer dimensions or a complete building count. Ignore the legend when counting rooms.',
       details:projections.map(f=>[f.label,f.reference]),
@@ -139,7 +150,26 @@ export function spatial(input:Input,memory:PlanMemory,pins:PlanPin[]){
     referencedNoteParagraphs:paragraphs.length?paragraphs.slice(0,3):undefined,
     selectedPageFeatures:summary,verifiedCalloutsExcludingLegend:Object.keys(tally).length?tally:undefined,
     incompleteIndex:!!a.partial,selectedExcerpts:picked.size<lines.length};
-  return {excerpt,geometry,targets,position,count,isBubble,tally,partial:a.partial,projected:!!projections.length};
+  return {excerpt,geometry,specific,targets,position,count,isBubble,tally,partial:a.partial,projected:!!projections.length};
+}
+
+// A direct question about one issue is answered from the freshly authorized
+// drawing and personal confirmations, even when generation is unavailable.
+export function roomAnswer(input:Input,entry:PinRoom,source:Result['sources']):Result{
+  const {pin,room,manual,candidates}=entry;
+  const t=(fr:string,en:string,es:string)=>say(input.lang,fr,en,es);
+  const name=(f:PlanFeature)=>[roomTranslation(f,input.lang),f.label].filter(Boolean).join(' · ');
+  const prefix=t('Réserve','Issue','Incidencia')+' #'+pin.number+' · ';
+  const label=room?name(room):t('Pièce à vérifier','Room to check','Estancia por verificar');
+  const message=manual?t('Vous avez confirmé cette pièce.','You confirmed this room.','Confirmaste esta estancia.')
+    :room?room.reference?t('Le contour provient du plan de détail. Vérifiez les limites sur place.','The outline is projected from the detail drawing. Check boundaries on site.','El contorno procede del plano de detalle. Verifica los límites en obra.')
+    :t('La position enregistrée est à l’intérieur du contour estimé.','The stored position is inside the estimated outline.','La posición registrada está dentro del contorno estimado.')
+    :candidates.length?t('Le repère est proche d’une limite ou de plusieurs pièces. Vérifiez les contours voisins.','The pin is near a boundary or multiple rooms. Check nearby outlines.','El marcador está cerca de un límite o de varias estancias. Verifica los contornos cercanos.')+' '+candidates.slice(0,4).map(name).join(' / ')
+    :entry.sector?t('Secteur à vérifier','Area to check','Sector por verificar')+' · '+entry.sector.label
+    :t('Aucun contour de pièce fiable à cet endroit.','No reliable room outline at this location.','No hay un contorno de estancia fiable en este punto.');
+  return {text:prefix+label+'\n'+message,mode:'rules',sources:source,
+    reliability:manual?'anchored':room?'review':'ambiguous',
+    evidence:[{x:pin.x,y:pin.y,label:prefix+label}]};
 }
 
 export function ground(input:Input,s:ReturnType<typeof spatial>,result:Result,issues?:boolean):Result {

@@ -24,9 +24,18 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
       const input={...selection,task:'plan' as const};
       const scope=await openScope(auth,input);
       if(change)check(scope.canCreate,'FORBIDDEN');
-      await resolveFile(auth,scope,input);
+      const pin=change?.review.pin;
+      const file=await resolveFile(auth,scope,input,!!pin);
+      if(pin)check('planPins' in file && file.planPins?.some(p=>p.id===pin.id &&
+        p.number===pin.number && p.x===pin.x && p.y===pin.y),'CONFLICT');
       check(!request.signal.aborted,'NETWORK');
-      return NextResponse.json(await planMemory(auth,scope,selection,change),{headers});
+      const memory=await planMemory(auth,scope,selection,change);
+      // Older readers treat every revision as a correction to the drawing.
+      if(!selection.pinLinks){
+        memory.revisions=memory.revisions.filter(r=>!r.pin);
+        memory.references=memory.references?.filter(f=>!f.originalPolygon);
+      }
+      return NextResponse.json(memory,{headers});
     }
     const input=await readCopilotBody(request,fileOnly);
     const scope=await openScope(auth,input);
