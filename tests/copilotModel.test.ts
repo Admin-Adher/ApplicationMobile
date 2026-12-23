@@ -248,12 +248,14 @@ it('only exposes unambiguous in-bounds locations on the selected visual', async 
 
 it('uses the visual detection contract and settles its bounded usage independently of generated geometry',async()=>{
   const input:ModelInput={task:'plan',lang:'fr',question:'',images:[before],context:JSON.stringify({ductScan:true})};
-  complete({ducts:[{xy:[10,25,66,100],width:20}],partial:false},7.5);
+  complete({ducts:[{x1:10,y1:25,x2:66,y2:100,width:20}],partial:false},7.5);
   const result=await runModel(admin,input);
   expect(result.scan).toEqual({ducts:[{points:[{x:10,y:25},{x:66,y:100}],width:20}],partial:false});
   expect(run.mock.calls[0][1].response_format.json_schema.name).toBe('ducts');
   expect(rpc.mock.calls.at(-1)?.[1]).toMatchObject({p_operation:'settle',p_neurons:7.5});
-  complete({ducts:[{xy:[1,-1,50,50]}],partial:false},5);
+  complete({ducts:[{xy:[1,20,50,20,50,25,1,25],width:5}],partial:false},4);
+  await expect(runModel(admin,input)).rejects.toMatchObject({code:'MODEL'});
+  complete({ducts:[{x1:1,y1:-1,x2:50,y2:50,width:5}],partial:false},5);
   await expect(runModel(admin,input)).rejects.toMatchObject({code:'MODEL'});
   expect(rpc.mock.calls.at(-1)?.[1]).toMatchObject({p_operation:'settle',p_neurons:5});
 });
