@@ -586,7 +586,7 @@ function guidePrompt(target) {
 const guideTasks={
   walls:'Locate the building on this drawing and mark the longest visible walls with line segments, starting with the exterior walls.',
   networks:'Locate the technical networks on this drawing and trace the longest visible pipes, ducts or cable runs, starting with the main branches.',
-  structure:'Locate the structural elements on this drawing and trace the longest clearly marked beams, structural walls and grid axes.'
+  structure:'Mark up to six of the longest explicitly labelled structural grid axes, beams or structural walls inside the building. Use compact JSON in a single line and set partial to true for a selection.'
 };
 const ductAxes = ['x1','y1','x2','y2','width'];
 const ductFormat = {
@@ -644,7 +644,7 @@ async function copilot(request, env) {
     const completion = ducts
       ? await generate(env, target ? guidePrompt(target) : ductPrompt,
         [{type:'text',text:target ? guideTasks[target]+' Ignore the sheet frame and the title block.' : 'Trace visible ventilation duct runs.'},content[1]],
-        target ? guideFormat : ductFormat, 2304, costs, target ? 'lines' : 'ducts')
+        target ? guideFormat : ductFormat, target ? 1024 : 2304, costs, target ? 'lines' : 'ducts')
       : await generate(env, prompt, content, format, task === 'visit' ? 1800 : 1152, costs, 'copilot');
     const choice = completion?.choices?.[0], text = choice?.message?.content;
     if (choice?.finish_reason !== 'stop' || choice.message?.refusal || typeof text !== 'string' || text.length > 24_000) {
