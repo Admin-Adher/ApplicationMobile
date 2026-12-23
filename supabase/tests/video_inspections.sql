@@ -495,5 +495,42 @@ begin
   update public.video_inspections set video_deleted_at=now();
 end
 $results$;
+-- Optional plan overlays are read through a server-only RPC. Neither a
+-- replaced asset, a different level, nor another tenant may reuse them.
+alter table public.tenant_media_objects add column if not exists legacy_url text;
+alter table public.tenant_media_objects add column if not exists object_key text;
+alter table public.site_plans add column if not exists replaced_by_plan_id text;
+\ir ../migrations/20261223193000_plan_room_references.sql
+savepoint room_overlay;
+insert into public.site_plans(id,organization_id,chantier_id,building,level,uri,file_type)
+  values ('source',public.auth_user_org(),'A','B1','RDC','btmedia://30000000-0000-4000-8000-000000000022','pdf');
+insert into public.tenant_media_objects(id,organization_id,status,legacy_url)
+  values ('30000000-0000-4000-8000-000000000011',public.auth_user_org(),'legacy','private'),
+         ('30000000-0000-4000-8000-000000000022',public.auth_user_org(),'ready',null);
+insert into private.plan_room_references values(public.auth_user_org(),'A','p',
+  '30000000-0000-4000-8000-000000000011',1,'source','30000000-0000-4000-8000-000000000022','[{}]');
+do $overlay$
+declare asset text := '30000000-0000-4000-8000-000000000011';
+begin
+  if has_table_privilege('authenticated','private.plan_room_references','select')
+    or has_function_privilege('authenticated','public.plan_room_candidates(uuid,text,text,text,int)','execute')
+    or has_function_privilege('anon','public.plan_room_candidates(uuid,text,text,text,int)','execute')
+    or not has_function_privilege('service_role','public.plan_room_candidates(uuid,text,text,text,int)','execute')
+    then raise exception 'room reference privileges'; end if;
+  if (select count(*) from public.plan_room_candidates(public.auth_user_org(),'A','p',asset,1))<>1
+    or exists(select from public.plan_room_candidates(public.auth_user_org(),'A','p',asset,2))
+    or exists(select from public.plan_room_candidates(public.auth_user_org(),'A','p','changed',1))
+    or exists(select from public.plan_room_candidates(public.auth_user_org(),'B','p',asset,1))
+    or exists(select from public.plan_room_candidates(gen_random_uuid(),'A','p',asset,1))
+    then raise exception 'overlay scope'; end if;
+  update public.site_plans set level='other' where id='source';
+  if exists(select from public.plan_room_candidates(public.auth_user_org(),'A','p',asset,1))
+    then raise exception 'source level'; end if;
+  update public.site_plans set level='RDC',uri='replacement' where id='source';
+  if exists(select from public.plan_room_candidates(public.auth_user_org(),'A','p',asset,1))
+    then raise exception 'stale reference'; end if;
+end
+$overlay$;
+rollback to room_overlay;
 rollback;
 \echo 'Video inspection checks passed'

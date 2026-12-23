@@ -1,7 +1,7 @@
 'use client';
 import type { Input } from '../../../../lib/copilot/contracts';
-import { extractPlan } from '../../../../lib/copilot/plan-extract';
-import type { PlanAnalysis } from '../../../../lib/copilot/plan-intelligence';
+import { extractPlan, isPlanCallout } from '../../../../lib/copilot/plan-extract';
+import { forQuestion, type PlanAnalysis } from '../../../../lib/copilot/plan-intelligence';
 import type { PlanPinLayer } from '../../../../lib/copilot/planPinView';
 import { passages, type PageText } from '../../../../lib/copilot/retrieval';
 import { createDedicatedPdfLoadingTask } from '../plan-reserve-workspace/pdfjs-client';
@@ -153,10 +153,10 @@ async function readBlob(file: Blob, options: {
             // must leave the page, its text and visual analysis usable.
             // The render already owns a large display list. Release it
             // before decoding paths, and skip that pass on scans without
-            // numeric tags (both PDF.js operations have separate caches).
-            const numeric = items.some((item:{str?:string})=>/^\s*\d{1,4}\s*$/.test(item.str||''));
+            // grid or callout tags (both PDF.js operations have separate caches).
+            const tagged = items.some((item:{str?:string})=>isPlanCallout(item.str||''));
             p.cleanup();
-            const ops = numeric ? await p.getOperatorList({annotationMode:0}).catch(()=>undefined)
+            const ops = tagged ? await p.getOperatorList({annotationMode:0}).catch(()=>undefined)
               : {fnArray:[],argsArray:[]};
             signal?.throwIfAborted();
             try {
@@ -202,7 +202,7 @@ export async function openPlan(input: Input, headers: Record<string,string>, sig
     return { page, image, assetId, analysis, planPins, planPinsPartial, prepare(request) {
       if (request.task !== 'plan' || request.planId !== input.planId || request.projectId !== input.projectId ||
           request.page !== page || request.lang !== input.lang) throw Error('INPUT');
-      return { ...request, assetId, pageCount, analysis, images:[image], pages:passages(pages || [], request.question || '', page) };
+      return { ...request, assetId, pageCount, analysis:forQuestion(analysis), images:[image], pages:passages(pages || [], request.question || '', page) };
     }};
   };
 }

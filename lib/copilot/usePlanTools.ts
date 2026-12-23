@@ -1,4 +1,4 @@
-import { locate, mergeFeatures, type PlanAnalysis, type PlanMemory, type PlanScope, type PlanTools, type MemoryRequest, type PlanReview } from './plan-intelligence';
+import { locate, suggestZones, mergeFeatures, type PlanAnalysis, type PlanMemory, type PlanScope, type PlanTools, type MemoryRequest, type PlanReview } from './plan-intelligence';
 import type { PlanPin } from './contracts';
 
 // Next and Expo use separate installations. Accept the active renderer
@@ -42,6 +42,8 @@ export function usePlanTools(scope:PlanScope|undefined, analysis:PlanAnalysis|un
   const save=useCallback((review:PlanReview)=>memory?run({version:memory.version,review}):Promise.resolve(false),[memory,run]);
   const features=useMemo(()=>analysis?locate(analysis,memory??{version:0,revisions:[]},
     pins.filter(p=>(p.page??1)===scope?.page)):mergeFeatures([],memory?.revisions??[]).map(f=>({...f,pins:[]})),[analysis,memory,pins,scope?.page]);
-  return {features,save,reload,ready:!!memory,busy:!!current?.busy,error:current?.error,
+  const suggestions=useMemo(()=>analysis&&memory&&scope?suggestZones(analysis,memory,features,
+    pins.filter(p=>(p.page??1)===scope.page),scope.lang):[],[analysis,memory,features,pins,scope]);
+  return {features,suggestions,save,reload,ready:!!memory,busy:!!current?.busy,error:current?.error,
     canUndo:!!memory?.revisions.length,calibrated:!!memory?.metersPerWidth};
 }

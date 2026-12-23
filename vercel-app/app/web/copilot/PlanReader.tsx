@@ -89,7 +89,7 @@ function Drawing({ preview, title, zoom, marker, caption, items, current, focusP
           points={[...feature.polygon,...(feature.kind === 'room' ? [feature.polygon[0]] : [])].map(p => p.x+','+p.y).join(' ')}
           fill={feature.kind === 'room' ? '#1f7bd630' : 'none'}/>
       </svg>}
-      {feature && <span className={styles.target} style={{left:feature.x+'%',top:feature.y+'%'}} aria-hidden="true"/>}
+      {feature && <span className={styles.target} data-outline={feature.kind==='room' && !!feature.polygon?.length} style={{left:feature.x+'%',top:feature.y+'%'}} aria-hidden="true"/>}
       {place && <button className={styles.place} type="button" aria-label={placeLabel} disabled={locked}
         onClick={event => {
           const imageBox = image.current!.getBoundingClientRect();

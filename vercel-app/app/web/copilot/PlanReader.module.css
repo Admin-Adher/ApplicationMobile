@@ -239,6 +239,10 @@
   content: ''; position: absolute; top: 50%; left: 50%; background: #0048b8;
   width: 12px; height: 2px; transform: translate(-50%,-50%);
 }
+.target[data-outline=true] {
+  width: 6px; height: 6px; border: 1px solid white; background: #0048b8; box-shadow: none;
+}
+.target[data-outline=true]::before, .target[data-outline=true]::after { display: none; }
 .target::after { transform: translate(-50%,-50%) rotate(90deg); }
 .reader[data-inspecting=true] .footer { display: none; }
 .reader[data-inspecting=true][data-plan-expanded=false] .viewer .viewport { bottom: 56px; top: 54px; }

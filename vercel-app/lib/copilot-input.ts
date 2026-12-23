@@ -194,6 +194,7 @@ function feature(raw:unknown):PlanFeature{
   check(/^[a-zA-Z0-9._:-]+$/.test(key)&&label&&!/[\x00-\x1f]/.test(label));
   check(kind==='room'||kind==='equipment'||kind==='network'||kind==='symbol'||kind==='note'||kind==='label');
   const f:PlanFeature={id:key,kind,label,...point(raw)};
+  if(kind==='symbol' && raw.axis===true) f.axis=true;
   if(polygon!==undefined){
     check((kind==='room'||kind==='network')&&Array.isArray(polygon)&&polygon.length<129&&polygon.length>=(kind==='room'?3:2));
     f.polygon=polygon.map(point);

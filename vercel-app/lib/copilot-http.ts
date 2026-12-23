@@ -26,7 +26,7 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
       if(change)check(scope.canCreate,'FORBIDDEN');
       await resolveFile(auth,scope,input);
       check(!request.signal.aborted,'NETWORK');
-      return NextResponse.json(await planMemory(auth,scope.org,selection,change),{headers});
+      return NextResponse.json(await planMemory(auth,scope,selection,change),{headers});
     }
     const input=await readCopilotBody(request,fileOnly);
     const scope=await openScope(auth,input);
@@ -65,10 +65,10 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
     check(!request.signal.aborted,'NETWORK');
     if(input.task==='plan'&&input.analysis&&input.assetId&&input.planId&&input.page){
       check(enabled,'UNAVAILABLE');
-      const memory=await planMemory(auth,scope.org,{projectId:scope.projectId,lang:input.lang,
+      const memory=await planMemory(auth,scope,{projectId:scope.projectId,lang:input.lang,
         planId:input.planId,assetId:input.assetId,page:input.page});
       check(!request.signal.aborted,'NETWORK');
-      const result=await cachedAnswer([scope.org,auth.authority.userId,input,d,memory.version,memory.metersPerWidth],
+      const result=await cachedAnswer([scope.org,auth.authority.userId,input,d,memory.version,memory.metersPerWidth,memory.references],
         ()=>answer(auth.supabase,input,d,enabled,memory));
       return NextResponse.json(result,{headers});
     }

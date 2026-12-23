@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Choice, Lang, PlanPin, Result } from '../../../../lib/copilot/contracts';
-import { comparePlans, featureName, type FeatureKind, type MemoryRequest, type PlanFeature,
+import { comparePlans, featureName, matchesPlanFeature, roomTranslation, type FeatureKind, type MemoryRequest, type PlanFeature,
   type PlanScope, type PlanTools, type ReviewAction } from '../../../../lib/copilot/plan-intelligence';
 import { usePlanTools } from '../../../../lib/copilot/usePlanTools';
 import { pinLabels, pinsForPage } from '../../../../lib/copilot/planPinView';
@@ -15,6 +15,12 @@ import styles from './PlanReader.module.css';
 export function planLabels(lang:Lang) {
   const l = (fr:string,en:string,es:string) => local(lang,[fr,en,es]);
   return {
+    zone: l('Zone à vérifier', 'Area to check', 'Zona por verificar'),
+    nameZone: l('Nommer la zone', 'Name this area', 'Nombrar la zona'),
+    axis: l('Axe', 'Grid line', 'Eje'),
+    axes: l('Axes', 'Grid lines', 'Ejes'),
+    projected: l('Calage sur le plan', 'Projected from sheet', 'Proyección del plano'),
+    outline: l('Contour indicatif. Vérifiez les limites avant de valider.', 'Approximate outline. Check the boundaries before confirming.', 'Contorno aproximado. Comprueba los límites antes de confirmar.'),
     elements:l('Éléments','Elements','Elementos'),
     compare:l('Comparer','Compare','Comparar'),
     place:l('Touchez le plan pour placer le repère.','Tap the plan to place the marker.','Toca el plano para colocar el marcador.'),
@@ -118,13 +124,15 @@ function Editor({lang,draft,edit,save,disabled}:{
 export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,draft,edit,ask}:ExplorerProps) {
   const words = planLabels(lang);
   const labels = pinLabels(lang);
-  const [kind,setKind] = useState<FeatureKind|''>('');
+  const [kind,setKind] = useState<FeatureKind|''|'axis'|'zone'>('');
   const [query,setQuery] = useState('');
   const [saved,setSaved] = useState(false);
-  const features = tools.features;
+  const features = [...tools.features,...(tools.suggestions ?? [])];
+  const group = (f:typeof features[number]) => f.candidate ? 'zone' : f.axis ? 'axis' : f.kind;
+  const typeName = (f:typeof features[number]) => f.candidate ? words.zone : f.axis ? words.axis : featureName(f.kind,lang);
   const selected = features.find(item => item.id === target?.id);
   const needle = searchText(query);
-  const matches = features.filter(item => (!kind || item.kind === kind) && (!needle || searchText(item.label).includes(needle)))
+  const matches = features.filter(item => (!kind || group(item) === kind) && (!needle || matchesPlanFeature(item,lang,needle)))
     .sort((a,b) => categories.indexOf(a.kind)-categories.indexOf(b.kind) || a.y-b.y || a.x-b.x);
   const disabled = !tools.ready || tools.busy;
   const save = async (action:ReviewAction,value:PlanFeature) => {
@@ -142,11 +150,14 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
       save={() => void save(draft.action,draft.feature)}/> : selected ? <>
       <div className={styles.actions}>
         <button type="button" disabled={tools.busy} onClick={() => {setSaved(false);show();}}>‹ {words.list}</button>
-        <small>{featureName(selected.kind,lang)} · {selected.confirmed ? '✓ '+words.confirmed : words.detected}</small>
+        <small>{typeName(selected)} · {selected.confirmed ? '✓ '+words.confirmed : selected.reference || selected.candidate ? words.review : words.detected}</small>
       </div>
       <h3>{selected.label}</h3>
+      {roomTranslation(selected,lang) && <strong>{roomTranslation(selected,lang)}</strong>}
+      {selected.reference && !selected.candidate && <strong>{words.projected} {selected.reference}</strong>}
+      {(selected.reference || selected.candidate) && <small>{words.outline}</small>}
       {selected.room && <p>{featureName('room',lang)} · {selected.room}</p>}
-      {selected.polygon?.length && (selected.kind === 'network' || selected.kind === 'room') ?
+      {!selected.reference && !selected.candidate && selected.polygon?.length && (selected.kind === 'network' || selected.kind === 'room') ?
         <small>{!tools.calibrated ? words.missingScale :
           typeof selected.area === 'number' || typeof selected.length === 'number' ?
           <>{words.estimate} · <strong>{[
@@ -154,10 +165,10 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
             selected.length !== undefined && selected.length.toLocaleString(lang,{maximumFractionDigits:2})+' m',
           ].filter(Boolean).join(' · ')}</strong></> : words.review}</small> : null}
       {writable && <div className={styles.actions}>
-        {!selected.confirmed && <button type="button" disabled={disabled} className={styles.commit}
+        {!selected.confirmed && !selected.candidate && <button type="button" disabled={disabled} className={styles.commit}
           onClick={() => void save('confirm',selected)}>{words.confirm}</button>}
         <button type="button" disabled={disabled}
-          onClick={() => edit({action:'correct',feature:reviewFeature(selected),placed:true})}>{words.edit}</button>
+          onClick={() => edit({action:'correct',feature:reviewFeature(selected.candidate ? {...selected,label:''} : selected),placed:true})}>{selected.candidate ? words.nameZone : words.edit}</button>
         <button type="button" disabled={disabled} onClick={() => void save('reject',selected)}>{words.reject}</button>
       </div>}
       {!!selected.pins.length && <>
@@ -166,16 +177,18 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
           <button type="button" key={pin.number} className={styles.item} disabled={tools.busy}
             onClick={() => focusPin(pin)}>#{pin.number} · {pin.title} · {labels.status(pin)}</button>)}
       </>}
-      <button type="button" disabled={!ask || tools.busy} onClick={() => ask?.(words.ask+' · '+selected.label+
-        ' ('+selected.x.toFixed(1)+' %, '+selected.y.toFixed(1)+' %)')}>{words.ask}</button>
+      {!selected.candidate && <button type="button" disabled={!ask || tools.busy} onClick={() => ask?.(words.ask+' · '+selected.label+
+        ' ('+selected.x.toFixed(1)+' %, '+selected.y.toFixed(1)+' %)')}>{words.ask}</button>}
     </> : <>
       <div className={styles.actions}>
-        <select aria-label={words.kind} value={kind} onChange={event => setKind(event.target.value as FeatureKind|'')}>
+        <select aria-label={words.kind} value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
           <option value="">{words.all} · {features.length}</option>
-          {categories.map(k => <option key={k} value={k}>{featureName(k,lang)} · {features.filter(f => f.kind === k).length}</option>)}
+          {(['zone','axis'] as const).map(k => features.some(f=>group(f)===k) &&
+            <option key={k} value={k}>{k==='axis'?words.axes:words.zone} · {features.filter(f=>group(f)===k).length}</option>)}
+          {categories.map(k => <option key={k} value={k}>{featureName(k,lang)} · {features.filter(f => group(f) === k).length}</option>)}
         </select>
         {writable && <button type="button" disabled={disabled} onClick={() => {
-          edit({action:'add',placed:false,feature:{id:crypto.randomUUID(),kind:kind || 'room',label:'',x:50,y:50}});
+          edit({action:'add',placed:false,feature:{id:crypto.randomUUID(),kind:kind==='axis'?'symbol':kind==='zone'?'room':kind || 'room',label:'',x:50,y:50}});
         }}>+ {words.add}</button>}
       </div>
       {!!features.length && <input type="search" aria-label={words.search} placeholder={words.search}
@@ -191,7 +204,7 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
     {!draft && !selected && matches.map(item => <button type="button" key={item.id} className={styles.item}
       disabled={tools.busy} onClick={() => {setSaved(false);show(item);}}>
       <span>{item.confirmed && '✓ '}{item.label}
-        <small>{[featureName(item.kind,lang),item.room,item.pins.length && labels.count(item.pins.length),
+        <small>{[typeName(item),roomTranslation(item,lang),item.reference && !item.candidate && words.projected+' '+item.reference,item.room,item.pins.length && labels.count(item.pins.length),
           item.kind === 'symbol' && Math.round(item.x)+' %, '+Math.round(item.y)+' %'].filter(Boolean).join(' · ')}</small>
       </span>›</button>)}
   </section>;
