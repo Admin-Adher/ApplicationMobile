@@ -7,6 +7,8 @@ import { supabaseBrowser } from '@/lib/supabase-browser';
 import { webAuthFeedbackCode, type WebAuthFeedbackCode } from '@/lib/web-auth-feedback';
 import styles from './BuildTrackAccess.module.css';
 
+export { ReflectionsSplash as BuildTrackAccessLoading } from './ReflectionsSplash';
+
 type BuildTrackAccessProps = {
   language: SupportedLang;
   onLanguageChange: (language: SupportedLang) => void | Promise<void>;
@@ -36,20 +38,6 @@ function AccessIcon({ name }: { name: 'plan' | 'reserve' | 'field' | 'eye' | 'ey
 
 function errorKey(code: WebAuthFeedbackCode) {
   return `auth.error.${code}`;
-}
-
-export function BuildTrackAccessLoading({ language }: { language: SupportedLang }) {
-  const t = useMemo(() => createWebT(language), [language]);
-  return (
-    <main className={styles.loadingPage} aria-busy="true" aria-live="polite">
-      <BuildTrackBrand size="md" />
-      <span className={styles.loadingIndicator} aria-hidden="true" />
-      <div className={styles.loadingCopy}>
-        <strong>{t('auth.checking.title')}</strong>
-        <span>{t('auth.checking.text')}</span>
-      </div>
-    </main>
-  );
 }
 
 export function BuildTrackAccess({
