@@ -1,0 +1,104 @@
+/* Each row has a stable height from the first point to the last. */
+body.terrain-mode.aiming #planView :is(#drawingDock,#drawingMessage,#shapeOptions,#nearFinish,#mepPortionToolbar,#inspector,.plan-focus-actions,#enlargePlan,.legend),
+body.aiming :is(#aimHead,#aimDock,.plan-footer) [hidden]{display:none!important}
+body.terrain-mode.aiming[data-view=plan] #planView .plan-panel{
+  display:grid!important;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) 50px auto;gap:0;overflow:hidden;
+}
+#aimHead,#aimDock,#aimPointCount{font-size:14px;color:var(--ink);background:white;min-width:0}
+#aimHead{grid-area:1/1;border-bottom:1px solid var(--line);padding:5px 8px 0}
+body.terrain-mode.aiming[data-view=plan] #planView #planViewport{grid-area:2/1;min-height:0;width:100%;height:100%;border-radius:0}
+body.terrain-mode.aiming[data-view=plan] #planView .plan-footer{
+  grid-area:3/1;display:flex!important;position:static!important;align-items:center;justify-content:center;gap:6px;min-height:0;width:100%;margin:0;pointer-events:auto;
+}
+#aimDock{grid-area:4/1;padding:5px 8px max(8px,env(safe-area-inset-bottom));border-top:1px solid var(--line)}
+#aimDock>div,.aim-tools{display:flex;align-items:center;justify-content:center;gap:6px;margin:auto;max-width:640px}
+:is(#aimHead,#aimDock,#aimPointCount) :is(select,button),#activateAim{
+  display:flex;align-items:center;justify-content:center;gap:4px;min-width:0;min-height:48px;
+  padding:0 7px;background:#eff4fb;color:var(--brand);border:1px solid transparent;
+  border-radius:11px;font-size:14px;font-weight:600;line-height:1.15;
+}
+:is(#aimHead,#aimPointCount,#aimDock) select{display:block;font-size:13px}
+#aimHead svg,#aimDock svg{width:20px;height:20px;display:block}
+#aimHead #aimTitle{flex:1;line-height:1.18}
+#aimHead #aimVariant{flex:1.3}
+#aimHead #aimAlign{flex:1}
+#aimHead #aimCancel{width:48px;flex:none;background:white;border-color:#cdd8e6}
+#aimHint{font-size:13px;line-height:16px;height:40px;text-align:center;display:flex;align-items:center;justify-content:center;color:#43556e;overflow:auto}
+#aimPointCount{width:min(136px,calc(100% - 196px))}
+#aimEdit{width:100%;background:white;border-color:var(--line)}
+#aimEdit:disabled{opacity:1;color:#586b84}
+#aimNumbers{height:56px;font-variant-numeric:tabular-nums}
+#aimNumbers button,#aimNumbers>div{height:52px;flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:3px;padding:2px;line-height:1.1}
+#aimNumbers span{font-size:12px;color:#425570;font-weight:500}
+#aimNumbers strong{font-size:clamp(14px,4vw,16px);font-weight:700;max-width:100%;overflow:auto;white-space:nowrap;scrollbar-width:none}
+#aimNumbers #aimLength{position:relative;background:#e8f1ff}
+#aimNumbers #aimLength:disabled{color:var(--ink);background:transparent;opacity:1}
+#aimLength i{position:absolute;top:3px;right:4px}
+#aimLength svg{width:13px;height:13px}
+#aimLength:disabled i{display:none}
+#aimNumbers #aimFine{max-width:96px;font-size:12px}
+#aimNumbers #aimFine[aria-expanded=true]{background:#d7e8ff;border-color:#89acdd}
+#aimDock #aimActions{margin-top:5px}
+#aimActions #aimUndo{width:48px;flex:none;background:white;border-color:#ced9e6}
+#aimActions #aimPlace{flex:1.45}
+#aimActions #aimFinish{flex:1}
+#aimActions #aimPlace:enabled,#aimActions #aimPlace:disabled+#aimFinish:enabled{background:#003582;color:white}
+#aimActions button:disabled{opacity:1;background:#eff2f6;color:#67758c}
+#aimNudges:not([hidden]){padding:4px 0}
+#aimNudges button{flex:1;font-size:20px;max-width:70px}
+#aimNudges select{flex:1.4;padding:0 2px}
+#aimError{color:#ae261a;line-height:1.3;min-height:1em}
+#aimLengthDialog{max-height:calc(var(--app-height,100dvh) - 16px);overflow:auto}
+#aimLengthDialog h2{margin:8px 0}
+#aimMeters{font-size:18px}
+#aimDirection{margin-bottom:14px}
+#draftLayer .aim-path{stroke:var(--brand);fill:none;stroke-linejoin:round}
+#draftLayer polygon.aim-path{fill:#00358212}
+#draftLayer polyline.drawing-cross{fill:none}
+@media (max-width:355px){
+  #aimDock,#aimHead{padding-inline:5px}
+  #aimDock>div,.aim-tools{gap:4px}
+  #aimNumbers #aimFine{max-width:72px}
+  #aimHead select,#aimActions button,#aimEdit{font-size:12px;padding:0 3px}
+  #aimPointCount{width:calc(100% - 190px)}
+  #aimHint{font-size:12px}
+  #aimLength i{right:1px}
+  #aimLength svg{width:10px}
+}
+@media (min-width:510px) and (max-height:500px){
+  body.terrain-mode.aiming[data-view=plan] #planView .plan-panel{
+    grid-template-columns:minmax(0,1fr) clamp(280px,44%,350px);grid-template-rows:auto minmax(0,1fr) auto;
+  }
+  body.terrain-mode.aiming[data-view=plan] #planView #planViewport{grid-area:1/1/3/2}
+  body.terrain-mode.aiming[data-view=plan] #planView .plan-footer{grid-area:3/1;gap:0;padding:0 2px!important}
+  #aimHead{grid-area:1/2;padding:3px}
+  #aimDock{grid-area:2/2/4/3;align-self:stretch;padding:3px;overflow:auto}
+  #aimDock>div,.aim-tools{gap:3px}
+  #aimHint{font-size:12px;height:34px}
+  #aimHead select,#aimActions button,#aimEdit{font-size:12px;padding:0 2px}
+  #aimPointCount{width:auto;min-width:0;flex:1}
+  #aimNumbers #aimFine{max-width:70px}
+  #aimNumbers strong{font-size:14px}
+  #aimLength i{display:none}
+  #aimNudges:not([hidden]){padding:0}
+  .aiming #planView .plan-footer .zoom-controls span{width:36px;font-size:12px}
+}
+
+#adjustDock #precisionAim{border:0;min-height:44px;background:var(--blue-soft);color:var(--brand);border-radius:9px;font-size:13px;font-weight:600;padding:5px 10px}
+#adjustDock .precision-overview:has(#precisionAim:not([hidden])){gap:4px}
+#adjustDock .precision-overview:has(#precisionAim:not([hidden])) .precision-settings-toggle{padding-inline:3px;white-space:normal;line-height:1.2}
+#adjustDock .precision-overview:has(#precisionAim:not([hidden])) #precisionPoint{max-width:100%;min-width:0}
+#adjustDock .precision-overview:has(#precisionAim:not([hidden])) .precision-settings-toggle i{display:none}
+body.aiming #aimActions #aimPlace:only-child{width:100%}
+body.aiming .integration-sync .toast button[data-undo]{display:none}
+@media(min-height:501px),(max-width:509px){
+  /* Fine steps replace the zoom strip, so opening / closing never moves the crosshair. */
+  #aimDock:has(#aimNudges:not([hidden])){position:relative}
+  #aimDock #aimNudges:not([hidden]){position:absolute;inset:auto 0 100%;height:50px;background:#fff;z-index:3;padding:1px 5px}
+  body.terrain-mode.aiming[data-view=plan] #planView .plan-panel:has(#aimNudges:not([hidden])) .plan-footer{display:none!important}
+}
+@media(min-width:540px) and (max-height:360px){
+  /* The short tracing layout spans both columns. Existing-work adjustment
+     has its own right column and must remain above the map hit surface. */
+  .terrain-mode.is-adjusting #planView #planViewport{grid-area:2/1/3/2}
+}

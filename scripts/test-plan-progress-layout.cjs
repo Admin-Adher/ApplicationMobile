@@ -49,7 +49,7 @@ async function run() {
       ? route.fulfill({ contentType: 'text/html; charset=utf-8', body: html })
       : route.abort());
     const click = selector => page.locator(selector).click();
-    const cancel = '#drawingDock [data-cancel-drawing]';
+    const cancel = '#aimCancel';
     const check = async selectors => {
       const result = await page.evaluate(list => list.map(selector => {
         const el = document.querySelector(selector);
@@ -90,16 +90,30 @@ async function run() {
       await page.waitForSelector('body.is-drawing');
       await capture('trace');
       assert(!await page.locator('#layersShortcut').isVisible());
-      assert(await page.locator('#finishDrawing').isDisabled());
-      await check([cancel, '#finishDrawing', '#removeLastPoint']);
-      await click('[data-angle="right_angles"]');
-      assert.equal(await page.locator('[data-angle="right_angles"]').getAttribute('aria-pressed'), 'true');
+      assert(await page.locator('#aimFinish').isDisabled());
+      await check([cancel, '#aimFinish', '#aimUndo', '#aimPlace', '#aimFine']);
+      await page.selectOption('#aimAlign','square');
+      assert.equal(await page.locator('#aimAlign').inputValue(), 'square');
+      const center = await page.locator('#planViewport').boundingBox();
+      await page.touchscreen.tap(center.x+center.width/2,center.y+center.height/2);
+      assert.equal(await page.locator('.draft-point').count(),0);
+      await click('#aimPlace');
+      await click('#aimLength');
+      await page.fill('#aimMeters','2,50');
+      await click('#aimApplyLength');
+      assert.equal(await page.locator('#aimSegment').textContent(),'2,5 m');
+      await click('#aimPlace');
+      assert.equal(await page.locator('#aimTotal').textContent(),'2,5 m');
+      assert.equal(await page.locator('.draft-point').count(),2);
+      assert.equal((await page.locator('#planViewport').boundingBox()).height,center.height);
+      assert(await page.locator('#aimFinish').isEnabled());
+      await click('#aimUndo');await click('#aimUndo');
       await click(cancel);
       await page.waitForSelector('body:not(.is-drawing)');
       await click('#inspector [data-add-kind="area"]');
-      await check([cancel, '#finishDrawing', '#removeLastPoint']);
-      await click('[data-variant="rotated"]');
-      assert(await page.locator('#finishDrawing').isHidden());
+      await check([cancel, '#aimFinish', '#aimUndo', '#aimPlace', '#aimFine']);
+      await page.selectOption('#aimVariant','rotated');
+      assert(await page.locator('#aimFinish').isDisabled());
       await click(cancel);
       await page.waitForSelector('body:not(.is-drawing)');
       console.log('MEP layout passed', width, height);
