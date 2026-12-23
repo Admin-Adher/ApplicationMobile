@@ -1,3 +1,4 @@
+import type { DuctCandidates } from '../../../../lib/plan-progress/detection';
 import type { Catalog, Input, Result } from '../../../../lib/copilot/contracts';
 import type { ConversationReply } from '../../../../lib/copilot/conversations';
 import { supabaseBrowser } from '../../../lib/supabase-browser';
@@ -23,12 +24,12 @@ export async function loadPlanDocument(userId: string, input: Input, signal: Abo
   return openPlan(input, headers, signal);
 }
 
-export async function callCopilot<T extends Result | Catalog | ConversationReply>(
+export async function callCopilot<T extends Result | Catalog | ConversationReply | DuctCandidates>(
   userId: string, input: Input, signal: AbortSignal, onPreview?: (data: string) => void, preview?: PlanPreview,
 ): Promise<T> {
   const headers = await authHeaders(userId);
   if (preview) input = preview.prepare(input);
-  else if (input.planId || input.documentId) {
+  else if (!input.ductScanRef && (input.planId || input.documentId)) {
     const { prepareCopilotFile } = await import('./read-file');
     input = await prepareCopilotFile(input, headers, signal);
     signal.throwIfAborted();

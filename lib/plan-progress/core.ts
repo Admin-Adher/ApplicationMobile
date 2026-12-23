@@ -48,10 +48,16 @@ export function validateMepElement(el: Record<string, unknown>) {
     (m.responsibleId !== undefined && m.responsibleId !== null && (typeof m.responsibleId !== 'string' || !uuid.test(m.responsibleId))) ||
     (m.quantityMode === 'drawing' && m.unit !== ({point:'u',line:'m',area:'m²'} as Record<string,string>)[String(el.kind)]))) throw new Error('Réseau MEP invalide.');
   if (el.room != null && (typeof el.room !== 'string' || el.room.length > 120)) throw new Error('Local invalide.');
-  if (el.executedRanges != null) {
-    if (el.kind !== 'line' || !record(m) || !Array.isArray(el.executedRanges) || el.executedRanges.length > 100) throw new Error('Portions exécutées invalides.');
+  if ((el.duct != null && (el.kind !== 'line' || typeof el.duct !== 'boolean')) ||
+      (el.ductWidth != null && (el.kind !== 'line' || typeof el.ductWidth !== 'number' ||
+        !Number.isFinite(el.ductWidth) || el.ductWidth < .1 || el.ductWidth > 150))) throw Error('Tracé ou largeur de gaine invalide.');
+  for (const key of ['executedRanges','ductRanges'] as const) {
+    const ranges=el[key];
+    if (ranges == null) continue;
+    const mep=key==='executedRanges';
+    if (el.kind !== 'line' || mep!==record(m) || !Array.isArray(ranges) || ranges.length > (mep?100:500)) throw new Error('Portions exécutées invalides.');
     let end=0,sum=0;
-    for(const range of el.executedRanges) {
+    for(const range of ranges) {
       if(!Array.isArray(range) || range.length!==2 || range.some(n=>typeof n!=='number'||!Number.isFinite(n)) || range[0]<end || range[0]<0 || range[1]>1 || range[0]>=range[1]) throw new Error('Portions exécutées invalides.');
       sum+=range[1]-range[0];end=range[1];
     }

@@ -1,3 +1,5 @@
+import { scanInput, scanWithTimeout, type DuctCandidates } from '@/lib/plan-progress/detection';
+import { callCopilot } from '@/lib/copilot/mobileService';
 import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, BackHandler, Pressable, Text, View } from 'react-native';
@@ -135,6 +137,12 @@ export default function PlanProgressScreen() {
           return { text: 'Enregistré sur cet appareil · synchronisation en attente',history:session.history,elementActivity:session.elementActivity };
         }
         if (message.type === 'reload') return await session.refresh() ?? {};
+        if(message.type==='detectDucts'){
+          if (!JSON.parse(permissions).edit) throw Error('FORBIDDEN');
+          if (!latest.current.network.isOnline) throw Error('NETWORK');
+          const input=scanInput(plan.chantierId,plan.id,source,message.payload);
+          return scanWithTimeout(controller=>callCopilot<DuctCandidates>(user.id,input,controller));
+        }
         if(message.type==='projectMep'){
           if(!latest.current.network.isOnline){const cached=await AsyncStorage.getItem(projectKey);if(!cached)throw Error('Ouvrez la synthèse en ligne avant de la consulter hors connexion.');return {...JSON.parse(cached),offline:true};}
           const result=await supabaseRestRpc('read_project_mep',{p_plan_id:plan.id,p_source_ref:source});

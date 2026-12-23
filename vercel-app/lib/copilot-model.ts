@@ -1,3 +1,5 @@
+import { parseDuctCandidates } from './duct-candidates';
+import type { DuctCandidates } from '../../lib/plan-progress/detection';
 import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { tasks, type Lang, type Task } from '../../lib/copilot/contracts';
@@ -10,6 +12,7 @@ type Proposal = {
   zone?: string; building?: string; level?: string; deadline?: string; lot?: string; company?: string;
 };
 export type ModelResult = {
+  scan?: DuctCandidates;
   text: string; citations: number[]; draft?: Proposal;
   marker?: { x: number; y: number };
   verdict?: 'visible' | 'partial' | 'persists' | 'inconclusive';
@@ -122,7 +125,7 @@ function prepare(input: ModelInput) {
     // or usage value from the caller can be included in the envelope.
     const body = JSON.stringify({ task, lang, question: mask(question), context, images });
     if (Buffer.byteLength(body) > 3_100_000) throw new ModelError('INPUT');
-    return { body, numbers };
+    return { body, numbers, ductScan:task==='plan' && context.ductScan===true };
   } catch { throw new ModelError('INPUT'); }
 }
 
@@ -182,7 +185,7 @@ function normalize(raw: unknown, task: Task, sources: Set<number>): ModelResult 
 export async function runModel(admin: SupabaseClient, input: ModelInput): Promise<ModelResult> {
   const config = settings();
   if (!config) throw new ModelError('UNAVAILABLE');
-  const { body, numbers } = prepare(input);
+  const { body, numbers, ductScan } = prepare(input);
   const id = randomUUID();
   const hold = await ledger(admin, 'reserve', id, HOLD);
   if (!hold) throw new ModelError('UNAVAILABLE');
@@ -211,6 +214,11 @@ export async function runModel(admin: SupabaseClient, input: ModelInput): Promis
       if (settlement?.ok) budget = settlement.budget;
     }
     if (response.status === 422) invalid();
+    if (ductScan) {
+      const scan=parseDuctCandidates(payload.result);
+      if (!scan) invalid();
+      return {text:'',citations:[],scan,...budget};
+    }
     return { ...normalize(payload.result, input.task, numbers), ...budget };
   } catch (error) {
     if (error instanceof ModelError) throw error;

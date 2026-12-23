@@ -269,3 +269,37 @@ describe('explicit unscaled drawing fallback',()=>{
     expect(saved).toHaveLength(0);expect(errors).toHaveLength(1);
   });
 });
+describe('line portions on an ordinary route without a technical lot',()=>{
+  function route(){
+    const q=setup();
+    Object.assign(q.work,{lotId:'["company",null]',mep:null,status:'todo',progressPercent:null,points:[{x:0,y:0},{x:500,y:0},{x:500,y:500}]});
+    const overlay:any=q.$('planOverlay');
+    overlay.getScreenCTM=()=>({a:1,b:0,inverse:()=>({})});
+    overlay.viewBox={baseVal:{height:700}};
+    overlay.createSVGPoint=()=>({x:0,y:0,matrixTransform(){return {x:this.x,y:this.y};}});
+    const press=(name:string)=>q.api.handleClick(q.button('data-mep-portion-'+name));
+    const tap=(clientX:number,clientY:number)=>q.api.handlePlanClick({clientX,clientY});
+    return {...q,press,tap};
+  }
+  it('adds and subtracts across an elbow with one save per validation',()=>{
+    const q=route();
+    q.press('add');q.tap(100,0);q.tap(500,400);
+    expect(q.state.writes).toHaveLength(0);
+    q.press('apply');
+    expect(q.work.ductRanges).toEqual([[.1,.9]]);
+    expect(q.work.progressPercent).toBeCloseTo(80);
+    q.press('remove');q.tap(400,0);q.tap(500,100);q.press('apply');
+    expect(q.work.ductRanges).toEqual([[.1,.4],[.6,.9]]);
+    expect(q.work.progressPercent).toBeCloseTo(60);
+    expect(q.work).not.toHaveProperty('executedRanges');
+    expect(q.state.writes).toHaveLength(2);
+  });
+  it('never applies marks on a controlled work or after a page change',()=>{
+    const q=route();
+    q.work.status='checked';q.press('remove');
+    expect(q.api.placing).toBe(false);
+    q.work.status='todo';q.press('add');q.tap(0,0);q.tap(500,500);
+    q.doc.currentPage=2;q.press('apply');
+    expect(q.state.writes).toHaveLength(0);
+  });
+});

@@ -245,3 +245,15 @@ it('only exposes unambiguous in-bounds locations on the selected visual', async 
   complete({...answer,marker}, 3);
   expect((await runModel(admin,{...base,task:'chat'})).marker).toBeUndefined();
 });
+
+it('uses the visual detection contract and settles its bounded usage independently of generated geometry',async()=>{
+  const input:ModelInput={task:'plan',lang:'fr',question:'',images:[before],context:JSON.stringify({ductScan:true})};
+  complete({ducts:[{xy:[10,25,66,100],width:20}],partial:false},7.5);
+  const result=await runModel(admin,input);
+  expect(result.scan).toEqual({ducts:[{points:[{x:10,y:25},{x:66,y:100}],width:20}],partial:false});
+  expect(run.mock.calls[0][1].response_format.json_schema.name).toBe('ducts');
+  expect(rpc.mock.calls.at(-1)?.[1]).toMatchObject({p_operation:'settle',p_neurons:7.5});
+  complete({ducts:[{xy:[1,-1,50,50]}],partial:false},5);
+  await expect(runModel(admin,input)).rejects.toMatchObject({code:'MODEL'});
+  expect(rpc.mock.calls.at(-1)?.[1]).toMatchObject({p_operation:'settle',p_neurons:5});
+});

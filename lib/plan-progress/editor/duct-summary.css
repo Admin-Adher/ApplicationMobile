@@ -1,0 +1,54 @@
+/* Keep the drawing area intact. Small screens use the heading's existing two rows. */
+body:not([data-view=plan]) #ductSummaryButton{display:none}
+body[data-view=plan] .topbar .single-plan-heading{
+  display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto;
+  column-gap:8px;row-gap:0;align-items:center
+}
+#ductSummaryButton{
+  grid-column:2;grid-row:1/3;min-height:44px;min-width:0;display:flex;align-items:center;
+  justify-content:center;gap:12px;padding:4px 12px;border:1px solid #c9d8ed;border-radius:10px;
+  color:var(--brand);background:var(--surface);font-size:14px;font-weight:500;
+  font-variant-numeric:tabular-nums;white-space:nowrap
+}
+#ductSummaryButton strong{font-weight:750}
+#ductSummaryButton b{font-weight:inherit}
+#ductSummaryButton span+span{border-left:1px solid #b7c8e0;padding-left:12px}
+#ductSummaryButton svg{width:16px;height:16px;flex:none}
+#ductSummaryButton i{display:flex}
+body[data-view=plan] .topbar .single-plan-heading[data-partial] #projectName::before{content:"Partiel · ";color:#88510d;font-weight:650}
+#ductSummaryButton:focus-visible,#ductSummaryButton:hover{border-color:var(--brand)}
+#detectDucts{color:var(--brand);background:var(--surface);border-color:#c9d8ed}
+#ductSummaryDialog{padding:16px;width:min(480px,calc(100% - 16px))}
+#ductSummaryDialog .modal-top{position:sticky;top:-16px;background:white;padding:6px 0;z-index:1}
+#ductSummaryDialog h2{margin:0;font-size:20px;letter-spacing:-.3px}
+#ductSummaryDialog p{font-size:14px;line-height:1.45;color:#435c78;margin:6px 0;overflow-wrap:anywhere}
+#ductSummaryDialog .duct-warning{color:#73450c;background:#fff3dc;border-radius:8px;padding:10px}
+#ductSummaryDialog .duct-group{margin:12px 0;padding:12px 0 0;border-top:1px solid var(--line)}
+#ductSummaryDialog .duct-group:last-of-type{background:var(--surface);border:0;border-radius:10px;padding:12px}
+#ductSummaryDialog h3{display:flex;align-items:baseline;justify-content:space-between;font-size:17px;margin:0;gap:6px}
+#ductSummaryDialog h3 strong{color:var(--brand);white-space:nowrap}
+#ductSummaryDialog progress{display:block;width:100%;height:8px;accent-color:var(--brand)}
+#ductSummaryDialog dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:10px 0 0;font-size:14px}
+#ductSummaryDialog dt{color:#435c78}
+#ductSummaryDialog dd{margin:3px 0 0;overflow-wrap:anywhere;font-weight:700}
+@media(max-width:620px){
+  body[data-view=plan] .topbar .single-plan-heading{grid-template-columns:minmax(0,1fr);position:relative}
+  body[data-view=plan] .topbar .single-plan-heading h1{position:absolute;height:1px;width:1px;overflow:hidden;clip-path:inset(50%)}
+  body[data-view=plan] .topbar .single-plan-heading #projectName{grid-row:2;z-index:1;margin:0;text-align:center;pointer-events:none;font-size:12px;padding:0 6px 3px}
+  #ductSummaryButton{grid-column:1;grid-row:1/3;gap:7px;padding:3px 4px 18px;font-size:14px}
+  #ductSummaryButton span+span{padding-left:7px}
+}
+@media(max-width:450px){
+  #ductSummaryButton b{display:none}
+}
+@media(max-width:400px){
+  #ductSummaryButton{font-size:13px;gap:4px;letter-spacing:-.2px}
+  #ductSummaryButton span+span{padding-left:4px}
+  #ductSummaryButton svg{width:13px;height:13px}
+}
+@media(max-width:340px){
+  #ductSummaryButton{font-size:12px;gap:3px}
+  #ductSummaryDialog{padding:12px}
+  #ductSummaryDialog .modal-top{top:-12px}
+  #ductSummaryDialog dl{font-size:13px}
+}

@@ -26,6 +26,7 @@ export type Input = {
   brief?: { excerpt: string; items: { kind: SourceKind; id: string }[] };
   history?: { role: 'user' | 'assistant'; text: string }[];
   reserveId?: string; visitId?: string; companyId?: string;
+  ductScanRef?: string;
   planId?: string; documentId?: string; page?: number; assetId?: string; pageCount?: number;
   // JPEG data URLs only. One photograph for photo, before and after (in order)
   // for verify. One optional rendered page for plan/search. Never a URL to fetch.

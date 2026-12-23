@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { authenticateRequest, enforcePrivateMediaClient } from './server-auth';
 import { checkRateLimit } from './rateLimit';
 import { CopilotError, readCopilotBody, check } from './copilot-input';
-import { modelConfigured, ModelError, readBudget } from './copilot-model';
+import { modelConfigured, ModelError, readBudget, runModel } from './copilot-model';
 import { answer, catalog } from './copilot-engine';
 import { converse } from './copilot-conversations';
 import { openScope, resolveFile, snapshot } from './copilot-scope';
@@ -24,6 +24,15 @@ export async function copilotRequest(request:Request,fileOnly=false) {
     // Recheck the selected private asset after extraction and immediately before use.
     if (input.assetId) await resolveFile(auth,scope,input);
     const enabled=scope.enabled && modelConfigured();
+    if (input.ductScanRef) {
+      check(enabled,'UNAVAILABLE');
+      await resolveFile(auth,scope,input);
+      check(!request.signal.aborted,'NETWORK');
+      const result=await runModel(auth.supabase,{task:'plan',lang:'fr',images:input.images!,
+        question:'', context:JSON.stringify({ductScan:true})});
+      check(result.scan,'MODEL');
+      return NextResponse.json(result.scan,{headers});
+    }
     if (input.conversation) {
       const result=await converse(input, operation => auth.supabase.rpc('site_conversations',{
         p_owner:auth.authority.userId, p_org:scope.org, p_site:scope.projectId, p_input:operation,

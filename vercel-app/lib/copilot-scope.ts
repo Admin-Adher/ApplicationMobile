@@ -46,15 +46,20 @@ export async function resolveFile(auth: AuthenticatedRequest, scope: Scope, inpu
   const plan = input.task === 'plan';
   const fileId = plan ? input.planId : input.documentId;
   check(fileId);
-  const lookup = await projectRows(scope,plan ? 'site_plans' : 'documents','id,uri').eq('id',fileId).maybeSingle();
+  const lookup = await projectRows(scope,plan ? 'site_plans' : 'documents',input.ductScanRef?'id,uri,file_type':'id,uri').eq('id',fileId).maybeSingle();
   check(!lookup.error,'UNAVAILABLE');
   const ref = (lookup.data as unknown as Row | null)?.uri;
   check(typeof ref === 'string' && ref,'FORBIDDEN');
+  if (input.ductScanRef) {
+    check(plan && scope.canCreate && (lookup.data as unknown as Row)?.file_type==='pdf' && ref===input.ductScanRef, 'FORBIDDEN');
+    const a=auth.authority;
+    check(a.role==='super_admin' || (a.permissionsOverride.canEdit ?? a.role!=='chef_equipe'), 'FORBIDDEN');
+  }
   const [file] = await resolveAuthorizedMediaRefs(auth,[ref],180);
   check(file && file.url.startsWith('https://') && (!input.assetId || input.assetId === file.assetId),'FORBIDDEN');
   // Only for the preview. At inference we fetch the records again with the
   // caller's current permissions, never from a client-supplied list of pins.
-  if (plan && !input.assetId) {
+  if (plan && !input.assetId && !input.ductScanRef) {
     const records = await rows(scope,'reserves','id,title,status,kind,plan_id,plan_number,plan_x,plan_y',fileId);
     return {url:file.url, assetId:file.assetId, ...previewPins(records,fileId)};
   }

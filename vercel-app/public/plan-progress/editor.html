@@ -431,7 +431,7 @@ button,input,select,textarea{touch-action:manipulation}
  .terrain-mode .terrain-tools #mepToolsButton{font-size:12px;min-height:44px;padding:8px;white-space:nowrap}.mep-field-pair{gap:8px}.mep-export-actions>button{flex:1 1 120px}
 }
 @media(max-width:370px){.mep-dashboard-filters{grid-template-columns:1fr}.mep-field-pair{grid-template-columns:1fr}.mep-checkbox{font-size:13px}.mep-action-row{padding:10px}.mep-blocker-photos{grid-template-columns:1fr}}
-@media(min-width:540px) and (max-height:500px){.is-mep-positioning .topbar{display:none!important}.mep-selection{display:none}.mep-position-toolbar strong{font-size:12px}.mep-position-toolbar button{min-height:44px}.terrain-mode .terrain-tools #mepToolsButton{min-height:44px}}
+@media(min-width:540px) and (max-height:500px){.is-mep-positioning .topbar{display:none!important}.is-mep-positioning .mep-selection{display:none}.mep-position-toolbar strong{font-size:12px}.mep-position-toolbar button{min-height:44px}.terrain-mode .terrain-tools #mepToolsButton{min-height:44px}}
 
 .mep-plan-legend{display:flex;flex-direction:column;gap:10px;font-size:12px;color:var(--muted);line-height:1.5;margin:14px 0}.mep-plan-legend>span{display:flex;align-items:center;gap:10px}.mep-plan-legend b{width:30px;flex:none}.mep-legend-built{height:5px;background:#3775bb;border-radius:3px}.mep-legend-todo{border-top:3px dashed #8291a3}.mep-plan-legend .mep-legend-blocked{width:22px;height:22px;background:#b43b32;color:#fff;display:grid;place-items:center;border-radius:50%}
 
@@ -508,6 +508,12 @@ button,input,select,textarea{touch-action:manipulation}
 .mep-notification p{margin:6px 0;font-size:14px;line-height:1.6;overflow-wrap:anywhere}.mep-notification .mep-caption{font-size:13px;color:var(--muted)}
 .mep-notification>.terrain-button{min-height:48px;flex:none;white-space:normal}.mep-notification button:focus-visible{outline:3px solid #5c96dd;outline-offset:3px}
 @media(max-width:639px){.mep-notification{flex-direction:column;gap:10px}.mep-notification>.terrain-button{width:100%}.mep-step-help,.mep-form-error{padding:10px 12px}}
+
+/* The selected outline surrounds the coloured route without obscuring it. */
+.element[data-kind=line] .duct-band{pointer-events:none}
+.element[data-kind=line].selected .selection-outline{stroke-opacity:.16;stroke-dasharray:none}
+.element[data-kind=line].selected .duct-band.mep-built{stroke-opacity:.7}
+.element[data-kind=line].selected .duct-band.mep-unbuilt{stroke-opacity:.22}
 
 .mep-layer-dialog{width:min(540px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow:auto;overscroll-behavior:contain}
 .mep-layer-dialog p{line-height:1.5}.mep-layer-dialog #mepLayerStatus{margin:12px 0;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
@@ -683,7 +689,21 @@ progress::-webkit-progress-value{background:#165bbd;border-radius:10px}
 #inspector .terrain-selection-heading h2{margin:0;line-height:1.2;font-size:18px;order:-1}
 #inspector .terrain-title-button{min-height:30px;text-align:left;justify-content:flex-start}
 #inspector .terrain-reference{color:#4b617e;font-weight:500;letter-spacing:0;font-size:13px;margin:0;text-transform:none;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
-#inspector:has(#quickWork) .terrain-selection-heading p,#inspector:has(#quickWork) .terrain-statuses{display:none}
+#inspector:has(#quickWork) .terrain-selection-heading p{display:none}
+#inspector .terrain-statuses{gap:6px;margin-top:8px}
+#inspector .terrain-status{min-height:48px;flex-direction:row;gap:4px;padding:6px 2px}
+#inspector .terrain-status strong{font-size:clamp(12px,3.8vw,14px)}
+#inspector .terrain-status-mark{font-size:16px}
+#inspector [data-status="installed"]:not(:disabled){color:var(--brand);border-color:#9bb8de}
+#inspector .terrain-status[aria-pressed=true]:not(:disabled){background:var(--brand);border-color:var(--brand);color:#fff}
+#inspector .terrain-status[aria-pressed=true]:not(:disabled) .terrain-status-mark{color:#fff}
+@media(max-height:500px){#inspector .terrain-status{flex-direction:column;gap:2px}#inspector .terrain-status strong{font-size:12px}}
+#inspector .work-status-note{margin:8px 0 0;font-size:13px;line-height:1.35;color:#476381}
+#inspector .work-status-note.mep-warning{color:#a0322b}
+#inspector .mep-portion-actions{margin-top:8px}
+#inspector .mep-portion-actions button{min-width:0;min-height:48px;padding:6px;line-height:1.25;color:var(--brand);background:#f1f6fc;border:1px solid #c9d8ed;border-radius:10px;font-weight:600;white-space:normal}
+@media(max-width:350px){#inspector .terrain-status{flex-direction:column;gap:2px}}
+@media(max-height:500px){#inspector .terrain-statuses{margin-top:4px}#inspector .terrain-selection-heading p{display:none}}
 #quickWork{display:grid;gap:10px;font-size:15px;border-top:1px solid var(--line);margin-top:12px;padding-top:12px;color:var(--ink)}
 #quickWork label{font-size:16px;font-weight:650}
 .quick-line{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0}
@@ -795,6 +815,152 @@ progress::-webkit-progress-value{background:#165bbd;border-radius:10px}
   body.terrain-mode[data-view=plan]:not(.first-page-work):not(.has-work-selection):not(.is-drawing) #planView .plan-panel{--add:205px}
   #roundFooter #addWorkButton{font-size:14px;gap:5px}
 }
+
+/* Keep the drawing area intact. Small screens use the heading's existing two rows. */
+body:not([data-view=plan]) #ductSummaryButton{display:none}
+body[data-view=plan] .topbar .single-plan-heading{
+  display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto;
+  column-gap:8px;row-gap:0;align-items:center
+}
+#ductSummaryButton{
+  grid-column:2;grid-row:1/3;min-height:44px;min-width:0;display:flex;align-items:center;
+  justify-content:center;gap:12px;padding:4px 12px;border:1px solid #c9d8ed;border-radius:10px;
+  color:var(--brand);background:var(--surface);font-size:14px;font-weight:500;
+  font-variant-numeric:tabular-nums;white-space:nowrap
+}
+#ductSummaryButton strong{font-weight:750}
+#ductSummaryButton b{font-weight:inherit}
+#ductSummaryButton span+span{border-left:1px solid #b7c8e0;padding-left:12px}
+#ductSummaryButton svg{width:16px;height:16px;flex:none}
+#ductSummaryButton i{display:flex}
+body[data-view=plan] .topbar .single-plan-heading[data-partial] #projectName::before{content:"Partiel · ";color:#88510d;font-weight:650}
+#ductSummaryButton:focus-visible,#ductSummaryButton:hover{border-color:var(--brand)}
+#detectDucts{color:var(--brand);background:var(--surface);border-color:#c9d8ed}
+#ductSummaryDialog{padding:16px;width:min(480px,calc(100% - 16px))}
+#ductSummaryDialog .modal-top{position:sticky;top:-16px;background:white;padding:6px 0;z-index:1}
+#ductSummaryDialog h2{margin:0;font-size:20px;letter-spacing:-.3px}
+#ductSummaryDialog p{font-size:14px;line-height:1.45;color:#435c78;margin:6px 0;overflow-wrap:anywhere}
+#ductSummaryDialog .duct-warning{color:#73450c;background:#fff3dc;border-radius:8px;padding:10px}
+#ductSummaryDialog .duct-group{margin:12px 0;padding:12px 0 0;border-top:1px solid var(--line)}
+#ductSummaryDialog .duct-group:last-of-type{background:var(--surface);border:0;border-radius:10px;padding:12px}
+#ductSummaryDialog h3{display:flex;align-items:baseline;justify-content:space-between;font-size:17px;margin:0;gap:6px}
+#ductSummaryDialog h3 strong{color:var(--brand);white-space:nowrap}
+#ductSummaryDialog progress{display:block;width:100%;height:8px;accent-color:var(--brand)}
+#ductSummaryDialog dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:10px 0 0;font-size:14px}
+#ductSummaryDialog dt{color:#435c78}
+#ductSummaryDialog dd{margin:3px 0 0;overflow-wrap:anywhere;font-weight:700}
+@media(max-width:620px){
+  body[data-view=plan] .topbar .single-plan-heading{grid-template-columns:minmax(0,1fr);position:relative}
+  body[data-view=plan] .topbar .single-plan-heading h1{position:absolute;height:1px;width:1px;overflow:hidden;clip-path:inset(50%)}
+  body[data-view=plan] .topbar .single-plan-heading #projectName{grid-row:2;z-index:1;margin:0;text-align:center;pointer-events:none;font-size:12px;padding:0 6px 3px}
+  #ductSummaryButton{grid-column:1;grid-row:1/3;gap:7px;padding:3px 4px 18px;font-size:14px}
+  #ductSummaryButton span+span{padding-left:7px}
+}
+@media(max-width:450px){
+  #ductSummaryButton b{display:none}
+}
+@media(max-width:400px){
+  #ductSummaryButton{font-size:13px;gap:4px;letter-spacing:-.2px}
+  #ductSummaryButton span+span{padding-left:4px}
+  #ductSummaryButton svg{width:13px;height:13px}
+}
+@media(max-width:340px){
+  #ductSummaryButton{font-size:12px;gap:3px}
+  #ductSummaryDialog{padding:12px}
+  #ductSummaryDialog .modal-top{top:-12px}
+  #ductSummaryDialog dl{font-size:13px}
+}
+
+#ductScanDialog{
+  --ds-height:calc(var(--app-height,100dvh) - 16px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));
+  --ds-width:calc(100% - 16px - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px));
+  width:min(440px,var(--ds-width));max-width:none;max-height:var(--ds-height);
+  padding:18px;color:var(--ink);font-size:14px;line-height:1.45;overflow-wrap:anywhere;
+}
+#ductScanDialog h2{font-size:20px;letter-spacing:-.4px;margin:2px 0 0}
+#ductScanDialog .modal-top{margin:0}
+#ductScanDialog>p{font-size:15px;line-height:1.5;color:#465972;margin:16px 0}
+#ductScanDialog .button{font-size:14px;white-space:normal;line-height:1.3}
+#ductScanDialog .terrain-icon-button{min-width:44px;width:44px;min-height:44px}
+.ds-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.ds-actions .primary{flex:auto}
+#ductScanDialog.ds-review[open]{
+  padding:0;width:min(1140px,var(--ds-width));height:min(820px,var(--ds-height));
+  display:grid;grid-template-columns:minmax(0,1fr) clamp(285px,34%,385px);
+  grid-template-rows:auto minmax(0,1fr) auto;grid-template-areas:"head head" "preview panel" "foot foot";
+  overflow:hidden;
+}
+#ductScanDialog.ds-review .modal-top{grid-area:head;padding:10px 16px;border-bottom:1px solid var(--line)}
+.ds-preview{grid-area:preview;min-height:0;display:grid;grid-template-rows:minmax(0,1fr) auto;background:#dde6f0}
+.ds-frame{overflow:auto;overscroll-behavior:contain;display:flex;position:relative}
+.ds-frame:focus-visible{outline-offset:-3px}
+.ds-paper{margin:auto;position:relative;flex:none;background:white;box-shadow:0 2px 12px #26465a26}
+.ds-paper canvas,.ds-paper>svg{position:absolute;inset:0;width:100%;height:100%}
+.ds-paper.ds-clean>svg,.ds-paper.ds-clean>button{display:none}
+.ds-paper g{color:#b24c00;cursor:pointer;fill:none;stroke:currentColor;stroke-linejoin:round}
+.ds-paper g.ds-checked{color:#0051bc}
+.ds-band{opacity:.35}
+.ds-axis{stroke-width:2.5;stroke-dasharray:6 3}
+.ds-checked .ds-axis{stroke-dasharray:none}
+.ds-hit{stroke:transparent;stroke-width:16;pointer-events:stroke}
+.ds-paper [data-badge]{
+  position:absolute;transform:translate(-50%,-50%);background:#a64100;color:white;
+  width:24px;height:24px;min-height:0;font:700 13px/1 Inter,Arial,sans-serif;
+  border:1.5px solid white;padding:0;border-radius:50%;box-shadow:0 1px 5px #12233d55;
+}
+.ds-paper [data-badge][aria-pressed=true]{background:#0051bc}
+.ds-paper [data-badge][data-focus]{outline:3px solid #14223c;outline-offset:1px;z-index:1}
+.ds-tools{min-width:0;background:#f3f7fc;display:flex;justify-content:center;align-items:center;gap:4px;padding:4px}
+.ds-tools button,.ds-row button{min-width:44px;min-height:44px;padding:6px;border-radius:8px;color:var(--brand);font-weight:600;font-size:13px}
+.ds-tools button:hover,.ds-row button:hover{background:#e2ebfb}
+.ds-tools [data-compare]{min-width:76px;background:white;border:1px solid #cbd6e3}
+.ds-tools [data-fit]{min-width:54px}
+.ds-panel{grid-area:panel;min-height:0;overflow:auto;overscroll-behavior:contain;scroll-padding-block:12px;padding:14px 16px;border-left:1px solid var(--line)}
+.ds-panel p{margin:0 0 12px;color:#40546c;font-size:14px}
+.ds-panel .ds-note{color:#884109;font-weight:600}
+.ds-panel .ds-hint{font-size:13px;margin:0 0 8px}
+.ds-panel label{display:block;font-weight:600;color:var(--ink)}
+#ductScanDialog .input{margin:4px 0 6px;width:100%;min-width:0;color:var(--ink);font-weight:400;text-overflow:ellipsis}
+.ds-panel .ds-select-all,.ds-panel .ds-choice{display:flex;align-items:center;gap:10px;cursor:pointer;min-height:46px}
+.ds-panel input[type=checkbox]{margin:0;flex:none;width:22px;height:22px;accent-color:var(--brand)}
+.ds-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 6px;padding:7px 8px;border:1px solid #d6e0ea;border-radius:10px;margin-bottom:8px}
+.ds-row.ds-checked{background:#eff5ff;border-color:#95b9e8}
+.ds-row strong{font-size:14px}
+.ds-row small{display:block;color:#52637c;font-size:12px;font-weight:400}
+.ds-row .ds-size{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) 44%;align-items:center;font-size:13px;gap:6px}
+#ductScanDialog .ds-row input[aria-invalid=true]{border:2px solid #b82426}
+.ds-footer{grid-area:foot;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 16px;border-top:1px solid var(--line)}
+.ds-footer [role=status]{min-width:0;font-weight:600;color:var(--brand);font-variant-numeric:tabular-nums}
+.ds-footer button{flex:none}
+@media(max-width:680px) and (orientation:portrait),(max-width:459px){
+  #ductScanDialog.ds-review[open]{
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:auto minmax(0,36%) minmax(0,1fr) auto;grid-template-areas:"head" "preview" "panel" "foot";
+  }
+  #ductScanDialog.ds-review .modal-top,.ds-footer{padding:6px 10px}
+  #ductScanDialog h2{font-size:18px}
+  .ds-panel{padding:10px 12px;border-left:0;border-top:1px solid var(--line)}
+  .ds-footer [role=status]{font-size:13px}
+  #ductScanDialog .ds-footer button{font-size:13px;padding:8px;max-width:50%}
+  .ds-tools{padding:0 4px}
+  .ds-actions .button{padding:9px}
+}
+@media(min-width:460px) and (max-width:680px) and (orientation:landscape){
+  #ductScanDialog.ds-review[open]{grid-template-columns:minmax(0,1fr) 50%}
+}
+@media(min-width:460px) and (max-height:500px){
+  #ductScanDialog.ds-review .modal-top{padding:3px 10px}
+  .ds-review .modal-top>div{display:flex;align-items:center;gap:12px}
+  .ds-panel{padding:8px}
+  .ds-tools{gap:0;padding:0;flex-wrap:wrap}
+  .ds-footer{padding:4px 10px}
+}
+/* Retain a scrollable selection when the software keyboard covers the plan. */
+@media(max-width:459px) and (max-height:410px){
+  #ductScanDialog.ds-review[open]{grid-template-rows:auto 148px auto auto;overflow:auto}
+  .ds-panel{overflow:visible}
+  .ds-footer{position:sticky;bottom:0;background:white}
+}
 </style>
 </head>
 <body class="terrain-mode" data-view="plan">
@@ -811,7 +977,14 @@ progress::-webkit-progress-value{background:#165bbd;border-radius:10px}
   <div class="workspace">
     <header class="topbar">
       <button id="leavePlan" class="terrain-icon-button" aria-label="Retour aux plans"><i data-icon="chevron"></i></button>
-      <div class="single-plan-heading"><h1>Suivre les travaux</h1><span id="projectName">Chantier</span></div>
+      <div class="single-plan-heading">
+        <h1>Suivre les travaux</h1><span id="projectName">Chantier</span>
+        <button type="button" id="ductSummaryButton" hidden aria-controls="ductSummaryDialog" aria-haspopup="dialog">
+          <span>Gaines <strong id="ductPercent">—</strong></span>
+          <span>Total<b> tracés</b> <strong id="linePercent">—</strong></span>
+          <i data-icon="chevron"></i>
+        </button>
+      </div>
       <button class="button primary add-work-button" id="returnPlanButton" data-view="plan" hidden><i data-icon="layers"></i>Revenir au plan</button>
       <button class="terrain-icon-button" id="planMenuButton" data-open-menu aria-label="Autres actions du plan"><i data-icon="menu"></i></button>
     </header>
@@ -888,8 +1061,19 @@ progress::-webkit-progress-value{background:#165bbd;border-radius:10px}
   </div>
 </div>
 
+<dialog class="modal" id="ductScanDialog" aria-label="Détecter les gaines"></dialog>
+<dialog class="modal" id="ductSummaryDialog" aria-labelledby="ductSummaryTitle" aria-describedby="ductSummaryScope">
+  <div class="modal-top">
+    <h2 id="ductSummaryTitle">Avancement des tracés</h2>
+    <button class="terrain-icon-button" type="button" data-close-dialog aria-label="Fermer le détail des tracés"><i data-icon="close"></i></button>
+  </div>
+  <p id="ductSummaryScope"></p>
+  <div id="ductSummaryDetail"></div>
+</dialog>
 <dialog id="addWorkDialog" class="modal works-dialog" aria-labelledby="addWorkTitle"><div class="modal-top"><span class="eyebrow">SUR LE PLAN AFFICHÉ</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer le choix d’ouvrage"><i data-icon="close"></i></button></div><h2 id="addWorkTitle">Ajouter un ouvrage</h2><p>Que voulez-vous repérer sur le plan ?</p><div class="works-list add-work-choices"><button class="work-row" data-add-kind="point"><span class="work-symbol"><i data-icon="pin"></i></span><span class="work-description"><strong>Équipement</strong><span>Prise, vanne, luminaire</span></span><i data-icon="chevron"></i></button><button class="work-row" data-add-kind="line"><span class="work-symbol"><i data-icon="route"></i></span><span class="work-description"><strong>Un tracé</strong><span>Tuyau, câble, cloison</span></span><i data-icon="chevron"></i></button><button class="work-row" data-add-kind="area"><span class="work-symbol"><i data-icon="area"></i></span><span class="work-description"><strong>Surface</strong><span>Sol, mur, plafond</span></span><i data-icon="chevron"></i></button></div><button class="terrain-button full" data-close-dialog>Revenir au plan</button></dialog>
-<dialog id="planMenuDialog" class="modal works-dialog" aria-labelledby="planMenuTitle"><div class="modal-top"><span class="eyebrow">AVANCEMENT DU CHANTIER</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer les actions du plan"><i data-icon="close"></i></button></div><h2 id="planMenuTitle">Options du plan</h2><p id="syncDetail"></p><div class="plan-menu-list"><button class="terrain-button" data-undo id="terrainUndo" aria-label="Annuler la dernière modification enregistrée"><i data-icon="undo"></i>Annuler la dernière modification</button><button class="terrain-button" data-view="tracking"><i data-icon="chart"></i>Suivi et facturation</button><button type="button" class="terrain-button" id="layersShortcut" data-proxy="openMepLayers" aria-haspopup="dialog" aria-controls="mepLayersDialog"><i data-icon="layers"></i>Superposer un plan</button><button class="terrain-button" data-mep-project>Synthèse des réseaux</button><button class="terrain-button" data-mep-actions>Points bloquants et actions</button><button class="terrain-button" id="mepToolsButton" data-mep-open-filters>Filtrer les réseaux</button><button class="terrain-button" data-proxy="exportButton"><i data-icon="download"></i>Exporter Excel</button><button class="terrain-button" data-tool="calibrate"><i data-icon="ruler"></i>Régler l’échelle</button><button class="terrain-button" data-tool="focus"><i data-icon="select"></i>Agrandir une zone</button><button class="terrain-button" data-proxy="multiButton" id="menuMultiButton"><i data-icon="select"></i>Sélectionner plusieurs ouvrages</button><button class="terrain-button" data-view="history"><i data-icon="history"></i>Voir l’historique</button><button class="terrain-button" data-proxy="helpButton"><i data-icon="help"></i>Comment utiliser le plan ?</button></div></dialog>
+<dialog id="planMenuDialog" class="modal works-dialog" aria-labelledby="planMenuTitle"><div class="modal-top"><span class="eyebrow">AVANCEMENT DU CHANTIER</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer les actions du plan"><i data-icon="close"></i></button></div><h2 id="planMenuTitle">Options du plan</h2><p id="syncDetail"></p><div class="plan-menu-list">
+  <button type="button" class="terrain-button" hidden id="detectDucts" aria-controls="ductScanDialog" aria-haspopup="dialog"><i data-icon="wind"></i>Détecter les gaines</button>
+  <button class="terrain-button" data-undo id="terrainUndo" aria-label="Annuler la dernière modification enregistrée"><i data-icon="undo"></i>Annuler la dernière modification</button><button class="terrain-button" data-view="tracking"><i data-icon="chart"></i>Suivi et facturation</button><button type="button" class="terrain-button" id="layersShortcut" data-proxy="openMepLayers" aria-haspopup="dialog" aria-controls="mepLayersDialog"><i data-icon="layers"></i>Superposer un plan</button><button class="terrain-button" data-mep-project>Synthèse des réseaux</button><button class="terrain-button" data-mep-actions>Points bloquants et actions</button><button class="terrain-button" id="mepToolsButton" data-mep-open-filters>Filtrer les réseaux</button><button class="terrain-button" data-proxy="exportButton"><i data-icon="download"></i>Exporter Excel</button><button class="terrain-button" data-tool="calibrate"><i data-icon="ruler"></i>Régler l’échelle</button><button class="terrain-button" data-tool="focus"><i data-icon="select"></i>Agrandir une zone</button><button class="terrain-button" data-proxy="multiButton" id="menuMultiButton"><i data-icon="select"></i>Sélectionner plusieurs ouvrages</button><button class="terrain-button" data-view="history"><i data-icon="history"></i>Voir l’historique</button><button class="terrain-button" data-proxy="helpButton"><i data-icon="help"></i>Comment utiliser le plan ?</button></div></dialog>
 <dialog id="worksDialog" class="modal works-dialog" aria-labelledby="worksTitle"><div class="modal-top"><span class="eyebrow">OUVRAGES DU NIVEAU</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer la liste"><i data-icon="close"></i></button></div><h2 id="worksTitle">Rechercher un ouvrage</h2><p id="worksHelp"></p><label class="sr-only" for="workSearch">Rechercher un ouvrage</label><input id="workSearch" class="input" type="search" placeholder="Nom, repère, entreprise…" autocomplete="off"><div id="worksList" class="works-list"></div><p class="works-empty" id="worksEmpty" hidden>Aucun ouvrage trouvé. Essayez un autre mot.</p><button class="terrain-button full" data-close-dialog>Revenir au plan</button></dialog>
 <dialog id="detailsDialog" class="modal details-dialog" aria-label="Détails et contrôle de l’ouvrage"><div class="modal-top"><span class="eyebrow">FICHE DE L’OUVRAGE</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer les détails"><i data-icon="close"></i></button></div><div id="detailsContent"></div><button class="terrain-button full" data-close-dialog>Revenir au plan</button></dialog>
 <dialog id="helpDialog" class="modal"><div class="modal-top"><span class="eyebrow">BIENVENUE SUR LE TERRAIN</span><button class="icon-button" data-close-dialog aria-label="Fermer le guide"><i data-icon="close"></i></button></div><h2>Un plan. Des gestes simples.<br>Un suivi qui avance.</h2><div class="help-steps"><div><b>01</b><p><strong>Touchez votre ouvrage</strong><span>Glissez pour déplacer le plan. Touchez un repère ou choisissez un ouvrage dans la liste. Si plusieurs ouvrages sont proches, choisissez celui qui vous intéresse.</span></p></div><div><b>02</b><p><strong>Indiquez ce qui est fait</strong><span>À faire, En cours ou Terminé. L’action s’enregistre sur cet appareil ; « Annuler » permet de revenir en arrière. Le contrôle est accessible dans « Détails et contrôle ».</span></p></div><div><b>03</b><p><strong>Ajoutez ou corrigez un ouvrage</strong><span>Choisissez un équipement, un tracé ou une surface. Pour les ouvrages suivants, utilisez « Ajouter un ouvrage ». « Ajuster le tracé » corrige les points au doigt ou au centimètre. « Modifier » ouvre sa fiche. Les dimensions et les prix sont dépliables dans sa fiche ; les autres actions sont dans le menu ⋯.</span></p></div></div><div class="help-note"><strong>Réseaux et blocages MEP</strong><br>Dans la fiche, indiquez la discipline, le réseau, la zone et la base de quantité. Sur un cheminement, « Marquer une portion réalisée » demande un début et une fin au stylet ; le réalisé vient de leur longueur. Le pourcentage manuel est identifié lorsqu’il s’agit d’une estimation. Un point bloquant associe son emplacement, une photo et un responsable. Les quantités physiques MEP restent distinctes des montants financiers. Le menu propose la synthèse du chantier et les exports. La superposition de PDF est une comparaison visuelle locale et temporaire ; elle ne modifie jamais l’échelle ni les tracés.</div><div class="help-note">Les modifications sont enregistrées sur cet appareil puis synchronisées avec votre chantier. En cours démarre à 50 %, ajustable dans la fiche. Seuls les ouvrages Contrôlés alimentent le montant validé.</div><button class="button primary full" data-close-dialog>Explorer le plan<i data-icon="arrow"></i></button></dialog>
@@ -938,6 +1122,8 @@ t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="arra
 </script><script>const M={},C={};M["app.js"]=function(require,exports,module){"use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const rounds_js_1 = require("./rounds.js");
+const duct_summary_js_1 = require("./duct-summary.js");
+const duct_scan_js_1 = require("./duct-scan.js");
 const plan_layers_js_1 = require("./plan-layers.js");
 const mep_ui_js_1 = require("./mep-ui.js");
 const mep_transition_js_1 = require("./mep-transition.js");
@@ -949,7 +1135,6 @@ const icons_js_1 = require("./icons.js");
 const model_js_1 = require("./model.js");
 const dimension_form_js_1 = require("./dimension-form.js");
 const mobile_viewport_js_1 = require("./mobile-viewport.js");
-const dimensions_js_1 = require("./dimensions.js");
 const selection_js_1 = require("./selection.js");
 const terrain_view_js_1 = require("./terrain-view.js");
 const pdf_viewer_js_1 = require("./pdf-viewer.js");
@@ -1229,10 +1414,26 @@ function renderDocumentControls() {
     $('focusBuilding').hidden = !doc().viewRegion;
     $('focusDetail').hidden = !doc().detailRegion;
 }
+function applyWorkPermissions() {
+    const works = state.elements.filter(el => selected.has(el.id));
+    (0, bridge_js_1.applyPermissions)(works, state);
+    const blocked = works.some(mep_calculations_js_1.isBlocking), controlled = works.some(el => el.status === 'checked');
+    for (const button of document.querySelectorAll('button[data-status]')) {
+        const next = button.dataset.status;
+        if (blocked && (next === 'installed' || next === 'checked'))
+            button.disabled = true;
+        if (controlled && next !== 'checked') {
+            const individual = works.length === 1 && button.closest('#detailsDialog');
+            if (next === 'installed' ? works.every(el => el.status === 'checked') : !individual)
+                button.disabled = true;
+        }
+    }
+}
 function render() {
     document.body.classList.toggle('has-work-selection', selected.size > 0);
     const oldFinancialTable = $('trackingView').querySelector('.table-scroll');
     const financialScroll = oldFinancialTable ? { left: oldFinancialTable.scrollLeft, top: oldFinancialTable.scrollTop } : null;
+    (0, duct_summary_js_1.renderDuctSummary)(state);
     renderDocumentControls();
     (0, views_js_1.renderMetrics)($('metrics'), state, state.currentDoc, state.currentPage);
     (0, views_js_1.renderLotFilters)($('lotFilters'), filter);
@@ -1269,7 +1470,7 @@ function render() {
     $('legend').innerHTML = Object.values(model_js_1.STATUSES).map(s => `<span><b class="status-dot" style="background:${s.color}"></b>${s.label}</span>`).join('');
     (0, icons_js_1.fillIcons)();
     updateMode();
-    (0, bridge_js_1.applyPermissions)(state.elements.filter(el => selected.has(el.id)), state);
+    applyWorkPermissions();
     mep?.render();
     layers?.render();
     $('terrainUndo').hidden = $('terrainUndo').disabled;
@@ -1412,7 +1613,7 @@ function selectElement(id, additive = false) {
         selected = new Set([id]);
     render();
 }
-async function changeStatus(status) {
+async function changeStatus(status, fromDetails = false) {
     if (changingStatus || unconfirmed)
         return false;
     const ids = new Set(selected);
@@ -1433,23 +1634,41 @@ async function changeStatus(status) {
             toast('Vous ne pouvez pas modifier cet avancement.');
             return false;
         }
-        if (['installed', 'checked'].includes(status) && elements.some(el => (el.blockers || []).some(b => b.blocksProgress && !['resolved', 'closed'].includes(b.status)))) {
-            toast('Résolvez les points bloquants avant de terminer ou contrôler cet ouvrage.');
-            return false;
-        }
-        if (elements.every(el => el.status === status)) {
+        const targets = elements.filter(el => el.status !== status && !(el.status === 'checked' && status === 'installed'));
+        if (!targets.length) {
             flushPendingNote();
             toast('Cet état est déjà renseigné.');
             return true;
         }
-        const title = `${elements.length === 1 ? elements[0].name : `${elements.length} ouvrages`} → ${(0, terrain_view_js_1.terrainLabel)(status)}`;
-        record(title, `${doc().name} · ${pageLabel()} · ${elements.map(el => el.reference).join(', ')}`, () => { for (const el of elements) {
-            el.status = status;
-            el.progressPercent = status === 'progress' ? 50 : null;
-            if (el.mep && el.kind === 'line')
-                el.executedRanges = status === 'todo' ? [] : status === 'progress' ? [[0, .5]] : [[0, 1]];
-        } });
-        toast(`${(0, terrain_view_js_1.terrainLabel)(status)} · enregistrement en cours`);
+        if (['installed', 'checked'].includes(status) && targets.some(el => (el.blockers || []).some(b => b.blocksProgress && !['resolved', 'closed'].includes(b.status)))) {
+            toast('Résolvez les points bloquants avant de terminer ou contrôler cet ouvrage.');
+            return false;
+        }
+        if (targets.some(el => el.status === 'checked')) {
+            if (!fromDetails || targets.length !== 1 || ids.size !== 1) {
+                toast('Modifiez un ouvrage contrôlé depuis sa fiche individuelle.');
+                return false;
+            }
+            if (!await confirmAction('Reprendre un ouvrage contrôlé ?', '<p>Le contrôle sera retiré et le montant validé sera recalculé.</p>', 'Reprendre l’ouvrage'))
+                return false;
+        }
+        else if (status === 'todo' && targets.some(el => el.kind === 'line' && el[(0, mep_calculations_js_1.lineRangeKey)(el)]?.length)) {
+            if (!await confirmAction('Remettre à zéro ?', '<p>Les portions réalisées sur les tracés sélectionnés seront effacées.</p>', 'Remettre à zéro'))
+                return false;
+        }
+        if (saving || unconfirmed || !(0, bridge_js_1.canChangeStatus)(targets, status) || targets.some(el => !state.elements.includes(el)))
+            return false;
+        const title = `${targets.length === 1 ? targets[0].name : `${targets.length} ouvrages`} → ${(0, terrain_view_js_1.terrainLabel)(status)}`;
+        const saved = record(title, `${doc().name} · ${pageLabel()} · ${targets.map(el => el.reference).join(', ')}`, () => {
+            for (const el of targets) {
+                el.status = status;
+                el.progressPercent = status === 'progress' ? 50 : null;
+                if (el.kind === 'line')
+                    el[(0, mep_calculations_js_1.lineRangeKey)(el)] = status === 'todo' ? [] : status === 'progress' ? null : [[0, 1]];
+            }
+        });
+        if (saved === false)
+            return false;
         return true;
     }
     catch {
@@ -1504,7 +1723,7 @@ async function showGeometry(kind, points) {
     $('workNameLabel').textContent = kind === 'point' ? 'Nom de l’équipement' : 'Nom de l’ouvrage';
     $('newElementTitle').textContent = kind === 'point' ? 'Nouvel équipement' : kind === 'line' ? (variants.line === 'path' ? 'Nouveau cheminement' : 'Nouvelle longueur') : 'Nouvelle surface';
     $('elementName').value = '';
-    $('elementName').placeholder = { point: 'Ex. Vanne d’arrêt', line: 'Ex. Tuyau d’eau froide', area: 'Ex. Carrelage' }[kind];
+    $('elementName').placeholder = { point: 'Ex. Vanne d’arrêt', line: 'Ex. Gaine de soufflage', area: 'Ex. Carrelage' }[kind];
     $('elementPrice').value = lot.price;
     $('elementDialogEyebrow').textContent = kind === 'point' ? '2 sur 2 · Équipement' : 'Nouvel ouvrage';
     $('elementSubmit').textContent = 'Ajouter au plan';
@@ -1605,13 +1824,13 @@ function openPreciseProgress() {
     if (selected.size !== 1 || saving)
         return;
     const el = state.elements.find(el => selected.has(el.id));
-    if (!el || !(0, bridge_js_1.canChangeStatus)([el], 'progress'))
+    if (!el || el.status === 'checked' || !(0, bridge_js_1.canChangeStatus)([el], 'progress'))
         return;
     progressTargetId = el.id;
     const q = el.mep ? (0, mep_calculations_js_1.plannedQuantity)(el, state) : (0, model_js_1.quantity)(el, state), percent = (0, geometry_js_1.progressWeight)(el) * 100;
-    $('progressPercent').value = String(Number(percent.toPrecision(12)));
-    $('progressQuantity').value = String(percent === 100 ? q : Number((q * percent / 100).toPrecision(12)));
-    $('progressQuantity').max = String(q);
+    $('progressPercent').value = String(percent);
+    $('progressQuantity').value = String(percent === 100 ? (0, mep_calculations_js_1.quantityInput)(q).shown : Number((q * percent / 100).toPrecision(12)));
+    $('progressQuantity').max = String((0, mep_calculations_js_1.quantityInput)(q).max);
     $('progressQuantityField').hidden = !(q > 0);
     $('progressQuantityLabel').textContent = `Quantité réalisée (${el.mep ? (0, mep_calculations_js_1.mepUnit)(el) : (0, model_js_1.unitFor)(el)})`;
     $('progressHint').textContent = el.mep?.quantityMode === 'estimate' ? "Estimation manuelle : aucun métrage automatique n’est revendiqué. Renseignez un pourcentage ; le contrôle reste distinct." : `Référence : ${(0, model_js_1.num)(q, 6)} ${el.mep ? (0, mep_calculations_js_1.mepUnit)(el) : (0, model_js_1.unitFor)(el)}. 100 % signifie Terminé ; le contrôle reste une action distincte.`;
@@ -1620,13 +1839,15 @@ function openPreciseProgress() {
 }
 $('progressPercent').addEventListener('input', () => { const el = state.elements.find(el => el.id === progressTargetId); if (el && Number.isFinite(Number($('progressPercent').value))) {
     const q = el.mep ? (0, mep_calculations_js_1.plannedQuantity)(el, state) : (0, model_js_1.quantity)(el, state), percent = Number($('progressPercent').value);
-    $('progressQuantity').value = String(percent === 100 ? q : Number((q * percent / 100).toPrecision(12)));
+    $('progressQuantity').value = String(percent === 100 ? (0, mep_calculations_js_1.quantityInput)(q).shown : Number((q * percent / 100).toPrecision(12)));
 } });
 $('progressQuantity').addEventListener('input', () => { const el = state.elements.find(el => el.id === progressTargetId), q = el ? (el.mep ? (0, mep_calculations_js_1.plannedQuantity)(el, state) : (0, model_js_1.quantity)(el, state)) : 0; if ($('progressQuantity').value === '') {
     $('progressPercent').value = '';
     return;
-} if (q > 0)
-    $('progressPercent').value = String(Number((Number($('progressQuantity').value) / q * 100).toPrecision(12))); });
+} if (q > 0) {
+    const pct = (0, mep_calculations_js_1.quantityInput)(q).percent($('progressQuantity').valueAsNumber);
+    $('progressPercent').value = pct === null ? '' : String(pct);
+} });
 $('progressForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     const el = state.elements.find(el => el.id === progressTargetId), percent = Number($('progressPercent').value);
@@ -1638,20 +1859,25 @@ $('progressForm').addEventListener('submit', async (event) => {
     }
 });
 async function saveProgress(el, percent) {
-    if (!el || saving || unconfirmed || selected.size !== 1 || !selected.has(el.id) || !state.elements.includes(el) ||
+    if (!el || el.status === 'checked' || saving || unconfirmed || selected.size !== 1 || !selected.has(el.id) || !state.elements.includes(el) ||
         !(0, bridge_js_1.canChangeStatus)([el], 'progress') || !Number.isFinite(percent) || percent < 0 || percent > 100)
         return false;
     if (percent === 100 && (0, mep_calculations_js_1.isBlocking)(el)) {
         toast('Résolvez les points bloquants avant de terminer cet ouvrage.');
         return;
     }
-    if (el.mep && el.kind === 'line' && el.executedRanges?.length && Math.abs(percent - (0, geometry_js_1.progressWeight)(el) * 100) > 1e-8 && !await confirmAction('Remplacer les portions repérées ?', "<p>Cette saisie remplace les portions marquées sur le plan par une portion continue depuis le début du tracé. Pour conserver leur emplacement, utilisez « Marquer une portion réalisée » ou « Corriger une portion réalisée ».</p>", 'Remplacer par ce pourcentage'))
+    if (el.kind === 'line' && el[(0, mep_calculations_js_1.lineRangeKey)(el)]?.length && percent < 100 && Math.abs(percent - (0, geometry_js_1.progressWeight)(el) * 100) > 1e-8 && !await confirmAction('Remplacer les portions repérées ?', "<p>Cette saisie efface les portions repérées. Une position estimée sera affichée depuis le début du tracé. Pour conserver leur emplacement, utilisez « Marquer une portion réalisée » ou « Corriger une portion réalisée ».</p>", 'Remplacer par ce pourcentage'))
         return;
     const previousPercent = (0, geometry_js_1.progressWeight)(el) * 100;
     if (state.elements.find(item => item.id === el.id) !== el || saving || unconfirmed)
         return false;
-    return record('Avancement précis renseigné', `${el.reference} · ${(0, model_js_1.num)(percent, 3)} % réalisé`, () => { el.status = percent === 0 ? 'todo' : percent === 100 ? 'installed' : 'progress'; el.progressPercent = el.status === 'progress' ? percent : null; if (el.mep && el.kind === 'line' && (!el.executedRanges || Math.abs(percent - previousPercent) > 1e-8))
-        el.executedRanges = percent ? [[0, percent / 100]] : []; }) !== false;
+    return record('Avancement précis renseigné', `${el.reference} · ${(0, model_js_1.num)(percent, 3)} % réalisé`, () => {
+        el.status = percent === 0 ? 'todo' : percent === 100 ? 'installed' : 'progress';
+        el.progressPercent = el.status === 'progress' ? percent : null;
+        if (el.kind === 'line' && (percent === 100 || percent === 0 || Math.abs(percent - previousPercent) > 1e-8)) {
+            el[(0, mep_calculations_js_1.lineRangeKey)(el)] = percent === 0 ? [] : percent === 100 ? [[0, 1]] : null;
+        }
+    }) !== false;
 }
 function refreshAnnotations() {
     const width = $('planPaper').getBoundingClientRect().width;
@@ -1664,6 +1890,20 @@ function refreshAnnotations() {
     }
 }
 const viewer = new pdf_viewer_js_1.PdfViewer({ canvas: $('pdfCanvas'), paper: $('planPaper'), viewport: $('planViewport'), overlay: $('planOverlay'), loading: $('planLoading'), onPageSize: () => { }, onViewChange: () => { refreshAnnotations(); drawing.paint(); geometry.paint(); mep?.paintPortion(); layers?.render(); updateZoom(); }, onError: error => { $('planError').textContent = `Le plan n’a pas pu être affiché. ${error.message || ''}`; $('planError').hidden = false; } });
+(0, duct_scan_js_1.installDuctScan)({
+    getState: () => state, getPdf: () => currentPdf, record, toast,
+    isBusy: () => !!(saving || unconfirmed || closing || pendingNote || pendingQuantity() || drawing.isDrawing() || geometry.active || mep?.placing || movingPin),
+    calibrate: () => { setView('plan'); setTool('calibrate'); },
+    onAdded: () => {
+        filter = 'all';
+        preferList = false;
+        selected.clear();
+        multi = false;
+        mep.resetFilters();
+        setView('plan');
+        render();
+    }
+});
 layers = (0, plan_layers_js_1.attachMepLayers)({ getState: () => state, getViewer: () => viewer, toast, isBusy: () => saving || unconfirmed || drawing.isDrawing() || geometry.active || Boolean(mep?.placing) });
 (0, plan_navigation_js_1.attachPlanNavigation)({ viewport: $('planViewport'), overlay: $('planOverlay'), viewer, getMode: () => mode, getTerrain: () => true, onChange: updateZoom });
 function updateSimplePrice() {
@@ -1811,12 +2051,12 @@ document.addEventListener('click', async (event) => {
     }
     if (button.hasAttribute('data-open-details') || button.hasAttribute('data-open-work-title')) {
         (0, views_js_1.renderInspector)($('detailsContent'), state, state.currentDoc, state.currentPage, selected);
-        (0, bridge_js_1.applyPermissions)(state.elements.filter(el => selected.has(el.id)), state);
+        applyWorkPermissions();
         $('detailsDialog').showModal();
         return;
     }
     if (button.dataset.status) {
-        if (await changeStatus(button.dataset.status)) {
+        if (await changeStatus(button.dataset.status, Boolean(button.closest('#detailsDialog')))) {
             if (button.closest('#detailsDialog'))
                 $('detailsDialog').close();
             ($('inspector').querySelector(`[data-status="${button.dataset.status}"]`) || $('inspector').querySelector('[data-open-details]'))?.focus({ preventScroll: true });
@@ -1938,8 +2178,8 @@ $('planOverlay').addEventListener('click', event => {
         if (!matrix)
             return;
         const toScreen = p => ({ x: matrix.a * p.x + matrix.c * p.y + matrix.e, y: matrix.b * p.x + matrix.d * p.y + matrix.f });
-        const scale = state.calibrations[(0, model_js_1.scaleKey)(state.currentDoc, state.currentPage)];
-        const candidates = (0, selection_js_1.nearbyElements)((0, model_js_1.currentElements)(state, state.currentDoc, state.currentPage, filter).filter(el => !mep || mep.matches(el)), { x: event.clientX, y: event.clientY }, toScreen, { widthFor: el => scale ? ((0, dimensions_js_1.dimensionsFor)(el).widthM || 0) / scale * Math.hypot(matrix.a, matrix.b) : 0 });
+        const pixelsPerUnit = Math.hypot(matrix.a, matrix.b);
+        const candidates = (0, selection_js_1.nearbyElements)((0, model_js_1.currentElements)(state, state.currentDoc, state.currentPage, filter).filter(el => !mep || mep.matches(el)), { x: event.clientX, y: event.clientY }, toScreen, { widthFor: el => (0, mep_calculations_js_1.lineWidth)(el, state, 1 / pixelsPerUnit).width * pixelsPerUnit });
         if (candidates.length > 1)
             openWorks(candidates.map(hit => hit.element.id));
         else if (candidates.length === 1)
@@ -2098,8 +2338,17 @@ $('elementForm').addEventListener('submit', async (event) => {
     const element = { id, docId: state.currentDoc, page: state.currentPage, lotId: lot.id, kind: geometry.kind, points: geometry.points, name, price, reference: `${prefix}-${String(next).padStart(3, '0')}`, status: 'todo', note: '', room: '', dimensions: dimensionData.dimensions, priceBasis: dimensionData.priceBasis, ...mepData };
     if (editingMetaId) {
         const current = state.elements.find(el => el.id === editingMetaId);
-        if (current && !mepData.mep && current.executedRanges !== undefined)
-            mepData.executedRanges = null;
+        if (current?.kind === 'line' && Boolean(current.mep) !== Boolean(mepData.mep)) {
+            const oldKey = (0, mep_calculations_js_1.lineRangeKey)(current), ranges = current[oldKey];
+            if (mepData.mep && ranges?.length > 100) {
+                toast('Ce tracé comporte plus de 100 portions. Regroupez-les avant de l’associer à un réseau.');
+                return;
+            }
+            if (ranges != null) {
+                mepData[oldKey] = null;
+                mepData[(0, mep_calculations_js_1.lineRangeKey)(mepData)] = ranges;
+            }
+        }
         if (current && !mepData.mep && (current.blockers || []).length) {
             toast('Conservez le réseau technique tant que cet ouvrage possède des points bloquants, y compris clos.');
             return;
@@ -2312,7 +2561,7 @@ if (!exports.boot?.nonce || !exports.boot?.document || !exports.boot?.plan)
 function request(type, payload) {
     const id = crypto.randomUUID();
     return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { pending.delete(id); reject(Object.assign(Error('Résultat non confirmé. Rouvrez le plan pour contrôler les données et la file de synchronisation.'), { code: ['save', 'reload'].includes(type) ? 'LOCAL_SAVE_UNCONFIRMED' : undefined })); }, ['pickMepPhotos', 'mepPdf'].includes(type) ? 180000 : 45000);
+        const timer = setTimeout(() => { pending.delete(id); reject(Object.assign(Error('Résultat non confirmé. Rouvrez le plan pour contrôler les données et la file de synchronisation.'), { code: ['save', 'reload'].includes(type) ? 'LOCAL_SAVE_UNCONFIRMED' : undefined })); }, ['pickMepPhotos', 'mepPdf', 'detectDucts'].includes(type) ? 180000 : 45000);
         pending.set(id, { resolve, reject, timer });
         const message = { channel: 'bt-plan-progress', nonce: exports.boot.nonce, id, type, payload };
         if (window.ReactNativeWebView)
@@ -2764,6 +3013,647 @@ class DrawingController {
     }
 }
 exports.DrawingController = DrawingController;
+
+};
+M["duct-refine.js"]=function(require,exports,module){"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.refineDucts = refineDucts;
+function align(run, pixels, w, h) {
+    if (run.points.length !== 2)
+        return null;
+    const [a, b] = run.points, vertical = Math.abs(a.x - b.x) * w < Math.abs(a.y - b.y) * h;
+    const unit = (vertical ? h : w) / 1000, across = (vertical ? w : h) / 1000;
+    const u = (vertical ? a.y : a.x) * unit, v = (vertical ? b.y : b.x) * unit;
+    const length = Math.abs(v - u);
+    if (length < 40 || Math.abs(vertical ? a.x - b.x : a.y - b.y) * across > length * .035)
+        return null;
+    const centre = (vertical ? a.x + b.x : a.y + b.y) * across / 2;
+    const bound = vertical ? w : h, range = Math.min(95, Math.ceil(w * .047));
+    const lo = Math.max(2, Math.floor(centre - range)), hi = Math.min(bound - 3, Math.ceil(centre + range));
+    const samples = 56, profile = [];
+    for (let col = lo; col <= hi; col++) {
+        let strength = 0;
+        for (let i = 0; i < samples; i++) {
+            const row = Math.min((vertical ? h : w) - 1, Math.floor(Math.min(u, v) + length * (i + .5) / samples));
+            const offset = 4 * (vertical ? row * w + col : col * w + row);
+            const ink = 255 - (pixels[offset] + pixels[offset + 1] + pixels[offset + 2]) / 3;
+            strength += Math.max(0, Math.min(1, (ink - 36) / 110));
+        }
+        profile.push(strength / samples);
+    }
+    const peaks = [];
+    for (let i = 0; i < profile.length;) {
+        if (profile[i] < .76) {
+            i++;
+            continue;
+        }
+        const start = i;
+        let sum = 0, weight = 0;
+        while (i < profile.length && profile[i] > .47) {
+            sum += (lo + i + .5) * profile[i];
+            weight += profile[i++];
+        }
+        if (i - start <= Math.max(6, w * .007))
+            peaks.push({ at: sum / weight, score: weight / (i - start) });
+    }
+    let best;
+    for (let i = 0; i < peaks.length; i++)
+        for (let j = i + 1; j < peaks.length; j++) {
+            const l = peaks[i], r = peaks[j], mid = (l.at + r.at) / 2, gap = r.at - l.at;
+            if (gap < Math.max(4, w * .003) || gap > w * .08 || Math.abs(mid - centre) > Math.min(w * .024, gap * .85))
+                continue;
+            const hint = run.width * w / 1000;
+            if (hint > 0 && (gap > 4 * hint || gap < hint / 4))
+                continue;
+            const score = Math.min(l.score, r.score) - .16 * Math.abs(mid - centre) / range;
+            if (score > .68 && (!best || score > best.score))
+                best = { mid, gap, score };
+        }
+    if (!best)
+        return null;
+    return { vertical, centre: best.mid / across, lo: Math.min(u, v) / unit, hi: Math.max(u, v) / unit,
+        width: best.gap * 1000 / w, unit, across };
+}
+function refineDucts(result, canvas) {
+    if (!Array.isArray(result?.ducts) || !result.ducts.length || result.ducts.length > 32)
+        return result;
+    const w = canvas.width, h = canvas.height;
+    if (!w || !h || w * h > 2560000)
+        return result;
+    let pixels;
+    try {
+        pixels = canvas.getContext('2d').getImageData(0, 0, w, h).data;
+    }
+    catch {
+        return result;
+    }
+    const runs = result.ducts.map(run => run?.points?.length === 2 &&
+        run.points.every(p => Number.isFinite(p?.x) && Number.isFinite(p?.y) && p.x >= 0 && p.x <= 1000 && p.y >= 0 && p.y <= 1000)
+        ? align(run, pixels, w, h) : null);
+    const omit = new Set();
+    for (let i = 0; i < runs.length; i++) {
+        const r = runs[i];
+        if (!r || omit.has(i))
+            continue;
+        for (let j = i + 1; j < runs.length; j++) {
+            const t = runs[j];
+            if (!t || omit.has(j) || t.vertical !== r.vertical || Math.abs(t.centre - r.centre) * r.across > 1.5 ||
+                Math.abs(t.width - r.width) > 2 || Math.max(t.lo, r.lo) - Math.min(t.hi, r.hi) > 1e-6)
+                continue;
+            const seam = Math.max(t.lo, r.lo);
+            if (Math.abs(Math.min(t.hi, r.hi) - seam) < 1) {
+                result.ducts.forEach((s, k) => {
+                    if (runs[k] || s?.points?.length !== 2)
+                        return;
+                    if (s.points.every(p => Math.abs((r.vertical ? p.y : p.x) - seam) < 1 &&
+                        Math.abs((r.vertical ? p.x : p.y) - r.centre) * r.across <= r.width * w / 1000 * .7))
+                        omit.add(k);
+                });
+            }
+            r.lo = Math.min(t.lo, r.lo);
+            r.hi = Math.max(t.hi, r.hi);
+            omit.add(j);
+        }
+    }
+    const ducts = [];
+    result.ducts.forEach((item, i) => {
+        if (omit.has(i))
+            return;
+        const r = runs[i];
+        if (!r) {
+            ducts.push(item);
+            return;
+        }
+        const axis = n => Math.min(1000, Math.max(0, n));
+        const points = [r.lo, r.hi].map(n => r.vertical ? { x: r.centre, y: axis(n) } : { x: axis(n), y: r.centre });
+        ducts.push({ ...item, points, width: r.width });
+    });
+    return { ...result, ducts };
+}
+
+};
+M["duct-scan.js"]=function(require,exports,module){"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.installDuctScan = installDuctScan;
+const duct_refine_js_1 = require("./duct-refine.js");
+const bridge_js_1 = require("./bridge.js");
+const model_js_1 = require("./model.js");
+const geometry_js_1 = require("./geometry.js");
+const duct_summary_js_1 = require("./duct-summary.js");
+const icons_js_1 = require("./icons.js");
+const lengthOf = points => (0, model_js_1.shapeQuantity)('line', points, 1);
+const onPage = (state, scan) => (0, model_js_1.currentElements)(state, scan.docId, scan.page);
+const coord = n => Number.isFinite(n) && n >= 0 && n <= 1000;
+const failures = {
+    SESSION: 'Votre session a expiré. Reconnectez-vous avant de relancer la détection.',
+    FORBIDDEN: 'Vous n’avez pas accès à la détection sur ce plan. Vérifiez vos droits auprès du responsable du chantier.',
+    RATE: 'Trop de demandes rapprochées. Patientez un instant avant de réessayer.',
+    LIMIT: 'Le quota d’analyses IA est atteint. Vous pouvez toujours tracer les gaines manuellement.',
+    INPUT: 'Cette page n’a pas pu être analysée. Rouvrez le plan pour vérifier sa version et sa pagination.',
+    NETWORK: 'La détection nécessite une connexion à Internet. Réessayez une fois la connexion rétablie.',
+    UNAVAILABLE: 'Le service de détection est temporairement indisponible. Réessayez plus tard.',
+    MODEL: 'L’IA n’a pas renvoyé de tracés exploitables. Relancez l’analyse ou tracez les gaines manuellement.',
+    TOO_LARGE: 'La page est trop volumineuse pour être analysée. Vous pouvez tracer les gaines manuellement.',
+};
+function overlaps(points, other) {
+    const shorter = Math.min(lengthOf(points), lengthOf(other));
+    if (!shorter)
+        return false;
+    const tolerance = Math.min(2, shorter * .1);
+    let covered = 0;
+    for (let i = 1; i < points.length; i++) {
+        const a = points[i - 1], b = points[i], len = (0, geometry_js_1.distance)(a, b);
+        const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len, spans = [];
+        for (let j = 1; j < other.length; j++) {
+            const c = other[j - 1], d = other[j];
+            const start = (c.x - a.x) * ux + (c.y - a.y) * uy, end = (d.x - a.x) * ux + (d.y - a.y) * uy;
+            const lo = Math.max(0, Math.min(start, end)), hi = Math.min(len, Math.max(start, end));
+            if (hi <= lo)
+                continue;
+            const offset = (c.y - a.y) * ux - (c.x - a.x) * uy, slope = ((d.y - c.y) * ux - (d.x - c.x) * uy) / (end - start);
+            if (Math.abs(slope) > .08 || Math.abs(offset + (lo - start) * slope) > tolerance || Math.abs(offset + (hi - start) * slope) > tolerance)
+                continue;
+            spans.push([lo, hi]);
+        }
+        let last = 0;
+        for (const [lo, hi] of spans.sort((a, b) => a[0] - b[0])) {
+            covered += Math.max(0, hi - Math.max(lo, last));
+            last = Math.max(last, hi);
+        }
+        if (covered >= shorter * .9)
+            return true;
+    }
+    return false;
+}
+function proposals(result, scan, state) {
+    if (!Array.isArray(result?.ducts) || result.ducts.length > 32)
+        throw Error('MODEL');
+    const known = onPage(state, scan).filter(duct_summary_js_1.isDuct), items = [];
+    let duplicates = 0, partial = !!result.partial;
+    for (const candidate of result.ducts) {
+        const raw = candidate?.points;
+        if (!Array.isArray(raw) || raw.length < 2 || raw.length > 32 || raw.some(p => !coord(p?.x) || !coord(p?.y))) {
+            partial = true;
+            continue;
+        }
+        const points = raw.map(p => ({ x: p.x, y: p.y * scan.ratio }));
+        if ((0, geometry_js_1.geometryProblem)('line', points)) {
+            partial = true;
+            continue;
+        }
+        if (known.some(el => overlaps(points, el.points))) {
+            duplicates++;
+            continue;
+        }
+        const { confidence, width } = candidate;
+        const item = { points, length: lengthOf(points) * scan.scale,
+            confidence: Number.isFinite(confidence) && confidence >= 0 && confidence <= 1 ? Math.round(confidence * 100) : null,
+            ductWidth: Number.isFinite(width) && width >= .1 && width <= 150 ? width : null };
+        items.push(item);
+        known.push(item);
+    }
+    return { items, duplicates, partial };
+}
+async function renderSheet(scan) {
+    const page = await scan.pdf.getPage(scan.page);
+    if (scan.disposed)
+        return;
+    const { width, height } = page.getViewport({ scale: 1 });
+    scan.ratio = height / width;
+    if (!Number.isFinite(scan.ratio) || scan.ratio <= 0 || scan.ratio > 100)
+        throw Error('Format de page incompatible.');
+    const viewport = page.getViewport({ scale: 1600 / Math.max(width, height) });
+    const canvas = scan.canvas = document.createElement('canvas');
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+    const canvasContext = canvas.getContext('2d', { alpha: false });
+    scan.task = page.render({ canvasContext, viewport, background: '#fff',
+        transform: [canvas.width / viewport.width, 0, 0, canvas.height / viewport.height, 0, 0] });
+    await scan.task.promise;
+    scan.task = null;
+    if (scan.disposed)
+        return;
+    for (const quality of [.91, .79, .64, .48]) {
+        const image = canvas.toDataURL('image/jpeg', quality);
+        if (image.startsWith('data:image/jpeg;base64,') && image.length < 1400000)
+            return image;
+    }
+    throw Error('TOO_LARGE');
+}
+function row(item, index) {
+    const n = index + 1;
+    return `<div class="ds-row">
+    <label class="ds-choice"><input type="checkbox" data-choose="${index}"><span><strong>Gaine ${n} · ${(0, model_js_1.num)(item.length, 2)} m</strong>
+    <small>${item.confidence === null ? 'À vérifier' : 'Confiance IA ' + item.confidence + ' %'}</small></span></label>
+    <button data-locate="${index}" aria-label="Centrer sur la gaine ${n}" title="Centrer sur cette gaine">${(0, icons_js_1.icon)('search')}</button>
+    <label class="ds-size" hidden>Largeur réelle (cm)<input class="input" type="text" inputmode="decimal" maxlength="12"
+      data-width="${index}" placeholder="Facultatif" aria-label="Largeur réelle de la gaine ${n} en centimètres"></label>
+  </div>`;
+}
+function overlay(item, index) {
+    const points = item.points.map(p => p.x + ',' + p.y).join(' ');
+    return `<g data-trace="${index}"><polyline points="${points}" class="ds-band"/>
+    <polyline points="${points}" class="ds-axis" vector-effect="non-scaling-stroke"/>
+    <polyline points="${points}" class="ds-hit" vector-effect="non-scaling-stroke"/></g>`;
+}
+function preview(root, scan, items) {
+    const frame = root.querySelector('.ds-frame'), paper = root.querySelector('.ds-paper'), layer = paper.querySelector('svg');
+    const fit = root.querySelector('[data-fit]'), more = root.querySelector('[data-more]'), less = root.querySelector('[data-less]');
+    const compare = root.querySelector('[data-compare]');
+    paper.prepend(scan.canvas);
+    let zoom = 1;
+    const badges = items.map((item, i) => {
+        const line = layer.querySelector(`[data-trace="${i}"] .ds-axis`);
+        const center = line.getPointAtLength(line.getTotalLength() / 2);
+        const badge = document.createElement('button');
+        badge.dataset.badge = i;
+        badge.textContent = i + 1;
+        badge.setAttribute('aria-label', 'Sélectionner la gaine ' + (i + 1));
+        badge.style.left = center.x / 10 + '%';
+        badge.style.top = center.y / 10 / scan.ratio + '%';
+        paper.append(badge);
+        return badge;
+    });
+    function layout(next, point) {
+        const w = frame.clientWidth, h = frame.clientHeight;
+        if (!w || !h)
+            return;
+        const center = point || { x: paper.offsetWidth <= w ? 500 : (frame.scrollLeft + w / 2) / paper.offsetWidth * 1000,
+            y: paper.offsetHeight <= h ? 500 * scan.ratio : (frame.scrollTop + h / 2) / paper.offsetHeight * 1000 * scan.ratio };
+        zoom = next;
+        const width = Math.min(w, h / scan.ratio) * zoom;
+        paper.style.width = width + 'px';
+        paper.style.height = width * scan.ratio + 'px';
+        frame.scrollLeft = width * center.x / 1000 - w / 2;
+        frame.scrollTop = width * center.y / 1000 - h / 2;
+        fit.textContent = Math.round(zoom * 100) + ' %';
+        more.disabled = zoom >= 8;
+        less.disabled = zoom <= 1;
+    }
+    const visible = show => {
+        paper.classList.toggle('ds-clean', !show);
+        compare.setAttribute('aria-pressed', String(show));
+        compare.textContent = show ? 'Masquer' : 'Afficher';
+    };
+    compare.onclick = () => visible(paper.classList.contains('ds-clean'));
+    more.onclick = () => layout(zoom * 2);
+    less.onclick = () => layout(zoom / 2);
+    fit.onclick = () => layout(1);
+    const observer = new ResizeObserver(() => layout(zoom));
+    observer.observe(frame);
+    scan.disconnect = () => observer.disconnect();
+    layout(1);
+    for (const [index, badge] of badges.entries()) {
+        const check = root.querySelector(`[data-choose="${index}"]`), line = layer.querySelector(`[data-trace="${index}"]`);
+        items[index].line = line;
+        items[index].badge = badge;
+        badge.onclick = line.onclick = () => {
+            check.click();
+            check.closest('.ds-row').scrollIntoView({ block: 'nearest' });
+        };
+        root.querySelector(`[data-locate="${index}"]`).onclick = () => {
+            visible(true);
+            const box = line.getBBox(), point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+            const multiple = Math.min(frame.clientWidth / (box.width || 1), frame.clientHeight / (box.height || 1)) *
+                1000 / Math.min(frame.clientWidth, frame.clientHeight / scan.ratio);
+            layout(multiple >= 10 ? 8 : multiple >= 5 ? 4 : multiple >= 2.2 ? 2 : 1, point);
+            paper.querySelector('[data-focus]')?.removeAttribute('data-focus');
+            badge.setAttribute('data-focus', '');
+        };
+    }
+}
+function review(root, scan, { items, duplicates, partial }, apply) {
+    root.classList.add('ds-review');
+    const companies = new Map(bridge_js_1.boot.groups.map(group => [group.companyId, group.company]));
+    const note = [duplicates ? duplicates + ' doublon' + (duplicates > 1 ? 's écartés' : ' écarté') : '', partial ? 'Résultat partiel' : ''].filter(Boolean).join(' · ');
+    root.innerHTML = `${heading('Vérifier les gaines', scan.page)}
+    <div class="ds-preview">
+      <div class="ds-frame" tabindex="0" role="region" aria-label="Aperçu de la page et des gaines">
+        <div class="ds-paper"><svg aria-hidden="true" viewBox="0 0 1000 ${1000 * scan.ratio}" preserveAspectRatio="none">${items.map(overlay).join('')}</svg></div>
+      </div>
+      <div class="ds-tools">
+        <button data-compare aria-pressed="true" aria-label="Afficher les tracés">Masquer</button>
+        <button data-less aria-label="Dézoomer">${(0, icons_js_1.icon)('minus')}</button>
+        <button data-fit aria-label="Ajuster à la page">100 %</button>
+        <button data-more aria-label="Zoomer">${(0, icons_js_1.icon)('plus')}</button>
+      </div>
+    </div>
+    <section class="ds-panel" aria-label="Gaines proposées">
+      <p>Vérifiez les tracés sur le PDF. Seules les gaines cochées seront ajoutées à l’état « À faire ».</p>
+      ${note ? `<p class="ds-note">${note}</p>` : ''}
+      <label>Entreprise<select class="input" required data-company><option value="">Choisir une entreprise</option>
+       ${[...companies].map(([id, name]) => `<option value="${(0, model_js_1.escapeHtml)(id)}">${(0, model_js_1.escapeHtml)(name)}</option>`).join('')}</select></label>
+      <label hidden>Lot<select class="input" data-lot></select></label>
+      <label class="ds-select-all"><input type="checkbox" data-all>Tout sélectionner (${items.length})</label>
+      <p class="ds-hint">L’épaisseur estimée est visuelle. Indiquez une largeur seulement si vous la connaissez.</p>
+      ${items.map(row).join('')}
+    </section>
+    <div class="ds-footer">
+      <div role="status" aria-live="polite"></div>
+      <button class="button primary" data-apply disabled>Ajouter au plan</button>
+    </div>`;
+    const find = s => root.querySelector(s), company = find('[data-company]'), lot = find('[data-lot]'), all = find('[data-all]'), add = find('[data-apply]');
+    const checks = Array.from(root.querySelectorAll('[data-choose]')), widths = Array.from(root.querySelectorAll('[data-width]'));
+    preview(root, scan, items);
+    const selected = () => items.filter((_, i) => checks[i].checked);
+    function update() {
+        let invalid = false;
+        for (const [i, item] of items.entries()) {
+            const input = widths[i], value = input.value.trim(), checked = checks[i].checked;
+            const widthM = value && checked ? Number(value.replace(',', '.')) / 100 : null;
+            const bad = widthM !== null && (!/^(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(value) || !(widthM > 0 && widthM <= 1000));
+            invalid || (invalid = bad);
+            item.widthM = bad ? null : widthM;
+            input.setAttribute('aria-invalid', String(bad));
+            input.closest('label').hidden = !checked;
+            item.line.classList.toggle('ds-checked', checked);
+            item.line.querySelector('.ds-band').setAttribute('stroke-width', item.widthM ? item.widthM / scan.scale : item.ductWidth || 0);
+            item.badge.setAttribute('aria-pressed', String(checked));
+            item.badge.setAttribute('aria-label', (checked ? 'Désélectionner' : 'Sélectionner') + ' la gaine ' + (i + 1));
+            input.closest('.ds-row').classList.toggle('ds-checked', checked);
+        }
+        const chosen = selected(), count = chosen.length, total = chosen.reduce((sum, c) => sum + c.length, 0);
+        all.checked = count === items.length;
+        all.indeterminate = count > 0 && !all.checked;
+        add.disabled = !count || !lot.value || invalid;
+        find('[role=status]').textContent = invalid ? 'Largeur incorrecte. Saisissez une valeur positive en cm.' :
+            !count ? 'Cochez les tracés à ajouter' : !lot.value ? 'Choisissez ' + (company.value ? 'un lot' : 'une entreprise') : `${count} gaine${count > 1 ? 's' : ''} · ${(0, model_js_1.num)(total, 2)} m`;
+        return !add.disabled;
+    }
+    company.onchange = () => {
+        const groups = bridge_js_1.boot.groups.filter(group => group.companyId === company.value);
+        lot.closest('label').hidden = groups.length < 2;
+        lot.innerHTML = (groups.length > 1 ? '<option value="">Choisir un lot</option>' : '') +
+            groups.map(group => `<option value="${(0, model_js_1.escapeHtml)(group.id)}">${(0, model_js_1.escapeHtml)(group.name)}</option>`).join('');
+        update();
+    };
+    lot.onchange = update;
+    all.onchange = () => { for (const check of checks)
+        check.checked = all.checked; update(); };
+    for (const check of checks)
+        check.onchange = update;
+    for (const input of widths)
+        input.oninput = update;
+    add.onclick = () => { if (update())
+        apply(selected(), company.value, lot.value); };
+    update();
+    find('[data-dismiss]').focus({ preventScroll: true });
+}
+function heading(title, page) {
+    return `<div class="modal-top"><div><span class="eyebrow">PAGE ${page} · IA</span><h2>${title}</h2></div>
+    <button class="terrain-icon-button" data-dismiss aria-label="Fermer">${(0, icons_js_1.icon)('close')}</button></div>`;
+}
+function buildElements(state, scan, chosen, lotId) {
+    const references = new Set(onPage(state, scan).map(el => el.reference));
+    let next = 1;
+    return chosen.map(({ points, widthM, ductWidth }) => {
+        let reference;
+        do {
+            reference = 'CVC-' + String(next++).padStart(3, '0');
+        } while (references.has(reference));
+        return { id: crypto.randomUUID(), docId: scan.docId, page: scan.page, lotId, reference, kind: 'line', points, duct: true,
+            ...(ductWidth ? { ductWidth } : {}), name: 'Gaine ' + reference, price: 0, status: 'todo', note: '', room: '', priceBasis: 'linear',
+            dimensions: { profile: 'rect', displayUnit: 'cm', widthM, heightM: null, thicknessM: null } };
+    });
+}
+function installDuctScan({ getState, getPdf, isBusy, toast, record, calibrate, onAdded }) {
+    const dialog = document.getElementById('ductScanDialog'), button = document.getElementById('detectDucts');
+    const allowed = () => !!bridge_js_1.boot.permissions.edit && bridge_js_1.boot.groups.length > 0;
+    button.hidden = !allowed();
+    let active = null;
+    function dispose() {
+        if (!active)
+            return;
+        active.disposed = true;
+        active.task?.cancel();
+        active.disconnect?.();
+        active = null;
+        dialog.replaceChildren();
+        dialog.classList.remove('ds-review');
+    }
+    const close = () => { dialog.close(); dispose(); };
+    dialog.addEventListener('close', () => { if (!dialog.open)
+        dispose(); });
+    dialog.addEventListener('click', event => { if (event.target.closest('[data-dismiss]'))
+        close(); });
+    function message(scan, title, content, label, action) {
+        dialog.classList.remove('ds-review');
+        dialog.innerHTML = heading(title, scan.page) + `<p role="status">${(0, model_js_1.escapeHtml)(content)}</p>
+      <div class="ds-actions"><button class="button secondary" data-dismiss>${action ? 'Annuler' : 'Fermer'}</button>
+      ${action ? `<button class="button primary" data-start>${label}</button>` : ''}</div>`;
+        if (action)
+            dialog.querySelector('[data-start]').onclick = action;
+        if (!dialog.open)
+            dialog.showModal();
+        dialog.querySelector('[data-dismiss]').focus({ preventScroll: true });
+    }
+    function valid(scan) {
+        if (!dialog.open || active !== scan)
+            return false;
+        const state = getState();
+        if (!allowed() || isBusy() || scan.pdf !== getPdf() || scan.docId !== state.currentDoc || scan.page !== state.currentPage ||
+            scan.scale !== state.calibrations[(0, model_js_1.scaleKey)(scan.docId, scan.page)]) {
+            close();
+            toast('Le plan ou les droits ont changé. Vérifiez la page avant de relancer la détection.');
+            return false;
+        }
+        return true;
+    }
+    function apply(scan, chosen, companyId, lotId) {
+        if (!valid(scan) || !chosen.length || !bridge_js_1.boot.groups.some(g => g.companyId === companyId && g.id === lotId))
+            return;
+        const state = getState(), stored = onPage(state, scan).filter(duct_summary_js_1.isDuct);
+        if (chosen.some(item => stored.some(el => overlaps(item.points, el.points)))) {
+            close();
+            toast('Une gaine existe déjà à cet endroit. Relancez la détection.');
+            return;
+        }
+        if (state.elements.length + chosen.length > 10000) {
+            dialog.querySelector('[role=status]').textContent = 'La sélection dépasse les 10 000 ouvrages autorisés.';
+            return;
+        }
+        const added = buildElements(state, scan, chosen, lotId), n = added.length;
+        const detail = `Page ${scan.page} · ${(0, model_js_1.num)(chosen.reduce((sum, c) => sum + c.length, 0), 2)} m · À faire`;
+        close();
+        if (record(n + ' gaine' + (n > 1 ? 's ajoutées' : ' ajoutée') + ' après vérification IA', detail, () => state.elements.push(...added), 'line') !== false)
+            onAdded(added);
+    }
+    async function analyse(scan) {
+        if (!valid(scan) || scan.sent)
+            return;
+        scan.sent = true;
+        button.disabled = true;
+        message(scan, 'Détection en cours', 'Préparation de la page entière…');
+        try {
+            const image = await renderSheet(scan);
+            if (!valid(scan))
+                return;
+            dialog.querySelector('[role=status]').textContent = 'L’IA recherche les gaines. Vous pouvez fermer cette fenêtre sans ajouter d’ouvrage.';
+            const result = await (0, bridge_js_1.request)('detectDucts', { page: scan.page, pageCount: scan.pdf.numPages, image });
+            if (!valid(scan))
+                return;
+            const data = proposals((0, duct_refine_js_1.refineDucts)(result, scan.canvas), scan, getState());
+            if (data.items.length)
+                review(dialog, scan, data, (...args) => apply(scan, ...args));
+            else if (data.duplicates)
+                message(scan, 'Aucune nouvelle gaine', 'Les tracés reconnus correspondent à des gaines déjà présentes. Aucun ouvrage ajouté.');
+            else if (data.partial)
+                message(scan, 'Tracés incertains', 'Les tracés reçus sont incomplets ou invalides. Vérifiez la page et tracez les gaines à la main.');
+            else
+                message(scan, 'Aucune gaine détectée', 'L’IA n’a identifié aucune gaine sur cette page. Vérifiez le plan et ajoutez les tracés manuellement si nécessaire.');
+        }
+        catch (error) {
+            if (!valid(scan))
+                return;
+            const code = error?.message;
+            const reason = Object.prototype.hasOwnProperty.call(failures, code) ? failures[code] :
+                scan.canvas && !scan.task ? 'La détection n’a pas abouti. Vérifiez votre connexion, puis réessayez.' :
+                    'Le rendu de la page a échoué. Vérifiez que le PDF s’ouvre correctement.';
+            message(scan, 'Détection indisponible', reason);
+        }
+        finally {
+            button.disabled = false;
+        }
+    }
+    button.addEventListener('click', () => {
+        if (!allowed() || button.disabled || dialog.open)
+            return;
+        button.closest('dialog')?.close();
+        if (isBusy() || document.querySelector('dialog[open]')) {
+            toast('Terminez ou annulez la saisie avant de détecter les gaines.');
+            return;
+        }
+        const { currentDoc: docId, currentPage: page, calibrations } = getState(), pdf = getPdf();
+        if (!pdf || docId !== bridge_js_1.boot.plan.id || !(page >= 1 && page <= pdf.numPages)) {
+            toast('Attendez que la page du PDF soit disponible.');
+            return;
+        }
+        dispose();
+        const scan = active = { docId, page, pdf, scale: calibrations[(0, model_js_1.scaleKey)(docId, page)] };
+        if (!(Number.isFinite(scan.scale) && scan.scale > 0)) {
+            message(scan, 'Définir l’échelle', 'Indiquez une distance connue sur cette page, puis relancez la détection pour obtenir les longueurs en mètres.', 'Définir l’échelle', () => { if (valid(scan)) {
+                close();
+                calibrate();
+            } });
+            return;
+        }
+        message(scan, 'Détecter les gaines', 'En lançant l’analyse, vous envoyez une image de cette page entière à Cloudflare Workers AI. Vérifiez ensuite chaque tracé avant de l’ajouter. Les ouvrages existants sont conservés.', 'Analyser la page', () => analyse(scan));
+    });
+}
+
+};
+M["duct-summary.js"]=function(require,exports,module){"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.isDuct = isDuct;
+exports.summarizeDucts = summarizeDucts;
+exports.renderDuctSummary = renderDuctSummary;
+const geometry_js_1 = require("./geometry.js");
+const mep_calculations_js_1 = require("./mep-calculations.js");
+const ductName = /(?:^|[^a-z])(?:gaines?|ducts?|ductwork|conductos?)(?=$|[^a-z])/i;
+function isDuct(el) {
+    if (el.kind !== 'line')
+        return false;
+    if (typeof el.duct === 'boolean')
+        return el.duct;
+    const m = el.mep;
+    return /^(hvac|ventilation|cvc)$/i.test(m?.discipline || '') ||
+        [el.name, m?.network, m?.subnetwork].some(label => label && ductName.test(label));
+}
+function emptyGroup() {
+    return { count: 0, planned: 0, executed: 0, unscaled: 0, estimates: 0, otherUnits: 0 };
+}
+function finish(group) {
+    const excluded = group.unscaled + group.estimates + group.otherUnits;
+    return { ...group, excluded, measured: group.count - excluded,
+        remaining: Math.max(0, group.planned - group.executed),
+        percent: group.planned > 0 ? group.executed / group.planned * 100 : null };
+}
+function summarizeDucts(state) {
+    const ducts = emptyGroup(), others = emptyGroup();
+    for (const el of state.elements) {
+        if (el.docId !== state.currentDoc || el.kind !== 'line')
+            continue;
+        const group = isDuct(el) ? ducts : others;
+        group.count++;
+        if (el.mep?.quantityMode === 'estimate') {
+            group.estimates++;
+            continue;
+        }
+        if ((0, mep_calculations_js_1.mepUnit)(el) !== 'm') {
+            group.otherUnits++;
+            continue;
+        }
+        const metres = (0, mep_calculations_js_1.plannedQuantity)(el, state);
+        if (!(metres > 0 && Number.isFinite(metres))) {
+            group.unscaled++;
+            continue;
+        }
+        group.planned += metres;
+        group.executed += metres * (0, geometry_js_1.progressWeight)(el);
+    }
+    const total = emptyGroup();
+    for (const key of Object.keys(total))
+        total[key] = ducts[key] + others[key];
+    return { ducts: finish(ducts), others: finish(others), total: finish(total) };
+}
+const fmt = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
+const metres = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 3 });
+function percentText(group) {
+    const p = group.percent;
+    if (p === null)
+        return '—';
+    const step = .1;
+    if (p > 0 && p < step)
+        return '<' + fmt.format(step) + ' %';
+    if (p > 100 - step && p < 100)
+        return '>' + fmt.format(100 - step) + ' %';
+    return fmt.format(p) + ' %';
+}
+const lengthText = n => n > 0 && n < .001 ? '&lt; 0,001 m' : metres.format(n) + ' m';
+function groupDetail(title, g) {
+    const count = g.excluded ? g.measured + (g.measured > 1 ? ' tracés mesurés sur ' : ' tracé mesuré sur ') + g.count : g.count + ' tracé' + (g.count > 1 ? 's' : '');
+    const percent = percentText(g).replace('<', '&lt;');
+    return `<section class="duct-group">
+    <h3>${title}<strong>${percent}</strong></h3>
+    <p>${count}</p>
+    ${g.measured ? `<progress value="${g.percent}" max="100" aria-label="${title}"></progress>
+      <dl>${[['Prévu', g.planned], ['Réalisé', g.executed], ['Restant', g.remaining]].map(([label, n]) => `<div><dt>${label}</dt><dd>${lengthText(n)}</dd></div>`).join('')}</dl>` : ''}
+  </section>`;
+}
+function details({ ducts, others, total }) {
+    if (!total.count)
+        return '<p>Aucun tracé sur ce PDF. Ajoutez un tracé pour suivre sa longueur réalisée.</p>';
+    const omissions = [
+        total.unscaled && `${total.unscaled} sans longueur définie`,
+        total.estimates && `${total.estimates} en estimation`,
+        total.otherUnits && `${total.otherUnits} dans une autre unité`,
+    ].filter(Boolean);
+    return `${omissions.length ? `<p class="duct-warning"><strong>* Calcul incomplet</strong><br>Tracés écartés du calcul · ${omissions.join(' · ')}. Définissez l’échelle de chaque page ou renseignez une longueur prévue en mètres.</p>` : ''}
+    ${groupDetail('Gaines', ducts)}
+    ${others.count ? groupDetail('Autres tracés', others) : ''}
+    ${groupDetail('Tous les tracés', total)}
+    <p>Longueur réalisée divisée par la longueur prévue, tous lots confondus. Le total inclut les gaines. Les équipements et surfaces sont exclus.</p>`;
+}
+function renderDuctSummary(state) {
+    const $ = id => document.getElementById(id);
+    const summary = summarizeDucts(state), button = $('ductSummaryButton'), dialog = $('ductSummaryDialog');
+    button.hidden = false;
+    button.parentElement.toggleAttribute('data-partial', summary.total.excluded > 0);
+    for (const [id, g] of [['ductPercent', summary.ducts], ['linePercent', summary.total]]) {
+        $(id).textContent = percentText(g) + (g.excluded ? '*' : '');
+    }
+    const label = `Gaines ${percentText(summary.ducts)}, tous tracés ${percentText(summary.total)}. ${summary.total.excluded ? 'Calcul incomplet. ' : ''}Voir le détail du PDF, toutes pages.`;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    const show = () => {
+        const doc = state.documents.find(d => d.id === state.currentDoc);
+        $('ductSummaryScope').textContent = [doc?.name, 'Toutes les pages du PDF'].filter(Boolean).join(' · ');
+        $('ductSummaryDetail').innerHTML = details(summary);
+    };
+    if (dialog.open)
+        show();
+    button.onclick = () => { show(); dialog.showModal(); dialog.scrollTop = 0; };
+}
 
 };
 M["export.js"]=function(require,exports,module){"use strict";
@@ -3275,7 +4165,7 @@ function responsibleLabel(el = {}, people = [], lotFallback = {}) {
 };
 M["mep-calculations.js"]=function(require,exports,module){"use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.rangePercent = exports.executedQuantity = exports.isBlocking = exports.isOpenBlocker = exports.mepUnit = exports.mepPercent = exports.BLOCKER_STATUSES = exports.DISCIPLINES = void 0;
+exports.lineRangeKey = exports.rangePercent = exports.executedQuantity = exports.isBlocking = exports.isOpenBlocker = exports.mepUnit = exports.mepPercent = exports.BLOCKER_STATUSES = exports.DISCIPLINES = void 0;
 exports.plannedQuantity = plannedQuantity;
 exports.physicalMeasurementImpact = physicalMeasurementImpact;
 exports.mergeRanges = mergeRanges;
@@ -3285,6 +4175,11 @@ exports.splitPathRanges = splitPathRanges;
 exports.matchesMepFilters = matchesMepFilters;
 exports.summarizeMep = summarizeMep;
 exports.projectMepAt = projectMepAt;
+exports.lineProgress = lineProgress;
+exports.lineWidth = lineWidth;
+exports.projectPortion = projectPortion;
+exports.portionChange = portionChange;
+exports.quantityInput = quantityInput;
 const geometry_js_1 = require("./geometry.js");
 exports.DISCIPLINES = { plumbing: 'Plomberie', hvac: 'Ventilation / CVC', cfo: 'Électricité CFO', cfa: 'Électricité CFA', sprinkler: 'Sprinklers', other: 'Autre réseau' };
 exports.BLOCKER_STATUSES = { open: 'Ouvert', assigned: 'Affecté', in_progress: 'En traitement', resolved: 'Résolu', closed: 'Vérifié / clos' };
@@ -3392,7 +4287,6 @@ function matchesMepFilters(el, plan, filters = {}) {
     return true;
 }
 function aggregate(rows) {
-    const units = [...new Set(rows.map(r => r.unit))];
     const byUnit = {};
     for (const row of rows) {
         const u = byUnit[row.unit] || (byUnit[row.unit] = { planned: 0, executed: 0, validated: 0 });
@@ -3400,7 +4294,8 @@ function aggregate(rows) {
         u.executed += row.executed;
         u.validated += row.validated;
     }
-    const measured = rows.filter(r => r.planned > 0 || r.element.mep?.quantityMode === 'estimate'), mixed = units.length > 1 || rows.some(r => r.element.mep?.quantityMode === 'estimate');
+    const measured = rows.filter(r => r.planned > 0 || r.element.mep?.quantityMode === 'estimate');
+    const mixed = new Set(measured.map(r => r.unit)).size > 1 || measured.some(r => r.element.mep?.quantityMode === 'estimate');
     const denominator = measured.reduce((n, r) => n + (mixed ? r.weight : r.planned), 0);
     const ratio = (key) => denominator ? measured.reduce((n, r) => n + (mixed ? r.weight * (key === 'executed' ? r.percent / 100 : r.element.status === 'checked' ? 1 : 0) : r[key]), 0) / denominator * 100 : null;
     return { byUnit, percent: ratio('executed'), checkedPercent: ratio('validated'), method: mixed ? 'Moyenne pondérée par les poids des ouvrages (unités différentes ou estimations)' : 'Quantité exécutée / quantité prévue', unmeasurable: rows.length - measured.length, estimates: rows.filter(r => r.element.mep?.quantityMode === 'estimate').length, count: rows.length };
@@ -3458,6 +4353,59 @@ function projectMepAt(snapshot, isoDate) {
     }
     next.generatedAt = isoDate + 'T23:59:59.999Z';
     return next;
+}
+const lineRangeKey = el => el.mep ? 'executedRanges' : 'ductRanges';
+exports.lineRangeKey = lineRangeKey;
+function lineProgress(el) {
+    const fraction = (0, geometry_js_1.progressWeight)(el), stored = el[(0, exports.lineRangeKey)(el)];
+    if (fraction <= 0)
+        return { ranges: [], estimated: false };
+    if (fraction >= 1)
+        return { ranges: [[0, 1]], estimated: false };
+    if (Array.isArray(stored) && Math.abs((0, exports.rangePercent)(stored) / 100 - fraction) <= 1e-8)
+        return { ranges: stored, estimated: false };
+    return { ranges: [[0, fraction]], estimated: true };
+}
+function lineWidth(el, state, unitsPerPixel) {
+    const scale = state.calibrations?.[el.docId + ':' + el.page], width = el.dimensions?.widthM;
+    if (Number.isFinite(width) && width > 0 && Number.isFinite(scale) && scale > 0) {
+        return { width: width / scale, source: 'measured' };
+    }
+    if (Number.isFinite(el.ductWidth) && el.ductWidth > 0)
+        return { width: el.ductWidth, source: 'plan' };
+    return { width: 12 * unitsPerPixel, source: 'symbol' };
+}
+function projectPortion(points, point, pixelsPerUnit) {
+    const hit = projectOnPath(points, point);
+    const { length } = pathMetrics(points);
+    if (!length || !(pixelsPerUnit > 0))
+        return hit;
+    const snap = Math.min(.04, 10 / (length * pixelsPerUnit));
+    if (hit.fraction <= snap)
+        return { ...hit, fraction: 0, point: points[0] };
+    if (hit.fraction >= 1 - snap)
+        return { ...hit, fraction: 1, point: points.at(-1) };
+    return hit;
+}
+function portionChange(el, span, remove) {
+    const previous = lineProgress(el).ranges;
+    const ranges = remove ? subtractRanges(previous, span) : mergeRanges([...previous, span]);
+    const percent = (0, exports.rangePercent)(ranges);
+    const status = percent <= 1e-8 ? 'todo' : percent >= 100 - 1e-7 ? 'installed' : 'progress';
+    return {
+        status, progressPercent: status === 'progress' ? percent : null,
+        [(0, exports.lineRangeKey)(el)]: status === 'todo' ? [] : status === 'installed' ? [[0, 1]] : ranges,
+    };
+}
+function quantityInput(total) {
+    const shown = Number(total.toFixed(6)) || total;
+    return { shown, max: Math.max(total, shown), percent(value) {
+            if (!Number.isFinite(value) || value < 0 || !(total > 0))
+                return null;
+            if (value === shown || value === total)
+                return 100;
+            return value > total ? null : value / total * 100;
+        } };
 }
 
 };
@@ -3998,7 +4946,7 @@ function createMepUI(ports) {
         const fragment = document.createElement('div');
         fragment.className = 'mep-selection';
         const m = el.mep, blocks = (el.blockers || []).filter(active);
-        fragment.innerHTML = `${m ? `<p class="mep-caption"><strong>${(0, model_js_1.escapeHtml)(m.network)}</strong>${m.subnetwork ? ' / ' + (0, model_js_1.escapeHtml)(m.subnetwork) : ''} · ${(0, model_js_1.escapeHtml)(m.zone)}<br>${m.quantityMode === 'estimate' ? 'Estimation manuelle' : (0, mep_calculations_js_1.plannedQuantity)(el, state()) > 0 ? `${(0, model_js_1.num)((0, mep_calculations_js_1.executedQuantity)(el, state()), 3)} / ${(0, model_js_1.num)((0, mep_calculations_js_1.plannedQuantity)(el, state()), 3)} ${(0, model_js_1.escapeHtml)((0, mep_calculations_js_1.mepUnit)(el))}` : 'Échelle / quantité à définir'} · ${(0, model_js_1.num)((0, mep_calculations_js_1.mepPercent)(el), 1)} %${(0, mep_calculations_js_1.isBlocking)(el) ? ' · <strong class="mep-warning">Progression bloquée</strong>' : ''}</p>` : ''}${m && el.kind === 'line' && (0, bridge_js_1.canChangeStatus)([el], 'progress') ? '<div class="mep-selection-actions mep-portion-actions"><button class="terrain-text-button" data-mep-portion-add>Marquer une portion réalisée</button><button class="terrain-text-button" data-mep-portion-remove>Corriger une portion réalisée</button></div>' : ''}<div class="mep-selection-actions"><button class="terrain-text-button" data-mep-work-actions>${blocks.length ? blocks.length + ' blocage(s) actif(s)' : 'Points bloquants'}</button>${bridge_js_1.boot.permissions.edit ? (m ? (realGroup(el.lotId) ? '<button class="terrain-text-button" data-mep-add-blocker>Signaler un blocage</button>' : '<button class="terrain-text-button" data-edit-element>Choisir un lot pour ce réseau</button>') : '<button class="terrain-text-button" data-edit-element>Préparer le réseau MEP</button>') : ''}</div>`;
+        fragment.innerHTML = `${m ? `<p class="mep-caption"><strong>${(0, model_js_1.escapeHtml)(m.network)}</strong>${m.subnetwork ? ' / ' + (0, model_js_1.escapeHtml)(m.subnetwork) : ''} · ${(0, model_js_1.escapeHtml)(m.zone)}<br>${m.quantityMode === 'estimate' ? 'Estimation manuelle' : (0, mep_calculations_js_1.plannedQuantity)(el, state()) > 0 ? `${(0, model_js_1.num)((0, mep_calculations_js_1.executedQuantity)(el, state()), 3)} / ${(0, model_js_1.num)((0, mep_calculations_js_1.plannedQuantity)(el, state()), 3)} ${(0, model_js_1.escapeHtml)((0, mep_calculations_js_1.mepUnit)(el))}` : 'Échelle / quantité à définir'} · ${(0, model_js_1.num)((0, mep_calculations_js_1.mepPercent)(el), 1)} %${(0, mep_calculations_js_1.isBlocking)(el) ? ' · <strong class="mep-warning">Progression bloquée</strong>' : ''}</p>` : ''}<div class="mep-selection-actions"><button class="terrain-text-button" data-mep-work-actions>${blocks.length ? blocks.length + ' blocage(s) actif(s)' : 'Points bloquants'}</button>${bridge_js_1.boot.permissions.edit ? (m ? (realGroup(el.lotId) ? '<button class="terrain-text-button" data-mep-add-blocker>Signaler un blocage</button>' : '<button class="terrain-text-button" data-edit-element>Choisir un lot pour ce réseau</button>') : '<button class="terrain-text-button" data-edit-element>Préparer le réseau MEP</button>') : ''}</div>`;
         root.append(fragment);
     }
     function actionRows() {
@@ -4127,9 +5075,17 @@ function createMepUI(ports) {
         }
     }
     function stopPosition() { placing = false; positionScope = ''; $('mepPositionToolbar').hidden = true; ports.endPositioning(); }
+    function portionTarget() {
+        const els = selected(), el = els[0];
+        if (els.length !== 1 || el.kind !== 'line' || el.status === 'checked' || !(0, bridge_js_1.canChangeStatus)(els, 'progress'))
+            return;
+        if (el.docId !== state().currentDoc || el.page !== state().currentPage || portionMode && el.id !== portionElementId)
+            return;
+        return el;
+    }
     function startPortion(remove = false) {
-        const el = selected()[0];
-        if (!el?.mep || el.kind !== 'line' || !(0, bridge_js_1.canChangeStatus)([el], 'progress') || ports.isBusy())
+        const el = portionTarget();
+        if (!el || ports.isBusy())
             return;
         for (const id of ['detailsDialog', 'mepFiltersDialog', 'mepActionsDialog'])
             if ($(id).open)
@@ -4140,38 +5096,59 @@ function createMepUI(ports) {
         ports.beginPortion();
         $('mepPortionToolbar').hidden = false;
         paintPortion();
-        ports.toast('Touchez le début puis la fin de la portion, directement sur le cheminement.');
     }
     function stopPortion() { portionMode = ''; portionElementId = null; portionPoints = []; $('mepPortionToolbar').hidden = true; $('mepPortionLayer').innerHTML = ''; ports.endPortion(); }
+    function portionPreview(el) {
+        const [a, b] = portionPoints;
+        if (!a || !b)
+            return {};
+        const span = [Math.min(a.fraction, b.fraction), Math.max(a.fraction, b.fraction)];
+        if (span[1] - span[0] < 1e-8)
+            return { problem: 'Choisissez deux points distincts.' };
+        const remove = portionMode === 'remove', update = (0, mep_calculations_js_1.portionChange)(el, span, remove);
+        const delta = Math.abs((0, mep_calculations_js_1.mepPercent)(update) - (0, mep_calculations_js_1.mepPercent)(el));
+        if (delta < 1e-8)
+            return { problem: remove ? 'Aucune portion réalisée ici.' : 'Cette portion est déjà réalisée.' };
+        if (update[(0, mep_calculations_js_1.lineRangeKey)(el)].length > (el.mep ? 100 : 500))
+            return { problem: 'Trop de portions distinctes. Regroupez les portions voisines.' };
+        if (update.status === 'installed' && (0, mep_calculations_js_1.isBlocking)(el))
+            return { problem: 'Un point bloquant est encore actif. Résolvez-le avant de terminer le tronçon.' };
+        const total = (0, mep_calculations_js_1.plannedQuantity)(el, state()), value = total > 0 ? `${(0, model_js_1.num)(delta * total / 100, 3)} ${(0, mep_calculations_js_1.mepUnit)(el)}` : `${(0, model_js_1.num)(delta, 2)} %`;
+        const detail = `${remove ? 'Retrait' : 'Ajout'} de ${value} · ${(0, model_js_1.num)((0, mep_calculations_js_1.mepPercent)(update), 2)} % réalisés`;
+        return { span, update, detail };
+    }
     function paintPortion() {
         if (!portionMode)
             return;
-        const el = state().elements.find(item => item.id === portionElementId);
+        const el = portionTarget();
         if (!el) {
             stopPortion();
             return;
         }
-        $('mepPortionTitle').textContent = (portionMode === 'remove' ? 'Corriger une portion réalisée' : 'Marquer une portion réalisée') + ' · ' + el.reference;
-        const complete = portionPoints.length === 2, span = complete ? [Math.min(...portionPoints.map(p => p.fraction)), Math.max(...portionPoints.map(p => p.fraction))] : null;
-        $('mepPortionHint').textContent = complete ? `${(0, model_js_1.num)((span[1] - span[0]) * (0, mep_calculations_js_1.plannedQuantity)(el, state()), 3)} ${(0, mep_calculations_js_1.mepUnit)(el)} sélectionné(s). Vérifiez, puis validez.` : portionPoints.length ? 'Début repéré. Touchez la fin de cette portion sur le cheminement.' : 'Touchez le début de la portion sur le cheminement.';
-        $('mepPortionApply').disabled = !complete || span[1] - span[0] < 1e-8;
-        const s = 1000 / Math.max(1, $('planOverlay').getBoundingClientRect().width), preview = span ? (0, mep_calculations_js_1.splitPathRanges)(el.points, [span]).filter(p => p.executed).map(part => `<polyline points="${part.points.map(p => `${p.x},${p.y}`).join(' ')}" stroke="#168b69" stroke-width="${10 * s}" fill="none" stroke-linecap="round"/>`).join('') : '';
-        $('mepPortionLayer').innerHTML = preview + portionPoints.map((p, i) => `<circle cx="${p.point.x}" cy="${p.point.y}" r="${12 * s}" fill="white" stroke="#003582" stroke-width="${3 * s}"/><text x="${p.point.x}" y="${p.point.y}" text-anchor="middle" dominant-baseline="central" style="font-size:${12 * s}px;fill:#003582;font-weight:700">${i + 1}</text>`).join('');
+        const remove = portionMode === 'remove', preview = portionPreview(el);
+        $('mepPortionTitle').textContent = (remove ? 'Corriger une portion réalisée' : 'Marquer une portion réalisée') + ' · ' + el.reference;
+        const hint = portionPoints.length ? 'Touchez la fin de la portion.' : 'Touchez le début de la portion sur le tracé.';
+        $('mepPortionHint').textContent = preview.problem || ((preview.detail || hint) + ((0, mep_calculations_js_1.lineProgress)(el).estimated ? ' Base estimée depuis le début.' : ''));
+        $('mepPortionApply').disabled = !preview.update;
+        const s = 1000 / Math.max(1, $('planOverlay').getBoundingClientRect().width);
+        const width = Math.max((0, mep_calculations_js_1.lineWidth)(el, state(), s).width, 5 * s);
+        const stroke = remove ? '#b43b32' : '#003582';
+        const band = preview.span ? (0, mep_calculations_js_1.splitPathRanges)(el.points, [preview.span]).filter(p => p.executed).map(part => `<polyline points="${part.points.map(p => `${p.x},${p.y}`).join(' ')}" stroke="${stroke}" stroke-opacity=".72" stroke-width="${width}" fill="none" stroke-linejoin="miter" stroke-linecap="butt"/>`).join('') : '';
+        $('mepPortionLayer').innerHTML = band + portionPoints.map((p, i) => `<circle cx="${p.point.x}" cy="${p.point.y}" r="${12 * s}" fill="white" stroke="${stroke}" stroke-width="${3 * s}"/><text x="${p.point.x}" y="${p.point.y}" text-anchor="middle" dominant-baseline="central" style="font-size:${12 * s}px;fill:${stroke};font-weight:700">${i + 1}</text>`).join('');
     }
     function savePortion() {
-        const el = state().elements.find(item => item.id === portionElementId);
-        if (!el || portionPoints.length !== 2 || ports.isBusy() || !(0, bridge_js_1.canChangeStatus)([el], 'progress'))
+        const el = portionTarget();
+        if (!el || !portionMode || ports.isBusy())
             return;
-        const span = [Math.min(...portionPoints.map(p => p.fraction)), Math.max(...portionPoints.map(p => p.fraction))];
-        if (span[1] - span[0] < 1e-8)
-            return;
-        const previous = el.executedRanges ?? ((0, mep_calculations_js_1.mepPercent)(el) > 0 ? [[0, (0, mep_calculations_js_1.mepPercent)(el) / 100]] : []), ranges = portionMode === 'remove' ? (0, mep_calculations_js_1.subtractRanges)(previous, span) : (0, mep_calculations_js_1.mergeRanges)([...previous, span]), percent = (0, mep_calculations_js_1.rangePercent)(ranges);
-        if (percent >= 100 - 1e-7 && (0, mep_calculations_js_1.isBlocking)(el)) {
-            ports.toast('Un point bloquant est encore actif. Résolvez-le avant de terminer le tronçon.');
+        const { update, problem, detail } = portionPreview(el);
+        if (!update) {
+            if (problem)
+                ports.toast(problem);
             return;
         }
-        ports.record(portionMode === 'remove' ? 'Portion réalisée corrigée' : 'Portion réalisée repérée', `${el.reference} · ${(0, model_js_1.num)(percent, 3)} % · ${(0, model_js_1.num)((0, mep_calculations_js_1.plannedQuantity)(el, state()) * percent / 100, 3)} ${(0, mep_calculations_js_1.mepUnit)(el)} réalisés`, () => { el.executedRanges = ranges; el.status = percent <= 1e-8 ? 'todo' : percent >= 100 - 1e-7 ? 'installed' : 'progress'; el.progressPercent = el.status === 'progress' ? percent : null; }, 'checkCircle');
-        stopPortion();
+        const saved = ports.record(portionMode === 'remove' ? 'Portion réalisée corrigée' : 'Portion réalisée repérée', el.reference + ' · ' + detail, () => Object.assign(el, update), 'checkCircle');
+        if (saved !== false)
+            stopPortion();
     }
     function handlePlanClick(event) {
         if (!placing && !portionMode)
@@ -4184,11 +5161,14 @@ function createMepUI(ports) {
         point.y = event.clientY;
         const local = point.matrixTransform(matrix.inverse()), box = svg.viewBox.baseVal;
         if (portionMode) {
-            const el = state().elements.find(item => item.id === portionElementId);
-            if (!el)
+            const el = portionTarget();
+            if (!el) {
+                stopPortion();
                 return true;
-            const projected = (0, mep_calculations_js_1.projectOnPath)(el.points, local), distancePx = projected.distance * Math.hypot(matrix.a || 1, matrix.b || 0);
-            if (distancePx > 44) {
+            }
+            const pixelsPerUnit = Math.hypot(matrix.a || 1, matrix.b || 0);
+            const projected = (0, mep_calculations_js_1.projectPortion)(el.points, local, pixelsPerUnit), distancePx = projected.distance * pixelsPerUnit;
+            if (distancePx > Math.max(44, (0, mep_calculations_js_1.lineWidth)(el, state(), 1 / pixelsPerUnit).width * pixelsPerUnit / 2)) {
                 ports.toast('Touchez plus près du cheminement sélectionné.');
                 return true;
             }
@@ -4531,7 +5511,8 @@ function createMepUI(ports) {
     catch { } if (chosen && previous !== chosen)
         $('mepNetworkFilter').value = ''; });
     $('mepFiltersForm').addEventListener('submit', event => { event.preventDefault(); discipline = $('mepDisciplineFilter').value; network = $('mepNetworkFilter').value; onlyBlocked = $('mepOnlyBlocked').checked; ports.clearSelection(); $('mepFiltersDialog').close(); ports.render(); });
-    $('mepResetFilters').addEventListener('click', () => { discipline = ''; network = ''; onlyBlocked = false; ports.clearSelection(); renderFilters(); ports.render(); $('mepFiltersDialog').close(); });
+    function resetFilters() { discipline = ''; network = ''; onlyBlocked = false; renderFilters(); }
+    $('mepResetFilters').addEventListener('click', () => { resetFilters(); ports.clearSelection(); ports.render(); $('mepFiltersDialog').close(); });
     $('mepActionStatus').addEventListener('change', () => { actionStatus = $('mepActionStatus').value; renderActions(); });
     $('mepActionSearch').addEventListener('input', () => { actionSearch = $('mepActionSearch').value; renderActions(); });
     $('mepBlockerCompany').addEventListener('change', () => renderPeople());
@@ -4564,7 +5545,7 @@ function createMepUI(ports) {
         }
         $('mepComparisonHistory').innerHTML = events.slice(-100).reverse().map(event => `<article class="mep-troncon"><strong>${(0, model_js_1.escapeHtml)(event.title || 'Suivi modifié')}</strong><span>${(0, model_js_1.escapeHtml)(event.time || event.createdAt || '')} · ${(0, model_js_1.escapeHtml)(event.authorName || event.author || 'Membre du chantier')}</span><span>${(0, model_js_1.escapeHtml)(event.detail || 'Modification du suivi')}</span></article>`).join('');
     });
-    return { setElement, readElement, setUnscaled() { $('mepEnabled').checked = true; $('mepQuantityMode').value = 'manual'; formMode(); }, matches, handleClick, handlePlanClick, paintPortion, cancelGesture() { if (portionMode)
+    return { resetFilters, setElement, readElement, setUnscaled() { $('mepEnabled').checked = true; $('mepQuantityMode').value = 'manual'; formMode(); }, matches, handleClick, handlePlanClick, paintPortion, cancelGesture() { if (portionMode)
             stopPortion();
         else if (placing) {
             stopPosition();
@@ -5202,6 +6183,7 @@ function attachPlanNavigation({ viewport, overlay, viewer, getMode, getTerrain =
 };
 M["rounds.js"]=function(require,exports,module){"use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.percentText = percentText;
 exports.introduction = introduction;
 exports.renderRound = renderRound;
 exports.quickControls = quickControls;
@@ -5213,7 +6195,7 @@ const icons_js_1 = require("./icons.js");
 const $ = id => document.getElementById(id);
 const types = [
     ['point', 'socket', 'Un équipement', 'Prise, vanne, luminaire'],
-    ['line', 'piping', 'Un tracé', 'Tuyau, câble, cloison'],
+    ['line', 'piping', 'Un tracé', 'Gaine, tuyau, câble, cloison'],
     ['area', 'hatch', 'Une surface', 'Sol, mur, plafond'],
 ];
 const states = { todo: 'À faire', progress: 'En cours', installed: 'Terminé', checked: 'Contrôlé' };
@@ -5278,18 +6260,19 @@ function quickSpec(el, state) {
         return;
     const unit = el.mep ? (0, mep_calculations_js_1.mepUnit)(el) : (0, model_js_1.unitFor)(el);
     const done = (0, model_js_1.progressWeight)(el);
-    return { total, unit, current: done === 1 ? total : amount(done * total) };
+    const input = (0, mep_calculations_js_1.quantityInput)(total);
+    return { total, unit, current: done === 1 ? input.shown : amount(done * total), input };
 }
 function quickControls(el, state) {
     const spec = quickSpec(el, state);
     if (!spec)
         return '';
-    const { current, total, unit } = spec;
+    const { current, total, unit, input } = spec;
     const label = unit === 'm' ? 'Quelle longueur est posée ?' : unit === 'm²' ? 'Quelle surface est réalisée ?' : 'Quelle quantité est réalisée ?';
     return `<form id="quickWork" novalidate>
     <label for="doneQty">${label}</label>
     <div class="quick-line"><button type="button" id="qtyDown" aria-label="Diminuer la quantité">${(0, icons_js_1.icon)('minus')}</button>
-    <div><input id="doneQty" type="number" step="any" min="0" max="${total}" value="${current}" required inputmode="decimal">
+    <div><input id="doneQty" type="number" step="any" min="0" max="${input.max}" value="${current}" required inputmode="decimal">
       <strong>${(0, model_js_1.escapeHtml)(unit)}</strong><small>sur ${(0, model_js_1.num)(total, 6)} ${(0, model_js_1.escapeHtml)(unit)}</small></div>
     <button type="button" id="qtyUp" aria-label="Augmenter la quantité">${(0, icons_js_1.icon)('plus')}</button></div>
     <output id="quantityStatus" for="doneQty"></output><progress id="doneBar" aria-label="Avancement prévu" max="100"></progress>
@@ -5300,18 +6283,18 @@ function bindQuick(el, state, save) {
     const form = $('quickWork');
     if (!form)
         return;
-    const { current, total, unit } = quickSpec(el, state);
+    const { current, total, unit, input: measure } = quickSpec(el, state);
     const input = $('doneQty'), submit = $('saveQty');
     function update() {
         const value = input.valueAsNumber;
-        const valid = Number.isFinite(value) && value >= 0 && value <= total;
-        const percent = valid ? (value === total ? 100 : value / total * 100) : 0;
-        const blocked = valid && value === total && (0, mep_calculations_js_1.isBlocking)(el);
+        const parsed = value === current ? (0, model_js_1.progressWeight)(el) * 100 : measure.percent(value);
+        const valid = parsed !== null, percent = parsed ?? 0;
+        const blocked = valid && percent === 100 && (0, mep_calculations_js_1.isBlocking)(el);
         $('quantityStatus').textContent = !valid ? 'Saisissez une valeur de 0 à ' + (0, model_js_1.num)(total, 6) + ' ' + unit + '.' :
             blocked ? 'Résolvez le point bloquant avant de terminer.' : statusText(percent) + ' · ' + percentText(percent);
         $('doneBar').value = percent;
         $('qtyDown').disabled = valid && value === 0;
-        $('qtyUp').disabled = valid && value === total;
+        $('qtyUp').disabled = valid && percent === 100;
         submit.disabled = !valid || value === current || blocked;
         submit.textContent = valid ? 'Enregistrer ' + (0, model_js_1.num)(value, 6) + ' ' + unit : 'Enregistrer';
         input.setAttribute('aria-invalid', String(!valid));
@@ -5325,7 +6308,8 @@ function bindQuick(el, state, save) {
         $(id).onclick = () => {
             const step = total < 1 ? 10 ** Math.floor(Math.log10(total)) : 1;
             const base = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : current;
-            input.value = String(Math.max(0, Math.min(total, amount(base + step * direction))));
+            const next = amount(base + step * direction);
+            input.value = String(next >= total ? measure.shown : Math.max(0, next));
             update();
         };
     form.onsubmit = async (event) => {
@@ -5391,11 +6375,12 @@ exports.workRows = workRows;
 const rounds_js_1 = require("./rounds.js");
 const mep_calculations_js_1 = require("./mep-calculations.js");
 const icons_js_1 = require("./icons.js");
+const bridge_js_1 = require("./bridge.js");
 const model_js_1 = require("./model.js");
 const terrainLabel = status => status === 'installed' ? 'Terminé' : model_js_1.STATUSES[status].label;
 exports.terrainLabel = terrainLabel;
 const marks = { todo: '−', progress: '◐', installed: '✓' };
-const quantityCaption = (el, state) => el.mep ? (el.mep.quantityMode === 'estimate' ? 'Estimation manuelle' : (0, mep_calculations_js_1.plannedQuantity)(el, state) > 0 ? `${(0, model_js_1.num)((0, mep_calculations_js_1.plannedQuantity)(el, state), 3)} ${(0, mep_calculations_js_1.mepUnit)(el)} prévus` : 'Échelle / quantité à définir') : `${(0, model_js_1.num)((0, model_js_1.quantity)(el, state), (0, model_js_1.unitFor)(el) === 'm³' ? 6 : 1)} ${(0, model_js_1.unitFor)(el)}`;
+const quantityCaption = (el, state) => el.kind === 'line' && !el.mep && !((0, mep_calculations_js_1.plannedQuantity)(el, state) > 0) ? 'Tracé sans métrage' : el.mep ? (el.mep.quantityMode === 'estimate' ? 'Estimation manuelle' : (0, mep_calculations_js_1.plannedQuantity)(el, state) > 0 ? `${(0, model_js_1.num)((0, mep_calculations_js_1.plannedQuantity)(el, state), 3)} ${(0, mep_calculations_js_1.mepUnit)(el)} prévus` : 'Échelle / quantité à définir') : `${(0, model_js_1.num)((0, model_js_1.quantity)(el, state), (0, model_js_1.unitFor)(el) === 'm³' ? 6 : 1)} ${(0, model_js_1.unitFor)(el)}`;
 exports.quantityCaption = quantityCaption;
 function renderTerrainInspector(root, state, docId, page, selected) {
     const elements = (0, model_js_1.currentElements)(state, docId, page).filter(el => selected.has(el.id)), el = elements[0], one = elements.length === 1;
@@ -5408,23 +6393,41 @@ function renderTerrainInspector(root, state, docId, page, selected) {
     const lot = (0, model_js_1.lotFor)(el.lotId);
     const quick = one ? (0, rounds_js_1.quickControls)(el, state) : '';
     const sameStatus = elements.every(item => item.status === el.status) ? el.status : null;
+    const line = one && el.kind === 'line', editable = line && el.status !== 'checked' && (0, bridge_js_1.canChangeStatus)([el], 'progress');
+    const blocked = elements.some(mep_calculations_js_1.isBlocking), checked = elements.some(item => item.status === 'checked');
+    const statusNote = blocked ? 'Point bloquant actif. Résolvez-le pour terminer.' :
+        checked ? (one ? 'Contrôlé · validé' : 'Les ouvrages contrôlés resteront validés.') : '';
+    const portionActions = editable ? `<div class="mep-selection-actions mep-portion-actions">
+      <button class="terrain-text-button" data-mep-portion-add ${el.status === 'installed' ? 'disabled' : ''}>Marquer une portion réalisée</button>
+      <button class="terrain-text-button" data-mep-portion-remove ${el.status === 'todo' ? 'disabled' : ''}>Corriger une portion réalisée</button>
+    </div>` : '';
+    const hints = [];
+    if (line && (0, mep_calculations_js_1.lineProgress)(el).estimated)
+        hints.push('Position estimée depuis le début du tracé.');
+    if (line && (0, mep_calculations_js_1.lineWidth)(el, state, 1).source !== 'measured')
+        hints.push('Largeur indicative.');
+    if (line && !el.mep && !((0, mep_calculations_js_1.plannedQuantity)(el, state) > 0))
+        hints.push('Échelle à définir pour obtenir les mètres.');
     root.innerHTML = `
     <div class="terrain-selection-heading"><div>
       <span class="terrain-reference">${one ? `${(0, model_js_1.escapeHtml)(el.mep?.zone || el.room || lot.name)} · ${(0, model_js_1.escapeHtml)(el.reference)} · ${(0, model_js_1.escapeHtml)(lot.company)}` : 'SÉLECTION MULTIPLE'}</span>
       <h2 tabindex="-1" id="terrainSelectionTitle">${one ? `<button class="terrain-title-button" data-open-work-title aria-label="Nom complet et détails : ${(0, model_js_1.escapeHtml)(el.name)}"><span>${(0, model_js_1.escapeHtml)(el.name)}</span></button>` : `${elements.length} ouvrages sélectionnés`}</h2>
-      <p>${one ? `${el.status === 'progress' ? (0, model_js_1.num)((0, model_js_1.progressWeight)(el) * 100, 1) + ' % réalisé · ' : ''}${el.room ? (0, model_js_1.escapeHtml)(el.room) + ' · ' : ''}${(0, exports.quantityCaption)(el, state)}` : 'Le choix d’avancement s’applique à toute la sélection.'}</p>
+      <p>${one ? `${el.status === 'progress' ? (0, model_js_1.escapeHtml)((0, rounds_js_1.percentText)((0, model_js_1.progressWeight)(el) * 100)) + ' réalisé · ' : ''}${el.room ? (0, model_js_1.escapeHtml)(el.room) + ' · ' : ''}${(0, exports.quantityCaption)(el, state)}` : 'Le choix d’avancement s’applique à toute la sélection.'}</p>
     </div><button class="terrain-icon-button" data-clear-selection aria-label="Fermer la sélection">${(0, icons_js_1.icon)('close')}</button></div>
-    ${quick}
     <div class="terrain-statuses" aria-label="Avancement de l’ouvrage">${Object.entries(marks).map(([status, mark]) => `<button class="terrain-status" data-status="${status}" aria-pressed="${sameStatus === status}" style="--status-color:${model_js_1.STATUSES[status].color}"><span class="terrain-status-mark">${mark}</span><strong>${(0, exports.terrainLabel)(status)}</strong></button>`).join('')}</div>
-    ${one ? '<button class="precise-progress-button" data-precise-progress>Saisir un pourcentage ou une quantité</button>' : ''}
+    ${statusNote ? `<p class="work-status-note ${blocked ? 'mep-warning' : ''}">${statusNote}</p>` : ''}
+    ${portionActions}
+    ${hints.length ? `<p class="work-status-note">${hints.join(' ')}</p>` : ''}
+    ${quick}
+    ${one && !checked ? '<button class="precise-progress-button" data-precise-progress>Saisir un pourcentage ou une quantité</button>' : ''}
     <div class="terrain-selection-footer">
       ${one ? `<button class="terrain-text-button" data-adjust-element>Ajuster le tracé</button><button class="terrain-text-button" data-edit-element>${(0, icons_js_1.icon)('edit')}Modifier</button>` : ''}
-      <span class="terrain-current-state">${sameStatus === 'checked' ? (0, icons_js_1.icon)('checkCircle') : ''}${sameStatus === 'checked' ? 'Contrôlé · validé' : one ? '' : 'En cours = 50 %'}</span>
+      <span class="terrain-current-state">${one ? '' : 'En cours = 50 % par défaut'}</span>
       <button class="terrain-text-button" data-open-details aria-label="Détails et contrôle"><span class="full-details-label">Détails et contrôle</span><span class="compact-details-label" aria-hidden="true">Détails</span>${(0, icons_js_1.icon)('chevron')}</button>
     </div>`;
 }
 function workRows(elements, state) {
-    return elements.map(el => `<button class="work-row" data-pick-element="${(0, model_js_1.escapeHtml)(el.id)}"><span class="work-symbol" style="--status-color:${model_js_1.STATUSES[el.status].color}">${(0, icons_js_1.icon)({ point: 'pin', line: 'route', area: 'area' }[el.kind])}</span><span class="work-description"><strong>${(0, model_js_1.escapeHtml)(el.name)}</strong><span>${(0, model_js_1.escapeHtml)(el.reference)} · ${(0, model_js_1.escapeHtml)((0, model_js_1.lotFor)(el.lotId).company)}</span><small>${(0, exports.quantityCaption)(el, state)} · ${(0, exports.terrainLabel)(el.status)}${el.status === 'progress' ? ' · ' + (0, model_js_1.num)((0, model_js_1.progressWeight)(el) * 100, 1) + ' %' : ''}</small></span>${(0, icons_js_1.icon)('chevron')}</button>`).join('');
+    return elements.map(el => `<button class="work-row" data-pick-element="${(0, model_js_1.escapeHtml)(el.id)}"><span class="work-symbol" style="--status-color:${model_js_1.STATUSES[el.status].color}">${(0, icons_js_1.icon)({ point: 'pin', line: 'route', area: 'area' }[el.kind])}</span><span class="work-description"><strong>${(0, model_js_1.escapeHtml)(el.name)}</strong><span>${(0, model_js_1.escapeHtml)(el.reference)} · ${(0, model_js_1.escapeHtml)((0, model_js_1.lotFor)(el.lotId).company)}</span><small>${(0, exports.quantityCaption)(el, state)} · ${(0, exports.terrainLabel)(el.status)}${el.status === 'progress' ? ' · ' + (0, model_js_1.escapeHtml)((0, rounds_js_1.percentText)((0, model_js_1.progressWeight)(el) * 100)) : ''}</small></span>${(0, icons_js_1.icon)('chevron')}</button>`).join('');
 }
 
 };
@@ -5455,6 +6458,26 @@ function renderMetrics(root, state, docId, page) {
 function renderLotFilters(root, filter) {
     root.innerHTML = `<button class="lot-chip ${filter === 'all' ? 'active' : ''}" data-filter="all" aria-pressed="${filter === 'all'}">Tous les lots</button>` + model_js_1.LOTS.map(lot => `<button class="lot-chip ${filter === lot.id ? 'active' : ''}" data-filter="${(0, model_js_1.escapeHtml)(lot.id)}" aria-pressed="${filter === lot.id}">${(0, icons_js_1.icon)(lot.icon)}${(0, model_js_1.escapeHtml)(lot.name)}</button>`).join('');
 }
+function lineShape(el, state, s, points, color, caption) {
+    const { ranges, estimated } = (0, mep_calculations_js_1.lineProgress)(el), { width, source } = (0, mep_calculations_js_1.lineWidth)(el, state, s);
+    const a = el.points[0], b = el.points[1], last = el.points.at(-1);
+    const parts = (0, mep_calculations_js_1.splitPathRanges)(el.points, ranges);
+    const band = parts.map(part => {
+        const route = part.points.map(p => p.x + ',' + p.y).join(' ');
+        const paint = part.executed ? color : '#8291a3';
+        const dashed = !part.executed || estimated ? `stroke-dasharray="${5 * s} ${4 * s}"` : '';
+        const opacity = !part.executed ? .2 : estimated ? .36 : .64;
+        return `<polyline class="element-shape duct-band ${part.executed ? 'mep-built' : 'mep-unbuilt'}${source === 'measured' ? ' dimension-band' : ''}"
+      points="${route}" data-width-source="${source}" data-plan-width="${width}" ${source === 'measured' ? `data-width-m="${el.dimensions.widthM}"` : ''}
+      stroke="${paint}" stroke-width="${width}" stroke-opacity="${opacity}" stroke-linejoin="miter" stroke-miterlimit="4" stroke-linecap="butt" fill="none"/>
+      <polyline points="${route}" stroke="${paint}" stroke-width="${2 * s}" ${dashed} fill="none" stroke-linejoin="miter" stroke-linecap="butt" pointer-events="none"/>`;
+    }).join('');
+    const endpoint = (point, built) => `<circle cx="${point.x}" cy="${point.y}" r="${3.5 * s}" fill="white" stroke="${built ? color : '#8291a3'}" stroke-width="${2 * s}"/>`;
+    return `<polyline class="hit-target" points="${points}" stroke="transparent" stroke-width="${Math.max(width, 26 * s)}" fill="none"/>
+    <polyline class="selection-outline" points="${points}" style="stroke-width:${width + 4 * s}" stroke-linejoin="miter" stroke-linecap="butt"/>
+    ${band}${endpoint(a, !!parts[0]?.executed)}${endpoint(last, !!parts.at(-1)?.executed)}
+    <text class="element-label" x="${(a.x + b.x) / 2}" y="${(a.y + b.y) / 2 - width / 2 - 8 * s}" text-anchor="middle">${(0, model_js_1.escapeHtml)(caption)}${estimated ? ' · position estimée' : ''}</text>`;
+}
 function elementShape(el, state, selected, dimmed, s = 1) {
     const status = model_js_1.STATUSES[el.status], q = el.mep ? (0, mep_calculations_js_1.plannedQuantity)(el, state) : (0, model_js_1.geometricQuantity)(el, state), unit = el.mep ? (0, mep_calculations_js_1.mepUnit)(el) : (0, model_js_1.unitFor)(el), caption = (0, dimensions_js_1.dimensionCaption)(el), label = `${(0, model_js_1.escapeHtml)(el.name)}, ${(0, model_js_1.num)(el.mep ? (0, mep_calculations_js_1.plannedQuantity)(el, state) : (0, model_js_1.quantity)(el, state), unit === 'm³' ? 6 : 1)} ${unit}, ${status.label}${el.mep ? ' · ' + (0, model_js_1.num)((0, mep_calculations_js_1.mepPercent)(el), 1) + ' %' : ''}${caption ? ' · ' + caption : ''}`;
     const traceCaption = el.mep ? (el.mep.quantityMode === 'estimate' ? 'Estimation manuelle' : q > 0 ? (0, model_js_1.num)(q) + ' ' + (0, mep_calculations_js_1.mepUnit)(el) : 'Quantité à définir') : (0, model_js_1.num)(q) + ' ' + (0, model_js_1.unitFor)(el.kind);
@@ -5465,16 +6488,12 @@ function elementShape(el, state, selected, dimmed, s = 1) {
         shape = `<circle class="hit-target" cx="${p.x}" cy="${p.y}" r="${21 * s}" fill="transparent"/><circle class="selection-outline" cx="${p.x}" cy="${p.y}" r="${17 * s}"/><circle class="element-shape" cx="${p.x}" cy="${p.y}" r="${10 * s}" fill="${color}" stroke="white" stroke-width="${2 * s}"/><text class="state-mark" x="${p.x}" y="${p.y}" style="font-size:${12 * s}px">${status.mark}</text><text class="element-label" x="${p.x + 14 * s}" y="${p.y + 3 * s}">${(0, model_js_1.escapeHtml)(el.reference)}</text>`;
     }
     else if (el.kind === 'line') {
-        const a = el.points[0], b = el.points.at(-1), mx = (a.x + el.points[1].x) / 2, my = (a.y + el.points[1].y) / 2;
-        shape = `${(0, dimension_view_js_1.dimensionBand)(el, state, el.mep ? '#8291a3' : color)}<polyline class="hit-target" points="${points}" stroke="transparent" stroke-width="${26 * s}" fill="none"/><polyline class="selection-outline" points="${points}" stroke-linecap="round" style="stroke-width:${14 * s}"/><polyline class="element-shape" points="${points}" stroke="${el.mep ? 'transparent' : color}" stroke-width="${((0, dimensions_js_1.dimensionsFor)(el).widthM ? 1.5 : 6) * s}" stroke-linecap="round" ${el.status === 'todo' ? `stroke-dasharray="${5 * s} ${6 * s}"` : el.status === 'progress' ? `stroke-dasharray="${14 * s} ${5 * s}"` : ''} fill="none"/><circle cx="${a.x}" cy="${a.y}" r="${3.5 * s}" fill="white" stroke="${color}" stroke-width="${2 * s}"/><circle cx="${b.x}" cy="${b.y}" r="${3.5 * s}" fill="white" stroke="${color}" stroke-width="${2 * s}"/><text class="element-label" x="${mx}" y="${my - 12 * s}" text-anchor="middle">${(0, model_js_1.escapeHtml)(el.reference)} · ${(0, model_js_1.escapeHtml)(traceCaption)}${caption ? ` · ${(0, model_js_1.escapeHtml)(caption)}` : ''}</text>`;
+        const info = !el.mep && !(q > 0) ? 'sans métrage' : traceCaption;
+        shape = lineShape(el, state, s, points, color, el.reference + ' · ' + info + (caption ? ' · ' + caption : ''));
     }
     else {
         const minX = Math.min(...el.points.map(p => p.x)), maxY = Math.max(...el.points.map(p => p.y));
         shape = `<polygon class="element-shape" points="${points}" fill="${color}" fill-opacity=".12" stroke="${color}" stroke-opacity=".7" stroke-width="${1.4 * s}" ${el.status === 'todo' ? `stroke-dasharray="${5 * s} ${4 * s}"` : ''}/><polygon class="selection-outline" points="${points}"/><text class="element-label" x="${minX + 9 * s}" y="${maxY - 11 * s}">${(0, model_js_1.escapeHtml)(el.reference)} · ${(0, model_js_1.escapeHtml)(traceCaption)}${caption ? ` · ${(0, model_js_1.escapeHtml)(caption)}` : ''} · ${status.mark}</text>`;
-    }
-    if (el.mep && el.kind === 'line') {
-        const progress = Math.max(0, Math.min(100, (0, mep_calculations_js_1.mepPercent)(el))), ranges = el.executedRanges ?? (progress ? [[0, progress / 100]] : []);
-        shape += (0, mep_calculations_js_1.splitPathRanges)(el.points, ranges).map(part => `<polyline class="${part.executed ? 'mep-built' : 'mep-unbuilt'}" points="${part.points.map(p => `${p.x},${p.y}`).join(' ')}" stroke="${part.executed ? color : '#8291a3'}" stroke-width="${(part.executed ? 7 : 6) * s}" fill="none" ${part.executed ? '' : `stroke-dasharray="${5 * s} ${6 * s}"`} stroke-linecap="round" pointer-events="none"/>`).join('');
     }
     const markers = (el.blockers || []).map((b, index) => { const closed = ['resolved', 'closed'].includes(b.status), point = b.point; return `<g class="mep-marker ${closed ? 'closed' : ''}" data-mep-blocker="${(0, model_js_1.escapeHtml)(b.id)}" data-mep-work="${(0, model_js_1.escapeHtml)(el.id)}" role="button" tabindex="${dimmed ? -1 : 0}" aria-label="Point ${closed ? 'résolu' : 'bloquant'} ${index + 1} : ${(0, model_js_1.escapeHtml)(b.description)}"><circle cx="${point.x}" cy="${point.y}" r="${20 * s}" fill="transparent"/><circle cx="${point.x}" cy="${point.y}" r="${12 * s}" fill="${closed ? '#168b69' : b.blocksProgress ? '#b43b32' : '#aa6c13'}" stroke="white" stroke-width="${2 * s}"/><text x="${point.x}" y="${point.y}" style="font-size:${14 * s}px">${closed ? '✓' : '!'}</text><title>${(0, model_js_1.escapeHtml)(b.description)}</title></g>`; }).join('');
     return `<g class="element ${selected ? 'selected' : ''} ${dimmed ? 'dimmed' : ''} ${(0, mep_calculations_js_1.isBlocking)(el) ? 'mep-blocked' : ''}" style="--annotation-scale:${s}" data-element="${(0, model_js_1.escapeHtml)(el.id)}" data-kind="${el.kind}" role="button" tabindex="${dimmed ? -1 : 0}" aria-label="${(0, model_js_1.escapeHtml)(label)}" aria-pressed="${selected}"><title>${(0, model_js_1.escapeHtml)(label)}</title>${shape}${markers}</g>`;
@@ -5496,7 +6515,7 @@ function renderInspector(root, state, docId, page, selected) {
     const q = els.reduce((sum, el) => sum + (0, model_js_1.quantity)(el, state), 0);
     const value = els.reduce((sum, el) => sum + (0, model_js_1.quantity)(el, state) * el.price, 0);
     const sameStatus = els.every(el => el.status === els[0].status) ? els[0].status : null;
-    root.innerHTML = `<div class="inspector-heading"><span class="eyebrow">${one ? (0, model_js_1.escapeHtml)(one.reference) : 'SÉLECTION MULTIPLE'}</span><button class="icon-button inspector-close" data-clear-selection aria-label="Fermer la sélection">${(0, icons_js_1.icon)('close')}</button></div><h2 class="selection-title">${one ? (0, model_js_1.escapeHtml)(one.name) : `${els.length} ouvrages sélectionnés`}</h2><div class="selection-meta">${sameLot ? `${(0, model_js_1.escapeHtml)(lot.company)} · ${(0, model_js_1.escapeHtml)(lot.name)}` : 'Plusieurs lots et entreprises'}${one?.room ? `<br>${(0, model_js_1.escapeHtml)(one.room)}` : ''}</div><div class="selection-quantity"><span>${one?.mep ? 'Quantité de référence financière' : 'Quantité de référence'}</span><strong>${sameUnit ? ((0, model_js_1.unitFor)(els[0]) === 'm³' ? (0, dimensions_js_1.quantityText)(q, 'm³') : `${(0, model_js_1.num)(q)} ${(0, model_js_1.unitFor)(els[0])}`) : `${els.length} ouvrages`}</strong></div><div class="section-label">Renseigner l’avancement</div><div class="status-options">${Object.entries(model_js_1.STATUSES).map(([key, s]) => `<button class="status-option" data-status="${key}" aria-pressed="${key === sameStatus}"><span><b class="status-dot" style="background:${s.color}"></b>${s.label}</span><small>${key === 'progress' ? (one && one.status === 'progress' ? (0, model_js_1.num)((0, model_js_1.progressWeight)(one) * 100, 1) + ' % réalisé' : 'Pourcentage propre à chaque ouvrage') : s.hint}</small></button>`).join('')}</div><p class="status-rule">${sameStatus ? 'Les indicateurs se mettent à jour dès le choix d’un état.' : 'États différents : choisissez un état pour l’appliquer à toute la sélection.'}</p><div class="mini-fact"><span>Valeur de référence HT</span><strong>${(0, model_js_1.money)(value)}</strong></div>${one ? (0, dimension_view_js_1.dimensionSummary)(one, state) : ''}${one ? `<div class="element-edit-actions"><button class="compact-button" data-adjust-element>Ajuster le tracé</button><button class="compact-button" data-precise-progress>Avancement précis</button><button class="compact-button" data-edit-element>${(0, icons_js_1.icon)('edit')}Modifier</button><button class="compact-button" data-redraw-element>${(0, icons_js_1.icon)('area')}${one.kind === 'point' ? 'Replacer' : 'Redessiner'}</button></div><label class="field-label" for="elementNote">Note de terrain</label><textarea id="elementNote" class="input note-input" placeholder="Un détail, un point à contrôler…" maxlength="1000">${(0, model_js_1.escapeHtml)(one.note)}</textarea><span class="field-hint">La note est conservée en quittant le champ.</span>` : ''}<div class="inspector-actions"><button class="text-button" data-view="tracking">Voir le suivi${(0, icons_js_1.icon)('arrow')}</button><button class="text-button" data-undo ${state.undo.length ? '' : 'disabled'} title="Annuler la dernière modification">${(0, icons_js_1.icon)('undo')}Annuler</button></div><button class="text-button delete-element" data-delete-element>${(0, icons_js_1.icon)('trash')}Retirer ${one ? 'l’ouvrage' : 'la sélection'}</button>`;
+    root.innerHTML = `<div class="inspector-heading"><span class="eyebrow">${one ? (0, model_js_1.escapeHtml)(one.reference) : 'SÉLECTION MULTIPLE'}</span><button class="icon-button inspector-close" data-clear-selection aria-label="Fermer la sélection">${(0, icons_js_1.icon)('close')}</button></div><h2 class="selection-title">${one ? (0, model_js_1.escapeHtml)(one.name) : `${els.length} ouvrages sélectionnés`}</h2><div class="selection-meta">${sameLot ? `${(0, model_js_1.escapeHtml)(lot.company)} · ${(0, model_js_1.escapeHtml)(lot.name)}` : 'Plusieurs lots et entreprises'}${one?.room ? `<br>${(0, model_js_1.escapeHtml)(one.room)}` : ''}</div><div class="selection-quantity"><span>${one?.mep ? 'Quantité de référence financière' : 'Quantité de référence'}</span><strong>${sameUnit ? ((0, model_js_1.unitFor)(els[0]) === 'm³' ? (0, dimensions_js_1.quantityText)(q, 'm³') : `${(0, model_js_1.num)(q)} ${(0, model_js_1.unitFor)(els[0])}`) : `${els.length} ouvrages`}</strong></div><div class="section-label">Renseigner l’avancement</div><div class="status-options">${Object.entries(model_js_1.STATUSES).map(([key, s]) => `<button class="status-option" data-status="${key}" aria-pressed="${key === sameStatus}"><span><b class="status-dot" style="background:${s.color}"></b>${s.label}</span><small>${key === 'progress' ? (one && one.status === 'progress' ? (0, model_js_1.num)((0, model_js_1.progressWeight)(one) * 100, 1) + ' % réalisé' : 'Pourcentage propre à chaque ouvrage') : s.hint}</small></button>`).join('')}</div><p class="status-rule">${sameStatus ? 'Les indicateurs se mettent à jour dès le choix d’un état.' : 'États différents : choisissez un état pour l’appliquer à toute la sélection.'}</p><div class="mini-fact"><span>Valeur de référence HT</span><strong>${(0, model_js_1.money)(value)}</strong></div>${one ? (0, dimension_view_js_1.dimensionSummary)(one, state) : ''}${one ? `<div class="element-edit-actions"><button class="compact-button" data-adjust-element>Ajuster le tracé</button>${one.status === 'checked' ? '' : '<button class="compact-button" data-precise-progress>Avancement précis</button>'}<button class="compact-button" data-edit-element>${(0, icons_js_1.icon)('edit')}Modifier</button><button class="compact-button" data-redraw-element>${(0, icons_js_1.icon)('area')}${one.kind === 'point' ? 'Replacer' : 'Redessiner'}</button></div><label class="field-label" for="elementNote">Note de terrain</label><textarea id="elementNote" class="input note-input" placeholder="Un détail, un point à contrôler…" maxlength="1000">${(0, model_js_1.escapeHtml)(one.note)}</textarea><span class="field-hint">La note est conservée en quittant le champ.</span>` : ''}<div class="inspector-actions"><button class="text-button" data-view="tracking">Voir le suivi${(0, icons_js_1.icon)('arrow')}</button><button class="text-button" data-undo ${state.undo.length ? '' : 'disabled'} title="Annuler la dernière modification">${(0, icons_js_1.icon)('undo')}Annuler</button></div><button class="text-button delete-element" data-delete-element>${(0, icons_js_1.icon)('trash')}Retirer ${one ? 'l’ouvrage' : 'la sélection'}</button>`;
 }
 function renderTracking(root, state, docId, page) {
     const s = (0, model_js_1.summary)(state, docId, page), doc = state.documents.find(d => d.id === docId);

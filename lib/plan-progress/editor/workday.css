@@ -87,7 +87,21 @@ progress::-webkit-progress-value{background:#165bbd;border-radius:10px}
 #inspector .terrain-selection-heading h2{margin:0;line-height:1.2;font-size:18px;order:-1}
 #inspector .terrain-title-button{min-height:30px;text-align:left;justify-content:flex-start}
 #inspector .terrain-reference{color:#4b617e;font-weight:500;letter-spacing:0;font-size:13px;margin:0;text-transform:none;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
-#inspector:has(#quickWork) .terrain-selection-heading p,#inspector:has(#quickWork) .terrain-statuses{display:none}
+#inspector:has(#quickWork) .terrain-selection-heading p{display:none}
+#inspector .terrain-statuses{gap:6px;margin-top:8px}
+#inspector .terrain-status{min-height:48px;flex-direction:row;gap:4px;padding:6px 2px}
+#inspector .terrain-status strong{font-size:clamp(12px,3.8vw,14px)}
+#inspector .terrain-status-mark{font-size:16px}
+#inspector [data-status="installed"]:not(:disabled){color:var(--brand);border-color:#9bb8de}
+#inspector .terrain-status[aria-pressed=true]:not(:disabled){background:var(--brand);border-color:var(--brand);color:#fff}
+#inspector .terrain-status[aria-pressed=true]:not(:disabled) .terrain-status-mark{color:#fff}
+@media(max-height:500px){#inspector .terrain-status{flex-direction:column;gap:2px}#inspector .terrain-status strong{font-size:12px}}
+#inspector .work-status-note{margin:8px 0 0;font-size:13px;line-height:1.35;color:#476381}
+#inspector .work-status-note.mep-warning{color:#a0322b}
+#inspector .mep-portion-actions{margin-top:8px}
+#inspector .mep-portion-actions button{min-width:0;min-height:48px;padding:6px;line-height:1.25;color:var(--brand);background:#f1f6fc;border:1px solid #c9d8ed;border-radius:10px;font-weight:600;white-space:normal}
+@media(max-width:350px){#inspector .terrain-status{flex-direction:column;gap:2px}}
+@media(max-height:500px){#inspector .terrain-statuses{margin-top:4px}#inspector .terrain-selection-heading p{display:none}}
 #quickWork{display:grid;gap:10px;font-size:15px;border-top:1px solid var(--line);margin-top:12px;padding-top:12px;color:var(--ink)}
 #quickWork label{font-size:16px;font-weight:650}
 .quick-line{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0}
