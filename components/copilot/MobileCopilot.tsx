@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Keyboard, KeyboardAvoidingView, Modal, Platform, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ActivityIndicator, Alert, Keyboard, Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { SheetFocus, useSheetKeyboard } from './useSheetKeyboard';
+import { loadSummary, summaryInput, type SummaryReport } from '../../lib/copilot/summary';
 import { Ionicons } from '@expo/vector-icons';
 import { randomUUID } from 'expo-crypto';
 import { useRouter } from 'expo-router';
@@ -19,7 +20,7 @@ import { Action, Answer, icons, Options, PhotoField, s } from './MobileControls'
 import { mobileCopy } from './mobileCopy';
 
 import { linkContext, restoreChoice, tones, type Defaults, type DraftKey, type Tone } from '../../lib/copilot/mobileContext';
-import { Breakdown, PhotoComparison, PointView } from './MobileVisuals';
+import { PhotoComparison, PointView } from './MobileVisuals';
 
 type Props = {
   task: Task;
@@ -79,7 +80,10 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
   const { lots } = useApp();
   const { permissions } = useAuth();
   const { isOnline } = useNetwork();
-  const insets = useSafeAreaInsets();
+  const keyboard = useSheetKeyboard(visible);
+  const noteField = useRef<TextInput>(null);
+  const pageField = useRef<TextInput>(null);
+  const [report, setReport] = useState<SummaryReport>();
   const router = useRouter();
   const copy = useMemo(() => mobileCopy(lang), [lang]);
   const [catalog, setCatalog] = useState<Catalog>();
@@ -91,7 +95,7 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const request = useRef<AbortController | null>(null);
-  const scroll = useRef<ScrollView>(null);
+  const { scroll } = keyboard;
   const reader = useRef<ReaderHandle>(null);
   const reveal = useRef(false);
 
@@ -101,6 +105,8 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
     setBusy(false);
   }
   function finish() {
+    Keyboard.dismiss();
+    setReport(undefined);
     cancel();
     setChoosing(false);
     setCatalog(undefined);
@@ -115,9 +121,16 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
 
   useEffect(() => {
     if (!visible) return;
+    setError('');
+    if (task === 'summary') {
+      setReport(undefined);
+      return loadSummary(
+        controller => callCopilot<SummaryReport>(owner, summaryInput(projectId, lang), controller),
+        setReport, reason => setError(errorText(copy.errors, reason instanceof Error ? reason.message : 'NETWORK')),
+      );
+    }
     const controller = new AbortController();
     let current = true;
-    setError('');
     callCopilot<Catalog>(owner, { projectId, task: 'catalog', lang }, controller).then(data => {
       if (current) setCatalog(data);
     }, reason => {
@@ -131,7 +144,7 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
       request.current?.abort();
       request.current = null;
     };
-  }, [visible, refresh, copy, lang, owner, projectId]);
+  }, [visible, refresh, copy, lang, owner, projectId, task]);
 
   function start(): Form {
     const form = { ...newForm(), choice: restoreChoice(task, targetId), note: (draftNote || '').slice(0, 4000) };
@@ -255,7 +268,6 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
       scroll.current?.scrollTo({ y: Math.max(0, event.nativeEvent.layout.y - 12) });
     }}>
       {comparison}
-      {task === 'summary' && form.result.stats && <View style={[s.panel, s.spacing]}><Breakdown stats={form.result.stats} copy={copy} /></View>}
       {form.preview && <PointView uri={form.preview} marker={form.marker} copy={copy}
         edit={task === 'photo' ? marker => update({ marker, useMarker: true }) : undefined} />}
       {((task === 'plan' || task === 'search') && form.preview) && <Text style={s.sub}>{copy.actualPage} · {form.page}</Text>}
@@ -266,25 +278,45 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
     </View>
   );
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={back} supportedOrientations={['portrait', 'landscape']}>
-      <View style={{ flex: 1, backgroundColor: '#091c3877', justifyContent: 'flex-end' }}>
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={[s.root,
-        {
-          marginTop: Math.max(insets.top, 16), paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right,
-          maxHeight: '94%', maxWidth: 760, width: '100%', alignSelf: 'center', borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden'
-        }]}>
-          <View style={{ backgroundColor: 'white', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10, gap: 6 }}>
+    <Modal visible transparent statusBarTranslucent navigationBarTranslucent animationType="slide"
+      onRequestClose={back} supportedOrientations={['portrait', 'landscape']}>
+      <View collapsable={false} onLayout={e => keyboard.setWindowHeight(e.nativeEvent.layout.height)}
+        style={{ flex: 1, backgroundColor: '#091c3877', justifyContent: 'flex-end',
+          paddingTop: keyboard.top, paddingBottom: keyboard.bottom, paddingLeft: keyboard.left, paddingRight: keyboard.right }}>
+        <View style={[s.root, { minHeight: 0, maxWidth: 760, width: '100%', alignSelf: 'center',
+          borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden' }]}>
+          <View style={{ backgroundColor: 'white', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: keyboard.compact ? 2 : 10, gap: 6 }}>
             {choosing && <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.back}
               style={[s.action, { width: 46 }]} onPress={back}><Ionicons name="arrow-back" size={20} color={C.primary} /></TouchableOpacity>}
             <View style={s.grow}>
-              <Text style={s.heading} accessibilityRole="header">{choosing ? copy.select : copy.titles[task]}</Text>
-              {catalog && <Text style={s.sub} numberOfLines={1}>{[catalog.project, contextLabel].filter(Boolean).join(' · ')}</Text>}
+              <Text style={s.heading} numberOfLines={keyboard.compact ? 1 : 2} accessibilityRole="header">{choosing ? copy.select : copy.titles[task]}</Text>
+              {!keyboard.compact && (catalog || report?.siteName) && <Text style={s.sub} numberOfLines={1}>{[report?.siteName || catalog?.project, contextLabel].filter(Boolean).join(' · ')}</Text>}
             </View>
+            {keyboard.editing && <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.hideKeyboard}
+              style={[s.action, { width: 46 }]} onPress={() => Keyboard.dismiss()}>
+              <Ionicons name="chevron-down" size={22} color={C.primary} />
+            </TouchableOpacity>}
             <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.close} style={[s.action, { width: 46 }]}
               onPress={finish}><Ionicons name="close" size={22} color={C.primary} /></TouchableOpacity>
           </View>
           {(task === 'search' || task === 'plan') && <CopilotReader ref={reader} />}
-          {!catalog ? (
+          {task === 'summary' ? (
+            <ScrollView key={refresh} style={s.grow} contentContainerStyle={[s.centered, { gap: 12 }]}>
+              {report ? <>
+                <Answer task="summary" form={form} result={report} copy={copy} siteName={report.siteName || ''}
+                  onChange={update} onSource={navigate} canExport={!!report.canExport && permissions.canExport}
+                  attach={false} allowMarker={false} />
+                <Action title={copy.refreshSummary} icon="refresh-outline" onPress={() => setRefresh(n => n + 1)} />
+              </> : error ? <>
+                <Text accessibilityRole="alert" style={s.warning}>{!isOnline ? copy.summaryOffline : error}</Text>
+                <Action title={copy.retry} onPress={() => setRefresh(n => n + 1)} icon="reload" />
+              </> : <View style={[s.panel, s.spacing, { paddingVertical: 28, alignItems: 'center' }]}>
+                <ActivityIndicator size="large" color={C.primary} />
+                <Text accessibilityLiveRegion="polite" style={s.strong}>{copy.generating}</Text>
+                <Text style={[s.sub, { textAlign: 'center' }]}>{copy.summaryDetail}</Text>
+              </View>}
+            </ScrollView>
+          ) : !catalog ? (
             <View style={s.spacing}>
               {error ? <>
                 <Text accessibilityRole="alert" style={s.warning}>{!isOnline ? copy.offline : error}</Text>
@@ -295,8 +327,14 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
             <Options copy={copy} options={options} selected={form.choice} pick={pick} empty={optionalLabel} />
           ) : (
             <>
-              <ScrollView ref={scroll} keyboardShouldPersistTaps="handled"
-                keyboardDismissMode="on-drag" contentContainerStyle={[s.centered, { gap: 12 }]}>
+              <SheetFocus.Provider value={{ focus: keyboard.focus, maxHeight: Math.max(66,
+                Math.min(360, keyboard.height - (keyboard.tiny ? 78 : 150))) }}>
+              <View ref={keyboard.viewport} collapsable={false} style={s.grow}>
+              <ScrollView ref={scroll} style={s.grow} keyboardShouldPersistTaps="handled"
+                onScroll={e => { keyboard.offset.current = e.nativeEvent.contentOffset.y; }}
+                scrollEventThrottle={16} onLayout={keyboard.reveal}
+                onContentSizeChange={keyboard.editing ? keyboard.reveal : undefined}
+                keyboardDismissMode="none" contentContainerStyle={[s.centered, { gap: 12 }]}>
                 {!isOnline && <Text style={s.warning}>{copy.offline}</Text>}
                 {!remote && task !== 'duplicates' && <Text style={s.warning}>{copy.disabled}</Text>}
                 {invalidTarget && <Text style={s.warning}>{copy.unavailableSource}</Text>}
@@ -318,7 +356,7 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
                 {task === 'chat' && !busy && output}
                 {unavailable && remote && <Text style={s.warning}>{copy.errors.FORBIDDEN}</Text>}
                 {!invalidTarget && !unavailable && showForm && <View style={[s.panel, s.spacing]} pointerEvents={busy ? 'none' : 'auto'}>
-                  {task === 'chat' && <View style={s.stack}>
+                  {task === 'chat' && !keyboard.editing && <View style={s.stack}>
                     <Text style={s.eyebrow}>{copy.suggestions}</Text>
                     <View style={s.wrap}>
                       {[focus ? copy.contextQ : copy.hints.chat, form.chat.length ? copy.follow : copy.dueQ].map(q =>
@@ -336,7 +374,8 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
                   {(task === 'plan' || (task === 'search' && !!form.choice)) && (
                     <View style={s.stack}>
                       <Text style={s.strong}>{copy.page}</Text>
-                      <TextInput value={form.page} onChangeText={page => edit({ page })} keyboardType="number-pad"
+                      <TextInput ref={pageField} onFocus={() => keyboard.focus(pageField.current)} onBlur={() => keyboard.focus(null)}
+                        value={form.page} onChangeText={page => edit({ page })} keyboardType="number-pad"
                         maxLength={4} style={s.input} accessibilityLabel={copy.page} />
                       {required === 'page' && <Text style={s.warning}>{copy.invalidPage}</Text>}
                     </View>
@@ -354,9 +393,10 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
                   </>}
                   {!(task === 'duplicates' && chosen) && <>
                     <Text style={s.strong}>{task === 'search' ? copy.prompt : task === 'plan' ? copy.pageQuestion : copy.note}{!['dictate', 'chat', 'search'].includes(task) ? ' · ' + copy.optional : ''}</Text>
-                    <DictationTextInput key={task} value={form.note} onChangeText={note => edit({ note })}
+                    <DictationTextInput key={task} ref={noteField}
+                      onFocus={() => keyboard.focus(noteField.current)} onBlur={() => keyboard.focus(null)} value={form.note} onChangeText={note => edit({ note })}
                       placeholder={copy.hints[task]} placeholderTextColor={C.textSub} accessibilityLabel={copy.note}
-                      multiline maxLength={4000} inputStyle={[s.input, { minHeight: 108 }]} compactControls editable={!busy && form.edited == null} />
+                      multiline scrollEnabled maxLength={4000} inputStyle={[s.input, { minHeight: keyboard.compact ? 64 : 108, maxHeight: Math.max(80, Math.min(196, keyboard.height - 155)) }]} compactControls editable={!busy && form.edited == null} />
                   </>}
                 </View>}
                 {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
@@ -366,13 +406,15 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
                 {!busy && (form.note || form.result || form.choice || form.before) ?
                   <Action title={copy.reset} icon="refresh-outline" onPress={reset} /> : null}
               </ScrollView>
-              {!unavailable && !invalidTarget && showForm &&
-                <View style={[s.border, { backgroundColor: 'white', padding: 10 }]}>
+              </View>
+              </SheetFocus.Provider>
+              {!unavailable && !invalidTarget && showForm && !keyboard.tiny &&
+                <View style={[s.border, { backgroundColor: 'white', padding: keyboard.compact ? 6 : 10 }]}>
                   {busy ? <View style={s.wrap}>
                     <ActivityIndicator color={C.primary} /><Text style={[s.sub, s.grow]} accessibilityLiveRegion="polite">{copy.wait}</Text>
                     <Action icon="close" title={copy.cancel} onPress={cancel} />
                   </View> : <>
-                    {remote && task !== 'duplicates' && <Text style={[s.sub, { fontSize: 12, lineHeight: 16, textAlign: 'center', marginBottom: 6 }]}>
+                    {remote && !keyboard.compact && task !== 'duplicates' && <Text style={[s.sub, { fontSize: 12, lineHeight: 16, textAlign: 'center', marginBottom: 6 }]}>
                       {copy.submitNotice}
                     </Text>}
                     <Action primary title={copy.launch[task]} icon={icons[task]}
@@ -381,7 +423,7 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
                 </View>}
             </>
           )}
-        </KeyboardAvoidingView>
+        </View>
       </View>
     </Modal>
   );

@@ -10,6 +10,8 @@ import { excerpts, firstLine, type Defaults, type DraftKey } from '../../lib/cop
 import type { Choice, Result, Source, Task } from '../../lib/copilot/contracts';
 import type { Form } from '../../lib/copilot/mobileModel';
 import { exportCopilotPdf } from '../../lib/copilot/mobileService';
+import { SheetFocus } from './useSheetKeyboard';
+import { summarySections } from '../../lib/copilot/summary';
 import type { MobileCopy } from './mobileCopy';
 
 type Icon = React.ComponentProps<typeof Ionicons>['name'];
@@ -117,15 +119,38 @@ function Field({ checked, disabled, label, title, onChange }: {
 function DraftInput({ label, subject, value, onChange }: {
   label: string; subject: boolean; value: string; onChange(value: string): void;
 }) {
+  const field = React.useRef<TextInput>(null);
+  const { focus, maxHeight } = React.useContext(SheetFocus);
   const [height, setHeight] = useState(80);
   const measure = React.useCallback<NonNullable<React.ComponentProps<typeof TextInput>['onContentSizeChange']>>(event => {
     const next = Math.min(360, Math.ceil(event.nativeEvent.contentSize.height));
     setHeight(previous => Math.max(previous, next));
   }, []);
-  return <TextInput style={[s.input, !subject && { minHeight: 80, height, lineHeight: 23 }]}
+  return <TextInput ref={field} onFocus={() => focus(field.current)} onBlur={() => focus(null)}
+    style={[s.input, !subject && { minHeight: 60, height: Math.min(maxHeight, height), lineHeight: 23 }]}
     textAlignVertical="top" accessibilityLabel={label} multiline={!subject} value={value}
-    onChangeText={onChange} scrollEnabled={subject || height >= 360}
+    onChangeText={onChange} scrollEnabled={subject || height >= maxHeight}
     onContentSizeChange={measure} />;
+}
+
+function SummaryFigures({ stats, copy }: { stats: NonNullable<Result['stats']>; copy: MobileCopy }) {
+  const values = [
+    [copy.countOpen, stats.active, C.primary],
+    [copy.closed, stats.closed, C.closed],
+    [copy.late, stats.overdue, stats.overdue ? '#ad3025' : C.primary],
+    [copy.countCheck, stats.verification, C.primary],
+  ] as const;
+  return <View style={s.stack}>
+    <View style={s.wrap}>
+      {values.map(([label, count, color]) => (
+        <View key={label} style={{ backgroundColor: C.surface2, padding: 10, borderRadius: 12, flexBasis: 105, flexGrow: 1 }}>
+          <Text style={[s.heading, { color }]}>{count}</Text>
+          <Text style={s.sub}>{label}</Text>
+        </View>
+      ))}
+    </View>
+    {stats.lateTasks > 0 && <Text style={s.strong}>{copy.countLateTasks} · {stats.lateTasks}</Text>}
+  </View>;
 }
 
 export function Answer({ task, result, form, copy, siteName, lotName, onChange, onSource, onApply, canExport, defaults, attach, allowMarker }: {
@@ -174,7 +199,7 @@ export function Answer({ task, result, form, copy, siteName, lotName, onChange, 
   }
   return (
     <View style={[s.panel, s.spacing]}>
-      <Text accessibilityLiveRegion="polite" style={s.eyebrow}>{result.mode === 'model' ? copy.ai : copy.rules}</Text>
+      <Text accessibilityLiveRegion="polite" style={s.eyebrow}>{result.mode === 'model' ? (task === 'summary' ? copy.summaryTitle : copy.ai) : copy.rules}</Text>
       {!!result.verdict && <Text style={s.heading}>{copy.verdict[result.verdict]}</Text>}
       {editable ? <>
         <View style={s.wrap}>
@@ -190,7 +215,13 @@ export function Answer({ task, result, form, copy, siteName, lotName, onChange, 
           </View>;
         })}
         {task === 'reminder' && <Text style={s.sub}>{copy.noSend}</Text>}
-      </> : <Text selectable style={s.body}>{result.text}</Text>}
+      </> : task === 'summary' ? summarySections(result.text).map(({ title, body }, i) => (
+        <View key={i} style={[s.stack, i > 0 && s.border, { paddingTop: i ? 12 : 0 }]}>
+          {!!title && <Text accessibilityRole="header" style={s.strong}>{title}</Text>}
+          <Text selectable style={s.body}>{body}</Text>
+          {i === 0 && result.stats && <SummaryFigures stats={result.stats} copy={copy} />}
+        </View>
+      )) : <Text selectable style={s.body}>{result.text}</Text>}
       {!!draft && (
         <View style={s.inset}>
           <Text style={s.strong}>{copy.choose}</Text>

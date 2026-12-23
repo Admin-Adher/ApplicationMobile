@@ -171,7 +171,6 @@ export interface PdfPlanViewerProps {
   onPinFocus?: (reserveId: string | null) => void;
   canAnnotate: boolean;
   canCreate: boolean;
-  reserveFab?: boolean;
   placing?: boolean;
   onAnnotatingChange?: (active: boolean) => void;
   canMovePins?: boolean;
@@ -1292,7 +1291,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   planUri, planId, annotations, onAnnotationsChange,
   reserves, ghostReserves = [], pinNumberMap, pinSizes = {}, focusedPinId,
   onReserveSelect, onPlanTap, onPinMove, onPinFocus,
-  canAnnotate, canCreate, reserveFab = false, placing = false, onAnnotatingChange, canMovePins = true, pinSize = 22, onZoomChange, isImagePlan = false, onReady,
+  canAnnotate, canCreate, placing = false, onAnnotatingChange, canMovePins = true, pinSize = 22, onZoomChange, isImagePlan = false, onReady,
   companies = [],
 }, ref) {
   const { t } = useTranslation();
@@ -1899,8 +1898,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
 
       <View style={mob.barWrap}>
         {mode !== 'annotate' ? (
-          <View style={[mob.barRow, reserveFab && { paddingRight: 80 }]}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={mob.viewControlsScroll} contentContainerStyle={mob.viewControlsContent}>
+          <View style={mob.barRow}>
           {pageCount > 1 && (
             <View style={mob.pageNav}>
               <TouchableOpacity
@@ -1926,21 +1924,21 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
               </TouchableOpacity>
             </View>
           )}
+          <View style={mob.zoomActions}>
           <View style={mob.zoomRow}>
             <TouchableOpacity style={mob.ib} onPress={() => inject('window.zoomOut();')} accessibilityRole="button" accessibilityLabel={t('plansScreen.a11y.zoomOut')}>
               <Ionicons name="remove" size={20} color={C.text} />
             </TouchableOpacity>
-            <TouchableOpacity style={mob.ib} onPress={() => inject('window.resetView();')} accessibilityRole="button" accessibilityLabel={t('plansScreen.a11y.resetZoom')}>
-              <Ionicons name="scan-outline" size={18} color={C.text} />
-            </TouchableOpacity>
-            <View style={mob.zoomBadge} accessible accessibilityLabel={`${zoomPct}%`} accessibilityLiveRegion="polite">
+            <TouchableOpacity style={mob.zoomBadge} onPress={() => inject('window.resetView();')}
+              accessibilityRole="button" accessibilityLabel={t('plansScreen.a11y.resetZoom')}
+              accessibilityValue={{ text: zoomPct + '%' }} accessibilityLiveRegion="polite">
+              <Ionicons name="scan-outline" size={17} color={C.primary} />
               <Text style={mob.zoomBadgeText}>{zoomPct}%</Text>
-            </View>
+            </TouchableOpacity>
             <TouchableOpacity style={mob.ib} onPress={() => inject('window.zoomIn();')} accessibilityRole="button" accessibilityLabel={t('plansScreen.a11y.zoomIn')}>
               <Ionicons name="add" size={20} color={C.text} />
             </TouchableOpacity>
           </View>
-          </ScrollView>
           {canAnnotate && !placing && (
             <TouchableOpacity
               style={mob.modeBtn}
@@ -1957,6 +1955,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
               <Text style={mob.modeTxt}>{t('pdfPlanViewer.annotate')}</Text>
             </TouchableOpacity>
           )}
+          </View>
           </View>
         ) : (
           <View style={mob.annBar}>
@@ -2086,9 +2085,7 @@ const mob = StyleSheet.create({
   previewShade: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(15,17,23,0.28)' },
   webview: { flex: 1 },
   barWrap: { backgroundColor: C.surface, borderTopWidth: 1, borderTopColor: C.border },
-  barRow: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 6, paddingVertical: 4 },
-  viewControlsScroll: { flex: 1 },
-  viewControlsContent: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingRight: 6 },
+  barRow: { minHeight: 56, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6, paddingHorizontal: 6, paddingVertical: 4 },
   annBar: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4, paddingLeft: 6, paddingRight: 6 },
   annotationScroll: { flex: 1 },
   toolScroll: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingRight: 6 },
@@ -2097,9 +2094,10 @@ const mob = StyleSheet.create({
   toolChipLbl: { fontSize: 11, fontFamily: 'Inter_500Medium', color: C.textSub },
   toolChipLblOn: { color: '#fff' },
   pageNav: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  pageLabel: { minWidth: 42, lineHeight: 48, fontSize: 12, fontFamily: 'Inter_600SemiBold', color: C.textSub, paddingHorizontal: 3, textAlign: 'center' },
+  pageLabel: { minWidth: 42, fontSize: 12, fontFamily: 'Inter_600SemiBold', color: C.textSub, paddingHorizontal: 3, textAlign: 'center' },
+  zoomActions: { flexDirection: 'row', flexGrow: 1, flexShrink: 1, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
   zoomRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  zoomBadge: { height: 48, minWidth: 48, borderRadius: 9, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center', backgroundColor: C.primaryBg, borderWidth: 1, borderColor: '#C7D2FE' },
+  zoomBadge: { minHeight: 48, minWidth: 62, flexDirection: 'row', gap: 5, borderRadius: 9, paddingHorizontal: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: C.primaryBg, borderWidth: 1, borderColor: '#C7D2FE' },
   zoomBadgeText: { fontSize: 11, fontFamily: 'Inter_700Bold', color: C.primary },
   ib: { width: 48, height: 48, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface2 },
   ibOff: { opacity: 0.35 },
@@ -2123,7 +2121,7 @@ const mob = StyleSheet.create({
   widthSample: { width: 50, borderRadius: 3 },
 });
 
-const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function WebViewerInner({ planUri, planId, annotations, onAnnotationsChange, reserves, ghostReserves = [], pinNumberMap, pinSizes = {}, focusedPinId, onReserveSelect, onPlanTap, onPinMove, onPinFocus, canAnnotate, canCreate, reserveFab = false, placing = false, onAnnotatingChange, canMovePins = true, pinSize = 22, onZoomChange, isImagePlan = false, onReady, companies = [] }, ref) {
+const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function WebViewerInner({ planUri, planId, annotations, onAnnotationsChange, reserves, ghostReserves = [], pinNumberMap, pinSizes = {}, focusedPinId, onReserveSelect, onPlanTap, onPinMove, onPinFocus, canAnnotate, canCreate, placing = false, onAnnotatingChange, canMovePins = true, pinSize = 22, onZoomChange, isImagePlan = false, onReady, companies = [] }, ref) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
@@ -3033,9 +3031,7 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
 
       <View style={s.barWrap}>
         {/* Row 1: navigation + zoom + mode toggle */}
-        <View style={[s.barRow, reserveFab && { paddingRight: 80 }]}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={mob.viewControlsScroll}
-            contentContainerStyle={mob.viewControlsContent}>
+        <View style={s.barRow}>
           {pageCount > 1 && (
             <View style={s.pageNav}>
               <TouchableOpacity style={[s.ib, page === 1 && s.ibOff]} onPress={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1}>
@@ -3052,7 +3048,6 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
             <TouchableOpacity style={[s.ib, !viewerReady && s.ibOff]} disabled={!viewerReady} accessibilityRole="button" accessibilityLabel={t('plansScreen.a11y.resetZoom')} onPress={resetView}><Ionicons name="scan-outline" size={13} color={viewerReady ? C.text : C.textMuted} /></TouchableOpacity>
             <TouchableOpacity style={[s.ib, !viewerReady && s.ibOff]} disabled={!viewerReady} accessibilityRole="button" accessibilityLabel={t('plansScreen.a11y.zoomIn')} onPress={() => doZoom(1.3)}><Ionicons name="add" size={15} color={viewerReady ? C.text : C.textMuted} /></TouchableOpacity>
           </View>
-          </ScrollView>
           {canAnnotate && !placing && (
             <TouchableOpacity
               style={[s.modeBtn, mode === 'annotate' && s.modeBtnOn, !viewerReady && s.ibOff]}
@@ -3128,7 +3123,7 @@ const s = StyleSheet.create({
   retryBtn: { minHeight: 44, minWidth: 120, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18, borderRadius: 10, borderWidth: 1, borderColor: '#FCA5A5', backgroundColor: '#FFFFFF' },
   retryTxt: { color: '#991B1B', fontSize: 13, fontFamily: 'Inter_700Bold' },
   barWrap: { backgroundColor: C.surface, borderTopWidth: 1, borderTopColor: C.border },
-  barRow: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 5 },
+  barRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 4, paddingHorizontal: 8, paddingVertical: 5 },
   annBar: { flexDirection: 'row', alignItems: 'center', borderTopWidth: 1, borderTopColor: C.border, paddingVertical: 4, paddingLeft: 6, paddingRight: 6 },
   toolScroll: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingRight: 6 },
   toolChip: { justifyContent: 'center', minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },

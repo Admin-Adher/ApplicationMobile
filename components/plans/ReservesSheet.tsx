@@ -1,7 +1,7 @@
 import React, { useRef, useState, useEffect } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, FlatList,
-  Animated, TextInput, Platform, Keyboard, PanResponder,
+  Animated, TextInput, Platform, Keyboard, PanResponder, useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { C } from '@/constants/colors';
@@ -44,7 +44,7 @@ export default function ReservesSheet({
   const animY = useRef(new Animated.Value(PEEK_HEIGHT)).current;
 
   const EXPANDED_H = Math.max(PEEK_HEIGHT, Math.min(sheetHeight * 0.85, 500));
-  const addBottom = React.useMemo(() => Animated.add(animY, 16), [animY]);
+  const { fontScale } = useWindowDimensions();
 
   const expandedRef = useRef(false);
   const expandedHRef = useRef(EXPANDED_H);
@@ -130,14 +130,6 @@ export default function ReservesSheet({
   return (
     <>
       <View style={{ height: PEEK_HEIGHT }} />
-      {canCreate && !expanded && (
-        <Animated.View style={[styles.addAnchor, { bottom: addBottom }]}>
-          <TouchableOpacity style={styles.fab} onPress={onAdd} activeOpacity={0.85}
-            accessibilityRole="button" accessibilityLabel={t('plansScreen.actions.createNewReserve')}>
-            <Ionicons name="add" size={28} color="#fff" />
-          </TouchableOpacity>
-        </Animated.View>
-      )}
       <Animated.View style={[styles.sheet, { height: animY }]}>
         <View style={styles.handleBar} />
         <View style={styles.handleContent}>
@@ -151,11 +143,11 @@ export default function ReservesSheet({
             onAccessibilityTap={() => snapTo(!expanded)}
           >
             <Ionicons name={expanded ? 'chevron-down' : 'chevron-up'} size={18} color={C.primary} />
-            <View style={{ flex: 1 }}>
+            <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={styles.handleTitle} numberOfLines={1}>
                 {reserves.length > 0 ? t('plansUi.reserves', { count: reserves.length }) : t('plansUi.reserves')}
               </Text>
-              {allReserves.length > reserves.length && (
+              {allReserves.length > reserves.length && fontScale <= 1.25 && (
                 <Text numberOfLines={1} style={styles.handleSub}>{t('plansUi.total', { count: allReserves.length })}</Text>
               )}
             </View>
@@ -164,14 +156,14 @@ export default function ReservesSheet({
             <TouchableOpacity style={styles.exportBadge} onPress={onExport}
               accessibilityRole="button" accessibilityLabel={t('plansUi.exportPdf')}>
               <Ionicons name="document-text-outline" size={16} color={C.primary} />
-              <Text style={styles.exportBadgeText}>PDF</Text>
+              {fontScale <= 1.5 && <Text style={styles.exportBadgeText}>PDF</Text>}
             </TouchableOpacity>
           )}
-          {expanded && canCreate && (
-            <TouchableOpacity style={styles.addBtn} onPress={onAdd}
-              accessibilityRole="button" accessibilityLabel={t('plansUi.addReserve')}>
-              <Ionicons name="add" size={18} color="#fff" />
-              <Text style={styles.addBtnText}>{t('common.add')}</Text>
+          {canCreate && (
+            <TouchableOpacity style={[styles.addBtn, (!expanded || fontScale > 1.1) && styles.addCompact]} onPress={onAdd}
+              accessibilityRole="button" accessibilityLabel={t('plansScreen.actions.createNewReserve')}>
+              <Ionicons name="add" size={23} color="#fff" />
+              {expanded && fontScale <= 1.1 && <Text style={styles.addBtnText}>{t('common.add')}</Text>}
             </TouchableOpacity>
           )}
         </View>
@@ -249,12 +241,7 @@ export default function ReservesSheet({
 }
 
 const styles = StyleSheet.create({
-  addAnchor: { position: 'absolute', right: 16, zIndex: 45 },
-  fab: {
-    width: 56, height: 56, borderRadius: 28, backgroundColor: C.primary,
-    alignItems: 'center', justifyContent: 'center',
-    shadowColor: C.primary, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.28, shadowRadius: 8, elevation: 8,
-  },
+  addCompact: { width: 48, justifyContent: 'center' },
   sheet: {
     position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 44,
     backgroundColor: C.surface,
@@ -270,9 +257,9 @@ const styles = StyleSheet.create({
       web: { boxShadow: '0 -3px 12px rgba(0,0,0,0.1)' } as any,
     }),
   },
-  handle: { flex: 1, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 6, cursor: 'grab' as any },
+  handle: { flex: 1, minWidth: 0, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 6, cursor: 'grab' as any },
   handleBar: { width: 36, height: 4, borderRadius: 2, backgroundColor: C.border, alignSelf: 'center', marginTop: 4 },
-  handleContent: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingBottom: 4 },
+  handleContent: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingBottom: 3 },
   handleTitle: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.text },
   handleSub: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted },
   exportBadge: { minHeight: 48, minWidth: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: C.primaryBg, borderWidth: 1, borderColor: C.primary + '40' },

@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Input, Result, Source } from '../../lib/copilot/contracts';
 import { fold } from '../../lib/copilot/retrieval';
 import { assign, baseline, catalog, clean, companyWork, evidence, find, open, ranked, risks, say, similar, summary, visitWork } from './copilot-evidence';
+import { siteBrief } from './copilot-summary';
 import { check, civilDay } from './copilot-input';
 import { type ModelResult, ModelError, runModel } from './copilot-model';
 import type { Row, Snapshot } from './copilot-data';
@@ -126,6 +127,7 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
     overdue: stats.overdueReservesExcludingVerification, verification: stats.awaitingVerification,
     lateTasks: stats.overdueTasks,
   };
+  if (task==='summary') return {...siteBrief(d,today,lang,stats),stats:counters};
   const risky=risks(d,today,lang);
   const brief=[
     t('Réserves ouvertes','Open issues','Reservas abiertas')+' · '+stats.activeReservesIncludingVerification,
@@ -157,11 +159,6 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
   const common = {stats,lastCompletedVisit:last?civilDay(last.date):undefined,
     changesAfterVisitDay:last?{created:sinceVisit.filter(r=>civilDay(r.created_at)>civilDay(last.date)).length,
       closed:sinceVisit.filter(r=>civilDay(r.closed_at)>civilDay(last.date)).length}:undefined};
-  if (task==='summary') {
-    const sources=unique([...risky.slice(0,12),...pending.slice(0,8),...visits.slice(0,3).map(v=>evidence('visit',v,lang))]);
-    return {sources,extra:common,stats:counters,prefix:brief,fallback:lines(sources.slice(0,10)) || none,local:!sources.length};
-  }
-
   if (input.focus) {
     // Resolve the current page with the user's own RLS-filtered snapshot. Do
     // not trust client labels or introduce records from a different page.

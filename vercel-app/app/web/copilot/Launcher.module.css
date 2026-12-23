@@ -17,3 +17,4 @@
 .hint button:first-child { flex:1 1 205px; justify-content:flex-start; }
 .hint button:first-child span:first-of-type { flex:1; }
 .hint button:last-child { font-size:12px; text-decoration:underline; text-underline-offset:3px; }
+.smart .notice { display: block; font-size: 11px; line-height: 1.4; font-weight: 550; color: #435b7b; }

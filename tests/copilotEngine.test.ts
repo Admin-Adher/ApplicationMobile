@@ -199,3 +199,84 @@ describe('Assistance from the record in view',()=>{
     expect(model).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Direct site briefing',()=>{
+  it('uses the entire backlog for totals while reserving space for urgent, upcoming and verification items',async()=>{
+    const db=data();
+    db.reserves=Array.from({length:892},(_,i)=>({...reserve,id:'hidden-key-'+i,title:'Joint '+i,deadline:'2026-01-01'}));
+    db.reserves[888]={...reserve,id:'critical',title:'Garde-corps à reprendre',priority:'critical',deadline:null};
+    db.reserves[889]={...reserve,id:'soon',title:'Réception du vitrage',deadline:'2026-12-30'};
+    db.reserves[890]={...reserve,id:'review',status:'verification'};
+    db.reserves[891]={...reserve,id:'done',status:'closed'};
+    db.tasks.push({...db.tasks[0],id:'late',deadline:'2026-10-01',title:'Peinture'});
+    const result=await ask('summary',{},true,db);
+    expect(result.stats).toEqual({active:891,closed:1,overdue:888,verification:1,lateTasks:1});
+    expect(result.text).toBe('Réponse');
+    expect(result.sources.length).toBeLessThanOrEqual(24);
+    expect(result.sources.map(s=>s.id)).toEqual(expect.arrayContaining(['critical','soon','review','late','t']));
+    const raw=model.mock.calls[0][1].context;
+    expect(raw.length).toBeLessThan(35000);
+    expect(raw).not.toMatch(/hidden-key-|PRIVATE_/);
+    expect(JSON.parse(raw)).toMatchObject({
+      sourcesAreExamples:true,horizon:'2026-12-30',
+      stats:{criticalOutstandingReserves:1,dueNext7DaysIncludingToday:1},
+      byCompany:[{name:'Plomb',outstanding:890,overdue:888}],
+    });
+  });
+  it('compares civil days against the last completed visit and picks the nearest planned visit',async()=>{
+    const db=data();
+    db.visits=[
+      {id:'visit',title:'Tour R+2',date:'2026-12-20',status:'completed',notes:'UNSHARED_NOTES'},
+      {id:'nextVisit',title:'Contrôle',date:'2026-12-24',status:'planned'},
+      {id:'later',title:'Fin des travaux',date:'2027-01-15',status:'planned'},
+      {id:'invalid',date:'2027-02-01',status:'completed'},
+    ];
+    db.reserves=[
+      {...reserve,created_at:'2026-12-21'},
+      {...reserve,id:'sameDay',created_at:'2026-12-20T23:59:59Z'},
+      {...reserve,id:'future',created_at:'2026-12-27'},
+      {...reserve,id:'closed',closed_at:'2026-12-23',status:'closed'},
+      {...reserve,id:'reopened',closed_at:'2026-12-21'},
+      {...reserve,id:'note',created_at:'2026-12-21',kind:'observation'},
+    ];
+    const result=await ask('summary',{},true,db);
+    const raw=model.mock.calls[0][1].context;
+    expect(JSON.parse(raw)).toMatchObject({lastCompletedVisit:'2026-12-20',nextPlannedVisit:'2026-12-24',
+      changesAfterVisitDay:{created:1,closed:1}});
+    expect(raw).not.toContain('UNSHARED_NOTES');
+    expect(result.sources.filter(s=>s.kind==='visit').map(s=>s.id)).toEqual(['visit','nextVisit']);
+  });
+  it('excludes ambiguous and joint assignments and resolves internal company keys before generation',async()=>{
+    const db=data();
+    db.companies.push({name:'PLOMB',id:'c3'});
+    db.reserves=[
+      reserve,{...reserve,id:'shared',companies:['Plomb','Est']},
+      {...reserve,id:'resolved',company:'c2',companies:['Est','Est']},
+      {...reserve,id:'unknown',company:'internal-company-key'},
+    ];
+    await ask('summary',{},true,db);
+    const raw=model.mock.calls[0][1].context;
+    expect(JSON.parse(raw).byCompany).toEqual([{name:'Est',outstanding:1,overdue:1}]);
+    expect(raw).not.toMatch(/internal-company-key|Plomb|PLOMB/);
+  });
+  it('keeps actionable sections in all three languages when generation is unavailable',async()=>{
+    for (const [lang,heading] of [['fr','Contrôles avant levée'],['en','Check before closing'],['es','Comprobar antes del cierre']] as const) {
+      const result=await ask('summary',{lang},false);
+      expect(result.mode).toBe('rules');
+      expect(result.text).toContain(heading);
+      expect(result.text).toContain('Vérifier la peinture');
+      expect(result.text).toContain('Porte à revoir');
+      expect(result.text).toContain('Isolation');
+      expect(result.text).not.toContain('PRIVATE_');
+    }
+    expect(model).not.toHaveBeenCalled();
+  });
+  it('avoids a paid request on an empty site and still reports closed work',async()=>{
+    const db={...data(),reserves:[],tasks:[],visits:[]};
+    expect((await ask('summary',{},true,db)).text).toContain('Aucune réserve');
+    const result=await ask('summary',{},true,{...db,reserves:[{...reserve,status:'closed'}]});
+    expect(result.stats?.closed).toBe(1);
+    expect(result.text).toContain('Levées · 1');
+    expect(model).not.toHaveBeenCalled();
+  });
+});

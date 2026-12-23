@@ -31,6 +31,9 @@ export async function copilotRequest(request:Request,fileOnly=false) {
     }
     check(!request.signal.aborted,'NETWORK');
     const result=await answer(auth.supabase,input,d,enabled);
+    // A summary needs no full catalogue of records to render or to check export rights.
+    if (input.task==='summary') return NextResponse.json({...result,
+      siteName:scope.site.name,canExport:scope.canExport},{headers});
     return NextResponse.json(result,{headers});
   } catch (e) {
     const code = e instanceof CopilotError || e instanceof ModelError ? e.code : 'UNAVAILABLE';

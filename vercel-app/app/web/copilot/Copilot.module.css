@@ -209,3 +209,17 @@
   .header p, .header svg, .budget { display: none; }
 }
 
+.summaryWait { padding: 24px 12px; color: var(--ink); text-align: center; }
+.brief + .brief { border-top: 1px solid var(--line); padding-top: 14px; }
+.brief h3 { margin-bottom: 5px; font-size: 16px; color: #053584; }
+.dialog[data-keyboard] {
+  inset: var(--visible-top) 0 auto;
+  margin: 0 auto;
+  height: var(--visible-height);
+  max-height: var(--visible-height);
+}
+.dialog[data-keyboard] .main { flex: 1; }
+.dialog[data-keyboard] .scroll { flex: 1; min-height: 0; padding-block: 8px; }
+.dialog[data-keyboard] .header, .dialog[data-keyboard] .footer { padding-block: 4px; }
+.dialog[data-keyboard] .header p, .dialog[data-keyboard] .budget { display: none; }
+.dialog[data-keyboard] textarea { max-height: max(66px, calc(var(--visible-height) - 138px)); scroll-margin: 6px; }
