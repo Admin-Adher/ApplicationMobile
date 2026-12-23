@@ -1,3 +1,4 @@
+import { findingCopy } from './finding-copy';
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { InspectionItem, InspectionLanguage } from '../../lib/inspection-types';
 import { decisionOf, evidenceCopy } from './review-evidence';
@@ -64,7 +65,7 @@ export default function ProposalReader({
   const state = selectionOf(item);
   const edited = item.wasEdited || decisionOf(item) === 'edited';
   const position = [c.proposal, index + 1, c.of, proposals.length].join(' ');
-  const location = [item.zone, item.trade].filter(Boolean).join(' · ');
+  const location = item.zone.trim() || findingCopy(language).newZone;
   const body = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const at = item.evidence?.at;
@@ -129,6 +130,7 @@ export default function ProposalReader({
                 {edited && <span className={s.edited}>{e.edited}</span>}
                 <span className={s.state} data-state={state} role="status">{c[state]}</span>
               </div>
+              {item.trade && <small>{t.trade} · {item.trade}</small>}
               <h3 ref={title} tabIndex={-1}>{fullTitle}</h3>
               <p className={s.observation}>{item.description || t.missing}</p>
               {warnings && <div className={s.warnings} data-confirmed={item.confirmed}>

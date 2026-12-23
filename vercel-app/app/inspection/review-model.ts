@@ -16,27 +16,30 @@ export function newFinding(detail: InspectionDetail, time: number): InspectionIt
   };
 }
 
+// The matcher always reports a missing package first when none is selected.
+// In a project without packages that choice is impossible. Keep other alerts (MEP, duplicates).
+export function reviewMatch(item: InspectionItem, context: InspectionContext, lang: InspectionLanguage) {
+  const match = matchInspection(item, context, lang);
+  if (!context.lots.length) match.warnings = match.warnings.slice(1);
+  return match;
+}
+
 export function revise(
   current: InspectionItem,
   change: Partial<InspectionItem>,
   context: InspectionContext,
   lang: InspectionLanguage,
 ): InspectionItem {
-  const next = { ...current, ...change, confirmed: false };
+  // A suggestion is never an instruction to replace a human's choice. Accepting
+  // a suggestion sends the corresponding field(s) in change, just like typing.
+  const next = { ...current, ...change };
+  const changed = (field: keyof InspectionItem) => next[field] !== current[field];
+  const moved = changed('x') || changed('y') || changed('zone') || changed('at');
+  if (moved) next.pointVerified = false;
+  if (moved || changed('title') || changed('description') || changed('companyId') ||
+      changed('lotId') || changed('warnings')) next.confirmed = false;
   if (change.at !== undefined) delete next.photoRef;
-  const match = matchInspection(next, context, lang);
-  const old = matchInspection(current, context, lang);
-  // A manually chosen company stays in place. A new lot or zone can update a suggestion.
-  if (change.companyId !== undefined && change.companyId !== current.companyId) {
-    next.responsible = change.companyId === match.companyId ? match.responsible : '';
-  } else if (change.lotId !== undefined || change.zone !== undefined) {
-    if (!current.companyId || current.companyId === old.companyId) {
-      next.companyId = match.companyId;
-      if (current.companyId !== next.companyId || current.responsible === old.responsible) {
-        next.responsible = match.responsible;
-      }
-    }
-  }
+  const match = reviewMatch(next, context, lang);
   next.duplicateIds = match.duplicateIds;
   next.warnings = [...new Set([...inspectionSourceWarnings(next.warnings), ...match.warnings])];
   return next;

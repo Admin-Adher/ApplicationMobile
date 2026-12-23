@@ -654,3 +654,47 @@ it('binds evidence to the initial proposal and separates pending, rejected, acce
   assert.equal(manual.evidence,undefined);
   assert.equal(manual.decision,undefined);
 });
+
+it('offers only the active plan level and accessible manual companies for the editor',async()=>{
+  const f=fixture();
+  const building = {id:'b1',name:'Villa',levels:[
+    {id:'l1',name:'RDC',zones:[{name:'Hall'}, {name:' Hall '}, 'Studio', null, {name:'x'.repeat(121)}]},
+    {id:'l2',name:'1er',zones:[{name:'Chambre'}]},
+  ]};
+  Object.assign(f.tables.chantiers[0],{name:'Chantier test',buildings:JSON.stringify([building,
+    {id:'b2',name:'Villa',levels:[{id:'l3',name:'RDC',zones:[{name:'Autre bâtiment'}]}]}])});
+  Object.assign(f.plan, {building:'Villa',building_id:'b1',level:'RDC',level_id:'l1'});
+  f.config.manual_company_ids.push('excluded','company','elsewhere');
+  f.tables.companies.push({id:'another',organization_id:org,name:'company'});
+  await f.begin();
+  const {context}=await f.call('get');
+  assert.equal(context.siteName,'Chantier test');
+  assert.deepEqual(context.zoneNames,['Hall','Studio']);
+  assert.deepEqual(context.manualCompanyIds,['excluded']);
+  assert.deepEqual(context.ambiguousCompanyIds,['company']);
+  assert.equal(context.companies.length,2);
+  assert.equal(mocks.sent,0);
+  Object.assign(f.plan,{building_id:'', level_id:''});
+  assert.deepEqual((await f.call('get')).context.zoneNames,[], 'ambiguous building names');
+  f.tables.chantiers[0].buildings=[building];
+  assert.deepEqual((await f.call('get')).context.zoneNames,['Hall','Studio']);
+  f.tables.chantiers[0].buildings='invalid';
+  assert.deepEqual((await f.call('get')).context.zoneNames,[]);
+});
+
+it('round trips a checked pin and an unmodified old draft without starting analysis', async()=>{
+  const f=fixture();
+  await f.begin();
+  const initial=await f.call('get');
+  const old = {...item, id:alternative, title:'',description:'',lotId:'',companyId:'',selected:false};
+  await f.call('save',{version:initial.version,items:[item,old],editDraft:true});
+  const first=await f.call('get');
+  assert.equal(first.items[1].pointVerified,undefined);
+  await f.call('save',{version:first.version,items:[{...first.items[0],pointVerified:true},first.items[1]],editDraft:true});
+  const result=await f.call('get');
+  assert.equal(result.items[0].pointVerified,true);
+  assert.deepEqual(result.items[1],first.items[1]);
+  assert.equal(result.items[0].selected,true);
+  assert.equal(mocks.sent,0);
+  assert.equal(f.events.commits,0);
+});

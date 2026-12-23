@@ -12,6 +12,7 @@ export type PlanLocatorProps = {
   planUrl: string;
   fileType: string;
   value: Point | null;
+  origin?: Point;
   onChange: (point: Point) => void;
   readOnly?: boolean;
   label?: string;
@@ -56,18 +57,15 @@ async function openPdf(planUrl: string) {
 }
 
 // All current plan pins use page 1. Keep empty margins outside the hit target.
-export default function PlanLocator({ language, planUrl, fileType, value, onChange, readOnly, label }: PlanLocatorProps) {
+export default function PlanLocator({ language, planUrl, fileType, value, origin, onChange, readOnly, label }: PlanLocatorProps) {
   const t = copy[language];
   const viewport = useRef<HTMLDivElement>(null);
   const [area, setArea] = useState<Size>({ width: 0, height: 0 });
   const [sheet, setSheet] = useState<(Size & { forUrl: string; src: string }) | null>(null);
   const [failed, setFailed] = useState(false);
   const [zoom, setZoom] = useState(1);
-  const point = useRef<Point | null>(value);
-
-  useEffect(() => {
-    point.current = value;
-  }, [value]);
+  const sheetButton = useRef<HTMLButtonElement>(null);
+  const lastSize = useRef<Size | null>(null);
 
   useEffect(() => {
     const node = viewport.current;
@@ -143,11 +141,21 @@ export default function PlanLocator({ language, planUrl, fileType, value, onChan
   const height = sheet ? Math.floor(sheet.height * fit * zoom) : 0;
   useEffect(() => {
     const node = viewport.current;
-    if (!node) return;
-    const anchor = point.current ?? { x: 50, y: 50 };
-    node.scrollLeft = width * anchor.x / 100 - node.clientWidth / 2;
-    node.scrollTop = height * anchor.y / 100 - node.clientHeight / 2;
-  }, [width, height]);
+    const button = sheetButton.current;
+    if (!node || !button) { lastSize.current = null; return; }
+    const resized = lastSize.current?.width !== width || lastSize.current?.height !== height;
+    lastSize.current = { width, height };
+    const view = node.getBoundingClientRect();
+    const bounds = button.getBoundingClientRect();
+    const x = bounds.left - view.left + bounds.width * (value?.x ?? 50) / 100;
+    const y = bounds.top - view.top + bounds.height * (value?.y ?? 50) / 100;
+    // Keep an off-screen pin visible after choosing a recorded point at high zoom.
+    // Moving a pin already inside the viewport should not shift the plan.
+    if (resized || x < 10 || y < 10 || x > node.clientWidth - 10 || y > node.clientHeight - 10) {
+      node.scrollLeft += x - node.clientWidth / 2;
+      node.scrollTop += y - node.clientHeight / 2;
+    }
+  }, [width, height, value?.x, value?.y]);
 
   return (
     <section className={styles.locator} aria-label={label || t.pin}>
@@ -159,7 +167,7 @@ export default function PlanLocator({ language, planUrl, fileType, value, onChan
       </div>
       <div className={styles.view} ref={viewport}>
         {failed ? <span role="alert">{t.unavailable}</span> : sheet && sheet.forUrl === planUrl && fit > 0 ? (
-          <button type="button" className={styles.sheet} style={{ width, height }}
+          <button type="button" ref={sheetButton} className={styles.sheet} style={{ width, height }}
             aria-label={label || t.pin} disabled={readOnly}
             onClick={event => {
               if (readOnly) return;
@@ -184,6 +192,8 @@ export default function PlanLocator({ language, planUrl, fileType, value, onChan
               });
             }}>
             <img src={sheet.src} alt="" draggable={false} />
+            {origin && (origin.x !== value?.x || origin.y !== value?.y) &&
+              <span aria-hidden="true" data-plan-origin="" style={{ left: origin.x + '%', top: origin.y + '%' }} />}
             {value && <span className={styles.marker} style={{ left: value.x + '%', top: value.y + '%' }} />}
           </button>
         ) : <span role="status">{t.loading}</span>}
