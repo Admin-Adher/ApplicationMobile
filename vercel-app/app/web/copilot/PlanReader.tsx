@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Catalog, Lang, PlanPin, Result, Source } from '../../../../lib/copilot/contracts';
-import { pinLabels, pinsForPage, pinSize } from '../../../../lib/copilot/planPinView';
+import { highlightsPin, pinLabels, pinsForPage, pinSize } from '../../../../lib/copilot/planPinView';
 import { callCopilot, loadPlanDocument } from './client';
 import { canRun, makeInput, type Form } from './model';
 import { errorLabel, translate, type Label } from './copy';
@@ -76,7 +76,8 @@ function Drawing({ preview, title, zoom, marker, caption, items, current, focusP
         aria-label={labels.label(pin)} title={labels.label(pin)} aria-pressed={current?.number === pin.number}
         disabled={locked} data-closed={pin.status === 'closed'} onClick={() => focusPin(pin)}
         style={{left:pin.x + '%', top:pin.y + '%', minHeight:size, minWidth:size, fontSize: Math.min(14,Math.round(size/2)+1)}}>{pin.number}</button>)}
-      {marker && <span className={styles.pin} style={{left: marker.x + '%', top: marker.y + '%'}}>
+      {marker && <span className={styles.pin} data-highlight={highlightsPin(marker,items)}
+        style={{left: marker.x + '%', top: marker.y + '%'}}>
         <b data-below={marker.y < 42} data-side={marker.x < 30 ? 'right' : marker.x > 70 ? 'left' : ''}>{caption}</b>
       </span>}
     </div>

@@ -3,7 +3,7 @@ import { FlatList, Image, Pressable, StyleSheet, Text, TouchableOpacity, View, u
 import { Ionicons } from '@expo/vector-icons';
 import { C } from '../../constants/colors';
 import type { PlanPin, Result } from '../../lib/copilot/contracts';
-import { pinSize, type pinLabels, type pinsForPage } from '../../lib/copilot/planPinView';
+import { highlightsPin, pinSize, type pinLabels, type pinsForPage } from '../../lib/copilot/planPinView';
 import type { MobileCopy } from './mobileCopy';
 import { s } from './MobileControls';
 
@@ -86,6 +86,7 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
   const w = aspect ? Math.min(frame.width, frame.height * aspect) * scale : frame.width;
   const h = aspect ? w / aspect : frame.height;
   const diameter = pinSize(w,h,!!expanded);
+  const highlight = !hidden && highlightsPin(marker, layer.items);
   const left = w <= frame.width ? (frame.width - w) / 2 : clamp(frame.width / 2 - camera.x * w, frame.width - w, 0);
   const top = h <= frame.height ? (frame.height - h) / 2 : clamp(frame.height / 2 - camera.y * h, frame.height - h, 0);
   const x = left + w * (marker?.x ?? 50) / 100, y = top + h * (marker?.y ?? 50) / 100;
@@ -124,7 +125,7 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
         </TouchableOpacity>
         <TouchableOpacity accessibilityRole="button" accessibilityLabel={labels.list} style={p.selector}
           onPress={list} disabled={locked}>
-          <Text style={p.index} numberOfLines={1}>{width / fontScale < 348 || (!expanded && width >= 530 && frame.width < 340)
+          <Text style={p.index} numberOfLines={1}>{width / fontScale < (count > 1 ? 348 : 304) || (!expanded && width >= 530 && frame.width < 340)
             ? layer.items.length : labels.count(layer.items.length)}</Text>
           <Ionicons name="chevron-down" size={15} color={C.primary} />
         </TouchableOpacity>
@@ -163,7 +164,9 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
         </Pressable>;
       })}
       {!!marker && !!aspect && <>
-        <View pointerEvents="none" style={[p.ring, { left: x - 14, top: y - 14 }]}><View style={p.pin} /></View>
+        <View pointerEvents="none" style={[p.ring, { left: x - 14, top: y - 14 }, highlight && {
+          left: x - diameter/2 - 3, top: y - diameter/2 - 3, width: diameter + 6, height: diameter + 6, backgroundColor: 'transparent',
+        }]}>{!highlight && <View style={p.pin} />}</View>
         {x >= 0 && x <= frame.width && y >= 0 && y <= frame.height && frame.height >= 80 &&
           <View pointerEvents="none" style={[p.tag, { left: clamp(x - 43, 2, frame.width - 88), top: y >= 49 ? y - 45 : y + 15 }]}>
             <Text style={p.label} numberOfLines={1} adjustsFontSizeToFit>{label}</Text>

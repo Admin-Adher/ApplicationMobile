@@ -185,6 +185,10 @@
   z-index: 1; background: #003c7e; box-shadow: 0 0 0 3px #205fc766;
 }
 .reader .pin { z-index: 2; }
+.reader .pin[data-highlight=true] {
+  background: transparent; border-color: transparent; box-shadow: none; outline: 3px solid #ed7300; outline-offset: 9px;
+}
+.reader .pin[data-highlight=true]::after { display: none; }
 .viewer .layerTools {
   position: absolute; inset: 5px 8px auto; display: flex; align-items: center;
   justify-content: space-between; gap: 5px; pointer-events: none;
@@ -199,7 +203,7 @@
   padding: 4px 5px; font-weight: 720; text-overflow: ellipsis; flex: 1;
 }
 .reader .viewer[data-layer=true] .viewport { top: 54px; }
-.reader .viewer[data-note=true] .viewport { top: 78px; }
+.reader .viewer[data-note=true] .viewport { top: 82px; }
 .reader[data-plan-expanded=false] .viewer[data-layer=true] { flex-basis: 240px; }
 .reader[data-plan-expanded=true] .viewer[data-details=true] .viewport {
   bottom: calc(118px + env(safe-area-inset-bottom,0px));

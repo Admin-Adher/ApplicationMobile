@@ -11,6 +11,11 @@ export function pinSize(width: number, height: number, expanded: boolean) {
   return Math.max(14, Math.min(expanded ? 28 : 23, Math.round(edge / 24)));
 }
 
+// Keep the issue number legible when the AI highlights its exact position.
+export function highlightsPin(marker: {x:number;y:number} | undefined, items: PlanPin[]) {
+  return !!marker && items.some(pin => pin.x === marker.x && pin.y === marker.y);
+}
+
 export function pinsForPage(layer: PlanPinLayer | undefined, page: number, count: number) {
   const valid = Array.isArray(layer?.planPins) ? layer.planPins.filter(pin =>
     pin && Number.isSafeInteger(pin.number) && pin.number > 0 &&

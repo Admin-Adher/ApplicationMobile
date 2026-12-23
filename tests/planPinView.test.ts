@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { pinsForPage, pinLabels } from '../lib/copilot/planPinView';
+import { highlightsPin, pinsForPage, pinLabels, pinSize } from '../lib/copilot/planPinView';
 import type { PlanPin } from '../lib/copilot/contracts';
 
 function pin(number:number, page?:number, x=36, y=39): PlanPin {
@@ -31,4 +31,11 @@ it('builds the suggested question only from the stable number, never from untrus
     expect(labels.status({...pin(1),status:'constructor'})).toBe('');
     expect(labels.status(pin(1))).not.toBe('');
   }
+});
+
+it('distinguishes an orange highlight on an issue from an independent suggestion', () => {
+  expect(highlightsPin({x:36,y:39}, [pin(5)])).toBe(true);
+  expect(highlightsPin({x:36,y:38}, [pin(5)])).toBe(false);
+  expect(highlightsPin({x:36,y:39}, [])).toBe(false);
+  expect(pinSize(320,210,false)).toBeLessThan(pinSize(960,630,true));
 });
