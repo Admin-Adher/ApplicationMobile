@@ -1,5 +1,9 @@
 'use client';
 import ReportPicker from './ReportPicker';
+import type { Task as CopilotTask } from '../../../lib/copilot/contracts';
+import { CopilotIcon, Launcher as CopilotLauncher } from './copilot/Launcher';
+import { translate as copilotLabels } from './copilot/copy';
+import { draftAssignment } from './copilot/model';
 import { localize, reportLanguage as normalizeReportLang, reportStatusLabel } from '../../../lib/reportPicker';
 import { planNumberForReport, reserveReference, storedPlanNumber } from '../../lib/plan-numbers';
 import { projectMessageReactions } from '../../../lib/messageReactions';
@@ -189,6 +193,7 @@ function WorkspaceModuleLoading() {
 
 // Keep the workspace state and mutation handlers here; load each tool's UI only
 // when its existing tab renders, just like meeting reports already do.
+const Copilot = dynamic(() => import('./copilot/Copilot'), { ssr: false, loading: WorkspaceModuleLoading });
 const InventoryWorkspace = dynamic(() => import('./inventory-workspace/InventoryWorkspace'), { loading: WorkspaceModuleLoading });
 const ChantiersWorkspace = dynamic(() => import('./chantiers-workspace/ChantiersWorkspace'), { loading: WorkspaceModuleLoading });
 const IncidentsWorkspace = dynamic(() => import('./incidents-workspace/IncidentsWorkspace'), { loading: WorkspaceModuleLoading });
@@ -3063,6 +3068,7 @@ function BuildTrackWebWorkspace() {
   const initialReserveDeepLinkHandledRef = useRef(false);
   const [journalIncident, setJournalIncident] = useState<{ id: string; description: string } | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState<string>('all');
+  const [copilot, setCopilot] = useState<{ open: boolean; task: CopilotTask } | null>(null);
   const [selectedReserveId, setSelectedReserveId] = useState<string | null>(null);
   const [searchTarget, setSearchTarget] = useState<{ tab: SearchResultTab; id: string } | null>(null);
   useEffect(() => {
@@ -7350,6 +7356,18 @@ function BuildTrackWebWorkspace() {
     />;
   }
 
+  const showCopilot = Boolean(outboxOwner && data.chantiers.length && !loading && !supportOrg &&
+    profile?.membership_status !== 'revoked' && ['admin', 'conducteur', 'chef_equipe', 'super_admin'].includes(profile?.role ?? ''));
+  function launchCopilot(task?: CopilotTask) {
+    if (!showCopilot || reserveModalMode || visitModalOpen || saving) return;
+    setMobileNavOpen(false);
+    if (selectedProjectId === 'all' && data.chantiers.length === 1) setSelectedProjectId(data.chantiers[0].id);
+    setCopilot(prev => ({ open: true, task: task ?? prev?.task ?? 'chat' }));
+  }
+  function hideCopilot() {
+    setCopilot(prev => prev && { ...prev, open: false });
+  }
+
   function enterWebSupport(org: { id: string; name: string }) {
     webSupportOrgId = org.id;
     setSupportOrg(org);
@@ -7382,7 +7400,7 @@ function BuildTrackWebWorkspace() {
         navigationGroups={visibleNavigationGroups.map(group => ({
           id: group.label.toLowerCase(),
           label: t(`nav.group.${group.label.toLowerCase()}`),
-          items: group.items.map(tabId => {
+          items: [...group.items.map(tabId => {
             const tab = TABS.find(item => item.id === tabId)!;
             const label = tabLabel(tab.id, t, profile?.role);
             const navIsActive = activeTab === tab.id || (tab.id === 'terrain' && TERRAIN_CHILD_TABS.has(activeTab));
@@ -7405,7 +7423,10 @@ function BuildTrackWebWorkspace() {
                 setMobileNavOpen(false);
               },
             };
-          }),
+          }), ...(showCopilot ? [{
+            id: 'copilot', label: copilotLabels(webLang)('brand'), icon: <CopilotIcon />,
+            active: !!copilot?.open, onSelect: () => launchCopilot(),
+          }] : [])],
         }))}
         projects={data.chantiers}
         selectedProjectId={selectedProjectId}
@@ -7568,6 +7589,9 @@ function BuildTrackWebWorkspace() {
               ) : (
                 <RestrictedTool title="Stock chantier" />
               )
+            )}
+            {activeTab === 'dashboard' && showCopilot && (
+              <CopilotLauncher lang={webLang} create={canCreate(profile)} onOpen={launchCopilot} />
             )}
             {activeTab === 'dashboard' && (
               <DashboardWebView
@@ -8130,6 +8154,69 @@ function BuildTrackWebWorkspace() {
         )}
         </WorkspaceLoadBoundary>
       </WorkspaceChrome>
+      {showCopilot && copilot && (
+        <Copilot
+          key={JSON.stringify([outboxOwner, profile?.role, profilePermissionsOverride(profile), selectedProjectId, webLang])}
+          userId={authUser.id}
+          projectId={selectedProjectId}
+          projects={data.chantiers.map(project => ({ id: project.id, label: project.name }))}
+          lang={webLang}
+          open={copilot.open}
+          task={copilot.task}
+          onTask={task => setCopilot({ open: true, task })}
+          onSelect={setSelectedProjectId}
+          onClose={hideCopilot}
+          onNavigate={source => {
+            if (source.kind === 'reserve') {
+              if (!projectScoped.reserves.some(item => item.id === source.id) || !openReserveDetailTab(source.id)) return false;
+            } else if (source.kind === 'company') {
+              if (!data.companies.some(item => item.id === source.id)) return false;
+              setSearchTarget(null); setAlertTaskId(''); setPlanningCompanyId(source.id); setActiveTab('planning');
+            } else {
+              const tab = ({ visit: 'visites', plan: 'plans', document: 'documents', task: 'planning' } as const)[source.kind];
+              if (source.kind === 'task') setAlertTaskId(source.id);
+              if (source.kind === 'plan') setSelectedPlanId(source.id);
+              setSearchTarget({ tab, id: source.id });
+              setActiveTab(tab);
+            }
+            hideCopilot();
+            return true;
+          }}
+          evidence={(id, index) => {
+            const row = projectScoped.reserves.find(item => item.id === id);
+            const photos = reservePhotoItems(row, projectScoped.photos);
+            return photos.find(photo => isRegistryBackedRef(photo.uri) && (photo.kind === 'resolution') === (index === 1))?.uri;
+          }}
+          readPhoto={async (ref, signal) => {
+            if (!isRegistryBackedRef(ref)) throw Error('INPUT');
+            const url = (await resolvePrivateMediaRefs([ref])).get(ref);
+            if (!url?.startsWith('https://') || workspaceOwnerRef.current !== outboxOwner) throw Error('INPUT');
+            const res = await fetch(url, { signal, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', redirect: 'error' });
+            if (!res.ok) throw Error('INPUT');
+            if (Number(res.headers.get('content-length')) > 24 * 1024 * 1024) throw Error('TOO_LARGE');
+            return res.blob();
+          }}
+          onDraft={(draft, file) => {
+            if (!canCreate(profile) || reserveModalMode || visitModalOpen || saving || !activeProjectForReserveFilters ||
+              workspaceOwnerRef.current !== outboxOwner) return false;
+            hideCopilot();
+            if (!draft) { openReserveCreate(); return true; }
+            const assignment = draftAssignment(draft, selectedProjectId, data.companies, data.lots,
+              activeProjectForReserveFilters.company_ids);
+            const photo = file ? { id: crypto.randomUUID(), file, uri: URL.createObjectURL(file), name: file.name, kind: 'defect' as const } : null;
+            if (photo) recoveredPhotoUrls.current.push(photo.uri);
+            openReserveCreate({ origin: {
+              label: copilotLabels(webLang)('brand'), projectId: selectedProjectId, description: draft.description,
+              building: draft.building, level: draft.level, zone: draft.zone,
+            } });
+            setReserveDraft(prev => ({
+              ...prev, ...assignment, title: draft.title, priority: draft.priority,
+              photos: photo ? [photo] : [], deadline: draft.deadline || '',
+            }));
+            return true;
+          }}
+        />
+      )}
       {reserveModalMode && (
         <ReserveModal
           mode={reserveModalMode}

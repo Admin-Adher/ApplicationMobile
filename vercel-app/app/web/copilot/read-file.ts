@@ -1,0 +1,136 @@
+'use client';
+import type { Input } from '../../../../lib/copilot/contracts';
+import { passages, type PageText } from '../../../../lib/copilot/retrieval';
+import { createDedicatedPdfLoadingTask } from '../plan-reserve-workspace/pdfjs-client';
+
+// The legacy bundle also supports Android WebViews without Map.getOrInsertComputed.
+const workerSrc = new URL('pdfjs-dist/legacy/build/pdf.worker.min.mjs', import.meta.url).toString();
+const MAX_FILE = 48 * 1024 * 1024;
+type FilePart = Pick<Input, 'images' | 'pages' | 'pageCount'>;
+
+export async function requestFile(input: Input, headers: Record<string, string>, signal?: AbortSignal) {
+  const { projectId, task, documentId, planId, lang } = input;
+  const res = await fetch('/api/copilot/file', { method:'POST', cache:'no-store', signal,
+    headers: {...headers, 'Content-Type':'application/json'},
+    body: JSON.stringify({ projectId, task, documentId, planId, lang }) });
+  const result = await res.json();
+  if (!res.ok) throw Error(result.code || 'UNAVAILABLE');
+  return result as { url: string; assetId: string };
+}
+
+async function download(url: string, signal?: AbortSignal) {
+  // URL comes from the authenticated registry. Never attach auth headers.
+  if (!url.startsWith('https://')) throw Error('INPUT');
+  const res = await fetch(url, { signal, credentials: 'omit', cache:'no-store', referrerPolicy:'no-referrer', redirect:'error' });
+  if (!res.ok || !res.body) throw Error('UNAVAILABLE');
+  const reader = res.body.getReader();
+  if (Number(res.headers.get('content-length')) > MAX_FILE) { await reader.cancel(); throw Error('TOO_LARGE'); }
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let size = 0;
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) break;
+    size += next.value.length;
+    if (size > MAX_FILE) { await reader.cancel(); throw Error('TOO_LARGE'); }
+    chunks.push(next.value as Uint8Array<ArrayBuffer>);
+  }
+  return new Blob(chunks);
+}
+
+function canvasFor(width: number, height: number) {
+  if (!Number.isFinite(width + height) || Math.min(width, height) <= 0) throw Error('INPUT');
+  const canvas = document.createElement('canvas');
+  const scale = 2000 / Math.max(width, height);
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const ctx = canvas.getContext('2d', {alpha:false});
+  if (!ctx) throw Error('UNAVAILABLE');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  return { canvas, ctx, scale };
+}
+
+function jpeg(canvas: HTMLCanvasElement) {
+  try {
+    for (const quality of [0.87, 0.74, 0.58, 0.4]) {
+      const data = canvas.toDataURL('image/jpeg', quality);
+      if (data.startsWith('data:image/jpeg;base64,') && data.length <= 1_400_000) return data;
+    }
+    throw Error('TOO_LARGE');
+  } finally { canvas.width = canvas.height = 0; }
+}
+
+// The original document stays in the client. Only bounded passages and, for
+// scans or plans, one rasterised page are included in the later analysis.
+export async function readSource(url: string, options: { page: number; plan: boolean; question: string }, signal?: AbortSignal): Promise<FilePart> {
+  const { page, plan, question } = options;
+  signal?.throwIfAborted();
+  const file = await download(url, signal);
+  const bytes = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
+  const head = new TextDecoder().decode(bytes,{stream:file.size>bytes.length});
+  if (!head.includes('%PDF-')) {
+    if (page !== 1) throw Error('INPUT');
+    if ((bytes[0] === 255 && bytes[1] === 216) || head.startsWith('RIFF') || (bytes[0] === 137 && head.includes('PNG'))) {
+      const img = await createImageBitmap(file);
+      try {
+        signal?.throwIfAborted();
+        const {canvas, ctx} = canvasFor(img.width, img.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return {images:[jpeg(canvas)], pageCount:1};
+      } finally { img.close(); }
+    }
+    if (!plan && file.size <= 2_000_000 && head && !/[\x00-\x08\x0E-\x1F\uFFFD]/.test(head)) {
+      const text = (await file.text()).slice(0, 120000);
+      signal?.throwIfAborted();
+      return {pages: passages([{page:1,text}], question, 1), pageCount:1};
+    }
+    throw Error('INPUT');
+  }
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  pdfjs.GlobalWorkerOptions.workerPort = null;
+  pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
+  signal?.throwIfAborted();
+  const session = createDedicatedPdfLoadingTask(pdfjs, { data: new Uint8Array(await file.arrayBuffer()),
+    isEvalSupported:false, enableXfa:false, maxImageSize: 64_000_000, canvasMaxAreaInBytes: 16_000_000 });
+  const close = () => { void session.destroy().catch(() => {}); };
+  signal?.addEventListener('abort', close, {once:true});
+  try {
+    const pdf = await session.loadingTask.promise;
+    if (page > pdf.numPages) throw Error('INPUT');
+    const pages: PageText[] = [];
+    let image: string | undefined;
+    const indexes = new Set([page]);
+    if (!plan) for (let n = 1; n <= Math.min(80, pdf.numPages); n++) indexes.add(n);
+    for (const index of indexes) {
+      signal?.throwIfAborted();
+      const p = await pdf.getPage(index);
+      try {
+        const items = (await p.getTextContent()).items;
+        const text = items.map((item:{str?:string}) => item.str || '').join(' ').replace(/\s+/g,' ').trim();
+        if (text) pages.push({page:index, text:text.slice(0,120000)});
+        if (index === page && (plan || text.length < 50)) {
+          const base = p.getViewport({scale:1});
+          const {canvas, ctx, scale} = canvasFor(base.width, base.height);
+          await p.render({ canvas, canvasContext:ctx, viewport:p.getViewport({scale}) }).promise;
+          // PDF.js can skip an oversized embedded scan without failing the render.
+          const pixels = new Uint32Array(ctx.getImageData(0,0,canvas.width,canvas.height).data.buffer);
+          if (!pixels.some(pixel => pixel !== 0xffffffff)) {
+            canvas.width = canvas.height = 0;
+            throw Error('INPUT');
+          }
+          image = jpeg(canvas);
+        }
+      } finally { p.cleanup(); }
+    }
+    return { pages: passages(pages,question,page), images: image ? [image] : [], pageCount:pdf.numPages };
+  } finally {
+    signal?.removeEventListener('abort', close);
+    await session.destroy().catch(() => {});
+  }
+}
+
+export async function prepareCopilotFile(input: Input, headers: Record<string, string>, signal?: AbortSignal): Promise<Input> {
+  const {url, assetId} = await requestFile(input, headers, signal);
+  const part = await readSource(url, {page: input.page || 1, plan: input.task === 'plan', question: input.question || ''}, signal);
+  return {...input, ...part, assetId};
+}

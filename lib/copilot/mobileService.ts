@@ -1,0 +1,113 @@
+import { Image, Platform } from 'react-native';
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
+import { canonicalApiBaseUrl } from '../apiBase';
+import { privateMediaClientHeaders } from '../clientVersion';
+import { getSupabaseAuthenticatedSession } from '../supabaseRest';
+import { isManagedMediaRef, resolveMediaRefOrThrow } from '../media';
+import { escapePdf } from './mobileModel';
+import type { Input } from './contracts';
+
+export type Prepare = (input: Input, headers: Record<string, string>, signal?: AbortSignal) => Promise<Input>;
+
+async function jpeg(ref: string, signal: AbortSignal) {
+  if (!isManagedMediaRef(ref) && !/^(?:file:|content:|ph:|assets-library:|blob:|data:image\/)/i.test(ref)) {
+    throw new Error('INPUT');
+  }
+  const uri = await resolveMediaRefOrThrow(ref);
+  const { width, height } = await Image.getSize(uri);
+  for (const size of [1600, 1152, 864]) {
+    if (signal.aborted) throw new Error('NETWORK');
+    const actions = Math.max(width, height) > size
+      ? [{ resize: width > height ? { width: size } : { height: size } }] : [];
+    const output = await manipulateAsync(uri, actions, {
+      compress: size > 1200 ? 0.81 : 0.72, format: SaveFormat.JPEG, base64: true,
+    });
+    if (output.uri !== uri && output.uri.startsWith('file:')) {
+      const fs = await import('expo-file-system/legacy');
+      await fs.deleteAsync(output.uri, { idempotent: true }).catch(() => undefined);
+    }
+    if (output.base64 && output.base64.length + 23 <= 1_400_000) {
+      return 'data:image/jpeg;base64,' + output.base64;
+    }
+  }
+  throw new Error('TOO_LARGE');
+}
+
+export async function callCopilot<T>(
+  userId: string, input: Input, controller: AbortController, photos: string[] = [], prepare?: Prepare,
+): Promise<T> {
+  const base = canonicalApiBaseUrl();
+  if (!/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(base)) throw new Error('UNAVAILABLE');
+  const signal = controller.signal;
+  const check = () => { if (signal.aborted) throw new Error('NETWORK'); };
+  async function send() {
+    check();
+    let payload: Input = input;
+    for (const forceRefresh of [false, true]) {
+      const session = await getSupabaseAuthenticatedSession({ forceRefresh });
+      check();
+      if (!session?.accessToken || session.userId !== userId) throw new Error('SESSION');
+      const headers = {
+        ...privateMediaClientHeaders(), 'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + session.accessToken,
+      };
+      if (!forceRefresh && photos.length) {
+        const images: string[] = [];
+        for (const uri of photos) images.push(await jpeg(uri, signal));
+        if (images.length > 1 && images[0] === images[1]) throw new Error('INPUT');
+        payload = { ...input, images };
+      }
+      if (!payload.assetId && (input.documentId || input.planId)) {
+        if (!prepare) throw new Error('INPUT');
+        try {
+          payload = await prepare(input, headers, signal);
+        } catch (reason) {
+          if (!forceRefresh && reason instanceof Error && reason.message === 'SESSION') continue;
+          throw reason;
+        }
+      }
+      check();
+      const response = await fetch(base + '/api/copilot', {
+        method: 'POST', headers, body: JSON.stringify(payload), signal,
+      });
+      if (response.status === 401 && !forceRefresh) continue;
+      const data = await response.json().catch(() => null);
+      check();
+      if (!response.ok || !data) {
+        throw new Error(data?.code || (response.status === 413 ? 'TOO_LARGE' : 'UNAVAILABLE'));
+      }
+      return data as T;
+    }
+    throw new Error('SESSION');
+  }
+  // Some native image and network bridges do not settle after cancellation.
+  const timeout = setTimeout(() => controller.abort(), input.task === 'catalog' ? 30_000 : 115_000);
+  let onAbort: () => void = () => {};
+  try {
+    const cancelled = new Promise<never>((_, reject) => {
+      onAbort = () => reject(new Error('NETWORK'));
+      signal.addEventListener('abort', onAbort);
+    });
+    return await Promise.race([send(), cancelled]);
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+export async function exportCopilotPdf(project: string, title: string, body: string, footnote: string) {
+  const print = await import('expo-print');
+  const html = '<!doctype html><meta charset="utf-8"><style>@page{margin:18mm}body{font:15px/1.6 sans-serif;color:#142747}header{font-weight:bold;font-size:16px;border-bottom:3px solid #ff861f;padding-bottom:10px;color:#003082}article{white-space:pre-wrap;overflow-wrap:anywhere}footer{margin-top:24px;color:#495c75}</style>'
+    + '<header>BuildTrack · ' + escapePdf(project) + '</header><h1>' + escapePdf(title)
+    + '</h1><article>' + escapePdf(body) + '</article><footer>' + escapePdf(footnote) + '</footer>';
+  if (Platform.OS === 'web') return print.printAsync({ html });
+  const sharing = await import('expo-sharing');
+  if (!(await sharing.isAvailableAsync())) return print.printAsync({ html });
+  const { uri } = await print.printToFileAsync({ html });
+  try {
+    await sharing.shareAsync(uri, { mimeType: 'application/pdf', UTI: 'com.adobe.pdf', dialogTitle: title });
+  } finally {
+    const fs = await import('expo-file-system/legacy');
+    await fs.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
+  }
+}

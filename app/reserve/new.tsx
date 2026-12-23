@@ -1,3 +1,7 @@
+import MobileCopilot from '@/components/copilot/MobileCopilot';
+import { mobileCopy } from '@/components/copilot/mobileCopy';
+import { normalizeAppLanguage } from '@/constants/language';
+import { forgetProposal, matchDraft, readProposal, type Proposal } from '@/lib/copilot/mobileModel';
 import { nativePlanNumbers } from '@/lib/nativeReportPins';
 import {
   View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity,
@@ -94,7 +98,7 @@ export default function NewReserveScreen() {
     planX?: string; planY?: string;
     prefill_description?: string; prefill_source?: string;
     chantierId?: string; planId?: string; visiteId?: string;
-    quickPhotoUri?: string;
+    quickPhotoUri?: string; copilotDraft?: string;
   }>();
   const initialDraftPin = useMemo<DraftPin | null>(() => {
     const x = parsePlanCoord(params.planX);
@@ -157,6 +161,9 @@ export default function NewReserveScreen() {
     !(params.building || params.level || initialVisitLocation || sourceVisite?.building || sourceVisite?.level)
   );
   const sourceDefaultsAppliedRef = useRef(false);
+  const [copilotApplied, setCopilotApplied] = useState(false);
+  const priorityTouched = useRef(false);
+  const locationTouched = useRef(false);
 
   const visitScopedBuildings = useMemo(() => {
     if (!sourceVisite || !activeChantier?.buildings?.length) return [];
@@ -192,7 +199,7 @@ export default function NewReserveScreen() {
   );
 
   useEffect(() => {
-    if (params.building || params.level || sourceVisite?.building || sourceVisite?.level) return;
+    if (locationTouched.current || params.building || params.level || sourceVisite?.building || sourceVisite?.level) return;
     if (visitScopedBuildings.length > 1) return;
     const firstBuilding = visitScopedBuildings[0] ?? activeChantier?.buildings?.[0];
     if (firstBuilding) {
@@ -257,6 +264,39 @@ export default function NewReserveScreen() {
       savePhoto(params.quickPhotoUri);
     }
   }, []);
+
+  useEffect(() => {
+    if (!params.copilotDraft || !activeChantier || !user?.id || !permissions.canCreate || activeChantier.id !== activeChantierId) return;
+    const proposal = readProposal(params.copilotDraft, [user.id, user.organizationId, activeChantier.id].join('/'));
+    if (!proposal) return;
+    forgetProposal(params.copilotDraft);
+    applyProposal(proposal);
+  }, [params.copilotDraft, activeChantier?.id, user?.id, user?.organizationId, activeChantierId, permissions.canCreate]);
+
+  function applyProposal({ draft, photoUri }: Proposal) {
+    if (!activeChantier || activeChantier.id !== activeChantierId || !permissions.canCreate || isSubmitting || photoUploading) return;
+    const suggestion = matchDraft(draft, activeChantier, companies, lots);
+    if (!title.trim()) setTitle(suggestion.title);
+    if (!description.trim()) handleDescriptionChange(suggestion.description);
+    if (!selectedCompanies.length && suggestion.company) setSelectedCompanies([suggestion.company]);
+    if (!lotId && suggestion.lotId) setLotId(suggestion.lotId);
+    if (!priorityTouched.current && !copilotApplied) setPriority(suggestion.priority);
+    if (!deadline && suggestion.deadline) setDeadline(suggestion.deadline);
+    const canMove = !locationTouched.current && !sourceVisite && !params.planId && !draftPin &&
+      !params.building && !params.level && !zone && !copilotApplied;
+    if (canMove && suggestion.building) {
+      locationTouched.current = true;
+      setBuilding(suggestion.building);
+      setLevel(suggestion.level ?? '');
+    }
+    const finalBuilding = canMove && suggestion.building ? suggestion.building : building;
+    const finalLevel = canMove && suggestion.building ? suggestion.level : level;
+    const compatible = (!draft.building || draft.building === finalBuilding) && (!draft.level || draft.level === finalLevel);
+    if (compatible && !zone && suggestion.zone) setZone(suggestion.zone);
+    if (photoUri && photos.length < 6 && !photos.some(p => p.uri === photoUri)) void savePhoto(photoUri);
+    setCopilotApplied(true);
+    setShowLocationDetails(true);
+  }
 
   function handleBack() {
     if (!isDirty) { router.back(); return; }
@@ -442,6 +482,7 @@ export default function NewReserveScreen() {
   }
 
   function handlePriorityChange(p: ReservePriority) {
+    priorityTouched.current = true;
     setPriority(p);
     const days = getSuggestedDeadlineDays(p);
     if (days !== null && !deadline) {
@@ -504,6 +545,7 @@ export default function NewReserveScreen() {
   }
 
   function handleBuildingChange(nextBuilding: string) {
+    locationTouched.current = true;
     setBuilding(nextBuilding);
     setDraftPin(null);
     const nextDefaultPlan = getVisitDefaultPlanForBuilding(nextBuilding);
@@ -511,11 +553,13 @@ export default function NewReserveScreen() {
   }
 
   function handleLevelChange(nextLevel: string) {
+    locationTouched.current = true;
     setLevel(nextLevel);
     setDraftPin(null);
   }
 
   function handlePlanChange(planId: string) {
+    locationTouched.current = true;
     if (planId !== selectedPlanId) setDraftPin(null);
     setSelectedPlanId(planId);
     if (!planId || buildingLocked) return;
@@ -855,6 +899,16 @@ export default function NewReserveScreen() {
           </View>
         </View>
 
+        {activeChantier && kind === 'reserve' && (
+          <MobileCopilot projectId={activeChantier.id} apply={applyProposal}
+            disabled={photoUploading || isSubmitting} photos={photos}
+            draftNote={[...new Set([title, description, zone].filter(Boolean))].join(' · ')} />
+        )}
+        {copilotApplied && <View style={styles.sourceCard}>
+          <Ionicons name="sparkles" size={16} color={C.primary} />
+          <Text style={styles.sourceText}>{mobileCopy(normalizeAppLanguage(i18n.language) ?? 'fr').applied}</Text>
+        </View>}
+
         {/* TEMPLATES */}
         {kind === 'reserve' && (
           <View style={styles.card}>
@@ -1048,7 +1102,7 @@ export default function NewReserveScreen() {
                     ? t('reserveNew.noPlanForLevel', { level })
                     : t('reserveNew.plansForLevel', { count: filteredPlans.length, building, level })}
                 </Text>
-                <TouchableOpacity onPress={() => { setBuilding(''); setLevel(''); }}>
+                <TouchableOpacity onPress={() => { locationTouched.current = true; setBuilding(''); setLevel(''); }}>
                   <Text style={styles.planFilterReset}>{t('reserveNew.showAll')}</Text>
                 </TouchableOpacity>
               </View>
