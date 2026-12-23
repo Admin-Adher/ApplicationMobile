@@ -28,6 +28,9 @@ type DashboardWebViewProps = {
   viewerName: string;
   language: SupportedLang;
   onIntent: (intent: DashboardIntent) => void;
+  dailyActions?: ReactNode;
+  scheduleAction?: ReactNode;
+  reserveAction?: (reserveId: string) => ReactNode;
 };
 
 type DashboardCopy = {
@@ -450,6 +453,9 @@ export function DashboardWebView({
   viewerName,
   language,
   onIntent,
+  dailyActions,
+  scheduleAction,
+  reserveAction,
 }: DashboardWebViewProps) {
   const model = useMemo(
     () => buildDashboardModel(source, { selectedProjectId }),
@@ -486,6 +492,7 @@ export function DashboardWebView({
         <time suppressHydrationWarning>{today}</time>
       </header>
 
+      {dailyActions}
       <section className={styles.metricRail} aria-label={copy.totalReserves}>
         <MetricButton value={model.totalCount} label={copy.totalReserves} hint={copy.totalHint} tone="blue" icon="clipboard" onClick={() => onIntent({ type: 'navigate', target: 'reserves' })} />
         <MetricButton value={model.remainingCount} label={copy.remaining} hint={copy.remainingHint(model.statuses.open, model.statuses.inProgress)} tone="orange" icon="backlog" onClick={() => onIntent({ type: 'navigate', target: 'reserves' })} />
@@ -568,6 +575,7 @@ export function DashboardWebView({
               <strong>{model.quick.visits}</strong><span>{copy.visits}</span>
             </button>
           </div>
+          {scheduleAction}
           {alertCount ? (
             <div className={styles.priorityList}>
               {model.priorities.slice(0, 5).map(item => {
@@ -587,7 +595,7 @@ export function DashboardWebView({
                         <button type="button" className={styles.liftApprove} onClick={() => onIntent({ type: 'approve-lift', reserveId: item.reserveId! })}>Valider</button>
                         <button type="button" className={styles.liftReject} onClick={() => onIntent({ type: 'reject-lift', reserveId: item.reserveId! })}>Refuser</button>
                       </span>
-                    ) : <DashboardIcon name="arrow" />}
+                    ) : (item.reserveId ? reserveAction?.(item.reserveId) : null) ?? <DashboardIcon name="arrow" />}
                   </div>
                 );
               })}

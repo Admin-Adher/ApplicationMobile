@@ -1,9 +1,11 @@
 'use client';
 import ReportPicker from './ReportPicker';
-import type { Task as CopilotTask } from '../../../lib/copilot/contracts';
-import { CopilotIcon, Launcher as CopilotLauncher } from './copilot/Launcher';
-import { translate as copilotLabels } from './copilot/copy';
-import { draftAssignment } from './copilot/model';
+import type { Task as PageTask } from '../../../lib/copilot/contracts';
+import { DuplicateHint } from './copilot/Launcher';
+import type { WebContext } from './copilot/model';
+import { Assistance, PageAction, PageActions, ReservePreview, ScheduleReview } from './PageActions';
+import actionStyles from './PageActions.module.css';
+import { applySuggestion, currentFields, addConfirmedMarker } from './page-assistance';
 import { localize, reportLanguage as normalizeReportLang, reportStatusLabel } from '../../../lib/reportPicker';
 import { planNumberForReport, reserveReference, storedPlanNumber } from '../../lib/plan-numbers';
 import { projectMessageReactions } from '../../../lib/messageReactions';
@@ -193,7 +195,7 @@ function WorkspaceModuleLoading() {
 
 // Keep the workspace state and mutation handlers here; load each tool's UI only
 // when its existing tab renders, just like meeting reports already do.
-const Copilot = dynamic(() => import('./copilot/Copilot'), { ssr: false, loading: WorkspaceModuleLoading });
+const ContextAction = dynamic(() => import('./copilot/Copilot'), { ssr: false, loading: WorkspaceModuleLoading });
 const InventoryWorkspace = dynamic(() => import('./inventory-workspace/InventoryWorkspace'), { loading: WorkspaceModuleLoading });
 const ChantiersWorkspace = dynamic(() => import('./chantiers-workspace/ChantiersWorkspace'), { loading: WorkspaceModuleLoading });
 const IncidentsWorkspace = dynamic(() => import('./incidents-workspace/IncidentsWorkspace'), { loading: WorkspaceModuleLoading });
@@ -1240,7 +1242,7 @@ function useEscapeClose(active: boolean, onClose: () => void) {
   useEffect(() => {
     if (!active || typeof window === 'undefined') return;
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') closeRef.current();
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog[open]')) closeRef.current();
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -3068,7 +3070,18 @@ function BuildTrackWebWorkspace() {
   const initialReserveDeepLinkHandledRef = useRef(false);
   const [journalIncident, setJournalIncident] = useState<{ id: string; description: string } | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState<string>('all');
-  const [copilot, setCopilot] = useState<{ open: boolean; task: CopilotTask } | null>(null);
+  const actionOwner = JSON.stringify([outboxOwner, profile?.role, profile?.membership_status,
+    profilePermissionsOverride(profile), supportOrg?.id]);
+  const [pageAction, setPageAction] = useState<{
+    open: boolean; owner: string; projectId: string; task: PageTask; context: WebContext;
+  } | null>(null);
+  const [previewMatchId, setPreviewMatchId] = useState('');
+  const [reviewNotice, setReviewNotice] = useState(false);
+  useEffect(() => {
+    setPageAction(null);
+    setPreviewMatchId('');
+    setReviewNotice(false);
+  }, [actionOwner]);
   const [selectedReserveId, setSelectedReserveId] = useState<string | null>(null);
   const [searchTarget, setSearchTarget] = useState<{ tab: SearchResultTab; id: string } | null>(null);
   useEffect(() => {
@@ -4313,6 +4326,9 @@ function BuildTrackWebWorkspace() {
   }
 
   function closeReserveModal() {
+    setPageAction(null);
+    setPreviewMatchId('');
+    setReviewNotice(false);
     for (const url of recoveredPhotoUrls.current) URL.revokeObjectURL(url);
     recoveredPhotoUrls.current = [];
     reserveEditBase.current = null;
@@ -7356,17 +7372,29 @@ function BuildTrackWebWorkspace() {
     />;
   }
 
-  const showCopilot = Boolean(outboxOwner && data.chantiers.length && !loading && !supportOrg &&
+  const canAssist = Boolean(outboxOwner && data.chantiers.length && !loading && !supportOrg &&
     profile?.membership_status !== 'revoked' && ['admin', 'conducteur', 'chef_equipe', 'super_admin'].includes(profile?.role ?? ''));
-  function launchCopilot(task?: CopilotTask) {
-    if (!showCopilot || reserveModalMode || visitModalOpen || saving) return;
+  function openPageAction(task: PageTask, context: WebContext = {}, targetId?: string) {
+    if (!canAssist || visitModalOpen || saving || workspaceOwnerRef.current !== outboxOwner) return;
+    if (['dictate', 'photo', 'verify', 'reminder'].includes(task) && !canCreate(profile)) return;
+    const projectId = targetId ?? (selectedProjectId === 'all' && data.chantiers.length === 1
+      ? data.chantiers[0].id : selectedProjectId);
+    if (projectId !== 'all' && !data.chantiers.some(row => row.id === projectId)) return;
+    const scopeKey = context.scopeKey ?? JSON.stringify([activeTab, context.focus, context.reserveId,
+      context.choice, context.page, context.question]);
+    const lots = (task === 'dictate' || task === 'photo') ? data.lots
+      .filter(row => getChantierId(row) === projectId && row.id && row.name)
+      .map(row => ({ id: row.id, label: row.name })) : undefined;
     setMobileNavOpen(false);
-    if (selectedProjectId === 'all' && data.chantiers.length === 1) setSelectedProjectId(data.chantiers[0].id);
-    setCopilot(prev => ({ open: true, task: task ?? prev?.task ?? 'chat' }));
+    setPageAction({ owner: actionOwner, open: true, task, projectId, context: { ...context, scopeKey, lots } });
   }
-  function hideCopilot() {
-    setCopilot(prev => prev && { ...prev, open: false });
+  function closePageAction() {
+    setPageAction(prev => prev && { ...prev, open: false });
   }
+  const actionProject = data.chantiers.find(row => row.id === pageAction?.projectId);
+  const inProject = (row: any) => Boolean(actionProject && getChantierId(row) === actionProject.id);
+  const previewMatch = previewMatchId && pageAction?.owner === actionOwner && data.reserves
+    .find(row => row.id === previewMatchId && inProject(row) && !isReserveDeleted(row) && !isReserveArchived(row));
 
   function enterWebSupport(org: { id: string; name: string }) {
     webSupportOrgId = org.id;
@@ -7387,6 +7415,7 @@ function BuildTrackWebWorkspace() {
   return (
     <WebI18nContext.Provider value={i18n}>
       <WebStaticI18nBridge />
+      <Assistance.Provider value={canAssist ? { lang: webLang, canCreate: canCreate(profile), open: openPageAction } : null}>
       {isPlatformAdminWebUser && supportOrg ? (
         <div className={styles.supportBanner}>
           <strong>{t('pilotage.support')} · {supportOrg.name}</strong>
@@ -7400,7 +7429,7 @@ function BuildTrackWebWorkspace() {
         navigationGroups={visibleNavigationGroups.map(group => ({
           id: group.label.toLowerCase(),
           label: t(`nav.group.${group.label.toLowerCase()}`),
-          items: [...group.items.map(tabId => {
+          items: group.items.map(tabId => {
             const tab = TABS.find(item => item.id === tabId)!;
             const label = tabLabel(tab.id, t, profile?.role);
             const navIsActive = activeTab === tab.id || (tab.id === 'terrain' && TERRAIN_CHILD_TABS.has(activeTab));
@@ -7423,10 +7452,7 @@ function BuildTrackWebWorkspace() {
                 setMobileNavOpen(false);
               },
             };
-          }), ...(showCopilot ? [{
-            id: 'copilot', label: copilotLabels(webLang)('brand'), icon: <CopilotIcon />,
-            active: !!copilot?.open, onSelect: () => launchCopilot(),
-          }] : [])],
+          }),
         }))}
         projects={data.chantiers}
         selectedProjectId={selectedProjectId}
@@ -7590,9 +7616,6 @@ function BuildTrackWebWorkspace() {
                 <RestrictedTool title="Stock chantier" />
               )
             )}
-            {activeTab === 'dashboard' && showCopilot && (
-              <CopilotLauncher lang={webLang} create={canCreate(profile)} onOpen={launchCopilot} />
-            )}
             {activeTab === 'dashboard' && (
               <DashboardWebView
                 source={dashboardSource}
@@ -7600,6 +7623,16 @@ function BuildTrackWebWorkspace() {
                 viewerName={profile?.name ?? authUser?.email ?? 'BuildTrack'}
                 language={webLang}
                 onIntent={handleDashboardIntent}
+                dailyActions={<PageActions paired>
+                  <PageAction task="summary" />
+                  <PageAction task="chat" />
+                </PageActions>}
+                scheduleAction={<PageAction task="delays" />}
+                reserveAction={reserveId => {
+                  const reserve = projectScoped.reserves.find(row => row.id === reserveId);
+                  if (!reserve || !canAssist || !canCreate(profile)) return null;
+                  return <ReserveReminder reserve={reserve} companies={data.companies} compact />;
+                }}
               />
             )}
             {activeTab === 'reserves' && (
@@ -8154,38 +8187,51 @@ function BuildTrackWebWorkspace() {
         )}
         </WorkspaceLoadBoundary>
       </WorkspaceChrome>
-      {showCopilot && copilot && (
-        <Copilot
-          key={JSON.stringify([outboxOwner, profile?.role, profilePermissionsOverride(profile), selectedProjectId, webLang])}
+      {canAssist && pageAction && pageAction.owner === actionOwner && (actionProject || pageAction.projectId === 'all') && (
+        <ContextAction
+          key={JSON.stringify([actionOwner, pageAction.projectId, webLang])}
           userId={authUser.id}
-          projectId={selectedProjectId}
+          projectId={pageAction.projectId}
           projects={data.chantiers.map(project => ({ id: project.id, label: project.name }))}
           lang={webLang}
-          open={copilot.open}
-          task={copilot.task}
-          onTask={task => setCopilot({ open: true, task })}
-          onSelect={setSelectedProjectId}
-          onClose={hideCopilot}
+          open={pageAction.open}
+          task={pageAction.task}
+          context={pageAction.context}
+          onSelect={id => {
+            if (pageAction.projectId !== 'all' || !data.chantiers.some(project => project.id === id)) return;
+            setPageAction(prev => prev && { ...prev, projectId: id });
+          }}
+          onClose={closePageAction}
           onNavigate={source => {
+            if (workspaceOwnerRef.current !== outboxOwner || !actionProject) return false;
             if (source.kind === 'reserve') {
-              if (!projectScoped.reserves.some(item => item.id === source.id) || !openReserveDetailTab(source.id)) return false;
+              if (!data.reserves.some(item => inProject(item) && item.id === source.id && !isReserveDeleted(item))) return false;
+              if (reserveModalMode) setPreviewMatchId(source.id);
+              else if (!openReserveDetailTab(source.id)) return false;
+            } else if (reserveModalMode || visitModalOpen) {
+              return false;
             } else if (source.kind === 'company') {
               if (!data.companies.some(item => item.id === source.id)) return false;
+              setSelectedProjectId(actionProject.id);
               setSearchTarget(null); setAlertTaskId(''); setPlanningCompanyId(source.id); setActiveTab('planning');
             } else {
+              const rows = { visit: data.visites, plan: data.sitePlans, document: data.documents, task: data.tasks }[source.kind];
+              if (!rows.some(row => row.id === source.id && inProject(row))) return false;
               const tab = ({ visit: 'visites', plan: 'plans', document: 'documents', task: 'planning' } as const)[source.kind];
+              setSelectedProjectId(actionProject.id);
               if (source.kind === 'task') setAlertTaskId(source.id);
               if (source.kind === 'plan') setSelectedPlanId(source.id);
               setSearchTarget({ tab, id: source.id });
               setActiveTab(tab);
             }
-            hideCopilot();
+            closePageAction();
             return true;
           }}
           evidence={(id, index) => {
-            const row = projectScoped.reserves.find(item => item.id === id);
-            const photos = reservePhotoItems(row, projectScoped.photos);
-            return photos.find(photo => isRegistryBackedRef(photo.uri) && (photo.kind === 'resolution') === (index === 1))?.uri;
+            const row = data.reserves.find(item => item.id === id && inProject(item) && !isReserveDeleted(item));
+            const photos = reservePhotoItems(row, data.photos.filter(item => !getChantierId(item) || inProject(item)))
+              .filter(photo => isRegistryBackedRef(photo.uri) && (photo.kind === 'resolution') === (index === 1));
+            return (index === 1 ? photos[photos.length - 1] : photos[0])?.uri;
           }}
           readPhoto={async (ref, signal) => {
             if (!isRegistryBackedRef(ref)) throw Error('INPUT');
@@ -8196,30 +8242,44 @@ function BuildTrackWebWorkspace() {
             if (Number(res.headers.get('content-length')) > 24 * 1024 * 1024) throw Error('TOO_LARGE');
             return res.blob();
           }}
-          onDraft={(draft, file) => {
-            if (!canCreate(profile) || reserveModalMode || visitModalOpen || saving || !activeProjectForReserveFilters ||
-              workspaceOwnerRef.current !== outboxOwner) return false;
-            hideCopilot();
-            if (!draft) { openReserveCreate(); return true; }
-            const assignment = draftAssignment(draft, selectedProjectId, data.companies, data.lots,
-              activeProjectForReserveFilters.company_ids);
-            const photo = file ? { id: crypto.randomUUID(), file, uri: URL.createObjectURL(file), name: file.name, kind: 'defect' as const } : null;
-            if (photo) recoveredPhotoUrls.current.push(photo.uri);
-            openReserveCreate({ origin: {
-              label: copilotLabels(webLang)('brand'), projectId: selectedProjectId, description: draft.description,
-              building: draft.building, level: draft.level, zone: draft.zone,
-            } });
-            setReserveDraft(prev => ({
-              ...prev, ...assignment, title: draft.title, priority: draft.priority,
-              photos: photo ? [photo] : [], deadline: draft.deadline || '',
-            }));
+          onDraft={(proposal, file, selected, marker) => {
+            if (!reserveModalMode || visitModalOpen || saving || !canCreate(profile) || !actionProject ||
+              workspaceOwnerRef.current !== outboxOwner ||
+              (reserveDraft.chantierId || (selectedProjectId === 'all' ? data.chantiers[0]?.id : selectedProjectId)) !== actionProject.id) return false;
+            if (!proposal) { closePageAction(); return true; }
+            if (!selected || !['dictate', 'photo'].includes(pageAction.task)) return false;
+            const photo = file && !reserveDraft.photos.some(item => item.file === file)
+              ? { id: createPhotoAnnotationId(), file, uri: URL.createObjectURL(file), name: file.name, kind: 'defect' as const } : undefined;
+            const visit = data.visites.find(item => inProject(item) && item.id === reserveDraft.visiteId);
+            const { next, skipped } = applySuggestion(reserveDraft, proposal, selected, {
+              projectId: actionProject.id, companies: data.companies, lots: data.lots, assigned: actionProject.company_ids,
+              buildings: suggestionBuildings(actionProject, visit),
+              restricted: Boolean(getVisitLocations(visit).length),
+            }, photo);
+            if (photo) {
+              if (next.photos.includes(photo)) recoveredPhotoUrls.current.push(photo.uri);
+              else URL.revokeObjectURL(photo.uri);
+            }
+            const updated = marker && pageAction.task === 'photo' ? addConfirmedMarker(next, marker,
+              file || pageAction.context.file || pageAction.context.photoRef, createPhotoAnnotationId()) : next;
+            setReserveDraft(updated);
+            setReviewNotice(skipped.length > 0 || Boolean(marker && updated === next));
+            closePageAction();
             return true;
           }}
         />
       )}
+      {reserveModalMode && previewMatch && (
+        <ReservePreview title={previewMatch.title} reference={reserveReference(previewMatch)}
+          location={[previewMatch.building, previewMatch.level, previewMatch.zone].filter(Boolean).join(' · ')}
+          description={previewMatch.description} companies={reserveCompanies(previewMatch).join(', ')}
+          lang={webLang} close={() => setPreviewMatchId('')} />
+      )}
       {reserveModalMode && (
         <ReserveModal
           mode={reserveModalMode}
+          editingId={editingReserveId ?? undefined}
+          reviewNotice={reviewNotice}
           draft={reserveDraft}
           setDraft={setReserveDraft}
           data={data}
@@ -8248,6 +8308,7 @@ function BuildTrackWebWorkspace() {
           onToggleCompany={toggleVisitCompany}
         />
       )}
+      </Assistance.Provider>
     </WebI18nContext.Provider>
   );
 }
@@ -8269,6 +8330,19 @@ function Quick({ label, value, onClick }: { label: string; value: number; onClic
       <span>{label}</span>
     </button>
   );
+}
+
+function canReviewReserve(row: any) {
+  return row && row.kind !== 'observation' && !isReserveArchived(row) && !isReserveDeleted(row) && !isReserveClosed(row);
+}
+
+function ReserveReminder({ reserve, companies, compact }: { reserve: any; companies: any[]; compact?: boolean }) {
+  if (!canReviewReserve(reserve) || reserve.status === 'verification') return null;
+  const matches = companies.filter(company => reserveMatchesCompanyIdOrName(reserve, company));
+  if (!matches.length) return null;
+  return <PageAction task="reminder" projectId={getChantierId(reserve)} compact={compact}
+    context={{ reserveId: reserve.id, companyIds: matches.map(c => c.id), choice: matches.length === 1 ? matches[0].id : undefined,
+      label: reserveReference(reserve) }} />;
 }
 
 function ReservesView(props: {
@@ -8867,6 +8941,7 @@ function ReservesView(props: {
                 {workspaceCopy.export}
               </button>
             )}
+            {!isTrashView && activeReserves.length > 0 && <PageAction task="duplicates" compact />}
             {!isTrashView && props.canUseAssistant && activeReserves.length > 0 && (
               <button type="button" onClick={() => { setAssistantScope(checkedReserves.length ? 'batch' : 'view'); setAssistantVisible(true); }}>
                 <WorkspaceIcon name="assistant" size={17} />
@@ -9385,6 +9460,13 @@ function ReservesView(props: {
               {isTrashView && <div><dt>Corbeille</dt><dd>{detailReserve.deleted_at ? prettyDate(detailReserve.deleted_at, true) : 'Oui'}</dd></div>}
               {isTrashView && <div><dt>Supprimée par</dt><dd>{detailReserve.deleted_by ?? '—'}</dd></div>}
             </dl>
+            {!isTrashView && !isReserveArchived(detailReserve) && (
+              <PageActions>
+                <ReserveReminder reserve={detailReserve} companies={props.companies} />
+                <PageAction task="chat" projectId={getChantierId(detailReserve)}
+                  context={{ focus: { kind: 'reserve', id: detailReserve.id }, label: reserveReference(detailReserve) }} />
+              </PageActions>
+            )}
             {!isTrashView && canUseReserveWorkflow && (
               <section className={styles.reserveWorkflowCard} data-prw-workflow>
                 <div className={styles.reserveWorkflowHeader}>
@@ -9532,6 +9614,12 @@ function ReservesView(props: {
                 </span>
               </div>
             ) : null}
+            {!isTrashView && canReviewReserve(detailReserve) && (
+              <PageActions>
+                <PageAction task="verify" projectId={getChantierId(detailReserve)}
+                  context={{ choice: detailReserve.id, label: reserveReference(detailReserve) }} />
+              </PageActions>
+            )}
             {!isTrashView && props.canComment && <form
               className={styles.commentForm}
               onSubmit={async event => {
@@ -9935,6 +10023,7 @@ function renderWebPlanDrawing(
 }
 
 function WebPdfPlan({
+  planContext,
   uri,
   name,
   cachedPreview: firstPagePreview,
@@ -9961,6 +10050,7 @@ function WebPdfPlan({
   onPinOpen,
   onClearFocus,
 }: {
+  planContext: { id: string; projectId: string };
   uri: string;
   name: string;
   isImage?: boolean;
@@ -10784,6 +10874,8 @@ function WebPdfPlan({
               }}>›</button>
             </div>
           )}
+          <PageAction task="plan" compact projectId={planContext.projectId}
+            context={{ choice: planContext.id, page: pageNumber, label: name }} />
           <button type="button" disabled={!zoomReady} onClick={activatePdfFit} aria-label={t('plans.fit')}>
             <span className={styles.webPdfToolbarIcon} aria-hidden="true">↔</span>
             <span className={styles.webPdfToolbarLabel}>{t('plans.fit')}</span>
@@ -12137,6 +12229,7 @@ function PlansView({
                 {['pdf', 'image'].includes(selectedPlan.file_type) && (selectedPlanResolvedUri || activeCachedPlanPreview) ? (
                   <WebPdfPlan
                     key={selectedPlan.id}
+                    planContext={{ id: selectedPlan.id, projectId: getChantierId(selectedPlan) }}
                     isImage={selectedPlan.file_type === 'image'}
                     uri={selectedPlanResolvedUri}
                     name={selectedPlan.name}
@@ -13093,6 +13186,12 @@ function VisitesView({
               </div>
             </div>
 
+            <PageActions>
+              <PageAction task="visit" projectId={getChantierId(selectedVisit)}
+                context={{ choice: selectedVisit.id, label: selectedVisit.title }} />
+              <PageAction task="chat" compact projectId={getChantierId(selectedVisit)}
+                context={{ focus: { kind: 'visit', id: selectedVisit.id }, label: selectedVisit.title }} />
+            </PageActions>
             {selectedVisit.cover_photo_uri || selectedVisit.coverPhotoUri ? (
               <PrivateMediaImage
                 className={styles.visitCoverHero}
@@ -13542,6 +13641,15 @@ function PlanningView({ tasks, visites, reserves, companies, profile, editable, 
   return (
     <PlanningWorkspace
       tasks={tasks}
+      scheduleReview={<ScheduleReview tasks={tasks} />}
+      taskReview={task => (
+        <PageActions>
+          {task.status !== 'done' && <PageAction task="delays" projectId={getChantierId(task)}
+            context={{ focus: { kind: 'task', id: task.id }, label: task.title }} />}
+          <PageAction task="chat" projectId={getChantierId(task)}
+            context={{ focus: { kind: 'task', id: task.id }, label: task.title }} />
+        </PageActions>
+      )}
       visites={visites}
       reserves={reserves}
       companies={companies}
@@ -14570,7 +14678,10 @@ function DocumentsView({ documents, projects, selectedProjectId, profile, canCre
             <h2>Documents</h2>
             <p>Import, classement, ouverture et suppression des fichiers chantier.</p>
           </div>
-          <input className={styles.compactSearch} value={query} onChange={event => setQuery(event.target.value)} placeholder="Rechercher document..." />
+          <div className={styles.inlineActions}>
+            <input className={styles.compactSearch} value={query} onChange={event => setQuery(event.target.value)} placeholder="Rechercher document..." />
+            <PageAction task="search" context={{ question: query }} />
+          </div>
         </div>
         {canCreate && (
           <form className={styles.formGrid} onSubmit={submitDocument}>
@@ -14594,13 +14705,18 @@ function DocumentsView({ documents, projects, selectedProjectId, profile, canCre
           {filtered.map((document: any) => {
             const url = assetUrl(document, 'documents');
             return (
-              <article key={document.id} id={'search-documents-' + document.id} tabIndex={-1} className={styles.documentRow}>
+              <article key={document.id} id={'search-documents-' + document.id} tabIndex={-1}
+                className={`${styles.documentRow} ${actionStyles.document}`}>
                 <span>{String(document.type ?? 'DOC').slice(0, 4).toUpperCase()}</span>
                 <div>
                   <strong>{document.name ?? 'Document'}</strong>
                   <small>{document.category ?? 'Documents'} · v{document.version ?? 1} · {document.size ?? '—'} · {prettyDate(document.uploaded_at ?? document.created_at, true)}</small>
                 </div>
                 <div className={styles.inlineActions}>
+                  {url && getChantierId(document) && (
+                    <PageAction task="search" compact projectId={getChantierId(document)}
+                      context={{ choice: document.id, page: 1, question: query, label: document.name }} />
+                  )}
                   {url ? <PrivateMediaLink className={styles.linkButton} source={url}>Ouvrir</PrivateMediaLink> : null}
                   {canDelete ? <button type="button" onClick={() => onDelete(document)}>Supprimer</button> : null}
                 </div>
@@ -16129,7 +16245,21 @@ function PhotoAnnotatorModal({
   );
 }
 
-function ReserveModal({ mode, draft, setDraft, data, selectedProjectId, saving, recoveryNotice, onClose, onSubmit, onToggleCompany }: {
+function suggestionBuildings(project: any, visit: any) {
+  const locations = getVisitLocations(visit);
+  return projectBuildings(project).flatMap(building => {
+    const location = locations.find(row => (building.id && building.id === (row.buildingId || row.building_id))
+      || sameName(building.name, row.buildingName || row.building_name));
+    if (locations.length && !location) return [];
+    const levels = Array.isArray(building.levels) ? building.levels : [];
+    const allowed = location?.levelIds ?? location?.level_ids ?? [];
+    return [{ ...building, levels: allowed.length ? levels.filter((level: any) => allowed.includes(level.id)) : levels }];
+  });
+}
+
+function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, selectedProjectId, saving, recoveryNotice, onClose, onSubmit, onToggleCompany }: {
+  editingId?: string;
+  reviewNotice?: boolean;
   mode: 'create' | 'edit';
   draft: ReserveDraft;
   setDraft: React.Dispatch<React.SetStateAction<ReserveDraft>>;
@@ -16141,11 +16271,19 @@ function ReserveModal({ mode, draft, setDraft, data, selectedProjectId, saving, 
   onSubmit: (event: React.FormEvent) => void;
   onToggleCompany: (companyName: string) => void;
 }) {
+  const assistance = useContext(Assistance);
+  const [formId] = useState(createPhotoAnnotationId);
+  const current = currentFields(draft);
+  const scopeKey = JSON.stringify([formId, current, draft.planId, draft.visiteId]);
+  const existingPhoto = draft.photos.find(photo => photo.kind !== 'resolution' && (photo.file || isRegistryBackedRef(photo.uri)));
   const [showTemplates, setShowTemplates] = useState(false);
   const [annotatingPhoto, setAnnotatingPhoto] = useState<WebPhotoDraft | null>(null);
   useEscapeClose(!saving && !annotatingPhoto, onClose);
   const projectId = draft.chantierId || (selectedProjectId !== 'all' ? selectedProjectId : data.chantiers[0]?.id ?? '');
   const project = data.chantiers.find(item => item.id === projectId) ?? null;
+  const candidates = useMemo(() => data.reserves
+    .filter(row => getChantierId(row) === projectId && canReviewReserve(row) && row.id !== editingId)
+    .map(row => row.chantier_id ? row : { ...row, chantier_id: projectId }), [data.reserves, editingId, projectId]);
   const plans = data.sitePlans.filter(plan => getChantierId(plan) === projectId);
   const visits = data.visites.filter(visit => getChantierId(visit) === projectId);
   const lots = data.lots.filter(lot => {
@@ -16394,6 +16532,25 @@ function ReserveModal({ mode, draft, setDraft, data, selectedProjectId, saving, 
                 ))}
               </div>
             </div>
+            {assistance?.canCreate && !saving && (
+              <PageActions paired>
+                <PageAction task="dictate" projectId={projectId} context={{ scopeKey, current }}
+                  label={{ fr: 'Dicter', en: 'Dictate', es: 'Dictar' }[assistance.lang]} />
+                {(existingPhoto || draft.photos.length < 6) && (
+                  <PageAction task="photo" projectId={projectId}
+                    label={{ fr: 'Analyser la photo', en: 'Analyze photo', es: 'Analizar foto' }[assistance.lang]}
+                    context={{ current,
+                    scopeKey: existingPhoto ? scopeKey + ':' + existingPhoto.id : scopeKey,
+                    file: existingPhoto?.file, photoRef: existingPhoto?.file ? undefined : existingPhoto?.uri,
+                    label: existingPhoto?.name }} />
+                )}
+              </PageActions>
+            )}
+            {reviewNotice && assistance && <p role="status" data-bt-i18n-skip="true">
+              {{ fr: 'Certaines propositions ne correspondent pas au chantier ou à la fiche. Vérifiez les champs avant d’enregistrer.',
+                en: 'Some suggestions did not match this site or form. Check the fields before saving.',
+                es: 'Algunas sugerencias no coinciden con la obra o la ficha. Revisa los campos antes de guardar.' }[assistance.lang]}
+            </p>}
             <div className={styles.reserveModalGrid}>
               <label className={styles.formWide}>
                 Titre *
@@ -16404,6 +16561,16 @@ function ReserveModal({ mode, draft, setDraft, data, selectedProjectId, saving, 
                   context="reserve title"
                 />
               </label>
+              {assistance && draft.kind === 'reserve' && draft.title.trim() && !saving && (
+                <div className={`${styles.formWide} ${actionStyles.hint}`}>
+                  <DuplicateHint lang={assistance.lang} rows={candidates} projectId={projectId}
+                    excludeId={editingId} title={draft.title} location={draft.zone} building={draft.building}
+                    level={draft.level} lotId={draft.lotId}
+                    onInspect={(_, question, matches) => assistance.open('duplicates', {
+                      matches, matchText: question, question, scopeKey: JSON.stringify([scopeKey, question, matches]),
+                    }, projectId)} />
+                </div>
+              )}
               <label className={styles.formWide}>
                 <span className={styles.reserveLabelRow}>
                   Description
@@ -16465,6 +16632,11 @@ function ReserveModal({ mode, draft, setDraft, data, selectedProjectId, saving, 
                         <PrivatePhotoFrame photo={photo} compact fit="cover" />
                       </button>
                       <div className={styles.reservePhotoActions}>
+                        {!saving && (photo.file || isRegistryBackedRef(photo.uri)) && (
+                          <PageAction task="photo" compact projectId={projectId}
+                            context={{ current, scopeKey: scopeKey + ':' + photo.id,
+                              file: photo.file, photoRef: photo.file ? undefined : photo.uri, label: photo.name }} />
+                        )}
                         <button type="button" onClick={() => setAnnotatingPhoto(photo)}>Annoter</button>
                         <button type="button" onClick={() => togglePhotoKind(photo.id)}>
                           {photo.kind === 'resolution' ? 'Levée' : 'Constat'}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { tasks, type Catalog, type Draft, type Task } from '../lib/copilot/contracts';
 import { parseInput } from '../vercel-app/lib/copilot-input';
-import { canRun, draftAssignment, emptyForm, makeInput, mayUseModel, todayLocal, tools, type Form } from '../vercel-app/app/web/copilot/model';
+import { canRun, draftAssignment, emptyForm, makeInput, mayUseModel, todayLocal, type Form } from '../vercel-app/app/web/copilot/model';
 import { hints, local, toolNames } from '../vercel-app/app/web/copilot/copy';
 
 const catalog: Catalog = {
@@ -18,9 +18,9 @@ const id: Partial<Record<Task, string>> = { duplicates:'R', verify:'R', visit:'V
 const request = (task: Task, patch: Partial<Form> = {}, project = 'site') =>
   makeInput(task, { ...emptyForm(), question: ' Panne au 1er ', ...patch }, project, 'fr', catalog);
 
-describe('Copilote web', () => {
+describe('Actions contextuelles web', () => {
   it('propose les onze fonctions et leurs explications dans les trois langues', () => {
-    expect(tools.flat().sort()).toEqual([...tasks].sort());
+    expect(Object.keys(toolNames).sort()).toEqual([...tasks].sort());
     for (const task of tasks) for (const lang of ['fr','en','es'] as const) {
       expect(local(lang, toolNames[task])).toBeTruthy();
       expect(local(lang, hints[task])).toBeTruthy();

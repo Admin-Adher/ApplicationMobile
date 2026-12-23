@@ -307,3 +307,19 @@ describe('Copilot request boundary', () => {
     await expect(readCopilotBody(req)).resolves.toEqual({ ...chat, images: [] });
   });
 });
+
+it('accepts a bounded page reference and reminder tone but no injected context or recipient',()=>{
+  const question={...base, task:'chat', question:'Suite ?'};
+  const focus={kind:'reserve', id:'visible'};
+  expect(parseInput({...question,focus:{...focus,label:'untrusted'}}).focus).toEqual(focus);
+  for (const invalid of [{...focus,kind:'__proto__'},{kind:'reserve'},'reserve',[]]) {
+    expect(()=>parseInput({...question,focus:invalid})).toThrow();
+  }
+  expect(()=>parseInput({...base,task:'delays',focus})).toThrow();
+  const reminder={...base,task:'reminder',companyId:'one',reserveId:'visible',tone:'firm'};
+  const result=parseInput({...reminder,recipient:'untrusted'});
+  expect(result).toMatchObject(reminder);
+  expect(result).not.toHaveProperty('recipient');
+  expect(()=>parseInput({...reminder,tone:'send'})).toThrow();
+  expect(()=>parseInput({...reminder,reserveId:''})).toThrow();
+});

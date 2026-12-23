@@ -11,6 +11,7 @@ type Proposal = {
 };
 export type ModelResult = {
   text: string; citations: number[]; draft?: Proposal;
+  marker?: { x: number; y: number };
   verdict?: 'visible' | 'partial' | 'persists' | 'inconclusive';
   remaining?: number; limit?: number;
 };
@@ -158,6 +159,14 @@ function normalize(raw: unknown, task: Task, sources: Set<number>): ModelResult 
     || raw.citations.some(n => !Number.isSafeInteger(n) || !sources.has(n))) invalid();
   const result: ModelResult = { text: plain(raw.text, 7500), citations: [...new Set<number>(raw.citations)] };
   if (task === 'dictate' || task === 'photo') result.draft = proposal(raw.draft, task);
+  if ((task === 'plan' || (task === 'photo' && result.draft)) && object(raw.marker)) {
+    const { found, x, y } = raw.marker;
+    // Unreliable coordinates must never masquerade as an exact plan pin.
+    if (found === true && typeof x === 'number' && typeof y === 'number'
+      && Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x <= 100 && y <= 100) {
+      result.marker = { x, y };
+    }
+  }
   if (task === 'verify') {
     const { verdict } = raw;
     if (verdict !== 'visible' && verdict !== 'partial' && verdict !== 'persists' && verdict !== 'inconclusive') invalid();

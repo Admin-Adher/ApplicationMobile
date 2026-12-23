@@ -1,7 +1,7 @@
 import type { Chantier, Company, Lot, ReservePhoto } from '../../constants/types';
 import type { Catalog, Choice, Draft, Input, Result, Task } from './contracts';
 
-export type Proposal = { draft: Draft; photoUri?: string };
+export type Proposal = { draft: Draft; photoUri?: string; marker?: Result['marker']; fields?: (keyof Draft)[] };
 export type Form = {
   note: string;
   choice: string;
@@ -11,6 +11,12 @@ export type Form = {
   chat: { question: string; answer: string }[];
   result?: Result;
   edited?: string;
+  parts?: string[];
+  preview?: string;
+  skipped?: (keyof Draft)[];
+  omitPhoto?: boolean;
+  marker?: Result['marker'];
+  useMarker?: boolean;
 };
 
 export function newForm(): Form {

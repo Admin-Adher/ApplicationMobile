@@ -142,11 +142,11 @@ it('preserves explicit dictated fields while rejecting impossible dates and gene
 
 it('supports uncertain photos without making an empty draft or an urgent work order', async () => {
   const data = { ...base, task: 'photo' as const, images: [before] };
-  complete({ ...answer, draft: { ...draft, found: false } });
+  complete({ ...answer, title: '', draft: { ...draft, found: true } });
   expect((await runModel(admin, data)).draft).toBeUndefined();
-  complete({ ...answer, draft });
-  expect((await runModel(admin, data)).draft?.priority).toBe('low');
-  complete({ ...answer, draft: { ...draft, description: 'Non conforme.' } });
+  complete({ ...answer, title: 'Joint', draft });
+  expect((await runModel(admin, data)).draft).toEqual({title:'Joint', description:answer.text, priority:'low'});
+  complete({ ...answer, title: 'Joint', text: 'Non conforme.' });
   await expect(runModel(admin, data)).rejects.toMatchObject({ code: 'MODEL' });
 });
 
@@ -227,4 +227,21 @@ it('rejects invented sources, links, injected markup and malformed outputs', asy
     complete(output);
     await expect(runModel(admin, base)).rejects.toMatchObject({ code: 'MODEL' });
   }
+});
+
+it('only exposes unambiguous in-bounds locations on the selected visual', async () => {
+  const marker = {found:true,x:52.5,y:30};
+  const photo = {...base, task:'photo' as const, images:[before]};
+  for (const task of ['photo','plan'] as const) {
+    complete({...answer,marker,title:draft.title}, 3);
+    expect((await runModel(admin,{...photo,task})).marker).toEqual({x:52.5,y:30});
+  }
+  for (const invalid of [{found:false},{x:-1},{x:110},{y:'25'},{y:null}]) {
+    complete({...answer,marker:{...marker,...invalid},title:draft.title}, 3);
+    expect((await runModel(admin,photo)).marker).toBeUndefined();
+  }
+  complete({...answer,marker,title:''}, 3);
+  expect((await runModel(admin,photo)).marker).toBeUndefined();
+  complete({...answer,marker}, 3);
+  expect((await runModel(admin,{...base,task:'chat'})).marker).toBeUndefined();
 });

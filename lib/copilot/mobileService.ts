@@ -34,7 +34,7 @@ async function jpeg(ref: string, signal: AbortSignal) {
 }
 
 export async function callCopilot<T>(
-  userId: string, input: Input, controller: AbortController, photos: string[] = [], prepare?: Prepare,
+  userId: string, input: Input, controller: AbortController, photos: string[] = [], prepare?: Prepare, preview?: (uri: string) => void,
 ): Promise<T> {
   const base = canonicalApiBaseUrl();
   if (!/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(base)) throw new Error('UNAVAILABLE');
@@ -67,6 +67,7 @@ export async function callCopilot<T>(
         }
       }
       check();
+      if (payload.images?.length === 1) preview?.(payload.images[0]);
       const response = await fetch(base + '/api/copilot', {
         method: 'POST', headers, body: JSON.stringify(payload), signal,
       });

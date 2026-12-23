@@ -6,13 +6,14 @@ import * as ImagePicker from 'expo-image-picker';
 import { useTranslation } from 'react-i18next';
 import { MediaImage } from '../MediaImage';
 import { C } from '../../constants/colors';
+import { excerpts, firstLine, type Defaults, type DraftKey } from '../../lib/copilot/mobileContext';
 import type { Choice, Result, Source, Task } from '../../lib/copilot/contracts';
 import type { Form } from '../../lib/copilot/mobileModel';
 import { exportCopilotPdf } from '../../lib/copilot/mobileService';
 import type { MobileCopy } from './mobileCopy';
 
 type Icon = React.ComponentProps<typeof Ionicons>['name'];
-const icons: Record<Task, Icon> = {
+export const icons: Record<Task, Icon> = {
   chat: 'chatbubbles-outline', dictate: 'mic-outline', photo: 'camera-outline', visit: 'clipboard-outline',
   verify: 'git-compare-outline', duplicates: 'copy-outline', summary: 'stats-chart-outline',
   delays: 'time-outline', reminder: 'mail-outline', plan: 'map-outline', search: 'documents-outline',
@@ -28,28 +29,6 @@ export function Action({ title, icon, onPress, primary, disabled, busy }: {
         <Ionicons name={icon} size={19} color={primary ? 'white' : C.primary} />}
       <Text style={[s.strong, primary && s.white]}>{title}</Text>
     </TouchableOpacity>
-  );
-}
-
-export function Menu({ groups, copy, onChoose }: {
-  groups: [string, Task[]][]; copy: MobileCopy; onChoose(task: Task): void;
-}) {
-  return (
-    <>{groups.map(([name, tasks]) => tasks.length > 0 && (
-      <View key={name} style={s.stack}>
-        <Text accessibilityRole="header" style={s.heading}>{name}</Text>
-        <View style={s.panel}>
-          {tasks.map((task, i) => (
-            <TouchableOpacity key={task} accessibilityRole="button" style={[s.item, i > 0 && s.border]}
-              onPress={() => onChoose(task)}>
-              <View style={s.icon}><Ionicons name={icons[task]} size={20} color={C.primary} /></View>
-              <Text style={[s.strong, s.grow]}>{copy.titles[task]}</Text>
-              <Ionicons name="chevron-forward" color={C.textSub} size={17} />
-            </TouchableOpacity>
-          ))}
-        </View>
-      </View>
-    ))}</>
   );
 }
 
@@ -106,9 +85,9 @@ export function PhotoField({ copy, uri, label, onChange, existing }: {
     <View style={s.stack}>
       <Text style={s.strong}>{label}</Text>
       {!!uri && <MediaImage accessibilityLabel={label} source={{ uri }} resizeMode="contain" style={s.image} />}
-      {existing.length > 0 && (
+      {existing.some(src => src !== uri) && (
         <ScrollView horizontal contentContainerStyle={s.wrapPhotos}>
-          {existing.map((src,i) => <TouchableOpacity key={i} onPress={() => onChange(src)}
+          {existing.map((src, i) => <TouchableOpacity key={i} onPress={() => onChange(src)}
             accessibilityLabel={label + ' ' + (i + 1)} accessibilityRole="button" accessibilityState={{ selected: src === uri }}>
             <MediaImage source={{ uri: src }} style={[s.thumb, src === uri && s.selected]} />
           </TouchableOpacity>)}
@@ -122,17 +101,60 @@ export function PhotoField({ copy, uri, label, onChange, existing }: {
   );
 }
 
-export function Answer({ task, result, form, copy, siteName, lotName, onEdit, onSource, onApply, canExport, inline }: {
+function Field({ checked, disabled, label, title, onChange }: {
+  checked: boolean; disabled?: boolean; label: string; title?: string; onChange(): void;
+}) {
+  return <TouchableOpacity style={[s.item, s.border]} accessibilityRole="checkbox" disabled={disabled}
+    accessibilityState={{ checked, disabled }} onPress={onChange}>
+    <Ionicons name={disabled ? 'lock-closed-outline' : checked ? 'checkbox' : 'square-outline'} size={22} color={disabled ? C.textSub : C.primary} />
+    <View style={s.grow}>
+      <Text style={s.eyebrow}>{label}</Text>
+      {!!title && <Text style={s.body}>{title}</Text>}
+    </View>
+  </TouchableOpacity>;
+}
+
+function DraftInput({ label, subject, value, onChange }: {
+  label: string; subject: boolean; value: string; onChange(value: string): void;
+}) {
+  const [height, setHeight] = useState(80);
+  const measure = React.useCallback<NonNullable<React.ComponentProps<typeof TextInput>['onContentSizeChange']>>(event => {
+    const next = Math.min(360, Math.ceil(event.nativeEvent.contentSize.height));
+    setHeight(previous => Math.max(previous, next));
+  }, []);
+  return <TextInput style={[s.input, !subject && { minHeight: 80, height, lineHeight: 23 }]}
+    textAlignVertical="top" accessibilityLabel={label} multiline={!subject} value={value}
+    onChangeText={onChange} scrollEnabled={subject || height >= 360}
+    onContentSizeChange={measure} />;
+}
+
+export function Answer({ task, result, form, copy, siteName, lotName, onChange, onSource, onApply, canExport, defaults, attach, allowMarker }: {
   task: Task; result: Result; form: Form; copy: MobileCopy; siteName: string; lotName?: string;
-  onEdit(value: string): void; onSource(source: Source): void; onApply?(): void; canExport: boolean; inline: boolean;
+  onChange(patch: Partial<Form>): void; onSource(source: Source): void; onApply?(fields: DraftKey[]): void;
+  canExport: boolean; defaults?: Defaults; attach: boolean; allowMarker: boolean;
 }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState(false);
   const [limit, setLimit] = useState(6);
   const draft = result.draft;
   const content = form.edited ?? result.text;
   const editable = task === 'visit' || task === 'reminder';
+  const mail = firstLine(result.text);
+  const parts = form.parts ?? (task === 'reminder' ? [mail.subject, mail.body] : result.text.split(/\n\s*\n/));
+  function edit(index: number, value: string) {
+    const next = parts.map((p, i) => i === index ? value : p);
+    const edited = task === 'reminder' ? (next[0] ? copy.subject + ' : ' + next[0] + '\n\n' : '') + next[1] : next.join('\n\n');
+    onChange({ parts: next, edited });
+  }
+  const labels: Record<DraftKey, string> = {
+    title: copy.title, description: copy.description, priority: copy.priority, lotId: copy.lot,
+    building: copy.building, level: copy.floor, zone: copy.zoneLabel, company: copy.choices.company, deadline: copy.deadline,
+  };
+  const skipped = form.skipped ?? [];
+  const fields = (Object.keys(labels) as DraftKey[]).filter(key => draft?.[key]);
+  const chosen = fields.filter(key => !defaults?.[key]?.trim() && !skipped.includes(key));
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => setCopied(false), 2000);
@@ -154,23 +176,40 @@ export function Answer({ task, result, form, copy, siteName, lotName, onEdit, on
     <View style={[s.panel, s.spacing]}>
       <Text accessibilityLiveRegion="polite" style={s.eyebrow}>{result.mode === 'model' ? copy.ai : copy.rules}</Text>
       {!!result.verdict && <Text style={s.heading}>{copy.verdict[result.verdict]}</Text>}
-      {editable ? (
-        <>
-          <Text style={s.strong}>{copy.edit}</Text>
-          <TextInput style={[s.input, s.edit]} multiline value={content} textAlignVertical="top"
-            accessibilityLabel={copy.edit} onChangeText={onEdit} scrollEnabled={false} />
-          {task === 'reminder' && <Text style={s.sub}>{copy.noSend}</Text>}
-        </>
-      ) : <Text selectable style={s.body}>{result.text}</Text>}
+      {editable ? <>
+        <View style={s.wrap}>
+          <Text style={[s.strong, { flexBasis: 154, flexGrow: 1 }]}>{task === 'visit' ? copy.visitEditor : copy.edit}</Text>
+          <Action icon={preview ? 'create-outline' : 'eye-outline'} title={preview ? copy.change : copy.reviewText} onPress={() => setPreview(!preview)} />
+        </View>
+        {preview ? <Text selectable style={s.body}>{content}</Text> : parts.map((value, i) => {
+          const subject = task === 'reminder' && i === 0;
+          const label = task === 'reminder' ? (subject ? copy.subject : copy.message) : copy.edit + ' ' + (i + 1);
+          return <View style={s.stack} key={i}>
+            {task === 'reminder' && <Text style={s.eyebrow}>{label}</Text>}
+            <DraftInput label={label} subject={subject} value={value} onChange={v => edit(i, v)} />
+          </View>;
+        })}
+        {task === 'reminder' && <Text style={s.sub}>{copy.noSend}</Text>}
+      </> : <Text selectable style={s.body}>{result.text}</Text>}
       {!!draft && (
         <View style={s.inset}>
-          <Text style={s.strong}>{draft.title}</Text>
-          <Text style={s.body}>{draft.description}</Text>
-          <Text style={s.sub}>
-            {[draft.building, draft.level, draft.zone, lotName, draft.company, t('reserveLabels.priority.' + draft.priority), draft.deadline].filter(Boolean).join(' · ')}
-          </Text>
+          <Text style={s.strong}>{copy.choose}</Text>
+          {fields.map(key => {
+            const locked = !!defaults?.[key]?.trim();
+            const title = key === 'priority' ? t('reserveLabels.priority.' + draft.priority) : key === 'lotId' ? lotName : draft[key];
+            return <Field key={key} label={labels[key]} checked={chosen.includes(key)} disabled={locked}
+              title={locked ? copy.protected : title} onChange={() => onChange({                
+skipped: skipped.includes(key)
+                  ? skipped.filter(k => k !== key) : [...skipped, key]              
+})} />;
+          })}
+          {attach && <Field label={copy.attach} checked={!form.omitPhoto} onChange={() => onChange({ omitPhoto: !form.omitPhoto })} />}
+          {allowMarker && <Field label={copy.keepMarker} checked={!!form.useMarker}
+            onChange={() => onChange({ useMarker: !form.useMarker })} />}
         </View>
       )}
+      {task === 'verify' && <Text style={s.warning}>{copy.proceed}</Text>}
+      {task === 'delays' && result.sources.some(src => src.expected != null) && <Text style={s.sub}>{copy.riskHint}</Text>}
       {!!result.warning && <Text style={s.warning}>{result.warning}</Text>}
       {(draft || task === 'verify' || task === 'plan') && <Text style={s.sub}>{copy.human}</Text>}
       {canExport && (
@@ -185,14 +224,25 @@ export function Answer({ task, result, form, copy, siteName, lotName, onEdit, on
       {result.sources.length > 0 && (
         <View>
           <Text style={s.strong}>{draft || task === 'duplicates' ? copy.matches : copy.sources}</Text>
-          {result.sources.slice(0, limit).map((src,i) => (
+          {result.sources.slice(0, limit).map((src, i) => (
             <TouchableOpacity key={i} style={[s.item, s.border]} accessibilityRole="button" onPress={() => onSource(src)}>
               <View style={s.grow}>
                 <Text style={s.eyebrow}>{copy.choices[src.kind]}{src.page ? ' · ' + copy.page + ' ' + src.page : ''}</Text>
                 <Text style={s.strong}>{src.label}</Text>
                 {src.score != null && src.kind === 'reserve' && (draft || task === 'duplicates') &&
                   <Text style={s.sub}>{copy.similarity} · {src.score} / 100</Text>}
-                {!!src.detail && <Text style={s.sub}>{src.detail}</Text>}
+                {!!src.detail && (src.kind === 'document' ? <View style={s.inset}>
+                  {!!src.page && <Text style={s.eyebrow}>{copy.quote}</Text>}
+                  <Text style={s.body}>{excerpts(src, form.note).map(({ part, mark }, idx) => mark
+                    ? <Text key={idx} style={{ backgroundColor: '#ffe4b9' }}>{part}</Text> : part)}</Text>
+                </View> : <Text style={s.sub}>{src.detail}</Text>)}
+                {src.kind === 'task' && src.progress != null && <View style={[s.stack, { marginTop: 8 }]}>
+                  <View style={{ backgroundColor: C.border, borderRadius: 6, height: 8 }}>
+                    <View style={{ backgroundColor: src.progress < (src.expected ?? 0) ? '#ba5400' : C.closed, height: 8, borderRadius: 6, width: `${src.progress}%` }} />
+                    {src.expected != null && <View style={{ position: 'absolute', top: -3, height: 14, width: 2, backgroundColor: C.primary, left: `${src.expected}%` }} />}
+                  </View>
+                  <Text style={s.sub}>{copy.progress} {src.progress}%{src.expected != null ? ' · ' + copy.expected + ' ' + src.expected + '%' : ''}</Text>
+                </View>}
               </View>
               <Ionicons name="chevron-forward" color={C.primary} size={18} />
             </TouchableOpacity>
@@ -200,7 +250,8 @@ export function Answer({ task, result, form, copy, siteName, lotName, onEdit, on
           {limit < result.sources.length && <Action title={copy.more} icon="add-outline" onPress={() => setLimit(limit + 8)} />}
         </View>
       )}
-      {onApply && <Action title={inline ? copy.fill : copy.review} primary icon="create-outline" onPress={onApply} />}
+      {onApply && <Action title={copy.fill} primary icon="create-outline"
+        disabled={!chosen.length && !(attach && !form.omitPhoto) && !(allowMarker && form.useMarker)} onPress={() => onApply(chosen)} />}
     </View>
   );
 }
@@ -220,14 +271,17 @@ export const s = StyleSheet.create({
   sub: { color: '#475e79', fontSize: 13, lineHeight: 19, fontFamily: 'Inter_400Regular' },
   eyebrow: { color: C.primary, fontSize: 12, lineHeight: 18, fontFamily: 'Inter_700Bold' },
   warning: { color: '#844603', backgroundColor: '#fff5e7', padding: 10, borderRadius: 10, fontSize: 14, lineHeight: 20 },
-  action: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minHeight: 46, gap: 8, paddingVertical: 10,
-    backgroundColor: C.surface2, paddingHorizontal: 12, borderRadius: 12, flexShrink: 1 },
+  action: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minHeight: 46, gap: 8, paddingVertical: 10,
+    backgroundColor: C.surface2, paddingHorizontal: 12, borderRadius: 12, flexShrink: 1
+  },
   primary: { backgroundColor: C.primary },
   disabled: { opacity: 0.52 },
   white: { color: 'white' },
-  input: { fontSize: 16, color: C.text, backgroundColor: C.inputBg, borderWidth: 1, borderColor: C.border,
-    paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, minHeight: 48, textAlignVertical: 'top' },
-  edit: { minHeight: 220, lineHeight: 23 },
+  input: {
+    fontSize: 16, color: C.text, backgroundColor: C.inputBg, borderWidth: 1, borderColor: C.border,
+    paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, minHeight: 48, textAlignVertical: 'top'
+  },
   icon: { width: 36, height: 36, borderRadius: 11, backgroundColor: C.primaryBg, alignItems: 'center', justifyContent: 'center' },
   item: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 13, minHeight: 52 },
   wrap: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },

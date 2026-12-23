@@ -10,19 +10,28 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useNetwork } from '../../context/NetworkContext';
 import { C } from '../../constants/colors';
 import type { ReservePhoto } from '../../constants/types';
-import type { Catalog, Lang, Result, Source, Task } from '../../lib/copilot/contracts';
-import { available, choices, evidence, missing, newForm, offerProposal, requestFor, type Form, type Proposal } from '../../lib/copilot/mobileModel';
+import type { Catalog, Input, Lang, Result, Source, Task } from '../../lib/copilot/contracts';
+import { available, choices, evidence, missing, newForm, requestFor, type Form, type Proposal } from '../../lib/copilot/mobileModel';
 import { callCopilot } from '../../lib/copilot/mobileService';
 import DictationTextInput from '../DictationTextInput';
 import CopilotReader, { type ReaderHandle } from './CopilotReader';
-import { Action, Answer, Menu, Options, PhotoField, s } from './MobileControls';
+import { Action, Answer, icons, Options, PhotoField, s } from './MobileControls';
 import { mobileCopy } from './mobileCopy';
 
+import { linkContext, restoreChoice, tones, type Defaults, type DraftKey, type Tone } from '../../lib/copilot/mobileContext';
+import { Breakdown, PhotoComparison, PointView } from './MobileVisuals';
+
 type Props = {
+  task: Task;
+  targetId?: string;
+  focus?: Input['focus'];
+  defaults?: Defaults;
+  contextLabel?: string;
+  iconOnly?: boolean;
+  accent?: boolean;
   projectId: string;
   draftNote?: string;
   photos?: ReservePhoto[];
-  reserveId?: string;
   apply?: (proposal: Proposal) => void;
   disabled?: boolean;
 };
@@ -31,52 +40,52 @@ function errorText(errors: Record<string, string>, code: string) {
   return Object.prototype.hasOwnProperty.call(errors, code) ? errors[code] : errors.NETWORK;
 }
 
-export default function MobileCopilot(props: Props) {
+export function useSiteAccess(projectId: string) {
   const { user, isSessionValidationPending, permissions } = useAuth();
-  const { effectiveLanguage: lang } = useLanguage();
   const { activeChantierId } = useApp();
-  const [visible, setVisible] = useState(false);
-  const [opened, setOpened] = useState(false);
-  if (!user?.organizationId || isSessionValidationPending || activeChantierId !== props.projectId ||
-    ((props.apply || props.reserveId) && !permissions.canCreate) ||
-    !['admin', 'conducteur', 'chef_equipe', 'super_admin'].includes(user.role)) return null;
-
-  const scope = [user.id, user.organizationId, props.projectId].join('/');
-  const copy = mobileCopy(lang);
-  const title = props.apply ? copy.assist : props.reserveId ? copy.titles.verify : copy.home;
-  return (
-    <>
-      <TouchableOpacity style={[s.panel, s.item, { marginBottom: 12 }, props.disabled && s.disabled]}
-        accessibilityRole="button" disabled={props.disabled} onPress={() => { setOpened(true); setVisible(true); }}>
-        <View style={[s.icon, { backgroundColor: C.primaryDark }]}>
-          <Ionicons name="sparkles" size={18} color="#ff9d35" />
-        </View>
-        <View style={s.grow}>
-          <Text style={s.strong}>{title}</Text>
-          {!props.apply && !props.reserveId && <Text style={s.sub}>{copy.intro}</Text>}
-        </View>
-        <Ionicons name="chevron-forward" size={17} color={C.primary} />
-      </TouchableOpacity>
-      {opened && (
-        <Workspace key={[scope, lang, props.reserveId, user.role].join('|')} {...props}
-          visible={visible} close={() => setVisible(false)} lang={lang} scope={scope} owner={user.id} />
-      )}
-    </>
-  );
+  if (!user?.organizationId || isSessionValidationPending || activeChantierId !== projectId ||
+    !['admin', 'conducteur', 'chef_equipe', 'super_admin'].includes(user.role)) return;
+  return { user, permissions };
 }
 
-function Workspace({ projectId, owner, scope, visible, close, lang, photos, reserveId, apply, draftNote }: Props & {
-  visible: boolean; close(): void; lang: Lang; scope: string; owner: string;
+export default function SiteAction(props: Props) {
+  const access = useSiteAccess(props.projectId);
+  const { effectiveLanguage: lang } = useLanguage();
+  const [visible, setVisible] = useState(false);
+  const [opened, setOpened] = useState('');
+  if (!access || !available(props.task, access.permissions.canCreate, true)) return null;
+
+  const { user } = access;
+  const { task, targetId, focus, accent, iconOnly } = props;
+  const scope = [user.id, user.organizationId, user.role, lang, props.projectId, task, targetId, focus?.kind, focus?.id].join('|');
+  const copy = mobileCopy(lang);
+  const title = task === 'search' && targetId ? copy.fileSearch : task === 'dictate' ? copy.quick : copy.titles[task];
+  return <>
+    <TouchableOpacity style={[s.action, { backgroundColor: C.primaryBg, paddingHorizontal: 10 },
+    iconOnly ? { width: 46 } : { flexGrow: 1, flexBasis: 120 }, accent && s.primary, props.disabled && s.disabled]}
+      accessibilityRole="button" disabled={props.disabled} accessibilityState={{ disabled: props.disabled }}
+      accessibilityLabel={[title, props.contextLabel].filter(Boolean).join(' · ')}
+      onPress={() => { setOpened(scope); setVisible(true); }}>
+      <Ionicons name={icons[task]} size={20} color={accent ? '#ffae55' : C.primary} />
+      {!iconOnly && <Text style={[s.strong, { fontSize: 14, lineHeight: 19 }, accent && s.white]}>{title}</Text>}
+    </TouchableOpacity>
+    {opened === scope && <ActionSheet key={scope} {...props} visible={visible} close={() => setVisible(false)} lang={lang} owner={user.id} />}
+  </>;
+}
+
+function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled }: Props & {
+  visible: boolean; close(): void; lang: Lang; owner: string;
 }) {
-  const { reserves, lots } = useApp();
+  const { lots } = useApp();
   const { permissions } = useAuth();
   const { isOnline } = useNetwork();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const copy = useMemo(() => mobileCopy(lang), [lang]);
   const [catalog, setCatalog] = useState<Catalog>();
-  const [task, setTask] = useState<Task | null>(reserveId ? 'verify' : null);
-  const [forms, setForms] = useState<Partial<Record<Task, Form>>>({});
+  const [tone, setTone] = useState<Tone>('warm');
+  const [forms, setForms] = useState<Partial<Record<Tone, Form>>>({});
+  const [changePhotos, setChangePhotos] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -101,7 +110,6 @@ function Workspace({ projectId, owner, scope, visible, close, lang, photos, rese
   function back() {
     if (busy) { cancel(); return; }
     if (choosing) { setChoosing(false); return; }
-    if (task && !reserveId) { setTask(null); setError(''); return; }
     finish();
   }
 
@@ -125,58 +133,61 @@ function Workspace({ projectId, owner, scope, visible, close, lang, photos, rese
     };
   }, [visible, refresh, copy, lang, owner, projectId]);
 
-  function start(next: Task): Form {
-    if (next === 'verify' && reserveId) return { ...newForm(), choice: reserveId, ...evidence(photos) };
-    if (apply && ['dictate', 'photo', 'duplicates'].includes(next)) {
-      return { ...newForm(), note: (draftNote ?? '').slice(0, 4000), before: evidence(photos).before };
-    }
-    return newForm();
-  }
-  function open(next: Task) {
-    setError('');
-    setTask(next);
-    if (!forms[next]) setForms(prev => ({ ...prev, [next]: start(next) }));
+  function start(): Form {
+    const form = { ...newForm(), choice: restoreChoice(task, targetId), note: (draftNote || '').slice(0, 4000) };
+    if (task === 'verify') return { ...form, ...evidence(photos) };
+    if (task === 'photo') return { ...form, before: evidence(photos).before };
+    return form;
   }
 
   if (!visible) return null;
-  const form = task ? forms[task] ?? start(task) : newForm();
-  const options = task && catalog ? choices(task, catalog) : undefined;
+  const form = forms[tone] ?? start();
+  const options = catalog ? choices(task, catalog) : undefined;
   const chosen = options?.find(item => item.id === form.choice);
   const optionalLabel = task === 'search' ? copy.files : task === 'duplicates' ? copy.all : undefined;
   const kind = task === 'search' ? 'document' : task === 'reminder' ? 'company' :
     task === 'plan' || task === 'visit' ? task : 'reserve';
   const remote = !!catalog?.enabled && catalog.remaining !== 0;
   const canCreate = !!catalog?.canCreate && permissions.canCreate;
-  const unavailable = task && !available(task, canCreate, remote);
-  const required = task && catalog ? missing(task, form, catalog) : undefined;
-  const selectedReserve = task === 'verify' && form.choice
-    ? reserves.find(row => row.id === form.choice && row.chantierId === projectId) : undefined;
-  const existing = (reserveId || task === 'photo' ? photos : selectedReserve?.photos) ?? [];
+  const unavailable = !available(task, canCreate, remote);
+  const required = catalog ? missing(task, form, catalog) : undefined;
+  const existing = photos ?? [];
+  const attach = task === 'photo' && !!form.before && !existing.some(p => p.uri === form.before) && existing.length < 6;
+  const allowMarker = task === 'photo' && !!form.marker && ((attach && !form.omitPhoto) || existing.some(p => p.uri === form.before));
+  const compare = task === 'verify' && chosen && form.before && form.after && form.before !== form.after;
+  const invalidTarget = !!targetId && !!options && !chosen;
+  const showForm = !form.result || task === 'chat';
 
   function update(patch: Partial<Form>) {
-    if (!task || busy) return;
-    setForms(prev => ({ ...prev, [task]: { ...form, ...patch } }));
+    if (busy) return;
+    setForms(prev => ({ ...prev, [tone]: { ...form, ...patch } }));
     setError('');
   }
   function edit(patch: Partial<Form>) {
     update({ result: task === 'chat' ? form.result : undefined, edited: undefined, ...patch });
   }
   function pick(id: string) {
-    if (task === 'verify' && form.choice !== id) {
-      const row = reserves.find(r => r.id === id && r.chantierId === projectId);
-      edit({ choice: id, ...evidence(row?.photos, row?.photoUri) });
-    } else if (form.choice !== id) edit({ choice: id, page: '1' });
+    if (form.choice !== id) edit({ choice: id, page: '1' });
     setChoosing(false);
   }
+  function changeTone(next: Tone) {
+    if (next === tone || busy) return;
+    setForms(prev => ({ ...prev, [tone]: form, [next]: prev[next] ?? { ...start(), note: form.note } }));
+    setTone(next);
+    setError('');
+    scroll.current?.scrollTo({ y: 0 });
+  }
   function reset() {
-    if (!task) return;
     Alert.alert(copy.reset, copy.resetHint, [
       { text: copy.keep, style: 'cancel' },
-      { text: copy.reset, style: 'destructive', onPress: () => {
-        setForms(prev => ({ ...prev, [task]: start(task) }));
-        setError('');
-        scroll.current?.scrollTo({ y: 0 });
-      } },
+      {
+        text: copy.reset, style: 'destructive', onPress: () => {
+          setForms(prev => ({ ...prev, [tone]: start() }));
+          setChangePhotos(false);
+          setError('');
+          scroll.current?.scrollTo({ y: 0 });
+        }
+      },
     ]);
   }
   function navigate(source: Source) {
@@ -189,36 +200,36 @@ function Workspace({ projectId, owner, scope, visible, close, lang, photos, rese
     if (source.kind === 'document') router.push({ pathname: '/documents', params: { focusDocumentId: id } } as any);
     if (source.kind === 'plan') router.push({ pathname: '/(tabs)/plans', params: { focusPlanId: id, focusPlanRequest: randomUUID() } } as any);
   }
-  function review() {
-    if (!form.result?.draft || !canCreate || busy) return;
-    const proposal = { draft: form.result.draft, photoUri: task === 'photo' ? form.before : undefined };
+  function review(fields: DraftKey[]) {
+    if (!form.result?.draft || !apply || !canCreate || busy || disabled) return;
+    const marker = allowMarker && form.useMarker ? form.marker : undefined;
+    const proposal = { draft: form.result.draft, fields, marker, photoUri: (marker || (attach && !form.omitPhoto)) ? form.before : undefined };
+    setForms({});
     finish();
-    if (apply) { apply(proposal); return; }
-    const token = randomUUID();
-    offerProposal(token, scope, proposal);
-    router.push({ pathname: '/reserve/new', params: { copilotDraft: token, chantierId: projectId } } as any);
+    apply(proposal);
   }
 
   async function submit() {
-    if (!task || !catalog || unavailable || required || request.current) return;
+    if (invalidTarget || !catalog || unavailable || required || request.current) return;
     Keyboard.dismiss();
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
     setError('');
     try {
-      const input = requestFor(task, form, projectId, lang);
+      const input = linkContext(requestFor(task, form, projectId, lang), focus, tone);
+      let preview: string | undefined;
       const images = task === 'photo' ? [form.before!] : task === 'verify' ? [form.before!, form.after!] : [];
-      const result = await callCopilot<Result>(owner, input, controller, images, reader.current?.prepare);
+      const result = await callCopilot<Result>(owner, input, controller, images, reader.current?.prepare, uri => { preview = uri; });
       if (request.current !== controller) return;
       if (!result.text || !Array.isArray(result.sources)) throw new Error('MODEL');
-      const next = { ...form, edited: undefined, result };
+      const next = { ...form, edited: undefined, result, preview, marker: result.marker, useMarker: false };
       if (task === 'chat') {
         next.chat = [...form.chat, { question: form.note, answer: result.text }].slice(-10);
         next.note = '';
       }
       reveal.current = true;
-      setForms(prev => ({ ...prev, [task]: next }));
+      setForms(prev => ({ ...prev, [tone]: next }));
       if (result.remaining !== undefined) setCatalog({ ...catalog, remaining: result.remaining });
     } catch (reason) {
       if (request.current !== controller) return;
@@ -236,73 +247,87 @@ function Workspace({ projectId, owner, scope, visible, close, lang, photos, rese
     }
   }
 
-  const visibleTasks = (...items: Task[]) => items.filter(item => available(item, canCreate, remote));
-  const groups: [string, Task[]][] = apply
-    ? [[copy.assist, visibleTasks('dictate', 'photo', 'duplicates')]]
-    : [
-      [copy.field, visibleTasks('dictate', 'photo', 'duplicates', 'verify')],
-      [copy.manage, visibleTasks('summary', 'visit', 'delays', 'reminder')],
-      [copy.resources, visibleTasks('plan', 'search')],
-    ];
-  const output = task && form.result && catalog && (
-    <View onLayout={event => {
+  const comparison = compare && <PhotoComparison copy={copy} before={form.before!} after={form.after!} />;
+  const output = form.result && catalog && (
+    <View style={s.stack} onLayout={event => {
       if (!reveal.current) return;
       reveal.current = false;
       scroll.current?.scrollTo({ y: Math.max(0, event.nativeEvent.layout.y - 12) });
     }}>
+      {comparison}
+      {task === 'summary' && form.result.stats && <View style={[s.panel, s.spacing]}><Breakdown stats={form.result.stats} copy={copy} /></View>}
+      {form.preview && <PointView uri={form.preview} marker={form.marker} copy={copy}
+        edit={task === 'photo' ? marker => update({ marker, useMarker: true }) : undefined} />}
+      {((task === 'plan' || task === 'search') && form.preview) && <Text style={s.sub}>{copy.actualPage} · {form.page}</Text>}
       <Answer task={task} form={form} result={form.result} copy={copy} siteName={catalog.project}
         lotName={lots.find(l => l.id === form.result?.draft?.lotId)?.name}
-        onEdit={edited => update({ edited })} onSource={navigate} canExport={catalog.canExport && permissions.canExport}
-        inline={!!apply} onApply={form.result.draft && canCreate ? review : undefined} />
+        onChange={update} onSource={navigate} canExport={catalog.canExport && permissions.canExport}
+        defaults={defaults} attach={attach} allowMarker={allowMarker} onApply={form.result.draft && canCreate && apply && !disabled ? review : undefined} />
     </View>
   );
   return (
-    <Modal visible animationType="slide" onRequestClose={back} supportedOrientations={['portrait', 'landscape']}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={[s.root,
-        { paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }]}>
-        <View style={{ backgroundColor: 'white', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 8, gap: 6 }}>
-          {(choosing || (task && !reserveId)) && <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.back}
-            style={[s.action, { width: 46 }]} onPress={back}><Ionicons name="arrow-back" size={20} color={C.primary} /></TouchableOpacity>}
-          <View style={s.grow}>
-            <Text style={s.heading} accessibilityRole="header">{choosing ? copy.select : task ? copy.titles[task] : copy.home}</Text>
-            {catalog && <Text style={s.sub} numberOfLines={1}>{catalog.project}</Text>}
+    <Modal visible transparent animationType="slide" onRequestClose={back} supportedOrientations={['portrait', 'landscape']}>
+      <View style={{ flex: 1, backgroundColor: '#091c3877', justifyContent: 'flex-end' }}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={[s.root,
+        {
+          marginTop: Math.max(insets.top, 16), paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right,
+          maxHeight: '94%', maxWidth: 760, width: '100%', alignSelf: 'center', borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden'
+        }]}>
+          <View style={{ backgroundColor: 'white', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10, gap: 6 }}>
+            {choosing && <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.back}
+              style={[s.action, { width: 46 }]} onPress={back}><Ionicons name="arrow-back" size={20} color={C.primary} /></TouchableOpacity>}
+            <View style={s.grow}>
+              <Text style={s.heading} accessibilityRole="header">{choosing ? copy.select : copy.titles[task]}</Text>
+              {catalog && <Text style={s.sub} numberOfLines={1}>{[catalog.project, contextLabel].filter(Boolean).join(' · ')}</Text>}
+            </View>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.close} style={[s.action, { width: 46 }]}
+              onPress={finish}><Ionicons name="close" size={22} color={C.primary} /></TouchableOpacity>
           </View>
-          <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.close} style={[s.action, { width: 46 }]}
-            onPress={finish}><Ionicons name="close" size={22} color={C.primary} /></TouchableOpacity>
-        </View>
-        <CopilotReader ref={reader} />
-        {!catalog ? (
-          <View style={s.spacing}>
-            {error ? <>
-              <Text accessibilityRole="alert" style={s.warning}>{!isOnline ? copy.offline : error}</Text>
-              <Action title={copy.retry} onPress={() => setRefresh(n => n + 1)} icon="reload" />
-            </> : <ActivityIndicator size="large" color={C.primary} />}
-          </View>
-        ) : choosing && options ? (
-          <Options copy={copy} options={options} selected={form.choice} pick={pick} empty={optionalLabel} />
-        ) : (
-          <ScrollView key={task ?? 'home'} ref={scroll} keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="on-drag" contentContainerStyle={s.centered}>
-            {!isOnline && <Text style={s.warning}>{copy.offline}</Text>}
-            {!remote && <Text style={s.warning}>{copy.disabled}</Text>}
-            {!task ? (
-              <>
-                {!apply && remote && <Action title={copy.titles.chat} primary icon="chatbubbles-outline" onPress={() => open('chat')} />}
-                <Menu groups={groups} copy={copy} onChoose={open} />
-                {catalog.remaining != null && <Text style={s.sub}>{Math.floor(catalog.remaining)} / {catalog.limit} {copy.quota}</Text>}
-              </>
-            ) : (
-              <>
+          {(task === 'search' || task === 'plan') && <CopilotReader ref={reader} />}
+          {!catalog ? (
+            <View style={s.spacing}>
+              {error ? <>
+                <Text accessibilityRole="alert" style={s.warning}>{!isOnline ? copy.offline : error}</Text>
+                <Action title={copy.retry} onPress={() => setRefresh(n => n + 1)} icon="reload" />
+              </> : <ActivityIndicator size="large" color={C.primary} />}
+            </View>
+          ) : choosing && options ? (
+            <Options copy={copy} options={options} selected={form.choice} pick={pick} empty={optionalLabel} />
+          ) : (
+            <>
+              <ScrollView ref={scroll} keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="on-drag" contentContainerStyle={[s.centered, { gap: 12 }]}>
+                {!isOnline && <Text style={s.warning}>{copy.offline}</Text>}
+                {!remote && task !== 'duplicates' && <Text style={s.warning}>{copy.disabled}</Text>}
+                {invalidTarget && <Text style={s.warning}>{copy.unavailableSource}</Text>}
+                {task === 'reminder' && !invalidTarget && <View style={[s.panel, s.spacing]}>
+                  <Text style={s.strong}>{copy.tone}</Text>
+                  <View style={[s.wrap, { gap: 5 }]}>
+                    {tones.map(value => <TouchableOpacity key={value} disabled={busy} onPress={() => changeTone(value)}
+                      accessibilityRole="button" accessibilityState={{ selected: tone === value, disabled: busy }}
+                      style={[s.action, { paddingHorizontal: 8, flexGrow: 1 }, value === tone && s.primary]}>
+                      <Text style={[s.strong, value === tone && s.white]}>{copy.tones[value]}</Text>
+                    </TouchableOpacity>)}
+                  </View>
+                  <Text style={s.sub}>{copy.saveTone}</Text>
+                </View>}
                 {task === 'chat' && form.chat.map((turn, i) => <View key={i} style={s.stack}>
                   <View style={s.inset}><Text style={s.strong}>{turn.question}</Text></View>
                   {i < form.chat.length - 1 && <Text selectable style={s.body}>{turn.answer}</Text>}
                 </View>)}
                 {task === 'chat' && !busy && output}
                 {unavailable && remote && <Text style={s.warning}>{copy.errors.FORBIDDEN}</Text>}
-                {!unavailable && <View style={[s.panel, s.spacing]} pointerEvents={busy || form.edited != null ? 'none' : 'auto'}>
+                {!invalidTarget && !unavailable && showForm && <View style={[s.panel, s.spacing]} pointerEvents={busy ? 'none' : 'auto'}>
+                  {task === 'chat' && <View style={s.stack}>
+                    <Text style={s.eyebrow}>{copy.suggestions}</Text>
+                    <View style={s.wrap}>
+                      {[focus ? copy.contextQ : copy.hints.chat, form.chat.length ? copy.follow : copy.dueQ].map(q =>
+                        <Action key={q} icon="chatbubble-outline" title={q} onPress={() => edit({ note: q })} />)}
+                    </View>
+                  </View>}
                   {options && <View style={s.stack}>
                     <Text style={s.strong}>{copy.choices[kind]}</Text>
-                    {reserveId ? <Text style={s.body}>{chosen?.label ?? copy.noResults}</Text> :
+                    {targetId ? <Text style={s.body}>{chosen?.label ?? copy.noResults}</Text> :
                       <Action title={chosen?.label ?? optionalLabel ?? (options.length ? copy.select : copy.noResults)}
                         icon="chevron-down" disabled={!options.length || form.edited != null} onPress={() => setChoosing(true)} />}
                     {chosen?.detail && <Text style={s.sub}>{chosen.detail}</Text>}
@@ -316,38 +341,48 @@ function Workspace({ projectId, owner, scope, visible, close, lang, photos, rese
                       {required === 'page' && <Text style={s.warning}>{copy.invalidPage}</Text>}
                     </View>
                   )}
-                  {(task === 'photo' || (task === 'verify' && chosen)) && (
+                  {compare && !changePhotos && comparison}
+                  {compare && <Action title={changePhotos ? copy.confirmViews : copy.changeChoice} icon="images-outline" onPress={() => setChangePhotos(!changePhotos)} />}
+                  {(task === 'photo' || (task === 'verify' && chosen && (!compare || changePhotos))) && (
                     <PhotoField copy={copy} uri={form.before} label={task === 'photo' ? copy.titles.photo : copy.before}
                       onChange={before => edit({ before })} existing={existing.filter(p => p.kind === 'defect').map(p => p.uri)} />
                   )}
-                  {task === 'verify' && chosen && <>
+                  {task === 'verify' && chosen && (!compare || changePhotos) && <>
                     <PhotoField copy={copy} uri={form.after} label={copy.after} onChange={after => edit({ after })}
                       existing={existing.filter(p => p.kind === 'resolution').map(p => p.uri)} />
                     {form.before && form.before === form.after && <Text style={s.warning}>{copy.samePhoto}</Text>}
                   </>}
                   {!(task === 'duplicates' && chosen) && <>
-                    <Text style={s.strong}>{copy.note}{!['dictate', 'chat', 'search'].includes(task) ? ' · ' + copy.optional : ''}</Text>
+                    <Text style={s.strong}>{task === 'search' ? copy.prompt : task === 'plan' ? copy.pageQuestion : copy.note}{!['dictate', 'chat', 'search'].includes(task) ? ' · ' + copy.optional : ''}</Text>
                     <DictationTextInput key={task} value={form.note} onChangeText={note => edit({ note })}
                       placeholder={copy.hints[task]} placeholderTextColor={C.textSub} accessibilityLabel={copy.note}
                       multiline maxLength={4000} inputStyle={[s.input, { minHeight: 108 }]} compactControls editable={!busy && form.edited == null} />
                   </>}
-                  {remote && task !== 'duplicates' && form.edited == null && <Text style={s.sub}>{copy.consent}</Text>}
-                  {!busy && form.edited == null && <Action primary title={task === 'chat' ? copy.ask : copy.confirm} icon="sparkles"
-                    disabled={!!required || !isOnline} onPress={submit} />}
-                </View>}
-                {busy && <View style={s.stack}>
-                  <ActivityIndicator color={C.primary} /><Text style={s.sub} accessibilityLiveRegion="polite">{copy.wait}</Text>
-                  <Action icon="close" title={copy.cancel} onPress={cancel} />
                 </View>}
                 {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
-                {task !== 'chat' && !busy && output}
+                {task !== 'chat' && !busy && !invalidTarget && output}
+                {!busy && !showForm && form.edited == null && <Action title={copy.noteSheet} icon="create-outline"
+                  onPress={() => edit({ preview: undefined, parts: undefined, skipped: undefined })} />}
                 {!busy && (form.note || form.result || form.choice || form.before) ?
                   <Action title={copy.reset} icon="refresh-outline" onPress={reset} /> : null}
-              </>
-            )}
-          </ScrollView>
-        )}
-      </KeyboardAvoidingView>
+              </ScrollView>
+              {!unavailable && !invalidTarget && showForm &&
+                <View style={[s.border, { backgroundColor: 'white', padding: 10 }]}>
+                  {busy ? <View style={s.wrap}>
+                    <ActivityIndicator color={C.primary} /><Text style={[s.sub, s.grow]} accessibilityLiveRegion="polite">{copy.wait}</Text>
+                    <Action icon="close" title={copy.cancel} onPress={cancel} />
+                  </View> : <>
+                    {remote && task !== 'duplicates' && <Text style={[s.sub, { fontSize: 12, lineHeight: 16, textAlign: 'center', marginBottom: 6 }]}>
+                      {copy.submitNotice}
+                    </Text>}
+                    <Action primary title={copy.launch[task]} icon={icons[task]}
+                      disabled={!!required || !isOnline || disabled} onPress={submit} />
+                  </>}
+                </View>}
+            </>
+          )}
+        </KeyboardAvoidingView>
+      </View>
     </Modal>
   );
 }

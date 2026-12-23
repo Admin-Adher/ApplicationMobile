@@ -1,29 +1,19 @@
-.row {
-  display: flex;
-  align-items: center;
-  flex: none;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-  color: #123565;
+.smart.smart, .hint button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 44px; padding: 9px 13px; max-width: 100%; min-width: 0;
+  background: #edf4ff; color: #093e84; border: 1px solid #ccddfa; border-radius: 12px;
+  font: 730 13px/1.35 var(--font-buildtrack-body), Arial, sans-serif;
+  white-space: normal; overflow-wrap: anywhere; cursor: pointer;
 }
-.row > button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-  min-height: 44px;
-  padding: 8px 14px;
-  border: 1px solid #d5e0ed;
-  border-radius: 12px;
-  font: 730 13px/1.3 var(--font-buildtrack-body), Arial, sans-serif;
-  cursor: pointer;
-}
-.row .primary { color: #fff; background: #09264f; border-color: #09264f; }
-.row .shortcut { color: inherit; background: #fff; }
-.row > button:hover { border-color: #ff861f; }
-.row > button:focus-visible { outline: 3px solid #2872c7; outline-offset: 2px; }
-@media (max-width: 650px) {
-  .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .row > button { padding: 8px 5px; font-size: 12px; }
-}
+.smart.smart[data-task='dictate'] { color: white; background: #003082; border-color: #003082; }
+.smart.smart[data-icon] { width: 44px; padding: 7px; flex: none; }
+.smart.smart svg, .hint svg { width: 19px; height: 19px; flex: none; color: inherit; }
+.smart.smart:disabled { opacity: .56; cursor: default; }
+.smart.smart:hover:not(:disabled) { border-color:#4979b8; }
+.smart.smart:focus-visible, .hint button:focus-visible { outline: 3px solid #2472ce; outline-offset: 2px; }
+.hint { display:flex; flex-wrap:wrap; gap:5px; background:#fff6e8; border:1px solid #efd6ab; border-radius:13px; padding:3px; }
+.hint button { text-align:left; color:#884103; border:0; background:transparent; }
+.hint button:hover { background:#ffedd3; }
+.hint button:first-child { flex:1 1 205px; justify-content:flex-start; }
+.hint button:first-child span:first-of-type { flex:1; }
+.hint button:last-child { font-size:12px; text-decoration:underline; text-underline-offset:3px; }

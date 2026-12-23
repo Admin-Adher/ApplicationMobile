@@ -1,3 +1,4 @@
+import SiteAction from '@/components/copilot/MobileCopilot';
 import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import { getPdfCompanyPalette, renderPdfCompanyLabel, renderPdfReserveCompanies, type PdfCompany } from '@/lib/pdfCompanyColors';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Platform, Modal, TextInput, ActivityIndicator, KeyboardAvoidingView, Image, FlatList } from 'react-native';
@@ -1313,6 +1314,10 @@ export default function VisiteDetailScreen() {
       <PageContainer maxWidth={1000}>
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
 
+        {activeChantier && visite.chantierId===activeChantier.id && <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginBottom:12}}>
+          <SiteAction task="visit" accent projectId={activeChantier.id} targetId={visite.id} contextLabel={visite.title}/>
+          <SiteAction task="chat" projectId={activeChantier.id} focus={{kind:'visit',id:visite.id}} contextLabel={visite.title}/>
+        </View>}
         {/* Cover photo */}
         {visite.coverPhotoUri ? (
           <TouchableOpacity style={styles.coverPhotoCard} onPress={permissions.canEdit ? changeCover : undefined} activeOpacity={0.85}>

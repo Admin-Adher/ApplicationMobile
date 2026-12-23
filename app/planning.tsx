@@ -1,3 +1,4 @@
+import SiteAction from '@/components/copilot/MobileCopilot';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, RefreshControl, Platform,
 } from 'react-native';
@@ -961,6 +962,14 @@ export default function PlanningScreen() {
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} colors={[C.primary]} />}
       >
+        {activeChantierId && <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginBottom:12}}>
+          <SiteAction task="delays" accent projectId={activeChantierId}
+            focus={filtered.length===1 ? {kind:'task',id:filtered[0].id} : undefined}
+            contextLabel={filtered.length===1 ? filtered[0].title : undefined}/>
+          <SiteAction task="chat" projectId={activeChantierId}
+            focus={filtered.length===1 ? {kind:'task',id:filtered[0].id} : undefined}
+            contextLabel={filtered.length===1 ? filtered[0].title : undefined}/>
+        </View>}
         {/* KPIs terrain — orientés entreprise */}
         <View style={styles.statsRow}>
           <View style={[styles.statCard, { borderTopColor: C.primary }]}>

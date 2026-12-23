@@ -1,4 +1,4 @@
-import MobileCopilot from '@/components/copilot/MobileCopilot';
+import SiteAction from '@/components/copilot/MobileCopilot';
 import { storedPlanNumber, pendingPlanNumberMessage, planReference } from '@/lib/nativeReportPins';
 import { getPdfCompanyPalette, getPdfReservePinColor, renderPdfReserveCompanies, type PdfCompany } from '@/lib/pdfCompanyColors';
 import {
@@ -1658,8 +1658,13 @@ export default function ReserveDetailScreen() {
           </View>
         )}
 
-        {activeChantier && permissions.canEdit && reserve.status !== 'closed' && (
-          <MobileCopilot projectId={activeChantier.id} reserveId={reserve.id} photos={allPhotos} />
+        {activeChantier && reserve.chantierId===activeChantier.id && (
+          <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginBottom:12}}>
+            {permissions.canEdit && reserve.status!=='closed' && reserve.kind!=='observation' &&
+              <SiteAction task="verify" accent projectId={activeChantier.id} targetId={reserve.id}
+                photos={allPhotos} contextLabel={reserve.title}/>}
+            <SiteAction task="chat" projectId={activeChantier.id} focus={{kind:'reserve',id:reserve.id}} contextLabel={reserve.title}/>
+          </View>
         )}
 
         {/* PHOTO GALLERY — multi-photo with defect/resolution badges */}
@@ -1754,8 +1759,8 @@ export default function ReserveDetailScreen() {
             />
           )}
           {reserveCompanyObjects.length === 0 ? null : reserveCompanyObjects.map(co => (
+            <View key={co.id} style={{gap:6}}>
             <TouchableOpacity
-              key={co.id}
               style={[styles.contactBtn, { borderColor: co.color, backgroundColor: co.color + '12', marginTop: 4 }]}
               onPress={() => handleContactCompany(co)}
               activeOpacity={0.75}
@@ -1766,6 +1771,13 @@ export default function ReserveDetailScreen() {
               </Text>
               <Ionicons name="chevron-forward" size={14} color={co.color} />
             </TouchableOpacity>
+            {activeChantier && reserve.chantierId===activeChantier.id && permissions.canEdit &&
+              reserve.status!=='closed' && reserve.status!=='verification' && reserve.kind!=='observation' &&
+              <View style={{flexDirection:'row'}}>
+                <SiteAction task="reminder" projectId={activeChantier.id} targetId={co.id}
+                  focus={{kind:'reserve',id:reserve.id}} contextLabel={co.name+' · '+reserve.title}/>
+              </View>}
+            </View>
           ))}
         </View>
 

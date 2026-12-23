@@ -1,3 +1,4 @@
+import SiteAction from '@/components/copilot/MobileCopilot';
 import { View, Text, StyleSheet, SectionList, TouchableOpacity, TextInput, Platform, ActivityIndicator, Linking } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useState, useMemo } from 'react';
@@ -258,6 +259,12 @@ export default function DocumentsScreen() {
 
       <SectionList
         sections={grouped}
+        ListHeaderComponent={activeChantierId ? (
+          <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginBottom:10}}>
+            <SiteAction task="search" accent projectId={activeChantierId} draftNote={search} targetId={focusDocumentId} />
+            <SiteAction task="chat" projectId={activeChantierId} focus={focusDocumentId ? {kind:'document',id:focusDocumentId} : undefined}/>
+          </View>
+        ) : null}
         keyExtractor={item => item.id}
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
@@ -266,39 +273,46 @@ export default function DocumentsScreen() {
         )}
         renderItem={({ item }) => (
           <View style={styles.docCard}>
-            <View style={[styles.iconWrap, { backgroundColor: DOC_COLORS[item.type] + '20' }]}>
-              <Ionicons name={DOC_ICONS[item.type] as any} size={22} color={DOC_COLORS[item.type]} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.docName} numberOfLines={2}>{item.name}</Text>
-              <Text style={styles.docMeta}>{item.size} — v{item.version} — {item.uploadedAt}</Text>
-              {item.uri && (
-                <View style={styles.uriBadge}>
+            <View style={styles.docHeader}>
+              <View style={[styles.iconWrap, { backgroundColor: DOC_COLORS[item.type] + '20' }]}>
+                <Ionicons name={DOC_ICONS[item.type] as any} size={22} color={DOC_COLORS[item.type]} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.docName} numberOfLines={2}>{item.name}</Text>
+                <Text style={styles.docMeta}>{item.size} — v{item.version} — {item.uploadedAt}</Text>
+                {item.uri && (
+                  <View style={styles.uriBadge}>
+                    <Ionicons
+                      name={(item.uri.startsWith('http') || isManagedMediaRef(item.uri)) ? 'cloud-done-outline' : 'phone-portrait-outline'}
+                      size={10}
+                      color={(item.uri.startsWith('http') || isManagedMediaRef(item.uri)) ? C.closed : C.textMuted}
+                    />
+                    <Text style={[styles.uriBadgeText, { color: (item.uri.startsWith('http') || isManagedMediaRef(item.uri)) ? C.closed : C.textMuted }]}>
+                      {(item.uri.startsWith('http') || isManagedMediaRef(item.uri)) ? t('documentsScreen.cloudSupabase') : t('documentsScreen.localFile')}
+                    </Text>
+                  </View>
+                )}
+              </View>
+              <View style={styles.docActions}>
+                <TouchableOpacity onPress={() => handleDownload(item)} hitSlop={8} style={styles.docActionBtn}>
                   <Ionicons
-                    name={(item.uri.startsWith('http') || isManagedMediaRef(item.uri)) ? 'cloud-done-outline' : 'phone-portrait-outline'}
-                    size={10}
-                    color={(item.uri.startsWith('http') || isManagedMediaRef(item.uri)) ? C.closed : C.textMuted}
+                    name={(item.uri?.startsWith('http') || isManagedMediaRef(item.uri)) ? 'open-outline' : 'download-outline'}
+                    size={18}
+                    color={C.textMuted}
                   />
-                  <Text style={[styles.uriBadgeText, { color: (item.uri.startsWith('http') || isManagedMediaRef(item.uri)) ? C.closed : C.textMuted }]}>
-                    {(item.uri.startsWith('http') || isManagedMediaRef(item.uri)) ? t('documentsScreen.cloudSupabase') : t('documentsScreen.localFile')}
-                  </Text>
-                </View>
-              )}
-            </View>
-            <View style={styles.docActions}>
-              <TouchableOpacity onPress={() => handleDownload(item)} hitSlop={8} style={styles.docActionBtn}>
-                <Ionicons
-                  name={(item.uri?.startsWith('http') || isManagedMediaRef(item.uri)) ? 'open-outline' : 'download-outline'}
-                  size={18}
-                  color={C.textMuted}
-                />
-              </TouchableOpacity>
-              {permissions.canDelete && (
-                <TouchableOpacity onPress={() => handleDelete(item)} hitSlop={8} style={[styles.docActionBtn, styles.docDeleteBtn]}>
-                  <Ionicons name="trash-outline" size={17} color={C.open} />
                 </TouchableOpacity>
-              )}
+                {permissions.canDelete && (
+                  <TouchableOpacity onPress={() => handleDelete(item)} hitSlop={8} style={[styles.docActionBtn, styles.docDeleteBtn]}>
+                    <Ionicons name="trash-outline" size={17} color={C.open} />
+                  </TouchableOpacity>
+                )}
+              </View>
             </View>
+            {item.uri && activeChantierId && item.chantierId === activeChantierId && !focusDocumentId && (
+              <View style={{ flexDirection: 'row', marginTop: 8 }}>
+                <SiteAction task="search" projectId={activeChantierId} targetId={item.id} contextLabel={item.name} draftNote={search} />
+              </View>
+            )}
           </View>
         )}
         ListEmptyComponent={() => (
@@ -323,7 +337,8 @@ const styles = StyleSheet.create({
   uploadText: { flex: 1, fontSize: 13, fontFamily: 'Inter_500Medium', color: C.primary },
   content: { paddingHorizontal: 16, paddingBottom: 32 },
   sectionHeader: { fontSize: 12, fontFamily: 'Inter_700Bold', color: C.textSub, textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 8, marginTop: 12 },
-  docCard: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: C.surface, borderRadius: 12, padding: 14, marginBottom: 8, borderWidth: 1, borderColor: C.border },
+  docHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  docCard: { backgroundColor: C.surface, borderRadius: 12, padding: 14, marginBottom: 8, borderWidth: 1, borderColor: C.border },
   iconWrap: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   docName: { fontSize: 14, fontFamily: 'Inter_500Medium', color: C.text, lineHeight: 20 },
   docMeta: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted, marginTop: 3 },

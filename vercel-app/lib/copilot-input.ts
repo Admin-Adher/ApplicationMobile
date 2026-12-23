@@ -42,7 +42,21 @@ export function parseInput(raw: unknown, fileOnly = false): Input {
   if (fileOnly) { check(input.planId || input.documentId); return input; }
   if (task === 'verify' || (task === 'duplicates' && raw.reserveId)) input.reserveId = id(raw.reserveId);
   if (task === 'visit') input.visitId = id(raw.visitId);
-  if (task === 'reminder') input.companyId = id(raw.companyId);
+  if (task === 'reminder') {
+    input.companyId = id(raw.companyId);
+    if (raw.reserveId != null) input.reserveId = id(raw.reserveId);
+    if (raw.tone != null) {
+      check(raw.tone === 'warm' || raw.tone === 'brief' || raw.tone === 'firm');
+      input.tone = raw.tone;
+    }
+  }
+  if (raw.focus != null) {
+    check(record(raw.focus));
+    const {kind} = raw.focus;
+    check(kind === 'task' || kind === 'visit' || kind === 'reserve' || kind === 'company' || kind === 'plan' || kind === 'document');
+    check(task === 'chat' || (task === 'delays' && kind === 'task'));
+    input.focus = {kind, id:id(raw.focus.id)};
+  }
   input.question = str(raw.question ?? '',4000);
   check(!['chat','dictate','search'].includes(task) || input.question,'INPUT');
   if (task === 'chat' && raw.history != null) {
