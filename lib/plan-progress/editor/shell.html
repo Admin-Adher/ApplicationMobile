@@ -69,7 +69,14 @@
               <button id="aimSkip" data-mep-unscaled hidden>Sans métrage</button>
               <button id="aimCancel" aria-label="Annuler le tracé"><i data-icon="close"></i></button>
             </div>
-            <div id="aimHint" role="status"></div>
+            <div id="aimOptions"><div id="magnetBar" hidden>
+              <button id="magnetToggle" aria-label="Aimant" aria-pressed="false" title="Activer ou désactiver l’aimant"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true"><path d="M4 3v10a8 8 0 0 0 16 0V3h-5v10a3 3 0 0 1-6 0V3zM4 8h5m6 0h5"/></svg><span>Aimant</span></button>
+              <button id="magnetSettings" aria-label="Réglages de l’aimant" title="Réglages de l’aimant" aria-haspopup="dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 7h3m6 0h11M2 17h11m6 0h3"/><circle cx="8" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg></button>
+              <button id="magnetCycle" hidden title="Changer de cible" aria-label="Changer de cible"></button>
+              <button id="magnetFollow" hidden title="Viser le prochain coude ou la prochaine jonction">Suivre</button>
+              <button id="magnetAccept" hidden>Poser ce point</button>
+              <button id="magnetClose" hidden title="Relier au départ et vérifier le tracé" aria-label="Fermer le tracé directement">Fermer</button>
+            </div><div id="aimHint" role="status"></div></div>
           </div>
           <div class="shape-options" id="shapeOptions" hidden></div>
           <div class="drawing-message" id="drawingMessage" role="status" hidden></div>
@@ -146,6 +153,25 @@
 <dialog id="worksDialog" class="modal works-dialog" aria-labelledby="worksTitle"><div class="modal-top"><span class="eyebrow">OUVRAGES DU NIVEAU</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer la liste"><i data-icon="close"></i></button></div><h2 id="worksTitle">Rechercher un ouvrage</h2><p id="worksHelp"></p><label class="sr-only" for="workSearch">Rechercher un ouvrage</label><input id="workSearch" class="input" type="search" placeholder="Nom, repère, entreprise…" autocomplete="off"><div id="worksList" class="works-list"></div><p class="works-empty" id="worksEmpty" hidden>Aucun ouvrage trouvé. Essayez un autre mot.</p><button class="terrain-button full" data-close-dialog>Revenir au plan</button></dialog>
 <dialog id="detailsDialog" class="modal details-dialog" aria-label="Détails et contrôle de l’ouvrage"><div class="modal-top"><span class="eyebrow">FICHE DE L’OUVRAGE</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer les détails"><i data-icon="close"></i></button></div><div id="detailsContent"></div><button class="terrain-button full" data-close-dialog>Revenir au plan</button></dialog>
 <dialog id="helpDialog" class="modal"><div class="modal-top"><span class="eyebrow">BIENVENUE SUR LE TERRAIN</span><button class="icon-button" data-close-dialog aria-label="Fermer le guide"><i data-icon="close"></i></button></div><h2>Suivre les travaux sur plan</h2><p>Sur écran tactile, faites glisser le plan sous la croix. Pincez pour zoomer. Posez le départ, puis chaque point. Touchez la longueur pour saisir une cote, ou « Réglage fin » pour déplacer le viseur. La liste des points permet de corriger un repère avant de terminer.</p><div class="help-steps"><div><b>01</b><p><strong>Touchez votre ouvrage</strong><span>Glissez pour déplacer le plan. Touchez un repère ou choisissez un ouvrage dans la liste. Si plusieurs ouvrages sont proches, choisissez celui qui vous intéresse.</span></p></div><div><b>02</b><p><strong>Indiquez ce qui est fait</strong><span>À faire, En cours ou Terminé. L’action s’enregistre sur cet appareil ; « Annuler » permet de revenir en arrière. Le contrôle est accessible dans « Détails et contrôle ».</span></p></div><div><b>03</b><p><strong>Ajoutez ou corrigez un ouvrage</strong><span>Choisissez un équipement, un tracé ou une surface. Pour les ouvrages suivants, utilisez « Ajouter un ouvrage ». « Ajuster le tracé » corrige les points au doigt ou au centimètre. « Modifier » ouvre sa fiche. Les dimensions et les prix sont dépliables dans sa fiche ; les autres actions sont dans le menu ⋯.</span></p></div></div><div class="help-note"><strong>Réseaux et blocages MEP</strong><br>Dans la fiche, indiquez la discipline, le réseau, la zone et la base de quantité. Sur un cheminement, « Marquer une portion réalisée » demande un début et une fin au stylet ; le réalisé vient de leur longueur. Le pourcentage manuel est identifié lorsqu’il s’agit d’une estimation. Un point bloquant associe son emplacement, une photo et un responsable. Les quantités physiques MEP restent distinctes des montants financiers. Le menu propose la synthèse du chantier et les exports. La superposition de PDF est une comparaison visuelle locale et temporaire ; elle ne modifie jamais l’échelle ni les tracés.</div><div class="help-note">Les modifications sont enregistrées sur cet appareil puis synchronisées avec votre chantier. En cours démarre à 50 %, ajustable dans la fiche. Seuls les ouvrages Contrôlés alimentent le montant validé.</div><button class="button primary full" data-close-dialog>Explorer le plan<i data-icon="arrow"></i></button></dialog>
+<dialog id="magnetDialog" class="modal small" aria-labelledby="magnetTitle">
+  <header><h2 id="magnetTitle">Aimant du plan</h2><button class="button secondary" id="magnetDone">OK</button></header>
+  <div class="mag-controls">
+    <label>Mode<select id="magnetMode"><option value="off">Libre</option><option value="smart">Intelligent</option><option value="precise">Précision</option></select></label>
+    <label>Sensibilité<select id="magnetRange"><option value="6">Faible</option><option value="10">Normale</option><option value="16">Forte</option></select></label>
+  </div>
+  <p id="magnetHelp"></p>
+  <fieldset><legend>Accrochages</legend>
+    <div class="mag-controls"><button id="magnetAxes">Axes seuls</button><button id="magnetAll">Toutes les cibles</button></div>
+    <div id="magnetTypes"></div></fieldset>
+  <p id="magnetSource" role="status"></p>
+  <p>Les flèches et les longueurs saisies restent prioritaires. « Fermer » relie le dernier point au départ.</p>
+  <details id="magnetAssist"><summary>Assistance IA sur cette page</summary>
+    <p>L’analyse envoie l’image choisie à Cloudflare Workers AI et utilise le quota du chantier. Les suggestions violettes suivent les traits détectés. Vérifiez-les avant de poser un point.</p>
+    <label>Éléments recherchés<select id="magnetTarget"><option value="ducts">Gaines de ventilation</option><option value="walls">Murs</option><option value="networks">Réseaux techniques</option><option value="structure">Structure et autres éléments</option></select></label>
+    <label class="mag-crop"><input type="checkbox" id="magnetCrop">Zone visible uniquement (après zoom)</label>
+    <button id="magnetAnalyze" class="button secondary">Analyser la page</button><p id="magnetAI" role="status"></p>
+  </details>
+</dialog>
 <dialog id="aimLengthDialog" class="modal small" aria-labelledby="aimLengthTitle">
   <form id="aimLengthForm">
     <div class="modal-top"><span class="eyebrow">DIMENSION</span><button type="button" class="icon-button" data-close-dialog aria-label="Fermer"><i data-icon="close"></i></button></div>

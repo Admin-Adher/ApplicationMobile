@@ -1,3 +1,4 @@
+import * as Haptics from 'expo-haptics';
 import { scanInput, scanWithTimeout, type DuctCandidates } from '@/lib/plan-progress/detection';
 import { callCopilot } from '@/lib/copilot/mobileService';
 import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
@@ -115,9 +116,17 @@ export default function PlanProgressScreen() {
         (!project?.companyIds?.length || project.companyIds.includes(company.id))),
         app.lots.filter(lot => session.assignableLotIds.includes(lot.id) && (!lot.chantierId || lot.chantierId === plan.chantierId)),plan.chantierId);
       const nonce = Crypto.randomUUID();
+      let lastFeedback=0;
       bridge.current = { nonce, receive: async message => {
         if (!owned()) throw new Error('La session a changé. Rouvrez le plan.');
         if (message.type === 'ready') { ready.current = true; setEditorReady(true); return {}; }
+        if (message.type === 'closureFeedback') {
+          if (Date.now()-lastFeedback > 250) {
+            lastFeedback=Date.now();
+            void Haptics.selectionAsync().catch(()=>{});
+          }
+          return {};
+        }
         if (message.type === 'drawingPreference') {
           const value = message.payload?.value;
           if (value !== 'free' && value !== 'right_angles') throw new Error('Réglage de tracé invalide.');

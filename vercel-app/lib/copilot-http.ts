@@ -29,7 +29,7 @@ export async function copilotRequest(request:Request,fileOnly=false) {
       await resolveFile(auth,scope,input);
       check(!request.signal.aborted,'NETWORK');
       const result=await runModel(auth.supabase,{task:'plan',lang:'fr',images:input.images!,
-        question:'', context:JSON.stringify({ductScan:true})});
+        question:'', context:JSON.stringify({ductScan:true,target:input.target})});
       check(result.scan,'MODEL');
       return NextResponse.json(result.scan,{headers});
     }

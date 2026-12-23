@@ -1,6 +1,10 @@
 export const tasks = ['summary','dictate','photo','visit','duplicates','verify','plan','delays','chat','reminder','search'] as const;
 export type Task = typeof tasks[number];
 export type Lang = 'fr' | 'en' | 'es';
+export type ScanTarget = 'walls' | 'networks' | 'structure';
+export function isScanTarget(value: unknown): value is ScanTarget {
+  return value === 'walls' || value === 'networks' || value === 'structure';
+}
 // Plan coordinates use the entire, unzoomed page, in percent from top left.
 export type PlanPin = { number: number; x: number; y: number; title: string; status: string; page?: number };
 export type SourceKind = 'reserve' | 'visit' | 'task' | 'plan' | 'document' | 'company';
@@ -27,6 +31,8 @@ export type Input = {
   history?: { role: 'user' | 'assistant'; text: string }[];
   reserveId?: string; visitId?: string; companyId?: string;
   ductScanRef?: string;
+  // Only for explicit snapping assistance. Omitting it keeps the HVAC scan.
+  target?: ScanTarget;
   planId?: string; documentId?: string; page?: number; assetId?: string; pageCount?: number;
   // JPEG data URLs only. One photograph for photo, before and after (in order)
   // for verify. One optional rendered page for plan/search. Never a URL to fetch.

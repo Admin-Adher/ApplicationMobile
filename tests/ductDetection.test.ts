@@ -39,3 +39,18 @@ it('rejects invalid widths and invalid or inconsistent installed ranges',()=>{
     expect(()=>readProgress({...emptyProgress(),elements:[{...line,...bad}]})).toThrow();
   }
 });
+
+it('accepts only fixed guide targets and binds them to the same authenticated plan scan',()=>{
+  expect(scan).not.toHaveProperty('target');
+  for(const target of ['walls','networks','structure']){
+    const input=scanInput('site','p','btmedia://one',{...shape,target});
+    expect(parseInput(input)).toMatchObject({planId:'p',ductScanRef:'btmedia://one',target});
+    expect(()=>parseInput({...input,ductScanRef:undefined,assetId:'other'})).toThrow();
+    expect(()=>parseInput({...input,question:'extra'})).toThrow();
+    expect(()=>parseInput(input,true)).toThrow();
+  }
+  for(const target of [null,'','ducts','__proto__',['walls'],{text:'walls'}]){
+    expect(()=>scanInput('site','p','btmedia://one',{...shape,target})).toThrow();
+    expect(()=>parseInput({...scan,target})).toThrow();
+  }
+});

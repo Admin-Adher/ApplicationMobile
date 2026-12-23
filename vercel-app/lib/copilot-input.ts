@@ -1,4 +1,4 @@
-import { tasks, type Failure, type Input } from '../../lib/copilot/contracts';
+import { isScanTarget, tasks, type Failure, type Input } from '../../lib/copilot/contracts';
 
 export class CopilotError extends Error {
   constructor(public code: Failure['code']) { super(code); }
@@ -57,6 +57,10 @@ export function parseInput(raw: unknown, fileOnly = false): Input {
   const task = tasks.find(t => t === raw.task) ?? (raw.task === 'catalog' ? 'catalog' : null);
   check(task);
   const input: Input = {task, lang:raw.lang, projectId:id(raw.projectId)};
+  if (raw.target !== undefined) {
+    check(!fileOnly && task==='plan' && raw.ductScanRef !== undefined && isScanTarget(raw.target),'INPUT');
+    input.target=raw.target;
+  }
   if (raw.conversation != null) {
     check(!fileOnly && task==='chat' && !raw.history && !raw.images && !raw.pages);
     input.conversation=conversation(raw.conversation);

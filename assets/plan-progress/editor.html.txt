@@ -1090,6 +1090,61 @@ body.aiming .integration-sync .toast button[data-undo]{display:none}
      has its own right column and must remain above the map hit surface. */
   .terrain-mode.is-adjusting #planView #planViewport{grid-area:2/1/3/2}
 }
+
+#aimOptions,#magnetBar{display:flex;align-items:center;justify-content:center;gap:4px;min-width:0}
+#aimOptions{max-width:640px;margin:auto;height:50px}
+#aimOptions #aimHint{flex:1;line-height:15px;height:46px;font-size:12px}
+#magnetBar{flex:none}
+#magnetBar[hidden],#magnetBar button[hidden],#magnetBadge[hidden],#aimOptions #aimHint[hidden],#magnetAssist[hidden]{display:none!important}
+#magnetBar button{display:inline-flex!important;justify-content:center;align-items:center;gap:4px;padding:0 6px;min-width:44px;min-height:44px;height:44px;border-radius:10px;font-size:12px;line-height:1.15;font-weight:650;border:1px solid #d5e0ed;color:#003582;background:#f4f7fc;white-space:nowrap;touch-action:manipulation}
+#magnetBar svg{width:19px;height:19px;flex:none}
+#magnetBar #magnetToggle[aria-pressed=true]{background:#003582;color:white;border-color:#003582}
+#magnetBar #magnetToggle[data-precise=true]{background:#50388c}
+#magnetBar #magnetClose,body.magnet-closing #aimActions #aimPlace:enabled{color:white;background:#067050;border-color:#067050}
+#magnetBar #magnetCycle{padding-inline:3px}
+#magnetBar #magnetFollow{background:#e2f5ef;color:#006446;border-color:#9dd6c0}
+#magnetBar:has(#magnetClose:not([hidden])):has(#magnetCycle:not([hidden])) #magnetToggle span{display:none}
+#drawingMessage:has(#magnetBar){flex-wrap:wrap}
+#drawingMessage #magnetBar{max-width:100%;margin-left:auto;flex-wrap:wrap}
+#drawingMessage #magnetBar button span{display:inline;color:inherit;font-size:inherit}
+#magnetDialog{max-height:calc(var(--app-height,100dvh) - 16px);overflow:auto;padding:0 14px 14px;overscroll-behavior:contain;color:#13294b}
+#magnetDialog header{position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;background:white;z-index:2}
+#magnetDialog h2{margin:0;font-size:19px}
+#magnetDialog p{font-size:13px;line-height:1.4;margin:8px 0 10px;color:#425570}
+#magnetDialog #magnetSource{color:#00634c;font-weight:600}
+#magnetDialog :is(button,select){min-height:44px}
+#magnetDialog select{width:100%;display:block;border:1px solid #cdd8e6;border-radius:9px;padding:0 6px;background:#f6f9fc;color:#003582;margin-top:3px;font-size:14px}
+#magnetDialog fieldset{margin:0;min-width:0;border:1px solid #d7e0ef;border-radius:12px;padding:5px 8px}
+#magnetDialog legend{font-weight:600;font-size:15px}
+#magnetTypes,.mag-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:6px}
+#magnetDialog label{font-size:13px;font-weight:550;min-width:0}
+#magnetTypes label{display:flex;align-items:center;gap:6px;min-height:44px;line-height:1.2}
+#magnetTypes input{width:18px;height:18px;flex:none;accent-color:#003582;margin:0}
+#magnetDialog summary{cursor:pointer;color:#003582;padding:12px 0;min-height:44px;font-weight:600;font-size:14px}
+#magnetAnalyze{width:100%;margin-top:8px}
+#magnetBadge{position:absolute;top:10px;left:11px;width:max-content;max-width:calc(50% - 34px);padding:3px 5px;text-align:center;border-radius:6px;color:white;background:#003582;line-height:14px;font-size:11px;font-weight:650;box-shadow:0 1px 5px #12233d40}
+.aim-right #magnetBadge{left:auto;right:11px}
+body.magnet-closing #aimReticle{filter:hue-rotate(121deg)}
+body.magnet-closing #magnetBadge{background:#067050}
+#draftLayer .mag-guide{stroke:#007b75;stroke-dasharray:6 4;vector-effect:non-scaling-stroke;stroke-width:1.5;pointer-events:none}
+#draftLayer .mag-target{stroke:#00865f;fill:#d7ffec55}
+#draftLayer .mag-lock{stroke:white;fill:#008458}
+#draftLayer .mag-ink{stroke:#117bbb;opacity:.63;stroke-width:3;vector-effect:non-scaling-stroke;pointer-events:none}
+@media(max-width:495px),(min-width:510px) and (max-height:500px){
+  #magnetBar:has(:is(#magnetFollow,#magnetCycle,#magnetClose):not([hidden]))+#aimHint{display:none}
+  #magnetBar:has(#magnetFollow:not([hidden])):has(#magnetClose:not([hidden])) #magnetToggle span{display:none}
+  #magnetBar{gap:3px}
+  #magnetBar button{padding-inline:4px}
+}
+@media(min-width:510px) and (max-height:500px){
+  #aimOptions{height:46px}
+  #aimOptions #aimHint{font-size:11px;line-height:14px}
+}
+#magnetDialog .mag-crop{display:flex;align-items:center;min-height:44px;gap:8px;line-height:1.35}
+#magnetCrop{width:18px;height:18px;flex:none;margin:0;accent-color:#003582}
+#draftLayer .mag-ai{stroke:#7b32ad;stroke-width:2.2;stroke-dasharray:6 3;opacity:.8;vector-effect:non-scaling-stroke;pointer-events:none}
+
+#magnetDialog .mag-controls button{border:1px solid #c8d8ec;background:#edf4ff;color:#003582;border-radius:8px;font-size:13px;font-weight:600;line-height:1.15;padding:2px 6px}
 </style>
 </head>
 <body class="terrain-mode" data-view="plan">
@@ -1154,7 +1209,14 @@ body.aiming .integration-sync .toast button[data-undo]{display:none}
               <button id="aimSkip" data-mep-unscaled hidden>Sans métrage</button>
               <button id="aimCancel" aria-label="Annuler le tracé"><i data-icon="close"></i></button>
             </div>
-            <div id="aimHint" role="status"></div>
+            <div id="aimOptions"><div id="magnetBar" hidden>
+              <button id="magnetToggle" aria-label="Aimant" aria-pressed="false" title="Activer ou désactiver l’aimant"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true"><path d="M4 3v10a8 8 0 0 0 16 0V3h-5v10a3 3 0 0 1-6 0V3zM4 8h5m6 0h5"/></svg><span>Aimant</span></button>
+              <button id="magnetSettings" aria-label="Réglages de l’aimant" title="Réglages de l’aimant" aria-haspopup="dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 7h3m6 0h11M2 17h11m6 0h3"/><circle cx="8" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg></button>
+              <button id="magnetCycle" hidden title="Changer de cible" aria-label="Changer de cible"></button>
+              <button id="magnetFollow" hidden title="Viser le prochain coude ou la prochaine jonction">Suivre</button>
+              <button id="magnetAccept" hidden>Poser ce point</button>
+              <button id="magnetClose" hidden title="Relier au départ et vérifier le tracé" aria-label="Fermer le tracé directement">Fermer</button>
+            </div><div id="aimHint" role="status"></div></div>
           </div>
           <div class="shape-options" id="shapeOptions" hidden></div>
           <div class="drawing-message" id="drawingMessage" role="status" hidden></div>
@@ -1231,6 +1293,25 @@ body.aiming .integration-sync .toast button[data-undo]{display:none}
 <dialog id="worksDialog" class="modal works-dialog" aria-labelledby="worksTitle"><div class="modal-top"><span class="eyebrow">OUVRAGES DU NIVEAU</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer la liste"><i data-icon="close"></i></button></div><h2 id="worksTitle">Rechercher un ouvrage</h2><p id="worksHelp"></p><label class="sr-only" for="workSearch">Rechercher un ouvrage</label><input id="workSearch" class="input" type="search" placeholder="Nom, repère, entreprise…" autocomplete="off"><div id="worksList" class="works-list"></div><p class="works-empty" id="worksEmpty" hidden>Aucun ouvrage trouvé. Essayez un autre mot.</p><button class="terrain-button full" data-close-dialog>Revenir au plan</button></dialog>
 <dialog id="detailsDialog" class="modal details-dialog" aria-label="Détails et contrôle de l’ouvrage"><div class="modal-top"><span class="eyebrow">FICHE DE L’OUVRAGE</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer les détails"><i data-icon="close"></i></button></div><div id="detailsContent"></div><button class="terrain-button full" data-close-dialog>Revenir au plan</button></dialog>
 <dialog id="helpDialog" class="modal"><div class="modal-top"><span class="eyebrow">BIENVENUE SUR LE TERRAIN</span><button class="icon-button" data-close-dialog aria-label="Fermer le guide"><i data-icon="close"></i></button></div><h2>Suivre les travaux sur plan</h2><p>Sur écran tactile, faites glisser le plan sous la croix. Pincez pour zoomer. Posez le départ, puis chaque point. Touchez la longueur pour saisir une cote, ou « Réglage fin » pour déplacer le viseur. La liste des points permet de corriger un repère avant de terminer.</p><div class="help-steps"><div><b>01</b><p><strong>Touchez votre ouvrage</strong><span>Glissez pour déplacer le plan. Touchez un repère ou choisissez un ouvrage dans la liste. Si plusieurs ouvrages sont proches, choisissez celui qui vous intéresse.</span></p></div><div><b>02</b><p><strong>Indiquez ce qui est fait</strong><span>À faire, En cours ou Terminé. L’action s’enregistre sur cet appareil ; « Annuler » permet de revenir en arrière. Le contrôle est accessible dans « Détails et contrôle ».</span></p></div><div><b>03</b><p><strong>Ajoutez ou corrigez un ouvrage</strong><span>Choisissez un équipement, un tracé ou une surface. Pour les ouvrages suivants, utilisez « Ajouter un ouvrage ». « Ajuster le tracé » corrige les points au doigt ou au centimètre. « Modifier » ouvre sa fiche. Les dimensions et les prix sont dépliables dans sa fiche ; les autres actions sont dans le menu ⋯.</span></p></div></div><div class="help-note"><strong>Réseaux et blocages MEP</strong><br>Dans la fiche, indiquez la discipline, le réseau, la zone et la base de quantité. Sur un cheminement, « Marquer une portion réalisée » demande un début et une fin au stylet ; le réalisé vient de leur longueur. Le pourcentage manuel est identifié lorsqu’il s’agit d’une estimation. Un point bloquant associe son emplacement, une photo et un responsable. Les quantités physiques MEP restent distinctes des montants financiers. Le menu propose la synthèse du chantier et les exports. La superposition de PDF est une comparaison visuelle locale et temporaire ; elle ne modifie jamais l’échelle ni les tracés.</div><div class="help-note">Les modifications sont enregistrées sur cet appareil puis synchronisées avec votre chantier. En cours démarre à 50 %, ajustable dans la fiche. Seuls les ouvrages Contrôlés alimentent le montant validé.</div><button class="button primary full" data-close-dialog>Explorer le plan<i data-icon="arrow"></i></button></dialog>
+<dialog id="magnetDialog" class="modal small" aria-labelledby="magnetTitle">
+  <header><h2 id="magnetTitle">Aimant du plan</h2><button class="button secondary" id="magnetDone">OK</button></header>
+  <div class="mag-controls">
+    <label>Mode<select id="magnetMode"><option value="off">Libre</option><option value="smart">Intelligent</option><option value="precise">Précision</option></select></label>
+    <label>Sensibilité<select id="magnetRange"><option value="6">Faible</option><option value="10">Normale</option><option value="16">Forte</option></select></label>
+  </div>
+  <p id="magnetHelp"></p>
+  <fieldset><legend>Accrochages</legend>
+    <div class="mag-controls"><button id="magnetAxes">Axes seuls</button><button id="magnetAll">Toutes les cibles</button></div>
+    <div id="magnetTypes"></div></fieldset>
+  <p id="magnetSource" role="status"></p>
+  <p>Les flèches et les longueurs saisies restent prioritaires. « Fermer » relie le dernier point au départ.</p>
+  <details id="magnetAssist"><summary>Assistance IA sur cette page</summary>
+    <p>L’analyse envoie l’image choisie à Cloudflare Workers AI et utilise le quota du chantier. Les suggestions violettes suivent les traits détectés. Vérifiez-les avant de poser un point.</p>
+    <label>Éléments recherchés<select id="magnetTarget"><option value="ducts">Gaines de ventilation</option><option value="walls">Murs</option><option value="networks">Réseaux techniques</option><option value="structure">Structure et autres éléments</option></select></label>
+    <label class="mag-crop"><input type="checkbox" id="magnetCrop">Zone visible uniquement (après zoom)</label>
+    <button id="magnetAnalyze" class="button secondary">Analyser la page</button><p id="magnetAI" role="status"></p>
+  </details>
+</dialog>
 <dialog id="aimLengthDialog" class="modal small" aria-labelledby="aimLengthTitle">
   <form id="aimLengthForm">
     <div class="modal-top"><span class="eyebrow">DIMENSION</span><button type="button" class="icon-button" data-close-dialog aria-label="Fermer"><i data-icon="close"></i></button></div>
@@ -1617,6 +1698,7 @@ function createAimPortion({ points, scale, getHits, setHits, hint, canFinish, fi
 M["aim.js"]=function(require,exports,module){"use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.TouchAim = void 0;
+const magnet_tools_js_1 = require("./magnet-tools.js");
 const aim_camera_js_1 = require("./aim-camera.js");
 const aim_geometry_js_1 = require("./aim-geometry.js");
 const geometry_js_1 = require("./geometry.js");
@@ -1667,6 +1749,7 @@ class TouchAim {
         $('aimAlign').onchange = () => {
             const value = $('aimAlign').value;
             this.onAlign(value);
+            this.magnet.release();
             this.move(this.target);
         };
         $('aimVariant').onchange = async (e) => {
@@ -1676,7 +1759,7 @@ class TouchAim {
         };
         $('aimEdit').onchange = e => this.edit(e.target.value === '' ? -1 : Number(e.target.value));
         $('aimPlace').onclick = () => this.place();
-        $('aimFinish').onclick = () => this.finish();
+        $('aimFinish').onclick = () => this.finish(false);
         $('aimUndo').onclick = () => this.undo();
         $('aimCancel').onclick = () => this.cancel();
         $('aimFine').onclick = () => this.fine($('aimNudges').hidden);
@@ -1686,6 +1769,7 @@ class TouchAim {
         $('aimLength').onclick = () => this.openLength();
         $('aimLengthForm').onsubmit = event => { event.preventDefault(); this.length(); };
     }
+    get magnet() { return this.drawing.magnet; }
     get points() { return this.portion ? this.portion.points() : this.drawing.points; }
     get scale() { return this.drawing.getScale(); }
     get full() { return this.points.length >= this.limit && this.index < 0; }
@@ -1704,6 +1788,7 @@ class TouchAim {
             }
             return;
         }
+        this.magnet?.release();
         this.active = active;
         document.body.classList.toggle('aiming', active);
         for (const id of ['aimHead', 'aimDock', 'aimPointCount'])
@@ -1748,12 +1833,13 @@ class TouchAim {
         $('aimFine').setAttribute('aria-expanded', String(show));
     }
     edit(index) {
+        this.magnet.release();
         this.index = index;
         this.target = this.points.at(index) || this.target;
         this.guide = '';
         this.paint();
     }
-    move(p) {
+    move(p, manual = false) {
         if (!this.active)
             return;
         const previous = this.before;
@@ -1766,7 +1852,9 @@ class TouchAim {
         if (this.portion)
             this.target = this.portion.project(p);
         else if (this.variant === 'rotated' && previous.length === 2) {
-            const q = (0, geometry_js_1.orientedRectangle)([...previous, p])[2];
+            const project = q => (0, geometry_js_1.orientedRectangle)([...previous, q])[2];
+            const selected = manual ? null : this.magnet.resolve(p, previous, this.px, project);
+            const q = project(selected || p);
             if (!this.inside(q))
                 return;
             this.target = q;
@@ -1774,8 +1862,10 @@ class TouchAim {
         }
         else {
             const align = this.variant === 'rectangle' ? 'off' : $('aimAlign').value;
-            const snap = (0, aim_geometry_js_1.snapAim)(previous, p, align, 6 * this.px, this.bounds);
-            this.target = snap.point;
+            const project = q => (0, aim_geometry_js_1.snapAim)(previous, q, align, 6 * this.px, this.bounds);
+            const hit = this.magnet.resolve(p, previous, this.px, align === 'square' ? q => project(q).point : null);
+            const snap = hit ? { point: hit, guide: '' } : project(p);
+            this.target = this.magnet.guide(snap.point, previous, this.px, align === 'auto' && !snap.guide);
             this.guide = snap.guide;
         }
         this.paint();
@@ -1806,7 +1896,8 @@ class TouchAim {
             this.target = next;
         }
         else if (this.portion || this.variant === 'rotated' && this.before.length === 2) {
-            this.move(p);
+            this.magnet.release();
+            this.move(p, true);
             return;
         }
         else {
@@ -1816,6 +1907,7 @@ class TouchAim {
             }
             this.target = p;
         }
+        this.magnet.release();
         this.guide = '';
         this.paint();
     }
@@ -1849,6 +1941,7 @@ class TouchAim {
             $('aimError').textContent = this.portion ? 'Cette longueur dépasse le cheminement.' : 'Cette longueur dépasse le bord du plan.';
             return;
         }
+        this.magnet.release();
         this.target = p;
         this.guide = 'Cote saisie';
         this.paint();
@@ -1868,8 +1961,11 @@ class TouchAim {
             return;
         const pts = this.points, n = pts.length, edit = this.index >= 0, full = this.full;
         const next = pts.slice();
-        if (edit)
+        if (edit) {
             next[this.index] = this.target;
+            if (this.mode === 'line' && (0, magnet_tools_js_1.isLoop)(pts))
+                (0, magnet_tools_js_1.linkEnds)(next, this.index);
+        }
         else if (!full && !same(this.target, pts.at(-1)))
             next.push(this.target);
         const measure = this.measure = this.preview(next);
@@ -1881,7 +1977,7 @@ class TouchAim {
         if (count.dataset.count !== String(n) || count.dataset.picking !== String(!!this.pick)) {
             count.dataset.picking = String(!!this.pick);
             count.dataset.count = String(n);
-            selector.replaceChildren(...(this.pick ? [] : [new Option(n ? n + ' point' + (n > 1 ? 's' : '') : 'Départ', '')]), ...pts.map((_, i) => new Option('Point ' + (i + 1), i)));
+            selector.replaceChildren(...(this.pick ? [] : [new Option(n ? n + ' point' + (n > 1 ? 's' : '') : 'Départ', '')]), ...(this.mode === 'line' && (0, magnet_tools_js_1.isLoop)(pts) ? pts.slice(0, -1) : pts).map((_, i) => new Option('Point ' + (i + 1), i)));
         }
         selector.disabled = !n;
         selector.value = edit ? String(this.index) : '';
@@ -1899,10 +1995,12 @@ class TouchAim {
         $('aimUndo').disabled = !n;
         $('aimUndo').setAttribute('aria-label', edit ? 'Annuler le déplacement' : 'Retirer le dernier point');
         $('aimPlace').disabled = full || (!edit && same(this.target, pts.at(-1)));
-        $('aimPlace').textContent = edit ? 'Replacer' : full ? 'Points posés' : n === 0 ? 'Poser le départ' : this.limit === n + 1 ? 'Poser la fin' : 'Poser le point';
+        if (this.magnet?.closing)
+            $('aimPartLabel').textContent = 'Fermeture';
+        $('aimPlace').textContent = this.magnet?.closing ? 'Fermer le tracé' : edit ? 'Replacer' : full ? 'Points posés' : n === 0 ? 'Poser le départ' : this.limit === n + 1 ? 'Poser la fin' : 'Poser le point';
         const ready = !edit && n >= this.minimum && (!this.portion || this.portion.canFinish());
         $('aimFinish').disabled = !ready;
-        $('aimFinish').textContent = this.portion ? 'Valider' : cal ? 'Échelle' : 'Terminer';
+        $('aimFinish').textContent = this.magnet?.closing && !area ? 'Garder ouvert' : this.portion ? 'Valider' : cal ? 'Échelle' : 'Terminer';
         let hint = full ? 'Vérifiez les points ou choisissez un point à corriger.' :
             edit ? 'Ajustez le point ' + (this.index + 1) + ' puis touchez « Replacer ».' :
                 !n ? 'Glissez le plan sous la croix pour viser le départ.' :
@@ -1915,7 +2013,7 @@ class TouchAim {
             hint = this.portion.hint() || hint;
         if (this.guide && !full)
             hint = this.guide + ' · ' + (pending ? 'Aperçu avant la pose du point.' : hint);
-        $('aimHint').textContent = hint;
+        $('aimHint').textContent = this.magnet?.closing ? 'Point de départ accroché. Vérifiez la fermeture.' : hint;
         $('aimTotalLabel').textContent += pending && n && !cal && !this.portion ? ' visé' : '';
     }
     redraw() {
@@ -1925,14 +2023,21 @@ class TouchAim {
         const tag = this.mode === 'area' && shape.length > 2 ? 'polygon' : 'polyline';
         const coords = shape.map(p => p.x + ',' + p.y).join(' ');
         const path = shape.length < 2 ? '' : '<' + tag + ' class="aim-path" points="' + coords + '" stroke-width="' + 2 * s + '" stroke-dasharray="' + 6 * s + ' ' + 3 * s + '"/>';
-        this.drawing.layer.innerHTML = path + (this.portion ? '' : pts.map((p, i) => '<circle class="draft-point" cx="' + p.x + '" cy="' + p.y + '" r="' + 4 * s + '" stroke-width="' + 1.5 * s + '" opacity="' + (i === this.index ? .35 : 1) + '"/>').join(''));
+        this.drawing.layer.innerHTML = path + (this.portion ? '' : pts.map((p, i) => '<circle class="draft-point" cx="' + p.x + '" cy="' + p.y + '" r="' + 4 * s + '" stroke-width="' + 1.5 * s + '" opacity="' + (i === this.index ? .35 : 1) + '"/>').join('')) + (this.magnet?.svg(s) || '');
     }
     place() {
         if (!this.active || this.full)
             return;
+        if (this.magnet.closing) {
+            void this.finish(true);
+            return;
+        }
         const pts = this.points.slice(), edit = this.index >= 0;
-        if (edit)
+        if (edit) {
             pts[this.index] = this.target;
+            if (this.mode === 'line' && (0, magnet_tools_js_1.isLoop)(this.points))
+                (0, magnet_tools_js_1.linkEnds)(pts, this.index);
+        }
         else
             pts.push(this.target);
         if (pts.length > 1000) {
@@ -1961,6 +2066,7 @@ class TouchAim {
         }
         else
             this.drawing.points = pts;
+        this.magnet.accepted(pts.at(-2), edit);
         this.index = -1;
         this.guide = '';
         if (edit)
@@ -1979,6 +2085,7 @@ class TouchAim {
         }
         if (!this.points.length)
             return;
+        this.magnet.release();
         const old = this.points.at(-1);
         if (this.portion)
             this.portion.undo();
@@ -2000,20 +2107,22 @@ class TouchAim {
         else
             this.onCancel();
     }
-    async finish() {
+    async finish(close = this.magnet.closing) {
         if (!this.active || this.pick || $('aimFinish').disabled)
             return;
         if (this.portion) {
             this.portion.finish();
             return;
         }
-        const points = this.points.map(p => ({ ...p }));
+        if (close && !this.magnet.closable)
+            return;
+        const points = (close ? (0, magnet_tools_js_1.closedShape)(this.variant, this.points) : this.points).map(p => ({ ...p }));
         if (this.mode === 'calibrate') {
             this.drawing.onCalibration(points);
             return;
         }
         const { shape } = (0, aim_geometry_js_1.aimPreview)(this.mode, this.variant, points, this.scale);
-        if (!this.full && !same(points.at(-1), this.target) && !(this.mode === 'area' && same(points[0], this.target))) {
+        if (!close && !this.full && !same(points.at(-1), this.target) && !(this.mode === 'area' && same(points[0], this.target))) {
             const retained = this.scale ? fmt((0, model_js_1.shapeQuantity)(this.mode, shape, this.scale), this.mode === 'area' ? 'm²' : 'm') : points.length + ' points';
             if (!await this.confirmAction('Terminer sans le point visé ?', '<p>Le point sous le viseur n’a pas été posé. Le tracé se terminera au dernier point validé.</p><p><strong>Mesure retenue · ' + retained + '</strong></p>', 'Terminer ici'))
                 return;
@@ -2063,6 +2172,7 @@ exports.TouchAim = TouchAim;
 };
 M["app.js"]=function(require,exports,module){"use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+const magnet_js_1 = require("./magnet.js");
 const rounds_js_1 = require("./rounds.js");
 const duct_summary_js_1 = require("./duct-summary.js");
 const duct_scan_js_1 = require("./duct-scan.js");
@@ -2462,6 +2572,7 @@ function updateMode(pointCount = drawing?.points.length || 0) {
     $('planPaper').classList.toggle('drawing', ['point', 'line', 'area', 'calibrate', 'focus'].includes(mode));
     $('planViewport').classList.toggle('pan-mode', mode === 'pan');
     aim?.sync(mode, variants[mode], !!pendingTool);
+    drawing.magnet?.sync(mode, variants[mode]);
     if (mode === 'mep-blocker' || mode === 'mep-portion') {
         $('shapeOptions').hidden = true;
         $('drawingMessage').hidden = true;
@@ -2477,8 +2588,10 @@ function updateMode(pointCount = drawing?.points.length || 0) {
     const instructions = { point: movingPin ? 'Touchez le nouvel emplacement.' : 'Touchez son emplacement sur le plan.', pan: 'Glissez pour déplacer le plan. Ctrl + molette pour zoomer.', line: variants.line === 'path' ? 'Placez le départ, les coudes et l’arrivée, puis « Terminer ».' : 'Placez le départ, puis l’arrivée du segment droit.', area: variants.area === 'rotated' ? 'Placez le départ du mur, sa direction, puis la largeur.' : variants.area === 'rectangle' ? 'Touchez deux coins opposés : le rectangle se ferme tout seul.' : 'Touchez les coins, puis « Terminer la surface ».', calibrate: 'Placez deux points aux extrémités d’une distance connue.', focus: 'Touchez deux coins opposés de la zone à agrandir.' };
     $('drawingMessage').hidden = mode === 'select';
     $('drawingMessage').innerHTML = mode === 'select' ? '' : `<span><strong>${editingTargetId ? 'Corriger le tracé' : { point: movingPin ? 'Déplacer le point' : '1 sur 2 · Où est l’équipement ?', line: 'Tracer un cheminement', area: 'Délimiter une surface', calibrate: 'Régler l’échelle', focus: 'Agrandir une zone', pan: 'Déplacer le plan' }[mode]}</strong> ${instructions[mode]}<small class="touch-plan-hint">Deux doigts pour déplacer et zoomer.</small></span>${mode === 'calibrate' && ['line', 'area'].includes(pendingTool) ? '<button data-mep-unscaled>Tracer sans métrage</button>' : ''}${['area', 'line'].includes(mode) ? '' : '<button data-cancel-drawing>Annuler</button>'}`;
-    if (!aim?.active && ['line', 'area', 'calibrate'].includes(mode))
+    if (!aim?.active && ['line', 'area', 'calibrate'].includes(mode)) {
         $('drawingMessage').insertAdjacentHTML('beforeend', '<button id="activateAim">Viseur</button>');
+        drawing.magnet?.mount(false);
+    }
     $('shapeOptions').hidden = !['area', 'line'].includes(mode);
     const options = mode === 'area' ? [['polygon', 'Contour'], ['rectangle', 'Rectangle'], ['rotated', 'Rect. orienté']] : [['segment', 'Segment'], ['path', 'Cheminement']];
     $('shapeOptions').innerHTML = ['area', 'line'].includes(mode) ? options.map(([value, label]) => `<button data-variant="${value}" aria-pressed="${variants[mode] === value}" class="${variants[mode] === value ? 'active' : ''}">${label}</button>`).join('') + (mode === 'line' && variants.line === 'path' ? `<div class="angle-options" role="group" aria-label="Direction du cheminement"><button data-angle="free" aria-pressed="${!rightAngles}">Libre</button><button data-angle="right_angles" aria-pressed="${rightAngles}">Équerre</button></div>` : '') : '';
@@ -2786,7 +2899,7 @@ $('precisionAim').onclick = () => {
             if (point) {
                 geometry.remember();
                 geometry.index = i;
-                geometry.points[i] = { ...point };
+                geometry.moveVertex(i, point);
                 geometry.inserting = false;
                 geometry.whole = false;
             }
@@ -2873,6 +2986,7 @@ function refreshAnnotations() {
 }
 const viewer = new pdf_viewer_js_1.PdfViewer({ canvas: $('pdfCanvas'), paper: $('planPaper'), viewport: $('planViewport'), overlay: $('planOverlay'), loading: $('planLoading'), onPageSize: () => { }, onViewChange: () => { refreshAnnotations(); drawing.paint(); geometry.paint(); mep?.paintPortion(); layers?.render(); updateZoom(); }, onError: error => { $('planError').textContent = `Le plan n’a pas pu être affiché. ${error.message || ''}`; $('planError').hidden = false; } });
 (0, duct_scan_js_1.installDuctScan)({
+    onAxes: (scan, items) => magnet.addAI(scan, items, 'ducts'),
     getState: () => state, getPdf: () => currentPdf, record, toast,
     isBusy: () => !!(saving || unconfirmed || closing || pendingNote || pendingQuantity() || drawing.isDrawing() || geometry.active || mep?.placing || movingPin),
     calibrate: () => { setView('plan'); setTool('calibrate'); },
@@ -2895,6 +3009,10 @@ aim = new aim_js_1.TouchAim({ viewer, drawing, toast, confirmAction, getPortion:
     }
 });
 drawing.aim = aim;
+const magnet = drawing.magnet = new magnet_js_1.Magnet({ viewer, drawing, toast,
+    getWorks: () => (0, model_js_1.currentElements)(state, state.currentDoc, state.currentPage, filter)
+        .filter(el => el.id !== adjustingId && el.id !== editingTargetId && (!mep?.matches || mep.matches(el)))
+});
 (0, plan_navigation_js_1.attachPlanNavigation)({ viewport: $('planViewport'), overlay: $('planOverlay'), viewer, getMode: () => mode, getTerrain: () => true, onChange: updateZoom });
 function updateSimplePrice() {
     const data = dimensionForm.element();
@@ -2940,6 +3058,8 @@ async function openDocument(loaded = null) {
         doc().pages = pdf.numPages;
         state.currentPage = Math.min(state.currentPage, pdf.numPages);
         await viewer.setDocument(pdf, state.currentPage);
+        if (id === loadId)
+            magnet.prepare();
         if (doc().viewRegion)
             await viewer.focus(doc().viewRegion);
         if (previous && previous !== pdf)
@@ -2974,6 +3094,7 @@ async function setPage(page) {
     render();
     $('planError').hidden = true;
     await viewer.setPage(state.currentPage);
+    magnet.prepare();
     updateZoom();
 }
 async function changeVariant(value) {
@@ -3083,6 +3204,7 @@ document.addEventListener('click', async (event) => {
     }
     if (button.dataset.angle) {
         rightAngles = button.dataset.angle === 'right_angles';
+        magnet.release();
         drawing.hover = null;
         render();
         void (0, bridge_js_1.request)('drawingPreference', { value: button.dataset.angle }).catch(() => toast('Réglage conservé pour cet écran uniquement.'));
@@ -3093,6 +3215,7 @@ document.addEventListener('click', async (event) => {
         return;
     }
     if (button.id === 'activateAim') {
+        magnet.release();
         aim.enabled = true;
         drawing.hover = null;
         updateMode();
@@ -3405,8 +3528,15 @@ for (const dialog of document.querySelectorAll('dialog')) {
 document.addEventListener('keydown', event => {
     if (event.target.matches('input,textarea,select') || document.querySelector('dialog[open]'))
         return;
+    if (event.key === 'Enter' && event.target.closest('button'))
+        return;
     if (aim.active) {
         aim.key(event);
+        return;
+    }
+    if (event.key === 'Enter' && magnet.manual && magnet.hit) {
+        event.preventDefault();
+        drawing.commit(magnet.hit.point);
         return;
     }
     if (mep?.placing) {
@@ -3889,6 +4019,7 @@ function dimensionCaption(element) {
 M["drawing.js"]=function(require,exports,module){"use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.DrawingController = void 0;
+const magnet_tools_js_1 = require("./magnet-tools.js");
 const model_js_1 = require("./model.js");
 const geometry_js_1 = require("./geometry.js");
 class DrawingController {
@@ -3899,10 +4030,17 @@ class DrawingController {
         this.invalid = false;
         overlay.addEventListener('pointermove', event => { if (!this.isDrawing() || this.aim?.active)
             return; this.hover = this.position(event); this.paint(); });
-        overlay.addEventListener('pointerleave', () => { if (this.isDrawing() && !this.aim?.active) {
-            this.hover = null;
-            this.paint();
-        } });
+        overlay.addEventListener('pointerleave', () => {
+            if (this.isDrawing() && !this.aim?.active && !this.magnet?.manual) {
+                this.hover = null;
+                if (this.magnet) {
+                    this.magnet.hit = null;
+                    this.magnet.guides = [];
+                    this.magnet.live();
+                }
+                this.paint();
+            }
+        });
         overlay.addEventListener('dblclick', event => { if (!this.aim?.active && this.canFinish()) {
             event.preventDefault();
             this.finish();
@@ -3910,6 +4048,11 @@ class DrawingController {
     }
     isDrawing() { return ['point', 'line', 'area', 'calibrate', 'focus'].includes(this.getMode()); }
     canFinish() { return (this.getMode() === 'area' && this.getVariant() === 'polygon') || (this.getMode() === 'line' && this.getVariant() === 'path'); }
+    fitsAngle(points, p) {
+        if (!this.getRightAngles() || points.length < 2)
+            return true;
+        return (0, geometry_js_1.distance)((0, geometry_js_1.orthogonalPoint)(points, p), p) < 1e-6;
+    }
     position(event) {
         const point = this.overlay.createSVGPoint();
         point.x = event.clientX;
@@ -3917,37 +4060,61 @@ class DrawingController {
         const local = point.matrixTransform(this.overlay.getScreenCTM().inverse());
         const box = this.overlay.viewBox.baseVal;
         const result = { x: Math.max(0, Math.min(box.width, local.x)), y: Math.max(0, Math.min(box.height, local.y)) };
-        if (this.getMode() === 'line' && this.getVariant() === 'path' && this.getRightAngles() && this.points.length) {
+        const square = this.getMode() === 'line' && this.getVariant() === 'path' && this.getRightAngles() && this.points.length;
+        const rotated = this.getVariant() === 'rotated' && this.points.length === 2;
+        if (this.magnet?.active) {
+            const px = 1000 / Math.max(1, this.overlay.getBoundingClientRect().width);
+            const hit = this.magnet.resolve(result, this.points, px, square ? q => (0, geometry_js_1.orthogonalPoint)(this.points, q) :
+                rotated ? q => (0, geometry_js_1.orientedRectangle)([...this.points, q])[2] : null);
+            if (hit || !square)
+                return this.magnet.guide(hit || result, this.points, px, !square && !rotated);
+        }
+        if (square) {
             const adjusted = (0, geometry_js_1.orthogonalPoint)(this.points, result);
             if (adjusted.x >= 0 && adjusted.x <= box.width && adjusted.y >= 0 && adjusted.y <= box.height)
-                return adjusted;
+                return this.magnet?.guide(adjusted, this.points, 1000 / Math.max(1, this.overlay.getBoundingClientRect().width), false) || adjusted;
         }
         return result;
     }
     pixelDistance(a, b) { return Math.hypot(a.x - b.x, a.y - b.y) * this.overlay.getBoundingClientRect().width / 1000; }
-    clear() { this.points = []; this.hover = null; this.invalid = false; this.layer.innerHTML = ''; this.onPoints(0); this.onPreview?.(); }
-    removeLast() { this.points.pop(); this.hover = null; this.invalid = false; this.onPoints(this.points.length); this.paint(); }
+    clear() { this.magnet?.release(); this.points = []; this.hover = null; this.invalid = false; this.layer.innerHTML = ''; this.onPoints(0); this.onPreview?.(); }
+    removeLast() { this.magnet?.release(); this.points.pop(); this.hover = null; this.invalid = false; this.onPoints(this.points.length); this.paint(); }
     rectangle(points) { const [a, b] = points; return [{ x: a.x, y: a.y }, { x: b.x, y: a.y }, { x: b.x, y: b.y }, { x: a.x, y: b.y }]; }
     click(event) {
         const mode = this.getMode();
         if (!this.isDrawing() || event.detail > 1)
             return;
-        const point = this.position(event);
+        this.commit(this.position(event));
+    }
+    commit(point) {
+        const mode = this.getMode();
+        if (!this.isDrawing())
+            return;
+        if (this.magnet?.closing) {
+            this.finish(true);
+            return;
+        }
         if (mode === 'point') {
             this.points = [point];
             this.paint();
             this.onGeometry('point', this.points.slice());
             return;
         }
-        if (mode === 'area' && this.getVariant() === 'polygon' && this.points.length && this.pixelDistance(point, this.points[0]) <= 16) {
+        if (mode === 'area' && this.getVariant() === 'polygon' && this.points.length && this.pixelDistance(point, this.points[0]) <= (this.magnet ? 0.001 : 16)) {
             if (this.points.length >= 3)
                 this.finish();
             else if (this.points.length > 1)
                 this.onError('Ajoutez un troisième sommet avant de fermer le contour.');
             return;
         }
-        if (this.points.length && this.pixelDistance(point, this.points.at(-1)) < 2)
+        if (this.points.length && (this.magnet?.manual ? (0, geometry_js_1.distance)(point, this.points.at(-1)) < 1e-7 : this.pixelDistance(point, this.points.at(-1)) < 2))
             return;
+        if (this.points.length >= 1000) {
+            this.onError('Limite de 1 000 points atteinte.');
+            return;
+        }
+        this.magnet?.accepted(this.points.at(-1), false);
+        this.hover = null;
         this.points.push(point);
         this.invalid = false;
         this.onPoints(this.points.length);
@@ -3978,22 +4145,23 @@ class DrawingController {
             this.onGeometry('area', points);
         }
     }
-    finish() {
+    finish(close = false) {
         const mode = this.getMode();
         if (!this.canFinish() || this.points.length < (mode === 'area' ? 3 : 2))
             return;
-        const problem = (0, geometry_js_1.geometryProblem)(mode, this.points);
+        const points = close ? (0, magnet_tools_js_1.closedShape)(this.getVariant(), this.points) : this.points.slice();
+        const problem = (0, geometry_js_1.geometryProblem)(mode, points);
         if (problem) {
             this.invalid = true;
             this.paint();
             this.onError(problem);
             return;
         }
-        if ((0, model_js_1.shapeQuantity)(mode, this.points, this.getScale() || (this.getAllowUnscaled() ? 1 : 0)) < .001) {
+        if ((0, model_js_1.shapeQuantity)(mode, points, this.getScale() || (this.getAllowUnscaled() ? 1 : 0)) < .001) {
             this.onError('Le tracé est trop petit pour être mesuré.');
             return;
         }
-        this.onGeometry(mode, this.points.slice());
+        this.onGeometry(mode, points);
     }
     paint() {
         if (this.aim?.active) {
@@ -4025,11 +4193,11 @@ class DrawingController {
             const q = (0, model_js_1.shapeQuantity)(mode, points, this.getScale()), p = points.at(-1);
             label = `<text class="draft-distance" x="${p.x + 12 * scale}" y="${p.y - 12 * scale}" style="font-size:${12 * scale}px;stroke-width:${4 * scale}px">${(0, model_js_1.num)(q, 2)} ${mode === 'line' ? 'm' : 'm²'}</text>`;
         }
-        if (mode === 'area' && this.getVariant() === 'polygon' && this.points.length >= 3) {
+        if (!this.magnet && mode === 'area' && this.getVariant() === 'polygon' && this.points.length >= 3) {
             const p = this.points[0];
             firstTarget = `<circle class="close-target" cx="${p.x}" cy="${p.y}" r="${15 * scale}" stroke-width="${2 * scale}"/><text class="close-target-label" x="${p.x + 21 * scale}" y="${p.y - 14 * scale}" style="font-size:${11 * scale}px;stroke-width:${4 * scale}px">Fermer ici</text>`;
         }
-        this.layer.innerHTML = `<g ${this.invalid ? 'class="invalid-draft"' : ''}>${shape}${this.points.map(p => `<circle class="draft-point" cx="${p.x}" cy="${p.y}" r="${4 * scale}" stroke-width="${1.5 * scale}"/>`).join('')}${firstTarget}${label}</g>`;
+        this.layer.innerHTML = `<g ${this.invalid ? 'class="invalid-draft"' : ''}>${shape}${this.points.map(p => `<circle class="draft-point" cx="${p.x}" cy="${p.y}" r="${4 * scale}" stroke-width="${1.5 * scale}"/>`).join('')}${firstTarget}${label}${this.magnet?.svg(scale) || ''}</g>`;
         this.onPreview?.();
     }
 }
@@ -4155,6 +4323,8 @@ function refineDucts(result, canvas) {
 };
 M["duct-scan.js"]=function(require,exports,module){"use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.magnetScan = magnetScan;
+exports.magnetFailure = magnetFailure;
 exports.installDuctScan = installDuctScan;
 const duct_refine_js_1 = require("./duct-refine.js");
 const bridge_js_1 = require("./bridge.js");
@@ -4243,13 +4413,17 @@ async function renderSheet(scan) {
     scan.ratio = height / width;
     if (!Number.isFinite(scan.ratio) || scan.ratio <= 0 || scan.ratio > 100)
         throw Error('Format de page incompatible.');
-    const viewport = page.getViewport({ scale: 1600 / Math.max(width, height) });
+    const region = scan.region || { x: 0, y: 0, w: 1000, h: 1000 * scan.ratio };
+    const factor = 1600 / Math.max(region.w, region.h);
+    const viewport = page.getViewport({ scale: factor * 1000 / width });
+    scan.ratio = region.h / region.w;
     const canvas = scan.canvas = document.createElement('canvas');
-    canvas.width = Math.round(viewport.width);
-    canvas.height = Math.round(viewport.height);
+    canvas.width = Math.max(1, Math.round(region.w * factor));
+    canvas.height = Math.max(1, Math.round(region.h * factor));
     const canvasContext = canvas.getContext('2d', { alpha: false });
     scan.task = page.render({ canvasContext, viewport, background: '#fff',
-        transform: [canvas.width / viewport.width, 0, 0, canvas.height / viewport.height, 0, 0] });
+        transform: [canvas.width / (region.w * factor), 0, 0, canvas.height / (region.h * factor),
+            -region.x * canvas.width / region.w, -region.y * canvas.height / region.h] });
     await scan.task.promise;
     scan.task = null;
     if (scan.disposed)
@@ -4437,7 +4611,22 @@ function buildElements(state, scan, chosen, lotId) {
             dimensions: { profile: 'rect', displayUnit: 'cm', widthM, heightM: null, thicknessM: null } };
     });
 }
-function installDuctScan({ getState, getPdf, isBusy, toast, record, calibrate, onAdded }) {
+async function magnetScan(scan, target) {
+    const image = await renderSheet(scan);
+    if (scan.disposed)
+        return [];
+    const result = await (0, bridge_js_1.request)('detectDucts', { page: scan.page, pageCount: scan.pdf.numPages, image,
+        ...(target === 'ducts' ? {} : { target }) });
+    if (scan.disposed)
+        return [];
+    const items = proposals(target === 'ducts' ? (0, duct_refine_js_1.refineDucts)(result, scan.canvas) : result, scan, { elements: [] }).items;
+    if (!scan.region)
+        return items;
+    const { x, y, w } = scan.region;
+    return items.map(({ points }) => ({ points: points.map(p => ({ x: x + p.x * w / 1000, y: y + p.y * w / 1000 })) }));
+}
+function magnetFailure(error) { return failures[error?.code] || failures[error?.message] || failures.UNAVAILABLE; }
+function installDuctScan({ onAxes, getState, getPdf, isBusy, toast, record, calibrate, onAdded }) {
     const dialog = document.getElementById('ductScanDialog'), button = document.getElementById('detectDucts');
     const allowed = () => !!bridge_js_1.boot.permissions.edit && bridge_js_1.boot.groups.length > 0;
     button.hidden = !allowed();
@@ -4514,6 +4703,7 @@ function installDuctScan({ getState, getPdf, isBusy, toast, record, calibrate, o
             if (!valid(scan))
                 return;
             const data = proposals((0, duct_refine_js_1.refineDucts)(result, scan.canvas), scan, getState());
+            onAxes?.(scan, data.items);
             if (data.items.length)
                 review(dialog, scan, data, (...args) => apply(scan, ...args));
             else if (data.duplicates)
@@ -4757,6 +4947,7 @@ async function exportWorkbook(state) {
 M["geometry-editor.js"]=function(require,exports,module){"use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.GeometryEditor = void 0;
+const magnet_tools_js_1 = require("./magnet-tools.js");
 const geometry_js_1 = require("./geometry.js");
 const model_js_1 = require("./model.js");
 class GeometryEditor {
@@ -4781,7 +4972,7 @@ class GeometryEditor {
                 if (!scale)
                     return;
                 this.remember();
-                this.points = (0, geometry_js_1.translatePoints)(this.points, this.index, x * Number(root.querySelector('#precisionStep').value) / 100 / scale, y * Number(root.querySelector('#precisionStep').value) / 100 / scale, this.bounds(), this.whole);
+                this.points = this.translate(this.points, this.index, x * Number(root.querySelector('#precisionStep').value) / 100 / scale, y * Number(root.querySelector('#precisionStep').value) / 100 / scale, this.bounds(), this.whole);
                 this.paint();
             }
             if (button.hasAttribute('data-precision-whole')) {
@@ -4794,14 +4985,8 @@ class GeometryEditor {
                 this.whole = false;
                 this.paint();
             }
-            if (button.hasAttribute('data-precision-remove')) {
-                if (this.points.length <= (this.kind === 'area' ? 3 : 2))
-                    return;
-                this.remember();
-                this.points.splice(this.index, 1);
-                this.index = Math.min(this.index, this.points.length - 1);
-                this.paint();
-            }
+            if (button.hasAttribute('data-precision-remove'))
+                this.removeVertex();
             if (button.hasAttribute('data-precision-undo')) {
                 const previous = this.history.pop();
                 if (previous) {
@@ -4849,7 +5034,7 @@ class GeometryEditor {
                 this.remember();
                 d.remembered = true;
             }
-            this.points = (0, geometry_js_1.translatePoints)(d.points, this.index, position.x - d.start.x, position.y - d.start.y, this.bounds(), this.whole);
+            this.points = this.translate(d.points, this.index, position.x - d.start.x, position.y - d.start.y, this.bounds(), this.whole);
             this.paint();
             this.magnify(event);
             event.preventDefault();
@@ -4878,6 +5063,35 @@ class GeometryEditor {
     }
     bounds() { const b = this.overlay.viewBox.baseVal; return { width: b.width, height: b.height }; }
     position(event) { const p = this.overlay.createSVGPoint(); p.x = event.clientX; p.y = event.clientY; return p.matrixTransform(this.overlay.getScreenCTM().inverse()); }
+    get loop() { return this.kind === 'line' && (0, magnet_tools_js_1.isLoop)(this.points); }
+    moveVertex(index, p) {
+        const linked = this.loop;
+        this.points[index] = { ...p };
+        if (linked)
+            (0, magnet_tools_js_1.linkEnds)(this.points, index);
+    }
+    translate(points, index, dx, dy, bounds, whole) {
+        const result = (0, geometry_js_1.translatePoints)(points, index, dx, dy, bounds, whole);
+        if (!whole && this.kind === 'line' && (0, magnet_tools_js_1.isLoop)(points))
+            (0, magnet_tools_js_1.linkEnds)(result, index);
+        return result;
+    }
+    removeVertex() {
+        const closed = this.loop;
+        if (this.points.length <= (closed ? 4 : this.kind === 'area' ? 3 : 2))
+            return;
+        this.remember();
+        if (closed) {
+            this.points.pop();
+            if (this.index === this.points.length)
+                this.index = 0;
+        }
+        this.points.splice(this.index, 1);
+        this.index = Math.min(this.index, this.points.length - 1);
+        if (closed)
+            this.points.push({ ...this.points[0] });
+        this.paint();
+    }
     remember() { this.history.push(this.points.map(p => ({ ...p }))); if (this.history.length > 30)
         this.history.shift(); }
     start(element) { this.kind = element.kind; this.points = element.points.map(p => ({ ...p })); this.original = this.points.map(p => ({ ...p })); this.index = 0; this.active = true; this.whole = false; this.inserting = false; this.history = []; this.root.hidden = false; this.toolbar.hidden = false; this.root.querySelector('#precisionSettings').hidden = true; this.root.querySelector('[data-precision-settings]').setAttribute('aria-expanded', 'false'); this.toolbar.querySelector('#precisionWorkName').textContent = element.name; this.paint(); }
@@ -4933,10 +5147,11 @@ class GeometryEditor {
         const s = 1000 / Math.max(1, this.overlay.getBoundingClientRect().width), coords = this.points.map(p => `${p.x},${p.y}`).join(' ');
         const tag = this.kind === 'area' ? 'polygon' : 'polyline';
         const shape = this.kind === 'point' ? '' : `<${tag} class="precision-shape ${this.kind === 'line' ? 'precision-line' : ''}" points="${coords}" stroke-width="${2 * s}"/>`;
-        this.layer.innerHTML = shape + this.points.map((p, i) => `<g data-vertex="${i}" tabindex="0" role="button" aria-label="Ajuster le point ${i + 1}" aria-pressed="${i === this.index}"><circle cx="${p.x}" cy="${p.y}" r="${22 * s}" fill="transparent"/><circle class="precision-handle ${i === this.index ? 'chosen' : ''}" cx="${p.x}" cy="${p.y}" r="${(i === this.index ? 10 : 7) * s}" stroke-width="${2 * s}"/><text class="precision-number" x="${p.x}" y="${p.y}" style="font-size:${11 * s}px">${i + 1}</text></g>`).join('');
+        this.layer.innerHTML = shape + (this.loop ? this.points.slice(0, -1) : this.points).map((p, i) => `<g data-vertex="${i}" tabindex="0" role="button" aria-label="Ajuster le point ${i + 1}" aria-pressed="${i === this.index}"><circle cx="${p.x}" cy="${p.y}" r="${22 * s}" fill="transparent"/><circle class="precision-handle ${i === this.index ? 'chosen' : ''}" cx="${p.x}" cy="${p.y}" r="${(i === this.index ? 10 : 7) * s}" stroke-width="${2 * s}"/><text class="precision-number" x="${p.x}" y="${p.y}" style="font-size:${11 * s}px">${i + 1}</text></g>`).join('');
         const select = this.root.querySelector('#precisionPoint');
-        if (select.options.length !== this.points.length)
-            select.innerHTML = this.points.map((_, i) => `<option value="${i}">Point ${i + 1} / ${this.points.length}</option>`).join('');
+        const handles = this.loop ? this.points.slice(0, -1) : this.points;
+        if (select.options.length !== handles.length)
+            select.innerHTML = handles.map((_, i) => `<option value="${i}">Point ${i + 1} / ${handles.length}</option>`).join('');
         select.value = String(this.index);
         const scale = this.getScale(), unit = this.kind === 'point' ? 'u' : this.kind === 'area' ? 'm²' : 'm';
         this.root.querySelector('#precisionMeasure').textContent = `Avant ${(0, model_js_1.num)((0, model_js_1.shapeQuantity)(this.kind, this.original, scale), 3)} ${unit} → Après ${(0, model_js_1.num)((0, model_js_1.shapeQuantity)(this.kind, this.points, scale), 3)} ${unit}`;
@@ -4946,7 +5161,7 @@ class GeometryEditor {
         this.root.querySelector('[data-precision-add]').setAttribute('aria-pressed', String(this.inserting));
         this.root.querySelector('[data-precision-add]').hidden = this.kind === 'point';
         this.root.querySelector('[data-precision-remove]').hidden = this.kind === 'point';
-        this.root.querySelector('[data-precision-remove]').disabled = this.points.length <= (this.kind === 'area' ? 3 : 2);
+        this.root.querySelector('[data-precision-remove]').disabled = this.points.length <= (this.loop ? 4 : this.kind === 'area' ? 3 : 2);
         this.root.querySelector('[data-precision-undo]').disabled = !this.history.length;
         this.onPreview?.(this.points);
     }
@@ -5133,6 +5348,1304 @@ function icon(name) {
 function fillIcons(root = document) {
     root.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });
 }
+
+};
+M["magnet-geometry.js"]=function(require,exports,module){"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.buildMagnet = buildMagnet;
+const geometry_js_1 = require("./geometry.js");
+const EPS = 1e-7;
+const finite = p => Number.isFinite(p?.x) && Number.isFinite(p?.y);
+const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+const at = (l, t) => ({ x: l.a.x + l.ux * t, y: l.a.y + l.uy * t });
+const along = (l, p) => (p.x - l.a.x) * l.ux + (p.y - l.a.y) * l.uy;
+const normal = (l, p) => (p.y - l.a.y) * l.ux - (p.x - l.a.x) * l.uy;
+const clamp = (v, n) => Math.max(0, Math.min(v, n));
+function segment(a, b, kind) {
+    const n = (0, geometry_js_1.distance)(a, b);
+    return { a, b, kind, n, ux: n ? (b.x - a.x) / n : 0, uy: n ? (b.y - a.y) / n : 0, mid: mid(a, b) };
+}
+function clip(input, width, height) {
+    const a = input?.a, b = input?.b;
+    if (!finite(a) || !finite(b))
+        return null;
+    const kind = ['ai', 'work', 'axis'].includes(input.kind) ? input.kind : 'line';
+    let lo = 0, hi = 1;
+    for (const [key, max] of [['x', width], ['y', height]]) {
+        const value = a[key], d = b[key] - value;
+        if (!Number.isFinite(d))
+            return null;
+        if (!d) {
+            if (value < 0 || value > max)
+                return null;
+            continue;
+        }
+        const t = -value / d, u = (max - value) / d;
+        lo = Math.max(lo, Math.min(t, u));
+        hi = Math.min(hi, Math.max(t, u));
+        if (lo > hi)
+            return null;
+    }
+    const pos = t => ({ x: clamp(t === 1 ? b.x : a.x + t * (b.x - a.x), width), y: clamp(t === 1 ? b.y : a.y + t * (b.y - a.y), height) });
+    const line = segment(pos(lo), pos(hi), kind);
+    if (line.n < EPS && !(kind === 'work' && (0, geometry_js_1.distance)(a, b) < EPS))
+        return null;
+    if (kind === 'line' && input.raster) {
+        line.raster = true;
+        line.inkWidth = Number.isFinite(input.inkWidth) ? input.inkWidth : 0;
+    }
+    return line;
+}
+function crossing(a, b, tolerance = EPS) {
+    const det = a.ux * b.uy - a.uy * b.ux;
+    if (Math.abs(det) < EPS)
+        return null;
+    const t = normal(b, a.a) / det, u = -normal(a, b.a) / det;
+    if (t < -tolerance || t > a.n + tolerance || u < -tolerance || u > b.n + tolerance)
+        return null;
+    return at(a, tolerance === EPS ? clamp(t, a.n) : t);
+}
+function joinScanCorners(lines, width, height) {
+    const scans = lines.filter(l => l.raster);
+    if (!scans.length)
+        return;
+    const index = indexLines(scans, width, height), fixes = new Map(), maxGap = 8;
+    const limit = (l, other) => Math.min(l.n * .4, maxGap, Math.max(2.8, 2 + (l.inkWidth + other.inkWidth) / 2));
+    for (const l of scans)
+        for (const p of [l.a, l.b]) {
+            index.near(p, maxGap * 2, r => {
+                if (r === l || Math.abs(l.ux * r.uy - l.uy * r.ux) < .6)
+                    return;
+                const q = crossing(l, r, maxGap);
+                if (!q || q.x < 0 || q.x > width || q.y < 0 || q.y > height)
+                    return;
+                const d = p === l.a ? -along(l, q) : along(l, q) - l.n;
+                if (d <= EPS || d > limit(l, r))
+                    return;
+                const t = along(r, q), e = Math.max(0, -t, t - r.n);
+                if (e > limit(r, l))
+                    return;
+                const partner = e > EPS ? (t < 0 ? r.a : r.b) : null;
+                if (!fixes.has(p) || d + e < fixes.get(p).cost)
+                    fixes.set(p, { cost: d + e, q, partner });
+            }, 64);
+        }
+    function corrected(p) {
+        const fix = fixes.get(p);
+        return fix && (!fix.partner || fixes.get(fix.partner)?.partner === p) ? fix.q : p;
+    }
+    for (const l of scans)
+        Object.assign(l, segment(corrected(l.a), corrected(l.b), l.kind));
+}
+function pairCost(l, r) {
+    const cos = Math.abs(l.ux * r.ux + l.uy * r.uy);
+    if (cos < .99965)
+        return Infinity;
+    const gap = Math.abs(normal(l, r.mid));
+    if (gap < .8 || gap > 40 || gap * 2.75 > Math.min(l.n, r.n))
+        return Infinity;
+    const skew = Math.abs(l.ux * r.uy - l.uy * r.ux) * r.n;
+    if (skew > gap * .18)
+        return Infinity;
+    const left = along(l, r.mid) - .5 * cos * r.n, right = left + cos * r.n - l.n;
+    if (l.n + Math.min(right, 0) - Math.max(left, 0) < gap * 2.75)
+        return Infinity;
+    if ((l.joined || r.joined) && (l.joined && r.joined || Math.max(Math.abs(left), Math.abs(right)) > .35))
+        return Infinity;
+    const error = Math.max(mismatch(left, gap), mismatch(right, gap));
+    return error > Math.max(.35, gap * .22) ? Infinity : gap + 2 * error + skew + .1 * Math.abs(right - left);
+}
+const mismatch = (d, gap) => Math.min(Math.abs(d), Math.abs(Math.abs(d) - gap));
+function splitEdges(raw) {
+    const cells = new Map(), joined = [];
+    for (const l of raw) {
+        if (l.kind !== 'line' || l.raster || l.n < 20)
+            continue;
+        for (const p of [l.a, l.b]) {
+            const key = Math.floor(p.x / 2.5) + 512 * Math.floor(p.y / 2.5);
+            for (let i = -1; i <= 1; i++)
+                for (let j = -1; j <= 1; j++) {
+                    const group = cells.get(key + i + 512 * j);
+                    if (!group || group.length > 12)
+                        continue;
+                    for (const { edge: r, end } of group) {
+                        const gap = (0, geometry_js_1.distance)(p, end);
+                        if (gap < EPS || gap > Math.min(2.5, .08 * l.n, .08 * r.n))
+                            continue;
+                        if (Math.abs(normal(l, r.a)) > .01 || Math.abs(normal(l, r.b)) > .01)
+                            continue;
+                        const a = p === l.a ? l.b : l.a, b = end === r.a ? r.b : r.a;
+                        if ((0, geometry_js_1.distance)(a, b) >= l.n + r.n + gap - .01)
+                            joined.push({ ...segment(a, b, 'line'), joined: true });
+                    }
+                }
+            if (!cells.has(key))
+                cells.set(key, []);
+            cells.get(key).push({ edge: l, end: p });
+        }
+    }
+    return joined;
+}
+function inferAxes(raw) {
+    const cells = new Map(), edges = [];
+    function consider(l, r, cost) {
+        if (cost < l.best) {
+            l.second = l.best;
+            l.best = cost;
+            l.partner = r;
+        }
+        else if (cost < l.second)
+            l.second = cost;
+    }
+    for (const line of raw.concat(splitEdges(raw))) {
+        if (line.kind !== 'line' || line.n < 9)
+            continue;
+        const edge = { line, best: Infinity, second: Infinity, partner: null };
+        const x = Math.floor(line.mid.x / 32), y = Math.floor(line.mid.y / 32);
+        const key = x + 64 * y, range = Math.min(2, Math.ceil(line.n * .58 / 32));
+        for (let i = -range; i <= range; i++)
+            for (let j = -range; j <= range; j++) {
+                const group = cells.get(key + i + 64 * j);
+                if (!group)
+                    continue;
+                for (let k = group.length - 1; k >= Math.max(0, group.length - 32); k--) {
+                    const other = group[k], cost = pairCost(line, other.line);
+                    if (Number.isFinite(cost)) {
+                        consider(edge, other, cost);
+                        consider(other, edge, cost);
+                    }
+                }
+            }
+        if (!cells.has(key))
+            cells.set(key, []);
+        cells.get(key).push(edge);
+        edges.push(edge);
+    }
+    const axes = [];
+    for (const e of edges) {
+        const f = e.partner;
+        if (!f || f.partner !== e || e.second <= 1.28 * e.best || f.second <= 1.28 * f.best)
+            continue;
+        f.partner = null;
+        const a = e.line, b = f.line, reverse = a.ux * b.ux + a.uy * b.uy < 0;
+        axes.push(segment(mid(a.a, reverse ? b.b : b.a), mid(a.b, reverse ? b.a : b.b), 'axis'));
+    }
+    return axes;
+}
+function indexLines(lines, width, height) {
+    const step = Math.max(width / 64, height / 128), cells = new Map();
+    const key = (x, y) => x + 128 * y;
+    function walk(l, visit) {
+        const [a, b] = l.a.x <= l.b.x ? [l.a, l.b] : [l.b, l.a];
+        const yAt = x => a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x);
+        let y0 = a.y;
+        for (let i = Math.floor(a.x / step); i <= Math.floor(b.x / step); i++) {
+            const y1 = (i + 1) * step >= b.x ? b.y : yAt((i + 1) * step);
+            for (let j = Math.floor(Math.min(y0, y1) / step); j <= Math.floor(Math.max(y0, y1) / step); j++)
+                visit(key(i, j));
+            y0 = y1;
+        }
+    }
+    for (const line of lines)
+        walk(line, k => {
+            if (!cells.has(k))
+                cells.set(k, []);
+            cells.get(k).push(line);
+        });
+    const reader = (callback, limit = Infinity) => {
+        const seen = new Set();
+        return k => {
+            const list = cells.get(k);
+            if (!list || list.length > limit)
+                return;
+            for (const line of list)
+                if (!seen.has(line)) {
+                    seen.add(line);
+                    callback(line);
+                }
+        };
+    };
+    return {
+        along: (line, cb) => walk(line, reader(cb)),
+        near(p, r, cb, limit) {
+            const read = reader(cb, limit);
+            for (let i = Math.floor(Math.max(0, p.x - r) / step); i <= Math.floor(Math.min(width, p.x + r) / step); i++)
+                for (let j = Math.floor(Math.max(0, p.y - r) / step); j <= Math.floor(Math.min(height, p.y + r) / step); j++)
+                    read(key(i, j));
+        },
+    };
+}
+function nearest(l, p) {
+    const t = along(l, p);
+    return t <= 0 ? l.a : t >= l.n ? l.b : at(l, t);
+}
+const isEnd = (l, p) => (0, geometry_js_1.distance)(p, l.a) < EPS || (0, geometry_js_1.distance)(p, l.b) < EPS;
+const byDistance = (a, b) => a.distance - b.distance;
+const byScore = (a, b) => a.score - b.score || byDistance(a, b) || Number(b.corner) - Number(a.corner);
+function unique(hits, epsilon) {
+    const out = [];
+    for (const h of hits.sort(byScore)) {
+        if (out.some(other => (0, geometry_js_1.distance)(h.point, other.point) < epsilon))
+            continue;
+        out.push(h);
+        if (out.length >= 16)
+            break;
+    }
+    return out;
+}
+function buildMagnet(lines, bounds) {
+    const { width, height } = bounds || {};
+    const all = [], keys = new Set();
+    if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+        for (const input of lines || []) {
+            const l = clip(input, width, height);
+            if (!l)
+                continue;
+            const a = l.a.x + ',' + l.a.y, b = l.b.x + ',' + l.b.y;
+            const key = l.kind + ':' + (a < b ? a + ':' + b : b + ':' + a);
+            if (!keys.has(key)) {
+                keys.add(key);
+                all.push(l);
+            }
+        }
+    }
+    joinScanCorners(all, width, height);
+    for (const axis of inferAxes(all))
+        all.push(axis);
+    const index = indexLines(all, width, height);
+    function query(point, radius, options = {}) {
+        if (!all.length || !finite(point) || !Number.isFinite(radius) || radius < 0)
+            return [];
+        const types = options.types ? new Set(options.types) : null, allow = k => !types || types.has(k);
+        const last = options.before?.at(-1);
+        const hits = [], local = { line: [], work: [], axis: [], ai: [] };
+        index.near(point, radius + EPS, line => {
+            const pos = nearest(line, point), gap = (0, geometry_js_1.distance)(pos, point);
+            if (gap <= radius + EPS)
+                local[line.kind].push({ line, pos, distance: gap });
+        });
+        function add(kind, pos, l, bias, corner = false) {
+            if (!allow(kind))
+                return;
+            const d = (0, geometry_js_1.distance)(pos, point);
+            if (d > radius + EPS || last && (0, geometry_js_1.distance)(pos, last) < EPS)
+                return;
+            const score = d + Math.min(Math.max(EPS, radius), 1 + d * 4) * bias * (options.precision ? .6 : 1);
+            hits.push({ kind, point: { x: pos.x, y: pos.y }, line: l, distance: d, score, corner });
+        }
+        for (const [kind, rows] of Object.entries(local)) {
+            const raw = kind === 'line';
+            if (!raw && !allow(kind))
+                continue;
+            rows.sort(byDistance);
+            for (const { line: l, pos } of rows.slice(0, 96)) {
+                const end = raw ? 'end' : kind;
+                add(end, l.a, l, raw ? .11 : 0);
+                add(end, l.b, l, raw ? .11 : 0);
+                if (raw)
+                    add('middle', l.mid, l, .15);
+                add(kind, pos, l, raw ? .28 : kind === 'axis' ? .11 : .08);
+            }
+            if (raw && !allow('cross') && !allow('corner'))
+                continue;
+            const n = Math.min(rows.length, 32);
+            for (let i = 0; i < n; i++)
+                for (let j = 0; j < i; j++) {
+                    const a = rows[i].line, b = rows[j].line, q = crossing(a, b);
+                    if (!q)
+                        continue;
+                    const corner = isEnd(a, q) && isEnd(b, q);
+                    add(raw ? (corner ? 'corner' : 'cross') : kind, q, a, raw ? .04 : 0, corner);
+                }
+        }
+        return unique(hits, Math.max(EPS, radius * .012));
+    }
+    function next(hit, previous) {
+        if (!finite(hit?.point) || !hit.line?.n || !all.length)
+            return [];
+        const origin = hit.point, from = finite(previous) ? (0, geometry_js_1.distance)(previous, origin) : 0;
+        const found = [], connected = [];
+        index.near(origin, EPS, l => {
+            if (connected.length < 32 && l.n && l.kind === hit.line.kind && (0, geometry_js_1.distance)(nearest(l, origin), origin) <= EPS)
+                connected.push(l);
+        });
+        for (const l of connected) {
+            const t = along(l, origin);
+            let left = { pos: l.a, t: 0 }, right = { pos: l.b, t: l.n };
+            index.along(l, other => {
+                if (other === l || other.kind !== l.kind)
+                    return;
+                const p = crossing(l, other);
+                if (!p)
+                    return;
+                const u = along(l, p);
+                if (u < t - EPS && u >= left.t - EPS)
+                    left = { pos: p, t: u, other };
+                if (u > t + EPS && u <= right.t + EPS)
+                    right = { pos: p, t: u, other };
+            });
+            for (const { pos, other } of [left, right]) {
+                const d = (0, geometry_js_1.distance)(pos, origin);
+                if (d <= EPS)
+                    continue;
+                const cos = from > EPS ? ((origin.x - previous.x) * (pos.x - origin.x) + (origin.y - previous.y) * (pos.y - origin.y)) / (from * d) : 0;
+                if (cos < -.9999)
+                    continue;
+                const corner = !!other && isEnd(l, pos) && isEnd(other, pos);
+                const kind = l.kind === 'line' ? (corner ? 'corner' : other ? 'cross' : 'end') : l.kind;
+                found.push({ point: { ...pos }, kind, distance: d, line: l, score: 1 - cos, corner });
+            }
+        }
+        return unique(found, EPS);
+    }
+    function support(a, b, target, tolerance) {
+        if (!finite(a) || !finite(b) || !(tolerance > 0))
+            return null;
+        const run = segment(a, b, 'ai');
+        if (run.n < 1)
+            return null;
+        const limit = Math.min(tolerance, run.n * .15);
+        let best = null, score = Infinity;
+        for (const l of all) {
+            if (l.kind !== 'line' && l.kind !== 'axis' || l.n < run.n * .32)
+                continue;
+            if (Math.abs(run.ux * l.ux + run.uy * l.uy) < .9986)
+                continue;
+            const ta = along(l, a), tb = along(l, b);
+            const lo = Math.max(0, Math.min(ta, tb)), hi = Math.min(l.n, Math.max(ta, tb));
+            const coverage = (hi - lo) / run.n;
+            if (coverage < .45)
+                continue;
+            const left = at(l, lo), right = at(l, hi);
+            const gap = Math.max(Math.abs(normal(run, left)), Math.abs(normal(run, right)));
+            if (gap > limit)
+                continue;
+            const penalty = l.kind === 'axis' ? 0 : target === 'ducts' ? .55 : .14;
+            const rank = gap / limit + penalty + .45 * (1 - coverage);
+            if (rank >= score)
+                continue;
+            score = rank;
+            const from = lo < limit * .5 ? l.a : left, to = l.n - hi < limit * .5 ? l.b : right;
+            best = ta < tb ? [from, to] : [to, from];
+        }
+        return best;
+    }
+    return { query, next, support };
+}
+
+};
+M["magnet-raster.js"]=function(require,exports,module){"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.scanInk = scanInk;
+function extend(t, u, v, width, ink) {
+    const x = u - t.first;
+    t.streak = u === t.last + 1 ? t.streak + 1 : 1;
+    t.maxStreak = Math.max(t.maxStreak, t.streak);
+    t.width += width;
+    t.width2 += width * width;
+    t.ink += ink;
+    t.ink2 += ink * ink;
+    t.last = u;
+    t.n++;
+    t.sx += x;
+    t.sy += v;
+    t.sxx += x * x;
+    t.sxy += x * v;
+    t.slope = (t.n * t.sxy - t.sx * t.sy) / (t.n * t.sxx - t.sx * t.sx);
+    t.intercept = (t.sy - t.slope * t.sx) / t.n;
+}
+async function sweep(ink, width, height, vertical, emit, checkpoint) {
+    const along = vertical ? height : width, across = vertical ? width : height;
+    const stride = vertical ? 1 : width, step = vertical ? width : 1;
+    const bins = new Array(across);
+    let tracks = [];
+    function finish(t) {
+        const span = t.last - t.first;
+        if (span < 16 || t.n < span * .5 || Math.abs(t.slope) > (vertical ? .98 : 1.02))
+            return;
+        if (span < 26 && (t.maxStreak < span || t.width < 3 * t.n || t.ink < 80 * t.n))
+            return;
+        if (t.maxStreak < 18 && span < 80 || t.n * t.ink2 > 1.25 * t.ink * t.ink)
+            return;
+        const variability = t.maxStreak >= 26 ? 1.95 : 1.16;
+        if (t.n * t.width2 > variability * t.width * t.width)
+            return;
+        const thickness = t.width / t.n, at = u => t.intercept + (u - t.first) * t.slope;
+        function reach(start, dir) {
+            const limit = Math.min(32, Math.ceil(thickness * 2 + 8));
+            let n = 0;
+            for (let j = 1; j <= limit; j++) {
+                const u = start + dir * j, v = Math.floor(at(u));
+                if (u < 0 || u >= along || v < 0 || v >= across || ink[u * step + v * stride] < 56)
+                    break;
+                n = j;
+            }
+            return start + dir * Math.max(0, n - thickness / 2);
+        }
+        const a = reach(t.first, -1), b = reach(t.last, 1);
+        if (vertical)
+            emit(at(a), a + .5, at(b), b + .5, thickness);
+        else
+            emit(a + .5, at(a), b + .5, at(b), thickness);
+    }
+    for (let u = 0; u < along; u++) {
+        if (!(u % 32))
+            await checkpoint();
+        bins.fill(null);
+        const active = [];
+        for (const t of tracks) {
+            if (u - t.last > (t.n < 5 ? 2 : 10)) {
+                finish(t);
+                continue;
+            }
+            active.push(t);
+            t.next = t.intercept + t.slope * (u - t.first);
+            const slot = Math.floor(t.next);
+            if (slot >= 0 && slot < across && (!bins[slot] || bins[slot].n < t.n))
+                bins[slot] = t;
+        }
+        tracks = active;
+        let runs = 0;
+        for (let i = 0; i < across;) {
+            const offset = u * step;
+            if (ink[offset + i * stride] < 56) {
+                i++;
+                continue;
+            }
+            const start = i;
+            let sum = 0, moment = 0;
+            while (i < across && ink[offset + i * stride] >= 56) {
+                const weight = ink[offset + i * stride];
+                sum += weight;
+                moment += weight * (i + .5);
+                i++;
+            }
+            if (i - start > 32)
+                continue;
+            if (++runs > 300)
+                break;
+            const v = moment / sum, slot = Math.floor(v);
+            let nearest = null, best = 1.35;
+            for (let j = Math.max(0, slot - 2); j <= Math.min(across - 1, slot + 2); j++) {
+                const t = bins[j];
+                if (!t || t.last === u)
+                    continue;
+                const error = Math.abs(t.next - v);
+                if (error < best) {
+                    best = error;
+                    nearest = t;
+                }
+            }
+            const w = i - start, intensity = sum / w;
+            if (nearest)
+                extend(nearest, u, v, w, intensity);
+            else
+                tracks.push({ first: u, last: u, n: 1, streak: 1, maxStreak: 1, width: w, width2: w * w, ink: intensity, ink2: intensity * intensity, sx: 0, sy: v, sxx: 0, sxy: 0, intercept: v, slope: 0 });
+        }
+    }
+    tracks.forEach(finish);
+}
+async function scanInk({ data, width, height }, emit, checkpoint) {
+    const ink = new Uint8Array(width * height);
+    for (let i = 0, j = 0; i < ink.length; i++, j += 4) {
+        const r = data[j], g = data[j + 1], b = data[j + 2];
+        ink[i] = 255 - (Math.min(r, g, b) + Math.max(r, g, b)) / 2;
+        if (!(i % 131072))
+            await checkpoint();
+    }
+    await sweep(ink, width, height, false, emit, checkpoint);
+    await sweep(ink, width, height, true, emit, checkpoint);
+}
+
+};
+M["magnet-source.js"]=function(require,exports,module){"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.detectPlanLines = detectPlanLines;
+const magnet_vector_js_1 = require("./magnet-vector.js");
+const magnet_raster_js_1 = require("./magnet-raster.js");
+const MAX_LINES = 12000;
+const empty = () => ({ lines: [], source: 'none' });
+function collector(height) {
+    const sheet = [0, 0, 1000, height];
+    let items = new Map(), minLength2 = 2.5 ** 2;
+    function trim() {
+        const best = Array.from(items).sort((a, b) => b[1].length2 - a[1].length2).slice(0, MAX_LINES);
+        items = new Map(best);
+        minLength2 = best.at(-1)[1].length2;
+    }
+    function add(x, y, u, v, [left, top, right, bottom] = sheet, inkWidth = 0) {
+        if (!(right > left && bottom > top))
+            return;
+        const dx = u - x, dy = v - y;
+        let lo = 0, hi = 1;
+        if (dx) {
+            lo = Math.max(lo, ((dx > 0 ? left : right) - x) / dx);
+            hi = Math.min(hi, ((dx > 0 ? right : left) - x) / dx);
+        }
+        else if (x < left || x > right)
+            return;
+        if (dy) {
+            lo = Math.max(lo, ((dy > 0 ? top : bottom) - y) / dy);
+            hi = Math.min(hi, ((dy > 0 ? bottom : top) - y) / dy);
+        }
+        else if (y < top || y > bottom)
+            return;
+        const length2 = (hi - lo) ** 2 * (dx * dx + dy * dy);
+        if (!(hi > lo && length2 >= minLength2 && Number.isFinite(length2)))
+            return;
+        const a = { x: x + dx * lo, y: y + dy * lo }, b = { x: x + dx * hi, y: y + dy * hi };
+        const p = Math.round(a.x * 10) + ',' + Math.round(a.y * 10), q = Math.round(b.x * 10) + ',' + Math.round(b.y * 10);
+        const key = p < q ? p + ' ' + q : q + ' ' + p;
+        if (!items.has(key))
+            items.set(key, { a, b, length2, inkWidth });
+        if (items.size >= MAX_LINES * 2)
+            trim();
+    }
+    return {
+        add, get count() { return items.size; },
+        lines() { if (items.size > MAX_LINES)
+            trim(); return Array.from(items.values(), ({ a, b, inkWidth }) => inkWidth ? { a, b, raster: true, inkWidth } : { a, b }); },
+    };
+}
+async function scanPage(page, base, signal, emit, checkpoint) {
+    const scale = Math.min(1920 / Math.max(base.width, base.height), Math.sqrt(2400000 / (base.width * base.height)));
+    const viewport = page.getViewport({ scale }), units = 1000 / viewport.width;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    const canvasContext = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+    const task = page.render({ canvasContext, viewport, background: '#fff', annotationMode: 0 });
+    const cancel = () => task.cancel();
+    signal?.addEventListener('abort', cancel, { once: true });
+    let image;
+    try {
+        await task.promise;
+        await checkpoint();
+        image = canvasContext.getImageData(0, 0, canvas.width, canvas.height);
+    }
+    finally {
+        signal?.removeEventListener('abort', cancel);
+        canvas.width = canvas.height = 0;
+    }
+    await (0, magnet_raster_js_1.scanInk)(image, (x, y, u, v, width) => emit(x * units, y * units, u * units, v * units, undefined, width * units), checkpoint);
+}
+async function detectPlanLines(viewer, { signal } = {}) {
+    const { doc, pageNumber, documentVersion } = viewer;
+    function check() {
+        if (signal?.aborted || viewer.doc !== doc || viewer.pageNumber !== pageNumber || viewer.documentVersion !== documentVersion)
+            throw new DOMException('Analyse interrompue', 'AbortError');
+    }
+    let deadline = performance.now() + 8;
+    async function checkpoint() {
+        check();
+        if (performance.now() >= deadline) {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            check();
+            deadline = performance.now() + 8;
+        }
+    }
+    check();
+    if (!doc)
+        return empty();
+    const page = await doc.getPage(pageNumber);
+    check();
+    const base = page.getViewport({ scale: 1 }), ratio = base.height / base.width;
+    if (!Number.isFinite(ratio) || ratio <= 0 || ratio > 100)
+        return empty();
+    const viewport = page.getViewport({ scale: 1000 / base.width });
+    const out = collector(viewport.height);
+    let scan = true;
+    try {
+        const layers = await doc.getOptionalContentConfig?.();
+        check();
+        scan = await (0, magnet_vector_js_1.scanPaths)(page, viewport, layers, out.add, checkpoint);
+    }
+    catch {
+        check();
+    }
+    const vector = out.count;
+    if ((!vector || scan && vector < MAX_LINES) && typeof document !== 'undefined') {
+        try {
+            await scanPage(page, base, signal, out.add, checkpoint);
+        }
+        catch {
+            check();
+        }
+    }
+    check();
+    const lines = out.lines();
+    const source = !lines.length ? 'none' : !vector ? 'raster' : lines.some(l => l.raster) ? 'mixed' : 'vector';
+    return { lines, source };
+}
+
+};
+M["magnet-tools.js"]=function(require,exports,module){"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.isLoop = isLoop;
+exports.canClose = canClose;
+exports.closedShape = closedShape;
+exports.linkEnds = linkEnds;
+exports.guidesFor = guidesFor;
+const geometry_js_1 = require("./geometry.js");
+function isLoop(points) {
+    return points.length >= 4 && (0, geometry_js_1.distance)(points[0], points.at(-1)) < 1e-7;
+}
+function canClose(variant, pts) {
+    if (!['path', 'polygon'].includes(variant) || pts.length < 3 || isLoop(pts) ||
+        variant === 'path' && pts.length >= 1000)
+        return false;
+    const a = pts[0], b = pts[1];
+    return (0, geometry_js_1.distance)(a, b) > 1e-7 && pts.some(p => (0, geometry_js_1.distance)(p, a) > 1e-7 && (0, geometry_js_1.distance)(p, b) > 1e-7);
+}
+function closedShape(variant, pts) {
+    return canClose(variant, pts) && variant === 'path' ? [...pts, { ...pts[0] }] : pts.slice();
+}
+function linkEnds(points, index) {
+    if (index === 0)
+        points[points.length - 1] = { ...points[0] };
+    else if (index === points.length - 1)
+        points[0] = { ...points[index] };
+}
+function guidesFor(points, p, tolerance) {
+    const axes = [{ x: 1, y: 0 }, { x: 0, y: 1 }];
+    if (points.length >= 2) {
+        const [a, b] = points, len = (0, geometry_js_1.distance)(a, b);
+        if (len > 1e-7) {
+            const x = (b.x - a.x) / len, y = (b.y - a.y) / len;
+            if (Math.abs(x * y) > .001)
+                axes.push({ x, y }, { x: -y, y: x });
+        }
+    }
+    const lines = [];
+    for (const u of axes) {
+        let best = null, margin = tolerance;
+        for (const a of points) {
+            const dx = p.x - a.x, dy = p.y - a.y;
+            const offset = dx * u.y - dy * u.x;
+            if (Math.abs(offset) > margin || Math.hypot(dx, dy) < 2 * tolerance)
+                continue;
+            margin = Math.abs(offset);
+            best = { a, b: { x: p.x - offset * u.y, y: p.y + offset * u.x }, gap: margin };
+        }
+        if (best)
+            lines.push(best);
+    }
+    return lines.sort((a, b) => a.gap - b.gap);
+}
+
+};
+M["magnet-vector.js"]=function(require,exports,module){"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.scanPaths = scanPaths;
+const OPS = {
+    state: 9, save: 10, restore: 11, transform: 12, stroke: 20, closeStroke: 21, fill: 22, eoFill: 23,
+    closeFillStroke: 26, closeEOFillStroke: 27, endPath: 28, clip: 29, eoClip: 30, text: 31, endText: 32,
+    strokeRGB: 58, fillRGB: 59, beginMarked: 69, beginProps: 70, endMarked: 71,
+    form: 74, endForm: 75, group: 76, endGroup: 77, image: 85, inlineImage: 86, imageGroup: 87, imageRepeat: 88,
+    path: 91, transparentStroke: 92, transparentFill: 93,
+};
+const MOVE = 0, LINE = 1, CUBIC = 2, QUADRATIC = 3, CLOSE = 4;
+const transform = ([a, b, c, d, e, f], [g, h, i, j, k, l]) => [a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f];
+const X = (m, x, y) => m[0] * x + m[2] * y + m[4];
+const Y = (m, x, y) => m[1] * x + m[3] * y + m[5];
+function intersect(clip, m, [x, y, u, v]) {
+    const left = X(m, x, y), top = Y(m, x, y), dx = u - x, dy = v - y;
+    return [
+        Math.max(clip[0], left + Math.min(0, m[0] * dx) + Math.min(0, m[2] * dy)),
+        Math.max(clip[1], top + Math.min(0, m[1] * dx) + Math.min(0, m[3] * dy)),
+        Math.min(clip[2], left + Math.max(0, m[0] * dx) + Math.max(0, m[2] * dy)),
+        Math.min(clip[3], top + Math.max(0, m[1] * dx) + Math.max(0, m[3] * dy)),
+    ];
+}
+async function draw(path, { m, clip }, close, emit, checkpoint) {
+    let x, y, firstX, firstY;
+    for (let i = 0, tick = 0; i < path.length;) {
+        if (++tick === 2048) {
+            await checkpoint();
+            tick = 0;
+        }
+        const cmd = path[i++];
+        if (cmd === CLOSE) {
+            emit(x, y, firstX, firstY, clip);
+            x = firstX;
+            y = firstY;
+            continue;
+        }
+        if (cmd === CUBIC)
+            i += 4;
+        else if (cmd === QUADRATIC)
+            i += 2;
+        else if (cmd !== MOVE && cmd !== LINE)
+            return;
+        const px = path[i++], py = path[i++], u = X(m, px, py), v = Y(m, px, py);
+        if (cmd === MOVE) {
+            if (close && firstX !== undefined)
+                emit(x, y, firstX, firstY, clip);
+            firstX = u;
+            firstY = v;
+        }
+        else if (cmd === LINE)
+            emit(x, y, u, v, clip);
+        x = u;
+        y = v;
+    }
+    if (close)
+        emit(x, y, firstX, firstY, clip);
+}
+async function scanPaths(page, viewport, layers, emit, checkpoint) {
+    const { fnArray, argsArray } = await page.getOperatorList({ annotationMode: 0 });
+    await checkpoint();
+    let state = { m: viewport.transform, clip: [0, 0, 1000, viewport.height], stroke: true, fill: true, ca: 1, CA: 1 };
+    const stack = [], marked = [];
+    let visible = true, text = false, clipNext = false, imageArea = 0, budget = 3000000;
+    for (let i = 0; i < fnArray.length && i < 500000; i++) {
+        if (!(i % 2048))
+            await checkpoint();
+        const op = fnArray[i], args = argsArray[i];
+        switch (op) {
+            case OPS.save:
+            case OPS.group:
+            case OPS.form:
+                if (stack.length >= 256)
+                    return true;
+                stack.push(state);
+                state = { ...state };
+                if (op === OPS.form) {
+                    if (args[0])
+                        state.m = transform(state.m, args[0]);
+                    if (args[1])
+                        state.clip = intersect(state.clip, state.m, args[1]);
+                }
+                break;
+            case OPS.restore:
+            case OPS.endGroup:
+            case OPS.endForm:
+                state = stack.pop() || state;
+                break;
+            case OPS.transform:
+                state.m = transform(state.m, args);
+                break;
+            case OPS.text:
+                text = true;
+                break;
+            case OPS.endText:
+                text = false;
+                break;
+            case OPS.beginMarked:
+            case OPS.beginProps:
+                if (marked.length >= 256)
+                    return true;
+                marked.push(visible);
+                if (op === OPS.beginProps && args[0] === 'OC' && layers && args[1])
+                    visible = visible && layers.isVisible(args[1]);
+                break;
+            case OPS.endMarked:
+                visible = marked.pop() ?? true;
+                break;
+            case OPS.strokeRGB:
+                state.stroke = args[0] !== '#ffffff';
+                break;
+            case OPS.fillRGB:
+                state.fill = args[0] !== '#ffffff';
+                break;
+            case OPS.transparentStroke:
+                state.stroke = false;
+                break;
+            case OPS.transparentFill:
+                state.fill = false;
+                break;
+            case OPS.state:
+                for (const [name, value] of args[0])
+                    if (name === 'ca' || name === 'CA')
+                        state[name] = value;
+                break;
+            case OPS.clip:
+            case OPS.eoClip:
+                clipNext = true;
+                break;
+            case OPS.path: {
+                const [paint, paths, bbox] = args;
+                const stroke = paint !== OPS.fill && paint !== OPS.eoFill && state.stroke && state.CA > 0;
+                const fill = paint >= OPS.fill && state.fill && state.ca > 0;
+                if (visible && !text && paint >= OPS.stroke && paint < OPS.endPath && (stroke || fill)) {
+                    const close = fill || paint === OPS.closeStroke || paint === OPS.closeFillStroke || paint === OPS.closeEOFillStroke;
+                    for (const path of paths) {
+                        if (!path?.length)
+                            continue;
+                        budget -= path.length;
+                        if (budget < 0)
+                            return true;
+                        await draw(path, state, close, emit, checkpoint);
+                    }
+                }
+                if (clipNext && bbox)
+                    state.clip = intersect(state.clip, state.m, bbox);
+                clipNext = false;
+                break;
+            }
+            case OPS.image:
+            case OPS.inlineImage:
+            case OPS.imageGroup:
+            case OPS.imageRepeat: {
+                if (!visible)
+                    break;
+                const [x, y, u, v] = intersect(state.clip, state.m, [0, 0, 1, 1]);
+                imageArea += Math.max(0, u - x) * Math.max(0, v - y);
+                break;
+            }
+        }
+    }
+    return imageArea > viewport.height * 1000 * .12 || fnArray.length > 500000;
+}
+
+};
+M["magnet.js"]=function(require,exports,module){"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.Magnet = void 0;
+const bridge_js_1 = require("./bridge.js");
+const duct_scan_js_1 = require("./duct-scan.js");
+const geometry_js_1 = require("./geometry.js");
+const magnet_geometry_js_1 = require("./magnet-geometry.js");
+const magnet_source_js_1 = require("./magnet-source.js");
+const magnet_tools_js_1 = require("./magnet-tools.js");
+const $ = id => document.getElementById(id);
+const labels = { end: 'Extrémité', cross: 'Intersection', middle: 'Milieu', line: 'Sur le trait',
+    axis: 'Axe de gaine', corner: 'Angle', work: 'Repère existant', close: 'Point de départ', ai: 'Suggestion IA',
+    guides: 'Guides', follow: 'Suivi du trait' };
+const key = 'bt.plan.magnet.v1';
+function settings() {
+    let saved;
+    try {
+        saved = JSON.parse(localStorage.getItem(key));
+    }
+    catch { }
+    return {
+        mode: ['off', 'smart', 'precise'].includes(saved?.mode) ? saved.mode : 'smart',
+        range: [6, 10, 16].includes(saved?.range) ? saved.range : 10,
+        types: Object.keys(labels).filter(k => !Array.isArray(saved?.types) || saved.types.includes(k))
+    };
+}
+const segments = (works, kind) => works.flatMap(({ points, kind: type }) => {
+    if (!points?.length)
+        return [];
+    const pairs = points.slice(1).map((b, i) => ({ a: points[i], b, kind }));
+    if (type === 'area' || points.length === 1)
+        pairs.push({ a: points.at(-1), b: points[0], kind });
+    return pairs;
+});
+const stroke = (a, b, name) => '<line class="' + name + '" x1="' + a.x + '" y1="' + a.y + '" x2="' + b.x + '" y2="' + b.y + '"/>';
+const circle = (p, s, r, style) => '<circle class="' + style + '" cx="' + p.x + '" cy="' + p.y + '" r="' + r * s + '" stroke-width="' + 2 * s + '"/>';
+class Magnet {
+    constructor({ viewer, drawing, toast, getWorks }) {
+        Object.assign(this, { viewer, drawing, toast, getWorks });
+        this.pages = new Map();
+        this.config = settings();
+        this.bar = $('magnetBar');
+        this.release();
+        $('magnetTypes').innerHTML = Object.entries(labels).map(([id, name]) => '<label><input type="checkbox" value="' + id + '">' + (id === 'close' ? 'Fermeture' : name) + '</label>').join('');
+        for (const input of $('magnetTypes').querySelectorAll('input')) {
+            input.checked = this.config.types.includes(input.value);
+            input.onchange = () => {
+                this.config.types = [...$('magnetTypes').querySelectorAll(':checked')].map(i => i.value);
+                this.changed();
+            };
+        }
+        const preset = axes => {
+            for (const input of $('magnetTypes').querySelectorAll('input')) {
+                if (!['close', 'follow', 'guides'].includes(input.value))
+                    input.checked = !axes || input.value === 'axis';
+            }
+            if (!this.enabled)
+                this.config.mode = 'smart';
+            $('magnetTypes').querySelector('input').onchange();
+        };
+        $('magnetAxes').onclick = () => preset(true);
+        $('magnetAll').onclick = () => preset(false);
+        $('magnetToggle').onclick = () => {
+            if (this.enabled) {
+                this.last = this.config.mode;
+                this.config.mode = 'off';
+            }
+            else
+                this.config.mode = this.last || 'smart';
+            this.changed();
+        };
+        $('magnetSettings').onclick = () => {
+            this.region = this.visibleRegion();
+            $('magnetCrop').disabled = !this.region;
+            $('magnetCrop').checked = !!this.region;
+            this.render();
+            this.aiStatus();
+            $('magnetDialog').showModal();
+        };
+        $('magnetMode').onchange = e => { this.config.mode = e.target.value; this.changed(); };
+        $('magnetRange').onchange = e => { this.config.range = Number(e.target.value); this.changed(); };
+        $('magnetDone').onclick = () => $('magnetDialog').close();
+        $('magnetCycle').onclick = () => this.preview(this.hits, (this.index + 1) % this.hits.length);
+        $('magnetFollow').onclick = () => this.preview(this.turns, 0);
+        $('magnetAccept').onclick = () => {
+            if (!this.aim && this.hit)
+                this.drawing.commit(this.hit.point);
+        };
+        $('magnetClose').onclick = () => {
+            if (!this.closable)
+                return;
+            if (this.aim) {
+                this.preview([{ kind: 'close', point: this.drawing.points[0] }], 0);
+                void this.aim.finish(true);
+            }
+            else
+                this.drawing.finish(true);
+        };
+        $('magnetAssist').hidden = !bridge_js_1.boot.permissions.edit || !bridge_js_1.boot.groups.length;
+        $('magnetCrop').onchange = () => this.aiStatus();
+        $('magnetTarget').onchange = () => this.aiStatus();
+        $('magnetAnalyze').onclick = () => this.analyze();
+        this.badge = document.createElement('span');
+        this.badge.id = 'magnetBadge';
+        this.badge.hidden = true;
+        document.querySelector('.aim-hud').append(this.badge);
+    }
+    get aim() { return this.drawing.aim?.active ? this.drawing.aim : null; }
+    get closable() { return this.active && !this.aim?.pick && !(this.aim?.index >= 0) && (0, magnet_tools_js_1.canClose)(this.variant, this.drawing.points); }
+    get enabled() { return this.config.mode !== 'off'; }
+    get closing() { return this.hit?.kind === 'close'; }
+    get bounds() { const b = this.drawing.overlay.viewBox.baseVal; return { width: b.width, height: b.height }; }
+    atCorner(p) {
+        const { width, height } = this.bounds;
+        return Math.min(p.x, width - p.x) < .001 && Math.min(p.y, height - p.y) < .001;
+    }
+    get precision() { return this.config.mode === 'precise'; }
+    has(k) { return this.enabled && this.config.types.includes(k); }
+    mount(touch) {
+        if (touch)
+            $('aimOptions').prepend(this.bar);
+        else
+            $('drawingMessage').append(this.bar);
+    }
+    sync(mode, variant) {
+        const changed = this.mode !== mode || this.variant !== variant;
+        if (changed)
+            this.release();
+        this.mode = mode;
+        this.variant = variant;
+        this.active = ['line', 'area', 'calibrate'].includes(mode);
+        this.bar.hidden = !this.active;
+        this.mount(true);
+        if (this.active && changed)
+            this.indexWorks();
+        this.render();
+    }
+    changed() {
+        try {
+            localStorage.setItem(key, JSON.stringify(this.config));
+        }
+        catch { }
+        const raw = this.raw;
+        this.release();
+        if (raw && this.aim)
+            this.aim.move(raw);
+        else if (this.aim)
+            this.aim.paint();
+        else {
+            this.drawing.hover = null;
+            this.drawing.paint();
+        }
+        this.render();
+    }
+    async prepare() {
+        const { doc, pageNumber } = this.viewer;
+        if (this.doc !== doc) {
+            this.pages.clear();
+            this.doc = doc;
+        }
+        this.pending?.abort();
+        if (this.scan) {
+            this.scan.disposed = true;
+            this.scan.task?.cancel();
+            this.scan = null;
+        }
+        this.release();
+        let page = this.pages.get(pageNumber);
+        if (page?.ready) {
+            this.page = page;
+            this.render();
+            return;
+        }
+        this.pending = new AbortController();
+        const { signal } = this.pending;
+        page = this.page = { ai: new Map(), source: 'loading' };
+        this.pages.set(pageNumber, page);
+        if (this.pages.size > 4)
+            this.pages.delete(this.pages.keys().next().value);
+        this.render();
+        try {
+            const data = await (0, magnet_source_js_1.detectPlanLines)(this.viewer, { signal });
+            if (signal.aborted || page !== this.page)
+                return;
+            page.engine = (0, magnet_geometry_js_1.buildMagnet)(data.lines, this.bounds);
+            page.source = data.source;
+            page.count = data.lines.length;
+            page.ready = true;
+        }
+        catch {
+            if (signal.aborted)
+                return;
+            page.source = 'none';
+        }
+        this.render();
+        if ($('magnetDialog').open)
+            this.aiStatus();
+    }
+    indexWorks() {
+        const lines = segments(this.getWorks(), 'work');
+        this.works = lines.length ? (0, magnet_geometry_js_1.buildMagnet)(lines, this.bounds) : null;
+    }
+    visibleRegion() {
+        const m = this.viewer.overlay.getScreenCTM(), v = this.viewer.viewport.getBoundingClientRect();
+        if (!m?.a || !m?.d)
+            return null;
+        const { width, height } = this.bounds;
+        const x = Math.max(0, (v.left - m.e) / m.a), y = Math.max(0, (v.top - m.f) / m.d);
+        const w = Math.min(width, (v.right - m.e) / m.a) - x, h = Math.min(height, (v.bottom - m.f) / m.d) - y;
+        if (w < 2 || h < 2 || w * h >= width * height * .97)
+            return null;
+        return { x, y, w, h };
+    }
+    get crop() { return $('magnetCrop').checked ? this.region : null; }
+    scanKey(target, region) {
+        return region ? target + ':' + [region.x, region.y, region.w, region.h].map(Math.round).join(',') : target;
+    }
+    aiStatus(message) {
+        const stored = this.page?.ai.get(this.scanKey($('magnetTarget').value, this.crop));
+        $('magnetAnalyze').textContent = this.crop ? 'Analyser la zone visible' : 'Analyser la page';
+        $('magnetAnalyze').disabled = !!this.scan || !!stored || !this.page?.engine;
+        $('magnetTarget').disabled = !!this.scan;
+        $('magnetCrop').disabled = !!this.scan || !this.region;
+        $('magnetAI').textContent = message || (this.scan ? 'Analyse en cours…' : stored ?
+            (stored.length ? stored.length + (stored.length === 1 ? ' tracé proposé sur cette page.' : ' tracés proposés sur cette page.') : 'Aucun tracé confirmé. Zoomez sur la zone à vérifier.') : '');
+    }
+    addAI(scan, items, target) {
+        if (!this.page || scan.pdf !== this.doc || scan.page !== this.viewer.pageNumber)
+            return;
+        const engine = this.page.engine;
+        if (!engine)
+            return;
+        const verified = [], keys = new Set();
+        const tolerance = Math.min(12, (scan.region?.w || 1000) * .025);
+        for (const { a, b } of segments(items, 'ai')) {
+            const points = engine.support(a, b, target, tolerance);
+            if (!points)
+                continue;
+            const key = points.map(p => p.x.toFixed(2) + ',' + p.y.toFixed(2)).sort().join('/');
+            if (!keys.has(key)) {
+                verified.push({ points });
+                keys.add(key);
+            }
+        }
+        this.page.ai.set(this.scanKey(target, scan.region), verified);
+        if (this.page.ai.size > 16)
+            this.page.ai.delete(this.page.ai.keys().next().value);
+        this.page.assisted = (0, magnet_geometry_js_1.buildMagnet)(segments([...this.page.ai.values()].flat(), 'ai'), this.bounds);
+        this.aiStatus();
+    }
+    async analyze() {
+        if (this.scan || !this.page || $('magnetAnalyze').disabled || $('magnetAssist').hidden)
+            return;
+        const target = $('magnetTarget').value;
+        const scan = this.scan = { region: this.crop, page: this.viewer.pageNumber, pdf: this.doc, scale: 1, docId: bridge_js_1.boot.plan.id };
+        this.aiStatus();
+        let message = '';
+        try {
+            const items = await (0, duct_scan_js_1.magnetScan)(scan, target);
+            if (!scan.disposed) {
+                this.addAI(scan, items, target);
+                if (this.page.ai.get(this.scanKey(target, scan.region))?.length && !this.has('ai'))
+                    message = 'Activez l’aimant et « Suggestion IA » pour viser ces tracés.';
+            }
+        }
+        catch (error) {
+            message = (0, duct_scan_js_1.magnetFailure)(error);
+        }
+        finally {
+            if (scan.canvas)
+                scan.canvas.width = scan.canvas.height = 0;
+            if (this.scan === scan) {
+                this.scan = null;
+                this.aiStatus(message);
+            }
+        }
+    }
+    release() {
+        this.manual = false;
+        this.hits = [];
+        this.index = 0;
+        this.hit = null;
+        this.raw = null;
+        this.guides = [];
+        this.turns = [];
+        this.track = null;
+    }
+    accepted(previous, edit) {
+        const hit = this.hit;
+        this.release();
+        if (!edit && this.has('follow') && hit?.line && this.variant === 'path') {
+            this.track = hit.line;
+            const points = this.drawing.points.slice();
+            if (points.at(-1) !== hit.point)
+                points.push(hit.point);
+            this.turns = hit.engine.next(hit, previous).filter(h => this.has(h.kind) && this.drawing.fitsAngle(points, h.point))
+                .map(h => ({ ...h, engine: hit.engine }));
+        }
+        this.render();
+    }
+    choose(hits, index) {
+        const wasClosing = this.closing;
+        this.hits = hits;
+        this.index = index;
+        this.hit = hits[index];
+        if (!wasClosing && this.closing) {
+            if (window.ReactNativeWebView)
+                void (0, bridge_js_1.request)('closureFeedback', {}).catch(() => { });
+            else
+                try {
+                    navigator.vibrate?.(12);
+                }
+                catch { }
+        }
+    }
+    preview(hits, index) {
+        if (!hits[index])
+            return;
+        this.guides = [];
+        const p = hits[index].point;
+        if (this.closable && this.has('close') && (0, geometry_js_1.distance)(p, this.drawing.points[0]) < 1e-7)
+            hits = hits.map((h, i) => i === index ? { point: p, kind: 'close' } : h);
+        this.choose(hits, index);
+        this.manual = true;
+        if (this.aim) {
+            this.aim.guide = '';
+            this.aim.target = p;
+            this.aim.paint();
+        }
+        else {
+            this.drawing.hover = p;
+            this.drawing.paint();
+        }
+    }
+    resolve(p, before, px, constrain) {
+        this.manual = false;
+        this.raw = p;
+        this.guides = [];
+        const radius = px * this.config.range * (this.precision ? 1.45 : 1);
+        const hits = [];
+        if (this.closable && this.has('close') && (0, geometry_js_1.distance)(p, before[0]) <= radius * 1.35 &&
+            (0, geometry_js_1.distance)(p, before.at(-1)) > (0, geometry_js_1.distance)(p, before[0]))
+            hits.push({ kind: 'close', point: before[0] });
+        const border = this.atCorner(p);
+        if (this.enabled && !border) {
+            const options = { types: this.config.types, precision: this.precision, before };
+            const found = [];
+            for (const engine of [this.works, this.page?.assisted, this.page?.engine]) {
+                if (!engine)
+                    continue;
+                for (const hit of engine.query(p, radius, options)) {
+                    if (constrain && (0, geometry_js_1.distance)(hit.point, constrain(hit.point)) > 1e-6)
+                        continue;
+                    const bonus = hit.line === this.track && hit.distance <= radius * .8 ? Math.min(radius * .22, hit.distance * .24 + .2) : 0;
+                    found.push({ ...hit, engine, score: hit.score - bonus });
+                }
+            }
+            found.sort((a, b) => a.score - b.score);
+            for (const h of found) {
+                if (!hits.some(other => (0, geometry_js_1.distance)(h.point, other.point) < Math.max(.00001, radius * .012)))
+                    hits.push(h);
+            }
+        }
+        this.choose(hits, 0);
+        return this.hit?.point;
+    }
+    guide(p, points, px, align) {
+        if (!this.has('guides') || !points.length)
+            return p;
+        this.guides = (0, magnet_tools_js_1.guidesFor)(points, p, px * 3);
+        if (this.atCorner(p))
+            return p;
+        const q = this.guides[0]?.b;
+        if (!q || this.hit || !align || q.x < 0 || q.y < 0 || q.x > this.bounds.width || q.y > this.bounds.height ||
+            (0, geometry_js_1.distance)(q, points.at(-1)) < 1e-7)
+            return p;
+        return q;
+    }
+    render() {
+        const { mode, range } = this.config;
+        const toggle = $('magnetToggle');
+        toggle.setAttribute('aria-pressed', String(this.enabled));
+        toggle.dataset.precise = String(this.precision);
+        toggle.querySelector('span').textContent = this.precision ? 'Précision' : 'Aimant';
+        $('magnetMode').value = mode;
+        $('magnetRange').value = String(range);
+        $('magnetHelp').textContent = !this.enabled ? 'Aucun accrochage. L’alignement et la fermeture directe restent disponibles.' :
+            this.precision ? 'Rayon renforcé pour les cibles cochées.' : 'Accroche les cibles cochées à proximité du viseur.';
+        const source = this.page?.source;
+        $('magnetSource').textContent = ({ vector: 'PDF vectoriel', mixed: 'PDF mixte', raster: 'Détection sur image', none: 'Aucun trait détecté' })[source] || 'Préparation des traits…';
+        if (this.page?.count)
+            $('magnetSource').textContent += ' · ' + this.page.count.toLocaleString('fr-FR') + ' traits';
+        this.live();
+    }
+    live() {
+        const cycle = $('magnetCycle'), follow = $('magnetFollow');
+        const lock = this.closing && this.closable;
+        document.body.classList.toggle('magnet-closing', lock);
+        $('magnetClose').hidden = !this.closable || lock;
+        cycle.hidden = this.hits.length < 2;
+        if (!cycle.hidden) {
+            const label = '↻ ' + (this.index + 1) + '/' + this.hits.length;
+            if (cycle.textContent !== label)
+                cycle.textContent = label;
+        }
+        follow.hidden = !this.turns.length || lock;
+        $('magnetAccept').hidden = !!this.aim || !this.manual || !this.hit;
+        if (!$('magnetAccept').hidden)
+            $('magnetAccept').textContent = lock ? 'Fermer le tracé' : 'Poser ce point';
+        const title = this.hit ? labels[this.hit.kind] : '';
+        this.badge.hidden = !title;
+        if (this.badge.textContent !== title)
+            this.badge.textContent = title;
+    }
+    svg(px) {
+        if (!this.active)
+            return '';
+        this.live();
+        const hit = this.hit;
+        let svg = this.guides.map(g => stroke(g.a, g.b, 'mag-guide')).join('');
+        if (hit?.line)
+            svg += stroke(hit.line.a, hit.line.b, 'mag-ink');
+        if (this.closable && (this.has('close') || this.closing)) {
+            const a = this.drawing.points[0];
+            svg += circle(a, px, this.closing ? 14 : 8, 'mag-target');
+            if (this.closing)
+                svg += circle(a, px, 7, 'mag-lock');
+            svg += '<text x="' + (a.x + 12 * px) + '" y="' + (a.y - 10 * px) + '" style="fill:#006b49;paint-order:stroke;stroke:white;stroke-width:' + 3 * px + 'px;font-size:' + 12 * px + 'px;font-weight:700">A</text>';
+        }
+        if (this.has('ai') && this.page) {
+            for (const items of this.page.ai.values())
+                for (const item of items) {
+                    svg += stroke(...item.points, 'mag-ai');
+                }
+        }
+        if (this.turns.length && !hit) {
+            for (const turn of this.turns)
+                svg += circle(turn.point, px, 4, 'mag-target');
+        }
+        if (hit && !this.closing)
+            svg += circle(hit.point, px, 5, 'mag-target');
+        if (hit && !this.aim)
+            svg += '<text class="draft-distance" x="' + (hit.point.x + 10 * px) + '" y="' + (hit.point.y + 20 * px) + '" style="font-size:' + 12 * px + 'px;stroke-width:' + 4 * px + 'px">' + labels[hit.kind] + '</text>';
+        return svg;
+    }
+}
+exports.Magnet = Magnet;
 
 };
 M["mep-audit.js"]=function(require,exports,module){"use strict";

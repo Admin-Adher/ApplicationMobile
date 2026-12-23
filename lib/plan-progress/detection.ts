@@ -1,4 +1,4 @@
-import type { Input } from '../copilot/contracts';
+import { isScanTarget, type Input } from '../copilot/contracts';
 
 export type DuctCandidates = {
   ducts: { points: { x:number; y:number }[]; width?: number }[];
@@ -9,11 +9,13 @@ export type DuctCandidates = {
 // supply a URL to fetch, forward a token or submit a progress operation here.
 export function scanInput(projectId:string | undefined, planId:string, ref:string, payload:unknown):Input {
   if (!projectId || !planId || !ref || !payload || typeof payload !== 'object') throw Error('INPUT');
-  const {page,pageCount,image} = payload as Record<string,unknown>;
+  const {page,pageCount,image,target} = payload as Record<string,unknown>;
+  if (target !== undefined && !isScanTarget(target)) throw Error('INPUT');
   if (typeof page !== 'number' || typeof pageCount !== 'number' || !Number.isSafeInteger(page) ||
       !Number.isSafeInteger(pageCount) || page < 1 || page > pageCount || pageCount > 2000 ||
       typeof image !== 'string' || image.length > 1_400_000 || !image.startsWith('data:image/jpeg;base64,/9j/')) throw Error('INPUT');
-  return {task:'plan', lang:'fr', projectId, planId, page, pageCount, images:[image], ductScanRef:ref};
+  return {task:'plan', lang:'fr', projectId, planId, page, pageCount, images:[image], ductScanRef:ref,
+    ...(target === undefined ? {} : {target})};
 }
 
 export async function scanWithTimeout(run:(controller:AbortController)=>Promise<DuctCandidates>) {
