@@ -52,7 +52,7 @@ describe('Private spatial plan index',()=>{
     const r=ground(req,spatial(req,memory,[]),result);
     expect(r.marker).toBeUndefined();
     expect(r.evidence).toHaveLength(2);
-    expect(r.text).toContain('61 × 2');
+    expect(r.text).toBe('Bulles repérées · 61 × 2');
     req.question='Localise la bulle 61';
     expect(ground(req,spatial(req,memory,[]),result).reliability).toBe('ambiguous');
   });

@@ -126,7 +126,14 @@ export function ground(input:Input,s:ReturnType<typeof spatial>,result:Result,is
     r.evidence=s.targets.slice(0,50).map(labelPoint);
     if(s.count&&s.isBubble){
       const tally=Object.entries(s.tally).map(([label,n])=>label+' × '+n).join(', ');
-      r.text=t('Bulles repérées','Detected callouts','Burbujas localizadas')+' · '+tally+'\n\n'+r.text;
+      // A generative breakdown can contradict a verified count. A single
+      // counting request needs only the actual tally and mapped evidence.
+      const compound=/\b(et|and|y|qui|who|quien|where|localise|ou|donde|explique|explain|explica|which|quelle|quel|what|que|cual)\b/.test(fold((input.question||'').replace(/y a[- ]t[- ]il/gi,'')));
+      const paragraphs=r.text.split(/\n\s*\n/);
+      if(compound&&paragraphs.length>1&&/\b(bulles?|callouts?|burbujas?)\b/.test(fold(paragraphs[0]))&&
+          /\b(notes?|notas?|legend|legende|leyenda)\b/.test(fold(paragraphs[1])))paragraphs.shift();
+      r.text=t('Bulles repérées','Detected callouts','Burbujas localizadas')+' · '+tally+
+        (compound?'\n\n'+paragraphs.join('\n\n'):'');
       if(!s.partial)r.reliability='anchored';
     }else if(s.position && !s.count){
       if(s.targets.length===1){r.marker=xy(s.targets[0]);r.reliability='anchored';}
