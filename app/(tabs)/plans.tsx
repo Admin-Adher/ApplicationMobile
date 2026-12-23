@@ -3662,7 +3662,7 @@ export default function PlansScreen() {
                     />
                   ) : null}
                   {showProgress && !progressInMenu && (
-                    <PlanToolButton title={copy.progress} icon="stats-chart-outline" iconOnly={!showProgressLabel}
+                    <PlanToolButton title={copy.progress} accessibilityLabel={copy.followWork} icon="stats-chart-outline" iconOnly={!showProgressLabel}
                       onPress={openProgress} />
                   )}
                   {hasPlanActions && (
@@ -4298,7 +4298,7 @@ export default function PlansScreen() {
                   {showProgress && progressInMenu && (
                     <TouchableOpacity style={styles.versionBtn} accessibilityRole="button" onPress={openProgress}>
                       <Ionicons name="stats-chart-outline" size={18} color={C.primary} />
-                      <Text style={styles.removePlanText}>{copy.progress}</Text>
+                      <Text style={styles.removePlanText}>{copy.followWork}</Text>
                     </TouchableOpacity>
                   )}
                   {permissions.canCreate && !currentPlan?.uri && (

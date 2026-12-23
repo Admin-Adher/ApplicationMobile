@@ -37,7 +37,7 @@ const html = source.replace('/* BUILDTRACK_BOOT */', () => `
   }};
 `);
 
-const sizes = [[320, 480], [360, 630], [390, 715], [430, 770], [700, 320], [820, 900], [1280, 720]];
+const sizes = [[320, 480], [360, 630], [390, 715], [430, 770], [520, 296], [700, 320], [820, 900], [1280, 720]];
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, headless: true });
   const errors = [];
@@ -73,13 +73,20 @@ async function run() {
       await page.waitForSelector('#pdfCanvas[data-rendered-page="1"]', { state: 'attached' });
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       await capture('navigation');
-      await check(['#layersShortcut', '#zoomOut', '#zoomIn', '#fitButton', '#addWorkButton']);
+      await check(['#planMenuButton', '#zoomOut', '#zoomIn', '#fitButton', '#leavePlan']);
+      for(const kind of ['point','line','area']){
+        const selector = '#inspector [data-add-kind="' + kind + '"]';
+        await page.locator(selector).scrollIntoViewIfNeeded();
+        await check([selector]);
+      }
+      await click('#planMenuButton');
+      await page.locator('#layersShortcut').scrollIntoViewIfNeeded();
+      await check(['#layersShortcut']);
       await click('#layersShortcut');
       await page.waitForSelector('#mepLayerPlan option[value="other"]', { state: 'attached' });
       await capture('calques');
       await click('#mepLayersDialog [data-mep-layer-close] >> nth=0');
-      await click('#addWorkButton');
-      await click('[data-add-kind="line"]');
+      await click('#inspector [data-add-kind="line"]');
       await page.waitForSelector('body.is-drawing');
       await capture('trace');
       assert(!await page.locator('#layersShortcut').isVisible());
@@ -89,8 +96,7 @@ async function run() {
       assert.equal(await page.locator('[data-angle="right_angles"]').getAttribute('aria-pressed'), 'true');
       await click(cancel);
       await page.waitForSelector('body:not(.is-drawing)');
-      await click('#addWorkButton');
-      await click('[data-add-kind="area"]');
+      await click('#inspector [data-add-kind="area"]');
       await check([cancel, '#finishDrawing', '#removeLastPoint']);
       await click('[data-variant="rotated"]');
       assert(await page.locator('#finishDrawing').isHidden());

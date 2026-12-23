@@ -9,6 +9,45 @@ import type { Input } from './contracts';
 
 export type Prepare = (input: Input, headers: Record<string, string>, signal?: AbortSignal) => Promise<Input>;
 
+async function authenticatedHeaders(userId: string, forceRefresh: boolean, signal: AbortSignal) {
+  const session = await getSupabaseAuthenticatedSession({ forceRefresh });
+  if (signal.aborted) throw new Error('NETWORK');
+  if (!session?.accessToken || session.userId !== userId) throw new Error('SESSION');
+  return {
+    ...privateMediaClientHeaders(), 'Content-Type': 'application/json',
+    Authorization: 'Bearer ' + session.accessToken,
+  };
+}
+
+// Fetch only the authorized file and render the selected page on this device.
+// Never pass a question to the renderer or invoke the model during preview.
+export async function previewPlanPage(userId: string, input: Pick<Input, 'projectId' | 'lang'> & {
+  planId: string; page: number;
+}, controller: AbortController, prepare?: Prepare) {
+  if (!prepare) throw new Error('UNAVAILABLE');
+  const { projectId, planId, page, lang } = input;
+  const { signal } = controller;
+  return bounded(controller, 90_000, async () => {
+    for (const forceRefresh of [false, true]) {
+      const headers = await authenticatedHeaders(userId, forceRefresh, signal);
+      try {
+        const part = await prepare({ task: 'plan', projectId, planId, page, lang }, headers, signal);
+        const { assetId, pageCount, images, pages } = part;
+        if (signal.aborted) throw new Error('NETWORK');
+        if (part.projectId !== projectId || part.planId !== planId || part.page !== page || !assetId ||
+            !pageCount || !Number.isSafeInteger(pageCount) || pageCount > 9999 || page > pageCount ||
+            images?.length !== 1 || !images[0].startsWith('data:image/jpeg;base64,/9j/') ||
+            images[0].length > 1_400_000 || pages?.some(item => item.page !== page)) throw new Error('INPUT');
+        return { planId, page, assetId, pageCount, images, pages };
+      } catch (reason) {
+        if (!forceRefresh && reason instanceof Error && reason.message === 'SESSION') continue;
+        throw reason;
+      }
+    }
+    throw new Error('SESSION');
+  });
+}
+
 async function jpeg(ref: string, signal: AbortSignal) {
   if (!isManagedMediaRef(ref) && !/^(?:file:|content:|ph:|assets-library:|blob:|data:image\/)/i.test(ref)) {
     throw new Error('INPUT');
@@ -44,13 +83,7 @@ export async function callCopilot<T>(
     check();
     let payload: Input = input;
     for (const forceRefresh of [false, true]) {
-      const session = await getSupabaseAuthenticatedSession({ forceRefresh });
-      check();
-      if (!session?.accessToken || session.userId !== userId) throw new Error('SESSION');
-      const headers = {
-        ...privateMediaClientHeaders(), 'Content-Type': 'application/json',
-        Authorization: 'Bearer ' + session.accessToken,
-      };
+      const headers = await authenticatedHeaders(userId, forceRefresh, signal);
       if (!forceRefresh && photos.length) {
         const images: string[] = [];
         for (const uri of photos) images.push(await jpeg(uri, signal));
@@ -81,8 +114,14 @@ export async function callCopilot<T>(
     }
     throw new Error('SESSION');
   }
-  // Some native image and network bridges do not settle after cancellation.
-  const timeout = setTimeout(() => controller.abort(), input.task === 'catalog' ? 30_000 : 115_000);
+  return bounded(controller, input.task === 'catalog' ? 30_000 : 115_000, send);
+}
+
+// Some native image and network bridges do not settle after cancellation.
+async function bounded<T>(controller: AbortController, ms: number, send: () => Promise<T>): Promise<T> {
+  const signal = controller.signal;
+  if (signal.aborted) throw new Error('NETWORK');
+  const timeout = setTimeout(() => controller.abort(), ms);
   let onAbort: () => void = () => {};
   try {
     const cancelled = new Promise<never>((_, reject) => {

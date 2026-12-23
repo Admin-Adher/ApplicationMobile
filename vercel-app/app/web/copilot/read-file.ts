@@ -63,12 +63,18 @@ function jpeg(canvas: HTMLCanvasElement) {
 // The original document stays in the client. Only bounded passages and, for
 // scans or plans, one rasterised page are included in the later analysis.
 export async function readSource(url: string, options: { page: number; plan: boolean; question: string }, signal?: AbortSignal): Promise<FilePart> {
-  const { page, plan, question } = options;
   signal?.throwIfAborted();
-  const file = await download(url, signal);
+  return readBlob(await download(url, signal), options, signal);
+}
+
+async function readBlob(file: Blob, options: {
+  page: number; plan: boolean; question: string; selectedPageText?: boolean; onCount?: (count: number) => void;
+}, signal?: AbortSignal): Promise<FilePart> {
+  const { page, plan, question } = options;
   const bytes = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
   const head = new TextDecoder().decode(bytes,{stream:file.size>bytes.length});
   if (!head.includes('%PDF-')) {
+    options.onCount?.(1);
     if (page !== 1) throw Error('INPUT');
     if ((bytes[0] === 255 && bytes[1] === 216) || head.startsWith('RIFF') || (bytes[0] === 137 && head.includes('PNG'))) {
       const img = await createImageBitmap(file);
@@ -96,6 +102,8 @@ export async function readSource(url: string, options: { page: number; plan: boo
   signal?.addEventListener('abort', close, {once:true});
   try {
     const pdf = await session.loadingTask.promise;
+    if (options.selectedPageText && pdf.numPages > 9999) throw Error('TOO_LARGE');
+    options.onCount?.(pdf.numPages);
     if (page > pdf.numPages) throw Error('INPUT');
     const pages: PageText[] = [];
     let image: string | undefined;
@@ -122,7 +130,7 @@ export async function readSource(url: string, options: { page: number; plan: boo
         }
       } finally { p.cleanup(); }
     }
-    return { pages: passages(pages,question,page), images: image ? [image] : [], pageCount:pdf.numPages };
+    return { pages: options.selectedPageText ? pages : passages(pages,question,page), images: image ? [image] : [], pageCount:pdf.numPages };
   } finally {
     signal?.removeEventListener('abort', close);
     await session.destroy().catch(() => {});
@@ -134,3 +142,29 @@ export async function prepareCopilotFile(input: Input, headers: Record<string, s
   const part = await readSource(url, {page: input.page || 1, plan: input.task === 'plan', question: input.question || ''}, signal);
   return {...input, ...part, assetId};
 }
+
+
+export type PlanPreview = {
+  page: number; image: string; assetId: string;
+  prepare: (request: Input) => Input;
+};
+
+// Hold the file only while this reader is mounted. A submitted question uses
+// the exact raster shown in the preview and excerpts from that page alone.
+export async function openPlan(input: Input, headers: Record<string,string>, signal: AbortSignal) {
+  const {url, assetId} = await requestFile(input, headers, signal);
+  if (!assetId) throw Error('INPUT');
+  const file = await download(url, signal);
+  return async (page: number, signal: AbortSignal, onCount: (count: number) => void): Promise<PlanPreview> => {
+    const {images, pages, pageCount} = await readBlob(file, {page, question:'', plan:true, selectedPageText:true, onCount}, signal);
+    const image = images?.[0];
+    if (!image || !pageCount) throw Error('INPUT');
+    return { page, image, assetId, prepare(request) {
+      if (request.task !== 'plan' || request.planId !== input.planId || request.projectId !== input.projectId ||
+          request.page !== page || request.lang !== input.lang) throw Error('INPUT');
+      return { ...request, assetId, pageCount, images:[image], pages:passages(pages || [], request.question || '', page) };
+    }};
+  };
+}
+
+export type PlanDocument = Awaited<ReturnType<typeof openPlan>>;

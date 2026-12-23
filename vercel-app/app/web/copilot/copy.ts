@@ -11,7 +11,7 @@ export const toolNames = {
   photo: ['Analyser une photo', 'Analyze a photo', 'Analizar una foto'],
   duplicates: ['Chercher des doublons', 'Find duplicates', 'Buscar duplicados'],
   verify: ['Comparer les photos', 'Compare photos', 'Comparar fotos'],
-  plan: ['Question sur le plan', 'Ask about the drawing', 'Preguntar sobre el plano'],
+  plan: ['Comprendre le plan', 'Understand the plan', 'Entender el plano'],
   search: ['Recherche documentaire', 'Search documents', 'Buscar en documentos'],
 } satisfies Record<Task, Localized>;
 
@@ -30,6 +30,25 @@ export const hints = {
 } satisfies Record<Task, Localized>;
 
 const labels = {
+  planExplain: ['Expliquer cette page', 'Explain this page', 'Explicar esta página'],
+  planOr: ['ou', 'or', 'o'],
+  planFind: ['Que cherchez-vous ?', 'What are you looking for?', '¿Qué buscas?'],
+  planEntry: ['Où est l’entrée ?', 'Where is the entrance?', '¿Dónde está la entrada?'],
+  planDims: ['Quelles cotes sont indiquées ?', 'Which dimensions are shown?', '¿Qué cotas se indican?'],
+  planPrompt: ['Votre question…', 'Your question…', 'Tu pregunta…'],
+  planAgain: ['Autre question…', 'Another question…', 'Otra pregunta…'],
+  planReply: ['Réponse IA', 'AI answer', 'Respuesta de IA'],
+  planActions: ['Sources et export', 'Sources and export', 'Fuentes y exportación'],
+  planPresets: ['Questions suggérées', 'Suggested questions', 'Preguntas sugeridas'],
+  planReview: ['Vérifiez les indications sur le plan original et sur place.', 'Check against the original plan and on site.', 'Comprueba los datos en el plano original y en obra.'],
+  planPin: ['Repère', 'Marker', 'Marcador'],
+  planDoor: ['Entrée', 'Entrance', 'Entrada'],
+  planZoom: ['Agrandir le repère', 'Zoom to marker', 'Ampliar el marcador'],
+  planExpand: ['Agrandir le plan', 'Expand plan', 'Ampliar el plano'],
+  planShrink: ['Réduire le plan', 'Collapse plan', 'Reducir el plano'],
+  zoomOut: ['Dézoomer', 'Zoom out', 'Alejar'],
+  planNotice: ['Page et question traitées par Cloudflare après confirmation.', 'Cloudflare processes the page and question after confirmation.', 'Cloudflare procesa la página y la pregunta tras la confirmación.'],
+  planConfirm: ['Envoyer à Cloudflare l’image et le texte de cette page avec cette question ?', 'Send this page’s image and text with this question to Cloudflare?', '¿Enviar a Cloudflare la imagen y el texto de esta página con esta pregunta?'],
   photoLabel: ['Photo du constat','Snag photo','Foto de la incidencia'],
   act: ['Voir la réponse', 'Show answer', 'Ver respuesta'],
   compare: ['Comparer', 'Compare', 'Comparar'],

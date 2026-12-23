@@ -37,6 +37,7 @@ export default function PlanProgress(props: Props) {
   const [attempt,setAttempt] = useState(0);
   const [closing,setClosing] = useState(false);
   const ready = useRef(false);
+  const [editorReady, setEditorReady] = useState(false);
   const nonce = useRef('');
   const permissionKey = JSON.stringify({...props.permissions,companyId:props.companyId??null});
 
@@ -46,6 +47,7 @@ export default function PlanProgress(props: Props) {
     const startup = new AbortController();
     setHtml('');setError('');
     ready.current = false;
+    setEditorReady(false);
     const captured = props;
     const owned = () => active && latest.current.owner === captured.owner && latest.current.companyId===captured.companyId && latest.current.plan.id === captured.plan.id && latest.current.plan.uri === captured.plan.uri;
     const key = progressScope(props.userId,props.organizationId,props.plan.id,props.plan.uri) + ':' + permissionKey;
@@ -74,7 +76,7 @@ export default function PlanProgress(props: Props) {
       if (!owned() || event.source !== frame.current?.contentWindow || message?.channel !== 'bt-plan-progress' || message.nonce !== nonce.current || typeof message.id !== 'string') return;
       try {
         let payload = {};
-        if (message.type === 'ready') { ready.current = true; }
+        if (message.type === 'ready') { ready.current = true; setEditorReady(true); }
         else if (message.type === 'drawingPreference') {
           const value = message.payload?.value;
           if (value !== 'free' && value !== 'right_angles') throw new Error('Réglage de tracé invalide.');
@@ -173,13 +175,13 @@ export default function PlanProgress(props: Props) {
     const timer = setTimeout(() => { setClosing(false); window.alert('La fermeture n’a pas pu être confirmée. Les données restent affichées ; réessayez.'); },45_000);
     return () => clearTimeout(timer);
   },[closing]);
-  return <dialog ref={dialog} aria-label="Avancement sur plan" onCancel={event => { event.preventDefault(); closeEditor(); }}
+  return <dialog ref={dialog} aria-label="Suivre les travaux" onCancel={event => { event.preventDefault(); closeEditor(); }}
     style={{ margin:0,padding:0,width:'100vw',height:'100dvh',maxWidth:'100vw',maxHeight:'100dvh',border:0,background:'#fff',fontFamily:'Arial, sans-serif' }}>
     <div style={{ display:'flex',flexDirection:'column',height:'100%',paddingTop:'env(safe-area-inset-top)' }}>
-      <header style={{ display:'flex',alignItems:'center',gap:12,padding:'0 12px',minHeight:48 }}>
+    {(!editorReady || !!error || !html) && <header style={{ display:'flex',alignItems:'center',gap:12,padding:'0 12px',minHeight:48 }}>
         <button disabled={closing} onClick={closeEditor} style={{ minHeight:48,padding:'8px 16px',color:'#003582',fontWeight:700 }}>‹ Plans</button>
         <strong style={{ overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap' }}>{props.plan.name}</strong>
-      </header>
+      </header>}
       {error ? <div role="alert" style={{ padding:24 }}><p>{error}</p><button onClick={() => setAttempt(value => value + 1)} style={{ minHeight:48 }}>Réessayer</button></div>
         : html ? <iframe ref={frame} title="Plan et avancement des ouvrages" sandbox="allow-scripts allow-forms" srcDoc={html} style={{ flex:1,minHeight:0,width:'100%',border:0,paddingBottom:'env(safe-area-inset-bottom)' }} />
           : <p role="status" style={{ padding:24 }}>Chargement du plan et de son avancement…</p>}

@@ -1,0 +1,308 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Keyboard, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
+import { C } from '../../constants/colors';
+import type { Lang, Result, Source } from '../../lib/copilot/contracts';
+import type { Form } from '../../lib/copilot/mobileModel';
+import { callCopilot, previewPlanPage } from '../../lib/copilot/mobileService';
+import DictationTextInput from '../DictationTextInput';
+import type { ReaderHandle } from './CopilotReader';
+import { Action, s } from './MobileControls';
+import { PageChooser, PlanDrawing } from './MobilePlanPreview';
+import type { ThreadActions } from './MobileSummary';
+import type { MobileCopy } from './mobileCopy';
+
+type Props = {
+  owner: string; projectId: string; lang: Lang; copy: MobileCopy; form: Form;
+  height: number; compact: boolean; tiny: boolean; online: boolean; unavailable?: string; canExport: boolean;
+  reader: React.RefObject<ReaderHandle | null>; actions: React.Ref<ThreadActions>;
+  onChange(patch: Partial<Form>): void; onClose(): void; onSource(source: Source): void;
+  onDenied(code: string): void; onRemaining(remaining: number): void;
+};
+type Preview = Awaited<ReturnType<typeof previewPlanPage>>;
+type Answer = NonNullable<Form['planAnswer']>;
+
+function PlanAnswer({ copy, answer, onSource, canExport, zoom, reset }: Pick<Props, 'copy' | 'onSource' | 'canExport'> & {
+  answer: Answer; zoom(): void; reset(): void;
+}) {
+  const { question, result, page } = answer;
+  const [copied, setCopied] = useState(false);
+  const [sources, setSources] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const id = setTimeout(() => setCopied(false), 1800);
+    return () => clearTimeout(id);
+  }, [copied]);
+  async function share() {
+    try {
+      if (!await Clipboard.setStringAsync(result.text)) throw Error();
+      setCopied(true);
+    } catch { Alert.alert(copy.errorShare); }
+  }
+  return <>
+    <Text selectable style={s.heading} accessibilityRole="header">{question}</Text>
+    <View style={p.row}>
+      <Ionicons name="sparkles-outline" size={18} color={C.primary} />
+      <Text style={s.strong}>{result.mode === 'model' ? copy.plan.answer : copy.rules} · {copy.page} {page}</Text>
+    </View>
+    <Text style={s.body} selectable accessibilityLiveRegion="polite">{result.text}</Text>
+    {!!result.warning && <Text style={s.warning}>{result.warning}</Text>}
+    <Text style={s.sub}>{result.marker ? copy.plan.verify : copy.human}</Text>
+    {!!result.marker && <TouchableOpacity style={[s.action, p.zoom]} accessibilityRole="button" onPress={zoom}>
+      <Ionicons name="search-outline" size={19} color={C.primary} />
+      <Text style={s.strong}>{question === copy.plan.entry ? copy.plan.zoomEntry : copy.plan.zoom}</Text>
+    </TouchableOpacity>}
+    <View style={[s.wrap, s.border]}>
+      {result.sources.length > 0 && <TouchableOpacity accessibilityRole="button" style={[p.tool, s.grow]}
+        accessibilityState={{ expanded: sources }} onPress={() => setSources(!sources)}>
+        <Text style={p.sm}>{copy.sources} · {result.sources.length}</Text>
+        <Ionicons name={sources ? 'chevron-up' : 'chevron-down'} size={15} color={C.primary} />
+      </TouchableOpacity>}
+      {canExport && <TouchableOpacity accessibilityRole="button" style={p.tool}
+        accessibilityLabel={copied ? copy.copied : copy.copy} onPress={share}>
+        <Ionicons name={copied ? 'checkmark' : 'copy-outline'} size={18} color={C.primary} />
+      </TouchableOpacity>}
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.suggestions} style={p.tool} onPress={reset}>
+        <Ionicons name="chatbubbles-outline" size={19} color={C.primary} />
+      </TouchableOpacity>
+    </View>
+    {sources && result.sources.map((src, index) =>
+      <TouchableOpacity key={index} accessibilityRole="button" style={[s.item, s.border]} onPress={() => onSource(src)}>
+        <View style={s.grow}>
+          <Text style={p.sm}>{src.label}{src.page ? ' · ' + copy.page + ' ' + src.page : ''}</Text>
+          {!!src.detail && <Text style={s.sub}>{src.detail}</Text>}
+        </View>
+        <Ionicons name="chevron-forward" size={16} color={C.primary} />
+      </TouchableOpacity>)}
+  </>;
+}
+
+export function MobilePlan(props: Props) {
+  const { projectId, owner, lang, copy, form, reader, actions, onClose, onSource, onChange,
+    onRemaining, height, compact, tiny, online, canExport, unavailable } = props;
+  const planId = form.choice, page = Number(form.page);
+  const { width, fontScale } = useWindowDimensions();
+  const [rendered, setRendered] = useState<Preview>();
+  const [ready, setReady] = useState(false);
+  const [readError, setReadError] = useState('');
+  const [reload, retry] = useState(0);
+  const [choosing, setChoosing] = useState(false);
+  const [expanded, setExpanded] = useState<'page' | 'marker'>();
+  const [fieldHeight, setFieldHeight] = useState(44);
+  const [listening, setListening] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [failure, setFailure] = useState('');
+  const [count, setCount] = useState(1);
+  const scroll = useRef<ScrollView>(null);
+  const request = useRef<AbortController | null>(null);
+  const active = useRef(false);
+  const denied = useRef(props.onDenied);
+  denied.current = props.onDenied;
+  const preview = rendered?.planId === planId && rendered.page === page ? rendered : undefined;
+  const sourceRef = useRef(preview);
+  sourceRef.current = preview;
+  const answer = preview && form.planAnswer?.assetId === preview.assetId && form.planAnswer.page === page
+    ? form.planAnswer : undefined;
+  const locked = sending || listening;
+  const blocked = locked || !online || !!unavailable || !preview || !ready || !!readError;
+  const heading = copy.page + ' ' + page;
+  const split = width >= 530 && height < 490 && !tiny;
+  const short = height < 520;
+  const controlsHeight = short ? 298 : height < 620 ? 357 : 385;
+  const previewHeight = Math.max(156, Math.min(524, height - controlsHeight - (fontScale - 1) * 90));
+
+  useEffect(() => {
+    active.current = true;
+    let live = true;
+    const controller = new AbortController();
+    setReadError('');
+    setReady(false);
+    setRendered(undefined);
+    previewPlanPage(owner, { projectId, planId, page, lang }, controller, reader.current?.prepare).then(data => {
+      if (!controller.signal.aborted) {
+        setCount(data.pageCount);
+        setRendered(data);
+      }
+    }, reason => {
+      if (!live) return;
+      const code = reason instanceof Error ? reason.message : 'NETWORK';
+      if (code === 'SESSION' || code === 'FORBIDDEN') denied.current(code);
+      else setReadError(Object.prototype.hasOwnProperty.call(copy.errors, code) ? copy.errors[code] : copy.errors.INPUT);
+    });
+    return () => {
+      active.current = false;
+      live = false;
+      controller.abort();
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [owner, projectId, planId, page, lang, reader, reload, copy]);
+
+  function cancel() {
+    request.current?.abort();
+    request.current = null;
+    setSending(false);
+  }
+  React.useImperativeHandle(actions, () => ({
+    back() {
+      if (choosing) setChoosing(false);
+      else if (expanded) setExpanded(undefined);
+      else if (sending) cancel();
+      else onClose();
+    },
+    close() {
+      cancel();
+      onClose();
+    },
+  }));
+
+  async function submit(question: string, fromDraft: boolean, source: Preview) {
+    if (!active.current || request.current || sourceRef.current !== source) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setSending(true);
+    setFailure('');
+    scroll.current?.scrollTo({ y: 0 });
+    try {
+      // The exact raster displayed to the user is submitted. The server
+      // checks the asset still belongs to this plan before model inference.
+      const result = await callCopilot<Result>(owner, { task: 'plan', projectId, lang, question, ...source }, controller);
+      if (request.current !== controller) return;
+      if (!result.text?.trim() || !Array.isArray(result.sources)) throw Error('MODEL');
+      onChange({ planAnswer: { question, page, assetId: source.assetId, result }, ...(fromDraft ? { note: '' } : {}) });
+      if (fromDraft) setFieldHeight(44);
+      if (result.remaining !== undefined) onRemaining(result.remaining);
+    } catch (reason) {
+      if (request.current !== controller) return;
+      const code = reason instanceof Error ? reason.message : 'NETWORK';
+      if (code === 'SESSION' || code === 'FORBIDDEN') denied.current(code);
+      else setFailure(Object.prototype.hasOwnProperty.call(copy.errors, code) ? copy.errors[code] : copy.errors.NETWORK);
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setSending(false);
+      }
+    }
+  }
+
+  function confirm(question: string, fromDraft = false) {
+    if (blocked || !preview || !question.trim()) return;
+    Keyboard.dismiss();
+    Alert.alert(heading + ' · ' + question.trim().slice(0, 130), copy.plan.consent, [
+      { text: copy.cancel, style: 'cancel' },
+      { text: copy.plan.send, onPress: () => void submit(question.trim(), fromDraft, preview) },
+    ]);
+  }
+  function select() {
+    if (locked) return;
+    Keyboard.dismiss();
+    setChoosing(true);
+  }
+  function expand(mode?: 'page' | 'marker') {
+    if (locked) return;
+    Keyboard.dismiss();
+    setExpanded(mode);
+  }
+  if (choosing) return <PageChooser copy={copy} page={page} count={count} choose={next => {
+    setChoosing(false);
+    if (next === page) return;
+    setExpanded(undefined);
+    setFailure('');
+    onChange({ page: String(next), planAnswer: undefined });
+  }} />;
+  const drawing = readError ? <View style={p.status}>
+    <Text style={s.warning} accessibilityRole="alert">{online ? readError : copy.offline}</Text>
+    <View style={s.wrap}>
+      <Action title={copy.retry} onPress={() => retry(n => n + 1)} icon="reload" disabled={!online} />
+      {(count > 1 || page > 1) && <Action title={copy.plan.select} onPress={select} icon="documents-outline" />}
+    </View>
+  </View> : preview ? <PlanDrawing key={page + '-' + (expanded || '')} uri={preview.images[0]} page={page}
+    count={count} marker={answer?.result.marker} label={answer?.question === copy.plan.entry ? copy.plan.entrance : copy.marker}
+    copy={copy} expanded={expanded} select={select} locked={locked} expand={() => expand(expanded ? undefined : 'page')}
+    onLoad={() => setReady(true)} onError={() => { setExpanded(undefined); setReadError(copy.errors.INPUT); }} />
+    : <View style={p.status}>
+      <ActivityIndicator color={C.primary} />
+      <Text style={s.sub} accessibilityLiveRegion="polite">{copy.plan.preview}</Text>
+    </View>;
+  if (expanded) return drawing;
+
+  const canSend = !blocked && !!form.note.trim();
+  return <>
+    <View style={[s.grow, { minHeight: 0 }, split && { flexDirection: 'row' }]}>
+      {split && <View style={{ width: '44%' }}>{drawing}</View>}
+      <ScrollView ref={scroll} style={[s.grow, { minHeight: 0 }]} keyboardShouldPersistTaps="handled"
+        contentContainerStyle={[s.centered, p.content]}>
+        {!split && <View style={readError ? { minHeight: 135 } : { height: previewHeight }}>{drawing}</View>}
+        <View style={[p.card, short && p.short]}>
+          {!!failure && <Text accessibilityRole="alert" style={s.warning}>{failure}</Text>}
+          {!!unavailable && <Text style={s.warning}>{unavailable}</Text>}
+          {sending ? <View style={p.status}>
+            <ActivityIndicator color={C.primary} />
+            <Text style={s.strong} accessibilityLiveRegion="polite">{copy.wait}</Text>
+          </View> : answer ?
+            <PlanAnswer key={answer.question} copy={copy} answer={answer} canExport={canExport}
+              onSource={src => { if (!locked) onSource(src); }} zoom={() => expand('marker')}
+              reset={() => { onChange({ planAnswer: undefined }); setFailure(''); }} />
+            : <>
+              <Action title={copy.launch.plan} icon="sparkles-outline" primary disabled={blocked}
+                onPress={() => confirm(copy.launch.plan)} />
+              {height >= 620 && <View style={p.row}>
+                <View style={[s.grow, s.border]} /><Text style={s.sub}>{copy.plan.or}</Text><View style={[s.grow, s.border]} />
+              </View>}
+              {!short && <Text style={s.heading} accessibilityRole="header">{copy.plan.title}</Text>}
+              <View>
+                {[copy.plan.entry, copy.plan.dimensions].map((question, i) =>
+                  <TouchableOpacity key={question} accessibilityRole="button" disabled={blocked}
+                    style={[s.border, p.row, p.prompt, short && { minHeight: 44, paddingVertical: 5 }, blocked && s.disabled]} onPress={() => confirm(question)}>
+                    <Ionicons name={i ? 'resize-outline' : 'enter-outline'} color={C.primary} size={21} />
+                    <Text style={[s.strong, s.grow, short && p.sm, { color: C.primaryDark }]}>{question}</Text>
+                    <Ionicons name="arrow-up-outline" style={{ transform: [{ rotate: '45deg' }] }} color={C.primary} size={18} />
+                  </TouchableOpacity>)}
+              </View>
+            </>}
+        </View>
+      </ScrollView>
+    </View>
+    <View style={[s.border, p.footer, tiny && { paddingVertical: 2 }]}>
+      {sending ? <Action title={copy.cancel} icon="close" onPress={cancel} /> : <>
+        <View style={p.composer}>
+          <DictationTextInput compactControls multiline scrollEnabled maxLength={4000} value={form.note}
+            composer={{ language: lang, onActive: setListening }} accessibilityLabel={copy.pageQuestion}
+            onChangeText={note => { setFailure(''); onChange({ note }); }} containerStyle={p.fieldBox}
+            controlsStyle={{ marginTop: 0 }} placeholder={listening ? copy.briefListening : answer ? copy.plan.next : copy.briefShort}
+            placeholderTextColor="#51647c" inputStyle={[p.field, { height: Math.min(tiny ? 52 : compact ? 78 : 110,
+              Math.max(fieldHeight, Math.ceil(fontScale * 21) + 22)) }]}
+            onContentSizeChange={({ nativeEvent }) => setFieldHeight(Math.max(44, Math.ceil(nativeEvent.contentSize.height)))} />
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.briefSend}
+            accessibilityState={{ disabled: !canSend }} disabled={!canSend} onPress={() => confirm(form.note, true)}
+            style={[p.send, !canSend && { backgroundColor: C.surface2 }]}>
+            <Ionicons name="arrow-up" size={22} color={canSend ? 'white' : C.textSub} />
+          </TouchableOpacity>
+        </View>
+        {!tiny && <Text style={p.notice} accessibilityLiveRegion="polite">
+          {listening ? copy.briefListening : online ? copy.plan.notice : copy.offline}
+        </Text>}
+      </>}
+    </View>
+  </>;
+}
+
+const p = StyleSheet.create({
+  row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  prompt: { minHeight: 50, paddingVertical: 9 },
+  status: { flex: 1, padding: 14, gap: 12, justifyContent: 'center', alignItems: 'center' },
+  sm: { ...s.strong, fontSize: 13, lineHeight: 18 },
+  content: { padding: 0, gap: 0 },
+  card: { backgroundColor: 'white', paddingHorizontal: 15, paddingTop: 16, paddingBottom: 8, gap: 9,
+    flexGrow: 1, borderTopLeftRadius: 18, borderTopRightRadius: 18, borderWidth: 1, borderColor: C.border },
+  short: { paddingHorizontal: 10, paddingTop: 7, paddingBottom: 7, gap: 6 },
+  tool: { flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center', minWidth: 44, minHeight: 44 },
+  zoom: { borderWidth: 1.5, borderColor: C.primary, backgroundColor: 'white' },
+  footer: { width: '100%', maxWidth: 680, alignSelf: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 6, backgroundColor: 'white' },
+  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 5, borderColor: '#cbd7e8', borderWidth: 1, borderRadius: 14, padding: 3 },
+  fieldBox: { flex: 1, width: 'auto', flexDirection: 'row-reverse', alignItems: 'flex-end', gap: 6 },
+  field: { flex: 1, minWidth: 0, color: C.text, fontSize: 15, lineHeight: 21, paddingVertical: 10, paddingHorizontal: 3 },
+  send: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center', backgroundColor: C.primary },
+  notice: { ...s.sub, textAlign: 'center', fontSize: 11, lineHeight: 15 },
+});

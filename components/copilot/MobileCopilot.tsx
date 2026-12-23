@@ -20,6 +20,7 @@ import CopilotReader, { type ReaderHandle } from './CopilotReader';
 import { Action, Answer, icons, Options, PhotoField, s } from './MobileControls';
 import { mobileCopy } from './mobileCopy';
 import { MobileSummary, type ThreadActions } from './MobileSummary';
+import { MobilePlan } from './MobilePlan';
 
 import { linkContext, restoreChoice, tones, type Defaults, type DraftKey, type Tone } from '../../lib/copilot/mobileContext';
 import { PhotoComparison, PointView } from './MobileVisuals';
@@ -175,6 +176,8 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
   const form = forms[tone] ?? start();
   const options = catalog ? choices(task, catalog) : undefined;
   const chosen = options?.find(item => item.id === form.choice);
+  const subtitle = task === 'plan' && chosen ? [chosen.label, chosen.detail].filter(Boolean).join(' · ')
+    : threadTitle || (task === 'chat' ? undefined : contextLabel);
   const optionalLabel = task === 'search' ? copy.files : task === 'duplicates' ? copy.all : undefined;
   const kind = task === 'search' ? 'document' : task === 'reminder' ? 'company' :
     task === 'plan' || task === 'visit' ? task : 'reserve';
@@ -198,7 +201,7 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
     update({ result: undefined, edited: undefined, ...patch });
   }
   function pick(id: string) {
-    if (form.choice !== id) edit({ choice: id, page: '1' });
+    if (form.choice !== id) edit({ choice: id, page: '1', planAnswer: undefined });
     setChoosing(false);
   }
   function changeTone(next: Tone) {
@@ -284,7 +287,7 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
       {comparison}
       {form.preview && <PointView uri={form.preview} marker={form.marker} copy={copy}
         edit={task === 'photo' ? marker => update({ marker, useMarker: true }) : undefined} />}
-      {((task === 'plan' || task === 'search') && form.preview) && <Text style={s.sub}>{copy.actualPage} · {form.page}</Text>}
+      {task === 'search' && form.preview && <Text style={s.sub}>{copy.actualPage} · {form.page}</Text>}
       <Answer task={task} form={form} result={form.result} copy={copy} siteName={catalog.project}
         lotName={lots.find(l => l.id === form.result?.draft?.lotId)?.name}
         onChange={update} onSource={navigate} canExport={catalog.canExport && permissions.canExport}
@@ -299,13 +302,18 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
           paddingTop: keyboard.top, paddingBottom: keyboard.bottom, paddingLeft: keyboard.left, paddingRight: keyboard.right }}>
         <View style={[s.root, { minHeight: 0, maxWidth: 760, width: '100%', alignSelf: 'center',
           borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden' }]}>
-          <View style={{ backgroundColor: 'white', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: keyboard.compact ? 2 : task === 'summary' || task === 'chat' ? 5 : 10, gap: 6 }}>
+          <View style={{ backgroundColor: 'white', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: keyboard.compact ? 2 : task === 'summary' || task === 'chat' || task === 'plan' ? 5 : 10, gap: 6 }}>
+            {!choosing && task === 'plan' && !targetId && !!chosen &&
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.choices.plan}
+                style={[s.action, { width: 46 }]} onPress={() => setChoosing(true)}>
+                <Ionicons name="chevron-down" size={20} color={C.primary} />
+              </TouchableOpacity>}
             {choosing && <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.back}
               style={[s.action, { width: 46 }]} onPress={back}><Ionicons name="arrow-back" size={20} color={C.primary} /></TouchableOpacity>}
             <View style={s.grow}>
               <Text style={s.heading} numberOfLines={keyboard.compact ? 1 : 2} accessibilityRole="header">{choosing ? copy.select : copy.titles[task]}</Text>
               {!keyboard.compact && (catalog || report?.siteName) && <Text style={s.sub} numberOfLines={1}>
-                {[report?.siteName || catalog?.project, threadTitle || (task === 'chat' ? undefined : contextLabel)].filter(Boolean).join(' · ')}
+                {[report?.siteName || catalog?.project, subtitle].filter(Boolean).join(' · ')}
               </Text>}
             </View>
             {keyboard.editing && <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.hideKeyboard}
@@ -349,6 +357,15 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
             </View>
           ) : choosing && options ? (
             <Options copy={copy} options={options} selected={form.choice} pick={pick} empty={optionalLabel} />
+          ) : task === 'plan' ? (
+            chosen ? <MobilePlan key={chosen.id} projectId={projectId} owner={owner} lang={lang} copy={copy} form={form}
+              reader={reader} actions={thread} onClose={finish} onChange={update} onSource={navigate} online={isOnline}
+              canExport={catalog.canExport && permissions.canExport} compact={keyboard.compact} tiny={keyboard.tiny}
+              height={keyboard.height} unavailable={unavailable || disabled ? catalog.remaining === 0 ? copy.errors.LIMIT : copy.disabled : undefined}
+              onRemaining={remaining => setCatalog({ ...catalog, remaining })}
+              onDenied={code => { setForms({}); setCatalog(undefined); setError(errorText(copy.errors, code)); }} />
+            : invalidTarget ? <Text style={s.warning}>{copy.unavailableSource}</Text>
+            : <Options copy={copy} options={options ?? []} selected={form.choice} pick={pick} />
           ) : (
             <>
               <SheetFocus.Provider value={{ focus: keyboard.focus, maxHeight: Math.max(66,
@@ -383,7 +400,7 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
                     {chosen?.detail && <Text style={s.sub}>{chosen.detail}</Text>}
                   </View>}
                   {task === 'search' && <Text style={s.sub}>{copy.scan}</Text>}
-                  {(task === 'plan' || (task === 'search' && !!form.choice)) && (
+                  {task === 'search' && !!form.choice && (
                     <View style={s.stack}>
                       <Text style={s.strong}>{copy.page}</Text>
                       <TextInput ref={pageField} onFocus={() => keyboard.focus(pageField.current)} onBlur={() => keyboard.focus(null)}
@@ -404,7 +421,7 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
                     {form.before && form.before === form.after && <Text style={s.warning}>{copy.samePhoto}</Text>}
                   </>}
                   {!(task === 'duplicates' && chosen) && <>
-                    <Text style={s.strong}>{task === 'search' ? copy.prompt : task === 'plan' ? copy.pageQuestion : copy.note}{!['dictate', 'search'].includes(task) ? ' · ' + copy.optional : ''}</Text>
+                    <Text style={s.strong}>{task === 'search' ? copy.prompt : copy.note}{!['dictate', 'search'].includes(task) ? ' · ' + copy.optional : ''}</Text>
                     <DictationTextInput key={task} ref={noteField}
                       onFocus={() => keyboard.focus(noteField.current)} onBlur={() => keyboard.focus(null)} value={form.note} onChangeText={note => edit({ note })}
                       placeholder={copy.hints[task]} placeholderTextColor={C.textSub} accessibilityLabel={copy.note}
