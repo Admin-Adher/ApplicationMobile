@@ -160,6 +160,18 @@ export function locate(analysis:PlanAnalysis,memory:PlanMemory,pins:PlanPin[]):L
   return locateWithPins(analysis,memory,pins).features;
 }
 
+// A closed path can be emitted from any vertex and in either winding.
+// Never accept a shifted wall, removed corner or changed vertex count.
+function sameRing(points:Point[],original:Point[]){
+  if(points.length!==original.length)return false;
+  if(!points.length)return true;
+  const n=points.length;
+  const same=(a:Point,b:Point)=>Math.abs(a.x-b.x)<.00001 && Math.abs(a.y-b.y)<.00001;
+  return original.some((start,k)=>same(points[0],start) &&
+    (points.every((p,i)=>same(p,original[(k+i)%n])) ||
+     points.every((p,i)=>same(p,original[(k+n-i)%n]))));
+}
+
 // A geometric correction on the same asset must match the original label,
 // identifier and contour. Never resurrect a missing feature or silently
 // overwrite a more recent extraction or a user's own edits.
@@ -175,7 +187,7 @@ function sheetFeatures(analysis:PlanAnalysis,memory:PlanMemory){
     const source=fix.originalPoint;
     if(!source&&(!original.length||!fix.polygon))return f;
     if(source&&(source.x!==f.x||source.y!==f.y))return f;
-    if(!points.every((p,i)=>Math.abs(p.x-original[i].x)<.00001 && Math.abs(p.y-original[i].y)<.00001))return f;
+    if(!sameRing(points,original))return f;
     if(!source)return {...f,polygon:fix.polygon};
     if(fix.polygon && (fix.polygon.length<3||!contains(fix,fix.polygon)))return f;
     return {...f,x:fix.x,y:fix.y,polygon:fix.polygon};

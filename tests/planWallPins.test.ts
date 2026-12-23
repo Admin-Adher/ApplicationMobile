@@ -66,6 +66,11 @@ describe('Reading near partitions',()=>{
     const found=locateWithPins(sheet,m,[pin]);
     expect(found.features[0].polygon).toEqual(fix.polygon);
     expect(found.pinRooms[0].candidates.map(f=>f.id)).toEqual(['two']);
+    const points=left.polygon!;
+    for(const ring of [points.slice(1).concat(points[0]),points.slice().reverse()]){
+      const equivalent={...left,polygon:ring};
+      expect(locateWithPins({...sheet,features:[equivalent]},m,[pin]).features[0].polygon).toEqual(fix.polygon);
+    }
     const revised={...left,polygon:box(11,21)};
     expect(locateWithPins({...sheet,features:[revised]},m,[pin]).features[0].polygon).toEqual(revised.polygon);
     expect(locateWithPins(sheet,{...m,revisions:[{action:'correct',feature:revised}]},[pin]).features[0].polygon).toEqual(revised.polygon);
