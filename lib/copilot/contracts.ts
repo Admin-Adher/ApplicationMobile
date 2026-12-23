@@ -17,6 +17,7 @@ export type Catalog = {
 export type Input = {
   projectId: string; lang: Lang; task: Task | 'catalog';
   question?: string;
+  conversation?: import('./conversations').ConversationAction;
   // The server resolves this reference again within the authorized project.
   focus?: { kind: SourceKind; id: string };
   tone?: 'warm' | 'brief' | 'firm';
@@ -42,4 +43,4 @@ export type Result = {
   mode: 'model' | 'rules'; remaining?: number; limit?: number;
   warning?: string;
 };
-export type Failure = { code: 'SESSION'|'FORBIDDEN'|'INVALID'|'UNAVAILABLE'|'LIMIT'|'RATE'|'INPUT'|'TOO_LARGE'|'MODEL'|'NETWORK' };
+export type Failure = { code: 'MISSING'|'CONFLICT'|'SESSION'|'FORBIDDEN'|'INVALID'|'UNAVAILABLE'|'LIMIT'|'RATE'|'INPUT'|'TOO_LARGE'|'MODEL'|'NETWORK' };

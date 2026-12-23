@@ -109,7 +109,7 @@ export default function ContextAction(props: Props) {
       <header className={styles.header}>
         <ActionIcon task={task}/>
         <div><h2 id="bt-context-title">{local(lang,toolNames[task])}</h2>
-          {project && <p>{[project.label,context?.label].filter(Boolean).join(' · ')}</p>}
+          {project && <p>{[project.label,task === 'chat' ? undefined : context?.label].filter(Boolean).join(' · ')}</p>}
         </div>
         <button type="button" aria-label={t('close')} onClick={onClose}>×</button>
       </header>
@@ -168,7 +168,6 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
   const consent = useRef(false);
   const container = useRef<HTMLDivElement>(null);
   const output = useRef<HTMLDivElement>(null);
-  const question = useRef<HTMLTextAreaElement>(null);
   const t = translate(lang);
   const taskNote = local(lang,hints[task]);
   const isLocal = task === 'duplicates' && !!context?.matches?.length;
@@ -265,14 +264,12 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
       const result = await callCopilot<Result>(userId,input,control.signal,image => { preview=image; });
       control.signal.throwIfAborted();
       setCatalog(prev => prev && { ...prev,remaining:result.remaining ?? prev.remaining });
-      update(previous => task === 'chat' ? {
-        ...previous,question:'',conversation:[...previous.conversation,{ question:input.question ?? '',result }].slice(-24),
-      } : { ...previous,result,preview,changed:undefined,include:undefined,edited:undefined,subject:undefined,sections:undefined,marker:undefined,markAccepted:false });
+      update(previous => ({ ...previous,result,preview,changed:undefined,include:undefined,
+        edited:undefined,subject:undefined,sections:undefined,marker:undefined,markAccepted:false }));
       setEditRequest(false);
       requestAnimationFrame(() => {
         if (control.signal.aborted || !output.current || !container.current) return;
-        if (task === 'chat') output.current.lastElementChild?.scrollIntoView({block:'start'});
-        else container.current.scrollTop = 0;
+        container.current.scrollTop = 0;
         output.current.focus({preventScroll:true});
       });
     });
@@ -317,6 +314,13 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
     </> : <p role="status">{t('loading')}</p>}
   </div>;
 
+  // Reading saved exchanges does not consume the AI quota.
+  if (task === 'chat') return <SummaryThread userId={userId} projectId={projectId}
+    project={catalog.project} catalog={catalog} form={form} lang={lang} context={context}
+    onNavigate={onNavigate} onDenied={reason => {
+      clear(); setCatalog(undefined); setLoadingError(errorLabel(reason));
+    }} />;
+
   const kind = selection(task);
   const options = task === 'reminder' && context?.companyIds
     ? catalog.companies.filter(company => context.companyIds!.includes(company.id))
@@ -332,12 +336,11 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
   const matches = options.filter(item => item.id === form.choice || [item.label,item.detail,item.id].join(' ').toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
   const locked = busy || listening;
   const answer = form.result;
-  const showSpeech = task === 'dictate' || task === 'chat';
+  const showSpeech = task === 'dictate';
   const needQuestion = showSpeech || task === 'search';
   const hasImages = task === 'photo' || task === 'verify';
   const isDraft = task === 'dictate' || task === 'photo';
   const page = task === 'plan' || (task === 'search' && !!form.choice);
-  const chat = task === 'chat';
   const review = !!answer && !editRequest;
   const photo = form.images[0];
   const preview = task === 'photo' ? photo?.data : form.preview;
@@ -352,25 +355,14 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
     if (locked) return;
     if (!onNavigate(source)) setError('stale');
   };
-  const chatPrompt: Label = !context?.focus ? 'example' :
-    context.focus.kind === 'reserve' ? 'thisReserve' : context.focus.kind === 'visit' ? 'thisVisit' :
-      context.focus.kind === 'task' ? 'thisJob' : 'contextual';
   const hasEdits = form.changed || form.edited !== undefined || form.subject !== undefined || Object.values(form.versions || {}).some(v => v?.edited !== undefined || v?.subject !== undefined);
   const special = task === 'reminder' || task === 'visit' || isDraft;
   const hasVisual = isComparison || (review && !!preview);
-  const followUp = chat && form.conversation.length > 0 && !form.question.trim();
   const contextualLabel = selected && <div className={styles.context}>
     <strong>{selected.label}</strong>{selected.detail && <small>{selected.detail}</small>}
   </div>;
   return <div className={styles.main}>
     <div ref={container} className={styles.scroll}>
-      {chat && <div ref={output} tabIndex={-1} aria-live="polite">
-        {form.conversation.map((turn,i) => <div key={i}>
-          <p className={styles.bubble}>{turn.question}</p>
-          <ResultCard lang={lang} result={turn.result} task={task} canExport={catalog.canExport} project={catalog.project}
-            onSource={navigate} form={form} patch={patch}/>
-        </div>)}
-      </div>}
       <div className={review && hasVisual ? styles.reviewPair : styles.stack}>
         {review && hasVisual && <div className={styles.pinned}>
           {isComparison ? <Comparison lang={lang} before={photo!.data} after={form.images[1]!.data}/> :
@@ -395,12 +387,7 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
             <ResultCard key={form.tone ?? task} result={answer} task={task} lang={lang} project={catalog.project}
               context={context} form={form} patch={patch} canExport={catalog.canExport} onSource={navigate} company={selected?.label}/>
           </div> : <fieldset className={styles.entry} disabled={busy}>
-            {(!chat || !form.conversation.length) && <p className={styles.hint}>{taskNote}</p>}
-            {chat && <div className={styles.example}>
-              {(form.conversation.length ? ['follow','sourceAsk'] as const : [chatPrompt,'example2'] as const).map(item =>
-                <button type="button" key={item} disabled={listening}
-                  onClick={() => { change({ question:t(item) }); question.current?.focus(); }}>{t(item)}</button>)}
-            </div>}
+            <p className={styles.hint}>{taskNote}</p>
             {kind && !context?.choice && options.length > 12 && <label>{t('filter')}
               <input type="search" placeholder={t(kind) + '…'} value={filter} onChange={e => setFilter(e.target.value)}/>
               {!matches.length && <small>{t('noMatch')}</small>}
@@ -442,7 +429,7 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
             {acceptsQuestion(task,form) && <>
               <label>
                 {t(task === 'dictate' ? 'transcription' : needQuestion ? 'question' : 'notes')}
-                <textarea ref={question} maxLength={4000} value={form.question} rows={chat ? 2 : task==='dictate' ? 4 : 3}
+                <textarea maxLength={4000} value={form.question} rows={task==='dictate' ? 4 : 3}
                   placeholder={task === 'dictate' ? t('example3') : needQuestion ? t('prompt') : ''}
                   onChange={e => change({question:e.target.value})}
                   onKeyDown={e => { if (input && !locked && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(input); } }}
@@ -458,12 +445,12 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
               </div>
             </>}
             {mayUseModel(task,form,catalog) && <small>{t('privacy')}</small>}
-            {(form.question || form.conversation.length > 0) && <button type="button" className={styles.reset} disabled={locked}
+            {form.question && <button type="button" className={styles.reset} disabled={locked}
               onClick={() => {
                 if (window.confirm(t('confirmClear'))) {
                   update(() => ({...beginForm(task,context),question:'',result:undefined}));setError(undefined);setFilter('');
                 }
-              }}>{t(chat ? 'newChat' : 'reset')}</button>}
+              }}>{t('reset')}</button>}
           </fieldset>}
         </div>
       </div>
@@ -485,11 +472,8 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
             <button type="button" className={styles.primary} onClick={onClose}>{t('back')}</button>}
         </> : <>
           {editRequest && answer && <button type="button" onClick={() => setEditRequest(false)}>{t('seeDraft')}</button>}
-          <button type="button" className={styles.primary} disabled={(!input && !followUp) || locked} onClick={() => {
-            if (followUp) { question.current?.focus(); question.current?.scrollIntoView({block:'center'}); }
-            else if (input) run(input);
-          }}>
-            {t(followUp ? 'continueChat' : chat ? 'ask' : special ? 'prepare' : 'go')}<span aria-hidden="true">→</span>
+          <button type="button" className={styles.primary} disabled={!input || locked} onClick={() => { if (input) run(input); }}>
+            {t(special ? 'prepare' : 'go')}<span aria-hidden="true">→</span>
           </button>
         </>}
     </footer>

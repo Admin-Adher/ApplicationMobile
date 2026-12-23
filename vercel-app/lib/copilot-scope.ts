@@ -16,8 +16,8 @@ export async function openScope(auth: AuthenticatedRequest, input: Input) {
   if (['dictate','photo','verify','reminder'].includes(input.task)) check(canCreate,'FORBIDDEN');
   const user = createUserScopedClient(auth.token);
   check(user,'UNAVAILABLE');
-  // The service client is only used for rollout configuration, private media
-  // resolution and the account-wide budget. All site records use caller RLS.
+  // All site records use caller RLS. Private conversation storage is bound
+  // separately to this validated site, organization and authenticated user.
   const [site, config] = await Promise.all([
     user.from('chantiers').select('id,name,company_ids,buildings').eq('id',input.projectId)
       .eq('organization_id',org).is('deleted_at',null).maybeSingle(),

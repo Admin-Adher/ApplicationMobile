@@ -1,26 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { Lang, Result, Source } from '../../../../lib/copilot/contracts';
+import type { Catalog, Lang, Source } from '../../../../lib/copilot/contracts';
+import type { ConversationReply } from '../../../../lib/copilot/conversations';
 import type { SummaryReport } from '../../../../lib/copilot/summary';
 import { useSummaryThread } from '../../../../lib/copilot/useSummaryThread';
 import { callCopilot } from './client';
-import { errorLabel, translate, type Label } from './copy';
-import type { Form } from './model';
+import { errorLabel, hints, local, translate, type Label } from './copy';
+import type { Form, WebContext } from './model';
 import ResultCard from './ResultCard';
 import SpeechButton from './SpeechButton';
+import { HistoryBar, HistoryNotice, Icon, ThreadHistory } from './ThreadHistory';
 import panels from './Copilot.module.css';
 import styles from './SummaryThread.module.css';
 
 type Props = {
-  userId: string; projectId: string; project: string; form: Form; lang: Lang; report: SummaryReport;
-  onNavigate: (source: Source) => boolean; onDenied: (reason: Error) => void; onRefresh: () => void;
+  userId: string; projectId: string; project: string; form: Form; lang: Lang;
+  report?: SummaryReport; catalog?: Catalog; context?: WebContext;
+  onNavigate: (source: Source) => boolean; onDenied: (reason: Error) => void; onRefresh?: () => void;
 };
-
-function Icon({ path }: { path: string }) {
-  return <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
-    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d={path} />
-  </svg>;
-}
 
 function Deadline({ date, lang }: { date: string; lang: Lang }) {
   const day = new Date(date + 'T00:00:00');
@@ -31,27 +27,37 @@ function Deadline({ date, lang }: { date: string; lang: Lang }) {
 
 // Mounted for one authorized site and one revision only. A spoken question
 // always goes into the editable field, never straight into the conversation.
-export default function SummaryThread({ userId, projectId, project, lang, report, form, onNavigate, onRefresh, onDenied }: Props) {
+export default function SummaryThread({ userId, projectId, project, lang, report, form, onNavigate, onRefresh, onDenied, catalog, context }: Props) {
   const t = translate(lang);
-  const { draft, setDraft, turns, busy, error, send, cancel, view } = useSummaryThread({
-    report, projectId, lang, onDenied,
-    request: (input, control) => callCopilot<Result>(userId, input, control.signal),
+  const { draft, setDraft, turns, busy, error, send, cancel, view, history } = useSummaryThread({
+    report, projectId, lang, onDenied, newId: () => crypto.randomUUID(),
+    focus: context?.focus, initialDraft: context?.question,
+    request: (input, control) => callCopilot<ConversationReply>(userId, input, control.signal),
   }, React);
   const [listening, setListening] = useState(false);
   const [notice, setNotice] = useState<Label>();
+  const consent = useRef(false);
   const transcript = useRef('');
   const question = useRef<HTMLTextAreaElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const latest = useRef<HTMLDivElement>(null);
   const last = turns[turns.length - 1];
-  const locked = busy || listening;
-  const ready = !locked && !!draft.trim() && draft.length <= 4000;
+  const locked = busy || listening || history.loading;
+  const canSend = !catalog || (catalog.enabled && catalog.remaining !== 0);
+  const stale = history.issue === 'conflict' || history.issue === 'missing';
+  const ready = !locked && !stale && canSend && !!draft.trim() && draft.length <= 4000;
+  const prompt = t(report && !history.selected ? 'summaryFollow' : 'prompt');
+  const focusPrompt: Label = !context?.focus ? 'example' :
+    context.focus.kind === 'reserve' ? 'thisReserve' : context.focus.kind === 'visit' ? 'thisVisit' :
+      context.focus.kind === 'task' ? 'thisJob' : 'contextual';
+  const suggestions = turns.length ? [t('follow'), t('sourceAsk')] :
+    report ? view.suggestions : [t(focusPrompt), t('example2')];
   const errorText = notice || (error ? errorLabel(error) : draft.length > 4000 ? 'shorten' : undefined);
   const sendLabel = t(error ? 'retry' : 'summarySend');
   const onSource = (source: Source) => {
     if (!locked && !onNavigate(source)) setNotice('stale');
   };
-  const common = { lang, project, form, canExport: !!report.canExport, onSource, patch: () => undefined };
+  const common = { lang, project, form, canExport: !!(report?.canExport ?? catalog?.canExport), onSource, patch: () => undefined };
 
   useEffect(() => {
     const row = latest.current;
@@ -64,24 +70,39 @@ export default function SummaryThread({ userId, projectId, project, lang, report
       const target = reply && area && reply.offsetTop - row.offsetTop > area.clientHeight / 2 ? reply : row;
       target.scrollIntoView({ block: 'start' });
     }
-  }, [busy, last, error]);
+  }, [busy, last, error, history.panel]);
 
   useEffect(() => {
     const field = question.current;
     if (!field) return;
     field.style.height = 'auto';
     field.style.height = (field.scrollHeight + 2) + 'px';
-  }, [draft, busy, listening]);
+  }, [draft, busy, listening, history.panel]);
 
   function submit() {
     if (!ready) return;
+    if (!report && !consent.current) {
+      if (!window.confirm(t('privacy') + '\n\n' + t('consent'))) return;
+      consent.current = true;
+    }
     setNotice(undefined);
     question.current?.blur();
     void send();
   }
 
+  function startNew() {
+    if (locked || (draft.trim() && !window.confirm(t('chatDraft')))) return;
+    setNotice(undefined);
+    history.fresh();
+    scroll.current?.scrollTo({ top:0 });
+  }
+
   return <div className={panels.main + ' ' + styles.main}>
+    <HistoryBar lang={lang} history={history} locked={locked} onNew={startNew}/>
+    {history.panel ? <ThreadHistory lang={lang} history={history}/> : <>
+    <HistoryNotice lang={lang} history={history}/>
     <div ref={scroll} className={panels.scroll + ' ' + styles.scroll}>
+      {report ? <>
       <section className={styles.overview}>
         <div className={styles.heading}>
           <div>
@@ -92,7 +113,7 @@ export default function SummaryThread({ userId, projectId, project, lang, report
           </div>
           {view.percent != null && <strong>{view.percent} %</strong>}
           <button type="button" disabled={locked} title={t('summaryRefresh')} aria-label={t('summaryRefresh')}
-            onClick={() => { if ((!turns.length && !draft.trim()) || window.confirm(t('summaryClear'))) onRefresh(); }}>
+            onClick={() => { if (!draft.trim() || window.confirm(t('summaryClear'))) onRefresh?.(); }}>
             <Icon path="M21 4v6h-6M21 10a9 9 0 1 0-2 8"/>
           </button>
         </div>
@@ -131,16 +152,21 @@ export default function SummaryThread({ userId, projectId, project, lang, report
         <summary>{t('summaryMore')}</summary>
         <ResultCard {...common} result={{...report, stats:undefined, warning:undefined}} task="summary"/>
       </details>
-      {!turns.length && !draft && !locked && <div className={styles.suggestions}>
-        {view.suggestions.map(text => <button key={text} type="button" onClick={() => {
-          setNotice(undefined);
-          setDraft(text);
-          question.current?.focus();
-        }}>{text.replace(/ [?!]$/, suffix => '\u00a0' + suffix[1])}</button>)}
+      </> : !history.selected && <div className={styles.chatIntro}>
+        {context?.label && <strong>{context.label}</strong>}
+        {canSend && <p>{local(lang,hints.chat)}</p>}
+        {typeof catalog?.remaining === 'number' && <small>
+          {catalog.remaining.toLocaleString(lang,{maximumFractionDigits:1})} {t('available')}
+        </small>}
       </div>}
+      {history.selected && <p className={styles.prior}>{t('chatHint')}</p>}
+      {history.older && <button type="button" disabled={locked} onClick={history.previous}>
+        {t(history.loading ? 'chatLoading' : 'chatOlder')}
+      </button>}
       <div role="log" className={styles.thread} aria-live="polite">
         {turns.map(({question: asked, result}, i) =>
-          <div key={i} ref={i === turns.length-1 && !busy ? latest : null}>
+          <div key={history.selected?.id + '-' + ((history.selected?.version ?? 0) - turns.length + i)}
+            ref={i === turns.length-1 && !busy ? latest : null}>
             <p className={panels.bubble}>{asked}</p>
             <ResultCard {...common} result={result} task="chat" collapseSources/>
           </div>)}
@@ -149,13 +175,21 @@ export default function SummaryThread({ userId, projectId, project, lang, report
           <span role="status">{t('pending')}</span>
         </div>}
       </div>
+      {canSend && !draft && !locked && !stale && (!report || !turns.length) && <div className={styles.suggestions}>
+        {suggestions.map(text => <button key={text} type="button" onClick={() => {
+          setNotice(undefined);
+          setDraft(text);
+          question.current?.focus();
+        }}>{text.replace(/ [?!]$/, suffix => '\u00a0' + suffix[1])}</button>)}
+      </div>}
     </div>
+    {!canSend ? <div className={styles.footer}><p role="status">{t('chatLimited')}</p></div> :
     <footer className={styles.footer}>
       {errorText && <div className={panels.error} role="alert">{t(errorText)}</div>}
       <div className={styles.composer}>
         <textarea rows={1} value={busy ? '' : draft} ref={question} maxLength={4000} readOnly={locked}
-          placeholder={t(busy ? 'pending' : listening ? 'summaryListening' : 'summaryFollow')}
-          aria-label={t('summaryFollow')} onChange={event => {
+          placeholder={busy || listening ? t(busy ? 'pending' : 'summaryListening') : prompt}
+          aria-label={prompt} onChange={event => {
             setNotice(undefined);
             setDraft(event.currentTarget.value);
           }} onKeyDown={event => {
@@ -163,7 +197,7 @@ export default function SummaryThread({ userId, projectId, project, lang, report
               event.preventDefault(); submit();
             }
           }}/>
-        <SpeechButton compact lang={lang} disabled={busy} listening={listening}
+        <SpeechButton compact lang={lang} disabled={busy || history.loading} listening={listening}
           onListening={value => {
             if (value) { setNotice(undefined); transcript.current = draft; }
             setListening(value);
@@ -181,6 +215,7 @@ export default function SummaryThread({ userId, projectId, project, lang, report
         </button>}
       </div>
       <small role="status">{listening ? t('summaryListening') : t('followNotice')}</small>
-    </footer>
+    </footer>}
+    </>}
   </div>;
 }

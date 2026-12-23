@@ -22,12 +22,33 @@ function str(v: unknown, limit: number) {
 }
 function id(v: unknown) {
   const clean = str(v,255);
-  check(clean.length && !/[\x00-\x1f]/.test(clean));
+  check(clean.length && !/[\uD800-\uDFFF]/u.test(clean) && !/[\x00-\x1f]/.test(clean));
   return clean;
 }
 function pageNum(v: unknown) {
   check(typeof v === 'number' && Number.isSafeInteger(v) && v > 0 && v <= 9999);
   return v;
+}
+
+function uuid(value: unknown):string {
+  check(typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value));
+  return value.toLowerCase();
+}
+function index(value:unknown, minimum=0):number {
+  check(typeof value==='number' && Number.isSafeInteger(value) && value>=minimum && value<=2147483646);
+  return value;
+}
+function conversation(raw:unknown):NonNullable<Input['conversation']> {
+  check(record(raw));
+  const { action }=raw;
+  if (action==='list') return {action,offset:index(raw.offset ?? 0)};
+  if (action==='read') return {action,id:uuid(raw.id),before:raw.before==null?undefined:index(raw.before,1)};
+  if (action==='delete') return {action,id:uuid(raw.id),version:index(raw.version,1)};
+  check(action==='send');
+  const id=raw.id==null?undefined:uuid(raw.id);
+  const version=index(raw.version);
+  check(id ? version>0 : version===0);
+  return {action,id,version,requestId:uuid(raw.requestId)};
 }
 
 export function parseInput(raw: unknown, fileOnly = false): Input {
@@ -36,6 +57,15 @@ export function parseInput(raw: unknown, fileOnly = false): Input {
   const task = tasks.find(t => t === raw.task) ?? (raw.task === 'catalog' ? 'catalog' : null);
   check(task);
   const input: Input = {task, lang:raw.lang, projectId:id(raw.projectId)};
+  if (raw.conversation != null) {
+    check(!fileOnly && task==='chat' && !raw.history && !raw.images && !raw.pages);
+    input.conversation=conversation(raw.conversation);
+    if (input.conversation.action!=='send') {
+      check(raw.question==null && !raw.focus && !raw.brief);
+      return input;
+    }
+    if (input.conversation.id) check(!raw.focus && !raw.brief);
+  }
   if (task === 'catalog') { check(!fileOnly); return input; }
   if (task === 'plan') input.planId = id(raw.planId);
   if (task === 'search' && raw.documentId) input.documentId = id(raw.documentId);
@@ -59,6 +89,7 @@ export function parseInput(raw: unknown, fileOnly = false): Input {
   }
   input.question = str(raw.question ?? '',4000);
   check(!['chat','dictate','search'].includes(task) || input.question,'INPUT');
+  if (input.conversation) check(!/[\uD800-\uDFFF]/u.test(input.question));
   if (raw.brief != null) {
     check(task === 'chat' && !input.focus && record(raw.brief));
     const { excerpt, items } = raw.brief;

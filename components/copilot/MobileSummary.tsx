@@ -1,8 +1,12 @@
 import React, { useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Keyboard, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { randomUUID } from 'expo-crypto';
+import * as Clipboard from 'expo-clipboard';
+import { HistoryBar, HistoryIssue, ThreadLabel, ThreadList } from './MobileHistory';
 import { C } from '../../constants/colors';
-import type { Lang, Result, Source } from '../../lib/copilot/contracts';
+import type { Input, Lang, Result, Source } from '../../lib/copilot/contracts';
+import type { ConversationReply } from '../../lib/copilot/conversations';
 import type { SummaryReport } from '../../lib/copilot/summary';
 import { useSummaryThread } from '../../lib/copilot/useSummaryThread';
 import { newForm } from '../../lib/copilot/mobileModel';
@@ -11,8 +15,11 @@ import DictationTextInput from '../DictationTextInput';
 import { Answer, s } from './MobileControls';
 import type { MobileCopy } from './mobileCopy';
 
+export type ThreadActions = { back(): void; close(): void };
 type Props = {
-  report: SummaryReport; projectId: string; owner: string; lang: Lang; copy: MobileCopy;
+  actions: React.Ref<ThreadActions>; onClose(): void; onTitle(title: string): void;
+  focus?: Input['focus']; contextLabel?: string; initialDraft?: string; unavailable?: string;
+  report?: SummaryReport; projectId: string; owner: string; lang: Lang; copy: MobileCopy;
   canExport: boolean; online: boolean; compact: boolean; tiny: boolean;
   onSource(source: Source): void; onDenied(reason: Error): void; onRefresh(): void;
 };
@@ -63,18 +70,38 @@ function ActionRow({ item, lang, onSource }: {
   </TouchableOpacity>;
 }
 
-function Reply({ result, copy, onSource }: { result: Result; copy: MobileCopy; onSource: Props['onSource'] }) {
+function Reply({ result, copy, onSource, canExport }: {
+  result: Result; copy: MobileCopy; onSource: Props['onSource']; canExport: boolean;
+}) {
   const [links, setLinks] = useState(false);
+  const [copied, setCopied] = useState(false);
+  React.useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  async function copyReply() {
+    try {
+      if (!await Clipboard.setStringAsync(result.text)) throw new Error();
+      setCopied(true);
+    } catch { Alert.alert(copy.errorShare); }
+  }
   return <View style={[s.panel, b.reply]}>
     <Text selectable accessibilityLiveRegion="polite" style={s.body}>{result.text}</Text>
     {!!result.warning && <Text style={s.warning}>{result.warning}</Text>}
-    {result.sources.length > 0 && <>
-      <TouchableOpacity style={[b.row, s.border, b.link]} accessibilityRole="button"
-        accessibilityState={{ expanded: links }} onPress={() => setLinks(!links)}>
-        <Ionicons name="link-outline" size={17} color={C.primary} />
-        <Text style={[s.strong, s.grow, b.sm]}>{copy.sources} · {result.sources.length}</Text>
-        <Ionicons name={links ? 'chevron-up' : 'chevron-down'} size={16} color={C.primary} />
-      </TouchableOpacity>
+    {(result.sources.length > 0 || canExport) && <>
+      <View style={[b.row, s.border]}>
+        {result.sources.length > 0 && <TouchableOpacity style={[b.row, b.link, s.grow]} accessibilityRole="button"
+          accessibilityState={{ expanded: links }} onPress={() => setLinks(!links)}>
+          <Ionicons name="link-outline" size={17} color={C.primary} />
+          <Text style={b.sm}>{copy.sources} · {result.sources.length}</Text>
+          <Ionicons name={links ? 'chevron-up' : 'chevron-down'} size={16} color={C.primary} />
+        </TouchableOpacity>}
+        {canExport && <TouchableOpacity style={b.copyButton} accessibilityRole="button"
+          accessibilityLabel={copied ? copy.copied : copy.copy} onPress={copyReply}>
+          <Ionicons name={copied ? 'checkmark' : 'copy-outline'} size={18} color={C.primary} />
+        </TouchableOpacity>}
+      </View>
       {links && result.sources.map((src, index) => <TouchableOpacity key={index} style={[b.row, b.link, s.border]}
         accessibilityRole="button" onPress={() => onSource(src)}>
         <Text style={[s.strong, s.grow, b.sm]}>{src.label}</Text>
@@ -85,32 +112,64 @@ function Reply({ result, copy, onSource }: { result: Result; copy: MobileCopy; o
 }
 
 export function MobileSummary({ report, copy, projectId, owner, lang, canExport, online, compact, tiny,
-  onDenied, onRefresh, onSource }: Props) {
-  const { draft, setDraft, turns, busy, error, send, cancel, view } = useSummaryThread({
-    report, projectId, lang, onDenied, request: (input, controller) => callCopilot<Result>(owner, input, controller),
+  onDenied, onRefresh, onSource, actions, onClose, onTitle, focus, contextLabel, initialDraft, unavailable }: Props) {
+  const { draft, setDraft, turns, busy, error, send, cancel, view, history } = useSummaryThread({
+    report, projectId, lang, focus, initialDraft, onDenied, newId: () => randomUUID(),
+    request: (input, controller) => callCopilot<ConversationReply>(owner, input, controller),
   }, React);
   const { width, fontScale } = useWindowDimensions();
+  React.useEffect(() => {
+    onTitle(history.panel ? '' : history.selected?.title ?? '');
+  }, [history.panel, history.selected?.title, onTitle]);
   const [details, setDetails] = useState(false);
+  const [resumed, setResumed] = useState('');
   const [listening, setListening] = useState(false);
   const [height, setHeight] = useState(44);
   const field = useRef<TextInput>(null);
   const scroll = useRef<ScrollView>(null);
   const reveal = useRef(false);
   const revealDetails = useRef(false);
-  const disabled = !online || busy || listening || !draft.trim();
+  const locked = busy || listening || history.loading;
+  const stale = history.issue === 'conflict' || history.issue === 'missing';
+  const disabled = !online || locked || stale || !!unavailable || !draft.trim();
   const maxHeight = tiny ? 54 : compact ? 86 : 114;
-  const placeholder = (width - 140) / fontScale < 214 ? copy.briefShort : copy.briefAsk;
+  const label = report && (!history.selected || history.selected.origin === 'summary') ? copy.briefAsk : copy.briefShort;
+  const placeholder = (width - 140) / fontScale < 214 ? copy.briefShort : label;
+  const suggest = !turns.length && !draft && !locked && online && !unavailable;
+  const choose = (question: string) => { setDraft(question); field.current?.focus(); };
   const message = error && Object.prototype.hasOwnProperty.call(copy.errors, error.message)
     ? copy.errors[error.message] : copy.errors.NETWORK;
 
-  function refresh() {
-    if (busy || listening || !online) return;
+  function discardBefore(action: () => void) {
     Keyboard.dismiss();
-    if (!draft.trim() && !turns.length) return onRefresh();
-    Alert.alert(copy.refreshSummary, copy.briefReplace, [
+    if (!draft.trim() || busy) return action();
+    Alert.alert(copy.historyDiscard, copy.briefReplace, [
       { text: copy.keep, style: 'cancel' },
-      { text: copy.refreshSummary, style: 'destructive', onPress: onRefresh },
+      { text: copy.historyDiscardAction, style: 'destructive', onPress: action },
     ]);
+  }
+  React.useImperativeHandle(actions, () => ({
+    back() {
+      if (history.panel) history.close();
+      else if (busy) cancel();
+      else discardBefore(onClose);
+    },
+    close: () => discardBefore(onClose),
+  }));
+  function openSource(source: Source) {
+    if (!locked) discardBefore(() => onSource(source));
+  }
+  function fresh() {
+    if (locked) return;
+    discardBefore(() => {
+      history.fresh();
+      reveal.current = false;
+      setResumed('');
+      setHeight(44);
+      setDetails(false);
+      scroll.current?.scrollTo({ y: 0 });
+      requestAnimationFrame(() => field.current?.focus());
+    });
   }
   function submit() {
     if (disabled) return;
@@ -119,66 +178,119 @@ export function MobileSummary({ report, copy, projectId, owner, lang, canExport,
     setHeight(44);
     void send();
   }
+  const bar = <HistoryBar copy={copy} history={history} fresh={fresh} locked={locked} />;
+  if (history.panel) return <>
+    {bar}
+    <ThreadList history={history} copy={copy} lang={lang} hasDraft={!!draft.trim()}
+      resume={id => {
+        reveal.current = true;
+        setDetails(false);
+        setResumed(id);
+        history.resume(id);
+      }} />
+  </>;
   return <>
+    {!tiny && bar}
     <ScrollView ref={scroll} style={[s.grow, { minHeight: 0 }]} keyboardShouldPersistTaps="handled"
       contentContainerStyle={[s.centered, b.content]}>
-      {!!report.stats && <Figures view={view} copy={copy} />}
-      <View style={[s.panel, b.card]}>
-        <View style={b.row}>
-          <Ionicons name={report.mode === 'model' ? 'sparkles-outline' : 'clipboard-outline'} size={18} color={C.primary} />
-          <Text style={[s.strong, s.grow]} accessibilityRole="header">{report.mode === 'model' ? copy.summaryTitle : copy.rules}</Text>
-          <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.refreshSummary} onPress={refresh}
-            style={[b.refresh, (!online || busy || listening) && s.disabled]} disabled={!online || busy || listening}>
-            <Ionicons name="refresh-outline" size={19} color={C.primary} />
+      {report ? <>
+        {!!report.stats && <Figures view={view} copy={copy} />}
+        <View style={[s.panel, b.card]}>
+          <View style={b.row}>
+            <Ionicons name={report.mode === 'model' ? 'sparkles-outline' : 'clipboard-outline'} size={18} color={C.primary} />
+            <Text style={[s.strong, s.grow]} accessibilityRole="header">{report.mode === 'model' ? copy.summaryTitle : copy.rules}</Text>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.refreshSummary} onPress={() => discardBefore(onRefresh)}
+              style={[b.refresh, (!online || locked) && s.disabled]} disabled={!online || locked}>
+              <Ionicons name="refresh-outline" size={19} color={C.primary} />
+            </TouchableOpacity>
+          </View>
+          {!!view.highlight && <Text style={b.highlight} selectable>{view.highlight}</Text>}
+          {!!report.warning && <Text style={s.warning}>{report.warning}</Text>}
+          {!!report.stats?.lateTasks && <Text style={b.late}>{copy.countLateTasks} · {report.stats.lateTasks}</Text>}
+          {!!view.priorities.length && <>
+            <Text style={b.priorityLabel} accessibilityRole="header">{copy.briefPriorities}</Text>
+            {view.priorities.map(item => <ActionRow key={item.source.kind + item.source.id} item={item}
+              lang={lang} onSource={openSource} />)}
+          </>}
+          <TouchableOpacity style={[b.row, s.border, b.link]} accessibilityRole="button"
+            accessibilityState={{ expanded: details }} onPress={() => {
+              revealDetails.current = !details;
+              setDetails(!details);
+            }}>
+            <Ionicons name="reader-outline" size={17} color={C.primary} />
+            <Text style={[b.sm, s.grow]}>{copy.briefDetails}</Text>
+            <Ionicons name={details ? 'chevron-up' : 'chevron-down'} size={16} color={C.primary} />
           </TouchableOpacity>
         </View>
-        {!!view.highlight && <Text style={b.highlight} selectable>{view.highlight}</Text>}
-        {!!report.warning && <Text style={s.warning}>{report.warning}</Text>}
-        {!!report.stats?.lateTasks && <Text style={b.late}>{copy.countLateTasks} · {report.stats.lateTasks}</Text>}
-        {!!view.priorities.length && <>
-          <Text style={b.priorityLabel} accessibilityRole="header">{copy.briefPriorities}</Text>
-          {view.priorities.map(item => <ActionRow key={item.source.kind + item.source.id} item={item}
-            lang={lang} onSource={onSource} />)}
-        </>}
-        <TouchableOpacity style={[b.row, s.border, b.link]} accessibilityRole="button"
-          accessibilityState={{ expanded: details }} onPress={() => {
-            revealDetails.current = !details;
-            setDetails(!details);
-          }}>
-          <Ionicons name="reader-outline" size={17} color={C.primary} />
-          <Text style={[b.sm, s.grow]}>{copy.briefDetails}</Text>
-          <Ionicons name={details ? 'chevron-up' : 'chevron-down'} size={16} color={C.primary} />
-        </TouchableOpacity>
-      </View>
-      {details && <View onLayout={({ nativeEvent }) => {
-        if (!revealDetails.current) return;
-        revealDetails.current = false;
-        scroll.current?.scrollTo({ y: Math.max(0, nativeEvent.layout.y - 60) });
-      }}>
-        <Answer task="summary" form={newForm()} result={{ ...report, warning: undefined }} copy={copy}
-          siteName={report.siteName || ''} onChange={() => {}} onSource={onSource}
-          canExport={canExport} attach={false} allowMarker={false} />
+        {details && <View onLayout={({ nativeEvent }) => {
+          if (!revealDetails.current) return;
+          revealDetails.current = false;
+          scroll.current?.scrollTo({ y: Math.max(0, nativeEvent.layout.y - 60) });
+        }}>
+          <Answer task="summary" form={newForm()} result={{ ...report, warning: undefined }} copy={copy}
+            siteName={report.siteName || ''} onChange={() => {}} onSource={openSource}
+            canExport={canExport} attach={false} allowMarker={false} />
+        </View>}
+        {suggest && <View style={b.ideas}>
+          {view.suggestions.map(question => <TouchableOpacity key={question} accessibilityRole="button"
+            style={[b.idea, b.suggestion]} onPress={() => choose(question)}>
+            <Text style={[b.sm, s.grow]}>{question}</Text>
+            <Ionicons name="arrow-forward-outline" size={15} color={C.primary} />
+          </TouchableOpacity>)}
+        </View>}
+      </> : !history.selected && !busy && <>
+        {(focus || suggest) && <View style={[s.panel, b.topics]}>
+          {focus && <View style={b.row}>
+            <Ionicons name="link-outline" size={18} color={C.primary} />
+            <Text style={[s.strong, s.grow]} numberOfLines={2}>{[copy.choices[focus.kind], contextLabel].filter(Boolean).join(' · ')}</Text>
+          </View>}
+          {suggest && <>
+            <Text style={s.eyebrow}>{copy.suggestions}</Text>
+            {[focus ? copy.contextQ : copy.hints.chat, copy.dueQ].map(question =>
+              <TouchableOpacity key={question} accessibilityRole="button" style={[b.row, s.border, b.link]}
+                onPress={() => choose(question)}>
+                <Ionicons name="chatbubble-outline" size={16} color={C.primary} />
+                <Text style={[b.sm, s.grow]}>{question}</Text>
+                <Ionicons name="arrow-forward-outline" size={16} color={C.primary} />
+              </TouchableOpacity>)}
+          </>}
+        </View>}
+        {!draft && !history.issue && !locked && <TouchableOpacity accessibilityRole="button" style={[s.panel, b.resume]}
+          onPress={() => { Keyboard.dismiss(); history.open(); }}>
+          <Ionicons name="time-outline" size={21} color={C.primary} />
+          <View style={s.grow}>
+            <Text style={s.strong}>{copy.historyOpen}</Text>
+            <Text style={s.sub}>{copy.historyPrivate}</Text>
+          </View>
+          <Ionicons name="chevron-forward" size={16} color={C.primary} />
+        </TouchableOpacity>}
+      </>}
+      {history.selected && (resumed === history.selected.id || history.older) && <View style={s.stack}>
+        <View style={b.row}><ThreadLabel item={history.selected} lang={lang} copy={copy} /></View>
+        <Text style={s.sub}>{copy.historyPrior}</Text>
+        {history.older && <TouchableOpacity style={b.idea} accessibilityRole="button"
+          disabled={locked} onPress={() => history.previous()}>
+          <Ionicons name="chevron-up" size={16} color={C.primary} />
+          <Text style={b.sm}>{copy.historyEarlier}</Text>
+        </TouchableOpacity>}
       </View>}
-      {!turns.length && !draft && !busy && !listening && online && <View style={b.ideas}>
-        {view.suggestions.map(question => <TouchableOpacity key={question} accessibilityRole="button"
-          style={[b.idea, b.suggestion]} onPress={() => { setDraft(question); field.current?.focus(); }}>
-          <Text style={[b.sm, s.grow]}>{question}</Text>
-          <Ionicons name="arrow-forward-outline" size={15} color={C.primary} />
-        </TouchableOpacity>)}
-      </View>}
-      {turns.map(({ question, result }, index) => <View key={index} style={s.stack}
+      {turns.map(({ question, result }, index) => <View key={String(history.selected?.id) + '-' +
+        ((history.selected?.version ?? turns.length) - turns.length + index)} style={s.stack}
         onLayout={({ nativeEvent }) => {
           if (!reveal.current || index !== turns.length - 1 || busy || error) return;
           reveal.current = false;
-          scroll.current?.scrollTo({ y: Math.max(0, nativeEvent.layout.y - 8) });
+          scroll.current?.scrollTo({ y: Math.max(0, nativeEvent.layout.y - 8), animated: false });
         }}>
         <Text selectable style={b.question}>{question}</Text>
-        <Reply result={result} copy={copy} onSource={onSource} />
+        <Reply result={result} copy={copy} onSource={openSource} canExport={canExport} />
       </View>)}
       {busy && <View onLayout={() => scroll.current?.scrollToEnd()}>
         <Text style={b.question}>{draft.trim()}</Text>
       </View>}
-      {!!error && <View style={s.stack} onLayout={() => scroll.current?.scrollToEnd()}>
+      {!!history.issue && <View onLayout={() => scroll.current?.scrollToEnd()}>
+        <HistoryIssue history={history} copy={copy} locked={locked} />
+      </View>}
+      {!!error && !history.issue && <View style={s.stack} onLayout={() => scroll.current?.scrollToEnd()}>
         <Text accessibilityRole="alert" style={s.warning}>{message}</Text>
         <TouchableOpacity accessibilityRole="button" style={[b.idea, disabled && s.disabled]} disabled={disabled} onPress={submit}>
           <Ionicons name="reload" size={16} color={C.primary} /><Text style={b.sm}>{copy.retry}</Text>
@@ -186,7 +298,7 @@ export function MobileSummary({ report, copy, projectId, owner, lang, canExport,
       </View>}
     </ScrollView>
     <View style={[s.border, b.footer, tiny && { paddingVertical: 2 }]}>
-      {busy ? <View style={b.row}>
+      {unavailable ? <Text style={s.warning}>{unavailable}</Text> : busy ? <View style={b.row}>
         <ActivityIndicator color={C.primary} />
         <Text style={[s.sub, s.grow]} accessibilityLiveRegion="polite">{copy.wait}</Text>
         <TouchableOpacity style={b.idea} accessibilityRole="button" onPress={cancel}>
@@ -195,9 +307,9 @@ export function MobileSummary({ report, copy, projectId, owner, lang, canExport,
       </View> : <>
         <View style={b.composer}>
           <DictationTextInput ref={field} value={draft} onChangeText={setDraft} maxLength={4000}
-            compactControls multiline scrollEnabled composer={{ language: lang, onActive: setListening }}
+            compactControls multiline scrollEnabled dictationEnabled={!history.loading} composer={{ language: lang, onActive: setListening }}
             containerStyle={b.fieldBox} controlsStyle={b.mic} inputStyle={[b.field, { height: Math.min(maxHeight, Math.max(height, Math.ceil(fontScale * 21) + 22)) }]}
-            placeholder={listening ? copy.briefListening : placeholder} placeholderTextColor="#51647c" accessibilityLabel={copy.briefAsk}
+            placeholder={listening ? copy.briefListening : placeholder} placeholderTextColor="#51647c" accessibilityLabel={label}
             onContentSizeChange={({ nativeEvent }) => setHeight(Math.max(44, Math.ceil(nativeEvent.contentSize.height)))} />
           <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.briefSend}
             accessibilityState={{ disabled }} style={[b.send, disabled && b.inactive]} disabled={disabled} onPress={submit}>
@@ -214,7 +326,10 @@ export function MobileSummary({ report, copy, projectId, owner, lang, canExport,
 
 const b = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  content: { padding: 12, gap: 10 },
+  content: { padding: 12, paddingTop: 6, gap: 8 },
+  topics: { paddingTop: 13, paddingBottom: 8, gap: 7 },
+  resume: { flexDirection: 'row', paddingVertical: 13, gap: 8, alignItems: 'center' },
+  copyButton: { width: 44, height: 44, marginRight: -8, alignItems: 'center', justifyContent: 'center' },
   shrink: { flexShrink: 1 },
   suggestion: { flex: 1, borderRadius: 13, paddingHorizontal: 10 },
   figures: { borderWidth: 1, borderColor: C.border, padding: 13, borderRadius: 16, backgroundColor: 'white', gap: 10 },
@@ -240,7 +355,7 @@ const b = StyleSheet.create({
   reply: { paddingVertical: 12, gap: 8 },
   question: { ...s.body, alignSelf: 'flex-end', backgroundColor: C.primary, color: 'white', paddingHorizontal: 14,
     paddingVertical: 10, maxWidth: '90%', borderRadius: 16, borderBottomRightRadius: 5 },
-  footer: { width: '100%', maxWidth: 680, alignSelf: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: 'white' },
+  footer: { width: '100%', maxWidth: 680, alignSelf: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 6, backgroundColor: 'white' },
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 5, backgroundColor: C.inputBg,
     borderColor: '#cbd7e8', borderWidth: 1, borderRadius: 23, padding: 3 },
   fieldBox: { flex: 1, width: 'auto', flexDirection: 'row-reverse', alignItems: 'flex-end', gap: 6 },

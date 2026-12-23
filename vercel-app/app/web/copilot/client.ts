@@ -1,8 +1,9 @@
 import type { Catalog, Input, Result } from '../../../../lib/copilot/contracts';
+import type { ConversationReply } from '../../../../lib/copilot/conversations';
 import { supabaseBrowser } from '../../../lib/supabase-browser';
 import type { Photo } from './model';
 
-export async function callCopilot<T extends Result | Catalog>(userId: string, input: Input, signal: AbortSignal, onPreview?: (data: string) => void): Promise<T> {
+export async function callCopilot<T extends Result | Catalog | ConversationReply>(userId: string, input: Input, signal: AbortSignal, onPreview?: (data: string) => void): Promise<T> {
   const { data: { session } } = await supabaseBrowser.auth.getSession();
   if (!session || session.user.id !== userId) throw Error('SESSION');
   const headers = {
