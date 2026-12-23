@@ -5,6 +5,7 @@ import { resolveAuthorizedMediaRefs } from './private-media-server';
 import { check } from './copilot-input';
 
 import type { Row, Snapshot } from './copilot-data';
+import { previewPins } from './copilot-plan';
 
 export async function openScope(auth: AuthenticatedRequest, input: Input) {
   const {authority:a, supabase:admin} = auth;
@@ -51,14 +52,22 @@ export async function resolveFile(auth: AuthenticatedRequest, scope: Scope, inpu
   check(typeof ref === 'string' && ref,'FORBIDDEN');
   const [file] = await resolveAuthorizedMediaRefs(auth,[ref],180);
   check(file && file.url.startsWith('https://') && (!input.assetId || input.assetId === file.assetId),'FORBIDDEN');
+  // Only for the preview. At inference we fetch the records again with the
+  // caller's current permissions, never from a client-supplied list of pins.
+  if (plan && !input.assetId) {
+    const records = await rows(scope,'reserves','id,title,status,kind,plan_id,plan_number,plan_x,plan_y',fileId);
+    return {url:file.url, assetId:file.assetId, ...previewPins(records,fileId)};
+  }
   return {url:file.url, assetId:file.assetId};
 }
 
 // Paginate explicitly. Never present a truncated count as the site total.
-async function rows(scope: Scope, table: string, fields: string): Promise<Row[]> {
+async function rows(scope: Scope, table: string, fields: string, planId?: string): Promise<Row[]> {
   const result: Row[] = [];
   for (let offset=0; offset<20000; offset+=500) {
-    const {data,error} = await projectRows(scope,table,fields).order('id').range(offset,offset+499);
+    const query = projectRows(scope,table,fields);
+    if (planId) query.eq(table === 'reserves' ? 'plan_id' : 'id', planId);
+    const {data,error} = await query.order('id').range(offset,offset+499);
     check(!error && data,'UNAVAILABLE');
     result.push(...data as unknown as Row[]);
     if (data.length < 500) return result;
@@ -66,11 +75,20 @@ async function rows(scope: Scope, table: string, fields: string): Promise<Row[]>
   check(false,'TOO_LARGE');
 }
 
-export async function snapshot(scope: Scope, {task,documentId}: Input): Promise<Snapshot> {
+export async function snapshot(scope: Scope, {task,documentId,planId}: Input): Promise<Snapshot> {
   const {site} = scope;
+  if (task === 'plan') {
+    check(planId);
+    const [plans,reserves] = await Promise.all([
+      rows(scope,'site_plans','id,name,building,level,revision_code,revision_number,file_type',planId),
+      rows(scope,'reserves','id,plan_id,plan_number,plan_x,plan_y,title,description,zone,status,kind,priority,deadline',planId),
+    ]);
+    check(plans.length === 1,'FORBIDDEN');
+    return {site,plans,reserves,visits:[],companies:[],lots:[],tasks:[],documents:[]};
+  }
   const needed = (...tasks: string[]) => task === 'catalog' || tasks.includes(task);
   const [reserves,visits,companies,lots,tasks,plans,documents] = await Promise.all([
-    !['search','plan'].includes(task) ? rows(scope,'reserves', task==='summary'
+    task!=='search' ? rows(scope,'reserves', task==='summary'
       ? 'id,title,building,level,zone,companies,company,priority,status,deadline,plan_number,created_at,closed_at,kind'
       : 'id,title,description,building,level,zone,companies,company,priority,status,lot_id,deadline,plan_number,plan_id,plan_x,plan_y,visite_id,created_at,closed_at,kind') : [],
     needed('visit','chat','summary') ? rows(scope,'visites', task==='summary'
@@ -79,7 +97,7 @@ export async function snapshot(scope: Scope, {task,documentId}: Input): Promise<
     needed('photo','dictate','reminder','chat','summary') ? rows(scope,'companies','id,name') : [],
     needed('photo','dictate','reminder','chat') ? rows(scope,'lots','id,name,company_id') : [],
     ['summary','delays','chat'].includes(task) ? rows(scope,'tasks','id,title,status,company,deadline,start_date,progress,priority') : [],
-    needed('plan','chat') || (task === 'search' && !documentId) ? rows(scope,'site_plans','id,name,building,level,revision_code,revision_number,file_type') : [],
+    needed('chat') || (task === 'search' && !documentId) ? rows(scope,'site_plans','id,name,building,level,revision_code,revision_number,file_type') : [],
     needed('search','chat') ? rows(scope,'documents','id,name,category,type,version,uploaded_at') : [],
   ]);
   const ids = new Set(Array.isArray(site.company_ids) ? site.company_ids : []);

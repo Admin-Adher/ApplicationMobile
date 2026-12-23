@@ -57,9 +57,7 @@
 .pin b[data-side=left] { transform: translateX(calc(-100% + 6px)); }
 .pin b[data-side=right] { transform: translateX(-6px); }
 .viewer .picker {
-  position: absolute;
-  left: 10px;
-  top: 8px;
+  flex: none;
   width: auto;
   max-width: 90%;
   padding: 5px 10px;
@@ -173,5 +171,48 @@
 .reader[data-plan-expanded=true] .viewer { flex-basis: 0; }
 .reader[data-plan-expanded=true] .viewport { inset: 55px 3px calc(58px + env(safe-area-inset-bottom,0px)); overscroll-behavior: contain; }
 .reader[data-plan-expanded=true] .controls { bottom: calc(7px + env(safe-area-inset-bottom,0px)); }
-.reader[data-plan-expanded=false] [data-shift-page=true] .picker { left: auto; right: 10px; }
+.reader[data-plan-expanded=false] [data-shift-page=true][data-layer=false] .layerTools { justify-content: flex-end; }
 .reader[data-plan-expanded=false] [data-shift-zoom=true] .controls { right: auto; left: 10px; }
+
+/* Both layers use percentages of the fitted page. Labels stay readable when zooming. */
+.reader .page button.issue {
+  position: absolute; transform: translate(-50%,-50%); min-width: 22px; min-height: 22px;
+  padding: 0 1px; border: 1.5px solid white; border-radius: 20px; line-height: 1.05;
+  background: #087862; color: white; box-shadow: 0 1px 3px #122e4655;
+}
+.reader .page button.issue[data-closed=true] { background: #52647a; }
+.reader .page button.issue:is(:hover,:focus-visible,[aria-pressed=true]) {
+  z-index: 1; background: #003c7e; box-shadow: 0 0 0 3px #205fc766;
+}
+.reader .pin { z-index: 2; }
+.viewer .layerTools {
+  position: absolute; inset: 5px 8px auto; display: flex; align-items: center;
+  justify-content: space-between; gap: 5px; pointer-events: none;
+}
+.layerTools select, .layerTools button { pointer-events: auto; }
+.layerTools small { position: absolute; inset: 100% auto auto 3px; font-size: 11px; line-height: 14px; }
+.viewer .issues { display: flex; max-width: 60%; }
+.viewer .issues button { min-width: 44px; padding: 4px; border-radius: 11px 0 0 11px; }
+.viewer .issues button, .viewer .issues select { background: #e8f6f1; color: #08624f; border-color: #b6dfd0; }
+.viewer .issues select {
+  border-radius: 0 11px 11px 0; border-left: none; max-width: 150px; font-size: 13px;
+  padding: 4px 5px; font-weight: 720; text-overflow: ellipsis; flex: 1;
+}
+.reader .viewer[data-layer=true] .viewport { top: 54px; }
+.reader .viewer[data-note=true] .viewport { top: 78px; }
+.reader[data-plan-expanded=false] .viewer[data-layer=true] { flex-basis: 240px; }
+.reader[data-plan-expanded=true] .viewer[data-details=true] .viewport {
+  bottom: calc(118px + env(safe-area-inset-bottom,0px));
+}
+.issueDetail {
+  display: flex; align-items: center; gap: 6px; position: absolute; inset: auto 8px calc(58px + env(safe-area-inset-bottom,0px));
+  border-top: 1px solid var(--line); background: white; height: 56px;
+}
+.issueDetail div { flex: 1; }
+.issueDetail strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.issueDetail button { padding: 5px; min-width: 44px; color: var(--blue); }
+@media (max-width: 420px), (max-height: 520px) {
+  .viewer .picker { padding: 3px; font-size: 13px; max-width: 40%; }
+  .viewer .issues select { max-width: 116px; padding-inline: 3px; }
+  .issueDetail button:first-of-type svg { display: none; }
+}

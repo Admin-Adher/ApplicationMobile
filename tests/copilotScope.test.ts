@@ -209,6 +209,26 @@ describe('Copilot site authority', () => {
     expect(mocks.sign).not.toHaveBeenCalled();
   });
 
+  it('only serves pins from the signed plan and reads them again under the caller’s rights', async () => {
+    const {auth, service, rows, unavailable} = fixture();
+    const scope = await openScope(auth, minimalPlan);
+    const pin = { ...reservation, plan_id:'current', plan_number:4, plan_x:0, plan_y:100,
+      title:'Reprise du joint', status:'open', description:'private details', photos:['private url'] };
+    rows.reserves = [pin, ...[
+      {plan_id:'legacy'}, {organization_id:'other'}, {chantier_id:'site-b'},
+      {deleted_at:'today'}, {archived_at:'yesterday'},
+    ].map((change,i)=>({...pin,...change,id:'wrong'+i,plan_number:10+i}))];
+    const input=parseInput({...minimalPlan,planPins:[{number:999,x:10,y:15}]},true);
+    expect(await resolveFile(auth,scope,input)).toEqual({...signed,planPinsPartial:false,
+      planPins:[{number:4,x:0,y:100,title:'Reprise du joint',status:'open'}]});
+    expect((await snapshot(scope,input)).reserves).toEqual([pin]);
+    rows.reserves[0].archived_at = 'just now';
+    expect((await snapshot(scope,input)).reserves).toEqual([]);
+    unavailable.add('reserves');
+    await expect(snapshot(scope,input)).rejects.toMatchObject({code:'UNAVAILABLE'});
+    expect(service.from.mock.calls).toEqual([['inspection_projects']]);
+  });
+
   it('signs the reference from the caller-visible row and rechecks the asset after client extraction', async () => {
     const { auth, service } = fixture();
     const scope = await openScope(auth, base);

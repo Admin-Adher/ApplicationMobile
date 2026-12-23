@@ -91,6 +91,8 @@ import {
   warmPdfJsWhenIdle,
 } from './plan-reserve-workspace/pdfjs-client';
 import { useResponsiveWorkspaceNavigation } from './plan-reserve-workspace/useResponsiveWorkspace';
+import { PlanSwitcher } from './plan-reserve-workspace/PlanSwitcher';
+import planSwitcherStyles from './plan-reserve-workspace/PlanSwitcher.module.css';
 import { usePrivateMediaAccess, useVisiblePrivateMedia } from './plan-reserve-workspace/usePrivateMedia';
 import { hrefWithReserveId, reserveIdFromHref } from './plan-reserve-workspace/reserve-deep-link';
 import {
@@ -11466,17 +11468,35 @@ function PlansView({
   );
   const selectedPlanReserve = planReserves.find((reserve: any) => reserve.id === selectedPlanReserveId) ?? null;
   const selectedPlanBuildingKey = selectedPlan ? getPlanBuildingKey(selectedPlan) : 'all';
+  const openPlanIssues = useMemo(() => reserves.filter(canReviewReserve), [reserves]);
   const reserveCountByPlanId = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const reserve of reserves) {
-      if (!reserve?.plan_id || reserve.archived_at || reserve.archivedAt) continue;
-      counts.set(reserve.plan_id, (counts.get(reserve.plan_id) ?? 0) + 1);
+    for (const reserve of openPlanIssues) {
+      const id = getReservePlanId(reserve);
+      if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
     }
     return counts;
-  }, [reserves]);
+  }, [openPlanIssues]);
+  const switchPlans = useMemo(() => {
+    const project = projects.find((item: any) => item.id === getChantierId(selectedPlan));
+    return plans.filter((plan: any) => getChantierId(plan) === getChantierId(selectedPlan)
+      && (plan.id === selectedPlan?.id || (!plan.deleted_at && plan.is_latest_revision !== false)))
+      .map((plan: any) => {
+        const location = getPlanDisplayLocation(plan, project);
+        const source = String(plan.uri ?? plan.url ?? '').trim();
+        return {
+          ...location, id: String(plan.id), project: String(getChantierId(plan)),
+          building: location.building === 'Sans bâtiment' ? '' : location.building,
+          name: String(plan.name ?? ''), revision: String(plan.revision_code ?? plan.revisionCode ?? ''),
+          source: plan.file_deleted_at ? '' : source,
+          type: isPdfPlan(plan, source) ? 'pdf' : String(plan.file_type ?? plan.fileType ?? ''),
+          count: reserveCountByPlanId.get(String(plan.id)) ?? 0,
+        };
+      });
+  }, [plans, projects, selectedPlan, reserveCountByPlanId]);
   const planLibrary = useMemo(
-    () => buildPlanLibraryModel(plans, reserves, locale),
-    [locale, plans, reserves],
+    () => buildPlanLibraryModel(plans, openPlanIssues, locale),
+    [locale, plans, openPlanIssues],
   );
   const buildingGroups = planLibrary.groups;
   const buildingFamilies = planLibrary;
@@ -12091,11 +12111,20 @@ function PlansView({
 
         {selectedPlan ? (
           <>
-            <div className={`${styles.sectionHeader} ${styles.planPreviewHeader}`} data-prw-plan-preview-header>
-              <div className={styles.planPreviewTitle}>
-                <h2 title={selectedPlan.name}>{selectedPlan.name}</h2>
-                <span>{[getPlanBuildingName(selectedPlan), getPlanLevelName(selectedPlan), selectedPlan.revision_code].filter(Boolean).join(' · ')}</span>
-              </div>
+            <div className={`${styles.sectionHeader} ${styles.planPreviewHeader} ${planSwitcherStyles.header}`} data-prw-plan-preview-header data-plan-controls>
+              <PlanSwitcher lang={lang} owner={authUserId ?? ''} plans={switchPlans} selectedId={String(selectedPlan.id)}
+                disabled={Boolean(activePlacementPreview || planModalMode || progressOpen)}
+                onSelect={id => {
+                  const plan = plans.find((item: any) => String(item.id) === id);
+                  if (!plan || getChantierId(plan) !== getChantierId(selectedPlan)) return;
+                  const key = getPlanBuildingKey(plan);
+                  setSelectedBuildingKey(key);
+                  rememberBuildingGroup(key);
+                  if (isCompactPlanView) setCompactExpandedBuildingKey(key);
+                  if (buildingQuery) setBuildingQuery('');
+                  if (hasBuildingFamilyFilter && planLibrary.familyOf.get(key) !== activeFamilyKey) setActiveFamilyKey('all');
+                  openPlanFromNavigator(id);
+                }} />
               <div className={styles.planHeaderActions} data-prw-plan-actions>
                 {planCanCreate && inspectionOrganizationId && authUserId && selectedPlanResolvedUri
                   && ['pdf','image'].includes(selectedPlan.file_type) && selectedPlan.is_latest_revision !== false && (

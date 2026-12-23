@@ -1,5 +1,6 @@
 'use client';
 import type { Input } from '../../../../lib/copilot/contracts';
+import type { PlanPinLayer } from '../../../../lib/copilot/planPinView';
 import { passages, type PageText } from '../../../../lib/copilot/retrieval';
 import { createDedicatedPdfLoadingTask } from '../plan-reserve-workspace/pdfjs-client';
 
@@ -15,7 +16,7 @@ export async function requestFile(input: Input, headers: Record<string, string>,
     body: JSON.stringify({ projectId, task, documentId, planId, lang }) });
   const result = await res.json();
   if (!res.ok) throw Error(result.code || 'UNAVAILABLE');
-  return result as { url: string; assetId: string };
+  return result as { url: string; assetId: string } & PlanPinLayer;
 }
 
 async function download(url: string, signal?: AbortSignal) {
@@ -144,7 +145,7 @@ export async function prepareCopilotFile(input: Input, headers: Record<string, s
 }
 
 
-export type PlanPreview = {
+export type PlanPreview = PlanPinLayer & {
   page: number; image: string; assetId: string;
   prepare: (request: Input) => Input;
 };
@@ -152,14 +153,14 @@ export type PlanPreview = {
 // Hold the file only while this reader is mounted. A submitted question uses
 // the exact raster shown in the preview and excerpts from that page alone.
 export async function openPlan(input: Input, headers: Record<string,string>, signal: AbortSignal) {
-  const {url, assetId} = await requestFile(input, headers, signal);
+  const {url, assetId, planPins, planPinsPartial} = await requestFile(input, headers, signal);
   if (!assetId) throw Error('INPUT');
   const file = await download(url, signal);
   return async (page: number, signal: AbortSignal, onCount: (count: number) => void): Promise<PlanPreview> => {
     const {images, pages, pageCount} = await readBlob(file, {page, question:'', plan:true, selectedPageText:true, onCount}, signal);
     const image = images?.[0];
     if (!image || !pageCount) throw Error('INPUT');
-    return { page, image, assetId, prepare(request) {
+    return { page, image, assetId, planPins, planPinsPartial, prepare(request) {
       if (request.task !== 'plan' || request.planId !== input.planId || request.projectId !== input.projectId ||
           request.page !== page || request.lang !== input.lang) throw Error('INPUT');
       return { ...request, assetId, pageCount, images:[image], pages:passages(pages || [], request.question || '', page) };

@@ -1,15 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Keyboard, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { C } from '../../constants/colors';
-import type { Lang, Result, Source } from '../../lib/copilot/contracts';
+import type { Lang, PlanPin, Result, Source } from '../../lib/copilot/contracts';
+import { pinsForPage, pinLabels } from '../../lib/copilot/planPinView';
 import type { Form } from '../../lib/copilot/mobileModel';
 import { callCopilot, previewPlanPage } from '../../lib/copilot/mobileService';
 import DictationTextInput from '../DictationTextInput';
 import type { ReaderHandle } from './CopilotReader';
 import { Action, s } from './MobileControls';
-import { PageChooser, PlanDrawing } from './MobilePlanPreview';
+import { PageChooser, PinChooser, PlanDrawing } from './MobilePlanPreview';
 import type { ThreadActions } from './MobileSummary';
 import type { MobileCopy } from './mobileCopy';
 
@@ -88,6 +89,9 @@ export function MobilePlan(props: Props) {
   const [readError, setReadError] = useState('');
   const [reload, retry] = useState(0);
   const [choosing, setChoosing] = useState(false);
+  const [choosingPin, setChoosingPin] = useState(false);
+  const [hidden, setHidden] = useState(false);
+  const [selected, setSelected] = useState<number>();
   const [expanded, setExpanded] = useState<'page' | 'marker'>();
   const [fieldHeight, setFieldHeight] = useState(44);
   const [listening, setListening] = useState(false);
@@ -100,6 +104,9 @@ export function MobilePlan(props: Props) {
   const denied = useRef(props.onDenied);
   denied.current = props.onDenied;
   const preview = rendered?.planId === planId && rendered.page === page ? rendered : undefined;
+  const layer = useMemo(() => pinsForPage(preview?.layer, page, count), [preview, page, count]);
+  const pins = useMemo(() => pinLabels(lang), [lang]);
+  const current = layer.items.find(pin => pin.number === selected);
   const sourceRef = useRef(preview);
   sourceRef.current = preview;
   const answer = preview && form.planAnswer?.assetId === preview.assetId && form.planAnswer.page === page
@@ -110,7 +117,7 @@ export function MobilePlan(props: Props) {
   const split = width >= 530 && height < 490 && !tiny;
   const short = height < 520;
   const controlsHeight = short ? 298 : height < 620 ? 357 : 385;
-  const previewHeight = Math.max(156, Math.min(524, height - controlsHeight - (fontScale - 1) * 90));
+  const previewHeight = Math.max(layer.items.length ? 220 : 156, Math.min(524, height - controlsHeight - (fontScale - 1) * 90));
 
   useEffect(() => {
     active.current = true;
@@ -146,8 +153,9 @@ export function MobilePlan(props: Props) {
   }
   React.useImperativeHandle(actions, () => ({
     back() {
-      if (choosing) setChoosing(false);
-      else if (expanded) setExpanded(undefined);
+      if (choosingPin) setChoosingPin(false);
+      else if (choosing) setChoosing(false);
+      else if (expanded) { setSelected(undefined); setExpanded(undefined); }
       else if (sending) cancel();
       else onClose();
     },
@@ -167,7 +175,11 @@ export function MobilePlan(props: Props) {
     try {
       // The exact raster displayed to the user is submitted. The server
       // checks the asset still belongs to this plan before model inference.
-      const result = await callCopilot<Result>(owner, { task: 'plan', projectId, lang, question, ...source }, controller);
+      const { planId, page, assetId, pageCount, images, pages } = source;
+      setSelected(undefined);
+      setExpanded(undefined);
+      const result = await callCopilot<Result>(owner, { task: 'plan', projectId, lang, question,
+        planId, page, assetId, pageCount, images, pages }, controller);
       if (request.current !== controller) return;
       if (!result.text?.trim() || !Array.isArray(result.sources)) throw Error('MODEL');
       onChange({ planAnswer: { question, page, assetId: source.assetId, result }, ...(fromDraft ? { note: '' } : {}) });
@@ -202,11 +214,23 @@ export function MobilePlan(props: Props) {
   function expand(mode?: 'page' | 'marker') {
     if (locked) return;
     Keyboard.dismiss();
+    setSelected(undefined);
     setExpanded(mode);
   }
+  function focusPin(pin: PlanPin) {
+    if (locked) return;
+    Keyboard.dismiss();
+    setHidden(false);
+    setSelected(pin.number);
+    setChoosingPin(false);
+    setExpanded('page');
+  }
+  if (choosingPin) return <PinChooser copy={copy} labels={pins} items={layer.items} choose={focusPin}
+    selected={selected} back={() => setChoosingPin(false)} />;
   if (choosing) return <PageChooser copy={copy} page={page} count={count} choose={next => {
     setChoosing(false);
     if (next === page) return;
+    setSelected(undefined);
     setExpanded(undefined);
     setFailure('');
     onChange({ page: String(next), planAnswer: undefined });
@@ -218,6 +242,10 @@ export function MobilePlan(props: Props) {
       {(count > 1 || page > 1) && <Action title={copy.plan.select} onPress={select} icon="documents-outline" />}
     </View>
   </View> : preview ? <PlanDrawing key={page + '-' + (expanded || '')} uri={preview.images[0]} page={page}
+    layer={layer} labels={pins} hidden={hidden} current={current} focusPin={focusPin}
+    closePin={() => setSelected(undefined)} toggle={() => { setSelected(undefined); setHidden(!hidden); }}
+    list={() => { Keyboard.dismiss(); setChoosingPin(true); }} canAsk={!blocked}
+    ask={pin => confirm(pins.question(pin.number))}
     count={count} marker={answer?.result.marker} label={answer?.question === copy.plan.entry ? copy.plan.entrance : copy.marker}
     copy={copy} expanded={expanded} select={select} locked={locked} expand={() => expand(expanded ? undefined : 'page')}
     onLoad={() => setReady(true)} onError={() => { setExpanded(undefined); setReadError(copy.errors.INPUT); }} />
@@ -252,10 +280,10 @@ export function MobilePlan(props: Props) {
               </View>}
               {!short && <Text style={s.heading} accessibilityRole="header">{copy.plan.title}</Text>}
               <View>
-                {[copy.plan.entry, copy.plan.dimensions].map((question, i) =>
+                {[copy.plan.entry, copy.plan.dimensions, ...(layer.items.length > 1 ? [pins.clusters] : [])].map((question, i) =>
                   <TouchableOpacity key={question} accessibilityRole="button" disabled={blocked}
                     style={[s.border, p.row, p.prompt, short && { minHeight: 44, paddingVertical: 5 }, blocked && s.disabled]} onPress={() => confirm(question)}>
-                    <Ionicons name={i ? 'resize-outline' : 'enter-outline'} color={C.primary} size={21} />
+                    <Ionicons name={i === 2 ? 'location-outline' : i ? 'resize-outline' : 'enter-outline'} color={C.primary} size={21} />
                     <Text style={[s.strong, s.grow, short && p.sm, { color: C.primaryDark }]}>{question}</Text>
                     <Ionicons name="arrow-up-outline" style={{ transform: [{ rotate: '45deg' }] }} color={C.primary} size={18} />
                   </TouchableOpacity>)}

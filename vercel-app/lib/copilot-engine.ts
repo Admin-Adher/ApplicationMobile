@@ -6,9 +6,11 @@ import { siteBrief } from './copilot-summary';
 import { check, civilDay } from './copilot-input';
 import { type ModelResult, ModelError, runModel } from './copilot-model';
 import type { Row, Snapshot } from './copilot-data';
+import { planEvidence, type PlanSource } from './copilot-plan';
 
 type Evidence = {
-  sources:Source[]; extra:Record<string,unknown>; fallback?:string; prefix?:string;
+  sources:PlanSource[]; extra:Record<string,unknown>; fallback?:string; prefix?:string;
+  registeredIssues?:boolean;
   notice?:string; local?:boolean; stats?:Result['stats']; priorities?:Result['priorities'];
 };
 const lines = (sources:Source[]) => sources.map(s => '• ' + [s.label,s.detail].filter(Boolean).join(' — ')).join('\n');
@@ -106,12 +108,18 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
     const pages=input.pages || [];
     const sources:Source[]=pages.map(p=>({...ref,page:p.page,detail:p.text}));
     if (!sources.some(s=>s.page===input.page)) sources.push({...ref,page:input.page});
-    const notice=!plan ? t('Recherche dans le texte des 80 premières pages et la page choisie. Seule la page choisie peut être analysée en image.',
+    const meta={metadata:ref.detail,selectedPage:input.page,pageCount:input.pageCount,
+      excerptsAreUnverified:true, imagePage:input.images?.length ? input.page : undefined};
+    if (plan) {
+      const issues=planEvidence(d.reserves,input);
+      return { sources:[...sources,...issues.sources], notice:issues.notice, registeredIssues:issues.issueQuery,
+        extra:{...meta,planIssues:issues.planIssues} };
+    }
+    const notice=t('Recherche dans le texte des 80 premières pages et la page choisie. Seule la page choisie peut être analysée en image.',
       'Search covers text in the first 80 pages and the selected page. Only the selected page can be analysed visually.',
-      'Se busca en el texto de las 80 primeras páginas y la elegida. Solo la página elegida se analiza visualmente.') : undefined;
-    return {sources,notice,extra:{metadata:ref.detail,selectedPage:input.page,pageCount:input.pageCount,
-      excerptsAreUnverified:true, imagePage:input.images?.length ? input.page : undefined},
-      fallback:plan ? undefined : pages.map(p=>ref.label+' · p. '+p.page+'\n'+p.text).join('\n\n') ||
+      'Se busca en el texto de las 80 primeras páginas y la elegida. Solo la página elegida se analiza visualmente.');
+    return {sources,notice,extra:meta,
+      fallback:pages.map(p=>ref.label+' · p. '+p.page+'\n'+p.text).join('\n\n') ||
         t('Aucun texte extrait de cette page.','No text could be extracted.','No se pudo extraer texto.')};
   }
   if (task === 'search') {
@@ -212,9 +220,9 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
 export function packEvidence(data:Evidence,today:string,site:string) {
   // IDs, signed links, contacts, employees and signatures are never part of the structured request.
   const context = {today,site:clean(site),...data.extra,sources:[] as Record<string,unknown>[],partial:false};
-  for (const {kind,label,detail,page,progress,expected} of data.sources.slice(0,40)) {
+  for (const {kind,label,detail,page,progress,expected,reserveNumber,positionPct} of data.sources.slice(0,40)) {
     const n=context.sources.length+1;
-    context.sources.push({n,kind,label,detail,page,progress,expected});
+    context.sources.push({n,kind,label,detail,page,progress,expected,reserveNumber,positionPct});
     if (JSON.stringify(context).length>35000) { context.sources.pop(); break; }
   }
   context.partial=context.sources.length<data.sources.length;
@@ -265,13 +273,16 @@ export async function answer(admin:SupabaseClient, input:Input, d:Snapshot, enab
   }
   const sources = draft ? similar(d,lang,{...draft,lot_id:draft.lotId}) :
     task==='delays' || task==='summary' ? unique([...cited,...data.sources]).slice(0,24) :
-      cited.length?cited:task==='chat'?[]:data.sources.slice(0,12);
+      cited.length?cited:task==='chat'?[]:task==='plan'?data.sources.filter(s=>s.kind==='plan'):data.sources.slice(0,12);
   const response = draft ? t('Proposition à relire avant création.','Review the draft before creating the issue.','Revise el borrador antes de crear la reserva.') : model.text;
   // The UI links the actual records below the answer. Do not leave an
   // orphaned internal reference like "[2]" beside a reserve number.
   const text = task === 'chat' && input.brief
     ? response.replace(/[ \t]*\[(\d{1,2})\]/g, (tag:string, n:string) =>
       model.citations.includes(Number(n)) ? '' : tag).trim() || response : response;
-  return {text:prefix+text,mode:'model',draft,priorities:data.priorities,stats:data.stats,marker:model.marker,verdict:model.verdict,sources,remaining:model.remaining,limit:model.limit,warning:warning()};
+  // Saved pins already have exact coordinates. Do not cover them with an
+  // approximate generated point when the question concerns existing issues.
+  const marker=data.registeredIssues ? undefined : model.marker;
+  return {text:prefix+text,mode:'model',draft,priorities:data.priorities,stats:data.stats,marker,verdict:model.verdict,sources,remaining:model.remaining,limit:model.limit,warning:warning()};
 }
 export { catalog };

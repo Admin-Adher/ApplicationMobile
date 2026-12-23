@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { Catalog, Lang, Result, Source } from '../../../../lib/copilot/contracts';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Catalog, Lang, PlanPin, Result, Source } from '../../../../lib/copilot/contracts';
+import { pinLabels, pinsForPage, pinSize } from '../../../../lib/copilot/planPinView';
 import { callCopilot, loadPlanDocument } from './client';
 import { canRun, makeInput, type Form } from './model';
 import { errorLabel, translate, type Label } from './copy';
@@ -27,18 +28,23 @@ const icons = {
   expand: 'M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6',
   shrink: 'M9 3v6H3m12-6v6h6M3 15h6v6m6 0v-6h6',
   zoom: 'M17 17l5 5M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM8 11h6m-3-3v6',
+  eye: 'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0',
+  hidden: 'M3 3l18 18M6 6Q3 9 2 12q6 9 14 6M10 5q6-2 12 7l-3 4M10 10q-2 5 4 4',
+  close: 'M6 6l12 12M6 18 18 6',
 };
 function Icon({name}: {name: keyof typeof icons}) {
   return <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={icons[name]}/></svg>;
 }
 
-function Drawing({ preview, title, zoom, marker, caption }: {
+function Drawing({ preview, title, zoom, marker, caption, items, current, focusPin, labels, locked }: {
   preview: PlanPreview; title: string; zoom: number; marker: Result['marker']; caption: string;
+  items: PlanPin[]; current?: PlanPin; focusPin(pin: PlanPin): void; labels: ReturnType<typeof pinLabels>; locked: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
   const [dimensions, setDimensions] = useState<{width:number;height:number}>();
+  const size = pinSize((dimensions?.width ?? 0)*zoom, (dimensions?.height ?? 0)*zoom, zoom > 1);
   useLayoutEffect(() => {
     const area = box.current!;
     const img = image.current!;
@@ -55,14 +61,21 @@ function Drawing({ preview, title, zoom, marker, caption }: {
   },[preview]);
   useLayoutEffect(() => {
     const area = box.current!;
-    area.scrollLeft = area.scrollWidth * (marker?.x ?? 50)/100 - area.clientWidth/2;
-    area.scrollTop = area.scrollHeight * (marker?.y ?? 50)/100 - area.clientHeight/2;
-  },[dimensions,zoom,marker]);
+    // Measure the actual image, not its scrollable container or labels.
+    const target = current ?? marker;
+    const img = image.current!.getBoundingClientRect(), frame = area.getBoundingClientRect();
+    area.scrollLeft += img.left - frame.left + img.width * (target?.x ?? 50)/100 - area.clientWidth/2;
+    area.scrollTop += img.top - frame.top + img.height * (target?.y ?? 50)/100 - area.clientHeight/2;
+  },[dimensions,zoom,marker,current]);
   return <div ref={box} className={styles.viewport} role="region" aria-label={title} tabIndex={zoom > 1 ? 0 : -1}>
     <div className={styles.page} style={dimensions ? {width: dimensions.width * zoom, height: dimensions.height * zoom} : {visibility:'hidden'}}>
       {/* The temporary data URL is already a downscaled, authorized JPEG. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img ref={image} src={preview.image} alt={title}/>
+      {items.map(pin => <button key={pin.number} type="button" className={styles.issue}
+        aria-label={labels.label(pin)} title={labels.label(pin)} aria-pressed={current?.number === pin.number}
+        disabled={locked} data-closed={pin.status === 'closed'} onClick={() => focusPin(pin)}
+        style={{left:pin.x + '%', top:pin.y + '%', minHeight:size, minWidth:size, fontSize: Math.min(14,Math.round(size/2)+1)}}>{pin.number}</button>)}
       {marker && <span className={styles.pin} style={{left: marker.x + '%', top: marker.y + '%'}}>
         <b data-below={marker.y < 42} data-side={marker.x < 30 ? 'right' : marker.x > 70 ? 'left' : ''}>{caption}</b>
       </span>}
@@ -82,6 +95,8 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const documentRef = useRef<PlanDocument | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [zoom, setZoom] = useState(1);
+  const [hidden, setHidden] = useState(false);
+  const [selected, setSelected] = useState<number>();
   const [listening, setListening] = useState(false);
   const transcript = useRef('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -89,6 +104,10 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const outputRef = useRef<HTMLDivElement>(null);
   const expandRef = useRef<HTMLButtonElement>(null);
   const preview = loaded?.page === page ? loaded : undefined;
+  const layer = useMemo(() => pinsForPage(preview,page,count), [preview,page,count]);
+  const labels = pinLabels(lang);
+  const current = layer.items.find(pin => pin.number === selected);
+  const note = [layer.closed && labels.closed(layer.closed), layer.partial && labels.partial, layer.unpaged && labels.unpaged].filter(Boolean).join(' ');
   const answer = preview && form.planAnswer?.assetId === preview.assetId && form.planAnswer.page === page
     ? form.planAnswer : undefined;
   const proposed = answer?.result.marker;
@@ -134,13 +153,15 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   }, [form.question,expanded,busy]);
 
   function changePage(next: number) {
+    setSelected(undefined);
     setLoaded(undefined);
     setFailure(undefined);
     setError();
     setZoom(1);
     patch({page:String(next), planAnswer:undefined});
   }
-  function toggleExpanded(next: boolean, scale = 1) {
+  function toggleExpanded(next: boolean, scale = 1, issue?: PlanPin) {
+    setSelected(issue?.number);
     setZoom(scale);
     setExpanded(next);
     requestAnimationFrame(() => {
@@ -148,12 +169,18 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
       expandRef.current?.focus({preventScroll:true});
     });
   }
+  function focusPin(pin: PlanPin) {
+    if (locked) return;
+    setHidden(false);
+    toggleExpanded(true, 4, pin);
+  }
   function ask(question: string, custom = false) {
     if (!preview || !ready || !question.trim()) return;
     const input = makeInput('plan',{...form,question},projectId,lang,catalog);
     if (!input || !input.question) return;
     const submitted = input.question;
     if (!window.confirm(t('planConfirm') + '\n\n' + t('page') + ' ' + page + ' · ' + submitted)) return;
+    if (expanded) toggleExpanded(false);
     inputRef.current?.blur();
     void perform(async control => {
       const result = await callCopilot<Result>(userId,input,control.signal,undefined,preview);
@@ -179,10 +206,12 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
     if (expanded && event.key === 'Escape') { event.preventDefault(); toggleExpanded(false); }
   }}>
     <div className={styles.body} ref={bodyRef}>
-      <section className={styles.viewer} aria-label={title}
+      <section className={styles.viewer} aria-label={title} data-layer={!!layer.items.length || !!note}
+        data-note={!!note} data-details={!!current}
         data-shift-page={marker && marker.x < 52 && marker.y < 42}
         data-shift-zoom={marker && marker.x > 60 && marker.y > 60}>
         {preview ? <Drawing preview={preview} title={title} zoom={zoom} marker={marker}
+          items={hidden ? [] : layer.items} current={current} focusPin={focusPin} labels={labels} locked={locked}
           caption={answer?.question === t('planEntry') ? t('planDoor') : t('planPin')}/> :
           failure ? <div className={styles.failure}>
             <p role="alert">{t(failure)}</p>
@@ -190,11 +219,37 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
               documentRef.current = null; setCount(0); setFailure(undefined); setReload(n => n+1);
             }}>{t('retry')}</button>
           </div> : <div role="status">{t('loading')}</div>}
-        {count > 0 && <select className={styles.picker} aria-label={t('page')} value={page}
+        {count > 0 && <div className={styles.layerTools}>
+        <select className={styles.picker} aria-label={t('page')} value={page}
           disabled={locked || (count === 1 && page === 1)} onChange={event => changePage(Number(event.target.value))}>
           {page > count && <option value={page} disabled>{t('page')} {page}</option>}
           {Array.from({ length:count },(_,i) => <option key={i} value={i+1}>{t('page')} {i+1}</option>)}
-        </select>}
+        </select>
+        {!!layer.items.length && <div className={styles.issues}>
+          <button type="button" aria-label={hidden ? labels.show : labels.hide} title={hidden ? labels.show : labels.hide}
+            aria-pressed={!hidden} disabled={locked} onClick={() => {setSelected(undefined); setHidden(!hidden);}}>
+            <Icon name={hidden ? 'hidden' : 'eye'}/>
+          </button>
+          <select aria-label={labels.list} value={current?.number ?? ''} disabled={locked}
+            onChange={event => {
+              const pin = layer.items.find(item => item.number === Number(event.target.value));
+              if (pin) focusPin(pin);
+              else setSelected(undefined);
+            }}>
+            <option value="">{labels.count(layer.items.length)}</option>
+            {layer.items.map(pin => <option key={pin.number} value={pin.number}>#{pin.number} · {pin.title} · {labels.status(pin)}</option>)}
+          </select>
+        </div>}
+        {note && <small>{note}</small>}
+        </div>}
+        {current && <div className={styles.issueDetail}>
+          <div aria-live="polite"><strong title={current.title}>#{current.number} · {current.title}</strong>
+            <small>{labels.status(current)}</small></div>
+          <button type="button" disabled={!ready} onClick={() => ask(labels.question(current.number))}>
+            <Icon name="spark"/>{labels.ask}
+          </button>
+          <button type="button" aria-label={labels.close} onClick={() => setSelected(undefined)}><Icon name="close"/></button>
+        </div>}
         {(preview || expanded) && <div className={styles.controls}>
           {expanded && <>
             <button type="button" aria-label={t('zoomOut')} disabled={zoom <= 1} onClick={() => setZoom(zoom/2)}>−</button>
@@ -227,6 +282,10 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
             disabled={!ready} onClick={() => ask(t(key))}>
             <Icon name={key === 'planEntry' ? 'door':'ruler'}/><span>{t(key)}</span><Icon name="arrow"/>
           </button>)}
+          {layer.items.length > 1 && <button type="button" className={styles.choice} disabled={!ready}
+            onClick={() => ask(labels.clusters)}>
+            <Icon name="zoom"/><span>{labels.clusters}</span><Icon name="arrow"/>
+          </button>}
         </>}
       </div>
     </div>
