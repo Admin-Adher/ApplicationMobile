@@ -41,6 +41,20 @@ function distribution(rows:Row[]) {
   return Object.fromEntries([...cells].sort((a,b)=>b[1]-a[1]));
 }
 
+export function issueNumbers(question:string) {
+  // An apartment, plan number, page or dimension is not an issue number.
+  const requested=new Set<number>();
+  const queryWithPins=fold(question.replace(/#\s*(?=\d)/g,' pin '));
+  const numbers=/\b(?:reserves?|reperes?|reservas?|issues?|pins?|marcadores?|incidencias?|defects?|defauts?) (?:n(?:os?|umero|umeros|umber|umbers)? )?(\d+(?: (?:et |and |y |e |ou |or |o |a )?\d+)*)/g;
+  for (const match of queryWithPins.matchAll(numbers)) {
+    for (const digits of match[1].match(/\d+/g) || []) {
+      const n=Number(digits);
+      if (Number.isSafeInteger(n) && n>0) requested.add(n);
+    }
+  }
+  return requested;
+}
+
 // The client renders the original JPEG plus overlays. None of the issue IDs,
 // numbers or positions sent to the model are taken from the client's overlay.
 export function planEvidence(rows:Row[], input:Input) {
@@ -51,16 +65,7 @@ export function planEvidence(rows:Row[], input:Input) {
   const issueQuery=/\b(reserves?|observaciones?|reservas?|issues?|pins?|marcadores?|incidencias?|defects?|defauts?|problemes?|anomalies?)\b/.test(words) || /#\s*\d/.test(question)
     || /\breperes? (?:n(?:os?|umero|umeros)? )?\d+\b/.test(words)
     || (/\breperes?\b/.test(words)&&!input.analysis);
-  // An apartment, plan number, page or dimension is not an issue number.
-  const requested=new Set<number>();
-  const queryWithPins=fold(question.replace(/#\s*(?=\d)/g,' pin '));
-  const numbers=/\b(?:reserves?|reperes?|reservas?|issues?|pins?|marcadores?|incidencias?|defects?|defauts?) (?:n(?:os?|umero|umeros)? )?(\d+(?: (?:et |and |y |e |ou |or |o |a )?\d+)*)/g;
-  for (const match of queryWithPins.matchAll(numbers)) {
-    for (const digits of match[1].match(/\d+/g) || []) {
-      const n=Number(digits);
-      if (Number.isSafeInteger(n) && n>0) requested.add(n);
-    }
-  }
+  const requested=issueNumbers(question);
   const live=list.filter(r=>r.status!=='closed');
   const first=input.page===1;
   const multi=Number(input.pageCount)>1;

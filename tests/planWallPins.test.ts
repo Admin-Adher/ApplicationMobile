@@ -2,7 +2,7 @@ import {describe,it,expect} from 'vitest';
 import {locateWithPins,pinRange,type PlanFeature,type PlanAnalysis,type PlanMemory,type PlanReview} from '../lib/copilot/plan-intelligence';
 import type {Input} from '../lib/copilot/contracts';
 import {readPlanReview} from '../vercel-app/lib/copilot-input';
-import {roomAnswer,spatial} from '../vercel-app/lib/copilot-spatial';
+import {roomAnswer,spatial,issueRoomAnswers} from '../vercel-app/lib/copilot-spatial';
 
 const box=(x:number,right:number)=>[{x,y:20},{x:right,y:20},{x:right,y:30},{x,y:30}];
 const left:PlanFeature={kind:'room',id:'one',label:'BEDROOM 3',polygon:box(10,20.2),x:15,y:25};
@@ -84,7 +84,7 @@ describe('Reading near partitions',()=>{
   });
   it('uses the saved pin for a single-room question, without guessing or sending private ids to generation',()=>{
     const s=spatial(req,memory,[pin]);
-    const result=roomAnswer(req,s.specific!,[]);
+    const result=roomAnswer(req,s.direct[0],[]);
     expect(result).toMatchObject({mode:'rules',reliability:'ambiguous',evidence:[{x:20,y:25}]});
     expect(result.marker).toBeUndefined();
     expect(result.text).toContain(right.label);
@@ -92,9 +92,24 @@ describe('Reading near partitions',()=>{
     expect(JSON.stringify(s.geometry)).not.toContain('Private title');
     for(const question of ['Which room is issue 31 in?', '¿En qué habitación está la incidencia 31?', 'Dans quelle pièce est la réserve #31 ?']){
       const x=spatial({...req,question},{...memory,revisions:[link]},[pin]);
-      expect(roomAnswer(req,x.specific!,[])).toMatchObject({reliability:'anchored',text:expect.stringContaining(right.label)});
+      expect(roomAnswer(req,x.direct[0],[])).toMatchObject({reliability:'anchored',text:expect.stringContaining(right.label)});
     }
     for(const question of ['Où est la chambre 31 ?', 'Quelle pièce pour les réserves 31 et 33 ?', 'Which room is issue 32 in?'])
-      expect(spatial({...req,question},memory,[pin]).specific).toBeUndefined();
+      expect(spatial({...req,question},memory,[pin]).direct).toEqual([]);
+  });
+  it('keeps neighbouring and unambiguous rooms separate in a group question',()=>{
+    const exact={...pin,number:32,id:'second',x:23};
+    const pins=[exact,pin];
+    const input={...req,question:'Pour les réserves 31 et 32, dans quelles pièces se trouvent-elles ?'};
+    const {direct}=spatial(input,memory,pins);
+    const result=issueRoomAnswers(input,direct,[]);
+    expect(result.reliability).toBe('ambiguous');
+    expect(result.evidence?.map(p=>p.x)).toEqual([20,23]);
+    expect(result.text).toContain('#31 · Pièce à vérifier');
+    expect(result.text).toContain('#32 · Salle de bains');
+    for(const question of ['Quelles pièces pour les réserves 31 à 32 ?', 'Quelle pièce et quel statut pour la réserve 31 ?',
+      'Which rooms for issues 31 and 99?', 'Quelle pièce pour la réserve 31 de la chambre 105 ?']){
+      expect(spatial({...req,question},memory,pins).direct).toEqual([]);
+    }
   });
 });
