@@ -1,3 +1,4 @@
+import MobileCopilot from '@/components/copilot/MobileCopilot';
 import { storedPlanNumber, pendingPlanNumberMessage, planReference } from '@/lib/nativeReportPins';
 import { getPdfCompanyPalette, getPdfReservePinColor, renderPdfReserveCompanies, type PdfCompany } from '@/lib/pdfCompanyColors';
 import {
@@ -1655,6 +1656,10 @@ export default function ReserveDetailScreen() {
               <Text style={styles.exportPdfBtnText}>{t('reserveDetail.sendEmail')}</Text>
             </TouchableOpacity>
           </View>
+        )}
+
+        {activeChantier && permissions.canEdit && reserve.status !== 'closed' && (
+          <MobileCopilot projectId={activeChantier.id} reserveId={reserve.id} photos={allPhotos} />
         )}
 
         {/* PHOTO GALLERY — multi-photo with defect/resolution badges */}

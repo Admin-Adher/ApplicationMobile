@@ -1,3 +1,4 @@
+import MobileCopilot from '@/components/copilot/MobileCopilot';
 import { FieldAction } from '@/components/FieldActions';
 import { View, Text, StyleSheet, ScrollView, Platform, TouchableOpacity, RefreshControl, ActivityIndicator } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -574,6 +575,7 @@ export default function DashboardScreen() {
 
         {(chantiers.length > 0 || isSousTraitant) && (
           <>
+        {activeChantier && <MobileCopilot projectId={activeChantier.id} />}
         {isConducteur ? (
           <ConducteurTodayQueue
             verification={todayQueue.verification}

@@ -1,0 +1,29 @@
+.row {
+  display: flex;
+  align-items: center;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  color: #123565;
+}
+.row > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid #d5e0ed;
+  border-radius: 12px;
+  font: 730 13px/1.3 var(--font-buildtrack-body), Arial, sans-serif;
+  cursor: pointer;
+}
+.row .primary { color: #fff; background: #09264f; border-color: #09264f; }
+.row .shortcut { color: inherit; background: #fff; }
+.row > button:hover { border-color: #ff861f; }
+.row > button:focus-visible { outline: 3px solid #2872c7; outline-offset: 2px; }
+@media (max-width: 650px) {
+  .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .row > button { padding: 8px 5px; font-size: 12px; }
+}
