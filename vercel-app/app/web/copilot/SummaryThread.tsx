@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { Lang, Result, Source } from '../../../../lib/copilot/contracts';
 import type { SummaryReport } from '../../../../lib/copilot/summary';
 import { useSummaryThread } from '../../../../lib/copilot/useSummaryThread';
@@ -36,7 +36,7 @@ export default function SummaryThread({ userId, projectId, project, lang, report
   const { draft, setDraft, turns, busy, error, send, cancel, view } = useSummaryThread({
     report, projectId, lang, onDenied,
     request: (input, control) => callCopilot<Result>(userId, input, control.signal),
-  });
+  }, React);
   const [listening, setListening] = useState(false);
   const [notice, setNotice] = useState<Label>();
   const transcript = useRef('');

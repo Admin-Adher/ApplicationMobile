@@ -88,7 +88,7 @@ export function MobileSummary({ report, copy, projectId, owner, lang, canExport,
   onDenied, onRefresh, onSource }: Props) {
   const { draft, setDraft, turns, busy, error, send, cancel, view } = useSummaryThread({
     report, projectId, lang, onDenied, request: (input, controller) => callCopilot<Result>(owner, input, controller),
-  });
+  }, React);
   const { width, fontScale } = useWindowDimensions();
   const [details, setDetails] = useState(false);
   const [listening, setListening] = useState(false);

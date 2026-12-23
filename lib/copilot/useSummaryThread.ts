@@ -1,7 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Input, Lang, Result } from './contracts';
 import type { SummaryReport } from './summary';
 import { followUpInput, summaryView, type SummaryTurn } from './summaryThread';
+
+// Next and Expo install React in different packages. Take the hooks from
+// the renderer that owns this UI so a standalone web build needs no root
+// node_modules or second React runtime.
+type Renderer = {
+  useState<T>(initial: T): [T, (next: T | ((prev:T) => T)) => void];
+  useEffect(setup: () => () => void, deps: readonly unknown[]): void;
+  useRef<T>(value: T): { current:T };
+  useMemo<T>(create: () => T, deps: readonly unknown[]): T;
+};
 
 type Params = {
   projectId: string;
@@ -13,11 +22,12 @@ type Params = {
 
 // The sheet is keyed by account, project and report revision. Nothing is
 // persisted between sheets. Dictation and chips can only update the draft.
-export function useSummaryThread({ projectId, lang, report, request, onDenied }: Params) {
+export function useSummaryThread({ projectId, lang, report, request, onDenied }: Params,
+  { useState, useRef, useEffect, useMemo }: Renderer) {
   const view = useMemo(() => summaryView(report, lang), [report, lang]);
   const [draft, write] = useState('');
   const [turns, setTurns] = useState<SummaryTurn[]>([]);
-  const [error, setError] = useState<Error>();
+  const [error, setError] = useState<Error | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const pending = useRef<AbortController | null>(null);
 
