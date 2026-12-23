@@ -42,8 +42,8 @@ beforeEach(() => {
   send.mockReset();
   rpc.mockReset();
   rpc.mockImplementation(async (_name, args) => ({
-    data: { ok: true, blocked: false, limit: 8000, used: 123,
-      remaining: args.p_operation === 'reserve' ? 7527 : 7877 }, error: null,
+    data: { ok: true, blocked: false, limit: 10_000, used: 123,
+      remaining: args.p_operation === 'reserve' ? 9527 : 9877 }, error: null,
   }));
   vi.stubGlobal('fetch', send);
   vi.stubEnv('BUILDTRACK_INSPECTION_WORKER_URL', service + 'inspect');
@@ -96,7 +96,7 @@ it('keeps hostile record text and user instructions out of the system role and h
   const params = { ...base, lang: 'es' as const, context: JSON.stringify(evidence), question: malicious,
     token: 'bad-token', role: 'system', tools: ['write'], model: 'some-model' };
   const output = await runModel(admin, params);
-  expect(output).toEqual({ ...answer, remaining: 7877, limit: 8000 });
+  expect(output).toEqual({ ...answer, remaining: 9877, limit: 10_000 });
   const [url, options] = send.mock.calls[0];
   expect(url).toBe(service + 'copilot');
   expect(options.redirect).toBe('error');
@@ -126,7 +126,7 @@ it.each(['summary', 'visit', 'delays', 'reminder', 'search', 'plan'] as const)(
   'restricts %s to a text answer and authorized citations', async task => {
     complete({ ...answer, citations: [1, 1], draft, verdict: 'visible', confirmed: true, recipient: 'x', sent: true }, 2);
     const output = await runModel(admin, { ...base, task, lang: 'en', images: task === 'plan' ? [before] : [] });
-    expect(output).toEqual({ ...answer, remaining: 7877, limit: 8000 });
+    expect(output).toEqual({ ...answer, remaining: 9877, limit: 10_000 });
     expect(run.mock.calls[0][1].messages[0].content).toContain('English');
   },
 );
@@ -180,10 +180,10 @@ it('rejects invalid media, overlong input and duplicate detection before reservi
 });
 
 it('fails closed on a malformed ledger response, refused hold or noncanonical endpoint', async () => {
-  expect(await readBudget(admin)).toEqual({ remaining: 7877, limit: 8000 });
+  expect(await readBudget(admin)).toEqual({ remaining: 9877, limit: 10_000 });
   rpc.mockResolvedValueOnce({ data: { ok: true } });
   await expect(runModel(admin, base)).rejects.toMatchObject({ code: 'UNAVAILABLE' });
-  rpc.mockResolvedValueOnce({ data: { ok: false, blocked: true, used: 8000, remaining: 0, limit: 8000 } });
+  rpc.mockResolvedValueOnce({ data: { ok: false, blocked: true, used: 10_000, remaining: 0, limit: 10_000 } });
   await expect(runModel(admin, base)).rejects.toMatchObject({ code: 'LIMIT' });
   for (const url of ['http://test.workers.dev/v1/inspect', 'https://test.invalid/v1/inspect', service + 'copilot', service + 'inspect?a=1']) {
     vi.stubEnv('BUILDTRACK_INSPECTION_WORKER_URL', url);
@@ -196,22 +196,22 @@ it('fails closed on a malformed ledger response, refused hold or noncanonical en
 it('ignores a forged charge and preserves the debit when receipts are missing or invalid', async () => {
   for (const cost of [undefined, 0, -1, 1_000_001]) {
     complete({ ...answer, usage: { neurons: 0.1 } }, cost);
-    expect((await runModel(admin, base)).remaining).toBe(7527);
+    expect((await runModel(admin, base)).remaining).toBe(9527);
   }
   expect(rpc.mock.calls.map(call => call[1].p_operation)).toEqual(Array(4).fill('reserve'));
   expect(new Set(rpc.mock.calls.map(call => call[1].p_reservation)).size).toBe(4);
 });
 
 it('does not re-run inference or claim a refund if receipt settlement is unavailable', async () => {
-  rpc.mockResolvedValueOnce({ data: { ok: true, blocked: false, used: 100, remaining: 7550, limit: 8000 } });
+  rpc.mockResolvedValueOnce({ data: { ok: true, blocked: false, used: 100, remaining: 9550, limit: 10_000 } });
   rpc.mockRejectedValueOnce(new Error('private database details'));
-  expect(await runModel(admin, base)).toEqual({ ...answer, remaining: 7550, limit: 8000 });
+  expect(await runModel(admin, base)).toEqual({ ...answer, remaining: 9550, limit: 10_000 });
   expect(rpc.mock.calls.map(call => call[1].p_operation)).toEqual(['reserve', 'settle']);
   expect(run).toHaveBeenCalledTimes(1);
 });
 
 it('accepts a final valid hold, settles a rejected completion and hides all provider diagnostics', async () => {
-  rpc.mockResolvedValueOnce({ data: { ok: true, blocked: true, used: 7650, remaining: 0, limit: 8000 } });
+  rpc.mockResolvedValueOnce({ data: { ok: true, blocked: true, used: 9650, remaining: 0, limit: 10_000 } });
   complete(answer, 15, 'length');
   await expect(runModel(admin, base)).rejects.toMatchObject({ code: 'MODEL' });
   expect(rpc.mock.calls[1][1]).toMatchObject({ p_operation: 'settle', p_neurons: 15 });
@@ -288,4 +288,11 @@ it('rejects unknown categories before charging and refuses legacy HVAC results f
   send.mockResolvedValueOnce(Response.json({result:{ducts:[],partial:false},usage:{neurons:5}}));
   await expect(runModel(admin,{...input,context:JSON.stringify({ductScan:true,target:'walls'})})).rejects.toMatchObject({code:'MODEL'});
   expect(rpc.mock.calls.at(-1)?.[1]).toMatchObject({p_operation:'settle',p_neurons:5});
+});
+
+it('honours the previous cap during deployment but never accepts a paid allowance',async()=>{
+  for (const limit of [8000,10000,10001,11000]) {
+    rpc.mockResolvedValueOnce({data:{ok:true,blocked:false,limit,remaining:limit-50,used:50}});
+    expect(await readBudget(admin)).toEqual(limit<=10000?{limit,remaining:limit-50}:undefined);
+  }
 });

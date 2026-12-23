@@ -54,7 +54,7 @@ async function ledger(admin: SupabaseClient, operation: 'read' | 'reserve' | 'se
       ...(neurons !== undefined ? { p_neurons: neurons } : {}),
     });
     if (error || !data || typeof data.ok !== 'boolean' || typeof data.blocked !== 'boolean'
-      || data.limit !== 8000 || !Number.isFinite(data.used) || data.used < 0
+      || (data.limit !== 10_000 && data.limit !== 8_000) || !Number.isFinite(data.used) || data.used < 0
       || !Number.isFinite(data.remaining) || data.remaining < 0 || data.remaining > data.limit) return undefined;
     const budget: Budget = { remaining: data.remaining, limit: data.limit };
     return { ok: data.ok as boolean, blocked: data.blocked as boolean, budget };

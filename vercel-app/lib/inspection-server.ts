@@ -238,7 +238,7 @@ async function aiBudget(s:Scope, duration:number, reservation?:string) {
       ...(reservation ? {p_reservation:reservation} : {}),
     });
     if(error || !data || typeof data.ok!=='boolean' || typeof data.blocked!=='boolean' ||
-       data.limit!==8000 || !Number.isFinite(data.used) || data.used<0 ||
+       (data.limit!==10_000 && data.limit!==8_000) || !Number.isFinite(data.used) || data.used<0 ||
        !Number.isFinite(data.remaining) || data.remaining<0 || data.remaining>data.limit) return undefined;
     const budget:InspectionAIBudget={
       used:data.used,limit:data.limit,remaining:data.remaining,blocked:data.blocked || data.remaining<neurons,
