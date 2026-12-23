@@ -3,7 +3,7 @@ export type Task = typeof tasks[number];
 export type Lang = 'fr' | 'en' | 'es';
 export type SourceKind = 'reserve' | 'visit' | 'task' | 'plan' | 'document' | 'company';
 export type Choice = { id: string; label: string; detail?: string };
-export type Source = Choice & { kind: SourceKind; page?: number; score?: number };
+export type Source = Choice & { kind: SourceKind; page?: number; score?: number; progress?: number; expected?: number };
 export type Draft = {
   title: string; description: string; priority: 'low'|'medium'|'high'|'critical';
   zone?: string; building?: string; level?: string; deadline?: string;
@@ -17,6 +17,9 @@ export type Catalog = {
 export type Input = {
   projectId: string; lang: Lang; task: Task | 'catalog';
   question?: string;
+  // The server resolves this reference again within the authorized project.
+  focus?: { kind: SourceKind; id: string };
+  tone?: 'warm' | 'brief' | 'firm';
   history?: { role: 'user' | 'assistant'; text: string }[];
   reserveId?: string; visitId?: string; companyId?: string;
   planId?: string; documentId?: string; page?: number; assetId?: string; pageCount?: number;
@@ -30,6 +33,9 @@ export type Input = {
 };
 export type Result = {
   text: string; sources: Source[]; draft?: Draft;
+  // Percentages of the source image, before fitting it into the preview.
+  marker?: { x: number; y: number };
+  stats?: { active: number; closed: number; overdue: number; verification: number; lateTasks: number };
   verdict?: 'visible' | 'partial' | 'persists' | 'inconclusive';
   mode: 'model' | 'rules'; remaining?: number; limit?: number;
   warning?: string;

@@ -1,3 +1,4 @@
+import SiteAction from '@/components/copilot/MobileCopilot';
 import { checkedReportRows, reportCompanyKeys } from '@/lib/nativeReportSelection';
 import { planReference, storedPlanNumber, hasPendingPlanNumbers, pendingPlanNumberMessage } from '@/lib/nativeReportPins';
 import { getPdfCompanyPalette, renderPdfCompanyLabel, renderPdfReserveCompanies, type PdfCompany } from '@/lib/pdfCompanyColors';
@@ -1552,6 +1553,12 @@ export default function ReservesScreen() {
   // with multiple alerts. Keep them reachable at the start of each list.
   const listSummary = (
     <View>
+      {activeChantierId && chantierFilter === activeChantierId && !isLoading && (
+        <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginBottom:10}}>
+          <SiteAction task="duplicates" projectId={activeChantierId} />
+          <SiteAction task="chat" projectId={activeChantierId} />
+        </View>
+      )}
       {chantierReserves.length > 0 && !isLoading && !headerCompact && (
         <View style={styles.progressBanner}>
           <View style={styles.progressTextRow}>

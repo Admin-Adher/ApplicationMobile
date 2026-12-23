@@ -1,4 +1,4 @@
-import MobileCopilot from '@/components/copilot/MobileCopilot';
+import { TodayOverview } from '@/components/copilot/MobileContext';
 import { FieldAction } from '@/components/FieldActions';
 import { View, Text, StyleSheet, ScrollView, Platform, TouchableOpacity, RefreshControl, ActivityIndicator } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -575,7 +575,8 @@ export default function DashboardScreen() {
 
         {(chantiers.length > 0 || isSousTraitant) && (
           <>
-        {activeChantier && <MobileCopilot projectId={activeChantier.id} />}
+        {activeChantier && <TodayOverview projectId={activeChantier.id} rows={activeVisibleReserves}
+          companies={visibleCompanies} lateTasks={lateTasks.length} isLate={row=>isOverdue(row.deadline,row.status)} />}
         {isConducteur ? (
           <ConducteurTodayQueue
             verification={todayQueue.verification}

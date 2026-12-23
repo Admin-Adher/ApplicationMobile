@@ -1,14 +1,14 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Input, Result, Source } from '../../lib/copilot/contracts';
 import { fold } from '../../lib/copilot/retrieval';
-import { assign, catalog, clean, companyWork, evidence, find, open, ranked, risks, say, similar, summary, visitWork } from './copilot-evidence';
+import { assign, baseline, catalog, clean, companyWork, evidence, find, open, ranked, risks, say, similar, summary, visitWork } from './copilot-evidence';
 import { check, civilDay } from './copilot-input';
 import { type ModelResult, ModelError, runModel } from './copilot-model';
 import type { Row, Snapshot } from './copilot-data';
 
 type Evidence = {
   sources:Source[]; extra:Record<string,unknown>; fallback?:string; prefix?:string;
-  notice?:string; local?:boolean;
+  notice?:string; local?:boolean; stats?:Result['stats'];
 };
 const lines = (sources:Source[]) => sources.map(s => '• ' + [s.label,s.detail].filter(Boolean).join(' — ')).join('\n');
 const withDescription = (source:Source,row:Row) => ({
@@ -69,25 +69,34 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
   }
   if (task === 'reminder') {
     const company=find(d.companies,input.companyId);
-    const outstanding=companyWork(d,company);
+    const all=companyWork(d,company);
+    // When the user came from a single issue, never fall back to a
+    // contractor-wide reminder if that issue changed whilst the form was open.
+    const outstanding=input.reserveId ? [find(all,input.reserveId)] : all;
     if (!outstanding.length) return blank(t('Aucun travail en attente attribué sans ambiguïté à cette entreprise. Aucune relance à préparer.',
       'No outstanding work uniquely assigned to this contractor. No reminder needed.',
       'No hay trabajo pendiente asignado de forma inequívoca a esta empresa. No procede un recordatorio.'));
     const sources=outstanding.map(r=>evidence('reserve',r,lang));
     const project=clean(d.site.name);
     const name=clean(company.name);
+    const request = input.tone === 'firm'
+      ? t('Merci de confirmer la date de votre intervention et les actions prévues.',
+          'Please confirm your intervention date and the actions planned.',
+          'Les rogamos que confirmen la fecha de intervención y las acciones previstas.')
+      : input.tone === 'brief'
+        ? t('Quelle date pouvez-vous confirmer ?', 'What date can you confirm?', '¿Qué fecha pueden confirmar?')
+        : t('Pouvez-vous me confirmer votre avancement et la date prévue pour votre intervention ?',
+            'Could you confirm your progress and the planned date for your next visit?',
+            '¿Podrían confirmar el avance y la fecha prevista para su intervención?');
     const fallback=[
       t('Suivi des réserves','Outstanding issues','Seguimiento de reservas')+' — '+project+' · '+name,
       t('Bonjour,','Hello,','Buenos días,'),
-      t('Voici les points encore ouverts qui vous sont attribués.','The following items are still assigned to your team.',
-        'Estos son los puntos que siguen pendientes para su equipo.'),
-      lines(sources),
-      t('Pouvez-vous me confirmer leur avancement et la date prévue pour votre intervention ?',
-        'Could you confirm your progress and the planned date for your next visit?',
-        '¿Podrían confirmar el avance y la fecha prevista para su intervención?'),
+      input.tone === 'brief' ? '' : t('Voici les points encore ouverts qui vous sont attribués.',
+        'The following items are still assigned to your team.','Estos son los puntos que siguen pendientes para su equipo.'),
+      lines(sources), request,
       t('Merci et bonne journée.','Thank you.','Muchas gracias.'),
-    ].join('\n\n');
-    return {sources,extra:{company:name,outstanding:outstanding.length},fallback,local:sources.length>24};
+    ].filter(Boolean).join('\n\n');
+    return {sources,extra:{company:name,outstanding:outstanding.length,tone:input.tone || 'warm'},fallback,local:sources.length>24};
   }
   if (task === 'plan' || (task === 'search' && input.documentId)) {
     const plan = task==='plan';
@@ -112,6 +121,11 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
     return {sources,notice,extra:{metadataOnly:true},fallback:lines(sources)||none,local:true};
   }
   const stats=summary(d,today);
+  const counters = {
+    active: stats.activeReservesIncludingVerification, closed: stats.closedReserves,
+    overdue: stats.overdueReservesExcludingVerification, verification: stats.awaitingVerification,
+    lateTasks: stats.overdueTasks,
+  };
   const risky=risks(d,today,lang);
   const brief=[
     t('Réserves ouvertes','Open issues','Reservas abiertas')+' · '+stats.activeReservesIncludingVerification,
@@ -123,7 +137,15 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
     const notice=t('Indicateurs fondés sur les échéances et l’avancement déclaré. Le repère linéaire suppose un rythme régulier.',
       'Based on deadlines and reported progress. The linear baseline assumes steady work.',
       'Basado en los plazos y el avance registrado. El avance lineal supone un ritmo constante.');
-    return {sources:risky,notice,extra:{stats,risks:risky.length},prefix:brief,
+    if (input.focus) {
+      const row=find(d.tasks,input.focus.id);
+      const signal=risky.find(s=>s.kind==='task' && s.id===row.id);
+      const selected=signal || {...evidence('task',row,lang),expected:baseline(row,today)};
+      const observation=t('Aucune alerte calculable pour cette tâche.', 'No risk signal calculated for this task.', 'No se calculó ninguna alerta para esta tarea.');
+      return {sources:[selected],notice,extra:{risks:signal ? 1 : 0},local:!signal,
+        fallback:[!signal && observation,lines([selected])].filter(Boolean).join('\n')};
+    }
+    return {sources:risky,notice,stats:counters,extra:{stats,risks:risky.length},prefix:brief,
       fallback:lines(risky.slice(0,24)) || t('Aucune alerte calculable avec les dates renseignées.','No signals from the available dates.','Sin alertas con las fechas disponibles.'),
       local:!risky.length};
   }
@@ -137,9 +159,29 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
       closed:sinceVisit.filter(r=>civilDay(r.closed_at)>civilDay(last.date)).length}:undefined};
   if (task==='summary') {
     const sources=unique([...risky.slice(0,12),...pending.slice(0,8),...visits.slice(0,3).map(v=>evidence('visit',v,lang))]);
-    return {sources,extra:common,prefix:brief,fallback:lines(sources.slice(0,10)) || none,local:!sources.length};
+    return {sources,extra:common,stats:counters,prefix:brief,fallback:lines(sources.slice(0,10)) || none,local:!sources.length};
   }
 
+  if (input.focus) {
+    // Resolve the current page with the user's own RLS-filtered snapshot. Do
+    // not trust client labels or introduce records from a different page.
+    const {kind,id}=input.focus;
+    const groups = {reserve:d.reserves,task:d.tasks,visit:d.visits,company:d.companies,plan:d.plans,document:d.documents};
+    const row=find(groups[kind],id);
+    const current=evidence(kind,row,lang);
+    if (kind==='task') current.expected=baseline(row,today);
+    const sources:Source[]=[kind==='reserve'?reserve(row):current];
+    if (kind==='visit') sources.push(...visitWork(d,row).slice(0,24).map(reserve));
+    if (kind==='company') sources.push(...companyWork(d,row).slice(0,24).map(reserve));
+    if (kind==='plan') sources.push(...d.reserves.filter(r=>open(r)&&r.plan_id===id).slice(0,24).map(reserve));
+    const extra = {
+      currentRecord:1,
+      notes:kind==='visit'?clean(row.notes,3000):undefined,
+      metadataOnly:kind==='document'||kind==='plan',
+      history:(input.history||[]).slice(-6).map(h=>({...h,text:clean(h.text,800)})),
+    };
+    return {sources,extra};
+  }
   const byCompany = d.companies.map(c=>{
     const work=companyWork(d,c);
     return {name:clean(c.name,80),outstanding:work.length,overdue:work.filter(r=>civilDay(r.deadline)&&civilDay(r.deadline)<today).length};
@@ -152,9 +194,9 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
 export function packEvidence(data:Evidence,today:string,site:string) {
   // IDs, signed links, contacts, employees and signatures are never part of the structured request.
   const context = {today,site:clean(site),...data.extra,sources:[] as Record<string,unknown>[],partial:false};
-  for (const {kind,label,detail,page} of data.sources.slice(0,40)) {
+  for (const {kind,label,detail,page,progress,expected} of data.sources.slice(0,40)) {
     const n=context.sources.length+1;
-    context.sources.push({n,kind,label,detail,page});
+    context.sources.push({n,kind,label,detail,page,progress,expected});
     if (JSON.stringify(context).length>35000) { context.sources.pop(); break; }
   }
   context.partial=context.sources.length<data.sources.length;
@@ -171,7 +213,7 @@ export async function answer(admin:SupabaseClient, input:Input, d:Snapshot, enab
   const prefix=data.prefix ? data.prefix+'\n\n' : '';
   const limited=packed.partial ? t('Les sources affichées sont une sélection.','A selection of records is shown.','Se muestra una selección.') : '';
   const warning=(msg='')=>[data.notice,limited,msg].filter(Boolean).join(' ') || undefined;
-  const fallback=(message=''):Result=>({text:prefix+data.fallback,sources:data.sources.slice(0,40),mode:'rules',warning:warning(message)});
+  const fallback=(message=''):Result=>({stats:data.stats,text:prefix+data.fallback,sources:data.sources.slice(0,40),mode:'rules',warning:warning(message)});
   if (data.local) return fallback();
   let model: ModelResult;
   try {
@@ -207,6 +249,6 @@ export async function answer(admin:SupabaseClient, input:Input, d:Snapshot, enab
     task==='delays' || task==='summary' ? unique([...cited,...data.sources]).slice(0,24) :
       cited.length?cited:task==='chat'?[]:data.sources.slice(0,12);
   const response = draft ? t('Proposition à relire avant création.','Review the draft before creating the issue.','Revise el borrador antes de crear la reserva.') : model.text;
-  return {text:prefix+response,mode:'model',draft,verdict:model.verdict,sources,remaining:model.remaining,limit:model.limit,warning:warning()};
+  return {text:prefix+response,mode:'model',draft,stats:data.stats,marker:model.marker,verdict:model.verdict,sources,remaining:model.remaining,limit:model.limit,warning:warning()};
 }
 export { catalog };

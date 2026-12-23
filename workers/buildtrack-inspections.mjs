@@ -513,9 +513,9 @@ const copilotTasks = {
   visit: 'Draft a site visit report. Use the selected visit, its notes and linked records only. Give a brief overview, observations, agreed actions, owners and deadlines when documented, then open questions. Never invent attendance, decisions or dates.',
   verify: 'Compare the first (before) and second (after) images with the stated issue. First check if they show the same relevant area. If incomparable, obscured or ambiguous, use inconclusive. Use visible only for a clearly visible correction, partial for an incomplete correction and persists for an unchanged issue. Explain the evidence in each photo. This is a visual opinion, never approval or closure.',
   plan: 'Read only supplied plan excerpts and the visible page. Identify the title block, revision, level, legend, labels or dimensions only if legible and relevant to the question. Preserve units and cite the page. Never measure from pixels or infer hidden details. Distinguish metadata from visible drawing content.',
-  delays: 'Prioritize documented overdue work separately from future delay risks. Explain each risk using the supplied dates, progress and dependencies. Separate facts from estimates. No invented probabilities, forecast dates, blame or penalties. End with concrete follow-up questions.',
+  delays: 'Prioritize documented overdue work separately from future delay risks. Only past deadlines or explicitly declared delays indicate actual delays. For a future deadline, describe a risk, never an actual delay. progress is measured now. expected is a linear estimate for TODAY, not a contractual target. Compare in percentage points. No invented probabilities, forecast dates, blame or penalties. End with concrete follow-up questions.',
   chat: 'Answer the current site question directly. Use history to resolve references, never as independent evidence. Cite the most relevant records. When requested, prepare text for review without claiming an action was taken.',
-  reminder: 'Draft one professional, concise reminder email for the selected company, in plain text with a subject, greeting, specific outstanding actions and known dates. Ask for an update or a proposed intervention date. Do not invent contacts, sanctions or deadlines. No delivery claim, recipient address or signature identity.',
+  reminder: 'Draft one professional, concise reminder email for the selected company, in plain text with a subject, greeting, specific outstanding actions and known deadlines. A due date is never the observation date or a confirmed appointment. Ask for an update or a proposed intervention date. Do not invent contacts, sanctions or deadlines. No delivery claim, recipient address or signature identity.',
   search: 'Answer from the supplied document excerpts or visible page. Name the document and page for each finding when available. Clearly label metadata-only matches. Never pretend that you have read a missing page. If the answer is absent, say so.',
 };
 const copilotRules = [
@@ -535,7 +535,14 @@ function copilotFormat(task) {
   if (task === 'verify') {
     fields.verdict = { type: 'string', enum: ['visible', 'partial', 'persists', 'inconclusive'] };
   }
-  if (task === 'photo' || task === 'dictate') {
+  if (task === 'photo' || task === 'plan') {
+    fields.marker = { type: 'object', additionalProperties: false, required: ['found','x','y'],
+      properties: { found: { type: 'boolean' }, x: { type: 'integer' }, y: { type: 'integer' } } };
+  }
+  // The visual observation is already in text. A single title avoids
+  // requiring unrelated fields or generating the same observation twice.
+  if (task === 'photo') fields.title = { type: 'string' };
+  if (task === 'dictate') {
     const draft = { found: { type: 'boolean' }, priority: properties.priority };
     for (const key of ['title','description','zone','building','level','deadline','lot','company']) {
       draft[key] = { type: 'string' };
@@ -569,7 +576,13 @@ async function copilot(request, env) {
   const format = copilotFormat(task);
   const prompt = [
     copilotRules, copilotTasks[task],
-    format.properties.draft && 'Return draft.found true only for a supported observation. Otherwise return false and empty strings. Title: 140 characters max. Description: 1200 characters max. Leave missing fields empty, including deadline (YYYY-MM-DD only). Use building, level and zone only when stated. For lot and company reuse exact supplied labels only when unambiguous. Choose low priority for a visual check. Do not create urgency.',
+    format.properties.marker && 'Mark only ONE specific, clearly localized target on the image: the visible defect for photo, the requested feature for plan. Use marker.found=true and its center x,y in integer percentages from 0 to 100 of the entire image. Origin at top left, x increases right, y down. When ambiguous, absent, or for a general question use marker.found=false and x=y=0. Do not invent a position.',
+    task === 'reminder' && (context.tone === 'firm' ? 'Use a firm professional tone, without threats.' :
+      context.tone === 'brief' ? 'Write a short subject and at most three short sentences.' : 'Use a warm, polite professional tone.'),
+    task === 'chat' && context.currentRecord === 1 && 'The active record is source 1. Answer about that record first. For metadata-only files, you cannot see file contents. State this limitation when relevant.',
+    task === 'visit' && 'Separate observations, agreed actions and open questions using short plain headings and blank lines in the response language.',
+    task === 'photo' && 'Give a brief title for an editable visual check and a single short sentence in text describing the visible issue and the check. If no visible issue leave title empty. No citations for photographs. Return compact JSON.',
+    task === 'dictate' && 'Return draft.found true only for a supported observation. Otherwise return false and empty strings. Title: 140 characters max. Description: 1200 characters max. Leave missing fields empty, including deadline (YYYY-MM-DD only). Use building, level and zone only when stated. For lot and company reuse exact supplied labels only when unambiguous. Choose low priority for a visual check. Do not create urgency.',
     'Answer entirely in ' + languages[lang] + '. Preserve proper names and technical reference numbers.',
   ].filter(Boolean).join('\n');
   const content = [{ type: 'text', text: JSON.stringify({ question, evidence: context }) }];
@@ -584,6 +597,12 @@ async function copilot(request, env) {
     let result;
     try { result = JSON.parse(text); } catch { throw new InvalidOutput(); }
     if (typeof result?.text !== 'string' || !Array.isArray(result.citations)) throw new InvalidOutput();
+    if (task === 'photo') {
+      if (typeof result.title !== 'string') throw new InvalidOutput();
+      result.draft = { found: Boolean(result.title.trim()), title: result.title, description: result.text,
+        priority: 'low', zone: '', deadline: '', company: '', lot: '', building: '', level: '' };
+      delete result.title;
+    }
     // Keep the binding receipt outside generated content. The server validates
     // the result again against the actual, authorized sources for this call.
     return reply({ result, usage: receipt(costs) });

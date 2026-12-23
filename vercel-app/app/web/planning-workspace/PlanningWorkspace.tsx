@@ -1,6 +1,6 @@
 'use client';
 
-import { useDeferredValue, useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { useDeferredValue, useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { WorkspaceIcon, WorkspaceSearch } from '../plan-reserve-workspace/WorkspaceChrome';
 import styles from './PlanningWorkspace.module.css';
 import { fieldDateInput } from '@/lib/web-field-writes';
@@ -22,6 +22,8 @@ import {
 } from './planning-model';
 
 type PlanningWorkspaceProps = {
+  scheduleReview?: ReactNode;
+  taskReview?: (task: any) => ReactNode;
   tasks: any[];
   visites: any[];
   reserves: any[];
@@ -141,6 +143,8 @@ function countLabel(value: number, singular: string, plural: string) {
 }
 
 export default function PlanningWorkspace({
+  scheduleReview,
+  taskReview,
   tasks,
   visites,
   reserves,
@@ -321,6 +325,7 @@ export default function PlanningWorkspace({
         </dl>
       </section>
 
+      {scheduleReview}
       <section className={styles.workspace} aria-labelledby="planning-workspace-title">
         <header className={styles.workspaceHeader}>
           <div>
@@ -466,6 +471,7 @@ export default function PlanningWorkspace({
                               else setDetailId(current => current === String(task.id) ? '' : current);
                             }}>
                               <summary>Détails de la tâche</summary>
+                              {detailId === String(task.id) && taskReview?.(task)}
                               {editable && onUpdateTask ? (
                                 editingTask?.id === task.id
                                   ? <TaskEditForm key={task.id} task={editingTask} companies={companies} onSave={onUpdateTask} onClose={() => setEditingTask(null)} />

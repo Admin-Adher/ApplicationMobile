@@ -151,3 +151,51 @@ describe('Copilot workflows',()=>{
     expect(model).not.toHaveBeenCalled();
   });
 });
+
+describe('Assistance from the record in view',()=>{
+  it('limits chat evidence to the current record and rejects missing or mismatched records',async()=>{
+    const result=await ask('chat',{question:'Où ?',focus:{kind:'reserve',id:'r'}});
+    expect(result.sources.map(s=>s.id)).toEqual(['r']);
+    const context=model.mock.calls[0][1].context;
+    expect(JSON.parse(context)).toMatchObject({currentRecord:1,sources:[{label:'#17 · '+reserve.title}]});
+    expect(context).not.toContain('Appartement 204');
+    expect(context).not.toContain('PRIVATE_');
+    for (const id of ['other-project','t']) {
+      await expect(ask('chat',{question:'Où ?',focus:{kind:'reserve',id}})).rejects.toThrow('FORBIDDEN');
+    }
+    expect(model).toHaveBeenCalledTimes(1);
+  });
+  it('keeps reminder scope when the selected issue is closed, reassigned or unknown',async()=>{
+    const selection={companyId:'c',reserveId:'r',tone:'brief' as const};
+    const result=await ask('reminder',selection);
+    expect(result.sources.map(s=>s.id)).toEqual(['r']);
+    expect(JSON.parse(model.mock.calls[0][1].context)).toMatchObject({tone:'brief',outstanding:1});
+    expect(model.mock.calls[0][1].context).toContain('Échéance 2026-12-22');
+    const fallback=await ask('reminder',selection,false);
+    expect(fallback.text).toContain('Quelle date pouvez-vous confirmer');
+    expect(fallback.text).not.toContain('Porte à revoir');
+    for (const reserveId of ['closed','waiting','other','missing']) {
+      await expect(ask('reminder',{...selection,reserveId})).rejects.toThrow('FORBIDDEN');
+    }
+    expect(model).toHaveBeenCalledTimes(1);
+  });
+  it('computes figures consistently even without a model',async()=>{
+    for (const enabled of [true,false]) {
+      const result=await ask('summary',{},enabled);
+      expect(result.stats).toEqual({active:4,closed:1,overdue:2,verification:1,lateTasks:0});
+    }
+  });
+  it('separates a single task from site-wide alerts and leaves missing dates unestimated',async()=>{
+    const focus={kind:'task' as const,id:'t'};
+    const result=await ask('delays',{focus});
+    expect(result.sources).toMatchObject([{id:'t',progress:20,expected:80}]);
+    expect(model.mock.calls[0][1].context).not.toContain('Appartement');
+    const db=data();
+    db.tasks[0].start_date=null;
+    db.tasks[0].deadline=null;
+    const none=await ask('delays',{focus},true,db);
+    expect(none.mode).toBe('rules');
+    expect(none.sources[0].expected).toBeUndefined();
+    expect(model).toHaveBeenCalledTimes(1);
+  });
+});

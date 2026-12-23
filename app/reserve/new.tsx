@@ -1,4 +1,4 @@
-import MobileCopilot from '@/components/copilot/MobileCopilot';
+import { DraftActions, DuplicateHint } from '@/components/copilot/MobileContext';
 import { mobileCopy } from '@/components/copilot/mobileCopy';
 import { normalizeAppLanguage } from '@/constants/language';
 import { forgetProposal, matchDraft, readProposal, type Proposal } from '@/lib/copilot/mobileModel';
@@ -273,27 +273,36 @@ export default function NewReserveScreen() {
     applyProposal(proposal);
   }, [params.copilotDraft, activeChantier?.id, user?.id, user?.organizationId, activeChantierId, permissions.canCreate]);
 
-  function applyProposal({ draft, photoUri }: Proposal) {
+  function applyProposal({ draft, photoUri, fields, marker }: Proposal) {
+    const selected = (key:keyof typeof draft) => !fields || fields.includes(key);
     if (!activeChantier || activeChantier.id !== activeChantierId || !permissions.canCreate || isSubmitting || photoUploading) return;
     const suggestion = matchDraft(draft, activeChantier, companies, lots);
-    if (!title.trim()) setTitle(suggestion.title);
-    if (!description.trim()) handleDescriptionChange(suggestion.description);
-    if (!selectedCompanies.length && suggestion.company) setSelectedCompanies([suggestion.company]);
-    if (!lotId && suggestion.lotId) setLotId(suggestion.lotId);
-    if (!priorityTouched.current && !copilotApplied) setPriority(suggestion.priority);
-    if (!deadline && suggestion.deadline) setDeadline(suggestion.deadline);
-    const canMove = !locationTouched.current && !sourceVisite && !params.planId && !draftPin &&
+    if (selected('title') && !title.trim()) setTitle(suggestion.title);
+    if (selected('description') && !description.trim()) handleDescriptionChange(suggestion.description);
+    if (selected('company') && !selectedCompanies.length && suggestion.company) setSelectedCompanies([suggestion.company]);
+    if (selected('lotId') && !lotId && suggestion.lotId) setLotId(suggestion.lotId);
+    if (selected('priority') && !priorityTouched.current && !copilotApplied) setPriority(suggestion.priority);
+    if (selected('deadline') && !deadline && suggestion.deadline) setDeadline(suggestion.deadline);
+    const canMove = selected('building') && !locationTouched.current && !sourceVisite && !params.planId && !draftPin &&
       !params.building && !params.level && !zone && !copilotApplied;
     if (canMove && suggestion.building) {
       locationTouched.current = true;
       setBuilding(suggestion.building);
-      setLevel(suggestion.level ?? '');
+      setLevel(selected('level') ? suggestion.level ?? '' : '');
     }
     const finalBuilding = canMove && suggestion.building ? suggestion.building : building;
-    const finalLevel = canMove && suggestion.building ? suggestion.level : level;
+    const finalLevel = canMove && suggestion.building ? (selected('level') ? suggestion.level : '') : level;
     const compatible = (!draft.building || draft.building === finalBuilding) && (!draft.level || draft.level === finalLevel);
-    if (compatible && !zone && suggestion.zone) setZone(suggestion.zone);
-    if (photoUri && photos.length < 6 && !photos.some(p => p.uri === photoUri)) void savePhoto(photoUri);
+    if (selected('zone') && compatible && !zone && suggestion.zone) setZone(suggestion.zone);
+    if (photoUri) {
+      const pin: PhotoAnnotation | undefined = marker && {
+        id: genId(), x:marker.x, y:marker.y, label:mobileCopy(normalizeAppLanguage(i18n.language) ?? 'fr').marker,
+        tool:'dot', color:'#ff922b', coordSpace:'image',
+      };
+      if (photos.some(p=>p.uri===photoUri)) {
+        if (pin) setPhotos(prev=>prev.map(p => p.uri===photoUri ? {...p,annotations:[...(p.annotations ?? []),pin]} : p));
+      } else if (photos.length < 6) void savePhoto(photoUri, pin);
+    }
     setCopilotApplied(true);
     setShowLocationDetails(true);
   }
@@ -658,7 +667,7 @@ export default function NewReserveScreen() {
     if (!result.canceled && result.assets[0]) await savePhoto(result.assets[0].uri);
   }
 
-  async function savePhoto(uri: string) {
+  async function savePhoto(uri: string, pin?: PhotoAnnotation) {
     setPhotoUploading(true);
     try {
       const author = user?.name ?? t('reserveNew.defaultAuthor');
@@ -675,6 +684,7 @@ export default function NewReserveScreen() {
       const newPhoto: ReservePhoto = {
         id: genId(),
         uri: finalUri,
+        ...(pin ? {annotations:[pin]} : {}),
         kind: 'defect',
         takenAt: today,
         takenBy: author,
@@ -900,7 +910,9 @@ export default function NewReserveScreen() {
         </View>
 
         {activeChantier && kind === 'reserve' && (
-          <MobileCopilot projectId={activeChantier.id} apply={applyProposal}
+          <DraftActions projectId={activeChantier.id} apply={applyProposal}
+            defaults={{title,description,zone,building,level,priority:priorityTouched.current || copilotApplied ? priority : undefined,
+              lotId,company:selectedCompanies.join(', '),deadline}}
             disabled={photoUploading || isSubmitting} photos={photos}
             draftNote={[...new Set([title, description, zone].filter(Boolean))].join(' · ')} />
         )}
@@ -973,6 +985,8 @@ export default function NewReserveScreen() {
               textAssistEnabled
               textAssistContext="description"
             />
+            {activeChantier && kind==='reserve' && <DuplicateHint projectId={activeChantier.id}
+              probe={{title,description,building,level,zone,lotId,planId:selectedPlanId,planX:draftPin?.x,planY:draftPin?.y}}/>}
           </View>
           <View style={[styles.fieldGroup, { marginBottom: 0 }]}>
             <View style={styles.descriptionLabelRow}>

@@ -1,3 +1,4 @@
+import SiteAction from '@/components/copilot/MobileCopilot';
 import type { ReportSelection } from '@/lib/nativeReportSelection';
 import { getPdfCompanyPalette, getPdfReservePinColor, renderPdfCompanyLabel, renderPdfReserveCompanies } from '@/lib/pdfCompanyColors';
 import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react';
@@ -3589,9 +3590,14 @@ export default function PlansScreen() {
                 </View>
                 )}
               </View>
-              {((inspectionOwner && currentPlan?.uri && isPlanFile) || (currentPlan?.uri && canTrackPdfPlan(currentPlan)) || hasPlanActions) && (
+              {((currentPlan?.uri && isPlanFile && (!placementReserveId || inspectionOwner)) || (currentPlan?.uri && canTrackPdfPlan(currentPlan)) || hasPlanActions) && (
                 <View style={[styles.planActionsRow, landscape && { flex: 1.5, paddingTop: 0, paddingRight: 0 }]}>
                   <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flex: 1 }} contentContainerStyle={{ alignItems: 'center', gap: 6 }}>
+                  {currentPlan?.uri && isPlanFile && !placementReserveId && currentPlan.chantierId===activeChantierId && <>
+                    <SiteAction task="plan" accent projectId={currentPlan.chantierId} targetId={currentPlan.id} contextLabel={currentPlan.name}/>
+                    <SiteAction task="chat" iconOnly projectId={currentPlan.chantierId}
+                      focus={{kind:'plan',id:currentPlan.id}} contextLabel={currentPlan.name}/>
+                  </>}
                   {inspectionOwner && currentPlan?.uri && isPlanFile && !placementReserveId ? (
                     <VideoInspection
                       key={inspectionOwner + '/' + currentPlan.id + '/' + (currentPlan.revisionCode || currentPlan.revisionNumber || '')}
