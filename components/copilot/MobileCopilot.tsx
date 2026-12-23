@@ -14,10 +14,12 @@ import type { ReservePhoto } from '../../constants/types';
 import type { Catalog, Input, Lang, Result, Source, Task } from '../../lib/copilot/contracts';
 import { available, choices, evidence, missing, newForm, requestFor, type Form, type Proposal } from '../../lib/copilot/mobileModel';
 import { callCopilot } from '../../lib/copilot/mobileService';
+import PlanToolButton from '../plans/PlanToolButton';
 import DictationTextInput from '../DictationTextInput';
 import CopilotReader, { type ReaderHandle } from './CopilotReader';
 import { Action, Answer, icons, Options, PhotoField, s } from './MobileControls';
 import { mobileCopy } from './mobileCopy';
+import { MobileSummary } from './MobileSummary';
 
 import { linkContext, restoreChoice, tones, type Defaults, type DraftKey, type Tone } from '../../lib/copilot/mobileContext';
 import { PhotoComparison, PointView } from './MobileVisuals';
@@ -29,6 +31,7 @@ type Props = {
   defaults?: Defaults;
   contextLabel?: string;
   iconOnly?: boolean;
+  planTool?: boolean;
   accent?: boolean;
   projectId: string;
   draftNote?: string;
@@ -61,15 +64,22 @@ export default function SiteAction(props: Props) {
   const scope = [user.id, user.organizationId, user.role, lang, props.projectId, task, targetId, focus?.kind, focus?.id].join('|');
   const copy = mobileCopy(lang);
   const title = task === 'search' && targetId ? copy.fileSearch : task === 'dictate' ? copy.quick : copy.titles[task];
+  const open = () => { setOpened(scope); setVisible(true); };
+  const accessibilityLabel = [title, props.contextLabel].filter(Boolean).join(' · ');
+  const planLabel = lang === 'es' ? 'Leer plano' : lang === 'en' ? 'Read plan' : 'Lire le plan';
   return <>
-    <TouchableOpacity style={[s.action, { backgroundColor: C.primaryBg, paddingHorizontal: 10 },
-    iconOnly ? { width: 46 } : { flexGrow: 1, flexBasis: 120 }, accent && s.primary, props.disabled && s.disabled]}
-      accessibilityRole="button" disabled={props.disabled} accessibilityState={{ disabled: props.disabled }}
-      accessibilityLabel={[title, props.contextLabel].filter(Boolean).join(' · ')}
-      onPress={() => { setOpened(scope); setVisible(true); }}>
-      <Ionicons name={icons[task]} size={20} color={accent ? '#ffae55' : C.primary} />
-      {!iconOnly && <Text style={[s.strong, { fontSize: 14, lineHeight: 19 }, accent && s.white]}>{title}</Text>}
-    </TouchableOpacity>
+    {props.planTool ? (
+      <PlanToolButton title={task === 'plan' ? planLabel : title} icon={icons[task]}
+        accessibilityLabel={accessibilityLabel} onPress={open} iconOnly={iconOnly} disabled={props.disabled} />
+    ) : (
+      <TouchableOpacity style={[s.action, { backgroundColor: C.primaryBg, paddingHorizontal: 10 },
+        iconOnly ? { width: 46 } : { flexGrow: 1, flexBasis: 120 }, accent && s.primary, props.disabled && s.disabled]}
+        accessibilityRole="button" disabled={props.disabled} accessibilityState={{ disabled: props.disabled }}
+        accessibilityLabel={accessibilityLabel} onPress={open}>
+        <Ionicons name={icons[task]} size={20} color={accent ? '#ffae55' : C.primary} />
+        {!iconOnly && <Text style={[s.strong, { fontSize: 14, lineHeight: 19 }, accent && s.white]}>{title}</Text>}
+      </TouchableOpacity>
+    )}
     {opened === scope && <ActionSheet key={scope} {...props} visible={visible} close={() => setVisible(false)} lang={lang} owner={user.id} />}
   </>;
 }
@@ -300,14 +310,15 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
               onPress={finish}><Ionicons name="close" size={22} color={C.primary} /></TouchableOpacity>
           </View>
           {(task === 'search' || task === 'plan') && <CopilotReader ref={reader} />}
-          {task === 'summary' ? (
+          {task === 'summary' && report ? (
+            <MobileSummary key={refresh} report={report} projectId={projectId} lang={lang}
+              owner={owner} copy={copy} online={isOnline} canExport={!!report.canExport && permissions.canExport}
+              compact={keyboard.compact} tiny={keyboard.tiny} onSource={navigate}
+              onRefresh={() => { setReport(undefined); setRefresh(n => n + 1); }}
+              onDenied={reason => { setReport(undefined); setError(errorText(copy.errors, reason.message)); }} />
+          ) : task === 'summary' ? (
             <ScrollView key={refresh} style={s.grow} contentContainerStyle={[s.centered, { gap: 12 }]}>
-              {report ? <>
-                <Answer task="summary" form={form} result={report} copy={copy} siteName={report.siteName || ''}
-                  onChange={update} onSource={navigate} canExport={!!report.canExport && permissions.canExport}
-                  attach={false} allowMarker={false} />
-                <Action title={copy.refreshSummary} icon="refresh-outline" onPress={() => setRefresh(n => n + 1)} />
-              </> : error ? <>
+              {error ? <>
                 <Text accessibilityRole="alert" style={s.warning}>{!isOnline ? copy.summaryOffline : error}</Text>
                 <Action title={copy.retry} onPress={() => setRefresh(n => n + 1)} icon="reload" />
               </> : <View style={[s.panel, s.spacing, { paddingVertical: 28, alignItems: 'center' }]}>

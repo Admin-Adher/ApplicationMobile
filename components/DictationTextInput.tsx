@@ -57,6 +57,8 @@ type DictationTextInputProps = Omit<TextInputProps, 'value' | 'onChangeText' | '
   controlsLeading?: React.ReactNode;
   controlsTrailing?: React.ReactNode;
   compactControls?: boolean;
+  // Keep the text, microphone and send button on one row in a conversation.
+  composer?: { language: 'fr' | 'en' | 'es'; onActive: (listening: boolean) => void };
   dictationEnabled?: boolean;
   textAssistEnabled?: boolean;
   textAssistContext?: TextAssistContext;
@@ -124,6 +126,7 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
   controlsLeading,
   controlsTrailing,
   compactControls = false,
+  composer,
   dictationEnabled = true,
   textAssistEnabled = false,
   textAssistContext = 'generic',
@@ -133,7 +136,9 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
   ...props
 }: DictationTextInputProps, ref) {
   const { t } = useTranslation();
-  const [language, setLanguage] = useState<DictationLanguage>('fr-FR');
+  const [language, setLanguage] = useState<DictationLanguage>(
+    () => LANGUAGES.find(item => item.key === composer?.language)?.code ?? 'fr-FR',
+  );
   const [recognizing, setRecognizing] = useState(false);
   const [starting, setStarting] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
@@ -147,6 +152,8 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
   const [dictationLanguageConfirmed, setDictationLanguageConfirmed] = useState(false);
 
   const activeRef = useRef(false);
+  const pendingRef = useRef(false);
+  const mounted = useRef(false);
   const inputRef = useRef<TextInput>(null);
   const dictationRangeRef = useRef<SelectionRange | null>(null);
   const valueRef = useRef(value);
@@ -180,7 +187,9 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
   }, []);
 
   useEffect(() => {
+    mounted.current = true;
     return () => {
+      mounted.current = false;
       if (selectionTimerRef.current) {
         clearTimeout(selectionTimerRef.current);
       }
@@ -202,6 +211,11 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
   useSpeechRecognitionEvent('end', () => {
     if (!activeRef.current) return;
     activeRef.current = false;
+    if (composer && dictationRangeRef.current) {
+      const { end } = dictationRangeRef.current;
+      forceSelection({ start: end, end });
+    }
+    composer?.onActive(false);
     dictationRangeRef.current = null;
     setDictationPickerOpen(false);
     setStarting(false);
@@ -224,13 +238,14 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
   useSpeechRecognitionEvent('error', (event: ExpoSpeechRecognitionErrorEvent) => {
     if (!activeRef.current) return;
     activeRef.current = false;
+    composer?.onActive(false);
     dictationRangeRef.current = null;
     setDictationPickerOpen(false);
     setStarting(false);
     setRecognizing(false);
     const message = friendlyDictationError(event, t);
     setHint(message);
-    if (event.error === 'not-allowed' || event.error === 'service-not-allowed' || event.error === 'language-not-supported') {
+    if (composer || event.error === 'not-allowed' || event.error === 'service-not-allowed' || event.error === 'language-not-supported') {
       Alert.alert(t('dictation.title'), message);
     }
   });
@@ -276,7 +291,7 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
   };
 
   const startDictation = async (languageOverride?: DictationLanguage) => {
-    if (!dictationEnabled || editable === false || starting) return;
+    if (!mounted.current || !dictationEnabled || editable === false || starting || pendingRef.current) return;
     setHint(null);
     setDictationPickerOpen(false);
 
@@ -291,8 +306,14 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
         return;
       }
 
+      pendingRef.current = true;
+      composer?.onActive(true);
+      setStarting(true);
       const permissions = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
+      if (!mounted.current) return;
       if (!permissions.granted) {
+        composer?.onActive(false);
+        setStarting(false);
         Alert.alert(t('dictation.title'), t('dictation.permissionText'));
         return;
       }
@@ -300,7 +321,6 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
       activeRef.current = true;
       const activeLanguage = languageOverride ?? language;
       dictationRangeRef.current = clampSelection(selectionRef.current, valueRef.current);
-      setStarting(true);
       setHint(t('dictation.languageHint', { language: getLanguageTitle(activeLanguage) }));
       ExpoSpeechRecognitionModule.start({
         lang: activeLanguage,
@@ -311,6 +331,8 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
         addsPunctuation: Platform.OS === 'ios',
       });
     } catch (err: any) {
+      if (!mounted.current) return;
+      composer?.onActive(false);
       activeRef.current = false;
       dictationRangeRef.current = null;
       setDictationPickerOpen(false);
@@ -319,6 +341,8 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
       const message = err?.message ?? t('dictation.startError');
       setHint(message);
       Alert.alert(t('dictation.title'), message);
+    } finally {
+      pendingRef.current = false;
     }
   };
 
@@ -396,6 +420,16 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
 
   const openDictationPicker = () => {
     if (!showControls || recognizing || starting) return;
+    if (composer) {
+      Alert.alert(t('dictation.languageTitle'), t('dictation.languageSubtitle'), [
+        ...LANGUAGES.map(item => ({
+          text: getLanguageTitle(item.code),
+          onPress: () => { if (mounted.current) handleDictationLanguagePick(item.code); },
+        })),
+        ...(Platform.OS === 'ios' ? [{ text: t('common.cancel'), style: 'cancel' as const }] : []),
+      ], { cancelable: true });
+      return;
+    }
     setAssistExpanded(false);
     setDictationPickerOpen(true);
     setHint(t('dictation.chooseLanguage'));
@@ -407,7 +441,7 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
       return;
     }
     if (starting) return;
-    if (!dictationLanguageConfirmed) {
+    if (!dictationLanguageConfirmed && !composer) {
       openDictationPicker();
       return;
     }
@@ -428,7 +462,7 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
         ref={inputRef}
         value={value}
         onChangeText={onChangeText}
-        editable={editable}
+        editable={editable && !(composer && (starting || recognizing))}
         maxLength={maxLength}
         onSelectionChange={handleSelectionChange}
         selection={selectionOverride}
@@ -466,6 +500,7 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
             <TouchableOpacity
               style={[
                 styles.micButton,
+                composer && styles.inlineMic,
                 recognizing && styles.micButtonActive,
                 controlsDisabled && styles.micButtonDisabled,
               ]}
@@ -477,11 +512,12 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
               accessibilityHint={t('dictation.longPressHint')}
             >
               {starting ? (
-                <ActivityIndicator size="small" color="#fff" />
+                <ActivityIndicator size="small" color={composer ? C.primary : '#fff'} />
               ) : (
-                <Ionicons name={recognizing ? 'stop' : 'mic'} size={16} color="#fff" />
+                <Ionicons name={recognizing ? 'stop' : 'mic'} size={composer ? 21 : 16}
+                  color={composer && !recognizing ? C.primary : '#fff'} />
               )}
-              {!starting && !recognizing ? (
+              {!composer && !starting && !recognizing ? (
                 <View style={styles.micLanguageBadge}>
                   <Text style={styles.micLanguageBadgeText}>{selectedLanguage.label}</Text>
                 </View>
@@ -529,7 +565,7 @@ const DictationTextInput = forwardRef<TextInput, DictationTextInputProps>(functi
           </View>
         </View>
       ) : null}
-      {compactControls && hint ? <Text style={styles.compactHint} numberOfLines={1}>{hint}</Text> : null}
+      {!composer && compactControls && hint ? <Text style={styles.compactHint} numberOfLines={1}>{hint}</Text> : null}
       {showAssist && assistExpanded && (
         <View style={styles.assistPanel}>
           <View style={styles.assistHeader}>
@@ -673,6 +709,7 @@ const styles = StyleSheet.create({
     backgroundColor: C.primary,
     position: 'relative',
   },
+  inlineMic: { width: 44, height: 44, borderRadius: 22, backgroundColor: C.primaryBg },
   micButtonActive: {
     backgroundColor: C.open,
   },

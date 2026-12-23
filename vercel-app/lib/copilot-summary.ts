@@ -1,4 +1,4 @@
-import type { Lang, Source } from '../../lib/copilot/contracts';
+import type { Lang, Source, Result } from '../../lib/copilot/contracts';
 import { fold } from '../../lib/copilot/retrieval';
 import type { Row, Snapshot } from './copilot-data';
 import { clean, evidence, open, risk, say, summary } from './copilot-evidence';
@@ -68,6 +68,7 @@ export function siteBrief(d: Snapshot, today: string, lang: Lang, totals: Return
 
   const sources: Source[] = [];
   const selected = new Set<Row>();
+  const records = new Map<Source,Row>();
   function pick(rows: Row[], kind: 'reserve'|'task'|'visit', count: number) {
     const picks = rows.filter(r => !selected.has(r)).slice(0,count);
     return picks.map(r => {
@@ -79,6 +80,7 @@ export function siteBrief(d: Snapshot, today: string, lang: Lang, totals: Return
       const detail = [severity, reason, ref.detail].filter(Boolean).join(' · ');
       const source = {...ref, detail};
       sources.push(source);
+      records.set(source, r);
       return source;
     });
   }
@@ -96,6 +98,30 @@ export function siteBrief(d: Snapshot, today: string, lang: Lang, totals: Return
   ];
   if (!schedule.length) schedule.push(...pick([...tasks].sort(byPriority), 'task', 2));
   const tours = pick([last, underway, next].filter((v): v is Row => !!v), 'visit', 3);
+  // The two visible actions link to actual records, independently of generated
+  // prose or citation order. Completed visits and observations are never actions.
+  const priorities: NonNullable<Result['priorities']> = [];
+  function action(list: Source[], label: string) {
+    for (const source of list) {
+      if (priorities.length === 2) break;
+      const row = records.get(source)!;
+      const floor = clean(row.level,40);
+      const level = /^-?\d+$/.test(floor) ? t('Niveau ', 'Level ', 'Nivel ') + floor : floor;
+      const location = [clean(row.building,80), level, clean(row.zone,80), company(row)].filter(Boolean).join(' · ');
+      const title = source.kind === 'reserve' && priority(row) === 2 && row.status !== 'verification'
+        ? t('Point critique','Critical issue','Punto crítico') : label;
+      priorities.push({ source, label:title, date:due(row) || undefined, location:location || undefined });
+    }
+  }
+  const taskLate = (s: Source) => late(records.get(s)!) || records.get(s)!.status === 'delayed';
+  action(urgent, t('Traiter en priorité','Handle first','Atender primero'));
+  action(overdue, t('Confirmer la reprise','Confirm a new date','Confirmar nueva fecha'));
+  action(schedule.filter(taskLate), t('Revoir le planning','Review schedule','Revisar el calendario'));
+  action(verify, t('Vérifier la levée','Check the fix','Verificar el cierre'));
+  action(upcoming, t('Anticiper l’échéance','Check the deadline','Revisar el plazo'));
+  action(schedule.filter(s => !taskLate(s)), t('Suivre la tâche','Check progress','Revisar el avance'));
+  action(unscheduled, t('Fixer une échéance','Set a deadline','Fijar un plazo'));
+  action(other, t('Suivre la réserve','Review the issue','Revisar la reserva'));
   const extra = {
     stats: {...totals, criticalOutstandingReserves: work.filter(r => r.priority === 'critical').length,
       tasksDueThroughHorizon:tasks.filter(soon).length},
@@ -131,5 +157,5 @@ export function siteBrief(d: Snapshot, today: string, lang: Lang, totals: Return
       ' · '+t('Nouvelles réserves','New issues','Nuevas reservas')+' '+changesAfterVisitDay.created+
       ' · '+t('Levées','Closed','Cerradas')+' '+changesAfterVisitDay.closed,
   ].filter(Boolean).join('\n\n');
-  return {sources,extra,fallback,local:!sources.length};
+  return {sources,extra,priorities,fallback,local:!sources.length};
 }

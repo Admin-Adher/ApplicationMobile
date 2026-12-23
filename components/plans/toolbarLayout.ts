@@ -1,3 +1,5 @@
+export const PLAN_TOOL_MAX_WIDTH = 200;
+
 /** Use the actual tab content width. Expo's tablet sidebar and safe areas
  * are outside it, and both side panels must leave a usable document column. */
 export function planToolbarLayout(width: number, height: number, fontScale: number,
@@ -8,13 +10,19 @@ export function planToolbarLayout(width: number, height: number, fontScale: numb
   const rail = tablet && width >= reservePanel + railWidth + 420;
   const column = width - (tablet ? reservePanel : 0) - (rail ? railWidth : 0);
   const inline = landscape && column >= 496;
-  const actionWidth = inline ? column - 256 : column - 24;
-  // Two 120 dp action bases, an options button and two 4 dp gaps.
-  const showLabels = actionWidth >= 56 + 240 * scale;
+  // Reserve exact space for the document title, chat shortcut, options and gaps.
+  // Keep the labels of both primary tools on one line even with large text.
+  const button = 48;
+  const gap = 4;
+  const actionWidth = column - (inline ? 204 + button + gap : 24);
+  // Icon + gap + padding = 32 dp. The longest translated label fits in 82 dp at 100%.
+  const namedWidth = Math.max(120, 32 + Math.ceil(82 * scale));
+  const primarySpace = 2 * namedWidth + button + 2 * gap;
+  const showLabels = namedWidth <= PLAN_TOOL_MAX_WIDTH && actionWidth >= primarySpace;
   return {
     tablet, rail, inline, landscape, showLabels,
-    showProgressLabel: actionWidth >= 480 * scale,
-    progressInMenu: showLabels && actionWidth < 108 + 240 * scale,
+    showProgressLabel: showLabels && actionWidth >= primarySpace + namedWidth + gap,
+    progressInMenu: showLabels && actionWidth < primarySpace + button + gap,
     compact: height < 620 || scale > 1.4,
     // Use the full picker in place of cropped building, level and plan chips.
     usePicker: width < 720 * scale,

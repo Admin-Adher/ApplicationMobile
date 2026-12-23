@@ -10,7 +10,7 @@ import styles from './Copilot.module.css';
 type Props = {
   result: Result; task: Task; lang: Lang; canExport: boolean; project: string;
   onSource: (source: Source) => void; form: Form; context?: WebContext;
-  patch: (change: Partial<Form>) => void; company?: string;
+  patch: (change: Partial<Form>) => void; company?: string; collapseSources?: boolean;
 };
 
 const fieldNames: Record<keyof Draft, Label> = {
@@ -85,7 +85,7 @@ function Stats({ result, lang }: Pick<Props, 'result' | 'lang'>) {
   </div>;
 }
 
-function SourceList({ result, lang, onSource, task, form }: Props) {
+function SourceList({ result, lang, onSource, task, form, collapseSources }: Props) {
   const t = translate(lang);
   const [all,setAll] = useState(false);
   const [dismissed,setDismissed] = useState<string[]>([]);
@@ -94,7 +94,7 @@ function SourceList({ result, lang, onSource, task, form }: Props) {
   if (!list.length) return null;
   const max = task === 'search' ? 1 : 5;
   return <div className={styles.sources}>
-    <strong>{result.draft || task === 'duplicates' ? t('similar') : t('source')}</strong>
+    {!collapseSources && <strong>{result.draft || task === 'duplicates' ? t('similar') : t('source')}</strong>}
     {list.slice(0,all?list.length:max).map((source,i) => {
       const excerpt = task === 'search' && source.page && source.detail;
       const shared = task === 'duplicates' ? source.label.split(/\s+/).filter(word => query.has(terms(fold(word))[0])) : [];
@@ -172,7 +172,10 @@ export default function ResultCard(props: Props) {
     {result.verdict && <small>{t('keepOpen')}</small>}
     {result.warning && <p className={styles.warning}>{result.warning}</p>}
     {result.draft && <Fields {...props}/>}
-    <SourceList {...props}/>
+    {props.collapseSources && result.sources.length > 0 ? <details>
+      <summary>{t('source')} · {result.sources.length}</summary>
+      <SourceList {...props}/>
+    </details> : <SourceList {...props}/>}
     {result.mode === 'model' && <small>{t('review')}</small>}
     {canExport && !result.draft && !!text && <div className={styles.tools}>
       <button type="button" disabled={!text.trim()} onClick={async () => {

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Catalog, Choice, Draft, Input, Lang, Result, Source, Task } from '../../../../lib/copilot/contracts';
 import { loadSummary, summaryInput, type SummaryReport } from '../../../../lib/copilot/summary';
+import SummaryThread from './SummaryThread';
 import { callCopilot, preparePhoto } from './client';
 import { errorLabel, hints, local, toolNames, translate, type Label } from './copy';
 import {
@@ -134,20 +135,20 @@ function SiteSummary({ userId, projectId, project, lang, form, onNavigate, onClo
       setReport, reason => setError(errorLabel(reason)),
     );
   }, [userId, projectId, lang, revision]);
+  const reload = () => setRevision(n => n + 1);
+  if (report) return <SummaryThread key={revision} userId={userId} projectId={projectId}
+    project={report.siteName || project} form={form} lang={lang} report={report}
+    onRefresh={reload} onNavigate={onNavigate}
+    onDenied={reason => { setReport(undefined); setError(errorLabel(reason)); }} />;
   return <div className={styles.main}>
-    <div key={revision} className={styles.scroll} aria-live="polite">
-      {report ? <ResultCard lang={lang} result={report} task="summary" canExport={!!report.canExport}
-        project={report.siteName || project} form={form} patch={() => undefined}
-        onSource={source => { if (!onNavigate(source)) setError('stale'); }} /> :
-        !error && <div className={styles.summaryWait} role="status">{t('summaryWait')}</div>}
-      {error && <div role="alert" className={styles.error}>{t(error)}</div>}
+    <div className={styles.scroll}>
+      {error ? <div role="alert" className={styles.error}>{t(error)}</div> :
+        <div className={styles.summaryWait} role="status">{t('summaryWait')}</div>}
     </div>
-    <footer className={styles.footer}>
-      {(report || error) && <button type="button" onClick={() => setRevision(n => n + 1)}>
-        {t(report ? 'summaryRefresh' : 'retry')}
-      </button>}
+    {error && <footer className={styles.footer}>
+      <button type="button" onClick={reload}>{t('retry')}</button>
       <button type="button" className={styles.primary} onClick={onClose}>{t('close')}</button>
-    </footer>
+    </footer>}
   </div>;
 }
 

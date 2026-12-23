@@ -280,3 +280,46 @@ describe('Direct site briefing',()=>{
     expect(model).not.toHaveBeenCalled();
   });
 });
+
+describe('Questions about the visual summary',()=>{
+  it('keeps a critical item ahead of a late one even if the AI cites the latter first',async()=>{
+    const db=data();
+    db.reserves[1].priority='critical';
+    db.reserves[1].deadline=null;
+    model.mockResolvedValueOnce({text:'Point urgent.',citations:[2]});
+    for (const enabled of [true,false]) {
+      const result=await ask('summary',{},enabled,db);
+      expect(result.priorities).toMatchObject([
+        {label:'Point critique',source:{id:'other'},location:'Appartement 204 · Est'},
+        {label:'Confirmer la reprise',source:{id:'r'},date:'2026-12-22'},
+      ]);
+      expect(result.priorities?.[0].date).toBeUndefined();
+    }
+  });
+  it('reloads a closed priority and treats a missing one as unavailable without shifting the order',async()=>{
+    const db=data();
+    db.reserves[0]={...db.reserves[0],status:'closed'};
+    const item={kind:'reserve' as const,id:'r'};
+    model.mockResolvedValueOnce({text:'La réserve #17 est clôturée [1].',citations:[1]});
+    const result=await ask('chat',{question:'Et la seconde ?',brief:{excerpt:'Avant, elle était ouverte.',
+      items:[{...item,id:'NOT_IN_PROJECT'},item]},history:[{role:'user',text:'Question'}]},true,db);
+    const raw=model.mock.calls[0][1].context;
+    const context=JSON.parse(raw);
+    expect(result.text).toBe('La réserve #17 est clôturée.');
+    expect(raw).not.toMatch(/NOT_IN_PROJECT|PRIVATE_/);
+    expect(context.displayedPrioritySourceNumbers).toEqual([null,1]);
+    expect(context.sources[0].detail).toContain('Clôturée');
+    expect(context.history[0]).toEqual({role:'assistant',text:'Avant, elle était ouverte.'});
+    expect(context.stats.closedReserves).toBe(2);
+  });
+  it('keeps aggregate figures and actionable records when questions span several turns',async()=>{
+    await ask('chat',{question:'La première ?',brief:{excerpt:'Deux priorités',
+      items:[{kind:'task',id:'t'},{kind:'reserve',id:'r'}]}});
+    const context=JSON.parse(model.mock.calls[0][1].context);
+    expect(context.displayedPrioritySourceNumbers).toEqual([1,2]);
+    expect(context.sources[0]).toMatchObject({kind:'task',label:'Isolation'});
+    expect(context.sources[1].label).toContain('#17');
+    expect(context.stats.overdueReservesExcludingVerification).toBe(2);
+    expect(context.byCompany[0].overdue).toBe(1);
+  });
+});

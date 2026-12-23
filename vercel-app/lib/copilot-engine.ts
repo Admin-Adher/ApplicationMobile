@@ -9,7 +9,7 @@ import type { Row, Snapshot } from './copilot-data';
 
 type Evidence = {
   sources:Source[]; extra:Record<string,unknown>; fallback?:string; prefix?:string;
-  notice?:string; local?:boolean; stats?:Result['stats'];
+  notice?:string; local?:boolean; stats?:Result['stats']; priorities?:Result['priorities'];
 };
 const lines = (sources:Source[]) => sources.map(s => '• ' + [s.label,s.detail].filter(Boolean).join(' — ')).join('\n');
 const withDescription = (source:Source,row:Row) => ({
@@ -128,6 +128,27 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
     lateTasks: stats.overdueTasks,
   };
   if (task==='summary') return {...siteBrief(d,today,lang,stats),stats:counters};
+  if (task==='chat' && input.brief) {
+    // Rebuild every fact with the requesting user's current rights. The old
+    // summary can help resolve a pronoun, but belongs to untrusted history.
+    const brief = siteBrief(d,today,lang,stats);
+    const displayed = input.brief.items.map(({kind,id}) => {
+      const row = (kind==='reserve' ? d.reserves : d.tasks).find(r=>r.id===id);
+      if (!row || row.kind==='observation') return undefined;
+      const current = brief.sources.find(s=>s.id===id && s.kind===kind) || evidence(kind,row,lang);
+      return kind==='reserve' ? withDescription(current,row) : current;
+    });
+    const first = displayed.filter((s):s is Source => s !== undefined);
+    const matches = ranked(d,input);
+    const sources = unique([...first, ...matches.slice(0,6), ...brief.sources, ...matches.slice(6)]);
+    const history = [
+      { role:'assistant', text:clean(input.brief.excerpt,3000) },
+      ...(input.history||[]).slice(-6).map(h=>({...h,text:clean(h.text,800)})),
+    ];
+    const displayedPrioritySourceNumbers = displayed.map(item => item
+      ? sources.findIndex(s=>s.kind===item.kind && s.id===item.id) + 1 : null);
+    return { sources, extra:{ ...brief.extra, displayedPrioritySourceNumbers, history } };
+  }
   const risky=risks(d,today,lang);
   const brief=[
     t('Réserves ouvertes','Open issues','Reservas abiertas')+' · '+stats.activeReservesIncludingVerification,
@@ -210,7 +231,7 @@ export async function answer(admin:SupabaseClient, input:Input, d:Snapshot, enab
   const prefix=data.prefix ? data.prefix+'\n\n' : '';
   const limited=packed.partial ? t('Les sources affichées sont une sélection.','A selection of records is shown.','Se muestra una selección.') : '';
   const warning=(msg='')=>[data.notice,limited,msg].filter(Boolean).join(' ') || undefined;
-  const fallback=(message=''):Result=>({stats:data.stats,text:prefix+data.fallback,sources:data.sources.slice(0,40),mode:'rules',warning:warning(message)});
+  const fallback=(message=''):Result=>({priorities:data.priorities,stats:data.stats,text:prefix+data.fallback,sources:data.sources.slice(0,40),mode:'rules',warning:warning(message)});
   if (data.local) return fallback();
   let model: ModelResult;
   try {
@@ -246,6 +267,11 @@ export async function answer(admin:SupabaseClient, input:Input, d:Snapshot, enab
     task==='delays' || task==='summary' ? unique([...cited,...data.sources]).slice(0,24) :
       cited.length?cited:task==='chat'?[]:data.sources.slice(0,12);
   const response = draft ? t('Proposition à relire avant création.','Review the draft before creating the issue.','Revise el borrador antes de crear la reserva.') : model.text;
-  return {text:prefix+response,mode:'model',draft,stats:data.stats,marker:model.marker,verdict:model.verdict,sources,remaining:model.remaining,limit:model.limit,warning:warning()};
+  // The UI links the actual records below the answer. Do not leave an
+  // orphaned internal reference like "[2]" beside a reserve number.
+  const text = task === 'chat' && input.brief
+    ? response.replace(/[ \t]*\[(\d{1,2})\]/g, (tag:string, n:string) =>
+      model.citations.includes(Number(n)) ? '' : tag).trim() || response : response;
+  return {text:prefix+text,mode:'model',draft,priorities:data.priorities,stats:data.stats,marker:model.marker,verdict:model.verdict,sources,remaining:model.remaining,limit:model.limit,warning:warning()};
 }
 export { catalog };

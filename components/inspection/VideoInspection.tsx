@@ -8,6 +8,7 @@ import { pin, type InspectionLanguage, type InspectionZone } from '@/lib/videoIn
 import { isSending, queueRecording, removeLocalRecording, transferState } from '@/lib/videoInspectionQueue';
 import { useInspections } from './useInspections';
 import { copyFor, languageFor } from './copy';
+import PlanToolButton from '../plans/PlanToolButton';
 import Capture, { Action, formatTime, ZonePicker } from './Capture';
 import InspectionReview, { type ReviewHandle } from './InspectionReview';
 
@@ -129,13 +130,10 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
   return (
     <>
       {enabled && (
-        <Pressable accessibilityRole="button" accessibilityLabel={inspectionLabel + (openCount ? ' · ' + openCount : '')}
-          onPress={() => { setInitial(undefined); setScreen('library'); }}
-          style={({ pressed }) => [styles.trigger, iconOnly ? styles.triggerIcon : styles.triggerFull, pressed && { opacity: 0.75 }]}>
-          <Ionicons name="videocam-outline" color="white" size={18} />
-          {!iconOnly && <Text style={styles.triggerLabel}>{inspectionLabel}{openCount ? ' · ' + openCount : ''}</Text>}
-          {iconOnly && openCount > 0 && <View style={styles.triggerPending} />}
-        </Pressable>
+        <PlanToolButton title={aiAvailable ? c.inspect : language === 'es' ? 'Inspección' : 'Inspection'}
+          icon="videocam-outline" iconOnly={iconOnly} pending={openCount}
+          accessibilityLabel={inspectionLabel + (openCount ? ' · ' + openCount : '')}
+          onPress={() => { setInitial(undefined); setScreen('library'); }} />
       )}
       <Modal visible={!!screen} animationType="slide" onRequestClose={back}
         supportedOrientations={['portrait', 'landscape']}>
@@ -247,12 +245,6 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
 });
 
 const styles = StyleSheet.create({
-  trigger: { minHeight: 48, borderRadius: 10, paddingHorizontal: 7, backgroundColor: '#153975',
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
-  triggerIcon: { width: 48 },
-  triggerFull: { flexGrow: 1, flexShrink: 1, flexBasis: 120, alignSelf: 'stretch' },
-  triggerPending: { position: 'absolute', top: 6, right: 6, width: 7, height: 7, borderRadius: 4, backgroundColor: '#FFAE55' },
-  triggerLabel: { flexShrink: 1, textAlign: 'center', fontWeight: '700', fontSize: 13, color: 'white' },
   root: { flex: 1, backgroundColor: '#F3F6FB' },
   heading: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 8, gap: 8,
     backgroundColor: 'white', borderBottomWidth: 1, borderColor: '#DAE2F0' },

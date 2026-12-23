@@ -59,6 +59,18 @@ export function parseInput(raw: unknown, fileOnly = false): Input {
   }
   input.question = str(raw.question ?? '',4000);
   check(!['chat','dictate','search'].includes(task) || input.question,'INPUT');
+  if (raw.brief != null) {
+    check(task === 'chat' && !input.focus && record(raw.brief));
+    const { excerpt, items } = raw.brief;
+    check(Array.isArray(items) && items.length <= 2);
+    input.brief = {
+      excerpt: str(excerpt,3000),
+      items: items.map(item => {
+        check(record(item) && (item.kind === 'reserve' || item.kind === 'task'));
+        return {kind:item.kind, id:id(item.id)};
+      }),
+    };
+  }
   if (task === 'chat' && raw.history != null) {
     check(Array.isArray(raw.history) && raw.history.length <= 8);
     input.history = raw.history.map(row => {

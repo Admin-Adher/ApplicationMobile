@@ -133,26 +133,6 @@ function DraftInput({ label, subject, value, onChange }: {
     onContentSizeChange={measure} />;
 }
 
-function SummaryFigures({ stats, copy }: { stats: NonNullable<Result['stats']>; copy: MobileCopy }) {
-  const values = [
-    [copy.countOpen, stats.active, C.primary],
-    [copy.closed, stats.closed, C.closed],
-    [copy.late, stats.overdue, stats.overdue ? '#ad3025' : C.primary],
-    [copy.countCheck, stats.verification, C.primary],
-  ] as const;
-  return <View style={s.stack}>
-    <View style={s.wrap}>
-      {values.map(([label, count, color]) => (
-        <View key={label} style={{ backgroundColor: C.surface2, padding: 10, borderRadius: 12, flexBasis: 105, flexGrow: 1 }}>
-          <Text style={[s.heading, { color }]}>{count}</Text>
-          <Text style={s.sub}>{label}</Text>
-        </View>
-      ))}
-    </View>
-    {stats.lateTasks > 0 && <Text style={s.strong}>{copy.countLateTasks} · {stats.lateTasks}</Text>}
-  </View>;
-}
-
 export function Answer({ task, result, form, copy, siteName, lotName, onChange, onSource, onApply, canExport, defaults, attach, allowMarker }: {
   task: Task; result: Result; form: Form; copy: MobileCopy; siteName: string; lotName?: string;
   onChange(patch: Partial<Form>): void; onSource(source: Source): void; onApply?(fields: DraftKey[]): void;
@@ -199,7 +179,7 @@ export function Answer({ task, result, form, copy, siteName, lotName, onChange, 
   }
   return (
     <View style={[s.panel, s.spacing]}>
-      <Text accessibilityLiveRegion="polite" style={s.eyebrow}>{result.mode === 'model' ? (task === 'summary' ? copy.summaryTitle : copy.ai) : copy.rules}</Text>
+      {task !== 'summary' && <Text accessibilityLiveRegion="polite" style={s.eyebrow}>{result.mode === 'model' ? copy.ai : copy.rules}</Text>}
       {!!result.verdict && <Text style={s.heading}>{copy.verdict[result.verdict]}</Text>}
       {editable ? <>
         <View style={s.wrap}>
@@ -219,7 +199,6 @@ export function Answer({ task, result, form, copy, siteName, lotName, onChange, 
         <View key={i} style={[s.stack, i > 0 && s.border, { paddingTop: i ? 12 : 0 }]}>
           {!!title && <Text accessibilityRole="header" style={s.strong}>{title}</Text>}
           <Text selectable style={s.body}>{body}</Text>
-          {i === 0 && result.stats && <SummaryFigures stats={result.stats} copy={copy} />}
         </View>
       )) : <Text selectable style={s.body}>{result.text}</Text>}
       {!!draft && (

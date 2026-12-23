@@ -20,6 +20,7 @@ export type Input = {
   // The server resolves this reference again within the authorized project.
   focus?: { kind: SourceKind; id: string };
   tone?: 'warm' | 'brief' | 'firm';
+  brief?: { excerpt: string; items: { kind: SourceKind; id: string }[] };
   history?: { role: 'user' | 'assistant'; text: string }[];
   reserveId?: string; visitId?: string; companyId?: string;
   planId?: string; documentId?: string; page?: number; assetId?: string; pageCount?: number;
@@ -35,6 +36,7 @@ export type Result = {
   text: string; sources: Source[]; draft?: Draft;
   // Percentages of the source image, before fitting it into the preview.
   marker?: { x: number; y: number };
+  priorities?: { label: string; source: Source; date?: string; location?: string }[];
   stats?: { active: number; closed: number; overdue: number; verification: number; lateTasks: number };
   verdict?: 'visible' | 'partial' | 'persists' | 'inconclusive';
   mode: 'model' | 'rules'; remaining?: number; limit?: number;
