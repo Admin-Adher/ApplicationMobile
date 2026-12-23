@@ -95,7 +95,12 @@ function PlanThumbnail({ plan, owner }: { plan: SwitchPlan; owner: string }) {
           reader.onload = () => { if (!signal.aborted) setImage(String(reader.result)); };
           reader.readAsDataURL(cached.blob);
         } else {
-          const data = await drawPreview(url, type, signal);
+          // A worker destroyed before PDF.js is ready can leave its load promise
+          // pending. Always free this slot when a row leaves the viewport.
+          const cancelled = new Promise<string>(resolve => {
+            signal.addEventListener('abort', () => resolve(''), { once: true });
+          });
+          const data = await Promise.race([drawPreview(url, type, signal), cancelled]);
           if (!signal.aborted) setImage(data);
         }
       } catch {
