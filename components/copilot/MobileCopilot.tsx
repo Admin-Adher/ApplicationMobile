@@ -358,7 +358,7 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
           ) : choosing && options ? (
             <Options copy={copy} options={options} selected={form.choice} pick={pick} empty={optionalLabel} />
           ) : task === 'plan' ? (
-            chosen ? <MobilePlan key={chosen.id} projectId={projectId} owner={owner} lang={lang} copy={copy} form={form}
+            chosen ? <MobilePlan canEdit={canCreate} plans={catalog.plans} key={chosen.id} projectId={projectId} owner={owner} lang={lang} copy={copy} form={form}
               reader={reader} actions={thread} onClose={finish} onChange={update} onSource={navigate} online={isOnline}
               canExport={catalog.canExport && permissions.canExport} compact={keyboard.compact} tiny={keyboard.tiny}
               height={keyboard.height} unavailable={unavailable || disabled ? catalog.remaining === 0 ? copy.errors.LIMIT : copy.disabled : undefined}

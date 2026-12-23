@@ -13,7 +13,9 @@ export default function CopilotReaderPage() {
       const { id, url, options } = (event as CustomEvent).detail;
       try {
         const part = await readSource(url, options, controller.signal);
-        if (!controller.signal.aborted) bridge?.postMessage(JSON.stringify({id,part}));
+        const message = JSON.stringify({id,part});
+        if (message.length > 1_700_000) throw Error('TOO_LARGE');
+        if (!controller.signal.aborted) bridge?.postMessage(message);
       } catch (e) {
         const code = e instanceof Error && ['INPUT','TOO_LARGE','UNAVAILABLE'].includes(e.message) ? e.message : 'INPUT';
         if (!controller.signal.aborted) bridge?.postMessage(JSON.stringify({id,code}));

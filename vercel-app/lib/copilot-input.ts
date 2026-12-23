@@ -1,3 +1,4 @@
+import type { PlanAnalysis,PlanFeature,PlanReview,PlanScope } from '../../lib/copilot/plan-intelligence';
 import { isScanTarget, tasks, type Failure, type Input } from '../../lib/copilot/contracts';
 
 export class CopilotError extends Error {
@@ -57,6 +58,10 @@ export function parseInput(raw: unknown, fileOnly = false): Input {
   const task = tasks.find(t => t === raw.task) ?? (raw.task === 'catalog' ? 'catalog' : null);
   check(task);
   const input: Input = {task, lang:raw.lang, projectId:id(raw.projectId)};
+  if(raw.analysis!=null){
+    check(task==='plan'&&!fileOnly&&raw.ductScanRef===undefined);
+    input.analysis=parseAnalysis(raw.analysis);
+  }
   if (raw.target !== undefined) {
     check(!fileOnly && task==='plan' && raw.ductScanRef !== undefined && isScanTarget(raw.target),'INPUT');
     input.target=raw.target;
@@ -154,7 +159,10 @@ export function parseInput(raw: unknown, fileOnly = false): Input {
 }
 
 export async function readCopilotBody(req: Request, fileOnly = false) {
-  const limit = fileOnly ? 4096 : 3_100_000;
+  return parseInput(await readJson(req,fileOnly ? 4096 : 3_100_000),fileOnly);
+}
+
+async function readJson(req:Request,limit:number){
   check(req.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === 'application/json' && req.body);
   check(Number(req.headers.get('content-length')) <= limit, 'TOO_LARGE');
   const stream = req.body.getReader(), decoder = new TextDecoder();
@@ -168,5 +176,54 @@ export async function readCopilotBody(req: Request, fileOnly = false) {
   }
   let raw: unknown;
   try { raw = JSON.parse(json + decoder.decode()); } catch { throw new CopilotError('INVALID'); }
-  return parseInput(raw,fileOnly);
+  return raw;
+}
+
+function coordinate(x:unknown) {
+  check(typeof x==='number' && x>=0 && x<=100);
+  return x;
+}
+function point(p:unknown) {
+  check(record(p));
+  return {x:coordinate(p.x),y:coordinate(p.y)};
+}
+function feature(raw:unknown):PlanFeature{
+  check(record(raw));
+  const {kind,polygon}=raw;
+  const key=str(raw.id,128),label=str(raw.label,140);
+  check(/^[a-zA-Z0-9._:-]+$/.test(key)&&label&&!/[\x00-\x1f]/.test(label));
+  check(kind==='room'||kind==='equipment'||kind==='network'||kind==='symbol'||kind==='note'||kind==='label');
+  const f:PlanFeature={id:key,kind,label,...point(raw)};
+  if(polygon!==undefined){
+    check((kind==='room'||kind==='network')&&Array.isArray(polygon)&&polygon.length<129&&polygon.length>=(kind==='room'?3:2));
+    f.polygon=polygon.map(point);
+  }
+  return f;
+}
+export function parseAnalysis(raw:unknown):PlanAnalysis{
+  check(record(raw));
+  check(Buffer.byteLength(JSON.stringify(raw))<=220000,'TOO_LARGE');
+  const {lines,features,width,height}=raw;
+  check(typeof width==='number'&&width>0&&width<1e7&&typeof height==='number'&&height>0&&height<1e7&&height/width<=500&&width/height<=500);
+  check(Array.isArray(lines)&&lines.length<=3500&&Array.isArray(features)&&features.length<=600);
+  const items=features.map(feature);
+  check(new Set(items.map(f=>f.id)).size===items.length);
+  return {width,height,features:items,partial:raw.partial===true,
+    lines:lines.map(row=>{
+      check(Array.isArray(row)&&row.length===3);
+      return [coordinate(row[0]),coordinate(row[1]),str(row[2],360)];
+    })};
+}
+
+export async function readPlanReview(req:Request):Promise<{scope:PlanScope;change?:{version:number;review:PlanReview}}>{
+  const v=await readJson(req,16384);
+  check(record(v));
+  const {lang,change}=v;
+  check(lang==='fr'||lang==='es'||lang==='en');
+  const scope={projectId:id(v.projectId),planId:id(v.planId),page:pageNum(v.page),assetId:id(v.assetId),lang} as PlanScope;
+  if(change===undefined)return {scope};
+  check(record(change)&&record(change.review));
+  const {action}=change.review;
+  check(action==='confirm'||action==='correct'||action==='reject'||action==='add'||action==='undo');
+  return {scope,change:{version:index(change.version),review:{action,feature:feature(change.review.feature)}}};
 }

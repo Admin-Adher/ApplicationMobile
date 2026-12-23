@@ -106,3 +106,14 @@ export function printText(title: string, text: string, lang: string) {
   setTimeout(() => iframe.remove(), 60000);
   win.print();
 }
+
+export function requestPlanMemory(userId:string): import('../../../../lib/copilot/plan-intelligence').MemoryRequest {
+  return async(scope,signal,change)=>{
+    const headers=await authHeaders(userId);
+    const res=await fetch('/api/copilot/plan-memory',{method:'POST',cache:'no-store',redirect:'error',
+      headers,signal,body:JSON.stringify({...scope,change})});
+    const result=await res.json().catch(()=>null);
+    if(!res.ok||!result)throw Error(result?.code||'UNAVAILABLE');
+    return result;
+  };
+}

@@ -6,6 +6,7 @@ import { getSupabaseAuthenticatedSession } from '../supabaseRest';
 import { isManagedMediaRef, resolveMediaRefOrThrow } from '../media';
 import { escapePdf } from './mobileModel';
 import type { Input } from './contracts';
+import type { MemoryRequest } from './plan-intelligence';
 import type { PlanPinLayer } from './planPinView';
 
 export type Prepare = (input: Input, headers: Record<string, string>, signal?: AbortSignal, onLayer?: (layer: PlanPinLayer) => void) => Promise<Input>;
@@ -34,13 +35,13 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
       try {
         let layer: PlanPinLayer = {};
         const part = await prepare({ task: 'plan', projectId, planId, page, lang }, headers, signal, value => { layer = value; });
-        const { assetId, pageCount, images, pages } = part;
+        const { assetId, pageCount, images, pages, analysis } = part;
         if (signal.aborted) throw new Error('NETWORK');
         if (part.projectId !== projectId || part.planId !== planId || part.page !== page || !assetId ||
             !pageCount || !Number.isSafeInteger(pageCount) || pageCount > 9999 || page > pageCount ||
             images?.length !== 1 || !images[0].startsWith('data:image/jpeg;base64,/9j/') ||
             images[0].length > 1_400_000 || pages?.some(item => item.page !== page)) throw new Error('INPUT');
-        return { planId, page, assetId, pageCount, images, pages, layer };
+        return { planId, page, assetId, pageCount, images, pages, analysis, layer };
       } catch (reason) {
         if (!forceRefresh && reason instanceof Error && reason.message === 'SESSION') continue;
         throw reason;
@@ -48,6 +49,38 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
     }
     throw new Error('SESSION');
   });
+}
+
+// Keep the signed-in user and cancellation checks identical to those used by
+// the PDF preview. Never send a page image or a prompt when reviewing a label.
+export function planMemoryRequest(userId: string): MemoryRequest {
+  return async (scope, signal, change) => {
+    const base = canonicalApiBaseUrl();
+    if (!/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(base)) throw Error('UNAVAILABLE');
+    if (signal.aborted) throw Error('NETWORK');
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal.addEventListener('abort', abort);
+    try {
+      return await bounded(controller, 30_000, async () => {
+        for (const forceRefresh of [false, true]) {
+          const headers = await authenticatedHeaders(userId, forceRefresh, controller.signal);
+          const response = await fetch(base + '/api/copilot/plan-memory', {
+            method: 'POST', headers, body: JSON.stringify({ ...scope, change }), signal: controller.signal,
+          });
+          if (response.status === 401 && !forceRefresh) continue;
+          const data = await response.json().catch(() => null);
+          if (!response.ok || !Array.isArray(data?.revisions) || !Number.isSafeInteger(data.version)) {
+            throw Error(data?.code || 'UNAVAILABLE');
+          }
+          return data;
+        }
+        throw Error('SESSION');
+      });
+    } finally {
+      signal.removeEventListener('abort', abort);
+    }
+  };
 }
 
 async function jpeg(ref: string, signal: AbortSignal) {

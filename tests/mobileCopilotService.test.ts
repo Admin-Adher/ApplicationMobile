@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { callCopilot } from '../lib/copilot/mobileService';
+import { callCopilot, previewPlanPage, planMemoryRequest } from '../lib/copilot/mobileService';
 import type { Input } from '../lib/copilot/contracts';
 
 const stubs = vi.hoisted(() => ({
@@ -69,6 +69,53 @@ describe('Mobile copilot transport', () => {
     const stop = new AbortController();
     stop.abort();
     await expect(callCopilot('owner', input, stop, [local])).rejects.toThrow('NETWORK');
+    expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe('Mobile plan intelligence', () => {
+  const scope = { projectId: 'site', lang: 'fr' as const, planId: 'sheet', page: 2, assetId: 'revision' };
+  const change = { version: 3, review: { action: 'confirm' as const,
+    feature: { id: 'item', kind: 'room' as const, label: 'Séjour', x: 25, y: 30 } } };
+
+  it('keeps extracted data with the selected page without sending it on preview', async () => {
+    const post = vi.fn();
+    vi.stubGlobal('fetch', post);
+    const analysis = { width: 400, height: 300, features: [change.review.feature], lines: [] };
+    const controller = new AbortController();
+    const page = await previewPlanPage('owner', scope, controller, async (request, _headers, signal, layer) => {
+      expect(signal).toBe(controller.signal);
+      expect(request).not.toHaveProperty('question');
+      layer?.({ planPins: [{ number: 7, title: 'Reprise', status: 'open', page: 2, x: 25, y: 30 }] });
+      return { ...request, analysis, assetId: scope.assetId, pageCount: 2, images: ['data:image/jpeg;base64,/9j/'] };
+    });
+    expect(page.analysis).toEqual(analysis);
+    expect(page.layer.planPins?.[0].number).toBe(7);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('sends a versioned review without any image, retries an expired session once and propagates stale versions', async () => {
+    const post = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ code: 'CONFLICT' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ code: 'SESSION' }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ version: 4, revisions: [change.review] }));
+    vi.stubGlobal('fetch', post);
+    const request = planMemoryRequest('owner');
+    const signal = new AbortController().signal;
+    expect((await request(scope, signal, change)).version).toBe(4);
+    expect(post.mock.calls[1][0]).toBe('https://test.invalid/api/copilot/plan-memory');
+    expect(post.mock.calls[1][1].headers).toMatchObject({ Authorization: 'Bearer new' });
+    expect(JSON.parse(String(post.mock.calls[1][1].body))).toEqual({ ...scope, change });
+    await expect(request(scope, signal, change)).rejects.toThrow('CONFLICT');
+    expect(post).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not access another session or persist edits after cancellation', async () => {
+    const post = vi.fn();
+    vi.stubGlobal('fetch', post);
+    const controller = new AbortController();
+    await expect(planMemoryRequest('other')(scope, controller.signal)).rejects.toThrow('SESSION');
+    controller.abort();
+    await expect(planMemoryRequest('owner')(scope, controller.signal, change)).rejects.toThrow('NETWORK');
     expect(post).not.toHaveBeenCalled();
   });
 });

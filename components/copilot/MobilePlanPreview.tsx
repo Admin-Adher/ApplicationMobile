@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FlatList, Image, Pressable, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
+import Svg, { Polygon, Polyline } from 'react-native-svg';
+import type { PlanFeature } from '../../lib/copilot/plan-intelligence';
 import { Ionicons } from '@expo/vector-icons';
 import { C } from '../../constants/colors';
 import type { PlanPin, Result } from '../../lib/copilot/contracts';
@@ -63,6 +65,11 @@ export function PinChooser({ copy, labels, items, selected, back, choose }: {
 }
 
 type Props = Page & {
+  feature?: PlanFeature;
+  // In placement mode the crosshair stays fixed while the plan moves.
+  locator?: { title: string; apply(point: Point): void; trace?: {
+    points: Point[]; undo: string; finish: string; ready: boolean; remove(): void; done(): void;
+  } };
   uri: string; marker?: Point; label: string; expanded?: 'page' | 'marker'; locked: boolean;
   onLoad(): void; onError(): void; select(): void; expand(): void;
   labels: Labels; layer: ReturnType<typeof pinsForPage>; hidden: boolean; current?: PlanPin; canAsk: boolean;
@@ -72,7 +79,7 @@ type Props = Page & {
 // Measure the actual image inside its fitted rectangle. Keep the point in
 // page coordinates while panning, zooming and rotating the device.
 export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, locked, select, expand, onLoad, onError,
-  layer, labels, hidden, current, toggle, list, focusPin, closePin, canAsk, ask }: Props) {
+  feature, locator, layer, labels, hidden, current, toggle, list, focusPin, closePin, canAsk, ask }: Props) {
   const { width, fontScale } = useWindowDimensions();
   const [aspect, setAspect] = useState(0);
   const [frame, setFrame] = useState({ width: 0, height: 0 });
@@ -87,12 +94,19 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
   const h = aspect ? w / aspect : frame.height;
   const diameter = pinSize(w,h,!!expanded);
   const highlight = !hidden && highlightsPin(marker, layer.items);
-  const left = w <= frame.width ? (frame.width - w) / 2 : clamp(frame.width / 2 - camera.x * w, frame.width - w, 0);
-  const top = h <= frame.height ? (frame.height - h) / 2 : clamp(frame.height / 2 - camera.y * h, frame.height - h, 0);
-  const x = left + w * (marker?.x ?? 50) / 100, y = top + h * (marker?.y ?? 50) / 100;
+  const left = locator ? frame.width / 2 - camera.x * w : w <= frame.width ? (frame.width - w) / 2 : clamp(frame.width / 2 - camera.x * w, frame.width - w, 0);
+  const top = locator ? frame.height / 2 - camera.y * h : h <= frame.height ? (frame.height - h) / 2 : clamp(frame.height / 2 - camera.y * h, frame.height - h, 0);
+  const x = locator ? frame.width / 2 : left + w * (marker?.x ?? 50) / 100;
+  const y = locator ? frame.height / 2 : top + h * (marker?.y ?? 50) / 100;
   const adjustable = !!expanded && !!aspect;
+  const trace = locator?.trace;
+  const cursor = { x: camera.x * 100, y: camera.y * 100 };
+  const path = locator ? trace?.points : feature?.polygon;
+  const screenPoint = (pt: Point) => (left + w * pt.x / 100) + ',' + (top + h * pt.y / 100);
+  const disabled = !aspect || !!trace && (trace.points.length >= 128 ||
+    trace.points.some(pt => Math.hypot(pt.x - cursor.x, pt.y - cursor.y) < .001));
   function zoom(next: number) {
-    setCamera(prev => next <= 1 ? fit : { ...prev, scale: Math.min(next, 5) });
+    setCamera(prev => next <= 1 && !locator ? fit : { ...prev, scale: clamp(next, 1, 5) });
   }
   function drag(event: GestureResponderEvent) {
     if (!adjustable || !w || !h) return;
@@ -104,14 +118,14 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
     last.current = now;
     if (!prev || !!prev.distance !== !!now.distance) return;
     const next = prev.distance ? clamp(scale * now.distance / prev.distance, 1, 5) : scale;
-    setCamera(next === 1 ? fit : {
+    setCamera(next === 1 && !locator ? fit : {
       x: clamp((frame.width / 2 - left + prev.x - now.x) / w, 0, 1),
       y: clamp((frame.height / 2 - top + prev.y - now.y) / h, 0, 1),
       scale: next,
     });
   }
   return <View style={[s.grow, { backgroundColor: 'white' }]}>
-    <View style={p.bar}>
+    {!feature && !locator && <View style={p.bar}>
       <TouchableOpacity style={p.selector} disabled={locked || count < 2}
         accessibilityRole={count > 1 ? 'button' : 'text'} accessibilityHint={count > 1 ? copy.plan.select : undefined}
         onPress={select}>
@@ -134,7 +148,7 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
         onPress={expand} disabled={locked}>
         <Ionicons name={expanded ? 'contract-outline' : 'expand-outline'} size={21} color={C.primary} />
       </TouchableOpacity>
-    </View>
+    </View>}
     {(layer.unpaged || layer.partial || layer.closed > 0) && <Text style={p.note}>
       {[layer.closed && labels.closed(layer.closed), layer.unpaged && labels.unpaged, layer.partial && labels.partial].filter(Boolean).join(' ')}
     </Text>}
@@ -163,11 +177,21 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
             style={[p.number, { fontSize: Math.min(14, Math.round(size / 2) + 1), lineHeight: size - 3 }]}>{pin.number}</Text>
         </Pressable>;
       })}
+      {!!aspect && !!path?.length && !!feature && <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        <Svg width={frame.width} height={frame.height}>
+          {path.length >= 2 && React.createElement(feature.kind === 'room' && path.length > 2 ? Polygon : Polyline, {
+            points: path.map(screenPoint).join(' '),
+            stroke: '#c95b04', strokeWidth: 3, fill: feature.kind === 'room' ? 'rgba(255,152,0,0.2)' : 'none',
+          })}
+          {!!trace && !disabled && <Polyline points={[path[path.length - 1], cursor].map(screenPoint).join(' ')}
+            stroke="#003082" strokeDasharray="5 4" strokeWidth={2} fill="none" />}
+        </Svg>
+      </View>}
       {!!marker && !!aspect && <>
         <View pointerEvents="none" style={[p.ring, { left: x - 14, top: y - 14 }, highlight && {
           left: x - diameter/2 - 3, top: y - diameter/2 - 3, width: diameter + 6, height: diameter + 6, backgroundColor: 'transparent',
         }]}>{!highlight && <View style={p.pin} />}</View>
-        {x >= 0 && x <= frame.width && y >= 0 && y <= frame.height && frame.height >= 80 &&
+        {!locator && !feature && x >= 0 && x <= frame.width && y >= 0 && y <= frame.height && frame.height >= 80 &&
           <View pointerEvents="none" style={[p.tag, { left: clamp(x - 43, 2, frame.width - 88), top: y >= 49 ? y - 45 : y + 15 }]}>
             <Text style={p.label} numberOfLines={1} adjustsFontSizeToFit>{label}</Text>
           </View>}
@@ -199,6 +223,20 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
         onPress={() => zoom(scale + .5)} disabled={scale >= 5}>
         <Ionicons name="add" size={21} color={scale >= 5 ? C.textSub : C.primary} />
       </TouchableOpacity>
+    </View>}
+    {!!locator && <View style={[p.bar, { paddingVertical: 4 }]}>
+      {!!trace && <TouchableOpacity accessibilityRole="button" accessibilityLabel={trace.undo}
+        style={[p.control, !trace.points.length && s.disabled]} disabled={!trace.points.length} onPress={trace.remove}>
+        <Ionicons name="arrow-undo-outline" size={20} color={C.primary} />
+      </TouchableOpacity>}
+      <TouchableOpacity style={[s.action, s.grow, s.primary, disabled && s.disabled]} accessibilityRole="button"
+        disabled={disabled} onPress={() => locator.apply(cursor)}>
+        <Text style={[s.strong, s.white]}>{locator.title}</Text>
+      </TouchableOpacity>
+      {!!trace && <TouchableOpacity accessibilityRole="button" accessibilityLabel={trace.finish}
+        style={[s.action, !trace.ready && s.disabled]} disabled={!trace.ready} onPress={trace.done}>
+        <Ionicons name="checkmark" size={20} color={C.primary} />
+      </TouchableOpacity>}
     </View>}
   </View>;
 }
