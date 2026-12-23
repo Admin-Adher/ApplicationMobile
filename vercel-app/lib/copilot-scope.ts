@@ -1,0 +1,88 @@
+import type { Input } from '../../lib/copilot/contracts';
+import type { AuthenticatedRequest } from './server-auth';
+import { createUserScopedClient } from './server-auth';
+import { resolveAuthorizedMediaRefs } from './private-media-server';
+import { check } from './copilot-input';
+
+import type { Row, Snapshot } from './copilot-data';
+
+export async function openScope(auth: AuthenticatedRequest, input: Input) {
+  const {authority:a, supabase:admin} = auth;
+  const org = a.organizationId;
+  check(org && a.userId && a.membershipStatus === 'active' &&
+    ['admin','super_admin','conducteur','chef_equipe'].includes(a.role), 'FORBIDDEN');
+  const canCreate = a.role === 'super_admin' || a.permissionsOverride.canCreate !== false;
+  const canExport = a.role === 'super_admin' || (a.permissionsOverride.canExport ?? a.role !== 'chef_equipe');
+  if (['dictate','photo','verify','reminder'].includes(input.task)) check(canCreate,'FORBIDDEN');
+  const user = createUserScopedClient(auth.token);
+  check(user,'UNAVAILABLE');
+  // The service client is only used for rollout configuration, private media
+  // resolution and the account-wide budget. All site records use caller RLS.
+  const [site, config] = await Promise.all([
+    user.from('chantiers').select('id,name,company_ids,buildings').eq('id',input.projectId)
+      .eq('organization_id',org).is('deleted_at',null).maybeSingle(),
+    admin.from('inspection_projects').select('enabled,ai_enabled').eq('organization_id',org)
+      .eq('chantier_id',input.projectId).maybeSingle(),
+  ]);
+  check(!site.error && !config.error,'UNAVAILABLE');
+  check(site.data && config.data?.enabled === true,'FORBIDDEN');
+  return {user, org, site:site.data, projectId:input.projectId, canCreate, canExport,
+    enabled: config.data.ai_enabled === true};
+}
+
+type Scope = Awaited<ReturnType<typeof openScope>>;
+
+function projectRows(scope: Scope, table: string, fields: string) {
+  let query = scope.user.from(table).select(fields).eq('organization_id',scope.org);
+  if (table !== 'companies') query = query.eq('chantier_id',scope.projectId);
+  if (table === 'reserves') query = query.is('deleted_at',null).is('archived_at',null);
+  if (table === 'site_plans') query = query.is('deleted_at',null).is('file_deleted_at',null)
+    .is('replaced_by_plan_id',null).or('is_latest_revision.is.null,is_latest_revision.eq.true').in('file_type',['pdf','image']);
+  return query;
+}
+
+export async function resolveFile(auth: AuthenticatedRequest, scope: Scope, input: Input) {
+  const plan = input.task === 'plan';
+  const fileId = plan ? input.planId : input.documentId;
+  check(fileId);
+  const lookup = await projectRows(scope,plan ? 'site_plans' : 'documents','id,uri').eq('id',fileId).maybeSingle();
+  check(!lookup.error,'UNAVAILABLE');
+  const ref = (lookup.data as unknown as Row | null)?.uri;
+  check(typeof ref === 'string' && ref,'FORBIDDEN');
+  const [file] = await resolveAuthorizedMediaRefs(auth,[ref],180);
+  check(file && file.url.startsWith('https://') && (!input.assetId || input.assetId === file.assetId),'FORBIDDEN');
+  return {url:file.url, assetId:file.assetId};
+}
+
+// Paginate explicitly. Never present a truncated count as the site total.
+async function rows(scope: Scope, table: string, fields: string): Promise<Row[]> {
+  const result: Row[] = [];
+  for (let offset=0; offset<20000; offset+=500) {
+    const {data,error} = await projectRows(scope,table,fields).order('id').range(offset,offset+499);
+    check(!error && data,'UNAVAILABLE');
+    result.push(...data as unknown as Row[]);
+    if (data.length < 500) return result;
+  }
+  check(false,'TOO_LARGE');
+}
+
+export async function snapshot(scope: Scope, {task,documentId}: Input): Promise<Snapshot> {
+  const {site} = scope;
+  const needed = (...tasks: string[]) => task === 'catalog' || tasks.includes(task);
+  const [reserves,visits,companies,lots,tasks,plans,documents] = await Promise.all([
+    !['search','plan'].includes(task) ? rows(scope,'reserves',
+      'id,title,description,building,level,zone,companies,company,priority,status,lot_id,deadline,plan_number,plan_id,plan_x,plan_y,visite_id,created_at,closed_at,kind') : [],
+    needed('visit','chat','summary') ? rows(scope,'visites',
+      'id,title,date,status,notes,building,level,zone,reserve_ids,checklist_items') : [],
+    needed('photo','dictate','reminder','chat') ? rows(scope,'companies','id,name') : [],
+    needed('photo','dictate','reminder','chat') ? rows(scope,'lots','id,name,company_id') : [],
+    ['summary','delays','chat'].includes(task) ? rows(scope,'tasks','id,title,status,company,deadline,start_date,progress,priority') : [],
+    needed('plan','chat') || (task === 'search' && !documentId) ? rows(scope,'site_plans','id,name,building,level,revision_code,revision_number,file_type') : [],
+    needed('search','chat') ? rows(scope,'documents','id,name,category,type,version,uploaded_at') : [],
+  ]);
+  const ids = new Set(Array.isArray(site.company_ids) ? site.company_ids : []);
+  const known = new Set(reserves.flatMap(r => [r.company,...(Array.isArray(r.companies) ? r.companies : [])]).filter(Boolean));
+  const affiliated = companies.filter(c => ids.size ? ids.has(c.id)
+    : lots.some(l => l.company_id === c.id) || known.has(c.name) || known.has(c.id));
+  return {site,reserves,visits,companies:affiliated,lots,tasks,plans,documents};
+}
