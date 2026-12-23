@@ -66,6 +66,7 @@ export function PinChooser({ copy, labels, items, selected, back, choose }: {
 
 type Props = Page & {
   feature?: PlanFeature;
+  inspection?: { pin: PlanPin; range: number; full: boolean };
   // In placement mode the crosshair stays fixed while the plan moves.
   locator?: { title: string; apply(point: Point): void; trace?: {
     points: Point[]; undo: string; finish: string; ready: boolean; remove(): void; done(): void;
@@ -78,13 +79,13 @@ type Props = Page & {
 
 // Measure the actual image inside its fitted rectangle. Keep the point in
 // page coordinates while panning, zooming and rotating the device.
-export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, locked, select, expand, onLoad, onError,
+export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, locked, select, expand, onLoad, onError, inspection,
   feature, locator, layer, labels, hidden, current, toggle, list, focusPin, closePin, canAsk, ask }: Props) {
   const { width, fontScale } = useWindowDimensions();
   const [aspect, setAspect] = useState(0);
   const [frame, setFrame] = useState({ width: 0, height: 0 });
   const [camera, setCamera] = useState<Camera>(() => marker && expanded === 'marker'
-    ? { x: marker.x / 100, y: marker.y / 100, scale: feature?.kind==='room' && feature.polygon &&
+    ? { x: marker.x / 100, y: marker.y / 100, scale: inspection ? 4 : feature?.kind==='room' && feature.polygon &&
         Math.max(...feature.polygon.map(pt=>Math.hypot(pt.x-marker.x,pt.y-marker.y)))<12 ? 4 : 2.5 } : fit);
   const last = useRef<(Point & { distance: number }) | null>(null);
   useEffect(() => {
@@ -105,10 +106,19 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
   const path = locator ? trace?.points : feature?.polygon;
   const compactTarget = !locator && feature?.kind==='room' && (path?.length ?? 0)>=3;
   const screenPoint = (pt: Point) => (left + w * pt.x / 100) + ',' + (top + h * pt.y / 100);
+  // The range is relative to each page dimension, not a screen radius.
+  // Only the number badge is offset. The centre stays at the original pin.
+  const range = inspection && [[-1,-1],[1,-1],[1,1],[-1,1]].map(([dx,dy]) => screenPoint({
+    x: clamp(inspection.pin.x + dx * inspection.range, 0, 100),
+    y: clamp(inspection.pin.y + dy * inspection.range, 0, 100),
+  })).join(' ');
+  const badgeBelow = y < 40 || (inspection && feature && feature.y < inspection.pin.y && frame.height - y > 40);
   const disabled = !aspect || !!trace && (trace.points.length >= 128 ||
     trace.points.some(pt => Math.hypot(pt.x - cursor.x, pt.y - cursor.y) < .001));
   function zoom(next: number) {
-    setCamera(prev => next <= 1 && !locator ? fit : { ...prev, scale: clamp(next, 1, 5) });
+    setCamera(prev => next <= 1 && !locator ? fit : inspection && prev.scale === 1
+      ? { x: inspection.pin.x / 100, y: inspection.pin.y / 100, scale: next }
+      : { ...prev, scale: clamp(next, 1, 5) });
   }
   function drag(event: GestureResponderEvent) {
     if (!adjustable || !w || !h) return;
@@ -127,7 +137,7 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
     });
   }
   return <View style={[s.grow, { backgroundColor: 'white' }]}>
-    {!feature && !locator && <View style={p.bar}>
+    {!feature && !locator && !inspection && <View style={p.bar}>
       <TouchableOpacity style={p.selector} disabled={locked || count < 2}
         accessibilityRole={count > 1 ? 'button' : 'text'} accessibilityHint={count > 1 ? copy.plan.select : undefined}
         onPress={select}>
@@ -189,7 +199,18 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
             stroke="#003082" strokeDasharray="5 4" strokeWidth={2} fill="none" />}
         </Svg>
       </View>}
-      {!!marker && !!aspect && <>
+      {!!aspect && !!inspection && <View pointerEvents="none" style={StyleSheet.absoluteFill}
+        accessible accessibilityLabel={labels.label(inspection.pin)}>
+        <Svg width={frame.width} height={frame.height}>
+          <Polygon points={range} stroke="#0056bf" strokeWidth={2} fill="rgba(0,95,215,0.2)" />
+        </Svg>
+        <View style={[p.fixedPin, { left: x - 4, top: y - 4 }]} />
+        {x >= 0 && x <= frame.width && y >= 0 && y <= frame.height &&
+          <View style={[p.pinBadge, { left: clamp(x - 24, 0, frame.width - 48), top: badgeBelow ? y + 12 : y - 36 }]}>
+            <Text style={p.number} numberOfLines={1} adjustsFontSizeToFit>#{inspection.pin.number}</Text>
+          </View>}
+      </View>}
+      {!!marker && !!aspect && !inspection && <>
         <View pointerEvents="none" style={[p.ring, { left: x - 14, top: y - 14 }, compactTarget && {
           left:x-3,top:y-3,width:6,height:6,borderWidth:1,borderColor:'#fff',backgroundColor:'#ba4900',
         }, highlight && {
@@ -227,6 +248,10 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
         onPress={() => zoom(scale + .5)} disabled={scale >= 5}>
         <Ionicons name="add" size={21} color={scale >= 5 ? C.textSub : C.primary} />
       </TouchableOpacity>
+      {inspection && <TouchableOpacity style={p.control} accessibilityRole="button"
+        accessibilityLabel={inspection.full ? copy.shrink : copy.enlarge} onPress={expand}>
+        <Ionicons name={inspection.full ? 'contract-outline' : 'expand-outline'} size={20} color={C.primary} />
+      </TouchableOpacity>}
     </View>}
     {!!locator && <View style={[p.bar, { paddingVertical: 4 }]}>
       {!!trace && <TouchableOpacity accessibilityRole="button" accessibilityLabel={trace.undo}
@@ -252,6 +277,10 @@ const p = StyleSheet.create({
   issue: { position: 'absolute', backgroundColor: '#087862', borderRadius: 30, borderWidth: 1.5,
     borderColor: 'white', alignItems: 'center', justifyContent: 'center' },
   selected: { backgroundColor: '#003c7e', zIndex: 1 },
+  fixedPin: { position: 'absolute', width: 8, height: 8, backgroundColor: '#003082',
+    borderRadius: 4, borderWidth: 1, borderColor: 'white' },
+  pinBadge: { position: 'absolute', width: 48, height: 22, justifyContent: 'center', backgroundColor: '#003082',
+    borderRadius: 11, borderWidth: 1, borderColor: 'white' },
   number: { color: 'white', fontSize: 11, fontFamily: 'Inter_700Bold', textAlign: 'center' },
   frame: { flex: 1, overflow: 'hidden', marginHorizontal: 8, marginBottom: 6 },
   bar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6,

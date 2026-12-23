@@ -1,4 +1,5 @@
 import SiteAction from '@/components/copilot/MobileCopilot';
+import { planPercent, planPoint } from '@/lib/planCoordinates';
 import type { ReportSelection } from '@/lib/nativeReportSelection';
 import { getPdfCompanyPalette, getPdfReservePinColor, renderPdfCompanyLabel, renderPdfReserveCompanies } from '@/lib/pdfCompanyColors';
 import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react';
@@ -2297,7 +2298,7 @@ export default function PlansScreen() {
           if (moved && finalPos) {
             const reserve = reservesRef.current.find(r => r.id === pinId);
             if (reserve) {
-              updateReserveFieldsRef.current({ ...reserve, planX: Math.round(finalPos.x), planY: Math.round(finalPos.y) });
+              updateReserveFieldsRef.current({ ...reserve, planX: planPercent(finalPos.x), planY: planPercent(finalPos.y) }, 'placement');
             }
           } else {
             setFocusedPinIdRef.current(pinId);
@@ -2360,8 +2361,9 @@ export default function PlansScreen() {
   // les viewers interceptent le tap suivant pour « défocaliser » (un tap sur
   // deux serait avalé pendant l'ajustement).
   function handlePlacementTap(px: number, py: number) {
-    if (!currentPlanId) return;
-    setPlacementDraft({ x: px, y: py, planId: currentPlanId });
+    const point = planPoint(px, py);
+    if (!currentPlanId || !point) return;
+    setPlacementDraft({ ...point, planId: currentPlanId });
     if (Platform.OS !== 'web') Haptics.selectionAsync().catch(() => {});
   }
 
@@ -2379,7 +2381,7 @@ export default function PlansScreen() {
       planNumber: numberAfterPlacement(placementReserve, point.planId),
       planX: point.x,
       planY: point.y,
-    });
+    }, 'placement');
     const placedId = placementReserve.id;
     setPlacementReserveId(null);
     setPlacementDraft(null);
@@ -2397,12 +2399,13 @@ export default function PlansScreen() {
   }
 
   function createAtPoint(x: number, y: number) {
-    if (!permissions.canCreate) return;
+    const point = planPoint(x, y);
+    if (!permissions.canCreate || !point) return;
     router.push({
       pathname: '/reserve/new',
       params: {
         planId: currentPlanId ?? '', chantierId: activeChantierId ?? '',
-        planX: String(Math.round(x)), planY: String(Math.round(y)),
+        planX: String(point.x), planY: String(point.y),
         building: currentPlan?.building ?? '', level: currentPlan?.level ?? '',
         buildingId: currentPlan?.buildingId ?? '', levelId: currentPlan?.levelId ?? '',
       },
@@ -2417,8 +2420,9 @@ export default function PlansScreen() {
     const totalMove = Math.abs((pageX ?? 0) - touchStartXRef.current) + Math.abs((pageY ?? 0) - touchStartYRef.current);
     if (totalMove > 8) return;
     if (locationX === undefined || locationY === undefined) return;
-    const px = Math.min(100, Math.max(0, Math.round((locationX / dynW) * 100)));
-    const py = Math.min(100, Math.max(0, Math.round((locationY / dynH) * 100)));
+    if (dynW <= 0 || dynH <= 0) return;
+    const px = planPercent((locationX / dynW) * 100);
+    const py = planPercent((locationY / dynH) * 100);
     // Mode placement : le tap pose la pastille provisoire au lieu de créer une réserve.
     if (placementReserveId) { handlePlacementTap(px, py); return; }
     if (focusedPinId) { setFocusedPinId(null); return; }
@@ -2437,8 +2441,9 @@ export default function PlansScreen() {
     if (!rect) return;
     const locationX = e.clientX - rect.left;
     const locationY = e.clientY - rect.top;
-    const px = Math.min(100, Math.max(0, Math.round((locationX / dynW) * 100)));
-    const py = Math.min(100, Math.max(0, Math.round((locationY / dynH) * 100)));
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const px = planPercent((locationX / rect.width) * 100);
+    const py = planPercent((locationY / rect.height) * 100);
     // Mode placement : le clic pose la pastille provisoire au lieu de créer une réserve.
     if (placementReserveId) { handlePlacementTap(px, py); return; }
     if (focusedPinId) { setFocusedPinId(null); return; }
@@ -2670,7 +2675,7 @@ export default function PlansScreen() {
         style: 'destructive',
         onPress: () => {
           linkedReserves.forEach(r => {
-            updateReserveFields({ ...r, planId: undefined, planNumber: null, planX: undefined, planY: undefined });
+            updateReserveFields({ ...r, planId: undefined, planNumber: null, planX: undefined, planY: undefined }, 'placement');
           });
           deleteSitePlan(currentPlanId);
           setDxfData(prev => {
@@ -3678,10 +3683,7 @@ export default function PlansScreen() {
                 }}
                 onPlanTap={(px, py) => {
                   if (placementReserveId) {
-                    handlePlacementTap(
-                      Math.min(100, Math.max(0, Math.round(px))),
-                      Math.min(100, Math.max(0, Math.round(py))),
-                    );
+                    handlePlacementTap(px, py);
                     return;
                   }
                   if (focusedPinId) { setFocusedPinId(null); return; }
@@ -3690,20 +3692,21 @@ export default function PlansScreen() {
                   if (!inspection.current?.choose(px, py)) createAtPoint(px, py);
                 }}
                 onPinMove={(reserveId, planX, planY) => {
+                  const point = planPoint(planX, planY);
+                  if (!point) return;
                   // Pastille provisoire : le glisser ajuste la position candidate,
                   // sans rien enregistrer tant que l'utilisateur n'a pas validé.
                   if (placementReserveId && reserveId === placementReserveId) {
                     if (!currentPlanId) return;
                     setPlacementDraft({
-                      x: Math.min(100, Math.max(0, Math.round(planX))),
-                      y: Math.min(100, Math.max(0, Math.round(planY))),
+                      ...point,
                       planId: currentPlanId,
                     });
                     return;
                   }
                   if (placementReserveId || reserveId === DRAFT_PIN_ID) return;
                   const reserve = reservesRef.current.find(r => r.id === reserveId);
-                  if (reserve) updateReserveFieldsRef.current({ ...reserve, planX: Math.round(planX), planY: Math.round(planY) });
+                  if (reserve) updateReserveFieldsRef.current({ ...reserve, planX: point.x, planY: point.y }, 'placement');
                 }}
                 onPinFocus={(reserveId) => {
                   if (placementReserveId) return;

@@ -1,4 +1,4 @@
-import { locate, suggestZones, mergeFeatures, type PlanAnalysis, type PlanMemory, type PlanScope, type PlanTools, type MemoryRequest, type PlanReview } from './plan-intelligence';
+import { type LocatedFeature, locateWithPins, suggestZones, mergeFeatures, type PlanAnalysis, type PlanMemory, type PlanScope, type PlanTools, type MemoryRequest, type PlanReview } from './plan-intelligence';
 import type { PlanPin } from './contracts';
 
 // Next and Expo use separate installations. Accept the active renderer
@@ -24,7 +24,7 @@ export function usePlanTools(scope:PlanScope|undefined, analysis:PlanAnalysis|un
     active.current=control;
     set(s=>({key,busy:true,memory:change&&s.key===key?s.memory:undefined}));
     try{
-      const memory=await request(JSON.parse(key),control.signal,change);
+      const memory=await request({...JSON.parse(key),pinLinks:true},control.signal,change);
       if(control.signal.aborted)return false;
       set({key,busy:false,memory});
       return true;
@@ -40,10 +40,18 @@ export function usePlanTools(scope:PlanScope|undefined, analysis:PlanAnalysis|un
   },[reload]);
   const memory=current?.memory;
   const save=useCallback((review:PlanReview)=>memory?run({version:memory.version,review}):Promise.resolve(false),[memory,run]);
-  const features=useMemo(()=>analysis?locate(analysis,memory??{version:0,revisions:[]},
-    pins.filter(p=>(p.page??1)===scope?.page)):mergeFeatures([],memory?.revisions??[]).map(f=>({...f,pins:[]})),[analysis,memory,pins,scope?.page]);
+  const {features,pinRooms}=useMemo(()=>analysis?locateWithPins(analysis,memory??{version:0,revisions:[]},
+    pins.filter(p=>(p.page??1)===scope?.page)):{features:mergeFeatures([],memory?.revisions??[]).map(f=>({...f,pins:[]})),pinRooms:[]},
+    [analysis,memory,pins,scope?.page]);
   const suggestions=useMemo(()=>analysis&&memory&&scope?suggestZones(analysis,memory,features,
     pins.filter(p=>(p.page??1)===scope.page),scope.lang):[],[analysis,memory,features,pins,scope]);
-  return {features,suggestions,save,reload,ready:!!memory,busy:!!current?.busy,error:current?.error,
+  const bindPin=async(pin:PlanPin,room?:LocatedFeature)=>{
+    const {id,number,x,y}=pin;
+    const row=pinRooms.find(r=>r.pin.id===id&&r.pin.number===number&&r.pin.x===x&&r.pin.y===y);
+    if(!id||!row||(room?!row.candidates.some(f=>f.id===room.id):!row.manual))return false;
+    return save({action:room?'link':'unlink',pin:{id,number,x,y},
+      feature:{id:room?.id??'unlink',label:'pin',kind:'label',x,y}});
+  };
+  return {features,suggestions,pinRooms:memory?pinRooms:[],bindPin,save,reload,ready:!!memory,busy:!!current?.busy,error:current?.error,
     canUndo:!!memory?.revisions.length,calibrated:!!memory?.metersPerWidth};
 }

@@ -8,6 +8,7 @@ import actionStyles from './PageActions.module.css';
 import { applySuggestion, currentFields, addConfirmedMarker } from './page-assistance';
 import { localize, reportLanguage as normalizeReportLang, reportStatusLabel } from '../../../lib/reportPicker';
 import { planNumberForReport, reserveReference, storedPlanNumber } from '../../lib/plan-numbers';
+import { normalizePlanPercent, planPercent } from '../../../lib/planCoordinates';
 import { projectMessageReactions } from '../../../lib/messageReactions';
 
 import NextImage from 'next/image';
@@ -1909,25 +1910,6 @@ function localOnlyPhotoCount(reserve: any, photos: any[]) {
 
 function clampPercent(value: number, min = 0, max = 100) {
   return Math.max(min, Math.min(max, value));
-}
-
-function normalizePlanPercent(value?: any) {
-  if (value == null || value === '') return null;
-  const num = Number(value);
-  if (!Number.isFinite(num)) return null;
-  return Number(clampPercent(num).toFixed(2));
-}
-
-function normalizeStoredPlanPercent(value?: any) {
-  const percent = normalizePlanPercent(value);
-  return percent == null ? null : Math.round(clampPercent(percent));
-}
-
-function planCoordinateToPercent(value: any, ratioMode = false) {
-  if (value == null || value === '') return null;
-  const num = Number(value);
-  if (!Number.isFinite(num)) return null;
-  return clampPercent(ratioMode ? num * 100 : num);
 }
 
 function downloadBlobFile(blob: Blob, filename: string) {
@@ -4038,8 +4020,8 @@ function BuildTrackWebWorkspace() {
   async function moveReservePinWeb(reserve: any, plan: any, x: number, y: number) {
     const org = profile?.organization_id;
     if (!org || !canMovePins(profile) || !reserve?.id || !plan?.id) return false;
-    const storedX = normalizeStoredPlanPercent(normalizePlanPercent(x));
-    const storedY = normalizeStoredPlanPercent(normalizePlanPercent(y));
+    const storedX = normalizePlanPercent(x);
+    const storedY = normalizePlanPercent(y);
     if (storedX == null || storedY == null) return false;
     const patch = {
       plan_id: plan.id, plan_x: storedX, plan_y: storedY,
@@ -4597,8 +4579,8 @@ function BuildTrackWebWorkspace() {
       comments: [],
       history: [makeHistory(reserveDraft.kind === 'observation' ? 'Observation créée depuis le web' : 'Réserve créée depuis le web', author)],
       plan_id: reserveDraft.planId || null,
-      plan_x: reserveDraft.planId ? normalizeStoredPlanPercent(reserveDraft.planX) : null,
-      plan_y: reserveDraft.planId ? normalizeStoredPlanPercent(reserveDraft.planY) : null,
+      plan_x: reserveDraft.planId ? normalizePlanPercent(reserveDraft.planX) : null,
+      plan_y: reserveDraft.planId ? normalizePlanPercent(reserveDraft.planY) : null,
       lot_id: reserveDraft.lotId || null,
       visite_id: reserveDraft.visiteId || null,
       chantier_id: reserveDraft.chantierId || null,
@@ -10551,8 +10533,8 @@ function WebPdfPlan({
   function pagePointFromEvent(event: MouseEvent<HTMLDivElement> | PointerEvent<SVGSVGElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
     return {
-      x: Number(clampPercent(((event.clientX - rect.left) / rect.width) * 100).toFixed(2)),
-      y: Number(clampPercent(((event.clientY - rect.top) / rect.height) * 100).toFixed(2)),
+      x: planPercent(((event.clientX - rect.left) / rect.width) * 100),
+      y: planPercent(((event.clientY - rect.top) / rect.height) * 100),
     };
   }
 
@@ -11680,8 +11662,8 @@ function PlansView({
   const assignOrCreatePinAt = (x: number, y: number) => {
     if (!selectedPlan) return;
     setPinCreateMode(false);
-    const nextX = Number(clampPercent(x).toFixed(2));
-    const nextY = Number(clampPercent(y).toFixed(2));
+    const nextX = planPercent(x);
+    const nextY = planPercent(y);
     const preview: PinPlacementPreview = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       planId: selectedPlan.id,
@@ -11703,8 +11685,8 @@ function PlansView({
   const placementActive = Boolean(placementReserve && planCanMovePins && selectedPlan);
   const placeExistingPinAt = (x: number, y: number) => {
     if (!selectedPlan || !placementReserve) return;
-    const nextX = Number(clampPercent(x).toFixed(2));
-    const nextY = Number(clampPercent(y).toFixed(2));
+    const nextX = planPercent(x);
+    const nextY = planPercent(y);
     const preview: PinPlacementPreview = {
       id: `place-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       planId: selectedPlan.id,
@@ -11732,16 +11714,12 @@ function PlansView({
   };
   const planPins = displayPlanReserves
     .map((reserve: any) => {
-      const rawX = Number(reserve.plan_x);
-      const rawY = Number(reserve.plan_y);
       const color = getReservePinColor(reserve, companies ?? []);
-      // Historical web pins could be saved as 0..1. Mobile pins are 0..100.
-      const ratioMode = Number.isFinite(rawX) && Number.isFinite(rawY) && Math.abs(rawX) <= 1 && Math.abs(rawY) <= 1;
       return {
         reserve,
         number: storedPlanNumber(reserve) ?? '…',
-        x: planCoordinateToPercent(reserve.plan_x, ratioMode),
-        y: planCoordinateToPercent(reserve.plan_y, ratioMode),
+        x: normalizePlanPercent(reserve.plan_x),
+        y: normalizePlanPercent(reserve.plan_y),
         color,
         textColor: getPlanReserveMarkerTextColor(color),
       };
@@ -16772,7 +16750,7 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
                     <small>
                       {mode === 'edit'
                         ? 'Cette réserve est déjà localisée sur ce plan. Retirer supprimera l’épingle lors de l’enregistrement.'
-                        : `La réserve sera créée directement à cette position${draft.planX != null && draft.planY != null ? ` (${Math.round(draft.planX)} %, ${Math.round(draft.planY)} %).` : '.'}`}
+                        : `La réserve sera créée directement à cette position${draft.planX != null && draft.planY != null ? ` (${planPercent(draft.planX)} %, ${planPercent(draft.planY)} %).` : '.'}`}
                     </small>
                   </div>
                   <button

@@ -220,7 +220,7 @@ describe('Copilot site authority', () => {
     ].map((change,i)=>({...pin,...change,id:'wrong'+i,plan_number:10+i}))];
     const input=parseInput({...minimalPlan,planPins:[{number:999,x:10,y:15}]},true);
     expect(await resolveFile(auth,scope,input)).toEqual({...signed,planPinsPartial:false,
-      planPins:[{number:4,x:0,y:100,title:'Reprise du joint',status:'open'}]});
+      planPins:[{id:pin.id,number:4,x:0,y:100,title:'Reprise du joint',status:'open'}]});
     expect((await snapshot(scope,input)).reserves).toEqual([pin]);
     rows.reserves[0].archived_at = 'just now';
     expect((await snapshot(scope,input)).reserves).toEqual([]);

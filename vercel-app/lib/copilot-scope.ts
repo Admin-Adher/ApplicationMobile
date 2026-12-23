@@ -42,7 +42,7 @@ function projectRows(scope: Scope, table: string, fields: string) {
   return query;
 }
 
-export async function resolveFile(auth: AuthenticatedRequest, scope: Scope, input: Input) {
+export async function resolveFile(auth: AuthenticatedRequest, scope: Scope, input: Input, includePins=false) {
   const plan = input.task === 'plan';
   const fileId = plan ? input.planId : input.documentId;
   check(fileId);
@@ -59,7 +59,7 @@ export async function resolveFile(auth: AuthenticatedRequest, scope: Scope, inpu
   check(file && file.url.startsWith('https://') && (!input.assetId || input.assetId === file.assetId),'FORBIDDEN');
   // Only for the preview. At inference we fetch the records again with the
   // caller's current permissions, never from a client-supplied list of pins.
-  if (plan && !input.assetId && !input.ductScanRef) {
+  if (plan && (!input.assetId || includePins) && !input.ductScanRef) {
     const records = await rows(scope,'reserves','id,title,status,kind,plan_id,plan_number,plan_x,plan_y',fileId);
     return {url:file.url, assetId:file.assetId, ...previewPins(records,fileId)};
   }

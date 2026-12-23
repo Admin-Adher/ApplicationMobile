@@ -11,6 +11,7 @@ import { pinLabels, pinsForPage } from '../../lib/copilot/planPinView';
 import type { ReaderHandle } from './CopilotReader';
 import { Action, Options, s } from './MobileControls';
 import { PageChooser, PlanDrawing } from './MobilePlanPreview';
+import { MobilePinRooms, PinRoomAction } from './MobilePinRooms';
 import type { MobileCopy } from './mobileCopy';
 
 export function planLabels(lang: Lang) {
@@ -100,6 +101,8 @@ export function MobilePlanTools(props: Props) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FeatureKind | 'zone' | 'axis'>();
   const [saved, setSaved] = useState(false);
+  const [pinMode, setPinMode] = useState(false);
+  const pinActions = React.useRef<PlanToolActions>(null);
   const [comparing, setComparing] = useState(false);
   const [other, setOther] = useState<{ planId: string; page: number }>();
   const [second, setSecond] = useState<Preview>();
@@ -139,7 +142,8 @@ export function MobilePlanTools(props: Props) {
   }
   function back() {
     Keyboard.dismiss();
-    if (focus) setFocus(undefined);
+    if (pinMode) pinActions.current?.back();
+    else if (focus) setFocus(undefined);
     else if (pages) setPages(false);
     else if (other) compare();
     else if (comparing) setComparing(false);
@@ -151,17 +155,18 @@ export function MobilePlanTools(props: Props) {
   React.useImperativeHandle(props.actions, () => ({ back }));
 
   async function save(action: PlanReview['action']) {
-    if (locked || !canEdit) return;
+    if (locked || !canEdit) return false;
     const source = action === 'undo' ? empty : feature;
-    if (!source) return;
+    if (!source) return false;
     const { id, kind, label, x, y, polygon } = source;
-    if (!await tools.save({ action, feature: { id, label: label.trim(), kind, x, y, polygon } })) return;
+    if (!await tools.save({ action, feature: { id, label: label.trim(), kind, x, y, polygon } })) return false;
     props.onChanged();
     setPicked('');
     setDraft(undefined);
     setMap(false);
-    setSaved(true);
+    setSaved(!pinMode);
     if (action === 'add' || action === 'correct') { setQuery(''); setFilter(undefined); }
+    return true;
   }
   function description(f: LocatedFeature) {
     const format = (n: number) => n.toLocaleString(lang, { maximumFractionDigits: 2 });
@@ -238,6 +243,10 @@ export function MobilePlanTools(props: Props) {
     </View>;
   }
 
+  if (pinMode) return <MobilePinRooms key={preview.planId + ':' + preview.page} actions={pinActions}
+    tools={tools} header={header} status={status(tools)} labels={labels} copy={copy} lang={lang}
+    uri={preview.images[0]} page={preview.page} count={preview.pageCount} canEdit={canEdit}
+    undo={() => save('undo')} exit={() => setPinMode(false)} onChanged={props.onChanged} />;
   if (focus) return <>{header(focus.feature.label)}{drawing(focus.page, focus.feature, true)}</>;
   if (pages && second) return <PageChooser copy={copy} page={second.page} count={second.pageCount}
     choose={page => page === second.page ? setPages(false) : compare({ planId: second.planId, page })} />;
@@ -332,6 +341,8 @@ export function MobilePlanTools(props: Props) {
     <FlatList style={s.grow} data={rows} keyExtractor={f => f.id} keyboardShouldPersistTaps="handled"
       contentContainerStyle={[s.centered, { gap: 0 }]}
       ListHeaderComponent={<View style={{ gap: 10, marginBottom: 8 }}>
+        {!!tools.pinRooms?.length && <PinRoomAction items={tools.pinRooms} lang={lang} disabled={locked}
+          open={() => { Keyboard.dismiss(); setSaved(false); setPinMode(true); }} />}
         <View style={s.wrap}>
           {canEdit && <Action title={labels.add} icon="add" primary disabled={locked}
             onPress={() => { Keyboard.dismiss(); setPlaced(false); setDraft({ ...empty, id: randomUUID(), label: '' }); setSaved(false); }} />}

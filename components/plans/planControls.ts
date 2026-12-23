@@ -1,3 +1,5 @@
+import { planPoint } from '../../lib/planCoordinates';
+
 /** All edits in the filters sheet belong to a disposable snapshot until Apply. */
 export interface PlanFilters {
   status: string;
@@ -132,6 +134,6 @@ export function confirmedPoint(
 ) {
   if (!draft || !planId || draft.planId !== planId) return null;
   if (creating ? !permissions.canCreate : !permissions.canEdit || !canMovePins) return null;
-  if (![draft.x, draft.y].every(n => Number.isFinite(n) && n >= 0 && n <= 100)) return null;
-  return { planId, x: Math.round(draft.x), y: Math.round(draft.y) };
+  const point = planPoint(draft.x, draft.y);
+  return point && { planId, ...point };
 }

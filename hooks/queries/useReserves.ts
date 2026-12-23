@@ -7,6 +7,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useNetwork } from '@/context/NetworkContext';
 import { queryKeys } from '@/lib/queryKeys';
 import { toReserve } from '@/lib/mappers';
+import { reservePlacementForEdit } from '@/lib/planCoordinates';
 import { numberForPlacement, readReservePages, syncPendingPlanNumbers } from '@/lib/reservePlanSync';
 import { Reserve, ReserveStatus, Comment } from '@/constants/types';
 import { genId } from '@/lib/utils';
@@ -80,13 +81,10 @@ function reserveUpdatePayload(reserve: Reserve): Record<string, any> {
     deadline,
     comments: reserve.comments ?? [],
     history: reserve.history ?? [],
-    plan_x: reserve.planX ?? null,
-    plan_y: reserve.planY ?? null,
     photo_uri: reserve.photoUri ?? null,
     lot_id: reserve.lotId ?? null,
     kind: reserve.kind ?? null,
     chantier_id: reserve.chantierId ?? null,
-    plan_id: reserve.planId ?? null,
     building_id: reserve.buildingId ?? null,
     level_id: reserve.levelId ?? null,
     visite_id: reserve.visiteId ?? null,
@@ -755,12 +753,14 @@ export function useReserves() {
     enqueueOperation({ table: 'reserves', op: 'insert', data: payload });
   }, [queryClient, user, isOnlineRef, enqueueOperation, persist, applyUploadedPhotoPayload]);
 
-  const updateReserve = useCallback(async (r: Reserve) => {
+  const updateReserve = useCallback(async (r: Reserve, intent?: 'placement') => {
     const previousReserve = (queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [])
       .find(item => item.id === r.id) ?? null;
+    const placement = reservePlacementForEdit(r, previousReserve, intent);
     const reserve: Reserve = {
       ...r,
-      planNumber: numberForPlacement(r, previousReserve),
+      ...placement.local,
+      planNumber: numberForPlacement({ ...r, ...placement.local }, previousReserve),
       title: r.title.trim(),
       description: getReserveDescriptionText(r.description, r.title, ''),
     };
@@ -768,8 +768,11 @@ export function useReserves() {
       (old ?? []).map(x => x.id === reserve.id ? reserve : x)
     );
     persist(queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? []);
-    const payload = reserveUpdatePayload(reserve);
-    const previousPayload = previousReserve ? reserveUpdatePayload(previousReserve) : null;
+    const payload: Record<string, any> = { ...reserveUpdatePayload(reserve), ...placement.patch };
+    const previousPayload: Record<string, any> | null = previousReserve ? {
+      ...reserveUpdatePayload(previousReserve),
+      ...reservePlacementForEdit(previousReserve, null, intent).patch,
+    } : null;
     // Direct updates do not pass through the queue's end-of-pass refetch.
     const refreshPlacement = () => {
       if (reserve.planId && reserve.planNumber == null) {
@@ -917,8 +920,8 @@ export function useReserves() {
     }
   }, [queryClient, userId, isOnlineRef, enqueueOperation, persist, applyUploadedPhotoPayload]);
 
-  const updateReserveFields = useCallback(async (r: Reserve) => {
-    return updateReserve(r);
+  const updateReserveFields = useCallback(async (r: Reserve, intent?: 'placement') => {
+    return updateReserve(r, intent);
   }, [updateReserve]);
 
   const deleteReserve = useCallback(async (id: string) => {

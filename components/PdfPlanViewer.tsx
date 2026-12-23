@@ -683,6 +683,12 @@ function renderPins(){
 
     var lpTimer=null,pinDrag=false,pinMoved=false,psx=0,psy=0;
     var rafId=null,latestTX=0,latestTY=0;
+    function dragPosition(tx,ty){
+      var p=toPct(pin.planX*cw/100+(tx-psx)/zoom,pin.planY*ch/100+(ty-psy)/zoom);
+      div.style.left=(p.px*cw/100-half)+'px';
+      div.style.top=(p.py*ch/100-half)+'px';
+      return p;
+    }
 
     div.addEventListener('contextmenu',function(e){e.preventDefault();e.stopPropagation();});
 
@@ -717,9 +723,7 @@ function renderPins(){
       if(!rafId){
         rafId=requestAnimationFrame(function(){
           rafId=null;
-          var c=screenToCanvas(latestTX,latestTY);
-          div.style.left=(c.x-half)+'px';
-          div.style.top=(c.y-half)+'px';
+          dragPosition(latestTX,latestTY);
         });
       }
     },{passive:false});
@@ -732,9 +736,9 @@ function renderPins(){
       setPinScaleMultiplier(div,isFocused?1.18:1);div.style.zIndex='';div.style.transition='';
       div.style.boxShadow='';
       if(pinDrag&&pinMoved){
-        var cx=parseFloat(div.style.left)+half;
-        var cy=parseFloat(div.style.top)+half;
-        var p=toPct(cx,cy);
+        // The last frame may still be queued. Keep the original finger offset.
+        var end=e.changedTouches&&e.changedTouches[0];
+        var p=dragPosition(end?end.clientX:latestTX,end?end.clientY:latestTY);
         pin.planX=p.px;pin.planY=p.py;
         post({type:'pinMove',reserveId:pin.id,planX:p.px,planY:p.py});
       } else if(!pinDrag){
@@ -2517,23 +2521,7 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     if (pinDragActiveRef.current && pinDragRef.current) {
-      if (pinRafRef.current) { cancelAnimationFrame(pinRafRef.current); pinRafRef.current = null; }
-      const d = pinDragRef.current;
-      if (pinDragDidMoveRef.current) {
-        const cx = parseFloat(d.el.style.left) + d.sz / 2;
-        const cy = parseFloat(d.el.style.top) + d.sz / 2;
-        const { px, py } = toPercent(cx, cy);
-        onPinMove?.(d.id, px, py);
-        pinJustMovedRef.current = true;
-      }
-      d.el.style.willChange = '';
-      d.el.style.transform = '';
-      d.el.style.boxShadow = '0 2px 8px rgba(0,0,0,0.5)';
-      d.el.style.zIndex = '10';
-      d.el.style.transition = '';
-      pinDragRef.current = null;
-      pinDragActiveRef.current = false;
-      pinDragDidMoveRef.current = false;
+      finishPinDrag(e.clientX, e.clientY);
       if (Date.now() - lastTouchEndTime.current < 500) return;
       panning.current = false;
       e.currentTarget.style.cursor = mode === 'annotate' ? 'crosshair' : 'grab';
@@ -2601,7 +2589,7 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
     return true;
   };
 
-  const finishPinDrag = () => {
+  const finishPinDrag = (clientX: number, clientY: number) => {
     if (pinRafRef.current) {
       cancelAnimationFrame(pinRafRef.current);
       pinRafRef.current = null;
@@ -2610,9 +2598,12 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
     if (!d) return false;
     const didMove = pinDragActiveRef.current && pinDragDidMoveRef.current;
     if (didMove) {
-      const cx = parseFloat(d.el.style.left) + d.sz / 2;
-      const cy = parseFloat(d.el.style.top) + d.sz / 2;
+      // Use the release event even if the last animation frame was cancelled.
+      const cx = d.origLeft + (clientX - d.startX) / zoomRef.current;
+      const cy = d.origTop + (clientY - d.startY) / zoomRef.current;
       const { px, py } = toPercent(cx, cy);
+      d.el.style.left = (px * cw / 100 - d.sz / 2) + 'px';
+      d.el.style.top = (py * ch / 100 - d.sz / 2) + 'px';
       onPinMove?.(d.id, px, py);
       pinJustMovedRef.current = true;
     }
@@ -2686,7 +2677,7 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
       ev.preventDefault();
       pinMouseCleanupRef.current?.();
       pinMouseCleanupRef.current = null;
-      finishPinDrag();
+      finishPinDrag(ev.clientX, ev.clientY);
     };
     window.addEventListener('mousemove', handleMove, { passive: false });
     window.addEventListener('mouseup', handleUp, { passive: false });

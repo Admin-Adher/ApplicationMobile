@@ -36,17 +36,11 @@ import {
 import LocationPicker from '@/components/LocationPicker';
 import PdfPlanViewer from '@/components/PdfPlanViewer';
 import { getCachedPlanUri } from '@/lib/planCache';
+import { normalizePlanPercent, planPoint } from '@/lib/planCoordinates';
 
 type DraftPin = { x: number; y: number };
 const DRAFT_PIN_ID = '__draft_reserve_pin__';
 const PLAN_PIN_PLACEMENT_SIZE = 12;
-
-function parsePlanCoord(value?: string): number | null {
-  if (!value) return null;
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return null;
-  return Math.min(100, Math.max(0, Math.round(parsed)));
-}
 
 function isImagePlanUri(uri?: string | null): boolean {
   if (!uri) return false;
@@ -101,8 +95,8 @@ export default function NewReserveScreen() {
     quickPhotoUri?: string; copilotDraft?: string;
   }>();
   const initialDraftPin = useMemo<DraftPin | null>(() => {
-    const x = parsePlanCoord(params.planX);
-    const y = parsePlanCoord(params.planY);
+    const x = normalizePlanPercent(params.planX);
+    const y = normalizePlanPercent(params.planY);
     return x !== null && y !== null ? { x, y } : null;
   }, []);
   const initialDraftPinRef = useRef<DraftPin | null>(initialDraftPin);
@@ -623,8 +617,8 @@ export default function NewReserveScreen() {
   }
 
   function previewPoint(x: number, y: number) {
-    if (![x, y].every(n => Number.isFinite(n) && n >= 0 && n <= 100)) return;
-    setPreviewPin({ x: Math.round(x), y: Math.round(y) });
+    const point = planPoint(x, y);
+    if (point) setPreviewPin(point);
   }
 
   function cancelPinPlacement() {
