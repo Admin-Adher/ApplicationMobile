@@ -1,0 +1,54 @@
+#aimOptions,#magnetBar{display:flex;align-items:center;justify-content:center;gap:4px;min-width:0}
+#aimOptions{max-width:640px;margin:auto;height:50px}
+#aimOptions #aimHint{flex:1;line-height:15px;height:46px;font-size:12px}
+#magnetBar{flex:none}
+#magnetBar[hidden],#magnetBar button[hidden],#magnetBadge[hidden],#aimOptions #aimHint[hidden],#magnetAssist[hidden]{display:none!important}
+#magnetBar button{display:inline-flex!important;justify-content:center;align-items:center;gap:4px;padding:0 6px;min-width:44px;min-height:44px;height:44px;border-radius:10px;font-size:12px;line-height:1.15;font-weight:650;border:1px solid #d5e0ed;color:#003582;background:#f4f7fc;white-space:nowrap;touch-action:manipulation}
+#magnetBar svg{width:19px;height:19px;flex:none}
+#magnetBar #magnetToggle[aria-pressed=true]{background:#003582;color:white;border-color:#003582}
+#magnetBar #magnetToggle[data-precise=true]{background:#50388c}
+#magnetBar #magnetClose,body.magnet-closing #aimActions #aimPlace:enabled{color:white;background:#067050;border-color:#067050}
+#magnetBar #magnetCycle{padding-inline:3px}
+#magnetBar #magnetFollow{background:#e2f5ef;color:#006446;border-color:#9dd6c0}
+#magnetBar:has(#magnetClose:not([hidden])):has(#magnetCycle:not([hidden])) #magnetToggle span{display:none}
+#drawingMessage:has(#magnetBar){flex-wrap:wrap}
+#drawingMessage #magnetBar{max-width:100%;margin-left:auto;flex-wrap:wrap}
+#drawingMessage #magnetBar button span{display:inline;color:inherit;font-size:inherit}
+#magnetDialog{max-height:calc(var(--app-height,100dvh) - 16px);overflow:auto;padding:0 14px 14px;overscroll-behavior:contain;color:#13294b}
+#magnetDialog header{position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;background:white;z-index:2}
+#magnetDialog h2{margin:0;font-size:19px}
+#magnetDialog p{font-size:13px;line-height:1.4;margin:8px 0 10px;color:#425570}
+#magnetDialog #magnetSource{color:#00634c;font-weight:600}
+#magnetDialog :is(button,select){min-height:44px}
+#magnetDialog select{width:100%;display:block;border:1px solid #cdd8e6;border-radius:9px;padding:0 6px;background:#f6f9fc;color:#003582;margin-top:3px;font-size:14px}
+#magnetDialog fieldset{margin:0;min-width:0;border:1px solid #d7e0ef;border-radius:12px;padding:5px 8px}
+#magnetDialog legend{font-weight:600;font-size:15px}
+#magnetTypes,.mag-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:6px}
+#magnetDialog label{font-size:13px;font-weight:550;min-width:0}
+#magnetTypes label{display:flex;align-items:center;gap:6px;min-height:44px;line-height:1.2}
+#magnetTypes input{width:18px;height:18px;flex:none;accent-color:#003582;margin:0}
+#magnetDialog summary{cursor:pointer;color:#003582;padding:12px 0;min-height:44px;font-weight:600;font-size:14px}
+#magnetAnalyze{width:100%;margin-top:8px}
+#magnetBadge{position:absolute;top:10px;left:11px;width:max-content;max-width:calc(50% - 34px);padding:3px 5px;text-align:center;border-radius:6px;color:white;background:#003582;line-height:14px;font-size:11px;font-weight:650;box-shadow:0 1px 5px #12233d40}
+.aim-right #magnetBadge{left:auto;right:11px}
+body.magnet-closing #aimReticle{filter:hue-rotate(121deg)}
+body.magnet-closing #magnetBadge{background:#067050}
+#draftLayer .mag-guide{stroke:#007b75;stroke-dasharray:6 4;vector-effect:non-scaling-stroke;stroke-width:1.5;pointer-events:none}
+#draftLayer .mag-target{stroke:#00865f;fill:#d7ffec55}
+#draftLayer .mag-lock{stroke:white;fill:#008458}
+#draftLayer .mag-ink{stroke:#117bbb;opacity:.63;stroke-width:3;vector-effect:non-scaling-stroke;pointer-events:none}
+@media(max-width:495px),(min-width:510px) and (max-height:500px){
+  #magnetBar:has(:is(#magnetFollow,#magnetCycle,#magnetClose):not([hidden]))+#aimHint{display:none}
+  #magnetBar:has(#magnetFollow:not([hidden])):has(#magnetClose:not([hidden])) #magnetToggle span{display:none}
+  #magnetBar{gap:3px}
+  #magnetBar button{padding-inline:4px}
+}
+@media(min-width:510px) and (max-height:500px){
+  #aimOptions{height:46px}
+  #aimOptions #aimHint{font-size:11px;line-height:14px}
+}
+#magnetDialog .mag-crop{display:flex;align-items:center;min-height:44px;gap:8px;line-height:1.35}
+#magnetCrop{width:18px;height:18px;flex:none;margin:0;accent-color:#003582}
+#draftLayer .mag-ai{stroke:#7b32ad;stroke-width:2.2;stroke-dasharray:6 3;opacity:.8;vector-effect:non-scaling-stroke;pointer-events:none}
+
+#magnetDialog .mag-controls button{border:1px solid #c8d8ec;background:#edf4ff;color:#003582;border-radius:8px;font-size:13px;font-weight:600;line-height:1.15;padding:2px 6px}

@@ -259,3 +259,33 @@ it('uses the visual detection contract and settles its bounded usage independent
   await expect(runModel(admin,input)).rejects.toMatchObject({code:'MODEL'});
   expect(rpc.mock.calls.at(-1)?.[1]).toMatchObject({p_operation:'settle',p_neurons:5});
 });
+
+it.each([
+  ['walls','wall and partition centerlines'],
+  ['networks','technical network centerlines'],
+  ['structure','structural lines'],
+])('routes %s to the corresponding fixed prompt and preserves the scan schema',async(target,subject)=>{
+  const input:ModelInput={task:'plan',lang:'fr',question:'',images:[before],context:JSON.stringify({ductScan:true,target})};
+  complete({lines:[{x1:10,y1:30,x2:910,y2:30,width:0}],partial:true},5);
+  const result=await runModel(admin,input);
+  expect(result.scan).toEqual({ducts:[{points:[{x:10,y:30},{x:910,y:30}]}],partial:true});
+  const payload=run.mock.calls[0][1];
+  expect(payload.messages[0].content).toContain(subject);
+  expect(payload.response_format.json_schema.name).toBe('lines');
+  expect(rpc.mock.calls.at(-1)?.[1]).toMatchObject({p_operation:'settle',p_neurons:5});
+});
+
+it('rejects unknown categories before charging and refuses legacy HVAC results for guide requests',async()=>{
+  const input:ModelInput={task:'plan',lang:'fr',question:'',images:[before],context:JSON.stringify({ductScan:true,target:'__proto__'})};
+  await expect(runModel(admin,input)).rejects.toMatchObject({code:'INPUT'});
+  expect(rpc).not.toHaveBeenCalled();
+  const body=JSON.stringify({...input,context:JSON.parse(input.context)});
+  const bad=await worker(new Request(service+'copilot',{
+    method:'POST',headers:{Authorization:'Bearer '+secret,'Content-Type':'application/json','Content-Length':String(Buffer.byteLength(body))},body,
+  }));
+  expect(bad.status).toBe(400);
+  expect(run).not.toHaveBeenCalled();
+  send.mockResolvedValueOnce(Response.json({result:{ducts:[],partial:false},usage:{neurons:5}}));
+  await expect(runModel(admin,{...input,context:JSON.stringify({ductScan:true,target:'walls'})})).rejects.toMatchObject({code:'MODEL'});
+  expect(rpc.mock.calls.at(-1)?.[1]).toMatchObject({p_operation:'settle',p_neurons:5});
+});

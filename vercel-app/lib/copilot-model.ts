@@ -2,7 +2,7 @@ import { parseDuctCandidates } from './duct-candidates';
 import type { DuctCandidates } from '../../lib/plan-progress/detection';
 import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { tasks, type Lang, type Task } from '../../lib/copilot/contracts';
+import { isScanTarget, tasks, type Lang, type Task } from '../../lib/copilot/contracts';
 
 export type ModelInput = {
   task: Task; lang: Lang; question: string; context: string; images: string[];
@@ -115,6 +115,8 @@ function prepare(input: ModelInput) {
     const context: unknown = JSON.parse(input.context, (_, value: unknown) =>
       typeof value === 'string' ? mask(value) : value);
     if (!object(context)) throw new ModelError('INPUT');
+    const ductScan=task==='plan' && context.ductScan===true;
+    if (context.target !== undefined && (!ductScan || !isScanTarget(context.target))) throw new ModelError('INPUT');
     const numbers = new Set<number>();
     for (const source of Array.isArray(context.sources) ? context.sources : []) {
       if (!object(source) || typeof source.n !== 'number' || !Number.isSafeInteger(source.n)
@@ -125,7 +127,7 @@ function prepare(input: ModelInput) {
     // or usage value from the caller can be included in the envelope.
     const body = JSON.stringify({ task, lang, question: mask(question), context, images });
     if (Buffer.byteLength(body) > 3_100_000) throw new ModelError('INPUT');
-    return { body, numbers, ductScan:task==='plan' && context.ductScan===true };
+    return { body, numbers, ductScan, target:context.target };
   } catch { throw new ModelError('INPUT'); }
 }
 
@@ -185,7 +187,7 @@ function normalize(raw: unknown, task: Task, sources: Set<number>): ModelResult 
 export async function runModel(admin: SupabaseClient, input: ModelInput): Promise<ModelResult> {
   const config = settings();
   if (!config) throw new ModelError('UNAVAILABLE');
-  const { body, numbers, ductScan } = prepare(input);
+  const { body, numbers, ductScan, target } = prepare(input);
   const id = randomUUID();
   const hold = await ledger(admin, 'reserve', id, HOLD);
   if (!hold) throw new ModelError('UNAVAILABLE');
@@ -215,6 +217,9 @@ export async function runModel(admin: SupabaseClient, input: ModelInput): Promis
     }
     if (response.status === 422) invalid();
     if (ductScan) {
+      // Older Workers always trace air ducts. Never mistake their output
+      // for a different kind of guide during a rolling release.
+      if (payload.target !== target) invalid();
       const scan=parseDuctCandidates(payload.result);
       if (!scan) invalid();
       return {text:'',citations:[],scan,...budget};

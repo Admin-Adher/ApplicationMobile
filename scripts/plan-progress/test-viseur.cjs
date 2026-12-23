@@ -31,7 +31,7 @@ const html=source.replace('/* BUILDTRACK_BOOT */',()=>`
 `);
 const screens=(process.env.SIZES||'320x568,360x720,390x844,412x915,768x1024,568x320,844x390').split(',').map(d=>d.split('x').map(Number));
 process.env.PORTIONS ??= '1';
-const cases=(process.env.CASES||'path,segment,polygon,rectangle,rotated,calibrate,touch,edge,keyboard,orientation,cancel,retained,buttons,manual,existing').split(',');
+const cases=(process.env.CASES||'path,segment,polygon,rectangle,rotated,calibrate,touch,edge,keyboard,orientation,cancel,retained,buttons,manual,existing,loop,closeArea,magnet').split(',');
 const reset=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const expectNear=(a,b,tol,msg)=>assert(Number.isFinite(a)&&Math.abs(a-b)<=tol,msg+' got '+a+' expected '+b+' ±'+tol);
 const number=s=>Number((s.trim().replace(/[\s\u202f]+/g,'').replace(',','.').match(/-?\d+(?:\.\d+)?/)||[])[0]);
@@ -98,7 +98,7 @@ async function run(browser,w,h){
  const layout=async step=>{
   const result=await page.evaluate(()=>{
    const v=document.querySelector('#planViewport').getBoundingClientRect();
-   const entries=[...document.querySelectorAll('#aimDock button,#aimDock select,#aimVariant,#aimAlign,#aimSkip,#zoomIn,#zoomOut,#fitButton,#aimSegment,#aimTotal,#aimEdit,#aimPlace,#aimFinish,#aimFine,#aimLength,#aimUndo,#aimCancel')].filter(el=>el.getClientRects().length);
+   const entries=[...document.querySelectorAll('#magnetBar button,#aimDock button,#aimDock select,#aimVariant,#aimAlign,#aimSkip,#zoomIn,#zoomOut,#fitButton,#aimSegment,#aimTotal,#aimEdit,#aimPlace,#aimFinish,#aimFine,#aimLength,#aimUndo,#aimCancel')].filter(el=>el.getClientRects().length);
    const probs=[];
    for(const el of entries){
     const box=el.getBoundingClientRect();
@@ -186,7 +186,7 @@ async function run(browser,w,h){
    await page.goto(base+'?'+name);
    await page.waitForSelector('#pdfCanvas[data-rendered-page="1"]',{state:'attached'});
    if(process.env.TRACEQA)await page.evaluate(()=>{window.trace=[];for(const e of ['pointerdown','pointermove','pointerup','click','pointercancel'])document.addEventListener(e,event=>trace.push(e.slice(e.startsWith('p')?7:0)+' '+(event.target.id||event.target.closest('button')?.id||event.target.tagName)+' '+Math.round(performance.now())),true)});
-   const family=['polygon','rotated','rectangle'].includes(name)?'area':'line';
+   const family=['polygon','rotated','rectangle','closeArea'].includes(name)?'area':'line';
    await tap('#inspector [data-add-kind="'+family+'"]');
    await page.waitForSelector('body.is-drawing',{state:'attached'});await reset(240);
    if(name==='pre'){reports.push('pre');continue;}
@@ -212,6 +212,76 @@ async function run(browser,w,h){
    assert(lens.y>=before[1]-1 && lens.y+lens.height<=before[1]+before[3]+1,'loupe out of viewport');
    if(process.env.DEBUGQA)console.log('start',JSON.stringify(await overview()));
    assert.equal(await pending(),0);
+   if(name==='loop'||name==='closeArea'){
+    stage='variable length closure';
+    await choose('square');
+    await tap('#magnetSettings');
+    await select('#magnetMode','off');await tap('#magnetDone');
+    assert.equal(await $('#magnetToggle').getAttribute('aria-pressed'),'false');
+    await place();await exact('4');await place();
+    assert(!await visible('#magnetClose'));
+    await drag(0,-32);await exact('3');await place();
+    assert(await visible('#magnetClose'));
+    await drag(40,0);await exact('4');await place();
+    await layout('4 points');
+    if(name==='loop'){
+     expectNear(number(await msg('#aimTotal')),11,.001,'open');
+     await tap('#magnetToggle');
+     const delta=Math.round(60*(await $('#planOverlay').boundingBox()).width/1000);
+     await drag(0,delta+2);
+     await page.waitForSelector('#draftLayer .mag-lock');
+     assert.equal(await msg('#aimPlace'),'Fermer le tracé');
+     assert.equal(await msg('#magnetBadge'),'Point de départ');
+     expectNear(number(await msg('#aimSegment')),3,.001,'last edge');
+     expectNear(number(await msg('#aimTotal')),14,.001,'loop total');
+     await layout('closure');await tap('#aimPlace');
+    }else{
+     expectNear(number(await msg('#aimTotal')),12,.001,'area');
+     await tap('#magnetClose');
+    }
+    await $('#elementDialog').waitFor();
+    assert.equal(await pending(),0);
+    const el=await save('Boucle');
+    if(name==='loop'){
+     assert.equal(el.kind,'line');assert.equal(el.points.length,5);assert.deepEqual(el.points[0],el.points[4]);
+     expectNear(length(el.points),14,.0001,'saved loop');
+     await reset(200);await tap('#inspector [data-adjust-element]');await reset(450);
+     await tap('#precisionAim');await reset(210);await tap('#aimFine');await reset(170);
+     await tap('[data-aim-nudge="1,0"]');await place();await reset(200);
+     await tap('[data-precision-apply]');await reset(250);
+     if(await visible('#decisionConfirm'))await tap('#decisionConfirm');
+     await page.waitForFunction(()=>window.saves.length===2);
+     const pts=await page.evaluate(()=>window.saves.at(-1).elements[0].points);
+     assert.deepEqual(pts[0],pts.at(-1));expectNear(pts[0].x-el.points[0].x,.2,.001,'linked closure edit');
+    }else{
+     assert.equal(el.kind,'area');assert.equal(el.points.length,4);expectNear(area(el.points),12,.0001,'saved area');
+    }
+    assert.deepEqual(errors,[]);reports.push(name+' OK');continue;
+   }
+   if(name==='magnet'){
+    stage='magnet preferences';
+    await tap('#magnetSettings');await select('#magnetMode','precise');await select('#magnetRange','16');
+    await tap('#magnetAxes');
+    assert(await $('#magnetTypes input[value="axis"]').isChecked());
+    assert(!await $('#magnetTypes input[value="line"]').isChecked());
+    await tap('#magnetAll');
+    assert(await $('#magnetTypes input[value="line"]').isChecked());
+    await tap('#magnetTypes input[value="middle"]');
+    await page.waitForFunction(()=>document.querySelector('#magnetSource').textContent.includes('traits'));
+    await tap('#magnetDone');await reset(100);
+    await drag(-25,-15);await layout('precise');
+    await tap('#magnetToggle');assert.equal(await $('#magnetToggle').getAttribute('aria-pressed'),'false');
+    await tap('#magnetToggle');await tap('#magnetSettings');
+    assert.equal(await $('#magnetMode').inputValue(),'precise');
+    assert.equal(await $('#magnetRange').inputValue(),'16');
+    assert(!await $('#magnetTypes input[value="middle"]').isChecked());
+    await tap('#magnetDone');await place();await exact('2,22');
+    await tap('#magnetToggle');await tap('#magnetToggle');
+    expectNear(number(await msg('#aimSegment')),2.22,.001,'no snap over typed length');
+    await place();const line=await save('Test aimant');
+    expectNear(length(line.points),2.22,.0001,'magnet and exact length');
+    assert.deepEqual(errors,[]);reports.push('magnet OK');continue;
+   }
    if(name==='existing'){
     await place();await exact('2,50');await place();await tap('#aimFinish');await save('Longueur');
     await reset(240);
