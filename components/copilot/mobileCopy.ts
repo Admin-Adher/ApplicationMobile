@@ -42,6 +42,16 @@ export function mobileCopy(lang: Lang) {
   };
   return {
     titles, hints, errors,
+    generating: t('Préparation de la synthèse…', 'Preparing your summary…', 'Preparando el resumen…'),
+    summaryDetail: t('Analyse des réserves, des visites et du planning.', 'Reviewing issues, visits and the schedule.', 'Revisando incidencias, visitas y calendario.'),
+    summaryNotice: t('Synthèse IA · Les données utiles du chantier sont analysées par Cloudflare à l’ouverture.', 'AI summary · Cloudflare processes relevant site data when opened.', 'Resumen por IA · Cloudflare procesa los datos pertinentes de la obra al abrirlo.'),
+    countOpen: t('Réserves ouvertes', 'Open issues', 'Incidencias abiertas'),
+    countCheck: t('À vérifier', 'To verify', 'Por verificar'),
+    countLateTasks: t('Tâches en retard', 'Overdue tasks', 'Tareas vencidas'),
+    summaryTitle: t('Synthèse IA', 'AI summary', 'Resumen por IA'),
+    refreshSummary: t('Actualiser la synthèse', 'Refresh summary', 'Actualizar resumen'),
+    summaryOffline: t('Connexion nécessaire pour actualiser la synthèse.', 'Connect to refresh the summary.', 'Conéctate para actualizar el resumen.'),
+    hideKeyboard: t('Masquer le clavier', 'Hide keyboard', 'Ocultar teclado'),
     today: t('Synthèse du jour','Today’s overview','Resumen del día'),
     compare: t('Comparer','Compare','Comparar'),
     zone: t('Repère indicatif · Touchez pour corriger','Suggested point · Tap to correct','Punto orientativo · Toque para corregir'),

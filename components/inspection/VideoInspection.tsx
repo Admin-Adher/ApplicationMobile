@@ -13,7 +13,7 @@ import InspectionReview, { type ReviewHandle } from './InspectionReview';
 
 export type InspectionHandle = { choose: (x: number, y: number) => boolean };
 type Props = {
-  owner: string; plan: SitePlan; locale: string;
+  owner: string; plan: SitePlan; locale: string; iconOnly?: boolean;
   onReserve: (x: number, y: number) => void; onProgress?: () => void;
 };
 type Screen = 'choice' | 'library' | 'locate' | 'camera' | 'review' | null;
@@ -52,7 +52,7 @@ function TransferStatus({ onRetry, id, online, c }: {
 }
 
 export const VideoInspection = forwardRef<InspectionHandle, Props>(function VideoInspection(
-  { owner, plan, locale, onReserve, onProgress }, ref,
+  { owner, plan, locale, onReserve, onProgress, iconOnly }, ref,
 ) {
   const language = languageFor(locale);
   const c = copyFor(language);
@@ -129,10 +129,12 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
   return (
     <>
       {enabled && (
-        <Pressable accessibilityRole="button" onPress={() => { setInitial(undefined); setScreen('library'); }}
-          style={({ pressed }) => [styles.trigger, pressed && { opacity: 0.75 }]}>
+        <Pressable accessibilityRole="button" accessibilityLabel={inspectionLabel + (openCount ? ' · ' + openCount : '')}
+          onPress={() => { setInitial(undefined); setScreen('library'); }}
+          style={({ pressed }) => [styles.trigger, iconOnly ? styles.triggerIcon : styles.triggerFull, pressed && { opacity: 0.75 }]}>
           <Ionicons name="videocam-outline" color="white" size={18} />
-          <Text style={styles.triggerLabel}>{inspectionLabel}{openCount ? ' · ' + openCount : ''}</Text>
+          {!iconOnly && <Text style={styles.triggerLabel}>{inspectionLabel}{openCount ? ' · ' + openCount : ''}</Text>}
+          {iconOnly && openCount > 0 && <View style={styles.triggerPending} />}
         </Pressable>
       )}
       <Modal visible={!!screen} animationType="slide" onRequestClose={back}
@@ -245,9 +247,12 @@ export const VideoInspection = forwardRef<InspectionHandle, Props>(function Vide
 });
 
 const styles = StyleSheet.create({
-  trigger: { minHeight: 48, borderRadius: 10, paddingHorizontal: 13, backgroundColor: '#153975',
+  trigger: { minHeight: 48, borderRadius: 10, paddingHorizontal: 7, backgroundColor: '#153975',
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
-  triggerLabel: { fontWeight: '700', fontSize: 13, color: 'white' },
+  triggerIcon: { width: 48 },
+  triggerFull: { flexGrow: 1, flexShrink: 1, flexBasis: 120, alignSelf: 'stretch' },
+  triggerPending: { position: 'absolute', top: 6, right: 6, width: 7, height: 7, borderRadius: 4, backgroundColor: '#FFAE55' },
+  triggerLabel: { flexShrink: 1, textAlign: 'center', fontWeight: '700', fontSize: 13, color: 'white' },
   root: { flex: 1, backgroundColor: '#F3F6FB' },
   heading: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 8, gap: 8,
     backgroundColor: 'white', borderBottomWidth: 1, borderColor: '#DAE2F0' },

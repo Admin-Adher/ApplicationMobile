@@ -55,9 +55,9 @@ function CreateMenu({ empty, hasPlans, onQuickPhoto, onFromPlan, onFullForm }: P
         accessibilityLabel={label}
         accessibilityState={{ expanded: open }}
         onPress={() => { Keyboard.dismiss(); setOpen(true); }}
-        style={({ pressed }) => [s.button, empty ? s.first : s.floating, pressed && s.pressed]}
+        style={({ pressed }) => [s.button, empty ? s.first : s.headerButton, pressed && s.pressed]}
       >
-        <Ionicons name="add" size={empty ? 22 : 30} color="#fff" />
+        <Ionicons name="add" size={empty ? 22 : 26} color="#fff" />
         {empty && <Text style={s.firstLabel}>{label}</Text>}
       </Pressable>
       <Modal visible={open} transparent animationType="slide" onDismiss={finishDismissal}
@@ -90,13 +90,9 @@ function CreateMenu({ empty, hasPlans, onQuickPhoto, onFromPlan, onFullForm }: P
   );
 }
 
-// React Navigation already excludes the bottom tab bar from the list's bounds.
 const s = StyleSheet.create({
   button: { alignItems: 'center', justifyContent: 'center', backgroundColor: '#003082' },
-  floating: {
-    position: 'absolute', right: 16, bottom: 16, width: 56, height: 56, borderRadius: 18, zIndex: 2,
-    shadowColor: '#003082', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.25, shadowRadius: 8, elevation: 6,
-  },
+  headerButton: { width: 48, height: 48, borderRadius: 12 },
   pressed: { opacity: 0.82 },
   first: { flexDirection: 'row', gap: 6, minHeight: 52, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 10 },
   firstLabel: { flexShrink: 1, color: '#fff', fontSize: 15, fontWeight: '700' },

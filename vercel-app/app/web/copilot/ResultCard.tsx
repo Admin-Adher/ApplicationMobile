@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { Draft, Lang, Result, Source, Task } from '../../../../lib/copilot/contracts';
+import { summarySections } from '../../../../lib/copilot/summary';
 import { fold, terms } from '../../../../lib/copilot/retrieval';
 import { local, toolNames, translate, type Label } from './copy';
 import { printText } from './client';
@@ -137,7 +138,7 @@ export default function ResultCard(props: Props) {
   const sectionTexts = result.text.split(/\n{2,}/);
   const sections = form.sections ?? sectionTexts;
   const reason = task === 'duplicates' && !body ? t('localMatch') : body;
-  const contents = result.stats && reason.includes('\n\n') && reason.split('\n\n')[0].split('\n').length === 4
+  const contents = task === 'delays' && result.stats && reason.includes('\n\n') && reason.split('\n\n')[0].split('\n').length === 4
     ? reason.slice(reason.indexOf('\n\n')+2) : reason;
   const change = (patches: Partial<Form>) => { setMessage(undefined); patch(patches); };
   return <article className={styles.card}>
@@ -162,7 +163,11 @@ export default function ResultCard(props: Props) {
         <label>{t(mail ? 'body' : 'edit')}
           <textarea value={body} rows={11} maxLength={30000} onChange={e => change({edited:e.target.value})} />
         </label>}
-    </> : <div className={styles.prose}>{editable ? text : contents}</div>}
+    </> : task === 'summary' ? summarySections(contents).map(({title,body},i) =>
+      <section key={i} className={styles.brief}>
+        {title && <h3>{title}</h3>}<div className={styles.prose}>{body}</div>
+      </section>
+    ) : <div className={styles.prose}>{editable ? text : contents}</div>}
     {mail && <small>{t('noSave')}</small>}
     {result.verdict && <small>{t('keepOpen')}</small>}
     {result.warning && <p className={styles.warning}>{result.warning}</p>}

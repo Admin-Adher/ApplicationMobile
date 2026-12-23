@@ -70,11 +70,13 @@ export async function snapshot(scope: Scope, {task,documentId}: Input): Promise<
   const {site} = scope;
   const needed = (...tasks: string[]) => task === 'catalog' || tasks.includes(task);
   const [reserves,visits,companies,lots,tasks,plans,documents] = await Promise.all([
-    !['search','plan'].includes(task) ? rows(scope,'reserves',
-      'id,title,description,building,level,zone,companies,company,priority,status,lot_id,deadline,plan_number,plan_id,plan_x,plan_y,visite_id,created_at,closed_at,kind') : [],
-    needed('visit','chat','summary') ? rows(scope,'visites',
-      'id,title,date,status,notes,building,level,zone,reserve_ids,checklist_items') : [],
-    needed('photo','dictate','reminder','chat') ? rows(scope,'companies','id,name') : [],
+    !['search','plan'].includes(task) ? rows(scope,'reserves', task==='summary'
+      ? 'id,title,building,level,zone,companies,company,priority,status,deadline,plan_number,created_at,closed_at,kind'
+      : 'id,title,description,building,level,zone,companies,company,priority,status,lot_id,deadline,plan_number,plan_id,plan_x,plan_y,visite_id,created_at,closed_at,kind') : [],
+    needed('visit','chat','summary') ? rows(scope,'visites', task==='summary'
+      ? 'id,title,date,status,building,level,zone'
+      : 'id,title,date,status,notes,building,level,zone,reserve_ids,checklist_items') : [],
+    needed('photo','dictate','reminder','chat','summary') ? rows(scope,'companies','id,name') : [],
     needed('photo','dictate','reminder','chat') ? rows(scope,'lots','id,name,company_id') : [],
     ['summary','delays','chat'].includes(task) ? rows(scope,'tasks','id,title,status,company,deadline,start_date,progress,priority') : [],
     needed('plan','chat') || (task === 'search' && !documentId) ? rows(scope,'site_plans','id,name,building,level,revision_code,revision_number,file_type') : [],

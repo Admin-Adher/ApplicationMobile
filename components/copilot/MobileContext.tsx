@@ -49,6 +49,7 @@ export function TodayOverview({ projectId, rows, companies, lateTasks, isLate }:
       <SiteAction task="summary" accent projectId={projectId} />
       <SiteAction task="chat" projectId={projectId} />
     </View>
+    <Text style={[s.sub, { fontSize: 12, lineHeight: 16 }]}>{copy.summaryNotice}</Text>
     {lateTasks > 0 && <View style={s.wrap}><SiteAction task="delays" projectId={projectId} /></View>}
   </View>;
 }

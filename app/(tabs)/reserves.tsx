@@ -7,7 +7,7 @@ import {
   View, Text, StyleSheet, FlatList, SectionList, TouchableOpacity, TextInput,
   Platform, ScrollView, Modal, ActivityIndicator, useWindowDimensions,
   Image, Alert, Share, RefreshControl,
-  SafeAreaView, Pressable, KeyboardAvoidingView,
+  SafeAreaView, Pressable, Keyboard, KeyboardAvoidingView,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -28,6 +28,7 @@ import type { PickerProps, ReportSnapshot } from '@/lib/reportPicker';
 import { Reserve, ReserveStatus, ReservePriority, ReserveKind, SitePlan as SitePlanType } from '@/constants/types';
 import ReserveCard from '@/components/ReserveCard';
 import ReserveCreateButton from '@/components/ReserveCreateButton';
+import { reserveHeaderLayout } from '@/components/reserveHeaderLayout';
 import { useBottomNavigationInset } from '@/hooks/useBottomNavigationInset';
 import DateInput from '@/components/DateInput';
 import DictationTextInput from '@/components/DictationTextInput';
@@ -324,6 +325,9 @@ export default function ReservesScreen() {
     return () => clearTimeout(t);
   }, [search]);
   const [sortModalVisible, setSortModalVisible] = useState(false);
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [panel, setPanel] = useState({ width: 0, height: 0 });
   const [filterModalVisible, setFilterModalVisible] = useState(false);
   const [actionsModalVisible, setActionsModalVisible] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('list');
@@ -358,7 +362,7 @@ export default function ReservesScreen() {
   );
 
   const topPad = insets.top;
-  const { width, height: windowHeight } = useWindowDimensions();
+  const { width, height: windowHeight, fontScale } = useWindowDimensions();
   const isWideScreen = width >= 768;
   const bottomInset = useBottomNavigationInset();
   // The tablet layout replaces the bottom tabs with a sidebar. Reserve the
@@ -372,6 +376,10 @@ export default function ReservesScreen() {
   const sheetInsets = { paddingLeft: insets.left, paddingRight: insets.right };
   const sheetBottom = bottomInset + 12;
   const sheetHeight = Math.max(0, windowHeight - topPad - 8);
+  // Measure the tab content, not the physical screen. The navigator and the
+  // keyboard may both reduce its height. Keep the input mounted on resize.
+  const { shortViewport, searchOnly, inlineTools, shortPlaceholder, scrollTools, compactBatch } =
+    reserveHeaderLayout({ width: panel.width, height: (panel.height || windowHeight) - topPad }, fontScale, searchFocused);
   const [selectedReserveId, setSelectedReserveId] = useState<string | null>(null);
   const [nearDeadlineOnly, setNearDeadlineOnly] = useState(false);
 
@@ -1549,10 +1557,84 @@ export default function ReservesScreen() {
     );
   }
 
+  const selectedStatus = showTrash ? t('reservesScreen.trash.title')
+    : showArchived ? t('reservesScreen.statuses.archived')
+    : statusFilters.find(item => item.key === statusFilter)?.label ?? t('reservesScreen.all');
+  const filterTools = (
+    <View style={styles.toolRow}>
+      <TouchableOpacity
+        style={[styles.statusTrigger, !showArchived && !showTrash && statusFilter === 'overdue' && styles.statusOverdue]}
+        onPress={() => { Keyboard.dismiss(); setStatusMenuOpen(true); }}
+        accessibilityRole="button"
+        accessibilityLabel={t('reservesScreen.filterByStatus', { status: selectedStatus })}
+        accessibilityState={{ expanded: statusMenuOpen }}
+      >
+        <Text style={styles.statusTriggerText}>
+          {!showArchived && !showTrash && statusFilter === 'all' ? t('reservesScreen.sections.status') + ' · ' : ''}{selectedStatus}
+        </Text>
+        <Ionicons name="chevron-down" size={16} color="#fff" />
+      </TouchableOpacity>
+      <TouchableOpacity
+        style={[styles.toolBtn, activeFilterCount > 0 && styles.toolBtnActive]}
+        onPress={openFilters}
+        accessibilityRole="button"
+        accessibilityLabel={t('reservesScreen.filterButtonAccessibility', { count: activeFilterCount })}
+      >
+        <Ionicons name="options-outline" size={20} color={activeFilterCount > 0 ? C.primary : C.textSub} />
+        {activeFilterCount > 0 && (
+          <View style={styles.filterBadge}>
+            <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
+          </View>
+        )}
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={[styles.toolBtn, isSortActive && styles.toolBtnActive]}
+        onPress={() => setSortModalVisible(true)}
+        accessibilityRole="button"
+        accessibilityLabel={t('reservesScreen.sort')}
+      >
+        <Ionicons name="swap-vertical-outline" size={20} color={isSortActive ? C.primary : C.textSub} />
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={[styles.toolBtn, viewMode !== 'list' && styles.toolBtnActive]}
+        onPress={() => setViewModeModalVisible(true)}
+        accessibilityRole="button"
+        accessibilityLabel={t('reservesScreen.accessibility.displayMode', { mode: VIEW_MODE_LABELS[viewMode] })}
+      >
+        <Ionicons name={VIEW_MODE_ICONS[viewMode] as any} size={20} color={viewMode !== 'list' ? C.primary : C.textSub} />
+      </TouchableOpacity>
+    </View>
+  );
+
+  const selectionTools = !showTrash && isSelectMode && (
+    <View style={styles.selectBar}>
+      <TouchableOpacity style={styles.selectBarBtn} onPress={selectAll} accessibilityRole="button"
+        accessibilityLabel={t('reservesScreen.selectAll')}>
+        <Text style={styles.selectBarBtnText}>{t('reservesScreen.selectAll')}</Text>
+      </TouchableOpacity>
+      <TouchableOpacity style={styles.selectBarBtn} onPress={() => setSelectedIds(new Set())} accessibilityRole="button"
+        accessibilityLabel={t('reservesScreen.deselectAll')}>
+        <Text style={styles.selectBarBtnText}>{t('reservesScreen.deselectAll')}</Text>
+      </TouchableOpacity>
+      <TouchableOpacity
+        style={styles.selectBarCancelBtn}
+        onPress={() => { setIsSelectMode(false); setSelectedIds(new Set()); }}
+        accessibilityRole="button"
+        accessibilityLabel={t('reservesScreen.cancelSelection')}
+      >
+        <Ionicons name="close" size={22} color={C.textSub} />
+      </TouchableOpacity>
+    </View>
+  );
+
   // Banners used to consume the entire viewport on short phones and sites
   // with multiple alerts. Keep them reachable at the start of each list.
   const listSummary = (
     <View>
+      {shortViewport && selectionTools}
+      {scrollTools && <View style={styles.scrollTools}>{filterTools}</View>}
       {activeChantierId && chantierFilter === activeChantierId && !isLoading && (
         <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginBottom:10}}>
           <SiteAction task="duplicates" projectId={activeChantierId} />
@@ -1562,7 +1644,7 @@ export default function ReservesScreen() {
       {chantierReserves.length > 0 && !isLoading && !headerCompact && (
         <View style={styles.progressBanner}>
           <View style={styles.progressTextRow}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+            <View style={{ flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 5 }}>
               <Ionicons name="checkmark-circle-outline" size={13} color={C.closed} />
               <Text style={styles.progressLabel}>
                 <Text style={{ fontFamily: 'Inter_700Bold', color: C.closed }}>{closedCount}</Text>
@@ -1594,145 +1676,141 @@ export default function ReservesScreen() {
             <Ionicons name="business-outline" size={13} color={C.primary} />
             <Text style={styles.workflowSummaryTitleText}>{t('reservesScreen.enterpriseTracking')}</Text>
           </View>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            <View style={styles.workflowSummaryChips}>
-              {(enterpriseWorkflowStats.needs_validation > 0 || enterpriseFilter === 'needs_validation') && (
-                <TouchableOpacity
-                  style={[
-                    styles.workflowSummaryChip,
-                    enterpriseFilter === 'needs_validation' && { borderColor: C.verification, backgroundColor: C.verificationBg },
-                  ]}
-                  onPress={() => setEnterpriseFilter(enterpriseFilter === 'needs_validation' ? 'all' : 'needs_validation')}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: enterpriseFilter === 'needs_validation' }}
-                >
-                  <Ionicons name="shield-checkmark-outline" size={11} color={C.verification} />
-                  <Text style={[styles.workflowSummaryChipText, { color: C.verification }]}>
-                    {t('reservesScreen.needsValidation', { count: enterpriseWorkflowStats.needs_validation })}
-                  </Text>
-                </TouchableOpacity>
-              )}
-              {(enterpriseWorkflowStats.ack_missing > 0 || enterpriseFilter === 'ack_missing') && (
-                <TouchableOpacity
-                  style={[
-                    styles.workflowSummaryChip,
-                    enterpriseFilter === 'ack_missing' && { borderColor: '#B45309', backgroundColor: '#FFFBEB' },
-                  ]}
-                  onPress={() => setEnterpriseFilter(enterpriseFilter === 'ack_missing' ? 'all' : 'ack_missing')}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: enterpriseFilter === 'ack_missing' }}
-                >
-                  <Ionicons name="mail-unread-outline" size={11} color="#B45309" />
-                  <Text style={[styles.workflowSummaryChipText, { color: '#B45309' }]}>
-                    {t('reservesScreen.ackMissing', { count: enterpriseWorkflowStats.ack_missing })}
-                  </Text>
-                </TouchableOpacity>
-              )}
-              {enterpriseFilter !== 'all' && enterpriseFilter !== 'needs_validation' && enterpriseFilter !== 'ack_missing' && (
-                <TouchableOpacity
-                  style={[styles.workflowSummaryChip, { borderColor: activeEnterpriseWorkflowFilter.color, backgroundColor: activeEnterpriseWorkflowFilter.color + '10' }]}
-                  onPress={() => setEnterpriseFilter('all')}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: true }}
-                >
-                  <Ionicons name={activeEnterpriseWorkflowFilter.icon as any} size={11} color={activeEnterpriseWorkflowFilter.color} />
-                  <Text style={[styles.workflowSummaryChipText, { color: activeEnterpriseWorkflowFilter.color }]}>
-                    {t(activeEnterpriseWorkflowFilter.labelKey)}
-                  </Text>
-                </TouchableOpacity>
-              )}
+          <View style={styles.workflowSummaryChips}>
+            {(enterpriseWorkflowStats.needs_validation > 0 || enterpriseFilter === 'needs_validation') && (
               <TouchableOpacity
-                style={styles.workflowSummaryMore}
-                onPress={openFilters}
+                style={[
+                  styles.workflowSummaryChip,
+                  enterpriseFilter === 'needs_validation' && { borderColor: C.verification, backgroundColor: C.verificationBg },
+                ]}
+                onPress={() => setEnterpriseFilter(enterpriseFilter === 'needs_validation' ? 'all' : 'needs_validation')}
                 accessibilityRole="button"
-                accessibilityLabel={t('reservesScreen.accessibility.allEnterpriseFilters')}
+                accessibilityState={{ selected: enterpriseFilter === 'needs_validation' }}
               >
-                <Text style={styles.workflowSummaryMoreText}>{t('reservesScreen.allPlural')}</Text>
+                <Ionicons name="shield-checkmark-outline" size={11} color={C.verification} />
+                <Text style={[styles.workflowSummaryChipText, { color: C.verification }]}>
+                  {t('reservesScreen.needsValidation', { count: enterpriseWorkflowStats.needs_validation })}
+                </Text>
               </TouchableOpacity>
-            </View>
-          </ScrollView>
+            )}
+            {(enterpriseWorkflowStats.ack_missing > 0 || enterpriseFilter === 'ack_missing') && (
+              <TouchableOpacity
+                style={[
+                  styles.workflowSummaryChip,
+                  enterpriseFilter === 'ack_missing' && { borderColor: '#B45309', backgroundColor: '#FFFBEB' },
+                ]}
+                onPress={() => setEnterpriseFilter(enterpriseFilter === 'ack_missing' ? 'all' : 'ack_missing')}
+                accessibilityRole="button"
+                accessibilityState={{ selected: enterpriseFilter === 'ack_missing' }}
+              >
+                <Ionicons name="mail-unread-outline" size={11} color="#B45309" />
+                <Text style={[styles.workflowSummaryChipText, { color: '#B45309' }]}>
+                  {t('reservesScreen.ackMissing', { count: enterpriseWorkflowStats.ack_missing })}
+                </Text>
+              </TouchableOpacity>
+            )}
+            {enterpriseFilter !== 'all' && enterpriseFilter !== 'needs_validation' && enterpriseFilter !== 'ack_missing' && (
+              <TouchableOpacity
+                style={[styles.workflowSummaryChip, { borderColor: activeEnterpriseWorkflowFilter.color, backgroundColor: activeEnterpriseWorkflowFilter.color + '10' }]}
+                onPress={() => setEnterpriseFilter('all')}
+                accessibilityRole="button"
+                accessibilityState={{ selected: true }}
+              >
+                <Ionicons name={activeEnterpriseWorkflowFilter.icon as any} size={11} color={activeEnterpriseWorkflowFilter.color} />
+                <Text style={[styles.workflowSummaryChipText, { color: activeEnterpriseWorkflowFilter.color }]}>
+                  {t(activeEnterpriseWorkflowFilter.labelKey)}
+                </Text>
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity
+              style={styles.workflowSummaryMore}
+              onPress={openFilters}
+              accessibilityRole="button"
+              accessibilityLabel={t('reservesScreen.accessibility.allEnterpriseFilters')}
+            >
+              <Text style={styles.workflowSummaryMoreText}>{t('reservesScreen.allPlural')}</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       )}
 
-      {(archivedCount > 0 || showArchived) && (
-        <TouchableOpacity
-          style={[styles.archiveBanner, showArchived && styles.archiveBannerActive]}
-          onPress={() => {
-            const next = !showArchived;
-            setShowArchived(next);
-            if (next) setShowTrash(false);
-            if (next) {
-              setStatusFilter('all');
-              setEnterpriseFilter('all');
-              setNearDeadlineOnly(false);
+      <View style={styles.archiveActions}>
+        {(archivedCount > 0 || showArchived) && (
+          <TouchableOpacity
+            style={[styles.archiveBanner, showArchived && styles.archiveBannerActive]}
+            onPress={() => {
+              const next = !showArchived;
+              setShowArchived(next);
+              if (next) setShowTrash(false);
+              if (next) {
+                setStatusFilter('all');
+                setEnterpriseFilter('all');
+                setNearDeadlineOnly(false);
+              }
+            }}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel={
+              showArchived
+                ? t('reservesScreen.archivedView')
+                : t('reservesScreen.archivedBanner', { count: archivedCount })
             }
-          }}
-          activeOpacity={0.85}
-          accessibilityRole="button"
-          accessibilityLabel={
-            showArchived
-              ? t('reservesScreen.archivedView')
-              : t('reservesScreen.archivedBanner', { count: archivedCount })
-          }
-        >
-          <Ionicons name={showArchived ? 'archive' : 'archive-outline'} size={14} color="#6B7280" />
-          <Text style={styles.archiveBannerText}>
-            {showArchived ? (
-              <>
-                <Text style={{ fontFamily: 'Inter_700Bold', color: '#6B7280' }}>{t('reservesScreen.archivedView')}</Text>
-                {' — '}
-                {t('reservesScreen.archivedViewText', { count: archivedCount })}
-              </>
-            ) : (
-              <>
-                <Text style={{ fontFamily: 'Inter_700Bold', color: '#6B7280' }}>{archivedCount}</Text>
-                {' '}
-                {t('reservesScreen.archivedBanner', { count: archivedCount }).replace(String(archivedCount), '').trim()}
-              </>
-            )}
-          </Text>
-          <Ionicons name={showArchived ? 'close-circle' : 'chevron-forward'} size={13} color="#6B7280" />
-        </TouchableOpacity>
-      )}
+          >
+            <Ionicons name={showArchived ? 'archive' : 'archive-outline'} size={14} color="#6B7280" />
+            <Text style={styles.archiveBannerText}>
+              {showArchived ? (
+                <>
+                  <Text style={{ fontFamily: 'Inter_700Bold', color: '#6B7280' }}>{t('reservesScreen.archivedView')}</Text>
+                  {' — '}
+                  {t('reservesScreen.archivedViewText', { count: archivedCount })}
+                </>
+              ) : (
+                <>
+                  {t('reservesScreen.statuses.archived')}{' · '}<Text style={{ fontFamily: 'Inter_700Bold', color: '#6B7280' }}>{archivedCount}</Text>
+                </>
+              )}
+            </Text>
+            <Ionicons name={showArchived ? 'close-circle' : 'chevron-forward'} size={13} color="#6B7280" />
+          </TouchableOpacity>
+        )}
 
-      {(trashCount > 0 || showTrash) && permissions.canEdit && (
-        <TouchableOpacity
-          style={[styles.archiveBanner, showTrash && styles.trashBannerActive]}
-          onPress={() => {
-            const next = !showTrash;
-            setShowTrash(next);
-            if (next) {
-              setShowArchived(false);
-              setStatusFilter('all');
-              setEnterpriseFilter('all');
-              setNearDeadlineOnly(false);
-              setIsSelectMode(false);
-              setSelectedIds(new Set());
-            }
-          }}
-          activeOpacity={0.85}
-          accessibilityRole="button"
-          accessibilityLabel={showTrash ? t('reservesScreen.trash.viewA11y') : t('reservesScreen.trash.countA11y', { count: trashCount })}
-        >
-          <Ionicons name={showTrash ? 'trash' : 'trash-outline'} size={14} color="#B45309" />
-          <Text style={[styles.archiveBannerText, styles.trashBannerText]}>
-            {showTrash ? (
-              <>
-                <Text style={{ fontFamily: 'Inter_700Bold', color: '#B45309' }}>{t('reservesScreen.trash.title')}</Text>
-                {' — '}
-                {t('reservesScreen.trash.recoverable', { count: trashCount })}
-              </>
-            ) : (
-              <>
-                <Text style={{ fontFamily: 'Inter_700Bold', color: '#B45309' }}>{trashCount}</Text>
-                {' '}
-                {t('reservesScreen.trash.inTrash', { count: trashCount }).replace(String(trashCount), '').trim()}
-              </>
-            )}
-          </Text>
-          <Ionicons name={showTrash ? 'close-circle' : 'chevron-forward'} size={13} color="#B45309" />
-        </TouchableOpacity>
-      )}
+        {(trashCount > 0 || showTrash) && permissions.canEdit && (
+          <TouchableOpacity
+            style={[styles.archiveBanner, showTrash && styles.trashBannerActive]}
+            onPress={() => {
+              const next = !showTrash;
+              setShowTrash(next);
+              if (next) {
+                setShowArchived(false);
+                setStatusFilter('all');
+                setEnterpriseFilter('all');
+                setNearDeadlineOnly(false);
+                setIsSelectMode(false);
+                setSelectedIds(new Set());
+              }
+            }}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel={showTrash ? t('reservesScreen.trash.viewA11y') : t('reservesScreen.trash.countA11y', { count: trashCount })}
+          >
+            <Ionicons name={showTrash ? 'trash' : 'trash-outline'} size={14} color="#B45309" />
+            <Text style={[styles.archiveBannerText, styles.trashBannerText]}>
+              {showTrash ? (
+                <>
+                  <Text style={{ fontFamily: 'Inter_700Bold', color: '#B45309' }}>{t('reservesScreen.trash.title')}</Text>
+                  {' — '}
+                  {t('reservesScreen.trash.recoverable', { count: trashCount })}
+                </>
+              ) : (
+                <>
+                  {t('reservesScreen.trash.title')}{' · '}<Text style={{ fontFamily: 'Inter_700Bold', color: '#B45309' }}>{trashCount}</Text>
+                </>
+              )}
+            </Text>
+            <Ionicons name={showTrash ? 'close-circle' : 'chevron-forward'} size={13} color="#B45309" />
+          </TouchableOpacity>
+        )}
+      </View>
 
       {isSousTraitant && sousTraitantCompanyName && (
         <View style={styles.stBanner}>
@@ -1793,146 +1871,69 @@ export default function ReservesScreen() {
   );
 
   return (
-    <View style={[styles.container, listInsets]}>
-      <ScrollView
-        style={[styles.toolbar, { marginTop: topPad }]}
-        contentContainerStyle={[styles.header, { paddingTop: 8 }]}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
-        <View style={styles.headerRow}>
-          <View style={{ flex: 1, minWidth: 0, marginRight: 8 }}>
-            <Text style={styles.title} numberOfLines={1} ellipsizeMode="tail">{t('reservesScreen.title')}</Text>
-            <Text style={styles.subtitle} numberOfLines={2} ellipsizeMode="tail">
-              {isLoading ? t('reservesScreen.loading') : isSelectMode
-                ? t('reservesScreen.selectedSummary', { count: selectedIds.size, selected: selectedIds.size, total: filtered.length })
-                : `${t('reservesScreen.countSummary', { count: chantierReserves.length, shown: filtered.length, total: chantierReserves.length })}${overdueCount > 0 ? t('reservesScreen.overdueSuffix', { count: overdueCount }) : ''}`}
-            </Text>
+    <View style={[styles.container, listInsets]} onLayout={e => setPanel({ width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })}>
+      <View style={[styles.header, { marginTop: topPad, paddingTop: 8 }]}>
+        {!searchOnly && (
+          <View style={styles.headerRow}>
+            <View style={{ flex: 1, minWidth: 0, marginRight: 8 }}>
+              <Text style={styles.title} numberOfLines={1} ellipsizeMode="tail">{t('reservesScreen.title')}</Text>
+              <Text style={styles.subtitle} numberOfLines={2} ellipsizeMode="tail">
+                {isLoading ? t('reservesScreen.loading') : isSelectMode
+                  ? t('reservesScreen.selectedSummary', { count: selectedIds.size, selected: selectedIds.size, total: filtered.length })
+                  : `${t('reservesScreen.countSummary', { count: chantierReserves.length, shown: filtered.length, total: chantierReserves.length })}${overdueCount > 0 ? t('reservesScreen.overdueSuffix', { count: overdueCount }) : ''}`}
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 6, flexShrink: 0, alignItems: 'center' }}>
+              {chantierReserves.length > 0 && createButton}
+              {hasReserveActions && !isLoading && (
+                <TouchableOpacity
+                  style={styles.headerActionsBtn}
+                  onPress={() => setActionsModalVisible(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('reservesScreen.actions')}
+                >
+                  <Ionicons name="ellipsis-horizontal" size={22} color={C.primary} />
+                  {currentMissingDescriptionCount > 0 && canUseReserveAssistant && (
+                    <View style={styles.headerActionsBadge}>
+                      <Text style={styles.headerActionsBadgeText}>{currentMissingDescriptionCount > 9 ? '9+' : currentMissingDescriptionCount}</Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
-          <View style={{ flexDirection: 'row', gap: 6, flexShrink: 0, alignItems: 'center' }}>
-            {hasReserveActions && !isLoading && (
-              <TouchableOpacity
-                style={styles.headerActionsBtn}
-                onPress={() => setActionsModalVisible(true)}
-                accessibilityRole="button"
-                accessibilityLabel={t('reservesScreen.actions')}
-              >
-                <Ionicons name="ellipsis-horizontal" size={22} color={C.primary} />
-                {currentMissingDescriptionCount > 0 && canUseReserveAssistant && (
-                  <View style={styles.headerActionsBadge}>
-                    <Text style={styles.headerActionsBadgeText}>{currentMissingDescriptionCount > 9 ? '9+' : currentMissingDescriptionCount}</Text>
-                  </View>
-                )}
+        )}
+        {!shortViewport && selectionTools}
+        <View style={[styles.controls, inlineTools && styles.inlineControls]}>
+          <View style={[styles.searchWrap, inlineTools && styles.inlineSearch]}>
+            <Ionicons name="search-outline" size={16} color={C.textMuted} />
+            <TextInput
+              style={styles.searchInput}
+              placeholder={t(shortPlaceholder ? 'controls.search' : 'reservesScreen.searchPlaceholder')}
+              placeholderTextColor={C.textMuted}
+              value={search}
+              onChangeText={setSearch}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
+              returnKeyType="search"
+              onSubmitEditing={Keyboard.dismiss}
+              accessibilityLabel={t('reservesScreen.searchAccessibility')}
+            />
+            {search.length > 0 && (
+              <TouchableOpacity style={styles.checkTarget} accessibilityRole="button" onPress={() => setSearch('')} accessibilityLabel={t('reservesScreen.clearSearch')}>
+                <Ionicons name="close-circle" size={16} color={C.textMuted} />
+              </TouchableOpacity>
+            )}
+            {searchOnly && (
+              <TouchableOpacity style={styles.checkTarget} accessibilityRole="button"
+                accessibilityLabel={t('common.close')} onPress={Keyboard.dismiss}>
+                <Ionicons name="chevron-down" size={20} color={C.primary} />
               </TouchableOpacity>
             )}
           </View>
+          {!scrollTools && !searchOnly && <View style={inlineTools && styles.inlineTools}>{filterTools}</View>}
         </View>
-
-        {!showTrash && isSelectMode && (
-          <View style={styles.selectBar}>
-            <TouchableOpacity style={styles.selectBarBtn} onPress={selectAll} accessibilityRole="button"
-              accessibilityLabel={t('reservesScreen.selectAll')}>
-              <Text style={styles.selectBarBtnText}>{t('reservesScreen.selectAll')}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.selectBarBtn} onPress={() => setSelectedIds(new Set())} accessibilityRole="button"
-              accessibilityLabel={t('reservesScreen.deselectAll')}>
-              <Text style={styles.selectBarBtnText}>{t('reservesScreen.deselectAll')}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.selectBarCancelBtn}
-              onPress={() => { setIsSelectMode(false); setSelectedIds(new Set()); }}
-              accessibilityRole="button"
-              accessibilityLabel={t('reservesScreen.cancelSelection')}
-            >
-              <Ionicons name="close" size={22} color={C.textSub} />
-            </TouchableOpacity>
-          </View>
-        )}
-
-        <View style={styles.searchWrap}>
-          <Ionicons name="search-outline" size={16} color={C.textMuted} />
-          <TextInput
-            style={styles.searchInput}
-            placeholder={t('reservesScreen.searchPlaceholder')}
-            placeholderTextColor={C.textMuted}
-            value={search}
-            onChangeText={setSearch}
-            accessibilityLabel={t('reservesScreen.searchAccessibility')}
-          />
-          {search.length > 0 && (
-            <TouchableOpacity style={styles.checkTarget} accessibilityRole="button" onPress={() => setSearch('')} accessibilityLabel={t('reservesScreen.clearSearch')}>
-              <Ionicons name="close-circle" size={16} color={C.textMuted} />
-            </TouchableOpacity>
-          )}
-        </View>
-
-        {/* Status filter row */}
-        <View style={styles.toolRow}>
-          <View style={styles.filterScrollContainer}>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              {statusFilters.map(f => {
-                const isActive = !showArchived && !showTrash && statusFilter === f.key;
-                const isOverdueChip = f.key === 'overdue';
-                return (
-                  <TouchableOpacity
-                    key={f.key}
-                    style={[
-                      styles.filterChip,
-                      isActive && (isOverdueChip ? styles.filterChipOverdue : styles.filterChipActive),
-                    ]}
-                    onPress={() => applyAdvancedStatusFilter(f.key)}
-                    accessibilityRole="button"
-                    accessibilityLabel={t('reservesScreen.filterByStatus', { status: f.label })}
-                    accessibilityState={{ selected: isActive }}
-                  >
-                    {f.icon && <Ionicons name={f.icon as any} size={11} color={isActive ? '#fff' : C.open} />}
-                    <Text style={[
-                      styles.filterText,
-                      isActive && (isOverdueChip ? styles.filterTextOverdue : styles.filterTextActive),
-                    ]}>
-                      {f.label}
-                      {isOverdueChip && overdueCount > 0 ? ` (${overdueCount})` : ''}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-
-          <TouchableOpacity
-            style={[styles.toolBtn, activeFilterCount > 0 && styles.toolBtnActive]}
-            onPress={openFilters}
-            accessibilityRole="button"
-            accessibilityLabel={t('reservesScreen.filterButtonAccessibility', { count: activeFilterCount })}
-          >
-            <Ionicons name="options-outline" size={20} color={activeFilterCount > 0 ? C.primary : C.textSub} />
-            {activeFilterCount > 0 && (
-              <View style={styles.filterBadge}>
-                <Text style={styles.filterBadgeText}>{activeFilterCount}</Text>
-              </View>
-            )}
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.toolBtn, isSortActive && styles.toolBtnActive]}
-            onPress={() => setSortModalVisible(true)}
-            accessibilityRole="button"
-            accessibilityLabel={t('reservesScreen.sort')}
-          >
-            <Ionicons name="swap-vertical-outline" size={20} color={isSortActive ? C.primary : C.textSub} />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.toolBtn, viewMode !== 'list' && styles.toolBtnActive]}
-            onPress={() => setViewModeModalVisible(true)}
-            accessibilityRole="button"
-            accessibilityLabel={t('reservesScreen.accessibility.displayMode', { mode: VIEW_MODE_LABELS[viewMode] })}
-          >
-            <Ionicons name={VIEW_MODE_ICONS[viewMode] as any} size={20} color={viewMode !== 'list' ? C.primary : C.textSub} />
-          </TouchableOpacity>
-        </View>
-
-      </ScrollView>
+      </View>
 
       {isWideScreen ? (
         <View style={styles.splitRow}>
@@ -1964,7 +1965,6 @@ export default function ReservesScreen() {
                 refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} colors={[C.primary]} />}
               />
             )}
-            {chantierReserves.length > 0 && createButton}
           </View>
           <View style={styles.splitDetail}>
             {selectedReserve ? (
@@ -2184,47 +2184,48 @@ export default function ReservesScreen() {
         )
       )}
 
-      {!showTrash && isSelectMode && selectedIds.size > 0 && (
+      {!searchOnly && !showTrash && isSelectMode && selectedIds.size > 0 && (
         <View style={styles.batchBar}>
           <Text style={styles.batchBarCount}>{selectedIds.size}</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.batchBarScroll}
-          >
+          <View style={styles.batchActions}>
             {permissions.canExport && (
               <TouchableOpacity
+                accessibilityRole="button" accessibilityLabel="PDF"
                 style={styles.batchBarBtn}
                 onPress={openPdfExportModal}
                 disabled={pdfLoading || !exportBase.length}
               >
-                <Ionicons name="document-text-outline" size={14} color="#fff" />
-                <Text style={styles.batchBarBtnText}>PDF</Text>
+                <Ionicons name="document-text-outline" size={compactBatch ? 20 : 16} color="#fff" />
+                {!compactBatch && <Text style={styles.batchBarBtnText}>PDF</Text>}
               </TouchableOpacity>
             )}
             <TouchableOpacity
+              accessibilityRole="button" accessibilityLabel={t('reservesScreen.sections.status')}
               style={styles.batchBarBtn}
               onPress={() => { setBatchAction('status'); setBatchModalVisible(true); }}
             >
-              <Ionicons name="swap-horizontal-outline" size={14} color="#fff" />
-              <Text style={styles.batchBarBtnText}>{t('reservesScreen.sections.status')}</Text>
+              <Ionicons name="swap-horizontal-outline" size={compactBatch ? 20 : 16} color="#fff" />
+              {!compactBatch && <Text style={styles.batchBarBtnText}>{t('reservesScreen.sections.status')}</Text>}
             </TouchableOpacity>
             <TouchableOpacity
+              accessibilityRole="button" accessibilityLabel={t('reservesScreen.sections.company')}
               style={styles.batchBarBtn}
               onPress={() => { setBatchAction('company'); setBatchModalVisible(true); }}
             >
-              <Ionicons name="people-outline" size={14} color="#fff" />
-              <Text style={styles.batchBarBtnText}>{t('reservesScreen.sections.company')}</Text>
+              <Ionicons name="people-outline" size={compactBatch ? 20 : 16} color="#fff" />
+              {!compactBatch && <Text style={styles.batchBarBtnText}>{t('reservesScreen.sections.company')}</Text>}
             </TouchableOpacity>
             <TouchableOpacity
+              accessibilityRole="button" accessibilityLabel={t('reservesScreen.batch.deadline')}
               style={styles.batchBarBtn}
               onPress={() => { setBatchAction('deadline'); setBatchModalVisible(true); }}
             >
-              <Ionicons name="calendar-outline" size={14} color="#fff" />
-              <Text style={styles.batchBarBtnText}>{t('reservesScreen.batch.deadline')}</Text>
+              <Ionicons name="calendar-outline" size={compactBatch ? 20 : 16} color="#fff" />
+              {!compactBatch && <Text style={styles.batchBarBtnText}>{t('reservesScreen.batch.deadline')}</Text>}
             </TouchableOpacity>
             {permissions.canDelete && (
               <TouchableOpacity
+                accessibilityRole="button" accessibilityLabel={t('common.delete')}
                 style={[styles.batchBarBtn, styles.batchBarBtnDelete]}
                 onPress={() => {
                   if (selectedIds.size === 0) return;
@@ -2249,15 +2250,44 @@ export default function ReservesScreen() {
                   );
                 }}
               >
-              <Ionicons name="trash-outline" size={14} color="#fff" />
-                <Text style={styles.batchBarBtnText}>{t('common.delete')}</Text>
+                <Ionicons name="trash-outline" size={compactBatch ? 20 : 16} color="#fff" />
+                {!compactBatch && <Text style={styles.batchBarBtnText}>{t('common.delete')}</Text>}
               </TouchableOpacity>
             )}
-          </ScrollView>
+          </View>
         </View>
       )}
 
-      {!isWideScreen && chantierReserves.length > 0 && createButton}
+      <Modal visible={statusMenuOpen} transparent animationType="slide" onRequestClose={() => setStatusMenuOpen(false)}>
+        <View style={[styles.modalOverlay, sheetInsets]}>
+          <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={() => setStatusMenuOpen(false)} />
+          <View accessibilityViewIsModal style={[styles.bottomSheet, { paddingBottom: sheetBottom }]}>
+            <View style={styles.statusMenuHeader}>
+              <Text style={styles.sheetTitle} accessibilityRole="header">{t('reservesScreen.sections.status')}</Text>
+              <TouchableOpacity style={styles.checkTarget} accessibilityRole="button"
+                accessibilityLabel={t('common.close')} onPress={() => setStatusMenuOpen(false)}>
+                <Ionicons name="close" size={20} color={C.textSub} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView style={{ flexGrow: 0 }} keyboardShouldPersistTaps="handled">
+              {statusFilters.map(item => {
+                const active = !showArchived && !showTrash && statusFilter === item.key;
+                return (
+                  <TouchableOpacity key={item.key}
+                    style={[styles.sheetItem, active && styles.statusSelected]}
+                    onPress={() => { applyAdvancedStatusFilter(item.key); setStatusMenuOpen(false); }}
+                    accessibilityRole="button" accessibilityState={{ selected: active }}>
+                    <Text style={[styles.sheetItemText, { flexShrink: 1 }, active && styles.sheetItemTextActive]}>
+                      {item.label}{item.key === 'overdue' && overdueCount > 0 ? ` (${overdueCount})` : ''}
+                    </Text>
+                    {active && <Ionicons name="checkmark" size={20} color={C.primary} />}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       <Modal visible={actionsModalVisible} transparent animationType="slide" onRequestClose={() => setActionsModalVisible(false)}>
         <TouchableOpacity style={[styles.modalOverlay, sheetInsets]} activeOpacity={1} onPress={() => setActionsModalVisible(false)}>
@@ -3299,8 +3329,8 @@ export default function ReservesScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: C.bg },
-  toolbar: { flexGrow: 0, maxHeight: '54%', backgroundColor: C.surface },
   header: {
+    flexShrink: 0,
     paddingLeft: 16,
     paddingRight: 16,
     paddingBottom: 4,
@@ -3327,7 +3357,7 @@ const styles = StyleSheet.create({
     top: -5,
     right: -5,
     minWidth: 17,
-    height: 17,
+    minHeight: 17,
     borderRadius: 9,
     paddingHorizontal: 4,
     backgroundColor: '#F59E0B',
@@ -3346,13 +3376,18 @@ const styles = StyleSheet.create({
   },
   selectBarCancelBtn: { width: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface2, borderRadius: 12 },
   selectBarBtnText: { textAlign: 'center', fontSize: 12, fontFamily: 'Inter_500Medium', color: C.primary },
+  controls: { gap: 6, paddingBottom: 4 },
+  inlineControls: { flexDirection: 'row', alignItems: 'center' },
+  inlineSearch: { flex: 1, minWidth: 0 },
+  inlineTools: { flex: 1.25, minWidth: 0 },
+  scrollTools: { marginBottom: 10 },
   searchWrap: {
     flexDirection: 'row', alignItems: 'center', gap: 8,
     backgroundColor: C.surface2, borderRadius: 8, paddingHorizontal: 10,
-    marginBottom: 6, paddingRight: 0, borderWidth: 1, borderColor: C.border,
+    paddingRight: 0, borderWidth: 1, borderColor: C.border,
   },
-  searchInput: { flex: 1, minHeight: 48, fontSize: 13, fontFamily: 'Inter_400Regular', color: C.text, paddingVertical: 0 },
-  toolRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
+  searchInput: { flex: 1, minWidth: 0, minHeight: 48, fontSize: 13, fontFamily: 'Inter_400Regular', color: C.text, paddingVertical: 0 },
+  toolRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   kindRow: { flexDirection: 'row', marginBottom: 4, paddingBottom: 2 },
   kindChip: {
     paddingHorizontal: 12, paddingVertical: 5, borderRadius: 16, flexDirection: 'row', alignItems: 'center', gap: 4,
@@ -3363,23 +3398,21 @@ const styles = StyleSheet.create({
   kindChipObs: { backgroundColor: '#0EA5E915', borderColor: '#0EA5E9' },
   kindChipText: { fontSize: 12, fontFamily: 'Inter_500Medium', color: C.textSub },
   kindChipTextActive: { color: '#fff' },
-  filterScrollContainer: { flex: 1, minHeight: 48, alignSelf: 'stretch' },
-  filterChip: { minHeight: 48,
-    paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, flexDirection: 'row', alignItems: 'center', gap: 4,
-    backgroundColor: C.surface2, marginRight: 6, borderWidth: 1, borderColor: C.border,
+  statusTrigger: {
+    flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    gap: 4, paddingHorizontal: 10, paddingVertical: 6, minHeight: 48, borderRadius: 12, backgroundColor: C.primary,
   },
-  filterChipActive: { backgroundColor: C.primary, borderColor: C.primary },
-  filterChipOverdue: { backgroundColor: C.open, borderColor: C.open },
-  filterText: { fontSize: 12, fontFamily: 'Inter_500Medium', color: C.textSub },
-  filterTextActive: { color: '#fff' },
-  filterTextOverdue: { color: '#fff' },
+  statusOverdue: { backgroundColor: C.open },
+  statusTriggerText: { flexShrink: 1, fontSize: 13, fontFamily: 'Inter_600SemiBold', color: '#fff' },
+  statusMenuHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  statusSelected: { backgroundColor: C.primaryBg, borderRadius: 10, paddingHorizontal: 10 },
   toolBtn: {
     width: 48, height: 48, borderRadius: 12, backgroundColor: C.surface2,
     alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: C.border,
   },
   toolBtnActive: { borderColor: C.primary, backgroundColor: C.primaryBg },
   filterBadge: {
-    position: 'absolute', top: -4, right: -4, width: 14, height: 14, borderRadius: 7,
+    position: 'absolute', top: -4, right: -4, minWidth: 16, minHeight: 16, paddingHorizontal: 3, borderRadius: 10,
     backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center',
   },
   filterBadgeText: { fontSize: 9, fontFamily: 'Inter_700Bold', color: '#fff' },
@@ -3419,7 +3452,7 @@ const styles = StyleSheet.create({
     backgroundColor: C.surface, alignItems: 'center', justifyContent: 'center',
   },
   checkboxChecked: { backgroundColor: C.primary, borderColor: C.primary },
-  list: { padding: 16, paddingBottom: 96 },
+  list: { padding: 16 },
   empty: { alignItems: 'center', paddingTop: 60, gap: 10 },
   emptyIcon: {
     width: 72, height: 72, borderRadius: 36, backgroundColor: C.primaryBg,
@@ -3462,13 +3495,10 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: C.border,
   },
   batchBar: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0, right: 0,
+    flexShrink: 0,
     backgroundColor: C.primary,
     flexDirection: 'row', alignItems: 'center',
-    paddingLeft: 12, paddingRight: 4, paddingVertical: 6, gap: 8,
-    paddingBottom: 6,
+    paddingHorizontal: 6, paddingVertical: 6, gap: 4,
     ...Platform.select({
       web: { boxShadow: '0px -4px 16px rgba(0,48,130,0.25)' } as any,
       default: { shadowColor: '#003082', shadowOffset: { width: 0, height: -4 }, shadowOpacity: 0.25, shadowRadius: 10, elevation: 10 },
@@ -3478,15 +3508,13 @@ const styles = StyleSheet.create({
     fontSize: 13, fontFamily: 'Inter_700Bold', color: '#fff',
     minWidth: 22, textAlign: 'center',
     backgroundColor: 'rgba(255,255,255,0.18)',
-    paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999,
+    paddingHorizontal: 5, paddingVertical: 4, borderRadius: 999,
     overflow: 'hidden',
   },
-  batchBarScroll: {
-    flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 12,
-  },
-  batchBarBtn: { minHeight: 48,
-    flexDirection: 'row', alignItems: 'center', gap: 4,
-    backgroundColor: 'rgba(255,255,255,0.20)', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8,
+  batchActions: { flex: 1, flexDirection: 'row', gap: 4 },
+  batchBarBtn: { flexGrow: 1, minHeight: 48,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4,
+    backgroundColor: 'rgba(255,255,255,0.20)', paddingHorizontal: 6, paddingVertical: 6, borderRadius: 8,
   },
   batchBarBtnDelete: { backgroundColor: 'rgba(220,38,38,0.40)' },
   batchBarBtnText: { fontSize: 11, fontFamily: 'Inter_600SemiBold', color: '#fff' },
@@ -3686,7 +3714,7 @@ const styles = StyleSheet.create({
 
   splitRow: { flex: 1, flexDirection: 'row' },
   splitList: { width: '42%', minWidth: 280, maxWidth: 420, borderRightWidth: 1, borderRightColor: C.border },
-  listNarrow: { padding: 10, paddingBottom: 96 },
+  listNarrow: { padding: 10 },
   splitDetail: { flex: 1, backgroundColor: C.bg },
   detailContent: { padding: 20, paddingBottom: 48, maxWidth: 600, alignSelf: 'center', width: '100%' },
   detailHeader: { marginBottom: 16 },
@@ -3768,15 +3796,18 @@ const styles = StyleSheet.create({
     flex: 1, fontSize: 11, fontFamily: 'Inter_400Regular', color: '#92400E',
   },
 
-  archiveBanner: { minHeight: 48,
+  archiveActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  archiveBanner: { minHeight: 48, flexGrow: 1, flexBasis: 128, flexShrink: 1,
     flexDirection: 'row', alignItems: 'center', gap: 8,
-    backgroundColor: '#F3F4F6', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 6,
+    backgroundColor: '#F3F4F6', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 6,
     marginBottom: 6, borderWidth: 1, borderColor: '#D1D5DB',
   },
   archiveBannerActive: {
+    flexBasis: '100%',
     backgroundColor: '#E5E7EB', borderColor: '#9CA3AF',
   },
   trashBannerActive: {
+    flexBasis: '100%',
     backgroundColor: '#FFFBEB', borderColor: '#D97706',
   },
   archiveBannerText: {
@@ -3792,7 +3823,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4,
   },
   progressLabel: {
-    fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textSub,
+    flexShrink: 1, fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textSub,
   },
   progressPct: {
     fontSize: 13, fontFamily: 'Inter_700Bold',
@@ -3827,12 +3858,12 @@ const styles = StyleSheet.create({
     color: C.text,
   },
   workflowSummaryChips: {
-    flexDirection: 'row',
+    flexDirection: 'row', flexWrap: 'wrap',
     alignItems: 'center',
     gap: 6,
     paddingRight: 2,
   },
-  workflowSummaryChip: { minHeight: 48,
+  workflowSummaryChip: { minHeight: 48, maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
@@ -3844,7 +3875,7 @@ const styles = StyleSheet.create({
     backgroundColor: C.surface,
   },
   workflowSummaryChipText: {
-    fontSize: 11,
+    flexShrink: 1, fontSize: 11,
     fontFamily: 'Inter_700Bold',
   },
   workflowSummaryMore: { minHeight: 48, justifyContent: 'center',

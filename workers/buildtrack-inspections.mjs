@@ -507,7 +507,13 @@ function parseCompletion(completion, clip, photosOnly, panels, speech, limit) {
 // The copilot has a separate, bounded JSON contract. It never uses the MEDIA
 // binding, receives a URL to fetch, calls tools, or decides what to persist.
 const copilotTasks = {
-  summary: 'Give a short site briefing. Lead with the most urgent documented issue. Separate overdue, pending verification and upcoming actions. Use supplied totals as-is.',
+  summary: [
+    'Write a practical briefing for the site manager to use today. Begin with a one or two sentence diagnosis grounded in the main issue, its location or a meaningful concentration of work. Do not recite the dashboard or ask what to summarize.',
+    'Then write 3 to 5 short sections as relevant. A blank line separates sections. In each section use a plain heading on its own line followed by concrete facts and recommended next actions. Aim for 130 to 220 words if supported. Use less for sparse data.',
+    'Cover critical issues and overdue work, the most affected contractors, checks before closing, recent visit changes and upcoming deadlines or planned visits where known. Tie each priority to a numbered issue or named task and a specific follow-up. Say what needs confirmation. Never invent an assignment, date, progress rate, reason, trend or completed action.',
+    'Never write the internal source index n in prose. Only use issue numbers explicitly present in labels. Identify tasks by their title only. Write all figures and quantities in digits. For dates use a numeric day with the local month name, for example 14 juin. Summarize progress using the supplied percentages. Prefer plain language, avoid alarmist conclusions and empty statements. Never assume a deadline is the date of the next visit.',
+    'Stats cover the full visible site. The numbered sources are examples only. Use exact supplied totals. Verification is part of open issues and excluded from overdue. Company counts cover only uniquely assigned work, excluding verification. Never add overlapping groups. A future deadline is not a delay. A due date is not a scheduled intervention. Preserve distinctions between issues, tasks and visits.',
+  ].join(' '),
   dictate: 'Transform one dictated site observation into one editable punch-list draft. Respect negations and corrections. Resolve only explicit deadlines, using today for relative dates. Ask for clarification if there are distinct issues or insufficient evidence.',
   photo: 'Inspect the photograph for one clearly visible, specific issue. Describe the visible cue and what a person should verify. No fabricated fault, trade, cause or prescription. If unclear, request a better angle and leave found false.',
   visit: 'Draft a site visit report. Use the selected visit, its notes and linked records only. Give a brief overview, observations, agreed actions, owners and deadlines when documented, then open questions. Never invent attendance, decisions or dates.',

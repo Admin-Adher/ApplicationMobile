@@ -30,10 +30,11 @@ export function SmartAction({ lang, task, onClick, compact, label, disabled }: {
   lang: Lang; task: Task; onClick: () => void; compact?: boolean; label?: string; disabled?: boolean;
 }) {
   const title = label || local(lang, toolNames[task]);
+  const notice = task === 'summary' ? translate(lang)('summaryNotice') : '';
   return <button type="button" className={styles.smart} data-bt-i18n-skip="true" data-icon={compact || undefined}
-    data-task={task} title={title} aria-label={title} disabled={disabled}
+    data-task={task} title={title} aria-label={notice ? title + ' · ' + notice : title} disabled={disabled}
     onClick={e => { e.stopPropagation(); onClick(); }}>
-    <ActionIcon task={task} />{!compact && title}
+    <ActionIcon task={task} />{!compact && (notice ? <span>{title}<small className={styles.notice}>{notice}</small></span> : title)}
   </button>;
 }
 

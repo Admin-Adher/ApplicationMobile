@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Catalog, Choice, Draft, Input, Lang, Result, Source, Task } from '../../../../lib/copilot/contracts';
+import { loadSummary, summaryInput, type SummaryReport } from '../../../../lib/copilot/summary';
 import { callCopilot, preparePhoto } from './client';
 import { errorLabel, hints, local, toolNames, translate, type Label } from './copy';
 import {
@@ -38,7 +39,7 @@ export default function ContextAction(props: Props) {
   const form = forms[scope] ?? initial();
   // Reopen a new snapshot when these read-only site views are requested again.
   useEffect(() => {
-    if (!open && (task === 'summary' || task === 'delays' || task === 'duplicates')) {
+    if (!open && (task === 'delays' || task === 'duplicates')) {
       setForms(previous => {
         if (!previous[scope]?.result) return previous;
         return { ...previous, [scope]:{...previous[scope],result:undefined} };
@@ -51,7 +52,28 @@ export default function ContextAction(props: Props) {
     const previous = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     node.showModal();
-    return () => { node.close(); document.body.style.overflow = previous; };
+    // Android Chrome and iOS can resize just the visual viewport for the keyboard.
+    const viewport = window.visualViewport;
+    const position = () => {
+      if (!viewport) return;
+      const input = node.querySelector<HTMLElement>('textarea:focus, input:focus');
+      const reduced = viewport.height + 70 < window.innerHeight && viewport.scale === 1;
+      node.toggleAttribute('data-keyboard', reduced);
+      node.style.setProperty('--visible-height', viewport.height + 'px');
+      node.style.setProperty('--visible-top', viewport.offsetTop + 'px');
+      if (reduced && input) requestAnimationFrame(() => {
+        if (input === document.activeElement) input.scrollIntoView({ block: 'nearest' });
+      });
+    };
+    position();
+    viewport?.addEventListener('resize', position);
+    viewport?.addEventListener('scroll', position);
+    return () => {
+      viewport?.removeEventListener('resize', position);
+      viewport?.removeEventListener('scroll', position);
+      node.close();
+      document.body.style.overflow = previous;
+    };
   },[open]);
 
   function update(change: (f: Form) => Form) {
@@ -93,9 +115,40 @@ export default function ContextAction(props: Props) {
       {open && (!project ? <div className={styles.pick}>
         <h3>{t('chooseSite')}</h3>
         {projects.map(p => <button key={p.id} type="button" onClick={() => onSelect(p.id)}>{p.label}<span>→</span></button>)}
-      </div> : <Panel {...props} onDraft={apply} key={scope} form={form} update={update} clear={() => setForms({})} />)}
+      </div> : task === 'summary' ? <SiteSummary key={scope} {...props} project={project.label} form={form} />
+        : <Panel {...props} onDraft={apply} key={scope} form={form} update={update} clear={() => setForms({})} />)}
     </dialog>,document.body,
   );
+}
+
+function SiteSummary({ userId, projectId, project, lang, form, onNavigate, onClose }: Props & { project: string; form: Form }) {
+  const [report, setReport] = useState<SummaryReport>();
+  const [error, setError] = useState<Label>();
+  const [revision, setRevision] = useState(0);
+  const t = translate(lang);
+  useEffect(() => {
+    setReport(undefined);
+    setError(undefined);
+    return loadSummary(
+      control => callCopilot<SummaryReport>(userId, summaryInput(projectId, lang), control.signal),
+      setReport, reason => setError(errorLabel(reason)),
+    );
+  }, [userId, projectId, lang, revision]);
+  return <div className={styles.main}>
+    <div key={revision} className={styles.scroll} aria-live="polite">
+      {report ? <ResultCard lang={lang} result={report} task="summary" canExport={!!report.canExport}
+        project={report.siteName || project} form={form} patch={() => undefined}
+        onSource={source => { if (!onNavigate(source)) setError('stale'); }} /> :
+        !error && <div className={styles.summaryWait} role="status">{t('summaryWait')}</div>}
+      {error && <div role="alert" className={styles.error}>{t(error)}</div>}
+    </div>
+    <footer className={styles.footer}>
+      {(report || error) && <button type="button" onClick={() => setRevision(n => n + 1)}>
+        {t(report ? 'summaryRefresh' : 'retry')}
+      </button>}
+      <button type="button" className={styles.primary} onClick={onClose}>{t('close')}</button>
+    </footer>
+  </div>;
 }
 
 function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, evidence, readPhoto,
@@ -419,10 +472,10 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
       {busy ? <><span role="status">{t('pending')}</span><button type="button" onClick={cancel}>{t('stop')}</button></> :
         review ? <>
           <button type="button" onClick={() => {
-            if (input && (task === 'summary' || task === 'delays')) { run(input); return; }
+            if (input && task === 'delays') { run(input); return; }
             if (hasEdits && !window.confirm(t('replace'))) return;
             setEditRequest(true); setError(undefined); if (container.current) container.current.scrollTop = 0;
-          }}>{t(task === 'summary' || task === 'delays' ? 'repeat' : 'change')}</button>
+          }}>{t(task === 'delays' ? 'repeat' : 'change')}</button>
           {answer.draft && catalog.canCreate ? <button className={styles.primary} type="button"
             disabled={!selectedKeys.length && (!photo || photo.attached) && !confirmed}
             onClick={() => {
