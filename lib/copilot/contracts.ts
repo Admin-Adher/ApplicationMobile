@@ -23,6 +23,7 @@ export type Catalog = {
 export type Input = {
   projectId: string; lang: Lang; task: Task | 'catalog';
   question?: string;
+  analysis?: import('./plan-intelligence').PlanAnalysis;
   conversation?: import('./conversations').ConversationAction;
   // The server resolves this reference again within the authorized project.
   focus?: { kind: SourceKind; id: string };
@@ -43,6 +44,7 @@ export type Input = {
   today?: string;
 };
 export type Result = {
+  reliability?: 'anchored'|'review'|'ambiguous'; evidence?: {label:string; x:number; y:number}[];
   text: string; sources: Source[]; draft?: Draft;
   // Percentages of the source image, before fitting it into the preview.
   marker?: { x: number; y: number };

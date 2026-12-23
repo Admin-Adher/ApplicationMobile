@@ -6,7 +6,9 @@ import { siteBrief } from './copilot-summary';
 import { check, civilDay } from './copilot-input';
 import { type ModelResult, ModelError, runModel } from './copilot-model';
 import type { Row, Snapshot } from './copilot-data';
-import { planEvidence, type PlanSource } from './copilot-plan';
+import { ground,spatial } from './copilot-spatial';
+import type { PlanMemory } from '../../lib/copilot/plan-intelligence';
+import { previewPins,planEvidence, type PlanSource } from './copilot-plan';
 
 type Evidence = {
   sources:PlanSource[]; extra:Record<string,unknown>; fallback?:string; prefix?:string;
@@ -229,12 +231,14 @@ export function packEvidence(data:Evidence,today:string,site:string) {
   return {content:JSON.stringify(context),partial:context.partial};
 }
 
-export async function answer(admin:SupabaseClient, input:Input, d:Snapshot, enabled:boolean): Promise<Result> {
+export async function answer(admin:SupabaseClient, input:Input, d:Snapshot, enabled:boolean,memory:PlanMemory={version:0,revisions:[]}): Promise<Result> {
   const {task,lang}=input;
   check(task!=='catalog');
   const today=input.today || new Date().toISOString().slice(0,10);
   const data=related(d,input,today);
-  const packed=packEvidence(data,today,d.site.name);
+  const page=task==='plan'&&input.analysis?spatial(input,memory,input.pageCount===1?previewPins(d.reserves,input.planId!).planPins:[]):undefined;
+  const packed=packEvidence(page?{...data,extra:{...data.extra,...page.geometry},
+    sources:data.sources.map(s=>s.kind==='plan'&&page.excerpt?{...s,detail:page.excerpt}:s)}:data,today,d.site.name);
   const t=(fr:string,en:string,es:string)=>say(lang,fr,en,es);
   const prefix=data.prefix ? data.prefix+'\n\n' : '';
   const limited=packed.partial ? t('Les sources affichées sont une sélection.','A selection of records is shown.','Se muestra una selección.') : '';
@@ -283,6 +287,7 @@ export async function answer(admin:SupabaseClient, input:Input, d:Snapshot, enab
   // Saved pins already have exact coordinates. Do not cover them with an
   // approximate generated point when the question concerns existing issues.
   const marker=data.registeredIssues ? undefined : model.marker;
-  return {text:prefix+text,mode:'model',draft,priorities:data.priorities,stats:data.stats,marker,verdict:model.verdict,sources,remaining:model.remaining,limit:model.limit,warning:warning()};
+  const result:Result={text:prefix+text,mode:'model',draft,priorities:data.priorities,stats:data.stats,marker,verdict:model.verdict,sources,remaining:model.remaining,limit:model.limit,warning:warning()};
+  return page?ground(input,page,result,data.registeredIssues):result;
 }
 export { catalog };

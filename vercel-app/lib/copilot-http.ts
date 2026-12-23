@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { authenticateRequest, enforcePrivateMediaClient } from './server-auth';
 import { checkRateLimit } from './rateLimit';
-import { CopilotError, readCopilotBody, check } from './copilot-input';
+import { cachedAnswer,planMemory } from './copilot-memory';
+import { CopilotError, readCopilotBody, readPlanReview, check } from './copilot-input';
 import { modelConfigured, ModelError, readBudget, runModel } from './copilot-model';
 import { answer, catalog } from './copilot-engine';
 import { converse } from './copilot-conversations';
@@ -11,13 +12,22 @@ const headers = {'Cache-Control':'private, no-store', 'X-Content-Type-Options':'
 const codes = { MISSING:404, CONFLICT:409, SESSION:401, FORBIDDEN:403, INVALID:400, UNAVAILABLE:503, LIMIT:429, RATE:429, INPUT:422,
   TOO_LARGE:413, MODEL:502, NETWORK:503 };
 
-export async function copilotRequest(request:Request,fileOnly=false) {
+export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=false) {
   try {
     const auth = await authenticateRequest(request,undefined,{reportUnavailable:true});
     check(auth,'SESSION');
     const gate = await enforcePrivateMediaClient(request,auth.supabase);
     check(gate.allowed,gate.status===503?'UNAVAILABLE':'FORBIDDEN');
     check(checkRateLimit('copilot:'+auth.authority.userId,45,60000).allowed,'RATE');
+    if(memoryOnly){
+      const {scope:selection,change}=await readPlanReview(request);
+      const input={...selection,task:'plan' as const};
+      const scope=await openScope(auth,input);
+      if(change)check(scope.canCreate,'FORBIDDEN');
+      await resolveFile(auth,scope,input);
+      check(!request.signal.aborted,'NETWORK');
+      return NextResponse.json(await planMemory(auth,scope.org,selection,change),{headers});
+    }
     const input=await readCopilotBody(request,fileOnly);
     const scope=await openScope(auth,input);
     if (fileOnly) return NextResponse.json(await resolveFile(auth,scope,input),{headers});
@@ -53,6 +63,15 @@ export async function copilotRequest(request:Request,fileOnly=false) {
         canExport:scope.canExport,...budget},{headers});
     }
     check(!request.signal.aborted,'NETWORK');
+    if(input.task==='plan'&&input.analysis&&input.assetId&&input.planId&&input.page){
+      check(enabled,'UNAVAILABLE');
+      const memory=await planMemory(auth,scope.org,{projectId:scope.projectId,lang:input.lang,
+        planId:input.planId,assetId:input.assetId,page:input.page});
+      check(!request.signal.aborted,'NETWORK');
+      const result=await cachedAnswer([scope.org,auth.authority.userId,input,d,memory.version,memory.metersPerWidth],
+        ()=>answer(auth.supabase,input,d,enabled,memory));
+      return NextResponse.json(result,{headers});
+    }
     const result=await answer(auth.supabase,input,d,enabled);
     // A summary needs no full catalogue of records to render or to check export rights.
     if (input.task==='summary') return NextResponse.json({...result,

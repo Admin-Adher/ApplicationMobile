@@ -3,7 +3,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Catalog, Lang, PlanPin, Result, Source } from '../../../../lib/copilot/contracts';
 import { highlightsPin, pinLabels, pinsForPage, pinSize } from '../../../../lib/copilot/planPinView';
-import { callCopilot, loadPlanDocument } from './client';
+import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligence';
+import { usePlanTools } from '../../../../lib/copilot/usePlanTools';
+import { callCopilot, loadPlanDocument, requestPlanMemory } from './client';
+import { Comparison, Evidence, Explorer, planLabels } from './PlanExplorer';
+import { moveDraft, pagePosition, type DraftFeature } from './plan-layer';
 import { canRun, makeInput, type Form } from './model';
 import { errorLabel, translate, type Label } from './copy';
 import type { PlanDocument, PlanPreview } from './read-file';
@@ -30,6 +34,8 @@ const icons = {
   zoom: 'M17 17l5 5M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM8 11h6m-3-3v6',
   eye: 'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 0-6 0 3 3 0 1 0 6 0',
   hidden: 'M3 3l18 18M6 6Q3 9 2 12q6 9 14 6M10 5q6-2 12 7l-3 4M10 10q-2 5 4 4',
+  layers: 'M12 3 2 8l10 5 10-5ZM2 12l10 5 10-5M2 16l10 5 10-5',
+  compare: 'M12 2v20M9 5H3v14h6m6-14h6v14h-6',
   close: 'M6 6l12 12M6 18 18 6',
 };
 function Icon({name}: {name: keyof typeof icons}) {
@@ -37,13 +43,16 @@ function Icon({name}: {name: keyof typeof icons}) {
     strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={icons[name]}/></svg>;
 }
 
-function Drawing({ preview, title, zoom, marker, caption, items, current, focusPin, labels, locked }: {
+function Drawing({ preview, title, zoom, marker, caption, items, current, focusPin, labels, locked, feature, place, placeLabel }: {
+  feature?: PlanFeature; place?: (point:Point) => void; placeLabel?:string;
   preview: PlanPreview; title: string; zoom: number; marker: Result['marker']; caption: string;
   items: PlanPin[]; current?: PlanPin; focusPin(pin: PlanPin): void; labels: ReturnType<typeof pinLabels>; locked: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
   const [dimensions, setDimensions] = useState<{width:number;height:number}>();
+  const previous = useRef<{zoom:number; dimensions?:typeof dimensions} | null>(null);
+  const placing = !!place;
   const size = pinSize((dimensions?.width ?? 0)*zoom, (dimensions?.height ?? 0)*zoom, zoom > 1);
   useLayoutEffect(() => {
     const area = box.current!;
@@ -61,20 +70,43 @@ function Drawing({ preview, title, zoom, marker, caption, items, current, focusP
   },[preview]);
   useLayoutEffect(() => {
     const area = box.current!;
+    // Keep a zoomed page still while placing consecutive vertices.
+    if (placing && previous.current?.zoom === zoom && previous.current.dimensions === dimensions) return;
+    previous.current = {zoom, dimensions};
     // Measure the actual image, not its scrollable container or labels.
-    const target = current ?? marker;
+    const target = current ?? feature ?? marker;
     const img = image.current!.getBoundingClientRect(), frame = area.getBoundingClientRect();
     area.scrollLeft += img.left - frame.left + img.width * (target?.x ?? 50)/100 - area.clientWidth/2;
     area.scrollTop += img.top - frame.top + img.height * (target?.y ?? 50)/100 - area.clientHeight/2;
-  },[dimensions,zoom,marker,current]);
+  },[dimensions,zoom,marker,current,feature?.x,feature?.y,placing]);
   return <div ref={box} className={styles.viewport} role="region" aria-label={title} tabIndex={zoom > 1 ? 0 : -1}>
     <div className={styles.page} style={dimensions ? {width: dimensions.width * zoom, height: dimensions.height * zoom} : {visibility:'hidden'}}>
       {/* The temporary data URL is already a downscaled, authorized JPEG. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img ref={image} src={preview.image} alt={title}/>
+      {!!feature?.polygon?.length && <svg className={styles.contour} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        <polyline vectorEffect="non-scaling-stroke" strokeWidth="3" stroke="#0851ba" strokeLinejoin="round"
+          points={[...feature.polygon,...(feature.kind === 'room' ? [feature.polygon[0]] : [])].map(p => p.x+','+p.y).join(' ')}
+          fill={feature.kind === 'room' ? '#1f7bd630' : 'none'}/>
+      </svg>}
+      {feature && <span className={styles.target} style={{left:feature.x+'%',top:feature.y+'%'}} aria-hidden="true"/>}
+      {place && <button className={styles.place} type="button" aria-label={placeLabel} disabled={locked}
+        onClick={event => {
+          const imageBox = image.current!.getBoundingClientRect();
+          const point = event.detail ? pagePosition(imageBox,event.clientX,event.clientY) : {x:feature?.x ?? 50,y:feature?.y ?? 50};
+          if (point) place(point);
+        }}
+        onKeyDown={event => {
+          if (!['ArrowLeft','ArrowUp','ArrowRight','ArrowDown'].includes(event.key)) return;
+          event.preventDefault();
+          const step = event.shiftKey ? 1 : .1;
+          const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
+          const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
+          place({x:(feature?.x ?? 50)+dx,y:(feature?.y ?? 50)+dy});
+        }}/>}
       {items.map(pin => <button key={pin.number} type="button" className={styles.issue}
         aria-label={labels.label(pin)} title={labels.label(pin)} aria-pressed={current?.number === pin.number}
-        disabled={locked} data-closed={pin.status === 'closed'} onClick={() => focusPin(pin)}
+        disabled={locked || !!place} data-closed={pin.status === 'closed'} onClick={() => focusPin(pin)}
         style={{left:pin.x + '%', top:pin.y + '%', minHeight:size, minWidth:size, fontSize: Math.min(14,Math.round(size/2)+1)}}>{pin.number}</button>)}
       {marker && <span className={styles.pin} data-highlight={highlightsPin(marker,items)}
         style={{left: marker.x + '%', top: marker.y + '%'}}>
@@ -107,6 +139,28 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const preview = loaded?.page === page ? loaded : undefined;
   const layer = useMemo(() => pinsForPage(preview,page,count), [preview,page,count]);
   const labels = pinLabels(lang);
+  const words = planLabels(lang);
+  const [mode,setMode] = useState<'questions'|'explore'|'compare'>('questions');
+  const [target,setTarget] = useState<PlanFeature>();
+  const [draft,setDraft] = useState<DraftFeature>();
+  const scope = useMemo(() => preview && {planId,projectId,page,assetId:preview.assetId,lang}, [preview,planId,projectId,page,lang]);
+  const request = useMemo(() => requestPlanMemory(userId),[userId]);
+  const tools = usePlanTools(scope,preview?.analysis,layer.items,request);
+  const inspecting = mode !== 'questions';
+  const alternatives = catalog.plans.filter(item => item.id !== planId);
+  const feature = draft ? (draft.placed || draft.feature.polygon?.length ? draft.feature : undefined) : target;
+  function showFeature(value?:PlanFeature) {
+    setSelected(undefined);
+    setTarget(value);
+    setZoom(value ? 2 : 1);
+    if (outputRef.current) outputRef.current.scrollTop = 0;
+  }
+  function navigate(next:typeof mode) {
+    setMode(next);
+    setDraft(undefined);
+    showFeature();
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }
   const current = layer.items.find(pin => pin.number === selected);
   const note = [layer.closed && labels.closed(layer.closed), layer.partial && labels.partial, layer.unpaged && labels.unpaged].filter(Boolean).join(' ');
   const answer = preview && form.planAnswer?.assetId === preview.assetId && form.planAnswer.page === page
@@ -114,7 +168,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const proposed = answer?.result.marker;
   const marker = proposed && [proposed.x,proposed.y].every(n => Number.isFinite(n) && n >= 0 && n <= 100) ? proposed : undefined;
   const allowed = canRun('plan', catalog);
-  const locked = busy || listening;
+  const locked = busy || listening || (tools.busy && tools.ready);
   const ready = preview && !locked && allowed;
   const tooLong = form.question.trim().length > 4000;
 
@@ -154,6 +208,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   }, [form.question,expanded,busy]);
 
   function changePage(next: number) {
+    navigate('questions');
     setSelected(undefined);
     setLoaded(undefined);
     setFailure(undefined);
@@ -180,8 +235,9 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
     const input = makeInput('plan',{...form,question},projectId,lang,catalog);
     if (!input || !input.question) return;
     const submitted = input.question;
-    if (!window.confirm(t('planConfirm') + '\n\n' + t('page') + ' ' + page + ' · ' + submitted)) return;
+    if (!window.confirm(t('planConfirm') + '\n' + words.consent + '\n\n' + t('page') + ' ' + page + ' · ' + submitted)) return;
     if (expanded) toggleExpanded(false);
+    navigate('questions');
     inputRef.current?.blur();
     void perform(async control => {
       const result = await callCopilot<Result>(userId,input,control.signal,undefined,preview);
@@ -203,15 +259,18 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   }
   const planName = catalog.plans.find(item => item.id === planId)?.label;
   const title = [planName, t('page') + ' ' + page].join(' · ');
-  return <div className={styles.reader} data-plan-expanded={expanded} onKeyDown={event => {
-    if (expanded && event.key === 'Escape') { event.preventDefault(); toggleExpanded(false); }
+  return <div className={styles.reader} data-plan-expanded={expanded} data-inspecting={inspecting} onKeyDown={event => {
+    if (event.key !== 'Escape') return;
+    if (expanded) { event.preventDefault(); toggleExpanded(false); }
+    else if (inspecting) { event.preventDefault(); if (!locked) navigate('questions'); }
   }}>
     <div className={styles.body} ref={bodyRef}>
       <section className={styles.viewer} aria-label={title} data-layer={!!layer.items.length || !!note}
         data-note={!!note} data-details={!!current}
         data-shift-page={marker && marker.x < 52 && marker.y < 42}
         data-shift-zoom={marker && marker.x > 60 && marker.y > 60}>
-        {preview ? <Drawing preview={preview} title={title} zoom={zoom} marker={marker}
+        {preview ? <Drawing preview={preview} title={title} zoom={zoom} marker={inspecting || feature ? undefined : marker}
+          feature={current ? undefined : feature} place={draft && !locked ? point => setDraft(moveDraft(draft,point)) : undefined} placeLabel={words.place}
           items={hidden ? [] : layer.items} current={current} focusPin={focusPin} labels={labels} locked={locked}
           caption={answer?.question === t('planEntry') ? t('planDoor') : t('planPin')}/> :
           failure ? <div className={styles.failure}>
@@ -222,7 +281,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
           </div> : <div role="status">{t('loading')}</div>}
         {count > 0 && <div className={styles.layerTools}>
         <select className={styles.picker} aria-label={t('page')} value={page}
-          disabled={locked || (count === 1 && page === 1)} onChange={event => changePage(Number(event.target.value))}>
+          disabled={locked || !!draft || (count === 1 && page === 1)} onChange={event => changePage(Number(event.target.value))}>
           {page > count && <option value={page} disabled>{t('page')} {page}</option>}
           {Array.from({ length:count },(_,i) => <option key={i} value={i+1}>{t('page')} {i+1}</option>)}
         </select>
@@ -231,7 +290,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
             aria-pressed={!hidden} disabled={locked} onClick={() => {setSelected(undefined); setHidden(!hidden);}}>
             <Icon name={hidden ? 'hidden' : 'eye'}/>
           </button>
-          <select aria-label={labels.list} value={current?.number ?? ''} disabled={locked}
+          <select aria-label={labels.list} value={current?.number ?? ''} disabled={locked || !!draft}
             onChange={event => {
               const pin = layer.items.find(item => item.number === Number(event.target.value));
               if (pin) focusPin(pin);
@@ -252,27 +311,50 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
           <button type="button" aria-label={labels.close} onClick={() => setSelected(undefined)}><Icon name="close"/></button>
         </div>}
         {(preview || expanded) && <div className={styles.controls}>
-          {expanded && <>
+          {(expanded || inspecting) && <>
             <button type="button" aria-label={t('zoomOut')} disabled={zoom <= 1} onClick={() => setZoom(zoom/2)}>−</button>
             <button type="button" title={t('fit')} aria-label={t('fit')} onClick={() => setZoom(1)}>{zoom*100}%</button>
             <button type="button" aria-label={t('zoom')} disabled={zoom >= 8} onClick={() => setZoom(zoom*2)}>+</button>
           </>}
           <button type="button" ref={expandRef} aria-expanded={expanded} disabled={locked}
-            aria-label={t(expanded ? 'planShrink':'planExpand')} onClick={() => toggleExpanded(!expanded)}>
+            aria-label={t(expanded ? 'planShrink':'planExpand')} onClick={() => toggleExpanded(!expanded, inspecting ? zoom : 1)}>
             <Icon name={expanded ? 'shrink':'expand'}/>
           </button>
         </div>}
       </section>
-      <div className={styles.panel} ref={outputRef} tabIndex={-1} aria-live="polite">
+      <div className={styles.panel} ref={outputRef} tabIndex={-1} aria-live={inspecting ? 'off' : 'polite'}>
+        {inspecting && preview && scope ? <>
+          <div className={styles.toolHeader}>
+            <button type="button" disabled={locked} onClick={() => navigate('questions')}>‹ {t('back')}</button>
+            <strong>{mode === 'compare' ? words.compare : words.elements}</strong>
+          </div>
+          {mode === 'explore' ?
+            <Explorer lang={lang} tools={tools} writable={catalog.canCreate} pins={layer.items} focusPin={focusPin}
+              partial={preview.analysis?.partial} target={target} show={showFeature} draft={draft} edit={setDraft}
+              ask={ready ? ask : undefined} /> :
+            <Comparison userId={userId} scope={scope} request={request} alternatives={alternatives} tools={tools}
+              partial={preview.analysis?.partial} highlight={showFeature} onDenied={onDenied}
+              render={(other,caption,point,scale) => <Drawing preview={other} title={caption} zoom={scale}
+                marker={undefined} caption="" items={[]} focusPin={focusPin} labels={labels} locked feature={point}/>}/>}
+        </> : <>
+        {preview && <div className={styles.toolbar}>
+          <button type="button" disabled={locked} onClick={() => navigate('explore')}>
+            <Icon name="layers"/>{words.elements} · {tools.features.length}
+          </button>
+          {!!alternatives.length && <button type="button" disabled={locked} onClick={() => navigate('compare')}>
+            <Icon name="compare"/>{words.compare}
+          </button>}
+        </div>}
         {answer ? <>
           <h3>{answer.question}</h3>
+          <Evidence result={answer.result} lang={lang} disabled={locked} locate={item => {setTarget(item); toggleExpanded(true,4);}}/>
           <ResultCard lang={lang} result={answer.result} task="plan" form={form} patch={patch}
             canExport={catalog.canExport} project={catalog.project}
             onSource={source => { if (!locked) onSource(source); }}
             planTools={marker && <button className={styles.locate} type="button" disabled={locked}
-              onClick={() => toggleExpanded(true, 4)}><Icon name="zoom"/>{t('planZoom')}</button>}/>
+              onClick={() => {setTarget(undefined); toggleExpanded(true, 4);}}><Icon name="zoom"/>{t('planZoom')}</button>}/>
           <button type="button" className={styles.reset} disabled={locked}
-            onClick={() => { patch({planAnswer:undefined}); setError(); }}>{t('planPresets')}</button>
+            onClick={() => { setTarget(undefined); patch({planAnswer:undefined}); setError(); }}>{t('planPresets')}</button>
         </> : <>
           <button className={styles.explain} type="button" disabled={!ready} onClick={() => ask(t('planExplain'))}>
             <Icon name="spark"/>{t('planExplain')}
@@ -287,6 +369,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
             onClick={() => ask(labels.clusters)}>
             <Icon name="zoom"/><span>{labels.clusters}</span><Icon name="arrow"/>
           </button>}
+        </>}
         </>}
       </div>
     </div>

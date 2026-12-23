@@ -1,0 +1,140 @@
+import type { Input,Result,PlanPin } from '../../lib/copilot/contracts';
+import { locate,type PlanMemory,type Point,type PlanFeature } from '../../lib/copilot/plan-intelligence';
+import { fold,terms,relevance } from '../../lib/copilot/retrieval';
+import { say } from './copilot-evidence';
+
+const groups=[
+  'salle de bains|salle de bain|bathroom|bano|sdb','reception|recepcion','vestibule|vestibulo|lobby',
+  'douche|ducha|shower','exterieur|outdoor|exterior','interieur|indoor|interior',
+  'principal|master|main|principal','piscine|piscina|pool','cuisine|kitchen|cocina',
+  'chambre|habitacion|bedroom|dormitorio','dressing|closet|vestidor','couloir|corridor|pasillo',
+  'gaine|duct|conducto','mur|wall|muro|pared','maçonnerie|mamposteria|masonry',
+  'plafond|cielo|ceiling','incendie|incendio|fire|fuego','coupe feu|fire rated|cortafuego',
+  'eau|water|agua','electrique|electrico|electrical','drainage|drenaje','prise|outlet|tomacorriente',
+  'urinoir|urinal|mingitorio|orinal','wc|inodoro|toilet','grille|grille|rejilla','surface|area|superficie',
+  'equipement|equipo|equipment','ventilation|ventilacion','climatisation|hvac|acondicionado',
+  'debit|airflow|caudal','detection|detector','legende|legend|leyenda',
+].map(g=>g.split('|').map(fold));
+const has=(text:string,word:string)=>!!word&&(' '+text+' ').includes(' '+word+' ');
+function expand(question:string){
+  return [question,...groups.filter(g=>g.some(w=>has(question,w))).flat()].join(' ');
+}
+const round=(n:number)=>Math.round(n*100)/100;
+const xy=(p:Point)=>({x:p.x,y:p.y});
+const labelPoint=(f:PlanFeature)=>({...xy(f),label:f.label});
+
+export function spatial(input:Input,memory:PlanMemory,pins:PlanPin[]){
+  const a=input.analysis!;
+  const q=fold(input.question||''),expanded=expand(q),query=terms(expanded).slice(0,60);
+  const items=locate(a,memory,pins);
+  const refs=new Set(q.match(/\b\d+[a-z]?\b/g)||[]);
+  const isBubble=/\b(bulles?|callouts?|burbujas?|circulos?|globos?)\b/.test(q);
+  const count=/\b(combien|nombre|compter|how many|count|cuant[oa]s|cantidad)\b/.test(q);
+  const position=/\b(ou|where|donde|localise|localiser|locate|ubica|place|placer|montre|show|situe|marca|point|position|pointe|indique moi)\b/.test(q);
+  const indexed=items.map(f=>({f,key:fold(f.label),rank:relevance(query,f.label)}));
+  const symbols=items.filter(f=>f.kind==='symbol'&&refs.has(f.label));
+  let targets:PlanFeature[]=[];
+  if(isBubble)targets=symbols;
+  else if(position){
+    const choices=indexed.filter(({f,key})=>key.length>1&&f.kind!=='symbol'&&(
+      has(expanded,key)||(f.kind==='room'&&has(expanded,key.replace(/ [a-z]?\d+([ ]\d+)?$/,''))) ||
+      (f.kind==='network' && has(expanded,key.split(' ').pop()!) && /[a-z]$/.test(key))
+    ));
+    const rank=({key,f}:typeof indexed[number])=>
+      (has(q,key)?8:0)+(f.kind==='network'&&/\b(gaine|duct|conducto)\b/.test(expanded)?10:0)
+      +(has(q,key.replace(/ [a-z]?\d+([ ]\d+)?$/,''))?2:0);
+    const top=Math.max(...choices.map(rank));
+    targets=choices.filter(t=>rank(t)===top).map(c=>c.f);
+    if(targets.length>1 && /\b(sous|below|debajo)\b/.test(q)){
+      const anchors=choices.filter(c=>c.f.kind==='room'&&has(q,c.key));
+      const below=targets.filter(t=>anchors.some(({f})=>t.y>f.y&&t.y-f.y<15&&Math.abs(t.x-f.x)<4));
+      if(below.length)targets=below;
+    }
+  }
+  // Corrections supersede old OCR coordinates for subsequent searches.
+  const changed=new Set(memory.revisions.filter(r=>r.action==='correct'||r.action==='reject').map(r=>r.feature.id));
+  const obsolete=a.features.filter(f=>changed.has(f.id));
+  const lines=a.lines.filter(([x,y])=>!obsolete.some(f=>Math.abs(x-f.x)<.09&&Math.abs(y-f.y)<.09));
+  const scores=lines.map(([, ,t])=>{
+    const key=fold(t);
+    const typed=key.length>1&&has(expanded,key);
+    return relevance(query,t)+(typed?8:0)+(refs.has(key)?6:0);
+  });
+  // Single-letter note identifiers are normally stop words. Retain the
+  // paragraph following an explicit reference, not a matching grid axis.
+  const letters=[...q.matchAll(/\b(?:notes?|notas?) (?:generales? )?([a-z])\b/g)].map(m=>m[1]);
+  const paragraphs:string[]=[];
+  if(letters.length)lines.forEach(([x,y,t],i)=>{
+    const start=t.match(/^([A-Za-z])\s*[.)-]\s*(.+)$/);
+    if(!start||start[2].length<5||!/[A-Za-z]{3}/.test(start[2])||!letters.includes(fold(start[1])))return;
+    scores[i]+=25;
+    const block=[t];
+    for(const [u,v,str] of lines.slice(i+1,i+5)){
+      if(Math.abs(x-u)>15||v<y||v-y>6||str.length<4||/^[a-z0-9]{1,4}\s*[.)-]/i.test(str))break;
+      block.push(str);
+    }
+    paragraphs.push(block.join(' '));
+  });
+  const weights=scores.slice();
+  const anchors=scores.map((s,i)=>({s,i})).filter(t=>t.s>0).sort((a,b)=>b.s-a.s).slice(0,40);
+  // A note number often lives in its own PDF text object. Keep both the
+  // adjacent objects and their physical neighbours, including stacked units.
+  for(const {s,i} of anchors){
+    const [x,y]=lines[i];
+    for(let j=0;j<lines.length;j++){
+      const [u,v]=lines[j],d=Math.hypot(u-x,(v-y)*a.height/a.width);
+      const note=refs.has(fold(lines[i][2]))&&u>x&&u-x<24&&Math.abs(y-v)<.18&&lines[j][2].length>12;
+      if(note||d<3||Math.abs(i-j)<=4)weights[j]=Math.max(weights[j],note?s+5:s/(1+Math.min(d,Math.abs(i-j))*.6));
+    }
+  }
+  const picked=new Set<number>();
+  const rendered=lines.map(([x,y,t])=>'['+round(x)+','+round(y)+'] '+t);
+  let length=0;
+  for(const {i} of weights.map((score,i)=>({score,i})).sort((a,b)=>b.score-a.score)){
+    const size=rendered[i].length+1;
+    if(length+size>5600)continue;
+    picked.add(i);length+=size;
+  }
+  const excerpt=rendered.filter((_,i)=>picked.has(i)).join('\n');
+  const summary=indexed.filter(({f,rank})=>f.confirmed||f.pins.length||rank>0||f.area||f.length)
+    .sort((a,b)=>Number(!!b.f.confirmed)-Number(!!a.f.confirmed)||b.rank-a.rank).slice(0,22)
+    .map(({f})=>({kind:f.kind,label:f.label,x:round(f.x),y:round(f.y),reviewed:f.confirmed,
+      room:f.room,issuesInContour:f.pins.length?f.pins.slice(0,50):undefined,
+      approxAreaM2:f.area?round(f.area):undefined,approxLengthM:f.length?round(f.length):undefined}));
+  const tally:Record<string,number>={};
+  if(isBubble)for(const f of symbols)tally[f.label]=(tally[f.label]||0)+1;
+  const geometry={coordinateKey:'[x,y] = printed centre in % from top left, never a dimension. Link text by spatial proximity and note ID. Reviewed features supersede OCR. Contours and measured quantities are estimates.',
+    referencedNoteParagraphs:paragraphs.length?paragraphs.slice(0,3):undefined,
+    selectedPageFeatures:summary,verifiedCalloutsExcludingLegend:Object.keys(tally).length?tally:undefined,
+    incompleteIndex:!!a.partial,selectedExcerpts:picked.size<lines.length};
+  return {excerpt,geometry,targets,position,count,isBubble,tally,partial:a.partial};
+}
+
+export function ground(input:Input,s:ReturnType<typeof spatial>,result:Result,issues?:boolean):Result {
+  const {lang}=input;
+  const t=(fr:string,en:string,es:string)=>say(lang,fr,en,es);
+  const r={...result,marker:undefined,reliability:'review'} as Result;
+  const warnings=[r.warning];
+  // Where a legend uses hours, make requested units explicit without
+  // reporting a rating the drawing did not give.
+  if(/\b(minutos?|minutes?)\b/.test(fold(input.question||''))){
+    r.text=r.text.replace(/\b(\d{1,2})(?:\s*\/\s*(\d{1,2}))?\s*(hr|hrs|hours?|heures?|horas?)\b/gi,
+      (match,n,den)=>Number(den)===0?match:match+' ('+round(Number(n)*60/Number(den||1))+' min)');
+  }
+  if(s.partial)warnings.push(t('Index partiel. Vérifiez le dessin.','Partial index. Check the drawing.','Índice parcial. Revise el dibujo.'));
+  if(!issues && s.targets.length){
+    r.evidence=s.targets.slice(0,50).map(labelPoint);
+    if(s.count&&s.isBubble){
+      const tally=Object.entries(s.tally).map(([label,n])=>label+' × '+n).join(', ');
+      r.text=t('Bulles repérées','Detected callouts','Burbujas localizadas')+' · '+tally+'\n\n'+r.text;
+      if(!s.partial)r.reliability='anchored';
+    }else if(s.position && !s.count){
+      if(s.targets.length===1){r.marker=xy(s.targets[0]);r.reliability='anchored';}
+      else r.reliability='ambiguous';
+    }
+  }
+  if(!issues&&s.position&&!s.targets.length){
+    warnings.push(t('Aucun repère unique vérifiable.','No verifiable unique location.','No hay una ubicación única verificable.'));
+  }
+  return {...r,warning:warnings.filter(Boolean).join(' ')||undefined};
+}

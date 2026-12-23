@@ -11,7 +11,7 @@ export type ReaderHandle = {
 };
 type Job = {
   id: string; target: string; script: string;
-  finish: (error?:string, part?:Pick<Input,'pages'|'images'|'pageCount'>) => void;
+  finish: (error?:string, part?:Pick<Input,'pages'|'images'|'pageCount'|'analysis'>) => void;
 };
 
 export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
@@ -57,7 +57,8 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
           else {
             // Only the native reader needs the layer. Do not send it to the WebView.
             if (task === 'plan') onLayer?.({planPins:data.planPins, planPinsPartial:data.planPinsPartial});
-            resolve({...input, assetId:data.assetId, images:part.images, pages:part.pages, pageCount:part.pageCount});
+            resolve({...input, assetId:data.assetId, images:part.images, pages:part.pages, pageCount:part.pageCount,
+              analysis:task === 'plan' ? part.analysis : undefined});
           }
         };
         pending.current = {id, target, script, finish};
@@ -85,7 +86,7 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
           const {url,data} = event.nativeEvent;
           if (pending.current !== job || (url !== job.target && url !== new URL(job.target).origin + '/' && url !== new URL(job.target).origin)) return;
           if (data === 'ready') { view.current?.injectJavaScript(job.script); return; }
-          if (data.length > 1_600_000) { job.finish('TOO_LARGE'); return; }
+          if (data.length > 1_700_000) { job.finish('TOO_LARGE'); return; }
           try {
             const message = JSON.parse(data);
             if (message.id === job.id) job.finish(message.code, message.part);

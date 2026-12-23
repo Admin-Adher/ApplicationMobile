@@ -1,13 +1,29 @@
 'use client';
 import type { Input } from '../../../../lib/copilot/contracts';
+import { extractPlan } from '../../../../lib/copilot/plan-extract';
+import type { PlanAnalysis } from '../../../../lib/copilot/plan-intelligence';
 import type { PlanPinLayer } from '../../../../lib/copilot/planPinView';
 import { passages, type PageText } from '../../../../lib/copilot/retrieval';
 import { createDedicatedPdfLoadingTask } from '../plan-reserve-workspace/pdfjs-client';
 
 // The legacy bundle also supports Android WebViews without Map.getOrInsertComputed.
 const workerSrc = new URL('pdfjs-dist/legacy/build/pdf.worker.min.mjs', import.meta.url).toString();
+// PDF.js uses its JBIG2 decoder for CCITT fax layers too (e.g. scanned
+// schedules embedded in CAD sheets). Each asset has a hashed build URL,
+// so the worker cannot derive it from a single wasmUrl directory.
+class LocalPdfData {
+  async fetch({kind,filename}:{kind:string;filename:string}) {
+    const url = kind !== 'wasmUrl' ? undefined :
+      filename === 'jbig2.wasm' ? new URL('pdfjs-dist/wasm/jbig2.wasm', import.meta.url) :
+      filename === 'openjpeg.wasm' ? new URL('pdfjs-dist/wasm/openjpeg.wasm', import.meta.url) : undefined;
+    if (!url) throw Error('Unsupported PDF asset');
+    const response = await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'});
+    if (!response.ok) throw Error('UNAVAILABLE');
+    return new Uint8Array(await response.arrayBuffer());
+  }
+}
 const MAX_FILE = 48 * 1024 * 1024;
-type FilePart = Pick<Input, 'images' | 'pages' | 'pageCount'>;
+type FilePart = Pick<Input, 'images' | 'pages' | 'pageCount' | 'analysis'>;
 
 export async function requestFile(input: Input, headers: Record<string, string>, signal?: AbortSignal) {
   const { projectId, task, documentId, planId, lang } = input;
@@ -83,7 +99,10 @@ async function readBlob(file: Blob, options: {
         signal?.throwIfAborted();
         const {canvas, ctx} = canvasFor(img.width, img.height);
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        return {images:[jpeg(canvas)], pageCount:1};
+        const analysis: PlanAnalysis | undefined = plan
+          ? {width:img.width,height:img.height,lines:[],features:[],partial:true}
+          : undefined;
+        return {images:[jpeg(canvas)], pageCount:1, analysis};
       } finally { img.close(); }
     }
     if (!plan && file.size <= 2_000_000 && head && !/[\x00-\x08\x0E-\x1F\uFFFD]/.test(head)) {
@@ -98,6 +117,7 @@ async function readBlob(file: Blob, options: {
   pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
   signal?.throwIfAborted();
   const session = createDedicatedPdfLoadingTask(pdfjs, { data: new Uint8Array(await file.arrayBuffer()),
+    BinaryDataFactory:LocalPdfData, useWorkerFetch:false,
     isEvalSupported:false, enableXfa:false, maxImageSize: 64_000_000, canvasMaxAreaInBytes: 16_000_000 });
   const close = () => { void session.destroy().catch(() => {}); };
   signal?.addEventListener('abort', close, {once:true});
@@ -108,6 +128,7 @@ async function readBlob(file: Blob, options: {
     if (page > pdf.numPages) throw Error('INPUT');
     const pages: PageText[] = [];
     let image: string | undefined;
+    let analysis: PlanAnalysis | undefined;
     const indexes = new Set([page]);
     if (!plan) for (let n = 1; n <= Math.min(80, pdf.numPages); n++) indexes.add(n);
     for (const index of indexes) {
@@ -127,11 +148,28 @@ async function readBlob(file: Blob, options: {
             canvas.width = canvas.height = 0;
             throw Error('INPUT');
           }
+          if (plan) {
+            // Operator extraction is optional. Even an unsupported CAD path
+            // must leave the page, its text and visual analysis usable.
+            // The render already owns a large display list. Release it
+            // before decoding paths, and skip that pass on scans without
+            // numeric tags (both PDF.js operations have separate caches).
+            const numeric = items.some((item:{str?:string})=>/^\s*\d{1,4}\s*$/.test(item.str||''));
+            p.cleanup();
+            const ops = numeric ? await p.getOperatorList({annotationMode:0}).catch(()=>undefined)
+              : {fnArray:[],argsArray:[]};
+            signal?.throwIfAborted();
+            try {
+              analysis = extractPlan(base, items, ops, {pixels,width:canvas.width,height:canvas.height});
+            } catch {
+              analysis = extractPlan(base, items);
+            }
+          }
           image = jpeg(canvas);
         }
       } finally { p.cleanup(); }
     }
-    return { pages: options.selectedPageText ? pages : passages(pages,question,page), images: image ? [image] : [], pageCount:pdf.numPages };
+    return { pages: options.selectedPageText ? pages : passages(pages,question,page), images: image ? [image] : [], pageCount:pdf.numPages, analysis };
   } finally {
     signal?.removeEventListener('abort', close);
     await session.destroy().catch(() => {});
@@ -147,6 +185,7 @@ export async function prepareCopilotFile(input: Input, headers: Record<string, s
 
 export type PlanPreview = PlanPinLayer & {
   page: number; image: string; assetId: string;
+  analysis?: PlanAnalysis;
   prepare: (request: Input) => Input;
 };
 
@@ -157,13 +196,13 @@ export async function openPlan(input: Input, headers: Record<string,string>, sig
   if (!assetId) throw Error('INPUT');
   const file = await download(url, signal);
   return async (page: number, signal: AbortSignal, onCount: (count: number) => void): Promise<PlanPreview> => {
-    const {images, pages, pageCount} = await readBlob(file, {page, question:'', plan:true, selectedPageText:true, onCount}, signal);
+    const {images, pages, pageCount, analysis} = await readBlob(file, {page, question:'', plan:true, selectedPageText:true, onCount}, signal);
     const image = images?.[0];
     if (!image || !pageCount) throw Error('INPUT');
-    return { page, image, assetId, planPins, planPinsPartial, prepare(request) {
+    return { page, image, assetId, analysis, planPins, planPinsPartial, prepare(request) {
       if (request.task !== 'plan' || request.planId !== input.planId || request.projectId !== input.projectId ||
           request.page !== page || request.lang !== input.lang) throw Error('INPUT');
-      return { ...request, assetId, pageCount, images:[image], pages:passages(pages || [], request.question || '', page) };
+      return { ...request, assetId, pageCount, analysis, images:[image], pages:passages(pages || [], request.question || '', page) };
     }};
   };
 }

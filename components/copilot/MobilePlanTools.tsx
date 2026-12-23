@@ -1,0 +1,337 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, FlatList, Image, Keyboard, ScrollView, Text, TextInput, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { randomUUID } from 'expo-crypto';
+import { C } from '../../constants/colors';
+import type { Choice, Lang, PlanPin } from '../../lib/copilot/contracts';
+import { planMemoryRequest, previewPlanPage } from '../../lib/copilot/mobileService';
+import { comparePlans, featureName, type FeatureKind, type LocatedFeature, type PlanFeature, type PlanReview, type Point } from '../../lib/copilot/plan-intelligence';
+import { usePlanTools } from '../../lib/copilot/usePlanTools';
+import { pinLabels, pinsForPage } from '../../lib/copilot/planPinView';
+import type { ReaderHandle } from './CopilotReader';
+import { Action, Options, s } from './MobileControls';
+import { PageChooser, PlanDrawing } from './MobilePlanPreview';
+import type { MobileCopy } from './mobileCopy';
+
+export function planLabels(lang: Lang) {
+  const t = (fr: string, en: string, es: string) => lang === 'es' ? es : lang === 'en' ? en : fr;
+  return {
+    explore: t('Explorer et comparer', 'Explore and compare', 'Explorar y comparar'),
+    anchored: t('Sources localisées sur le plan', 'Sources located on the plan', 'Fuentes localizadas en el plano'),
+    ambiguous: t('Plusieurs réponses possibles', 'Multiple possible matches', 'Varias coincidencias posibles'),
+    review: t('Réponse à vérifier', 'Check this answer', 'Respuesta por verificar'),
+    elements: t('Éléments', 'Elements', 'Elementos'),
+    compare: t('Comparer', 'Compare', 'Comparar'),
+    common: t('En commun', 'In common', 'En común'),
+    removed: t('Uniquement sur A', 'Only on A', 'Solo en A'),
+    added: t('Uniquement sur B', 'Only on B', 'Solo en B'),
+    moved: t('Position différente', 'Different position', 'Posición distinta'),
+    compareHint: t('Comparaison des éléments repérés, en coordonnées relatives. Vérifiez le cadrage et l’échelle.',
+      'Compares detected items in relative coordinates. Check framing and scale.',
+      'Compara elementos detectados en coordenadas relativas. Revise el encuadre y la escala.'),
+    none: t('Aucun élément repéré automatiquement sur cette page.', 'No items detected on this page.', 'Sin elementos detectados en esta página.'),
+    partial: t('Lecture partielle de la page.', 'Partial page analysis.', 'Lectura parcial de la página.'),
+    calibrated: t('Mesures estimées selon l’étalonnage du plan.', 'Measurements estimated from plan calibration.', 'Medidas estimadas según la calibración del plano.'),
+    scale: t('Étalonnez le plan dans le suivi de travaux pour obtenir les mesures.', 'Calibrate the plan in work tracking for measurements.', 'Calibre el plano en el seguimiento de obra para obtener las medidas.'),
+    add: t('Ajouter', 'Add', 'Añadir'),
+    undo: t('Annuler la dernière modification', 'Undo last change', 'Deshacer el último cambio'),
+    all: t('Tous', 'All', 'Todos'),
+    valid: t('Validé', 'Confirmed', 'Validado'),
+    confirm: t('Valider', 'Confirm', 'Validar'),
+    correct: t('Corriger', 'Correct', 'Corregir'),
+    reject: t('Ignorer', 'Ignore', 'Ignorar'),
+    label: t('Nom de l’élément', 'Element name', 'Nombre del elemento'),
+    ask: t('Expliquer cet élément', 'Explain this element', 'Explicar este elemento'),
+    trace: t('Tracer sur le plan', 'Draw on plan', 'Trazar en el plano'),
+    points: t('points', 'points', 'puntos'),
+    point: t('Poser le point', 'Place point', 'Colocar punto'),
+    undoPoint: t('Retirer le dernier point', 'Remove last point', 'Quitar el último punto'),
+    finish: t('Terminer le tracé', 'Finish path', 'Finalizar trazado'),
+    position: t('Placer sur le plan', 'Place on plan', 'Colocar en el plano'),
+    guide: t('Déplacez le plan sous le viseur', 'Move the plan under the crosshair', 'Mueva el plano bajo la mira'),
+    apply: t('Choisir cette position', 'Use this position', 'Usar esta posición'),
+    save: t('Enregistrer', 'Save', 'Guardar'),
+    shared: t('Les corrections sont partagées avec le chantier et utilisées pour les prochaines réponses.',
+      'Corrections are shared with the project and used in future answers.',
+      'Las correcciones se comparten con el proyecto y se usan en las próximas respuestas.'),
+    conflict: t('Cette page a changé. Rechargez les éléments.', 'This page changed. Reload the elements.', 'Esta página cambió. Vuelva a cargar los elementos.'),
+    saved: t('Modification enregistrée', 'Change saved', 'Cambio guardado'),
+  };
+}
+
+export type PlanToolActions = { back(): void };
+type Preview = Awaited<ReturnType<typeof previewPlanPage>>;
+type Props = {
+  actions: React.Ref<PlanToolActions>; reader: React.RefObject<ReaderHandle | null>;
+  preview: Preview; plans: Choice[]; projectId: string; owner: string; lang: Lang; copy: MobileCopy;
+  pins: PlanPin[]; canEdit: boolean; exit(): void; focusPin(pin: PlanPin): void;
+  ask?(question: string): void; onDenied(code: string): void; onChanged(): void;
+};
+const kinds: FeatureKind[] = ['room', 'equipment', 'network', 'symbol', 'note', 'label'];
+const noop = () => {};
+const fold = (str: string) => str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const empty: PlanFeature = { id: 'undo', label: '—', kind: 'label', x: 50, y: 50 };
+
+function usePageTools({ owner, projectId, lang }: Props, page?: Preview) {
+  const scope = useMemo(() => page && ({ projectId, lang, page: page.page, planId: page.planId, assetId: page.assetId }),
+    [page, projectId, lang]);
+  const pins = useMemo(() => page ? pinsForPage(page.layer, page.page, page.pageCount).items : [], [page]);
+  const request = useMemo(() => planMemoryRequest(owner), [owner]);
+  return usePlanTools(scope, page?.analysis, pins, request);
+}
+
+// A comparison uses only the authorized file preview and its saved reviews.
+export function MobilePlanTools(props: Props) {
+  const { preview, plans, lang, copy, pins, owner, projectId, reader, canEdit } = props;
+  const labels = planLabels(lang), pinText = pinLabels(lang);
+  const { width, height } = useWindowDimensions();
+  const tools = usePageTools(props, preview);
+  const [picked, setPicked] = useState('');
+  const [draft, setDraft] = useState<PlanFeature>();
+  const [placed, setPlaced] = useState(false);
+  const [trace, setTrace] = useState<Point[]>();
+  const [map, setMap] = useState(false);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<FeatureKind>();
+  const [saved, setSaved] = useState(false);
+  const [comparing, setComparing] = useState(false);
+  const [other, setOther] = useState<{ planId: string; page: number }>();
+  const [second, setSecond] = useState<Preview>();
+  const [failure, setFailure] = useState('');
+  const [pages, setPages] = useState(false);
+  const [focus, setFocus] = useState<{ page: Preview; feature: PlanFeature }>();
+  const right = usePageTools(props, second);
+  const selected = tools.features.find(f => f.id === picked);
+  const feature = draft ?? selected;
+  const min = feature?.kind === 'room' ? 3 : 2;
+  const locked = !tools.ready || tools.busy || !!tools.error;
+  const options = plans.filter(p => p.id !== preview.planId);
+  const diff = useMemo(() => second && comparePlans(tools.features, right.features), [tools.features, right.features, second]);
+  const denied = React.useRef(props.onDenied);
+  denied.current = props.onDenied;
+
+  useEffect(() => {
+    if (!other) return;
+    const controller = new AbortController();
+    previewPlanPage(owner, { projectId, lang, ...other }, controller, reader.current?.prepare).then(result => {
+      if (!controller.signal.aborted) setSecond(result);
+    }, reason => {
+      if (controller.signal.aborted) return;
+      const code = reason instanceof Error ? reason.message : 'NETWORK';
+      if (code === 'SESSION' || code === 'FORBIDDEN') denied.current(code);
+      else setFailure(copy.errors[code] || copy.errors.INPUT);
+    });
+    return () => controller.abort();
+  }, [other, owner, projectId, lang, reader, copy]);
+
+  function compare(value?: typeof other) {
+    setOther(value);
+    setSecond(undefined);
+    setPages(false);
+    setFailure('');
+  }
+  function back() {
+    Keyboard.dismiss();
+    if (focus) setFocus(undefined);
+    else if (pages) setPages(false);
+    else if (other) compare();
+    else if (comparing) setComparing(false);
+    else if (map) { setMap(false); setTrace(undefined); }
+    else if (draft) setDraft(undefined);
+    else if (picked) setPicked('');
+    else props.exit();
+  }
+  React.useImperativeHandle(props.actions, () => ({ back }));
+
+  async function save(action: PlanReview['action']) {
+    if (locked || !canEdit) return;
+    const source = action === 'undo' ? empty : feature;
+    if (!source) return;
+    const { id, kind, label, x, y, polygon } = source;
+    if (!await tools.save({ action, feature: { id, label: label.trim(), kind, x, y, polygon } })) return;
+    props.onChanged();
+    setPicked('');
+    setDraft(undefined);
+    setMap(false);
+    setSaved(true);
+    if (action === 'add' || action === 'correct') { setQuery(''); setFilter(undefined); }
+  }
+  function description(f: LocatedFeature) {
+    const format = (n: number) => n.toLocaleString(lang, { maximumFractionDigits: 2 });
+    return [featureName(f.kind, lang), f.room, f.confirmed && labels.valid,
+      f.area != null && '≈ ' + format(f.area) + ' m²', f.length != null && '≈ ' + format(f.length) + ' m',
+      !!f.pins.length && pinText.count(f.pins.length)].filter(Boolean).join(' · ');
+  }
+  function header(title: string) {
+    return <View style={[s.wrap, { paddingHorizontal: 10, paddingVertical: 3 }]}>
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.back} style={s.action} onPress={back}>
+        <Ionicons name="arrow-back" size={20} color={C.primary} />
+      </TouchableOpacity>
+      <Text style={[s.strong, s.grow]} numberOfLines={2} accessibilityRole="header">{title}</Text>
+    </View>;
+  }
+  function status(api: typeof tools) {
+    if (api.error) return <>
+      <Text style={s.warning} accessibilityRole="alert">{api.error === 'CONFLICT' ? labels.conflict : copy.errors[api.error] || copy.errors.NETWORK}</Text>
+      <Action icon="reload" title={copy.retry} onPress={() => {
+        setDraft(undefined); setPicked(''); api.reload();
+      }} />
+    </>;
+    return (!api.ready || api.busy) && <ActivityIndicator color={C.primary} />;
+  }
+  function drawing(page: Preview, item: PlanFeature, full: boolean, placing = false) {
+    return <PlanDrawing key={page.planId + ':' + item.id + (full ? ':zoom' : '')} uri={page.images[0]} page={page.page}
+      marker={item} label={item.label} feature={item} count={page.pageCount} copy={copy} hidden
+      layer={pinsForPage(undefined, page.page, page.pageCount)} labels={pinText}
+      focusPin={noop} closePin={noop} canAsk={false} toggle={noop} list={noop} ask={noop} locked={false}
+      select={noop} onLoad={noop} onError={() => setFailure(copy.errors.INPUT)}
+      expanded={full ? 'marker' : undefined} expand={() => setMap(true)}
+      locator={placing ? { title: trace ? labels.point : labels.apply,
+        trace: trace && { points: trace, undo: labels.undoPoint, finish: labels.finish,
+          ready: trace.length >= min,
+          remove: () => setTrace(trace.slice(0, -1)),
+          done() {
+            const center = trace.reduce((p, v) => ({ x: p.x + v.x / trace.length, y: p.y + v.y / trace.length }), { x: 0, y: 0 });
+            setDraft({ ...item, ...center, polygon: trace });
+            setPlaced(true);
+            setTrace(undefined);
+            setMap(false);
+          },
+        },
+        apply(point) {
+          if (trace) { setTrace([...trace, point]); return; }
+          setDraft({ ...item, ...point, polygon: undefined });
+          setPlaced(true);
+          setMap(false);
+        },
+      } : undefined} />;
+  }
+  function chips(active: FeatureKind | undefined, change: (value: FeatureKind) => void, editing = false) {
+    return <View style={s.wrap}>
+      {!editing && <Action title={labels.all} icon="apps-outline" primary={!active} onPress={() => setFilter(undefined)} />}
+      {kinds.map(kind => {
+        const total = tools.features.filter(f => f.kind === kind).length;
+        if (!editing && !total) return null;
+        return <TouchableOpacity key={kind} accessibilityRole="button" accessibilityState={{ selected: active === kind }}
+          style={[s.action, active === kind && s.primary]} onPress={() => change(kind)}>
+          <Text style={[s.strong, active === kind && s.white]}>
+            {featureName(kind, lang)}{editing ? '' : ' · ' + total}
+          </Text>
+        </TouchableOpacity>;
+      })}
+    </View>;
+  }
+
+  if (focus) return <>{header(focus.feature.label)}{drawing(focus.page, focus.feature, true)}</>;
+  if (pages && second) return <PageChooser copy={copy} page={second.page} count={second.pageCount}
+    choose={page => page === second.page ? setPages(false) : compare({ planId: second.planId, page })} />;
+  if (comparing && !other) return <>{header(labels.compare)}
+    <Options copy={copy} options={options} selected="" pick={planId => { Keyboard.dismiss(); compare({ planId, page: 1 }); }} />
+  </>;
+  if (other) {
+    const view = (letter: string, page: Preview) => <View style={width >= 630 ? s.grow : undefined}>
+      <Text style={s.strong}>{letter} · {plans.find(p => p.id === page.planId)?.label} · {copy.page} {page.page}</Text>
+      <Image source={{ uri: page.images[0] }} resizeMode="contain" style={{ width: '100%', height: 170 }} />
+    </View>;
+    const locate = (page: Preview, item: PlanFeature, prefix: string) => <TouchableOpacity accessibilityRole="button"
+      style={[s.item, s.border]} key={prefix + item.id} onPress={() => setFocus({ page, feature: item })}>
+      <Ionicons name="locate-outline" size={20} color={C.primary} />
+      <Text style={[s.strong, s.grow]}>{prefix} · {item.label}</Text>
+    </TouchableOpacity>;
+    return <>{header(labels.compare)}
+      <ScrollView contentContainerStyle={[s.centered, { gap: 10 }]}>
+        {failure ? <><Text style={s.warning}>{failure}</Text>
+          <Action icon="reload" title={copy.retry} onPress={() => compare({ ...other })} /></> :
+          !second || !diff ? <ActivityIndicator color={C.primary} /> : <>
+            <View style={width >= 630 && { flexDirection: 'row', gap: 8 }}>{view('A', preview)}{view('B', second)}</View>
+            {second.pageCount > 1 && <Action title={'B · ' + copy.plan.select} icon="documents-outline" onPress={() => setPages(true)} />}
+            <Text style={s.sub}>{labels.compareHint}</Text>
+            {status(tools)}{status(right)}
+            {(preview.analysis?.partial || second.analysis?.partial) && <Text style={s.warning}>{labels.partial}</Text>}
+            {(!tools.features.length || !right.features.length) ? <Text style={s.warning}>{labels.none}</Text> : <>
+              <Text style={s.heading}>{labels.common} · {diff.common}</Text>
+              <Text style={s.strong}>{labels.moved} · {diff.moved.length}</Text>
+              {diff.moved.map(({ from, to }) => <View key={from.id}>{locate(preview, from, 'A')}{locate(second, to, 'B')}</View>)}
+              <Text style={s.strong}>{labels.removed} · {diff.removed.length}</Text>
+              {diff.removed.map(item => locate(preview, item, 'A'))}
+              <Text style={s.strong}>{labels.added} · {diff.added.length}</Text>
+              {diff.added.map(item => locate(second, item, 'B'))}
+            </>}
+          </>}
+      </ScrollView>
+    </>;
+  }
+
+  if (feature && map) return <>{header(trace ? labels.guide + ' · ' + trace.length +
+    (trace.length < min ? ' / ' + min : '') + ' ' + labels.points : draft ? labels.guide : feature.label)}{drawing(preview, feature, true, !!draft)}</>;
+  if (feature) return <>{header(draft ? (selected ? labels.correct : labels.add) : feature.label)}
+    <ScrollView key={draft ? 'edit' : 'detail'} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.centered, { gap: 10 }]}>
+      <View style={{ height: Math.max(130, Math.min(290, height * .32)) }}>{drawing(preview, feature, false)}</View>
+      {status(tools)}
+      {!!failure && <Text style={s.warning}>{failure}</Text>}
+      {draft ? <>
+        <Action title={labels.position} icon="locate-outline" primary={!placed} onPress={() => { Keyboard.dismiss(); setMap(true); }} />
+        <TextInput value={draft.label} maxLength={140} placeholder={labels.label} placeholderTextColor={C.textSub}
+          accessibilityLabel={labels.label} style={s.input} onChangeText={label => setDraft({ ...draft, label })} />
+        {chips(draft.kind, kind => setDraft({ ...draft, kind, polygon: kind === draft.kind ? draft.polygon : undefined }), true)}
+        {(draft.kind === 'room' || draft.kind === 'network') && <Action title={labels.trace} icon="git-network-outline"
+          onPress={() => { Keyboard.dismiss(); setTrace([]); setMap(true); }} />}
+        <Text style={s.sub}>{labels.shared}</Text>
+        <Action icon="checkmark" title={labels.save} primary disabled={locked || !draft.label.trim() || !placed}
+          onPress={() => void save(selected ? 'correct' : 'add')} />
+      </> : selected && <>
+        <Text style={s.heading} selectable>{selected.label}</Text>
+        <Text style={s.sub}>{description(selected)}</Text>
+        <Action title={copy.enlarge} icon="expand-outline" onPress={() => setMap(true)} />
+        <Action title={labels.ask} icon="sparkles-outline" disabled={!props.ask || tools.busy}
+          onPress={() => props.ask?.(labels.ask + ' · ' + selected.label +
+            ' (' + selected.x.toFixed(1) + ' %, ' + selected.y.toFixed(1) + ' %)')} />
+        {pins.filter(pin => selected.pins.includes(pin.number)).map(pin =>
+          <TouchableOpacity key={pin.number} accessibilityRole="button" style={[s.item, s.border]} onPress={() => props.focusPin(pin)}>
+            <Text style={[s.strong, s.grow]}>#{pin.number} · {pin.title}</Text>
+            <Text style={s.sub}>{pinText.status(pin)}</Text>
+          </TouchableOpacity>)}
+        {canEdit && <>
+          <Text style={s.sub}>{labels.shared}</Text>
+          <View style={s.wrap}>
+            {!selected.confirmed && <Action title={labels.confirm} icon="checkmark" primary disabled={locked} onPress={() => void save('confirm')} />}
+            <Action title={labels.correct} icon="pencil-outline" disabled={locked} onPress={() => { setPlaced(true); setDraft(selected); }} />
+            <Action title={labels.reject} icon="eye-off-outline" disabled={locked} onPress={() => void save('reject')} />
+          </View>
+        </>}
+      </>}
+    </ScrollView>
+  </>;
+
+  const search = fold(query.trim());
+  const rows = tools.features.filter(f => (!filter || f.kind === filter) &&
+    (!search || fold(f.label + ' ' + description(f)).includes(search)))
+    .sort((a, b) => Number(!!b.confirmed) - Number(!!a.confirmed) || kinds.indexOf(a.kind) - kinds.indexOf(b.kind));
+  return <>{header(labels.elements + ' · ' + tools.features.length + ' · ' + copy.page + ' ' + preview.page)}
+    <FlatList style={s.grow} data={rows} keyExtractor={f => f.id} keyboardShouldPersistTaps="handled"
+      contentContainerStyle={[s.centered, { gap: 0 }]}
+      ListHeaderComponent={<View style={{ gap: 10, marginBottom: 8 }}>
+        <View style={s.wrap}>
+          {canEdit && <Action title={labels.add} icon="add" primary disabled={locked}
+            onPress={() => { Keyboard.dismiss(); setPlaced(false); setDraft({ ...empty, id: randomUUID(), label: '' }); setSaved(false); }} />}
+          {!!options.length && <Action title={labels.compare} icon="git-compare-outline" onPress={() => { Keyboard.dismiss(); setComparing(true); }} />}
+        </View>
+        {status(tools)}
+        {saved && <Text style={s.strong} accessibilityLiveRegion="polite">{labels.saved}</Text>}
+        {canEdit && tools.canUndo && <Action title={labels.undo} icon="arrow-undo-outline" disabled={locked} onPress={() => void save('undo')} />}
+        {preview.analysis?.partial && <Text style={s.warning}>{labels.partial}</Text>}
+        <Text style={s.sub}>{tools.calibrated ? labels.calibrated : labels.scale}</Text>
+        {!!tools.features.length && <>
+          <TextInput value={query} onChangeText={setQuery} accessibilityLabel={copy.filter} style={s.input}
+            placeholder={copy.filter} placeholderTextColor={C.textSub} />
+          {chips(filter, kind => setFilter(kind === filter ? undefined : kind))}
+        </>}
+      </View>}
+      ListEmptyComponent={<Text style={s.sub}>{tools.features.length ? copy.noResults : labels.none}</Text>}
+      renderItem={({ item }) => <TouchableOpacity style={[s.item, s.border]} accessibilityRole="button"
+        onPress={() => { Keyboard.dismiss(); setSaved(false); setPicked(item.id); }}>
+        <View style={s.grow}><Text style={s.strong}>{item.label}</Text><Text style={s.sub}>{description(item)}</Text></View>
+        <Ionicons name="locate-outline" size={20} color={C.primary} />
+      </TouchableOpacity>} />
+  </>;
+}

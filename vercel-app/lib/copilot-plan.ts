@@ -48,7 +48,9 @@ export function planEvidence(rows:Row[], input:Input) {
   const question=input.question || '';
   const query=terms(question).slice(0,60);
   const words=fold(question);
-  const issueQuery=/\b(reserves?|reperes?|observaciones?|reservas?|issues?|pins?|marcadores?|incidencias?|defects?|defauts?|problemes?|anomalies?)\b/.test(words) || /#\s*\d/.test(question);
+  const issueQuery=/\b(reserves?|observaciones?|reservas?|issues?|pins?|marcadores?|incidencias?|defects?|defauts?|problemes?|anomalies?)\b/.test(words) || /#\s*\d/.test(question)
+    || /\breperes? (?:n(?:os?|umero|umeros)? )?\d+\b/.test(words)
+    || (/\breperes?\b/.test(words)&&!input.analysis);
   // An apartment, plan number, page or dimension is not an issue number.
   const requested=new Set<number>();
   const queryWithPins=fold(question.replace(/#\s*(?=\d)/g,' pin '));

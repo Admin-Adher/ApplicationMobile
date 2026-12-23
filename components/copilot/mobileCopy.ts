@@ -140,7 +140,7 @@ export function mobileCopy(lang: Lang) {
       preview: t('Ouverture du plan…', 'Opening plan…', 'Abriendo plano…'),
       next: t('Autre question…', 'Another question…', 'Otra pregunta…'),
       notice: t('Page, question et réserves accessibles traitées par Cloudflare à l’envoi.', 'Cloudflare processes the page, question and accessible issues when sent.', 'Cloudflare procesa la página, la pregunta y las incidencias accesibles al enviar.'),
-      consent: t('Envoyer à Cloudflare l’image et le texte de la page, la question et les réserves accessibles du plan, même si leurs repères sont masqués ?', 'Send the page image and text, your question and accessible plan issues to Cloudflare, even if markers are hidden?', '¿Enviar a Cloudflare la imagen y el texto de la página, la pregunta y las incidencias accesibles del plano, incluso si se ocultan sus marcadores?'),
+      consent: t('Envoyer à Cloudflare l’image et le texte de la page, les éléments repérés et corrigés, la question et les réserves accessibles du plan, même si leurs repères sont masqués ?', 'Send the page image and text, detected and corrected elements, your question and accessible plan issues to Cloudflare, even if markers are hidden?', '¿Enviar a Cloudflare la imagen y el texto de la página, los elementos detectados y corregidos, la pregunta y las incidencias accesibles del plano, incluso si se ocultan sus marcadores?'),
       send: t('Envoyer', 'Send', 'Enviar'),
       title: t('Que cherchez-vous ?', 'What are you looking for?', '¿Qué buscas?'),
       or: t('ou', 'or', 'o'),
