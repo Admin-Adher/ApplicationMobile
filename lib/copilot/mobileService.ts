@@ -92,7 +92,7 @@ export async function callCopilot<T>(
         if (images.length > 1 && images[0] === images[1]) throw new Error('INPUT');
         payload = { ...input, images };
       }
-      if (!payload.assetId && (input.documentId || input.planId)) {
+      if (!payload.assetId && !input.ductScanRef && (input.documentId || input.planId)) {
         if (!prepare) throw new Error('INPUT');
         try {
           payload = await prepare(input, headers, signal);

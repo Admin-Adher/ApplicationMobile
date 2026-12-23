@@ -343,3 +343,15 @@ it('accepts a bounded page reference and reminder tone but no injected context o
   expect(()=>parseInput({...reminder,tone:'send'})).toThrow();
   expect(()=>parseInput({...reminder,reserveId:''})).toThrow();
 });
+
+it('rechecks the PDF revision and editing rights for detection without loading site issues',async()=>{
+  const {auth,unavailable}=fixture();
+  const input={...minimalPlan,planId:'current',ductScanRef:plan.uri};
+  const scope=await openScope(auth,input);
+  unavailable.add('reserves');
+  await expect(resolveFile(auth,scope,input)).resolves.toMatchObject(signed);
+  await expect(resolveFile(auth,scope,{...input,ductScanRef:'btmedia://other'})).rejects.toMatchObject({code:'FORBIDDEN'});
+  await expect(resolveFile(auth,{...scope,canCreate:false},input)).rejects.toMatchObject({code:'FORBIDDEN'});
+  auth.authority.permissionsOverride.canEdit=false;
+  await expect(resolveFile(auth,scope,input)).rejects.toMatchObject({code:'FORBIDDEN'});
+});

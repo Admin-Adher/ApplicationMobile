@@ -129,7 +129,11 @@ export function parseInput(raw: unknown, fileOnly = false): Input {
     input.page = pageNum(raw.page ?? 1);
     input.pageCount = pageNum(raw.pageCount);
     check(input.page <= input.pageCount);
-    input.assetId = id(raw.assetId);
+    if (raw.ductScanRef !== undefined) {
+      check(task==='plan' && !raw.assetId && !raw.question && !raw.pages && input.pageCount<=2000,'INPUT');
+      input.ductScanRef=str(raw.ductScanRef,4096);
+      check(input.ductScanRef,'INPUT');
+    } else input.assetId = id(raw.assetId);
     const pages = raw.pages ?? [];
     check(Array.isArray(pages) && pages.length <= 7);
     const seen = new Set<number>();

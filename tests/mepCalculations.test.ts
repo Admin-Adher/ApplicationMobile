@@ -24,3 +24,44 @@ describe('measured installed portions on a bent route',()=>{
   it('removes only a selected portion and preserves the rest',()=>{expect(api.subtractRanges([[.2,.8]],[.4,.6])).toEqual([[.2,.4],[.6,.8]]);});
   it('renders a middle portion on the correct sides of an elbow',()=>{const parts=api.splitPathRanges(points,[[.4,.7]]);expect(parts.map((p:any)=>p.executed)).toEqual([false,true,false]);expect(parts[1].points).toEqual([{x:40,y:0},{x:50,y:0},{x:50,y:20}]);expect(api.rangePercent([[.4,.7]])).toBeCloseTo(30);});
 });
+describe('line progress with and without a technical lot',()=>{
+  const simple={kind:'line',docId:'p',page:1,status:'todo',lotId:'["c",null]'};
+  it('distinguishes calculated positions from explicitly marked portions',()=>{
+    const old={...simple,status:'progress',progressPercent:25};
+    expect(api.lineProgress(old)).toEqual({ranges:[[0,.25]],estimated:true});
+    expect(api.lineProgress({...old,ductRanges:[[.5,.75]]})).toEqual({ranges:[[.5,.75]],estimated:false});
+    expect(api.lineProgress({...old,status:'checked'})).toEqual({ranges:[[0,1]],estimated:false});
+    expect(old).not.toHaveProperty('ductRanges');
+  });
+  it('keeps normalized ranges and the declared status consistent',()=>{
+    const a=api.portionChange(simple,[.5,1],false);
+    expect(a).toEqual({progressPercent:50,status:'progress',ductRanges:[[.5,1]]});
+    const full=api.portionChange({...simple,...a},[.6,0],false);
+    expect(full).toEqual({progressPercent:null,status:'installed',ductRanges:[[0,1]]});
+    expect(api.portionChange({...simple,...full},[0,1],true)).toEqual({progressPercent:null,status:'todo',ductRanges:[]});
+    expect(api.portionChange({...simple,mep:{}},[0,1],false)).toEqual({progressPercent:null,status:'installed',executedRanges:[[0,1]]});
+  });
+  it('uses the calibrated width ahead of a PDF suggestion, then a visual width',()=>{
+    const document={calibrations:{'p:1':.02}},duct={...simple,dimensions:{widthM:.5},ductWidth:19};
+    expect(api.lineWidth(duct,document,3)).toEqual({width:25,source:'measured'});
+    expect(api.lineWidth(duct,{},3)).toEqual({width:19,source:'plan'});
+    expect(api.lineWidth(simple,{},3)).toEqual({width:36,source:'symbol'});
+    expect(api.plannedQuantity({...duct,points:[{x:0,y:0},{x:900,y:0}]},{})).toBe(0);
+  });
+  it('snaps small touch errors to the endpoints but preserves a mid-run tap',()=>{
+    const points=[{x:0,y:0},{x:100,y:0},{x:100,y:100}];
+    expect(api.projectPortion(points,{x:4,y:3},1).fraction).toBe(0);
+    expect(api.projectPortion(points,{x:102,y:94},1).fraction).toBe(1);
+    expect(api.projectPortion(points,{x:102,y:94},5).fraction).toBeCloseTo(.97);
+  });
+  it('treats the shown total as 100% in both rounding directions and rejects excess input',()=>{
+    for(const total of [14.12345677,14.12345612]){
+      const input=api.quantityInput(total);
+      expect(input.percent(Number(total.toFixed(6)))).toBe(100);
+      expect(input.percent(total)).toBe(100);
+      expect(input.percent(total/2)).toBeCloseTo(50);
+      expect(input.percent(total+.000001)).toBeNull();
+      expect(input.percent(-1)).toBeNull();
+    }
+  });
+});

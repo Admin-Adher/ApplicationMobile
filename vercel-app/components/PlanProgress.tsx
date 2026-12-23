@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { canTrackPdfPlan,editorHtml, emptyProgress, progressGroups, progressScope, type ProgressOperation } from '../../lib/plan-progress/core';
+import { scanInput, scanWithTimeout, type DuctCandidates } from '../../lib/plan-progress/detection';
+import { callCopilot } from '../app/web/copilot/client';
 import { ProgressSession } from '../../lib/plan-progress/session';
 import { supabaseBrowser } from '@/lib/supabase-browser';
 import { listWebOperations } from '@/lib/web-outbox';
@@ -89,6 +91,12 @@ export default function PlanProgress(props: Props) {
         else if (message.type === 'closeError') { setClosing(false); window.alert(String(message.payload?.message ?? 'Enregistrement en cours.')); }
         else if (message.type === 'save') { await session.save(message.payload); payload = { text: 'Enregistré sur cet appareil · synchronisation en attente',history:session.history,elementActivity:session.elementActivity }; }
         else if (message.type === 'reload') { payload = await session.refresh() ?? {}; }
+        else if(message.type==='detectDucts'){
+          if (!captured.permissions.edit) throw Error('FORBIDDEN');
+          if (!navigator.onLine) throw Error('NETWORK');
+          const input=scanInput(captured.plan.chantier_id,captured.plan.id,captured.plan.uri,message.payload);
+          payload=await scanWithTimeout(controller=>callCopilot<DuctCandidates>(captured.userId,input,controller.signal));
+        }
         else if(message.type==='projectMep'){
           if(!navigator.onLine){const cached=localStorage.getItem(projectKey);if(!cached)throw Error('Ouvrez la synthèse en ligne avant de la consulter hors connexion.');payload={...JSON.parse(cached),offline:true};}
           else {payload=await readSupabase(signal=>supabaseBrowser.rpc('read_project_mep',{p_plan_id:captured.plan.id,p_source_ref:captured.plan.uri}).abortSignal(signal),{signal:startup.signal});if(!owned())return;try{localStorage.setItem(projectKey,JSON.stringify(payload));}catch{}}
