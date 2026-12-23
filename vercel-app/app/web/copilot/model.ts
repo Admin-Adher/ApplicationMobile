@@ -24,6 +24,8 @@ export type Form = {
   tone?: Tone;
   versions?: Partial<Record<Tone, Version>>;
   preview?: string;
+  planDraft?: boolean;
+  planAnswer?: { assetId: string; page: number; question: string; result: Result };
   changed?: Draft;
   include?: (keyof Draft)[];
   marker?: Result['marker'] | null;

@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import type { Catalog, Choice, Draft, Input, Lang, Result, Source, Task } from '../../../../lib/copilot/contracts';
 import { loadSummary, summaryInput, type SummaryReport } from '../../../../lib/copilot/summary';
 import SummaryThread from './SummaryThread';
+import PlanReader from './PlanReader';
 import { callCopilot, preparePhoto } from './client';
 import { errorLabel, hints, local, toolNames, translate, type Label } from './copy';
 import {
@@ -83,8 +84,9 @@ export default function ContextAction(props: Props) {
       const keep = Object.entries(previous).filter(([key]) => key !== scope);
       // Bound the in-memory session. Prefer retaining edited drafts to media
       // previews or queries which can be reproduced from the active page.
-      const disposable = keep.filter(([,state]) => !state.edited && !state.subject && !state.changed && !state.versions);
-      const edited = keep.filter(([,state]) => state.edited || state.subject || state.changed || state.versions);
+      const hasDraft = (state: Form) => state.edited || state.subject || state.changed || state.versions || state.planDraft;
+      const disposable = keep.filter(([,state]) => !hasDraft(state));
+      const edited = keep.filter(([,state]) => hasDraft(state));
       return { ...Object.fromEntries([...disposable.slice(-5), ...edited]), [scope]:current };
     });
   }
@@ -107,11 +109,14 @@ export default function ContextAction(props: Props) {
       onKeyDown={event => event.stopPropagation()}
       onCancel={e => { e.preventDefault(); e.stopPropagation(); onClose(); }}>
       <header className={styles.header}>
-        <ActionIcon task={task}/>
+        {task === 'plan' ? <button type="button" aria-label={t('back')} onClick={onClose}>
+          <svg width="22" height="22" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 4l-8 8 8 8"/></svg>
+        </button> : <ActionIcon task={task}/>}
         <div><h2 id="bt-context-title">{local(lang,toolNames[task])}</h2>
           {project && <p>{[project.label,task === 'chat' ? undefined : context?.label].filter(Boolean).join(' · ')}</p>}
         </div>
-        <button type="button" aria-label={t('close')} onClick={onClose}>×</button>
+        {task !== 'plan' && <button type="button" aria-label={t('close')} onClick={onClose}>×</button>}
       </header>
       {open && (!project ? <div className={styles.pick}>
         <h3>{t('chooseSite')}</h3>
@@ -228,7 +233,10 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
   },[reload]);
 
   function patch(changes: Partial<Form>) {
-    update(old => ({ ...old,...changes }));
+    update(old => ({
+      ...old, ...changes,
+      ...(task === 'plan' && changes.question !== undefined ? {planDraft: !!changes.question.trim()} : {}),
+    }));
   }
   function change(changes: Partial<Form>) {
     setError(undefined);
@@ -321,6 +329,23 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
       clear(); setCatalog(undefined); setLoadingError(errorLabel(reason));
     }} />;
 
+  if (task === 'plan') {
+    const plan = catalog.plans.find(item => item.id === form.choice);
+    if (!plan) return <div className={styles.pick}>
+      {form.choice || !catalog.plans.length ? <p role="alert">{t(form.choice ? 'stale' : 'empty')}</p> : <>
+        <h3>{t('plans')}</h3>
+        {catalog.plans.map(item => <button key={item.id} type="button"
+          onClick={() => patch({ choice:item.id, page:'1' })}>{[item.label,item.detail].filter(Boolean).join(' · ')}</button>)}
+      </>}
+      <button type="button" onClick={onClose}>{t('back')}</button>
+    </div>;
+    return <PlanReader key={plan.id} userId={userId} projectId={projectId} lang={lang}
+      catalog={catalog} form={form} patch={patch} busy={busy} perform={perform} cancel={cancel}
+      error={error} setError={setError} onSource={source => { if (!onNavigate(source)) setError('stale'); }}
+      onDenied={code => { clear(); setCatalog(undefined); setLoadingError(code); }}
+      onBudget={remaining => setCatalog(old => old && { ...old,remaining })} />;
+  }
+
   const kind = selection(task);
   const options = task === 'reminder' && context?.companyIds
     ? catalog.companies.filter(company => context.companyIds!.includes(company.id))
@@ -340,7 +365,7 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
   const needQuestion = showSpeech || task === 'search';
   const hasImages = task === 'photo' || task === 'verify';
   const isDraft = task === 'dictate' || task === 'photo';
-  const page = task === 'plan' || (task === 'search' && !!form.choice);
+  const page = task === 'search' && !!form.choice;
   const review = !!answer && !editRequest;
   const photo = form.images[0];
   const preview = task === 'photo' ? photo?.data : form.preview;
@@ -366,7 +391,7 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
       <div className={review && hasVisual ? styles.reviewPair : styles.stack}>
         {review && hasVisual && <div className={styles.pinned}>
           {isComparison ? <Comparison lang={lang} before={photo!.data} after={form.images[1]!.data}/> :
-            <MarkedImage src={preview!} lang={lang} plan={task === 'plan'} suggested={answer.marker}
+            <MarkedImage src={preview!} lang={lang} plan={false} suggested={answer.marker}
               marker={form.marker} onMark={marker => patch({marker,markAccepted:false})}
               accepted={form.markAccepted} onAccept={task === 'photo' && answer.draft
                 ? markAccepted => patch({markAccepted}) : undefined}/>}

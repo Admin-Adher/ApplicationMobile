@@ -908,7 +908,7 @@ const PLAN_RESERVE_WORKSPACE_COPY: Record<SupportedLang, {
       pinActive: 'Placement actif',
       placeHint: 'Cliquez sur le plan pour créer une réserve. Cliquez à nouveau sur Placement actif pour annuler.',
       createReserve: 'Créer une réserve',
-      progress: 'Avancement',
+      progress: 'Suivre les travaux',
       back: 'Retour à la bibliothèque',
     },
   },

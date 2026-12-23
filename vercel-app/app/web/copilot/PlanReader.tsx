@@ -1,0 +1,268 @@
+'use client';
+
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { Catalog, Lang, Result, Source } from '../../../../lib/copilot/contracts';
+import { callCopilot, loadPlanDocument } from './client';
+import { canRun, makeInput, type Form } from './model';
+import { errorLabel, translate, type Label } from './copy';
+import type { PlanDocument, PlanPreview } from './read-file';
+import ResultCard from './ResultCard';
+import SpeechButton from './SpeechButton';
+import styles from './PlanReader.module.css';
+
+type Props = {
+  userId: string; projectId: string; lang: Lang; catalog: Catalog; form: Form;
+  patch: (change: Partial<Form>) => void;
+  busy: boolean; perform: (action: (ctrl: AbortController) => Promise<void>) => Promise<void>;
+  cancel: () => void; error?: Label; setError: (key?: Label) => void;
+  onSource: (source: Source) => void; onDenied: (key: Label) => void; onBudget: (remaining: number) => void;
+};
+
+const icons = {
+  spark: 'M10 5q1 7 8 8-7 1-8 9-1-8-8-9 7-1 8-8ZM19 2q0 3 3 4-3 0-3 3-1-3-4-3 3-1 4-4Z',
+  door: 'M5 4l13-2v20L5 20ZM14 12h.2',
+  ruler: 'M2 16 16 2l6 6L8 22Zm3-3 3 3m0-6 2 2m1-5 3 3m0-6 2 2',
+  arrow: 'M5 19 19 5M6 5h13v13',
+  send: 'M12 20V4m-7 7 7-7 7 7',
+  expand: 'M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6',
+  shrink: 'M9 3v6H3m12-6v6h6M3 15h6v6m6 0v-6h6',
+  zoom: 'M17 17l5 5M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM8 11h6m-3-3v6',
+};
+function Icon({name}: {name: keyof typeof icons}) {
+  return <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={icons[name]}/></svg>;
+}
+
+function Drawing({ preview, title, zoom, marker, caption }: {
+  preview: PlanPreview; title: string; zoom: number; marker: Result['marker']; caption: string;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const image = useRef<HTMLImageElement>(null);
+  const [dimensions, setDimensions] = useState<{width:number;height:number}>();
+  useLayoutEffect(() => {
+    const area = box.current!;
+    const img = image.current!;
+    const fit = () => {
+      if (!img.naturalWidth || !area.clientWidth || !area.clientHeight) return;
+      const scale = Math.min(area.clientWidth/img.naturalWidth, area.clientHeight/img.naturalHeight);
+      setDimensions({width: Math.floor(scale * img.naturalWidth), height: Math.floor(scale * img.naturalHeight)});
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(area);
+    img.addEventListener('load',fit);
+    fit();
+    return () => { observer.disconnect(); img.removeEventListener('load',fit); };
+  },[preview]);
+  useLayoutEffect(() => {
+    const area = box.current!;
+    area.scrollLeft = area.scrollWidth * (marker?.x ?? 50)/100 - area.clientWidth/2;
+    area.scrollTop = area.scrollHeight * (marker?.y ?? 50)/100 - area.clientHeight/2;
+  },[dimensions,zoom,marker]);
+  return <div ref={box} className={styles.viewport} role="region" aria-label={title} tabIndex={zoom > 1 ? 0 : -1}>
+    <div className={styles.page} style={dimensions ? {width: dimensions.width * zoom, height: dimensions.height * zoom} : {visibility:'hidden'}}>
+      {/* The temporary data URL is already a downscaled, authorized JPEG. */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img ref={image} src={preview.image} alt={title}/>
+      {marker && <span className={styles.pin} style={{left: marker.x + '%', top: marker.y + '%'}}>
+        <b data-below={marker.y < 42} data-side={marker.x < 30 ? 'right' : marker.x > 70 ? 'left' : ''}>{caption}</b>
+      </span>}
+    </div>
+  </div>;
+}
+
+export default function PlanReader({ userId, projectId, lang, catalog, form, patch, busy, perform,
+  cancel, error, setError, onSource, onDenied, onBudget }: Props) {
+  const t = translate(lang);
+  const page = Number(form.page);
+  const planId = form.choice;
+  const [count, setCount] = useState(0);
+  const [loaded, setLoaded] = useState<PlanPreview>();
+  const [failure, setFailure] = useState<Label>();
+  const [reload, setReload] = useState(0);
+  const documentRef = useRef<PlanDocument | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [listening, setListening] = useState(false);
+  const transcript = useRef('');
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const outputRef = useRef<HTMLDivElement>(null);
+  const expandRef = useRef<HTMLButtonElement>(null);
+  const preview = loaded?.page === page ? loaded : undefined;
+  const answer = preview && form.planAnswer?.assetId === preview.assetId && form.planAnswer.page === page
+    ? form.planAnswer : undefined;
+  const proposed = answer?.result.marker;
+  const marker = proposed && [proposed.x,proposed.y].every(n => Number.isFinite(n) && n >= 0 && n <= 100) ? proposed : undefined;
+  const allowed = canRun('plan', catalog);
+  const locked = busy || listening;
+  const ready = preview && !locked && allowed;
+  const tooLong = form.question.trim().length > 4000;
+
+  // The dialog remounts on changes of user, site, plan or language. Keep the
+  // downloaded bytes scoped to it, and cancel a render if the page changes.
+  useEffect(() => {
+    const control = new AbortController();
+    const timeout = setTimeout(() => control.abort(), 45000);
+    let active = true;
+    const load = async () => {
+      try {
+        const {signal} = control;
+        const read = documentRef.current || await loadPlanDocument(userId,{task:'plan',planId,projectId,lang},signal);
+        signal.throwIfAborted();
+        documentRef.current = read;
+        const item = await read(page, signal, n => { if (active && n <= 9999) setCount(n); });
+        signal.throwIfAborted();
+        if (active) setLoaded(item);
+      } catch (reason) {
+        if (!active) return;
+        const code = errorLabel(reason);
+        if (code === 'SESSION' || code === 'FORBIDDEN') onDenied(code);
+        else setFailure(code);
+      } finally { clearTimeout(timeout); }
+    };
+    const timer = setTimeout(load,0);
+    return () => { active = false; clearTimeout(timer); clearTimeout(timeout); control.abort(); };
+    // Parent callbacks are recreated when typing. They must not restart the PDF worker.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page,planId,userId,projectId,lang,reload]);
+
+  useLayoutEffect(() => {
+    const area = inputRef.current;
+    if (!area) return;
+    area.style.height = 'auto';
+    area.style.height = area.scrollHeight + 2 + 'px';
+  }, [form.question,expanded,busy]);
+
+  function changePage(next: number) {
+    setLoaded(undefined);
+    setFailure(undefined);
+    setError();
+    setZoom(1);
+    patch({page:String(next), planAnswer:undefined});
+  }
+  function toggleExpanded(next: boolean, scale = 1) {
+    setZoom(scale);
+    setExpanded(next);
+    requestAnimationFrame(() => {
+      if (bodyRef.current) bodyRef.current.scrollTop = 0;
+      expandRef.current?.focus({preventScroll:true});
+    });
+  }
+  function ask(question: string, custom = false) {
+    if (!preview || !ready || !question.trim()) return;
+    const input = makeInput('plan',{...form,question},projectId,lang,catalog);
+    if (!input || !input.question) return;
+    const submitted = input.question;
+    if (!window.confirm(t('planConfirm') + '\n\n' + t('page') + ' ' + page + ' · ' + submitted)) return;
+    inputRef.current?.blur();
+    void perform(async control => {
+      const result = await callCopilot<Result>(userId,input,control.signal,undefined,preview);
+      control.signal.throwIfAborted();
+      if (!result.text?.trim() || !Array.isArray(result.sources)) throw Error('MODEL');
+      if (typeof result.remaining === 'number') onBudget(result.remaining);
+      patch({planAnswer:{ assetId:preview.assetId,page,question:submitted,result }, ...(custom ? {question:''} : {})});
+      requestAnimationFrame(() => {
+        if (bodyRef.current) bodyRef.current.scrollTop = 0;
+        const output = outputRef.current;
+        if (!output) return;
+        output.scrollTop = 0;
+        output.focus({preventScroll:true});
+        if (bodyRef.current?.clientHeight && output.offsetTop > bodyRef.current.clientHeight - 130) {
+          output.scrollIntoView({block:'start'});
+        }
+      });
+    });
+  }
+  const planName = catalog.plans.find(item => item.id === planId)?.label;
+  const title = [planName, t('page') + ' ' + page].join(' · ');
+  return <div className={styles.reader} data-plan-expanded={expanded} onKeyDown={event => {
+    if (expanded && event.key === 'Escape') { event.preventDefault(); toggleExpanded(false); }
+  }}>
+    <div className={styles.body} ref={bodyRef}>
+      <section className={styles.viewer} aria-label={title}
+        data-shift-page={marker && marker.x < 52 && marker.y < 42}
+        data-shift-zoom={marker && marker.x > 60 && marker.y > 60}>
+        {preview ? <Drawing preview={preview} title={title} zoom={zoom} marker={marker}
+          caption={answer?.question === t('planEntry') ? t('planDoor') : t('planPin')}/> :
+          failure ? <div className={styles.failure}>
+            <p role="alert">{t(failure)}</p>
+            <button type="button" onClick={() => {
+              documentRef.current = null; setCount(0); setFailure(undefined); setReload(n => n+1);
+            }}>{t('retry')}</button>
+          </div> : <div role="status">{t('loading')}</div>}
+        {count > 0 && <select className={styles.picker} aria-label={t('page')} value={page}
+          disabled={locked || (count === 1 && page === 1)} onChange={event => changePage(Number(event.target.value))}>
+          {page > count && <option value={page} disabled>{t('page')} {page}</option>}
+          {Array.from({ length:count },(_,i) => <option key={i} value={i+1}>{t('page')} {i+1}</option>)}
+        </select>}
+        {(preview || expanded) && <div className={styles.controls}>
+          {expanded && <>
+            <button type="button" aria-label={t('zoomOut')} disabled={zoom <= 1} onClick={() => setZoom(zoom/2)}>−</button>
+            <button type="button" title={t('fit')} aria-label={t('fit')} onClick={() => setZoom(1)}>{zoom*100}%</button>
+            <button type="button" aria-label={t('zoom')} disabled={zoom >= 8} onClick={() => setZoom(zoom*2)}>+</button>
+          </>}
+          <button type="button" ref={expandRef} aria-expanded={expanded} disabled={locked}
+            aria-label={t(expanded ? 'planShrink':'planExpand')} onClick={() => toggleExpanded(!expanded)}>
+            <Icon name={expanded ? 'shrink':'expand'}/>
+          </button>
+        </div>}
+      </section>
+      <div className={styles.panel} ref={outputRef} tabIndex={-1} aria-live="polite">
+        {answer ? <>
+          <h3>{answer.question}</h3>
+          <ResultCard lang={lang} result={answer.result} task="plan" form={form} patch={patch}
+            canExport={catalog.canExport} project={catalog.project}
+            onSource={source => { if (!locked) onSource(source); }}
+            planTools={marker && <button className={styles.locate} type="button" disabled={locked}
+              onClick={() => toggleExpanded(true, 4)}><Icon name="zoom"/>{t('planZoom')}</button>}/>
+          <button type="button" className={styles.reset} disabled={locked}
+            onClick={() => { patch({planAnswer:undefined}); setError(); }}>{t('planPresets')}</button>
+        </> : <>
+          <button className={styles.explain} type="button" disabled={!ready} onClick={() => ask(t('planExplain'))}>
+            <Icon name="spark"/>{t('planExplain')}
+          </button>
+          <div className={styles.divider}>{t('planOr')}</div>
+          <h3>{t('planFind')}</h3>
+          {(['planEntry','planDims'] as const).map(key => <button key={key} type="button" className={styles.choice}
+            disabled={!ready} onClick={() => ask(t(key))}>
+            <Icon name={key === 'planEntry' ? 'door':'ruler'}/><span>{t(key)}</span><Icon name="arrow"/>
+          </button>)}
+        </>}
+      </div>
+    </div>
+    <footer className={styles.footer}>
+      {busy ? <div className={styles.progress} role="status">
+        {t('pending')}<button type="button" onClick={cancel}>{t('stop')}</button>
+      </div> : <>
+        {(error || tooLong || !allowed) && <div role="alert" className={styles.error}>
+          {t(error || (tooLong ? 'shorten' : 'restricted'))}
+        </div>}
+        <div className={styles.composer}>
+          <SpeechButton compact lang={lang} listening={listening} disabled={!allowed && !listening}
+            onListening={value => {
+              if (value) { transcript.current = form.question; setError(); }
+              setListening(value);
+            }}
+            onText={text => {
+              transcript.current = [transcript.current.trimEnd(),text].filter(Boolean).join(' ');
+              patch({question:transcript.current});
+            }}
+            onFailure={() => setError('voiceFallback')} />
+          <textarea aria-label={t('question')} ref={inputRef} rows={1}
+            placeholder={t(answer ? 'planAgain' : 'planPrompt')} value={form.question} readOnly={listening}
+            onChange={e => { patch({question:e.target.value}); setError(); }}
+            onKeyDown={e => {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault(); ask(form.question,true);
+              }
+            }}/>
+          <button type="button" aria-label={t('summarySend')} className={styles.send}
+            disabled={!ready || tooLong || !form.question.trim()} onClick={() => ask(form.question,true)}>
+            <Icon name="send"/>
+          </button>
+        </div>
+        <small role="status">{t(listening ? 'summaryListening':'planNotice')}</small>
+      </>}
+    </footer>
+  </div>;
+}

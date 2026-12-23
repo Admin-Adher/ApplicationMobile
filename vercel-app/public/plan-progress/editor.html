@@ -593,6 +593,208 @@ button,input,select,textarea{touch-action:manipulation}
   .is-drawing #drawingDock{grid-area:3/2}
   .terrain-mode.is-drawing #drawingDock>div:first-child{display:none}
 }
+
+/* One header inside the authenticated viewer. The host owns the OS insets. */
+body.terrain-mode{--ink:#0b254c;--brand:#003582;--surface:#eef4fc;--line:#dbe4ef}
+body.terrain-mode .topbar{min-height:60px;height:auto;gap:6px;padding:4px 10px;background:white;border-bottom:1px solid var(--line);color:var(--ink)}
+.topbar #planMenuButton,.topbar #leavePlan{border:0;min-width:48px;height:48px;color:var(--ink)}
+#leavePlan svg{transform:rotate(180deg);width:24px;height:24px}
+.topbar .single-plan-heading{display:block;flex:1}
+.topbar .single-plan-heading h1{font-size:19px;letter-spacing:-.4px}
+.topbar .single-plan-heading #projectName{display:block;max-width:none;font-size:13px;font-weight:400;margin-top:3px}
+#returnPlanButton{max-width:44%;white-space:normal;line-height:1.2}
+.integration-sync.quiet-sync:not(:has(.toast:not([hidden]))),#openMepLayers,
+.terrain-mode .plan-header .plan-file,body.terrain-mode .plan-footer .plan-focus-actions,
+.terrain-mode .plan-footer .legend,.is-drawing #enlargePlan,.terrain-mode #terrainHint,
+.terrain-mode .terrain-tools:has(#finishMultiSelection[hidden]){display:none!important}
+#syncDetail{color:#516681;font-size:13px;overflow-wrap:anywhere}
+.terrain-mode .plan-menu-list button{font-size:15px;min-height:48px}
+body.terrain-mode[data-view=plan] main{padding:0}
+.terrain-mode:not(.is-drawing)[data-view=plan] #planView{
+  display:flex;flex-direction:column;min-height:0;flex:1;gap:0;position:relative
+}
+.terrain-mode:not(.is-drawing)[data-view=plan] #planView .plan-panel{
+  position:relative;min-height:0;flex:1 1 0%;border:0;border-radius:0;box-shadow:none
+}
+.terrain-mode[data-view=plan]:not(.is-drawing) #planView .inspector{
+  display:block;position:relative;align-self:stretch;flex:0 1 auto;min-height:0;max-height:53%;
+  padding:15px 16px 14px;overflow:auto;overscroll-behavior:contain;
+  border-radius:18px 18px 0 0;border:1px solid var(--line);background:white;box-shadow:none
+}
+.terrain-mode[data-view=plan] #planView .inspector h2{color:var(--ink)}
+body.terrain-mode:not(.first-page-work):not(.has-work-selection) #planView .inspector{padding:0;border:0;height:auto}
+.drawing-tip,.round-empty{font-size:14px;text-align:center;padding:8px;color:#4f627d}
+.drawing-tip .reset-work{margin:0 auto}
+.terrain-mode[data-view=plan] #planView .plan-header{display:flex;align-items:center;gap:10px;padding:5px 12px;min-height:54px;border:0}
+.terrain-mode .plan-header .page-picker{padding:0;width:auto;border:0;flex:none;margin:0}
+.terrain-mode .plan-header .page-picker select{font-size:14px;font-weight:600;max-width:118px;background:var(--surface);padding:0 8px;border-radius:9px;color:var(--ink);height:44px}
+#viewSwitch{flex:1;display:flex;align-items:center;min-width:0;background:#eff4fb;border-radius:10px;overflow:hidden;max-width:430px}
+#viewSwitch button{display:flex;align-items:center;gap:6px;flex:1;color:var(--ink);min-height:44px;border-radius:9px;font-size:15px;font-weight:650}
+#viewSwitch button[aria-pressed=true]{background:var(--brand);color:#fff}
+#viewSwitch svg,#enlargePlan svg,#roundTools svg{height:20px;width:20px}
+#roundTools{display:flex;flex:none;align-items:center;padding:0 12px;border-bottom:1px solid var(--line);gap:8px}
+#roundTools .terrain-lot-picker{border:0;padding:0;min-width:0;flex:1;display:block}
+#roundTools select{width:100%;min-width:0;max-width:100%;height:44px;font-weight:600;color:var(--ink);font-size:14px;text-overflow:ellipsis}
+#roundCount{white-space:nowrap;font-size:13px;color:#4b617e}
+#workSearchButton{width:44px;height:44px;color:var(--brand)}
+.terrain-mode .plan-panel #roundView{flex:1;overflow:auto;overscroll-behavior:contain;background:white;padding:2px 16px 8px;min-height:0}
+body.terrain-mode.show-round #planView #planViewport{position:absolute;inset:0;visibility:hidden;pointer-events:none}
+body.terrain-mode.show-round #planView .plan-footer,body.terrain-mode.show-round #planView #inspector,
+body.terrain-mode.has-work-selection #planView #roundFooter,body.terrain-mode.first-page-work #planView #roundFooter,
+body.terrain-mode.is-drawing :is(#roundTools,#roundView,#roundFooter),body.terrain-mode.is-drawing #planView .plan-header,
+body.terrain-mode.enlarged-drawing :is(#roundTools,#roundFooter,#inspector,.plan-header),
+body.terrain-mode.has-work-selection #planView .plan-header{display:none!important}
+#roundFooter{flex:none;padding:10px 14px 12px;display:grid;justify-items:center;gap:8px;background:white;border-top:1px solid var(--line)}
+#roundFooter:has(button[hidden]):has(p[hidden]){display:none}
+#roundHelp{margin:0;text-align:center;color:#4c617a;font-size:13px;line-height:1.4}
+#roundFooter #addWorkButton{width:min(100%,510px);height:auto;min-height:48px;border-radius:12px;font-size:16px;background:var(--brand);gap:8px}
+body.terrain-mode:not(.is-drawing) #planView .plan-footer{position:static;display:flex;flex:none;justify-content:space-between;margin:0;min-height:50px;padding:2px 10px;background:white;gap:6px}
+#enlargePlan{display:flex;align-items:center;color:var(--brand);font-weight:600;min-width:48px;min-height:48px;font-size:13px;gap:6px}
+.terrain-mode .plan-footer .zoom-controls{gap:0;min-width:0;border:0;display:flex;color:var(--ink);background:white}
+.terrain-mode .plan-footer .zoom-controls button{width:48px;height:48px;border:0}
+.terrain-mode .plan-footer .zoom-controls span{font-size:13px;white-space:nowrap;width:48px}
+#planView #planViewport{background-color:#edf2f8}
+#planView #planViewport .paper-wrap{padding:8px}
+.terrain-mode[data-view=plan] #planView .plan-canvas{min-height:0}
+.terrain-mode .first-work{display:grid;gap:8px}
+.first-work h2{font-size:20px;letter-spacing:-.45px;margin:0;line-height:1.2}
+.first-work p{font-size:14px;color:#536783;line-height:1.35;margin:0 0 4px}
+.first-choice,.round-row{width:100%;display:flex;align-items:center;justify-content:flex-start;gap:12px;min-height:62px;padding:10px;text-align:left;background:white;border:1px solid #d5e0ee;border-radius:12px;color:var(--ink)}
+.first-choice:active,.round-row:active,.first-choice:hover,.round-row:hover{background:#f1f6fc}
+.trade-symbol{display:grid;place-items:center;flex:none;height:42px;width:42px;border-radius:10px;background:#e8f2ff;color:var(--brand)}
+.trade-symbol svg{width:28px;height:28px}
+.first-choice>svg,.round-row>svg{margin-left:auto;flex:none;width:20px;height:20px}
+.first-choice strong,.first-choice small{display:block;line-height:1.3}
+.first-choice strong,.round-info strong{font-size:16px;font-weight:650}
+.first-choice small,.round-info span{font-size:13px;font-weight:400;color:#506480;margin-top:3px}
+.round-row{padding:17px 0;border:none;border-bottom:1px solid var(--line);border-radius:0}
+.round-info{display:grid;gap:4px;flex:1;min-width:0;line-height:1.25;overflow-wrap:anywhere}
+.round-info b,.round-info em{display:flex;align-items:center;gap:5px;color:#003e97;font-size:14px;font-weight:600}
+.round-info b svg{width:16px;height:16px}
+.round-info em{color:#b0202b;font-style:normal}
+.round-row[data-stage=todo] b{color:#9e4c00}
+.round-row:is([data-stage=installed],[data-stage=checked]) b{color:#00734e}
+.round-info progress,#doneBar{display:block;width:100%;height:7px;appearance:none;border:0;border-radius:12px;overflow:hidden;background:#dce7f3;accent-color:var(--brand)}
+progress::-webkit-progress-bar{background:#dce7f3}
+progress::-webkit-progress-value{background:#165bbd;border-radius:10px}
+.reset-work{width:100%;background:var(--surface);color:var(--brand);min-height:46px;font-weight:600;font-size:14px;border-radius:10px;margin-top:12px}
+#inspector .terrain-selection-heading{align-items:center;gap:8px}
+#inspector .terrain-selection-heading>div{display:flex;flex-direction:column;min-width:0}
+#inspector .terrain-selection-heading h2{margin:0;line-height:1.2;font-size:18px;order:-1}
+#inspector .terrain-title-button{min-height:30px;text-align:left;justify-content:flex-start}
+#inspector .terrain-reference{color:#4b617e;font-weight:500;letter-spacing:0;font-size:13px;margin:0;text-transform:none;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+#inspector:has(#quickWork) .terrain-selection-heading p,#inspector:has(#quickWork) .terrain-statuses{display:none}
+#quickWork{display:grid;gap:10px;font-size:15px;border-top:1px solid var(--line);margin-top:12px;padding-top:12px;color:var(--ink)}
+#quickWork label{font-size:16px;font-weight:650}
+.quick-line{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0}
+.quick-line>div{flex:1;display:flex;align-items:baseline;gap:4px;flex-wrap:wrap;justify-content:center;min-width:0}
+.quick-line>button{flex:none;width:48px;height:48px;background:var(--surface);border:1px solid #cad9ed;color:var(--brand);border-radius:12px}
+.quick-line svg{width:22px;height:22px}
+#doneQty{appearance:textfield;min-width:44px;width:82px;max-width:68%;min-height:44px;border:0;border-bottom:2px solid #c9d8ed;background:#f6f9fd;font-size:22px;font-weight:700;color:var(--ink);text-align:center}
+#doneQty::-webkit-inner-spin-button,#doneQty::-webkit-outer-spin-button{appearance:none;margin:0}
+#quickWork small{color:#476381;font-size:15px}
+#quantityStatus{color:var(--brand);font-weight:600}
+#saveQty{min-height:48px;border-radius:12px;background:var(--brand);color:white;font-size:16px}
+#cancelQty,#movePin{color:var(--brand);font-size:14px;font-weight:650;min-height:44px}
+#quickWork[data-dirty=true] #quantityStatus{color:#754800}
+#inspector .precise-progress-button{min-height:44px;font-size:14px}
+#elementDialog.place-pin #newElementTitle,#elementDialog.place-pin #newElementInfo{display:none}
+#elementDialog.place-pin #elementDialogEyebrow{font-size:15px;text-transform:none;letter-spacing:0;color:var(--brand)}
+#elementDialog .modal-top{margin:0;align-items:center}
+#movePin{gap:5px;justify-content:flex-start}
+#workNameLabel{clear:both}
+#elementDialog .field-label{font-size:14px;color:var(--ink)}
+#elementDialog .input{margin-top:4px}
+#elementDialog .new-element-actions{background:#fff;position:sticky;bottom:-1px;padding:8px 0;z-index:2;display:flex;gap:8px}
+#elementDialog .new-element-actions .primary{border-radius:10px}
+@media(min-width:821px) and (min-height:501px){
+  .terrain-mode[data-view=plan]:not(.is-drawing):not(.show-round) #planView{display:grid;grid-template-columns:minmax(0,1fr) clamp(345px,30vw,440px);grid-template-rows:minmax(0,1fr);gap:12px;padding:12px}
+  .terrain-mode[data-view=plan]:not(.is-drawing) #planView #inspector{max-height:100%;border-radius:14px}
+  .terrain-mode[data-view=plan]:not(.is-drawing) #planView .plan-panel{border-radius:14px}
+  .terrain-mode[data-view=plan].enlarged-drawing #planView{grid-template-columns:1fr!important}
+  .terrain-mode.show-round #planView .plan-panel{width:100%;max-width:830px;margin:12px auto}
+  .terrain-mode:not(.has-work-selection):not(.first-page-work)[data-view=plan] #planView{grid-template-columns:1fr!important}
+}
+@media(max-width:820px){
+  #elementDialog.place-pin{margin:0;width:100%;max-width:580px;border-radius:18px 18px 0 0;top:calc(var(--visible-top,0px) + var(--app-height,100dvh));transform:translate(-50%,-100%);max-height:calc(var(--app-height,100dvh) - 12px);padding:14px 16px}
+  #elementDialog.place-pin::backdrop{background:#112e5126}
+  #movePin{margin:0;float:none;justify-content:flex-start}
+  #elementDialog .field-label{margin-top:5px}
+  #elementDialog .advanced-element-options{margin:10px 0}
+  #quickWork~.terrain-selection-footer{justify-content:flex-start}
+}
+@media(max-height:620px){
+  body.terrain-mode .topbar{min-height:50px;padding:1px 5px}
+  .topbar .single-plan-heading h1{font-size:17px}
+  #planView .first-work{gap:5px}
+  #planView .first-work p{display:none}
+  #planView .first-work h2{font-size:17px}
+  .first-choice{padding:6px 9px;min-height:52px}
+  .first-choice strong{font-size:15px}
+  .first-choice small{font-size:12px;margin:0}
+  .first-choice .trade-symbol{width:36px;height:36px}
+  .terrain-mode[data-view=plan]:not(.is-drawing) #planView #inspector{padding:9px 12px;max-height:55%}
+  #roundFooter{padding:6px 10px}
+  #roundHelp{display:none}
+  #quickWork{gap:6px;padding-top:6px;margin-top:6px}
+}
+@media(max-width:389px){
+  body.terrain-mode .topbar{padding-inline:4px;gap:1px}
+  #enlargePlan span{display:none}
+  #viewSwitch button{gap:4px;min-width:0;padding:3px;font-size:14px}
+  #viewSwitch svg{width:17px;height:17px}
+  .topbar .single-plan-heading h1{font-size:17px}
+}
+@media(max-width:539px) and (max-height:500px){
+  body.terrain-mode[data-view=plan] .workspace{height:var(--app-height,100dvh);min-height:0}
+  body.terrain-mode[data-view=plan] main{flex:1}
+  body.terrain-mode[data-view=plan] .plan-canvas{flex:1;height:auto}
+}
+@media(min-width:470px) and (max-height:500px){
+  .terrain-mode[data-view=plan]:not(.is-drawing):is(.has-work-selection,.first-page-work):not(.enlarged-drawing) #planView{
+    display:grid;grid-template-columns:minmax(0,1fr) clamp(223px,44%,330px);grid-template-rows:minmax(0,1fr);gap:0
+  }
+  .terrain-mode[data-view=plan]:not(.is-drawing) #planView #inspector{max-height:100%;height:auto;padding:8px}
+  .terrain-mode .plan-header .page-picker select{max-width:92px}
+  #enlargePlan span{display:none}
+  .terrain-mode:not(.is-drawing) #planView .plan-footer{padding:0 3px!important}
+  .terrain-mode .plan-footer .zoom-controls span{width:39px}
+  .terrain-mode[data-view=plan] #planView .plan-panel{min-height:0}
+  #viewSwitch button{font-size:14px}
+  .terrain-mode:not(.has-work-selection):not(.first-page-work) #planView .inspector{height:auto;max-height:20%;padding:0}
+  .terrain-mode:not(.has-work-selection):not(.first-page-work) #planView .drawing-tip:not(:has(button)){display:none}
+  .first-work .first-choice{gap:7px}
+}
+@media(min-width:470px) and (max-width:547px) and (max-height:500px){
+  .terrain-mode:is(.first-page-work,.has-work-selection) #planView .zoom-controls span{display:none}
+}
+#enlargePlan{pointer-events:auto}
+@media(min-width:470px) and (max-height:500px){
+  /* One bar for page, lot and add in short landscape layouts. */
+  body.terrain-mode[data-view=plan]:not(.first-page-work):not(.has-work-selection):not(.is-drawing) #planView .plan-panel{
+    --navigation:clamp(224px,46vw,364px);--add:62px
+  }
+  body.terrain-mode[data-view=plan]:not(.first-page-work):not(.has-work-selection) #planView .plan-header{
+    width:var(--navigation);gap:5px;padding:3px 4px;min-height:54px
+  }
+  #viewSwitch button{padding:3px;min-width:0}
+  #roundTools{position:absolute;left:var(--navigation);right:var(--add);height:54px;top:0;padding:0 3px;gap:3px;border:0}
+  #roundTools .terrain-lot-picker select{padding-inline:3px}
+  #roundCount{display:none}
+  #roundFooter{position:absolute;top:0;right:0;height:54px;width:var(--add);padding:3px 6px;border:0}
+  #roundFooter #addWorkButton{min-width:48px;padding:0;gap:0;font-size:0}
+  #roundFooter #addWorkButton svg{width:24px;height:24px}
+  body.terrain-mode[data-view=plan]:not(.first-page-work):not(.has-work-selection) #planView #inspector{padding:0;height:auto;max-height:20%;border:0}
+  body.terrain-mode[data-view=plan]:not(.first-page-work):not(.has-work-selection) #planView #inspector:not(:has(.reset-work)){display:none}
+  .round-row{padding:10px 0}
+}
+@media(min-width:470px) and (max-width:620px) and (max-height:500px){
+  #viewSwitch svg{display:none}
+}
+@media(min-width:740px) and (max-height:500px){
+  body.terrain-mode[data-view=plan]:not(.first-page-work):not(.has-work-selection):not(.is-drawing) #planView .plan-panel{--add:205px}
+  #roundFooter #addWorkButton{font-size:14px;gap:5px}
+}
 </style>
 </head>
 <body class="terrain-mode" data-view="plan">
@@ -608,8 +810,8 @@ button,input,select,textarea{touch-action:manipulation}
   </aside>
   <div class="workspace">
     <header class="topbar">
-      <div class="single-plan-heading"><h1>Avancement</h1><span id="projectName">Chantier</span></div>
-      <button class="button primary add-work-button" id="addWorkButton" data-open-add><i data-icon="plus"></i>Ajouter un ouvrage</button>
+      <button id="leavePlan" class="terrain-icon-button" aria-label="Retour aux plans"><i data-icon="chevron"></i></button>
+      <div class="single-plan-heading"><h1>Suivre les travaux</h1><span id="projectName">Chantier</span></div>
       <button class="button primary add-work-button" id="returnPlanButton" data-view="plan" hidden><i data-icon="layers"></i>Revenir au plan</button>
       <button class="terrain-icon-button" id="planMenuButton" data-open-menu aria-label="Autres actions du plan"><i data-icon="menu"></i></button>
     </header>
@@ -632,11 +834,16 @@ button,input,select,textarea{touch-action:manipulation}
         <div class="plan-panel">
           <div class="plan-header">
             <div class="plan-file"><i data-icon="file"></i><div><label class="sr-only" for="documentSelect">Document PDF</label><select id="documentSelect"></select><span id="documentDetail">Chargement du plan…</span></div></div>
-            <label class="page-picker"><i data-icon="building"></i><select id="pageSelect" aria-label="Niveau ou page"></select></label>
-            <label class="terrain-lot-picker"><span class="sr-only">Lot affiché</span><select id="terrainLotSelect" aria-label="Lot affiché"><option value="all">Tous les lots</option></select></label>
+            <div id="viewSwitch" role="group" aria-label="Affichage des ouvrages">
+              <button id="showList" aria-pressed="false"><i data-icon="list"></i>Liste</button>
+              <button id="showDrawing" aria-pressed="true"><i data-icon="map"></i>Plan</button>
+            </div>
+            <label class="page-picker"><select id="pageSelect" aria-label="Niveau ou page"></select></label>
           </div>
+          <div id="roundTools"><label class="terrain-lot-picker"><span class="sr-only">Lot affiché</span><select id="terrainLotSelect" aria-label="Lot affiché"><option value="all">Tous les lots</option></select></label><span id="roundCount"></span><button id="workSearchButton" data-open-works aria-label="Rechercher un ouvrage"><i data-icon="search"></i></button></div>
           <div class="plan-filters"><div class="lot-filters" id="lotFilters" aria-label="Filtrer par lot"></div><button id="multiButton" class="compact-button" aria-pressed="false"><i data-icon="select"></i>Sélection multiple</button></div>
-          <div class="terrain-tools" role="group" aria-label="Navigation du plan"><p id="terrainHint">Touchez un ouvrage</p><button class="terrain-button" data-open-works><i data-icon="layers"></i>Liste</button><button class="terrain-button" data-undo id="terrainUndo" aria-label="Annuler la dernière modification enregistrée"><i data-icon="undo"></i>Annuler</button><button class="terrain-button" data-view="tracking"><i data-icon="chart"></i>Suivi</button><button class="terrain-button" id="mepToolsButton" data-mep-open-filters>Réseaux / MEP</button><button class="terrain-button" id="finishMultiSelection" data-proxy="multiButton" hidden><i data-icon="check"></i>Terminer la sélection multiple</button></div>
+          <div class="terrain-tools" role="group" aria-label="Navigation du plan"><p id="terrainHint">Touchez un ouvrage</p><button class="terrain-button" id="finishMultiSelection" data-proxy="multiButton" hidden><i data-icon="check"></i>Terminer la sélection multiple</button></div>
+          <section id="roundView" hidden aria-label="Travaux de la page"><div id="roundRows"></div></section>
           <div class="drawing-tools" aria-label="Outils du plan"><div class="tools-group"><button class="tool active" data-tool="select" title="Sélectionner un ouvrage"><i data-icon="cursor"></i><span>Sélectionner</span></button><button class="tool" data-tool="pan" title="Déplacer le plan"><i data-icon="hand"></i><span>Déplacer</span></button><button class="tool" data-tool="point" title="Ajouter un équipement à l’unité"><i data-icon="pin"></i><span>Point</span></button><button class="tool" data-tool="line" data-line-variant="segment" title="Tracer un segment droit"><i data-icon="line"></i><span>Longueur</span></button><button class="tool" data-tool="line" data-line-variant="path" title="Tracer un cheminement avec des coudes"><i data-icon="route"></i><span>Cheminement</span></button><button class="tool" data-tool="area" title="Délimiter une surface"><i data-icon="area"></i><span>Surface</span></button></div><button class="tool" data-tool="calibrate" title="Régler l’échelle à partir d’une distance connue"><i data-icon="ruler"></i><span>Échelle</span></button></div>
           <div class="shape-options" id="shapeOptions" hidden></div>
           <div class="drawing-message" id="drawingMessage" role="status" hidden></div>
@@ -658,7 +865,8 @@ button,input,select,textarea{touch-action:manipulation}
   <p id="precisionMeasure" role="status"></p>
 </section>
 <div class="near-finish" id="nearFinish" hidden><button data-finish><i data-icon="check"></i>Fermer la surface</button><span>ou touchez le premier point</span></div>
-          <div class="plan-footer"><div class="legend" id="legend"></div><div class="plan-focus-actions"><button class="compact-button" id="focusBuilding" hidden><i data-icon="building"></i>Bâtiment</button><button class="compact-button" id="focusDetail" hidden>Essai local 105</button><button class="compact-button" data-tool="focus" title="Agrandir une zone du plan"><i data-icon="select"></i>Zone</button></div><button type="button" class="terrain-button" id="layersShortcut" data-proxy="openMepLayers" aria-haspopup="dialog" aria-controls="mepLayersDialog"><i data-icon="layers"></i>Calques</button><div class="zoom-controls" role="group" aria-label="Zoom du plan"><button id="zoomOut" aria-label="Réduire le plan"><i data-icon="minus"></i></button><span id="zoomValue">100 %</span><button id="zoomIn" aria-label="Agrandir le plan"><i data-icon="plus"></i></button><button id="fitButton" aria-label="Ajuster le plan à la fenêtre" title="Afficher la feuille entière"><i data-icon="fit"></i></button></div></div>
+          <div class="plan-footer"><div class="legend" id="legend"></div><div class="plan-focus-actions"><button class="compact-button" id="focusBuilding" hidden><i data-icon="building"></i>Bâtiment</button><button class="compact-button" id="focusDetail" hidden>Essai local 105</button><button class="compact-button" data-tool="focus" title="Agrandir une zone du plan"><i data-icon="select"></i>Zone</button></div><button type="button" id="enlargePlan" aria-pressed="false" aria-label="Agrandir le plan"><i data-icon="expandPlan"></i><span>Agrandir</span></button><div class="zoom-controls" role="group" aria-label="Zoom du plan"><button id="zoomOut" aria-label="Réduire le plan"><i data-icon="minus"></i></button><span id="zoomValue">100 %</span><button id="zoomIn" aria-label="Agrandir le plan"><i data-icon="plus"></i></button><button id="fitButton" aria-label="Ajuster le plan à la fenêtre" title="Afficher la feuille entière"><i data-icon="fit"></i></button></div></div>
+          <div id="roundFooter"><p id="roundHelp">Touchez un ouvrage pour le mettre à jour.</p><button class="button primary add-work-button" id="addWorkButton" data-open-add><i data-icon="plus"></i>Ajouter un ouvrage</button></div>
         </div>
         <aside class="inspector" id="inspector" aria-label="Détails et avancement"></aside>
       </section>
@@ -680,13 +888,13 @@ button,input,select,textarea{touch-action:manipulation}
   </div>
 </div>
 
-<dialog id="addWorkDialog" class="modal works-dialog" aria-labelledby="addWorkTitle"><div class="modal-top"><span class="eyebrow">SUR LE PLAN AFFICHÉ</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer le choix d’ouvrage"><i data-icon="close"></i></button></div><h2 id="addWorkTitle">Ajouter un ouvrage</h2><p>Que voulez-vous repérer sur le plan ?</p><div class="works-list add-work-choices"><button class="work-row" data-add-kind="point"><span class="work-symbol"><i data-icon="pin"></i></span><span class="work-description"><strong>Équipement</strong><span>Un appui pour placer un élément à l’unité.</span></span><i data-icon="chevron"></i></button><button class="work-row" data-add-kind="line"><span class="work-symbol"><i data-icon="route"></i></span><span class="work-description"><strong>Cheminement</strong><span>Une longueur droite ou un parcours avec des coudes.</span></span><i data-icon="chevron"></i></button><button class="work-row" data-add-kind="area"><span class="work-symbol"><i data-icon="area"></i></span><span class="work-description"><strong>Surface</strong><span>Un contour, un rectangle droit ou incliné.</span></span><i data-icon="chevron"></i></button></div><button class="terrain-button full" data-close-dialog>Revenir au plan</button></dialog>
-<dialog id="planMenuDialog" class="modal works-dialog" aria-labelledby="planMenuTitle"><div class="modal-top"><span class="eyebrow">AVANCEMENT DU CHANTIER</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer les actions du plan"><i data-icon="close"></i></button></div><h2 id="planMenuTitle">Autres actions</h2><div class="plan-menu-list"><button class="terrain-button" data-mep-project>Synthèse des réseaux MEP</button><button class="terrain-button" data-mep-actions>Points bloquants et actions</button><button class="terrain-button" data-mep-open-filters>Filtrer les réseaux</button><button class="terrain-button" data-proxy="exportButton"><i data-icon="download"></i>Exporter Excel</button><button class="terrain-button" data-tool="calibrate"><i data-icon="ruler"></i>Régler l’échelle</button><button class="terrain-button" data-tool="focus"><i data-icon="select"></i>Agrandir une zone</button><button class="terrain-button" data-proxy="multiButton" id="menuMultiButton"><i data-icon="select"></i>Sélectionner plusieurs ouvrages</button><button class="terrain-button" data-view="history"><i data-icon="history"></i>Voir l’historique</button><button class="terrain-button" data-proxy="helpButton"><i data-icon="help"></i>Comment utiliser le plan ?</button></div></dialog>
-<dialog id="worksDialog" class="modal works-dialog" aria-labelledby="worksTitle"><div class="modal-top"><span class="eyebrow">OUVRAGES DU NIVEAU</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer la liste"><i data-icon="close"></i></button></div><h2 id="worksTitle">Quel ouvrage ?</h2><p id="worksHelp"></p><label class="sr-only" for="workSearch">Rechercher un ouvrage</label><input id="workSearch" class="input" type="search" placeholder="Nom, repère, entreprise…" autocomplete="off"><div id="worksList" class="works-list"></div><p class="works-empty" id="worksEmpty" hidden>Aucun ouvrage trouvé. Essayez un autre mot.</p><button class="terrain-button full" data-close-dialog>Revenir au plan</button></dialog>
+<dialog id="addWorkDialog" class="modal works-dialog" aria-labelledby="addWorkTitle"><div class="modal-top"><span class="eyebrow">SUR LE PLAN AFFICHÉ</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer le choix d’ouvrage"><i data-icon="close"></i></button></div><h2 id="addWorkTitle">Ajouter un ouvrage</h2><p>Que voulez-vous repérer sur le plan ?</p><div class="works-list add-work-choices"><button class="work-row" data-add-kind="point"><span class="work-symbol"><i data-icon="pin"></i></span><span class="work-description"><strong>Équipement</strong><span>Prise, vanne, luminaire</span></span><i data-icon="chevron"></i></button><button class="work-row" data-add-kind="line"><span class="work-symbol"><i data-icon="route"></i></span><span class="work-description"><strong>Un tracé</strong><span>Tuyau, câble, cloison</span></span><i data-icon="chevron"></i></button><button class="work-row" data-add-kind="area"><span class="work-symbol"><i data-icon="area"></i></span><span class="work-description"><strong>Surface</strong><span>Sol, mur, plafond</span></span><i data-icon="chevron"></i></button></div><button class="terrain-button full" data-close-dialog>Revenir au plan</button></dialog>
+<dialog id="planMenuDialog" class="modal works-dialog" aria-labelledby="planMenuTitle"><div class="modal-top"><span class="eyebrow">AVANCEMENT DU CHANTIER</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer les actions du plan"><i data-icon="close"></i></button></div><h2 id="planMenuTitle">Options du plan</h2><p id="syncDetail"></p><div class="plan-menu-list"><button class="terrain-button" data-undo id="terrainUndo" aria-label="Annuler la dernière modification enregistrée"><i data-icon="undo"></i>Annuler la dernière modification</button><button class="terrain-button" data-view="tracking"><i data-icon="chart"></i>Suivi et facturation</button><button type="button" class="terrain-button" id="layersShortcut" data-proxy="openMepLayers" aria-haspopup="dialog" aria-controls="mepLayersDialog"><i data-icon="layers"></i>Superposer un plan</button><button class="terrain-button" data-mep-project>Synthèse des réseaux</button><button class="terrain-button" data-mep-actions>Points bloquants et actions</button><button class="terrain-button" id="mepToolsButton" data-mep-open-filters>Filtrer les réseaux</button><button class="terrain-button" data-proxy="exportButton"><i data-icon="download"></i>Exporter Excel</button><button class="terrain-button" data-tool="calibrate"><i data-icon="ruler"></i>Régler l’échelle</button><button class="terrain-button" data-tool="focus"><i data-icon="select"></i>Agrandir une zone</button><button class="terrain-button" data-proxy="multiButton" id="menuMultiButton"><i data-icon="select"></i>Sélectionner plusieurs ouvrages</button><button class="terrain-button" data-view="history"><i data-icon="history"></i>Voir l’historique</button><button class="terrain-button" data-proxy="helpButton"><i data-icon="help"></i>Comment utiliser le plan ?</button></div></dialog>
+<dialog id="worksDialog" class="modal works-dialog" aria-labelledby="worksTitle"><div class="modal-top"><span class="eyebrow">OUVRAGES DU NIVEAU</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer la liste"><i data-icon="close"></i></button></div><h2 id="worksTitle">Rechercher un ouvrage</h2><p id="worksHelp"></p><label class="sr-only" for="workSearch">Rechercher un ouvrage</label><input id="workSearch" class="input" type="search" placeholder="Nom, repère, entreprise…" autocomplete="off"><div id="worksList" class="works-list"></div><p class="works-empty" id="worksEmpty" hidden>Aucun ouvrage trouvé. Essayez un autre mot.</p><button class="terrain-button full" data-close-dialog>Revenir au plan</button></dialog>
 <dialog id="detailsDialog" class="modal details-dialog" aria-label="Détails et contrôle de l’ouvrage"><div class="modal-top"><span class="eyebrow">FICHE DE L’OUVRAGE</span><button class="terrain-icon-button" data-close-dialog aria-label="Fermer les détails"><i data-icon="close"></i></button></div><div id="detailsContent"></div><button class="terrain-button full" data-close-dialog>Revenir au plan</button></dialog>
-<dialog id="helpDialog" class="modal"><div class="modal-top"><span class="eyebrow">BIENVENUE SUR LE TERRAIN</span><button class="icon-button" data-close-dialog aria-label="Fermer le guide"><i data-icon="close"></i></button></div><h2>Un plan. Des gestes simples.<br>Un suivi qui avance.</h2><div class="help-steps"><div><b>01</b><p><strong>Touchez votre ouvrage</strong><span>Glissez pour déplacer le plan. Touchez un repère ou utilisez la liste. Si plusieurs ouvrages sont proches, choisissez celui qui vous intéresse.</span></p></div><div><b>02</b><p><strong>Indiquez ce qui est fait</strong><span>À faire, En cours ou Terminé. L’action s’enregistre sur cet appareil ; « Annuler » permet de revenir en arrière. Le contrôle est accessible dans « Détails et contrôle ».</span></p></div><div><b>03</b><p><strong>Ajoutez ou corrigez un ouvrage</strong><span>« Ajouter un ouvrage » propose Équipement, Cheminement ou Surface. « Ajuster le tracé » corrige les points au doigt ou au centimètre. « Modifier » ouvre sa fiche. Les dimensions et les prix sont dépliables dans sa fiche ; les autres actions sont dans le menu ⋯.</span></p></div></div><div class="help-note"><strong>Réseaux et blocages MEP</strong><br>Dans la fiche, indiquez la discipline, le réseau, la zone et la base de quantité. Sur un cheminement, « Marquer une portion réalisée » demande un début et une fin au stylet ; le réalisé vient de leur longueur. Le pourcentage manuel est identifié lorsqu’il s’agit d’une estimation. Un point bloquant associe son emplacement, une photo et un responsable. Les quantités physiques MEP restent distinctes des montants financiers. Le menu propose la synthèse du chantier et les exports. La superposition de PDF est une comparaison visuelle locale et temporaire ; elle ne modifie jamais l’échelle ni les tracés.</div><div class="help-note">Les modifications sont enregistrées sur cet appareil puis synchronisées avec votre chantier. En cours démarre à 50 %, ajustable dans la fiche. Seuls les ouvrages Contrôlés alimentent le montant validé.</div><button class="button primary full" data-close-dialog>Explorer le plan<i data-icon="arrow"></i></button></dialog>
+<dialog id="helpDialog" class="modal"><div class="modal-top"><span class="eyebrow">BIENVENUE SUR LE TERRAIN</span><button class="icon-button" data-close-dialog aria-label="Fermer le guide"><i data-icon="close"></i></button></div><h2>Un plan. Des gestes simples.<br>Un suivi qui avance.</h2><div class="help-steps"><div><b>01</b><p><strong>Touchez votre ouvrage</strong><span>Glissez pour déplacer le plan. Touchez un repère ou choisissez un ouvrage dans la liste. Si plusieurs ouvrages sont proches, choisissez celui qui vous intéresse.</span></p></div><div><b>02</b><p><strong>Indiquez ce qui est fait</strong><span>À faire, En cours ou Terminé. L’action s’enregistre sur cet appareil ; « Annuler » permet de revenir en arrière. Le contrôle est accessible dans « Détails et contrôle ».</span></p></div><div><b>03</b><p><strong>Ajoutez ou corrigez un ouvrage</strong><span>Choisissez un équipement, un tracé ou une surface. Pour les ouvrages suivants, utilisez « Ajouter un ouvrage ». « Ajuster le tracé » corrige les points au doigt ou au centimètre. « Modifier » ouvre sa fiche. Les dimensions et les prix sont dépliables dans sa fiche ; les autres actions sont dans le menu ⋯.</span></p></div></div><div class="help-note"><strong>Réseaux et blocages MEP</strong><br>Dans la fiche, indiquez la discipline, le réseau, la zone et la base de quantité. Sur un cheminement, « Marquer une portion réalisée » demande un début et une fin au stylet ; le réalisé vient de leur longueur. Le pourcentage manuel est identifié lorsqu’il s’agit d’une estimation. Un point bloquant associe son emplacement, une photo et un responsable. Les quantités physiques MEP restent distinctes des montants financiers. Le menu propose la synthèse du chantier et les exports. La superposition de PDF est une comparaison visuelle locale et temporaire ; elle ne modifie jamais l’échelle ni les tracés.</div><div class="help-note">Les modifications sont enregistrées sur cet appareil puis synchronisées avec votre chantier. En cours démarre à 50 %, ajustable dans la fiche. Seuls les ouvrages Contrôlés alimentent le montant validé.</div><button class="button primary full" data-close-dialog>Explorer le plan<i data-icon="arrow"></i></button></dialog>
 <dialog id="calibrationDialog" class="modal small"><div class="modal-top"><span class="eyebrow">ÉCHELLE DU PLAN</span><button class="icon-button" data-close-dialog aria-label="Fermer"><i data-icon="close"></i></button></div><h2>Quelle est cette distance ?</h2><p>Renseignez la longueur réelle entre les deux points que vous venez de placer.</p><form id="calibrationForm"><label class="field-label" for="realDistance">Distance réelle, en mètres</label><input id="realDistance" class="input" type="number" min="0.01" max="10000" step="any" placeholder="Ex. : 5" required><p class="field-hint">Cette échelle s’applique aux longueurs et surfaces de cette page.</p><button class="button primary full" type="submit">Appliquer l’échelle</button><button class="terrain-button full" type="button" data-mep-unscaled>Tracer sans métrage (quantitatif ou estimation MEP)</button></form></dialog>
-<dialog id="elementDialog" class="modal small" aria-labelledby="newElementTitle"><div class="modal-top"><span class="eyebrow" id="elementDialogEyebrow">NOUVEL OUVRAGE</span><button class="icon-button" data-close-dialog aria-label="Fermer"><i data-icon="close"></i></button></div><h2 id="newElementTitle">Ajouter un ouvrage</h2><form id="elementForm" novalidate><label class="field-label" for="elementName">Nom de l’ouvrage</label><input id="elementName" class="input" maxlength="120" required><label class="field-label" for="elementCompany">Entreprise</label><select id="elementCompany" class="input" required></select><label class="field-label" for="elementLot">Lot du chantier</label><select id="elementLot" class="input" required></select><div class="new-element-info" id="newElementInfo"></div>
+<dialog id="elementDialog" class="modal small" aria-labelledby="newElementTitle"><div class="modal-top"><span class="eyebrow" id="elementDialogEyebrow">NOUVEL OUVRAGE</span><button class="icon-button" data-close-dialog aria-label="Fermer"><i data-icon="close"></i></button></div><h2 id="newElementTitle">Ajouter un ouvrage</h2><form id="elementForm" novalidate><button type="button" id="movePin" hidden><i data-icon="pin"></i>Déplacer le point</button><label class="field-label" id="workNameLabel" for="elementName">Nom de l’ouvrage</label><input id="elementName" class="input" maxlength="120" required><label class="field-label" for="elementCompany">Entreprise</label><select id="elementCompany" class="input" required></select><label class="field-label" for="elementLot">Lot</label><select id="elementLot" class="input" required></select><div class="new-element-info" id="newElementInfo"></div>
 <fieldset class="mep-element-fields"><legend>Réseau technique MEP</legend><label class="mep-checkbox"><input type="checkbox" id="mepEnabled">Suivre cet ouvrage dans un réseau technique</label><div id="mepFields" hidden><p id="mepLotGuidance" class="mep-lot-guidance" role="status" hidden></p><label class="field-label" for="mepWorkResponsible">Responsable du tronçon <span class="field-hint">(facultatif)</span></label><select class="input" id="mepWorkResponsible"><option value="">Entreprise du lot (par défaut)</option></select><p class="field-hint">Choisissez une personne de l’entreprise affectée, ou gardez l’entreprise comme responsable.</p><label class="field-label" for="mepDiscipline">Discipline</label><select class="input" id="mepDiscipline"><option value="plumbing">Plomberie / eau / évacuations</option><option value="hvac">CVC / ventilation</option><option value="cfo">Électricité CFO</option><option value="cfa">Électricité CFA</option><option value="sprinkler">Sprinklers</option><option value="other">Autre réseau technique</option></select><label class="field-label" for="mepNetwork">Réseau</label><input class="input" id="mepNetwork" maxlength="120" placeholder="Ex. : Eau froide sanitaire"><p class="field-hint">Un ouvrage représente un tronçon du même réseau. Après création, « Marquer une portion réalisée » permet de repérer son installation exacte au stylet.</p><label class="field-label" for="mepSubnetwork">Sous-réseau (facultatif)</label><input class="input" id="mepSubnetwork" maxlength="120" placeholder="Ex. : Distribution local 105"><label class="field-label" for="mepZone">Zone / local</label><input class="input" id="mepZone" maxlength="120" placeholder="Ex. : Local 105R"><label class="field-label" for="mepQuantityMode">Base de calcul du prévu</label><select class="input" id="mepQuantityMode"><option value="drawing">Mesure du tracé et échelle du plan</option><option value="manual">Quantitatif prévu renseigné</option><option value="estimate">Estimation manuelle du pourcentage</option></select><div class="mep-field-pair"><label id="mepPlannedField" hidden>Quantité totale prévue<input class="input" id="mepPlanned" type="number" min="0.000000001" max="1000000000" step="any" inputmode="decimal"></label><label id="mepUnitField" hidden>Unité<select class="input" id="mepUnit"><option value="m">m linéaires</option><option value="u">équipements (u)</option><option value="m²">m²</option><option value="m³">m³</option></select></label></div><p id="mepQuantityHelp" class="field-hint"></p><label class="field-label" for="mepWeight">Poids du tronçon pour la synthèse entre unités différentes</label><input class="input" id="mepWeight" type="number" min="0.000000001" max="1000000000" step="any" value="1" inputmode="decimal"><p class="field-hint">Poids explicite : 1 par défaut. Dans un même réseau et une même unité, la consolidation utilise les quantités prévues.</p></div></fieldset>
 <details class="advanced-element-options" id="advancedElementOptions"><summary>Dimensions et prix <span>En option</span></summary>
 <fieldset id="dimensionFields" class="dimension-fields"><legend>Dimensions réelles <span>en option</span></legend>
@@ -729,6 +937,7 @@ a=bw(aw(t.messages[0].data)[1][0].data);n=Pw({deps:[1],location:r[a].location,ty
 t.sheetStubs=true}if(t.type=="array"){t.type="binary";var a=xk(e,t);t.type="array";return R(a)}var n=0;if(t.sheet){if(typeof t.sheet=="number")n=t.sheet;else n=e.SheetNames.indexOf(t.sheet);if(!e.SheetNames[n])throw new Error("Sheet not found: "+t.sheet+" : "+typeof t.sheet)}switch(t.bookType||"xlsb"){case"xml":;case"xlml":return Ek(Ug(e,t),t);case"slk":;case"sylk":return Ek(Ql.from_sheet(e.Sheets[e.SheetNames[n]],t,e),t);case"htm":;case"html":return Ek(Sb(e.Sheets[e.SheetNames[n]],t),t);case"txt":return Ck(Uk(e.Sheets[e.SheetNames[n]],t),t);case"csv":return Ek(Mk(e.Sheets[e.SheetNames[n]],t),t,"\ufeff");case"dif":return Ek(eo.from_sheet(e.Sheets[e.SheetNames[n]],t),t);case"dbf":return _k(ql.from_sheet(e.Sheets[e.SheetNames[n]],t),t);case"prn":return Ek(to.from_sheet(e.Sheets[e.SheetNames[n]],t),t);case"rtf":return Ek(Ko(e.Sheets[e.SheetNames[n]],t),t);case"eth":return Ek(ro.from_sheet(e.Sheets[e.SheetNames[n]],t),t);case"fods":return Ek(Hb(e,t),t);case"wk1":return _k(no.sheet_to_wk1(e.Sheets[e.SheetNames[n]],t),t);case"wk3":return _k(no.book_to_wk3(e,t),t);case"biff2":if(!t.biff)t.biff=2;case"biff3":if(!t.biff)t.biff=3;case"biff4":if(!t.biff)t.biff=4;return _k(kb(e,t),t);case"biff5":if(!t.biff)t.biff=5;case"biff8":;case"xla":;case"xls":if(!t.biff)t.biff=8;return yk(e,t);case"xlsx":;case"xlsm":;case"xlam":;case"xlsb":;case"numbers":;case"ods":return kk(e,t);default:throw new Error("Unrecognized bookType |"+t.bookType+"|");}}function Ok(e){if(e.bookType)return;var r={xls:"biff8",htm:"html",slk:"sylk",socialcalc:"eth",Sh33tJS:"WTF"};var t=e.file.slice(e.file.lastIndexOf(".")).toLowerCase();if(t.match(/^\.[a-z]+$/))e.bookType=t.slice(1);e.bookType=r[e.bookType]||e.bookType}function Ik(e,r,t){var a=t||{};a.type="file";a.file=r;Ok(a);return xk(e,a)}function Rk(e,r,t){var a=t||{};a.type="file";a.file=r;Ok(a);return Sk(e,a)}function Nk(e,r,t,a){var n=t||{};n.type="file";n.file=e;Ok(n);n.type="buffer";var i=a;if(!(i instanceof Function))i=t;return er.writeFile(e,xk(r,n),i)}function Fk(e,r,t,a,n,i,s){var f=Wa(t);var l=s.defval,o=s.raw||!Object.prototype.hasOwnProperty.call(s,"raw");var c=true,h=e["!data"]!=null;var u=n===1?[]:{};if(n!==1){if(Object.defineProperty)try{Object.defineProperty(u,"__rowNum__",{value:t,enumerable:false})}catch(d){u.__rowNum__=t}else u.__rowNum__=t}if(!h||e["!data"][t])for(var v=r.s.c;v<=r.e.c;++v){var p=h?(e["!data"][t]||[])[v]:e[a[v]+f];if(p==null||p.t===undefined){if(l===undefined)continue;if(i[v]!=null){u[i[v]]=l}continue}var m=p.v;switch(p.t){case"z":if(m==null)break;continue;case"e":m=m==0?null:void 0;break;case"s":;case"b":;case"n":if(!p.z||!Le(p.z))break;m=vr(m);if(typeof m=="number")break;case"d":if(!(s&&(s.UTC||s.raw===false)))m=Fr(new Date(m));break;default:throw new Error("unrecognized type "+p.t);}if(i[v]!=null){if(m==null){if(p.t=="e"&&m===null)u[i[v]]=null;else if(l!==undefined)u[i[v]]=l;else if(o&&m===null)u[i[v]]=null;else continue}else{u[i[v]]=(p.t==="n"&&typeof s.rawNumbers==="boolean"?s.rawNumbers:o)?m:tn(p,m,s)}if(m!=null)c=false}}return{row:u,isempty:c}}function Dk(e,r){if(e==null||e["!ref"]==null)return[];var t={t:"n",v:0},a=0,n=1,i=[],s=0,f="";var l={s:{r:0,c:0},e:{r:0,c:0}};var o=r||{};var c=o.range!=null?o.range:e["!ref"];if(o.header===1)a=1;else if(o.header==="A")a=2;else if(Array.isArray(o.header))a=3;else if(o.header==null)a=0;switch(typeof c){case"string":l=en(c);break;case"number":l=en(e["!ref"]);l.s.r=c;break;default:l=c;}if(a>0)n=0;var h=Wa(l.s.r);var u=[];var d=[];var v=0,p=0;var m=e["!data"]!=null;var g=l.s.r,b=0;var w={};if(m&&!e["!data"][g])e["!data"][g]=[];var k=o.skipHidden&&e["!cols"]||[];var A=o.skipHidden&&e["!rows"]||[];for(b=l.s.c;b<=l.e.c;++b){if((k[b]||{}).hidden)continue;u[b]=$a(b);t=m?e["!data"][g][b]:e[u[b]+h];switch(a){case 1:i[b]=b-l.s.c;break;case 2:i[b]=u[b];break;case 3:i[b]=o.header[b-l.s.c];break;default:if(t==null)t={w:"__EMPTY",t:"s"};f=s=tn(t,null,o);p=w[s]||0;if(!p)w[s]=1;else{do{f=s+"_"+p++}while(w[f]);w[s]=p;w[f]=1}i[b]=f;}}for(g=l.s.r+n;g<=l.e.r;++g){if((A[g]||{}).hidden)continue;var T=Fk(e,l,g,u,a,i,o);if(T.isempty===false||(a===1?o.blankrows!==false:!!o.blankrows))d[v++]=T.row}d.length=v;return d}var Pk=/"/g;function Lk(e,r,t,a,n,i,s,f,l){var o=true;var c=[],h="",u=Wa(t);var d=e["!data"]!=null;var v=d&&e["!data"][t]||[];for(var p=r.s.c;p<=r.e.c;++p){if(!a[p])continue;var m=d?v[p]:e[a[p]+u];if(m==null)h="";else if(m.v!=null){o=false;h=""+(l.rawNumbers&&m.t=="n"?m.v:tn(m,null,l));for(var g=0,b=0;g!==h.length;++g)if((b=h.charCodeAt(g))===n||b===i||b===34||l.forceQuotes){h='"'+h.replace(Pk,'""')+'"';break}if(h=="ID"&&f==0&&c.length==0)h='"ID"'}else if(m.f!=null&&!m.F){o=false;h="="+m.f;if(h.indexOf(",")>=0)h='"'+h.replace(Pk,'""')+'"'}else h="";c.push(h)}if(l.strip)while(c[c.length-1]==="")--c.length;if(l.blankrows===false&&o)return null;return c.join(s)}function Mk(e,r){var t=[];var a=r==null?{}:r;if(e==null||e["!ref"]==null)return"";var n=en(e["!ref"]);var i=a.FS!==undefined?a.FS:",",s=i.charCodeAt(0);var f=a.RS!==undefined?a.RS:"\n",l=f.charCodeAt(0);var o="",c=[];var h=a.skipHidden&&e["!cols"]||[];var u=a.skipHidden&&e["!rows"]||[];for(var d=n.s.c;d<=n.e.c;++d)if(!(h[d]||{}).hidden)c[d]=$a(d);var v=0;for(var p=n.s.r;p<=n.e.r;++p){if((u[p]||{}).hidden)continue;o=Lk(e,n,p,c,s,l,i,v,a);if(o==null){continue}if(o||a.blankrows!==false)t.push((v++?f:"")+o)}return t.join("")}function Uk(e,r){if(!r)r={};r.FS="\t";r.RS="\n";var t=Mk(e,r);if(typeof a=="undefined"||r.type=="string")return t;var n=a.utils.encode(1200,t,"str");return String.fromCharCode(255)+String.fromCharCode(254)+n}function Bk(e,r){var t="",a,n="";if(e==null||e["!ref"]==null)return[];var i=en(e["!ref"]),s="",f=[],l;var o=[];var c=e["!data"]!=null;for(l=i.s.c;l<=i.e.c;++l)f[l]=$a(l);for(var h=i.s.r;h<=i.e.r;++h){s=Wa(h);for(l=i.s.c;l<=i.e.c;++l){t=f[l]+s;a=c?(e["!data"][h]||[])[l]:e[t];n="";if(a===undefined)continue;else if(a.F!=null){t=a.F;if(!a.f)continue;n=a.f;if(t.indexOf(":")==-1)t=t+":"+t}if(a.f!=null)n=a.f;else if(r&&r.values===false)continue;else if(a.t=="z")continue;else if(a.t=="n"&&a.v!=null)n=""+a.v;else if(a.t=="b")n=a.v?"TRUE":"FALSE";else if(a.w!==undefined)n="'"+a.w;else if(a.v===undefined)continue;else if(a.t=="s")n="'"+a.v;else n=""+a.v;o[o.length]=t+"="+n}}return o}function Wk(e,r,t){var a=t||{};var n=e?e["!data"]!=null:a.dense;if(b!=null&&n==null)n=b;var i=+!a.skipHeader;var s=e||{};if(!e&&n)s["!data"]=[];var f=0,l=0;if(s&&a.origin!=null){if(typeof a.origin=="number")f=a.origin;else{var o=typeof a.origin=="string"?Ka(a.origin):a.origin;f=o.r;l=o.c}}var c={s:{c:0,r:0},e:{c:l,r:f+r.length-1+i}};if(s["!ref"]){var h=en(s["!ref"]);c.e.c=Math.max(c.e.c,h.e.c);c.e.r=Math.max(c.e.r,h.e.r);if(f==-1){f=h.e.r+1;c.e.r=f+r.length-1+i}}else{if(f==-1){f=0;c.e.r=r.length-1+i}}var u=a.header||[],d=0;var v=[];r.forEach(function(e,r){if(n&&!s["!data"][f+r+i])s["!data"][f+r+i]=[];if(n)v=s["!data"][f+r+i];ir(e).forEach(function(t){if((d=u.indexOf(t))==-1)u[d=u.length]=t;var o=e[t];var c="z";var h="";var p=n?"":$a(l+d)+Wa(f+r+i);var m=n?v[l+d]:s[p];if(o&&typeof o==="object"&&!(o instanceof Date)){if(n)v[l+d]=o;else s[p]=o}else{if(typeof o=="number")c="n";else if(typeof o=="boolean")c="b";else if(typeof o=="string")c="s";else if(o instanceof Date){c="d";if(!a.UTC)o=Dr(o);if(!a.cellDates){c="n";o=dr(o)}h=m!=null&&m.z&&Le(m.z)?m.z:a.dateNF||q[14]}else if(o===null&&a.nullError){c="e";o=0}if(!m){if(!n)s[p]=m={t:c,v:o};else v[l+d]=m={t:c,v:o}}else{m.t=c;m.v=o;delete m.w;delete m.R;if(h)m.z=h}if(h)m.z=h}})});c.e.c=Math.max(c.e.c,l+u.length-1);var p=Wa(f);if(n&&!s["!data"][f])s["!data"][f]=[];if(i)for(d=0;d<u.length;++d){if(n)s["!data"][f][d+l]={t:"s",v:u[d]};else s[$a(d+l)+p]={t:"s",v:u[d]}}s["!ref"]=Ja(c);return s}function zk(e,r){return Wk(null,e,r)}function Hk(e,r,t){if(typeof r=="string"){if(e["!data"]!=null){var a=Ka(r);if(!e["!data"][a.r])e["!data"][a.r]=[];return e["!data"][a.r][a.c]||(e["!data"][a.r][a.c]={t:"z"})}return e[r]||(e[r]={t:"z"})}if(typeof r!="number")return Hk(e,Ya(r));return Hk(e,$a(t||0)+Wa(r))}function Vk(e,r){if(typeof r=="number"){if(r>=0&&e.SheetNames.length>r)return r;throw new Error("Cannot find sheet # "+r)}else if(typeof r=="string"){var t=e.SheetNames.indexOf(r);if(t>-1)return t;throw new Error("Cannot find sheet name |"+r+"|")}else throw new Error("Cannot find sheet |"+r+"|")}function $k(e,r){var t={SheetNames:[],Sheets:{}};if(e)Xk(t,e,r||"Sheet1");return t}function Xk(e,r,t,a){var n=1;if(!t)for(;n<=65535;++n,t=undefined)if(e.SheetNames.indexOf(t="Sheet"+n)==-1)break;if(!t||e.SheetNames.length>=65535)throw new Error("Too many worksheets");if(a&&e.SheetNames.indexOf(t)>=0&&t.length<32){var i=t.match(/\d+$/);n=i&&+i[0]||0;var s=i&&t.slice(0,i.index)||t;for(++n;n<=65535;++n)if(e.SheetNames.indexOf(t=s+n)==-1)break}Fm(t);if(e.SheetNames.indexOf(t)>=0)throw new Error("Worksheet with name |"+t+"| already exists!");e.SheetNames.push(t);e.Sheets[t]=r;return t}function Gk(e,r,t){if(!e.Workbook)e.Workbook={};if(!e.Workbook.Sheets)e.Workbook.Sheets=[];var a=Vk(e,r);if(!e.Workbook.Sheets[a])e.Workbook.Sheets[a]={};switch(t){case 0:;case 1:;case 2:break;default:throw new Error("Bad sheet visibility setting "+t);}e.Workbook.Sheets[a].Hidden=t}function jk(e,r){e.z=r;return e}function Kk(e,r,t){if(!r){delete e.l}else{e.l={Target:r};if(t)e.l.Tooltip=t}return e}function Yk(e,r,t){return Kk(e,"#"+r,t)}function Zk(e,r,t){if(!e.c)e.c=[];e.c.push({t:r,a:t||"SheetJS"})}function Jk(e,r,t,a){var n=typeof r!="string"?r:en(r);var i=typeof r=="string"?r:Ja(r);for(var s=n.s.r;s<=n.e.r;++s)for(var f=n.s.c;f<=n.e.c;++f){var l=Hk(e,s,f);l.t="n";l.F=i;delete l.v;if(s==n.s.r&&f==n.s.c){l.f=t;if(a)l.D=true}}var o=Za(e["!ref"]);if(o.s.r>n.s.r)o.s.r=n.s.r;if(o.s.c>n.s.c)o.s.c=n.s.c;if(o.e.r<n.e.r)o.e.r=n.e.r;if(o.e.c<n.e.c)o.e.c=n.e.c;e["!ref"]=Ja(o);return e}var qk={encode_col:$a,encode_row:Wa,encode_cell:Ya,encode_range:Ja,decode_col:Va,decode_row:Ba,split_cell:ja,decode_cell:Ka,decode_range:Za,format_cell:tn,sheet_new:nn,sheet_add_aoa:sn,sheet_add_json:Wk,sheet_add_dom:xb,aoa_to_sheet:fn,json_to_sheet:zk,table_to_sheet:Ob,table_to_book:Ib,sheet_to_csv:Mk,sheet_to_txt:Uk,sheet_to_json:Dk,sheet_to_html:Sb,sheet_to_formulae:Bk,sheet_to_row_object_array:Dk,sheet_get_cell:Hk,book_new:$k,book_append_sheet:Xk,book_set_sheet_visibility:Gk,cell_set_number_format:jk,cell_set_hyperlink:Kk,cell_set_internal_link:Yk,cell_add_comment:Zk,sheet_set_array_formula:Jk,consts:{SHEET_VISIBLE:0,SHEET_HIDDEN:1,SHEET_VERY_HIDDEN:2}};var Qk;function eA(e){Qk=e}function rA(e,r){var t=Qk();var a=r==null?{}:r;if(e==null||e["!ref"]==null){t.push(null);return t}var n=en(e["!ref"]);var i=a.FS!==undefined?a.FS:",",s=i.charCodeAt(0);var f=a.RS!==undefined?a.RS:"\n",l=f.charCodeAt(0);var o="",c=[];var h=a.skipHidden&&e["!cols"]||[];var u=a.skipHidden&&e["!rows"]||[];for(var d=n.s.c;d<=n.e.c;++d)if(!(h[d]||{}).hidden)c[d]=$a(d);var v=n.s.r;var p=false,m=0;t._read=function(){if(!p){p=true;return t.push("\ufeff")}while(v<=n.e.r){++v;if((u[v-1]||{}).hidden)continue;o=Lk(e,n,v-1,c,s,l,i,m,a);if(o!=null){if(o||a.blankrows!==false)return t.push((m++?f:"")+o)}}return t.push(null)};return t}function tA(e,r){var t=Qk();var a=r||{};var n=a.header!=null?a.header:yb;var i=a.footer!=null?a.footer:Eb;t.push(n);var s=Za(e["!ref"]);t.push(_b(e,s,a));var f=s.s.r;var l=false;t._read=function(){if(f>s.e.r){if(!l){l=true;t.push("</table>"+i)}return t.push(null)}while(f<=s.e.r){t.push(Tb(e,s,f,a));++f;break}};return t}function aA(e,r){var t=Qk({objectMode:true});if(e==null||e["!ref"]==null){t.push(null);return t}var a={t:"n",v:0},n=0,i=1,s=[],f=0,l="";var o={s:{r:0,c:0},e:{r:0,c:0}};var c=r||{};var h=c.range!=null?c.range:e["!ref"];if(c.header===1)n=1;else if(c.header==="A")n=2;else if(Array.isArray(c.header))n=3;switch(typeof h){case"string":o=en(h);break;case"number":o=en(e["!ref"]);o.s.r=h;break;default:o=h;}if(n>0)i=0;var u=Wa(o.s.r);var d=[];var v=0;var p=e["!data"]!=null;var m=o.s.r,g=0;var b={};if(p&&!e["!data"][m])e["!data"][m]=[];var w=c.skipHidden&&e["!cols"]||[];var k=c.skipHidden&&e["!rows"]||[];for(g=o.s.c;g<=o.e.c;++g){if((w[g]||{}).hidden)continue;d[g]=$a(g);a=p?e["!data"][m][g]:e[d[g]+u];switch(n){case 1:s[g]=g-o.s.c;break;case 2:s[g]=d[g];break;case 3:s[g]=c.header[g-o.s.c];break;default:if(a==null)a={w:"__EMPTY",t:"s"};l=f=tn(a,null,c);v=b[f]||0;if(!v)b[f]=1;else{do{l=f+"_"+v++}while(b[l]);b[f]=v;b[l]=1}s[g]=l;}}m=o.s.r+i;t._read=function(){while(m<=o.e.r){if((k[m-1]||{}).hidden)continue;var r=Fk(e,o,m,d,n,s,c);++m;if(r.isempty===false||(n===1?c.blankrows!==false:!!c.blankrows)){t.push(r.row);return}}return t.push(null)};return t}function nA(e,r){var t=Qk();var a=r==null?{}:r;var n=+a.stride||10;if(!e.SSF)e.SSF=Ar(q);if(e.SSF){$e();Ve(e.SSF);a.revssf=lr(e.SSF);a.revssf[e.SSF[65535]]=0;a.ssf=e.SSF;a.cellXfs=[];Tv(a.cellXfs,{},{revssf:{General:0}})}e.SheetNames.forEach(function(r){var t=e.Sheets[r];if(!t||!t["!ref"])return;var n=Za(t["!ref"]);var i=t["!data"]!=null;var s=i?t["!data"]:[];var f={r:0,c:0};for(var l=n.s.r;l<=n.e.r;++l){f.r=l;if(i&&!s[l])continue;for(var o=n.s.c;o<=n.e.c;++o){f.c=o;var c=i?s[l][o]:t[$a(o)+Wa(l)];if(!c)continue;if(c.t=="d"&&c.z==null){c=Ar(c);c.z=q[14]}void Tv(a.cellXfs,c,a)}}});var i=xg(e,a);var s=0,f=0,l=e.Sheets[e.SheetNames[f]],o=en(l),c=-1,h=false;var u=[],d=0,v=false,p=[],m={r:0,c:0};t._read=function(){switch(s){case 0:{s=1;t.push(at);t.push("<Workbook"+Ut({xmlns:Gt.ss,"xmlns:o":Gt.o,"xmlns:x":Gt.x,"xmlns:ss":Gt.ss,"xmlns:dt":Gt.dt,"xmlns:html":Gt.html})+">")}break;case 1:{s=2;t.push(_g(e,a));t.push(Sg(e,a))}break;case 2:{s=3;t.push(i);t.push(Ig(e,a))}break;case 3:{h=false;if(f>=e.SheetNames.length){s=-1;t.push("");break}t.push("<Worksheet"+Ut({"ss:Name":bt(e.SheetNames[f])})+">");l=e.Sheets[e.SheetNames[f]];if(!l){t.push("</Worksheet>");return void++f}var r=Rg(l,a,f,e);if(r.length)t.push("<Names>"+r+"</Names>");if(!l["!ref"])return s=5;o=en(l["!ref"]);c=o.s.r;s=4}break;case 4:{if(c<0||c>o.e.r){if(h)t.push("</Table>");return void(s=5)}if(c<=o.s.r){if(l["!cols"])l["!cols"].forEach(function(e,r){oc(e);var a=!!e.width;var n=kv(r,e);var i={"ss:Index":r+1};if(a)i["ss:Width"]=nc(n.width);if(e.hidden)i["ss:Hidden"]="1";if(!h){h=true;t.push("<Table>")}t.push(Bt("Column",null,i))});v=l["!data"]!=null;if(v)p=l["!data"];m.r=m.c=0}for(var g=0;c<=o.e.r&&g<n;++c,++g){var b=[Pg(c,(l["!rows"]||[])[c])];m.r=c;if(!(v&&!p[c]))for(var w=o.s.c;w<=o.e.c;++w){m.c=w;var k=false;for(d=0;d!=u.length;++d){if(u[d].s.c>w)continue;if(u[d].s.r>c)continue;if(u[d].e.c<w)continue;if(u[d].e.r<c)continue;if(u[d].s.c!=w||u[d].s.r!=c)k=true;break}if(k)continue;var A=$a(w)+Wa(c),T=v?p[c][w]:l[A];b.push(Dg(T,A,l,a,f,e,m))}b.push("</Row>");if(!h){h=true;t.push("<Table>")}t.push(b.join(""))}}break;case 5:{t.push(Ng(l,a,f,e));if(l&&l["!autofilter"])t.push('<AutoFilter x:Range="'+nu(qa(l["!autofilter"].ref),{r:0,c:0})+'" xmlns="urn:schemas-microsoft-com:office:excel"></AutoFilter>');t.push("</Worksheet>");f++;c=-1;return void(s=3)};case-1:{s=-2;t.push("</Workbook>")}break;case-2:t.push(null);break;}};return t}var iA={to_json:aA,to_html:tA,to_csv:rA,to_xlml:nA,set_readable:eA};if(typeof Kg!=="undefined")e.parse_xlscfb=Kg;e.parse_zip=nk;e.read=mk;e.readFile=gk;e.readFileSync=gk;e.write=xk;e.writeFile=Ik;e.writeFileSync=Ik;e.writeFileAsync=Nk;e.utils=qk;e.writeXLSX=Sk;e.writeFileXLSX=Rk;e.set_fs=rr;e.set_cptable=g;e.SSF=Xe;if(typeof iA!=="undefined")e.stream=iA;if(typeof Qe!=="undefined")e.CFB=Qe;if(typeof require!=="undefined"){var sA=undefined;if((sA||{}).Readable)eA(sA.Readable);try{er=undefined}catch(au){}}}if(typeof exports!=="undefined")make_xlsx_lib(exports);else if(typeof module!=="undefined"&&module.exports)make_xlsx_lib(module.exports);else if(typeof define==="function"&&define.amd)define("xlsx",function(){if(!XLSX.version)make_xlsx_lib(XLSX);return XLSX});else make_xlsx_lib(XLSX);if(typeof window!=="undefined"&&!window.XLSX)try{window.XLSX=XLSX}catch(e){}
 </script><script>const M={},C={};M["app.js"]=function(require,exports,module){"use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+const rounds_js_1 = require("./rounds.js");
 const plan_layers_js_1 = require("./plan-layers.js");
 const mep_ui_js_1 = require("./mep-ui.js");
 const mep_transition_js_1 = require("./mep-transition.js");
@@ -753,7 +962,36 @@ let state = (0, model_js_1.loadState)(), view = 'plan', filter = 'all', mode = '
 let pendingGeometry = null, calibrationPoints = null, pendingTool = null, toastTimer;
 let editingTargetId = null, editingMetaId = null;
 let annotationWidth = 0, mep, layers = null;
-let workCandidates = null;
+let workCandidates = null, preferList = true, movingPin = false;
+const pendingQuantity = () => $('quickWork')?.dataset.dirty === 'true';
+function switchDisplay(list) {
+    preferList = list;
+    selected.clear();
+    multi = false;
+    document.body.classList.remove('enlarged-drawing');
+    render();
+    if (!list)
+        requestAnimationFrame(() => viewer.render());
+}
+$('leavePlan').addEventListener('click', () => window.dispatchEvent(new Event('bt-progress-close')));
+$('showList').onclick = () => switchDisplay(true);
+$('showDrawing').onclick = () => switchDisplay(false);
+$('enlargePlan').onclick = () => {
+    const large = document.body.classList.toggle('enlarged-drawing');
+    $('enlargePlan').setAttribute('aria-pressed', String(large));
+    $('enlargePlan').setAttribute('aria-label', large ? 'Réduire le plan' : 'Agrandir le plan');
+    $('enlargePlan').querySelector('span').textContent = large ? 'Réduire' : 'Agrandir';
+    requestAnimationFrame(() => viewer.render());
+};
+$('movePin').onclick = () => {
+    if (pendingGeometry?.kind !== 'point' || editingMetaId || editingTargetId)
+        return;
+    movingPin = true;
+    $('elementDialog').dataset.completed = 'true';
+    $('elementDialog').close();
+    drawing.clear();
+    updateMode();
+};
 const variants = { area: 'polygon', line: 'segment' };
 let rightAngles = bridge_js_1.boot.drawingPreference === 'right_angles', allowUnscaled = false;
 let adjustingId = null, progressTargetId = null, geometryAccepting = false;
@@ -774,6 +1012,8 @@ window.addEventListener('bt-progress-close', async () => {
         return;
     closing = true;
     try {
+        if (pendingQuantity() && !unconfirmed)
+            throw Error('Enregistrez la quantité ou annulez la saisie avant de quitter.');
         if (drawing.isDrawing() || geometry.active || mep?.placing || $('mepBlockerDialog').open || $('elementDialog').open || $('calibrationDialog').open)
             throw Error('Terminez ou annulez le tracé et sa fiche avant de quitter le plan.');
         if (unconfirmed) {
@@ -805,7 +1045,7 @@ const sameDocument = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(c
 let refreshAvailable = false;
 window.addEventListener('bt-progress-refresh', () => { refreshAvailable = true; });
 setInterval(async () => {
-    if (!refreshAvailable || saving || unconfirmed || closing || pendingNote || drawing.isDrawing() || geometry.active || document.querySelector('dialog[open]') || document.activeElement?.matches('input,textarea,select'))
+    if (!refreshAvailable || pendingQuantity() || saving || unconfirmed || closing || pendingNote || drawing.isDrawing() || geometry.active || document.querySelector('dialog[open]') || document.activeElement?.matches('input,textarea,select'))
         return;
     refreshAvailable = false;
     saving = true;
@@ -983,7 +1223,8 @@ function renderDocumentControls() {
     $('pageSelect').innerHTML = Array.from({ length: doc().pages }, (_, i) => `<option value="${i + 1}" ${state.currentPage === i + 1 ? 'selected' : ''}>${(0, model_js_1.documentPageName)(doc(), i + 1)}</option>`).join('');
     const scale = state.calibrations[(0, model_js_1.scaleKey)(state.currentDoc, state.currentPage)];
     $('documentDetail').textContent = `${doc().pages} page${doc().pages > 1 ? 's' : ''} · ${pageLabel()} · PDF BuildTrack · ${scale ? 'Échelle définie' : 'Échelle à définir'}`;
-    $('projectName').textContent = bridge_js_1.boot.projectName;
+    $('projectName').textContent = [bridge_js_1.boot.projectName, doc().name, doc().level].filter(Boolean).join(' · ');
+    $('projectName').title = $('projectName').textContent;
     $('sourceContext').hidden = true;
     $('focusBuilding').hidden = !doc().viewRegion;
     $('focusDetail').hidden = !doc().detailRegion;
@@ -999,7 +1240,13 @@ function render() {
     (0, views_js_1.renderElements)($('elementsLayer'), state, state.currentDoc, state.currentPage, filter, selected, mep?.matches);
     if (editingTargetId)
         document.querySelector(`[data-element="${CSS.escape(editingTargetId)}"]`)?.classList.add('redraw-target');
+    const previousWork = $('inspector').dataset.work;
+    const chosen = selected.size === 1 ? state.elements.find(el => selected.has(el.id)) : undefined;
     (0, terrain_view_js_1.renderTerrainInspector)($('inspector'), state, state.currentDoc, state.currentPage, selected);
+    $('inspector').dataset.work = chosen?.id || '';
+    if (previousWork !== $('inspector').dataset.work)
+        $('inspector').scrollTop = 0;
+    (0, rounds_js_1.bindQuick)(chosen, state, saveProgress);
     (0, views_js_1.renderTracking)($('trackingView'), state, state.currentDoc, state.currentPage);
     const financialTable = $('trackingView').querySelector('.table-scroll');
     if (financialTable) {
@@ -1025,6 +1272,15 @@ function render() {
     (0, bridge_js_1.applyPermissions)(state.elements.filter(el => selected.has(el.id)), state);
     mep?.render();
     layers?.render();
+    $('terrainUndo').hidden = $('terrainUndo').disabled;
+    if (selected.size || mode !== 'select' || multi)
+        document.body.classList.remove('enlarged-drawing');
+    if (!document.body.classList.contains('enlarged-drawing')) {
+        $('enlargePlan').setAttribute('aria-pressed', 'false');
+        $('enlargePlan').setAttribute('aria-label', 'Agrandir le plan');
+        $('enlargePlan').querySelector('span').textContent = 'Agrandir';
+    }
+    (0, rounds_js_1.renderRound)(state, filter, mep?.matches, preferList, selected.size, multi);
 }
 function setView(next) {
     if (next !== 'plan' && (drawing.isDrawing() || geometry.active || mep?.placing)) {
@@ -1072,9 +1328,9 @@ function updateMode(pointCount = drawing?.points.length || 0) {
         $('drawingDock').hidden = true;
         return;
     }
-    const instructions = { point: 'Touchez le plan pour placer votre équipement.', pan: 'Glissez pour déplacer le plan. Ctrl + molette pour zoomer.', line: variants.line === 'path' ? 'Placez le départ, les coudes et l’arrivée, puis « Terminer ».' : 'Placez le départ, puis l’arrivée du segment droit.', area: variants.area === 'rotated' ? 'Placez le départ du mur, sa direction, puis la largeur.' : variants.area === 'rectangle' ? 'Touchez deux coins opposés : le rectangle se ferme tout seul.' : 'Touchez les coins, puis « Terminer la surface ».', calibrate: 'Placez deux points aux extrémités d’une distance connue.', focus: 'Touchez deux coins opposés de la zone à agrandir.' };
+    const instructions = { point: movingPin ? 'Touchez le nouvel emplacement.' : 'Touchez son emplacement sur le plan.', pan: 'Glissez pour déplacer le plan. Ctrl + molette pour zoomer.', line: variants.line === 'path' ? 'Placez le départ, les coudes et l’arrivée, puis « Terminer ».' : 'Placez le départ, puis l’arrivée du segment droit.', area: variants.area === 'rotated' ? 'Placez le départ du mur, sa direction, puis la largeur.' : variants.area === 'rectangle' ? 'Touchez deux coins opposés : le rectangle se ferme tout seul.' : 'Touchez les coins, puis « Terminer la surface ».', calibrate: 'Placez deux points aux extrémités d’une distance connue.', focus: 'Touchez deux coins opposés de la zone à agrandir.' };
     $('drawingMessage').hidden = mode === 'select';
-    $('drawingMessage').innerHTML = mode === 'select' ? '' : `<span><strong>${editingTargetId ? 'Corriger le tracé' : { point: 'Placer un équipement', line: 'Tracer un cheminement', area: 'Délimiter une surface', calibrate: 'Régler l’échelle', focus: 'Agrandir une zone', pan: 'Déplacer le plan' }[mode]}</strong> ${instructions[mode]}<small class="touch-plan-hint">Deux doigts pour déplacer et zoomer.</small></span>${mode === 'calibrate' && ['line', 'area'].includes(pendingTool) ? '<button data-mep-unscaled>Tracer sans métrage</button>' : ''}${['area', 'line'].includes(mode) ? '' : '<button data-cancel-drawing>Annuler</button>'}`;
+    $('drawingMessage').innerHTML = mode === 'select' ? '' : `<span><strong>${editingTargetId ? 'Corriger le tracé' : { point: movingPin ? 'Déplacer le point' : '1 sur 2 · Où est l’équipement ?', line: 'Tracer un cheminement', area: 'Délimiter une surface', calibrate: 'Régler l’échelle', focus: 'Agrandir une zone', pan: 'Déplacer le plan' }[mode]}</strong> ${instructions[mode]}<small class="touch-plan-hint">Deux doigts pour déplacer et zoomer.</small></span>${mode === 'calibrate' && ['line', 'area'].includes(pendingTool) ? '<button data-mep-unscaled>Tracer sans métrage</button>' : ''}${['area', 'line'].includes(mode) ? '' : '<button data-cancel-drawing>Annuler</button>'}`;
     $('shapeOptions').hidden = !['area', 'line'].includes(mode);
     const options = mode === 'area' ? [['polygon', 'Contour'], ['rectangle', 'Rectangle'], ['rotated', 'Rect. orienté']] : [['segment', 'Segment'], ['path', 'Cheminement']];
     $('shapeOptions').innerHTML = ['area', 'line'].includes(mode) ? options.map(([value, label]) => `<button data-variant="${value}" aria-pressed="${variants[mode] === value}" class="${variants[mode] === value ? 'active' : ''}">${label}</button>`).join('') + (mode === 'line' && variants.line === 'path' ? `<div class="angle-options" role="group" aria-label="Direction du cheminement"><button data-angle="free" aria-pressed="${!rightAngles}">Libre</button><button data-angle="right_angles" aria-pressed="${rightAngles}">Équerre</button></div>` : '') : '';
@@ -1107,6 +1363,7 @@ function updateDraftUI() {
 function setTool(next) {
     if (['point', 'line', 'area', 'calibrate'].includes(next) && (!bridge_js_1.boot.permissions.edit || saving || !model_js_1.LOTS.length))
         return;
+    preferList = false;
     multi = false;
     allowUnscaled = false;
     selected.clear();
@@ -1233,12 +1490,23 @@ async function showGeometry(kind, points) {
             geometryAccepting = false;
         }
     }
+    if (movingPin && kind === 'point' && pendingGeometry) {
+        pendingGeometry.points = points;
+        movingPin = false;
+        updateMode();
+        $('elementDialog').showModal();
+        return;
+    }
     editingMetaId = null;
     pendingGeometry = { kind, points, lotId: lot.id };
+    $('elementDialog').classList.toggle('place-pin', kind === 'point');
+    $('movePin').hidden = kind !== 'point';
+    $('workNameLabel').textContent = kind === 'point' ? 'Nom de l’équipement' : 'Nom de l’ouvrage';
     $('newElementTitle').textContent = kind === 'point' ? 'Nouvel équipement' : kind === 'line' ? (variants.line === 'path' ? 'Nouveau cheminement' : 'Nouvelle longueur') : 'Nouvelle surface';
-    $('elementName').value = { point: 'Équipement à poser', line: variants.line === 'path' ? 'Cheminement à réaliser' : 'Longueur à réaliser', area: 'Surface à réaliser' }[kind];
+    $('elementName').value = '';
+    $('elementName').placeholder = { point: 'Ex. Vanne d’arrêt', line: 'Ex. Tuyau d’eau froide', area: 'Ex. Carrelage' }[kind];
     $('elementPrice').value = lot.price;
-    $('elementDialogEyebrow').textContent = 'NOUVEL OUVRAGE';
+    $('elementDialogEyebrow').textContent = kind === 'point' ? '2 sur 2 · Équipement' : 'Nouvel ouvrage';
     $('elementSubmit').textContent = 'Ajouter au plan';
     $('elementLot').innerHTML = model_js_1.LOTS.map(item => `<option value="${(0, model_js_1.escapeHtml)(item.id)}" ${item.id === lot.id ? 'selected' : ''}>${(0, model_js_1.escapeHtml)(item.company)} · ${(0, model_js_1.escapeHtml)(item.name)}</option>`).join('');
     $('newElementInfo').innerHTML = allowUnscaled ? '<strong>Tracé sans échelle</strong><br>Renseignez le quantitatif prévu ou choisissez « Estimation manuelle ». Aucun métrage financier n’est calculé.' : `<strong>Mesure du tracé : ${(0, model_js_1.num)(q, 2)} ${(0, model_js_1.unitFor)(kind)}</strong><br>${kind === 'area' ? 'Surface du contour' : kind === 'line' ? 'Longueur totale du tracé' : 'Équipement à l’unité'}`;
@@ -1362,8 +1630,17 @@ $('progressQuantity').addEventListener('input', () => { const el = state.element
 $('progressForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     const el = state.elements.find(el => el.id === progressTargetId), percent = Number($('progressPercent').value);
-    if (!el || saving || !(0, bridge_js_1.canChangeStatus)([el], 'progress') || !$('progressForm').reportValidity() || !Number.isFinite(percent) || percent < 0 || percent > 100)
+    if (!$('progressForm').reportValidity())
         return;
+    if (await saveProgress(el, percent)) {
+        $('progressDialog').close();
+        progressTargetId = null;
+    }
+});
+async function saveProgress(el, percent) {
+    if (!el || saving || unconfirmed || selected.size !== 1 || !selected.has(el.id) || !state.elements.includes(el) ||
+        !(0, bridge_js_1.canChangeStatus)([el], 'progress') || !Number.isFinite(percent) || percent < 0 || percent > 100)
+        return false;
     if (percent === 100 && (0, mep_calculations_js_1.isBlocking)(el)) {
         toast('Résolvez les points bloquants avant de terminer cet ouvrage.');
         return;
@@ -1371,11 +1648,11 @@ $('progressForm').addEventListener('submit', async (event) => {
     if (el.mep && el.kind === 'line' && el.executedRanges?.length && Math.abs(percent - (0, geometry_js_1.progressWeight)(el) * 100) > 1e-8 && !await confirmAction('Remplacer les portions repérées ?', "<p>Cette saisie remplace les portions marquées sur le plan par une portion continue depuis le début du tracé. Pour conserver leur emplacement, utilisez « Marquer une portion réalisée » ou « Corriger une portion réalisée ».</p>", 'Remplacer par ce pourcentage'))
         return;
     const previousPercent = (0, geometry_js_1.progressWeight)(el) * 100;
-    record('Avancement précis renseigné', `${el.reference} · ${(0, model_js_1.num)(percent, 3)} % réalisé`, () => { el.status = percent === 0 ? 'todo' : percent === 100 ? 'installed' : 'progress'; el.progressPercent = el.status === 'progress' ? percent : null; if (el.mep && el.kind === 'line' && (!el.executedRanges || Math.abs(percent - previousPercent) > 1e-8))
-        el.executedRanges = percent ? [[0, percent / 100]] : []; });
-    $('progressDialog').close();
-    progressTargetId = null;
-});
+    if (state.elements.find(item => item.id === el.id) !== el || saving || unconfirmed)
+        return false;
+    return record('Avancement précis renseigné', `${el.reference} · ${(0, model_js_1.num)(percent, 3)} % réalisé`, () => { el.status = percent === 0 ? 'todo' : percent === 100 ? 'installed' : 'progress'; el.progressPercent = el.status === 'progress' ? percent : null; if (el.mep && el.kind === 'line' && (!el.executedRanges || Math.abs(percent - previousPercent) > 1e-8))
+        el.executedRanges = percent ? [[0, percent / 100]] : []; }) !== false;
+}
 function refreshAnnotations() {
     const width = $('planPaper').getBoundingClientRect().width;
     $('planPaper').classList.toggle('real-overview', Boolean(doc().real && width < 1600));
@@ -1437,8 +1714,13 @@ async function openDocument(loaded = null) {
             await viewer.focus(doc().viewRegion);
         if (previous && previous !== pdf)
             await previous.loadingTask.destroy();
+        if (id !== loadId)
+            return;
         updateZoom();
-        render();
+        if (pendingQuantity() || document.activeElement?.id === 'doneQty')
+            renderDocumentControls();
+        else
+            render();
         return true;
     }
     catch (error) {
@@ -1451,6 +1733,7 @@ async function openDocument(loaded = null) {
     }
 }
 async function setPage(page) {
+    preferList = true;
     state.currentPage = Math.max(1, Math.min(doc().pages, page));
     selected.clear();
     drawing.clear();
@@ -1468,6 +1751,8 @@ document.addEventListener('click', async (event) => {
     const button = event.target.closest('button');
     if (!button)
         return;
+    if (button.matches('#layersShortcut,#menuMultiButton') && document.body.classList.contains('show-round'))
+        switchDisplay(false);
     if (mep?.handleClick(button)) {
         if (button.closest('#planMenuDialog'))
             $('planMenuDialog').close();
@@ -1486,6 +1771,11 @@ document.addEventListener('click', async (event) => {
     }
     if (button.hasAttribute('data-open-menu')) {
         $('planMenuDialog').showModal();
+        return;
+    }
+    if (button.hasAttribute('data-all-trades')) {
+        filter = 'all';
+        $('mepResetFilters').click();
         return;
     }
     if (button.dataset.addKind) {
@@ -1507,6 +1797,7 @@ document.addEventListener('click', async (event) => {
         return;
     }
     if (button.dataset.pickElement) {
+        preferList = button.closest('#roundRows') ? true : preferList;
         $('worksDialog').close();
         selectElement(button.dataset.pickElement);
         $('terrainSelectionTitle')?.focus({ preventScroll: true });
@@ -1606,7 +1897,15 @@ document.addEventListener('click', async (event) => {
         return;
     }
     if (button.hasAttribute('data-cancel-drawing')) {
-        setTool('select');
+        if (movingPin && pendingGeometry) {
+            movingPin = false;
+            drawing.points = pendingGeometry.points.slice();
+            drawing.paint();
+            updateMode();
+            $('elementDialog').showModal();
+        }
+        else
+            setTool('select');
         return;
     }
     if (button.hasAttribute('data-close-dialog')) {
@@ -1783,7 +2082,12 @@ $('elementForm').addEventListener('submit', async (event) => {
         toast('Sans échelle, choisissez un quantitatif prévu ou une estimation MEP, avec prix à zéro. Définissez l’échelle avant de valoriser financièrement ce tracé.');
         return;
     }
-    if (!name || !Number.isFinite(price) || price < 0 || price > 1e6)
+    if (!name) {
+        $('elementName').value = '';
+        $('elementName').reportValidity();
+        return;
+    }
+    if (!Number.isFinite(price) || price < 0 || price > 1e6)
         return;
     const geometry = pendingGeometry, lot = (0, model_js_1.lotFor)($('elementLot').value), id = editingMetaId || crypto.randomUUID();
     const prefix = { point: 'ELE', line: 'CVC', area: 'PEI' }[geometry.kind];
@@ -1864,6 +2168,10 @@ document.addEventListener('keydown', event => {
         else
             undo();
     }
+    if (event.key === 'Escape' && movingPin) {
+        $('drawingMessage').querySelector('[data-cancel-drawing]').click();
+        return;
+    }
     if (event.key === 'Escape') {
         selected.clear();
         drawing.clear();
@@ -1888,6 +2196,9 @@ function editSelected() {
     const el = state.elements.find(el => selected.has(el.id));
     if (!el)
         return;
+    $('movePin').hidden = true;
+    $('elementDialog').classList.remove('place-pin');
+    $('workNameLabel').textContent = 'Nom de l’ouvrage';
     editingMetaId = el.id;
     pendingGeometry = { kind: el.kind, points: el.points, lotId: el.lotId };
     $('elementDialogEyebrow').textContent = el.reference;
@@ -1936,10 +2247,18 @@ function deleteSelected() {
 $('terrainLotSelect').innerHTML = '<option value="all">Tous les lots</option>' + model_js_1.LOTS.map(lot => `<option value="${(0, model_js_1.escapeHtml)(lot.id)}">${(0, model_js_1.escapeHtml)(lot.company)} · ${(0, model_js_1.escapeHtml)(lot.name)}</option>`).join('');
 mep = (0, mep_ui_js_1.createMepUI)({ locateWork: async (el) => { if (saving || unconfirmed || el.docId !== state.currentDoc)
         return; filter = 'all'; setView('plan'); await setPage(el.page); selectElement(el.id); }, getState: () => state, getSelected: () => selected, getDoc: doc, record, toast, render, setView, isBusy: () => saving || unconfirmed, clearSelection: () => { selected.clear(); }, beginPositioning: () => { mode = 'mep-blocker'; document.body.classList.add('is-mep-positioning'); setView('plan'); render(); }, endPositioning: () => { mode = 'select'; document.body.classList.remove('is-mep-positioning'); render(); }, beginPortion: () => { mode = 'mep-portion'; document.body.classList.add('is-mep-positioning', 'is-mep-portion'); setView('plan'); render(); }, endPortion: () => { mode = 'select'; document.body.classList.remove('is-mep-positioning', 'is-mep-portion'); render(); } });
+const sync = $('savedState');
+function syncLabel() {
+    const text = sync.textContent;
+    sync.parentNode.classList.toggle('quiet-sync', /synchronisé/i.test(text) && !/(attente|hors ligne|erreur|indisponible|non synchronisé)/i.test(text));
+    $('syncDetail').textContent = text;
+}
+new MutationObserver(syncLabel).observe(sync, { childList: true, subtree: true, characterData: true });
 (0, icons_js_1.fillIcons)();
 render();
 $('savedState').textContent = bridge_js_1.boot.syncText;
-if (!model_js_1.LOTS.length)
+syncLabel();
+if (!model_js_1.LOTS.length && bridge_js_1.boot.permissions.edit)
     storageWarning('Ajoutez une entreprise au chantier pour pouvoir affecter vos ouvrages.');
 (0, bridge_js_1.request)('ready', {}).catch(() => { });
 openDocument().then(loaded => { if (loaded && bridge_js_1.boot.initialMepAction)
@@ -1951,11 +2270,31 @@ function isNoteStatusActivation(event) {
 }
 for (const type of ['click', 'submit', 'change', 'keydown'])
     document.addEventListener(type, event => {
+        if (event.target.closest?.('#leavePlan'))
+            return;
         if (saving && !isNoteStatusActivation(event) || unconfirmed || closing) {
             event.preventDefault();
             event.stopImmediatePropagation();
         }
     }, true);
+function keepQuantity(event) {
+    if (!pendingQuantity() || document.querySelector('dialog[open]') || event.target.closest?.('#quickWork,#leavePlan'))
+        return;
+    if (event.type === 'keydown' && !['Escape', 'Delete', 'Backspace'].includes(event.key) && !event.ctrlKey && !event.metaKey)
+        return;
+    if (event.type === 'click' && !event.target.closest?.('button,select,#planOverlay'))
+        return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.target.id === 'pageSelect')
+        event.target.value = String(state.currentPage);
+    if (event.target.id === 'terrainLotSelect')
+        event.target.value = filter;
+    $('quantityStatus').textContent = 'Enregistrez ou annulez cette saisie.';
+    $('quickWork').scrollIntoView({ block: 'nearest' });
+}
+for (const type of ['click', 'change', 'keydown'])
+    document.addEventListener(type, keepQuantity, true);
 
 };
 M["bridge.js"]=function(require,exports,module){"use strict";
@@ -2833,6 +3172,14 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.icon = icon;
 exports.fillIcons = fillIcons;
 const paths = {
+    list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h1M3 12h1M3 18h1"/>',
+    map: '<path d="m2 5 7-3 6 3 7-3v17l-7 3-6-3-7 3Zm7-3v17m6-14v17"/>',
+    search: '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>',
+    expandPlan: '<path d="M3 9V3h6M3 3l7 7M15 3h6v6M21 3l-7 7M3 15v6h6M3 21l7-7m5 7h6v-6m0 6-7-7"/>',
+    equipment: '<path d="M20 10c0 5-6 10-8 12-2-2-8-7-8-12a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3" fill="#ffb02d"/>',
+    socket: '<rect x="2" y="2" width="20" height="20" rx="4"/><circle cx="12" cy="12" r="7" stroke="#dc8400"/><path d="M9.5 12h.2m4.6 0h.2" stroke-width="2.6"/>',
+    piping: '<path d="M4 19h12a3 3 0 0 0 3-3V5"/><g fill="#ffb02d"><circle cx="4" cy="19" r="2.6"/><circle cx="19" cy="5" r="2.6"/></g>',
+    hatch: '<path d="M3 4h18v16H3ZM3 12l8-8M4 20 20 4m-7 16 8-8"/><g fill="#ffb02d"><path d="M1 2h4v4H1zm18 0h4v4h-4zM1 18h4v4H1zm18 0h4v4h-4z"/></g>',
     menu: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
     route: '<circle cx="5" cy="18" r="2"/><path d="M5 16V6h12"/><circle cx="19" cy="6" r="2"/><path d="M5 10h4V6"/>',
     hand: '<path d="M8 13V5a2 2 0 0 1 4 0v7-9a2 2 0 0 1 4 0v9-7a2 2 0 0 1 4 0v9c0 5-3 8-7 8-3 0-5-2-7-5l-3-5a2 2 0 0 1 3-2l2 3Z"/>',
@@ -3640,7 +3987,7 @@ function createMepUI(ports) {
         $('mepDisciplineFilter').value = discipline;
         $('mepOnlyBlocked').checked = onlyBlocked;
         $('mepFilterSummary').textContent = `${current().filter(matches).length} / ${current().length} ouvrages visibles sur cette page`;
-        $('mepToolsButton').textContent = network || discipline || onlyBlocked ? 'MEP · filtré' : 'Réseaux / MEP';
+        $('mepToolsButton').textContent = network || discipline || onlyBlocked ? 'Modifier les filtres de réseaux' : 'Filtrer les réseaux';
         $('mepToolsButton').setAttribute('aria-pressed', String(Boolean(network || discipline || onlyBlocked)));
     }
     function renderSelection() {
@@ -4246,6 +4593,11 @@ function attachMobileViewport() {
             root.style.setProperty('--app-height', `${Math.round(height)}px`);
             root.style.setProperty('--visible-top', `${viewport?.offsetTop || 0}px`);
             const active = document.activeElement, dialog = active?.closest('dialog[open]');
+            if (active?.id === 'doneQty') {
+                const field = active.getBoundingClientRect(), box = active.closest('#inspector').getBoundingClientRect();
+                if (field.top < box.top || field.bottom > Math.min(box.bottom, height))
+                    active.scrollIntoView({ block: 'center' });
+            }
             if (dialog && active.matches('input,textarea,select')) {
                 const field = active.getBoundingClientRect(), box = dialog.getBoundingClientRect();
                 if (field.top < box.top || field.bottom > box.bottom)
@@ -4397,7 +4749,7 @@ class PdfViewer {
     }
     async setDocument(pdf, page = 1) { this.doc = pdf; this.documentVersion++; this.pageNumber = page; this.zoom = 1; this.lastKey = null; await this.render(); }
     async setPage(page) { this.pageNumber = page; this.zoom = 1; this.lastKey = null; await this.render(); }
-    baseWidth() { return Math.min(Math.max(120, this.viewport.clientWidth - 56), Math.max(180, this.viewport.clientHeight - 56) / this.ratio); }
+    baseWidth() { return Math.min(Math.max(120, this.viewport.clientWidth - 22), Math.max(70, this.viewport.clientHeight - 22) / this.ratio); }
     layout() {
         this.paperWidth = this.baseWidth() * this.zoom;
         this.paperHeight = this.paperWidth * this.ratio;
@@ -4848,6 +5200,152 @@ function attachPlanNavigation({ viewport, overlay, viewer, getMode, getTerrain =
 }
 
 };
+M["rounds.js"]=function(require,exports,module){"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.introduction = introduction;
+exports.renderRound = renderRound;
+exports.quickControls = quickControls;
+exports.bindQuick = bindQuick;
+const bridge_js_1 = require("./bridge.js");
+const mep_calculations_js_1 = require("./mep-calculations.js");
+const model_js_1 = require("./model.js");
+const icons_js_1 = require("./icons.js");
+const $ = id => document.getElementById(id);
+const types = [
+    ['point', 'socket', 'Un équipement', 'Prise, vanne, luminaire'],
+    ['line', 'piping', 'Un tracé', 'Tuyau, câble, cloison'],
+    ['area', 'hatch', 'Une surface', 'Sol, mur, plafond'],
+];
+const states = { todo: 'À faire', progress: 'En cours', installed: 'Terminé', checked: 'Contrôlé' };
+const statusText = percent => percent === 0 ? 'À faire' : percent === 100 ? 'Terminé' : 'En cours';
+function percentText(percent) {
+    if (percent > 99.9 && percent < 100)
+        return '> 99,9 %';
+    if (percent > 0 && percent < .1)
+        return '< 0,1 %';
+    return (0, model_js_1.num)(percent, 1) + ' %';
+}
+function introduction() {
+    if (!bridge_js_1.boot.permissions.edit || !bridge_js_1.boot.groups.length)
+        return '<p class="round-empty">Aucun ouvrage sur cette page.</p>';
+    return `<section class="first-work"><h2>Que voulez-vous suivre ?</h2>
+  <p>Choisissez un type, puis indiquez où il se trouve sur le plan.</p>
+  ${types.map(([kind, image, title, example]) => `<button data-add-kind="${kind}" class="first-choice">
+    <span class="trade-symbol">${(0, icons_js_1.icon)(image)}</span><span><strong>${title}</strong><small>${example}</small></span>${(0, icons_js_1.icon)('chevron')}
+  </button>`).join('')}</section>`;
+}
+function row(el) {
+    const lot = (0, model_js_1.lotFor)(el.lotId), percent = (0, model_js_1.progressWeight)(el) * 100;
+    const place = el.mep?.zone || el.room || lot.name;
+    return `<button class="round-row" data-pick-element="${(0, model_js_1.escapeHtml)(el.id)}" data-stage="${(0, model_js_1.escapeHtml)(el.status)}">
+    <span class="trade-symbol">${(0, icons_js_1.icon)(el.kind === 'point' ? 'equipment' : types.find(([kind]) => kind === el.kind)?.[1] || 'pin')}</span>
+    <span class="round-info"><strong>${(0, model_js_1.escapeHtml)(el.name)}</strong>
+    <span>${(0, model_js_1.escapeHtml)([place, lot.company, el.reference].filter(Boolean).join(' · '))}</span>
+    <b>${(0, icons_js_1.icon)(['checked', 'installed'].includes(el.status) ? 'checkCircle' : 'clock')}${states[el.status]}${el.status === 'progress' ? ' · ' + (0, model_js_1.escapeHtml)(percentText(percent)) : ''}</b>
+    ${el.status === 'progress' ? `<progress value="${percent}" max="100" aria-label="Avancement"></progress>` : ''}
+    ${(0, mep_calculations_js_1.isBlocking)(el) ? '<em>Point bloquant</em>' : ''}</span>${(0, icons_js_1.icon)('chevron')}</button>`;
+}
+function renderRound(state, filter, matches, showList, selected, multi) {
+    const all = (0, model_js_1.currentElements)(state, state.currentDoc, state.currentPage);
+    const items = all.filter(el => (filter === 'all' || el.lotId === filter) && (!matches || matches(el)));
+    const filtered = all.length > items.length;
+    const listing = !!(all.length && showList && !multi && !selected && !document.body.classList.contains('is-drawing'));
+    const empty = !all.length;
+    document.body.classList.toggle('first-page-work', empty);
+    document.body.classList.toggle('show-round', listing);
+    $('showDrawing').setAttribute('aria-pressed', String(!listing));
+    $('showList').setAttribute('aria-pressed', String(listing));
+    $('viewSwitch').hidden = empty || multi;
+    $('roundTools').hidden = empty || !!selected;
+    $('roundView').hidden = !listing;
+    $('roundHelp').textContent = bridge_js_1.boot.permissions.edit || bridge_js_1.boot.permissions.editOwn ? 'Touchez un ouvrage pour le mettre à jour.' : 'Touchez un ouvrage pour voir sa fiche.';
+    $('roundHelp').hidden = !items.length || !listing;
+    $('roundCount').textContent = (filtered ? items.length + ' sur ' + all.length : items.length) + ' ouvrage' + ((filtered ? all : items).length > 1 ? 's' : '');
+    $('roundRows').innerHTML = listing ? items.map(row).join('') : '';
+    const reset = '<button class="reset-work" data-all-trades>Afficher tous les ouvrages</button>';
+    if (listing && filtered)
+        $('roundRows').insertAdjacentHTML('beforeend', reset);
+    if (!selected && !listing && !empty) {
+        $('inspector').innerHTML = `<div class="drawing-tip">${items.length ? 'Touchez un ouvrage sur le plan.' : 'Aucun ouvrage avec ces filtres.'}${filtered ? reset : ''}</div>`;
+    }
+}
+function amount(value) { return Number(value.toPrecision(12)); }
+function quickSpec(el, state) {
+    if (!el || el.kind === 'point' || el.status === 'checked' || el.mep?.quantityMode === 'estimate' || !(0, bridge_js_1.canChangeStatus)([el], 'progress'))
+        return;
+    const total = el.mep ? (0, mep_calculations_js_1.plannedQuantity)(el, state) : (0, model_js_1.quantity)(el, state);
+    if (!Number.isFinite(total) || total <= 0)
+        return;
+    const unit = el.mep ? (0, mep_calculations_js_1.mepUnit)(el) : (0, model_js_1.unitFor)(el);
+    const done = (0, model_js_1.progressWeight)(el);
+    return { total, unit, current: done === 1 ? total : amount(done * total) };
+}
+function quickControls(el, state) {
+    const spec = quickSpec(el, state);
+    if (!spec)
+        return '';
+    const { current, total, unit } = spec;
+    const label = unit === 'm' ? 'Quelle longueur est posée ?' : unit === 'm²' ? 'Quelle surface est réalisée ?' : 'Quelle quantité est réalisée ?';
+    return `<form id="quickWork" novalidate>
+    <label for="doneQty">${label}</label>
+    <div class="quick-line"><button type="button" id="qtyDown" aria-label="Diminuer la quantité">${(0, icons_js_1.icon)('minus')}</button>
+    <div><input id="doneQty" type="number" step="any" min="0" max="${total}" value="${current}" required inputmode="decimal">
+      <strong>${(0, model_js_1.escapeHtml)(unit)}</strong><small>sur ${(0, model_js_1.num)(total, 6)} ${(0, model_js_1.escapeHtml)(unit)}</small></div>
+    <button type="button" id="qtyUp" aria-label="Augmenter la quantité">${(0, icons_js_1.icon)('plus')}</button></div>
+    <output id="quantityStatus" for="doneQty"></output><progress id="doneBar" aria-label="Avancement prévu" max="100"></progress>
+    <button class="button primary" id="saveQty" disabled>Enregistrer</button><button id="cancelQty" type="button" hidden>Annuler la saisie</button>
+  </form>`;
+}
+function bindQuick(el, state, save) {
+    const form = $('quickWork');
+    if (!form)
+        return;
+    const { current, total, unit } = quickSpec(el, state);
+    const input = $('doneQty'), submit = $('saveQty');
+    function update() {
+        const value = input.valueAsNumber;
+        const valid = Number.isFinite(value) && value >= 0 && value <= total;
+        const percent = valid ? (value === total ? 100 : value / total * 100) : 0;
+        const blocked = valid && value === total && (0, mep_calculations_js_1.isBlocking)(el);
+        $('quantityStatus').textContent = !valid ? 'Saisissez une valeur de 0 à ' + (0, model_js_1.num)(total, 6) + ' ' + unit + '.' :
+            blocked ? 'Résolvez le point bloquant avant de terminer.' : statusText(percent) + ' · ' + percentText(percent);
+        $('doneBar').value = percent;
+        $('qtyDown').disabled = valid && value === 0;
+        $('qtyUp').disabled = valid && value === total;
+        submit.disabled = !valid || value === current || blocked;
+        submit.textContent = valid ? 'Enregistrer ' + (0, model_js_1.num)(value, 6) + ' ' + unit : 'Enregistrer';
+        input.setAttribute('aria-invalid', String(!valid));
+        form.dataset.dirty = String(value !== current);
+        $('cancelQty').hidden = value === current;
+        return percent;
+    }
+    input.addEventListener('input', update);
+    $('cancelQty').onclick = () => { input.value = String(current); update(); };
+    for (const [id, direction] of [['qtyDown', -1], ['qtyUp', 1]])
+        $(id).onclick = () => {
+            const step = total < 1 ? 10 ** Math.floor(Math.log10(total)) : 1;
+            const base = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : current;
+            input.value = String(Math.max(0, Math.min(total, amount(base + step * direction))));
+            update();
+        };
+    form.onsubmit = async (event) => {
+        event.preventDefault();
+        const percent = update();
+        if (submit.disabled || !form.reportValidity())
+            return;
+        submit.disabled = true;
+        try {
+            await save(el, percent);
+        }
+        finally {
+            if (form.isConnected)
+                update();
+        }
+    };
+    update();
+}
+
+};
 M["selection.js"]=function(require,exports,module){"use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.segmentDistance = segmentDistance;
@@ -4890,9 +5388,9 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.quantityCaption = exports.terrainLabel = void 0;
 exports.renderTerrainInspector = renderTerrainInspector;
 exports.workRows = workRows;
+const rounds_js_1 = require("./rounds.js");
 const mep_calculations_js_1 = require("./mep-calculations.js");
 const icons_js_1 = require("./icons.js");
-const bridge_js_1 = require("./bridge.js");
 const model_js_1 = require("./model.js");
 const terrainLabel = status => status === 'installed' ? 'Terminé' : model_js_1.STATUSES[status].label;
 exports.terrainLabel = terrainLabel;
@@ -4904,19 +5402,21 @@ function renderTerrainInspector(root, state, docId, page, selected) {
     root.classList.toggle('selected-inspector', Boolean(el));
     if (!el) {
         const count = (0, model_js_1.currentElements)(state, docId, page).length;
-        root.innerHTML = `<div class="terrain-empty"><div>${(0, icons_js_1.icon)('cursor')}<div><h2>${count ? 'Touchez un ouvrage sur le plan' : bridge_js_1.boot.permissions.edit ? 'Votre plan est prêt' : 'Aucun ouvrage préparé'}</h2><p>${count ? 'Indiquez son avancement, ou ajoutez un nouvel ouvrage.' : bridge_js_1.boot.permissions.edit ? '« Ajouter un ouvrage » permet de placer vos premiers repères.' : 'Les ouvrages apparaîtront après leur préparation par l’équipe du chantier.'}</p></div></div><button class="terrain-button" ${count ? 'data-open-works' : 'data-open-add'}>${(0, icons_js_1.icon)(count ? 'layers' : 'plus')}${count ? 'Voir la liste' : 'Ajouter un ouvrage'}</button></div>`;
+        root.innerHTML = count ? '' : (0, rounds_js_1.introduction)();
         return;
     }
     const lot = (0, model_js_1.lotFor)(el.lotId);
+    const quick = one ? (0, rounds_js_1.quickControls)(el, state) : '';
     const sameStatus = elements.every(item => item.status === el.status) ? el.status : null;
     root.innerHTML = `
     <div class="terrain-selection-heading"><div>
-      <span class="terrain-reference">${one ? `${(0, model_js_1.escapeHtml)(el.reference)} · ${(0, model_js_1.escapeHtml)(lot.company)}` : 'SÉLECTION MULTIPLE'}</span>
+      <span class="terrain-reference">${one ? `${(0, model_js_1.escapeHtml)(el.mep?.zone || el.room || lot.name)} · ${(0, model_js_1.escapeHtml)(el.reference)} · ${(0, model_js_1.escapeHtml)(lot.company)}` : 'SÉLECTION MULTIPLE'}</span>
       <h2 tabindex="-1" id="terrainSelectionTitle">${one ? `<button class="terrain-title-button" data-open-work-title aria-label="Nom complet et détails : ${(0, model_js_1.escapeHtml)(el.name)}"><span>${(0, model_js_1.escapeHtml)(el.name)}</span></button>` : `${elements.length} ouvrages sélectionnés`}</h2>
       <p>${one ? `${el.status === 'progress' ? (0, model_js_1.num)((0, model_js_1.progressWeight)(el) * 100, 1) + ' % réalisé · ' : ''}${el.room ? (0, model_js_1.escapeHtml)(el.room) + ' · ' : ''}${(0, exports.quantityCaption)(el, state)}` : 'Le choix d’avancement s’applique à toute la sélection.'}</p>
     </div><button class="terrain-icon-button" data-clear-selection aria-label="Fermer la sélection">${(0, icons_js_1.icon)('close')}</button></div>
+    ${quick}
     <div class="terrain-statuses" aria-label="Avancement de l’ouvrage">${Object.entries(marks).map(([status, mark]) => `<button class="terrain-status" data-status="${status}" aria-pressed="${sameStatus === status}" style="--status-color:${model_js_1.STATUSES[status].color}"><span class="terrain-status-mark">${mark}</span><strong>${(0, exports.terrainLabel)(status)}</strong></button>`).join('')}</div>
-    ${one ? '<button class="precise-progress-button" data-precise-progress>Renseigner un pourcentage ou une quantité</button>' : ''}
+    ${one ? '<button class="precise-progress-button" data-precise-progress>Saisir un pourcentage ou une quantité</button>' : ''}
     <div class="terrain-selection-footer">
       ${one ? `<button class="terrain-text-button" data-adjust-element>Ajuster le tracé</button><button class="terrain-text-button" data-edit-element>${(0, icons_js_1.icon)('edit')}Modifier</button>` : ''}
       <span class="terrain-current-state">${sameStatus === 'checked' ? (0, icons_js_1.icon)('checkCircle') : ''}${sameStatus === 'checked' ? 'Contrôlé · validé' : one ? '' : 'En cours = 50 %'}</span>

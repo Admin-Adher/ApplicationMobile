@@ -13,6 +13,7 @@ export type Form = {
   edited?: string;
   parts?: string[];
   preview?: string;
+  planAnswer?: { assetId: string; page: number; question: string; result: Result };
   skipped?: (keyof Draft)[];
   omitPhoto?: boolean;
   marker?: Result['marker'];

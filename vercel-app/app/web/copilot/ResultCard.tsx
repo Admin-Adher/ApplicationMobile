@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { Draft, Lang, Result, Source, Task } from '../../../../lib/copilot/contracts';
 import { summarySections } from '../../../../lib/copilot/summary';
 import { fold, terms } from '../../../../lib/copilot/retrieval';
@@ -11,6 +11,7 @@ type Props = {
   result: Result; task: Task; lang: Lang; canExport: boolean; project: string;
   onSource: (source: Source) => void; form: Form; context?: WebContext;
   patch: (change: Partial<Form>) => void; company?: string; collapseSources?: boolean;
+  planTools?: ReactNode;
 };
 
 const fieldNames: Record<keyof Draft, Label> = {
@@ -141,9 +142,23 @@ export default function ResultCard(props: Props) {
   const contents = task === 'delays' && result.stats && reason.includes('\n\n') && reason.split('\n\n')[0].split('\n').length === 4
     ? reason.slice(reason.indexOf('\n\n')+2) : reason;
   const change = (patches: Partial<Form>) => { setMessage(undefined); patch(patches); };
+  const exportsAndStatus = <>
+    {canExport && !result.draft && !!text && <div className={styles.tools}>
+      <button type="button" disabled={!text.trim()} onClick={async () => {
+        try { await navigator.clipboard.writeText(text); setMessage('copied'); }
+        catch { setMessage('failedCopy'); }
+      }}>{t('copy')}</button>
+      {task !== 'chat' && <button type="button" disabled={!text.trim()} onClick={() => {
+        try { printText([project, local(lang, toolNames[task])].join(' · '),text,lang); }
+        catch { setMessage('UNAVAILABLE'); }
+      }}>{t('pdf')}</button>}
+    </div>}
+    {message && <small role="status">{t(message)}</small>}
+  </>;
   return <article className={styles.card}>
     <div className={styles.tools}>
-      <div className={styles.tag}>{t(result.mode === 'model' ? 'mode' : 'rules')}</div>
+      <div className={styles.tag}>{t(result.mode === 'model' ? (task === 'plan' ? 'planReply' : 'mode') : 'rules')}
+        {task === 'plan' && ' · ' + t('page') + ' ' + form.page}</div>
       {editable && <button type="button" onClick={() => setPreview(!preview)}>{t(preview ? 'back' : 'preview')}</button>}
     </div>
     {result.verdict && <h3>{t(result.verdict)}</h3>}
@@ -172,21 +187,21 @@ export default function ResultCard(props: Props) {
     {result.verdict && <small>{t('keepOpen')}</small>}
     {result.warning && <p className={styles.warning}>{result.warning}</p>}
     {result.draft && <Fields {...props}/>}
-    {props.collapseSources && result.sources.length > 0 ? <details>
-      <summary>{t('source')} · {result.sources.length}</summary>
-      <SourceList {...props}/>
-    </details> : <SourceList {...props}/>}
-    {result.mode === 'model' && <small>{t('review')}</small>}
-    {canExport && !result.draft && !!text && <div className={styles.tools}>
-      <button type="button" disabled={!text.trim()} onClick={async () => {
-        try { await navigator.clipboard.writeText(text); setMessage('copied'); }
-        catch { setMessage('failedCopy'); }
-      }}>{t('copy')}</button>
-      {task !== 'chat' && <button type="button" disabled={!text.trim()} onClick={() => {
-        try { printText([project, local(lang, toolNames[task])].join(' · '),text,lang); }
-        catch { setMessage('UNAVAILABLE'); }
-      }}>{t('pdf')}</button>}
-    </div>}
-    {message && <small role="status">{t(message)}</small>}
+    {task === 'plan' ? <>
+      {result.mode === 'model' && <small>{t('planReview')}</small>}
+      {props.planTools}
+      {(!!result.sources.length || canExport) && <details>
+        <summary>{t(canExport ? 'planActions' : 'source')}</summary>
+        <SourceList {...props}/>
+        {exportsAndStatus}
+      </details>}
+    </> : <>
+      {props.collapseSources && result.sources.length > 0 ? <details>
+        <summary>{t('source')} · {result.sources.length}</summary>
+        <SourceList {...props}/>
+      </details> : <SourceList {...props}/>}
+      {result.mode === 'model' && <small>{t('review')}</small>}
+      {exportsAndStatus}
+    </>}
   </article>;
 }

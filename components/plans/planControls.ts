@@ -41,17 +41,17 @@ export function matchesPlan(plan: NamedPlan, query: string): boolean {
 export function planCopy(locale: string) {
   if (locale.startsWith('es')) return {
     all: 'Todos los planos', search: 'Plano, edificio, nivel…', empty: 'Ningún plano encontrado',
-    progress: 'Avance', options: 'Opciones del plano', noPlan: 'No hay plano disponible. ¿Crear la reserva sin plano?',
+    progress: 'Avance', followWork: 'Seguir los trabajos', options: 'Opciones del plano', noPlan: 'No hay plano disponible. ¿Crear la reserva sin plano?',
     without: 'Sin plano',
   };
   if (locale.startsWith('en')) return {
     all: 'All plans', search: 'Plan, building, level…', empty: 'No plans found',
-    progress: 'Progress', options: 'Plan options', noPlan: 'No plan available. Create the item without a plan?',
+    progress: 'Progress', followWork: 'Track work', options: 'Plan options', noPlan: 'No plan available. Create the item without a plan?',
     without: 'Without a plan',
   };
   return {
     all: 'Tous les plans', search: 'Plan, bâtiment, niveau…', empty: 'Aucun plan trouvé',
-    progress: 'Avancement', options: 'Options du plan', noPlan: 'Aucun plan disponible. Créer la réserve sans plan ?',
+    progress: 'Avancement', followWork: 'Suivre les travaux', options: 'Options du plan', noPlan: 'Aucun plan disponible. Créer la réserve sans plan ?',
     without: 'Sans plan',
   };
 }

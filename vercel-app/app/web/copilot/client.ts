@@ -1,19 +1,34 @@
 import type { Catalog, Input, Result } from '../../../../lib/copilot/contracts';
 import type { ConversationReply } from '../../../../lib/copilot/conversations';
 import { supabaseBrowser } from '../../../lib/supabase-browser';
+import type { PlanPreview } from './read-file';
 import type { Photo } from './model';
 
-export async function callCopilot<T extends Result | Catalog | ConversationReply>(userId: string, input: Input, signal: AbortSignal, onPreview?: (data: string) => void): Promise<T> {
+async function authHeaders(userId: string) {
   const { data: { session } } = await supabaseBrowser.auth.getSession();
   if (!session || session.user.id !== userId) throw Error('SESSION');
-  const headers = {
+  return {
     'Content-Type': 'application/json',
     Authorization: 'Bearer ' + session.access_token,
     'X-BuildTrack-Client': 'web',
     'X-BuildTrack-Client-Version': 'web-current',
     'X-BuildTrack-Media-Protocol': '1',
   };
-  if (input.planId || input.documentId) {
+}
+
+export async function loadPlanDocument(userId: string, input: Input, signal: AbortSignal) {
+  const headers = await authHeaders(userId);
+  const { openPlan } = await import('./read-file');
+  signal.throwIfAborted();
+  return openPlan(input, headers, signal);
+}
+
+export async function callCopilot<T extends Result | Catalog | ConversationReply>(
+  userId: string, input: Input, signal: AbortSignal, onPreview?: (data: string) => void, preview?: PlanPreview,
+): Promise<T> {
+  const headers = await authHeaders(userId);
+  if (preview) input = preview.prepare(input);
+  else if (input.planId || input.documentId) {
     const { prepareCopilotFile } = await import('./read-file');
     input = await prepareCopilotFile(input, headers, signal);
     signal.throwIfAborted();

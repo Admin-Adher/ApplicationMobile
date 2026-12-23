@@ -42,6 +42,7 @@ export default function PlanProgressScreen() {
   const [attempt, setAttempt] = useState(0);
   const [closing, setClosing] = useState(false);
   const ready = useRef(false);
+  const [editorReady, setEditorReady] = useState(false);
   const close = useRef(() => router.back());
   close.current = () => {
     if (!html || !ready.current || !bridge.current) { router.back(); return; }
@@ -66,6 +67,7 @@ export default function PlanProgressScreen() {
     let active = true;
     bridge.current = null;
     ready.current = false;
+    setEditorReady(false);
     setHtml(''); setError('');
     const user = auth.user;
     if (!network.queueLoaded || !user?.organizationId || !plan?.uri) return;
@@ -113,7 +115,7 @@ export default function PlanProgressScreen() {
       const nonce = Crypto.randomUUID();
       bridge.current = { nonce, receive: async message => {
         if (!owned()) throw new Error('La session a changé. Rouvrez le plan.');
-        if (message.type === 'ready') { ready.current = true; return {}; }
+        if (message.type === 'ready') { ready.current = true; setEditorReady(true); return {}; }
         if (message.type === 'drawingPreference') {
           const value = message.payload?.value;
           if (value !== 'free' && value !== 'right_angles') throw new Error('Réglage de tracé invalide.');
@@ -191,10 +193,10 @@ export default function PlanProgressScreen() {
 
   return <View style={{ flex: 1, backgroundColor: '#fff', paddingTop: insets.top, paddingBottom: bottomInset }}>
     <Stack.Screen options={{ headerShown: false }} />
-    <View style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, gap: 12 }}>
+    {(!editorReady || !!error || !html) && <View style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, gap: 12 }}>
       <Pressable accessibilityRole="button" disabled={closing} onPress={() => close.current()} style={{ minHeight: 48, justifyContent: 'center', paddingHorizontal: 12 }}><Text style={{ color: '#003582', fontWeight: '700' }}>‹ Plans</Text></Pressable>
       <Text numberOfLines={1} style={{ flex: 1, fontWeight: '600' }}>{plan?.name ?? 'Avancement'}</Text>
-    </View>
+    </View>}
     {error ? <View style={{ padding: 24, gap: 16 }}><Text accessibilityRole="alert">{error}</Text><Pressable onPress={() => setAttempt(value => value + 1)} style={{ minHeight: 48 }}><Text>Réessayer</Text></Pressable></View>
       : html ? <WebView ref={web} source={{ html, baseUrl: 'https://buildtrack.local/' }} style={{ flex: 1 }} originWhitelist={['https://buildtrack.local', 'about:blank']}
         allowFileAccess={false} domStorageEnabled={false} setSupportMultipleWindows={false}
