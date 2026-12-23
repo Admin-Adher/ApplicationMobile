@@ -46,6 +46,7 @@ import PdfPlanViewer, { type PdfPlanViewerHandle } from '@/components/PdfPlanVie
 import DxfCanvasOverlay from '@/components/plans/DxfCanvasOverlay';
 import { clearedFilters, confirmedPoint, countFilters, matchesPlan, planCopy, planTabName, switchScope, type PlanFilters } from '@/components/plans/planControls';
 import FiltersSheet from '@/components/plans/FiltersSheet';
+import PlanToolButton from '@/components/plans/PlanToolButton';
 import { planToolbarLayout } from '@/components/plans/toolbarLayout';
 import ReservesSheet from '@/components/plans/ReservesSheet';
 import BuildingPickerSheet, { type BuildingItem } from '@/components/BuildingPickerSheet';
@@ -3196,55 +3197,58 @@ export default function PlansScreen() {
         if (layout.height > 0) setAvailableHeight(layout.height);
       }}>
       {!fullscreen && !placementReserveId && !landscape && (
-        <View style={[styles.header, { paddingTop: topPad + 8 }]}>
-          {/* Row 1: Title + filter button */}
+        <View style={[styles.header, { paddingTop: topPad + 4 }]}>
           <View style={styles.headerTop}>
-            <View style={{ flex: 1 }}>
+            <View style={[styles.pageIdentity, fontScale > 1.4 && styles.stackedIdentity]}>
               <Text style={styles.title} accessibilityRole="header">{t('tabs.plans')}</Text>
               {activeChantier && (
-                <TouchableOpacity style={styles.chantierLabelRow} onPress={openChantierSwitcher} activeOpacity={0.7} accessibilityLabel={t('plansScreen.a11y.activeChantier', { name: activeChantier.name })}>
+                <TouchableOpacity style={styles.chantierLabelRow} onPress={openChantierSwitcher} activeOpacity={0.7}
+                  accessibilityRole="button" accessibilityLabel={t('plansScreen.a11y.activeChantier', { name: activeChantier.name })}>
                   <Text style={styles.chantierLabel} numberOfLines={1}>{activeChantier.name}</Text>
-                  <Ionicons name="chevron-down" size={11} color={C.textMuted} />
+                  <Ionicons name="chevron-down" size={12} color={C.primary} />
                 </TouchableOpacity>
               )}
             </View>
-            <TouchableOpacity
-              style={[styles.filterBtn, showFilters && styles.filterBtnActive]}
+            <TouchableOpacity style={styles.filterBtn}
               accessibilityRole="button"
               onPress={() => setFiltersDraft({ ...appliedFilters, layers: [...currentVisibleLayers] })}
-              accessibilityLabel={t('plansScreen.a11y.filters', { count: activeFilters })}
-            >
-              <Ionicons name="options-outline" size={15} color={showFilters || activeFilters > 0 ? C.primary : C.text} />
-              <Text style={[styles.filterBtnText, (showFilters || activeFilters > 0) && { color: C.primary }]}>{t('plansUi.filters')}</Text>
-              {activeFilters > 0 && (
-                <View style={styles.filterBadge}><Text style={styles.filterBadgeText}>{activeFilters}</Text></View>
-              )}
+              accessibilityLabel={t('plansScreen.a11y.filters', { count: activeFilters })}>
+              <View style={[styles.filterFace, (showFilters || activeFilters > 0) && styles.filterBtnActive]}>
+                <Ionicons name="options-outline" size={16} color={C.primary} />
+                {fontScale <= 1.4 && <Text style={styles.filterBtnText}>{t('plansUi.filters')}</Text>}
+                {activeFilters > 0 && (
+                  <View style={styles.filterBadge}><Text style={styles.filterBadgeText}>{activeFilters}</Text></View>
+                )}
+              </View>
             </TouchableOpacity>
           </View>
-
           {!compact && usePicker && ((showBuildingChips && !showBuildingRail) || !!activeBuildingForLevels?.levels.length) && (
             <View style={styles.scopePickers}>
               {showBuildingChips && !showBuildingRail && (
                 <TouchableOpacity style={styles.scopePicker} accessibilityRole="button"
                   accessibilityLabel={t('plansScreen.a11y.viewAllBuildings', { count: chantierHierarchyBuildings.length })}
                   onPress={() => setBuildingPickerOpen(true)}>
-                  <Ionicons name="business-outline" size={16} color={C.primary} />
-                  <Text style={styles.scopePickerText} numberOfLines={1}>
-                    {selectedBuilding === '__none__' ? t('plansScreen.general')
-                      : activeBuildingForLevels?.name ?? t('plansScreen.buildingRail.allBuildings')}
-                  </Text>
-                  <Ionicons name="chevron-down" size={14} color={C.primary} />
+                  <View style={styles.scopeFace}>
+                    <Ionicons name="business-outline" size={16} color={C.primary} />
+                    <Text style={styles.scopePickerText} numberOfLines={1}>
+                      {selectedBuilding === '__none__' ? t('plansScreen.general')
+                        : activeBuildingForLevels?.name ?? t('plansScreen.buildingRail.allBuildings')}
+                    </Text>
+                    <Ionicons name="chevron-down" size={14} color={C.primary} />
+                  </View>
                 </TouchableOpacity>
               )}
               {activeBuildingForLevels && activeBuildingForLevels.levels.length > 0 && (
                 <TouchableOpacity style={styles.scopePicker} accessibilityRole="button"
                   accessibilityLabel={t('plansScreen.a11y.viewAllLevels', { count: activeBuildingForLevels.levels.length })}
                   onPress={() => setLevelPickerOpen(true)}>
-                  <Ionicons name="layers-outline" size={16} color={C.primary} />
-                  <Text style={styles.scopePickerText} numberOfLines={1}>
-                    {activeBuildingForLevels.levels.find(l => l.id === selectedLevel)?.name ?? t('levelPicker.allLevels')}
-                  </Text>
-                  <Ionicons name="chevron-down" size={14} color={C.primary} />
+                  <View style={styles.scopeFace}>
+                    <Ionicons name="layers-outline" size={16} color={C.primary} />
+                    <Text style={styles.scopePickerText} numberOfLines={1}>
+                      {activeBuildingForLevels.levels.find(l => l.id === selectedLevel)?.name ?? t('levelPicker.allLevels')}
+                    </Text>
+                    <Ionicons name="chevron-down" size={14} color={C.primary} />
+                  </View>
                 </TouchableOpacity>
               )}
             </View>
@@ -3602,7 +3606,7 @@ export default function PlansScreen() {
                   ))}
                 </View>
                 {currentPlan?.uri && isPlanFile && currentPlan.chantierId === activeChantierId && !inline && (
-                  <SiteAction task="chat" iconOnly projectId={currentPlan.chantierId}
+                  <SiteAction task="chat" planTool iconOnly projectId={currentPlan.chantierId}
                     focus={{kind:'plan',id:currentPlan.id}} contextLabel={currentPlan.name}/>
                 )}
                 {hasPlanPins && !compact && (
@@ -3621,7 +3625,7 @@ export default function PlansScreen() {
                         <TouchableOpacity
                           style={[styles.pinSizeBtn, minusDisabled && { opacity: 0.35 }]}
                           onPress={() => changePinSize(-0.25)}
-                          disabled={minusDisabled}
+                          accessibilityRole="button" disabled={minusDisabled}
                           accessibilityLabel={focusedPinId ? t('plansScreen.a11y.decreasePin') : t('plansScreen.a11y.decreasePins')}
                         >
                           <Ionicons name="remove-circle-outline" size={18} color={focusedPinId ? '#FBBF24' : C.textSub} />
@@ -3630,7 +3634,7 @@ export default function PlansScreen() {
                         <TouchableOpacity
                           style={[styles.pinSizeBtn, plusDisabled && { opacity: 0.35 }]}
                           onPress={() => changePinSize(0.25)}
-                          disabled={plusDisabled}
+                          accessibilityRole="button" disabled={plusDisabled}
                           accessibilityLabel={focusedPinId ? t('plansScreen.a11y.increasePin') : t('plansScreen.a11y.increasePins')}
                         >
                           <Ionicons name="add-circle-outline" size={18} color={focusedPinId ? '#FBBF24' : C.textSub} />
@@ -3642,11 +3646,11 @@ export default function PlansScreen() {
                 )}
               </View>
               {((currentPlan?.uri && isPlanFile) || showProgress || hasPlanActions) && (
-                <View style={[styles.planActionsRow, inline && { flex: 1, paddingTop: 0 }]}>
+                <View style={[styles.planActionsRow, inline && { flex: 1 }]}>
                   {currentPlan?.uri && isPlanFile && currentPlan.chantierId === activeChantierId && <>
-                    <SiteAction task="plan" accent iconOnly={!showLabels} projectId={currentPlan.chantierId}
+                    <SiteAction task="plan" planTool iconOnly={!showLabels} projectId={currentPlan.chantierId}
                       targetId={currentPlan.id} contextLabel={currentPlan.name}/>
-                    {inline && <SiteAction task="chat" iconOnly projectId={currentPlan.chantierId}
+                    {inline && <SiteAction task="chat" planTool iconOnly projectId={currentPlan.chantierId}
                       focus={{kind:'plan',id:currentPlan.id}} contextLabel={currentPlan.name}/>}
                   </>}
                   {inspectionOwner && currentPlan?.uri && isPlanFile ? (
@@ -3658,11 +3662,8 @@ export default function PlansScreen() {
                     />
                   ) : null}
                   {showProgress && !progressInMenu && (
-                    <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.progress}
-                      style={showProgressLabel ? styles.versionBtn : styles.iconTarget} onPress={openProgress}>
-                      <Ionicons name="stats-chart-outline" size={20} color={C.primary} />
-                      {showProgressLabel && <Text style={[styles.versionBtnText, { color: C.primary }]}>{copy.progress}</Text>}
-                    </TouchableOpacity>
+                    <PlanToolButton title={copy.progress} icon="stats-chart-outline" iconOnly={!showProgressLabel}
+                      onPress={openProgress} />
                   )}
                   {hasPlanActions && (
                     <TouchableOpacity style={styles.iconTarget} accessibilityRole="button"
@@ -4748,14 +4749,17 @@ export default function PlansScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: C.bg },
   header: { backgroundColor: C.surface, borderBottomWidth: 1, borderBottomColor: C.border, paddingBottom: 0 },
-  headerTop: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', paddingLeft: 24, paddingRight: 16, paddingBottom: 10, paddingTop: 4 },
-  title: { fontSize: 22, fontFamily: 'Inter_700Bold', color: C.text },
-  chantierLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
-  chantierLabel: { fontSize: 12, fontFamily: 'Inter_400Regular', color: C.textMuted },
-  filterBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },
+  headerTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 12, gap: 8 },
+  pageIdentity: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  stackedIdentity: { flexDirection: 'column', alignItems: 'flex-start', gap: 0 },
+  title: { fontSize: 21, fontFamily: 'Inter_700Bold', color: C.text },
+  chantierLabelRow: { minHeight: 48, minWidth: 48, maxWidth: '100%', flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  chantierLabel: { flexShrink: 1, fontSize: 13, fontFamily: 'Inter_500Medium', color: C.textSub },
+  filterBtn: { minHeight: 48, minWidth: 48, justifyContent: 'center' },
+  filterFace: { minHeight: 34, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 9, borderRadius: 9, borderWidth: 1, borderColor: C.border },
   filterBtnActive: { backgroundColor: C.primaryBg, borderColor: C.primary + '60' },
-  filterBtnText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.text },
-  filterBadge: { width: 18, height: 18, borderRadius: 9, backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center' },
+  filterBtnText: { fontSize: 12, fontFamily: 'Inter_600SemiBold', color: C.primary },
+  filterBadge: { minWidth: 18, minHeight: 18, paddingHorizontal: 4, borderRadius: 16, backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center' },
   filterBadgeText: { fontSize: 10, fontFamily: 'Inter_700Bold', color: '#fff' },
 
   hierarchyRow: { paddingHorizontal: 12, paddingVertical: 2, borderBottomWidth: 1, borderBottomColor: C.border + '60' },
@@ -4782,9 +4786,9 @@ const styles = StyleSheet.create({
   hierarchyChipLevel: { minHeight: 48, minWidth: 48, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, backgroundColor: C.surface, borderWidth: 1, borderColor: C.border },
   hierarchyChipLevelActive: { backgroundColor: C.primaryBg, borderColor: C.primary },
   hierarchyChipLevelText: { fontSize: 11, fontFamily: 'Inter_500Medium', color: C.textSub },
-  scopePickers: { flexDirection: 'row', gap: 8, paddingHorizontal: 12, paddingBottom: 6 },
-  scopePicker: { flex: 1, minWidth: 0, flexDirection: 'row', minHeight: 48, borderRadius: 10,
-    backgroundColor: C.surface2, alignItems: 'center', paddingHorizontal: 10, gap: 6 },
+  scopePickers: { flexDirection: 'row', gap: 8, paddingHorizontal: 12 },
+  scopePicker: { flex: 1, minWidth: 0, minHeight: 48, justifyContent: 'center' },
+  scopeFace: { minHeight: 36, flexDirection: 'row', borderRadius: 9, backgroundColor: C.surface2, alignItems: 'center', paddingHorizontal: 10, gap: 6 },
   scopePickerText: { flex: 1, fontSize: 12, color: C.primary, fontFamily: 'Inter_600SemiBold' },
   planTabsBar: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4, borderBottomWidth: 1, borderBottomColor: C.border },
   planTabsRow: { flexDirection: 'row', paddingHorizontal: 12, gap: 6 },
@@ -4972,14 +4976,14 @@ const styles = StyleSheet.create({
   tabletDetailOpenBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: C.primary, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 10 },
   tabletDetailOpenBtnText: { fontSize: 13, fontFamily: 'Inter_600SemiBold', color: '#fff' },
 
-  planTitleRow: { flexDirection: 'column', paddingHorizontal: 12, paddingTop: 4, paddingBottom: 4, backgroundColor: C.surface, borderBottomWidth: 1, borderBottomColor: C.border },
-  planTitleTopRow: { flexDirection: 'row', alignItems: 'center', gap: 8, overflow: 'hidden' as any },
-  planActionsRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingTop: 6, flexWrap: 'wrap' },
+  planTitleRow: { flexDirection: 'column', paddingHorizontal: 12, backgroundColor: C.surface, borderBottomWidth: 1, borderBottomColor: C.border },
+  planTitleTopRow: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 48 },
+  planActionsRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   planTitle: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.text },
   planSubtitle: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted, marginTop: 2 },
   pinSizeRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   pinSizeBtn: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
-  iconTarget: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: C.surface2 },
+  iconTarget: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   planSearch: { minHeight: 48, borderRadius: 12, paddingHorizontal: 12, backgroundColor: C.surface2, color: C.text },
   planResult: { minHeight: 56, flexDirection: 'row', alignItems: 'center', padding: 12, borderRadius: 12 },
   removePlanBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.border },

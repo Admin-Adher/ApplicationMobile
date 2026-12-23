@@ -11,7 +11,8 @@ type Speech = {
 type SpeechConstructor = new () => Speech;
 type SpeechWindow = Window & { SpeechRecognition?: SpeechConstructor; webkitSpeechRecognition?: SpeechConstructor };
 
-export default function SpeechButton({ lang, listening, onListening, onText, onFailure }: {
+export default function SpeechButton({ lang, listening, onListening, onText, onFailure, compact, disabled }: {
+  compact?: boolean; disabled?: boolean;
   lang: Lang; listening: boolean; onListening: (v: boolean) => void; onText: (text: string) => void; onFailure: () => void;
 }) {
   const recognition = useRef<Speech | null>(null);
@@ -22,8 +23,11 @@ export default function SpeechButton({ lang, listening, onListening, onText, onF
     recognition.current = null;
     current?.abort();
   }, []);
-  if (!Speech) return <small>{t('voiceFallback')}</small>;
-  return <button type="button" aria-pressed={listening} onClick={() => {
+  if (!Speech && !compact) return <small>{t('voiceFallback')}</small>;
+  const label = t(listening ? 'stop' : 'voice');
+  return <button type="button" aria-pressed={listening} disabled={disabled}
+    aria-label={label} title={!Speech ? t('voiceFallback') : label} onClick={() => {
+    if (!Speech) { onFailure(); return; }
     if (recognition.current) { recognition.current.stop(); return; }
     if (!window.confirm(t('voiceConfirm'))) return;
     try {
@@ -58,6 +62,6 @@ export default function SpeechButton({ lang, listening, onListening, onText, onF
       {listening ? <rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor"/> :
         <path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0zM5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6" />}
     </svg>
-    {listening ? t('stop') : t('voice')}
+    {!compact && label}
   </button>;
 }

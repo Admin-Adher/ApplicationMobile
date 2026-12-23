@@ -162,8 +162,10 @@ export default function ReservesSheet({
           {canCreate && (
             <TouchableOpacity style={[styles.addBtn, (!expanded || fontScale > 1.1) && styles.addCompact]} onPress={onAdd}
               accessibilityRole="button" accessibilityLabel={t('plansScreen.actions.createNewReserve')}>
-              <Ionicons name="add" size={23} color="#fff" />
-              {expanded && fontScale <= 1.1 && <Text style={styles.addBtnText}>{t('common.add')}</Text>}
+              <View style={styles.addFace}>
+                <Ionicons name="add" size={22} color="#fff" />
+                {expanded && fontScale <= 1.1 && <Text style={styles.addBtnText}>{t('common.add')}</Text>}
+              </View>
             </TouchableOpacity>
           )}
         </View>
@@ -262,8 +264,8 @@ const styles = StyleSheet.create({
   handleContent: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingBottom: 3 },
   handleTitle: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.text },
   handleSub: { fontSize: 11, fontFamily: 'Inter_400Regular', color: C.textMuted },
-  exportBadge: { minHeight: 48, minWidth: 48, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: C.primaryBg, borderWidth: 1, borderColor: C.primary + '40' },
-  exportBadgeText: { fontSize: 11, fontFamily: 'Inter_600SemiBold', color: C.primary },
+  exportBadge: { minHeight: 48, minWidth: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingHorizontal: 8 },
+  exportBadgeText: { fontSize: 12, fontFamily: 'Inter_600SemiBold', color: C.primary },
   searchRow: { paddingHorizontal: 12, paddingBottom: 8, borderBottomWidth: 1, borderBottomColor: C.border },
   searchBox: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: C.surface2, borderRadius: 10, borderWidth: 1, borderColor: C.border, paddingHorizontal: 10, paddingVertical: 8 },
   searchInput: { flex: 1, fontSize: 14, fontFamily: 'Inter_400Regular', color: C.text },
@@ -278,6 +280,7 @@ const styles = StyleSheet.create({
   badges: { gap: 3, alignItems: 'flex-end' },
   emptyBox: { alignItems: 'center', justifyContent: 'center', gap: 10, paddingVertical: 24 },
   emptyText: { fontSize: 13, fontFamily: 'Inter_500Medium', color: C.textSub, textAlign: 'center' },
-  addBtn: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, borderRadius: 10, backgroundColor: C.primary },
+  addBtn: { minHeight: 48, alignItems: 'center', justifyContent: 'center' },
+  addFace: { minHeight: 36, minWidth: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingHorizontal: 7, borderRadius: 10, backgroundColor: C.primary },
   addBtnText: { fontSize: 13, fontFamily: 'Inter_600SemiBold', color: '#fff' },
 });
