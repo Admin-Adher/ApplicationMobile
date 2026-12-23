@@ -57,9 +57,9 @@ export function planLabels(lang: Lang) {
     guide: t('Déplacez le plan sous le viseur', 'Move the plan under the crosshair', 'Mueva el plano bajo la mira'),
     apply: t('Choisir cette position', 'Use this position', 'Usar esta posición'),
     save: t('Enregistrer', 'Save', 'Guardar'),
-    shared: t('Les corrections sont partagées avec le chantier et utilisées pour les prochaines réponses.',
-      'Corrections are shared with the project and used in future answers.',
-      'Las correcciones se comparten con el proyecto y se usan en las próximas respuestas.'),
+    shared: t('Vos corrections restent personnelles et sont utilisées pour vos prochaines questions sur cette page.',
+      'Your corrections are private and will be used for your next questions on this page.',
+      'Tus correcciones son privadas y se usarán para tus próximas preguntas sobre esta página.'),
     conflict: t('Cette page a changé. Rechargez les éléments.', 'This page changed. Reload the elements.', 'Esta página cambió. Vuelva a cargar los elementos.'),
     saved: t('Modification enregistrée', 'Change saved', 'Cambio guardado'),
   };

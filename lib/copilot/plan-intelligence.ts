@@ -212,7 +212,7 @@ export function roomTranslation(f:PlanFeature,lang:Lang){
 }
 
 export function matchesPlanFeature(f:PlanFeature,lang:Lang,query:string){
-  const words=fold(query).split(' ');
+  const words=fold(query).replace(/\bdormitorios?\b/g,'habitacion').replace(/\bchambres\b/g,'chambre').split(' ');
   const key=fold(f.label+' '+roomTranslation(f,lang));
   return words.every(w=>key.includes(w));
 }

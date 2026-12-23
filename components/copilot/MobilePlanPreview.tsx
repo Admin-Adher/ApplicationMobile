@@ -84,7 +84,8 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
   const [aspect, setAspect] = useState(0);
   const [frame, setFrame] = useState({ width: 0, height: 0 });
   const [camera, setCamera] = useState<Camera>(() => marker && expanded === 'marker'
-    ? { x: marker.x / 100, y: marker.y / 100, scale: 2.5 } : fit);
+    ? { x: marker.x / 100, y: marker.y / 100, scale: feature?.kind==='room' && feature.polygon &&
+        Math.max(...feature.polygon.map(pt=>Math.hypot(pt.x-marker.x,pt.y-marker.y)))<12 ? 4 : 2.5 } : fit);
   const last = useRef<(Point & { distance: number }) | null>(null);
   useEffect(() => {
     if (current) setCamera({ x: current.x / 100, y: current.y / 100, scale: 3 });
@@ -102,6 +103,7 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
   const trace = locator?.trace;
   const cursor = { x: camera.x * 100, y: camera.y * 100 };
   const path = locator ? trace?.points : feature?.polygon;
+  const compactTarget = !locator && feature?.kind==='room' && (path?.length ?? 0)>=3;
   const screenPoint = (pt: Point) => (left + w * pt.x / 100) + ',' + (top + h * pt.y / 100);
   const disabled = !aspect || !!trace && (trace.points.length >= 128 ||
     trace.points.some(pt => Math.hypot(pt.x - cursor.x, pt.y - cursor.y) < .001));
@@ -181,16 +183,18 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
         <Svg width={frame.width} height={frame.height}>
           {path.length >= 2 && React.createElement(feature.kind === 'room' && path.length > 2 ? Polygon : Polyline, {
             points: path.map(screenPoint).join(' '),
-            stroke: '#c95b04', strokeWidth: 3, fill: feature.kind === 'room' ? 'rgba(255,152,0,0.2)' : 'none',
+            stroke: '#c95b04', strokeWidth: compactTarget && !expanded ? 2 : 3, fill: feature.kind === 'room' ? 'rgba(255,152,0,0.2)' : 'none',
           })}
           {!!trace && !disabled && <Polyline points={[path[path.length - 1], cursor].map(screenPoint).join(' ')}
             stroke="#003082" strokeDasharray="5 4" strokeWidth={2} fill="none" />}
         </Svg>
       </View>}
       {!!marker && !!aspect && <>
-        <View pointerEvents="none" style={[p.ring, { left: x - 14, top: y - 14 }, highlight && {
+        <View pointerEvents="none" style={[p.ring, { left: x - 14, top: y - 14 }, compactTarget && {
+          left:x-3,top:y-3,width:6,height:6,borderWidth:1,borderColor:'#fff',backgroundColor:'#ba4900',
+        }, highlight && {
           left: x - diameter/2 - 3, top: y - diameter/2 - 3, width: diameter + 6, height: diameter + 6, backgroundColor: 'transparent',
-        }]}>{!highlight && <View style={p.pin} />}</View>
+        }]}>{!highlight && !compactTarget && <View style={p.pin} />}</View>
         {!locator && !feature && x >= 0 && x <= frame.width && y >= 0 && y <= frame.height && frame.height >= 80 &&
           <View pointerEvents="none" style={[p.tag, { left: clamp(x - 43, 2, frame.width - 88), top: y >= 49 ? y - 45 : y + 15 }]}>
             <Text style={p.label} numberOfLines={1} adjustsFontSizeToFit>{label}</Text>

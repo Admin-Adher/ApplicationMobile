@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import type { PlanFeature, PlanMemory, PlanScope, PlanReview } from '../../lib/copilot/plan-intelligence';
 import type { Result } from '../../lib/copilot/contracts';
 import type { AuthenticatedRequest } from './server-auth';
-import type { openScope } from './copilot-scope';
+import type { createUserScopedClient } from './server-auth';
 import { check } from './copilot-input';
 
-type Context=Pick<Awaited<ReturnType<typeof openScope>>,'user'|'org'>;
+type Context={user:NonNullable<ReturnType<typeof createUserScopedClient>>;org:string};
 type Overlay={source_plan:string;features:PlanFeature[]};
 
 // Read through the server role only after target authorization. A user

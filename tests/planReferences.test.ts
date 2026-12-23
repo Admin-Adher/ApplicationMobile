@@ -45,7 +45,7 @@ describe('Registered detail sheets and local review',()=>{
     const [f]=suggestZones(page,m,[],[pin],'fr');
     expect(f).toMatchObject({candidate:true,pins:[1]});
     expect(suggestZones(page,{...m,revisions:[{action:'reject',feature:f}]},[],[pin],'es')).toEqual([]);
-    const proposal={...detail,candidate:true};
+    const proposal:PlanFeature={...detail,candidate:true};
     expect(locate(page,{...m,references:[proposal]},[pin])).toEqual([]);
     expect(suggestZones(page,{...m,references:[proposal]},[],[pin],'en')).toHaveLength(1);
     expect(parseAnalysis({...page,features:[proposal]}).features[0]).not.toHaveProperty('reference');
