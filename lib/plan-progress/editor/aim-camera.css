@@ -1,0 +1,23 @@
+#planView #planViewport.aim-active {
+  overflow:hidden;overflow-anchor:none;touch-action:none;user-select:none;-webkit-user-select:none;
+  -webkit-touch-callout:none;cursor:grab;
+}
+#planView #planViewport.aim-active .paper-wrap{padding:var(--aim-padding)}
+#planViewport.aim-active .plan-paper{cursor:inherit}
+#planViewport.aim-active.dragging{cursor:grabbing}
+.aim-hud{position:fixed;pointer-events:none;z-index:5;overflow:hidden}
+#aimReticle {
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:38px;height:38px;
+  filter:drop-shadow(0 1px 1px #17283b50);
+}
+#aimReticle::before,#aimReticle::after{
+  content:"";position:absolute;inset:0;
+  background:linear-gradient(to right,#b84206 0 38%,transparent 38% 62%,#b84206 62% 100%) center/100% 2px no-repeat,
+             linear-gradient(to bottom,#b84206 0 38%,transparent 38% 62%,#b84206 62% 100%) center/2px 100% no-repeat;
+}
+#aimReticle::before{filter:brightness(0) invert(1);background-size:100% 4px,4px 100%}
+#planViewport #aimLoupe {
+  position:absolute;top:6px;left:7px;box-shadow:0 2px 12px #12233d40,0 0 0 2px #003082;
+  border-radius:12px;background:white;
+}
+#planViewport .aim-hud.aim-right #aimLoupe{left:auto;right:7px}

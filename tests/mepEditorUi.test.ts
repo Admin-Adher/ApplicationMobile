@@ -42,6 +42,12 @@ function setup(permissions={edit:true,editOwn:false,export:true},ownResponsible=
   const shared:Record<string,any>={};
   for(const name of ['mep-transition.js','mep-plan-scope.js','mep-notifications.js']){const exports:any={};runInNewContext(ts.transpileModule(readFileSync('lib/plan-progress/editor/'+name,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,Date,JSON,Map,Set});shared['./'+name]=exports;}
   context.require=(name:string)=>name in shared?shared[name]:name==='./bridge.js'?{boot,request,canChangeStatus}:name==='./model.js'?{LOTS:groups,lotFor:(id:string)=>groups.find(g=>g.id===id)||{company:'Entreprise test',name:'Lot à réaffecter'},escapeHtml:(v:any)=>String(v??'').replace(/[<>&"]/g,(c:string)=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]!)),num:(n:number)=>String(n)}:name==='./mep-calculations.js'?calc:name==='./mep-audit.js'?audit:name==='./mep-export.js'?{exportMepWorkbook:captureExport,exportMepCsv:captureExport,exportMepPdf:captureExport}:{};
+  for(const name of ['geometry.js','aim-portion.js']){
+    const exports:Record<string,unknown>={};
+    const source=readFileSync('lib/plan-progress/editor/'+name,'utf8');
+    runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,require:context.require});
+    shared['./'+name]=exports;
+  }
   runInNewContext(ts.transpileModule(readFileSync('lib/plan-progress/editor/mep-ui.js','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,context);
   $('mepBlockerStatus').options=['open','assigned','in_progress','resolved','closed'].map(value=>({value,disabled:false}));
   $('mepBlockerForm').controls=['mepBlockerDescription','mepBlockerCompany','mepBlockerPerson','mepBlockerDue','mepBlockerStatus','mepBlockerPriority','mepBlocksProgress'].map($);
