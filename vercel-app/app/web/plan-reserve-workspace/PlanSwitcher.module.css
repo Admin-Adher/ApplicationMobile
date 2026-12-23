@@ -1,0 +1,156 @@
+/* Wrap the action rail as a unit before the active filename gets squeezed. */
+.header[data-prw-plan-preview-header][data-plan-controls] {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 5px 8px;
+}
+.header[data-prw-plan-preview-header] [data-prw-plan-actions] {
+  margin-inline-start: auto;
+  flex: 0 1 auto;
+}
+.nav {
+  flex: 1 1 260px;
+  min-width: 0;
+  max-width: 34rem;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 4px;
+  color: #003082;
+}
+.nav h2 { min-width: 0; margin: 0; }
+.arrow { width: 44px; }
+.nav button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid #d5dfed;
+  border-radius: 9px;
+  background: white;
+  color: #003082;
+  cursor: pointer;
+  font: inherit;
+  line-height: 1.25;
+}
+.nav button:focus-visible, .search:focus-within { outline: 2px solid #0a62c9; outline-offset: -2px; }
+.nav button:disabled { opacity: .42; cursor: default; }
+.nav button:not(:disabled):hover { background: #eaf3ff; border-color: #93aed4; }
+.nav .trigger {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 16px;
+  text-align: left;
+  column-gap: 6px;
+  padding: 4px 8px;
+  background: #eff5fd;
+  border-color: #c6d6ef;
+}
+.trigger svg { transform: rotate(90deg); }
+.trigger strong, .trigger small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trigger strong { font: 800 14px/1.2 var(--font-buildtrack-body, Arial), sans-serif; }
+.trigger b { font-size: 12px; font-variant-numeric: tabular-nums; }
+.trigger b::before { content: '· '; }
+.trigger small { grid-column: 1 / -1; color: #496381; font-size: 11px; font-weight: 600; }
+.dialog {
+  position: fixed;
+  inset: 0;
+  width: min(520px, calc(100vw - 20px));
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  border: none;
+  border-radius: 16px;
+  padding: 0;
+  overflow: hidden;
+  background: white;
+  color: #071b3a;
+  box-shadow: 0 14px 52px #071b3a26;
+}
+.dialog::backdrop { background: #06172f72; }
+.card {
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  gap: 10px;
+  box-sizing: border-box;
+  padding: 14px;
+  height: min(690px, 100dvh - 28px - env(safe-area-inset-bottom) - env(safe-area-inset-top));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.heading { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.heading > div { min-width: 0; }
+.heading h3 { font-size: 18px; margin: 0; color: #071b3a; }
+.heading button { flex: 0 0 44px; }
+.heading small, .description small { display: block; font-size: 12px; color: #516681; }
+.heading small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scope { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+.scope button { padding: 5px; font-size: 13px; font-weight: 700; }
+.scope button[aria-pressed='true'], .scope button[aria-pressed='true']:not(:disabled):hover {
+  background: #003082; color: #fff; border-color: #003082;
+}
+.search { display: flex; gap: 8px; padding: 0 10px; align-items: center; border: 1px solid #cbd8e9; border-radius: 9px; color: #496381; }
+.search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  height: 44px;
+  font: inherit;
+  font-size: 16px;
+  color: #071b3a;
+  border: none;
+  outline: none;
+  background: transparent;
+}
+.list { min-height: 66px; overflow-y: auto; overscroll-behavior: contain; }
+.list button {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 9px;
+  text-align: left;
+  border-color: transparent;
+  border-bottom-color: #e5ebf5;
+}
+.list button[aria-current='true'] { background: #eff5fd; border-color: #9cbbe2; }
+.list p { color: #516681; text-align: center; }
+.preview {
+  flex: 0 0 80px;
+  height: 58px;
+  border: 1px solid #d5dfed;
+  border-radius: 6px;
+  background: white;
+  color: #6480a8;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+.preview img { width: 100%; height: 58px; object-fit: contain; }
+.description { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.description strong { display: block; font-size: 14px; color: #071b3a; }
+.description em { font-size: 12px; font-style: normal; font-weight: 700; }
+@media (max-width: 400px), (max-height: 500px) {
+  .card { padding: 9px; gap: 6px; }
+  .scope button { font-size: 12px; }
+  .preview { flex-basis: 62px; }
+  .list button { gap: 7px; padding: 7px 5px; }
+}
+@media (max-height: 420px) and (min-width: 510px) {
+  .nav { flex-basis: 226px; }
+  /* The PDF toolbar's options also include Open file. Keep one row on short phones. */
+  .header[data-plan-controls] [data-prw-plan-actions]:has([data-inspection-button]) > a {
+    display: none;
+  }
+  .trigger strong { font-size: 13px; }
+  .nav .trigger { padding-inline: 5px; column-gap: 4px; }
+  .card { grid-template-columns: 1fr 1.4fr; grid-template-rows: auto auto minmax(0, 1fr); }
+  .search, .list { grid-column: 1 / -1; }
+  .heading h3 { font-size: 15px; }
+}

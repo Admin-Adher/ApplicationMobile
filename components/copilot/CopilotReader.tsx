@@ -4,9 +4,10 @@ import WebView from 'react-native-webview';
 import { randomUUID } from 'expo-crypto';
 import { canonicalApiBaseUrl } from '../../lib/apiBase';
 import type { Input } from '../../lib/copilot/contracts';
+import type { Prepare } from '../../lib/copilot/mobileService';
 
 export type ReaderHandle = {
-  prepare(input: Input, headers: Record<string,string>, signal?: AbortSignal): Promise<Input>;
+  prepare: Prepare;
 };
 type Job = {
   id: string; target: string; script: string;
@@ -24,7 +25,7 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
   }, []);
 
   useImperativeHandle(ref, () => ({
-    async prepare(input, headers, signal) {
+    async prepare(input, headers, signal, onLayer) {
       const origin = canonicalApiBaseUrl();
       if (!/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(origin)) throw Error('UNAVAILABLE');
       const {projectId, task, documentId, planId, lang} = input;
@@ -53,7 +54,11 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
           signal?.removeEventListener('abort',cancel);
           if (mounted.current) setJob(null);
           if (error || !part) reject(Error(error || 'INPUT'));
-          else resolve({...input, assetId:data.assetId, images:part.images, pages:part.pages, pageCount:part.pageCount});
+          else {
+            // Only the native reader needs the layer. Do not send it to the WebView.
+            if (task === 'plan') onLayer?.({planPins:data.planPins, planPinsPartial:data.planPinsPartial});
+            resolve({...input, assetId:data.assetId, images:part.images, pages:part.pages, pageCount:part.pageCount});
+          }
         };
         pending.current = {id, target, script, finish};
         signal?.addEventListener('abort',cancel);

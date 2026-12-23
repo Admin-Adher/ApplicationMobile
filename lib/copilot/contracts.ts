@@ -1,6 +1,8 @@
 export const tasks = ['summary','dictate','photo','visit','duplicates','verify','plan','delays','chat','reminder','search'] as const;
 export type Task = typeof tasks[number];
 export type Lang = 'fr' | 'en' | 'es';
+// Plan coordinates use the entire, unzoomed page, in percent from top left.
+export type PlanPin = { number: number; x: number; y: number; title: string; status: string; page?: number };
 export type SourceKind = 'reserve' | 'visit' | 'task' | 'plan' | 'document' | 'company';
 export type Choice = { id: string; label: string; detail?: string };
 export type Source = Choice & { kind: SourceKind; page?: number; score?: number; progress?: number; expected?: number };

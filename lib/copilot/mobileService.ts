@@ -6,8 +6,9 @@ import { getSupabaseAuthenticatedSession } from '../supabaseRest';
 import { isManagedMediaRef, resolveMediaRefOrThrow } from '../media';
 import { escapePdf } from './mobileModel';
 import type { Input } from './contracts';
+import type { PlanPinLayer } from './planPinView';
 
-export type Prepare = (input: Input, headers: Record<string, string>, signal?: AbortSignal) => Promise<Input>;
+export type Prepare = (input: Input, headers: Record<string, string>, signal?: AbortSignal, onLayer?: (layer: PlanPinLayer) => void) => Promise<Input>;
 
 async function authenticatedHeaders(userId: string, forceRefresh: boolean, signal: AbortSignal) {
   const session = await getSupabaseAuthenticatedSession({ forceRefresh });
@@ -31,14 +32,15 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
     for (const forceRefresh of [false, true]) {
       const headers = await authenticatedHeaders(userId, forceRefresh, signal);
       try {
-        const part = await prepare({ task: 'plan', projectId, planId, page, lang }, headers, signal);
+        let layer: PlanPinLayer = {};
+        const part = await prepare({ task: 'plan', projectId, planId, page, lang }, headers, signal, value => { layer = value; });
         const { assetId, pageCount, images, pages } = part;
         if (signal.aborted) throw new Error('NETWORK');
         if (part.projectId !== projectId || part.planId !== planId || part.page !== page || !assetId ||
             !pageCount || !Number.isSafeInteger(pageCount) || pageCount > 9999 || page > pageCount ||
             images?.length !== 1 || !images[0].startsWith('data:image/jpeg;base64,/9j/') ||
             images[0].length > 1_400_000 || pages?.some(item => item.page !== page)) throw new Error('INPUT');
-        return { planId, page, assetId, pageCount, images, pages };
+        return { planId, page, assetId, pageCount, images, pages, layer };
       } catch (reason) {
         if (!forceRefresh && reason instanceof Error && reason.message === 'SESSION') continue;
         throw reason;
