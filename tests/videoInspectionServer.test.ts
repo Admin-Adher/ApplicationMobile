@@ -138,10 +138,10 @@ function fixture() {
         events.ledger.push(args);
         const {p_operation:op,p_neurons:cost,p_reservation:key}=args;
         if(controls.ledgerFailure) return {data:null,error:{code:'timeout'}};
-        if(controls.badLedger) return {data:{ok:true,remaining:8000}};
+        if(controls.badLedger) return {data:{ok:true,remaining:10_000}};
         assert.ok(!('p_organization_id' in args));
         assert.ok(!('p_account_total' in args) && !('p_measured_at' in args));
-        const remaining=()=>Math.max(0,8000-(controls.analyzeQuota?controls.spent:8000)-
+        const remaining=()=>Math.max(0,10_000-(controls.analyzeQuota?controls.spent:10_000)-
           [...events.holds.values()].reduce((a,b)=>a+b,0));
         let ok=true;
         if(op==='reserve') {
@@ -154,7 +154,7 @@ function fixture() {
           assert.ok(events.holds.delete(key));
           controls.spent+=cost;
         } else assert.equal(op,'read');
-        return {data:{ok,used:controls.analyzeQuota?controls.spent:8000,limit:8000,remaining:remaining(),
+        return {data:{ok,used:controls.analyzeQuota?controls.spent:10_000,limit:10_000,remaining:remaining(),
           blocked:remaining()<cost,estimated:false}};
       }
       assert.equal(name, 'claim_inspection_quota');
@@ -449,7 +449,7 @@ it('resumes a restored video in manual mode and appends AI without replacing the
   const manual={...item,source:'ai',confirmed:true,responsible:'Ana',deadline:'2027-01-03',x:10.45};
   const {version}=await f.call('save',{items:[manual],version:2,editDraft:true});
   const first=await f.call('get');
-  assert.equal(first.aiBudget.remaining,8000);
+  assert.equal(first.aiBudget.remaining,10_000);
   assert.equal(first.aiAttemptsRemaining,3);
   assert.deepEqual(first.items,[{...manual,source:'manual'}]);
   const {photoRef}=await f.call('frame',{version,itemId:item.id,jpeg:'mock'});
@@ -469,7 +469,7 @@ it('resumes a restored video in manual mode and appends AI without replacing the
   const after=await f.call('get');
   assert.equal(after.status,'review');
   assert.equal(after.version,version+2);
-  assert.equal(after.aiBudget.remaining,8000-18.24);
+  assert.equal(after.aiBudget.remaining,10_000-18.24);
   assert.equal(after.aiAttemptsRemaining,2);
   assert.deepEqual(after.items,[first.items[0],{...suggestion,source:'ai',selected:false,confirmed:false}]);
   assert.equal(f.drafts[0].frames[item.id],photoRef);
@@ -580,7 +580,7 @@ it('preserves the initial ledger balance and settles one server hold even on an 
 it('blocks spending on insufficient balance or unavailable ledger without preventing manual review',async()=>{
   for(const reason of ['insufficient','timeout','malformed']) {
     const f=fixture();
-    f.controls.spent=7991;
+    f.controls.spent=9991;
     f.controls.ledgerFailure=reason==='timeout';
     f.controls.badLedger=reason==='malformed';
     assert.equal((await f.begin(true)).status,'failed');
@@ -607,7 +607,7 @@ it('blocks spending on insufficient balance or unavailable ledger without preven
 it('keeps the conservative hold on missing receipts or failed settlement without losing proposals',async()=>{
   for(const reason of ['missing','timeout']) {
     const f=fixture();
-    f.controls.spent=7650;
+    f.controls.spent=9650;
     f.controls.failSettlement=reason==='timeout';
     if(reason==='missing') mocks.usage=undefined;
     assert.equal((await f.begin(true)).status,'analyzing');

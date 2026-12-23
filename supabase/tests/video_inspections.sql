@@ -118,6 +118,26 @@ insert into public.reserves(id,organization_id,chantier_id,plan_id,status,create
 \ir ../migrations/20261222193000_inspection_ai_allowance.sql
 \ir ../migrations/20261222215800_inspection_ai_budget.sql
 
+-- Preserve usage and unsettled reservations across a live cap change.
+savepoint live_upgrade;
+do $before$
+begin
+  perform public.inspection_ai_budget('read',p_account_total=>7850,p_measured_at=>clock_timestamp());
+  perform public.inspection_ai_budget('reserve',gen_random_uuid(),110);
+end
+$before$;
+\ir ../migrations/20261223191800_ai_daily_allowance.sql
+do $after$
+declare report jsonb;
+begin
+  report:=public.inspection_ai_budget('read',p_neurons=>350);
+  if not report @> '{"used":7850,"remaining":2040,"blocked":false,"limit":10000}' then
+    raise exception 'Lost usage or pending hold during upgrade %',report;
+  end if;
+end
+$after$;
+rollback to live_upgrade;
+\ir ../migrations/20261223191800_ai_daily_allowance.sql
 savepoint test_neurons;
 do $permissions$
 declare signature text := 'public.inspection_ai_budget(text,uuid,numeric,numeric,timestamptz)';
@@ -140,22 +160,22 @@ declare
   measured timestamptz;
 begin
   report := public.inspection_ai_budget('read');
-  if not report @> '{"ok":true,"used":0,"limit":8000,"remaining":8000,"blocked":false,"estimated":true,"measuredAt":null}' then
+  if not report @> '{"ok":true,"used":0,"limit":10000,"remaining":10000,"blocked":false,"estimated":true,"measuredAt":null}' then
     raise exception 'Unexpected starting ledger %', report; end if;
   measured := clock_timestamp();
   report := public.inspection_ai_budget('read',p_account_total => 44.08,p_measured_at => measured);
-  if not report @> '{"used":44.08,"remaining":7955.92,"estimated":false}'
+  if not report @> '{"used":44.08,"remaining":9955.92,"estimated":false}'
     or (report->>'measuredAt')::timestamptz is distinct from measured then
     raise exception 'Failed to seed prior consumption %', report; end if;
   report := public.inspection_ai_budget('reserve',a,120);
-  if not report @> '{"ok":true,"remaining":7835.92,"used":44.08,"estimated":true}' then raise exception 'Hold lost %', report; end if;
+  if not report @> '{"ok":true,"remaining":9835.92,"used":44.08,"estimated":true}' then raise exception 'Hold lost %', report; end if;
   report := public.inspection_ai_budget('reserve',a,119);
-  if not report @> '{"ok":false,"remaining":7835.92}' then raise exception 'Repeated reservation %', report; end if;
-  report := public.inspection_ai_budget('read',p_neurons => 7835.93);
+  if not report @> '{"ok":false,"remaining":9835.92}' then raise exception 'Repeated reservation %', report; end if;
+  report := public.inspection_ai_budget('read',p_neurons => 9835.93);
   if not report @> '{"ok":true,"blocked":true}' then raise exception 'Oversized read %', report; end if;
-  report := public.inspection_ai_budget('reserve',b,7835.93);
-  if not report @> '{"ok":false,"blocked":true,"remaining":7835.92}' then raise exception 'Overspent %', report; end if;
-  report := public.inspection_ai_budget('reserve',b,7835.92);
+  report := public.inspection_ai_budget('reserve',b,9835.93);
+  if not report @> '{"ok":false,"blocked":true,"remaining":9835.92}' then raise exception 'Overspent %', report; end if;
+  report := public.inspection_ai_budget('reserve',b,9835.92);
   if not report @> '{"ok":true,"blocked":true,"remaining":0}' then raise exception 'Exact last allowance %', report; end if;
   begin
     perform public.inspection_ai_budget('settle',a,null);
@@ -185,8 +205,8 @@ begin
   report := public.inspection_ai_budget('read',p_account_total=>62.32,p_measured_at=>measured);
   if not report @> '{"used":62.32,"remaining":83.52,"estimated":true}'
     or (report->>'measuredAt')::timestamptz is distinct from measured then raise exception 'Settlement or in-flight hold lost at reconciliation %', report; end if;
-  report := public.inspection_ai_budget('settle',b,7980);
-  if not report @> '{"used":8042.32,"blocked":true,"remaining":0,"estimated":false}' then raise exception 'Overrun hidden %', report; end if;
+  report := public.inspection_ai_budget('settle',b,9980);
+  if not report @> '{"used":10042.32,"blocked":true,"remaining":0,"estimated":false}' then raise exception 'Overrun hidden %', report; end if;
   begin
     perform public.inspection_ai_budget('reserve',gen_random_uuid(),'NaN');
     raise exception 'Invalid amount accepted';
@@ -208,9 +228,9 @@ do $midnight$
 declare report jsonb;
 begin
   report := public.inspection_ai_budget('read');
-  if not report @> '{"used":0,"remaining":7890}' then raise exception 'Rollover lost in-flight work %', report; end if;
+  if not report @> '{"used":0,"remaining":9890}' then raise exception 'Rollover lost in-flight work %', report; end if;
   report := public.inspection_ai_budget('settle','41000000-0000-4000-8000-000000000001',21.57);
-  if not report @> '{"used":21.57,"remaining":7978.43,"estimated":false}' or report->>'measuredAt' is null
+  if not report @> '{"used":21.57,"remaining":9978.43,"estimated":false}' or report->>'measuredAt' is null
     then raise exception 'Cross-day settlement %', report; end if;
 end
 $midnight$;
@@ -230,7 +250,7 @@ begin
       (gen_random_uuid(),ts - interval '9 minutes',110,20,ts - interval '8 minutes'),
       (gen_random_uuid(),ts - interval '6 minutes',110,null,null);
     report := public.inspection_ai_budget('read');
-    if not report @> '{"used":30,"remaining":7860,"estimated":true}' then
+    if not report @> '{"used":30,"remaining":9860,"estimated":true}' then
       raise exception 'Overlap was not bounded or open hold vanished %', report; end if;
   end if;
 end
