@@ -1,5 +1,4 @@
 .accessPage,
-.loadingPage,
 .accessPage * {
   box-sizing: border-box;
 }
@@ -390,8 +389,7 @@
 .primaryAction:active:not(:disabled) { transform: translateY(1px); }
 .primaryAction:disabled { cursor: wait; opacity: 0.64; }
 
-.buttonSpinner,
-.loadingIndicator {
+.buttonSpinner {
   display: block;
   width: 19px;
   height: 19px;
@@ -431,27 +429,6 @@
 .sentState { display: flex; flex-direction: column; }
 .sentState .primaryAction { margin-top: 30px; }
 .secondaryAction { align-self: center; margin-top: 12px; padding: 0 12px; }
-
-.loadingPage {
-  display: flex;
-  min-width: 320px;
-  min-height: 100vh;
-  min-height: 100dvh;
-  align-items: center;
-  justify-content: center;
-  background: #f7f9fc;
-  color: #071b3a;
-  padding: 24px;
-  font-family: var(--font-buildtrack-body), Arial, sans-serif;
-  flex-direction: column;
-  gap: 22px;
-  text-align: center;
-}
-
-.loadingCopy { display: grid; gap: 5px; }
-.loadingPage strong { font-family: var(--font-buildtrack-display), Arial, sans-serif; font-size: 22px; }
-.loadingCopy > span { color: #5d7088; font-size: 13px; }
-.loadingPage .loadingIndicator { border-color: #d9e2ec; border-top-color: #ff861f; }
 
 .visuallyHidden {
   position: absolute !important;
@@ -518,8 +495,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .accessPage *,
-  .loadingPage * {
+  .accessPage * {
     scroll-behavior: auto !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

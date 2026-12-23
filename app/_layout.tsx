@@ -11,7 +11,7 @@ import { useFonts } from 'expo-font';
 import { Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold } from '@expo-google-fonts/inter';
 import { Ionicons } from '@expo/vector-icons';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { initialWindowMetrics, SafeAreaProvider } from 'react-native-safe-area-context';
 import '@/lib/i18n';
 
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
@@ -108,7 +108,7 @@ const eb = StyleSheet.create({
 const LAST_TAB_KEY = 'buildtrack_last_tab';
 const APP_LOADING_OVERLAY_MAX_MS = 2500;
 
-function AuthGuard({ children }: { children: React.ReactNode }) {
+function AuthGuard({ children, fontsLoaded }: { children: React.ReactNode; fontsLoaded: boolean }) {
   const { isAuthenticated, isLoading: authLoading, user } = useAuth();
   const { isLoading: appLoading } = useApp();
   const { session: supportSession, ready: supportReady, exit: exitSupport } = useSupportSession();
@@ -273,6 +273,7 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
           {children}
         </View>
       )}
+      <StatusBar style={shouldRenderOverlay ? 'dark' : 'light'} />
       {shouldRenderOverlay && (
         <Animated.View
           style={[
@@ -280,7 +281,7 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
             { opacity: immediateOverlayOpacity, pointerEvents: isLoading ? 'auto' : 'none' },
           ]}
         >
-          <LoadingScreen />
+          <LoadingScreen fontsLoaded={fontsLoaded} />
         </Animated.View>
       )}
     </View>
@@ -335,7 +336,8 @@ export default function RootLayout() {
   }, [fontsReady]);
 
   if (!fontsReady) {
-    return <LoadingScreen />;
+    // The system splash is still visible. Mount the animated scene just once.
+    return <StatusBar style="dark" />;
   }
 
   return (
@@ -358,9 +360,9 @@ export default function RootLayout() {
             <NotificationsProvider>
             <PushNotificationsProvider>
               <GestureHandlerRootView style={{ flex: 1 }}>
-                <SafeAreaProvider>
+                <SafeAreaProvider initialMetrics={initialWindowMetrics}>
                   <SafeKeyboardProvider>
-                    <AuthGuard>
+                    <AuthGuard fontsLoaded={fontsLoaded}>
                       <AppErrorBoundary>
                       <Stack>
                         <Stack.Screen name="login" options={{ headerShown: false }} />
@@ -423,7 +425,6 @@ export default function RootLayout() {
                     <SessionExpiredModal />
                     <MandatoryUpdateGate />
                     <AppAlertHost />
-                    <StatusBar style="light" />
                   </SafeKeyboardProvider>
                 </SafeAreaProvider>
               </GestureHandlerRootView>
