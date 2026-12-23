@@ -3,7 +3,7 @@ import { FlatList, Keyboard, ScrollView, StyleSheet, Text, TextInput, TouchableO
 import { Ionicons } from '@expo/vector-icons';
 import { C } from '../../constants/colors';
 import type { Lang } from '../../lib/copilot/contracts';
-import { pinRange, roomTranslation, type LocatedFeature, type PinRoom, type PlanTools } from '../../lib/copilot/plan-intelligence';
+import { sectorSummary, pinRange, roomTranslation, type LocatedFeature, type PinRoom, type PlanTools } from '../../lib/copilot/plan-intelligence';
 import { pinLabels, pinsForPage } from '../../lib/copilot/planPinView';
 import type { MobileCopy } from './mobileCopy';
 import { Action, s } from './MobileControls';
@@ -101,7 +101,7 @@ export function MobilePinRooms({ actions, tools, lang, copy, labels, uri, page, 
     const digits = /^#?\d+$/.test(needle) ? Number(needle.replace('#', '')) : undefined;
     const visible = rows.filter(row => (!pendingOnly || !row.room) &&
       (!needle || (digits !== undefined ? row.pin.number === digits :
-        fold(row.pin.title + ' ' + (row.room ? name(row.room) : '')).includes(needle))))
+        fold(row.pin.title + ' ' + (row.room ? name(row.room) : sectorSummary(row,lang))).includes(needle))))
       .sort((a,b) => Number(!!a.room) - Number(!!b.room) || a.pin.number - b.pin.number);
     return <>{header(text.title)}
       <FlatList style={s.grow} data={visible} keyboardShouldPersistTaps="handled"
@@ -130,7 +130,7 @@ export function MobilePinRooms({ actions, tools, lang, copy, labels, uri, page, 
               {state(row)}{row.room ? ' · ' + name(row.room) : ''}
             </Text>
             {!!row.suggested && <Text style={s.sub}>{text.suggested} · {name(row.suggested)}</Text>}
-            {!row.candidates.length && row.sector && <Text style={s.sub}>{row.sector.label}</Text>}
+            {!!row.sectors?.length && <Text style={s.sub}>{sectorSummary(row,lang)}</Text>}
           </View>
           <Ionicons name={row.manual ? 'link-outline' : 'chevron-forward'} size={19} color={C.primary} />
         </TouchableOpacity>} />
@@ -190,7 +190,8 @@ export function MobilePinRooms({ actions, tools, lang, copy, labels, uri, page, 
               </TouchableOpacity>;
             })}
           </>}
-          {!candidates.length && !room && <Text style={s.warning}>{item.sector ? text.sector : text.none}</Text>}
+          {!!item.sectors?.length && <Text style={s.warning}>{sectorSummary(item,lang)}</Text>}
+          {!candidates.length && !room && <Text style={s.warning}>{item.sectors?.length ? text.sector : text.none}</Text>}
           <Text style={s.sub}>{editable ? text.personal : text.readOnly}</Text>
           {!room && <Action title={text.skip} icon="time-outline" disabled={tools.busy} onPress={() => select()} />}
         </ScrollView>

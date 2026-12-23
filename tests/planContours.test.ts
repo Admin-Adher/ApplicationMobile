@@ -22,6 +22,19 @@ function drawing() {
 }
 
 describe('room boundaries on the rendered plan',()=>{
+  it('removes both legs of a connector without erasing crossing walls',()=>{
+    const r=drawing(),anchor=room('office',90,110);
+    r.stroke(90,40,90,110);
+    r.stroke(90,40,180,40);
+    r.stroke(140,12,140,110);
+    r.stroke(20,65,215,65);
+    anchor.leader={from:point(180,40),to:point(90,110),elbow:point(90,40)};
+    const mask=wallMask(r,155,10,0,[anchor]);
+    expect(mask[50*width+90]).toBe(0);
+    expect(mask[40*width+120]).toBe(0);
+    expect(mask[40*width+140]).toBeTruthy();
+    expect(mask[65*width+90]).toBeTruthy();
+  });
   it('uses a bounded gap in an otherwise continuous partition to isolate two rooms',()=>{
     const r=drawing(),rooms=[room('A',75,80),room('B',178,80)];
     r.box(40,40,220,140);
