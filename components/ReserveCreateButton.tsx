@@ -92,7 +92,7 @@ function CreateMenu({ empty, hasPlans, onQuickPhoto, onFromPlan, onFullForm }: P
 
 const s = StyleSheet.create({
   button: { alignItems: 'center', justifyContent: 'center', backgroundColor: '#003082' },
-  headerButton: { width: 48, height: 48, borderRadius: 12 },
+  headerButton: { width: 56, height: 56, borderRadius: 16 },
   pressed: { opacity: 0.82 },
   first: { flexDirection: 'row', gap: 6, minHeight: 52, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 10 },
   firstLabel: { flexShrink: 1, color: '#fff', fontSize: 15, fontWeight: '700' },
