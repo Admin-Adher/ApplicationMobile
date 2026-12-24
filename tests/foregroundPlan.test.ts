@@ -42,3 +42,26 @@ describe('cold plan priority', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+it('paces nonessential sync on slow plans without blocking a new tab', async () => {
+  vi.useFakeTimers();
+  try {
+    let current='site_plans';
+    const queue=createWorkspaceReadQueue(name => name===current ? 10 : 0,2);
+    const order:string[]=[];
+    const read=(name:string)=>queue.run(name,async()=>{
+      order.push(name);
+      await new Promise(done=>setTimeout(done,1000));
+    });
+    const jobs=[read('site_plans'),read('site_plans'),read('documents'),read('messages'),read('tasks')];
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(order).toEqual(['site_plans','site_plans','documents']);
+    current='tasks';
+    queue.pump();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(order.at(-1)).toBe('tasks');
+    await vi.runAllTimersAsync();
+    await Promise.all(jobs);
+    expect(order.at(-1)).toBe('messages');
+  } finally { vi.useRealTimers(); }
+});
