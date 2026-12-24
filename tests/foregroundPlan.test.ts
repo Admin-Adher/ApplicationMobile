@@ -65,3 +65,72 @@ it('paces nonessential sync on slow plans without blocking a new tab', async () 
     expect(order.at(-1)).toBe('messages');
   } finally { vi.useRealTimers(); }
 });
+
+describe('web workspace refresh with Plans already loaded', () => {
+  afterEach(() => vi.useRealTimers());
+  const dependencies = ['chantiers','reserves','site_plans','companies','lots'];
+  const priority = (name:string) => dependencies.includes(name) ? 10 : 0;
+
+  it('finishes the active read but yields even high priority refreshes to the drawing', async () => {
+    vi.useFakeTimers();
+    const queue = createWorkspaceReadQueue(priority, 4, true);
+    const starts: string[] = [];
+    const tables = [...dependencies,'photos','messages'];
+    const jobs = tables.map(name => queue.run(name, async () => {
+      starts.push(name);
+      await new Promise(done => setTimeout(done, 100));
+    }));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(starts).toEqual(['chantiers']);
+    const plan = deferred();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(starts).toEqual(['chantiers']);
+    plan.release();
+    await plan.job;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(starts).toEqual(['chantiers','reserves']);
+    await vi.runAllTimersAsync();
+    await Promise.all(jobs);
+    expect(starts).toEqual(tables);
+  });
+
+  it('restores all four slots as soon as the user navigates to another tab', async () => {
+    vi.useFakeTimers();
+    let plans = true;
+    const dashboard = ['reserves','companies','tasks','incidents','visites'];
+    const queue = createWorkspaceReadQueue(name => plans ? priority(name) : dashboard.includes(name) ? 10 : 0, 4, true);
+    const plan = deferred();
+    const starts:string[] = [];
+    const jobs = dashboard.map(name => queue.run(name, async () => {
+      starts.push(name);
+      await new Promise(done => setTimeout(done, 100));
+    }));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(starts).toEqual([]);
+    plans = false;
+    queue.pump();
+    expect(starts).toEqual(dashboard.slice(0,4));
+    plan.release();
+    await plan.job;
+    await vi.runAllTimersAsync();
+    await Promise.all(jobs);
+    expect(starts).toEqual(dashboard);
+  });
+
+  it('keeps cold loads immediate and bounds a stuck foreground pause for refreshes', async () => {
+    vi.useFakeTimers();
+    const plan = deferred();
+    const cold = vi.fn(async () => {});
+    const refresh = vi.fn(async () => {});
+    const initial = createWorkspaceReadQueue(priority).run('site_plans', cold);
+    const later = createWorkspaceReadQueue(priority, 4, true).run('reserves', refresh);
+    await vi.advanceTimersByTimeAsync(7999);
+    expect(cold).toHaveBeenCalledOnce();
+    expect(refresh).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledOnce();
+    plan.release();
+    await Promise.all([plan.job,initial,later]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

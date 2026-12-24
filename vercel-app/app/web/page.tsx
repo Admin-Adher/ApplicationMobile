@@ -3531,15 +3531,19 @@ function BuildTrackWebWorkspace() {
         return;
       }
 
+      // React may not have committed the restored table list when the queue starts.
+      let readyTables = loadedTables;
       if (!sameWorkspaceAuthority(workspaceSnapshotRef.current.profile, loadedProfile)) {
-        setLoadedTables([]); setData(EMPTY_DATA);
+        readyTables = [];
+        setLoadedTables(readyTables); setData(EMPTY_DATA);
         const cached = await cachedWorkspace;
         if (!loadLease.isCurrent()) return;
         if (cached && sameWorkspaceAuthority(cached.snapshot.profile, loadedProfile)) {
           const available = Object.fromEntries(Object.entries(cached.snapshot.workspace).filter(([, rows]) => Array.isArray(rows)));
           setData({ ...EMPTY_DATA, ...available });
           const tableNames: Record<string, string> = { sitePlans: 'site_plans', timeEntries: 'time_entries', journalEntries: 'journal_entries', inventoryProducts: 'inventory_products', inventoryMovements: 'inventory_movements' };
-          setLoadedTables(Object.keys(available).map(key => tableNames[key] ?? key));
+          readyTables = Object.keys(available).map(key => tableNames[key] ?? key);
+          setLoadedTables(readyTables);
           setSelectedProjectId(previous => cached.snapshot.workspace.chantiers?.some(project => project.id === previous) ? previous : cached.snapshot.workspace.chantiers?.[0]?.id ?? 'all');
         }
       }
@@ -3603,7 +3607,9 @@ function BuildTrackWebWorkspace() {
         return;
       }
 
-      const queue = createWorkspaceReadQueue(table => workspaceTablesForTab(activeTabRef.current).includes(table) ? 10 : ['chantiers', 'reserves', 'companies', 'site_plans'].includes(table) ? 5 : 0);
+      const plansReady = workspaceTablesForTab('plans').every(table => readyTables.includes(table));
+      const queue = createWorkspaceReadQueue(table => workspaceTablesForTab(activeTabRef.current).includes(table) ? 10 :
+        ['chantiers', 'reserves', 'companies', 'site_plans'].includes(table) ? 5 : 0, 4, plansReady);
       readQueueRef.current = queue;
       // Storage usage is informational and must never hold the workspace open.
       void queue.run('storage_usage', () => readSupabase(signal => (supabaseBrowser as any).rpc('get_storage_usage_guardrail', {
