@@ -56,6 +56,18 @@ describe('Grid reference display and searches',()=>{
     expect(ask('Où est le repère d’axe L,3 ?').ids).toEqual([grid[5].id]);
     expect(ask('Où est l’axe 13 ?', [bubble]).ids).toEqual([]);
   });
+  it('distinguishes French count questions from an explicit Y identifier',()=>{
+    const y=mark('Y'),sheet=[...original.features,y];
+    for(const phrase of ['y a-t-il','y a‑t‑il','y a t il']){
+      const {answer,ids}=ask('Combien d’axes '+phrase+' sur ce plan ?',sheet);
+      expect(ids).toEqual([...grid,y].map(f=>f.id));
+      expect(answer.text).toContain('Repères d’axes · 9');
+      expect(ask('Combien de bulles '+phrase+' ?',sheet).answer.text).toBe('Bulles repérées · 7 × 1');
+    }
+    expect(ask('Où est l’axe Y ?',sheet).ids).toEqual([y.id]);
+    expect(ask('Combien d’axes Y y a-t-il ?',sheet).ids).toEqual([y.id]);
+    expect(ask('Combien de bulles 7 y a-t-il ?',sheet).ids).toEqual(['note']);
+  });
   it('never silently targets one endpoint of a repeated, missing, or multiple reference',()=>{
     expect(ask('Où sont les axes 7 et L ?').ids).toEqual([grid[0].id,grid[3].id]);
     expect(ask('Où sont les axes 7 et L ?').answer.marker).toBeUndefined();
