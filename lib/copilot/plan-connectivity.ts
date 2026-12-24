@@ -41,6 +41,9 @@ export function layerConnections(view:Page,runs:Run[],ids:Map<Detection,string>,
     list.push({...e,a:p,b:q});ends.set(key,list);
   }
   for(const run of runs){
+    // A fitted centreline or dash pattern is not proof of a physical port.
+    // Mixed-temperature layers cannot establish same-service junctions.
+    if(run.derived||run.label==='Eau sanitaire')continue;
     const id=ids.get(run);
     if(!id)continue;
     const points=run.polygon;

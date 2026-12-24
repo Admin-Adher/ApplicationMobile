@@ -82,10 +82,12 @@ const aliases=[
  'appareil sanitaire|appareils sanitaires|plumbing fixture|plumbing fixtures|aparato sanitario|aparatos sanitarios',
  'prise electrique|electrical outlet|tomacorriente','tableau electrique|electrical panel|tablero electrico',
  'detecteur de fumee|detecteurs de fumee|smoke detector|smoke detectors|detector de humo|detectores de humo','vanne|valve|valvula',
- 'gaine de ventilation|ventilation duct|conducto de ventilacion',
- 'eau froide|cold water|agua fria','eau chaude|hot water|agua caliente',
+ 'gaine de ventilation|gaines de ventilation|ventilation duct|ventilation ducts|conducto de ventilacion|conductos de ventilacion',
+ 'eau sanitaire|domestic water|agua sanitaria',
+ 'bouclage ecs|retour ecs|hot water return|retorno de agua caliente|recs|hwr|dhwr',
+ 'eau froide|cold water|agua fria|efs|dcw|cw','eau chaude|hot water|agua caliente|ecs|dhw|hw',
  'evacuation sanitaire|sanitary drain|desague sanitario',
- 'reseau incendie|fire protection network|red contra incendios',
+ 'reseau incendie|reseau de sprinklers|fire protection network|sprinkler piping|red contra incendios|red de rociadores',
  'chemin de cables|cable tray|bandeja de cables',
  'access panel|access panels|trappe de visite|trappes de visite|trappe d acces|trappes d acces|panel de acceso|paneles de acceso',
 ].map(s=>s.split('|'));
@@ -122,7 +124,9 @@ export function technicalSelection<T extends Entry>(question:string,items:T[]):T
     return (exact.length&&sizes.length===1?exact:matches).map(t=>t.f);
   }
   if(/\d/.test(q))return;
-  const terms=aliases.filter(g=>g.some(word=>contains(q,word))).flat();
+  // A return loop and a feed can share words, never the same pipe.
+  const terms=aliases.filter(g=>g.some(word=>contains(q,word)&&
+    !aliases.some(other=>other!==g&&other.some(long=>contains(long,word)&&contains(q,long))))).flat();
   if(terms.length){
     const found=available.filter(f=>{
       const key=canonical(f.label);

@@ -1,8 +1,9 @@
+import {ductTails,flexAxis,serviceGeometry} from './plan-service-geometry';
 import type { PlanFeature, Point } from './plan-intelligence';
 
-type Stroke = {a:Point;b:Point;layer:string;label:string};
+type Stroke = {pairedOnly?:boolean;duct?:boolean;strip?:boolean;a:Point;b:Point;layer:string;label:string};
 type Size = {width:number;height:number};
-export type Run = {layer:string;kind:'network';label:string;polygon:Point[]}&Point;
+export type Run = {derived?:boolean;layer:string;kind:'network';label:string;polygon:Point[]}&Point;
 const valid=(p:Point)=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
 const fixed=(x:number)=>Math.round(x*1e5)/1e5;
 const vertex=(p:Point)=>fixed(p.x)+','+fixed(p.y);
@@ -27,16 +28,46 @@ export function technicalRuns(view:Size,strokes:Stroke[]):Run[]{
   const sx=view.width/extent,sy=view.height/extent;
   const len=(a:Point,b:Point)=>Math.hypot((a.x-b.x)*sx,(a.y-b.y)*sy);
   const runs:Run[]=[];
+  const outlined=new Map<string,Stroke[]>();
   const layers=new Map<string,Stroke[]>();
   for(const s of strokes.slice(0,20000)){
     if(!s.layer||!s.label||!valid(s.a)||!valid(s.b)||len(s.a,s.b)<.008)continue;
-    const key=JSON.stringify([s.layer,s.label]);
+    if(s.duct){
+      if(!outlined.has(s.layer))outlined.set(s.layer,[]);
+      outlined.get(s.layer)!.push(s);
+    }
+    const key=JSON.stringify([s.layer,s.label,!!s.strip,!!s.duct]);
     if(!layers.has(key))layers.set(key,[]);
     layers.get(key)!.push(s);
   }
-  for(const lines of layers.values()){
-    const points:Point[]=[],seen=new Set<string>();
-    for(const {a,b} of lines){
+  for(const group of layers.values()){
+    const {lines,paths}=group[0].strip||group[0].duct?{lines:group,paths:[]}:serviceGeometry(group,sx,sy);
+    function emit(route:Point[],derived:boolean){
+      for(let offset=0;offset<route.length-1;offset+=127){
+        const polygon=route.slice(offset,offset+128).map(p=>({x:fixed(p.x),y:fixed(p.y)}));
+        const mid=Math.floor(polygon.length/2),a=polygon[mid-1],b=polygon[mid];
+        runs.push({...(derived?{derived:true}:{}),layer:group[0].layer,kind:'network',label:group[0].label,x:fixed((a.x+b.x)/2),y:fixed((a.y+b.y)/2),polygon});
+      }
+    }
+    if(group[0].duct){
+      for(const row of group)emit([row.a,row.b],true);
+      continue;
+    }
+    const ends=new Set<string>();
+    for(const path of paths){
+      emit(path,true);
+      if(group[0].label!=='Gaine de ventilation'){
+        ends.add(vertex(path[0]));ends.add(vertex(path[path.length-1]));
+      }
+    }
+    if(group[0].pairedOnly)continue;
+    const faces=outlined.get(group[0].layer)??[];
+    const tails=!group[0].strip&&faces.length>=3&&group[0].label==='Gaine de ventilation'
+      ? ductTails(lines,faces,sx,sy) : undefined;
+    const points:Point[]=[],seen=new Set<string>(),supported=new Set<Point>();
+    for(const line of lines){
+      const {a,b}=line;
+      if(tails?.has(line)){supported.add(a);supported.add(b);}
       const id=[vertex(a),vertex(b)].sort().join('/');
       if(seen.has(id))continue;
       seen.add(id);
@@ -83,12 +114,17 @@ export function technicalRuns(view:Size,strokes:Stroke[]):Run[]{
         if(!connected(i^1))break;
         i=next[i^1];
       }
-      if(total<.65||len(route[0],route[route.length-1])<.07)continue;
-      for(let offset=0;offset<route.length-1;offset+=127){
-        const polygon=route.slice(offset,offset+128).map(p=>({x:fixed(p.x),y:fixed(p.y)}));
-        const mid=Math.floor(polygon.length/2),a=polygon[mid-1],b=polygon[mid];
-        runs.push({layer:lines[0].layer,kind:'network',label:lines[0].label,x:fixed((a.x+b.x)/2),y:fixed((a.y+b.y)/2),polygon});
-      }
+      // A verified filled strip has its own aspect ratio constraint.
+      // A repeated dash sequence can have a short printed elbow at
+      // either end. Keep the elbow even when the dashes were grouped.
+      const attached=ends.has(vertex(route[0]))||ends.has(vertex(route[route.length-1]));
+      const minimum=group[0].strip||attached ? .18 : group[0].label==='Eau sanitaire' ? .3 : .65;
+      if(total<minimum||len(route[0],route[route.length-1])<.07)continue;
+      const flex=group[0].label==='Gaine de ventilation'&&flexAxis(route,sx,sy);
+      // On an outline-based sheet the isolated lines tend to be
+      // diagonals of symbols or airflow arrows, not duct centre lines.
+      if(tails&&!flex&&!(route.length===2&&supported.has(route[0])&&supported.has(route[1])))continue;
+      emit(flex||route,!!flex);
     }
   }
   return runs;
