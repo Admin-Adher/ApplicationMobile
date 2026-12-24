@@ -5,11 +5,14 @@ import { privateMediaClientHeaders } from '../clientVersion';
 import { getSupabaseAuthenticatedSession } from '../supabaseRest';
 import { isManagedMediaRef, resolveMediaRefOrThrow } from '../media';
 import { escapePdf } from './mobileModel';
-import type { Input } from './contracts';
+import type { Catalog, Input } from './contracts';
 import type { MemoryRequest } from './plan-intelligence';
 import type { PlanPinLayer } from './planPinView';
 
-export type Prepare = (input: Input, headers: Record<string, string>, signal?: AbortSignal, onLayer?: (layer: PlanPinLayer) => void) => Promise<Input>;
+export type Prepare = (input: Input, headers: Record<string, string>, signal?: AbortSignal, onLayer?: (layer: PlanPinLayer) => void,
+  onCatalog?: (catalog?: Catalog) => void) => Promise<Input>;
+
+export { isPlanCatalog } from './catalog';
 
 // Gateways can return HTML or an empty body even for authentication failures.
 // Classify these by status before decoding JSON. Only a transport failure
@@ -49,16 +52,16 @@ async function authenticatedHeaders(userId: string, forceRefresh: boolean, signa
 // Never pass a question to the renderer or invoke the model during preview.
 export async function previewPlanPage(userId: string, input: Pick<Input, 'projectId' | 'lang'> & {
   planId: string; page: number;
-}, controller: AbortController, prepare?: Prepare) {
+}, controller: AbortController, prepare?: Prepare, onCatalog?: (catalog?:Catalog)=>void) {
   if (!prepare) throw new Error('UNAVAILABLE');
   const { projectId, planId, page, lang } = input;
   const { signal } = controller;
-  return bounded(controller, 90_000, async () => {
+  return bounded(controller, 210_000, async () => {
     for (const forceRefresh of [false, true]) {
       const headers = await authenticatedHeaders(userId, forceRefresh, signal);
       try {
         let layer: PlanPinLayer = {};
-        const part = await prepare({ task: 'plan', projectId, planId, page, lang }, headers, signal, value => { layer = value; });
+        const part = await prepare({ task: 'plan', projectId, planId, page, lang }, headers, signal, value => { layer = value; }, onCatalog);
         const { assetId, pageCount, images, pages, analysis } = part;
         if (signal.aborted) throw new Error('NETWORK');
         if (part.projectId !== projectId || part.planId !== planId || part.page !== page || !assetId ||
@@ -86,7 +89,7 @@ export function planMemoryRequest(userId: string): MemoryRequest {
     const abort = () => controller.abort();
     signal.addEventListener('abort', abort);
     try {
-      return await bounded(controller, 30_000, async () => {
+      return await bounded(controller, 125_000, async () => {
         for (const forceRefresh of [false, true]) {
           const headers = await authenticatedHeaders(userId, forceRefresh, controller.signal);
           try {
@@ -177,7 +180,7 @@ export async function callCopilot<T>(
     }
     throw new Error('SESSION');
   }
-  return bounded(controller, input.task === 'catalog' ? 30_000 : 115_000, send);
+  return bounded(controller, input.task === 'catalog' ? (input.catalogFor === 'plan' ? 125_000 : 30_000) : 115_000, send);
 }
 
 // Some native image and network bridges do not settle after cancellation.

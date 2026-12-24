@@ -18,6 +18,8 @@ export type PlanFeature = Point & {
   confirmed?:boolean; // reserved for human feedback
 };
 export type Interior = Point & {
+  fragment?:true; // retain the original shape for registration, never suggest a room
+  sharedFor?:[string,string]; // local review of a frame around two printed desk leaders
   outlineFor?:string; // optional local proposal around one unconfirmed, unnumbered text anchor
   polygon?:Point[];
   supplement?:true;
@@ -367,6 +369,7 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
   // Never replace a printed feature, a rejection, or a reference.
   const markers=new Map<LocatedFeature,Interior['clue']>();
   for(const area of analysis.interiors??[]){
+    if(area.fragment||area.sharedFor)continue;
     const {x,y,polygon,clue}=area;
     const marker=area.supplement&&polygon
       ? suggestions.find(f=>markers.get(f)===clue&&contains(f,polygon)) : undefined;
@@ -430,7 +433,7 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
     const sources=rooms.filter(r=>registered.has(r.id)&&!seen.has(r.id)&&!r.confirmed)
       .map(r=>({...r,category:roomCategory(r.label.replace(/\s+\d+(?:[-.]\d+)?$/,''))}));
     const note=['Par analogie, à vérifier','By analogy, check outline','Por analogía, verificar'][locale];
-    for(const guess of analogy(analysis.texture,analysis.interiors,sources)){
+    for(const guess of analogy(analysis.texture,analysis.interiors.filter(a=>!a.sharedFor),sources)){
       const {x,y,polygon,category}=guess;
       const id=zoneId(polygon);
       if(seen.has(id)||blocked(guess,polygon))continue;
@@ -442,6 +445,31 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
       suggestions.push(candidate);
       seen.add(id);
     }
+  }
+  // Check shared offices last. They cannot compete with registered
+  // detail, an accepted area, a rejection or another ordinary proposal.
+  for(const area of analysis.interiors??[]){
+    const {x,y,polygon,sharedFor}=area;
+    if(!Array.isArray(sharedFor)||sharedFor.length!==2||sharedFor[0]===sharedFor[1]||
+       area.fragment||!area.supplement||area.clue!=='closed'||area.outlineFor||
+       polygon?.length!==4||!contains(area,polygon))continue;
+    const anchors=rooms.filter(f=>sharedFor.includes(f.id)&&!seen.has(f.id)&&
+      !f.confirmed&&!f.candidate&&!f.reference&&!f.polygon?.length&&!f.originalPoint&&
+      contains(f,polygon)&&analysis.features.some(old=>old.id===f.id&&old.kind==='room'&&
+        old.x===f.x&&old.y===f.y&&old.label===f.label&&!old.polygon?.length&&
+        !old.confirmed&&!old.candidate&&!old.reference&&!old.originalPoint));
+    if(anchors.length!==2||anchors[0].id===anchors[1].id)continue;
+    const codes=anchors.map(f=>/(?:^|\s)([A-Z]{1,3}[-.]?\d{1,4})$/i.exec(f.label.trim())?.[1]?.toUpperCase());
+    if(!codes[0]||!codes[1]||codes[0]===codes[1])continue;
+    const id=zoneId(polygon);
+    if(seen.has(id)||known.some(f=>!anchors.some(a=>a===f)&&
+      (f.polygon?.length?overlaps(polygon,f.polygon):contains(f,polygon))))continue;
+    const label=['Espace partagé à vérifier','Check shared space','Espacio compartido por verificar'][locale];
+    const candidate:LocatedFeature={id,x,y,kind:'room',candidate:true,polygon,pins:[],
+      label:label+' · '+codes.join(' + ')};
+    suggestions.push(candidate);
+    known.push(candidate);
+    seen.add(id);
   }
   return suggestions;
 }

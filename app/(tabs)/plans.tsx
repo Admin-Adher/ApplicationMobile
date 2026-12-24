@@ -3542,7 +3542,17 @@ export default function PlansScreen() {
                 <View style={[styles.planActionsRow, inline && { flex: 1 }]}>
                   {currentPlan?.uri && isPlanFile && currentPlan.chantierId === activeChantierId && <>
                     <SiteAction task="plan" planTool iconOnly={!showLabels} projectId={currentPlan.chantierId}
-                      targetId={currentPlan.id} contextLabel={currentPlan.name}/>
+                      targetId={currentPlan.id} contextLabel={currentPlan.name}
+                      currentPage={() => {
+                        const image = pdfViewerRef.current?.currentSheetImage?.(currentPlan.id,currentPlan.uri ?? '');
+                        if (!image) return;
+                        const planPins = planReserves.flatMap(r => {
+                          const number = pinNumberMap.get(r.id);
+                          if (!number || r.planX == null || r.planY == null || r.archivedAt) return [];
+                          return [{number,x:r.planX,y:r.planY,title:r.title || '',status:r.status}];
+                        });
+                        return { image, planPins };
+                      }}/>
                     {inline && <SiteAction task="chat" planTool iconOnly projectId={currentPlan.chantierId}
                       focus={{kind:'plan',id:currentPlan.id}} contextLabel={currentPlan.name}/>}
                   </>}

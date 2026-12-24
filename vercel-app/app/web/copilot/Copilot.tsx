@@ -164,6 +164,8 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
   }) {
   const [loaded,setCatalog] = useState<Catalog>();
   const [denied,setDenied] = useState(false);
+  const [legacy,setLegacy] = useState(false);
+  const combined = task === 'plan' && !!context?.choice && !legacy;
   const pendingCatalog = useRef<AbortController | null>(null);
   const catalog = denied ? undefined : loaded ?? openingPlan(task,form.choice,context?.label);
   const [reload,setReload] = useState(0);
@@ -188,9 +190,14 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
   }
   useEffect(() => {
     if (isLocal) return;
+    if (combined) {
+      setDenied(false);
+      setLoadingError(undefined);
+      return () => { pending.current?.abort(); pending.current=null; };
+    }
     const control = new AbortController();
     pendingCatalog.current = control;
-    const timeout = setTimeout(() => control.abort(),25000);
+    const timeout = setTimeout(() => control.abort(),task === 'plan' ? 125000 : 25000);
     setDenied(false);
     setCatalog(undefined);
     setLoadingError(undefined);
@@ -235,7 +242,7 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
     };
     // Parent keys this panel on all resource identities. Do not fetch again
     // because of in-progress input or ref changes in the underlying workspace.
-  },[reload]);
+  },[reload,combined]);
 
   function patch(changes: Partial<Form>) {
     update(old => ({
@@ -259,7 +266,7 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
     catch (e) {
       if (pending.current !== control) return;
       const code = errorLabel(e);
-      if (code === 'SESSION' || code === 'FORBIDDEN') { clear(); setCatalog(undefined); setLoadingError(code); }
+      if (code === 'SESSION' || code === 'FORBIDDEN') { clear(); setDenied(true); setCatalog(undefined); setLoadingError(code); }
       else setError(code);
     } finally {
       clearTimeout(timeout);
@@ -347,6 +354,10 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
     return <PlanReader key={plan.id} userId={userId} projectId={projectId} lang={lang}
       catalog={catalog} form={form} patch={patch} busy={busy} perform={perform} cancel={cancel}
       error={error} setError={setError} onSource={source => { if (!onNavigate(source)) setError('stale'); }}
+      onCatalog={combined && !loaded ? data => {
+        if (data) setCatalog(data);
+        else setLegacy(true);
+      } : undefined}
       loadingCatalog={!loaded} catalogError={loadingError} retryCatalog={() => setReload(value => value + 1)}
       onDenied={code => {
         const request = pendingCatalog.current;

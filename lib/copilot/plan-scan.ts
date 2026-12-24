@@ -1,3 +1,6 @@
+import { partitionContext } from './plan-partition-context';
+import { partitionScore } from './plan-partition-weights';
+import type { Point } from './plan-intelligence';
 import { contourScore } from './plan-region-weights';
 import { additionalEnclosures, type Candidate } from './plan-proposals';
 import { regionInputs } from './plan-region';
@@ -38,7 +41,7 @@ export function scanImage(sheet:SheetPixels){
 // Check the recovered contour against the unmodified drawing. Candidate
 // windows can split or merge under sharpening, so use both the best match
 // and the number of comparable subdivisions.
-function pairedProfile(t:Candidate,original:(Candidate & {q:number})[]){
+function pairedProfile(t:Candidate,original:(Candidate & {q?:number})[]){
   const area=(t.u-t.x)*(t.v-t.y);
   let best=0,score=0,votes=0,ratio=0,close=0,related=0,prior=0;
   for(const other of original){
@@ -46,7 +49,7 @@ function pairedProfile(t:Candidate,original:(Candidate & {q:number})[]){
     const dy=Math.min(other.v,t.v)-Math.max(other.y,t.y);
     if(dx<=0||dy<=0)continue;
     const agreement=dx*dy/(area+(other.u-other.x)*(other.v-other.y)-dx*dy);
-    if(agreement>.65){close++;prior=Math.max(prior,other.q);}
+    if(agreement>.65){close++;prior=Math.max(prior,other.q??0);}
     if(agreement>.25)related++;
     if(agreement<=best)continue;
     best=agreement;
@@ -57,15 +60,31 @@ function pairedProfile(t:Candidate,original:(Candidate & {q:number})[]){
   return {prior,profile:[best,score,votes,ratio,close,related]};
 }
 
-export function scanOutlines(source:SheetPixels,restored:SheetPixels,original:(Candidate & {q:number})[]){
+// Small symbols and outlines nested in courtyards are particularly
+// unstable. Require a second rendering to corroborate a room-sized region.
+export function corroborated(t:Candidate,pixels:number,profile:number[]){
+  const fraction=t.area/pixels;
+  return fraction>.00075 && fraction<.006 && t.score>=.74 &&
+    profile[0]>.83 && Math.min(5,t.votes)+profile[2]>=5;
+}
+
+export function scanOutlines(source:SheetPixels,restored:SheetPixels,original:(Candidate & {q:number})[],
+  extra?:Point[][]){
   const pool=additionalEnclosures(restored);
   const ranked=[];
+  const additional:{item:Candidate,quality:number}[]=[];
+  function consider(item:Candidate,candidates:Candidate[],values:number[],profile:number[]){
+    if(!extra || !corroborated(item,source.pixels.length,profile) || contourScore(values)<.6)return;
+    const quality=partitionScore([...values,...profile,...partitionContext(item,candidates)]);
+    if(quality>=.835)additional.push({item,quality});
+  }
   for(const item of pool){
     if(item.score<=.62 || repeatedCell(item.poly,pool) || nonRoomSymbol(source,item.poly)
        || nonRoomSymbol(restored,item.poly))continue;
     const values=regionInputs(restored,item,pool,[]);
     if(!values)continue;
     const {prior,profile}=pairedProfile(item,original);
+    consider(item,pool,values,profile);
     // Compact outlines may be symbols, large ones may be fragments of
     // courtyards. Require independent support at these two extremes.
     const fraction=item.area/(source.width*source.height);
@@ -73,6 +92,22 @@ export function scanOutlines(source:SheetPixels,restored:SheetPixels,original:(C
     if(fraction>.005 && item.votes<2)continue;
     const quality=scanScore([...values,...profile]);
     if(quality>=.875)ranked.push({item,quality});
+  }
+  if(extra){
+    // A restoration can close a door gap or merge two spaces. Evaluate
+    // both directions, retaining whole footprints and the earlier order.
+    for(const item of original){
+      if(item.q<.6||item.q>=.8)continue;
+      const {profile}=pairedProfile(item,pool);
+      if(!corroborated(item,source.pixels.length,profile)||repeatedCell(item.poly,original)||
+         nonRoomSymbol(source,item.poly)||nonRoomSymbol(restored,item.poly))continue;
+      const values=regionInputs(source,item,original,[]);
+      if(values)consider(item,original,values,profile);
+    }
+    const seen=new Set(ranked.map(e=>e.item));
+    for(const {item} of additional.sort((a,b)=>b.quality-a.quality)){
+      if(!seen.has(item)&&extra.length<24)extra.push(item.poly);
+    }
   }
   return ranked.sort((a,b)=>b.quality-a.quality).slice(0,40).map(r=>r.item.poly);
 }

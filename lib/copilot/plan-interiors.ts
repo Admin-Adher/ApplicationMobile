@@ -211,13 +211,20 @@ export function detectInteriors(view:View,ops:Operators|undefined,sheet:SheetPix
       try {
         const restored=scanImage(sheet);
         if(restored){
-          const polygons=scanOutlines(sheet,restored,scored);
+          const extra:Point[][]=[];
+          const polygons=scanOutlines(sheet,restored,scored,extra);
           for(const r of classifyInteriors(polygons,[],aspect)){
             if(r.polygon)result.push({...r,supplement:true});
           }
           for(const r of result.slice(0,120)){
             if(r.clue==='closed'&&r.polygon&&!r.terrace&&!r.sanitary &&
                visualSanitary(restored,r.polygon,.94))r.sanitary=true;
+          }
+          // Keep this independent pass after primary proposals and
+          // sanitary evidence. It offers geometry, never a room type.
+          for(const poly of extra){
+            const r=classifyInteriors([poly],[],aspect)[0];
+            if(r?.polygon)result.push({...r,supplement:true});
           }
         }
       } catch {

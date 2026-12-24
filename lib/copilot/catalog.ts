@@ -14,3 +14,13 @@ export function openingPlan(task: Task, choice?: string, label?: string): Catalo
   return { project: '', enabled: false, canCreate: false, canExport: false,
     plans: [{ id: choice, label: label || '' }], reserves: [], visits: [], companies: [], documents: [] };
 }
+
+export function isPlanCatalog(value: unknown, planId: string): value is Catalog {
+  if (!value || typeof value !== 'object') return false;
+  const c = value as Partial<Catalog>;
+  return typeof c.project === 'string' && typeof c.enabled === 'boolean' &&
+    typeof c.canCreate === 'boolean' && typeof c.canExport === 'boolean' &&
+    [c.reserves,c.visits,c.companies,c.documents].every(Array.isArray) &&
+    Array.isArray(c.plans) && c.plans.every(p => p && typeof p.id === 'string' && typeof p.label === 'string') &&
+    c.plans.some(p => p.id === planId);
+}

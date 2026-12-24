@@ -117,34 +117,40 @@ export function walls(sheet:SheetPixels,gray:Uint8Array,fixtures:Fixture[],align
   const stroke=Math.max(6,Math.round(extent*minRun)),width=Math.max(4,Math.round(extent*.004));
   const gap=Math.max(3,Math.round(extent*join));
   function runs(rows:number,cols:number,dy:number,dx:number) {
-    const end=new Int32Array(cols),len=new Int32Array(cols),last=new Int32Array(rows);
     for(let row=0;row<rows;row++){
       const offset=row*dy;
-      let start=0,n=0;
-      for(let col=0;col<=cols;col++){
-        if(col<cols && gray[offset+col*dx]<cut)continue;
-        if(col-start>=stroke){end[n]=col;len[n++]=col-start;}
-        start=col+1;
-      }
-      for(let j=0;j<n;j++){
-        const right=end[j],left=right-len[j];
-        let strong=0;
-        for(let i=left;i<right;i++){
-          const k=offset+i*dx;
-          if(gray[k]<145 && ((row>0&&gray[k-dy]<170)||(row+1<rows&&gray[k+dy]<170)))strong++;
+      let previous=0,start=0;
+      // Every qualifying run must contain the sample at start+stroke-1
+      // or begin strictly after it. Skip a whole light block in one step.
+      while(start+stroke<=cols){
+        const probe=start+stroke-1;
+        start=probe+1;
+        if(gray[offset+probe*dx]>=cut)continue;
+        let left=probe,right=probe+1;
+        while(left>probe-stroke+1 && gray[offset+(left-1)*dx]<cut)left--;
+        while(right<cols && gray[offset+right*dx]<cut)right++;
+        start=right+1;
+        const length=right-left;
+        if(length<stroke)continue;
+        let supported=plain || (vector && gray[offset+((left+right)>>1)*dx]<100);
+        if(!supported){
+          let strong=0;
+          for(let i=left;i<right;i++){
+            const k=offset+i*dx;
+            if(gray[k]<145 && ((row>0&&gray[k-dy]<170)||(row+1<rows&&gray[k+dy]<170))
+                && ++strong>=length*.5){supported=true;break;}
+          }
         }
-        let supported=plain||strong>=len[j]*.5 || (vector && gray[offset+((left+right)>>1)*dx]<100);
         if(!supported)for(let d=-Math.min(width,row);d<=Math.min(width,rows-1-row);d++){
           if(Math.abs(d)<2)continue;
           let count=0;
           for(let i=left;i<right;i++)if(gray[offset+i*dx+d*dy]<cut-7)count++;
-          if(count>=len[j]*.56){supported=true;break;}
+          if(count>=length*.56){supported=true;break;}
         }
         if(!supported)continue;
-        const previous=last[row];
         const from=previous && left-previous<=gap?previous:Math.max(0,left-1);
         for(let i=from;i<Math.min(cols,right+1);i++)mask[offset+i*dx]=1;
-        last[row]=right;
+        previous=right;
       }
     }
   }

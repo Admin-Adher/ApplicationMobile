@@ -11,7 +11,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useNetwork } from '../../context/NetworkContext';
 import { C } from '../../constants/colors';
 import type { ReservePhoto } from '../../constants/types';
-import type { Catalog, Input, Lang, Result, Source, Task } from '../../lib/copilot/contracts';
+import type { Catalog, Input, Lang, PlanPin, Result, Source, Task } from '../../lib/copilot/contracts';
 import { available, choices, evidence, missing, newForm, requestFor, type Form, type Proposal } from '../../lib/copilot/mobileModel';
 import { catalogInput, openingPlan } from '../../lib/copilot/catalog';
 import { callCopilot } from '../../lib/copilot/mobileService';
@@ -34,6 +34,7 @@ type Props = {
   contextLabel?: string;
   iconOnly?: boolean;
   planTool?: boolean;
+  currentPage?: () => {image:string;planPins:PlanPin[]} | undefined;
   accent?: boolean;
   projectId: string;
   draftNote?: string;
@@ -54,6 +55,10 @@ export function useSiteAccess(projectId: string) {
   return { user, permissions };
 }
 
+// A responsive toolbar can unmount while its original canvas stays live.
+// Keep only denied scope keys, never page bytes or positive permissions.
+const revoked = new Set<string>();
+
 export default function SiteAction(props: Props) {
   const access = useSiteAccess(props.projectId);
   const { effectiveLanguage: lang } = useLanguage();
@@ -64,6 +69,7 @@ export default function SiteAction(props: Props) {
   const { user } = access;
   const { task, targetId, focus, accent, iconOnly } = props;
   const scope = [user.id, user.organizationId, user.role, lang, props.projectId, task, targetId, focus?.kind, focus?.id].join('|');
+  const snapshotKey = JSON.stringify([user.id, user.organizationId, props.projectId, targetId]);
   const copy = mobileCopy(lang);
   const title = task === 'search' && targetId ? copy.fileSearch : task === 'dictate' ? copy.quick : copy.titles[task];
   const open = () => { setOpened(scope); setVisible(true); };
@@ -82,11 +88,12 @@ export default function SiteAction(props: Props) {
         {!iconOnly && <Text style={[s.strong, { fontSize: 14, lineHeight: 19 }, accent && s.white]}>{title}</Text>}
       </TouchableOpacity>
     )}
-    {opened === scope && <ActionSheet key={scope} {...props} visible={visible} close={() => setVisible(false)} lang={lang} owner={user.id} />}
+    {opened === scope && <ActionSheet key={scope} {...props} snapshotKey={snapshotKey} visible={visible} close={() => setVisible(false)} lang={lang} owner={user.id} />}
   </>;
 }
 
-function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled }: Props & {
+function ActionSheet({ projectId, task, targetId, currentPage, snapshotKey, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled }: Props & {
+  snapshotKey: string;
   visible: boolean; close(): void; lang: Lang; owner: string;
 }) {
   const { lots } = useApp();
@@ -103,6 +110,8 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
   const [loaded, setCatalog] = useState<Catalog>();
   const [denied, setDenied] = useState(false);
   const [catalogError, setCatalogError] = useState('');
+  const [legacy, setLegacy] = useState(false);
+  const combined = task === 'plan' && !!targetId && !!currentPage && !legacy;
   const pendingCatalog = useRef<AbortController | null>(null);
   const [tone, setTone] = useState<Tone>('warm');
   const [forms, setForms] = useState<Partial<Record<Tone, Form>>>({});
@@ -125,6 +134,7 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
     Keyboard.dismiss();
     setThreadTitle('');
     setReport(undefined);
+    setLegacy(false);
     cancel();
     setChoosing(false);
     setCatalog(undefined);
@@ -154,6 +164,9 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
         setReport, reason => setError(errorText(copy.errors, reason instanceof Error ? reason.message : 'NETWORK')),
       );
     }
+    // The selected plan can return its picker and permissions in /file.
+    // Avoid a second authentication chain unless the server is older.
+    if (combined) return;
     const controller = new AbortController();
     pendingCatalog.current = controller;
     callCopilot<Catalog>(owner, catalogInput(projectId, lang, task), controller).then(data => {
@@ -164,7 +177,9 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
       setError(message);
       setCatalogError(message);
       if (reason?.message === 'SESSION' || reason?.message === 'FORBIDDEN') {
+        if (task === 'plan' && targetId) revoked.add(snapshotKey);
         setDenied(true);
+        setCatalog(undefined);
         setForms({});
       }
     });
@@ -174,7 +189,7 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
       request.current?.abort();
       request.current = null;
     };
-  }, [visible, refresh, copy, lang, owner, projectId, task]);
+  }, [visible, refresh, copy, lang, owner, projectId, task, combined, snapshotKey, targetId]);
 
   function start(): Form {
     const form = { ...newForm(), choice: restoreChoice(task, targetId), note: (draftNote || '').slice(0, 4000) };
@@ -374,6 +389,12 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
               reader={reader} actions={thread} onClose={finish} onChange={update} onSource={navigate} online={isOnline}
               canExport={catalog.canExport && permissions.canExport} compact={keyboard.compact} tiny={keyboard.tiny}
               height={keyboard.height} loadingCatalog={!loaded && !catalogError}
+              currentPage={targetId === chosen.id && !revoked.has(snapshotKey) ? currentPage : undefined}
+              onAuthorized={() => { if (targetId === chosen.id) revoked.delete(snapshotKey); }}
+              onCatalog={combined && !loaded ? data => {
+                if (data) setCatalog(data);
+                else setLegacy(true);
+              } : undefined}
               retryCatalog={!loaded && catalogError ? () => setRefresh(n => n + 1) : undefined}
               unavailable={!loaded ? catalogError : unavailable || disabled ? catalog.remaining === 0 ? copy.errors.LIMIT : copy.disabled : undefined}
               onRemaining={remaining => setCatalog({ ...catalog, remaining })}
@@ -381,6 +402,7 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
                 const pending = pendingCatalog.current;
                 pendingCatalog.current = null;
                 pending?.abort();
+                if (targetId) revoked.add(snapshotKey);
                 setDenied(true);
                 setForms({});
                 setCatalog(undefined);

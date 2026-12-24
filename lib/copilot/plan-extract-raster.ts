@@ -91,6 +91,10 @@ export function wallMask({width:w,height:h,pixels}:SheetPixels, threshold=155,
         break;
       }
     }
+    // A hard break in the next min pixels rules out every run starting
+    // before it. With gap repair enabled, grey pixels are not hard breaks.
+    const hard=gap?Math.max(limit,600):limit;
+    const skipRun=Number.isInteger(min)&&min>1;
     for(let row=0;row<rows;row++) {
       let start=0,last=0,previous=0;
       const offset=row*dy, excluded=skip.get(row);
@@ -114,6 +118,8 @@ export function wallMask({width:w,height:h,pixels}:SheetPixels, threshold=155,
           previous=length;
         }
         start=col+1;
+        while(skipRun&&start+min<=cols && intensity(pixels[offset+(start+min-1)*dx])>=hard)start+=min;
+        col=start-1;
       }
     }
   }

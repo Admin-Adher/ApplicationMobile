@@ -17,6 +17,7 @@ import styles from './PlanReader.module.css';
 
 type Props = {
   userId: string; projectId: string; lang: Lang; catalog: Catalog; form: Form;
+  onCatalog?: (data?:Catalog) => void;
   loadingCatalog?: boolean; catalogError?: Label; retryCatalog?: () => void;
   patch: (change: Partial<Form>) => void;
   busy: boolean; perform: (action: (ctrl: AbortController) => Promise<void>) => Promise<void>;
@@ -134,7 +135,7 @@ function Drawing({ preview, title, zoom, marker, caption, items, current, review
 }
 
 export default function PlanReader({ userId, projectId, lang, catalog, form, patch, busy, perform,
-  cancel, error, setError, onSource, onDenied, onBudget, loadingCatalog, catalogError, retryCatalog }: Props) {
+  cancel, error, setError, onSource, onDenied, onBudget, loadingCatalog, catalogError, retryCatalog, onCatalog }: Props) {
   const t = translate(lang);
   const page = Number(form.page);
   const planId = form.choice;
@@ -215,12 +216,13 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   // downloaded bytes scoped to it, and cancel a render if the page changes.
   useEffect(() => {
     const control = new AbortController();
-    const timeout = setTimeout(() => control.abort(), 90000);
+    const timeout = setTimeout(() => control.abort(), 210000);
     let active = true;
     const load = async () => {
       try {
         const {signal} = control;
-        const read = documentRef.current || await loadPlanDocument(userId,{task:'plan',planId,projectId,lang},signal);
+        const read = documentRef.current || await loadPlanDocument(userId,{task:'plan',planId,projectId,lang},signal,
+          onCatalog ? data => { if (active && !signal.aborted) onCatalog(data); } : undefined);
         signal.throwIfAborted();
         documentRef.current = read;
         const item = await read(page, signal, n => { if (active && n <= 9999) setCount(n); });
@@ -317,8 +319,9 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
             <p role="alert">{t(failure)}</p>
             <button type="button" onClick={() => {
               documentRef.current = null; setCount(0); setFailure(undefined); setReload(n => n+1);
+              if(catalogError) retryCatalog?.();
             }}>{t('retry')}</button>
-          </div> : <div role="status">{t('loading')}</div>}
+          </div> : <div role="status">{t(count ? 'readingFile' : 'loadingFile')}</div>}
         {count > 0 && <div className={styles.layerTools}>
         <select className={styles.picker} aria-label={t('page')} value={page}
           disabled={locked || !!draft || (count === 1 && page === 1)} onChange={event => changePage(Number(event.target.value))}>
@@ -424,7 +427,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
       {busy ? <div className={styles.progress} role="status">
         {t('pending')}<button type="button" onClick={cancel}>{t('stop')}</button>
       </div> : <>
-        {(error || tooLong || catalogError || (!allowed && !loadingCatalog)) && <div role="alert" className={styles.error}>
+        {(error || tooLong || (preview && (catalogError || (!allowed && !loadingCatalog)))) && <div role="alert" className={styles.error}>
           {t(error || (tooLong ? 'shorten' : catalogError || 'restricted'))}
           {catalogError && <button type="button" onClick={retryCatalog}>{t('retry')}</button>}
         </div>}

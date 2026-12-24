@@ -391,7 +391,7 @@ export function Comparison({userId,scope,request,alternatives,tools,partial,high
     const controller = new AbortController();
     const {signal} = controller;
     let active = true;
-    const timeout = setTimeout(() => controller.abort(),45000);
+    const timeout = setTimeout(() => controller.abort(),210000);
     async function read() {
       try {
         const load = doc.current || await loadPlanDocument(userId,{projectId,planId,task:'plan',lang},signal);
@@ -402,7 +402,7 @@ export function Comparison({userId,scope,request,alternatives,tools,partial,high
         if (active) setPreview(item);
       } catch (reason) {
         if (!active) return;
-        const code = errorLabel(reason);
+        const code = signal.aborted ? 'TIMEOUT' : errorLabel(reason);
         if (code === 'SESSION' || code === 'FORBIDDEN') onDenied(code);
         else setFailure(code);
       } finally { clearTimeout(timeout); }

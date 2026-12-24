@@ -4,7 +4,7 @@ import WebView from 'react-native-webview';
 import { randomUUID } from 'expo-crypto';
 import { canonicalApiBaseUrl } from '../../lib/apiBase';
 import type { Input } from '../../lib/copilot/contracts';
-import { fetchCopilotJson, type Prepare } from '../../lib/copilot/mobileService';
+import { fetchCopilotJson, isPlanCatalog, type Prepare } from '../../lib/copilot/mobileService';
 
 export type ReaderHandle = {
   prepare: Prepare;
@@ -25,18 +25,23 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
   }, []);
 
   useImperativeHandle(ref, () => ({
-    async prepare(input, headers, signal, onLayer) {
+    async prepare(input, headers, signal, onLayer, onCatalog) {
       const origin = canonicalApiBaseUrl();
       if (!/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(origin)) throw Error('UNAVAILABLE');
       const {projectId, task, documentId, planId, lang} = input;
       const data = await fetchCopilotJson(origin + '/api/copilot/file', {
-        method:'POST', headers:{...headers,'Content-Type':'application/json'}, signal,
+        method:'POST', headers:{...headers,'Content-Type':'application/json',
+          ...(onCatalog && task==='plan' ? {'X-BuildTrack-Plan-Catalog':'1'} : {})}, signal,
         body: JSON.stringify({projectId, task, documentId, planId, lang}),
       });
       if (!mounted.current || signal?.aborted) throw Error('NETWORK');
       if (pending.current) throw Error('READER');
       if (typeof data.url !== 'string' || !data.url.startsWith('https://') ||
           typeof data.assetId !== 'string' || !data.assetId) throw Error('INVALID_RESPONSE');
+      if (onCatalog && task==='plan' && planId) {
+        if (data.catalog !== undefined && !isPlanCatalog(data.catalog,planId)) throw Error('INVALID_RESPONSE');
+        onCatalog(data.catalog);
+      }
       const id = randomUUID();
       const target = origin + '/copilot-reader';
       // Never send the auth header or the project to the WebView, or put
@@ -47,7 +52,7 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
         + '){window.dispatchEvent(new CustomEvent("buildtrack.read",{detail:' + payload + '}));}true;';
       return new Promise<Input>((resolve,reject) => {
         const cancel = () => finish('NETWORK');
-        const timer = setTimeout(() => finish('TIMEOUT'), 60000);
+        const timer = setTimeout(() => finish('TIMEOUT'), 85000);
         const finish: Job['finish'] = (error,part) => {
           if (pending.current?.id !== id) return;
           pending.current = null;
