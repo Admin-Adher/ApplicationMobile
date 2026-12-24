@@ -1,5 +1,6 @@
 import { recentPages } from '../../lib/copilot/plan-page-cache';
 import type { PlanPinLayer } from '../../lib/copilot/planPinView';
+import { passages } from '../../lib/copilot/retrieval';
 import { forQuestion } from '../../lib/copilot/plan-intelligence';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Keyboard, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
@@ -244,7 +245,10 @@ export function MobilePlan(props: Props) {
       setSelected(undefined);
       setExpanded(undefined);
       const result = await callCopilot<Result>(owner, { task: 'plan', projectId, lang, question,
-        planId, page, assetId, pageCount, images, pages, analysis: forQuestion(analysis) }, controller);
+        planId, page, assetId, pageCount, images, analysis: forQuestion(analysis),
+        // Prepared sheets keep the complete page locally until the question
+        // is known. Send only the relevant bounded excerpt, as on web.
+        pages: passages(pages ?? [],question,page) }, controller);
       if (request.current !== controller) return;
       if (!result.text?.trim() || !Array.isArray(result.sources)) throw Error('MODEL');
       onChange({ planAnswer: { question, page, assetId: source.assetId, result }, ...(fromDraft ? { note: '' } : {}) });

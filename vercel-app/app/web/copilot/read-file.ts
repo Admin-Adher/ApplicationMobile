@@ -1,18 +1,16 @@
 'use client';
-import { requestFile, requestPlanFile } from './plan-file-client';
-import { initialReviews, type InitialReviews } from '../../../../lib/copilot/plan-initial-reviews';
+import { requestFile } from './plan-file-client';
+import { presentPlan, type PlanFile, type PlanPreview, type PlanFrame, type PlanDocument } from './plan-document';
 export { requestFile } from './plan-file-client';
 import { captureVectors } from './render-vectors';
 import type { Operators } from '../../../../lib/copilot/plan-extract-vector';
 import { beginLocalPlanRead } from './local-plan-read';
 import { prepareReaderWorker } from './reader-worker';
 import { recentPages, pageKey, type RasterNotice } from '../../../../lib/copilot/plan-page-cache';
-import { isPlanCatalog } from '../../../../lib/copilot/catalog';
-import type { Catalog, Input } from '../../../../lib/copilot/contracts';
+import type { Input } from '../../../../lib/copilot/contracts';
 import { extractPlan,isPlanCallout } from '../../../../lib/copilot/plan-extract';
 import { networkView } from '../../../../lib/copilot/plan-trial-view';
-import { forQuestion, type PlanAnalysis } from '../../../../lib/copilot/plan-intelligence';
-import type { PlanPinLayer } from '../../../../lib/copilot/planPinView';
+import type { PlanAnalysis } from '../../../../lib/copilot/plan-intelligence';
 import { passages, type PageText } from '../../../../lib/copilot/retrieval';
 import { createDedicatedPdfLoadingTask } from '../plan-reserve-workspace/pdfjs-client';
 
@@ -267,20 +265,12 @@ export async function prepareCopilotFile(input: Input, headers: Record<string, s
 }
 
 
-export type PlanFrame = PlanPinLayer & {page:number;image:string};
-export type FileReady = (assetId:string, layer:PlanPinLayer, reviews?:InitialReviews) => void;
+export { openPlan, type PlanPreview, type PlanFrame, type FileReady, type PlanDocument } from './plan-document';
 
-export type PlanPreview = PlanPinLayer & {
-  page: number; image: string; assetId: string;
-  analysis?: PlanAnalysis;
-  prepare: (request: Input) => Input;
-};
-
-// Hold the raw file only while this reader is mounted. A submitted question uses
-// the exact raster shown in the preview and excerpts from that page alone.
-export async function openPlan(input: Input, headers: Record<string,string>, signal: AbortSignal,
-  onCatalog?: (data?: Catalog) => void, owner?:string, onFile?:FileReady, currentPdf?:()=>Promise<Blob|undefined>,
-  pending?:ReturnType<typeof requestPlanFile>) {
+// This module and its PDF dependencies are only needed for a raw read.
+export function originalPlan(input: Input, selected: PlanFile, signal: AbortSignal,
+  owner?: string, currentPdf?:()=>Promise<Blob|undefined>): PlanDocument {
+  const {url, assetId, planPins, planPinsPartial, renderVersion} = selected;
   void import('pdfjs-dist/legacy/build/pdf.mjs').catch(() => undefined);
   const initialPage = input.page ?? 1;
   let local = currentPdf && input.task==='plan' && input.planId && owner && globalThis.crypto?.subtle &&
@@ -292,20 +282,6 @@ export async function openPlan(input: Input, headers: Record<string,string>, sig
           onImage:(image,count)=>frame({image,count}),onRaster:value=>{raster=value;}},localSignal);
         return {part,raster};
       },signal) : undefined;
-  const selected = await (pending ?? requestPlanFile(input, headers, signal, !!onCatalog))
-    .catch(error=>{local?.close();throw error;});
-  const {url, assetId, planPins, planPinsPartial, catalog, renderVersion} = selected;
-  signal.throwIfAborted();
-  if (onCatalog && input.planId) {
-    if (catalog === undefined) onCatalog();
-    else if (isPlanCatalog(catalog,input.planId)) onCatalog(catalog);
-    else { local?.close(); throw Error('UNAVAILABLE'); }
-  }
-  if (!assetId || !url.startsWith('https://')) { local?.close(); throw Error('INPUT'); }
-  const reviews = owner && input.planId ? initialReviews(owner,{
-    projectId:input.projectId,planId:input.planId,assetId,lang:input.lang,page:initialPage,
-  }, selected.reviews) : undefined;
-  onFile?.(assetId,{planPins,planPinsPartial},reviews);
   let file:Blob|undefined;
   let version=renderVersion;
   let raster: PlanRaster | undefined;
@@ -375,16 +351,6 @@ export async function openPlan(input: Input, headers: Record<string,string>, sig
         if (!networkTrial) recentPages.put(key,page,part);
       }
     } finally { candidate?.close(); }
-    const {images,pages,pageCount,analysis}=part;
-    const image = images?.[0];
-    if (!image || !pageCount) throw Error('INPUT');
-    return { page, image, assetId, analysis, planPins, planPinsPartial, prepare(request) {
-      if (networkTrial) throw Error('INPUT');
-      if (request.task !== 'plan' || request.planId !== input.planId || request.projectId !== input.projectId ||
-          request.page !== page || request.lang !== input.lang) throw Error('INPUT');
-      return { ...request, assetId, pageCount, analysis:forQuestion(analysis), images:[image], pages:passages(pages || [], request.question || '', page) };
-    }};
+    return presentPlan(part,input,page,assetId,{planPins,planPinsPartial},networkTrial);
   };
 }
-
-export type PlanDocument = Awaited<ReturnType<typeof openPlan>>;

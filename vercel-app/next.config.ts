@@ -42,6 +42,9 @@ const nextConfig: NextConfig = {
       './node_modules/tesseract.js-core/tesseract-core-lstm.wasm*',
       './node_modules/@tesseract.js-data/*/4.0.0_best_int/*.traineddata.gz',
     ],
+    '/api/cron/plan-prepare': [
+      './node_modules/@sparticuz/chromium/bin/**/*',
+    ],
     '/api/generate-pdf': [
       './node_modules/@sparticuz/chromium/bin/**/*',
       './node_modules/@sparticuz/chromium-min/bin/**/*',

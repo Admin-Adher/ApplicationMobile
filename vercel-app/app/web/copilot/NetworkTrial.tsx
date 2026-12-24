@@ -6,7 +6,7 @@ import type { PlanAnalysis, PlanFeature } from '../../../../lib/copilot/plan-int
 import type { InkMark } from '../../../../lib/copilot/plan-ink-types';
 import { neighbours, type Adjacent } from '../../../../lib/copilot/plan-connectivity';
 import { airDrawing, serviceDescription } from '../../../../lib/copilot/trial/plan-service-description';
-import { local, translate } from './copy';
+import { errorLabel, local, translate } from './copy';
 import type { PlanDocument, PlanFrame } from './read-file';
 import styles from './PlanReader.module.css';
 
@@ -14,6 +14,7 @@ export const trialTitle = (lang:Lang) => local(lang,['Réseaux · Essai','Networ
 
 type Props = {
   read: PlanDocument; page: number; assetId: string; lang: Lang; title: string; onBack(): void;
+  onDenied(code:'SESSION' | 'FORBIDDEN'): void;
   render(frame:PlanFrame, focus:PlanFeature|undefined, connections:Adjacent[], zoom:number,
     fail:()=>void, mark?:InkMark): React.ReactNode;
 };
@@ -53,7 +54,7 @@ function entries(sheet?:PlanAnalysis): Entry[] {
   return result;
 }
 
-export function NetworkTrial({read,page,assetId,title,lang,onBack,render}:Props) {
+export function NetworkTrial({read,page,assetId,title,lang,onBack,onDenied,render}:Props) {
   const t = translate(lang);
   const l = (fr:string,en:string,es:string) => local(lang,[fr,en,es]);
   const [file,setFile] = useState<Sheet>();
@@ -66,6 +67,8 @@ export function NetworkTrial({read,page,assetId,title,lang,onBack,render}:Props)
   const [expanded,expand] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLButtonElement>(null);
+  const deny = useRef(onDenied);
+  useEffect(() => { deny.current = onDenied; },[onDenied]);
   useEffect(() => {
     back.current?.focus({preventScroll:true});
     const ctrl = new AbortController();
@@ -77,8 +80,12 @@ export function NetworkTrial({read,page,assetId,title,lang,onBack,render}:Props)
         if (result.page !== page || result.assetId !== assetId || !result.image) throw Error('INPUT');
         // Drop prepare(), pins and all other fields. This sheet never enters the ordinary reader.
         setFile({page,image:result.image,analysis:result.analysis});
-      } catch {
-        if (!ctrl.signal.aborted) setFailed(true);
+      } catch (reason) {
+        if (ctrl.signal.aborted) return;
+        // A prepared sheet renews authorization before opening the raw PDF.
+        const code = errorLabel(reason);
+        if (code === 'SESSION' || code === 'FORBIDDEN') deny.current(code);
+        else setFailed(true);
       } finally { clearTimeout(timeout); }
     },0);
     return () => { clearTimeout(start); clearTimeout(timeout); ctrl.abort(); };
