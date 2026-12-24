@@ -120,7 +120,7 @@ export function retainConnections(sheet:PlanAnalysis,links:Connection[],remainin
   if(valid.length){sheet.zones??=[];sheet.connections=valid;}
 }
 
-export type Adjacent={item:PlanFeature;link:Connection;caption:string};
+export type Adjacent={item:PlanFeature;link:Connection;caption:string;via?:Point[][]};
 export function neighbours(sheet:PlanAnalysis|undefined,current:PlanFeature[],selected:PlanFeature|undefined,lang:string):Adjacent[]{
   if(!selected||!sheet?.connections?.length||!['equipment','network'].includes(selected.kind))return [];
   // A corrected location or name invalidates the geometric interpretation.
@@ -144,9 +144,72 @@ export function neighbours(sheet:PlanAnalysis|undefined,current:PlanFeature[],se
     const item=id&&unchanged.get(id);
     if(!item||out.some(t=>t.item.id===id))continue;
     const text=labels[link.type][lang==='en'?1:lang==='es'?2:0];
-    out.push({item,link,caption:text+' · '+item.label});
+    const label=sheet.ink&&link.type==='junction'
+      ? ['Continuité probable','Possible continuation','Continuidad probable'][lang==='en'?1:lang==='es'?2:0] : text;
+    out.push({item,link,caption:label+' · '+item.label});
+  }
+  if(sheet.ink?.length&&selected.kind==='network'){
+    for(const result of terminalPaths(sheet,unchanged,selected.id,lang)){
+      if(!out.some(t=>t.item.id===result.item.id))out.push(result);
+    }
   }
   for(const row of out)if(out.some(other=>other!==row&&other.item.label===row.item.label))
     row.caption+=' · '+row.item.x.toFixed(1)+' %, '+row.item.y.toFixed(1)+' %';
   return out;
+}
+
+// A printed callout anchors a run, not the direction of flow. A route
+// terminates at the first device. It cannot enter another service through
+// the second port of a shared fixture, even if both use the same symbol.
+function terminalPaths(sheet:PlanAnalysis,active:Map<string,PlanFeature>,start:string,lang:string):Adjacent[]{
+  const results:Adjacent[]=[];
+  const edges=new Map<string,Connection[]>();
+  for(const link of sheet.connections??[]){
+    if(!active.has(link.from)||!active.has(link.to)||!link.path.length)continue;
+    for(const id of [link.from,link.to]){
+      if(!edges.has(id))edges.set(id,[]);
+      edges.get(id)!.push(link);
+    }
+  }
+  const queue=[start],seen=new Map<string,Point[][]>([[start,[]]]);
+  const entry=new Map<string,Point>();
+  for(const id of queue){
+    const from=entry.get(id),legs=seen.get(id)!;
+    if(legs.length>=40)continue;
+    for(const link of edges.get(id)??[]){
+      const forward=link.from===id,other=forward?link.to:link.from;
+      if(seen.has(other))continue;
+      const item=active.get(other);
+      if(!item)continue;
+      const points=forward?link.path:[...link.path].reverse();
+      const next=[...legs];
+      // Clip an intermediate straight pipe to its two actual ports.
+      // Never replace an elbow with a diagonal across the drawing.
+      if(from){
+        const poly=active.get(id)?.polygon;
+        if(!poly||poly.length!==2)continue;
+        if(dist(from,points[0])>1e-6)next.push([from,points[0]]);
+      }
+      if(points.length>1)next.push(points);
+      if(item.kind==='equipment'&&link.type==='equipment'&&forward){
+        if(!from||!next.length||results.some(t=>t.item.id===item.id))continue;
+        const caption=['Parcours possible vers','Possible path to','Posible recorrido hacia'][lang==='en'?1:lang==='es'?2:0]+' '+item.label;
+        results.push({item,caption,link,via:next});
+      }else if(item.kind==='network'&&link.type!=='equipment'){
+        seen.set(other,next);entry.set(other,points[points.length-1]);queue.push(other);
+      }
+    }
+  }
+  return results;
+}
+
+// The connection graph is bounded at intake. Draw a shared leg once, while
+// keeping the full itinerary and every accessible terminal in the list.
+export function distinctLegs(connections:Adjacent[]){
+  const seen=new Set<string>();
+  return connections.map(row=>!row.via?row:{...row,via:row.via.filter(leg=>{
+    const key=leg.map(p=>p.x+','+p.y).join(' ');
+    if(seen.has(key))return false;
+    seen.add(key);return true;
+  })});
 }

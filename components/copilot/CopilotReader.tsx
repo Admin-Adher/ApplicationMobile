@@ -32,6 +32,7 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
       const origin = canonicalApiBaseUrl();
       if (!/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(origin)) throw Error('UNAVAILABLE');
       const {projectId, task, documentId, planId, lang} = input;
+      const trial = task === 'plan' && progress?.networkTrial === true;
       const data = await fetchCopilotJson(origin + '/api/copilot/file', {
         method:'POST', headers:{...headers,'Content-Type':'application/json',
           ...(onCatalog && task==='plan' ? {'X-BuildTrack-Plan-Catalog':'1'} : {})}, signal,
@@ -41,19 +42,21 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
       if (pending.current) throw Error('READER');
       if (typeof data.url !== 'string' || !data.url.startsWith('https://') ||
           typeof data.assetId !== 'string' || !data.assetId) throw Error('INVALID_RESPONSE');
+      if (trial && data.assetId !== progress?.expectedAssetId) throw Error('CONFLICT');
       if (onCatalog && task==='plan' && planId) {
         if (data.catalog !== undefined && !isPlanCatalog(data.catalog,planId)) throw Error('INVALID_RESPONSE');
         onCatalog(data.catalog);
       }
       const page=input.page || 1;
-      let key=pageKey(progress?.owner,input,data.assetId,data.renderVersion,page);
+      // Trial data must never be replayed as a normal preview or question.
+      let key=trial ? undefined : pageKey(progress?.owner,input,data.assetId,data.renderVersion,page);
       const pins={planPins:data.planPins,planPinsPartial:data.planPinsPartial};
-      const cached=recentPages.get(key);
+      const cached=trial ? undefined : recentPages.get(key);
       if (cached) {
         onLayer?.(pins);
         return {...input, ...cached, assetId:data.assetId};
       }
-      const show=progress?.show && task==='plan'
+      const show=!trial && progress?.show && task==='plan'
         ? (image:string,count:number)=>progress.show?.(image,count,pins) : undefined;
       const id = randomUUID();
       const target = origin + '/copilot-reader';
@@ -61,7 +64,7 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
       // media URLs in its location. Only this exact document may receive it.
       const payload = JSON.stringify({ id, url:data.url,
         options:{ page:input.page || 1, plan:task === 'plan', question:input.question || '', ...(show ? {progressive:true} : {}),
-          ...(progress?.owner && !key && task==='plan' ? {verifyContent:true} : {}) } });
+          ...(trial ? {networkTrial:true} : progress?.owner && !key && task==='plan' ? {verifyContent:true} : {}) } });
       const script = 'if(window===window.top && location.href===' + JSON.stringify(target)
         + '){window.dispatchEvent(new CustomEvent("buildtrack.read",{detail:' + payload + '}));}true;';
       return new Promise<Input>((resolve,reject) => {
@@ -79,7 +82,7 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
             // Only the native reader needs the layer. Do not send it to the WebView.
             if (task === 'plan') {
               onLayer?.(pins);
-              if (!replayed && !signal?.aborted) recentPages.put(key,page,part);
+              if (!trial && !replayed && !signal?.aborted) recentPages.put(key,page,part);
             }
             resolve({...input, assetId:data.assetId, images:part.images, pages:part.pages, pageCount:part.pageCount,
               analysis:task === 'plan' ? part.analysis : undefined});
@@ -94,7 +97,7 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
             finish(undefined,stored);
           }
         };
-        pending.current = {id, target, script, finish, show, revision};
+        pending.current = {id, target, script, finish, show, revision: trial ? undefined : revision};
         signal?.addEventListener('abort',cancel);
         setJob(pending.current);
       });

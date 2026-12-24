@@ -10,7 +10,8 @@ import type { Catalog, Input } from './contracts';
 import type { MemoryRequest } from './plan-intelligence';
 import type { PlanPinLayer } from './planPinView';
 
-type Progress = {owner:string; show?: (image:string,count:number,layer:PlanPinLayer)=>void};
+type Progress = {owner:string; show?: (image:string,count:number,layer:PlanPinLayer)=>void;
+  networkTrial?: true; expectedAssetId?: string };
 export type Prepare = (input: Input, headers: Record<string, string>, signal?: AbortSignal, onLayer?: (layer: PlanPinLayer) => void,
   onCatalog?: (catalog?: Catalog) => void, progress?: Progress) => Promise<Input>;
 
@@ -55,7 +56,7 @@ async function authenticatedHeaders(userId: string, forceRefresh: boolean, signa
 export async function previewPlanPage(userId: string, input: Pick<Input, 'projectId' | 'lang'> & {
   planId: string; page: number;
 }, controller: AbortController, prepare?: Prepare, onCatalog?: (catalog?:Catalog)=>void,
-  onRaster?: Progress['show']) {
+  onRaster?: Progress['show'], networkTrial?: { assetId: string; pageCount: number }) {
   if (!prepare) throw new Error('UNAVAILABLE');
   const { projectId, planId, page, lang } = input;
   const { signal } = controller;
@@ -66,12 +67,16 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
         let layer: PlanPinLayer = {};
         const part = await prepare({ task: 'plan', projectId, planId, page, lang }, headers, signal, value => { layer = value; }, onCatalog, {
           owner:userId,
-          show:onRaster ? (image,count,pins)=>{
+          ...(networkTrial ? { networkTrial: true as const, expectedAssetId: networkTrial.assetId } : {}),
+          show:onRaster && !networkTrial ? (image,count,pins)=>{
             if (!signal.aborted && usableRaster(image,page,count)) onRaster(image,count,pins);
           } : undefined,
         });
         const { assetId, pageCount, images, pages, analysis } = part;
         if (signal.aborted) throw new Error('NETWORK');
+        if (networkTrial && (assetId !== networkTrial.assetId || pageCount !== networkTrial.pageCount)) {
+          throw new Error('CONFLICT');
+        }
         if (part.projectId !== projectId || part.planId !== planId || part.page !== page || !assetId ||
             !pageCount || !Number.isSafeInteger(pageCount) || pageCount > 9999 || page > pageCount ||
             images?.length !== 1 || !images[0].startsWith('data:image/jpeg;base64,/9j/') ||
