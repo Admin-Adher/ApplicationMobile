@@ -22,17 +22,19 @@ export function publishWhenCurrent<T>(
 }
 
 /** Limit database pressure; newly opened modules take the next free slot. */
-export function createWorkspaceReadQueue(priority: (table: string) => number, concurrency = 4) {
+export function createWorkspaceReadQueue(priority: (table: string) => number, concurrency = 4, plansReady = false) {
   let running = 0;
   let slowUntil = 0;
   const pending: { table: string; run: () => void }[] = [];
   let waiting: Promise<void> | undefined;
   const pump = () => {
     pending.sort((a, b) => priority(b.table) - priority(a.table));
-    while (running < concurrency && pending.length) {
-      // Never delay an active tab, plans, reserves or their dependencies.
-      // Only queued, unrelated reads give way. Re-sort on navigation.
-      if (priority(pending[0].table) <= 0) {
+    // When Plans is already populated, even its dependencies are refreshes.
+    // Avoid a burst before a click and let queued reads yield to the drawing.
+    // A tab change calls pump() again and immediately restores normal capacity.
+    const refreshingPlans = plansReady && priority('site_plans') >= 10;
+    while (running < (refreshingPlans ? 1 : concurrency) && pending.length) {
+      if (refreshingPlans || priority(pending[0].table) <= 0) {
         // Slow database responses can cause several secondary reads to
         // time out and retry together. Leave capacity for the PDF and pins
         // while the Plans tab is active. Navigation re-evaluates priorities.

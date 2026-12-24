@@ -3,6 +3,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { canonicalApiBaseUrl } from './apiBase';
 import { privateMediaClientHeaders } from './clientVersion';
 import { createKeyedBatcher, type KeyedBatcher } from './mediaBatcher';
+import { pendingPlanRead } from './planReadPriority';
 import {
   clearSupabaseRestTokenCache,
   getSupabaseAuthenticatedSession,
@@ -172,6 +173,12 @@ async function cacheOnDisk(task: DiskWarmTask): Promise<string | null> {
   if (existing) return existing;
   const directory = `${MEDIA_CACHE_ROOT}${task.userId}/`;
   await FileSystem.makeDirectoryAsync(directory, { intermediates: true }).catch(() => {});
+  // Only delay the automatic copy, after all asynchronous disk checks.
+  // Keep the worker slot until the current read ends (at most five seconds).
+  // Visible media, manual downloads and transfers in flight are unaffected.
+  const reading = pendingPlanRead();
+  if (reading) await reading;
+  if (task.generation !== mediaGeneration) return null;
   const result = await FileSystem.downloadAsync(task.url, path).catch(() => null);
   if (task.generation !== mediaGeneration) {
     await FileSystem.deleteAsync(path, { idempotent: true }).catch(() => {});
