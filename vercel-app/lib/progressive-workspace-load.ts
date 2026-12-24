@@ -56,7 +56,7 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
       return new Promise((resolve, reject) => {
         pending.push({ table, run: () => {
           const started = Date.now();
-          void Promise.resolve().then(read).then(resolve, reject).finally(() => {
+          void read().then(resolve, reject).finally(() => {
             if (Date.now() - started >= 750) slowUntil = Date.now() + 10_000;
             running--;
             pump();
