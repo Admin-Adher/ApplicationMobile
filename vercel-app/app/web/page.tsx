@@ -3055,6 +3055,9 @@ function BuildTrackWebWorkspace() {
   const [pageAction, setPageAction] = useState<{
     open: boolean; owner: string; projectId: string; task: PageTask; context: WebContext;
   } | null>(null);
+  const activePdfReaderRef = useRef<WebContext['currentPdf']>(undefined);
+  activePdfReaderRef.current = pageAction?.open && pageAction.task === 'plan' && pageAction.owner === actionOwner
+    ? pageAction.context.currentPdf : undefined;
   const [previewMatchId, setPreviewMatchId] = useState('');
   const [reviewNotice, setReviewNotice] = useState(false);
   useEffect(() => {
@@ -7389,8 +7392,20 @@ function BuildTrackWebWorkspace() {
     if (task === 'plan' && context.choice) {
       const key = JSON.stringify([outboxOwner, projectId, context.choice]);
       const snapshot = context.currentPage;
+      const readPdf = context.currentPdf;
+      const planId = context.choice;
+      const mayRead = () => activePdfReaderRef.current === currentPdf && workspaceOwnerRef.current === outboxOwner &&
+        !deniedPlanPreviews.current.has(key) &&
+        workspaceSnapshotRef.current.data.chantiers.some(row => row.id === projectId) &&
+        workspaceSnapshotRef.current.data.sitePlans.some(row => row.id === planId && getChantierId(row) === projectId);
+      async function currentPdf(): Promise<Blob | undefined> {
+        if (!readPdf || !mayRead()) return;
+        const file = await readPdf();
+        return mayRead() ? file : undefined;
+      }
       context = {
         ...context,
+        currentPdf: readPdf && projectId !== 'all' ? currentPdf : undefined,
         currentPage: page => workspaceOwnerRef.current === outboxOwner && !deniedPlanPreviews.current.has(key)
           ? snapshot?.(page) : undefined,
         onPlanAccess: allowed => {
@@ -10036,6 +10051,9 @@ function renderWebPlanDrawing(
   );
 }
 
+const MAX_LOCAL_PLAN_BYTES = 12 * 1024 * 1024;
+type LocalPlanPdf = Pick<import('pdfjs-dist/legacy/build/pdf.mjs').PDFDocumentProxy, 'getData' | 'getDownloadInfo'>;
+
 function WebPdfPlan({
   planContext,
   uri,
@@ -10144,6 +10162,7 @@ function WebPdfPlan({
   const [retryVersion, setRetryVersion] = useState(0);
   const [pdfPageVersion, setPdfPageVersion] = useState(0);
   const [pdfDocument, setPdfDocument] = useState<any>(null);
+  const completedPdf = useRef<{ pdf: LocalPlanPdf; length: number } | null>(null);
   const mediaRecoveryRef = useRef({ key: previewCacheKey ?? name, attempts: 0 });
   if (mediaRecoveryRef.current.key !== (previewCacheKey ?? name)) mediaRecoveryRef.current = { key: previewCacheKey ?? name, attempts: 0 };
   const [pageNumber, setPageNumber] = useState(1);
@@ -10419,7 +10438,17 @@ function WebPdfPlan({
           signal.addEventListener('abort', () => { void pdfSession?.destroy()?.catch?.(() => {}); }, { once: true });
           return pdfSession.loadingTask.promise;
         }, { timeoutMs: 20_000, retries: 0 });
-        if (!cancelled) { mediaRecoveryRef.current.attempts = 0; setPdfDocument(pdf); }
+        if (cancelled) return;
+        mediaRecoveryRef.current.attempts = 0;
+        setPdfDocument(pdf);
+        // PDF.js resolves this passive notification only after every range
+        // is local. Never call getData() to complete a partial download.
+        const doc: LocalPlanPdf = pdf;
+        void doc.getDownloadInfo().then(({ length }) => {
+          if (!cancelled && Number.isSafeInteger(length) && length > 0 && length <= MAX_LOCAL_PLAN_BYTES) {
+            completedPdf.current = { pdf: doc, length };
+          }
+        }).catch(() => undefined);
       } catch (pdfError: any) {
         if (cancelled) return;
         console.warn('[web-pdf] plan loading failed', {
@@ -10439,6 +10468,7 @@ function WebPdfPlan({
 
     return () => {
       cancelled = true;
+      completedPdf.current = null;
       pdfPageRef.current = null;
       imageRef.current = null;
       renderTaskRef.current?.cancel?.();
@@ -10900,6 +10930,24 @@ function WebPdfPlan({
     setRetryVersion(value => value + 1);
   }
 
+  // Only the mounted PDF.js reader may supply bytes, never a cached
+  // thumbnail. The analysis reader still verifies access and file identity.
+  async function currentPdf(): Promise<Blob | undefined> {
+    const local = completedPdf.current;
+    const sheet = paintedSheet.current;
+    if (!local || !sheet || !previewCacheKey || error || mediaStatus !== 'ready' || isImage) return;
+    const visible = () => completedPdf.current === local && paintedSheet.current === sheet &&
+      sheet.key === previewCacheKey && sheet.page === pageNumber && sheet.source === pdfPageRef.current &&
+      sheet.canvas === canvasRef.current && sheet.canvas.isConnected && sheet.canvas.dataset.visible === 'true';
+    if (!visible()) return;
+    try {
+      const bytes = await local.pdf.getData();
+      if (!visible() || bytes.byteLength !== local.length || !(bytes.buffer instanceof ArrayBuffer)) return;
+      const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      return new Blob([view], { type: 'application/pdf' });
+    } catch { return; } // A disposed worker falls back to the authorized file.
+  }
+
   // Capture the bare sheet on demand. Annotations and pins are separate
   // overlays, and the reader loads its own authorized pins from /file.
   function currentPage(page: number): string | undefined {
@@ -10969,7 +11017,8 @@ function WebPdfPlan({
             </div>
           )}
           <PageAction task="plan" compact projectId={planContext.projectId}
-            context={{ choice: planContext.id, page: pageNumber, label: name, currentPage }} />
+            context={{ choice: planContext.id, page: pageNumber, label: name, currentPage,
+              currentPdf: !isImage && renderReady ? currentPdf : undefined }} />
           <button type="button" disabled={!zoomReady} onClick={activatePdfFit} aria-label={t('plans.fit')}>
             <span className={styles.webPdfToolbarIcon} aria-hidden="true">↔</span>
             <span className={styles.webPdfToolbarLabel}>{t('plans.fit')}</span>
@@ -12349,7 +12398,7 @@ function PlansView({
               <div className={styles.planCanvas} data-prw-plan-canvas data-file-type={selectedPlan.file_type}>
                 {['pdf', 'image'].includes(selectedPlan.file_type) && (selectedPlanResolvedUri || activeCachedPlanPreview) ? (
                   <WebPdfPlan
-                    key={JSON.stringify([authUserId, selectedPlanPreviewKey])}
+                    key={JSON.stringify([authUserId, getChantierId(selectedPlan), selectedPlanPreviewKey])}
                     planContext={{ id: selectedPlan.id, projectId: getChantierId(selectedPlan) }}
                     isImage={selectedPlan.file_type === 'image'}
                     uri={selectedPlanResolvedUri}

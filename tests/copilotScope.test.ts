@@ -143,6 +143,7 @@ describe('Copilot site authority', () => {
     const scope = await pending;
     expect(user.from.mock.calls.filter(([table]) => table === 'site_plans')).toHaveLength(1);
     expect(mocks.sign).toHaveBeenCalledTimes(1);
+    expect(mocks.sign).toHaveBeenCalledWith(auth,[plan.uri],180,{id:plan.id,assetId:input.assetId});
     rows.site_plans = [];
     await expect(resolveFile(auth,scope,input)).rejects.toMatchObject({code:'FORBIDDEN'});
     await expect(resolveFile(auth,await openScope(auth,input,true),input)).rejects.toMatchObject({code:'FORBIDDEN'});

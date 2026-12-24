@@ -352,7 +352,7 @@ function ActionSheet({ projectId, task, targetId, currentPage, snapshotKey, focu
             <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.close} style={[s.action, { width: 46 }]}
               onPress={closeSheet}><Ionicons name="close" size={22} color={C.primary} /></TouchableOpacity>
           </View>
-          {(task === 'search' || task === 'plan') && <CopilotReader ref={reader} />}
+          {(task === 'search' || (task === 'plan' && isOnline)) && <CopilotReader ref={reader} />}
           {(task === 'summary' && report) || (task === 'chat' && catalog) ? (
             <MobileSummary key={refresh} report={report} projectId={projectId} lang={lang} actions={thread}
               owner={owner} copy={copy} online={isOnline} focus={focus} contextLabel={contextLabel} initialDraft={draftNote}

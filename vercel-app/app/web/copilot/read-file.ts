@@ -1,4 +1,5 @@
 'use client';
+import { beginLocalPlanRead } from './local-plan-read';
 import { prepareReaderWorker } from './reader-worker';
 import { recentPages, pageKey, type RasterNotice } from '../../../../lib/copilot/plan-page-cache';
 import { isPlanCatalog } from '../../../../lib/copilot/catalog';
@@ -280,17 +281,28 @@ export type PlanPreview = PlanPinLayer & {
 // Hold the raw file only while this reader is mounted. A submitted question uses
 // the exact raster shown in the preview and excerpts from that page alone.
 export async function openPlan(input: Input, headers: Record<string,string>, signal: AbortSignal,
-  onCatalog?: (data?: Catalog) => void, owner?:string, onFile?:FileReady) {
+  onCatalog?: (data?: Catalog) => void, owner?:string, onFile?:FileReady, currentPdf?:()=>Promise<Blob|undefined>) {
   void import('pdfjs-dist/legacy/build/pdf.mjs').catch(() => undefined);
-  const {url, assetId, planPins, planPinsPartial, catalog, renderVersion} = await requestFile(input,
-    onCatalog ? {...headers,'X-BuildTrack-Plan-Catalog':'1'} : headers, signal);
+  const initialPage = input.page ?? 1;
+  let local = currentPdf && input.task==='plan' && input.planId && owner && globalThis.crypto?.subtle &&
+    !recentPages.hasSelection(owner,input,initialPage)
+    ? beginLocalPlanRead<{part:FilePart;raster?:PlanRaster},{image:string;count:number}>(
+      currentPdf,contentRevision,async (blob,localSignal,frame) => {
+        let raster:PlanRaster|undefined;
+        const part = await readBlob(blob,{plan:true,question:'',page:initialPage,selectedPageText:true,
+          onImage:(image,count)=>frame({image,count}),onRaster:value=>{raster=value;}},localSignal);
+        return {part,raster};
+      },signal) : undefined;
+  const selected = await requestFile(input,
+    onCatalog ? {...headers,'X-BuildTrack-Plan-Catalog':'1'} : headers, signal).catch(error=>{local?.close();throw error;});
+  const {url, assetId, planPins, planPinsPartial, catalog, renderVersion} = selected;
   signal.throwIfAborted();
   if (onCatalog && input.planId) {
     if (catalog === undefined) onCatalog();
     else if (isPlanCatalog(catalog,input.planId)) onCatalog(catalog);
-    else throw Error('UNAVAILABLE');
+    else { local?.close(); throw Error('UNAVAILABLE'); }
   }
-  if (!assetId || !url.startsWith('https://')) throw Error('INPUT');
+  if (!assetId || !url.startsWith('https://')) { local?.close(); throw Error('INPUT'); }
   onFile?.(assetId,{planPins,planPinsPartial});
   let file:Blob|undefined;
   let version=renderVersion;
@@ -314,26 +326,53 @@ export async function openPlan(input: Input, headers: Record<string,string>, sig
   return async (page: number, signal: AbortSignal, onCount: (count: number) => void,
     onFrame?: (frame:PlanFrame)=>void, networkTrial=false): Promise<PlanPreview> => {
     signal.throwIfAborted();
-    if (!version && owner && input.task==='plan') {
-      file ??= await download(url,signal);
-      version=await contentRevision(file);
-      signal.throwIfAborted();
-    }
-    const key=pageKey(owner,input,assetId,version,page);
-    // Trial results are ephemeral and never share the ordinary page cache.
-    let part=networkTrial ? undefined : recentPages.get(key);
-    if (!part) {
-      const warm = file ? undefined : warmPlanReader();
-      try {
+    const candidate=local;
+    local=undefined;
+    let part: FilePart | undefined;
+    try {
+      if (!version && owner && input.task==='plan') {
         file ??= await download(url,signal);
+        version=await contentRevision(file);
         signal.throwIfAborted();
-        part=await readBlob(file,{networkTrial,raster:networkTrial ? raster : undefined,
-          onRaster:networkTrial ? undefined : value => retainRaster(value,signal),page,question:'',plan:true,selectedPageText:true,onCount,
-          onImage:onFrame ? image=>onFrame({page,image,planPins,planPinsPartial}) : undefined},signal,warm);
-      } finally { warm?.close(); }
-      signal.throwIfAborted();
-      if (!networkTrial) recentPages.put(key,page,part);
-    } else if (part.pageCount) onCount(part.pageCount);
+      }
+      const key=pageKey(owner,input,assetId,version,page);
+      // Trial results are ephemeral and never share the ordinary page cache.
+      part=networkTrial ? undefined : recentPages.get(key);
+      if (part) {
+        if (part.pageCount) onCount(part.pageCount);
+      } else {
+        const useLocal = candidate && page===initialPage && !networkTrial;
+        if (useLocal) {
+          file ??= await download(url,signal);
+          signal.throwIfAborted();
+          const verified = await candidate.use(file,renderVersion ? undefined : version as string|undefined,
+            ({image,count})=>{
+              if (!signal.aborted) {
+                onCount(count);
+                onFrame?.({page,image,planPins,planPinsPartial});
+              }
+            });
+          signal.throwIfAborted();
+          if (verified) {
+            part=verified.part;
+            if (verified.raster) retainRaster(verified.raster,signal);
+          }
+        }
+        candidate?.close();
+        if (!part) {
+          const warm = file ? undefined : warmPlanReader();
+          try {
+            file ??= await download(url,signal);
+            signal.throwIfAborted();
+            part=await readBlob(file,{networkTrial,raster:networkTrial ? raster : undefined,
+              onRaster:networkTrial ? undefined : value => retainRaster(value,signal),page,question:'',plan:true,selectedPageText:true,onCount,
+              onImage:onFrame ? image=>onFrame({page,image,planPins,planPinsPartial}) : undefined},signal,warm);
+          } finally { warm?.close(); }
+        }
+        signal.throwIfAborted();
+        if (!networkTrial) recentPages.put(key,page,part);
+      }
+    } finally { candidate?.close(); }
     const {images,pages,pageCount,analysis}=part;
     const image = images?.[0];
     if (!image || !pageCount) throw Error('INPUT');

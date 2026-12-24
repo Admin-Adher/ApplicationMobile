@@ -74,7 +74,8 @@ export async function resolveFile(auth: AuthenticatedRequest, scope: Scope, inpu
   const plan = input.task === 'plan';
   const fileId = plan ? input.planId : input.documentId;
   check(fileId);
-  const lookup = scope.takePlanRow?.(auth,input) ?? await projectRows(scope,
+  const planRow = scope.takePlanRow?.(auth,input);
+  const lookup = planRow ?? await projectRows(scope,
     plan ? 'site_plans' : 'documents',input.ductScanRef?'id,uri,file_type':plan?planFileFields:'id,uri')
     .eq('id',fileId).maybeSingle();
   check(!lookup.error,'UNAVAILABLE');
@@ -88,8 +89,13 @@ export async function resolveFile(auth: AuthenticatedRequest, scope: Scope, inpu
   // After verifying this plan under RLS, signing and the caller's pins
   // are independent reads. Neither is returned until both checks succeed.
   const withPins = plan && (!input.assetId || includePins) && !input.ductScanRef;
+  // Only a plan row from this request's scoped lookup can suggest which
+  // link to check concurrently. The resolver still performs a fresh RLS read.
+  const prefetched=planRow?.data as unknown as Row | null | undefined;
   const [[file],records] = await Promise.all([
-    resolveAuthorizedMediaRefs(auth,[ref],180),
+    prefetched?.id===fileId
+      ? resolveAuthorizedMediaRefs(auth,[ref],180,{id:fileId,assetId:input.assetId})
+      : resolveAuthorizedMediaRefs(auth,[ref],180),
     withPins ? rows(scope,'reserves','id,title,status,kind,plan_id,plan_number,plan_x,plan_y',fileId) : undefined,
   ]);
   check(file && file.url.startsWith('https://') && (!input.assetId || input.assetId === file.assetId),'FORBIDDEN');

@@ -45,10 +45,12 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
       if (input.task==='plan' && request.headers.get('x-buildtrack-plan-catalog')==='1') {
         const enabled=scope.enabled && modelConfigured();
         const selected=resolveFile(auth,scope,input);
+        let verifiedMenu: Awaited<ReturnType<typeof snapshot>> | undefined;
         const authorizedMenu = snapshot(scope,{
           task:'catalog',catalogFor:'plan',projectId:scope.projectId,lang:input.lang,
         }).then(menu => {
           check(menu.plans.some(p => p.id===input.planId),'FORBIDDEN');
+          verifiedMenu=menu;
           return menu;
         });
         const pickerData=Promise.all([
@@ -60,7 +62,8 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
         });
         // Keep the existing allowance for the project visibility check.
         // Once both the selected asset and menu are verified, only the
-        // optional AI quota remains. The picker can retry that separately.
+        // optional AI quota remains. Never discard an authorized list
+        // solely because quota information is late.
         let finished=false;
         let timer: ReturnType<typeof setTimeout> | undefined;
         let quotaTimer: ReturnType<typeof setTimeout> | undefined;
@@ -78,8 +81,9 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
         check(!request.signal.aborted,'NETWORK');
         // If only the list failed, leave the file usable and let the picker
         // retry by itself. A plan absent from a successful list is stale.
-        if (!extra) return NextResponse.json(file,{headers});
-        const [menu,budget]=extra;
+        const menu=extra?.[0] ?? verifiedMenu;
+        if (!menu) return NextResponse.json(file,{headers});
+        const budget=extra?.[1];
         const picker={...catalog(menu,input.lang),enabled,canCreate:scope.canCreate,
           canExport:scope.canExport,...budget};
         return NextResponse.json({...file,catalog:picker},{headers});

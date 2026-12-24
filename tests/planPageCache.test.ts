@@ -55,6 +55,20 @@ describe('Short-lived derived page cache',()=>{
     cache.clear();
     expect(vi.getTimerCount()).toBe(0);
   });
+  it('skips redundant background work without ever authorizing a stale selection',()=>{
+    vi.useFakeTimers();
+    const cache=createPageCache();
+    cache.put(key(),1,sample);
+    expect(cache.hasSelection('owner',input,1)).toBe(true);
+    expect(cache.hasSelection('other',input,1)).toBe(false);
+    expect(cache.hasSelection('owner',{...input,projectId:'other'},1)).toBe(false);
+    expect(cache.hasSelection('owner',{...input,planId:'other'},1)).toBe(false);
+    expect(cache.hasSelection('owner',{...input,lang:'es'},1)).toBe(false);
+    expect(cache.hasSelection('owner',input,2)).toBe(false);
+    expect(cache.get(key({},'owner','asset','changed'))).toBeUndefined();
+    vi.advanceTimersByTime(120_000);
+    expect(cache.hasSelection('owner',input,1)).toBe(false);
+  });
   it('never promotes an interim frame, foreign text or an oversized raster',()=>{
     const cache=createPageCache();
     cache.put(key(),1,{...sample,analysis:undefined});

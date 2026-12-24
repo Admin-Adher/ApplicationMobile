@@ -29,6 +29,16 @@ export function createPageCache(capacity: 2 | 4 = 2) {
   }
   return {
     clear() { for (const key of pages.keys()) remove(key); },
+    // Only skip redundant speculative work. A hit never returns any data
+    // and access to a page still requires the exact authorized version.
+    hasSelection(owner:string,input:Input,page:number) {
+      const prefix=JSON.stringify([owner,input.projectId,input.planId]).slice(0,-1)+',';
+      const suffix=','+JSON.stringify([page,input.lang]).slice(1);
+      for (const [key,item] of pages) {
+        if (Date.now()<item.until && key.startsWith(prefix) && key.endsWith(suffix)) return true;
+      }
+      return false;
+    },
     get(key:string|undefined) {
       if (!key) return;
       const item=pages.get(key);

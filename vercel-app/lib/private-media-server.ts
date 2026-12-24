@@ -33,20 +33,30 @@ export async function resolveAuthorizedMediaRefs(
   auth: AuthenticatedRequest,
   inputRefs: string[],
   expiresIn = 600,
+  planHint?: { id: string; assetId?: string },
 ): Promise<ResolvedPrivateMedia[]> {
   const refs = Array.from(new Set(
     inputRefs.map(value => String(value ?? '').trim()).filter(Boolean),
   )).slice(0, 100);
   if (refs.length === 0) return [];
 
+  const userClient = createUserScopedClient(auth.token);
+  if (!userClient) throw new Error('Configuration serveur manquante');
+  // The hint only predicts a query, never its result. Check visibility
+  // with the current bearer while the registry resolves the resource link.
+  const planId = refs.length === 1 ? planHint?.id : undefined;
+  const planVisible = planId
+    ? Promise.resolve(userClient.from('site_plans').select('id').in('id', [planId]))
+        .then(({ data, error }) => !error && data?.length === 1 && data[0].id === planId, () => false)
+    : undefined;
   const { data, error } = await auth.supabase.rpc('server_get_media_candidates', {
     p_user_id: auth.authority.userId,
     p_refs: refs,
   });
   if (error) throw error;
   const candidates = Array.isArray(data) ? data : [];
-  const userClient = createUserScopedClient(auth.token);
-  if (!userClient) throw new Error('Configuration serveur manquante');
+  const direct = candidates.length === 1 ? candidates[0] : undefined;
+  const path = refs[0].split('?')[0];
 
   const visibleLinks = new Set<string>();
   const linksByTable = new Map<string, Set<string>>();
@@ -59,6 +69,18 @@ export async function resolveAuthorizedMediaRefs(
     linksByTable.set(table, ids);
   }
   await Promise.all(Array.from(linksByTable.entries()).map(async ([table, ids]) => {
+    // Only the exact, unambiguous link may use the parallel read. Other
+    // assets, indirect links and batches keep the normal per-table check.
+    if (planVisible && table === 'site_plans' && direct?.resource_id === planId
+        && direct.organization_id === auth.authority.organizationId
+        && (direct.status === 'ready' || direct.status === 'legacy')
+        && (!planHint?.assetId || planHint.assetId === direct.asset_id)
+        && (refs[0].startsWith('btmedia://')
+          ? refs[0] === `btmedia://${direct.asset_id}`
+          : path === direct.legacy_url || path.replace(/^\/?(photos|documents)\//i, '') === direct.object_key)) {
+      if (await planVisible) visibleLinks.add(`site_plans:${planId}`);
+      return;
+    }
     const { data: visible, error: visibilityError } = await userClient
       .from(table)
       .select('id')

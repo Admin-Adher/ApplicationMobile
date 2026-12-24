@@ -365,6 +365,7 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
     </div>;
     return <PlanReader key={plan.id} userId={userId} projectId={projectId} lang={lang}
       currentPage={context?.choice === plan.id ? context.currentPage : undefined}
+      currentPdf={context?.choice === plan.id ? context.currentPdf : undefined}
       onAuthorized={() => { if (context?.choice === plan.id) context.onPlanAccess?.(true); }}
       catalog={catalog} form={form} patch={patch} busy={busy} perform={perform} cancel={cancel}
       error={error} setError={setError} onSource={source => { if (!onNavigate(source)) setError('stale'); }}
