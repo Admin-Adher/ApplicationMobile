@@ -19,15 +19,18 @@ export async function openScope(auth: AuthenticatedRequest, input: Input) {
   check(user,'UNAVAILABLE');
   // All site records use caller RLS. Private conversation storage is bound
   // separately to this validated site, organization and authenticated user.
+  // A plan, its reviews and the picker only use the site identity. Avoid
+  // fetching the full building/level tree again on every page and comparison.
+  const planOnly = input.task === 'plan' || (input.task === 'catalog' && input.catalogFor === 'plan');
   const [site, config] = await Promise.all([
-    user.from('chantiers').select('id,name,company_ids,buildings').eq('id',input.projectId)
+    user.from('chantiers').select(planOnly ? 'id,name' : 'id,name,company_ids,buildings').eq('id',input.projectId)
       .eq('organization_id',org).is('deleted_at',null).maybeSingle(),
     admin.from('inspection_projects').select('enabled,ai_enabled').eq('organization_id',org)
       .eq('chantier_id',input.projectId).maybeSingle(),
   ]);
   check(!site.error && !config.error,'UNAVAILABLE');
   check(site.data && config.data?.enabled === true,'FORBIDDEN');
-  return {user, org, site:site.data, projectId:input.projectId, canCreate, canExport,
+  return {user, org, site:site.data as Row, projectId:input.projectId, canCreate, canExport,
     enabled: config.data.ai_enabled === true};
 }
 

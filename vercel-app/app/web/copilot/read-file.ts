@@ -1,4 +1,5 @@
 'use client';
+import { prepareReaderWorker } from './reader-worker';
 import { recentPages, pageKey, type RasterNotice } from '../../../../lib/copilot/plan-page-cache';
 import { isPlanCatalog } from '../../../../lib/copilot/catalog';
 import type { Catalog, Input } from '../../../../lib/copilot/contracts';
@@ -94,9 +95,19 @@ export async function contentRevision(file:Blob):Promise<string|undefined> {
   } catch { return; }
 }
 
+export function warmPlanReader() {
+  return prepareReaderWorker(async () => {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    pdfjs.GlobalWorkerOptions.workerPort = null;
+    pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
+    return new pdfjs.PDFWorker();
+  });
+}
+type WarmReader = ReturnType<typeof warmPlanReader>;
+
 // The original document stays in the client. Only bounded passages and, for
 // scans or plans, one rasterised page are included in the later analysis.
-export async function readSource(url: string, options: { page: number; plan: boolean; question: string; networkTrial?: boolean }, signal?: AbortSignal, onImage?: RasterNotice, onRevision?:(value:string)=>void): Promise<FilePart> {
+export async function readSource(url: string, options: { page: number; plan: boolean; question: string; networkTrial?: boolean }, signal?: AbortSignal, onImage?: RasterNotice, onRevision?:(value:string)=>void, warm?:WarmReader): Promise<FilePart> {
   signal?.throwIfAborted();
   const file=await download(url,signal);
   if (onRevision && options.plan) {
@@ -104,7 +115,7 @@ export async function readSource(url: string, options: { page: number; plan: boo
     signal?.throwIfAborted();
     if (id) onRevision(id);
   }
-  return readBlob(file, {...options,onImage}, signal);
+  return readBlob(file, {...options,onImage}, signal, warm);
 }
 
 // One unannotated raster per open document. Never store trial outputs or
@@ -113,7 +124,7 @@ type PlanRaster = {page:number; image:string; sheet:{pixels:Uint32Array; width:n
 async function readBlob(file: Blob, options: {
   raster?: PlanRaster; onRaster?: (raster: PlanRaster) => void;
   page: number; plan: boolean; question: string; networkTrial?: boolean; selectedPageText?: boolean; onImage?: RasterNotice; onCount?: (count: number) => void;
-}, signal?: AbortSignal): Promise<FilePart> {
+}, signal?: AbortSignal, warm?:WarmReader): Promise<FilePart> {
   const { page, plan, question } = options;
   const bytes = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
   const head = new TextDecoder().decode(bytes,{stream:file.size>bytes.length});
@@ -143,9 +154,13 @@ async function readBlob(file: Blob, options: {
   pdfjs.GlobalWorkerOptions.workerPort = null;
   pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
   signal?.throwIfAborted();
-  const session = createDedicatedPdfLoadingTask(pdfjs, { data: new Uint8Array(await file.arrayBuffer()),
+  const data = new Uint8Array(await file.arrayBuffer());
+  signal?.throwIfAborted();
+  const prepared = await warm?.take();
+  if (signal?.aborted) { prepared?.destroy(); signal.throwIfAborted(); }
+  const session = createDedicatedPdfLoadingTask(pdfjs, { data,
     BinaryDataFactory:LocalPdfData, useWorkerFetch:false,
-    isEvalSupported:false, enableXfa:false, maxImageSize: 64_000_000, canvasMaxAreaInBytes: 16_000_000 });
+    isEvalSupported:false, enableXfa:false, maxImageSize: 64_000_000, canvasMaxAreaInBytes: 16_000_000 }, prepared);
   const close = () => { void session.destroy().catch(() => {}); };
   signal?.addEventListener('abort', close, {once:true});
   try {
@@ -167,18 +182,42 @@ async function readBlob(file: Blob, options: {
         if (text) pages.push({page:index, text:text.slice(0,120000)});
         if (index === page && (plan || text.length < 50)) {
           const base = p.getViewport({scale:1});
+          // Let the PDF worker collect paths while we read pixels and encode
+          // the preview. Keep large files serial to bound peak memory.
+          const readVectors = () => {
+            return Promise.all([
+              p.getOperatorList({annotationMode:0}).catch(()=>undefined),
+              (async()=>{
+                try {
+                  const config=await pdf.getOptionalContentConfig();
+                  const names:Record<string,string>=Object.create(null);
+                  let count=0;
+                  for(const [id,group] of config){
+                    if(++count>8192)return;
+                    if(group?.visible && typeof group.name==='string' && group.name.length<=512)names[id]=group.name;
+                  }
+                  return count?names:undefined;
+                } catch { return undefined; }
+              })(),
+            ]);
+          };
+          let vectors: ReturnType<typeof readVectors> | undefined;
           let sheet: PlanRaster['sheet'];
           if (plan && options.networkTrial && options.raster?.page === page) {
             sheet = options.raster.sheet;
             image = options.raster.image;
           } else {
-            // Avoid GPU readback of dense CAD paths. On pages with printed
-            // rooms keep the prior antialiasing used for wall/pin assignment.
+            // Preserve the existing antialiasing for room geometry and pin placement.
             const symbols=plan ? extractPlan(base,items) : undefined;
             const cpu=!!symbols && !symbols.features.some(f=>f.kind==='room') &&
               (!symbols.lines.length || symbols.lines.filter(row=>isPlanCallout(row[2])).length>=100);
             const {canvas, ctx, scale} = canvasFor(base.width, base.height, cpu);
             await p.render({ canvas, canvasContext:ctx, viewport:p.getViewport({scale}) }).promise;
+            if (plan) {
+              p.cleanup();
+              signal?.throwIfAborted();
+              if (file.size <= 2 * 1024 * 1024) vectors = readVectors();
+            }
             // PDF.js can skip an oversized embedded scan without failing the render.
             const pixels = new Uint32Array(ctx.getImageData(0,0,canvas.width,canvas.height).data.buffer);
             if (!pixels.some(pixel => pixel !== 0xffffffff)) {
@@ -194,27 +233,8 @@ async function readBlob(file: Blob, options: {
             options.onImage(image,pdf.numPages);
           }
           if (plan) {
-            // Operator extraction is optional. Even an unsupported CAD path
-            // must leave the page, its text and visual analysis usable.
-            // Unlabelled CAD drawings may have no text or grid tags.
-            // Release the render cache before requesting their paths.
-            p.cleanup();
             signal?.throwIfAborted();
-            const [ops,layerNames]=await Promise.all([
-              p.getOperatorList({annotationMode:0}).catch(()=>undefined),
-              (async()=>{
-                try {
-                  const config=await pdf.getOptionalContentConfig();
-                  const names:Record<string,string>=Object.create(null);
-                  let count=0;
-                  for(const [id,group] of config){
-                    if(++count>8192)return;
-                    if(group?.visible && typeof group.name==='string' && group.name.length<=512)names[id]=group.name;
-                  }
-                  return count?names:undefined;
-                } catch { return undefined; }
-              })(),
-            ]);
+            const [ops,layerNames]=await (vectors ?? readVectors());
             signal?.throwIfAborted();
             try {
               const analyze = options.networkTrial === true
@@ -261,6 +281,7 @@ export type PlanPreview = PlanPinLayer & {
 // the exact raster shown in the preview and excerpts from that page alone.
 export async function openPlan(input: Input, headers: Record<string,string>, signal: AbortSignal,
   onCatalog?: (data?: Catalog) => void, owner?:string, onFile?:FileReady) {
+  void import('pdfjs-dist/legacy/build/pdf.mjs').catch(() => undefined);
   const {url, assetId, planPins, planPinsPartial, catalog, renderVersion} = await requestFile(input,
     onCatalog ? {...headers,'X-BuildTrack-Plan-Catalog':'1'} : headers, signal);
   signal.throwIfAborted();
@@ -302,11 +323,14 @@ export async function openPlan(input: Input, headers: Record<string,string>, sig
     // Trial results are ephemeral and never share the ordinary page cache.
     let part=networkTrial ? undefined : recentPages.get(key);
     if (!part) {
-      file ??= await download(url,signal);
-      signal.throwIfAborted();
-      part=await readBlob(file,{networkTrial,raster:networkTrial ? raster : undefined,
-        onRaster:networkTrial ? undefined : value => retainRaster(value,signal),page,question:'',plan:true,selectedPageText:true,onCount,
-        onImage:onFrame ? image=>onFrame({page,image,planPins,planPinsPartial}) : undefined},signal);
+      const warm = file ? undefined : warmPlanReader();
+      try {
+        file ??= await download(url,signal);
+        signal.throwIfAborted();
+        part=await readBlob(file,{networkTrial,raster:networkTrial ? raster : undefined,
+          onRaster:networkTrial ? undefined : value => retainRaster(value,signal),page,question:'',plan:true,selectedPageText:true,onCount,
+          onImage:onFrame ? image=>onFrame({page,image,planPins,planPinsPartial}) : undefined},signal,warm);
+      } finally { warm?.close(); }
       signal.throwIfAborted();
       if (!networkTrial) recentPages.put(key,page,part);
     } else if (part.pageCount) onCount(part.pageCount);

@@ -29,6 +29,7 @@ import {
 } from '@/lib/i18n';
 import { createAuthScopedLoadGuard } from '@/lib/auth-load-guard';
 import { publishWhenCurrent, createWorkspaceReadQueue, workspaceTablesForTab, sameWorkspaceAuthority } from '@/lib/progressive-workspace-load';
+import { readWorkspacePages, workspaceReadDeadline } from '@/lib/workspace-pages';
 import { boundedRead, readSupabase } from '@/lib/bounded-read';
 import { supabaseBrowser } from '@/lib/supabase-browser';
 import { canTrackPdfPlan, progressRpc, type ProgressOperation } from '../../../lib/plan-progress/core';
@@ -2836,8 +2837,6 @@ let webSupportOrgId: string | null = (() => {
   }
 })();
 
-const SUPABASE_PAGE_SIZE = 1000;
-
 async function fetchScopedTable<T = any>(
   table: string,
   profile: Profile,
@@ -2849,37 +2848,29 @@ async function fetchScopedTable<T = any>(
     orgId?: string | null;
     onError?: (table: string, message: string) => void;
     signal?: AbortSignal;
+    onProgress?: () => void;
   } = {},
 ): Promise<T[]> {
   try {
-    // Pagination explicite : sans elle, PostgREST tronque silencieusement à 1000 lignes.
-    const rows: T[] = [];
-    const pageSize = options.limit ? Math.min(options.limit, SUPABASE_PAGE_SIZE) : SUPABASE_PAGE_SIZE;
-    for (let from = 0; ; from += pageSize) {
-      const data = await readSupabase<any[]>(signal => {
-        let query = supabaseBrowser.from(table).select('*');
-        if (options.scoped !== false) {
-          if (profile.role === 'super_admin') {
-            const orgId = options.orgId ?? webSupportOrgId;
-            if (!orgId) return Promise.resolve({ data: [], error: null });
-            query = query.eq('organization_id', orgId);
-          } else if (profile.organization_id) {
-            query = query.eq('organization_id', profile.organization_id);
-          }
+    return await readWorkspacePages<any>(table, (signal, from, to) => {
+      let query = supabaseBrowser.from(table).select('*');
+      if (options.scoped !== false) {
+        if (profile.role === 'super_admin') {
+          const orgId = options.orgId ?? webSupportOrgId;
+          if (!orgId) return Promise.resolve({ data: [], error: null });
+          query = query.eq('organization_id', orgId);
+        } else if (profile.organization_id) {
+          query = query.eq('organization_id', profile.organization_id);
         }
-        if (table === 'chantiers' || table === 'site_plans' || table === 'photos') {
-          query = query.is('deleted_at', null);
-        }
-        if (options.order) query = query.order(options.order, { ascending: options.ascending ?? false });
-        query = query.order('id', { ascending: true });
-        query = query.range(from, from + pageSize - 1);
-        return query.abortSignal(signal);
-      }, { signal: options.signal });
-      rows.push(...((data ?? []) as T[]));
-      if (!data || data.length < pageSize) break;
-      if (options.limit && rows.length >= options.limit) break;
-    }
-    return options.limit ? rows.slice(0, options.limit) : rows;
+      }
+      if (table === 'chantiers' || table === 'site_plans' || table === 'photos') {
+        query = query.is('deleted_at', null);
+      }
+      if (options.order) query = query.order(options.order, { ascending: options.ascending ?? false });
+      query = query.order('id', { ascending: true });
+      query = query.range(from, to);
+      return query.abortSignal(signal);
+    }, options);
   } catch (error: any) {
     console.warn(`[web] ${table}`, error);
     options.onError?.(table, error?.message ?? String(error));
@@ -3474,7 +3465,7 @@ function BuildTrackWebWorkspace() {
     else setLoading(true);
     setError('');
     let loadT = t;
-    const deadline = setTimeout(() => loadLease.cancel(), 40_000);
+    const deadline = workspaceReadDeadline(loadLease.cancel);
     setFailedLoadTables([]);
     const failedTables: string[] = [];
     const onError = (table: string) => {
@@ -3623,7 +3614,7 @@ function BuildTrackWebWorkspace() {
         const reportError = (name: string) => { failed = true; onError(name); };
         const rows = !enabled ? [] : table === 'profiles'
           ? await fetchOrgUsers(reportError, loadLease.signal)
-          : await fetchScopedTable(table, loadedProfile, { ...options, onError: reportError, signal: loadLease.signal });
+          : await fetchScopedTable(table, loadedProfile, { ...options, onError: reportError, signal: loadLease.signal, onProgress: deadline.progress });
         if (failed) {
           const previous = workspaceSnapshotRef.current;
           return sameWorkspaceAuthority(previous.profile, loadedProfile) ? previous.data[key] : [];
@@ -3773,7 +3764,7 @@ function BuildTrackWebWorkspace() {
         setError(err?.message ?? loadT('login.loadError'));
       }
     } finally {
-      clearTimeout(deadline);
+      deadline.stop();
       if (loadLease.isCurrent()) {
         readQueueRef.current = null;
         setLoading(false);

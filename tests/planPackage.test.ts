@@ -88,8 +88,31 @@ describe('Plan file and optional plan picker', () => {
     vi.useFakeTimers();
     services.budget.mockReturnValue(new Promise(() => {}));
     const pending=read();
-    await vi.advanceTimersByTimeAsync(3000);
+    let settled = false;
+    void pending.then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(settled).toBe(true);
     expect(await (await pending).json()).toEqual(file);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('never applies the short quota deadline while menu visibility is pending', async () => {
+    vi.useFakeTimers();
+    services.budget.mockReturnValue(new Promise(() => {}));
+    services.snapshot.mockImplementation(() => new Promise(resolve => {
+      setTimeout(() => resolve({...menu,plans:[]}),400);
+    }));
+    const pending = read();
+    await vi.advanceTimersByTimeAsync(450);
+    expect((await pending).status).toBe(403);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('still returns the full menu when quota has arrived before a slow file', async () => {
+    vi.useFakeTimers();
+    services.sign.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(file),900)));
+    services.budget.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve({remaining:0,limit:10}),600)));
+    const pending = read();
+    await vi.advanceTimersByTimeAsync(950);
+    expect(await (await pending).json()).toMatchObject({...file,catalog:{remaining:0,limit:10}});
     expect(vi.getTimerCount()).toBe(0);
   });
 });

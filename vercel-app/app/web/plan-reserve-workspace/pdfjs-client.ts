@@ -30,8 +30,8 @@ class LocalPdfData {
   }
 }
 
-export function createDedicatedPdfLoadingTask(pdfjs: any, source: Record<string, unknown>) {
-  const worker = new pdfjs.PDFWorker();
+export function createDedicatedPdfLoadingTask(pdfjs: any, source: Record<string, unknown>, prepared?: import('pdfjs-dist/legacy/build/pdf.mjs').PDFWorker) {
+  const worker = prepared ?? new pdfjs.PDFWorker();
   const loadingTask = pdfjs.getDocument({
     BinaryDataFactory: LocalPdfData, useWorkerFetch: false,
     ...source, worker,
