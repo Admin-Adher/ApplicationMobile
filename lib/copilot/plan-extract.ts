@@ -1,3 +1,5 @@
+import { withoutFurniture } from './plan-fragments';
+import { sharedWorkspaces } from './plan-shared';
 import { adjacentInteriors } from './plan-infill';
 import { localTexture } from './plan-learning';
 import { detectInteriors } from './plan-interiors';
@@ -433,6 +435,26 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
       size+=cost;
       result.zones??=[];
       (result.interiors??=[]).push(area);
+    }
+    try {
+      // Preserve the original registration geometry and texture. Mark
+      // uncertain fragments only while there is room in the old payload.
+      if(result.interiors){
+        const keep=new Set(withoutFurniture(raster,features,result.interiors));
+        for(const area of result.interiors)if(!keep.has(area)&&size+16<=219900){
+          area.fragment=true;
+          size+=16;
+        }
+      }
+      for(const area of sharedWorkspaces(raster,features)){
+        const cost=bytes(area)+1;
+        if(size+cost>219900)continue;
+        size+=cost;
+        result.zones??=[];
+        (result.interiors??=[]).push(area);
+      }
+    } catch {
+      // Keep ordinary printed features usable if this optional pass fails.
     }
   }
   if (partial || !labels.length) result.partial=true;

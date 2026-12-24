@@ -155,6 +155,8 @@ const labels = {
   close: ['Fermer', 'Close', 'Cerrar'],
   retry: ['Réessayer', 'Try again', 'Reintentar'],
   stop: ['Arrêter', 'Stop', 'Detener'],
+  loadingFile: ['Ouverture du plan…', 'Opening plan…', 'Abriendo plano…'],
+  readingFile: ['Lecture de la page et des cloisons…', 'Reading page and partitions…', 'Leyendo la página y los tabiques…'],
   loading: ['Chargement du chantier…', 'Loading site…', 'Cargando la obra…'],
   pending: ['Analyse en cours…', 'Analyzing…', 'Analizando…'],
   available: ['neurones restants', 'neurons left', 'neuronas disponibles'],

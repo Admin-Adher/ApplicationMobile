@@ -186,6 +186,7 @@ export interface PdfPlanViewerHandle {
   zoomOut(): void;
   resetView(): void;
   captureImageDataUrl(): Promise<string | null>;
+  currentSheetImage?(id:string,uri:string): string | undefined;
 }
 
 function cloudPath(x1: number, y1: number, x2: number, y2: number): string {
@@ -1302,6 +1303,9 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   const { isOnline } = useNetwork();
   const WebView = require('react-native-webview').default;
   const webViewRef = useRef<any>(null);
+  // Unlike the plan-list thumbnail, only a capture emitted by this
+  // mounted viewer for this revision may be reused by its reader.
+  const currentCapture = useRef<{key:string;image:string} | null>(null);
   const captureResolveRef = useRef<((url: string | null) => void) | null>(null);
   const fallbackKey = `${planId}:${planUri}`;
   const activeFallbackKeyRef = useRef(fallbackKey);
@@ -1601,6 +1605,11 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
     zoomIn:    () => inject('window.zoomIn && window.zoomIn();'),
     zoomOut:   () => inject('window.zoomOut && window.zoomOut();'),
     resetView: () => inject('window.resetView && window.resetView();'),
+    currentSheetImage: (id:string,uri:string) => {
+      const shot=currentCapture.current;
+      if(id===planId && uri===planUri && page===1 && pageCount===1 &&
+          activeFallbackKeyRef.current===fallbackKey && shot?.key===fallbackKey) return shot.image;
+    },
     captureImageDataUrl: () => new Promise<string | null>((resolve) => {
       captureResolveRef.current = resolve;
       inject('window.captureCanvas && window.captureCanvas();');
@@ -1611,7 +1620,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
         }
       }, 8000);
     }),
-  }), [inject]);
+  }), [inject, fallbackKey, planId, planUri, page, pageCount]);
 
   const injectToolState = useCallback(() => {
     const safeMode = canAnnotate ? mode : 'view';
@@ -1735,6 +1744,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
           canClear: canAnnotate && msg.canClear,
         });
       } else if (msg.type === 'pageCount') {
+        currentCapture.current=null;
         setPageCount(msg.count);
         setPage(1);
       } else if (msg.type === 'pageChange') {
@@ -1747,6 +1757,8 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
         onReady?.();
       } else if (msg.type === 'canvasCapture') {
         if (msg.dataUrl) {
+          if(activeFallbackKeyRef.current===fallbackKey && msg.dataUrl.startsWith('data:image/jpeg;base64,/9j/'))
+            currentCapture.current={key:fallbackKey,image:msg.dataUrl};
           rememberPlanPreview(planId, msg.dataUrl);
           setPreviewDataUrl(msg.dataUrl);
         }

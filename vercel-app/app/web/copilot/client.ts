@@ -17,11 +17,12 @@ async function authHeaders(userId: string) {
   };
 }
 
-export async function loadPlanDocument(userId: string, input: Input, signal: AbortSignal) {
+export async function loadPlanDocument(userId: string, input: Input, signal: AbortSignal,
+  onCatalog?: (data?: Catalog) => void) {
   const headers = await authHeaders(userId);
   const { openPlan } = await import('./read-file');
   signal.throwIfAborted();
-  return openPlan(input, headers, signal);
+  return openPlan(input, headers, signal, onCatalog);
 }
 
 export async function callCopilot<T extends Result | Catalog | ConversationReply | DuctCandidates>(

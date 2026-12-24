@@ -140,6 +140,9 @@ export function mobileCopy(lang: Lang) {
     unavailableSource: t('Élément non disponible. Vérifiez la synchronisation du chantier.','Item not available. Check site sync.','Elemento no disponible. Compruebe la sincronización de la obra.'),
     pageQuestion: t('Question sur la page','Question about the page','Pregunta sobre la página'),
     plan: {
+      current: t('Aperçu du plan ouvert. Synchronisation en cours…', 'Showing the open plan. Syncing…', 'Vista del plano abierto. Sincronizando…'),
+      slow: t('Le serveur met du temps à répondre. Vous pouvez continuer à consulter cet aperçu.', 'The server is taking longer. You can keep viewing this preview.', 'El servidor tarda en responder. Puede seguir viendo la vista previa.'),
+      syncFailed: t('Aperçu local disponible. La synchronisation du plan a échoué.', 'Local preview available. Plan sync failed.', 'Vista previa local disponible. No se pudo sincronizar el plano.'),
       preview: t('Ouverture du plan…', 'Opening plan…', 'Abriendo plano…'),
       next: t('Autre question…', 'Another question…', 'Otra pregunta…'),
       notice: t('Page, question et réserves accessibles traitées par Cloudflare à l’envoi.', 'Cloudflare processes the page, question and accessible issues when sent.', 'Cloudflare procesa la página, la pregunta y las incidencias accesibles al enviar.'),

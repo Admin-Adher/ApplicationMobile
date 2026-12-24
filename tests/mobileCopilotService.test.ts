@@ -126,6 +126,43 @@ describe('Mobile plan intelligence', () => {
   const change = { version: 3, review: { action: 'confirm' as const,
     feature: { id: 'item', kind: 'room' as const, label: 'Séjour', x: 25, y: 30 } } };
 
+  it('does not cut off a slow plan picker at the ordinary catalogue timeout', async () => {
+    vi.useFakeTimers();
+    const post = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', post);
+    const controller = new AbortController();
+    const result = expect(callCopilot('owner', {task:'catalog',catalogFor:'plan',projectId:'s',lang:'fr'},
+      controller)).rejects.toThrow('TIMEOUT');
+    await vi.advanceTimersByTimeAsync(45000);
+    expect(controller.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(80000);
+    await result;
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('accepts a slow signed file without leaking its picker into the page or replaying the request', async () => {
+    vi.useFakeTimers();
+    const picker = {project:'s',enabled:false,canCreate:false,canExport:false,plans:[{id:'sheet',label:'Plan'}],
+      reserves:[],companies:[],documents:[],visits:[]};
+    const receive = vi.fn();
+    const controller = new AbortController();
+    const result = previewPlanPage('owner', scope, controller, async (request, _headers, signal, layer, send) => {
+      await new Promise(resolve => setTimeout(resolve, 55000));
+      expect(signal?.aborted).toBe(false);
+      send?.(picker);
+      layer?.({planPins:[]});
+      return {...request,assetId:'revision',pageCount:2,images:['data:image/jpeg;base64,/9j/']};
+    },receive);
+    await vi.advanceTimersByTimeAsync(55000);
+    const page = await result;
+    expect(receive).toHaveBeenCalledWith(picker);
+    expect(receive).toHaveBeenCalledTimes(1);
+    expect(page).not.toHaveProperty('catalog');
+    expect(page.layer).toEqual({planPins:[]});
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('keeps extracted data with the selected page without sending it on preview', async () => {
     const post = vi.fn();
     vi.stubGlobal('fetch', post);

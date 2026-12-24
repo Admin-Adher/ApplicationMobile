@@ -4,7 +4,7 @@ import { ActivityIndicator, Alert, Keyboard, ScrollView, StyleSheet, Text, Touch
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { C } from '../../constants/colors';
-import type { Choice, Lang, PlanPin, Result, Source } from '../../lib/copilot/contracts';
+import type { Catalog, Choice, Lang, PlanPin, Result, Source } from '../../lib/copilot/contracts';
 import { pinsForPage, pinLabels } from '../../lib/copilot/planPinView';
 import type { Form } from '../../lib/copilot/mobileModel';
 import { callCopilot, previewPlanPage } from '../../lib/copilot/mobileService';
@@ -22,6 +22,9 @@ type Props = {
   reader: React.RefObject<ReaderHandle | null>; actions: React.Ref<ThreadActions>;
   onChange(patch: Partial<Form>): void; onClose(): void; onSource(source: Source): void;
   loadingCatalog?: boolean; retryCatalog?: () => void;
+  currentPage?: () => {image:string;planPins:PlanPin[]} | undefined;
+  onCatalog?: (data?:Catalog) => void;
+  onAuthorized?(): void;
   onDenied(code: string): void; onRemaining(remaining: number): void;
 };
 type Preview = Awaited<ReturnType<typeof previewPlanPage>>;
@@ -99,6 +102,12 @@ export function MobilePlan(props: Props) {
   const planId = form.choice, page = Number(form.page);
   const { width, fontScale } = useWindowDimensions();
   const [rendered, setRendered] = useState<Preview>();
+  const [local, setLocal] = useState<{image:string;planPins:PlanPin[]}>();
+  const [slow, setSlow] = useState(false);
+  const localSource = useRef(props.currentPage);
+  const onCatalog = useRef(props.onCatalog);
+  localSource.current = props.currentPage;
+  onCatalog.current = props.onCatalog;
   const [ready, setReady] = useState(false);
   const [readError, setReadError] = useState('');
   const [reload, retry] = useState(0);
@@ -121,7 +130,15 @@ export function MobilePlan(props: Props) {
   const denied = useRef(props.onDenied);
   denied.current = props.onDenied;
   const preview = rendered?.planId === planId && rendered.page === page ? rendered : undefined;
-  const layer = useMemo(() => pinsForPage(preview?.layer, page, count), [preview, page, count]);
+  // A mounted first sheet is display-only. Never put its raster or pins in
+  // rendered, sourceRef, a model request, an export or a saved correction.
+  const fallback = !preview && page === 1 ? local : undefined;
+  // Once denied, retries must obtain both a real page and a fresh picker
+  // before this sheet can be shown locally again.
+  useEffect(() => {
+    if (preview && !props.loadingCatalog && !props.retryCatalog) props.onAuthorized?.();
+  }, [preview, props.loadingCatalog, props.retryCatalog, props.onAuthorized]);
+  const layer = useMemo(() => pinsForPage(preview?.layer ?? fallback, page, count), [preview, fallback, page, count]);
   const pins = useMemo(() => pinLabels(lang), [lang]);
   const current = layer.items.find(pin => pin.number === selected);
   const sourceRef = useRef(preview);
@@ -143,12 +160,23 @@ export function MobilePlan(props: Props) {
     setReadError('');
     setReady(false);
     setRendered(undefined);
-    previewPlanPage(owner, { projectId, planId, page, lang }, controller, reader.current?.prepare).then(data => {
-      if (!controller.signal.aborted) {
+    setSlow(false);
+    const shot = page === 1 ? localSource.current?.() : undefined;
+    setLocal(shot?.image.startsWith('data:image/jpeg;base64,/9j/') ? shot : undefined);
+    const delay = setTimeout(() => { if (live) setSlow(true); }, 8000);
+    const receive = onCatalog.current;
+    previewPlanPage(owner, { projectId, planId, page, lang }, controller, reader.current?.prepare,
+      receive ? value => { if (live && !controller.signal.aborted) receive(value); } : undefined,
+    ).then(data => {
+      clearTimeout(delay);
+      if (live && !controller.signal.aborted) {
+        setLocal(undefined);
+        setSelected(undefined);
         setCount(data.pageCount);
         setRendered(data);
       }
     }, reason => {
+      clearTimeout(delay);
       if (!live) return;
       const code = reason instanceof Error ? reason.message : 'NETWORK';
       if (code === 'SESSION' || code === 'FORBIDDEN') denied.current(code);
@@ -156,6 +184,7 @@ export function MobilePlan(props: Props) {
     });
     return () => {
       active.current = false;
+      clearTimeout(delay);
       live = false;
       controller.abort();
       request.current?.abort();
@@ -259,13 +288,18 @@ export function MobilePlan(props: Props) {
     setFailure('');
     onChange({ page: String(next), planAnswer: undefined });
   }} />;
-  const drawing = readError ? <View style={p.status}>
+  function retryRead() {
+    if (props.retryCatalog) props.retryCatalog();
+    retry(n => n + 1);
+  }
+  const image = preview?.images[0] ?? fallback?.image;
+  const drawing = readError && !fallback ? <View style={p.status}>
     <Text style={s.warning} accessibilityRole="alert">{online ? readError : copy.offline}</Text>
     <View style={s.wrap}>
-      <Action title={copy.retry} onPress={() => retry(n => n + 1)} icon="reload" disabled={!online} />
+      <Action title={copy.retry} onPress={retryRead} icon="reload" disabled={!online} />
       {(count > 1 || page > 1) && <Action title={copy.plan.select} onPress={select} icon="documents-outline" />}
     </View>
-  </View> : preview ? <PlanDrawing key={page + '-' + (expanded || '')} uri={preview.images[0]} page={page}
+  </View> : image ? <PlanDrawing key={page + '-' + (fallback ? 'local' : 'remote') + (expanded || '')} uri={image} page={page}
     layer={layer} labels={pins} hidden={hidden} current={current} focusPin={focusPin}
     closePin={() => setSelected(undefined)} toggle={() => { setSelected(undefined); setHidden(!hidden); }}
     list={() => { Keyboard.dismiss(); setChoosingPin(true); }} canAsk={!blocked}
@@ -273,7 +307,11 @@ export function MobilePlan(props: Props) {
     count={count} marker={expanded === 'marker' && evidence ? evidence : answer?.result.marker}
     label={expanded === 'marker' && evidence ? evidence.label : answer?.question === copy.plan.entry ? copy.plan.entrance : copy.marker}
     copy={copy} expanded={expanded} select={select} locked={locked} expand={() => expand(expanded ? undefined : 'page')}
-    onLoad={() => setReady(true)} onError={() => { setExpanded(undefined); setReadError(copy.errors.INPUT); }} />
+    onLoad={() => { if (preview) setReady(true); }} onError={() => {
+      setExpanded(undefined);
+      if (fallback) setLocal(undefined);
+      else setReadError(copy.errors.INPUT);
+    }} />
     : <View style={p.status}>
       <ActivityIndicator color={C.primary} />
       <Text style={s.sub} accessibilityLiveRegion="polite">{copy.plan.preview}</Text>
@@ -286,13 +324,17 @@ export function MobilePlan(props: Props) {
       {split && <View style={{ width: '44%' }}>{drawing}</View>}
       <ScrollView ref={scroll} style={[s.grow, { minHeight: 0 }]} keyboardShouldPersistTaps="handled"
         contentContainerStyle={[s.centered, p.content]}>
-        {!split && <View style={readError ? { minHeight: 135 } : { height: previewHeight }}>{drawing}</View>}
+        {!split && <View style={readError && !fallback ? { minHeight: 135 } : { height: previewHeight }}>{drawing}</View>}
         <View style={[p.card, short && p.short]}>
           {!!preview && !readError && !sending && <Action title={planLabels(lang).explore} icon="layers-outline"
             disabled={locked || !ready} onPress={() => { Keyboard.dismiss(); setExploring(true); }} />}
           {!!failure && <Text accessibilityRole="alert" style={s.warning}>{failure}</Text>}
-          {!!unavailable && <Text style={s.warning}>{unavailable}</Text>}
-          {props.retryCatalog && <Action title={copy.retry} onPress={props.retryCatalog} icon="reload" />}
+          {!!fallback && <Text accessibilityLiveRegion="polite" style={readError ? s.warning : s.sub}>
+            {readError ? copy.plan.syncFailed : slow ? copy.plan.slow : copy.plan.current}
+          </Text>}
+          {fallback && !!readError && <Action title={copy.retry} onPress={retryRead} icon="reload" disabled={!online} />}
+          {!!preview && !readError && !!unavailable && <Text style={s.warning}>{unavailable}</Text>}
+          {!!preview && !readError && props.retryCatalog && <Action title={copy.retry} onPress={props.retryCatalog} icon="reload" />}
           {sending ? <View style={p.status}>
             <ActivityIndicator color={C.primary} />
             <Text style={s.strong} accessibilityLiveRegion="polite">{copy.wait}</Text>

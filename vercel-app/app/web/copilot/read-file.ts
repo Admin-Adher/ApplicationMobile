@@ -1,5 +1,6 @@
 'use client';
-import type { Input } from '../../../../lib/copilot/contracts';
+import { isPlanCatalog } from '../../../../lib/copilot/catalog';
+import type { Catalog, Input } from '../../../../lib/copilot/contracts';
 import { extractPlan } from '../../../../lib/copilot/plan-extract';
 import { forQuestion, type PlanAnalysis } from '../../../../lib/copilot/plan-intelligence';
 import type { PlanPinLayer } from '../../../../lib/copilot/planPinView';
@@ -36,7 +37,7 @@ export async function requestFile(input: Input, headers: Record<string, string>,
   const result = await res.json().catch(() => null);
   if (!res.ok) throw Error(result?.code || 'UNAVAILABLE');
   if (typeof result?.url !== 'string' || typeof result.assetId !== 'string' || !result.assetId) throw Error('UNAVAILABLE');
-  return result as { url: string; assetId: string } & PlanPinLayer;
+  return result as { url: string; assetId: string; catalog?:unknown } & PlanPinLayer;
 }
 
 async function download(url: string, signal?: AbortSignal) {
@@ -193,8 +194,16 @@ export type PlanPreview = PlanPinLayer & {
 
 // Hold the file only while this reader is mounted. A submitted question uses
 // the exact raster shown in the preview and excerpts from that page alone.
-export async function openPlan(input: Input, headers: Record<string,string>, signal: AbortSignal) {
-  const {url, assetId, planPins, planPinsPartial} = await requestFile(input, headers, signal);
+export async function openPlan(input: Input, headers: Record<string,string>, signal: AbortSignal,
+  onCatalog?: (data?: Catalog) => void) {
+  const {url, assetId, planPins, planPinsPartial, catalog} = await requestFile(input,
+    onCatalog ? {...headers,'X-BuildTrack-Plan-Catalog':'1'} : headers, signal);
+  signal.throwIfAborted();
+  if (onCatalog && input.planId) {
+    if (catalog === undefined) onCatalog();
+    else if (isPlanCatalog(catalog,input.planId)) onCatalog(catalog);
+    else throw Error('UNAVAILABLE');
+  }
   if (!assetId) throw Error('INPUT');
   const file = await download(url, signal);
   return async (page: number, signal: AbortSignal, onCount: (count: number) => void): Promise<PlanPreview> => {
