@@ -1,8 +1,9 @@
+import {flexAxis,serviceGeometry} from './plan-service-geometry';
 import type { PlanFeature, Point } from './plan-intelligence';
 
-type Stroke = {a:Point;b:Point;layer:string;label:string};
+type Stroke = {strip?:boolean;a:Point;b:Point;layer:string;label:string};
 type Size = {width:number;height:number};
-export type Run = {layer:string;kind:'network';label:string;polygon:Point[]}&Point;
+export type Run = {derived?:boolean;layer:string;kind:'network';label:string;polygon:Point[]}&Point;
 const valid=(p:Point)=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
 const fixed=(x:number)=>Math.round(x*1e5)/1e5;
 const vertex=(p:Point)=>fixed(p.x)+','+fixed(p.y);
@@ -30,11 +31,20 @@ export function technicalRuns(view:Size,strokes:Stroke[]):Run[]{
   const layers=new Map<string,Stroke[]>();
   for(const s of strokes.slice(0,20000)){
     if(!s.layer||!s.label||!valid(s.a)||!valid(s.b)||len(s.a,s.b)<.008)continue;
-    const key=JSON.stringify([s.layer,s.label]);
+    const key=JSON.stringify([s.layer,s.label,!!s.strip]);
     if(!layers.has(key))layers.set(key,[]);
     layers.get(key)!.push(s);
   }
-  for(const lines of layers.values()){
+  for(const group of layers.values()){
+    const {lines,paths}=group[0].strip?{lines:group,paths:[]}:serviceGeometry(group,sx,sy);
+    function emit(route:Point[],derived:boolean){
+      for(let offset=0;offset<route.length-1;offset+=127){
+        const polygon=route.slice(offset,offset+128).map(p=>({x:fixed(p.x),y:fixed(p.y)}));
+        const mid=Math.floor(polygon.length/2),a=polygon[mid-1],b=polygon[mid];
+        runs.push({...(derived?{derived:true}:{}),layer:group[0].layer,kind:'network',label:group[0].label,x:fixed((a.x+b.x)/2),y:fixed((a.y+b.y)/2),polygon});
+      }
+    }
+    for(const path of paths)emit(path,true);
     const points:Point[]=[],seen=new Set<string>();
     for(const {a,b} of lines){
       const id=[vertex(a),vertex(b)].sort().join('/');
@@ -83,12 +93,11 @@ export function technicalRuns(view:Size,strokes:Stroke[]):Run[]{
         if(!connected(i^1))break;
         i=next[i^1];
       }
-      if(total<.65||len(route[0],route[route.length-1])<.07)continue;
-      for(let offset=0;offset<route.length-1;offset+=127){
-        const polygon=route.slice(offset,offset+128).map(p=>({x:fixed(p.x),y:fixed(p.y)}));
-        const mid=Math.floor(polygon.length/2),a=polygon[mid-1],b=polygon[mid];
-        runs.push({layer:lines[0].layer,kind:'network',label:lines[0].label,x:fixed((a.x+b.x)/2),y:fixed((a.y+b.y)/2),polygon});
-      }
+      // A verified filled strip has its own aspect ratio constraint.
+      const minimum=group[0].strip ? .18 : group[0].label==='Eau sanitaire' ? .3 : .65;
+      if(total<minimum||len(route[0],route[route.length-1])<.07)continue;
+      const flex=group[0].label==='Gaine de ventilation'&&flexAxis(route,sx,sy);
+      emit(flex||route,!!flex);
     }
   }
   return runs;

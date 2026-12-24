@@ -1,3 +1,4 @@
+import {alignCaps,isDuctCap,redPipe,sprinklerPipeLayers,stripAxes} from './plan-service-geometry';
 import { compose, type Operators } from './plan-extract-vector';
 import { compactLoop, outline, technicalContacts, type Outline } from './plan-technical-contacts';
 
@@ -5,8 +6,8 @@ type Point={x:number;y:number};
 type View={width:number;height:number;transform:number[]};
 type Names=Record<string,string>;
 type Device=Point&{kind:'equipment';label:string};
-type Stroke={a:Point;b:Point;layer:string;label:string};
-type Layer={id:string;label:string;network:boolean;only?:string};
+type Stroke={a:Point;b:Point;layer:string;label:string;strip?:boolean};
+type Layer={mixed?:boolean;id:string;label:string;network:boolean;only?:string};
 type Box=Outline&{x:number;y:number;u:number;v:number;lines:number;arcs:number;up:number;down:number};
 type Group={spec:Layer;boxes:Box[]};
 type Raster={width:number;height:number;pixels:Uint32Array};
@@ -19,7 +20,7 @@ function service(id:string,name:string):Layer|undefined{
   const n=name.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().split(/\||\$\d+\$/).pop()!.trim().replace(/[ _]+/g,'-');
   if(/(?:^|-)(?:ANNO|DIMS?|TAG[S]?|SYMB|IDEN|TEXT|HIDL|HDLN|HATCH|REF|DEMO|LEGD|LEGEND[A-Z]*|LEYENDA[S]?|TTLB|NOTE[S]?|DETAIL|DETL|SCHEM|ABND|AXIS|GRID|LABEL[S]?)(?:-|$)/.test(n))return;
   const item=(label:string,network=false)=>({id,label,network});
-  if(/^(?:F-SPRN-(?:STD|HEADS?|EQPM)|SPRINKLER-HEADS?|ROCIADORES|SPRINKLERS)$/.test(n))return item('Sprinkler');
+  if(/^(?:F-SPRN-(?:STD|HEADS?|EQPM)|SPRINKLER-HEADS?|ROCIADORES|SPRINKLERS|SPRNKS)$/.test(n))return item('Sprinkler');
   if(/^(?:FIRE-ALARM-(?:DEVICES|EQPM)|E-FIRE-ALRM|ALARME-INCENDIE|F-ALRM-DEVC)$/.test(n))return item('Alarme incendie');
   if(/^(?:SMOKE-DETECTORS?|DETECTEURS?-DE-FUMEE|F-SMOK-DETC)$/.test(n))return item('Détecteur de fumée');
   if(/^(?:A-CLNG-LITE|E-LITE-(?:FIXT|EQPM)|LUMINAIRES?|LUMINARIAS|LIGHTING-FIXTURES)$/.test(n))return item('Luminaire');
@@ -31,10 +32,24 @@ function service(id:string,name:string):Layer|undefined{
   if(/^(?:E-EQP[MT]|E-POWR-EQP[MT]|ELECTRICAL-EQUIPMENT)$/.test(n))return item('Équipement électrique');
   if(/^(?:P-(?:CWTR-|HWTR-)?VALV|VANNES|VALVES|VALVULAS)$/.test(n))return {...item('Vanne'),
     only:n==='P-CWTR-VALV'?'Eau froide':n==='P-HWTR-VALV'?'Eau chaude':undefined};
-  if(/^(?:M-(?:HVAC-)?DUCT(?:-(?:SUPP|RETN|EXHS|SA|RA|EA|OA))?|HVAC-DUCTS?|GAINES-VENTILATION|DUCTOS-VENTILACION)$/.test(n))return item('Gaine de ventilation',true);
-  if(/^(?:P-(?:CWTR|DCW|CW)(?:-PIPE)?|EAU-FROIDE|AGUA-FRIA|COLD-WATER)$/.test(n))return item('Eau froide',true);
-  if(/^(?:P-(?:HWTR|DHW|HW)(?:-PIPE)?|EAU-CHAUDE|AGUA-CALIENTE|HOT-WATER)$/.test(n))return item('Eau chaude',true);
-  if(/^(?:P-(?:SANR|SAN)(?:-PIPE)?|EAUX-USEES|AGUAS-RESIDUALES|SANITARY-DRAINAGE)$/.test(n))return item('Évacuation sanitaire',true);
+  // Some exporters put the phase before the system, others after it.
+  // Strip it for classification only. The original OCG still owns the line.
+  const key=n.replace(/-(?:NEW|EXISTING|EXIST|EXST|N|E)$/,'')
+    .replace(/^(M|F|FP|P)-(?:NEW|EXISTING|EXIST|EXST)-/,'$1-');
+  if(/^(?:M-(?:HVAC-)?(?:DUCTS?(?:-STD)?(?:-(?:SUPP|SUPPLY|RETN|RETURN|EXHS|EXHAUST|OUTSIDE|SA|RA|EA|OA|FLEX))?|(?:SUPP|SUPPLY|RETN|RETURN|EXHS|EXHAUST|SA|RA|EA|OA)-DUCT|FLEX-(?:SUPPLY|RETURN))|HVAC-DUCTS?|DUCTWORK|(?:CVC-)?GAINES?-(?:VENTILATION|SOUFFLAGE|REPRISE|EXTRACTION|AIR-NEUF)|DUCTOS?-(?:VENTILACION|RETORNO|EXTRACCION))$/.test(key))
+    return item('Gaine de ventilation',true);
+  // A domestic piping layer may contain both feeds even when its
+  // name suggests a temperature. Keep the indication deliberately broad.
+  if(/^P-DOMW-(?:[HC]PIP|PIPING|PIPE)$/.test(key))return item('Eau sanitaire',true);
+  const water=key.replace(/^P-(?:DOMW|WATR|WATER|WS|PIPING|PIPE|PLBG|PLMB-SERV-WTR)-/,'P-');
+  if(/^(?:P-(?:CWTR|DCW|CW|COLD|COLD-WATER|EFS?)(?:-PIPE)?|D?CW-PIPE|(?:PLB-|PLOMBERIE-)?EFS|EAU-FROIDE|AGUA-FRIA|(?:DOMESTIC-)?COLD-WATER)$/.test(water))
+    return item('Eau froide',true);
+  if(/^(?:P-(?:HWTR|DHW|HW|HOT|HOT-WATER|ECS)(?:-PIPE)?|D?HW-PIPE|(?:PLB-|PLOMBERIE-)?ECS|EAU-CHAUDE|AGUA-CALIENTE|(?:DOMESTIC-)?HOT-WATER)$/.test(water))
+    return item('Eau chaude',true);
+  if(/^(?:P-(?:D?HWR|RECS)(?:-PIPE)?|(?:PLB-|PLOMBERIE-)?RECS|BOUCLAGE-ECS|HOT-WATER-RETURN)$/.test(water))
+    return item('Bouclage ECS',true);
+  if(/^(?:P-(?:PIPING-)?(?:SANR|SANT|SAN|WASTE|SEWER)(?:-PIPE|-ABOVE|-BELOW|-UNDG)?|(?:PLB-|PLOMBERIE-)EU|EAUX-USEES|AGUAS-RESIDUALES|SANITARY-DRAINAGE)$/.test(key))
+    return item('Évacuation sanitaire',true);
   if(/^(?:P-STRM(?:-PIPE)?|EAUX-PLUVIALES|AGUAS-PLUVIALES)$/.test(n))return item('Eaux pluviales',true);
   if(/^(?:P-(?:GAS|NGAS)(?:-PIPE)?|GAZ-NATUREL|GAS-NATURAL|NATURAL-GAS)$/.test(n))return item('Gaz',true);
   if(/^(?:[ET]-DATA-(?:WIRE|CABL)|T-CABL-DATA|VDI-CABLES|RESEAU-VDI|DATA-CABLES|CABLEADO-DE-DATOS)$/.test(n))return item('Réseau VDI',true);
@@ -42,7 +57,8 @@ function service(id:string,name:string):Layer|undefined{
   if(/^(?:M-(?:CHWS|CHWR)(?:-PIPE)?|EAU-GLACEE-(?:ALLER|RETOUR)|CHILLED-WATER)$/.test(n))return item('Eau glacée',true);
   if(/^(?:M-(?:REFR|REFG)(?:-PIPE)?|FLUIDE-FRIGORIGENE|REFRIGERANT-PIPE)$/.test(n))return item('Fluide frigorigène',true);
   if(/^(?:P-COMP-AIR|AIR-COMPRIME|COMPRESSED-AIR)$/.test(n))return item('Air comprimé',true);
-  if(/^(?:F-SPRN-PIPE|FIRE-PIPE|RESEAU-INCENDIE|RED-CONTRA-INCENDIO)$/.test(n))return item('Réseau incendie',true);
+  if(/^(?:(?:F|FP)-(?:SPRN|SPRK|SPKL|SPRINKLER|WET|DRY|FIRE)-(?:PIPE|PIPING|MAIN|BRANCH)|SPRKVIEW|(?:FP|FF|FIRE|SPRINKLER|FIRE-PROTECTION)-(?:PIPE|PIPING)|RESEAU-(?:INCENDIE|SPRINKLERS?|RIA)|RED-(?:CONTRA-INCENDIO|DE-ROCIADORES))$/.test(key))
+    return item('Réseau incendie',true);
   if(/^(?:[ET]-(?:POWR-)?(?:CTRY|CABL-TRAY)|CABLE-TRAY|CHEMIN-DE-CABLES|BANDEJA-DE-CABLES)$/.test(n))return item('Chemin de câbles',true);
   if(/^(?:E-(?:POWR|LITE)-(?:WIRE|CIRC|COND)|ELECTRICAL-CONDUIT)$/.test(n))return item('Circuit électrique',true);
 }
@@ -214,14 +230,16 @@ function moduleLinks(notes:Point[],unit:number){
 
 export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sheet?:Raster,lines:Line[]=[]){
   const equipment:Device[]=[],strokes:Stroke[]=[];
+  const strips:(Stroke&{width:number})[]=[];
   const pct=(p:Point)=>({x:Math.round(p.x*100000/view.width)/1000,y:Math.round(p.y*100000/view.height)/1000});
   const contacts=technicalContacts(view,pct,sheet);
   const result={equipment,strokes,junctions:contacts.junctions,ports:contacts.ports};
   const {width,height}=view,unit=Math.min(width,height);
   if(!ops||!layerNames||!(unit>0)||!Number.isFinite(width+height))return result;
   const layers=new Map<string,Group>();
+  const mixed=sprinklerPipeLayers(Object.values(layerNames).filter(n=>typeof n==='string'&&n.length<=512));
   for(const [id,name]of Object.entries(layerNames)){
-    const spec=service(id,name);
+    const spec=mixed.has(name)?{id,network:true,label:'Réseau incendie',mixed:true}:service(id,name);
     if(spec)layers.set(id,{spec,boxes:[]});
   }
   const {fnArray,argsArray}=ops;
@@ -263,6 +281,7 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
   }
   function parse(path:ArrayLike<number>,group:Group,solid:boolean){
     const {spec,boxes}=group;
+    if(spec.mixed&&path.length>15)return;
     if(spec.label==='A-TTLB-BORD'){
       links?.collect(path,point,valid);
       return;
@@ -304,7 +323,7 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
           }
         }
         if(spec.network&&op===1&&valid(a)&&valid(p)&&strokes.length<6000&&
-          Math.hypot(a.x-p.x,a.y-p.y)>unit*.0004){
+          Math.hypot(a.x-p.x,a.y-p.y)>unit*.0004&&(!spec.mixed||redPipe(a,p,width,height,sheet))){
           strokes.push({a:pct(a),b:pct(p),label:spec.label,layer:spec.id});
         }
         a=p;
@@ -355,7 +374,17 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
       if(!(paint>=20&&paint<28)||!Array.isArray(paths))continue;
       // Fill-only and fill+stroke disks have no network edges. Composite
       // paths can have holes and must not imply a junction.
+      if(layer.spec.mixed&&paint>=22)continue;
       if(layer.spec.network&&paint>=22){
+        if(paths.length===1&&paths[0]?.length&&fill&&alpha>=.95&&
+          ['Gaine de ventilation','Réseau incendie','Eau sanitaire','Eau froide','Eau chaude','Bouclage ECS','Évacuation sanitaire'].includes(layer.spec.label)){
+          const axes=stripAxes(paths[0],point,valid,unit);
+          if(axes.length){
+            if((budget-=paths[0].length)<0)return {equipment:[],strokes:[],ports:[],junctions:[]};
+            for(const axis of axes)if(strips.length<6000)strips.push({...axis,layer:layer.spec.id,label:layer.spec.label});
+            continue;
+          }
+        }
         if(paths.length===1&&paths[0]?.length&&alpha>0)
           contacts.dot(paths[0],point,layer.spec,fill&&alpha>=.95,valid);
         // A two-point cable may be painted with a fill and a stroke together.
@@ -390,6 +419,16 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
     const p=pct(middle(box));
     if(p.x<=1||p.y<=1||p.x>=99||p.y>=99||!visible(box)||equipment.length>=500)continue;
     if(!equipment.some(o=>distance(p,o)<.15))equipment.push({...p,label:'Module de capteurs',kind:'equipment'});
+  }
+  if(strips.length){
+    const retained=strokes.filter(s=>!isDuctCap(s,strips,width,height));
+    strokes.length=0;
+    for(const s of retained)strokes.push(s);
+    alignCaps(strips,unit);
+  }
+  for(const {a,b,label,layer} of strips){
+    if(strokes.length>=6000)break;
+    strokes.push({a:pct(a),b:pct(b),label,layer,strip:true});
   }
   contacts.resolve(strokes);
   return result;
