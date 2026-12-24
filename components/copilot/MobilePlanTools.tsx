@@ -1,3 +1,4 @@
+import { technicalHint } from '../../lib/copilot/plan-technical-network';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Image, Keyboard, ScrollView, Text, TextInput, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -369,6 +370,7 @@ export function MobilePlanTools(props: Props) {
       </> : selected && <>
         <Text style={s.heading} selectable>{selected.label}</Text>
         <Text style={s.sub}>{description(selected)}</Text>
+        {technicalHint(selected,lang) && <Text style={s.sub}>{technicalHint(selected,lang)}</Text>}
         {ends?.length===2 && <>
           <Text style={s.sub}>{labels.endHint}</Text>
           <View style={s.wrap}>

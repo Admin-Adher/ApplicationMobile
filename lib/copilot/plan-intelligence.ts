@@ -1,3 +1,4 @@
+import { matchesTechnicalLabel } from './plan-technical-labels';
 import { analogy } from './plan-analogy';
 import { roomCategory, learnedName, recognizeRoom, type RoomExample, type LocalTexture } from './plan-learning';
 import type { PlanPin, Lang } from './contracts';
@@ -644,5 +645,5 @@ export function roomTranslation(f:PlanFeature,lang:Lang){
 export function matchesPlanFeature(f:PlanFeature,lang:Lang,query:string){
   const words=fold(query).replace(/\bdormitorios?\b/g,'habitacion').replace(/\bchambres\b/g,'chambre').split(' ');
   const key=fold(f.label+' '+roomTranslation(f,lang));
-  return words.every(w=>key.includes(w));
+  return words.every(w=>key.includes(w))||matchesTechnicalLabel(f,query);
 }
