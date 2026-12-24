@@ -16,9 +16,26 @@ export function configurePdfJsWorker(pdfjs: any, workerSrc = LOCAL_PDF_WORKER_SR
   return pdfjs;
 }
 
+// Scanned CAD layers may use JBIG2 or JPEG 2000. Resolve the hashed
+// assets locally instead of attempting a missing generic WASM directory.
+class LocalPdfData {
+  async fetch({kind,filename}:{kind:string;filename:string}) {
+    const url = kind !== 'wasmUrl' ? undefined :
+      filename === 'jbig2.wasm' ? new URL('pdfjs-dist/wasm/jbig2.wasm', import.meta.url) :
+      filename === 'openjpeg.wasm' ? new URL('pdfjs-dist/wasm/openjpeg.wasm', import.meta.url) : undefined;
+    if (!url) throw Error('Unsupported PDF asset');
+    const response = await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'});
+    if (!response.ok) throw Error('UNAVAILABLE');
+    return new Uint8Array(await response.arrayBuffer());
+  }
+}
+
 export function createDedicatedPdfLoadingTask(pdfjs: any, source: Record<string, unknown>) {
   const worker = new pdfjs.PDFWorker();
-  const loadingTask = pdfjs.getDocument({ ...source, worker });
+  const loadingTask = pdfjs.getDocument({
+    BinaryDataFactory: LocalPdfData, useWorkerFetch: false,
+    ...source, worker,
+  });
   let destroyPromise: Promise<void> | null = null;
 
   return {

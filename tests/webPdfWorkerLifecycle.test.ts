@@ -76,3 +76,36 @@ describe('BuildTrack web PDF worker lifecycle', () => {
     expect(workers[1].destroyed).toBe(true);
   });
 });
+
+describe('local decoders for scanned plans', () => {
+  it('only requests bundled decoder binaries and preserves an explicit reader factory', async () => {
+    const getDocument = vi.fn((_options: Record<string, unknown>) => ({}));
+    const pdfjs = { PDFWorker: class {}, getDocument };
+    const custom = class {};
+    createDedicatedPdfLoadingTask(pdfjs, { url: '/drawing.pdf' });
+    createDedicatedPdfLoadingTask(pdfjs, { url: '/reader.pdf', BinaryDataFactory: custom });
+    expect(getDocument.mock.calls[1][0].BinaryDataFactory).toBe(custom);
+    const opts = getDocument.mock.calls[0][0];
+    expect(opts.useWorkerFetch).toBe(false);
+    const Decoder = opts.BinaryDataFactory as new () => {
+      fetch(input: { kind: string; filename: string }): Promise<Uint8Array>;
+    };
+    const loader = new Decoder();
+    const request = vi.fn(async (_url: URL, _init: RequestInit) => new Response(new Uint8Array([5, 6])));
+    vi.stubGlobal('fetch', request);
+    try {
+      await expect(loader.fetch({ kind: 'wasmUrl', filename: '../another.wasm' })).rejects.toThrow();
+      await expect(loader.fetch({ kind: 'other', filename: 'jbig2.wasm' })).rejects.toThrow();
+      expect(request).not.toHaveBeenCalled();
+      for (const filename of ['jbig2.wasm', 'openjpeg.wasm']) {
+        await expect(loader.fetch({ kind: 'wasmUrl', filename })).resolves.toEqual(new Uint8Array([5, 6]));
+      }
+      expect(request).toHaveBeenCalledTimes(2);
+      for (const [, init] of request.mock.calls) {
+        expect(init).toMatchObject({ credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error' });
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

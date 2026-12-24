@@ -89,6 +89,21 @@ describe('native PDF plan WebView boundary', () => {
     expect(parseNativePdfPlanBridgeMessage('{"type":"unknown"}')).toBeNull();
   });
 
+  it('accepts a content-keyed PDF background only for the first page at the measured size', () => {
+    const key = 'a'.repeat(64) + ':1:720x540';
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAAA';
+    const read = (msg: unknown) => parseNativePdfPlanBridgeMessage(JSON.stringify(msg));
+    expect(read({type:'rasterLookup', key})).toEqual({type:'rasterLookup', key});
+    expect(read({type:'rasterSave', key, png})).toEqual({type:'rasterSave', key, png});
+    for (const bad of [key.replace(':1:', ':2:'), 'url', key + 'script', key.replace('720', '0')]) {
+      expect(read({type:'rasterLookup', key:bad})).toBeNull();
+      expect(read({type:'rasterSave', key:bad, png})).toBeNull();
+    }
+    for (const bad of [null, 'https://example.test/', png + '</script>', png + 'a'.repeat(1_600_032)]) {
+      expect(read({type:'rasterSave', key, png:bad})).toBeNull();
+    }
+  });
+
   it('accepts only bounded, integral page change notifications', () => {
     expect(parseNativePdfPlanBridgeMessage('{"type":"pageChange","page":3}')).toEqual({
       type: 'pageChange',

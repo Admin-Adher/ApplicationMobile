@@ -241,10 +241,15 @@ function createReserveWithPhotosRpcArgs(source: Record<string, any>, reserve: Re
 }
 
 export function useReserves() {
-  const { user } = useAuth();
+  const { user, isSessionValidationPending } = useAuth();
   const userId = user?.id;
   const { isOnline, enqueueOperation, queue, queueLoaded } = useNetwork();
   const queryClient = useQueryClient();
+  const previewOwner = useRef<typeof user | null>(null);
+  useEffect(() => {
+    previewOwner.current = queueLoaded && !isSessionValidationPending ? user : null;
+    return () => { previewOwner.current = null; };
+  }, [user, queueLoaded, isSessionValidationPending]);
   const isOnlineRef = useRef(isOnline);
   useEffect(() => { isOnlineRef.current = isOnline; }, [isOnline]);
   const queueRef = useRef(queue);
@@ -285,29 +290,40 @@ export function useReserves() {
 
   useEffect(() => {
     if (!userId || !queueLoaded) return;
+    const old = queryClient.getQueryData<Reserve[]>(queryKeys.reserves());
+    if (!old?.length) return;
     const pendingPhotoIds = pendingReservePhotoIds(queue);
     let changed = false;
-    queryClient.setQueryData<Reserve[]>(queryKeys.reserves(), old => {
-      if (!old?.length) return old;
-      const next = old.map(reserve => {
-        if (pendingPhotoIds.has(reserve.id)) return reserve;
-        const cleaned = stripOrphanedLocalPhotoRefs(reserve);
-        if (cleaned !== reserve) changed = true;
-        return cleaned;
-      });
-      return changed ? next : old;
+    const next = old.map(reserve => {
+      if (pendingPhotoIds.has(reserve.id)) return reserve;
+      const cleaned = stripOrphanedLocalPhotoRefs(reserve);
+      if (cleaned !== reserve) changed = true;
+      return cleaned;
     });
+    // Even an identical setQueryData would refresh timestamps and trigger persistence.
     if (changed) {
-      writeCache(RESERVES_CACHE_KEY, queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [], userId);
+      queryClient.setQueryData<Reserve[]>(queryKeys.reserves(), next);
+      writeCache(RESERVES_CACHE_KEY, next, userId);
     }
   }, [queue, queueLoaded, queryClient, userId]);
 
   const query = useQuery({
     queryKey: queryKeys.reserves(),
-    queryFn: async (): Promise<Reserve[]> => {
+    queryFn: async ({ signal }): Promise<Reserve[]> => {
       // Read manual AsyncStorage cache first so offline-created reserves can be displayed instantly.
       // This cache is written synchronously on every mutation (add, update, delete)
       // so it is always the ground truth for locally-known state.
+      const pendingQuery = queryClient.getQueryCache().find({ queryKey: queryKeys.reserves(), exact: true });
+      let baseline = pendingQuery?.state.data;
+      // A local edit (including deleting the last reserve) can finish before
+      // any awaited read. Keep that whole newer list and retry after the edit.
+      const newerRows = (): Reserve[] | undefined => {
+        if (!pendingQuery || pendingQuery.state.data === baseline ||
+            !Array.isArray(pendingQuery.state.data) ||
+            queryClient.getQueryCache().find({ queryKey: queryKeys.reserves(), exact: true }) !== pendingQuery) return;
+        scheduleServerRetry();
+        return pendingQuery.state.data as Reserve[];
+      };
       let cached = await readCache<Reserve>(RESERVES_CACHE_KEY, userId);
 
       // Use the RQ in-memory cache ONLY as a fallback when the manual cache is
@@ -321,20 +337,32 @@ export function useReserves() {
 
       // No backend (mock mode)
       if (!isSupabaseConfigured) {
-        return cached ?? [];
+        return newerRows() ?? cached ?? [];
       }
 
       // Don't fetch with a missing/expired JWT — Supabase returns [] under
       // RLS, which would silently overwrite the local cache.
       if (!(await isSupabaseSessionValid())) {
         scheduleServerRetry();
-        return cached ?? [];
+        return newerRows() ?? cached ?? [];
       }
 
       // Don't fetch until the offline queue has been hydrated. Otherwise an
       // empty fetch (RLS denied, network blip) combined with an empty queue
       // would wipe the local cache before the queue is loaded.
-      if (!queueLoaded) return cached ?? [];
+      // Hydration can finish while the same in-flight query is waiting for
+      // storage or authentication. Honour it only for the same valid owner.
+      const hydrated = !!user && previewOwner.current === user;
+      if (!queueLoaded && !hydrated) return newerRows() ?? cached ?? [];
+
+      // Prime only an empty query for this mounted, validated session.
+      // Keep the network fetch running and do not mark the snapshot as fresh.
+      if (!signal.aborted && userId && user === previewOwner.current && user?.role !== 'magasinier'
+          && cached?.length && pendingQuery && pendingQuery.state.fetchStatus === 'fetching'
+          && queryClient.getQueryCache().find({ queryKey: queryKeys.reserves(), exact: true }) === pendingQuery
+          && queryClient.getQueryData(queryKeys.reserves()) === undefined) {
+        baseline = queryClient.setQueryData<Reserve[]>(queryKeys.reserves(), cached, { updatedAt: 0 });
+      }
 
       // Try online fetch; merge with cache to keep local-only (offline-created) items.
       try {
@@ -346,6 +374,12 @@ export function useReserves() {
           }
           return await q.range(from, to);
         });
+        // A cancelled or replaced query no longer owns this disk snapshot.
+        if (signal.aborted || queryClient.getQueryCache().find({
+          queryKey: queryKeys.reserves(), exact: true,
+        }) !== pendingQuery) return cached ?? [];
+        const currentRows = newerRows();
+        if (currentRows) return currentRows;
         const currentQueue = queueRef.current ?? [];
         const pendingDeletePayloads = pendingReserveDeletionPayloads(currentQueue);
         const fresh = ((data ?? []).map(toReserve) as Reserve[])
@@ -361,16 +395,17 @@ export function useReserves() {
           });
         const pendingIds = pendingIdsForTable(currentQueue, 'reserves');
         const merged = syncPendingPlanNumbers(
-          mergeWithCache<Reserve>(fresh, cached, pendingIds, { queueLoaded }), fresh, pendingIds,
+          mergeWithCache<Reserve>(fresh, cached, pendingIds, { queueLoaded: queueLoaded || hydrated }), fresh, pendingIds,
         );
         await writeCache(RESERVES_CACHE_KEY, merged, userId);
         clearServerRetry();
-        return merged;
+        return newerRows() ?? merged;
       } catch (err) {
+        if (signal.aborted) return cached ?? [];
         // If fetch fails (offline), fall back to cache.
         console.warn(`[useReserves] fetch failed, using cache`, err);
         scheduleServerRetry();
-        return cached ?? [];
+        return newerRows() ?? cached ?? [];
       }
     },
     enabled: !!user && user.role !== 'magasinier',

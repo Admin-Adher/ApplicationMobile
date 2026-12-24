@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useImperativeHandle, forwardRef, useMemo } from 'react';
 import {
   Alert, View, Text, TouchableOpacity, StyleSheet, Platform,
-  ActivityIndicator, ScrollView, Image,
+  ActivityIndicator, ScrollView,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTranslation } from 'react-i18next';
@@ -14,7 +14,7 @@ import { ensurePlanCached, getCachedPlanUri, getPlanUriForDisplay } from '@/lib/
 import { isResolvablePlanUri, planWebViewBaseUrl } from '@/lib/planDisplay';
 import { getLoadedBundledPdfJsSources, loadBundledPdfJsSources } from '@/lib/pdfjsAsset';
 import { getReservePinColor } from '@/lib/planPinColor';
-import { isManagedMediaRef, resolveMediaRef } from '@/lib/media';
+import { currentMediaCacheUserId, isManagedMediaRef, resolveMediaRef } from '@/lib/media';
 import { useNetwork } from '@/context/NetworkContext';
 import { filterPlanDrawingsByPage, sanitizePlanDrawings } from '@/lib/plan-annotations/model';
 import {
@@ -50,61 +50,25 @@ function strokeWidthAccessibilityKey(value: number): string {
   return 'pdfPlanViewer.widths.thick';
 }
 
-const PLAN_DATA_URL_CACHE_LIMIT = 5;
-const PLAN_PREVIEW_CACHE_LIMIT = 8;
-const PLAN_DATA_URL_CACHE_MAX_BYTES = 20 * 1024 * 1024;
-const PLAN_RESOLVED_URI_CACHE_MAX_CHARS = Math.ceil(PLAN_DATA_URL_CACHE_MAX_BYTES * 1.4);
-const planDataUrlCache = new Map<string, string>();
-const planPreviewCache = new Map<string, string>();
-const resolvedPlanUriCache = new Map<string, { resolvedUri: string; fromCache: boolean }>();
-
-function rememberPlanDataUrl(uri: string, dataUrl: string) {
-  planDataUrlCache.delete(uri);
-  planDataUrlCache.set(uri, dataUrl);
-  while (planDataUrlCache.size > PLAN_DATA_URL_CACHE_LIMIT) {
-    const oldest = planDataUrlCache.keys().next().value;
-    if (!oldest) break;
-    planDataUrlCache.delete(oldest);
+// Reuse only the bare PDF raster, never pins, annotations, credentials or URLs.
+// Every open still resolves access and verifies the bytes before a cache hit.
+const pageRasters = new Map<string, { key: string; png: string }>();
+let rasterOwner: string | null = null;
+function ownsRasters(owner: string | null): boolean {
+  const active = currentMediaCacheUserId();
+  if (active !== rasterOwner) {
+    pageRasters.clear();
+    rasterOwner = active;
   }
+  return !!active && active === owner;
 }
-
-function rememberResolvedPlanUri(planUri: string, resolvedUri: string, fromCache: boolean) {
-  if (!planUri || (!resolvedUri.startsWith('data:') && !resolvedUri.startsWith('file://'))) return;
-  if (resolvedUri.startsWith('data:') && resolvedUri.length > PLAN_RESOLVED_URI_CACHE_MAX_CHARS) return;
-  resolvedPlanUriCache.delete(planUri);
-  resolvedPlanUriCache.set(planUri, { resolvedUri, fromCache });
-  while (resolvedPlanUriCache.size > PLAN_DATA_URL_CACHE_LIMIT) {
-    const oldest = resolvedPlanUriCache.keys().next().value;
-    if (!oldest) break;
-    resolvedPlanUriCache.delete(oldest);
+function rememberRaster(id: string, key: string, png: string) {
+  pageRasters.delete(id);
+  pageRasters.set(id, {key, png});
+  if (pageRasters.size > 6) {
+    const oldest = pageRasters.keys().next().value;
+    if (oldest !== undefined) pageRasters.delete(oldest);
   }
-}
-
-function getRememberedResolvedPlanUri(planUri: string) {
-  const cached = resolvedPlanUriCache.get(planUri);
-  if (!cached) return null;
-  resolvedPlanUriCache.delete(planUri);
-  resolvedPlanUriCache.set(planUri, cached);
-  return cached;
-}
-
-function rememberPlanPreview(planId: string, dataUrl: string | null | undefined) {
-  if (!planId || !dataUrl) return;
-  planPreviewCache.delete(planId);
-  planPreviewCache.set(planId, dataUrl);
-  while (planPreviewCache.size > PLAN_PREVIEW_CACHE_LIMIT) {
-    const oldest = planPreviewCache.keys().next().value;
-    if (!oldest) break;
-    planPreviewCache.delete(oldest);
-  }
-}
-
-function getRememberedPlanPreview(planId: string) {
-  const cached = planPreviewCache.get(planId);
-  if (!cached) return null;
-  planPreviewCache.delete(planId);
-  planPreviewCache.set(planId, cached);
-  return cached;
 }
 
 function canUseDirectLocalUri(uri: string): boolean {
@@ -292,6 +256,7 @@ function buildMobileHtml(
   copy: PdfPlanViewerCopy,
   pdfJsSource: string | null = null,
   pdfJsWorkerSource: string | null = null,
+  mightReuseRaster = false,
 ): string {
   const pinsData = reserves
     .filter(r => r.planX != null && r.planY != null)
@@ -373,6 +338,7 @@ html,body{width:100%;height:100%;overflow:hidden;background:#0F1117;touch-action
 <script>
 (function(){
 var PLAN_URI=${safePlanUri};
+var tryRaster=${mightReuseRaster ? 'true' : 'false'};
 var IS_IMAGE=${isImagePlan ? 'true' : 'false'};
 var draws=${safeAnns};
 var pinsData=${safePins};
@@ -481,7 +447,11 @@ function endInteractionSoon(){
   interactionTimer=setTimeout(function(){setInteracting(false);},160);
 }
 
-function applyTNow(){inner.style.transform='translate3d('+panX+'px,'+panY+'px,0) scale('+zoom+')';applyPinVisualScale();}
+var lastPinZoom=1;
+function applyTNow(){
+  inner.style.transform='translate3d('+panX+'px,'+panY+'px,0) scale('+zoom+')';
+  if(lastPinZoom!==zoom){lastPinZoom=zoom;applyPinVisualScale();}
+}
 
 function applyT(){
   if(transformRaf!==null)return;
@@ -763,8 +733,7 @@ function renderPins(){
 }
 
 function focusPin(id,center){
-  focusedPinId=id||null;
-  renderPins();
+  if(focusedPinId!==(id||null)){focusedPinId=id||null;renderPins();}
   if(!id||!center||!cw||!ch)return;
   var pin=pinsData.find(function(p){return p.id===id;});
   if(!pin)return;
@@ -868,16 +837,82 @@ function loadPdfjs(){
   });
 }
 
-var BASE_FIT_SCALE=1;
-var INITIAL_RENDER_QUALITY=1.35;
-var SHARP_RENDER_QUALITY=2;
+// A second immediate vector replay used to redraw an entire CAD plan a
+// fraction of a second after opening. Render the desired quality once.
+var INITIAL_RENDER_QUALITY=2;
 var MAX_ADAPTIVE_RENDER_QUALITY=4;
 var RENDER_QUALITY=INITIAL_RENDER_QUALITY;
 var rerenderTimer=null;
-var sharpenTimer=null;
 var isRerendering=false;
 var renderRequestId=0;
 var activePageRenderTask=null;
+var pendingRaster=null;
+var digestPromise=null;
+function documentDigest(){
+  if(!digestPromise){
+    digestPromise=pdfDoc.getDownloadInfo().then(function(info){
+      if(!info.length||info.length>24*1024*1024||!window.crypto||!window.crypto.subtle)return null;
+      return pdfDoc.getData().then(function(data){
+        return window.crypto.subtle.digest('SHA-256',data);
+      }).then(function(bytes){
+        return Array.from(new Uint8Array(bytes),function(b){return ('0'+b.toString(16)).slice(-2);}).join('');
+      });
+    }).catch(function(){return null;});
+  }
+  return digestPromise;
+}
+function rasterKey(num,target){
+  return documentDigest().then(function(hash){
+    return hash?hash+':'+num+':'+target.width+'x'+target.height:null;
+  });
+}
+window.receivePdfRaster=function(key,png){
+  if(pendingRaster&&pendingRaster.key===key)pendingRaster.resolve(png);
+};
+function restoreRaster(num,target){
+  if(!tryRaster||num!==1)return Promise.resolve(false);
+  return new Promise(function(resolve){
+    var closed=false;
+    function done(hit){
+      if(closed)return;
+      closed=true;clearTimeout(timer);
+      if(pendingRaster&&pendingRaster.done===done)pendingRaster=null;
+      resolve(hit);
+    }
+    var timer=setTimeout(function(){done(false);},260);
+    rasterKey(num,target).then(function(key){
+      if(closed)return;
+      if(!key){done(false);return;}
+      pendingRaster={key:key,done:done,resolve:function(png){
+        if(!png){done(false);return;}
+        var image=new Image();
+        image.onerror=function(){done(false);};
+        image.onload=function(){
+          if(closed)return;
+          if(image.naturalWidth!==target.width||image.naturalHeight!==target.height){done(false);return;}
+          try{target.getContext('2d',{alpha:false}).drawImage(image,0,0);done(true);}
+          catch(e){done(false);}
+        };
+        image.src=png;
+      }};
+      post({type:'rasterLookup',key:key});
+    }).catch(function(){done(false);});
+  });
+}
+function keepRaster(num,target){
+  if(num!==1||!target.toBlob||target.width*target.height>4500000)return;
+  rasterKey(num,target).then(function(key){
+    if(!key||target!==pdfCanvas)return;
+    target.toBlob(function(blob){
+      if(!blob||blob.size>1200000)return;
+      var reader=new FileReader();
+      reader.onload=function(){
+        if(typeof reader.result==='string')post({type:'rasterSave',key:key,png:reader.result});
+      };
+      reader.readAsDataURL(blob);
+    },'image/png');
+  }).catch(function(){});
+}
 
 function renderPageAtQuality(num,q,resetView){
   var requestId=++renderRequestId;
@@ -897,25 +932,33 @@ function renderPageAtQuality(num,q,resetView){
     var W=window.innerWidth||600;
     var vp1=page.getViewport({scale:1});
     var fitScale=W/vp1.width;
-    BASE_FIT_SCALE=fitScale;
     var renderScale=fitScale*q;
     var vp=page.getViewport({scale:renderScale});
     var cssW=W;
     var cssH=Math.round(vp.height/q);
-    pdfCanvas.width=Math.round(vp.width);
-    pdfCanvas.height=Math.round(vp.height);
-    pdfCanvas.style.width=cssW+'px';
-    pdfCanvas.style.height=cssH+'px';
-    if(resetView){cw=cssW;ch=cssH;setSvgSize();}
-    var ctx=pdfCanvas.getContext('2d',{alpha:false,willReadFrequently:true})||pdfCanvas.getContext('2d');
-    ctx.clearRect(0,0,pdfCanvas.width,pdfCanvas.height);
-    var renderTask=page.render({canvasContext:ctx,viewport:vp});
-    activePageRenderTask=renderTask;
-    return renderTask.promise.then(function(){
+    // Keep the current canvas visible and usable until the next render wins.
+    var target=document.createElement('canvas');
+    target.width=Math.round(vp.width);
+    target.height=Math.round(vp.height);
+    target.style.width=cssW+'px';
+    target.style.height=cssH+'px';
+    return (resetView?restoreRaster(num,target):Promise.resolve(false)).then(function(hit){
+      if(requestId!==renderRequestId)return false;
+      if(hit)return true;
+      var ctx=target.getContext('2d',{alpha:false,willReadFrequently:true})||target.getContext('2d');
+      var renderTask=page.render({canvasContext:ctx,viewport:vp});
+      activePageRenderTask=renderTask;
+      return renderTask.promise.then(function(){return false;});
+    }).then(function(hit){
       if(requestId!==renderRequestId)return false;
       activePageRenderTask=null;
       isRerendering=false;
+      target.id='pdf-canvas';
+      inner.replaceChild(target,pdfCanvas);
+      pdfCanvas=target;
       if(resetView){
+        if(!hit)setTimeout(function(){if(target===pdfCanvas)keepRaster(num,target);},250);
+        cw=cssW;ch=cssH;setSvgSize();
         pageNum=num;
         var contW=window.innerWidth,contH=window.innerHeight;
         zoom=1;
@@ -939,22 +982,9 @@ function renderPageAtQuality(num,q,resetView){
   });
 }
 
-function sharpenPageSoon(){
-  if(IS_IMAGE||!pdfDoc)return;
-  clearTimeout(sharpenTimer);
-  sharpenTimer=setTimeout(function(){
-    if(!pdfDoc||RENDER_QUALITY>=SHARP_RENDER_QUALITY)return;
-    RENDER_QUALITY=SHARP_RENDER_QUALITY;
-    renderPageAtQuality(pageNum,SHARP_RENDER_QUALITY,false);
-  },140);
-}
-
 function renderPage(num){
   RENDER_QUALITY=INITIAL_RENDER_QUALITY;
-  return renderPageAtQuality(num,RENDER_QUALITY,true).then(function(rendered){
-    if(rendered)sharpenPageSoon();
-    return rendered;
-  });
+  return renderPageAtQuality(num,RENDER_QUALITY,true);
 }
 
 function scheduleAdaptiveRerender(){
@@ -962,10 +992,10 @@ function scheduleAdaptiveRerender(){
   clearTimeout(rerenderTimer);
   rerenderTimer=setTimeout(function(){
     if(interactionActive||isPinching||panning){scheduleAdaptiveRerender();return;}
-    var neededQ=Math.min(MAX_ADAPTIVE_RENDER_QUALITY,Math.max(SHARP_RENDER_QUALITY,Math.ceil(zoom*1.1)));
+    var neededQ=Math.min(MAX_ADAPTIVE_RENDER_QUALITY,Math.max(INITIAL_RENDER_QUALITY,Math.ceil(zoom*1.1)));
     if(zoom>1.7&&neededQ>RENDER_QUALITY&&!isRerendering){
       RENDER_QUALITY=neededQ;
-      renderPageAtQuality(pageNum,neededQ,false);
+      renderPageAtQuality(pageNum,neededQ,false).catch(function(){RENDER_QUALITY=INITIAL_RENDER_QUALITY;});
     }
   },700);
 }
@@ -1182,8 +1212,8 @@ function commitText(){
 window.setState=function(s){
   if(!s||typeof s!=='object')return;
   if(s.mode==='view'||s.mode==='annotate'){
-    mode=s.mode==='annotate'&&CAN_ANNOTATE?'annotate':'view';
-    renderGhostPins();renderPins();
+    var nextMode=s.mode==='annotate'&&CAN_ANNOTATE?'annotate':'view';
+    if(mode!==nextMode){mode=nextMode;renderPins();}
   }
   if(['pen','line','arrow','rect','ellipse','text','cloud','highlight'].indexOf(s.tool)>=0)tool=s.tool;
   if(typeof s.color==='string'&&/^#[0-9a-f]{3,8}$/i.test(s.color))color=s.color;
@@ -1200,7 +1230,27 @@ window.setAnnotations=function(anns,force){
   if(incomingSignature===lastLocalAnnotationSignature)hasLocalAnnotationChanges=false;
   renderAnns();postAnnotationState();
 };
-window.updatePins=function(newPins,newGhosts){pinsData=newPins;if(newGhosts)ghostPinsData=newGhosts;renderGhostPins();renderPins();if(focusedPinId)focusPin(focusedPinId,false);};
+function sameMarkers(a,b){
+  if(a.length!==b.length)return false;
+  for(var i=0;i<a.length;i++){
+    var p=a[i],q=b[i];
+    if(p.id!==q.id||p.planX!==q.planX||p.planY!==q.planY||
+      p.num!==q.num||p.size!==q.size||p.color!==q.color)return false;
+  }
+  return true;
+}
+window.updatePins=function(newPins,newGhosts){
+  var changed=!sameMarkers(newPins,pinsData);
+  var ghosts=!!newGhosts&&!sameMarkers(newGhosts,ghostPinsData);
+  if(!changed&&!ghosts)return;
+  var density=getPinDensityScale();
+  // Keep the objects captured by live drag handlers when only the other layer changes.
+  if(changed)pinsData=newPins;
+  if(ghosts)ghostPinsData=newGhosts;
+  if(ghosts)renderGhostPins();
+  if(changed)renderPins();
+  if(density!==getPinDensityScale())applyPinVisualScale();
+};
 window.setFocusedPin=function(id){focusPin(id,true);};
 window.undoAnnotation=function(){
   if(!CAN_ANNOTATE)return;
@@ -1229,7 +1279,7 @@ window.clearAllAnnotations=function(){
 window.clearAll=window.clearAllAnnotations;
 window.goPage=function(n){
   if(n>=1&&n<=pageCount&&pdfDoc&&n!==pageNum){
-    clearTimeout(sharpenTimer);clearTimeout(rerenderTimer);
+    clearTimeout(rerenderTimer);
     renderPage(n).then(function(rendered){if(rendered)postAnnotationState();}).catch(function(){});
   }
 };
@@ -1307,6 +1357,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   // mounted viewer for this revision may be reused by its reader.
   const currentCapture = useRef<{key:string;image:string} | null>(null);
   const captureResolveRef = useRef<((url: string | null) => void) | null>(null);
+  const rasterUser = currentMediaCacheUserId();
   const fallbackKey = `${planId}:${planUri}`;
   const activeFallbackKeyRef = useRef(fallbackKey);
   const remoteFallbackInFlightRef = useRef<string | null>(null);
@@ -1316,19 +1367,17 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
 
   const isLocalUri = planUri.startsWith('file://') || planUri.startsWith('content://');
   const isRemoteUri = isResolvablePlanUri(planUri) || isManagedMediaRef(planUri);
-  const rememberedResolvedUri = (isLocalUri || isRemoteUri) ? getRememberedResolvedPlanUri(planUri) : null;
   const initialPdfJsSources = isImagePlan ? null : getLoadedBundledPdfJsSources();
   const [resolvedUri, setResolvedUri] = useState<string>(
-    rememberedResolvedUri?.resolvedUri ?? ((isLocalUri || isRemoteUri) ? '' : planUri),
+    (isLocalUri || isRemoteUri) ? '' : planUri,
   );
-  const [uriLoading, setUriLoading] = useState((isLocalUri || isRemoteUri) && !rememberedResolvedUri);
+  const [uriLoading, setUriLoading] = useState(isLocalUri || isRemoteUri);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [fromCache, setFromCache] = useState(rememberedResolvedUri?.fromCache ?? false);
+  const [fromCache, setFromCache] = useState(false);
   const [offlineUnavailable, setOfflineUnavailable] = useState(false);
   const [pdfJsSource, setPdfJsSource] = useState<string | null>(isImagePlan ? null : (initialPdfJsSources?.moduleSource ?? ''));
   const [pdfJsWorkerSource, setPdfJsWorkerSource] = useState<string | null>(isImagePlan ? null : (initialPdfJsSources?.workerSource ?? ''));
   const [pdfJsLoading, setPdfJsLoading] = useState(!isImagePlan && !initialPdfJsSources);
-  const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(() => getRememberedPlanPreview(planId));
   const [zoomPct, setZoomPct] = useState(100);
   const mobileCopy = useMemo<PdfPlanViewerCopy>(() => ({
     loadingPlan: t('pdfPlanViewer.loadingPlan'),
@@ -1342,7 +1391,6 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   const MAX_BASE64_SIZE = 25 * 1024 * 1024;
 
   useEffect(() => {
-    setPreviewDataUrl(getRememberedPlanPreview(planId));
     setZoomPct(100);
   }, [planId]);
 
@@ -1387,16 +1435,6 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   useEffect(() => {
     let cancelled = false;
 
-    const remembered = !forcedInlineLocalUri && (isLocalUri || isRemoteUri) ? getRememberedResolvedPlanUri(planUri) : null;
-    if (remembered) {
-      setResolvedUri(remembered.resolvedUri);
-      setUriLoading(false);
-      setLoadError(null);
-      setFromCache(remembered.fromCache);
-      setOfflineUnavailable(false);
-      return () => { cancelled = true; };
-    }
-
     function mimeFor(uri: string): string {
       if (!isImagePlan) return 'application/pdf';
       return uri.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
@@ -1406,15 +1444,8 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
       const info = await FileSystem.getInfoAsync(localUri);
       const size = info.exists && 'size' in info ? (info.size as number) : 0;
       if (size > MAX_BASE64_SIZE) return null;
-      const cached = planDataUrlCache.get(localUri);
-      if (cached) {
-        planDataUrlCache.delete(localUri);
-        planDataUrlCache.set(localUri, cached);
-        return cached;
-      }
       const b64 = await FileSystem.readAsStringAsync(localUri, { encoding: FileSystem.EncodingType.Base64 });
       const dataUrl = `data:${mimeFor(localUri)};base64,${b64}`;
-      if (size <= PLAN_DATA_URL_CACHE_MAX_BYTES) rememberPlanDataUrl(localUri, dataUrl);
       return dataUrl;
     }
 
@@ -1433,7 +1464,6 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
           return;
         }
         if (canUseDirectLocalUri(displayUri) && forcedInlineLocalUri !== displayUri) {
-          rememberResolvedPlanUri(planUri, displayUri, wasCached);
           setResolvedUri(displayUri);
           setFromCache(wasCached);
           setUriLoading(false);
@@ -1444,7 +1474,6 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
         const dataUrl = await inlineFromLocalFile(displayUri);
         if (cancelled) return;
         if (dataUrl) {
-          rememberResolvedPlanUri(planUri, dataUrl, wasCached);
           setResolvedUri(dataUrl);
           setFromCache(wasCached);
           setUriLoading(false);
@@ -1466,7 +1495,6 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
           const cached = await getCachedPlanUri(planUri);
           if (cached) {
             if (canUseDirectLocalUri(cached) && forcedInlineLocalUri !== cached) {
-              rememberResolvedPlanUri(planUri, cached, true);
               setResolvedUri(cached);
               setFromCache(true);
               setUriLoading(false);
@@ -1477,7 +1505,6 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
             const dataUrl = await inlineFromLocalFile(cached);
             if (cancelled) return;
             if (dataUrl) {
-              rememberResolvedPlanUri(planUri, dataUrl, true);
               setResolvedUri(dataUrl);
               setFromCache(true);
               setUriLoading(false);
@@ -1500,7 +1527,6 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
     async function loadLocal(): Promise<void> {
       try {
         if (canUseDirectLocalUri(planUri) && forcedInlineLocalUri !== planUri) {
-          rememberResolvedPlanUri(planUri, planUri, true);
           setResolvedUri(planUri);
           setFromCache(true);
           setUriLoading(false);
@@ -1511,7 +1537,6 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
         const dataUrl = await inlineFromLocalFile(planUri);
         if (cancelled) return;
         if (dataUrl) {
-          rememberResolvedPlanUri(planUri, dataUrl, true);
           setResolvedUri(dataUrl);
           setFromCache(true);
           setUriLoading(false);
@@ -1743,6 +1768,13 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
           canRedo: canAnnotate && msg.canRedo,
           canClear: canAnnotate && msg.canClear,
         });
+      } else if (msg.type === 'rasterLookup') {
+        if (activeFallbackKeyRef.current !== fallbackKey) return;
+        const entry = ownsRasters(rasterUser) ? pageRasters.get(planId) : undefined;
+        const png = entry?.key === msg.key ? entry.png : null;
+        inject(`window.receivePdfRaster && window.receivePdfRaster(${serializeForInlineScript(msg.key)},${serializeForInlineScript(png)});`);
+      } else if (msg.type === 'rasterSave') {
+        if (activeFallbackKeyRef.current === fallbackKey && ownsRasters(rasterUser)) rememberRaster(planId, msg.key, msg.png);
       } else if (msg.type === 'pageCount') {
         currentCapture.current=null;
         setPageCount(msg.count);
@@ -1752,15 +1784,13 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
       } else if (msg.type === 'planReady') {
         injectViewerSnapshot();
         setTimeout(() => {
-          inject('window.captureCanvas && window.captureCanvas(0.45);');
+          if (activeFallbackKeyRef.current === fallbackKey) inject('window.captureCanvas && window.captureCanvas(0.45);');
         }, 120);
         onReady?.();
       } else if (msg.type === 'canvasCapture') {
         if (msg.dataUrl) {
           if(activeFallbackKeyRef.current===fallbackKey && msg.dataUrl.startsWith('data:image/jpeg;base64,/9j/'))
             currentCapture.current={key:fallbackKey,image:msg.dataUrl};
-          rememberPlanPreview(planId, msg.dataUrl);
-          setPreviewDataUrl(msg.dataUrl);
         }
         if (captureResolveRef.current) {
           captureResolveRef.current(msg.dataUrl ?? null);
@@ -1812,13 +1842,13 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
     } catch (error) {
       console.warn('[PdfPlanViewer] Rejected WebView bridge action:', error instanceof Error ? error.message : 'unknown');
     }
-  }, [canAnnotate, canCreate, canMovePins, reserves, onPlanTap, onReserveSelect, onAnnotationsChange, onZoomChange, onPinMove, onPinFocus, onReady, injectViewerSnapshot, injectToolState, injectAnnotations, inject, planId, planUri, resolvedUri, forcedInlineLocalUri, fallbackKey, isRemoteUri, isOnline, t]);
+  }, [canAnnotate, canCreate, canMovePins, reserves, onPlanTap, onReserveSelect, onAnnotationsChange, onZoomChange, onPinMove, onPinFocus, onReady, injectViewerSnapshot, injectToolState, injectAnnotations, inject, planId, planUri, resolvedUri, forcedInlineLocalUri, fallbackKey, isRemoteUri, isOnline, rasterUser, t]);
 
   const html = useMemo(
     () => resolvedUri
-      ? buildMobileHtml(resolvedUri, canonicalAnnotations, reserves, pinNumberMap, canAnnotate, canCreate, canMovePins, pinSize, isImagePlan, ghostReserves, pinSizes, companies, mobileCopy, pdfJsSource, pdfJsWorkerSource)
+      ? buildMobileHtml(resolvedUri, canonicalAnnotations, reserves, pinNumberMap, canAnnotate, canCreate, canMovePins, pinSize, isImagePlan, ghostReserves, pinSizes, companies, mobileCopy, pdfJsSource, pdfJsWorkerSource, !!rasterUser && rasterUser === rasterOwner && pageRasters.has(planId))
       : '',
-    [resolvedUri, canAnnotate, canCreate, canMovePins, pinSize, isImagePlan, pdfJsSource, pdfJsWorkerSource, mobileCopy],
+    [resolvedUri, planId, rasterUser, canAnnotate, canCreate, canMovePins, isImagePlan, pdfJsSource, pdfJsWorkerSource, mobileCopy],
   );
   const webViewBaseUrl = planWebViewBaseUrl(resolvedUri);
   const webViewSource = useMemo(
@@ -1860,13 +1890,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
     <View style={mob.root}>
       {viewerLoading && (
         <View style={mob.previewWrap}>
-          {previewDataUrl ? (
-            <>
-              <Image source={{ uri: previewDataUrl }} style={mob.previewImage} resizeMode="contain" blurRadius={1} />
-              <View style={mob.previewShade} />
-            </>
-          ) : null}
-          <ActivityIndicator size={previewDataUrl ? 'small' : 'large'} color={C.primary} />
+          <ActivityIndicator size="large" color={C.primary} />
           <Text style={{ color: C.textMuted, fontSize: 12 }}>{t('pdfPlanViewer.preparingPlan')}</Text>
         </View>
       )}
@@ -2097,8 +2121,6 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
 const mob = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#0F1117', position: 'relative' as any },
   previewWrap: { ...StyleSheet.absoluteFillObject, zIndex: 2, backgroundColor: '#0F1117', alignItems: 'center', justifyContent: 'center', gap: 10, overflow: 'hidden' as any },
-  previewImage: { ...StyleSheet.absoluteFillObject, width: '100%', height: '100%', opacity: 0.92 },
-  previewShade: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(15,17,23,0.28)' },
   webview: { flex: 1 },
   barWrap: { backgroundColor: C.surface, borderTopWidth: 1, borderTopColor: C.border },
   barRow: { minHeight: 48, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', columnGap: 6, paddingHorizontal: 6 },

@@ -107,7 +107,11 @@ export async function readSource(url: string, options: { page: number; plan: boo
   return readBlob(file, {...options,onImage}, signal);
 }
 
+// One unannotated raster per open document. Never store trial outputs or
+// add pixels to the shared page cache. The operator list is read afresh.
+type PlanRaster = {page:number; image:string; sheet:{pixels:Uint32Array; width:number; height:number}};
 async function readBlob(file: Blob, options: {
+  raster?: PlanRaster; onRaster?: (raster: PlanRaster) => void;
   page: number; plan: boolean; question: string; networkTrial?: boolean; selectedPageText?: boolean; onImage?: RasterNotice; onCount?: (count: number) => void;
 }, signal?: AbortSignal): Promise<FilePart> {
   const { page, plan, question } = options;
@@ -163,22 +167,29 @@ async function readBlob(file: Blob, options: {
         if (text) pages.push({page:index, text:text.slice(0,120000)});
         if (index === page && (plan || text.length < 50)) {
           const base = p.getViewport({scale:1});
-          // Avoid GPU readback of dense CAD paths. On pages with printed
-          // rooms keep the prior antialiasing used for wall/pin assignment.
-          const symbols=plan ? extractPlan(base,items) : undefined;
-          const cpu=!!symbols && !symbols.features.some(f=>f.kind==='room') &&
-            (!symbols.lines.length || symbols.lines.filter(row=>isPlanCallout(row[2])).length>=100);
-          const {canvas, ctx, scale} = canvasFor(base.width, base.height, cpu);
-          await p.render({ canvas, canvasContext:ctx, viewport:p.getViewport({scale}) }).promise;
-          // PDF.js can skip an oversized embedded scan without failing the render.
-          const pixels = new Uint32Array(ctx.getImageData(0,0,canvas.width,canvas.height).data.buffer);
-          if (!pixels.some(pixel => pixel !== 0xffffffff)) {
-            canvas.width = canvas.height = 0;
-            throw Error('INPUT');
+          let sheet: PlanRaster['sheet'];
+          if (plan && options.networkTrial && options.raster?.page === page) {
+            sheet = options.raster.sheet;
+            image = options.raster.image;
+          } else {
+            // Avoid GPU readback of dense CAD paths. On pages with printed
+            // rooms keep the prior antialiasing used for wall/pin assignment.
+            const symbols=plan ? extractPlan(base,items) : undefined;
+            const cpu=!!symbols && !symbols.features.some(f=>f.kind==='room') &&
+              (!symbols.lines.length || symbols.lines.filter(row=>isPlanCallout(row[2])).length>=100);
+            const {canvas, ctx, scale} = canvasFor(base.width, base.height, cpu);
+            await p.render({ canvas, canvasContext:ctx, viewport:p.getViewport({scale}) }).promise;
+            // PDF.js can skip an oversized embedded scan without failing the render.
+            const pixels = new Uint32Array(ctx.getImageData(0,0,canvas.width,canvas.height).data.buffer);
+            if (!pixels.some(pixel => pixel !== 0xffffffff)) {
+              canvas.width = canvas.height = 0;
+              throw Error('INPUT');
+            }
+            signal?.throwIfAborted();
+            sheet={pixels,width:canvas.width,height:canvas.height};
+            image = jpeg(canvas);
+            if (plan && !options.networkTrial) options.onRaster?.({page, image, sheet});
           }
-          signal?.throwIfAborted();
-          const sheet={pixels,width:canvas.width,height:canvas.height};
-          image = jpeg(canvas);
           if (plan && options.onImage) {
             options.onImage(image,pdf.numPages);
           }
@@ -262,6 +273,23 @@ export async function openPlan(input: Input, headers: Record<string,string>, sig
   onFile?.(assetId,{planPins,planPinsPartial});
   let file:Blob|undefined;
   let version=renderVersion;
+  let raster: PlanRaster | undefined;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+  let rasterSignal: AbortSignal | undefined;
+  const clearRaster = () => {
+    rasterSignal?.removeEventListener('abort', clearRaster);
+    rasterSignal = undefined;
+    clearTimeout(expiry);
+    raster = undefined;
+  };
+  const retainRaster = (value:PlanRaster, pageSignal:AbortSignal) => {
+    clearRaster();
+    if (pageSignal.aborted || value.sheet.pixels.byteLength > 16_000_000) return;
+    rasterSignal = pageSignal;
+    pageSignal.addEventListener('abort', clearRaster, {once:true});
+    raster = value;
+    expiry = setTimeout(clearRaster, 45_000);
+  };
   return async (page: number, signal: AbortSignal, onCount: (count: number) => void,
     onFrame?: (frame:PlanFrame)=>void, networkTrial=false): Promise<PlanPreview> => {
     signal.throwIfAborted();
@@ -276,7 +304,8 @@ export async function openPlan(input: Input, headers: Record<string,string>, sig
     if (!part) {
       file ??= await download(url,signal);
       signal.throwIfAborted();
-      part=await readBlob(file,{networkTrial,page,question:'',plan:true,selectedPageText:true,onCount,
+      part=await readBlob(file,{networkTrial,raster:networkTrial ? raster : undefined,
+        onRaster:networkTrial ? undefined : value => retainRaster(value,signal),page,question:'',plan:true,selectedPageText:true,onCount,
         onImage:onFrame ? image=>onFrame({page,image,planPins,planPinsPartial}) : undefined},signal);
       signal.throwIfAborted();
       if (!networkTrial) recentPages.put(key,page,part);
