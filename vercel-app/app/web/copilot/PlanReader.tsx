@@ -391,7 +391,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const planName = catalog.plans.find(item => item.id === planId)?.label;
   const title = [planName, t('page') + ' ' + page].filter(Boolean).join(' · ');
   if (trial && trial.page===page && trial.assetId===asset && preview?.assetId===asset) {
-    return <NetworkTrial {...trial} lang={lang} title={title}
+    return <NetworkTrial {...trial} lang={lang} title={title} onDenied={onDenied}
       onBack={() => {setTrial(undefined); requestAnimationFrame(() => trialButton.current?.focus());}}
       render={(image,focus,links,scale,fail,mark) => <Drawing preview={image} trialMark={mark}
         feature={focus} connections={links} title={title} zoom={scale} onDecodeError={fail}

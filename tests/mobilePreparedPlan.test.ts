@@ -1,0 +1,86 @@
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { previewPlanPage, type PlanReader } from '../lib/copilot/mobileService';
+import { recentPages } from '../lib/copilot/plan-page-cache';
+
+// Exercise the real imperative reader. A non-null job would mount a WebView.
+const stubs = vi.hoisted(() => ({ setJob:vi.fn() }));
+vi.mock('react',()=>({
+  default:{}, forwardRef:(component:unknown)=>component, useEffect:vi.fn(),
+  useRef:(value:unknown)=>({current:value}), useState:()=>[null,stubs.setJob],
+  useImperativeHandle:(ref:{current:unknown},read:()=>unknown)=>{ ref.current=read(); },
+}));
+vi.mock('react/jsx-dev-runtime',()=>({jsxDEV:vi.fn()}));
+vi.mock('react/jsx-runtime',()=>({jsx:vi.fn(),jsxs:vi.fn()}));
+vi.mock('react-native',()=>({ View:'View', Image:'Image', Platform:{} }));
+vi.mock('react-native-webview',()=>({ default:'WebView' }));
+vi.mock('expo-image-manipulator',()=>({}));
+vi.mock('expo-crypto',()=>({randomUUID:()=> 'opaque'}));
+vi.mock('../lib/supabaseRest',()=>({getSupabaseAuthenticatedSession:async()=>({userId:'owner',accessToken:'token'})}));
+vi.mock('../lib/clientVersion',()=>({privateMediaClientHeaders:()=>({})}));
+vi.mock('../lib/apiBase',()=>({canonicalApiBaseUrl:()=> 'https://test.invalid'}));
+vi.mock('../lib/media',()=>({}));
+
+type Ref = { current:PlanReader|null };
+let mount:(props:object,ref:Ref)=>void;
+beforeAll(async()=>{
+  const url=pathToFileURL(resolve(import.meta.dirname,'../components/copilot/CopilotReader.tsx')).href;
+  mount=(await import(/* @vite-ignore */ url)).default;
+});
+afterEach(()=>{
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  recentPages.clear();
+});
+const scope={projectId:'s',planId:'p',page:1,lang:'fr' as const};
+const analysis={width:100,height:100,features:[],lines:[],partial:false};
+const part={pageCount:2,pages:[{page:1,text:'Hall'}],images:['data:image/jpeg;base64,/9j/AAAA/9k='],analysis};
+function file(version=1) {
+  return {
+    assetId:'asset',url:'https://test.invalid/private',
+    planPins:[{number:version,x:10,y:15,status:'open',title:'now'}],
+    prepared:{version:1,assetId:'asset',planId:'p',page:1,part},
+    reviews:{...scope,owner:'owner',assetId:'asset',memory:{version,revisions:[]}},
+  };
+}
+function start() {
+  const ref:Ref={current:null};
+  mount({},ref);
+  return (controller=new AbortController(),page=1,trial=false)=>
+    previewPlanPage('owner',{...scope,page},controller,ref,undefined,undefined,
+      trial ? {assetId:'asset',pageCount:2} : undefined,vi.fn());
+}
+describe('Prepared mobile sheet',()=>{
+  it('opens the exact page without mounting a renderer and always gets current pins, reviews and access',async()=>{
+    const post=vi.fn().mockResolvedValueOnce(Response.json(file(1)))
+      .mockResolvedValueOnce(Response.json(file(2))).mockResolvedValueOnce(new Response(null,{status:403}));
+    vi.stubGlobal('fetch',post);
+    const read=start();
+    for (const version of [1,2]) {
+      const result=await read();
+      expect(result).toMatchObject({...part,layer:{planPins:[{number:version}]}});
+      expect(result.initial?.('owner',{...scope,assetId:'asset',pinLinks:true,roomExamples:true})?.version).toBe(version);
+    }
+    await expect(read()).rejects.toThrow('FORBIDDEN');
+    expect(post).toHaveBeenCalledTimes(3);
+    for(const [url,init] of post.mock.calls){
+      expect(url).toBe('https://test.invalid/api/copilot/file');
+      expect(init.headers).toMatchObject({'X-BuildTrack-Prepared':'1','X-BuildTrack-Plan-Reviews':'1'});
+    }
+    expect(stubs.setJob.mock.calls.some(([job])=>!!job)).toBe(false);
+  });
+  it.each(['missing','wrong-asset','page-2','trial'])('uses a fresh renderer for %s',async mode=>{
+    const data=file();
+    if(mode==='wrong-asset')data.prepared.assetId='different';
+    const post=vi.fn().mockResolvedValue(Response.json(mode==='missing'?{...data,prepared:undefined}:data));
+    vi.stubGlobal('fetch',post);
+    const c=new AbortController();
+    const response=start()(c,mode==='page-2'?2:1,mode==='trial').catch(e=>e.message);
+    await vi.waitFor(()=>expect(stubs.setJob.mock.calls.some(([job])=>!!job?.script)).toBe(true));
+    c.abort();
+    expect(await response).toBe('NETWORK');
+    expect(post.mock.calls[0][1].headers['X-BuildTrack-Prepared']).toBe(
+      mode==='page-2'||mode==='trial'?undefined:'1');
+  });
+});

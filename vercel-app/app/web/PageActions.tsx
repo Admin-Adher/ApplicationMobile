@@ -36,8 +36,6 @@ function PlanAction({tools,context,projectId,compact,label}:{
   useEffect(() => { viewer.update(context.currentPdf); }, [viewer,context.currentPdf]);
   useEffect(() => () => viewer.clear(), [viewer]);
   return <SmartAction task="plan" lang={tools.lang} compact={compact} label={label} onClick={() => {
-    // Load the reader's code alongside the dialog on this explicit click.
-    void import('./copilot/read-file').catch(() => undefined);
     tools.open('plan', {...context,currentPdf:context.currentPdf ?? viewer.currentPdf}, projectId);
   }} />;
 }

@@ -5,6 +5,7 @@ import { catalog } from './copilot-evidence';
 import { check } from './copilot-input';
 import { groupExamples } from './copilot-memory';
 import { modelConfigured } from './copilot-model';
+import { readPrepared } from './prepared-response';
 import { previewPins } from './copilot-plan';
 import { signAuthorizedObject } from './private-media-server';
 import { checkRateLimit } from './rateLimit';
@@ -49,9 +50,10 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   check(caller,'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
   const keys = {p_site:projectId,p_plan:planId};
+  const preparedRequested=page===1 && request.headers.get('x-buildtrack-prepared')==='1';
   const [visible,service] = await Promise.all([
     caller.rpc('plan_open_visible',keys),
-    client.rpc('server_plan_open',{...keys,p_actor:owner,p_page:page}),
+    client.rpc(preparedRequested?'server_open_prepared_plan':'server_plan_open',{...keys,p_actor:owner,p_page:page}),
   ]);
   const loaded = Date.now();
   const errors = [visible.error,service.error].filter(Boolean);
@@ -84,7 +86,10 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
     (canonical || (!ref.startsWith('btmedia://') && (path === asset.legacy_url ||
       path.replace(/^\/?(photos|documents)\//i,'') === asset.object_key))),'FORBIDDEN');
 
-  const url = await signAuthorizedObject(client,asset,180);
+  const [url,prepared]=await Promise.all([
+    signAuthorizedObject(client,asset,180),
+    preparedRequested ? readPrepared(client,s.prepared,asset,projectId,planId,canonical) : undefined,
+  ]);
   check(url?.startsWith('https://'),'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
   const assetId = String(asset.asset_id);
@@ -100,6 +105,6 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
     canExport:a.role === 'super_admin' || (a.permissions_override?.canExport ?? a.role !== 'chef_equipe'),
   } : undefined;
   const timing = 'auth;dur='+(authenticated-started)+', plan;dur='+(loaded-authenticated)+', sign;dur='+(Date.now()-loaded);
-  if (Date.now()-started > 1000) console.info('plan-open-ms',timing);
-  return {data:{assetId,url,renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews},timing};
+  if (prepared || Date.now()-started > 1000) console.info('plan-open-ms',prepared ? 'prepared' : 'original',timing);
+  return {data:{assetId,url,renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews,prepared},timing};
 }

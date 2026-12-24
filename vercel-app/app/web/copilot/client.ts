@@ -2,7 +2,7 @@ import type { DuctCandidates } from '../../../../lib/plan-progress/detection';
 import type { Catalog, Input, Result } from '../../../../lib/copilot/contracts';
 import type { ConversationReply } from '../../../../lib/copilot/conversations';
 import { supabaseBrowser } from '../../../lib/supabase-browser';
-import { requestPlanFile } from './plan-file-client';
+import { openPlan } from './plan-document';
 import type { PlanPreview } from './read-file';
 import type { Photo } from './model';
 
@@ -21,18 +21,9 @@ async function authHeaders(userId: string) {
 export async function loadPlanDocument(userId: string, input: Input, signal: AbortSignal,
   onCatalog?: (data?: Catalog) => void, onFile?:import('./read-file').FileReady,
   currentPdf?: () => Promise<Blob | undefined>) {
-  // Start the authenticated request without waiting for the PDF and
-  // geometry modules. One request per opening, owned by its abort signal.
-  const [opening, {openPlan}] = await Promise.all([authHeaders(userId).then(headers => {
-    signal.throwIfAborted();
-    const pending = requestPlanFile(input, headers, signal, !!onCatalog);
-    // The request can fail before the module finishes loading. Preserve
-    // the original rejection for the reader, including access denials.
-    void pending.catch(() => undefined);
-    return {headers,pending};
-  }), import('./read-file')]);
+  const headers = await authHeaders(userId);
   signal.throwIfAborted();
-  return openPlan(input, opening.headers, signal, onCatalog,userId,onFile,currentPdf,opening.pending);
+  return openPlan(input,headers,signal,onCatalog,userId,onFile,currentPdf,() => authHeaders(userId));
 }
 
 export async function callCopilot<T extends Result | Catalog | ConversationReply | DuctCandidates>(

@@ -1,3 +1,4 @@
+import { preparedPart } from '../../lib/copilot/prepared-plan';
 import { pageKey, recentPages, usableRaster } from '../../lib/copilot/plan-page-cache';
 import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { View } from 'react-native';
@@ -47,6 +48,10 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
       if (!mounted.current || signal?.aborted) throw Error('NETWORK');
       if (pending.current) throw Error('READER');
       const target = origin + '/copilot-reader';
+      const page = input.page ?? 1;
+      const withReviews = !trial && task==='plan' && progress?.onCount &&
+        Number.isSafeInteger(page) && page >= 1 && page <= 9999;
+      const withPrepared = !!withReviews && page === 1 && !!planId && !!progress?.owner;
       // Each request owns an isolated, single-use shell. No token, file,
       // question or identifier is supplied during this speculative phase.
       let shell: Job | undefined;
@@ -59,17 +64,17 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
         shell = {id:randomUUID(), target, script:'', finish:discard};
         pending.current = shell;
         signal?.addEventListener('abort',discard);
-        setJob(shell);
+        // Reserve this reader, but do not mount or download the WebView
+        // until we know the authorized file lacks a prepared first page.
+        if (!withPrepared) setJob(shell);
       }
       try {
         const headers = typeof session === 'function' ? await session() : session;
         if (!mounted.current || signal?.aborted) throw Error('NETWORK');
-        const page=input.page || 1;
-        const withReviews = !trial && task==='plan' && progress?.onCount &&
-          Number.isSafeInteger(page) && page >= 1 && page <= 9999;
         const data = await fetchCopilotJson(origin + '/api/copilot/file', {
           method:'POST', headers:{...headers,'Content-Type':'application/json',
             ...(withReviews ? {'X-BuildTrack-Plan-Reviews':String(page)} : {}),
+            ...(withPrepared ? {'X-BuildTrack-Prepared':'1'} : {}),
             ...(onCatalog && task==='plan' ? {'X-BuildTrack-Plan-Catalog':'1'} : {})}, signal,
           body: JSON.stringify({projectId, task, documentId, planId, lang}),
         });
@@ -89,16 +94,21 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
         // Only use reviews from this request's native response. Never send
         // them into the WebView, take them from the bridge or cache them.
         const count=withReviews ? (value:number)=>progress.onCount?.(data.assetId,value,data.reviews) : undefined;
-        const cached=trial ? undefined : recentPages.get(key);
-        if (cached) {
-          if (cached.pageCount) count?.(cached.pageCount);
+        // Prepared pixels and geometry are read only from this fresh
+        // response. Keep pins, permissions and personal edits separate.
+        const prepared = withPrepared && planId ? preparedPart(data.prepared,planId,data.assetId,page) : undefined;
+        const result = prepared ?? (trial ? undefined : recentPages.get(key));
+        if (result) {
+          if (result.pageCount) count?.(result.pageCount);
+          if (!mounted.current || signal?.aborted) throw Error('NETWORK');
           onLayer?.(pins);
-          return {...input, ...cached, assetId:data.assetId};
+          return {...input, assetId:data.assetId, images:result.images, pages:result.pages,
+            pageCount:result.pageCount, analysis:result.analysis};
         }
         const show=!trial && progress?.show && task==='plan'
           ? (image:string,count:number)=>progress.show?.(image,count,pins) : undefined;
         // If the speculative load failed, retry normally with a fresh WebView.
-        const warm = shell && pending.current === shell ? shell : undefined;
+        const warm = !withPrepared && shell && pending.current === shell ? shell : undefined;
         const id = warm?.id ?? randomUUID();
         // Never send the auth header or the project to the WebView, or put
         // media URLs in its location. Only this exact document may receive it.
