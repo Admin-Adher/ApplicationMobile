@@ -63,11 +63,11 @@ export function bearerToken(request: Request): string | null {
   return auth.slice(7).trim() || null;
 }
 
-export async function authenticateRequest(
+export async function verifiedBearer(
   request: Request,
   client: SupabaseClient | null = createServiceClient(),
-  options?: { reportUnavailable?: boolean; checkMediaClient?: boolean },
-): Promise<AuthenticatedRequest | null> {
+  options?: { reportUnavailable?: boolean },
+) {
   if (!client && options?.reportUnavailable) throw new Error('Authentication service unavailable');
   if (!client) return null;
   const token = bearerToken(request);
@@ -80,6 +80,17 @@ export async function authenticateRequest(
   }
   if (userError || !authUser?.id) return null;
 
+  return { client, token, authUser };
+}
+
+export async function authenticateRequest(
+  request: Request,
+  client: SupabaseClient | null = createServiceClient(),
+  options?: { reportUnavailable?: boolean; checkMediaClient?: boolean },
+): Promise<AuthenticatedRequest | null> {
+  const session = await verifiedBearer(request,client,options);
+  if (!session || !client) return null;
+  const { token, authUser } = session;
   // After verifying the bearer, these checks have no data dependency.
   // Wait for both before the caller can load any private plan or issue.
   const [{ data, error }, mediaGate] = await Promise.all([
@@ -118,6 +129,13 @@ export async function enforcePrivateMediaClient(
   if (error || !data) {
     return { allowed: false, status: 503, reason: 'security_control_plane_unavailable' };
   }
+  return checkPrivateMediaClient(request,data);
+}
+
+export function checkPrivateMediaClient(
+  request: Request, data: { enabled: boolean; details?: Record<string, unknown> },
+): PrivateMediaClientGate {
+  if (typeof data?.enabled !== 'boolean') return { allowed: false, status: 503 };
   if (data.enabled !== true) return { allowed: true, status: 200 };
 
   const details = data.details && typeof data.details === 'object' ? data.details : {};

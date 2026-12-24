@@ -64,8 +64,12 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
       try {
         const headers = typeof session === 'function' ? await session() : session;
         if (!mounted.current || signal?.aborted) throw Error('NETWORK');
+        const page=input.page || 1;
+        const withReviews = !trial && task==='plan' && progress?.onCount &&
+          Number.isSafeInteger(page) && page >= 1 && page <= 9999;
         const data = await fetchCopilotJson(origin + '/api/copilot/file', {
           method:'POST', headers:{...headers,'Content-Type':'application/json',
+            ...(withReviews ? {'X-BuildTrack-Plan-Reviews':String(page)} : {}),
             ...(onCatalog && task==='plan' ? {'X-BuildTrack-Plan-Catalog':'1'} : {})}, signal,
           body: JSON.stringify({projectId, task, documentId, planId, lang}),
         });
@@ -79,21 +83,20 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
           onCatalog(data.catalog);
         }
         if (!mounted.current || signal?.aborted) throw Error('NETWORK');
-        const page=input.page || 1;
         // Trial data must never be replayed as a normal preview or question.
         let key=trial ? undefined : pageKey(progress?.owner,input,data.assetId,data.renderVersion,page);
         const pins={planPins:data.planPins,planPinsPartial:data.planPinsPartial};
+        // Only use reviews from this request's native response. Never send
+        // them into the WebView, take them from the bridge or cache them.
+        const count=withReviews ? (value:number)=>progress.onCount?.(data.assetId,value,data.reviews) : undefined;
         const cached=trial ? undefined : recentPages.get(key);
         if (cached) {
+          if (cached.pageCount) count?.(cached.pageCount);
           onLayer?.(pins);
           return {...input, ...cached, assetId:data.assetId};
         }
         const show=!trial && progress?.show && task==='plan'
           ? (image:string,count:number)=>progress.show?.(image,count,pins) : undefined;
-        // The WebView supplies only the count. The asset is bound here to
-        // this job's authorized file and never taken from a bridge message.
-        const count=!trial && task==='plan' && progress?.onCount
-          ? (value:number)=>progress.onCount?.(data.assetId,value) : undefined;
         // If the speculative load failed, retry normally with a fresh WebView.
         const warm = shell && pending.current === shell ? shell : undefined;
         const id = warm?.id ?? randomUUID();
@@ -132,6 +135,7 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
             const stored=recentPages.get(key);
             if (stored) {
               replayed=true;
+              if (stored.pageCount) count?.(stored.pageCount);
               finish(undefined,stored);
             }
           };

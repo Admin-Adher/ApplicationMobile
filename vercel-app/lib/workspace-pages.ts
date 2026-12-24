@@ -1,4 +1,5 @@
 import { readSupabase } from './bounded-read';
+import { pendingForegroundRead } from './plan-read-priority';
 
 const PAGE_SIZE = 1000;
 const HEAVY_PAGE_SIZE = 200;
@@ -19,10 +20,29 @@ export async function readWorkspacePages<T>(
   let pageSize = heavy ? HEAVY_PAGE_SIZE : PAGE_SIZE;
   const rows: T[] = [];
   const limit = options.limit ?? Infinity;
+  let yielded = false;
   while (rows.length < limit) {
     // Re-read the last row as a boundary check on large, frequently edited
     // tables. Offset drift must not silently remove or duplicate a reserve.
     const overlap = heavy && rows.length ? 1 : 0;
+    // A table that already owns a queue slot can otherwise keep starting
+    // large pages during PDF authorization. Yield once between pages only.
+    // Keep progress atomic and never hold an active network request open.
+    const idle = overlap && !yielded && pendingForegroundRead();
+    if (idle) {
+      yielded = true;
+      options.signal?.throwIfAborted();
+      await new Promise<void>(resolve => {
+        const resume = () => {
+          clearTimeout(timer);
+          options.signal?.removeEventListener('abort',resume);
+          resolve();
+        };
+        const timer = setTimeout(resume, 4_000);
+        options.signal?.addEventListener('abort',resume,{once:true});
+        void idle.then(resume);
+      });
+    }
     const from = rows.length - overlap;
     let attempts = 0;
     let count = 0;

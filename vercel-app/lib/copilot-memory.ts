@@ -53,18 +53,22 @@ export async function planRoomExamples(auth:AuthenticatedRequest,{user,org}:Cont
       .or('is_latest_revision.is.null,is_latest_revision.eq.true');
     if(visible.error||!visible.data)return;
     const allowed=new Set(visible.data.map(row=>row.id));
-    const groups=new Map<string,RoomExample[]>();
-    for(const row of rows){
-      if(!allowed.has(row.source_plan))continue;
-      const sample=readRoomExample(row.example);
-      if(!sample)continue;
-      const group=groups.get(row.source_asset);
-      if(group){
-        if(group.length<32)group.push(sample);
-      }else if(groups.size<16)groups.set(row.source_asset,[sample]);
-    }
-    if(groups.size)return Array.from(groups.values());
+    return groupExamples(rows,allowed);
   } catch { return; }
+}
+
+export function groupExamples(rows: {source_plan:string;source_asset:string;example:unknown}[], allowed:Set<string>) {
+  const groups=new Map<string,RoomExample[]>();
+  for(const row of rows){
+    if(!allowed.has(row.source_plan))continue;
+    const sample=readRoomExample(row.example);
+    if(!sample)continue;
+    const group=groups.get(row.source_asset);
+    if(group){
+      if(group.length<32)group.push(sample);
+    }else if(groups.size<16)groups.set(row.source_asset,[sample]);
+  }
+  if(groups.size)return Array.from(groups.values());
 }
 
 // Caller must re-authorize the current asset with resolveFile even on reads.

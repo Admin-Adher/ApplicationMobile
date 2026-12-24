@@ -1,5 +1,7 @@
 'use client';
-import { foregroundRead } from '../../../lib/plan-read-priority';
+import { requestFile, requestPlanFile } from './plan-file-client';
+import { initialReviews, type InitialReviews } from '../../../../lib/copilot/plan-initial-reviews';
+export { requestFile } from './plan-file-client';
 import { captureVectors } from './render-vectors';
 import type { Operators } from '../../../../lib/copilot/plan-extract-vector';
 import { beginLocalPlanRead } from './local-plan-read';
@@ -32,20 +34,6 @@ class LocalPdfData {
 }
 const MAX_FILE = 48 * 1024 * 1024;
 type FilePart = Pick<Input, 'images' | 'pages' | 'pageCount' | 'analysis'>;
-
-export async function requestFile(input: Input, headers: Record<string, string>, signal?: AbortSignal) {
-  const { projectId, task, documentId, planId, lang } = input;
-  const res = await foregroundRead(() => fetch('/api/copilot/file', { method:'POST', cache:'no-store', signal,
-    headers: {...headers, 'Content-Type':'application/json'},
-    body: JSON.stringify({ projectId, task, documentId, planId, lang }) }));
-  if (res.status === 401) throw Error('SESSION');
-  if (res.status === 403) throw Error('FORBIDDEN');
-  if (res.status === 408 || res.status === 504) throw Error('TIMEOUT');
-  const result = await res.json().catch(() => null);
-  if (!res.ok) throw Error(result?.code || 'UNAVAILABLE');
-  if (typeof result?.url !== 'string' || typeof result.assetId !== 'string' || !result.assetId) throw Error('UNAVAILABLE');
-  return result as { url: string; assetId: string; catalog?:unknown; renderVersion?:unknown } & PlanPinLayer;
-}
 
 async function download(url: string, signal?: AbortSignal) {
   // URL comes from the authenticated registry. Never attach auth headers.
@@ -280,7 +268,7 @@ export async function prepareCopilotFile(input: Input, headers: Record<string, s
 
 
 export type PlanFrame = PlanPinLayer & {page:number;image:string};
-export type FileReady = (assetId:string, layer:PlanPinLayer) => void;
+export type FileReady = (assetId:string, layer:PlanPinLayer, reviews?:InitialReviews) => void;
 
 export type PlanPreview = PlanPinLayer & {
   page: number; image: string; assetId: string;
@@ -291,7 +279,8 @@ export type PlanPreview = PlanPinLayer & {
 // Hold the raw file only while this reader is mounted. A submitted question uses
 // the exact raster shown in the preview and excerpts from that page alone.
 export async function openPlan(input: Input, headers: Record<string,string>, signal: AbortSignal,
-  onCatalog?: (data?: Catalog) => void, owner?:string, onFile?:FileReady, currentPdf?:()=>Promise<Blob|undefined>) {
+  onCatalog?: (data?: Catalog) => void, owner?:string, onFile?:FileReady, currentPdf?:()=>Promise<Blob|undefined>,
+  pending?:ReturnType<typeof requestPlanFile>) {
   void import('pdfjs-dist/legacy/build/pdf.mjs').catch(() => undefined);
   const initialPage = input.page ?? 1;
   let local = currentPdf && input.task==='plan' && input.planId && owner && globalThis.crypto?.subtle &&
@@ -303,8 +292,8 @@ export async function openPlan(input: Input, headers: Record<string,string>, sig
           onImage:(image,count)=>frame({image,count}),onRaster:value=>{raster=value;}},localSignal);
         return {part,raster};
       },signal) : undefined;
-  const selected = await requestFile(input,
-    onCatalog ? {...headers,'X-BuildTrack-Plan-Catalog':'1'} : headers, signal).catch(error=>{local?.close();throw error;});
+  const selected = await (pending ?? requestPlanFile(input, headers, signal, !!onCatalog))
+    .catch(error=>{local?.close();throw error;});
   const {url, assetId, planPins, planPinsPartial, catalog, renderVersion} = selected;
   signal.throwIfAborted();
   if (onCatalog && input.planId) {
@@ -313,7 +302,10 @@ export async function openPlan(input: Input, headers: Record<string,string>, sig
     else { local?.close(); throw Error('UNAVAILABLE'); }
   }
   if (!assetId || !url.startsWith('https://')) { local?.close(); throw Error('INPUT'); }
-  onFile?.(assetId,{planPins,planPinsPartial});
+  const reviews = owner && input.planId ? initialReviews(owner,{
+    projectId:input.projectId,planId:input.planId,assetId,lang:input.lang,page:initialPage,
+  }, selected.reviews) : undefined;
+  onFile?.(assetId,{planPins,planPinsPartial},reviews);
   let file:Blob|undefined;
   let version=renderVersion;
   let raster: PlanRaster | undefined;

@@ -6,6 +6,7 @@ import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'rea
 import type { Choice, Lang, PlanPin, Result } from '../../../../lib/copilot/contracts';
 import { sectorSummary, comparePlans, featureName, matchesPlanFeature, roomTranslation, type FeatureKind, type LocatedFeature, type MemoryRequest, type PinRoom, type PlanFeature,
   type PlanScope, type PlanTools, type ReviewAction } from '../../../../lib/copilot/plan-intelligence';
+import { withInitialReviews, type InitialReviews } from '../../../../lib/copilot/plan-initial-reviews';
 import { usePlanTools } from '../../../../lib/copilot/usePlanTools';
 import { axisKey, matchesAxisLabel } from '../../../../lib/copilot/plan-axis-view';
 import { pinLabels, pinsForPage } from '../../../../lib/copilot/planPinView';
@@ -449,15 +450,17 @@ export function Comparison({userId,scope,request,alternatives,tools,partial,high
   // Once the server has authorized this exact asset and the reader
   // has confirmed the page exists, fetch its reviews during extraction.
   const [asset,setAsset] = useState<string>();
+  const [initial,setInitial] = useState<InitialReviews>();
   const otherScope = useMemo(() => asset && count>=page && page>=1
     ? {planId,projectId,lang,assetId:asset,page} : undefined,
     [asset,count,page,planId,projectId,lang]);
   const pins = useMemo(() => pinsForPage(preview,page,count).items,[preview,page,count]);
-  const other = usePlanTools(otherScope,preview?.analysis,pins,request,React);
+  const otherRequest = useMemo(() => withInitialReviews(userId,initial,request),[userId,initial,request]);
+  const other = usePlanTools(otherScope,preview?.analysis,pins,otherRequest,React);
   const diff = useMemo(() => comparePlans(tools.features,other.features),[tools.features,other.features]);
   const name = alternatives.find(choice => choice.id === planId)?.label || '';
   function select(id:string, next:number) {
-    if (id !== planId) { doc.current = null; setAsset(undefined); setCount(0); }
+    if (id !== planId) { doc.current = null; setInitial(undefined); setAsset(undefined); setCount(0); }
     setTarget(undefined); setScale(1); highlight();
     setPlanId(id); setPage(next); setFailure(undefined); setPreview(undefined);
   }
@@ -469,8 +472,10 @@ export function Comparison({userId,scope,request,alternatives,tools,partial,high
     const timeout = setTimeout(() => controller.abort(),210000);
     async function read() {
       try {
-        const load = doc.current || await loadPlanDocument(userId,{projectId,planId,task:'plan',lang},signal,undefined,
-          assetId => { if (active && !signal.aborted) setAsset(assetId); });
+        const load = doc.current || await loadPlanDocument(userId,{projectId,planId,task:'plan',lang,page},signal,undefined,
+          (assetId,_pins,reviews) => {
+            if (active && !signal.aborted) { setInitial(() => reviews); setAsset(assetId); }
+          });
         signal.throwIfAborted();
         doc.current = load;
         const item = await load(page,signal,n => { if (active && n <= 9999) setCount(n); });
@@ -505,7 +510,7 @@ export function Comparison({userId,scope,request,alternatives,tools,partial,high
       </select>}
     </div>
     {!preview ? failure ? <div role="alert">{t(failure)}
-      <button type="button" onClick={() => {doc.current=null; setAsset(undefined); setCount(0); setFailure(undefined); setRetry(n => n+1);}}>{t('retry')}</button>
+      <button type="button" onClick={() => {doc.current=null; setInitial(undefined); setAsset(undefined); setCount(0); setFailure(undefined); setRetry(n => n+1);}}>{t('retry')}</button>
     </div> : planId && <small role="status">{t('loading')}</small> : <>
       <div className={styles.secondPlan}>
         {render(preview,name+' · '+t('page')+' '+page,target,scale)}
