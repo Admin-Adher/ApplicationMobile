@@ -26,17 +26,27 @@ function directions(lines:Wall[]){
 // Coherent wall edges make peaks in a projection profile. Sample both
 // directions, so a sheet with no text, arcs or vectors can still be aligned.
 // The score is the sum of squared bin populations, updated incrementally.
-function scanAxes(gray:Uint8Array,w:number,h:number) {
+export function scanAxes(gray:Uint8Array,w:number,h:number,oblique=false) {
   const x:number[]=[],y:number[]=[];
-  const step=Math.max(2,Math.round(Math.max(w,h)/250));
+  const step=Math.max(2,Math.round(Math.max(w,h)/(oblique?330:250)));
+  function sloped(k:number,dx:number,dy:number){
+    const edge=(i:number)=>gray[i-dx]>160 && gray[i]<145 && gray[i+dx]<190;
+    if(edge(k+8*dy)&&edge(k-8*dy))return false;
+    for(const delta of [-8*dy,8*dy]){
+      let hit=false;
+      for(let j=-8;j<=8;j++)if(edge(k+delta+j*dx)){hit=true;break;}
+      if(!hit)return false;
+    }
+    return true;
+  }
   for(let j=0;j<h;j+=step)for(let i=1;i+1<w;i++){
     const k=j*w+i;
-    if(gray[k-1]>190 && gray[k]<120 && gray[k+1]<180){x.push(i);y.push(j);}
+    if(gray[k-1]>190 && gray[k]<120 && gray[k+1]<180 && (!oblique || (i>9&&j>9&&i+10<w&&j+10<h&&sloped(k,1,w)))){x.push(i);y.push(j);}
     if(x.length>14000)return [0];
   }
   for(let i=0;i<w;i+=step)for(let j=1;j+1<h;j++){
     const k=j*w+i;
-    if(gray[k-w]>190 && gray[k]<120 && gray[k+w]<180){x.push(-j);y.push(i);}
+    if(gray[k-w]>190 && gray[k]<120 && gray[k+w]<180 && (!oblique || (i>9&&j>9&&i+10<w&&j+10<h&&sloped(k,w,1)))){x.push(-j);y.push(i);}
     if(x.length>14000)return [0];
   }
   const axes=[0];
@@ -57,12 +67,12 @@ function scanAxes(gray:Uint8Array,w:number,h:number) {
     // A peak close to horizontal would otherwise be compared with the
     // horizontal title block/grid itself. Sample the outside flank instead.
     const flank=Math.abs(i-180)<12?2*scores[i+7*Math.sign(i-180)]:scores[i-7]+scores[i+7];
-    if(scores[i]>.58*flank && scores[i]>2.5*x.length)peaks.push(i);
+    if(scores[i]>(oblique ? .56 : .58)*flank && scores[i]>(oblique?2.1:2.5)*x.length)peaks.push(i);
   }
   for(const i of peaks.sort((a,b)=>scores[b]-scores[a])){
     const rad=(i-180)*Math.PI/720;
     if(axes.every(r=>Math.abs(r-rad)>.03))axes.push(rad);
-    if(axes.length===3)break;
+    if(axes.length===(oblique?5:3))break;
   }
   return axes;
 }
@@ -70,7 +80,7 @@ function scanAxes(gray:Uint8Array,w:number,h:number) {
 // A small binomial kernel keeps continuous dark partitions and reduces
 // the weight of single-pixel dimension marks. The evidence check still
 // requires visible ink in the untouched image.
-function smooth(src:Uint8Array,w:number,h:number){
+export function smooth(src:Uint8Array,w:number,h:number){
   const out=src.slice();
   for(let y=1;y+1<h;y++)for(let i=y*w+1;i<(y+1)*w-1;i++){
     const sides=src[i-1]+src[i+1]+src[i-w]+src[i+w];
@@ -80,7 +90,7 @@ function smooth(src:Uint8Array,w:number,h:number){
   return out;
 }
 
-function frame(input:Uint8Array,w:number,h:number,rad:number,vector:boolean) {
+export function frame(input:Uint8Array,w:number,h:number,rad:number,vector:boolean) {
   const u=Math.cos(rad),v=Math.sin(rad),x0=w/2-u*w/2+v*h/2,y0=h/2-v*w/2-u*h/2;
   const gray=rad&&!vector?new Uint8Array(w*h):input;
   if(rad&&!vector)for(let j=0;j<h;j++) {
@@ -101,11 +111,11 @@ function frame(input:Uint8Array,w:number,h:number,rad:number,vector:boolean) {
   return {gray,align,project};
 }
 
-function walls(sheet:SheetPixels,gray:Uint8Array,fixtures:Fixture[],align:(p:Point)=>Point,vector:boolean,cut:number){
+export function walls(sheet:SheetPixels,gray:Uint8Array,fixtures:Fixture[],align:(p:Point)=>Point,vector:boolean,cut:number,minRun=.005,join=.013,plain=false){
   const {width:w,height:h}=sheet,extent=Math.max(w,h);
   const mask=new Uint8Array(w*h);
-  const stroke=Math.max(6,Math.round(extent*.005)),width=Math.max(4,Math.round(extent*.004));
-  const gap=Math.max(3,Math.round(extent*.013));
+  const stroke=Math.max(6,Math.round(extent*minRun)),width=Math.max(4,Math.round(extent*.004));
+  const gap=Math.max(3,Math.round(extent*join));
   function runs(rows:number,cols:number,dy:number,dx:number) {
     const end=new Int32Array(cols),len=new Int32Array(cols),last=new Int32Array(rows);
     for(let row=0;row<rows;row++){
@@ -123,7 +133,7 @@ function walls(sheet:SheetPixels,gray:Uint8Array,fixtures:Fixture[],align:(p:Poi
           const k=offset+i*dx;
           if(gray[k]<145 && ((row>0&&gray[k-dy]<170)||(row+1<rows&&gray[k+dy]<170)))strong++;
         }
-        let supported=strong>=len[j]*.5 || (vector && gray[offset+((left+right)>>1)*dx]<100);
+        let supported=plain||strong>=len[j]*.5 || (vector && gray[offset+((left+right)>>1)*dx]<100);
         if(!supported)for(let d=-Math.min(width,row);d<=Math.min(width,rows-1-row);d++){
           if(Math.abs(d)<2)continue;
           let count=0;
@@ -154,7 +164,7 @@ function walls(sheet:SheetPixels,gray:Uint8Array,fixtures:Fixture[],align:(p:Poi
 
 // Record horizontal spans rather than individual pixels. Discard open
 // regions and stop tracing on budget exhaustion; never box a partial fill.
-function fillSpans(mask:Uint8Array,w:number,seed:number,runs:Int32Array) {
+export function fillSpans(mask:Uint8Array,w:number,seed:number,runs:Int32Array) {
   let first=seed,n=0,area=0,closed=true,x0=w,x1=0,y0=mask.length,y1=0;
   const span=(k:number)=>{
     const row=k-k%w;

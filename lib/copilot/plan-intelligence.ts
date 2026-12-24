@@ -18,6 +18,8 @@ export type PlanFeature = Point & {
 };
 export type Interior = Point & {
   polygon?:Point[];
+  supplement?:true;
+  terrace?:true;
   clue:'bed'|'beds'|'bath'|'wc'|'wash'|'annex'|'lobby'|'door'|'closed';
 };
 export type PlanAnalysis = {
@@ -322,6 +324,7 @@ const interiorTerms = {
   annex:['Annexe des sanitaires','Adjoining sanitary space','Anexo de los sanitarios'],
   lobby:['Dégagement · Plusieurs portes','Passage · Multiple doors','Distribuidor · Varias puertas'],
   door:['Espace avec porte','Area with door','Espacio con puerta'],
+  terrace:['Terrasse ou balcon','Terrace or balcony','Terraza o balcón'],
   closed:['Espace à nommer','Unnamed space','Espacio sin nombre'],
 };
 
@@ -349,22 +352,34 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
     const inside=pins.filter(p=>contains(p,f.polygon!)||!clearOfWall(p,f.polygon!,pinRange(p)));
     if(f.reference||inside.length)suggestions.push({...f,candidate:true,pins:inside.map(p=>p.number)});
   }
-  function blocked(point:Point,poly?:Point[]){
-    return known.some(f=>f.polygon?.length ? (poly?overlaps(poly,f.polygon):contains(point,f.polygon))
-      : poly?contains(f,poly):Math.hypot(f.x-point.x,f.y-point.y)<.2);
+  function blocked(point:Point,poly?:Point[],except?:LocatedFeature){
+    return known.some(f=>f!==except && (f.polygon?.length ? (poly?overlaps(poly,f.polygon):contains(point,f.polygon))
+      : poly?contains(f,poly):Math.hypot(f.x-point.x,f.y-point.y)<.2));
   }
   const locale=lang==='fr'?0:lang==='en'?1:2;
+  // Only upgrade a point we ourselves suggested during this pass.
+  // Never replace a printed feature, a rejection, or a reference.
+  const markers=new Map<LocatedFeature,Interior['clue']>();
   for(const area of analysis.interiors??[]){
     const {x,y,polygon,clue}=area;
-    if(!interiorTerms[clue]||blocked(area,polygon))continue;
+    const marker=area.supplement&&polygon
+      ? suggestions.find(f=>markers.get(f)===clue&&contains(f,polygon)) : undefined;
+    if(!interiorTerms[clue]||blocked(area,polygon,marker))continue;
     const id=zoneId(polygon??[area]);
     if(seen.has(id))continue;
     const learned=polygon&&recognizeRoom(analysis,polygon,memory.examples,clue);
-    const inferred=!!learned || (clue!=='door' && clue!=='closed');
-    const label=learned?learnedName(learned,lang):interiorTerms[clue][locale];
+    const term=area.terrace&&clue==='closed'&&polygon?'terrace':clue;
+    const inferred=!!learned || (term!=='door' && term!=='closed');
+    const label=learned?learnedName(learned,lang):interiorTerms[term][locale];
     const f:LocatedFeature={id,x,y,label,polygon,kind:'room',candidate:true,
       ...(inferred?{inferred:true}:{}),...(learned?{learned:true}:{}),
       pins:polygon?pins.filter(p=>contains(p,polygon)||!clearOfWall(p,polygon,pinRange(p))).map(p=>p.number):[]};
+    if(marker){
+      suggestions.splice(suggestions.indexOf(marker),1);
+      known.splice(known.indexOf(marker),1);
+      markers.delete(marker);
+    }
+    if(!polygon)markers.set(f,clue);
     suggestions.push(f);
     known.push(f);
     seen.add(id);

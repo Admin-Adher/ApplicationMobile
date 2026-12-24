@@ -1,6 +1,12 @@
 import type { Interior, PlanAnalysis, Point } from './plan-intelligence';
 import { inside, type SheetPixels } from './plan-extract-raster';
 import { planFixtures, type Fixture, type Wall } from './plan-fixtures';
+import { additionalEnclosures } from './plan-proposals';
+import { regionInputs } from './plan-region';
+import { contourScore } from './plan-region-weights';
+import { isTerrace } from './plan-terrace';
+import { repeatedCell } from './plan-grid';
+import { nonRoomSymbol } from './plan-symbols';
 import { roomEnclosures } from './plan-enclosures';
 import type { Operators } from './plan-extract-vector';
 
@@ -121,15 +127,46 @@ export function detectInteriors(view:View,ops:Operators|undefined,sheet:SheetPix
   }):[];
   const regions=roomEnclosures(sheet,view,walls,lines,fixtures);
   const primary=classifyInteriors(regions,fixtures,view.height/view.width);
-  if(walls.length<12 || walls.length>=20000)return primary;
-  // A second pass on ink helps when CAD fills and fragmented paths
-  // hide a partition. Drop thin strips along windows and terrace edges.
-  const extra=roomEnclosures(sheet,view,[],lines).filter(poly=>{
-    const xs=poly.map(p=>p.x),ys=poly.map(p=>p.y);
-    const w=Math.max(...xs)-Math.min(...xs);
-    const h=(Math.max(...ys)-Math.min(...ys))*view.height/view.width;
-    return Math.max(w,h)<=Math.min(w,h)*3.5;
-  });
-  const more=classifyInteriors(extra,fixtures,view.height/view.width).filter(t=>t.polygon);
-  return [...primary,...more].slice(0,100);
+  const aspect=view.height/view.width;
+  const previous=()=>{
+    if(walls.length<12 || walls.length>=20000)return primary;
+    // A second pass on ink helps when CAD fills and fragmented paths
+    // hide a partition. Drop thin strips along windows and terrace edges.
+    const extra=roomEnclosures(sheet,view,[],lines).filter(poly=>{
+      const xs=poly.map(p=>p.x),ys=poly.map(p=>p.y);
+      const w=Math.max(...xs)-Math.min(...xs);
+      const h=(Math.max(...ys)-Math.min(...ys))*view.height/view.width;
+      return Math.max(w,h)<=Math.min(w,h)*3.5;
+    });
+    const more=classifyInteriors(extra,fixtures,view.height/view.width).filter(t=>t.polygon);
+    return [...primary,...more].slice(0,100);
+  };
+  const existing=previous();
+  // Preserve the usual ordering, including point-only hints. No inference
+  // is a detected room. The review layer resolves overlap and rejections.
+  try {
+    for(const r of existing){
+      if(r.clue==='closed'&&r.polygon&&isTerrace(r.polygon,fixtures,aspect))r.terrace=true;
+    }
+    const pool=additionalEnclosures(sheet);
+    const ranked=pool.map(t=>{
+      const x=regionInputs(sheet,t,pool,fixtures);
+      return {poly:t.poly,score:x?contourScore(x):0};
+    }).filter(t=>t.score>=.8).sort((a,b)=>b.score-a.score);
+    const result=existing.slice();
+    for(const {poly} of ranked){
+      const r=classifyInteriors([poly],fixtures,aspect).find(r=>r.polygon);
+      if(!r)continue;
+      if(r.clue==='closed'){
+        if(repeatedCell(poly,pool)||nonRoomSymbol(sheet,poly,lines))continue;
+        if(isTerrace(poly,fixtures,aspect))r.terrace=true;
+      }
+      result.push({...r,supplement:true});
+      if(result.length>=existing.length+48)break;
+    }
+    return result;
+  } catch {
+    // A damaged or unsupported image must not remove existing hints.
+    return existing;
+  }
 }
