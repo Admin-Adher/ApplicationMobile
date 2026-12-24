@@ -23,6 +23,7 @@ import styles from './PlanReader.module.css';
 type Props = {
   userId: string; projectId: string; lang: Lang; catalog: Catalog; form: Form;
   currentPage?: (page:number) => string | undefined;
+  currentPdf?: () => Promise<Blob | undefined>;
   onAuthorized?: () => void;
   onCatalog?: (data?:Catalog) => void;
   loadingCatalog?: boolean; catalogError?: Label; retryCatalog?: () => void;
@@ -185,7 +186,7 @@ function Drawing({ trialMark, preview, onDecodeError, title, zoom, marker, capti
 }
 
 export default function PlanReader({ userId, projectId, lang, catalog, form, patch, busy, perform,
-  cancel, error, setError, onSource, onDenied, onBudget, loadingCatalog, catalogError, retryCatalog, onCatalog, currentPage, onAuthorized }: Props) {
+  cancel, error, setError, onSource, onDenied, onBudget, loadingCatalog, catalogError, retryCatalog, onCatalog, currentPage, currentPdf, onAuthorized }: Props) {
   const t = translate(lang);
   const page = Number(form.page);
   const planId = form.choice;
@@ -296,14 +297,14 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
       } catch { /* a discarded canvas must not stop loading */ }
       try {
         const {signal} = control;
-        const read = documentRef.current || await loadPlanDocument(userId,{task:'plan',planId,projectId,lang},signal,
+        const read = documentRef.current || await loadPlanDocument(userId,{task:'plan',planId,projectId,lang,page},signal,
           onCatalog ? data => { if (active && !signal.aborted) onCatalog(data); } : undefined,
           (assetId,pins) => {
             if (!active || signal.aborted) return;
             onAuthorized?.();
             setAsset(assetId);
             setInterim(old=>old?.page===page ? {...old,...pins} : old);
-          });
+          }, currentPdf);
         signal.throwIfAborted();
         documentRef.current = read;
         const item = await read(page, signal, n => { if (active && n <= 9999) setCount(n); },

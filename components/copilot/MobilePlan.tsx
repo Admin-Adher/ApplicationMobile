@@ -170,7 +170,7 @@ export function MobilePlan(props: Props) {
     setLocal(shot?.image.startsWith('data:image/jpeg;base64,/9j/') ? shot : undefined);
     const delay = setTimeout(() => { if (live) setSlow(true); }, 8000);
     const receive = onCatalog.current;
-    previewPlanPage(owner, { projectId, planId, page, lang }, controller, reader.current?.prepare,
+    previewPlanPage(owner, { projectId, planId, page, lang }, controller, reader,
       receive ? value => { if (live && !controller.signal.aborted) receive(value); } : undefined,
       (image,total,pins) => {
         if (!live || controller.signal.aborted) return;

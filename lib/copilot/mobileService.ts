@@ -12,8 +12,14 @@ import type { PlanPinLayer } from './planPinView';
 
 type Progress = {owner:string; show?: (image:string,count:number,layer:PlanPinLayer)=>void;
   networkTrial?: true; expectedAssetId?: string };
-export type Prepare = (input: Input, headers: Record<string, string>, signal?: AbortSignal, onLayer?: (layer: PlanPinLayer) => void,
+export type Prepare<H = Record<string, string>> = (input: Input, headers: H, signal?: AbortSignal, onLayer?: (layer: PlanPinLayer) => void,
   onCatalog?: (catalog?: Catalog) => void, progress?: Progress) => Promise<Input>;
+
+export type SessionHeaders = () => Promise<Record<string, string>>;
+export type PlanReader = {
+  prepare: Prepare;
+  prepareWithSession?: Prepare<SessionHeaders>;
+};
 
 export { isPlanCatalog } from './catalog';
 
@@ -55,17 +61,32 @@ async function authenticatedHeaders(userId: string, forceRefresh: boolean, signa
 // Never pass a question to the renderer or invoke the model during preview.
 export async function previewPlanPage(userId: string, input: Pick<Input, 'projectId' | 'lang'> & {
   planId: string; page: number;
-}, controller: AbortController, prepare?: Prepare, onCatalog?: (catalog?:Catalog)=>void,
+}, controller: AbortController, source?: Prepare | { readonly current: PlanReader | null }, onCatalog?: (catalog?:Catalog)=>void,
   onRaster?: Progress['show'], networkTrial?: { assetId: string; pageCount: number }) {
-  if (!prepare) throw new Error('UNAVAILABLE');
+  if (!source) throw new Error('UNAVAILABLE');
   const { projectId, planId, page, lang } = input;
   const { signal } = controller;
   return bounded(controller, 210_000, async () => {
+    // A sibling reader may attach its imperative handle later in this commit.
+    if (typeof source !== 'function' && !source.current) await Promise.resolve();
+    if (signal.aborted) throw new Error('NETWORK');
+    const reader = typeof source === 'function' ? undefined : source.current;
+    const prepare = typeof source === 'function' ? source : reader?.prepare;
+    if (!prepare) throw new Error('UNAVAILABLE');
+    // Only the native reader with explicit support may start its public shell
+    // while resolving the session. Older readers receive verified headers.
+    const begin: Prepare<SessionHeaders> = reader?.prepareWithSession ??
+      (async (input, load, ...rest) => prepare(input, await load(), ...rest));
     for (const forceRefresh of [false, true]) {
-      const headers = await authenticatedHeaders(userId, forceRefresh, signal);
+      let verified = false;
+      const load = async () => {
+        const headers = await authenticatedHeaders(userId, forceRefresh, signal);
+        verified = true;
+        return headers;
+      };
       try {
         let layer: PlanPinLayer = {};
-        const part = await prepare({ task: 'plan', projectId, planId, page, lang }, headers, signal, value => { layer = value; }, onCatalog, {
+        const part = await begin({ task: 'plan', projectId, planId, page, lang }, load, signal, value => { layer = value; }, onCatalog, {
           owner:userId,
           ...(networkTrial ? { networkTrial: true as const, expectedAssetId: networkTrial.assetId } : {}),
           show:onRaster && !networkTrial ? (image,count,pins)=>{
@@ -84,7 +105,7 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
         return { planId, page, assetId, pageCount, images, pages, analysis, layer };
       } catch (reason) {
         if (reason instanceof Error && (reason.message==='SESSION'||reason.message==='FORBIDDEN')) recentPages.clear();
-        if (!forceRefresh && reason instanceof Error && reason.message === 'SESSION') continue;
+        if (verified && !forceRefresh && reason instanceof Error && reason.message === 'SESSION') continue;
         throw reason;
       }
     }

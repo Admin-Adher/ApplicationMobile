@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { callCopilot, previewPlanPage, planMemoryRequest } from '../lib/copilot/mobileService';
+import { callCopilot, previewPlanPage, planMemoryRequest, type PlanReader } from '../lib/copilot/mobileService';
 import type { Input } from '../lib/copilot/contracts';
 import { mobileCopy } from '../components/copilot/mobileCopy';
 
@@ -139,6 +139,73 @@ describe('Mobile plan intelligence', () => {
     await result;
     expect(post).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('starts the public plan reader before the session resolves, including a late-mounted comparison reader', async () => {
+    vi.useFakeTimers();
+    stubs.session.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      return { userId: 'owner', accessToken: 'fresh' };
+    });
+    const steps: string[] = [];
+    const ref: { current: PlanReader | null } = {current:null};
+    const result = previewPlanPage('owner', scope, new AbortController(), ref);
+    ref.current = {
+      prepare: vi.fn(),
+      prepareWithSession: async (request, session) => {
+        steps.push('shell');
+        const headers = await session();
+        steps.push(headers.Authorization);
+        return {...request,assetId:'revision',pageCount:2,images:['data:image/jpeg;base64,/9j/']};
+      },
+    };
+    await vi.advanceTimersByTimeAsync(0);
+    expect(steps).toEqual(['shell']);
+    await vi.advanceTimersByTimeAsync(200);
+    expect((await result).assetId).toBe('revision');
+    expect(steps).toEqual(['shell','Bearer fresh']);
+    expect(ref.current.prepare).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('never retries a wrong local session or sends an unauthorized file request', async () => {
+    const post = vi.fn();
+    const reader: PlanReader = {
+      prepare: vi.fn(),
+      prepareWithSession: async (request, session) => {
+        post(await session());
+        return request;
+      },
+    };
+    await expect(previewPlanPage('other', scope, new AbortController(), {current:reader})).rejects.toThrow('SESSION');
+    expect(stubs.session).toHaveBeenCalledTimes(1);
+    expect(post).not.toHaveBeenCalled();
+    expect(reader.prepare).not.toHaveBeenCalled();
+  });
+
+  it('still refreshes once after an authorized file request returns 401', async () => {
+    const headers: string[] = [];
+    const reader: PlanReader = {
+      prepare: vi.fn(),
+      prepareWithSession: async (request, session) => {
+        headers.push((await session()).Authorization);
+        if (headers.length === 1) throw Error('SESSION');
+        return {...request,assetId:'revision',pageCount:2,images:['data:image/jpeg;base64,/9j/']};
+      },
+    };
+    const page = await previewPlanPage('owner', scope, new AbortController(), {current:reader});
+    expect(page.assetId).toBe('revision');
+    expect(headers).toEqual(['Bearer old','Bearer new']);
+  });
+
+  it('skips all session and reader work if offline or closed before the handle attaches', async () => {
+    const empty = {current:null};
+    await expect(previewPlanPage('owner', scope, new AbortController(), empty)).rejects.toThrow('UNAVAILABLE');
+    const controller = new AbortController();
+    const result = previewPlanPage('owner', scope, controller, empty);
+    controller.abort();
+    await expect(result).rejects.toThrow('NETWORK');
+    expect(stubs.session).not.toHaveBeenCalled();
   });
 
   it('accepts a slow signed file without leaking its picker into the page or replaying the request', async () => {

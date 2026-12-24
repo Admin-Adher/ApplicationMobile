@@ -93,7 +93,7 @@ describe('Plan file and optional plan picker', () => {
     services.snapshot.mockRejectedValue(new CopilotError('UNAVAILABLE'));
     expect(await (await read()).json()).toEqual(file);
   });
-  it('does not stall a verified file on a slow picker or assume budget availability',async () => {
+  it('keeps the verified picker without guessing the remaining quota when only the budget is slow',async () => {
     vi.useFakeTimers();
     services.budget.mockReturnValue(new Promise(() => {}));
     const pending=read();
@@ -101,6 +101,16 @@ describe('Plan file and optional plan picker', () => {
     void pending.then(() => { settled = true; });
     await vi.advanceTimersByTimeAsync(150);
     expect(settled).toBe(true);
+    const data=await (await pending).json();
+    expect(data).toEqual({...file,catalog:{...menu,enabled:true,canCreate:false,canExport:true}});
+    expect(isPlanCatalog(data.catalog,'p')).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('keeps the file-only fallback if the picker itself never completes', async () => {
+    vi.useFakeTimers();
+    services.snapshot.mockReturnValue(new Promise(() => {}));
+    const pending=read();
+    await vi.advanceTimersByTimeAsync(2600);
     expect(await (await pending).json()).toEqual(file);
     expect(vi.getTimerCount()).toBe(0);
   });

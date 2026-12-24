@@ -18,10 +18,11 @@ async function authHeaders(userId: string) {
 }
 
 export async function loadPlanDocument(userId: string, input: Input, signal: AbortSignal,
-  onCatalog?: (data?: Catalog) => void, onFile?:import('./read-file').FileReady) {
+  onCatalog?: (data?: Catalog) => void, onFile?:import('./read-file').FileReady,
+  currentPdf?: () => Promise<Blob | undefined>) {
   const [headers, {openPlan}] = await Promise.all([authHeaders(userId), import('./read-file')]);
   signal.throwIfAborted();
-  return openPlan(input, headers, signal, onCatalog,userId,onFile);
+  return openPlan(input, headers, signal, onCatalog,userId,onFile,currentPdf);
 }
 
 export async function callCopilot<T extends Result | Catalog | ConversationReply | DuctCandidates>(

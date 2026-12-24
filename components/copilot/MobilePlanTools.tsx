@@ -168,7 +168,7 @@ export function MobilePlanTools(props: Props) {
   useEffect(() => {
     if (!other) return;
     const controller = new AbortController();
-    previewPlanPage(owner, { projectId, lang, ...other }, controller, reader.current?.prepare).then(result => {
+    previewPlanPage(owner, { projectId, lang, ...other }, controller, reader).then(result => {
       if (!controller.signal.aborted) setSecond(result);
     }, reason => {
       if (controller.signal.aborted) return;

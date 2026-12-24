@@ -5,11 +5,9 @@ import WebView from 'react-native-webview';
 import { randomUUID } from 'expo-crypto';
 import { canonicalApiBaseUrl } from '../../lib/apiBase';
 import type { Input } from '../../lib/copilot/contracts';
-import { fetchCopilotJson, isPlanCatalog, type Prepare } from '../../lib/copilot/mobileService';
+import { fetchCopilotJson, isPlanCatalog, type Prepare, type SessionHeaders, type PlanReader } from '../../lib/copilot/mobileService';
 
-export type ReaderHandle = {
-  prepare: Prepare;
-};
+export type ReaderHandle = PlanReader;
 type Job = {
   id: string; target: string; script: string;
   ready?: boolean; sent?: boolean;
@@ -37,8 +35,10 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
     view.current.injectJavaScript(entry.script);
   }
 
-  useImperativeHandle(ref, () => ({
-    async prepare(input, headers, signal, onLayer, onCatalog, progress) {
+  useImperativeHandle(ref, () => {
+    const prepare: Prepare<Record<string, string> | SessionHeaders> = async (
+      input, session, signal, onLayer, onCatalog, progress,
+    ) => {
       const origin = canonicalApiBaseUrl();
       if (!/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(origin)) throw Error('UNAVAILABLE');
       const {projectId, task, documentId, planId, lang} = input;
@@ -61,6 +61,8 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
         setJob(shell);
       }
       try {
+        const headers = typeof session === 'function' ? await session() : session;
+        if (!mounted.current || signal?.aborted) throw Error('NETWORK');
         const data = await fetchCopilotJson(origin + '/api/copilot/file', {
           method:'POST', headers:{...headers,'Content-Type':'application/json',
             ...(onCatalog && task==='plan' ? {'X-BuildTrack-Plan-Catalog':'1'} : {})}, signal,
@@ -139,8 +141,9 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
         // was handed off to the renderer is closed by finish instead.
         if (!shell?.script) discard();
       }
-    },
-  }), []);
+    };
+    return {prepare, prepareWithSession:prepare};
+  }, []);
 
   if (!job) return null;
   return (
