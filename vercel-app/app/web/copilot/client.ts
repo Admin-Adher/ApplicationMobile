@@ -41,7 +41,15 @@ export async function callCopilot<T extends Result | Catalog | ConversationReply
     body: JSON.stringify(input),
   });
   const result = await response.json().catch(() => null);
-  if (!response.ok || !result) throw Error(result?.code || (response.status === 413 ? 'TOO_LARGE' : 'UNAVAILABLE'));
+  if (!response.ok || !result) {
+    if (response.status === 504 || response.status === 408) throw Error('TIMEOUT');
+    if (response.status === 401) throw Error('SESSION');
+    if (response.status === 403) throw Error('FORBIDDEN');
+    throw Error(result?.code || (response.status === 413 ? 'TOO_LARGE' : 'UNAVAILABLE'));
+  }
+  if (input.task === 'catalog' && !['plans','visits','reserves','companies','documents'].every(
+    key => Array.isArray(result[key]),
+  )) throw Error('UNAVAILABLE');
   return result;
 }
 

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Catalog, Choice, Draft, Input, Lang, Result, Source, Task } from '../../../../lib/copilot/contracts';
+import { catalogInput, openingPlan } from '../../../../lib/copilot/catalog';
 import { loadSummary, summaryInput, type SummaryReport } from '../../../../lib/copilot/summary';
 import SummaryThread from './SummaryThread';
 import PlanReader from './PlanReader';
@@ -161,7 +162,10 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
   context, form, update, clear }: Props & {
     form: Form; update: (change: (f: Form) => Form) => void; clear: () => void;
   }) {
-  const [catalog,setCatalog] = useState<Catalog>();
+  const [loaded,setCatalog] = useState<Catalog>();
+  const [denied,setDenied] = useState(false);
+  const pendingCatalog = useRef<AbortController | null>(null);
+  const catalog = denied ? undefined : loaded ?? openingPlan(task,form.choice,context?.label);
   const [reload,setReload] = useState(0);
   const [busy,setBusy] = useState(false);
   const [listening,setListening] = useState(false);
@@ -184,14 +188,15 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
   }
   useEffect(() => {
     if (isLocal) return;
-    let active = true;
     const control = new AbortController();
+    pendingCatalog.current = control;
     const timeout = setTimeout(() => control.abort(),25000);
+    setDenied(false);
     setCatalog(undefined);
     setLoadingError(undefined);
-    callCopilot<Catalog>(userId,{ projectId, lang, task:'catalog' },control.signal)
+    callCopilot<Catalog>(userId,catalogInput(projectId,lang,task),control.signal)
       .then(data => {
-        if (!active) return;
+        if (pendingCatalog.current !== control) return;
         setCatalog(data);
         if (!canRun(task,data)) return;
         // Only retrieve photos that are already attached to this record.
@@ -215,14 +220,14 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
         }
       })
       .catch(cause => {
-        if (!active) return;
-        const code = errorLabel(cause);
-        if (code === 'SESSION' || code === 'FORBIDDEN') clear();
+        if (pendingCatalog.current !== control) return;
+        const code = control.signal.aborted ? 'TIMEOUT' : errorLabel(cause);
+        if (code === 'SESSION' || code === 'FORBIDDEN') { setDenied(true); clear(); }
         setLoadingError(code);
       })
       .finally(() => clearTimeout(timeout));
     return () => {
-      active = false;
+      pendingCatalog.current = null;
       clearTimeout(timeout);
       control.abort();
       pending.current?.abort();
@@ -342,7 +347,14 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
     return <PlanReader key={plan.id} userId={userId} projectId={projectId} lang={lang}
       catalog={catalog} form={form} patch={patch} busy={busy} perform={perform} cancel={cancel}
       error={error} setError={setError} onSource={source => { if (!onNavigate(source)) setError('stale'); }}
-      onDenied={code => { clear(); setCatalog(undefined); setLoadingError(code); }}
+      loadingCatalog={!loaded} catalogError={loadingError} retryCatalog={() => setReload(value => value + 1)}
+      onDenied={code => {
+        const request = pendingCatalog.current;
+        pendingCatalog.current = null;
+        request?.abort();
+        setDenied(true);
+        clear(); setCatalog(undefined); setLoadingError(code);
+      }}
       onBudget={remaining => setCatalog(old => old && { ...old,remaining })} />;
   }
 

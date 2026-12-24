@@ -4,7 +4,7 @@ import WebView from 'react-native-webview';
 import { randomUUID } from 'expo-crypto';
 import { canonicalApiBaseUrl } from '../../lib/apiBase';
 import type { Input } from '../../lib/copilot/contracts';
-import type { Prepare } from '../../lib/copilot/mobileService';
+import { fetchCopilotJson, type Prepare } from '../../lib/copilot/mobileService';
 
 export type ReaderHandle = {
   prepare: Prepare;
@@ -29,13 +29,14 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
       const origin = canonicalApiBaseUrl();
       if (!/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(origin)) throw Error('UNAVAILABLE');
       const {projectId, task, documentId, planId, lang} = input;
-      const response = await fetch(origin + '/api/copilot/file', {
+      const data = await fetchCopilotJson(origin + '/api/copilot/file', {
         method:'POST', headers:{...headers,'Content-Type':'application/json'}, signal,
         body: JSON.stringify({projectId, task, documentId, planId, lang}),
       });
-      const data = await response.json();
-      if (!response.ok) throw Error(data.code || 'UNAVAILABLE');
-      if (!mounted.current || signal?.aborted || pending.current) throw Error('NETWORK');
+      if (!mounted.current || signal?.aborted) throw Error('NETWORK');
+      if (pending.current) throw Error('READER');
+      if (typeof data.url !== 'string' || !data.url.startsWith('https://') ||
+          typeof data.assetId !== 'string' || !data.assetId) throw Error('INVALID_RESPONSE');
       const id = randomUUID();
       const target = origin + '/copilot-reader';
       // Never send the auth header or the project to the WebView, or put
@@ -46,7 +47,7 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
         + '){window.dispatchEvent(new CustomEvent("buildtrack.read",{detail:' + payload + '}));}true;';
       return new Promise<Input>((resolve,reject) => {
         const cancel = () => finish('NETWORK');
-        const timer = setTimeout(cancel, 60000);
+        const timer = setTimeout(() => finish('TIMEOUT'), 60000);
         const finish: Job['finish'] = (error,part) => {
           if (pending.current?.id !== id) return;
           pending.current = null;
@@ -78,10 +79,14 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
         onOpenWindow={() => {}} originWhitelist={['*']}
         onShouldStartLoadWithRequest={req => req.url === job.target}
         onLoadStart={event => {
-          if (event.nativeEvent.url !== job.target) { view.current?.stopLoading(); job.finish('NETWORK'); }
+          if (event.nativeEvent.url !== job.target) { view.current?.stopLoading(); job.finish('READER'); }
         }}
-        onError={() => job.finish('NETWORK')}
-        onHttpError={event => { if (event.nativeEvent.url === job.target) job.finish('NETWORK'); }}
+        onError={() => job.finish('READER')}
+        onRenderProcessGone={() => job.finish('READER')}
+        onContentProcessDidTerminate={() => job.finish('READER')}
+        onHttpError={({ nativeEvent: { url, statusCode } }) => {
+          if (url === job.target) job.finish(statusCode === 408 || statusCode === 504 ? 'TIMEOUT' : 'READER');
+        }}
         onMessage={event => {
           const {url,data} = event.nativeEvent;
           if (pending.current !== job || (url !== job.target && url !== new URL(job.target).origin + '/' && url !== new URL(job.target).origin)) return;

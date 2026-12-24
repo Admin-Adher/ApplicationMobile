@@ -1,3 +1,4 @@
+import { catalogInput, openingPlan } from '../lib/copilot/catalog';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -354,4 +355,42 @@ it('rechecks the PDF revision and editing rights for detection without loading s
   await expect(resolveFile(auth,{...scope,canCreate:false},input)).rejects.toMatchObject({code:'FORBIDDEN'});
   auth.authority.permissionsOverride.canEdit=false;
   await expect(resolveFile(auth,scope,input)).rejects.toMatchObject({code:'FORBIDDEN'});
+});
+
+describe('Concurrent plan preview and picker', () => {
+  it('only reads active plans, even when the remaining site tables cannot respond', async () => {
+    const {auth,unavailable,user,ranges,rows} = fixture();
+    for (const table of ['reserves','visites','companies','lots','documents']) unavailable.add(table);
+    const input = parseInput(catalogInput(base.projectId, 'fr', 'plan'));
+    const scope = await openScope(auth, input);
+    rows.site_plans.push(...Array.from({ length: 500 }, (_, i) => ({...plan,id:'p' + i})));
+    const result = await snapshot(scope, input);
+    expect(result.plans).toHaveLength(502);
+    expect(result.plans.slice(0,2).map(p => p.id)).toEqual(['current','legacy']);
+    expect(result).toMatchObject({reserves:[],visits:[],companies:[],documents:[],lots:[],tasks:[]});
+    expect(user.from.mock.calls).toEqual([['chantiers'],['site_plans'],['site_plans']]);
+    expect(ranges).toEqual([['site_plans',0,499],['site_plans',500,999]]);
+    expect(mocks.sign).not.toHaveBeenCalled();
+    await expect(snapshot(scope,base)).rejects.toMatchObject({code:'UNAVAILABLE'});
+  });
+
+  it('does not grant access while loading or bypass authorization for a selected plan', async () => {
+    expect(openingPlan('plan')).toBeUndefined();
+    expect(openingPlan('verify','current')).toBeUndefined();
+    expect(openingPlan('plan','current','A')).toEqual({
+      project:'',enabled:false,canCreate:false,canExport:false,plans:[{id:'current',label:'A'}],
+      reserves:[],companies:[],visits:[],documents:[],
+    });
+    const {auth} = fixture();
+    const scope = await openScope(auth,base);
+    await expect(resolveFile(auth,scope,{...minimalPlan,planId:'foreign'})).rejects.toMatchObject({code:'FORBIDDEN'});
+    expect(mocks.sign).not.toHaveBeenCalled();
+  });
+
+  it('keeps catalog selection separate from file access and AI requests', () => {
+    expect(catalogInput(base.projectId,'fr','verify')).toEqual(base);
+    expect(() => parseInput({...base,catalogFor:'documents'})).toThrow('INVALID');
+    expect(() => parseInput({...minimalPlan,catalogFor:'plan'},true)).toThrow('INVALID');
+    expect(() => parseInput({...base,catalogFor:'plan'},true)).toThrow('INVALID');
+  });
 });

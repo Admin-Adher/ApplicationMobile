@@ -53,7 +53,7 @@ export function readRoomExample(value:unknown):RoomExample|undefined{
   return {category,signature:s.slice()};
 }
 
-export const learnedName=(e:RoomExample,lang:Lang)=>names[e.category][lang==='fr'?0:lang==='en'?1:2];
+export const learnedName=(e:Pick<RoomExample,"category">,lang:Lang)=>names[e.category][lang==='fr'?0:lang==='en'?1:2];
 
 // Local-only density map for drawings, including scans and hand-drawn
 // corrections. The 10 x 10 descriptor below is the only part reused.

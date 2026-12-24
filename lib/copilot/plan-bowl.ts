@@ -78,11 +78,11 @@ export function bowlWindows({width:w,height:h,pixels}:SheetPixels,polygon:Point[
 
 // A highly ranked silhouette is still an inference. Limit evidence to
 // plausible room-to-fixture ratios, especially for tables and furniture.
-export function visualSanitary(sheet:SheetPixels,polygon:Point[]){
+export function visualSanitary(sheet:SheetPixels,polygon:Point[],threshold=.88){
   const area=Math.abs(polygon.reduce((s,p,i)=>{
     const q=polygon[(i+1)%polygon.length];
     return s+p.x*q.y-q.x*p.y;
   },0))*sheet.width*sheet.height/20000;
   if(!(area>100)||area>sheet.width*sheet.height*.025)return false;
-  return bowlWindows(sheet,polygon).some(t=>area<50*t.size*t.size&&bowlScore(t.samples)>=.88);
+  return bowlWindows(sheet,polygon).some(t=>area<50*t.size*t.size&&bowlScore(t.samples)>=Math.max(.88,threshold));
 }

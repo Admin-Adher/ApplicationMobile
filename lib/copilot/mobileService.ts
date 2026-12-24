@@ -11,6 +11,30 @@ import type { PlanPinLayer } from './planPinView';
 
 export type Prepare = (input: Input, headers: Record<string, string>, signal?: AbortSignal, onLayer?: (layer: PlanPinLayer) => void) => Promise<Input>;
 
+// Gateways can return HTML or an empty body even for authentication failures.
+// Classify these by status before decoding JSON. Only a transport failure
+// should suggest a lost connection, and never expose the response body.
+export async function fetchCopilotJson(url: string, init: RequestInit) {
+  const response = await fetch(url, init).catch(() => { throw new Error('NETWORK'); });
+  switch (response.status) {
+    case 401: throw new Error('SESSION');
+    case 403: throw new Error('FORBIDDEN');
+    case 408:
+    case 504: throw new Error('TIMEOUT');
+    case 413: throw new Error('TOO_LARGE');
+  }
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    if (response.status === 429) throw new Error(data?.code === 'LIMIT' ? 'LIMIT' : 'RATE');
+    if (typeof data?.code === 'string' && /^(MISSING|CONFLICT|INVALID|UNAVAILABLE|INPUT|MODEL)$/.test(data.code)) {
+      throw new Error(data.code);
+    }
+    throw new Error('UNAVAILABLE');
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('INVALID_RESPONSE');
+  return data;
+}
+
 async function authenticatedHeaders(userId: string, forceRefresh: boolean, signal: AbortSignal) {
   const session = await getSupabaseAuthenticatedSession({ forceRefresh });
   if (signal.aborted) throw new Error('NETWORK');
@@ -65,15 +89,16 @@ export function planMemoryRequest(userId: string): MemoryRequest {
       return await bounded(controller, 30_000, async () => {
         for (const forceRefresh of [false, true]) {
           const headers = await authenticatedHeaders(userId, forceRefresh, controller.signal);
-          const response = await fetch(base + '/api/copilot/plan-memory', {
-            method: 'POST', headers, body: JSON.stringify({ ...scope, change }), signal: controller.signal,
-          });
-          if (response.status === 401 && !forceRefresh) continue;
-          const data = await response.json().catch(() => null);
-          if (!response.ok || !Array.isArray(data?.revisions) || !Number.isSafeInteger(data.version)) {
-            throw Error(data?.code || 'UNAVAILABLE');
+          try {
+            const data = await fetchCopilotJson(base + '/api/copilot/plan-memory', {
+              method: 'POST', headers, body: JSON.stringify({ ...scope, change }), signal: controller.signal,
+            });
+            if (!Array.isArray(data.revisions) || !Number.isSafeInteger(data.version)) throw Error('INVALID_RESPONSE');
+            return data;
+          } catch (reason) {
+            if (!forceRefresh && reason instanceof Error && reason.message === 'SESSION') continue;
+            throw reason;
           }
-          return data;
         }
         throw Error('SESSION');
       });
@@ -136,16 +161,19 @@ export async function callCopilot<T>(
       }
       check();
       if (payload.images?.length === 1) preview?.(payload.images[0]);
-      const response = await fetch(base + '/api/copilot', {
-        method: 'POST', headers, body: JSON.stringify(payload), signal,
-      });
-      if (response.status === 401 && !forceRefresh) continue;
-      const data = await response.json().catch(() => null);
-      check();
-      if (!response.ok || !data) {
-        throw new Error(data?.code || (response.status === 413 ? 'TOO_LARGE' : 'UNAVAILABLE'));
+      try {
+        const data = await fetchCopilotJson(base + '/api/copilot', {
+          method: 'POST', headers, body: JSON.stringify(payload), signal,
+        });
+        check();
+        if (input.task === 'catalog' && !['plans', 'visits', 'reserves', 'companies', 'documents'].every(
+          key => Array.isArray(data[key]),
+        )) throw new Error('INVALID_RESPONSE');
+        return data as T;
+      } catch (reason) {
+        if (!forceRefresh && reason instanceof Error && reason.message === 'SESSION') continue;
+        throw reason;
       }
-      return data as T;
     }
     throw new Error('SESSION');
   }
@@ -156,11 +184,15 @@ export async function callCopilot<T>(
 async function bounded<T>(controller: AbortController, ms: number, send: () => Promise<T>): Promise<T> {
   const signal = controller.signal;
   if (signal.aborted) throw new Error('NETWORK');
-  const timeout = setTimeout(() => controller.abort(), ms);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, ms);
   let onAbort: () => void = () => {};
   try {
     const cancelled = new Promise<never>((_, reject) => {
-      onAbort = () => reject(new Error('NETWORK'));
+      onAbort = () => reject(new Error(timedOut ? 'TIMEOUT' : 'NETWORK'));
       signal.addEventListener('abort', onAbort);
     });
     return await Promise.race([send(), cancelled]);
