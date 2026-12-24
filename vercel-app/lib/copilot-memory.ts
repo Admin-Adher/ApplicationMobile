@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { PlanFeature, PlanMemory, PlanScope, PlanReview } from '../../lib/copilot/plan-intelligence';
+import { readRoomExample, type RoomExample } from '../../lib/copilot/plan-learning';
 import type { Result } from '../../lib/copilot/contracts';
 import type { AuthenticatedRequest } from './server-auth';
 import type { createUserScopedClient } from './server-auth';
@@ -29,17 +30,60 @@ export async function planReferences(auth:AuthenticatedRequest,{user,org}:Contex
   } catch { return; }
 }
 
+// The service-only query checks source assets and limits the sample. Recheck
+// source visibility through the user's current permissions on every read.
+// Group by PDF so multiple plans backed by one file cannot vote independently.
+export async function planRoomExamples(auth:AuthenticatedRequest,{user,org}:Context,
+    scope:PlanScope):Promise<RoomExample[][]|undefined>{
+  if(scope.roomExamples!==true)return;
+  try {
+    const {data,error}=await auth.supabase.rpc('plan_room_examples',{
+      p_owner:auth.authority.userId,p_org:org,p_site:scope.projectId,p_target:scope.assetId,
+    });
+    if(error||!Array.isArray(data)||!data.length||data.length>512)return;
+    const rows=data.filter(row=>row && typeof row.source_plan==='string' && row.source_plan.length>0 &&
+      row.source_plan.length<=255 && row.source_plan!==scope.planId &&
+      typeof row.source_asset==='string' && row.source_asset.length>0 &&
+      row.source_asset!==scope.assetId);
+    const ids=[...new Set(rows.map(row=>row.source_plan as string))];
+    if(!ids.length||ids.length>64)return;
+    const visible=await user.from('site_plans').select('id').eq('organization_id',org)
+      .eq('chantier_id',scope.projectId).eq('file_type','pdf').in('id',ids)
+      .is('deleted_at',null).is('file_deleted_at',null).is('replaced_by_plan_id',null)
+      .or('is_latest_revision.is.null,is_latest_revision.eq.true');
+    if(visible.error||!visible.data)return;
+    const allowed=new Set(visible.data.map(row=>row.id));
+    const groups=new Map<string,RoomExample[]>();
+    for(const row of rows){
+      if(!allowed.has(row.source_plan))continue;
+      const sample=readRoomExample(row.example);
+      if(!sample)continue;
+      const group=groups.get(row.source_asset);
+      if(group){
+        if(group.length<32)group.push(sample);
+      }else if(groups.size<16)groups.set(row.source_asset,[sample]);
+    }
+    if(groups.size)return Array.from(groups.values());
+  } catch { return; }
+}
+
 // Caller must re-authorize the current asset with resolveFile even on reads.
 export async function planMemory(auth:AuthenticatedRequest,context:Context,scope:PlanScope,
     change?:{version:number;review:PlanReview}):Promise<PlanMemory>{
-  const [{data,error},references]=await Promise.all([auth.supabase.rpc('plan_review_memory',{
+  const [{data,error},references,examples]=await Promise.all([auth.supabase.rpc('plan_review_memory',{
     p_owner:auth.authority.userId,p_org:context.org,p_site:scope.projectId,p_plan:scope.planId,
     p_asset:scope.assetId,p_page:scope.page,p_version:change?.version??null,p_review:change?.review??null,
-  }),planReferences(auth,context,scope)]);
+  }),planReferences(auth,context,scope),planRoomExamples(auth,context,scope)]);
   check(!error&&data,'UNAVAILABLE');
   if(data.code==='CONFLICT'||data.code==='FORBIDDEN'||data.code==='TOO_LARGE')check(false,data.code);
   check(Number.isSafeInteger(data.version)&&Array.isArray(data.revisions),'UNAVAILABLE');
-  return references?{...data,references}:data;
+  // Only the visibility-filtered paths may provide cross-sheet data.
+  const memory:PlanMemory={version:data.version,revisions:data.revisions};
+  if(typeof data.metersPerWidth==='number' && data.metersPerWidth>0)memory.metersPerWidth=data.metersPerWidth;
+  if(!scope.roomExamples)memory.revisions=memory.revisions.map(r=>r.example?{action:r.action,feature:r.feature}:r);
+  if(references)memory.references=references;
+  if(examples)memory.examples=examples;
+  return memory;
 }
 
 // Best effort, process-local. Never cache media, signed links or request data.

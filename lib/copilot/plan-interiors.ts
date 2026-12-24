@@ -119,5 +119,17 @@ export function detectInteriors(view:View,ops:Operators|undefined,sheet:SheetPix
     }
     return false;
   }):[];
-  return classifyInteriors(roomEnclosures(sheet,view,walls,lines,fixtures),fixtures,view.height/view.width);
+  const regions=roomEnclosures(sheet,view,walls,lines,fixtures);
+  const primary=classifyInteriors(regions,fixtures,view.height/view.width);
+  if(walls.length<12 || walls.length>=20000)return primary;
+  // A second pass on ink helps when CAD fills and fragmented paths
+  // hide a partition. Drop thin strips along windows and terrace edges.
+  const extra=roomEnclosures(sheet,view,[],lines).filter(poly=>{
+    const xs=poly.map(p=>p.x),ys=poly.map(p=>p.y);
+    const w=Math.max(...xs)-Math.min(...xs);
+    const h=(Math.max(...ys)-Math.min(...ys))*view.height/view.width;
+    return Math.max(w,h)<=Math.min(w,h)*3.5;
+  });
+  const more=classifyInteriors(extra,fixtures,view.height/view.width).filter(t=>t.polygon);
+  return [...primary,...more].slice(0,100);
 }

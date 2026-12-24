@@ -1,3 +1,4 @@
+import { readRoomExample, roomCategory } from '../../lib/copilot/plan-learning';
 import type { PlanAnalysis,PlanFeature,PlanReview,PlanScope } from '../../lib/copilot/plan-intelligence';
 import { isScanTarget, tasks, type Failure, type Input } from '../../lib/copilot/contracts';
 
@@ -223,6 +224,7 @@ export async function readPlanReview(req:Request):Promise<{scope:PlanScope;chang
   check(lang==='fr'||lang==='es'||lang==='en');
   const scope={projectId:id(v.projectId),planId:id(v.planId),page:pageNum(v.page),assetId:id(v.assetId),lang} as PlanScope;
   if(v.pinLinks===true)scope.pinLinks=true;
+  if(v.roomExamples===true)scope.roomExamples=true;
   if(change===undefined)return {scope};
   check(record(change)&&record(change.review));
   const {action}=change.review;
@@ -238,5 +240,13 @@ export async function readPlanReview(req:Request):Promise<{scope:PlanScope;chang
     }}};
   }
   check(action==='confirm'||action==='correct'||action==='reject'||action==='add'||action==='undo');
-  return {scope,change:{version:index(change.version),review:{action,feature:feature(change.review.feature)}}};
+  const target=feature(change.review.feature);
+  const review:PlanReview={action,feature:target};
+  if(change.review.example!==undefined){
+    const sample=readRoomExample(change.review.example);
+    check(scope.roomExamples && (action==='correct'||action==='add') &&
+      target.kind==='room' && target.polygon && sample && sample.category===roomCategory(target.label));
+    review.example=sample;
+  }
+  return {scope,change:{version:index(change.version),review}};
 }

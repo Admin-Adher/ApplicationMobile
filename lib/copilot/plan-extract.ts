@@ -1,3 +1,4 @@
+import { localTexture } from './plan-learning';
 import { detectInteriors } from './plan-interiors';
 import { candidateZones } from './plan-zones';
 import type { PlanAnalysis, PlanFeature, FeatureKind } from './plan-intelligence';
@@ -412,6 +413,10 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
       if(size>219900)break;
       (result.zones??=[]).push(poly);
     }
+    // Reserve room for the original features and zones before allocating
+    // the local sketch. Older readers discard it whenever zones is set.
+    const texture=localTexture(raster,219800-size);
+    if(texture){result.zones??=[];result.texture=texture;}
   }
   if (partial || !labels.length) result.partial=true;
   return result;

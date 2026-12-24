@@ -2,6 +2,7 @@ import type { Point } from './plan-intelligence';
 import type { Fixture, Wall } from './plan-fixtures';
 import { contour, crosses, inside, type SheetPixels } from './plan-extract-raster';
 
+type Pass = 'vector' | 'dark' | 'smooth' | 'faint';
 type View = {width:number;height:number;transform:number[]};
 
 function directions(lines:Wall[]){
@@ -28,14 +29,14 @@ function directions(lines:Wall[]){
 function scanAxes(gray:Uint8Array,w:number,h:number) {
   const x:number[]=[],y:number[]=[];
   const step=Math.max(2,Math.round(Math.max(w,h)/250));
-  for(let j=0;j<h;j+=step)for(let i=1;i<w;i++){
+  for(let j=0;j<h;j+=step)for(let i=1;i+1<w;i++){
     const k=j*w+i;
-    if(gray[k-1]>190 && gray[k]<120){x.push(i);y.push(j);}
+    if(gray[k-1]>190 && gray[k]<120 && gray[k+1]<180){x.push(i);y.push(j);}
     if(x.length>14000)return [0];
   }
-  for(let i=0;i<w;i+=step)for(let j=1;j<h;j++){
+  for(let i=0;i<w;i+=step)for(let j=1;j+1<h;j++){
     const k=j*w+i;
-    if(gray[k-w]>190 && gray[k]<120){x.push(-j);y.push(i);}
+    if(gray[k-w]>190 && gray[k]<120 && gray[k+w]<180){x.push(-j);y.push(i);}
     if(x.length>14000)return [0];
   }
   const axes=[0];
@@ -53,7 +54,10 @@ function scanAxes(gray:Uint8Array,w:number,h:number) {
   const peaks:number[]=[];
   for(let i=7;i+7<scores.length;i++) {
     if(Math.abs(i-180)<5 || scores[i]<scores[i-1] || scores[i]<scores[i+1])continue;
-    if(scores[i]>.58*(scores[i-7]+scores[i+7]) && scores[i]>2.5*x.length)peaks.push(i);
+    // A peak close to horizontal would otherwise be compared with the
+    // horizontal title block/grid itself. Sample the outside flank instead.
+    const flank=Math.abs(i-180)<12?2*scores[i+7*Math.sign(i-180)]:scores[i-7]+scores[i+7];
+    if(scores[i]>.58*flank && scores[i]>2.5*x.length)peaks.push(i);
   }
   for(const i of peaks.sort((a,b)=>scores[b]-scores[a])){
     const rad=(i-180)*Math.PI/720;
@@ -61,6 +65,19 @@ function scanAxes(gray:Uint8Array,w:number,h:number) {
     if(axes.length===3)break;
   }
   return axes;
+}
+
+// A small binomial kernel keeps continuous dark partitions and reduces
+// the weight of single-pixel dimension marks. The evidence check still
+// requires visible ink in the untouched image.
+function smooth(src:Uint8Array,w:number,h:number){
+  const out=src.slice();
+  for(let y=1;y+1<h;y++)for(let i=y*w+1;i<(y+1)*w-1;i++){
+    const sides=src[i-1]+src[i+1]+src[i-w]+src[i+w];
+    const corners=src[i-w-1]+src[i-w+1]+src[i+w-1]+src[i+w+1];
+    out[i]=(4*src[i]+2*sides+corners)>>4;
+  }
+  return out;
 }
 
 function frame(input:Uint8Array,w:number,h:number,rad:number,vector:boolean) {
@@ -84,7 +101,7 @@ function frame(input:Uint8Array,w:number,h:number,rad:number,vector:boolean) {
   return {gray,align,project};
 }
 
-function walls(sheet:SheetPixels,gray:Uint8Array,fixtures:Fixture[],align:(p:Point)=>Point,vector:boolean){
+function walls(sheet:SheetPixels,gray:Uint8Array,fixtures:Fixture[],align:(p:Point)=>Point,vector:boolean,cut:number){
   const {width:w,height:h}=sheet,extent=Math.max(w,h);
   const mask=new Uint8Array(w*h);
   const stroke=Math.max(6,Math.round(extent*.005)),width=Math.max(4,Math.round(extent*.004));
@@ -95,7 +112,7 @@ function walls(sheet:SheetPixels,gray:Uint8Array,fixtures:Fixture[],align:(p:Poi
       const offset=row*dy;
       let start=0,n=0;
       for(let col=0;col<=cols;col++){
-        if(col<cols && gray[offset+col*dx]<205)continue;
+        if(col<cols && gray[offset+col*dx]<cut)continue;
         if(col-start>=stroke){end[n]=col;len[n++]=col-start;}
         start=col+1;
       }
@@ -110,7 +127,7 @@ function walls(sheet:SheetPixels,gray:Uint8Array,fixtures:Fixture[],align:(p:Poi
         if(!supported)for(let d=-Math.min(width,row);d<=Math.min(width,rows-1-row);d++){
           if(Math.abs(d)<2)continue;
           let count=0;
-          for(let i=left;i<right;i++)if(gray[offset+i*dx+d*dy]<198)count++;
+          for(let i=left;i<right;i++)if(gray[offset+i*dx+d*dy]<cut-7)count++;
           if(count>=len[j]*.56){supported=true;break;}
         }
         if(!supported)continue;
@@ -178,7 +195,7 @@ function fillSpans(mask:Uint8Array,w:number,seed:number,runs:Int32Array) {
 // paths may contribute vectors but cannot supply an outline on their own.
 // Without an interior clue, also require independent wall faces on all sides.
 function evidence(sheet:SheetPixels,gray:Uint8Array,project:(p:Point)=>Point,
-    poly:Point[],zone:Point[],fixtures:Fixture[],lines:[number,number,string][],area:number) {
+    poly:Point[],zone:Point[],fixtures:Fixture[],lines:[number,number,string][],area:number,pass:Pass,raw:Uint8Array) {
   const {width:w,height:h,pixels}=sheet,reach=Math.max(4,Math.round(Math.max(w,h)*.004));
   const minX=Math.min(...zone.map(p=>p.x)),maxX=Math.max(...zone.map(p=>p.x));
   const minY=Math.min(...zone.map(p=>p.y)),maxY=Math.max(...zone.map(p=>p.y));
@@ -195,7 +212,9 @@ function evidence(sheet:SheetPixels,gray:Uint8Array,project:(p:Point)=>Point,
     return Math.hypot(x-a*dx,y-a*dy)<=reach;
   }):inside(f,zone));
   if(!clue && (area>w*h*.07||area<w*h*.0011||minX<2||maxX>98||minY<2||maxY>98))return;
-  let length=0,painted=0,paired=0,doubleSides=0,samples=0,visible=0;
+  // Small marks on the page margins are usually drawing keys or stamps.
+  if(pass!=='vector' && !clue && area<w*h*.004 && (maxX<11||minX>89||maxY<11||minY>89))return;
+  let length=0,rawPairs=0,painted=0,paired=0,heavyPairs=0,doubleSides=0,samples=0,visible=0;
   for(let i=0;i<poly.length;i++) {
     const a=poly[i],b=poly[(i+1)%poly.length];
     const x0=a.x*w/100,y0=a.y*h/100;
@@ -207,17 +226,22 @@ function evidence(sheet:SheetPixels,gray:Uint8Array,project:(p:Point)=>Point,
     for(let j=0;j<l;j++){
       const x=Math.floor(x0+(j+.5)*u+v*.5),y=Math.floor(y0+(j+.5)*v-u*.5);
       const offset=x+y*w;
-      let first=-1,last=-1;
+      let first=-1,last=-1,start=-1,stop=-1;
       for(let t=0;t<=reach;t++){
+        if(pass==='smooth' && raw[offset+t*d]<205){if(start<0)start=t;stop=t;}
         if(gray[offset+t*d]<205){
           if(first===-1)first=t;
           last=t;
         }
       }
+      if(stop-start>=2)rawPairs++;
       length++;
       if(first>=0&&first<=2){
         painted++;
-        if(last-first>=2){paired++;double++;}
+        if(last-first>=2){
+          paired++;double++;
+          if(pass==='vector' && (gray[offset+first*d]<100||gray[offset+last*d]<100))heavyPairs++;
+        }
       }
       if(j%4!==0)continue;
       samples++;
@@ -234,8 +258,18 @@ function evidence(sheet:SheetPixels,gray:Uint8Array,project:(p:Point)=>Point,
     if(l>=reach && double>l*.4)doubleSides|=1<<(u>0?0:v>0?1:u<0?2:3);
   }
   if(visible<samples*.62 || painted<length*.70)return;
-  if(clue)return 2;
-  if(doubleSides===15 && paired>=length*.85)return 1;
+  if(clue)return 3;
+  // Smoothing can make a single dark rule look like a pair. Check
+  // independent support in the unsmoothed image along half the boundary.
+  if(pass==='smooth' && rawPairs<length*.5)return;
+  // Small shapes in the raw scan can be furniture or hatchwork.
+  const threshold=pass==='dark' && area<w*h*.004 ? .89 : .85;
+  if(doubleSides===15 && paired>=length*threshold){
+    // Repeated bays can resemble schedule cells. Preserve a highly
+    // visible double outline with both heavy and fine stroke pairs.
+    if(visible>=samples*.9 && heavyPairs>=paired*.25 && heavyPairs<=paired*.75)return 2;
+    return 1;
+  }
 }
 
 
@@ -259,7 +293,7 @@ export function roomEnclosures(sheet:SheetPixels,view:View,segments:Wall[],
   // Allow tight clearances only around detected sanitary fixtures.
   const sanitary=fixtures.filter(f=>f.kind==='wc' || f.kind==='bath');
   const step=Math.max(3,Math.round(extent*.008));
-  const zones:{zone:Point[];score:number;x:number;y:number;a:number;b:number}[]=[];
+  const zones:{zone:Point[];score:number;x:number;y:number;a:number;b:number;pass:Pass}[]=[];
   const axes=vector?directions(segments.filter(t=>t.weight>.03)):scanAxes(input,w,h);
   let budget=400;
   for(const rad of axes){
@@ -284,31 +318,58 @@ export function roomEnclosures(sheet:SheetPixels,view:View,segments:Wall[],
         }
       }
     }
-    const mask=walls(sheet,gray,fixtures,align,vector);
-    for(let y=step;y<h;y+=step)for(let x=step;x<w;x+=step){
-      const seed=y*w+x;
-      if(mask[seed]!==0)continue;
-      const {first,n,closed,a,b,area}=fillSpans(mask,w,seed,queue);
-      const compact=area<w*h*.0005 || Math.min(a,b)<=step*1.35;
-      if(closed && area<w*h*.2 && area>=w*h*.00012 && (!compact || sanitary.length) && area>=a*b*.62 &&
-         Math.min(a,b)>Math.max(step*.75,Math.max(a,b)*.2)){
-        if(--budget<0)return [];
-        const poly=contour(sheet,mask,first);
-        if(poly && poly.length<=32 && !crosses(poly,poly)){
-          const zone=poly.map(project);
-          if((!compact || sanitary.some(f=>area>1.5*(f.size*w/100)**2 && inside(f,zone))) && zone.every(p=>p.x>0&&p.x<100&&p.y>0&&p.y<100)){
-            const score=evidence(sheet,gray,project,poly,zone,fixtures,lines,area);
-            if(score)zones.push({zone,score,x:first%w,y:Math.floor(first/w),a,b});
+    // Bound the cost to two passes on rotated axes. A third, more
+    // permissive pass on the native raster recovers faint partitions of
+    // larger rooms. It must not turn small dimension boxes into rooms.
+    const passes:Pass[]=vector?['vector']:rad?['dark','smooth']:['dark','smooth','faint'];
+    for(const pass of passes){
+      const values=pass==='smooth'?smooth(gray,w,h):gray;
+      const cut=pass==='dark'?170:pass==='smooth'?140:205;
+      const mask=walls(sheet,values,fixtures,align,vector,cut);
+      for(let y=step;y<h;y+=step)for(let x=step;x<w;x+=step){
+        const seed=y*w+x;
+        if(mask[seed]!==0)continue;
+        const {first,n,closed,a,b,area}=fillSpans(mask,w,seed,queue);
+        const compact=area<w*h*.0005 || Math.min(a,b)<=step*1.35;
+        if(closed && area<w*h*.2 && area>=w*h*(pass==='faint' ? .004 : .00012) && (!compact || sanitary.length) && area>=a*b*.62 &&
+           Math.min(a,b)>Math.max(step*.75,Math.max(a,b)*.2)){
+          if(--budget<0)return [];
+          const poly=contour(sheet,mask,first);
+          if(poly && poly.length<=32 && !crosses(poly,poly)){
+            const zone=poly.map(project);
+            if((!compact || sanitary.some(f=>area>1.5*(f.size*w/100)**2 && inside(f,zone))) && zone.every(p=>p.x>0&&p.x<100&&p.y>0&&p.y<100)){
+              const score=evidence(sheet,values,project,poly,zone,fixtures,lines,area,pass,gray);
+              if(score)zones.push({zone,score,pass,x:first%w,y:Math.floor(first/w),a,b});
+            }
           }
         }
+        for(let i=0;i<n;i+=2)mask.fill(3,queue[i],queue[i+1]);
       }
-      for(let i=0;i<n;i+=2)mask.fill(3,queue[i],queue[i+1]);
     }
   }
-  // Suppress repeated adjacent cells in schedules and legends.
-  return zones.filter(r=>r.score===2 || zones.filter(t=>t.score===1 &&
-    Math.abs(t.a-r.a)<4 && Math.abs(t.b-r.b)<4 &&
-    ((Math.abs(t.x-r.x)<4 && Math.abs(t.y-r.y)<r.b*2.7) ||
-     (Math.abs(t.y-r.y)<4 && Math.abs(t.x-r.x)<r.a*2.7))).length<3)
-    .sort((a,b)=>b.score-a.score).slice(0,100).map(t=>t.zone);
+  // Suppress repeated adjacent cells in schedules and legends. Count them
+  // separately per pass so a two-room layout does not appear four times.
+  const picks=zones.filter(r=>{
+    if(r.score===3)return true;
+    const adjacent=zones.filter(t=>t.score<3 && t.pass===r.pass &&
+      Math.abs(t.a-r.a)<4 && Math.abs(t.b-r.b)<4 &&
+      ((Math.abs(t.x-r.x)<4 && Math.abs(t.y-r.y)<r.b*2.7) ||
+       (Math.abs(t.y-r.y)<4 && Math.abs(t.x-r.x)<r.a*2.7)));
+    // A row of plain rectangles still looks like a table, even when
+    // different pen weights are used for its rows and columns.
+    return adjacent.length<3 || (r.score===2 && adjacent.some(t=>t.score===2 && t.zone.length>4));
+  }).sort((a,b)=>Number(b.score===3)-Number(a.score===3) || (vector?0:a.a*a.b-b.a*b.b));
+  // Prefer separate smaller cells to an overlapping merged region.
+  // Never deduplicate vector evidence by a centroid (it may be concave).
+  const out:Point[][]=[],centers:Point[]=[];
+  for(const {zone} of picks){
+    if(!vector){
+      const m=zone.reduce((c,p)=>({x:c.x+p.x/zone.length,y:c.y+p.y/zone.length}),{x:0,y:0});
+      if(!inside(m,zone)||out.some((q,i)=>inside(m,q)||inside(centers[i],zone)))continue;
+      centers.push(m);
+    }
+    out.push(zone);
+    if(out.length>=100)break;
+  }
+  return out;
 }

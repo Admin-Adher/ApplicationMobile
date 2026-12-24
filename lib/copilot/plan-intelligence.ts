@@ -1,3 +1,4 @@
+import { learnedName, recognizeRoom, type RoomExample, type LocalTexture } from './plan-learning';
 import type { PlanPin, Lang } from './contracts';
 
 export type Point = { x:number; y:number }; // 0..100, rotated page, top left
@@ -11,6 +12,8 @@ export type PlanFeature = Point & {
   axis?:true; // aligned grid bubble
   reference?:string; // server-only overlay, never a printed label
   candidate?:true; // tentative local outline awaiting a name
+  learned?:true; // personal suggestion, never a confirmation
+  teach?:true; // local editing state for a personally approved example
   confirmed?:boolean; // reserved for human feedback
 };
 export type Interior = Point & {
@@ -18,6 +21,7 @@ export type Interior = Point & {
   clue:'bed'|'beds'|'bath'|'wc'|'wash'|'annex'|'lobby'|'door'|'closed';
 };
 export type PlanAnalysis = {
+  texture?:LocalTexture; // strictly local, never forwarded to the model
   interiors?:Interior[]; // local, never part of a printed feature or a question
   width:number; height:number; // dimensions of displayed page in PDF points
   lines:[number,number,string][]; // centre x %, y %, text
@@ -27,9 +31,9 @@ export type PlanAnalysis = {
 };
 export type ReviewAction = 'confirm'|'correct'|'reject'|'add'|'undo'|'link'|'unlink';
 export type PinIdentity = Point & {id:string;number:number};
-export type PlanReview = { action:ReviewAction; feature:PlanFeature; pin?:PinIdentity };
-export type PlanScope = {projectId:string;planId:string;page:number;assetId:string;lang:Lang;pinLinks?:true};
-export type PlanMemory = { references?:PlanFeature[]; revisions:PlanReview[]; version:number; metersPerWidth?:number };
+export type PlanReview = { action:ReviewAction; feature:PlanFeature; example?:RoomExample; pin?:PinIdentity };
+export type PlanScope = {projectId:string;planId:string;page:number;assetId:string;lang:Lang;pinLinks?:true;roomExamples?:true};
+export type PlanMemory = { examples?:RoomExample[][]; references?:PlanFeature[]; revisions:PlanReview[]; version:number; metersPerWidth?:number };
 export type MemoryRequest = (scope:PlanScope,signal:AbortSignal,change?:{version:number;review:PlanReview})=>Promise<PlanMemory>;
 export type LocatedFeature = PlanFeature & { pins:number[]; area?:number; length?:number; room?:string };
 export type PinRoom = {
@@ -39,6 +43,7 @@ export type PinRoom = {
 export type PlanTools = {
   pinRooms?:PinRoom[]; bindPin?:(pin:PlanPin,room?:LocatedFeature)=>Promise<boolean>;
   features:LocatedFeature[]; suggestions?:LocatedFeature[]; ready:boolean; busy:boolean; error?:string;
+  exampleName?:(feature:PlanFeature)=>string|undefined;
   canUndo:boolean; calibrated:boolean; save:(review:PlanReview)=>Promise<boolean>; reload:()=>void;
 };
 
@@ -55,10 +60,10 @@ export function featureName(kind:FeatureKind,lang:Lang):string {
 
 export function mergeFeatures(features:PlanFeature[], revisions:PlanReview[]) {
   const map=new Map(features.map(f=>[f.id,f]));
-  for(const {feature,action} of revisions){
+  for(const {feature,action,example} of revisions){
     if(action==='link'||action==='unlink')continue;
     if(action==='reject')map.delete(feature.id);
-    else if(action!=='undo')map.set(feature.id,{...feature,confirmed:true});
+    else if(action!=='undo')map.set(feature.id,{...feature,confirmed:true,...(example?{teach:true as const}:{})});
   }
   return [...map.values()];
 }
@@ -106,10 +111,21 @@ export function roomMembership(features:LocatedFeature[],memory:PlanMemory,pins:
   const rooms=features.filter(f=>f.kind==='room' && !f.candidate && (f.polygon?.length||0)>=3);
   const links=new Map<string,{room:string;pin:PinIdentity;index:number}>();
   const edited=new Map<string,number>();
-  memory.revisions.forEach(({action,pin,feature},index)=>{
+  const prior=new Map<string,PlanReview>();
+  memory.revisions.forEach((review,index)=>{
+    const {action,pin,feature}=review;
     if(action==='link' && pin)links.set(pin.id,{room:feature.id,pin,index});
     else if(action==='unlink' && pin)links.delete(pin.id);
-    else if(action==='correct'||action==='add'||action==='reject')edited.set(feature.id,index);
+    else {
+      const previous=prior.get(feature.id);
+      // Opting in or out alone must not undo a manual pin assignment.
+      const unchanged=action==='correct' && previous && previous.action!=='reject' &&
+        (previous.example||review.example) && feature.kind==='room' && previous.feature.kind==='room' &&
+        previous.feature.label===feature.label && previous.feature.x===feature.x && previous.feature.y===feature.y &&
+        feature.polygon && previous.feature.polygon && sameRing(feature.polygon,previous.feature.polygon);
+      if(!unchanged&&(action==='correct'||action==='add'||action==='reject'))edited.set(feature.id,index);
+      prior.set(feature.id,review);
+    }
   });
   const distance=(p:Point,poly:Point[])=>{
     let d=Infinity;
@@ -260,7 +276,7 @@ export function comparePlans(left:PlanFeature[],right:PlanFeature[]){
 // The WebView can return local suggestions to its native host. Neither
 // platform forwards those contours to the question endpoint.
 export function forQuestion(analysis?:PlanAnalysis) {
-  if(!analysis?.zones && !analysis?.interiors)return analysis;
+  if(!analysis?.zones && !analysis?.interiors && !analysis?.texture)return analysis;
   const {width,height,features,lines,partial}=analysis;
   return {width,height,features,lines,partial};
 }
@@ -343,10 +359,11 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
     if(!interiorTerms[clue]||blocked(area,polygon))continue;
     const id=zoneId(polygon??[area]);
     if(seen.has(id))continue;
-    const inferred=clue!=='door' && clue!=='closed';
-    const label=interiorTerms[clue][locale];
+    const learned=polygon&&recognizeRoom(analysis,polygon,memory.examples,clue);
+    const inferred=!!learned || (clue!=='door' && clue!=='closed');
+    const label=learned?learnedName(learned,lang):interiorTerms[clue][locale];
     const f:LocatedFeature={id,x,y,label,polygon,kind:'room',candidate:true,
-      ...(inferred?{inferred:true}:{}),
+      ...(inferred?{inferred:true}:{}),...(learned?{learned:true}:{}),
       pins:polygon?pins.filter(p=>contains(p,polygon)||!clearOfWall(p,polygon,pinRange(p))).map(p=>p.number):[]};
     suggestions.push(f);
     known.push(f);
@@ -355,12 +372,17 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
   for(const polygon of analysis.zones??[]){
     if(polygon.length<3)continue;
     const pin=pins.find(p=>contains(p,polygon));
-    if(!pin||blocked(pin,polygon))continue;
+    if(!pin&&!memory.examples?.length)continue;
     const center=polygon.reduce((acc,p)=>({x:acc.x+p.x/polygon.length,y:acc.y+p.y/polygon.length}),{x:0,y:0});
-    const {x,y}=contains(center,polygon)?center:pin;
+    const point=contains(center,polygon)?center:pin;
+    if(!point||blocked(point,polygon))continue;
+    const {x,y}=point;
+    const learned=recognizeRoom(analysis,polygon,memory.examples);
+    if(!pin&&!learned)continue;
     const id=zoneId(polygon);
     if(seen.has(id))continue;
-    const f:LocatedFeature={id,kind:'room',label:prefix+' · #'+pin.number,x,y,polygon,candidate:true,
+    const f:LocatedFeature={id,kind:'room',label:learned?learnedName(learned,lang):prefix+' · #'+pin?.number,x,y,polygon,candidate:true,
+      ...(learned?{learned:true,inferred:true}:{}),
       pins:pins.filter(p=>contains(p,polygon)).map(p=>p.number)};
     suggestions.push(f);
     known.push(f);
