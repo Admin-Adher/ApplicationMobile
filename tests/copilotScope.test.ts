@@ -14,7 +14,7 @@ vi.mock('../vercel-app/lib/private-media-server', () => ({ resolveAuthorizedMedi
 type Row = Record<string, unknown>;
 type Scope = { user: unknown; org: string; projectId: string; canCreate: boolean; canExport: boolean; enabled: boolean };
 type SnapshotRows = Record<'reserves' | 'tasks' | 'visits' | 'documents' | 'plans' | 'companies' | 'lots', Row[]>;
-let openScope: (auth: AuthenticatedRequest, input: Input) => Promise<Scope>;
+let openScope: (auth: AuthenticatedRequest, input: Input, readPlanIdentity?: boolean) => Promise<Scope>;
 let resolveFile: (auth: AuthenticatedRequest, scope: Scope, input: Input) => Promise<{ assetId: string; url: string }>;
 let snapshot: (scope: Scope, input: Input) => Promise<SnapshotRows>;
 beforeAll(async () => {
@@ -41,7 +41,7 @@ const signed = { assetId: 'asset-current', url: 'https://storage.invalid/signed'
 
 // Model the PostgREST operations actually used by scope. Decoy rows are
 // intentionally visible to the double until correct filters are applied.
-function fixture() {
+function fixture(waitForConfig?: Promise<void>) {
   const rows: Record<string, Row[]> = {
     chantiers: [{ ...site }],
     inspection_projects: [{ ...member, enabled: true, ai_enabled: true }],
@@ -88,7 +88,9 @@ function fixture() {
       },
       maybeSingle() {
         const matches = match();
-        return { data: matches[0] ?? null, error: unavailable.has(table) || matches.length > 1 ? {} : null };
+        const result = { data: matches[0] ?? null, error: unavailable.has(table) || matches.length > 1 ? {} : null };
+        if (table === 'inspection_projects' && waitForConfig) return waitForConfig.then(() => result);
+        return result;
       },
     };
   };
@@ -126,6 +128,38 @@ describe('Copilot site authority', () => {
     expect(projections.filter(([table]) => table === 'chantiers')).toEqual([
       ['chantiers','id,name'], ['chantiers','id,name'], ['chantiers','id,name,company_ids,buildings'],
     ]);
+  });
+
+  it.each(['file','memory'])('overlaps only the RLS lookup for %s and consumes it once', async mode => {
+    let release!: () => void;
+    const {auth, user, rows} = fixture(new Promise<void>(resolve => { release = resolve; }));
+    const input = mode === 'file' ? parseInput(minimalPlan,true)
+      : {...minimalPlan,assetId:signed.assetId,page:1};
+    const pending = openScope(auth,input,true).then(scope => resolveFile(auth,scope,input).then(() => scope));
+    await Promise.resolve();
+    expect(user.from.mock.calls).toEqual([['chantiers'],['site_plans']]);
+    expect(mocks.sign).not.toHaveBeenCalled();
+    release();
+    const scope = await pending;
+    expect(user.from.mock.calls.filter(([table]) => table === 'site_plans')).toHaveLength(1);
+    expect(mocks.sign).toHaveBeenCalledTimes(1);
+    rows.site_plans = [];
+    await expect(resolveFile(auth,scope,input)).rejects.toMatchObject({code:'FORBIDDEN'});
+    await expect(resolveFile(auth,await openScope(auth,input,true),input)).rejects.toMatchObject({code:'FORBIDDEN'});
+    expect(mocks.sign).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not use a concurrent plan read for a refused site, another request or a model prompt', async () => {
+    const {auth,user,rows} = fixture();
+    const scope = await openScope(auth,minimalPlan,true);
+    rows.site_plans = [];
+    await expect(resolveFile(auth,scope,{...minimalPlan})).rejects.toMatchObject({code:'FORBIDDEN'});
+    user.from.mockClear();
+    await openScope(auth,{...minimalPlan,question:'',assetId:signed.assetId});
+    expect(user.from.mock.calls).toEqual([['chantiers']]);
+    rows.inspection_projects[0].enabled = false;
+    await expect(openScope(auth,minimalPlan,true)).rejects.toMatchObject({code:'FORBIDDEN'});
+    expect(mocks.sign).not.toHaveBeenCalled();
   });
 
   it('rejects unauthorized roles and inactive memberships before touching any site', async () => {

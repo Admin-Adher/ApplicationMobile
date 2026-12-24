@@ -14,15 +14,15 @@ const codes = { MISSING:404, CONFLICT:409, SESSION:401, FORBIDDEN:403, INVALID:4
 
 export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=false) {
   try {
-    const auth = await authenticateRequest(request,undefined,{reportUnavailable:true});
+    const auth = await authenticateRequest(request,undefined,{reportUnavailable:true,checkMediaClient:fileOnly || memoryOnly});
     check(auth,'SESSION');
-    const gate = await enforcePrivateMediaClient(request,auth.supabase);
+    const gate = auth.mediaGate ?? await enforcePrivateMediaClient(request,auth.supabase);
     check(gate.allowed,gate.status===503?'UNAVAILABLE':'FORBIDDEN');
     check(checkRateLimit('copilot:'+auth.authority.userId,45,60000).allowed,'RATE');
     if(memoryOnly){
       const {scope:selection,change}=await readPlanReview(request);
       const input={...selection,task:'plan' as const};
-      const scope=await openScope(auth,input);
+      const scope=await openScope(auth,input,true);
       if(change)check(scope.canCreate,'FORBIDDEN');
       const pin=change?.review.pin;
       const file=await resolveFile(auth,scope,input,!!pin);
@@ -38,7 +38,7 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
       return NextResponse.json(memory,{headers});
     }
     const input=await readCopilotBody(request,fileOnly);
-    const scope=await openScope(auth,input);
+    const scope=await openScope(auth,input,fileOnly);
     if (fileOnly) {
       // The selected viewer needs one authenticated request. Older readers,
       // comparisons and document tools retain the original file contract.
