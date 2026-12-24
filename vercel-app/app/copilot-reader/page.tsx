@@ -1,6 +1,6 @@
 'use client';
 import { useEffect } from 'react';
-import { readSource } from '../web/copilot/read-file';
+import { readSource, warmPlanReader } from '../web/copilot/read-file';
 
 // A short-lived, top-level WebView. No application session or bearer token is
 // passed into the renderer. The native host supplies a single signed read.
@@ -9,7 +9,7 @@ export default function CopilotReaderPage() {
     const bridge = (window as Window & {ReactNativeWebView?:{postMessage:(data:string)=>void}}).ReactNativeWebView;
     if (window !== window.top || !bridge) return;
     // Warm the public parser while the native host checks document access.
-    void import('pdfjs-dist/legacy/build/pdf.mjs').catch(() => undefined);
+    const warm = warmPlanReader();
     const controller = new AbortController();
     async function read(event: Event) {
       const { id, url, options } = (event as CustomEvent).detail;
@@ -32,7 +32,7 @@ export default function CopilotReaderPage() {
           ? (value:string)=>{
             if (!controller.signal.aborted) bridge?.postMessage(JSON.stringify({id,revision:value}));
           } : undefined;
-        const part = await readSource(url, options, controller.signal,frame,revision);
+        const part = await readSource(url, options, controller.signal,frame,revision,warm);
         // Old clients always receive the complete part. A compatible client
         // can reuse this job's JPEG only if the final bytes are identical.
         const match = sent.sequence > 0 && sent.count === part.pageCount &&
@@ -45,12 +45,13 @@ export default function CopilotReaderPage() {
       } catch (e) {
         const code = e instanceof Error && ['INPUT','TOO_LARGE','UNAVAILABLE'].includes(e.message) ? e.message : 'INPUT';
         if (!controller.signal.aborted) bridge?.postMessage(JSON.stringify({id,code}));
-      }
+      } finally { warm.close(); }
     }
     window.addEventListener('buildtrack.read', read, {once:true});
     bridge.postMessage('ready');
     return () => {
       controller.abort();
+      warm.close();
       window.removeEventListener('buildtrack.read', read);
     };
   }, []);
