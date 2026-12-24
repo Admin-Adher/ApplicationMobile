@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { callCopilot, previewPlanPage, planMemoryRequest } from '../lib/copilot/mobileService';
 import type { Input } from '../lib/copilot/contracts';
+import { mobileCopy } from '../components/copilot/mobileCopy';
 
 const stubs = vi.hoisted(() => ({
   session: vi.fn(async ({ forceRefresh }: { forceRefresh: boolean }) => ({
@@ -19,11 +20,58 @@ const input: Input = { task: 'photo', projectId: 'project', lang: 'fr' };
 const local = 'file:///local-camera-image-1';
 const reply = () => Response.json({ text: 'ok', sources: [], mode: 'model' });
 afterEach(() => {
+  vi.useRealTimers();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe('Mobile copilot transport', () => {
+  const catalog: Input = { ...input, task: 'catalog' };
+
+  it('distinguishes a local catalogue deadline from a cancelled request and stops pending work', async () => {
+    vi.useFakeTimers();
+    const post = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', post);
+    const controller = new AbortController();
+    const result = expect(callCopilot('owner', catalog, controller)).rejects.toThrow('TIMEOUT');
+    await vi.advanceTimersByTimeAsync(30_000);
+    await result;
+    expect(controller.signal.aborted).toBe(true);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    [200, 'INVALID_RESPONSE', 1], [401, 'SESSION', 2], [403, 'FORBIDDEN', 1],
+    [408, 'TIMEOUT', 1], [413, 'TOO_LARGE', 1], [429, 'RATE', 1],
+    [502, 'UNAVAILABLE', 1], [504, 'TIMEOUT', 1],
+  ] as const)('handles HTTP %i with HTML without exposing the response or retrying non-auth errors', async (status, code, calls) => {
+    const post = vi.fn(async () => new Response('<html>proxy failure</html>', { status }));
+    vi.stubGlobal('fetch', post);
+    await expect(callCopilot('owner', catalog, new AbortController())).rejects.toThrow(new Error(code));
+    expect(post).toHaveBeenCalledTimes(calls);
+  });
+
+  it('validates the catalogue and preserves quota, model and network errors', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({ plans: [] }))
+      .mockResolvedValueOnce(Response.json({ code: 'LIMIT' }, { status: 429 }))
+      .mockResolvedValueOnce(Response.json({ code: 'MODEL' }, { status: 502 }))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch')));
+    for (const code of ['INVALID_RESPONSE', 'LIMIT', 'MODEL', 'NETWORK']) {
+      await expect(callCopilot('owner', catalog, new AbortController())).rejects.toThrow(new Error(code));
+    }
+  });
+
+  it('keeps transport messages distinct in each language', () => {
+    for (const language of ['fr', 'en', 'es'] as const) {
+      const { errors } = mobileCopy(language);
+      const messages = ['TIMEOUT', 'READER', 'NETWORK', 'INVALID_RESPONSE', 'UNAVAILABLE'].map(code => errors[code]);
+      expect(messages.every(Boolean)).toBe(true);
+      expect(new Set(messages).size).toBe(messages.length);
+    }
+  });
+
   it('refuses another session and arbitrary remote photo URLs before any network call', async () => {
     const post = vi.fn();
     vi.stubGlobal('fetch', post);

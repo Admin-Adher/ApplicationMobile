@@ -65,12 +65,14 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
       });
       return NextResponse.json(result,{headers});
     }
-    const d=await snapshot(scope,input);
     if (input.task==='catalog') {
-      const budget=enabled ? await readBudget(auth.supabase) : undefined;
+      const [d,budget]=await Promise.all([
+        snapshot(scope,input),enabled ? readBudget(auth.supabase) : undefined,
+      ]);
       return NextResponse.json({...catalog(d,input.lang),enabled,canCreate:scope.canCreate,
         canExport:scope.canExport,...budget},{headers});
     }
+    const d=await snapshot(scope,input);
     check(!request.signal.aborted,'NETWORK');
     if(input.task==='plan'&&input.analysis&&input.assetId&&input.planId&&input.page){
       check(enabled,'UNAVAILABLE');

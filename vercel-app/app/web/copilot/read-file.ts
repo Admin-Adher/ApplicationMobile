@@ -30,8 +30,12 @@ export async function requestFile(input: Input, headers: Record<string, string>,
   const res = await fetch('/api/copilot/file', { method:'POST', cache:'no-store', signal,
     headers: {...headers, 'Content-Type':'application/json'},
     body: JSON.stringify({ projectId, task, documentId, planId, lang }) });
-  const result = await res.json();
-  if (!res.ok) throw Error(result.code || 'UNAVAILABLE');
+  if (res.status === 401) throw Error('SESSION');
+  if (res.status === 403) throw Error('FORBIDDEN');
+  if (res.status === 408 || res.status === 504) throw Error('TIMEOUT');
+  const result = await res.json().catch(() => null);
+  if (!res.ok) throw Error(result?.code || 'UNAVAILABLE');
+  if (typeof result?.url !== 'string' || typeof result.assetId !== 'string' || !result.assetId) throw Error('UNAVAILABLE');
   return result as { url: string; assetId: string } & PlanPinLayer;
 }
 

@@ -13,6 +13,7 @@ import { C } from '../../constants/colors';
 import type { ReservePhoto } from '../../constants/types';
 import type { Catalog, Input, Lang, Result, Source, Task } from '../../lib/copilot/contracts';
 import { available, choices, evidence, missing, newForm, requestFor, type Form, type Proposal } from '../../lib/copilot/mobileModel';
+import { catalogInput, openingPlan } from '../../lib/copilot/catalog';
 import { callCopilot } from '../../lib/copilot/mobileService';
 import PlanToolButton from '../plans/PlanToolButton';
 import DictationTextInput from '../DictationTextInput';
@@ -42,7 +43,7 @@ type Props = {
 };
 
 function errorText(errors: Record<string, string>, code: string) {
-  return Object.prototype.hasOwnProperty.call(errors, code) ? errors[code] : errors.NETWORK;
+  return Object.prototype.hasOwnProperty.call(errors, code) ? errors[code] : errors.UNAVAILABLE;
 }
 
 export function useSiteAccess(projectId: string) {
@@ -99,7 +100,10 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
   const [report, setReport] = useState<SummaryReport>();
   const router = useRouter();
   const copy = useMemo(() => mobileCopy(lang), [lang]);
-  const [catalog, setCatalog] = useState<Catalog>();
+  const [loaded, setCatalog] = useState<Catalog>();
+  const [denied, setDenied] = useState(false);
+  const [catalogError, setCatalogError] = useState('');
+  const pendingCatalog = useRef<AbortController | null>(null);
   const [tone, setTone] = useState<Tone>('warm');
   const [forms, setForms] = useState<Partial<Record<Tone, Form>>>({});
   const [changePhotos, setChangePhotos] = useState(false);
@@ -141,6 +145,8 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
   useEffect(() => {
     if (!visible) return;
     setError('');
+    setDenied(false);
+    setCatalogError('');
     if (task === 'summary') {
       setReport(undefined);
       return loadSummary(
@@ -149,16 +155,21 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
       );
     }
     const controller = new AbortController();
-    let current = true;
-    callCopilot<Catalog>(owner, { projectId, task: 'catalog', lang }, controller).then(data => {
-      if (current) setCatalog(data);
+    pendingCatalog.current = controller;
+    callCopilot<Catalog>(owner, catalogInput(projectId, lang, task), controller).then(data => {
+      if (pendingCatalog.current === controller) setCatalog(data);
     }, reason => {
-      if (!current) return;
-      setError(errorText(copy.errors, reason?.message));
-      if (reason?.message === 'SESSION' || reason?.message === 'FORBIDDEN') setForms({});
+      if (pendingCatalog.current !== controller) return;
+      const message = errorText(copy.errors, reason?.message);
+      setError(message);
+      setCatalogError(message);
+      if (reason?.message === 'SESSION' || reason?.message === 'FORBIDDEN') {
+        setDenied(true);
+        setForms({});
+      }
     });
     return () => {
-      current = false;
+      pendingCatalog.current = null;
       controller.abort();
       request.current?.abort();
       request.current = null;
@@ -174,6 +185,7 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
 
   if (!visible) return null;
   const form = forms[tone] ?? start();
+  const catalog = denied ? undefined : loaded ?? openingPlan(task, form.choice, contextLabel);
   const options = catalog ? choices(task, catalog) : undefined;
   const chosen = options?.find(item => item.id === form.choice);
   const subtitle = task === 'plan' && chosen ? [chosen.label, chosen.detail].filter(Boolean).join(' · ')
@@ -303,7 +315,7 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
         <View style={[s.root, { minHeight: 0, maxWidth: 760, width: '100%', alignSelf: 'center',
           borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden' }]}>
           <View style={{ backgroundColor: 'white', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: keyboard.compact ? 2 : task === 'summary' || task === 'chat' || task === 'plan' ? 5 : 10, gap: 6 }}>
-            {!choosing && task === 'plan' && !targetId && !!chosen &&
+            {!choosing && task === 'plan' && !!loaded && !targetId && !!chosen &&
               <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.choices.plan}
                 style={[s.action, { width: 46 }]} onPress={() => setChoosing(true)}>
                 <Ionicons name="chevron-down" size={20} color={C.primary} />
@@ -361,9 +373,19 @@ function ActionSheet({ projectId, task, targetId, focus, contextLabel, defaults,
             chosen ? <MobilePlan canEdit={canCreate} plans={catalog.plans} key={chosen.id} projectId={projectId} owner={owner} lang={lang} copy={copy} form={form}
               reader={reader} actions={thread} onClose={finish} onChange={update} onSource={navigate} online={isOnline}
               canExport={catalog.canExport && permissions.canExport} compact={keyboard.compact} tiny={keyboard.tiny}
-              height={keyboard.height} unavailable={unavailable || disabled ? catalog.remaining === 0 ? copy.errors.LIMIT : copy.disabled : undefined}
+              height={keyboard.height} loadingCatalog={!loaded && !catalogError}
+              retryCatalog={!loaded && catalogError ? () => setRefresh(n => n + 1) : undefined}
+              unavailable={!loaded ? catalogError : unavailable || disabled ? catalog.remaining === 0 ? copy.errors.LIMIT : copy.disabled : undefined}
               onRemaining={remaining => setCatalog({ ...catalog, remaining })}
-              onDenied={code => { setForms({}); setCatalog(undefined); setError(errorText(copy.errors, code)); }} />
+              onDenied={code => {
+                const pending = pendingCatalog.current;
+                pendingCatalog.current = null;
+                pending?.abort();
+                setDenied(true);
+                setForms({});
+                setCatalog(undefined);
+                setError(errorText(copy.errors, code));
+              }} />
             : invalidTarget ? <Text style={s.warning}>{copy.unavailableSource}</Text>
             : <Options copy={copy} options={options ?? []} selected={form.choice} pick={pick} />
           ) : (

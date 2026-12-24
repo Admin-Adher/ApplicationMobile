@@ -1,4 +1,5 @@
-import { learnedName, recognizeRoom, type RoomExample, type LocalTexture } from './plan-learning';
+import { analogy } from './plan-analogy';
+import { roomCategory, learnedName, recognizeRoom, type RoomExample, type LocalTexture } from './plan-learning';
 import type { PlanPin, Lang } from './contracts';
 
 export type Point = { x:number; y:number }; // 0..100, rotated page, top left
@@ -17,6 +18,7 @@ export type PlanFeature = Point & {
   confirmed?:boolean; // reserved for human feedback
 };
 export type Interior = Point & {
+  outlineFor?:string; // optional local proposal around one unconfirmed, unnumbered text anchor
   polygon?:Point[];
   supplement?:true;
   terrace?:true;
@@ -368,19 +370,32 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
     const {x,y,polygon,clue}=area;
     const marker=area.supplement&&polygon
       ? suggestions.find(f=>markers.get(f)===clue&&contains(f,polygon)) : undefined;
-    if(!interiorTerms[clue]||blocked(area,polygon,marker))continue;
+    // A dense sheet may already have the unnumbered workstation label as
+    // a point. Only exempt that one original point, never a user edit,
+    // a reviewed source or an area that already has a boundary.
+    const anchor=area.outlineFor && polygon && area.supplement && clue==='closed'
+      ? rooms.find(f=>f.id===area.outlineFor && !seen.has(f.id) &&
+          !f.confirmed && !f.reference && !f.candidate && !f.polygon?.length &&
+          !/\d/.test(f.label) && contains(f,polygon) &&
+          analysis.features.some(old=>old.id===f.id && old.kind==='room' &&
+            !old.polygon?.length && old.x===f.x && old.y===f.y && old.label===f.label))
+      : undefined;
+    if(area.outlineFor && !anchor)continue;
+    if(!interiorTerms[clue]||blocked(area,polygon,anchor??marker))continue;
     const id=zoneId(polygon??[area]);
     if(seen.has(id))continue;
-    const learned=polygon&&recognizeRoom(analysis,polygon,memory.examples,clue);
+    const learned=!anchor&&polygon&&recognizeRoom(analysis,polygon,memory.examples,clue);
     const term=area.terrace&&clue==='closed'&&polygon?'terrace'
       :area.wet&&clue==='door'&&polygon?'wet'
       :area.sanitary&&polygon&&(clue==='closed'||clue==='door')?'sanitary':clue;
     const inferred=!!learned || (term!=='door' && term!=='closed');
-    const label=learned?learnedName(learned,lang):interiorTerms[term][locale];
+    const label=anchor
+      ? ['Contour à vérifier','Check outline','Contorno por verificar'][locale]+' · '+anchor.label
+      : learned?learnedName(learned,lang):interiorTerms[term][locale];
     const f:LocatedFeature={id,x,y,label,polygon,kind:'room',candidate:true,
       ...(inferred?{inferred:true}:{}),...(learned?{learned:true}:{}),
       pins:polygon?pins.filter(p=>contains(p,polygon)||!clearOfWall(p,polygon,pinRange(p))).map(p=>p.number):[]};
-    if(marker){
+    if(marker&&!anchor){
       suggestions.splice(suggestions.indexOf(marker),1);
       known.splice(known.indexOf(marker),1);
       markers.delete(marker);
@@ -407,6 +422,26 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
       pins:pins.filter(p=>contains(p,polygon)).map(p=>p.number)};
     suggestions.push(f);
     known.push(f);
+  }
+  // The detail sources have already been filtered by the server for this
+  // reader. Never reuse a correction, another candidate or a hidden source.
+  if(analysis.texture && analysis.interiors && memory.references?.length){
+    const registered=new Set(memory.references.filter(r=>!r.candidate&&!r.originalPolygon&&r.reference).map(r=>r.id));
+    const sources=rooms.filter(r=>registered.has(r.id)&&!seen.has(r.id)&&!r.confirmed)
+      .map(r=>({...r,category:roomCategory(r.label.replace(/\s+\d+(?:[-.]\d+)?$/,''))}));
+    const note=['Par analogie, à vérifier','By analogy, check outline','Por analogía, verificar'][locale];
+    for(const guess of analogy(analysis.texture,analysis.interiors,sources)){
+      const {x,y,polygon,category}=guess;
+      const id=zoneId(polygon);
+      if(seen.has(id)||blocked(guess,polygon))continue;
+      // This is a geometric hypothesis, not a local fixture observation.
+      // Keep it out of automatic pin and sector assignment.
+      const candidate:LocatedFeature={id,x,y,kind:'room',candidate:true,polygon,pins:[],
+        label:learnedName({category},lang)+' · '+note};
+      known.push(candidate);
+      suggestions.push(candidate);
+      seen.add(id);
+    }
   }
   return suggestions;
 }

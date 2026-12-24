@@ -17,6 +17,7 @@ import styles from './PlanReader.module.css';
 
 type Props = {
   userId: string; projectId: string; lang: Lang; catalog: Catalog; form: Form;
+  loadingCatalog?: boolean; catalogError?: Label; retryCatalog?: () => void;
   patch: (change: Partial<Form>) => void;
   busy: boolean; perform: (action: (ctrl: AbortController) => Promise<void>) => Promise<void>;
   cancel: () => void; error?: Label; setError: (key?: Label) => void;
@@ -133,7 +134,7 @@ function Drawing({ preview, title, zoom, marker, caption, items, current, review
 }
 
 export default function PlanReader({ userId, projectId, lang, catalog, form, patch, busy, perform,
-  cancel, error, setError, onSource, onDenied, onBudget }: Props) {
+  cancel, error, setError, onSource, onDenied, onBudget, loadingCatalog, catalogError, retryCatalog }: Props) {
   const t = translate(lang);
   const page = Number(form.page);
   const planId = form.choice;
@@ -214,7 +215,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   // downloaded bytes scoped to it, and cancel a render if the page changes.
   useEffect(() => {
     const control = new AbortController();
-    const timeout = setTimeout(() => control.abort(), 45000);
+    const timeout = setTimeout(() => control.abort(), 90000);
     let active = true;
     const load = async () => {
       try {
@@ -227,7 +228,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
         if (active) setLoaded(item);
       } catch (reason) {
         if (!active) return;
-        const code = errorLabel(reason);
+        const code = control.signal.aborted ? 'TIMEOUT' : errorLabel(reason);
         if (code === 'SESSION' || code === 'FORBIDDEN') onDenied(code);
         else setFailure(code);
       } finally { clearTimeout(timeout); }
@@ -296,7 +297,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
     });
   }
   const planName = catalog.plans.find(item => item.id === planId)?.label;
-  const title = [planName, t('page') + ' ' + page].join(' · ');
+  const title = [planName, t('page') + ' ' + page].filter(Boolean).join(' · ');
   return <div className={styles.reader} data-plan-expanded={expanded} data-inspecting={inspecting} onKeyDown={event => {
     if (event.key !== 'Escape') return;
     if (expanded) { event.preventDefault(); toggleExpanded(false, reviewing ? zoom : 1); }
@@ -423,8 +424,9 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
       {busy ? <div className={styles.progress} role="status">
         {t('pending')}<button type="button" onClick={cancel}>{t('stop')}</button>
       </div> : <>
-        {(error || tooLong || !allowed) && <div role="alert" className={styles.error}>
-          {t(error || (tooLong ? 'shorten' : 'restricted'))}
+        {(error || tooLong || catalogError || (!allowed && !loadingCatalog)) && <div role="alert" className={styles.error}>
+          {t(error || (tooLong ? 'shorten' : catalogError || 'restricted'))}
+          {catalogError && <button type="button" onClick={retryCatalog}>{t('retry')}</button>}
         </div>}
         <div className={styles.composer}>
           <SpeechButton compact lang={lang} listening={listening} disabled={!allowed && !listening}

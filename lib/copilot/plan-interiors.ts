@@ -1,3 +1,4 @@
+import { scanImage, scanOutlines } from './plan-scan';
 import { WaterSymbols } from './plan-water-symbol';
 import { visualSanitary } from './plan-bowl';
 import type { Interior, PlanAnalysis, Point } from './plan-intelligence';
@@ -203,6 +204,25 @@ export function detectInteriors(view:View,ops:Operators|undefined,sheet:SheetPix
       for(const r of result)enrich(r);
     } catch {
       // Keep geometry and all vector observations if the optional pass fails.
+    }
+    // Only attempt image restoration on pages without native text or
+    // drawing evidence. Keep the source raster and all prior suggestions.
+    if(!lines.length&&!fixtures.length&&!walls.length&&(!ops||ops.fnArray.length<256)){
+      try {
+        const restored=scanImage(sheet);
+        if(restored){
+          const polygons=scanOutlines(sheet,restored,scored);
+          for(const r of classifyInteriors(polygons,[],aspect)){
+            if(r.polygon)result.push({...r,supplement:true});
+          }
+          for(const r of result.slice(0,120)){
+            if(r.clue==='closed'&&r.polygon&&!r.terrace&&!r.sanitary &&
+               visualSanitary(restored,r.polygon,.94))r.sanitary=true;
+          }
+        }
+      } catch {
+        // A failed restoration cannot invalidate the native pass.
+      }
     }
     return result;
   } catch {

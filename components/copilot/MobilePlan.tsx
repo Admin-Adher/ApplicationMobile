@@ -21,6 +21,7 @@ type Props = {
   height: number; compact: boolean; tiny: boolean; online: boolean; unavailable?: string; canExport: boolean;
   reader: React.RefObject<ReaderHandle | null>; actions: React.Ref<ThreadActions>;
   onChange(patch: Partial<Form>): void; onClose(): void; onSource(source: Source): void;
+  loadingCatalog?: boolean; retryCatalog?: () => void;
   onDenied(code: string): void; onRemaining(remaining: number): void;
 };
 type Preview = Awaited<ReturnType<typeof previewPlanPage>>;
@@ -128,7 +129,7 @@ export function MobilePlan(props: Props) {
   const answer = preview && form.planAnswer?.assetId === preview.assetId && form.planAnswer.page === page
     ? form.planAnswer : undefined;
   const locked = sending || listening;
-  const blocked = locked || !online || !!unavailable || !preview || !ready || !!readError;
+  const blocked = !!props.loadingCatalog || locked || !online || !!unavailable || !preview || !ready || !!readError;
   const heading = copy.page + ' ' + page;
   const split = width >= 530 && height < 490 && !tiny;
   const short = height < 520;
@@ -291,6 +292,7 @@ export function MobilePlan(props: Props) {
             disabled={locked || !ready} onPress={() => { Keyboard.dismiss(); setExploring(true); }} />}
           {!!failure && <Text accessibilityRole="alert" style={s.warning}>{failure}</Text>}
           {!!unavailable && <Text style={s.warning}>{unavailable}</Text>}
+          {props.retryCatalog && <Action title={copy.retry} onPress={props.retryCatalog} icon="reload" />}
           {sending ? <View style={p.status}>
             <ActivityIndicator color={C.primary} />
             <Text style={s.strong} accessibilityLiveRegion="polite">{copy.wait}</Text>

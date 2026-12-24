@@ -1,3 +1,4 @@
+import { adjacentInteriors } from './plan-infill';
 import { localTexture } from './plan-learning';
 import { detectInteriors } from './plan-interiors';
 import { candidateZones } from './plan-zones';
@@ -421,6 +422,11 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
     if(texture){result.zones??=[];result.texture=texture;size+=bytes(texture)+12;}
     // New suggestions must not evict ordinary contours or shrink the
     // image used to recognise examples approved by the reviewer.
+    try {
+      supplements.push(...adjacentInteriors(raster,features,result.interiors));
+    } catch {
+      // Retain every primary observation if adjacent wall evidence is incomplete.
+    }
     for(const area of supplements){
       const cost=bytes(area)+1;
       if(size+cost>219900)continue;

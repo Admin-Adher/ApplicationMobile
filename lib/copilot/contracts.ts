@@ -22,6 +22,7 @@ export type Catalog = {
 };
 export type Input = {
   projectId: string; lang: Lang; task: Task | 'catalog';
+  catalogFor?: 'plan';
   question?: string;
   analysis?: import('./plan-intelligence').PlanAnalysis;
   conversation?: import('./conversations').ConversationAction;

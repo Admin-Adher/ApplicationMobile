@@ -225,6 +225,7 @@ const labels = {
   INPUT: ['Fichier illisible ou page incorrecte. Vérifie le numéro et le format du fichier.', 'Unreadable file or invalid page. Check the format and page number.', 'Archivo ilegible o página incorrecta. Comprueba el formato y la página.'],
   TOO_LARGE: ['Fichier trop volumineux. Choisis un extrait.', 'File too large. Choose a smaller file.', 'Archivo demasiado grande. Elige un fragmento.'],
   MODEL: ['L’IA n’a pas donné de réponse exploitable. Précise la demande et réessaie.', 'No usable AI answer. Add detail and try again.', 'La IA no ha dado una respuesta útil. Añade detalles e inténtalo de nuevo.'],
+  TIMEOUT: ['Le serveur met trop de temps à répondre. Réessaie dans un instant.', 'The server took too long to respond. Try again shortly.', 'El servidor tarda demasiado en responder. Vuelve a intentarlo en un momento.'],
   NETWORK: ['Connexion interrompue. Ta saisie reste disponible dans cette fenêtre.', 'Connection interrupted. Your input is kept in this window.', 'Conexión interrumpida. Tus datos se conservan en esta ventana.'],
 } satisfies Record<string | Failure['code'], Localized>;
 
@@ -240,5 +241,6 @@ export function translate(lang: Lang) {
 
 export function errorLabel(error: unknown): Label {
   const key = error instanceof Error ? error.message : '';
-  return /^(SESSION|FORBIDDEN|INVALID|UNAVAILABLE|LIMIT|RATE|INPUT|TOO_LARGE|MODEL|NETWORK)$/.test(key) ? key as Label : 'NETWORK';
+  return /^(SESSION|FORBIDDEN|INVALID|UNAVAILABLE|LIMIT|RATE|INPUT|TOO_LARGE|MODEL|NETWORK|TIMEOUT)$/.test(key)
+    ? key as Label : error instanceof TypeError ? 'NETWORK' : 'UNAVAILABLE';
 }
