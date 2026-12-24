@@ -1,4 +1,4 @@
-import {alignCaps,isDuctCap,redPipe,sprinklerPipeLayers,stripAxes} from './plan-service-geometry';
+import {alignCaps,ductOutline,isDuctCap,redPipe,sprinklerPipeLayers,stripAxes} from './plan-service-geometry';
 import { compose, type Operators } from './plan-extract-vector';
 import { compactLoop, outline, technicalContacts, type Outline } from './plan-technical-contacts';
 
@@ -6,8 +6,8 @@ type Point={x:number;y:number};
 type View={width:number;height:number;transform:number[]};
 type Names=Record<string,string>;
 type Device=Point&{kind:'equipment';label:string};
-type Stroke={a:Point;b:Point;layer:string;label:string;strip?:boolean};
-type Layer={mixed?:boolean;id:string;label:string;network:boolean;only?:string};
+type Stroke={pairedOnly?:boolean;a:Point;b:Point;layer:string;label:string;strip?:boolean;duct?:boolean};
+type Layer={pairedOnly?:boolean;mixed?:boolean;id:string;label:string;network:boolean;only?:string};
 type Box=Outline&{x:number;y:number;u:number;v:number;lines:number;arcs:number;up:number;down:number};
 type Group={spec:Layer;boxes:Box[]};
 type Raster={width:number;height:number;pixels:Uint32Array};
@@ -36,6 +36,10 @@ function service(id:string,name:string):Layer|undefined{
   // Strip it for classification only. The original OCG still owns the line.
   const key=n.replace(/-(?:NEW|EXISTING|EXIST|EXST|N|E)$/,'')
     .replace(/^(M|F|FP|P)-(?:NEW|EXISTING|EXIST|EXST)-/,'$1-');
+  // Distribution layers also contain diffuser symbols and grille
+  // diagonals. Only admit geometry with independent wall evidence.
+  if(/^M-HVAC-(?:SUPP|RETN|EXHS|OUTD)$/.test(key))
+    return {...item('Gaine de ventilation',true),pairedOnly:true};
   if(/^(?:M-(?:HVAC-)?(?:DUCTS?(?:-STD)?(?:-(?:SUPP|SUPPLY|RETN|RETURN|EXHS|EXHAUST|OUTSIDE|SA|RA|EA|OA|FLEX))?|(?:SUPP|SUPPLY|RETN|RETURN|EXHS|EXHAUST|SA|RA|EA|OA)-DUCT|FLEX-(?:SUPPLY|RETURN))|HVAC-DUCTS?|DUCTWORK|(?:CVC-)?GAINES?-(?:VENTILATION|SOUFFLAGE|REPRISE|EXTRACTION|AIR-NEUF)|DUCTOS?-(?:VENTILACION|RETORNO|EXTRACCION))$/.test(key))
     return item('Gaine de ventilation',true);
   // A domestic piping layer may contain both feeds even when its
@@ -230,7 +234,7 @@ function moduleLinks(notes:Point[],unit:number){
 
 export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sheet?:Raster,lines:Line[]=[]){
   const equipment:Device[]=[],strokes:Stroke[]=[];
-  const strips:(Stroke&{width:number})[]=[];
+  const strips:(Stroke&{width:number})[]=[],ducts:Stroke[]=[];
   const pct=(p:Point)=>({x:Math.round(p.x*100000/view.width)/1000,y:Math.round(p.y*100000/view.height)/1000});
   const contacts=technicalContacts(view,pct,sheet);
   const result={equipment,strokes,junctions:contacts.junctions,ports:contacts.ports};
@@ -324,7 +328,7 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
         }
         if(spec.network&&op===1&&valid(a)&&valid(p)&&strokes.length<6000&&
           Math.hypot(a.x-p.x,a.y-p.y)>unit*.0004&&(!spec.mixed||redPipe(a,p,width,height,sheet))){
-          strokes.push({a:pct(a),b:pct(p),label:spec.label,layer:spec.id});
+          strokes.push({a:pct(a),b:pct(p),label:spec.label,layer:spec.id,...(spec.pairedOnly?{pairedOnly:true}:{})});
         }
         a=p;
       }
@@ -381,7 +385,14 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
           const axes=stripAxes(paths[0],point,valid,unit);
           if(axes.length){
             if((budget-=paths[0].length)<0)return {equipment:[],strokes:[],ports:[],junctions:[]};
-            for(const axis of axes)if(strips.length<6000)strips.push({...axis,layer:layer.spec.id,label:layer.spec.label});
+            for(const axis of axes){
+              if(strips.length>=6000)break;
+              // Thin glyphs and short transverse end bars share the
+              // duct layer on some symbol libraries.
+              if(layer.spec.label==='Gaine de ventilation'&&(axis.width<unit*.00085||
+                distance(axis.a,axis.b)<Math.max(axis.width*6,unit*.012)))continue;
+              strips.push({...axis,layer:layer.spec.id,label:layer.spec.label});
+            }
             continue;
           }
         }
@@ -394,6 +405,13 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
       for(const path of paths){
         if(!path?.length)continue;
         if((budget-=path.length)<0)return {equipment:[],strokes:[],ports:[],junctions:[]};
+        if(layer.spec.label==='Gaine de ventilation'){
+          const axis=ductOutline(path,point,valid,unit);
+          if(axis){
+            if(ducts.length<6000)ducts.push({a:pct(axis.a),b:pct(axis.b),label:layer.spec.label,layer:layer.spec.id,duct:true});
+            continue;
+          }
+        }
         if(layer.spec.network&&compactLoop(path,point,unit))continue;
         parse(path,layer,paint>=24&&fill&&alpha>=.95);
       }
@@ -430,6 +448,7 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
     if(strokes.length>=6000)break;
     strokes.push({a:pct(a),b:pct(b),label,layer,strip:true});
   }
+  for(const s of ducts)if(strokes.length<6000)strokes.push(s);
   contacts.resolve(strokes);
   return result;
 }

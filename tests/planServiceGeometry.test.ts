@@ -144,3 +144,42 @@ describe('Overlapping dimensions and services',()=>{
     expect(runs[0].polygon.at(-1)).toEqual({x:14.95,y:10.5});
   });
 });
+
+describe('Preserving real branches without adding symbol strokes',()=>{
+  it('retains the two short elbows terminating a printed dashed run',()=>{
+    const rows=[line(3,5.6,3,5),...Array.from({length:6},(_,i)=>line(3+i*.6,5,3.5+i*.6,5)),line(6.5,5,6.5,5.6)];
+    const runs=technicalRuns(page,rows);
+    expect(runs).toHaveLength(3);
+    for(const s of [rows[0],rows[7]])expect(runs.some(r=>r.polygon[0].x===s.a.x&&r.polygon[1].x===s.b.x)).toBe(true);
+  });
+  it('follows long narrow outlines and centred tails, excluding nearby squares and arrow strokes',()=>{
+    const rect=(x:number,w:number)=>new Float32Array([0,x,60,1,x+w,60,1,x+w,120,1,x,120,1,x,60]);
+    const ops={fnArray:[70,91,71],argsArray:[['OC',{type:'OCG',id:'L'}],[20,[rect(10,4),rect(70,4),rect(130,4),rect(200,60)]],[]]};
+    const rows=technicalStrokes(page,ops,{L:'M-DUCT'});
+    const runs=technicalRuns(page,[...rows,line(1.2,24,1.2,28,air),line(30,8,32,12,air)]);
+    expect(runs).toHaveLength(4);
+    expect(runs.filter(r=>r.derived)).toHaveLength(3);
+    expect(runs.some(r=>r.x===1.2&&r.y===26)).toBe(true);
+  });
+  it('rejects short transverse bars in air terminal symbols',()=>{
+    const pair=new Float32Array([0,10,10,1,10,11,1,15,10,4,0,10,11,1,15,10,1,15,11,4,4]);
+    const ops={fnArray:[70,91,71],argsArray:[['OC',{type:'OCG',id:'L'}],[26,[pair]],[]]};
+    expect(technicalStrokes(page,ops,{L:'M-DUCT'})).toEqual([]);
+  });
+});
+
+describe('Rigid service exports',()=>{
+  it('handles phase-coded supply without adding demolition or notes',()=>{
+    expect(read('M-HVAC-SUPP-N')[0].label).toBe(air);
+    expect(read('M-HVAC-RETN-E')[0].label).toBe(air);
+    const [leg]=read('M-HVAC-SUPP-N');
+    expect(technicalRuns(page,[leg])).toEqual([]);
+    expect(technicalRuns(page,[leg,{...leg,a:{...leg.a,y:3},b:{...leg.b,y:3}}])).toHaveLength(1);
+    expect(read('M-HVAC-SUPP-D')).toEqual([]);
+    expect(read('M-HVAC-RETN-NOTE')).toEqual([]);
+  });
+  it('matches parallel sides separated by a cap without extending either end',()=>{
+    const r=technicalRuns(page,[line(1,2,1,6,air),line(1,6,1.3,6,air),line(1.3,6,1.3,2.1,air)]);
+    expect(r).toMatchObject([{derived:true,polygon:[{x:1.15,y:2.1},{x:1.15,y:6}]}]);
+  });
+});

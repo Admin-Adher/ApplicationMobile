@@ -21,7 +21,7 @@ export function serviceGeometry(lines:Stroke[],sx:number,sy:number){
     return {a,b,w,dir:{x:v.x/w,y:v.y/w},center:mid(a,b)};
   });
   const retained:Stroke[]=[];
-  for(let i=0;i<rows.length;){
+  scan:for(let i=0;i<rows.length;){
     const first=rows[i];
     let j=i+1;
     if(air){
@@ -42,23 +42,26 @@ export function serviceGeometry(lines:Stroke[],sx:number,sy:number){
         i=j;
         continue;
       }
-      // Two successive parallel sides with a common end define only
-      // their shared span. Do not extrapolate into the elbow or a plenum.
-      if(j===i+1&&j<rows.length){
+      // A face or short cap may be printed in between the two sides.
+      // Keep those strokes. Only project the span supported by both walls.
+      if(j===i+1)for(;j<Math.min(rows.length,i+4);j++){
         const second=rows[j],u=first.dir;
         const rev=dot(u,second.dir)<0;
         const a=rev?second.b:second.a,b=rev?second.a:second.b;
         const lo=dot(u,sub(a,first.a)),hi=dot(u,sub(b,first.a));
         const start=Math.max(0,lo),end=Math.min(first.w,hi);
         const width=cross(u,sub(a,first.a)),w=Math.abs(width);
-        if(w>=.12&&w<=2.5&&end-start>=Math.max(.65,w*2.5)&&
-          Math.abs(width-cross(u,sub(b,first.a)))<.003&&
-          Math.min(Math.abs(lo),Math.abs(hi-first.w))<.003&&
-          Math.max(Math.abs(lo),Math.abs(hi-first.w))<.85*w){
+        const offset=Math.max(Math.abs(lo),Math.abs(hi-first.w));
+        const aligned=Math.min(Math.abs(lo),Math.abs(hi-first.w))<.003&&offset<.85*w;
+        const long=end-start>20*w&&end-start>.8*Math.max(first.w,second.w);
+        if(w>=.12&&w<=2.5&&end-start>=Math.max(.65,w*(j===i+1?2.5:4))&&
+          Math.abs(width-cross(u,sub(b,first.a)))<.003&&(aligned||long)&&
+          rows.slice(i+1,j).every(r=>r.w<Math.max(3*w,(end-start)*.25))){
           const at=(d:number)=>({x:(first.a.x+u.x*d-u.y*width/2)/sx,y:(first.a.y+u.y*d+u.x*width/2)/sy});
           paths.push([at(start),at(end)]);
-          i+=2;
-          continue;
+          for(let k=i+1;k<j;k++)retained.push(lines[k]);
+          i=j+1;
+          continue scan;
         }
       }
     }else{
@@ -239,4 +242,54 @@ function thinRibs(points:Point[],sx:number,sy:number){
     out.push(points[j]);i=j;
   }
   return out;
+}
+
+// A narrow closed rectangular duct can be a single path. Require a
+// long, visible span with opposing parallel sides. This excludes the
+// usual square grille, unit and damper outlines.
+export function ductOutline(path:ArrayLike<number>,point:(v:ArrayLike<number>,i:number)=>Point,
+  visible:(p:Point)=>boolean,unit:number){
+  if(path.length<13||path.length>16||path[0]!==0||path[3]!==1||path[6]!==1||path[9]!==1)return;
+  const p=[1,4,7,10].map(i=>point(path,i));
+  if(!p.every(visible))return;
+  if(path[12]===1){
+    if(path.length<15||norm(sub(p[0],point(path,13)))>1e-5)return;
+  }else if(path[12]!==4)return;
+  for(let i=path[12]===1?15:13;i<path.length;i++)if(path[i]!==4)return;
+  const u=sub(p[1],p[0]),v=sub(p[3],p[0]),a=norm(u),b=norm(v);
+  const w=Math.min(a,b),l=Math.max(a,b);
+  if(w<.0014*unit||w>.025*unit||l<Math.max(4*w,.01*unit)||
+    Math.abs(dot(u,v))>.005*w*l||norm(sub(u,sub(p[2],p[3])))>.01*w)return;
+  return a<b?{a:mid(p[0],p[1]),b:mid(p[2],p[3])}:{a:mid(p[0],p[3]),b:mid(p[1],p[2])};
+}
+
+// A straight flexible tail is sometimes a single stroke beginning
+// exactly on the centre of a rigid end face. A repeated tail may have
+// a missing face at a crossing. Learn its length only from at least
+// three independent aligned faces on this layer and page.
+export function ductTails(lines:Stroke[],faces:Stroke[],sx:number,sy:number){
+  const keep=new Set<Stroke>();
+  if(faces.length<3||faces.length*lines.length>1000000)return keep;
+  const local=(p:Point)=>({x:p.x*sx,y:p.y*sy});
+  const ends=faces.flatMap(f=>[[local(f.a),local(f.b)],[local(f.b),local(f.a)]]);
+  const support=new Map<number,Set<number>>();
+  const size=(s:Stroke)=>Math.round(norm(sub(local(s.a),local(s.b)))*100);
+  for(const s of lines){
+    const l=size(s);
+    if(l<65||l>400)continue;
+    const a=local(s.a),b=local(s.b);
+    const i=ends.findIndex(([p,q])=>{
+      const v=sub(p,q);
+      const u=norm(sub(a,p))<.002?sub(b,p):norm(sub(b,p))<.002?sub(a,p):undefined;
+      return u&&dot(v,u)>.9999*norm(v)*norm(u);
+    });
+    if(i<0)continue;
+    keep.add(s);
+    if(!support.has(l))support.set(l,new Set());
+    support.get(l)!.add(i);
+  }
+  for(const s of lines){
+    if((support.get(size(s))?.size??0)>=3)keep.add(s);
+  }
+  return keep;
 }
