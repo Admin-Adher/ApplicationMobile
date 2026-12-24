@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsRestoring, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useNetwork } from '@/context/NetworkContext';
@@ -23,19 +23,24 @@ export function useProfiles() {
 
   const PROFILES_CACHE_KEY = 'buildtrack_profiles_cache_v1';
 
+  const restoring = useIsRestoring();
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || restoring) return;
+    const key = queryKeys.profiles();
+    const snapshot = queryClient.getQueryData<Profile[]>(key);
+    // This effect only prunes restored rows. The normal query still reads
+    // the offline cache even on a first launch or without a connection.
+    if (!snapshot?.length) return;
+    let cancelled = false;
     readCache<Profile>(PROFILES_CACHE_KEY, userId).then(manualCached => {
-      if (!manualCached?.length) return;
-      const rqCurrent = queryClient.getQueryData<Profile[]>(queryKeys.profiles());
-      if (!rqCurrent?.length) return;
+      if (cancelled || !manualCached?.length || queryClient.getQueryData(key) !== snapshot) return;
       const manualIds = new Set(manualCached.map(p => p.id));
-      if (rqCurrent.some(p => !manualIds.has(p.id))) {
-        queryClient.setQueryData<Profile[]>(queryKeys.profiles(), rqCurrent.filter(p => manualIds.has(p.id)));
+      if (snapshot.some(p => !manualIds.has(p.id))) {
+        queryClient.setQueryData<Profile[]>(key, snapshot.filter(p => manualIds.has(p.id)));
       }
     });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userId]);
+    return () => { cancelled = true; };
+  }, [userId, restoring, queryClient]);
 
   const query = useQuery({
     queryKey: queryKeys.profiles(),

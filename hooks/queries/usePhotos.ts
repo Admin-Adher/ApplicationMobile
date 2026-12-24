@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsRestoring, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
@@ -24,19 +24,24 @@ export function usePhotos() {
   useEffect(() => { queueRef.current = queue; }, [queue]);
   const startupReady = useStartupDelay(!!user);
 
+  const restoring = useIsRestoring();
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || restoring) return;
+    const key = queryKeys.photos();
+    const snapshot = queryClient.getQueryData<Photo[]>(key);
+    // This effect only prunes restored rows. The normal query still reads
+    // the offline cache even on a first launch or without a connection.
+    if (!snapshot?.length) return;
+    let cancelled = false;
     readCache<Photo>(PHOTOS_CACHE_KEY, userId).then(manualCached => {
-      if (!manualCached?.length) return;
-      const rqCurrent = queryClient.getQueryData<Photo[]>(queryKeys.photos());
-      if (!rqCurrent?.length) return;
+      if (cancelled || !manualCached?.length || queryClient.getQueryData(key) !== snapshot) return;
       const manualIds = new Set(manualCached.map(p => p.id));
-      if (rqCurrent.some(p => !manualIds.has(p.id))) {
-        queryClient.setQueryData<Photo[]>(queryKeys.photos(), rqCurrent.filter(p => manualIds.has(p.id)));
+      if (snapshot.some(p => !manualIds.has(p.id))) {
+        queryClient.setQueryData<Photo[]>(key, snapshot.filter(p => manualIds.has(p.id)));
       }
     });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userId]);
+    return () => { cancelled = true; };
+  }, [userId, restoring, queryClient]);
 
   const query = useQuery({
     queryKey: queryKeys.photos(),

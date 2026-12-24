@@ -455,20 +455,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const persistActiveChantier = (id: string) => {
       AsyncStorage.setItem(chKey, id).catch(() => {});
     };
-    const hydrateActiveChantierFallback = (id: string) => {
-      readCache<Chantier>(CHANTIERS_CACHE_KEY, uid)
-        .then(cached => {
-          const cachedChantier = cached?.find(c => c.id === id) ?? null;
-          if (cachedChantier) setActiveChantierFallback(cachedChantier);
-        })
-        .catch(() => {});
-    };
-
+    // The effect below owns the single cancellable fallback cache read.
     if (!chantierInitializedRef.current) {
       chantierInitializedRef.current = true;
       AsyncStorage.getItem(chKey).then(storedId => {
+        if (chantierInitUserRef.current !== uid) return;
         if (storedId && (!chantiers.length || chantiers.some(c => c.id === storedId))) {
-          if (!chantiers.length) hydrateActiveChantierFallback(storedId);
           setActiveChantierIdState(storedId);
         } else if (chantiers.length) {
           setActiveChantierFallback(chantiers[0]);
@@ -476,6 +468,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           persistActiveChantier(chantiers[0].id);
         }
       }).catch(() => {
+        if (chantierInitUserRef.current !== uid) return;
         if (chantiers.length) {
           setActiveChantierFallback(chantiers[0]);
           setActiveChantierIdState(chantiers[0].id);
@@ -747,8 +740,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const reload = useCallback(() => {
     queryClient.invalidateQueries();
-    channelsH.reloadChannels();
-  }, [queryClient, channelsH]);
+    void reloadChannelsRef.current?.();
+  }, [queryClient]);
 
   // When the authenticated user changes, force all queries to refetch.
   // Without this, stale persisted data from a previous session can be
@@ -818,18 +811,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       addNotificationMessageToStore(notifMsg);
     }
     return statusUpdate;
-  }, [reservesH, reservesH.reserves, companiesH.companies, addNotificationMessageToStore, profilesH.profiles, chantiersH.chantiers]);
+  }, [reservesH.updateReserveStatus, reservesH.reserves, companiesH.companies, addNotificationMessageToStore, profilesH.profiles, chantiersH.chantiers]);
 
   const addChantierWithChannel = useCallback((c: Chantier, plans: SitePlan[]) => {
     chantiersH.addChantier(c, plans, (buildingCh: Channel) => {
       channelsH.addGeneralChannel(buildingCh);
     });
-  }, [chantiersH, channelsH]);
+  }, [chantiersH.addChantier, channelsH.addGeneralChannel]);
 
   const deleteChantierWithChannel = useCallback((id: string) => {
     channelsH.removeGeneralChannel(`building-${id}`);
     chantiersH.deleteChantier(id);
-  }, [chantiersH, channelsH]);
+  }, [chantiersH.deleteChantier, channelsH.removeGeneralChannel]);
 
   // Fix 6: company channels memo — only recalculate when company ids/names/colors change
   const companyChannels = useMemo(() => {
@@ -1038,7 +1031,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const migrateReservesToPlan = useCallback((fromPlanId: string, toPlanId: string): number => {
     const result = chantiersH.migrateReservesToPlan(fromPlanId, toPlanId);
     return typeof result === 'number' ? result : 0;
-  }, [chantiersH]);
+  }, [chantiersH.migrateReservesToPlan]);
 
   const value = useMemo<AppContextValue>(() => ({
     reserves: visibleReserves,
