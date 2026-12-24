@@ -104,6 +104,23 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
   const trace = locator?.trace;
   const cursor = { x: camera.x * 100, y: camera.y * 100 };
   const path = locator ? trace?.points : feature?.polygon;
+  // Clip the highlight at the edge of each clear ring. Keep the ink
+  // inside the marker visible at any zoom, even for an inclined axis.
+  const grid = !locator && !inspection && feature?.axis ? feature : undefined;
+  const tips = grid ? (grid.axisEnds ?? [grid]).map(pt=>({
+    x:left+w*pt.x/100, y:top+h*pt.y/100,
+  })) : [];
+  const radius=Math.max(13,Math.min(40,w*.012));
+  const from=tips[0];
+  const tip=grid?.axisTip;
+  const to=tips[1] ?? (tip && {x:left+w*tip.x/100,y:top+h*tip.y/100});
+  const span=from && to ? Math.hypot(to.x-from.x,to.y-from.y) : 0;
+  const segment=to && span>(tips.length===2 ? 2*radius : radius+2) ?
+    [from,to].map((pt,i)=>{
+      const dest=i?from:to;
+      const offset=i && tips.length===1 ? 0 : radius/span;
+      return (pt.x+(dest.x-pt.x)*offset)+','+(pt.y+(dest.y-pt.y)*offset);
+    }).join(' ') : undefined;
   const compactTarget = !locator && feature?.kind==='room' && (path?.length ?? 0)>=3;
   const screenPoint = (pt: Point) => (left + w * pt.x / 100) + ',' + (top + h * pt.y / 100);
   // The range is relative to each page dimension, not a screen radius.
@@ -210,7 +227,17 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
             <Text style={p.number} numberOfLines={1} adjustsFontSizeToFit>#{inspection.pin.number}</Text>
           </View>}
       </View>}
-      {!!marker && !!aspect && !inspection && <>
+      {!!aspect && !!grid && <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        {segment && <Svg width={frame.width} height={frame.height}>
+          <Polyline points={segment} stroke="#0056bf" strokeWidth={2.5} fill="none" />
+        </Svg>}
+        {tips.map((tip,i)=><View key={i} style={[p.ring,{
+          borderWidth:2,borderColor:Math.hypot(tip.x-x,tip.y-y)<1?'#0047ad':'#3982d5',
+          left:tip.x-radius,top:tip.y-radius,width:radius*2,height:radius*2,
+          backgroundColor:'transparent',borderRadius:radius,
+        }]}/>)}
+      </View>}
+      {!!marker && !!aspect && !inspection && !grid && <>
         <View pointerEvents="none" style={[p.ring, { left: x - 14, top: y - 14 }, compactTarget && {
           left:x-3,top:y-3,width:6,height:6,borderWidth:1,borderColor:'#fff',backgroundColor:'#ba4900',
         }, highlight && {

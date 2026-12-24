@@ -11,6 +11,8 @@ export type PlanFeature = Point & {
   inferred?:true; // function hypothesized from the drawing, never a printed name
   originalPolygon?:Point[]; // verified same-sheet adjustment, server only
   axis?:true; // aligned grid bubble
+  axisTip?:Point; // observed end of a short printed stroke
+  axisEnds?:Point[]; // presentation only, never persisted or submitted as a contour
   reference?:string; // server-only overlay, never a printed label
   candidate?:true; // tentative local outline awaiting a name
   learned?:true; // personal suggestion, never a confirmation
@@ -75,7 +77,14 @@ export function mergeFeatures(features:PlanFeature[], revisions:PlanReview[]) {
   for(const {feature,action,example} of revisions){
     if(action==='link'||action==='unlink')continue;
     if(action==='reject')map.delete(feature.id);
-    else if(action!=='undo')map.set(feature.id,{...feature,confirmed:true,...(example?{teach:true as const}:{})});
+    else if(action!=='undo') {
+      // The review schema stores symbols, not the derived grid flag. A
+      // confirmation or label edit must not turn a grid marker into a callout.
+      const previous=map.get(feature.id);
+      const axis=feature.kind==='symbol' && previous?.axis;
+      const tip=axis && previous?.x===feature.x && previous.y===feature.y && previous.axisTip;
+      map.set(feature.id,{...feature,confirmed:true,...(axis?{axis:true as const}:{}),...(tip?{axisTip:tip}:{}),...(example?{teach:true as const}:{})});
+    }
   }
   return [...map.values()];
 }
@@ -241,7 +250,7 @@ export function locateWithPins(analysis:PlanAnalysis,memory:PlanMemory,pins:Plan
   for(const entry of pinRooms)
     entry.room?.pins.push(entry.pin.number);
   for (const f of features){
-    if(f.kind!=='room') f.room=owner(f)?.label;
+    if(f.kind!=='room' && !f.axis) f.room=owner(f)?.label;
     const points=f.polygon;
     if(f.reference || !points || points.length<2 || !memory.metersPerWidth || !(memory.metersPerWidth>0))continue;
     const sx=memory.metersPerWidth/100,sy=sx*analysis.height/analysis.width;
@@ -259,16 +268,19 @@ export function locateWithPins(analysis:PlanAnalysis,memory:PlanMemory,pins:Plan
 
 export function comparePlans(left:PlanFeature[],right:PlanFeature[]){
   const key=(f:PlanFeature)=>f.kind+'|'+fold(f.label);
-  const unmatched=new Set(right), removed:PlanFeature[]=[],moved:{from:PlanFeature;to:PlanFeature}[]=[];
+  // Grid markers repeat on opposite margins and move with the crop. They
+  // are alignment references, never construction changes.
+  const comparableRight=right.filter(f=>!f.axis);
+  const unmatched=new Set(comparableRight), removed:PlanFeature[]=[],moved:{from:PlanFeature;to:PlanFeature}[]=[];
   const groups=new Map<string,PlanFeature[]>();
-  for (const f of right){
+  for (const f of comparableRight){
     const group=groups.get(key(f))||[];
     group.push(f);
     groups.set(key(f),group);
   }
   let common=0;
   // Match exact positions before pairing repeated references by proximity.
-  const sorted=left.slice().sort((a,b)=>Number(exact(b))-Number(exact(a)));
+  const sorted=left.filter(f=>!f.axis).sort((a,b)=>Number(exact(b))-Number(exact(a)));
   function exact(f:PlanFeature){return groups.get(key(f))?.some(r=>r.x===f.x&&r.y===f.y)??false;}
   for (const from of sorted){
     let best=Infinity,to:PlanFeature|undefined;
@@ -288,9 +300,18 @@ export function comparePlans(left:PlanFeature[],right:PlanFeature[]){
 // The WebView can return local suggestions to its native host. Neither
 // platform forwards those contours to the question endpoint.
 export function forQuestion(analysis?:PlanAnalysis) {
-  if(!analysis?.zones && !analysis?.interiors && !analysis?.texture && !analysis?.underlay && !analysis?.openBays && !analysis?.slab)return analysis;
+  if(!analysis)return;
+  const guides=analysis.features.some(f=>f.axisTip||f.axisEnds);
+  if(!guides&&!analysis.zones&&!analysis.interiors&&!analysis.texture&&!analysis.underlay&&!analysis.openBays&&!analysis.slab)return analysis;
   const {width,height,features,lines,partial}=analysis;
-  return {width,height,features,lines,partial};
+  const printed=guides ? features.map(f=>{
+    if(!f.axisTip && !f.axisEnds)return f;
+    const copy={...f};
+    delete copy.axisEnds;
+    delete copy.axisTip;
+    return copy;
+  }) : features;
+  return {width,height,features:printed,lines,partial};
 }
 
 // A pin with integer coordinates denotes a cell, not a survey point.

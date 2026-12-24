@@ -1,6 +1,7 @@
 import type { Input,Result,PlanPin } from '../../lib/copilot/contracts';
 import { sectorSummary,locateWithPins,roomTranslation,type PinRoom,type PlanMemory,type Point,type PlanFeature } from '../../lib/copilot/plan-intelligence';
 import { fold,terms,relevance } from '../../lib/copilot/retrieval';
+import { axisKey, planFeatureView } from '../../lib/copilot/plan-axis-view';
 import { issueNumbers } from './copilot-plan';
 import { say } from './copilot-evidence';
 
@@ -37,21 +38,47 @@ function roomSubject(q:string){
   return {id:unit[1],terms:expand(subject)};
 }
 
+// Parse the printed code before folding text. A decimal, a lettered
+// sub-axis or a prime must never silently select the main grid line.
+function symbolRequest(question:string) {
+  const text=question.normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  const lead=/\b(axes?|axis|grid(?:\s+lines?)?|ejes?|bulles?|callouts?|burbujas?|circulos?|globos?)\b/gi;
+  const ids=new Set<string>();
+  let grid=false,bubble=false;
+  for (const match of text.matchAll(lead)){
+    if(/^(?:ax|grid|eje)/i.test(match[1]))grid=true;else bubble=true;
+    let tail=text.slice(match.index!+match[0].length).replace(/^\s*(?:(?:de|du|del)\s+)?(?:n[°º]|nos?\.?|numeros?|numbers?|#|:)?\s*/i,'');
+    for(let i=0;i<32;i++){
+      const code=tail.match(/^((?:[a-z]{1,2}(?:[.,]?\d{1,3})?|\d{1,4}(?:[.,]\d{1,2})?[a-z]?)(?:['’′]{1,2}|″)?)(?![a-z0-9'’′]|[.,]\d)/i);
+      if(!code || /^(?:de|du|en|of|on|in|la|le|is|se|un|et|ou|do)$/i.test(code[1]))break;
+      ids.add(axisKey(code[1]));
+      tail=tail.slice(code[0].length);
+      const next=tail.match(/^(?:\s*(?:,|;|\/|&)\s*|\s+(?:et|and|y|e|ou|or)\s+)/i);
+      if(!next)break;
+      tail=tail.slice(next[0].length);
+    }
+  }
+  return {grid,bubble,ids};
+}
+
 export function spatial(input:Input,memory:PlanMemory,pins:PlanPin[]){
   const a=input.analysis!;
   const q=fold(input.question||''),expanded=expand(q),query=terms(expanded).slice(0,60);
   const {features:items,pinRooms:rooms}=locateWithPins(a,memory,pins);
   const refs=new Set(q.match(/\b\d+[a-z]?\b/g)||[]);
-  const isBubble=/\b(bulles?|callouts?|burbujas?|circulos?|globos?|axes?|ejes?|grid)\b/.test(q);
+  const {grid,bubble,ids}=symbolRequest(input.question||'');
+  const isBubble=grid||bubble;
   const count=/\b(combien|nombre|compter|how many|count|cuant[oa]s|cantidad)\b/.test(q);
   const position=/\b(ou|where|donde|localise|localiser|locate|ubica|place|placer|montre|show|situe|marca|point|position|pointe|indique moi)\b/.test(q);
   const indexed=items.map(f=>({f,key:fold(f.label),rank:relevance(query,f.label)}));
-  const grid=/\b(axes?|ejes?|grid)\b/.test(q);
-  const gridIds=new Set([...(input.question||'').matchAll(/\b(?:axes?|ejes?|grid(?: line)?)\s+([a-z]{1,2}|\d{1,4})(?:[.,](\d{1,2}))?\b/gi)]
-    .map(m=>(m[1]+(m[2]?'.'+m[2]:'')).toUpperCase()));
-  const symbols=items.filter(f=>f.kind==='symbol'&&(grid?f.axis&&(!gridIds.size||gridIds.has(f.label.toUpperCase().replace(',','.'))):refs.has(f.label)));
+  // Do not mix a numbered technical callout with a grid marker of
+  // the same name. Preserve separate endpoints in the source evidence.
+  const relevant=(f:PlanFeature)=>!ids.size || ids.has(axisKey(f.label));
+  const symbols=grid&&bubble ? [] : items.filter(f=>f.kind==='symbol' && !!f.axis===grid && relevant(f));
+  const missingCode=[...ids].some(key=>!symbols.some(f=>axisKey(f.label)===key));
+  const gridGroups=grid ? planFeatureView(items).axes.filter(relevant).length : 0;
   let targets:PlanFeature[]=[];
-  if(isBubble)targets=symbols;
+  if(isBubble)targets=(ids.size || count) && !missingCode ? symbols : [];
   else if(position){
     const subject=roomSubject(q);
     const choices=indexed.filter(({f,key})=>key.length>1&&f.kind!=='symbol'&&(
@@ -119,13 +146,16 @@ export function spatial(input:Input,memory:PlanMemory,pins:PlanPin[]){
     picked.add(i);length+=size;
   }
   const excerpt=rendered.filter((_,i)=>picked.has(i)).join('\n');
-  const summary=indexed.filter(({f,rank})=>f.reference||f.confirmed||f.pins.length||rank>0||f.area||f.length)
+  const summary=indexed.filter(({f})=>f.kind!=='symbol' || (isBubble && symbols.includes(f))).filter(({f,rank})=>f.reference||f.confirmed||f.pins.length||rank>0||f.area||f.length)
     .sort((a,b)=>Number(!!b.f.confirmed)-Number(!!a.f.confirmed)||b.rank-a.rank).slice(0,22)
     .map(({f})=>({kind:f.kind,label:f.label,x:round(f.x),y:round(f.y),reviewed:f.confirmed,gridAxis:f.axis,projectedFromDetail:f.reference,
       room:f.room,issuesInContour:f.pins.length?f.pins.slice(0,50):undefined,
       approxAreaM2:f.area?round(f.area):undefined,approxLengthM:f.length?round(f.length):undefined}));
   const tally:Record<string,number>={};
-  if(isBubble)for(const f of symbols)tally[f.label]=(tally[f.label]||0)+1;
+  if(isBubble)for(const f of symbols){
+    const code=grid?axisKey(f.label):f.label;
+    tally[code]=(tally[code]||0)+1;
+  }
   const projections=items.filter(f=>f.reference);
   const numbers=issueNumbers(input.question||'');
   const requested=rooms.filter(r=>numbers.has(r.pin.number)).sort((a,b)=>a.pin.number-b.pin.number);
@@ -154,9 +184,11 @@ export function spatial(input:Input,memory:PlanMemory,pins:PlanPin[]){
     }:undefined,
     coordinateKey:'[x,y] = printed centre in % from top left, never a dimension. Link text by spatial proximity and note ID. Reviewed features supersede OCR. Contours and measured quantities are estimates.',
     referencedNoteParagraphs:paragraphs.length?paragraphs.slice(0,3):undefined,
-    selectedPageFeatures:summary,verifiedCalloutsExcludingLegend:Object.keys(tally).length?tally:undefined,
+    selectedPageFeatures:summary,verifiedCalloutsExcludingLegend:!grid&&Object.keys(tally).length?tally:undefined,
+    gridMarkers:grid?{labels:tally,markerCount:symbols.length,groupCount:gridGroups,
+      rule:'Printed grid references only. Repeated labels can belong to distinct drawings. Never count them as callouts, rooms or issues.'}:undefined,
     incompleteIndex:!!a.partial,selectedExcerpts:picked.size<lines.length};
-  return {excerpt,geometry,direct,targets,position,count,isBubble,tally,partial:a.partial,projected:!!projections.length};
+  return {excerpt,geometry,direct,targets,position,count,grid,bubble,gridGroups,missingCode,isBubble,tally,partial:a.partial,projected:!!projections.length};
 }
 
 // Direct questions about issue locations are answered from the freshly authorized
@@ -221,6 +253,20 @@ export function ground(input:Input,s:ReturnType<typeof spatial>,result:Result,is
   }
   if(s.projected)warnings.push(t('Pièces reconstituées à partir des plans de détail. Vérifiez les limites sur place.','Rooms projected from detail drawings. Check boundaries on site.','Estancias proyectadas a partir de planos de detalle. Verifica los límites en obra.'));
   if(s.partial)warnings.push(t('Index partiel. Vérifiez le dessin.','Partial index. Check the drawing.','Índice parcial. Revise el dibujo.'));
+  if (!issues && s.isBubble && !s.targets.length && (s.position || s.count)) {
+    if (s.grid && s.bubble) {
+      r.text=t('Précisez si vous cherchez un axe ou une bulle technique.',
+        'Specify a grid line or a technical callout.', 'Indique si busca un eje o una burbuja técnica.');
+      r.reliability='ambiguous';
+    } else if (s.missingCode || s.count) {
+      r.text=s.grid
+        ? t('Je ne retrouve pas tous les repères d’axes demandés sur cette page.',
+          'I cannot verify all requested grid markers on this page.', 'No puedo verificar todas las referencias de ejes solicitadas en esta página.')
+        : t('Je ne retrouve pas toutes les bulles techniques demandées sur cette page. Les axes sont exclus.',
+          'I cannot verify all requested callouts on this page. Grid lines are excluded.',
+          'No puedo verificar todas las burbujas solicitadas en esta página. Se excluyen los ejes.');
+    }
+  }
   if(!issues && s.targets.length){
     r.evidence=s.targets.slice(0,50).map(labelPoint);
     if(s.count&&s.isBubble){
@@ -231,7 +277,12 @@ export function ground(input:Input,s:ReturnType<typeof spatial>,result:Result,is
       const paragraphs=r.text.split(/\n\s*\n/);
       if(compound&&paragraphs.length>1&&/\b(bulles?|callouts?|burbujas?)\b/.test(fold(paragraphs[0]))&&
           /\b(notes?|notas?|legend|legende|leyenda)\b/.test(fold(paragraphs[1])))paragraphs.shift();
-      r.text=t('Bulles repérées','Detected callouts','Burbujas localizadas')+' · '+tally+
+      r.text=s.grid ? [
+        t('Repères d’axes','Grid markers','Referencias de ejes')+' · '+s.targets.length,
+        t('Libellés distincts','Distinct labels','Etiquetas distintas')+' · '+Object.keys(s.tally).length,
+        t('Entrées après regroupement','Grouped entries','Entradas agrupadas')+' · '+s.gridGroups,
+        tally,
+      ].join('\n') : t('Bulles repérées','Detected callouts','Burbujas localizadas')+' · '+tally+
         (compound?'\n\n'+paragraphs.join('\n\n'):'');
       if(!s.partial)r.reliability='anchored';
     }else if(s.position && !s.count){

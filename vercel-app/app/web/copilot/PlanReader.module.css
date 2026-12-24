@@ -222,9 +222,12 @@
 }
 
 /* The review tools share the drawing's coordinate space and leave the issues layer intact. */
-.contour, .reader .page button.place {
+.contour, .axisOverlay, .reader .page button.place {
   position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
 }
+.axisOverlay { overflow: visible; fill: none; stroke: #005ac5; stroke-width: 3px; }
+.axisOverlay line { stroke-opacity: .8; stroke-width: 2.5px; }
+.axisOverlay circle { fill: none; filter: drop-shadow(0 0 1px white); }
 .reader .page button.place {
   z-index: 3; background: transparent; padding: 0; border: 0; border-radius: 0;
   pointer-events: auto; cursor: crosshair;
@@ -258,9 +261,9 @@
 .toolbar, .toolHeader, .actions, .evidence {
   display: flex; gap: 7px; align-items: center;
 }
-.toolbar { margin-bottom: 10px; }
+.toolbar { margin-bottom: 10px; flex-wrap: wrap; }
 .reader .toolbar button {
-  flex: 1; background: #f0f6ff; color: var(--blue); border-color: #cfdef2; padding: 6px 3px;
+  flex: 1 1 auto; background: #f0f6ff; color: var(--blue); border-color: #cfdef2; padding: 6px 7px;
 }
 .toolbar svg { width: 18px; }
 .toolHeader {
