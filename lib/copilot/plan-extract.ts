@@ -1,3 +1,5 @@
+import { isFineLineFragment } from './plan-fine-lines';
+import { axisStartSegments, extraAxes, primeAxis, rejectIsolatedRow, type AxisBubble } from './plan-axis-support';
 import { slabSectors } from './plan-slab';
 import { openBays } from './plan-open-bays';
 import { screenedAreas } from './plan-underlay';
@@ -350,6 +352,7 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
     return feature;
   }
 
+  let secondary:AxisBubble[]=[];
   if (operators && labels.some(l=>isPlanCallout(l.text))) {
     const geometry=calloutCircles(view.transform,operators);
     partial ||= geometry.partial;
@@ -365,6 +368,17 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
       if(feature)bubbles.push({...c,tag,feature});
     }
     markAxes(bubbles);
+    rejectIsolatedRow(bubbles,view,raster);
+    const primes=labels.filter(l=>primeAxis(l.text));
+    const extra:AxisBubble[]=[];
+    if(primes.length*geometry.circles.length<=500_000){
+      for(const tag of primes){
+        const c=geometry.circles.find(p=>Math.hypot(tag.x-p.x,tag.y-p.y)<p.radius*.32 &&
+          Math.max(tag.w,tag.h)<p.radius*2.1&&tag.h>p.radius*.4);
+        if(c)extra.push({...c,tag});
+      }
+    }
+    secondary=extraAxes([...bubbles,...extra],tags,view,raster);
   }
   let leaders:Leader[]|undefined;
   for(let i=0;i<labels.length;i++){
@@ -444,7 +458,8 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
       // uncertain fragments only while there is room in the old payload.
       if(result.interiors){
         const keep=new Set(withoutFurniture(raster,features,result.interiors));
-        for(const area of result.interiors)if(!keep.has(area)&&size+16<=219900){
+        for(const area of result.interiors)if(size+16<=219900&&
+          (!keep.has(area)||isFineLineFragment(raster,features,area))){
           area.fragment=true;
           size+=16;
         }
@@ -491,5 +506,30 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
     }
   }
   if (partial || !labels.length) result.partial=true;
+  // Do not displace any room, contour, texture or previously numbered tag.
+  if(secondary.length){
+    let available=219900-bytes(result);
+    for(const mark of secondary){
+      if(mark.feature){
+        if(available>=12){mark.feature.axis=true;available-=12;}
+      } else if(available>=130&&features.length<600){
+        const f:PlanFeature|undefined=add('symbol',mark.tag.text,mark);
+        if(f){f.axis=true;available-=bytes(f)+1;}
+      }
+    }
+  }
+  if(raster && features.some(f=>f.axis)){
+    // Optional on-screen guides may use only the bytes left after
+    // extracting actual observations. Never extrapolate a hidden end.
+    let available=219900-bytes(result);
+    for(const [f,tip] of axisStartSegments(features,raster)){
+      const cost=bytes(tip)+11;
+      if(cost>available)break;
+      if(tip.x>=0&&tip.x<=100&&tip.y>=0&&tip.y<=100){
+        f.axisTip=tip;
+        available-=cost;
+      }
+    }
+  }
   return result;
 }

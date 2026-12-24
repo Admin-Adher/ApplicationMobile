@@ -5,8 +5,9 @@ import type { Catalog, Lang, PlanPin, Result, Source } from '../../../../lib/cop
 import { highlightsPin, pinLabels, pinsForPage, pinSize } from '../../../../lib/copilot/planPinView';
 import { pinRange, type PlanFeature, type Point } from '../../../../lib/copilot/plan-intelligence';
 import { usePlanTools } from '../../../../lib/copilot/usePlanTools';
+import { axisKey, planFeatureView } from '../../../../lib/copilot/plan-axis-view';
 import { callCopilot, loadPlanDocument, requestPlanMemory } from './client';
-import { Comparison, Evidence, Explorer, RoomPanel, planLabels } from './PlanExplorer';
+import { axisPair, axisTip, Comparison, Evidence, Explorer, RoomPanel, planLabels } from './PlanExplorer';
 import { moveDraft, pagePosition, type DraftFeature } from './plan-layer';
 import { canRun, makeInput, type Form } from './model';
 import { errorLabel, translate, type Label } from './copy';
@@ -48,8 +49,26 @@ function Icon({name}: {name: keyof typeof icons}) {
     strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={icons[name]}/></svg>;
 }
 
-function Drawing({ preview, onDecodeError, title, zoom, marker, caption, items, current, reviewPin, focusPin, labels, locked, feature, place, placeLabel }: {
+// Work in displayed pixels so the rings stay round on any sheet, and end
+// the highlight at their rims to keep the printed characters readable.
+function AxisHighlight({feature,width,height}: {feature:PlanFeature; width:number; height:number}) {
+  const project = (p:Point) => ({x:p.x*width/100,y:p.y*height/100});
+  const points = (axisPair(feature) ?? [feature]).map(project);
+  const tip = axisTip(feature);
+  const a = points[0], b = tip ? project(tip) : points[1];
+  const r = 9 + Math.max(width,height)*.0085;
+  const length = b ? Math.hypot(b.x-a.x,b.y-a.y) : 0;
+  const inset = length ? r/length : 0;
+  return <svg className={styles.axisOverlay} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+    {b && length>points.length*r && <line x1={a.x+(b.x-a.x)*inset} y1={a.y+(b.y-a.y)*inset}
+      x2={tip ? b.x : b.x+(a.x-b.x)*inset} y2={tip ? b.y : b.y+(a.y-b.y)*inset} />}
+    {points.map((point,index) => <circle key={index} cx={point.x} cy={point.y} r={r}/>)}
+  </svg>;
+}
+
+function Drawing({ preview, onDecodeError, title, zoom, marker, caption, items, current, reviewPin, focusPin, labels, locked, feature, axisEnd, place, placeLabel }: {
   reviewPin?: PlanPin;
+  axisEnd?: 0|1;
   feature?: PlanFeature; place?: (point:Point) => void; placeLabel?:string;
   onDecodeError:()=>void; preview: PlanFrame; title: string; zoom: number; marker: Result['marker']; caption: string;
   items: PlanPin[]; current?: PlanPin; focusPin(pin: PlanPin): void; labels: ReturnType<typeof pinLabels>; locked: boolean;
@@ -59,6 +78,9 @@ function Drawing({ preview, onDecodeError, title, zoom, marker, caption, items, 
   const [dimensions, setDimensions] = useState<{width:number;height:number;frameWidth:number;frameHeight:number}>();
   const previous = useRef<{zoom:number; dimensions?:typeof dimensions} | null>(null);
   const placing = !!place;
+  const axis = feature?.axis && feature.kind==='symbol' && !reviewPin ? feature : undefined;
+  const pair = axisPair(axis);
+  const focus = pair && axisEnd!==undefined ? pair[axisEnd] : feature;
   const range = reviewPin ? pinRange(reviewPin) : 0;
   const size = pinSize((dimensions?.width ?? 0)*zoom, (dimensions?.height ?? 0)*zoom, zoom > 1);
   useLayoutEffect(() => {
@@ -82,15 +104,15 @@ function Drawing({ preview, onDecodeError, title, zoom, marker, caption, items, 
     if (placing && previous.current?.zoom === zoom && previous.current.dimensions === dimensions) return;
     previous.current = {zoom, dimensions};
     // Measure the actual image, not its scrollable container or labels.
-    const target = reviewPin ?? current ?? feature ?? marker;
+    const target = reviewPin ?? current ?? focus ?? marker;
     const img = image.current!.getBoundingClientRect(), frame = area.getBoundingClientRect();
     area.scrollLeft += img.left - frame.left + img.width * (target?.x ?? 50)/100 - area.clientWidth/2;
     area.scrollTop += img.top - frame.top + img.height * (target?.y ?? 50)/100 - area.clientHeight/2;
-  },[dimensions,zoom,marker,current,reviewPin,feature?.x,feature?.y,placing]);
+  },[dimensions,zoom,marker,current,reviewPin,focus?.x,focus?.y,placing]);
   return <div ref={box} className={styles.viewport} role="region" aria-label={title} tabIndex={zoom > 1 ? 0 : -1}>
     <div className={styles.page} style={dimensions ? {width: dimensions.width * zoom, height: dimensions.height * zoom,
       // Allow centring even a pin at the edge, without moving the image overlays.
-      margin: reviewPin && zoom > 1 ? dimensions.frameHeight/2+'px '+dimensions.frameWidth/2+'px' : undefined,
+      margin: (reviewPin || axis) && zoom > 1 ? dimensions.frameHeight/2+'px '+dimensions.frameWidth/2+'px' : undefined,
     } : {visibility:'hidden'}}>
       {/* The temporary data URL is already a downscaled, authorized JPEG. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -110,7 +132,8 @@ function Drawing({ preview, onDecodeError, title, zoom, marker, caption, items, 
           <b data-below={feature ? feature.y < reviewPin.y : reviewPin.y < 10}>#{reviewPin.number}</b>
         </span>
       </>}
-      {feature && !reviewPin && <span className={styles.target} data-outline={feature.kind==='room' && !!feature.polygon?.length} style={{left:feature.x+'%',top:feature.y+'%'}} aria-hidden="true"/>}
+      {axis && dimensions && <AxisHighlight feature={axis} width={dimensions.width*zoom} height={dimensions.height*zoom}/>}
+      {feature && !axis && !reviewPin && <span className={styles.target} data-outline={feature.kind==='room' && !!feature.polygon?.length} style={{left:feature.x+'%',top:feature.y+'%'}} aria-hidden="true"/>}
       {place && <button className={styles.place} type="button" aria-label={placeLabel} disabled={locked}
         onClick={event => {
           const imageBox = image.current!.getBoundingClientRect();
@@ -164,7 +187,8 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const layer = useMemo(() => pinsForPage(frame,page,count), [frame,page,count]);
   const labels = pinLabels(lang);
   const words = planLabels(lang);
-  const [mode,setMode] = useState<'questions'|'explore'|'compare'|'rooms'>('questions');
+  const [mode,setMode] = useState<'questions'|'explore'|'axes'|'compare'|'rooms'>('questions');
+  const [axisEnd,setAxisEnd] = useState<0|1>();
   const [reviewNumber,setReviewNumber] = useState<number>();
   const [roomId,setRoomId] = useState('');
   const [target,setTarget] = useState<PlanFeature>();
@@ -172,18 +196,31 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const scope = useMemo(() => asset && count>=page && page>=1 ? {planId,projectId,page,assetId:asset,lang} : undefined, [asset,count,planId,projectId,page,lang]);
   const request = useMemo(() => requestPlanMemory(userId),[userId]);
   const tools = usePlanTools(scope,preview?.analysis,layer.items,request,React);
+  const view = useMemo(() => planFeatureView([...tools.features,...(tools.suggestions ?? [])]),
+    [tools.features,tools.suggestions]);
   const inspecting = mode !== 'questions';
   const alternatives = catalog.plans.filter(item => item.id !== planId);
   const reviewing = mode === 'rooms';
   const row = reviewing ? tools.pinRooms?.find(item => item.pin.number === reviewNumber) : undefined;
   const selectedRoom = row?.candidates.find(room => room.id === roomId);
   const roomPreview = selectedRoom ?? row?.room ?? row?.suggested ?? row?.candidates[0] ?? row?.sector;
+  const picked = mode==='explore' || mode==='axes' ? target && (
+    view.main.find(f=>f.id===target.id) ?? view.axes.find(f=>f.id===target.id ||
+      (target.axis && axisKey(f.label)===axisKey(target.label) && axisPair(f)?.some(p=>p.x===target.x && p.y===target.y)))
+  ) : undefined;
   const feature = reviewing ? roomPreview :
-    draft ? (draft.placed || draft.feature.polygon?.length ? draft.feature : undefined) : target;
+    draft ? (draft.placed || draft.feature.polygon?.length ? draft.feature : undefined) :
+    mode==='explore' || mode==='axes' ? picked : target;
+  function focusAxis(end?:0|1) {
+    setSelected(undefined);
+    setAxisEnd(end);
+    setZoom(end===undefined ? 1 : 4);
+  }
   function showFeature(value?:PlanFeature) {
     setSelected(undefined);
+    setAxisEnd(undefined);
     setTarget(value);
-    setZoom(value ? 2 : 1);
+    setZoom(!value || axisPair(value) || axisTip(value) || (value.axis && axisPair(picked)) ? 1 : 2);
     if (outputRef.current) outputRef.current.scrollTop = 0;
   }
   function navigate(next:typeof mode) {
@@ -336,7 +373,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
           setLoaded(undefined);
           setFailure('INPUT');
         }} title={title} zoom={zoom} marker={inspecting || feature ? undefined : marker}
-          feature={current ? undefined : feature} place={draft && !locked ? point => setDraft(moveDraft(draft,point)) : undefined} placeLabel={words.place}
+          feature={current ? undefined : feature} axisEnd={axisEnd} place={draft && !locked ? point => setDraft(moveDraft(draft,point)) : undefined} placeLabel={words.place}
           items={hidden || reviewing ? [] : layer.items} current={current} reviewPin={row?.pin}
           focusPin={focusPin} labels={labels} locked={locked}
           caption={answer?.question === t('planEntry') ? t('planDoor') : t('planPin')}/> :
@@ -409,9 +446,10 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
                 setRoomId('');
                 patch({planAnswer:undefined});
                 if (outputRef.current) outputRef.current.scrollTop = 0;
-              }}/> : mode === 'explore' ?
+              }}/> : mode === 'explore' || mode === 'axes' ?
             <Explorer lang={lang} tools={tools} writable={catalog.canCreate} pins={layer.items} focusPin={focusPin}
-              partial={preview.analysis?.partial} target={target} show={showFeature} draft={draft} edit={setDraft}
+              view={view} startWithAxes={mode==='axes'} axisEnd={axisEnd} focusAxis={focusAxis}
+              partial={preview.analysis?.partial} target={picked} show={showFeature} draft={draft} edit={setDraft}
               openRooms={() => navigate('rooms')}
               ask={ready ? ask : undefined} /> :
             <Comparison userId={userId} scope={scope} request={request} alternatives={alternatives} tools={tools}
@@ -422,9 +460,12 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
         </> : <>
         {preview && <div className={styles.toolbar}>
           <button type="button" disabled={locked} onClick={() => navigate('explore')}>
-            <Icon name="layers"/>{words.elements} · {tools.features.length + (tools.suggestions?.length ?? 0)}
+            <Icon name="layers"/>{words.elements} · {view.main.length}
           </button>
-          {!!alternatives.length && <button type="button" disabled={locked} onClick={() => navigate('compare')}>
+          {!!view.axes.length && <button type="button" disabled={locked} onClick={() => navigate('axes')}>
+            {words.axes} · {view.axes.length}
+          </button>}
+          {!!alternatives.length && tools.features.some(f=>!f.axis) && <button type="button" disabled={locked} onClick={() => navigate('compare')}>
             <Icon name="compare"/>{words.compare}
           </button>}
         </div>}

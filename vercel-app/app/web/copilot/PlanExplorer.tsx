@@ -5,6 +5,7 @@ import type { Choice, Lang, PlanPin, Result } from '../../../../lib/copilot/cont
 import { sectorSummary, comparePlans, featureName, matchesPlanFeature, roomTranslation, type FeatureKind, type LocatedFeature, type MemoryRequest, type PinRoom, type PlanFeature,
   type PlanScope, type PlanTools, type ReviewAction } from '../../../../lib/copilot/plan-intelligence';
 import { usePlanTools } from '../../../../lib/copilot/usePlanTools';
+import { axisKey, matchesAxisLabel } from '../../../../lib/copilot/plan-axis-view';
 import { pinLabels, pinsForPage } from '../../../../lib/copilot/planPinView';
 import { loadPlanDocument } from './client';
 import { errorLabel, local, translate, type Label } from './copy';
@@ -59,6 +60,16 @@ export function planLabels(lang:Lang) {
     nameZone: l('Nommer la zone', 'Name this area', 'Nombrar la zona'),
     axis: l('Axe', 'Grid line', 'Eje'),
     axes: l('Axes', 'Grid lines', 'Ejes'),
+    outsideAxes: l('Hors axes', 'Excluding grid lines', 'Sin ejes'),
+    axisSearch: l('Rechercher un axe…', 'Search grid lines…', 'Buscar un eje…'),
+    wholeAxis: l('Axe entier', 'Whole line', 'Eje completo'),
+    axisEnd: (n:number) => l('Extrémité ', 'End ', 'Extremo ')+n,
+    twoEnds: l('2 extrémités', '2 ends', '2 extremos'),
+    partialAxis: l('Segment repéré', 'Detected segment', 'Segmento detectado'),
+    oneEnd: l('Repère seul', 'Single marker', 'Marcador individual'),
+    addCallout: l('Ajouter une bulle', 'Add callout', 'Añadir burbuja'),
+    endReview: l('Choisissez une extrémité pour vérifier son repère.', 'Select an end to review its marker.', 'Selecciona un extremo para revisar su marcador.'),
+    printedAxes: l('Les axes imprimés restent visibles sur le PDF.', 'Printed grid lines remain visible on the PDF.', 'Los ejes impresos siguen visibles en el PDF.'),
     projected: l('Calage sur le plan', 'Projected from sheet', 'Proyección del plano'),
     outline: l('Contour indicatif. Vérifiez les limites avant de valider.', 'Approximate outline. Check the boundaries before confirming.', 'Contorno aproximado. Comprueba los límites antes de confirmar.'),
     elements:l('Éléments','Elements','Elementos'),
@@ -94,7 +105,7 @@ export function planLabels(lang:Lang) {
     added:l('Sur le deuxième uniquement','Second plan only','Solo en el segundo'),
     removed:l('Sur le premier uniquement','First plan only','Solo en el primero'),
     caution:l('Comparaison des éléments identifiés, à vérifier si les cadrages diffèrent.','Compares identified elements. Check for differences in framing.','Se comparan los elementos identificados. Comprueba los encuadres.'),
-    noCompare:l('Impossible de comparer sans éléments identifiés sur chaque page.','Both pages need identified elements for comparison.','La comparación requiere elementos identificados en ambas páginas.'),
+    noCompare:l('La comparaison nécessite des éléments hors axes sur les deux pages.','Both pages need elements other than grid lines for comparison.','La comparación requiere elementos distintos de los ejes en ambas páginas.'),
   };
 }
 
@@ -120,9 +131,28 @@ function MemoryStatus({tools,lang}:{tools:PlanTools;lang:Lang}) {
   return null;
 }
 
+// A pair is a display hint from the geometric grouping step. Never infer a
+// line just because two symbols have the same name.
+export function axisPair(feature?:PlanFeature) {
+  const ends = feature?.axisEnds;
+  if (!feature?.axis || feature.kind!=='symbol' || ends?.length!==2 || !ends.every(onPage)) return;
+  if (ends[0].x===ends[1].x && ends[0].y===ends[1].y) return;
+  return ends;
+}
+
+// A verified segment can have only one printed marker. The far tip is
+// geometry, never a second marker, edit target or label.
+export function axisTip(feature:PlanFeature) {
+  const tip = feature.axisTip;
+  if (!feature.axis || feature.kind!=='symbol' || feature.axisEnds || !tip || !onPage(tip)) return;
+  if (tip.x!==feature.x || tip.y!==feature.y) return tip;
+}
+
 type ExplorerProps = {
   lang:Lang; tools:PlanTools; writable:boolean; pins:PlanPin[]; focusPin(pin:PlanPin):void; partial?:boolean;
-  target?:PlanFeature; show(value?:PlanFeature):void; draft?:DraftFeature; edit(value?:DraftFeature):void;
+  view:{main:LocatedFeature[];axes:LocatedFeature[]}; startWithAxes:boolean;
+  axisEnd?:0|1; focusAxis(end?:0|1):void;
+  target?:LocatedFeature; show(value?:PlanFeature):void; draft?:DraftFeature; edit(value?:DraftFeature):void;
   ask?:(question:string)=>void;
   openRooms():void;
 };
@@ -144,7 +174,7 @@ function Editor({lang,draft,edit,save,disabled,exampleName,wasExample}:{
         const kind = event.target.value as FeatureKind;
         if (tracing || vertices.length) reset(kind,false);
         else edit({...draft,feature:{...feature,kind}});
-      }}>{categories.map(kind => <option value={kind} key={kind}>{featureName(kind,lang)}</option>)}</select>
+      }}>{categories.map(kind => <option value={kind} key={kind}>{feature.axis && kind==='symbol' ? words.axis : featureName(kind,lang)}</option>)}</select>
       <input placeholder={words.name} aria-label={words.name} maxLength={140} value={feature.label}
         onChange={event => edit({...draft,feature:{...feature,label:event.target.value}})}/>
     </div>
@@ -175,18 +205,31 @@ function Editor({lang,draft,edit,save,disabled,exampleName,wasExample}:{
   </fieldset>;
 }
 
-export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,draft,edit,ask,openRooms}:ExplorerProps) {
+export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,draft,edit,ask,openRooms,
+  view,startWithAxes,axisEnd,focusAxis}:ExplorerProps) {
   const words = planLabels(lang);
   const labels = pinLabels(lang);
-  const [kind,setKind] = useState<FeatureKind|''|'axis'|'zone'>('');
+  const [kind,setKind] = useState<FeatureKind|''|'axis'|'zone'>(startWithAxes ? 'axis' : '');
   const [query,setQuery] = useState('');
   const [saved,setSaved] = useState(false);
-  const features = [...tools.features,...(tools.suggestions ?? [])];
-  const group = (f:typeof features[number]) => f.candidate ? 'zone' : f.axis ? 'axis' : f.kind;
-  const typeName = (f:typeof features[number]) => f.learned ? words.learned : f.candidate ? (f.inferred ? words.inferredUse : words.zone) : f.axis ? words.axis : featureName(f.kind,lang);
-  const selected = features.find(item => item.id === target?.id);
+  const {main,axes}=view;
+  const group = (f:LocatedFeature) => f.candidate ? 'zone' : f.kind;
+  const typeName = (f:LocatedFeature) => f.learned ? words.learned : f.candidate ? (f.inferred ? words.inferredUse : words.zone) : f.axis ? words.axis : featureName(f.kind,lang);
+  const pair=axisPair(target);
+  // Resolve the original marker for each operation. In particular, never
+  // write the first id with the second end's coordinates or affect both.
+  const originals = target && pair?.map(end=>{
+    const matches = tools.features.filter(f=>f.axis && f.kind==='symbol' &&
+      f.x===end.x && f.y===end.y && axisKey(f.label)===axisKey(target.label));
+    return matches.length===1 ? matches[0] : undefined;
+  });
+  const source = axisEnd===undefined ? undefined : originals?.[axisEnd];
+  const selected = source ?? target;
+  const canReview = !pair || !!source;
+  const filter = kind==='axis' && !axes.length ? '' : kind;
   const needle = searchText(query);
-  const matches = features.filter(item => (!kind || group(item) === kind) && (!needle || matchesPlanFeature(item,lang,needle)))
+  const matches = filter==='axis' ? axes.filter(item=>matchesAxisLabel(item.label,query.trim())) :
+    main.filter(item => (!filter || group(item) === filter) && (!needle || matchesPlanFeature(item,lang,needle)))
     .sort((a,b) => categories.indexOf(a.kind)-categories.indexOf(b.kind) || a.y-b.y || a.x-b.x);
   const disabled = !tools.ready || tools.busy;
   const save = async (action:ReviewAction,value:PlanFeature) => {
@@ -195,7 +238,8 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
       ...reviewFeature(value),
       ...(value.teach && (action==='add' || action==='correct') ? {teach:true} : {}),
     }})) return;
-    if (action==='add' || action==='correct') { setQuery(''); setKind(''); }
+    if (action==='add' || action==='correct') { setQuery(''); setKind(value.axis && value.kind==='symbol' ? 'axis' : ''); }
+    if (filter==='axis' && (action==='reject' || action==='undo')) setQuery('');
     edit();
     show(action === 'reject' || action === 'undo' ? undefined : value);
     setSaved(true);
@@ -209,9 +253,17 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
       save={() => void save(draft.action,draft.feature)}/> : selected ? <>
       <div className={styles.actions}>
         <button type="button" disabled={tools.busy} onClick={() => {setSaved(false);show();}}>‹ {words.list}</button>
-        <small>{typeName(selected)}{!selected.learned && ' · '+(selected.confirmed ? '✓ '+words.confirmed : selected.reference || selected.candidate ? words.review : words.detected)}</small>
+        <small>{typeName(selected)}{!selected.learned && canReview && ' · '+(selected.confirmed ? '✓ '+words.confirmed : selected.reference || selected.candidate ? words.review : words.detected)}</small>
       </div>
       <h3>{selected.label}</h3>
+      {pair && <>
+        <div className={styles.actions} role="group" aria-label={words.axis+' '+selected.label}>
+          <button type="button" aria-pressed={axisEnd===undefined} onClick={()=>focusAxis()}>{words.wholeAxis}</button>
+          {([0,1] as const).map(index=><button type="button" key={index} aria-pressed={axisEnd===index}
+            onClick={()=>focusAxis(index)}>{originals?.[index]?.confirmed && '✓ '}{words.axisEnd(index+1)}</button>)}
+        </div>
+        {writable && !canReview && <small>{words.endReview}</small>}
+      </>}
       {roomTranslation(selected,lang) && <strong>{roomTranslation(selected,lang)}</strong>}
       {selected.reference && !selected.candidate && <strong>{words.projected} {selected.reference}</strong>}
       {(selected.reference || selected.candidate) && <small>{selected.candidate && !selected.polygon ? words.pointOnly : words.outline}</small>}
@@ -224,14 +276,15 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
             selected.length !== undefined && selected.length.toLocaleString(lang,{maximumFractionDigits:2})+' m',
           ].filter(Boolean).join(' · ')}</strong></> : words.review}</small> : null}
       {writable && <div className={styles.actions}>
-        {!selected.confirmed && !selected.candidate && <button type="button" disabled={disabled} className={styles.commit}
+        {!selected.confirmed && !selected.candidate && <button type="button" disabled={disabled || !canReview} className={styles.commit}
           onClick={() => void save('confirm',selected)}>{words.confirm}</button>}
-        <button type="button" disabled={disabled}
+        <button type="button" disabled={disabled || !canReview}
           onClick={() => edit({action:'correct',placed:true,feature:{
             ...reviewFeature(selected.candidate ? {...selected,label:''} : selected),
+            ...(selected.axis ? {axis:true as const} : {}),
             ...(selected.teach ? {teach:true} : {}),
           }})}>{selected.candidate ? words.nameZone : words.edit}</button>
-        <button type="button" disabled={disabled} onClick={() => void save('reject',selected)}>{words.reject}</button>
+        <button type="button" disabled={disabled || !canReview} onClick={() => void save('reject',selected)}>{words.reject}</button>
       </div>}
       {!!selected.pins.length && <>
         <strong>{words.linked}</strong>
@@ -239,7 +292,8 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
           <button type="button" key={pin.number} className={styles.item} disabled={tools.busy}
             onClick={() => focusPin(pin)}>#{pin.number} · {pin.title} · {labels.status(pin)}</button>)}
       </>}
-      {!selected.candidate && <button type="button" disabled={!ask || tools.busy} onClick={() => ask?.(words.ask+' · '+selected.label+
+      {!selected.candidate && <button type="button" disabled={!ask || tools.busy} onClick={() => ask?.(words.ask+' · '+
+        (selected.kind==='symbol' ? typeName(selected)+' ' : '')+selected.label+
         ' ('+selected.x.toFixed(1)+' %, '+selected.y.toFixed(1)+' %)')}>{words.ask}</button>}
     </> : <>
       {!!tools.pinRooms?.length && <button type="button" className={styles.byRoom} disabled={disabled} onClick={openRooms}>
@@ -247,19 +301,25 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
         <span>{words.pending} · {tools.pinRooms.filter(item => !item.room).length}</span>
       </button>}
       <div className={styles.actions}>
-        <select aria-label={words.kind} value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
-          <option value="">{words.all} · {features.length}</option>
-          {(['zone','axis'] as const).map(k => features.some(f=>group(f)===k) &&
-            <option key={k} value={k}>{k==='axis'?words.axes:words.zone} · {features.filter(f=>group(f)===k).length}</option>)}
-          {categories.map(k => <option key={k} value={k}>{featureName(k,lang)} · {features.filter(f => group(f) === k).length}</option>)}
+        <select aria-label={words.kind} value={filter} onChange={event => {
+          const next = event.target.value as typeof kind;
+          if ((filter==='axis') !== (next==='axis')) setQuery('');
+          setKind(next);
+        }}>
+          <option value="">{axes.length ? words.outsideAxes : words.all} · {main.length}</option>
+          {!!axes.length && <option value="axis">{words.axes} · {axes.length}</option>}
+          {main.some(f=>f.candidate) && <option value="zone">{words.zone} · {main.filter(f=>f.candidate).length}</option>}
+          {categories.map(k => <option key={k} value={k}>{featureName(k,lang)} · {main.filter(f => group(f) === k).length}</option>)}
         </select>
         {writable && <button type="button" disabled={disabled} onClick={() => {
-          edit({action:'add',placed:false,feature:{id:crypto.randomUUID(),kind:kind==='axis'?'symbol':kind==='zone'?'room':kind || 'room',label:'',x:50,y:50}});
-        }}>+ {words.add}</button>}
+          edit({action:'add',placed:false,feature:{id:crypto.randomUUID(),kind:filter==='axis'?'symbol':filter==='zone'?'room':filter || 'room',label:'',x:50,y:50}});
+        }}>+ {filter==='axis' ? words.addCallout : words.add}</button>}
       </div>
-      {!!features.length && <input type="search" aria-label={words.search} placeholder={words.search}
+      {filter==='axis' && <small>{words.printedAxes}</small>}
+      {!!(filter==='axis' ? axes.length : main.length) && <input type="search"
+        aria-label={filter==='axis' ? words.axisSearch : words.search} placeholder={filter==='axis' ? words.axisSearch : words.search}
         value={query} onChange={event => setQuery(event.target.value)}/>}
-      {tools.ready && !matches.length && <p>{features.length ? words.empty : words.none}</p>}
+      {tools.ready && !matches.length && <p>{main.length || axes.length ? words.empty : words.none}</p>}
     </>}
     {writable && !draft && <>
       {tools.canUndo && <button type="button" disabled={disabled} onClick={() => void save('undo',{
@@ -269,10 +329,11 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
     </>}
     {!draft && !selected && matches.map(item => <button type="button" key={item.id} className={styles.item}
       disabled={tools.busy} onClick={() => {setSaved(false);show(item);}}>
-      <span>{item.confirmed && '✓ '}{item.label}
+      <span>{item.confirmed && !axisPair(item) && '✓ '}{item.label}
         <small>{[typeName(item),roomTranslation(item,lang),item.reference && !item.candidate && words.projected+' '+item.reference,item.room,item.pins.length && labels.count(item.pins.length),
           item.candidate && !item.reference && 'x '+Math.round(item.x)+' % · y '+Math.round(item.y)+' %',
-          item.kind === 'symbol' && Math.round(item.x)+' %, '+Math.round(item.y)+' %'].filter(Boolean).join(' · ')}</small>
+          item.axis && (axisPair(item) ? words.twoEnds : axisTip(item) ? words.partialAxis : words.oneEnd),
+          item.kind === 'symbol' && 'x '+Math.round(item.x)+' % · y '+Math.round(item.y)+' %'].filter(Boolean).join(' · ')}</small>
       </span>›</button>)}
   </section>;
 }
@@ -438,7 +499,7 @@ export function Comparison({userId,scope,request,alternatives,tools,partial,high
       <MemoryStatus tools={tools} lang={lang}/>
       <MemoryStatus tools={other} lang={lang}/>
       {(partial || preview.analysis?.partial) && <small>{words.partial}</small>}
-      {tools.features.length && other.features.length ? <>
+      {tools.features.some(f=>!f.axis) && other.features.some(f=>!f.axis) ? <>
         <strong>{words.shared} · {diff.common}</strong>
         <small>{words.caution}</small>
         {groups.map(({heading,items}) => <details key={heading} className={styles.differences}>

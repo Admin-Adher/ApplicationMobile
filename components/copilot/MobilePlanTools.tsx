@@ -5,6 +5,7 @@ import { randomUUID } from 'expo-crypto';
 import { C } from '../../constants/colors';
 import type { Choice, Lang, PlanPin } from '../../lib/copilot/contracts';
 import { planMemoryRequest, previewPlanPage } from '../../lib/copilot/mobileService';
+import { axisKey, matchesAxisLabel, planFeatureView } from '../../lib/copilot/plan-axis-view';
 import { comparePlans, featureName, matchesPlanFeature, roomTranslation, type FeatureKind, type LocatedFeature, type PlanFeature, type PlanReview, type Point } from '../../lib/copilot/plan-intelligence';
 import { usePlanTools } from '../../lib/copilot/usePlanTools';
 import { pinLabels, pinsForPage } from '../../lib/copilot/planPinView';
@@ -37,6 +38,13 @@ export function planLabels(lang: Lang) {
     nameZone: t('Nommer la zone', 'Name this area', 'Nombrar la zona'),
     axis: t('Axe', 'Grid line', 'Eje'),
     axes: t('Axes', 'Grid lines', 'Ejes'),
+    noAxes: t('Hors axes', 'Except grid lines', 'Sin ejes'),
+    axisEnd: t('Extrémité', 'Endpoint', 'Extremo'),
+    axisPair: t('Deux extrémités', 'Two endpoints', 'Dos extremos'),
+    endHint: t('Choisissez le repère à consulter ou à modifier.', 'Choose a marker to view or edit.', 'Elija la referencia que desea consultar o editar.'),
+    printedAxes: t('Les axes imprimés restent visibles sur le plan.', 'Printed grid lines remain visible on the plan.', 'Los ejes impresos permanecen visibles en el plano.'),
+    onlyAxes: t('Consultez les repères dans « Axes ».', 'Open Grid lines to see the markers.', 'Consulte las referencias en « Ejes ».'),
+    compareGrid: t('Les axes sont exclus de la comparaison.', 'Grid lines are excluded from this comparison.', 'Los ejes se excluyen de la comparación.'),
     projected: t('Calage sur le plan', 'Projected from sheet', 'Proyección del plano'),
     caution: t('Contour indicatif. Vérifiez les limites avant de valider.', 'Approximate outline. Check the boundaries before confirming.', 'Contorno aproximado. Comprueba los límites antes de confirmar.'),
     explore: t('Explorer et comparer', 'Explore and compare', 'Explorar y comparar'),
@@ -115,7 +123,7 @@ export function MobilePlanTools(props: Props) {
   const [trace, setTrace] = useState<Point[]>();
   const [map, setMap] = useState(false);
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<FeatureKind | 'zone' | 'axis'>();
+  const [requestedFilter, setFilter] = useState<FeatureKind | 'zone' | 'axis'>();
   const [saved, setSaved] = useState(false);
   const [pinMode, setPinMode] = useState(false);
   const pinActions = React.useRef<PlanToolActions>(null);
@@ -126,8 +134,19 @@ export function MobilePlanTools(props: Props) {
   const [pages, setPages] = useState(false);
   const [focus, setFocus] = useState<{ page: Preview; feature: PlanFeature }>();
   const right = usePageTools(props, second);
-  const available = [...tools.features, ...(tools.suggestions ?? [])];
-  const selected = available.find(f => f.id === picked);
+  const {main,axes}=useMemo(()=>planFeatureView([...tools.features,...(tools.suggestions ?? [])]),
+    [tools.features,tools.suggestions]);
+  const filter=requestedFilter==='axis' && !axes.length ? undefined : requestedFilter;
+  const available = [...main,...axes];
+  const [end,setEnd]=useState<number>();
+  const item = available.find(f => f.id === picked);
+  const ends=item?.axisEnds;
+  const endpoint=end===undefined ? undefined : ends?.[end];
+  const candidates=endpoint && item && tools.features.filter(f=>f.axis && f.x===endpoint.x && f.y===endpoint.y &&
+    axisKey(f.label)===axisKey(item.label));
+  const raw=candidates && candidates.length===1 ? candidates[0] : undefined;
+  const canReview=!ends || !!raw;
+  const selected=raw && item ? {...raw,axisEnds:ends} : item;
   const feature = draft ?? selected;
   const example = draft?.kind === 'room' && tools.exampleName?.(draft);
   const min = feature?.kind === 'room' ? 3 : 2;
@@ -172,7 +191,7 @@ export function MobilePlanTools(props: Props) {
   React.useImperativeHandle(props.actions, () => ({ back }));
 
   async function save(action: PlanReview['action']) {
-    if (locked || !canEdit) return false;
+    if (locked || !canEdit || (action!=='undo' && !canReview)) return false;
     const source = action === 'undo' ? empty : feature;
     if (!source) return false;
     const { id, kind, label, x, y, polygon } = source;
@@ -184,13 +203,18 @@ export function MobilePlanTools(props: Props) {
     setPicked('');
     setDraft(undefined);
     setMap(false);
+    if(action==='reject' && filter==='axis' && axes.length===1 && !ends) { setFilter(undefined); setQuery(''); }
     setSaved(!pinMode);
-    if (action === 'add' || action === 'correct') { setQuery(''); setFilter(undefined); }
+    if (action === 'add' || action === 'correct') {
+      setQuery('');
+      setFilter(action==='correct' && selected?.axis && source.kind==='symbol' ? 'axis' : undefined);
+    }
     return true;
   }
   function description(f: LocatedFeature) {
     const format = (n: number) => n.toLocaleString(lang, { maximumFractionDigits: 2 });
     return [f.learned ? labels.learned : f.candidate ? (f.inferred ? labels.inferredUse : labels.zone) : f.axis ? labels.axis : featureName(f.kind, lang), roomTranslation(f, lang),
+      f.axis && (f.axisEnds?.length===2 ? labels.axisPair : 'x '+format(f.x)+' % · y '+format(f.y)+' %'),
       f.candidate && !f.reference && 'x ' + Math.round(f.x) + ' % · y ' + Math.round(f.y) + ' %',
       f.reference && !f.candidate && labels.projected + ' ' + f.reference, f.room, f.confirmed && labels.valid,
       f.area != null && '≈ ' + format(f.area) + ' m²', f.length != null && '≈ ' + format(f.length) + ' m',
@@ -243,13 +267,13 @@ export function MobilePlanTools(props: Props) {
   const group = (f: LocatedFeature) => f.candidate ? 'zone' : f.axis ? 'axis' : f.kind;
   function chips(active: FeatureKind | 'zone' | 'axis' | undefined, change: (value: FeatureKind) => void, editing = false) {
     return <View style={s.wrap}>
-      {!editing && <Action title={labels.all} icon="apps-outline" primary={!active} onPress={() => setFilter(undefined)} />}
+      {!editing && <Action title={axes.length ? labels.noAxes + ' · ' + main.length : labels.all} icon="apps-outline" primary={!active} onPress={() => {if(active==='axis')setQuery('');setFilter(undefined);}} />}
       {!editing && (['zone','axis'] as const).map(key => {
         const total = available.filter(f => group(f) === key).length;
         if (!total) return null;
         return <Action key={key} title={(key === 'axis' ? labels.axes : labels.zone) + ' · ' + total}
           primary={active === key} icon={key === 'axis' ? 'grid-outline' : 'scan-outline'}
-          onPress={() => setFilter(active === key ? undefined : key)} />;
+          onPress={() => {if(active==='axis'||key==='axis')setQuery('');setFilter(active === key ? undefined : key);}} />;
       })}
       {kinds.map(kind => {
         const total = available.filter(f => group(f) === kind).length;
@@ -294,7 +318,8 @@ export function MobilePlanTools(props: Props) {
             <Text style={s.sub}>{labels.compareHint}</Text>
             {status(tools)}{status(right)}
             {(preview.analysis?.partial || second.analysis?.partial) && <Text style={s.warning}>{labels.partial}</Text>}
-            {(!tools.features.length || !right.features.length) ? <Text style={s.warning}>{labels.none}</Text> : <>
+            {(axes.length>0 || right.features.some(f=>f.axis)) && <Text style={s.sub}>{labels.compareGrid}</Text>}
+            {(!tools.features.some(f=>!f.axis) || !right.features.some(f=>!f.axis)) ? <Text style={s.warning}>{labels.none}</Text> : <>
               <Text style={s.heading}>{labels.common} · {diff.common}</Text>
               <Text style={s.strong}>{labels.moved} · {diff.moved.length}</Text>
               {diff.moved.map(({ from, to }) => <View key={from.id}>{locate(preview, from, 'A')}{locate(second, to, 'B')}</View>)}
@@ -344,10 +369,18 @@ export function MobilePlanTools(props: Props) {
       </> : selected && <>
         <Text style={s.heading} selectable>{selected.label}</Text>
         <Text style={s.sub}>{description(selected)}</Text>
+        {ends?.length===2 && <>
+          <Text style={s.sub}>{labels.endHint}</Text>
+          <View style={s.wrap}>
+            {ends.map((_,i)=><Action key={i} title={labels.axisEnd+' '+(i+1)} primary={end===i}
+              icon="locate-outline" onPress={()=>{setEnd(i);setMap(true);}}/>)}
+          </View>
+        </>}
         {!!(selected.reference || selected.candidate) && <Text style={s.warning}>{selected.candidate && !selected.polygon ? labels.pointOnly : labels.caution}</Text>}
         <Action title={copy.enlarge} icon="expand-outline" onPress={() => setMap(true)} />
         {!selected.candidate && <Action title={labels.ask} icon="sparkles-outline" disabled={!props.ask || tools.busy}
-          onPress={() => props.ask?.(labels.ask + ' · ' + selected.label +
+          onPress={() => props.ask?.(labels.ask + ' · ' +
+            (selected.axis ? labels.axis+' ' : selected.kind==='symbol' ? featureName('symbol',lang)+' ' : '') + selected.label +
             ' (' + selected.x.toFixed(1) + ' %, ' + selected.y.toFixed(1) + ' %)')} />}
         {pins.filter(pin => selected.pins.includes(pin.number)).map(pin =>
           <TouchableOpacity key={pin.number} accessibilityRole="button" style={[s.item, s.border]} onPress={() => props.focusPin(pin)}>
@@ -357,13 +390,14 @@ export function MobilePlanTools(props: Props) {
         {canEdit && <>
           <Text style={s.sub}>{labels.shared}</Text>
           <View style={s.wrap}>
-            {!selected.confirmed && !selected.candidate && <Action title={labels.confirm} icon="checkmark" primary disabled={locked} onPress={() => void save('confirm')} />}
+            {!selected.confirmed && !selected.candidate && <Action title={labels.confirm} icon="checkmark" primary disabled={locked || !canReview} onPress={() => void save('confirm')} />}
             <Action title={selected.candidate ? labels.nameZone : labels.correct} primary={!!selected.candidate}
-              icon="pencil-outline" disabled={locked} onPress={() => {
+              icon="pencil-outline" disabled={locked || !canReview} onPress={() => {
                 setPlaced(true);
-                setDraft(selected.candidate ? { ...selected, label: '' } : selected);
+                // The edit and the review refer only to the selected endpoint.
+                setDraft({ ...selected, axisEnds:undefined, axisTip:undefined, axis:undefined, ...(selected.candidate ? {label:''}:{}) });
               }} />
-            <Action title={labels.reject} icon="eye-off-outline" disabled={locked} onPress={() => void save('reject')} />
+            <Action title={labels.reject} icon="eye-off-outline" disabled={locked || !canReview} onPress={() => void save('reject')} />
           </View>
         </>}
       </>}
@@ -371,10 +405,13 @@ export function MobilePlanTools(props: Props) {
   </>;
 
   const search = fold(query.trim());
-  const rows = available.filter(f => (!filter || group(f) === filter) &&
-    (!search || matchesPlanFeature(f, lang, search) || fold(f.label + ' ' + description(f)).includes(search)))
-    .sort((a, b) => Number(!!b.confirmed) - Number(!!a.confirmed) || kinds.indexOf(a.kind) - kinds.indexOf(b.kind));
-  return <>{header(labels.elements + ' · ' + available.length + ' · ' + copy.page + ' ' + preview.page)}
+  const grid=filter==='axis';
+  const rows = grid ? axes.filter(f=>matchesAxisLabel(f.label,query)) :
+    main.filter(f => (!filter || group(f) === filter) &&
+      (!search || matchesPlanFeature(f, lang, search) || fold(f.label + ' ' + description(f)).includes(search)))
+      .sort((a, b) => Number(!!b.confirmed) - Number(!!a.confirmed) || kinds.indexOf(a.kind) - kinds.indexOf(b.kind));
+  const title=grid ? labels.axes+' · '+axes.length : labels.elements+' · '+main.length;
+  return <>{header(title + ' · ' + copy.page + ' ' + preview.page)}
     <FlatList style={s.grow} data={rows} keyExtractor={f => f.id} keyboardShouldPersistTaps="handled"
       contentContainerStyle={[s.centered, { gap: 0 }]}
       ListHeaderComponent={<View style={{ gap: 10, marginBottom: 8 }}>
@@ -393,12 +430,13 @@ export function MobilePlanTools(props: Props) {
         {!!available.length && <>
           <TextInput value={query} onChangeText={setQuery} accessibilityLabel={copy.filter} style={s.input}
             placeholder={copy.filter} placeholderTextColor={C.textSub} />
-          {chips(filter, kind => setFilter(kind === filter ? undefined : kind))}
+          {grid && <Text style={s.sub}>{labels.printedAxes}</Text>}
+          {chips(filter, kind => {if(filter==='axis')setQuery('');setFilter(kind === filter ? undefined : kind);})}
         </>}
       </View>}
-      ListEmptyComponent={<Text style={s.sub}>{available.length ? copy.noResults : labels.none}</Text>}
+      ListEmptyComponent={<Text style={s.sub}>{!filter && !main.length && axes.length ? labels.onlyAxes : available.length ? copy.noResults : labels.none}</Text>}
       renderItem={({ item }) => <TouchableOpacity style={[s.item, s.border]} accessibilityRole="button"
-        onPress={() => { Keyboard.dismiss(); setSaved(false); setPicked(item.id); }}>
+        onPress={() => { Keyboard.dismiss(); setSaved(false); setEnd(undefined); setPicked(item.id); }}>
         <View style={s.grow}><Text style={s.strong}>{item.label}</Text><Text style={s.sub}>{description(item)}</Text></View>
         <Ionicons name="locate-outline" size={20} color={C.primary} />
       </TouchableOpacity>} />
