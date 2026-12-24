@@ -12011,6 +12011,15 @@
 
 .reserveSelectableRow { display: flex; align-items: stretch; min-width: 0; }
 .reserveSelectableRow > button { flex: 1; min-width: 0; }
+/* Keep the full desktop list searchable without laying out every offscreen
+   card. Focused controls retain their normal, unclipped keyboard outline. */
+@media screen and (min-width: 1181px) {
+  .reserveList > .reserveSelectableRow:not(:focus-within) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto calc(26px + 3.1875rem);
+  }
+}
+
 .reserveSelection { display: grid; place-items: center; padding: 0.6rem; }
 .reserveBatch { display: grid; gap: 0.6rem; padding: 0.75rem; border-top: 1px solid #e2e8f0; }
 .reserveBatch form { display: flex; flex-wrap: wrap; align-items: end; gap: 0.6rem; }

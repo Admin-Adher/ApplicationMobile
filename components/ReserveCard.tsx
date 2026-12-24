@@ -1,3 +1,4 @@
+import { firstLinkedPhoto } from '@/lib/firstLinkedPhoto';
 import { storedPlanNumber, planReference } from '@/lib/nativeReportPins';
 import { View, Text, StyleSheet, TouchableOpacity, Platform, Image, Animated } from 'react-native';
 import { MediaImage } from '@/components/MediaImage';
@@ -64,7 +65,7 @@ export default function ReserveCard({ reserve, onPress, onLongPress, onSwipeRigh
   // montre aucune miniature alors que la fiche affiche bien des images.
   const linkedPhotoUri = useMemo(() => {
     if (reserve.photos?.[0]?.uri || reserve.photoUri) return null;
-    return photos.find(p => p.reserveId === reserve.id && !!p.uri)?.uri ?? null;
+    return firstLinkedPhoto(photos, reserve.id);
   }, [photos, reserve.id, reserve.photos, reserve.photoUri]);
   const firstPhotoUri = reserve.photos?.[0]?.uri ?? reserve.photoUri ?? linkedPhotoUri;
   // URI morte (fichier local purgé, URL distante hors connexion sans cache) :

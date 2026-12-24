@@ -1,8 +1,7 @@
 import { Tabs, usePathname, useRouter } from 'expo-router';
-import { InteractionManager, Platform, View, Text, StyleSheet, TouchableOpacity, useWindowDimensions, Image, ScrollView } from 'react-native';
+import { Platform, View, Text, StyleSheet, TouchableOpacity, useWindowDimensions, Image, ScrollView } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { C } from '@/constants/colors';
 import { useAppTabBadges } from '@/context/AppContext';
@@ -13,8 +12,6 @@ import { useAuth } from '@/context/AuthContext';
 import { isConducteurRole, isOrgAdminRole } from '@/lib/roleNavigation';
 
 import { TAB_ITEMS, visibleTabItems, tabBadge } from '@/lib/fieldNavigation';
-
-const PREFETCH_TAB_PATHS = ['/(tabs)/plans', '/(tabs)/reserves', '/(tabs)/messages', '/(tabs)/more'] as const;
 
 function TabIcon({ name, color, size, badge }: { name: any; color: string; size: number; badge?: number }) {
   return (
@@ -113,7 +110,6 @@ function TabletSidebar() {
 
 function TabsNavigator() {
   const { t } = useTranslation();
-  const router = useRouter();
   const { user } = useAuth();
   const hideMessagesTab = isConducteurRole(user?.role) || isOrgAdminRole(user?.role);
   const showAdminTab = isOrgAdminRole(user?.role);
@@ -124,32 +120,8 @@ function TabsNavigator() {
   const bottomTabInset = useBottomNavigationInset();
   const isTablet = width >= 768;
 
-  useEffect(() => {
-    if (Platform.OS === 'web') return;
-    let cancelled = false;
-    let staggerTimer: ReturnType<typeof setTimeout> | null = null;
-    const startTimer = setTimeout(() => {
-      InteractionManager.runAfterInteractions(() => {
-        let index = 0;
-        const prefetchNext = () => {
-          if (cancelled || index >= PREFETCH_TAB_PATHS.length) return;
-          try { router.prefetch(PREFETCH_TAB_PATHS[index] as any); } catch {}
-          index += 1;
-          if (index < PREFETCH_TAB_PATHS.length) {
-            staggerTimer = setTimeout(prefetchNext, 350);
-          }
-        };
-        prefetchNext();
-      });
-    }, 1200);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(startTimer);
-      if (staggerTimer) clearTimeout(staggerTimer);
-    };
-  }, [router]);
-
+  // Keep the first interactions free of speculative screen mounts. Data
+  // freshness is owned by AppProvider even when a tab has not been opened.
   return (
     <Tabs
       detachInactiveScreens={Platform.OS !== 'web'}
