@@ -1,7 +1,7 @@
 import { localTexture } from './plan-learning';
 import { detectInteriors } from './plan-interiors';
 import { candidateZones } from './plan-zones';
-import type { PlanAnalysis, PlanFeature, FeatureKind } from './plan-intelligence';
+import type { PlanAnalysis, PlanFeature, FeatureKind, Interior } from './plan-intelligence';
 import { traceFeatures, type SheetPixels, type Anchor } from './plan-extract-raster';
 import { calloutCircles, compose, type Operators } from './plan-extract-vector';
 
@@ -396,8 +396,10 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
     // The WebView is shared with older native clients. Always set zones
     // when including local hints so even those clients strip both fields.
     size+=32;
+    const supplements:Interior[]=[];
     try {
       for(const area of detectInteriors(view,operators,raster,lines)){
+        if(area.supplement){supplements.push(area);continue;}
         const cost=bytes(area)+1;
         if(size+cost>219900)break;
         size+=cost;
@@ -416,7 +418,16 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
     // Reserve room for the original features and zones before allocating
     // the local sketch. Older readers discard it whenever zones is set.
     const texture=localTexture(raster,219800-size);
-    if(texture){result.zones??=[];result.texture=texture;}
+    if(texture){result.zones??=[];result.texture=texture;size+=bytes(texture)+12;}
+    // New suggestions must not evict ordinary contours or shrink the
+    // image used to recognise examples approved by the reviewer.
+    for(const area of supplements){
+      const cost=bytes(area)+1;
+      if(size+cost>219900)continue;
+      size+=cost;
+      result.zones??=[];
+      (result.interiors??=[]).push(area);
+    }
   }
   if (partial || !labels.length) result.partial=true;
   return result;
