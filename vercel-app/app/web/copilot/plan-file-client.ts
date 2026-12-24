@@ -7,6 +7,7 @@ export async function requestFile(input: Input, headers: Record<string, string>,
   // Keep the transfer of the prepared image ahead of heavy background pages.
   return foregroundRead(async () => {
     const res = await fetch('/api/copilot/file', { method:'POST', cache:'no-store', redirect:'error', signal,
+      priority:task==='plan' ? 'high' : 'auto',
       headers: {...headers, 'Content-Type':'application/json'},
       body: JSON.stringify({ projectId, task, documentId, planId, lang }) });
     if (res.status === 401) throw Error('SESSION');
