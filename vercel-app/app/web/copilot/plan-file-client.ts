@@ -22,11 +22,12 @@ export async function requestFile(input: Input, headers: Record<string, string>,
 
 // Only an explicit reader opening requests the first page of personal
 // reviews. File-only tasks and model submissions keep their original body.
-export function requestPlanFile(input: Input, headers: Record<string, string>, signal: AbortSignal, picker:boolean) {
+export function requestPlanFile(input: Input, headers: Record<string, string>, signal: AbortSignal, picker:boolean, mode?:'comparison') {
   const page=input.page ?? 1;
   return requestFile(input, {
     ...headers,
     ...(picker ? {'X-BuildTrack-Plan-Catalog':'1'} : {}),
+    ...(mode==='comparison' && !picker && input.task==='plan' && page===1 ? {'X-BuildTrack-Compare':'1'} : {}),
     ...(input.task==='plan' && page===1 ? {'X-BuildTrack-Prepared':'1'} : {}),
     ...(input.task==='plan' && Number.isSafeInteger(page) && page>=1 && page<=9999
       ? {'X-BuildTrack-Plan-Reviews':String(page)} : {}),

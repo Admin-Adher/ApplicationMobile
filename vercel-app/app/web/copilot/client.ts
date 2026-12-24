@@ -20,10 +20,10 @@ async function authHeaders(userId: string) {
 
 export async function loadPlanDocument(userId: string, input: Input, signal: AbortSignal,
   onCatalog?: (data?: Catalog) => void, onFile?:import('./read-file').FileReady,
-  currentPdf?: () => Promise<Blob | undefined>) {
+  currentPdf?: () => Promise<Blob | undefined>, mode?:'comparison') {
   const headers = await authHeaders(userId);
   signal.throwIfAborted();
-  return openPlan(input,headers,signal,onCatalog,userId,onFile,currentPdf,() => authHeaders(userId));
+  return openPlan(input,headers,signal,onCatalog,userId,onFile,currentPdf,() => authHeaders(userId),mode);
 }
 
 export async function callCopilot<T extends Result | Catalog | ConversationReply | DuctCandidates>(

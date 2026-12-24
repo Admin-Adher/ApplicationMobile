@@ -47,9 +47,9 @@ function file(version=1) {
 function start() {
   const ref:Ref={current:null};
   mount({},ref);
-  return (controller=new AbortController(),page=1,trial=false)=>
+  return (controller=new AbortController(),page=1,trial=false,comparison=false)=>
     previewPlanPage('owner',{...scope,page},controller,ref,undefined,undefined,
-      trial ? {assetId:'asset',pageCount:2} : undefined,vi.fn());
+      trial ? {assetId:'asset',pageCount:2} : undefined,vi.fn(),comparison?'comparison':undefined);
 }
 describe('Prepared mobile sheet',()=>{
   it('opens the exact page without mounting a renderer and always gets current pins, reviews and access',async()=>{
@@ -67,20 +67,50 @@ describe('Prepared mobile sheet',()=>{
     for(const [url,init] of post.mock.calls){
       expect(url).toBe('https://test.invalid/api/copilot/file');
       expect(init.headers).toMatchObject({'X-BuildTrack-Prepared':'1','X-BuildTrack-Plan-Reviews':'1'});
+      expect(init.headers['X-BuildTrack-Compare']).toBeUndefined();
     }
     expect(stubs.setJob.mock.calls.some(([job])=>!!job)).toBe(false);
   });
-  it.each(['missing','wrong-asset','page-2','trial'])('uses a fresh renderer for %s',async mode=>{
+  it('uses the reduced projection only for B, without contaminating the main page or reusing its rights',async()=>{
+    const b={...file(),renderVersion:'rev',planPins:undefined};
+    b.prepared.part={...part,pages:[]};
+    const a={...file(2),renderVersion:'rev'};
+    a.prepared.part={...part,pages:[{page:1,text:'Full question text'}]};
+    const post=vi.fn().mockResolvedValueOnce(Response.json(b)).mockResolvedValueOnce(Response.json(a))
+      .mockResolvedValueOnce(new Response(null,{status:403}));
+    vi.stubGlobal('fetch',post);
+    const read=start();
+    const put=vi.spyOn(recentPages,'put');
+    try {
+      const reduced=await read(undefined,1,false,true);
+      expect(reduced.pages).toEqual([]);
+      expect(reduced.layer.planPins).toBeUndefined();
+      expect(reduced.initial?.('owner',{...scope,assetId:'asset',pinLinks:true,roomExamples:true})?.version).toBe(1);
+      expect(post.mock.calls[0][1].headers).toMatchObject({
+        'X-BuildTrack-Compare':'1','X-BuildTrack-Prepared':'1','X-BuildTrack-Plan-Reviews':'1',
+      });
+      expect(put).not.toHaveBeenCalled();
+      const full=await read();
+      expect(full.pages?.[0].text).toBe('Full question text');
+      expect(full.layer.planPins?.[0].number).toBe(2);
+      expect(post.mock.calls[1][1].headers['X-BuildTrack-Compare']).toBeUndefined();
+      await expect(read(undefined,1,false,true)).rejects.toThrow('FORBIDDEN');
+      expect(post).toHaveBeenCalledTimes(3);
+    } finally {put.mockRestore();}
+  });
+  it.each(['missing','wrong-asset','page-2','trial','comparison','comparison-page-2','comparison-trial'])('uses a fresh renderer for %s',async mode=>{
     const data=file();
     if(mode==='wrong-asset')data.prepared.assetId='different';
-    const post=vi.fn().mockResolvedValue(Response.json(mode==='missing'?{...data,prepared:undefined}:data));
+    const post=vi.fn().mockResolvedValue(Response.json(mode==='missing'||mode==='comparison'?{...data,prepared:undefined}:data));
     vi.stubGlobal('fetch',post);
     const c=new AbortController();
-    const response=start()(c,mode==='page-2'?2:1,mode==='trial').catch(e=>e.message);
+    const later=mode.endsWith('page-2'),trial=mode.endsWith('trial');
+    const response=start()(c,later?2:1,trial,mode.startsWith('comparison')).catch(e=>e.message);
     await vi.waitFor(()=>expect(stubs.setJob.mock.calls.some(([job])=>!!job?.script)).toBe(true));
     c.abort();
     expect(await response).toBe('NETWORK');
-    expect(post.mock.calls[0][1].headers['X-BuildTrack-Prepared']).toBe(
-      mode==='page-2'||mode==='trial'?undefined:'1');
+    const headers=post.mock.calls[0][1].headers;
+    expect(headers['X-BuildTrack-Prepared']).toBe(later||trial?undefined:'1');
+    expect(headers['X-BuildTrack-Compare']).toBe(mode==='comparison'?'1':undefined);
   });
 });

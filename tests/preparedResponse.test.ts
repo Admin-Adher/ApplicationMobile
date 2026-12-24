@@ -27,7 +27,7 @@ const part={images:['data:image/jpeg;base64,/9j/'],pages:[{page:1,text:'Chambre 
   analysis:{width:800,height:500,lines:[],features:[]}};
 const compress=(raw:string)=>gzipSync(raw).toString('base64');
 const stored={assetId:'asset',etag:'old',version:1,payload:compress(JSON.stringify(part))};
-function fixture(status='ready',prepared=stored,uri='btmedia://asset'){
+function fixture(status='ready',prepared=stored,uri='btmedia://asset',request=req){
   const plan={id:'p',uri,revision_number:2,uploaded_at:'today'};
   stubs.scoped.mockResolvedValue({data:{actor:'u',org:'o',site:{id:'s'},plan,plans:[plan],pins:[]}});
   stubs.server.mockResolvedValueOnce({data:{
@@ -36,7 +36,7 @@ function fixture(status='ready',prepared=stored,uri='btmedia://asset'){
     candidates:[{organization_id:'o',resource_type:'site_plans',resource_id:'p',asset_id:'asset',
       status,provider:'r2',object_key:'private-object',legacy_url:'https://test.invalid/legacy'}],
   }});
-  return open(req,input,1);
+  return open(request,input,1);
 }
 beforeEach(()=>{
   vi.resetAllMocks();
@@ -50,6 +50,20 @@ describe('Prepared drawing response',()=>{
     expect(data.url).toBe(original);
     expect(stubs.server).toHaveBeenCalledWith('server_open_prepared_plan',{p_site:'s',p_plan:'p',p_actor:'u',p_page:1});
     expect(stubs.head).not.toHaveBeenCalled();
+  });
+  it('only prunes unused data from a separately authorized comparison',async()=>{
+    const second=new Request(req,{headers:{'x-buildtrack-prepared':'1','x-buildtrack-compare':'1'}});
+    const {data}=await fixture('ready',stored,'btmedia://asset',second);
+    expect(stubs.scoped).toHaveBeenCalledWith('plan_compare_visible',{p_site:'s',p_plan:'p'});
+    expect(stubs.server).toHaveBeenCalledWith('server_compare_prepared_plan',{p_site:'s',p_plan:'p',p_actor:'u',p_page:1});
+    expect(data.prepared.part).toEqual({...part,pages:[]});
+    expect(data.url).toBe(original);
+    expect(data.catalog).toBeUndefined();
+  });
+  it('keeps archive checks on comparison reads',async()=>{
+    const second=new Request(req,{headers:{'x-buildtrack-prepared':'1','x-buildtrack-compare':'1'}});
+    await expect(fixture('archived',stored,'btmedia://asset',second)).rejects.toThrow('FORBIDDEN');
+    expect(stubs.sign).not.toHaveBeenCalled();
   });
   it('rejects archived assets before either signing or reading the derivative',async()=>{
     await expect(fixture('archived')).rejects.toThrow('FORBIDDEN');

@@ -117,6 +117,7 @@ export function MobilePlan(props: Props) {
   const [reload, retry] = useState(0);
   const [evidence, setEvidence] = useState<Evidence>();
   const [exploring, setExploring] = useState(false);
+  const [indexed, setIndexed] = useState<Preview>();
   const toolActions = useRef<PlanToolActions>(null);
   const [choosing, setChoosing] = useState(false);
   const [choosingPin, setChoosingPin] = useState(false);
@@ -134,11 +135,21 @@ export function MobilePlan(props: Props) {
   const denied = useRef(props.onDenied);
   denied.current = props.onDenied;
   const preview = rendered?.planId === planId && rendered.page === page ? rendered : undefined;
-  // Start reviews on a cold read. Keep geometry work off the first paint.
-  // Switching into Explore retains this exact request, leaving cancels it.
-  const tools = usePageTools(props, exploring ? preview : undefined,
-    !readError && early && early.planId===planId && early.page===page &&
-      (!preview || preview.assetId===early.assetId) ? early : undefined);
+  // The reader and Explorer share one live review scope for this opening.
+  // Do not drop its one-use reviews on Back or refetch them on every tap.
+  // Wait for the authorized image to paint before indexing its geometry.
+  const ready = !!preview && preview.images[0] === decoded;
+  const pageForTools = !readError && ready && indexed === preview ? preview : undefined;
+  const earlyPage = early && early.planId===planId && early.page===page ? early : undefined;
+  const tools = usePageTools(props, pageForTools, readError ? undefined : preview ?? earlyPage);
+  useEffect(() => {
+    if (!ready || !preview || readError || indexed===preview) return;
+    const timer=setTimeout(() => setIndexed(preview), 40);
+    return () => clearTimeout(timer);
+  }, [ready, preview, readError, indexed]);
+  useEffect(() => {
+    if (tools.error==='SESSION' || tools.error==='FORBIDDEN') denied.current(tools.error);
+  }, [tools.error]);
   // A mounted first sheet is display-only. Never put its raster or pins in
   // rendered, sourceRef, a model request, an export or a saved correction.
   const fallback = !preview && (local?.page ?? 1) === page ? local : undefined;
@@ -157,7 +168,6 @@ export function MobilePlan(props: Props) {
   const locked = sending || listening;
   // The reader can send the exact final pixels before extraction completes.
   // Never unlock exploration based on a frame alone, or a mounted screenshot.
-  const ready = !!preview && preview.images[0] === decoded;
   const blocked = !!props.loadingCatalog || locked || !online || !!unavailable || !preview || !ready || !!readError;
   const heading = copy.page + ' ' + page;
   const split = width >= 530 && height < 490 && !tiny;
@@ -172,6 +182,7 @@ export function MobilePlan(props: Props) {
     setReadError('');
     setEarly(undefined);
     setDecoded(undefined);
+    setIndexed(undefined);
     setRendered(undefined);
     setSlow(false);
     const shot = page === 1 ? localSource.current?.() : undefined;
@@ -295,7 +306,7 @@ export function MobilePlan(props: Props) {
     setChoosingPin(false);
     setExpanded('page');
   }
-  if (exploring && preview) return <MobilePlanTools tools={tools} actions={toolActions} preview={preview} owner={owner}
+  if (exploring && pageForTools) return <MobilePlanTools tools={tools} actions={toolActions} preview={pageForTools} owner={owner}
     projectId={projectId} plans={props.plans} canEdit={props.canEdit} lang={lang} copy={copy} reader={reader}
     ask={blocked ? undefined : confirm} pins={layer.items} exit={() => setExploring(false)} focusPin={pin => { setExploring(false); focusPin(pin); }}
     onDenied={props.onDenied} onChanged={() => onChange({ planAnswer: undefined })} />;
@@ -349,7 +360,7 @@ export function MobilePlan(props: Props) {
         {!split && <View style={readError && !fallback ? { minHeight: 135 } : { height: previewHeight }}>{drawing}</View>}
         <View style={[p.card, short && p.short]}>
           {!!preview && !readError && !sending && <Action title={planLabels(lang).explore} icon="layers-outline"
-            disabled={locked || !ready} onPress={() => { Keyboard.dismiss(); setExploring(true); setEarly(undefined); }} />}
+            disabled={locked || !ready} onPress={() => { Keyboard.dismiss(); setIndexed(preview); setExploring(true); }} />}
           {!!failure && <Text accessibilityRole="alert" style={s.warning}>{failure}</Text>}
           {!!fallback && <Text accessibilityLiveRegion="polite" style={readError ? s.warning : s.sub}>
             {readError ? copy.plan.syncFailed : fallback.page ? copy.plan.analyzing : slow ? copy.plan.slow : copy.plan.current}

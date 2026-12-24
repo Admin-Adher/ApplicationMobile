@@ -12,7 +12,7 @@ import { initialReviews, type InitialReviews } from './plan-initial-reviews';
 import type { MemoryRequest } from './plan-intelligence';
 import type { PlanPinLayer } from './planPinView';
 
-type Progress = {owner:string; show?: (image:string,count:number,layer:PlanPinLayer)=>void;
+type Progress = {owner:string; comparison?: true; show?: (image:string,count:number,layer:PlanPinLayer)=>void;
   onCount?: (assetId:string, count:number, reviews?:unknown)=>void; networkTrial?: true; expectedAssetId?: string };
 export type ReaderPage = {planId:string; page:number; assetId:string; initial?:InitialReviews};
 export type Prepare<H = Record<string, string>> = (input: Input, headers: H, signal?: AbortSignal, onLayer?: (layer: PlanPinLayer) => void,
@@ -66,7 +66,7 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
   planId: string; page: number;
 }, controller: AbortController, source?: Prepare | { readonly current: PlanReader | null }, onCatalog?: (catalog?:Catalog)=>void,
   onRaster?: Progress['show'], networkTrial?: { assetId: string; pageCount: number },
-  onPage?: (page: ReaderPage)=>void) {
+  onPage?: (page: ReaderPage)=>void, mode?: 'comparison') {
   if (!source) throw new Error('UNAVAILABLE');
   const { projectId, planId, page, lang } = input;
   const { signal } = controller;
@@ -94,6 +94,7 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
         let reported: ReaderPage | undefined;
         const part = await begin({ task: 'plan', projectId, planId, page, lang }, load, signal, value => { layer = value; }, onCatalog, {
           owner:userId,
+          ...(mode==='comparison' && !networkTrial && !onCatalog ? {comparison:true as const} : {}),
           // A valid count allows a parallel read of saved reviews. It is
           // never a preview, a signal to enable actions or a cache entry.
           onCount:onPage && !networkTrial ? (assetId,count,reviews)=>{

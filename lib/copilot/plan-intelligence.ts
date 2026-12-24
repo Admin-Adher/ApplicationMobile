@@ -242,8 +242,14 @@ function sheetFeatures(analysis:PlanAnalysis,memory:PlanMemory){
   return [...features,...overlays.filter(f=>!f.candidate&&!f.originalPolygon)];
 }
 
+// The comparison sheet needs the same approved overlays, edits and geometry
+// as the primary drawing, but has no room, pin or measurement panel.
+export function comparisonFeatures(analysis:PlanAnalysis,memory:PlanMemory):LocatedFeature[]{
+  return mergeFeatures(sheetFeatures(analysis,memory),memory.revisions).map(f=>({...f,pins:[]}));
+}
+
 export function locateWithPins(analysis:PlanAnalysis,memory:PlanMemory,pins:PlanPin[]){
-  const features:LocatedFeature[]=mergeFeatures(sheetFeatures(analysis,memory),memory.revisions).map(f=>({...f,pins:[]}));
+  const features=comparisonFeatures(analysis,memory);
   const rooms=features.filter(f=>f.kind==='room' && f.polygon && f.polygon.length>=3);
   const owner=(p:Point)=>{
     const matches=rooms.filter(room=>contains(p,room.polygon!));

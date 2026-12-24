@@ -9,10 +9,11 @@ import { sectorSummary, comparePlans, featureName, matchesPlanFeature, roomTrans
 import { withInitialReviews, type InitialReviews } from '../../../../lib/copilot/plan-initial-reviews';
 import { usePlanTools } from '../../../../lib/copilot/usePlanTools';
 import { axisKey, matchesAxisLabel } from '../../../../lib/copilot/plan-axis-view';
-import { pinLabels, pinsForPage } from '../../../../lib/copilot/planPinView';
+import { pinLabels } from '../../../../lib/copilot/planPinView';
 import { loadPlanDocument } from './client';
 import { errorLabel, local, translate, type Label } from './copy';
-import type { PlanDocument, PlanPreview } from './read-file';
+import type { PlanDocument, PlanFrame, PlanPreview } from './read-file';
+import { indexElements } from './plan-explorer-index';
 import { categories, moveDraft, onPage, reviewFeature, searchText, type DraftFeature } from './plan-layer';
 import styles from './PlanReader.module.css';
 
@@ -211,14 +212,14 @@ function Editor({lang,draft,edit,save,disabled,exampleName,wasExample}:{
 
 export function Explorer({lang,connections,tools,writable,pins,focusPin,partial,target,show,draft,edit,ask,openRooms,
   view,startWithAxes,axisEnd,focusAxis}:ExplorerProps) {
-  const words = planLabels(lang);
-  const labels = pinLabels(lang);
+  const words = useMemo(()=>planLabels(lang),[lang]);
+  const labels = useMemo(()=>pinLabels(lang),[lang]);
   const [kind,setKind] = useState<FeatureKind|''|'axis'|'zone'>(startWithAxes ? 'axis' : '');
   const [query,setQuery] = useState('');
   const [saved,setSaved] = useState(false);
   const {main,axes}=view;
-  const group = (f:LocatedFeature) => f.candidate ? 'zone' : f.kind;
-  const typeName = (f:LocatedFeature) => f.learned ? words.learned : f.candidate ? (f.inferred ? words.inferredUse : words.zone) : f.axis ? words.axis : featureName(f.kind,lang);
+  const index = useMemo(() => indexElements(main),[main]);
+  const typeName = React.useCallback((f:LocatedFeature) => f.learned ? words.learned : f.candidate ? (f.inferred ? words.inferredUse : words.zone) : f.axis ? words.axis : featureName(f.kind,lang),[lang,words]);
   const pair=axisPair(target);
   // Resolve the original marker for each operation. In particular, never
   // write the first id with the second end's coordinates or affect both.
@@ -231,10 +232,22 @@ export function Explorer({lang,connections,tools,writable,pins,focusPin,partial,
   const selected = source ?? target;
   const canReview = !pair || !!source;
   const filter = kind==='axis' && !axes.length ? '' : kind;
-  const needle = searchText(query);
-  const matches = filter==='axis' ? axes.filter(item=>matchesAxisLabel(item.label,query.trim())) :
-    main.filter(item => (!filter || group(item) === filter) && (!needle || matchesPlanFeature(item,lang,needle)))
-    .sort((a,b) => categories.indexOf(a.kind)-categories.indexOf(b.kind) || a.y-b.y || a.x-b.x);
+  const showingList = !selected && !draft;
+  const matches = useMemo(() => {
+    if (!showingList) return [];
+    if (filter==='axis') return axes.filter(item=>matchesAxisLabel(item.label,query.trim()));
+    const needle = searchText(query);
+    const rows = filter ? index.groups.get(filter) ?? [] : index.all;
+    return needle ? rows.filter(item => matchesPlanFeature(item,lang,needle)) : rows;
+  },[showingList,index,filter,axes,query,lang]);
+  const visibleRows = useMemo(() => matches.map(item => <button type="button" key={item.id} className={styles.item}
+      disabled={tools.busy} onClick={() => {setSaved(false);show(item);}}>
+      <span>{item.confirmed && !axisPair(item) && '✓ '}{item.label}
+        <small>{[typeName(item),roomTranslation(item,lang),item.reference && !item.candidate && words.projected+' '+item.reference,item.room,item.pins.length && labels.count(item.pins.length),
+          item.candidate && !item.reference && 'x '+Math.round(item.x)+' % · y '+Math.round(item.y)+' %',
+          item.axis && (axisPair(item) ? words.twoEnds : axisTip(item) ? words.partialAxis : words.oneEnd),
+          item.kind === 'symbol' && 'x '+Math.round(item.x)+' % · y '+Math.round(item.y)+' %'].filter(Boolean).join(' · ')}</small>
+      </span>›</button>),[matches,tools.busy,show,typeName,lang,words,labels]);
   const disabled = !tools.ready || tools.busy;
   const save = async (action:ReviewAction,value:PlanFeature) => {
     setSaved(false);
@@ -318,8 +331,8 @@ export function Explorer({lang,connections,tools,writable,pins,focusPin,partial,
         }}>
           <option value="">{axes.length ? words.outsideAxes : words.all} · {main.length}</option>
           {!!axes.length && <option value="axis">{words.axes} · {axes.length}</option>}
-          {main.some(f=>f.candidate) && <option value="zone">{words.zone} · {main.filter(f=>f.candidate).length}</option>}
-          {categories.map(k => <option key={k} value={k}>{featureName(k,lang)} · {main.filter(f => group(f) === k).length}</option>)}
+          {index.groups.has('zone') && <option value="zone">{words.zone} · {index.groups.get('zone')?.length}</option>}
+          {categories.map(k => <option key={k} value={k}>{featureName(k,lang)} · {index.groups.get(k)?.length ?? 0}</option>)}
         </select>
         {writable && <button type="button" disabled={disabled} onClick={() => {
           edit({action:'add',placed:false,feature:{id:crypto.randomUUID(),kind:filter==='axis'?'symbol':filter==='zone'?'room':filter || 'room',label:'',x:50,y:50}});
@@ -337,14 +350,7 @@ export function Explorer({lang,connections,tools,writable,pins,focusPin,partial,
       })}>↶ {words.undo}</button>}
       {selected && <small>{words.project}</small>}
     </>}
-    {!draft && !selected && matches.map(item => <button type="button" key={item.id} className={styles.item}
-      disabled={tools.busy} onClick={() => {setSaved(false);show(item);}}>
-      <span>{item.confirmed && !axisPair(item) && '✓ '}{item.label}
-        <small>{[typeName(item),roomTranslation(item,lang),item.reference && !item.candidate && words.projected+' '+item.reference,item.room,item.pins.length && labels.count(item.pins.length),
-          item.candidate && !item.reference && 'x '+Math.round(item.x)+' % · y '+Math.round(item.y)+' %',
-          item.axis && (axisPair(item) ? words.twoEnds : axisTip(item) ? words.partialAxis : words.oneEnd),
-          item.kind === 'symbol' && 'x '+Math.round(item.x)+' % · y '+Math.round(item.y)+' %'].filter(Boolean).join(' · ')}</small>
-      </span>›</button>)}
+    {visibleRows}
   </section>;
 }
 
@@ -428,10 +434,30 @@ export function RoomPanel({tools,lang,writable,item,selected,preview,pick,choose
   </section>;
 }
 
+type Difference = {from?:PlanFeature;to?:PlanFeature};
+
+// Collapsed changes can contain hundreds of rows on a large plan. Only
+// mount their buttons when requested and preserve the native summary.
+function ChangeGroup({heading,items,lang,select}:{
+  heading:string; items:Difference[]; lang:Lang; select(change:Difference):void;
+}) {
+  const [open,setOpen] = useState(false);
+  return <details className={styles.differences} onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary>{heading} · {items.length}</summary>
+    {open && items.map(change => {
+      const item = (change.from || change.to)!;
+      return <button type="button" className={styles.item} key={item.id}
+        onClick={() => select(change)}>{item.label} · {featureName(item.kind,lang)} ›</button>;
+    })}
+  </details>;
+}
+
+const noPins:PlanPin[] = [];
+
 type ComparisonProps = {
   userId:string; scope:PlanScope; request:MemoryRequest; alternatives:Choice[]; tools:PlanTools; partial?:boolean;
   highlight(item?:PlanFeature):void; onDenied(key:Label):void;
-  render(other:PlanPreview,caption:string,point:PlanFeature|undefined,scale:number):ReactNode;
+  render(other:PlanFrame,caption:string,point:PlanFeature|undefined,scale:number):ReactNode;
 };
 
 export function Comparison({userId,scope,request,alternatives,tools,partial,highlight,onDenied,render}:ComparisonProps) {
@@ -442,6 +468,7 @@ export function Comparison({userId,scope,request,alternatives,tools,partial,high
   const [page,setPage] = useState(1);
   const [count,setCount] = useState(0);
   const [preview,setPreview] = useState<PlanPreview>();
+  const [interim,setInterim] = useState<PlanFrame>();
   const [failure,setFailure] = useState<Label>();
   const [retry,setRetry] = useState(0);
   const [target,setTarget] = useState<PlanFeature>();
@@ -454,15 +481,19 @@ export function Comparison({userId,scope,request,alternatives,tools,partial,high
   const otherScope = useMemo(() => asset && count>=page && page>=1
     ? {planId,projectId,lang,assetId:asset,page} : undefined,
     [asset,count,page,planId,projectId,lang]);
-  const pins = useMemo(() => pinsForPage(preview,page,count).items,[preview,page,count]);
   const otherRequest = useMemo(() => withInitialReviews(userId,initial,request),[userId,initial,request]);
-  const other = usePlanTools(otherScope,preview?.analysis,pins,otherRequest,React);
-  const diff = useMemo(() => comparePlans(tools.features,other.features),[tools.features,other.features]);
+  const other = usePlanTools(otherScope,preview?.analysis,noPins,otherRequest,React,'comparison');
+  const comparable = !!preview && tools.features.some(f=>!f.axis) && other.features.some(f=>!f.axis);
+  const diff = useMemo(() => {
+    if (!comparable) return;
+    const {common,moved,added,removed} = comparePlans(tools.features,other.features);
+    return {common,moved,added:added.map(to=>({to})),removed:removed.map(from=>({from}))};
+  },[comparable,tools.features,other.features]);
   const name = alternatives.find(choice => choice.id === planId)?.label || '';
   function select(id:string, next:number) {
     if (id !== planId) { doc.current = null; setInitial(undefined); setAsset(undefined); setCount(0); }
     setTarget(undefined); setScale(1); highlight();
-    setPlanId(id); setPage(next); setFailure(undefined); setPreview(undefined);
+    setPlanId(id); setPage(next); setFailure(undefined); setPreview(undefined); setInterim(undefined);
   }
   useEffect(() => {
     if (!planId) return;
@@ -475,14 +506,16 @@ export function Comparison({userId,scope,request,alternatives,tools,partial,high
         const load = doc.current || await loadPlanDocument(userId,{projectId,planId,task:'plan',lang,page},signal,undefined,
           (assetId,_pins,reviews) => {
             if (active && !signal.aborted) { setInitial(() => reviews); setAsset(assetId); }
-          });
+          },undefined,'comparison');
         signal.throwIfAborted();
         doc.current = load;
-        const item = await load(page,signal,n => { if (active && n <= 9999) setCount(n); });
+        const item = await load(page,signal,n => { if (active && n <= 9999) setCount(n); },
+          frame => { if (active && !signal.aborted && frame.page===page) setInterim(frame); });
         signal.throwIfAborted();
-        if (active) setPreview(item);
+        if (active) { setInterim(undefined); setPreview(item); }
       } catch (reason) {
         if (!active) return;
+        setInterim(undefined);
         const code = signal.aborted ? 'TIMEOUT' : errorLabel(reason);
         if (code === 'SESSION' || code === 'FORBIDDEN') onDenied(code);
         else setFailure(code);
@@ -493,11 +526,10 @@ export function Comparison({userId,scope,request,alternatives,tools,partial,high
     // Parent callbacks change on each render without changing the selected document.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[userId,projectId,planId,lang,page,retry]);
-  const groups = [
-    {heading:words.moved,items:diff.moved},
-    {heading:words.added,items:diff.added.map(to => ({to,from:undefined}))},
-    {heading:words.removed,items:diff.removed.map(from => ({from,to:undefined}))},
-  ];
+  const frame = preview ?? interim;
+  function choose({from,to}:Difference) {
+    setTarget(to); setScale(to ? 2 : 1); highlight(from);
+  }
   return <section className={styles.explorer}>
     <div className={styles.actions}>
       <select aria-label={words.choose} value={planId} onChange={event => select(event.target.value,1)}>
@@ -509,28 +541,22 @@ export function Comparison({userId,scope,request,alternatives,tools,partial,high
         {Array.from({length:count},(_,i) => <option key={i} value={i+1}>{t('page')} {i+1}</option>)}
       </select>}
     </div>
+    {frame && <div className={styles.secondPlan}>
+        {render(frame,name+' · '+t('page')+' '+page,target,scale)}
+        <button type="button" aria-label={t(scale===1?'zoom':'fit')} onClick={() => setScale(scale===1?4:1)}>{scale===1?'＋':'−'}</button>
+    </div>}
     {!preview ? failure ? <div role="alert">{t(failure)}
       <button type="button" onClick={() => {doc.current=null; setInitial(undefined); setAsset(undefined); setCount(0); setFailure(undefined); setRetry(n => n+1);}}>{t('retry')}</button>
-    </div> : planId && <small role="status">{t('loading')}</small> : <>
-      <div className={styles.secondPlan}>
-        {render(preview,name+' · '+t('page')+' '+page,target,scale)}
-        <button type="button" aria-label={t(scale===1?'zoom':'fit')} onClick={() => setScale(scale===1?4:1)}>{scale===1?'＋':'−'}</button>
-      </div>
+    </div> : planId && <small role="status">{t(interim?'readingFile':'loading')}</small> : <>
       <MemoryStatus tools={tools} lang={lang}/>
       <MemoryStatus tools={other} lang={lang}/>
       {(partial || preview.analysis?.partial) && <small>{words.partial}</small>}
-      {tools.features.some(f=>!f.axis) && other.features.some(f=>!f.axis) ? <>
+      {diff ? <>
         <strong>{words.shared} · {diff.common}</strong>
         <small>{words.caution}</small>
-        {groups.map(({heading,items}) => <details key={heading} className={styles.differences}>
-          <summary>{heading} · {items.length}</summary>
-          {items.map(({from,to}) => {
-            const item = (from || to)!;
-            return <button type="button" className={styles.item} key={item.id} onClick={() => {
-              setTarget(to); setScale(to ? 2 : 1); highlight(from);
-            }}>{item.label} · {featureName(item.kind,lang)} ›</button>;
-          })}
-        </details>)}
+        <ChangeGroup heading={words.moved} lang={lang} items={diff.moved} select={choose}/>
+        <ChangeGroup heading={words.added} lang={lang} items={diff.added} select={choose}/>
+        <ChangeGroup heading={words.removed} lang={lang} items={diff.removed} select={choose}/>
       </> : !(tools.busy || other.busy) && <p>{words.noCompare}</p>}
     </>}
   </section>;

@@ -110,14 +110,23 @@ const empty: PlanFeature = { id: 'undo', label: '—', kind: 'label', x: 50, y: 
 // The scope stays identical when extraction completes. Keep the read
 // in flight, then calculate features from the validated page and pins.
 export function usePageTools({ owner, projectId, lang }: {owner:string; projectId:string; lang:Lang},
-  page?: Preview, early?: ReaderPage) {
+  page?: Preview, early?: ReaderPage, mode?: 'comparison') {
   const target = page ?? early;
   const scope = useMemo(() => target && ({ projectId, lang, page: target.page, planId: target.planId, assetId: target.assetId }),
     [target, projectId, lang]);
-  const pins = useMemo(() => page ? pinsForPage(page.layer, page.page, page.pageCount).items : [], [page]);
+  const pins = useMemo(() => page && !mode ? pinsForPage(page.layer, page.page, page.pageCount).items : [], [page,mode]);
   const initial = target?.initial;
   const request = useMemo(() => withInitialReviews(owner,initial,planMemoryRequest(owner)), [owner, initial]);
-  return usePlanTools(scope, page?.analysis, pins, request,React);
+  const tools=usePlanTools(scope, page?.analysis, pins, request, React, mode);
+  // Keep the already indexed list on this mounted sheet. B only needs
+  // reviewed features, never the interactive lists or pin assignments.
+  const view=useMemo(() => {
+    if (!page || mode) return;
+    const {main,axes}=planFeatureView([...tools.features,...(tools.suggestions ?? [])]);
+    main.sort((a,b)=>Number(!!b.confirmed)-Number(!!a.confirmed) || kinds.indexOf(a.kind)-kinds.indexOf(b.kind));
+    return {main,axes,available:[...main,...axes]};
+  }, [page,mode,tools.features,tools.suggestions]);
+  return {...tools,view};
 }
 
 // A comparison uses only the authorized file preview and its saved reviews.
@@ -147,11 +156,9 @@ export function MobilePlanTools(props: Props) {
   const [pages, setPages] = useState(false);
   const [focus, setFocus] = useState<{ page: Preview; feature: PlanFeature }>();
   const [early, setEarly] = useState<ReaderPage>();
-  const right = usePageTools(props, second, early);
-  const {main,axes}=useMemo(()=>planFeatureView([...tools.features,...(tools.suggestions ?? [])]),
-    [tools.features,tools.suggestions]);
+  const right = usePageTools(props, second, early, 'comparison');
+  const {main,axes,available}=tools.view ?? {main:[],axes:[],available:[]};
   const filter=requestedFilter==='axis' && !axes.length ? undefined : requestedFilter;
-  const available = [...main,...axes];
   const [end,setEnd]=useState<number>();
   const item = available.find(f => f.id === picked);
   const ends=item?.axisEnds;
@@ -167,16 +174,21 @@ export function MobilePlanTools(props: Props) {
   const example = draft?.kind === 'room' && tools.exampleName?.(draft);
   const min = feature?.kind === 'room' ? 3 : 2;
   const locked = !tools.ready || tools.busy || !!tools.error;
-  const options = plans.filter(p => p.id !== preview.planId);
-  const diff = useMemo(() => second && comparePlans(tools.features, right.features), [tools.features, right.features, second]);
+  const options = useMemo(() => plans.filter(p => p.id !== preview.planId), [plans,preview.planId]);
+  const diff = useMemo(() => second && tools.ready && right.ready
+    ? comparePlans(tools.features, right.features) : undefined,
+    [tools.features, tools.ready, right.features, right.ready, second]);
   const denied = React.useRef(props.onDenied);
   denied.current = props.onDenied;
+  useEffect(() => {
+    if (right.error==='SESSION' || right.error==='FORBIDDEN') denied.current(right.error);
+  }, [right.error]);
 
   useEffect(() => {
     if (!other) return;
     const controller = new AbortController();
     previewPlanPage(owner, { projectId, lang, ...other }, controller, reader, undefined, undefined, undefined,
-      page => { if (!controller.signal.aborted) setEarly(page); }).then(result => {
+      page => { if (!controller.signal.aborted) setEarly(page); },'comparison').then(result => {
       if (!controller.signal.aborted) setSecond(result);
     }, reason => {
       if (controller.signal.aborted) return;
@@ -332,7 +344,7 @@ export function MobilePlanTools(props: Props) {
       <Ionicons name="locate-outline" size={20} color={C.primary} />
       <Text style={[s.strong, s.grow]}>{prefix} · {item.label}</Text>
     </TouchableOpacity>;
-    if (failure || !second || !diff) return <>{header(labels.compare)}
+    if (failure || !second) return <>{header(labels.compare)}
       <ScrollView contentContainerStyle={[s.centered, { gap: 10 }]}>
         {failure ? <><Text style={s.warning}>{failure}</Text>
           <Action icon="reload" title={copy.retry} onPress={() => compare({ ...other })} /></> :
@@ -344,7 +356,7 @@ export function MobilePlanTools(props: Props) {
     type Row = {key:string} & ({title:string} | {from:PlanFeature;to:PlanFeature} | {side:'A'|'B'; item:PlanFeature});
     const rows: Row[] = [];
     const emptySide = !tools.features.some(f=>!f.axis) || !right.features.some(f=>!f.axis);
-    if (!emptySide) {
+    if (diff && !emptySide) {
       rows.push({key:'moved', title:labels.moved+' · '+diff.moved.length});
       for (const {from,to} of diff.moved) rows.push({key:'m:'+from.id, from,to});
       rows.push({key:'removed', title:labels.removed+' · '+diff.removed.length});
@@ -362,7 +374,7 @@ export function MobilePlanTools(props: Props) {
           {status(tools)}{status(right)}
           {(preview.analysis?.partial || second.analysis?.partial) && <Text style={s.warning}>{labels.partial}</Text>}
           {(axes.length>0 || right.features.some(f=>f.axis)) && <Text style={s.sub}>{labels.compareGrid}</Text>}
-          {emptySide ? <Text style={s.warning}>{labels.none}</Text> : <Text style={s.heading}>{labels.common} · {diff.common}</Text>}
+          {diff && (emptySide ? <Text style={s.warning}>{labels.none}</Text> : <Text style={s.heading}>{labels.common} · {diff.common}</Text>)}
         </View>}
         renderItem={({item:row}) => 'title' in row ? <Text style={s.strong}>{row.title}</Text>
           : 'from' in row ? <View>{locate(preview,row.from,'A')}{locate(second,row.to,'B')}</View>
@@ -451,10 +463,9 @@ export function MobilePlanTools(props: Props) {
 
   const search = fold(query.trim());
   const grid=filter==='axis';
-  const rows = grid ? axes.filter(f=>matchesAxisLabel(f.label,query)) :
+  const rows = grid ? axes.filter(f=>matchesAxisLabel(f.label,query)) : !filter && !search ? main :
     main.filter(f => (!filter || group(f) === filter) &&
-      (!search || matchesPlanFeature(f, lang, search) || fold(f.label + ' ' + description(f)).includes(search)))
-      .sort((a, b) => Number(!!b.confirmed) - Number(!!a.confirmed) || kinds.indexOf(a.kind) - kinds.indexOf(b.kind));
+      (!search || matchesPlanFeature(f, lang, search) || fold(f.label + ' ' + description(f)).includes(search)));
   const title=grid ? labels.axes+' · '+axes.length : labels.elements+' · '+main.length;
   return <>{header(title + ' · ' + copy.page + ' ' + preview.page)}
     <FlatList style={s.grow} data={rows} keyExtractor={f => f.id} keyboardShouldPersistTaps="handled"

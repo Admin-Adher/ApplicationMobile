@@ -51,9 +51,16 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   check(!request.signal.aborted,'NETWORK');
   const keys = {p_site:projectId,p_plan:planId};
   const preparedRequested=page===1 && request.headers.get('x-buildtrack-prepared')==='1';
+  const comparison=preparedRequested && request.headers.get('x-buildtrack-compare')==='1' &&
+    request.headers.get('x-buildtrack-plan-catalog')!=='1';
+  const resolveName=comparison ? 'server_compare_prepared_plan' :
+    preparedRequested ? 'server_open_prepared_plan' : 'server_plan_open';
+  let visibilityMs=0, resolverMs=0;
   const [visible,service] = await Promise.all([
-    caller.rpc('plan_open_visible',keys),
-    client.rpc(preparedRequested?'server_open_prepared_plan':'server_plan_open',{...keys,p_actor:owner,p_page:page}),
+    Promise.resolve(caller.rpc(comparison?'plan_compare_visible':'plan_open_visible',keys))
+      .then(result=>{ visibilityMs=Date.now()-authenticated;return result; }),
+    Promise.resolve(client.rpc(resolveName,{...keys,p_actor:owner,p_page:page}))
+      .then(result=>{ resolverMs=Date.now()-authenticated;return result; }),
   ]);
   const loaded = Date.now();
   const errors = [visible.error,service.error].filter(Boolean);
@@ -104,7 +111,14 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
     canCreate:a.role === 'super_admin' || a.permissions_override?.canCreate !== false,
     canExport:a.role === 'super_admin' || (a.permissions_override?.canExport ?? a.role !== 'chef_equipe'),
   } : undefined;
-  const timing = 'auth;dur='+(authenticated-started)+', plan;dur='+(loaded-authenticated)+', sign;dur='+(Date.now()-loaded);
-  if (prepared || Date.now()-started > 1000) console.info('plan-open-ms',prepared ? 'prepared' : 'original',timing);
+  if (comparison && prepared) {
+    // Full pixels and feature contours are needed for zooming into a
+    // difference. OCR passages, training and construction layers are not.
+    const {images,pageCount,analysis:{width,height,features,partial}}=prepared.part;
+    prepared.part={images,pageCount,pages:[],analysis:{width,height,features,partial,lines:[]}};
+  }
+  const timing = 'auth;dur='+(authenticated-started)+', plan;dur='+(loaded-authenticated)+
+    ', visibility;dur='+visibilityMs+', resolver;dur='+resolverMs+', sign;dur='+(Date.now()-loaded);
+  if (prepared || Date.now()-started > 1000) console.info('plan-open-ms',comparison?'compare':prepared?'prepared':'original',timing);
   return {data:{assetId,url,renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews,prepared},timing};
 }

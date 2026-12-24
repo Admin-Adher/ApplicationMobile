@@ -1,7 +1,7 @@
 'use client';
 
 import { distinctLegs,neighbours,type Adjacent } from '../../../../lib/copilot/plan-connectivity';
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Catalog, Lang, PlanPin, Result, Source } from '../../../../lib/copilot/contracts';
 import { highlightsPin, pinLabels, pinsForPage, pinSize } from '../../../../lib/copilot/planPinView';
 import { pinRange, type PlanFeature, type Point } from '../../../../lib/copilot/plan-intelligence';
@@ -95,9 +95,14 @@ function Drawing({ trialMark, preview, onDecodeError, title, zoom, marker, capti
     const img = image.current!;
     const fit = () => {
       if (!img.naturalWidth || !area.clientWidth || !area.clientHeight) return;
-      const scale = Math.min(area.clientWidth/img.naturalWidth, area.clientHeight/img.naturalHeight);
-      setDimensions({width: Math.floor(scale * img.naturalWidth), height: Math.floor(scale * img.naturalHeight),
-        frameWidth:area.clientWidth,frameHeight:area.clientHeight});
+      const frameWidth=area.clientWidth,frameHeight=area.clientHeight;
+      const scale = Math.min(frameWidth/img.naturalWidth, frameHeight/img.naturalHeight);
+      const width=Math.floor(scale*img.naturalWidth), height=Math.floor(scale*img.naturalHeight);
+      // Initial fit, load and ResizeObserver can report the same box. Keep
+      // it stable so a browser notification does not repaint every pin.
+      setDimensions(old => old && old.width===width && old.height===height &&
+        old.frameWidth===frameWidth && old.frameHeight===frameHeight
+        ? old : {width,height,frameWidth,frameHeight});
     };
     const observer = new ResizeObserver(fit);
     observer.observe(area);
@@ -228,7 +233,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const view = useMemo(() => planFeatureView([...tools.features,...(tools.suggestions ?? [])]),
     [tools.features,tools.suggestions]);
   const inspecting = mode !== 'questions';
-  const alternatives = catalog.plans.filter(item => item.id !== planId);
+  const alternatives = useMemo(() => catalog.plans.filter(item => item.id !== planId),[catalog.plans,planId]);
   const reviewing = mode === 'rooms';
   const row = reviewing ? tools.pinRooms?.find(item => item.pin.number === reviewNumber) : undefined;
   const selectedRoom = row?.candidates.find(room => room.id === roomId);
@@ -245,13 +250,13 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
     setAxisEnd(end);
     setZoom(end===undefined ? 1 : 4);
   }
-  function showFeature(value?:PlanFeature) {
+  const showFeature = useCallback((value?:PlanFeature) => {
     setSelected(undefined);
     setAxisEnd(undefined);
     setTarget(value);
     setZoom(!value || axisPair(value) || axisTip(value) || (value.axis && axisPair(picked)) ? 1 : 2);
     if (outputRef.current) outputRef.current.scrollTop = 0;
-  }
+  },[picked]);
   function navigate(next:typeof mode) {
     setMode(next);
     setReviewNumber(undefined);
@@ -321,8 +326,10 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
         else setFailure(code);
       } finally { clearTimeout(timeout); }
     };
-    const timer = setTimeout(load,0);
-    return () => { active = false; clearTimeout(timer); clearTimeout(timeout); control.abort(); };
+    // Let Strict Mode dispose a duplicate mount without delaying the
+    // authorized request behind the next timer or a background refresh.
+    queueMicrotask(() => { if (active) void load(); });
+    return () => { active = false; clearTimeout(timeout); control.abort(); };
     // Parent callbacks are recreated when typing. They must not restart the PDF worker.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page,planId,userId,projectId,lang,reload]);
