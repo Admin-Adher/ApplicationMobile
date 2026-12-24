@@ -16,6 +16,31 @@ const box = (p:Point[]):Box => ({
 // symbol. Require actual painted paths, not the rectangular PDF clip.
 function linework(view:View,ops:Operators,unit:number){
   const axes:Stroke[][]=[[],[]],runs:Stroke[]=[];
+  // Short chains of axis-aligned strokes can outline a recessed floor
+  // with a narrow strip at one edge. Record the strip separately, since
+  // the drafter may have stopped a side at its near edge.
+  const sides:Stroke[]=[],frames:Box[]=[],strips:Stroke[]=[];
+  function edge(line:Stroke){
+    const {a,b,len}=line;
+    if(frames.length>=128)return;
+    const prior=sides[sides.length-1];
+    if(prior&&Math.abs(prior.len-len)>len*.38)sides.length=0;
+    sides.push(line);
+    if(sides.length>4)sides.shift();
+    if(sides.length<4)return;
+    const first=sides[0];
+    if(Math.min(distance(first.a,a),distance(first.a,b),distance(first.b,a),distance(first.b,b))>len*.16)return;
+    const rect=box(sides.flatMap(s=>[s.a,s.b]));
+    const width=rect.r-rect.l,height=rect.b-rect.t;
+    const dim=Math.max(width,height);
+    if(Math.min(width,height)<dim*.76 || dim>unit*65)return;
+    const rim=corners(rect);
+    if(!rim.every((p,i)=>{
+      const q=rim[(i+1)%4];
+      return sides.some(({a,b})=>Math.min(distance(a,p)+distance(b,q),distance(a,q)+distance(b,p))<dim*.13);
+    }))return;
+    if(!frames.some(r=>Math.abs(r.l-rect.l)+Math.abs(r.t-rect.t)<unit))frames.push(rect);
+  }
   let m=view.transform,visible=true,opaque=true,prior:Stroke|undefined,chain:Stroke|undefined,n=0;
   const stack:{m:number[];visible:boolean;opaque:boolean}[]=[];
   function finish(){
@@ -44,6 +69,11 @@ function linework(view:View,ops:Operators,unit:number){
       if(!path||path.length!==6||path[0]!==0||path[3]!==1)continue;
       const at=(i:number)=>({x:path[i]*m[0]+path[i+1]*m[2]+m[4],y:path[i]*m[1]+path[i+1]*m[3]+m[5]});
       const a=at(1),b=at(4),len=distance(a,b);
+      if(len>=unit*14&&len<=unit*65&&Math.min(Math.abs(a.x-b.x),Math.abs(a.y-b.y))<=unit*.3){
+        const line={a,b,len};
+        if(strips.length<5000)strips.push(line);
+        edge(line);
+      }
       if(!(len>unit*.65 && len<unit*14)){finish();continue;}
       const line={a,b,len};
       const dx=b.x-a.x,dy=b.y-a.y;
@@ -61,7 +91,7 @@ function linework(view:View,ops:Operators,unit:number){
     }
   }
   finish();
-  return {runs,axes};
+  return {runs,axes,frames,strips};
 }
 
 // The central mark can be on a dashed line or at the end of one arm.
@@ -97,7 +127,7 @@ export function slabSectors(view:View,ops:Operators|undefined,sheet:SheetPixels,
   const project=(p:Point)=>({x:p.x*100/view.width,y:p.y*100/view.height});
   const mid=(s:Stroke)=>({x:(s.a.x+s.b.x)/2,y:(s.a.y+s.b.y)/2});
   const vertical=axes[1].sort((a,b)=>a.a.x-b.a.x);
-  const drains:Box[]=[];
+  const drains:Box[]=[],outlets:Point[]=[];
   let budget=450000;
   function ink(p:Point){
     const x=Math.floor(p.x*w/view.width),y=Math.floor(p.y*h/view.height);
@@ -120,6 +150,7 @@ export function slabSectors(view:View,ops:Operators|undefined,sheet:SheetPixels,
       if(other.len>size*.6&&other.len<size*1.5&&distance(c,mid(other))<size*.09){paired=true;break;}
     }
     if(!paired||!ink(c))continue;
+    if(outlets.length<512)outlets.push(c);
     if((budget-=runs.length)<0)return [];
     const pts=ends(c,size,runs);
     if(pts.length<3)continue;
@@ -172,6 +203,48 @@ export function slabSectors(view:View,ops:Operators|undefined,sheet:SheetPixels,
     const [x,y]=marks[0];
     out.push({x,y,polygon,kind:'level'});
     if(out.length>=24)break;
+  }
+  // Accept a repeated, visible level detail only on a verified slab.
+  // A cross alone could just be a grid intersection or a dimension mark.
+  if(drains.length<2||geometry.frames.length<2)return out;
+  const details:{r:Box;sector:SlabSector}[]=[];
+  for(const r of geometry.frames){
+    const size=Math.max(r.r-r.l,r.b-r.t),rim=corners(r);
+    const center={x:(r.l+r.r)/2,y:(r.t+r.b)/2};
+    if(r.l<=0||r.t<=0||r.r>=view.width||r.b>=view.height||
+       !levels.some(([x,y])=>distance(center,{x:x*view.width/100,y:y*view.height/100})<size*1.85))continue;
+    if(used.some(p=>crosses(p,rim)||inside(center,p)||inside(p[0],rim)))continue;
+    if(!rim.every((p,i)=>{
+      const q=rim[(i+1)%4];
+      let hits=0;
+      for(let j=0;j<20;j++)if(ink({x:p.x+(q.x-p.x)*(j+.5)/20,y:p.y+(q.y-p.y)*(j+.5)/20}))hits++;
+      return hits>=17;
+    }))continue;
+    if(!rim.some((p,i)=>{
+      const q=rim[(i+1)%4],horizontal=i%2===0;
+      const half={x:(p.x+q.x)/2,y:(p.y+q.y)/2};
+      if(!outlets.some(c=>inside(c,rim)&&distance(c,half)<size*.1))return false;
+      return geometry.strips.some(s=>{
+        const m=mid(s);
+        const inset=horizontal?Math.abs(m.y-half.y):Math.abs(m.x-half.x);
+        if(inset<size*.05||inset>size*.15||!inside(m,rim))return false;
+        const u=horizontal?{x:p.x,y:m.y}:{x:m.x,y:p.y};
+        const v=horizontal?{x:q.x,y:m.y}:{x:m.x,y:q.y};
+        if(Math.min(distance(s.a,u)+distance(s.b,v),distance(s.a,v)+distance(s.b,u))>=size*.04)return false;
+        let hits=0;
+        for(let j=1;j<=9;j++)if(ink({x:u.x+(v.x-u.x)*j/10,y:u.y+(v.y-u.y)*j/10}))hits++;
+        return hits>=7;
+      });
+    }))continue;
+    used.push(rim);
+    details.push({r,sector:{...project(center),polygon:rim.map(project),kind:'level'}});
+  }
+  // Reserve at most twelve extra local suggestions after the original pass.
+  const limit=out.length+12;
+  for(const {r,sector} of details){
+    if(out.length>=limit)break;
+    if(details.some(({r:s})=>r!==s&&Math.abs((s.r-s.l)/(r.r-r.l)-1)<.1&&
+       Math.abs((s.b-s.t)/(r.b-r.t)-1)<.1))out.push(sector);
   }
   return out;
 }

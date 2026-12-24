@@ -1,10 +1,10 @@
 import { scanImage, scanOutlines } from './plan-scan';
 import { WaterSymbols } from './plan-water-symbol';
 import { visualSanitary } from './plan-bowl';
-import type { Interior, PlanAnalysis, Point } from './plan-intelligence';
+import type { Interior, PlanAnalysis, Point, PlanFeature, CodedOutline } from './plan-intelligence';
 import { inside, type SheetPixels } from './plan-extract-raster';
 import { planFixtures, type Fixture, type Wall } from './plan-fixtures';
-import { additionalEnclosures } from './plan-proposals';
+import { additionalEnclosures, type Candidate } from './plan-proposals';
 import { repeatedShapes } from './plan-repeat';
 import { regionInputs } from './plan-region';
 import { contourScore } from './plan-region-weights';
@@ -127,7 +127,42 @@ export function classifyInteriors(shapes:Point[][],fixtures:Fixture[],aspect:num
   return found.sort((a,b)=>rank(a)-rank(b)||a.y-b.y||a.x-b.x).slice(0,100);
 }
 
-export function detectInteriors(view:View,ops:Operators|undefined,sheet:SheetPixels,lines:PlanAnalysis['lines']){
+// Logistic ranker fitted on 366 enclosure / coded-room observations.
+// Inputs describe the wall profile, agreement across segmentations and
+// the anchor's setback within the box. Never identify a room by its code.
+export function codedOutlineScore(t:Candidate,x:number[],quality:number,anchor:Point){
+  const inset=Math.min((anchor.x-t.x)/(t.u-t.x),(t.u-anchor.x)/(t.u-t.x),
+    (anchor.y-t.y)/(t.v-t.y),(t.v-anchor.y)/(t.v-t.y));
+  if(!(x.length===68&&t.score>=.8&&t.votes>=1&&inset>=.07&&x[4]>=.74&&quality>=.05))return 0;
+  const rank=-14.571827+.252523*Math.min(4,t.votes)+9.154832*t.score+.538135*inset+
+    3.937832*x[4]+2.568821*quality+.478023*x[33]+3.170777*x[11]-.259414*x[50];
+  return Number.isFinite(rank)&&rank>=1?rank:0;
+}
+
+// A coded point may be the end of a leader. Require several independently
+// traced rooms and one unambiguous point inside a supported enclosure.
+function codedProposals(features:PlanFeature[],sheet:SheetPixels,lines:PlanAnalysis['lines'],
+  fixtures:Fixture[],pool:Candidate[],scored:(Candidate&{q:number;profile?:number[]})[]){
+  const rooms=features.filter(f=>f.kind==='room'&&!f.confirmed&&!f.candidate&&!f.reference);
+  const code=(f:PlanFeature)=>/\s([A-Z]{1,3}[-.]?\d{1,4})$/i.exec(f.label.trim())?.[1].toUpperCase();
+  const coded=rooms.filter(code);
+  if(rooms.length>200||new Set(coded.map(code)).size<8||coded.filter(f=>f.polygon?.length).length<3)return [];
+  const best=new Map<string,{rank:number;polygon:Point[];source:string}>();
+  for(const t of scored){
+    if(!t.profile||t.score<.8||t.q<.05)continue;
+    const anchors=rooms.filter(f=>inside(f,t.poly));
+    const a=anchors[0];
+    if(anchors.length!==1||a.polygon?.length||a.originalPoint||!code(a))continue;
+    const rank=codedOutlineScore(t,t.profile,t.q,a);
+    if(!rank||rank<=(best.get(a.id)?.rank??0)||repeatedCell(t.poly,pool)||nonRoomSymbol(sheet,t.poly,lines))continue;
+    if(!classifyInteriors([t.poly],fixtures,sheet.height/sheet.width).some(r=>r.polygon))continue;
+    best.set(a.id,{rank,polygon:t.poly,source:a.id});
+  }
+  return [...best.values()].sort((a,b)=>b.rank-a.rank).slice(0,20).map(({source,polygon})=>({source,polygon}));
+}
+
+export function detectInteriors(view:View,ops:Operators|undefined,sheet:SheetPixels,lines:PlanAnalysis['lines'],
+  coded?:{features:PlanFeature[];out:CodedOutline[]}){
   if(!Number.isFinite(view.width+view.height)||Math.min(view.width,view.height)<=0 ||
      sheet.width*sheet.height>4_000_000||sheet.pixels.length!==sheet.width*sheet.height)return [];
   const walls:Wall[]=[];
@@ -193,8 +228,15 @@ export function detectInteriors(view:View,ops:Operators|undefined,sheet:SheetPix
     const scored=pool.map(t=>{
       const x=regionInputs(sheet,t,pool,fixtures);
       const q=x?contourScore(x):0;
-      return {...t,q,access:dense&&x?accessScore(x,q):0};
+      return {...t,q,profile:x,access:dense&&x?accessScore(x,q):0};
     });
+    if(coded&&lines.length){
+      try {
+        coded.out.push(...codedProposals(coded.features,sheet,lines,fixtures,pool,scored));
+      } catch {
+        // This review layer cannot invalidate primary detections.
+      }
+    }
     const ranked=scored.filter(t=>t.q>=.8).sort((a,b)=>b.q-a.q);
     const result=existing.slice();
     for(const {poly} of ranked){

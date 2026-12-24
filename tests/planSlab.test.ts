@@ -31,7 +31,7 @@ function sheet(cross=true,display=true) {
   }
   const notch=[[240,210],[280,210],[280,255],[261,255],[261,239],[240,239]];
   const zones=[notch.map(([x,y])=>({x:pct(x),y:pct(y)}))];
-  return {view,ops:{fnArray,argsArray},raster:{width,height,pixels},lines,zones};
+  return {view,ops:{fnArray,argsArray},raster:{width,height,pixels},lines,zones,path,pct};
 }
 
 describe('Slab sectors are a technical review layer',()=>{
@@ -54,6 +54,35 @@ describe('Slab sectors are a technical review layer',()=>{
     expect(slabSectors(view,ops,raster,[],zones)).toEqual([]);
     raster.pixels.fill(0xffffffff);
     expect(slabSectors(view,ops,raster,lines,zones)).toEqual([]);
+  });
+  it('only adds repeated, visible level details with edge band, cross and nearby elevation',()=>{
+    for(const mode of ['valid','single','open','no cross','no band','no level','clipped','offset']){
+      const {view,ops,raster,lines,zones,path,pct}=sheet();
+      for(const x of mode==='single'?[90]:[90,140]){
+        path(x,320,x+14,320,mode!=='clipped');
+        path(x+14,320,x+14,334);
+        path(x+14,334,x,334);
+        if(mode!=='open')path(x,334,x,320);
+        if(mode!=='no band')path(x,332,x+14,332);
+        if(mode!=='no cross'){
+          const cx=x+(mode==='offset'?3:7);
+          path(cx-1,333,cx+1,333);
+          path(cx,332,cx,334);
+        }
+        if(mode!=='no level')lines.push([pct(x),pct(313),'EL +0.16']);
+      }
+      const result=slabSectors(view,ops,raster,lines,zones);
+      expect(result.length,mode).toBe(mode==='valid'?5:3);
+      if(mode!=='valid')continue;
+      const analysis={width:view.width,height:view.height,lines,features:[],slab:result};
+      const memory={version:0,revisions:[]};
+      const pins=result.slice(3).map(({x,y},i)=>({number:i+1,x,y,status:'open',title:'Check'}));
+      const {features,pinRooms}=locateWithPins(analysis,memory,pins);
+      const review=suggestZones(analysis,memory,features,pins,'fr');
+      expect(review.slice(3).map(f=>[f.kind,f.candidate,f.pins])).toEqual([['room',true,[]],['room',true,[]]]);
+      expect(withLocalAreas(pinRooms,review)).toEqual(pinRooms);
+      expect(forQuestion(analysis)).not.toHaveProperty('slab');
+    }
   });
   it('keeps printed data, rejected areas and pin ownership separate from technical hypotheses',()=>{
     const {view,ops,raster,lines,zones}=sheet();

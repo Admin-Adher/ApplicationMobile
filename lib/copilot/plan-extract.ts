@@ -406,6 +406,7 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
   if (raster && anchors.length) traceFeatures(raster,anchors);
   if (raster && anchors.length) refineTerraces(raster,features);
   const result:PlanAnalysis={width,height,lines,features};
+  const outlines:NonNullable<PlanAnalysis['codedOutlines']>=[];
   let size=bytes({width,height,lines,features:[],partial:true});
   for(let i=0;i<features.length;i++) {
     size+=bytes(features[i])+1;
@@ -420,7 +421,7 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
     size+=32;
     const supplements:Interior[]=[];
     try {
-      for(const area of detectInteriors(view,operators,raster,lines)){
+      for(const area of detectInteriors(view,operators,raster,lines,{features,out:outlines})){
         if(area.supplement){supplements.push(area);continue;}
         const cost=bytes(area)+1;
         if(size+cost>219900)break;
@@ -531,6 +532,18 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
         f.axisTip=tip;
         available-=cost;
       }
+    }
+  }
+  // The new review layer must never evict a contour, example texture,
+  // secondary axis marker or on-screen guide on densely annotated pages.
+  if(outlines.length){
+    let available=219900-bytes(result)-36;
+    for(const outline of outlines){
+      const cost=bytes(outline)+1;
+      if(cost>available)continue;
+      available-=cost;
+      result.zones??=[];
+      (result.codedOutlines??=[]).push(outline);
     }
   }
   return result;
