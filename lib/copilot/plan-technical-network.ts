@@ -2,7 +2,7 @@ import type { PlanFeature, Point } from './plan-intelligence';
 
 type Stroke = {a:Point;b:Point;layer:string;label:string};
 type Size = {width:number;height:number};
-type Run = {kind:'network';label:string;polygon:Point[]}&Point;
+export type Run = {layer:string;kind:'network';label:string;polygon:Point[]}&Point;
 const valid=(p:Point)=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
 const fixed=(x:number)=>Math.round(x*1e5)/1e5;
 const vertex=(p:Point)=>fixed(p.x)+','+fixed(p.y);
@@ -87,15 +87,15 @@ export function technicalRuns(view:Size,strokes:Stroke[]):Run[]{
       for(let offset=0;offset<route.length-1;offset+=127){
         const polygon=route.slice(offset,offset+128).map(p=>({x:fixed(p.x),y:fixed(p.y)}));
         const mid=Math.floor(polygon.length/2),a=polygon[mid-1],b=polygon[mid];
-        runs.push({kind:'network',label:lines[0].label,x:fixed((a.x+b.x)/2),y:fixed((a.y+b.y)/2),polygon});
+        runs.push({layer:lines[0].layer,kind:'network',label:lines[0].label,x:fixed((a.x+b.x)/2),y:fixed((a.y+b.y)/2),polygon});
       }
     }
   }
   return runs;
 }
 
-type Detection=Pick<PlanFeature,'x'|'y'|'label'|'kind'|'polygon'>;
-export function addTechnicalFeatures(features:PlanFeature[],candidates:Detection[],available:number){
+export type Detection=Pick<PlanFeature,'x'|'y'|'label'|'kind'|'polygon'>;
+export function addTechnicalFeatures(features:PlanFeature[],candidates:Detection[],available:number,assigned?:Map<Detection,string>){
   const ids=new Set(features.map(f=>f.id));
   const encoder=new TextEncoder();
   for(const candidate of candidates){
@@ -103,18 +103,27 @@ export function addTechnicalFeatures(features:PlanFeature[],candidates:Detection
     const {x,y,label,kind}=candidate;
     if(!valid(candidate)||!label||label.length>140||/[\x00-\x1f]/.test(label))continue;
     if(kind!=='network'&&kind!=='equipment')continue;
-    if(features.some(f=>f.kind===kind&&f.label===label&&Math.hypot(f.x-x,f.y-y)<.018))continue;
+    const nearby=features.filter(f=>f.kind===kind&&f.label===label&&Math.hypot(f.x-x,f.y-y)<.018);
+    // Two perpendicular runs can have the same midpoint and service.
+    // Preserve each path without turning that coincidence into a link.
+    if(nearby.length&&(!candidate.polygon||nearby.some(f=>!f.polygon||
+        JSON.stringify(f.polygon)===JSON.stringify(candidate.polygon))))continue;
     const polygon=kind==='network'?candidate.polygon:undefined;
     if(polygon&&(!(polygon.length>=2&&polygon.length<=128)||!polygon.every(valid)))continue;
     // Different services can share the same midpoint on a composite plan.
     let key=0;
     for(const c of label)key=(Math.imul(31,key)+c.charCodeAt(0))>>>0;
-    const id='tech-'+kind[0]+Math.round(x*10000).toString(36)+'-'+Math.round(y*10000).toString(36)+'-'+key.toString(36);
+    let id='tech-'+kind[0]+Math.round(x*10000).toString(36)+'-'+Math.round(y*10000).toString(36)+'-'+key.toString(36);
+    if(ids.has(id)&&polygon){
+      let suffix=0;
+      for(const c of JSON.stringify(polygon))suffix=(Math.imul(31,suffix)+c.charCodeAt(0))>>>0;
+      id+='-'+suffix.toString(36);
+    }
     if(ids.has(id))continue;
     const f:PlanFeature={id,x,y,label,kind,...(polygon?{polygon}:{})};
     const bytes=encoder.encode(JSON.stringify(f)).length+1;
     if(bytes>available)return true;
-    ids.add(id);features.push(f);available-=bytes;
+    ids.add(id);features.push(f);assigned?.set(candidate,id);available-=bytes;
   }
   return false;
 }

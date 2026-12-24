@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FlatList, Image, Pressable, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import Svg, { Polygon, Polyline } from 'react-native-svg';
+import type { Adjacent } from '../../lib/copilot/plan-connectivity';
 import type { PlanFeature } from '../../lib/copilot/plan-intelligence';
 import { Ionicons } from '@expo/vector-icons';
 import { C } from '../../constants/colors';
@@ -66,6 +67,7 @@ export function PinChooser({ copy, labels, items, selected, back, choose }: {
 
 type Props = Page & {
   feature?: PlanFeature;
+  connections?: Adjacent[];
   inspection?: { pin: PlanPin; range: number; full: boolean };
   // In placement mode the crosshair stays fixed while the plan moves.
   locator?: { title: string; apply(point: Point): void; trace?: {
@@ -80,7 +82,7 @@ type Props = Page & {
 // Measure the actual image inside its fitted rectangle. Keep the point in
 // page coordinates while panning, zooming and rotating the device.
 export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, locked, select, expand, onLoad, onError, inspection,
-  feature, locator, layer, labels, hidden, current, toggle, list, focusPin, closePin, canAsk, ask }: Props) {
+  feature, connections, locator, layer, labels, hidden, current, toggle, list, focusPin, closePin, canAsk, ask }: Props) {
   const { width, fontScale } = useWindowDimensions();
   const [aspect, setAspect] = useState(0);
   const [frame, setFrame] = useState({ width: 0, height: 0 });
@@ -214,6 +216,19 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
           })}
           {!!trace && !disabled && <Polyline points={[path[path.length - 1], cursor].map(screenPoint).join(' ')}
             stroke="#003082" strokeDasharray="5 4" strokeWidth={2} fill="none" />}
+        </Svg>
+      </View>}
+      {!!aspect && !locator && !!connections?.length && <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        <Svg width={frame.width} height={frame.height}>
+          {connections.map(({item,link})=>{
+            const p=link.path[0],cx=left+w*p.x/100,cy=top+h*p.y/100;
+            const points=link.path.length>1 ? link.path.map(screenPoint).join(' ') :
+              [[0,-4],[4,0],[0,4],[-4,0],[0,-4]].map(([dx,dy])=>(cx+dx)+','+(cy+dy)).join(' ');
+            return <React.Fragment key={item.id}>
+              {!!item.polygon && <Polyline points={item.polygon.map(screenPoint).join(' ')} stroke="#007566" strokeWidth={2.5} fill="none" />}
+              <Polyline points={points} stroke="#134bb5" strokeWidth={2.5} fill="none"/>
+            </React.Fragment>;
+          })}
         </Svg>
       </View>}
       {!!aspect && !!inspection && <View pointerEvents="none" style={StyleSheet.absoluteFill}

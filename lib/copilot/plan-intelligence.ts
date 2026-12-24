@@ -34,6 +34,7 @@ export type Interior = Point & {
 export type SlabSector = Point & {polygon:Point[];kind:'slope'|'level'};
 export type CodedOutline = {source:string;polygon:Point[]};
 export type PlanAnalysis = {
+  connections?:import('./plan-connectivity').Connection[]; // local geometric hypotheses only
   codedOutlines?:CodedOutline[]; // review only, never a printed boundary
   slab?:SlabSector[]; // non-assignable, local technical review layer
   openBays?:{source:string;polygon:Point[]}[]; // an open recess, not the footprint of the entire room
@@ -305,7 +306,7 @@ export function comparePlans(left:PlanFeature[],right:PlanFeature[]){
 export function forQuestion(analysis?:PlanAnalysis) {
   if(!analysis)return;
   const guides=analysis.features.some(f=>f.axisTip||f.axisEnds);
-  if(!guides&&!analysis.zones&&!analysis.interiors&&!analysis.texture&&!analysis.underlay&&!analysis.openBays&&!analysis.slab&&!analysis.codedOutlines)return analysis;
+  if(!analysis.connections&&!guides&&!analysis.zones&&!analysis.interiors&&!analysis.texture&&!analysis.underlay&&!analysis.openBays&&!analysis.slab&&!analysis.codedOutlines)return analysis;
   const {width,height,features,lines,partial}=analysis;
   const printed=guides ? features.map(f=>{
     if(!f.axisTip && !f.axisEnds)return f;

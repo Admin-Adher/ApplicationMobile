@@ -1,6 +1,7 @@
 import { technicalLayerData } from './plan-technical-layers';
-import { technicalRuns, addTechnicalFeatures } from './plan-technical-network';
-import { fitTechnicalRoutes } from './plan-technical-routes';
+import { layerConnections,retainConnections,type Connection } from './plan-connectivity';
+import { technicalRuns, addTechnicalFeatures,type Detection } from './plan-technical-network';
+import { fitTechnicalRoutes,type TechnicalLink } from './plan-technical-routes';
 import { additionalTechnicalTags } from './plan-technical-labels';
 import { isFineLineFragment } from './plan-fine-lines';
 import { refineTerraces } from './plan-terrace';
@@ -419,9 +420,10 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
     else if (/^(?:NOTES?|NOTAS?|LEYENDA|LEGEND|LEGENDE)(?:\s|$)/.test(text)) add('note',p.text,p);
   }
   if (raster && anchors.length) traceFeatures(raster,anchors);
+  const ductLinks:TechnicalLink[]=[],links:Connection[]=[];
   additionalTechnicalTags(labels,add);
   if (operators && raster && features.some(f=>f.kind==='network')){
-    try { fitTechnicalRoutes(view,operators,raster,features); }
+    try { fitTechnicalRoutes(view,operators,raster,features,ductLinks);links.push(...ductLinks); }
     catch { /* Retain the printed labels if the path stream is incomplete. */ }
   }
   if (raster && anchors.length) refineTerraces(raster,features);
@@ -570,12 +572,15 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
   // verified geometry or review hints to fit a dense set of symbols.
   if(operators&&layerNames){
     try {
-      const {equipment,strokes}=technicalLayerData(view,operators,layerNames,raster,lines);
+      const {equipment,strokes,junctions,ports}=technicalLayerData(view,operators,layerNames,raster,lines);
       if(equipment.length||strokes.length){
         const runs=technicalRuns(view,strokes);
-        if(addTechnicalFeatures(features,[...runs,...equipment],219900-bytes(result)))result.partial=true;
+        const assigned=new Map<Detection,string>();
+        if(addTechnicalFeatures(features,[...runs,...equipment],219900-bytes(result),assigned))result.partial=true;
+        if(runs.length)links.push(...layerConnections(view,runs,assigned,junctions,ports));
       }
     } catch { /* Keep ordinary extraction on unsupported PDF operators. */ }
   }
+  if(links.length)retainConnections(result,links,219900-bytes(result));
   return result;
 }

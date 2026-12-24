@@ -1,3 +1,4 @@
+import { neighbours } from '../../lib/copilot/plan-connectivity';
 import { technicalHint } from '../../lib/copilot/plan-technical-network';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Image, Keyboard, ScrollView, Text, TextInput, TouchableOpacity, View, useWindowDimensions } from 'react-native';
@@ -149,6 +150,8 @@ export function MobilePlanTools(props: Props) {
   const canReview=!ends || !!raw;
   const selected=raw && item ? {...raw,axisEnds:ends} : item;
   const feature = draft ?? selected;
+  const connections=useMemo(()=>draft?[]:neighbours(preview.analysis,tools.features,selected,lang),
+    [draft,preview.analysis,tools.features,selected,lang]);
   const example = draft?.kind === 'room' && tools.exampleName?.(draft);
   const min = feature?.kind === 'room' ? 3 : 2;
   const locked = !tools.ready || tools.busy || !!tools.error;
@@ -240,7 +243,8 @@ export function MobilePlanTools(props: Props) {
   }
   function drawing(page: Preview, item: PlanFeature, full: boolean, placing = false) {
     return <PlanDrawing key={page.planId + ':' + item.id + (full ? ':zoom' : '')} uri={page.images[0]} page={page.page}
-      marker={item} label={item.label} feature={item} count={page.pageCount} copy={copy} hidden
+      marker={item} label={item.label} feature={item} count={page.pageCount}
+      connections={page===preview&&item.id===selected?.id&&!placing?connections:undefined} copy={copy} hidden
       layer={pinsForPage(undefined, page.page, page.pageCount)} labels={pinText}
       focusPin={noop} closePin={noop} canAsk={false} toggle={noop} list={noop} ask={noop} locked={false}
       select={noop} onLoad={noop} onError={() => setFailure(copy.errors.INPUT)}
@@ -337,7 +341,7 @@ export function MobilePlanTools(props: Props) {
   if (feature && map) return <>{header(trace ? labels.guide + ' · ' + trace.length +
     (trace.length < min ? ' / ' + min : '') + ' ' + labels.points : draft ? labels.guide : feature.label)}{drawing(preview, feature, true, !!draft)}</>;
   if (feature) return <>{header(draft ? (selected ? labels.correct : labels.add) : feature.label)}
-    <ScrollView key={draft ? 'edit' : 'detail'} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.centered, { gap: 10 }]}>
+    <ScrollView key={draft ? 'edit' : 'detail:'+feature.id} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.centered, { gap: 10 }]}>
       <View style={{ height: Math.max(130, Math.min(290, height * .32)) }}>{drawing(preview, feature, false)}</View>
       {status(tools)}
       {!!failure && <Text style={s.warning}>{failure}</Text>}
@@ -371,6 +375,13 @@ export function MobilePlanTools(props: Props) {
         <Text style={s.heading} selectable>{selected.label}</Text>
         <Text style={s.sub}>{description(selected)}</Text>
         {technicalHint(selected,lang) && <Text style={s.sub}>{technicalHint(selected,lang)}</Text>}
+        {!!connections.length && <>
+          <Text style={s.strong}>{lang==='fr'?'Liaisons à vérifier':lang==='es'?'Conexiones por verificar':'Connections to check'}</Text>
+          {connections.map(({item,caption})=><TouchableOpacity key={item.id} accessibilityRole="button"
+            style={[s.item,s.border]} disabled={tools.busy} onPress={()=>{setSaved(false);setPicked(item.id);setEnd(undefined);}}>
+            <Text style={[s.strong,s.grow]}>{caption} ›</Text>
+          </TouchableOpacity>)}
+        </>}
         {ends?.length===2 && <>
           <Text style={s.sub}>{labels.endHint}</Text>
           <View style={s.wrap}>
