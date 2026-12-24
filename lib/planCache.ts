@@ -1,3 +1,4 @@
+import { pendingPlanRead } from './planReadPriority';
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import { currentMediaCacheUserId, isManagedMediaRef, resolveMediaRef, resolveMediaRefs } from './media';
@@ -298,33 +299,39 @@ export async function syncPlansForOffline(
   const scope = await currentUserScope();
   if (!scope) throw new Error('authenticated session required for plan cache');
   const accountScope = scope;
+  const generation = cacheGeneration;
+  async function canResume(wait: Promise<void>) {
+    await wait;
+    return (await currentUserScope()) === accountScope && generation === cacheGeneration;
+  }
 
   const urls = Array.from(new Set(remoteUrls.filter(Boolean)));
   if (urls.length === 0) return { total: 0, available: 0, failed: 0 };
 
+  const opening = pendingPlanRead();
+  if (opening && !(await canResume(opening))) return { total: urls.length, available: 0, failed: urls.length };
   const managedUrls = urls.filter(isManagedMediaRef);
   const preResolvedUrls = managedUrls.length > 0
     ? await resolveMediaRefs(managedUrls, { cacheDisk: false }).catch(() => ({} as Record<string, string>))
     : {};
   let cursor = 0;
   let available = 0;
-  let failed = 0;
   const workerCount = Math.min(Math.max(1, options?.concurrency ?? 2), urls.length);
 
   async function worker(): Promise<void> {
     while (cursor < urls.length) {
       const remoteUrl = urls[cursor++];
       try {
+        const reading = pendingPlanRead();
+        if ((reading && !(await canResume(reading))) || generation !== cacheGeneration) return;
         await ensurePlanCachedForScope(accountScope, remoteUrl, preResolvedUrls[remoteUrl]);
         available += 1;
-      } catch {
-        failed += 1;
-      }
+      } catch { /* Count missing files, including interrupted workers, below. */ }
     }
   }
 
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  return { total: urls.length, available, failed };
+  return { total: urls.length, available, failed: urls.length - available };
 }
 
 /**

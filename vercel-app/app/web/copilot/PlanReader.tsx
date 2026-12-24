@@ -5,6 +5,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { Catalog, Lang, PlanPin, Result, Source } from '../../../../lib/copilot/contracts';
 import { highlightsPin, pinLabels, pinsForPage, pinSize } from '../../../../lib/copilot/planPinView';
 import { pinRange, type PlanFeature, type Point } from '../../../../lib/copilot/plan-intelligence';
+import { withInitialReviews, type InitialReviews } from '../../../../lib/copilot/plan-initial-reviews';
 import { usePlanTools } from '../../../../lib/copilot/usePlanTools';
 import { axisKey, planFeatureView } from '../../../../lib/copilot/plan-axis-view';
 import { callCopilot, loadPlanDocument, requestPlanMemory } from './client';
@@ -193,6 +194,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const [count, setCount] = useState(0);
   const [interim, setInterim] = useState<PlanFrame>();
   const [asset,setAsset] = useState<string>();
+  const [initial,setInitial] = useState<InitialReviews>();
   const [loaded, setLoaded] = useState<PlanPreview>();
   const [failure, setFailure] = useState<Label>();
   const [reload, setReload] = useState(0);
@@ -221,7 +223,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const [target,setTarget] = useState<PlanFeature>();
   const [draft,setDraft] = useState<DraftFeature>();
   const scope = useMemo(() => asset && count>=page && page>=1 ? {planId,projectId,page,assetId:asset,lang} : undefined, [asset,count,planId,projectId,page,lang]);
-  const request = useMemo(() => requestPlanMemory(userId),[userId]);
+  const request = useMemo(() => withInitialReviews(userId,initial,requestPlanMemory(userId)),[userId,initial]);
   const tools = usePlanTools(scope,preview?.analysis,layer.items,request,React);
   const view = useMemo(() => planFeatureView([...tools.features,...(tools.suggestions ?? [])]),
     [tools.features,tools.suggestions]);
@@ -299,9 +301,10 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
         const {signal} = control;
         const read = documentRef.current || await loadPlanDocument(userId,{task:'plan',planId,projectId,lang,page},signal,
           onCatalog ? data => { if (active && !signal.aborted) onCatalog(data); } : undefined,
-          (assetId,pins) => {
+          (assetId,pins,reviews) => {
             if (!active || signal.aborted) return;
             onAuthorized?.();
+            setInitial(() => reviews);
             setAsset(assetId);
             setInterim(old=>old?.page===page ? {...old,...pins} : old);
           }, currentPdf);

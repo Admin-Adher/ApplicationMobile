@@ -1,3 +1,4 @@
+import { withInitialReviews } from '../lib/copilot/plan-initial-reviews';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { callCopilot, previewPlanPage, planMemoryRequest, type PlanReader } from '../lib/copilot/mobileService';
 import type { Input } from '../lib/copilot/contracts';
@@ -164,6 +165,26 @@ describe('Mobile plan intelligence', () => {
     expect(steps).toEqual(['authorized','reviews','extracted']);
     expect(onPage).toHaveBeenCalledWith({planId:'sheet',page:2,assetId:'revision'});
     expect(result.assetId).toBe('revision');
+  });
+
+  it('binds embedded reviews to the native page and uses them only once across extraction', async () => {
+    const post = vi.fn(async () => Response.json({version:5,revisions:[]}));
+    vi.stubGlobal('fetch',post);
+    const onPage=vi.fn();
+    const controller=new AbortController();
+    const result = await previewPlanPage('owner',scope,controller,async (request,_headers,_signal,_layer,_catalog,progress)=>{
+      progress?.onCount?.('revision',2,{...scope,owner:'owner',memory:{version:4,revisions:[change.review]}});
+      return {...request,assetId:'revision',pageCount:2,images:['data:image/jpeg;base64,/9j/']};
+    },undefined,undefined,undefined,onPage);
+    expect(result.initial).toBeDefined();
+    expect(onPage.mock.calls[0][0].initial).toBe(result.initial);
+    expect(JSON.stringify(result)).not.toContain('Séjour');
+    const read=withInitialReviews('owner',result.initial,planMemoryRequest('owner'));
+    const full={...scope,pinLinks:true,roomExamples:true} as const;
+    expect((await read(full,controller.signal)).version).toBe(4);
+    expect(post).not.toHaveBeenCalled();
+    expect((await read(full,controller.signal)).version).toBe(5);
+    expect(post).toHaveBeenCalledTimes(1);
   });
 
   it('does not open a review for cancelled work or a network trial', async () => {

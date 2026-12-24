@@ -6,6 +6,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { randomUUID } from 'expo-crypto';
 import { C } from '../../constants/colors';
 import type { Choice, Lang, PlanPin } from '../../lib/copilot/contracts';
+import { withInitialReviews } from '../../lib/copilot/plan-initial-reviews';
 import { planMemoryRequest, previewPlanPage, type ReaderPage } from '../../lib/copilot/mobileService';
 import { axisKey, matchesAxisLabel, planFeatureView } from '../../lib/copilot/plan-axis-view';
 import { comparePlans, featureName, matchesPlanFeature, roomTranslation, type FeatureKind, type LocatedFeature, type PlanFeature, type PlanReview, type Point } from '../../lib/copilot/plan-intelligence';
@@ -114,7 +115,8 @@ export function usePageTools({ owner, projectId, lang }: {owner:string; projectI
   const scope = useMemo(() => target && ({ projectId, lang, page: target.page, planId: target.planId, assetId: target.assetId }),
     [target, projectId, lang]);
   const pins = useMemo(() => page ? pinsForPage(page.layer, page.page, page.pageCount).items : [], [page]);
-  const request = useMemo(() => planMemoryRequest(owner), [owner]);
+  const initial = target?.initial;
+  const request = useMemo(() => withInitialReviews(owner,initial,planMemoryRequest(owner)), [owner, initial]);
   return usePlanTools(scope, page?.analysis, pins, request,React);
 }
 

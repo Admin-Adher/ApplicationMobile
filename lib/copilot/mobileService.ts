@@ -1,3 +1,4 @@
+import { startPlanRead } from '../planReadPriority';
 import { recentPages, usableRaster } from './plan-page-cache';
 import { Image, Platform } from 'react-native';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
@@ -7,12 +8,13 @@ import { getSupabaseAuthenticatedSession } from '../supabaseRest';
 import { isManagedMediaRef, resolveMediaRefOrThrow } from '../media';
 import { escapePdf } from './mobileModel';
 import type { Catalog, Input } from './contracts';
+import { initialReviews, type InitialReviews } from './plan-initial-reviews';
 import type { MemoryRequest } from './plan-intelligence';
 import type { PlanPinLayer } from './planPinView';
 
 type Progress = {owner:string; show?: (image:string,count:number,layer:PlanPinLayer)=>void;
-  onCount?: (assetId:string, count:number)=>void; networkTrial?: true; expectedAssetId?: string };
-export type ReaderPage = {planId:string; page:number; assetId:string};
+  onCount?: (assetId:string, count:number, reviews?:unknown)=>void; networkTrial?: true; expectedAssetId?: string };
+export type ReaderPage = {planId:string; page:number; assetId:string; initial?:InitialReviews};
 export type Prepare<H = Record<string, string>> = (input: Input, headers: H, signal?: AbortSignal, onLayer?: (layer: PlanPinLayer) => void,
   onCatalog?: (catalog?: Catalog) => void, progress?: Progress) => Promise<Input>;
 
@@ -68,6 +70,7 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
   if (!source) throw new Error('UNAVAILABLE');
   const { projectId, planId, page, lang } = input;
   const { signal } = controller;
+  const release = startPlanRead();
   return bounded(controller, 210_000, async () => {
     // A sibling reader may attach its imperative handle later in this commit.
     if (typeof source !== 'function' && !source.current) await Promise.resolve();
@@ -88,16 +91,17 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
       };
       try {
         let layer: PlanPinLayer = {};
-        let reported = false;
+        let reported: ReaderPage | undefined;
         const part = await begin({ task: 'plan', projectId, planId, page, lang }, load, signal, value => { layer = value; }, onCatalog, {
           owner:userId,
           // A valid count allows a parallel read of saved reviews. It is
           // never a preview, a signal to enable actions or a cache entry.
-          onCount:onPage && !networkTrial ? (assetId,count)=>{
+          onCount:onPage && !networkTrial ? (assetId,count,reviews)=>{
             if (!verified || reported || signal.aborted || typeof assetId !== 'string' || !assetId ||
                 !Number.isSafeInteger(page) || page<1 || !Number.isSafeInteger(count) || count<page || count>9999) return;
-            reported=true;
-            onPage({planId,page,assetId});
+            const initial=initialReviews(userId,{projectId,planId,page,assetId,lang},reviews);
+            reported={planId,page,assetId,...(initial ? {initial} : {})};
+            onPage(reported);
           } : undefined,
           ...(networkTrial ? { networkTrial: true as const, expectedAssetId: networkTrial.assetId } : {}),
           show:onRaster && !networkTrial ? (image,count,pins)=>{
@@ -113,7 +117,8 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
             !pageCount || !Number.isSafeInteger(pageCount) || pageCount > 9999 || page > pageCount ||
             images?.length !== 1 || !images[0].startsWith('data:image/jpeg;base64,/9j/') ||
             images[0].length > 1_400_000 || pages?.some(item => item.page !== page)) throw new Error('INPUT');
-        return { planId, page, assetId, pageCount, images, pages, analysis, layer };
+        return { planId, page, assetId, pageCount, images, pages, analysis, layer,
+          ...(reported?.assetId === assetId && reported.initial ? {initial:reported.initial} : {}) };
       } catch (reason) {
         if (reason instanceof Error && (reason.message==='SESSION'||reason.message==='FORBIDDEN')) recentPages.clear();
         if (verified && !forceRefresh && reason instanceof Error && reason.message === 'SESSION') continue;
@@ -121,7 +126,7 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
       }
     }
     throw new Error('SESSION');
-  });
+  }).finally(release);
 }
 
 // Keep the signed-in user and cancellation checks identical to those used by

@@ -1,0 +1,105 @@
+import type { Input } from '../../lib/copilot/contracts';
+import type { PlanMemory } from '../../lib/copilot/plan-intelligence';
+import type { Row } from './copilot-data';
+import { catalog } from './copilot-evidence';
+import { check } from './copilot-input';
+import { groupExamples } from './copilot-memory';
+import { modelConfigured } from './copilot-model';
+import { previewPins } from './copilot-plan';
+import { signAuthorizedObject } from './private-media-server';
+import { checkRateLimit } from './rateLimit';
+import { checkPrivateMediaClient, createUserScopedClient, verifiedBearer } from './server-auth';
+
+// Only the caller's current menu establishes visibility of other plans.
+// A missing/oversize review uses the usual separately authorized read.
+function firstReviews(raw: Row | undefined, plans: Row[], owner: string, input: Input, assetId: string, page: number) {
+  if (!raw || raw.asset !== assetId || raw.page !== page || !Array.isArray(raw.references)
+      || !raw.references.every(r => r && typeof r.source_plan === 'string' && Array.isArray(r.features))
+      || !Array.isArray(raw.examples) || raw.examples.length > 512) return;
+  const { projectId, planId, lang } = input;
+  const source = raw.memory;
+  if (!source || source.code || !Number.isSafeInteger(source.version) || source.version < 0 ||
+      !Array.isArray(source.revisions)) return;
+  const memory: PlanMemory = { version:source.version, revisions:source.revisions };
+  if (typeof source.metersPerWidth === 'number' && source.metersPerWidth > 0) memory.metersPerWidth = source.metersPerWidth;
+  const ids = new Set(plans.map(p => p.id));
+  const references = raw.references.filter(r => ids.has(r.source_plan)).flatMap(r => r.features);
+  if (references.length && references.length <= 600) memory.references = references;
+  const pdfs = new Set(plans.filter(p => p.file_type === 'pdf').map(p => p.id));
+  const examples = raw.examples.filter(r => r && typeof r.source_plan === 'string' && r.source_plan &&
+    r.source_plan.length <= 255 && r.source_plan !== planId && typeof r.source_asset === 'string' &&
+    r.source_asset && r.source_asset !== assetId);
+  if (new Set(examples.map(r => r.source_plan)).size <= 64) memory.examples = groupExamples(examples,pdfs);
+  return { owner, projectId, planId, lang, page, assetId, memory };
+}
+
+// Returns undefined only for the existing paginated/indirect reader or a
+// rolling migration. Authorization failures never fall back to another file.
+export async function openPlanBundle(request: Request, input: Input, page: number) {
+  const started = Date.now();
+  const session = await verifiedBearer(request,undefined,{reportUnavailable:true});
+  check(session,'SESSION');
+  const {client,token,authUser:{id:owner}} = session;
+  const authenticated = Date.now();
+  check(checkRateLimit('copilot:'+owner,45,60000).allowed,'RATE');
+  const {projectId,planId,lang} = input;
+  check(input.task === 'plan' && planId && !input.assetId && !input.ductScanRef &&
+    Number.isSafeInteger(page) && page >= 1 && page <= 9999);
+  const caller = createUserScopedClient(token);
+  check(caller,'UNAVAILABLE');
+  check(!request.signal.aborted,'NETWORK');
+  const keys = {p_site:projectId,p_plan:planId};
+  const [visible,service] = await Promise.all([
+    caller.rpc('plan_open_visible',keys),
+    client.rpc('server_plan_open',{...keys,p_actor:owner,p_page:page}),
+  ]);
+  const loaded = Date.now();
+  const errors = [visible.error,service.error].filter(Boolean);
+  if (errors.length && errors.every(e => e?.code === 'PGRST202')) return;
+  check(!errors.length,'UNAVAILABLE');
+  check(!request.signal.aborted,'NETWORK');
+  const v = visible.data, s = service.data;
+  const a = s?.authority;
+  check(v && s && v.actor === owner && a?.user_id === owner && a.organization_id &&
+    a.organization_id === v.org && a.membership_status === 'active' &&
+    ['admin','super_admin','conducteur','chef_equipe'].includes(a.role),'FORBIDDEN');
+  const gate = checkPrivateMediaClient(request,s.control);
+  check(gate.allowed,gate.status === 503 ? 'UNAVAILABLE' : 'FORBIDDEN');
+  check(v.site?.id === projectId && s.project === projectId && s.plan === planId,'FORBIDDEN');
+  check(Array.isArray(v.plans) && Array.isArray(v.pins) && Array.isArray(s.candidates),'UNAVAILABLE');
+  if (v.plans.length > 500 || v.pins.length > 500) return;
+  const plan = v.plan;
+  check(plan?.id === planId && plan.uri && plan.uri === s.uri &&
+    plan.revision_number === s.revision_number && plan.uploaded_at === s.uploaded_at &&
+    v.plans.some((p:Row) => p.id === planId && p.revision_number === plan.revision_number) &&
+    v.pins.every((r:Row) => r.plan_id === planId),'FORBIDDEN');
+  if (!s.candidates.length) return;
+  const [asset] = s.candidates;
+  const ref = plan.uri as string;
+  const path = ref.split('?')[0];
+  const canonical = ref === 'btmedia://'+asset.asset_id;
+  check(s.candidates.length === 1 && asset.asset_id && asset.object_key &&
+    asset.organization_id === v.org && asset.resource_type === 'site_plans' && asset.resource_id === planId &&
+    (asset.status === 'ready' || asset.status === 'legacy') &&
+    (canonical || (!ref.startsWith('btmedia://') && (path === asset.legacy_url ||
+      path.replace(/^\/?(photos|documents)\//i,'') === asset.object_key))),'FORBIDDEN');
+
+  const url = await signAuthorizedObject(client,asset,180);
+  check(url?.startsWith('https://'),'UNAVAILABLE');
+  check(!request.signal.aborted,'NETWORK');
+  const assetId = String(asset.asset_id);
+  const renderVersion = canonical && typeof plan.uploaded_at === 'string' && plan.uploaded_at
+    ? JSON.stringify([plan.uploaded_at,plan.revision_number]) : undefined;
+  const reviews = firstReviews(s.review,v.plans,owner,input,assetId,page);
+  // A file open consumes no AI. The optional balance is still verified
+  // by the model route before every inference, never inferred here.
+  const picker = request.headers.get('x-buildtrack-plan-catalog') === '1' ? {
+    ...catalog({site:v.site,plans:v.plans,reserves:[],tasks:[],visits:[],lots:[],companies:[],documents:[]},lang),
+    enabled:s.enabled === true && modelConfigured(),
+    canCreate:a.role === 'super_admin' || a.permissions_override?.canCreate !== false,
+    canExport:a.role === 'super_admin' || (a.permissions_override?.canExport ?? a.role !== 'chef_equipe'),
+  } : undefined;
+  const timing = 'auth;dur='+(authenticated-started)+', plan;dur='+(loaded-authenticated)+', sign;dur='+(Date.now()-loaded);
+  if (Date.now()-started > 1000) console.info('plan-open-ms',timing);
+  return {data:{assetId,url,renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews},timing};
+}

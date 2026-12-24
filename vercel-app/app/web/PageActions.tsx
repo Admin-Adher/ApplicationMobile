@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import type { Lang, Task } from '../../../lib/copilot/contracts';
 import { baseline, risk } from '../../lib/copilot-evidence';
+import { viewerPdf } from './copilot/viewer-pdf';
 import { SmartAction } from './copilot/Launcher';
 import { todayLocal, type WebContext } from './copilot/model';
 import styles from './PageActions.module.css';
@@ -21,8 +22,24 @@ export function PageAction({ task, context, projectId, compact, label }: {
   const tools = useContext(Assistance);
   if (!tools || (!tools.canCreate && ['dictate','photo','verify','reminder'].includes(task))) return null;
   if (projectId !== undefined && !projectId) return null;
+  if (task === 'plan' && context?.choice && projectId) {
+    return <PlanAction tools={tools} context={context} projectId={projectId} compact={compact} label={label} />;
+  }
   return <SmartAction task={task} lang={tools.lang} compact={compact} label={label}
     onClick={() => tools.open(task, context, projectId)} />;
+}
+
+function PlanAction({tools,context,projectId,compact,label}:{
+  tools: PageTools; context: WebContext; projectId: string; compact?: boolean; label?: string;
+}) {
+  const viewer = useMemo(viewerPdf,[projectId, context.choice, context.page]);
+  useEffect(() => { viewer.update(context.currentPdf); }, [viewer,context.currentPdf]);
+  useEffect(() => () => viewer.clear(), [viewer]);
+  return <SmartAction task="plan" lang={tools.lang} compact={compact} label={label} onClick={() => {
+    // Load the reader's code alongside the dialog on this explicit click.
+    void import('./copilot/read-file').catch(() => undefined);
+    tools.open('plan', {...context,currentPdf:context.currentPdf ?? viewer.currentPdf}, projectId);
+  }} />;
 }
 
 export function PageActions({ children, paired }: { children: ReactNode; paired?: boolean }) {

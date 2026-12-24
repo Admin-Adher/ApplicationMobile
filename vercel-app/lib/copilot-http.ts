@@ -14,11 +14,22 @@ const codes = { MISSING:404, CONFLICT:409, SESSION:401, FORBIDDEN:403, INVALID:4
 
 export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=false) {
   try {
+    // New readers request the initial corrections for one page. Other
+    // calls (including all writes) keep their independent authorization.
+    const page = fileOnly && !memoryOnly ? request.headers.get('x-buildtrack-plan-reviews') : null;
+    const early = page && /^[1-9]\d{0,3}$/.test(page) ? await readCopilotBody(request,true) : undefined;
+    let counted = false;
+    if (early?.task==='plan' && early.planId) {
+      const { openPlanBundle } = await import('./copilot-opening');
+      const opened = await openPlanBundle(request,early,Number(page));
+      if (opened) return NextResponse.json(opened.data,{headers:{...headers,'Server-Timing':opened.timing}});
+      counted = true; // paginated or indirect link, already counted against the caller
+    }
     const auth = await authenticateRequest(request,undefined,{reportUnavailable:true,checkMediaClient:fileOnly || memoryOnly});
     check(auth,'SESSION');
     const gate = auth.mediaGate ?? await enforcePrivateMediaClient(request,auth.supabase);
     check(gate.allowed,gate.status===503?'UNAVAILABLE':'FORBIDDEN');
-    check(checkRateLimit('copilot:'+auth.authority.userId,45,60000).allowed,'RATE');
+    if (!counted) check(checkRateLimit('copilot:'+auth.authority.userId,45,60000).allowed,'RATE');
     if(memoryOnly){
       const {scope:selection,change}=await readPlanReview(request);
       const input={...selection,task:'plan' as const};
@@ -37,7 +48,7 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
       }
       return NextResponse.json(memory,{headers});
     }
-    const input=await readCopilotBody(request,fileOnly);
+    const input=early ?? await readCopilotBody(request,fileOnly);
     const withPicker=fileOnly && input.task==='plan' && request.headers.get('x-buildtrack-plan-catalog')==='1';
     const scope=await openScope(auth,input,fileOnly,withPicker);
     if (fileOnly) {

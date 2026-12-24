@@ -100,16 +100,7 @@ export async function resolveAuthorizedMediaRefs(
   const assets = await Promise.all(Array.from(byAsset.values()).map(async rows => {
     const asset = rows[0];
     if (!rows.some(row => visibleLinks.has(`${row.resource_type}:${row.resource_id}`))) return null;
-    let url = '';
-    if (asset.provider === 'r2') {
-      url = (await presignR2Read(asset.object_key, expiresIn)).url;
-    } else {
-      const { data: signed, error: signError } = await auth.supabase.storage
-        .from(asset.bucket)
-        .createSignedUrl(asset.object_key, expiresIn);
-      if (signError) return null;
-      url = signed?.signedUrl ?? '';
-    }
+    const url = await signAuthorizedObject(auth.supabase, asset, expiresIn);
     if (!url) return null;
     const requestedRef = refs.find(ref =>
       ref === `btmedia://${asset.asset_id}`
@@ -151,4 +142,23 @@ export function replaceResolvedMediaRefs(value: unknown, urls: Map<string, strin
     );
   }
   return value;
+}
+
+// Only after proving the exact registry link is visible to the caller.
+export async function signAuthorizedObject(
+  client: AuthenticatedRequest['supabase'],
+  asset: { provider: string; object_key: string; bucket: string },
+  expiresIn: number,
+) {
+  let url = '';
+  if (asset.provider === 'r2') {
+    url = (await presignR2Read(asset.object_key, expiresIn)).url;
+  } else {
+    const { data: signed, error: signError } = await client.storage
+      .from(asset.bucket)
+      .createSignedUrl(asset.object_key, expiresIn);
+    if (signError) return null;
+    url = signed?.signedUrl ?? '';
+  }
+  return url || null;
 }

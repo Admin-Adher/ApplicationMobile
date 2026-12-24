@@ -1,0 +1,89 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { startPlanRead, pendingPlanRead } from '../lib/planReadPriority';
+import { syncPlansForOffline } from '../lib/planCache';
+
+const stubs = vi.hoisted(() => ({
+  user: vi.fn(() => 'owner'),
+  resolve: vi.fn(async () => ({})),
+  download: vi.fn(async () => { throw Error('unavailable'); }),
+}));
+vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
+vi.mock('expo-file-system/legacy', () => ({
+  documentDirectory:'file://private/', getInfoAsync: async () => ({exists:false}), makeDirectoryAsync:async()=>{},
+  deleteAsync:async()=>{}, downloadAsync: stubs.download,
+}));
+vi.mock('../lib/supabase', () => ({ supabase: {} }));
+vi.mock('../lib/media', () => ({
+  currentMediaCacheUserId:stubs.user, isManagedMediaRef:()=>true,
+  resolveMediaRef:async (ref:string) => ref, resolveMediaRefs:stubs.resolve,
+}));
+vi.mock('../lib/planDisplay', () => ({resolvePlanCacheScope:async (user:string) => user}));
+
+afterEach(() => {
+  vi.useRealTimers();
+  stubs.user.mockReturnValue('owner');
+  vi.clearAllMocks();
+});
+
+describe('Mobile preview and offline plan sync', () => {
+  it('lets overlapping readers finish before the background batch can request links', async () => {
+    vi.useFakeTimers();
+    const first=startPlanRead(), last=startPlanRead();
+    const batch=syncPlansForOffline(['a']);
+    first();
+    first();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(stubs.resolve).not.toHaveBeenCalled();
+    last();
+    await batch;
+    expect(stubs.resolve).toHaveBeenCalledTimes(1);
+    expect(stubs.download).toHaveBeenCalledTimes(1);
+    expect(pendingPlanRead()).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('resumes within five seconds and ignores a late completion from the previous group', async () => {
+    vi.useFakeTimers();
+    const late=startPlanRead();
+    const batch=syncPlansForOffline(['a']);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(stubs.resolve).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await batch;
+    expect(stubs.download).toHaveBeenCalledTimes(1);
+    const next=startPlanRead();
+    late();
+    expect(pendingPlanRead()).toBeDefined();
+    next();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not cancel active transfers and skips queued downloads on account change', async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    stubs.download.mockImplementationOnce(async () => {
+      release=startPlanRead();
+      throw Error('unavailable');
+    });
+    const batch=syncPlansForOffline(['a','b','c'],{concurrency:1});
+    await vi.advanceTimersByTimeAsync(20);
+    expect(stubs.download).toHaveBeenCalledTimes(1);
+    stubs.user.mockReturnValue('different');
+    release();
+    expect(await batch).toEqual({total:3,available:0,failed:3});
+    expect(stubs.download).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('never signs a waiting batch for the next account', async () => {
+    vi.useFakeTimers();
+    const release=startPlanRead();
+    const batch=syncPlansForOffline(['a','b']);
+    await vi.advanceTimersByTimeAsync(20);
+    stubs.user.mockReturnValue('different');
+    release();
+    expect(await batch).toEqual({total:2,available:0,failed:2});
+    expect(stubs.resolve).not.toHaveBeenCalled();
+    expect(stubs.download).not.toHaveBeenCalled();
+  });
+});
