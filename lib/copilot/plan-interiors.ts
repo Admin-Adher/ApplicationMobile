@@ -16,6 +16,23 @@ import type { Operators } from './plan-extract-vector';
 
 type View = {width:number;height:number;transform:number[]};
 
+// Logistic reranker fitted on 199 observations of door-served enclosures.
+// Uses only the translation-independent profile and neighbourhood from
+// regionInputs. The logit is for ordering, never a confidence percentage.
+const accessWeights=[
+  -.135212,-1.198061,.978513,-.813175,-2.623558,2.495194,4.897999,-.371484,
+  11.07696,.046739,1.003081,.183538,-.011281,-.096522,-.409217,
+];
+const accessFields=[0,3,4,11,15,19,23,33,45,51,54,55,58,60,65];
+export function accessScore(values:number[],quality:number){
+  // Require a vector door, no conflicting fixture, strong wall support,
+  // and at least two segmentation passes agreeing on the footprint.
+  if(!(values.length===68 && quality>=.65 && quality<.8 &&
+      values[51]>=1 && values[52]===0 && values[54]>=.9 && values[55]>=2))return 0;
+  const score=accessFields.reduce((s,n,i)=>s+values[n]*accessWeights[i],.24067128);
+  return Number.isFinite(score) && score>0 ? score : 0;
+}
+
 // A door serves either side of a wall. Count it only if its threshold
 // is on the boundary, in page-width units (also for rotated walls).
 function onBoundary(door:Fixture,polygon:Point[],aspect:number){
@@ -172,9 +189,11 @@ export function detectInteriors(view:View,ops:Operators|undefined,sheet:SheetPix
       if(r.clue==='closed'&&r.polygon&&isTerrace(r.polygon,fixtures,aspect))r.terrace=true;
     }
     const pool=additionalEnclosures(sheet);
+    const dense=fixtures.filter(f=>f.kind==='door').length>=8;
     const scored=pool.map(t=>{
       const x=regionInputs(sheet,t,pool,fixtures);
-      return {...t,q:x?contourScore(x):0};
+      const q=x?contourScore(x):0;
+      return {...t,q,access:dense&&x?accessScore(x,q):0};
     });
     const ranked=scored.filter(t=>t.q>=.8).sort((a,b)=>b.q-a.q);
     const result=existing.slice();
@@ -199,6 +218,16 @@ export function detectInteriors(view:View,ops:Operators|undefined,sheet:SheetPix
       }
     } catch {
       // The repeat pass is optional. Preserve successful base analysis.
+    }
+    // Keep these proposals behind existing observations, including
+    // repeated units. A doorway alone cannot name the space or bind pins.
+    let remaining=12;
+    for(const {poly} of scored.filter(t=>t.access>0).sort((a,b)=>b.access-a.access)){
+      if(repeatedCell(poly,pool)||nonRoomSymbol(sheet,poly,lines))continue;
+      const r=classifyInteriors([poly],fixtures,aspect).find(a=>a.polygon&&a.clue==='door');
+      if(!r||result.some(a=>inside(a,poly)||(a.polygon&&inside(r,a.polygon))))continue;
+      result.push({...r,supplement:true});
+      if(!--remaining)break;
     }
     try {
       for(const r of result)enrich(r);

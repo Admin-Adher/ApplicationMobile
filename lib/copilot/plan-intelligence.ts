@@ -369,6 +369,45 @@ function zoneId(polygon:Point[]){
   return 'zone-'+key.toString(36);
 }
 
+// A partition through a fixture can leave a small, plausible fragment
+// first in the list. Prefer a single, independently observed enclosure
+// of the same kind if it contains nearly all of that fragment and would
+// not subsume any neighbouring observation. Keep raw registration intact.
+function reviewOrder(areas:Interior[]){
+  if(areas.length>200 || areas.some(a=>(a.polygon?.length??0)>32))return areas;
+  const valid=areas.filter(a=>!a.fragment&&!a.sharedFor&&!a.outlineFor&&a.polygon?.length);
+  const size=(p:Point[])=>Math.abs(p.reduce((s,t,i)=>{
+    const u=p[(i+1)%p.length];
+    return s+t.x*u.y-u.x*t.y;
+  },0));
+  const ordered=areas.slice();
+  for(const a of valid){
+    if(a.supplement || !['wc','lobby','beds'].includes(a.clue))continue;
+    const p=a.polygon!,small=size(p);
+    if(!(small>0))continue;
+    const alternatives=valid.filter(b=>b.supplement&&b.clue===a.clue&&contains(a,b.polygon!));
+    if(alternatives.length!==1)continue;
+    const b=alternatives[0],q=b.polygon!,ratio=size(q)/small;
+    if(!(ratio>=1.35&&ratio<=2.5))continue;
+    if(areas.some(c=>c!==a&&c!==b&&!c.fragment&&
+       (c.polygon?.length?overlaps(c.polygon,q):contains(c,q))))continue;
+    const xs=p.map(v=>v.x),ys=p.map(v=>v.y);
+    const x=Math.min(...xs),y=Math.min(...ys);
+    const stepX=(Math.max(...xs)-x)/16,stepY=(Math.max(...ys)-y)/16;
+    let total=0,common=0;
+    for(let i=0;i<16;i++)for(let j=0;j<16;j++){
+      const sample={x:x+(i+.5)*stepX,y:y+(j+.5)*stepY};
+      if(!contains(sample,p))continue;
+      total++;
+      if(contains(sample,q))common++;
+    }
+    if(total<64||common<.94*total)continue;
+    const from=ordered.indexOf(a),to=ordered.indexOf(b);
+    if(from<to){ordered[from]=b;ordered[to]=a;}
+  }
+  return ordered;
+}
+
 // Never count a guessed outline as a detected room. The proposed contour
 // is local to this sheet until the user supplies a name and saves it.
 export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:LocatedFeature[],pins:PlanPin[],lang:Lang){
@@ -393,7 +432,7 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
   // Only upgrade a point we ourselves suggested during this pass.
   // Never replace a printed feature, a rejection, or a reference.
   const markers=new Map<LocatedFeature,Interior['clue']>();
-  for(const area of analysis.interiors??[]){
+  for(const area of reviewOrder(analysis.interiors??[])){
     if(area.fragment||area.sharedFor)continue;
     const {x,y,polygon,clue}=area;
     const marker=area.supplement&&polygon

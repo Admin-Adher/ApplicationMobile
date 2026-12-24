@@ -1,5 +1,6 @@
 import { pairedEdges } from './plan-paired';
 import { pairedScore } from './plan-paired-weights';
+import { scanAgreementScore } from './plan-scan-agreement';
 import { partitionContext } from './plan-partition-context';
 import { partitionScore } from './plan-partition-weights';
 import type { Point } from './plan-intelligence';
@@ -70,12 +71,22 @@ export function corroborated(t:Candidate,pixels:number,profile:number[]){
     profile[0]>.83 && Math.min(5,t.votes)+profile[2]>=5;
 }
 
+// A small enclosure can miss the normal vote threshold when a thin
+// partition disappears on a scan. Both renders must still independently
+// locate all four sides. A competing subdivision vetoes the recovery.
+export function stableScanCell(item:Candidate,pixels:number,profile:number[]){
+  const fraction=item.area/pixels;
+  return fraction>.00063 && fraction<.008 && item.score>=.8 &&
+    profile[0]>.96 && profile[1]>.78 && Math.min(4,item.votes)+Math.min(4,profile[2])>=3;
+}
+
 export function scanOutlines(source:SheetPixels,restored:SheetPixels,original:(Candidate & {q:number})[],
   extra?:Point[][]){
   const pool=additionalEnclosures(restored);
   const ranked=[];
   const additional:{item:Candidate,quality:number}[]=[];
   const paired:typeof additional=[];
+  const recovered:typeof additional=[];
   function consider(item:Candidate,candidates:Candidate[],values:number[],profile:number[]){
     if(!extra)return;
     const strength=contourScore(values);
@@ -84,7 +95,8 @@ export function scanOutlines(source:SheetPixels,restored:SheetPixels,original:(C
     const fraction=item.area/source.pixels.length;
     const checkEdges=strength>=.74&&fraction>.00063&&fraction<.008&&item.score>=.8&&
       profile[0]>.82&&profile[1]>.74&&Math.min(4,item.votes)+Math.min(4,profile[2])>=3;
-    if(!stable&&!checkEdges)return;
+    const consistent=stableScanCell(item,source.pixels.length,profile);
+    if(!stable&&!checkEdges&&!consistent)return;
     const context=[...values,...profile,...partitionContext(item,candidates)];
     if(stable){
       const quality=partitionScore(context);
@@ -92,11 +104,16 @@ export function scanOutlines(source:SheetPixels,restored:SheetPixels,original:(C
     }
     // A wall that survives restoration can still divide two different
     // areas. Require support for all four sides before suggesting a shape.
-    if(checkEdges){
+    if(checkEdges||consistent){
       const edges=pairedEdges(item,candidates===pool?original:pool);
       if(!(edges[0]>.58))return;
-      const quality=pairedScore([...context,...edges]);
-      if(quality>=.86)paired.push({item,quality});
+      const inputs=[...context,...edges];
+      const quality=pairedScore(inputs);
+      if(checkEdges&&quality>=.86)paired.push({item,quality});
+      else if(consistent&&edges[0]>.90&&edges[8]===0&&edges[9]===0&&quality>=.82){
+        const agreement=scanAgreementScore(inputs);
+        if(agreement>=.85)recovered.push({item,quality:agreement});
+      }
     }
   }
   for(const item of pool){
@@ -120,7 +137,8 @@ export function scanOutlines(source:SheetPixels,restored:SheetPixels,original:(C
     for(const item of original){
       if(item.q<.6||item.q>=.8)continue;
       const {profile}=pairedProfile(item,pool);
-      if((item.q<.74&&!corroborated(item,source.pixels.length,profile))||repeatedCell(item.poly,original)||
+      if((item.q<.74&&!corroborated(item,source.pixels.length,profile)&&
+          !stableScanCell(item,source.pixels.length,profile))||repeatedCell(item.poly,original)||
          nonRoomSymbol(source,item.poly)||nonRoomSymbol(restored,item.poly))continue;
       const values=regionInputs(source,item,original,[]);
       if(values)consider(item,original,values,profile);
@@ -130,6 +148,17 @@ export function scanOutlines(source:SheetPixels,restored:SheetPixels,original:(C
       for(const {item} of pass.sort((a,b)=>b.quality-a.quality)){
         if(!seen.has(item)&&extra.length<24)extra.push(item.poly);
       }
+    }
+    // Only append isolated suggestions, never reorder or replace the
+    // primary scan results. Avoid proposing the two renderings twice.
+    const accepted=[...seen,...additional.map(e=>e.item),...paired.map(e=>e.item),
+      ...original.filter(t=>t.q>=.8)];
+    for(const {item} of recovered.sort((a,b)=>b.quality-a.quality)){
+      if(extra.length>=24)break;
+      if(accepted.some(t=>Math.min(t.u,item.u)>Math.max(t.x,item.x)&&
+          Math.min(t.v,item.v)>Math.max(t.y,item.y)))continue;
+      accepted.push(item);
+      extra.push(item.poly);
     }
   }
   return ranked.sort((a,b)=>b.quality-a.quality).slice(0,40).map(r=>r.item.poly);

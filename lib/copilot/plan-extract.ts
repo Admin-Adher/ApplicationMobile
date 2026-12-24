@@ -1,4 +1,5 @@
 import { isFineLineFragment } from './plan-fine-lines';
+import { refineTerraces } from './plan-terrace';
 import { axisStartSegments, extraAxes, primeAxis, rejectIsolatedRow, type AxisBubble } from './plan-axis-support';
 import { slabSectors } from './plan-slab';
 import { openBays } from './plan-open-bays';
@@ -403,6 +404,7 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
     else if (/^(?:NOTES?|NOTAS?|LEYENDA|LEGEND|LEGENDE)(?:\s|$)/.test(text)) add('note',p.text,p);
   }
   if (raster && anchors.length) traceFeatures(raster,anchors);
+  if (raster && anchors.length) refineTerraces(raster,features);
   const result:PlanAnalysis={width,height,lines,features};
   let size=bytes({width,height,lines,features:[],partial:true});
   for(let i=0;i<features.length;i++) {
