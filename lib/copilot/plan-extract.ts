@@ -1,3 +1,4 @@
+import { detectInteriors } from './plan-interiors';
 import { candidateZones } from './plan-zones';
 import type { PlanAnalysis, PlanFeature, FeatureKind } from './plan-intelligence';
 import { traceFeatures, type SheetPixels, type Anchor } from './plan-extract-raster';
@@ -391,7 +392,21 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
     // Stay within the existing WebView and legacy analysis payload budget.
     // Prefer printed features to any supplementary unnamed contours.
     const zones=candidateZones(raster,labels);
-    size+=12;
+    // The WebView is shared with older native clients. Always set zones
+    // when including local hints so even those clients strip both fields.
+    size+=32;
+    try {
+      for(const area of detectInteriors(view,operators,raster,lines)){
+        const cost=bytes(area)+1;
+        if(size+cost>219900)break;
+        size+=cost;
+        result.zones??=[];
+        (result.interiors??=[]).push(area);
+      }
+    } catch {
+      // An unsupported path must not erase the existing text or contours.
+      partial=true;
+    }
     for(const poly of zones){
       size+=bytes(poly)+1;
       if(size>219900)break;

@@ -1,0 +1,123 @@
+import type { Interior, PlanAnalysis, Point } from './plan-intelligence';
+import { inside, type SheetPixels } from './plan-extract-raster';
+import { planFixtures, type Fixture, type Wall } from './plan-fixtures';
+import { roomEnclosures } from './plan-enclosures';
+import type { Operators } from './plan-extract-vector';
+
+type View = {width:number;height:number;transform:number[]};
+
+// A door serves either side of a wall. Count it only if its threshold
+// is on the boundary, in page-width units (also for rotated walls).
+function onBoundary(door:Fixture,polygon:Point[],aspect:number){
+  return polygon.some((a,i)=>{
+    const b=polygon[(i+1)%polygon.length];
+    const x=door.x-a.x,y=(door.y-a.y)*aspect;
+    const dx=b.x-a.x,dy=(b.y-a.y)*aspect;
+    const t=Math.max(0,Math.min(1,(x*dx+y*dy)/(dx*dx+dy*dy||1)));
+    return Math.hypot(x-t*dx,y-t*dy)<=door.size*.3;
+  });
+}
+
+// Work only from the visible drawing. A symbol without supporting walls
+// can locate a fixture but cannot provide a room footprint or area.
+export function classifyInteriors(shapes:Point[][],fixtures:Fixture[],aspect:number){
+  const found:Interior[]=[];
+  const doors=fixtures.filter(f=>f.kind==='door');
+  const equipment=fixtures.filter(f=>f.kind==='bed'||f.kind==='wc'||f.kind==='bath'||f.kind==='basin');
+  const covered=new Set<Fixture>();
+  const entries=new Map<Interior,Fixture[]>();
+  for(const polygon of shapes){
+    if(polygon.length<3||polygon.length>32)continue;
+    const center=polygon.reduce((p,v)=>({x:p.x+v.x/polygon.length,y:p.y+v.y/polygon.length}),{x:0,y:0});
+    const area=Math.abs(polygon.reduce((s,p,i)=>{
+      const q=polygon[(i+1)%polygon.length];
+      return s+p.x*q.y-q.x*p.y;
+    },0))*aspect/2;
+    const within=equipment.filter(f=>inside(f,polygon));
+    const point=inside(center,polygon)?center:within[0];
+    if(!point)continue;
+    const beds=within.filter(f=>f.kind==='bed');
+    const bath=within.filter(f=>f.kind==='bath');
+    const wc=within.filter(f=>f.kind==='wc');
+    const basins=within.filter(f=>f.kind==='basin');
+    const accesses=doors.filter(d=>onBoundary(d,polygon,aspect));
+    // Incompatible symbols suggest a missing partition. In that case
+    // retain only the individual cues, never the merged outline.
+    if(beds.length&&(bath.length||wc.length||basins.length>1))continue;
+    let clue:Interior['clue']=accesses.length?'door':'closed';
+    // Compare the floor area with the fixture's characteristic length.
+    // Avoid naming a furniture outline or an entire floor after one bed.
+    const plausible=(f:Fixture,min:number,max:number)=>area>min*f.size*f.size && area<max*f.size*f.size;
+    if(beds.length) {
+      if(!beds.every(f=>plausible(f,1.3,18)))continue;
+      clue=beds.length>1?'beds':'bed';
+    } else if(bath.length) {
+      if(!bath.every(f=>plausible(f,.6,15)))continue;
+      clue='bath';
+    } else if(wc.length) {
+      if(!wc.every(f=>plausible(f,1.5,50)))continue;
+      clue='wc';
+    } else if(basins.length===2){
+      if(!basins.every(f=>plausible(f,7,90)))continue;
+      clue='wash';
+    } else if(accesses.length>=3){
+      const size=accesses.map(f=>f.size).sort((a,b)=>a-b)[Math.floor(accesses.length/2)];
+      if(area>=size*size*2 && area<=size*size*10)clue='lobby';
+    }
+    within.forEach(f=>covered.add(f));
+    const interior={x:point.x,y:point.y,polygon,clue};
+    found.push(interior);
+    entries.set(interior,accesses);
+  }
+
+  // A shared door is evidence of a connection, not proof of a shower.
+  // Reserve this description for a small dead end next to a sanitary room.
+  const sanitaryDoors=new Set(found.filter(r=>r.clue==='wc').flatMap(r=>entries.get(r)??[]));
+  for(const space of found){
+    const accesses=entries.get(space)!;
+    if(space.clue!=='door'||accesses.length!==1||!sanitaryDoors.has(accesses[0]))continue;
+    const door=accesses[0];
+    if(space.polygon!.every(p=>Math.hypot(p.x-door.x,(p.y-door.y)*aspect)<door.size*3.2))
+      space.clue='annex';
+  }
+  // With no safe enclosure, keep the midpoint of the paired basins only.
+  for(const f of equipment){
+    if(f.kind!=='basin'||covered.has(f))continue;
+    const pair=equipment.find(g=>g.kind==='basin'&&g!==f&&!covered.has(g)&&
+      Math.abs(f.size-g.size)<.04*f.size&&Math.hypot(g.x-f.x,(g.y-f.y)*aspect)<2.8*f.size);
+    if(pair){
+      found.push({x:(f.x+pair.x)/2,y:(f.y+pair.y)/2,clue:'wash'});
+      covered.add(f);
+      covered.add(pair);
+    }
+  }
+  for(const f of equipment){
+    if(covered.has(f))continue;
+    if(f.kind==='bed'||f.kind==='bath'||f.kind==='wc')
+      found.push({x:f.x,y:f.y,clue:f.kind});
+  }
+  const rank=(a:Interior)=>a.clue==='closed'?4:a.clue==='door'?3:a.clue==='lobby'?2:a.polygon?0:1;
+  return found.sort((a,b)=>rank(a)-rank(b)||a.y-b.y||a.x-b.x).slice(0,100);
+}
+
+export function detectInteriors(view:View,ops:Operators|undefined,sheet:SheetPixels,lines:PlanAnalysis['lines']){
+  if(!Number.isFinite(view.width+view.height)||Math.min(view.width,view.height)<=0 ||
+     sheet.width*sheet.height>4_000_000||sheet.pixels.length!==sheet.width*sheet.height)return [];
+  const walls:Wall[]=[];
+  // The operator stream may contain clipped forms and hidden layers.
+  // Never place isolated hints over an empty patch of the rendered page.
+  const fixtures=ops?planFixtures(view,ops,walls).filter(f=>{
+    const {width,height,pixels}=sheet;
+    const cx=Math.round(f.x*width/100),cy=Math.round(f.y*height/100);
+    const r=Math.max(2,Math.ceil(f.size*.65*width/100));
+    let ink=0;
+    for(let y=Math.max(0,cy-r);y<=Math.min(height-1,cy+r);y++){
+      for(let x=Math.max(0,cx-r);x<=Math.min(width-1,cx+r);x++){
+        const p=pixels[y*width+x];
+        if((p>>>24)>0 && (p&255)+((p>>>8)&255)+((p>>>16)&255)<690 && ++ink>=4)return true;
+      }
+    }
+    return false;
+  }):[];
+  return classifyInteriors(roomEnclosures(sheet,view,walls,lines,fixtures),fixtures,view.height/view.width);
+}

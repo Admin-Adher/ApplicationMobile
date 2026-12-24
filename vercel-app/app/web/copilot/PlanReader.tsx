@@ -385,7 +385,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
         </> : <>
         {preview && <div className={styles.toolbar}>
           <button type="button" disabled={locked} onClick={() => navigate('explore')}>
-            <Icon name="layers"/>{words.elements} · {tools.features.length}
+            <Icon name="layers"/>{words.elements} · {tools.features.length + (tools.suggestions?.length ?? 0)}
           </button>
           {!!alternatives.length && <button type="button" disabled={locked} onClick={() => navigate('compare')}>
             <Icon name="compare"/>{words.compare}

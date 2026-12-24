@@ -1,6 +1,6 @@
 'use client';
 import type { Input } from '../../../../lib/copilot/contracts';
-import { extractPlan, isPlanCallout } from '../../../../lib/copilot/plan-extract';
+import { extractPlan } from '../../../../lib/copilot/plan-extract';
 import { forQuestion, type PlanAnalysis } from '../../../../lib/copilot/plan-intelligence';
 import type { PlanPinLayer } from '../../../../lib/copilot/planPinView';
 import { passages, type PageText } from '../../../../lib/copilot/retrieval';
@@ -151,13 +151,11 @@ async function readBlob(file: Blob, options: {
           if (plan) {
             // Operator extraction is optional. Even an unsupported CAD path
             // must leave the page, its text and visual analysis usable.
-            // The render already owns a large display list. Release it
-            // before decoding paths, and skip that pass on scans without
-            // grid or callout tags (both PDF.js operations have separate caches).
-            const tagged = items.some((item:{str?:string})=>isPlanCallout(item.str||''));
+            // Unlabelled CAD drawings may have no text or grid tags.
+            // Release the render cache before requesting their paths.
             p.cleanup();
-            const ops = tagged ? await p.getOperatorList({annotationMode:0}).catch(()=>undefined)
-              : {fnArray:[],argsArray:[]};
+            signal?.throwIfAborted();
+            const ops = await p.getOperatorList({annotationMode:0}).catch(()=>undefined);
             signal?.throwIfAborted();
             try {
               analysis = extractPlan(base, items, ops, {pixels,width:canvas.width,height:canvas.height});

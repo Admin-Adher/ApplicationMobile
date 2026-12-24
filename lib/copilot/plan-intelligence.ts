@@ -13,7 +13,12 @@ export type PlanFeature = Point & {
   candidate?:true; // tentative local outline awaiting a name
   confirmed?:boolean; // reserved for human feedback
 };
+export type Interior = Point & {
+  polygon?:Point[];
+  clue:'bed'|'beds'|'bath'|'wc'|'wash'|'annex'|'lobby'|'door'|'closed';
+};
 export type PlanAnalysis = {
+  interiors?:Interior[]; // local, never part of a printed feature or a question
   width:number; height:number; // dimensions of displayed page in PDF points
   lines:[number,number,string][]; // centre x %, y %, text
   features:PlanFeature[];
@@ -255,7 +260,7 @@ export function comparePlans(left:PlanFeature[],right:PlanFeature[]){
 // The WebView can return local suggestions to its native host. Neither
 // platform forwards those contours to the question endpoint.
 export function forQuestion(analysis?:PlanAnalysis) {
-  if(!analysis?.zones)return analysis;
+  if(!analysis?.zones && !analysis?.interiors)return analysis;
   const {width,height,features,lines,partial}=analysis;
   return {width,height,features,lines,partial};
 }
@@ -292,6 +297,26 @@ function overlaps(a:Point[],b:Point[]) {
   });
 }
 
+const interiorTerms = {
+  bed:['Chambre · Lit','Bedroom · Bed','Habitación · Cama'],
+  beds:['Chambre · Plusieurs lits','Bedroom · Multiple beds','Habitación · Varias camas'],
+  wash:['Espace d’eau · Double vasque','Wash area · Twin basins','Zona de aseo · Lavabo doble'],
+  bath:['Salle de bains · Baignoire','Bathroom · Bathtub','Baño · Bañera'],
+  wc:['Sanitaires · Cuvette','Restroom · Sanitary fixture','Sanitario · Aparato sanitario'],
+  annex:['Annexe des sanitaires','Adjoining sanitary space','Anexo de los sanitarios'],
+  lobby:['Dégagement · Plusieurs portes','Passage · Multiple doors','Distribuidor · Varias puertas'],
+  door:['Espace avec porte','Area with door','Espacio con puerta'],
+  closed:['Espace à nommer','Unnamed space','Espacio sin nombre'],
+};
+
+// A stable geometry ID lets the same review survive language changes and
+// reordering of the vector display list. Keep legacy zone IDs compatible.
+function zoneId(polygon:Point[]){
+  let key=5381;
+  for(const p of polygon)for(const v of [p.x,p.y])key=(Math.imul(key,33)^Math.round(1000*v))>>>0;
+  return 'zone-'+key.toString(36);
+}
+
 // Never count a guessed outline as a detected room. The proposed contour
 // is local to this sheet until the user supplies a name and saves it.
 export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:LocatedFeature[],pins:PlanPin[],lang:Lang){
@@ -299,26 +324,60 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
   const rooms=features.filter(f=>f.kind==='room');
   const suggestions:LocatedFeature[]=[];
   const prefix=lang==='fr'?'Zone à nommer':lang==='en'?'Unnamed area':'Zona sin nombre';
-  function add(feature:PlanFeature,registered=false) {
-    const poly=feature.polygon!;
-    if(seen.has(feature.id)||(!registered&&(rooms.some(f=>f.polygon?overlaps(poly,f.polygon):contains(f,poly))||
-       suggestions.some(f=>overlaps(poly,f.polygon!)))))return;
-    const inside=pins.filter(p=>contains(p,poly)||(registered&&!clearOfWall(p,poly,pinRange(p))));
-    if(!feature.reference&&!inside.length)return;
-    suggestions.push({...feature,candidate:true,pins:inside.map(p=>p.number)});
+  // The footprint of a rejected suggestion also blocks alternative
+  // passes from immediately offering the same space with a different ID.
+  const excluded=memory.revisions.filter(r=>r.action==='reject' && r.feature.kind==='room').map(r=>r.feature);
+  const known=[...rooms,...excluded,...(memory.references??[]).filter(f=>f.candidate)];
+  for(const f of pendingAreas(memory,features)){
+    if(seen.has(f.id))continue;
+    const inside=pins.filter(p=>contains(p,f.polygon!)||!clearOfWall(p,f.polygon!,pinRange(p)));
+    if(f.reference||inside.length)suggestions.push({...f,candidate:true,pins:inside.map(p=>p.number)});
   }
-  for(const f of pendingAreas(memory,features))add(f,true);
-  for(const polygon of analysis.zones||[]){
+  function blocked(point:Point,poly?:Point[]){
+    return known.some(f=>f.polygon?.length ? (poly?overlaps(poly,f.polygon):contains(point,f.polygon))
+      : poly?contains(f,poly):Math.hypot(f.x-point.x,f.y-point.y)<.2);
+  }
+  const locale=lang==='fr'?0:lang==='en'?1:2;
+  for(const area of analysis.interiors??[]){
+    const {x,y,polygon,clue}=area;
+    if(!interiorTerms[clue]||blocked(area,polygon))continue;
+    const id=zoneId(polygon??[area]);
+    if(seen.has(id))continue;
+    const inferred=clue!=='door' && clue!=='closed';
+    const label=interiorTerms[clue][locale];
+    const f:LocatedFeature={id,x,y,label,polygon,kind:'room',candidate:true,
+      ...(inferred?{inferred:true}:{}),
+      pins:polygon?pins.filter(p=>contains(p,polygon)||!clearOfWall(p,polygon,pinRange(p))).map(p=>p.number):[]};
+    suggestions.push(f);
+    known.push(f);
+    seen.add(id);
+  }
+  for(const polygon of analysis.zones??[]){
     if(polygon.length<3)continue;
     const pin=pins.find(p=>contains(p,polygon));
-    if(!pin)continue;
+    if(!pin||blocked(pin,polygon))continue;
     const center=polygon.reduce((acc,p)=>({x:acc.x+p.x/polygon.length,y:acc.y+p.y/polygon.length}),{x:0,y:0});
     const {x,y}=contains(center,polygon)?center:pin;
-    let key=5381;
-    for(const p of polygon)for(const v of [p.x,p.y])key=(Math.imul(key,33)^Math.round(1000*v))>>>0;
-    add({id:'zone-'+key.toString(36),kind:'room',label:prefix+' · #'+pin.number,x,y,polygon});
+    const id=zoneId(polygon);
+    if(seen.has(id))continue;
+    const f:LocatedFeature={id,kind:'room',label:prefix+' · #'+pin.number,x,y,polygon,candidate:true,
+      pins:pins.filter(p=>contains(p,polygon)).map(p=>p.number)};
+    suggestions.push(f);
+    known.push(f);
   }
   return suggestions;
+}
+
+// Enrich the review view only. Never change the set of assignable rooms,
+// a manual choice, a registered detail, or the answers sent over the wire.
+export function withLocalAreas(rows:PinRoom[],areas:LocatedFeature[]){
+  const local=areas.filter(a=>a.candidate&&!a.reference&&a.inferred&&a.polygon?.length);
+  if(!local.length)return rows;
+  return rows.map(row=>{
+    if(row.room||row.manual||row.sectors?.length||row.sector)return row;
+    const sectors=local.filter(f=>contains(row.pin,f.polygon!)||!clearOfWall(row.pin,f.polygon!,pinRange(row.pin)));
+    return sectors.length?{...row,sectors,sector:sectors.length===1?sectors[0]:undefined}:row;
+  });
 }
 
 // Keep the printed code and wording. Provide a local keyword on both

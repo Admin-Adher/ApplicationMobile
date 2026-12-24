@@ -18,6 +18,10 @@ export function planLabels(lang: Lang) {
   const t = (fr: string, en: string, es: string) => lang === 'es' ? es : lang === 'en' ? en : fr;
   return {
     zone: t('Zone à vérifier', 'Area to check', 'Zona por verificar'),
+    inferredUse: t('Usage supposé', 'Inferred use', 'Uso supuesto'),
+    pointOnly: t('Équipement repéré. Les limites de la pièce restent à tracer.',
+      'Fixture located. The room still needs an outline.',
+      'Equipamiento localizado. Falta trazar los límites de la estancia.'),
     nameZone: t('Nommer la zone', 'Name this area', 'Nombrar la zona'),
     axis: t('Axe', 'Grid line', 'Eje'),
     axes: t('Axes', 'Grid lines', 'Ejes'),
@@ -170,7 +174,8 @@ export function MobilePlanTools(props: Props) {
   }
   function description(f: LocatedFeature) {
     const format = (n: number) => n.toLocaleString(lang, { maximumFractionDigits: 2 });
-    return [f.candidate ? labels.zone : f.axis ? labels.axis : featureName(f.kind, lang), roomTranslation(f, lang),
+    return [f.candidate ? (f.inferred ? labels.inferredUse : labels.zone) : f.axis ? labels.axis : featureName(f.kind, lang), roomTranslation(f, lang),
+      f.candidate && !f.reference && 'x ' + Math.round(f.x) + ' % · y ' + Math.round(f.y) + ' %',
       f.reference && !f.candidate && labels.projected + ' ' + f.reference, f.room, f.confirmed && labels.valid,
       f.area != null && '≈ ' + format(f.area) + ' m²', f.length != null && '≈ ' + format(f.length) + ' m',
       !!f.pins.length && pinText.count(f.pins.length)].filter(Boolean).join(' · ');
@@ -307,7 +312,7 @@ export function MobilePlanTools(props: Props) {
       </> : selected && <>
         <Text style={s.heading} selectable>{selected.label}</Text>
         <Text style={s.sub}>{description(selected)}</Text>
-        {!!(selected.reference || selected.candidate) && <Text style={s.warning}>{labels.caution}</Text>}
+        {!!(selected.reference || selected.candidate) && <Text style={s.warning}>{selected.candidate && !selected.polygon ? labels.pointOnly : labels.caution}</Text>}
         <Action title={copy.enlarge} icon="expand-outline" onPress={() => setMap(true)} />
         {!selected.candidate && <Action title={labels.ask} icon="sparkles-outline" disabled={!props.ask || tools.busy}
           onPress={() => props.ask?.(labels.ask + ' · ' + selected.label +
