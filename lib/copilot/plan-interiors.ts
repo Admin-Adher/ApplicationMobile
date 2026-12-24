@@ -1,7 +1,10 @@
+import { WaterSymbols } from './plan-water-symbol';
+import { visualSanitary } from './plan-bowl';
 import type { Interior, PlanAnalysis, Point } from './plan-intelligence';
 import { inside, type SheetPixels } from './plan-extract-raster';
 import { planFixtures, type Fixture, type Wall } from './plan-fixtures';
 import { additionalEnclosures } from './plan-proposals';
+import { repeatedShapes } from './plan-repeat';
 import { regionInputs } from './plan-region';
 import { contourScore } from './plan-region-weights';
 import { isTerrace } from './plan-terrace';
@@ -112,7 +115,8 @@ export function detectInteriors(view:View,ops:Operators|undefined,sheet:SheetPix
   const walls:Wall[]=[];
   // The operator stream may contain clipped forms and hidden layers.
   // Never place isolated hints over an empty patch of the rendered page.
-  const fixtures=ops?planFixtures(view,ops,walls).filter(f=>{
+  const water=new WaterSymbols();
+  const fixtures=ops?planFixtures(view,ops,walls,water).filter(f=>{
     const {width,height,pixels}=sheet;
     const cx=Math.round(f.x*width/100),cy=Math.round(f.y*height/100);
     const r=Math.max(2,Math.ceil(f.size*.65*width/100));
@@ -142,6 +146,24 @@ export function detectInteriors(view:View,ops:Operators|undefined,sheet:SheetPix
     return [...primary,...more].slice(0,100);
   };
   const existing=previous();
+  // A symbol suggests a use for an already bounded space. Never use it to
+  // create a footprint or override a vector fixture or a manual example.
+  const checked=new Map<Point[],boolean>();
+  function enrich(r:Interior){
+    const poly=r.polygon;
+    if(!poly||r.terrace||(r.clue!=='door'&&r.clue!=='closed'))return;
+    if(r.clue==='door'){
+      const entries=fixtures.filter(f=>f.kind==='door'&&onBoundary(f,poly,aspect));
+      if(entries.length===1&&water.wetCompartment(poly,entries[0],fixtures,aspect,sheet)){
+        r.wet=true;
+        return;
+      }
+    }
+    if(!checked.has(poly)&&checked.size<120){
+      checked.set(poly,!fixtures.some(f=>f.kind!=='door'&&inside(f,poly))&&visualSanitary(sheet,poly));
+    }
+    if(checked.get(poly))r.sanitary=true;
+  }
   // Preserve the usual ordering, including point-only hints. No inference
   // is a detected room. The review layer resolves overlap and rejections.
   try {
@@ -149,10 +171,11 @@ export function detectInteriors(view:View,ops:Operators|undefined,sheet:SheetPix
       if(r.clue==='closed'&&r.polygon&&isTerrace(r.polygon,fixtures,aspect))r.terrace=true;
     }
     const pool=additionalEnclosures(sheet);
-    const ranked=pool.map(t=>{
+    const scored=pool.map(t=>{
       const x=regionInputs(sheet,t,pool,fixtures);
-      return {poly:t.poly,score:x?contourScore(x):0};
-    }).filter(t=>t.score>=.8).sort((a,b)=>b.score-a.score);
+      return {...t,q:x?contourScore(x):0};
+    });
+    const ranked=scored.filter(t=>t.q>=.8).sort((a,b)=>b.q-a.q);
     const result=existing.slice();
     for(const {poly} of ranked){
       const r=classifyInteriors([poly],fixtures,aspect).find(r=>r.polygon);
@@ -163,6 +186,23 @@ export function detectInteriors(view:View,ops:Operators|undefined,sheet:SheetPix
       }
       result.push({...r,supplement:true});
       if(result.length>=existing.length+48)break;
+    }
+    // A mirrored or translated unit may rescue a partition that failed
+    // segmentation. Keep the first pass and all earlier suggestions first.
+    try {
+      for(const {poly} of repeatedShapes(sheet,scored,lines)){
+        const r=classifyInteriors([poly],fixtures,aspect).find(r=>r.polygon);
+        if(!r)continue;
+        if(r.clue==='closed'&&isTerrace(poly,fixtures,aspect))r.terrace=true;
+        result.push({...r,supplement:true});
+      }
+    } catch {
+      // The repeat pass is optional. Preserve successful base analysis.
+    }
+    try {
+      for(const r of result)enrich(r);
+    } catch {
+      // Keep geometry and all vector observations if the optional pass fails.
     }
     return result;
   } catch {

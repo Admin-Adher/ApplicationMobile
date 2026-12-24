@@ -20,6 +20,8 @@ export type Interior = Point & {
   polygon?:Point[];
   supplement?:true;
   terrace?:true;
+  wet?:true;
+  sanitary?:true;
   clue:'bed'|'beds'|'bath'|'wc'|'wash'|'annex'|'lobby'|'door'|'closed';
 };
 export type PlanAnalysis = {
@@ -324,6 +326,8 @@ const interiorTerms = {
   annex:['Annexe des sanitaires','Adjoining sanitary space','Anexo de los sanitarios'],
   lobby:['Dégagement · Plusieurs portes','Passage · Multiple doors','Distribuidor · Varias puertas'],
   door:['Espace avec porte','Area with door','Espacio con puerta'],
+  sanitary:['Sanitaires · Cuvette probable','Restroom · Possible toilet','Sanitario · Posible inodoro'],
+  wet:['Espace d’eau · Évacuation probable','Wet area · Possible drain','Zona húmeda · Posible desagüe'],
   terrace:['Terrasse ou balcon','Terrace or balcony','Terraza o balcón'],
   closed:['Espace à nommer','Unnamed space','Espacio sin nombre'],
 };
@@ -368,7 +372,9 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
     const id=zoneId(polygon??[area]);
     if(seen.has(id))continue;
     const learned=polygon&&recognizeRoom(analysis,polygon,memory.examples,clue);
-    const term=area.terrace&&clue==='closed'&&polygon?'terrace':clue;
+    const term=area.terrace&&clue==='closed'&&polygon?'terrace'
+      :area.wet&&clue==='door'&&polygon?'wet'
+      :area.sanitary&&polygon&&(clue==='closed'||clue==='door')?'sanitary':clue;
     const inferred=!!learned || (term!=='door' && term!=='closed');
     const label=learned?learnedName(learned,lang):interiorTerms[term][locale];
     const f:LocatedFeature={id,x,y,label,polygon,kind:'room',candidate:true,
