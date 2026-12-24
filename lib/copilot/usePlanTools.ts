@@ -1,4 +1,4 @@
-import { type LocatedFeature, locateWithPins, suggestZones, mergeFeatures, type PlanAnalysis, type PlanMemory, type PlanScope, type PlanTools, type MemoryRequest, type PlanReview } from './plan-intelligence';
+import { type LocatedFeature, withLocalAreas, locateWithPins, suggestZones, mergeFeatures, type PlanAnalysis, type PlanMemory, type PlanScope, type PlanTools, type MemoryRequest, type PlanReview } from './plan-intelligence';
 import type { PlanPin } from './contracts';
 
 // Next and Expo use separate installations. Accept the active renderer
@@ -45,6 +45,7 @@ export function usePlanTools(scope:PlanScope|undefined, analysis:PlanAnalysis|un
     [analysis,memory,pins,scope?.page]);
   const suggestions=useMemo(()=>analysis&&memory&&scope?suggestZones(analysis,memory,features,
     pins.filter(p=>(p.page??1)===scope.page),scope.lang):[],[analysis,memory,features,pins,scope]);
+  const reviewRows=useMemo(()=>withLocalAreas(pinRooms,suggestions),[pinRooms,suggestions]);
   const bindPin=async(pin:PlanPin,room?:LocatedFeature)=>{
     const {id,number,x,y}=pin;
     const row=pinRooms.find(r=>r.pin.id===id&&r.pin.number===number&&r.pin.x===x&&r.pin.y===y);
@@ -52,6 +53,6 @@ export function usePlanTools(scope:PlanScope|undefined, analysis:PlanAnalysis|un
     return save({action:room?'link':'unlink',pin:{id,number,x,y},
       feature:{id:room?.id??'unlink',label:'pin',kind:'label',x,y}});
   };
-  return {features,suggestions,pinRooms:memory?pinRooms:[],bindPin,save,reload,ready:!!memory,busy:!!current?.busy,error:current?.error,
+  return {features,suggestions,pinRooms:memory?reviewRows:[],bindPin,save,reload,ready:!!memory,busy:!!current?.busy,error:current?.error,
     canUndo:!!memory?.revisions.length,calibrated:!!memory?.metersPerWidth};
 }

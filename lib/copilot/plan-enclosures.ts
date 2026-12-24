@@ -1,0 +1,314 @@
+import type { Point } from './plan-intelligence';
+import type { Fixture, Wall } from './plan-fixtures';
+import { contour, crosses, inside, type SheetPixels } from './plan-extract-raster';
+
+type View = {width:number;height:number;transform:number[]};
+
+function directions(lines:Wall[]){
+ const count=new Map<number,number>();
+ for(const {a,b} of lines){
+   const angle=Math.atan2(b.y-a.y,b.x-a.x)*180/Math.PI;
+   const bin=Math.round((angle-90*Math.round(angle/90))*4);
+   const length=Math.hypot(b.x-a.x,b.y-a.y);
+   if(Math.abs(bin)<4||length<.5)continue;
+   count.set(bin,(count.get(bin)||0)+Math.min(length,8));
+ }
+ const axes=[0];
+ for(const [bin,n]of [...count].sort((a,b)=>b[1]-a[1])){
+   if(n<50||axes.length>=3)break;
+   const rad=bin*Math.PI/720;
+   if(axes.every(r=>Math.abs(r-rad)>.03))axes.push(rad);
+ }
+ return axes;
+}
+
+// Coherent wall edges make peaks in a projection profile. Sample both
+// directions, so a sheet with no text, arcs or vectors can still be aligned.
+// The score is the sum of squared bin populations, updated incrementally.
+function scanAxes(gray:Uint8Array,w:number,h:number) {
+  const x:number[]=[],y:number[]=[];
+  const step=Math.max(2,Math.round(Math.max(w,h)/250));
+  for(let j=0;j<h;j+=step)for(let i=1;i<w;i++){
+    const k=j*w+i;
+    if(gray[k-1]>190 && gray[k]<120){x.push(i);y.push(j);}
+    if(x.length>14000)return [0];
+  }
+  for(let i=0;i<w;i+=step)for(let j=1;j<h;j++){
+    const k=j*w+i;
+    if(gray[k-w]>190 && gray[k]<120){x.push(-j);y.push(i);}
+    if(x.length>14000)return [0];
+  }
+  const axes=[0];
+  if(x.length<90)return axes;
+  const bins=new Uint16Array(2*(w+h)+1),scores:number[]=[];
+  for(let b=-180;b<=180;b++) {
+    const u=Math.cos(b*Math.PI/720),v=Math.sin(b*Math.PI/720);
+    let score=0; bins.fill(0);
+    for(let i=0;i<x.length;i++){
+      const index=Math.round(u*x[i]+v*y[i])+w+h;
+      score+=1+2*bins[index]++;
+    }
+    scores.push(score);
+  }
+  const peaks:number[]=[];
+  for(let i=7;i+7<scores.length;i++) {
+    if(Math.abs(i-180)<5 || scores[i]<scores[i-1] || scores[i]<scores[i+1])continue;
+    if(scores[i]>.58*(scores[i-7]+scores[i+7]) && scores[i]>2.5*x.length)peaks.push(i);
+  }
+  for(const i of peaks.sort((a,b)=>scores[b]-scores[a])){
+    const rad=(i-180)*Math.PI/720;
+    if(axes.every(r=>Math.abs(r-rad)>.03))axes.push(rad);
+    if(axes.length===3)break;
+  }
+  return axes;
+}
+
+function frame(input:Uint8Array,w:number,h:number,rad:number,vector:boolean) {
+  const u=Math.cos(rad),v=Math.sin(rad),x0=w/2-u*w/2+v*h/2,y0=h/2-v*w/2-u*h/2;
+  const gray=rad&&!vector?new Uint8Array(w*h):input;
+  if(rad&&!vector)for(let j=0;j<h;j++) {
+    let x=x0+(u-v)/2-v*j, y=y0+(u+v)/2+u*j;
+    for(let i=0;i<w;i++,x+=u,y+=v) {
+      gray[j*w+i]=x>=0 && y>=0 && x<w && y<h?input[(y|0)*w+(x|0)]:255;
+    }
+  }
+
+  const project=(p:Point)=>{
+    const x=p.x*w/100,y=p.y*h/100;
+    return {x:Math.round((x0+u*x-v*y)*100000/w)/1000,y:Math.round((y0+v*x+u*y)*100000/h)/1000};
+  };
+  const align=(p:Point)=>{
+    const x=p.x*w/100-x0,y=p.y*h/100-y0;
+    return {x:u*x+v*y,y:-v*x+u*y};
+  };
+  return {gray,align,project};
+}
+
+function walls(sheet:SheetPixels,gray:Uint8Array,fixtures:Fixture[],align:(p:Point)=>Point,vector:boolean){
+  const {width:w,height:h}=sheet,extent=Math.max(w,h);
+  const mask=new Uint8Array(w*h);
+  const stroke=Math.max(6,Math.round(extent*.005)),width=Math.max(4,Math.round(extent*.004));
+  const gap=Math.max(3,Math.round(extent*.013));
+  function runs(rows:number,cols:number,dy:number,dx:number) {
+    const end=new Int32Array(cols),len=new Int32Array(cols),last=new Int32Array(rows);
+    for(let row=0;row<rows;row++){
+      const offset=row*dy;
+      let start=0,n=0;
+      for(let col=0;col<=cols;col++){
+        if(col<cols && gray[offset+col*dx]<205)continue;
+        if(col-start>=stroke){end[n]=col;len[n++]=col-start;}
+        start=col+1;
+      }
+      for(let j=0;j<n;j++){
+        const right=end[j],left=right-len[j];
+        let strong=0;
+        for(let i=left;i<right;i++){
+          const k=offset+i*dx;
+          if(gray[k]<145 && ((row>0&&gray[k-dy]<170)||(row+1<rows&&gray[k+dy]<170)))strong++;
+        }
+        let supported=strong>=len[j]*.5 || (vector && gray[offset+((left+right)>>1)*dx]<100);
+        if(!supported)for(let d=-Math.min(width,row);d<=Math.min(width,rows-1-row);d++){
+          if(Math.abs(d)<2)continue;
+          let count=0;
+          for(let i=left;i<right;i++)if(gray[offset+i*dx+d*dy]<198)count++;
+          if(count>=len[j]*.56){supported=true;break;}
+        }
+        if(!supported)continue;
+        const previous=last[row];
+        const from=previous && left-previous<=gap?previous:Math.max(0,left-1);
+        for(let i=from;i<Math.min(cols,right+1);i++)mask[offset+i*dx]=1;
+        last[row]=right;
+      }
+    }
+  }
+  runs(h,w,w,1);
+  runs(w,h,1,w);
+  for(const {hinge,edge} of fixtures){
+    if(!hinge||!edge)continue;
+    const a=align(hinge),b=align(edge);
+    const dx=Math.abs(a.x-b.x),dy=Math.abs(a.y-b.y);
+    if(Math.min(dx,dy)>1.5 || Math.max(dx,dy)>extent*.1)continue;
+    for(let y=Math.max(0,Math.floor(Math.min(a.y,b.y))-2);y<Math.min(h,Math.ceil(Math.max(a.y,b.y))+2);y++){
+      for(let x=Math.max(0,Math.floor(Math.min(a.x,b.x))-2);x<Math.min(w,Math.ceil(Math.max(a.x,b.x))+2);x++)mask[y*w+x]=1;
+    }
+  }
+  return mask;
+}
+
+// Record horizontal spans rather than individual pixels. Discard open
+// regions and stop tracing on budget exhaustion; never box a partial fill.
+function fillSpans(mask:Uint8Array,w:number,seed:number,runs:Int32Array) {
+  let first=seed,n=0,area=0,closed=true,x0=w,x1=0,y0=mask.length,y1=0;
+  const span=(k:number)=>{
+    const row=k-k%w;
+    let left=k,right=k+1;
+    while(left>row && !mask[left-1])left--;
+    while(right<row+w && !mask[right])right++;
+    mask.fill(2,left,right);
+    runs[n++]=left;runs[n++]=right;
+    area+=right-left;
+    first=Math.min(first,left);
+    x0=Math.min(x0,left-row);x1=Math.max(x1,right-row);
+    y0=Math.min(y0,row);y1=Math.max(y1,row);
+    if(left===row||right===row+w||!row||row+w===mask.length)closed=false;
+    return right;
+  }
+  span(seed);
+  for(let i=0;i<n;i+=2){
+    for(let d=-w;d<=w;d+=2*w){
+      let k=runs[i]+d;
+      const end=runs[i+1]+d;
+      if(k<0||end>mask.length)continue;
+      while(k<end){
+        if(!mask[k]){
+          if(n>=runs.length)return {closed:false,n,first,area,a:0,b:0};
+          k=span(k);
+        }else{
+          if(mask[k]===3)closed=false;
+          k++;
+        }
+      }
+    }
+  }
+  return {first,n,closed,area,a:x1-x0,b:(y1-y0)/w+1};
+}
+
+
+// Require actual ink along the perimeter. Hidden CAD layers or clipped
+// paths may contribute vectors but cannot supply an outline on their own.
+// Without an interior clue, also require independent wall faces on all sides.
+function evidence(sheet:SheetPixels,gray:Uint8Array,project:(p:Point)=>Point,
+    poly:Point[],zone:Point[],fixtures:Fixture[],lines:[number,number,string][],area:number) {
+  const {width:w,height:h,pixels}=sheet,reach=Math.max(4,Math.round(Math.max(w,h)*.004));
+  const minX=Math.min(...zone.map(p=>p.x)),maxX=Math.max(...zone.map(p=>p.x));
+  const minY=Math.min(...zone.map(p=>p.y)),maxY=Math.max(...zone.map(p=>p.y));
+  let letters=0,count=0;
+  for(const [x,y,text] of lines){
+    if(x<minX||x>maxX||y<minY||y>maxY||!inside({x,y},zone))continue;
+    if(/^(?:LEGEND|LEYENDA|LÉGENDE|NOTES?|NOTAS?|REVISION|DESSIN|ÉCHELLE|ESCALA|DATE|PROJECT|PROYECTO|DRAWING|TITRE)\b/i.test(text) ||
+       (letters+=text.length)>90 || ++count>10)return;
+  }
+  const clue=fixtures.some(f=>f.kind==='door'?zone.some((p,i)=>{
+    const q=zone[(i+1)%zone.length],dx=(q.x-p.x)*w/100,dy=(q.y-p.y)*h/100;
+    const x=(f.x-p.x)*w/100,y=(f.y-p.y)*h/100;
+    const a=Math.max(0,Math.min(1,(x*dx+y*dy)/(dx*dx+dy*dy)));
+    return Math.hypot(x-a*dx,y-a*dy)<=reach;
+  }):inside(f,zone));
+  if(!clue && (area>w*h*.07||area<w*h*.0011||minX<2||maxX>98||minY<2||maxY>98))return;
+  let length=0,painted=0,paired=0,doubleSides=0,samples=0,visible=0;
+  for(let i=0;i<poly.length;i++) {
+    const a=poly[i],b=poly[(i+1)%poly.length];
+    const x0=a.x*w/100,y0=a.y*h/100;
+    const dx=Math.round((b.x-a.x)*w/100),dy=Math.round((b.y-a.y)*h/100);
+    const l=Math.abs(dx)+Math.abs(dy);
+    const u=Math.sign(dx),v=Math.sign(dy),d=v-u*w;
+    if(!l)return;
+    let double=0;
+    for(let j=0;j<l;j++){
+      const x=Math.floor(x0+(j+.5)*u+v*.5),y=Math.floor(y0+(j+.5)*v-u*.5);
+      const offset=x+y*w;
+      let first=-1,last=-1;
+      for(let t=0;t<=reach;t++){
+        if(gray[offset+t*d]<205){
+          if(first===-1)first=t;
+          last=t;
+        }
+      }
+      length++;
+      if(first>=0&&first<=2){
+        painted++;
+        if(last-first>=2){paired++;double++;}
+      }
+      if(j%4!==0)continue;
+      samples++;
+      const p=project({x:x*100/w,y:y*100/h}),at=Math.round(p.y*h/100)*w+Math.round(p.x*w/100);
+      for(let r=-1;r<=1;r++){
+        let ink=false;
+        for(let c=-1;c<=1;c++){
+          const pixel=pixels[at+r*w+c];
+          if(pixel!==undefined && (pixel&255)+((pixel>>>8)&255)+((pixel>>>16)&255)<645)ink=true;
+        }
+        if(ink){visible++;break;}
+      }
+    }
+    if(l>=reach && double>l*.4)doubleSides|=1<<(u>0?0:v>0?1:u<0?2:3);
+  }
+  if(visible<samples*.62 || painted<length*.70)return;
+  if(clue)return 2;
+  if(doubleSides===15 && paired>=length*.85)return 1;
+}
+
+
+// Run locally on the displayed raster. A vector path only votes for a
+// wall if it is heavy or paired. Scans use the same test on dark runs.
+// Raster components are bounded, traced and reprojected, never replaced
+// with their bounding rectangles. No drawing or measurements are changed.
+export function roomEnclosures(sheet:SheetPixels,view:View,segments:Wall[],
+    lines:[number,number,string][],fixtures:Fixture[]=[]):Point[][]{
+  const {width:w,height:h,pixels}=sheet,extent=Math.max(w,h);
+  if(!Number.isInteger(w)||!Number.isInteger(h)||Math.min(w,h)<32 ||
+      w*h>4_000_000||extent>8192||pixels.length!==w*h||
+      !(view.width>0&&view.height>0)||segments.length>20000||
+      fixtures.length>512||lines.length>3500)return [];
+  const queue=new Int32Array(65536),input=new Uint8Array(w*h);
+  const vector=segments.length>=12 && segments.length<20000;
+  if(!vector)for(let i=0;i<input.length;i++){
+    const px=pixels[i];
+    input[i]=((px&255)+((px>>>8)&255)+((px>>>16)&255))/3;
+  }
+  // Allow tight clearances only around detected sanitary fixtures.
+  const sanitary=fixtures.filter(f=>f.kind==='wc' || f.kind==='bath');
+  const step=Math.max(3,Math.round(extent*.008));
+  const zones:{zone:Point[];score:number;x:number;y:number;a:number;b:number}[]=[];
+  const axes=vector?directions(segments.filter(t=>t.weight>.03)):scanAxes(input,w,h);
+  let budget=400;
+  for(const rad of axes){
+    const {gray,align,project}=frame(input,w,h,rad,vector);
+    if(vector){
+      gray.fill(255);
+      for(const {a,b,weight} of segments){
+        const p=align({x:a.x,y:a.y*view.width/view.height}),q=align({x:b.x,y:b.y*view.width/view.height});
+        const dx=Math.abs(p.x-q.x),dy=Math.abs(p.y-q.y);
+        if(Math.min(dx,dy)>1.3||Math.max(dx,dy)<3)continue;
+        const value=weight>.03?60:180;
+        if(dx>dy){
+          const j=Math.floor((p.y+q.y)/2);
+          if(!(j>=0&&j<h))continue;
+          for(let i=Math.max(0,Math.floor(Math.min(p.x,q.x)));i<Math.min(w,Math.ceil(Math.max(p.x,q.x)));i++)
+            gray[j*w+i]=Math.min(gray[j*w+i],value);
+        }else{
+          const i=Math.floor((p.x+q.x)/2);
+          if(!(i>=0&&i<w))continue;
+          for(let j=Math.max(0,Math.floor(Math.min(p.y,q.y)));j<Math.min(h,Math.ceil(Math.max(p.y,q.y)));j++)
+            gray[j*w+i]=Math.min(gray[j*w+i],value);
+        }
+      }
+    }
+    const mask=walls(sheet,gray,fixtures,align,vector);
+    for(let y=step;y<h;y+=step)for(let x=step;x<w;x+=step){
+      const seed=y*w+x;
+      if(mask[seed]!==0)continue;
+      const {first,n,closed,a,b,area}=fillSpans(mask,w,seed,queue);
+      const compact=area<w*h*.0005 || Math.min(a,b)<=step*1.35;
+      if(closed && area<w*h*.2 && area>=w*h*.00012 && (!compact || sanitary.length) && area>=a*b*.62 &&
+         Math.min(a,b)>Math.max(step*.75,Math.max(a,b)*.2)){
+        if(--budget<0)return [];
+        const poly=contour(sheet,mask,first);
+        if(poly && poly.length<=32 && !crosses(poly,poly)){
+          const zone=poly.map(project);
+          if((!compact || sanitary.some(f=>area>1.5*(f.size*w/100)**2 && inside(f,zone))) && zone.every(p=>p.x>0&&p.x<100&&p.y>0&&p.y<100)){
+            const score=evidence(sheet,gray,project,poly,zone,fixtures,lines,area);
+            if(score)zones.push({zone,score,x:first%w,y:Math.floor(first/w),a,b});
+          }
+        }
+      }
+      for(let i=0;i<n;i+=2)mask.fill(3,queue[i],queue[i+1]);
+    }
+  }
+  // Suppress repeated adjacent cells in schedules and legends.
+  return zones.filter(r=>r.score===2 || zones.filter(t=>t.score===1 &&
+    Math.abs(t.a-r.a)<4 && Math.abs(t.b-r.b)<4 &&
+    ((Math.abs(t.x-r.x)<4 && Math.abs(t.y-r.y)<r.b*2.7) ||
+     (Math.abs(t.y-r.y)<4 && Math.abs(t.x-r.x)<r.a*2.7))).length<3)
+    .sort((a,b)=>b.score-a.score).slice(0,100).map(t=>t.zone);
+}

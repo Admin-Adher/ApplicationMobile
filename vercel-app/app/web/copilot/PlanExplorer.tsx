@@ -40,6 +40,10 @@ export function planLabels(lang:Lang) {
       'No hay estancias cercanas con contorno. Verifica o nombra una zona en los elementos del plano.'),
     viewOnly:l('Consultation uniquement pour cette réserve.','This issue is read-only.','Esta incidencia es de solo lectura.'),
     zone: l('Zone à vérifier', 'Area to check', 'Zona por verificar'),
+    inferredUse: l('Usage supposé', 'Inferred use', 'Uso supuesto'),
+    pointOnly: l('Équipement repéré. Les limites de la pièce restent à tracer.',
+      'Fixture located. The room still needs an outline.',
+      'Equipamiento localizado. Falta trazar los límites de la estancia.'),
     nameZone: l('Nommer la zone', 'Name this area', 'Nombrar la zona'),
     axis: l('Axe', 'Grid line', 'Eje'),
     axes: l('Axes', 'Grid lines', 'Ejes'),
@@ -154,7 +158,7 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
   const [saved,setSaved] = useState(false);
   const features = [...tools.features,...(tools.suggestions ?? [])];
   const group = (f:typeof features[number]) => f.candidate ? 'zone' : f.axis ? 'axis' : f.kind;
-  const typeName = (f:typeof features[number]) => f.candidate ? words.zone : f.axis ? words.axis : featureName(f.kind,lang);
+  const typeName = (f:typeof features[number]) => f.candidate ? (f.inferred ? words.inferredUse : words.zone) : f.axis ? words.axis : featureName(f.kind,lang);
   const selected = features.find(item => item.id === target?.id);
   const needle = searchText(query);
   const matches = features.filter(item => (!kind || group(item) === kind) && (!needle || matchesPlanFeature(item,lang,needle)))
@@ -163,6 +167,7 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
   const save = async (action:ReviewAction,value:PlanFeature) => {
     setSaved(false);
     if (!await tools.save({action,feature:reviewFeature(value)})) return;
+    if (action==='add' || action==='correct') { setQuery(''); setKind(''); }
     edit();
     show(action === 'reject' || action === 'undo' ? undefined : value);
     setSaved(true);
@@ -180,7 +185,7 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
       <h3>{selected.label}</h3>
       {roomTranslation(selected,lang) && <strong>{roomTranslation(selected,lang)}</strong>}
       {selected.reference && !selected.candidate && <strong>{words.projected} {selected.reference}</strong>}
-      {(selected.reference || selected.candidate) && <small>{words.outline}</small>}
+      {(selected.reference || selected.candidate) && <small>{selected.candidate && !selected.polygon ? words.pointOnly : words.outline}</small>}
       {selected.room && <p>{featureName('room',lang)} · {selected.room}</p>}
       {!selected.reference && !selected.candidate && selected.polygon?.length && (selected.kind === 'network' || selected.kind === 'room') ?
         <small>{!tools.calibrated ? words.missingScale :
@@ -234,6 +239,7 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
       disabled={tools.busy} onClick={() => {setSaved(false);show(item);}}>
       <span>{item.confirmed && '✓ '}{item.label}
         <small>{[typeName(item),roomTranslation(item,lang),item.reference && !item.candidate && words.projected+' '+item.reference,item.room,item.pins.length && labels.count(item.pins.length),
+          item.candidate && !item.reference && 'x '+Math.round(item.x)+' % · y '+Math.round(item.y)+' %',
           item.kind === 'symbol' && Math.round(item.x)+' %, '+Math.round(item.y)+' %'].filter(Boolean).join(' · ')}</small>
       </span>›</button>)}
   </section>;
