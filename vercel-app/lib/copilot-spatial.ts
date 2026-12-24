@@ -1,3 +1,4 @@
+import { technicalSelection } from '../../lib/copilot/plan-technical-labels';
 import type { Input,Result,PlanPin } from '../../lib/copilot/contracts';
 import { sectorSummary,locateWithPins,roomTranslation,type PinRoom,type PlanMemory,type Point,type PlanFeature } from '../../lib/copilot/plan-intelligence';
 import { fold,terms,relevance } from '../../lib/copilot/retrieval';
@@ -98,6 +99,7 @@ export function spatial(input:Input,memory:PlanMemory,pins:PlanPin[]){
       +(has(q,key.replace(/ [a-z]?\d+([ ]\d+)?$/,''))?2:0);
     const top=Math.max(...focused.map(rank));
     targets=focused.filter(t=>rank(t)===top).map(c=>c.f);
+    if(!subject)targets=technicalSelection(input.question||"",items)??targets;
     if(refs.size && targets.length && targets.every(f=>f.reference && !refs.has(roomId(fold(f.label))||'')))targets=[];
     if(targets.length>1 && /\b(sous|below|debajo)\b/.test(q)){
       const anchors=choices.filter(c=>c.f.kind==='room'&&has(q,c.key));

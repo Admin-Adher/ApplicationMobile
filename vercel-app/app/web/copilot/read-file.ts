@@ -188,10 +188,24 @@ async function readBlob(file: Blob, options: {
             // Release the render cache before requesting their paths.
             p.cleanup();
             signal?.throwIfAborted();
-            const ops = await p.getOperatorList({annotationMode:0}).catch(()=>undefined);
+            const [ops,layerNames]=await Promise.all([
+              p.getOperatorList({annotationMode:0}).catch(()=>undefined),
+              (async()=>{
+                try {
+                  const config=await pdf.getOptionalContentConfig();
+                  const names:Record<string,string>=Object.create(null);
+                  let count=0;
+                  for(const [id,group] of config){
+                    if(++count>8192)return;
+                    if(group?.visible && typeof group.name==='string' && group.name.length<=512)names[id]=group.name;
+                  }
+                  return count?names:undefined;
+                } catch { return undefined; }
+              })(),
+            ]);
             signal?.throwIfAborted();
             try {
-              analysis = extractPlan(base, items, ops, sheet);
+              analysis = extractPlan(base, items, ops, sheet, layerNames);
             } catch {
               analysis = extractPlan(base, items);
             }

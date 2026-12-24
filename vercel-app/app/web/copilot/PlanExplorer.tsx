@@ -1,5 +1,6 @@
 'use client';
 
+import { technicalHint } from '../../../../lib/copilot/plan-technical-network';
 import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Choice, Lang, PlanPin, Result } from '../../../../lib/copilot/contracts';
 import { sectorSummary, comparePlans, featureName, matchesPlanFeature, roomTranslation, type FeatureKind, type LocatedFeature, type MemoryRequest, type PinRoom, type PlanFeature,
@@ -256,6 +257,7 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
         <small>{typeName(selected)}{!selected.learned && canReview && ' · '+(selected.confirmed ? '✓ '+words.confirmed : selected.reference || selected.candidate ? words.review : words.detected)}</small>
       </div>
       <h3>{selected.label}</h3>
+      {technicalHint(selected,lang) && <small>{technicalHint(selected,lang)}</small>}
       {pair && <>
         <div className={styles.actions} role="group" aria-label={words.axis+' '+selected.label}>
           <button type="button" aria-pressed={axisEnd===undefined} onClick={()=>focusAxis()}>{words.wholeAxis}</button>

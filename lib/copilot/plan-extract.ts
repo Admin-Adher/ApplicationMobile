@@ -1,3 +1,7 @@
+import { technicalLayerData } from './plan-technical-layers';
+import { technicalRuns, addTechnicalFeatures } from './plan-technical-network';
+import { fitTechnicalRoutes } from './plan-technical-routes';
+import { additionalTechnicalTags } from './plan-technical-labels';
 import { isFineLineFragment } from './plan-fine-lines';
 import { refineTerraces } from './plan-terrace';
 import { axisStartSegments, extraAxes, primeAxis, rejectIsolatedRow, type AxisBubble } from './plan-axis-support';
@@ -306,7 +310,7 @@ function roomLeader(rows:Label[],leaders:Leader[]) {
   return target;
 }
 
-export function extractPlan(view:View, items:TextItem[], operators?:Operators, raster?:SheetPixels): PlanAnalysis {
+export function extractPlan(view:View, items:TextItem[], operators?:Operators, raster?:SheetPixels, layerNames?:Record<string,string>): PlanAnalysis {
   const {width,height}=view;
   const lines:Line[]=[], features:PlanFeature[]=[], labels:Label[]=[];
   let lineBytes=2, partial=!operators;
@@ -404,6 +408,11 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
     else if (/^(?:NOTES?|NOTAS?|LEYENDA|LEGEND|LEGENDE)(?:\s|$)/.test(text)) add('note',p.text,p);
   }
   if (raster && anchors.length) traceFeatures(raster,anchors);
+  additionalTechnicalTags(labels,add);
+  if (operators && raster && features.some(f=>f.kind==='network')){
+    try { fitTechnicalRoutes(view,operators,raster,features); }
+    catch { /* Retain the printed labels if the path stream is incomplete. */ }
+  }
   if (raster && anchors.length) refineTerraces(raster,features);
   const result:PlanAnalysis={width,height,lines,features};
   const outlines:NonNullable<PlanAnalysis['codedOutlines']>=[];
@@ -545,6 +554,17 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
       result.zones??=[];
       (result.codedOutlines??=[]).push(outline);
     }
+  }
+  // Named service layers are optional. Never displace existing anchors,
+  // verified geometry or review hints to fit a dense set of symbols.
+  if(operators&&layerNames){
+    try {
+      const {equipment,strokes}=technicalLayerData(view,operators,layerNames,raster);
+      if(equipment.length||strokes.length){
+        const runs=technicalRuns(view,strokes);
+        if(addTechnicalFeatures(features,[...runs,...equipment],219900-bytes(result)))result.partial=true;
+      }
+    } catch { /* Keep ordinary extraction on unsupported PDF operators. */ }
   }
   return result;
 }
