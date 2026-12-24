@@ -18,6 +18,15 @@ describe('Printed technical annotations',()=>{
       expect(tag(text),text).toBeUndefined();
     expect(tag('Bathroom 11')).toMatchObject({kind:'room'});
   });
+  it('keeps compact architectural AC codes searchable without assuming air conditioning',()=>{
+    const read=(other:string)=>extractPlan(view,[label('AC24',20,30),label(other,280,300)]).features[0];
+    const raw=read('PLANTA DE MOBILIARIO');
+    expect(raw).toMatchObject({kind:'label',label:'AC24'});
+    expect(read('COORDINAR EQUIPO DE AIRE ACONDICIONADO').kind).toBe('label');
+    for(const text of ['FCU-6','HVAC - FLOOR 2','300x150 SA'])
+      expect(read(text)).toMatchObject({id:raw.id,kind:'equipment',label:'AC24'});
+    expect(tag('ACU-3')).toMatchObject({kind:'equipment'});
+  });
   it('suppresses technical schedule rows, duplicates, clipped tags and cross-row joins',()=>{
     const split=[label('A-100',10,170,24),label('⌀',35,170,6),label('-80',41,170,14)];
     const base=[label('LEGEND',30,100),label('PUMP-4',25,125),label('CCTV-7',700,700),label('CCTV-7',700,700)];
@@ -27,6 +36,18 @@ describe('Printed technical annotations',()=>{
     const items=extractPlan(view,[...context,...split,...split,label('AP 300x300',500,230),label('ACCESS PANEL',500,330)]).features;
     expect(items.filter(f=>f.kind==='equipment').map(f=>f.label)).toEqual(['ACCESS PANEL','A-100⌀-80','AP 300x300']);
     expect(extractPlan(view,[...context,...split.slice(0,2),label('-80',41,210)]).features).toHaveLength(2);
+  });
+  it('matches legend descriptions without losing subtypes or inventing a unique item',()=>{
+    const entries=['Luminaire','Luminaire suspendu','Capteur de présence','Grille de reprise CVC',
+      'Détecteur de fumée ou alarme incendie','AP 300x300','Trappe de visite','900x600 ACCESS PANEL']
+      .map(label=>({kind:'equipment',label}));
+    const find=(text:string)=>technicalSelection(text,entries);
+    expect(find('Luminaires')).toEqual(entries.slice(0,2));
+    expect(find('Luminaires suspendus')).toEqual([entries[1]]);
+    expect(find('sensores de ocupación')).toEqual([entries[2]]);
+    expect(find('return air grilles')).toEqual([entries[3]]);
+    for(const text of ['smoke detector','alarme incendie'])expect(find(text)).toEqual([entries[4]]);
+    expect(find('trappes de visite')).toEqual(entries.slice(5));
   });
   it('looks up exact dimensions, system and shaft numbers and retains ambiguity',()=>{
     const names=['400x200 SA','450x200 SA','400×200 RA','200Ø EA','DN 200 EU','200ø OA','200ø OA'];

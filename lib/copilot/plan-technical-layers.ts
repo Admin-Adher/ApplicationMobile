@@ -6,7 +6,7 @@ type Names=Record<string,string>;
 type Device=Point&{kind:'equipment';label:string};
 type Stroke={a:Point;b:Point;layer:string;label:string};
 type Layer={id:string;label:string;network:boolean};
-type Box={x:number;y:number;u:number;v:number;lines:number;arcs:number};
+type Box={x:number;y:number;u:number;v:number;lines:number;arcs:number;up:number;down:number};
 type Group={spec:Layer;boxes:Box[]};
 type Raster={width:number;height:number;pixels:Uint32Array};
 type State={m:number[];ink:boolean;opaque:boolean;clip:number[]};
@@ -54,7 +54,7 @@ function cluster(rows:Box[],pad:number){
       const b=groups[i];
       if(b.u+pad<a.x||b.x>a.u+pad||b.v+pad<a.y||b.y>a.v+pad)continue;
       a.x=Math.min(a.x,b.x);a.y=Math.min(a.y,b.y);a.u=Math.max(a.u,b.u);a.v=Math.max(a.v,b.v);
-      a.lines+=b.lines;a.arcs+=b.arcs;
+      a.lines+=b.lines;a.arcs+=b.arcs;a.up+=b.up;a.down+=b.down;
       groups.splice(i,1);
     }
     groups.push(a);
@@ -122,7 +122,47 @@ function smallerCopies(boxes:Box[],unit:number){
   return skip;
 }
 
-export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sheet?:Raster){
+type Line=[number,number,string];
+// Learn the key from the numbered legend on this page. CAD categories can
+// include the controls and access hatches of the equipment they serve.
+function legendHints(lines:Line[],view:View){
+  const codes=lines.filter(t=>/^\d{1,4}$/.test(t[2]));
+  const keys=new Map<string,Set<string>>();
+  const entries=[
+    ['panel',/\b(PANEL DE ACCESO|ACCESS PANEL|TRAPPE DE VISITE)\b/],
+    ['occupancy',/\b(SENSOR DE OCUPACION|OCCUPANCY SENSOR|CAPTEUR DE PRESENCE)\b/],
+    ['pendant',/\b(LUMINARIA COLGANTE|PENDANT LIGHT|LUMINAIRE SUSPENDU)\b/],
+    ['alarm',/\b(DETECTOR DE HUMO|SMOKE DETECTOR|DETECTEUR DE FUMEE)\b.*\b(ALARMA|ALARM|ALARME)\b/],
+    ['return',/\b(REJILLA DE RETORNO|RETURN AIR GRILLE|GRILLE DE REPRISE)\b/],
+  ] as const;
+  for(const [x,y,text] of lines){
+    const value=text.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+    const entry=entries.find(([,pattern])=>pattern.test(value));
+    if(!entry)continue;
+    const left=codes.filter(([u,v])=>x>u&&x-u<16&&Math.abs(v-y)<.15);
+    if(left.length!==1)continue;
+    const key=entry[0],set=keys.get(key)??new Set<string>();
+    set.add(left[0][2]);keys.set(key,set);
+  }
+  function nearby(key:string,p:Point,limit:number){
+    const refs=keys.get(key);
+    return refs?.size===1&&codes.some(([x,y,value])=>refs.has(value)&&
+      Math.hypot((p.x-x)*view.width,(p.y-y)*view.height)<limit*Math.max(view.width,view.height));
+  }
+  return (label:string,b:Box,p:Point)=>{
+    if(label==='Équipement CVC'&&b.up>=3&&b.down>=3&&!b.arcs&&keys.has('panel'))
+      return 'Trappe de visite';
+    if(label==='Luminaire'&&b.lines===0&&b.arcs===4&&nearby('occupancy',p,2.5))
+      return 'Capteur de présence';
+    if((label==='Luminaire'||label==='Équipement de plafond')&&b.lines>=20&&b.arcs>=8&&
+       Math.min(b.u-b.x,b.v-b.y)>.9*span(b)&&keys.has('pendant'))return 'Luminaire suspendu';
+    if(label==='Alarme incendie'&&nearby('alarm',p,6))return 'Détecteur de fumée ou alarme incendie';
+    if(label==='Diffuseur CVC'&&nearby('return',p,5))return 'Grille de reprise CVC';
+    return label;
+  };
+}
+
+export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sheet?:Raster,lines:Line[]=[]){
   const equipment:Device[]=[],strokes:Stroke[]=[];
   const result={equipment,strokes};
   const {width,height}=view,unit=Math.min(width,height);
@@ -173,7 +213,7 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
       if(op===0){
         save();
         a=point(path,i);i+=2;
-        b={x:a.x,u:a.x,y:a.y,v:a.y,lines:0,arcs:0};
+        b={x:a.x,u:a.x,y:a.y,v:a.y,lines:0,arcs:0,up:0,down:0};
         continue;
       }
       if(!a||!b||!(op===1||op===2||op===3))return;
@@ -183,6 +223,12 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
       for(let j=0;j<count;j++){
         const p=point(path,i);i+=2;
         b.x=Math.min(b.x,p.x);b.u=Math.max(b.u,p.x);b.y=Math.min(b.y,p.y);b.v=Math.max(b.v,p.y);
+        if(!spec.network&&op===1){
+          const dx=p.x-a.x,dy=p.y-a.y;
+          if(Math.min(Math.abs(dx),Math.abs(dy))>.45*Math.max(Math.abs(dx),Math.abs(dy))){
+            if(dx*dy>0)b.up++;else b.down++;
+          }
+        }
         if(spec.network&&op===1&&valid(a)&&valid(p)&&strokes.length<6000&&
           Math.hypot(a.x-p.x,a.y-p.y)>unit*.0004){
           strokes.push({a:pct(a),b:pct(p),label:spec.label,layer:spec.id});
@@ -232,6 +278,7 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
       }
     }
   }
+  const refine=legendHints(lines,view);
   for(const {spec,boxes}of layers.values()){
     const pad=unit*(spec.label==='Diffuseur CVC'?.0022:.0003);
     const candidates=cluster(boxes,pad).filter(b=>deviceLabel(b,spec.label,unit)&&visible(b));
@@ -239,7 +286,7 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
     for(const b of candidates){
       if(duplicates?.has(b))continue;
       const anchor=pct(middle(b));
-      const label=deviceLabel(b,spec.label,unit)!;
+      const label=refine(deviceLabel(b,spec.label,unit)!,b,anchor);
       if(anchor.x<1||anchor.y<1||anchor.x>99||anchor.y>99||equipment.length>=500)continue;
       if(!equipment.some(t=>t.label===label&&Math.hypot(t.x-anchor.x,t.y-anchor.y)<.06)){
         equipment.push({...anchor,kind:'equipment',label});
@@ -249,9 +296,9 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
   return result;
 }
 
-export function technicalLayers(view:View,ops?:Operators,layerNames?:Names,sheet?:Raster){
-  return technicalLayerData(view,ops,layerNames,sheet).equipment;
+export function technicalLayers(view:View,ops?:Operators,layerNames?:Names,sheet?:Raster,lines:Line[]=[]){
+  return technicalLayerData(view,ops,layerNames,sheet,lines).equipment;
 }
-export function technicalStrokes(view:View,ops?:Operators,layerNames?:Names,sheet?:Raster){
-  return technicalLayerData(view,ops,layerNames,sheet).strokes;
+export function technicalStrokes(view:View,ops?:Operators,layerNames?:Names,sheet?:Raster,lines:Line[]=[]){
+  return technicalLayerData(view,ops,layerNames,sheet,lines).strokes;
 }

@@ -69,3 +69,28 @@ describe('Visible PDF technical layers',()=>{
     expect(technicalLayers(view,copied(5),names)).toHaveLength(10);
   });
 });
+
+describe('Page-specific technical legend',()=>{
+  it('only treats a circle on a lighting layer as an occupancy sensor if the referenced key agrees',()=>{
+    const circle=path(0,100,100,2,100,99,101,98,102,98,2,103,98,104,99,104,100,
+      2,104,101,103,102,102,102,2,101,102,100,101,100,100);
+    const ops=stream(layer('4R'),circle);
+    const labels=(key:string,x=11)=>technicalLayers(view,ops,lamp,undefined,[
+      [82,88,'503'],[88,88,'SENSOR DE OCUPACIÓN'],[x,21,key],
+    ]).map(f=>f.label);
+    expect(labels('503')).toEqual(['Capteur de présence']);
+    expect(labels('502')).toEqual(['Luminaire']);
+    expect(labels('503',30)).toEqual(['Luminaire']);
+  });
+  it('keeps an ordinary mechanical box distinct from an access panel with dashed diagonals',()=>{
+    const panel=path(0,100,100,1,118,100,1,118,118,1,100,118,1,100,100);
+    const diagonals=[0,7,14].flatMap(i=>[
+      path(0,100+i,100+i,1,104+i,104+i),path(0,118-i,100+i,1,114-i,104+i),
+    ]);
+    const review=(hasLegend:boolean,extra:Instruction[])=>technicalLayers(view,stream(layer('x'),panel,...extra),
+      {x:'M-EQPT'},undefined,hasLegend?[[80,80,'21'],[85,80,'PANEL DE ACCESO']]:[]).map(f=>f.label);
+    expect(review(true,diagonals)).toEqual(['Trappe de visite']);
+    expect(review(true,[])).toEqual(['Équipement CVC']);
+    expect(review(false,diagonals)).toEqual(['Équipement CVC']);
+  });
+});

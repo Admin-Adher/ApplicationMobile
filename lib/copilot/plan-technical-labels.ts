@@ -68,22 +68,25 @@ function canonical(text:string){
 const aliases=[
  'gaz|gas','reseau vdi|data network|red de datos','chauffage|heating|calefaccion',
  'eau glacee|chilled water|agua helada','fluide frigorigene|refrigerant|refrigerante','air comprime|compressed air|aire comprimido',
- 'sprinkler|sprinklers|rociador|rociadores','alarme incendie|fire alarm|alarma de incendio',
+ 'sprinkler|sprinklers|rociador|rociadores','alarme incendie|alarmes incendie|fire alarm|fire alarms|alarma de incendio|alarmas de incendio',
  'luminaire|luminaires|light fixture|light fixtures|luminaria|luminarias',
- 'ventilateur de plafond|ceiling fan|ventilador de techo',
+ 'luminaire suspendu|luminaires suspendus|pendant light|pendant lights|luminaria colgante|luminarias colgantes',
+ 'capteur de presence|capteurs de presence|detecteur de presence|detecteurs de presence|occupancy sensor|occupancy sensors|sensor de ocupacion|sensores de ocupacion',
+ 'grille de reprise cvc|grille de reprise|grilles de reprise|return air grille|return air grilles|rejilla de retorno|rejillas de retorno',
+ 'ventilateur de plafond|ventilateurs de plafond|ceiling fan|ceiling fans|ventilador de techo|ventiladores de techo',
  'diffuseur cvc|diffuseur|diffuseurs|diffuser|diffusers|difusor|difusores',
  'equipement cvc|hvac equipment|equipo hvac','equipement electrique|electrical equipment|equipo electrico',
  'circuit electrique|electric circuit|electrical circuit|circuito electrico',
  'eaux pluviales|stormwater|storm drain|aguas pluviales',
  'appareil sanitaire|appareils sanitaires|plumbing fixture|plumbing fixtures|aparato sanitario|aparatos sanitarios',
  'prise electrique|electrical outlet|tomacorriente','tableau electrique|electrical panel|tablero electrico',
- 'detecteur de fumee|smoke detector|detector de humo','vanne|valve|valvula',
+ 'detecteur de fumee|detecteurs de fumee|smoke detector|smoke detectors|detector de humo|detectores de humo','vanne|valve|valvula',
  'gaine de ventilation|ventilation duct|conducto de ventilacion',
  'eau froide|cold water|agua fria','eau chaude|hot water|agua caliente',
  'evacuation sanitaire|sanitary drain|desague sanitario',
  'reseau incendie|fire protection network|red contra incendios',
  'chemin de cables|cable tray|bandeja de cables',
- 'access panel|trappe de visite|trappe d acces|panel de acceso',
+ 'access panel|access panels|trappe de visite|trappes de visite|trappe d acces|trappes d acces|panel de acceso|paneles de acceso',
 ].map(s=>s.split('|'));
 const sizeToken=/\b(?:\d{2,4}x\d{2,4}|diam\d{2,4}|dn\d{2,4})\b/g;
 const systemToken=/\b(?:sa|oa|ea|ra|fa|ta|efs?|ecs|ep|ev|eu|dhw|cw|cws|hws|hwr|chws|chwr)\b/g;
@@ -120,7 +123,15 @@ export function technicalSelection<T extends Entry>(question:string,items:T[]):T
   if(/\d/.test(q))return;
   const terms=aliases.filter(g=>g.some(word=>contains(q,word))).flat();
   if(terms.length){
-    const found=available.filter(f=>terms.includes(canonical(f.label)));
+    const found=available.filter(f=>{
+      const key=canonical(f.label);
+      if(terms.includes('luminaire suspendu')&&key==='luminaire')return false;
+      if(terms.includes('luminaire')&&key==='luminaire suspendu')return true;
+      if(key==='detecteur de fumee ou alarme incendie')
+        return terms.includes('detecteur de fumee')||terms.includes('alarme incendie');
+      if(terms.includes('access panel')&&/^(ap |.* access panel$)/.test(key))return true;
+      return terms.includes(key);
+    });
     if(found.length)return found;
   }
 }

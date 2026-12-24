@@ -385,10 +385,21 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
     }
     secondary=extraAxes([...bubbles,...extra],tags,view,raster);
   }
+  // Unqualified AC numbers are also architectural accessory codes.
+  // Require a mechanical heading, unit or air duct, never a note in prose.
+  const mechanical=labels.some(p=>{
+    const text=fold(p.text);
+    return /^(?:(?:HVAC|CVC|CLIMATISATION|CLIMATIZACION|AIRE ACONDICIONADO|AIR CONDITIONING)\b|(?:FCU|AHU|ERV|VAV|RTU|DHU|CTA|VRV)[- .]?\d+[A-Z]?$)/.test(text)||
+      network.test(text)&&/(?:[SREO]\/?A|SUPPLY|EXHAUST|RETURN|VMC|SOUFFLAGE|REPRISE)$/.test(text);
+  });
   let leaders:Leader[]|undefined;
   for(let i=0;i<labels.length;i++){
     const p=labels[i],text=fold(p.text);
-    if (equipment.test(text)) add('equipment',p.text,p);
+    if (equipment.test(text)) {
+      const feature=add('equipment',p.text,p);
+      // Retain the original ID for existing reviews and corrections.
+      if(feature&&!mechanical&&/^AC\d/.test(text))feature.kind='label';
+    }
     else if (network.test(text)) add('network',p.text,p);
     else if (text.length<=35 && (room.test(text) || codedRoom.test(text) || (i>0 && printedArea.test(labels[i-1].text)))) {
       const tag=roomLabel(labels,i);
@@ -559,7 +570,7 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
   // verified geometry or review hints to fit a dense set of symbols.
   if(operators&&layerNames){
     try {
-      const {equipment,strokes}=technicalLayerData(view,operators,layerNames,raster);
+      const {equipment,strokes}=technicalLayerData(view,operators,layerNames,raster,lines);
       if(equipment.length||strokes.length){
         const runs=technicalRuns(view,strokes);
         if(addTechnicalFeatures(features,[...runs,...equipment],219900-bytes(result)))result.partial=true;
