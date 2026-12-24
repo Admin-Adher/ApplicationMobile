@@ -1,3 +1,4 @@
+import type { WaterSymbols } from './plan-water-symbol';
 import { compose, type Operators } from './plan-extract-vector';
 
 type Point={x:number;y:number};
@@ -155,7 +156,7 @@ function washPair(lines:Line[],emit:(p:Point,size:number)=>void){
 
 // Work in hundredths of the displayed page width (isotropic across both axes).
 // Retain only visible, stroked linework and decline oversized operator lists.
-export function planFixtures(view:View,ops:Operators,walls?:Wall[]):Fixture[] {
+export function planFixtures(view:View,ops:Operators,walls?:Wall[],water?:WaterSymbols):Fixture[] {
   const {width,height}=view, {fnArray,argsArray}=ops;
   if(!(width>0&&height>0&&height/width<=100) || !Number.isFinite(width) || fnArray.length>1200000)return [];
   const pageH=height*100/width;
@@ -197,6 +198,7 @@ export function planFixtures(view:View,ops:Operators,walls?:Wall[]):Fixture[] {
           if(cmd===1||cmd===4){
             const b=cmd===1?at(j):origin,length=dist(a,b);
             if(cmd===1)j+=2;
+            if(!dashed)water?.stroke(a,b,length);
             if(walls&&!dashed&&length>.15&&length<70&&walls.length<20000&&
                Math.max(a.x,b.x)>0&&Math.max(a.y,b.y)>0&&Math.min(a.x,b.x)<100&&Math.min(a.y,b.y)<pageH)
               walls.push({a,b,weight:thickness*Math.sqrt(Math.abs(m[0]*m[3]-m[1]*m[2]))});
