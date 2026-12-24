@@ -12,7 +12,17 @@ export default function CopilotReaderPage() {
     async function read(event: Event) {
       const { id, url, options } = (event as CustomEvent).detail;
       try {
-        const part = await readSource(url, options, controller.signal);
+        // Older app versions expect exactly one reply. Send an early,
+        // read-only frame only to a reader that explicitly opted in.
+        const frame=options?.progressive===true && options.plan===true
+          ? (image:string,count:number)=>{
+            if (!controller.signal.aborted) bridge?.postMessage(JSON.stringify({id,frame:{image,count}}));
+          } : undefined;
+        const revision=options?.verifyContent===true && options.plan===true
+          ? (value:string)=>{
+            if (!controller.signal.aborted) bridge?.postMessage(JSON.stringify({id,revision:value}));
+          } : undefined;
+        const part = await readSource(url, options, controller.signal,frame,revision);
         const message = JSON.stringify({id,part});
         if (message.length > 1_700_000) throw Error('TOO_LARGE');
         if (!controller.signal.aborted) bridge?.postMessage(message);

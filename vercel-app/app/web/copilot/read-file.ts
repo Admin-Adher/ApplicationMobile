@@ -1,7 +1,8 @@
 'use client';
+import { recentPages, pageKey, type RasterNotice } from '../../../../lib/copilot/plan-page-cache';
 import { isPlanCatalog } from '../../../../lib/copilot/catalog';
 import type { Catalog, Input } from '../../../../lib/copilot/contracts';
-import { extractPlan } from '../../../../lib/copilot/plan-extract';
+import { extractPlan,isPlanCallout } from '../../../../lib/copilot/plan-extract';
 import { forQuestion, type PlanAnalysis } from '../../../../lib/copilot/plan-intelligence';
 import type { PlanPinLayer } from '../../../../lib/copilot/planPinView';
 import { passages, type PageText } from '../../../../lib/copilot/retrieval';
@@ -37,7 +38,7 @@ export async function requestFile(input: Input, headers: Record<string, string>,
   const result = await res.json().catch(() => null);
   if (!res.ok) throw Error(result?.code || 'UNAVAILABLE');
   if (typeof result?.url !== 'string' || typeof result.assetId !== 'string' || !result.assetId) throw Error('UNAVAILABLE');
-  return result as { url: string; assetId: string; catalog?:unknown } & PlanPinLayer;
+  return result as { url: string; assetId: string; catalog?:unknown; renderVersion?:unknown } & PlanPinLayer;
 }
 
 async function download(url: string, signal?: AbortSignal) {
@@ -59,13 +60,13 @@ async function download(url: string, signal?: AbortSignal) {
   return new Blob(chunks);
 }
 
-function canvasFor(width: number, height: number) {
+function canvasFor(width: number, height: number, readOften=false) {
   if (!Number.isFinite(width + height) || Math.min(width, height) <= 0) throw Error('INPUT');
   const canvas = document.createElement('canvas');
   const scale = 2000 / Math.max(width, height);
   canvas.width = Math.max(1, Math.round(width * scale));
   canvas.height = Math.max(1, Math.round(height * scale));
-  const ctx = canvas.getContext('2d', {alpha:false});
+  const ctx = canvas.getContext('2d', readOften ? {alpha:false,willReadFrequently:true} : {alpha:false});
   if (!ctx) throw Error('UNAVAILABLE');
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -82,15 +83,31 @@ function jpeg(canvas: HTMLCanvasElement) {
   } finally { canvas.width = canvas.height = 0; }
 }
 
+// Older media paths can be replaced in place. Compare the actual bytes
+// locally, after authorization. If unavailable, fall back to a normal read.
+export async function contentRevision(file:Blob):Promise<string|undefined> {
+  try {
+    if (!globalThis.crypto?.subtle || file.size>MAX_FILE || !file.size) return;
+    const hash=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
+    return 'sha256:'+Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('');
+  } catch { return; }
+}
+
 // The original document stays in the client. Only bounded passages and, for
 // scans or plans, one rasterised page are included in the later analysis.
-export async function readSource(url: string, options: { page: number; plan: boolean; question: string }, signal?: AbortSignal): Promise<FilePart> {
+export async function readSource(url: string, options: { page: number; plan: boolean; question: string }, signal?: AbortSignal, onImage?: RasterNotice, onRevision?:(value:string)=>void): Promise<FilePart> {
   signal?.throwIfAborted();
-  return readBlob(await download(url, signal), options, signal);
+  const file=await download(url,signal);
+  if (onRevision && options.plan) {
+    const id=await contentRevision(file);
+    signal?.throwIfAborted();
+    if (id) onRevision(id);
+  }
+  return readBlob(file, {...options,onImage}, signal);
 }
 
 async function readBlob(file: Blob, options: {
-  page: number; plan: boolean; question: string; selectedPageText?: boolean; onCount?: (count: number) => void;
+  page: number; plan: boolean; question: string; selectedPageText?: boolean; onImage?: RasterNotice; onCount?: (count: number) => void;
 }, signal?: AbortSignal): Promise<FilePart> {
   const { page, plan, question } = options;
   const bytes = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
@@ -145,13 +162,24 @@ async function readBlob(file: Blob, options: {
         if (text) pages.push({page:index, text:text.slice(0,120000)});
         if (index === page && (plan || text.length < 50)) {
           const base = p.getViewport({scale:1});
-          const {canvas, ctx, scale} = canvasFor(base.width, base.height);
+          // Avoid GPU readback of dense CAD paths. On pages with printed
+          // rooms keep the prior antialiasing used for wall/pin assignment.
+          const symbols=plan ? extractPlan(base,items) : undefined;
+          const cpu=!!symbols && !symbols.features.some(f=>f.kind==='room') &&
+            (!symbols.lines.length || symbols.lines.filter(row=>isPlanCallout(row[2])).length>=100);
+          const {canvas, ctx, scale} = canvasFor(base.width, base.height, cpu);
           await p.render({ canvas, canvasContext:ctx, viewport:p.getViewport({scale}) }).promise;
           // PDF.js can skip an oversized embedded scan without failing the render.
           const pixels = new Uint32Array(ctx.getImageData(0,0,canvas.width,canvas.height).data.buffer);
           if (!pixels.some(pixel => pixel !== 0xffffffff)) {
             canvas.width = canvas.height = 0;
             throw Error('INPUT');
+          }
+          signal?.throwIfAborted();
+          const sheet={pixels,width:canvas.width,height:canvas.height};
+          image = jpeg(canvas);
+          if (plan && options.onImage) {
+            options.onImage(image,pdf.numPages);
           }
           if (plan) {
             // Operator extraction is optional. Even an unsupported CAD path
@@ -163,12 +191,11 @@ async function readBlob(file: Blob, options: {
             const ops = await p.getOperatorList({annotationMode:0}).catch(()=>undefined);
             signal?.throwIfAborted();
             try {
-              analysis = extractPlan(base, items, ops, {pixels,width:canvas.width,height:canvas.height});
+              analysis = extractPlan(base, items, ops, sheet);
             } catch {
               analysis = extractPlan(base, items);
             }
           }
-          image = jpeg(canvas);
         }
       } finally { p.cleanup(); }
     }
@@ -186,17 +213,20 @@ export async function prepareCopilotFile(input: Input, headers: Record<string, s
 }
 
 
+export type PlanFrame = PlanPinLayer & {page:number;image:string};
+export type FileReady = (assetId:string, layer:PlanPinLayer) => void;
+
 export type PlanPreview = PlanPinLayer & {
   page: number; image: string; assetId: string;
   analysis?: PlanAnalysis;
   prepare: (request: Input) => Input;
 };
 
-// Hold the file only while this reader is mounted. A submitted question uses
+// Hold the raw file only while this reader is mounted. A submitted question uses
 // the exact raster shown in the preview and excerpts from that page alone.
 export async function openPlan(input: Input, headers: Record<string,string>, signal: AbortSignal,
-  onCatalog?: (data?: Catalog) => void) {
-  const {url, assetId, planPins, planPinsPartial, catalog} = await requestFile(input,
+  onCatalog?: (data?: Catalog) => void, owner?:string, onFile?:FileReady) {
+  const {url, assetId, planPins, planPinsPartial, catalog, renderVersion} = await requestFile(input,
     onCatalog ? {...headers,'X-BuildTrack-Plan-Catalog':'1'} : headers, signal);
   signal.throwIfAborted();
   if (onCatalog && input.planId) {
@@ -204,10 +234,29 @@ export async function openPlan(input: Input, headers: Record<string,string>, sig
     else if (isPlanCatalog(catalog,input.planId)) onCatalog(catalog);
     else throw Error('UNAVAILABLE');
   }
-  if (!assetId) throw Error('INPUT');
-  const file = await download(url, signal);
-  return async (page: number, signal: AbortSignal, onCount: (count: number) => void): Promise<PlanPreview> => {
-    const {images, pages, pageCount, analysis} = await readBlob(file, {page, question:'', plan:true, selectedPageText:true, onCount}, signal);
+  if (!assetId || !url.startsWith('https://')) throw Error('INPUT');
+  onFile?.(assetId,{planPins,planPinsPartial});
+  let file:Blob|undefined;
+  let version=renderVersion;
+  return async (page: number, signal: AbortSignal, onCount: (count: number) => void,
+    onFrame?: (frame:PlanFrame)=>void): Promise<PlanPreview> => {
+    signal.throwIfAborted();
+    if (!version && owner && input.task==='plan') {
+      file ??= await download(url,signal);
+      version=await contentRevision(file);
+      signal.throwIfAborted();
+    }
+    const key=pageKey(owner,input,assetId,version,page);
+    let part=recentPages.get(key);
+    if (!part) {
+      file ??= await download(url,signal);
+      signal.throwIfAborted();
+      part=await readBlob(file,{page,question:'',plan:true,selectedPageText:true,onCount,
+        onImage:onFrame ? image=>onFrame({page,image,planPins,planPinsPartial}) : undefined},signal);
+      signal.throwIfAborted();
+      recentPages.put(key,page,part);
+    } else if (part.pageCount) onCount(part.pageCount);
+    const {images,pages,pageCount,analysis}=part;
     const image = images?.[0];
     if (!image || !pageCount) throw Error('INPUT');
     return { page, image, assetId, analysis, planPins, planPinsPartial, prepare(request) {

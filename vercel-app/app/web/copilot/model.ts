@@ -4,6 +4,8 @@ import { fold, match, signature } from '../../../../lib/copilot/retrieval';
 
 export type WebContext = {
   choice?: string; companyIds?: string[]; page?: number; question?: string;
+  currentPage?: (page: number) => string | undefined;
+  onPlanAccess?: (allowed: boolean) => void;
   file?: File; photoRef?: string; reserveId?: string;
   scopeKey?: string; label?: string; current?: Partial<Draft>;
   focus?: Input['focus']; lots?: Choice[]; matches?: Source[]; matchText?: string;

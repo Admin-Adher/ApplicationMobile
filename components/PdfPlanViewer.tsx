@@ -907,7 +907,7 @@ function renderPageAtQuality(num,q,resetView){
     pdfCanvas.style.width=cssW+'px';
     pdfCanvas.style.height=cssH+'px';
     if(resetView){cw=cssW;ch=cssH;setSvgSize();}
-    var ctx=pdfCanvas.getContext('2d',{alpha:false})||pdfCanvas.getContext('2d');
+    var ctx=pdfCanvas.getContext('2d',{alpha:false,willReadFrequently:true})||pdfCanvas.getContext('2d');
     ctx.clearRect(0,0,pdfCanvas.width,pdfCanvas.height);
     var renderTask=page.render({canvasContext:ctx,viewport:vp});
     activePageRenderTask=renderTask;
@@ -983,7 +983,7 @@ if(IS_IMAGE){
     pdfCanvas.style.width=cw+'px';
     pdfCanvas.style.height=ch+'px';
     setSvgSize();
-    var ctx2d=pdfCanvas.getContext('2d',{alpha:false})||pdfCanvas.getContext('2d');
+    var ctx2d=pdfCanvas.getContext('2d',{alpha:false,willReadFrequently:true})||pdfCanvas.getContext('2d');
     ctx2d.imageSmoothingEnabled=true;
     ctx2d.imageSmoothingQuality='high';
     ctx2d.drawImage(img,0,0,Math.round(cw*IQ),Math.round(ch*IQ));

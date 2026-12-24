@@ -1,3 +1,6 @@
+import { slabSectors } from './plan-slab';
+import { openBays } from './plan-open-bays';
+import { screenedAreas } from './plan-underlay';
 import { withoutFurniture } from './plan-fragments';
 import { sharedWorkspaces } from './plan-shared';
 import { adjacentInteriors } from './plan-infill';
@@ -455,6 +458,36 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
       }
     } catch {
       // Keep ordinary printed features usable if this optional pass fails.
+    }
+    try {
+      // Only offer the complete group. Do not evict earlier evidence.
+      const areas=screenedAreas(raster,features);
+      if(areas.length&&size+bytes(areas)+32<=219900){
+        result.zones??=[];
+        result.underlay=areas;
+        size+=bytes(areas)+32;
+      }
+      const bays=openBays(raster,features);
+      if(bays.length&&size+bytes(bays)+32<=219900){
+        result.zones??=[];
+        result.openBays=bays;
+        size+=bytes(bays)+32;
+      }
+    } catch {
+      // Independent optional pass, no change to ordinary contours.
+    }
+    try {
+      // Technical slope contours are a separate layer. Never evict
+      // earlier observations or change the texture size to fit them.
+      for(const sector of slabSectors(view,operators,raster,lines,zones)){
+        const cost=bytes(sector)+1+(result.slab?0:12);
+        if(size+cost>219900)continue;
+        size+=cost;
+        result.zones??=[];
+        (result.slab??=[]).push(sector);
+      }
+    } catch {
+      // Unusable linework cannot invalidate the normal preview.
     }
   }
   if (partial || !labels.length) result.partial=true;

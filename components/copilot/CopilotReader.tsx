@@ -1,3 +1,4 @@
+import { pageKey, recentPages } from '../../lib/copilot/plan-page-cache';
 import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { View } from 'react-native';
 import WebView from 'react-native-webview';
@@ -11,6 +12,8 @@ export type ReaderHandle = {
 };
 type Job = {
   id: string; target: string; script: string;
+  revision?: (value:unknown)=>void;
+  show?: (image:string,count:number)=>void;
   finish: (error?:string, part?:Pick<Input,'pages'|'images'|'pageCount'|'analysis'>) => void;
 };
 
@@ -25,7 +28,7 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
   }, []);
 
   useImperativeHandle(ref, () => ({
-    async prepare(input, headers, signal, onLayer, onCatalog) {
+    async prepare(input, headers, signal, onLayer, onCatalog, progress) {
       const origin = canonicalApiBaseUrl();
       if (!/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(origin)) throw Error('UNAVAILABLE');
       const {projectId, task, documentId, planId, lang} = input;
@@ -42,15 +45,27 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
         if (data.catalog !== undefined && !isPlanCatalog(data.catalog,planId)) throw Error('INVALID_RESPONSE');
         onCatalog(data.catalog);
       }
+      const page=input.page || 1;
+      let key=pageKey(progress?.owner,input,data.assetId,data.renderVersion,page);
+      const pins={planPins:data.planPins,planPinsPartial:data.planPinsPartial};
+      const cached=recentPages.get(key);
+      if (cached) {
+        onLayer?.(pins);
+        return {...input, ...cached, assetId:data.assetId};
+      }
+      const show=progress?.show && task==='plan'
+        ? (image:string,count:number)=>progress.show?.(image,count,pins) : undefined;
       const id = randomUUID();
       const target = origin + '/copilot-reader';
       // Never send the auth header or the project to the WebView, or put
       // media URLs in its location. Only this exact document may receive it.
       const payload = JSON.stringify({ id, url:data.url,
-        options:{ page:input.page || 1, plan:task === 'plan', question:input.question || '' } });
+        options:{ page:input.page || 1, plan:task === 'plan', question:input.question || '', ...(show ? {progressive:true} : {}),
+          ...(progress?.owner && !key && task==='plan' ? {verifyContent:true} : {}) } });
       const script = 'if(window===window.top && location.href===' + JSON.stringify(target)
         + '){window.dispatchEvent(new CustomEvent("buildtrack.read",{detail:' + payload + '}));}true;';
       return new Promise<Input>((resolve,reject) => {
+        let replayed=false;
         const cancel = () => finish('NETWORK');
         const timer = setTimeout(() => finish('TIMEOUT'), 85000);
         const finish: Job['finish'] = (error,part) => {
@@ -62,12 +77,24 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
           if (error || !part) reject(Error(error || 'INPUT'));
           else {
             // Only the native reader needs the layer. Do not send it to the WebView.
-            if (task === 'plan') onLayer?.({planPins:data.planPins, planPinsPartial:data.planPinsPartial});
+            if (task === 'plan') {
+              onLayer?.(pins);
+              if (!replayed && !signal?.aborted) recentPages.put(key,page,part);
+            }
             resolve({...input, assetId:data.assetId, images:part.images, pages:part.pages, pageCount:part.pageCount,
               analysis:task === 'plan' ? part.analysis : undefined});
           }
         };
-        pending.current = {id, target, script, finish};
+        const revision=(value:unknown)=>{
+          if (key || !progress?.owner || signal?.aborted || typeof value!=='string' || !/^sha256:[0-9a-f]{64}$/.test(value)) return;
+          key=pageKey(progress.owner,input,data.assetId,value,page);
+          const stored=recentPages.get(key);
+          if (stored) {
+            replayed=true;
+            finish(undefined,stored);
+          }
+        };
+        pending.current = {id, target, script, finish, show, revision};
         signal?.addEventListener('abort',cancel);
         setJob(pending.current);
       });
@@ -99,7 +126,16 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
           if (data.length > 1_700_000) { job.finish('TOO_LARGE'); return; }
           try {
             const message = JSON.parse(data);
-            if (message.id === job.id) job.finish(message.code, message.part);
+            if (message.id !== job.id) return;
+            if (message.revision !== undefined) {
+              job.revision?.(message.revision);
+              return;
+            }
+            if (message.frame) {
+              job.show?.(message.frame.image,message.frame.count);
+              return;
+            }
+            job.finish(message.code, message.part);
           } catch { /* Ignore unrelated messages. */ }
         }}
       />

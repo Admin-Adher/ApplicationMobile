@@ -1,3 +1,4 @@
+import { recentPages } from '../../lib/copilot/plan-page-cache';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Keyboard, Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SheetFocus, useSheetKeyboard } from './useSheetKeyboard';
@@ -177,6 +178,7 @@ function ActionSheet({ projectId, task, targetId, currentPage, snapshotKey, focu
       setError(message);
       setCatalogError(message);
       if (reason?.message === 'SESSION' || reason?.message === 'FORBIDDEN') {
+        if (task === 'plan') recentPages.clear();
         if (task === 'plan' && targetId) revoked.add(snapshotKey);
         setDenied(true);
         setCatalog(undefined);
@@ -399,6 +401,7 @@ function ActionSheet({ projectId, task, targetId, currentPage, snapshotKey, focu
               unavailable={!loaded ? catalogError : unavailable || disabled ? catalog.remaining === 0 ? copy.errors.LIMIT : copy.disabled : undefined}
               onRemaining={remaining => setCatalog({ ...catalog, remaining })}
               onDenied={code => {
+                recentPages.clear();
                 const pending = pendingCatalog.current;
                 pendingCatalog.current = null;
                 pending?.abort();
