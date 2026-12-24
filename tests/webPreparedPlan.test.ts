@@ -39,6 +39,7 @@ describe('prepared web drawing',()=>{
     expect(count).toHaveBeenCalledWith(2);
     expect(send).toHaveBeenCalledOnce();
     const request=send.mock.calls[0][1];
+    expect(request).toMatchObject({priority:'high',cache:'no-store',redirect:'error'});
     expect(request.headers).toMatchObject({'X-BuildTrack-Prepared':'1','X-BuildTrack-Plan-Reviews':'1'});
     expect(request.body).not.toContain('private');
     expect(currentPdf).not.toHaveBeenCalled();

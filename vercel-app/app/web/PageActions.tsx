@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import type { Lang, Task } from '../../../lib/copilot/contracts';
 import { baseline, risk } from '../../lib/copilot-evidence';
+import { foregroundRead } from '../../lib/plan-read-priority';
 import { viewerPdf } from './copilot/viewer-pdf';
 import { SmartAction } from './copilot/Launcher';
 import { todayLocal, type WebContext } from './copilot/model';
@@ -33,9 +34,19 @@ function PlanAction({tools,context,projectId,compact,label}:{
   tools: PageTools; context: WebContext; projectId: string; compact?: boolean; label?: string;
 }) {
   const viewer = useMemo(viewerPdf,[projectId, context.choice, context.page]);
+  // Warm only the public dialog chunk while this plan is selected. Never
+  // access a session, sign a URL, fetch the PDF or start a model request.
+  useEffect(() => {
+    const network=(navigator as Navigator & {connection?:{saveData?:boolean}}).connection;
+    if (!network?.saveData && navigator.onLine && document.visibilityState==='visible')
+      void import('./copilot/Copilot').catch(() => undefined);
+  }, []);
   useEffect(() => { viewer.update(context.currentPdf); }, [viewer,context.currentPdf]);
   useEffect(() => () => viewer.clear(), [viewer]);
   return <SmartAction task="plan" lang={tools.lang} compact={compact} label={label} onClick={() => {
+    // On a slow connection the dialog can still be downloading at click.
+    // Pause queued transfers during that interval as well as the file read.
+    void foregroundRead(() => import('./copilot/Copilot')).catch(() => undefined);
     tools.open('plan', {...context,currentPdf:context.currentPdf ?? viewer.currentPdf}, projectId);
   }} />;
 }
