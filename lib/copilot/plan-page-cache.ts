@@ -19,7 +19,7 @@ export function pageKey(owner:string | undefined, input:Input, assetId:string, r
   return JSON.stringify([owner,input.projectId,input.planId,assetId,revision,page,input.lang]);
 }
 
-export function createPageCache() {
+export function createPageCache(capacity: 2 | 4 = 2) {
   type Entry = {page:RenderedPage; until:number; timer:ReturnType<typeof setTimeout>};
   const pages = new Map<string,Entry>();
   function remove(key:string) {
@@ -32,7 +32,12 @@ export function createPageCache() {
     get(key:string|undefined) {
       if (!key) return;
       const item=pages.get(key);
-      if (item && Date.now()<item.until) return item.page;
+      if (item && Date.now()<item.until) {
+        // Keep recently compared sheets without extending the original expiry.
+        pages.delete(key);
+        pages.set(key,item);
+        return item.page;
+      }
       remove(key);
     },
     put(key:string|undefined, pageNumber:number, source:RenderedPage) {
@@ -40,7 +45,7 @@ export function createPageCache() {
       if (!key || !pageCount || images?.length!==1 || !usableRaster(images[0],pageNumber,pageCount) ||
           !analysis || excerpts?.some(p=>p.page!==pageNumber)) return;
       remove(key);
-      if (pages.size>=2) remove(pages.keys().next().value!);
+      if (pages.size>=capacity) remove(pages.keys().next().value!);
       const ttl=120_000;
       const timer=setTimeout(()=>remove(key),ttl);
       pages.set(key,{page:{images,pages:excerpts,pageCount,analysis},until:Date.now()+ttl,timer});
@@ -48,4 +53,5 @@ export function createPageCache() {
   };
 }
 
-export const recentPages = createPageCache();
+// A reference sheet plus up to three recently compared sheets.
+export const recentPages = createPageCache(4);

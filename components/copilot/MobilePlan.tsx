@@ -110,7 +110,7 @@ export function MobilePlan(props: Props) {
   const onCatalog = useRef(props.onCatalog);
   localSource.current = props.currentPage;
   onCatalog.current = props.onCatalog;
-  const [ready, setReady] = useState(false);
+  const [decoded, setDecoded] = useState<string>();
   const [readError, setReadError] = useState('');
   const [reload, retry] = useState(0);
   const [evidence, setEvidence] = useState<Evidence>();
@@ -148,6 +148,9 @@ export function MobilePlan(props: Props) {
   const answer = preview && form.planAnswer?.assetId === preview.assetId && form.planAnswer.page === page
     ? form.planAnswer : undefined;
   const locked = sending || listening;
+  // The reader can send the exact final pixels before extraction completes.
+  // Never unlock exploration based on a frame alone, or a mounted screenshot.
+  const ready = !!preview && preview.images[0] === decoded;
   const blocked = !!props.loadingCatalog || locked || !online || !!unavailable || !preview || !ready || !!readError;
   const heading = copy.page + ' ' + page;
   const split = width >= 530 && height < 490 && !tiny;
@@ -160,7 +163,7 @@ export function MobilePlan(props: Props) {
     let live = true;
     const controller = new AbortController();
     setReadError('');
-    setReady(false);
+    setDecoded(undefined);
     setRendered(undefined);
     setSlow(false);
     const shot = page === 1 ? localSource.current?.() : undefined;
@@ -177,10 +180,10 @@ export function MobilePlan(props: Props) {
     ).then(data => {
       clearTimeout(delay);
       if (live && !controller.signal.aborted) {
+        setRendered(data);
         setLocal(undefined);
         setSelected(undefined);
         setCount(data.pageCount);
-        setRendered(data);
       }
     }, reason => {
       clearTimeout(delay);
@@ -306,7 +309,7 @@ export function MobilePlan(props: Props) {
       <Action title={copy.retry} onPress={retryRead} icon="reload" disabled={!online} />
       {(count > 1 || page > 1) && <Action title={copy.plan.select} onPress={select} icon="documents-outline" />}
     </View>
-  </View> : image ? <PlanDrawing key={page + '-' + (fallback ? 'local' : 'remote') + (expanded || '')} uri={image} page={page}
+  </View> : image ? <PlanDrawing key={page + '-' + (fallback && !fallback.page ? 'local' : 'remote') + (expanded || '')} uri={image} page={page}
     layer={layer} labels={pins} hidden={hidden} current={current} focusPin={focusPin}
     closePin={() => setSelected(undefined)} toggle={() => { setSelected(undefined); setHidden(!hidden); }}
     list={() => { Keyboard.dismiss(); setChoosingPin(true); }} canAsk={!blocked}
@@ -314,7 +317,8 @@ export function MobilePlan(props: Props) {
     count={count} marker={expanded === 'marker' && evidence ? evidence : answer?.result.marker}
     label={expanded === 'marker' && evidence ? evidence.label : answer?.question === copy.plan.entry ? copy.plan.entrance : copy.marker}
     copy={copy} expanded={expanded} select={select} locked={locked} expand={() => expand(expanded ? undefined : 'page')}
-    onLoad={() => { if (preview) setReady(true); }} onError={() => {
+    onLoad={() => { if (preview || fallback?.page === page) setDecoded(image); }} onError={() => {
+      setDecoded(undefined);
       setExpanded(undefined);
       if (fallback) setLocal(old=>old?.image===image?undefined:old);
       else { recentPages.clear(); setReadError(copy.errors.INPUT); }

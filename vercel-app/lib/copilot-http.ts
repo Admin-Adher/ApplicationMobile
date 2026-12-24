@@ -45,27 +45,36 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
       if (input.task==='plan' && request.headers.get('x-buildtrack-plan-catalog')==='1') {
         const enabled=scope.enabled && modelConfigured();
         const selected=resolveFile(auth,scope,input);
+        const authorizedMenu = snapshot(scope,{
+          task:'catalog',catalogFor:'plan',projectId:scope.projectId,lang:input.lang,
+        }).then(menu => {
+          check(menu.plans.some(p => p.id===input.planId),'FORBIDDEN');
+          return menu;
+        });
         const pickerData=Promise.all([
-          snapshot(scope,{task:'catalog',catalogFor:'plan',projectId:scope.projectId,lang:input.lang})
-            .then(menu => {
-              check(menu.plans.some(p => p.id===input.planId),'FORBIDDEN');
-              return menu;
-            }),
+          authorizedMenu,
           enabled ? readBudget(auth.supabase) : undefined,
         ]).catch(error => {
           if (error instanceof CopilotError && error.code === 'UNAVAILABLE') return undefined;
           throw error;
         });
-        // Do not let the optional picker stall an independently authorized
-        // drawing. Allow a short grace period only once its pins are ready.
+        // Keep the existing allowance for the project visibility check.
+        // Once both the selected asset and menu are verified, only the
+        // optional AI quota remains. The picker can retry that separately.
         let finished=false;
         let timer: ReturnType<typeof setTimeout> | undefined;
+        let quotaTimer: ReturnType<typeof setTimeout> | undefined;
         const grace=selected.then(() => {
           if (finished) return;
-          return new Promise<undefined>(done => { timer=setTimeout(() => done(undefined),2500); });
+          return new Promise<undefined>(done => {
+            timer=setTimeout(() => done(undefined),2500);
+            void authorizedMenu.then(() => {
+              if (!finished && enabled) quotaTimer=setTimeout(() => done(undefined),120);
+            }, () => { /* pickerData handles a refused or missing plan. */ });
+          });
         });
         const [file,extra]=await Promise.all([selected,Promise.race([pickerData,grace])])
-          .finally(() => { finished=true; clearTimeout(timer); });
+          .finally(() => { finished=true; clearTimeout(timer); clearTimeout(quotaTimer); });
         check(!request.signal.aborted,'NETWORK');
         // If only the list failed, leave the file usable and let the picker
         // retry by itself. A plan absent from a successful list is stale.

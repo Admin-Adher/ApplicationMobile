@@ -39,6 +39,22 @@ describe('Short-lived derived page cache',()=>{
     expect(cache.get(key({},'three'))).toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
   });
+  it('retains the recently compared reference without extending the expiry',()=>{
+    vi.useFakeTimers();
+    const cache=createPageCache(4);
+    for (const id of ['ref','a','b','c']) cache.put(key({planId:id}),1,sample);
+    vi.advanceTimersByTime(90_000);
+    expect(cache.get(key({planId:'ref'}))).toEqual(sample);
+    cache.put(key({planId:'d'}),1,sample);
+    expect(cache.get(key({planId:'a'}))).toBeUndefined();
+    expect(cache.get(key({planId:'ref'}))).toEqual(sample);
+    expect(vi.getTimerCount()).toBe(4);
+    vi.advanceTimersByTime(30_000);
+    expect(cache.get(key({planId:'ref'}))).toBeUndefined();
+    expect(cache.get(key({planId:'d'}))).toEqual(sample);
+    cache.clear();
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it('never promotes an interim frame, foreign text or an oversized raster',()=>{
     const cache=createPageCache();
     cache.put(key(),1,{...sample,analysis:undefined});

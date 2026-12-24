@@ -62,6 +62,7 @@ function fixture() {
     records.push({ ...records[0], id: 'foreign', organization_id: 'other' },
       { ...records[0], id: 'elsewhere', chantier_id: 'site-b' });
   }
+  const projections: Array<[string,string]> = [];
   const ranges: Array<[string, number, number]> = [];
   const unavailable = new Set<string>();
   const query = (table: string) => {
@@ -69,7 +70,7 @@ function fixture() {
     const match = () => rows[table].filter(r => filters.every(fn => fn(r)));
     let order: string | undefined;
     return {
-      select() { return this; },
+      select(fields: string) { projections.push([table,fields]); return this; },
       eq(key: string, value: unknown) { filters.push(r => r[key] === value); return this; },
       is(key: string, value: unknown) { return this.eq(key, value); },
       in(key: string, values: unknown[]) { filters.push(r => values.includes(r[key])); return this; },
@@ -102,7 +103,7 @@ function fixture() {
   };
   mocks.client.mockImplementation(token => token === 'test-session' ? user : null);
   mocks.sign.mockResolvedValue([signed]);
-  return { auth, rows, user, service, unavailable, ranges };
+  return { auth, rows, user, service, unavailable, ranges, projections };
 }
 
 describe('Copilot site authority', () => {
@@ -115,6 +116,16 @@ describe('Copilot site authority', () => {
     expect(scope.user).toBe(user);
     expect(service.from.mock.calls).toEqual([['inspection_projects']]);
     expect(user.from.mock.calls).toEqual([['chantiers']]);
+  });
+
+  it('omits the building tree on plan and plan picker reads only', async () => {
+    const {auth, projections} = fixture();
+    await openScope(auth, minimalPlan);
+    await openScope(auth, {...base, catalogFor:'plan'});
+    await openScope(auth, base);
+    expect(projections.filter(([table]) => table === 'chantiers')).toEqual([
+      ['chantiers','id,name'], ['chantiers','id,name'], ['chantiers','id,name,company_ids,buildings'],
+    ]);
   });
 
   it('rejects unauthorized roles and inactive memberships before touching any site', async () => {
