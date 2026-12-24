@@ -1,5 +1,8 @@
 \set ON_ERROR_STOP on
 
+-- Run the real cross-tenant read/write matrix with the optimized plan reads.
+\ir ../migrations/20261224205300_plan_read_statement_cost.sql
+
 create schema if not exists test;
 
 create or replace function test.assert_true(p_condition boolean, p_message text)

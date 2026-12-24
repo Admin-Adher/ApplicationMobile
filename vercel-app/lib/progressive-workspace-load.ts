@@ -24,6 +24,7 @@ export function publishWhenCurrent<T>(
 /** Limit database pressure; newly opened modules take the next free slot. */
 export function createWorkspaceReadQueue(priority: (table: string) => number, concurrency = 4) {
   let running = 0;
+  let slowUntil = 0;
   const pending: { table: string; run: () => void }[] = [];
   let waiting: Promise<void> | undefined;
   const pump = () => {
@@ -32,6 +33,10 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
       // Never delay an active tab, plans, reserves or their dependencies.
       // Only queued, unrelated reads give way. Re-sort on navigation.
       if (priority(pending[0].table) <= 0) {
+        // Slow database responses can cause several secondary reads to
+        // time out and retry together. Leave capacity for the PDF and pins
+        // while the Plans tab is active. Navigation re-evaluates priorities.
+        if (running && priority('site_plans') >= 10 && Date.now() < slowUntil) return;
         const idle = pendingForegroundRead();
         if (idle) {
           if (waiting !== idle) {
@@ -49,7 +54,14 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
     pump,
     run<T>(table: string, read: () => Promise<T>): Promise<T> {
       return new Promise((resolve, reject) => {
-        pending.push({ table, run: () => { void read().then(resolve, reject).finally(() => { running--; pump(); }); } });
+        pending.push({ table, run: () => {
+          const started = Date.now();
+          void Promise.resolve().then(read).then(resolve, reject).finally(() => {
+            if (Date.now() - started >= 750) slowUntil = Date.now() + 10_000;
+            running--;
+            pump();
+          });
+        } });
         queueMicrotask(pump);
       });
     },
