@@ -80,6 +80,15 @@ export function stableScanCell(item:Candidate,pixels:number,profile:number[]){
     profile[0]>.96 && profile[1]>.78 && Math.min(4,item.votes)+Math.min(4,profile[2])>=3;
 }
 
+// A thicker line can shift one side by a few pixels. Require a larger
+// minimum footprint and independent votes on both scans in this case.
+export function votedScanCell(t:Candidate,pixels:number,profile:number[],edges:number[]){
+  const fraction=t.area/pixels;
+  return fraction>.00075&&fraction<.006&&t.score>=.8&&profile[0]>.90&&profile[1]>.8&&
+    Math.min(t.votes,4)+Math.min(profile[2],4)>=5&&Math.min(t.votes,profile[2])>=2&&
+    edges[0]>.72&&edges[8]===0&&edges[9]===0;
+}
+
 export function scanOutlines(source:SheetPixels,restored:SheetPixels,original:(Candidate & {q:number})[],
   extra?:Point[][]){
   const pool=additionalEnclosures(restored);
@@ -104,16 +113,18 @@ export function scanOutlines(source:SheetPixels,restored:SheetPixels,original:(C
     }
     // A wall that survives restoration can still divide two different
     // areas. Require support for all four sides before suggesting a shape.
-    if(checkEdges||consistent){
-      const edges=pairedEdges(item,candidates===pool?original:pool);
-      if(!(edges[0]>.58))return;
-      const inputs=[...context,...edges];
-      const quality=pairedScore(inputs);
-      if(checkEdges&&quality>=.86)paired.push({item,quality});
-      else if(consistent&&edges[0]>.90&&edges[8]===0&&edges[9]===0&&quality>=.82){
-        const agreement=scanAgreementScore(inputs);
-        if(agreement>=.85)recovered.push({item,quality:agreement});
-      }
+    const edges=pairedEdges(item,candidates===pool?original:pool);
+    if(!(edges[0]>.58))return;
+    const inputs=[...context,...edges];
+    const quality=pairedScore(inputs);
+    if(checkEdges&&quality>=.86){paired.push({item,quality});return;}
+    if(!(quality>=.78)||edges[8]!==0||edges[9]!==0)return;
+    const agreement=scanAgreementScore(inputs);
+    if(consistent&&edges[0]>.90&&quality>=.82&&agreement>=.85){
+      recovered.push({item,quality:agreement});
+    }else if(stable&&agreement>=.78&&votedScanCell(item,source.pixels.length,profile,edges)){
+      // Rank this fallback strictly after all stricter matches.
+      recovered.push({item,quality:agreement/2});
     }
   }
   for(const item of pool){

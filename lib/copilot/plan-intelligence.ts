@@ -31,7 +31,9 @@ export type Interior = Point & {
   clue:'bed'|'beds'|'bath'|'wc'|'wash'|'annex'|'lobby'|'door'|'closed';
 };
 export type SlabSector = Point & {polygon:Point[];kind:'slope'|'level'};
+export type CodedOutline = {source:string;polygon:Point[]};
 export type PlanAnalysis = {
+  codedOutlines?:CodedOutline[]; // review only, never a printed boundary
   slab?:SlabSector[]; // non-assignable, local technical review layer
   openBays?:{source:string;polygon:Point[]}[]; // an open recess, not the footprint of the entire room
   underlay?:Point[][]; // screened linework, kept apart from registration evidence
@@ -302,7 +304,7 @@ export function comparePlans(left:PlanFeature[],right:PlanFeature[]){
 export function forQuestion(analysis?:PlanAnalysis) {
   if(!analysis)return;
   const guides=analysis.features.some(f=>f.axisTip||f.axisEnds);
-  if(!guides&&!analysis.zones&&!analysis.interiors&&!analysis.texture&&!analysis.underlay&&!analysis.openBays&&!analysis.slab)return analysis;
+  if(!guides&&!analysis.zones&&!analysis.interiors&&!analysis.texture&&!analysis.underlay&&!analysis.openBays&&!analysis.slab&&!analysis.codedOutlines)return analysis;
   const {width,height,features,lines,partial}=analysis;
   const printed=guides ? features.map(f=>{
     if(!f.axisTip && !f.axisEnds)return f;
@@ -584,6 +586,23 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
     suggestions.push({id,x,y,kind:slope?'network':'room',label,
       polygon:slope?[...polygon,polygon[0]]:polygon,candidate:true,pins:[]});
     seen.add(id);
+  }
+  // Keep the original numbered point. An alternative is review-only and
+  // cannot displace an accepted, dismissed, registered or earlier outline.
+  for(const {source,polygon} of analysis.codedOutlines??[]){
+    if(seen.has(source)||polygon.length<4||polygon.length>32||
+       !polygon.every(p=>p.x>0&&p.x<100&&p.y>0&&p.y<100))continue;
+    const anchor=rooms.find(f=>f.id===source&&!f.polygon?.length&&!f.confirmed&&!f.reference&&
+      !f.candidate&&!f.originalPoint&&/\s[A-Z]{1,3}[-.]?\d{1,4}$/i.test(f.label.trim())&&contains(f,polygon)&&
+      analysis.features.some(old=>old.id===source&&old.kind==='room'&&old.label===f.label&&
+        old.x===f.x&&old.y===f.y&&!old.polygon?.length&&!old.confirmed&&!old.candidate&&!old.reference&&!old.originalPoint));
+    if(!anchor||blocked(anchor,polygon,anchor)||suggestions.some(f=>f.polygon?.length&&overlaps(polygon,f.polygon)))continue;
+    const id=zoneId(polygon);
+    if(seen.has(id))continue;
+    const label=['Contour à vérifier','Check outline','Contorno por verificar'][locale];
+    suggestions.push({id,x:anchor.x,y:anchor.y,kind:'room',candidate:true,pins:[],polygon,label:label+' · '+anchor.label});
+    seen.add(id);
+    seen.add(source);
   }
   return suggestions;
 }
