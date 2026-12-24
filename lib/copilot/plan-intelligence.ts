@@ -28,7 +28,11 @@ export type Interior = Point & {
   sanitary?:true;
   clue:'bed'|'beds'|'bath'|'wc'|'wash'|'annex'|'lobby'|'door'|'closed';
 };
+export type SlabSector = Point & {polygon:Point[];kind:'slope'|'level'};
 export type PlanAnalysis = {
+  slab?:SlabSector[]; // non-assignable, local technical review layer
+  openBays?:{source:string;polygon:Point[]}[]; // an open recess, not the footprint of the entire room
+  underlay?:Point[][]; // screened linework, kept apart from registration evidence
   texture?:LocalTexture; // strictly local, never forwarded to the model
   interiors?:Interior[]; // local, never part of a printed feature or a question
   width:number; height:number; // dimensions of displayed page in PDF points
@@ -284,7 +288,7 @@ export function comparePlans(left:PlanFeature[],right:PlanFeature[]){
 // The WebView can return local suggestions to its native host. Neither
 // platform forwards those contours to the question endpoint.
 export function forQuestion(analysis?:PlanAnalysis) {
-  if(!analysis?.zones && !analysis?.interiors && !analysis?.texture)return analysis;
+  if(!analysis?.zones && !analysis?.interiors && !analysis?.texture && !analysis?.underlay && !analysis?.openBays && !analysis?.slab)return analysis;
   const {width,height,features,lines,partial}=analysis;
   return {width,height,features,lines,partial};
 }
@@ -469,6 +473,56 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
       label:label+' · '+codes.join(' + ')};
     suggestions.push(candidate);
     known.push(candidate);
+    seen.add(id);
+  }
+  // Screened areas are not closed rooms. Offer a local review only
+  // after all stronger evidence, user decisions and registration.
+  for(const polygon of analysis.underlay??[]){
+    if(polygon.length!==4||!polygon.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)&&
+       p.x>0&&p.x<100&&p.y>0&&p.y<100))continue;
+    const x=(polygon[0].x+polygon[2].x)/2,y=(polygon[0].y+polygon[2].y)/2;
+    const id=zoneId(polygon);
+    if(seen.has(id)||!contains({x,y},polygon)||blocked({x,y},polygon))continue;
+    const label=['Fond de plan · secteur à vérifier','Underlay · verify area','Plano de fondo · verificar zona'][locale];
+    const candidate:LocatedFeature={id,x,y,kind:'room',candidate:true,polygon,pins:[],label};
+    known.push(candidate);
+    suggestions.push(candidate);
+    seen.add(id);
+  }
+  // The loading apron may extend well past the visible recess. Keep the
+  // printed leader and its area untouched, even if the sector is accepted.
+  for(const {source,polygon} of analysis.openBays??[]){
+    if(seen.has(source)||polygon.length!==4||!polygon.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)&&
+       p.x>0&&p.x<100&&p.y>0&&p.y<100))continue;
+    const anchor=rooms.find(f=>f.id===source&&!f.polygon?.length&&!f.reference&&!f.confirmed&&
+      !f.candidate&&!f.originalPoint&&analysis.features.some(old=>old.id===source&&
+        old.kind==='room'&&old.label===f.label&&old.x===f.x&&old.y===f.y&&
+        !old.polygon?.length&&!old.confirmed&&!old.candidate&&!old.originalPoint&&!old.reference));
+    const code=anchor&&/\s([A-Z]{1,3}[-.]?\d{1,4})$/i.exec(anchor.label.trim())?.[1];
+    if(!code)continue;
+    const x=(polygon[0].x+polygon[2].x)/2,y=(polygon[0].y+polygon[2].y)/2;
+    const id=zoneId(polygon);
+    if(seen.has(id)||!contains({x,y},polygon)||blocked({x,y},polygon))continue;
+    const label=['Quai · secteur ouvert à vérifier','Loading bay · verify open area','Muelle · verificar zona abierta'][locale];
+    const candidate:LocatedFeature={id,x,y,kind:'room',candidate:true,polygon,pins:[],label:label+' · '+code};
+    known.push(candidate);
+    suggestions.push(candidate);
+    seen.add(id);
+  }
+  // Keep the technical layer last. Adjacent drainage basins may
+  // legitimately share a border, but cannot override existing features.
+  for(const sector of analysis.slab??[]){
+    const {x,y,polygon,kind}=sector;
+    if(!polygon || polygon.length<4 || polygon.length>28 || !contains(sector,polygon) ||
+       (kind!=='slope'&&kind!=='level') || blocked(sector,polygon))continue;
+    const id=zoneId(polygon);
+    if(seen.has(id))continue;
+    const slope=kind==='slope';
+    const label=(slope
+      ? ['Pente de dalle · Évacuation à vérifier','Slab slope · Check drain','Pendiente de losa · Verificar desagüe']
+      : ['Secteur de dalle · Niveau à vérifier','Slab area · Check level','Zona de losa · Verificar nivel'])[locale];
+    suggestions.push({id,x,y,kind:slope?'network':'room',label,
+      polygon:slope?[...polygon,polygon[0]]:polygon,candidate:true,pins:[]});
     seen.add(id);
   }
   return suggestions;

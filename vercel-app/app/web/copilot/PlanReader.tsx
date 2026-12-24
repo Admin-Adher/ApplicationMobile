@@ -10,13 +10,16 @@ import { Comparison, Evidence, Explorer, RoomPanel, planLabels } from './PlanExp
 import { moveDraft, pagePosition, type DraftFeature } from './plan-layer';
 import { canRun, makeInput, type Form } from './model';
 import { errorLabel, translate, type Label } from './copy';
-import type { PlanDocument, PlanPreview } from './read-file';
+import { recentPages } from '../../../../lib/copilot/plan-page-cache';
+import type { PlanDocument, PlanPreview, PlanFrame } from './read-file';
 import ResultCard from './ResultCard';
 import SpeechButton from './SpeechButton';
 import styles from './PlanReader.module.css';
 
 type Props = {
   userId: string; projectId: string; lang: Lang; catalog: Catalog; form: Form;
+  currentPage?: (page:number) => string | undefined;
+  onAuthorized?: () => void;
   onCatalog?: (data?:Catalog) => void;
   loadingCatalog?: boolean; catalogError?: Label; retryCatalog?: () => void;
   patch: (change: Partial<Form>) => void;
@@ -45,10 +48,10 @@ function Icon({name}: {name: keyof typeof icons}) {
     strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={icons[name]}/></svg>;
 }
 
-function Drawing({ preview, title, zoom, marker, caption, items, current, reviewPin, focusPin, labels, locked, feature, place, placeLabel }: {
+function Drawing({ preview, onDecodeError, title, zoom, marker, caption, items, current, reviewPin, focusPin, labels, locked, feature, place, placeLabel }: {
   reviewPin?: PlanPin;
   feature?: PlanFeature; place?: (point:Point) => void; placeLabel?:string;
-  preview: PlanPreview; title: string; zoom: number; marker: Result['marker']; caption: string;
+  onDecodeError:()=>void; preview: PlanFrame; title: string; zoom: number; marker: Result['marker']; caption: string;
   items: PlanPin[]; current?: PlanPin; focusPin(pin: PlanPin): void; labels: ReturnType<typeof pinLabels>; locked: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -91,7 +94,7 @@ function Drawing({ preview, title, zoom, marker, caption, items, current, review
     } : {visibility:'hidden'}}>
       {/* The temporary data URL is already a downscaled, authorized JPEG. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img ref={image} src={preview.image} alt={title}/>
+      <img ref={image} src={preview.image} alt={title} onError={onDecodeError}/>
       {!!feature?.polygon?.length && <svg className={styles.contour} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
         <polyline vectorEffect="non-scaling-stroke" strokeWidth="3" stroke={reviewPin ? '#c95b04' : '#0851ba'} strokeLinejoin="round"
           points={[...feature.polygon,...(feature.kind === 'room' ? [feature.polygon[0]] : [])].map(p => p.x+','+p.y).join(' ')}
@@ -135,11 +138,13 @@ function Drawing({ preview, title, zoom, marker, caption, items, current, review
 }
 
 export default function PlanReader({ userId, projectId, lang, catalog, form, patch, busy, perform,
-  cancel, error, setError, onSource, onDenied, onBudget, loadingCatalog, catalogError, retryCatalog, onCatalog }: Props) {
+  cancel, error, setError, onSource, onDenied, onBudget, loadingCatalog, catalogError, retryCatalog, onCatalog, currentPage, onAuthorized }: Props) {
   const t = translate(lang);
   const page = Number(form.page);
   const planId = form.choice;
   const [count, setCount] = useState(0);
+  const [interim, setInterim] = useState<PlanFrame>();
+  const [asset,setAsset] = useState<string>();
   const [loaded, setLoaded] = useState<PlanPreview>();
   const [failure, setFailure] = useState<Label>();
   const [reload, setReload] = useState(0);
@@ -155,7 +160,8 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const outputRef = useRef<HTMLDivElement>(null);
   const expandRef = useRef<HTMLButtonElement>(null);
   const preview = loaded?.page === page ? loaded : undefined;
-  const layer = useMemo(() => pinsForPage(preview,page,count), [preview,page,count]);
+  const frame = preview ?? (interim?.page===page ? interim : undefined);
+  const layer = useMemo(() => pinsForPage(frame,page,count), [frame,page,count]);
   const labels = pinLabels(lang);
   const words = planLabels(lang);
   const [mode,setMode] = useState<'questions'|'explore'|'compare'|'rooms'>('questions');
@@ -163,7 +169,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const [roomId,setRoomId] = useState('');
   const [target,setTarget] = useState<PlanFeature>();
   const [draft,setDraft] = useState<DraftFeature>();
-  const scope = useMemo(() => preview && {planId,projectId,page,assetId:preview.assetId,lang}, [preview,planId,projectId,page,lang]);
+  const scope = useMemo(() => asset && count>=page && page>=1 ? {planId,projectId,page,assetId:asset,lang} : undefined, [asset,count,planId,projectId,page,lang]);
   const request = useMemo(() => requestPlanMemory(userId),[userId]);
   const tools = usePlanTools(scope,preview?.analysis,layer.items,request,React);
   const inspecting = mode !== 'questions';
@@ -220,18 +226,31 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
     let active = true;
     const load = async () => {
       try {
+        const image=currentPage?.(page);
+        if (image && (image.startsWith('data:image/jpeg;base64,/9j/') || image.startsWith('blob:'+location.origin+'/'))) {
+          setInterim({page,image});
+        }
+      } catch { /* a discarded canvas must not stop loading */ }
+      try {
         const {signal} = control;
         const read = documentRef.current || await loadPlanDocument(userId,{task:'plan',planId,projectId,lang},signal,
-          onCatalog ? data => { if (active && !signal.aborted) onCatalog(data); } : undefined);
+          onCatalog ? data => { if (active && !signal.aborted) onCatalog(data); } : undefined,
+          (assetId,pins) => {
+            if (!active || signal.aborted) return;
+            onAuthorized?.();
+            setAsset(assetId);
+            setInterim(old=>old?.page===page ? {...old,...pins} : old);
+          });
         signal.throwIfAborted();
         documentRef.current = read;
-        const item = await read(page, signal, n => { if (active && n <= 9999) setCount(n); });
+        const item = await read(page, signal, n => { if (active && n <= 9999) setCount(n); },
+          next => { if (active && !signal.aborted) setInterim(next); });
         signal.throwIfAborted();
-        if (active) setLoaded(item);
+        if (active) { setInterim(undefined); setLoaded(item); }
       } catch (reason) {
         if (!active) return;
         const code = control.signal.aborted ? 'TIMEOUT' : errorLabel(reason);
-        if (code === 'SESSION' || code === 'FORBIDDEN') onDenied(code);
+        if (code === 'SESSION' || code === 'FORBIDDEN') { recentPages.clear(); onDenied(code); }
         else setFailure(code);
       } finally { clearTimeout(timeout); }
     };
@@ -252,6 +271,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
     navigate('questions');
     setSelected(undefined);
     setLoaded(undefined);
+    setInterim(undefined);
     setFailure(undefined);
     setError();
     setZoom(1);
@@ -310,7 +330,12 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
         data-note={!!note} data-details={!!current}
         data-shift-page={marker && marker.x < 52 && marker.y < 42}
         data-shift-zoom={marker && marker.x > 60 && marker.y > 60}>
-        {preview ? <Drawing preview={preview} title={title} zoom={zoom} marker={inspecting || feature ? undefined : marker}
+        {frame ? <Drawing preview={frame} onDecodeError={()=>{
+          if (!preview) { setInterim(undefined); return; }
+          recentPages.clear();
+          setLoaded(undefined);
+          setFailure('INPUT');
+        }} title={title} zoom={zoom} marker={inspecting || feature ? undefined : marker}
           feature={current ? undefined : feature} place={draft && !locked ? point => setDraft(moveDraft(draft,point)) : undefined} placeLabel={words.place}
           items={hidden || reviewing ? [] : layer.items} current={current} reviewPin={row?.pin}
           focusPin={focusPin} labels={labels} locked={locked}
@@ -318,7 +343,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
           failure ? <div className={styles.failure}>
             <p role="alert">{t(failure)}</p>
             <button type="button" onClick={() => {
-              documentRef.current = null; setCount(0); setFailure(undefined); setReload(n => n+1);
+              documentRef.current = null; setAsset(undefined); setCount(0); setFailure(undefined); setReload(n => n+1);
               if(catalogError) retryCatalog?.();
             }}>{t('retry')}</button>
           </div> : <div role="status">{t(count ? 'readingFile' : 'loadingFile')}</div>}
@@ -353,7 +378,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
           </button>
           <button type="button" aria-label={labels.close} onClick={() => setSelected(undefined)}><Icon name="close"/></button>
         </div>}
-        {(preview || expanded) && <div className={styles.controls}>
+        {(frame || expanded) && <div className={styles.controls}>
           {(expanded || inspecting) && <>
             <button type="button" aria-label={t('zoomOut')} disabled={zoom <= 1} onClick={() => setZoom(zoom/2)}>−</button>
             <button type="button" title={t('fit')} aria-label={t('fit')} onClick={() => setZoom(1)}>{zoom*100}%</button>
@@ -366,6 +391,13 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
         </div>}
       </section>
       <div className={styles.panel} ref={outputRef} tabIndex={-1} aria-live={inspecting ? 'off' : 'polite'}>
+        {frame && !preview && (failure ? <div className={styles.failure}>
+          <p role="alert">{t(failure)}</p>
+          <button type="button" onClick={()=>{
+            documentRef.current=null; setAsset(undefined); setCount(0); setFailure(undefined); setReload(n=>n+1);
+            if(catalogError) retryCatalog?.();
+          }}>{t('retry')}</button>
+        </div> : <p role="status">{t(count ? 'readingFile' : 'loadingFile')}</p>)}
         {inspecting && preview && scope ? <>
           <div className={styles.toolHeader}>
             <button type="button" disabled={locked} onClick={back}>‹ {t('back')}</button>

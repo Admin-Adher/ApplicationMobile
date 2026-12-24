@@ -1,3 +1,5 @@
+import { recentPages } from '../../lib/copilot/plan-page-cache';
+import type { PlanPinLayer } from '../../lib/copilot/planPinView';
 import { forQuestion } from '../../lib/copilot/plan-intelligence';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Keyboard, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
@@ -102,7 +104,7 @@ export function MobilePlan(props: Props) {
   const planId = form.choice, page = Number(form.page);
   const { width, fontScale } = useWindowDimensions();
   const [rendered, setRendered] = useState<Preview>();
-  const [local, setLocal] = useState<{image:string;planPins:PlanPin[]}>();
+  const [local, setLocal] = useState<PlanPinLayer & {image:string;page?:number}>();
   const [slow, setSlow] = useState(false);
   const localSource = useRef(props.currentPage);
   const onCatalog = useRef(props.onCatalog);
@@ -132,7 +134,7 @@ export function MobilePlan(props: Props) {
   const preview = rendered?.planId === planId && rendered.page === page ? rendered : undefined;
   // A mounted first sheet is display-only. Never put its raster or pins in
   // rendered, sourceRef, a model request, an export or a saved correction.
-  const fallback = !preview && page === 1 ? local : undefined;
+  const fallback = !preview && (local?.page ?? 1) === page ? local : undefined;
   // Once denied, retries must obtain both a real page and a fresh picker
   // before this sheet can be shown locally again.
   useEffect(() => {
@@ -167,6 +169,11 @@ export function MobilePlan(props: Props) {
     const receive = onCatalog.current;
     previewPlanPage(owner, { projectId, planId, page, lang }, controller, reader.current?.prepare,
       receive ? value => { if (live && !controller.signal.aborted) receive(value); } : undefined,
+      (image,total,pins) => {
+        if (!live || controller.signal.aborted) return;
+        setCount(total);
+        setLocal({...pins,image,page});
+      },
     ).then(data => {
       clearTimeout(delay);
       if (live && !controller.signal.aborted) {
@@ -309,8 +316,8 @@ export function MobilePlan(props: Props) {
     copy={copy} expanded={expanded} select={select} locked={locked} expand={() => expand(expanded ? undefined : 'page')}
     onLoad={() => { if (preview) setReady(true); }} onError={() => {
       setExpanded(undefined);
-      if (fallback) setLocal(undefined);
-      else setReadError(copy.errors.INPUT);
+      if (fallback) setLocal(old=>old?.image===image?undefined:old);
+      else { recentPages.clear(); setReadError(copy.errors.INPUT); }
     }} />
     : <View style={p.status}>
       <ActivityIndicator color={C.primary} />
@@ -330,7 +337,7 @@ export function MobilePlan(props: Props) {
             disabled={locked || !ready} onPress={() => { Keyboard.dismiss(); setExploring(true); }} />}
           {!!failure && <Text accessibilityRole="alert" style={s.warning}>{failure}</Text>}
           {!!fallback && <Text accessibilityLiveRegion="polite" style={readError ? s.warning : s.sub}>
-            {readError ? copy.plan.syncFailed : slow ? copy.plan.slow : copy.plan.current}
+            {readError ? copy.plan.syncFailed : fallback.page ? copy.plan.analyzing : slow ? copy.plan.slow : copy.plan.current}
           </Text>}
           {fallback && !!readError && <Action title={copy.retry} onPress={retryRead} icon="reload" disabled={!online} />}
           {!!preview && !readError && !!unavailable && <Text style={s.warning}>{unavailable}</Text>}

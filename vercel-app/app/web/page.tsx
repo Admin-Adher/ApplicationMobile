@@ -3056,6 +3056,9 @@ function BuildTrackWebWorkspace() {
   const [selectedProjectId, setSelectedProjectId] = useState<string>('all');
   const actionOwner = JSON.stringify([outboxOwner, profile?.role, profile?.membership_status,
     profilePermissionsOverride(profile), supportOrg?.id]);
+  // Keep denials beyond dialog, page, language and project changes. Only a
+  // fresh authorized file response for this owner and plan clears the lock.
+  const deniedPlanPreviews = useRef(new Set<string>());
   const [pageAction, setPageAction] = useState<{
     open: boolean; owner: string; projectId: string; task: PageTask; context: WebContext;
   } | null>(null);
@@ -7369,6 +7372,19 @@ function BuildTrackWebWorkspace() {
     const lots = (task === 'dictate' || task === 'photo') ? data.lots
       .filter(row => getChantierId(row) === projectId && row.id && row.name)
       .map(row => ({ id: row.id, label: row.name })) : undefined;
+    if (task === 'plan' && context.choice) {
+      const key = JSON.stringify([outboxOwner, projectId, context.choice]);
+      const snapshot = context.currentPage;
+      context = {
+        ...context,
+        currentPage: page => workspaceOwnerRef.current === outboxOwner && !deniedPlanPreviews.current.has(key)
+          ? snapshot?.(page) : undefined,
+        onPlanAccess: allowed => {
+          if (allowed && workspaceOwnerRef.current === outboxOwner) deniedPlanPreviews.current.delete(key);
+          else if (!allowed) deniedPlanPreviews.current.add(key);
+        },
+      };
+    }
     setMobileNavOpen(false);
     setPageAction({ owner: actionOwner, open: true, task, projectId, context: { ...context, scopeKey, lots } });
   }
@@ -10076,6 +10092,8 @@ function WebPdfPlan({
   const resizeFrameRef = useRef<number | null>(null);
   const capturedPreviewKeyRef = useRef('');
   const capturingPreviewKeyRef = useRef('');
+  const paintedSheet = useRef<{ key: string; page: number } | null>(null);
+  const cachedImage = useRef<HTMLImageElement | null>(null);
   const centeredPinRef = useRef('');
   const drawingPointerRef = useRef<number | null>(null);
   const liveDrawingRef = useRef<PlanDrawing | null>(null);
@@ -10346,6 +10364,7 @@ function WebPdfPlan({
     let pdfSession: ReturnType<typeof createDedicatedPdfLoadingTask> | null = null;
 
     async function loadPlan() {
+      paintedSheet.current = null;
       if (!uri) {
         setLoading(false);
         setError(false);
@@ -10445,6 +10464,7 @@ function WebPdfPlan({
     let cancelled = false;
 
     async function renderPdfPage(renderScale: number) {
+      paintedSheet.current = null;
       setRenderReady(false);
       setLoading(true);
       setError(false);
@@ -10461,7 +10481,7 @@ function WebPdfPlan({
           : page.getViewport({ scale: renderScale });
         const canvas = canvasRef.current;
         if (!canvas) return;
-        const context = canvas.getContext('2d');
+        const context = canvas.getContext('2d',{willReadFrequently:true});
         if (!context) throw new Error('Canvas PDF indisponible');
 
         // Large scans can exceed browser canvas limits at high manual zoom.
@@ -10491,6 +10511,7 @@ function WebPdfPlan({
         }
         if (!cancelled) {
           renderTaskRef.current = null;
+          if (previewCacheKey) paintedSheet.current = { key: previewCacheKey, page: pageNumber };
           setRenderReady(true);
           setLoading(false);
           if (
@@ -10819,6 +10840,35 @@ function WebPdfPlan({
     setRetryVersion(value => value + 1);
   }
 
+  // Capture the bare sheet on demand. Annotations and pins are separate
+  // overlays, and the reader loads its own authorized pins from /file.
+  function currentPage(page: number): string | undefined {
+    if (page !== pageNumber || !previewCacheKey || error || mediaStatus === 'error') return;
+    const source = canvasRef.current;
+    const sheet = paintedSheet.current;
+    const cached = cachedImage.current;
+    if (page === 1 && cached?.isConnected && cached.complete && cached.naturalWidth &&
+        cached.src === cachedPreview?.url && cached.src.startsWith('blob:' + window.location.origin + '/')) {
+      return cached.src;
+    }
+    if (!source?.isConnected || source.dataset.visible !== 'true' || !source.width || !source.height ||
+        sheet?.key !== previewCacheKey || sheet.page !== page) return;
+    try {
+      const scale = Math.min(1, 1600 / Math.max(source.width, source.height));
+      let canvas = source;
+      if (scale < 1) {
+        canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(source.width * scale));
+        canvas.height = Math.max(1, Math.round(source.height * scale));
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (!ctx) return;
+        ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+      }
+      const image = canvas.toDataURL('image/jpeg', 0.88);
+      return image.startsWith('data:image/jpeg;base64,/9j/') ? image : undefined;
+    } catch { return; } // A protected canvas must not block the normal reader.
+  }
+
   const pdfShell = (
     <div
       className={`${styles.webPdfShell} ${isFullscreen ? styles.webPdfShellFullscreen : ''}`}
@@ -10859,7 +10909,7 @@ function WebPdfPlan({
             </div>
           )}
           <PageAction task="plan" compact projectId={planContext.projectId}
-            context={{ choice: planContext.id, page: pageNumber, label: name }} />
+            context={{ choice: planContext.id, page: pageNumber, label: name, currentPage }} />
           <button type="button" disabled={!zoomReady} onClick={activatePdfFit} aria-label={t('plans.fit')}>
             <span className={styles.webPdfToolbarIcon} aria-hidden="true">↔</span>
             <span className={styles.webPdfToolbarLabel}>{t('plans.fit')}</span>
@@ -11078,6 +11128,7 @@ function WebPdfPlan({
         >
           {cachedPreview && !renderReady ? (
             <img
+              ref={cachedImage}
               className={styles.webPdfCachedPreview}
               src={cachedPreview.url}
               alt={`Aperçu hors ligne du plan ${name}`}

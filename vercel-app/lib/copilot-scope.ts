@@ -46,7 +46,7 @@ export async function resolveFile(auth: AuthenticatedRequest, scope: Scope, inpu
   const plan = input.task === 'plan';
   const fileId = plan ? input.planId : input.documentId;
   check(fileId);
-  const lookup = await projectRows(scope,plan ? 'site_plans' : 'documents',input.ductScanRef?'id,uri,file_type':'id,uri').eq('id',fileId).maybeSingle();
+  const lookup = await projectRows(scope,plan ? 'site_plans' : 'documents',input.ductScanRef?'id,uri,file_type':plan?'id,uri,uploaded_at,revision_number':'id,uri').eq('id',fileId).maybeSingle();
   check(!lookup.error,'UNAVAILABLE');
   const ref = (lookup.data as unknown as Row | null)?.uri;
   check(typeof ref === 'string' && ref,'FORBIDDEN');
@@ -63,7 +63,14 @@ export async function resolveFile(auth: AuthenticatedRequest, scope: Scope, inpu
     withPins ? rows(scope,'reserves','id,title,status,kind,plan_id,plan_number,plan_x,plan_y',fileId) : undefined,
   ]);
   check(file && file.url.startsWith('https://') && (!input.assetId || input.assetId === file.assetId),'FORBIDDEN');
-  if (records) return {url:file.url, assetId:file.assetId, ...previewPins(records,fileId)};
+  if (records) {
+    const row=lookup.data as unknown as Row;
+    // Only registry-backed versions can reuse derived pixels. The caller
+    // must still sign and authorize this exact asset and reload all pins.
+    const version=ref==='btmedia://'+file.assetId && typeof row.uploaded_at==='string' && row.uploaded_at
+      ? JSON.stringify([row.uploaded_at,row.revision_number]) : undefined;
+    return {url:file.url,assetId:file.assetId,...(version?{renderVersion:version}:{}),...previewPins(records,fileId)};
+  }
   return {url:file.url, assetId:file.assetId};
 }
 

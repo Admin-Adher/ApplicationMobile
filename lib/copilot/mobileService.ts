@@ -1,3 +1,4 @@
+import { recentPages, usableRaster } from './plan-page-cache';
 import { Image, Platform } from 'react-native';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { canonicalApiBaseUrl } from '../apiBase';
@@ -9,8 +10,9 @@ import type { Catalog, Input } from './contracts';
 import type { MemoryRequest } from './plan-intelligence';
 import type { PlanPinLayer } from './planPinView';
 
+type Progress = {owner:string; show?: (image:string,count:number,layer:PlanPinLayer)=>void};
 export type Prepare = (input: Input, headers: Record<string, string>, signal?: AbortSignal, onLayer?: (layer: PlanPinLayer) => void,
-  onCatalog?: (catalog?: Catalog) => void) => Promise<Input>;
+  onCatalog?: (catalog?: Catalog) => void, progress?: Progress) => Promise<Input>;
 
 export { isPlanCatalog } from './catalog';
 
@@ -52,7 +54,8 @@ async function authenticatedHeaders(userId: string, forceRefresh: boolean, signa
 // Never pass a question to the renderer or invoke the model during preview.
 export async function previewPlanPage(userId: string, input: Pick<Input, 'projectId' | 'lang'> & {
   planId: string; page: number;
-}, controller: AbortController, prepare?: Prepare, onCatalog?: (catalog?:Catalog)=>void) {
+}, controller: AbortController, prepare?: Prepare, onCatalog?: (catalog?:Catalog)=>void,
+  onRaster?: Progress['show']) {
   if (!prepare) throw new Error('UNAVAILABLE');
   const { projectId, planId, page, lang } = input;
   const { signal } = controller;
@@ -61,7 +64,12 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
       const headers = await authenticatedHeaders(userId, forceRefresh, signal);
       try {
         let layer: PlanPinLayer = {};
-        const part = await prepare({ task: 'plan', projectId, planId, page, lang }, headers, signal, value => { layer = value; }, onCatalog);
+        const part = await prepare({ task: 'plan', projectId, planId, page, lang }, headers, signal, value => { layer = value; }, onCatalog, {
+          owner:userId,
+          show:onRaster ? (image,count,pins)=>{
+            if (!signal.aborted && usableRaster(image,page,count)) onRaster(image,count,pins);
+          } : undefined,
+        });
         const { assetId, pageCount, images, pages, analysis } = part;
         if (signal.aborted) throw new Error('NETWORK');
         if (part.projectId !== projectId || part.planId !== planId || part.page !== page || !assetId ||
@@ -70,6 +78,7 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
             images[0].length > 1_400_000 || pages?.some(item => item.page !== page)) throw new Error('INPUT');
         return { planId, page, assetId, pageCount, images, pages, analysis, layer };
       } catch (reason) {
+        if (reason instanceof Error && (reason.message==='SESSION'||reason.message==='FORBIDDEN')) recentPages.clear();
         if (!forceRefresh && reason instanceof Error && reason.message === 'SESSION') continue;
         throw reason;
       }

@@ -1,5 +1,6 @@
 'use client';
 
+import { recentPages } from '../../../../lib/copilot/plan-page-cache';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Catalog, Choice, Draft, Input, Lang, Result, Source, Task } from '../../../../lib/copilot/contracts';
@@ -183,6 +184,17 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
   const taskNote = local(lang,hints[task]);
   const isLocal = task === 'duplicates' && !!context?.matches?.length;
 
+  function denyAccess(code: Label) {
+    if (task === 'plan') { recentPages.clear(); context?.onPlanAccess?.(false); }
+    const request = pendingCatalog.current;
+    pendingCatalog.current = null;
+    request?.abort();
+    setDenied(true);
+    clear();
+    setCatalog(undefined);
+    setLoadingError(code);
+  }
+
   function cancel() {
     pending.current?.abort();
     pending.current = null;
@@ -229,8 +241,8 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
       .catch(cause => {
         if (pendingCatalog.current !== control) return;
         const code = control.signal.aborted ? 'TIMEOUT' : errorLabel(cause);
-        if (code === 'SESSION' || code === 'FORBIDDEN') { setDenied(true); clear(); }
-        setLoadingError(code);
+        if (code === 'SESSION' || code === 'FORBIDDEN') denyAccess(code);
+        else setLoadingError(code);
       })
       .finally(() => clearTimeout(timeout));
     return () => {
@@ -266,7 +278,7 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
     catch (e) {
       if (pending.current !== control) return;
       const code = errorLabel(e);
-      if (code === 'SESSION' || code === 'FORBIDDEN') { clear(); setDenied(true); setCatalog(undefined); setLoadingError(code); }
+      if (code === 'SESSION' || code === 'FORBIDDEN') denyAccess(code);
       else setError(code);
     } finally {
       clearTimeout(timeout);
@@ -352,6 +364,8 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
       <button type="button" onClick={onClose}>{t('back')}</button>
     </div>;
     return <PlanReader key={plan.id} userId={userId} projectId={projectId} lang={lang}
+      currentPage={context?.choice === plan.id ? context.currentPage : undefined}
+      onAuthorized={() => { if (context?.choice === plan.id) context.onPlanAccess?.(true); }}
       catalog={catalog} form={form} patch={patch} busy={busy} perform={perform} cancel={cancel}
       error={error} setError={setError} onSource={source => { if (!onNavigate(source)) setError('stale'); }}
       onCatalog={combined && !loaded ? data => {
@@ -359,13 +373,7 @@ function Panel({ userId, projectId, lang, task, onClose, onDraft, onNavigate, ev
         else setLegacy(true);
       } : undefined}
       loadingCatalog={!loaded} catalogError={loadingError} retryCatalog={() => setReload(value => value + 1)}
-      onDenied={code => {
-        const request = pendingCatalog.current;
-        pendingCatalog.current = null;
-        request?.abort();
-        setDenied(true);
-        clear(); setCatalog(undefined); setLoadingError(code);
-      }}
+      onDenied={denyAccess}
       onBudget={remaining => setCatalog(old => old && { ...old,remaining })} />;
   }
 
