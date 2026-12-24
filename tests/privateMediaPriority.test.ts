@@ -115,3 +115,33 @@ describe('private media priority lanes', () => {
     expect(urls.get(planRef)).toBe('https://storage.example/shared-plan.pdf');
   });
 });
+
+it('postpones a queued thumbnail during a file read but lets a promoted plan through', async () => {
+  const { foregroundRead } = await import('../vercel-app/lib/plan-read-priority');
+  const media = await import('../vercel-app/lib/private-media-client');
+  const plan = 'btmedia://11111111-1111-4111-8111-111111111111';
+  const thumbnail = 'btmedia://22222222-2222-4222-8222-222222222222';
+  const fetched: string[][] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init?:RequestInit) => {
+    const {refs} = JSON.parse(String(init?.body));
+    fetched.push(refs);
+    return new Response(JSON.stringify({assets:refs.map((ref:string) => ({ref,url:'https://example.test/plan.pdf'}))}));
+  }));
+  try {
+    await foregroundRead(async () => {
+      media.requestPrivateMedia(plan);
+      media.requestPrivateMedia(thumbnail);
+      await tick();
+      expect(fetched).toEqual([]);
+      media.requestPrivateMedia(plan,{priority:'critical'});
+      await tick();
+      expect(fetched).toEqual([[plan]]);
+    });
+    await tick();
+    expect(fetched).toEqual([[plan],[thumbnail]]);
+  } finally {
+    media.resetPrivateMedia();
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  }
+});

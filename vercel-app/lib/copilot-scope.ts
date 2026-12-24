@@ -12,9 +12,10 @@ type ProjectRead = {
   org: string;
   projectId: string;
 };
+const planFields = 'id,name,building,level,revision_code,revision_number,file_type';
 const planFileFields = 'id,uri,uploaded_at,revision_number';
 
-export async function openScope(auth: AuthenticatedRequest, input: Input, readPlanIdentity=false) {
+export async function openScope(auth: AuthenticatedRequest, input: Input, readPlanIdentity=false, withPicker=false) {
   const {authority:a, supabase:admin} = auth;
   const org = a.organizationId;
   check(org && a.userId && a.membershipStatus === 'active' &&
@@ -35,7 +36,7 @@ export async function openScope(auth: AuthenticatedRequest, input: Input, readPl
   const projectId = input.projectId;
   const planId = readPlanIdentity && input.task === 'plan' && input.question === undefined && !input.ductScanRef
     ? input.planId : undefined;
-  const [site, config, planRow] = await Promise.all([
+  const identity = Promise.all([
     user.from('chantiers').select(planOnly ? 'id,name' : 'id,name,company_ids,buildings').eq('id',input.projectId)
       .eq('organization_id',org).is('deleted_at',null).maybeSingle(),
     admin.from('inspection_projects').select('enabled,ai_enabled').eq('organization_id',org)
@@ -43,6 +44,17 @@ export async function openScope(auth: AuthenticatedRequest, input: Input, readPl
     planId ? projectRows({user,org,projectId},'site_plans',planFileFields)
       .eq('id',planId).maybeSingle() : undefined,
   ]);
+  // Only for the file + picker request. Fetch the first page of labels
+  // under the same caller RLS as the selected plan, independently of the
+  // two project checks. A failed/slow list must never block openScope.
+  // Further pages, pins, registry access and signatures await authorization.
+  let firstPage = planId && withPicker && !input.assetId
+    ? readPage({user,org,projectId},'site_plans',planFields,0)
+    : undefined;
+  // The project may be denied before snapshot can consume this promise.
+  // Leave the original rejection intact for its normal error handling.
+  void firstPage?.catch(() => undefined);
+  const [site, config, planRow] = await identity;
   check(!site.error && !config.error,'UNAVAILABLE');
   check(site.data && config.data?.enabled === true,'FORBIDDEN');
   // One use, bound to these exact request objects. No metadata leaves
@@ -55,7 +67,13 @@ export async function openScope(auth: AuthenticatedRequest, input: Input, readPl
     consumed = true;
     return planRow;
   }
-  return {user, org, site:site.data as Row, projectId, canCreate, canExport, takePlanRow,
+  function takePickerPage(siteId:string) {
+    if (siteId !== projectId) return;
+    const pending = firstPage;
+    firstPage = undefined;
+    return pending;
+  }
+  return {user, org, site:site.data as Row, projectId, canCreate, canExport, takePlanRow, takePickerPage,
     enabled: config.data.ai_enabled === true};
 }
 
@@ -110,25 +128,30 @@ export async function resolveFile(auth: AuthenticatedRequest, scope: Scope, inpu
   return {url:file.url, assetId:file.assetId};
 }
 
+async function readPage(scope: ProjectRead, table: string, fields: string, offset:number, planId?: string) {
+  const query = projectRows(scope,table,fields);
+  if (planId) query.eq(table === 'reserves' ? 'plan_id' : 'id', planId);
+  const {data,error} = await query.order('id').range(offset,offset+499);
+  check(!error && data,'UNAVAILABLE');
+  return data as unknown as Row[];
+}
+
 // Paginate explicitly. Never present a truncated count as the site total.
-async function rows(scope: Scope, table: string, fields: string, planId?: string): Promise<Row[]> {
+async function rows(scope: Scope, table: string, fields: string, planId?: string,
+    firstPage?:Promise<Row[]>): Promise<Row[]> {
   const result: Row[] = [];
   for (let offset=0; offset<20000; offset+=500) {
-    const query = projectRows(scope,table,fields);
-    if (planId) query.eq(table === 'reserves' ? 'plan_id' : 'id', planId);
-    const {data,error} = await query.order('id').range(offset,offset+499);
-    check(!error && data,'UNAVAILABLE');
-    result.push(...data as unknown as Row[]);
+    const data = firstPage && offset===0 ? await firstPage : await readPage(scope,table,fields,offset,planId);
+    result.push(...data);
     if (data.length < 500) return result;
   }
   check(false,'TOO_LARGE');
 }
 
-export async function snapshot(scope: Scope, {task,documentId,planId,catalogFor}: Input): Promise<Snapshot> {
+export async function snapshot(scope: Scope, {task,documentId,planId,catalogFor,projectId}: Input): Promise<Snapshot> {
   const {site} = scope;
-  const planFields = 'id,name,building,level,revision_code,revision_number,file_type';
   if (task === 'catalog' && catalogFor === 'plan') {
-    const plans = await rows(scope,'site_plans',planFields);
+    const plans = await rows(scope,'site_plans',planFields,undefined,scope.takePickerPage?.(projectId));
     return {site,plans,reserves:[],visits:[],companies:[],lots:[],tasks:[],documents:[]};
   }
   if (task === 'plan') {

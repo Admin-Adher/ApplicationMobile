@@ -6,7 +6,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { randomUUID } from 'expo-crypto';
 import { C } from '../../constants/colors';
 import type { Choice, Lang, PlanPin } from '../../lib/copilot/contracts';
-import { planMemoryRequest, previewPlanPage } from '../../lib/copilot/mobileService';
+import { planMemoryRequest, previewPlanPage, type ReaderPage } from '../../lib/copilot/mobileService';
 import { axisKey, matchesAxisLabel, planFeatureView } from '../../lib/copilot/plan-axis-view';
 import { comparePlans, featureName, matchesPlanFeature, roomTranslation, type FeatureKind, type LocatedFeature, type PlanFeature, type PlanReview, type Point } from '../../lib/copilot/plan-intelligence';
 import { usePlanTools } from '../../lib/copilot/usePlanTools';
@@ -96,7 +96,7 @@ export function planLabels(lang: Lang) {
 export type PlanToolActions = { back(): void };
 type Preview = Awaited<ReturnType<typeof previewPlanPage>>;
 type Props = {
-  actions: React.Ref<PlanToolActions>; reader: React.RefObject<ReaderHandle | null>;
+  tools: ReturnType<typeof usePageTools>; actions: React.Ref<PlanToolActions>; reader: React.RefObject<ReaderHandle | null>;
   preview: Preview; plans: Choice[]; projectId: string; owner: string; lang: Lang; copy: MobileCopy;
   pins: PlanPin[]; canEdit: boolean; exit(): void; focusPin(pin: PlanPin): void;
   ask?(question: string): void; onDenied(code: string): void; onChanged(): void;
@@ -106,9 +106,13 @@ const noop = () => {};
 const fold = (str: string) => str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const empty: PlanFeature = { id: 'undo', label: '—', kind: 'label', x: 50, y: 50 };
 
-function usePageTools({ owner, projectId, lang }: Props, page?: Preview) {
-  const scope = useMemo(() => page && ({ projectId, lang, page: page.page, planId: page.planId, assetId: page.assetId }),
-    [page, projectId, lang]);
+// The scope stays identical when extraction completes. Keep the read
+// in flight, then calculate features from the validated page and pins.
+export function usePageTools({ owner, projectId, lang }: {owner:string; projectId:string; lang:Lang},
+  page?: Preview, early?: ReaderPage) {
+  const target = page ?? early;
+  const scope = useMemo(() => target && ({ projectId, lang, page: target.page, planId: target.planId, assetId: target.assetId }),
+    [target, projectId, lang]);
   const pins = useMemo(() => page ? pinsForPage(page.layer, page.page, page.pageCount).items : [], [page]);
   const request = useMemo(() => planMemoryRequest(owner), [owner]);
   return usePlanTools(scope, page?.analysis, pins, request,React);
@@ -119,7 +123,7 @@ export function MobilePlanTools(props: Props) {
   const { preview, plans, lang, copy, pins, owner, projectId, reader, canEdit } = props;
   const labels = planLabels(lang), pinText = pinLabels(lang);
   const { width, height } = useWindowDimensions();
-  const tools = usePageTools(props, preview);
+  const { tools } = props;
   const [picked, setPicked] = useState('');
   const [draft, setDraft] = useState<PlanFeature>();
   const [placed, setPlaced] = useState(false);
@@ -140,7 +144,8 @@ export function MobilePlanTools(props: Props) {
   const [failure, setFailure] = useState('');
   const [pages, setPages] = useState(false);
   const [focus, setFocus] = useState<{ page: Preview; feature: PlanFeature }>();
-  const right = usePageTools(props, second);
+  const [early, setEarly] = useState<ReaderPage>();
+  const right = usePageTools(props, second, early);
   const {main,axes}=useMemo(()=>planFeatureView([...tools.features,...(tools.suggestions ?? [])]),
     [tools.features,tools.suggestions]);
   const filter=requestedFilter==='axis' && !axes.length ? undefined : requestedFilter;
@@ -168,10 +173,12 @@ export function MobilePlanTools(props: Props) {
   useEffect(() => {
     if (!other) return;
     const controller = new AbortController();
-    previewPlanPage(owner, { projectId, lang, ...other }, controller, reader).then(result => {
+    previewPlanPage(owner, { projectId, lang, ...other }, controller, reader, undefined, undefined, undefined,
+      page => { if (!controller.signal.aborted) setEarly(page); }).then(result => {
       if (!controller.signal.aborted) setSecond(result);
     }, reason => {
       if (controller.signal.aborted) return;
+      setEarly(undefined);
       const code = reason instanceof Error ? reason.message : 'NETWORK';
       if (code === 'SESSION' || code === 'FORBIDDEN') denied.current(code);
       else setFailure(copy.errors[code] || copy.errors.INPUT);
@@ -181,6 +188,7 @@ export function MobilePlanTools(props: Props) {
 
   function compare(value?: typeof other) {
     setOther(value);
+    setEarly(undefined);
     setSecond(undefined);
     setPages(false);
     setFailure('');
@@ -322,28 +330,41 @@ export function MobilePlanTools(props: Props) {
       <Ionicons name="locate-outline" size={20} color={C.primary} />
       <Text style={[s.strong, s.grow]}>{prefix} · {item.label}</Text>
     </TouchableOpacity>;
-    return <>{header(labels.compare)}
+    if (failure || !second || !diff) return <>{header(labels.compare)}
       <ScrollView contentContainerStyle={[s.centered, { gap: 10 }]}>
         {failure ? <><Text style={s.warning}>{failure}</Text>
           <Action icon="reload" title={copy.retry} onPress={() => compare({ ...other })} /></> :
-          !second || !diff ? <ActivityIndicator color={C.primary} /> : <>
-            <View style={width >= 630 && { flexDirection: 'row', gap: 8 }}>{view('A', preview)}{view('B', second)}</View>
-            {second.pageCount > 1 && <Action title={'B · ' + copy.plan.select} icon="documents-outline" onPress={() => setPages(true)} />}
-            <Text style={s.sub}>{labels.compareHint}</Text>
-            {status(tools)}{status(right)}
-            {(preview.analysis?.partial || second.analysis?.partial) && <Text style={s.warning}>{labels.partial}</Text>}
-            {(axes.length>0 || right.features.some(f=>f.axis)) && <Text style={s.sub}>{labels.compareGrid}</Text>}
-            {(!tools.features.some(f=>!f.axis) || !right.features.some(f=>!f.axis)) ? <Text style={s.warning}>{labels.none}</Text> : <>
-              <Text style={s.heading}>{labels.common} · {diff.common}</Text>
-              <Text style={s.strong}>{labels.moved} · {diff.moved.length}</Text>
-              {diff.moved.map(({ from, to }) => <View key={from.id}>{locate(preview, from, 'A')}{locate(second, to, 'B')}</View>)}
-              <Text style={s.strong}>{labels.removed} · {diff.removed.length}</Text>
-              {diff.removed.map(item => locate(preview, item, 'A'))}
-              <Text style={s.strong}>{labels.added} · {diff.added.length}</Text>
-              {diff.added.map(item => locate(second, item, 'B'))}
-            </>}
-          </>}
+          <ActivityIndicator color={C.primary} />}
       </ScrollView>
+    </>;
+    // Large sheets may have hundreds of differences. Render the visible
+    // controls first, without creating every native row and icon at once.
+    type Row = {key:string} & ({title:string} | {from:PlanFeature;to:PlanFeature} | {side:'A'|'B'; item:PlanFeature});
+    const rows: Row[] = [];
+    const emptySide = !tools.features.some(f=>!f.axis) || !right.features.some(f=>!f.axis);
+    if (!emptySide) {
+      rows.push({key:'moved', title:labels.moved+' · '+diff.moved.length});
+      for (const {from,to} of diff.moved) rows.push({key:'m:'+from.id, from,to});
+      rows.push({key:'removed', title:labels.removed+' · '+diff.removed.length});
+      for (const item of diff.removed) rows.push({key:'a:'+item.id, side:'A',item});
+      rows.push({key:'added', title:labels.added+' · '+diff.added.length});
+      for (const item of diff.added) rows.push({key:'b:'+item.id, side:'B',item});
+    }
+    return <>{header(labels.compare)}
+      <FlatList style={s.grow} contentContainerStyle={[s.centered, { gap: 10 }]} data={rows}
+        initialNumToRender={8} maxToRenderPerBatch={8} windowSize={7} keyExtractor={row => row.key}
+        ListHeaderComponent={<View style={{gap:10}}>
+          <View style={width >= 630 && { flexDirection: 'row', gap: 8 }}>{view('A', preview)}{view('B', second)}</View>
+          {second.pageCount > 1 && <Action title={'B · ' + copy.plan.select} icon="documents-outline" onPress={() => setPages(true)} />}
+          <Text style={s.sub}>{labels.compareHint}</Text>
+          {status(tools)}{status(right)}
+          {(preview.analysis?.partial || second.analysis?.partial) && <Text style={s.warning}>{labels.partial}</Text>}
+          {(axes.length>0 || right.features.some(f=>f.axis)) && <Text style={s.sub}>{labels.compareGrid}</Text>}
+          {emptySide ? <Text style={s.warning}>{labels.none}</Text> : <Text style={s.heading}>{labels.common} · {diff.common}</Text>}
+        </View>}
+        renderItem={({item:row}) => 'title' in row ? <Text style={s.strong}>{row.title}</Text>
+          : 'from' in row ? <View>{locate(preview,row.from,'A')}{locate(second,row.to,'B')}</View>
+          : locate(row.side==='A' ? preview : second,row.item,row.side)} />
     </>;
   }
 

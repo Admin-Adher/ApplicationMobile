@@ -9,12 +9,12 @@ import { C } from '../../constants/colors';
 import type { Catalog, Choice, Lang, PlanPin, Result, Source } from '../../lib/copilot/contracts';
 import { pinsForPage, pinLabels } from '../../lib/copilot/planPinView';
 import type { Form } from '../../lib/copilot/mobileModel';
-import { callCopilot, previewPlanPage } from '../../lib/copilot/mobileService';
+import { callCopilot, previewPlanPage, type ReaderPage } from '../../lib/copilot/mobileService';
 import DictationTextInput from '../DictationTextInput';
 import type { ReaderHandle } from './CopilotReader';
 import { Action, s } from './MobileControls';
 import { PageChooser, PinChooser, PlanDrawing } from './MobilePlanPreview';
-import { MobilePlanTools, planLabels, type PlanToolActions } from './MobilePlanTools';
+import { MobilePlanTools, planLabels, usePageTools, type PlanToolActions } from './MobilePlanTools';
 import type { ThreadActions } from './MobileSummary';
 import type { MobileCopy } from './mobileCopy';
 
@@ -104,6 +104,7 @@ export function MobilePlan(props: Props) {
   const planId = form.choice, page = Number(form.page);
   const { width, fontScale } = useWindowDimensions();
   const [rendered, setRendered] = useState<Preview>();
+  const [early, setEarly] = useState<ReaderPage>();
   const [local, setLocal] = useState<PlanPinLayer & {image:string;page?:number}>();
   const [slow, setSlow] = useState(false);
   const localSource = useRef(props.currentPage);
@@ -132,6 +133,11 @@ export function MobilePlan(props: Props) {
   const denied = useRef(props.onDenied);
   denied.current = props.onDenied;
   const preview = rendered?.planId === planId && rendered.page === page ? rendered : undefined;
+  // Start reviews on a cold read. Keep geometry work off the first paint.
+  // Switching into Explore retains this exact request, leaving cancels it.
+  const tools = usePageTools(props, exploring ? preview : undefined,
+    !readError && early && early.planId===planId && early.page===page &&
+      (!preview || preview.assetId===early.assetId) ? early : undefined);
   // A mounted first sheet is display-only. Never put its raster or pins in
   // rendered, sourceRef, a model request, an export or a saved correction.
   const fallback = !preview && (local?.page ?? 1) === page ? local : undefined;
@@ -163,6 +169,7 @@ export function MobilePlan(props: Props) {
     let live = true;
     const controller = new AbortController();
     setReadError('');
+    setEarly(undefined);
     setDecoded(undefined);
     setRendered(undefined);
     setSlow(false);
@@ -176,7 +183,7 @@ export function MobilePlan(props: Props) {
         if (!live || controller.signal.aborted) return;
         setCount(total);
         setLocal({...pins,image,page});
-      },
+      }, undefined, target => { if (live && !controller.signal.aborted) setEarly(target); },
     ).then(data => {
       clearTimeout(delay);
       if (live && !controller.signal.aborted) {
@@ -284,7 +291,7 @@ export function MobilePlan(props: Props) {
     setChoosingPin(false);
     setExpanded('page');
   }
-  if (exploring && preview) return <MobilePlanTools actions={toolActions} preview={preview} owner={owner}
+  if (exploring && preview) return <MobilePlanTools tools={tools} actions={toolActions} preview={preview} owner={owner}
     projectId={projectId} plans={props.plans} canEdit={props.canEdit} lang={lang} copy={copy} reader={reader}
     ask={blocked ? undefined : confirm} pins={layer.items} exit={() => setExploring(false)} focusPin={pin => { setExploring(false); focusPin(pin); }}
     onDenied={props.onDenied} onChanged={() => onChange({ planAnswer: undefined })} />;
@@ -338,7 +345,7 @@ export function MobilePlan(props: Props) {
         {!split && <View style={readError && !fallback ? { minHeight: 135 } : { height: previewHeight }}>{drawing}</View>}
         <View style={[p.card, short && p.short]}>
           {!!preview && !readError && !sending && <Action title={planLabels(lang).explore} icon="layers-outline"
-            disabled={locked || !ready} onPress={() => { Keyboard.dismiss(); setExploring(true); }} />}
+            disabled={locked || !ready} onPress={() => { Keyboard.dismiss(); setExploring(true); setEarly(undefined); }} />}
           {!!failure && <Text accessibilityRole="alert" style={s.warning}>{failure}</Text>}
           {!!fallback && <Text accessibilityLiveRegion="polite" style={readError ? s.warning : s.sub}>
             {readError ? copy.plan.syncFailed : fallback.page ? copy.plan.analyzing : slow ? copy.plan.slow : copy.plan.current}

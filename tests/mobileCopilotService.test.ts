@@ -141,6 +141,46 @@ describe('Mobile plan intelligence', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('starts review work for the authorized page during extraction, once, without returning a preview early', async () => {
+    const steps: string[] = [];
+    const onPage=vi.fn(() => { steps.push('reviews'); });
+    const holder: PlanReader = {
+      prepare:vi.fn(),
+      prepareWithSession:async (request, session, _signal, _layer, _catalog, progress) => {
+        progress?.onCount?.('unverified', 2);
+        await session();
+        steps.push('authorized');
+        for (const n of [0,1,1.5,10000,NaN]) progress?.onCount?.('bad-page',n);
+        progress?.onCount?.('',2);
+        progress?.onCount?.('revision',2);
+        progress?.onCount?.('revision',2);
+        await Promise.resolve();
+        steps.push('extracted');
+        return {...request,assetId:'revision',pageCount:2,images:['data:image/jpeg;base64,/9j/']};
+      },
+    };
+    const result = await previewPlanPage('owner',scope,new AbortController(),{current:holder},
+      undefined,undefined,undefined,onPage);
+    expect(steps).toEqual(['authorized','reviews','extracted']);
+    expect(onPage).toHaveBeenCalledWith({planId:'sheet',page:2,assetId:'revision'});
+    expect(result.assetId).toBe('revision');
+  });
+
+  it('does not open a review for cancelled work or a network trial', async () => {
+    const onPage=vi.fn();
+    const controller=new AbortController();
+    await expect(previewPlanPage('owner',scope,controller,async (request,_headers,_signal,_layer,_catalog,progress)=>{
+      controller.abort();
+      progress?.onCount?.('revision',2);
+      return request;
+    },undefined,undefined,undefined,onPage)).rejects.toThrow('NETWORK');
+    await previewPlanPage('owner',scope,new AbortController(),async (request,_headers,_signal,_layer,_catalog,progress)=>{
+      expect(progress?.onCount).toBeUndefined();
+      return {...request,assetId:'revision',pageCount:2,images:['data:image/jpeg;base64,/9j/']};
+    },undefined,undefined,{assetId:'revision',pageCount:2},onPage);
+    expect(onPage).not.toHaveBeenCalled();
+  });
+
   it('starts the public plan reader before the session resolves, including a late-mounted comparison reader', async () => {
     vi.useFakeTimers();
     stubs.session.mockImplementationOnce(async () => {

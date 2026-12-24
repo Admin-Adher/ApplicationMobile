@@ -28,9 +28,9 @@ export async function OPTIONS(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const headers = corsHeaders(req);
-  const auth = await authenticateRequest(req);
+  const auth = await authenticateRequest(req, undefined, { checkMediaClient: true });
   if (!auth) return NextResponse.json({ error: 'Session invalide' }, { status: 401, headers });
-  const clientGate = await enforcePrivateMediaClient(req, auth.supabase);
+  const clientGate = auth.mediaGate ?? await enforcePrivateMediaClient(req, auth.supabase);
   if (!clientGate.allowed) {
     return NextResponse.json({ error: clientGate.reason, ...clientGate }, { status: clientGate.status, headers });
   }

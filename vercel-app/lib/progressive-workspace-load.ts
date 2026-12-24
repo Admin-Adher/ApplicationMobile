@@ -1,3 +1,5 @@
+import { pendingForegroundRead } from './plan-read-priority';
+
 export type ProgressiveLoadLease = {
   isCurrent: () => boolean;
 };
@@ -23,9 +25,22 @@ export function publishWhenCurrent<T>(
 export function createWorkspaceReadQueue(priority: (table: string) => number, concurrency = 4) {
   let running = 0;
   const pending: { table: string; run: () => void }[] = [];
+  let waiting: Promise<void> | undefined;
   const pump = () => {
     pending.sort((a, b) => priority(b.table) - priority(a.table));
     while (running < concurrency && pending.length) {
+      // Never delay an active tab, plans, reserves or their dependencies.
+      // Only queued, unrelated reads give way. Re-sort on navigation.
+      if (priority(pending[0].table) <= 0) {
+        const idle = pendingForegroundRead();
+        if (idle) {
+          if (waiting !== idle) {
+            waiting = idle;
+            void idle.then(() => { waiting = undefined; pump(); });
+          }
+          return;
+        }
+      }
       running++;
       pending.shift()!.run();
     }

@@ -38,11 +38,12 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
       return NextResponse.json(memory,{headers});
     }
     const input=await readCopilotBody(request,fileOnly);
-    const scope=await openScope(auth,input,fileOnly);
+    const withPicker=fileOnly && input.task==='plan' && request.headers.get('x-buildtrack-plan-catalog')==='1';
+    const scope=await openScope(auth,input,fileOnly,withPicker);
     if (fileOnly) {
       // The selected viewer needs one authenticated request. Older readers,
       // comparisons and document tools retain the original file contract.
-      if (input.task==='plan' && request.headers.get('x-buildtrack-plan-catalog')==='1') {
+      if (withPicker) {
         const enabled=scope.enabled && modelConfigured();
         const selected=resolveFile(auth,scope,input);
         let verifiedMenu: Awaited<ReturnType<typeof snapshot>> | undefined;

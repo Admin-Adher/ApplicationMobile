@@ -14,7 +14,7 @@ vi.mock('../vercel-app/lib/private-media-server', () => ({ resolveAuthorizedMedi
 type Row = Record<string, unknown>;
 type Scope = { user: unknown; org: string; projectId: string; canCreate: boolean; canExport: boolean; enabled: boolean };
 type SnapshotRows = Record<'reserves' | 'tasks' | 'visits' | 'documents' | 'plans' | 'companies' | 'lots', Row[]>;
-let openScope: (auth: AuthenticatedRequest, input: Input, readPlanIdentity?: boolean) => Promise<Scope>;
+let openScope: (auth: AuthenticatedRequest, input: Input, readPlanIdentity?: boolean, withPicker?: boolean) => Promise<Scope>;
 let resolveFile: (auth: AuthenticatedRequest, scope: Scope, input: Input) => Promise<{ assetId: string; url: string }>;
 let snapshot: (scope: Scope, input: Input) => Promise<SnapshotRows>;
 beforeAll(async () => {
@@ -404,6 +404,37 @@ it('rechecks the PDF revision and editing rights for detection without loading s
 });
 
 describe('Concurrent plan preview and picker', () => {
+  it('overlaps only the first RLS page of labels and consumes that page once', async () => {
+    let release!: () => void;
+    const {auth,rows,ranges,projections}=fixture(new Promise<void>(resolve => { release=resolve; }));
+    rows.site_plans.push(...Array.from({ length: 500 }, (_, i) => ({...plan,id:'p' + i})));
+    const menu=catalogInput(base.projectId,'fr','plan');
+    const pending=openScope(auth,minimalPlan,true,true);
+    await Promise.resolve();
+    expect(ranges).toEqual([['site_plans',0,499]]);
+    expect(projections).toContainEqual(['site_plans','id,name,building,level,revision_code,revision_number,file_type']);
+    expect(mocks.sign).not.toHaveBeenCalled();
+    release();
+    const scope=await pending;
+    const result=await snapshot(scope,menu);
+    expect(result.plans).toHaveLength(502);
+    expect(ranges).toEqual([['site_plans',0,499],['site_plans',500,999]]);
+    rows.site_plans=[];
+    expect((await snapshot(scope,menu)).plans).toEqual([]);
+    expect(ranges).toHaveLength(3);
+  });
+
+  it('keeps menu errors separate from the selected file and rejects a disabled site', async () => {
+    const {auth,unavailable,rows}=fixture();
+    unavailable.add('site_plans:0');
+    const scope=await openScope(auth,minimalPlan,true,true);
+    await expect(snapshot(scope,catalogInput(base.projectId,'fr','plan'))).rejects.toMatchObject({code:'UNAVAILABLE'});
+    await expect(resolveFile(auth,scope,minimalPlan)).resolves.toMatchObject(signed);
+    rows.inspection_projects[0].enabled=false;
+    await expect(openScope(auth,minimalPlan,true,true)).rejects.toMatchObject({code:'FORBIDDEN'});
+    expect(mocks.sign).toHaveBeenCalledTimes(1);
+  });
+
   it('only reads active plans, even when the remaining site tables cannot respond', async () => {
     const {auth,unavailable,user,ranges,rows} = fixture();
     for (const table of ['reserves','visites','companies','lots','documents']) unavailable.add(table);

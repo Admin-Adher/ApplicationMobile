@@ -32,7 +32,13 @@ export default function CopilotReaderPage() {
           ? (value:string)=>{
             if (!controller.signal.aborted) bridge?.postMessage(JSON.stringify({id,revision:value}));
           } : undefined;
-        const part = await readSource(url, options, controller.signal,frame,revision,warm);
+        // Only opted-in native clients understand the page-count message.
+        // Never put an asset id, session or review in this page.
+        const count=options?.notifyPageCount===true && options.plan===true && options.networkTrial!==true
+          ? (pageCount:number)=>{
+            if (!controller.signal.aborted) bridge?.postMessage(JSON.stringify({id,pageCount}));
+          } : undefined;
+        const part = await readSource(url, options, controller.signal,frame,revision,warm,count);
         // Old clients always receive the complete part. A compatible client
         // can reuse this job's JPEG only if the final bytes are identical.
         const match = sent.sequence > 0 && sent.count === part.pageCount &&

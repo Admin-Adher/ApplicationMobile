@@ -59,10 +59,12 @@ describe('Plan file and optional plan picker', () => {
     expect(isPlanCatalog({...data.catalog,plans:[null]},'p')).toBe(false);
     expect(services.auth).toHaveBeenCalledTimes(1);
     expect(services.open).toHaveBeenCalledTimes(1);
+    expect(services.open).toHaveBeenCalledWith(expect.anything(),expect.anything(),true,true);
     expect(services.snapshot).toHaveBeenCalledWith(expect.anything(),{task:'catalog',catalogFor:'plan',projectId:'s',lang:'fr'});
   });
   it('keeps older clients on the original contract', async () => {
     expect(await (await read(false)).json()).toEqual(file);
+    expect(services.open).toHaveBeenCalledWith(expect.anything(),expect.anything(),true,false);
     expect(services.snapshot).not.toHaveBeenCalled();
     expect(services.budget).not.toHaveBeenCalled();
   });
