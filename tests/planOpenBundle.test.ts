@@ -1,14 +1,22 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const stubs = vi.hoisted(() => ({
   auth:vi.fn(), scoped:vi.fn(), server:vi.fn(), sign:vi.fn(), limit:vi.fn(),
 }));
-vi.mock('@supabase/supabase-js',()=>({
-  createClient: (_url:string,key:string) => key==='caller' ? {rpc:stubs.scoped} :
-    {auth:{getUser:stubs.auth},rpc:stubs.server},
-}));
+// Expo and Next install separate copies of the SDK. Inject the transport at
+// the server boundary so neither dependency tree can make a network request.
+vi.mock('@supabase/supabase-js',()=>({createClient:vi.fn()}));
+vi.mock('../vercel-app/lib/server-auth',async (load)=>{
+  const actual = await load<{verifiedBearer:(req:Request,client:unknown,options:unknown)=>Promise<unknown>}>();
+  return {
+    ...actual,
+    createUserScopedClient:(token:string)=>token==='session' ? {rpc:stubs.scoped} : null,
+    verifiedBearer:(request:Request,_client:unknown,options:unknown)=>
+      actual.verifiedBearer(request,{auth:{getUser:stubs.auth},rpc:stubs.server},options),
+  };
+});
 vi.mock('../vercel-app/lib/copilot-model',()=>({modelConfigured:()=>true}));
 vi.mock('../vercel-app/lib/private-media-server',()=>({signAuthorizedObject:stubs.sign}));
 vi.mock('../vercel-app/lib/rateLimit',()=>({checkRateLimit:stubs.limit}));
@@ -43,14 +51,10 @@ function fixture(){
 }
 beforeEach(()=>{
   vi.resetAllMocks();
-  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://test.invalid');
-  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY','admin');
-  vi.stubEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY','caller');
   stubs.auth.mockResolvedValue({data:{user:{id:'u'}}});
   stubs.limit.mockReturnValue({allowed:true});
   stubs.sign.mockResolvedValue('https://test.invalid/signed');
 });
-afterEach(()=>{ vi.unstubAllEnvs(); });
 describe('One authenticated plan opening',()=>{
   it('starts two independent reads, waits for both and exposes only visible sources',async()=>{
     const {visible}=fixture();
