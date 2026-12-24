@@ -71,6 +71,7 @@ const aliases=[
  'sprinkler|sprinklers|rociador|rociadores','alarme incendie|alarmes incendie|fire alarm|fire alarms|alarma de incendio|alarmas de incendio',
  'luminaire|luminaires|light fixture|light fixtures|luminaria|luminarias',
  'luminaire suspendu|luminaires suspendus|pendant light|pendant lights|luminaria colgante|luminarias colgantes',
+ 'module de capteurs|modules de capteurs|sensor module|sensor modules|modulo de sensores|modulos de sensores',
  'capteur de presence|capteurs de presence|detecteur de presence|detecteurs de presence|occupancy sensor|occupancy sensors|sensor de ocupacion|sensores de ocupacion',
  'grille de reprise cvc|grille de reprise|grilles de reprise|return air grille|return air grilles|rejilla de retorno|rejillas de retorno',
  'ventilateur de plafond|ventilateurs de plafond|ceiling fan|ceiling fans|ventilador de techo|ventiladores de techo',

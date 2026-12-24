@@ -45,6 +45,8 @@ describe('Printed technical annotations',()=>{
     expect(find('Luminaires')).toEqual(entries.slice(0,2));
     expect(find('Luminaires suspendus')).toEqual([entries[1]]);
     expect(find('sensores de ocupación')).toEqual([entries[2]]);
+    const control=[{kind:'equipment',label:'Module de capteurs'}];
+    for(const q of ['Módulo de sensores','sensor modules','module de capteurs'])expect(technicalSelection(q,control)).toEqual(control);
     expect(find('return air grilles')).toEqual([entries[3]]);
     for(const text of ['smoke detector','alarme incendie'])expect(find(text)).toEqual([entries[4]]);
     expect(find('trappes de visite')).toEqual(entries.slice(5));

@@ -127,8 +127,9 @@ type Line=[number,number,string];
 // include the controls and access hatches of the equipment they serve.
 function legendHints(lines:Line[],view:View){
   const codes=lines.filter(t=>/^\d{1,4}$/.test(t[2]));
-  const keys=new Map<string,Set<string>>();
+  const keys=new Map<string,Set<string>>(),legendCodes=new Set<Line>();
   const entries=[
+    ['module',/\b(MODULO DE SENSORES|SENSOR MODULE|MODULE DE CAPTEURS)\b/],
     ['panel',/\b(PANEL DE ACCESO|ACCESS PANEL|TRAPPE DE VISITE)\b/],
     ['occupancy',/\b(SENSOR DE OCUPACION|OCCUPANCY SENSOR|CAPTEUR DE PRESENCE)\b/],
     ['pendant',/\b(LUMINARIA COLGANTE|PENDANT LIGHT|LUMINAIRE SUSPENDU)\b/],
@@ -142,14 +143,16 @@ function legendHints(lines:Line[],view:View){
     const left=codes.filter(([u,v])=>x>u&&x-u<16&&Math.abs(v-y)<.15);
     if(left.length!==1)continue;
     const key=entry[0],set=keys.get(key)??new Set<string>();
-    set.add(left[0][2]);keys.set(key,set);
+    set.add(left[0][2]);keys.set(key,set);legendCodes.add(left[0]);
   }
   function nearby(key:string,p:Point,limit:number){
     const refs=keys.get(key);
     return refs?.size===1&&codes.some(([x,y,value])=>refs.has(value)&&
       Math.hypot((p.x-x)*view.width,(p.y-y)*view.height)<limit*Math.max(view.width,view.height));
   }
-  return (label:string,b:Box,p:Point)=>{
+  const key=keys.get('module');
+  const modules=key?.size===1?codes.filter(t=>!legendCodes.has(t)&&key.has(t[2])).map(([x,y])=>({x:x*view.width/100,y:y*view.height/100})):[];
+  const refine=(label:string,b:Box,p:Point)=>{
     if(label==='Équipement CVC'&&b.up>=3&&b.down>=3&&!b.arcs&&keys.has('panel'))
       return 'Trappe de visite';
     if(label==='Luminaire'&&b.lines===0&&b.arcs===4&&nearby('occupancy',p,2.5))
@@ -160,6 +163,47 @@ function legendHints(lines:Line[],view:View){
     if(label==='Diffuseur CVC'&&nearby('return',p,5))return 'Grille de reprise CVC';
     return label;
   };
+  return {refine,modules};
+}
+
+const distance=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
+// Generic linework and fire layers also carry small empty circles. Accept
+// a sensor module only when its own numbered leader points at the circle.
+function moduleLinks(notes:Point[],unit:number){
+  const leaders:{tail:Point;tip:Point}[]=[],heads:Point[][]=[];
+  const within=(a:Point,b:Point)=>distance(a,b)<unit*.0005;
+  function collect(path:ArrayLike<number>,point:(path:ArrayLike<number>,i:number)=>Point,valid:(p:Point)=>boolean){
+    if(path[0]!==0||![6,9,12].includes(path.length)||heads.length+leaders.length>=1000)return;
+    const points=[point(path,1)];
+    for(let i=3;i<path.length;i+=3){
+      if(path[i]!==1)return;
+      points.push(point(path,i+1));
+    }
+    if(!points.every(valid))return;
+    if(points.length===4){
+      const [a,b,c,end]=points;
+      const area=Math.abs((b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x));
+      if(within(a,end)&&Math.max(distance(a,b),distance(a,c),distance(b,c))<unit*.012&&
+        area>unit*unit*.000001)heads.push([a,b,c]);
+    }else leaders.push({tail:points[0],tip:points[points.length-1]});
+  }
+  function matches(boxes:Box[]){
+    const out=new Set<Box>();
+    if(boxes.length>1000)return out;
+    for(const n of notes){
+      const links=leaders.flatMap(({tail,tip})=>[tail,tip].flatMap((p,i)=>{
+        const d=distance(n,p)/unit;
+        return d>.006&&d<.016?[i?tail:tip]:[];
+      }));
+      if(links.length!==1)continue;
+      const tip=links[0];
+      if(!heads.some(h=>h.some(q=>within(q,tip))))continue;
+      const candidates=boxes.filter(b=>distance(middle(b),tip)<span(b)*.7);
+      if(candidates.length===1)out.add(candidates[0]);
+    }
+    return out;
+  }
+  return {collect,matches};
 }
 
 export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sheet?:Raster,lines:Line[]=[]){
@@ -173,7 +217,16 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
     if(spec)layers.set(id,{spec,boxes:[]});
   }
   const {fnArray,argsArray}=ops;
-  if(!layers.size||fnArray.length>1200000)return result;
+  if(fnArray.length>1200000||(!layers.size&&!Object.values(layerNames).includes('A-TTLB-BORD')))return result;
+  const {refine,modules}=legendHints(lines,view);
+  const links=modules.length&&modules.length<=100?moduleLinks(modules,unit):undefined;
+  const symbols:Box[]=[];
+  if(links)for(const [id,name]of Object.entries(layerNames)){
+    if(name==='A-TTLB-BORD'||name==='Lines'){
+      layers.set(id,{spec:{id,label:name,network:false},boxes:[]});
+    }
+  }
+  if(!layers.size)return result;
   const pct=(p:Point)=>({x:Math.round(p.x*100000/width)/1000,y:Math.round(p.y*100000/height)/1000});
   let clip=[0,0,width,height];
   const valid=(p:Point)=>p.x>clip[0]&&p.y>clip[1]&&p.x<clip[2]&&p.y<clip[3];
@@ -203,9 +256,17 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
   }
   function parse(path:ArrayLike<number>,group:Group){
     const {spec,boxes}=group;
+    if(spec.label==='A-TTLB-BORD'){
+      links?.collect(path,point,valid);
+      return;
+    }
+    if(spec.label==='Lines'&&(path.length!==31||path[3]!==2))return;
     let a:Point|undefined,b:Box|undefined;
     function save(){
-      if(b&&!spec.network&&boxes.length<10000&&valid(b)&&valid({x:b.u,y:b.v})&&span(b)<unit*.115)boxes.push(b);
+      if(!b||spec.network||!valid(b)||!valid({x:b.u,y:b.v})||span(b)>=unit*.115)return;
+      if(links&&symbols.length<=1000&&(spec.label==='Lines'||spec.label==='Sprinkler')&&b.lines===0&&b.arcs===4&&
+          span(b)>unit*.004&&span(b)<unit*.013&&Math.abs((b.u-b.x)-(b.v-b.y))<span(b)*.03)symbols.push({...b});
+      if(spec.label!=='Lines'&&boxes.length<10000)boxes.push(b);
     }
     for(let i=0;i<path.length;){
       const op=path[i++];
@@ -278,7 +339,6 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
       }
     }
   }
-  const refine=legendHints(lines,view);
   for(const {spec,boxes}of layers.values()){
     const pad=unit*(spec.label==='Diffuseur CVC'?.0022:.0003);
     const candidates=cluster(boxes,pad).filter(b=>deviceLabel(b,spec.label,unit)&&visible(b));
@@ -292,6 +352,11 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
         equipment.push({...anchor,kind:'equipment',label});
       }
     }
+  }
+  if(links)for(const box of links.matches(symbols)){
+    const p=pct(middle(box));
+    if(p.x<=1||p.y<=1||p.x>=99||p.y>=99||!visible(box)||equipment.length>=500)continue;
+    if(!equipment.some(o=>distance(p,o)<.15))equipment.push({...p,label:'Module de capteurs',kind:'equipment'});
   }
   return result;
 }

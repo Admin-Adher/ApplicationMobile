@@ -94,3 +94,28 @@ describe('Page-specific technical legend',()=>{
     expect(review(false,diagonals)).toEqual(['Équipement CVC']);
   });
 });
+
+describe('Explicit sensor module leader',()=>{
+  it('requires the module key, matching note, leader, arrowhead and a single target circle',()=>{
+    const circle=path(0,100,100,2,100,99,101,98,102,98,2,103,98,104,99,104,100,
+      2,104,101,103,102,102,102,2,101,102,100,101,100,100);
+    const arrow=path(0,100,100,1,97,99,1,97,101,1,100,100);
+    const leader=path(0,85,100,1,100,100);
+    const markup=(...items:Instruction[])=>stream(layer('leader'),...items,[71],layer('sensor'),circle,[71]);
+    const identify=(ops:Operators,target='Lines',code='876',legend='MÓDULO DE SENSORES')=>
+      technicalLayers(view,ops,{leader:'A-TTLB-BORD',sensor:target},undefined,[
+        [81,82,'876'],[87,82,legend],[8,20,code],
+      ]);
+    for(const layerName of ['Lines','F-Sprn-Std']){
+      expect(identify(markup(arrow,leader),layerName)).toEqual([
+        {kind:'equipment',label:'Module de capteurs',x:10.2,y:20},
+      ]);
+    }
+    expect(identify(markup(leader))).toEqual([]);
+    expect(identify(markup(arrow))).toEqual([]);
+    expect(identify(markup(arrow,leader),'Lines','555')).toEqual([]);
+    expect(identify(markup(arrow,leader),'Lines','876','PANEL DE ACCESO')).toEqual([]);
+    expect(identify(markup(arrow,leader,leader))).toEqual([]);
+    expect(identify(markup(arrow,leader,[71],layer('sensor'),circle))).toEqual([]);
+  });
+});
