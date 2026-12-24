@@ -38,10 +38,14 @@ function roomSubject(q:string){
   return {id:unit[1],terms:expand(subject)};
 }
 
+// French inversion can look like grid Y or the Spanish conjunction "y".
+// Keep a standalone Y searchable and stop code lists at the verb.
+const frenchInversion=/\by\s+a(?:[\s\u2010-\u2015-]+t)?[\s\u2010-\u2015-]+il\b/gi;
+
 // Parse the printed code before folding text. A decimal, a lettered
 // sub-axis or a prime must never silently select the main grid line.
 function symbolRequest(question:string) {
-  const text=question.normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  const text=question.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(frenchInversion,'?');
   const lead=/\b(axes?|axis|grid(?:\s+lines?)?|ejes?|bulles?|callouts?|burbujas?|circulos?|globos?)\b/gi;
   const ids=new Set<string>();
   let grid=false,bubble=false;
@@ -273,7 +277,7 @@ export function ground(input:Input,s:ReturnType<typeof spatial>,result:Result,is
       const tally=Object.entries(s.tally).map(([label,n])=>label+' × '+n).join(', ');
       // A generative breakdown can contradict a verified count. A single
       // counting request needs only the actual tally and mapped evidence.
-      const compound=/\b(et|and|y|qui|who|quien|where|localise|ou|donde|explique|explain|explica|which|quelle|quel|what|que|cual)\b/.test(fold((input.question||'').replace(/y a[- ]t[- ]il/gi,'')));
+      const compound=/\b(et|and|y|qui|who|quien|where|localise|ou|donde|explique|explain|explica|which|quelle|quel|what|que|cual)\b/.test(fold((input.question||'').replace(frenchInversion,' ')));
       const paragraphs=r.text.split(/\n\s*\n/);
       if(compound&&paragraphs.length>1&&/\b(bulles?|callouts?|burbujas?)\b/.test(fold(paragraphs[0]))&&
           /\b(notes?|notas?|legend|legende|leyenda)\b/.test(fold(paragraphs[1])))paragraphs.shift();
