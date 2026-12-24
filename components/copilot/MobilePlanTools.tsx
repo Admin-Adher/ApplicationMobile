@@ -18,6 +18,18 @@ export function planLabels(lang: Lang) {
   const t = (fr: string, en: string, es: string) => lang === 'es' ? es : lang === 'en' ? en : fr;
   return {
     zone: t('Zone à vérifier', 'Area to check', 'Zona por verificar'),
+    learned: t('D’après vos exemples · À vérifier', 'Based on your examples · To check', 'Según tus ejemplos · Por verificar'),
+    teach: (name: string) => t('Utiliser « ' + name + ' » comme exemple sur mes autres plans de ce chantier',
+      'Use “' + name + '” as an example on my other plans for this project',
+      'Usar «' + name + '» como ejemplo en mis otros planos de esta obra'),
+    exampleHint: t('Pour en faire un exemple, tracez la pièce et nommez-la Chambre, WC, Bureau…',
+      'To use this room as an example, draw its outline and name it Bedroom, Toilet, Office…',
+      'Para usarla como ejemplo, traza la estancia y llámala Dormitorio, Inodoro, Oficina…'),
+    removeExample: t('Pour retirer cet exemple, décochez la case et enregistrez.',
+      'To remove this example, clear the checkbox and save.',
+      'Para retirar este ejemplo, desmarca la casilla y guarda los cambios.'),
+    ineligible: t('Cette modification retirera l’exemple.', 'This change will remove the example.',
+      'Este cambio retirará el ejemplo.'),
     inferredUse: t('Usage supposé', 'Inferred use', 'Uso supuesto'),
     pointOnly: t('Équipement repéré. Les limites de la pièce restent à tracer.',
       'Fixture located. The room still needs an outline.',
@@ -117,6 +129,7 @@ export function MobilePlanTools(props: Props) {
   const available = [...tools.features, ...(tools.suggestions ?? [])];
   const selected = available.find(f => f.id === picked);
   const feature = draft ?? selected;
+  const example = draft?.kind === 'room' && tools.exampleName?.(draft);
   const min = feature?.kind === 'room' ? 3 : 2;
   const locked = !tools.ready || tools.busy || !!tools.error;
   const options = plans.filter(p => p.id !== preview.planId);
@@ -163,7 +176,10 @@ export function MobilePlanTools(props: Props) {
     const source = action === 'undo' ? empty : feature;
     if (!source) return false;
     const { id, kind, label, x, y, polygon } = source;
-    if (!await tools.save({ action, feature: { id, label: label.trim(), kind, x, y, polygon } })) return false;
+    if (!await tools.save({ action, feature: {
+      id, label: label.trim(), kind, x, y, polygon,
+      ...(source.teach && (action === 'add' || action === 'correct') ? { teach: true } : {}),
+    } })) return false;
     props.onChanged();
     setPicked('');
     setDraft(undefined);
@@ -174,7 +190,7 @@ export function MobilePlanTools(props: Props) {
   }
   function description(f: LocatedFeature) {
     const format = (n: number) => n.toLocaleString(lang, { maximumFractionDigits: 2 });
-    return [f.candidate ? (f.inferred ? labels.inferredUse : labels.zone) : f.axis ? labels.axis : featureName(f.kind, lang), roomTranslation(f, lang),
+    return [f.learned ? labels.learned : f.candidate ? (f.inferred ? labels.inferredUse : labels.zone) : f.axis ? labels.axis : featureName(f.kind, lang), roomTranslation(f, lang),
       f.candidate && !f.reference && 'x ' + Math.round(f.x) + ' % · y ' + Math.round(f.y) + ' %',
       f.reference && !f.candidate && labels.projected + ' ' + f.reference, f.room, f.confirmed && labels.valid,
       f.area != null && '≈ ' + format(f.area) + ' m²', f.length != null && '≈ ' + format(f.length) + ' m',
@@ -306,6 +322,22 @@ export function MobilePlanTools(props: Props) {
         {chips(draft.kind, kind => setDraft({ ...draft, kind, polygon: kind === draft.kind ? draft.polygon : undefined }), true)}
         {(draft.kind === 'room' || draft.kind === 'network') && <Action title={labels.trace} icon="git-network-outline"
           onPress={() => { Keyboard.dismiss(); setTrace([]); setMap(true); }} />}
+        {example ? <>
+          <TouchableOpacity accessibilityRole="checkbox" aria-checked={!!draft.teach} accessibilityLabel={labels.teach(example)}
+            accessibilityState={{ checked: !!draft.teach, disabled: locked }} disabled={locked}
+            style={[s.item, { paddingVertical: 5 }]}
+            onPress={() => setDraft({ ...draft, teach: draft.teach ? undefined : true })}>
+            <View style={{ width: 22, height: 22, borderWidth: 2, borderRadius: 5, borderColor: C.primary,
+              alignItems: 'center', justifyContent: 'center', backgroundColor: draft.teach ? C.primary : 'transparent' }}>
+              {draft.teach && <Text style={{ color: 'white', fontSize: 15, lineHeight: 18 }}>✓</Text>}
+            </View>
+            <Text style={[s.strong, s.grow]}>{labels.teach(example)}</Text>
+          </TouchableOpacity>
+          {selected?.teach && <Text style={s.sub}>{labels.removeExample}</Text>}
+        </> : <>
+          {draft.kind === 'room' && tools.exampleName && <Text style={s.sub}>{labels.exampleHint}</Text>}
+          {selected?.teach && <Text style={s.warning}>{labels.ineligible}</Text>}
+        </>}
         <Text style={s.sub}>{labels.shared}</Text>
         <Action icon="checkmark" title={labels.save} primary disabled={locked || !draft.label.trim() || !placed}
           onPress={() => void save(selected ? 'correct' : 'add')} />

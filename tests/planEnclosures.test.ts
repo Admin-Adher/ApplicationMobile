@@ -76,3 +76,25 @@ describe('Unnamed enclosures',()=>{
     expect(roomEnclosures({...r.sheet,width:399},view,r.walls,[])).toEqual([]);
   });
 });
+
+it('separates repeated stepped bays in mixed pen weights from a double-line grid',()=>{
+  const grid=draw(),bays=draw();
+  for(let x=30;x<300;x+=70){
+    grid.box(x,80,x+70,140);
+    for(const d of [0,3]){
+      bays.line(x+d,80+d,x+70-d,80+d);
+      bays.line(x+d,80+d,x+d,140-d);
+      bays.line(x+70-d,80+d,x+70-d,140-d);
+      bays.line(x+d,140-d,x+22-d,140-d);
+      bays.line(x+22-d,140-d,x+22-d,130-d);
+      bays.line(x+22-d,130-d,x+40+d,130-d);
+      bays.line(x+40+d,140-d,x+40+d,130-d);
+      bays.line(x+40+d,140-d,x+70-d,140-d);
+    }
+  }
+  for(const r of [grid,bays])for(const w of r.walls)if(w.a.x===w.b.x)w.weight=.01;
+  expect(grid.cad()).toEqual([]);
+  expect(bays.cad()).toHaveLength(4);
+  bays.sheet.pixels.fill(0xffffffff);
+  expect(bays.cad()).toEqual([]);
+});

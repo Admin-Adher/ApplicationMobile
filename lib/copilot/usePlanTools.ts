@@ -1,4 +1,5 @@
-import { type LocatedFeature, withLocalAreas, locateWithPins, suggestZones, mergeFeatures, type PlanAnalysis, type PlanMemory, type PlanScope, type PlanTools, type MemoryRequest, type PlanReview } from './plan-intelligence';
+import { learnedName, prepareExample } from './plan-learning';
+import { type PlanFeature, type LocatedFeature, withLocalAreas, locateWithPins, suggestZones, mergeFeatures, type PlanAnalysis, type PlanMemory, type PlanScope, type PlanTools, type MemoryRequest, type PlanReview } from './plan-intelligence';
 import type { PlanPin } from './contracts';
 
 // Next and Expo use separate installations. Accept the active renderer
@@ -11,25 +12,25 @@ type Renderer={
   useCallback<T extends (...args:never[])=>unknown>(callback:T,deps:readonly unknown[]):T;
 };
 
-type State={key:string;memory?:PlanMemory;busy:boolean;error?:string};
+type State={key:string;request:MemoryRequest;memory?:PlanMemory;busy:boolean;error?:string};
 export function usePlanTools(scope:PlanScope|undefined, analysis:PlanAnalysis|undefined, pins:PlanPin[], request:MemoryRequest,
   {useState,useRef,useMemo,useEffect,useCallback}:Renderer):PlanTools{
   const key=scope?JSON.stringify(scope):'';
-  const [state,set]=useState<State>({key:'',busy:false});
+  const [state,set]=useState<State>({key:'',request,busy:false});
   const active=useRef<AbortController|null>(null);
-  const current=key && key===state.key ? state : undefined;
+  const current=key && key===state.key && state.request===request ? state : undefined;
   const run=useCallback(async(change?:{version:number;review:PlanReview})=>{
     if(!key||active.current)return false;
     const control=new AbortController();
     active.current=control;
-    set(s=>({key,busy:true,memory:change&&s.key===key?s.memory:undefined}));
+    set(s=>({key,request,busy:true,memory:change&&s.key===key&&s.request===request?s.memory:undefined}));
     try{
-      const memory=await request({...JSON.parse(key),pinLinks:true},control.signal,change);
+      const memory=await request({...JSON.parse(key),pinLinks:true,roomExamples:true},control.signal,change);
       if(control.signal.aborted)return false;
-      set({key,busy:false,memory});
+      set({key,request,busy:false,memory});
       return true;
     } catch(e) {
-      if(!control.signal.aborted)set({key,busy:false,error:e instanceof Error?e.message:'NETWORK'});
+      if(!control.signal.aborted)set({key,request,busy:false,error:e instanceof Error?e.message:'NETWORK'});
       return false;
     } finally {if(control===active.current)active.current=null;}
   },[key,request]);
@@ -39,7 +40,17 @@ export function usePlanTools(scope:PlanScope|undefined, analysis:PlanAnalysis|un
     return ()=>{active.current?.abort();active.current=null;};
   },[reload]);
   const memory=current?.memory;
-  const save=useCallback((review:PlanReview)=>memory?run({version:memory.version,review}):Promise.resolve(false),[memory,run]);
+  const exampleName=(feature:PlanFeature)=>{
+    const sample=analysis&&prepareExample(analysis,feature);
+    return sample&&scope?learnedName(sample,scope.lang):undefined;
+  };
+  const save=useCallback((review:PlanReview)=>{
+    if(!memory)return Promise.resolve(false);
+    const {teach,...feature}=review.feature;
+    const example=teach && analysis && (review.action==='correct'||review.action==='add')
+      ?prepareExample(analysis,feature):undefined;
+    return run({version:memory.version,review:{...review,feature,...(example?{example}:{})}});
+  },[memory,run,analysis]);
   const {features,pinRooms}=useMemo(()=>analysis?locateWithPins(analysis,memory??{version:0,revisions:[]},
     pins.filter(p=>(p.page??1)===scope?.page)):{features:mergeFeatures([],memory?.revisions??[]).map(f=>({...f,pins:[]})),pinRooms:[]},
     [analysis,memory,pins,scope?.page]);
@@ -53,6 +64,6 @@ export function usePlanTools(scope:PlanScope|undefined, analysis:PlanAnalysis|un
     return save({action:room?'link':'unlink',pin:{id,number,x,y},
       feature:{id:room?.id??'unlink',label:'pin',kind:'label',x,y}});
   };
-  return {features,suggestions,pinRooms:memory?reviewRows:[],bindPin,save,reload,ready:!!memory,busy:!!current?.busy,error:current?.error,
+  return {features,suggestions,exampleName,pinRooms:memory?reviewRows:[],bindPin,save,reload,ready:!!memory,busy:!!current?.busy,error:current?.error,
     canUndo:!!memory?.revisions.length,calibrated:!!memory?.metersPerWidth};
 }

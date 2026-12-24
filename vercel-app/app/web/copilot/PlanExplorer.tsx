@@ -40,6 +40,18 @@ export function planLabels(lang:Lang) {
       'No hay estancias cercanas con contorno. Verifica o nombra una zona en los elementos del plano.'),
     viewOnly:l('Consultation uniquement pour cette réserve.','This issue is read-only.','Esta incidencia es de solo lectura.'),
     zone: l('Zone à vérifier', 'Area to check', 'Zona por verificar'),
+    learned: l('D’après vos exemples · À vérifier', 'Based on your examples · To check', 'Según tus ejemplos · Por verificar'),
+    teach: (name: string) => l('Utiliser « ' + name + ' » comme exemple sur mes autres plans de ce chantier',
+      'Use “' + name + '” as an example on my other plans for this project',
+      'Usar «' + name + '» como ejemplo en mis otros planos de esta obra'),
+    exampleHint: l('Pour en faire un exemple, tracez la pièce et nommez-la Chambre, WC, Bureau…',
+      'To use this room as an example, draw its outline and name it Bedroom, Toilet, Office…',
+      'Para usarla como ejemplo, traza la estancia y llámala Dormitorio, Inodoro, Oficina…'),
+    removeExample: l('Pour retirer cet exemple, décochez la case et enregistrez.',
+      'To remove this example, clear the checkbox and save.',
+      'Para retirar este ejemplo, desmarca la casilla y guarda los cambios.'),
+    ineligible: l('Cette modification retirera l’exemple.', 'This change will remove the example.',
+      'Este cambio retirará el ejemplo.'),
     inferredUse: l('Usage supposé', 'Inferred use', 'Uso supuesto'),
     pointOnly: l('Équipement repéré. Les limites de la pièce restent à tracer.',
       'Fixture located. The room still needs an outline.',
@@ -115,12 +127,14 @@ type ExplorerProps = {
   openRooms():void;
 };
 
-function Editor({lang,draft,edit,save,disabled}:{
+function Editor({lang,draft,edit,save,disabled,exampleName,wasExample}:{
+  exampleName:PlanTools['exampleName']; wasExample?:boolean;
   lang:Lang; draft:DraftFeature; edit(value?:DraftFeature):void; save():void; disabled:boolean;
 }) {
   const words = planLabels(lang);
   const {feature, tracing, placed} = draft;
   const vertices = feature.polygon || [];
+  const example = feature.kind === 'room' && exampleName?.(feature);
   const reset = (kind:FeatureKind,trace:boolean) =>
     edit({...draft,tracing:trace,placed:false,feature:{...feature,kind,polygon:undefined}});
   return <fieldset className={styles.editor} disabled={disabled}>
@@ -142,6 +156,17 @@ function Editor({lang,draft,edit,save,disabled}:{
       }}>↶ {words.last}</button>}
     </div>}
     <small role="status">{tracing ? words.points+' · '+vertices.length+' / '+(feature.kind === 'room' ? 3 : 2)+' min.' : words.place}</small>
+    {example ? <>
+      <label style={{display:'flex',alignItems:'center',gap:10,minHeight:44,cursor:'pointer'}}>
+        <input type="checkbox" checked={!!feature.teach} style={{width:20,height:20,flexShrink:0,accentColor:'var(--blue)'}}
+          onChange={event => edit({...draft,feature:{...feature,teach:event.target.checked ? true : undefined}})}/>
+        {words.teach(example)}
+      </label>
+      {wasExample && <small>{words.removeExample}</small>}
+    </> : <>
+      {feature.kind === 'room' && exampleName && <small>{words.exampleHint}</small>}
+      {wasExample && <small>{words.ineligible}</small>}
+    </>}
     <div className={styles.actions}>
       <button type="button" onClick={() => edit()}>{words.cancel}</button>
       <button type="button" className={styles.commit} disabled={!placed || !feature.label.trim()} onClick={save}>{words.save}</button>
@@ -158,7 +183,7 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
   const [saved,setSaved] = useState(false);
   const features = [...tools.features,...(tools.suggestions ?? [])];
   const group = (f:typeof features[number]) => f.candidate ? 'zone' : f.axis ? 'axis' : f.kind;
-  const typeName = (f:typeof features[number]) => f.candidate ? (f.inferred ? words.inferredUse : words.zone) : f.axis ? words.axis : featureName(f.kind,lang);
+  const typeName = (f:typeof features[number]) => f.learned ? words.learned : f.candidate ? (f.inferred ? words.inferredUse : words.zone) : f.axis ? words.axis : featureName(f.kind,lang);
   const selected = features.find(item => item.id === target?.id);
   const needle = searchText(query);
   const matches = features.filter(item => (!kind || group(item) === kind) && (!needle || matchesPlanFeature(item,lang,needle)))
@@ -166,7 +191,10 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
   const disabled = !tools.ready || tools.busy;
   const save = async (action:ReviewAction,value:PlanFeature) => {
     setSaved(false);
-    if (!await tools.save({action,feature:reviewFeature(value)})) return;
+    if (!await tools.save({action,feature:{
+      ...reviewFeature(value),
+      ...(value.teach && (action==='add' || action==='correct') ? {teach:true} : {}),
+    }})) return;
     if (action==='add' || action==='correct') { setQuery(''); setKind(''); }
     edit();
     show(action === 'reject' || action === 'undo' ? undefined : value);
@@ -177,10 +205,11 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
     {saved && !draft && <small role="status">{words.saved}</small>}
     {partial && <small>{words.partial}</small>}
     {draft ? <Editor draft={draft} edit={edit} lang={lang} disabled={disabled}
+      exampleName={tools.exampleName} wasExample={selected?.teach}
       save={() => void save(draft.action,draft.feature)}/> : selected ? <>
       <div className={styles.actions}>
         <button type="button" disabled={tools.busy} onClick={() => {setSaved(false);show();}}>‹ {words.list}</button>
-        <small>{typeName(selected)} · {selected.confirmed ? '✓ '+words.confirmed : selected.reference || selected.candidate ? words.review : words.detected}</small>
+        <small>{typeName(selected)}{!selected.learned && ' · '+(selected.confirmed ? '✓ '+words.confirmed : selected.reference || selected.candidate ? words.review : words.detected)}</small>
       </div>
       <h3>{selected.label}</h3>
       {roomTranslation(selected,lang) && <strong>{roomTranslation(selected,lang)}</strong>}
@@ -198,7 +227,10 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
         {!selected.confirmed && !selected.candidate && <button type="button" disabled={disabled} className={styles.commit}
           onClick={() => void save('confirm',selected)}>{words.confirm}</button>}
         <button type="button" disabled={disabled}
-          onClick={() => edit({action:'correct',feature:reviewFeature(selected.candidate ? {...selected,label:''} : selected),placed:true})}>{selected.candidate ? words.nameZone : words.edit}</button>
+          onClick={() => edit({action:'correct',placed:true,feature:{
+            ...reviewFeature(selected.candidate ? {...selected,label:''} : selected),
+            ...(selected.teach ? {teach:true} : {}),
+          }})}>{selected.candidate ? words.nameZone : words.edit}</button>
         <button type="button" disabled={disabled} onClick={() => void save('reject',selected)}>{words.reject}</button>
       </div>}
       {!!selected.pins.length && <>
