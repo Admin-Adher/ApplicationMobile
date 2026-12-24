@@ -7,7 +7,14 @@ import { check } from './copilot-input';
 import type { Row, Snapshot } from './copilot-data';
 import { previewPins } from './copilot-plan';
 
-export async function openScope(auth: AuthenticatedRequest, input: Input) {
+type ProjectRead = {
+  user: NonNullable<ReturnType<typeof createUserScopedClient>>;
+  org: string;
+  projectId: string;
+};
+const planFileFields = 'id,uri,uploaded_at,revision_number';
+
+export async function openScope(auth: AuthenticatedRequest, input: Input, readPlanIdentity=false) {
   const {authority:a, supabase:admin} = auth;
   const org = a.organizationId;
   check(org && a.userId && a.membershipStatus === 'active' &&
@@ -22,21 +29,39 @@ export async function openScope(auth: AuthenticatedRequest, input: Input) {
   // A plan, its reviews and the picker only use the site identity. Avoid
   // fetching the full building/level tree again on every page and comparison.
   const planOnly = input.task === 'plan' || (input.task === 'catalog' && input.catalogFor === 'plan');
-  const [site, config] = await Promise.all([
+  // The parsed file request and review scope have no question. Model
+  // requests (including an empty question) and duct scans keep their late,
+  // independent asset check. Only caller-RLS metadata can overlap here.
+  const projectId = input.projectId;
+  const planId = readPlanIdentity && input.task === 'plan' && input.question === undefined && !input.ductScanRef
+    ? input.planId : undefined;
+  const [site, config, planRow] = await Promise.all([
     user.from('chantiers').select(planOnly ? 'id,name' : 'id,name,company_ids,buildings').eq('id',input.projectId)
       .eq('organization_id',org).is('deleted_at',null).maybeSingle(),
     admin.from('inspection_projects').select('enabled,ai_enabled').eq('organization_id',org)
       .eq('chantier_id',input.projectId).maybeSingle(),
+    planId ? projectRows({user,org,projectId},'site_plans',planFileFields)
+      .eq('id',planId).maybeSingle() : undefined,
   ]);
   check(!site.error && !config.error,'UNAVAILABLE');
   check(site.data && config.data?.enabled === true,'FORBIDDEN');
-  return {user, org, site:site.data as Row, projectId:input.projectId, canCreate, canExport,
+  // One use, bound to these exact request objects. No metadata leaves
+  // this closure, and media authorization and signing remain in resolveFile.
+  let consumed = false;
+  function takePlanRow(caller: AuthenticatedRequest, request: Input) {
+    if (consumed || !planId || caller !== auth || request !== input ||
+        request.projectId !== projectId || request.planId !== planId ||
+        request.task !== 'plan' || request.ductScanRef || request.question !== undefined) return;
+    consumed = true;
+    return planRow;
+  }
+  return {user, org, site:site.data as Row, projectId, canCreate, canExport, takePlanRow,
     enabled: config.data.ai_enabled === true};
 }
 
 type Scope = Awaited<ReturnType<typeof openScope>>;
 
-function projectRows(scope: Scope, table: string, fields: string) {
+function projectRows(scope: ProjectRead, table: string, fields: string) {
   let query = scope.user.from(table).select(fields).eq('organization_id',scope.org);
   if (table !== 'companies') query = query.eq('chantier_id',scope.projectId);
   if (table === 'reserves') query = query.is('deleted_at',null).is('archived_at',null);
@@ -49,7 +74,9 @@ export async function resolveFile(auth: AuthenticatedRequest, scope: Scope, inpu
   const plan = input.task === 'plan';
   const fileId = plan ? input.planId : input.documentId;
   check(fileId);
-  const lookup = await projectRows(scope,plan ? 'site_plans' : 'documents',input.ductScanRef?'id,uri,file_type':plan?'id,uri,uploaded_at,revision_number':'id,uri').eq('id',fileId).maybeSingle();
+  const lookup = scope.takePlanRow?.(auth,input) ?? await projectRows(scope,
+    plan ? 'site_plans' : 'documents',input.ductScanRef?'id,uri,file_type':plan?planFileFields:'id,uri')
+    .eq('id',fileId).maybeSingle();
   check(!lookup.error,'UNAVAILABLE');
   const ref = (lookup.data as unknown as Row | null)?.uri;
   check(typeof ref === 'string' && ref,'FORBIDDEN');

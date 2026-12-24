@@ -66,6 +66,15 @@ describe('Plan file and optional plan picker', () => {
     expect(services.snapshot).not.toHaveBeenCalled();
     expect(services.budget).not.toHaveBeenCalled();
   });
+  it('enforces the media policy returned with the current authorization without a second check',async()=>{
+    services.auth.mockResolvedValueOnce({supabase:{},authority:{userId:'owner'},mediaGate:{allowed:false,status:426}});
+    const response=await read();
+    expect(response.status).toBe(403);
+    expect(services.auth).toHaveBeenCalledWith(expect.anything(),undefined,expect.objectContaining({checkMediaClient:true}));
+    expect(services.gate).not.toHaveBeenCalled();
+    expect(services.open).not.toHaveBeenCalled();
+    expect(services.sign).not.toHaveBeenCalled();
+  });
   it('does not request files when the private media gate fails', async () => {
     services.gate.mockResolvedValue({allowed:false,status:403});
     expect((await read()).status).toBe(403);

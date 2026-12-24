@@ -1,5 +1,6 @@
 {
   "framework": "nextjs",
+  "regions": ["dub1"],
   "buildCommand": "npm run build",
   "outputDirectory": ".next",
   "env": {

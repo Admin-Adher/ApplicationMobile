@@ -25,6 +25,8 @@ export type OrganizationUser = {
 };
 
 export type AuthenticatedRequest = {
+  // Result for the current request only, never persisted across calls.
+  mediaGate?: PrivateMediaClientGate;
   authority: ServerAuthority;
   token: string;
   supabase: SupabaseClient;
@@ -64,7 +66,7 @@ export function bearerToken(request: Request): string | null {
 export async function authenticateRequest(
   request: Request,
   client: SupabaseClient | null = createServiceClient(),
-  options?: { reportUnavailable?: boolean },
+  options?: { reportUnavailable?: boolean; checkMediaClient?: boolean },
 ): Promise<AuthenticatedRequest | null> {
   if (!client && options?.reportUnavailable) throw new Error('Authentication service unavailable');
   if (!client) return null;
@@ -78,15 +80,19 @@ export async function authenticateRequest(
   }
   if (userError || !authUser?.id) return null;
 
-  const { data, error } = await client.rpc('get_authorization_context_for_user', {
-    p_user_id: authUser.id,
-  });
+  // After verifying the bearer, these checks have no data dependency.
+  // Wait for both before the caller can load any private plan or issue.
+  const [{ data, error }, mediaGate] = await Promise.all([
+    client.rpc('get_authorization_context_for_user', { p_user_id: authUser.id }),
+    options?.checkMediaClient ? enforcePrivateMediaClient(request, client) : undefined,
+  ]);
   const row = Array.isArray(data) ? data[0] : data;
   if (error && options?.reportUnavailable) throw new Error('Authorization service unavailable');
   if (error || !row) return null;
 
   return {
     token,
+    ...(mediaGate ? { mediaGate } : {}),
     supabase: client,
     authority: {
       userId: authUser.id,
