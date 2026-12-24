@@ -1,15 +1,16 @@
 import { compose, type Operators } from './plan-extract-vector';
+import { compactLoop, outline, technicalContacts, type Outline } from './plan-technical-contacts';
 
 type Point={x:number;y:number};
 type View={width:number;height:number;transform:number[]};
 type Names=Record<string,string>;
 type Device=Point&{kind:'equipment';label:string};
 type Stroke={a:Point;b:Point;layer:string;label:string};
-type Layer={id:string;label:string;network:boolean};
-type Box={x:number;y:number;u:number;v:number;lines:number;arcs:number;up:number;down:number};
+type Layer={id:string;label:string;network:boolean;only?:string};
+type Box=Outline&{x:number;y:number;u:number;v:number;lines:number;arcs:number;up:number;down:number};
 type Group={spec:Layer;boxes:Box[]};
 type Raster={width:number;height:number;pixels:Uint32Array};
-type State={m:number[];ink:boolean;opaque:boolean;clip:number[]};
+type State={m:number[];ink:boolean;opaque:boolean;fill:boolean;alpha:number;clip:number[]};
 
 // Only admit named, visible service layers. Match complete CAD tokens,
 // including a referenced drawing's suffix, never a generic "M" or "E".
@@ -28,7 +29,8 @@ function service(id:string,name:string):Layer|undefined{
   if(/^(?:E-POWR-(?:RECP|OUTL)|PRISES-ELECTRIQUES|TOMACORRIENTES)$/.test(n))return item('Prise électrique');
   if(/^(?:E-POWR-PANL|TABLEAUX-ELECTRIQUES|TABLEROS-ELECTRICOS)$/.test(n))return item('Tableau électrique');
   if(/^(?:E-EQP[MT]|E-POWR-EQP[MT]|ELECTRICAL-EQUIPMENT)$/.test(n))return item('Équipement électrique');
-  if(/^(?:P-(?:CWTR-|HWTR-)?VALV|VANNES|VALVES|VALVULAS)$/.test(n))return item('Vanne');
+  if(/^(?:P-(?:CWTR-|HWTR-)?VALV|VANNES|VALVES|VALVULAS)$/.test(n))return {...item('Vanne'),
+    only:n==='P-CWTR-VALV'?'Eau froide':n==='P-HWTR-VALV'?'Eau chaude':undefined};
   if(/^(?:M-(?:HVAC-)?DUCT(?:-(?:SUPP|RETN|EXHS|SA|RA|EA|OA))?|HVAC-DUCTS?|GAINES-VENTILATION|DUCTOS-VENTILACION)$/.test(n))return item('Gaine de ventilation',true);
   if(/^(?:P-(?:CWTR|DCW|CW)(?:-PIPE)?|EAU-FROIDE|AGUA-FRIA|COLD-WATER)$/.test(n))return item('Eau froide',true);
   if(/^(?:P-(?:HWTR|DHW|HW)(?:-PIPE)?|EAU-CHAUDE|AGUA-CALIENTE|HOT-WATER)$/.test(n))return item('Eau chaude',true);
@@ -53,6 +55,10 @@ function cluster(rows:Box[],pad:number){
     for(let i=groups.length-1;i>=0;i--){
       const b=groups[i];
       if(b.u+pad<a.x||b.x>a.u+pad||b.v+pad<a.y||b.y>a.v+pad)continue;
+      // A compound symbol retains an outline only if that verified contour
+      // fully encloses the other strokes.
+      if(b.x<=a.x&&b.u>=a.u&&b.y<=a.y&&b.v>=a.v&&b.outline)a.outline=b.outline;
+      else if(a.x>b.x||a.u<b.u||a.y>b.y||a.v<b.v)a.outline=undefined;
       a.x=Math.min(a.x,b.x);a.y=Math.min(a.y,b.y);a.u=Math.max(a.u,b.u);a.v=Math.max(a.v,b.v);
       a.lines+=b.lines;a.arcs+=b.arcs;a.up+=b.up;a.down+=b.down;
       groups.splice(i,1);
@@ -208,7 +214,9 @@ function moduleLinks(notes:Point[],unit:number){
 
 export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sheet?:Raster,lines:Line[]=[]){
   const equipment:Device[]=[],strokes:Stroke[]=[];
-  const result={equipment,strokes};
+  const pct=(p:Point)=>({x:Math.round(p.x*100000/view.width)/1000,y:Math.round(p.y*100000/view.height)/1000});
+  const contacts=technicalContacts(view,pct,sheet);
+  const result={equipment,strokes,junctions:contacts.junctions,ports:contacts.ports};
   const {width,height}=view,unit=Math.min(width,height);
   if(!ops||!layerNames||!(unit>0)||!Number.isFinite(width+height))return result;
   const layers=new Map<string,Group>();
@@ -227,7 +235,6 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
     }
   }
   if(!layers.size)return result;
-  const pct=(p:Point)=>({x:Math.round(p.x*100000/width)/1000,y:Math.round(p.y*100000/height)/1000});
   let clip=[0,0,width,height];
   const valid=(p:Point)=>p.x>clip[0]&&p.y>clip[1]&&p.x<clip[2]&&p.y<clip[3];
   function intersect(rect:ArrayLike<number>){
@@ -249,23 +256,29 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
   const stack:State[]=[];
   type Content=Group|undefined|null;
   const marks:Content[]=[];
-  let layer:Content,m=view.transform,ink=true,opaque=true,budget=150000;
+  let layer:Content,m=view.transform,ink=true,opaque=true,fill=true,alpha=1,budget=150000;
   function point(path:ArrayLike<number>,i:number){
     const x=path[i],y=path[i+1];
     return {x:m[0]*x+m[2]*y+m[4],y:m[1]*x+m[3]*y+m[5]};
   }
-  function parse(path:ArrayLike<number>,group:Group){
+  function parse(path:ArrayLike<number>,group:Group,solid:boolean){
     const {spec,boxes}=group;
     if(spec.label==='A-TTLB-BORD'){
       links?.collect(path,point,valid);
       return;
     }
     if(spec.label==='Lines'&&(path.length!==31||path[3]!==2))return;
+    const shape=spec.network?undefined:outline(path,point);
     let a:Point|undefined,b:Box|undefined;
     function save(){
       if(!b||spec.network||!valid(b)||!valid({x:b.u,y:b.v})||span(b)>=unit*.115)return;
+      if(solid&&shape==='circle'&&span(b)<=unit*.012)return;
       if(links&&symbols.length<=1000&&(spec.label==='Lines'||spec.label==='Sprinkler')&&b.lines===0&&b.arcs===4&&
           span(b)>unit*.004&&span(b)<unit*.013&&Math.abs((b.u-b.x)-(b.v-b.y))<span(b)*.03)symbols.push({...b});
+      if(shape){
+        b.outline=shape;
+        if(shape==='rectangle'&&b.lines===3)b.lines=4;
+      }
       if(spec.label!=='Lines'&&boxes.length<10000)boxes.push(b);
     }
     for(let i=0;i<path.length;){
@@ -302,7 +315,7 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
   for(let i=0;i<fnArray.length;i++){
     const op=fnArray[i],args=argsArray[i];
     if(op===69||op===70){
-      if(marks.length>=128)return {equipment:[],strokes:[]};
+      if(marks.length>=128)return {equipment:[],strokes:[],ports:[],junctions:[]};
       marks.push(layer);
       if(op===70&&args?.[0]==='OC'&&layer!==null){
         const oc=args[1] as {type?:string;id?:string}|undefined;
@@ -312,30 +325,48 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
       }
     }else if(op===71)layer=marks.pop();
     else if(op===10||op===74||op===76){
-      if(stack.length>=256)return {equipment:[],strokes:[]};
-      stack.push({m,ink,opaque,clip});
+      if(stack.length>=256)return {equipment:[],strokes:[],ports:[],junctions:[]};
+      stack.push({m,ink,opaque,fill,alpha,clip});
       if(op===74){
         if(args?.[0])m=compose(m,args[0]as number[]);
         if(args?.[1])intersect(args[1]as number[]);
       }
     }else if(op===11||op===75||op===77){
       const prev=stack.pop();
-      if(prev)({m,ink,opaque,clip}=prev);
+      if(prev)({m,ink,opaque,fill,alpha,clip}=prev);
     }else if(op===12)m=compose(m,args as number[]);
     else if((op===29||op===30)&&fnArray[i+1]===91){
       const bounds=argsArray[i+1]?.[2] as number[]|undefined;
       if(bounds?.length===4)intersect(bounds);
     }else if(op===58)ink=args[0]!=='#ffffff';
-    else if(op===92)ink=false;
+    else if(op===59){
+      const color=String(args[0]);
+      const rgb=Number.parseInt(color.slice(1),16);
+      fill=/^#[0-9a-f]{6}$/i.test(color)&&((rgb&255)+(rgb>>>8&255)+(rgb>>>16&255))<660;
+    }else if(op===92)ink=false;
+    else if(op===93)fill=false;
     else if(op===9&&Array.isArray(args[0])){
-      for(const [key,value]of args[0]as [string,number][])if(key==='CA')opaque=value>0;
-    }else if(layer&&ink&&opaque&&op===91){
+      for(const [key,value]of args[0]as [string,number][]){
+        if(key==='CA')opaque=value>0;
+        if(key==='ca')alpha=value;
+      }
+    }else if(layer&&op===91){
       const [paint,paths]=args as [number,ArrayLike<number>[]];
-      if(!(paint>=20&&paint<28)||paint===22||paint===23||!Array.isArray(paths))continue;
+      if(!(paint>=20&&paint<28)||!Array.isArray(paths))continue;
+      // Fill-only and fill+stroke disks have no network edges. Composite
+      // paths can have holes and must not imply a junction.
+      if(layer.spec.network&&paint>=22){
+        if(paths.length===1&&paths[0]?.length&&alpha>0)
+          contacts.dot(paths[0],point,layer.spec,fill&&alpha>=.95,valid);
+        // A two-point cable may be painted with a fill and a stroke together.
+        if(paint<24||paths.length!==1||paths[0]?.length!==6)continue;
+      }
+      if(!ink||!opaque||paint===22||paint===23)continue;
       for(const path of paths){
         if(!path?.length)continue;
-        if((budget-=path.length)<0)return {equipment:[],strokes:[]};
-        parse(path,layer);
+        if((budget-=path.length)<0)return {equipment:[],strokes:[],ports:[],junctions:[]};
+        if(layer.spec.network&&compactLoop(path,point,unit))continue;
+        parse(path,layer,paint>=24&&fill&&alpha>=.95);
       }
     }
   }
@@ -349,7 +380,9 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
       const label=refine(deviceLabel(b,spec.label,unit)!,b,anchor);
       if(anchor.x<1||anchor.y<1||anchor.x>99||anchor.y>99||equipment.length>=500)continue;
       if(!equipment.some(t=>t.label===label&&Math.hypot(t.x-anchor.x,t.y-anchor.y)<.06)){
-        equipment.push({...anchor,kind:'equipment',label});
+        const device:Device={...anchor,kind:'equipment',label};
+        equipment.push(device);
+        contacts.device(device,b,spec);
       }
     }
   }
@@ -358,6 +391,7 @@ export function technicalLayerData(view:View,ops?:Operators,layerNames?:Names,sh
     if(p.x<=1||p.y<=1||p.x>=99||p.y>=99||!visible(box)||equipment.length>=500)continue;
     if(!equipment.some(o=>distance(p,o)<.15))equipment.push({...p,label:'Module de capteurs',kind:'equipment'});
   }
+  contacts.resolve(strokes);
   return result;
 }
 

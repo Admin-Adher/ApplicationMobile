@@ -1,5 +1,6 @@
 'use client';
 
+import type { Adjacent } from '../../../../lib/copilot/plan-connectivity';
 import { technicalHint } from '../../../../lib/copilot/plan-technical-network';
 import React, { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Choice, Lang, PlanPin, Result } from '../../../../lib/copilot/contracts';
@@ -150,6 +151,7 @@ export function axisTip(feature:PlanFeature) {
 }
 
 type ExplorerProps = {
+  connections?:Adjacent[];
   lang:Lang; tools:PlanTools; writable:boolean; pins:PlanPin[]; focusPin(pin:PlanPin):void; partial?:boolean;
   view:{main:LocatedFeature[];axes:LocatedFeature[]}; startWithAxes:boolean;
   axisEnd?:0|1; focusAxis(end?:0|1):void;
@@ -206,7 +208,7 @@ function Editor({lang,draft,edit,save,disabled,exampleName,wasExample}:{
   </fieldset>;
 }
 
-export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,draft,edit,ask,openRooms,
+export function Explorer({lang,connections,tools,writable,pins,focusPin,partial,target,show,draft,edit,ask,openRooms,
   view,startWithAxes,axisEnd,focusAxis}:ExplorerProps) {
   const words = planLabels(lang);
   const labels = pinLabels(lang);
@@ -258,6 +260,11 @@ export function Explorer({lang,tools,writable,pins,focusPin,partial,target,show,
       </div>
       <h3>{selected.label}</h3>
       {technicalHint(selected,lang) && <small>{technicalHint(selected,lang)}</small>}
+      {!!connections?.length && <>
+        <strong>{lang==='fr'?'Liaisons à vérifier':lang==='es'?'Conexiones por verificar':'Connections to check'}</strong>
+        {connections.map(({item,caption})=><button type="button" className={styles.item} key={item.id} disabled={disabled}
+          onClick={()=>{setSaved(false);show(item);}}><span>{caption} ›</span></button>)}
+      </>}
       {pair && <>
         <div className={styles.actions} role="group" aria-label={words.axis+' '+selected.label}>
           <button type="button" aria-pressed={axisEnd===undefined} onClick={()=>focusAxis()}>{words.wholeAxis}</button>

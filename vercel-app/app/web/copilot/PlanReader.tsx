@@ -1,5 +1,6 @@
 'use client';
 
+import { neighbours,type Adjacent } from '../../../../lib/copilot/plan-connectivity';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Catalog, Lang, PlanPin, Result, Source } from '../../../../lib/copilot/contracts';
 import { highlightsPin, pinLabels, pinsForPage, pinSize } from '../../../../lib/copilot/planPinView';
@@ -66,9 +67,10 @@ function AxisHighlight({feature,width,height}: {feature:PlanFeature; width:numbe
   </svg>;
 }
 
-function Drawing({ preview, onDecodeError, title, zoom, marker, caption, items, current, reviewPin, focusPin, labels, locked, feature, axisEnd, place, placeLabel }: {
+function Drawing({ preview, onDecodeError, title, zoom, marker, caption, items, current, reviewPin, focusPin, labels, locked, feature, connections, axisEnd, place, placeLabel }: {
   reviewPin?: PlanPin;
   axisEnd?: 0|1;
+  connections?: Adjacent[];
   feature?: PlanFeature; place?: (point:Point) => void; placeLabel?:string;
   onDecodeError:()=>void; preview: PlanFrame; title: string; zoom: number; marker: Result['marker']; caption: string;
   items: PlanPin[]; current?: PlanPin; focusPin(pin: PlanPin): void; labels: ReturnType<typeof pinLabels>; locked: boolean;
@@ -121,6 +123,15 @@ function Drawing({ preview, onDecodeError, title, zoom, marker, caption, items, 
         <polyline vectorEffect="non-scaling-stroke" strokeWidth="3" stroke={reviewPin ? '#c95b04' : '#0851ba'} strokeLinejoin="round"
           points={[...feature.polygon,...(feature.kind === 'room' ? [feature.polygon[0]] : [])].map(p => p.x+','+p.y).join(' ')}
           fill={feature.kind === 'room' ? reviewPin ? '#ff980033' : '#1f7bd630' : 'none'}/>
+      </svg>}
+      {!!connections?.length && <svg className={styles.contour} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        {connections.map(({item,link})=><g key={item.id}>
+          {item.polygon && <polyline vectorEffect="non-scaling-stroke" strokeWidth="2.5" stroke="#007566" strokeLinejoin="round"
+            points={item.polygon.map(p=>p.x+','+p.y).join(' ')} fill="none"/>}
+          {link.path.length>1 ? <polyline vectorEffect="non-scaling-stroke" strokeWidth="3" stroke="#a34508" strokeLinejoin="round"
+            points={link.path.map(p=>p.x+','+p.y).join(' ')} fill="none"/> :
+            <circle cx={link.path[0].x} cy={link.path[0].y} r={.18} fill="none" stroke="#a34508" strokeWidth="3" vectorEffect="non-scaling-stroke"/>}
+        </g>)}
       </svg>}
       {reviewPin && <>
         <svg className={styles.contour} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -355,6 +366,8 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
       });
     });
   }
+  const connections=useMemo(()=>draft||current?[]:neighbours(preview?.analysis,tools.features,picked,lang),
+    [draft,current,preview,tools.features,picked,lang]);
   const planName = catalog.plans.find(item => item.id === planId)?.label;
   const title = [planName, t('page') + ' ' + page].filter(Boolean).join(' · ');
   return <div className={styles.reader} data-plan-expanded={expanded} data-inspecting={inspecting} onKeyDown={event => {
@@ -367,7 +380,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
         data-note={!!note} data-details={!!current}
         data-shift-page={marker && marker.x < 52 && marker.y < 42}
         data-shift-zoom={marker && marker.x > 60 && marker.y > 60}>
-        {frame ? <Drawing preview={frame} onDecodeError={()=>{
+        {frame ? <Drawing preview={frame} connections={connections} onDecodeError={()=>{
           if (!preview) { setInterim(undefined); return; }
           recentPages.clear();
           setLoaded(undefined);
@@ -447,7 +460,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
                 patch({planAnswer:undefined});
                 if (outputRef.current) outputRef.current.scrollTop = 0;
               }}/> : mode === 'explore' || mode === 'axes' ?
-            <Explorer lang={lang} tools={tools} writable={catalog.canCreate} pins={layer.items} focusPin={focusPin}
+            <Explorer connections={connections} lang={lang} tools={tools} writable={catalog.canCreate} pins={layer.items} focusPin={focusPin}
               view={view} startWithAxes={mode==='axes'} axisEnd={axisEnd} focusAxis={focusAxis}
               partial={preview.analysis?.partial} target={picked} show={showFeature} draft={draft} edit={setDraft}
               openRooms={() => navigate('rooms')}

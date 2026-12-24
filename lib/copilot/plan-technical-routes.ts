@@ -2,6 +2,9 @@ import type { PlanFeature,Point } from './plan-intelligence';
 import type { SheetPixels } from './plan-extract-raster';
 import { compose,type Operators } from './plan-extract-vector';
 
+export type TechnicalLink={type:'transition'|'equipment'|'branch';from:string;to:string;path:Point[]};
+type Stroke={a:Point;b:Point;pen:number};
+type Port={f:PlanFeature;vertical:boolean;out:number;at:Point;anchor:Point;gap:number;pen:number;system:string};
 type View={width:number;height:number;transform:number[]};
 type Rail={vertical:boolean;at:number;lo:number;hi:number;pen:number};
 type Run={a:Rail;b:Rail;lo:number;hi:number};
@@ -12,7 +15,8 @@ const center=(r:Run)=>(r.a.at+r.b.at)/2;
 
 // Read only actual painted straight strokes. Triangular leaders must share
 // their tip with the thin shaft immediately following the triangle.
-function drawing(view:View,ops:Operators){
+function drawing(view:View,ops:Operators,links:boolean){
+  const strokes:Stroke[]=[];
   const rails:Rail[]=[],arrows:{tip:Point;tail:Point;size:number}[]=[];
   const extent=Math.max(view.width,view.height);
   let m=view.transform,visible=true,opaque=true,width=1,dash=false;
@@ -54,6 +58,8 @@ function drawing(view:View,ops:Operators){
           continue;
         }
         const pen=width*Math.hypot(m[0],m[1]);
+        if(links&&len>extent*.00035&&len<extent*.06&&pen>=extent*.00021&&pen<extent*.002&&strokes.length<24000)
+          strokes.push({a,b,pen});
         if(!(len>extent*.004&&pen>=extent*.00021&&pen<extent*.002))continue;
         const vertical=Math.abs(a.x-b.x)<Math.abs(a.y-b.y);
         if(Math.abs(axis(a,!vertical)-axis(b,!vertical))>extent*.00006)continue;
@@ -63,18 +69,18 @@ function drawing(view:View,ops:Operators){
       }
     }
   }
-  return {rails,arrows};
+  return {rails,arrows,strokes};
 }
 
 // A tagged duct has two parallel edges. Infer the drawing's width scale
 // from several independent labels rather than assuming a plotting scale.
-export function fitTechnicalRoutes(view:View,ops:Operators|undefined,sheet:SheetPixels|undefined,features:PlanFeature[]){
+export function fitTechnicalRoutes(view:View,ops:Operators|undefined,sheet:SheetPixels|undefined,features:PlanFeature[],output?:TechnicalLink[]){
   const tags=features.filter(f=>f.kind==='network'&&!f.confirmed&&!f.candidate&&!f.reference);
   if(!ops||!sheet||tags.length<3||tags.length>160||ops.fnArray.length>600000||
      sheet.pixels.length!==sheet.width*sheet.height||!sheet.width||!sheet.height)return;
-  const geometry=drawing(view,ops);
+  const geometry=drawing(view,ops,!!output);
   if(!geometry)return;
-  const {rails,arrows}=geometry,extent=Math.max(view.width,view.height);
+  const {rails,arrows,strokes}=geometry,extent=Math.max(view.width,view.height);
   const local=(p:Point)=>({x:p.x*view.width/100,y:p.y*view.height/100});
   const project=(p:Point)=>({x:Math.round(p.x*100000/view.width)/1000,y:Math.round(p.y*100000/view.height)/1000});
   function dark(p:Point){
@@ -187,5 +193,175 @@ export function fitTechnicalRoutes(view:View,ops:Operators|undefined,sheet:Sheet
     const route=[...before.reverse(),point(vertical,run.lo,c),point(vertical,run.hi,c),...after];
     if(route.every(p=>p.x>0&&p.x<view.width&&p.y>0&&p.y<view.height))
       f.polygon=route.map(project);
+  }
+
+  if(!output||strokes.length>=24000||labels.length>80)return;
+  // Recover the exact two wall ends close to each approximate centreline
+  // endpoint. A crossing or a nearby name cannot supply a missing port.
+  const ports:Port[]=[];
+  for(const {f,size} of labels){
+    const path=f.polygon;
+    if(!path||path.length<2)continue;
+    const gap=size*scale,system=f.label.toUpperCase().replace(/.*[0-9Ø⌀]\s*(?:MM\s*)?/,'').replace('/','');
+    for(const k of [0,path.length-1]){
+      const p=local(path[k]),q=local(path[k? k-1:1]);
+      const vertical=Math.abs(p.x-q.x)<Math.abs(p.y-q.y);
+      if(Math.abs(axis(p,!vertical)-axis(q,!vertical))>gap*.02)continue;
+      const out=Math.sign(axis(p,vertical)-axis(q,vertical));
+      if(!out)continue;
+      const end=(t:Rail)=>out>0?t.hi:t.lo;
+      const nearby=rails.filter(t=>t.vertical===vertical&&Math.abs(end(t)-axis(p,vertical))<gap*.2&&
+        Math.abs(Math.abs(t.at-axis(p,!vertical))-gap/2)<gap*.14);
+      if(nearby.length>25)continue;
+      let selected:Port|undefined,ambiguous=false;
+      for(const a of nearby)for(const b of nearby){
+        if(a.pen!==b.pen||Math.abs(b.at-a.at-gap)>gap*.04||Math.abs(end(a)-end(b))>gap*.035)continue;
+        const at=point(vertical,(end(a)+end(b))/2,(a.at+b.at)/2);
+        if(selected&&distance(selected.at,at)>.04*gap)ambiguous=true;
+        selected={f,vertical,out,at,anchor:p,gap:b.at-a.at,pen:a.pen,system};
+      }
+      if(selected&&!ambiguous)ports.push(selected);
+    }
+  }
+  const link=(type:TechnicalLink['type'],a:Port,b:PlanFeature,path:Point[])=>{
+    if(path.every(p=>p.x>0&&p.x<view.width&&p.y>0&&p.y<view.height))
+      output.push({type,from:a.f.id,to:b.id,path:path.map(project)});
+  };
+  // Only accept a single use of each port. A branch reaches the
+  // centreline of a main duct without consuming a main end port.
+  type Match={type:TechnicalLink['type'];a:Port;b?:Port;to:PlanFeature;path:Point[]};
+  const possible:Match[]=[];
+  const onStroke=(a:Point,b:Point)=>{
+    let n=0;
+    for(let i=1;i<=9;i++)if(dark({x:a.x+(b.x-a.x)*i/10,y:a.y+(b.y-a.y)*i/10}))n++;
+    return n>=7;
+  };
+  for(const a of ports){
+    const {at,vertical:v,gap:g,out:d}=a;
+    const t=axis(at,v),u=axis(at,!v);
+    const targets=ports.filter(b=>a.f!==b.f&&a.system===b.system&&a.pen===b.pen);
+    if(!targets.length)continue;
+    // Require two plotted sides at the mouth, including the straight
+    // side of any eccentric or bevelled fitting.
+    const corners=[-1,1].map(side=>{
+      const start=point(v,t,u+side*g/2),ends:Point[]=[];
+      for(const s of strokes){
+        if(s.pen!==a.pen)continue;
+        const end=distance(start,s.a)<g*.025?s.b:distance(start,s.b)<g*.025?s.a:undefined;
+        if(!end)continue;
+        const advance=(axis(end,v)-t)*d,inset=(axis(start,!v)-axis(end,!v))*side;
+        if(advance<g*.08||advance>2*g||Math.abs(inset)>1.3*advance||
+           ends.some(p=>distance(p,end)<g*.01)||!onStroke(start,end))continue;
+        ends.push(end);
+      }
+      return ends;
+    });
+    if(corners.some(s=>s.length>8))continue;
+    for(const left of corners[0])for(const right of corners[1]){
+      if(Math.abs(axis(left,v)-axis(right,v))>g*.03)continue;
+      const lo=axis(left,!v),hi=axis(right,!v),width=hi-lo;
+      const neck={x:(left.x+right.x)/2,y:(left.y+right.y)/2};
+      const advance=(axis(neck,v)-t)*d;
+      const offsets=[u-g/2-lo,hi-u-g/2].sort((a,b)=>a-b);
+      // A takeoff has one flared edge, an explicit closing stroke on
+      // the main's wall, and a continuous receiving duct on both sides.
+      if(advance<.4*g&&Math.abs(offsets[0])<.025*g&&Math.abs(offsets[1]-advance)<.04*g&&
+         onStroke(left,right)&&strokes.some(s=>s.pen===a.pen&&(
+           distance(s.a,left)<.025*g&&distance(s.b,right)<.025*g||
+           distance(s.b,left)<.025*g&&distance(s.a,right)<.025*g))){
+        for(const b of targets){
+          if(b.vertical===v||b.out!==-1||b.gap<.95*g||b.f.polygon?.length!==2)continue;
+          const other=targets.find(c=>c.f===b.f&&c.vertical===b.vertical&&c.out===1);
+          if(!other||axis(b.at,!v)>lo||axis(other.at,!v)<hi||
+             Math.abs(axis(b.at,v)-axis(neck,v)-d*b.gap/2)>.03*g||
+             Math.abs(axis(other.at,v)-axis(b.at,v))>.03*g)continue;
+          const at=axis(b.anchor,v)+(axis(other.anchor,v)-axis(b.anchor,v))*
+            (u-axis(b.anchor,!v))/(axis(other.anchor,!v)-axis(b.anchor,!v));
+          possible.push({type:'branch',a,to:b.f,path:[a.anchor,point(v,at,u)]});
+        }
+      }
+      for(const b of targets){
+        if(Math.abs(width-b.gap)>.04*b.gap||Math.min(g,width)<.25*Math.max(g,width)||
+           Math.abs(width-g)<g*.05)continue;
+        if(v===b.vertical){
+          if(g>width&&d===-b.out&&distance(b.at,neck)<b.gap*.05)
+            possible.push({type:'transition',a,b,to:b.f,path:[a.anchor,b.anchor]});
+          continue;
+        }
+        // Perpendicular tangents determine the turn. If a straight leg
+        // intervenes, both walls must start at the neck and at least
+        // one must reach the tangent without any break.
+        const r=(axis(neck,!v)-axis(b.at,!v))*b.out;
+        const length=(axis(b.at,v)-axis(neck,v))*d-r;
+        if(r<.85*width||r>2.6*width||length<-.04*width||length>12*width)continue;
+        const start=axis(b.at,v)-d*r;
+        if(length>.04*width){
+          const sides=[lo,hi].map(x=>rails.filter(s=>s.vertical===v&&s.pen===a.pen&&Math.abs(s.at-x)<.025*width&&
+            Math.abs((d>0?s.lo:s.hi)-axis(neck,v))<.03*width));
+          if(sides.some(side=>!side.length)||!sides.some(side=>side.some(s=>Math.abs((d>0?s.hi:s.lo)-start)<.03*width))||
+             [lo,hi].some(x=>!onStroke(point(v,axis(neck,v),x),point(v,start,x))))continue;
+        }
+        const arc=(angle:number,radius:number)=>point(v,start+d*radius*Math.sin(angle),
+          axis(b.at,!v)+b.out*radius*Math.cos(angle));
+        if([r-width/2,r+width/2].some(radius=>{
+          let hits=0;
+          for(let i=1;i<=13;i++)if(dark(arc(Math.PI*i/28,radius)))hits++;
+          return hits<11;
+        }))continue;
+        const path=[a.anchor,neck,...(length>.04*width?[arc(0,r)]:[]),
+          ...Array.from({length:5},(_,i)=>arc(Math.PI*(i+1)/12,r)),b.anchor];
+        possible.push({type:'transition',a,b,to:b.f,path});
+      }
+    }
+  }
+  // Stop at the near face of an enclosed, labelled unit. Proximity
+  // alone is insufficient: require a flange or two parallel collars.
+  const units=features.filter(f=>f.kind==='equipment'&&!f.confirmed&&!f.candidate&&!f.reference&&
+    /^(?:FCU|ERV|AHU|RTU|VAV|DHU|EF|EXF|CU|SF|RF|HP|FAN|AC|PAC|CTA|MAU|FAHU)[- .]?\d+[A-Z]?$/i.test(f.label.trim()));
+  if(units.length<=64)for(const f of units){
+    const p=local(f);
+    const nearby=rails.filter(s=>Math.abs(s.at-axis(p,!s.vertical))<.045*extent&&
+      s.hi-s.lo>.008*extent&&Math.abs((s.lo+s.hi)/2-axis(p,s.vertical))<.15*(s.hi-s.lo));
+    if(nearby.length>50)continue;
+    const boxes=new Map<string,{x:number;y:number;right:number;bottom:number;pen:number}>();
+    for(const top of nearby)for(const base of nearby){
+      const {pen,lo:x,hi:right,at:y}=top,bottom=base.at;
+      if(top.vertical||base.vertical||pen!==base.pen||bottom-y<extent*.008||
+         Math.abs(p.y-(bottom+y)/2)>.15*(bottom-y)||
+         Math.abs(base.lo-x)>.4*pen||Math.abs(base.hi-right)>.4*pen)continue;
+      if(![x,right].every(u=>nearby.some(s=>s.vertical&&s.pen===pen&&Math.abs(s.at-u)<.4*pen&&
+         Math.abs(s.lo-y)<.4*pen&&Math.abs(s.hi-bottom)<.4*pen)&&onStroke({x:u,y},{x:u,y:bottom}))||
+         ![y,bottom].every(v=>onStroke({x,y:v},{x:right,y:v})))continue;
+      boxes.set([x,right,y,bottom].join(','),{x,right,y,bottom,pen});
+    }
+    if(boxes.size!==1)continue;
+    const [{x,right,y,bottom,pen}]=Array.from(boxes.values());
+    for(const a of ports){
+      const {at,vertical:v,gap:g,out:d}=a;
+      const t=axis(at,v),u=axis(at,!v);
+      const face=v?(d>0?y:bottom):(d>0?x:right),advance=(face-t)*d;
+      if(a.pen!==pen||advance<=0||advance>.85*g||u-.47*g<(v?x:y)||u+.47*g>(v?right:bottom))continue;
+      const flange=advance<.14*g&&rails.some(s=>s.vertical!==v&&s.pen===pen&&
+        Math.abs(s.lo-u+g/2)<.05*g&&Math.abs(s.hi-u-g/2)<.05*g&&
+        (s.at-t)*d>0&&(face-s.at)*d>.4*pen&&onStroke(point(v,s.at,s.lo),point(v,s.at,s.hi)));
+      const collar=advance>.27*g&&[-1,1].every(side=>strokes.some(s=>{
+        if(s.pen!==pen)return false;
+        const h=(axis(s.a,!v)-u)*side;
+        if(h<.46*g||h>.61*g||Math.abs(axis(s.a,!v)-axis(s.b,!v))>.02*g)return false;
+        const e=(face-axis(s.a,v))*d,j=(face-axis(s.b,v))*d;
+        return Math.abs(Math.min(e,j))<.03*g&&Math.max(e,j)>.27*g&&
+          Math.abs(advance-Math.max(e,j))<.32*g&&onStroke(s.a,s.b);
+      }));
+      if(flange||collar)possible.push({type:'equipment',a,to:f,path:[a.anchor,point(v,face,u)]});
+    }
+  }
+  const uses=new Map<Port,number>();
+  for(const {a,b} of possible){
+    uses.set(a,(uses.get(a)??0)+1);
+    if(b)uses.set(b,(uses.get(b)??0)+1);
+  }
+  for(const {type,a,b,to,path} of possible){
+    if(uses.get(a)!==1||b&&uses.get(b)!==1)continue;
+    link(type,a,to,path);
   }
 }
