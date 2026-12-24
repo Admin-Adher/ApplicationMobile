@@ -1,6 +1,6 @@
 'use client';
 
-import { neighbours,type Adjacent } from '../../../../lib/copilot/plan-connectivity';
+import { distinctLegs,neighbours,type Adjacent } from '../../../../lib/copilot/plan-connectivity';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Catalog, Lang, PlanPin, Result, Source } from '../../../../lib/copilot/contracts';
 import { highlightsPin, pinLabels, pinsForPage, pinSize } from '../../../../lib/copilot/planPinView';
@@ -14,6 +14,8 @@ import { canRun, makeInput, type Form } from './model';
 import { errorLabel, translate, type Label } from './copy';
 import { recentPages } from '../../../../lib/copilot/plan-page-cache';
 import type { PlanDocument, PlanPreview, PlanFrame } from './read-file';
+import { NetworkTrial, trialTitle } from './NetworkTrial';
+import type { InkMark } from '../../../../lib/copilot/plan-ink-types';
 import ResultCard from './ResultCard';
 import SpeechButton from './SpeechButton';
 import styles from './PlanReader.module.css';
@@ -67,7 +69,8 @@ function AxisHighlight({feature,width,height}: {feature:PlanFeature; width:numbe
   </svg>;
 }
 
-function Drawing({ preview, onDecodeError, title, zoom, marker, caption, items, current, reviewPin, focusPin, labels, locked, feature, connections, axisEnd, place, placeLabel }: {
+function Drawing({ trialMark, preview, onDecodeError, title, zoom, marker, caption, items, current, reviewPin, focusPin, labels, locked, feature, connections, axisEnd, place, placeLabel }: {
+  trialMark?: InkMark;
   reviewPin?: PlanPin;
   axisEnd?: 0|1;
   connections?: Adjacent[];
@@ -125,7 +128,9 @@ function Drawing({ preview, onDecodeError, title, zoom, marker, caption, items, 
           fill={feature.kind === 'room' ? reviewPin ? '#ff980033' : '#1f7bd630' : 'none'}/>
       </svg>}
       {!!connections?.length && <svg className={styles.contour} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        {connections.map(({item,link})=><g key={item.id}>
+        {distinctLegs(connections).map(({item,link,via})=><g key={item.id}>
+          {via?.map((leg,index)=><polyline key={index} vectorEffect="non-scaling-stroke" strokeWidth="2.5"
+            stroke="#007566" strokeLinejoin="round" fill="none" points={leg.map(p=>p.x+','+p.y).join(' ')}/>)}
           {item.polygon && <polyline vectorEffect="non-scaling-stroke" strokeWidth="2.5" stroke="#007566" strokeLinejoin="round"
             points={item.polygon.map(p=>p.x+','+p.y).join(' ')} fill="none"/>}
           {link.path.length>1 ? <polyline vectorEffect="non-scaling-stroke" strokeWidth="3" stroke="#a34508" strokeLinejoin="round"
@@ -144,7 +149,15 @@ function Drawing({ preview, onDecodeError, title, zoom, marker, caption, items, 
         </span>
       </>}
       {axis && dimensions && <AxisHighlight feature={axis} width={dimensions.width*zoom} height={dimensions.height*zoom}/>}
-      {feature && !axis && !reviewPin && <span className={styles.target} data-outline={feature.kind==='room' && !!feature.polygon?.length} style={{left:feature.x+'%',top:feature.y+'%'}} aria-hidden="true"/>}
+      {trialMark && <>
+        <svg className={styles.contour} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <line x1={trialMark.x} y1={trialMark.y} x2={trialMark.target.x} y2={trialMark.target.y}
+            stroke="#a34508" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" strokeWidth="1.5"/>
+        </svg>
+        <span className={styles.target} data-outline="true" aria-hidden="true"
+          style={{left:trialMark.x+'%',top:trialMark.y+'%',width:32,height:32,border:'2px solid #a34508',background:'transparent'}}/>
+      </>}
+      {feature && !axis && !reviewPin && (!trialMark || feature.x!==trialMark.x || feature.y!==trialMark.y) && <span className={styles.target} data-outline={feature.kind==='room' && !!feature.polygon?.length} style={{left:feature.x+'%',top:feature.y+'%'}} aria-hidden="true"/>}
       {place && <button className={styles.place} type="button" aria-label={placeLabel} disabled={locked}
         onClick={event => {
           const imageBox = image.current!.getBoundingClientRect();
@@ -183,6 +196,8 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const [failure, setFailure] = useState<Label>();
   const [reload, setReload] = useState(0);
   const documentRef = useRef<PlanDocument | null>(null);
+  const [trial, setTrial] = useState<{read:PlanDocument;page:number;assetId:string}>();
+  const trialButton = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [hidden, setHidden] = useState(false);
@@ -316,6 +331,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   }, [form.question,expanded,busy]);
 
   function changePage(next: number) {
+    setTrial(undefined);
     navigate('questions');
     setSelected(undefined);
     setLoaded(undefined);
@@ -370,6 +386,13 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
     [draft,current,preview,tools.features,picked,lang]);
   const planName = catalog.plans.find(item => item.id === planId)?.label;
   const title = [planName, t('page') + ' ' + page].filter(Boolean).join(' · ');
+  if (trial && trial.page===page && trial.assetId===asset && preview?.assetId===asset) {
+    return <NetworkTrial {...trial} lang={lang} title={title}
+      onBack={() => {setTrial(undefined); requestAnimationFrame(() => trialButton.current?.focus());}}
+      render={(image,focus,links,scale,fail,mark) => <Drawing preview={image} trialMark={mark}
+        feature={focus} connections={links} title={title} zoom={scale} onDecodeError={fail}
+        marker={undefined} caption="" items={[]} focusPin={() => {}} labels={labels} locked/>}/>;
+  }
   return <div className={styles.reader} data-plan-expanded={expanded} data-inspecting={inspecting} onKeyDown={event => {
     if (event.key !== 'Escape') return;
     if (expanded) { event.preventDefault(); toggleExpanded(false, reviewing ? zoom : 1); }
@@ -453,6 +476,14 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
             <button type="button" disabled={locked} onClick={back}>‹ {t('back')}</button>
             <strong>{reviewing ? words.byRoom : mode === 'compare' ? words.compare : words.elements}</strong>
           </div>
+          {mode==='explore' && !draft && !picked && preview.assetId===scope.assetId &&
+            <div className={styles.toolbar} style={{marginTop:10}}>
+              <button type="button" ref={trialButton} data-network-trial-open="" disabled={locked}
+                onClick={() => {
+                  const read = documentRef.current;
+                  if (read) setTrial({read,page,assetId:preview.assetId});
+                }}>{trialTitle(lang)}</button>
+            </div>}
           {reviewing ?
             <RoomPanel lang={lang} tools={tools} writable={catalog.canCreate} item={row} preview={roomPreview}
               selected={selectedRoom} pick={pickIssue} choose={setRoomId} changed={() => {

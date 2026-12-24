@@ -3,6 +3,7 @@ import { recentPages, pageKey, type RasterNotice } from '../../../../lib/copilot
 import { isPlanCatalog } from '../../../../lib/copilot/catalog';
 import type { Catalog, Input } from '../../../../lib/copilot/contracts';
 import { extractPlan,isPlanCallout } from '../../../../lib/copilot/plan-extract';
+import { networkView } from '../../../../lib/copilot/plan-trial-view';
 import { forQuestion, type PlanAnalysis } from '../../../../lib/copilot/plan-intelligence';
 import type { PlanPinLayer } from '../../../../lib/copilot/planPinView';
 import { passages, type PageText } from '../../../../lib/copilot/retrieval';
@@ -95,7 +96,7 @@ export async function contentRevision(file:Blob):Promise<string|undefined> {
 
 // The original document stays in the client. Only bounded passages and, for
 // scans or plans, one rasterised page are included in the later analysis.
-export async function readSource(url: string, options: { page: number; plan: boolean; question: string }, signal?: AbortSignal, onImage?: RasterNotice, onRevision?:(value:string)=>void): Promise<FilePart> {
+export async function readSource(url: string, options: { page: number; plan: boolean; question: string; networkTrial?: boolean }, signal?: AbortSignal, onImage?: RasterNotice, onRevision?:(value:string)=>void): Promise<FilePart> {
   signal?.throwIfAborted();
   const file=await download(url,signal);
   if (onRevision && options.plan) {
@@ -107,7 +108,7 @@ export async function readSource(url: string, options: { page: number; plan: boo
 }
 
 async function readBlob(file: Blob, options: {
-  page: number; plan: boolean; question: string; selectedPageText?: boolean; onImage?: RasterNotice; onCount?: (count: number) => void;
+  page: number; plan: boolean; question: string; networkTrial?: boolean; selectedPageText?: boolean; onImage?: RasterNotice; onCount?: (count: number) => void;
 }, signal?: AbortSignal): Promise<FilePart> {
   const { page, plan, question } = options;
   const bytes = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
@@ -205,13 +206,22 @@ async function readBlob(file: Blob, options: {
             ]);
             signal?.throwIfAborted();
             try {
-              analysis = extractPlan(base, items, ops, sheet, layerNames);
-            } catch {
+              const analyze = options.networkTrial === true
+                ? (await import('../../../../lib/copilot/trial/plan-extract')).extractPlan
+                : extractPlan;
+              signal?.throwIfAborted();
+              analysis = analyze(base, items, ops, sheet, layerNames);
+            } catch (error) {
+              if (options.networkTrial === true || signal?.aborted) throw error;
               analysis = extractPlan(base, items);
             }
           }
         }
       } finally { p.cleanup(); }
+    }
+    if (plan && options.networkTrial === true) {
+      if (!analysis || !image) throw Error('INPUT');
+      return {images:[image],pageCount:pdf.numPages,analysis:networkView(analysis)};
     }
     return { pages: options.selectedPageText ? pages : passages(pages,question,page), images: image ? [image] : [], pageCount:pdf.numPages, analysis };
   } finally {
@@ -253,7 +263,7 @@ export async function openPlan(input: Input, headers: Record<string,string>, sig
   let file:Blob|undefined;
   let version=renderVersion;
   return async (page: number, signal: AbortSignal, onCount: (count: number) => void,
-    onFrame?: (frame:PlanFrame)=>void): Promise<PlanPreview> => {
+    onFrame?: (frame:PlanFrame)=>void, networkTrial=false): Promise<PlanPreview> => {
     signal.throwIfAborted();
     if (!version && owner && input.task==='plan') {
       file ??= await download(url,signal);
@@ -261,19 +271,21 @@ export async function openPlan(input: Input, headers: Record<string,string>, sig
       signal.throwIfAborted();
     }
     const key=pageKey(owner,input,assetId,version,page);
-    let part=recentPages.get(key);
+    // Trial results are ephemeral and never share the ordinary page cache.
+    let part=networkTrial ? undefined : recentPages.get(key);
     if (!part) {
       file ??= await download(url,signal);
       signal.throwIfAborted();
-      part=await readBlob(file,{page,question:'',plan:true,selectedPageText:true,onCount,
+      part=await readBlob(file,{networkTrial,page,question:'',plan:true,selectedPageText:true,onCount,
         onImage:onFrame ? image=>onFrame({page,image,planPins,planPinsPartial}) : undefined},signal);
       signal.throwIfAborted();
-      recentPages.put(key,page,part);
+      if (!networkTrial) recentPages.put(key,page,part);
     } else if (part.pageCount) onCount(part.pageCount);
     const {images,pages,pageCount,analysis}=part;
     const image = images?.[0];
     if (!image || !pageCount) throw Error('INPUT');
     return { page, image, assetId, analysis, planPins, planPinsPartial, prepare(request) {
+      if (networkTrial) throw Error('INPUT');
       if (request.task !== 'plan' || request.planId !== input.planId || request.projectId !== input.projectId ||
           request.page !== page || request.lang !== input.lang) throw Error('INPUT');
       return { ...request, assetId, pageCount, analysis:forQuestion(analysis), images:[image], pages:passages(pages || [], request.question || '', page) };

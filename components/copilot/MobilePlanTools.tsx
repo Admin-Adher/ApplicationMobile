@@ -15,6 +15,7 @@ import type { ReaderHandle } from './CopilotReader';
 import { Action, Options, s } from './MobileControls';
 import { PageChooser, PlanDrawing } from './MobilePlanPreview';
 import { MobilePinRooms, PinRoomAction } from './MobilePinRooms';
+import { MobileNetworkTrial, trialTitle } from './MobileNetworkTrial';
 import type { MobileCopy } from './mobileCopy';
 
 export function planLabels(lang: Lang) {
@@ -129,6 +130,10 @@ export function MobilePlanTools(props: Props) {
   const [saved, setSaved] = useState(false);
   const [pinMode, setPinMode] = useState(false);
   const pinActions = React.useRef<PlanToolActions>(null);
+  const trialActions = React.useRef<PlanToolActions>(null);
+  const [trial, setTrial] = useState<string>();
+  const scope = JSON.stringify([owner, projectId, preview.planId, preview.assetId, preview.page, preview.pageCount, lang]);
+  useEffect(() => { if (trial && trial !== scope) setTrial(undefined); }, [scope, trial]);
   const [comparing, setComparing] = useState(false);
   const [other, setOther] = useState<{ planId: string; page: number }>();
   const [second, setSecond] = useState<Preview>();
@@ -182,7 +187,8 @@ export function MobilePlanTools(props: Props) {
   }
   function back() {
     Keyboard.dismiss();
-    if (pinMode) pinActions.current?.back();
+    if (trial === scope) trialActions.current?.back();
+    else if (pinMode) pinActions.current?.back();
     else if (focus) setFocus(undefined);
     else if (pages) setPages(false);
     else if (other) compare();
@@ -293,6 +299,9 @@ export function MobilePlanTools(props: Props) {
     </View>;
   }
 
+  if (trial === scope) return <MobileNetworkTrial key={scope} actions={trialActions}
+    owner={owner} projectId={projectId} preview={preview} lang={lang} copy={copy} reader={reader}
+    header={header} exit={() => setTrial(undefined)} onDenied={props.onDenied} />;
   if (pinMode) return <MobilePinRooms key={preview.planId + ':' + preview.page} actions={pinActions}
     tools={tools} header={header} status={status(tools)} labels={labels} copy={copy} lang={lang}
     uri={preview.images[0]} page={preview.page} count={preview.pageCount} canEdit={canEdit}
@@ -434,6 +443,8 @@ export function MobilePlanTools(props: Props) {
           {canEdit && <Action title={labels.add} icon="add" primary disabled={locked}
             onPress={() => { Keyboard.dismiss(); setPlaced(false); setDraft({ ...empty, id: randomUUID(), label: '' }); setSaved(false); }} />}
           {!!options.length && <Action title={labels.compare} icon="git-compare-outline" onPress={() => { Keyboard.dismiss(); setComparing(true); }} />}
+          <Action title={trialTitle(lang)} icon="git-network-outline"
+            onPress={() => { Keyboard.dismiss(); setTrial(scope); }} />
         </View>
         {status(tools)}
         {saved && <Text style={s.strong} accessibilityLiveRegion="polite">{labels.saved}</Text>}
