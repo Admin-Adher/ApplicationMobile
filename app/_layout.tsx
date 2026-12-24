@@ -335,17 +335,15 @@ export default function RootLayout() {
     }
   }, [fontsReady]);
 
-  if (!fontsReady) {
-    // The system splash is still visible. Mount the animated scene just once.
-    return <StatusBar style="dark" />;
-  }
-
+  // Restore the user-scoped cache and session while native fonts load.
+  // Keep the splash and the existing guards in front of every application screen.
   return (
     <PersistQueryClientProvider
       client={queryClient}
       persistOptions={{ persister: asyncStoragePersister, maxAge: 24 * 60 * 60 * 1000 }}
     >
       <AuthProvider>
+        {!fontsReady ? <StatusBar style="dark" /> : (
         <LanguageProvider>
         <SubscriptionProvider>
         <SupportSessionProvider>
@@ -440,6 +438,7 @@ export default function RootLayout() {
         </SupportSessionProvider>
         </SubscriptionProvider>
         </LanguageProvider>
+        )}
       </AuthProvider>
     </PersistQueryClientProvider>
   );

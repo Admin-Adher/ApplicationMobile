@@ -35,6 +35,42 @@ export function reserveMatchesCompany(
   });
 }
 
+/**
+ * Index once per dashboard input instead of normalizing every reserve for
+ * every company. Use object keys so duplicate names keep all matches.
+ */
+export function groupReservesByCompany<
+  T extends Pick<Reserve, 'company' | 'companies'>,
+  C extends Pick<Company, 'id' | 'name'>,
+>(reserves: readonly T[], companies: readonly C[]): Map<C, T[]> {
+  const groups = new Map<C, T[]>();
+  const byId = new Map<string, C[]>();
+  const byName = new Map<string, C[]>();
+  for (const company of companies) {
+    const id = String(company.id ?? '').trim();
+    const name = normalize(company.name);
+    if (!id && !name) continue;
+    if (id) {
+      if (!byId.has(id)) byId.set(id, []);
+      byId.get(id)!.push(company);
+    }
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name)!.push(company);
+  }
+  for (const reserve of reserves) {
+    const matches = new Set<C>();
+    for (const token of reserveCompanyTokens(reserve)) {
+      for (const company of byId.get(token) ?? []) matches.add(company);
+      for (const company of byName.get(normalize(token)) ?? []) matches.add(company);
+    }
+    for (const company of matches) {
+      if (!groups.has(company)) groups.set(company, []);
+      groups.get(company)!.push(reserve);
+    }
+  }
+  return groups;
+}
+
 type DeletableReserve = Pick<Reserve, 'company' | 'companies'> & {
   deletedAt?: string | null;
   deleted_at?: string | null;

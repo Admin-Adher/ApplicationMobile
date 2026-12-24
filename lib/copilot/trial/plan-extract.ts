@@ -1,3 +1,4 @@
+import {arrowWater} from './plan-arrow-water';
 import {supplyKey} from './plan-supply-key';
 import {supplyStrokes} from './plan-supply-strokes';
 import {fineWater}from './plan-fine-water';
@@ -598,7 +599,8 @@ export function extractPlan(view:View, items:TextItem[], operators?:Operators, r
     const servicesDrawn=new Set(features.filter(f=>f.kind==='network'&&f.polygon).map(f=>f.label));
     if(!['Eau sanitaire','Eau chaude','Eau froide','Bouclage ECS','Eau glacée'].some(s=>servicesDrawn.has(s))){
       try {
-        const water=supplyKey(view,operators,raster,labels,layerNames??{},services)??supplyStrokes(view,operators,raster,labels,layerNames??{},services)??waterInk(view,operators,raster,labels,layerNames??{},services)??fineWater(view,operators,raster,labels,layerNames??{},services);
+        const water=supplyKey(view,operators,raster,labels,layerNames??{},services)??supplyStrokes(view,operators,raster,labels,layerNames??{},services)??waterInk(view,operators,raster,labels,layerNames??{},services)??fineWater(view,operators,raster,labels,layerNames??{},services)
+          ??arrowWater(view,operators,raster,layerNames??{},services);
         if(water)attachInk(result,water,links,219900-bytes(result));
       }catch{ /* Corrupt PDF drawing commands are not connection evidence. */ }
     }

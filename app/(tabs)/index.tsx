@@ -15,7 +15,7 @@ import { useNotifications } from '@/context/NotificationsContext';
 import { useNetwork } from '@/context/NetworkContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { parseDeadline, isOverdue } from '@/lib/reserveUtils';
-import { reserveMatchesCompany } from '@/lib/reserveVisibility';
+import { groupReservesByCompany, reserveMatchesCompany } from '@/lib/reserveVisibility';
 import { Task, ReserveWeekStat, CompanyClosureStat } from '@/constants/types';
 import PortfolioDashboard from '@/components/PortfolioDashboard';
 import { localeForLanguage } from '@/constants/language';
@@ -314,11 +314,9 @@ export default function DashboardScreen() {
   }, [activeVisibleReserves]);
 
   const companyStats = useMemo((): CompanyClosureStat[] => {
+    const groups = groupReservesByCompany(chantieredReserves.filter(r => !r.archivedAt), companies);
     return companies.map(co => {
-      const coReserves = chantieredReserves.filter(r =>
-        !r.archivedAt &&
-        reserveMatchesCompany(r, co)
-      );
+      const coReserves = groups.get(co) ?? [];
       const closed = coReserves.filter(r => r.status === 'closed').length;
       const total = coReserves.length;
       const overdue = coReserves.filter(r => r.status !== 'closed' && isOverdue(r.deadline, r.status)).length;
@@ -340,9 +338,10 @@ export default function DashboardScreen() {
   );
 
   const companyPinPodium = useMemo(() => {
+    const groups = groupReservesByCompany(activeVisibleReserves, visibleCompanies);
     return visibleCompanies
       .map(company => {
-        const companyReserves = activeVisibleReserves.filter(r => reserveMatchesCompany(r, company));
+        const companyReserves = groups.get(company) ?? [];
         const pinned = companyReserves.filter(hasReservePlanPin).length;
         const total = companyReserves.length;
         return {

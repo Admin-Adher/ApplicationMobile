@@ -60,6 +60,8 @@ export type NativePdfPlanBridgeMessage =
   | { type: 'pageCount'; count: number }
   | { type: 'pageChange'; page: number }
   | { type: 'planReady' }
+  | { type: 'rasterLookup'; key: string }
+  | { type: 'rasterSave'; key: string; png: string }
   | { type: 'canvasCapture'; dataUrl: string | null }
   | { type: 'zoomChange'; zoom: number }
   | { type: 'planError'; error: string };
@@ -133,6 +135,14 @@ export function parseNativePdfPlanBridgeMessage(raw: unknown): NativePdfPlanBrid
       return Number.isSafeInteger(parsed.page) && (parsed.page as number) >= 1 && (parsed.page as number) <= 100_000
         ? { type: 'pageChange', page: parsed.page as number }
         : null;
+    case 'rasterLookup':
+    case 'rasterSave': {
+      if (typeof parsed.key !== 'string' || !/^[0-9a-f]{64}:1:[1-9]\d{0,4}x[1-9]\d{0,4}$/.test(parsed.key)) return null;
+      if (parsed.type === 'rasterLookup') return { type: 'rasterLookup', key: parsed.key };
+      if (typeof parsed.png !== 'string' || parsed.png.length > 1_600_032 ||
+          !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/.test(parsed.png)) return null;
+      return { type: 'rasterSave', key: parsed.key, png: parsed.png };
+    }
     case 'planReady':
       return { type: 'planReady' };
     case 'canvasCapture': {

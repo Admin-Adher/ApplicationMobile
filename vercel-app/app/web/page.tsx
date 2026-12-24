@@ -1704,7 +1704,9 @@ function reservePhotoItems(
   const legacyReservePhotos = legacyPhotoUri
     ? [{ id: `${reserve.id}-legacy`, uri: legacyPhotoUri, comment: 'Photo' }]
     : [];
-  const fromTable = indexedPhotos?.get(String(reserve.id)) ?? photos.filter(photo => {
+  // An index miss means this reserve has no gallery rows. A full fallback
+  // scan on every miss is quadratic and could even reintroduce deleted rows.
+  const fromTable = indexedPhotos ? indexedPhotos.get(String(reserve.id)) ?? [] : photos.filter(photo => {
     const reserveId = photo.reserve_id ?? photo.reserveId;
     return reserveId && String(reserveId) === String(reserve.id);
   });
@@ -3510,7 +3512,10 @@ function BuildTrackWebWorkspace() {
         setOfflineSnapshotAt(entry.savedAt);
         return;
       }
-      const cachedWorkspace = boundedRead(() => readWorkspaceSnapshot<{ profile: Profile; workspace: Partial<WebState> }>(user.id), { timeoutMs: 500, retries: 0 }).catch(() => null);
+      // Only bootstrap from disk on first access. A live workspace is already
+      // in memory. An authority change below will clear it and load fresh rows.
+      const cachedWorkspace = workspaceSnapshotRef.current.profile?.id === user.id ? null
+        : boundedRead(() => readWorkspaceSnapshot<{ profile: Profile; workspace: Partial<WebState> }>(user.id), { timeoutMs: 500, retries: 0 }).catch(() => null);
       let profileRows = await readSupabase(signal => supabaseBrowser.rpc('get_profile_for_current_user').abortSignal(signal), { signal: loadLease.signal });
       let profileError: any = null;
       if (!loadLease.isCurrent()) return;
@@ -6912,6 +6917,14 @@ function BuildTrackWebWorkspace() {
     setActiveTab('messages');
   }, [authUser?.id, data.channels, profile, requestedChannelId]);
 
+  // Secondary tables arrive independently. Keep the two expensive projections
+  // stable until their own rows or pending edits change.
+  const projectedReserves = useMemo(() => projectPendingRowPatches(projectTerrainChanges(projectReserveComments(data.reserves, outbox.rows), outbox.rows, 'reserve_archive'), outbox.rows, 'reserve_pin'),
+    [data.reserves, outbox.rows]);
+  const projectedPhotos = useMemo(() => projectFieldRows(data.photos, 'photos', outbox.rows),
+    [data.photos, outbox.rows]);
+  const projectedSitePlans = useMemo(() => projectPlanAnnotations(data.sitePlans, outbox.rows),
+    [data.sitePlans, outbox.rows]);
   const fieldData = useMemo(() => ({
     chantiers: projectFieldRows(data.chantiers, 'chantiers', outbox.rows),
     messages: projectMessageReactions(projectFieldRows(data.messages, 'messages', outbox.rows) as MessageRecord[], outbox.rows, profile && authUser ? userLabel(profile, authUser) : ''),
@@ -6924,24 +6937,23 @@ function BuildTrackWebWorkspace() {
     incidents: projectFieldRows(data.incidents, 'incidents', outbox.rows),
     regulatoryDocs: projectFieldRows(data.regulatoryDocs, 'regulatory_docs', outbox.rows),
     documents: projectFieldRows(data.documents, 'documents', outbox.rows),
-    photos: projectFieldRows(data.photos, 'photos', outbox.rows),
+    photos: projectedPhotos,
     oprs: projectFieldRows(data.oprs, 'oprs', outbox.rows),
-    reserves: projectPendingRowPatches(projectTerrainChanges(projectReserveComments(data.reserves, outbox.rows), outbox.rows, 'reserve_archive'), outbox.rows, 'reserve_pin'),
+    reserves: projectedReserves,
     inventoryProducts: projectPendingRowPatches(data.inventoryProducts, outbox.rows, 'inventory_product_edit'),
-    sitePlans: projectPlanAnnotations(data.sitePlans, outbox.rows),
-  }), [data, outbox.rows, profile, authUser]);
+    sitePlans: projectedSitePlans,
+  }), [data, outbox.rows, profile, authUser, projectedReserves, projectedPhotos, projectedSitePlans]);
 
-  const projectScoped = useMemo(() => {
+  const reserveScope = useMemo(() => {
     const byProject = (item: any) => selectedProjectId === 'all' || item.chantier_id === selectedProjectId || item.chantierId === selectedProjectId;
     const visibleReserves = visibleReservesForProfile(fieldData.reserves, profile, data.companies);
     const visibleDeletedReserves = canViewReserveTrash ? visibleReservesForProfile(data.deletedReserves, profile, data.companies) : [];
-    const visibleReserveIds = new Set([...visibleReserves, ...visibleDeletedReserves].map((reserve: any) => String(reserve.id)));
     const reserves = visibleReserves.filter(byProject);
     const deletedReserves = visibleDeletedReserves.filter(byProject);
     const reserveIds = new Set([...reserves, ...deletedReserves].map((reserve: any) => String(reserve.id)));
     const photos = fieldData.photos.filter(photo => {
       const reserveId = photo.reserve_id ?? photo.reserveId;
-      if (profile?.role === 'sous_traitant') return reserveId && visibleReserveIds.has(String(reserveId));
+      if (profile?.role === 'sous_traitant') return reserveId && reserveIds.has(String(reserveId));
       return byProject(photo) || (reserveId ? reserveIds.has(String(reserveId)) : !(photo.chantier_id ?? photo.chantierId));
     });
     const photosByReserve = buildReservePhotoIndex(photos);
@@ -6954,18 +6966,29 @@ function BuildTrackWebWorkspace() {
         const reservePhotos = reservePhotoItems(reserve, photos, photosByReserve);
         return reservePhotos.length ? { ...reserve, photos: reservePhotos, photo_uri: reserve.photo_uri ?? reservePhotos[0]?.uri ?? null } : reserve;
       }),
-      plans: fieldData.sitePlans.filter(byProject),
+      photos,
+    };
+  }, [fieldData.reserves, fieldData.photos, data.deletedReserves, data.companies, selectedProjectId, profile, canViewReserveTrash]);
+
+  const scopedPlans = useMemo(() => fieldData.sitePlans.filter((item: any) =>
+    selectedProjectId === 'all' || item.chantier_id === selectedProjectId || item.chantierId === selectedProjectId
+  ), [fieldData.sitePlans, selectedProjectId]);
+
+  const projectScoped = useMemo(() => {
+    const byProject = (item: any) => selectedProjectId === 'all' || item.chantier_id === selectedProjectId || item.chantierId === selectedProjectId;
+    return {
+      ...reserveScope,
+      plans: scopedPlans,
       visites: fieldData.visites.filter(byProject),
       tasks: fieldData.tasks.filter(byProject),
       incidents: fieldData.incidents.filter(byProject),
       documents: profile?.role === 'sous_traitant' ? [] : fieldData.documents.filter(document => !getChantierId(document) || byProject(document)),
-      photos,
       oprs: fieldData.oprs.filter(byProject),
       timeEntries: profile?.role === 'sous_traitant' ? [] : fieldData.timeEntries,
       regulatoryDocs: profile?.role === 'sous_traitant' ? [] : fieldData.regulatoryDocs,
       journalEntries: fieldData.journalEntries.filter((item: any) => selectedProjectId === 'all' || item.chantier_id === selectedProjectId || item.chantierId === selectedProjectId),
     };
-  }, [data, fieldData, selectedProjectId, profile, canViewReserveTrash]);
+  }, [reserveScope, scopedPlans, fieldData, selectedProjectId, profile]);
 
   const selectedProjectCompanyIds = fieldData.chantiers.find(project => project.id === selectedProjectId)?.company_ids;
   const meetingCompanies = Array.isArray(selectedProjectCompanyIds) && selectedProjectCompanyIds.length
@@ -10030,7 +10053,7 @@ function WebPdfPlan({
   isImage = false,
   previewCacheKey,
   mediaStatus,
-  onPreviewReady,
+  onPreviewReady: reportPreview,
   onRetryMedia,
   pins: allPins,
   focusedReserveId,
@@ -10092,7 +10115,16 @@ function WebPdfPlan({
   const resizeFrameRef = useRef<number | null>(null);
   const capturedPreviewKeyRef = useRef('');
   const capturingPreviewKeyRef = useRef('');
-  const paintedSheet = useRef<{ key: string; page: number } | null>(null);
+  // Pin updates, annotation saves and report metadata can replace the preview
+  // callback. None changes the PDF pixels or invalidates an in-flight render.
+  const reportPreviewRef = useRef(reportPreview);
+  useEffect(() => { reportPreviewRef.current = reportPreview; }, [reportPreview]);
+  const onPreviewReady = useCallback((preview: PlanPreviewRecord) => {
+    reportPreviewRef.current?.(preview);
+  }, []);
+  const paintedSheet = useRef<{
+    key: string; page: number; source: object; canvas: HTMLCanvasElement;
+  } | null>(null);
   const cachedImage = useRef<HTMLImageElement | null>(null);
   const centeredPinRef = useRef('');
   const drawingPointerRef = useRef<number | null>(null);
@@ -10117,6 +10149,7 @@ function WebPdfPlan({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const [renderReady, setRenderReady] = useState(false);
+  const [partialPaint, setPartialPaint] = useState(false);
   const [retryVersion, setRetryVersion] = useState(0);
   const [pdfPageVersion, setPdfPageVersion] = useState(0);
   const [pdfDocument, setPdfDocument] = useState<any>(null);
@@ -10200,7 +10233,9 @@ function WebPdfPlan({
   useEffect(() => {
     fitModeRef.current = 'fit';
     setScale(null);
-    setPageSize({ width: 0, height: 0 });
+    // A signed URL becoming available should not collapse the cached page
+    // and all its pins before the new raster is ready.
+    if (!firstPagePreview || pageNumber !== 1) setPageSize({ width: 0, height: 0 });
     setPageNumber(1);
     setError(false);
     setRenderReady(false);
@@ -10365,6 +10400,7 @@ function WebPdfPlan({
 
     async function loadPlan() {
       paintedSheet.current = null;
+      setPartialPaint(false);
       if (!uri) {
         setLoading(false);
         setError(false);
@@ -10427,6 +10463,8 @@ function WebPdfPlan({
     let cancelled = false;
     renderTaskRef.current?.cancel?.();
     pdfPageRef.current = null;
+    paintedSheet.current = null;
+    setPartialPaint(false);
     setRenderReady(false);
     setLoading(true);
     setError(false);
@@ -10463,11 +10501,34 @@ function WebPdfPlan({
     }
     let cancelled = false;
 
-    async function renderPdfPage(renderScale: number) {
+    const canvas = canvasRef.current;
+    const source = image ?? page;
+    const sheet = paintedSheet.current;
+    const reuse = !!sheet && sheet.canvas === canvas && sheet.source === source &&
+      sheet.key === previewCacheKey && sheet.page === pageNumber;
+    const viewport = image
+      ? { width: image.naturalWidth * scale, height: image.naturalHeight * scale }
+      : page.getViewport({ scale });
+    const { width, height } = viewport;
+    // The canvas and all reserve pins scale together before any PDF.js work.
+    setPageSize(old => old.width === width && old.height === height ? old : { width, height });
+    const outputScale = Math.min(window.devicePixelRatio || 1, 2,
+      8192 / width, 8192 / height, Math.sqrt(16_000_000 / (width * height)));
+    const columns = Math.max(1, Math.floor(width * outputScale));
+    const rows = Math.max(1, Math.floor(height * outputScale));
+    if (reuse && canvas.width >= columns && canvas.height >= rows) return;
+    if (!reuse) {
       paintedSheet.current = null;
+      setPartialPaint(false);
       setRenderReady(false);
       setLoading(true);
       setError(false);
+    }
+
+    async function renderPdfPage() {
+      // Preserve the current sheet during zoom. The temporary buffer only
+      // exists for an upgrade in resolution, never for initial display.
+      const target = reuse ? document.createElement('canvas') : canvas;
       try {
         const previousRenderTask = renderTaskRef.current;
         if (previousRenderTask) {
@@ -10475,62 +10536,62 @@ function WebPdfPlan({
           await previousRenderTask.promise?.catch?.(() => undefined);
           if (cancelled) return;
         }
-
-        const viewport = image
-          ? { width: image.naturalWidth * renderScale, height: image.naturalHeight * renderScale }
-          : page.getViewport({ scale: renderScale });
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const context = canvas.getContext('2d',{willReadFrequently:true});
+        target.width = columns;
+        target.height = rows;
+        const context = target.getContext('2d', { alpha: false, willReadFrequently: true });
         if (!context) throw new Error('Canvas PDF indisponible');
-
-        // Large scans can exceed browser canvas limits at high manual zoom.
-        // Bound only the backing store. The page, pins and drawing layer share CSS dimensions.
-        const outputScale = Math.min(window.devicePixelRatio || 1, 2,
-          8192 / viewport.width, 8192 / viewport.height,
-          Math.sqrt(16_000_000 / (viewport.width * viewport.height)));
-        canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
-        canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
-        canvas.style.width = `${viewport.width}px`;
-        canvas.style.height = `${viewport.height}px`;
-        setPageSize({ width: viewport.width, height: viewport.height });
-
-        const renderContext: any = {
-          canvasContext: context,
-          viewport,
-        };
-        if (outputScale !== 1) {
-          renderContext.transform = [outputScale, 0, 0, outputScale, 0, 0];
-        }
         if (image) {
-          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+          context.drawImage(image, 0, 0, columns, rows);
         } else {
+          const renderContext = {
+            canvas: target, canvasContext: context, viewport,
+            transform: outputScale === 1 ? undefined : [outputScale, 0, 0, outputScale, 0, 0],
+          };
           const renderTask = page.render(renderContext);
           renderTaskRef.current = renderTask;
+          if (!reuse) {
+            // Let users see completed drawing batches behind the loading
+            // indicator. An incomplete sheet may never enter the preview cache.
+            let batches = 0;
+            renderTask.onContinue = (resume: () => void) => {
+              if (cancelled) return;
+              if (++batches === 2) setPartialPaint(true);
+              resume();
+            };
+          }
           await renderTask.promise;
         }
-        if (!cancelled) {
-          renderTaskRef.current = null;
-          if (previewCacheKey) paintedSheet.current = { key: previewCacheKey, page: pageNumber };
-          setRenderReady(true);
-          setLoading(false);
-          if (
-            pageNumber === 1 && !image && previewCacheKey
-            && capturedPreviewKeyRef.current !== previewCacheKey
-            && capturingPreviewKeyRef.current !== previewCacheKey
-          ) {
-            capturingPreviewKeyRef.current = previewCacheKey;
-            void rasterizePlanPreview(canvas).then(preview => {
-              if (!cancelled && preview) {
-                capturedPreviewKeyRef.current = previewCacheKey;
-                onPreviewReady?.(preview);
-              }
-            }).catch(() => undefined).finally(() => {
-              if (capturingPreviewKeyRef.current === previewCacheKey) {
-                capturingPreviewKeyRef.current = '';
-              }
-            });
-          }
+        if (cancelled || canvasRef.current !== canvas) return;
+        renderTaskRef.current = null;
+        if (reuse) {
+          const visible = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+          if (!visible) return;
+          canvas.width = columns;
+          canvas.height = rows;
+          visible.drawImage(target, 0, 0);
+        }
+        if (previewCacheKey) paintedSheet.current = { key: previewCacheKey, page: pageNumber, source, canvas };
+        setPartialPaint(false);
+        setRenderReady(true);
+        setLoading(false);
+        if (
+          pageNumber === 1 && !image && previewCacheKey
+          && capturedPreviewKeyRef.current !== previewCacheKey
+          && capturingPreviewKeyRef.current !== previewCacheKey
+        ) {
+          capturingPreviewKeyRef.current = previewCacheKey;
+          void rasterizePlanPreview(canvas).then(preview => {
+            const active = paintedSheet.current;
+            if (preview && canvas.isConnected && active?.canvas === canvas &&
+                active.key === previewCacheKey && active.source === source && active.page === 1) {
+              capturedPreviewKeyRef.current = previewCacheKey;
+              onPreviewReady?.(preview);
+            }
+          }).catch(() => undefined).finally(() => {
+            if (capturingPreviewKeyRef.current === previewCacheKey) {
+              capturingPreviewKeyRef.current = '';
+            }
+          });
         }
       } catch (pdfError: any) {
         if (cancelled || pdfError?.name === 'RenderingCancelledException') return;
@@ -10538,15 +10599,23 @@ function WebPdfPlan({
           name: pdfError?.name,
           message: pdfError?.message,
         });
-        setError(true);
-        setLoading(false);
+        if (!reuse) {
+          setPartialPaint(false);
+          setError(true);
+          setLoading(false);
+        }
+      } finally {
+        if (target !== canvas) { target.width = 0; target.height = 0; }
       }
     }
 
-    void renderPdfPage(scale);
-
+    // One high-resolution repaint after a zoom burst. Zoom-out and a
+    // previously painted fit can use the existing, sharper image as-is.
+    const timer = reuse ? window.setTimeout(() => { void renderPdfPage(); }, 140) : undefined;
+    if (!reuse) void renderPdfPage();
     return () => {
       cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
       renderTaskRef.current?.cancel?.();
     };
   }, [isFullscreen, onPreviewReady, pageNumber, pdfPageVersion, previewCacheKey, scale]);
@@ -10665,7 +10734,7 @@ function WebPdfPlan({
       suppressNextPageClickRef.current = false;
       return;
     }
-    if (annotationMode) return;
+    if (annotationMode || (partialPaint && !cachedPreview)) return;
     const { x, y } = pagePointFromEvent(event);
     const tapIntent = resolvePlanCanvasTapIntent({
       placementActive: Boolean(placementActive),
@@ -11135,10 +11204,13 @@ function WebPdfPlan({
               data-plan-preview-source="cache"
             />
           ) : null}
-          <canvas ref={canvasRef} className={styles.webPdfCanvas} data-visible={renderReady ? 'true' : 'false'} />
+          <canvas ref={canvasRef} className={styles.webPdfCanvas}
+            style={partialPaint && !cachedPreview ? { opacity: 1 } : undefined}
+            data-visible={renderReady ? 'true' : 'false'} />
           {(loading || (!uri && mediaStatus === 'resolving')) && !cachedPreview && (
-            <div className={styles.webPdfLoading} role="status" aria-live="polite">
-              <span className={styles.webPdfLoadingSpinner} aria-hidden="true" />
+            <div className={partialPaint ? styles.webPdfPreviewBadge : styles.webPdfLoading}
+              role="status" aria-live="polite">
+              {!partialPaint && <span className={styles.webPdfLoadingSpinner} aria-hidden="true" />}
               <strong>{t('plans.loadingPdf')}</strong>
             </div>
           )}
@@ -12286,7 +12358,7 @@ function PlansView({
               <div className={styles.planCanvas} data-prw-plan-canvas data-file-type={selectedPlan.file_type}>
                 {['pdf', 'image'].includes(selectedPlan.file_type) && (selectedPlanResolvedUri || activeCachedPlanPreview) ? (
                   <WebPdfPlan
-                    key={selectedPlan.id}
+                    key={JSON.stringify([authUserId, selectedPlanPreviewKey])}
                     planContext={{ id: selectedPlan.id, projectId: getChantierId(selectedPlan) }}
                     isImage={selectedPlan.file_type === 'image'}
                     uri={selectedPlanResolvedUri}

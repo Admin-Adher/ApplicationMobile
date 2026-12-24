@@ -14,7 +14,7 @@ export const mid=(b:Bar)=>xy(b,(b.lo+b.hi)*.5);
 export const ends=['lo','hi'] as const;
 export type End=typeof ends[number];
 
-export function finePaths(view:View,ops:Operators,layers:Record<string,string>,extended=false){
+export function finePaths(view:View,ops:Operators,layers:Record<string,string>,extended=false,triangles?:Point[][]){
   // Some flattened exports retain OCG references to a replaced catalogue.
   // Never use group names as evidence here. Orphan groups need independent
   // confirmation in the renderer; mixed/hidden groups remain excluded.
@@ -24,7 +24,7 @@ export function finePaths(view:View,ops:Operators,layers:Record<string,string>,e
     if(id){optional=true;if(layers[id]){resolved=true;break}}
   }
   const orphan=optional&&!resolved&&Object.keys(layers).length>0;
-  let s={m:view.transform,pen:1,ink:'#000000',opacity:1},budget=0;
+  let s={m:view.transform,pen:1,ink:'#000000',opacity:1,fill:'#000000',alpha:1},budget=0;
   const stack:typeof s[]=[],hidden:boolean[]=[],paths:Path[]=[],bars:Bar[]=[];
   for(let i=0;i<ops.fnArray.length;i++){
     const op=ops.fnArray[i],a=ops.argsArray[i];
@@ -36,7 +36,8 @@ export function finePaths(view:View,ops:Operators,layers:Record<string,string>,e
     else if(op===12)s.m=compose(s.m,a as number[]);
     else if(op===2)s.pen=Number(a[0]);
     else if(op===58)s.ink=String(a[0]);
-    else if(op===9){for(const [k,v]of a[0]as [string,number][])if(k==='CA')s.opacity=v;}
+    else if(op===59)s.fill=String(a[0]);
+    else if(op===9){for(const [k,v]of a[0]as [string,number][]){if(k==='CA')s.opacity=v;if(k==='ca')s.alpha=v}}
     else if(op===69||op===70){
       if(hidden.length>150)return;
       const item=a[1]as {id?:string}|undefined;
@@ -45,6 +46,14 @@ export function finePaths(view:View,ops:Operators,layers:Record<string,string>,e
     else if(op===91&&!hidden[hidden.length-1]){
       const [paint,vectors]=a as [number,ArrayLike<number>[]];
       const {m,ink}=s,pen=s.pen*Math.hypot(m[0],m[1]);
+      if(triangles && (paint===22||paint===23||paint===26||paint===27) && s.alpha>=.65 &&
+          /^#[0-9a-f]{6}$/i.test(s.fill)&&[1,3,5].some(n=>parseInt(s.fill.slice(n,n+2),16)<125)){
+        for(const z of vectors){
+          if(!z||z.length<9||z.length>11||z[0]!==0||z[3]!==1||z[6]!==1)continue;
+          if(triangles.length>=1500)return;
+          triangles.push([1,4,7].map(i=>({x:m[0]*z[i]+m[2]*z[i+1]+m[4],y:m[1]*z[i]+m[3]*z[i+1]+m[5]})));
+        }
+      }
       if(paint!==20||pen>3.5||(!extended?pen<.07:pen<0)||s.opacity<.65||!/^#[0-9a-f]{6}$/i.test(ink)||
           [1,3,5].every(n=>parseInt(ink.slice(n,n+2),16)>126))continue;
       for(const v of vectors){
