@@ -417,6 +417,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
             <Comparison userId={userId} scope={scope} request={request} alternatives={alternatives} tools={tools}
               partial={preview.analysis?.partial} highlight={showFeature} onDenied={onDenied}
               render={(other,caption,point,scale) => <Drawing preview={other} title={caption} zoom={scale}
+                onDecodeError={()=>{ recentPages.clear(); navigate("questions"); setError("INPUT"); }}
                 marker={undefined} caption="" items={[]} focusPin={focusPin} labels={labels} locked feature={point}/>}/>}
         </> : <>
         {preview && <div className={styles.toolbar}>
