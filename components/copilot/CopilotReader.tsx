@@ -13,6 +13,7 @@ type Job = {
   ready?: boolean; sent?: boolean;
   frame?: {sequence:number; image:string; count:number};
   revision?: (value:unknown)=>void;
+  count?: (value:number)=>void;
   show?: (image:string,count:number)=>void;
   finish: (error?:string, part?:Pick<Input,'pages'|'images'|'pageCount'|'analysis'>) => void;
 };
@@ -89,6 +90,10 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
         }
         const show=!trial && progress?.show && task==='plan'
           ? (image:string,count:number)=>progress.show?.(image,count,pins) : undefined;
+        // The WebView supplies only the count. The asset is bound here to
+        // this job's authorized file and never taken from a bridge message.
+        const count=!trial && task==='plan' && progress?.onCount
+          ? (value:number)=>progress.onCount?.(data.assetId,value) : undefined;
         // If the speculative load failed, retry normally with a fresh WebView.
         const warm = shell && pending.current === shell ? shell : undefined;
         const id = warm?.id ?? randomUUID();
@@ -96,6 +101,7 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
         // media URLs in its location. Only this exact document may receive it.
         const payload = JSON.stringify({ id, url:data.url,
           options:{ page:input.page || 1, plan:task === 'plan', question:input.question || '', ...(show ? {progressive:true,reuseFrame:true} : {}),
+            ...(count ? {notifyPageCount:true} : {}),
             ...(trial ? {networkTrial:true} : progress?.owner && !key && task==='plan' ? {verifyContent:true} : {}) } });
         const script = 'if(window===window.top && location.href===' + JSON.stringify(target)
           + '){window.dispatchEvent(new CustomEvent("buildtrack.read",{detail:' + payload + '}));}true;';
@@ -129,7 +135,7 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
               finish(undefined,stored);
             }
           };
-          const entry = Object.assign(warm ?? {}, {id, target, script, finish, show, revision: trial ? undefined : revision});
+          const entry = Object.assign(warm ?? {}, {id, target, script, finish, show, count, revision: trial ? undefined : revision});
           pending.current = entry;
           signal?.addEventListener('abort',cancel);
           if (!warm) setJob(entry);
@@ -172,6 +178,10 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
           try {
             const message = JSON.parse(data);
             if (message.id !== job.id) return;
+            if (message.pageCount !== undefined) {
+              job.count?.(message.pageCount);
+              return;
+            }
             if (message.revision !== undefined) {
               job.revision?.(message.revision);
               return;

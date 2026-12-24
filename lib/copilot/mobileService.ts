@@ -11,7 +11,8 @@ import type { MemoryRequest } from './plan-intelligence';
 import type { PlanPinLayer } from './planPinView';
 
 type Progress = {owner:string; show?: (image:string,count:number,layer:PlanPinLayer)=>void;
-  networkTrial?: true; expectedAssetId?: string };
+  onCount?: (assetId:string, count:number)=>void; networkTrial?: true; expectedAssetId?: string };
+export type ReaderPage = {planId:string; page:number; assetId:string};
 export type Prepare<H = Record<string, string>> = (input: Input, headers: H, signal?: AbortSignal, onLayer?: (layer: PlanPinLayer) => void,
   onCatalog?: (catalog?: Catalog) => void, progress?: Progress) => Promise<Input>;
 
@@ -62,7 +63,8 @@ async function authenticatedHeaders(userId: string, forceRefresh: boolean, signa
 export async function previewPlanPage(userId: string, input: Pick<Input, 'projectId' | 'lang'> & {
   planId: string; page: number;
 }, controller: AbortController, source?: Prepare | { readonly current: PlanReader | null }, onCatalog?: (catalog?:Catalog)=>void,
-  onRaster?: Progress['show'], networkTrial?: { assetId: string; pageCount: number }) {
+  onRaster?: Progress['show'], networkTrial?: { assetId: string; pageCount: number },
+  onPage?: (page: ReaderPage)=>void) {
   if (!source) throw new Error('UNAVAILABLE');
   const { projectId, planId, page, lang } = input;
   const { signal } = controller;
@@ -86,8 +88,17 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
       };
       try {
         let layer: PlanPinLayer = {};
+        let reported = false;
         const part = await begin({ task: 'plan', projectId, planId, page, lang }, load, signal, value => { layer = value; }, onCatalog, {
           owner:userId,
+          // A valid count allows a parallel read of saved reviews. It is
+          // never a preview, a signal to enable actions or a cache entry.
+          onCount:onPage && !networkTrial ? (assetId,count)=>{
+            if (!verified || reported || signal.aborted || typeof assetId !== 'string' || !assetId ||
+                !Number.isSafeInteger(page) || page<1 || !Number.isSafeInteger(count) || count<page || count>9999) return;
+            reported=true;
+            onPage({planId,page,assetId});
+          } : undefined,
           ...(networkTrial ? { networkTrial: true as const, expectedAssetId: networkTrial.assetId } : {}),
           show:onRaster && !networkTrial ? (image,count,pins)=>{
             if (!signal.aborted && usableRaster(image,page,count)) onRaster(image,count,pins);

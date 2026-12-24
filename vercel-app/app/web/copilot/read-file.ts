@@ -1,4 +1,7 @@
 'use client';
+import { foregroundRead } from '../../../lib/plan-read-priority';
+import { captureVectors } from './render-vectors';
+import type { Operators } from '../../../../lib/copilot/plan-extract-vector';
 import { beginLocalPlanRead } from './local-plan-read';
 import { prepareReaderWorker } from './reader-worker';
 import { recentPages, pageKey, type RasterNotice } from '../../../../lib/copilot/plan-page-cache';
@@ -32,9 +35,9 @@ type FilePart = Pick<Input, 'images' | 'pages' | 'pageCount' | 'analysis'>;
 
 export async function requestFile(input: Input, headers: Record<string, string>, signal?: AbortSignal) {
   const { projectId, task, documentId, planId, lang } = input;
-  const res = await fetch('/api/copilot/file', { method:'POST', cache:'no-store', signal,
+  const res = await foregroundRead(() => fetch('/api/copilot/file', { method:'POST', cache:'no-store', signal,
     headers: {...headers, 'Content-Type':'application/json'},
-    body: JSON.stringify({ projectId, task, documentId, planId, lang }) });
+    body: JSON.stringify({ projectId, task, documentId, planId, lang }) }));
   if (res.status === 401) throw Error('SESSION');
   if (res.status === 403) throw Error('FORBIDDEN');
   if (res.status === 408 || res.status === 504) throw Error('TIMEOUT');
@@ -108,7 +111,7 @@ type WarmReader = ReturnType<typeof warmPlanReader>;
 
 // The original document stays in the client. Only bounded passages and, for
 // scans or plans, one rasterised page are included in the later analysis.
-export async function readSource(url: string, options: { page: number; plan: boolean; question: string; networkTrial?: boolean }, signal?: AbortSignal, onImage?: RasterNotice, onRevision?:(value:string)=>void, warm?:WarmReader): Promise<FilePart> {
+export async function readSource(url: string, options: { page: number; plan: boolean; question: string; networkTrial?: boolean }, signal?: AbortSignal, onImage?: RasterNotice, onRevision?:(value:string)=>void, warm?:WarmReader, onCount?:(count:number)=>void): Promise<FilePart> {
   signal?.throwIfAborted();
   const file=await download(url,signal);
   if (onRevision && options.plan) {
@@ -116,7 +119,7 @@ export async function readSource(url: string, options: { page: number; plan: boo
     signal?.throwIfAborted();
     if (id) onRevision(id);
   }
-  return readBlob(file, {...options,onImage}, signal, warm);
+  return readBlob(file, {...options,onImage,onCount}, signal, warm);
 }
 
 // One unannotated raster per open document. Never store trial outputs or
@@ -185,9 +188,10 @@ async function readBlob(file: Blob, options: {
           const base = p.getViewport({scale:1});
           // Let the PDF worker collect paths while we read pixels and encode
           // the preview. Keep large files serial to bound peak memory.
+          let drawn: Operators | undefined;
           const readVectors = () => {
             return Promise.all([
-              p.getOperatorList({annotationMode:0}).catch(()=>undefined),
+              drawn ?? p.getOperatorList({annotationMode:0}).catch(()=>undefined),
               (async()=>{
                 try {
                   const config=await pdf.getOptionalContentConfig();
@@ -213,7 +217,13 @@ async function readBlob(file: Blob, options: {
             const cpu=!!symbols && !symbols.features.some(f=>f.kind==='room') &&
               (!symbols.lines.length || symbols.lines.filter(row=>isPlanCallout(row[2])).length>=100);
             const {canvas, ctx, scale} = canvasFor(base.width, base.height, cpu);
-            await p.render({ canvas, canvasContext:ctx, viewport:p.getViewport({scale}) }).promise;
+            const capture = plan && !options.networkTrial && pdfjs.version==='6.2.108' && file.size<=2*1024*1024
+              ? captureVectors() : undefined;
+            const render = p.render({ canvas, canvasContext:ctx, viewport:p.getViewport({scale}),
+              operationsFilter:capture?.collect });
+            capture?.attach(render);
+            await render.promise;
+            drawn=capture?.finish();
             if (plan) {
               p.cleanup();
               signal?.throwIfAborted();

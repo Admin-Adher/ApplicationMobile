@@ -1,6 +1,7 @@
 'use client';
 
 import { supabaseBrowser } from './supabase-browser';
+import { foregroundRead, pendingForegroundRead } from './plan-read-priority';
 import { boundedRead } from './bounded-read';
 import {supabaseUrl,supabaseAnonKey} from './supabase-public-config';
 
@@ -115,12 +116,21 @@ async function runResolveLane(priority: PrivateMediaPriority) {
   const batchSize = priority === 'critical' ? 10 : 100;
   const generation = mediaGeneration, signal = mediaController.signal;
   while (generation === mediaGeneration && queue.size > 0) {
+    if (priority === 'background') {
+      const idle = pendingForegroundRead();
+      if (idle) {
+        await idle;
+        // A queued thumbnail may have been promoted to critical meanwhile.
+        continue;
+      }
+    }
     const refs = Array.from(queue).slice(0, batchSize);
     refs.forEach(ref => {
       queue.delete(ref);
       resolvingRefs.set(ref, generation);
     });
-    await resolveBatch(refs, generation, signal);
+    if (priority === 'critical') await foregroundRead(() => resolveBatch(refs, generation, signal));
+    else await resolveBatch(refs, generation, signal);
   }
 }
 
