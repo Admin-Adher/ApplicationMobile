@@ -76,21 +76,27 @@ def main():
     device_filter.install(dr)
     device_resume.install(dr)
     d=dr.Device('emulator-5554','u2')
-    plan=plans[int(os.environ['START_AT'])-1]
-    other=plans[plan.against-1]
-    try:
-        timing=dr.login(d,email,pw,site)
-    except dr.Stop as e:
-        emit(stage='access',error=str(e),view=summary(d,plan,other,site))
-        return 2
-    finally:
-        del pw,email
-    emit(stage='signed_in',times=timing)
     first=int(os.environ['START_AT'])
     final=int(os.environ['END_AT'])
+    failures=0
     for i in range(first,final+1):
         a=plans[i-1]
         b=plans[a.against-1]
+        if i!=first:
+            dr.check(d.call('get-serialno').strip()==b'emulator-5554' and
+              (d.call('shell','getprop','ro.kernel.qemu').strip()==b'1' or d.call('shell','getprop','ro.boot.qemu').strip()==b'1'),'isolated_avd_only')
+            dr.check(os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('BUILD')=='candidate','candidate_only')
+            d.call('shell','am','force-stop',dr.PKG)
+            dr.check(d.call('shell','pm','clear',dr.PKG).strip()==b'Success','reset_failed')
+            d.call('shell','cmd','locale','set-app-locales',dr.PKG,'--user','0','--locales','fr-FR')
+            d.call('shell','am','start','-n',dr.PKG+'/.MainActivity')
+        emit(stage='fresh_state',index=i,t=dr.epoch(),reset=i!=first)
+        try:
+            timing=dr.login(d,email,pw,site)
+        except dr.Stop as e:
+            emit(stage='access',index=i,error=str(e),view=summary(d,a,b,site))
+            return 2
+        emit(stage='signed_in',index=i,times=timing)
         saved={}
         def before_close(dev):
             saved.update(summary(dev,a,b,site))
@@ -98,13 +104,18 @@ def main():
         orig=dr.stop_reading
         dr.stop_reading=before_close
         try:
-            row=dr.run_one(d,site,a,b,i,55)
+            row=dr.run_one(d,site,a,b,i,45)
         finally:
             dr.stop_reading=orig
         emit(stage='observation',row=row)
         if not row['ui_complete']:
             emit(stage='ui_check',view=saved)
-            return 3
+            failures+=1
+            if failures>=2 or row.get('phase') in ('navigation','select_a','select_b'): return 3
+        else:
+            failures=0
+        if i!=final:
+            time.sleep(8)
     return 0
 out=sys.stdout
 with open(os.devnull,'w') as silent,contextlib.redirect_stdout(silent),contextlib.redirect_stderr(silent):
