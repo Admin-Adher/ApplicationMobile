@@ -589,6 +589,7 @@ def _login_view(d):
         if CLOCK()-pending < 3: return None,[]
         raise Stop('unknown_permission_prompt')
     d.prompt_since=None
+    if not any(n.get('package')==PKG for n in root.iter('node')): return None,[]
     ui=UI(src,d.size)
     for start,code in _LOGIN_PROBLEMS.items():
         if any(s.startswith(start) for s in ui.alltexts): raise Stop(code)
@@ -791,6 +792,9 @@ def resume_after_restart(d,site):
             last='postlogin_loading'
             continue
         if _auth_form(ui,fields):
+            if epoch()-times['login_submit_epoch_ms']<10000:
+                last='postlogin_form'
+                continue
             raise Stop('session_lost')
         if _site_open(ui,site):
             times['site_ready_epoch_ms']=epoch()

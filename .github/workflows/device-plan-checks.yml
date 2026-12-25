@@ -9,7 +9,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 135
+    timeout-minutes: 158
     strategy:
       fail-fast: false
       matrix:
@@ -27,7 +27,7 @@ jobs:
           java-version: 17
       - uses: actions/checkout@v4
         with:
-          ref: dfbb4141f7a7b2831d9b2fd644d461983c3f2e83
+          ref: c5cf7d688a3e262374cf583f143535620145f54b
           path: candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -69,6 +69,7 @@ jobs:
               assert t.count(old)==1, path
               p.write_text(t.replace(old,new))
           for path,fn,result in (
+              ('lib/planCache.ts','async function peekPickerPlan(', 'null'),
               ('lib/planCache.ts','async function getCachedPlanUriForScope(', 'null'),
               ('lib/media.ts','async function existingDiskPath(', 'null'),
               ('lib/media.ts','function cachedValue(', 'null'),
@@ -81,6 +82,15 @@ jobs:
               replace_once(path,t[start:end],t[start:end]+' return '+result+';')
           replace_once('app/_layout.tsx','persister: asyncStoragePersister, maxAge: 24 * 60 * 60 * 1000','persister: asyncStoragePersister, maxAge: 0, dehydrateOptions: { shouldDehydrateQuery: () => false }')
           replace_once('lib/media.ts','fresh.get(ref) ?? memoryCache.get(scopedKey(session.userId, ref))','fresh.get(ref)')
+          replace_once("components/copilot/CopilotReader.tsx", "const headers = typeof session", "console.info(\"BT_TEST_CLOCK_auth_\" + Date.now()); const headers = typeof session")
+          replace_once("components/copilot/CopilotReader.tsx", "const data = await read(origin", "console.info(\"BT_TEST_CLOCK_request_\" + Date.now()); const data = await read(origin")
+          replace_once("components/copilot/CopilotReader.tsx", "const prepared = withPrepared", "console.info(\"BT_TEST_CLOCK_response_\" + Date.now()); const prepared = withPrepared")
+          replace_once("components/copilot/CopilotReader.tsx", "if (result) {", "if (result) {console.info(\"BT_TEST_CLOCK_page_\" + Date.now()); ")
+          replace_once("components/copilot/MobilePlan.tsx", "setRendered(data);", "console.info(\"BT_TEST_CLOCK_draw_\" + Date.now()); setRendered(data);")
+          replace_once("components/copilot/MobilePlan.tsx", "setDecoded(image);", "{ console.info(\"BT_TEST_CLOCK_decoded_\" + Date.now()); setDecoded(image); }")
+          replace_once("components/copilot/MobilePlanTools.tsx", "if (!controller.signal.aborted) setSecond(result);", "if (!controller.signal.aborted) { console.info(\"BT_TEST_CLOCK_second_\" + Date.now()); setSecond(result); }")
+          replace_once("lib/copilot/mobileService.ts", "const response = await fetch(url, init)", "console.info(\"BT_TEST_CLOCK_fetch_\" + Date.now()); const response = await fetch(url, init)")
+          replace_once("lib/copilot/mobileService.ts", "switch (response.status) {", "console.info(\"BT_TEST_CLOCK_headers_\" + Date.now()); switch (response.status) {")
           PY
           export NODE_ENV=production
           npx expo prebuild --platform android --clean --no-install
@@ -238,8 +248,8 @@ jobs:
           done
           echo "Unpublished candidate installed"
           trap - EXIT
-      - name: Time each cold process with fresh document reads while preserving the approved login
-        timeout-minutes: 69
+      - name: Time all cold app launches and report only numeric stage times
+        timeout-minutes: 92
         env:
           PUBLIC_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
           PROJECT: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}

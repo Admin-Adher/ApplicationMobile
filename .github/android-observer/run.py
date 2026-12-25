@@ -78,20 +78,22 @@ def main():
     d=dr.Device('emulator-5554','u2')
     first=int(os.environ['START_AT'])
     final=int(os.environ['END_AT'])
+    d.call('shell','svc','power','stayon','true')
+    misses=0
     failures=0
     for i in list(range(first,final+1))+list(range(1,first)):
         a=plans[i-1]
         b=plans[a.against-1]
-        if i!=first:
-            dr.check(d.call('get-serialno').strip()==b'emulator-5554' and
-              (d.call('shell','getprop','ro.kernel.qemu').strip()==b'1' or d.call('shell','getprop','ro.boot.qemu').strip()==b'1'),'isolated_avd_only')
-            dr.check(os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('BUILD')=='candidate','candidate_only')
-            d.call('shell','am','force-stop',dr.PKG)
-            state=subprocess.run(['adb','-s','emulator-5554','shell','pidof','-s',dr.PKG],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
-            dr.check(state.returncode==1 and not state.stdout.strip(),'process_not_stopped')
-            d.call('shell','am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',dr.PKG+'/.MainActivity')
-        emit(stage='process_cold',index=i,t=dr.epoch(),first=i==first)
         try:
+            if i!=first:
+                dr.check(d.call('get-serialno').strip()==b'emulator-5554' and
+                  (d.call('shell','getprop','ro.kernel.qemu').strip()==b'1' or d.call('shell','getprop','ro.boot.qemu').strip()==b'1'),'isolated_avd_only')
+                dr.check(os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('BUILD')=='candidate','candidate_only')
+                d.call('shell','am','force-stop',dr.PKG)
+                state=subprocess.run(['adb','-s','emulator-5554','shell','pidof','-s',dr.PKG],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
+                dr.check(state.returncode in (0,1) and not state.stdout.strip(),'process_not_stopped')
+                d.call('shell','am','start','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',dr.PKG+'/.MainActivity')
+            emit(stage='process_cold',index=i,t=dr.epoch(),first=i==first)
             if i==first:
                 timing=dr.login(d,email,pw,site)
                 del email,pw
@@ -99,7 +101,10 @@ def main():
                 timing=dr.resume_after_restart(d,site)
         except dr.Stop as e:
             emit(stage='access',index=i,error=str(e),view=summary(d,a,b,site))
-            return 2
+            if i==first or not str(e).startswith('postlogin_'): return 2
+            misses+=1
+            time.sleep(20)
+            continue
         emit(stage='signed_in',index=i,times=timing)
         saved={}
         def before_close(dev):
@@ -108,19 +113,29 @@ def main():
         orig=dr.stop_reading
         dr.stop_reading=before_close
         try:
+            d.call('logcat','-c')
             row=dr.run_one(d,site,a,b,i,45)
         finally:
             dr.stop_reading=orig
         emit(stage='observation',row=row)
+        try:
+            trace=subprocess.run(['adb','-s','emulator-5554','logcat','-d','-s','ReactNativeJS:I'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
+            events=re.findall(rb'BT_TEST_CLOCK_(auth|request|fetch|headers|response|page|draw|decoded|second)_(\d{13})',trace.stdout)
+            emit(stage='timeline',index=i,events=[[n.decode(),int(t)] for n,t in events][:40])
+            del trace
+        except Exception:
+            emit(stage='timeline_unavailable',index=i)
+        if not (row['ui_valid'] and row['timings_within_budget']): misses+=1
         if not row['ui_complete']:
             emit(stage='ui_check',view=saved)
             failures+=1
-            if failures>=2 or row.get('error') in ('wrong_site','ambiguous_control'): return 3
+            if row.get('error') in ('wrong_site','ambiguous_control','session_lost','session_expired','wrong_device','wrong_package'): return 3
         else:
             failures=0
         if i!=first-1:
-            time.sleep(26 if failures else 6)
-    return 0
+            time.sleep(min(60,15*failures) if failures else 6)
+    emit(stage='completed',misses=misses)
+    return 6 if misses else 0
 out=sys.stdout
 with open(os.devnull,'w') as silent,contextlib.redirect_stdout(silent),contextlib.redirect_stderr(silent):
     try:

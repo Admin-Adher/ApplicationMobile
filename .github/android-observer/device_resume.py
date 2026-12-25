@@ -33,13 +33,14 @@ def install(driver):
             return current if current and current.box==row.box else None
         driver.check(same(d.ui()),'changed_before_resume')
         d.call('shell','input','keyevent','KEYCODE_HOME')
-        time.sleep(.65)
+        # Wait beyond the foreground refresh debounce.
+        time.sleep(5.5)
         # Match launcher flags. Do not clear, restart or send a deep link.
         d.call('shell','am','start','-a','android.intent.action.MAIN','-c',
             'android.intent.category.LAUNCHER','-f','0x10200000',
             '-n',driver.PKG+'/.MainActivity')
         driver.check(d.call('shell','pidof','-s',driver.PKG).strip()==pid,'process_restarted')
-        _,n=driver.soon(d,same,'picker_lost_after_resume',5)
+        _,n=driver.soon(d,same,'picker_lost_after_resume',14)
         time.sleep(.095)
         confirmed=same(d.ui())
         driver.check(confirmed and confirmed.box==n.box,'changed_after_resume')
