@@ -4,8 +4,6 @@ import { syncPlansForOffline } from '../lib/planCache';
 
 const stubs = vi.hoisted(() => ({
   user: vi.fn(() => 'owner'),
-  // A successful batch supplies a URL for each scheduled transfer. An
-  // omitted URL is a failed authorization and must not reach downloadAsync.
   resolve: vi.fn(async (refs:string[]) => Object.fromEntries(
     refs.map(ref => [ref,'https://files.invalid/' + ref + '.pdf']),
   )),
