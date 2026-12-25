@@ -144,17 +144,17 @@ jobs:
           adb logcat -c -b main
           launch restart || echo "No login at restart"
           sleep 9
-          adb logcat -d -s dev.expo.updates | grep -oE 'Stored update found: ID = [a-z0-9-]+|[a-zA-Z ]{0,35}01a2aab8-3a63-7449-ba38-d133091334d0|DownloadComplete|NoUpdateAvailable|Launch[^,]{0,80}' | cut -c 1-105 | sort -u | head -24 || true
+          adb logcat -d -s dev.expo.updates | grep -oE 'Stored update found: ID = [a-z0-9-]+|[a-zA-Z ]{0,35}01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8|DownloadComplete|NoUpdateAvailable|Launch[^,]{0,80}' | cut -c 1-105 | sort -u | head -24 || true
           adb logcat -b crash -d | grep -E 'Process: com.buildtrack.app|FATAL EXCEPTION|UnsatisfiedLinkError|Caused by:|AndroidRuntime: .*Exception|Fatal signal' | cut -c 1-190 | head -20 || true
           verify_screen final
           adb logcat -d -s dev.expo.updates > "$RUNNER_TEMP/updates-after.txt"
-          if grep -Fqi '01a2aab8-3a63-7449-ba38-d133091334d0' "$RUNNER_TEMP/updates-before.txt" "$RUNNER_TEMP/updates-after.txt"; then
-            echo "Production update observed: 01a2aab8-3a63-7449-ba38-d133091334d0"
+          if grep -Fqi '01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8' "$RUNNER_TEMP/updates-before.txt" "$RUNNER_TEMP/updates-after.txt"; then
+            echo "Production update observed: 01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8"
           else
             echo 'Expected production update not observed'
             exit 1
           fi
-          grep -Fi 'Stored update found: ID = 01a2aab8-3a63-7449-ba38-d133091334d0' "$RUNNER_TEMP/updates-before.txt" "$RUNNER_TEMP/updates-after.txt" | cut -c 1-205 || true
+          grep -Fi 'Stored update found: ID = 01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8' "$RUNNER_TEMP/updates-before.txt" "$RUNNER_TEMP/updates-after.txt" | cut -c 1-205 || true
           adb logcat -b crash -d > "$RUNNER_TEMP/crash.txt"
           if grep -Fq 'com.buildtrack.app' "$RUNNER_TEMP/crash.txt"; then echo 'Application crash'; exit 1; fi
           echo 'No application crash in Android crash log'
