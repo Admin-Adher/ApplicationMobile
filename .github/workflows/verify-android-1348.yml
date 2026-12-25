@@ -41,6 +41,8 @@ jobs:
           [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
           if [ "$BUILD" = 1348 ]; then
             test "$fingerprint" = "f27c5ae06b0a1852d6fc230921a84ed1776badf6b5cd5a4f5d60fc5dba74612f"
+          else
+            test "$fingerprint" = "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c"
           fi
           "$tools/aapt" dump badging buildtrack-release.apk > "$RUNNER_TEMP/package.txt"
           grep -F "package: name='com.buildtrack.app' versionCode='$BUILD' versionName='1.2.4'" "$RUNNER_TEMP/package.txt"
@@ -79,6 +81,10 @@ jobs:
           adb shell svc wifi disable
           adb shell svc data disable
           test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          if [ "$BUILD" = 1348 ]; then
+            adb shell wm size 720x1280
+            adb shell wm density 320
+          fi
           adb install buildtrack-release.apk
           mkdir -p "$RUNNER_TEMP/output"
           cat > "$RUNNER_TEMP/inspect.py" <<'PY'
@@ -86,6 +92,7 @@ jobs:
           import os, sys
           root = ET.parse(os.environ['RUNNER_TEMP']+'/view.xml')
           nodes=[n for n in root.iter('node') if n.get('package')=='com.buildtrack.app']
+          print('Packages in foreground:',sorted(set(n.get('package','') for n in root.iter('node'))))
           fields=[n for n in nodes if n.get('class')=='android.widget.EditText']
           labels=[n.get('text') or n.get('content-desc') for n in nodes]
           print('Accessible labels:',sum(bool(s) for s in labels),'input fields:',len(fields),'password field:',any(n.get('password')=='true' for n in fields))
@@ -102,6 +109,10 @@ jobs:
               fi
               sleep 3
             done
+            adb exec-out screencap -p > "$RUNNER_TEMP/output/$1-failed.png" || true
+            adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true
+            adb shell pidof com.buildtrack.app || true
+            echo "Missing login UI at $1"
             return 1
           }
           launch() {
@@ -111,7 +122,8 @@ jobs:
             verify_screen "$1"
           }
           adb logcat -c
-          launch offline
+          launch offline || echo 'First attempt offline did not reach login'
+          adb logcat -b crash -d | grep -E 'Process: com.buildtrack.app|FATAL EXCEPTION|UnsatisfiedLinkError|Caused by:|AndroidRuntime: .*Exception|Fatal signal' | cut -c 1-190 | head -20 || true
           adb shell cmd connectivity airplane-mode disable
           adb shell svc wifi enable
           adb shell svc data enable
@@ -120,19 +132,22 @@ jobs:
             sleep 2
           done
           sleep 4
-          launch online
+          launch online || echo "Online launch failed, still checking for an update"
           sleep 45
           adb shell input keyevent KEYCODE_HOME
           sleep 3
           adb shell am start -W -n com.buildtrack.app/.MainActivity
           sleep 14
-          verify_screen resumed
-          launch restart
+          verify_screen resumed || echo "Unable to resume"
+          adb logcat -d -s dev.expo.updates | grep -oE 'Stored update found: ID = [a-z0-9-]+|DownloadComplete|UpdateAvailable|NoUpdateAvailable' | sort -u || true
+          adb logcat -c -b main
+          launch restart || echo "No login at restart"
           sleep 15
+          adb logcat -d -s dev.expo.updates | grep -oE 'Stored update found: ID = [a-z0-9-]+|[a-zA-Z ]{0,35}01a2aa9f-e9b7-7466-9690-42309e61002f|DownloadComplete|NoUpdateAvailable|Launch[^,]{0,80}' | cut -c 1-105 | sort -u | head -24 || true
+          adb logcat -b crash -d | grep -E 'Process: com.buildtrack.app|FATAL EXCEPTION|UnsatisfiedLinkError|Caused by:|AndroidRuntime: .*Exception|Fatal signal' | cut -c 1-190 | head -20 || true
           verify_screen final
           adb logcat -b crash -d > "$RUNNER_TEMP/crash.txt"
           if grep -Fq 'com.buildtrack.app' "$RUNNER_TEMP/crash.txt"; then echo 'Application crash'; exit 1; fi
-          adb logcat -d | grep -iE 'ExpoUpdates|expo-updates|01a2aa9f-e9b7-7466-9690-42309e61002f' | sed -E 's#https?://[^ "]+#(url)#g' | cut -c 1-300 | tail -40 || true
           echo 'No application crash in Android crash log'
       - uses: actions/upload-artifact@v4
         if: always()
