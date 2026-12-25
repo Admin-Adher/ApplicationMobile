@@ -84,17 +84,32 @@ export async function verifiedBearer(
   return { client, token, authUser };
 }
 
+async function readMediaChecks(request: Request, client: SupabaseClient, owner: string) {
+  const { data, error } = await client.rpc('server_read_media_access', { p_user_id: owner });
+  // An old schema may be visible during deployment. Never retry a timeout,
+  // failed check or missing membership on a less restrictive path.
+  if (error?.code === 'PGRST202') return undefined;
+  if (error || !data || !('authority' in data) ||
+      (data.authority !== null && data.authority?.user_id !== owner)) {
+    throw new Error('Authorization service unavailable');
+  }
+  return [
+    { data: data.authority, error: null },
+    checkPrivateMediaClient(request, data.control),
+  ] as const;
+}
+
 export async function authenticateRequest(
   request: Request,
   client: SupabaseClient | null = createServiceClient(),
-  options?: { reportUnavailable?: boolean; checkMediaClient?: boolean },
+  options?: { reportUnavailable?: boolean; checkMediaClient?: boolean; combineMediaChecks?: boolean },
 ): Promise<AuthenticatedRequest | null> {
   const session = await verifiedBearer(request,client,options);
   if (!session || !client) return null;
   const { token, authUser } = session;
-  // After verifying the bearer, these checks have no data dependency.
-  // Wait for both before the caller can load any private plan or issue.
-  const [{ data, error }, mediaGate] = await Promise.all([
+  const together = options?.checkMediaClient && options?.combineMediaChecks
+    ? await readMediaChecks(request, client, authUser.id) : undefined;
+  const [{ data, error }, mediaGate] = together ?? await Promise.all([
     client.rpc('get_authorization_context_for_user', { p_user_id: authUser.id }),
     options?.checkMediaClient ? enforcePrivateMediaClient(request, client) : undefined,
   ]);

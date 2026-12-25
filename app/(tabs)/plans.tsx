@@ -3579,7 +3579,7 @@ const PlansContent = React.memo(function PlansContent({
                   {currentPlan?.uri && isPlanFile && currentPlan.chantierId === activeChantierId && <>
                     <SiteAction task="plan" planTool iconOnly={!showLabels} projectId={currentPlan.chantierId}
                       targetId={currentPlan.id} contextLabel={currentPlan.name}
-                      currentPage={currentPage}/>
+                      currentPage={currentPage} viewerRef={pdfViewerRef}/>
                     {inline && <SiteAction task="chat" planTool iconOnly projectId={currentPlan.chantierId}
                       focus={{kind:'plan',id:currentPlan.id}} contextLabel={currentPlan.name}/>}
                   </>}

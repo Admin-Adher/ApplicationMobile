@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
   // An unavailable identity or policy service cannot be fixed by a new token.
   let auth: Awaited<ReturnType<typeof authenticateRequest>>;
   try {
-    auth = await authenticateRequest(req, undefined, { checkMediaClient: true, reportUnavailable: true });
+    auth = await authenticateRequest(req, undefined, { checkMediaClient: true, reportUnavailable: true, combineMediaChecks: true });
     if (req.signal.aborted) return new NextResponse(null,{status:499});
     if (!auth) return NextResponse.json({ error: 'Session invalide' }, { status: 401, headers });
     const clientGate = auth.mediaGate ?? await enforcePrivateMediaClient(req, auth.supabase);

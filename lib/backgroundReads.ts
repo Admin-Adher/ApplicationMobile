@@ -1,24 +1,34 @@
 import type { QueryClient, QueryFilters } from '@tanstack/react-query';
+import { isStartupBlockingQueryKey } from './startupQueries';
 import { pendingPlanRead } from './planReadPriority';
 
 // Only for speculative refreshes. The mutation queue owns its own post-write
 // reconciliation even when the user has left the screen or the app is offline.
-export function createReadQueue(waitForReader = pendingPlanRead) {
+export function createReadQueue(waitForReader = pendingPlanRead, allowOneDuringRead = false) {
   let running = 0;
-  const jobs: Array<() => Promise<void>> = [];
+  let liveRead = false;
+  const jobs: Array<(live: boolean) => Promise<void>> = [];
   function pump() {
     while (running < 2 && jobs.length) {
       const job = jobs.shift()!;
+      // Only a foreground pass can keep one lane live while the other
+      // waits for a drawing. Existing transfers are never interrupted.
+      const live = allowOneDuringRead && !liveRead;
+      if (live) liveRead = true;
       running++;
-      void job().finally(() => { running--; pump(); });
+      void job(live).finally(() => {
+        if (live) liveRead = false;
+        running--;
+        pump();
+      });
     }
   }
   return function schedule(task: () => Promise<void>, current: () => boolean) {
     return new Promise<void>((resolve, reject) => {
-      jobs.push(async () => {
+      jobs.push(async live => {
         try {
           if (current()) {
-            const wait = waitForReader();
+            const wait = live ? undefined : waitForReader();
             if (wait) await wait;
             if (current()) await task();
           }
@@ -31,6 +41,13 @@ export function createReadQueue(waitForReader = pendingPlanRead) {
 }
 
 export const backgroundRead = createReadQueue();
+const foregroundRead = createReadQueue(pendingPlanRead, true);
+
+export function refreshOnAndroidWake(client: QueryClient, current: () => boolean) {
+  return refreshInBackground(client, {
+    predicate: query => isStartupBlockingQueryKey(query.queryKey),
+  }, current, foregroundRead);
+}
 
 // Waiters share a queued task by query object identity, never by key or
 // account name. Keep no snapshots and never serve data from this queue.
@@ -38,6 +55,7 @@ const queued = new WeakMap<object, { live: Set<() => boolean>; done: Promise<voi
 
 export async function refreshInBackground(
   client: QueryClient, filters: QueryFilters, current: () => boolean,
+  schedule = backgroundRead,
 ) {
   const cache = client.getQueryCache();
   const targets = cache.findAll({ ...filters, type: 'active' });
@@ -47,12 +65,16 @@ export async function refreshInBackground(
     const live = new Set([current]);
     const valid = () => cache.get(query.queryHash) === query && query.isActive() &&
       [...live].some(isLive => isLive());
-    const done = backgroundRead(async () => {
+    const read = async () => {
       await client.refetchQueries(
         { type: 'active', predicate: candidate => candidate === query },
         { cancelRefetch: false },
       );
-    }, valid).finally(() => { queued.delete(query); });
+    };
+    // Join a React Query request now. Enqueuing it until a worker frees up
+    // could issue a second request after the first one has already settled.
+    const work = query.state.fetchStatus === 'fetching' && valid() ? read() : schedule(read, valid);
+    const done = work.finally(() => { queued.delete(query); });
     queued.set(query,{live,done});
     return done;
   }));

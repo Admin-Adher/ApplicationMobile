@@ -57,3 +57,61 @@ describe('Independent reader policy checks',()=>{
     expect(client.rpc).not.toHaveBeenCalled();
   });
 });
+
+describe('Private storage policy in one read', () => {
+  const options = {checkMediaClient:true, reportUnavailable:true, combineMediaChecks:true};
+  const data = {
+    authority: {user_id:'me', role:'chef_equipe', membership_status:'active'},
+    control: {enabled:true, details:{minimum_android_build:2}},
+  };
+  const makeClient = () => ({
+    auth: {getUser:vi.fn(async () => ({data:{user:{id:'me'}}}))},
+    rpc: vi.fn(),
+  });
+
+  it('makes one fresh call per validated session and keeps the upgrade gate', async () => {
+    const { authenticateRequest }=await import(/* @vite-ignore */ url);
+    const client = makeClient();
+    client.rpc.mockResolvedValueOnce({data})
+      .mockResolvedValueOnce({data:{...data,control:{enabled:false}}});
+    const first = await authenticateRequest(request,client,options);
+    expect(first.authority).toMatchObject({userId:'me',role:'chef_equipe'});
+    expect(first.mediaGate).toMatchObject({allowed:false,status:426});
+    const second = await authenticateRequest(request,client,options);
+    expect(second.mediaGate).toMatchObject({allowed:true,status:200});
+    expect(client.auth.getUser).toHaveBeenCalledTimes(2);
+    expect(client.rpc).toHaveBeenCalledTimes(2);
+    expect(client.rpc).toHaveBeenCalledWith('server_read_media_access',{p_user_id:'me'});
+  });
+  it('rejects a missing membership or missing storage status', async () => {
+    const { authenticateRequest }=await import(/* @vite-ignore */ url);
+    const client = makeClient();
+    client.rpc.mockResolvedValueOnce({data:{...data,authority:null}})
+      .mockResolvedValueOnce({data:{authority:data.authority}});
+    expect(await authenticateRequest(request,client,options)).toBeNull();
+    expect((await authenticateRequest(request,client,options)).mediaGate)
+      .toMatchObject({allowed:false,status:503});
+    expect(client.rpc).toHaveBeenCalledTimes(2);
+  });
+  it.each([{error:{code:'57014'}}, {data:{}}, {data:{...data,authority:{user_id:'other'}}}])(
+    'rejects malformed or unavailable reads without replay', async result => {
+      const { authenticateRequest }=await import(/* @vite-ignore */ url);
+      const client = makeClient();
+      client.rpc.mockResolvedValueOnce(result);
+      await expect(authenticateRequest(request,client,options))
+        .rejects.toThrow('Authorization service unavailable');
+      expect(client.rpc).toHaveBeenCalledTimes(1);
+    });
+  it('uses the original checks only when the RPC is missing during rollout', async () => {
+    const { authenticateRequest }=await import(/* @vite-ignore */ url);
+    const client = makeClient();
+    client.rpc.mockResolvedValueOnce({error:{code:'PGRST202'}})
+      .mockResolvedValueOnce({data:[data.authority]})
+      .mockResolvedValueOnce({data:data.control});
+    const result = await authenticateRequest(request,client,options);
+    expect(result.mediaGate).toMatchObject({allowed:false,status:426});
+    expect(client.rpc.mock.calls.map(([name])=>name)).toEqual([
+      'server_read_media_access','get_authorization_context_for_user','server_get_private_media_storage_status',
+    ]);
+  });
+});

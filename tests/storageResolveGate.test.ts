@@ -27,7 +27,7 @@ describe('Private PDF and media resolution',()=>{
       .mockResolvedValueOnce(null);
     mocks.sign.mockResolvedValue([]);
     expect((await read()).status).toBe(200);
-    expect(mocks.authenticate).toHaveBeenCalledWith(expect.anything(),undefined,{checkMediaClient:true,reportUnavailable:true});
+    expect(mocks.authenticate).toHaveBeenCalledWith(expect.anything(),undefined,{checkMediaClient:true,reportUnavailable:true,combineMediaChecks:true});
     expect(mocks.sign).toHaveBeenCalledWith(auth,['btmedia://example'],600);
     expect((await read()).status).toBe(426);
     expect((await read()).status).toBe(401);

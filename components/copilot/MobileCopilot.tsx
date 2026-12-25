@@ -23,6 +23,7 @@ import { Action, Answer, icons, Options, PhotoField, s } from './MobileControls'
 import { mobileCopy } from './mobileCopy';
 import { MobileSummary, type ThreadActions } from './MobileSummary';
 import { MobilePlan } from './MobilePlan';
+import type { PdfPlanViewerHandle } from '../PdfPlanViewer';
 
 import { linkContext, restoreChoice, tones, type Defaults, type DraftKey, type Tone } from '../../lib/copilot/mobileContext';
 import { PhotoComparison, PointView } from './MobileVisuals';
@@ -35,6 +36,7 @@ type Props = {
   contextLabel?: string;
   iconOnly?: boolean;
   planTool?: boolean;
+  viewerRef?: React.RefObject<PdfPlanViewerHandle | null>;
   currentPage?: () => {image:string;planPins:PlanPin[]} | undefined;
   accent?: boolean;
   projectId: string;
@@ -112,10 +114,18 @@ function ActionSheet(props: SheetProps) {
 }
 
 const SheetBody = React.memo(function SheetBody({
-  projectId, task, targetId, currentPage, snapshotKey, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled, isOnline, lots,
+  projectId, task, targetId, currentPage, viewerRef, snapshotKey, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled, isOnline, lots,
 }: SheetProps & { isOnline: boolean; lots?: ReturnType<typeof useApp>['lots'] }) {
   const { permissions } = useAuth();
   const keyboard = useSheetKeyboard(visible);
+  useEffect(() => {
+    if (!visible || task !== 'plan') return;
+    const viewer = viewerRef?.current;
+    viewer?.setReaderForeground?.(true);
+    // Also resume on access loss, scope changes and unmount. Never target a
+    // replacement viewer using the previous sheet's reference during cleanup.
+    return () => viewer?.setReaderForeground?.(false);
+  }, [visible, task, viewerRef]);
   const thread = useRef<ThreadActions>(null);
   const [threadTitle, setThreadTitle] = useState('');
   const noteField = useRef<TextInput>(null);
