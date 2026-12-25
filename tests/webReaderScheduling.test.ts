@@ -51,6 +51,31 @@ describe('reading and comparing during workspace refresh', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('never sends a hidden list mid-comparison and drops it when the plan changes',async()=>{
+    const page=beginReaderTurn(), picker=beginReaderTurn();
+    page.ready(); picker.ready();
+    const current=new AbortController(), old=new AbortController();
+    const started=vi.fn();
+    const read=async(signal:AbortSignal)=>{
+      await waitForInspectionCatalog(signal,false);
+      if(!signal.aborted) started();
+    };
+    try {
+      const a=read(old.signal), b=read(current.signal);
+      await vi.advanceTimersByTimeAsync(12000);
+      expect(pendingForegroundRead()).toBeUndefined();
+      old.abort();
+      await a;
+      picker.close(); picker.close();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(started).not.toHaveBeenCalled();
+      page.close();
+      await b;
+      expect(started).toHaveBeenCalledOnce();
+    } finally { page.close(); picker.close(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('keeps local video resumes immediate, drops abandoned plans and resumes other catalogs on close',async()=>{
     const viewer=beginReaderTurn();
     const current=new AbortController(), old=new AbortController();

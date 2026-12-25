@@ -71,7 +71,9 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
       try {
         const headers = typeof session === 'function' ? await session() : session;
         if (!mounted.current || signal?.aborted) throw Error('NETWORK');
-        const read = withPrepared ? fetchPreparedSheet : fetchCopilotJson;
+        const read = withPrepared
+          ? (url:string, init:RequestInit)=>fetchPreparedSheet(url,init,progress?.viewingLocal===true && !progress.comparison)
+          : fetchCopilotJson;
         const data = await read(origin + '/api/copilot/file', {
           method:'POST', headers:{...headers,'Content-Type':'application/json',
             ...(withReviews ? {'X-BuildTrack-Plan-Reviews':String(page)} : {}),

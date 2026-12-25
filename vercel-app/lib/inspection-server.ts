@@ -38,7 +38,12 @@ function unchanged(s: Scope, row: Row) {
   authorized(row.owner_id === s.userId && row.organization_id === s.org && row.chantier_id === s.plan.chantier_id && row.plan_id === s.plan.id);
   check(row.source_ref === s.plan.uri && row.revision === revision(s.plan), 'REVISION', 409, 'La révision du plan a changé.');
 }
-async function scope(s:Session, planId:string): Promise<Scope|null> {
+function checkList(signal?:AbortSignal) {
+  if(signal?.aborted) unavailable();
+}
+
+async function scope(s:Session, planId:string, signal?:AbortSignal): Promise<Scope|null> {
+  checkList(signal);
   // Both reads use the caller's RLS. A failed read is not a revocation.
   const [permission, lookup] = await Promise.all([
     s.user.rpc('can_create_video_inspection',{p_plan_id:planId}),
@@ -46,6 +51,7 @@ async function scope(s:Session, planId:string): Promise<Scope|null> {
       .select('id,organization_id,chantier_id,building,building_id,level,level_id,name,revision_code,revision_number,uri,file_type')
       .eq('id',planId).eq('organization_id',s.org).is('deleted_at',null).maybeSingle(),
   ]);
+  checkList(signal);
   if (permission.error || lookup.error) unavailable();
   const plan=lookup.data;
   if (permission.data !== true || !plan) return null;
@@ -320,7 +326,7 @@ async function detail(s:Scope,row:Row):Promise<InspectionDetail> {
     aiBudget:budget,aiAttemptsRemaining:Math.max(0,3-row.attempts)};
 }
 
-export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, schedule:Schedule, notify:Notify) {
+export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, schedule:Schedule, notify:Notify, signal?:AbortSignal) {
   const {organizationId:org,userId,membershipStatus}=auth.authority;
   const user=createUserScopedClient(auth.token);
   authorized(user && org && userId && membershipStatus==='active');
@@ -329,10 +335,11 @@ export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, sched
   const action=body.action;
   if (action==='list' || action==='start') {
     check(typeof body.planId==='string' && body.planId.length>0 && body.planId.length<=255);
-    const s=await scope(session,body.planId);
+    const s=await scope(session,body.planId,action==='list'?signal:undefined);
     if(!s && action==='list') return {enabled:false,inspections:[],aiAvailable:false};
     authorized(s);
     if(action==='start') return start(s,readStart(body), body.resumeIfReceived===true ? schedule : undefined);
+    checkList(signal);
     const {data,error}=await s.admin.from('video_inspections')
       .select('id,plan_id,status,revision,created_at,updated_at,start_data,items,error')
       .eq('organization_id',s.org).eq('owner_id',s.userId)
@@ -340,6 +347,7 @@ export async function inspectVideo(auth:AuthenticatedRequest, body:AnyRow, sched
       .eq('plan_id',s.plan.id).eq('chantier_id',s.plan.chantier_id)
       .eq('revision',revision(s.plan)).eq('source_ref',s.plan.uri).order('created_at',{ascending:false}).limit(100);
     if(error) unavailable();
+    checkList(signal);
     // A single ledger read covers the entire catalog.
     const budget=await dailyAllowance(s,1);
     return {enabled:true,inspections:((data||[]) as SummaryRow[]).map(row=>info(row,budget)),

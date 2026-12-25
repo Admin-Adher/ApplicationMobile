@@ -32,6 +32,17 @@ export function pinsForPage(layer: PlanPinLayer | undefined, page: number, count
   };
 }
 
+// Count only the markers the current preview can already display.
+export function previewSummary(items: PlanPin[], lang: Lang) {
+  const labels=pinLabels(lang);
+  const counts=new Map<string,number>();
+  for (const item of items) {
+    const label=labels.status(item);
+    if (label) counts.set(label, (counts.get(label) ?? 0)+1);
+  }
+  return Array.from(counts,([label,total])=>label+' ('+total+')').join(' · ');
+}
+
 export function pinLabels(lang: Lang) {
   const t = (fr:string, en:string, es:string) => lang === 'es' ? es : lang === 'en' ? en : fr;
   const statuses: Record<string, string> = {
