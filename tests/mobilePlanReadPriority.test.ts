@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { startPlanRead, pendingPlanRead } from '../lib/planReadPriority';
+import { beginPlanChoice, startPlanRead, pendingPlanRead } from '../lib/planReadPriority';
 import { syncPlansForOffline } from '../lib/planCache';
 
 const stubs = vi.hoisted(() => ({
@@ -86,4 +86,25 @@ describe('Mobile preview and offline plan sync', () => {
     expect(stubs.resolve).not.toHaveBeenCalled();
     expect(stubs.download).not.toHaveBeenCalled();
   });
+});
+
+it('reserves a bounded comparison handoff and leaves the real read in charge', async () => {
+  vi.useFakeTimers();
+  const cancel = beginPlanChoice();
+  cancel();
+  expect(pendingPlanRead()).toBeUndefined();
+  const close = beginPlanChoice();
+  const first = pendingPlanRead();
+  expect(first).toBeDefined();
+  await vi.advanceTimersByTimeAsync(1400);
+  const loaded = startPlanRead();
+  await vi.advanceTimersByTimeAsync(550);
+  expect(pendingPlanRead()).toBe(first);
+  loaded();
+  close();
+  expect(pendingPlanRead()).toBeUndefined();
+  beginPlanChoice();
+  await vi.advanceTimersByTimeAsync(1800);
+  expect(pendingPlanRead()).toBeUndefined();
+  expect(vi.getTimerCount()).toBe(0);
 });

@@ -1,3 +1,4 @@
+import { beginPlanChoice } from '../../lib/planReadPriority';
 import { neighbours } from '../../lib/copilot/plan-connectivity';
 import { technicalHint } from '../../lib/copilot/plan-technical-network';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -154,6 +155,8 @@ export function MobilePlanTools(props: Props) {
   const [second, setSecond] = useState<Preview>();
   const [failure, setFailure] = useState('');
   const [pages, setPages] = useState(false);
+  const comparingNow = comparing && !second && !failure;
+  useEffect(() => comparingNow ? beginPlanChoice() : undefined, [comparingNow]);
   const [focus, setFocus] = useState<{ page: Preview; feature: PlanFeature }>();
   const [early, setEarly] = useState<ReaderPage>();
   const right = usePageTools(props, second, early, 'comparison');

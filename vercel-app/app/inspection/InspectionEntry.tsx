@@ -1,6 +1,7 @@
 'use client';
 import { lazy, Suspense, useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { waitForInspectionCatalog } from '../../lib/plan-read-priority';
 import { webInspection } from './client';
 import { saveClip, listClips, removeClip, sendClip, type LocalCapture } from './web-queue';
 import type { InspectionLanguage, InspectionSummary } from '../../lib/inspection-types';
@@ -29,15 +30,24 @@ export default function InspectionEntry(props:Props) {
   const busy=useRef(false);
   const enabled=!!catalog?.enabled;
   const open=mode!=='closed';
-  const refresh=useCallback(async()=>{
+  const refresh=useCallback(async(initial?:AbortSignal)=>{
     const clips=await listClips(owner,planId).catch(()=>[]);
+    if(initial?.aborted) return;
     setLocal(clips);
+    if(initial){
+      await waitForInspectionCatalog(initial,clips.length>0);
+      if(initial.aborted) return;
+    }
     try {
       const res:Catalog=await call({action:'list',planId});
-      setCatalog(res);
-    } catch { setMessage(c[16]); }
+      if(!initial?.aborted) setCatalog(res);
+    } catch { if(!initial?.aborted) setMessage(c[16]); }
   },[owner,planId,call,c]);
-  useEffect(()=>{void refresh();},[refresh]);
+  useEffect(()=>{
+    const initial=new AbortController();
+    void refresh(initial.signal);
+    return ()=>initial.abort();
+  },[refresh]);
   useEffect(()=>{
     if(!open || !enabled) return;
     const modal=dialog.current;

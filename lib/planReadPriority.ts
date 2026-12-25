@@ -1,4 +1,4 @@
-// Only the automatic offline queue waits. Do not pause a transfer in flight,
+// Only background work waits. Do not pause a transfer in flight,
 // a manual download, an upload, or an active viewer's fallback download.
 type ReadWindow = {
   readers:number;
@@ -32,4 +32,31 @@ export function startPlanRead() {
     ended=true;
     if (--group.readers===0) group.release();
   };
+}
+
+// A reconnect burst needs one reconciliation after the current reader group.
+// Never chain waits to a new group or delay a direct change notification.
+export function planBackgroundRefresh(run: () => void) {
+  let queued: Promise<void> | undefined;
+  function cancel() { queued = undefined; }
+  function request() {
+    if (queued) return;
+    const reader = pendingPlanRead();
+    if (!reader) { run(); return; }
+    queued = reader;
+    void reader.then(() => {
+      if (queued !== reader) return;
+      queued = undefined;
+      run();
+    });
+  }
+  return { request, cancel };
+}
+
+// A short handoff from the picker to the second drawing. It shares the
+// existing ceiling with real reads and never starts a download itself.
+export function beginPlanChoice() {
+  const end = startPlanRead();
+  const timer = setTimeout(end, 1800);
+  return () => { clearTimeout(timer); end(); };
 }

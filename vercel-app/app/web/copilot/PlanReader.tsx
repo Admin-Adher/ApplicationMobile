@@ -8,6 +8,7 @@ import { pinRange, type PlanFeature, type Point } from '../../../../lib/copilot/
 import { withInitialReviews, type InitialReviews } from '../../../../lib/copilot/plan-initial-reviews';
 import { usePlanTools } from '../../../../lib/copilot/usePlanTools';
 import { axisKey, planFeatureView } from '../../../../lib/copilot/plan-axis-view';
+import { beginReaderTurn } from '../../../lib/plan-read-priority';
 import { callCopilot, loadPlanDocument, requestPlanMemory } from './client';
 import { axisPair, axisTip, Comparison, Evidence, Explorer, RoomPanel, planLabels } from './PlanExplorer';
 import { moveDraft, pagePosition, type DraftFeature } from './plan-layer';
@@ -232,6 +233,13 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   const tools = usePlanTools(scope,preview?.analysis,layer.items,request,React);
   const view = useMemo(() => planFeatureView([...tools.features,...(tools.suggestions ?? [])]),
     [tools.features,tools.suggestions]);
+  const choosingComparison = mode === 'compare';
+  useEffect(() => {
+    if (!choosingComparison) return;
+    const turn = beginReaderTurn();
+    turn.ready();
+    return turn.close;
+  }, [choosingComparison]);
   const inspecting = mode !== 'questions';
   const alternatives = useMemo(() => catalog.plans.filter(item => item.id !== planId),[catalog.plans,planId]);
   const reviewing = mode === 'rooms';
@@ -293,6 +301,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
   // downloaded bytes scoped to it, and cancel a render if the page changes.
   useEffect(() => {
     const control = new AbortController();
+    const turn = beginReaderTurn();
     const timeout = setTimeout(() => control.abort(), 210000);
     let active = true;
     const load = async () => {
@@ -318,9 +327,10 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
         const item = await read(page, signal, n => { if (active && n <= 9999) setCount(n); },
           next => { if (active && !signal.aborted) setInterim(next); });
         signal.throwIfAborted();
-        if (active) { setInterim(undefined); setLoaded(item); }
+        if (active) { turn.ready(); setInterim(undefined); setLoaded(item); }
       } catch (reason) {
         if (!active) return;
+        turn.close();
         const code = control.signal.aborted ? 'TIMEOUT' : errorLabel(reason);
         if (code === 'SESSION' || code === 'FORBIDDEN') { recentPages.clear(); onDenied(code); }
         else setFailure(code);
@@ -329,7 +339,7 @@ export default function PlanReader({ userId, projectId, lang, catalog, form, pat
     // Let Strict Mode dispose a duplicate mount without delaying the
     // authorized request behind the next timer or a background refresh.
     queueMicrotask(() => { if (active) void load(); });
-    return () => { active = false; clearTimeout(timeout); control.abort(); };
+    return () => { active = false; turn.close(); clearTimeout(timeout); control.abort(); };
     // Parent callbacks are recreated when typing. They must not restart the PDF worker.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page,planId,userId,projectId,lang,reload]);

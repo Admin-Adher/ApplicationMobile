@@ -3,6 +3,7 @@ import { AppState, AppStateStatus, Platform } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { queryKeys } from '@/lib/queryKeys';
+import { planBackgroundRefresh } from '@/lib/planReadPriority';
 import { useAuth } from '@/context/AuthContext';
 
 const REALTIME_STARTUP_DELAY_MS = 1500;
@@ -82,21 +83,25 @@ export function useRealtimeSync() {
       }
 
       // Org-scoped table subscriptions
+      let listening = true;
+      const reconcileReserves = planBackgroundRefresh(() => {
+        void queryClient.refetchQueries({ queryKey: queryKeys.reserves(), type: 'active' });
+      });
       const reserveSub = supabase
         .channel(`rq-reserves-v2-${uid}`)
         .on('postgres_changes', orgFilter('reserves'), () => {
+          if (!listening) return;
+          // An actual change already triggers a complete, immediate refresh.
+          reconcileReserves.cancel();
           queryClient.invalidateQueries({ queryKey: queryKeys.reserves() });
         })
         .subscribe(status => {
-          if (status !== 'SUBSCRIBED') return;
+          if (!listening || status !== 'SUBSCRIBED') return;
           // Realtime does not replay changes missed while its database
           // connection was down. Reconcile the full server snapshot whenever
           // the channel (re)subscribes so delayed offline inserts cannot remain
           // hidden behind an older local cache.
-          void queryClient.refetchQueries({
-            queryKey: queryKeys.reserves(),
-            type: 'active',
-          });
+          reconcileReserves.request();
         });
       channels.push(reserveSub);
 
@@ -199,6 +204,8 @@ export function useRealtimeSync() {
       channels.push(profileSub);
 
       cleanupFn = () => {
+        listening = false;
+        reconcileReserves.cancel();
         channels.forEach(ch => supabase.removeChannel(ch));
       };
     }, REALTIME_STARTUP_DELAY_MS);

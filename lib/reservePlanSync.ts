@@ -36,13 +36,18 @@ export async function readReservePages<T extends { id: string }>(
     error: unknown;
     count: number | null;
   }>,
+  signal?: AbortSignal,
 ): Promise<T[]> {
   const rows: T[] = [];
   const ids = new Set<string>();
   const limit = 1000;
   let total: number | null = null;
   for (;;) {
+    // A replacement query owns the next snapshot. Stop even when a native
+    // fetch delivers a late page despite its transport being cancelled.
+    if (signal?.aborted) throw new Error('Reserve read cancelled');
     const { data, error, count } = await read(rows.length, rows.length + limit - 1);
+    if (signal?.aborted) throw new Error('Reserve read cancelled');
     if (error) throw error;
     // Let the hook retry without replacing the cache with a partial snapshot.
     if (!data || (total !== null && count !== total)) throw new Error('Reserve snapshot changed');
