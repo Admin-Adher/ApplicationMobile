@@ -1,7 +1,7 @@
 """Disposable, read-only instrumented session. Never print HTTP responses or UI trees."""
 import sys,os,re,contextlib,json,time,logging,subprocess,secrets,urllib.request,urllib.error,urllib.parse
 import device_reader as dr
-import device_resume
+import device_resume,device_filter
 logging.disable(logging.CRITICAL)
 
 def emit(**obj):
@@ -73,6 +73,7 @@ def main():
     email,pw,spec=confirm()
     site,plans=dr.read_spec(json.dumps(spec))
     dr.check(len(plans)==35,'missing_coverage')
+    device_filter.install(dr)
     device_resume.install(dr)
     d=dr.Device('emulator-5554','u2')
     plan=plans[int(os.environ['START_AT'])-1]
