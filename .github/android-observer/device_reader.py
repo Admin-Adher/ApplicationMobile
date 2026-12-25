@@ -773,3 +773,51 @@ def main():
         return 2
 if __name__=='__main__':
     sys.exit(main())
+
+
+def resume_after_restart(d,site):
+    times={'login_submit_epoch_ms':epoch()}
+    end=CLOCK()+68
+    last='postlogin_unknown'
+    last_tap=0
+    count=0
+    while CLOCK()<end:
+        time.sleep(.20)
+        ui,fields=_login_view(d)
+        if not ui or not ui.nodes:
+            last='postlogin_no_app'
+            continue
+        if _splash(ui):
+            last='postlogin_loading'
+            continue
+        if _auth_form(ui,fields):
+            raise Stop('session_lost')
+        if _site_open(ui,site):
+            times['site_ready_epoch_ms']=epoch()
+            return times
+        other=ui.one(re.compile(r'Chantier actif : .+'),True)
+        if other:
+            check(other.istext('Chantier actif : '+site),'wrong_site')
+            last='postlogin_no_plan'
+            continue
+        tab=_plans_tab(d,ui)
+        if tab and not ui.has('Aucun chantier actif'):
+            if count<2 and CLOCK()-last_tap>5:
+                # The dashboard always displays the active site in its header.
+                # If data is not hydrated yet, allow time for the initial fetch.
+                if not any(site in title for title in ui.alltexts):
+                    if (epoch()-times['login_submit_epoch_ms'])<12000:
+                        last='postlogin_site_loading'
+                        continue
+                times.setdefault('plans_tap_epoch_ms',epoch())
+                count+=1
+                last_tap=CLOCK()
+                d.click(tab)
+            last='postlogin_tab'
+        elif ui.has('Aucun chantier actif'):
+            last='postlogin_site_empty'
+        elif ui.has('Plans'):
+            last='postlogin_tab_hidden'
+        else:
+            last='postlogin_unknown'
+    raise Stop(last)

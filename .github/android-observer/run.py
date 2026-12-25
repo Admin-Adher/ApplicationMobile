@@ -79,21 +79,24 @@ def main():
     first=int(os.environ['START_AT'])
     final=int(os.environ['END_AT'])
     failures=0
-    for i in range(first,final+1):
+    for i in list(range(first,final+1))+list(range(1,first)):
         a=plans[i-1]
         b=plans[a.against-1]
         if i!=first:
             dr.check(d.call('get-serialno').strip()==b'emulator-5554' and
               (d.call('shell','getprop','ro.kernel.qemu').strip()==b'1' or d.call('shell','getprop','ro.boot.qemu').strip()==b'1'),'isolated_avd_only')
-            dr.check(os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('BUILD')=='1348','release_only')
+            dr.check(os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('BUILD')=='candidate','candidate_only')
             d.call('shell','am','force-stop',dr.PKG)
-            dr.check(d.call('shell','pm','clear',dr.PKG).strip()==b'Success','reset_failed')
-            d.call('shell','cmd','locale','set-app-locales',dr.PKG,'--user','0','--locales','fr-FR')
-            p=subprocess.run(['bash',os.path.join(os.environ['RUNNER_TEMP'],'ensure-release.sh')],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=195)
-            dr.check(p.returncode==0,'unverified_app_update')
-        emit(stage='fresh_state',index=i,t=dr.epoch(),reset=i!=first)
+            state=subprocess.run(['adb','-s','emulator-5554','shell','pidof','-s',dr.PKG],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
+            dr.check(state.returncode==1 and not state.stdout.strip(),'process_not_stopped')
+            d.call('shell','am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',dr.PKG+'/.MainActivity')
+        emit(stage='process_cold',index=i,t=dr.epoch(),first=i==first)
         try:
-            timing=dr.login(d,email,pw,site)
+            if i==first:
+                timing=dr.login(d,email,pw,site)
+                del email,pw
+            else:
+                timing=dr.resume_after_restart(d,site)
         except dr.Stop as e:
             emit(stage='access',index=i,error=str(e),view=summary(d,a,b,site))
             return 2
@@ -112,11 +115,11 @@ def main():
         if not row['ui_complete']:
             emit(stage='ui_check',view=saved)
             failures+=1
-            if failures>=2 or row.get('phase') in ('navigation','select_a','select_b'): return 3
+            if failures>=2 or row.get('error') in ('wrong_site','ambiguous_control'): return 3
         else:
             failures=0
-        if i!=final:
-            time.sleep(12 if failures else 4)
+        if i!=first-1:
+            time.sleep(26 if failures else 6)
     return 0
 out=sys.stdout
 with open(os.devnull,'w') as silent,contextlib.redirect_stdout(silent),contextlib.redirect_stderr(silent):
