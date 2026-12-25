@@ -9,14 +9,11 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 32
+    timeout-minutes: 115
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - code: "1348"
-            tag: android-fresh-1348
-            digest: 39fc781949c8b1d7483e891779ce991e606dee52ff9fd33af455bcf4b8bbe4c4
+        code: ['candidate']
     env:
       BUILD: ${{ matrix.code }}
     steps:
@@ -28,27 +25,95 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - name: Fetch and verify the signed public installation package
+      - uses: actions/checkout@v4
+        with:
+          ref: affaa9ef34bd37f8af39dd93bcaeea5148f38042
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Compile the unpublished Android candidate with updates off
+        working-directory: candidate
+        timeout-minutes: 42
+        env:
+          EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
+          EXPO_PUBLIC_SUPABASE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
+          EXPO_PUBLIC_APP_URL: ${{ secrets.EXPO_PUBLIC_APP_URL }}
+          EXPO_PUBLIC_API_URL: ${{ secrets.BUILDTRACK_API_URL || secrets.EXPO_PUBLIC_APP_URL }}
+          EXPO_NO_TELEMETRY: '1'
+          CI: '1'
         run: |
           set -euo pipefail
-          curl --retry 2 -fsSL "https://github.com/Admin-Adher/ApplicationMobile/releases/download/${{ matrix.tag }}/buildtrack-release.apk" -o buildtrack-release.apk
-          echo "${{ matrix.digest }}  buildtrack-release.apk" | sha256sum -c -
+          unset GITHUB_RUN_NUMBER ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          export BUILD_NUMBER=1348
+          test -s lib/backgroundReads.ts
+          echo "Candidate source $(git rev-parse HEAD)"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" "platforms;android-36" > "$RUNNER_TEMP/compile-sdk.log"
+          npm ci --no-fund --no-audit
+          node - <<'JS'
+          const fs=require('node:fs'), a=require('./app.json');
+          if (a.expo.version!=='1.2.4'||a.expo.android.package!=='com.buildtrack.app') throw Error('Wrong candidate application');
+          for (const k of ['EXPO_PUBLIC_SUPABASE_URL','EXPO_PUBLIC_SUPABASE_KEY','EXPO_PUBLIC_APP_URL','EXPO_PUBLIC_API_URL']) if (!process.env[k]?.trim()) throw Error('Missing public configuration');
+          a.expo.android.versionCode=Number(process.env.BUILD_NUMBER);
+          a.expo.updates={enabled:false};
+          fs.writeFileSync('app.json',JSON.stringify(a));
+          JS
+          # This local test build alone ignores all existing document, media
+          # and reader cache entries. Keep the actual offline transfers active.
+          python3 - <<'PY'
+          from pathlib import Path
+          def replace_once(path,old,new):
+              p=Path(path)
+              t=p.read_text()
+              assert t.count(old)==1, path
+              p.write_text(t.replace(old,new))
+          for path,fn,result in (
+              ('lib/planCache.ts','async function getCachedPlanUriForScope(', 'null'),
+              ('lib/media.ts','async function existingDiskPath(', 'null'),
+              ('lib/media.ts','function cachedValue(', 'null'),
+              ('lib/copilot/plan-page-cache.ts','get(key:string|undefined) {','undefined')
+          ):
+              t=Path(path).read_text()
+              start=t.index(fn)
+              end=t.index('{',start)+1
+              assert end-start<240
+              replace_once(path,t[start:end],t[start:end]+' return '+result+';')
+          replace_once('lib/media.ts','fresh.get(ref) ?? memoryCache.get(scopedKey(session.userId, ref))','fresh.get(ref)')
+          PY
+          export NODE_ENV=production
+          npx expo prebuild --platform android --clean --no-install
+          cd android
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon --max-workers=3 -PreactNativeArchitectures=x86_64 \
+            -Pkotlin.compiler.execution.strategy=in-process \
+            '-Dorg.gradle.jvmargs=-Xmx4352m -XX:MaxMetaspaceSize=1536m -XX:+ExitOnOutOfMemoryError -Dfile.encoding=UTF-8'
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/buildtrack-release.apk"
+          cd "$GITHUB_WORKSPACE"
+          apk=buildtrack-release.apk
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          if [ ! -x "$tools/apksigner" ]; then
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
-          fi
-          "$tools/apksigner" verify --verbose --print-certs buildtrack-release.apk > "$RUNNER_TEMP/cert.txt"
-          grep 'certificate SHA-256 digest:' "$RUNNER_TEMP/cert.txt"
-          fingerprint=$(awk '/^Signer #1 certificate SHA-256 digest:/{print $NF}' "$RUNNER_TEMP/cert.txt")
-          [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
-          if [ "$BUILD" = 1348 ]; then
-            test "$fingerprint" = "f27c5ae06b0a1852d6fc230921a84ed1776badf6b5cd5a4f5d60fc5dba74612f"
-          else
-            test "$fingerprint" = "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c"
-          fi
-          "$tools/aapt" dump badging buildtrack-release.apk > "$RUNNER_TEMP/package.txt"
-          grep -F "package: name='com.buildtrack.app' versionCode='$BUILD' versionName='1.2.4'" "$RUNNER_TEMP/package.txt"
-      - name: Run signed APK with real foreground reads on Android 15
+          "$tools/apksigner" verify --verbose "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/package.txt"
+          grep -F "package: name='com.buildtrack.app' versionCode='1348' versionName='1.2.4'" "$RUNNER_TEMP/package.txt"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/package.txt"; then exit 1; fi
+          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          from pathlib import Path
+          import os,re
+          with ZipFile('buildtrack-release.apk') as apk:
+              js=apk.read('assets/index.android.bundle')
+              assert len(js)>1000000 and any(f.startswith('lib/x86_64/') for f in apk.namelist())
+              for k in ('EXPO_PUBLIC_SUPABASE_URL','EXPO_PUBLIC_API_URL'):
+                  assert os.environ[k].encode() in js, k
+          m=(Path(os.environ['RUNNER_TEMP'])/'manifest.txt').read_text()
+          block=next((x for x in m.split('E: ') if 'expo.modules.updates.ENABLED' in x),'')
+          assert re.search(r'android:value[^=]*=\s*(?:\(type 0x12\)0x0+\b|"false")',block), 'Disabled OTA not verified'
+          assert 'https://u.expo.dev/' not in m, 'Unexpected OTA URL'
+          print('Branch build verified, release mode, local test signature, no production updates.')
+          PY
+          sha256sum "$apk"
+      - name: Check cold Release APK with real foreground reads on Android 15
         run: |
           set -eo pipefail
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm || sudo chown "$(id -un)" /dev/kvm
@@ -112,7 +177,7 @@ jobs:
                   sys.exit(2)
               time.sleep(.09)
           if len(times)<12:
-              print('Login controls unavailable')
+              print('Login controls unavailable',len(times),len(nodes),len(fields),'login',any('connecter' in t for t in visible),'retry',any('Réessayer' in t for t in visible),'update',any('obligatoire' in t for t in visible),'permission',any(n.get('package') in ['com.android.permissioncontroller','com.google.android.permissioncontroller'] for n in ui.iter('node')))
               sys.exit(1)
           print('Observer available, two fields, French labels:',any('Mot de passe' in s or 'connexion' in s.lower() or 'connecter' in s.lower() or 'MOT DE PASSE' in s for s in visible))
           print('Median UI read ms:',round(statistics.median(times),1),'worst:',round(max(times),1))
@@ -123,25 +188,33 @@ jobs:
             python3 "$RUNNER_TEMP/observer.py"
           }
           adb logcat -c
-          launch || echo 'Bundled first launch not ready'
-          sleep 27
-          adb shell input keyevent KEYCODE_HOME
-          sleep 3
-          adb shell am start -W -n com.buildtrack.app/.MainActivity >/dev/null
-          sleep 6
-          launch
-          adb logcat -d -s dev.expo.updates > "$RUNNER_TEMP/version.txt"
-          grep -Fqi '01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8' "$RUNNER_TEMP/version.txt"
-          echo "Expected production update observed on clean installation"
+          if ! launch; then
+            if adb shell pidof com.buildtrack.app >/dev/null; then echo "App active before login retry"; else echo "App stopped before login retry"; fi
+            # Before credentials are available, report only fixed crash categories.
+            python3 - <<'PY'
+          import subprocess,re
+          logs=subprocess.run(['adb','logcat','-d','-t','1500'],capture_output=True).stdout.decode(errors='ignore')
+          for item in ('FATAL EXCEPTION','ReactNativeJS','Hermes','Unable to load script','Attempted to navigate before mounting','ReferenceError','TypeError','not registered','undefined is not a function','TurboModuleRegistry','UnsatisfiedLinkError','FirebaseApp','expo.modules.updates','JavascriptException','Native module','Unable to start activity','Cannot read property','network error','Invariant Violation','Unhandled JS Exception','Fatal signal','No matching'):
+              if item.lower() in logs.lower(): print('Pre-login diagnostic:',item)
+          for fault in set(re.findall(r'(?<=Caused by: )([A-Za-z0-9._$]{2,100}(?:Error|Exception))',logs)):
+              print('Native failure type',fault)
+          PY
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
+            adb shell am start -W -S -a android.intent.action.VIEW -d 'buildtrack://login' -p com.buildtrack.app >/dev/null
+            echo "Retrying the public login route"
+            python3 "$RUNNER_TEMP/observer.py"
+          fi
+          echo "Unpublished candidate installed"
           trap - EXIT
-      - name: Verify the same cold selection after the synchronization migration
-        timeout-minutes: 24
+      - name: Observe the selected pages without saving any screen or app data
+        timeout-minutes: 68
         env:
           PUBLIC_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
           PROJECT: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
           QA_CHECK: bt-device-qa-3c030e3427
           START_AT: "1"
-          END_AT: "1"
+          END_AT: "35"
         run: |
           set -eu
           export ANDROID_SERIAL=emulator-5554
