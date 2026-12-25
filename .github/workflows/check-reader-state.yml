@@ -46,6 +46,8 @@ jobs:
             '../../lib/copilot/mobileService':services,
             '../../lib/copilot/planPinView':{pinLabels:()=>({clusters:'clusters'}),pinsForPage:v=>({items:v?.planPins||[]})},
             '../../lib/copilot/usePlanTools':{usePlanTools:()=>({ready:true,features:[]})},
+             '../../lib/copilot/plan-connectivity':{neighbours:()=>[]},
+            '../../lib/copilot/plan-technical-network':{technicalHint:()=>null},
             '../../lib/copilot/plan-axis-view':{planFeatureView:()=>({main:[],axes:[]})},
             '../../lib/planReadPriority':{beginPlanChoice:()=>()=>{}},
             '../DictationTextInput': 'Question',
