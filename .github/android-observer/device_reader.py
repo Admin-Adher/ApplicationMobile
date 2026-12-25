@@ -580,7 +580,15 @@ def _login_view(d):
             d.click(Node(box,(),True,True,'android.widget.Button',False))
             time.sleep(.45)
             return None,[]
+        # On Android 15 the permission controller briefly publishes an
+        # empty hierarchy while transitioning. Never accept any prompt.
+        pending=getattr(d,'prompt_since',None)
+        if pending is None:
+            d.prompt_since=CLOCK()
+            return None,[]
+        if CLOCK()-pending < 3: return None,[]
         raise Stop('unknown_permission_prompt')
+    d.prompt_since=None
     ui=UI(src,d.size)
     for start,code in _LOGIN_PROBLEMS.items():
         if any(s.startswith(start) for s in ui.alltexts): raise Stop(code)

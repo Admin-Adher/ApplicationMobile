@@ -125,6 +125,9 @@ jobs:
           cat > "$RUNNER_TEMP/ensure-release.sh" <<'STOCK'
           set -euo pipefail
           test "$ANDROID_SERIAL" = "emulator-5554"
+          # Deny notifications on this disposable AVD only, on every reset.
+          adb shell pm revoke --user 0 com.buildtrack.app android.permission.POST_NOTIFICATIONS
+          adb shell pm set-permission-flags --user 0 com.buildtrack.app android.permission.POST_NOTIFICATIONS user-set user-fixed
           adb logcat -c
           adb shell am start -W -n com.buildtrack.app/.MainActivity >/dev/null
           for j in 1 2 3; do
