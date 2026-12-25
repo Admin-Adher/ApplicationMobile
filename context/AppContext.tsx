@@ -36,7 +36,8 @@ import { notifyReserveStatusChanged } from '@/lib/email/notifyReserveCreated';
 import { triggerReserveStatusPush } from '@/lib/push/client';
 import { isSameUserName } from '@/lib/mappers';
 import { deletedReservesForUser, visibleReservesForUser } from '@/lib/reserveVisibility';
-import { isManagedMediaRef, resolveMediaRefs } from '@/lib/media';
+import { currentMediaCacheUserId, isManagedMediaRef, resolveMediaRefs } from '@/lib/media';
+import { planWarmup } from '@/lib/planReadPriority';
 import { syncPlansForOffline } from '@/lib/planCache';
 
 export { STANDARD_LOTS } from '@/hooks/queries/useLots';
@@ -291,20 +292,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       .map(plan => plan.uri as string);
     if (refs.length === 0) return;
 
-    // Prime the first signed URLs immediately, then make every active chantier
-    // plan durable after current interactions and a short grace period. The
-    // grace lets an explicitly opened plan render before background bandwidth
-    // is consumed; neither task blocks startup.
-    void resolveMediaRefs(refs.slice(0, 6), { cacheDisk: false }).catch(() => {});
+    // Do not race an interactive opening or comparison for signed links.
+    // The full offline pass already yields between its own transfers.
+    const warmup = planWarmup(authH.user.id, currentMediaCacheUserId);
+    void warmup.run(() => resolveMediaRefs(refs.slice(0, 6), { cacheDisk: false })).catch(() => {});
     let syncTimer: ReturnType<typeof setTimeout> | null = null;
     const task = InteractionManager.runAfterInteractions(() => {
+      if (warmup.cancelled) return;
       syncTimer = setTimeout(() => {
+        if (!warmup.active()) return;
         void syncPlansForOffline(refs, { concurrency: 1 }).catch(error => {
           console.warn('[AppContext] offline plan sync failed:', (error as Error)?.message ?? error);
         });
       }, 15_000);
     });
     return () => {
+      warmup.cancel();
       task.cancel();
       if (syncTimer) clearTimeout(syncTimer);
     };

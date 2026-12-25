@@ -76,3 +76,21 @@ export function beginPlanChoice() {
   const timer = setTimeout(end, 1800);
   return () => { clearTimeout(timer); end(); };
 }
+
+// One instance per project effect. Keep existing transfers running, but
+// recheck both the live account and the effect before each new operation.
+export function planWarmup(owner: string, currentOwner: () => string | null) {
+  let cancelled = false;
+  function cancel() { cancelled = true; }
+  function active() { return !cancelled && currentOwner() === owner; }
+
+  async function run(work: () => Promise<unknown>) {
+    // Let the parent auth effect set the current media owner on first mount.
+    await Promise.resolve();
+    if (!active()) return;
+    const reader = pendingPlanRead();
+    if (reader) await reader;
+    if (active()) await work();
+  }
+  return { cancel, active, run, get cancelled() { return cancelled; } };
+}
