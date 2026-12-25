@@ -60,7 +60,7 @@ jobs:
           trap 'adb emu kill || true' EXIT
           boot() {
             local gpu="$1"
-            emulator -avd bt_test -port 5554 -no-window -no-snapshot-load -no-snapshot-save -no-boot-anim -no-audio -no-metrics -gpu "$gpu" -cores 2 -memory 3072 -camera-back none -camera-front none -no-skin > "$log" 2>&1 &
+            emulator -avd bt_test -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu "$gpu" -cores 2 -memory 3072 -camera-back none -camera-front none -no-skin > "$log" 2>&1 &
             local pid=$!
             for _ in {1..100}; do
               if ! kill -0 "$pid" 2>/dev/null; then break; fi
@@ -78,6 +78,8 @@ jobs:
           adb shell wm density 320
           python3 -m pip install --quiet 'uiautomator2==3.2.10' 'pillow>=10' > "$RUNNER_TEMP/pip.txt"
           adb install buildtrack-release.apk
+          test "$ANDROID_SERIAL" = "emulator-5554"
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = "1" || test "$(adb shell getprop ro.boot.qemu | tr -d '\r')" = "1"
           adb shell cmd locale set-app-locales com.buildtrack.app --user 0 --locales fr-FR
           adb shell cmd locale get-app-locales com.buildtrack.app --user 0
           cat > "$RUNNER_TEMP/observer.py" <<'PY'
@@ -115,29 +117,31 @@ jobs:
             adb shell am start -W -n com.buildtrack.app/.MainActivity >/dev/null
             python3 "$RUNNER_TEMP/observer.py"
           }
-          adb logcat -c
-          launch || echo 'First online launch not ready'
-          sleep 32
-          adb shell input keyevent KEYCODE_HOME
-          sleep 2
-          adb shell am start -W -n com.buildtrack.app/.MainActivity >/dev/null
-          sleep 8
-          launch
-          adb logcat -d -s dev.expo.updates > "$RUNNER_TEMP/version.txt"
-          grep -Fqi '01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8' "$RUNNER_TEMP/version.txt"
-          echo "Expected production update observed"
-          adb shell am force-stop com.buildtrack.app
-          adb shell 'test ! -e /data/local/tmp/bt_fixture_marker'
-          adb emu avd snapshot save cleanLogin
-          adb emu avd snapshot list
           for i in 1 2; do
-            adb shell 'touch /data/local/tmp/bt_fixture_marker && test -e /data/local/tmp/bt_fixture_marker'
-            adb emu avd snapshot load cleanLogin
-            timeout 45 adb wait-for-device
+            echo "Clean installation trial $i, disposable emulator"
+            if [ "$i" = 2 ]; then
+              adb shell am force-stop com.buildtrack.app
+              adb uninstall com.buildtrack.app | grep -Fx Success
+              if adb shell pm list packages | tr -d '\r' | grep -Fx 'package:com.buildtrack.app'; then exit 1; fi
+              echo 'Package removed with all app data'
+              adb install buildtrack-release.apk
+              adb shell cmd locale set-app-locales com.buildtrack.app --user 0 --locales fr-FR
+            fi
+            adb logcat -c
+            launch || echo 'Bundled first launch not ready'
+            sleep 35
+            adb shell input keyevent KEYCODE_HOME
             sleep 3
-            adb shell 'test ! -e /data/local/tmp/bt_fixture_marker'
-            echo "Clean Android state confirmed by marker, restore $i"
-            adb shell input keyevent 82
+            adb shell am start -W -n com.buildtrack.app/.MainActivity >/dev/null
+            sleep 8
             launch
+            adb logcat -d -s dev.expo.updates > "$RUNNER_TEMP/version-$i.txt"
+            if ! grep -Fqi '01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8' "$RUNNER_TEMP/version-$i.txt"; then
+              sleep 15
+              launch
+              adb logcat -d -s dev.expo.updates > "$RUNNER_TEMP/version-$i.txt"
+              grep -Fqi '01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8' "$RUNNER_TEMP/version-$i.txt"
+            fi
+            echo "Expected production update observed on installation $i"
           done
           echo "Preflight only. No account login, plan reads or comparison measurements."
