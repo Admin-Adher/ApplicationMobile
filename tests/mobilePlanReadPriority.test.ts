@@ -4,7 +4,11 @@ import { syncPlansForOffline } from '../lib/planCache';
 
 const stubs = vi.hoisted(() => ({
   user: vi.fn(() => 'owner'),
-  resolve: vi.fn(async () => ({})),
+  // A successful batch supplies a URL for each scheduled transfer. An
+  // omitted URL is a failed authorization and must not reach downloadAsync.
+  resolve: vi.fn(async (refs:string[]) => Object.fromEntries(
+    refs.map(ref => [ref,'https://files.invalid/' + ref + '.pdf']),
+  )),
   download: vi.fn(async () => { throw Error('unavailable'); }),
 }));
 vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
@@ -26,6 +30,12 @@ afterEach(() => {
 });
 
 describe('Mobile preview and offline plan sync', () => {
+  it('does not turn a missing authorization into an individual transfer', async () => {
+    stubs.resolve.mockResolvedValueOnce({});
+    expect(await syncPlansForOffline(['a'])).toEqual({total:1,available:0,failed:1});
+    expect(stubs.download).not.toHaveBeenCalled();
+  });
+
   it('lets overlapping readers finish before the background batch can request links', async () => {
     vi.useFakeTimers();
     const first=startPlanRead(), last=startPlanRead();
