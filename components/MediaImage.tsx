@@ -74,7 +74,7 @@ export function MediaImage({
     }
 
     setResolvedUri(null);
-    void resolveMediaRefOrThrow(originalUri, { cacheDisk: true }).then(uri => {
+    void resolveMediaRefOrThrow(originalUri, { cacheDisk: true, needed: () => !cancelled }).then(uri => {
       if (cancelled) return;
       retryCountRef.current = 0;
       needsRecoveryRef.current = false;

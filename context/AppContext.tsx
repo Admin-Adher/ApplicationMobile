@@ -748,12 +748,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     void reloadChannelsRef.current?.();
   }, [queryClient]);
 
-  // When the authenticated user changes, force all queries to refetch.
-  // Without this, stale persisted data from a previous session can be
-  // displayed because refetchOnMount is false and staleTime is 5 min.
+  // Invalidate immediately on account changes. On native, the startup
+  // pass above already owns both the critical and deferred live reads.
+  const stagedLogin = useRef(needsServerFreshness);
+  stagedLogin.current = needsServerFreshness;
   useEffect(() => {
-    if (authH.user?.id) {
-      queryClient.invalidateQueries();
+    if (!authH.user?.id) return;
+    if (Platform.OS !== 'web' && stagedLogin.current) {
+      void queryClient.invalidateQueries({ refetchType: 'none' });
+    } else {
+      void queryClient.invalidateQueries();
     }
   }, [authH.user?.id, queryClient]);
 

@@ -159,3 +159,31 @@ describe('private media resolution performance and isolation', () => {
     await rejection;
   });
 });
+
+it('isolates the selected plan from blocked and unmounted thumbnail reads', async () => {
+  let release!: () => void;
+  const stall = new Promise<void>(resolve => { release = resolve; });
+  const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
+    const { refs } = JSON.parse(String(init?.body)) as {refs: string[]};
+    if (refs.includes(REF_A)) await stall;
+    return response(200, refs.map(asset));
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const background = resolveMediaRefOrThrow(REF_A, {cacheDisk: true});
+  await vi.advanceTimersByTimeAsync(20);
+  let mounted = true;
+  const hidden = expect(resolveMediaRefOrThrow(REF_B, {
+    cacheDisk: true, needed: () => mounted,
+  })).rejects.toMatchObject({name:'AbortError'});
+  await vi.advanceTimersByTimeAsync(40);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  mounted = false;
+  const current = resolveMediaRefOrThrow(REF_B, {cacheDisk: false});
+  await vi.advanceTimersByTimeAsync(20);
+  await expect(current).resolves.toBe('https://signed.example/bbbb');
+  release();
+  await vi.advanceTimersByTimeAsync(20);
+  await Promise.all([background, hidden]);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  clearMediaUrlCache();
+});
