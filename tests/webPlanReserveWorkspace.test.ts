@@ -214,7 +214,11 @@ describe('BuildTrack web plan and reserve workspaces', () => {
     const mediaHook = read('vercel-app/app/web/plan-reserve-workspace/usePrivateMedia.ts');
 
     expect(page).toContain('const selectedPlanMediaSource = planWorkspace.shouldLoadDetailMedia');
-    expect(page).toContain("usePrivateMediaAccess(selectedPlanMediaSource, { priority: 'critical' })");
+    expect(page).toContain("usePrivateMediaAccess(selectedPlanMediaSource, { priority: 'critical', planId: selectedPlan?.id })");
+    const pending = page.split("selectedPlanMedia.status === 'resolving' ? (")[1].split("selectedPlanMedia.status === 'error'")[0];
+    expect(pending).toContain('projectId={getChantierId(selectedPlan)}');
+    expect(pending).toContain('choice: selectedPlan.id, page: 1');
+    expect(pending).not.toContain('selectedPlan.uri');
     expect(page).toContain('const selectedPlanResolvedUri = selectedPlanMedia.url');
     expect(page).toContain('uri={selectedPlanResolvedUri}');
     expect(mediaHook).toContain("requestPrivateMedia(ref, { priority })");
