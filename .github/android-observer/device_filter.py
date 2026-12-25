@@ -23,30 +23,51 @@ def install(driver):
             if not screen(ui): return None
             row=driver.pick_match(s,second)(ui)
             return row if row and row.box[3]-row.box[1]>=12*d.scale else None
-        row=ready(ui)
-        if not row and d.fast and any(n.kind=='android.widget.EditText' and n.istext(field) for n in ui.nodes):
+        def stable():
+            end=time.monotonic()+1.3
+            last=None
+            while time.monotonic()<end:
+                u=d.ui()
+                n=ready(u)
+                if n and last==n.box: return n
+                last=n.box if n else None
+                time.sleep(.09)
+            return None
+        if ready(ui):
+            n=stable()
+            if n: return n
+        candidates=[n for n in ui.nodes if n.kind=='android.widget.EditText']
+        if not (d.fast and len(candidates)==1 and candidates[0].istext(field)):
+            return original(d,s,second)
+        def change(value):
             previous=logging.root.manager.disable
             logging.disable(logging.CRITICAL)
             try:
                 with open(os.devnull,'w') as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-                    box=d.fast(packageName=driver.PKG,className='android.widget.EditText',description=field)
-                    if box.count==1:
-                        box.set_text(s.label if second else s.name,timeout=1)
-                        time.sleep(.24)
-                        d.hide_keyboard()
+                    box=d.fast(packageName=driver.PKG,className='android.widget.EditText')
+                    if box.count!=1: return False
+                    box.set_text(value,timeout=2)
+                    time.sleep(.45)
+                    d.hide_keyboard()
+                    return box.get_text(timeout=2)==value
             except Exception:
-                # The original implementation can still scroll a picker when
-                # query input is unavailable through accessibility.
-                pass
+                return False
             finally:
                 logging.disable(previous)
-            ui,_=driver.soon(d,screen,'picker_lost')
-            row=ready(ui)
-        if row:
-            time.sleep(.105)
-            again=ready(d.ui())
-            if again and again.box==row.box: return again
-        if row: return original(d,s,second)
-        raise driver.Stop('search_no_exact_b' if second else 'search_no_exact_a')
+        query=(s.label if second else s.name).split(' ')[-1]
+        if len(query)<3: query=max((s.label if second else s.name).split(),key=len)
+        if change(query):
+            n=stable()
+            if n: return n
+            try:
+                return original(d,s,second)
+            except driver.Stop as ex:
+                if str(ex) not in ('missing_b_row','missing_a_row','list_unavailable','list_small'): raise
+        # The same title can occur in multiple buildings. Keep full label matching
+        # for both the filtered rows and the normal whole-site traversal.
+        driver.soon(d,screen,'picker_lost')
+        change('')
+        ui,_=driver.soon(d,screen,'picker_lost')
+        return original(d,s,second)
     driver.find_row=accelerated
     driver._selector_filter_installed=True

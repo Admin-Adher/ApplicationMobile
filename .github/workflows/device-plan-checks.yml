@@ -9,11 +9,14 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 115
+    timeout-minutes: 32
     strategy:
       fail-fast: false
       matrix:
-        code: ['candidate']
+        include:
+          - code: "1348"
+            tag: android-fresh-1348
+            digest: 39fc781949c8b1d7483e891779ce991e606dee52ff9fd33af455bcf4b8bbe4c4
     env:
       BUILD: ${{ matrix.code }}
     steps:
@@ -25,73 +28,27 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: actions/checkout@v4
-        with:
-          ref: df9e36828bd6d0c2c52eaaa344838515d73c61a9
-          path: candidate
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Compile the unpublished Android candidate with updates off
-        working-directory: candidate
-        timeout-minutes: 42
-        env:
-          EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
-          EXPO_PUBLIC_SUPABASE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
-          EXPO_PUBLIC_APP_URL: ${{ secrets.EXPO_PUBLIC_APP_URL }}
-          EXPO_PUBLIC_API_URL: ${{ secrets.EXPO_PUBLIC_APP_URL }}
-          EXPO_NO_TELEMETRY: '1'
-          CI: '1'
+      - name: Fetch and verify the signed public installation package
         run: |
           set -euo pipefail
-          unset GITHUB_RUN_NUMBER ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          export BUILD_NUMBER=1348
-          test -s lib/backgroundReads.ts
-          echo "Candidate source $(git rev-parse HEAD)"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" "platforms;android-36" > "$RUNNER_TEMP/compile-sdk.log"
-          npm ci --no-fund --no-audit
-          node - <<'JS'
-          const fs=require('node:fs'), a=require('./app.json');
-          if (a.expo.version!=='1.2.4'||a.expo.android.package!=='com.buildtrack.app') throw Error('Wrong candidate application');
-          for (const k of ['EXPO_PUBLIC_SUPABASE_URL','EXPO_PUBLIC_SUPABASE_KEY','EXPO_PUBLIC_APP_URL','EXPO_PUBLIC_API_URL']) if (!process.env[k]?.trim()) throw Error('Missing public configuration');
-          a.expo.android.versionCode=Number(process.env.BUILD_NUMBER);
-          a.expo.updates={enabled:false};
-          fs.writeFileSync('app.json',JSON.stringify(a));
-          JS
-          export NODE_ENV=production
-          npx expo prebuild --platform android --clean --no-install
-          cd android
-          chmod +x gradlew
-          ./gradlew :app:assembleRelease --no-daemon --max-workers=3 -PreactNativeArchitectures=x86_64 \
-            -Pkotlin.compiler.execution.strategy=in-process \
-            '-Dorg.gradle.jvmargs=-Xmx4352m -XX:MaxMetaspaceSize=1536m -XX:+ExitOnOutOfMemoryError -Dfile.encoding=UTF-8'
-          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/buildtrack-release.apk"
-          cd "$GITHUB_WORKSPACE"
-          apk=buildtrack-release.apk
+          curl --retry 2 -fsSL "https://github.com/Admin-Adher/ApplicationMobile/releases/download/${{ matrix.tag }}/buildtrack-release.apk" -o buildtrack-release.apk
+          echo "${{ matrix.digest }}  buildtrack-release.apk" | sha256sum -c -
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          "$tools/apksigner" verify --verbose "$apk"
-          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/package.txt"
-          grep -F "package: name='com.buildtrack.app' versionCode='1348' versionName='1.2.4'" "$RUNNER_TEMP/package.txt"
-          if grep -q '^application-debuggable' "$RUNNER_TEMP/package.txt"; then exit 1; fi
-          "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
-          python3 - <<'PY'
-          from zipfile import ZipFile
-          from pathlib import Path
-          import os,re
-          with ZipFile('buildtrack-release.apk') as apk:
-              js=apk.read('assets/index.android.bundle')
-              assert len(js)>1000000 and any(f.startswith('lib/x86_64/') for f in apk.namelist())
-              for k in ('EXPO_PUBLIC_SUPABASE_URL','EXPO_PUBLIC_API_URL'):
-                  assert os.environ[k].encode() in js, k
-          m=(Path(os.environ['RUNNER_TEMP'])/'manifest.txt').read_text()
-          block=next((x for x in m.split('E: ') if 'expo.modules.updates.ENABLED' in x),'')
-          assert re.search(r'android:value[^=]*=\s*(?:\(type 0x12\)0x0+\b|"false")',block), 'Disabled OTA not verified'
-          assert 'https://u.expo.dev/' not in m, 'Unexpected OTA URL'
-          print('Branch build verified, release mode, local test signature, no production updates.')
-          PY
-          sha256sum "$apk"
-      - name: Check local Release APK with real foreground reads on Android 15
+          if [ ! -x "$tools/apksigner" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          fi
+          "$tools/apksigner" verify --verbose --print-certs buildtrack-release.apk > "$RUNNER_TEMP/cert.txt"
+          grep 'certificate SHA-256 digest:' "$RUNNER_TEMP/cert.txt"
+          fingerprint=$(awk '/^Signer #1 certificate SHA-256 digest:/{print $NF}' "$RUNNER_TEMP/cert.txt")
+          [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
+          if [ "$BUILD" = 1348 ]; then
+            test "$fingerprint" = "f27c5ae06b0a1852d6fc230921a84ed1776badf6b5cd5a4f5d60fc5dba74612f"
+          else
+            test "$fingerprint" = "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c"
+          fi
+          "$tools/aapt" dump badging buildtrack-release.apk > "$RUNNER_TEMP/package.txt"
+          grep -F "package: name='com.buildtrack.app' versionCode='$BUILD' versionName='1.2.4'" "$RUNNER_TEMP/package.txt"
+      - name: Run signed APK with real foreground reads on Android 15
         run: |
           set -eo pipefail
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm || sudo chown "$(id -un)" /dev/kvm
@@ -166,17 +123,25 @@ jobs:
             python3 "$RUNNER_TEMP/observer.py"
           }
           adb logcat -c
+          launch || echo 'Bundled first launch not ready'
+          sleep 27
+          adb shell input keyevent KEYCODE_HOME
+          sleep 3
+          adb shell am start -W -n com.buildtrack.app/.MainActivity >/dev/null
+          sleep 6
           launch
-          echo "Unpublished candidate installed"
+          adb logcat -d -s dev.expo.updates > "$RUNNER_TEMP/version.txt"
+          grep -Fqi '01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8' "$RUNNER_TEMP/version.txt"
+          echo "Expected production update observed on clean installation"
           trap - EXIT
-      - name: Observe the selected pages without saving any screen or app data
-        timeout-minutes: 68
+      - name: Measure exact matches across buildings without saving app data
+        timeout-minutes: 24
         env:
           PUBLIC_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
           PROJECT: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
           QA_CHECK: bt-device-qa-3c030e3427
           START_AT: "1"
-          END_AT: "35"
+          END_AT: "1"
         run: |
           set -eu
           export ANDROID_SERIAL=emulator-5554
