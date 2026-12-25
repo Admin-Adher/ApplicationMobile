@@ -12,7 +12,7 @@ import { initialReviews, type InitialReviews } from './plan-initial-reviews';
 import type { MemoryRequest } from './plan-intelligence';
 import type { PlanPinLayer } from './planPinView';
 
-type Progress = {owner:string; comparison?: true; show?: (image:string,count:number,layer:PlanPinLayer)=>void;
+type Progress = {owner:string; viewingLocal?: true; comparison?: true; show?: (image:string,count:number,layer:PlanPinLayer)=>void;
   onCount?: (assetId:string, count:number, reviews?:unknown)=>void; networkTrial?: true; expectedAssetId?: string };
 export type ReaderPage = {planId:string; page:number; assetId:string; initial?:InitialReviews};
 export type Prepare<H = Record<string, string>> = (input: Input, headers: H, signal?: AbortSignal, onLayer?: (layer: PlanPinLayer) => void,
@@ -60,7 +60,7 @@ export async function fetchCopilotJson(url: string, init: RequestInit) {
 
 // Only for the idempotent first-page metadata request. Never replay a
 // question, an edit, a rejected session, or an already long server read.
-export async function fetchPreparedSheet(url: string, init: RequestInit) {
+export async function fetchPreparedSheet(url: string, init: RequestInit, viewingLocal = false) {
   const parent = init.signal;
   if (parent?.aborted) throw Error('NETWORK');
   const controller = new AbortController();
@@ -69,7 +69,9 @@ export async function fetchPreparedSheet(url: string, init: RequestInit) {
   parent?.addEventListener('abort',cancel);
   const started = Date.now();
   try {
-    return await bounded(controller, 20_000, async () => {
+    // A user working in the local viewer can accept a delayed response
+    // without restarting the same server read. Switching sheets aborts it.
+    return await bounded(controller, viewingLocal ? 60_000 : 20_000, async () => {
       const read = () => fetchCopilotJson(url, { ...init, signal });
       try { return await read(); }
       catch (reason) {
@@ -107,7 +109,7 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
   planId: string; page: number;
 }, controller: AbortController, source?: Prepare | { readonly current: PlanReader | null }, onCatalog?: (catalog?:Catalog)=>void,
   onRaster?: Progress['show'], networkTrial?: { assetId: string; pageCount: number },
-  onPage?: (page: ReaderPage)=>void, mode?: 'comparison') {
+  onPage?: (page: ReaderPage)=>void, mode?: 'comparison' | 'viewingLocal') {
   if (!source) throw new Error('UNAVAILABLE');
   const { projectId, planId, page, lang } = input;
   const { signal } = controller;
@@ -135,6 +137,7 @@ export async function previewPlanPage(userId: string, input: Pick<Input, 'projec
         let reported: ReaderPage | undefined;
         const part = await begin({ task: 'plan', projectId, planId, page, lang }, load, signal, value => { layer = value; }, onCatalog, {
           owner:userId,
+          ...(mode==='viewingLocal' && page===1 && !networkTrial ? {viewingLocal:true as const} : {}),
           ...(mode==='comparison' && !networkTrial && !onCatalog ? {comparison:true as const} : {}),
           // A valid count allows a parallel read of saved reviews. It is
           // never a preview, a signal to enable actions or a cache entry.

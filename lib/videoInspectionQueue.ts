@@ -67,15 +67,17 @@ export function setInspectionSession(owner: string, connected: boolean) {
   online = connected;
 }
 
-export async function inspectionApi<T>(owner: string, body: Record<string, unknown>, retry = true): Promise<T> {
+export async function inspectionApi<T>(owner: string, body: Record<string, unknown>, retry = true, listSignal?:AbortSignal): Promise<T> {
   // Keep the entire review operation (including a token refresh) inside the
   // page's deadline. A timed-out read must not occupy the next manual retry.
   const budget = body.action === 'get' ? 30_000
     : ['save', 'commit', 'frame', 'analyze'].includes(String(body.action)) ? 90_000 : Infinity;
-  return requestInspection<T>(owner, body, retry, Date.now() + budget);
+  return requestInspection<T>(owner, body, retry, Date.now() + budget, body.action==='list' ? listSignal : undefined);
 }
 
-async function requestInspection<T>(owner: string, body: Record<string, unknown>, retry: boolean, deadline: number): Promise<T> {
+async function requestInspection<T>(owner: string, body: Record<string, unknown>, retry: boolean, deadline: number, listSignal?:AbortSignal): Promise<T> {
+  const checkList = () => { if(listSignal?.aborted) throw new InspectionError(0,{}); };
+  checkList();
   function remaining(limit: number) {
     const ms = Math.min(limit, deadline - Date.now());
     if (ms <= 0) throw new InspectionError(0, { code: 'TIMEOUT' });
@@ -89,6 +91,7 @@ async function requestInspection<T>(owner: string, body: Record<string, unknown>
   let session = await bounded(getSupabaseAuthenticatedSession({ forceRefresh: !retry }), sessionBudget);
   // A concurrent token rotation can invalidate the first lookup. Re-read the
   // current session once, without another forced refresh or an anonymous request.
+  checkList();
   if (!session && retry && current()) {
     const secondBudget = remaining(20_000);
     session = await bounded(getSupabaseAuthenticatedSession({ forceRefresh: false }), secondBudget);
@@ -108,9 +111,14 @@ async function requestInspection<T>(owner: string, body: Record<string, unknown>
     return { response, data };
   };
   const timeout = remaining(['list','start','complete'].includes(String(body.action)) ? 35_000 : 100_000);
-  const { response, data } = await bounded(request(), timeout, () => controller.abort());
+  checkList();
+  const cancel = () => controller.abort();
+  listSignal?.addEventListener('abort',cancel);
+  const { response, data } = await bounded(request(), timeout, cancel)
+    .finally(()=>listSignal?.removeEventListener('abort',cancel));
+  checkList();
   if (!current()) throw new InspectionError(401, {});
-  if (response.status === 401 && retry) return requestInspection<T>(owner, body, false, deadline);
+  if (response.status === 401 && retry) return requestInspection<T>(owner, body, false, deadline, listSignal);
   if (!response.ok || !data) throw new InspectionError(response.status, data ?? {});
   return data as T;
 }

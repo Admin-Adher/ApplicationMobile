@@ -42,6 +42,7 @@ export async function POST(req:NextRequest) {
       throw new InspectionError(gate.status,'CLIENT','Mise à jour de BuildTrack requise.');
     }
     const body=await payload(req);
+    if(body.action==='list' && req.signal.aborted) return new NextResponse(null,{status:499,headers});
     const frame=body.action==='frame';
     const rate=checkRateLimit('inspection:'+(frame?'images:':'requests:')+auth.authority.userId,frame?60:180,60_000);
     if(!rate.allowed) throw new InspectionError(429,'RATE','Réessayez dans un instant.');
@@ -56,7 +57,7 @@ export async function POST(req:NextRequest) {
           }))));
         if(batch.some(r=>r.status==='rejected' || !r.value.ok)) console.warn('[inspection] Notification non distribuée.');
       }
-    });
+    },req.signal);
     return NextResponse.json(result,{headers});
   } catch(error) {
     const err=error instanceof InspectionError ? error :

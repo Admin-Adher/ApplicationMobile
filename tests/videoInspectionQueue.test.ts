@@ -188,6 +188,29 @@ describe('Offline inspection transfer queue', () => {
     assert.ok(files.has(a.path + 'video'));
   });
 
+  it('stops the old plan list before sending or while downloading, without reauthorizing it', async () => {
+    const before = new AbortController();
+    const during = new AbortController();
+    let sent = 0;
+    vi.stubGlobal('fetch', async (_url:string, init:{signal:AbortSignal}) => {
+      sent++;
+      return new Promise<Response>((_, reject) => {
+        init.signal.addEventListener('abort',()=>reject(Error('abandoned plan')));
+      });
+    });
+    const body = {action:'list',planId:'villa'};
+    const skipped = assert.rejects(inspectionApi(owner,body,true,before.signal));
+    before.abort();
+    await skipped;
+    assert.equal(sent,0);
+    const interrupted = assert.rejects(inspectionApi(owner,body,true,during.signal),/abandoned plan/);
+    await vi.advanceTimersByTimeAsync(1);
+    assert.equal(sent,1);
+    during.abort();
+    await interrupted;
+    assert.equal(sent,1);
+  });
+
   it('accepts a slow list response and releases an unresponsive list at 35 seconds', async () => {
     beforeList = () => new Promise<void>(done => setTimeout(done, 21_000));
     const first = inspectionApi(owner, { action: 'list', planId: 'villa' });

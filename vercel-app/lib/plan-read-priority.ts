@@ -30,7 +30,13 @@ export function pendingForegroundRead() { return idle; }
 // requests. Joining the existing foreground burst keeps its 8 s ceiling.
 // Only scheduling state is shared, never a document or its authorization.
 let displayed = 0;
+// A hidden empty video catalog has no consumer while the modal covers
+// the workspace. Lifetime is independent of the bounded sync pause.
+let readers = 0;
+const onDismiss = new Set<() => void>();
 export function beginReaderTurn() {
+  readers++;
+  let closed = false;
   let settled = false;
   let visible = false;
   let release!: () => void;
@@ -43,7 +49,7 @@ export function beginReaderTurn() {
   let timer = setTimeout(expire, 8_000);
   return {
     ready() {
-      if (visible) return;
+      if (visible || closed) return;
       visible = true;
       displayed++;
       if (settled) return;
@@ -51,7 +57,10 @@ export function beginReaderTurn() {
       timer = setTimeout(expire, 2_500);
     },
     close() {
+      if (closed) return;
+      closed = true;
       if (visible) { displayed--; visible = false; }
+      if (--readers === 0) for (const resume of [...onDismiss]) resume();
       expire();
     },
   };
@@ -88,6 +97,17 @@ export async function yieldWorkspacePage(spent: number, signal?: AbortSignal) {
 export async function waitForInspectionCatalog(signal: AbortSignal, hasLocal: boolean) {
   if (signal.aborted || hasLocal) return;
   await pause(signal, 600);
+  while (readers && !signal.aborted) {
+    await new Promise<void>(resolve => {
+      const wake = () => {
+        signal.removeEventListener('abort',wake);
+        onDismiss.delete(wake);
+        resolve();
+      };
+      onDismiss.add(wake);
+      signal.addEventListener('abort',wake,{once:true});
+    });
+  }
   const wait = pendingForegroundRead();
   if (!signal.aborted && wait) await pause(signal, 8_000, wait);
 }

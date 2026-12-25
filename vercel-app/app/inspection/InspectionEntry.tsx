@@ -39,7 +39,7 @@ export default function InspectionEntry(props:Props) {
       if(initial.aborted) return;
     }
     try {
-      const res:Catalog=await call({action:'list',planId});
+      const res:Catalog=await call({action:'list',planId},initial);
       if(!initial?.aborted) setCatalog(res);
     } catch { if(!initial?.aborted) setMessage(c[16]); }
   },[owner,planId,call,c]);

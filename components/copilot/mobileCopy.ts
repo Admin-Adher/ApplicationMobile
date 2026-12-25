@@ -142,7 +142,10 @@ export function mobileCopy(lang: Lang) {
     plan: {
       analyzing: t('Lecture des cloisons en cours…', 'Reading partitions…', 'Leyendo los tabiques…'),
       current: t('Aperçu du plan ouvert. Synchronisation en cours…', 'Showing the open plan. Syncing…', 'Vista del plano abierto. Sincronizando…'),
-      slow: t('Le serveur met du temps à répondre. Vous pouvez continuer à consulter cet aperçu.', 'The server is taking longer. You can keep viewing this preview.', 'El servidor tarda en responder. Puede seguir viendo la vista previa.'),
+      slow: t('Synchronisation en cours. Vous pouvez parcourir le plan et préparer votre question.', 'Syncing. You can explore the drawing and draft your question.', 'Sincronizando. Puede consultar el plano y preparar su pregunta.'),
+      localPins: t('Réserves de cet aperçu', 'Issues in this preview', 'Incidencias de esta vista previa'),
+      stopRead: t('Arrêter le chargement', 'Stop loading', 'Detener la carga'),
+      stopped: t('Chargement arrêté.', 'Loading stopped.', 'Carga detenida.'),
       syncFailed: t('Aperçu local conservé.', 'Local preview retained.', 'Se conserva la vista previa local.'),
       reconnect: t('Hors connexion. La lecture reprendra automatiquement au retour du réseau.', 'Offline. Reading will resume when you reconnect.', 'Sin conexión. La lectura continuará al recuperar la conexión.'),
       waiting: t('Le serveur met du temps à répondre. Chargement du plan en cours…', 'The server is taking longer. Still loading the plan…', 'El servidor tarda en responder. El plano sigue cargando…'),

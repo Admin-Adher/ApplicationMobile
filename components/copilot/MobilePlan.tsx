@@ -8,7 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { C } from '../../constants/colors';
 import type { Catalog, Choice, Lang, PlanPin, Result, Source } from '../../lib/copilot/contracts';
-import { pinsForPage, pinLabels } from '../../lib/copilot/planPinView';
+import { pinsForPage, pinLabels, previewSummary } from '../../lib/copilot/planPinView';
 import type { Form } from '../../lib/copilot/mobileModel';
 import { callCopilot, previewPlanPage, type ReaderPage } from '../../lib/copilot/mobileService';
 import DictationTextInput from '../DictationTextInput';
@@ -108,6 +108,7 @@ export function MobilePlan(props: Props) {
   const [early, setEarly] = useState<ReaderPage>();
   const [local, setLocal] = useState<PlanPinLayer & {image:string;page?:number}>();
   const [slow, setSlow] = useState(false);
+  const stopRead = useRef<(() => void) | null>(null);
   const localSource = useRef(props.currentPage);
   const onCatalog = useRef(props.onCatalog);
   localSource.current = props.currentPage;
@@ -189,12 +190,22 @@ export function MobilePlan(props: Props) {
     setRendered(undefined);
     setSlow(false);
     const shot = page === 1 ? localSource.current?.() : undefined;
-    setLocal(shot?.image.startsWith('data:image/jpeg;base64,/9j/') ? shot : undefined);
+    const attached = !!shot?.image.startsWith('data:image/jpeg;base64,/9j/');
+    setLocal(attached ? shot : undefined);
     if (waitingForNetwork) {
       setReadError(copy.offline);
       return () => { live = false; active.current = false; controller.abort(); };
     }
     const delay = setTimeout(() => { if (live) setSlow(true); }, 4000);
+    let readStopped = false;
+    stopRead.current = () => {
+      if (!live || controller.signal.aborted) return;
+      clearTimeout(delay);
+      readStopped = true;
+      controller.abort();
+      setReadError(copy.plan.stopped);
+      setEarly(undefined);
+    };
     const receive = onCatalog.current;
     previewPlanPage(owner, { projectId, planId, page, lang }, controller, reader,
       receive ? value => { if (live && !controller.signal.aborted) receive(value); } : undefined,
@@ -203,6 +214,7 @@ export function MobilePlan(props: Props) {
         setCount(total);
         setLocal({...pins,image,page});
       }, undefined, target => { if (live && !controller.signal.aborted) setEarly(target); },
+      attached ? 'viewingLocal' : undefined,
     ).then(data => {
       clearTimeout(delay);
       if (live && !controller.signal.aborted) {
@@ -213,13 +225,14 @@ export function MobilePlan(props: Props) {
       }
     }, reason => {
       clearTimeout(delay);
-      if (!live) return;
+      if (!live || readStopped) return;
       const code = reason instanceof Error ? reason.message : 'NETWORK';
       if (code === 'SESSION' || code === 'FORBIDDEN') denied.current(code);
       else setReadError(Object.prototype.hasOwnProperty.call(copy.errors, code) ? copy.errors[code] : copy.errors.INPUT);
     });
     return () => {
       active.current = false;
+      stopRead.current = null;
       clearTimeout(delay);
       live = false;
       controller.abort();
@@ -372,6 +385,18 @@ export function MobilePlan(props: Props) {
           {!!fallback && <Text accessibilityLiveRegion="polite" style={readError ? s.warning : s.sub}>
             {readError ? (online ? copy.plan.syncFailed + ' ' + readError : copy.plan.reconnect) : fallback.page ? copy.plan.analyzing : slow ? copy.plan.slow : copy.plan.current}
           </Text>}
+          {fallback && !hidden && layer.items.length > 0 && <TouchableOpacity
+            accessibilityRole="button" disabled={locked} style={[p.row, p.prompt]}
+            onPress={() => { Keyboard.dismiss(); setChoosingPin(true); }}>
+            <Ionicons name="location-outline" color={C.primary} size={20} />
+            <View style={s.grow}>
+              <Text style={s.strong}>{copy.plan.localPins}</Text>
+              <Text style={s.sub}>{previewSummary(layer.items,lang)}{layer.partial ? ' · '+pins.partial : ''}</Text>
+            </View>
+            <Ionicons name="chevron-forward" color={C.primary} size={18} />
+          </TouchableOpacity>}
+          {fallback && slow && !readError && !fallback.page &&
+            <Action title={copy.plan.stopRead} onPress={() => stopRead.current?.()} icon="close" />}
           {fallback && !!readError && <Action title={copy.retry} onPress={retryRead} icon="reload" disabled={!online} />}
           {!!preview && !readError && !!unavailable && <Text style={s.warning}>{unavailable}</Text>}
           {!!preview && !readError && props.retryCatalog && <Action title={copy.retry} onPress={props.retryCatalog} icon="reload" />}

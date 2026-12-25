@@ -55,11 +55,13 @@ export function useInspections(owner: string, planId: string, visible: boolean) 
 
   const catalog = useMemo(() => {
     let retryAt = 0;
-    return createInspectionReload(async current => {
+    let pending:AbortController|undefined;
+    const loader=createInspectionReload(async current => {
       if (!isOnline || !owner || !planId || Date.now() < retryAt) return;
       try {
         if (!inspectionOrigin()) throw new InspectionError(503, {});
-        const data = await inspectionApi<Catalog>(owner, { action: 'list', planId });
+        pending=new AbortController();
+        const data = await inspectionApi<Catalog>(owner, { action: 'list', planId },true,pending.signal);
         if (!current()) return;
         if (!Array.isArray(data.inspections) || typeof data.enabled !== 'boolean') throw new InspectionError(503, {});
         const access = { enabled: data.enabled, aiAvailable: data.enabled && data.aiAvailable === true };
@@ -81,8 +83,13 @@ export function useInspections(owner: string, planId: string, visible: boolean) 
           return { key, enabled: false, aiAvailable: false, remote: [], expires: 0, issue };
         });
         if (denied) void AsyncStorage.removeItem(key).catch(() => {});
-      }
+      } finally { if(current()) pending=undefined; }
     });
+    return {run:loader.run, cancel() {
+      loader.cancel();
+      pending?.abort();
+      pending=undefined;
+    }};
   }, [owner, planId, key, isOnline]);
 
   useEffect(() => {

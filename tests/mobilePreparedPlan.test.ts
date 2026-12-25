@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { previewPlanPage, type PlanReader } from '../lib/copilot/mobileService';
+import { pinsForPage, previewSummary } from '../lib/copilot/planPinView';
 import { recentPages } from '../lib/copilot/plan-page-cache';
 
 // Exercise the real imperative reader. A non-null job would mount a WebView.
@@ -47,9 +48,9 @@ function file(version=1) {
 function start() {
   const ref:Ref={current:null};
   mount({},ref);
-  return (controller=new AbortController(),page=1,trial=false,comparison=false)=>
+  return (controller=new AbortController(),page=1,trial=false,comparison=false,local=false)=>
     previewPlanPage('owner',{...scope,page},controller,ref,undefined,undefined,
-      trial ? {assetId:'asset',pageCount:2} : undefined,vi.fn(),comparison?'comparison':undefined);
+      trial ? {assetId:'asset',pageCount:2} : undefined,vi.fn(),comparison?'comparison':local?'viewingLocal':undefined);
 }
 describe('Prepared mobile sheet',()=>{
   it('opens the exact page without mounting a renderer and always gets current pins, reviews and access',async()=>{
@@ -164,6 +165,40 @@ describe('Recovering a first-page transfer',()=>{
     await result;
     expect(post).toHaveBeenCalledTimes(2);
   });
+  it('counts only visible pins from the current sheet, without guessing unknown states',()=>{
+    const pin=file().planPins[0];
+    const layer=pinsForPage({planPins:[pin,{...pin,number:2,status:'closed'},
+      {...pin,number:3,status:'open'},{...pin,number:4,page:2},{...pin,number:5,status:'toString'},
+      {...pin,number:6,x:-1}]},1,2);
+    expect(previewSummary(layer.items,'fr')).toBe('Ouverte (2) · Clôturée (1)');
+  });
+
+  it('accepts a delayed authorized sheet once, while a mounted preview remains interactive',async()=>{
+    vi.useFakeTimers();
+    const post=vi.fn().mockImplementationOnce(()=>new Promise(resolve=>setTimeout(()=>resolve(Response.json(file(3))),39100)));
+    vi.stubGlobal('fetch',post);
+    const pending=start()(new AbortController(),1,false,false,true);
+    await vi.advanceTimersByTimeAsync(39100);
+    expect((await pending).layer.planPins?.[0].number).toBe(3);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['stop','refuse','timeout','no-image'])('respects %s while waiting for the opening',async mode=>{
+    vi.useFakeTimers();
+    const post=vi.fn().mockImplementationOnce(()=>new Promise(resolve=>{
+      if(mode==='refuse') setTimeout(()=>resolve(new Response(null,{status:403})),26000);
+    }));
+    vi.stubGlobal('fetch',post);
+    const stop=new AbortController();
+    const result=expect(start()(stop,1,false,false,mode!=='no-image')).rejects
+      .toThrow(mode==='stop'?'NETWORK':mode==='refuse'?'FORBIDDEN':'TIMEOUT');
+    await vi.advanceTimersByTimeAsync(mode==='no-image'?20000:26000);
+    if(mode==='stop') stop.abort();
+    if(mode==='timeout') await vi.advanceTimersByTimeAsync(34000);
+    await result;
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
   it('does not mask the comparison timeout as a change of selection',async()=>{
     vi.useFakeTimers();
     const post=vi.fn().mockImplementationOnce(()=>new Promise(()=>{})).mockResolvedValueOnce(Response.json(file()));
