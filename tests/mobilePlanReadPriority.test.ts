@@ -88,6 +88,21 @@ describe('Mobile preview and offline plan sync', () => {
   });
 });
 
+it('does not spend the real transfer budget in the comparison picker', async () => {
+  vi.useFakeTimers();
+  const close=beginPlanChoice();
+  const waiting=pendingPlanRead();
+  await vi.advanceTimersByTimeAsync(1700);
+  const a=startPlanRead();
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(pendingPlanRead()).toBe(waiting);
+  const b=startPlanRead();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(pendingPlanRead()).toBeUndefined();
+  b();a();close();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('reserves a bounded comparison handoff and leaves the real read in charge', async () => {
   vi.useFakeTimers();
   const cancel = beginPlanChoice();

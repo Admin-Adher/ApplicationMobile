@@ -2,6 +2,7 @@
 // a manual download, an upload, or an active viewer's fallback download.
 type ReadWindow = {
   readers:number;
+  startTransfer:()=>void;
   done:Promise<void>;
   release:()=>void;
 };
@@ -12,19 +13,34 @@ export function pendingPlanRead():Promise<void> | undefined {
 }
 
 export function startPlanRead() {
+  return reserve(true);
+}
+
+function reserve(transfer:boolean) {
   if (!current) {
     let finish!:()=>void;
     const done = new Promise<void>(resolve => { finish=resolve; });
-    const window:ReadWindow = {readers:0,done,release:()=>{
+    let timer: ReturnType<typeof setTimeout>;
+    let started = false;
+    // The first actual transfer has its own five seconds. A second read
+    // in the same group cannot keep resetting the deadline.
+    const window:ReadWindow = {readers:0,done,startTransfer:()=>{
+      if (started) return;
+      clearTimeout(timer);
+      timer=setTimeout(window.release,5000);
+      started=true;
+    },release:()=>{
       if (current !== window) return;
       clearTimeout(timer);
       current=undefined;
       finish();
     }};
-    const timer=setTimeout(window.release,5000);
+    // Hard limit when two pickers overlap and neither ever starts a read.
+    timer=setTimeout(window.release,1800);
     current=window;
   }
   const group=current;
+  if (transfer) group.startTransfer();
   group.readers++;
   let ended=false;
   return () => {
@@ -53,10 +69,10 @@ export function planBackgroundRefresh(run: () => void) {
   return { request, cancel };
 }
 
-// A short handoff from the picker to the second drawing. It shares the
-// existing ceiling with real reads and never starts a download itself.
+// A short handoff from the picker to the second drawing. Selection time
+// never consumes the actual transfer window or starts a download itself.
 export function beginPlanChoice() {
-  const end = startPlanRead();
+  const end = reserve(false);
   const timer = setTimeout(end, 1800);
   return () => { clearTimeout(timer); end(); };
 }

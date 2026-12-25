@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, AppStateStatus, InteractionManager, Platform } from 'react-native';
-import { useIsFetching, useQueryClient } from '@tanstack/react-query';
+import { useIsFetching, useQueryClient, type QueryFilters } from '@tanstack/react-query';
 import {
   Reserve, Company, Task, Document, Photo, Message, Channel, Profile, ChannelMemberIdentity,
   Comment, ReserveStatus, Chantier, SitePlan, Visite, Lot, Opr,
@@ -16,7 +16,7 @@ import { clearPersistedRqCache } from '@/lib/queryPersister';
 import { C } from '@/constants/colors';
 import { genId, nowTimestampFR } from '@/lib/utils';
 import { queryKeys } from '@/lib/queryKeys';
-import { pendingPlanRead } from '@/lib/planReadPriority';
+import { backgroundRead, refreshInBackground } from '@/lib/backgroundReads';
 import { readCache } from '@/lib/offlineCache';
 
 import { useChantiers } from '@/hooks/queries/useChantiers';
@@ -372,23 +372,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setServerRefreshInProgress(false);
 
       const runBackgroundRefresh = async () => {
-        // Only nonblocking background queries yield, at most five seconds.
-        const reading = pendingPlanRead();
-        if (reading) await reading;
         if (cancelled) return;
-        void queryClient.refetchQueries(
-          {
-            type: 'active',
-            predicate: query => !isStartupBlockingQueryKey(query.queryKey),
-          },
-          { cancelRefetch: false },
-        ).catch((err) => {
+        const current = () => !cancelled;
+        const filters: QueryFilters = {
+          type: 'active',
+          predicate: query => !isStartupBlockingQueryKey(query.queryKey),
+        };
+        const refresh = Platform.OS === 'web'
+          ? queryClient.refetchQueries(filters, { cancelRefetch: false })
+          : refreshInBackground(queryClient, filters, current);
+        void refresh.catch((err) => {
           console.warn('[AppContext] background refresh failed:', (err as any)?.message ?? err);
         });
-        void (reloadChannelsRef.current?.() ?? Promise.resolve()).catch((err) => {
+        const enqueue = (run: () => Promise<void>) =>
+          Platform.OS === 'web' ? run() : backgroundRead(run, current);
+        void enqueue(() => reloadChannelsRef.current?.() ?? Promise.resolve()).catch((err) => {
           console.warn('[AppContext] background channels refresh failed:', (err as any)?.message ?? err);
         });
-        void (reloadMessagesRef.current?.() ?? Promise.resolve()).catch((err) => {
+        void enqueue(() => reloadMessagesRef.current?.() ?? Promise.resolve()).catch((err) => {
           console.warn('[AppContext] background messages refresh failed:', (err as any)?.message ?? err);
         });
       };

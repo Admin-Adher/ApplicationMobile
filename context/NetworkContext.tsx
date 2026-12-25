@@ -25,6 +25,7 @@ import { progressReplayBarrier } from '@/lib/plan-progress/replay-order';
 import {prepareMepPhotoOperation,hasLocalMepPhotos} from '@/lib/plan-progress/media-refs';
 import {uploadMepNativePhoto} from '@/lib/plan-progress/native-photos';
 import { queryClient } from '@/lib/queryClient';
+import { oneProbe, refreshInBackground } from '@/lib/backgroundReads';
 import { queryKeys } from '@/lib/queryKeys';
 import { completedQueueRefresh, wakeRefreshOwner } from '@/lib/foregroundSync';
 import { RESERVES_CACHE_KEY, VISITES_CACHE_KEY } from '@/lib/cacheKeys';
@@ -667,7 +668,7 @@ async function healSupabaseSessionAfterWake(longSleep: boolean): Promise<boolean
   }
 }
 
-async function refetchActiveQueries(reason: string): Promise<boolean> {
+async function refetchActiveQueries(reason: string, current: () => boolean = () => true): Promise<boolean> {
   const startedAt = Date.now();
   try {
     if (Platform.OS !== 'web') {
@@ -675,8 +676,19 @@ async function refetchActiveQueries(reason: string): Promise<boolean> {
         InteractionManager.runAfterInteractions(() => resolve());
       });
     }
+    if (!current()) return false;
     await queryClient.invalidateQueries({ refetchType: 'none' });
-    await queryClient.refetchQueries({ type: 'active' });
+    if (!current()) return false;
+    const background = Platform.OS !== 'web' && (
+      reason === 'foreground' || reason === 'foreground-follow-up' || reason === 'online-transition'
+    );
+    if (background) {
+      await refreshInBackground(queryClient, {}, current);
+      if (!current()) return false;
+    } else {
+      // Reconciliation after a write must supersede any pre-write response.
+      await queryClient.refetchQueries({ type: 'active' });
+    }
     // React Query resolves paused or failed refetches too. They cannot
     // replace the wake handler's normal post-write recovery pass.
     return queryClient.getQueryCache().findAll({ type: 'active' }).every(
@@ -941,6 +953,14 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
 
     return isOnlineRef.current;
   }, []);
+
+  const nativeProbe = useMemo(() => oneProbe(async () => {
+    const reading = await checkAppOnline();
+    setBackendReachable(reading.backendReachable);
+    const wasOnline = isOnlineRef.current;
+    const online = applyOnlineReading(reading.online);
+    return { online, wasOnline };
+  }), [applyOnlineReading]);
 
   // processSyncQueueRef is always updated to point to the latest version of
   // processSyncQueue on every render, so stale closures can safely call
@@ -1494,9 +1514,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     }
 
     const check = async () => {
-      const reading = await checkAppOnline();
-      setBackendReachable(reading.backendReachable);
-      const online = applyOnlineReading(reading.online);
+      const { online } = await nativeProbe();
 
       // Safety-net: if we are online with pending ops, trigger a sync attempt —
       // but no more than once every 20 seconds. This covers the case where the
@@ -1520,7 +1538,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     check();
     const interval = setInterval(check, 10_000);
     return () => clearInterval(interval);
-  }, [applyOnlineReading]);
+  }, [nativeProbe]);
 
   // ── Trigger sync + refetch when coming back online ─────────────────────────
 
@@ -1528,7 +1546,10 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     if (isOnline && !prevOnlineRef.current) {
       if (isSupabaseConfigured) {
         if (hasReplayableQueuedOperations(queueRef.current)) processSyncQueueRef.current();
-        wakeRefresh.current.consume(currentUser.current, () => { void refetchActiveQueries('online-transition'); });
+        const owner = currentUser.current;
+        wakeRefresh.current.consume(owner, () => {
+          void refetchActiveQueries('online-transition', () => owner === currentUser.current);
+        });
       }
     }
     if (!isOnline) wakeRefresh.current.reset();
@@ -1604,17 +1625,20 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // We can't rely on the stale isOnline state: if the network was already
       // active before sleep, isOnline is still true and the change-based effect
       // won't fire. We ping explicitly and act on the result.
-      const wakeReading = await checkAppOnline();
-      setBackendReachable(wakeReading.backendReachable);
-      const wasOnline = isOnlineRef.current;
-      const online = applyOnlineReading(wakeReading.online);
+      const { wasOnline, online } = await nativeProbe();
+      const owner = currentUser.current;
+      const current = () => owner === currentUser.current;
 
       // ── 4. Refresh active screens immediately ────────────────────────────
       // invalidateQueries alone can be lazy. Refetch active queries now so
       // another user's changes appear without needing a full app restart.
-      const refresh = refetchActiveQueries('foreground');
+      // Preserve the immediate recovery path when the wake has writes to replay.
+      const refresh = hasReplayableQueuedOperations(queueRef.current)
+        ? refetchActiveQueries('foreground-before-writes', current)
+        : refetchActiveQueries('foreground', current);
       if (!wasOnline && online) wakeRefresh.current.track(currentUser.current, refresh);
       await refresh;
+      if (!current()) return;
       try { reloadHandlerRef.current?.(); } catch {}
 
       // ── 5. Trigger sync if we have pending operations ─────────────────────
@@ -1633,8 +1657,8 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // resumed. A short follow-up fetch catches the second-wave readiness
       // without requiring the user to kill and relaunch the app.
       setTimeout(() => {
-        if (isOnlineRef.current) {
-          void refetchActiveQueries('foreground-follow-up');
+        if (current() && isOnlineRef.current) {
+          void refetchActiveQueries('foreground-follow-up', current);
           try { reloadHandlerRef.current?.(); } catch {}
         }
       }, 2500);
