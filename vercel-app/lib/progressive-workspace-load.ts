@@ -25,6 +25,9 @@ export function publishWhenCurrent<T>(
 export function createWorkspaceReadQueue(priority: (table: string) => number, concurrency = 4, plansReady = false) {
   let running = 0;
   let slowUntil = 0;
+  let essential = 0;
+  let reserveReadStarted = false;
+  let handoff: ReturnType<typeof setTimeout> | undefined;
   const pending: { table: string; run: () => void }[] = [];
   let waiting: Promise<void> | undefined;
   const pump = () => {
@@ -32,8 +35,19 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
     // When Plans is already populated, even its dependencies are refreshes.
     // Avoid a burst before a click and let queued reads yield to the drawing.
     // A tab change calls pump() again and immediately restores normal capacity.
-    const refreshingPlans = plansReady && priority('site_plans') >= 10;
+    const plans = priority('site_plans') >= 10;
+    const refreshingPlans = plansReady && plans;
+    if (!plans && handoff !== undefined) {
+      clearTimeout(handoff);
+      handoff = undefined;
+    }
     while (running < (refreshingPlans ? 1 : concurrency) && pending.length) {
+      // A vacant slot is not spare capacity while opening Plans. Preserve
+      // all four slots for its dependencies, including the full reserve
+      // pagination. Let the mounted viewer request its media before filling
+      // them with gallery, history and other unrelated tables.
+      if (plans && !plansReady && priority(pending[0].table) <= 0 &&
+          (essential > 0 || handoff !== undefined)) return;
       if (refreshingPlans || priority(pending[0].table) <= 0) {
         // Slow database responses can cause several secondary reads to
         // time out and retry together. Leave capacity for the PDF and pins
@@ -58,9 +72,19 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
       return new Promise((resolve, reject) => {
         pending.push({ table, run: () => {
           const started = Date.now();
+          const needed = !plansReady && priority('site_plans') >= 10 && priority(table) >= 10;
+          if (needed) {
+            essential++;
+            if (table === 'reserves') reserveReadStarted = true;
+          }
           void read().then(resolve, reject).finally(() => {
             if (Date.now() - started >= 750) slowUntil = Date.now() + 10_000;
             running--;
+            if (needed && --essential === 0 && reserveReadStarted && pending.length &&
+                priority('site_plans') >= 10 && priority(pending[0].table) <= 0) {
+              reserveReadStarted = false;
+              handoff = setTimeout(() => { handoff = undefined; pump(); }, 1_000);
+            }
             pump();
           });
         } });

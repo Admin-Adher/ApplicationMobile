@@ -32,7 +32,7 @@ export function usePrivateMediaAccess(
 
   useEffect(() => {
     const refresh = () => {
-      const access = enabled ? requestPrivateMedia(ref, { priority }) : peekPrivateMediaAccess(ref);
+      const access = enabled ? requestPrivateMedia(ref, { priority, watched:true }) : peekPrivateMediaAccess(ref);
       setSnapshot(previous => previous.ref === ref && previous.access.status === access.status &&
         previous.access.url === access.url && previous.access.reason === access.reason ? previous : { ref, access });
     };

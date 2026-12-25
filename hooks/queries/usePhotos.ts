@@ -45,7 +45,7 @@ export function usePhotos() {
 
   const query = useQuery({
     queryKey: queryKeys.photos(),
-    queryFn: async (): Promise<Photo[]> => {
+    queryFn: async ({ signal }): Promise<Photo[]> => {
       let cached = await readCache<Photo>(PHOTOS_CACHE_KEY, userId);
       const rqCached = queryClient.getQueryData<Photo[]>(queryKeys.photos());
       if (!cached && rqCached?.length) cached = rqCached;
@@ -55,7 +55,7 @@ export function usePhotos() {
         return cached ?? [];
       }
       if (!(await isSupabaseSessionValid())) return cached ?? [];
-      if (!queueLoaded) return cached ?? [];
+      if (!queueLoaded || signal.aborted) return cached ?? [];
 
       // Try online fetch; merge with cache to keep local-only (offline-created) items.
       try {
@@ -63,7 +63,8 @@ export function usePhotos() {
         // Avoid a direct organization_id filter so legacy reserve photos with a
         // null organization_id still sync correctly.
         const q = ((supabase as any).from('photos') as any).select('*').order('taken_at', { ascending: false });
-        const { data, error } = await q;
+        const { data, error } = await q.abortSignal(signal);
+        if (signal.aborted) return cached ?? [];
         if (error) throw error;
         const fresh = (data ?? []).map(toPhoto).filter((photo: Photo) => !photo.deletedAt);
         const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'photos');
@@ -71,6 +72,7 @@ export function usePhotos() {
         await writeCache(PHOTOS_CACHE_KEY, merged, userId);
         return merged;
       } catch (err) {
+        if (signal.aborted) return cached ?? [];
         // If fetch fails (offline), fall back to cache.
         console.warn(`[usePhotos] fetch failed, using cache`, err);
         return cached ?? [];
