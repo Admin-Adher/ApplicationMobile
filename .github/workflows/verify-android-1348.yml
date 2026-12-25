@@ -1,0 +1,118 @@
+name: Verify the distributed Android package
+on:
+  push:
+    branches: [ci/android-1348-verify-plans-194]
+    paths: [.github/workflows/verify-android-1348.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - name: Fetch and verify the signed public installation package
+        run: |
+          set -euo pipefail
+          curl --retry 2 -fsSL "https://github.com/Admin-Adher/ApplicationMobile/releases/download/android-fresh-1348/buildtrack-release.apk" -o buildtrack-release.apk
+          echo "39fc781949c8b1d7483e891779ce991e606dee52ff9fd33af455bcf4b8bbe4c4  buildtrack-release.apk" | sha256sum -c -
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1 | xargs dirname)
+          "$tools/apksigner" verify --verbose --print-certs buildtrack-release.apk > "$RUNNER_TEMP/cert.txt"
+          grep -Fx "Signer #1 certificate SHA-256 digest: f27c5ae06b0a1852d6fc230921a84ed1776badf6b5cd5a4f5d60fc5dba74612f" "$RUNNER_TEMP/cert.txt"
+          "$tools/aapt" dump badging buildtrack-release.apk > "$RUNNER_TEMP/package.txt"
+          grep -F "package: name='com.buildtrack.app' versionCode='1348' versionName='1.2.4'" "$RUNNER_TEMP/package.txt"
+      - name: First launch offline, online update check and restart on Android 15
+        run: |
+          set -eo pipefail
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm || sudo chown "$(id -un)" /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager --install "emulator" "platform-tools" "$image" > "$RUNNER_TEMP/sdk.log"
+          avdmanager create avd --force -n bt_test -k "$image" --device pixel_6 <<<no
+          emulator -list-avds | grep -Fx bt_test
+          adb start-server
+          export ANDROID_SERIAL=emulator-5554
+          log="$RUNNER_TEMP/emulator.log"
+          trap 'adb emu kill || true' EXIT
+          boot() {
+            local gpu="$1"
+            emulator -avd bt_test -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu "$gpu" -cores 2 -memory 3072 -camera-back none -camera-front none -no-skin > "$log" 2>&1 &
+            local pid=$!
+            for _ in {1..100}; do
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              if timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then return 0; fi
+              sleep 2
+            done
+            tail -80 "$log"
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" || true
+            return 1
+          }
+          boot swiftshader || boot software
+          adb shell input keyevent 82
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          adb install buildtrack-release.apk
+          mkdir -p "$RUNNER_TEMP/output"
+          cat > "$RUNNER_TEMP/inspect.py" <<'PY'
+          from xml.etree import ElementTree as ET
+          import os, sys
+          root = ET.parse(os.environ['RUNNER_TEMP']+'/view.xml')
+          nodes=[n for n in root.iter('node') if n.get('package')=='com.buildtrack.app']
+          fields=[n for n in nodes if n.get('class')=='android.widget.EditText']
+          labels=[n.get('text') or n.get('content-desc') for n in nodes]
+          print('Accessible labels:',sum(bool(s) for s in labels),'input fields:',len(fields),'password field:',any(n.get('password')=='true' for n in fields))
+          print('Public startup UI:', [s[:80] for s in labels if s][:20])
+          sys.exit(0 if len(fields)>=2 and any(n.get('password')=='true' for n in fields) else 1)
+          PY
+          verify_screen() {
+            for i in {1..5}; do
+              if adb shell uiautomator dump /sdcard/ui.xml >/dev/null && adb exec-out cat /sdcard/ui.xml > "$RUNNER_TEMP/view.xml" && python3 "$RUNNER_TEMP/inspect.py"; then
+                adb exec-out screencap -p > "$RUNNER_TEMP/output/$1.png"
+                adb shell dumpsys activity activities > "$RUNNER_TEMP/active.txt"
+                grep -E '(topResumedActivity|mResumedActivity).*com.buildtrack.app' "$RUNNER_TEMP/active.txt"
+                return 0
+              fi
+              sleep 3
+            done
+            return 1
+          }
+          launch() {
+            echo "=== $1 ==="
+            adb shell am force-stop com.buildtrack.app
+            adb shell am start -W -n com.buildtrack.app/.MainActivity
+            verify_screen "$1"
+          }
+          adb logcat -c
+          launch offline
+          adb shell cmd connectivity airplane-mode disable
+          adb shell svc wifi enable
+          adb shell svc data enable
+          for i in {1..25}; do
+            if adb shell dumpsys connectivity | grep -q 'VALIDATED'; then break; fi
+            sleep 2
+          done
+          sleep 4
+          launch online
+          sleep 45
+          adb shell input keyevent KEYCODE_HOME
+          sleep 3
+          adb shell am start -W -n com.buildtrack.app/.MainActivity
+          sleep 14
+          verify_screen resumed
+          launch restart
+          sleep 15
+          verify_screen final
+          adb logcat -b crash -d > "$RUNNER_TEMP/crash.txt"
+          if grep -Fq 'com.buildtrack.app' "$RUNNER_TEMP/crash.txt"; then echo 'Application crash'; exit 1; fi
+          adb logcat -d | grep -iE 'ExpoUpdates|expo-updates|01a2aa9f-e9b7-7466-9690-42309e61002f' | sed -E 's#https?://[^ "]+#(url)#g' | cut -c 1-300 | tail -40 || true
+          echo 'No application crash in Android crash log'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-startup-public-screens
+          path: ${{ runner.temp }}/output/*.png
+          retention-days: 1
