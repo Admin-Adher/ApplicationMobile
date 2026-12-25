@@ -1,0 +1,118 @@
+"""Disposable, read-only instrumented session. Never print HTTP responses or UI trees."""
+import sys,os,re,contextlib,json,time,logging,subprocess,secrets,urllib.request,urllib.error,urllib.parse
+import device_reader as dr
+import device_resume
+logging.disable(logging.CRITICAL)
+
+def emit(**obj):
+    print(json.dumps(obj,separators=(',',':'),ensure_ascii=True),file=out,flush=True)
+def request(action, pw=None):
+    url=os.environ['PROJECT'].rstrip('/')+'/functions/v1/'+os.environ['QA_CHECK']
+    audience='urn:buildtrack:device:'+os.environ['GITHUB_RUN_ID']
+    gh=urllib.request.Request(os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience='+urllib.parse.quote(audience,safe=''),headers={'Authorization':'bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+    with urllib.request.urlopen(gh,timeout=12) as res:
+        token=json.load(res)['value']
+    body=json.dumps({'oidc':token,'op':action,'password':pw}).encode()
+    anon=os.environ['PUBLIC_KEY']
+    headers={'Content-Type':'application/json','Authorization':'Bearer '+anon,'apikey':anon}
+    req=urllib.request.Request(url,data=body,headers=headers)
+    with urllib.request.urlopen(req,timeout=45) as res:
+        return json.load(res)
+def confirm():
+    pw=secrets.token_urlsafe(27)+'!1Qa'
+    deadline=time.monotonic()+640
+    state='new'
+    while time.monotonic()<deadline:
+        try:
+            a=request(state,pw if state=='new' else None)
+            if a.get('ok') and state=='new':
+                emit(stage='waiting_for_restricted_access')
+                state='ready'
+            elif a.get('ready') and state=='ready':
+                return a['login'],pw,a['spec']
+        except urllib.error.HTTPError as ex:
+            code='http'
+            try:
+                payload=json.load(ex)
+                if payload.get('stage') in ('issuer','binding','init','auth','scope','expired','method','fetch','invalid'):
+                    code=payload['stage']
+            except Exception:
+                pass
+            emit(stage='check',status=ex.code,reason=code,legacy=os.environ['PUBLIC_KEY'].startswith('eyJ'))
+        except Exception:
+            emit(stage='setup_transport_failed')
+        time.sleep(8)
+    raise dr.Stop('activation_timeout')
+def summary(d,s,other,site):
+    try:
+        ui=d.ui()
+        names=ui.alltexts
+        result=dr.diagnostic(d)
+        result.update(
+          site_exact=any(site in x for x in names),
+          site_button=any('Chantier actif' in x for x in names),
+          site_matches=bool(ui.one('Chantier actif : '+site,True)),
+          seen_a=any(s.name in x for x in names),
+          seen_b=any(other.name in x for x in names),
+          picker_label=any('Choisir un plan' in x for x in names),
+          understand=any('Comprendre le plan' in x for x in names),
+          pick_a=any(s.picker in x for x in names),
+          sub=any(dr.joined(s.label,s.detail) in x for x in names),
+          reader_title=any(dr.joined(site,s.label,s.detail)==x for x in names),
+          cmp_title=ui.has(dr.COMPARE),title_page=any('Page 1' in x for x in names),
+          try_again=any('Réessayer' in x for x in names), login_button=any('Se connecter' in x for x in names),
+          any_plans=any('Plans' in x for x in names),no_project=ui.has('Aucun chantier actif'),
+          plans_suffix=any(x.startswith('Plans,') for x in names), forgot=any('oublié' in x for x in names),
+          login_with_email=any('mail' in x.lower() for x in names),
+          nav_btn=any('Choisir un plan' in v for n in ui.nodes if n.button for v in n.labels),
+          labelled_buttons=sum(1 for n in ui.nodes if n.button and n.labels),
+          auth_failure=any(any(f in t.lower() for f in ('incorrect','impossible','invalide','erreur','introuvable')) for t in names))
+        return result
+    except Exception: return {'unknown':True}
+def main():
+    email,pw,spec=confirm()
+    site,plans=dr.read_spec(json.dumps(spec))
+    dr.check(len(plans)==35,'missing_coverage')
+    device_resume.install(dr)
+    d=dr.Device('emulator-5554','u2')
+    plan=plans[int(os.environ['START_AT'])-1]
+    other=plans[plan.against-1]
+    try:
+        timing=dr.login(d,email,pw,site)
+    except dr.Stop as e:
+        emit(stage='access',error=str(e),view=summary(d,plan,other,site))
+        return 2
+    finally:
+        del pw,email
+    emit(stage='signed_in',times=timing)
+    first=int(os.environ['START_AT'])
+    final=int(os.environ['END_AT'])
+    for i in range(first,final+1):
+        a=plans[i-1]
+        b=plans[a.against-1]
+        saved={}
+        def before_close(dev):
+            saved.update(summary(dev,a,b,site))
+            orig(dev)
+        orig=dr.stop_reading
+        dr.stop_reading=before_close
+        try:
+            row=dr.run_one(d,site,a,b,i,55)
+        finally:
+            dr.stop_reading=orig
+        emit(stage='observation',row=row)
+        if not row['ui_complete']:
+            emit(stage='ui_check',view=saved)
+            return 3
+    return 0
+out=sys.stdout
+with open(os.devnull,'w') as silent,contextlib.redirect_stdout(silent),contextlib.redirect_stderr(silent):
+    try:
+        rc=main()
+    except dr.Stop as e:
+        emit(error=str(e),stage='observer')
+        rc=4
+    except Exception as e:
+        emit(stage='exception',kind=type(e).__name__)
+        rc=5
+sys.exit(rc)

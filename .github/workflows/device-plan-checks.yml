@@ -1,0 +1,150 @@
+name: Android plan UI observations
+on:
+  push:
+    branches: [ci/android-plan-ui-checks]
+    paths: [.github/workflows/device-plan-checks.yml]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - code: "1348"
+            tag: android-fresh-1348
+            digest: 39fc781949c8b1d7483e891779ce991e606dee52ff9fd33af455bcf4b8bbe4c4
+    env:
+      BUILD: ${{ matrix.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/android-observer
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Fetch and verify the signed public installation package
+        run: |
+          set -euo pipefail
+          curl --retry 2 -fsSL "https://github.com/Admin-Adher/ApplicationMobile/releases/download/${{ matrix.tag }}/buildtrack-release.apk" -o buildtrack-release.apk
+          echo "${{ matrix.digest }}  buildtrack-release.apk" | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [ ! -x "$tools/apksigner" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          fi
+          "$tools/apksigner" verify --verbose --print-certs buildtrack-release.apk > "$RUNNER_TEMP/cert.txt"
+          grep 'certificate SHA-256 digest:' "$RUNNER_TEMP/cert.txt"
+          fingerprint=$(awk '/^Signer #1 certificate SHA-256 digest:/{print $NF}' "$RUNNER_TEMP/cert.txt")
+          [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
+          if [ "$BUILD" = 1348 ]; then
+            test "$fingerprint" = "f27c5ae06b0a1852d6fc230921a84ed1776badf6b5cd5a4f5d60fc5dba74612f"
+          else
+            test "$fingerprint" = "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c"
+          fi
+          "$tools/aapt" dump badging buildtrack-release.apk > "$RUNNER_TEMP/package.txt"
+          grep -F "package: name='com.buildtrack.app' versionCode='$BUILD' versionName='1.2.4'" "$RUNNER_TEMP/package.txt"
+      - name: Run signed APK with real foreground reads on Android 15
+        run: |
+          set -eo pipefail
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm || sudo chown "$(id -un)" /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager --install "emulator" "platform-tools" "$image" > "$RUNNER_TEMP/sdk.log"
+          avdmanager create avd --force -n bt_test -k "$image" --device pixel_6 <<<no
+          emulator -list-avds | grep -Fx bt_test
+          adb start-server
+          export ANDROID_SERIAL=emulator-5554
+          log="$RUNNER_TEMP/emulator.log"
+          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+          boot() {
+            local gpu="$1"
+            emulator -avd bt_test -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu "$gpu" -cores 2 -memory 3072 -camera-back none -camera-front none -no-skin > "$log" 2>&1 &
+            local pid=$!
+            for _ in {1..100}; do
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              if timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then return 0; fi
+              sleep 2
+            done
+            tail -80 "$log"
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" || true
+            return 1
+          }
+          boot swiftshader || boot software
+          adb shell input keyevent 82
+          adb shell wm size 720x1612
+          adb shell wm density 320
+          python3 -m pip install --quiet 'uiautomator2==3.2.10' 'pillow>=10' > "$RUNNER_TEMP/pip.txt"
+          adb install buildtrack-release.apk
+          test "$ANDROID_SERIAL" = "emulator-5554"
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = "1" || test "$(adb shell getprop ro.boot.qemu | tr -d '\r')" = "1"
+          adb shell cmd locale set-app-locales com.buildtrack.app --user 0 --locales fr-FR
+          adb shell cmd locale get-app-locales com.buildtrack.app --user 0
+          cat > "$RUNNER_TEMP/observer.py" <<'PY'
+          from xml.etree import ElementTree as ET
+          import os,io,sys,time,statistics,logging
+          import uiautomator2 as u2
+          from PIL import Image
+          logging.disable(logging.CRITICAL)
+          d=u2.connect('emulator-5554')
+          d.jsonrpc.setConfigurator({'waitForIdleTimeout':0,'waitForSelectorTimeout':0})
+          times=[]
+          start=time.monotonic()
+          while time.monotonic()-start < 30:
+              t=time.monotonic()
+              ui=ET.fromstring(d.dump_hierarchy(compressed=False,pretty=False))
+              nodes=[n for n in ui.iter('node') if n.get('package')=='com.buildtrack.app']
+              fields=[n for n in nodes if n.get('class')=='android.widget.EditText']
+              visible=[n.get('text') or n.get('content-desc','') for n in nodes]
+              if len(fields)==2 and sum(n.get('password')=='true' for n in fields)==1:
+                  times.append(1000*(time.monotonic()-t))
+                  if len(times)>=12:
+                      break
+              elif any('Attempted to navigate before mounting' in label for label in visible):
+                  print('Detected early navigation error')
+                  sys.exit(2)
+              time.sleep(.09)
+          if len(times)<12:
+              print('Login controls unavailable')
+              sys.exit(1)
+          print('Observer available, two fields, French labels:',any('Mot de passe' in s or 'connexion' in s.lower() or 'connecter' in s.lower() or 'MOT DE PASSE' in s for s in visible))
+          print('Median UI read ms:',round(statistics.median(times),1),'worst:',round(max(times),1))
+          PY
+          launch() {
+            adb shell am force-stop com.buildtrack.app
+            adb shell am start -W -n com.buildtrack.app/.MainActivity >/dev/null
+            python3 "$RUNNER_TEMP/observer.py"
+          }
+          adb logcat -c
+          launch || echo 'Bundled first launch not ready'
+          sleep 27
+          adb shell input keyevent KEYCODE_HOME
+          sleep 3
+          adb shell am start -W -n com.buildtrack.app/.MainActivity >/dev/null
+          sleep 6
+          launch
+          adb logcat -d -s dev.expo.updates > "$RUNNER_TEMP/version.txt"
+          grep -Fqi '01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8' "$RUNNER_TEMP/version.txt"
+          echo "Expected production update observed on clean installation"
+          trap - EXIT
+      - name: Observe the selected pages without saving any screen or app data
+        timeout-minutes: 24
+        env:
+          PUBLIC_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
+          PROJECT: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
+          QA_CHECK: bt-device-qa-3c030e3427
+          START_AT: "1"
+          END_AT: "1"
+        run: |
+          set -eu
+          export ANDROID_SERIAL=emulator-5554
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+          python3 .github/android-observer/run.py 2>/dev/null
