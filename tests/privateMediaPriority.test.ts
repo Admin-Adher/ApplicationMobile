@@ -114,6 +114,21 @@ describe('private media priority lanes', () => {
     const urls = await reportResolution;
     expect(urls.get(planRef)).toBe('https://storage.example/shared-plan.pdf');
   });
+
+  it('only predicts the selected sheet for a single critical watcher and never grants access from a hint', async () => {
+    const post=vi.fn(async (_url:string,_init?:RequestInit)=>Response.json({assets:[]}));
+    vi.stubGlobal('fetch',post);
+    const media=await import('../vercel-app/lib/private-media-client');
+    const ref='btmedia://bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const unsubscribe=media.subscribePrivateMedia(()=>{}, {ref,priority:'critical',planId:'PLAN-123'});
+    try {
+      media.requestPrivateMedia(ref,{priority:'critical',watched:true});
+      await tick();
+      expect(JSON.parse(String(post.mock.calls[0][1]?.body))).toEqual({refs:[ref],planHint:'PLAN-123'});
+      expect(media.peekPrivateMediaAccess(ref)).toMatchObject({status:'error',url:''});
+    } finally { unsubscribe(); media.resetPrivateMedia(); }
+  });
+
 });
 
 it('postpones a queued thumbnail during a file read but lets a promoted plan through', async () => {
@@ -144,18 +159,4 @@ it('postpones a queued thumbnail during a file read but lets a promoted plan thr
     vi.unstubAllGlobals();
     vi.resetModules();
   }
-
-  it('only predicts the selected sheet for a single critical watcher and never grants access from a hint', async () => {
-    const post=vi.fn(async (_url:string,_init?:RequestInit)=>Response.json({assets:[]}));
-    vi.stubGlobal('fetch',post);
-    const media=await import('../vercel-app/lib/private-media-client');
-    const ref='btmedia://bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-    const unsubscribe=media.subscribePrivateMedia(()=>{}, {ref,priority:'critical',planId:'PLAN-123'});
-    try {
-      media.requestPrivateMedia(ref,{priority:'critical',watched:true});
-      await tick();
-      expect(JSON.parse(String(post.mock.calls[0][1]?.body))).toEqual({refs:[ref],planHint:'PLAN-123'});
-      expect(media.peekPrivateMediaAccess(ref)).toMatchObject({status:'error',url:''});
-    } finally { unsubscribe(); media.resetPrivateMedia(); }
-  });
 });
