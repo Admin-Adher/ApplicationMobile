@@ -9,17 +9,41 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - code: "1348"
+            tag: android-fresh-1348
+            digest: 39fc781949c8b1d7483e891779ce991e606dee52ff9fd33af455bcf4b8bbe4c4
+          - code: "1047"
+            tag: android-build-1047
+            digest: 0c8b717a2315ffd7bd39e6e0bbe2f88b573fa630752a32f81f51f0c76f1aec4c
+    env:
+      BUILD: ${{ matrix.code }}
     steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
       - name: Fetch and verify the signed public installation package
         run: |
           set -euo pipefail
-          curl --retry 2 -fsSL "https://github.com/Admin-Adher/ApplicationMobile/releases/download/android-fresh-1348/buildtrack-release.apk" -o buildtrack-release.apk
-          echo "39fc781949c8b1d7483e891779ce991e606dee52ff9fd33af455bcf4b8bbe4c4  buildtrack-release.apk" | sha256sum -c -
-          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1 | xargs dirname)
+          curl --retry 2 -fsSL "https://github.com/Admin-Adher/ApplicationMobile/releases/download/${{ matrix.tag }}/buildtrack-release.apk" -o buildtrack-release.apk
+          echo "${{ matrix.digest }}  buildtrack-release.apk" | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [ ! -x "$tools/apksigner" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
+          fi
           "$tools/apksigner" verify --verbose --print-certs buildtrack-release.apk > "$RUNNER_TEMP/cert.txt"
-          grep -Fx "Signer #1 certificate SHA-256 digest: f27c5ae06b0a1852d6fc230921a84ed1776badf6b5cd5a4f5d60fc5dba74612f" "$RUNNER_TEMP/cert.txt"
+          grep 'certificate SHA-256 digest:' "$RUNNER_TEMP/cert.txt"
+          fingerprint=$(awk '/^Signer #1 certificate SHA-256 digest:/{print $NF}' "$RUNNER_TEMP/cert.txt")
+          [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
+          if [ "$BUILD" = 1348 ]; then
+            test "$fingerprint" = "f27c5ae06b0a1852d6fc230921a84ed1776badf6b5cd5a4f5d60fc5dba74612f"
+          fi
           "$tools/aapt" dump badging buildtrack-release.apk > "$RUNNER_TEMP/package.txt"
-          grep -F "package: name='com.buildtrack.app' versionCode='1348' versionName='1.2.4'" "$RUNNER_TEMP/package.txt"
+          grep -F "package: name='com.buildtrack.app' versionCode='$BUILD' versionName='1.2.4'" "$RUNNER_TEMP/package.txt"
       - name: First launch offline, online update check and restart on Android 15
         run: |
           set -eo pipefail
@@ -113,6 +137,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: android-startup-public-screens
+          name: android-startup-public-screens-${{ matrix.code }}
           path: ${{ runner.temp }}/output/*.png
           retention-days: 1
