@@ -29,6 +29,27 @@ describe('Independent reader policy checks',()=>{
     expect(calls).toEqual(['session','get_authorization_context_for_user','server_get_private_media_storage_status','membership received']);
     expect(auth.mediaGate).toMatchObject({allowed:false,status:426});
   });
+  it.each([undefined,0,408,429,500,504])('reports temporary Auth failure (%s) before reading policy',async status=>{
+    const { authenticateRequest }=await import(/* @vite-ignore */ url);
+    const client={auth:{getUser:async()=>({data:{user:null},error:{status}})},rpc:vi.fn()};
+    await expect(authenticateRequest(request,client,{checkMediaClient:true,reportUnavailable:true}))
+      .rejects.toThrow('Authentication service unavailable');
+    expect(client.rpc).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a genuine session rejection from a failed membership check',async()=>{
+    const { authenticateRequest }=await import(/* @vite-ignore */ url);
+    const options={checkMediaClient:true,reportUnavailable:true};
+    const client={auth:{getUser:vi.fn()
+      .mockResolvedValueOnce({data:{user:null},error:{status:401}})
+      .mockResolvedValueOnce({data:{user:{id:'me'}}})},
+      rpc:vi.fn(async(name:string)=>name==='get_authorization_context_for_user'
+        ? {error:{message:'unavailable'}} : {data:{enabled:true}})};
+    expect(await authenticateRequest(request,client,options)).toBeNull();
+    expect(client.rpc).not.toHaveBeenCalled();
+    await expect(authenticateRequest(request,client,options)).rejects.toThrow('Authorization service unavailable');
+  });
+
   it('does not read the control plane with an invalid session',async()=>{
     const { authenticateRequest }=await import(/* @vite-ignore */ url);
     const client={auth:{getUser:async()=>({data:{user:null}})},rpc:vi.fn()};

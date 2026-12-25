@@ -75,7 +75,8 @@ export async function verifiedBearer(
 
   const { data: userData, error: userError } = await client.auth.getUser(token);
   const authUser = userData?.user;
-  if (userError && options?.reportUnavailable && (!userError.status || userError.status >= 500 || userError.status === 429)) {
+  if (userError && options?.reportUnavailable &&
+      (!userError.status || userError.status === 408 || userError.status === 429 || userError.status >= 500)) {
     throw new Error('Authentication service unavailable');
   }
   if (userError || !authUser?.id) return null;

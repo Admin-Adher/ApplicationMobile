@@ -102,6 +102,21 @@ describe('private media resolution performance and isolation', () => {
     expect(mocks.downloadAsync).toHaveBeenCalledTimes(2);
   });
 
+  it('does not clear credentials or replay the batch when verification is unavailable', async () => {
+    const fetchMock = vi.fn(async () => response(503));
+    vi.stubGlobal('fetch', fetchMock);
+    const first = resolveMediaRefOrThrow(REF_A, { cacheDisk: false });
+    const second = resolveMediaRefOrThrow(REF_B, { cacheDisk: false });
+    const failure = { code: 'http', retryable: true, status: 503 };
+    const results = Promise.all([expect(first).rejects.toMatchObject(failure), expect(second).rejects.toMatchObject(failure)]);
+    await vi.advanceTimersByTimeAsync(20);
+    await results;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(mocks.clearToken).not.toHaveBeenCalled();
+    expect(mocks.getSession).not.toHaveBeenCalledWith({ forceRefresh: true });
+    expect(mocks.downloadAsync).not.toHaveBeenCalled();
+  });
+
   it('refreshes once and replays the batch after a 401', async () => {
     mocks.getSession
       .mockResolvedValueOnce({

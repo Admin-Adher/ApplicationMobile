@@ -27,14 +27,22 @@ export async function OPTIONS(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const headers = corsHeaders(req);
+  const headers = { ...corsHeaders(req), 'Cache-Control': 'private, no-store' };
   if (req.signal.aborted) return new NextResponse(null,{status:499});
-  const auth = await authenticateRequest(req, undefined, { checkMediaClient: true });
-  if (req.signal.aborted) return new NextResponse(null,{status:499});
-  if (!auth) return NextResponse.json({ error: 'Session invalide' }, { status: 401, headers });
-  const clientGate = auth.mediaGate ?? await enforcePrivateMediaClient(req, auth.supabase);
-  if (!clientGate.allowed) {
-    return NextResponse.json({ error: clientGate.reason, ...clientGate }, { status: clientGate.status, headers });
+  // A 401 makes mobile renew its session and replay the entire batch.
+  // An unavailable identity or policy service cannot be fixed by a new token.
+  let auth: Awaited<ReturnType<typeof authenticateRequest>>;
+  try {
+    auth = await authenticateRequest(req, undefined, { checkMediaClient: true, reportUnavailable: true });
+    if (req.signal.aborted) return new NextResponse(null,{status:499});
+    if (!auth) return NextResponse.json({ error: 'Session invalide' }, { status: 401, headers });
+    const clientGate = auth.mediaGate ?? await enforcePrivateMediaClient(req, auth.supabase);
+    if (!clientGate.allowed) {
+      return NextResponse.json({ error: clientGate.reason, ...clientGate }, { status: clientGate.status, headers });
+    }
+  } catch {
+    if (req.signal.aborted) return new NextResponse(null,{status:499});
+    return NextResponse.json({ error: 'Vérification temporairement indisponible' }, { status: 503, headers });
   }
 
   const rate = checkRateLimit(`storage-resolve:${auth.authority.userId}`, 180, 60_000);
@@ -61,9 +69,7 @@ export async function POST(req: NextRequest) {
     if (req.signal.aborted) return new NextResponse(null,{status:499});
     const assets = hint ? await resolveAuthorizedMediaRefs(auth, refs, 600, hint)
       : await resolveAuthorizedMediaRefs(auth, refs, 600);
-    return NextResponse.json({ assets }, {
-      headers: { ...headers, 'Cache-Control': 'private, no-store' },
-    });
+    return NextResponse.json({ assets }, { headers });
   } catch (error: any) {
     return NextResponse.json({ error: error?.message ?? 'Résolution impossible' }, { status: 400, headers });
   }
