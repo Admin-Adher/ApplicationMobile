@@ -137,3 +137,16 @@ describe('private media across scroll frames', () => {
     expect(handle.mock.calls.map(([keys]) => keys)).toEqual([['old'], ['failure'], ['fresh']]);
   });
 });
+
+it('stops dispatch if the subscriber check invalidates the batch', async () => {
+  vi.useFakeTimers();
+  const handle = vi.fn(async () => new Map([['a','private']]));
+  const batcher = createKeyedBatcher(handle);
+  const old = expect(batcher.request('a', () => {
+    batcher.clear(new Error('switch'));
+    return true;
+  })).rejects.toThrow('switch');
+  await vi.advanceTimersByTimeAsync(20);
+  await old;
+  expect(handle).not.toHaveBeenCalled();
+});

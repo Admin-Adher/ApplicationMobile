@@ -70,9 +70,11 @@ export function createKeyedBatcher<T>(
       if (batchGeneration !== generation) return;
       for (const [key, item] of queued) {
         queued.delete(key);
-        if (![...item.needed].some(needed => {
+        const wanted = [...item.needed].some(needed => {
           try { return needed(); } catch { return false; }
-        })) {
+        });
+        if (batchGeneration !== generation) return;
+        if (!wanted) {
           pending.delete(key);
           item.reject(Object.assign(new Error('Media read cancelled'), { name: 'AbortError' }));
           continue;

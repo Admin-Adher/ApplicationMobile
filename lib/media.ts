@@ -488,8 +488,11 @@ export async function resolveMediaRefOrThrow(
   }
 
   checkMediaGeneration(expectedGeneration);
-  if (options?.needed) return batcherFor(expectedUserId, options).request(ref, options.needed);
-  return batcherFor(expectedUserId, options).request(ref);
+  const result = options?.needed
+    ? await batcherFor(expectedUserId, options).request(ref, options.needed)
+    : await batcherFor(expectedUserId, options).request(ref);
+  checkMediaGeneration(expectedGeneration);
+  return result;
 }
 
 export async function resolveMediaRef(
