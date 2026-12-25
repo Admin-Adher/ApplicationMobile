@@ -154,7 +154,7 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/20260814102326_harden_inventory_operation_idempotency.sql
 
       - name: Apply prepared membership checks before the cross-user matrix
-        run: psql -X -1 -v ON_ERROR_STOP=1 -f supabase/migrations/20261225024500_sync_statement_plans.sql
+        run: psql -X -1 -v ON_ERROR_STOP=1 -f supabase/migrations/20261225021816_sync_statement_plans.sql
 
       - name: Execute user A x object B matrix
         run: psql -v ON_ERROR_STOP=1 -f supabase/tests/tenant_isolation_matrix.sql
