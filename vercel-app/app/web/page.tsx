@@ -11452,7 +11452,7 @@ function PlansView({
   const selectedPlanMediaSource = planWorkspace.shouldLoadDetailMedia
     ? String(selectedPlan?.uri ?? selectedPlan?.url ?? '').trim()
     : '';
-  const selectedPlanMedia = usePrivateMediaAccess(selectedPlanMediaSource, { priority: 'critical' });
+  const selectedPlanMedia = usePrivateMediaAccess(selectedPlanMediaSource, { priority: 'critical', planId: selectedPlan?.id });
   const selectedPlanResolvedUri = selectedPlanMedia.url;
   const selectedPlanPreviewKey = selectedPlan
     ? [selectedPlan.id, selectedPlan.revision_code ?? selectedPlan.revisionCode ?? '', selectedPlanMediaSource].join(':')
@@ -12441,6 +12441,10 @@ function PlansView({
                     <span className={styles.webPdfLoadingSpinner} aria-hidden="true" />
                     <strong>{t('plans.resolvingMedia')}</strong>
                     <span>{t('plans.resolvingMediaBody')}</span>
+                    {selectedPlan.file_type === 'pdf' && (
+                      <PageAction task="plan" projectId={getChantierId(selectedPlan)}
+                        context={{ choice: selectedPlan.id, page: 1, label: selectedPlan.name }} />
+                    )}
                   </div>
                 ) : selectedPlanMediaSource && selectedPlanMedia.status === 'error' ? (
                   <div className={styles.planMediaState} role="alert" aria-live="assertive">

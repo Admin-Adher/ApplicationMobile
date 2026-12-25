@@ -99,7 +99,7 @@ export type PlanToolActions = { back(): void };
 type Preview = Awaited<ReturnType<typeof previewPlanPage>>;
 type Props = {
   tools: ReturnType<typeof usePageTools>; actions: React.Ref<PlanToolActions>; reader: React.RefObject<ReaderHandle | null>;
-  preview: Preview; plans: Choice[]; projectId: string; owner: string; lang: Lang; copy: MobileCopy;
+  online: boolean; preview: Preview; plans: Choice[]; projectId: string; owner: string; lang: Lang; copy: MobileCopy;
   pins: PlanPin[]; canEdit: boolean; exit(): void; focusPin(pin: PlanPin): void;
   ask?(question: string): void; onDenied(code: string): void; onChanged(): void;
 };
@@ -187,21 +187,28 @@ export function MobilePlanTools(props: Props) {
     if (right.error==='SESSION' || right.error==='FORBIDDEN') denied.current(right.error);
   }, [right.error]);
 
+  const waitingForNetwork = !props.online && !second;
   useEffect(() => {
     if (!other) return;
+    setFailure('');
+    setEarly(undefined);
+    if (waitingForNetwork) return;
+    let live = true;
     const controller = new AbortController();
     previewPlanPage(owner, { projectId, lang, ...other }, controller, reader, undefined, undefined, undefined,
       page => { if (!controller.signal.aborted) setEarly(page); },'comparison').then(result => {
       if (!controller.signal.aborted) setSecond(result);
     }, reason => {
-      if (controller.signal.aborted) return;
+      // The deadline also aborts its controller. Only a discarded
+      // selection should ignore the rejection and leave without feedback.
+      if (!live) return;
       setEarly(undefined);
       const code = reason instanceof Error ? reason.message : 'NETWORK';
       if (code === 'SESSION' || code === 'FORBIDDEN') denied.current(code);
       else setFailure(copy.errors[code] || copy.errors.INPUT);
     });
-    return () => controller.abort();
-  }, [other, owner, projectId, lang, reader, copy]);
+    return () => { live = false; controller.abort(); };
+  }, [other, owner, projectId, lang, reader, copy, waitingForNetwork]);
 
   function compare(value?: typeof other) {
     setOther(value);
@@ -349,7 +356,8 @@ export function MobilePlanTools(props: Props) {
     </TouchableOpacity>;
     if (failure || !second) return <>{header(labels.compare)}
       <ScrollView contentContainerStyle={[s.centered, { gap: 10 }]}>
-        {failure ? <><Text style={s.warning}>{failure}</Text>
+        {waitingForNetwork ? <Text style={s.warning}>{copy.plan.reconnect}</Text> :
+          failure ? <><Text style={s.warning}>{failure}</Text>
           <Action icon="reload" title={copy.retry} onPress={() => compare({ ...other })} /></> :
           <ActivityIndicator color={C.primary} />}
       </ScrollView>

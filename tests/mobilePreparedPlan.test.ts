@@ -114,3 +114,68 @@ describe('Prepared mobile sheet',()=>{
     expect(headers['X-BuildTrack-Compare']).toBe(mode==='comparison'?'1':undefined);
   });
 });
+
+describe('Recovering a first-page transfer',()=>{
+  afterEach(()=>{ vi.useRealTimers(); });
+  it.each([408,502,503,504,0])('recovers once from a short interruption (%i)',async status=>{
+    vi.useFakeTimers();
+    const post=vi.fn();
+    if (status) post.mockResolvedValueOnce(new Response(null,{status}));
+    else post.mockRejectedValueOnce(new TypeError('Network request failed'));
+    post.mockResolvedValueOnce(Response.json(file(2)));
+    vi.stubGlobal('fetch',post);
+    const result=start()();
+    await vi.advanceTimersByTimeAsync(1199);
+    expect(post).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await result).layer.planPins?.[0].number).toBe(2);
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+  it('only retries an interrupted body, not invalid JSON',async()=>{
+    vi.useFakeTimers();
+    const post=vi.fn().mockResolvedValueOnce({ok:true,status:200,json:async()=>{throw new TypeError('closed')} })
+      .mockResolvedValueOnce(Response.json(file())).mockResolvedValueOnce(new Response('{'));
+    vi.stubGlobal('fetch',post);
+    const read=start();
+    const result=read();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect((await result).pageCount).toBe(2);
+    await expect(read()).rejects.toThrow('INVALID_RESPONSE');
+    expect(post).toHaveBeenCalledTimes(3);
+  });
+  it.each([403,429,413])('does not retry a refused file (%i)',async status=>{
+    const post=vi.fn().mockResolvedValue(new Response(null,{status}));
+    vi.stubGlobal('fetch',post);
+    await expect(start()()).rejects.toThrow();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+  it('honors server backoff and cancels delayed work on a page switch',async()=>{
+    vi.useFakeTimers();
+    const post=vi.fn().mockResolvedValueOnce(new Response(null,{status:503,headers:{'retry-after':'30'}}))
+      .mockRejectedValueOnce(new TypeError('offline'));
+    vi.stubGlobal('fetch',post);
+    const read=start();
+    await expect(read()).rejects.toThrow('UNAVAILABLE');
+    const stop=new AbortController();
+    const result=expect(read(stop)).rejects.toThrow('NETWORK');
+    await vi.advanceTimersByTimeAsync(500);
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(3000);
+    await result;
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+  it('does not mask the comparison timeout as a change of selection',async()=>{
+    vi.useFakeTimers();
+    const post=vi.fn().mockImplementationOnce(()=>new Promise(()=>{})).mockResolvedValueOnce(Response.json(file()));
+    vi.stubGlobal('fetch',post);
+    const read=start();
+    const stop=new AbortController();
+    const outcome=expect(read(stop,1,false,true)).rejects.toThrow('TIMEOUT');
+    await vi.advanceTimersByTimeAsync(20000);
+    await outcome;
+    expect(stop.signal.aborted).toBe(false);
+    expect(post.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect((await read()).pageCount).toBe(2);
+  });
+});

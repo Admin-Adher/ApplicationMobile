@@ -26,28 +26,69 @@ export type PlanReader = {
 
 export { isPlanCatalog } from './catalog';
 
+class InterruptedRead extends Error {}
+
 // Gateways can return HTML or an empty body even for authentication failures.
 // Classify these by status before decoding JSON. Only a transport failure
 // should suggest a lost connection, and never expose the response body.
 export async function fetchCopilotJson(url: string, init: RequestInit) {
-  const response = await fetch(url, init).catch(() => { throw new Error('NETWORK'); });
+  const response = await fetch(url, init).catch(() => { throw new InterruptedRead('NETWORK'); });
   switch (response.status) {
     case 401: throw new Error('SESSION');
     case 403: throw new Error('FORBIDDEN');
     case 408:
-    case 504: throw new Error('TIMEOUT');
+    case 504: throw new InterruptedRead('TIMEOUT');
     case 413: throw new Error('TOO_LARGE');
   }
-  const data = await response.json().catch(() => null);
+  const data = await response.json().catch((reason: unknown) => {
+    if (response.ok && reason instanceof TypeError) throw new InterruptedRead('NETWORK');
+    return null;
+  });
   if (!response.ok) {
     if (response.status === 429) throw new Error(data?.code === 'LIMIT' ? 'LIMIT' : 'RATE');
     if (typeof data?.code === 'string' && /^(MISSING|CONFLICT|INVALID|UNAVAILABLE|INPUT|MODEL)$/.test(data.code)) {
       throw new Error(data.code);
     }
+    if ((response.status === 502 || response.status === 503) && !response.headers?.get?.('retry-after')) {
+      throw new InterruptedRead('UNAVAILABLE');
+    }
     throw new Error('UNAVAILABLE');
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('INVALID_RESPONSE');
   return data;
+}
+
+// Only for the idempotent first-page metadata request. Never replay a
+// question, an edit, a rejected session, or an already long server read.
+export async function fetchPreparedSheet(url: string, init: RequestInit) {
+  const parent = init.signal;
+  if (parent?.aborted) throw Error('NETWORK');
+  const controller = new AbortController();
+  const { signal } = controller;
+  const cancel = () => controller.abort();
+  parent?.addEventListener('abort',cancel);
+  const started = Date.now();
+  try {
+    return await bounded(controller, 20_000, async () => {
+      const read = () => fetchCopilotJson(url, { ...init, signal });
+      try { return await read(); }
+      catch (reason) {
+        if (!(reason instanceof InterruptedRead) || signal.aborted || Date.now()-started >= 6000) throw reason;
+        // A brief transport interruption gets one retry, never in parallel.
+        await new Promise<void>(resolve => {
+          const done = () => {
+            clearTimeout(timer);
+            signal.removeEventListener('abort',done);
+            resolve();
+          };
+          const timer = setTimeout(done,1200);
+          signal.addEventListener('abort',done);
+        });
+        if (signal.aborted) throw Error('NETWORK');
+        return read();
+      }
+    });
+  } finally { parent?.removeEventListener('abort',cancel); }
 }
 
 async function authenticatedHeaders(userId: string, forceRefresh: boolean, signal: AbortSignal) {

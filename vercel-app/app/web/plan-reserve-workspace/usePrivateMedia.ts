@@ -12,6 +12,7 @@ import {
 type PrivateMediaOptions = {
   enabled?: boolean;
   priority?: PrivateMediaPriority;
+  planId?: string;
 };
 
 type VisiblePrivateMediaOptions = PrivateMediaOptions & {
@@ -21,7 +22,7 @@ type VisiblePrivateMediaOptions = PrivateMediaOptions & {
 
 export function usePrivateMediaAccess(
   source: unknown,
-  { enabled = true, priority = 'background' }: PrivateMediaOptions = {},
+  { enabled = true, priority = 'background', planId }: PrivateMediaOptions = {},
 ) {
   const ref = String(source ?? '').trim();
   const [snapshot, setSnapshot] = useState<{ ref: string; access: PrivateMediaAccess }>(() => ({
@@ -36,10 +37,10 @@ export function usePrivateMediaAccess(
       setSnapshot(previous => previous.ref === ref && previous.access.status === access.status &&
         previous.access.url === access.url && previous.access.reason === access.reason ? previous : { ref, access });
     };
-    const unsubscribe = subscribePrivateMedia(refresh, enabled ? { ref, priority } : undefined);
+    const unsubscribe = subscribePrivateMedia(refresh, enabled ? { ref, priority, planId } : undefined);
     refresh();
     return unsubscribe;
-  }, [enabled, priority, ref]);
+  }, [enabled, priority, ref, planId]);
 
   return access;
 }

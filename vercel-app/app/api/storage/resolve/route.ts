@@ -28,7 +28,9 @@ export async function OPTIONS(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const headers = corsHeaders(req);
+  if (req.signal.aborted) return new NextResponse(null,{status:499});
   const auth = await authenticateRequest(req, undefined, { checkMediaClient: true });
+  if (req.signal.aborted) return new NextResponse(null,{status:499});
   if (!auth) return NextResponse.json({ error: 'Session invalide' }, { status: 401, headers });
   const clientGate = auth.mediaGate ?? await enforcePrivateMediaClient(req, auth.supabase);
   if (!clientGate.allowed) {
@@ -52,7 +54,13 @@ export async function POST(req: NextRequest) {
   if (refs.length === 0) return NextResponse.json({ assets: [] }, { headers });
 
   try {
-    const assets = await resolveAuthorizedMediaRefs(auth, refs, 600);
+    // Only predict an indexed lookup. The server independently checks
+    // membership, exact registry link, asset status and caller visibility.
+    const hint = refs.length === 1 && typeof body?.planHint === 'string' &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(body.planHint) ? {id:body.planHint} : undefined;
+    if (req.signal.aborted) return new NextResponse(null,{status:499});
+    const assets = hint ? await resolveAuthorizedMediaRefs(auth, refs, 600, hint)
+      : await resolveAuthorizedMediaRefs(auth, refs, 600);
     return NextResponse.json({ assets }, {
       headers: { ...headers, 'Cache-Control': 'private, no-store' },
     });

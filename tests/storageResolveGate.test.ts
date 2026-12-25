@@ -42,4 +42,34 @@ describe('Private PDF and media resolution',()=>{
     expect((await read()).status).toBe(503);
     expect(mocks.sign).not.toHaveBeenCalled();
   });
+
+  it('only predicts a lookup for a single valid plan identifier',async()=>{
+    const auth={authority:{userId:'owner'},supabase:{},mediaGate:{allowed:true,status:200}};
+    mocks.authenticate.mockResolvedValue(auth);
+    mocks.sign.mockResolvedValue([]);
+    const run=(refs:string[],planHint:string)=>handle(new Request('https://test.invalid/api/storage/resolve',{
+      method:'POST',body:JSON.stringify({refs,planHint}),
+    }));
+    await run(['ref'],'PLAN-abc');
+    expect(mocks.sign).toHaveBeenLastCalledWith(auth,['ref'],600,{id:'PLAN-abc'});
+    await run(['ref','photo'],'PLAN-abc');
+    expect(mocks.sign).toHaveBeenLastCalledWith(auth,['ref','photo'],600);
+    await run(['ref'],'a,b');
+    expect(mocks.sign).toHaveBeenLastCalledWith(auth,['ref'],600);
+    mocks.authenticate.mockResolvedValue(null);
+    expect((await run(['ref'],'PLAN-abc')).status).toBe(401);
+    expect(mocks.sign).toHaveBeenCalledTimes(3);
+  });
+  it('does not request an abandoned PDF after authentication',async()=>{
+    const stop=new AbortController();
+    mocks.authenticate.mockImplementationOnce(async()=>{
+      stop.abort();
+      return {authority:{userId:'owner'},mediaGate:{allowed:true,status:200}};
+    });
+    const res=await handle(new Request('https://test.invalid/api/storage/resolve',{
+      signal:stop.signal,method:'POST',body:JSON.stringify({refs:['ref'],planHint:'PLAN-abc'}),
+    }));
+    expect(res.status).toBe(499);
+    expect(mocks.sign).not.toHaveBeenCalled();
+  });
 });

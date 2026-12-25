@@ -6,7 +6,7 @@ import WebView from 'react-native-webview';
 import { randomUUID } from 'expo-crypto';
 import { canonicalApiBaseUrl } from '../../lib/apiBase';
 import type { Input } from '../../lib/copilot/contracts';
-import { fetchCopilotJson, isPlanCatalog, type Prepare, type SessionHeaders, type PlanReader } from '../../lib/copilot/mobileService';
+import { fetchCopilotJson, fetchPreparedSheet, isPlanCatalog, type Prepare, type SessionHeaders, type PlanReader } from '../../lib/copilot/mobileService';
 
 export type ReaderHandle = PlanReader;
 type Job = {
@@ -71,7 +71,8 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
       try {
         const headers = typeof session === 'function' ? await session() : session;
         if (!mounted.current || signal?.aborted) throw Error('NETWORK');
-        const data = await fetchCopilotJson(origin + '/api/copilot/file', {
+        const read = withPrepared ? fetchPreparedSheet : fetchCopilotJson;
+        const data = await read(origin + '/api/copilot/file', {
           method:'POST', headers:{...headers,'Content-Type':'application/json',
             ...(withReviews ? {'X-BuildTrack-Plan-Reviews':String(page)} : {}),
             ...(withPrepared ? {'X-BuildTrack-Prepared':'1'} : {}),
