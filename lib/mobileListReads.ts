@@ -1,3 +1,5 @@
+import { pendingPlanRead } from './planReadPriority';
+
 // Limit simultaneous mobile list reads, including those triggered directly
 // by query observers. Never pool credentials or responses. Writes, auth,
 // single-record checks, RPCs and the interactive file API stay independent.
@@ -13,13 +15,26 @@ export function listKind(url:string,method:string,base?:string) {
   if (secondary.has(path)) return 'other';
 }
 
-export function createListPool() {
+export function createListPool(reader = pendingPlanRead) {
   type Job = { start:()=>void; cancel:()=>void };
   let busy = 0;
   let consecutive = 0;
   const core:Job[] = [], other:Job[] = [];
+  let waiting:Promise<void> | undefined;
   function pump() {
-    while (busy < 2 && (core.length || other.length)) {
+    // Preserve active transfers. While a drawing is loading, keep one
+    // synchronization request running, leaving the other slot for the reader.
+    const active = reader();
+    if (active && active !== waiting && (core.length || other.length)) {
+      waiting=active;
+      void active.then(() => {
+        if (waiting !== active) return;
+        waiting=undefined;
+        pump();
+      });
+    }
+    const limit = active ? 1 : 2;
+    while (busy < limit && (core.length || other.length)) {
       const first = core.length && (!other.length || consecutive < 3);
       consecutive = first ? consecutive+1 : 0;
       const job = (first ? core : other).shift()!;

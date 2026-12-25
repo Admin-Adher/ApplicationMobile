@@ -60,11 +60,16 @@ export function useSiteAccess(projectId: string) {
 // Keep only denied scope keys, never page bytes or positive permissions.
 const revoked = new Set<string>();
 
+// Preserve the native WebView when catalog or modal state changes. Its own
+// jobs continue to render and changing the owner still remounts the sheet.
+const StableReader = React.memo(CopilotReader);
+
 export default function SiteAction(props: Props) {
   const access = useSiteAccess(props.projectId);
   const { effectiveLanguage: lang } = useLanguage();
   const [visible, setVisible] = useState(false);
   const [opened, setOpened] = useState('');
+  const close = React.useCallback(() => setVisible(false), []);
   if (!access || !available(props.task, access.permissions.canCreate, true)) return null;
 
   const { user } = access;
@@ -89,17 +94,27 @@ export default function SiteAction(props: Props) {
         {!iconOnly && <Text style={[s.strong, { fontSize: 14, lineHeight: 19 }, accent && s.white]}>{title}</Text>}
       </TouchableOpacity>
     )}
-    {opened === scope && <ActionSheet key={scope} {...props} snapshotKey={snapshotKey} visible={visible} close={() => setVisible(false)} lang={lang} owner={user.id} />}
+    {opened === scope && <ActionSheet key={scope} {...props} snapshotKey={snapshotKey} visible={visible} close={close} lang={lang} owner={user.id} />}
   </>;
 }
 
-function ActionSheet({ projectId, task, targetId, currentPage, snapshotKey, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled }: Props & {
+type SheetProps = Props & {
   snapshotKey: string;
   visible: boolean; close(): void; lang: Lang; owner: string;
-}) {
+};
+
+// Queue progress and other projects' activity do not affect the current page.
+// Keep access checks live in SiteAction and permissions live in the sheet.
+function ActionSheet(props: SheetProps) {
   const { lots } = useApp();
-  const { permissions } = useAuth();
   const { isOnline } = useNetwork();
+  return <SheetBody {...props} isOnline={isOnline} lots={props.task === 'plan' ? undefined : lots} />;
+}
+
+const SheetBody = React.memo(function SheetBody({
+  projectId, task, targetId, currentPage, snapshotKey, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled, isOnline, lots,
+}: SheetProps & { isOnline: boolean; lots?: ReturnType<typeof useApp>['lots'] }) {
+  const { permissions } = useAuth();
   const keyboard = useSheetKeyboard(visible);
   const thread = useRef<ThreadActions>(null);
   const [threadTitle, setThreadTitle] = useState('');
@@ -318,7 +333,7 @@ function ActionSheet({ projectId, task, targetId, currentPage, snapshotKey, focu
         edit={task === 'photo' ? marker => update({ marker, useMarker: true }) : undefined} />}
       {task === 'search' && form.preview && <Text style={s.sub}>{copy.actualPage} · {form.page}</Text>}
       <Answer task={task} form={form} result={form.result} copy={copy} siteName={catalog.project}
-        lotName={lots.find(l => l.id === form.result?.draft?.lotId)?.name}
+        lotName={lots?.find(l => l.id === form.result?.draft?.lotId)?.name}
         onChange={update} onSource={navigate} canExport={catalog.canExport && permissions.canExport}
         defaults={defaults} attach={attach} allowMarker={allowMarker} onApply={form.result.draft && canCreate && apply && !disabled ? review : undefined} />
     </View>
@@ -352,7 +367,7 @@ function ActionSheet({ projectId, task, targetId, currentPage, snapshotKey, focu
             <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.close} style={[s.action, { width: 46 }]}
               onPress={closeSheet}><Ionicons name="close" size={22} color={C.primary} /></TouchableOpacity>
           </View>
-          {(task === 'search' || (task === 'plan' && isOnline)) && <CopilotReader ref={reader} />}
+          {(task === 'search' || (task === 'plan' && isOnline)) && <StableReader ref={reader} />}
           {(task === 'summary' && report) || (task === 'chat' && catalog) ? (
             <MobileSummary key={refresh} report={report} projectId={projectId} lang={lang} actions={thread}
               owner={owner} copy={copy} online={isOnline} focus={focus} contextLabel={contextLabel} initialDraft={draftNote}
@@ -503,4 +518,4 @@ function ActionSheet({ projectId, task, targetId, currentPage, snapshotKey, focu
       </View>
     </Modal>
   );
-}
+});

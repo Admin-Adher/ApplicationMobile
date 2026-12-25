@@ -47,3 +47,21 @@ it('releases the slot on throw and does not starve older secondary reads',async(
   expect(result[1].status).toBe('rejected');
   expect(order.indexOf(6)).toBe(3);
 });
+
+it('keeps one sync read active and immediately restores the second slot on close',async()=>{
+  let end!:()=>void, finish!:()=>void;
+  let reader:Promise<void>|undefined=new Promise<void>(r=>{end=r;});
+  const hold=new Promise<void>(r=>{finish=r;});
+  const run=createListPool(()=>reader);
+  const order:string[]=[];
+  const one=run('other',undefined,async()=>{order.push('one');await hold;});
+  const two=run('core',undefined,async()=>{order.push('two');});
+  await Promise.resolve();
+  expect(order).toEqual(['one']);
+  reader=undefined;
+  end();
+  await two;
+  expect(order).toEqual(['one','two']);
+  finish();
+  await one;
+});

@@ -900,7 +900,31 @@ ${orphanSectionHtml}
   }
 }
 
+// Messages, badges and other unrelated updates to AppContext can arrive in
+// bursts during sync. Keep the mounted canvas and its controls out of that path.
+function usePlanInputs() {
+  const {
+    reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
+    addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
+    updateReserveStatus, updateReserveFields,
+  } = useApp();
+  return {
+    reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
+    addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
+    updateReserveStatus, updateReserveFields,
+  };
+}
+
 export default function PlansScreen() {
+  const inputs = usePlanInputs();
+  return <PlansContent {...inputs} />;
+}
+
+const PlansContent = React.memo(function PlansContent({
+  reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
+  addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
+  updateReserveStatus, updateReserveFields,
+}: ReturnType<typeof usePlanInputs>) {
   const { t, i18n } = useTranslation();
   const copy = planCopy(i18n.resolvedLanguage ?? i18n.language ?? 'fr');
   const { exportLanguage, setExportLanguage } = useLanguage();
@@ -917,11 +941,6 @@ export default function PlansScreen() {
     placeNonce: placeNonceParam,
     createReserve,
   } = useLocalSearchParams<{ focusPlanId?: string; focusReserveId?: string; focusPlanRequest?: string; placeReserveId?: string; placePlanId?: string; placeNonce?: string; createReserve?: string }>();
-  const {
-    reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
-    addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
-    updateReserveStatus, updateReserveFields,
-  } = useApp();
   const { permissions, user } = useAuth();
   const inspectionOwner = useInspectionOwner();
   const inspection = useRef<InspectionHandle>(null);
@@ -1594,6 +1613,18 @@ export default function PlansScreen() {
     if (levelFilter !== 'all') list = list.filter(r => r.level === levelFilter || r.id === focusedPinId);
     return list;
   }, [allPlanReserves, statusFilter, companyFilter, levelFilter, focusedPinId]);
+
+  const currentPage = useCallback(() => {
+    if (!currentPlan) return;
+    const image = pdfViewerRef.current?.currentSheetImage?.(currentPlan.id,currentPlan.uri ?? '');
+    if (!image) return;
+    const planPins = planReserves.flatMap(r => {
+      const number = pinNumberMap.get(r.id);
+      if (!number || r.planX == null || r.planY == null || r.archivedAt) return [];
+      return [{number,x:r.planX,y:r.planY,title:r.title || '',status:r.status}];
+    });
+    return { image, planPins };
+  }, [currentPlan, planReserves, pinNumberMap]);
 
   // ── Pastille provisoire du mode placement ───────────────────────────────────
   // Only for the viewer. No reserve ID or plan number is allocated before the form is saved.
@@ -3543,16 +3574,7 @@ export default function PlansScreen() {
                   {currentPlan?.uri && isPlanFile && currentPlan.chantierId === activeChantierId && <>
                     <SiteAction task="plan" planTool iconOnly={!showLabels} projectId={currentPlan.chantierId}
                       targetId={currentPlan.id} contextLabel={currentPlan.name}
-                      currentPage={() => {
-                        const image = pdfViewerRef.current?.currentSheetImage?.(currentPlan.id,currentPlan.uri ?? '');
-                        if (!image) return;
-                        const planPins = planReserves.flatMap(r => {
-                          const number = pinNumberMap.get(r.id);
-                          if (!number || r.planX == null || r.planY == null || r.archivedAt) return [];
-                          return [{number,x:r.planX,y:r.planY,title:r.title || '',status:r.status}];
-                        });
-                        return { image, planPins };
-                      }}/>
+                      currentPage={currentPage}/>
                     {inline && <SiteAction task="chat" planTool iconOnly projectId={currentPlan.chantierId}
                       focus={{kind:'plan',id:currentPlan.id}} contextLabel={currentPlan.name}/>}
                   </>}
@@ -4634,7 +4656,7 @@ export default function PlansScreen() {
       )}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: C.bg },
