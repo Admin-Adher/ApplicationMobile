@@ -175,6 +175,9 @@ export function MobilePlan(props: Props) {
   const controlsHeight = short ? 298 : height < 620 ? 357 : 385;
   const previewHeight = Math.max(layer.items.length ? 220 : 156, Math.min(524, height - controlsHeight - (fontScale - 1) * 90));
 
+  // The reader is unmounted offline. Only restart an unfinished sheet
+  // when its handle returns. Keep a completed page and the current draft.
+  const waitingForNetwork = !online && !preview;
   useEffect(() => {
     active.current = true;
     let live = true;
@@ -187,7 +190,11 @@ export function MobilePlan(props: Props) {
     setSlow(false);
     const shot = page === 1 ? localSource.current?.() : undefined;
     setLocal(shot?.image.startsWith('data:image/jpeg;base64,/9j/') ? shot : undefined);
-    const delay = setTimeout(() => { if (live) setSlow(true); }, 8000);
+    if (waitingForNetwork) {
+      setReadError(copy.offline);
+      return () => { live = false; active.current = false; controller.abort(); };
+    }
+    const delay = setTimeout(() => { if (live) setSlow(true); }, 4000);
     const receive = onCatalog.current;
     previewPlanPage(owner, { projectId, planId, page, lang }, controller, reader,
       receive ? value => { if (live && !controller.signal.aborted) receive(value); } : undefined,
@@ -219,7 +226,7 @@ export function MobilePlan(props: Props) {
       request.current?.abort();
       request.current = null;
     };
-  }, [owner, projectId, planId, page, lang, reader, reload, copy]);
+  }, [owner, projectId, planId, page, lang, reader, reload, copy, waitingForNetwork]);
 
   function cancel() {
     request.current?.abort();
@@ -306,7 +313,7 @@ export function MobilePlan(props: Props) {
     setChoosingPin(false);
     setExpanded('page');
   }
-  if (exploring && pageForTools) return <MobilePlanTools tools={tools} actions={toolActions} preview={pageForTools} owner={owner}
+  if (exploring && pageForTools) return <MobilePlanTools online={online} tools={tools} actions={toolActions} preview={pageForTools} owner={owner}
     projectId={projectId} plans={props.plans} canEdit={props.canEdit} lang={lang} copy={copy} reader={reader}
     ask={blocked ? undefined : confirm} pins={layer.items} exit={() => setExploring(false)} focusPin={pin => { setExploring(false); focusPin(pin); }}
     onDenied={props.onDenied} onChanged={() => onChange({ planAnswer: undefined })} />;
@@ -326,7 +333,7 @@ export function MobilePlan(props: Props) {
   }
   const image = preview?.images[0] ?? fallback?.image;
   const drawing = readError && !fallback ? <View style={p.status}>
-    <Text style={s.warning} accessibilityRole="alert">{online ? readError : copy.offline}</Text>
+    <Text style={s.warning} accessibilityRole="alert">{online ? readError : copy.plan.reconnect}</Text>
     <View style={s.wrap}>
       <Action title={copy.retry} onPress={retryRead} icon="reload" disabled={!online} />
       {(count > 1 || page > 1) && <Action title={copy.plan.select} onPress={select} icon="documents-outline" />}
@@ -347,7 +354,7 @@ export function MobilePlan(props: Props) {
     }} />
     : <View style={p.status}>
       <ActivityIndicator color={C.primary} />
-      <Text style={s.sub} accessibilityLiveRegion="polite">{copy.plan.preview}</Text>
+      <Text style={s.sub} accessibilityLiveRegion="polite">{slow ? copy.plan.waiting : copy.plan.preview}</Text>
     </View>;
   if (expanded) return drawing;
 
@@ -363,7 +370,7 @@ export function MobilePlan(props: Props) {
             disabled={locked || !ready} onPress={() => { Keyboard.dismiss(); setIndexed(preview); setExploring(true); }} />}
           {!!failure && <Text accessibilityRole="alert" style={s.warning}>{failure}</Text>}
           {!!fallback && <Text accessibilityLiveRegion="polite" style={readError ? s.warning : s.sub}>
-            {readError ? copy.plan.syncFailed : fallback.page ? copy.plan.analyzing : slow ? copy.plan.slow : copy.plan.current}
+            {readError ? (online ? copy.plan.syncFailed + ' ' + readError : copy.plan.reconnect) : fallback.page ? copy.plan.analyzing : slow ? copy.plan.slow : copy.plan.current}
           </Text>}
           {fallback && !!readError && <Action title={copy.retry} onPress={retryRead} icon="reload" disabled={!online} />}
           {!!preview && !readError && !!unavailable && <Text style={s.warning}>{unavailable}</Text>}

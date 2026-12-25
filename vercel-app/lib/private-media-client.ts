@@ -36,7 +36,8 @@ const watchOnly = new Set<string>();
 const resolvingRefs = new Map<string, AbortSignal>();
 let watchedBatch: {ref:string; controller:AbortController} | undefined;
 const failureAttempts = new Map<string, number>();
-const mediaWatches = new Map<string, Map<() => void, PrivateMediaPriority>>();
+type MediaWatch = { ref:string; priority:PrivateMediaPriority; planId?:string };
+const mediaWatches = new Map<string, Map<() => void, MediaWatch>>();
 const wakeTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let mediaGeneration = 0;
 let mediaController = new AbortController();
@@ -80,7 +81,7 @@ function markFailure(
   });
 }
 
-async function resolveBatch(refs: string[], generation: number, signal: AbortSignal) {
+async function resolveBatch(refs: string[], generation: number, signal: AbortSignal, planHint?:string) {
   try {
     const payload = await boundedRead(async requestSignal => {
       const { data } = await supabaseBrowser.auth.getSession();
@@ -90,7 +91,7 @@ async function resolveBatch(refs: string[], generation: number, signal: AbortSig
       const response = await fetch('/api/storage/resolve', {
         method: 'POST', signal: requestSignal,
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, ...PRIVATE_MEDIA_HEADERS },
-        body: JSON.stringify({ refs }),
+        body: JSON.stringify({ refs, planHint }),
       });
       if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), { status: response.status });
       return response.json();
@@ -144,7 +145,10 @@ async function runResolveLane(priority: PrivateMediaPriority) {
       watchedBatch = {ref,controller};
       resolvingRefs.set(ref,controller.signal);
       try {
-        await foregroundRead(() => resolveBatch(refs,generation,controller.signal));
+        // A hint only starts the normal RLS lookup early. It never grants access.
+        const watchers = mediaWatches.get(ref);
+        const planHint = watchers?.size === 1 ? watchers.values().next().value?.planId : undefined;
+        await foregroundRead(() => resolveBatch(refs,generation,controller.signal,planHint));
       } finally {
         signal.removeEventListener('abort',cancel);
         if (watchedBatch?.controller === controller) watchedBatch = undefined;
@@ -220,7 +224,7 @@ export function refreshPrivateMediaSession(resume?: Event | boolean) {
     const access = peekPrivateMediaAccess(ref);
     if (access.status === 'ready') { scheduleMediaWake(ref); continue; }
     if (access.status === 'idle' || (access.status === 'error' && (retryAfter.get(ref) ?? 0) <= Date.now() && (failureAttempts.get(ref) ?? 0) < 3)) {
-      queueResolve(ref, [...watches.values()].includes('critical') ? 'critical' : 'background');
+      queueResolve(ref, [...watches.values()].some(entry => entry.priority === 'critical') ? 'critical' : 'background');
     }
   }
   emitResolved();
@@ -247,13 +251,13 @@ function dropUnwatched(ref:string) {
   watchedBatch.controller.abort();
 }
 
-export function subscribePrivateMedia(listener: () => void, watch?: { ref: string; priority: PrivateMediaPriority }) {
+export function subscribePrivateMedia(listener: () => void, watch?: MediaWatch) {
   listeners.add(listener);
   if (watch?.ref) {
     watchedListeners.add(listener);
     const first = mediaWatches.size === 0;
     const watches = mediaWatches.get(watch.ref) ?? new Map();
-    watches.set(listener, watch.priority); mediaWatches.set(watch.ref, watches); scheduleMediaWake(watch.ref);
+    watches.set(listener, watch); mediaWatches.set(watch.ref, watches); scheduleMediaWake(watch.ref);
     if (first && typeof window !== 'undefined') {
       window.addEventListener('focus', refreshPrivateMediaSession);
       window.addEventListener('online', refreshPrivateMediaSession);
