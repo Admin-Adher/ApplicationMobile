@@ -85,11 +85,12 @@ def main():
         if i!=first:
             dr.check(d.call('get-serialno').strip()==b'emulator-5554' and
               (d.call('shell','getprop','ro.kernel.qemu').strip()==b'1' or d.call('shell','getprop','ro.boot.qemu').strip()==b'1'),'isolated_avd_only')
-            dr.check(os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('BUILD')=='candidate','candidate_only')
+            dr.check(os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('BUILD')=='1348','release_only')
             d.call('shell','am','force-stop',dr.PKG)
             dr.check(d.call('shell','pm','clear',dr.PKG).strip()==b'Success','reset_failed')
             d.call('shell','cmd','locale','set-app-locales',dr.PKG,'--user','0','--locales','fr-FR')
-            d.call('shell','am','start','-W','-a','android.intent.action.VIEW','-d','buildtrack://login','-p',dr.PKG)
+            p=subprocess.run(['bash',os.path.join(os.environ['RUNNER_TEMP'],'ensure-release.sh')],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=195)
+            dr.check(p.returncode==0,'unverified_app_update')
         emit(stage='fresh_state',index=i,t=dr.epoch(),reset=i!=first)
         try:
             timing=dr.login(d,email,pw,site)
@@ -115,7 +116,7 @@ def main():
         else:
             failures=0
         if i!=final:
-            time.sleep(8)
+            time.sleep(12 if failures else 4)
     return 0
 out=sys.stdout
 with open(os.devnull,'w') as silent,contextlib.redirect_stdout(silent),contextlib.redirect_stderr(silent):
