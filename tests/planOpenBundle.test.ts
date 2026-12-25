@@ -75,6 +75,28 @@ describe('One authenticated plan opening',()=>{
     expect(JSON.stringify(data)).not.toMatch(/hidden|private-object|membership_status|authority/);
     expect(stubs.sign).toHaveBeenCalledTimes(1);
   });
+  it('cancels both pending transports when switching sheets, without retrying the original',async()=>{
+    fixture();
+    const control=new AbortController();
+    const signals:AbortSignal[]=[];
+    const pending=()=>({
+      abortSignal(signal:AbortSignal) {
+        signals.push(signal);
+        return new Promise(resolve=>signal.addEventListener('abort',()=>{
+          resolve({error:{code:'PGRST202'}});
+        },{once:true}));
+      },
+    });
+    stubs.scoped.mockImplementationOnce(pending);
+    stubs.server.mockImplementationOnce(pending);
+    const request=new Request(req,{signal:control.signal});
+    const result=open(request,input,1);
+    await vi.waitFor(()=>expect(signals.length).toBe(2));
+    expect(signals.every(s=>s===request.signal)).toBe(true);
+    control.abort();
+    await expect(result).rejects.toThrow('NETWORK');
+    expect(stubs.sign).not.toHaveBeenCalled();
+  });
   it('checks a legacy link without setting a content version',async()=>{
     const {visible,service}=fixture();
     service.uri=visible.plan.uri=service.candidates[0].legacy_url+'?v=1';

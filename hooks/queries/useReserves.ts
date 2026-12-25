@@ -372,8 +372,8 @@ export function useReserves() {
           if (user!.role !== 'super_admin' && user!.organizationId) {
             q = q.eq('organization_id', user!.organizationId);
           }
-          return await q.range(from, to);
-        });
+          return await q.range(from, to).abortSignal(signal);
+        }, signal);
         // A cancelled or replaced query no longer owns this disk snapshot.
         if (signal.aborted || queryClient.getQueryCache().find({
           queryKey: queryKeys.reserves(), exact: true,

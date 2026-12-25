@@ -3,7 +3,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState } from 'react-native';
 import { useNetwork } from '@/context/NetworkContext';
 import { validId, type InspectionSummary, type LocalRecording } from '@/lib/videoInspection';
-import { createInspectionReload, inspectionRows } from '@/lib/inspectionReload';
+import { createInspectionReload, deferInspectionProbe, inspectionRows } from '@/lib/inspectionReload';
+import { pendingPlanRead } from '@/lib/planReadPriority';
 import {
   flushRecordings, inspectionApi, InspectionError, inspectionOrigin, recordings, watchRecordings, watchTransfers,
 } from '@/lib/videoInspectionQueue';
@@ -32,6 +33,13 @@ export function useInspections(owner: string, planId: string, visible: boolean) 
   const [refreshing, setRefreshing] = useState(false);
   const [, renderProgress] = useState(0);
   const refreshLock = useRef(false);
+  const probe = useRef<ReturnType<typeof deferInspectionProbe> | null>(null);
+  const lastKey = useRef('');
+  const urgent = useRef(false);
+  useEffect(() => {
+    urgent.current = visible || view?.key === key;
+    if (urgent.current) probe.current?.flush();
+  }, [visible, view?.key, key]);
 
   const localReader = useMemo(() => createInspectionReload(async current => {
     try {
@@ -79,11 +87,13 @@ export function useInspections(owner: string, planId: string, visible: boolean) 
 
   useEffect(() => {
     let live = true;
-    // Storage must not delay the network check or override a newer server decision.
+    // Storage never gates the network check or overrides a newer server decision.
     void AsyncStorage.getItem(key).then(raw => {
       if (!live || !raw) return;
       const cached = JSON.parse(raw);
       if (cached?.enabled !== true || !Number.isFinite(cached.expires) || cached.expires <= Date.now()) return;
+      // Do not extend an existing permission while giving priority to the drawing.
+      probe.current?.flush();
       setView(previous => {
         if (previous?.key === key && (previous.enabled || previous.issue === 'session' || previous.issue === 'permission')) {
           return previous;
@@ -98,10 +108,26 @@ export function useInspections(owner: string, planId: string, visible: boolean) 
   }, [key]);
 
   useEffect(() => {
-    void catalog.run();
-    const sub = AppState.addEventListener('change', state => { if (state === 'active') void catalog.run(); });
-    return () => { catalog.cancel(); sub.remove(); };
-  }, [catalog]);
+    const initial = lastKey.current !== key;
+    lastKey.current = key;
+    const run = () => { void catalog.run(); };
+    if (initial && !urgent.current && isOnline) {
+      probe.current = deferInspectionProbe(run, pendingPlanRead);
+    } else {
+      run();
+    }
+    const sub = AppState.addEventListener('change', state => {
+      if (state !== 'active') return;
+      probe.current?.cancel();
+      run();
+    });
+    return () => {
+      probe.current?.cancel();
+      probe.current = null;
+      catalog.cancel();
+      sub.remove();
+    };
+  }, [catalog, key, isOnline]);
 
   useEffect(() => {
     if (!visible) return;

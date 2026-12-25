@@ -55,18 +55,22 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
     request.headers.get('x-buildtrack-plan-catalog')!=='1';
   const resolveName=comparison ? 'server_compare_prepared_plan' :
     preparedRequested ? 'server_open_prepared_plan' : 'server_plan_open';
+  const visibility=caller.rpc(comparison?'plan_compare_visible':'plan_open_visible',keys);
+  const resolver=client.rpc(resolveName,{...keys,p_actor:owner,p_page:page});
+  // A fast sheet change can abandon both requests. Let the upstream
+  // transport release them even while it is still receiving a large page.
   let visibilityMs=0, resolverMs=0;
   const [visible,service] = await Promise.all([
-    Promise.resolve(caller.rpc(comparison?'plan_compare_visible':'plan_open_visible',keys))
+    Promise.resolve(visibility.abortSignal?.(request.signal) ?? visibility)
       .then(result=>{ visibilityMs=Date.now()-authenticated;return result; }),
-    Promise.resolve(client.rpc(resolveName,{...keys,p_actor:owner,p_page:page}))
+    Promise.resolve(resolver.abortSignal?.(request.signal) ?? resolver)
       .then(result=>{ resolverMs=Date.now()-authenticated;return result; }),
   ]);
   const loaded = Date.now();
+  check(!request.signal.aborted,'NETWORK');
   const errors = [visible.error,service.error].filter(Boolean);
   if (errors.length && errors.every(e => e?.code === 'PGRST202')) return;
   check(!errors.length,'UNAVAILABLE');
-  check(!request.signal.aborted,'NETWORK');
   const v = visible.data, s = service.data;
   const a = s?.authority;
   check(v && s && v.actor === owner && a?.user_id === owner && a.organization_id &&

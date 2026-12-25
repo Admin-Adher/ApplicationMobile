@@ -16,6 +16,7 @@ import { clearPersistedRqCache } from '@/lib/queryPersister';
 import { C } from '@/constants/colors';
 import { genId, nowTimestampFR } from '@/lib/utils';
 import { queryKeys } from '@/lib/queryKeys';
+import { pendingPlanRead } from '@/lib/planReadPriority';
 import { readCache } from '@/lib/offlineCache';
 
 import { useChantiers } from '@/hooks/queries/useChantiers';
@@ -370,7 +371,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       refreshedServerKeyRef.current = serverFreshnessKey;
       setServerRefreshInProgress(false);
 
-      const runBackgroundRefresh = () => {
+      const runBackgroundRefresh = async () => {
+        // Only nonblocking background queries yield, at most five seconds.
+        const reading = pendingPlanRead();
+        if (reading) await reading;
         if (cancelled) return;
         void queryClient.refetchQueries(
           {

@@ -38,3 +38,24 @@ export function inspectionRows(owner: string, planId: string, local: LocalRecord
   const copies = new Set(saved.filter(row => row.queued && received.has(row.start.id)).map(row => row.start.id));
   return { local: saved.filter(row => !copies.has(row.start.id)), remote: visible, copies };
 }
+
+// Only the first hidden probe may wait. A live or restored permission must
+// be rechecked immediately. A later plan cannot inherit this timer.
+export function deferInspectionProbe(run: () => void, pending: () => Promise<void> | undefined) {
+  let active = true;
+  function cancel() {
+    active = false;
+    clearTimeout(timer);
+  }
+  function flush() {
+    if (!active) return;
+    cancel();
+    run();
+  }
+  const timer = setTimeout(() => {
+    const reader = pending();
+    if (reader) void reader.then(flush);
+    else flush();
+  }, 250);
+  return { flush, cancel };
+}
