@@ -1,4 +1,4 @@
-name: Verify the distributed Android package
+name: Android signed APK clean-state preflight
 on:
   push:
     branches: [ci/android-1348-verify-plans-194]
@@ -16,9 +16,6 @@ jobs:
           - code: "1348"
             tag: android-fresh-1348
             digest: 39fc781949c8b1d7483e891779ce991e606dee52ff9fd33af455bcf4b8bbe4c4
-          - code: "1047"
-            tag: android-build-1047
-            digest: 0c8b717a2315ffd7bd39e6e0bbe2f88b573fa630752a32f81f51f0c76f1aec4c
     env:
       BUILD: ${{ matrix.code }}
     steps:
@@ -46,7 +43,7 @@ jobs:
           fi
           "$tools/aapt" dump badging buildtrack-release.apk > "$RUNNER_TEMP/package.txt"
           grep -F "package: name='com.buildtrack.app' versionCode='$BUILD' versionName='1.2.4'" "$RUNNER_TEMP/package.txt"
-      - name: First launch offline, online update check and restart on Android 15
+      - name: Verify fresh emulator reset and UI observer on Android 15
         run: |
           set -eo pipefail
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm || sudo chown "$(id -un)" /dev/kvm
@@ -63,7 +60,7 @@ jobs:
           trap 'adb emu kill || true' EXIT
           boot() {
             local gpu="$1"
-            emulator -avd bt_test -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu "$gpu" -cores 2 -memory 3072 -camera-back none -camera-front none -no-skin > "$log" 2>&1 &
+            emulator -avd bt_test -port 5554 -no-window -no-snapshot-load -no-snapshot-save -no-boot-anim -no-audio -no-metrics -gpu "$gpu" -cores 2 -memory 3072 -camera-back none -camera-front none -no-skin > "$log" 2>&1 &
             local pid=$!
             for _ in {1..100}; do
               if ! kill -0 "$pid" 2>/dev/null; then break; fi
@@ -77,90 +74,70 @@ jobs:
           }
           boot swiftshader || boot software
           adb shell input keyevent 82
-          adb shell cmd connectivity airplane-mode enable
-          adb shell svc wifi disable
-          adb shell svc data disable
-          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
-          if [ "$BUILD" = 1348 ]; then
-            adb shell wm size 720x1280
-            adb shell wm density 320
-          fi
+          adb shell wm size 720x1612
+          adb shell wm density 320
+          python3 -m pip install --quiet 'uiautomator2==3.2.10' 'pillow>=10' > "$RUNNER_TEMP/pip.txt"
           adb install buildtrack-release.apk
-          mkdir -p "$RUNNER_TEMP/output"
-          cat > "$RUNNER_TEMP/inspect.py" <<'PY'
+          adb shell cmd locale set-app-locales com.buildtrack.app --user 0 --locales fr-FR
+          adb shell cmd locale get-app-locales com.buildtrack.app --user 0
+          cat > "$RUNNER_TEMP/observer.py" <<'PY'
           from xml.etree import ElementTree as ET
-          import os, sys
-          root = ET.parse(os.environ['RUNNER_TEMP']+'/view.xml')
-          nodes=[n for n in root.iter('node') if n.get('package')=='com.buildtrack.app']
-          print('Packages in foreground:',sorted(set(n.get('package','') for n in root.iter('node'))))
-          fields=[n for n in nodes if n.get('class')=='android.widget.EditText']
-          labels=[n.get('text') or n.get('content-desc') for n in nodes]
-          print('Accessible labels:',sum(bool(s) for s in labels),'input fields:',len(fields),'password field:',any(n.get('password')=='true' for n in fields))
-          print('Public startup UI:', [s[:80] for s in labels if s][:20])
-          sys.exit(0 if len(fields)>=2 and any(n.get('password')=='true' for n in fields) else 1)
+          import os,io,sys,time,statistics,logging
+          import uiautomator2 as u2
+          from PIL import Image
+          logging.disable(logging.CRITICAL)
+          d=u2.connect('emulator-5554')
+          d.jsonrpc.setConfigurator({'waitForIdleTimeout':0,'waitForSelectorTimeout':0})
+          times=[]
+          start=time.monotonic()
+          while time.monotonic()-start < 30:
+              t=time.monotonic()
+              ui=ET.fromstring(d.dump_hierarchy(compressed=False,pretty=False))
+              nodes=[n for n in ui.iter('node') if n.get('package')=='com.buildtrack.app']
+              fields=[n for n in nodes if n.get('class')=='android.widget.EditText']
+              visible=[n.get('text') or n.get('content-desc','') for n in nodes]
+              if len(fields)==2 and sum(n.get('password')=='true' for n in fields)==1:
+                  times.append(1000*(time.monotonic()-t))
+                  if len(times)>=12:
+                      break
+              elif any('Attempted to navigate before mounting' in label for label in visible):
+                  print('Detected early navigation error')
+                  sys.exit(2)
+              time.sleep(.09)
+          if len(times)<12:
+              print('Login controls unavailable')
+              sys.exit(1)
+          print('Observer available, two fields, French labels:',any('Mot de passe' in s or 'connexion' in s.lower() or 'connecter' in s.lower() or 'MOT DE PASSE' in s for s in visible))
+          print('Median UI read ms:',round(statistics.median(times),1),'worst:',round(max(times),1))
           PY
-          verify_screen() {
-            for i in {1..5}; do
-              if adb shell uiautomator dump /sdcard/ui.xml >/dev/null && adb exec-out cat /sdcard/ui.xml > "$RUNNER_TEMP/view.xml" && python3 "$RUNNER_TEMP/inspect.py"; then
-                adb exec-out screencap -p > "$RUNNER_TEMP/output/$1.png"
-                adb shell dumpsys activity activities > "$RUNNER_TEMP/active.txt"
-                grep -E '(topResumedActivity|mResumedActivity).*com.buildtrack.app' "$RUNNER_TEMP/active.txt"
-                return 0
-              fi
-              sleep 3
-            done
-            adb exec-out screencap -p > "$RUNNER_TEMP/output/$1-failed.png" || true
-            adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true
-            adb shell pidof com.buildtrack.app || true
-            echo "Missing login UI at $1"
-            return 1
-          }
           launch() {
-            echo "=== $1 ==="
             adb shell am force-stop com.buildtrack.app
-            adb shell am start -W -n com.buildtrack.app/.MainActivity
-            verify_screen "$1"
+            adb shell am start -W -n com.buildtrack.app/.MainActivity >/dev/null
+            python3 "$RUNNER_TEMP/observer.py"
           }
           adb logcat -c
-          launch offline || echo 'First attempt offline did not reach login'
-          adb logcat -b crash -d | grep -E 'Process: com.buildtrack.app|FATAL EXCEPTION|UnsatisfiedLinkError|Caused by:|AndroidRuntime: .*Exception|Fatal signal' | cut -c 1-190 | head -20 || true
-          adb shell cmd connectivity airplane-mode disable
-          adb shell svc wifi enable
-          adb shell svc data enable
-          for i in {1..25}; do
-            if adb shell dumpsys connectivity | grep -q 'VALIDATED'; then break; fi
-            sleep 2
-          done
-          sleep 4
-          launch online || echo "Online launch failed, still checking for an update"
-          sleep 30
+          launch || echo 'First online launch not ready'
+          sleep 32
           adb shell input keyevent KEYCODE_HOME
-          sleep 3
-          adb shell am start -W -n com.buildtrack.app/.MainActivity
+          sleep 2
+          adb shell am start -W -n com.buildtrack.app/.MainActivity >/dev/null
           sleep 8
-          verify_screen resumed || echo "Unable to resume"
-          adb logcat -d -s dev.expo.updates | grep -oE 'Stored update found: ID = [a-z0-9-]+|DownloadComplete|UpdateAvailable|NoUpdateAvailable' | sort -u || true
-          adb logcat -d -s dev.expo.updates > "$RUNNER_TEMP/updates-before.txt"
-          adb logcat -c -b main
-          launch restart || echo "No login at restart"
-          sleep 9
-          adb logcat -d -s dev.expo.updates | grep -oE 'Stored update found: ID = [a-z0-9-]+|[a-zA-Z ]{0,35}01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8|DownloadComplete|NoUpdateAvailable|Launch[^,]{0,80}' | cut -c 1-105 | sort -u | head -24 || true
-          adb logcat -b crash -d | grep -E 'Process: com.buildtrack.app|FATAL EXCEPTION|UnsatisfiedLinkError|Caused by:|AndroidRuntime: .*Exception|Fatal signal' | cut -c 1-190 | head -20 || true
-          verify_screen final
-          adb logcat -d -s dev.expo.updates > "$RUNNER_TEMP/updates-after.txt"
-          if grep -Fqi '01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8' "$RUNNER_TEMP/updates-before.txt" "$RUNNER_TEMP/updates-after.txt"; then
-            echo "Production update observed: 01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8"
-          else
-            echo 'Expected production update not observed'
-            exit 1
-          fi
-          grep -Fi 'Stored update found: ID = 01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8' "$RUNNER_TEMP/updates-before.txt" "$RUNNER_TEMP/updates-after.txt" | cut -c 1-205 || true
-          adb logcat -b crash -d > "$RUNNER_TEMP/crash.txt"
-          if grep -Fq 'com.buildtrack.app' "$RUNNER_TEMP/crash.txt"; then echo 'Application crash'; exit 1; fi
-          echo 'No application crash in Android crash log'
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: android-startup-public-screens-${{ matrix.code }}
-          path: ${{ runner.temp }}/output/*.png
-          retention-days: 1
+          launch
+          adb logcat -d -s dev.expo.updates > "$RUNNER_TEMP/version.txt"
+          grep -Fqi '01a2aac8-94d9-7ab0-b99c-fed14a6dd1b8' "$RUNNER_TEMP/version.txt"
+          echo "Expected production update observed"
+          adb shell am force-stop com.buildtrack.app
+          adb shell 'test ! -e /data/local/tmp/bt_fixture_marker'
+          adb emu avd snapshot save cleanLogin
+          adb emu avd snapshot list
+          for i in 1 2; do
+            adb shell 'touch /data/local/tmp/bt_fixture_marker && test -e /data/local/tmp/bt_fixture_marker'
+            adb emu avd snapshot load cleanLogin
+            timeout 45 adb wait-for-device
+            sleep 3
+            adb shell 'test ! -e /data/local/tmp/bt_fixture_marker'
+            echo "Clean Android state confirmed by marker, restore $i"
+            adb shell input keyevent 82
+            launch
+          done
+          echo "Preflight only. No account login, plan reads or comparison measurements."
