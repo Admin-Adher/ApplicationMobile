@@ -1,5 +1,5 @@
 import { learnedName, prepareExample } from './plan-learning';
-import { type PlanFeature, type LocatedFeature, withLocalAreas, locateWithPins, suggestZones, mergeFeatures, type PlanAnalysis, type PlanMemory, type PlanScope, type PlanTools, type MemoryRequest, type PlanReview } from './plan-intelligence';
+import { type PlanFeature, type LocatedFeature, withLocalAreas, locateWithPins, comparisonFeatures, suggestZones, mergeFeatures, type PlanAnalysis, type PlanMemory, type PlanScope, type PlanTools, type MemoryRequest, type PlanReview } from './plan-intelligence';
 import type { PlanPin } from './contracts';
 
 // Next and Expo use separate installations. Accept the active renderer
@@ -14,7 +14,7 @@ type Renderer={
 
 type State={key:string;request:MemoryRequest;memory?:PlanMemory;busy:boolean;error?:string};
 export function usePlanTools(scope:PlanScope|undefined, analysis:PlanAnalysis|undefined, pins:PlanPin[], request:MemoryRequest,
-  {useState,useRef,useMemo,useEffect,useCallback}:Renderer):PlanTools{
+  {useState,useRef,useMemo,useEffect,useCallback}:Renderer,mode?:'comparison'):PlanTools{
   const key=scope?JSON.stringify(scope):'';
   const [state,set]=useState<State>({key:'',request,busy:false});
   const active=useRef<AbortController|null>(null);
@@ -51,11 +51,17 @@ export function usePlanTools(scope:PlanScope|undefined, analysis:PlanAnalysis|un
       ?prepareExample(analysis,feature):undefined;
     return run({version:memory.version,review:{...review,feature,...(example?{example}:{})}});
   },[memory,run,analysis]);
-  const {features,pinRooms}=useMemo(()=>analysis?locateWithPins(analysis,memory??{version:0,revisions:[]},
-    pins.filter(p=>(p.page??1)===scope?.page)):{features:mergeFeatures([],memory?.revisions??[]).map(f=>({...f,pins:[]})),pinRooms:[]},
-    [analysis,memory,pins,scope?.page]);
-  const suggestions=useMemo(()=>analysis&&memory&&scope?suggestZones(analysis,memory,features,
-    pins.filter(p=>(p.page??1)===scope.page),scope.lang):[],[analysis,memory,features,pins,scope]);
+  // Keep the authorized review request identical. Only skip local work that
+  // is never displayed when this page is the second side of a comparison.
+  const activePins=mode==='comparison'?undefined:pins;
+  const {features,pinRooms}=useMemo(()=>{
+    const saved=memory??{version:0,revisions:[]};
+    if(!analysis)return {features:mergeFeatures([],saved.revisions).map(f=>({...f,pins:[]})),pinRooms:[]};
+    if(!activePins)return {features:comparisonFeatures(analysis,saved),pinRooms:[]};
+    return locateWithPins(analysis,saved,activePins.filter(p=>(p.page??1)===scope?.page));
+  },[analysis,memory,activePins,scope?.page]);
+  const suggestions=useMemo(()=>activePins&&analysis&&memory&&scope?suggestZones(analysis,memory,features,
+    activePins.filter(p=>(p.page??1)===scope.page),scope.lang):[],[analysis,memory,features,activePins,scope]);
   const reviewRows=useMemo(()=>withLocalAreas(pinRooms,suggestions),[pinRooms,suggestions]);
   const bindPin=async(pin:PlanPin,room?:LocatedFeature)=>{
     const {id,number,x,y}=pin;

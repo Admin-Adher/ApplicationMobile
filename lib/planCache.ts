@@ -160,7 +160,7 @@ async function getCachedPlanUriForScope(scope: string, remoteUrl: string): Promi
   const key = hashUrl(remoteUrl);
   const manifest = await loadManifest(scope);
   const entry = manifest.entries[key];
-  if (!entry) return null;
+  if (entry?.url !== remoteUrl) return null;
   const path = `${cacheDir(scope)}${entry.filename}`;
   const info = await FileSystem.getInfoAsync(path);
   if (!info.exists) {
@@ -300,30 +300,60 @@ export async function syncPlansForOffline(
   if (!scope) throw new Error('authenticated session required for plan cache');
   const accountScope = scope;
   const generation = cacheGeneration;
-  async function canResume(wait: Promise<void>) {
-    await wait;
+  async function canResume() {
+    const reading = pendingPlanRead();
+    if (reading) await reading;
     return (await currentUserScope()) === accountScope && generation === cacheGeneration;
   }
 
   const urls = Array.from(new Set(remoteUrls.filter(Boolean)));
-  if (urls.length === 0) return { total: 0, available: 0, failed: 0 };
+  const interrupted = { total: urls.length, available: 0, failed: urls.length };
+  if (!urls.length || !(await canResume())) return interrupted;
 
-  const opening = pendingPlanRead();
-  if (opening && !(await canResume(opening))) return { total: urls.length, available: 0, failed: urls.length };
-  const managedUrls = urls.filter(isManagedMediaRef);
+  // A background pass is not user activity. Do not refresh every LRU timestamp
+  // or put every local PDF through media resolution. Only use this snapshot to
+  // skip work, never to serve a file or to overwrite the latest manifest.
+  const { entries } = await loadManifest(accountScope);
+  const local = urls.filter(url => entries[hashUrl(url)]?.url === url);
+  const hits = new Set<string>();
+  let nextLocal = 0;
+  async function checkLocal(): Promise<void> {
+    while (nextLocal < local.length) {
+      if (generation !== cacheGeneration || (pendingPlanRead() && !(await canResume()))) return;
+      const url = local[nextLocal++];
+      if (!url) return;
+      const entry = entries[hashUrl(url)];
+      const path = cacheDir(accountScope) + entry.filename;
+      const info = await FileSystem.getInfoAsync(path).catch(() => null);
+      if (info?.exists && !info.isDirectory) hits.add(url);
+    }
+  }
+  const concurrency = Math.max(1, options?.concurrency ?? 2);
+  if (local.length) {
+    await Promise.all(Array.from({ length: Math.min(concurrency, local.length, 4) }, checkLocal));
+  }
+  if (!(await canResume())) return interrupted;
+  const missing = urls.filter(url => !hits.has(url));
+  if (!missing.length) return { total: urls.length, available: hits.size, failed: 0 };
+
+  // Join active manual transfers below. If a transfer ends in the meantime,
+  // ensurePlanCachedForScope will recheck disk and authorize any needed retry.
+  const managedUrls = missing.filter(url => isManagedMediaRef(url)
+    && !inFlightDownloads.has(accountScope + ':' + hashUrl(url)));
   const preResolvedUrls = managedUrls.length > 0
     ? await resolveMediaRefs(managedUrls, { cacheDisk: false }).catch(() => ({} as Record<string, string>))
     : {};
+  if (!(await canResume())) return interrupted;
   let cursor = 0;
-  let available = 0;
-  const workerCount = Math.min(Math.max(1, options?.concurrency ?? 2), urls.length);
+  let available = hits.size;
+  const workerCount = Math.min(concurrency, missing.length);
 
   async function worker(): Promise<void> {
-    while (cursor < urls.length) {
-      const remoteUrl = urls[cursor++];
+    while (cursor < missing.length) {
+      const remoteUrl = missing[cursor++];
       try {
         const reading = pendingPlanRead();
-        if ((reading && !(await canResume(reading))) || generation !== cacheGeneration) return;
+        if ((reading && !(await canResume())) || generation !== cacheGeneration) return;
         await ensurePlanCachedForScope(accountScope, remoteUrl, preResolvedUrls[remoteUrl]);
         available += 1;
       } catch { /* Count missing files, including interrupted workers, below. */ }

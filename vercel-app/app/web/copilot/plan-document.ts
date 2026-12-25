@@ -47,10 +47,10 @@ async function decodes(src:string) {
 // document. Do not warm the PDF renderer or fetch the original on this path.
 export async function openPlan(input:Input,headers:Record<string,string>,signal:AbortSignal,
   onCatalog?:(data?:Catalog)=>void,owner?:string,onFile?:FileReady,currentPdf?:()=>Promise<Blob|undefined>,
-  refreshHeaders?:()=>Promise<Record<string,string>>):Promise<PlanDocument> {
+  refreshHeaders?:()=>Promise<Record<string,string>>,mode?:'comparison'):Promise<PlanDocument> {
   const initialPage=input.page ?? 1;
   signal.throwIfAborted();
-  const selected=await requestPlanFile(input,headers,signal,!!onCatalog);
+  const selected=await requestPlanFile(input,headers,signal,!!onCatalog,mode);
   signal.throwIfAborted();
   const {url,assetId,planPins,planPinsPartial,catalog,renderVersion}=selected;
   if (!assetId || !url.startsWith('https://')) throw Error('INPUT');

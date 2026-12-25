@@ -75,6 +75,7 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
           method:'POST', headers:{...headers,'Content-Type':'application/json',
             ...(withReviews ? {'X-BuildTrack-Plan-Reviews':String(page)} : {}),
             ...(withPrepared ? {'X-BuildTrack-Prepared':'1'} : {}),
+            ...(withPrepared && progress?.comparison && !onCatalog ? {'X-BuildTrack-Compare':'1'} : {}),
             ...(onCatalog && task==='plan' ? {'X-BuildTrack-Plan-Catalog':'1'} : {})}, signal,
           body: JSON.stringify({projectId, task, documentId, planId, lang}),
         });
@@ -97,6 +98,8 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
         // Prepared pixels and geometry are read only from this fresh
         // response. Keep pins, permissions and personal edits separate.
         const prepared = withPrepared && planId ? preparedPart(data.prepared,planId,data.assetId,page) : undefined;
+        // A prepared comparison can be a reduced projection. Return it
+        // directly, never persist it under the full document's cache key.
         const result = prepared ?? (trial ? undefined : recentPages.get(key));
         if (result) {
           if (result.pageCount) count?.(result.pageCount);
