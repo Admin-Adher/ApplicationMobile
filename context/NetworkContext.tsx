@@ -26,6 +26,7 @@ import {prepareMepPhotoOperation,hasLocalMepPhotos} from '@/lib/plan-progress/me
 import {uploadMepNativePhoto} from '@/lib/plan-progress/native-photos';
 import { queryClient } from '@/lib/queryClient';
 import { queryKeys } from '@/lib/queryKeys';
+import { completedQueueRefresh, wakeRefreshOwner } from '@/lib/foregroundSync';
 import { RESERVES_CACHE_KEY, VISITES_CACHE_KEY } from '@/lib/cacheKeys';
 import { triggerMessagePush, triggerReserveCreatedPush } from '@/lib/push/client';
 import type { Comment, InventoryMovement, InventoryProduct, Reserve, Visite } from '@/constants/types';
@@ -666,7 +667,7 @@ async function healSupabaseSessionAfterWake(longSleep: boolean): Promise<boolean
   }
 }
 
-async function refetchActiveQueries(reason: string): Promise<void> {
+async function refetchActiveQueries(reason: string): Promise<boolean> {
   const startedAt = Date.now();
   try {
     if (Platform.OS !== 'web') {
@@ -676,8 +677,14 @@ async function refetchActiveQueries(reason: string): Promise<void> {
     }
     await queryClient.invalidateQueries({ refetchType: 'none' });
     await queryClient.refetchQueries({ type: 'active' });
+    // React Query resolves paused or failed refetches too. They cannot
+    // replace the wake handler's normal post-write recovery pass.
+    return queryClient.getQueryCache().findAll({ type: 'active' }).every(
+      ({ state }) => state.status === 'success' && state.fetchStatus === 'idle' && !state.isInvalidated,
+    );
   } catch (err) {
     console.warn(`[query] foreground refetch failed (${reason}):`, (err as any)?.message ?? err);
+    return false;
   } finally {
     console.log(`[perf] active queries refetched (${reason}) in ${Date.now() - startedAt}ms`);
   }
@@ -864,6 +871,9 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
   const [conflicts, setConflicts] = useState<StatusConflict[]>([]);
 
   const prevOnlineRef = useRef(true);
+  const wakeRefresh = useRef(wakeRefreshOwner());
+  const currentUser = useRef(user);
+  currentUser.current = user;
   const syncingRef = useRef(false);
   // Jeton de génération : chaque passe de sync capture le sien. Si une passe
   // « zombie » est préemptée, sa génération devient obsolète et elle n'a plus
@@ -935,7 +945,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
   // processSyncQueueRef is always updated to point to the latest version of
   // processSyncQueue on every render, so stale closures can safely call
   // processSyncQueueRef.current() and get the correct behaviour.
-  const processSyncQueueRef = useRef<() => Promise<void>>(async () => {});
+  const processSyncQueueRef = useRef<() => Promise<void | boolean>>(async () => {});
   const syncKickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /**
    * Ecritures serialisees de la file. Deux enqueue rapproches ne doivent jamais
@@ -1518,9 +1528,10 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     if (isOnline && !prevOnlineRef.current) {
       if (isSupabaseConfigured) {
         if (hasReplayableQueuedOperations(queueRef.current)) processSyncQueueRef.current();
-        void refetchActiveQueries('online-transition');
+        wakeRefresh.current.consume(currentUser.current, () => { void refetchActiveQueries('online-transition'); });
       }
     }
+    if (!isOnline) wakeRefresh.current.reset();
     prevOnlineRef.current = isOnline;
   }, [isOnline]);
 
@@ -1595,21 +1606,27 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // won't fire. We ping explicitly and act on the result.
       const wakeReading = await checkAppOnline();
       setBackendReachable(wakeReading.backendReachable);
+      const wasOnline = isOnlineRef.current;
       const online = applyOnlineReading(wakeReading.online);
 
       // ── 4. Refresh active screens immediately ────────────────────────────
       // invalidateQueries alone can be lazy. Refetch active queries now so
       // another user's changes appear without needing a full app restart.
-      await refetchActiveQueries('foreground');
+      const refresh = refetchActiveQueries('foreground');
+      if (!wasOnline && online) wakeRefresh.current.track(currentUser.current, refresh);
+      await refresh;
       try { reloadHandlerRef.current?.(); } catch {}
 
       // ── 5. Trigger sync if we have pending operations ─────────────────────
       // Pas de garde `!syncingRef.current` : processSyncQueue early-return si
       // une passe progresse, ou préempte une passe gelée.
       if (online && hasReplayableQueuedOperations(queueRef.current)) {
-        await processSyncQueueRef.current();
-        await refetchActiveQueries('foreground-after-queue-sync');
-        try { reloadHandlerRef.current?.(); } catch {}
+        // A drained queue already refreshed all active queries and messages.
+        // Never skip the wake recovery on an early exit, timeout or failure.
+        if (await processSyncQueueRef.current() !== true) {
+          await refetchActiveQueries('foreground-after-queue-sync');
+          try { reloadHandlerRef.current?.(); } catch {}
+        }
       }
 
       // Some devices report `active` before the network stack has fully
@@ -1654,7 +1671,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
 
   // ── Sync logic ─────────────────────────────────────────────────────────────
 
-  async function processSyncQueue() {
+  async function processSyncQueue(): Promise<void | boolean> {
     // IMPORTANT: use queueRef.current (not queue from closure) so this function
     // works correctly even when called from a stale closure (AppState listener,
     // ping interval, etc.).
@@ -3264,8 +3281,9 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     const leftover = nextQueue;
 
     // Borné : un refetch bloqué ne doit pas laisser le verrou pris.
+    let refreshed = false;
     if (!circuitOpened) {
-      await withTimeoutMs(refetchActiveQueries('queue-processed'), REFETCH_TIMEOUT_MS).catch(() => {});
+      refreshed = await withTimeoutMs(refetchActiveQueries('queue-processed'), REFETCH_TIMEOUT_MS).catch(() => false);
       syncInfrastructureFailureCountRef.current = 0;
       syncBackoffUntilRef.current = 0;
     }
@@ -3348,6 +3366,14 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
         await purgeOrphanedPhotoFiles(referencedUris);
       } catch {}
     })();
+    return completedQueueRefresh({
+      refreshed,
+      current: isCurrentGeneration() && !passSignal.aborted,
+      sameUser: !!user && user === currentUser.current,
+      drained: leftover.length === 0 && queueRef.current === nextQueue,
+      conflicts: pendingConflicts.length,
+      failures: failedOps.length,
+    });
     } finally {
       // Ne relâcher le verrou / réinitialiser la progression que si nous sommes
       // toujours la passe courante (une passe préemptée ne doit pas toucher

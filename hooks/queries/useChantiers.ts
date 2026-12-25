@@ -108,7 +108,7 @@ export function useChantiers() {
 
   const chantiersQuery = useQuery({
     queryKey: queryKeys.chantiers(),
-    queryFn: async (): Promise<Chantier[]> => {
+    queryFn: async ({ signal }): Promise<Chantier[]> => {
       let cached = await readCache<Chantier>(CHANTIERS_CACHE_KEY, userId);
       const rqCached = queryClient.getQueryData<Chantier[]>(queryKeys.chantiers());
       if (!cached && rqCached?.length) cached = rqCached;
@@ -118,13 +118,14 @@ export function useChantiers() {
       // making the user think every chantier was deleted (typical symptom
       // after a cold start following an APK auto-update).
       if (!(await isSupabaseSessionValid())) return cached ?? [];
-      if (!queueLoaded) return cached ?? [];
+      if (!queueLoaded || signal.aborted) return cached ?? [];
       try {
         let q = ((supabase as any).from('chantiers') as any).select('*').order('created_at', { ascending: false });
         if (user!.role !== 'super_admin' && user!.organizationId) {
           q = q.eq('organization_id', user!.organizationId);
         }
-        const { data, error } = await q;
+        const { data, error } = await q.abortSignal(signal);
+        if (signal.aborted) return cached ?? [];
         if (error) throw error;
         const fresh = (data ?? []).map(toChantier).filter((chantier: Chantier) => !chantier.deletedAt);
         const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'chantiers');
@@ -132,6 +133,7 @@ export function useChantiers() {
         await writeCache(CHANTIERS_CACHE_KEY, merged, userId);
         return merged;
       } catch (err) {
+        if (signal.aborted) return cached ?? [];
         console.warn('[useChantiers] fetch failed, using cache', err);
         return cached ?? [];
       }
@@ -142,19 +144,20 @@ export function useChantiers() {
 
   const sitePlansQuery = useQuery({
     queryKey: queryKeys.sitePlans(),
-    queryFn: async (): Promise<SitePlan[]> => {
+    queryFn: async ({ signal }): Promise<SitePlan[]> => {
       let cached = await readCache<SitePlan>(SITE_PLANS_CACHE_KEY, userId);
       const rqCached = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans());
       if (!cached && rqCached?.length) cached = rqCached;
       if (!isSupabaseConfigured) return cached ?? [];
       if (!(await isSupabaseSessionValid())) return cached ?? [];
-      if (!queueLoaded) return cached ?? [];
+      if (!queueLoaded || signal.aborted) return cached ?? [];
       try {
         let spQ = ((supabase as any).from('site_plans') as any).select('*').order('created_at', { ascending: false });
         if (user!.role !== 'super_admin' && user!.organizationId) {
           spQ = spQ.eq('organization_id', user!.organizationId);
         }
-        const { data, error } = await spQ;
+        const { data, error } = await spQ.abortSignal(signal);
+        if (signal.aborted) return cached ?? [];
         if (error) throw error;
         const fresh = (data ?? []).map(toSitePlan).filter((plan: SitePlan) => !plan.deletedAt);
         const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'site_plans');
@@ -162,6 +165,7 @@ export function useChantiers() {
         await writeCache(SITE_PLANS_CACHE_KEY, merged, userId);
         return merged;
       } catch (err) {
+        if (signal.aborted) return cached ?? [];
         console.warn('[useChantiers/sitePlans] fetch failed, using cache', err);
         return cached ?? [];
       }

@@ -17,6 +17,7 @@ export type PrivateMediaAccess = {
 export type PrivateMediaPriority = 'critical' | 'background';
 
 type PrivateMediaRequestOptions = {
+  watched?: boolean;
   priority?: PrivateMediaPriority;
 };
 
@@ -29,7 +30,11 @@ const retryAfter = new Map<string, number>();
 const failures = new Map<string, ResolveFailure>();
 const criticalQueuedRefs = new Set<string>();
 const backgroundQueuedRefs = new Set<string>();
-const resolvingRefs = new Map<string, number>();
+// An abandoned, single-viewer lookup must not occupy the serial critical
+// lane through two timeouts. Never abandon a shared or imperative demand.
+const watchOnly = new Set<string>();
+const resolvingRefs = new Map<string, AbortSignal>();
+let watchedBatch: {ref:string; controller:AbortController} | undefined;
 const failureAttempts = new Map<string, number>();
 const mediaWatches = new Map<string, Map<() => void, PrivateMediaPriority>>();
 const wakeTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -90,7 +95,7 @@ async function resolveBatch(refs: string[], generation: number, signal: AbortSig
       if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), { status: response.status });
       return response.json();
     }, { signal, timeoutMs: 12_000, retries: 1 });
-    if (generation !== mediaGeneration) return;
+    if (generation !== mediaGeneration || signal.aborted) return;
     const returned = new Set<string>();
     for (const asset of Array.isArray(payload?.assets) ? payload.assets : []) {
       const ref = String(asset?.ref ?? '').trim(), url = String(asset?.url ?? '').trim();
@@ -106,7 +111,10 @@ async function resolveBatch(refs: string[], generation: number, signal: AbortSig
     console.warn('[private-media] signed media resolution temporarily unavailable');
     markFailure(refs, (error as { code?: string })?.code === 'MEDIA_SESSION_REQUIRED' ? 'session_required' : 'temporary_failure', 5_000);
   } finally {
-    for (const ref of refs) if (resolvingRefs.get(ref) === generation) resolvingRefs.delete(ref);
+    for (const ref of refs) if (resolvingRefs.get(ref) === signal) {
+      resolvingRefs.delete(ref);
+      watchOnly.delete(ref);
+    }
     if (generation === mediaGeneration) emitResolved(refs);
   }
 }
@@ -127,9 +135,21 @@ async function runResolveLane(priority: PrivateMediaPriority) {
     const refs = Array.from(queue).slice(0, batchSize);
     refs.forEach(ref => {
       queue.delete(ref);
-      resolvingRefs.set(ref, generation);
+      resolvingRefs.set(ref, signal);
     });
-    if (priority === 'critical') await foregroundRead(() => resolveBatch(refs, generation, signal));
+    if (priority === 'critical' && refs.length === 1 && watchOnly.has(refs[0])) {
+      const ref = refs[0], controller = new AbortController();
+      const cancel = () => controller.abort();
+      signal.addEventListener('abort',cancel,{once:true});
+      watchedBatch = {ref,controller};
+      resolvingRefs.set(ref,controller.signal);
+      try {
+        await foregroundRead(() => resolveBatch(refs,generation,controller.signal));
+      } finally {
+        signal.removeEventListener('abort',cancel);
+        if (watchedBatch?.controller === controller) watchedBatch = undefined;
+      }
+    } else if (priority === 'critical') await foregroundRead(() => resolveBatch(refs, generation, signal));
     else await resolveBatch(refs, generation, signal);
   }
 }
@@ -150,10 +170,12 @@ async function flushResolveLane(priority: PrivateMediaPriority) {
   if (queue.size > 0) await flushResolveLane(priority);
 }
 
-function queueResolve(ref: string, priority: PrivateMediaPriority = 'background') {
+function queueResolve(ref: string, priority: PrivateMediaPriority = 'background', watched = false) {
+  if (!watched) watchOnly.delete(ref);
   if (resolvingRefs.has(ref) || (retryAfter.get(ref) ?? 0) > Date.now()) return;
   failures.delete(ref);
   if (priority === 'critical') {
+    if (watched && !criticalQueuedRefs.has(ref) && !backgroundQueuedRefs.has(ref)) watchOnly.add(ref);
     backgroundQueuedRefs.delete(ref);
     criticalQueuedRefs.add(ref);
     if (criticalResolveScheduled) return;
@@ -209,8 +231,20 @@ export function resetPrivateMedia() {
   for (const timer of wakeTimers.values()) clearTimeout(timer);
   wakeTimers.clear(); resolvedUrls.clear(); retryAfter.clear(); failures.clear(); failureAttempts.clear();
   criticalQueuedRefs.clear(); backgroundQueuedRefs.clear(); resolvingRefs.clear();
+  watchedBatch = undefined; watchOnly.clear();
   criticalFlushPromise = null; backgroundFlushPromise = null;
   emitResolved();
+}
+
+function dropUnwatched(ref:string) {
+  if (mediaWatches.has(ref) || !watchOnly.has(ref)) return;
+  if (criticalQueuedRefs.delete(ref)) { watchOnly.delete(ref); return; }
+  if (watchedBatch?.ref !== ref) return;
+  // Detach before abort, so even a same-tick report can re-request it.
+  // resolveBatch checks the individual signal before publishing/cleaning.
+  watchOnly.delete(ref);
+  resolvingRefs.delete(ref);
+  watchedBatch.controller.abort();
 }
 
 export function subscribePrivateMedia(listener: () => void, watch?: { ref: string; priority: PrivateMediaPriority }) {
@@ -231,7 +265,13 @@ export function subscribePrivateMedia(listener: () => void, watch?: { ref: strin
     watchedListeners.delete(listener);
     if (watch?.ref) {
       const watches = mediaWatches.get(watch.ref); watches?.delete(listener);
-      if (!watches?.size) { mediaWatches.delete(watch.ref); clearTimeout(wakeTimers.get(watch.ref)); wakeTimers.delete(watch.ref); }
+      if (!watches?.size) {
+        mediaWatches.delete(watch.ref);
+        clearTimeout(wakeTimers.get(watch.ref));
+        wakeTimers.delete(watch.ref);
+        // React may re-subscribe the same view in this commit.
+        if (watchOnly.has(watch.ref)) queueMicrotask(() => dropUnwatched(watch.ref));
+      }
       if (!mediaWatches.size && typeof window !== 'undefined') {
         window.removeEventListener('focus', refreshPrivateMediaSession);
         window.removeEventListener('online', refreshPrivateMediaSession);
@@ -266,13 +306,15 @@ export function peekPrivateMediaAccess(raw: unknown): PrivateMediaAccess {
 
 export function requestPrivateMedia(raw: unknown, options: PrivateMediaRequestOptions = {}) {
   const ref = String(raw ?? '').trim();
+  const watched = options.watched === true && mediaWatches.has(ref);
+  if (!watched) watchOnly.delete(ref);
   const snapshot = peekPrivateMediaAccess(ref);
   if (snapshot.managed && options.priority === 'critical' && backgroundQueuedRefs.has(ref)) {
     queueResolve(ref, 'critical');
     return { ...snapshot, status: 'resolving' as const };
   }
   if (snapshot.managed && snapshot.status === 'idle') {
-    queueResolve(ref, options.priority);
+    queueResolve(ref, options.priority, watched);
     return { ...snapshot, status: 'resolving' as const };
   }
   return snapshot;
