@@ -1,5 +1,6 @@
 import { describe, it } from 'vitest';
 import { strict as assert } from 'node:assert';
+import { URL } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { reusePdfRuntime } from '../lib/pdfjsRuntime';
