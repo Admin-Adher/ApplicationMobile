@@ -17,6 +17,7 @@ import { C } from '@/constants/colors';
 import { genId, nowTimestampFR } from '@/lib/utils';
 import { createResumeClock, isStartupBlockingQueryKey, STARTUP_BLOCKING_QUERY_KEYS } from '@/lib/startupQueries';
 import { backgroundRead, refreshInBackground, refreshOnAndroidWake } from '@/lib/backgroundReads';
+import { joinAndroidWake } from '@/lib/androidWakeHandoff';
 import { readCache } from '@/lib/offlineCache';
 
 import { useChantiers } from '@/hooks/queries/useChantiers';
@@ -209,6 +210,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [lastReadByChannel, setLastReadByChannel] = useState<Record<string, string>>({});
   const [notification, setNotification] = useState<{ msg: Message; channelName: string; channelColor: string; channelIcon: string } | null>(null);
   const [serverRefreshToken, setServerRefreshToken] = useState(0);
+  const wakeOwner = useRef(authH.user);
+  wakeOwner.current = chantiersH.chantiers.length ? authH.user : null;
+  const wakeRead = useRef<Promise<boolean> | undefined>(undefined);
   const [serverRefreshInProgress, setServerRefreshInProgress] = useState(false);
 
   const currentUserNameRef = useRef<string>('');
@@ -302,7 +306,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const resumed = createResumeClock();
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
-      if (resumed(state)) setServerRefreshToken(token => token + 1);
+      if (!resumed(state)) return;
+      const owner = wakeOwner.current;
+      wakeRead.current = Platform.OS === 'android' && owner
+        ? joinAndroidWake(owner).then(ok => ok && owner === wakeOwner.current) : undefined;
+      setServerRefreshToken(token => token + 1);
     });
 
     return () => sub.remove();
@@ -318,6 +326,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (refreshedServerKeyRef.current?.key === serverFreshnessKey) return;
     const owner = authH.user!.id;
     const androidWake = Platform.OS === 'android' && refreshedServerKeyRef.current?.owner === owner;
+    const shared = androidWake ? wakeRead.current : undefined;
+    wakeRead.current = undefined;
+    let covered = false;
 
     let cancelled = false;
     let timeout: ReturnType<typeof setTimeout> | null = null;
@@ -331,8 +342,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     // Initial hydration, account switches and reconnects keep the full
     // startup path. An Android resume shares reads with network recovery.
+    const refreshAndroid = async () => {
+      if (shared && await Promise.race([shared, timeoutPromise])) { covered = true; return; }
+      if (!cancelled) await refreshOnAndroidWake(queryClient, () => !cancelled);
+    };
     const critical = androidWake
-      ? refreshOnAndroidWake(queryClient, () => !cancelled)
+      ? refreshAndroid()
       : Promise.all(
           STARTUP_BLOCKING_QUERY_KEYS.map(queryKey =>
             queryClient.refetchQueries(
@@ -356,21 +371,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const runBackgroundRefresh = async () => {
         if (cancelled) return;
         const current = () => !cancelled;
-        const filters: QueryFilters = {
-          type: 'active',
-          predicate: query => !isStartupBlockingQueryKey(query.queryKey),
-        };
-        const refresh = Platform.OS === 'web'
-          ? queryClient.refetchQueries(filters, { cancelRefetch: false })
-          : refreshInBackground(queryClient, filters, current);
-        void refresh.catch((err) => {
-          console.warn('[AppContext] background refresh failed:', (err as any)?.message ?? err);
-        });
+        if (!covered) {
+          const filters: QueryFilters = {
+            type: 'active',
+            predicate: query => !isStartupBlockingQueryKey(query.queryKey),
+          };
+          const refresh = Platform.OS === 'web'
+            ? queryClient.refetchQueries(filters, { cancelRefetch: false })
+            : refreshInBackground(queryClient, filters, current);
+          void refresh.catch((err) => {
+            console.warn('[AppContext] background refresh failed:', (err as any)?.message ?? err);
+          });
+        }
         const enqueue = (run: () => Promise<void>) =>
           Platform.OS === 'web' ? run() : backgroundRead(run, current);
         void enqueue(() => reloadChannelsRef.current?.() ?? Promise.resolve()).catch((err) => {
           console.warn('[AppContext] background channels refresh failed:', (err as any)?.message ?? err);
         });
+        // Channels have their own loader. Messages use the network pass.
+        if (covered) return;
         void enqueue(() => reloadMessagesRef.current?.() ?? Promise.resolve()).catch((err) => {
           console.warn('[AppContext] background messages refresh failed:', (err as any)?.message ?? err);
         });

@@ -25,7 +25,8 @@ import { progressReplayBarrier } from '@/lib/plan-progress/replay-order';
 import {prepareMepPhotoOperation,hasLocalMepPhotos} from '@/lib/plan-progress/media-refs';
 import {uploadMepNativePhoto} from '@/lib/plan-progress/native-photos';
 import { queryClient } from '@/lib/queryClient';
-import { oneProbe, refreshInBackground } from '@/lib/backgroundReads';
+import { foregroundRead, oneProbe, refreshInBackground } from '@/lib/backgroundReads';
+import { offerAndroidWake } from '@/lib/androidWakeHandoff';
 import { queryKeys } from '@/lib/queryKeys';
 import { beginAndroidWake } from '@/lib/androidWakeReceipt';
 import { completedQueueRefresh, wakeRefreshOwner } from '@/lib/foregroundSync';
@@ -689,7 +690,8 @@ async function refetchActiveQueries(
       reason === 'foreground' || reason === 'foreground-follow-up' || reason === 'online-transition'
     );
     if (background) {
-      await refreshInBackground(queryClient, filters, current);
+      const lane = reason === 'foreground' && recover ? foregroundRead : undefined;
+      await refreshInBackground(queryClient, filters, current, lane);
       if (!current()) return false;
     } else {
       // Reconciliation after a write must supersede any pre-write response.
@@ -1622,6 +1624,10 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // Supabase is mid-refresh. The helper uses short timeouts plus an
       // AsyncStorage/raw-refresh fallback, so this never blocks forever.
       const wakeOwner = currentUser.current;
+      const handoff = Platform.OS === 'android' && sleptMs > 5000 && !longSleep &&
+        wakeOwner && queueLoadedRef.current && isOnlineRef.current && !syncingRef.current &&
+        !queueRef.current.length && !offlineProbeFailuresRef.current
+        ? offerAndroidWake(wakeOwner) : undefined;
       const sessionOK = await healSupabaseSessionAfterWake(longSleep);
 
       // ── 2. Reconnect the Realtime WebSocket ───────────────────────────────
@@ -1649,11 +1655,22 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // Preserve the immediate recovery path when the wake has writes to replay.
       const refresh = hasReplayableQueuedOperations(queueRef.current)
         ? refetchActiveQueries('foreground-before-writes', current)
-        : refetchActiveQueries('foreground', current);
+        : refetchActiveQueries('foreground', current, receipt);
+      const receiptConnected = () => {
+        try { return !!receipt && (supabase as any).realtime?.isConnected?.() === true; }
+        catch { return false; }
+      };
+      // Require a committed live server read before sharing this whole pass.
+      // The follow-up still recovers each unconfirmed query independently.
+      handoff?.(receipt ? refresh.then(ok => ok && cleanWake() && receiptConnected() &&
+        queryClient.getQueryCache().findAll({ type: 'active' }).some(q => !receipt.needsRead(q))
+      ) : undefined);
       if (!wasOnline && online) wakeRefresh.current.track(currentUser.current, refresh);
       const healthy = await refresh;
       if (!current()) { receipt?.close(); return; }
-      try { reloadHandlerRef.current?.(); } catch {}
+      if (!healthy || !receipt || !cleanWake() || !receiptConnected() || receipt.needsMessages()) {
+        try { reloadHandlerRef.current?.(); } catch {}
+      }
 
       // ── 5. Trigger sync if we have pending operations ─────────────────────
       // Pas de garde `!syncingRef.current` : processSyncQueue early-return si
@@ -1672,11 +1689,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // without requiring the user to kill and relaunch the app.
       setTimeout(() => {
         if (!current() || !isOnlineRef.current) { receipt?.close(); return; }
-        let connected = false;
-        if (receipt) {
-          try { connected = (supabase as any).realtime?.isConnected?.() === true; } catch {}
-        }
-        const recovery = connected && healthy && cleanWake() ? receipt : undefined;
+        const recovery = receiptConnected() && healthy && cleanWake() ? receipt : undefined;
         void refetchActiveQueries('foreground-follow-up', current, recovery)
           .finally(() => receipt?.close());
         if (!recovery || recovery.needsMessages()) {

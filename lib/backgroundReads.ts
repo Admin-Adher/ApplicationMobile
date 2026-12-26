@@ -41,7 +41,7 @@ export function createReadQueue(waitForReader = pendingPlanRead, allowOneDuringR
 }
 
 export const backgroundRead = createReadQueue();
-const foregroundRead = createReadQueue(pendingPlanRead, true);
+export const foregroundRead = createReadQueue(pendingPlanRead, true);
 
 export function refreshOnAndroidWake(client: QueryClient, current: () => boolean) {
   return refreshInBackground(client, {
@@ -59,6 +59,12 @@ export async function refreshInBackground(
 ) {
   const cache = client.getQueryCache();
   const targets = cache.findAll({ ...filters, type: 'active' });
+  if (schedule === foregroundRead) {
+    // The full Android wake also owns the six screen-critical reads.
+    // Start those first while leaving one sync lane active during a drawing.
+    targets.sort((a, b) => Number(isStartupBlockingQueryKey(b.queryKey)) -
+      Number(isStartupBlockingQueryKey(a.queryKey)));
+  }
   await Promise.all(targets.map(query => {
     const existing = queued.get(query);
     if (existing) { existing.live.add(current); return existing.done; }
