@@ -27,6 +27,7 @@ import {uploadMepNativePhoto} from '@/lib/plan-progress/native-photos';
 import { queryClient } from '@/lib/queryClient';
 import { foregroundRead, oneProbe, refreshInBackground } from '@/lib/backgroundReads';
 import { offerAndroidWake } from '@/lib/androidWakeHandoff';
+import { createAndroidRealtimeRestart } from '@/lib/androidRealtimeRestart';
 import { queryKeys } from '@/lib/queryKeys';
 import { beginAndroidWake } from '@/lib/androidWakeReceipt';
 import { completedQueueRefresh, wakeRefreshOwner } from '@/lib/foregroundSync';
@@ -1608,6 +1609,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
 
     // Track when the app last went to background so we know if a long sleep occurred.
     let backgroundAt = 0;
+    const androidSocket = Platform.OS === 'android' ? createAndroidRealtimeRestart() : undefined;
 
     const runWakeUpPass = async () => {
       const sleptMs = backgroundAt > 0 ? Date.now() - backgroundAt : 0;
@@ -1624,6 +1626,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // Supabase is mid-refresh. The helper uses short timeouts plus an
       // AsyncStorage/raw-refresh fallback, so this never blocks forever.
       const wakeOwner = currentUser.current;
+      const restart = androidSocket?.prepare();
       const handoff = Platform.OS === 'android' && sleptMs > 5000 && !longSleep &&
         wakeOwner && queueLoadedRef.current && isOnlineRef.current && !syncingRef.current &&
         !queueRef.current.length && !offlineProbeFailuresRef.current
@@ -1631,8 +1634,13 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       const sessionOK = await healSupabaseSessionAfterWake(longSleep);
 
       // ── 2. Reconnect the Realtime WebSocket ───────────────────────────────
-      try { (supabase as any).realtime?.disconnect?.(); } catch {}
-      try { (supabase as any).realtime?.connect?.(); } catch {}
+      if (restart) {
+        restart(supabase.realtime, () => !!wakeOwner && currentUser.current === wakeOwner &&
+          AppState.currentState === 'active');
+      } else {
+        try { (supabase as any).realtime?.disconnect?.(); } catch {}
+        try { (supabase as any).realtime?.connect?.(); } catch {}
+      }
 
       // ── 3. Re-ping to get a fresh connectivity reading ───────────────────
       // We can't rely on the stale isOnline state: if the network was already
@@ -1719,11 +1727,12 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
         if (backgroundAt <= 0) return;
         wakeUp();
       } else if (next === 'background' || next === 'inactive') {
+        androidSocket?.cancel();
         backgroundAt = Date.now();
       }
     });
 
-    return () => sub.remove();
+    return () => { androidSocket?.dispose(); sub.remove(); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
