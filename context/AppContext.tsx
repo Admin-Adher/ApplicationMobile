@@ -283,13 +283,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // Do not race an interactive opening or comparison for signed links.
     // The full offline pass already yields between its own transfers.
     const warmup = planWarmup(authH.user.id, currentMediaCacheUserId);
-    void warmup.run(() => resolveMediaRefs(refs.slice(0, 6), { cacheDisk: false })).catch(() => {});
+    // V2 prepares only the selected sheet. The automatic offline pass
+    // below still processes every document that is missing on disk.
+    if (!nativeSyncV2) void warmup.run(() => resolveMediaRefs(refs.slice(0, 6), { cacheDisk: false })).catch(() => {});
     let syncTimer: ReturnType<typeof setTimeout> | null = null;
     const task = InteractionManager.runAfterInteractions(() => {
       if (warmup.cancelled) return;
       syncTimer = setTimeout(() => {
         if (!warmup.active()) return;
-        void syncPlansForOffline(refs, { concurrency: 1 }).catch(error => {
+        void syncPlansForOffline(refs, nativeSyncV2
+          ? { concurrency: 1, current: warmup.active } : { concurrency: 1 }).catch(error => {
           console.warn('[AppContext] offline plan sync failed:', (error as Error)?.message ?? error);
         });
       }, 15_000);

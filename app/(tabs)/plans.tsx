@@ -56,7 +56,7 @@ import { PLAN_INLINE_TITLE_WIDTH, planToolbarLayout } from '@/components/plans/t
 import ReservesSheet from '@/components/plans/ReservesSheet';
 import BuildingPickerSheet, { type BuildingItem } from '@/components/BuildingPickerSheet';
 import LevelPickerSheet, { type LevelItem } from '@/components/LevelPickerSheet';
-import { ensurePlanCached } from '@/lib/planCache';
+import { ensurePlanCached, syncPlansForOffline } from '@/lib/planCache';
 import { getExportTranslator, localeForExportLanguage } from '@/lib/exportLanguage';
 import {
   buildReservePhotoStackHtml,
@@ -1594,6 +1594,17 @@ const PlansContent = React.memo(function PlansContent({
     // at a time: active plan first, then its neighbours.
     void (async () => {
       await waitForActivePlanReady();
+      if (process.env.EXPO_PUBLIC_PLAN_READER_V2 === '1') {
+        // The viewer already has its authorized URL. One scoped batch covers
+        // missing durable copies instead of up to three independent grants.
+        const refs = [activePlanUri];
+        for (const plan of adjacentPlans) {
+          if (plan?.uri && plan.chantierId === activeChantierId && isPlanPdf(plan) && isResolvable(plan.uri))
+            refs.push(plan.uri);
+        }
+        await warmup.run(() => syncPlansForOffline(refs, { concurrency: 1, current: warmup.active }).catch(() => {}));
+        return;
+      }
       await warmup.run(async () => {
         await ensurePlanCached(activePlanUri).catch(() => {});
       });

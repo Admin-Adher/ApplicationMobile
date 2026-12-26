@@ -1,3 +1,4 @@
+import { offlinePlanTransfer } from './offlinePlanTransfers';
 import { pendingPlanRead } from './planReadPriority';
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -314,7 +315,7 @@ export type OfflinePlanSyncResult = {
  */
 export async function syncPlansForOffline(
   remoteUrls: string[],
-  options?: { concurrency?: number },
+  options?: { concurrency?: number; current?: () => boolean },
 ): Promise<OfflinePlanSyncResult> {
   if (Platform.OS === 'web' || !FileSystem.documentDirectory) {
     return { total: 0, available: 0, failed: 0 };
@@ -326,7 +327,11 @@ export async function syncPlansForOffline(
   async function canResume() {
     const reading = pendingPlanRead();
     if (reading) await reading;
-    return (await currentUserScope()) === accountScope && generation === cacheGeneration;
+    return (await currentUserScope()) === accountScope && generation === cacheGeneration &&
+      (!options?.current || options.current());
+  }
+  function automatic<T>(transfer: () => Promise<T>) {
+    return options?.current ? offlinePlanTransfer(canResume, transfer) : transfer();
   }
 
   const urls = Array.from(new Set(remoteUrls.filter(Boolean)));
@@ -371,7 +376,7 @@ export async function syncPlansForOffline(
     if (offset > 0 && !(await canResume())) return interrupted;
     try {
       Object.assign(preResolvedUrls,
-        await resolveMediaRefs(managedUrls.slice(offset, offset + 100), { cacheDisk: false }));
+        await automatic(() => resolveMediaRefs(managedUrls.slice(offset, offset + 100), { cacheDisk: false })));
     } catch { break; }
   }
   if (!(await canResume())) return interrupted;
@@ -381,13 +386,14 @@ export async function syncPlansForOffline(
 
   async function worker(): Promise<void> {
     while (cursor < missing.length) {
+      if (options?.current && !options.current()) return;
       const remoteUrl = missing[cursor++];
       try {
         const reading = pendingPlanRead();
         if ((reading && !(await canResume())) || generation !== cacheGeneration) return;
         if (requested.has(remoteUrl) && !preResolvedUrls[remoteUrl] &&
             !inFlightDownloads.has(accountScope + ':' + hashUrl(remoteUrl))) continue;
-        await ensurePlanCachedForScope(accountScope, remoteUrl, preResolvedUrls[remoteUrl]);
+        await automatic(() => ensurePlanCachedForScope(accountScope, remoteUrl, preResolvedUrls[remoteUrl]));
         available += 1;
       } catch { /* Count missing files, including interrupted workers, below. */ }
     }

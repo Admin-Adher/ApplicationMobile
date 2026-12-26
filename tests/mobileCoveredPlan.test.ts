@@ -92,7 +92,7 @@ describe('PDF startup while the native reader is in front', () => {
 
   it('keeps new pins independent from the bitmap and ignores superseded image events', () => {
     assert.ok(drawing.includes('const bitmap = React.useMemo'));
-    assert.ok(drawing.includes('[imageSource, copy.page, page, w, h, left, top]'));
+    assert.ok(drawing.includes('[imageSource, copy.page, page, w, h, left, top, parallel, size]'));
     assert.ok(drawing.includes('live.imageSource !== imageSource'));
     assert.ok(drawing.includes('callbacks.current.imageSource === imageSource'));
     assert.ok(drawing.indexOf('layer.items.map(pin =>') > drawing.indexOf('{bitmap}'));
