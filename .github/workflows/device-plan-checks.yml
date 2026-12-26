@@ -27,7 +27,7 @@ jobs:
           java-version: 17
       - uses: actions/checkout@v4
         with:
-          ref: 645a6f587e88ed71a8655655d2396e39c09898f4
+          ref: e0dd8481c394367a46a1fa8a9e7ab7d94066a166
           path: candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -257,8 +257,7 @@ jobs:
           PUBLIC_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
           PROJECT: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
           QA_CHECK: bt-device-qa-3c030e3427
-          START_AT: "4"
-          END_AT: "35"
+          PLAN_ORDER: "19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,1,2,3,8,11,12,13,14,15,16,17,18,4,5,6,7,9,10"
         run: |
           set -eu
           export ANDROID_SERIAL=emulator-5554

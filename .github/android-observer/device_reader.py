@@ -228,6 +228,8 @@ class Device:
             check(self.call('get-state').strip()==b'device','device_unavailable')
         self.scale=0
         self.last_dump=0.0
+        self.observed_s=0.0
+        self.dumps=0
         size=self.call('shell','wm','density').decode('utf8','ignore')
         d=re.findall(r'density:\s*(\d+)',size)
         check(bool(d),'missing_density')
@@ -248,6 +250,8 @@ class Device:
             src=self.call('shell','-tt','uiautomator','dump','/dev/tty').decode('utf8','replace')
         ui=UI(src,self.size)
         self.last_dump=CLOCK()-start
+        self.observed_s+=self.last_dump
+        self.dumps+=1
         return ui
     def click(self,n):
         check(n and n.enabled and n.button and valid(n.box),'disabled_button')
@@ -538,17 +542,21 @@ def run_one(d,site,a,b,index,timeout):
         row=find_row(d,a,False)
         phase='open_a'
         started=CLOCK()
+        observed,reads=d.observed_s,d.dumps
         out['open_start_epoch_ms']=epoch()
         d.click(row)
         compare=timed_open(d,site,a,timeout,out,started)
+        out.update(open_checks_ms=ms(d.observed_s-observed),open_checks=d.dumps-reads)
         started=None
         phase='select_b'
         d.click(compare)
         button=find_row(d,b,True)
         phase='compare_b'
         started=CLOCK()
+        observed,reads=d.observed_s,d.dumps
         out['compare_start_epoch_ms']=epoch()
         timed_compare(d,site,a,b,button,timeout,out,started)
+        out.update(compare_checks_ms=ms(d.observed_s-observed),compare_checks=d.dumps-reads)
         started=None
     except Stop as e:
         out.update(phase=phase,error=str(e))

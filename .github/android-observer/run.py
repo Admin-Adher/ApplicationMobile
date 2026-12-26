@@ -76,12 +76,14 @@ def main():
     device_filter.install(dr)
     device_resume.install(dr)
     d=dr.Device('emulator-5554','u2')
-    first=int(os.environ['START_AT'])
-    final=int(os.environ['END_AT'])
+    order=[int(i) for i in os.environ['PLAN_ORDER'].split(',')]
+    dr.check(order and len(order)==len(set(order)) and all(1<=n<=len(plans) for n in order),'invalid_order')
+    first=order[0]
+    consecutive_failures=0
     d.call('shell','svc','power','stayon','true')
     misses=0
     failures=0
-    for i in list(range(first,final+1))+list(range(1,first)):
+    for i in order:
         a=plans[i-1]
         b=plans[a.against-1]
         try:
@@ -135,7 +137,11 @@ def main():
             if row.get('error') in ('wrong_site','ambiguous_control','session_lost','session_expired','wrong_device','wrong_package'): return 3
         else:
             failures=0
-        if i!=first-1:
+        consecutive_failures = consecutive_failures + 1 if row.get('error') in ('read_failed','compare_read_failed') else 0
+        if consecutive_failures >= 3:
+            emit(stage='service_read_unavailable',index=i)
+            return 7
+        if i!=order[-1]:
             time.sleep((min(60,15*failures) if row.get('phase') in ('open_a','compare_b') else 10) if failures else 6)
     emit(stage='completed',misses=misses)
     return 6 if misses else 0
