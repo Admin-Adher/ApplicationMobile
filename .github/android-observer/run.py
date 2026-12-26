@@ -142,7 +142,13 @@ def main():
             emit(stage='service_read_unavailable',index=i)
             return 7
         if i!=order[-1]:
-            time.sleep((min(60,15*failures) if row.get('phase') in ('open_a','compare_b') else 10) if failures else 6)
+            # Keep the instrumented reader running through both complete
+            # actions. Only after recording them stop the disposable test app.
+            dr.check(d.call('get-serialno').strip()==b'emulator-5554' and dr.PKG=='com.buildtrack.app','wrong_device')
+            d.call('shell','am','force-stop',dr.PKG)
+            cool_down=240 if consecutive_failures else 65
+            emit(stage='rest_between_launches',seconds=cool_down,index=i)
+            time.sleep(cool_down)
     emit(stage='completed',misses=misses)
     return 6 if misses else 0
 out=sys.stdout
