@@ -116,7 +116,7 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
   }, [imageSource, onLoad, onError, size]);
   const bitmap = React.useMemo(() => {
     if (!parallel && !(w > 0 && h > 0)) return null;
-    return <Image source={imageSource} resizeMode="contain" accessibilityLabel={copy.page + ' ' + page}
+    return <Image source={imageSource} fadeDuration={parallel ? 0 : undefined} resizeMode="contain" accessibilityLabel={copy.page + ' ' + page}
       style={w > 0 && h > 0 ? { position: 'absolute', width: w, height: h, left, top } : StyleSheet.absoluteFill}
       onLoad={({ nativeEvent: { source } }) => {
         const live = callbacks.current;

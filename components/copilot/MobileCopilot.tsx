@@ -371,7 +371,8 @@ const SheetBody = React.memo(function SheetBody({
     </View>
   );
   return (
-    <Modal visible transparent statusBarTranslucent navigationBarTranslucent animationType="slide"
+    <Modal visible transparent statusBarTranslucent navigationBarTranslucent
+      animationType={pickerExit ? 'none' : 'slide'}
       onRequestClose={back} supportedOrientations={['portrait', 'landscape']}>
       <View collapsable={false} onLayout={e => keyboard.setWindowHeight(e.nativeEvent.layout.height)}
         style={{ flex: 1, backgroundColor: '#091c3877', justifyContent: 'flex-end',

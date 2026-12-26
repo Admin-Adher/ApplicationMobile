@@ -6,35 +6,43 @@ import { pendingPlanRead } from './planReadPriority';
 // reconciliation even when the user has left the screen or the app is offline.
 export function createReadQueue(waitForReader = pendingPlanRead, allowOneDuringRead = false) {
   let running = 0;
-  let liveRead = false;
-  const jobs: Array<(live: boolean) => Promise<void>> = [];
+  let waiting: Promise<void> | undefined;
+  type Job = { plain: boolean; run: () => Promise<void> };
+  const jobs: Job[] = [];
   function pump() {
-    while (running < 2 && jobs.length) {
-      const job = jobs.shift()!;
-      // Only a foreground pass can keep one lane live while the other
-      // waits for a drawing. Existing transfers are never interrupted.
-      const live = allowOneDuringRead && !liveRead;
-      if (live) liveRead = true;
+    // A real foreground pass keeps one sync lane active during a drawing.
+    // Leave pending work in the queue, not parked in the second worker:
+    // even the final job can start as soon as the live lane is free.
+    const reader = allowOneDuringRead ? waitForReader() : undefined;
+    if (!reader) waiting = undefined;
+    if (reader && jobs.length && reader !== waiting) {
+      waiting = reader;
+      void reader.then(() => { if (waiting === reader) pump(); });
+    }
+    while (running < (reader ? 1 : 2) && jobs.length) {
+      // Prefer ordinary project/directory reads to another plan or reserve
+      // projection only when both are queued. Never interrupt active fetches.
+      const next = reader ? jobs.findIndex(job => job.plain) : -1;
+      const job = next > 0 ? jobs.splice(next, 1)[0]! : jobs.shift()!;
       running++;
-      void job(live).finally(() => {
-        if (live) liveRead = false;
+      void job.run().finally(() => {
         running--;
         pump();
       });
     }
   }
-  return function schedule(task: () => Promise<void>, current: () => boolean) {
+  return function schedule(task: () => Promise<void>, current: () => boolean, plain = false) {
     return new Promise<void>((resolve, reject) => {
-      jobs.push(async live => {
+      jobs.push({ plain, run: async () => {
         try {
           if (current()) {
-            const wait = live ? undefined : waitForReader();
+            const wait = allowOneDuringRead ? undefined : waitForReader();
             if (wait) await wait;
             if (current()) await task();
           }
           resolve();
         } catch (error) { reject(error); }
-      });
+      }});
       pump();
     });
   };
@@ -79,7 +87,9 @@ export async function refreshInBackground(
     };
     // Join a React Query request now. Enqueuing it until a worker frees up
     // could issue a second request after the first one has already settled.
-    const work = query.state.fetchStatus === 'fetching' && valid() ? read() : schedule(read, valid);
+    const plain = schedule === foregroundRead && isStartupBlockingQueryKey(query.queryKey) &&
+      ['chantiers', 'companies', 'profiles'].includes(String(query.queryKey[0]));
+    const work = query.state.fetchStatus === 'fetching' && valid() ? read() : schedule(read, valid, plain);
     const done = work.finally(() => { queued.delete(query); });
     queued.set(query,{live,done});
     return done;

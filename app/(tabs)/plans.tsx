@@ -997,6 +997,8 @@ const PlansContent = React.memo(function PlansContent({
   const [filtersDraft, setFiltersDraft] = useState<PlanFilters | null>(null);
   const showFilters = filtersDraft !== null;
   const [pickerOpen, setPickerOpen] = useState(false);
+  // A background sync must not change the reader's navigation callback.
+  const leavePlanPicker = useCallback(() => setPickerOpen(false), []);
   const [showPlanActions, setShowPlanActions] = useState(false);
   const [annotating, setAnnotating] = useState(false);
   const placingNew = placementReserveId === DRAFT_PIN_ID;
@@ -4243,7 +4245,7 @@ const PlansContent = React.memo(function PlansContent({
                 scopeTitle={selectedLevel !== 'all' ? copy.level : selectedBuilding !== 'all' ? copy.building : undefined}
                 choose={selectFromAllPlans} short={compact}
                 reader={selection && activeChantierId && !placementReserveId && !annotating && !importing
-                  ? { projectId: activeChantierId, lang: effectiveLanguage, leave: () => setPickerOpen(false) }
+                  ? { projectId: activeChantierId, lang: effectiveLanguage, leave: leavePlanPicker }
                   : undefined} />
             ) : (
               <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 8 }}>

@@ -94,3 +94,28 @@ export function planWarmup(owner: string, currentOwner: () => string | null) {
   }
   return { cancel, active, run, get cancelled() { return cancelled; } };
 }
+
+// A picker can still be open when Android/iOS restores the app. Its original
+// choice timer may have expired (or been frozen) in the background. Discard
+// that lease and grant the same bounded handoff on a real foreground edge.
+// Never initiate a transfer, cancel a transfer or extend a live read here.
+export function observePlanChoice(
+  listen: (onState: (state: string) => void) => { remove(): void },
+  startNow = false,
+) {
+  let end = startNow ? beginPlanChoice() : undefined;
+  let away = false;
+  let closed = false;
+  const sub = listen(state => {
+    if (closed) return;
+    if (state === 'inactive' || state === 'background') {
+      away = true;
+      end?.();
+      end = undefined;
+    } else if (away && state === 'active') {
+      away = false;
+      end = beginPlanChoice();
+    }
+  });
+  return () => { closed = true; sub.remove(); end?.(); };
+}

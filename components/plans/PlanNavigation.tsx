@@ -8,6 +8,7 @@ import type { SitePlan } from '@/constants/types';
 import { MediaImage } from '@/components/MediaImage';
 import { PickerPlanSheet } from '../copilot/MobileCopilot';
 import { mobileCopy } from '../copilot/mobileCopy';
+import { observePlanChoice } from '../../lib/planReadPriority';
 import { selectedPlanReader } from '../../lib/copilot/mobileService';
 import type { Lang } from '../../lib/copilot/contracts';
 import { mayReadFromPicker, pickerReaderKey } from '../../lib/copilot/planSelection';
@@ -120,6 +121,10 @@ function ScopedPlanPicker({ copy, plans, all, scopeTitle, currentId, counts, cho
     const sub = AppState.addEventListener('change', state => { if (state !== 'active') selection.cancel(); });
     return () => { sub.remove(); selection.cancel(); };
   }, [selection]);
+  useEffect(() => {
+    if (!selection || picked) return;
+    return observePlanChoice(onState => AppState.addEventListener('change', onState));
+  }, [selection, picked]);
   useEffect(() => { if (picked && !chosen) close(); }, [picked, chosen, close]);
   function read(plan: SitePlan) {
     if (picked || !selection || !project || !mayReadFromPicker(plan, project) || AppState.currentState !== 'active') return;
