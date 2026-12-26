@@ -27,7 +27,7 @@ jobs:
           java-version: 17
       - uses: actions/checkout@v4
         with:
-          ref: c5cf7d688a3e262374cf583f143535620145f54b
+          ref: a46fb2b8a8bef4902aaf8b6b5ec1d432e93a577c
           path: candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
