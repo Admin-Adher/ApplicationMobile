@@ -1,3 +1,4 @@
+import { wakeSubscriptionRecovery } from '@/lib/wakeSubscriptions';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { planWakeRefresh } from '@/lib/planWakeRefresh';
@@ -63,6 +64,8 @@ export function getDmDisplayName(
 
 export function useChannels() {
   const { user } = useAuth();
+  const wakeOwner = useRef(user);
+  wakeOwner.current = user;
   const { isOnline, enqueueOperation } = useNetwork();
   const [generalChannels, setGeneralChannels] = useState<Channel[]>([]);
   const [customChannels, setCustomChannels] = useState<Channel[]>([]);
@@ -155,6 +158,7 @@ export function useChannels() {
 
   useEffect(() => {
     if (!isSupabaseConfigured || Platform.OS === 'web' || !user || user.role === 'magasinier') return;
+    const recovery = wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1));
     let backgroundAt = 0;
     let lastReconnectAt = 0;
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
@@ -162,7 +166,7 @@ export function useChannels() {
         const sleptMs = backgroundAt > 0 ? Date.now() - backgroundAt : 0;
         if (sleptMs > 5000 && Date.now() - lastReconnectAt > 2000) {
           lastReconnectAt = Date.now();
-          setReconnectSeq(seq => seq + 1);
+          recovery.resume(nativeSyncV2 && sleptMs <= 30_000 ? wakeOwner.current : undefined);
           if (nativeSyncV2) {
             // Channel visibility and membership must reconcile immediately.
             // Only the separate profile preference read yields to a drawing.
@@ -172,10 +176,11 @@ export function useChannels() {
           } else void loadAll();
         }
       } else if (state === 'background' || state === 'inactive') {
+        recovery.cancel();
         backgroundAt = Date.now();
       }
     });
-    return () => sub.remove();
+    return () => { recovery.cancel(); sub.remove(); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id, user?.role, user?.organizationId, wakePins]);
 

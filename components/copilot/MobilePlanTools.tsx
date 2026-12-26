@@ -114,7 +114,7 @@ const empty: PlanFeature = { id: 'undo', label: '—', kind: 'label', x: 50, y: 
 // A review update can replace the caption, counts and differences without
 // touching either large image. A different authorized URI always redraws.
 const ComparisonImage = React.memo(function ComparisonImage({uri}: {uri: string}) {
-  return <Image source={{ uri }} resizeMode="contain" style={{ width: '100%', height: 170 }} />;
+  return <Image source={{ uri }} fadeDuration={0} resizeMode="contain" style={{ width: '100%', height: 170 }} />;
 });
 
 const FeatureRow = React.memo(function FeatureRow({item, describe, pick}: {
@@ -391,7 +391,7 @@ export function MobilePlanTools(props: Props) {
       <Ionicons name="locate-outline" size={20} color={C.primary} />
       <Text style={[s.strong, s.grow]}>{prefix} · {item.label}</Text>
     </TouchableOpacity>;
-    if (failure || !second) return <>{header(labels.compare)}
+    if (failure || waitingForNetwork || (!second && !nativeSyncV2)) return <>{header(labels.compare)}
       <ScrollView contentContainerStyle={[s.centered, { gap: 10 }]}>
         {waitingForNetwork ? <Text style={s.warning}>{copy.plan.reconnect}</Text> :
           failure ? <><Text style={s.warning}>{failure}</Text>
@@ -399,12 +399,12 @@ export function MobilePlanTools(props: Props) {
           <ActivityIndicator color={C.primary} />}
       </ScrollView>
     </>;
-    // Large sheets may have hundreds of differences. Render the visible
-    // controls first, without creating every native row and icon at once.
+    // Mount the native list during the selected request. Its empty header
+    // contains only a spinner until the validated second page arrives.
     return <>{header(labels.compare)}
       <FlatList style={s.grow} contentContainerStyle={[s.centered, { gap: 10 }]} data={differences}
         {...planListWindow} keyExtractor={row => row.key}
-        ListHeaderComponent={<View style={{gap:10}}>
+        ListHeaderComponent={!second ? <ActivityIndicator color={C.primary} /> : <View style={{gap:10}}>
           <View style={width >= 630 && { flexDirection: 'row', gap: 8 }}>{view('A', preview)}{view('B', second)}</View>
           {second.pageCount > 1 && <Action title={'B · ' + copy.plan.select} icon="documents-outline" onPress={() => setPages(true)} />}
           <Text style={s.sub}>{labels.compareHint}</Text>
@@ -413,7 +413,7 @@ export function MobilePlanTools(props: Props) {
           {(axes.length>0 || right.features.some(f=>f.axis)) && <Text style={s.sub}>{labels.compareGrid}</Text>}
           {diff && (emptySide ? <Text style={s.warning}>{labels.none}</Text> : <Text style={s.heading}>{labels.common} · {diff.common}</Text>)}
         </View>}
-        renderItem={({item:row}) => 'title' in row ? <Text style={s.strong}>{row.title}</Text>
+        renderItem={({item:row}) => !second ? null : 'title' in row ? <Text style={s.strong}>{row.title}</Text>
           : 'from' in row ? <View>{locate(preview,row.from,'A')}{locate(second,row.to,'B')}</View>
           : locate(row.side==='A' ? preview : second,row.item,row.side)} />
     </>;

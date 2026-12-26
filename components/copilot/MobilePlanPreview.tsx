@@ -114,10 +114,18 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
     if (callbacks.current.imageSource !== imageSource) size.clear();
     callbacks.current = { imageSource, onLoad, onError };
   }, [imageSource, onLoad, onError, size]);
-  const bitmap = React.useMemo(() => {
+  // At 1x Android already centres the unzoomed image inside its frame.
+  // Keep the native view and source stable through layout and decode. The
+  // measured rectangle still positions the pins and drives every zoom.
+  const imageStyle = React.useMemo(() => {
     if (!parallel && !(w > 0 && h > 0)) return null;
+    if (parallel && (scale === 1 || !(w > 0 && h > 0))) return StyleSheet.absoluteFill;
+    return { position: 'absolute' as const, width: w, height: h, left, top };
+  }, [parallel, scale, w, h, left, top]);
+  const bitmap = React.useMemo(() => {
+    if (imageStyle === null) return null;
     return <Image source={imageSource} fadeDuration={parallel ? 0 : undefined} resizeMode="contain" accessibilityLabel={copy.page + ' ' + page}
-      style={w > 0 && h > 0 ? { position: 'absolute', width: w, height: h, left, top } : StyleSheet.absoluteFill}
+      style={imageStyle}
       onLoad={({ nativeEvent: { source } }) => {
         const live = callbacks.current;
         if (live.imageSource !== imageSource) return;
@@ -132,7 +140,7 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
           callbacks.current.onError();
         }
       }} />;
-  }, [imageSource, copy.page, page, w, h, left, top, parallel, size]);
+  }, [imageSource, copy.page, page, imageStyle, parallel, size]);
   const x = locator ? frame.width / 2 : left + w * (marker?.x ?? 50) / 100;
   const y = locator ? frame.height / 2 : top + h * (marker?.y ?? 50) / 100;
   const adjustable = !!expanded && !!aspect;

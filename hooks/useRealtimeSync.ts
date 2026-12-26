@@ -1,7 +1,8 @@
+import { wakeSubscriptionRecovery } from '@/lib/wakeSubscriptions';
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { subscribeTableGroup } from '@/lib/androidTableGroup';
 import { wakeSubscription } from '@/lib/androidWakeReceipt';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AppState, AppStateStatus, Platform } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
@@ -23,10 +24,13 @@ const GLOBAL_TABLES = ['profiles'] as const;
 export function useRealtimeSync() {
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  const wakeOwner = useRef(user);
+  wakeOwner.current = user;
   const [reconnectSeq, setReconnectSeq] = useState(0);
 
   useEffect(() => {
     if (!isSupabaseConfigured || Platform.OS === 'web') return;
+    const recovery = wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1));
     let backgroundAt = 0;
     let lastReconnectAt = 0;
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
@@ -34,13 +38,14 @@ export function useRealtimeSync() {
         const sleptMs = backgroundAt > 0 ? Date.now() - backgroundAt : 0;
         if (sleptMs > 5000 && Date.now() - lastReconnectAt > 2000) {
           lastReconnectAt = Date.now();
-          setReconnectSeq(seq => seq + 1);
+          recovery.resume(nativeSyncV2 && sleptMs <= 30_000 ? wakeOwner.current : undefined);
         }
       } else if (state === 'background' || state === 'inactive') {
+        recovery.cancel();
         backgroundAt = Date.now();
       }
     });
-    return () => sub.remove();
+    return () => { recovery.cancel(); sub.remove(); };
   }, []);
 
   useEffect(() => {

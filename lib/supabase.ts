@@ -1,3 +1,4 @@
+import { wakeHeartbeat } from './wakeHeartbeat';
 import { nativeSyncV2 } from './nativeSyncV2';
 import { createListPool, listKind, queuedListGets } from './mobileListReads';
 import { createClient } from '@supabase/supabase-js';
@@ -346,6 +347,7 @@ function safeLock<R>(_name: string, acquireTimeoutMs: number, fn: () => Promise<
 
 const configuredSupabase: SupabaseClientType | null = isSupabaseConfigured
   ? createClient(SUPABASE_URL!, SUPABASE_KEY!, {
+      ...(nativeSyncV2 ? { realtime: { heartbeatCallback: wakeHeartbeat.heartbeat } } : {}),
       auth: {
         storage: SsrSafeStorage,
         autoRefreshToken: true,

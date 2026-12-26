@@ -1,3 +1,5 @@
+import { offerWakeSubscriptions } from '@/lib/wakeSubscriptions';
+import { wakeHeartbeat } from '@/lib/wakeHeartbeat';
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import React, {
   createContext, useContext, useEffect, useRef,
@@ -1632,12 +1634,25 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
         wakeOwner && queueLoadedRef.current && isOnlineRef.current && !syncingRef.current &&
         !queueRef.current.length && !offlineProbeFailuresRef.current
         ? offerAndroidWake(wakeOwner) : undefined;
+      const subscriptions = nativeSyncV2 && handoff && wakeOwner
+        ? offerWakeSubscriptions(wakeOwner, supabase.realtime) : undefined;
       const sessionOK = await healSupabaseSessionAfterWake(longSleep);
 
-      // ── 2. Reconnect the Realtime WebSocket ───────────────────────────────
+      // Preserve subscribed channels only on an acknowledged short wake.
+      // Keep the regular reconnect for long sleeps, writes or offline recovery.
+      let socketReady = () => true;
       if (restart) {
-        restart(supabase.realtime, () => !!wakeOwner && currentUser.current === wakeOwner &&
-          AppState.currentState === 'active');
+        const live = () => !!wakeOwner && currentUser.current === wakeOwner &&
+          AppState.currentState === 'active';
+        const recover = () => restart(supabase.realtime, live);
+        if (nativeSyncV2 && handoff && sessionOK && queueLoadedRef.current &&
+            isOnlineRef.current && !syncingRef.current && !queueRef.current.length &&
+            !offlineProbeFailuresRef.current) {
+          socketReady = wakeHeartbeat.check(supabase.realtime, live, recover, subscriptions);
+        } else {
+          subscriptions?.(false);
+          recover();
+        }
       } else {
         try { (supabase as any).realtime?.disconnect?.(); } catch {}
         try { (supabase as any).realtime?.connect?.(); } catch {}
@@ -1666,7 +1681,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
         ? refetchActiveQueries('foreground-before-writes', current)
         : refetchActiveQueries('foreground', current, receipt);
       const receiptConnected = () => {
-        try { return !!receipt && (supabase as any).realtime?.isConnected?.() === true; }
+        try { return !!receipt && socketReady() && (supabase as any).realtime?.isConnected?.() === true; }
         catch { return false; }
       };
       // Require a committed live server read before sharing this whole pass.
@@ -1728,12 +1743,17 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
         if (backgroundAt <= 0) return;
         wakeUp();
       } else if (next === 'background' || next === 'inactive') {
+        if (nativeSyncV2) wakeHeartbeat.cancel();
         androidSocket?.cancel();
         backgroundAt = Date.now();
       }
     });
 
-    return () => { androidSocket?.dispose(); sub.remove(); };
+    return () => {
+      if (nativeSyncV2) wakeHeartbeat.cancel();
+      androidSocket?.dispose();
+      sub.remove();
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

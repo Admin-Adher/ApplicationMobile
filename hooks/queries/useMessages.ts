@@ -1,3 +1,4 @@
+import { wakeSubscriptionRecovery } from '@/lib/wakeSubscriptions';
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { wakeMessages, messageSubscription } from '@/lib/androidWakeReceipt';
 import * as Crypto from 'expo-crypto';
@@ -66,6 +67,8 @@ function trimMessagesForClient(input: Message[]): Message[] {
 
 export function useMessages() {
   const { user } = useAuth();
+  const wakeOwner = useRef(user);
+  wakeOwner.current = user;
   const { isOnline, enqueueOperation, enqueueOperationDurable, registerReloadHandler, queue } = useNetwork();
   const [messages, setMessages] = useState<Message[]>([]);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
@@ -550,6 +553,7 @@ export function useMessages() {
   // Recharger les messages quand l'app revient en premier plan
   useEffect(() => {
     if (!isSupabaseConfigured) return;
+    const recovery = wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1));
     let backgroundAt = 0;
     let lastReconnectAt = 0;
     const subscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
@@ -564,13 +568,14 @@ export function useMessages() {
             if (nativeSyncV2) wakeRecent.request(() => loadRecentMessagesRef.current());
             else loadRecentMessagesRef.current();
           }
-          setReconnectSeq(seq => seq + 1);
+          recovery.resume(nativeSyncV2 && sleptMs <= 30_000 ? wakeOwner.current : undefined);
         }
       } else if (nextState === 'background' || nextState === 'inactive') {
+        recovery.cancel();
         backgroundAt = Date.now();
       }
     });
-    return () => subscription.remove();
+    return () => { recovery.cancel(); subscription.remove(); };
   }, [wakeRecent]);
 
   // Enregistrer le handler de rechargement auprès du NetworkContext
