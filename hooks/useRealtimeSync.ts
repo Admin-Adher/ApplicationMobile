@@ -1,3 +1,4 @@
+import { wakeSubscription } from '@/lib/androidWakeReceipt';
 import { useEffect, useState } from 'react';
 import { AppState, AppStateStatus, Platform } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
@@ -84,6 +85,12 @@ export function useRealtimeSync() {
 
       // Org-scoped table subscriptions
       let listening = true;
+      const watched = {
+        reserves: wakeSubscription(user, queryKeys.reserves()),
+        chantiers: wakeSubscription(user, queryKeys.chantiers()),
+        sitePlans: wakeSubscription(user, queryKeys.sitePlans()),
+        photos: wakeSubscription(user, queryKeys.photos()),
+      };
       const reconcileReserves = planBackgroundRefresh(() => {
         void queryClient.refetchQueries({ queryKey: queryKeys.reserves(), type: 'active' });
       });
@@ -96,6 +103,7 @@ export function useRealtimeSync() {
           queryClient.invalidateQueries({ queryKey: queryKeys.reserves() });
         })
         .subscribe(status => {
+          watched.reserves.status(status);
           if (!listening || status !== 'SUBSCRIBED') return;
           // Realtime does not replay changes missed while its database
           // connection was down. Reconcile the full server snapshot whenever
@@ -118,7 +126,7 @@ export function useRealtimeSync() {
         .on('postgres_changes', orgFilter('chantiers'), () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.chantiers() });
         })
-        .subscribe();
+        .subscribe(watched.chantiers.status);
       channels.push(chantierSub);
 
       const sitePlanSub = supabase
@@ -126,7 +134,7 @@ export function useRealtimeSync() {
         .on('postgres_changes', orgFilter('site_plans'), () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.sitePlans() });
         })
-        .subscribe();
+        .subscribe(watched.sitePlans.status);
       channels.push(sitePlanSub);
 
       const visiteSub = supabase
@@ -166,7 +174,7 @@ export function useRealtimeSync() {
         .on('postgres_changes', orgFilter('photos'), () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.photos() });
         })
-        .subscribe();
+        .subscribe(watched.photos.status);
       channels.push(photoSub);
 
       const documentSub = supabase
@@ -205,6 +213,7 @@ export function useRealtimeSync() {
 
       cleanupFn = () => {
         listening = false;
+        Object.values(watched).forEach(item => item.close());
         reconcileReserves.cancel();
         channels.forEach(ch => supabase.removeChannel(ch));
       };

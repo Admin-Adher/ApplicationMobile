@@ -27,6 +27,7 @@ import {uploadMepNativePhoto} from '@/lib/plan-progress/native-photos';
 import { queryClient } from '@/lib/queryClient';
 import { oneProbe, refreshInBackground } from '@/lib/backgroundReads';
 import { queryKeys } from '@/lib/queryKeys';
+import { beginAndroidWake } from '@/lib/androidWakeReceipt';
 import { completedQueueRefresh, wakeRefreshOwner } from '@/lib/foregroundSync';
 import { RESERVES_CACHE_KEY, VISITES_CACHE_KEY } from '@/lib/cacheKeys';
 import { triggerMessagePush, triggerReserveCreatedPush } from '@/lib/push/client';
@@ -668,7 +669,10 @@ async function healSupabaseSessionAfterWake(longSleep: boolean): Promise<boolean
   }
 }
 
-async function refetchActiveQueries(reason: string, current: () => boolean = () => true): Promise<boolean> {
+async function refetchActiveQueries(
+  reason: string, current: () => boolean = () => true,
+  recover?: ReturnType<typeof beginAndroidWake>,
+): Promise<boolean> {
   const startedAt = Date.now();
   try {
     if (Platform.OS !== 'web') {
@@ -677,13 +681,15 @@ async function refetchActiveQueries(reason: string, current: () => boolean = () 
       });
     }
     if (!current()) return false;
-    await queryClient.invalidateQueries({ refetchType: 'none' });
+    const filters = reason === 'foreground-follow-up' && recover
+      ? { predicate: recover.needsRead } : {};
+    await queryClient.invalidateQueries({ ...filters, refetchType: 'none' });
     if (!current()) return false;
     const background = Platform.OS !== 'web' && (
       reason === 'foreground' || reason === 'foreground-follow-up' || reason === 'online-transition'
     );
     if (background) {
-      await refreshInBackground(queryClient, {}, current);
+      await refreshInBackground(queryClient, filters, current);
       if (!current()) return false;
     } else {
       // Reconciliation after a write must supersede any pre-write response.
@@ -959,7 +965,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     setBackendReachable(reading.backendReachable);
     const wasOnline = isOnlineRef.current;
     const online = applyOnlineReading(reading.online);
-    return { online, wasOnline };
+    return { online, wasOnline, backendReachable: reading.backendReachable };
   }), [applyOnlineReading]);
 
   // processSyncQueueRef is always updated to point to the latest version of
@@ -1615,7 +1621,8 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // We heal even after a short return because Android can freeze JS while
       // Supabase is mid-refresh. The helper uses short timeouts plus an
       // AsyncStorage/raw-refresh fallback, so this never blocks forever.
-      await healSupabaseSessionAfterWake(longSleep);
+      const wakeOwner = currentUser.current;
+      const sessionOK = await healSupabaseSessionAfterWake(longSleep);
 
       // ── 2. Reconnect the Realtime WebSocket ───────────────────────────────
       try { (supabase as any).realtime?.disconnect?.(); } catch {}
@@ -1625,9 +1632,16 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // We can't rely on the stale isOnline state: if the network was already
       // active before sleep, isOnline is still true and the change-based effect
       // won't fire. We ping explicitly and act on the result.
-      const { wasOnline, online } = await nativeProbe();
+      const { wasOnline, online, backendReachable } = await nativeProbe();
       const owner = currentUser.current;
       const current = () => owner === currentUser.current;
+      const cleanWake = () => current() && queueLoadedRef.current && isOnlineRef.current &&
+        !syncingRef.current && !queueRef.current.length && !offlineProbeFailuresRef.current;
+      // Only a healthy short Android resume may narrow the speculative
+      // second pass. Keep every real reconnect, write and recovery unchanged.
+      const receipt = Platform.OS === 'android' && !longSleep && sessionOK &&
+        owner && wakeOwner === owner && wasOnline && online && backendReachable && cleanWake()
+        ? beginAndroidWake(owner) : undefined;
 
       // ── 4. Refresh active screens immediately ────────────────────────────
       // invalidateQueries alone can be lazy. Refetch active queries now so
@@ -1637,8 +1651,8 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
         ? refetchActiveQueries('foreground-before-writes', current)
         : refetchActiveQueries('foreground', current);
       if (!wasOnline && online) wakeRefresh.current.track(currentUser.current, refresh);
-      await refresh;
-      if (!current()) return;
+      const healthy = await refresh;
+      if (!current()) { receipt?.close(); return; }
       try { reloadHandlerRef.current?.(); } catch {}
 
       // ── 5. Trigger sync if we have pending operations ─────────────────────
@@ -1657,8 +1671,15 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // resumed. A short follow-up fetch catches the second-wave readiness
       // without requiring the user to kill and relaunch the app.
       setTimeout(() => {
-        if (current() && isOnlineRef.current) {
-          void refetchActiveQueries('foreground-follow-up', current);
+        if (!current() || !isOnlineRef.current) { receipt?.close(); return; }
+        let connected = false;
+        if (receipt) {
+          try { connected = (supabase as any).realtime?.isConnected?.() === true; } catch {}
+        }
+        const recovery = connected && healthy && cleanWake() ? receipt : undefined;
+        void refetchActiveQueries('foreground-follow-up', current, recovery)
+          .finally(() => receipt?.close());
+        if (!recovery || recovery.needsMessages()) {
           try { reloadHandlerRef.current?.(); } catch {}
         }
       }, 2500);

@@ -1,3 +1,4 @@
+import { wakeRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
 import { Alert } from 'react-native';
@@ -124,6 +125,7 @@ export function useChantiers() {
         if (user!.role !== 'super_admin' && user!.organizationId) {
           q = q.eq('organization_id', user!.organizationId);
         }
+        const confirm = wakeRead(queryClient, user, queryKeys.chantiers(), signal);
         const { data, error } = await q.abortSignal(signal);
         if (signal.aborted) return cached ?? [];
         if (error) throw error;
@@ -131,6 +133,7 @@ export function useChantiers() {
         const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'chantiers');
         const merged = mergeWithCache<Chantier>(fresh, cached, pendingIds, { queueLoaded });
         await writeCache(CHANTIERS_CACHE_KEY, merged, userId);
+        if (Array.isArray(data) && !queueRef.current?.length) confirm?.();
         return merged;
       } catch (err) {
         if (signal.aborted) return cached ?? [];
@@ -156,6 +159,7 @@ export function useChantiers() {
         if (user!.role !== 'super_admin' && user!.organizationId) {
           spQ = spQ.eq('organization_id', user!.organizationId);
         }
+        const confirm = wakeRead(queryClient, user, queryKeys.sitePlans(), signal);
         const { data, error } = await spQ.abortSignal(signal);
         if (signal.aborted) return cached ?? [];
         if (error) throw error;
@@ -163,6 +167,7 @@ export function useChantiers() {
         const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'site_plans');
         const merged = mergeWithCache<SitePlan>(fresh, cached, pendingIds, { queueLoaded });
         await writeCache(SITE_PLANS_CACHE_KEY, merged, userId);
+        if (Array.isArray(data) && !queueRef.current?.length) confirm?.();
         return merged;
       } catch (err) {
         if (signal.aborted) return cached ?? [];

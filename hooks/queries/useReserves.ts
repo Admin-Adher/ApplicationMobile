@@ -1,3 +1,4 @@
+import { wakeRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
 import { Alert } from 'react-native';
@@ -366,6 +367,7 @@ export function useReserves() {
 
       // Try online fetch; merge with cache to keep local-only (offline-created) items.
       try {
+        const confirm = wakeRead(queryClient, user, queryKeys.reserves(), signal);
         const data = await readReservePages(async (from, to) => {
           let q = (supabase as any).from('reserves').select('*', { count: 'exact' })
             .order('created_at', { ascending: false }).order('id', { ascending: true });
@@ -399,7 +401,9 @@ export function useReserves() {
         );
         await writeCache(RESERVES_CACHE_KEY, merged, userId);
         clearServerRetry();
-        return newerRows() ?? merged;
+        const local = newerRows();
+        if (!local && currentQueue.length === 0 && !queueRef.current?.length) confirm?.();
+        return local ?? merged;
       } catch (err) {
         if (signal.aborted) return cached ?? [];
         // If fetch fails (offline), fall back to cache.
