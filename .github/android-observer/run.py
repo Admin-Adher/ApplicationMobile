@@ -148,7 +148,7 @@ def main():
             # actions. Only after recording them stop the disposable test app.
             dr.check(d.call('get-serialno').strip()==b'emulator-5554' and dr.PKG=='com.buildtrack.app','wrong_device')
             d.call('shell','am','force-stop',dr.PKG)
-            cool_down=240 if consecutive_failures else 65
+            cool_down=360 if consecutive_failures else 225
             emit(stage='rest_between_launches',seconds=cool_down,index=i)
             time.sleep(cool_down)
     emit(stage='completed',misses=misses)
