@@ -7,7 +7,7 @@ def install(driver):
     def accelerated(d,s,second):
         field=driver.BSEARCH if second else driver.PSEARCH
         def screen(u):
-            return u.one(field) and (u.title(driver.COMPARE) and u.reader() if second else u.title(driver.PICK))
+            return driver.picker_screen(u,second)
         ui,_=driver.soon(d,screen,'missing_picker')
         if not second:
             all_sites=ui.one(driver.re.compile(r'Tout le chantier \(\d+\)'),True)
@@ -20,17 +20,16 @@ def install(driver):
             d.hide_keyboard()
             ui,_=driver.soon(d,screen,'picker_lost')
         def ready(ui):
-            if not screen(ui): return None
-            row=driver.pick_match(s,second)(ui)
-            return row if row and row.box[3]-row.box[1]>=12*d.scale else None
+            return driver.pick_targets(ui,s,second,d.scale)
         def stable():
             end=time.monotonic()+3.5
             last=None
             while time.monotonic()<end:
                 u=d.ui()
-                n=ready(u)
-                if n and last==n.box: return n
-                last=n.box if n else None
+                group=ready(u)
+                signature=driver.pick_signature(group)
+                if group and last==signature: return group[-1]
+                last=signature
                 time.sleep(.09)
             return None
         if second and ready(ui):
@@ -71,3 +70,4 @@ def install(driver):
         return original(d,s,second)
     driver.find_row=accelerated
     driver._selector_filter_installed=True
+

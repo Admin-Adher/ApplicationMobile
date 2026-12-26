@@ -70,6 +70,7 @@ def summary(d,s,other,site):
         return result
     except Exception: return {'unknown':True}
 def main():
+    dr.check(dr.DIRECT_READER, 'direct_mode_required')
     email,pw,spec=confirm()
     site,plans=dr.read_spec(json.dumps(spec))
     dr.check(len(plans)==35,'missing_coverage')
@@ -134,6 +135,9 @@ def main():
         if not row['ui_complete']:
             emit(stage='ui_check',view=saved)
             failures+=1
+            if i==first and (not row.get('direct') or 'reader_end_epoch_ms' not in row):
+                emit(stage='direct_reader_unavailable',index=i)
+                return 8
             # Skip a genuinely ambiguous picker without choosing any row.
             if row.get('error')=='ambiguous_control' and row.get('phase') not in ('select_a','select_b'): return 3
             if row.get('error') in ('wrong_site','session_lost','session_expired','wrong_device','wrong_package'): return 3
@@ -154,13 +158,15 @@ def main():
     emit(stage='completed',misses=misses)
     return 6 if misses else 0
 out=sys.stdout
-with open(os.devnull,'w') as silent,contextlib.redirect_stdout(silent),contextlib.redirect_stderr(silent):
-    try:
-        rc=main()
-    except dr.Stop as e:
-        emit(error=str(e),stage='observer')
-        rc=4
-    except Exception as e:
-        emit(stage='exception',kind=type(e).__name__)
-        rc=5
-sys.exit(rc)
+if __name__=='__main__':
+    with open(os.devnull,'w') as silent,contextlib.redirect_stdout(silent),contextlib.redirect_stderr(silent):
+        try:
+            rc=main()
+        except dr.Stop as e:
+            emit(error=str(e),stage='observer')
+            rc=4
+        except Exception as e:
+            emit(stage='exception',kind=type(e).__name__)
+            rc=5
+    sys.exit(rc)
+    

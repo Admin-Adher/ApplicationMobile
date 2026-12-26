@@ -386,11 +386,38 @@ def pick_match(s,second):
         check(len(hits)<=1,'ambiguous_control')
         return hits[0] if hits else None
     return exact_row
+def picker_screen(ui,second):
+    if second:
+        return ui.one(BSEARCH) and ui.title(COMPARE) and ui.reader()
+    return ui.one(PSEARCH) and ui.title(PICK) and not ui.reader()
+
+def pick_targets(ui,s,second,scale):
+    # The scanner, search accelerator, foreground hook and final tap share
+    # one fail-closed selector. Never promote the ordinary row to a shortcut.
+    if not picker_screen(ui,second):
+        return None
+    row=pick_match(s,second)(ui)
+    if not row or row.kind.endswith('EditText') or row.box[3]-row.box[1]<12*scale:
+        return None
+    if second or not DIRECT_READER:
+        return (row,)
+    button=ui.one(joined(OPEN,s.picker),True)
+    if not button or button.kind.endswith('EditText') or button.box[3]-button.box[1]<12*scale:
+        return None
+    # Require both exact labels in one snapshot, with disjoint hit areas
+    # and both vertical midpoints inside the opposite control.
+    x0,y0,x1,y1=row.box
+    l,t,r,b=button.box
+    check((x1<=l or r<=x0) and y0<=button.center()[1]<y1 and t<=row.center()[1]<b,
+          'misaligned_reader_action')
+    return row,button
+
+def pick_signature(buttons):
+    return tuple((n.box,n.labels) for n in buttons) if buttons else None
+
 def find_row(d,s,second):
-    field=BSEARCH if second else PSEARCH
-    find=pick_match(s,second)
     def picker(u):
-        return u.one(field) and (u.title(COMPARE) and u.reader() if second else u.title(PICK))
+        return picker_screen(u,second)
     ui,_=soon(d,picker,'missing_picker')
     if not second:
         site=ui.one(re.compile(r'Tout le chantier \(\d+\)'),True)
@@ -400,35 +427,16 @@ def find_row(d,s,second):
     else:
         time.sleep(.40)
         d.hide_keyboard()
-    direct=DIRECT_READER and not second
-    def targets(u):
-        # Even with a separate reader shortcut, require the exact ordinary
-        # row (including its reserve count) from this same UI snapshot.
-        row=find(u)
-        if not row or row.box[3]-row.box[1]<12*d.scale:
-            return None
-        if not direct:
-            return (row,)
-        button=u.one(joined(OPEN,s.picker),True)
-        if not button or button.box[3]-button.box[1]<12*d.scale:
-            return None
-        # Both midpoints must fall in the other control's vertical interval.
-        # Controls on adjacent rows or overlapping hit areas are unsafe.
-        x0,y0,x1,y1=row.box
-        l,t,r,b=button.box
-        check((x1<=l or r<=x0) and y0<=button.center()[1]<y1 and t<=row.center()[1]<b,
-              'misaligned_reader_action')
-        return row,button
     last=None
     for _ in range(32):
         ui,_=soon(d,picker,'picker_lost',5)
-        buttons=targets(ui)
+        buttons=pick_targets(ui,s,second,d.scale)
         if buttons:
             time.sleep(.10)
             stable=d.ui()
             check(picker(stable),'picker_lost')
-            again=targets(stable)
-            if again and all(a.box==b.box for a,b in zip(buttons,again)):
+            again=pick_targets(stable,s,second,d.scale)
+            if again and pick_signature(again)==pick_signature(buttons):
                 return again[-1]
             continue
         signature=tuple((n.box,n.labels) for n in ui.nodes if n.enabled and n.button)
@@ -618,6 +626,13 @@ def run_one(d,site,a,b,index,timeout):
         else: raise Stop('picker_never_opened')
         phase='select_a'
         row=find_row(d,a,False)
+        if DIRECT_READER:
+            # Even an accidental replacement of find_row must never turn a
+            # direct measurement into a tap on the ordinary viewer.
+            check(row and row.istext(joined(OPEN,a.picker)),'wrong_direct_button')
+            latest=pick_targets(d.ui(),a,False,d.scale)
+            check(latest and latest[-1].box==row.box,'direct_button_changed')
+            row=latest[-1]
         phase='open_a'
         started=CLOCK()
         observed,reads=d.observed_s,d.dumps

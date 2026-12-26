@@ -13,7 +13,7 @@ def install(driver):
     original = driver.find_row
 
     def before_tap(d,s,second):
-        row=original(d,s,second)
+        original(d,s,second)
         driver.check(getattr(d, 'fast', None) is not None, 'fast_observer_required')
         serial=d.call('get-serialno').decode().strip()
         driver.check(re.fullmatch('emulator-[0-9]+',serial) is not None, 'wrong_device')
@@ -22,15 +22,8 @@ def install(driver):
         driver.check(driver.PKG=='com.buildtrack.app','wrong_package')
         pid=d.call('shell','pidof','-s',driver.PKG).strip()
         driver.check(pid.isdigit(),'wrong_process')
-        find=driver.pick_match(s,second)
         def same(ui):
-            if second:
-                if not (ui.title(driver.COMPARE) and ui.reader() and ui.has(driver.BSEARCH)):
-                    return None
-            elif not (ui.title(driver.PICK) and ui.has(driver.PSEARCH)):
-                return None
-            current=find(ui)
-            return current if current and current.box[3]-current.box[1]>=12*d.scale else None
+            return driver.pick_targets(ui,s,second,d.scale)
         if not same(d.ui()): original(d,s,second)
         d.call('shell','input','keyevent','KEYCODE_HOME')
         # Wait beyond the foreground refresh debounce.
@@ -46,10 +39,11 @@ def install(driver):
             end=time.monotonic()+3.4
             previous=None
             while time.monotonic()<end:
-                node=same(d.ui())
-                if node and previous==node.box:
-                    return node
-                previous=node.box if node else None
+                group=same(d.ui())
+                signature=driver.pick_signature(group)
+                if group and previous==signature:
+                    return group[-1]
+                previous=signature
                 time.sleep(.09)
             if attempt==0:
                 original(d,s,second)
@@ -57,3 +51,4 @@ def install(driver):
 
     driver.find_row=before_tap
     driver._wake_hook=True
+
