@@ -1,3 +1,4 @@
+import { mergeRecentMessages } from '@/lib/mergeRecentMessages';
 import { wakeSubscriptionRecovery } from '@/lib/wakeSubscriptions';
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { wakeMessages, messageSubscription } from '@/lib/androidWakeReceipt';
@@ -67,6 +68,9 @@ function trimMessagesForClient(input: Message[]): Message[] {
 
 export function useMessages() {
   const { user } = useAuth();
+  // Wake receipts belong to the exact authenticated profile. Rebind
+  // subscriptions when a provisional profile is replaced at startup.
+  const subscriptionOwner = nativeSyncV2 ? user : undefined;
   const wakeOwner = useRef(user);
   wakeOwner.current = user;
   const { isOnline, enqueueOperation, enqueueOperationDurable, registerReloadHandler, queue } = useNetwork();
@@ -175,23 +179,7 @@ export function useMessages() {
           // Merge: prefer fresh Supabase data for existing messages
           // (readBy, read, reactions may have changed server-side)
           // but keep cached-only messages (offline creates, older than 200 limit)
-          const freshMap = new Map(msgs.map(m => [m.id, m]));
-          let changed = false;
-          const updated = prev.map(m => {
-            const fresh = freshMap.get(m.id);
-            if (!fresh) return m;
-            freshMap.delete(m.id);
-            changed = true;
-            return { ...m, ...fresh };
-          });
-          const newOnes = Array.from(freshMap.values());
-          if (!changed && newOnes.length === 0) return prev;
-          const merged = [...updated, ...newOnes];
-          merged.sort((a, b) => {
-            const timeDiff = getMessageTimeMs(a) - getMessageTimeMs(b);
-            return timeDiff !== 0 ? timeDiff : a.id.localeCompare(b.id);
-          });
-          return trimMessagesForClient(merged);
+          return mergeRecentMessages<Message>(prev, msgs, sortMessagesAsc, trimMessagesForClient, nativeSyncV2);
         });
       } else {
         console.warn('[useMessages] loadRecentMessages returned empty. data:', data);
@@ -279,7 +267,7 @@ export function useMessages() {
       });
 
     return () => { watched.close(); supabase.removeChannel(globalSub); };
-  }, [user?.id, user?.role, reconnectSeq, wakeRecent]);
+  }, [user?.id, user?.role, reconnectSeq, wakeRecent, subscriptionOwner]);
 
   const addMessage = useCallback((
     channelId: string,

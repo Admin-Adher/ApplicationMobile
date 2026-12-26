@@ -170,7 +170,7 @@ export function useChannels() {
           if (nativeSyncV2) {
             // Channel visibility and membership must reconcile immediately.
             // Only the separate profile preference read yields to a drawing.
-            void _loadChannelsFromSupabase();
+            void _loadChannelsFromSupabase(true);
             void loadChannelMembersOverride();
             wakePins.request(() => { void loadPinnedChannels(); });
           } else void loadAll();
@@ -184,7 +184,7 @@ export function useChannels() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id, user?.role, user?.organizationId, wakePins]);
 
-  async function _loadChannelsFromSupabase() {
+  async function _loadChannelsFromSupabase(resuming = false) {
     if (user?.role === 'magasinier') return;
     const [customCached, groupCached, generalCached, dmCached, pendingDmCached, hiddenDmCached] = await Promise.all([
       AsyncStorage.getItem(CUSTOM_CHANNELS_KEY)
@@ -214,13 +214,14 @@ export function useChannels() {
       setHiddenDmChannelIds(hiddenDmCached);
     }
 
-    // ── Show cached data IMMEDIATELY so the UI is responsive while we wait
-    // for the Supabase response. This is the same pattern as useReserves:
-    // cache-first display, then background refresh with fresh server data.
-    if (generalCached.length > 0) setGeneralChannels(generalCached);
-    if (customCached.length > 0) setCustomChannels(customCached);
-    if (groupCached.length > 0) setGroupChannels(groupCached);
-    if (dmCached.length > 0) setPersistedDmChannels(dmCached);
+    // A native resume already has the live lists. Do not replace them
+    // with an earlier disk snapshot on the way to an authorized refresh.
+    if (!resuming) {
+      if (generalCached.length > 0) setGeneralChannels(generalCached);
+      if (customCached.length > 0) setCustomChannels(customCached);
+      if (groupCached.length > 0) setGroupChannels(groupCached);
+      if (dmCached.length > 0) setPersistedDmChannels(dmCached);
+    }
 
     if (!isSupabaseConfigured) return;
 
@@ -345,10 +346,11 @@ export function useChannels() {
       });
       void refreshDmMessagePresence(dm.map(c => c.id));
 
-      AsyncStorage.setItem(GENERAL_CHANNELS_KEY, JSON.stringify(general)).catch(() => {});
+      // The generalChannels effect persists the committed list.
       AsyncStorage.setItem(CUSTOM_CHANNELS_KEY, JSON.stringify(mergedCustom)).catch(() => {});
       AsyncStorage.setItem(GROUP_CHANNELS_KEY, JSON.stringify(mergedGroup)).catch(() => {});
     } catch {
+      if (resuming) return;
       if (generalCached.length) setGeneralChannels(generalCached);
       if (customCached.length) setCustomChannels(customCached);
       if (groupCached.length) setGroupChannels(groupCached);

@@ -24,6 +24,9 @@ const GLOBAL_TABLES = ['profiles'] as const;
 export function useRealtimeSync() {
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  // Wake receipts belong to the exact authenticated profile. Rebind
+  // subscriptions when a provisional profile is replaced at startup.
+  const subscriptionOwner = nativeSyncV2 ? user : undefined;
   const wakeOwner = useRef(user);
   wakeOwner.current = user;
   const [reconnectSeq, setReconnectSeq] = useState(0);
@@ -198,6 +201,6 @@ export function useRealtimeSync() {
       clearTimeout(timer);
       cleanupFn?.();
     };
-  }, [queryClient, user?.id, user?.organizationId, user?.role, reconnectSeq]);
+  }, [queryClient, user?.id, user?.organizationId, user?.role, reconnectSeq, subscriptionOwner]);
 }
 
