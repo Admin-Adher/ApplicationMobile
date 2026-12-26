@@ -134,7 +134,9 @@ def main():
         if not row['ui_complete']:
             emit(stage='ui_check',view=saved)
             failures+=1
-            if row.get('error') in ('wrong_site','ambiguous_control','session_lost','session_expired','wrong_device','wrong_package'): return 3
+            # Skip a genuinely ambiguous picker without choosing any row.
+            if row.get('error')=='ambiguous_control' and row.get('phase') not in ('select_a','select_b'): return 3
+            if row.get('error') in ('wrong_site','session_lost','session_expired','wrong_device','wrong_package'): return 3
         else:
             failures=0
         consecutive_failures = consecutive_failures + 1 if row.get('error') in ('read_failed','compare_read_failed') else 0

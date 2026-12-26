@@ -346,7 +346,13 @@ def pick_match(s,second):
     if s.detail:
         alternatives=[s.label+', '+s.detail,s.label+' '+s.detail]
     exact=re.compile('(?:'+'|'.join(map(re.escape,alternatives))+')')
-    return lambda u:u.one(exact,True)
+    def exact_row(ui):
+        # The editable search text can itself equal the entire label.
+        # Never count or click the field. Two matching rows are unsafe.
+        hits=[n for n in ui.matching(exact,True) if not n.kind.endswith('EditText')]
+        check(len(hits)<=1,'ambiguous_control')
+        return hits[0] if hits else None
+    return exact_row
 def find_row(d,s,second):
     field=BSEARCH if second else PSEARCH
     find=pick_match(s,second)

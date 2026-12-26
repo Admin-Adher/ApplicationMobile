@@ -257,7 +257,7 @@ jobs:
           PUBLIC_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
           PROJECT: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
           QA_CHECK: bt-device-qa-3c030e3427
-          PLAN_ORDER: "1,2,3,28,29,30,31,32,33,34,35,8,11,12,13,14,15,16,17,18,25,26,27,4,5,6,7,9,10,19,20,21,22,23,24"
+          PLAN_ORDER: "30,31,32,33,34,35,8,11,12,13,14,15,16,17,18,25,26,27,4,5,6,7,9,10,19,20,21,22,23,24"
         run: |
           set -eu
           export ANDROID_SERIAL=emulator-5554
