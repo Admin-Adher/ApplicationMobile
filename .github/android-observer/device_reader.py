@@ -358,7 +358,7 @@ def find_row(d,s,second):
         time.sleep(.40)
         d.hide_keyboard()
     last=None
-    for _ in range(100):
+    for _ in range(32):
         ui,_=soon(d,picker,'picker_lost',5)
         row=find(ui)
         if row and row.box[3]-row.box[1]>=12*d.scale:
@@ -515,8 +515,25 @@ def run_one(d,site,a,b,index,timeout):
     phase='navigation'
     started=None
     try:
-        _,nav=choose_plans(d,site)
-        d.click(nav)
+        # A first tab may be mounted under the splash or switch plans on
+        # hydration. Require a stable, project-specific header before tapping.
+        choose_plans(d,site)
+        until=CLOCK()+28
+        next_tap=CLOCK()+.5
+        previous=None
+        while CLOCK()<until:
+            time.sleep(.15)
+            ui=d.ui()
+            if ui.title(PICK) and ui.has(PSEARCH): break
+            if ui.reader(): raise Stop('unexpected_reader')
+            other=ui.one(re.compile(r'Chantier actif : .+'),True)
+            if other: check(other.istext('Chantier actif : '+site),'wrong_site')
+            nav=(ui.one(PICK,True) or plan_nav(ui)) if other else None
+            if nav and nav.box==previous and CLOCK()>next_tap:
+                d.click(nav)
+                next_tap=CLOCK()+3.8
+            previous=nav.box if nav else None
+        else: raise Stop('picker_never_opened')
         phase='select_a'
         row=find_row(d,a,False)
         phase='open_a'

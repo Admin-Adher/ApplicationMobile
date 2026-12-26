@@ -24,7 +24,7 @@ def install(driver):
             row=driver.pick_match(s,second)(ui)
             return row if row and row.box[3]-row.box[1]>=12*d.scale else None
         def stable():
-            end=time.monotonic()+1.3
+            end=time.monotonic()+3.5
             last=None
             while time.monotonic()<end:
                 u=d.ui()
@@ -33,7 +33,7 @@ def install(driver):
                 last=n.box if n else None
                 time.sleep(.09)
             return None
-        if ready(ui):
+        if second and ready(ui):
             n=stable()
             if n: return n
         candidates=[n for n in ui.nodes if n.kind=='android.widget.EditText']
@@ -54,7 +54,7 @@ def install(driver):
                 return False
             finally:
                 logging.disable(previous)
-        query=(s.label if second else s.name).split(' ')[-1]
+        query=(s.label.split(' ')[-1] if second else s.name[:64])
         if len(query)<3: query=max((s.label if second else s.name).split(),key=len)
         if change(query):
             n=stable()

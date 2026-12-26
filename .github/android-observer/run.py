@@ -106,6 +106,9 @@ def main():
             time.sleep(20)
             continue
         emit(stage='signed_in',index=i,times=timing)
+        # Allow Android splash/overlay transitions to finish. The timer
+        # starts at selection and still includes all actual read work.
+        time.sleep(1.0)
         saved={}
         def before_close(dev):
             saved.update(summary(dev,a,b,site))
@@ -120,7 +123,7 @@ def main():
         emit(stage='observation',row=row)
         try:
             trace=subprocess.run(['adb','-s','emulator-5554','logcat','-d','-s','ReactNativeJS:I'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
-            events=re.findall(rb'BT_TEST_CLOCK_(auth|request|fetch|headers|response|page|draw|decoded|second)_(\d{13})',trace.stdout)
+            events=re.findall(rb'BT_TEST_CLOCK_(auth|request|fetch|headers|response|page|draw|decoded|second|panel|summary|elements)_(\d{13})',trace.stdout)
             emit(stage='timeline',index=i,events=[[n.decode(),int(t)] for n,t in events][:40])
             del trace
         except Exception:
@@ -133,7 +136,7 @@ def main():
         else:
             failures=0
         if i!=first-1:
-            time.sleep(min(60,15*failures) if failures else 6)
+            time.sleep((min(60,15*failures) if row.get('phase') in ('open_a','compare_b') else 10) if failures else 6)
     emit(stage='completed',misses=misses)
     return 6 if misses else 0
 out=sys.stdout

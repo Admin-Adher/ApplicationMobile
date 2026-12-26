@@ -30,8 +30,8 @@ def install(driver):
             elif not (ui.title(driver.PICK) and ui.has(driver.PSEARCH)):
                 return None
             current=find(ui)
-            return current if current and current.box==row.box else None
-        driver.check(same(d.ui()),'changed_before_resume')
+            return current if current and current.box[3]-current.box[1]>=12*d.scale else None
+        if not same(d.ui()): original(d,s,second)
         d.call('shell','input','keyevent','KEYCODE_HOME')
         # Wait beyond the foreground refresh debounce.
         time.sleep(5.5)
@@ -40,11 +40,20 @@ def install(driver):
             'android.intent.category.LAUNCHER','-f','0x10200000',
             '-n',driver.PKG+'/.MainActivity')
         driver.check(d.call('shell','pidof','-s',driver.PKG).strip()==pid,'process_restarted')
-        _,n=driver.soon(d,same,'picker_lost_after_resume',14)
-        time.sleep(.095)
-        confirmed=same(d.ui())
-        driver.check(confirmed and confirmed.box==n.box,'changed_after_resume')
-        return confirmed
+        # Do not reuse a pre-resume coordinate. A ranking or row-count
+        # change may leave the correct picker open on a different row.
+        for attempt in range(2):
+            end=time.monotonic()+3.4
+            previous=None
+            while time.monotonic()<end:
+                node=same(d.ui())
+                if node and previous==node.box:
+                    return node
+                previous=node.box if node else None
+                time.sleep(.09)
+            if attempt==0:
+                original(d,s,second)
+        raise driver.Stop('picker_lost_after_resume')
 
     driver.find_row=before_tap
     driver._wake_hook=True

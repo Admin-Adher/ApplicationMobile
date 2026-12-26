@@ -27,7 +27,7 @@ jobs:
           java-version: 17
       - uses: actions/checkout@v4
         with:
-          ref: a46fb2b8a8bef4902aaf8b6b5ec1d432e93a577c
+          ref: 645a6f587e88ed71a8655655d2396e39c09898f4
           path: candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -88,6 +88,9 @@ jobs:
           replace_once("components/copilot/CopilotReader.tsx", "if (result) {", "if (result) {console.info(\"BT_TEST_CLOCK_page_\" + Date.now()); ")
           replace_once("components/copilot/MobilePlan.tsx", "setRendered(data);", "console.info(\"BT_TEST_CLOCK_draw_\" + Date.now()); setRendered(data);")
           replace_once("components/copilot/MobilePlan.tsx", "setDecoded(image);", "{ console.info(\"BT_TEST_CLOCK_decoded_\" + Date.now()); setDecoded(image); }")
+          replace_once("components/copilot/MobilePlanTools.tsx", "return <Image source={{ uri }} resizeMode=\"contain\" style={{ width: '100%', height: 170 }} />;", "return <Image onLoad={() => console.info(\"BT_TEST_CLOCK_panel_\" + Date.now())} source={{ uri }} resizeMode=\"contain\" style={{ width: '100%', height: 170 }} />;")
+          replace_once("components/copilot/MobilePlanTools.tsx", "<Text style={s.heading}>{labels.common} · {diff.common}</Text>", "<Text onLayout={() => console.info(\"BT_TEST_CLOCK_summary_\" + Date.now())} style={s.heading}>{labels.common} · {diff.common}</Text>")
+          replace_once("components/copilot/MobilePlanTools.tsx", "<FlatList style={s.grow} {...planListWindow} data={rows}", "<FlatList onLayout={() => console.info(\"BT_TEST_CLOCK_elements_\" + Date.now())} style={s.grow} {...planListWindow} data={rows}")
           replace_once("components/copilot/MobilePlanTools.tsx", "if (!controller.signal.aborted) setSecond(result);", "if (!controller.signal.aborted) { console.info(\"BT_TEST_CLOCK_second_\" + Date.now()); setSecond(result); }")
           replace_once("lib/copilot/mobileService.ts", "const response = await fetch(url, init)", "console.info(\"BT_TEST_CLOCK_fetch_\" + Date.now()); const response = await fetch(url, init)")
           replace_once("lib/copilot/mobileService.ts", "switch (response.status) {", "console.info(\"BT_TEST_CLOCK_headers_\" + Date.now()); switch (response.status) {")
@@ -141,7 +144,7 @@ jobs:
           trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
           boot() {
             local gpu="$1"
-            emulator -avd bt_test -wipe-data -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu "$gpu" -cores 2 -memory 3072 -camera-back none -camera-front none -no-skin > "$log" 2>&1 &
+            emulator -avd bt_test -wipe-data -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu "$gpu" -cores 4 -memory 4096 -camera-back none -camera-front none -no-skin > "$log" 2>&1 &
             local pid=$!
             for _ in {1..100}; do
               if ! kill -0 "$pid" 2>/dev/null; then break; fi
