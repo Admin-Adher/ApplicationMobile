@@ -1,3 +1,4 @@
+import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, AppStateStatus, InteractionManager, Platform } from 'react-native';
@@ -308,7 +309,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
       if (!resumed(state)) return;
       const owner = wakeOwner.current;
-      wakeRead.current = Platform.OS === 'android' && owner
+      wakeRead.current = (Platform.OS === 'android' || nativeSyncV2) && owner
         ? joinAndroidWake(owner).then(ok => ok && owner === wakeOwner.current) : undefined;
       setServerRefreshToken(token => token + 1);
     });
@@ -325,7 +326,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!queueLoaded || !serverFreshnessKey) return;
     if (refreshedServerKeyRef.current?.key === serverFreshnessKey) return;
     const owner = authH.user!.id;
-    const androidWake = Platform.OS === 'android' && refreshedServerKeyRef.current?.owner === owner;
+    const androidWake = (Platform.OS === 'android' || nativeSyncV2) && refreshedServerKeyRef.current?.owner === owner;
     const shared = androidWake ? wakeRead.current : undefined;
     wakeRead.current = undefined;
     let covered = false;

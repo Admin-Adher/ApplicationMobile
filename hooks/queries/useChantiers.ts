@@ -1,3 +1,6 @@
+import { nativeSyncV2 } from '@/lib/nativeSyncV2';
+import { createVisibleSync, visibleLocalRows } from '@/lib/visibleSync';
+import { readReservePages } from '@/lib/reservePlanSync';
 import { wakeRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
@@ -34,6 +37,10 @@ export function useChantiers() {
   const queueRef = useRef(queue);
   const userId = user?.id;
   const activeUserIdRef = useRef<string | null>(userId ?? null);
+  const planRows = useRef(createVisibleSync('site_plans')).current;
+  const planOwner = useRef(user);
+  planOwner.current = user;
+  useEffect(() => () => planRows.reset(), [planRows, user]);
   const sitePlanWriteQueueRef = useRef(new LatestWriteQueue<SitePlanWriteSnapshot>());
   const activeSitePlanWriteCountRef = useRef(new Map<string, number>());
   const latestSitePlanSnapshotRef = useRef(new Map<string, SitePlanWriteSnapshot>());
@@ -155,22 +162,33 @@ export function useChantiers() {
       if (!(await isSupabaseSessionValid())) return cached ?? [];
       if (!queueLoaded || signal.aborted) return cached ?? [];
       try {
-        let spQ = ((supabase as any).from('site_plans') as any).select('*').order('created_at', { ascending: false });
-        if (user!.role !== 'super_admin' && user!.organizationId) {
-          spQ = spQ.eq('organization_id', user!.organizationId);
-        }
+        const plans = (paged: boolean) => {
+          let spQ = (supabase as any).from('site_plans').select('*', paged ? { count: 'exact' } : {})
+            .order('created_at', { ascending: false });
+          if (user!.role !== 'super_admin' && user!.organizationId) {
+            spQ = spQ.eq('organization_id', user!.organizationId);
+          }
+          return spQ;
+        };
         const confirm = wakeRead(queryClient, user, queryKeys.sitePlans(), signal);
-        const { data, error } = await spQ.abortSignal(signal);
+        const full = () => readReservePages(async (from, to) => await plans(true)
+          .order('id', { ascending: true }).range(from, to).abortSignal(signal), signal);
+        const { data, error } = nativeSyncV2 && user
+          ? { data: await planRows.read(user, signal, () => user === planOwner.current,
+            params => (supabase as any).rpc('mobile_sync_visible_v2', params).abortSignal(signal), full), error: null }
+          : await plans(false).abortSignal(signal);
         if (signal.aborted) return cached ?? [];
         if (error) throw error;
         const fresh = (data ?? []).map(toSitePlan).filter((plan: SitePlan) => !plan.deletedAt);
         const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'site_plans');
+        if (nativeSyncV2) cached = visibleLocalRows<SitePlan>('site_plans', fresh, cached, queueRef.current);
         const merged = mergeWithCache<SitePlan>(fresh, cached, pendingIds, { queueLoaded });
         await writeCache(SITE_PLANS_CACHE_KEY, merged, userId);
         if (Array.isArray(data) && !queueRef.current?.length) confirm?.();
         return merged;
       } catch (err) {
         if (signal.aborted) return cached ?? [];
+        if (nativeSyncV2 && (err as Error)?.name === 'AbortError') throw err;
         console.warn('[useChantiers/sitePlans] fetch failed, using cache', err);
         return cached ?? [];
       }

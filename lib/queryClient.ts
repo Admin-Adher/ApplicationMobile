@@ -1,3 +1,4 @@
+import { nativeSyncV2 } from './nativeSyncV2';
 import { createResumeClock, refetchOnAndroidFocus } from './startupQueries';
 import { QueryClient, focusManager } from '@tanstack/react-query';
 import { AppState, Platform } from 'react-native';
@@ -22,7 +23,7 @@ if (Platform.OS !== 'web') {
   focusManager.setEventListener((handleFocus) => {
     const resumed = createResumeClock();
     const subscription = AppState.addEventListener('change', (state) => {
-      androidWake = Platform.OS === 'android' && resumed(state);
+      androidWake = (Platform.OS === 'android' || nativeSyncV2) && resumed(state);
       handleFocus(state === 'active');
     });
     return () => subscription.remove();
@@ -48,8 +49,8 @@ export const queryClient = new QueryClient({
       staleTime: TAB_SWITCH_STALE_TIME_MS,
       gcTime: 24 * 60 * 60 * 1000,
       retry: 1,
-      refetchOnWindowFocus: Platform.OS === 'android'
-        ? query => refetchOnAndroidFocus(androidWake, query)
+      refetchOnWindowFocus: (Platform.OS === 'android' || nativeSyncV2)
+        ? query => refetchOnAndroidFocus(androidWake, query, nativeSyncV2)
         : true,
       refetchOnMount: true,
       refetchOnReconnect: true,

@@ -1,3 +1,5 @@
+import { useNetwork } from '@/context/NetworkContext';
+import { selectedPlanReader } from '@/lib/copilot/mobileService';
 import SiteAction from '@/components/copilot/MobileCopilot';
 import { planPercent, planPoint } from '@/lib/planCoordinates';
 import type { ReportSelection } from '@/lib/nativeReportSelection';
@@ -6,7 +8,7 @@ import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react'
 import {
   View, Text, StyleSheet, TouchableOpacity, ScrollView, FlatList, Platform,
   Modal, PanResponder, Animated, Image, KeyboardAvoidingView, Keyboard,
-  ActivityIndicator, Alert, BackHandler, TextInput, useWindowDimensions, Pressable,
+  ActivityIndicator, Alert, AppState, BackHandler, TextInput, useWindowDimensions, Pressable,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
@@ -904,13 +906,14 @@ ${orphanSectionHtml}
 // Messages, badges and other unrelated updates to AppContext can arrive in
 // bursts during sync. Keep the mounted canvas and its controls out of that path.
 function usePlanInputs() {
+  const { isOnline } = useNetwork();
   const {
     reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
     addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
     updateReserveStatus, updateReserveFields,
   } = useApp();
   return {
-    reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
+    isOnline, reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
     addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
     updateReserveStatus, updateReserveFields,
   };
@@ -922,13 +925,13 @@ export default function PlansScreen() {
 }
 
 const PlansContent = React.memo(function PlansContent({
-  reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
+  isOnline, reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
   addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
   updateReserveStatus, updateReserveFields,
 }: ReturnType<typeof usePlanInputs>) {
   const { t, i18n } = useTranslation();
   const copy = planCopy(i18n.resolvedLanguage ?? i18n.language ?? 'fr');
-  const { exportLanguage, setExportLanguage } = useLanguage();
+  const { effectiveLanguage, exportLanguage, setExportLanguage } = useLanguage();
   const exportT = useMemo(() => getExportTranslator(exportLanguage) as unknown as TFunc, [exportLanguage]);
   const pdfLocale = useMemo(() => localeForExportLanguage(exportLanguage), [exportLanguage]);
   const insets = useSafeAreaInsets();
@@ -1540,6 +1543,26 @@ const PlansContent = React.memo(function PlansContent({
   const position = useMemo(() => planPosition(filteredPlans, activePlanId), [filteredPlans, activePlanId]);
   const currentPlan = position.current ?? null;
   const currentPlanId = currentPlan?.id ?? null;
+
+  // Explicit picker actions only. Never fetch the default sheet, neighbours,
+  // deep links or a restored selection on mount or after a background refresh.
+  const selection = useMemo(() => {
+    if (!(process.env.EXPO_PUBLIC_PLAN_READER_V2 === '1') || Platform.OS === 'web' ||
+        !isOnline || isSessionValidationPending || !user?.id || !user.organizationId || !activeChantierId ||
+        !['admin', 'conducteur', 'chef_equipe', 'super_admin'].includes(user.role)) return;
+    return selectedPlanReader(user.id, activeChantierId, effectiveLanguage);
+  }, [user, activeChantierId, effectiveLanguage, isOnline, isSessionValidationPending]);
+  React.useLayoutEffect(() => {
+    selection?.retain(currentPlan);
+  }, [selection, currentPlan]);
+  React.useLayoutEffect(() => () => selection?.cancel(), [selection]);
+  useFocusEffect(useCallback(() => {
+    if (!selection) return;
+    const stop = AppState.addEventListener('change', state => {
+      if (state !== 'active') selection.cancel();
+    });
+    return () => { stop.remove(); selection.cancel(); };
+  }, [selection]));
 
   function selectPlanScope(plan?: SitePlan | null) {
     const scope = scopeForPlan(plan, chantierHierarchyBuildings);
@@ -2491,6 +2514,9 @@ const PlansContent = React.memo(function PlansContent({
   }
 
   function handleSelectPlan(planId: string) {
+    if (!placementReserveId && !annotating && !importing && AppState.currentState === 'active') {
+      selection?.select(chantierPlans.find(plan => plan.id === planId));
+    }
     if (planId === currentPlanId) return;
     setSelected(null);
     setPanelView('list');
@@ -3579,7 +3605,7 @@ const PlansContent = React.memo(function PlansContent({
                   {currentPlan?.uri && isPlanFile && currentPlan.chantierId === activeChantierId && <>
                     <SiteAction task="plan" planTool iconOnly={!showLabels} projectId={currentPlan.chantierId}
                       targetId={currentPlan.id} contextLabel={currentPlan.name}
-                      currentPage={currentPage} viewerRef={pdfViewerRef}/>
+                      currentPage={currentPage} viewerRef={pdfViewerRef} selection={selection}/>
                     {inline && <SiteAction task="chat" planTool iconOnly projectId={currentPlan.chantierId}
                       focus={{kind:'plan',id:currentPlan.id}} contextLabel={currentPlan.name}/>}
                   </>}
@@ -3696,6 +3722,7 @@ const PlansContent = React.memo(function PlansContent({
               <PdfPlanViewer
                 key={currentPlanId}
                 ref={pdfViewerRef}
+                selectionDisplay={selection?.display}
                 planUri={currentPlan!.uri!}
                 planId={currentPlanId!}
                 isImagePlan={isImagePlan}

@@ -1,3 +1,4 @@
+import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { subscribeTableGroup } from '@/lib/androidTableGroup';
 import { wakeSubscription } from '@/lib/androidWakeReceipt';
 import { useEffect, useState } from 'react';
@@ -158,7 +159,7 @@ export function useRealtimeSync() {
         open: topic => supabase.channel(topic),
         join: (channel, status) => { channel.subscribe(status); },
         close: channel => { void supabase.removeChannel(channel); },
-      }, Platform.OS === 'android' ? `rq-site-tables-v1-${uid}` : undefined,
+      }, (Platform.OS === 'android' || nativeSyncV2) ? `rq-site-tables-v1-${uid}` : undefined,
       bindings.map(binding => ({
         topic: binding.topic,
         attach: (channel, current) => {

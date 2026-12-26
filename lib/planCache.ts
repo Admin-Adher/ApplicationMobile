@@ -404,6 +404,7 @@ export async function syncPlansForOffline(
  */
 export async function getPlanUriForDisplay(
   remoteUrl: string,
+  selected?: (owner: string, ref: string) => Promise<string | undefined>,
 ): Promise<{ uri: string; fromCache: boolean }> {
   if (Platform.OS === 'web' || !FileSystem.documentDirectory) {
     throw new Error('plan display resolver is mobile-only');
@@ -414,7 +415,14 @@ export async function getPlanUriForDisplay(
   if (!scope) throw new Error('authenticated session required for plan access');
   return resolvePlanDisplaySource(remoteUrl, {
     getCachedUri: () => getCachedPlanUriForScope(scope, remoteUrl).catch(() => null),
-    resolveRemoteUri: () => resolveMediaRef(remoteUrl, { cacheDisk: false }),
+    resolveRemoteUri: async () => {
+      if (selected) {
+        const url = await selected(scope, remoteUrl);
+        if (scope !== currentMediaCacheUserId()) throw new Error('plan owner changed');
+        if (url) return url;
+      }
+      return resolveMediaRef(remoteUrl, { cacheDisk: false });
+    },
   });
 }
 

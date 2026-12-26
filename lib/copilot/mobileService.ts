@@ -1,3 +1,5 @@
+import { decodePlanResponse, planMediaType } from './plan-wire';
+import { planSelection } from './planSelection';
 import { startPlanRead } from '../planReadPriority';
 import { recentPages, usableRaster } from './plan-page-cache';
 import { Image, Platform } from 'react-native';
@@ -5,7 +7,7 @@ import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { canonicalApiBaseUrl } from '../apiBase';
 import { privateMediaClientHeaders } from '../clientVersion';
 import { getSupabaseAuthenticatedSession } from '../supabaseRest';
-import { isManagedMediaRef, resolveMediaRefOrThrow } from '../media';
+import { currentMediaCacheUserId, isManagedMediaRef, resolveMediaRefOrThrow } from '../media';
 import { escapePdf } from './mobileModel';
 import type { Catalog, Input } from './contracts';
 import { initialReviews, type InitialReviews } from './plan-initial-reviews';
@@ -32,6 +34,10 @@ class InterruptedRead extends Error {}
 // Classify these by status before decoding JSON. Only a transport failure
 // should suggest a lost connection, and never expose the response body.
 export async function fetchCopilotJson(url: string, init: RequestInit) {
+  if (process.env.EXPO_PUBLIC_PLAN_READER_V2 === '1' && url.endsWith('/api/copilot/file') &&
+      (init.headers as Record<string, string> | undefined)?.['X-BuildTrack-Prepared'] === '1') {
+    init = { ...init, headers: { ...init.headers as Record<string, string>, Accept: planMediaType } };
+  }
   const response = await fetch(url, init).catch(() => { throw new InterruptedRead('NETWORK'); });
   switch (response.status) {
     case 401: throw new Error('SESSION');
@@ -40,7 +46,7 @@ export async function fetchCopilotJson(url: string, init: RequestInit) {
     case 504: throw new InterruptedRead('TIMEOUT');
     case 413: throw new Error('TOO_LARGE');
   }
-  const data = await response.json().catch((reason: unknown) => {
+  const data = await decodePlanResponse(response).catch((reason: unknown) => {
     if (response.ok && reason instanceof TypeError) throw new InterruptedRead('NETWORK');
     return null;
   });
@@ -101,6 +107,13 @@ async function authenticatedHeaders(userId: string, forceRefresh: boolean, signa
     ...privateMediaClientHeaders(), 'Content-Type': 'application/json',
     Authorization: 'Bearer ' + session.accessToken,
   };
+}
+
+// Selection only reserves the authenticated first-page request. The reader
+// still verifies the session again, then validates the entire response.
+export function selectedPlanReader(owner: string, projectId: string, lang: Input['lang']) {
+  return planSelection(owner, projectId, lang, canonicalApiBaseUrl(), currentMediaCacheUserId,
+    signal => authenticatedHeaders(owner, false, signal), fetchPreparedSheet);
 }
 
 // Fetch only the authorized file and render the selected page on this device.

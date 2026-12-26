@@ -1,3 +1,5 @@
+import { planStorageV2Enabled, readPreparedV2 } from './plan-storage-v2';
+import { planMediaType } from '../../lib/copilot/plan-wire';
 import type { Input } from '../../lib/copilot/contracts';
 import type { PlanMemory } from '../../lib/copilot/plan-intelligence';
 import type { Row } from './copilot-data';
@@ -37,12 +39,16 @@ function firstReviews(raw: Row | undefined, plans: Row[], owner: string, input: 
 // Returns undefined only for the existing paginated/indirect reader or a
 // rolling migration. Authorization failures never fall back to another file.
 export async function openPlanBundle(request: Request, input: Input, page: number) {
+  return resolvePlanBundle(request,input,page,false);
+}
+type Bundle = {data:Row;timing:string;transportV2:boolean};
+async function resolvePlanBundle(request:Request,input:Input,page:number,recovering:boolean): Promise<Bundle|undefined> {
   const started = Date.now();
   const session = await verifiedBearer(request,undefined,{reportUnavailable:true});
   check(session,'SESSION');
   const {client,token,authUser:{id:owner}} = session;
   const authenticated = Date.now();
-  check(checkRateLimit('copilot:'+owner,45,60000).allowed,'RATE');
+  if (!recovering) check(checkRateLimit('copilot:'+owner,45,60000).allowed,'RATE');
   const {projectId,planId,lang} = input;
   check(input.task === 'plan' && planId && !input.assetId && !input.ductScanRef &&
     Number.isSafeInteger(page) && page >= 1 && page <= 9999);
@@ -53,10 +59,14 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   const preparedRequested=page===1 && request.headers.get('x-buildtrack-prepared')==='1';
   const comparison=preparedRequested && request.headers.get('x-buildtrack-compare')==='1' &&
     request.headers.get('x-buildtrack-plan-catalog')!=='1';
+  const transportV2=preparedRequested && !recovering && request.headers.get('accept')===planMediaType && planStorageV2Enabled();
   const resolveName=comparison ? 'server_compare_prepared_plan' :
     preparedRequested ? 'server_open_prepared_plan' : 'server_plan_open';
   const visibility=caller.rpc(comparison?'plan_compare_visible':'plan_open_visible',keys);
-  const resolver=client.rpc(resolveName,{...keys,p_actor:owner,p_page:page});
+  const params={...keys,p_actor:owner,p_page:page};
+  const resolver=transportV2
+    ? client.rpc('server_plan_read_v2',{...params,p_compare:comparison})
+    : client.rpc(resolveName,params);
   // A fast sheet change can abandon both requests. Let the upstream
   // transport release them even while it is still receiving a large page.
   let visibilityMs=0, resolverMs=0;
@@ -69,6 +79,8 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   const loaded = Date.now();
   check(!request.signal.aborted,'NETWORK');
   const errors = [visible.error,service.error].filter(Boolean);
+  if (transportV2 && !visible.error && service.error?.code==='PGRST202')
+    return resolvePlanBundle(request,input,page,true);
   if (errors.length && errors.every(e => e?.code === 'PGRST202')) return;
   check(!errors.length,'UNAVAILABLE');
   const v = visible.data, s = service.data;
@@ -97,12 +109,17 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
     (canonical || (!ref.startsWith('btmedia://') && (path === asset.legacy_url ||
       path.replace(/^\/?(photos|documents)\//i,'') === asset.object_key))),'FORBIDDEN');
 
+  const separate=transportV2 && s.prepared?.version===2;
   const [url,prepared]=await Promise.all([
     signAuthorizedObject(client,asset,180),
-    preparedRequested ? readPrepared(client,s.prepared,asset,projectId,planId,canonical) : undefined,
+    separate ? readPreparedV2(client,s.prepared,asset,projectId,planId,canonical,comparison,request.signal)
+      : preparedRequested ? readPrepared(client,s.prepared,asset,projectId,planId,canonical) : undefined,
   ]);
   check(url?.startsWith('https://'),'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
+  // During KV propagation, repeat the complete authorized v1 flow exactly
+  // once. Neither a rejected session nor a failed policy may take this path.
+  if (separate && !prepared) return resolvePlanBundle(request,input,page,true);
   const assetId = String(asset.asset_id);
   const renderVersion = canonical && typeof plan.uploaded_at === 'string' && plan.uploaded_at
     ? JSON.stringify([plan.uploaded_at,plan.revision_number]) : undefined;
@@ -124,5 +141,6 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   const timing = 'auth;dur='+(authenticated-started)+', plan;dur='+(loaded-authenticated)+
     ', visibility;dur='+visibilityMs+', resolver;dur='+resolverMs+', sign;dur='+(Date.now()-loaded);
   if (prepared || Date.now()-started > 1000) console.info('plan-open-ms',comparison?'compare':prepared?'prepared':'original',timing);
-  return {data:{assetId,url,renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews,prepared},timing};
+  if(transportV2) console.info('plan-v2-source',separate?'parts':prepared?'inline':'original');
+  return {data:{assetId,url,renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews,prepared},timing,transportV2};
 }

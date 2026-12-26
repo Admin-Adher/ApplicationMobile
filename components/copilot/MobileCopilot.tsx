@@ -1,3 +1,4 @@
+import type { PlanSelection } from '../../lib/copilot/planSelection';
 import { recentPages } from '../../lib/copilot/plan-page-cache';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Keyboard, Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
@@ -36,6 +37,7 @@ type Props = {
   contextLabel?: string;
   iconOnly?: boolean;
   planTool?: boolean;
+  selection?: PlanSelection;
   viewerRef?: React.RefObject<PdfPlanViewerHandle | null>;
   currentPage?: () => {image:string;planPins:PlanPin[]} | undefined;
   accent?: boolean;
@@ -114,7 +116,7 @@ function ActionSheet(props: SheetProps) {
 }
 
 const SheetBody = React.memo(function SheetBody({
-  projectId, task, targetId, currentPage, viewerRef, snapshotKey, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled, isOnline, lots,
+  projectId, task, targetId, currentPage, viewerRef, selection, snapshotKey, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled, isOnline, lots,
 }: SheetProps & { isOnline: boolean; lots?: ReturnType<typeof useApp>['lots'] }) {
   const { permissions } = useAuth();
   const keyboard = useSheetKeyboard(visible);
@@ -377,7 +379,7 @@ const SheetBody = React.memo(function SheetBody({
             <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.close} style={[s.action, { width: 46 }]}
               onPress={closeSheet}><Ionicons name="close" size={22} color={C.primary} /></TouchableOpacity>
           </View>
-          {(task === 'search' || (task === 'plan' && isOnline)) && <StableReader ref={reader} />}
+          {(task === 'search' || (task === 'plan' && isOnline)) && <StableReader ref={reader} selection={selection} />}
           {(task === 'summary' && report) || (task === 'chat' && catalog) ? (
             <MobileSummary key={refresh} report={report} projectId={projectId} lang={lang} actions={thread}
               owner={owner} copy={copy} online={isOnline} focus={focus} contextLabel={contextLabel} initialDraft={draftNote}

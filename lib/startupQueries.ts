@@ -35,7 +35,11 @@ export function createResumeClock() {
 export function refetchOnAndroidFocus(
   wake: boolean,
   query: { queryKey: readonly unknown[]; state: { status: string; isInvalidated: boolean; fetchStatus: string } },
+  fullWake = false,
 ) {
-  return !wake || !isStartupBlockingQueryKey(query.queryKey) ||
+  // The verified native wake refreshes these active lists too. Keep focus
+  // recovery for unknown screen-specific keys, errors and invalidations.
+  const secondary = fullWake && ['photos','visites','lots','oprs','documents'].includes(String(query.queryKey[0]));
+  return !wake || (!secondary && !isStartupBlockingQueryKey(query.queryKey)) ||
     query.state.status !== 'success' || query.state.isInvalidated || query.state.fetchStatus === 'paused';
 }

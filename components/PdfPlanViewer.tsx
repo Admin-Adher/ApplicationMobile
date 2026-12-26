@@ -121,6 +121,7 @@ function getPlanDrawingSignature(drawings: PlanDrawing[] | undefined | null): st
 }
 
 export interface PdfPlanViewerProps {
+  selectionDisplay?: (owner: string, ref: string) => Promise<string | undefined>;
   planUri: string;
   planId: string;
   annotations?: PlanDrawing[];
@@ -1386,7 +1387,7 @@ window.captureCanvas=function(quality){
 }
 
 const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function MobileViewerInner({
-  planUri, planId, annotations, onAnnotationsChange,
+  planUri, planId, annotations, onAnnotationsChange, selectionDisplay,
   reserves, ghostReserves = [], pinNumberMap, pinSizes = {}, focusedPinId,
   onReserveSelect, onPlanTap, onPinMove, onPinFocus,
   canAnnotate, canCreate, placing = false, onAnnotatingChange, canMovePins = true, pinSize = 22, onZoomChange, isImagePlan = false, onReady,
@@ -1500,7 +1501,9 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
       // A local copy stays first. On a miss, display the authorized short-lived
       // URL immediately and let the offline download continue independently.
       try {
-        const { uri: displayUri, fromCache: wasCached } = await getPlanUriForDisplay(planUri);
+        const { uri: displayUri, fromCache: wasCached } = selectionDisplay
+          ? await getPlanUriForDisplay(planUri, selectionDisplay)
+          : await getPlanUriForDisplay(planUri);
         if (cancelled) return;
         if (displayUri.startsWith('http://') || displayUri.startsWith('https://')) {
           setResolvedUri(displayUri);

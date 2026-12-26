@@ -1,4 +1,5 @@
-import { createListPool, listKind } from './mobileListReads';
+import { nativeSyncV2 } from './nativeSyncV2';
+import { createListPool, listKind, queuedListGets } from './mobileListReads';
 import { createClient } from '@supabase/supabase-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform, AppState } from 'react-native';
@@ -239,7 +240,8 @@ function timeoutForUrl(url: string): number {
   return FETCH_TIMEOUT_REST_MS;
 }
 
-const scheduleList = createListPool();
+const scheduleList = createListPool(undefined, nativeSyncV2);
+const joinQueuedGet = queuedListGets();
 function fetchWithTimeout(input: any, init?: any): Promise<Response> {
   const url = typeof input === 'string' ? input : (input?.url ?? String(input));
   const method = String(init?.method ?? input?.method ?? 'GET').toUpperCase();
@@ -277,10 +279,14 @@ function fetchWithTimeout(input: any, init?: any): Promise<Response> {
   });
   // Queue only reads already bound to this user's token. A missing credential
   // must not be resolved after a different account signs in.
-  const kind = Platform.OS === 'web' ? undefined : listKind(url,method,SUPABASE_URL);
+  const kind = Platform.OS === 'web' ? undefined : listKind(url,method,SUPABASE_URL,nativeSyncV2);
   if (!kind) return dispatch();
-  const header = new Headers(init?.headers ?? input?.headers ?? {}).get('authorization');
+  const requestHeaders = new Headers(init?.headers ?? input?.headers ?? {});
+  const header = requestHeaders.get('authorization');
   if (!header || header === 'Bearer ' + SUPABASE_KEY || !jwtAuthClaims(header.replace(/^Bearer\s+/i,''))) return dispatch();
+  if (nativeSyncV2 && method === 'GET' && !upstream && kind === 'other') {
+    return joinQueuedGet(url, requestHeaders, task => scheduleList(kind, undefined, task), dispatch);
+  }
   return scheduleList(kind,upstream,dispatch);
 }
 

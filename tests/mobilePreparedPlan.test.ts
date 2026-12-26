@@ -1,7 +1,8 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { previewPlanPage, type PlanReader } from '../lib/copilot/mobileService';
+import { planMediaType } from '../lib/copilot/plan-wire';
+import { fetchCopilotJson, previewPlanPage, selectedPlanReader, type PlanReader } from '../lib/copilot/mobileService';
 import { pinsForPage, previewSummary } from '../lib/copilot/planPinView';
 import { recentPages } from '../lib/copilot/plan-page-cache';
 
@@ -21,7 +22,7 @@ vi.mock('expo-crypto',()=>({randomUUID:()=> 'opaque'}));
 vi.mock('../lib/supabaseRest',()=>({getSupabaseAuthenticatedSession:async()=>({userId:'owner',accessToken:'token'})}));
 vi.mock('../lib/clientVersion',()=>({privateMediaClientHeaders:()=>({})}));
 vi.mock('../lib/apiBase',()=>({canonicalApiBaseUrl:()=> 'https://test.invalid'}));
-vi.mock('../lib/media',()=>({}));
+vi.mock('../lib/media',()=>({currentMediaCacheUserId:()=> 'owner'}));
 
 type Ref = { current:PlanReader|null };
 let mount:(props:object,ref:Ref)=>void;
@@ -212,5 +213,111 @@ describe('Recovering a first-page transfer',()=>{
     expect(post.mock.calls[0][1].signal.aborted).toBe(true);
     expect(post).toHaveBeenCalledTimes(1);
     expect((await read()).pageCount).toBe(2);
+  });
+});
+
+describe('Explicit PDF selection to native reader', () => {
+  const plan = {
+    id:'p', chantierId:'s', uri:'btmedia://asset', fileType:'pdf' as const,
+    name:'Plan', uploadedAt:'1', revisionNumber:2,
+  };
+  function picker() {
+    const selection = selectedPlanReader('owner','s','fr');
+    const ref:Ref = {current:null};
+    mount({selection}, ref);
+    return {
+      selection,
+      read:(controller = new AbortController()) =>
+        previewPlanPage('owner',scope,controller,ref,vi.fn(),undefined,undefined,vi.fn()),
+    };
+  }
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+  it('negotiates the new representation only for enabled prepared file reads', async () => {
+    const post=vi.fn().mockImplementation(async()=>Response.json(file()));
+    vi.stubGlobal('fetch',post);
+    const init={method:'POST',headers:{'X-BuildTrack-Prepared':'1'}};
+    const endpoint='https://test.invalid/api/copilot/file';
+    vi.stubEnv('EXPO_PUBLIC_PLAN_READER_V2','0');
+    await fetchCopilotJson(endpoint,init);
+    vi.stubEnv('EXPO_PUBLIC_PLAN_READER_V2','1');
+    await fetchCopilotJson(endpoint,{method:'POST',headers:{}});
+    await fetchCopilotJson('https://test.invalid/api/copilot',init);
+    await fetchCopilotJson(endpoint,init);
+    expect(post.mock.calls.map(args=>args[1].headers.Accept)).toEqual([undefined,undefined,undefined,planMediaType]);
+    expect(init.headers).toEqual({'X-BuildTrack-Prepared':'1'});
+  });
+  it('uses the single authorized POST already running for the tapped page and releases it after settlement',async()=>{
+    vi.useFakeTimers();
+    let finish!: (response:Response)=>void;
+    const post=vi.fn().mockImplementationOnce(()=>new Promise<Response>(resolve=>{ finish=resolve; }))
+      .mockResolvedValueOnce(Response.json(file(2)));
+    vi.stubGlobal('fetch',post);
+    const {selection,read}=picker();
+    expect(post).not.toHaveBeenCalled();
+    selection.select(plan);
+    selection.select({...plan});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(post.mock.calls[0][1].body)).toEqual({projectId:'s',task:'plan',planId:'p',lang:'fr'});
+    const display=selection.display('owner',plan.uri);
+    const pending=read();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(post).toHaveBeenCalledTimes(1);
+    finish(Response.json(file(1)));
+    expect((await pending).layer.planPins?.[0].number).toBe(1);
+    expect(await display).toBe(file().url);
+    expect(await selection.display('owner',plan.uri)).toBeUndefined();
+    expect((await read()).layer.planPins?.[0].number).toBe(2);
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('ignores implicit, stale and cross-project selections and stops on a revision change',async()=>{
+    vi.useFakeTimers();
+    const post=vi.fn(()=>new Promise<Response>(()=>{}));
+    vi.stubGlobal('fetch',post);
+    const {selection}=picker();
+    selection.retain(plan);
+    selection.select({...plan,chantierId:'other'});
+    selection.select({...plan,isLatestRevision:false});
+    selection.select({...plan,fileDeletedAt:'today'});
+    selection.select({...plan,uri:'file://local'});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(post).not.toHaveBeenCalled();
+    selection.select(plan);
+    await vi.advanceTimersByTimeAsync(1);
+    const signal=(post.mock.calls[0] as unknown as [string,RequestInit])[1].signal;
+    selection.retain({...plan,revisionNumber:3});
+    expect(signal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('never promotes an already settled response into a new reader session',async()=>{
+    vi.useFakeTimers();
+    const post=vi.fn().mockResolvedValueOnce(Response.json(file()))
+      .mockResolvedValueOnce(new Response(null,{status:403}));
+    vi.stubGlobal('fetch',post);
+    const {selection,read}=picker();
+    selection.select(plan);
+    await vi.advanceTimersByTimeAsync(5);
+    await expect(read()).rejects.toThrow('FORBIDDEN');
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+  it('rejects a replaced session, never hands a URL to another account, and aborts an abandoned read',async()=>{
+    vi.useFakeTimers();
+    const post=vi.fn().mockImplementation(()=>new Promise<Response>(()=>{}));
+    vi.stubGlobal('fetch',post);
+    const {selection}=picker();
+    selection.select(plan);
+    await vi.advanceTimersByTimeAsync(1);
+    const [url,init]=post.mock.calls[0];
+    expect(await selection.display('other',plan.uri)).toBeUndefined();
+    expect(await selection.display('owner','btmedia://other')).toBeUndefined();
+    expect(selection.take('owner',url,{...init,signal:new AbortController().signal,
+      headers:{...init.headers,Authorization:'Bearer changed'}})).toBeUndefined();
+    expect(init.signal.aborted).toBe(true);
+    selection.select(plan);
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(post.mock.calls[1][1].signal.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

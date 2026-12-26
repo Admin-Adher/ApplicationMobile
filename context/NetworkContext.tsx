@@ -1,3 +1,4 @@
+import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import React, {
   createContext, useContext, useEffect, useRef,
   useState, useCallback, useMemo,
@@ -1609,7 +1610,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
 
     // Track when the app last went to background so we know if a long sleep occurred.
     let backgroundAt = 0;
-    const androidSocket = Platform.OS === 'android' ? createAndroidRealtimeRestart() : undefined;
+    const androidSocket = (Platform.OS === 'android' || nativeSyncV2) ? createAndroidRealtimeRestart() : undefined;
 
     const runWakeUpPass = async () => {
       const sleptMs = backgroundAt > 0 ? Date.now() - backgroundAt : 0;
@@ -1627,7 +1628,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // AsyncStorage/raw-refresh fallback, so this never blocks forever.
       const wakeOwner = currentUser.current;
       const restart = androidSocket?.prepare();
-      const handoff = Platform.OS === 'android' && sleptMs > 5000 && !longSleep &&
+      const handoff = (Platform.OS === 'android' || nativeSyncV2) && sleptMs > 5000 && !longSleep &&
         wakeOwner && queueLoadedRef.current && isOnlineRef.current && !syncingRef.current &&
         !queueRef.current.length && !offlineProbeFailuresRef.current
         ? offerAndroidWake(wakeOwner) : undefined;
@@ -1653,7 +1654,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
         !syncingRef.current && !queueRef.current.length && !offlineProbeFailuresRef.current;
       // Only a healthy short Android resume may narrow the speculative
       // second pass. Keep every real reconnect, write and recovery unchanged.
-      const receipt = Platform.OS === 'android' && !longSleep && sessionOK &&
+      const receipt = (Platform.OS === 'android' || nativeSyncV2) && !longSleep && sessionOK &&
         owner && wakeOwner === owner && wasOnline && online && backendReachable && cleanWake()
         ? beginAndroidWake(owner) : undefined;
 

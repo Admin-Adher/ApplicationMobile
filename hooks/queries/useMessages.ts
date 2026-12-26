@@ -1,3 +1,4 @@
+import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { wakeMessages, messageSubscription } from '@/lib/androidWakeReceipt';
 import * as Crypto from 'expo-crypto';
 import { projectMessageReactions } from '@/lib/messageReactions';
@@ -102,7 +103,7 @@ export function useMessages() {
   // A socket restart is not a new account. On Android keep the live list
   // (including offline work) instead of clearing it and rereading a possibly
   // older 2,500-message disk snapshot while the same account reconnects.
-  const hydrateSequence = Platform.OS === 'android' ? 0 : reconnectSeq;
+  const hydrateSequence = (Platform.OS === 'android' || nativeSyncV2) ? 0 : reconnectSeq;
   useEffect(() => {
     if (!user) return;
     // Clear stale messages from previous account immediately
@@ -547,7 +548,7 @@ export function useMessages() {
         if (sleptMs <= 5000) return;
         if (sleptMs > 5000 && Date.now() - lastReconnectAt > 2000) {
           lastReconnectAt = Date.now();
-          if (Platform.OS === 'android') {
+          if ((Platform.OS === 'android' || nativeSyncV2)) {
             loadedChannelIdsRef.current.clear();
             loadRecentMessagesRef.current();
           }

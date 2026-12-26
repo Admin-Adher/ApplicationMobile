@@ -1,3 +1,5 @@
+import { nativeSyncV2 } from '@/lib/nativeSyncV2';
+import { createVisibleSync, visibleLocalRows } from '@/lib/visibleSync';
 import { wakeRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
@@ -247,6 +249,8 @@ export function useReserves() {
   const { isOnline, enqueueOperation, queue, queueLoaded } = useNetwork();
   const queryClient = useQueryClient();
   const previewOwner = useRef<typeof user | null>(null);
+  const serverRows = useRef(createVisibleSync('reserves')).current;
+  useEffect(() => () => serverRows.reset(), [serverRows, user]);
   useEffect(() => {
     previewOwner.current = queueLoaded && !isSessionValidationPending ? user : null;
     return () => { previewOwner.current = null; };
@@ -368,7 +372,7 @@ export function useReserves() {
       // Try online fetch; merge with cache to keep local-only (offline-created) items.
       try {
         const confirm = wakeRead(queryClient, user, queryKeys.reserves(), signal);
-        const data = await readReservePages(async (from, to) => {
+        const full = () => readReservePages(async (from, to) => {
           let q = (supabase as any).from('reserves').select('*', { count: 'exact' })
             .order('created_at', { ascending: false }).order('id', { ascending: true });
           if (user!.role !== 'super_admin' && user!.organizationId) {
@@ -376,6 +380,10 @@ export function useReserves() {
           }
           return await q.range(from, to).abortSignal(signal);
         }, signal);
+        const data = nativeSyncV2 && user && hydrated
+          ? await serverRows.read(user, signal, () => previewOwner.current === user,
+            params => (supabase as any).rpc('mobile_sync_visible_v2', params).abortSignal(signal), full)
+          : await full();
         // A cancelled or replaced query no longer owns this disk snapshot.
         if (signal.aborted || queryClient.getQueryCache().find({
           queryKey: queryKeys.reserves(), exact: true,
@@ -396,6 +404,7 @@ export function useReserves() {
             };
           });
         const pendingIds = pendingIdsForTable(currentQueue, 'reserves');
+        if (nativeSyncV2 && hydrated) cached = visibleLocalRows('reserves', fresh, cached, currentQueue);
         const merged = syncPendingPlanNumbers(
           mergeWithCache<Reserve>(fresh, cached, pendingIds, { queueLoaded: queueLoaded || hydrated }), fresh, pendingIds,
         );
@@ -405,6 +414,7 @@ export function useReserves() {
         if (!local && currentQueue.length === 0 && !queueRef.current?.length) confirm?.();
         return local ?? merged;
       } catch (err) {
+        if (nativeSyncV2 && (err as Error)?.name === 'AbortError' && !signal.aborted) throw err;
         if (signal.aborted) return cached ?? [];
         // If fetch fails (offline), fall back to cache.
         console.warn(`[useReserves] fetch failed, using cache`, err);

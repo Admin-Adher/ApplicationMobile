@@ -1,3 +1,4 @@
+import { planFrame } from './plan-wire-server';
 import { NextResponse } from 'next/server';
 import { authenticateRequest, enforcePrivateMediaClient } from './server-auth';
 import { checkRateLimit } from './rateLimit';
@@ -22,7 +23,11 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
     if (early?.task==='plan' && early.planId) {
       const { openPlanBundle } = await import('./copilot-opening');
       const opened = await openPlanBundle(request,early,Number(page));
-      if (opened) return NextResponse.json(opened.data,{headers:{...headers,'Server-Timing':opened.timing}});
+      if (opened) {
+        const responseHeaders={...headers,'Server-Timing':opened.timing};
+        const frame=opened.transportV2 && planFrame(request,opened.data,responseHeaders);
+        return frame || NextResponse.json(opened.data,{headers:responseHeaders});
+      }
       counted = true; // paginated or indirect link, already counted against the caller
     }
     const auth = await authenticateRequest(request,undefined,{reportUnavailable:true,checkMediaClient:fileOnly || memoryOnly});
