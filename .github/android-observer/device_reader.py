@@ -10,10 +10,12 @@ Keep stdout even on nonzero exit. Durations use the monotonic host clock,
 timestamps use wall-clock Unix ms on the same host for later trace correlation.
 """
 import argparse, contextlib, io, json, os, re, subprocess, sys, time, unicodedata
+import struct
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from PIL import Image
 
+DIRECT_READER = os.environ.get('PLAN_DIRECT_READER') == '1'
 PKG = 'com.buildtrack.app'
 OPEN = 'Comprendre le plan'
 EXPLORE = 'Explorer et comparer'
@@ -231,6 +233,8 @@ class Device:
         self.last_dump=0.0
         self.observed_s=0.0
         self.dumps=0
+        self.peak_dump=0.0
+        self.raw_frames=True
         size=self.call('shell','wm','density').decode('utf8','ignore')
         d=re.findall(r'density:\s*(\d+)',size)
         check(bool(d),'missing_density')
@@ -252,6 +256,7 @@ class Device:
         ui=UI(src,self.size)
         self.last_dump=CLOCK()-start
         self.observed_s+=self.last_dump
+        self.peak_dump=max(self.peak_dump,self.last_dump)
         self.dumps+=1
         return ui
     def click(self,n):
@@ -282,6 +287,23 @@ class Device:
         self.call('shell','input','swipe',x,y1,x,y2,490)
         time.sleep(.23)
     def frame(self):
+        # Android 15 emulator only. Keep the full, lossless frame in memory.
+        # Avoid PNG encoding on the same virtual CPU used by the app.
+        self.last_raw=False
+        if self.raw_frames and self.fast and self.adb==['adb','-s','emulator-5554']:
+            data=self.call('exec-out','screencap')
+            if len(data)>=16:
+                w,h,fmt,space=struct.unpack_from('<IIII',data)
+                if fmt==1 and space==1 and len(data)==16+4*w*h:
+                    check((w,h)==self.size,'frame_size_changed')
+                    # Only opaque sRGB RGBA_8888 with exact packed strides
+                    # has the same luminance conversion as the PNG path.
+                    with Image.frombytes('RGBA',self.size,data[16:]) as img:
+                        if img.getchannel('A').getextrema()==(255,255):
+                            self.last_raw=True
+                            return img.convert('L')
+            # Unknown formats use a new PNG. No prior image is ever reused.
+            self.raw_frames=False
         data=self.call('exec-out','screencap','-p')
         with Image.open(io.BytesIO(data)) as img:
             check(img.size==self.size,'frame_size_changed')
@@ -308,6 +330,13 @@ def visible_drawing(img,node,scale):
            if ink(tile.crop((w*i//4,h*j//3,w*(i+1)//4,h*(j+1)//3)))}
     return len(cells)>=4 and len({i for i,j in cells})>=2 and len({j for i,j in cells})>=2
 
+def pause_pending(d):
+    # Repeated full trees can consume the emulator CPU while a request is
+    # pending. Limit only fast *unsuccessful* checks to one per 150 ms.
+    # Preserve the 45 ms minimum after slower dumps, and the original full
+    # tree, explicit error checks, stabilization reads and elapsed clocks.
+    time.sleep(max(.045,.15-getattr(d,'last_dump',0)))
+
 def wait(d,fn,code,deadline,strict=False):
     while CLOCK()<deadline:
         ui=d.ui()
@@ -316,7 +345,10 @@ def wait(d,fn,code,deadline,strict=False):
             return ui,n
         if strict and ui.reader() and ui.one('Réessayer',True):
             raise Stop('read_failed')
-        time.sleep(.045)
+        if strict:
+            pause_pending(d)
+        else:
+            time.sleep(.045)
     raise Stop(code)
 def soon(d,fn,code,secs=13):
     return wait(d,fn,code,CLOCK()+secs)
@@ -368,17 +400,36 @@ def find_row(d,s,second):
     else:
         time.sleep(.40)
         d.hide_keyboard()
+    direct=DIRECT_READER and not second
+    def targets(u):
+        # Even with a separate reader shortcut, require the exact ordinary
+        # row (including its reserve count) from this same UI snapshot.
+        row=find(u)
+        if not row or row.box[3]-row.box[1]<12*d.scale:
+            return None
+        if not direct:
+            return (row,)
+        button=u.one(joined(OPEN,s.picker),True)
+        if not button or button.box[3]-button.box[1]<12*d.scale:
+            return None
+        # Both midpoints must fall in the other control's vertical interval.
+        # Controls on adjacent rows or overlapping hit areas are unsafe.
+        x0,y0,x1,y1=row.box
+        l,t,r,b=button.box
+        check((x1<=l or r<=x0) and y0<=button.center()[1]<y1 and t<=row.center()[1]<b,
+              'misaligned_reader_action')
+        return row,button
     last=None
     for _ in range(32):
         ui,_=soon(d,picker,'picker_lost',5)
-        row=find(ui)
-        if row and row.box[3]-row.box[1]>=12*d.scale:
+        buttons=targets(ui)
+        if buttons:
             time.sleep(.10)
             stable=d.ui()
             check(picker(stable),'picker_lost')
-            again=find(stable)
-            if again and again.box==row.box:
-                return again
+            again=targets(stable)
+            if again and all(a.box==b.box for a,b in zip(buttons,again)):
+                return again[-1]
             continue
         signature=tuple((n.box,n.labels) for n in ui.nodes if n.enabled and n.button)
         if signature==last:
@@ -389,6 +440,13 @@ def find_row(d,s,second):
 def stop_reading(d):
     # Never click arbitrary navigation or system dialogs.
     ui=d.ui()
+    if DIRECT_READER:
+        check(ui.reader(),'missing_reader_on_return')
+        d.click(ui.one('Fermer',True))
+        def restored(u):
+            return (not u.title(OPEN) and u.title(PICK) and u.has(PSEARCH)
+                    and u.one('Fermer',True))
+        ui,_=soon(d,restored,'picker_not_restored')
     if ui.reader() or (ui.has(PSEARCH) and ui.has(PICK)):
         close=ui.one('Fermer',True)
         check(close,'missing_close')
@@ -399,17 +457,22 @@ def stop_reading(d):
 def timed_open(d,site,s,timeout,out,start):
     """Measure from A selection through readiness of the initial exploration."""
     deadline=start+timeout
-    def target(u):
-        return chosen(u,s,site)
-    _,button=wait(d,target,'wrong_plan',deadline)
-    # Include the cost of waiting for the native transition to settle.
-    time.sleep(.16)
-    fresh=target(d.ui())
-    check(fresh and fresh.box==button.box,'unstable_target')
-    check(CLOCK()<deadline,'open_timeout')
-    read=CLOCK()
-    out.update(reader_start_epoch_ms=epoch(),selection_ms=ms(read-start))
-    d.click(fresh)
+    if out.get('direct'):
+        # The picker tap itself started the reader. Include the full tap,
+        # modal transition and all later checks in the original clock.
+        read=start
+    else:
+        def target(u):
+            return chosen(u,s,site)
+        _,button=wait(d,target,'wrong_plan',deadline)
+        # Include the cost of waiting for the native transition to settle.
+        time.sleep(.16)
+        fresh=target(d.ui())
+        check(fresh and fresh.box==button.box,'unstable_target')
+        check(CLOCK()<deadline,'open_timeout')
+        read=CLOCK()
+        out.update(reader_start_epoch_ms=epoch(),selection_ms=ms(read-start))
+        d.click(fresh)
     def authorized(u):
         if u.reader() and u.local() and 'preview_ms' not in out:
             out['preview_ms']=ms(CLOCK()-start)
@@ -440,6 +503,8 @@ def timed_compare(d,site,a,b,button,timeout,out,start):
     since_pair=None
     state='pending'
     out['compare_partial']=False
+    capture_s=0.0
+    shots=raw=0
     while CLOCK()<start+timeout:
         ui=d.ui()
         if ui.reader() and ui.one('Réessayer',True):
@@ -460,13 +525,18 @@ def timed_compare(d,site,a,b,button,timeout,out,start):
             pair=ui.compared(a,b,site)
             if not pair:
                 since_pair=None
-                time.sleep(.045)
+                pause_pending(d)
                 continue
             left,right,state=pair
             if since_pair is None:
                 since_pair=CLOCK()
                 out.setdefault('pair_ms',ms(since_pair-start))
+            start_capture=CLOCK()
             frame=d.frame()
+            capture_s+=CLOCK()-start_capture
+            shots+=1
+            raw+=int(getattr(d,'last_raw',False))
+            out.update(capture_ms=ms(capture_s),capture_checks=shots,capture_raw=raw)
             # Ensure two non-overlapping panels; never credit pixels in the
             # lower page to a clipped upper caption (170 dp per image).
             separate=(left.box[2]<=right.box[0] or
@@ -551,10 +621,14 @@ def run_one(d,site,a,b,index,timeout):
         phase='open_a'
         started=CLOCK()
         observed,reads=d.observed_s,d.dumps
+        d.peak_dump=0.0
         out['open_start_epoch_ms']=epoch()
+        if DIRECT_READER:
+            out.update(direct=True,reader_start_epoch_ms=out['open_start_epoch_ms'],selection_ms=0)
         d.click(row)
         compare=timed_open(d,site,a,timeout,out,started)
-        out.update(open_checks_ms=ms(d.observed_s-observed),open_checks=d.dumps-reads)
+        out.update(open_checks_ms=ms(d.observed_s-observed),open_checks=d.dumps-reads,
+                   open_peak_check_ms=ms(d.peak_dump))
         started=None
         phase='select_b'
         d.click(compare)
@@ -562,9 +636,11 @@ def run_one(d,site,a,b,index,timeout):
         phase='compare_b'
         started=CLOCK()
         observed,reads=d.observed_s,d.dumps
+        d.peak_dump=0.0
         out['compare_start_epoch_ms']=epoch()
         timed_compare(d,site,a,b,button,timeout,out,started)
-        out.update(compare_checks_ms=ms(d.observed_s-observed),compare_checks=d.dumps-reads)
+        out.update(compare_checks_ms=ms(d.observed_s-observed),compare_checks=d.dumps-reads,
+                   compare_peak_check_ms=ms(d.peak_dump))
         started=None
     except Stop as e:
         out.update(phase=phase,error=str(e))
@@ -858,4 +934,3 @@ def resume_after_restart(d,site):
         else:
             last='postlogin_unknown'
     raise Stop(last)
-
