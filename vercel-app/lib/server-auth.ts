@@ -27,6 +27,7 @@ export type OrganizationUser = {
 export type AuthenticatedRequest = {
   // Result for the current request only, never persisted across calls.
   mediaGate?: PrivateMediaClientGate;
+  mediaBatch?: { owner: string; refs: readonly string[]; candidates: unknown[] };
   authority: ServerAuthority;
   token: string;
   supabase: SupabaseClient;
@@ -84,8 +85,14 @@ export async function verifiedBearer(
   return { client, token, authUser };
 }
 
-async function readMediaChecks(request: Request, client: SupabaseClient, owner: string) {
-  const { data, error } = await client.rpc('server_read_media_access', { p_user_id: owner });
+async function readMediaChecks(request: Request, client: SupabaseClient, owner: string, refs?: string[]) {
+  if (request.signal.aborted) throw new Error('Request aborted');
+  const batch = refs?.length ? refs.slice() : undefined;
+  const read = batch
+    ? client.rpc('server_read_media_batch', { p_user_id: owner, p_refs: batch })
+    : client.rpc('server_read_media_access', { p_user_id: owner });
+  const { data, error } = await (read.abortSignal?.(request.signal) ?? read);
+  if (request.signal.aborted) throw new Error('Request aborted');
   // An old schema may be visible during deployment. Never retry a timeout,
   // failed check or missing membership on a less restrictive path.
   if (error?.code === 'PGRST202') return undefined;
@@ -93,22 +100,28 @@ async function readMediaChecks(request: Request, client: SupabaseClient, owner: 
       (data.authority !== null && data.authority?.user_id !== owner)) {
     throw new Error('Authorization service unavailable');
   }
-  return [
-    { data: data.authority, error: null },
-    checkPrivateMediaClient(request, data.control),
-  ] as const;
+  const gate = checkPrivateMediaClient(request, data.control);
+  let mediaBatch: AuthenticatedRequest['mediaBatch'];
+  if (batch && data.authority && gate.allowed && data.overflow !== true) {
+    if (!Array.isArray(data.candidates) || data.candidates.length > 250) {
+      throw new Error('Media registry unavailable');
+    }
+    mediaBatch = { owner, refs: batch, candidates: data.candidates };
+  }
+  return [{ data: data.authority, error: null }, gate, mediaBatch] as const;
 }
 
 export async function authenticateRequest(
   request: Request,
   client: SupabaseClient | null = createServiceClient(),
-  options?: { reportUnavailable?: boolean; checkMediaClient?: boolean; combineMediaChecks?: boolean },
+  options?: { reportUnavailable?: boolean; checkMediaClient?: boolean; combineMediaChecks?: boolean;
+    readMediaRefs?: (owner: string) => Promise<string[]> },
 ): Promise<AuthenticatedRequest | null> {
   const session = await verifiedBearer(request,client,options);
   if (!session || !client) return null;
   const { token, authUser } = session;
   const together = options?.checkMediaClient && options?.combineMediaChecks
-    ? await readMediaChecks(request, client, authUser.id) : undefined;
+    ? await readMediaChecks(request, client, authUser.id, await options.readMediaRefs?.(authUser.id)) : undefined;
   const [{ data, error }, mediaGate] = together ?? await Promise.all([
     client.rpc('get_authorization_context_for_user', { p_user_id: authUser.id }),
     options?.checkMediaClient ? enforcePrivateMediaClient(request, client) : undefined,
@@ -120,6 +133,7 @@ export async function authenticateRequest(
   return {
     token,
     ...(mediaGate ? { mediaGate } : {}),
+    ...(together?.[2] ? {mediaBatch:together[2]} : {}),
     supabase: client,
     authority: {
       userId: authUser.id,

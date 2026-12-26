@@ -2,6 +2,8 @@
 
 -- Run the real cross-tenant read/write matrix with the optimized plan reads.
 \ir ../migrations/20261224205300_plan_read_statement_cost.sql
+\ir ../migrations/20261225062000_media_access_read.sql
+\ir ../migrations/20261226103000_media_access_with_candidates.sql
 
 create schema if not exists test;
 
@@ -247,6 +249,14 @@ select test.assert_true(
   'media candidate lookup must be service-only'
 );
 select test.assert_true(
+  (select bool_and(not has_function_privilege('authenticated', f, 'EXECUTE')
+      and not has_function_privilege('anon', f, 'EXECUTE')
+      and has_function_privilege('service_role', f, 'EXECUTE'))
+    from unnest(array['public.server_read_media_access(uuid)',
+      'public.server_read_media_batch(uuid,text[])']) as functions(f)),
+  'combined media checks must be service-only'
+);
+select test.assert_true(
   not has_function_privilege(
     'authenticated',
     'public.get_authorization_context_for_user(uuid)',
@@ -294,6 +304,17 @@ insert into public.tenant_media_objects(
     'aaaaaaaa-0000-4000-8000-000000000001/photo/50000000-0000-4000-8000-000000000005/a-only.jpg',
     'a-only.jpg', 'image/jpeg', 10, 'pending'
   );
+
+set role service_role;
+select test.assert_true(
+  (public.server_read_media_batch('10000000-0000-4000-8000-000000000001',
+    array['btmedia://40000000-0000-4000-8000-000000000004']) #>> '{candidates,0,asset_id}')
+      = '40000000-0000-4000-8000-000000000004'
+  and (public.server_read_media_batch('20000000-0000-4000-8000-000000000002',
+    array['btmedia://40000000-0000-4000-8000-000000000004']) -> 'candidates') = '[]'::jsonb,
+  'batch lookup must maintain the registry tenant boundary'
+);
+reset role;
 
 set role authenticated;
 select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000001', false);

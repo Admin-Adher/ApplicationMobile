@@ -69,6 +69,41 @@ describe('Private storage policy in one read', () => {
     rpc: vi.fn(),
   });
 
+  it('reads the requested registry batch with the two checks for the verified owner only', async () => {
+    const { authenticateRequest }=await import(/* @vite-ignore */ url);
+    const client = makeClient();
+    const readMediaRefs = vi.fn(async () => ['ref']);
+    client.auth.getUser.mockRejectedValueOnce(new Error('offline'));
+    await expect(authenticateRequest(request,client,{...options,readMediaRefs})).rejects.toThrow('offline');
+    expect(readMediaRefs).not.toHaveBeenCalled();
+    expect(client.rpc).not.toHaveBeenCalled();
+    client.rpc.mockResolvedValueOnce({data:{...data,control:{enabled:false},candidates:[]}})
+      .mockResolvedValueOnce({data:{...data,candidates:[{}]}});
+    const auth = await authenticateRequest(request,client,{...options,readMediaRefs});
+    expect(readMediaRefs).toHaveBeenCalledWith('me');
+    expect(client.rpc).toHaveBeenCalledTimes(1);
+    expect(client.rpc).toHaveBeenCalledWith('server_read_media_batch',{p_user_id:'me',p_refs:['ref']});
+    expect(auth.mediaBatch).toEqual({owner:'me',refs:['ref'],candidates:[]});
+    const denied = await authenticateRequest(request,client,{...options,readMediaRefs});
+    expect(denied.mediaBatch).toBeUndefined();
+    expect(denied.mediaGate).toMatchObject({allowed:false,status:426});
+  });
+  it('requires an explicit overflow signal to retry the bounded registry read', async () => {
+    const { authenticateRequest }=await import(/* @vite-ignore */ url);
+    const client = makeClient();
+    const opts = {...options,readMediaRefs:async () => ['ref']};
+    const valid = {...data,control:{enabled:false}};
+    client.rpc.mockResolvedValueOnce({data:{...valid,overflow:true}})
+      .mockResolvedValueOnce({data:valid})
+      .mockResolvedValueOnce({error:{code:'57014'}});
+    const overflow = await authenticateRequest(request,client,opts);
+    expect(overflow.mediaBatch).toBeUndefined();
+    expect(overflow.mediaGate.allowed).toBe(true);
+    await expect(authenticateRequest(request,client,opts)).rejects.toThrow('Media registry unavailable');
+    await expect(authenticateRequest(request,client,opts)).rejects.toThrow('Authorization service unavailable');
+    expect(client.rpc).toHaveBeenCalledTimes(3);
+  });
+
   it('makes one fresh call per validated session and keeps the upgrade gate', async () => {
     const { authenticateRequest }=await import(/* @vite-ignore */ url);
     const client = makeClient();
