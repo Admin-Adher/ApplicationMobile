@@ -3,7 +3,8 @@ import { wakeMessages, messageSubscription } from '@/lib/androidWakeReceipt';
 import * as Crypto from 'expo-crypto';
 import { projectMessageReactions } from '@/lib/messageReactions';
 import { showAlert } from '@/lib/appAlert';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { planWakeRefresh } from '@/lib/planWakeRefresh';
 import { AppState, AppStateStatus, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
@@ -69,6 +70,8 @@ export function useMessages() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
   const [reconnectSeq, setReconnectSeq] = useState(0);
+  const [wakeRecent] = useState(planWakeRefresh);
+  useLayoutEffect(() => wakeRecent.retire, [wakeRecent, user?.id, user?.role, user?.organizationId]);
 
   const userNameRef = useRef<string>(user?.name ?? '');
   useEffect(() => { userNameRef.current = user?.name ?? ''; }, [user?.name]);
@@ -137,10 +140,11 @@ export function useMessages() {
   }, [user?.id, user?.role, hydrateSequence]);
 
   async function loadRecentMessages() {
+    const current = wakeRecent.current();
     if (!isSupabaseConfigured || !user || user.role === 'magasinier') return;
     // Guard: don't hit Supabase with an expired JWT — it returns [] under RLS
     // and would clear all cached messages. Also avoids a pointless round-trip.
-    if (!(await isSupabaseSessionValid())) return;
+    if (!(await isSupabaseSessionValid()) || !current()) return;
     try {
       // Bug 7: filter by organization_id when available to avoid cross-org messages
       let query = supabase
@@ -150,8 +154,12 @@ export function useMessages() {
         .limit(300);
       const orgId = orgIdRef.current;
       if (orgId) query = query.eq('organization_id', orgId);
+      // A new authorized post-write or recovery read supersedes an
+      // unsent wake, never an older request sent before reconnection.
+      wakeRecent.cancel();
       const confirm = wakeMessages(user);
       const { data, error } = await query;
+      if (!current()) return;
       if (error) {
         console.warn('[useMessages] loadRecentMessages error:', error.code, error.message);
         return;
@@ -160,6 +168,7 @@ export function useMessages() {
         const userName = userNameRef.current;
         const msgs = data.map((r: any) => toMessage(r, userName));
         setMessages(prev => {
+          if (!current()) return prev;
           // Merge: prefer fresh Supabase data for existing messages
           // (readBy, read, reactions may have changed server-side)
           // but keep cached-only messages (offline creates, older than 200 limit)
@@ -255,7 +264,9 @@ export function useMessages() {
         const isNowConnected = status === 'SUBSCRIBED';
         setRealtimeConnected(isNowConnected);
         // Reconnexion : recharger les messages manqués pendant la déconnexion
-        if (isNowConnected && realtimeWasConnectedRef.current) {
+        // An unsent foreground read will include the gap. A read already
+        // in flight cannot cover it, so reconnect immediately as before.
+        if (isNowConnected && realtimeWasConnectedRef.current && !wakeRecent.pending()) {
           console.log('[useMessages] Realtime reconnected — reloading recent messages');
           loadRecentMessagesRef.current();
         }
@@ -265,7 +276,7 @@ export function useMessages() {
       });
 
     return () => { watched.close(); supabase.removeChannel(globalSub); };
-  }, [user?.id, user?.role, reconnectSeq]);
+  }, [user?.id, user?.role, reconnectSeq, wakeRecent]);
 
   const addMessage = useCallback((
     channelId: string,
@@ -550,7 +561,8 @@ export function useMessages() {
           lastReconnectAt = Date.now();
           if ((Platform.OS === 'android' || nativeSyncV2)) {
             loadedChannelIdsRef.current.clear();
-            loadRecentMessagesRef.current();
+            if (nativeSyncV2) wakeRecent.request(() => loadRecentMessagesRef.current());
+            else loadRecentMessagesRef.current();
           }
           setReconnectSeq(seq => seq + 1);
         }
@@ -559,7 +571,7 @@ export function useMessages() {
       }
     });
     return () => subscription.remove();
-  }, []);
+  }, [wakeRecent]);
 
   // Enregistrer le handler de rechargement auprès du NetworkContext
   // pour recharger les messages après la synchronisation de la file offline

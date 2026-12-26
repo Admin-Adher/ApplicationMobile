@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTranslation } from 'react-i18next';
 import { supabase } from '@/lib/supabase';
+import { oneProbe } from '@/lib/backgroundReads';
 import { currentApplicationVersion, currentBuildNumber } from '@/lib/clientVersion';
 import {
   APK_DOWNLOAD_URL,
@@ -113,6 +114,12 @@ export interface AppUpdateState {
   acknowledgeJustUpdated: () => Promise<void>;
 }
 
+// The update banner and settings can mount together. This RPC returns
+// only the global public build policy. Share in-flight startup reads, never
+// a completed result, a manual update check or a user-specific decision.
+const readBuildPolicy = async () => (supabase as any).rpc('get_client_security_requirements');
+const startupBuildPolicy = oneProbe(readBuildPolicy);
+
 export function useAppUpdate(): AppUpdateState {
   const { i18n } = useTranslation();
   const currentBuild = currentBuildNumber();
@@ -158,9 +165,9 @@ export function useAppUpdate(): AppUpdateState {
     }
   }, [applyRelease]);
 
-  const fetchSecurityRequirements = useCallback(async () => {
+  const fetchSecurityRequirements = useCallback(async (force: boolean) => {
     try {
-      const { data, error } = await (supabase as any).rpc('get_client_security_requirements');
+      const { data, error } = await (force ? readBuildPolicy() : startupBuildPolicy());
       if (error || !data) return;
       const minimumBuild = Number(data.minimum_android_build ?? 0);
       const configuredUrl = String(data.download_url ?? APK_DOWNLOAD_URL);
@@ -182,7 +189,7 @@ export function useAppUpdate(): AppUpdateState {
     setLoading(true);
     const [releaseResolved] = await Promise.all([
       checkLatestRelease(force),
-      fetchSecurityRequirements(),
+      fetchSecurityRequirements(force),
     ]);
     setLoading(false);
     return releaseResolved;

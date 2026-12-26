@@ -22,12 +22,20 @@ function imageURI(bytes:Uint8Array) {
   return chunks.join('');
 }
 
-function metadata(bytes:Uint8Array) {
+function utf8Decoder() {
   if(typeof TextDecoder==='function') {
-    // A native implementation may ignore the byteOffset of a subarray.
-    try { return new TextDecoder('utf-8',{fatal:true}).decode(
-      bytes.byteOffset===0 && bytes.byteLength===bytes.buffer.byteLength ? bytes : bytes.slice()); }
+    try { return new TextDecoder('utf-8',{fatal:true}); }
     catch { /* Older decoders may reject the constructor options. */ }
+  }
+  return null;
+}
+
+function metadata(bytes:Uint8Array,decoder=utf8Decoder()) {
+  if(decoder) {
+    // A native implementation may ignore the byteOffset of a subarray.
+    try { return decoder.decode(
+      bytes.byteOffset===0 && bytes.byteLength===bytes.buffer.byteLength ? bytes : bytes.slice()); }
+    catch { /* The byte fallback also rejects malformed UTF-8. */ }
   }
   // Escape literal percent signs too: signed URLs must round-trip exactly.
   const chunks:string[]=[], block:string[]=[];
@@ -87,8 +95,8 @@ function lengths(bytes:Uint8Array,size:number) {
   return {n,m};
 }
 
-function parse(bytes:Uint8Array) {
-  const data=JSON.parse(metadata(bytes));
+function parse(text:string) {
+  const data=JSON.parse(text);
   const part=data?.prepared?.part;
   if(!data?.assetId || data.prepared?.assetId!==data.assetId || data.prepared?.version!==1 ||
       data.prepared.page!==1 || !Array.isArray(part?.images) || part.images.length!==0)throw Error('FRAME');
@@ -100,7 +108,7 @@ function decodeBytes(buffer:ArrayBuffer) {
   const {n}=lengths(bytes,bytes.length);
   const image=bytes.subarray(12+n);
   if(image[0]!==255||image[1]!==216||image[2]!==255)throw Error('JPEG');
-  const data=parse(bytes.subarray(12,12+n));
+  const data=parse(metadata(bytes.subarray(12,12+n)));
   data.prepared.part.images=[imageURI(image)];
   return data;
 }
@@ -116,11 +124,57 @@ async function section(blob:Blob,start:number,end:number) {
   } finally { close(part); }
 }
 
+// A native readAsArrayBuffer may shuttle bytes as Base64, then rebuild
+// a second byte array in Hermes. Read UTF-8 directly for the JSON section.
+// Validate its encoded byte count without allocating a second copy. An
+// ambiguous substitution character needs the original strict byte reader.
+function utf8Size(text:string) {
+  let n=text.length;
+  const wide=/[^\x00-\x7f]/g;
+  while(wide.test(text)) {
+    const c=text.charCodeAt(wide.lastIndex-1);
+    if(c===0xfffd)return;
+    if(c>=0xd800 && c<=0xdfff) {
+      const low=text.charCodeAt(wide.lastIndex);
+      if(c>=0xdc00 || !(low>=0xdc00 && low<=0xdfff))return;
+      wide.lastIndex++;
+    }
+    n+=c<0x800 ? 1 : 2;
+  }
+  return n;
+}
+
+async function nativeMetadata(blob:Blob,n:number) {
+  const decoder=utf8Decoder();
+  if(decoder || typeof FileReader.prototype?.readAsText!=='function')
+    return metadata(await section(blob,12,12+n),decoder);
+  const part=blob.slice(12,12+n,'application/json');
+  try {
+    if(part.size!==n)throw Error('FRAME');
+    try {
+      const text=await new Promise<string>((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>typeof reader.result==='string' ? resolve(reader.result) : reject(Error('BODY'));
+        reader.onerror=reader.onabort=()=>reject(Error('BODY'));
+        reader.readAsText(part,'utf-8');
+      });
+      if(utf8Size(text)===n && text.charCodeAt(0)!==0xfeff)return text;
+    } catch(reason) {
+      if(!unsupported(reason))throw reason;
+    }
+    // Older runtimes can strip a BOM or replace malformed characters.
+    // Re-read just these bytes from the same blob, never from the server.
+    const bytes=new Uint8Array(await blobBytes(part));
+    if(bytes.length!==n)throw Error('FRAME');
+    return metadata(bytes,decoder);
+  } finally { close(part); }
+}
+
 async function decodeNative(blob:Blob) {
   if(blob.size<15)throw Error('SHORT');
   if(blob.size>maxPlanJPEG+maxJSON+12)throw Error('SIZE');
   const {n,m}=lengths(await section(blob,0,12),blob.size);
-  const data=parse(await section(blob,12,12+n));
+  const data=parse(await nativeMetadata(blob,n));
   const jpeg=blob.slice(12+n,blob.size,'image/jpeg');
   try {
     if(jpeg.size!==m)throw Error('FRAME');
