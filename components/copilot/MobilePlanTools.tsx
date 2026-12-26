@@ -1,3 +1,4 @@
+import { comparisonRead } from '../../lib/copilot/comparison-read';
 import { comparisonRows, featureCounts, featureGroup, planListWindow } from '../../lib/copilot/planListWindow';
 import { beginPlanChoice } from '../../lib/planReadPriority';
 import { neighbours } from '../../lib/copilot/plan-connectivity';
@@ -210,34 +211,41 @@ export function MobilePlanTools(props: Props) {
   }, [right.error]);
 
   const waitingForNetwork = !props.online && !second;
-  useEffect(() => {
-    if (!other) return;
+  const selectedRead = useMemo(() => comparisonRead<NonNullable<typeof other>>((other,controller,live) => {
     setFailure('');
     setEarly(undefined);
-    if (waitingForNetwork) return;
-    let live = true;
-    const controller = new AbortController();
     previewPlanPage(owner, { projectId, lang, ...other }, controller, reader, undefined, undefined, undefined,
       page => { if (!controller.signal.aborted) setEarly(page); },'comparison').then(result => {
       if (!controller.signal.aborted) setSecond(result);
     }, reason => {
       // The deadline also aborts its controller. Only a discarded
       // selection should ignore the rejection and leave without feedback.
-      if (!live) return;
+      if (!live()) return;
       setEarly(undefined);
       const code = reason instanceof Error ? reason.message : 'NETWORK';
       if (code === 'SESSION' || code === 'FORBIDDEN') denied.current(code);
       else setFailure(copy.errors[code] || copy.errors.INPUT);
     });
-    return () => { live = false; controller.abort(); };
-  }, [other, owner, projectId, lang, reader, copy, waitingForNetwork]);
+  }), [scope,owner,projectId,lang,reader,copy]);
+  React.useLayoutEffect(() => () => selectedRead.cancel(), [selectedRead]);
+  React.useLayoutEffect(() => {
+    if (!other || waitingForNetwork) {
+      selectedRead.cancel();
+      return;
+    }
+    selectedRead.begin(other);
+  }, [other,selectedRead,waitingForNetwork]);
 
   function compare(value?: typeof other) {
+    // Start the authenticated request at the tap, before committing the new
+    // list and closing the keyboard. An offline choice starts on reconnect.
+    selectedRead.cancel();
     setOther(value);
     setEarly(undefined);
     setSecond(undefined);
     setPages(false);
     setFailure('');
+    if (value && props.online && process.env.EXPO_PUBLIC_PLAN_READER_V2 === '1') selectedRead.begin(value);
   }
   function back() {
     Keyboard.dismiss();
@@ -366,7 +374,7 @@ export function MobilePlanTools(props: Props) {
   if (pages && second) return <PageChooser copy={copy} page={second.page} count={second.pageCount}
     choose={page => page === second.page ? setPages(false) : compare({ planId: second.planId, page })} />;
   if (comparing && !other) return <>{header(labels.compare)}
-    <Options planPicker copy={copy} options={options} selected="" pick={planId => { Keyboard.dismiss(); compare({ planId, page: 1 }); }} />
+    <Options planPicker copy={copy} options={options} selected="" pick={planId => { compare({ planId, page: 1 }); Keyboard.dismiss(); }} />
   </>;
   if (other) {
     const view = (letter: string, page: Preview) => <View style={width >= 630 ? s.grow : undefined}>

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FlatList, Image, Pressable, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
+import { FlatList, Image, Platform, Pressable, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import Svg, { Polygon, Polyline } from 'react-native-svg';
 import { distinctLegs,type Adjacent } from '../../lib/copilot/plan-connectivity';
 import type { PlanFeature } from '../../lib/copilot/plan-intelligence';
@@ -9,6 +9,7 @@ import type { PlanPin, Result } from '../../lib/copilot/contracts';
 import { highlightsPin, pinSize, type pinLabels, type pinsForPage } from '../../lib/copilot/planPinView';
 import type { MobileCopy } from './mobileCopy';
 import { s } from './MobileControls';
+import { planImageLayout } from '../../lib/copilot/plan-image-layout';
 
 type Point = NonNullable<Result['marker']>;
 type Page = { copy: MobileCopy; page: number; count: number };
@@ -103,24 +104,35 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
   // The reader can receive a new catalog, review state and pins during one
   // decode. Keep the image element stable while those controls change.
   const imageSource = React.useMemo(() => ({ uri }), [uri]);
+  const [size] = useState(planImageLayout);
+  // Start native decoding with the initial layout. Keep the same fitted
+  // rectangle and require both measurements for the current source.
+  const parallel = process.env.EXPO_PUBLIC_PLAN_READER_V2 === '1' && Platform.OS === 'android' &&
+    !expanded && !feature && !locator && !inspection;
   const callbacks = useRef({ imageSource, onLoad, onError });
   React.useLayoutEffect(() => {
+    if (callbacks.current.imageSource !== imageSource) size.clear();
     callbacks.current = { imageSource, onLoad, onError };
-  }, [imageSource, onLoad, onError]);
+  }, [imageSource, onLoad, onError, size]);
   const bitmap = React.useMemo(() => {
-    if (!(w > 0 && h > 0)) return null;
+    if (!parallel && !(w > 0 && h > 0)) return null;
     return <Image source={imageSource} resizeMode="contain" accessibilityLabel={copy.page + ' ' + page}
-      style={{ position: 'absolute', width: w, height: h, left, top }}
+      style={w > 0 && h > 0 ? { position: 'absolute', width: w, height: h, left, top } : StyleSheet.absoluteFill}
       onLoad={({ nativeEvent: { source } }) => {
         const live = callbacks.current;
         if (live.imageSource !== imageSource) return;
-        if (!source?.height || !source.width) return live.onError();
-        setAspect(source.width / source.height);
+        const ratio = size.decoded(imageSource, source?.width ?? 0, source?.height ?? 0);
+        if (ratio === null) return live.onError();
+        if (ratio === undefined) return;
+        setAspect(ratio);
         live.onLoad();
       }} onError={() => {
-        if (callbacks.current.imageSource === imageSource) callbacks.current.onError();
+        if (callbacks.current.imageSource === imageSource) {
+          size.clear();
+          callbacks.current.onError();
+        }
       }} />;
-  }, [imageSource, copy.page, page, w, h, left, top]);
+  }, [imageSource, copy.page, page, w, h, left, top, parallel, size]);
   const x = locator ? frame.width / 2 : left + w * (marker?.x ?? 50) / 100;
   const y = locator ? frame.height / 2 : top + h * (marker?.y ?? 50) / 100;
   const adjustable = !!expanded && !!aspect;
@@ -206,6 +218,12 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
     </Text>}
     <View style={p.frame} onLayout={({ nativeEvent: { layout: { width, height } } }) => {
       setFrame(old => old.width === width && old.height === height ? old : { width, height });
+      const live = callbacks.current;
+      const ratio = size.layout(live.imageSource, width, height);
+      if (ratio !== undefined) {
+        setAspect(ratio);
+        live.onLoad();
+      }
     }}
       onStartShouldSetResponder={() => adjustable}
       onMoveShouldSetResponderCapture={e => adjustable && e.nativeEvent.touches.length > 1}
@@ -355,3 +373,4 @@ const p = StyleSheet.create({
   tag: { position: 'absolute', width: 86, borderRadius: 8, borderWidth: 1.5, borderColor: '#f37b09',
     backgroundColor: 'white', alignItems: 'center', paddingVertical: 3 },
 });
+

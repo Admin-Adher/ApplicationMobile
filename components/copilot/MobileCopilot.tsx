@@ -120,7 +120,9 @@ const SheetBody = React.memo(function SheetBody({
 }: SheetProps & { isOnline: boolean; lots?: ReturnType<typeof useApp>['lots'] }) {
   const { permissions } = useAuth();
   const keyboard = useSheetKeyboard(visible);
-  useEffect(() => {
+  // Pause the covered canvas in this commit, before passive reader
+  // effects start the authorized request or a late PDF URI can boot it.
+  React.useLayoutEffect(() => {
     if (!visible || task !== 'plan') return;
     const viewer = viewerRef?.current;
     viewer?.setReaderForeground?.(true);

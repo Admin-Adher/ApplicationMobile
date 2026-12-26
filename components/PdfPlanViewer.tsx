@@ -1947,7 +1947,12 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   React.useLayoutEffect(() => {
     bridge.current = { source: webViewSource, onMessage };
   }, [webViewSource, onMessage]);
-  const nativeView = useMemo(() => (
+  // During URI resolution and a covered first boot, the loading panel
+  // already occupies the canvas. Do not initialize a blank Chromium page
+  // before the real document. Keep the same flex area for the toolbar.
+  const waitForDocument = process.env.EXPO_PUBLIC_PLAN_READER_V2 === '1' &&
+    Platform.OS === 'android' && !isImagePlan && !html;
+  const nativeView = useMemo(() => waitForDocument ? <View style={mob.webview} /> : (
       <WebView
         ref={webViewRef}
         key={planId}
@@ -1976,7 +1981,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
         allowUniversalAccessFromFileURLs
         androidLayerType="hardware"
       />
-  ), [WebView, planId, webViewSource, setReaderForeground]);
+  ), [waitForDocument, WebView, planId, webViewSource, setReaderForeground]);
 
   const viewerLoading = uriLoading || (!isImagePlan && pdfJsLoading);
 
