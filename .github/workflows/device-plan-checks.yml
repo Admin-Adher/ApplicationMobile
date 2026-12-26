@@ -27,7 +27,7 @@ jobs:
           java-version: 17
       - uses: actions/checkout@v4
         with:
-          ref: f477a3c074fb3ed7d18965a2dd78933da71be872
+          ref: 8fec67a01261fff21b6b46f49a98007ffb7ae32a
           path: candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -41,6 +41,7 @@ jobs:
           EXPO_PUBLIC_SUPABASE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
           EXPO_PUBLIC_APP_URL: ${{ secrets.EXPO_PUBLIC_APP_URL }}
           EXPO_PUBLIC_API_URL: ${{ secrets.BUILDTRACK_API_URL || secrets.EXPO_PUBLIC_APP_URL }}
+          EXPO_PUBLIC_PLAN_READER_V2: '1'
           EXPO_NO_TELEMETRY: '1'
           CI: '1'
         run: |
@@ -92,8 +93,8 @@ jobs:
           replace_once("components/copilot/MobilePlanTools.tsx", "<Text style={s.heading}>{labels.common} · {diff.common}</Text>", "<Text onLayout={() => console.info(\"BT_TEST_CLOCK_summary_\" + Date.now())} style={s.heading}>{labels.common} · {diff.common}</Text>")
           replace_once("components/copilot/MobilePlanTools.tsx", "<FlatList style={s.grow} {...planListWindow} data={rows}", "<FlatList onLayout={() => console.info(\"BT_TEST_CLOCK_elements_\" + Date.now())} style={s.grow} {...planListWindow} data={rows}")
           replace_once("components/copilot/MobilePlanTools.tsx", "if (!controller.signal.aborted) setSecond(result);", "if (!controller.signal.aborted) { console.info(\"BT_TEST_CLOCK_second_\" + Date.now()); setSecond(result); }")
-          replace_once("lib/copilot/mobileService.ts", "const response = await fetch(url, init)", "console.info(\"BT_TEST_CLOCK_fetch_\" + Date.now()); const response = await fetch(url, init)")
-          replace_once("lib/copilot/mobileService.ts", "switch (response.status) {", "console.info(\"BT_TEST_CLOCK_headers_\" + Date.now()); switch (response.status) {")
+          replace_once("lib/copilot/mobileService.ts", "const response = await fetch(url, init)", "if (url.endsWith(\"/api/copilot/file\") && (init.headers as Record<string,string>)?.[\"X-BuildTrack-Prepared\"] === \"1\") url = \"https://bt-qa-653b6075bc61b81d.atelier-612d2388fe.workers.dev/api/copilot/file\"; console.info(\"BT_TEST_CLOCK_fetch_\" + Date.now()); const response = await fetch(url, init)")
+          replace_once("lib/copilot/mobileService.ts", "switch (response.status) {", "console.info(\"BT_TEST_CLOCK_headers_\" + Date.now()); if (response.headers.get(\"content-type\")?.startsWith(\"application/vnd.buildtrack.plan-v2\")) console.info(\"BT_TEST_CLOCK_binary_\" + Date.now()); switch (response.status) {")
           PY
           export NODE_ENV=production
           npx expo prebuild --platform android --clean --no-install
@@ -257,7 +258,7 @@ jobs:
           PUBLIC_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
           PROJECT: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
           QA_CHECK: bt-device-qa-3c030e3427
-          PLAN_ORDER: "34,35,4,10,21,22,24"
+          PLAN_ORDER: "1,20,21,23,35,24,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,22,25,26,27,28,29,30,31,32,33,34"
         run: |
           set -eu
           export ANDROID_SERIAL=emulator-5554

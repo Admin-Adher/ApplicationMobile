@@ -125,7 +125,7 @@ def main():
         emit(stage='observation',row=row)
         try:
             trace=subprocess.run(['adb','-s','emulator-5554','logcat','-d','-s','ReactNativeJS:I'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
-            events=re.findall(rb'BT_TEST_CLOCK_(auth|request|fetch|headers|response|page|draw|decoded|second|panel|summary|elements)_(\d{13})',trace.stdout)
+            events=re.findall(rb'BT_TEST_CLOCK_(auth|request|fetch|headers|binary|response|page|draw|decoded|second|panel|summary|elements)_(\d{13})',trace.stdout)
             emit(stage='timeline',index=i,events=[[n.decode(),int(t)] for n,t in events][:40])
             del trace
         except Exception:
@@ -148,7 +148,7 @@ def main():
             # actions. Only after recording them stop the disposable test app.
             dr.check(d.call('get-serialno').strip()==b'emulator-5554' and dr.PKG=='com.buildtrack.app','wrong_device')
             d.call('shell','am','force-stop',dr.PKG)
-            cool_down=360 if consecutive_failures else 225
+            cool_down=100 if consecutive_failures else 30
             emit(stage='rest_between_launches',seconds=cool_down,index=i)
             time.sleep(cool_down)
     emit(stage='completed',misses=misses)
