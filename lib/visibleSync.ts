@@ -107,7 +107,16 @@ export function createVisibleSync(kind: Collection) {
     const rows = new Map<string, Entry>();
     const all: Row[] = [];
     let chars = 0;
+    // Give native input and drawing a turn during both cold serialization
+    // and reconstruction. The snapshot is published only after the last row.
+    let sliceStart = Date.now();
     for (const item of data.items) {
+      if (all.length && all.length % 32 === 0 &&
+          (all.length % 128 === 0 || Date.now() - sliceStart >= 5)) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        check();
+        sliceStart = Date.now();
+      }
       if (!Array.isArray(item) || item.length !== 3) return fallback();
       const [id, rev, body] = item;
       if (typeof id !== 'string' || !id || rows.has(id) || typeof rev !== 'string' || !rev) return fallback();

@@ -244,3 +244,26 @@ it('ignores a late refusal after a newer read already restored access',async()=>
   await assert.rejects(sync.read(owner,signal,active,async()=>({data:null}),failed),/Empty list response/);
   assert.deepEqual(sync.local(owner.id,current,[]),current);
 });
+
+it('yields during a cold sync and discards an interrupted batch before publishing its versions', async () => {
+  const sync = createVisibleSync('reserves');
+  const controller = new AbortController();
+  const items = Array.from({length: 941}, (_,i)=>row(String(i),'x'));
+  await assert.rejects(sync.read(owner, controller.signal, active, async ()=>{
+    setTimeout(()=>controller.abort(),0);
+    return result(items);
+  },failed),{name:'AbortError'});
+  const cold = await sync.read(owner,signal,active,async p=>{
+    assert.equal(Object.keys(p.p_known).length,0);
+    return result(items);
+  },failed);
+  assert.equal(cold.length,items.length);
+  let frame = false;
+  const warm = await sync.read(owner,signal,active,async p=>{
+    assert.equal(Object.keys(p.p_known).length,items.length);
+    setTimeout(()=>{frame=true;},0);
+    return result(items.map(([id,rev])=>[id,rev,null]));
+  },failed);
+  assert.equal(frame,true);
+  assert.deepEqual(warm,cold);
+});

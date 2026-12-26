@@ -9,10 +9,13 @@ function sheet(n=8192){
  }};
 }
 describe('negotiated plan transport',()=>{
- it.each([3,6143,6144,6145,1000000])('round-trips JPEG bytes and Unicode with size %d',async n=>{
+ it.each([3,6143,6144,6145,1000000,1049982])('round-trips JPEG bytes and Unicode with size %d',async n=>{
   const data=sheet(n),r=planFrame(req,data,{})!;
   expect(r.headers.get('cache-control')).toBe('private, no-store');
   expect(await decodePlanResponse(r)).toEqual(data);
+ });
+ it('respects the full image URI limit before framing a JPEG',()=>{
+  expect(planFrame(req,sheet(1049983),{})).toBeUndefined();
  });
  it('supports existing readers and JSON errors',async()=>{
   expect(planFrame(new Request('https://reader.invalid'),sheet(),{})).toBeUndefined();
