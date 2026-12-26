@@ -178,9 +178,10 @@ class UI:
     def can_open(self,s,site):
         if not self.reader_for(s,site) or not self.has(re.compile(r'Page 1(?: / [1-9]\d*)?')):
             return None
-        # The explanation action is gated by authorization, the result of
-        # the catalogue request, connectivity and decoding. Never press it.
-        if self.waiting() or not self.one(EXPLAIN,True):
+        # Exploration needs the authorized and decoded page. Model availability
+        # is independent. A real catalogue is required by explored() below,
+        # since the one-plan placeholder cannot supply a comparison target.
+        if self.waiting() or not self.has(EXPLAIN):
             return None
         return self.one(EXPLORE,True)
     def explored(self,a,site):
@@ -415,7 +416,8 @@ def timed_open(d,site,s,timeout,out,start):
         return u.can_open(s,site)
     ui,explore=wait(d,authorized,'open_timeout',deadline,True)
     now=CLOCK()
-    out.update(open_ms=ms(now-read),reader_end_epoch_ms=epoch(),open_poll_ms=ms(d.last_dump))
+    out.update(open_ms=ms(now-read),reader_end_epoch_ms=epoch(),open_poll_ms=ms(d.last_dump),
+               explanation_enabled=bool(ui.one(EXPLAIN,True)))
     check(now<deadline,'open_timeout')
     time.sleep(.15)
     stable=d.ui().can_open(s,site)
@@ -856,3 +858,4 @@ def resume_after_restart(d,site):
         else:
             last='postlogin_unknown'
     raise Stop(last)
+
