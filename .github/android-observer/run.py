@@ -69,6 +69,16 @@ def summary(d,s,other,site):
           auth_failure=any(any(f in t.lower() for f in ('incorrect','impossible','invalide','erreur','introuvable')) for t in names))
         return result
     except Exception: return {'unknown':True}
+def stop_process(d):
+    dr.check(d.call('get-serialno').strip()==b'emulator-5554' and dr.PKG=='com.buildtrack.app','wrong_device')
+    dr.check(d.call('shell','getprop','ro.kernel.qemu').strip()==b'1'
+             or d.call('shell','getprop','ro.boot.qemu').strip()==b'1','isolated_avd_only')
+    dr.check(os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('BUILD')=='candidate','candidate_only')
+    d.call('shell','am','force-stop',dr.PKG)
+    state=subprocess.run(['adb','-s','emulator-5554','shell','pidof','-s',dr.PKG],
+                         stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
+    dr.check(state.returncode in (0,1) and not state.stdout.strip(),'process_not_stopped')
+
 def main():
     dr.check(dr.DIRECT_READER, 'direct_mode_required')
     email,pw,spec=confirm()
@@ -83,18 +93,12 @@ def main():
     consecutive_failures=0
     d.call('shell','svc','power','stayon','true')
     misses=0
-    failures=0
     for i in order:
         a=plans[i-1]
         b=plans[a.against-1]
         try:
             if i!=first:
-                dr.check(d.call('get-serialno').strip()==b'emulator-5554' and
-                  (d.call('shell','getprop','ro.kernel.qemu').strip()==b'1' or d.call('shell','getprop','ro.boot.qemu').strip()==b'1'),'isolated_avd_only')
-                dr.check(os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('BUILD')=='candidate','candidate_only')
-                d.call('shell','am','force-stop',dr.PKG)
-                state=subprocess.run(['adb','-s','emulator-5554','shell','pidof','-s',dr.PKG],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
-                dr.check(state.returncode in (0,1) and not state.stdout.strip(),'process_not_stopped')
+                stop_process(d)
                 d.call('shell','am','start','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',dr.PKG+'/.MainActivity')
             emit(stage='process_cold',index=i,t=dr.epoch(),first=i==first)
             if i==first:
@@ -133,16 +137,15 @@ def main():
             emit(stage='timeline_unavailable',index=i)
         if not (row['ui_valid'] and row['timings_within_budget']): misses+=1
         if not row['ui_complete']:
-            emit(stage='ui_check',view=saved)
-            failures+=1
+            unsafe=row.get('error') in dr.SECURITY_STOP or row.get('return_error') in dr.SECURITY_STOP
+            emit(stage='ui_check',view=saved or ({} if unsafe else summary(d,a,b,site)))
+            if unsafe: return 3
             if i==first and (not row.get('direct') or 'reader_end_epoch_ms' not in row):
                 emit(stage='direct_reader_unavailable',index=i)
-                return 8
-            # Skip a genuinely ambiguous picker without choosing any row.
-            if row.get('error')=='ambiguous_control' and row.get('phase') not in ('select_a','select_b'): return 3
-            if row.get('error') in ('wrong_site','session_lost','session_expired','wrong_device','wrong_package'): return 3
-        else:
-            failures=0
+        # A failed observation is never recovered with an extra tap. Verify
+        # a full process stop even when the last row could not be closed.
+        if i!=order[-1] or not row.get('returned'):
+            stop_process(d)
         consecutive_failures = consecutive_failures + 1 if row.get('error') in ('read_failed','compare_read_failed') else 0
         if consecutive_failures >= 3:
             emit(stage='service_read_unavailable',index=i)
@@ -150,8 +153,6 @@ def main():
         if i!=order[-1]:
             # Keep the instrumented reader running through both complete
             # actions. Only after recording them stop the disposable test app.
-            dr.check(d.call('get-serialno').strip()==b'emulator-5554' and dr.PKG=='com.buildtrack.app','wrong_device')
-            d.call('shell','am','force-stop',dr.PKG)
             cool_down=100 if consecutive_failures else 55
             emit(stage='rest_between_launches',seconds=cool_down,index=i)
             time.sleep(cool_down)

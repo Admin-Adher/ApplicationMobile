@@ -157,7 +157,7 @@ class TestDirect(unittest.TestCase):
     def test_wrong_site(self):
         d=Drive();d.wrongsite=True
         row=self.run_person(d)
-        self.assertEqual(row['error'],'open_timeout')
+        self.assertEqual(row['error'],'wrong_site')
         self.assertFalse(row['ui_valid'])
         self.assertNotIn(dr.EXPLORE,[x[0] for x in d.clicks])
     def test_missing_ink(self):

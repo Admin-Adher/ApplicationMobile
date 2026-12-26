@@ -41,6 +41,10 @@ def ms(t):
     return round(t * 1000, 1)
 class Stop(Exception):
     pass
+AMBIGUOUS = frozenset(('ambiguous_control','ambiguous_title','ambiguous_result'))
+SECURITY_STOP = frozenset(('wrong_site','session_lost','session_expired','forbidden',
+                           'SESSION','FORBIDDEN','wrong_device','wrong_package',
+                           'wrong_process','process_restarted','isolated_avd_only'))
 def check(ok, code):
     if not ok:
         raise Stop(code)
@@ -337,14 +341,52 @@ def pause_pending(d):
     # tree, explicit error checks, stabilization reads and elapsed clocks.
     time.sleep(max(.045,.15-getattr(d,'last_dump',0)))
 
+def check_access(ui,site,s):
+    # These are explicit messages, independent of the model's enabled flag.
+    for label,code in (('Reconnectez-vous au chantier.','session_lost'),
+                       ('Session expirée','session_expired'),
+                       ('Action indisponible pour ce chantier ou ce profil.','forbidden')):
+        if any(t.endswith(label) for t in ui.alltexts): raise Stop(code)
+    if ui.has('Connexion') and ui.has('Se connecter'): raise Stop('session_lost')
+    active=[n for n in ui.matching(re.compile(r'Chantier actif : .+')) if n.button]
+    check(all(n.istext('Chantier actif : '+site) for n in active),'wrong_site')
+    check(len(active)<=1,'ambiguous_control')
+    # Before authorization the subtitle may contain only the sheet. Reject a
+    # different, fully populated project title as soon as it becomes visible.
+    if ui.has(OPEN):
+        suffix=' · '+joined(s.label,s.detail)
+        titles=[v for n in ui.nodes if not n.button and not n.kind.endswith('EditText')
+                for v in n.labels if v.endswith(suffix)]
+        check(all(v==quote16(site)+suffix for v in titles),'wrong_site')
+
+def observe(d,inspect,deadline=None,initial=None):
+    """Retry read-only checks, never a click or scroll, within the same clock."""
+    if deadline is None: deadline=CLOCK()+3.5
+    ui=initial
+    while True:
+        try:
+            if ui is None: ui=d.ui()
+            scope=getattr(d,'reader_scope',None)
+            if scope: check_access(ui,*scope)
+            return ui,inspect(ui)
+        except Stop as exc:
+            if str(exc) not in AMBIGUOUS: raise
+            d.ambiguous_frames=getattr(d,'ambiguous_frames',0)+1
+            if CLOCK()>=deadline: raise
+            pause_pending(d)
+            if CLOCK()>=deadline: raise
+            ui=None
+
 def wait(d,fn,code,deadline,strict=False):
+    def inspect(ui):
+        result=fn(ui)
+        if not result and strict and ui.reader() and ui.one('Réessayer',True):
+            raise Stop('read_failed')
+        return result
     while CLOCK()<deadline:
-        ui=d.ui()
-        n=fn(ui)
+        ui,n=observe(d,inspect,deadline)
         if n:
             return ui,n
-        if strict and ui.reader() and ui.one('Réessayer',True):
-            raise Stop('read_failed')
         if strict:
             pause_pending(d)
         else:
@@ -420,7 +462,7 @@ def find_row(d,s,second):
         return picker_screen(u,second)
     ui,_=soon(d,picker,'missing_picker')
     if not second:
-        site=ui.one(re.compile(r'Tout le chantier \(\d+\)'),True)
+        ui,site=observe(d,lambda u:picker(u) and u.one(re.compile(r'Tout le chantier \(\d+\)'),True),initial=ui)
         if site:
             d.click(site)
             time.sleep(.32)
@@ -430,13 +472,14 @@ def find_row(d,s,second):
     last=None
     for _ in range(32):
         ui,_=soon(d,picker,'picker_lost',5)
-        buttons=pick_targets(ui,s,second,d.scale)
+        ui,buttons=observe(d,lambda u:pick_targets(u,s,second,d.scale),initial=ui)
+        check(picker(ui),'picker_lost')
         if buttons:
             time.sleep(.10)
-            stable=d.ui()
+            previous=getattr(d,'ambiguous_frames',0)
+            stable,again=observe(d,lambda u:pick_targets(u,s,second,d.scale))
             check(picker(stable),'picker_lost')
-            again=pick_targets(stable,s,second,d.scale)
-            if again and pick_signature(again)==pick_signature(buttons):
+            if again and previous==getattr(d,'ambiguous_frames',0) and pick_signature(again)==pick_signature(buttons):
                 return again[-1]
             continue
         signature=tuple((n.box,n.labels) for n in ui.nodes if n.enabled and n.button)
@@ -447,10 +490,10 @@ def find_row(d,s,second):
     raise Stop('missing_b_row' if second else 'missing_a_row')
 def stop_reading(d):
     # Never click arbitrary navigation or system dialogs.
-    ui=d.ui()
+    ui,reader=observe(d,lambda u:u.reader())
     if DIRECT_READER:
-        check(ui.reader(),'missing_reader_on_return')
-        d.click(ui.one('Fermer',True))
+        check(reader,'missing_reader_on_return')
+        d.click(reader)
         def restored(u):
             return (not u.title(OPEN) and u.title(PICK) and u.has(PSEARCH)
                     and u.one('Fermer',True))
@@ -475,7 +518,7 @@ def timed_open(d,site,s,timeout,out,start):
         _,button=wait(d,target,'wrong_plan',deadline)
         # Include the cost of waiting for the native transition to settle.
         time.sleep(.16)
-        fresh=target(d.ui())
+        _,fresh=observe(d,target,deadline)
         check(fresh and fresh.box==button.box,'unstable_target')
         check(CLOCK()<deadline,'open_timeout')
         read=CLOCK()
@@ -484,14 +527,16 @@ def timed_open(d,site,s,timeout,out,start):
     def authorized(u):
         if u.reader() and u.local() and 'preview_ms' not in out:
             out['preview_ms']=ms(CLOCK()-start)
-        return u.can_open(s,site)
+        explore=u.can_open(s,site)
+        if explore: u.one(EXPLAIN,True)  # Check uniqueness in this same frame.
+        return explore
     ui,explore=wait(d,authorized,'open_timeout',deadline,True)
     now=CLOCK()
     out.update(open_ms=ms(now-read),reader_end_epoch_ms=epoch(),open_poll_ms=ms(d.last_dump),
                explanation_enabled=bool(ui.one(EXPLAIN,True)))
     check(now<deadline,'open_timeout')
     time.sleep(.15)
-    stable=d.ui().can_open(s,site)
+    _,stable=observe(d,authorized,deadline)
     check(stable and stable.box==explore.box,'explore_lost')
     begin=CLOCK()
     check(begin<deadline,'open_timeout')
@@ -513,12 +558,11 @@ def timed_compare(d,site,a,b,button,timeout,out,start):
     out['compare_partial']=False
     capture_s=0.0
     shots=raw=0
-    while CLOCK()<start+timeout:
-        ui=d.ui()
-        if ui.reader() and ui.one('Réessayer',True):
-            raise Stop('compare_read_failed')
+    def inspect(ui):
         if ui.has(PARTIAL):
             out['compare_partial']=True
+        if ui.reader() and ui.one('Réessayer',True):
+            raise Stop('compare_read_failed')
         if scrolled:
             # One controlled scroll within the verified pair's list. The header
             # stays pinned and the first image may now be above the viewport.
@@ -527,10 +571,15 @@ def timed_compare(d,site,a,b,button,timeout,out,start):
                 other=ui.title(re.compile(letter+r' · .+ · Page [0-9]+'))
                 if other:
                     check(other.istext(joined(letter,sheet.label,'Page 1')),'comparison_changed')
-            state=ui.result()
+            return ui.result()
+        return ui.compared(a,b,site)
+    while CLOCK()<start+timeout:
+        ui,found=observe(d,inspect,start+timeout)
+        if scrolled:
+            state=found
             ink=True
         else:
-            pair=ui.compared(a,b,site)
+            pair=found
             if not pair:
                 since_pair=None
                 pause_pending(d)
@@ -602,6 +651,8 @@ def assess(out):
 
 def run_one(d,site,a,b,index,timeout):
     out={'index':index,'against':a.against,'driver':'u2' if d.fast else 'adb','ok':False}
+    d.reader_scope=(site,a)
+    d.ambiguous_frames=0
     phase='navigation'
     started=None
     try:
@@ -611,14 +662,18 @@ def run_one(d,site,a,b,index,timeout):
         until=CLOCK()+28
         next_tap=CLOCK()+.5
         previous=None
-        while CLOCK()<until:
-            time.sleep(.15)
-            ui=d.ui()
-            if ui.title(PICK) and ui.has(PSEARCH): break
+        def nav_state(ui):
+            if ui.title(PICK) and ui.has(PSEARCH): return True,None
             if ui.reader(): raise Stop('unexpected_reader')
             other=ui.one(re.compile(r'Chantier actif : .+'),True)
             if other: check(other.istext('Chantier actif : '+site),'wrong_site')
-            nav=(ui.one(PICK,True) or plan_nav(ui)) if other else None
+            return False,(ui.one(PICK,True) or plan_nav(ui)) if other else None
+        while CLOCK()<until:
+            time.sleep(.15)
+            before=d.ambiguous_frames
+            _,(picked,nav)=observe(d,nav_state,until)
+            if picked: break
+            if d.ambiguous_frames!=before: previous=None
             if nav and nav.box==previous and CLOCK()>next_tap:
                 d.click(nav)
                 next_tap=CLOCK()+3.8
@@ -630,8 +685,18 @@ def run_one(d,site,a,b,index,timeout):
             # Even an accidental replacement of find_row must never turn a
             # direct measurement into a tap on the ordinary viewer.
             check(row and row.istext(joined(OPEN,a.picker)),'wrong_direct_button')
-            latest=pick_targets(d.ui(),a,False,d.scale)
+            def recheck(ui): return pick_targets(ui,a,False,d.scale)
+            before=d.ambiguous_frames
+            _,latest=observe(d,recheck)
             check(latest and latest[-1].box==row.box,'direct_button_changed')
+            if d.ambiguous_frames!=before:
+                # The previous stable frames no longer count after an overlap.
+                before=d.ambiguous_frames
+                time.sleep(.09)
+                _,again=observe(d,recheck)
+                check(before==d.ambiguous_frames and pick_signature(again)==pick_signature(latest),
+                      'direct_button_changed')
+                latest=again
             row=latest[-1]
         phase='open_a'
         started=CLOCK()
@@ -665,11 +730,22 @@ def run_one(d,site,a,b,index,timeout):
         key='open' if phase=='open_a' else 'compare'
         out.setdefault(key+'_end_epoch_ms',epoch())
         out[key+'_until_error_ms']=ms(CLOCK()-started)
-    try:
-        stop_reading(d)
-        out['returned']=True
-    except Exception:
-        out.update(returned=False)
+        out[key+'_checks_ms']=ms(d.observed_s-observed)
+        out[key+'_checks']=d.dumps-reads
+        out[key+'_peak_check_ms']=ms(d.peak_dump)
+    out['returned']=False
+    if out.get('error') not in AMBIGUOUS|SECURITY_STOP:
+        try:
+            stop_reading(d)
+            out['returned']=True
+        except Stop as exc:
+            out['return_error']=str(exc)
+            if str(exc) in SECURITY_STOP or 'error' not in out:
+                out.update(phase='return',error=str(exc))
+        except Exception:
+            out['return_error']='driver_error'
+    if d.ambiguous_frames: out['ambiguous_frames']=d.ambiguous_frames
+    d.reader_scope=None
     return assess(out)
 
 # UI automation for an isolated, French Android emulator.
@@ -685,6 +761,8 @@ _LOGIN_PROBLEMS = {
     "En attente d'invitation":'org_missing',
     'Mise à jour obligatoire':'update_required',
     'Session expirée':'session_expired',
+    'Reconnectez-vous au chantier.':'session_lost',
+    'Action indisponible pour ce chantier ou ce profil.':'forbidden',
     'Attempted to navigate before mounting':'navigation_error',
     'Une erreur est survenue.':'auth_error',
 }

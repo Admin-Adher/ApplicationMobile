@@ -33,6 +33,8 @@ class Harness(mockui.Drive):
         self.homes=[]
         self.resumed=0
         self.post_wake=0
+        self.stops=0
+        self.restarts=0
     def call(self,*args):
         if args==('get-serialno',):return b'emulator-5554'
         if args==('shell','getprop','ro.kernel.qemu'):return b'1'
@@ -40,7 +42,16 @@ class Harness(mockui.Drive):
         if args==('shell','input','keyevent','KEYCODE_HOME'):
             self.homes.append(self.page)
             return b''
+        if args==('shell','am','force-stop',dr.PKG):
+            self.stops+=1
+            return b''
         if args[:3]==('shell','am','start'):
+            if '-f' not in args:
+                assert self.stops>0
+                self.restarts+=1
+                self.resumed=0
+                self.page='nav'
+                return b''
             self.resumed+=1
             return b''
         if args in [('logcat','-c'),('shell','svc','power','stayon','true')]:return b''
@@ -78,11 +89,12 @@ class Hooks(unittest.TestCase):
         stream=[]
         with patch.object(dr,'DIRECT_READER',direct),patch.object(dr,'CLOCK',lambda:d.now), \
              patch.object(dr,'epoch',lambda:round(d.now*1000)),patch.object(dr.time,'sleep',d.track), \
-             patch.object(dr.time,'monotonic',lambda:d.now),patch.dict(os.environ,PLAN_ORDER=order), \
+             patch.object(dr.time,'monotonic',lambda:d.now),patch.dict(os.environ,PLAN_ORDER=order,BUILD='candidate',GITHUB_ACTIONS='true'), \
              patch.object(run,'confirm',return_value=(None,None,SPEC)) as registration, \
              patch.object(dr,'Device',return_value=d),patch.object(dr,'login',return_value={}), \
+             patch.object(dr,'resume_after_restart',return_value={}), \
              patch.object(run,'emit',side_effect=lambda **x:stream.append(x)), \
-             patch.object(run.subprocess,'run',return_value=SimpleNamespace(stdout=b'')), \
+             patch.object(run.subprocess,'run',return_value=SimpleNamespace(stdout=b'',returncode=1)), \
              patch.object(run.urllib.request,'urlopen',side_effect=AssertionError('forbidden network')):
             if not direct:
                 with self.assertRaisesRegex(dr.Stop,'direct_mode_required'):run.main()
@@ -120,9 +132,10 @@ class Hooks(unittest.TestCase):
         for mode in ('missing','missing_classic','duplicate','unaligned','missing_title','missing_search','last_frame','tap_ignored'):
             with self.subTest(mode=mode):
                 d=Harness(mode)
-                rc,stream,r=self.passage(d,order='1,2')
-                self.assertEqual(rc,8,r)
-                self.assertEqual([e['stage'] for e in stream][-4:],['observation','timeline','ui_check','direct_reader_unavailable'])
+                rc,stream,r=self.passage(d)
+                self.assertEqual(rc,6,r)
+                self.assertEqual([e['stage'] for e in stream][-5:],['observation','timeline','ui_check','direct_reader_unavailable','completed'])
+                self.assertEqual(d.stops,1)
                 self.assertFalse(r['ui_valid'])
                 self.assertNotIn(mockui.CLASSIC,[t[0] for t in d.taps])
                 if mode!='tap_ignored':self.assertEqual([t[0] for t in d.taps],[dr.PICK])

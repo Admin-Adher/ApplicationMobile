@@ -24,7 +24,7 @@ def install(driver):
         driver.check(pid.isdigit(),'wrong_process')
         def same(ui):
             return driver.pick_targets(ui,s,second,d.scale)
-        if not same(d.ui()): original(d,s,second)
+        if not driver.observe(d,same)[1]: original(d,s,second)
         d.call('shell','input','keyevent','KEYCODE_HOME')
         # Wait beyond the foreground refresh debounce.
         time.sleep(5.5)
@@ -39,7 +39,9 @@ def install(driver):
             end=time.monotonic()+3.4
             previous=None
             while time.monotonic()<end:
-                group=same(d.ui())
+                before=getattr(d,'ambiguous_frames',0)
+                _,group=driver.observe(d,same,end)
+                if before!=getattr(d,'ambiguous_frames',0): previous=None
                 signature=driver.pick_signature(group)
                 if group and previous==signature:
                     return group[-1]

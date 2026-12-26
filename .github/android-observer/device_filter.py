@@ -10,7 +10,8 @@ def install(driver):
             return driver.picker_screen(u,second)
         ui,_=driver.soon(d,screen,'missing_picker')
         if not second:
-            all_sites=ui.one(driver.re.compile(r'Tout le chantier \(\d+\)'),True)
+            ui,all_sites=driver.observe(d,lambda u:screen(u) and u.one(driver.re.compile(r'Tout le chantier \(\d+\)'),True),initial=ui)
+            driver.check(screen(ui),'picker_lost')
             if all_sites:
                 d.click(all_sites)
                 time.sleep(.2)
@@ -25,14 +26,17 @@ def install(driver):
             end=time.monotonic()+3.5
             last=None
             while time.monotonic()<end:
-                u=d.ui()
-                group=ready(u)
+                before=getattr(d,'ambiguous_frames',0)
+                u,group=driver.observe(d,ready,end)
+                if before!=getattr(d,'ambiguous_frames',0): last=None
                 signature=driver.pick_signature(group)
                 if group and last==signature: return group[-1]
                 last=signature
                 time.sleep(.09)
             return None
-        if second and ready(ui):
+        ui,group=driver.observe(d,ready,initial=ui)
+        driver.check(screen(ui),'picker_lost')
+        if second and group:
             n=stable()
             if n: return n
         candidates=[n for n in ui.nodes if n.kind=='android.widget.EditText']

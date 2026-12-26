@@ -27,7 +27,7 @@ jobs:
           java-version: 17
       - uses: actions/checkout@v4
         with:
-          ref: 72f757f98c68855da304786c16643789ae1404ba
+          ref: 00a3c326539c311c9190a7a78ab916a8cd5618cf
           path: candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -93,7 +93,7 @@ jobs:
           replace_once("components/copilot/MobilePlanTools.tsx", "<Text style={s.heading}>{labels.common} · {diff.common}</Text>", "<Text onLayout={() => console.info(\"BT_TEST_CLOCK_summary_\" + Date.now())} style={s.heading}>{labels.common} · {diff.common}</Text>")
           replace_once("components/copilot/MobilePlanTools.tsx", "<FlatList style={s.grow} {...planListWindow} data={rows}", "<FlatList onLayout={() => console.info(\"BT_TEST_CLOCK_elements_\" + Date.now())} style={s.grow} {...planListWindow} data={rows}")
           replace_once("components/copilot/MobilePlanTools.tsx", "if (!controller.signal.aborted) setSecond(result);", "if (!controller.signal.aborted) { console.info(\"BT_TEST_CLOCK_second_\" + Date.now()); setSecond(result); }")
-          replace_once("lib/copilot/mobileService.ts", "const response = await fetch(url, init)", "if (url.endsWith(\"/api/copilot/file\") && (init.headers as Record<string,string>)?.[\"X-BuildTrack-Prepared\"] === \"1\") url = \"https://bt-qa-331418df72011e67.atelier-612d2388fe.workers.dev/api/copilot/file\"; console.info(\"BT_TEST_CLOCK_fetch_\" + Date.now()); const response = await fetch(url, init)")
+          replace_once("lib/copilot/mobileService.ts", "const response = await fetch(url, init)", "if (url.endsWith(\"/api/copilot/file\") && (init.headers as Record<string,string>)?.[\"X-BuildTrack-Prepared\"] === \"1\") url = \"https://bt-qa-dff21ed3b60a9296.atelier-612d2388fe.workers.dev/api/copilot/file\"; console.info(\"BT_TEST_CLOCK_fetch_\" + Date.now()); const response = await fetch(url, init)")
           replace_once("lib/copilot/mobileService.ts", "switch (response.status) {", "console.info(\"BT_TEST_CLOCK_headers_\" + Date.now()); if (response.headers.get(\"content-type\")?.startsWith(\"application/vnd.buildtrack.plan-v2\")) console.info(\"BT_TEST_CLOCK_binary_\" + Date.now()); switch (response.status) {")
           PY
           export NODE_ENV=production
@@ -265,5 +265,5 @@ jobs:
           export ANDROID_SERIAL=emulator-5554
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
-          (cd .github/android-observer && python3 -m unittest -q test_direct test_hooks)
+          (cd .github/android-observer && python3 -m unittest discover -q)
           python3 .github/android-observer/run.py 2>/dev/null
