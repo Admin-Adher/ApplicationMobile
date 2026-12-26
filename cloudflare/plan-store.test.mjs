@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'vitest';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import store from './plan-store.mjs';
 test('the private store binds the verb, body, resource and validity window',async()=>{
