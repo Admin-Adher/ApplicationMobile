@@ -25,6 +25,8 @@ import { clearMediaDiskCache, setMediaCacheUserId } from '@/lib/media';
 import { clearPlanCache } from '@/lib/planCache';
 import { transitionPrivateCacheOwner } from '@/lib/planDisplay';
 import { getSessionFromStorage } from '@/lib/offlineCache';
+import { nativeSyncV2 } from '@/lib/nativeSyncV2';
+import { createStartupProfileRead, SupersededStartupRead, type FirstProfileRead } from '@/lib/startupProfileRead';
 import { canRestoreCachedProfile } from '@/lib/authSessionOwnership';
 
 export { ROLE_PERMISSIONS, resolvePermissions } from '@/lib/permissions';
@@ -143,7 +145,9 @@ async function linkInvitationForCurrentUser(inviteeName?: string): Promise<Invit
   }
 }
 
-async function fetchProfile(userId: string, skipInvitationLink = false): Promise<User | null> {
+async function fetchProfile(
+  userId: string, skipInvitationLink = false, firstRead?: FirstProfileRead,
+): Promise<User | null> {
   try {
     const readAuthority = async (): Promise<Record<string, unknown> | null> => {
       const { data, error } = await (supabase as any).rpc('get_profile_for_current_user');
@@ -152,7 +156,8 @@ async function fetchProfile(userId: string, skipInvitationLink = false): Promise
       return (rows[0] as Record<string, unknown> | undefined) ?? null;
     };
 
-    let profileData = await readAuthority();
+    // Always reread independently after ensuring a profile or linking an invitation.
+    let profileData = await (firstRead ? firstRead(readAuthority) : readAuthority());
     if (!profileData) {
       const { error } = await (supabase as any).rpc('ensure_current_user_profile', { p_name: null });
       if (error) throw error;
@@ -206,6 +211,7 @@ async function fetchProfile(userId: string, skipInvitationLink = false): Promise
         : undefined,
     };
   } catch (err) {
+    if (err instanceof SupersededStartupRead) throw err;
     console.error('[fetchProfile] Exception inattendue:', err);
     return null;
   }
@@ -346,6 +352,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [usersOwner, setUsersOwner] = useState('');
   const usersLoadedRef = useRef('');
   const directoryRequest = useRef<{ owner: string; controller: AbortController } | null>(null);
+  const startupControl = useRef<ReturnType<typeof createStartupProfileRead> | undefined>(undefined);
   const isSeedingRef = useRef(false);
   const abortSeedingRef = useRef(false);
   const isRegisteringRef = useRef(false);
@@ -449,6 +456,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     //    profil silencieusement si différent — ou signOut si session invalide.
     // ─────────────────────────────────────────────────────────────────────────
 
+    const startupRead = nativeSyncV2 ? createStartupProfileRead() : undefined;
+    startupControl.current = startupRead;
     // Safety valve: if auth init hangs for any reason, unblock the UI after 3s
     // (réduit de 10s à 3s grâce au cached profile en fallback immédiat)
     const AUTH_TIMEOUT_MS = 3_000;
@@ -498,7 +507,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // stay blank until the next screen navigation.
           notifySessionRecovered();
           setSessionExpired(false);
-          const profile = await fetchProfile(session.user.id);
+          const profile = await fetchProfile(session.user.id, false, startupRead?.forSession('getSession', session));
           if (profile) {
             debugLogOk(`[AuthContext] fetchProfile() → OK (role=${profile.role}, org=${profile.organizationId ?? 'aucune'})`);
             setUser(profile);
@@ -594,7 +603,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         activeProfileRefresh = (async () => {
           debugLog(`[AuthContext] onAuthStateChange → fetchProfile() pour ${session.user.email}`);
-          const profile = await fetchProfile(session.user.id);
+          const firstRead = _event === 'INITIAL_SESSION' ? startupRead?.forSession('INITIAL_SESSION', session) : undefined;
+          const profile = await fetchProfile(session.user.id, false, firstRead);
           if (!isCurrentAuthEvent(generation)) return;
           if (profile) {
             debugLogOk(`[AuthContext] onAuthStateChange → fetchProfile OK (role=${profile.role})`);
@@ -649,6 +659,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event: any, session: any) => {
+      if (_event !== 'INITIAL_SESSION' || !session?.user || authEventGeneration !== 0) startupRead?.invalidate();
       // Never reuse a REST bearer token across logout/login, token refresh, or
       // account-switch events.
       clearSupabaseRestTokenCache();
@@ -662,6 +673,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     return () => {
+      startupRead?.invalidate();
+      startupControl.current = undefined;
       authListenerDisposed = true;
       authEventGeneration += 1;
       pendingProfileRefresh = null;
@@ -739,6 +752,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'profiles' },
         (_payload: any) => {
+          startupControl.current?.close();
           usersLoadedRef.current = '';
           loadAllUsers();
         }
@@ -768,6 +782,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setSeedStatus('done');
           return;
         }
+        startupControl.current?.invalidate();
         isSeedingRef.current = true;
         globalSeedingRef.current = true;
         abortSeedingRef.current = false;
@@ -793,6 +808,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return { success: false, error: i18n.t('auth.registerRequiresServer') };
     }
 
+    startupControl.current?.invalidate();
     abortSeedingRef.current = true;
     isRegisteringRef.current = true;
     // Block AppContext's SIGNED_IN handler until profile + org are ready in DB.
@@ -1015,6 +1031,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function login(email: string, password: string): Promise<{ success: boolean; error?: string }> {
+    startupControl.current?.invalidate();
     // Abort any in-progress seeding so its signOut calls don't kick us out
     abortSeedingRef.current = true;
     // Clear the seeding flag NOW, before signInWithPassword(), so that AppContext's
@@ -1186,6 +1203,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // intentional logout apart from a transient auto-signout fired by
     // supabase-js when a token refresh fails — and it would wipe data the
     // user still wants to see offline.
+    startupControl.current?.invalidate();
     markIntentionalLogout();
     clearSupabaseRestTokenCache();
     clearSupabaseStoredAuthCache();
@@ -1213,6 +1231,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function updateUserRole(userId: string, newRole: UserRole): Promise<void> {
+    startupControl.current?.close();
     const newLabel = ROLE_LABELS[newRole];
     if (isSupabaseConfigured) {
       resetAuthLock();
@@ -1236,6 +1255,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function updateUserCompany(userId: string, companyId: string | null): Promise<void> {
+    startupControl.current?.close();
     if (isSupabaseConfigured) {
       resetAuthLock();
       const target = users.find(item => item.id === userId);
@@ -1258,6 +1278,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function updateUserPreferredLanguage(language: AppLanguage | null): Promise<void> {
+    startupControl.current?.close();
     if (!user?.id) return;
     if (isSupabaseConfigured) {
       resetAuthLock();
@@ -1275,6 +1296,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function deleteUserProfile(userId: string): Promise<void> {
+    startupControl.current?.close();
     const targetUser = users.find(u => u.id === userId);
 
     if (isSupabaseConfigured) {
@@ -1312,6 +1334,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   async function updateUserPermissions(userId: string, override: PermissionsOverride): Promise<void> {
+    startupControl.current?.close();
     if (isSupabaseConfigured) {
       resetAuthLock();
       const target = users.find(item => item.id === userId);
