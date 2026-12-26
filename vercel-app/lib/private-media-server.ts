@@ -44,17 +44,29 @@ export async function resolveAuthorizedMediaRefs(
   if (!userClient) throw new Error('Configuration serveur manquante');
   // The hint only predicts a query, never its result. Check visibility
   // with the current bearer while the registry resolves the resource link.
-  const planId = refs.length === 1 ? planHint?.id : undefined;
+  const planId = !auth.mediaBatch && refs.length === 1 ? planHint?.id : undefined;
   const planVisible = planId
     ? Promise.resolve(userClient.from('site_plans').select('id').in('id', [planId]))
         .then(({ data, error }) => !error && data?.length === 1 && data[0].id === planId, () => false)
     : undefined;
-  const { data, error } = await auth.supabase.rpc('server_get_media_candidates', {
-    p_user_id: auth.authority.userId,
-    p_refs: refs,
-  });
-  if (error) throw error;
-  const candidates = Array.isArray(data) ? data : [];
+  // The combined RPC is a registry lookup only. No caller-scoped visibility
+  // checks are skipped. The result belongs to this user and exact batch.
+  const batch = auth.mediaBatch;
+  let candidates: any[];
+  if (batch) {
+    if (auth.mediaGate?.allowed !== true || batch.owner !== auth.authority.userId ||
+        batch.refs.length !== refs.length || refs.some((ref,i)=>ref !== batch.refs[i])) {
+      throw new Error('Media request mismatch');
+    }
+    candidates = batch.candidates;
+  } else {
+    const { data, error } = await auth.supabase.rpc('server_get_media_candidates', {
+      p_user_id: auth.authority.userId,
+      p_refs: refs,
+    });
+    if (error) throw error;
+    candidates = Array.isArray(data) ? data : [];
+  }
   const direct = candidates.length === 1 ? candidates[0] : undefined;
   const path = refs[0].split('?')[0];
 

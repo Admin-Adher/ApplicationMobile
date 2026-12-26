@@ -33,6 +33,28 @@ function fixture() {
 }
 
 describe('Plan links in the private media registry', () => {
+  it('uses the exact service batch and still checks caller visibility before signing',async () => {
+    const {auth,rpc,visible} = fixture();
+    const combined = {...auth,mediaGate:{allowed:true},
+      mediaBatch:{owner:'owner',refs:[ref],candidates:[row]}};
+    visible.mockResolvedValueOnce({data:[],error:null});
+    expect(await read(combined,[ref],180,hint)).toEqual([]);
+    expect(mocks.sign).not.toHaveBeenCalled();
+    expect(await read(combined,[ref],180,hint)).toMatchObject([{assetId:'asset'}]);
+    expect(visible).toHaveBeenCalledTimes(2);
+    expect(rpc).not.toHaveBeenCalled();
+    expect(mocks.sign).toHaveBeenCalledTimes(1);
+  });
+  it('refuses another owner, client or batch before signing',async () => {
+    const {auth,rpc} = fixture();
+    const combined = {...auth,mediaGate:{allowed:true},
+      mediaBatch:{owner:'owner',refs:[ref],candidates:[row]}};
+    await expect(read({...combined,authority:{userId:'other'}},[ref],180)).rejects.toThrow('mismatch');
+    await expect(read({...combined,mediaGate:{allowed:false}},[ref],180)).rejects.toThrow('mismatch');
+    await expect(read(combined,['other'],180)).rejects.toThrow('mismatch');
+    expect(mocks.sign).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
+  });
   it.each([ref, row.legacy_url+'?v=1', '/documents/files/a.pdf', 'files/a.pdf'])(
     'checks current visibility alongside the registry, signs only after both approve %s', async reference => {
       const {auth,rpc,visible,from} = fixture();

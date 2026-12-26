@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, AppStateStatus, InteractionManager, Platform } from 'react-native';
-import { useIsFetching, useQueryClient } from '@tanstack/react-query';
+import { useIsFetching, useQueryClient, type QueryFilters } from '@tanstack/react-query';
 import {
   Reserve, Company, Task, Document, Photo, Message, Channel, Profile, ChannelMemberIdentity,
   Comment, ReserveStatus, Chantier, SitePlan, Visite, Lot, Opr,
@@ -15,8 +15,9 @@ import { initStorageBuckets } from '@/lib/storage';
 import { clearPersistedRqCache } from '@/lib/queryPersister';
 import { C } from '@/constants/colors';
 import { genId, nowTimestampFR } from '@/lib/utils';
-import { queryKeys } from '@/lib/queryKeys';
-import { pendingPlanRead } from '@/lib/planReadPriority';
+import { createResumeClock, isStartupBlockingQueryKey, STARTUP_BLOCKING_QUERY_KEYS } from '@/lib/startupQueries';
+import { backgroundRead, refreshInBackground, refreshOnAndroidWake } from '@/lib/backgroundReads';
+import { joinAndroidWake } from '@/lib/androidWakeHandoff';
 import { readCache } from '@/lib/offlineCache';
 
 import { useChantiers } from '@/hooks/queries/useChantiers';
@@ -36,7 +37,8 @@ import { notifyReserveStatusChanged } from '@/lib/email/notifyReserveCreated';
 import { triggerReserveStatusPush } from '@/lib/push/client';
 import { isSameUserName } from '@/lib/mappers';
 import { deletedReservesForUser, visibleReservesForUser } from '@/lib/reserveVisibility';
-import { isManagedMediaRef, resolveMediaRefs } from '@/lib/media';
+import { currentMediaCacheUserId, isManagedMediaRef, resolveMediaRefs } from '@/lib/media';
+import { planWarmup } from '@/lib/planReadPriority';
 import { syncPlansForOffline } from '@/lib/planCache';
 
 export { STANDARD_LOTS } from '@/hooks/queries/useLots';
@@ -46,23 +48,6 @@ const ACTIVE_CHANTIER_PREFIX = 'buildtrack_active_chantier_v3_';
 const CHANTIERS_CACHE_KEY = 'buildtrack_chantiers_cache_v1';
 const SERVER_REFRESH_MAX_WAIT_MS = 8_000;
 const BACKGROUND_REFRESH_DEFER_MS = 1200;
-const FOREGROUND_REFRESH_MIN_SLEEP_MS = 5_000;
-const STARTUP_BLOCKING_QUERY_KEYS = [
-  queryKeys.chantiers(),
-  queryKeys.sitePlans(),
-  queryKeys.reserves(),
-  queryKeys.companies(),
-  queryKeys.tasks(),
-  queryKeys.profiles(),
-] as const;
-const STARTUP_BLOCKING_QUERY_KEY_IDS = new Set(
-  STARTUP_BLOCKING_QUERY_KEYS.map(key => JSON.stringify(key)),
-);
-
-function isStartupBlockingQueryKey(queryKey: readonly unknown[]): boolean {
-  return STARTUP_BLOCKING_QUERY_KEY_IDS.has(JSON.stringify(queryKey));
-}
-
 function getMessageTimeMs(msg: Message): number {
   if (msg.dbCreatedAt) return new Date(msg.dbCreatedAt).getTime();
   const m = msg.timestamp?.match(/^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2})$/);
@@ -225,6 +210,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [lastReadByChannel, setLastReadByChannel] = useState<Record<string, string>>({});
   const [notification, setNotification] = useState<{ msg: Message; channelName: string; channelColor: string; channelIcon: string } | null>(null);
   const [serverRefreshToken, setServerRefreshToken] = useState(0);
+  const wakeOwner = useRef(authH.user);
+  wakeOwner.current = chantiersH.chantiers.length ? authH.user : null;
+  const wakeRead = useRef<Promise<boolean> | undefined>(undefined);
   const [serverRefreshInProgress, setServerRefreshInProgress] = useState(false);
 
   const currentUserNameRef = useRef<string>('');
@@ -232,7 +220,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const activeChannelIdRef = useRef<string | null>(null);
   const chantierInitializedRef = useRef(false);
   const chantierInitUserRef = useRef<string | null>(null);
-  const refreshedServerKeyRef = useRef<string | null>(null);
+  const refreshedServerKeyRef = useRef<{ key: string; owner: string } | null>(null);
   const reloadChannelsRef = useRef<(() => Promise<void>) | undefined>(undefined);
   const reloadMessagesRef = useRef<(() => Promise<void>) | undefined>(undefined);
   // Fix 1: ref to always have latest lastReadByChannel without stale closure
@@ -268,7 +256,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const serverRefreshBlocking = sessionValidationBlocking || (needsServerFreshness && (
     !queueLoaded ||
       serverRefreshInProgress ||
-      refreshedServerKeyRef.current !== serverFreshnessKey
+      refreshedServerKeyRef.current?.key !== serverFreshnessKey
   ));
 
   useEffect(() => {
@@ -291,20 +279,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       .map(plan => plan.uri as string);
     if (refs.length === 0) return;
 
-    // Prime the first signed URLs immediately, then make every active chantier
-    // plan durable after current interactions and a short grace period. The
-    // grace lets an explicitly opened plan render before background bandwidth
-    // is consumed; neither task blocks startup.
-    void resolveMediaRefs(refs.slice(0, 6), { cacheDisk: false }).catch(() => {});
+    // Do not race an interactive opening or comparison for signed links.
+    // The full offline pass already yields between its own transfers.
+    const warmup = planWarmup(authH.user.id, currentMediaCacheUserId);
+    void warmup.run(() => resolveMediaRefs(refs.slice(0, 6), { cacheDisk: false })).catch(() => {});
     let syncTimer: ReturnType<typeof setTimeout> | null = null;
     const task = InteractionManager.runAfterInteractions(() => {
+      if (warmup.cancelled) return;
       syncTimer = setTimeout(() => {
+        if (!warmup.active()) return;
         void syncPlansForOffline(refs, { concurrency: 1 }).catch(error => {
           console.warn('[AppContext] offline plan sync failed:', (error as Error)?.message ?? error);
         });
       }, 15_000);
     });
     return () => {
+      warmup.cancel();
       task.cancel();
       if (syncTimer) clearTimeout(syncTimer);
     };
@@ -314,20 +304,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (Platform.OS === 'web') return;
     if (!authH.user?.id) return;
 
-    let backgroundAt = 0;
+    const resumed = createResumeClock();
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
-      if (state === 'active') {
-        const sleptMs = backgroundAt > 0 ? Date.now() - backgroundAt : 0;
-        if (sleptMs > FOREGROUND_REFRESH_MIN_SLEEP_MS) {
-          setServerRefreshToken(token => token + 1);
-        }
-        backgroundAt = 0;
-        return;
-      }
-
-      if (state === 'background' || state === 'inactive') {
-        backgroundAt = Date.now();
-      }
+      if (!resumed(state)) return;
+      const owner = wakeOwner.current;
+      wakeRead.current = Platform.OS === 'android' && owner
+        ? joinAndroidWake(owner).then(ok => ok && owner === wakeOwner.current) : undefined;
+      setServerRefreshToken(token => token + 1);
     });
 
     return () => sub.remove();
@@ -340,7 +323,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     if (!queueLoaded || !serverFreshnessKey) return;
-    if (refreshedServerKeyRef.current === serverFreshnessKey) return;
+    if (refreshedServerKeyRef.current?.key === serverFreshnessKey) return;
+    const owner = authH.user!.id;
+    const androidWake = Platform.OS === 'android' && refreshedServerKeyRef.current?.owner === owner;
+    const shared = androidWake ? wakeRead.current : undefined;
+    wakeRead.current = undefined;
+    let covered = false;
 
     let cancelled = false;
     let timeout: ReturnType<typeof setTimeout> | null = null;
@@ -352,14 +340,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const timeoutPromise = new Promise<void>((resolve) => {
       timeout = setTimeout(resolve, SERVER_REFRESH_MAX_WAIT_MS);
     });
-    const blockingRefetchPromise = Promise.all(
-      STARTUP_BLOCKING_QUERY_KEYS.map(queryKey =>
-        queryClient.refetchQueries(
-          { queryKey, exact: true },
-          { cancelRefetch: false },
-        )
-      )
-    ).then(() => undefined).catch((err) => {
+    // Initial hydration, account switches and reconnects keep the full
+    // startup path. An Android resume shares reads with network recovery.
+    const refreshAndroid = async () => {
+      if (shared && await Promise.race([shared, timeoutPromise])) { covered = true; return; }
+      if (!cancelled) await refreshOnAndroidWake(queryClient, () => !cancelled);
+    };
+    const critical = androidWake
+      ? refreshAndroid()
+      : Promise.all(
+          STARTUP_BLOCKING_QUERY_KEYS.map(queryKey =>
+            queryClient.refetchQueries(
+              { queryKey, exact: true },
+              { cancelRefetch: false },
+            )
+          )
+        );
+    const blockingRefetchPromise = critical.then(() => undefined).catch((err) => {
       if (!cancelled) {
         console.warn('[AppContext] server freshness refresh failed:', (err as any)?.message ?? err);
       }
@@ -368,27 +365,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     Promise.race([blockingRefetchPromise, timeoutPromise]).finally(() => {
       if (timeout) clearTimeout(timeout);
       if (cancelled) return;
-      refreshedServerKeyRef.current = serverFreshnessKey;
+      refreshedServerKeyRef.current = { key: serverFreshnessKey, owner };
       setServerRefreshInProgress(false);
 
       const runBackgroundRefresh = async () => {
-        // Only nonblocking background queries yield, at most five seconds.
-        const reading = pendingPlanRead();
-        if (reading) await reading;
         if (cancelled) return;
-        void queryClient.refetchQueries(
-          {
+        const current = () => !cancelled;
+        if (!covered) {
+          const filters: QueryFilters = {
             type: 'active',
             predicate: query => !isStartupBlockingQueryKey(query.queryKey),
-          },
-          { cancelRefetch: false },
-        ).catch((err) => {
-          console.warn('[AppContext] background refresh failed:', (err as any)?.message ?? err);
-        });
-        void (reloadChannelsRef.current?.() ?? Promise.resolve()).catch((err) => {
+          };
+          const refresh = Platform.OS === 'web'
+            ? queryClient.refetchQueries(filters, { cancelRefetch: false })
+            : refreshInBackground(queryClient, filters, current);
+          void refresh.catch((err) => {
+            console.warn('[AppContext] background refresh failed:', (err as any)?.message ?? err);
+          });
+        }
+        const enqueue = (run: () => Promise<void>) =>
+          Platform.OS === 'web' ? run() : backgroundRead(run, current);
+        void enqueue(() => reloadChannelsRef.current?.() ?? Promise.resolve()).catch((err) => {
           console.warn('[AppContext] background channels refresh failed:', (err as any)?.message ?? err);
         });
-        void (reloadMessagesRef.current?.() ?? Promise.resolve()).catch((err) => {
+        // Channels have their own loader. Messages use the network pass.
+        if (covered) return;
+        void enqueue(() => reloadMessagesRef.current?.() ?? Promise.resolve()).catch((err) => {
           console.warn('[AppContext] background messages refresh failed:', (err as any)?.message ?? err);
         });
       };
@@ -410,7 +412,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (backgroundRefreshTimer) clearTimeout(backgroundRefreshTimer);
       interactionTask?.cancel?.();
     };
-  }, [needsServerFreshness, queueLoaded, queryClient, serverFreshnessKey]);
+  }, [needsServerFreshness, queueLoaded, queryClient, serverFreshnessKey, authH.user?.id]);
 
   // Fix 14: namespace lastReadByChannel by userId so different accounts don't share state
   const lastReadStorageKey = useMemo(() => `lastReadByChannel_${authH.user?.id ?? 'anon'}`, [authH.user?.id]);
@@ -747,12 +749,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     void reloadChannelsRef.current?.();
   }, [queryClient]);
 
-  // When the authenticated user changes, force all queries to refetch.
-  // Without this, stale persisted data from a previous session can be
-  // displayed because refetchOnMount is false and staleTime is 5 min.
+  // Invalidate immediately on account changes. On native, the startup
+  // pass above already owns both the critical and deferred live reads.
+  const stagedLogin = useRef(needsServerFreshness);
+  stagedLogin.current = needsServerFreshness;
   useEffect(() => {
-    if (authH.user?.id) {
-      queryClient.invalidateQueries();
+    if (!authH.user?.id) return;
+    if (Platform.OS !== 'web' && stagedLogin.current) {
+      void queryClient.invalidateQueries({ refetchType: 'none' });
+    } else {
+      void queryClient.invalidateQueries();
     }
   }, [authH.user?.id, queryClient]);
 

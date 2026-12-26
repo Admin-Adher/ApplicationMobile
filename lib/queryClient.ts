@@ -1,3 +1,4 @@
+import { createResumeClock, refetchOnAndroidFocus } from './startupQueries';
 import { QueryClient, focusManager } from '@tanstack/react-query';
 import { AppState, Platform } from 'react-native';
 
@@ -16,9 +17,12 @@ const TAB_SWITCH_STALE_TIME_MS = 15_000;
 // without this, screens that were displaying cached data never refresh even
 // though the network is back and the auth token has been renewed.
 // ─────────────────────────────────────────────────────────────────────────────
+let androidWake = false;
 if (Platform.OS !== 'web') {
   focusManager.setEventListener((handleFocus) => {
+    const resumed = createResumeClock();
     const subscription = AppState.addEventListener('change', (state) => {
+      androidWake = Platform.OS === 'android' && resumed(state);
       handleFocus(state === 'active');
     });
     return () => subscription.remove();
@@ -44,7 +48,9 @@ export const queryClient = new QueryClient({
       staleTime: TAB_SWITCH_STALE_TIME_MS,
       gcTime: 24 * 60 * 60 * 1000,
       retry: 1,
-      refetchOnWindowFocus: true,
+      refetchOnWindowFocus: Platform.OS === 'android'
+        ? query => refetchOnAndroidFocus(androidWake, query)
+        : true,
       refetchOnMount: true,
       refetchOnReconnect: true,
     },

@@ -1,3 +1,4 @@
+import { wakeRead } from '@/lib/androidWakeReceipt';
 import { useIsRestoring, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -63,6 +64,7 @@ export function usePhotos() {
         // Avoid a direct organization_id filter so legacy reserve photos with a
         // null organization_id still sync correctly.
         const q = ((supabase as any).from('photos') as any).select('*').order('taken_at', { ascending: false });
+        const confirm = wakeRead(queryClient, user, queryKeys.photos(), signal);
         const { data, error } = await q.abortSignal(signal);
         if (signal.aborted) return cached ?? [];
         if (error) throw error;
@@ -70,6 +72,7 @@ export function usePhotos() {
         const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'photos');
         const merged = mergeWithCache<Photo>(fresh, cached, pendingIds, { queueLoaded });
         await writeCache(PHOTOS_CACHE_KEY, merged, userId);
+        if (Array.isArray(data) && !queueRef.current?.length) confirm?.();
         return merged;
       } catch (err) {
         if (signal.aborted) return cached ?? [];

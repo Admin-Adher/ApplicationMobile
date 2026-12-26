@@ -34,7 +34,8 @@ import StatusBadge from '@/components/StatusBadge';
 import { STATUS_CONFIG } from '@/components/StatusBadge';
 import PriorityBadge from '@/components/PriorityBadge';
 import { uploadDocumentDetailed, isLocalUri } from '@/lib/storage';
-import { isManagedMediaRef, resolveMediaRef } from '@/lib/media';
+import { currentMediaCacheUserId, isManagedMediaRef, resolveMediaRef } from '@/lib/media';
+import { planWarmup } from '@/lib/planReadPriority';
 import { genId, formatDateFR } from '@/lib/utils';
 import { loadFileAsDataUrl, loadPhotoAsDataUrl, loadPhotoAsDataUrlForPdf, preRenderPdfPageToDataUrl, preRenderPlanImageWithAnnotationsToDataUrl, exportPDF as exportPDFHelper, printPDF as printPDFHelper, escapeHtml } from '@/lib/pdfBase';
 import { generateAndSendPdfReport } from '@/lib/email/client';
@@ -900,7 +901,31 @@ ${orphanSectionHtml}
   }
 }
 
+// Messages, badges and other unrelated updates to AppContext can arrive in
+// bursts during sync. Keep the mounted canvas and its controls out of that path.
+function usePlanInputs() {
+  const {
+    reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
+    addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
+    updateReserveStatus, updateReserveFields,
+  } = useApp();
+  return {
+    reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
+    addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
+    updateReserveStatus, updateReserveFields,
+  };
+}
+
 export default function PlansScreen() {
+  const inputs = usePlanInputs();
+  return <PlansContent {...inputs} />;
+}
+
+const PlansContent = React.memo(function PlansContent({
+  reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
+  addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
+  updateReserveStatus, updateReserveFields,
+}: ReturnType<typeof usePlanInputs>) {
   const { t, i18n } = useTranslation();
   const copy = planCopy(i18n.resolvedLanguage ?? i18n.language ?? 'fr');
   const { exportLanguage, setExportLanguage } = useLanguage();
@@ -917,12 +942,7 @@ export default function PlansScreen() {
     placeNonce: placeNonceParam,
     createReserve,
   } = useLocalSearchParams<{ focusPlanId?: string; focusReserveId?: string; focusPlanRequest?: string; placeReserveId?: string; placePlanId?: string; placeNonce?: string; createReserve?: string }>();
-  const {
-    reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
-    addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
-    updateReserveStatus, updateReserveFields,
-  } = useApp();
-  const { permissions, user } = useAuth();
+  const { permissions, user, isSessionValidationPending } = useAuth();
   const inspectionOwner = useInspectionOwner();
   const inspection = useRef<InspectionHandle>(null);
   const canMovePins: boolean = Object.prototype.hasOwnProperty.call(permissions, 'canMovePins')
@@ -1528,7 +1548,8 @@ export default function PlansScreen() {
   }
 
   useEffect(() => {
-    if (Platform.OS === 'web' || !currentPlan?.uri || !isPlanPdf(currentPlan)) return;
+    if (Platform.OS === 'web' || !user?.id || isSessionValidationPending || !activeChantierId ||
+      !currentPlan?.uri || currentPlan.chantierId !== activeChantierId || !isPlanPdf(currentPlan)) return;
     const isResolvable = (uri: string) => isManagedMediaRef(uri) || /^https?:\/\//i.test(uri);
     if (!isResolvable(currentPlan.uri)) return;
     const activePlan = currentPlan;
@@ -1536,11 +1557,11 @@ export default function PlansScreen() {
 
     const currentIndex = filteredPlans.findIndex(plan => plan.id === activePlan.id);
     const adjacentPlans = [filteredPlans[currentIndex - 1], filteredPlans[currentIndex + 1]];
-    let cancelled = false;
+    const warmup = planWarmup(user.id, currentMediaCacheUserId);
 
     async function waitForActivePlanReady(): Promise<void> {
       const deadline = Date.now() + 15_000;
-      while (!cancelled && readyPlanIdRef.current !== activePlan.id && Date.now() < deadline) {
+      while (!warmup.cancelled && readyPlanIdRef.current !== activePlan.id && Date.now() < deadline) {
         await new Promise<void>(resolve => setTimeout(resolve, 100));
       }
     }
@@ -1550,18 +1571,21 @@ export default function PlansScreen() {
     // at a time: active plan first, then its neighbours.
     void (async () => {
       await waitForActivePlanReady();
-      if (cancelled) return;
-      await ensurePlanCached(activePlanUri).catch(() => {});
+      await warmup.run(async () => {
+        await ensurePlanCached(activePlanUri).catch(() => {});
+      });
       for (const plan of adjacentPlans) {
-        if (cancelled) return;
-        if (plan?.uri && isPlanPdf(plan) && isResolvable(plan.uri)) {
-          await ensurePlanCached(plan.uri).catch(() => {});
+        if (!warmup.active()) return;
+        if (plan?.uri && plan.chantierId === activeChantierId && isPlanPdf(plan) && isResolvable(plan.uri)) {
+          const uri = plan.uri;
+          await warmup.run(() => ensurePlanCached(uri).catch(() => {}));
         }
       }
     })();
 
-    return () => { cancelled = true; };
-  }, [currentPlan?.id, currentPlan?.uri, currentPlan?.fileType, filteredPlans]);
+    return warmup.cancel;
+  }, [currentPlan?.id, currentPlan?.uri, currentPlan?.fileType, currentPlan?.chantierId,
+    filteredPlans, activeChantierId, user?.id, isSessionValidationPending]);
 
   const allPlanReserves = useMemo(() => {
     // Filtres systématiques du plan :
@@ -1594,6 +1618,18 @@ export default function PlansScreen() {
     if (levelFilter !== 'all') list = list.filter(r => r.level === levelFilter || r.id === focusedPinId);
     return list;
   }, [allPlanReserves, statusFilter, companyFilter, levelFilter, focusedPinId]);
+
+  const currentPage = useCallback(() => {
+    if (!currentPlan) return;
+    const image = pdfViewerRef.current?.currentSheetImage?.(currentPlan.id,currentPlan.uri ?? '');
+    if (!image) return;
+    const planPins = planReserves.flatMap(r => {
+      const number = pinNumberMap.get(r.id);
+      if (!number || r.planX == null || r.planY == null || r.archivedAt) return [];
+      return [{number,x:r.planX,y:r.planY,title:r.title || '',status:r.status}];
+    });
+    return { image, planPins };
+  }, [currentPlan, planReserves, pinNumberMap]);
 
   // ── Pastille provisoire du mode placement ───────────────────────────────────
   // Only for the viewer. No reserve ID or plan number is allocated before the form is saved.
@@ -3543,16 +3579,7 @@ export default function PlansScreen() {
                   {currentPlan?.uri && isPlanFile && currentPlan.chantierId === activeChantierId && <>
                     <SiteAction task="plan" planTool iconOnly={!showLabels} projectId={currentPlan.chantierId}
                       targetId={currentPlan.id} contextLabel={currentPlan.name}
-                      currentPage={() => {
-                        const image = pdfViewerRef.current?.currentSheetImage?.(currentPlan.id,currentPlan.uri ?? '');
-                        if (!image) return;
-                        const planPins = planReserves.flatMap(r => {
-                          const number = pinNumberMap.get(r.id);
-                          if (!number || r.planX == null || r.planY == null || r.archivedAt) return [];
-                          return [{number,x:r.planX,y:r.planY,title:r.title || '',status:r.status}];
-                        });
-                        return { image, planPins };
-                      }}/>
+                      currentPage={currentPage} viewerRef={pdfViewerRef}/>
                     {inline && <SiteAction task="chat" planTool iconOnly projectId={currentPlan.chantierId}
                       focus={{kind:'plan',id:currentPlan.id}} contextLabel={currentPlan.name}/>}
                   </>}
@@ -4634,7 +4661,7 @@ export default function PlansScreen() {
       )}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: C.bg },

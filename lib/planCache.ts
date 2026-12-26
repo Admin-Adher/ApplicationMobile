@@ -252,6 +252,29 @@ async function ensurePlanCachedForScope(
   }
 }
 
+/**
+ * Speculative thumbnails are local-only. Do not fetch a session, touch
+ * LRU timestamps, repair missing files or fall through to a remote URI.
+ */
+export async function peekPickerPlan(ref: string, owner?: string): Promise<string | null> {
+  if (Platform.OS === 'web' || !FileSystem.documentDirectory || !ref ||
+      !owner || currentMediaCacheUserId() !== owner) return null;
+  const generation = cacheGeneration;
+  const current = () => generation === cacheGeneration && currentMediaCacheUserId() === owner;
+  try {
+    const key = hashUrl(ref);
+    const entry = (await loadManifest(owner)).entries[key];
+    if (!current() || entry?.url !== ref || typeof entry.filename !== 'string' ||
+        !entry.filename.startsWith(key + '.') || !/^[0-9a-f]{8}\.[a-z0-9]{2,5}$/.test(entry.filename)) return null;
+    const path = cacheDir(owner) + entry.filename;
+    if (!path.startsWith('file:///')) return null;
+    const info = await FileSystem.getInfoAsync(path);
+    return current() && info.exists && !info.isDirectory && info.size > 0 ? path : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Returns a cached plan only inside the currently authenticated user's scope. */
 export async function getCachedPlanUri(remoteUrl: string): Promise<string | null> {
   if (Platform.OS === 'web' || !FileSystem.documentDirectory || !remoteUrl) return null;
@@ -286,7 +309,7 @@ export type OfflinePlanSyncResult = {
 
 /**
  * Makes a chantier's plan files durable with bounded network pressure. Managed
- * refs are authorized in one batch, then downloaded by at most `concurrency`
+ * refs are authorized in batches, then downloaded by at most `concurrency`
  * workers. The caller controls priority by ordering the input list.
  */
 export async function syncPlansForOffline(
@@ -340,9 +363,17 @@ export async function syncPlansForOffline(
   // ensurePlanCachedForScope will recheck disk and authorize any needed retry.
   const managedUrls = missing.filter(url => isManagedMediaRef(url)
     && !inFlightDownloads.has(accountScope + ':' + hashUrl(url)));
-  const preResolvedUrls = managedUrls.length > 0
-    ? await resolveMediaRefs(managedUrls, { cacheDisk: false }).catch(() => ({} as Record<string, string>))
-    : {};
+  // A failed batch must not fall through to a fresh per-file authorization.
+  // Leave unresolved files for the next sync or an explicit user selection.
+  const preResolvedUrls: Record<string, string> = {};
+  const requested = new Set(managedUrls);
+  for (let offset = 0; offset < managedUrls.length; offset += 100) {
+    if (offset > 0 && !(await canResume())) return interrupted;
+    try {
+      Object.assign(preResolvedUrls,
+        await resolveMediaRefs(managedUrls.slice(offset, offset + 100), { cacheDisk: false }));
+    } catch { break; }
+  }
   if (!(await canResume())) return interrupted;
   let cursor = 0;
   let available = hits.size;
@@ -354,6 +385,8 @@ export async function syncPlansForOffline(
       try {
         const reading = pendingPlanRead();
         if ((reading && !(await canResume())) || generation !== cacheGeneration) return;
+        if (requested.has(remoteUrl) && !preResolvedUrls[remoteUrl] &&
+            !inFlightDownloads.has(accountScope + ':' + hashUrl(remoteUrl))) continue;
         await ensurePlanCachedForScope(accountScope, remoteUrl, preResolvedUrls[remoteUrl]);
         available += 1;
       } catch { /* Count missing files, including interrupted workers, below. */ }

@@ -12,6 +12,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as pdfjsLib from '@/lib/pdfjs';
 import { ensurePlanCached, getCachedPlanUri, getPlanUriForDisplay } from '@/lib/planCache';
 import { isResolvablePlanUri, planWebViewBaseUrl } from '@/lib/planDisplay';
+import { reusePdfRuntime } from '../lib/pdfjsRuntime';
 import { getLoadedBundledPdfJsSources, loadBundledPdfJsSources } from '@/lib/pdfjsAsset';
 import { getReservePinColor } from '@/lib/planPinColor';
 import { currentMediaCacheUserId, isManagedMediaRef, resolveMediaRef } from '@/lib/media';
@@ -151,6 +152,7 @@ export interface PdfPlanViewerHandle {
   resetView(): void;
   captureImageDataUrl(): Promise<string | null>;
   currentSheetImage?(id:string,uri:string): string | undefined;
+  setReaderForeground?(visible: boolean): void;
 }
 
 function cloudPath(x1: number, y1: number, x2: number, y2: number): string {
@@ -240,6 +242,12 @@ const PdfPlanViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>((props
 PdfPlanViewer.displayName = 'PdfPlanViewer';
 export default PdfPlanViewer;
 
+const inlinePdfRuntime = reusePdfRuntime((pdfJsSource, pdfJsWorkerSource) => {
+  const safePdfJsSource = serializeForInlineScript(pdfJsSource ?? '');
+  const safePdfJsWorkerSource = serializeForInlineScript(pdfJsWorkerSource ?? '');
+  return { safePdfJsSource, safePdfJsWorkerSource };
+});
+
 function buildMobileHtml(
   planUri: string,
   annotations: PlanDrawing[],
@@ -286,8 +294,7 @@ function buildMobileHtml(
   const safeAnns = serializeForInlineScript(sanitizePlanDrawings(annotations ?? []));
   const safePins = serializeForInlineScript(pinsData);
   const safeGhostPins = serializeForInlineScript(ghostPinsData);
-  const safePdfJsSource = serializeForInlineScript(pdfJsSource ?? '');
-  const safePdfJsWorkerSource = serializeForInlineScript(pdfJsWorkerSource ?? '');
+  const { safePdfJsSource, safePdfJsWorkerSource } = inlinePdfRuntime(pdfJsSource, pdfJsWorkerSource);
   const safeCopy = serializeForInlineScript(copy);
   const loadingPlanHtml = escapeHtmlText(copy.loadingPlan);
   const loadPdfErrorHtml = escapeHtmlText(copy.loadPdfError);
@@ -846,6 +853,44 @@ var rerenderTimer=null;
 var isRerendering=false;
 var renderRequestId=0;
 var activePageRenderTask=null;
+// Pause the covered drawing at PDF.js yield points. Keep the same render
+// task, viewport and current canvas, including any zoom and annotations.
+var readerForeground=false;
+var heldStep=null;
+var heldFirstPage=null;
+// A document may finish opening while another sheet covers it. Don't start
+// parsing its first display list or allocate a canvas until it is visible.
+function showFirstPage(doc){
+  return new Promise(function(resolve,reject){
+    function start(){
+      try{
+        pdfDoc=doc;pageCount=doc.numPages;
+        post({type:'pageCount',count:pageCount});
+        resolve(renderPage(1));
+      }catch(error){reject(error);}
+    }
+    if(readerForeground)heldFirstPage=start;
+    else start();
+  });
+}
+function continueDrawing(id,step){
+  if(id!==renderRequestId)return;
+  if(readerForeground)heldStep={id:id,step:step};
+  else step();
+}
+window.setReaderForeground=function(visible){
+  readerForeground=visible;
+  if(!visible&&heldFirstPage){
+    var first=heldFirstPage;
+    heldFirstPage=null;
+    first();
+  }
+  if(!visible&&heldStep){
+    var next=heldStep;
+    heldStep=null;
+    continueDrawing(next.id,next.step);
+  }
+};
 var pendingRaster=null;
 var digestPromise=null;
 function documentDigest(){
@@ -916,6 +961,7 @@ function keepRaster(num,target){
 
 function renderPageAtQuality(num,q,resetView){
   var requestId=++renderRequestId;
+  heldStep=null;
   var previousTask=activePageRenderTask;
   if(previousTask&&typeof previousTask.cancel==='function'){
     try{previousTask.cancel();}catch(e){}
@@ -948,6 +994,7 @@ function renderPageAtQuality(num,q,resetView){
       var ctx=target.getContext('2d',{alpha:false,willReadFrequently:true})||target.getContext('2d');
       var renderTask=page.render({canvasContext:ctx,viewport:vp});
       activePageRenderTask=renderTask;
+      renderTask.onContinue=function(step){continueDrawing(requestId,step);};
       return renderTask.promise.then(function(){return false;});
     }).then(function(hit){
       if(requestId!==renderRequestId)return false;
@@ -957,7 +1004,7 @@ function renderPageAtQuality(num,q,resetView){
       inner.replaceChild(target,pdfCanvas);
       pdfCanvas=target;
       if(resetView){
-        if(!hit)setTimeout(function(){if(target===pdfCanvas)keepRaster(num,target);},250);
+        if(!hit)setTimeout(function(){if(!readerForeground&&target===pdfCanvas)keepRaster(num,target);},250);
         cw=cssW;ch=cssH;setSvgSize();
         pageNum=num;
         var contW=window.innerWidth,contH=window.innerHeight;
@@ -1050,11 +1097,7 @@ if(IS_IMAGE){
       docArgs={url:PLAN_URI,withCredentials:false,isEvalSupported:false};
     }
     return pdfjsLib.getDocument(docArgs).promise;
-  }).then(function(doc){
-    pdfDoc=doc;pageCount=doc.numPages;
-    post({type:'pageCount',count:pageCount});
-    return renderPage(1);
-  }).then(function(){
+  }).then(showFirstPage).then(function(){
     loading.style.display='none';
     container.style.display='block';
     post({type:'planReady'});
@@ -1353,6 +1396,10 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   const { isOnline } = useNetwork();
   const WebView = require('react-native-webview').default;
   const webViewRef = useRef<any>(null);
+  const readerForeground = useRef(false);
+  const submitted = useRef(false);
+  const [holdPdfBoot, setHoldPdfBoot] = useState(false);
+  const deferredCapture = useRef<string | null>(null);
   // Unlike the plan-list thumbnail, only a capture emitted by this
   // mounted viewer for this revision may be reused by its reader.
   const currentCapture = useRef<{key:string;image:string} | null>(null);
@@ -1626,7 +1673,26 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
     webViewRef.current?.injectJavaScript(`(function(){${js}})(); true;`);
   }, []);
 
+  const setReaderForeground = useCallback((visible: boolean) => {
+    // Protect the Android reader from a second multi-MB HTML transfer and
+    // worker startup if the canvas URI arrives late. Never blank a submitted
+    // document. onLoadEnd also calls this function to restore the JS flag.
+    if (Platform.OS === 'android' && visible !== readerForeground.current) {
+      setHoldPdfBoot(visible && !submitted.current);
+    }
+    readerForeground.current = visible;
+    inject(visible
+      ? 'window.setReaderForeground && window.setReaderForeground(true);'
+      : 'window.setReaderForeground && window.setReaderForeground(false);');
+    if (!visible && deferredCapture.current) {
+      const expected = deferredCapture.current;
+      deferredCapture.current = null;
+      if (expected === activeFallbackKeyRef.current) inject('window.captureCanvas && window.captureCanvas(0.45);');
+    }
+  }, [inject]);
+
   useImperativeHandle(ref, () => ({
+    setReaderForeground,
     zoomIn:    () => inject('window.zoomIn && window.zoomIn();'),
     zoomOut:   () => inject('window.zoomOut && window.zoomOut();'),
     resetView: () => inject('window.resetView && window.resetView();'),
@@ -1645,7 +1711,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
         }
       }, 8000);
     }),
-  }), [inject, fallbackKey, planId, planUri, page, pageCount]);
+  }), [inject, setReaderForeground, fallbackKey, planId, planUri, page, pageCount]);
 
   const injectToolState = useCallback(() => {
     const safeMode = canAnnotate ? mode : 'view';
@@ -1784,7 +1850,9 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
       } else if (msg.type === 'planReady') {
         injectViewerSnapshot();
         setTimeout(() => {
-          if (activeFallbackKeyRef.current === fallbackKey) inject('window.captureCanvas && window.captureCanvas(0.45);');
+          if (activeFallbackKeyRef.current !== fallbackKey) return;
+          if (readerForeground.current) deferredCapture.current = fallbackKey;
+          else inject('window.captureCanvas && window.captureCanvas(0.45);');
         }, 120);
         onReady?.();
       } else if (msg.type === 'canvasCapture') {
@@ -1844,12 +1912,21 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
     }
   }, [canAnnotate, canCreate, canMovePins, reserves, onPlanTap, onReserveSelect, onAnnotationsChange, onZoomChange, onPinMove, onPinFocus, onReady, injectViewerSnapshot, injectToolState, injectAnnotations, inject, planId, planUri, resolvedUri, forcedInlineLocalUri, fallbackKey, isRemoteUri, isOnline, rasterUser, t]);
 
+  // Don't hold a freshly signed source for the lifetime of an open modal.
+  // The committed document still pauses its first page and later draw steps.
+  const delayPdfBoot = holdPdfBoot && !isImagePlan;
+  useEffect(() => {
+    if (!delayPdfBoot || !resolvedUri) return;
+    const timer = setTimeout(() => setHoldPdfBoot(false), 10_000);
+    return () => clearTimeout(timer);
+  }, [delayPdfBoot, resolvedUri]);
   const html = useMemo(
-    () => resolvedUri
+    () => !delayPdfBoot && resolvedUri && (isImagePlan || !pdfJsLoading)
       ? buildMobileHtml(resolvedUri, canonicalAnnotations, reserves, pinNumberMap, canAnnotate, canCreate, canMovePins, pinSize, isImagePlan, ghostReserves, pinSizes, companies, mobileCopy, pdfJsSource, pdfJsWorkerSource, !!rasterUser && rasterUser === rasterOwner && pageRasters.has(planId))
       : '',
-    [resolvedUri, planId, rasterUser, canAnnotate, canCreate, canMovePins, isImagePlan, pdfJsSource, pdfJsWorkerSource, mobileCopy],
+    [delayPdfBoot, resolvedUri, planId, rasterUser, canAnnotate, canCreate, canMovePins, isImagePlan, pdfJsLoading, pdfJsSource, pdfJsWorkerSource, mobileCopy],
   );
+  React.useLayoutEffect(() => { submitted.current = !!html; }, [html]);
   const webViewBaseUrl = planWebViewBaseUrl(resolvedUri);
   const webViewSource = useMemo(
     () => ({
@@ -1860,6 +1937,44 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
     }),
     [html, isImagePlan, pdfJsLoading, webViewBaseUrl],
   );
+  // Pin updates, zoom and button callbacks must not resend a multi-MB HTML
+  // source to the same native view. Dispatch with the latest committed access
+  // checks even when the element is reused.
+  const bridge = useRef({ source: webViewSource, onMessage });
+  React.useLayoutEffect(() => {
+    bridge.current = { source: webViewSource, onMessage };
+  }, [webViewSource, onMessage]);
+  const nativeView = useMemo(() => (
+      <WebView
+        ref={webViewRef}
+        key={planId}
+        // baseUrl gives the WebView a real origin so cross-origin requests
+        // (PDF.js worker, CDN script) work even when source is HTML string.
+        source={webViewSource}
+        onMessage={(event: any) => {
+          if (bridge.current.source === webViewSource) bridge.current.onMessage(event);
+        }}
+        onLoadEnd={() => {
+          // A sheet may have opened before the HTML installed its handler.
+          setReaderForeground(readerForeground.current);
+        }}
+        style={mob.webview}
+        javaScriptEnabled
+        domStorageEnabled
+        mixedContentMode="always"
+        scrollEnabled={false}
+        showsVerticalScrollIndicator={false}
+        showsHorizontalScrollIndicator={false}
+        bounces={false}
+        overScrollMode="never"
+        originWhitelist={['*']}
+        allowFileAccess
+        allowFileAccessFromFileURLs
+        allowUniversalAccessFromFileURLs
+        androidLayerType="hardware"
+      />
+  ), [WebView, planId, webViewSource, setReaderForeground]);
+
   const viewerLoading = uriLoading || (!isImagePlan && pdfJsLoading);
 
   function changePage(n: number) {
@@ -1894,28 +2009,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
           <Text style={{ color: C.textMuted, fontSize: 12 }}>{t('pdfPlanViewer.preparingPlan')}</Text>
         </View>
       )}
-      <WebView
-        ref={webViewRef}
-        key={planId}
-        // baseUrl gives the WebView a real origin so cross-origin requests
-        // (PDF.js worker, CDN script) work even when source is HTML string.
-        source={webViewSource}
-        onMessage={onMessage}
-        style={mob.webview}
-        javaScriptEnabled
-        domStorageEnabled
-        mixedContentMode="always"
-        scrollEnabled={false}
-        showsVerticalScrollIndicator={false}
-        showsHorizontalScrollIndicator={false}
-        bounces={false}
-        overScrollMode="never"
-        originWhitelist={['*']}
-        allowFileAccess
-        allowFileAccessFromFileURLs
-        allowUniversalAccessFromFileURLs
-        androidLayerType="hardware"
-      />
+      {nativeView}
       {offlineUnavailable && !viewerLoading ? (
         <View style={{ position: 'absolute' as any, top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#0F1117', alignItems: 'center', justifyContent: 'center', padding: 24, gap: 10 }}>
           <Ionicons name="cloud-offline-outline" size={42} color={C.textMuted} />

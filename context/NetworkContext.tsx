@@ -25,7 +25,11 @@ import { progressReplayBarrier } from '@/lib/plan-progress/replay-order';
 import {prepareMepPhotoOperation,hasLocalMepPhotos} from '@/lib/plan-progress/media-refs';
 import {uploadMepNativePhoto} from '@/lib/plan-progress/native-photos';
 import { queryClient } from '@/lib/queryClient';
+import { foregroundRead, oneProbe, refreshInBackground } from '@/lib/backgroundReads';
+import { offerAndroidWake } from '@/lib/androidWakeHandoff';
+import { createAndroidRealtimeRestart } from '@/lib/androidRealtimeRestart';
 import { queryKeys } from '@/lib/queryKeys';
+import { beginAndroidWake } from '@/lib/androidWakeReceipt';
 import { completedQueueRefresh, wakeRefreshOwner } from '@/lib/foregroundSync';
 import { RESERVES_CACHE_KEY, VISITES_CACHE_KEY } from '@/lib/cacheKeys';
 import { triggerMessagePush, triggerReserveCreatedPush } from '@/lib/push/client';
@@ -667,7 +671,10 @@ async function healSupabaseSessionAfterWake(longSleep: boolean): Promise<boolean
   }
 }
 
-async function refetchActiveQueries(reason: string): Promise<boolean> {
+async function refetchActiveQueries(
+  reason: string, current: () => boolean = () => true,
+  recover?: ReturnType<typeof beginAndroidWake>,
+): Promise<boolean> {
   const startedAt = Date.now();
   try {
     if (Platform.OS !== 'web') {
@@ -675,8 +682,22 @@ async function refetchActiveQueries(reason: string): Promise<boolean> {
         InteractionManager.runAfterInteractions(() => resolve());
       });
     }
-    await queryClient.invalidateQueries({ refetchType: 'none' });
-    await queryClient.refetchQueries({ type: 'active' });
+    if (!current()) return false;
+    const filters = reason === 'foreground-follow-up' && recover
+      ? { predicate: recover.needsRead } : {};
+    await queryClient.invalidateQueries({ ...filters, refetchType: 'none' });
+    if (!current()) return false;
+    const background = Platform.OS !== 'web' && (
+      reason === 'foreground' || reason === 'foreground-follow-up' || reason === 'online-transition'
+    );
+    if (background) {
+      const lane = reason === 'foreground' && recover ? foregroundRead : undefined;
+      await refreshInBackground(queryClient, filters, current, lane);
+      if (!current()) return false;
+    } else {
+      // Reconciliation after a write must supersede any pre-write response.
+      await queryClient.refetchQueries({ type: 'active' });
+    }
     // React Query resolves paused or failed refetches too. They cannot
     // replace the wake handler's normal post-write recovery pass.
     return queryClient.getQueryCache().findAll({ type: 'active' }).every(
@@ -941,6 +962,14 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
 
     return isOnlineRef.current;
   }, []);
+
+  const nativeProbe = useMemo(() => oneProbe(async () => {
+    const reading = await checkAppOnline();
+    setBackendReachable(reading.backendReachable);
+    const wasOnline = isOnlineRef.current;
+    const online = applyOnlineReading(reading.online);
+    return { online, wasOnline, backendReachable: reading.backendReachable };
+  }), [applyOnlineReading]);
 
   // processSyncQueueRef is always updated to point to the latest version of
   // processSyncQueue on every render, so stale closures can safely call
@@ -1494,9 +1523,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     }
 
     const check = async () => {
-      const reading = await checkAppOnline();
-      setBackendReachable(reading.backendReachable);
-      const online = applyOnlineReading(reading.online);
+      const { online } = await nativeProbe();
 
       // Safety-net: if we are online with pending ops, trigger a sync attempt —
       // but no more than once every 20 seconds. This covers the case where the
@@ -1520,7 +1547,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     check();
     const interval = setInterval(check, 10_000);
     return () => clearInterval(interval);
-  }, [applyOnlineReading]);
+  }, [nativeProbe]);
 
   // ── Trigger sync + refetch when coming back online ─────────────────────────
 
@@ -1528,7 +1555,10 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     if (isOnline && !prevOnlineRef.current) {
       if (isSupabaseConfigured) {
         if (hasReplayableQueuedOperations(queueRef.current)) processSyncQueueRef.current();
-        wakeRefresh.current.consume(currentUser.current, () => { void refetchActiveQueries('online-transition'); });
+        const owner = currentUser.current;
+        wakeRefresh.current.consume(owner, () => {
+          void refetchActiveQueries('online-transition', () => owner === currentUser.current);
+        });
       }
     }
     if (!isOnline) wakeRefresh.current.reset();
@@ -1579,6 +1609,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
 
     // Track when the app last went to background so we know if a long sleep occurred.
     let backgroundAt = 0;
+    const androidSocket = Platform.OS === 'android' ? createAndroidRealtimeRestart() : undefined;
 
     const runWakeUpPass = async () => {
       const sleptMs = backgroundAt > 0 ? Date.now() - backgroundAt : 0;
@@ -1594,28 +1625,60 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // We heal even after a short return because Android can freeze JS while
       // Supabase is mid-refresh. The helper uses short timeouts plus an
       // AsyncStorage/raw-refresh fallback, so this never blocks forever.
-      await healSupabaseSessionAfterWake(longSleep);
+      const wakeOwner = currentUser.current;
+      const restart = androidSocket?.prepare();
+      const handoff = Platform.OS === 'android' && sleptMs > 5000 && !longSleep &&
+        wakeOwner && queueLoadedRef.current && isOnlineRef.current && !syncingRef.current &&
+        !queueRef.current.length && !offlineProbeFailuresRef.current
+        ? offerAndroidWake(wakeOwner) : undefined;
+      const sessionOK = await healSupabaseSessionAfterWake(longSleep);
 
       // ── 2. Reconnect the Realtime WebSocket ───────────────────────────────
-      try { (supabase as any).realtime?.disconnect?.(); } catch {}
-      try { (supabase as any).realtime?.connect?.(); } catch {}
+      if (restart) {
+        restart(supabase.realtime, () => !!wakeOwner && currentUser.current === wakeOwner &&
+          AppState.currentState === 'active');
+      } else {
+        try { (supabase as any).realtime?.disconnect?.(); } catch {}
+        try { (supabase as any).realtime?.connect?.(); } catch {}
+      }
 
       // ── 3. Re-ping to get a fresh connectivity reading ───────────────────
       // We can't rely on the stale isOnline state: if the network was already
       // active before sleep, isOnline is still true and the change-based effect
       // won't fire. We ping explicitly and act on the result.
-      const wakeReading = await checkAppOnline();
-      setBackendReachable(wakeReading.backendReachable);
-      const wasOnline = isOnlineRef.current;
-      const online = applyOnlineReading(wakeReading.online);
+      const { wasOnline, online, backendReachable } = await nativeProbe();
+      const owner = currentUser.current;
+      const current = () => owner === currentUser.current;
+      const cleanWake = () => current() && queueLoadedRef.current && isOnlineRef.current &&
+        !syncingRef.current && !queueRef.current.length && !offlineProbeFailuresRef.current;
+      // Only a healthy short Android resume may narrow the speculative
+      // second pass. Keep every real reconnect, write and recovery unchanged.
+      const receipt = Platform.OS === 'android' && !longSleep && sessionOK &&
+        owner && wakeOwner === owner && wasOnline && online && backendReachable && cleanWake()
+        ? beginAndroidWake(owner) : undefined;
 
       // ── 4. Refresh active screens immediately ────────────────────────────
       // invalidateQueries alone can be lazy. Refetch active queries now so
       // another user's changes appear without needing a full app restart.
-      const refresh = refetchActiveQueries('foreground');
+      // Preserve the immediate recovery path when the wake has writes to replay.
+      const refresh = hasReplayableQueuedOperations(queueRef.current)
+        ? refetchActiveQueries('foreground-before-writes', current)
+        : refetchActiveQueries('foreground', current, receipt);
+      const receiptConnected = () => {
+        try { return !!receipt && (supabase as any).realtime?.isConnected?.() === true; }
+        catch { return false; }
+      };
+      // Require a committed live server read before sharing this whole pass.
+      // The follow-up still recovers each unconfirmed query independently.
+      handoff?.(receipt ? refresh.then(ok => ok && cleanWake() && receiptConnected() &&
+        queryClient.getQueryCache().findAll({ type: 'active' }).some(q => !receipt.needsRead(q))
+      ) : undefined);
       if (!wasOnline && online) wakeRefresh.current.track(currentUser.current, refresh);
-      await refresh;
-      try { reloadHandlerRef.current?.(); } catch {}
+      const healthy = await refresh;
+      if (!current()) { receipt?.close(); return; }
+      if (!healthy || !receipt || !cleanWake() || !receiptConnected() || receipt.needsMessages()) {
+        try { reloadHandlerRef.current?.(); } catch {}
+      }
 
       // ── 5. Trigger sync if we have pending operations ─────────────────────
       // Pas de garde `!syncingRef.current` : processSyncQueue early-return si
@@ -1633,8 +1696,11 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // resumed. A short follow-up fetch catches the second-wave readiness
       // without requiring the user to kill and relaunch the app.
       setTimeout(() => {
-        if (isOnlineRef.current) {
-          void refetchActiveQueries('foreground-follow-up');
+        if (!current() || !isOnlineRef.current) { receipt?.close(); return; }
+        const recovery = receiptConnected() && healthy && cleanWake() ? receipt : undefined;
+        void refetchActiveQueries('foreground-follow-up', current, recovery)
+          .finally(() => receipt?.close());
+        if (!recovery || recovery.needsMessages()) {
           try { reloadHandlerRef.current?.(); } catch {}
         }
       }, 2500);
@@ -1661,11 +1727,12 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
         if (backgroundAt <= 0) return;
         wakeUp();
       } else if (next === 'background' || next === 'inactive') {
+        androidSocket?.cancel();
         backgroundAt = Date.now();
       }
     });
 
-    return () => sub.remove();
+    return () => { androidSocket?.dispose(); sub.remove(); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

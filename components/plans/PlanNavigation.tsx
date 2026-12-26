@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Image, Pressable, StyleSheet, Text, TextInput, View, type ViewToken } from 'react-native';
+import { FlatList, Image, Platform, Pressable, StyleSheet, Text, TextInput, View, type ViewToken } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { C } from '@/constants/colors';
+import { useAuth } from '@/context/AuthContext';
+import { peekPickerPlan } from '@/lib/planCache';
 import type { SitePlan } from '@/constants/types';
 import { MediaImage } from '@/components/MediaImage';
 import PdfPlanViewer, { type PdfPlanViewerHandle } from '@/components/PdfPlanViewer';
@@ -48,10 +50,15 @@ const pdf = (p: SitePlan) => !!p.uri && !p.fileDeletedAt && (
 const identity = (p: SitePlan) => JSON.stringify([p.id, p.uri, p.revisionCode, p.revisionNumber]);
 const ignore = () => {};
 
-// A single read-only viewer for the visible rows. It reuses the app's private
-// media resolver and offline cache. Its small canvas never contains pins.
+const thumbnailVisibility = { minimumViewTime: 180, itemVisiblePercentThreshold: 5 };
+
+// A native picker never authorizes or downloads a PDF. Render thumbnails
+// only from a file in this user's private plan store. Selection still opens
+// the real plan in its regular viewer, with all the usual access checks.
 function ThumbnailJob({ plan, done }: { plan: SitePlan; done: (key: string, value: string | null) => void }) {
   const ref = useRef<PdfPlanViewerHandle>(null);
+  const owner = useAuth().user?.id;
+  const [local, setLocal] = useState<string>();
   const started = useRef(false);
   const key = identity(plan);
   const alive = useRef(false);
@@ -61,22 +68,36 @@ function ThumbnailJob({ plan, done }: { plan: SitePlan; done: (key: string, valu
       alive.current = false;
       done(key, null);
     }, 12000);
+    if (Platform.OS !== 'web') {
+      void peekPickerPlan(plan.uri!, owner).then(uri => {
+        if (!alive.current) return;
+        if (uri) setLocal(uri);
+        else done(key, null);
+      });
+    }
     return () => { alive.current = false; clearTimeout(timeout); };
-  }, [key, done]);
+  }, [key, done, plan.uri, owner]);
   async function ready() {
     if (started.current || !alive.current) return;
     started.current = true;
     const data = await ref.current?.captureImageDataUrl().catch(() => null);
     if (alive.current) done(key, data && data.length < 300000 ? data : null);
   }
+  const source = Platform.OS === 'web' ? plan.uri : local;
+  if (!source) return null;
   return <View pointerEvents="none" style={s.hidden} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-    <PdfPlanViewer ref={ref} planId={'thumb:' + plan.id} planUri={plan.uri!} onReady={ready}
+    <PdfPlanViewer ref={ref} planId={'thumb:' + plan.id} planUri={source} onReady={ready}
       reserves={[]} pinNumberMap={new Map()} canCreate={false} canMovePins={false} canAnnotate={false}
       onPlanTap={ignore} onAnnotationsChange={ignore} onReserveSelect={ignore} />
   </View>;
 }
 
-export function PlanPicker({ copy, plans, all, scopeTitle, currentId, counts, choose, short }: {
+export function PlanPicker(props: React.ComponentProps<typeof ScopedPlanPicker>) {
+  const account = useAuth().user?.id;
+  return <ScopedPlanPicker key={account || 'signed-out'} {...props} />;
+}
+
+function ScopedPlanPicker({ copy, plans, all, scopeTitle, currentId, counts, choose, short }: {
   copy: Copy; plans: SitePlan[]; all: SitePlan[]; scopeTitle?: string; currentId: string | null;
   counts: Map<string, number>; choose(plan: SitePlan, site: boolean): void; short: boolean;
 }) {
@@ -123,7 +144,7 @@ export function PlanPicker({ copy, plans, all, scopeTitle, currentId, counts, ch
     </View>
     <FlatList ref={list} data={results} keyExtractor={plan => plan.id} style={s.list}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" initialNumToRender={6}
-      onViewableItemsChanged={viewable} windowSize={3} extraData={previews}
+      onViewableItemsChanged={viewable} viewabilityConfig={thumbnailVisibility} windowSize={3} extraData={previews}
       ListEmptyComponent={<Text style={s.detail}>{copy.empty}</Text>}
       renderItem={({ item: plan }) => {
         const selected = plan.id === currentId;
@@ -136,7 +157,8 @@ export function PlanPicker({ copy, plans, all, scopeTitle, currentId, counts, ch
           style={({ pressed }) => [s.item, selected && s.active, pressed && s.pressed, short && s.tight]}>
           <View style={s.preview}>
             {preview ? <Image source={{ uri: preview }} style={s.image} resizeMode="contain" /> :
-              plan.uri && !plan.fileDeletedAt && !pdf(plan) && plan.fileType !== 'dxf'
+              plan.uri && !plan.fileDeletedAt && !pdf(plan) && plan.fileType !== 'dxf' &&
+                (Platform.OS === 'web' || plan.fileType === 'image' || /\.(?:png|jpe?g|webp|gif|bmp)(?:$|[?#])/i.test(plan.uri))
               ? <MediaImage key={identity(plan)} source={{ uri: plan.uri }} style={s.image} resizeMode="contain" />
               : <Ionicons name={pdf(plan) ? 'document-outline' : 'map-outline'} size={21} color={C.textSub} />}
           </View>

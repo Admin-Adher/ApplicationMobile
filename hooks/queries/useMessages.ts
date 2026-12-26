@@ -1,8 +1,9 @@
+import { wakeMessages, messageSubscription } from '@/lib/androidWakeReceipt';
 import * as Crypto from 'expo-crypto';
 import { projectMessageReactions } from '@/lib/messageReactions';
 import { showAlert } from '@/lib/appAlert';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, AppStateStatus } from 'react-native';
+import { AppState, AppStateStatus, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
@@ -98,6 +99,10 @@ export function useMessages() {
   // Bug 4: callback ref for AppContext to receive incoming messages without duplicate realtime subscription
   const incomingMessageHandlerRef = useRef<((msg: Message, raw: any) => void) | null>(null);
 
+  // A socket restart is not a new account. On Android keep the live list
+  // (including offline work) instead of clearing it and rereading a possibly
+  // older 2,500-message disk snapshot while the same account reconnects.
+  const hydrateSequence = Platform.OS === 'android' ? 0 : reconnectSeq;
   useEffect(() => {
     if (!user) return;
     // Clear stale messages from previous account immediately
@@ -106,8 +111,9 @@ export function useMessages() {
     if (user.role === 'magasinier') return;
     // Bug 6: namespace cache by userId so different accounts don't share cached messages
     const cacheKey = isSupabaseConfigured ? MESSAGES_CACHE_PREFIX + user.id : MOCK_MESSAGES_KEY;
+    let live = true;
     AsyncStorage.getItem(cacheKey).then(raw => {
-      if (raw) {
+      if (live && raw) {
         try {
           const cached: Message[] = JSON.parse(raw);
           // Bug 3 (already fixed): recalculate isMe based on current user
@@ -125,13 +131,12 @@ export function useMessages() {
         } catch {}
       }
     }).catch(() => {});
-    if (!isSupabaseConfigured) return;
-    loadedChannelIdsRef.current.clear();
-    loadRecentMessages();
-  }, [user?.id, user?.role, reconnectSeq]);
+    if (isSupabaseConfigured) loadRecentMessages();
+    return () => { live = false; };
+  }, [user?.id, user?.role, hydrateSequence]);
 
   async function loadRecentMessages() {
-    if (!isSupabaseConfigured || user?.role === 'magasinier') return;
+    if (!isSupabaseConfigured || !user || user.role === 'magasinier') return;
     // Guard: don't hit Supabase with an expired JWT — it returns [] under RLS
     // and would clear all cached messages. Also avoids a pointless round-trip.
     if (!(await isSupabaseSessionValid())) return;
@@ -144,6 +149,7 @@ export function useMessages() {
         .limit(300);
       const orgId = orgIdRef.current;
       if (orgId) query = query.eq('organization_id', orgId);
+      const confirm = wakeMessages(user);
       const { data, error } = await query;
       if (error) {
         console.warn('[useMessages] loadRecentMessages error:', error.code, error.message);
@@ -177,6 +183,7 @@ export function useMessages() {
       } else {
         console.warn('[useMessages] loadRecentMessages returned empty. data:', data);
       }
+      if (Array.isArray(data)) confirm?.();
     } catch (err) {
       console.warn('[useMessages] loadRecentMessages exception:', err);
     }
@@ -202,6 +209,7 @@ export function useMessages() {
     if (!isSupabaseConfigured || !user || user.role === 'magasinier') return;
 
     const channelName = `messages-realtime-v2-${user.id}`;
+    const watched = messageSubscription(user);
     const globalSub = supabase
       .channel(channelName)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload: any) => {
@@ -242,6 +250,7 @@ export function useMessages() {
         setMessages(prev => prev.filter(m => m.id !== payload.old.id));
       })
       .subscribe((status: string) => {
+        watched.status(status);
         const isNowConnected = status === 'SUBSCRIBED';
         setRealtimeConnected(isNowConnected);
         // Reconnexion : recharger les messages manqués pendant la déconnexion
@@ -254,7 +263,7 @@ export function useMessages() {
         }
       });
 
-    return () => { supabase.removeChannel(globalSub); };
+    return () => { watched.close(); supabase.removeChannel(globalSub); };
   }, [user?.id, user?.role, reconnectSeq]);
 
   const addMessage = useCallback((
@@ -538,6 +547,10 @@ export function useMessages() {
         if (sleptMs <= 5000) return;
         if (sleptMs > 5000 && Date.now() - lastReconnectAt > 2000) {
           lastReconnectAt = Date.now();
+          if (Platform.OS === 'android') {
+            loadedChannelIdsRef.current.clear();
+            loadRecentMessagesRef.current();
+          }
           setReconnectSeq(seq => seq + 1);
         }
       } else if (nextState === 'background' || nextState === 'inactive') {
