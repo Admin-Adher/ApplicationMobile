@@ -22,7 +22,7 @@ export function publishWhenCurrent<T>(
 }
 
 /** Limit database pressure; newly opened modules take the next free slot. */
-export function createWorkspaceReadQueue(priority: (table: string) => number, concurrency = 4, plansReady = false) {
+export function createWorkspaceReadQueue(priority: (table: string) => number, concurrency = 4, plansReady = false, liveSync = false) {
   let running = 0;
   let slowUntil = 0;
   let essential = 0;
@@ -41,7 +41,10 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
       clearTimeout(handoff);
       handoff = undefined;
     }
-    while (running < (refreshingPlans ? 1 : concurrency) && pending.length) {
+    // V2 keeps one real list transfer moving alongside the foreground
+    // drawing. Existing transfers finish normally before dispatching more.
+    const reading = liveSync && Boolean(pendingForegroundRead());
+    while (running < (refreshingPlans || reading ? 1 : concurrency) && pending.length) {
       // A vacant slot is not spare capacity while opening Plans. Preserve
       // all four slots for its dependencies, including the full reserve
       // pagination. Let the mounted viewer request its media before filling
@@ -53,7 +56,7 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
         // time out and retry together. Leave capacity for the PDF and pins
         // while the Plans tab is active. Navigation re-evaluates priorities.
         if (running && priority('site_plans') >= 10 && Date.now() < slowUntil) return;
-        const idle = pendingForegroundRead();
+        const idle = liveSync ? undefined : pendingForegroundRead();
         if (idle) {
           if (waiting !== idle) {
             waiting = idle;

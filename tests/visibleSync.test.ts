@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { it } from 'vitest';
-import { createVisibleSync, visibleLocalRows } from '../lib/visibleSync';
+import { createVisibleSync, isVisibleReadDenied, mergeVisiblePlans, visibleLocalRows } from '../lib/visibleSync';
 import { createListPool, queuedListGets, listKind } from '../lib/mobileListReads';
 import { refetchOnAndroidFocus } from '../lib/startupQueries';
 
@@ -181,4 +181,66 @@ it('never joins an already sent GET, even with an identical URL and headers',asy
   release();
   assert.equal(await (await first).text(),'1');
   assert.equal(await (await next).text(),'2');
+});
+
+it('keeps unsent plan revisions without restoring an inaccessible parent or its old file',()=>{
+  const existing={id:'a',uri:'old',isLatestRevision:false};
+  const child={id:'b',uri:'local',isLatestRevision:true};
+  const fresh={id:'a',uri:'current',isLatestRevision:true};
+  const queue=[{table:'site_plans',op:'rpc' as const,rpc:{
+    fn:'create_site_plan_revision_with_reserve_migration',
+    args:{p_parent_plan_id:'a',p_new_plan:{id:'b'}},
+  }}];
+  const local=[existing,child];
+  assert.deepEqual(mergeVisiblePlans([fresh],local,queue),[{...fresh,isLatestRevision:false},child]);
+  assert.deepEqual(mergeVisiblePlans([],local,queue),[child]);
+  assert.deepEqual(mergeVisiblePlans([fresh],local,[{...queue[0],terminal:true}]),[fresh]);
+  assert.deepEqual(mergeVisiblePlans([fresh],local,[]),[fresh]);
+  assert.equal(fresh.isLatestRevision,true);
+  assert.equal(queue.length,1);
+});
+
+it('masks server rows after refusal, keeps local creates and drops revision hints until reauthorized',async()=>{
+  for (const kind of ['site_plans','reserves'] as const) {
+    const sync=createVisibleSync(kind);
+    const local=[{id:'server'},{id:'draft'},{id:'edited'}];
+    const queue=[
+      {table:kind,op:'insert' as const,data:{id:'draft'}},
+      {table:kind,op:'update' as const,filter:{column:'id',value:'edited'}},
+    ];
+    await sync.read(owner,signal,active,async()=>result([row('server','1')],kind),failed);
+    await assert.rejects(sync.read(owner,signal,active,async()=>({data:null,error:{code:'PGRST003'}}),failed));
+    assert.deepEqual(sync.local(owner.id,local,queue),local);
+    await assert.rejects(sync.read(owner,signal,active,async()=>({data:null,error:{code:'42501'}}),failed),isVisibleReadDenied);
+    assert.deepEqual(sync.local(owner.id,local,queue),[{id:'draft'}]);
+    sync.reset();
+    await assert.rejects(sync.read(owner,signal,active,async()=>{throw Error('offline');},failed));
+    assert.deepEqual(sync.local(owner.id,local,queue),[{id:'draft'}]);
+    await sync.read(owner,signal,active,async p=>{
+      assert.deepEqual(Object.keys(p.p_known),[]);
+      return result([row('server','2')],kind);
+    },failed);
+    assert.deepEqual(sync.local(owner.id,local,queue),local);
+    await assert.rejects(sync.read(owner,signal,active,async()=>({
+      data:{...result([],kind).data,org:'wrong'},
+    }),failed),isVisibleReadDenied);
+    assert.deepEqual(sync.local(owner.id,local,queue),[{id:'draft'}]);
+    assert.equal(queue.length,2);
+  }
+  assert.equal(isVisibleReadDenied({status:403}),true);
+  assert.equal(isVisibleReadDenied({status:503}),false);
+  assert.equal(isVisibleReadDenied({code:'PGRST202'}),false);
+  assert.equal(isVisibleReadDenied(new Error('Network request failed')),false);
+});
+
+it('ignores a late refusal after a newer read already restored access',async()=>{
+  const sync=createVisibleSync('reserves');
+  let reject!: (reason: unknown) => void;
+  const late=sync.read(owner,signal,active,()=>new Promise((_,fail)=>{reject=fail;}),failed);
+  const current=await sync.read(owner,signal,active,async()=>result([row('ok','2')]),failed);
+  reject({code:'42501'});
+  await assert.rejects(late,{name:'AbortError'});
+  assert.deepEqual(sync.local(owner.id,current,[]),current);
+  await assert.rejects(sync.read(owner,signal,active,async()=>({data:null}),failed),/Empty list response/);
+  assert.deepEqual(sync.local(owner.id,current,[]),current);
 });

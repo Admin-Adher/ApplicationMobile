@@ -1,5 +1,5 @@
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
-import { createVisibleSync, visibleLocalRows } from '@/lib/visibleSync';
+import { createVisibleSync, isVisibleReadDenied, mergeVisiblePlans } from '@/lib/visibleSync';
 import { readReservePages } from '@/lib/reservePlanSync';
 import { wakeRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -100,6 +100,10 @@ export function useChantiers() {
       }
     });
     readCache<SitePlan>(SITE_PLANS_CACHE_KEY, userId).then(manualCached => {
+      if (nativeSyncV2) {
+        if (planOwner.current?.id !== userId) return;
+        manualCached = planRows.local(userId, manualCached, queueRef.current);
+      }
       if (!manualCached?.length) return;
       const rqCurrent = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans());
       if (!rqCurrent?.length) {
@@ -158,6 +162,7 @@ export function useChantiers() {
       let cached = await readCache<SitePlan>(SITE_PLANS_CACHE_KEY, userId);
       const rqCached = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans());
       if (!cached && rqCached?.length) cached = rqCached;
+      if (nativeSyncV2) cached = planRows.local(userId, cached, queueRef.current);
       if (!isSupabaseConfigured) return cached ?? [];
       if (!(await isSupabaseSessionValid())) return cached ?? [];
       if (!queueLoaded || signal.aborted) return cached ?? [];
@@ -180,15 +185,23 @@ export function useChantiers() {
         if (signal.aborted) return cached ?? [];
         if (error) throw error;
         const fresh = (data ?? []).map(toSitePlan).filter((plan: SitePlan) => !plan.deletedAt);
-        const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'site_plans');
-        if (nativeSyncV2) cached = visibleLocalRows<SitePlan>('site_plans', fresh, cached, queueRef.current);
-        const merged = mergeWithCache<SitePlan>(fresh, cached, pendingIds, { queueLoaded });
+        const merged = nativeSyncV2
+          ? mergeVisiblePlans<SitePlan>(fresh, cached, queueRef.current)
+          : mergeWithCache<SitePlan>(fresh, cached, pendingIdsForTable(queueRef.current ?? [], 'site_plans'), { queueLoaded });
         await writeCache(SITE_PLANS_CACHE_KEY, merged, userId);
         if (Array.isArray(data) && !queueRef.current?.length) confirm?.();
         return merged;
       } catch (err) {
         if (signal.aborted) return cached ?? [];
         if (nativeSyncV2 && (err as Error)?.name === 'AbortError') throw err;
+        if (nativeSyncV2 && isVisibleReadDenied(err)) {
+          if (!userId || user !== planOwner.current) return [];
+          planRows.deny(userId);
+          const live = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans());
+          const drafts = planRows.local(userId, live ?? cached, queueRef.current) ?? [];
+          await writeCache(SITE_PLANS_CACHE_KEY, drafts, userId);
+          return user === planOwner.current ? drafts : [];
+        }
         console.warn('[useChantiers/sitePlans] fetch failed, using cache', err);
         return cached ?? [];
       }

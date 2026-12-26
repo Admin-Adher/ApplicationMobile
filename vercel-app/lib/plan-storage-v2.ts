@@ -109,7 +109,7 @@ export async function readPreparedV2(client:SupabaseClient, stored:Row|undefined
   try {
     if (!canonical || asset.status==='legacy') {
       if (asset.provider!=='r2') return;
-      const current=await headR2Object(asset.object_key);
+      const current=await headR2Object(asset.object_key,controller.signal);
       if (!current.ok || !current.etag) return;
       if (current.etag!==stored.etag) {
         await client.rpc('server_requeue_plan_preparation',{

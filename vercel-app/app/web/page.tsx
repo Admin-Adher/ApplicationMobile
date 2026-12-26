@@ -28,6 +28,9 @@ import {
   type WebTranslator,
 } from '@/lib/i18n';
 import { createAuthScopedLoadGuard } from '@/lib/auth-load-guard';
+import { createWorkspaceVisibleSync, lostVisibleRows } from '@/lib/workspace-visible-sync';
+import { isVisibleReadDenied } from '../../../lib/visibleSync';
+const planReaderV2 = process.env.NEXT_PUBLIC_PLAN_READER_V2 === '1';
 import { publishWhenCurrent, createWorkspaceReadQueue, workspaceTablesForTab, sameWorkspaceAuthority } from '@/lib/progressive-workspace-load';
 import { readWorkspacePages, workspaceReadDeadline } from '@/lib/workspace-pages';
 import { boundedRead, readSupabase } from '@/lib/bounded-read';
@@ -2846,13 +2849,14 @@ async function fetchScopedTable<T = any>(
     limit?: number;
     scoped?: boolean;
     orgId?: string | null;
-    onError?: (table: string, message: string) => void;
+    onError?: (table: string, message: string, error?: unknown) => void;
+    readList?: (full: () => Promise<T[]>) => Promise<T[]>;
     signal?: AbortSignal;
     onProgress?: () => void;
   } = {},
 ): Promise<T[]> {
   try {
-    return await readWorkspacePages<any>(table, (signal, from, to) => {
+    const full = () => readWorkspacePages<any>(table, (signal, from, to) => {
       let query = supabaseBrowser.from(table).select('*');
       if (options.scoped !== false) {
         if (profile.role === 'super_admin') {
@@ -2871,9 +2875,10 @@ async function fetchScopedTable<T = any>(
       query = query.range(from, to);
       return query.abortSignal(signal);
     }, options);
+    return await (options.readList ? options.readList(full) : full());
   } catch (error: any) {
     console.warn(`[web] ${table}`, error);
-    options.onError?.(table, error?.message ?? String(error));
+    options.onError?.(table, error?.message ?? String(error), error);
     return [];
   }
 }
@@ -2996,6 +3001,8 @@ export default function BuildTrackWebPage() {
 
 function BuildTrackWebWorkspace() {
   const [authLoadGuard] = useState(createAuthScopedLoadGuard);
+  const [visibleLists] = useState(() => createWorkspaceVisibleSync(planReaderV2, (params, signal) =>
+    supabaseBrowser.rpc('mobile_sync_visible_v2', params).abortSignal(signal)));
   const authenticatedWorkspace = useAuthenticatedWorkspaceSession({
     onAuthenticatedUserChange: authLoadGuard.setAuthenticatedUser,
   });
@@ -3296,6 +3303,7 @@ function BuildTrackWebWorkspace() {
     const previousUserId = workspaceUserIdRef.current;
     if (previousUserId === nextUserId) return;
     workspaceUserIdRef.current = nextUserId;
+    visibleLists.reset();
     resetPrivateMedia();
     setLoadedTables([]); setFailedLoadTables([]);
 
@@ -3478,6 +3486,12 @@ function BuildTrackWebWorkspace() {
         setError(loadT('sync.partialLoad', { tables: failedTableList(loadT, failedTables) }));
       }
     };
+    let invalidated = false;
+    function invalidateOfflineSnapshot() {
+      if (!planReaderV2 || invalidated || !loadLease.isCurrent()) return;
+      invalidated = true;
+      void visibleLists.store(() => clearWorkspaceSnapshot(user.id)).catch(() => undefined);
+    }
     function saveOfflineSnapshot(loadedProfile: Profile, workspace: Partial<WebState>) {
       if (failedTables.length || !loadedProfile.organization_id || loadedProfile.role === 'super_admin') return;
       // Never store administrative directories, deleted records, or remote media responses.
@@ -3485,14 +3499,14 @@ function BuildTrackWebWorkspace() {
         incidents, oprs, timeEntries, journalEntries, checklists, inventoryProducts, inventoryMovements } = workspace;
       const snapshot = { profile: loadedProfile, workspace: { chantiers, reserves, sitePlans, companies, visites,
         messages, channels, lots, tasks, incidents, oprs, timeEntries, journalEntries, checklists, inventoryProducts, inventoryMovements } };
-      void writeWorkspaceSnapshot(user.id, snapshot).then(() => {
-        if (authUserIdRef.current !== user.id) return clearWorkspaceSnapshot(user.id);
+      void visibleLists.store(() => writeWorkspaceSnapshot(user.id, snapshot)).then(() => {
+        if (authUserIdRef.current !== user.id) return visibleLists.store(() => clearWorkspaceSnapshot(user.id));
         return warmOfflineWorkspace();
       }).catch(() => undefined);
     }
     try {
       if (!navigator.onLine) {
-        const entry = await readWorkspaceSnapshot<{ profile: Profile; workspace: Partial<WebState> }>(user.id).catch(() => null);
+        const entry = await visibleLists.store(() => readWorkspaceSnapshot<{ profile: Profile; workspace: Partial<WebState> }>(user.id)).catch(() => null);
         if (!loadLease.isCurrent()) return;
         if (!entry || entry.snapshot.profile.id !== user.id) {
           setError('Ouvrez ce chantier en ligne avant sa première utilisation hors connexion.');
@@ -3509,7 +3523,7 @@ function BuildTrackWebWorkspace() {
       // Only bootstrap from disk on first access. A live workspace is already
       // in memory. An authority change below will clear it and load fresh rows.
       const cachedWorkspace = workspaceSnapshotRef.current.profile?.id === user.id ? null
-        : boundedRead(() => readWorkspaceSnapshot<{ profile: Profile; workspace: Partial<WebState> }>(user.id), { timeoutMs: 500, retries: 0 }).catch(() => null);
+        : boundedRead(() => visibleLists.store(() => readWorkspaceSnapshot<{ profile: Profile; workspace: Partial<WebState> }>(user.id)), { timeoutMs: 500, retries: 0 }).catch(() => null);
       let profileRows = await readSupabase(signal => supabaseBrowser.rpc('get_profile_for_current_user').abortSignal(signal), { signal: loadLease.signal });
       let profileError: any = null;
       if (!loadLease.isCurrent()) return;
@@ -3525,7 +3539,12 @@ function BuildTrackWebWorkspace() {
         profileRows = refreshed;
       }
       const loadedProfile = ((Array.isArray(profileRows) ? profileRows[0] : null) ?? null) as Profile | null;
-      if (!loadedProfile) {
+      if (!loadedProfile || (planReaderV2 && loadedProfile.id !== user.id)) {
+        if (planReaderV2) {
+          visibleLists.reset();
+          invalidateOfflineSnapshot();
+          setData(EMPTY_DATA); setProfile(null);
+        }
         setError(t('login.missingProfile'));
         setFailedLoadTables(['profiles']);
         return;
@@ -3534,10 +3553,13 @@ function BuildTrackWebWorkspace() {
       // React may not have committed the restored table list when the queue starts.
       let readyTables = loadedTables;
       if (!sameWorkspaceAuthority(workspaceSnapshotRef.current.profile, loadedProfile)) {
+        visibleLists.reset();
         readyTables = [];
         setLoadedTables(readyTables); setData(EMPTY_DATA);
         const cached = await cachedWorkspace;
         if (!loadLease.isCurrent()) return;
+        if (workspaceSnapshotRef.current.profile?.id === user.id ||
+            (cached && !sameWorkspaceAuthority(cached.snapshot.profile, loadedProfile))) invalidateOfflineSnapshot();
         if (cached && sameWorkspaceAuthority(cached.snapshot.profile, loadedProfile)) {
           const available = Object.fromEntries(Object.entries(cached.snapshot.workspace).filter(([, rows]) => Array.isArray(rows)));
           setData({ ...EMPTY_DATA, ...available });
@@ -3609,7 +3631,7 @@ function BuildTrackWebWorkspace() {
 
       const plansReady = workspaceTablesForTab('plans').every(table => readyTables.includes(table));
       const queue = createWorkspaceReadQueue(table => workspaceTablesForTab(activeTabRef.current).includes(table) ? 10 :
-        ['chantiers', 'reserves', 'companies', 'site_plans'].includes(table) ? 5 : 0, 4, plansReady);
+        ['chantiers', 'reserves', 'companies', 'site_plans'].includes(table) ? 5 : 0, 4, plansReady, planReaderV2);
       readQueueRef.current = queue;
       // Storage usage is informational and must never hold the workspace open.
       void queue.run('storage_usage', () => readSupabase(signal => (supabaseBrowser as any).rpc('get_storage_usage_guardrail', {
@@ -3620,10 +3642,31 @@ function BuildTrackWebWorkspace() {
 
       const readTable = (table: string, key: keyof WebState, options: any = {}, enabled = true) => publishWhenCurrent(queue.run(table, async () => {
         let failed = false;
-        const reportError = (name: string) => { failed = true; onError(name); };
+        let denied = false;
+        const reportError = (name: string, _message?: string, error?: unknown) => {
+          failed = true;
+          onError(name);
+          if (!planReaderV2 || !loadLease.isCurrent() || !isVisibleReadDenied(error)) return;
+          if (table !== 'site_plans' && table !== 'reserves' && table !== 'companies') return;
+          denied = true;
+          // Do not retain earlier rows or restore a saved copy after a refusal.
+          invalidateOfflineSnapshot();
+          if (table === 'site_plans') {
+            setData(previous => ({ ...previous, sitePlans: [] }));
+            setSelectedPlanId(null);
+          } else if (table === 'reserves' || loadedProfile.role === 'sous_traitant') {
+            setData(previous => ({ ...previous, reserves: [], deletedReserves: [] }));
+            setSelectedReserveId(null);
+          }
+        };
         const rows = !enabled ? [] : table === 'profiles'
           ? await fetchOrgUsers(reportError, loadLease.signal)
-          : await fetchScopedTable(table, loadedProfile, { ...options, onError: reportError, signal: loadLease.signal, onProgress: deadline.progress });
+          : await fetchScopedTable(table, loadedProfile, {
+              ...options, onError: reportError, signal: loadLease.signal, onProgress: deadline.progress,
+              readList: (full: () => Promise<any[]>) =>
+                visibleLists.read(table, loadedProfile, user.id, loadLease, options, full, deadline.progress),
+            });
+        if (denied) return [];
         if (failed) {
           const previous = workspaceSnapshotRef.current;
           return sameWorkspaceAuthority(previous.profile, loadedProfile) ? previous.data[key] : [];
@@ -3634,7 +3677,10 @@ function BuildTrackWebWorkspace() {
         if (table === 'reserves' || failedTables.includes(table)) return;
         setData(previous => ({ ...previous, [key]: table === 'companies' ? companyRefreshGuard.merge(rows, companyReadRevision) : rows }));
         if (table === 'chantiers') setSelectedProjectId(previous => previous !== 'all' && rows.some((row: any) => row.id === previous) ? previous : rows[0]?.id ?? 'all');
-        if (table === 'site_plans') setSelectedPlanId(previous => previous && rows.some((row: any) => row.id === previous) ? previous : rows[0]?.id ?? null);
+        if (table === 'site_plans') {
+          if (planReaderV2 && lostVisibleRows(workspaceSnapshotRef.current.data.sitePlans, rows)) invalidateOfflineSnapshot();
+          setSelectedPlanId(previous => previous && rows.some((row: any) => row.id === previous) ? previous : rows[0]?.id ?? null);
+        }
       });
       const chantiersPromise = readTable('chantiers', 'chantiers', {"order":"created_at"}, true);
       const reservesPromise = readTable('reserves', 'reserves', {"order":"created_at"}, true);
@@ -3659,9 +3705,15 @@ function BuildTrackWebWorkspace() {
       const inventoryProductsPromise = readTable('inventory_products', 'inventoryProducts', {"order":"reference","ascending":true}, canViewInventory(loadedProfile));
       const inventoryMovementsPromise = readTable('inventory_movements', 'inventoryMovements', {"order":"created_at"}, canViewInventory(loadedProfile));
       void publishWhenCurrent(Promise.all([chantiersPromise, reservesPromise, companiesPromise]), loadLease, ([, reserves, companies]) => {
-        if (failedTables.includes('reserves') || failedTables.includes('companies')) return;
-        const visible = visibleReservesForProfile(reserves, loadedProfile, companies);
-        setData(previous => ({ ...previous, reserves: visible.filter((reserve: any) => !isReserveDeleted(reserve)), deletedReserves: visible.filter((reserve: any) => isReserveDeleted(reserve)) }));
+        if (failedTables.includes('reserves')) return;
+        if (failedTables.includes('companies') && !planReaderV2) return;
+        // A failed company lookup must not keep a revoked reserve visible.
+        // Never admit a subcontractor row without the current company check.
+        const scopedCompanies = failedTables.includes('companies') ? [] : companies;
+        const visible = visibleReservesForProfile(reserves, loadedProfile, scopedCompanies);
+        const active = visible.filter((reserve: any) => !isReserveDeleted(reserve));
+        if (planReaderV2 && lostVisibleRows(workspaceSnapshotRef.current.data.reserves, active)) invalidateOfflineSnapshot();
+        setData(previous => ({ ...previous, reserves: active, deletedReserves: visible.filter((reserve: any) => isReserveDeleted(reserve)) }));
         if (!failedTables.includes('reserves') && !failedTables.includes('companies')) setLoadedTables(previous => previous.includes('reserves') ? previous : [...previous, 'reserves']);
       });
 
@@ -3764,11 +3816,12 @@ function BuildTrackWebWorkspace() {
     } catch (err: any) {
       if (loadLease.isCurrent()) {
         setFailedLoadTables(previous => previous.length ? previous : ['profiles']);
-        if (offlineSnapshotAt && !isWebNetworkFailure(err)) {
+        if ((offlineSnapshotAt && !isWebNetworkFailure(err)) || (planReaderV2 && isVisibleReadDenied(err))) {
+          visibleLists.reset();
           setProfile(null);
           setData(EMPTY_DATA);
           setOfflineSnapshotAt(null);
-          void clearWorkspaceSnapshot(user.id).catch(() => undefined);
+          void visibleLists.store(() => clearWorkspaceSnapshot(user.id)).catch(() => undefined);
         }
         setError(err?.message ?? loadT('login.loadError'));
       }
@@ -3794,7 +3847,7 @@ function BuildTrackWebWorkspace() {
     previewCacheOwnerRef.current = null;
     await stopBrowserPush().catch(() => undefined);
     await authenticatedWorkspace.signOut();
-    if (ownerId) await Promise.allSettled([clearPlanPreviewsForUser(ownerId), clearWorkspaceSnapshot(ownerId)]);
+    if (ownerId) await Promise.allSettled([clearPlanPreviewsForUser(ownerId), visibleLists.store(() => clearWorkspaceSnapshot(ownerId))]);
   }
 
   async function patchReserveWeb(reserve: any, patch: Record<string, any>, expected: Record<string, any> = {}) {

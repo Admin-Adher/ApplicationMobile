@@ -1,5 +1,5 @@
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
-import { createVisibleSync, visibleLocalRows } from '@/lib/visibleSync';
+import { createVisibleSync, isVisibleReadDenied, visibleLocalRows } from '@/lib/visibleSync';
 import { wakeRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
@@ -339,6 +339,7 @@ export function useReserves() {
       // where server-deleted rows re-appear on every restart.
       const rqCached = queryClient.getQueryData<Reserve[]>(queryKeys.reserves());
       if (!cached && rqCached?.length) cached = rqCached;
+      if (nativeSyncV2) cached = serverRows.local(userId, cached, queueRef.current);
 
       // No backend (mock mode)
       if (!isSupabaseConfigured) {
@@ -416,6 +417,15 @@ export function useReserves() {
       } catch (err) {
         if (nativeSyncV2 && (err as Error)?.name === 'AbortError' && !signal.aborted) throw err;
         if (signal.aborted) return cached ?? [];
+        if (nativeSyncV2 && isVisibleReadDenied(err)) {
+          if (!userId || user !== previewOwner.current) return [];
+          serverRows.deny(userId);
+          const live = queryClient.getQueryData<Reserve[]>(queryKeys.reserves());
+          const drafts = serverRows.local(userId, live ?? cached, queueRef.current) ?? [];
+          await writeCache(RESERVES_CACHE_KEY, drafts, userId);
+          scheduleServerRetry();
+          return user === previewOwner.current ? drafts : [];
+        }
         // If fetch fails (offline), fall back to cache.
         console.warn(`[useReserves] fetch failed, using cache`, err);
         scheduleServerRetry();
