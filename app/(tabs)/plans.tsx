@@ -4241,7 +4241,10 @@ const PlansContent = React.memo(function PlansContent({
               <PlanPicker key={JSON.stringify([activeChantierId, user?.id])} copy={copy} plans={filteredPlans}
                 all={orderedPlans} currentId={currentPlanId} counts={reserveCountByPlanId}
                 scopeTitle={selectedLevel !== 'all' ? copy.level : selectedBuilding !== 'all' ? copy.building : undefined}
-                choose={selectFromAllPlans} short={compact} />
+                choose={selectFromAllPlans} short={compact}
+                reader={selection && activeChantierId && !placementReserveId && !annotating && !importing
+                  ? { projectId: activeChantierId, lang: effectiveLanguage, leave: () => setPickerOpen(false) }
+                  : undefined} />
             ) : (
               <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 8 }}>
                 <Text style={styles.planTitle}>{currentPlan?.name}</Text>

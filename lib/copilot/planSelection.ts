@@ -16,8 +16,14 @@ type Flight = {
   claimed: boolean;
 };
 
-function identity(plan: SitePlan) {
+export function pickerReaderKey(plan: SitePlan) {
   return JSON.stringify([plan.chantierId, plan.id, plan.uri, plan.uploadedAt, plan.revisionCode, plan.revisionNumber]);
+}
+
+export function mayReadFromPicker(p: SitePlan | null | undefined, projectId: string): p is SitePlan {
+  return !!p?.id && p.chantierId === projectId && p.fileType === 'pdf'
+    && !!p.uri && /^(btmedia:\/\/|https:\/\/)/i.test(p.uri)
+    && !p.deletedAt && !p.fileDeletedAt && !p.replacedByPlanId && p.isLatestRevision !== false;
 }
 
 function sameHeaders(sent: Headers, actual?: HeadersInit) {
@@ -43,13 +49,11 @@ export function planSelection(
     f?.controller.abort();
   }
   function allowed(p: SitePlan | null | undefined): p is SitePlan {
-    return !!p?.id && p.chantierId === projectId && p.fileType === 'pdf'
-      && !!p.uri && /^(btmedia:\/\/|https:\/\/)/i.test(p.uri)
-      && !p.deletedAt && !p.fileDeletedAt && !p.replacedByPlanId && p.isLatestRevision !== false
+    return mayReadFromPicker(p, projectId)
       && currentOwner() === owner && /^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(origin);
   }
   function retain(plan?: SitePlan | null) {
-    if (active && (!allowed(plan) || active.identity !== identity(plan))) cancel();
+    if (active && (!allowed(plan) || active.identity !== pickerReaderKey(plan))) cancel();
   }
   function select(plan?: SitePlan) {
     retain(plan);
@@ -59,7 +63,7 @@ export function planSelection(
     const release = startPlanRead();
     const body = JSON.stringify({ projectId, task: 'plan', planId: plan.id, lang });
     const f: Flight = {
-      identity: identity(plan), ref: plan.uri, body, controller, claimed: false,
+      identity: pickerReaderKey(plan), ref: plan.uri, body, controller, claimed: false,
       promise: authorize(signal).then(async headers => {
         if (signal.aborted || currentOwner() !== owner) throw Error('NETWORK');
         f.headers = { ...headers, 'Content-Type': 'application/json',

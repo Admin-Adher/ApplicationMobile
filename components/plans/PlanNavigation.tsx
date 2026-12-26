@@ -1,11 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Image, Platform, Pressable, StyleSheet, Text, TextInput, View, type ViewToken } from 'react-native';
+import { AppState, FlatList, Image, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View, type ViewToken } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { C } from '@/constants/colors';
 import { useAuth } from '@/context/AuthContext';
 import { peekPickerPlan } from '@/lib/planCache';
 import type { SitePlan } from '@/constants/types';
 import { MediaImage } from '@/components/MediaImage';
+import { PickerPlanSheet } from '../copilot/MobileCopilot';
+import { mobileCopy } from '../copilot/mobileCopy';
+import { selectedPlanReader } from '../../lib/copilot/mobileService';
+import type { Lang } from '../../lib/copilot/contracts';
+import { mayReadFromPicker, pickerReaderKey } from '../../lib/copilot/planSelection';
 import PdfPlanViewer, { type PdfPlanViewerHandle } from '@/components/PdfPlanViewer';
 import { matchesPlan, planTabName, type planCopy, type planPosition } from './planControls';
 
@@ -93,14 +98,35 @@ function ThumbnailJob({ plan, done }: { plan: SitePlan; done: (key: string, valu
 }
 
 export function PlanPicker(props: React.ComponentProps<typeof ScopedPlanPicker>) {
-  const account = useAuth().user?.id;
-  return <ScopedPlanPicker key={account || 'signed-out'} {...props} />;
+  const { user } = useAuth();
+  return <ScopedPlanPicker key={JSON.stringify([user?.id, user?.organizationId, user?.role, props.reader?.projectId, props.reader?.lang])} {...props} />;
 }
 
-function ScopedPlanPicker({ copy, plans, all, scopeTitle, currentId, counts, choose, short }: {
+function ScopedPlanPicker({ copy, plans, all, scopeTitle, currentId, counts, choose, short, reader }: {
   copy: Copy; plans: SitePlan[]; all: SitePlan[]; scopeTitle?: string; currentId: string | null;
   counts: Map<string, number>; choose(plan: SitePlan, site: boolean): void; short: boolean;
+  reader?: { projectId: string; lang: Lang; leave(): void };
 }) {
+  const owner = useAuth().user?.id;
+  const project = reader?.projectId, lang = reader?.lang;
+  const selection = useMemo(() => owner && project && lang
+    ? selectedPlanReader(owner, project, lang) : undefined, [owner, project, lang]);
+  const [picked, setPicked] = useState<string>();
+  const chosen = picked && project ? all.find(p => mayReadFromPicker(p, project) && pickerReaderKey(p) === picked) : undefined;
+  const title = useMemo(() => lang && mobileCopy(lang).titles.plan, [lang]);
+  const close = useCallback(() => { selection?.cancel(); setPicked(undefined); }, [selection]);
+  useEffect(() => {
+    if (!selection) return;
+    const sub = AppState.addEventListener('change', state => { if (state !== 'active') selection.cancel(); });
+    return () => { sub.remove(); selection.cancel(); };
+  }, [selection]);
+  useEffect(() => { if (picked && !chosen) close(); }, [picked, chosen, close]);
+  function read(plan: SitePlan) {
+    if (picked || !selection || !project || !mayReadFromPicker(plan, project) || AppState.currentState !== 'active') return;
+    Keyboard.dismiss();
+    selection.select(plan);
+    setPicked(pickerReaderKey(plan));
+  }
   const [wholeSite, setWholeSite] = useState(false);
   const [query, setQuery] = useState('');
   const [previews, setPreviews] = useState(() => new Map<string, string | null>());
@@ -151,7 +177,10 @@ function ScopedPlanPicker({ copy, plans, all, scopeTitle, currentId, counts, cho
         const count = counts.get(plan.id) ?? 0;
         const preview = previews.get(identity(plan));
         const subtitle = [plan.building, plan.level, plan.revisionCode].filter(Boolean).join(' · ');
-        return <Pressable accessibilityRole="button" accessibilityState={{ selected }}
+        const direct = selection && title && project && mayReadFromPicker(plan, project);
+        const label = [plan.name, subtitle].filter(Boolean).join(', ');
+        return <View style={s.row}>
+          <Pressable accessibilityRole="button" accessibilityState={{ selected }}
           accessibilityLabel={[plan.name, subtitle, copy.open(count)].filter(Boolean).join(', ')}
           onPress={() => choose(plan, wholeSite)}
           style={({ pressed }) => [s.item, selected && s.active, pressed && s.pressed, short && s.tight]}>
@@ -168,9 +197,17 @@ function ScopedPlanPicker({ copy, plans, all, scopeTitle, currentId, counts, cho
             <Text style={s.count} numberOfLines={2}>{copy.open(count)}</Text>
           </View>
           {selected && <Ionicons name="checkmark-circle" size={20} color={C.primary} />}
-        </Pressable>;
+          </Pressable>
+          {direct && <Pressable accessibilityRole="button" accessibilityLabel={[title, label].join(' · ')}
+            onPress={() => read(plan)} style={({ pressed }) => [s.reader, pressed && s.pressed]}>
+            <Ionicons name="book-outline" size={18} color={C.primary} />
+            <Text style={s.readText} maxFontSizeMultiplier={1.3}>{lang === 'es' ? 'Leer' : lang === 'en' ? 'Read' : 'Lire'}</Text>
+          </Pressable>}
+        </View>;
       }} />
-    {!!job && <ThumbnailJob key={identity(job)} plan={job} done={save} />}
+    {!chosen && !!job && <ThumbnailJob key={identity(job)} plan={job} done={save} />}
+    {chosen && reader && selection && <PickerPlanSheet projectId={reader.projectId} targetId={chosen.id}
+      name={chosen.name} selection={selection} close={close} leave={reader.leave} />}
   </>;
 }
 
@@ -195,7 +232,11 @@ const s = StyleSheet.create({
   search: { backgroundColor: C.surface2, paddingHorizontal: 10, borderRadius: 10, gap: 8,
     flexDirection: 'row', alignItems: 'center' },
   input: { flex: 1, minWidth: 0, minHeight: 48, fontSize: 14, color: C.text },
-  item: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 9, borderRadius: 12,
+  row: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  reader: { minWidth: 48, minHeight: 52, borderRadius: 12, padding: 5, justifyContent: 'center',
+    alignItems: 'center', gap: 2, backgroundColor: C.primaryBg },
+  readText: { fontSize: 11, color: C.primary, fontFamily: 'Inter_600SemiBold' },
+  item: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10, padding: 9, borderRadius: 12,
     borderWidth: 1, borderColor: 'transparent', marginBottom: 3, minHeight: 70 },
   tight: { paddingVertical: 4, minHeight: 58 },
   itemTitle: { fontSize: 14, fontFamily: 'Inter_600SemiBold', color: C.text },

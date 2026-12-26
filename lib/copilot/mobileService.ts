@@ -1,4 +1,4 @@
-import { decodePlanResponse, planMediaType } from './plan-wire';
+import { canReadPlanBinary, decodePlanResponse, PlanBinaryUnavailable, planMediaType } from './plan-wire';
 import { planSelection } from './planSelection';
 import { startPlanRead } from '../planReadPriority';
 import { recentPages, usableRaster } from './plan-page-cache';
@@ -33,10 +33,12 @@ class InterruptedRead extends Error {}
 // Gateways can return HTML or an empty body even for authentication failures.
 // Classify these by status before decoding JSON. Only a transport failure
 // should suggest a lost connection, and never expose the response body.
-export async function fetchCopilotJson(url: string, init: RequestInit) {
-  if (process.env.EXPO_PUBLIC_PLAN_READER_V2 === '1' && url.endsWith('/api/copilot/file') &&
-      (init.headers as Record<string, string> | undefined)?.['X-BuildTrack-Prepared'] === '1') {
-    init = { ...init, headers: { ...init.headers as Record<string, string>, Accept: planMediaType } };
+export async function fetchCopilotJson(url: string, init: RequestInit, jsonOnly = false) {
+  const prepared = process.env.EXPO_PUBLIC_PLAN_READER_V2 === '1' && url.endsWith('/api/copilot/file') &&
+    (init.headers as Record<string, string> | undefined)?.['X-BuildTrack-Prepared'] === '1';
+  const binary = prepared && !jsonOnly && canReadPlanBinary();
+  if (prepared) {
+    init = { ...init, headers: { ...init.headers as Record<string, string>, Accept: binary ? planMediaType : 'application/json' } };
   }
   const response = await fetch(url, init).catch(() => { throw new InterruptedRead('NETWORK'); });
   switch (response.status) {
@@ -47,6 +49,7 @@ export async function fetchCopilotJson(url: string, init: RequestInit) {
     case 413: throw new Error('TOO_LARGE');
   }
   const data = await decodePlanResponse(response).catch((reason: unknown) => {
+    if (binary && response.ok && reason instanceof PlanBinaryUnavailable) throw reason;
     if (response.ok && reason instanceof TypeError) throw new InterruptedRead('NETWORK');
     return null;
   });
@@ -81,7 +84,11 @@ export async function fetchPreparedSheet(url: string, init: RequestInit, viewing
       const read = () => fetchCopilotJson(url, { ...init, signal });
       try { return await read(); }
       catch (reason) {
-        if (!(reason instanceof InterruptedRead) || signal.aborted || Date.now()-started >= 6000) throw reason;
+        if (signal.aborted || Date.now()-started >= 6000) throw reason;
+        // A bridge can advertise arrayBuffer but lack a usable native reader.
+        // Consume our only retry here, retaining the exact scope and signal.
+        if (reason instanceof PlanBinaryUnavailable) return fetchCopilotJson(url, { ...init, signal }, true);
+        if (!(reason instanceof InterruptedRead)) throw reason;
         // A brief transport interruption gets one retry, never in parallel.
         await new Promise<void>(resolve => {
           const done = () => {

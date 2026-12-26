@@ -37,6 +37,7 @@ type Props = {
   contextLabel?: string;
   iconOnly?: boolean;
   planTool?: boolean;
+  pickerExit?: () => void;
   selection?: PlanSelection;
   viewerRef?: React.RefObject<PdfPlanViewerHandle | null>;
   currentPage?: () => {image:string;planPins:PlanPin[]} | undefined;
@@ -107,6 +108,22 @@ type SheetProps = Props & {
   visible: boolean; close(): void; lang: Lang; owner: string;
 };
 
+// Keep the sheet outside virtualized rows. Opening it never mounts a second
+// full PDF viewer or borrows the canvas of the plan underneath the picker.
+export function PickerPlanSheet({ projectId, targetId, name, selection, close, leave }: {
+  projectId: string; targetId: string; name: string; selection: PlanSelection;
+  close: () => void; leave: () => void;
+}) {
+  const access = useSiteAccess(projectId);
+  const { effectiveLanguage: lang } = useLanguage();
+  if (!access || !available('plan', access.permissions.canCreate, true)) return null;
+  const { user } = access;
+  const snapshotKey = JSON.stringify([user.id, user.organizationId, projectId, targetId]);
+  return <ActionSheet key={JSON.stringify([snapshotKey, lang, user.role])} task="plan"
+    projectId={projectId} targetId={targetId} contextLabel={name} selection={selection}
+    owner={user.id} snapshotKey={snapshotKey} visible lang={lang} close={close} pickerExit={leave} />;
+}
+
 // Queue progress and other projects' activity do not affect the current page.
 // Keep access checks live in SiteAction and permissions live in the sheet.
 function ActionSheet(props: SheetProps) {
@@ -116,7 +133,7 @@ function ActionSheet(props: SheetProps) {
 }
 
 const SheetBody = React.memo(function SheetBody({
-  projectId, task, targetId, currentPage, viewerRef, selection, snapshotKey, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled, isOnline, lots,
+  projectId, task, targetId, currentPage, viewerRef, selection, snapshotKey, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled, isOnline, lots, pickerExit,
 }: SheetProps & { isOnline: boolean; lots?: ReturnType<typeof useApp>['lots'] }) {
   const { permissions } = useAuth();
   const keyboard = useSheetKeyboard(visible);
@@ -141,7 +158,7 @@ const SheetBody = React.memo(function SheetBody({
   const [denied, setDenied] = useState(false);
   const [catalogError, setCatalogError] = useState('');
   const [legacy, setLegacy] = useState(false);
-  const combined = task === 'plan' && !!targetId && !!currentPage && !legacy;
+  const combined = task === 'plan' && !!targetId && (!!currentPage || !!pickerExit) && !legacy;
   const pendingCatalog = useRef<AbortController | null>(null);
   const [tone, setTone] = useState<Tone>('warm');
   const [forms, setForms] = useState<Partial<Record<Tone, Form>>>({});
@@ -285,6 +302,7 @@ const SheetBody = React.memo(function SheetBody({
   function navigate(source: Source) {
     const id = source.id;
     finish();
+    pickerExit?.();
     if (source.kind === 'company') router.navigate({ pathname: '/(tabs)/reserves', params: { company: source.label } } as any);
     if (source.kind === 'reserve') router.push({ pathname: '/reserve/[id]', params: { id } } as any);
     if (source.kind === 'visit') router.push({ pathname: '/visite/[id]', params: { id } } as any);
