@@ -857,6 +857,22 @@ var activePageRenderTask=null;
 // task, viewport and current canvas, including any zoom and annotations.
 var readerForeground=false;
 var heldStep=null;
+var heldFirstPage=null;
+// A document may finish opening while another sheet covers it. Don't start
+// parsing its first display list or allocate a canvas until it is visible.
+function showFirstPage(doc){
+  return new Promise(function(resolve,reject){
+    function start(){
+      try{
+        pdfDoc=doc;pageCount=doc.numPages;
+        post({type:'pageCount',count:pageCount});
+        resolve(renderPage(1));
+      }catch(error){reject(error);}
+    }
+    if(readerForeground)heldFirstPage=start;
+    else start();
+  });
+}
 function continueDrawing(id,step){
   if(id!==renderRequestId)return;
   if(readerForeground)heldStep={id:id,step:step};
@@ -864,6 +880,11 @@ function continueDrawing(id,step){
 }
 window.setReaderForeground=function(visible){
   readerForeground=visible;
+  if(!visible&&heldFirstPage){
+    var first=heldFirstPage;
+    heldFirstPage=null;
+    first();
+  }
   if(!visible&&heldStep){
     var next=heldStep;
     heldStep=null;
@@ -1076,11 +1097,7 @@ if(IS_IMAGE){
       docArgs={url:PLAN_URI,withCredentials:false,isEvalSupported:false};
     }
     return pdfjsLib.getDocument(docArgs).promise;
-  }).then(function(doc){
-    pdfDoc=doc;pageCount=doc.numPages;
-    post({type:'pageCount',count:pageCount});
-    return renderPage(1);
-  }).then(function(){
+  }).then(showFirstPage).then(function(){
     loading.style.display='none';
     container.style.display='block';
     post({type:'planReady'});
@@ -1380,6 +1397,8 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   const WebView = require('react-native-webview').default;
   const webViewRef = useRef<any>(null);
   const readerForeground = useRef(false);
+  const submitted = useRef(false);
+  const [holdPdfBoot, setHoldPdfBoot] = useState(false);
   const deferredCapture = useRef<string | null>(null);
   // Unlike the plan-list thumbnail, only a capture emitted by this
   // mounted viewer for this revision may be reused by its reader.
@@ -1655,6 +1674,12 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   }, []);
 
   const setReaderForeground = useCallback((visible: boolean) => {
+    // Protect the Android reader from a second multi-MB HTML transfer and
+    // worker startup if the canvas URI arrives late. Never blank a submitted
+    // document. onLoadEnd also calls this function to restore the JS flag.
+    if (Platform.OS === 'android' && visible !== readerForeground.current) {
+      setHoldPdfBoot(visible && !submitted.current);
+    }
     readerForeground.current = visible;
     inject(visible
       ? 'window.setReaderForeground && window.setReaderForeground(true);'
@@ -1887,12 +1912,21 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
     }
   }, [canAnnotate, canCreate, canMovePins, reserves, onPlanTap, onReserveSelect, onAnnotationsChange, onZoomChange, onPinMove, onPinFocus, onReady, injectViewerSnapshot, injectToolState, injectAnnotations, inject, planId, planUri, resolvedUri, forcedInlineLocalUri, fallbackKey, isRemoteUri, isOnline, rasterUser, t]);
 
+  // Don't hold a freshly signed source for the lifetime of an open modal.
+  // The committed document still pauses its first page and later draw steps.
+  const delayPdfBoot = holdPdfBoot && !isImagePlan;
+  useEffect(() => {
+    if (!delayPdfBoot || !resolvedUri) return;
+    const timer = setTimeout(() => setHoldPdfBoot(false), 10_000);
+    return () => clearTimeout(timer);
+  }, [delayPdfBoot, resolvedUri]);
   const html = useMemo(
-    () => resolvedUri && (isImagePlan || !pdfJsLoading)
+    () => !delayPdfBoot && resolvedUri && (isImagePlan || !pdfJsLoading)
       ? buildMobileHtml(resolvedUri, canonicalAnnotations, reserves, pinNumberMap, canAnnotate, canCreate, canMovePins, pinSize, isImagePlan, ghostReserves, pinSizes, companies, mobileCopy, pdfJsSource, pdfJsWorkerSource, !!rasterUser && rasterUser === rasterOwner && pageRasters.has(planId))
       : '',
-    [resolvedUri, planId, rasterUser, canAnnotate, canCreate, canMovePins, isImagePlan, pdfJsLoading, pdfJsSource, pdfJsWorkerSource, mobileCopy],
+    [delayPdfBoot, resolvedUri, planId, rasterUser, canAnnotate, canCreate, canMovePins, isImagePlan, pdfJsLoading, pdfJsSource, pdfJsWorkerSource, mobileCopy],
   );
+  React.useLayoutEffect(() => { submitted.current = !!html; }, [html]);
   const webViewBaseUrl = planWebViewBaseUrl(resolvedUri);
   const webViewSource = useMemo(
     () => ({
