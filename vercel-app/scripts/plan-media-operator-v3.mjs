@@ -1,0 +1,404 @@
+// Private preview operator. No package lifecycle hook, route, default mode,
+// persistent receipt or customer data in logs. Invocation is opt-in only.
+import {fileURLToPath} from 'node:url';
+import {isDeepStrictEqual as same} from 'node:util';
+import {randomUUID} from 'node:crypto';
+import {id,uuid,safeKey,ref,validTag,validDate,metadata,okSize} from '../../cloudflare/plan-photo-types-v3.mjs';
+import {copyLegacyPlanPhotos} from '../../cloudflare/plan-photo-copy-v3.mjs';
+
+const check=ok=>{if(!ok)throw Error('CLOSED');};
+const tag=s=>typeof s==='string'?s.replace(/^"([^"]+)"$/,'$1'):undefined;
+const keys=(o,list)=>o&&typeof o==='object'&&!Array.isArray(o)&&same(Object.keys(o).sort(),[...list].sort());
+const fields=['reserves','active','plans','pdfs','photos','legacy','local'];
+const rowId=s=>id(s)&&!/[(),"\\]/.test(s);
+const counts=()=>Object.fromEntries([...fields,'planRows','revisions','archived','deleted','localActive','localArchived','localDeleted',
+  'pairs','pairsActive','photoLinks','planLinks','linkedPhotos','linkedPlans','unmatched','ambiguous',
+  'invalid','unreferenced','wrongPins','drift','sourceVerified','sourceMissing','sourceErrors',
+  'photoHeads','photoMissing','photoErrors','photoMismatch','photoUnknownType','photoVerified',
+  'planHeads','planMissing','planErrors','planMismatch','planUnknownType','planVerified',
+  'newCopies','verifiedCopies','notReady','completed','failed'].map(name=>[name,0]));
+
+function capability(env,args,now){
+  check(env.VERCEL==='1'&&env.VERCEL_ENV==='preview'&&
+    (!env.VERCEL_TARGET_ENV||env.VERCEL_TARGET_ENV==='preview')&&
+    /^[a-f0-9]{40}$/.test(env.VERCEL_GIT_COMMIT_SHA)&&!env.NODE_DEBUG);
+  const raw=env.BUILDTRACK_PLAN_MEDIA_OPERATOR;
+  check(typeof raw==='string'&&raw.length>0&&raw.length<=8192);
+  const c=JSON.parse(raw);
+  // Canonical compact JSON also rejects duplicate or escaped duplicate keys.
+  check(JSON.stringify(c)===raw&&['audit','copy-legacy-photos'].includes(c.mode)&&same(args,['--'+c.mode]));
+  const copy=c.mode==='copy-legacy-photos';
+  check(keys(c,['org','site','sha','expiry','mode','expected',...(copy?['copies']:[])])&&
+    c.sha===env.VERCEL_GIT_COMMIT_SHA&&uuid(c.org)&&rowId(c.site)&&
+    Number.isSafeInteger(c.expiry)&&c.expiry>now&&c.expiry<=now+3600000&&
+    keys(c.expected,fields)&&fields.every(f=>Number.isSafeInteger(c.expected[f])&&c.expected[f]>=0)&&
+    c.expected.reserves>0&&c.expected.plans>0&&c.expected.active<=c.expected.reserves&&
+    c.expected.pdfs<=c.expected.plans&&c.expected.legacy<=c.expected.photos);
+  if(copy)check(c.expected.legacy===3&&Array.isArray(c.copies)&&c.copies.length===3&&
+    c.copies.every(p=>keys(p,['asset','id','version','etag'])&&uuid(p.asset)&&uuid(p.id)&&id(p.version)&&validTag(p.etag))&&
+    new Set(c.copies.map(p=>p.asset)).size===3&&new Set(c.copies.map(p=>p.id)).size===3);
+  return c;
+}
+
+const spec={
+  reserves:['id,organization_id,chantier_id,plan_id,archived_at,deleted_at,photo_uri,photos',['id']],
+  site_plans:['id,organization_id,chantier_id,file_type,uri,deleted_at,file_deleted_at,replaced_by_plan_id,is_latest_revision',['id']],
+  tenant_media_links:['organization_id,resource_type,resource_id,asset_id,slot',['resource_id','asset_id','slot']],
+  tenant_media_objects:['id,organization_id,provider,bucket,object_key,status,deleted_at,legacy_url,etag,actual_size,content_type',['id']],
+};
+
+// Only read whitelisted fields. Exact independent counts guard against an API
+// page limit. SQL scope is repeated locally before deriving any storage key.
+async function readInventory({client,scope,signal,live}){
+  const {org,site}=scope;
+  async function pages(table,configure){
+    const [columns,order]=spec[table];
+    const out=[];
+    let total;
+    do{
+      live();
+      let q=configure(client.from(table).select(columns,{count:'exact'}).eq('organization_id',org));
+      for(const field of order)q=q.order(field,{ascending:true});
+      const {error,data,count}=await q.range(out.length,out.length+199)
+        .abortSignal(AbortSignal.any([signal,AbortSignal.timeout(20000)]));
+      live();
+      check(!error&&Array.isArray(data)&&Number.isSafeInteger(count)&&count>=0&&
+        (total===undefined||total===count)&&out.length+data.length<=count&&(count===0||data.length>0));
+      total=count;
+      for(const row of data){
+        check(row.organization_id===org&&columns.split(',').every(k=>Object.hasOwn(row,k)));
+        out.push(row);
+      }
+    }while(out.length<total);
+    check(new Set(out.map(row=>JSON.stringify(order.map(k=>row[k])))).size===total);
+    return out;
+  }
+  async function bySite(table){
+    const rows=await pages(table,q=>q.eq('chantier_id',site));
+    check(rows.every(r=>rowId(r.id)&&r.chantier_id===site));
+    return rows;
+  }
+  async function groups(values,fetchRows){
+    const out=[];
+    let batch=[],length=0;
+    for(const value of values){
+      const size=encodeURIComponent(value).length+3;
+      if(length+size>2800||batch.length>=48){
+        out.push(...await fetchRows(batch));batch=[];length=0;
+      }
+      batch.push(value);length+=size;
+    }
+    if(batch.length)out.push(...await fetchRows(batch));
+    return out;
+  }
+  async function registry(type,rows){
+    const links=await groups(rows.map(r=>r.id),async ids=>{
+      const list=await pages('tenant_media_links',q=>q.eq('resource_type',type).in('resource_id',ids));
+      check(list.every(l=>l.resource_type===type&&ids.includes(l.resource_id)&&uuid(l.asset_id)&&id(l.slot)));
+      return list;
+    });
+    const assetIds=[...new Set(links.map(l=>l.asset_id))].sort();
+    const assets=await groups(assetIds,async ids=>{
+      const list=await pages('tenant_media_objects',q=>q.in('id',ids));
+      check(list.every(a=>ids.includes(a.id)));
+      return list;
+    });
+    return {links,assets,assetIds};
+  }
+  const reserves=await bySite('reserves');
+  const sheets=await bySite('site_plans');
+  const plans=sheets.filter(p=>p.deleted_at===null&&p.file_deleted_at===null&&
+    p.replaced_by_plan_id===null&&p.is_latest_revision!==false&&['pdf','image'].includes(p.file_type));
+  return {reserves,plans,planRows:sheets.length,revisions:sheets.filter(p=>p.replaced_by_plan_id!==null||p.is_latest_revision===false).length,photos:await registry('reserves',reserves),documents:await registry('site_plans',plans)};
+}
+
+function inspect(snapshot,n){
+  const {reserves,plans,photos,documents}=snapshot;
+  n.planRows=snapshot.planRows;n.revisions=snapshot.revisions;
+  n.reserves=reserves.length;n.plans=plans.length;n.pdfs=plans.filter(p=>p.file_type==='pdf').length;
+  n.linkedPhotos=photos.assets.length;n.linkedPlans=documents.assets.length;
+  n.photoLinks=photos.links.length;n.planLinks=documents.links.length;
+  const legacy=[],files=[],seenKeys=new Set(),planIds=new Set(plans.map(p=>p.id));
+  function bind(registry,kind){
+    const byId=new Map(registry.assets.map(a=>[a.id,a])),owners=new Map(),used=new Set();
+    n.invalid+=registry.assetIds.length-byId.size;
+    for(const link of registry.links){
+      const entries=owners.get(link.resource_id)??[];
+      entries.push(link);owners.set(link.resource_id,entries);
+    }
+    function match(row,uri,slots){
+      if(!ref(uri)||(/^[a-z][a-z0-9+.-]*:/i.test(uri)&&!/^(?:btmedia|https):\/\//.test(uri))){n.invalid++;return;}
+      const found=new Map();
+      for(const l of owners.get(row.id)??[]){
+        const a=byId.get(l.asset_id);
+        if(!a||(slots&&!slots.has(l.slot)))continue;
+        if(uri.startsWith('btmedia://')?uri==='btmedia://'+a.id:
+          uri===a.legacy_url||(!uri.includes('://')&&uri.replace(/^\/?(photos|documents)\//i,'')===a.object_key))
+          found.set(a.id,a);
+      }
+      if(found.size!==1){if(found.size)n.ambiguous++;else n.unmatched++;return;}
+      const [asset]=found.values();
+      if(used.has(asset.id)){if(kind==='plan')n.ambiguous++;return;}
+      used.add(asset.id);
+      if(asset.deleted_at!==null||asset.bucket!==(kind==='photo'?'photos':'documents')||
+         !['legacy','ready'].includes(asset.status)||!safeKey(asset.object_key)){n.invalid++;return;}
+      if(kind==='photo')n.photos++;
+      if(kind==='photo'&&asset.provider==='supabase'&&asset.status==='legacy'){
+        legacy.push(asset);n.legacy++;return;
+      }
+      if(asset.provider!=='r2'){n.invalid++;return;}
+      if(seenKeys.has(asset.object_key)){n.ambiguous++;return;}
+      seenKeys.add(asset.object_key);
+      files.push({asset,kind,type:kind==='photo'||row.file_type==='image'?'image':'pdf'});
+    }
+    return {match,finish:()=>{n.unreferenced+=byId.size-used.size;}};
+  }
+  const pics=bind(photos,'photo'),docs=bind(documents,'plan');
+  for(const row of reserves){
+    const state=row.deleted_at!==null?'deleted':row.archived_at!==null?'archived':'active';
+    n[state]++;
+    const pairs=new Map();
+    function add(uri,slot){
+      if(typeof uri!=='string'||!uri){n.invalid++;return;}
+      const slots=pairs.get(uri)??new Set(['auto']);
+      slots.add(slot);
+      if(slot!=='photo_uri')slots.add('photos');
+      pairs.set(uri,slots);
+    }
+    if(row.photo_uri!=null&&row.photo_uri!=='')add(row.photo_uri,'photo_uri');
+    if(Array.isArray(row.photos))row.photos.forEach((p,i)=>add(p?.uri,'photos:'+(i+1)));
+    else if(row.photos!==null)n.invalid++;
+    for(const [uri,slots] of pairs){
+      n.pairs++;
+      if(state==='active'&&planIds.has(row.plan_id))n.pairsActive++;
+      if(/^(?:file|content|ph|blob|data):/i.test(uri)){
+        n.local++;n[state==='active'?'localActive':state==='archived'?'localArchived':'localDeleted']++;
+        continue;
+      }
+      pics.match(row,uri,slots);
+    }
+  }
+  for(const p of plans)docs.match(p,p.uri);
+  pics.finish();docs.finish();
+  return {legacy,files};
+}
+
+async function heads({head,signal,live},files,n){
+  let index=0;
+  async function worker(){
+    while(index<files.length){
+      live();
+      const {kind,asset:a,type}=files[index++];
+      n[kind+'Heads']++;
+      let h;
+      try{h=await head(a.object_key,AbortSignal.any([signal,AbortSignal.timeout(12000)]));}
+      catch{n[kind+'Errors']++;continue;}
+      live();
+      if(h?.ok!==true){
+        n[kind+(h?.status===404?'Missing':'Errors')]++;
+        continue;
+      }
+      const mime=h.contentType??'application/octet-stream',unknown=mime==='application/octet-stream';
+      if(unknown)n[kind+'UnknownType']++;
+      const valid=validTag(h.etag)&&validDate(h.lastModified)&&!h.contentEncoding&&Number.isSafeInteger(h.size)&&h.size>0&&
+        (a.etag==null||tag(a.etag)===h.etag)&&(a.actual_size==null||Number(a.actual_size)===h.size)&&
+        (a.content_type==null||String(a.content_type).toLowerCase()===mime)&&
+        (type==='pdf'?unknown||mime==='application/pdf':kind==='photo'?!!metadata(h):unknown||/^image\/(?:png|jpeg|webp)$/.test(mime));
+      n[kind+(valid?'Verified':'Mismatch')]++;
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(files.length,4)},worker));
+}
+
+async function info(ctx,a){
+  ctx.live();
+  const {data:x,error}=await ctx.client.storage.from('photos').info(a.object_key);
+  ctx.live();
+  if(error)return {missing:Number(error.status??error.statusCode)===404};
+  const m=x?.metadata;
+  const size=x?.size??m?.size,type=x?.contentType??m?.mimetype,etag=tag(x?.etag??x?.eTag??m?.eTag);
+  check(uuid(x?.id)&&id(x.version)&&x.bucketId==='photos'&&x.name===a.object_key&&
+    okSize(size)&&validTag(etag)&&['image/jpeg','image/webp','image/png'].includes(type)&&
+    (m?.size==null||m.size===size)&&(m?.mimetype==null||m.mimetype===type)&&
+    (m?.eTag==null||tag(m.eTag)===etag)&&(a.etag==null||tag(a.etag)===etag)&&
+    (a.actual_size==null||Number(a.actual_size)===size)&&(a.content_type==null||a.content_type===type));
+  return {object:{id:x.id,version:x.version,bucket_id:'photos',name:a.object_key,metadata:{size,mimetype:type,eTag:etag}}};
+}
+async function inspectSources(ctx,legacy,n){
+  const objects=[];
+  for(const a of legacy){
+    ctx.live();
+    try{
+      const {object,missing}=await info(ctx,a);
+      if(!object){n[missing?'sourceMissing':'sourceErrors']++;continue;}
+      n.sourceVerified++;
+      objects.push(object);
+      if(ctx.scope.copies){
+        const pin=ctx.scope.copies.find(p=>p.asset===a.id);
+        if(!pin||pin.id!==object.id||pin.version!==object.version||pin.etag!==object.metadata.eTag)n.wrongPins++;
+      }
+    }catch{n.sourceErrors++;}
+  }
+  return objects;
+}
+
+async function copy(ctx,snapshot,legacy,objects,n){
+  const {scope,live,signal,origin}=ctx;
+  check(!n.drift&&!n.wrongPins&&n.sourceVerified===3&&legacy.length===3&&
+    !n.invalid&&!n.ambiguous&&!n.unmatched&&typeof ctx.copyIO==='function');
+  const current=await readInventory(ctx);
+  if(!same(current,snapshot)){n.drift++;check(false);}
+  live();
+  const io=ctx.copyIO();
+  const unchanged=async source=>{
+    const a=legacy.find(item=>item.object_key===source.key);
+    const object=objects.find(item=>item.name===source.key);
+    check(a&&object&&source.id===object.id&&source.version===object.version&&source.etag===object.metadata.eTag);
+    if(!same(object,(await info(ctx,a)).object)){n.drift++;check(false);}
+    live();
+  };
+  let pending;
+  const guarded={
+    async read(host,source,s){
+      check(host===origin);
+      await unchanged(source);
+      pending=source;
+      return io.read(origin,source,s);
+    },
+    async createOnly(key,data,type,s){
+      // Check the source identity once more after downloading, before PUT.
+      await unchanged(pending);
+      s.throwIfAborted();
+      const status=await io.createOnly(key,data,type,s);
+      if([200,201,204].includes(status))n.newCopies++;
+      return status;
+    },
+    head(key,s){live();return io.head(key,s);},
+    get(key,etag,s){live();return io.get(key,etag,s);},
+  };
+  const registry={assets:snapshot.photos.assets,links:snapshot.photos.links,
+    expected:{photos:n.pairsActive,assets:n.linkedPhotos,links:n.photoLinks}};
+  // This operation makes no D1 claims. The opaque run ID exists only inside
+  // the offline copy validator and never becomes a grant or a generation.
+  const pilot={enabled:true,dataStore:'d1',syncLists:true,org:scope.org,site:scope.site,baseline:randomUUID()};
+  const result=await copyLegacyPlanPhotos({mode:scope.mode,origin,pilot,io:guarded,expected:3,signal},
+    snapshot.reserves,registry,objects);
+  check(result.receipts.length===3&&result.receipts.every(r=>scope.copies.some(p=>
+    p.asset===r.asset&&p.id===r.source&&p.version===r.version)));
+  for(const a of legacy){
+    const object=objects.find(item=>item.name===a.object_key);
+    if(!same(object,(await info(ctx,a)).object)){n.drift++;check(false);}
+  }
+  n.verifiedCopies=result.receipts.length;
+}
+
+// Enforce scope even on SDK retries. No storage listing, source mutation,
+// redirect, anonymous request, public download or background refresh.
+export function previewTransport(scope,signal,origin,account,bucket,live,send){
+  const r2='https://'+account+'.r2.cloudflarestorage.com';
+  return async(input,init)=>{
+    live();
+    const req=new Request(input,init),url=new URL(req.url);
+    const method=req.method,path=url.pathname;
+    check(!url.username&&!url.password&&!url.hash&&
+      (url.origin===origin||url.origin===r2));
+    const canCopy=scope.mode==='copy-legacy-photos';
+    if(url.origin===origin){
+      check(method==='GET'&&(
+        /^\/rest\/v1\/(reserves|site_plans|tenant_media_links|tenant_media_objects)$/.test(path)||
+        path.startsWith('/storage/v1/object/info/photos/')||
+        (canCopy&&path.startsWith('/storage/v1/object/authenticated/photos/'))));
+    }else{
+      check(!url.search&&!req.headers.has('apikey')&&!/^Bearer /i.test(req.headers.get('authorization')??'')&&
+        path.startsWith('/'+bucket+'/'));
+      if(method!=='HEAD'){
+        check(canCopy&&scope.copies.some(p=>path.startsWith('/'+bucket+'/photos/plan-v3/'+scope.org+'/'+p.asset+'/'))&&
+          /\/[a-f0-9]{64}\.(?:jpg|png|webp)$/.test(path)&&
+          ((method==='GET'&&req.headers.has('if-match'))||(method==='PUT'&&req.headers.get('if-none-match')==='*')));
+      }
+    }
+    const bounded=AbortSignal.any([signal,req.signal,AbortSignal.timeout(20000)]);
+    bounded.throwIfAborted();
+    return send(req,{cache:'no-store',redirect:'error',credentials:'omit',signal:bounded});
+  };
+}
+
+async function connect({scope,signal,live}){
+  const env=process.env;
+  const origin=(env.NEXT_PUBLIC_SUPABASE_URL??env.EXPO_PUBLIC_SUPABASE_URL??'').trim();
+  const account=env.R2_ACCOUNT_ID?.trim(),bucket=env.R2_BUCKET?.trim();
+  check(/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(origin)&&
+    !!account&&/^[a-f0-9]{32}$/.test(account)&&!!bucket&&/^[a-z0-9][a-z0-9-]*$/.test(bucket));
+  // The repository uses Next-style extensionless imports. Resolve only the
+  // three known edges of the existing R2 modules under Node 22.15 and later.
+  const {registerHooks}=await import('node:module');
+  const r2=new URL('../lib/r2.ts',import.meta.url).href;
+  const adapter=new URL('../lib/plan-photo-copy-io-v3.ts',import.meta.url).href;
+  const hook=registerHooks({resolve(name,context,next){
+    const from=context.parentURL;
+    const known=(from===adapter&&name==='./r2')||((from===adapter||from===r2)&&name==='./r2-signing');
+    return next(known?name+'.ts':name,context);
+  }});
+  let copyIO,head;
+  try{
+    const api=await import(r2);
+    check(api.isR2Configured());
+    head=api.headR2Object;
+    if(scope.mode==='copy-legacy-photos')copyIO=(await import(adapter)).createPlanPhotoCopyIO;
+  }finally{hook.deregister();}
+  const {createServiceClient}=await import('../lib/server-auth.ts');
+  live();
+  const send=globalThis.fetch;
+  globalThis.fetch=previewTransport(scope,signal,origin,account,bucket,live,send);
+  try{
+    const client=createServiceClient();
+    check(client);
+    return {client,head,origin,copyIO,dispose:()=>{globalThis.fetch=send;}};
+  }catch{globalThis.fetch=send;throw Error('CLOSED');}
+}
+
+// For testing, inject a fake connector. Imports alone never start the job.
+export async function runOperator(env,args,open){
+  const n=counts();
+  let resources;
+  const abort=new AbortController();
+  try{
+    const scope=capability(env,args,Date.now());
+    const signal=AbortSignal.any([abort.signal,AbortSignal.timeout(Math.max(0,scope.expiry-Date.now()))]);
+    const live=()=>{
+      const now=Date.now();
+      check(!signal.aborted&&now<scope.expiry&&now>=scope.expiry-3600000);
+    };
+    live();
+    resources=await open({scope,signal,live});
+    const ctx={...resources,scope,signal,live};
+    const snapshot=await readInventory(ctx);
+    const {files,legacy}=inspect(snapshot,n);
+    n.drift=fields.filter(k=>scope.expected[k]!==n[k]).length;
+    await heads(ctx,files,n);
+    const objects=await inspectSources(ctx,legacy,n);
+    live();
+    if(scope.mode==='copy-legacy-photos')await copy(ctx,snapshot,legacy,objects,n);
+    if(!same(snapshot,await readInventory(ctx)))n.drift++;
+    live();
+    n.completed=1;
+  }catch{n.failed=1;}
+  finally{
+    abort.abort();
+    try{resources?.dispose?.();}catch{n.failed=1;}
+  }
+  if(n.drift||n.wrongPins)n.failed=1;
+  // No publication is performed. Even a verified copy does not change the
+  // original provider registry or resolve local-only files.
+  n.notReady=Number(!!(n.failed||n.invalid||n.unmatched||n.ambiguous||n.local||n.legacy||
+    n.photoErrors||n.photoMismatch||n.photoMissing||n.planErrors||n.planMismatch||n.planMissing));
+  return n;
+}
+
+if(process.argv[1]===fileURLToPath(import.meta.url)){
+  // Do not surface database errors, SDK warnings, paths or stack traces.
+  for(const method of ['debug','info','log','warn','error','trace'])console[method]=()=>{};
+  const result=await runOperator(process.env,process.argv.slice(2),connect);
+  process.stdout.write(JSON.stringify(result)+'\n');
+  process.exitCode=result.failed?1:0;
+}

@@ -72,6 +72,40 @@ SELECT p.org,p.site,p.baseline,p.actor,p.channel,p.role_version,
     AND NOT EXISTS(SELECT 1 FROM bt_notice_directories newer WHERE newer.org=d.org AND newer.site=d.site
       AND newer.baseline=d.baseline AND newer.revision>d.revision);
 
+-- Internal worker lookup only. Never expose this view through the public
+-- reader. A private notification policy has no effect on a grant, review
+-- or sync page. The caller must additionally prove live account, company
+-- assignment, recipient scope, preferences and provider suppression.
+CREATE VIEW IF NOT EXISTS bt_notice_private AS
+SELECT g.org,g.site,g.gen,w.d1_baseline AS baseline,p.actor,p.channel,p.target,
+  p.role_version,p.policyRevision,p.directoryRevision,
+  json_extract(p.preferences,'$.private_role') AS role,
+  min(g.valid_until,p.expires) AS expires,r.ref AS reserve,r.revision,
+  json_object('id',r.ref,'organization_id',r.org,'chantier_id',r.site,
+    'company',json_extract(r.body,'$.company'),'companies',json_extract(r.body,'$.companies'),
+    'status',json_extract(r.body,'$.status'),'deadline',json_extract(r.body,'$.deadline'),
+    'priority',json_extract(r.body,'$.priority'),
+    'overdue_reminder_count',json_extract(r.body,'$.overdue_reminder_count'),
+    'overdue_last_notified_date',json_extract(r.body,'$.overdue_last_notified_date'),
+    'overdue_push_reminder_count',json_extract(r.body,'$.overdue_push_reminder_count'),
+    'overdue_push_last_notified_date',json_extract(r.body,'$.overdue_push_last_notified_date')) AS body
+FROM bt_generations g
+JOIN bt_plan_writers w ON w.org=g.org AND w.site=g.site AND w.d1_seed=1 AND w.status='released'
+JOIN bt_notice_current p ON p.org=g.org AND p.site=g.site AND p.baseline=w.d1_baseline
+JOIN bt_journal_log r ON r.org=g.org AND r.site=g.site AND r.kind='reserves'
+JOIN bt_journal_commits j ON j.org=g.org AND j.site=g.site AND j.revision=r.revision AND j.sealed=1
+WHERE g.state='active' AND min(g.valid_until,p.expires)>unixepoch('subsec')*1000
+  AND p.policyRevision>=p.directoryRevision AND p.opted_out=0 AND p.target IS NOT NULL
+  AND json_extract(p.preferences,'$.private_role') IN ('admin','conducteur','chef_equipe','sous_traitant')
+  AND (json_extract(p.preferences,'$.private_role')='admin'
+       OR length(json_extract(p.preferences,'$.private_company'))=64)
+  AND json_extract(r.body,'$.id')=r.ref AND json_extract(r.body,'$.organization_id')=g.org
+  AND json_extract(r.body,'$.chantier_id')=g.site
+  AND json_extract(r.body,'$.deleted_at') IS NULL AND json_extract(r.body,'$.archived_at') IS NULL
+  AND NOT EXISTS(SELECT 1 FROM bt_plan_writers x WHERE x.org=g.org AND x.site=g.site AND x.status!='released')
+  AND NOT EXISTS(SELECT 1 FROM bt_journal_log later WHERE later.org=r.org AND later.site=r.site
+    AND later.kind='reserves' AND later.ref=r.ref AND later.revision>r.revision);
+
 -- No bearer, e-mail, token, human-readable message or signed link in the
 -- outbox. target is an opaque stable destination key from the private vault.
 CREATE TABLE IF NOT EXISTS bt_notice_claims (
@@ -86,6 +120,7 @@ CREATE TABLE IF NOT EXISTS bt_notice_claims (
   slot TEXT NOT NULL,
   streak INTEGER NOT NULL CHECK(typeof(streak)='integer' AND streak BETWEEN 0 AND 7),
   deadline INTEGER NOT NULL CHECK(typeof(deadline)='integer'),
+  mode TEXT NOT NULL DEFAULT 'session' CHECK(mode IN ('session','private')),
   claimed_at INTEGER NOT NULL DEFAULT (unixepoch('subsec')*1000),
   CHECK((kind IN ('created','status') AND slot LIKE 'event/%' AND streak=0) OR
         (kind IN ('overdue','escalation') AND slot='day/'||day AND streak>=1)),
@@ -110,9 +145,14 @@ WHEN NEW.day!=date('now') OR NEW.deadline<=unixepoch('subsec')*1000
     AND p.actor=NEW.actor AND p.channel=NEW.channel AND p.target=NEW.target AND p.opted_out=0
     AND p.role_version=NEW.role_version AND p.expires>=NEW.deadline
     AND p.directoryRevision=NEW.directory_revision AND p.policyRevision=NEW.policy_revision)
-  OR NOT EXISTS(SELECT 1 FROM bt_notice_live n WHERE n.gen=NEW.gen AND n.org=NEW.org AND n.site=NEW.site
+  OR (NEW.mode='session' AND NOT EXISTS(SELECT 1 FROM bt_notice_live n WHERE n.gen=NEW.gen AND n.org=NEW.org AND n.site=NEW.site
     AND n.actor=NEW.actor AND n.baseline=NEW.baseline AND n.reserve=NEW.reserve
-    AND n.revision=NEW.revision AND n.expires>=NEW.deadline AND (NEW.kind!='escalation' OR n.role='admin'))
+    AND n.revision=NEW.revision AND n.expires>=NEW.deadline AND (NEW.kind!='escalation' OR n.role='admin')))
+  OR (NEW.mode='private' AND NOT EXISTS(SELECT 1 FROM bt_notice_private n WHERE n.gen=NEW.gen AND n.org=NEW.org
+    AND n.site=NEW.site AND n.actor=NEW.actor AND n.baseline=NEW.baseline AND n.reserve=NEW.reserve
+    AND n.revision=NEW.revision AND n.expires>=NEW.deadline AND n.channel=NEW.channel AND n.target=NEW.target
+    AND n.role_version=NEW.role_version AND n.policyRevision=NEW.policy_revision
+    AND n.directoryRevision=NEW.directory_revision AND (NEW.kind!='escalation' OR n.role='admin')))
 BEGIN SELECT RAISE(ABORT,'notice claim rejected'); END;
 CREATE TRIGGER IF NOT EXISTS bt_notice_result_guard BEFORE INSERT ON bt_notice_results
 WHEN EXISTS(SELECT 1 FROM bt_notice_results WHERE id=NEW.id)

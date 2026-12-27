@@ -23,8 +23,9 @@ deleted, closed or verification records.
 Creation and status messages require the exact matching operation UUID of
 the latest sealed D1 reserve change. Its writer must have started within the
 last five minutes. Old operations and imports are skipped. The author is
-excluded from push. The recipient must already have the exact reserve body
-in their active sync grant and pass live membership and pilot admission.
+excluded from push. The session path requires an exact reserve body in the
+active sync grant and checks live membership and pilot admission. See
+`plan-notice-private-v3.md` for the separate private worker path.
 Only unambiguous company assignments are eligible before escalation.
 
 ## Private integration
@@ -78,8 +79,8 @@ restoring legacy delivery.
 Production still needs the operator import wired to live consent updates,
 a fenced provider with opt-out and endpoint validation, a private dispatcher and a
 retention policy for audit records. The account directory still checks
-Supabase identity and live memberships. The pilot only admits admin,
-conducteur and chef_equipe roles. Confirm coverage of subcontractors,
-super-admin escalation, offline recipients and multiple push devices
+Supabase identity and live memberships. The reader still admits only admin,
+conducteur and chef_equipe roles. Offline notifications require a separate
+private registry. Verify subcontractor assignments and multiple push devices
 before replacing legacy delivery. Benchmark D1 query cost and provider
 limits at full site scale. This module never widens the pilot's grants.

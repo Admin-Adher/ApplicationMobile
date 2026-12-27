@@ -51,6 +51,7 @@ function setup(t,{role='conducteur',permissions={},control=good}={}) {
     return {prepare:q=>({bind:(...args)=>({all:()=>({success:true,results:db.prepare(q).all(...args)})})})};
   }}};
   const settings={PLAN_READER_V3_MODE:'active',PLAN_SYNC_V3_MODE:'active',PLAN_REPORT_V3_MODE:'active',
+    PLAN_REPORT_V3_NATIVE_MODE:'active',
     PLAN_READER_V3_ORG:org,PLAN_READER_V3_SITE:site,BUILDTRACK_PLAN_SYNC_ORIGIN:origin,BUILDTRACK_PLAN_SYNC_SECRET:key};
   for(const [k,v] of Object.entries(settings)){
     const before=process.env[k];
@@ -75,8 +76,48 @@ function setup(t,{role='conducteur',permissions={},control=good}={}) {
     method:'POST',headers:{authorization:'Bearer test-session','content-type':'application/json',
       origin:app,'sec-fetch-site':'same-origin','x-buildtrack-client':'web','x-buildtrack-media-protocol':'1',...headers}}),
     {...principal,...auth},{reportV3:true,type:'global_reserves',site,language:'fr',selection:[['r0',1]],...fields},service);
-  return {call,items,reads,deadline,gen,service,principal,env,block:()=>sql("update bt_generations set state='blocked' where gen=?",gen)};
+  const native=(fields={},headers={},auth={})=>planReport(new Request(app+'/api/generate-pdf',{
+    method:'POST',headers:{authorization:'Bearer test-session','content-type':'application/json',
+      'x-buildtrack-client':'android','x-buildtrack-client-version':'1.2.4','x-buildtrack-build':'1350',
+      'x-buildtrack-media-protocol':'1',...headers}}),{...principal,...auth},
+    {reportV3:true,owner:actor,org,role,site,type:'individual_reserve',language:'en',selection:[['r0',1]],...fields},service);
+  return {call,native,items,reads,deadline,gen,service,principal,env,block:()=>sql("update bt_generations set state='blocked' where gen=?",gen)};
 }
+
+test('native reports use the same D1 account and Android version floor including during photo resolution',async t=>{
+  const x=setup(t,{control:{...good,details:{minimum_media_protocol:1,minimum_android_build:1350}}});
+  assert.equal((await x.native({},{'x-buildtrack-build':'1349'})).ok,false);
+  assert.equal(x.service.render.mock.callCount(),0);
+  assert.equal((await x.native()).status,200);
+  const h=x.service.photo.mock.calls[0].arguments[0].headers;
+  assert.equal(h.get('x-buildtrack-build'),'1350');
+  assert.equal(h.get('x-buildtrack-client'),'android');
+  assert.equal(h.get('x-buildtrack-client-version'),'1.2.4');
+  assert.equal(h.has('origin'),false);
+  for(const type of ['global_reserves','csv_reserves']){
+    assert.equal((await x.native({type},{'x-buildtrack-client':'ios','x-buildtrack-build':''})).status,200);
+  }
+  x.service.reauthenticate.mock.mockImplementation(async()=>null);
+  assert.equal((await x.native()).ok,false);
+});
+
+test('the native envelope cannot stand in for a browser or bypass pilot, role and membership checks',async t=>{
+  const x=setup(t);
+  for(const headers of [{origin:app},{'sec-fetch-site':'same-origin'},{'sec-fetch-mode':'cors'},
+    {'x-buildtrack-client':'web'},{'x-buildtrack-client':'linux'},{'x-buildtrack-build':'1x'},
+    {'x-buildtrack-client-version':'0.0.0'},{'x-buildtrack-media-protocol':'0'}])
+    assert.equal((await x.native({},headers)).ok,false);
+  for(const patch of [{owner:randomUUID()},{org:randomUUID()},{role:'admin'},{recipients:[]},{site:'another'}])
+    assert.equal((await x.native(patch)).ok,false);
+  assert.equal((await x.native({},{},{membershipStatus:'revoked'})).ok,false);
+  assert.equal((await x.call({owner:actor,org,role:'conducteur'})).ok,false);
+  assert.equal((await x.call({},{},{'x-buildtrack-client':'android'})).ok,false);
+  assert.equal(x.reads.mock.callCount(),0);
+  process.env.PLAN_REPORT_V3_NATIVE_MODE='disabled';
+  assert.equal((await x.native()).ok,false);
+  assert.equal((await x.call()).status,200);
+  assert.equal(protectedReport(randomUUID(),{type:'global_reserves',recipients:['person@example.invalid']}),false);
+});
 
 test('complete synthetic selection from multiple authorized pages, never the caller’s records or hidden fields',async t=>{
   const x=setup(t);

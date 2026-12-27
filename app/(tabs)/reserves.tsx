@@ -22,6 +22,7 @@ import { C } from '@/constants/colors';
 import { MediaImage } from '@/components/MediaImage';
 import { useApp } from '@/context/AppContext';
 import { useAuth } from '@/context/AuthContext';
+import { useNativePlanReportsV3 } from '@/lib/useNativePlanReportsV3';
 import { useLanguage } from '@/context/LanguageContext';
 import ReportPicker from '@/components/ReportPicker';
 import type { PickerProps, ReportSnapshot } from '@/lib/reportPicker';
@@ -441,6 +442,9 @@ export default function ReservesScreen() {
   // quand l'utilisateur clique sur la bannière "X réserves archivées".
   const [showArchived, setShowArchived] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
+  const reports = useNativePlanReportsV3(activeChantierId, reserves, exportLanguage,
+    JSON.stringify([chantierFilter, showArchived, showTrash]));
+  const canExportReports = permissions.canExport && (!reports.pilot || (reports.allowed && !showArchived && !showTrash));
 
   // Toggle compact : masque la barre de progression et le bandeau d'échéance
   // pour libérer de l'espace vertical sur mobile. Persisté localement.
@@ -573,8 +577,23 @@ export default function ReservesScreen() {
     [chantierReserves]
   );
 
-  function handleExportCSV() {
-    if (!exportBase.length) return;
+  async function handleExportCSV() {
+    if (!canExportReports || !exportBase.length) return;
+    if (reports.pilot) {
+      if (submittingReport.current) return;
+      submittingReport.current = true;
+      setPdfLoading(true);
+      try {
+        await reports.share('csv_reserves', exportBase);
+      } catch {
+        Alert.alert(t('common.error'), t('common.accessDenied', {defaultValue:'Export CSV indisponible.'}));
+      } finally {
+        submittingReport.current = false;
+        setPdfLoading(false);
+      }
+      return;
+    }
+    if (!reports.legacy()) return;
     const exportT = getExportTranslator(exportLanguage) as unknown as TranslateFn;
     const csv = buildReservesCSV(exportBase, exportT, localeForExportLanguage(exportLanguage));
     if (Platform.OS === 'web') {
@@ -919,8 +938,8 @@ export default function ReservesScreen() {
     [filtered, isSelectMode, selectedIds],
   );
   const reportRows = useMemo(
-    () => pdfExportModalVisible ? enrichReserveListForPdf(exportBase, photos) : [],
-    [pdfExportModalVisible, exportBase, photos],
+    () => pdfExportModalVisible ? reports.pilot ? exportBase : enrichReserveListForPdf(exportBase, photos) : [],
+    [pdfExportModalVisible, exportBase, photos, reports.pilot],
   );
   // List filter identity stays stable during a data refresh. A different batch
   // has its own choices, independent of the order in which rows were checked.
@@ -936,12 +955,18 @@ export default function ReservesScreen() {
     : t('reservesScreen.allProjects');
 
   const submitListReport: PickerProps<Reserve>['onSubmit'] = async (rows, scope, action, email, meta) => {
-    if (submittingReport.current || !permissions.canExport || showTrash || !rows.length || scope !== 'list') return;
+    if (submittingReport.current || !canExportReports || showTrash || !rows.length || scope !== 'list') return;
+    if (reports.pilot ? (action !== 'share' || email || !reports.allowed) : !reports.legacy()) return;
     const available = new Set(reportRows);
     if (rows.some(row => !available.has(row))) return;
     submittingReport.current = true;
     setPdfLoading(true);
     try {
+      if (reports.pilot) {
+        await reports.share('global_reserves', rows);
+        setPdfExportModalVisible(false);
+        return;
+      }
       if (action === 'email') {
         await handleSendReservesReport(rows, email, meta.company);
         return;
@@ -986,6 +1011,7 @@ export default function ReservesScreen() {
   const groupedByCompany = useMemo(() => groupByCompany(filtered), [filtered, groupByCompany]);
 
   async function handleSendReservesReport(list: Reserve[], recipients: string, company: string | null) {
+    if (!reports.legacy()) return;
     const emails = recipients.split(/[,;\s]+/).map(e => e.trim()).filter(Boolean);
     if (!emails.length || emails.some(e => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))) {
       Alert.alert(t('reservesScreen.email.emailRequiredTitle'), t('reservesScreen.email.emailRequiredMessage'));
@@ -1077,7 +1103,7 @@ export default function ReservesScreen() {
   );
   const hasReserveActions =
     !showTrash && (
-      (permissions.canExport && exportBase.length > 0) ||
+      (canExportReports && exportBase.length > 0) ||
       (permissions.canEdit && filtered.length > 0) ||
       (canUseReserveAssistant && chantierReserves.length > 0) ||
       chantierReserves.length > 0
@@ -1097,7 +1123,7 @@ export default function ReservesScreen() {
   }, [filtered]);
 
   function openPdfExportModal() {
-    if (permissions.canExport && !showTrash && exportBase.length && !submittingReport.current) {
+    if (canExportReports && !showTrash && exportBase.length && !submittingReport.current) {
       setPdfExportModalVisible(true);
     }
   }
@@ -2188,7 +2214,7 @@ export default function ReservesScreen() {
         <View style={styles.batchBar}>
           <Text style={styles.batchBarCount}>{selectedIds.size}</Text>
           <View style={styles.batchActions}>
-            {permissions.canExport && (
+            {canExportReports && (
               <TouchableOpacity
                 accessibilityRole="button" accessibilityLabel="PDF"
                 style={styles.batchBarBtn}
@@ -2319,7 +2345,7 @@ export default function ReservesScreen() {
                 </TouchableOpacity>
               )}
 
-              {permissions.canExport && exportBase.length > 0 && (
+              {canExportReports && exportBase.length > 0 && (
                 <>
                   <TouchableOpacity
                     style={styles.contextItem}
@@ -2579,7 +2605,7 @@ export default function ReservesScreen() {
       </Modal>
       )}
 
-      {pdfExportModalVisible && permissions.canExport && !showTrash && (
+      {pdfExportModalVisible && canExportReports && !showTrash && (
         <ReportPicker<Reserve>
           key={reportScopeKey}
           scopeKey={reportScopeKey}
@@ -2592,7 +2618,8 @@ export default function ReservesScreen() {
           onLanguage={setExportLanguage}
           uiLanguage={i18n.resolvedLanguage ?? i18n.language}
           busy={pdfLoading}
-          allowEmail="list"
+          allowEmail={reports.pilot ? undefined : 'list'}
+          shareListOnly={reports.pilot}
           onClose={() => { if (!submittingReport.current) setPdfExportModalVisible(false); }}
           onSubmit={submitListReport}
         />

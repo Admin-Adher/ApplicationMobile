@@ -29,6 +29,7 @@ import { useInspectionOwner } from '@/components/inspection/InspectionQueueWorke
 import { canTrackPdfPlan } from '@/lib/plan-progress/core';
 import { useAuth } from '@/context/AuthContext';
 import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
+import { useNativePlanReportsV3 } from '@/lib/useNativePlanReportsV3';
 import { useLanguage } from '@/context/LanguageContext';
 import ReportPicker from '@/components/ReportPicker';
 import type { PickerProps, ReportSnapshot } from '@/lib/reportPicker';
@@ -1722,13 +1723,15 @@ const PlansContent = React.memo(function PlansContent({
     return [...planReserves.filter(r => r.id !== placementReserve.id), draftPin];
   }, [planReserves, placementReserve, placementDraftOnPlan, currentPlanId, placingNew]);
 
-  // These report generators still resolve source files independently of
-  // the viewer. A display grant never authorizes an export or an email.
+  // Pilot exports require a new report grant. A plan viewer grant never
+  // authorizes legacy generation, hidden rendering, printing or email.
+  const reports = useNativePlanReportsV3(activeChantierId, reserves, exportLanguage, currentPlanId);
   const unknownMediaOwner = Platform.OS !== 'web' && !!process.env.EXPO_PUBLIC_PLAN_MEDIA_V3_ORG &&
     !user?.organizationId;
-  const canExportReports = permissions.canExport && !unknownMediaOwner && !nativePlanMediaV3(user);
+  const legacyReports = permissions.canExport && !unknownMediaOwner && !nativePlanMediaV3(user) && !reports.pilot;
+  const canExportReports = legacyReports || reports.allowed;
   const reportScopeKey = JSON.stringify([user?.id, user?.organizationId, user?.role, user?.companyId,
-    activeChantierId, currentPlanId]);
+    activeChantierId, currentPlanId, reports.pilot]);
   const reportAccess = useMemo(() => canExportReports ? Symbol(reportScopeKey) : null,
     [canExportReports, reportScopeKey]);
   const activeReportAccess = useRef<symbol | null>(null);
@@ -1742,8 +1745,10 @@ const PlansContent = React.memo(function PlansContent({
   }, [reportAccess, canExportReports]);
   const reportAllowed = () => !!reportAccess && activeReportAccess.current === reportAccess;
   const reportRows = useMemo(
-    () => canExportReports && pdfModalVisible ? enrichReserveListForPdf(chantierReserves, photos) : [],
-    [canExportReports, pdfModalVisible, chantierReserves, photos],
+    () => canExportReports && pdfModalVisible
+      ? reports.pilot ? chantierReserves.filter(r => !r.deletedAt && !r.archivedAt) : enrichReserveListForPdf(chantierReserves, photos)
+      : [],
+    [canExportReports, pdfModalVisible, chantierReserves, photos, reports.pilot],
   );
   function openPdfModal() {
     if (!reportAllowed()) {
@@ -1760,10 +1765,16 @@ const PlansContent = React.memo(function PlansContent({
     if (!reportAllowed() || !currentPlan || submittingReport.current || !rows.length || scope === 'list') return;
     const available = new Set(reportRows);
     if (rows.some(row => !available.has(row) || (scope === 'plan' && row.planId !== currentPlan.id))) return;
+    if (reports.pilot ? (action !== 'share' || email || !reports.allowed) : !reports.legacy()) return;
     if (action === 'email' && scope !== 'global') return;
     submittingReport.current = true;
     setPdfLoading(true);
     try {
+      if (reports.pilot) {
+        await reports.share('global_reserves', rows);
+        setPdfModalVisible(false);
+        return;
+      }
       if (action === 'email') {
         await handleEmailReport(rows, email, meta.company);
         return;
@@ -1844,7 +1855,7 @@ const PlansContent = React.memo(function PlansContent({
   };
 
   async function handleEmailReport(filteredReserves: Reserve[], recipients: string, company: string | null) {
-    if (!reportAllowed()) return;
+    if (!reportAllowed() || !reports.legacy()) return;
     const emails = recipients.split(/[,;\s]+/).map(e => e.trim().toLowerCase()).filter(Boolean);
     if (!emails.length || emails.some(e => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))) {
       Alert.alert(t('plansScreen.alerts.emailRequiredTitle'), t('plansScreen.alerts.emailRequired'));
@@ -4402,7 +4413,8 @@ const PlansContent = React.memo(function PlansContent({
           onLanguage={setExportLanguage}
           uiLanguage={i18n.resolvedLanguage ?? i18n.language}
           busy={pdfLoading}
-          allowEmail="global"
+          allowEmail={reports.pilot ? undefined : 'global'}
+          shareListOnly={reports.pilot}
           progress={globalReportProgress ? t('plansScreen.pdf.renderingPlan', {
             current: globalReportProgress.current, total: globalReportProgress.total,
           }) + ' · ' + globalReportProgress.planName : undefined}
@@ -4750,7 +4762,7 @@ const PlansContent = React.memo(function PlansContent({
       {/* Hidden PDF plan viewer — pre-renders each PDF plan page to JPEG for the
           global report on native. On web, PDF.js in preRenderPdfPageToDataUrl()
           handles this directly without needing a mounted WebView component. */}
-      {Platform.OS !== 'web' && canExportReports && preRenderState !== null && (
+      {Platform.OS !== 'web' && legacyReports && preRenderState !== null && (
         <View style={{ position: 'absolute', left: -9999, width: 720, height: 540, opacity: 0, pointerEvents: 'none' }}>
           <PdfPlanViewer
             ref={preRenderRef}

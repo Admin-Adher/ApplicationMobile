@@ -22,7 +22,7 @@ export async function opaqueCompanyKey(companyKey,{org,site,baseline},kind,value
   return key;
 }
 
-const siteQuery=`SELECT 1 AS ok FROM public.chantiers c
+const siteQuery=`SELECT 1 AS ok,c.company_ids FROM public.chantiers c
   WHERE c.organization_id=$1::uuid AND c.id::text=$2 AND c.deleted_at IS NULL
     AND NOT pg_catalog.pg_is_in_recovery() AND current_setting('transaction_read_only')='on'
     AND current_setting('row_security')='off'`;
@@ -46,9 +46,15 @@ const membersQuery=`SELECT m.user_id,m.organization_id,m.company_id,m.role,m.rol
     AND p.company_id IS NOT DISTINCT FROM m.company_id AND p.role=m.role
   LEFT JOIN public.notification_preferences n ON n.user_id=m.user_id AND n.organization_id=m.organization_id
   WHERE m.organization_id=$1::uuid AND m.user_id=ANY($2::uuid[]) AND m.status='active'
-    AND m.role IN ('admin','conducteur','chef_equipe') ORDER BY m.user_id`;
+    AND m.role IN ('admin','conducteur','chef_equipe','sous_traitant') ORDER BY m.user_id`;
 
-async function readSource(pool,{org,site},actors) {
+// An offline recipient must still be a live, confirmed account. A session
+// is deliberately neither joined nor minted for this private operator check.
+const accountQuery=`SELECT 1 AS ok FROM auth.users u WHERE u.id=$1::uuid
+  AND u.role='authenticated' AND u.confirmed_at IS NOT NULL AND u.deleted_at IS NULL
+  AND u.is_anonymous IS FALSE AND (u.banned_until IS NULL OR u.banned_until<=clock_timestamp())`;
+
+async function readSource(pool,{org,site},actors,checkAccount=false) {
   const conn=await pool.connect();
   let discard=true;
   try {
@@ -57,11 +63,16 @@ async function readSource(pool,{org,site},actors) {
     await conn.query('SET LOCAL row_security=off');
     const siteRows=(await conn.query(siteQuery,[org,site])).rows;
     check(siteRows.length===1&&siteRows[0].ok===1);
+    if(checkAccount) {
+      check(actors.length===1);
+      const live=(await conn.query(accountQuery,actors)).rows;
+      check(live.length===1&&live[0].ok===1);
+    }
     const companies=(await conn.query(companiesQuery,[org])).rows;
     const members=(await conn.query(membersQuery,[org,actors])).rows;
     check((await conn.query('COMMIT')).command==='COMMIT');
     discard=false;
-    return {companies,members};
+    return {companies,members,companyIds:siteRows[0].company_ids};
   } finally {
     if(discard)try {await conn.query('ROLLBACK');}catch { /* discard below */ }
     conn.release(discard);
@@ -133,15 +144,63 @@ async function write(db,scope,revision,expires,policies,companies) {
   return Object.freeze({companies:companies?.length??0,policies:policies.length,suppressed});
 }
 
+// The purpose-specific registry is never used as pilot.admissions. It
+// cannot create a grant, a token, a sync page or a plan reader.
+export function privateNoticeRecipients(pilot) {
+  const {noticeRecipients,privateNotices}=pilot;
+  if(privateNotices===undefined&&noticeRecipients===undefined)return new Map();
+  check(['preview','active'].includes(privateNotices)&&Array.isArray(noticeRecipients)&&noticeRecipients.length);
+  const pins=new Map();
+  for(const entry of noticeRecipients) {
+    check(uuid(entry?.actor)&&positive(entry.roleVersion)&&!pins.has(entry.actor)&&
+      ['admin','conducteur','chef_equipe','sous_traitant'].includes(entry.role)&&
+      (id(entry.companyId)||(entry.role==='admin'&&entry.companyId===null)));
+    pins.set(entry.actor,entry);
+  }
+  return pins;
+}
+
+// Compare the live primary against the imported policy rather than relying
+// on a stale account snapshot. No raw membership or names are returned.
+export async function checkNoticeRecipient(pool,scope,pin,channel,prefs,reserve,companyId) {
+  const {companies,members,companyIds}=await readSource(pool,scope,[pin.actor],true);
+  check(companyIds===null||(Array.isArray(companyIds)&&companyIds.every(id)));
+  if(!['admin','conducteur'].includes(pin.role)&&companyIds?.length)check(companyIds.includes(pin.companyId));
+  const row=members[0];
+  check(members.length===1&&row.user_id===pin.actor&&row.organization_id===scope.org&&
+    row.role===pin.role&&String(row.role_version)===String(pin.roleVersion)&&row.company_id===pin.companyId);
+  const current=preferences(row,channel);
+  check(current&&same(prefs,{...current,private_role:pin.role,private_company:companyId}));
+  if(pin.companyId===null)return;
+  const firms=companies.filter(c=>c.id===pin.companyId&&c.organization_id===scope.org);
+  check(firms.length===1&&id(firms[0].name));
+  const name=firms[0].name;
+  check(companies.filter(c=>id(c.name)&&c.name.toLowerCase()===name.toLowerCase()).length===1);
+  // Preserve the narrower reserve_matches_current_user_company SQL policy
+  // for subcontractors. No fuzzy match, case folding or generic assignee.
+  const list=Array.isArray(reserve.companies)?reserve.companies:[];
+  if(pin.role==='sous_traitant')check((typeof reserve.company==='string'&&reserve.company.trim()===name)||
+    list.includes(pin.companyId)||list.includes(name));
+  else if(pin.role!=='admin')check([reserve.company,...list].some(s=>typeof s==='string'&&
+    (s===pin.companyId||s.trim().toLowerCase()===name.toLowerCase())));
+}
+
 export function createNoticeImporter({db,pool,pilot,verifyNoticeImport,companyKey,resolveTarget}={}) {
-  const {enabled,dataStore,noticeImport,org,site,baseline,admissions}=structuredClone(pilot??{});
+  const pinned=structuredClone(pilot??{});
+  const privatePins=privateNoticeRecipients(pinned);
+  const {enabled,dataStore,noticeImport,org,site,baseline,admissions=[]}=pinned;
   check(enabled===true&&dataStore==='d1'&&noticeImport===true&&uuid(org)&&uuid(baseline)&&
-    id(site)&&site!=='*'&&Array.isArray(admissions)&&admissions.length>0&&
+    id(site)&&site!=='*'&&Array.isArray(admissions)&&(admissions.length>0||privatePins.size>0)&&
     admissions.every(a=>uuid(a?.actor)&&positive(a.roleVersion)&&(a.companyId===null||id(a.companyId)))&&
     new Set(admissions.map(a=>a.actor)).size===admissions.length&&
     typeof db?.batch==='function'&&typeof db?.prepare==='function');
   const scope=Object.freeze({org,site,baseline});
   const byActor=new Map(admissions.map(a=>[a.actor,a]));
+  for(const [actor,pin] of privatePins) {
+    const other=byActor.get(actor);
+    check(!other||(pin.role!=='sous_traitant'&&other.roleVersion===pin.roleVersion&&other.companyId===pin.companyId));
+    byActor.set(actor,pin);
+  }
 
   async function refresh(revision) {
     check(positive(revision)&&[pool?.connect,verifyNoticeImport,resolveTarget,companyKey].every(f=>typeof f==='function'));
@@ -170,18 +229,24 @@ export function createNoticeImporter({db,pool,pilot,verifyNoticeImport,companyKe
     for(const row of members) {
       const pin=byActor.get(row.user_id);
       check(pin&&row.organization_id===org&&!active.has(row.user_id)&&
-        ['admin','conducteur','chef_equipe'].includes(row.role));
+        ['admin','conducteur','chef_equipe','sous_traitant'].includes(row.role));
       active.set(row.user_id,row);
     }
     const policies=[];
-    for(const pin of admissions) {
+    for(const pin of byActor.values()) {
       const row=active.get(pin.actor);
-      const valid=row&&row.company_id===pin.companyId&&(pin.companyId===null||ids.has(pin.companyId))&&
+      const recipient=privatePins.get(pin.actor);
+      const valid=row&&(recipient?row.role===recipient.role:row.role!=='sous_traitant')&&row.company_id===pin.companyId&&(pin.companyId===null||ids.has(pin.companyId))&&
         (Number.isSafeInteger(row.role_version)||typeof row.role_version==='string')&&
         String(pin.roleVersion)===String(row.role_version);
       for(const channel of channels) {
         const prefs=valid&&preferences(row,channel);
         if(!prefs){policies.push(tombstone(pin,channel));continue;}
+        if(recipient){
+          prefs.private_role=recipient.role;
+          prefs.private_company=recipient.companyId===null?null:
+            await opaqueCompanyKey(companyKey,scope,'company',recipient.companyId);
+        }
         const request=Object.freeze({...attempt,actor:pin.actor,roleVersion:pin.roleVersion,channel});
         const receipt=await resolveTarget(request);
         check(same(receipt?.request,request)&&positive(receipt.expires)&&receipt.expires>Date.now());

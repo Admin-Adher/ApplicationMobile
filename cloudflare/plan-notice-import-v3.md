@@ -32,7 +32,7 @@ normalized alias are ineligible for name-based routing.
    Use a dedicated authenticated operator binding for policy writes. Leave
    dispatch disabled. Do not expose the importer to a request handler.
 2. Use a separate read-only primary source pool with the minimum column
-   access needed by the three queries in `plan-notice-import-v3.mjs`.
+   access needed by the projection queries in `plan-notice-import-v3.mjs`.
    The importer requests one read-only repeatable-read transaction. The
    local PostgreSQL setting `row_security=off` rejects reads affected by
    row filtering so an incomplete opt-out set cannot look empty. It grants
@@ -40,7 +40,10 @@ normalized alias are ineligible for name-based routing.
    rows. Keep RLS enabled on all source tables.
 3. Supply the reviewed D1 pilot scope with `enabled=true`, `dataStore='d1'`,
    `noticeImport=true`, `org`, `site`, `baseline` and pinned
-   `admissions` containing actor, roleVersion and companyId. Use an
+   `admissions` containing actor, roleVersion and companyId. For private
+   offline notifications, follow `plan-notice-private-v3.md` and supply
+   `noticeRecipients` separately. Never add a notification-only actor to
+   the plan admissions. Use an
    independently allocated monotonic revision per scope. The importer
    accepts only positive safe integers.
 4. Instantiate `createNoticeImporter({db,pool,pilot,verifyNoticeImport,companyKey,resolveTarget})`.
@@ -85,7 +88,8 @@ global email opt-out to every affected actor and site at the provider and
 refresh all affected scopes. Keep dispatch blocked until confirmed.
 
 Every refresh appends a directory and two policies per pinned actor in
-one D1 batch. The reader rejects policies older than the current directory.
+one D1 batch, including registered private recipients. The reader rejects
+policies older than the current directory.
 A concurrent newer revocation prevents an older import from committing.
 Disabled rows replace the preceding policy immediately. Never issue a newer
 positive grant until the source, vault and consent record all agree.

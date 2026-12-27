@@ -33,11 +33,12 @@ export function protectedReport(org:string|null,payload:unknown) {
   if(!org)return false;
   return org===process.env.NEXT_PUBLIC_PLAN_SYNC_V3_ORG||org===process.env.NEXT_PUBLIC_PLAN_WRITES_V3_ORG||
     (org===process.env.PLAN_READER_V3_ORG&&[process.env.PLAN_SYNC_V3_MODE,
-      process.env.PLAN_WRITES_V3_MODE,process.env.PLAN_REPORT_V3_MODE].includes('active'));
+      process.env.PLAN_WRITES_V3_MODE,process.env.PLAN_REPORT_V3_MODE,process.env.PLAN_REPORT_V3_NATIVE_MODE].includes('active'));
 }
 
-function input(payload:unknown):payload is Report {
-  if(!row(payload)||Object.keys(payload).length!==5||payload.reportV3!==true||!id(payload.site)||
+function input(payload:unknown,native:ServerAuthority|null):payload is Report {
+  if(!row(payload)||Object.keys(payload).length!==(native?8:5)||payload.reportV3!==true||!id(payload.site)||
+    (native&&(payload.owner!==native.userId||payload.org!==native.organizationId||payload.role!==native.role))||
     !['fr','en','es'].some(x=>x===payload.language)||
     !['global_reserves','individual_reserve','csv_reserves'].some(x=>x===payload.type)||
     !Array.isArray(payload.selection)||!payload.selection.length||payload.selection.length>2000||
@@ -92,7 +93,8 @@ async function individual(req:Request,site:string,r:Row,out:Row,service:Service,
     if(!row(p)||typeof p.uri!=='string'||!p.uri||p.uri.length>4096)throw Error('PHOTO');
     signal.throwIfAborted();
     const h=new Headers({'Content-Type':'application/json'});
-    for(const k of ['authorization','origin','sec-fetch-site','x-buildtrack-client','x-buildtrack-media-protocol']){
+    for(const k of ['authorization','origin','sec-fetch-site','x-buildtrack-client','x-buildtrack-media-protocol',
+      'x-buildtrack-build','x-buildtrack-client-version']){
       const value=req.headers.get(k);
       if(value)h.set(k,value);
     }
@@ -121,11 +123,22 @@ export async function planReport(req:Request,user:ServerAuthority,payload:unknow
        process.env.PLAN_REPORT_V3_MODE!=='active'||!org||!uuid.test(org)||!site||!origin||!endpoint.test(origin)||
        !key||!/^[a-f0-9]{64}$/.test(key)||key===process.env.BUILDTRACK_PLAN_READER_SECRET)return reject();
     const url=new URL(req.url);
+    const client=req.headers.get('x-buildtrack-client');
+    const native=client==='android'||client==='ios';
     if(req.method!=='POST'||url.protocol!=='https:'||url.pathname!=='/api/generate-pdf'||url.search||
-      req.headers.get('content-type')?.split(';')[0]!=='application/json'||req.headers.get('origin')!==url.origin||
-      req.headers.get('sec-fetch-site')!=='same-origin'||req.headers.get('x-buildtrack-client')!=='web'||
+      req.headers.get('content-type')?.split(';')[0]!=='application/json'||
       req.headers.get('x-buildtrack-media-protocol')!=='1'||!allowed(user,org))return reject(403);
-    if(!input(payload)||payload.site!==site)return reject(400);
+    if(native){
+      // Native fetches do not have a browser origin. Never let a browser
+      // suppress the same-origin check by changing a client label.
+      if(process.env.PLAN_REPORT_V3_NATIVE_MODE!=='active'||req.headers.has('origin')||
+         req.headers.has('sec-fetch-site')||req.headers.has('sec-fetch-mode')||
+         !/^\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(req.headers.get('x-buildtrack-client-version')??'')||
+         req.headers.get('x-buildtrack-client-version')==='0.0.0'||
+         (client==='android'&&!/^[1-9]\d{0,9}$/.test(req.headers.get('x-buildtrack-build')??'')))return reject(403);
+    }else if(client!=='web'||req.headers.get('origin')!==url.origin||
+      req.headers.get('sec-fetch-site')!=='same-origin')return reject(403);
+    if(!input(payload,native?user:null)||payload.site!==site)return reject(400);
     const {type,selection,language}=payload;
     const signal=AbortSignal.any([req.signal,AbortSignal.timeout(52000)]);
     const read=async(generation:string|null)=>{
@@ -140,6 +153,10 @@ export async function planReport(req:Request,user:ServerAuthority,payload:unknow
       const result=await fetch(origin+path,{method:'POST',body,signal:readSignal,redirect:'error',cache:'no-store',
         credentials:'omit',headers:{'Content-Type':'application/json','x-bt-time':time,'x-bt-nonce':nonce,'x-bt-sig':mac}});
       const response=await readPlanJson(result,readSignal,4194304);
+      if(native&&row(response)&&row(response.control)&&row(response.control.details)){
+        const build=response.control.details.minimum_android_build??0;
+        if(!Number.isSafeInteger(build)||Number(build)<0)return null;
+      }
       if(!row(response)||!row(response.control)||response.control.enabled!==true||
         response.control.photos_private!==true||response.control.documents_private!==true||
         !checkPrivateMediaClient(req,{enabled:true,details:row(response.control.details)?response.control.details:undefined}).allowed||

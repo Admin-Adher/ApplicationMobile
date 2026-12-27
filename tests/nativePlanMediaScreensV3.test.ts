@@ -31,21 +31,23 @@ const base = {
   t:(value:string)=>value, i18n:{language:'fr'},
 };
 
-function exportScreen(org:string) {
+function exportScreen(org:string,reportGrant=false) {
   const show=vi.fn(), busy=vi.fn(), deliver=vi.fn(), row={planId:plan.id};
+  const share=vi.fn();
   let unmount=()=>{};
   const screen = callbacks(
     part(plans,'const unknownMediaOwner =','const reportRows = useMemo(') +
     part(plans,'function openPdfModal()', 'const pinSize = Math.max('),
     'openPdfModal,submitPlanReport,handleEmailReport,reportAllowed', {
       ...base,user:{...base.user,organizationId:org},permissions:{canExport:true},
+      reports:{pilot:org==='pilot',allowed:org==='pilot'&&reportGrant,legacy:()=>org==='other',share},
       React:{useLayoutEffect:(fn:()=>()=>void)=>{unmount=fn();}},useMemo:(fn:()=>unknown)=>fn(),useRef:()=>({current:null}),
       activeChantierId:plan.chantierId,currentPlanId:plan.id,currentPlan:plan,reportSelection:{current:null},
       submittingReport:{current:false},reportRows:[row],setPdfModalVisible:show,setPdfLoading:busy,
       Alert:{alert:vi.fn()},setGlobalReportProgress:vi.fn(),generateAndSendPdfReport:deliver,
       exportPlanPDF:deliver,exportGlobalReport:deliver,capturePreRenderPlan:deliver,
     });
-  return {screen,show,busy,deliver,row,unmount};
+  return {screen,show,busy,deliver,row,unmount,share};
 }
 
 it('blocks direct, sheet, picker and email callbacks for a pilot with ordinary export permission',async()=>{
@@ -73,6 +75,23 @@ it('permits other organizations but revokes existing callbacks on scope teardown
   await screen.submitPlanReport([row],'plan','share','',{});
   assert.equal(busy.mock.calls.length,0);
   assert.equal(exportScreen('').screen.reportAllowed(),false);
+});
+
+it('routes an explicit report grant to selected rows only, never raw plans, printing or email',async()=>{
+  const {screen,share,deliver,row,unmount}=exportScreen('pilot',true);
+  assert.equal(screen.reportAllowed(),true);
+  for(const scope of ['plan','global']){
+    await screen.submitPlanReport([row],scope,'share','',{});
+    await screen.submitPlanReport([row],scope,'share','test@example.invalid',{});
+    await screen.submitPlanReport([row],scope,'email','test@example.invalid',{});
+    await screen.submitPlanReport([row],scope,'print','',{});
+    await screen.submitPlanReport([{...row}],scope,'share','',{});
+  }
+  await screen.handleEmailReport([row],'test@example.invalid',null);
+  unmount();
+  await screen.submitPlanReport([row],'plan','share','',{});
+  assert.deepEqual(share.mock.calls,[['global_reserves',[row]],['global_reserves',[row]]]);
+  assert.equal(deliver.mock.calls.length,0);
 });
 
 it('guards the raw file helpers and the eventual print/share operation independently of the picker',async()=>{

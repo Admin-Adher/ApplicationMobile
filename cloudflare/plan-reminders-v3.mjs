@@ -4,7 +4,7 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {createAccountDirectory} from './plan-d1-accounts-v3.mjs';
 import {createD1Source} from './plan-d1-source-v3.mjs';
-import {opaqueCompanyKey} from './plan-notice-import-v3.mjs';
+import {opaqueCompanyKey,privateNoticeRecipients,checkNoticeRecipient} from './plan-notice-import-v3.mjs';
 
 const check=(ok,message='NOTICE_SCOPE')=>{if(!ok)throw Error(message);};
 const id=x=>typeof x==='string'&&x.length>0&&x.length<=255&&x===x.trim()&&
@@ -46,8 +46,12 @@ function allows(policy,channel,kind,critical,now) {
   if(!urgent&&p['reserve_'+key+'_'+channel]!==true)return false;
   return channel==='email'||(urgent&&p.critical_always_push===true)||!quiet(p,now);
 }
+function assignmentNames(row) {
+  return row.companies==null||(Array.isArray(row.companies)&&!row.companies.length)
+    ?(row.company?[row.company]:[]):row.companies;
+}
 function matched(row,companies) {
-  const names=row.companies??(row.company?[row.company]:[]);
+  const names=assignmentNames(row);
   if(!Array.isArray(names)||!Array.isArray(companies)||!names.length)return [];
   const byName=new Map(),idsByCompany=new Set();
   for(const c of companies) {
@@ -65,10 +69,14 @@ function matched(row,companies) {
 // Pure decision function. The caller must also prove the current grant and
 // location of the recipient. Only accepted deliveries extend a daily streak.
 export function planReminder(row,user,policy,channel,now,previous=0,event=null) {
+  return decideReminder(row,user,policy,channel,now,previous,event,false);
+}
+function decideReminder(row,user,policy,channel,now,previous,event,privateMode) {
   check(['email','push'].includes(channel)&&Number.isSafeInteger(now));
   if(!row||row.archived_at!=null||row.deleted_at!=null||
       row.organization_id!==user.org||row.chantier_id!==user.site||
-      !['admin','conducteur','chef_equipe'].includes(user.role))return null;
+      (!['admin','conducteur','chef_equipe'].includes(user.role)&&
+        !(privateMode&&user.role==='sous_traitant')))return null;
   const companies=matched(row,policy.companies);
   if(!companies.length)return null;
   const today=day(now);
@@ -118,8 +126,8 @@ const transitionSql=`SELECT json_extract(done.body,'$.actor') AS author,
     AND w.started_at BETWEEN unixepoch()-300 AND unixepoch()`;
 
 const claimSql=`INSERT INTO bt_notice_claims(id,org,site,gen,baseline,actor,reserve,revision,channel,
-    target,kind,day,slot,streak,deadline,role_version,policy_revision,directory_revision)
-  SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
+    target,kind,day,slot,streak,deadline,role_version,policy_revision,directory_revision,mode)
+  SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
     SELECT 1 FROM bt_notice_claims WHERE org=? AND site=? AND reserve=? AND channel=? AND slot=?
       AND (actor=? OR target=?))`;
 
@@ -156,27 +164,60 @@ export function createD1NoticePolicy({db,verifyNoticeFence}) {
   };
 }
 
-export function createPlanNotifier(options) {
-  const {db,deliverNotice,companyKey}=options;
+// Deliberately separate factories. A normal call always requires its
+// authenticated user. Only a trusted, explicitly enabled operator can
+// choose a background recipient from the server-side private registry.
+export function createPlanNotifier(options) {return createNotifier(options,false);}
+export function createPrivateNotifier(options) {
+  const internal=createNotifier(options,true);
+  const safe=fn=>async(...args)=>{try{return await fn(...args);}catch{throw Error('NOTICE_PRIVATE');}};
+  return Object.freeze({process:safe(internal.process),daily:safe(internal.daily)});
+}
+function createNotifier(options,privateMode) {
+  const {db,companyKey,pool,verifyPrivateRecipient}=options;
   const pilot=structuredClone(options.pilot);
-  const {org,site,baseline,notices}=pilot??{};
+  const {org,site,baseline}=pilot??{};
+  const mode=privateMode?'private':'session';
+  const notices=privateMode?pilot?.privateNotices:pilot?.notices;
+  const deliverNotice=privateMode?options.deliverPrivateNotice:options.deliverNotice;
   check(typeof companyKey==='function'&&['preview','active'].includes(notices)&&
     (notices==='preview'||typeof deliverNotice==='function'),'DISABLED');
   const noticePolicy=createD1NoticePolicy(options);
-  const directory=createAccountDirectory({...options,pilot});
-  const source=createD1Source({...options,pilot,directory});
   const primary=()=>db.withSession('first-primary');
+  let source,pins;
+  if(privateMode) {
+    check(pilot.enabled===true&&pilot.dataStore==='d1'&&uuid(org)&&uuid(baseline)&&id(site)&&site!=='*'&&
+      typeof pool?.connect==='function'&&typeof verifyPrivateRecipient==='function','DISABLED');
+    pins=privateNoticeRecipients(pilot);
+    check(pins.size>0,'DISABLED');
+  } else {
+    const directory=createAccountDirectory({...options,pilot});
+    source=createD1Source({...options,pilot,directory});
+  }
+  async function principal(credential) {
+    if(privateMode) {
+      check(uuid(credential)&&pins.has(credential),'NOT_VISIBLE');
+      const {role,companyId,roleVersion}=pins.get(credential);
+      return {user:{actor:credential,org,site,role,roleVersion,companyId},deadline:Number.MAX_SAFE_INTEGER};
+    }
+    const identity=await source.principal(credential);
+    const gate=await source.fence({org,site,nonce:randomBytes(16).toString('hex'),operation:'authorize'});
+    return {...identity,deadline:Math.min(identity.deadline,gate)};
+  }
 
   async function decide(session,{reserve,channel,operation}) {
-    const {user,control,deadline}=await source.principal(session);
+    const {user,control,deadline}=await principal(session);
     const {actor,roleVersion}=user;
-    const gate=await source.fence({org,site,nonce:randomBytes(16).toString('hex'),operation:'authorize'});
     const sql=primary();
-    const row=await sql.prepare(`SELECT gen,expires,revision,role,permissions,control,body
+    const row=privateMode?await sql.prepare(`SELECT gen,expires,revision,role,body FROM bt_notice_private
+      WHERE org=? AND site=? AND baseline=? AND actor=? AND reserve=? AND channel=? AND role_version=?`)
+      .bind(org,site,baseline,actor,reserve,channel,roleVersion).first()
+      :await sql.prepare(`SELECT gen,expires,revision,role,permissions,control,body
       FROM bt_notice_live WHERE org=? AND site=? AND baseline=? AND actor=? AND reserve=?`)
       .bind(org,site,baseline,actor,reserve).first();
-    check(row&&row.role===user.role&&same(JSON.parse(row.permissions),user.permissionsOverride)&&
-      same(JSON.parse(row.control),control),'NOT_VISIBLE');
+    if(privateMode&&!row)return null;
+    check(row&&row.role===user.role&&(privateMode||(same(JSON.parse(row.permissions),user.permissionsOverride)&&
+      same(JSON.parse(row.control),control))),'NOT_VISIBLE');
     const data=JSON.parse(row.body);
     check(data.id===reserve);
     let event=null,streak=0;
@@ -201,21 +242,49 @@ export function createPlanNotifier(options) {
     const policy=structuredClone(await noticePolicy(proof));
     check(object(policy)&&same(policy.scope,proof)&&policy.complete===true&&policy.legacyFenced===true&&
       policy.current===true&&Number.isSafeInteger(policy.expires),'NOTICE_POLICY');
-    const until=Math.min(deadline,row.expires,gate,policy.expires);
+    let until=Math.min(deadline,row.expires,policy.expires),lease;
     check(Date.now()<until&&day(Date.now())===day(now),'EXPIRED');
     if(policy.suppressed!==false||typeof policy.target!=='string'||!/^[a-f0-9]{64}$/.test(policy.target))return null;
-    const names=data.companies??(data.company?[data.company]:[]);
+    const names=assignmentNames(data);
     if(!Array.isArray(names)||!names.length||!names.every(n=>typeof n==='string'&&id(n.trim())))return null;
     const companies=[];
-    for(const name of names)companies.push(await opaqueCompanyKey(companyKey,proof,'alias',name.trim()));
+    for(const name of names) {
+      let alias=await opaqueCompanyKey(companyKey,proof,'alias',name.trim());
+      if(privateMode&&Array.isArray(data.companies)&&data.companies.length) {
+        const key=await opaqueCompanyKey(companyKey,proof,'company',name.trim());
+        const exact=policy.companies.find(c=>c.id===key);
+        if(exact) {
+          if(policy.companies.some(c=>c.name===alias&&c.id!==key))return null;
+          alias=exact.name;
+        }
+      }
+      companies.push(alias);
+    }
     const companyId=user.companyId===null?null:await opaqueCompanyKey(companyKey,proof,'company',user.companyId);
     const checkedAt=Date.now();
     check(checkedAt<until&&day(checkedAt)===day(now),'EXPIRED');
-    const decision=planReminder({...data,companies},{...user,companyId},policy,channel,checkedAt,streak,event);
+    const decision=decideReminder({...data,companies},{...user,companyId},policy,channel,checkedAt,streak,event,privateMode);
     if(!decision)return null;
     const {gen,revision}=row;
-    return {notice:{org,site,baseline,gen,actor,roleVersion,reserve,revision,
-      channel,target:policy.target,directoryRevision:policy.directoryRevision,policyRevision:policy.policyRevision,...decision},
+    const notice={org,site,baseline,gen,actor,roleVersion,reserve,revision,
+      channel,target:policy.target,directoryRevision:policy.directoryRevision,policyRevision:policy.policyRevision,...decision};
+    if(privateMode) {
+      check(policy.preferences.private_role===user.role&&policy.preferences.private_company===companyId);
+      // A purpose-specific external lease must cover both the admission and
+      // the actual delivery. The provider rechecks the same destination,
+      // assignment and suppressions at the last possible point.
+      const attempt=Object.freeze({...notice,role:user.role,companyId,nonce:randomBytes(16).toString('hex')});
+      const approval=await verifyPrivateRecipient(attempt);
+      check(same(approval?.attempt,attempt)&&approval.siteAuthorized===true&&approval.assignmentVerified===true&&
+        approval.accountCurrent===true&&approval.consentCurrent===true&&approval.destinationCurrent===true&&
+        approval.writersFenced===true&&approval.deliveryExclusive===true&&Number.isSafeInteger(approval.expires));
+      until=Math.min(until,approval.expires);
+      check(Date.now()<until,'EXPIRED');
+      await checkNoticeRecipient(pool,proof,user,channel,policy.preferences,data,companyId);
+      lease=attempt;
+      check(Date.now()<until&&day(Date.now())===day(now),'EXPIRED');
+    }
+    return {notice,lease,
       // Never use a pre-quiet-hour approval beyond the current minute.
       until:channel==='push'&&policy.preferences.quiet_hours_enabled===true
         ?Math.min(until,checkedAt-(checkedAt%60000)+60000):until};
@@ -235,7 +304,7 @@ export function createPlanNotifier(options) {
     const {gen,actor,reserve,revision,channel,target,slot,kind,streak}=n;
     const claim=randomUUID(),sql=primary();
     const result=await sql.prepare(claimSql).bind(claim,org,site,gen,baseline,actor,reserve,revision,channel,
-      target,kind,n.day,slot,streak,until,n.roleVersion,n.policyRevision,n.directoryRevision,org,site,reserve,channel,slot,actor,target).run();
+      target,kind,n.day,slot,streak,until,n.roleVersion,n.policyRevision,n.directoryRevision,mode,org,site,reserve,channel,slot,actor,target).run();
     check(result?.success&&[0,1].includes(result.meta?.changes),'CLAIM_UNKNOWN');
     if(!result.meta.changes)return 'duplicate';
     // The claim is never released by timeout. Loss of the provider receipt or
@@ -245,7 +314,11 @@ export function createPlanNotifier(options) {
       const next=await decide(credential,input);
       if(next&&same(n,next.notice)) {
         const expires=Math.min(until,next.until);
-        const live=await sql.prepare(`SELECT 1 AS ok FROM bt_notice_live l
+        const live=privateMode?await sql.prepare(`SELECT 1 AS ok FROM bt_notice_private
+          WHERE gen=? AND actor=? AND baseline=? AND org=? AND site=? AND reserve=? AND revision=?
+            AND role_version=? AND channel=? AND target=? AND policyRevision=? AND directoryRevision=? AND expires>=?`)
+          .bind(gen,actor,baseline,org,site,reserve,revision,n.roleVersion,channel,target,n.policyRevision,n.directoryRevision,expires).first()
+          :await sql.prepare(`SELECT 1 AS ok FROM bt_notice_live l
           JOIN bt_notice_current p USING(org,site,baseline,actor)
           WHERE gen=? AND actor=? AND baseline=? AND org=? AND site=? AND reserve=? AND l.revision=?
             AND p.role_version=? AND p.channel=? AND p.target=? AND p.opted_out=0
@@ -254,7 +327,8 @@ export function createPlanNotifier(options) {
             n.policyRevision,n.directoryRevision,expires).first();
         if(live?.ok===1&&Date.now()<expires&&day(Date.now())===n.day) {
           outcome='uncertain';
-          const receipt=await deliverNotice(Object.freeze({...n,claim,expires}));
+          const message=Object.freeze({...n,claim,expires});
+          const receipt=privateMode?await deliverNotice(message,next.lease):await deliverNotice(message);
           if(receipt?.claim===claim&&['accepted','declined'].includes(receipt.outcome))outcome=receipt.outcome;
         }
       }
@@ -270,28 +344,34 @@ export function createPlanNotifier(options) {
   async function daily(session,channel,cursor=null) {
     check(channel==='email'||channel==='push');
     const credential=structuredClone(session),position=structuredClone(cursor);
-    const {user,control,deadline}=await source.principal(credential);
+    const {user,control,deadline}=await principal(credential);
     const {actor}=user;
-    const gate=await source.fence({org,site,nonce:randomBytes(16).toString('hex'),operation:'authorize'});
     const sql=primary(),today=day(Date.now());
-    const live=await sql.prepare(`SELECT g.gen,a.role,a.control,a.permissions,min(g.valid_until,a.valid_until) AS expires
+    const live=privateMode?await sql.prepare(`SELECT gen,role,expires FROM bt_notice_private
+      WHERE org=? AND site=? AND actor=? AND baseline=? AND channel=? AND role_version=? LIMIT 1`)
+      .bind(org,site,actor,baseline,channel,user.roleVersion).first()
+      :await sql.prepare(`SELECT g.gen,a.role,a.control,a.permissions,min(g.valid_until,a.valid_until) AS expires
       FROM bt_generations g JOIN bt_grants a ON g.gen=a.gen
       JOIN bt_plan_writers w ON w.org=g.org AND w.site=g.site AND w.d1_seed=1
       WHERE g.org=? AND g.site=? AND g.state='active' AND a.actor=? AND w.status='released'
         AND w.d1_baseline=? AND NOT EXISTS(SELECT 1 FROM bt_plan_writers x
           WHERE x.org=g.org AND x.site=g.site AND x.status!='released')`).bind(org,site,actor,baseline).first();
-    check(live&&live.role===user.role&&same(JSON.parse(live.permissions),user.permissionsOverride)&&
-      same(JSON.parse(live.control),control),'NOT_VISIBLE');
+    if(privateMode&&!live)return {counts:{},next:null};
+    check(live&&live.role===user.role&&(privateMode||(same(JSON.parse(live.permissions),user.permissionsOverride)&&
+      same(JSON.parse(live.control),control))),'NOT_VISIBLE');
     const {gen}=live;
     if(position!==null)check(object(position)&&position.gen===gen&&position.actor===actor&&position.day===today&&
       position.channel===channel&&id(position.after),'STALE_CURSOR');
-    const page=await sql.prepare(`SELECT reserve,json_extract(body,'$.deadline') AS due FROM bt_notice_live
+    const table=privateMode?'bt_notice_private':'bt_notice_live';
+    const page=await sql.prepare(`SELECT reserve,json_extract(body,'$.deadline') AS due FROM ${table}
       WHERE org=? AND site=? AND baseline=? AND gen=? AND actor=? AND reserve>?
+        ${privateMode?'AND channel=? AND role_version=?':''}
         AND json_extract(body,'$.status') IN ('open','waiting','in_progress')
         AND json_extract(body,'$.deadline') IS NOT NULL
-      ORDER BY reserve LIMIT 3`).bind(org,site,baseline,gen,actor,position?.after??'').all();
+      ORDER BY reserve LIMIT 3`).bind(org,site,baseline,gen,actor,position?.after??'',
+        ...(privateMode?[channel,user.roleVersion]:[])).all();
     check(page.success&&Array.isArray(page.results)&&page.results.length<=3,'NOTICE_PAGE');
-    check(Math.min(live.expires,deadline,gate)>Date.now()&&day(Date.now())===today,'EXPIRED');
+    check(Math.min(live.expires,deadline)>Date.now()&&day(Date.now())===today,'EXPIRED');
     const counts={},scope={actor,gen,day:today,channel};
     for(const {reserve,due} of page.results.slice(0,2)) {
       const date=calendarDate(due);

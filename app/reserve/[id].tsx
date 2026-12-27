@@ -40,6 +40,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { useNetwork } from '@/context/NetworkContext';
 import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
+import { useNativePlanReportsV3 } from '@/lib/useNativePlanReportsV3';
 import { planCommandPending } from '@/lib/nativePlanCommandsV3';
 import { evidenceDrafts, persistEvidencePhoto, storedPhotos } from '@/lib/nativeReserveEvidenceV3';
 import { useSettings } from '@/context/SettingsContext';
@@ -654,6 +655,10 @@ export default function ReserveDetailScreen() {
   const planSqlBlocked = useNativePlanWriteScopeV3(user);
   const storedReserve = reserves.find(r => r.id === id);
   const photoTarget = nativePhotoTarget(user, storedReserve);
+  const reports = useNativePlanReportsV3(activeChantierId, reserves, exportLanguage, id);
+  const privateReport = reports.pilot || !!photoTarget;
+  const canShareSheet = reports.allowed && !!storedReserve && !storedReserve.archivedAt &&
+    !storedReserve.deletedAt && storedReserve.chantierId === activeChantierId;
   const localCaptures = useRef(new Map<string, string>());
   const ownerKey = JSON.stringify([user?.id, user?.organizationId, id]);
   const liveOwner = useRef(ownerKey);
@@ -1309,9 +1314,14 @@ export default function ReserveDetailScreen() {
 
   async function handleExportPDF() {
     if (!reserve || pdfLoading || emailLoading) return;
-    if (photoTarget || !permissions.canExport) return;
+    if (!permissions.canExport) return;
     setPdfLoading(true);
     try {
+      if (privateReport) {
+        if (canShareSheet && storedReserve) await reports.share('individual_reserve', [storedReserve]);
+        return;
+      }
+      if (!reports.legacy()) return;
       const rawPhotos = getReservePdfPhotos(reserve);
       const resolvedSrcs = (await Promise.all(rawPhotos.slice(0, 3).map(p => loadPhotoAsDataUrlForPdf(p.uri))))
         .filter((src): src is string => typeof src === 'string');
@@ -1384,8 +1394,8 @@ export default function ReserveDetailScreen() {
       });
       await exportPDFHelper(html, buildPdfFilename('Reserve', [reserve.id, reserve.title, projectName, exportLanguage.toUpperCase()]));
     } catch (e: any) {
-      console.error('[exportPDF] Fiche réserve', e);
-      Alert.alert(t('common.error'), e?.message ?? t('reserveDetail.alerts.pdfError'));
+      if (!privateReport) console.error('[exportPDF] Fiche réserve', e);
+      Alert.alert(t('common.error'), !privateReport && e?.message ? e.message : t('reserveDetail.alerts.pdfError'));
     } finally {
       setPdfLoading(false);
     }
@@ -1393,7 +1403,7 @@ export default function ReserveDetailScreen() {
 
   async function handleSendByEmail() {
     if (!reserve) return;
-    if (photoTarget || !permissions.canExport) return;
+    if (privateReport || !reports.legacy() || !permissions.canExport) return;
     const emails = emailTo.split(/[,;\s]+/).map(e => e.trim()).filter(e => e.includes('@'));
     if (emails.length === 0) {
       Alert.alert(t('reserveDetail.alerts.emailRequiredTitle'), t('reserveDetail.alerts.emailRequiredText'));
@@ -1771,20 +1781,22 @@ export default function ReserveDetailScreen() {
           <PriorityBadge priority={reserve.priority} />
         </View>
 
-        {permissions.canExport && photoTarget && (
-          <Text style={styles.photoHintSmall}>Pour exporter cette fiche, utilisez le rapport web du chantier.</Text>
+        {permissions.canExport && privateReport && (
+          <Text style={styles.photoHintSmall}>{canShareSheet
+            ? ({fr:'Fiche sans aperçu du plan, jusqu’à trois photos.', en:'No plan preview, up to three photos.', es:'Sin vista del plano, hasta tres fotos.'})[exportLanguage]
+            : t('common.accessDenied', {defaultValue:'Export indisponible pour cette réserve.'})}</Text>
         )}
-        {permissions.canExport && !photoTarget && (
+        {permissions.canExport && (!privateReport || canShareSheet) && (
           <View style={styles.shareRow}>
             <TouchableOpacity accessibilityRole="button" style={styles.exportPdfBtn} onPress={handleExportPDF}
               accessibilityState={{ busy: pdfLoading }} disabled={pdfLoading || emailLoading}>
               {pdfLoading ? <ActivityIndicator size="small" color={C.primary} /> : <Ionicons name="share-outline" size={19} color={C.primary} />}
               <Text style={styles.exportPdfBtnText}>{t('reserveDetail.exportPdf')}</Text>
             </TouchableOpacity>
-            <TouchableOpacity accessibilityRole="button" style={styles.exportPdfBtn} disabled={pdfLoading || emailLoading} onPress={() => setEmailModalVisible(true)}>
+            {!privateReport && <TouchableOpacity accessibilityRole="button" style={styles.exportPdfBtn} disabled={pdfLoading || emailLoading} onPress={() => setEmailModalVisible(true)}>
               <Ionicons name="mail-outline" size={19} color={C.primary} />
               <Text style={styles.exportPdfBtnText}>{t('reserveDetail.sendEmail')}</Text>
-            </TouchableOpacity>
+            </TouchableOpacity>}
           </View>
         )}
 

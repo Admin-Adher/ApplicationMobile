@@ -5,7 +5,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {actor,org,site,fixture,create,req,token} from './plan-d1-fixture.mjs';
 import {createNoticeImporter} from './plan-notice-import-v3.mjs';
-import {createPlanNotifier} from './plan-reminders-v3.mjs';
+import {createPlanNotifier,createPrivateNotifier} from './plan-reminders-v3.mjs';
 
 const opaque=s=>createHash('sha256').update('synthetic-only:'+s).digest('hex');
 const company='example-company-id',label='Test company';
@@ -19,7 +19,7 @@ function source(t) {
   const flags=['email_enabled','push_enabled','reserve_created_email','reserve_created_push',
     'reserve_status_email','reserve_status_push','reserve_overdue_email','reserve_overdue_push',
     'reserve_critical_email','reserve_critical_push','critical_always_push','quiet_hours_enabled'];
-  sql.exec(`CREATE TABLE chantiers(id,organization_id,deleted_at);
+  sql.exec(`CREATE TABLE chantiers(id,organization_id,deleted_at,company_ids);
     CREATE TABLE companies(id,name,organization_id);
     CREATE TABLE organization_memberships(user_id,organization_id,company_id,status,role,role_version);
     CREATE TABLE profiles(id,organization_id,company_id,role,email);
@@ -31,7 +31,7 @@ function source(t) {
     CREATE TABLE push_tokens(user_id,organization_id,enabled,token);
     CREATE TABLE web_push_subscriptions(user_id,organization_id,subscription);`);
   const add=(name,...args)=>sql.prepare('INSERT INTO '+name+' VALUES('+args.map(()=>'?').join(',')+')').run(...args);
-  add('chantiers',site,org,null);
+  add('chantiers',site,org,null,JSON.stringify([company]));
   add('companies',company,label,org);
   function member(a) {
     add('organization_memberships',a,org,company,'active','conducteur','5');
@@ -40,7 +40,7 @@ function source(t) {
     add('push_tokens',a,org,1,'never-copy-a-push-token');
   }
   member(actor);
-  const releases=[];
+  const releases=[],live={enabled:true,queries:0};
   const pool={async connect(){
     let reading=false;
     return {
@@ -50,6 +50,13 @@ function source(t) {
         if(q==='SET LOCAL row_security=off')return {};
         if(['COMMIT','ROLLBACK'].includes(q))return {command:q};
         assert.match(q,/^SELECT /);
+        assert.doesNotMatch(q,/auth[.]sessions/);
+        if(q.includes('auth.users')){
+          assert.match(q,/confirmed_at IS NOT NULL/);
+          assert.match(q,/banned_until/);
+          live.queries++;
+          return {rows:live.enabled?[{ok:1}]:[]};
+        }
         if(q.includes('public.chantiers')){
           assert.match(q,/pg_is_in_recovery/);
           assert.match(q,/transaction_read_only/);
@@ -63,6 +70,7 @@ function source(t) {
           params=params.flat();
         }
         const rows=sql.prepare(query).all(...params);
+        if(q.includes('public.chantiers'))for(const row of rows)row.company_ids=JSON.parse(row.company_ids);
         for(const row of rows)for(const k of [...flags,'email_available','push_available'])
           if(row[k]===1||row[k]===0)row[k]=!!row[k];
         return {rows};
@@ -70,10 +78,10 @@ function source(t) {
       release(discard){releases.push(discard);},
     };
   }};
-  return {sql,pool,releases,add,member};
+  return {sql,pool,releases,add,member,live};
 }
 
-async function setup(t) {
+async function setup(t,assigned=label.toUpperCase()) {
   const x=await fixture(t,async({inventory,opts})=>{
     inventory.sheets.companies.push({id:company,name:label,organization_id:org});
     inventory.sheets.site.company_ids=[company];
@@ -85,8 +93,9 @@ async function setup(t) {
   });
   const sql=x.sql,src=source(t);
   sql.exec(readFileSync(new URL('./plan-reminders-v3.sql',import.meta.url),'utf8'));
-  const added=await x.cmd.createReserve(req,{...create,operation:randomUUID(),
-    fields:{...create.fields,company:label.toUpperCase(),deadline:'2020-01-01'}});
+  const operation=randomUUID();
+  const added=await x.cmd.createReserve(req,{...create,operation,
+    fields:{...create.fields,...(Array.isArray(assigned)?{companies:assigned}:{company:assigned}),deadline:'2020-01-01'}});
   assert.equal(added.refresh,'published');
   const resolved=[],expected={members:1,companies:1,preferences:1};
   const expires=Date.now()+60000;
@@ -103,7 +112,7 @@ async function setup(t) {
       ({attempt,complete:true,suppressed:false,legacyFenced:true,expires})})
     .process({token},{reserve:create.reserve,channel});
   const refresh=(revision,override={})=>createNoticeImporter({...options,...override}).refresh(revision);
-  return {sql,src,options,inspect,preview,refresh,resolved,expected};
+  return {sql,src,options,inspect,preview,refresh,resolved,expected,x,operation};
 }
 
 test('operator import uses the active membership, masked directory and explicit channel preferences',async t=>{
@@ -256,4 +265,140 @@ test('a concurrent revocation wins against a pending provider lookup and blocked
   assert.equal(result.suppressed,2);
   assert.equal(inspect('email').target,null);
   assert.equal(inspect('push').target,null);
+});
+
+async function background(t,{role='sous_traitant',assigned=label,useReader=false,shared=false}={}) {
+  const base=await setup(t,assigned);
+  const {src,options,expected}=base;
+  const recipient=useReader?actor:randomUUID();
+  if(!useReader){src.member(recipient);expected.members++;expected.preferences++;}
+  src.sql.prepare('UPDATE profiles SET role=? WHERE id=?').run(role,recipient);
+  src.sql.prepare('UPDATE organization_memberships SET role=? WHERE user_id=?').run(role,recipient);
+  src.sql.exec('UPDATE notification_preferences SET quiet_hours_enabled=0');
+  if(shared)options.resolveTarget=async request=>({request,allowed:true,expires:Date.now()+60000,target:opaque('shared')});
+  const pin={actor:recipient,role,companyId:company,roleVersion:5};
+  options.pilot.privateNotices='active';
+  options.pilot.noticeRecipients=[pin];
+  const sent=[],checks=[];
+  const opts={...options,
+    async verifyNoticeFence(attempt){return {attempt,expires:Date.now()+30000,suppressed:false,legacyFenced:true,complete:true};},
+    async verifyPrivateRecipient(attempt){
+      checks.push(attempt);
+      return {attempt,expires:Date.now()+30000,accountCurrent:true,siteAuthorized:true,assignmentVerified:true,
+        destinationCurrent:true,consentCurrent:true,writersFenced:true,deliveryExclusive:true};
+    },
+    async deliverPrivateNotice(notice,lease){
+      assert.equal(lease,checks.at(-1));assert.equal(lease.actor,notice.actor);
+      sent.push(notice);return {claim:notice.claim,outcome:'accepted'};
+    }};
+  const run=(patch={},request={})=>createPrivateNotifier({...opts,...patch}).process(recipient,
+    {reserve:create.reserve,channel:'email',...request});
+  return {...base,recipient,pin,sent,checks,opts,run};
+}
+
+test('assigned subcontractor receives a synthetic private reminder without a session, grant or list',async t=>{
+  const {sql,src,refresh,recipient,checks,sent,run,x,opts,operation}=await background(t);
+  const scopes=()=>['bt_grants','bt_sync_pages','bt_review'].map(k=>
+    sql.prepare('SELECT count(*) n FROM '+k+' WHERE actor=?').get(recipient).n);
+  assert.deepEqual(scopes(),[0,0,0]);
+  x.flags.live=false;
+  await refresh(1);
+  assert.equal(await run({pilot:{...opts.pilot,privateNotices:'preview'},deliverPrivateNotice:null}),'eligible');
+  assert.equal(sent.length,0);
+  assert.equal(await run(),'accepted');
+  assert.equal(src.live.queries,3);
+  assert.notEqual(checks[1].nonce,checks[2].nonce);
+  assert.equal(await run(),'duplicate');
+  assert.equal(await run({},{operation,channel:'push'}),'accepted');
+  assert.equal(sent.length,2);
+  assert.equal(sql.prepare("SELECT count(*) n FROM bt_notice_claims WHERE mode='private'").get().n,2);
+  assert.deepEqual(scopes(),[0,0,0]);
+  assert.doesNotMatch(JSON.stringify(sent),/Test company|@|subscription|title|photos|token|Bearer|Reader/);
+  assert.deepEqual((await createPrivateNotifier(opts).daily(recipient,'email')).counts,{duplicate:1});
+});
+
+test('unsupported roles, unregistered actors and inactive dispatch configurations are rejected',async t=>{
+  const {opts,recipient,pin,refresh,sent}=await background(t);
+  for(const role of ['magasinier','observateur','super_admin','unknown']) {
+    const pilot={...opts.pilot,noticeRecipients:[{...pin,role}]};
+    assert.throws(()=>createPrivateNotifier({...opts,pilot}));
+    assert.throws(()=>createNoticeImporter({...opts,pilot}));
+  }
+  for(const patch of [{privateNotices:undefined},{noticeRecipients:[]},{noticeRecipients:[{...pin,companyId:null}]}])
+    assert.throws(()=>createPrivateNotifier({...opts,pilot:{...opts.pilot,...patch}}));
+  assert.throws(()=>createPrivateNotifier({...opts,verifyPrivateRecipient:null}));
+  assert.throws(()=>createPrivateNotifier({...opts,deliverPrivateNotice:null,deliverNotice:()=>assert.fail()}));
+  await refresh(1);
+  const service=createPrivateNotifier(opts);
+  await assert.rejects(service.process(actor,{reserve:create.reserve,channel:'email'}),/NOTICE_PRIVATE/);
+  await assert.rejects(service.process(recipient,{reserve:create.reserve,actor,channel:'email'}),/NOTICE_PRIVATE/);
+  assert.equal(sent.length,0);
+});
+
+test('no fuzzy subcontractor assignment and no provider submission on stale or incomplete approval',async t=>{
+  for(const assigned of ['Other company',label.toUpperCase()]){
+    const {refresh,run,sent}=await background(t,{assigned});
+    await refresh(1);
+    if(assigned==='Other company')assert.equal(await run(),'skipped');
+    else await assert.rejects(run(),/NOTICE_PRIVATE/);
+    assert.deepEqual(sent,[]);
+  }
+  const {refresh,run,sent,opts,sql}=await background(t);
+  await refresh(1);
+  for(const field of ['assignmentVerified','siteAuthorized','accountCurrent','consentCurrent',
+    'writersFenced','deliveryExclusive','destinationCurrent','attempt','expires']){
+    await assert.rejects(run({verifyPrivateRecipient:async a=>({...await opts.verifyPrivateRecipient(a),[field]:false})}),
+      /NOTICE_PRIVATE/);
+  }
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_claims').get().n,0);
+  assert.deepEqual(sent,[]);
+});
+
+test('a late opt-out, ban, membership or directory change prevents the private dispatch',async t=>{
+  for(const issue of ['optout','role','account','company','preference','withdraw','inactive','generation','site']) {
+    const {refresh,run,sent,opts,src,recipient,x}=await background(t);
+    await refresh(1);
+    let pass=0;
+    const value=await run({verifyPrivateRecipient:async a=>{
+      const proof=await opts.verifyPrivateRecipient(a);
+      if(++pass===2){
+        if(issue==='optout')src.add('email_optouts','TEST@example.invalid');
+        if(issue==='role')src.sql.exec('UPDATE organization_memberships SET role_version=6');
+        if(issue==='account')src.live.enabled=false;
+        if(issue==='site')src.sql.prepare('UPDATE chantiers SET company_ids=?').run(JSON.stringify(['different']));
+        if(issue==='company')src.sql.exec("UPDATE companies SET name='another'");
+        if(issue==='preference')src.sql.exec('UPDATE notification_preferences SET reserve_overdue_email=0');
+        if(issue==='inactive')src.sql.exec("UPDATE organization_memberships SET status='inactive'");
+        if(issue==='withdraw')await createNoticeImporter(opts).revoke(recipient,'email',2);
+        if(issue==='generation')await x.service.rebuild();
+      }
+      return proof;
+    }});
+    assert.equal(value,'revoked',issue);
+    assert.equal(sent.length,0);
+  }
+});
+
+test('private and authenticated routes share durable actor and destination deduplication',async t=>{
+  for(const sameActor of [true,false]){
+    const {refresh,opts,run,x,sent}=await background(t,{useReader:sameActor,
+      role:sameActor?'conducteur':'sous_traitant',shared:true});
+    await refresh(1);
+    const normal=createPlanNotifier({...x.opts,pilot:{...x.opts.pilot,notices:'active'},companyKey:opts.companyKey,
+      verifyNoticeFence:opts.verifyNoticeFence,deliverNotice:async n=>{sent.push(n);return {claim:n.claim,outcome:'accepted'};}});
+    const result=await Promise.all([run(),normal.process({token},{reserve:create.reserve,channel:'email'})]);
+    assert.deepEqual(result.sort(),['accepted','duplicate']);
+    assert.equal(sent.length,1);
+  }
+});
+
+test('exact array assignment by id is accepted, other company ids and private self-push are suppressed',async t=>{
+  for(const [assigned,expected] of [[[company],'accepted'],[['different'],'skipped']]){
+    const {refresh,run}=await background(t,{assigned});
+    await refresh(1);
+    assert.equal(await run(),expected);
+  }
+  const {refresh,run,operation}=await background(t,{role:'conducteur',useReader:true});
+  await refresh(1);
+  assert.equal(await run({},{operation,channel:'push'}),'skipped');
 });
