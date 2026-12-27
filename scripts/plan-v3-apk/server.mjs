@@ -40,7 +40,7 @@ run("INSERT INTO bt_generations(gen,org,site,site_name,ai,expected_plans,expecte
 run("INSERT INTO bt_grants VALUES('g',?,'conducteur','{}','{\"enabled\":true}',?)",actor,Date.now()+900000);
 for (const id of ['A','B']) {
   const asset='asset-'+id, meta={id,file_type:'pdf',revision_number:1,name:'Étage '+id};
-  run("INSERT INTO bt_catalog VALUES('g',?,?,?,?,?,?)",id,...[
+  run("INSERT INTO bt_catalog(gen,plan,meta,selection,candidate,prepared,pins) VALUES('g',?,?,?,?,?,?)",id,...[
     meta,{...meta,uploaded_at:'t',uri:'btmedia://'+asset},
     {organization_id:org,asset_id:asset,resource_type:'site_plans',resource_id:id,provider:'r2',status:'ready',object_key:'private/'+id},
     {version:2,assetId:asset,etag:'etag',manifest:{version:2}},

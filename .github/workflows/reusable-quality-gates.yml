@@ -232,3 +232,33 @@ jobs:
           createdb bt_v3_test
           psql -X -v ON_ERROR_STOP=1 -d bt_v3_test -f supabase/tests/plan_v3_fence.sql
           PGDATABASE=bt_v3_test bash supabase/tests/plan_v3_concurrency.sh
+
+      - name: Verify plan permissions, session revocation and private media
+        run: psql -X -v ON_ERROR_STOP=1 -d bt_v3_test -f supabase/tests/plan_v3_authority.sql
+
+      - name: Verify atomic creation and replay of plan reservations
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -d bt_v3_test -f supabase/tests/plan_v3_create.sql
+          psql -X -v ON_ERROR_STOP=1 -d bt_v3_test <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT FROM private.plan_v3_fence WHERE singleton AND org IS NULL AND site IS NULL)
+              OR NOT EXISTS (SELECT FROM private.plan_v3_authority WHERE singleton AND org IS NULL AND site IS NULL)
+            THEN RAISE EXCEPTION 'Plan pilot left enabled by a test'; END IF;
+          END $$;
+          SQL
+
+      - name: Set up Node for the PostgreSQL writer integration
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Exercise the plan writer against PostgreSQL 17 and local SQLite
+        timeout-minutes: 5
+        env:
+          PGDATABASE: bt_v3_test
+        run: |
+          driver="$(mktemp -d "$RUNNER_TEMP/plan-pg.XXXXXX")"
+          trap 'rm -rf "$driver"' EXIT
+          npm install --prefix "$driver" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund pg@8.16.3
+          NODE_PATH="$driver/node_modules" node scripts/plan-v3-postgres/smoke.mjs

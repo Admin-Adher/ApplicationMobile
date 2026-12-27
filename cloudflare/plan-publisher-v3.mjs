@@ -1,7 +1,6 @@
 // Trusted server only. Never expose this factory, its bindings or a write
 // route to the reader Worker. The installed writer must serialize ALL source
 // mutations and call invalidateSite before changing data, access or policy.
-import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { invalidateSite } from './plan-projection-v3.mjs';
@@ -50,11 +49,25 @@ function checkCatalog(scope, catalog) {
     count += pins.length;
   }
   requireValue(count === scope.expectedPins && new Set(assets.values()).size === assets.size, 'INVENTORY');
-  // The reader uses SQLite BINARY order, including for non-ASCII IDs.
-  catalog.sort((a,b) => Buffer.compare(Buffer.from(a.meta.id), Buffer.from(b.meta.id)));
-  const menu = catalog.map(x => x.meta);
-  const compact = menu.map(({id,revision_number,file_type}) => ({id,revision_number,file_type}));
-  return {assets, menu, compact};
+  return {assets, inventory:new Map(catalog.map(x=>[x.meta.id,x.meta]))};
+}
+
+// PostgreSQL's ORDER BY id can use a locale different from SQLite BINARY.
+// Take only the ordering from the first authenticated, non-compact menu.
+// Every item must match a different entry in the independent inventory.
+// Every following read, including the compact menu, must agree exactly.
+function bindMenu(index,plans) {
+  requireValue(Array.isArray(plans) && plans.length===index.inventory.size,'VISIBILITY');
+  const positions=new Map();
+  const menu=plans.map((item,position)=>{
+    const meta=index.inventory.get(item?.id);
+    requireValue(meta && !positions.has(meta.id) && equal(meta,item),'VISIBILITY');
+    positions.set(meta.id,position);
+    return meta;
+  });
+  index.positions=positions;
+  index.menu=menu;
+  index.compact=menu.map(({id,revision_number,file_type})=>({id,revision_number,file_type}));
 }
 
 function checkReview(review, plan, assets) {
@@ -93,6 +106,7 @@ async function exportActor(loader, lease, scope, actor, catalog, index, put) {
           actor,role,json(permissions_override),json(service.control),Math.min(deadline,scope.validUntil));
       }
       if (!compare) {
+        if (!index.menu) bindMenu(index,visible?.plans);
         review = service.review;
         checkReview(review,plan,index.assets);
       }
@@ -148,13 +162,14 @@ async function publish(db,writer,loader,lease,org,site) {
     const index = checkCatalog(scope,catalog);
     requireValue(Array.isArray(actors) && actors.length && actors.every(uuid) &&
       new Set(actors).size === actors.length,'ACTORS');
-    const batch = [];
-    const put = (sql,...args) => batch.push(statement(sql,gen,...args));
-    for (const {meta,selection,candidate,prepared,pins} of catalog) {
-      put('INSERT INTO bt_catalog(gen,plan,meta,selection,candidate,prepared,pins) VALUES(?,?,?,?,?,?,?)',
-        meta.id,json(meta),json(selection),json(candidate),json(prepared),json(pins));
-    }
+    const grantsAndReviews = [];
+    const put = (sql,...args) => grantsAndReviews.push(statement(sql,gen,...args));
     for (const actor of actors) await exportActor(loader,lease,scope,actor,catalog,index,put);
+    // Keep parent catalog rows ahead of all dependent reviews in the batch.
+    const batch = catalog.map(({meta,selection,candidate,prepared,pins})=>statement(
+      'INSERT INTO bt_catalog(gen,plan,meta,selection,candidate,prepared,pins,menu_position) VALUES(?,?,?,?,?,?,?,?)',
+      gen,meta.id,json(meta),json(selection),json(candidate),json(prepared),json(pins),index.positions.get(meta.id)));
+    for (const row of grantsAndReviews) batch.push(row);
     await verify();
     // Invalidation blocks staging as well as active. The first INSERT will
     // then abort this entire batch, even in the gap after the fence check.

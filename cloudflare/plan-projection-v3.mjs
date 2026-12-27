@@ -9,7 +9,7 @@ SELECT g.site_name, g.ai, g.expected_plans, g.valid_until AS deadline,
           SELECT CASE WHEN ?6 THEN json_object('id',p.plan,
             'revision_number',json_extract(p.meta,'$.revision_number'),
             'file_type',json_extract(p.meta,'$.file_type')) ELSE p.meta END AS entry
-          FROM bt_catalog p WHERE p.gen=g.gen ORDER BY p.plan
+          FROM bt_catalog p WHERE p.gen=g.gen ORDER BY p.menu_position,p.plan
        ) x) AS plans
 FROM bt_generations g
 JOIN bt_grants a ON a.gen=g.gen AND a.actor=?3

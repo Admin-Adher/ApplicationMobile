@@ -28,7 +28,7 @@ const mock=(t,mutate=()=>{},ttl=60000)=>{
         references:[{source_plan:'B',features:[]}]},
     };
     if(id==='A') mutate(o);
-    db.prepare("INSERT INTO bt_catalog VALUES('g',?,?,?,?,?,?)")
+    db.prepare("INSERT INTO bt_catalog(gen,plan,meta,selection,candidate,prepared,pins) VALUES('g',?,?,?,?,?,?)")
       .run(id,...[o.meta,o.selection,o.candidate,o.prepared,o.pins].map(x=>json(x)));
     db.prepare("INSERT INTO bt_review VALUES ('g',?,?,?)").run(actor,id,json(o.review));
   }

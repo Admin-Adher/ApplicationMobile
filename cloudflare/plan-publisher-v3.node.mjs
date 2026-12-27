@@ -316,3 +316,50 @@ test('an expired grant or a failed seal rolls back both inserts and the retireme
     assert.equal(x.count('bt_review'),4);
   }
 });
+
+test('75 sheets retain the authenticated PostgreSQL menu order across case-sensitive IDs, both actors and views',async t=>{
+  const x=setup(t);
+  const plans=[...ids,...Array.from({length:71},(_,i)=>'sheet-'+i),'z-page','Z-page'];
+  x.lease.expectedPlans=plans.length;
+  x.hooks.inventory=data=>{ data.catalog=plans.slice().reverse().map(entry); };
+  x.hooks.read=({visible},{compare})=>{
+    visible.plans=plans.map(id=>compare?{id,file_type:'pdf',revision_number:1}:entry(id).meta);
+  };
+  await x.publish();
+  const stored=x.sql.prepare('SELECT plan,menu_position FROM bt_catalog ORDER BY menu_position').all();
+  assert.deepEqual(stored.map(x=>[x.plan,x.menu_position]),plans.map((id,i)=>[id,i]));
+  for(const actor of [first,second]) for(const compare of [false,true]) {
+    const {visible}=await x.read(actor,'Z-page',compare);
+    assert.deepEqual(visible.plans.map(p=>p.id),plans);
+    assert.equal(visible.plan.id,'Z-page');
+    assert.equal('name' in visible.plans[0],!compare);
+  }
+});
+
+test('the first authenticated menu can determine order only, never inventory or metadata',async t=>{
+  for(const change of [
+    menu=>menu.pop(),menu=>menu.push(entry('extra').meta),menu=>menu[0]=menu[1],
+    menu=>menu[0].name='changed',menu=>menu[0]=entry('other').meta,
+  ]) {
+    const x=setup(t);
+    let initial=true;
+    x.hooks.read=({visible})=>{ if(initial) {initial=false;change(visible.plans);} };
+    await assert.rejects(x.publish(),/VISIBILITY/);
+    assert.deepEqual(x.states(),['blocked']);
+    assert.equal(x.count('bt_grants'),0);
+  }
+});
+
+test('all plans, actors and comparison reads must agree on ordering',async t=>{
+  for(const reverse of [
+    ({compare})=>compare,
+    ({actor})=>actor===second,
+    ({plan})=>plan==='A',
+  ]) {
+    const x=setup(t);
+    x.hooks.read=({visible},query)=>{if(reverse(query))visible.plans.reverse();};
+    await assert.rejects(x.publish(),/VISIBILITY/);
+    assert.deepEqual(x.states(),['blocked']);
+    assert.equal(x.count('bt_review'),0);
+  }
+});

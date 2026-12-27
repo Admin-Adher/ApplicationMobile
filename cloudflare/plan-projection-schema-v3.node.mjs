@@ -240,3 +240,33 @@ test('interrupted activation rolls back a batch, and committed blocks are irreve
     denied(() => catalog(gen,'q'))
   }
 })
+
+test('the one-time menu migration preserves legacy active rows and enforces complete new positions',t=>{
+  const {db,run,stage,ready,activate,state,catalog,grant,review}=database(t)
+  // Recreate the prior schema with its immutability and foreign-key guards.
+  db.exec('DROP TRIGGER bt_menu_position; DROP INDEX bt_menu_order; ALTER TABLE bt_catalog DROP COLUMN menu_position')
+  ready('legacy')
+  activate('legacy')
+  db.exec(readFileSync(new URL('./plan-menu-order-v3.sql',import.meta.url),'utf8'))
+  assert.equal(state('legacy'),'active')
+  assert.equal(db.prepare("SELECT menu_position FROM bt_catalog WHERE gen='legacy'").get().menu_position,null)
+  denied(()=>run("UPDATE bt_catalog SET menu_position=0 WHERE gen='legacy'"))
+  const at=(gen,id,index)=>run(`INSERT INTO bt_catalog(gen,plan,meta,selection,candidate,prepared,pins,menu_position)
+    VALUES(?,?,json_object('id',?),json_object('id',?),json_object('resource_id',?),'{"version":2}','[]',?)`,
+    gen,id,id,id,id,index)
+  stage('fresh',{plans:2,chantier:'other'})
+  for(const position of [-1,0.5,2,500,'invalid']) denied(()=>at('fresh','b',position))
+  at('fresh','b',0)
+  denied(()=>at('fresh','a',0))
+  denied(()=>catalog('fresh','a'))
+  at('fresh','a',1)
+  grant('fresh')
+  review('fresh',USER,'b')
+  review('fresh',USER,'a')
+  activate('fresh')
+  assert.equal(state('fresh'),'active')
+  stage('partial',{plans:2})
+  catalog('partial','a')
+  denied(()=>at('partial','b',1))
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[])
+})

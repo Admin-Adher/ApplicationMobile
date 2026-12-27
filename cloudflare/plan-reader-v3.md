@@ -7,6 +7,11 @@ unprepared pages still have their original dependencies.
 ## Deployment boundaries
 
 - Bind a private D1 database as `PLAN_DB` and apply `plan-projection-v3.sql` followed by `plan-coordinator-v3.sql`.
+  For an existing pre-order database, first apply `plan-menu-order-v3.sql`
+  once. A fresh schema already includes the menu ordinal. New publications
+  preserve the original authenticated menu order, even when PostgreSQL and
+  SQLite sort mixed-case IDs differently. Require the exact same permutation
+  for both read modes, every plan and every actor.
   Only upload `plan-reader-v3.mjs` and `plan-projection-v3.mjs` to the reader.
   It has no publication endpoint. Without `PLAN_READER_SECRET` it serves no data.
 - The API server first authenticates the user with Supabase Auth and rate limits
@@ -95,43 +100,76 @@ must either observe the updated scope or abort. An AFTER row guard checks
 both ownerships, the plan and the final row, including RPC and trigger
 updates. TRUNCATE is refused on guarded relations while the pilot is on.
 
-Only a dedicated internal writer may receive schema usage and EXECUTE on
-`private.plan_v3_locked(uuid,text)` and
-`private.plan_v3_admit(uuid,text,text,text)`. It must be able to assume
-`authenticated` within a transaction. No direct registry or receipt table
-access is needed. A private primary pool must not serve client queries.
-An inaccessible gate, missing trigger, disabled guard or uncertain commit
-must stop the operation. Preserve receipt and claim tombstones.
+Apply the migrations ending in `_plan_v3_authority.sql` and
+`_plan_v3_create.sql` in timestamp order on the same primary after the
+content fence. These install the separately disabled access guard, a
+single-use receipt for membership changes and a creation journal.
+No authenticated application role receives access to these tables.
 
-`createPlanPostgresWriter({db,pool,authority,loader})` connects these checks
-to the D1 coordinator. `authority.authorizeEdit(session,edit)` must verify
-current identity, scope, edit permission and reserve before returning
-`{allowed:true,actor,org,site,reserve}`. The server recomputes the outbox
-digest. Only the listed same-site patch fields use this adapter. The
-database RPC still enforces the actor's ordinary rights and version.
-The D1 invalidation commits before a receipt is issued. A durable mutation
-followed by a failed refresh reports `refresh: 'pending'`. Rebuild without
-resending that edit. A lost commit acknowledgement requires reconciliation.
+## Server integration
 
-**Before activation** move every other write route behind the coordinator,
-including status, creation, deletion and the preparation cron. Establish
-independent durable exclusion for access, client policy, platform roles,
-tenant media links/objects and R2 changes. These are intentionally outside
-the database content trigger. Only then can `authority.accessAndMediaFenced`
-confirm those exclusions. It must remain true even between calls. Do not
-substitute a configuration switch. Use the full actor-specific loader,
-including `describeSite`, and verify revocation. No online role is granted by
-this migration. Do not turn on the reader just because the gate is installed.
+Construct `createPlanService` from `plan-service-v3.mjs` in the trusted
+write service only. Its dependencies are the D1 writer binding, an isolated
+PostgreSQL pool, the Supabase Auth client, an explicit single-site pilot
+configuration, `verifyExternalFence`, `sessionsForSite` and the existing
+server function `readPreparedV2` from `vercel-app/lib/plan-storage-v2.ts`.
+Pass the verified project Auth issuer, organization and site in `pilot`.
+A missing dependency, unconfigured scope or disabled pilot stops startup.
 
-With publishers stopped and drained and D1 fully blocked, the operator
-can set the singleton's org and site together, confirm the eight pairs of
-guards, and start a fresh verified publication. Never clear or move the
-scope while a publisher, staging row or active generation exists. Rollback
-requires stopping and draining every writer, blocking and checking D1,
-reconciling all receipts, then restoring legacy writes in a separate commit.
+The service exposes five named commands. Supply the original POST request
+and a decoded, size-limited JSON object. The service binds scope from its
+own configuration. Never dispatch a caller-provided function name.
 
-The PostgreSQL CI job runs `plan_v3_fence.sql` and
-`plan_v3_concurrency.sh` on a disposable database. The isolated APK job
-uses two synthetic drawings over loopback, the real signed Worker path
-with SQLite, binary decoder and comparison, plus an access removal.
-It does not replace the full cold test under real synchronization.
+| Command | Body fields beyond the common reserve and operation IDs |
+| --- | --- |
+| createReserve | plan, fields |
+| editReserve | baseVersion, patch, optional requestHash |
+| changeReserveStatus | event, optional requestHash |
+| deleteReserve | baseVersion, deletedAt, optional requestHash |
+| revokeMembership | userId and roleVersion only, no reserve or operation |
+
+The token is checked against Auth. The primary checks the same live
+session and evaluates effective permissions and visibility under the
+authenticated role. A movement needs canMovePins as well as canEdit.
+A separate administrative command revokes membership with a version
+check and excludes that user from the next generation. A creation replay
+cannot introduce another insert. Preserve receipt and claim tombstones.
+
+Use a dedicated backend principal with access to the private gate checks
+and admission functions, read access to the inventory, preparation sources,
+media registry, and server_plan_read_v2, and permission to assume
+authenticated inside a transaction. Keep switch functions operator-only.
+The pool must never serve general client SQL. The publication roster must
+come from authorized live sessions kept in memory. Never send tokens to D1.
+A rebuild checks every media object, full prepared parts and the complete
+actor-specific results from both read modes. No partial grant is usable.
+
+The coordinator blocks active and staged copies before admission.
+After a definitive commit, `refresh: 'pending'` requires `rebuild()` on
+the server. Do not retry the edit. Reconcile an unknown commit outcome
+before resuming. Keep the commands separate from the read-only Worker.
+
+## Activation and rollback
+
+This transitional writer still stores business changes in PostgreSQL.
+It does not complete the migration to a Cloudflare source of truth.
+Keep activation off until the app routes and all independent jobs,
+including the preparation cron, use the same coordinator or are durably
+blocked. Enforce independent exclusion of direct R2/KV writes, historical
+routes and DDL. Each proof must cover the exact site, operation, nonce and
+a live deadline. Never replace that proof with an environment switch.
+The access guard covers membership, roles, profiles, media links, registry
+and client policy changes. Session checks and storage exclusion still
+apply. Verify revocation against the live session path before cutover.
+
+Drain writers, block D1, enable the singleton content scope, then use
+`private.plan_v3_authority_switch` with that exact scope and a fresh
+nonce. Verify both gates and all exclusions before a fresh publication.
+Rollback requires draining every writer, blocking and checking D1 and
+reconciling all receipts. Disable the authority guard before clearing the
+content scope. Restore legacy routing only after confirming that no active
+or staging generation remains.
+
+The PostgreSQL CI job runs isolated content, concurrency, authority and
+creation tests. The APK fixture uses synthetic drawings and revocation.
+Cold timings require a separate full-application run with real transfers.

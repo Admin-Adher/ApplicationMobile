@@ -19,8 +19,19 @@ CREATE TABLE IF NOT EXISTS bt_catalog (
   candidate TEXT NOT NULL CHECK (json_valid(candidate) AND json_extract(candidate,'$.resource_id') IS plan),
   prepared TEXT NOT NULL CHECK (json_valid(prepared) AND json_extract(prepared,'$.version') IS 2),
   pins TEXT NOT NULL CHECK (json_valid(pins) AND json_type(pins)='array' AND json_array_length(pins)<=500),
+  menu_position INTEGER CHECK(menu_position IS NULL OR (typeof(menu_position)='integer' AND menu_position BETWEEN 0 AND 499)),
   PRIMARY KEY(gen,plan)
 );
+-- All rows in one generation use the same ordering scheme. A complete
+-- generation with distinct positions in [0,expected_plans) has no gaps.
+CREATE UNIQUE INDEX IF NOT EXISTS bt_menu_order ON bt_catalog(gen,menu_position);
+CREATE TRIGGER IF NOT EXISTS bt_menu_position BEFORE INSERT ON bt_catalog
+WHEN NEW.menu_position >= (SELECT expected_plans FROM bt_generations WHERE gen=NEW.gen)
+  OR (NEW.menu_position IS NULL AND EXISTS(
+    SELECT 1 FROM bt_catalog WHERE gen=NEW.gen AND menu_position IS NOT NULL))
+  OR (NEW.menu_position IS NOT NULL AND EXISTS(
+    SELECT 1 FROM bt_catalog WHERE gen=NEW.gen AND menu_position IS NULL))
+BEGIN SELECT RAISE(ABORT,'invalid menu position'); END;
 -- Full-site projections only. A writer must verify exact equality with
 -- the actor's visible menu, visible pins and bound assets before granting.
 CREATE TABLE IF NOT EXISTS bt_grants (
