@@ -6,6 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {runOperator,previewTransport,verifyOperatorPhotos} from '../vercel-app/scripts/plan-media-operator-v3.mjs';
 import {actor,org,site,at,fixture} from './plan-d1-fixture.mjs';
+import {assertPublishedPhotoCoverage} from './plan-photo-import-v3.mjs';
 import worker from './plan-photo-v3.mjs';
 
 const origin='https://fixture.supabase.co',sha='a'.repeat(40);
@@ -201,6 +202,7 @@ function recover(x,baseline=randomUUID(),patch={}){
 test('two restored copies, one deleted-only exclusion and three pending local references cannot supply a partial seed',async()=>{
   const x=setup(true);
   excluded(x);
+  x.data.reserves[x.copy.expected.active-1].photo_uri='file://device/unavailable';
   const original=structuredClone(x.data);
   const copied=await x.run(x.copy);
   assert.equal(copied.newCopies,2);
@@ -336,6 +338,11 @@ test('recover both active copies into a blocked D1 baseline and authorize only t
       assert.equal(x.created.has(p.object_key),true);
     }
     assert.equal(sql.prepare('SELECT sealed FROM bt_photo_sets').get().sealed,1);
+    for(const [uri,reason] of [['file:///pending',/PHOTO_REFERENCE/],[full[1].photo_uri,/PHOTO_LINK/]]){
+      const current=structuredClone(full);
+      current[0].photo_uri=uri;
+      await assert.rejects(assertPublishedPhotoCoverage(target.db,target.pilot,current,[full[0].plan_id]),reason);
+    }
   });
   assert.equal((await lookup(ctx,'one',photos[0])).status,200);
   assert.equal((await lookup(ctx,'two',photos[1])).status,200);

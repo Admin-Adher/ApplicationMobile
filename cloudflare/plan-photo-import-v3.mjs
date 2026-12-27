@@ -16,7 +16,7 @@ function matches(value,asset) {
   if(value.startsWith('https://'))return value===asset.legacy_url;
   return !value.includes('://')&&value.replace(/^\/?photos\//,'')===asset.object_key;
 }
-const localFile=value=>typeof value==='string'&&/^file:\/\/\/.+/i.test(value);
+const localFile=value=>typeof value==='string'&&/^file:\/\/.+/i.test(value);
 function refs(row,diagnose=false) {
   const values=new Map();
   function add(value,slot) {

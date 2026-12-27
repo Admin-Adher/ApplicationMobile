@@ -6,7 +6,7 @@ import ts from 'typescript';
 // Run the actual query options from the hook without initializing React Native,
 // a device, the storage SDK or a network client. Only the dependencies used in
 // this fixture are supplied. A new dependency must fail the test, not go live.
-const source = readFileSync(new URL('../hooks/queries/useChantiers.ts', import.meta.url), 'utf8');
+const source = readFileSync('hooks/queries/useChantiers.ts', 'utf8');
 const body = source.split('  const sitePlansQuery = useQuery({')[1].split('\n  });')[0];
 const code = ts.transpileModule('const options = {' + body + '\n};', {
   compilerOptions: { target: ts.ScriptTarget.ESNext },
