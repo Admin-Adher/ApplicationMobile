@@ -361,8 +361,10 @@ async function connect({scope,signal,live}){
 export async function runOperator(env,args,open){
   const n=counts();
   let resources;
+  n.progress=0;
   const abort=new AbortController();
   try{
+    n.progress=1;
     const scope=capability(env,args,Date.now());
     const signal=AbortSignal.any([abort.signal,AbortSignal.timeout(Math.max(0,scope.expiry-Date.now()))]);
     const live=()=>{
@@ -370,19 +372,34 @@ export async function runOperator(env,args,open){
       check(!signal.aborted&&now<scope.expiry&&now>=scope.expiry-3600000);
     };
     live();
+    n.progress=2;
     resources=await open({scope,signal,live});
     const ctx={...resources,scope,signal,live};
+    n.progress=3;
     const snapshot=await readInventory(ctx);
+    n.progress=4;
     const {files,legacy}=inspect(snapshot,n);
     n.drift=fields.filter(k=>scope.expected[k]!==n[k]).length;
+    n.progress=5;
     await heads(ctx,files,n);
+    n.progress=6;
     const objects=await inspectSources(ctx,legacy,n);
     live();
+    n.progress=7;
     if(scope.mode==='copy-legacy-photos')await copy(ctx,snapshot,legacy,objects,n);
+    n.progress=8;
     if(!same(snapshot,await readInventory(ctx)))n.drift++;
     live();
+    n.progress=9;
     n.completed=1;
-  }catch{n.failed=1;}
+  }catch(error){
+    n.failed=1;
+    const stages=['PHOTO_COPY_SOURCE','PHOTO_COPY_LINK','PHOTO_COPY_HEADERS','PHOTO_COPY_BLOB',
+      'PHOTO_COPY_HEAD','PHOTO_COPY_PUT','PHOTO_COPY_DIGEST','PHOTO_COPY_SIZE','PHOTO_COPY_TYPE',
+      'PHOTO_COPY_DESTINATION','PHOTO_COPY_CONDITION','PHOTO_COPY_COLLISION','PHOTO_COPY_CONFIG',
+      'PHOTO_COPY_REDIRECT','PHOTO_OBJECT','PHOTO_INVENTORY','ERR_MODULE_NOT_FOUND','ERR_UNKNOWN_FILE_EXTENSION'];
+    n.failCode=Math.max(0,stages.indexOf(error?.message)+1,stages.indexOf(error?.code)+1);
+  }
   finally{
     abort.abort();
     try{resources?.dispose?.();}catch{n.failed=1;}
