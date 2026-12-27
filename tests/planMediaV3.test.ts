@@ -151,3 +151,92 @@ it('never returns partial URLs on signer failure, Worker error, cancellation or 
   assert.equal(short.status,200);
   assert.ok(sign.mock.calls.slice(-2).every(([,ttl])=>ttl>=60 && ttl<=85));
 });
+
+it('requires a separate web switch and a single same-origin request before checking the user',async()=>{
+  const body=JSON.stringify({site,plans:plans.slice(0,1)});
+  const headers={'x-buildtrack-client':'web','origin':'https://app.invalid','sec-fetch-site':'same-origin'};
+  vi.stubEnv('PLAN_WEB_MEDIA_V3_MODE','');
+  assert.equal((await resolvePlanFiles(req(body,headers))).status,426);
+  vi.stubEnv('PLAN_WEB_MEDIA_V3_MODE','active');
+  for(const request of [
+    req(body,{'x-buildtrack-client':'web'}), req(body,{...headers,origin:'https://other.invalid'}),
+    req(body,{...headers,'sec-fetch-site':'cross-site'}), req(undefined,headers),
+    req(body,{...headers,'x-buildtrack-media-protocol':'invalid'}),
+    new Request('https://app.invalid/api/plan-media-v3?ref=unsafe',{method:'POST',headers:req(body,headers).headers,body}),
+  ]) assert.ok([403,426].includes((await resolvePlanFiles(request)).status));
+  assert.equal(auth.mock.calls.length,0);
+  assert.equal(send.mock.calls.length,0);
+  assert.equal(sign.mock.calls.length,0);
+  auth.mockResolvedValueOnce(null);
+  assert.equal((await resolvePlanFiles(req(body,headers))).status,401);
+  assert.equal(send.mock.calls.length,0);
+  send.mockResolvedValueOnce(new Response(null,{status:403}));
+  assert.equal((await resolvePlanFiles(req(body,headers))).status,403);
+  assert.equal(sign.mock.calls.length,0);
+  send.mockResolvedValueOnce(Response.json({...doc(),assets:doc().assets.slice(0,1)}));
+  const result=await resolvePlanFiles(req(body,headers));
+  assert.equal(result.status,200);
+  assert.equal(result.headers.get('cache-control'),'private, no-store');
+  assert.equal((await result.json()).assets[0].ref,plans[0].ref);
+  assert.deepEqual(sign.mock.calls,[['one.pdf',180]]);
+});
+
+it('takes a web selection through the real media Worker, rejects a withdrawn D1 generation and keeps signed links out of the viewer',async()=>{
+  const {webPdfClaim,openWebPdf}=await import('../vercel-app/lib/web-plan-media-v3');
+  const file=(name:string)=>pathToFileURL(resolve(import.meta.dirname,'../cloudflare/'+name)).href;
+  const {default:worker}=await import(file('plan-media-v3.mjs'));
+  const demo=await import(file('plan-d1-fixture.mjs'));
+  const cleanups:Array<()=>void>=[];
+  try {
+    const {opts,sql,list}=await demo.fixture({after:(fn:()=>void)=>cleanups.push(fn)});
+    for (const [k,v] of Object.entries({
+      PLAN_READER_V3_ORG:demo.org, PLAN_READER_V3_SITE:demo.site, PLAN_WEB_MEDIA_V3_MODE:'active',
+      NEXT_PUBLIC_PLAN_MEDIA_V3_ORG:demo.org,NEXT_PUBLIC_PLAN_SYNC_V3_ORG:demo.org,
+      NEXT_PUBLIC_PLAN_MEDIA_V3_SITE:demo.site,
+    })) vi.stubEnv(k,v);
+    const claim=webPdfClaim(demo.actor,{id:demo.actor,organization_id:demo.org,role:'conducteur'},
+      list('site_plans')[0][2],true);
+    assert.ok(claim);
+    auth.mockResolvedValue({authUser:{id:demo.actor}});
+    const fileUrl='https://fixtures.r2.cloudflarestorage.com/plans/a?X-Amz-Expires=180&X-Amz-Signature='+'1'.repeat(64);
+    sign.mockResolvedValue({expiresIn:180,url:fileUrl});
+    const requests:string[]=[];
+    send.mockImplementation(async (url,init)=>{
+      const h=new Headers(init?.headers);
+      if (url==='/api/plan-media-v3') {
+        requests.push('web');
+        assert.equal(h.get('authorization'),'Bearer mock');
+        assert.equal(init?.mode,'same-origin');
+        h.set('origin','https://app.invalid');
+        h.set('sec-fetch-site','same-origin');
+        return resolvePlanFiles(new Request('https://app.invalid'+url,{...init,headers:h}));
+      }
+      assert.equal(h.get('authorization'),null);
+      if (url===origin+path) {
+        requests.push('worker');
+        return worker.fetch(new Request(url,init),{PLAN_DB:opts.db,PLAN_MEDIA_SECRET:key});
+      }
+      assert.equal(url,fileUrl);
+      assert.equal(init?.credentials,'omit');
+      assert.equal(init?.cache,'no-store');
+      assert.equal(init?.redirect,'error');
+      requests.push('object');
+      return new Response('%PDF-1.7 fixture');
+    });
+    function select() {
+      return new Promise<{url:string;status:string}>(resolve=>{
+        const task=openWebPdf(claim!,async()=>({user:{id:demo.actor},access_token:'mock'}),resolve);
+        cleanups.push(task.close);
+      });
+    }
+    const first=await select();
+    assert.equal(first.status,'ready');
+    assert.match(first.url,/^blob:/);
+    assert.doesNotMatch(JSON.stringify(first),/r2\.cloudflarestorage|Signature/);
+    cleanups.pop()!();
+    sql.exec("UPDATE bt_generations SET state='blocked' WHERE state='active'");
+    assert.deepEqual(await select(),{status:'error',url:''});
+    assert.deepEqual(requests,['web','worker','object','web','worker']);
+    assert.equal(sign.mock.calls.length,1);
+  } finally {for(const fn of cleanups.reverse())fn();}
+});

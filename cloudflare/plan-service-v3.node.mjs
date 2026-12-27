@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createPlanService} from './plan-service-v3.mjs';
-const pilot={enabled:true,org:'00000000-0000-4000-8000-000000000022',
+const pilot={enabled:true,dataStore:'postgres',org:'00000000-0000-4000-8000-000000000022',
   site:'project',issuer:'https://test.invalid/auth/v1'};
 const fail=()=>assert.fail('unexpected database or storage access');
 function init(overrides={}) {
@@ -13,6 +13,14 @@ function init(overrides={}) {
 }
 const request=(method='POST',auth='Bearer aa.bb.cc')=>new Request('https://test.invalid',{method,headers:{authorization:auth}});
 const cmd={reserve:'r',operation:'op',baseVersion:1,patch:{title:'a'}};
+test('the SQL writer requires an explicit mode without D1 admission data',()=>{
+  const {dataStore,...unselected}=pilot;
+  assert.throws(()=>init({pilot:unselected}),/DISABLED/);
+  for(const settings of [null,undefined,{...pilot,dataStore:null},{...pilot,dataStore:'POSTGRES'},
+    {...pilot,baseline:'stale'},{...pilot,admissions:[]},Object.create(pilot)])
+    assert.throws(()=>init({pilot:settings}),/DISABLED/);
+  assert.ok(init({pilot:{...unselected,dataStore}}).commands);
+});
 test('only explicit signed commands are exposed, with a fixed server scope',async()=>{
   assert.throws(()=>init({readPreparedV2:null}),/DISABLED/);
   assert.throws(()=>init({verifyExternalFence:null}),/DISABLED/);

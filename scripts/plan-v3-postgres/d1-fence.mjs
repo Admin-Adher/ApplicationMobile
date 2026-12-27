@@ -1,0 +1,172 @@
+// Disposable PostgreSQL 17 fixture only. Two independent sessions contend
+// while a third observes actual PostgreSQL lock waits.
+import assert from 'node:assert/strict';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {createRequire} from 'node:module';
+import {setTimeout as delay} from 'node:timers/promises';
+
+const env=process.env;
+assert.equal(env.PGDATABASE,'bt_v3_test');
+assert.equal(env.PGUSER,'postgres');
+assert.ok(['localhost','127.0.0.1','::1'].includes(env.PGHOST) && !env.PGSERVICE && !env.PGHOSTADDR);
+const {Pool}=createRequire(import.meta.url)('pg');
+const pool=new Pool({host:'127.0.0.1',database:'bt_v3_test',user:'postgres',port:5432,
+  ssl:false,connectionTimeoutMillis:5000,statement_timeout:15000,max:3});
+const org='00000000-0000-0000-0000-000000000001',site='site',baseline=randomUUID();
+const actor='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const nonce=()=>randomBytes(16).toString('hex');
+const fenced={code:'55000'};
+const [a,b]=await Promise.all([pool.connect(),pool.connect()]);
+const query=async (conn,sql,args)=>(await conn.query(sql,args)).rows[0]?.value;
+const toggle=(conn,on,id=baseline,key=nonce())=>query(conn,
+  'select private.plan_v3_d1_switch($1,$2,$3,$4,$5) as value',[org,site,id,on,key]);
+const locked=(conn,scope=[org,site,baseline])=>query(conn,
+  'select private.plan_v3_d1_locked($1,$2,$3) as value',scope);
+const authority=(conn,on)=>query(conn,
+  'select private.plan_v3_authority_switch($1,$2,$3,$4) as value',[org,site,on,nonce()]);
+const account=conn=>query(conn,'select private.plan_v3_authority_admit($1,$2,$3) as value',[org,site,nonce()]);
+const admit=conn=>query(conn,'select private.plan_v3_admit($1,$2,$3,$4) as value',[org,site,'pin',nonce()]);
+const sheet=conn=>query(conn,'select private.plan_v3_admit_sheet($1,$2,$3,$4) as value',[org,site,'p',nonce()]);
+const edit="update public.reserves set title='synthetic' where id='pin'";
+async function rollback(run) {
+  await a.query('BEGIN');
+  try {await run();} finally {await a.query('ROLLBACK');}
+}
+async function waitForLock() {
+  const end=Date.now()+6000;
+  do {
+    if(await query(pool,'select $1::int=any(pg_blocking_pids($2::int)) as value',[a.processID,b.processID]))return;
+    await delay(25);
+  } while(Date.now()<end);
+  assert.fail('Expected a real lock wait on the holder');
+}
+async function race(hold,contend,finish='COMMIT',expectedCode) {
+  await a.query('BEGIN');
+  try {
+    await hold(a);
+    const result=contend(b).then(value=>({value}),error=>({error}));
+    await waitForLock();
+    await a.query(finish);
+    const outcome=await result;
+    if(expectedCode) assert.equal(outcome.error?.code,expectedCode);
+    else { if(outcome.error) throw outcome.error; assert.ok(outcome.value); }
+  } catch(error) {
+    await a.query('ROLLBACK');
+    throw error;
+  }
+}
+try {
+  assert.equal(await query(a,`select current_database()='bt_v3_test' and current_user='postgres'
+    and current_setting('server_version_num')::integer / 10000 = 17
+    and to_regprocedure('private.fixture_refresh_index()') is not null
+    and exists(select from private.plan_v3_authority where singleton and org is null and d1_baseline is null)
+    and exists(select from private.plan_v3_fence where singleton and org is null)
+    and exists(select from public.reserves where id='pin' and chantier_id='site') as value`),true);
+  assert.equal(await locked(a),false);
+  await assert.rejects(toggle(a,true),fenced);
+  await rollback(async()=>assert.equal((await a.query(edit)).rowCount,1));
+  assert.equal((await a.query('update private.plan_v3_fence set org=$1,site=$2 where singleton',[org,site])).rowCount,1);
+  await assert.rejects(toggle(a,true),fenced);
+  await authority(a,true);
+  assert.equal(await locked(a),false);
+  await assert.rejects(toggle(a,true,null),{code:'22023'});
+  await rollback(async()=>{
+    await a.query('alter table private.plan_v3_receipts disable trigger bt_v3_d1_receipt');
+    await assert.rejects(toggle(a,true),fenced);
+  });
+  // Role management cannot authorize business changes, even before D1.
+  await rollback(async()=>{
+    await account(a);
+    assert.equal((await a.query('update public.organization_memberships set role=role where user_id=$1',[actor])).rowCount,1);
+    await assert.rejects(a.query(edit),fenced);
+  });
+  // Baseline activation waits for an in-flight SQL operation to finish.
+  await race(async c=>{await admit(c);assert.equal((await c.query(edit)).rowCount,1);},c=>toggle(c,true));
+  assert.equal(await locked(a),true);
+  for(const scope of [[org,site,randomUUID()],[org,site,null],[randomUUID(),site,baseline],[org,'other',baseline]])
+    assert.equal(await locked(a,scope),false);
+  await assert.rejects(toggle(a,true),fenced);
+  await assert.rejects(toggle(a,false,randomUUID()),fenced);
+  await assert.rejects(authority(a,false),{code:'23514'});
+  for(const statement of [
+    'alter table public.reserves disable trigger bt_v3_rows',
+    'alter table public.organization_memberships disable trigger bt_v3_auth_rows',
+    'alter table public.site_plans disable trigger bt_v3_sheet_scope',
+    'alter table public.tenant_media_links disable trigger bt_v3_keep_sheet_link',
+    'alter table private.plan_v3_creations disable trigger bt_v3_creation_commit',
+    'alter table private.plan_v3_receipts disable trigger bt_v3_d1_receipt',
+    'alter table public.profiles disable row level security',
+  ]) await rollback(async()=>{
+    await a.query(statement);
+    assert.equal(await locked(a),false);
+  });
+  await assert.rejects(admit(a),fenced);
+  await assert.rejects(sheet(a),fenced);
+  await assert.rejects(a.query('select private.plan_v3_admit_create($1,$2,$3,$4,$5,$6,$7,$8)',
+    [org,site,'new-reserve','p',nonce(),actor,randomUUID(),'c'.repeat(64)]),fenced);
+  await assert.rejects(a.query(edit),fenced);
+  for(const role of ['authenticated','service_role'])await rollback(async()=>{
+    await a.query('set local role '+role);
+    await assert.rejects(a.query('select public.test_legacy_rpc()'),fenced);
+  });
+  await rollback(async()=>{
+    assert.equal((await a.query("update public.reserves set title='elsewhere' where id='elsewhere'")).rowCount,1);
+  });
+  // The final row trigger is an independent backstop against an obsolete
+  // service process, even if an admission gate is accidentally disabled.
+  await rollback(async()=>{
+    await a.query('alter table private.plan_v3_receipts disable trigger bt_v3_d1_receipt');
+    await admit(a);
+    await assert.rejects(a.query(edit),fenced);
+  });
+  for(const statement of [edit,'update public.tenant_media_objects set status=status',
+    'update public.tenant_media_links set slot=slot']) await rollback(async()=>{
+    await account(a);
+    assert.equal((await a.query('update public.organization_memberships set role=role where user_id=$1',[actor])).rowCount,1);
+    await assert.rejects(a.query(statement),fenced);
+  });
+  console.log('D1 scope, trigger integrity, account isolation and SQL denial passed.');
+  // A held import cannot lose its baseline. The same receipt cannot later
+  // be reused to turn D1 on, even after a successful return to PostgreSQL.
+  const key=nonce();
+  await race(async c=>assert.equal(await locked(c),true),c=>toggle(c,false,baseline,key));
+  await assert.rejects(toggle(a,true,baseline,key),{code:'23505'});
+  await rollback(async()=>{
+    await toggle(a,true);
+    await assert.rejects(a.query(edit),fenced);
+  });
+  // A pending write loses after a committed cutover, survives a rollback.
+  await race(c=>toggle(c,true),admit,'ROLLBACK');
+  await race(c=>toggle(c,true),admit,'COMMIT','55000');
+  await toggle(a,false);
+  await a.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+  await a.query('select d1_baseline from private.plan_v3_authority');
+  await toggle(b,true);
+  await assert.rejects(admit(a),{code:'40001'});
+  await a.query('ROLLBACK');
+  await rollback(async()=>{
+    await toggle(a,false);
+    await assert.rejects(a.query(edit),fenced);
+  });
+  await toggle(a,false);
+  assert.equal(await locked(a),false);
+  await rollback(async()=>{
+    await admit(a);
+    assert.equal((await a.query(edit)).rowCount,1);
+  });
+  await rollback(async()=>{
+    await sheet(a);
+    assert.equal((await a.query("update public.site_plans set annotations='[]' where id='p'")).rowCount,1);
+  });
+  await authority(a,false);
+  await a.query('update private.plan_v3_fence set org=null,site=null where singleton');
+  await rollback(async()=>assert.equal((await a.query(edit)).rowCount,1));
+  assert.equal(await query(a,`select exists(select from private.plan_v3_authority where singleton
+    and org is null and site is null and d1_baseline is null) and exists(select from private.plan_v3_fence
+      where singleton and org is null and site is null) as value`),true);
+  console.log('D1 cutover, import lock, concurrent writers, stale snapshots and rollback passed.');
+} finally {
+  a.release(true);
+  b.release(true);
+  await pool.end();
+}

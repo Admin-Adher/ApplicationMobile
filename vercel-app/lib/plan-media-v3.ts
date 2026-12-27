@@ -77,7 +77,17 @@ export async function resolvePlanFiles(request:Request):Promise<Response> {
   const plans=await sheets(request,site).catch(()=>null);
   if (!plans) return reject(400);
   const platform=request.headers.get('x-buildtrack-client');
-  if ((platform!=='android' && platform!=='ios') ||
+  if (platform==='web') {
+    // Separate opt-in for the single selected web PDF. The client header
+    // is not identity. Session, membership and D1 scope still apply below.
+    if (process.env.PLAN_WEB_MEDIA_V3_MODE!=='active') return reject(426);
+    const url=new URL(request.url);
+    const source=request.headers.get('sec-fetch-site');
+    if (url.protocol!=='https:' || url.pathname!=='/api/plan-media-v3' || url.search || url.hash ||
+        request.headers.get('origin')!==url.origin || (source!==null && source!=='same-origin') ||
+        plans.length!==1) return reject(403);
+  }
+  if ((platform!=='android' && platform!=='ios' && platform!=='web') ||
       !/^[1-9]\d{0,7}$/.test(request.headers.get('x-buildtrack-media-protocol') ?? '') ||
       (platform==='android' && !/^[1-9]\d{0,9}$/.test(request.headers.get('x-buildtrack-build') ?? ''))) return reject(426);
   try {

@@ -71,7 +71,16 @@ async function fixture(t,beforeImport) {
     if(!/^(BEGIN|SET LOCAL|select set_config|ROLLBACK)/.test(q))assert.fail('Unexpected SQL');
     return {rows:[]};
   },release(){}};
-  const opts={db,pool:{query:()=>assert.fail('Unexpected legacy RPC'),connect:async()=>conn},
+  const cutoverPool={async connect(){return {
+    async query(q,values) {
+      if(q==='BEGIN READ WRITE'||q==="SET LOCAL statement_timeout='5s'"||q==='ROLLBACK')return {};
+      if(q==='COMMIT')return {command:q};
+      assert.equal(q,'select private.plan_v3_d1_locked($1::uuid,$2::text,$3::uuid) as locked');
+      assert.deepEqual(values,[org,site,baseline]);
+      return {rows:[{locked:true}]};
+    },release(){},
+  };}};
+  const opts={db,cutoverPool,pool:{query:()=>assert.fail('Unexpected legacy RPC'),connect:async()=>conn},
     auth:{getUser:async s=>s===token?{data:{user:{id:actor}}}:{error:true}},
     pilot:{...scope,enabled:true,syncLists:true,dataStore:'d1',issuer,baseline,admissions:[{actor,roleVersion:5,companyId:null}]},
     sessionsForSite:async()=>[{token}],

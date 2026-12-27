@@ -110,6 +110,11 @@ const server=createServer(async (req,res)=>{
   }
 });
 const selfTest=process.argv.includes('--self-test');
+if (selfTest) {
+  // Test the native PDF cache in a separate process. Keep the synthetic
+  // image reader's loopback transport and its independent revocation check.
+  execFileSync(process.execPath,[fileURLToPath(new URL('./cold-pdf-selftest.mjs',import.meta.url))],{stdio:'inherit'});
+}
 await new Promise(resolve=>server.listen(selfTest ? 0 : 18761,'127.0.0.1',resolve));
 console.log('Gateway ready');
 if(selfTest) {

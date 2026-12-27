@@ -14,6 +14,9 @@ const MAX_CACHE_SIZE = 500 * 1024 * 1024;
 const PLAN_DOWNLOAD_TIMEOUT_MS = 20_000;
 const inFlightDownloads = new Map<string, Promise<{ localUri: string; fromCache: boolean }>>();
 const manifestMutationQueues = new Map<string, Promise<void>>();
+// Only this process can own live transfers. A persisted pending marker
+// still denies offline access after a restart but cannot block a new sync.
+const activePilotBatches = new Set<string>();
 let legacyCleanup: Promise<void> | null = null;
 let cacheGeneration = 0;
 
@@ -446,13 +449,14 @@ export async function clearPlanCache(): Promise<number> {
   try {
     cacheGeneration += 1;
     inFlightDownloads.clear();
+    activePilotBatches.clear();
     await Promise.allSettled(Array.from(manifestMutationQueues.values()));
     manifestMutationQueues.clear();
     let total = 0;
     const scope = await currentUserScope();
     if (scope) {
-      const manifest = await loadManifest(scope);
-      total = Object.values(manifest.entries).reduce((sum, entry) => sum + entry.size, 0);
+      // Even a corrupted manifest must not prevent a logout purge.
+      total = (await storedPlanStats(scope).catch(() => ({bytes:0}))).bytes;
     }
     await FileSystem.deleteAsync(CACHE_ROOT, { idempotent: true }).catch(() => {});
     await FileSystem.deleteAsync(LEGACY_CACHE_DIR, { idempotent: true }).catch(() => {});
@@ -468,12 +472,20 @@ export async function getPlanCacheStats(): Promise<{ count: number; bytes: numbe
   if (Platform.OS === 'web') return { count: 0, bytes: 0 };
   const scope = await currentUserScope();
   if (!scope) return { count: 0, bytes: 0 };
-  const entries = Object.values((await loadManifest(scope)).entries);
-  return {
-    count: entries.length,
-    bytes: entries.reduce((sum, entry) => sum + entry.size, 0),
-  };
+  return storedPlanStats(scope);
 }
+
+async function storedPlanStats(scope: string) {
+  const manifests = await Promise.all([loadManifest(scope),loadManifest('media3-' + scope)]);
+  // A grant placeholder has no bytes. An expired file still occupies space.
+  const entries = manifests.flatMap(m => Object.values(m.entries))
+    .filter(entry => Number.isSafeInteger(entry?.size) && entry.size > 0);
+  return {count:entries.length, bytes:entries.reduce((sum,entry) => sum + entry.size,0)};
+}
+
+// A file failure is local to that item. An authorization failure applies
+// to the batch and stops the entire background sync.
+class PartialPlanTransfer extends Error {}
 
 // No legacy keys, local paths or signed URLs are accepted as input here.
 // Each authorization first invalidates any offline grant on disk. A failure,
@@ -526,71 +538,115 @@ async function pilotBatch(
   }
 
   const requested: typeof items = [];
-  const assets = await automatic(async () => {
-    await mutateManifest(scope, async manifest => {
-      check();
-      for (const item of items) {
-        const {key} = item;
-        const entry = manifest.entries[key];
-        // Never preempt an interactive authorization for speculative work.
-        if (background && (entry?.pending || await local(entry,key))) continue;
-        requested.push(item);
-        const previous = entry ?? {url:key, size:0, filename:key + '-' + token + '.pdf'};
-        manifest.entries[key] = {...previous, lastAccess:Date.now(), pending:token, expiresAt:0};
-      }
-      check();
-    });
-    check();
-    if (!requested.length) return [];
-    return resolvePilotPdfs(owner,requested.map(item => item.plan),active);
-  });
-  let result = '';
-  for (const [index, grant] of assets.entries()) {
-    const {plan, key, revision} = requested[index];
-    function verify(entry: ManifestEntry | undefined) {
-      check();
-      if (mediaRevision(owner,plan) !== revision || entry?.pending !== token ||
-          Date.now() >= grant.expiresAt) throw Error('Accès expiré.');
-    }
-    result = await automatic(async () => {
-      const entry = (await loadManifest(scope)).entries[key];
-      verify(entry);
-      const old = await local(entry,key);
-      const cached = entry.assetId === grant.assetId && old;
-      const filename = cached ? entry.filename : key + '-' + token + '.pdf';
-      const path = directory + filename;
-      try {
-        let size = entry.size;
-        if (!cached) {
-          verify(entry);
-          const downloaded = await withTimeout(FileSystem.downloadAsync(grant.url,path),'PDF');
-          if (downloaded.status !== 200 || downloaded.uri !== path) throw Error('PDF inaccessible.');
-          const info = await FileSystem.getInfoAsync(path);
-          if (!info.exists || info.isDirectory || !info.size || info.size > MAX_CACHE_SIZE) throw Error('PDF invalide.');
-          size = info.size;
+  activePilotBatches.add(token);
+  try {
+    const assets = await automatic(async () => {
+      await mutateManifest(scope, async manifest => {
+        check();
+        for (const item of items) {
+          const {key} = item;
+          const entry = manifest.entries[key];
+          // Never preempt an interactive authorization for speculative work.
+          if (background && ((entry?.pending && activePilotBatches.has(entry.pending)) ||
+              await local(entry,key))) continue;
+          requested.push(item);
+          const previous = entry ?? {url:key, size:0, filename:key + '-' + token + '.pdf'};
+          manifest.entries[key] = {...previous, lastAccess:Date.now(), pending:token, expiresAt:0};
         }
-        await mutateManifest(scope, async manifest => {
-          verify(manifest.entries[key]);
-          manifest.entries[key] = { url:key, size, lastAccess:Date.now(), filename,
-            assetId:grant.assetId, expiresAt:grant.expiresAt };
-          await evictIfNeeded(scope,manifest);
-          check();
-        });
-        if (old && old !== path) await FileSystem.deleteAsync(old,{idempotent:true}).catch(() => {});
         check();
-        const committed = (await loadManifest(scope)).entries[key];
-        check();
-        if (committed?.filename !== filename || committed.pending ||
-            committed.expiresAt !== grant.expiresAt || Date.now() >= grant.expiresAt) throw Error('Accès expiré.');
-        return path;
-      } catch {
-        if (!cached) await FileSystem.deleteAsync(path,{idempotent:true}).catch(() => {});
-        throw Error('Accès au PDF indisponible.');
-      }
+      });
+      check();
+      if (!requested.length) return [];
+      return resolvePilotPdfs(owner,requested.map(item => item.plan),active);
     });
+    let result = '';
+    let interrupted = false;
+    for (const [index, grant] of assets.entries()) {
+      const {plan, key, revision} = requested[index];
+      function verify(entry: ManifestEntry | undefined) {
+        check();
+        if (mediaRevision(owner,plan) !== revision || entry?.pending !== token ||
+            Date.now() >= grant.expiresAt) throw Error('Accès expiré.');
+      }
+      async function transfer() {
+        const entry = (await loadManifest(scope)).entries[key];
+        verify(entry);
+        const old = await local(entry,key);
+        const cached = entry.assetId === grant.assetId && old;
+        const filename = cached ? entry.filename : key + '-' + token + '.pdf';
+        const path = directory + filename;
+        let published = false;
+        try {
+          let size = entry.size;
+          if (!cached) {
+            verify(entry);
+            const transfer = FileSystem.downloadAsync(grant.url,path);
+            const downloaded = await withTimeout(transfer,'PDF').catch(error => {
+              // Expo may still complete after a timeout. Each attempt owns
+              // a distinct filename, so this cannot erase a later success.
+              const remove = () => FileSystem.deleteAsync(path,{idempotent:true});
+              void transfer.then(remove,remove).catch(() => {});
+              throw error;
+            });
+            if (downloaded.status !== 200 || downloaded.uri !== path) throw Error('PDF inaccessible.');
+            const info = await FileSystem.getInfoAsync(path);
+            if (!info.exists || info.isDirectory || !info.size || info.size > MAX_CACHE_SIZE) throw Error('PDF invalide.');
+            size = info.size;
+          }
+          await mutateManifest(scope, async manifest => {
+            verify(manifest.entries[key]);
+            manifest.entries[key] = { url:key, size, lastAccess:Date.now(), filename,
+              assetId:grant.assetId, expiresAt:grant.expiresAt };
+            await evictIfNeeded(scope,manifest);
+            check();
+          });
+          published = true;
+          if (old && old !== path) await FileSystem.deleteAsync(old,{idempotent:true}).catch(() => {});
+          check();
+          const committed = (await loadManifest(scope)).entries[key];
+          check();
+          if (committed?.filename !== filename || committed.pending ||
+              committed.expiresAt !== grant.expiresAt || Date.now() >= grant.expiresAt) throw Error('Accès expiré.');
+          return path;
+        } catch {
+          if (!cached && !published) await FileSystem.deleteAsync(path,{idempotent:true}).catch(() => {});
+          throw Error('Accès au PDF indisponible.');
+        }
+      }
+      try {
+        result = await automatic(transfer);
+      } catch (error) {
+        // Finish other already-authorized files. Never retry this one or ask
+        // for a fallback URL. A cancelled operation must leave immediately.
+        if (!background || !active()) throw error;
+        interrupted = true;
+      }
+    }
+    check();
+    if (interrupted) throw new PartialPlanTransfer('Transfert incomplet.');
+    return result;
+  } catch (error) {
+    // Drop only our own unfinished reservations. Keep invalidated grants
+    // invalid, even if an older PDF is still on disk. A new owner or purge
+    // must not cause a stale operation to recreate this directory.
+    if (requested.length && generation === cacheGeneration && currentMediaCacheUserId() === owner.id) {
+      await mutateManifest(scope, manifest => {
+        if (generation !== cacheGeneration || currentMediaCacheUserId() !== owner.id) throw Error('Session expirée.');
+        for (const {key} of requested) {
+          const entry = manifest.entries[key];
+          if (entry?.pending !== token) continue;
+          if (!entry.size) delete manifest.entries[key];
+          else {
+            delete entry.pending;
+            entry.expiresAt = 0;
+          }
+        }
+      }).catch(() => {});
+    }
+    throw error;
+  } finally {
+    activePilotBatches.delete(token);
   }
-  check();
-  return result;
 }
 
 export async function openPilotPdf(owner: MediaOwner, plan: SitePlan, online: boolean, current: () => boolean) {
@@ -606,9 +662,18 @@ export async function openPilotPdf(owner: MediaOwner, plan: SitePlan, online: bo
 export async function syncPilotPdfs(owner: MediaOwner, plans: SitePlan[], current: () => boolean) {
   try {
     const unique = [...new Map(plans.map(plan => [plan.id,plan])).values()];
+    const generation = cacheGeneration;
+    let incomplete = false;
     for (let i=0; i<unique.length && current(); i+=10) {
-      await pilotBatch(owner,unique.slice(i,i+10),true,current,true);
+      if (generation !== cacheGeneration) throw Error('Cache effacé.');
+      try {
+        await pilotBatch(owner,unique.slice(i,i+10),true,current,true);
+      } catch (error) {
+        if (!(error instanceof PartialPlanTransfer)) throw error;
+        incomplete = true;
+      }
     }
+    if (incomplete) throw Error('Transfert incomplet.');
   } catch {
     throw Error('Synchronisation des PDF indisponible.');
   }

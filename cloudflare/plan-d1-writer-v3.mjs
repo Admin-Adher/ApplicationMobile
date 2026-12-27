@@ -132,7 +132,28 @@ export async function importD1Journals(options,inventory) {
   check(plans.size===data.reserves.plans.length&&data.reserves.plans.every(row=>plans.has(row.id)),'INVENTORY');
   await verifyImport(db,pilot,data);
   const coordinator=createPlanCoordinator({db,source});
-  for(const [seed,rows] of [[seedReserveD1,data.reserves],[seedSheetsD1,data.sheets]]) {
-    await coordinator.mutateSite(scope,async c=>seed(db,{...c,validUntil:await source.fence(c)},rows));
-  }
+  // Only the offline operator has this connection. Hold the source's
+  // shared cutover lock across both imports, never a request-time read.
+  // This transaction cannot undo D1 commits. A partial seed must remain
+  // blocked and be reconciled by the operator before any publication.
+  const gate=options.cutoverPool;
+  check(gate && gate!==options.pool && typeof gate.connect==='function','CUTOVER');
+  const conn=await gate.connect();
+  let discard=true;
+  try {
+    await conn.query('BEGIN READ WRITE');
+    await conn.query("SET LOCAL statement_timeout='5s'");
+    const {rows}=await conn.query(
+      'select private.plan_v3_d1_locked($1::uuid,$2::text,$3::uuid) as locked',
+      [scope.org,scope.site,pilot.baseline]);
+    check(rows?.length===1 && rows[0]?.locked===true,'CUTOVER');
+    for(const [seed,records] of [[seedReserveD1,data.reserves],[seedSheetsD1,data.sheets]]) {
+      await coordinator.mutateSite(scope,async c=>seed(db,{...c,validUntil:await source.fence(c)},records));
+    }
+    check((await conn.query('COMMIT'))?.command==='COMMIT','COMMIT_UNKNOWN');
+    discard=false;
+  } catch(error) {
+    try {await conn.query('ROLLBACK');} catch { /* discard below */ }
+    throw error;
+  } finally {conn.release(discard);}
 }

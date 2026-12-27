@@ -28,6 +28,7 @@ import {
   type WebTranslator,
 } from '@/lib/i18n';
 import { createAuthScopedLoadGuard } from '@/lib/auth-load-guard';
+import { openWebPdf, webPdfClaim, webPdfPilot, type WebPdfAccess, type WebPdfClaim } from '@/lib/web-plan-media-v3';
 import { createWorkspaceVisibleSync, lostVisibleRows } from '@/lib/workspace-visible-sync';
 import { isVisibleReadDenied } from '../../../lib/visibleSync';
 const planReaderV2 = process.env.NEXT_PUBLIC_PLAN_READER_V2 === '1';
@@ -7994,6 +7995,8 @@ function BuildTrackWebWorkspace() {
                 inspectionOrganizationId={profile?.organization_id}
                 onInspectionCreated={() => { if (session.user) void loadEverything(session.user, { background: true }); }}
                 authUserId={authUser?.id ?? ''}
+                mediaProfile={profile}
+                mediaDelegated={!supportOrg && visibleLists.delegates(profile)}
                 progressContext={profile?.organization_id && outboxOwner ? {
                   owner: outboxOwner, userId: authUser?.id ?? '', organizationId: profile.organization_id,
                   companyId: profile.company_id, lots: data.lots,people:data.profiles.filter(p=>!p.membership_status||p.membership_status==='active').map(p=>({id:p.id,name:p.name||p.id,company_id:p.company_id})),
@@ -10308,6 +10311,7 @@ function WebPdfPlan({
   mediaStatus,
   onPreviewReady: reportPreview,
   onRetryMedia,
+  onManualMediaRetry,
   pins: allPins,
   focusedReserveId,
   canCreate: allowCreate,
@@ -10335,6 +10339,7 @@ function WebPdfPlan({
   mediaStatus?: 'empty' | 'idle' | 'resolving' | 'ready' | 'error';
   onPreviewReady?: (preview: PlanPreviewRecord) => void;
   onRetryMedia?: () => void;
+  onManualMediaRetry?: () => void;
   pins: PlanPin[];
   focusedReserveId?: string | null;
   canCreate?: boolean;
@@ -11509,7 +11514,7 @@ function WebPdfPlan({
                 <span className={styles.webPdfErrorIcon} aria-hidden="true">!</span>
                 <strong>{t('plans.pdfUnavailable')}</strong>
                 <span>{t('plans.pdfUnavailableBody')}</span>
-                <button type="button" onClick={() => { onRetryMedia?.(); retryPdfLoad(); }}>{t('plans.retry')}</button>
+                <button type="button" onClick={onManualMediaRetry ?? (() => { onRetryMedia?.(); retryPdfLoad(); })}>{t('plans.retry')}</button>
               </div>
             </div>
           )}
@@ -11574,7 +11579,65 @@ function WebPdfPlan({
   return pdfShell;
 }
 
+// A stable ticket excludes stale results even when switching from A to B and
+// back to A. An expired or rejected request needs an explicit new attempt.
+function useWebPdfAccess(claim: WebPdfClaim | null) {
+  const { owner, site, id, ref, version } = claim ?? {};
+  const [attempt, setAttempt] = useState(0);
+  const ticket = useMemo(() => owner && site && id && ref && version
+    ? { owner, site, id, ref, version, attempt } : null, [owner, site, id, ref, version, attempt]);
+  const active = useRef<typeof ticket>(null);
+  const [last, setLast] = useState<{ ticket: typeof ticket; access: WebPdfAccess } | null>(null);
+  useEffect(() => {
+    setLast(null);
+    if (!ticket) return;
+    active.current = ticket;
+    const run = openWebPdf(ticket, async () => {
+      const { data, error } = await supabaseBrowser.auth.getSession();
+      return error ? null : data.session;
+    }, access => {
+      if (active.current === ticket) setLast({ ticket, access });
+    });
+    const { data: { subscription } } = supabaseBrowser.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT' || event === 'USER_UPDATED' || event === 'PASSWORD_RECOVERY' ||
+          session?.user.id !== ticket.owner || session.user.is_anonymous) run.deny();
+    });
+    const hide = () => { if (document.hidden) run.deny(); };
+    window.addEventListener('pagehide', run.deny);
+    document.addEventListener('visibilitychange', hide);
+    hide();
+    return () => {
+      active.current = null;
+      run.close();
+      subscription.unsubscribe();
+      window.removeEventListener('pagehide', run.deny);
+      document.removeEventListener('visibilitychange', hide);
+    };
+  }, [ticket]);
+  const access = ticket && last?.ticket === ticket ? last.access : null;
+  const media = !ticket || (access?.status === 'ready' && access.expiresAt <= Date.now())
+    ? { status: 'error' as const, url: '' } : access ?? { status: 'resolving' as const, url: '' };
+  function retry() {
+    if (!ticket || document.hidden || active.current !== ticket) return;
+    active.current = null;
+    setAttempt(attempt + 1);
+  }
+  return { media, retry };
+}
+
+// The legacy hook must stay mounted in the same order. No reference or
+// plan hint is passed to it for a delegated PDF.
+function useLegacyPlanMedia(planWorkspace: { shouldLoadDetailMedia: boolean }, selectedPlan: any) {
+  const selectedPlanMediaSource = planWorkspace.shouldLoadDetailMedia
+    ? String(selectedPlan?.uri ?? selectedPlan?.url ?? '').trim()
+    : '';
+  const selectedPlanMedia = usePrivateMediaAccess(selectedPlanMediaSource, { priority: 'critical', planId: selectedPlan?.id });
+  return { source: selectedPlanMediaSource, media: selectedPlanMedia };
+}
+
 function PlansView({
+  mediaProfile,
+  mediaDelegated,
   reportProjectName,
   inspectionOrganizationId,
   onInspectionCreated,
@@ -11664,7 +11727,11 @@ function PlansView({
   const planCanCreate = Boolean(canCreatePlan ?? editable);
   const planCanDelete = Boolean(canDeletePlan);
   const planCanMovePins = Boolean(canMovePlanPins ?? editable);
-  const planCanExport = Boolean(canExportReports);
+  const mediaOrg = webPdfPilot(inspectionOrganizationId, selectedPlan?.organization_id);
+  const pilotPdf = mediaOrg && !!selectedPlan && (isPdfPlan(selectedPlan) ||
+    !['image','dxf'].includes(selectedPlan.file_type));
+  // Global reports may include a pilot PDF even with an image selected.
+  const planCanExport = Boolean(canExportReports) && !mediaOrg;
   const hasPlanActions = planCanCreate || planCanDelete;
 
   useEffect(() => {
@@ -11687,19 +11754,22 @@ function PlansView({
   const draftBuildings = projectBuildings(projectForDraft);
   const draftBuilding = draftBuildings.find((building: any) => building.id === planDraft.building_id) ?? null;
   const draftLevels = Array.isArray(draftBuilding?.levels) ? draftBuilding.levels : [];
-  const selectedPlanMediaSource = planWorkspace.shouldLoadDetailMedia
-    ? String(selectedPlan?.uri ?? selectedPlan?.url ?? '').trim()
-    : '';
-  const selectedPlanMedia = usePrivateMediaAccess(selectedPlanMediaSource, { priority: 'critical', planId: selectedPlan?.id });
+  const legacyMedia = useLegacyPlanMedia(planWorkspace, pilotPdf ? null : selectedPlan);
+  const delegatedMedia = useWebPdfAccess(pilotPdf && planWorkspace.shouldLoadDetailMedia
+    ? webPdfClaim(authUserId, mediaProfile, selectedPlan, mediaDelegated) : null);
+  const hasMediaSource = pilotPdf ? planWorkspace.shouldLoadDetailMedia : !!legacyMedia.source;
+  const selectedPlanMedia = pilotPdf ? delegatedMedia.media : legacyMedia.media;
+  const retrySelectedMedia = pilotPdf ? delegatedMedia.retry
+    : () => retryPrivateMedia(legacyMedia.source, { priority: 'critical' });
   const selectedPlanResolvedUri = selectedPlanMedia.url;
-  const selectedPlanPreviewKey = selectedPlan
-    ? [selectedPlan.id, selectedPlan.revision_code ?? selectedPlan.revisionCode ?? '', selectedPlanMediaSource].join(':')
+  const selectedPlanPreviewKey = selectedPlan && !pilotPdf
+    ? [selectedPlan.id, selectedPlan.revision_code ?? selectedPlan.revisionCode ?? '', legacyMedia.source].join(':')
     : '';
-  const selectedPlanReportSource = selectedPlan ? getPlanReportUri(selectedPlan) : '';
-  const selectedPlanReportSignature = selectedPlan
+  const selectedPlanReportSource = selectedPlan && !pilotPdf ? getPlanReportUri(selectedPlan) : '';
+  const selectedPlanReportSignature = selectedPlan && !pilotPdf
     ? getPlanReportCacheKey(selectedPlan, selectedPlanReportSource, 720)
     : '';
-  const activeCachedPlanPreview = cachedPlanPreview && cachedPlanPreview.ownerId === authUserId
+  const activeCachedPlanPreview = !pilotPdf && cachedPlanPreview && cachedPlanPreview.ownerId === authUserId
     && cachedPlanPreview.key === selectedPlanPreviewKey
     ? cachedPlanPreview
     : null;
@@ -11877,12 +11947,13 @@ function PlansView({
           ...location, id: String(plan.id), project: String(getChantierId(plan)),
           building: location.building === 'Sans bâtiment' ? '' : location.building,
           name: String(plan.name ?? ''), revision: String(plan.revision_code ?? plan.revisionCode ?? ''),
-          source: plan.file_deleted_at ? '' : source,
+          source: plan.file_deleted_at || (webPdfPilot(inspectionOrganizationId, plan.organization_id) &&
+            (isPdfPlan(plan, source) || !['image','dxf'].includes(plan.file_type))) ? '' : source,
           type: isPdfPlan(plan, source) ? 'pdf' : String(plan.file_type ?? plan.fileType ?? ''),
           count: reserveCountByPlanId.get(String(plan.id)) ?? 0,
         };
       });
-  }, [plans, projects, selectedPlan, reserveCountByPlanId]);
+  }, [plans, projects, selectedPlan, reserveCountByPlanId, inspectionOrganizationId]);
   const planLibrary = useMemo(
     () => buildPlanLibraryModel(plans, openPlanIssues, locale),
     [locale, plans, openPlanIssues],
@@ -12245,7 +12316,7 @@ function PlansView({
         ) : null}
         compactDetail={isCompactPlanView && mobilePlanOpen}
       />
-        {progressOpen && selectedPlan && progressContext ? <PlanProgress
+        {!pilotPdf && progressOpen && selectedPlan && progressContext ? <PlanProgress
           key={selectedPlan.id} {...progressContext} plan={{...selectedPlan,building:getPlanBuildingName(selectedPlan),mepBuilding:selectedPlan.building||'',level:getPlanLevelName(selectedPlan)}} resolvedUri={selectedPlanResolvedUri ?? ''}
           initialMepAction={progressAction?.planId===selectedPlan.id?progressAction:null}
           onOpenMepAction={target=>{setProgressAction(target);setSelectedPlanId(target.planId);}}
@@ -12511,7 +12582,7 @@ function PlansView({
                   openPlanFromNavigator(id);
                 }} />
               <div className={styles.planHeaderActions} data-prw-plan-actions>
-                {planCanCreate && inspectionOrganizationId && authUserId && selectedPlanResolvedUri
+                {!pilotPdf && planCanCreate && inspectionOrganizationId && authUserId && selectedPlanResolvedUri
                   && ['pdf','image'].includes(selectedPlan.file_type) && selectedPlan.is_latest_revision !== false && (
                   <InspectionEntry
                     key={JSON.stringify([authUserId, inspectionOrganizationId, selectedPlan.id, selectedPlan.uri])}
@@ -12525,7 +12596,7 @@ function PlansView({
                     onRefresh={onInspectionCreated}
                   />
                 )}
-                {progressContext && canTrackPdfPlan(selectedPlan) ? (
+                {!pilotPdf && progressContext && canTrackPdfPlan(selectedPlan) ? (
                   <button type="button" className={styles.planActionPrimary} title={workspaceCopy.progress}
                     onClick={() => { setProgressAction(null); setProgressOpen(true); }}>
                     <WorkspaceIcon name="check" size={18} />
@@ -12564,7 +12635,7 @@ function PlansView({
                     </button>
                   </>
                 ) : null}
-                {selectedPlanResolvedUri ? (
+                {!pilotPdf && selectedPlanResolvedUri ? (
                   <a className={styles.planActionSecondary} title={t('plans.openFile')} href={selectedPlanResolvedUri} target="_blank" rel="noreferrer">
                     <WorkspaceIcon name="document" size={18} />
                     <span>{t('plans.openFile')}</span>
@@ -12650,8 +12721,9 @@ function PlansView({
                     cachedPreview={activeCachedPlanPreview}
                     previewCacheKey={selectedPlanPreviewKey}
                     mediaStatus={selectedPlanMedia.status}
-                    onPreviewReady={cacheSelectedPlanPreview}
-                    onRetryMedia={() => retryPrivateMedia(selectedPlanMediaSource, { priority: 'critical' })}
+                    onPreviewReady={pilotPdf ? undefined : cacheSelectedPlanPreview}
+                    onRetryMedia={pilotPdf ? undefined : retrySelectedMedia}
+                    onManualMediaRetry={pilotPdf ? retrySelectedMedia : undefined}
                     pins={planPins}
                     focusedReserveId={focusedPlanReserveId}
                     canCreate={planCanCreate}
@@ -12674,22 +12746,22 @@ function PlansView({
                     onPinOpen={openReserveFromPin}
                     onClearFocus={() => setFocusedPlanReserveId(null)}
                   />
-                ) : selectedPlanMediaSource && selectedPlanMedia.status === 'resolving' ? (
+                ) : hasMediaSource && selectedPlanMedia.status === 'resolving' ? (
                   <div className={styles.planMediaState} role="status" aria-live="polite">
                     <span className={styles.webPdfLoadingSpinner} aria-hidden="true" />
                     <strong>{t('plans.resolvingMedia')}</strong>
                     <span>{t('plans.resolvingMediaBody')}</span>
-                    {selectedPlan.file_type === 'pdf' && (
+                    {!pilotPdf && selectedPlan.file_type === 'pdf' && (
                       <PageAction task="plan" projectId={getChantierId(selectedPlan)}
                         context={{ choice: selectedPlan.id, page: 1, label: selectedPlan.name }} />
                     )}
                   </div>
-                ) : selectedPlanMediaSource && selectedPlanMedia.status === 'error' ? (
+                ) : hasMediaSource && selectedPlanMedia.status === 'error' ? (
                   <div className={styles.planMediaState} role="alert" aria-live="assertive">
                     <span className={styles.webPdfErrorIcon} aria-hidden="true">!</span>
                     <strong>{t('plans.pdfUnavailable')}</strong>
                     <span>{t('plans.pdfUnavailableBody')}</span>
-                    <button type="button" onClick={() => retryPrivateMedia(selectedPlanMediaSource, { priority: 'critical' })}>
+                    <button type="button" onClick={retrySelectedMedia}>
                       {t('plans.retry')}
                     </button>
                   </div>

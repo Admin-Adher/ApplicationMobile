@@ -1445,6 +1445,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   );
   const [uriLoading, setUriLoading] = useState(isLocalUri || isRemoteUri);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [pilotAttempt, setPilotAttempt] = useState(0);
   const [fromCache, setFromCache] = useState(false);
   const [offlineUnavailable, setOfflineUnavailable] = useState(false);
   const [pdfJsSource, setPdfJsSource] = useState<string | null>(isImagePlan ? null : (initialPdfJsSources?.moduleSource ?? ''));
@@ -1667,7 +1668,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
       setOfflineUnavailable(false);
     }
     return () => { cancelled = true; };
-  }, [planUri, planId, isImagePlan, isLocalUri, isRemoteUri, forcedInlineLocalUri, pilot]);
+  }, [planUri, planId, isImagePlan, isLocalUri, isRemoteUri, forcedInlineLocalUri, pilot, pilotAttempt]);
 
   const [mode, setMode] = useState<'view' | 'annotate'>('view');
   useEffect(() => {
@@ -2022,6 +2023,24 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
 
   const viewerLoading = uriLoading || (!isImagePlan && pdfJsLoading);
 
+  // Reconnection only enables the button. ScopedMobileViewer remounts on
+  // account or revision changes, invalidating callbacks from the old view.
+  const pilotFailure = pilot && !viewerLoading && (!!loadError || offlineUnavailable);
+  const canRetryPilot = pilotFailure && isOnline && !isSessionValidationPending &&
+    !!user?.id && !isImagePlan && !!mediaPlan && mediaPlan.id === planId && mediaPlan.uri === planUri;
+  const retryTicket = useRef<number | null>(null);
+  React.useLayoutEffect(() => {
+    retryTicket.current = canRetryPilot ? pilotAttempt : null;
+    return () => { retryTicket.current = null; };
+  }, [canRetryPilot, pilotAttempt]);
+  function retryPilotPdf() {
+    if (!canRetryPilot || !mounted.current || retryTicket.current !== pilotAttempt ||
+        currentMediaCacheUserId() !== user?.id) return;
+    retryTicket.current = null;
+    setUriLoading(true);
+    setPilotAttempt(pilotAttempt + 1);
+  }
+
   function changePage(n: number) {
     if (n < 1 || n > pageCount) return;
     inject(`window.goPage(${n});`);
@@ -2055,14 +2074,28 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
         </View>
       )}
       {nativeView}
-      {offlineUnavailable && !viewerLoading ? (
+      {pilotFailure ? (
+        <View style={[mob.previewWrap, { paddingHorizontal: 20 }]}>
+          <Ionicons name={isOnline ? 'alert-circle-outline' : 'cloud-offline-outline'} size={32} color="#FCA5A5" />
+          <Text accessibilityRole="alert" style={{ color: '#FFFFFF', textAlign: 'center' }}>
+            {isOnline ? t('pdfPlanViewer.planLoadError') : t('pdfPlanViewer.offlineUnavailableTitle')}
+          </Text>
+          {!isOnline && <Text style={{ color: '#CBD5E1', textAlign: 'center' }}>{t('pdfPlanViewer.offlineUnavailableBody')}</Text>}
+          <TouchableOpacity onPress={retryPilotPdf} disabled={!canRetryPilot}
+            accessibilityRole="button" accessibilityState={{ disabled: !canRetryPilot }}
+            style={[s.retryBtn, !canRetryPilot && mob.ibOff]}>
+            <Text style={s.retryTxt}>{t('common.retry')}</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+      {!pilot && offlineUnavailable && !viewerLoading ? (
         <View style={{ position: 'absolute' as any, top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#0F1117', alignItems: 'center', justifyContent: 'center', padding: 24, gap: 10 }}>
           <Ionicons name="cloud-offline-outline" size={42} color={C.textMuted} />
           <Text style={{ color: C.text, fontSize: 14, fontFamily: 'Inter_600SemiBold', textAlign: 'center' }}>{t('pdfPlanViewer.offlineUnavailableTitle')}</Text>
           <Text style={{ color: C.textMuted, fontSize: 12, textAlign: 'center', lineHeight: 17 }}>{t('pdfPlanViewer.offlineUnavailableBody')}</Text>
         </View>
       ) : null}
-      {loadError && !viewerLoading && !offlineUnavailable ? (
+      {!pilot && loadError && !viewerLoading && !offlineUnavailable ? (
         <View style={{ position: 'absolute' as any, bottom: 90, left: 12, right: 12, backgroundColor: 'rgba(127,29,29,0.92)', borderRadius: 8, padding: 10 }}>
           <Text style={{ color: '#FECACA', fontSize: 11, fontFamily: 'Inter_600SemiBold' }}>{t('pdfPlanViewer.planLoadError')}</Text>
           <Text style={{ color: '#FEE2E2', fontSize: 10, marginTop: 4 }} numberOfLines={3}>{loadError}</Text>

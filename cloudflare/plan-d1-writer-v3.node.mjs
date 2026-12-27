@@ -155,3 +155,28 @@ test('the frozen inventory must match all individual account snapshots before th
     assert.equal(sql.prepare('select count(*) n from bt_plan_writers').get().n,0);
   });
 });
+
+test('the operator must verify the exact SQL lock before either journal changes',async t=>{
+  await fixture(t,async ({opts,inventory,open,sql})=>{
+    for(const cutoverPool of [opts.pool,null,undefined])
+      await assert.rejects(importD1Journals({...opts,cutoverPool},inventory),/CUTOVER/);
+    for(const rows of [[],[{locked:false}],[{locked:'true'}],[{locked:true},{locked:true}],null]){
+      const calls=[];
+      const cutoverPool={async connect(){return {
+        async query(q,args) {
+          calls.push(q.split(' ')[0]);
+          if(q.startsWith('select ')) {
+            assert.deepEqual(args,[org,site,opts.pilot.baseline]);
+            return {rows};
+          }
+          return {};
+        },
+        release(discard){calls.push(discard);},
+      };}};
+      await assert.rejects(importD1Journals({...opts,cutoverPool},inventory),/CUTOVER/);
+      assert.deepEqual(calls,['BEGIN','SET','select','ROLLBACK',true]);
+    }
+    assert.equal(sql.prepare('select count(*) n from bt_plan_writers').get().n,0);
+    assert.ok(await open());
+  });
+});

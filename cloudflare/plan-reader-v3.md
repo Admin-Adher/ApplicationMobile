@@ -116,6 +116,9 @@ PostgreSQL pool, the Supabase Auth client, an explicit single-site pilot
 configuration, `verifyExternalFence`, `sessionsForSite` and the existing
 server function `readPreparedV2` from `vercel-app/lib/plan-storage-v2.ts`.
 Pass the verified project Auth issuer, organization and site in `pilot`.
+Select `pilot.dataStore` explicitly. Only the transitional SQL service
+uses `postgres`. It must have no `baseline` or `admissions` keys. The D1
+service and command Worker require `d1`.
 A missing dependency, unconfigured scope or disabled pilot stops startup.
 
 The service exposes eight named commands. Supply the original POST request
@@ -245,10 +248,20 @@ an unfenced background task or a membership writer outside the perimeter.
 3. Seal the initial generation with the independent RLS publisher. Pin
    `pilot.dataStore` to `d1`, set `pilot.baseline` to that exact generation
    and specify `pilot.admissions` as verified actor, roleVersion and
-   companyId triples. Keep the original grants and deadlines. Use
-   `importD1Journals(options, inventory)` once from an operator process.
-   It matches both complete lists against each admission before mutation.
-   Any partial seed requires offline reconciliation. Never publish from it.
+   companyId triples. Keep the original grants and deadlines.
+   Install the disabled `_plan_v3_d1.sql` migration after the sheet guard.
+   With all writers drained and reads suspended, explicitly bind the
+   existing content and account gates to the exact D1 baseline with
+   `private.plan_v3_d1_switch`. Keep the credentials for this operator-only
+   step out of deployed applications and Workers.
+   Use `importD1Journals(options, inventory)` once from the operator process.
+   It matches both complete lists against each admission. A separate
+   `options.cutoverPool` on the primary must be able to execute
+   `private.plan_v3_d1_locked(uuid,text,uuid)` in a read-write transaction.
+   The shared lock covers both journal imports. No connection to this pool
+   is needed for routine D1 requests. Keep external fencing in place even
+   if the connection drops. A SQL rollback cannot undo a D1 transaction.
+   Reconcile any partial seed or unconfirmed commit before publication.
 4. Call `createPlanService(options).rebuild()` after successful verification.
    Every future publication checks R2, membership, review scope and the
    external fence. A baseline is finite. A new role, company, admission or
@@ -260,6 +273,11 @@ membership checks. It is read only and has no plan data RPC. Membership
 administration itself retains the separate PostgreSQL guard, policy checks
 and tenant company constraint. That administrative path has not migrated.
 Keep the legacy database read-only for business data during the pilot.
+For rollback, suspend both stores, drain in-flight commands and pending
+queues, reconcile D1 changes into the restoration plan and remove active
+and staged read generations. Release the exact D1 baseline before
+disabling the authority and content guards. Never clear a guard based on
+elapsed time.
 
 ### API and clients
 
@@ -295,7 +313,7 @@ the initial PDF viewer and offline downloads. Verify its storage registry
 and resource checks independently of the prepared reader and list traffic.
 An active reader and successful D1 lists alone do not retire that dependency.
 
-### Optional native PDF authorization
+### Optional PDF authorization
 
 The separate `plan-media-v3.mjs` Worker uses the same primary D1 binding as
 the reader and its own random 32-byte `PLAN_MEDIA_SECRET` in lower-case hex.
@@ -310,8 +328,8 @@ There is no SQL fallback or client-controlled object key in this endpoint.
 Use `EXPO_PUBLIC_PLAN_MEDIA_V3_ORG` and `EXPO_PUBLIC_PLAN_MEDIA_V3_SITE`
 only in an isolated native build with matching sync settings. Limit the
 trial to the admitted site and PDF roles. A mismatch fails closed. Leave
-the flags unset on deployed clients. The web viewer, general media
-registry, other file types and upload/replacement pipeline remain separate.
+the flags unset on deployed clients. The general media registry, other file
+types and upload and replacement pipelines remain separate.
 Native placement of a reserve on a pilot PDF uses the same viewer and
 requires the current account and revision to finish loading. All report
 exports from the Plans screen are disabled for the pilot organization,
@@ -321,11 +339,28 @@ The native trial downloads the PDF before first display. Offline reopening
 requires an unexpired matching grant (60–180 seconds at issue). Pending
 requests and denials invalidate offline reuse. A malformed grant or a
 device clock earlier than the recorded grant cannot authorize offline
-access. Re-authorize online before
-reopening. Warmup uses batches of ten. For cold measurements verify that
-the instrumentation disables the new pilot manifest lookup as well as the
-legacy caches. Measure first paint, total transfer, revocation, switching
-accounts and interrupted transfers before considering rollout.
+access. Re-authorize online before reopening. A failed manual open may
+be retried explicitly after reconnecting. Warmup uses batches of ten.
+A later sync can recover missing files after an interruption. Only live
+requests block concurrent transfers. The mock cold-read check runs in
+memory and does not change installed clients. Instrument a dedicated test
+build to disable both the pilot and legacy foreground caches before any
+cold device measurement. Verify first paint, total transfer, revocation,
+account switching and interrupted transfers before considering rollout.
+
+The web pilot additionally requires `PLAN_WEB_MEDIA_V3_MODE=active` on
+the API and `NEXT_PUBLIC_PLAN_MEDIA_V3_ORG` and
+`NEXT_PUBLIC_PLAN_MEDIA_V3_SITE` on the test client with matching list
+settings. Only a single selected PDF is accepted per same-origin HTTPS
+request. The main Plans viewer requests a fresh grant, downloads R2 bytes
+without credentials or redirects, and renders an in-memory object URL.
+Verify R2 CORS for the protected origin. A hidden tab, a changed account
+or an expired grant closes the document. Reopening requires a fresh check.
+The web pilot does not enable offline PDF access. Persistent previews,
+PDF thumbnails, external links, inspection and progress entry points for
+these PDFs and exports from the pilot Plans screen are deliberately
+unavailable until separately migrated. Verify every other screen and
+independent media pipeline before expanding the scope.
 
 | POST under /api/plan-command | Input in addition to the operation UUID |
 | --- | --- |

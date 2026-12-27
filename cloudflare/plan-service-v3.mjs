@@ -8,8 +8,12 @@ import {createPlanLoader} from './plan-loader-v3.mjs';
 export function createPlanService({db,pool,auth,pilot,verifyExternalFence,
   sessionsForSite,readPreparedV2,ttlMs}) {
   if(typeof readPreparedV2!=='function') throw Error('DISABLED');
-  if(pilot?.dataStore!==undefined&&!['d1','postgres'].includes(pilot.dataStore))throw Error('DISABLED');
   const scope=Object.freeze(structuredClone(pilot));
+  // There is no implicit SQL writer. A D1 configuration with a stale
+  // fallback setting must not select the historical data store either.
+  if(!['d1','postgres'].includes(scope?.dataStore) ||
+    (scope.dataStore==='postgres' && (Object.hasOwn(scope,'baseline') ||
+      Object.hasOwn(scope,'admissions')))) throw Error('DISABLED');
   const settings={db,pool,auth,pilot:scope};
   // Use the real preparation decoder in full validation mode for ALL plans.
   // Passing a null service client forbids requeueing while a claim is held.

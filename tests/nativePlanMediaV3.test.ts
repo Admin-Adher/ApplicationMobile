@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { afterEach, beforeEach, it, vi } from 'vitest';
 import { nativePlanMediaV3, resolvePilotPdfs } from '../lib/nativePlanMediaV3';
-import { clearPlanCache, openPilotPdf, syncPilotPdfs } from '../lib/planCache';
+import { clearPlanCache, getPlanCacheStats, openPilotPdf, syncPilotPdfs } from '../lib/planCache';
 
 const state = vi.hoisted(() => ({
   platform:{OS:'android'}, owner:'', session:vi.fn(), send:vi.fn<typeof fetch>(), legacy:vi.fn(),
@@ -200,4 +200,140 @@ it('partitions background grants and serializes automatic downloads',async()=>{
   assert.deepEqual(state.send.mock.calls.map(([,o])=>JSON.parse(String(o?.body)).plans.length),[10,10,1]);
   assert.equal(state.download.mock.calls.length,21);
   assert.equal(new Set(state.download.mock.calls.map(args=>args[1])).size,21);
+});
+
+const drawings = Array.from({length:11},(_,i)=>({...plan,id:String(i)}));
+function acceptBatches() {
+  state.send.mockImplementation(async (_,options) => {
+    const {plans:batch} = JSON.parse(String(options?.body));
+    return Response.json({assets:batch.map(()=>grant())});
+  });
+}
+function pilotEntries() {
+  const path = [...state.disk.keys()].find(p=>p.endsWith('.manifest.json') && p.includes('media3-'))!;
+  return {path, manifest:JSON.parse(state.disk.get(path)!)};
+}
+
+it('recovers all eleven drawings on the next sync after the first grant fails, with no automatic retry',async()=>{
+  acceptBatches();
+  state.send.mockResolvedValueOnce(new Response(null,{status:503}));
+  await assert.rejects(syncPilotPdfs(actor,drawings,current));
+  assert.equal(state.send.mock.calls.length,1);
+  assert.equal(state.download.mock.calls.length,0);
+  assert.deepEqual(await getPlanCacheStats(),{count:0,bytes:0});
+  assert.doesNotMatch(JSON.stringify(pilotEntries().manifest),/pending/);
+  await syncPilotPdfs(actor,drawings,current);
+  await syncPilotPdfs(actor,drawings,current);
+  assert.equal(state.send.mock.calls.length,3);
+  assert.equal(state.download.mock.calls.length,11);
+  assert.deepEqual(await getPlanCacheStats(),{count:11,bytes:110});
+  assert.equal(await clearPlanCache(),110);
+  assert.deepEqual(await getPlanCacheStats(),{count:0,bytes:0});
+});
+
+it('recovers interrupted transfers, skips complete files and never reads a partial download',async()=>{
+  acceptBatches();
+  let transfers=0;
+  state.download.mockImplementation(async (_:string,path:string)=>{
+    state.disk.set(path,'mock bytes');
+    if (++transfers===4) throw Error('interrupted');
+    return {status:200,uri:path};
+  });
+  await assert.rejects(syncPilotPdfs(actor,drawings,current));
+  await assert.rejects(openPilotPdf(actor,drawings[3],false,current));
+  assert.deepEqual(await getPlanCacheStats(),{count:10,bytes:100});
+  assert.doesNotMatch(JSON.stringify(pilotEntries().manifest),/pending/);
+  await syncPilotPdfs(actor,drawings,current);
+  assert.equal(transfers,12);
+  for (const drawing of drawings) await openPilotPdf(actor,drawing,false,current);
+  assert.deepEqual(await getPlanCacheStats(),{count:11,bytes:110});
+  state.owner=assetId;
+  assert.deepEqual(await getPlanCacheStats(),{count:0,bytes:0});
+});
+
+it('reclaims an abandoned reservation after process loss without trusting the old grant',async()=>{
+  await open();
+  const {path,manifest}=pilotEntries();
+  const key=Object.keys(manifest.entries)[0];
+  Object.assign(manifest.entries[key],{pending:'dead-process',expiresAt:0,size:0});
+  state.disk.delete(state.download.mock.calls[0][1]);
+  state.disk.set(path,JSON.stringify(manifest));
+  await assert.rejects(open(false));
+  await syncPilotPdfs(actor,[plan],current);
+  await open(false);
+  assert.equal(state.send.mock.calls.length,2);
+  assert.equal(state.download.mock.calls.length,2);
+});
+
+it('never takes a live manual reservation and never restores a declined grant in background',async()=>{
+  let begin!: () => void, finish!: (value:Response) => void;
+  const started = new Promise<void>(resolve => {begin=resolve;});
+  state.send.mockImplementationOnce(() => new Promise<Response>(resolve => {finish=resolve;begin();}));
+  const manual = open();
+  await started;
+  await syncPilotPdfs(actor,[plan],current);
+  assert.equal(state.send.mock.calls.length,1);
+  await assert.rejects(open(false));
+  finish(Response.json({assets:[grant()]}));
+  await manual;
+  state.send.mockResolvedValueOnce(new Response(null,{status:403}));
+  await assert.rejects(open());
+  await syncPilotPdfs(actor,[plan],current);
+  await assert.rejects(open(false));
+  assert.equal(state.send.mock.calls.length,2);
+});
+
+it('does not erase a newer foreground grant when a superseded batch fails',async()=>{
+  let begin!: () => void, finish!: (value:Response) => void;
+  const started = new Promise<void>(resolve => {begin=resolve;});
+  state.send.mockImplementationOnce(() => new Promise<Response>(resolve => {finish=resolve;begin();}));
+  const batch = syncPilotPdfs(actor,[plan,legacy],current);
+  await started;
+  const foreground=await open();
+  finish(new Response(null,{status:503}));
+  await assert.rejects(batch);
+  assert.equal((await open(false)).localUri,foreground.localUri);
+  assert.doesNotMatch(JSON.stringify(pilotEntries().manifest),/pending/);
+  state.send.mockResolvedValueOnce(Response.json({assets:[grant(legacy.uri)]}));
+  await syncPilotPdfs(actor,[plan,legacy],current);
+  assert.equal(state.download.mock.calls.length,2);
+});
+
+it('does not recreate a cleared manifest when an outstanding request fails',async()=>{
+  let begin!: () => void, finish!: (value:Response) => void;
+  const started = new Promise<void>(resolve => {begin=resolve;});
+  state.send.mockImplementationOnce(() => new Promise<Response>(resolve => {finish=resolve;begin();}));
+  const batch = syncPilotPdfs(actor,[plan],current);
+  await started;
+  await clearPlanCache();
+  finish(new Response(null,{status:503}));
+  await assert.rejects(batch);
+  assert.equal(state.disk.size,0);
+});
+
+it('removes a late timed-out download without touching a successful retry',async()=>{
+  vi.useFakeTimers();
+  let begin!: () => void, finish!: () => void;
+  const started = new Promise<void>(resolve => {begin=resolve;});
+  state.download.mockImplementationOnce((_:string,path:string)=>new Promise(resolve=>{
+    finish=()=>{state.disk.set(path,'late bytes');resolve({status:200,uri:path});};
+    begin();
+  }));
+  const timedOut=assert.rejects(open());
+  await started;
+  await vi.advanceTimersByTimeAsync(20001);
+  await timedOut;
+  const {localUri}=await open();
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  assert.deepEqual([...state.disk.keys()].filter(p=>p.endsWith('.pdf')),[localUri]);
+  assert.equal((await open(false)).localUri,localUri);
+});
+
+it('clears private files even when their manifest cannot be parsed',async()=>{
+  await open();
+  state.disk.set(pilotEntries().path,'invalid');
+  await assert.rejects(open(false));
+  await clearPlanCache();
+  assert.equal(state.disk.size,0);
 });

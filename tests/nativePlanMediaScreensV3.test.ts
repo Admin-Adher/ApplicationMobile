@@ -143,3 +143,65 @@ it('keeps the existing offline check outside the pilot and blocks an unresolved 
     assert.equal(pending.modal.mock.calls.length,0);
   }
 });
+
+function retryScreen(overrides:Record<string,unknown>={}) {
+  const attempt=vi.fn(), open=vi.fn(async()=>({localUri:'file:///mock/authorized.pdf'}));
+  const legacy=vi.fn(), source=vi.fn(), loading=vi.fn();
+  let unmount=()=>{};
+  const screen=callbacks(
+    part(viewer,'const pilotFailure =','function changePage(') +
+    part(viewer,'async function loadRemote()', 'async function loadLocal()'),
+    'canRetryPilot,retryPilotPdf,loadRemote', {
+      ...base, pilot:true, mediaPlan:plan, planId:plan.id, planUri:plan.uri, isImagePlan:false,
+      viewerLoading:false, loadError:null, offlineUnavailable:true, isOnline:true,
+      isSessionValidationPending:false, mounted:{current:true}, cancelled:false,
+      currentMediaCacheUserId:()=>base.user.id, pilotAttempt:0, setPilotAttempt:attempt,
+      React:{useLayoutEffect:(fn:()=>()=>void)=>{unmount=fn();}}, useRef:()=>({current:null}),
+      setUriLoading:loading, openPilotPdf:open, getPlanUriForDisplay:legacy, getCachedPlanUri:legacy,
+      canUseDirectLocalUri:()=>true, forcedInlineLocalUri:null, setResolvedUri:source,
+      setLoadError:vi.fn(), setOfflineUnavailable:vi.fn(), setFromCache:vi.fn(), ...overrides,
+    });
+  return {screen,attempt,open,legacy,source,loading,unmount};
+}
+
+it('enables a manual retry on reconnection and accepts a single press per failed load',async()=>{
+  const {screen,attempt,open,legacy,source,loading}=retryScreen();
+  assert.equal(screen.canRetryPilot,true);
+  assert.equal(attempt.mock.calls.length,0);
+  assert.equal(open.mock.calls.length,0);
+  screen.retryPilotPdf();
+  screen.retryPilotPdf();
+  assert.deepEqual(attempt.mock.calls,[[1]]);
+  assert.deepEqual(loading.mock.calls,[[true]]);
+  // The attempt counter drives the existing scoped effect, never connectivity alone.
+  assert.match(viewer,/\}, \[planUri, planId, isImagePlan, isLocalUri, isRemoteUri, forcedInlineLocalUri, pilot, pilotAttempt\]\)/);
+  assert.match(viewer,/onPress=\{retryPilotPdf\} disabled=\{!canRetryPilot\}/);
+  await screen.loadRemote();
+  assert.equal(open.mock.calls.length,1);
+  assert.deepEqual(open.mock.calls[0].slice(0,3),[base.user,plan,true]);
+  assert.deepEqual(source.mock.calls,[['file:///mock/authorized.pdf']]);
+  assert.equal(legacy.mock.calls.length,0);
+});
+
+it('rejects stale presses after account, role or revision changes and outside the failed pilot viewer',()=>{
+  const key=(user:unknown,plan:unknown)=>callbacks(
+    part(viewer,'const key = pilot ? JSON.stringify(', 'return <MobileViewer '),
+    'key',{pilot:true,user,plan}).key;
+  const active=key(base.user,plan);
+  assert.notEqual(active,key({...base.user,id:'different'},plan));
+  assert.notEqual(active,key({...base.user,role:'admin'},plan));
+  assert.notEqual(active,key(base.user,{...plan,revisionNumber:2}));
+  const stale=retryScreen({loadError:'failed',offlineUnavailable:false});
+  assert.equal(stale.screen.canRetryPilot,true);
+  stale.unmount();
+  stale.screen.retryPilotPdf();
+  assert.equal(stale.attempt.mock.calls.length,0);
+  for (const change of [{pilot:false},{isOnline:false},{viewerLoading:true},{isSessionValidationPending:true},
+    {mediaPlan:null},{planId:'other'},{planUri:'other'},{isImagePlan:true},{offlineUnavailable:false},
+    {mounted:{current:false}},{currentMediaCacheUserId:()=>'different'}]) {
+    const {screen,attempt,loading}=retryScreen(change);
+    screen.retryPilotPdf();
+    assert.equal(attempt.mock.calls.length,0);
+    assert.equal(loading.mock.calls.length,0);
+  }
+});
