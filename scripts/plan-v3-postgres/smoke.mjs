@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createAuthorizedPlanWriter } from '../../cloudflare/plan-authority-v3.mjs';
+import { createAccountDirectory } from '../../cloudflare/plan-d1-accounts-v3.mjs';
 import { invalidateSite, readProjection } from '../../cloudflare/plan-projection-v3.mjs';
 import { readMobileSnapshots } from '../../cloudflare/plan-sync-export-v3.mjs';
 import { memoryD1 } from './sqlite.mjs';
@@ -145,6 +146,24 @@ try {
   assert.equal(parts.length,2);
   await pool.query(parts.join(readFileSync(new URL(rpc,import.meta.url),'utf8')));
   active=true;
+  const accounts=createAccountDirectory({pool,auth,pilot:{...scope,issuer,enabled:true}});
+  const subject=await accounts.resolve(session);
+  assert.deepEqual(subject,{...scope,actor,sessionId,expires:jwt.exp*1000,
+    actorName:'Test user',role:'conducteur',roleVersion:1,companyId:null,permissionsOverride:{},
+    permissions:{canCreate:true,canEdit:true,canMovePins:false,canDelete:false,
+      canEditOwn:false,canEditChantier:false,canExport:false}});
+  const wrongOrg=createAccountDirectory({pool,auth,pilot:{...scope,issuer,enabled:true,
+    org:'00000000-0000-0000-0000-000000000002'}});
+  await assert.rejects(wrongOrg.resolve(session),/FORBIDDEN/);
+  await pool.query("update auth.users set banned_until=now()+interval '1 hour' where id=$1",[actor]);
+  await assert.rejects(accounts.resolve(session),/SESSION/);
+  await pool.query('update auth.users set banned_until=null where id=$1',[actor]);
+  await pool.query("update auth.sessions set not_after=now()-interval '1 second' where id=$1",[sessionId]);
+  await assert.rejects(accounts.resolve(session),/SESSION/);
+  await pool.query("update auth.sessions set not_after=now()+interval '1 minute' where id=$1",[sessionId]);
+  assert.ok((await accounts.resolve(session)).expires<subject.expires);
+  await pool.query('update auth.sessions set not_after=null where id=$1',[sessionId]);
+  assert.deepEqual(await accounts.resolve(session),subject);
   const multiSite='eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
   await asActor(async c=>{
     for(const kind of ['reserves','site_plans']) {
@@ -213,6 +232,8 @@ try {
 
   // The synthetic JWT is still in date but its exact session no longer exists.
   assert.equal((await pool.query('delete from auth.sessions where user_id=$1 and id=$2',[actor,sessionId])).rowCount,1);
+  await assert.rejects(accounts.resolve(session),/SESSION/);
+  console.log('Read-only account directory verified tenant, RLS permissions, ban, expiration and session revocation.');
   const claims=count('select count(*) n from bt_plan_writers');
   await assert.rejects(writer.createReserve(session,{...request,operation:'revoked',reserve:'revoked'}),/SESSION/);
   assert.equal(count('select count(*) n from bt_plan_writers'),claims);

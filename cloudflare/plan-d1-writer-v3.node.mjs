@@ -1,0 +1,157 @@
+import {importD1Journals} from './plan-d1-writer-v3.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash,createHmac,randomUUID} from 'node:crypto';
+import {createPlanCommandHandler} from './plan-command-v3.mjs';
+import {createPlanService} from './plan-service-v3.mjs';
+import {d1Stamp} from './plan-d1-source-v3.mjs';
+import {fixture,org,site,actor,scope,token,req,plan,create,edit,status,at} from './plan-d1-fixture.mjs';
+
+test('D1 mutations refresh both lists and pins; only account statements reach the identity connection',async t=>{
+  const {cmd,open,list}=await fixture(t);
+  const a=await cmd.createReserve(req,create);
+  assert.equal(a.refresh,'published');
+  assert.equal(a.result.plan_number,21);
+  assert.equal((await open()).visible.pins[0].plan_x,0);
+  const prior=list('reserves')[0][1];
+  assert.equal((await cmd.editReserve(req,edit)).result.version,2);
+  assert.notEqual(prior,list('reserves')[0][1]);
+  assert.equal(list('reserves')[0][2].plan_x,40);
+  assert.equal((await open()).visible.pins[0].plan_y,68);
+  const closed=await cmd.changeReserveStatus(req,status);
+  assert.equal(closed.result.status,'ok');
+  assert.deepEqual((await cmd.changeReserveStatus(req,status)).result,closed.result);
+  assert.equal((await open()).visible.pins[0].status,'closed');
+  assert.equal(list('reserves')[0][2].status,'closed');
+  const deleted=await cmd.deleteReserve(req,{reserve:'pin',operation:'bin',baseVersion:closed.result.version,deletedAt:at});
+  assert.equal(deleted.result.status,'ok');
+  assert.equal((await open()).visible.pins.length,0);
+  assert.equal(list('reserves')[0][2].deleted_at,at);
+});
+test('revocation, stale roles, client scope overrides and missing interlocks cannot enter the writer',async t=>{
+  const {cmd,flags,open}=await fixture(t);
+  flags.live=false;
+  await assert.rejects(cmd.createReserve(req,create),/SESSION/);
+  flags.live=true;flags.role.role_version++;
+  await assert.rejects(cmd.createReserve(req,create),/FORBIDDEN/);
+  flags.role.role_version--;flags.fenced=false;
+  await assert.rejects(cmd.createReserve(req,create),/FENCE/);
+  flags.fenced=true;
+  await assert.rejects(cmd.createReserve(req,{...create,site}),/SCOPE/);
+  assert.deepEqual((await open()).visible.pins,[]);
+  await cmd.createReserve(req,create);
+  flags.role.permissions.canMovePins=false;
+  await assert.rejects(cmd.editReserve(req,edit),/FORBIDDEN/);
+  assert.equal((await open()).visible.pins[0].plan_x,0);
+});
+test('a failed asset check after a confirmed write blocks all readers until an independent rebuild',async t=>{
+  const {cmd,service,flags,open,list,sql}=await fixture(t);
+  flags.assets=false;
+  const result=await cmd.createReserve(req,create);
+  assert.equal(result.result.status,'ok');
+  assert.equal(result.refresh,'pending');
+  assert.equal(await open(),null);assert.equal(list('reserves'),null);
+  await assert.rejects(cmd.createReserve(req,create),/NOT_VISIBLE/);
+  flags.assets=true;
+  await assert.rejects(service.rebuild(),/BUSY/);
+  // Simulate the operator reconciling this precise, drained failed
+  // publication. Never release a held writer on a timer.
+  const failed=sql.prepare("SELECT nonce FROM bt_plan_writers WHERE status='uncertain' AND operation='publish'").get();
+  assert.ok(failed);
+  assert.equal(sql.prepare("UPDATE bt_plan_writers SET status='released' WHERE status='uncertain' AND nonce=?").run(failed.nonce).changes,1);
+  await service.rebuild();
+  assert.equal((await open()).visible.pins.length,1);
+});
+test('stamp compatibility and invalid mode fail closed',()=>{
+  const row={id:'a',n:1},stamp=d1Stamp('reserves',row);
+  assert.match(stamp,/^0\/\d{1,10}\/\(\d{1,10},\d{1,5}\)$/);
+  assert.notEqual(d1Stamp('site_plans',row),stamp);
+  assert.notEqual(d1Stamp('reserves',{...row,n:2}),stamp);
+  assert.equal(d1Stamp('reserves',structuredClone(row)),stamp);
+  assert.throws(()=>createPlanService({pilot:{dataStore:'typo'},readPreparedV2(){}}),/DISABLED/);
+});
+
+test('sheet updates change the D1 version and the mounted list without moving the base asset',async t=>{
+  const {cmd,list,open}=await fixture(t);
+  const old=list('site_plans')[0][1],original=(await open()).visible.plan;
+  const r=await cmd.annotatePlan(req,{plan,added:[{id:'a',text:'Note'}],removed:[],operation:randomUUID()});
+  assert.equal(r.result.status,'ok');
+  assert.equal(r.refresh,'published');
+  assert.notEqual(list('site_plans')[0][1],old);
+  assert.deepEqual(list('site_plans')[0][2].annotations,[{id:'a',text:'Note'}]);
+  assert.deepEqual((await open()).visible.plan,original);
+});
+
+test('private status route binds a signed intent to the account, plan admission and opaque operation',async t=>{
+  const {opts,cmd,open,list,flags}=await fixture(t);
+  await cmd.createReserve(req,create);
+  const commandSecret='5'.repeat(64);
+  assert.throws(()=>createPlanCommandHandler({...opts,commandSecret,readerSecret:commandSecret}),/DISABLED/);
+  const handler=createPlanCommandHandler({...opts,commandSecret});
+  const digest=v=>createHash('sha256').update(v).digest('hex');
+  const input={...status,operation:randomUUID()};
+  function send(overrides={},key=commandSecret,bearer=token){
+    const path='/private/plan-v3/status',time=String(Date.now()),nonce=randomUUID().replaceAll('-','');
+    const body=JSON.stringify({...scope,actor,client:'web',protocol:'1',build:null,credential:digest(token),input,...overrides});
+    const sig=createHmac('sha256',key).update(['POST',path,time,nonce,digest(body)].join('\n')).digest('hex');
+    return handler(new Request('https://worker.invalid'+path,{method:'POST',body,headers:{
+      authorization:'Bearer '+bearer,'content-type':'application/json','x-bt-time':time,'x-bt-nonce':nonce,'x-bt-sig':sig}}));
+  }
+  assert.equal((await send({},'0'.repeat(64))).status,403);
+  assert.equal((await send({},commandSecret,token+'x')).status,403);
+  assert.equal((await send({actor:randomUUID()})).status,403);
+  assert.equal((await send({site:'other'})).status,403);
+  assert.equal((await send({client:'android'})).status,426);
+  assert.equal((await send({input:{...input,event:{...input.event,actor_id:randomUUID()}}})).status,403);
+  flags.live=false;
+  assert.equal((await send()).status,503);
+  flags.live=true;
+  assert.equal((await open()).visible.pins[0].status,'open');
+  const response=await send({client:'android',build:'1348'});
+  assert.equal(response.status,200);
+  const ack=await response.json();
+  assert.equal(ack.operation,input.operation);
+  assert.equal(ack.actor,actor);
+  assert.equal(ack.refresh,'published');
+  assert.equal(ack.result.status,'ok');
+  assert.equal((await open()).visible.pins[0].status,'closed');
+  assert.equal(list('reserves')[0][2].version,ack.result.version);
+  assert.deepEqual(await (await send()).json(),ack);
+});
+test('malformed sheet requests do not invalidate the current generation',async t=>{
+  const {cmd,open}=await fixture(t);
+  await assert.rejects(cmd.annotatePlan(req,{plan,added:[],removed:[]}));
+  await assert.rejects(cmd.applyProgress(req,{plan,changes:[]}));
+  assert.equal((await open()).visible.plan.id,plan);
+});
+
+test('unrelated pins, duplicate receipts and a rebuilt projection retain their delta tokens',async t=>{
+  const {cmd,list,service}=await fixture(t);
+  await cmd.createReserve(req,create);
+  await cmd.createReserve(req,{...create,reserve:'other',operation:'other-op'});
+  const tokens=()=>Object.fromEntries(list('reserves').map(([key,rev])=>[key,rev]));
+  const before=tokens();
+  await cmd.editReserve(req,edit);
+  const after=tokens();
+  assert.equal(after.other,before.other);
+  assert.notEqual(after.pin,before.pin);
+  await cmd.editReserve(req,edit);
+  await service.rebuild();
+  assert.deepEqual(tokens(),after);
+});
+
+test('the frozen inventory must match all individual account snapshots before the first invalidation',async t=>{
+  await fixture(t,async ({opts,inventory,open,sql})=>{
+    const replaced=structuredClone(inventory);
+    replaced.sheets.plans[0].annotations.push({id:'extra'});
+    await assert.rejects(importD1Journals(opts,replaced),/INVENTORY/);
+    const hidden=structuredClone(inventory);
+    hidden.reserves.reserves.push({id:'hidden'});
+    await assert.rejects(importD1Journals(opts,hidden),/INVENTORY/);
+    const other=structuredClone(opts.pilot);
+    other.admissions.push({...other.admissions[0],actor:randomUUID()});
+    await assert.rejects(importD1Journals({...opts,pilot:other},inventory),/INVENTORY/);
+    assert.ok(await open());
+    assert.equal(sql.prepare('select count(*) n from bt_plan_writers').get().n,0);
+  });
+});

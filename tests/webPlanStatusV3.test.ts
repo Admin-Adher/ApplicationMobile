@@ -1,0 +1,405 @@
+import { strict as assert } from 'node:assert';
+import { afterEach, beforeEach, it, vi } from 'vitest';
+import { addPlanStatus, canDiscardFieldOperation, canDiscardReserveChange, listWebOperations, listWorkspaceOperations,
+  transitionPlanStatus, type WebQueuedOperation } from '../vercel-app/lib/web-outbox';
+import { planCreateFields, planStatusEnabled, queueWebPlanWrite, sendWebPlanStatus,
+  touchesPlanReserve, touchesReserveStatus } from '../vercel-app/lib/web-plan-status';
+import { assertProgressSettled, readWebPlanProgress } from '../vercel-app/lib/web-plan-sheet';
+
+const org = '00000000-0000-4000-8000-000000000022';
+const operation = '11111111-2222-4333-8444-555555555555';
+const owner = 'alice:' + org;
+const scope = {organization_id:org, chantier_id:'site', plan:'sheet', id:operation, reserveId:'r'};
+const payload = {
+  ...scope,
+  event:{id:'e',reserve_id:'r',from_status:'open',to_status:'waiting',
+    occurred_at:'2026-01-10T00:00:00.000Z',history_entry:{id:'h',action:'changed',author:'A'}},
+};
+const access = {
+  owner, org, canEdit:true, current:()=>true,
+  getSession:async()=>({access_token:'fixture',user:{id:'alice'}}),
+};
+const ack = {result:{status:'ok',reserve_id:'r',version:4},refresh:'published'};
+
+// Model IndexedDB's sequential read/write transactions including the
+// interval between a put and oncomplete. No persistent browser state.
+function fakeDatabase() {
+  const rows = new Map<string,WebQueuedOperation>();
+  let tail = Promise.resolve();
+  let committed = new Map<string,WebQueuedOperation>();
+  function transaction() {
+    const tx = { objectStore:()=>store, oncomplete:()=>{}, onabort:()=>{} };
+    function request(read:()=>unknown) {
+      let success = ()=>{};
+      const req = {result:undefined as unknown,addEventListener:(_:string,f:()=>void)=>{success=f;}};
+      tail = tail.then(async()=>{
+        try {
+          req.result = structuredClone(read());
+          success();
+          await Promise.resolve();
+          committed=structuredClone(rows);
+          tx.oncomplete();
+        } catch {tx.onabort();}
+      });
+      return req;
+    }
+    const store = {
+      index:()=>({getAll:(id:string)=>request(()=>[...rows.values()].filter(r=>r.owner===id))}),
+      get:(key:string)=>request(()=>rows.get(key)),
+      put(row:WebQueuedOperation) { rows.set(row.key,structuredClone(row)); },
+      add(row:WebQueuedOperation) {
+        if (rows.has(row.key)) throw Error('duplicate key');
+        store.put(row);
+      },
+      delete:(key:string)=>rows.delete(key),
+    };
+    return tx;
+  }
+  vi.stubGlobal('indexedDB',{open:()=>{
+    const result={result:{transaction,close(){}},onsuccess:()=>{}};
+    queueMicrotask(()=>result.onsuccess());
+    return result;
+  }});
+  return {rows,committed:()=>committed};
+}
+let db: ReturnType<typeof fakeDatabase>;
+beforeEach(()=>{
+  vi.stubEnv('NEXT_PUBLIC_PLAN_WRITES_V3_ORG',org);
+  vi.stubEnv('NEXT_PUBLIC_PLAN_WRITES_V3_SITE','site');
+  vi.stubEnv('NEXT_PUBLIC_PLAN_SYNC_V3_ORG',org);
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json(ack)));
+  db=fakeDatabase();
+});
+afterEach(()=>{ vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+async function queued(){
+  await addPlanStatus(owner,payload);
+  const [op] = await listWorkspaceOperations(owner);
+  assert.equal(op.planStatus,'queued');
+  assert.deepEqual(await listWebOperations(owner),[]);
+  assert.deepEqual(await listWorkspaceOperations('bob:'+org),[]);
+  return op;
+}
+
+it('uses the exact status event, same-origin bearer and protocol, and resolves a pending publication once',async()=>{
+  for (const refresh of ['published','pending']) {
+    const op=await queued();
+    const send=vi.fn(async (url:string, init:RequestInit)=>{
+      assert.equal(db.committed().get(op.key)?.planStatus,'uncertain');
+      assert.equal(url,'/api/plan-command/status');
+      assert.equal(init.method,'POST');
+      assert.equal(init.mode,'same-origin');
+      assert.equal(init.credentials,'omit');
+      assert.equal(init.redirect,'error');
+      const headers = new Headers(init.headers);
+      assert.equal(headers.get('Authorization'),'Bearer fixture');
+      assert.equal(headers.get('X-BuildTrack-Media-Protocol'),'1');
+      assert.equal(headers.get('X-BuildTrack-Client'),'web');
+      assert.equal(headers.get('Content-Type'),'application/json');
+      assert.deepEqual(JSON.parse(String(init.body)),{reserve:'r',operation,event:payload.event});
+      return Response.json({...ack,refresh});
+    });
+    vi.stubGlobal('fetch',send);
+    const outcomes = await Promise.all([sendWebPlanStatus(op,access),sendWebPlanStatus(op,access)]);
+    assert.deepEqual(outcomes.sort(),['held',refresh].sort());
+    assert.equal(await sendWebPlanStatus(op,access),'held');
+    assert.equal(send.mock.calls.length,1);
+    assert.deepEqual(await listWorkspaceOperations(owner),[]);
+  }
+});
+
+it('does not send for another owner, changed permissions, absent session or disabled rollout',async()=>{
+  const op=await queued();
+  for (const flag of ['', '*', ' '+org, org+'1']) {
+    vi.stubEnv('NEXT_PUBLIC_PLAN_WRITES_V3_ORG',flag);
+    assert.equal(planStatusEnabled(org),false);
+    assert.equal(await sendWebPlanStatus(op,access),'unavailable');
+  }
+  vi.stubEnv('NEXT_PUBLIC_PLAN_WRITES_V3_ORG',org);
+  for (const altered of [
+    {...access,owner:'bob:'+org}, {...access,current:()=>false},
+    {...access,getSession:async()=>null},
+    {...access,getSession:async()=>({access_token:'x',user:{id:'alice',is_anonymous:true}})},
+    {...access,getSession:async()=>({access_token:'x',user:{id:'bob'}})},
+  ]) assert.equal(await sendWebPlanStatus(op,altered),'unavailable');
+  assert.equal(await sendWebPlanStatus(op,{...access,canEdit:false}),'refused');
+  assert.equal(vi.mocked(fetch).mock.calls.length,0);
+  assert.equal((await listWorkspaceOperations(owner))[0].planStatus,'denied');
+});
+
+it('retains ambiguous results across restart, retry, stale tabs and duplicate edits',async()=>{
+  for (const reply of [
+    async()=>{ throw Error('private data'); },
+    async()=>new Response('not json'), async()=>new Response('',{status:503}),
+    async()=>Response.json({...ack,refresh:'unknown'}), async()=>Response.json({...ack,fallback:true}),
+    async()=>Response.json({...ack,result:{status:'ok',reserve_id:'other'}}),
+    async()=>Response.json({...ack,result:{status:'ok',reserve_id:'r'}}),
+    async()=>Response.json({...ack,result:{status:'ok',reserve_id:'r',version:0}}),
+    async()=>Response.json({...ack,result:{status:'ok',reserve_id:'r',version:-1}}),
+  ]) {
+    db=fakeDatabase();
+    const op=await queued();
+    const send=vi.fn(reply);
+    vi.stubGlobal('fetch',send);
+    assert.equal(await sendWebPlanStatus(op,access),'held');
+    const [persisted]=await listWorkspaceOperations(owner);
+    assert.equal(persisted.planStatus,'uncertain');
+    assert.deepEqual(persisted.payload,payload);
+    assert.equal(canDiscardReserveChange(persisted),false);
+    assert.equal(await transitionPlanStatus(persisted,'discard'),false);
+    assert.equal(await sendWebPlanStatus(op,access),'held');
+    assert.equal(await sendWebPlanStatus(persisted,access),'unavailable');
+    await assert.rejects(addPlanStatus(owner,{...payload,id:'other'}));
+    assert.equal(send.mock.calls.length,1);
+    assert.doesNotMatch(JSON.stringify(persisted),/private data|fixture/);
+  }
+});
+
+it('holds denied writes for explicit discard and ignores a stale receipt for the next operation',async()=>{
+  for (const status of [401,403]) {
+    const op=await queued();
+    vi.stubGlobal('fetch',vi.fn(async()=>new Response('',{status})));
+    assert.equal(await sendWebPlanStatus(op,access),'refused');
+    const [row]=await listWorkspaceOperations(owner);
+    assert.equal(canDiscardReserveChange(row),true);
+    assert.equal(await sendWebPlanStatus(op,access),'held');
+    assert.equal(await transitionPlanStatus(row,'discard'),true);
+    await addPlanStatus(owner,{...payload,id:'different'});
+    assert.equal(await transitionPlanStatus(op,'uncertain'),false);
+    db=fakeDatabase();
+  }
+});
+
+it('preserves older SQL changes instead of translating a possibly committed edit',async()=>{
+  const old:WebQueuedOperation={key:'old',owner,kind:'reserve_status',payload,createdAt:1};
+  assert.ok(touchesReserveStatus(old));
+  assert.ok(touchesReserveStatus({...old,kind:'reserve_edit_full'}));
+  assert.equal(touchesReserveStatus({...old,kind:'message_reaction'}),false);
+  assert.equal(await sendWebPlanStatus(old,access),'unavailable');
+  db.rows.set(old.key,old);
+  await assert.rejects(addPlanStatus(owner,payload));
+  assert.deepEqual(await listWorkspaceOperations(owner),[old]);
+});
+
+const history = [{id:'h',author:'A',action:'Saisie',createdAt:'2026-01-03T08:03:00.000Z'}];
+const fields = {
+  title:'Fuite',description:'Chambre',building:'A',level:'2',zone:'B',priority:'medium',deadline:null,
+  plan_x:0,plan_y:42,kind:'reserve',status:'open',created_at:'2026-01-03',company:'Plomberie',companies:['Plomberie'],history,
+};
+const fullAccess = {...access,canMovePins:true,canCreate:true,canDelete:true};
+const patch = {plan_x:3,plan_y:5,title:'À contrôler',history};
+const deletedAt = '2026-01-10T00:00:00.000Z';
+const writes = [
+  {kind:'create_reserve',path:'create',input:{fields},body:{fields,plan:'sheet'}},
+  {kind:'reserve_edit',path:'edit',input:{baseVersion:3,patch},body:{baseVersion:3,patch}},
+  {kind:'reserve_delete',path:'delete',input:{baseVersion:3,deletedAt},body:{baseVersion:3,deletedAt}},
+] as const;
+
+it('sends each scoped change exactly once through its own route with a durable claim and no local scope in the body',async()=>{
+  assert.deepEqual(planCreateFields({...fields,...scope,building_id:null},0),fields);
+  for (const {kind,path,input,body} of writes) {
+    await queueWebPlanWrite(owner,kind,{...scope,...input});
+    const [op] = await listWorkspaceOperations(owner);
+    assert.deepEqual(await listWebOperations(owner),[]);
+    await assert.rejects(addPlanStatus(owner,payload));
+    const submit = vi.fn(async (url:string,options:RequestInit) => {
+      assert.equal(db.committed().get(op.key)?.planStatus,'uncertain');
+      assert.equal(url,'/api/plan-command/'+path);
+      assert.deepEqual(JSON.parse(String(options.body)),{reserve:'r',operation,...body});
+      assert.equal(new Headers(options.headers).get('authorization'),'Bearer fixture');
+      return Response.json({refresh:'pending',result:{...ack.result,plan_number:6}});
+    });
+    vi.stubGlobal('fetch',submit);
+    const responses = await Promise.all([sendWebPlanStatus(op,fullAccess),sendWebPlanStatus(op,fullAccess)]);
+    assert.deepEqual(responses.sort(),['held','pending']);
+    assert.equal(submit.mock.calls.length,1);
+    assert.deepEqual(await listWorkspaceOperations(owner),[]);
+  }
+});
+
+it('keeps lost and incomplete receipts quarantined across restarts without a SQL fallback',async()=>{
+  for (const {kind,input} of writes) {
+    db=fakeDatabase();
+    await queueWebPlanWrite(owner,kind,{...scope,...input});
+    const [op] = await listWorkspaceOperations(owner);
+    const submit = vi.fn(async()=>{
+      if (kind==='create_reserve') return Response.json(ack); // missing plan number
+      if (kind==='reserve_delete') throw Error('timeout after commit');
+      return Response.json({...ack,refresh:['published']});
+    });
+    vi.stubGlobal('fetch',submit);
+    assert.equal(await sendWebPlanStatus(op,fullAccess),'held');
+    const [held]=await listWorkspaceOperations(owner);
+    assert.equal(held.planStatus,'uncertain');
+    assert.deepEqual(held.payload,op.payload);
+    assert.equal(canDiscardReserveChange(held),false);
+    assert.equal(await sendWebPlanStatus(op,fullAccess),'held');
+    assert.equal(await sendWebPlanStatus(held,fullAccess),'unavailable');
+    await assert.rejects(queueWebPlanWrite(owner,'reserve_edit',{...scope,baseVersion:3,patch}));
+    assert.equal(submit.mock.calls.length,1);
+  }
+});
+
+it('rechecks the pilot, list source, account and command-specific permissions before every dispatch',async()=>{
+  for (const {kind,input} of [...writes,{kind:'reserve_status',input:payload}] as const) {
+    await queueWebPlanWrite(owner,kind,{...scope,...input});
+    const [op]=await listWorkspaceOperations(owner);
+    vi.stubEnv('NEXT_PUBLIC_PLAN_WRITES_V3_SITE','other');
+    assert.equal(await sendWebPlanStatus(op,fullAccess),'unavailable');
+    vi.stubEnv('NEXT_PUBLIC_PLAN_WRITES_V3_SITE','site');
+    vi.stubEnv('NEXT_PUBLIC_PLAN_SYNC_V3_ORG','other');
+    assert.equal(await sendWebPlanStatus(op,fullAccess),'unavailable');
+    vi.stubEnv('NEXT_PUBLIC_PLAN_SYNC_V3_ORG',org);
+    assert.equal(await sendWebPlanStatus(op,{...fullAccess,current:()=>false}),'unavailable');
+    const permission = kind==='reserve_edit'?'canMovePins':kind==='create_reserve'?'canCreate':
+      kind==='reserve_delete'?'canDelete':'canEdit';
+    assert.equal(await sendWebPlanStatus(op,{...fullAccess,[permission]:false}),'refused');
+    const [denied]=await listWorkspaceOperations(owner);
+    assert.equal(denied.planStatus,'denied');
+    assert.equal(await transitionPlanStatus(denied,'discard'),true);
+  }
+  assert.equal(vi.mocked(fetch).mock.calls.length,0);
+});
+
+it('rejects unsupported forms and invalid versions before adding a draft or dispatching anything',async()=>{
+  for (const id of ['building_id','level_id','visite_id','lot_id'])
+    assert.throws(()=>planCreateFields({...fields,[id]:'linked'},0));
+  assert.throws(()=>planCreateFields(fields,1),/photos/);
+  for (const bad of [{plan_y:null},{created_at:'yesterday'},{status:'closed'},{companies:[]},{photos:[]},
+    {description:'é'.repeat(33000)}]) {
+    await assert.rejects(queueWebPlanWrite(owner,'create_reserve',{...scope,fields:{...fields,...bad}}));
+  }
+  for (const bad of [{},{companies:[]},{status:'open'},{plan_id:'new'},{plan_y:-1},{priority:'bad'},
+    {history},{...patch,history:[...history,...history]},{...patch,history:[{...history[0],actor:'B'}]}])
+    await assert.rejects(queueWebPlanWrite(owner,'reserve_edit',{...scope,baseVersion:3,patch:bad}));
+  for (const baseVersion of [0,null,'1',-1,2.1]) {
+    await assert.rejects(queueWebPlanWrite(owner,'reserve_edit',{...scope,baseVersion,patch}));
+    await assert.rejects(queueWebPlanWrite(owner,'reserve_delete',{...scope,baseVersion,deletedAt}));
+  }
+  assert.deepEqual(await listWorkspaceOperations(owner),[]);
+  assert.equal(vi.mocked(fetch).mock.calls.length,0);
+});
+
+it('isolates previous creations, pin and visit writes and keeps a definitive version conflict until discard',async()=>{
+  const old:WebQueuedOperation={key:'old',owner,kind:'create_reserve',payload:{id:'r'},createdAt:1};
+  for (const row of [old,{...old,kind:'reserve_pin',payload:{rowId:'r'}},
+    {...old,kind:'visit_reserves',payload:{reserveIds:['r']}}] as const) {
+    assert.equal(touchesPlanReserve(row),true);
+    db.rows.set(row.key,row);
+    await assert.rejects(queueWebPlanWrite(owner,'reserve_edit',{...scope,baseVersion:3,patch}));
+    assert.deepEqual(await listWorkspaceOperations(owner),[row]);
+    db.rows.clear();
+  }
+  await queueWebPlanWrite(owner,'reserve_edit',{...scope,baseVersion:3,patch});
+  const [op]=await listWorkspaceOperations(owner);
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json({...ack,result:{reserve_id:'r',status:'version_conflict'}})));
+  assert.equal(await sendWebPlanStatus(op,fullAccess),'refused');
+  assert.equal(await sendWebPlanStatus(op,fullAccess),'held');
+  const [denied]=await listWorkspaceOperations(owner);
+  assert.equal(await transitionPlanStatus(denied,'discard'),true);
+  assert.equal(vi.mocked(fetch).mock.calls.length,1);
+});
+
+const sourceRef = 'btmedia://'+operation;
+const sheet = {organization_id:org,chantier_id:'site',planId:'sheet',id:operation,sourceRef};
+const delta = {added:[{id:'a',text:'Note'}],removed:['b']};
+const element = {id:'item',docId:'sheet',name:'Porte'};
+const change = {target:'elements',key:'item',before:null,after:element};
+const calibrated = {target:'calibrations',key:'sheet:1',before:null,after:0.5};
+const context = {organizationId:org,userId:'alice',owner,plan:{id:'sheet',uri:sourceRef,chantier_id:'site'}};
+
+it('sends annotations and progress independently, keeping normalized price placeholders out of storage and transport',async()=>{
+  await queueWebPlanWrite(owner,'plan_annotation',{...sheet,delta});
+  await queueWebPlanWrite(owner,'plan_progress',{...sheet,changes:[{...change,after:{...element,price:0}},calibrated]});
+  await assert.rejects(assertProgressSettled(context));
+  await assert.rejects(queueWebPlanWrite(owner,'plan_annotation',{...sheet,delta}));
+  const pending = await listWorkspaceOperations(owner);
+  assert.equal(pending.length,2);
+  assert.doesNotMatch(JSON.stringify(pending),/price/);
+  assert.deepEqual(await listWebOperations(owner),[]);
+  for(const op of pending) {
+    const progress=op.kind==='plan_progress';
+    const submit=vi.fn(async(url:string,options:RequestInit)=>{
+      assert.equal(db.committed().get(op.key)?.planStatus,'uncertain');
+      assert.equal(url,'/api/plan-command/'+(progress?'progress':'annotate'));
+      assert.deepEqual(JSON.parse(String(options.body)),{operation,plan:'sheet',
+        ...(progress?{sourceRef,changes:[change,calibrated]}:delta)});
+      return Response.json({refresh:'published',result:{status:'ok',...(progress?{replayed:false}:{})}});
+    });
+    vi.stubGlobal('fetch',submit);
+    assert.equal(await sendWebPlanStatus(op,fullAccess),'published');
+    assert.equal(await sendWebPlanStatus(op,fullAccess),'held');
+    assert.equal(submit.mock.calls.length,1);
+  }
+  await assertProgressSettled(context);
+});
+
+it('rejects attachments, scope injection, amounts, excessive payloads and invalid sources before saving any sheet operation',async()=>{
+  for(const item of [{note:sourceRef},{note:'data:image/png;base64,abc'},{nested:{ref:'btlocal://tmp'}},
+    {photoRefs:['file:///photo']},{organization_id:org},{price:12},{blockers:[{id:'photo'}]}]) {
+    await assert.rejects(queueWebPlanWrite(owner,'plan_annotation',{...sheet,delta:{...delta,added:[{id:'x',...item}]}}));
+    await assert.rejects(queueWebPlanWrite(owner,'plan_progress',{...sheet,changes:[{...change,after:{...element,...item}}]}));
+  }
+  for(const invalid of [{...calibrated,target:'billed'},{...calibrated,key:'foreign:1'},
+    {...change,before:{price:1},after:{price:0}},{...change,after:{...element,docId:'foreign'}}]) {
+    await assert.rejects(queueWebPlanWrite(owner,'plan_progress',{...sheet,changes:[invalid]}));
+  }
+  await assert.rejects(queueWebPlanWrite(owner,'plan_progress',{...sheet,sourceRef:'https://test.invalid',changes:[change]}));
+  await assert.rejects(queueWebPlanWrite(owner,'plan_progress',{...sheet,changes:Array(501).fill(change)}));
+  await assert.rejects(queueWebPlanWrite(owner,'plan_annotation',{...sheet,delta:{...delta,added:[{id:'x',text:'é'.repeat(33000)}]}}));
+  assert.deepEqual(await listWorkspaceOperations(owner),[]);
+  assert.equal(vi.mocked(fetch).mock.calls.length,0);
+});
+
+it('only releases a denied sheet explicitly and keeps an ambiguous progress receipt held across reloads',async()=>{
+  await queueWebPlanWrite(owner,'plan_annotation',{...sheet,delta});
+  const [op]=await listWorkspaceOperations(owner);
+  assert.equal(await sendWebPlanStatus(op,{...fullAccess,canCreate:false}),'refused');
+  const [denied]=await listWorkspaceOperations(owner);
+  assert.equal(canDiscardReserveChange(denied),false);
+  assert.equal(canDiscardFieldOperation(denied),true);
+  assert.equal(await transitionPlanStatus(denied,'discard'),true);
+  await queueWebPlanWrite(owner,'plan_progress',{...sheet,changes:[calibrated]});
+  const [work]=await listWorkspaceOperations(owner);
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json({refresh:'published',result:{status:'ok'}})));
+  assert.equal(await sendWebPlanStatus(work,fullAccess),'held');
+  const [held]=await listWorkspaceOperations(owner);
+  assert.equal(canDiscardFieldOperation(held),false);
+  assert.equal(await sendWebPlanStatus(work,fullAccess),'held');
+  await assert.rejects(assertProgressSettled(context));
+  assert.equal(vi.mocked(fetch).mock.calls.length,1);
+});
+
+it('requires a current verified progress read bound to the exact actor, site, plan and file without financial or media data',async()=>{
+  const session=await access.getSession();
+  const controller=new AbortController();
+  const load=()=>readWebPlanProgress(context,session,()=>true,controller.signal);
+  const document={elements:[element],calibrations:{'sheet:1':0.5},billed:{}};
+  const reply={org,actor:'alice',site:'site',plan:'sheet',sourceRef,document};
+  const transport=vi.fn(async(url:string,init:RequestInit)=>{
+    assert.equal(url,'/api/plan-command/read-progress');
+    assert.equal(init.redirect,'error');
+    assert.equal(init.cache,'no-store');
+    assert.equal(init.credentials,'omit');
+    assert.equal(new Headers(init.headers).get('authorization'),'Bearer fixture');
+    assert.deepEqual(JSON.parse(String(init.body)),{plan:'sheet',sourceRef});
+    return Response.json(reply);
+  });
+  vi.stubGlobal('fetch',transport);
+  assert.deepEqual(await load(),document);
+  await assert.rejects(readWebPlanProgress(context,null,()=>true,controller.signal));
+  await assert.rejects(readWebPlanProgress(context,session,()=>false,controller.signal));
+  assert.equal(transport.mock.calls.length,1);
+  const invalid=[
+    {actor:'bob'},{site:'other'},{org:'other'},{plan:'other'},{sourceRef:'other'},{fallback:true},
+    {document:{...document,billed:{'sheet:1':5}}},{document:{...document,history:[]}},
+    ...[{price:0},{price:10},{docId:'other'},{note:'https://files.invalid'},{blockers:[{id:'b'}]}]
+      .map(extra=>({document:{...document,elements:[{...element,...extra}]}})),
+  ];
+  for(const change of invalid){
+    transport.mockResolvedValueOnce(Response.json({...reply,...change}));
+    await assert.rejects(load());
+  }
+  transport.mockImplementationOnce(async()=>{controller.abort();return Response.json(reply);});
+  await assert.rejects(load());
+  assert.equal(transport.mock.calls.length,invalid.length+2);
+});

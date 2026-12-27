@@ -222,3 +222,89 @@ The web workspace and native readers use POST /api/plan-sync for eligible
 full lists only. The plan picker, comparison and image still use the
 separate file contract. Realtime, offline writes, document preparation,
 media replacement and non-pilot scopes require their own migration.
+
+## Isolated D1 command pilot
+
+This path is disabled by default. A code deployment alone does not move a
+site. Keep the existing fences in force throughout a migration rehearsal.
+Never enable commands on a live site with uncoordinated legacy clients,
+an unfenced background task or a membership writer outside the perimeter.
+
+### Data and identity
+
+1. Use a new private D1 binding with the projection, sync and coordinator
+   schemas. Apply `plan-journal-v3.sql` and `plan-d1-sheet-v3.sql` there.
+   The reader, both journals, command handler and coordinator must all
+   use the same binding.
+2. Freeze the entire site, including storage, reviews, schema, membership
+   and media mutations. Use a trusted operator export from one snapshot.
+   Preserve deleted rows, historical assignments and high water marks,
+   status events, receipts, the catalog of companies and lots, media links,
+   progress documents and their operation ledger. Supply independent counts.
+   Never import just the currently displayed pins or an offline list.
+3. Seal the initial generation with the independent RLS publisher. Pin
+   `pilot.dataStore` to `d1`, set `pilot.baseline` to that exact generation
+   and specify `pilot.admissions` as verified actor, roleVersion and
+   companyId triples. Keep the original grants and deadlines. Use
+   `importD1Journals(options, inventory)` once from an operator process.
+   It matches both complete lists against each admission before mutation.
+   Any partial seed requires offline reconciliation. Never publish from it.
+4. Call `createPlanService(options).rebuild()` after successful verification.
+   Every future publication checks R2, membership, review scope and the
+   external fence. A baseline is finite. A new role, company, admission or
+   deadline requires independent reapproval. Do not copy or extend a grant.
+   An absent external verifier or false interlock must fail closed.
+
+The six D1 operations use the account directory for live primary session and
+membership checks. It is read only and has no plan data RPC. Membership
+administration itself retains the separate PostgreSQL guard, policy checks
+and tenant company constraint. That administrative path has not migrated.
+Keep the legacy database read-only for business data during the pilot.
+
+### API and clients
+
+Provide a server-only `createPlanCommandHandler` with the complete service
+dependencies, the operator pilot and three distinct secrets. Use a dedicated
+32-byte command secret encoded as lowercase hex. The Worker checks the
+request bytes, timestamp, actor, bearer binding, active grant, client policy
+and command shape. No public method can issue grants or run an import.
+
+Configure `BUILDTRACK_PLAN_COMMAND_ORIGIN`, `BUILDTRACK_PLAN_COMMAND_SECRET`
+and `PLAN_WRITES_V3_MODE` on the API server. Only the exact value `active`
+with both read modes active will accept requests. For an isolated build set
+`NEXT_PUBLIC_PLAN_WRITES_V3_ORG` and `NEXT_PUBLIC_PLAN_WRITES_V3_SITE` on
+web, or `EXPO_PUBLIC_PLAN_WRITES_V3_ORG` and `EXPO_PUBLIC_PLAN_WRITES_V3_SITE`
+on native. Match the reader site and the synchronized organization exactly.
+Public client variables never contain credentials.
+
+| POST under /api/plan-command | Input in addition to the operation UUID |
+| --- | --- |
+| create | reserve, plan, fields |
+| edit | reserve, baseVersion, patch |
+| delete | reserve, baseVersion, deletedAt |
+| status | reserve, event |
+| annotate | plan, added, removed |
+| progress | plan, sourceRef, changes |
+
+The read-only `read-progress` path takes plan and sourceRef without an
+operation UUID. It checks the same grant and committed revision before and
+after reading. The editor view omits prices, billing, assignments with
+recipients and attachments. It rejects documents outside that subset.
+
+A confirmed write with pending publication has already committed. Rebuild
+the projection, never resend the write. When no definitive receipt reaches
+the application, retain the original operation for reconciliation. Never
+translate that operation to SQL. New work on unsupported media, MEP,
+notifications or compound workflows must stay outside the pilot. Review
+local drafts and reconcile outstanding operations before switching modes.
+
+### Release criteria
+
+Check the signed release app with the queue enabled for opaque relay tokens
+as well as normal JWT sessions. Test account loss, transient Auth errors,
+revocation during a write, partial imports, failed publication, offline
+restarts and version conflicts. Test old client writes against the actual
+fence. Collect both UI intervals for every PDF, cold, with confirmed D1
+traffic overlapping both actions. A server response, preview or timeout
+cannot satisfy an on-screen target. No production switch follows from
+local SQLite tests or a successful CI build.

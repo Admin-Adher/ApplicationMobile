@@ -1,0 +1,256 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash,createHmac,randomUUID} from 'node:crypto';
+import {createPlanCommandHandler} from './plan-command-v3.mjs';
+import {createPlanCoordinator} from './plan-coordinator-v3.mjs';
+import {syncCapacityD1} from './plan-d1-capacity-v3.mjs';
+import {fixture,org,site,actor,scope,token,plan,create,edit,status,at} from './plan-d1-fixture.mjs';
+
+const secret='42'.repeat(32);
+const digest=x=>createHash('sha256').update(x).digest('hex');
+const base='/private/plan-v3/';
+const fresh=x=>({...x,operation:randomUUID()});
+async function setup(t) {
+  const x=await fixture(t);
+  const options={...x.opts,commandSecret:secret,readerSecret:'17'.repeat(32),syncSecret:'18'.repeat(32)};
+  const handler=createPlanCommandHandler(options);
+  const sourceRef=x.list('site_plans')[0][2].uri;
+  const inputs={
+    create:fresh(create),edit:fresh(edit),status:fresh(status),
+    delete:fresh({reserve:create.reserve,baseVersion:3,deletedAt:at}),
+    annotate:fresh({plan,added:[{id:'one',text:'Annoté'}],removed:[]}),
+    progress:fresh({plan,sourceRef,changes:[{target:'calibrations',key:plan+':1',before:null,after:0.03}]}),
+  };
+  function send(name,{input=inputs[name],extra={},headers={},method='POST',offset=0,key=secret,
+    signedPath=base+name,raw=x=>x,signal}={}) {
+    const body=raw(JSON.stringify({...scope,actor,client:'android',protocol:'2',build:'1375',
+      credential:digest(token),input,...extra}));
+    const time=String(Date.now()+offset),nonce=randomUUID().replaceAll('-','');
+    const sig=createHmac('sha256',key).update(['POST',signedPath,time,nonce,digest(body)].join('\n')).digest('hex');
+    return handler(new Request('https://private.invalid'+base+name,{method,signal,body,headers:{
+      'content-type':'application/json',authorization:'Bearer '+token,'x-bt-time':time,'x-bt-nonce':nonce,
+      'x-bt-sig':sig,...headers}}));
+  }
+  async function ack(name,options={}) {
+    const response=await send(name,options);
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('cache-control'),'private, no-store');
+    const result=await response.json();
+    assert.deepEqual(Object.keys(result).sort(),['actor','operation','refresh','result']);
+    assert.equal(result.actor,actor);
+    assert.equal(result.operation,(options.input??inputs[name]).operation);
+    assert.ok(['published','pending'].includes(result.refresh));
+    return result;
+  }
+  async function deny(name,options,code=403) {
+    const response=await send(name,options);
+    assert.equal(response.status,code,name);
+    assert.equal(response.headers.get('cache-control'),'private, no-store');
+    assert.equal(await response.text(),'');
+  }
+  return {...x,options,send,deny,ack,inputs};
+}
+
+test('six named commands reach real D1 journals, return minimal receipts and refresh both lists',async t=>{
+  const {ack,list,open,inputs}=await setup(t);
+  const expected={status:'ok',reserve_id:create.reserve};
+  const created=await ack('create');
+  assert.equal(created.refresh,'published');
+  assert.deepEqual(created.result,{...expected,version:1,plan_number:21});
+  assert.deepEqual(await ack('create'),created);
+  assert.deepEqual((await ack('edit')).result,{...expected,version:2});
+  assert.equal((await open()).visible.pins[0].plan_x,40);
+  assert.deepEqual((await ack('edit',{input:fresh(inputs.edit)})).result,
+    {status:'version_conflict',reserve_id:create.reserve,current_version:2});
+  assert.deepEqual((await ack('status',{extra:{client:'web',build:null}})).result,{...expected,version:3});
+  assert.equal(list('reserves')[0][2].status,'closed');
+  assert.deepEqual((await ack('annotate',{extra:{client:'ios',build:null}})).result,{status:'ok'});
+  assert.deepEqual((await ack('annotate')).result,{status:'ok'});
+  assert.deepEqual(list('site_plans')[0][2].annotations,inputs.annotate.added);
+  assert.deepEqual((await ack('progress')).result,{status:'ok',replayed:false});
+  assert.deepEqual((await ack('progress')).result,{status:'ok',replayed:true});
+  assert.deepEqual((await ack('delete')).result,{...expected,version:4});
+  assert.deepEqual((await open()).visible.pins,[]);
+  assert.equal(list('reserves')[0][2].deleted_by,actor);
+});
+
+test('same operation cannot be reused under a different plan command or change payload',async t=>{
+  const {ack,inputs,list}=await setup(t);
+  await ack('create');
+  const op=inputs.create.operation;
+  assert.equal((await ack('edit',{input:{...inputs.edit,operation:op}})).result.status,'duplicate_operation_mismatch');
+  await ack('annotate');
+  const different={...inputs.annotate,added:[{id:'another'}]};
+  assert.deepEqual((await ack('annotate',{input:different})).result,{status:'invalid_or_stale'});
+  const wrongKind={...inputs.progress,operation:inputs.annotate.operation};
+  assert.deepEqual((await ack('progress',{input:wrongKind})).result,{status:'invalid_or_stale'});
+  assert.deepEqual(list('site_plans')[0][2].annotations,inputs.annotate.added);
+});
+
+test('signed D1 creation and edit preserve one verified history entry each, with atomic replay and conflict checks',async t=>{
+  const {inputs,deny,ack,list,sql}=await setup(t);
+  const first={id:'h0',author:'Reader',action:'Réserve créée',createdAt:at};
+  const later={...first,id:'edit-102',action:'Modifiée depuis le web',oldValue:'Test',newValue:'Changed'};
+  const make=h=>({...inputs.create,fields:{...inputs.create.fields,history:[h]}});
+  const change=h=>({...inputs.edit,patch:{title:'Changed',history:[h]}});
+  const before=sql.prepare('SELECT count(*) n FROM bt_plan_writers').get().n;
+  await deny('create',{input:make({...first,author:'Another user'})},503);
+  await deny('create',{input:make({...first,actor_id:randomUUID()})});
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_plan_writers').get().n,before);
+  for(let i=0;i<2;i++) assert.equal((await ack('create',{input:make(first)})).result.version,1);
+  assert.deepEqual(list('reserves')[0][2].history,[first]);
+  await deny('edit',{input:change({...later,author:'Another user'})},503);
+  const repeated=fresh(change({...later,id:'h0'}));
+  assert.equal((await ack('edit',{input:repeated})).result.status,'duplicate_operation_mismatch');
+  assert.deepEqual(list('reserves')[0][2].history,[first]);
+  for(let i=0;i<2;i++) assert.equal((await ack('edit',{input:change(later)})).result.version,2);
+  assert.equal((await ack('edit',{input:change({...later,action:'Retouched'})})).result.status,
+    'duplicate_operation_mismatch');
+  assert.deepEqual(list('reserves')[0][2].history,[first,later]);
+  assert.equal(list('reserves')[0][2].title,'Changed');
+});
+
+test('disabled modes, key reuse and all endpoints outside the closed six-route map are rejected',async t=>{
+  const {options,deny,inputs}=await setup(t);
+  for(const pilot of [{dataStore:'postgres'},{dataStore:undefined},{enabled:1},{syncLists:false}])
+    assert.throws(()=>createPlanCommandHandler({...options,pilot:{...options.pilot,...pilot}}),/DISABLED/);
+  for(const commandSecret of ['',options.syncSecret,options.readerSecret,'AA'.repeat(32)])
+    assert.throws(()=>createPlanCommandHandler({...options,commandSecret}),/DISABLED/);
+  for(const name of ['publish','rebuild','import','revokeMembership','updateMembership','constructor',
+    '__proto__','applyProgress','changeReserveStatus','edit/','CREATE','create?site=other','create#fragment'])
+    await deny(name,{input:inputs.create});
+});
+
+test('every signed route binds path, credential, actor, client gates, exact fields and UUID operation',async t=>{
+  const {deny,inputs,open,sql}=await setup(t);
+  const before=sql.prepare("SELECT count(*) n FROM bt_plan_writers").get().n;
+  for(const [name,input] of Object.entries(inputs)) {
+    await deny(name,{signedPath:base+(name==='status'?'create':'status')});
+    await deny(name,{key:'32'.repeat(32)});
+    await deny(name,{extra:{credential:digest(token+'other')}});
+    await deny(name,{extra:{actor:randomUUID()}});
+    await deny(name,{extra:{site:'another'}});
+    await deny(name,{extra:{nonce:randomUUID()}});
+    await deny(name,{extra:{client:'web'}},426);
+    await deny(name,{extra:{build:'0'}},426);
+    await deny(name,{extra:{protocol:'0'}});
+    for(const override of [{org},{site},{actor},{permissions:{}},{requestHash:digest('x')},
+      {operation:'not-an-id'},{operation:[randomUUID()]},{operation:undefined}])
+      await deny(name,{input:{...input,...override}});
+  }
+  assert.equal(sql.prepare("SELECT count(*) n FROM bt_plan_writers").get().n,before);
+  assert.deepEqual((await open()).visible.pins,[]);
+});
+
+test('duplicate JSON keys, malformed bodies, compressed data and field-level overrides cannot enter D1',async t=>{
+  const {deny,inputs}=await setup(t);
+  for(const options of [
+    {method:'PUT'},{offset:-21000},{offset:25000},{signal:AbortSignal.abort()},
+    {raw:x=>x+' '},{raw:()=>'{missing'},{raw:x=>'\ufeff'+x},
+    {raw:x=>x.replace('{','{"actor":"duplicate",')},
+    {headers:{'content-type':'text/plain'}},{headers:{'content-encoding':'gzip'}},
+    {headers:{'content-length':'70001'}},{headers:{'content-length':'10'}},
+    {headers:{authorization:'Bearer '+token+'x'}},
+  ]) await deny('create',options);
+  const forged={
+    create:{fields:{...create.fields,organization_id:org}},
+    edit:{patch:{deleted_by:actor}},delete:{deletedAt:'not a date'},
+    status:{event:{...status.event,actor_id:randomUUID()}},
+    progress:{changes:[{...inputs.progress.changes[0],org}]},
+    annotate:{added:[{id:''}]},
+  };
+  for(const [name,changes] of Object.entries(forged))
+    await deny(name,{input:{...inputs[name],...changes}});
+  await deny('annotate',{input:{...inputs.annotate,added:[{id:'one',another:[{site}]}]}});
+  await deny('edit',{input:{...inputs.edit,baseVersion:0}});
+  await deny('delete',{input:{...inputs.delete,baseVersion:0}});
+});
+
+test('limits count compact UTF-8 bytes separately from the private envelope; combined additions stay publishable',async t=>{
+  const {deny,ack,inputs,list,open}=await setup(t);
+  const note=text=>fresh({plan,added:[{id:'first',text}],removed:[]});
+  const free=65536-Buffer.byteLength(JSON.stringify(note('')));
+  const exact='é'.repeat(Math.floor(free/2))+'x'.repeat(free%2);
+  assert.equal(Buffer.byteLength(JSON.stringify(note(exact))),65536);
+  await deny('annotate',{input:note(exact+'!')});
+  assert.deepEqual((await ack('annotate',{input:note(exact)})).result,{status:'ok'});
+  const extra=fresh({plan,added:[{id:'second',text:'a'.repeat(40000)}],removed:[]});
+  const refusal=await ack('annotate',{input:extra});
+  assert.deepEqual(refusal.result,{status:'invalid_or_stale'});
+  assert.equal(refusal.refresh,'published');
+  assert.deepEqual(list('site_plans')[0][2].annotations,note(exact).added);
+  const fields={...inputs.create.fields,description:'a'.repeat(60000)};
+  await ack('create',{input:{...inputs.create,fields}});
+  const long=fresh({reserve:create.reserve,baseVersion:1,patch:{description:'é'.repeat(33000)}});
+  await deny('edit',{input:long});
+  await deny('progress',{input:{...inputs.progress,changes:[{...inputs.progress.changes[0],after:'x'.repeat(1000000)}]}});
+  assert.equal((await open()).visible.pins.length,1);
+});
+
+test('authorization revocation, expired proof and asset failure never expose partial receipts or permit a second write',async t=>{
+  const {flags,deny,ack,open}=await setup(t);
+  flags.role.permissions.canCreate=false;
+  await deny('create',{},503);
+  await deny('annotate',{},503);
+  flags.role.permissions.canCreate=true;
+  flags.live=false;
+  await deny('progress',{},503);
+  flags.live=true;flags.fenced=false;
+  await deny('create',{},503);
+  flags.fenced=true;flags.assets=false;
+  const accepted=await ack('create');
+  assert.equal(accepted.refresh,'pending');
+  assert.equal(accepted.result.status,'ok');
+  assert.equal(await open(),null);
+  await deny('create',{});
+});
+
+test('the locked capacity callback checks total rows, per-plan pins, cold bytes and page fragmentation',async t=>{
+  const {opts,sql}=await setup(t);
+  const writer=createPlanCoordinator({db:opts.db,source:{legacyWritersFenced:async()=>true,
+    describeSite:async()=>{throw Error('unused');}}});
+  const row={id:'a',organization_id:org,chantier_id:site,plan_id:plan,created_at:at};
+  const rows=(n,width=0)=>Array.from({length:n},(_,i)=>({...row,id:'x'+i,body:'a'.repeat(width)}));
+  await writer.mutateSite(scope,async c=>{
+    const check=syncCapacityD1(opts.db,c,opts.pilot.baseline);
+    assert.equal(await check('reserves',row,async()=>rows(499)),true);
+    assert.equal(await check('reserves',row,async()=>rows(500)),false);
+    assert.equal(await check('site_plans',row,async()=>[row,...rows(2000)]),false);
+    assert.equal(await check('site_plans',row,async()=>[row,...rows(60,75000)]),false);
+    assert.equal(await check('site_plans',row,async()=>[row,...rows(65,51000)]),false);
+    assert.equal(await check('site_plans',row,async()=>[row,...rows(55,51000)]),true);
+    await assert.rejects(syncCapacityD1(opts.db,{...c,nonce:'0'.repeat(32)},opts.pilot.baseline)
+      ('site_plans',row,async()=>[row]),/FENCE/);
+    return {committed:true,nonce:c.nonce,value:true};
+  });
+  assert.equal(sql.prepare("SELECT count(*) n FROM bt_plan_writers WHERE status='uncertain'").get().n,0);
+});
+
+test('progress read brackets the document with a live account and exact active generation',async t=>{
+  const {send,deny,ack,inputs,flags,sql}=await setup(t);
+  const input={plan,sourceRef:inputs.progress.sourceRef};
+  const get=async()=>{
+    const r=await send('read-progress',{input});
+    assert.equal(r.status,200);
+    return r.json();
+  };
+  assert.deepEqual(await get(),{...scope,actor,...input,document:{elements:[],calibrations:{},billed:{}}});
+  await ack('progress');
+  const before=sql.prepare('select count(*) n from bt_plan_writers').get();
+  assert.equal((await get()).document.calibrations[plan+':1'],0.03);
+  await deny('read-progress',{input:{...input,actor}});
+  for(const change of [{target:'billed',key:plan+':1',before:null,after:1},
+    {target:'elements',key:'id',before:{price:50},after:{price:10}},
+    {target:'elements',key:'id',before:null,after:{blockers:[{}]}}])
+    await deny('progress',{input:{...inputs.progress,changes:[change]}});
+  await deny('read-progress',{input:{...input,sourceRef:'other'}},503);
+  flags.role.role_version++;
+  await deny('read-progress',{input},503);
+  flags.role.role_version--;
+  flags.live=false;
+  await deny('read-progress',{input},503);
+  flags.live=true;
+  sql.exec("update bt_generations set state='blocked' where state='active'");
+  await deny('read-progress',{input});
+  assert.deepEqual(sql.prepare('select count(*) n from bt_plan_writers').get(),before);
+});

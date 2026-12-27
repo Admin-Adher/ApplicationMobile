@@ -1,5 +1,6 @@
 // Server-only composition. There is deliberately no dynamic RPC handler or
 // public path to publish, transfer ownership, or choose the pilot scope.
+import {createD1Writer} from './plan-d1-writer-v3.mjs';
 import {createAuthorizedPlanWriter} from './plan-authority-v3.mjs';
 import {createSheetWriter} from './plan-sheet-v3.mjs';
 import {createPlanLoader} from './plan-loader-v3.mjs';
@@ -7,12 +8,14 @@ import {createPlanLoader} from './plan-loader-v3.mjs';
 export function createPlanService({db,pool,auth,pilot,verifyExternalFence,
   sessionsForSite,readPreparedV2,ttlMs}) {
   if(typeof readPreparedV2!=='function') throw Error('DISABLED');
-  const scope=Object.freeze({...pilot});
+  if(pilot?.dataStore!==undefined&&!['d1','postgres'].includes(pilot.dataStore))throw Error('DISABLED');
+  const scope=Object.freeze(structuredClone(pilot));
   const settings={db,pool,auth,pilot:scope};
   // Use the real preparation decoder in full validation mode for ALL plans.
   // Passing a null service client forbids requeueing while a claim is held.
   // canonical=false forces validation of R2 even for a btmedia reference.
-  const loader=createPlanLoader({...settings,ttlMs,sessionsForSite,
+  const d1=scope.dataStore==='d1';
+  const loader=d1?null:createPlanLoader({...settings,ttlMs,sessionsForSite,
     async verifyAsset({site,plan,candidate,prepared}) {
       const row=await readPreparedV2(null,prepared,candidate,site,plan,false,false);
       return row?.version===1 && row.page===1 && row.planId===plan &&
@@ -20,21 +23,22 @@ export function createPlanService({db,pool,auth,pilot,verifyExternalFence,
         row.part.images.length===1 && !!row.part.analysis;
     },
   });
-  const writer=createAuthorizedPlanWriter({...settings,loader,verifyExternalFence});
-  const sheets=createSheetWriter({...settings,loader,verifyExternalFence},writer.publishSite);
+  const writer=d1?createD1Writer({...settings,verifyExternalFence,sessionsForSite,readPreparedV2,ttlMs}):createAuthorizedPlanWriter({...settings,loader,verifyExternalFence});
+  const sheets=d1?writer:createSheetWriter({...settings,loader,verifyExternalFence},writer.publishSite);
   const {org,site}=scope;
   // Each caller supplies a request with an authorization header and its
   // typed command payload. Never merge caller configuration into settings.
   function command(send) {
-    return async (request,body)=>{
+    return async (request,body,expectedActor)=>{
       if(request?.method!=='POST' || !body || Object.getPrototypeOf(body)!==Object.prototype ||
         Object.hasOwn(body,'org') || Object.hasOwn(body,'site')) throw Error('SCOPE');
       const match=/^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/i.exec(request.headers?.get?.('authorization')??'');
       if(!match) throw Error('SESSION');
-      return send({token:match[1]},{...body,org,site});
+      return send({token:match[1]},{...body,org,site},expectedActor);
     };
   }
   return Object.freeze({
+    ...(d1?{readProgress:command(writer.readProgress)}:{}),
     commands:Object.freeze({
       applyProgress:command(sheets.applyProgress),
       annotatePlan:command(sheets.annotatePlan),

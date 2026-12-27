@@ -184,6 +184,7 @@ import {
 import workspaceStyles from './plan-reserve-workspace/PlanReserveWorkspace.module.css';
 import styles from './web.module.css';
 import { useWebOutbox } from '@/lib/use-web-outbox';
+import { planCreateFields, planStatusEnabled, queueWebPlanWrite, sendWebPlanStatus, touchesPlanReserve } from '@/lib/web-plan-status';
 import { reserveDuplicatePayload } from '@/lib/reserve-duplicate';
 import { reserveBatchOperation, type ReserveBatchChange } from '@/lib/reserve-batch';
 import { DEFAULT_RESERVE_LIST_FILTERS, matchesReserveListFilters, reserveLotLabel, reserveLotSearchText, selectedReserveRows, sortReserveList, type ReserveListFilters, type ReserveListSort } from '@/lib/reserve-list-model';
@@ -3062,6 +3063,8 @@ function BuildTrackWebWorkspace() {
   const [selectedProjectId, setSelectedProjectId] = useState<string>('all');
   const actionOwner = JSON.stringify([outboxOwner, profile?.role, profile?.membership_status,
     profilePermissionsOverride(profile), supportOrg?.id]);
+  const statusOwner = useRef(actionOwner);
+  statusOwner.current = actionOwner;
   // Keep denials beyond dialog, page, language and project changes. Only a
   // fresh authorized file response for this owner and plan clears the lock.
   const deniedPlanPreviews = useRef(new Set<string>());
@@ -3858,8 +3861,29 @@ function BuildTrackWebWorkspace() {
     if (ownerId) await Promise.allSettled([clearPlanPreviewsForUser(ownerId), visibleLists.store(() => clearWorkspaceSnapshot(ownerId))]);
   }
 
+  function planReserveScope(row: any) {
+    const org = profile?.organization_id;
+    if (!org || !profile || !outboxOwner || supportOrg || profile.role === 'super_admin' ||
+        authUserIdRef.current !== authUser?.id || statusOwner.current !== actionOwner ||
+        !visibleLists.delegates(profile) || row.organization_id !== org) {
+      throw Error('Vérifiez votre compte et la synchronisation du chantier pilote.');
+    }
+    const plan = data.sitePlans.find(item => item.id === row.plan_id && item.organization_id === org &&
+      item.chantier_id === row.chantier_id && !item.deleted_at && !item.file_deleted_at && !item.replaced_by_plan_id &&
+      item.is_latest_revision !== false);
+    if (!plan) throw Error('Cette opération nécessite un plan actif du même chantier.');
+    return {organization_id:org, chantier_id:plan.chantier_id, plan:plan.id};
+  }
+
+  function unsupportedReserveWrite(row?: any) {
+    if (!planStatusEnabled(profile?.organization_id) && !planStatusEnabled(row?.organization_id)) return false;
+    setError('Cette action sur les réserves n’est pas encore disponible pour le chantier pilote.');
+    return true;
+  }
+
   async function patchReserveWeb(reserve: any, patch: Record<string, any>, expected: Record<string, any> = {}) {
     if (!reserve?.id) return false;
+    if (unsupportedReserveWrite(reserve)) return false;
     setSaving(true);
     setError('');
     let query = supabaseBrowser
@@ -3899,6 +3923,12 @@ function BuildTrackWebWorkspace() {
 
     const currentStatus = String(reserve.status ?? 'open');
     if (status === currentStatus) return;
+    const delegatedStatus = planStatusEnabled(profile?.organization_id) || planStatusEnabled(reserve.organization_id);
+    if (delegatedStatus && (!outboxOwner || !profile || supportOrg || profile.role === 'super_admin' ||
+        !canEdit(profile) || reserve.organization_id !== profile.organization_id || statusOwner.current !== actionOwner)) {
+      setError('Ce compte ne peut pas modifier le statut de cette réserve.');
+      return;
+    }
     if (!canEdit(profile)) {
       const allowedForSubcontractor =
         (status === 'in_progress' && currentStatus === 'open') ||
@@ -3923,8 +3953,8 @@ function BuildTrackWebWorkspace() {
       setSaving(true);
       setError('');
       try {
-        // Persist before sending so a response lost after commit reuses the same operation ID.
-        await outbox.enqueue('reserve_status', payload);
+        if (delegatedStatus) await queueWebPlanWrite(outboxOwner,'reserve_status',{...payload,...planReserveScope(reserve)});
+        else await outbox.enqueue('reserve_status', payload);
         if (navigator.onLine) await outbox.flush();
         else setNotice('Changement de statut enregistré dans la file hors connexion.');
       } catch (cause) {
@@ -3951,6 +3981,7 @@ function BuildTrackWebWorkspace() {
 
   async function changeReserveBatchWeb(ids: string[], change: ReserveBatchChange) {
     if (!canEdit(profile) || !profile?.organization_id || !outboxOwner) throw new Error('Modification non autorisée.');
+    if (planStatusEnabled(profile.organization_id)) throw Error('Modifiez les réserves du chantier pilote une par une.');
     const organization = profile.organization_id;
     if (change.field === 'deadline' && (!/^\d{4}-\d{2}-\d{2}$/.test(change.value) || fieldDateInput(change.value) !== change.value)) {
       throw new Error('Renseignez une échéance valide.');
@@ -3981,6 +4012,7 @@ function BuildTrackWebWorkspace() {
 
   async function duplicateReserveWeb(source: any) {
     if (saving || !source?.id || !canCreate(profile) || source.organization_id !== profile?.organization_id) return;
+    if (unsupportedReserveWrite(source)) return;
     setSaving(true);
     setError('');
     try {
@@ -4001,6 +4033,8 @@ function BuildTrackWebWorkspace() {
     const organization = profile?.organization_id;
     setError('');
     try {
+      if (planStatusEnabled(organization) || planStatusEnabled(reserve?.organization_id))
+        throw Error('Les demandes de levée ne sont pas encore disponibles pour le chantier pilote.');
       if (!reserve?.id || !organization || !canUseReserveTunnel(profile)) throw new Error('Demande de levée non autorisée.');
       if (!['open', 'in_progress', 'waiting'].includes(String(reserve.status ?? 'open'))) {
         throw new Error('Cette réserve ne peut pas être envoyée en demande de levée depuis son statut actuel.');
@@ -4031,6 +4065,7 @@ function BuildTrackWebWorkspace() {
   ) {
     const organization = profile?.organization_id;
     if (!organization || !reserve?.id || reserve.organization_id !== organization) return false;
+    if (unsupportedReserveWrite(reserve)) return false;
     if (outbox.rows.some(item => item.kind === 'reserve_workflow' && !item.error &&
       item.payload.reserveId === reserve.id && item.payload.action === action &&
       (action !== 'sign_lift' || (item.payload.fields as Record<string, unknown> | undefined)?.company === fields.company))) return false;
@@ -4101,7 +4136,14 @@ function BuildTrackWebWorkspace() {
     };
     setError('');
     try {
-      await outbox.enqueue('reserve_pin', { id: crypto.randomUUID(), rowId: reserve.id, organization_id: org, patch });
+      if (planStatusEnabled(org) || planStatusEnabled(reserve.organization_id)) {
+        if (!canEdit(profile) || plan.id !== reserve.plan_id)
+          throw Error('Seul le déplacement d’une épingle sur son plan actuel est disponible.');
+        await queueWebPlanWrite(outboxOwner,'reserve_edit',{
+          ...planReserveScope(reserve),id:crypto.randomUUID(),reserveId:reserve.id,
+          baseVersion:reserve.version,patch:{plan_x:storedX,plan_y:storedY},
+        });
+      } else await outbox.enqueue('reserve_pin', { id: crypto.randomUUID(), rowId: reserve.id, organization_id: org, patch });
       if (navigator.onLine) void outbox.flush();
       else setNotice('Épingle conservée sur ce navigateur.');
       return true;
@@ -4151,7 +4193,12 @@ function BuildTrackWebWorkspace() {
     const delta = planAnnotationDelta(previous, annotations);
     if (!delta.added.length && !delta.removed.length) return true;
     try {
-      await outbox.enqueue('plan_annotation', {
+      if (planStatusEnabled(profile.organization_id) || planStatusEnabled(plan.organization_id)) {
+        const {organization_id,chantier_id} = planReserveScope({...plan,plan_id:plan.id});
+        await queueWebPlanWrite(outboxOwner,'plan_annotation',{
+          id:crypto.randomUUID(),organization_id,chantier_id,planId:plan.id,sourceRef:plan.uri,delta,
+        });
+      } else await outbox.enqueue('plan_annotation', {
         id: crypto.randomUUID(), planId: plan.id, organization_id: profile.organization_id, delta,
       });
       if (navigator.onLine) void outbox.flush();
@@ -4179,6 +4226,7 @@ function BuildTrackWebWorkspace() {
   }
 
   async function toggleArchive(reserve: any) {
+    if (unsupportedReserveWrite(reserve)) return;
     await enqueueTerrainChange(reserve.id, {
       action: 'reserve_archive', archived: !reserve.archived_at, at: nowISO(), actor: userLabel(profile, authUser),
     });
@@ -4186,18 +4234,36 @@ function BuildTrackWebWorkspace() {
 
   async function deleteReserveWeb(reserve: any) {
     if (!canDelete(profile) || !reserve?.id || reserve.deleted_at) return;
+    if (planStatusEnabled(profile?.organization_id) || planStatusEnabled(reserve.organization_id)) {
+      if (saving || !window.confirm(`Mettre la réserve ${reserve.id} en corbeille ? La restauration n’est pas encore disponible sur ce chantier.`)) return;
+      setSaving(true);
+      setError('');
+      try {
+        await queueWebPlanWrite(outboxOwner,'reserve_delete',{
+          ...planReserveScope(reserve),id:crypto.randomUUID(),reserveId:reserve.id,
+          baseVersion:reserve.version,deletedAt:new Date().toISOString(),
+        });
+        if (navigator.onLine) await outbox.flush();
+        else setNotice('Mise en corbeille enregistrée dans la file hors connexion.');
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : 'Impossible de conserver cette suppression.');
+      } finally { setSaving(false); }
+      return;
+    }
     if (!window.confirm(`Mettre la réserve ${reserve.id} en corbeille ? Elle sera masquée mais récupérable depuis Supabase.`)) return;
     await enqueueReserveWorkflow(reserve, 'trash');
   }
 
   async function restoreReserveWeb(reserve: any) {
     if (!canEdit(profile) || !reserve?.id || !reserve.deleted_at) return;
+    if (unsupportedReserveWrite(reserve)) return;
     if (!window.confirm(`Restaurer la réserve ${reserve.id} dans la liste active ?`)) return;
     await enqueueReserveWorkflow(reserve, 'restore', { deletedAt: reserve.deleted_at });
   }
 
   async function permanentlyDeleteReserveWeb(reserve: any) {
     if (!canPermanentlyDeleteReserve(profile) || !reserve?.id) return;
+    if (unsupportedReserveWrite(reserve)) return;
     const confirmed = window.confirm(
       `Supprimer définitivement la réserve ${reserve.id} ?\n\nCette action est irréversible. La réserve disparaîtra de la corbeille et ne pourra plus être restaurée.`,
     );
@@ -4229,6 +4295,7 @@ function BuildTrackWebWorkspace() {
   }
 
   async function saveReserveComment(reserve: any, action: 'add' | 'edit' | 'delete', content?: string, target?: Comment) {
+    if (unsupportedReserveWrite(reserve)) return false;
     const org = profile?.organization_id;
     if (!reserve?.id || !org || !authUser?.id || !(canCreate(profile) || canUseReserveTunnel(profile))) return false;
     const text = content?.trim() ?? '';
@@ -4254,6 +4321,7 @@ function BuildTrackWebWorkspace() {
 
   async function fillMissingReserveDescriptions(targets: any[]) {
     if (!isAdmin(profile)) return;
+    if (unsupportedReserveWrite()) return;
     const missing = targets.filter(reserve => reserve.title?.trim() && isReserveDescriptionMissing(reserve.description));
     if (!missing.length) {
       setError('Aucune réserve sans description dans cette sélection.');
@@ -4287,6 +4355,7 @@ function BuildTrackWebWorkspace() {
 
   async function translateReserveTexts(targets: any[], language: TextLang) {
     if (!isAdmin(profile)) return;
+    if (unsupportedReserveWrite()) return;
     const candidates = targets.filter(reserve => reserve.title?.trim() || reserve.description?.trim());
     const langLabel = translateWebStaticText(TEXT_LANG_OPTIONS.find(option => option.value === language)?.label ?? language.toUpperCase(), webLang);
     if (!candidates.length) {
@@ -4390,6 +4459,7 @@ function BuildTrackWebWorkspace() {
   }
 
   async function loadReserveEditSource(operation: WebQueuedOperation) {
+    if (planStatusEnabled(profile?.organization_id)) return null;
     const id = String(operation.payload.reserveId);
     const organizationId = String(operation.payload.organization_id);
     const [reserve, photos] = await Promise.all([
@@ -4664,6 +4734,23 @@ function BuildTrackWebWorkspace() {
           throw new Error('Synchronisez et rouvrez la fiche avant de modifier cette réserve.');
         }
         const patch = reserveEditPatch(editBase.draft, reserveDraft, basePayload);
+        if (planStatusEnabled(profile.organization_id) || planStatusEnabled(editBase.row.organization_id)) {
+          if (editBase.recovered) throw Error('Vérifiez cet ancien brouillon avant toute nouvelle modification.');
+          if (editBase.draft.status !== reserveDraft.status)
+            throw Error('Conservez le statut dans ce formulaire et changez-le séparément depuis la réserve.');
+          if (reserveGalleryChanged(editBase.draft.photos,reserveDraft.photos))
+            throw Error('Les modifications de photos ne sont pas encore disponibles pour ce plan.');
+          if (('plan_x' in patch || 'plan_y' in patch) && !canMovePins(profile))
+            throw Error('Votre compte ne permet pas de déplacer une épingle.');
+          await queueWebPlanWrite(outboxOwner,'reserve_edit',{
+            ...planReserveScope(editBase.row),id:crypto.randomUUID(),reserveId:editingReserveId,
+            baseVersion:editBase.row.version,patch:{...patch,history:[makeHistory('Modifiée depuis le web',author)]},
+          });
+          closeReserveModal();
+          setNotice('Modification conservée dans la file de synchronisation.');
+          if (navigator.onLine) await outbox.flush();
+          return;
+        }
         const history = [makeHistory('Modifiée depuis le web', author)];
         if (patch.companies) {
           history.push(
@@ -4725,6 +4812,22 @@ function BuildTrackWebWorkspace() {
         photos: null,
         photo_annotations: null,
       };
+      if (planStatusEnabled(profile.organization_id)) {
+        // Keep this outside the legacy network-failure handler. A lost
+        // confirmation can never be copied into create_reserve_with_photos.
+        try {
+          await queueWebPlanWrite(outboxOwner,'create_reserve',{
+            ...planReserveScope(insertPayload),id:crypto.randomUUID(),reserveId:id,
+            fields:planCreateFields(insertPayload,reserveDraft.photos.length),
+          });
+          closeReserveModal();
+          setNotice('Création de réserve conservée dans la file de synchronisation.');
+          if (navigator.onLine) await outbox.flush();
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : 'Impossible de conserver cette création.');
+        } finally { setSaving(false); }
+        return;
+      }
       let prepared: Awaited<ReturnType<typeof buildReservePhotoPatch>> | undefined;
       try {
         if (!navigator.onLine) {
@@ -6175,6 +6278,7 @@ function BuildTrackWebWorkspace() {
 
   async function enqueueVisitReserves(visitId: string, reserveIds: string[], action: 'link' | 'unlink') {
     if (!profile?.organization_id) return false;
+    if (unsupportedReserveWrite()) return false;
     try {
       await outbox.enqueue('visit_reserves', {
         id: crypto.randomUUID(), organization_id: profile.organization_id, visitId, reserveIds, action,
@@ -6225,6 +6329,41 @@ function BuildTrackWebWorkspace() {
   }
 
   async function executeWebOperation(operation: WebQueuedOperation, stillOwned: () => boolean) {
+    if (operation.planStatus) {
+      const current = () => stillOwned() && operation.owner === outboxOwner &&
+        statusOwner.current === actionOwner && authUserIdRef.current === authUser?.id;
+      const active = !!profile && !supportOrg && profile.role !== 'super_admin' && visibleLists.delegates(profile);
+      const outcome = await sendWebPlanStatus(operation, {
+        owner: outboxOwner, org: profile?.organization_id ?? '', current,
+        canEdit: active && canEdit(profile), canMovePins: active && canMovePins(profile),
+        canEditOwn: active && resolveWebPermissions(profile).canEditOwn,
+        canCreate: active && canCreate(profile), canDelete: active && canDelete(profile),
+        async getSession() {
+          const { data, error } = await supabaseBrowser.auth.getSession();
+          return error ? null : data.session;
+        },
+      });
+      if (!current()) return;
+      if (outcome === 'published' || outcome === 'pending') {
+        const message = operation.kind === 'plan_annotation' ? 'Annotations enregistrées.' :
+          operation.kind === 'plan_progress' ? 'Avancement enregistré.' :
+          operation.kind === 'reserve_delete' ? 'Réserve mise en corbeille.' :
+          operation.kind === 'create_reserve' ? 'Réserve créée.' :
+          operation.kind === 'reserve_edit' ? 'Modification enregistrée.' : 'Statut enregistré.';
+        setNotice(message + (outcome === 'pending' ? ' La mise à jour du plan est en attente.' : ''));
+        if (operation.kind === 'reserve_delete') setSelectedReserveId(id => id === operation.payload.reserveId ? null : id);
+        if (outcome === 'published' && authUser && visibleLists.delegates(profile)) {
+          await loadEverything(authUser,{ background:true });
+        }
+      } else if (outcome === 'unavailable') {
+        setError('Envoi suspendu. Vérifiez le compte et la disponibilité du service des plans.');
+      }
+      return;
+    }
+    if (planStatusEnabled(profile?.organization_id) && (touchesPlanReserve(operation) ||
+        operation.kind === 'plan_annotation' || operation.kind === 'plan_progress')) {
+      throw new Error('Vérifiez cette ancienne opération avant toute reprise sur le plan.');
+    }
     const assertOwner = async () => {
       const { data: current } = await supabaseBrowser.auth.getSession();
       if (!stillOwned() || !current.session || current.session.user.id !== authUser?.id || operation.owner !== outboxOwner) {
@@ -6984,8 +7123,13 @@ function BuildTrackWebWorkspace() {
     [data.reserves, outbox.rows]);
   const projectedPhotos = useMemo(() => projectFieldRows(data.photos, 'photos', outbox.rows),
     [data.photos, outbox.rows]);
-  const projectedSitePlans = useMemo(() => projectPlanAnnotations(data.sitePlans, outbox.rows),
-    [data.sitePlans, outbox.rows]);
+  const projectedSitePlans = useMemo(() => {
+    // Keep confirmed drawings visible while a D1 command is unresolved,
+    // even if this tab reopened after the pilot was switched off.
+    if (planStatusEnabled(profile?.organization_id) ||
+        outbox.rows.some(row => row.planStatus && row.kind === 'plan_annotation')) return data.sitePlans;
+    return projectPlanAnnotations(data.sitePlans, outbox.rows);
+  }, [data.sitePlans, outbox.rows, profile?.organization_id]);
   const fieldData = useMemo(() => ({
     chantiers: projectFieldRows(data.chantiers, 'chantiers', outbox.rows),
     messages: projectMessageReactions(projectFieldRows(data.messages, 'messages', outbox.rows) as MessageRecord[], outbox.rows, profile && authUser ? userLabel(profile, authUser) : ''),
@@ -7620,7 +7764,10 @@ function BuildTrackWebWorkspace() {
           {outbox.storageError ? <p role="alert">{outbox.storageError}</p> : null}
           {outbox.rows.length ? <><strong>{outbox.rows.length} opération(s) conservée(s) sur ce navigateur</strong>
             <ul>{outbox.rows.map(operation => <li key={operation.key}>
-              {operation.kind === 'create_chantier' ? 'Création de chantier' :
+              {operation.planStatus && operation.payload.reserveId != null && operation.kind !== 'reserve_status'
+                ? (operation.kind === 'create_reserve' ? 'Création' : operation.kind === 'reserve_delete' ? 'Mise en corbeille' : 'Modification') +
+                  ' · ' + String(operation.payload.reserveId)
+                : operation.kind === 'create_chantier' ? 'Création de chantier' :
                 operation.kind === 'reserve_workflow' ? 'Action sur la réserve · ' + String(operation.payload.reserveId) :
                 operation.kind === 'terrain_action' ? terrainActionLabels[(operation.payload.change as WebTerrainChange).action] :
                 operation.kind === 'reserve_pin' ? 'Épingle · ' + String(operation.payload.rowId) :
@@ -7645,7 +7792,7 @@ function BuildTrackWebWorkspace() {
                 </button>
               </div>}
             </li>)}</ul>
-            {outbox.rows.some(operation => !isReserveEditConflict(operation)) && (
+            {outbox.rows.some(operation => !isReserveEditConflict(operation) && (!operation.planStatus || operation.planStatus === 'queued')) && (
               <button type="button" disabled={outbox.syncing} onClick={() => void outbox.flush(true)}>{outbox.syncing ? 'Synchronisation…' : 'Réessayer les envois'}</button>
             )}
           </> : null}
@@ -7825,11 +7972,16 @@ function BuildTrackWebWorkspace() {
                 progressContext={profile?.organization_id && outboxOwner ? {
                   owner: outboxOwner, userId: authUser?.id ?? '', organizationId: profile.organization_id,
                   companyId: profile.company_id, lots: data.lots,people:data.profiles.filter(p=>!p.membership_status||p.membership_status==='active').map(p=>({id:p.id,name:p.name||p.id,company_id:p.company_id})),
-                  permissions: { edit: canCreate(profile) && canEdit(profile), editOwn: resolveWebPermissions(profile).canEditOwn, delete: canDelete(profile), export: canExport(profile) },
+                  permissions: { edit: canCreate(profile) && canEdit(profile), editOwn: resolveWebPermissions(profile).canEditOwn, delete: canDelete(profile), export: !planStatusEnabled(profile.organization_id) && canExport(profile) },
                   pendingCount: outbox.rows.filter(row => row.kind === 'plan_progress' && row.payload.planId === selectedPlan?.id && row.payload.sourceRef === selectedPlan?.uri).length,
                   syncError: outbox.rows.some(row => row.kind === 'plan_progress' && row.payload.planId === selectedPlan?.id && row.payload.sourceRef === selectedPlan?.uri && row.error),
                   enqueue: async (operation: ProgressOperation) => {
-                    await outbox.enqueue('plan_progress', operation as unknown as Record<string, unknown>);
+                    if (planStatusEnabled(profile.organization_id) || planStatusEnabled(selectedPlan?.organization_id)) {
+                      if (!selectedPlan || operation.planId !== selectedPlan.id || operation.sourceRef !== selectedPlan.uri)
+                        throw Error('Le plan a changé. Rechargez le suivi.');
+                      const {organization_id,chantier_id} = planReserveScope({...selectedPlan,plan_id:selectedPlan.id});
+                      await queueWebPlanWrite(outboxOwner,'plan_progress',{...operation,organization_id,chantier_id});
+                    } else await outbox.enqueue('plan_progress', operation as unknown as Record<string, unknown>);
                     void outbox.flush();
                   },
                 } : null}

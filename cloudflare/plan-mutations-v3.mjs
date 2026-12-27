@@ -29,12 +29,28 @@ function fieldsOf(x,keys) {
   check(record(x) && Object.keys(x).every(k=>keys.includes(k) && x[k]!==undefined));
   return {...x};
 }
-function content(input,create) {
+function historyEntry(input) {
+  const h=fieldsOf(input,['id','action','author','createdAt','oldValue','newValue']);
+  check(id(h.id) && id(h.author) && iso(h.createdAt) && id(h.action)
+    && [h.oldValue,h.newValue].every(x=>x==null || string(x,4096)));
+  return h;
+}
+function content(input,create,d1) {
   const values=fieldsOf(input,['title','description','priority','deadline','building','zone','level','plan_x','plan_y',
+    ...(d1?['history']:[]),
     ...(create?['created_at','kind','status','company','companies','responsable_nom']:[])]);
-  check(Object.keys(values).length>0);
+  check(Object.keys(values).some(key=>key!=='history'));
   for(const [key,value] of Object.entries(values)) {
-    if(key==='plan_x'||key==='plan_y') {
+    if(key==='history') {
+      // Form history is one new entry, never a client snapshot of the log.
+      // Quick creation on a sheet may have an explicitly empty history.
+      check(Array.isArray(value)&&(value.length===1||(create&&value.length===0)));
+      if(value.length) {
+        const h=historyEntry(value[0]);
+        check(!/[\s\x00-\x1f\x7f]/.test(h.id)&&!/[\x00-\x1f\x7f]/.test(h.action));
+        values.history=[h];
+      }
+    } else if(key==='plan_x'||key==='plan_y') {
       check(value===null || (Number.isFinite(value) && value>=0 && value<=100 &&
         /^[0-9]{1,3}(?:[.][0-9]{1,20})?$/.test(String(value))));
     } else if(key==='companies') {
@@ -63,16 +79,19 @@ function statusEvent(input,reserve) {
     check((event.closed_at==null || date(event.closed_at) || iso(event.closed_at))
       && (event.closed_by==null || id(event.closed_by)));
   } else check(event.closed_at==null && event.closed_by==null);
-  if(event.history_entry!=null) {
-    const h=fieldsOf(event.history_entry,['id','action','author','createdAt','oldValue','newValue']);
-    check(id(h.id) && id(h.author) && iso(h.createdAt) && id(h.action)
-      && [h.oldValue,h.newValue].every(x=>x==null || string(x,4096)));
-    event.history_entry=h;
-  }
+  if(event.history_entry!=null) event.history_entry=historyEntry(event.history_entry);
   return ordered(event);
 }
 
 export function mutationRequest(kind,input) {
+  return requestFor(kind,input,false);
+}
+// Selected only by the D1 path. Legacy SQL creation hardcodes an empty
+// history and must continue to reject a history supplied in form data.
+export function d1MutationRequest(kind,input) {
+  return requestFor(kind,input,true);
+}
+function requestFor(kind,input,d1) {
   const common=['org','site','reserve','operation','requestHash'];
   const keys={edit:['baseVersion','patch'],create:['plan','fields'],status:['event'],delete:['baseVersion','deletedAt']};
   const data=fieldsOf(input,[...common,...keys[kind]]);
@@ -86,7 +105,7 @@ export function mutationRequest(kind,input) {
   } else if(kind==='create') {
     check(id(plan));
     result.plan=plan;
-    result.fields=content(data.fields,true);
+    result.fields=content(data.fields,true,d1);
     body={fn:'plan_v3_create',org,site,plan,reserve,fields:result.fields};
   } else {
     check(version(baseVersion));
@@ -99,7 +118,7 @@ export function mutationRequest(kind,input) {
       result.requestHash=data.requestHash;
       return Object.freeze(result);
     }
-    result.patch=content(data.patch,false);
+    result.patch=content(data.patch,false,d1);
     body={fn:'apply_reserve_patch',reserve_id:reserve,base_version:baseVersion,patch:result.patch};
   }
   result.requestHash=digest(body);
@@ -116,6 +135,8 @@ export function bindSubject(change,subject) {
     check((event.actor_id==null || event.actor_id===actor) &&
       [event.actor_name,event.history_entry?.author,event.closed_by].every(x=>x==null || x===actorName),'FORBIDDEN');
   }
+  const entry=kind==='create'?change.fields?.history?.[0]:kind==='edit'?change.patch?.history?.[0]:null;
+  if(entry) check(entry.author===actorName,'FORBIDDEN');
   if(kind==='delete') {
     // The verified actor ID stays stable even across a rename or a retry.
     const patch=Object.freeze({deleted_at:change.deletedAt,deleted_by:actor});

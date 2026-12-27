@@ -20,6 +20,14 @@ export function listKind(url:string,method:string,base?:string, nativeV2 = false
   if (secondary.has(path) || (nativeV2 && additional.has(path))) return 'other';
 }
 
+// A relay can bind requests to an opaque, non-JWT credential. This is a
+// scheduling decision only. It never authenticates, refreshes or replaces
+// a token. Keep list concurrency bounded even when claims cannot be decoded.
+export function queueOpaqueList(header:string | null, publicKey?:string) {
+  return !!publicKey && !!header && /^Bearer [A-Za-z0-9_~-]{32,512}$/.test(header) &&
+    header !== 'Bearer ' + publicKey;
+}
+
 export function createListPool(reader = pendingPlanRead, single = false) {
   type Job = { start:()=>void; cancel:()=>void };
   let busy = 0;

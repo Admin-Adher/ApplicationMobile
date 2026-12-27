@@ -1,6 +1,6 @@
 import { wakeHeartbeat } from './wakeHeartbeat';
 import { nativeSyncV2 } from './nativeSyncV2';
-import { createListPool, listKind, queuedListGets } from './mobileListReads';
+import { createListPool, listKind, queuedListGets, queueOpaqueList } from './mobileListReads';
 import { createClient } from '@supabase/supabase-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform, AppState } from 'react-native';
@@ -284,7 +284,13 @@ function fetchWithTimeout(input: any, init?: any): Promise<Response> {
   if (!kind) return dispatch();
   const requestHeaders = new Headers(init?.headers ?? input?.headers ?? {});
   const header = requestHeaders.get('authorization');
-  if (!header || header === 'Bearer ' + SUPABASE_KEY || !jwtAuthClaims(header.replace(/^Bearer\s+/i,''))) return dispatch();
+  if (!header || header === 'Bearer ' + SUPABASE_KEY) return dispatch();
+  if (!jwtAuthClaims(header.replace(/^Bearer\s+/i,''))) {
+    // Opaque credentials do not enter the JWT coalescer or authorize a
+    // stored-session substitution. Preserve the request's original headers.
+    return nativeSyncV2 && queueOpaqueList(header, SUPABASE_KEY)
+      ? scheduleList(kind,upstream,dispatch) : dispatch();
+  }
   if (nativeSyncV2 && method === 'GET' && !upstream && kind === 'other') {
     return joinQueuedGet(url, requestHeaders, task => scheduleList(kind, undefined, task), dispatch);
   }

@@ -1,4 +1,4 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 
 export type ServerAuthority = {
   userId: string;
@@ -58,6 +58,7 @@ function cancellableAuthFetch(signal: AbortSignal): typeof fetch {
     const sdkSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     return fetch(input, {
       ...init,
+      cache: 'no-store',
       signal: sdkSignal ? AbortSignal.any([signal, sdkSignal]) : signal,
     });
   };
@@ -79,27 +80,127 @@ export function bearerToken(request: Request): string | null {
   return auth.slice(7).trim() || null;
 }
 
+// Only the two V3 read endpoints use the service-created verifier this way.
+// Explicit clients, writes, legacy reads and other pilots keep their own call.
+// This table is local to one server instance and contains *pending* checks
+// only. A different token (including a refresh) always starts a fresh check.
+const pendingReads = new Map<string, ReadCheck>();
+const authDeadlineMs = 8_000; // leave time for the Worker within the mobile 15 s deadline
+const joinWindowMs = 500;
+const unavailable = () => new Error('Authentication service unavailable');
+type ReadResult = User | null | undefined; // revoked/invalid = null, unavailable = undefined
+type ReadCheck = {
+  started: number;
+  waiters: Set<(result: ReadResult) => void>;
+  finish: (result?: ReadResult) => void;
+};
+
+async function planReadKey(request: Request, token: string): Promise<string | undefined> {
+  if (request.method !== 'POST' || process.env.PLAN_READER_V3_MODE !== 'active' ||
+      process.env.PLAN_SYNC_V3_MODE !== 'active') return;
+  const { pathname, search, hash, origin } = new URL(request.url);
+  if (search || hash || (pathname !== '/api/copilot/file' && pathname !== '/api/plan-sync')) return;
+  const site = process.env.PLAN_READER_V3_SITE;
+  const org = process.env.PLAN_READER_V3_ORG;
+  if (!site || site === '*' || site.length > 255 || site.trim() !== site ||
+      !org || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(org)) return;
+  const bytes = new TextEncoder().encode(JSON.stringify([
+    origin, org, site, supabaseUrl(), process.env.SUPABASE_SERVICE_ROLE_KEY, token,
+  ]));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function checkedUser(client: SupabaseClient, token: string, reportUnavailable?: boolean, planRead = false) {
+  const { data, error } = await client.auth.getUser(token);
+  if (error && reportUnavailable &&
+      (!error.status || error.status === 408 || error.status === 429 || error.status >= 500)) {
+    throw unavailable();
+  }
+  // An incomplete successful response is not evidence that a session ended.
+  if (planRead && !error && !data?.user?.id) throw unavailable();
+  if (error || !data?.user?.id) return null;
+  return data.user;
+}
+
+function beginReadCheck(key: string | undefined, token: string): ReadCheck {
+  const controller = new AbortController();
+  const client = createServiceClient(controller.signal);
+  if (!client) throw unavailable();
+  let done = false;
+  const check: ReadCheck = {
+    started: Date.now(),
+    waiters: new Set(),
+    finish(result) {
+      if (done) return;
+      done = true;
+      if (Date.now() - check.started >= authDeadlineMs) result = undefined;
+      clearTimeout(timer);
+      if (key && pendingReads.get(key) === check) pendingReads.delete(key);
+      if (result === undefined) controller.abort();
+      // Remove the check before releasing any caller, including a retry
+      // scheduled from one of the waiting requests.
+      for (const receive of check.waiters) receive(result);
+      check.waiters.clear();
+    },
+  };
+  const timer = setTimeout(() => check.finish(), authDeadlineMs);
+  if (key) pendingReads.set(key, check);
+  void checkedUser(client, token, true, true).then(check.finish, () => check.finish());
+  return check;
+}
+
+function planReadUser(key: string, token: string, signal: AbortSignal): Promise<User | null> {
+  if (signal.aborted) throw unavailable();
+  const current = pendingReads.get(key);
+  const age = current && Date.now() - current.started;
+  const join = current && age !== undefined && age >= 0 && age <= joinWindowMs && current.waiters.size < 8;
+  // A slow prior lookup or full table cannot delay a new authentication.
+  // Run a separate, bounded lookup without replacing an earlier caller's check.
+  const check = join ? current : beginReadCheck(!current && pendingReads.size < 64 ? key : undefined, token);
+  return new Promise((resolve, reject) => {
+    function receive(result: ReadResult) {
+      signal.removeEventListener('abort', cancel);
+      check.waiters.delete(receive);
+      if (signal.aborted || result === undefined) reject(unavailable());
+      else resolve(result);
+    }
+    function cancel() {
+      receive(undefined);
+      if (!check.waiters.size) check.finish();
+    }
+    check.waiters.add(receive);
+    signal.addEventListener('abort', cancel, { once: true });
+    if (signal.aborted) cancel();
+  });
+}
+
 export async function verifiedBearer(
   request: Request,
   client?: SupabaseClient | null,
   options?: { reportUnavailable?: boolean; cancelAuthOnDisconnect?: boolean },
 ) {
+  const token = bearerToken(request);
+  if (client === undefined && token && options?.reportUnavailable && options.cancelAuthOnDisconnect) {
+    const key = await planReadKey(request, token);
+    if (key) {
+      const user = await planReadUser(key, token, request.signal);
+      if (request.signal.aborted) throw unavailable();
+      if (!user) return null;
+      // Share neither the service client nor mutable user data across requests.
+      const isolated = createServiceClient(request.signal);
+      if (!isolated) throw unavailable();
+      return { client: isolated, token, authUser: structuredClone(user) };
+    }
+  }
   if (client === undefined) {
     client = createServiceClient(options?.cancelAuthOnDisconnect ? request.signal : undefined);
   }
   if (!client && options?.reportUnavailable) throw new Error('Authentication service unavailable');
   if (!client) return null;
-  const token = bearerToken(request);
   if (!token) return null;
-
-  const { data: userData, error: userError } = await client.auth.getUser(token);
-  const authUser = userData?.user;
-  if (userError && options?.reportUnavailable &&
-      (!userError.status || userError.status === 408 || userError.status === 429 || userError.status >= 500)) {
-    throw new Error('Authentication service unavailable');
-  }
-  if (userError || !authUser?.id) return null;
-
+  const authUser = await checkedUser(client, token, options?.reportUnavailable);
+  if (!authUser) return null;
   return { client, token, authUser };
 }
 
