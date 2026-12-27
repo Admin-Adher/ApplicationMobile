@@ -306,3 +306,70 @@ test('both current permissions are required for comments, no combined edits or c
   assert.equal(writers(),before);
   assert.deepEqual(list('reserves')[0][2].comments,[]);
 });
+
+test('signed staff lift request and refusal each seal one status, reason, comment and receipt',async t=>{
+  const {ack,list,sql,open}=await setup(t);
+  await ack('create');
+  const row=()=>list('reserves')[0][2];
+  const byKey=(kind,ref)=>sql.prepare('SELECT revision,body FROM bt_journal_log WHERE kind=? AND ref=?').get(kind,ref);
+  for(const [action,fromStatus,target,reason,label,client] of [
+    ['request','open','verification','Contrôle à faire','Demande de levée','android'],
+    ['reject','verification','in_progress','Joint à reprendre','Levée refusée','ios'],
+  ]) {
+    const lift={action,plan,fromStatus,reason},prior=row();
+    const input=fresh({reserve:create.reserve,baseVersion:prior.version,patch:{lift}});
+    const extra=client==='ios'?{client,build:null}:{};
+    const ack1=await ack('edit',{input,extra});
+    assert.equal(ack1.refresh,'published');
+    assert.deepEqual(ack1.result,{status:'ok',reserve_id:create.reserve,version:prior.version+2});
+    const {operation}=input;
+    const event=byKey('events',operation),receipt=byKey('receipts',operation);
+    const e=JSON.parse(event.body),r=JSON.parse(receipt.body);
+    assert.deepEqual(r.receipt,ack1.result);
+    assert.equal(receipt.revision,event.revision);
+    assert.equal(sql.prepare("SELECT count(*) n FROM bt_journal_log WHERE kind='reserves' AND revision=?")
+      .get(event.revision).n,1);
+    assert.deepEqual([e.operation_id,e.actor_id,e.actor_name,e.from_status,e.to_status,e.reason,e.request_hash],
+      [operation,actor,'Reader',fromStatus,target,reason,r.requestHash]);
+    assert.deepEqual(row(),{...prior,version:prior.version+2,status:target,
+      comments:[...prior.comments,{id:operation,author:'Reader',authorId:actor,content:label+' — '+reason,createdAt:e.created_at}],
+      history:[...prior.history,e.history_entry]});
+    assert.equal(row().history.at(-1).actorId,actor);
+    assert.equal((await open()).visible.pins[0].status,target);
+    const committed=row();
+    assert.deepEqual(await ack('edit',{input,extra}),ack1);
+    assert.equal((await ack('edit',{input:{...input,patch:{lift:{...lift,reason:'Changed'}}}})).result.status,
+      'duplicate_operation_mismatch');
+    const stale=fresh(input),refused=await ack('edit',{input:stale});
+    assert.deepEqual(refused.result,{status:'version_conflict',reserve_id:create.reserve,current_version:committed.version});
+    assert.deepEqual(await ack('edit',{input:stale}),refused);
+    assert.equal(byKey('events',stale.operation),undefined);
+    assert.deepEqual(row(),committed);
+  }
+  assert.equal(sql.prepare("SELECT count(*) n FROM bt_journal_log WHERE kind='events'").get().n,2);
+});
+
+test('both staff permissions required before locking, mixed, unbound and forged lift fields rejected',async t=>{
+  const {ack,deny,flags,sql,list}=await setup(t);
+  await ack('create');
+  const lift={action:'request',plan,fromStatus:'open',reason:'Ok'};
+  const input=fresh({reserve:create.reserve,baseVersion:1,patch:{lift}});
+  const writers=()=>sql.prepare('SELECT count(*) n FROM bt_plan_writers').get().n;
+  const before=writers(),prior=list('reserves');
+  for(const key of ['canCreate','canEdit']) {
+    flags.role.permissions[key]=false;
+    await deny('edit',{input},503);
+    flags.role.permissions[key]=true;
+  }
+  for(const patch of [{lift,title:'change'},{lift,comment:{}},{lift,photos:[]},{lift,history:[]},
+    ...[{actor_id:actor},{created_at:at},{to_status:'closed'},{reason:' x '},{reason:'x'.repeat(500)},
+      {reason:''},{reason:'bad\0text'},{plan:null},{fromStatus:'closed'},{action:'reject'},{action:'approve'}]
+      .map(fields=>({lift:{...lift,...fields}}))]) await deny('edit',{input:{...input,patch}});
+  assert.equal(writers(),before);
+  for(const fields of [{plan:'wrong'},{fromStatus:'waiting'},{action:'reject',fromStatus:'verification'}]){
+    const result=await ack('edit',{input:fresh({...input,patch:{lift:{...lift,...fields}}})});
+    assert.equal(result.result.status,'conflict');
+  }
+  assert.deepEqual(list('reserves'),prior);
+  assert.equal(sql.prepare("SELECT count(*) n FROM bt_journal_log WHERE kind='events'").get().n,0);
+});

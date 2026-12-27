@@ -1,3 +1,4 @@
+import { legacyReserveNoticeAllowed } from '@/lib/plan-notice-legacy-v3';
 import { NextRequest, NextResponse } from 'next/server';
 import { sendEmail } from '@/lib/sender';
 import { reserveOverdueEmail, reserveOverdueEscalationEmail, APP_URL } from '@/lib/templates';
@@ -155,6 +156,7 @@ export async function GET(req: NextRequest) {
     if (rErr) throw rErr;
 
     const list = (reserves ?? []).filter((r: any) => {
+      if (!legacyReserveNoticeAllowed(r)) return false;
       const deadlineDate = parseDeadline(r.deadline);
       return deadlineDate !== null && deadlineDate.getTime() < todayMs;
     });

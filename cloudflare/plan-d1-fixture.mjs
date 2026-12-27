@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {createHash,randomUUID} from 'node:crypto';
 import {createPlanService} from './plan-service-v3.mjs';
 import {importD1Journals} from './plan-d1-writer-v3.mjs';
+import {seedPlanPhotos} from './plan-photo-import-v3.mjs';
 import {readProjection} from './plan-projection-v3.mjs';
 
 const org=randomUUID(),actor=randomUUID(),sessionId=randomUUID(),baseline=randomUUID(),asset=randomUUID();
@@ -89,7 +90,7 @@ async function fixture(t,beforeImport,options={}) {
   };}};
   const opts={db,cutoverPool,pool:{query:()=>assert.fail('Unexpected legacy RPC'),connect:async()=>conn},
     auth:{getUser:async s=>s===token?{data:{user:{id:actor}}}:{error:true}},
-    pilot:{...scope,enabled:true,syncLists:true,dataStore:'d1',issuer,baseline,admissions:[{actor,roleVersion:5,companyId:null}]},
+    pilot:{...scope,enabled:true,requirePhotoRegistry:true,syncLists:true,dataStore:'d1',issuer,baseline,admissions:[{actor,roleVersion:5,companyId:null}]},
     sessionsForSite:async()=>[{token}],
     readPreparedV2:async()=>flags.assets?{assetId:asset,planId:plan,version:1,page:1,part:{images:['ok'],analysis:{}}}:null,
     verifyExternalFence:async c=>({...c,validUntil:exp*1000,legacyRoutesFenced:flags.fenced,
@@ -102,7 +103,12 @@ async function fixture(t,beforeImport,options={}) {
   const list=k=>JSON.parse(sql.prepare("select rows_json from bt_sync_pages join bt_generations using(gen) where state='active' and kind=?").get(k)?.rows_json??'null');
   if(beforeImport)await beforeImport({opts,inventory,open,sql});
   await importD1Journals(opts,inventory);
-  await options.afterImport?.({opts,inventory,sql});
+  if(options.afterImport)await options.afterImport({opts,inventory,sql});
+  else {
+    install('photo');
+    await seedPlanPhotos({...opts,bucket:{head:async()=>assert.fail('unexpected image')}},
+      inventory.reserves.reserves,{assets:[],links:[],expected:{photos:0,assets:0,links:0}});
+  }
   assert.equal(await open(),null);
   const service=createPlanService(opts);
   await service.rebuild();

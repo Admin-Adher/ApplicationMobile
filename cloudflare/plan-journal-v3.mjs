@@ -163,9 +163,10 @@ async function apply(db,m,actorName) {
     if(used) return noWrite('conflict',reserve);
   }
   let latestEvent=null;
-  if(kind==='status') {
+  const lift=kind==='edit'&&Object.hasOwn(m.patch,'lift');
+  if(kind==='status'||lift) {
     const seen=await db.prepare("SELECT 1 AS used FROM bt_journal_log WHERE kind='events' AND ref=?")
-      .bind(m.event.id).first();
+      .bind(lift?m.operation:m.event.id).first();
     if(seen) return noWrite('duplicate_operation_mismatch',reserve);
     const latest=await db.prepare(latestSql).bind(org,site,reserve).first();
     if(latest) latestEvent=JSON.parse(latest.body);

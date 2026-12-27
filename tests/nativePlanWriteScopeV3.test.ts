@@ -257,3 +257,53 @@ it.each([true,false])('keeps the existing comment queue and legacy ownership out
   assert.equal(state.durable.mock.calls.length,0);
   assert.ok(state.cache.mock.calls.length>0);
 });
+
+it.each([true,false])('queues one text-only lift action with the original version after durable storage online=%s',async online=>{
+  state.online=online;
+  for (const action of ['requestLift','rejectLift'] as const) {
+    const request=action==='requestLift';
+    const row:Reserve={...saved,status:request?'waiting':'verification'};
+    state.rows.reserves=[row];
+    let release!:()=>void;
+    state.durable.mockReturnValueOnce(new Promise<void>(resolve=>{release=resolve;}));
+    const pending=useReserves().updateReserveFields(row,{action,reason:'Contrôle'});
+    assert.equal(state.alert.mock.calls.length,request?0:1);
+    release();
+    assert.equal(await pending,'queued');
+    const c=state.durable.mock.calls.at(-1)![0].planCommand;
+    assert.equal(c.kind,'edit');
+    assert.equal(c.baseVersion,3);
+    assert.deepEqual(c.patch,{lift:{action:request?'request':'reject',plan:row.planId,fromStatus:row.status,reason:'Contrôle'}});
+    assert.equal(c.reserve,row.id);
+    assert.equal(c.owner,state.user.id);
+    assert.equal(c.site,row.chantierId);
+    assert.equal(c.input,undefined);
+    assert.match(state.alert.mock.calls.at(-1)![0],/En attente/);
+  }
+  assert.equal(state.durable.mock.calls.length,2);
+  for (const fn of [state.sql,state.upload,state.cache,state.local]) assert.equal(fn.mock.calls.length,0);
+});
+
+it('does not rebase a stale lift or send it without rights and does not report failed storage as queued',async()=>{
+  const action={action:'requestLift' as const,reason:'À vérifier'};
+  for (const row of [{...saved,version:4},{...saved,status:'closed'},{...saved,archivedAt:'2026-01-03'},
+    {...saved,deletedAt:'2026-01-03'},{...saved,planId:'moved'}]) {
+    state.rows.reserves=[row];
+    assert.equal(await useReserves().updateReserveFields(saved,action),'draft');
+  }
+  state.rows.reserves=[saved];
+  for (const [canEdit,canCreate] of [[false,true],[true,false]]) {
+    state.permissions={canEdit,canCreate};
+    assert.equal(await useReserves().updateReserveFields(saved,action),'draft');
+  }
+  state.permissions={canEdit:true,canCreate:true};
+  state.user.role='sous_traitant';
+  assert.equal(await useReserves().updateReserveFields(saved,action),'draft');
+  state.user.role='conducteur';
+  assert.equal(await useReserves().updateReserveFields(saved,{...action,reason:'x'.repeat(500)}),'draft');
+  for(const [entry] of state.durable.mock.calls)assert.equal(entry.planCommand.kind,'draft');
+  state.durable.mockRejectedValueOnce(Error('storage'));
+  assert.equal(await useReserves().updateReserveFields(saved,action),undefined);
+  assert.match(state.alert.mock.calls.at(-1)![0],/non confirmé/);
+  for (const fn of [state.sql,state.upload,state.cache,state.local]) assert.equal(fn.mock.calls.length,0);
+});

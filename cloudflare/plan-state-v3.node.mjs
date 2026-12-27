@@ -275,3 +275,32 @@ test('D1 comments require one named delta, operation-bound addition and a stable
   assert.deepEqual(run(del,original).row.comments,[original.comments[0]]);
   assert.equal(original.comments[1].content,'Initial');
 });
+
+test('staff lift is D1-only and indivisible even with stale journal order or imported ID collisions',()=>{
+  const operation='12345678-2222-4333-8444-555555555555';
+  const lift={plan,action:'request',fromStatus:'open',reason:'Contrôle'};
+  const input={org,site,reserve,operation,baseVersion:1,patch:{lift}};
+  assert.throws(()=>mutationRequest('edit',input),/EDIT/);
+  const m=bindSubject(d1MutationRequest('edit',input),person);
+  const before=first();
+  for(const existing of [{archived_at:now},{plan_id:'moved'},{status:'verification'}])
+    rejected(reduceReserve(m,{...before,...existing},ctx),'conflict');
+  rejected(reduceReserve(m,{...before,deleted_at:now},ctx),'deleted');
+  for(const key of ['history','comments']){
+    rejected(reduceReserve(m,{...before,[key]:[{id:operation}]},ctx),'duplicate_operation_mismatch');
+    rejected(reduceReserve(m,{...before,[key]:{}},ctx),'invalid_payload');
+  }
+  for(const latestEvent of [{...latest,to_status:'closed'},{...latest,occurred_at:now.slice(0,-1)+'001Z'}])
+    rejected(reduceReserve(m,before,{...ctx,latestEvent}),'conflict');
+  for(const fromStatus of ['waiting','in_progress','open']) {
+    const req=d1MutationRequest('edit',{...input,patch:{lift:{...lift,fromStatus}}});
+    const row={...before,status:fromStatus,photos:[{id:'proof'}],comments:[{id:'past'}],history:[{id:'old'}]};
+    const next=reduceReserve(bindSubject(req,person),row,ctx);
+    assert.equal(next.event.from_status,fromStatus);
+    assert.equal(next.row.status,'verification');
+    assert.equal(next.row.comments.length,2);
+    assert.equal(next.row.history.length,2);
+    assert.deepEqual(next.row.photos,row.photos);
+    assert.equal(row.comments.length,1);
+  }
+});

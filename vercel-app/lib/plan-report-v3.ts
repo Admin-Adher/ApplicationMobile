@@ -10,7 +10,8 @@ type Selection = [string,number][];
 type Report = {type:Format;language:Language;site:string;selection:Selection};
 type Service = {
   reauthenticate:()=>Promise<ServerAuthority|null>;
-  photo:(request:Request)=>Promise<Response>;
+  photo:(request:Request,actor:string,generation:string)=>Promise<Response>;
+  thumbnail:(bytes:Buffer)=>Promise<Buffer>;
   render:(type:Format,payload:{language:Language;chantierName:string;reserves:Row[];reserve?:Row;
     companyFilter:string;generatedAt:string})=>Promise<Uint8Array>;
 };
@@ -32,7 +33,9 @@ export function protectedReport(org:string|null,payload:unknown) {
   if(row(payload)&&(Object.hasOwn(payload,'reportV3')||payload.type==='csv_reserves'))return true;
   if(!org)return false;
   return org===process.env.NEXT_PUBLIC_PLAN_SYNC_V3_ORG||org===process.env.NEXT_PUBLIC_PLAN_WRITES_V3_ORG||
-    (org===process.env.PLAN_READER_V3_ORG&&[process.env.PLAN_SYNC_V3_MODE,
+    org===process.env.NEXT_PUBLIC_PLAN_MEDIA_V3_ORG||org===process.env.NEXT_PUBLIC_PLAN_PHOTO_V3_ORG||
+    (org===process.env.PLAN_READER_V3_ORG&&[process.env.PLAN_SYNC_V3_MODE,process.env.PLAN_MEDIA_V3_MODE,
+      process.env.PLAN_PHOTO_V3_MODE,process.env.PLAN_WEB_MEDIA_V3_MODE,
       process.env.PLAN_WRITES_V3_MODE,process.env.PLAN_REPORT_V3_MODE,process.env.PLAN_REPORT_V3_NATIVE_MODE].includes('active'));
 }
 
@@ -61,7 +64,7 @@ function allowed(user:ServerAuthority|null,org:string):user is ServerAuthority {
 function display(r:Row) {
   const item:Row={};
   for(const key of ['id','title','building','zone','level','description','company','deadline','status','priority',
-    'created_at','closed_at','closed_by','plan_id','kind']) {
+    'created_at','closed_at','closed_by','plan_id','plan_name','plan_revision','kind']) {
     if(r[key]!=null&&typeof r[key]!=='string')throw Error('FIELD');
     item[key]=r[key];
   }
@@ -69,6 +72,8 @@ function display(r:Row) {
     (r.priority!=null&&!['low','medium','high','critical'].includes(String(r.priority))))throw Error('LABEL');
   if(r.plan_id!=null&&(!id(r.plan_id)||typeof r.plan_number!=='number'||!Number.isSafeInteger(r.plan_number)||
     r.plan_number<1))throw Error('NUMBER');
+  if(r.plan_id==null&&(r.plan_name!=null||r.plan_revision!=null||r.plan_number!=null))throw Error('PLAN');
+  item.version=r.version;
   item.plan_number=r.plan_id?r.plan_number:null;
   if(r.companies!=null&&(!Array.isArray(r.companies)||!r.companies.every(x=>typeof x==='string')))throw Error('COMPANY');
   item.companies=r.companies;
@@ -79,18 +84,53 @@ function display(r:Row) {
   return item;
 }
 
-async function individual(req:Request,site:string,r:Row,out:Row,service:Service,signal:AbortSignal) {
+function annotation(value:unknown) {
+  if(!row(value))throw Error('ANNOTATION');
+  const pct=(n:unknown)=>{
+    if(typeof n!=='number'||!Number.isFinite(n)||n<0||n>100)throw Error('POINT');
+    return n;
+  };
+  const tool=value.tool??'dot';
+  if(typeof tool!=='string'||!['dot','arrow','rect','text','measure','pen'].includes(tool)||
+     (value.points!=null&&!Array.isArray(value.points)))throw Error('TOOL');
+  const points=Array.isArray(value.points)?value.points.map(p=>{
+    if(!row(p))throw Error('POINT');
+    return {x:pct(p.x),y:pct(p.y)};
+  }):[];
+  const label=value.label||value.text||'';
+  if(typeof label!=='string'||(tool==='pen'&&!points.length))throw Error('ANNOTATION');
+  // Never send CSS paint servers, document URLs or raw attributes into SVG.
+  const color=typeof value.color==='string'&&/^#(?:[a-f0-9]{3}|[a-f0-9]{6}|[a-f0-9]{8})$/i.test(value.color)
+    ?value.color:'#EF4444';
+  return {tool,label,color,points,x:pct(value.x??points[0]?.x),y:pct(value.y??points[0]?.y)};
+}
+
+async function individual(req:Request,site:string,r:Row,out:Row,service:Service,signal:AbortSignal,
+  actor:string,generation:string) {
   if(r.history!=null&&!Array.isArray(r.history)||r.photos!=null&&!Array.isArray(r.photos))throw Error('FIELDS');
-  out.history=Array.isArray(r.history)?r.history.slice(-5).map(h=>{
-    if(!row(h))throw Error('ENTRY');
+  out.history=Array.isArray(r.history)?r.history.map(h=>{
+    if(!row(h)||!['createdAt','author','action'].every(k=>typeof h[k]==='string')||
+       ['oldValue','newValue'].some(k=>h[k]!=null&&typeof h[k]!=='string'))throw Error('ENTRY');
     return Object.fromEntries(['createdAt','author','oldValue','newValue','action']
       .filter(k=>typeof h[k]==='string').map(k=>[k,h[k]]));
   }):[];
-  const items=Array.isArray(r.photos)&&r.photos.length?r.photos:r.photo_uri?[{uri:r.photo_uri}]:[];
+  const items=Array.isArray(r.photos)?[...r.photos]:[];
+  // Older records may have a separate cover, or may repeat the first photo.
+  if(r.photo_uri&&!items.some(p=>p?.uri===r.photo_uri))items.unshift({uri:r.photo_uri});
+  // Refuse the entire sheet on overflow, omitted evidence or invalid metadata.
+  if(items.length>24)throw Error('COUNT');
+  const evidence=items.map(p=>{
+    if(!row(p)||typeof p.uri!=='string'||!p.uri||p.uri.length>4096||
+       (p.kind!=null&&p.kind!=='defect'&&p.kind!=='resolution'))throw Error('PHOTO');
+    const marks:unknown=p.annotations??(p.uri===r.photo_uri?r.photo_annotations:null);
+    if(marks!=null&&!Array.isArray(marks))throw Error('ANNOTATIONS');
+    return {uri:p.uri,kind:p.kind??'defect',annotations:Array.isArray(marks)?marks.map(annotation):[]};
+  });
   let deadline=Number.MAX_SAFE_INTEGER;
+  let budget=3145728;
   const photos=[];
-  for(const p of items.slice(0,3)){
-    if(!row(p)||typeof p.uri!=='string'||!p.uri||p.uri.length>4096)throw Error('PHOTO');
+  for(const p of evidence){
+    if(!live(deadline))throw Error('EXPIRED');
     signal.throwIfAborted();
     const h=new Headers({'Content-Type':'application/json'});
     for(const k of ['authorization','origin','sec-fetch-site','x-buildtrack-client','x-buildtrack-media-protocol',
@@ -99,7 +139,7 @@ async function individual(req:Request,site:string,r:Row,out:Row,service:Service,
       if(value)h.set(k,value);
     }
     const response=await service.photo(new Request(new URL('/api/plan-photo-v3',req.url),{
-      method:'POST',headers:h,signal,body:JSON.stringify({site,reserve:r.id,ref:p.uri})}));
+      method:'POST',headers:h,signal,body:JSON.stringify({site,reserve:r.id,ref:p.uri})}),actor,generation);
     const mime=response.headers.get('content-type');
     const until=Number(response.headers.get('x-bt-photo-until'));
     if(response.status!==200||response.redirected||!mime||!/^image\/(jpeg|png|webp)$/.test(mime)||!live(until)){
@@ -107,9 +147,13 @@ async function individual(req:Request,site:string,r:Row,out:Row,service:Service,
       throw Error('PHOTO');
     }
     const bytes=Buffer.from(await response.arrayBuffer());
-    if(!bytes.length||bytes.length>8388608)throw Error('PHOTO');
+    if(!bytes.length||bytes.length>4194304)throw Error('PHOTO');
+    signal.throwIfAborted();
+    const jpeg=await service.thumbnail(bytes);
+    if(!jpeg.length||jpeg.length>budget)throw Error('SIZE');
+    budget-=jpeg.length;
     deadline=Math.min(deadline,until);
-    photos.push({kind:p.kind==='resolution'?'resolution':'defect',uri:'data:'+mime+';base64,'+bytes.toString('base64')});
+    photos.push({...p,uri:'data:image/jpeg;base64,'+jpeg.toString('base64')});
   }
   out.photos=photos;
   return deadline;
@@ -144,7 +188,7 @@ export async function planReport(req:Request,user:ServerAuthority,payload:unknow
     const read=async(generation:string|null)=>{
       signal.throwIfAborted();
       const body=JSON.stringify({actor:user.userId,org,site,role:user.role,permissions:user.permissionsOverride,
-        generation,selection});
+        generation,selection,format:type});
       if(Buffer.byteLength(body)>270336)throw Error('SIZE');
       const time=String(Date.now()),nonce=randomBytes(16).toString('hex');
       const digest=createHash('sha256').update(body).digest('hex');
@@ -162,7 +206,7 @@ export async function planReport(req:Request,user:ServerAuthority,payload:unknow
         !checkPrivateMediaClient(req,{enabled:true,details:row(response.control.details)?response.control.details:undefined}).allowed||
         !row(response.data))return null;
       const data=response.data;
-      if(data.org!==org||data.site!==site||data.owner!==user.userId||!id(data.name)||!live(data.deadline)||
+      if(data.format!==type||data.org!==org||data.site!==site||data.owner!==user.userId||!id(data.name)||!live(data.deadline)||
         typeof data.generation!=='string'||!uuid.test(data.generation)||(generation&&generation!==data.generation)||
         !Array.isArray(data.rows)||data.rows.length!==(generation?0:selection.length))return null;
       const rows:Row[]=[];
@@ -177,7 +221,7 @@ export async function planReport(req:Request,user:ServerAuthority,payload:unknow
     if(!first)return reject(403);
     const reserves=first.rows.map(display);
     const one=type==='individual_reserve';
-    const deadline=one?Math.min(first.deadline,await individual(req,site,first.rows[0],reserves[0],service,signal)):first.deadline;
+    const deadline=one?Math.min(first.deadline,await individual(req,site,first.rows[0],reserves[0],service,signal,user.userId,first.generation)):first.deadline;
     if(!live(deadline))return reject(403);
     signal.throwIfAborted();
     const result=await service.render(type,{language,chantierName:first.name,reserves,

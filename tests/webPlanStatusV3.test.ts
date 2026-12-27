@@ -613,3 +613,72 @@ it('retains the historical comment queue outside the pilot and never upgrades it
   assert.equal(holdLegacyPlanWrite(org,{key:'old',owner,kind:'reserve_comment',payload:scope,createdAt:1}),true);
   assert.deepEqual(await listWorkspaceOperations(owner),[]);
 });
+
+const liftSource = transpileModule(source.slice(source.indexOf('  async function queueStaffLift('),
+  source.indexOf('  async function enqueueReserveWorkflow(')) +
+  source.slice(source.indexOf('  async function rejectReserveVerificationWeb('),source.indexOf('  async function moveReservePinWeb(')),
+  {compilerOptions:{target:ScriptTarget.ES2022}}).outputText;
+function liftScreen(row:Record<string,unknown>,overrides:Record<string,unknown>={}) {
+  const legacy=vi.fn(),error=vi.fn(),status=vi.fn();
+  const handlers=runInNewContext(liftSource+'\n({requestReserveLiftWeb,rejectReserveVerificationWeb})',{
+    profile:{role:'conducteur',organization_id:org},authUser:{id:'alice'},authUserIdRef:{current:'alice'},
+    actionOwner:'test',statusOwner:{current:'test'},webPlanWriteScope,queueWebPlanWrite,canWritePlanComment,
+    planCommentMatches,planReserveScope:()=>({organization_id:org,chantier_id:'site',plan:'sheet'}),
+    workspaceSnapshotRef:{current:{data:{reserves:[row]}}},outboxOwner:owner,outbox:{changeReserveEdit:legacy},
+    crypto:{randomUUID:()=>operation},canCreate:()=>true,canEdit:()=>true,canUseReserveTunnel:()=>true,
+    navigator:{onLine:false},setNotice:vi.fn(),setError:error,askTextDialog:async()=> '  Motif  ',
+    enqueueReserveWorkflow:legacy,updateReserveStatus:status,...overrides,
+  });
+  return {legacy,error,status,...handlers};
+}
+
+it.each(['request','reject'])('posts one staff lift %s through the existing claimed D1 edit lane',async action=>{
+  const fromStatus=action==='request'?'waiting':'verification';
+  const row={...confirmed,status:fromStatus};
+  const screen=liftScreen(row);
+  if(action==='request')await screen.requestReserveLiftWeb(row,{comment:'  Motif  ',file:null});
+  else await screen.rejectReserveVerificationWeb(row);
+  const [op]=await listWorkspaceOperations(owner);
+  const patch={lift:{action,fromStatus,plan:'sheet',reason:'Motif'}};
+  assert.deepEqual(op.payload,{...scope,baseVersion:3,patch});
+  assert.equal(touchesReserveStatus(op),true);
+  assert.equal(screen.legacy.mock.calls.length,0);
+  assert.equal(screen.status.mock.calls.length,0);
+  const send=vi.fn(async (url:string,options:RequestInit)=>{
+    assert.equal(url,'/api/plan-command/edit');
+    assert.equal(db.committed().get(op.key)?.planStatus,'uncertain');
+    assert.deepEqual(JSON.parse(String(options.body)),{reserve:'r',operation,baseVersion:3,patch});
+    return Response.json({...ack,result:{...ack.result,version:5}});
+  });
+  vi.stubGlobal('fetch',send);
+  const current={...commentAccess,commentReserve:()=>row};
+  assert.equal(await sendWebPlanStatus(op,current),'published');
+  assert.equal(await sendWebPlanStatus(op,current),'held');
+  assert.equal(send.mock.calls.length,1);
+});
+
+it('does not silently drop a photo or split a failed versioned lift into two writes',async()=>{
+  const row={...confirmed,status:'open'};
+  const screen=liftScreen(row);
+  await assert.rejects(screen.requestReserveLiftWeb(row,{comment:'Test',file:{}}));
+  await assert.rejects(screen.requestReserveLiftWeb({...row,version:1},{comment:'Test',file:null}));
+  await assert.rejects(screen.requestReserveLiftWeb(row,{comment:'x'.repeat(500),file:null}));
+  assert.deepEqual(await listWorkspaceOperations(owner),[]);
+  assert.equal(screen.legacy.mock.calls.length,0);
+  assert.equal(screen.status.mock.calls.length,0);
+  const lift={action:'request',fromStatus:'open',plan:'sheet',reason:'Note'};
+  for(const patch of [{lift,comment:add},{lift,photos:[]},{lift,history:[]},{lift:{...lift,actor:'alice'}},
+    {lift:{...lift,plan:'other'}},{lift:{...lift,fromStatus:'closed'}},{lift:{...lift,action:'approve'}}])
+    await assert.rejects(queueWebPlanWrite(owner,'reserve_edit',{...scope,baseVersion:3,patch}));
+  for(const changed of [{role:'sous_traitant'},{canEdit:false},{canCreate:false},
+    ...[{version:4},{status:'waiting'},{archived_at:'date'},{history:[{id:operation}]}]
+      .map(change=>({commentReserve:()=>({...row,...change})}))]){
+    await queueWebPlanWrite(owner,'reserve_edit',{...scope,baseVersion:3,patch:{lift}});
+    const [op]=await listWorkspaceOperations(owner);
+    assert.equal(await sendWebPlanStatus(op,{...commentAccess,commentReserve:()=>row,...changed}),'refused');
+    const [held]=await listWorkspaceOperations(owner);
+    assert.equal(held.planStatus,'denied');
+    assert.equal(await transitionPlanStatus(held,'discard'),true);
+  }
+  assert.equal(vi.mocked(fetch).mock.calls.length,0);
+});

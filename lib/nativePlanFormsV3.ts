@@ -78,6 +78,29 @@ export function commentPlanIntent(
   return validCommentPatch(patch, operation) ? { kind: 'edit', baseVersion: row.version, patch } : null;
 }
 
+// Never infer a lift from a form diff. Only a text action is eligible, and
+// the resulting comment must fit the normal comment limit, including its label.
+function validLiftPatch(patch: Record<string, unknown>) {
+  if (!exactFields(patch, ['lift']) ||
+      !exactFields(patch.lift, ['action', 'plan', 'fromStatus', 'reason'])) return false;
+  const { action, plan, fromStatus, reason } = patch.lift;
+  if (!id(plan) || !printable(plan) || !text(reason, 500) || !validCommentText(reason)) return false;
+  if (action === 'request') return (fromStatus === 'open' || fromStatus === 'in_progress' || fromStatus === 'waiting') &&
+    ('Demande de levée — ' + reason).length <= 500;
+  return action === 'reject' && fromStatus === 'verification' && ('Levée refusée — ' + reason).length <= 500;
+}
+
+export function liftPlanIntent(
+  row: Reserve | undefined, actor: CommentActor, rights: CommentRights | undefined,
+  operation: string, action: 'request' | 'reject', reason: string,
+): PlanIntent | null {
+  if (!row || row.deletedAt || row.archivedAt || !version(row.version) || !canWritePlanComment(actor, rights) ||
+      !uuid.test(operation) || !Array.isArray(row.comments) || !Array.isArray(row.history) ||
+      row.comments.some(c => c?.id === operation) || row.history.some(h => h?.id === operation)) return null;
+  const patch = { lift: { action, plan: row.planId, fromStatus: row.status, reason } };
+  return validLiftPatch(patch) ? { kind: 'edit', baseVersion: row.version, patch } : null;
+}
+
 const printable = (value: string) => Array.from(value).every(ch => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127);
 function validHistory(h: any, name: string) {
   return keys(h, ['id', 'action', 'author', 'createdAt', 'oldValue', 'newValue']) &&
@@ -147,7 +170,7 @@ function validatedBody(command: NativePlanCommand, name: string) {
       ? { operation, reserve, event: command.event } : null;
     case 'create': return id(command.plan) && content(command.fields, true, name)
       ? { operation, reserve, plan: command.plan, fields: command.fields } : null;
-    case 'edit': return version(command.baseVersion) && (validCommentPatch(command.patch, operation) ||
+    case 'edit': return version(command.baseVersion) && (validCommentPatch(command.patch, operation) || validLiftPatch(command.patch) ||
       content(command.patch, false, name))
       ? { operation, reserve, baseVersion: command.baseVersion, patch: command.patch } : null;
     case 'delete': return version(command.baseVersion) && instant(command.deletedAt)

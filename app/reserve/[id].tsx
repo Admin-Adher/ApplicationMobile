@@ -1177,8 +1177,10 @@ export default function ReserveDetailScreen() {
         // The D1 writer grants status changes only to staff with canEdit.
         // A subcontractor's lift request cannot be reduced to that command.
         if (liftPhoto || trimmedComment || user?.role === 'sous_traitant' || !permissions.canEdit) {
-          const result = await updateReserveFields(updated, 'liftRequest');
-          if (result === 'draft' && liveOwner.current === ownerKey) {
+          const result = !liftPhoto && trimmedComment && user?.role !== 'sous_traitant' && permissions.canEdit
+            ? await updateReserveFields(storedReserve, { action: 'requestLift', reason: trimmedComment })
+            : await updateReserveFields(updated, 'liftRequest');
+          if ((result === 'draft' || result === 'queued') && liveOwner.current === ownerKey) {
             setLiftModalVisible(false);
             setLiftComment('');
             setLiftPhoto(null);
@@ -1621,7 +1623,7 @@ export default function ReserveDetailScreen() {
           if (!storedReserve) return;
           const result = await updateReserveFields(storedReserve, { action: 'rejectLift', reason });
           if (liveOwner.current !== ownerKey) return;
-          if (result !== 'draft') {
+          if (result !== 'draft' && result !== 'queued') {
             setShowRejectModal(true);
             return;
           }

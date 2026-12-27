@@ -47,7 +47,8 @@ export function nativePlanWritesV3(actor: Actor) {
 // No RPC name or SQL payload is stored. An older client can only reject this
 // queue entry as incomplete. A disabled pilot must retain it for review too.
 const commentEdit = (command: NativePlanCommand) =>
-  command.kind === 'edit' && record(command.patch) && Object.prototype.hasOwnProperty.call(command.patch, 'comment');
+  command.kind === 'edit' && record(command.patch) &&
+  (Object.prototype.hasOwnProperty.call(command.patch, 'comment') || Object.prototype.hasOwnProperty.call(command.patch, 'lift'));
 
 export function validNativePlanCommand(row: Row, actor: Actor, rights?: CommentRights) {
   const command = row.planCommand;

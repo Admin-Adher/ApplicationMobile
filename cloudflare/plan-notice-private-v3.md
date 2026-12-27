@@ -2,7 +2,8 @@
 
 This optional worker requires no recipient session. The operator must supply
 the trusted adapters below. All examples in the tests use synthetic local
-data. There is no public handler, scheduler, real sender or activation.
+data. The optional scheduler and queue consumer below have no public
+handler, active bindings, credentials or automatic activation.
 
 ## Change manifest
 
@@ -99,3 +100,82 @@ the company directory for each primary validation. Benchmark and optimize
 this under a maintained fence before large runs. Stop the job and provider
 before rollback. Preserve both routing modes in the same immutable ledger
 and reconcile uncertain claims before restoring legacy delivery.
+
+## Scheduled jobs and the legacy cutover
+
+The private server composes `createPrivateNoticeJobs(options)` from
+`plan-notice-jobs-v3.mjs` with the verifier, company mapping, primary account
+pool and D1 binding above. Use the same values for `pilot.noticeJobs` and
+`pilot.privateNotices`, starting with `preview`. Both require explicit
+configuration. Set `pilot.noticeImport=true`, pin `pilot.noticeQueueName`
+and provide the corresponding dedicated Cloudflare Queue as
+`options.noticeQueue`. Apply the additive recent writer index in
+`plan-reminders-v3.sql` on the private database. Validate the query plan,
+limits and existing schema first. Keep the queue, audit logs, failure
+queue, binding access and reserve cursors private.
+
+Bind only the two Worker handlers on a separate deployment with no public
+ingress. The following example assumes the trusted operator composition
+`privateOptions(env)` already builds the dependencies above.
+
+```js
+import {createPrivateNoticeJobs} from './plan-notice-jobs-v3.mjs';
+
+export default {
+  async scheduled(controller,env) {
+    await createPrivateNoticeJobs(privateOptions(env)).scheduled(controller);
+  },
+  async queue(batch,env) {
+    await createPrivateNoticeJobs(privateOptions(env)).queue(batch);
+  },
+};
+```
+
+- Schedule `* * * * *` for the preceding five minutes of recent sealed
+  operations. Overlapping ticks allow for a writer release delay. Each
+  subscriber gets one job per channel. A status or creation event requires
+  a current, independently verified journal transition at dispatch.
+- Schedule `0 7 * * *` for the UTC overdue scan. Its queue consumer follows
+  two-record pages and resumes from the beginning on a new generation.
+  Delivery claims remain single use across repetitions. Previous-day jobs
+  expire. Preview queues are isolated from active queues by their route keys.
+- Set the queue consumer batch size to one. The pilot rejects more than
+  64 registered recipients or 16 event candidates in a five-minute window.
+  Monitor scheduler failures and queue delay. Overflow prevents that event
+  tick from enqueuing jobs. Outages can cause missed messages. Check load
+  and expiry budgets on synthetic traffic before enabling a site.
+- For active jobs supply `options.noticeRelay` as a private service binding.
+  Its only submission path is POST `/v3/submit`. The body contains
+  `claim`, `expires` and the second authorization `nonce`. The Idempotency-Key
+  header is the claim. The relay must resolve and consume its independent
+  lease once, verify the live claim, current consent, destination and
+  legacy fence under the provider lock, deduplicate persistently by claim
+  and return HTTP 200 JSON with exactly `claim` and `outcome`. Only
+  `accepted` and `declined` are conclusive. The adapter limits receipts
+  to 256 bytes and waits at most three seconds or until lease expiry.
+  Timeouts or ambiguous receipts stay unresolved and cannot trigger a resend.
+- Feed verified changes to `createPrivateNoticeRevocations({db,pilot})`.
+  Apply global provider suppression first. A destination change takes
+  `{kind:'destination',channel,target}` with an opaque destination key.
+  A scoped withdrawal takes `{kind:'membership',channel,actor,revision}`.
+  Replays require the exact current primary tombstones. Keep dispatch
+  paused until each affected binding confirms the withdrawal.
+- On Vercel, leave `PLAN_NOTICE_V3_LEGACY` unset for previous behavior.
+  To drain legacy reserve senders set it to `fenced` for the verified
+  `PLAN_READER_V3_ORG` and `PLAN_READER_V3_SITE`. This stops reserve email,
+  push and daily reminders for that site at the three API routes. Invalid
+  configuration stops reserve delivery. Messaging and account flows are
+  separate. Verify all routing versions and other producers, drain pending
+  work and reconcile prior slots before authorizing the relay. The
+  environment switch alone cannot prove exclusive delivery.
+
+Run the tests with Node 24. They use local SQL, provider doubles and
+TypeScript route bodies with simulated server dependencies.
+
+```sh
+node --test cloudflare/plan-{reminders,notice-import,notice-legacy}-v3.node.mjs
+```
+
+Live queue setup, signed operator event sources, provider lease and
+delivery service, opt-out propagation and the account pool remain deployment
+dependencies. No tests here exercise real delivery or change production.

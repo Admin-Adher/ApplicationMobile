@@ -21,7 +21,8 @@ function permitted(subject,kind,payload) {
   check(kind==='applyProgress' ? p.canEditOwn===true || (p.canCreate===true&&p.canEdit===true)
     : p[privilege[kind]]===true);
   if(kind==='edit'&&('plan_x' in payload.patch || 'plan_y' in payload.patch))check(p.canMovePins===true);
-  if(kind==='edit'&&Object.hasOwn(payload.patch,'comment'))check(p.canCreate===true);
+  if(kind==='edit'&&(Object.hasOwn(payload.patch,'comment')||Object.hasOwn(payload.patch,'lift')))
+    check(p.canCreate===true);
 }
 export function createD1Writer(options) {
   const {db,pool,auth,verifyExternalFence}=options;

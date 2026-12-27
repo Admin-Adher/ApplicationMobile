@@ -28,6 +28,12 @@ function reportReserveId(row: any): string {
     : '';
 }
 
+function reportPlanReference(row: any): string {
+  const name = row.plan_name && row.plan_name !== row.plan_id ? row.plan_name : null;
+  return [name, row.plan_id, row.plan_revision ? 'Rev. ' + row.plan_revision : null]
+    .filter(Boolean).map(escHtml).join(' · ');
+}
+
 function offPlanReference(row: any) {
   return `<span style="font-size:9px;font-weight:700;overflow-wrap:anywhere">${escapeHtml(row.id || '—')}</span>`;
 }
@@ -247,6 +253,9 @@ export function buildGlobalReservesHtml(payload: any): string {
       );
       const desc = hasCustomReserveDescription(r.description, r.title) ? String(r.description ?? '').trim() : '';
       const description = payload.completeText === true || desc.length <= 240 ? desc : desc.slice(0, 240) + '…';
+      const location = payload.completeText === true ? [
+        r.zone && escHtml(r.zone), r.plan_id && reportPlanReference(r),
+      ].filter(Boolean).map(value => `<div style="font-size:10px;color:#475569">${value}</div>`).join('') : '';
       const descHtml = desc ? `<div style="color:#64748b;font-size:10px;margin-top:2px">${escHtml(description)}</div>` : '';
       return `<tr style="background:${bg}">
         <td style="text-align:center;width:36px;padding:6px 8px;vertical-align:top">
@@ -254,7 +263,7 @@ export function buildGlobalReservesHtml(payload: any): string {
         </td>
         <td style="padding:6px 8px;font-size:11px;vertical-align:top;min-width:150px"><div style="font-weight:600">${escHtml(r.title)}</div>${reportReserveId(r)}${descHtml}${photoStack}</td>
         <td style="padding:6px 8px;font-size:11px;vertical-align:top">${renderPdfReserveCompanies(r, palette, copy.noValue)}</td>
-        <td style="padding:6px 8px;font-size:11px;vertical-align:top">${copy.buildingShort} ${escHtml(r.building || '?')} · ${escHtml(r.level || copy.noValue)}</td>
+        <td style="padding:6px 8px;font-size:11px;vertical-align:top">${copy.buildingShort} ${escHtml(r.building || '?')} · ${escHtml(r.level || copy.noValue)}${location}</td>
         <td style="padding:6px 8px;vertical-align:top"><span style="color:${sc};font-weight:600;font-size:10px">${S_FR[r.status] ?? r.status}</span></td>
         <td style="padding:6px 8px;vertical-align:top"><span style="color:${pc};font-weight:600;font-size:10px">${P_FR[r.priority] ?? r.priority}</span></td>
         <td style="padding:6px 8px;font-size:11px;vertical-align:top">${escHtml(r.deadline) || '—'}</td>
@@ -269,7 +278,7 @@ export function buildGlobalReservesHtml(payload: any): string {
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     body { background: #fff; color: #1e293b; font-size: 12px; line-height: 1.5; font-family: Arial, Helvetica, sans-serif; }
-    ${payload.completeText === true ? 'body { overflow-wrap: anywhere; } table { table-layout: fixed; }' : ''}
+    ${payload.completeText === true ? 'body { overflow-wrap: anywhere; } table { table-layout: fixed; } td { white-space: pre-line; }' : ''}
     @page { margin: 15mm 12mm; size: A4; }
     @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
     table { width: 100%; border-collapse: collapse; font-size: 11px; }
@@ -328,7 +337,9 @@ export function buildGlobalReservesHtml(payload: any): string {
 }
 
 // ── Individual Reserve HTML ───────────────────────────────────────────────────
-export function buildIndividualReserveHtml(payload: any): string {
+// The full-evidence switch is passed by the trusted renderer, never
+// extracted from a caller's JSON.
+export function buildIndividualReserveHtml(payload: any, complete = false): string {
   const { reserve, chantierName, companyColor, planUri, planX, planY, planName, pinNum } = payload;
   const lang = reportLanguage(payload.language);
   const copy = REPORT_COPY[lang];
@@ -360,7 +371,7 @@ export function buildIndividualReserveHtml(payload: any): string {
       </div>`;
   } else if (payload.planTextOnly === true && reserve.plan_id) {
     const note = { fr: 'Aperçu non inclus', en: 'Preview not included', es: 'Vista previa no incluida' }[lang];
-    planSection = `<div style="padding:10px;margin-bottom:10px;font-size:11px;overflow-wrap:anywhere">${copy.locationPlan} · ${escHtml(reserve.plan_id)} · #${reportNumber(reserve, pinNum)} · ${note}</div>`;
+    planSection = `<div style="padding:10px;margin-bottom:10px;font-size:11px;overflow-wrap:anywhere">${copy.locationPlan} · ${reportPlanReference(reserve)} · #${reportNumber(reserve, pinNum)} · ${note}</div>`;
   } else {
     planSection = `<div style="width:100%;height:100px;border-radius:8px;border:1.5px dashed #DDE4EE;background:#F9FAFB;display:flex;align-items:center;justify-content:center;margin-bottom:10px;font-size:11px;color:#9CA3AF">${copy.noPlan}</div>`;
   }
@@ -369,14 +380,18 @@ export function buildIndividualReserveHtml(payload: any): string {
     ? reserve.photos
     : reserve.photoUri ? [{ uri: reserve.photoUri, kind: 'defect' }] : [];
   const photosToShow = rawPhotos
-    .slice(0, 3)
+    .slice(0, complete ? rawPhotos.length : 3)
     .filter((p: any) => typeof p.uri === 'string' && /^(https?:|data:image\/|blob:)/i.test(p.uri.trim()));
 
+  // Each evidence strip fits in one page even for portrait photos. Let
+  // Chromium break between strips rather than shrink the entire gallery.
+  const strips: any[][] = [];
+  for (let i = 0; i < photosToShow.length; i += 3) strips.push(photosToShow.slice(i, i + 3));
   const photoRowHtml = photosToShow.length > 0 ? `
     <div style="margin-top:10px">
       <div style="font-size:9px;font-weight:700;color:#6B7280;text-transform:uppercase;letter-spacing:0.7px;margin-bottom:6px;padding-bottom:4px;border-bottom:1px solid #DDE4EE">${copy.photos} (${photosToShow.length})</div>
-      <div style="display:flex;gap:8px">
-        ${photosToShow.map((p: any) => {
+      ${strips.map(strip => `<div class="photo-item" style="display:flex;gap:8px;margin-bottom:8px">
+        ${strip.map((p: any) => {
           const isDefect = p.kind === 'defect';
           // Dimensions auto plafonnées : la boîte épouse toujours l'image
           // (calque d'annotations en % aligné) ET une photo portrait ne peut
@@ -392,15 +407,16 @@ export function buildIndividualReserveHtml(payload: any): string {
             </span>
           </div>`;
         }).join('')}
-      </div>
+      </div>`).join('')}
     </div>` : '';
 
-  const historyRows = [...(reserve.history || [])].reverse().slice(0, 5).map((h: any) =>
+  const events = [...(reserve.history || [])].reverse();
+  const historyRows = (complete ? events : events.slice(0, 5)).map((h: any) =>
     `<tr>
-      <td style="padding:4px 8px;font-size:10px;border-bottom:1px solid #EEF3FA;white-space:nowrap">${escHtml(h.createdAt)}</td>
+      <td style="padding:4px 8px;font-size:10px;border-bottom:1px solid #EEF3FA;white-space:${complete ? 'normal' : 'nowrap'}">${escHtml(h.createdAt)}</td>
       <td style="padding:4px 8px;font-size:10px;border-bottom:1px solid #EEF3FA;font-weight:600">${escHtml(h.action)}</td>
       <td style="padding:4px 8px;font-size:10px;border-bottom:1px solid #EEF3FA;color:#6B7280">${escHtml(h.author)}</td>
-      ${h.oldValue && h.newValue ? `<td style="padding:4px 8px;font-size:9px;color:#6B7280;border-bottom:1px solid #EEF3FA">${escHtml(h.oldValue)} → ${escHtml(h.newValue)}</td>` : '<td></td>'}
+      ${(h.oldValue && h.newValue) || (complete && (h.oldValue || h.newValue)) ? `<td style="padding:4px 8px;font-size:9px;color:#6B7280;border-bottom:1px solid #EEF3FA">${escHtml(h.oldValue || copy.noValue)} → ${escHtml(h.newValue || copy.noValue)}</td>` : '<td></td>'}
     </tr>`
   ).join('');
 
@@ -410,6 +426,7 @@ export function buildIndividualReserveHtml(payload: any): string {
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: Arial, Helvetica, sans-serif; background: #fff; color: #1A2742; font-size: 11px; line-height: 1.4; }
     ${payload.planTextOnly === true ? 'body { overflow-wrap: anywhere; }' : ''}
+    ${complete ? 'table { table-layout: fixed; } td, .desc-box { white-space: pre-wrap; } .top-bar > div:last-child { max-width: 40%; }' : ''}
     @page { size: A4 portrait; margin: 10mm 12mm; }
     @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
     .container { padding: 0; max-width: 780px; margin: 0 auto; }
@@ -441,7 +458,7 @@ export function buildIndividualReserveHtml(payload: any): string {
       </div>
       <div style="text-align:right;font-size:10px;color:#6B7280;flex-shrink:0;margin-left:16px">
         <div>${copy.createdOn} <strong style="color:#1A2742">${escHtml(reserve.createdAt)}</strong></div>
-        ${reserve.closedAt ? `<div style="color:#059669;margin-top:2px;font-weight:700">✓ ${copy.closedOn} ${escHtml(reserve.closedAt)}</div>` : ''}
+        ${reserve.closedAt ? `<div style="color:#059669;margin-top:2px;font-weight:700">✓ ${copy.closedOn} ${escHtml(reserve.closedAt)}${complete && reserve.closedBy ? ' · ' + escHtml(reserve.closedBy) : ''}</div>` : ''}
         <div style="margin-top:4px">${copy.deadline} : <strong>${escHtml(reserve.deadline || copy.noValue)}</strong></div>
         <div style="font-size:9px;color:#9CA3AF;margin-top:4px">${dateStr}</div>
       </div>

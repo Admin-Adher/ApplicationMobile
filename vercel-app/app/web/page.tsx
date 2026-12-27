@@ -4128,12 +4128,37 @@ function BuildTrackWebWorkspace() {
     }
   }
 
+  async function queueStaffLift(reserve: any, action: 'request' | 'reject', reason: string) {
+    if (!authUser?.id || !reserve?.id || !canEdit(profile)) throw Error('Action sur la levée non autorisée.');
+    const scope = planReserveScope(reserve);
+    const confirmed = workspaceSnapshotRef.current.data.reserves.find(row => row.id === reserve.id);
+    if (!confirmed || confirmed.version !== reserve.version || confirmed.status !== reserve.status ||
+        confirmed.plan_id !== scope.plan || confirmed.organization_id !== scope.organization_id ||
+        confirmed.chantier_id !== scope.chantier_id || confirmed.archived_at || confirmed.deleted_at ||
+        (action === 'request' ? !['open','in_progress','waiting'].includes(confirmed.status) : confirmed.status !== 'verification'))
+      throw Error('Synchronisez la réserve avant de reprendre cette levée.');
+    if (!reason) return updateReserveStatus(reserve.id, action === 'request' ? 'verification' : 'in_progress');
+    if (!canWritePlanComment(profile?.role,canEdit(profile),canCreate(profile)))
+      throw Error('Votre compte ne permet pas de joindre un commentaire à la levée.');
+    const limit = 500 - (action === 'request' ? 'Demande de levée — ' : 'Levée refusée — ').length;
+    if (reason.length > limit) throw Error(`Limitez le texte de la levée à ${limit} caractères.`);
+    const payload = {...scope,id:crypto.randomUUID(),reserveId:reserve.id,baseVersion:reserve.version,
+      patch:{lift:{action,plan:scope.plan,fromStatus:reserve.status,reason}}};
+    if (!planCommentMatches(authUser.id,confirmed,payload)) throw Error('Vérifiez le texte et la version de la réserve.');
+    await queueWebPlanWrite(outboxOwner,'reserve_edit',payload);
+    if (statusOwner.current !== actionOwner || authUserIdRef.current !== authUser.id) return;
+    setNotice('Levée conservée dans la file de synchronisation.');
+    if (navigator.onLine) void outbox.flush();
+  }
+
   async function requestReserveLiftWeb(reserve: any, payload: { comment: string; file: File | null }) {
     const organization = profile?.organization_id;
     setError('');
     try {
-      if (webPlanWriteScope(organization) || webPlanWriteScope(reserve?.organization_id))
-        throw Error('Les demandes de levée ne sont pas encore disponibles pour le chantier pilote.');
+      if (webPlanWriteScope(organization) || webPlanWriteScope(reserve?.organization_id)) {
+        if (payload.file) throw Error('La levée avec photo reste indisponible sur ce chantier.');
+        return await queueStaffLift(reserve,'request',payload.comment.trim());
+      }
       if (!reserve?.id || !organization || !canUseReserveTunnel(profile)) throw new Error('Demande de levée non autorisée.');
       if (!['open', 'in_progress', 'waiting'].includes(String(reserve.status ?? 'open'))) {
         throw new Error('Cette réserve ne peut pas être envoyée en demande de levée depuis son statut actuel.');
@@ -4217,6 +4242,12 @@ function BuildTrackWebWorkspace() {
     if (!canEdit(profile) || !reserve?.id || reserve.status !== 'verification') return;
     const reason = await askTextDialog('Motif du refus de levée (optionnel)');
     if (reason === null) return;
+    if (webPlanWriteScope(profile?.organization_id) || webPlanWriteScope(reserve.organization_id)) {
+      setError('');
+      try { await queueStaffLift(reserve,'reject',reason.trim()); }
+      catch (cause) { setError(cause instanceof Error ? cause.message : 'Refus de levée impossible.'); }
+      return;
+    }
     await enqueueReserveWorkflow(reserve, 'reject_lift', { reason: reason.trim(), version: reserve.version });
   }
 
@@ -9673,7 +9704,7 @@ function ReservesView(props: {
               <div>
                 <p className={styles.eyebrow}>Demande de levée</p>
                 <h2>{liftRequestReserve.id}</h2>
-                <span>Commentaire et photo facultatifs.</span>
+                <span>{props.commentActor.strict ? 'Demande sans photo. Commentaire facultatif.' : 'Commentaire et photo facultatifs.'}</span>
               </div>
               <button type="button" onClick={closeLiftRequest} disabled={liftRequestBusy || props.saving}>Fermer</button>
             </div>
@@ -9687,7 +9718,7 @@ function ReservesView(props: {
                   disabled={liftRequestBusy || props.saving}
                 />
               </label>
-              <label>
+              {!props.commentActor.strict && <label>
                 <span>Photo facultative</span>
                 <input
                   type="file"
@@ -9695,7 +9726,7 @@ function ReservesView(props: {
                   disabled={liftRequestBusy || props.saving}
                   onChange={event => setLiftRequestFile(event.target.files?.[0] ?? null)}
                 />
-              </label>
+              </label>}
               {liftRequestFile && (
                 <div className={styles.reserveLiftFileWeb}>
                   <span>{liftRequestFile.name}</span>
@@ -9959,6 +9990,12 @@ function ReservesView(props: {
                   <div className={styles.reserveWorkflowBlock}>
                     <p>Équipe interne</p>
                     <div className={styles.reserveWorkflowActions}>
+                      {props.commentActor.strict && canCommentOnDetail &&
+                        ['open','in_progress','waiting'].includes(detailReserve.status) && (
+                        <button type="button" disabled={props.saving} onClick={() => openLiftRequest(detailReserve)}>
+                          Demander la levée
+                        </button>
+                      )}
                       {!detailReserveAckAt ? (
                         <button type="button" disabled={props.saving} onClick={() => props.onAcknowledge(detailReserve)}>
                           Accuser réception

@@ -25,7 +25,7 @@ async function interfaceForTest() {
 }
 const {planReport,protectedReport}=await interfaceForTest();
 const good={enabled:true,photos_private:true,documents_private:true,details:{minimum_media_protocol:1}};
-function setup(t,{role='conducteur',permissions={},control=good}={}) {
+function setup(t,{role='conducteur',permissions={},control=good,first={},second={}}={}) {
   const db=new DatabaseSync(':memory:');
   const sql=(q,...args)=>db.prepare(q).run(...args);
   t.after(()=>db.close());
@@ -33,7 +33,7 @@ function setup(t,{role='conducteur',permissions={},control=good}={}) {
   const deadline=Date.now()+60000,gen=randomUUID();
   sql("insert into bt_generations(gen,org,site,site_name,ai,expected_plans,expected_pins) values (?,?,?,'Fixture',1,1,1)",gen,org,site);
   sql(`insert into bt_catalog(gen,plan,meta,selection,candidate,prepared,pins)
-    values (?,'p','{"id":"p"}','{"id":"p"}','{"resource_id":"p"}','{"version":2}','[{"id":"r0","plan_id":"p"}]')`,gen);
+    values (?,'p','{"id":"p","name":"Drawing <A>","revision_code":"B","other":"excluded"}','{"id":"p"}','{"resource_id":"p"}','{"version":2}','[{"id":"r0","plan_id":"p"}]')`,gen);
   sql('insert into bt_grants values (?,?,?,?,?,?)',gen,actor,role,JSON.stringify(permissions),JSON.stringify(control),deadline);
   sql("insert into bt_review values (?,?,'p','{}')",gen,actor);
   const items=Array.from({length:942},(_,i)=>['r'+i,'2/1/(0,1)',{id:'r'+i,organization_id:org,chantier_id:site,
@@ -41,6 +41,8 @@ function setup(t,{role='conducteur',permissions={},control=good}={}) {
     archived_at:i===940?'2025-01-03':null,deleted_at:i===941?'2025-01-05':null,
     enterprise_signature:'excluded',comments:['excluded'],...(i===0?{plan_id:'p',plan_number:19,
       photos:[{uri:'btmedia://fake',kind:'resolution',extra:'excluded'}]}:{})}]);
+  Object.assign(items[0][2],first);
+  Object.assign(items[1][2],second);
   const pages=Math.ceil(items.length/100);
   for(let i=0;i<pages;i++)sql('insert into bt_sync_pages values (?,?,?,?,?,?,?)',
     gen,actor,'reserves',i,JSON.stringify(items.slice(i*100,i*100+100)),pages,items.length);
@@ -58,12 +60,15 @@ function setup(t,{role='conducteur',permissions={},control=good}={}) {
     process.env[k]=v;
     t.after(()=>{if(before===undefined)delete process.env[k];else process.env[k]=before;});
   }
+  const snapshots=[];
   const reads=t.mock.method(globalThis,'fetch',async(url,init)=>{
     assert.equal(url,origin+'/private/plan-v3/reserve-report');
     assert.equal(init.redirect,'error');
     assert.equal(init.cache,'no-store');
     assert.doesNotMatch(JSON.stringify(init),/test-session|example\.invalid|btmedia|Synthétique/);
-    return worker.fetch(new Request(url,init),env);
+    const result=await worker.fetch(new Request(url,init),env);
+    if(result.ok)snapshots.push((await result.clone().json()).data);
+    return result;
   });
   const principal={userId:actor,organizationId:org,email:'test@example.invalid',membershipStatus:'active',
     role,companyId:null,permissionsOverride:permissions,roleVersion:4,isPlatformAdmin:false};
@@ -71,7 +76,7 @@ function setup(t,{role='conducteur',permissions={},control=good}={}) {
   const reauthenticate=t.mock.fn(async()=>({...principal}));
   const photo=t.mock.fn(async()=>new Response(new Uint8Array([255,216,255]),{headers:{
     'content-type':'image/jpeg','x-bt-photo-until':String(deadline-1000)}}));
-  const service={render,photo,reauthenticate};
+  const service={render,photo,reauthenticate,thumbnail:t.mock.fn(async bytes=>bytes)};
   const call=(fields={},auth={},headers={})=>planReport(new Request(app+'/api/generate-pdf',{
     method:'POST',headers:{authorization:'Bearer test-session','content-type':'application/json',
       origin:app,'sec-fetch-site':'same-origin','x-buildtrack-client':'web','x-buildtrack-media-protocol':'1',...headers}}),
@@ -81,7 +86,7 @@ function setup(t,{role='conducteur',permissions={},control=good}={}) {
       'x-buildtrack-client':'android','x-buildtrack-client-version':'1.2.4','x-buildtrack-build':'1350',
       'x-buildtrack-media-protocol':'1',...headers}}),{...principal,...auth},
     {reportV3:true,owner:actor,org,role,site,type:'individual_reserve',language:'en',selection:[['r0',1]],...fields},service);
-  return {call,native,items,reads,deadline,gen,service,principal,env,block:()=>sql("update bt_generations set state='blocked' where gen=?",gen)};
+  return {call,native,items,reads,snapshots,deadline,gen,service,principal,env,block:()=>sql("update bt_generations set state='blocked' where gen=?",gen)};
 }
 
 test('native reports use the same D1 account and Android version floor including during photo resolution',async t=>{
@@ -134,6 +139,10 @@ test('complete synthetic selection from multiple authorized pages, never the cal
   assert.equal(model.language,'es');
   assert.equal(model.reserves[0].title,'Synthétique 939');
   assert.equal(model.reserves[939].plan_number,19);
+  assert.equal(model.reserves[939].plan_name,'Drawing <A>');
+  assert.equal(model.reserves[939].plan_revision,'B');
+  assert.equal(model.reserves[939].version,1);
+  assert.doesNotMatch(JSON.stringify(x.snapshots),/excluded|btmedia|photos|comments|history|signature/);
   assert.doesNotMatch(JSON.stringify(model),/btmedia|excluded|example\.invalid/);
   assert.equal(x.service.photo.mock.callCount(),0);
   assert.deepEqual(x.reads.mock.calls.map(c=>JSON.parse(c.arguments[1].body).generation),[null,x.gen]);
@@ -146,6 +155,7 @@ test('one sheet resolves the server photo under the same identity and the shorte
   assert.equal(result.headers.get('content-type'),'application/pdf');
   assert.equal(result.headers.get('x-bt-report-until'),String(x.deadline-1000));
   const photo=x.service.photo.mock.calls[0].arguments[0];
+  assert.deepEqual(x.service.photo.mock.calls[0].arguments.slice(1),[actor,x.gen]);
   assert.equal(photo.headers.get('authorization'),'Bearer test-session');
   assert.deepEqual(await photo.json(),{site,reserve:'r0',ref:'btmedia://fake'});
   const model=x.service.render.mock.calls[0].arguments[1];
@@ -204,3 +214,170 @@ for(const control of [{...good,photos_private:false},{...good,details:{minimum_m
     assert.equal(x.service.render.mock.callCount(),0);
   });
 }
+
+// Exercise the real shared PDF templates, pagination and CSV renderer on
+// bare Node. No Puppeteer, network, printer, delivery or real data.
+async function templates(){
+  const dir=mkdtempSync(join(tmpdir(),'plan-report-render-'));
+  try{
+    const shared=['reserveCsv','reportLabels','reportReserveScope','planPinColor','pdfCompanyColors','pdfPagination'];
+    for(const name of [...shared,'reportBuilder','reserveLabels','plan-numbers','reserveDescription','visit-signature']){
+      const code=shared.includes(name)?readFileSync(new URL('../lib/'+name+'.ts',import.meta.url),'utf8'):source(name);
+      writeFileSync(join(dir,name+'.ts'),code.replace(/from '(?:\.\/|\.\.\/\.\.\/lib\/)([a-zA-Z0-9-]+)'/g,"from './$1.ts'"));
+    }
+    const load=name=>import(pathToFileURL(join(dir,name+'.ts')).href);
+    return {...await load('reportBuilder'),...await load('reserveCsv'),...await load('pdfPagination')};
+  }finally{rmSync(dir,{recursive:true,force:true});}
+}
+const {buildCsvReport,buildGlobalReservesHtml,buildIndividualReserveHtml,withPdfPagination}=await templates();
+
+const proof={
+  history:Array.from({length:11},(_,i)=>({createdAt:'2026-03-01',author:'A',action:'event-'+i+'!',
+    id:'excluded',newValue:'<after>',actorId:'excluded'})),
+  photo_uri:'btmedia://0',
+  photos:Array.from({length:7},(_,i)=>({uri:'btmedia://'+i,kind:i===6?'resolution':'defect',gpsLat:'excluded',
+    annotations:[{tool:'text',x:10,y:15,color:'url(https://excluded)',label:'<note>',id:'excluded'}]})),
+  plan_name:'spoofed',company:'A',companies:['a','B'],zone:'Area <3>',description:'=1+1;"line"\nend',
+};
+test('web and native sheets keep every event and authorized image in printable strips with safe marks',async t=>{
+  const x=setup(t,{first:proof});
+  for(const send of [()=>x.call({type:'individual_reserve'}),()=>x.native(),()=>x.native({},{'x-buildtrack-client':'ios'})]){
+    assert.equal((await send()).status,200);
+    const model=x.service.render.mock.calls.at(-1).arguments[1];
+    const html=withPdfPagination(buildIndividualReserveHtml({...model,planTextOnly:true},true));
+    assert.equal(html.match(/<img /g).length,7);
+    assert.equal(html.match(/class="photo-item"/g).length,3);
+    assert.equal(html.match(/event-\d+!/g).length,11);
+    assert.equal(html.match(/&lt;note&gt;/g).length,7);
+    assert.match(html,/Drawing &lt;A&gt; · p · Rev\. B · #19/);
+    assert.match(html,/— → &lt;after&gt;/);
+    assert.match(html,/buildtrack-pdf-pagination/);
+    assert.doesNotMatch(html,/excluded|spoofed|btmedia|gpsLat|<note>|<after>/);
+    assert.equal(model.reserve.photos[6].kind,'resolution');
+    assert.doesNotMatch(JSON.stringify(x.snapshots),/excluded|spoofed/);
+    assert.deepEqual(x.snapshots.at(-1).rows,[]);
+    const legacy=buildIndividualReserveHtml(model);
+    assert.equal(legacy.match(/<img /g).length,3);
+    assert.equal(legacy.match(/event-\d+!/g).length,5);
+  }
+  assert.equal(x.service.photo.mock.callCount(),21);
+  assert.equal(x.service.thumbnail.mock.callCount(),21);
+});
+test('a distinct cover is included, a missing last image or a decode error aborts the whole sheet',async t=>{
+  const x=setup(t,{first:{...proof,photo_uri:'btmedia://cover'}});
+  assert.equal((await x.native()).status,200);
+  assert.equal(x.service.render.mock.calls[0].arguments[1].reserve.photos.length,8);
+  const photo=x.service.photo.mock.calls[0].arguments[0];
+  assert.equal((await photo.json()).ref,'btmedia://cover');
+  x.service.photo.mock.mockImplementationOnce(async()=>new Response(null,{status:403}),15);
+  assert.equal((await x.native()).ok,false);
+  x.service.thumbnail.mock.mockImplementation(async()=>{throw Error('decode');});
+  assert.equal((await x.native()).ok,false);
+  assert.equal(x.service.render.mock.callCount(),1);
+});
+
+for(const first of [
+  {history:[...proof.history,{action:{},author:'A',createdAt:'today'}]},
+  {photos:[...proof.photos,{uri:'btmedia://last',annotations:[{x:101,y:2}]}]},
+  {photos:[...proof.photos,{uri:'btmedia://last',kind:'draft'}]},
+  {photos:Array.from({length:25},(_,i)=>({uri:'btmedia://'+i}))},
+  {plan_id:null,plan_number:19},
+]){
+  test('malformed or over-budget sheet fails before media and rendering',async t=>{
+    const x=setup(t,{first});
+    const result=await x.native();
+    assert.equal(result.ok,false);
+    assert.equal(await result.text(),'');
+    assert.equal(x.service.photo.mock.callCount(),0);
+    assert.equal(x.service.render.mock.callCount(),0);
+  });
+}
+
+test('global and CSV distinguish repeated pins on different plans, all companies and full descriptions',async t=>{
+  const x=setup(t,{first:proof,second:{plan_id:'old',plan_number:19,plan_name:'spoofed',zone:'B'}});
+  for(const language of ['fr','en','es']){
+    const selection=[['r0',1],['r1',2]];
+    assert.equal((await x.call({language,selection})).status,200);
+    const model=x.service.render.mock.calls.at(-1).arguments[1];
+    const html=buildGlobalReservesHtml({...model,completeText:true});
+    assert.match(html,/Drawing &lt;A&gt; · p · Rev\. B/);
+    assert.match(html,/Area &lt;3&gt;/);
+    assert.match(html,/>old</);
+    assert.doesNotMatch(html,/spoofed|excluded|<img|btmedia/);
+    assert.equal((await x.native({type:'csv_reserves',language,selection})).status,200);
+    const {reserves}=x.service.render.mock.calls.at(-1).arguments[1];
+    const csv=buildCsvReport(reserves,s=>s,language,language);
+    assert.match(csv,/^"ID";/);
+    assert.match(csv,/"A, B"/);
+    assert.ok(csv.includes('"p";"Drawing <A>";"B";"19";"1";"\'=1+1;""line""\nend"'));
+    assert.ok(csv.includes('"old";"";"";"19";"2";'));
+    assert.doesNotMatch(csv,/spoofed|excluded|btmedia/);
+    assert.equal(buildCsvReport(reserves,s=>s,language).split('\r\n')[0].split(';').length,12);
+  }
+  assert.doesNotMatch(JSON.stringify(x.snapshots),/excluded|btmedia|photos|comments|history|signature/);
+  assert.equal(x.service.photo.mock.callCount(),0);
+});
+
+test('partial photo or media rollout cannot restore the legacy renderer',()=>{
+  const keys=['NEXT_PUBLIC_PLAN_MEDIA_V3_ORG','NEXT_PUBLIC_PLAN_PHOTO_V3_ORG'];
+  for(const key of keys){
+    const value=process.env[key];
+    try{
+      process.env[key]=org;
+      assert.equal(protectedReport(org,{type:'individual_reserve'}),true);
+      assert.equal(protectedReport(randomUUID(),{type:'individual_reserve'}),false);
+    }finally{
+      if(value===undefined)delete process.env[key];else process.env[key]=value;
+    }
+  }
+});
+
+test('photo controller checks actor and exact D1 publication before R2, preserving the public API',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'plan-report-photo-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const identity=await import('./plan-d1-fixture.mjs');
+  const media=await import('./plan-photo-fixture.mjs');
+  const {default:photos}=await import('./plan-photo-v3.mjs');
+  const {opts,sql}=await media.photoFixture(t);
+  const generation=sql.prepare("SELECT gen FROM bt_generations WHERE state='active'").get().gen;
+  const settings={PLAN_READER_V3_ORG:identity.org,PLAN_READER_V3_SITE:identity.site,
+    PLAN_READER_V3_MODE:'active',PLAN_SYNC_V3_MODE:'active',PLAN_PHOTO_V3_MODE:'active',
+    BUILDTRACK_PLAN_PHOTO_ORIGIN:'https://photos.fixture.workers.dev',BUILDTRACK_PLAN_PHOTO_SECRET:key};
+  for(const [k,v] of Object.entries(settings)){
+    const before=process.env[k];
+    process.env[k]=v;
+    t.after(()=>{if(before===undefined)delete process.env[k];else process.env[k]=before;});
+  }
+  writeFileSync(join(dir,'server-auth.ts'),'export const verifiedBearer=async()=>({authUser:{id:'+JSON.stringify(identity.actor)+'}});');
+  writeFileSync(join(dir,'r2.ts'),'export let getPinnedR2Photo;export function set(fn){getPinnedR2Photo=fn;}');
+  writeFileSync(join(dir,'rateLimit.ts'),source('rateLimit'));
+  writeFileSync(join(dir,'plan-reader-v3.ts'),source('plan-reader-v3'));
+  writeFileSync(join(dir,'plan-photo-v3.ts'),source('plan-photo-v3').replace(/from '(\.\/[a-zA-Z0-9-]+)'/g,"from '$1.ts'"));
+  const {resolveReportPhoto,resolveReservePhoto}=await import(pathToFileURL(join(dir,'plan-photo-v3.ts')).href);
+  const r2=await import(pathToFileURL(join(dir,'r2.ts')).href);
+  const get=t.mock.fn(async()=>new Response(media.image,{headers:{
+    'content-length':String(media.image.length),'content-type':'image/jpeg',
+    'etag':'"one"','last-modified':media.head.lastModified}}));
+  r2.set(get);
+  const send=t.mock.method(globalThis,'fetch',(url,init)=>photos.fetch(new Request(url,init),{
+    PLAN_DB:opts.db,PLAN_PHOTO_SECRET:key,
+  }));
+  const request=()=>new Request(app+'/api/plan-photo-v3',{
+    method:'POST',headers:{authorization:'Bearer test-session','content-type':'application/json',
+      origin:app,'sec-fetch-site':'same-origin','x-buildtrack-client':'web','x-buildtrack-media-protocol':'1'},
+    body:JSON.stringify({site:identity.site,reserve:'one',ref:media.url})});
+  assert.equal((await resolveReportPhoto(request(),randomUUID(),generation)).status,403);
+  assert.equal(send.mock.callCount(),0);
+  assert.equal((await resolveReportPhoto(request(),identity.actor,randomUUID())).status,403);
+  assert.equal(send.mock.callCount(),1);
+  assert.equal(get.mock.callCount(),0);
+  assert.equal((await resolveReportPhoto(request(),identity.actor,generation)).status,200);
+  assert.equal((await resolveReservePhoto(request())).status,200);
+  assert.equal(get.mock.callCount(),2);
+  get.mock.mockImplementation(async()=>{
+    sql.exec("UPDATE bt_generations SET state='blocked' WHERE state='active'");
+    return new Response(media.image,{headers:{'content-length':String(media.image.length),
+      'content-type':'image/jpeg','etag':'"one"','last-modified':media.head.lastModified}});
+  });
+  assert.equal((await resolveReportPhoto(request(),identity.actor,generation)).status,403);
+});

@@ -1,3 +1,4 @@
+import { legacyReserveNoticeAllowed } from '@/lib/plan-notice-legacy-v3';
 import { NextRequest, NextResponse } from 'next/server';
 import { getReserveStatusLabel } from '@/lib/reserveLabels';
 import { checkRateLimit } from '@/lib/rateLimit';
@@ -312,7 +313,7 @@ async function pushForReserve(supabase: any, profile: any, body: any, statusChan
   if (!body.reserveId) throw new Error('reserveId manquant');
   const { data: reserve, error } = await supabase
     .from('reserves')
-    .select('id, title, status, priority, companies, company, organization_id')
+    .select('id, title, status, priority, companies, company, organization_id, chantier_id')
     .eq('id', body.reserveId)
     .maybeSingle();
   if (error) throw error;
@@ -321,6 +322,9 @@ async function pushForReserve(supabase: any, profile: any, body: any, statusChan
     throw Object.assign(new Error('Reserve hors organisation'), { statusCode: 403 });
   }
 
+  if (!legacyReserveNoticeAllowed(reserve)) {
+    return { recipients: 0, sent: 0, suppressed: true };
+  }
   const recipientIds = await resolveReserveRecipientProfileIds(supabase, reserve);
   const isCritical = reserve.priority === 'critical';
   const { tokens, allowedIds } = await enabledTokensForProfiles(
@@ -360,7 +364,7 @@ async function pushOverdueReserves(supabase: any) {
     .not('deadline', 'is', null)
     .lt('deadline', todayISO);
   if (error) throw error;
-  const list = reserves ?? [];
+  const list = (reserves ?? []).filter(legacyReserveNoticeAllowed);
   stats.scanned = list.length;
   if (list.length === 0) return stats;
   const orgIds: string[] = Array.from(new Set<string>(list.map((r: any) => String(r.organization_id ?? '')).filter(Boolean)));

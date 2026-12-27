@@ -229,3 +229,7 @@ BEGIN SELECT RAISE(ABORT,'permanent notice handoff'); END;
 CREATE TRIGGER IF NOT EXISTS bt_notice_result_requires_handoff BEFORE INSERT ON bt_notice_results
 WHEN NEW.outcome!='revoked' AND NOT EXISTS(SELECT 1 FROM bt_notice_handoffs WHERE id=NEW.id)
 BEGIN SELECT RAISE(ABORT,'missing notice handoff'); END;
+
+-- Bound the private cron's lookup of recently released D1 writers.
+CREATE INDEX IF NOT EXISTS bt_notice_recent_writers ON bt_plan_writers(org,site,started_at,nonce)
+  WHERE status='released';

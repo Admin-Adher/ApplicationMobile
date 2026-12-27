@@ -50,6 +50,18 @@ function commentEdit(patch,operation) {
   else check(!Object.hasOwn(c,'previousContent'));
   return ordered({comment:c});
 }
+// A staff lift with text is a single versioned D1 action. Its destination,
+// author, event, history and comment are all derived by the reducer.
+export const liftComment = lift => (lift.action==='request'?'Demande de levée — ':'Levée refusée — ')+lift.reason;
+function liftEdit(patch,operation,baseVersion) {
+  fieldsOf(patch,['lift']);
+  const lift=fieldsOf(patch.lift,['action','plan','fromStatus','reason']);
+  check(uuid(operation)&&baseVersion>=1&&id(lift.plan)&&!/[\x00-\x1f\x7f]/.test(lift.plan));
+  check(lift.action==='request'?['open','in_progress','waiting'].includes(lift.fromStatus)
+    : lift.action==='reject'&&lift.fromStatus==='verification');
+  check(string(lift.reason,500)&&lift.reason.length>0&&lift.reason.trim()===lift.reason&&liftComment(lift).length<=500);
+  return ordered({lift});
+}
 function content(input,create,d1) {
   const values=fieldsOf(input,['title','description','priority','deadline','building','zone','level','plan_x','plan_y',
     ...(d1?['history']:[]),
@@ -133,8 +145,9 @@ function requestFor(kind,input,d1) {
       result.requestHash=data.requestHash;
       return Object.freeze(result);
     }
-    result.patch=d1&&record(data.patch)&&Object.hasOwn(data.patch,'comment')
-      ? commentEdit(data.patch,operation) : content(data.patch,false,d1);
+    if(d1&&record(data.patch)&&Object.hasOwn(data.patch,'comment'))result.patch=commentEdit(data.patch,operation);
+    else if(d1&&record(data.patch)&&Object.hasOwn(data.patch,'lift'))result.patch=liftEdit(data.patch,operation,baseVersion);
+    else result.patch=content(data.patch,false,d1);
     body={fn:'apply_reserve_patch',reserve_id:reserve,base_version:baseVersion,patch:result.patch};
   }
   result.requestHash=digest(body);

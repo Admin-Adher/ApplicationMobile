@@ -428,3 +428,37 @@ it('distinguishes normalized HTTP 200 refusals, never retries a receipt, and ret
   assert.match(network,/if \(result === 'version_conflict' \|\| result === 'conflict'\) return terminalLocalOperation\(held, result/);
   assert.match(network,/validNativePlanCommand\(op, planActor.current, planRights.current\)/);
 });
+
+it.each(['android','ios'])('claims a lift once, checks live comment permissions and sends only the delta on %s',async os=>{
+  mock.platform.OS=os;
+  const lift={action:'reject',plan:'sheet',fromStatus:'verification',reason:'Reprendre'};
+  const f=commentFixture({lift});
+  for(const rights of [undefined,{canEdit:true,canCreate:false},{canEdit:false,canCreate:true}]){
+    assert.equal(validNativePlanCommand(f.entry,actor,rights),false);
+    assert.equal(await sendNativePlanCommand(f.entry,actor,f.controller.signal,()=>true,f.storage,()=>rights),'denied');
+  }
+  let live=commentRights;
+  mock.session.mockImplementationOnce(async()=>{live={...live,canEdit:false};return session;});
+  assert.equal(await sendNativePlanCommand(f.entry,actor,f.controller.signal,()=>true,f.storage,()=>live),'deferred');
+  assert.equal(mock.post.mock.calls.length,0);
+  mock.post.mockImplementationOnce(async (input,init)=>{
+    assert.equal(String(input),'https://fixture.invalid/api/plan-command/edit');
+    assert.equal(f.disk()[0].planCommand.state,'uncertain');
+    assert.deepEqual(JSON.parse(String(init?.body)),{operation,reserve,baseVersion:3,patch:{lift}});
+    return Response.json({refresh:'published',result:{status:'ok',reserve_id:reserve,version:5}});
+  });
+  assert.equal(await sendNativePlanCommand(f.entry,actor,f.controller.signal,()=>true,f.storage,()=>commentRights),'published');
+  assert.equal(await f.send(f.disk()[0]),'uncertain');
+  assert.equal(mock.post.mock.calls.length,1);
+});
+
+it('blocks persisted lift fields that could include evidence, an actor, a conflicting effect or invalid text',()=>{
+  const lift={action:'request',plan:'sheet',fromStatus:'waiting',reason:'Contrôle'};
+  const max=500-'Demande de levée — '.length;
+  assert.ok(planCommandBody(commentFixture({lift:{...lift,reason:'x'.repeat(max)}}).entry.planCommand,actor.name));
+  for(const patch of [{lift,comment:add},{lift,photos:[]},{lift,history:[]},{lift,title:'Other'},
+    ...[{actor:actor.id},{plan:''},{fromStatus:'verification'},{action:'reject'},{toStatus:'closed'},
+      {reason:'x'.repeat(max+1)},{reason:' '},{reason:'\0'},{reason:'\ud800'}].map(fields=>({lift:{...lift,...fields}}))]){
+    assert.equal(planCommandBody(commentFixture(patch).entry.planCommand,actor.name),null);
+  }
+});

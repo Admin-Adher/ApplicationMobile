@@ -4,7 +4,7 @@
 // the receipt, optional row and event. A null row does NOT mean no event.
 import {isDeepStrictEqual as same} from 'node:util';
 import {Buffer} from 'node:buffer';
-import {d1MutationRequest,bindSubject} from './plan-mutations-v3.mjs';
+import {d1MutationRequest,bindSubject,liftComment} from './plan-mutations-v3.mjs';
 
 const states=['open','in_progress','waiting','verification','closed'];
 const id=x=>typeof x==='string' && x.length>0 && x.length<=255 && x.trim()===x &&
@@ -141,6 +141,32 @@ function appendStatus(m,prev,{latestEvent,now}) {
   return {row,event};
 }
 
+function applyLift(m,prev,context) {
+  const {actorName,now,latestEvent}=context;
+  const lift=m.patch.lift;
+  if(prev.archived_at!=null||prev.plan_id!==lift.plan||prev.status!==lift.fromStatus||
+      (latestEvent&&latestEvent.to_status!==prev.status))return {error:'conflict'};
+  const comments=prev.comments??[],history=prev.history??[];
+  if(!id(actorName)||!Array.isArray(comments)||!Array.isArray(history))return {error:'invalid_payload'};
+  if(comments.some(c=>c?.id===m.operation)||history.some(h=>h?.id===m.operation))
+    return {error:'duplicate_operation_mismatch'};
+  const request=lift.action==='request';
+  const target=request?'verification':'in_progress';
+  const labels={open:'Ouvert',in_progress:'En cours',waiting:'En attente',verification:'Vérification'};
+  const identity={id:m.operation,author:actorName,createdAt:now};
+  const entry={...identity,actorId:m.actor,action:request?'Levée demandée':'Levée refusée',
+    oldValue:labels[prev.status],newValue:labels[target]};
+  const event={id:m.operation,actor_name:actorName,from_status:prev.status,to_status:target,
+    reason:lift.reason,occurred_at:now,history_entry:entry};
+  const fold=appendStatus({...m,event},prev,context);
+  if(!fold)return {error:'duplicate_operation_mismatch'};
+  // An older event may enter the normal status ledger, but a lift must
+  // win that fold or neither its text nor its event may be committed.
+  if(fold.row.status!==target)return {error:'conflict'};
+  fold.row.comments=[...comments,{...identity,authorId:m.actor,content:liftComment(lift)}];
+  return fold;
+}
+
 export function reduceReserve(change,previous,context) {
   check(iso(context?.now),'CLOCK');
   const m=checked(change,context.actorName);
@@ -165,8 +191,13 @@ export function reduceReserve(change,previous,context) {
     const fold=appendStatus(m,previous,context);
     if(!fold) return result('duplicate_operation_mismatch');
     ({row,event}=fold);
+  } else if(previous.version!==m.baseVersion) {
+    return result('version_conflict',{current_version:previous.version});
+  } else if(m.kind==='edit'&&Object.hasOwn(m.patch,'lift')) {
+    const fold=applyLift(m,previous,context);
+    if(fold.error)return result(fold.error);
+    ({row,event}=fold);
   } else {
-    if(previous.version!==m.baseVersion) return result('version_conflict',{current_version:previous.version});
     if(m.kind==='edit'&&Object.hasOwn(m.patch,'comment')) {
       const decision=editComment(previous,m,context);
       if(decision.error)return result(decision.error);

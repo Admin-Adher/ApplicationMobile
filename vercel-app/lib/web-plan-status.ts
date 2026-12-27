@@ -54,13 +54,26 @@ function validComment(value: unknown, operation: unknown): value is Record<strin
     commentText(value.previousContent);
 }
 
+function validLift(value: unknown, plan: unknown): value is Record<string,unknown> {
+  if (!record(value) || !exact(value,['action','plan','fromStatus','reason']) ||
+      !id(plan) || value.plan !== plan || !commentText(value.reason) || value.reason !== value.reason.trim()) return false;
+  const {action,fromStatus,reason} = value;
+  if (action === 'request') return (fromStatus === 'open' || fromStatus === 'in_progress' || fromStatus === 'waiting') &&
+    ('Demande de levée — ' + reason).length <= 500;
+  return action === 'reject' && fromStatus === 'verification' && ('Levée refusée — ' + reason).length <= 500;
+}
+
 // Check the confirmed row, never a projected edit or an author display name.
+// A lift carries a server-authored comment and requires the same live rights.
 export function planCommentMatches(actor: string, row: unknown, payload: Record<string,unknown>) {
   const {patch,baseVersion,organization_id,chantier_id,plan,reserveId} = payload;
   if (!actor || !record(row) || row.id !== reserveId || row.organization_id !== organization_id ||
       row.chantier_id !== chantier_id || row.plan_id !== plan || row.deleted_at ||
-      !positive(baseVersion) || row.version !== baseVersion || !record(patch) ||
-      !exact(patch,['comment']) || !validComment(patch.comment,payload.id)) return false;
+      !positive(baseVersion) || row.version !== baseVersion || !record(patch)) return false;
+  if (exact(patch,['lift'])) return validLift(patch.lift,plan) && !row.archived_at &&
+    row.status === patch.lift.fromStatus && [row.comments ?? [],row.history ?? []].every(entries =>
+      Array.isArray(entries) && !entries.some(entry => entry?.id === payload.id));
+  if (!exact(patch,['comment']) || !validComment(patch.comment,payload.id)) return false;
   const change = patch.comment;
   const comments = row.comments ?? [];
   if (!Array.isArray(comments)) return false;
@@ -89,7 +102,7 @@ function command(kind: WebQueuedOperation['kind'], payload: Record<string,unknow
   if (!id(org) || !planStatusEnabled(org) || process.env.NEXT_PUBLIC_PLAN_SYNC_V3_ORG !== org ||
       !id(site) || site === '*' || process.env.NEXT_PUBLIC_PLAN_WRITES_V3_SITE !== site)
     throw Error('Vérifiez le chantier pilote et synchronisez le plan avant de modifier cette réserve.');
-  if (kind !== 'reserve_edit' && record(patch) && Object.hasOwn(patch,'comment'))
+  if (kind !== 'reserve_edit' && record(patch) && (Object.hasOwn(patch,'comment') || Object.hasOwn(patch,'lift')))
     throw Error('Envoyez le commentaire séparément des autres modifications.');
   if (kind === 'plan_progress' || kind === 'plan_annotation') return sheetCommand(kind,payload);
   if (!id(plan) || !id(reserve) || !id(operation) || !uuid.test(operation)) throw Error('Identifiant de réserve ou d’opération invalide.');
@@ -102,6 +115,12 @@ function command(kind: WebQueuedOperation['kind'], payload: Record<string,unknow
   if ((!creating && (kind !== 'reserve_edit' || !positive(baseVersion))) || !record(values))
     throw Error('Synchronisez la version de la réserve avant de réessayer.');
   const keys = Object.keys(values);
+  if (!creating && Object.hasOwn(values,'lift')) {
+    if (!exact(payload,['id','organization_id','chantier_id','plan','reserveId','baseVersion','patch']) ||
+        !exact(values,['lift']) || !validLift(values.lift,plan))
+      throw Error('Vérifiez le statut et le texte de la levée avant de réessayer.');
+    return {path:'edit',body:{reserve,operation,baseVersion,patch}};
+  }
   if (!creating && Object.hasOwn(values,'comment')) {
     if (!exact(payload,['id','organization_id','chantier_id','plan','reserveId','baseVersion','patch']) ||
         !exact(values,['comment']) || !validComment(values.comment,operation))
@@ -158,7 +177,7 @@ export function touchesReserveStatus(row: WebQueuedOperation) {
   return kind === 'reserve_status' || kind === 'reserve_lift' ||
     (kind === 'reserve_workflow' && ['sign_lift','reject_lift'].includes(String(payload.action))) ||
     ((kind === 'reserve_edit' || kind === 'reserve_edit_full') &&
-      (!!payload.event || (record(payload.patch) && Object.hasOwn(payload.patch,'status'))));
+      (!!payload.event || (record(payload.patch) && (Object.hasOwn(payload.patch,'status') || Object.hasOwn(payload.patch,'lift')))));
 }
 
 export function touchesPlanReserve(row: WebQueuedOperation) {
@@ -188,7 +207,7 @@ export async function sendWebPlanStatus(op: WebQueuedOperation, access: Access):
   const session = await access.getSession().catch(() => null);
   if (!bound() || !session?.access_token || !session.user?.id || session.user.is_anonymous ||
       session.user.id + ':' + org !== owner) return 'unavailable';
-  const comment = path === 'edit' && record(patch) && Object.hasOwn(patch,'comment');
+  const comment = path === 'edit' && record(patch) && (Object.hasOwn(patch,'comment') || Object.hasOwn(patch,'lift'));
   const canComment = () => canWritePlanComment(access.role,access.canEdit,access.canCreate);
   // On reconnect the outbox may wake before the first V3 list is available.
   if (comment && canComment() && access.commentReserve?.(String(reserveId)) === undefined) return 'unavailable';

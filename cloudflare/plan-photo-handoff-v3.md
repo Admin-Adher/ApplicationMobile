@@ -53,8 +53,8 @@ retrying. Never trim references or adjust totals to force a partial import.
    journal rows, matching plan catalog, current R2 metadata and a fresh
    external fence proof before the atomic batch. A failed import must leave
    the generation blocked. Reverify before another attempt.
-4. The caller separately controls `service.rebuild()`. With strict coverage
-   enabled, publication refuses an unsealed registry or any active reference
+4. The caller separately controls `service.rebuild()`. With mandatory coverage
+   verification, publication refuses an unsealed registry or any active reference
    without an exact matching reserve and plan. This check uses the sealed
    inventory and does not reread R2 during each publication.
 

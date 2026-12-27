@@ -29,18 +29,64 @@ function input(bytes) {
 // project name or a recipient. Only an exact selection can be exported.
 function reportInput(bytes) {
   const raw=text.decode(bytes),x=JSON.parse(raw);
-  if(!record(x)||JSON.stringify(x)!==raw||Object.keys(x).length!==7||
+  if(!record(x)||JSON.stringify(x)!==raw||Object.keys(x).length!==8||
+     !['individual_reserve','global_reserves','csv_reserves'].includes(x.format)||
      typeof x.actor!=='string'||!uuid.test(x.actor)||typeof x.org!=='string'||!uuid.test(x.org)||
      !validId(x.site)||x.site==='*'||!['admin','conducteur','chef_equipe'].includes(x.role)||
      !record(x.permissions)||!Object.values(x.permissions).every(v=>typeof v==='boolean')||
      !(x.generation===null||(typeof x.generation==='string'&&uuid.test(x.generation)))||
      !Array.isArray(x.selection)||!x.selection.length||x.selection.length>2000||
+     (x.format==='individual_reserve'&&x.selection.length!==1)||
      x.selection.some(e=>!Array.isArray(e)||e.length!==2||!validId(e[0])||!Number.isSafeInteger(e[1])||e[1]<1)||
      new Set(x.selection.map(e=>e[0])).size!==x.selection.length)return;
   return {actor:x.actor,org:x.org,site:x.site,kind:'reserves',known:{},report:x};
 }
 
-function reportData({gen,deadline,site_name,role,permissions},control,items,report) {
+// Reduce data on the Worker before transport. Global and CSV exports
+// never need photo references, history, comments, signatures or locations
+// from the handset. Only the single sheet can request evidence.
+const reportFields=['organization_id','chantier_id','id','version','archived_at','deleted_at',
+  'title','description','building','zone','level','company','deadline','status','priority',
+  'created_at','closed_at','closed_by','plan_id','plan_number','kind'];
+function pick(item,keys) {
+  if(!record(item))throw Error('REPORT_FIELD');
+  const fields={};
+  for(const key of keys){
+    if(!Object.hasOwn(item,key))continue;
+    const value=item[key];
+    if(value!=null&&typeof value!=='string'&&typeof value!=='number')throw Error('REPORT_VALUE');
+    fields[key]=value;
+  }
+  return fields;
+}
+function annotations(items) {
+  return items?.map(a=>({
+    ...pick(a,['tool','label','text','x','y']),
+    color:typeof a.color==='string'&&/^#(?:[a-f0-9]{3}|[a-f0-9]{6}|[a-f0-9]{8})$/i.test(a.color)?a.color:undefined,
+    points:a.points?.map(p=>pick(p,['x','y'])),
+  }));
+}
+function reportRow(row,plans,sheet) {
+  const item=pick(row,reportFields);
+  if(row.companies!=null){
+    if(!Array.isArray(row.companies)||!row.companies.every(x=>typeof x==='string'))throw Error('REPORT_COMPANIES');
+    item.companies=row.companies;
+  }
+  // An older revision may have left the current menu. Keep the original
+  // ID and pin, never relabel it with the name of the replacement drawing.
+  const current=plans.get(row.plan_id);
+  if(current)[item.plan_name,item.plan_revision]=current;
+  if(sheet){
+    item.history=row.history?.map(h=>pick(h,['createdAt','author','oldValue','newValue','action']));
+    if(row.photo_uri!=null&&typeof row.photo_uri!=='string')throw Error('REPORT_PHOTO');
+    item.photo_uri=row.photo_uri;
+    item.photo_annotations=annotations(row.photo_annotations);
+    item.photos=row.photos?.map(p=>({...pick(p,['uri','kind']),annotations:annotations(p.annotations)}));
+  }
+  return item;
+}
+
+function reportData({gen,deadline,site_name,role,permissions,expected_plans,catalog},control,items,report) {
   const grants=JSON.parse(permissions);
   if(!record(grants)||typeof gen!=='string'||!uuid.test(gen)||!validId(site_name)||role!==report.role||
      Object.keys(grants).length!==Object.keys(report.permissions).length||
@@ -51,22 +97,35 @@ function reportData({gen,deadline,site_name,role,permissions},control,items,repo
      !Number.isSafeInteger(control.details?.minimum_media_protocol??1)||
      (control.details?.minimum_media_protocol??1)<0||
      (report.generation!==null&&gen!==report.generation))return;
+  const menu=JSON.parse(catalog);
+  if(!Array.isArray(menu)||menu.length!==expected_plans)return;
+  const plans=new Map();
+  for(const [plan,name,revision] of menu){
+    if(!validId(plan)||plans.has(plan)||(name!=null&&typeof name!=='string')||
+       (revision!=null&&typeof revision!=='string'&&!Number.isSafeInteger(revision)))return;
+    plans.set(plan,[name,revision==null?null:String(revision)]);
+  }
   const rows=new Map(items.map(([id,,row])=>[id,row]));
   const selected=[];
   for(const [id,version] of report.selection) {
     const row=rows.get(id);
     if(!row||row.version!==version||row.archived_at!==null||row.deleted_at!==null)return;
-    if(report.generation===null)selected.push(row);
+    if(report.generation===null)selected.push(reportRow(row,plans,report.format==='individual_reserve'));
   }
   // The final confirmation carries no row bodies or media references.
   return {owner:report.actor,org:report.org,site:report.site,name:site_name,
-    generation:gen,deadline,rows:selected};
+    generation:gen,format:report.format,deadline,rows:selected};
 }
 
 // One snapshot across all pages. Never issue several eventually consistent
 // queries or a delta based on a client-supplied generation or row list.
 const sql=report=>`SELECT p.page,p.page_count,p.row_count,p.rows_json,g.gen,a.control,
-            ${report?'g.site_name,a.role,a.permissions,':''}
+            ${report?`g.site_name,a.role,a.permissions,g.expected_plans,
+            CASE WHEN p.page=0 THEN (
+              SELECT json_group_array(json_array(c.plan,json_extract(c.meta,'$.name'),
+                coalesce(nullif(json_extract(c.meta,'$.revision_code'),''),json_extract(c.meta,'$.revision_number'))))
+              FROM bt_catalog c JOIN bt_review r ON r.gen=c.gen AND r.plan=c.plan
+              WHERE c.gen=g.gen AND r.actor=a.actor) END AS catalog,`:''}
             min(g.valid_until,a.valid_until) AS deadline
   FROM bt_generations g JOIN bt_grants a ON a.gen=g.gen
   JOIN bt_sync_pages p ON p.gen=g.gen AND p.actor=a.actor

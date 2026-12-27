@@ -1,7 +1,7 @@
 import type { Reserve, ReservePhoto } from '../constants/types';
 import type { NativePlanCommand } from './nativePlanFormsV3';
 
-export type EvidenceAction = 'editPhotos' | 'liftRequest' | { action: 'rejectLift'; reason: string };
+export type EvidenceAction = 'editPhotos' | 'liftRequest' | { action: 'rejectLift' | 'requestLift'; reason: string };
 
 export function storedPhotos(r: Reserve): ReservePhoto[] {
   return r.photos ?? (r.photoUri
@@ -50,7 +50,7 @@ export function evidenceDrafts(
     visible.push({
       operation: cmd.operation, action: cmd.action, title: draft.title,
       photos: Array.isArray(draft.photos) ? draft.photos.length : 0,
-      comment: cmd.action === 'rejectLift' && typeof draft.reason === 'string' ? draft.reason :
+      comment: cmd.action !== 'editPhotos' && typeof draft.reason === 'string' ? draft.reason :
         cmd.action === 'liftRequest' && isNew && last?.authorId === user.id &&
         typeof last.content === 'string' ? last.content : '',
     });

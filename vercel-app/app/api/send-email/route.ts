@@ -1,3 +1,4 @@
+import { legacyReserveNoticeAllowed } from '@/lib/plan-notice-legacy-v3';
 import { after, NextRequest, NextResponse } from 'next/server';
 import { sendEmail } from '@/lib/sender';
 import { enqueueInvitation, enqueueRecovery, processEmailJobs, EmailQueueError } from '@/lib/email-outbox';
@@ -117,16 +118,16 @@ async function recipientAllowed(caller: CallerContext, type: string, to: string)
   return matchesEmail(users) || matchesEmail(companiesResult.data);
 }
 
-async function reserveBelongsToCaller(caller: CallerContext, reserveId: unknown) {
+async function reserveForCaller(caller: CallerContext, reserveId: unknown) {
   const supabase = serviceClient();
   if (!supabase || !caller.organizationId || !reserveId) return false;
   const { data, error } = await supabase
     .from('reserves')
-    .select('id')
+    .select('id, organization_id, chantier_id')
     .eq('id', String(reserveId))
     .eq('organization_id', caller.organizationId)
     .maybeSingle();
-  return !error && Boolean(data?.id);
+  return !error && data?.id ? data : null;
 }
 
 async function resolveRecipientLanguage(email: string, fallback?: string | null) {
@@ -228,8 +229,12 @@ export async function POST(req: NextRequest) {
       && caller.role !== 'super_admin') {
       return NextResponse.json({ error: 'Droits administrateur requis' }, { status: 403, headers });
     }
-    if (String(type).startsWith('reserve-') && !await reserveBelongsToCaller(caller, body.reserveId)) {
-      return NextResponse.json({ error: 'Réserve hors organisation' }, { status: 403, headers });
+    if (String(type).startsWith('reserve-')) {
+      const reserve = await reserveForCaller(caller, body.reserveId);
+      if (!reserve) return NextResponse.json({ error: 'Réserve hors organisation' }, { status: 403, headers });
+      if (!legacyReserveNoticeAllowed(reserve)) {
+        return NextResponse.json({ success: true, suppressed: true }, { headers });
+      }
     }
 
     if (type === 'invitation' || type === 'password-reset') {

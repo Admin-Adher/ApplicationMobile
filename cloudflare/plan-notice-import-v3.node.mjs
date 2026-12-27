@@ -6,6 +6,7 @@ import {readFileSync} from 'node:fs';
 import {actor,org,site,fixture,create,req,token} from './plan-d1-fixture.mjs';
 import {createNoticeImporter} from './plan-notice-import-v3.mjs';
 import {createPlanNotifier,createPrivateNotifier,suppressNoticeDestination} from './plan-reminders-v3.mjs';
+import {createPrivateNoticeJobs,createPrivateNoticeRevocations} from './plan-notice-jobs-v3.mjs';
 
 const opaque=s=>createHash('sha256').update('synthetic-only:'+s).digest('hex');
 const company='example-company-id',label='Test company';
@@ -436,4 +437,145 @@ test('a private recipient revoked at the provider boundary never reaches the tra
   assert.ok(revoked);
   assert.deepEqual(sent,[]);
   assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_handoffs').get().n,0);
+});
+
+// No HTTP server or real delivery. Exercise the private scheduled and queue
+// handlers with local D1, the isolated account double, and a service binding.
+async function jobFixture(t,{mode='active',reply}={}) {
+  const x=await background(t);
+  const jobs=[],calls=[];
+  const pilot={...x.opts.pilot,privateNotices:mode,noticeJobs:mode,noticeQueueName:'synthetic'};
+  const options={...x.opts,pilot,
+    noticeQueue:{async send(body){jobs.push(structuredClone(body));},
+      async sendBatch(messages){assert.ok(messages.length<=100);jobs.push(...messages.map(m=>structuredClone(m.body)));}},
+    noticeRelay:{async fetch(req){
+      const body=await req.json();
+      calls.push({body,method:req.method,url:req.url,redirect:req.redirect,key:req.headers.get('idempotency-key')});
+      return reply?reply(body):Response.json({claim:body.claim,outcome:'accepted'});
+    }}};
+  const worker=createPrivateNoticeJobs(options);
+  const schedule=(cron='* * * * *')=>worker.scheduled({cron,scheduledTime:Date.now()});
+  const consume=(body,handler=worker)=>handler.queue({queue:'synthetic',messages:[{body}]});
+  await x.refresh(1);
+  return {...x,jobs,calls,pilot,options,worker,schedule,consume};
+}
+const dailyCron='0 7 * * *';
+
+test('private scheduled jobs require explicit mode, preview cannot cross the delivery boundary',async t=>{
+  const {options,worker,schedule,jobs,consume,calls,sql,pilot}=await jobFixture(t,{mode:'preview'});
+  assert.deepEqual(Object.keys(worker),['scheduled','queue']);
+  for(const change of [{noticeJobs:undefined},{noticeJobs:'active'},{privateNotices:'active'},{noticeImport:false}])
+    assert.throws(()=>createPrivateNoticeJobs({...options,pilot:{...pilot,...change}}));
+  const active={...options,pilot:{...pilot,privateNotices:'active',noticeJobs:'active'}};
+  assert.throws(()=>createPrivateNoticeJobs({...active,noticeRelay:null}));
+  assert.deepEqual(await schedule(),{enqueued:2});
+  assert.deepEqual(await schedule(dailyCron),{enqueued:2});
+  assert.equal(jobs.length,4);
+  for(const job of jobs)assert.deepEqual(await consume(job),{eligible:1});
+  await assert.rejects(consume(jobs[0],createPrivateNoticeJobs(active)),/^Error: NOTICE_JOB$/);
+  assert.equal(calls.length,0);
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_claims').get().n,0);
+});
+
+test('recent sealed events and the daily scan submit one private lease per channel even on duplicate cron ticks',async t=>{
+  const {jobs,schedule,consume,operation,calls,checks,recipient,sql,sent}=await jobFixture(t);
+  for(let i=0;i<2;i++){
+    await schedule();await schedule(dailyCron);
+  }
+  assert.equal(jobs.length,8);
+  assert.equal(jobs[0].operation,operation);
+  assert.ok(!JSON.stringify(jobs).includes(recipient));
+  assert.doesNotMatch(JSON.stringify(jobs),/Test company|@|subscription|title|photos|token|Bearer|Reader/);
+  const all=await Promise.all(jobs.map(job=>consume(job)));
+  assert.equal(all.filter(x=>x.accepted===1).length,4);
+  assert.equal(all.filter(x=>x.duplicate===1).length,4);
+  assert.equal(sent.length,0);
+  assert.equal(calls.length,4);
+  const claims=sql.prepare('SELECT id,channel,kind FROM bt_notice_claims').all();
+  assert.deepEqual(claims.map(x=>x.channel+':'+x.kind).sort(),
+    ['email:created','email:overdue','push:created','push:overdue']);
+  for(const {body,method,url,redirect,key} of calls){
+    assert.equal(method,'POST');assert.equal(url,'https://notice.internal/v3/submit');assert.equal(redirect,'error');
+    assert.deepEqual(Object.keys(body).sort(),['claim','expires','nonce']);
+    assert.equal(key,body.claim);
+    assert.ok(claims.some(c=>c.id===key));assert.ok(checks.some(x=>x.nonce===body.nonce));
+  }
+  assert.equal(new Set(calls.map(c=>c.key)).size,4);
+});
+
+test('private jobs reject the wrong queue, unexpected fields, wrong scope, stale or oversized batches',async t=>{
+  const {worker,jobs,schedule,consume,calls}=await jobFixture(t);
+  await assert.rejects(schedule('0 8 * * *'));
+  await assert.rejects(worker.scheduled({cron:dailyCron,scheduledTime:Date.now()-400000}));
+  await schedule();
+  const body=jobs[0];
+  await assert.rejects(worker.queue({queue:'another',messages:[{body}]}));
+  await assert.rejects(worker.queue({queue:'synthetic',messages:[{body},{body}]}));
+  for(const patch of [{actor},{route:'a'.repeat(64)},{operation:'bogus'},{date:'9999-12-30'},{kind:'refresh'}])
+    await assert.rejects(consume({...body,...patch}),/^Error: NOTICE_JOB$/);
+  for(const patch of [{operation:randomUUID()},{date:'2000-01-01'}])
+    assert.deepEqual(await consume({...body,...patch}),{expired:1});
+  assert.equal(calls.length,0);
+});
+
+test('private relay ambiguity consumes the claim and malformed receipts never become acceptance',async t=>{
+  for(const reply of [
+    ()=>{throw Error('sensitive provider error');},
+    ()=>new Response('X'.repeat(257),{headers:{'content-type':'application/json'}}),
+    ()=>Response.json({claim:randomUUID(),outcome:'accepted'}),
+    ({claim})=>Response.json({claim,outcome:'accepted'},{status:503}),
+    ({claim})=>Response.json({claim,outcome:'accepted',providerId:'unexpected'}),
+  ]){
+    const {jobs,schedule,consume,calls}=await jobFixture(t,{reply});
+    await schedule();
+    assert.deepEqual(await consume(jobs[0]),{uncertain:1});
+    assert.deepEqual(await consume(jobs[0]),{duplicate:1});
+    assert.equal(calls.length,1);
+  }
+});
+
+test('withdrawals keep working without a source or provider and protect already queued work',async t=>{
+  const {pilot,options,recipient,jobs,schedule,consume,calls,sql}=await jobFixture(t);
+  const withdraw=createPrivateNoticeRevocations({db:options.db,pilot:{...pilot,noticeJobs:undefined}});
+  await schedule();
+  const {target}=sql.prepare("SELECT target FROM bt_notice_current WHERE actor=? AND channel='email'").get(recipient);
+  await assert.rejects(withdraw({kind:'destination',channel:'email',target,actor}));
+  await withdraw({kind:'destination',channel:'email',target});
+  await withdraw({kind:'membership',channel:'push',actor:recipient,revision:2});
+  for(const job of jobs)assert.deepEqual(await consume(job),{skipped:1});
+  assert.equal(calls.length,0);
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_claims').get().n,0);
+});
+
+test('daily pages continue over the private queue and reevaluate the current D1 generation',async t=>{
+  const {jobs,schedule,consume,calls,x}=await jobFixture(t);
+  for(const reserve of ['pin-2','pin-3']){
+    const result=await x.cmd.createReserve(req,{...create,operation:randomUUID(),reserve,
+      fields:{...create.fields,company:label,deadline:'2020-01-01'}});
+    assert.equal(result.refresh,'published');
+  }
+  await schedule(dailyCron);
+  assert.deepEqual(await consume(jobs[0]),{accepted:2});
+  assert.equal(jobs.length,3);
+  assert.deepEqual(Object.keys(jobs[2].cursor).sort(),['after','gen']);
+  assert.deepEqual(await consume(jobs[2]),{accepted:1});
+  assert.equal(jobs.length,3);
+  assert.equal(calls.length,3);
+});
+
+test('withdrawal redelivery confirms the exact primary tombstones and rejects stale revisions',async t=>{
+  const {pilot,options,recipient,refresh}=await jobFixture(t);
+  const withdraw=createPrivateNoticeRevocations({db:options.db,pilot});
+  const event={kind:'membership',channel:'both',actor:recipient,revision:2};
+  for(let i=0;i<2;i++)assert.deepEqual(await withdraw(event),{blocked:true});
+  await refresh(3);
+  await assert.rejects(withdraw(event),/^Error: NOTICE_JOB$/);
+});
+
+test('a provider timeout after handoff is never resent through the private queue',async t=>{
+  const {jobs,schedule,consume,calls}=await jobFixture(t,{reply:()=>new Promise(()=>{})});
+  await schedule();
+  assert.deepEqual(await consume(jobs[0]),{uncertain:1});
+  assert.deepEqual(await consume(jobs[0]),{duplicate:1});
+  assert.equal(calls.length,1);
 });

@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { authenticateRequest, createServiceClient, getOrganizationUsers, type AuthenticatedRequest } from '@/lib/server-auth';
 import { collectRegistryMediaRefs, replaceResolvedMediaRefs, resolveAuthorizedMediaRefs } from '@/lib/private-media-server';
 import { planReport, protectedReport } from '@/lib/plan-report-v3';
-import { resolveReservePhoto } from '@/lib/plan-photo-v3';
+import { resolveReportPhoto } from '@/lib/plan-photo-v3';
 import { buildCsvReport } from '../../../../lib/reserveCsv';
 import { fieldReportTranslator } from '@/lib/field-report-translation';
 import { localeForLang } from '@/lib/i18n';
@@ -880,14 +880,22 @@ export async function POST(req: NextRequest) {
     if (protectedReport(callerProfile.organization_id, payload)) {
       return planReport(req, callerProfile.auth.authority, payload, {
         reauthenticate: async () => (await authenticatedCallerProfile(req, supabase))?.auth.authority ?? null,
-        photo: resolveReservePhoto,
+        photo: resolveReportPhoto,
+        async thumbnail(bytes) {
+          // Decode only the pinned bytes. Strip metadata, orient, bound both
+          // axes and fail the whole sheet if a photo cannot be decoded.
+          const { default: sharp } = await import('sharp');
+          return sharp(bytes, { limitInputPixels: 48000000 })
+            .rotate().resize(960, 960, { fit: 'inside', withoutEnlargement: true })
+            .flatten({ background: '#ffffff' }).jpeg({ quality: 80 }).toBuffer();
+        },
         async render(type, model) {
           if (type === 'csv_reserves') {
-            const csv = buildCsvReport(model.reserves, fieldReportTranslator(model.language), localeForLang(model.language));
+            const csv = buildCsvReport(model.reserves, fieldReportTranslator(model.language), localeForLang(model.language), model.language);
             return new TextEncoder().encode('\uFEFF' + csv);
           }
           const html = type === 'individual_reserve'
-            ? buildIndividualReserveHtml({ ...model, planTextOnly: true })
+            ? buildIndividualReserveHtml({ ...model, planTextOnly: true }, true)
             : buildGlobalReservesHtml({ ...model, completeText: true });
           return renderPdfBuffer(html, true);
         },

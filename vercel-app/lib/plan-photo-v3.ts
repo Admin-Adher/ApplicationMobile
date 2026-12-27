@@ -47,6 +47,17 @@ async function parse(request:Request,site:string) {
 // The API sees the session. Only the signed actor, grant scope and immutable
 // reference reach the Worker. Never convert a refusal into a registry RPC.
 export async function resolveReservePhoto(request:Request):Promise<Response>{
+  return resolvePinnedPhoto(request);
+}
+
+// Server-to-server only. These constraints never come from the HTTP body or
+// headers. A grant from a newer publication must not illustrate an old sheet.
+export async function resolveReportPhoto(request:Request,actor:string,generation:string):Promise<Response>{
+  if(!uuid.test(actor)||!uuid.test(generation))return deny(403);
+  return resolvePinnedPhoto(request,{actor,generation});
+}
+
+async function resolvePinnedPhoto(request:Request,report?:{actor:string;generation:string}):Promise<Response>{
   const org=process.env.PLAN_READER_V3_ORG,site=planReaderSite();
   const origin=process.env.BUILDTRACK_PLAN_PHOTO_ORIGIN,key=process.env.BUILDTRACK_PLAN_PHOTO_SECRET;
   if(process.env.PLAN_PHOTO_V3_MODE!=='active'||process.env.PLAN_READER_V3_MODE!=='active'||
@@ -70,7 +81,7 @@ export async function resolveReservePhoto(request:Request):Promise<Response>{
     const session=await verifiedBearer(request,undefined,{reportUnavailable:true,cancelAuthOnDisconnect:true});
     if(!session)return deny(401);
     const actor=session.authUser.id;
-    if(!uuid.test(actor)||session.authUser.is_anonymous)return deny(403);
+    if(!uuid.test(actor)||session.authUser.is_anonymous||(report&&actor!==report.actor))return deny(403);
     if(!checkRateLimit('plan-photo:'+actor,180,60000).allowed)return deny(429);
     request.signal.throwIfAborted();
     const body=JSON.stringify({actor,org,site,...input,client,protocol:Number(protocol),build:client==='android'?Number(build):null});
@@ -101,7 +112,7 @@ export async function resolveReservePhoto(request:Request):Promise<Response>{
       return {gen,asset,objectKey,etag,modified,size,format,until};
     };
     const grant=await decision();
-    if(!grant)return deny(403);
+    if(!grant||(report&&grant.gen!==report.generation))return deny(403);
     signal.throwIfAborted();
     const response=await getPinnedR2Photo(grant.objectKey,grant.etag,signal);
     const h=response.headers;

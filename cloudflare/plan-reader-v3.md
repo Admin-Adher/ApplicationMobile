@@ -238,6 +238,8 @@ an unfenced background task or a membership writer outside the perimeter.
 
 ### Data and identity
 
+The D1 service refuses startup unless pilot.requirePhotoRegistry is true. Install the photo schema and verify the complete registry before the first publication, including sites without photos. A missing seal also denies commands. See plan-photo-handoff-v3.md.
+
 1. Use a new private D1 binding with the projection, sync and coordinator
    schemas. Apply `plan-journal-v3.sql`, `plan-d1-sheet-v3.sql` and then
    `plan-d1-lock-v3.sql` once before the first journal import. The first

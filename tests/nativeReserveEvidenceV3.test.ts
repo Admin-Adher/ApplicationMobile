@@ -176,3 +176,32 @@ it('does not split a refusal into a status and a separate comment, and retains i
     }
   }
 });
+
+it('submits text as one explicit staff action, clearing only a durable draft or a queued action',async()=>{
+  for(const outcome of ['queued','draft',undefined]){
+    const {captured:x,handlers}=harness(true);
+    x.liftPhoto=null;
+    x.updateReserveFields.mockResolvedValue(outcome);
+    await handlers.handleSubmitLiftRequest();
+    const [row,intent]=x.updateReserveFields.mock.calls[0] as unknown[];
+    assert.equal(row,x.storedReserve);
+    assert.deepEqual(JSON.parse(JSON.stringify(intent)),{action:'requestLift',reason:'Note'});
+    assert.equal(x.setLiftComment.mock.calls.length,outcome?1:0);
+    x.reserve.status='verification';
+    handlers.handleRejectVerification();
+    // The confirmation handler starts an async callback in a separate VM.
+    await new Promise<void>(resolve=>setTimeout(resolve,0));
+    assert.equal(x.setRejectReason.mock.calls.length,outcome?1:0);
+    assert.equal(x.updateReserveFields.mock.calls.length,2);
+    for(const fn of [x.setSaveSuccess,x.addComment,x.addPhoto,x.updateReserveStatus])assert.equal(fn.mock.calls.length,0);
+  }
+});
+
+it('shows only the owner’s local text request and never needs a speculative comment snapshot',()=>{
+  const planCommand={kind:'draft' as const,action:'liftRequest',state:'queued' as const,
+    operation:'m',owner:user.id,org:user.organizationId,reserve:original.id,site:original.chantierId!,
+    input:{id:original.id,planId:original.planId,chantierId:original.chantierId,title:original.title,reason:'Contrôle'}};
+  const queue=[{terminal:true,terminalStatus:'plan_local_draft',planCommand}];
+  assert.equal(evidenceDrafts(queue,user,original)[0].comment,'Contrôle');
+  assert.deepEqual(evidenceDrafts(queue,{...user,id:'other'},original),[]);
+});
