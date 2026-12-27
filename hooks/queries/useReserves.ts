@@ -1,4 +1,5 @@
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
+import { nativePlanSyncV3, readNativePlanSyncV3 } from '@/lib/nativePlanSyncV3';
 import { createVisibleSync, isVisibleReadDenied, visibleLocalRows } from '@/lib/visibleSync';
 import { wakeRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -246,6 +247,8 @@ function createReserveWithPhotosRpcArgs(source: Record<string, any>, reserve: Re
 export function useReserves() {
   const { user, isSessionValidationPending } = useAuth();
   const userId = user?.id;
+  const delegated = nativePlanSyncV3(user);
+  const scoped = delegated || nativeSyncV2;
   const { isOnline, enqueueOperation, queue, queueLoaded } = useNetwork();
   const queryClient = useQueryClient();
   const previewOwner = useRef<typeof user | null>(null);
@@ -339,7 +342,7 @@ export function useReserves() {
       // where server-deleted rows re-appear on every restart.
       const rqCached = queryClient.getQueryData<Reserve[]>(queryKeys.reserves());
       if (!cached && rqCached?.length) cached = rqCached;
-      if (nativeSyncV2) cached = serverRows.local(userId, cached, queueRef.current);
+      if (scoped) cached = serverRows.local(userId, cached, queueRef.current);
 
       // No backend (mock mode)
       if (!isSupabaseConfigured) {
@@ -359,6 +362,12 @@ export function useReserves() {
       // Hydration can finish while the same in-flight query is waiting for
       // storage or authentication. Honour it only for the same valid owner.
       const hydrated = !!user && previewOwner.current === user;
+      if (delegated && !hydrated) {
+        // A pending session or account transition cannot authorize the
+        // previous paginated SQL path while the live owner is unavailable.
+        scheduleServerRetry();
+        return newerRows() ?? cached ?? [];
+      }
       if (!queueLoaded && !hydrated) return newerRows() ?? cached ?? [];
 
       // Prime only an empty query for this mounted, validated session.
@@ -381,9 +390,12 @@ export function useReserves() {
           }
           return await q.range(from, to).abortSignal(signal);
         }, signal);
-        const data = nativeSyncV2 && user && hydrated
-          ? await serverRows.read(user, signal, () => previewOwner.current === user,
-            params => (supabase as any).rpc('mobile_sync_visible_v2', params).abortSignal(signal), full)
+        const current = () => previewOwner.current === user;
+        const data = scoped && user && hydrated
+          ? delegated
+            ? await readNativePlanSyncV3(serverRows, user, signal, current)
+            : await serverRows.read(user, signal, current,
+              params => (supabase as any).rpc('mobile_sync_visible_v2', params).abortSignal(signal), full)
           : await full();
         // A cancelled or replaced query no longer owns this disk snapshot.
         if (signal.aborted || queryClient.getQueryCache().find({
@@ -405,7 +417,7 @@ export function useReserves() {
             };
           });
         const pendingIds = pendingIdsForTable(currentQueue, 'reserves');
-        if (nativeSyncV2 && hydrated) cached = visibleLocalRows('reserves', fresh, cached, currentQueue);
+        if (scoped && hydrated) cached = visibleLocalRows('reserves', fresh, cached, currentQueue);
         const merged = syncPendingPlanNumbers(
           mergeWithCache<Reserve>(fresh, cached, pendingIds, { queueLoaded: queueLoaded || hydrated }), fresh, pendingIds,
         );
@@ -415,9 +427,9 @@ export function useReserves() {
         if (!local && currentQueue.length === 0 && !queueRef.current?.length) confirm?.();
         return local ?? merged;
       } catch (err) {
-        if (nativeSyncV2 && (err as Error)?.name === 'AbortError' && !signal.aborted) throw err;
+        if (scoped && (err as Error)?.name === 'AbortError' && !signal.aborted) throw err;
         if (signal.aborted) return cached ?? [];
-        if (nativeSyncV2 && isVisibleReadDenied(err)) {
+        if (scoped && isVisibleReadDenied(err)) {
           if (!userId || user !== previewOwner.current) return [];
           serverRows.deny(userId);
           const live = queryClient.getQueryData<Reserve[]>(queryKeys.reserves());

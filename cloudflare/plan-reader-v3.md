@@ -183,3 +183,42 @@ or staging generation remains.
 The PostgreSQL CI job runs isolated content, concurrency, authority and
 creation tests. The APK fixture uses synthetic drawings and revocation.
 Cold timings require a separate full-application run with real transfers.
+
+## Optional list synchronization
+
+Drawing thumbnails and positioned pins are a subset of the workspace.
+Never reconstruct a complete list from the reader catalog. The optional
+publisher obtains the exact ordered output of both existing list RPCs
+under each user's database policies. It compares all row bodies and
+revision tokens with an independent inventory in the same transaction.
+The feature currently requires the user's entire organization inventory to
+belong to one site. Reject a partial list or an unscoped support identity.
+
+1. Keep legacy writes fenced and establish all of the deployment controls
+   above first. Install `plan-sync-v3.sql` after the projection schema.
+   Only set `pilot.syncLists` on the trusted publisher for a complete site.
+   Each generation includes both lists for every approved actor or neither.
+   Verify counts and revoke an actor in an isolated rehearsal.
+2. Use `plan-sync-reader-v3.mjs` as a separate server-only Worker entry
+   point with the same `PLAN_DB` and an independent 32-byte
+   `PLAN_SYNC_SECRET` encoded as lower-case hex. Keep the two keys
+   different. Neither the JWT nor the API service credential goes to D1.
+3. Configure the API server's `BUILDTRACK_PLAN_SYNC_ORIGIN` and
+   `BUILDTRACK_PLAN_SYNC_SECRET`. The two independent active modes are
+   `PLAN_SYNC_V3_MODE` and `PLAN_READER_V3_MODE`. A missing configuration
+   leaves the new API unavailable. The signed envelope is created only
+   after a live Auth check. The API checks the client and strips the
+   server policy before returning data.
+4. For app builds use the exact pilot organization in
+   `EXPO_PUBLIC_PLAN_SYNC_V3_ORG` or `NEXT_PUBLIC_PLAN_SYNC_V3_ORG`.
+   They are off by default. Scope these options to an isolated build until
+   the complete app has passed the cold timing and authorization tests.
+   A known revision suppresses only that row's body. It cannot grant an ID.
+   A failed delegated list read must never trigger the legacy list RPC.
+   Surface a denied scope, protect local unsent work and never present an
+   offline snapshot as a newly authorized result.
+
+The web workspace and native readers use POST /api/plan-sync for eligible
+full lists only. The plan picker, comparison and image still use the
+separate file contract. Realtime, offline writes, document preparation,
+media replacement and non-pilot scopes require their own migration.

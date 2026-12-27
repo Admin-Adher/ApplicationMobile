@@ -2,7 +2,8 @@
 // explicit access to the site inventory and server_plan_read_v2. It must be
 // able to SET LOCAL ROLE authenticated. Never grant the service RPC to that
 // role. The coordinator and the SQL guards retain exclusive ownership.
-import { identifyPlanSession } from './plan-authority-v3.mjs';
+import { authenticated,identifyPlanSession } from './plan-authority-v3.mjs';
+import { readMobileSnapshots } from './plan-sync-export-v3.mjs';
 import { isDeepStrictEqual as same } from 'node:util';
 
 const uuid=x=>typeof x==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
@@ -102,6 +103,7 @@ async function checkPrincipal(conn,{org,site},{actor,sessionId,expires}) {
 // against the expected identity, ETag, size and digest under the same fence.
 export function createPlanLoader({db,pool,auth,pilot,sessionsForSite,verifyAsset,ttlMs=300000}) {
   const {org,site,issuer,enabled}=pilot??{};
+  const syncLists=pilot?.syncLists===true;
   check(enabled===true && uuid(org) && text(site) && site!=='*' && site.length<=255 && site.trim()===site &&
     typeof issuer==='string' && /^https:\/\/[a-z0-9.-]+(?::[0-9]+)?\/auth\/v1$/.test(issuer) &&
     typeof db?.withSession==='function' && typeof pool?.connect==='function' && typeof auth?.getUser==='function' &&
@@ -159,7 +161,7 @@ export function createPlanLoader({db,pool,auth,pilot,sessionsForSite,verifyAsset
     }
     check(await owned(lease,true)===gen,'FENCE');
     leases.set(lease,{gen,ids,identities});
-    return {catalog,actors:[...identities.keys()]};
+    return {catalog,actors:[...identities.keys()],...(syncLists?{syncLists:true}:{})};
   }
   async function authenticate(lease,actor) {
     const state=leases.get(lease);
@@ -168,6 +170,21 @@ export function createPlanLoader({db,pool,auth,pilot,sessionsForSite,verifyAsset
     const {gen,ids}=state;
     const validUntil=Math.min(identity.expires,lease.validUntil);
     const pages=new Map();
+    const inspected=syncLists?new Set():undefined;
+    let consumed=false;
+    async function readSyncLists() {
+      check(arguments.length===0 && syncLists && !consumed && inspected.size===ids.length*2 &&
+        live(validUntil),'SYNC_LEASE');
+      consumed=true;
+      check(await owned(lease,true)===gen,'FENCE');
+      const lists=await onPrimary(pool,scope,async conn=>{
+        await checkPrincipal(conn,scope,identity);
+        await authenticated(conn,identity);
+        return readMobileSnapshots(conn,{actor,org,site});
+      });
+      check(await owned(lease,true)===gen && live(validUntil),'FENCE');
+      return lists;
+    }
     // Bound the memory used by each actor. Obtain both independent RPCs
     // under one primary snapshot, switching only to the authenticated role.
     async function batch(plan) {
@@ -178,9 +195,7 @@ export function createPlanLoader({db,pool,auth,pilot,sessionsForSite,verifyAsset
       const pairs=await onPrimary(pool,scope,async conn=>{
         await checkPrincipal(conn,scope,identity);
         const services=(await conn.query(serviceSql,[actor,site,plans])).rows;
-        await conn.query('SET LOCAL ROLE authenticated');
-        await conn.query("select set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claims',$2,true)",
-          [actor,JSON.stringify({sub:actor,role:'authenticated',session_id:identity.sessionId})]);
+        await authenticated(conn,identity);
         const visible=(await conn.query(visibleSql,[actor,site,plans,org])).rows;
         check(visible.length===plans.length && services.length===plans.length,'VISIBILITY');
         return plans.map((id,i)=>{
@@ -201,11 +216,12 @@ export function createPlanLoader({db,pool,auth,pilot,sessionsForSite,verifyAsset
       for(const pair of pairs) pages.set(...pair);
     }
     await batch(ids[0]);
-    return Object.freeze({actor,validUntil,async readV2(plan,compare) {
+    return Object.freeze({actor,validUntil,...(syncLists?{readSyncLists}:{}),async readV2(plan,compare) {
       check(typeof compare==='boolean' && ids.includes(plan) && live(validUntil),'SCOPE');
       if(!pages.has(plan)) await batch(plan);
       const value=pages.get(plan)?.[Number(compare)];
       check(value && live(validUntil),'SESSION');
+      inspected?.add(plan+':'+Number(compare));
       return structuredClone(value);
     }});
   }

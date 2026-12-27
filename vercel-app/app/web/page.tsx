@@ -3002,7 +3002,13 @@ export default function BuildTrackWebPage() {
 function BuildTrackWebWorkspace() {
   const [authLoadGuard] = useState(createAuthScopedLoadGuard);
   const [visibleLists] = useState(() => createWorkspaceVisibleSync(planReaderV2, (params, signal) =>
-    supabaseBrowser.rpc('mobile_sync_visible_v2', params).abortSignal(signal)));
+    supabaseBrowser.rpc('mobile_sync_visible_v2', params).abortSignal(signal), {
+      organizationId: process.env.NEXT_PUBLIC_PLAN_SYNC_V3_ORG,
+      async getSession() {
+        const { data, error } = await supabaseBrowser.auth.getSession();
+        return error ? null : data.session;
+      },
+    }));
   const authenticatedWorkspace = useAuthenticatedWorkspaceSession({
     onAuthenticatedUserChange: authLoadGuard.setAuthenticatedUser,
   });
@@ -3486,9 +3492,10 @@ function BuildTrackWebWorkspace() {
         setError(loadT('sync.partialLoad', { tables: failedTableList(loadT, failedTables) }));
       }
     };
+    let liveLists = planReaderV2 || visibleLists.delegates(workspaceSnapshotRef.current.profile);
     let invalidated = false;
     function invalidateOfflineSnapshot() {
-      if (!planReaderV2 || invalidated || !loadLease.isCurrent()) return;
+      if (!liveLists || invalidated || !loadLease.isCurrent()) return;
       invalidated = true;
       void visibleLists.store(() => clearWorkspaceSnapshot(user.id)).catch(() => undefined);
     }
@@ -3539,8 +3546,9 @@ function BuildTrackWebWorkspace() {
         profileRows = refreshed;
       }
       const loadedProfile = ((Array.isArray(profileRows) ? profileRows[0] : null) ?? null) as Profile | null;
-      if (!loadedProfile || (planReaderV2 && loadedProfile.id !== user.id)) {
-        if (planReaderV2) {
+      if (loadedProfile) liveLists = planReaderV2 || visibleLists.delegates(loadedProfile);
+      if (!loadedProfile || (liveLists && loadedProfile.id !== user.id)) {
+        if (liveLists) {
           visibleLists.reset();
           invalidateOfflineSnapshot();
           setData(EMPTY_DATA); setProfile(null);
@@ -3631,7 +3639,7 @@ function BuildTrackWebWorkspace() {
 
       const plansReady = workspaceTablesForTab('plans').every(table => readyTables.includes(table));
       const queue = createWorkspaceReadQueue(table => workspaceTablesForTab(activeTabRef.current).includes(table) ? 10 :
-        ['chantiers', 'reserves', 'companies', 'site_plans'].includes(table) ? 5 : 0, 4, plansReady, planReaderV2);
+        ['chantiers', 'reserves', 'companies', 'site_plans'].includes(table) ? 5 : 0, 4, plansReady, liveLists);
       readQueueRef.current = queue;
       // Storage usage is informational and must never hold the workspace open.
       void queue.run('storage_usage', () => readSupabase(signal => (supabaseBrowser as any).rpc('get_storage_usage_guardrail', {
@@ -3646,7 +3654,7 @@ function BuildTrackWebWorkspace() {
         const reportError = (name: string, _message?: string, error?: unknown) => {
           failed = true;
           onError(name);
-          if (!planReaderV2 || !loadLease.isCurrent() || !isVisibleReadDenied(error)) return;
+          if (!liveLists || !loadLease.isCurrent() || !isVisibleReadDenied(error)) return;
           if (table !== 'site_plans' && table !== 'reserves' && table !== 'companies') return;
           denied = true;
           // Do not retain earlier rows or restore a saved copy after a refusal.
@@ -3678,7 +3686,7 @@ function BuildTrackWebWorkspace() {
         setData(previous => ({ ...previous, [key]: table === 'companies' ? companyRefreshGuard.merge(rows, companyReadRevision) : rows }));
         if (table === 'chantiers') setSelectedProjectId(previous => previous !== 'all' && rows.some((row: any) => row.id === previous) ? previous : rows[0]?.id ?? 'all');
         if (table === 'site_plans') {
-          if (planReaderV2 && lostVisibleRows(workspaceSnapshotRef.current.data.sitePlans, rows)) invalidateOfflineSnapshot();
+          if (liveLists && lostVisibleRows(workspaceSnapshotRef.current.data.sitePlans, rows)) invalidateOfflineSnapshot();
           setSelectedPlanId(previous => previous && rows.some((row: any) => row.id === previous) ? previous : rows[0]?.id ?? null);
         }
       });
@@ -3706,13 +3714,13 @@ function BuildTrackWebWorkspace() {
       const inventoryMovementsPromise = readTable('inventory_movements', 'inventoryMovements', {"order":"created_at"}, canViewInventory(loadedProfile));
       void publishWhenCurrent(Promise.all([chantiersPromise, reservesPromise, companiesPromise]), loadLease, ([, reserves, companies]) => {
         if (failedTables.includes('reserves')) return;
-        if (failedTables.includes('companies') && !planReaderV2) return;
+        if (failedTables.includes('companies') && !liveLists) return;
         // A failed company lookup must not keep a revoked reserve visible.
         // Never admit a subcontractor row without the current company check.
         const scopedCompanies = failedTables.includes('companies') ? [] : companies;
         const visible = visibleReservesForProfile(reserves, loadedProfile, scopedCompanies);
         const active = visible.filter((reserve: any) => !isReserveDeleted(reserve));
-        if (planReaderV2 && lostVisibleRows(workspaceSnapshotRef.current.data.reserves, active)) invalidateOfflineSnapshot();
+        if (liveLists && lostVisibleRows(workspaceSnapshotRef.current.data.reserves, active)) invalidateOfflineSnapshot();
         setData(previous => ({ ...previous, reserves: active, deletedReserves: visible.filter((reserve: any) => isReserveDeleted(reserve)) }));
         if (!failedTables.includes('reserves') && !failedTables.includes('companies')) setLoadedTables(previous => previous.includes('reserves') ? previous : [...previous, 'reserves']);
       });
@@ -3816,7 +3824,7 @@ function BuildTrackWebWorkspace() {
     } catch (err: any) {
       if (loadLease.isCurrent()) {
         setFailedLoadTables(previous => previous.length ? previous : ['profiles']);
-        if ((offlineSnapshotAt && !isWebNetworkFailure(err)) || (planReaderV2 && isVisibleReadDenied(err))) {
+        if ((offlineSnapshotAt && !isWebNetworkFailure(err)) || (liveLists && isVisibleReadDenied(err))) {
           visibleLists.reset();
           setProfile(null);
           setData(EMPTY_DATA);

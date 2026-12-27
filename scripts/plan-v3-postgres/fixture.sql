@@ -14,6 +14,13 @@ end $$;
 
 alter table public.profiles add column name text;
 update public.profiles set name='Test user';
+-- Keep an older sheet and the same timestamp on two different rows to
+-- exercise descending date order and the ascending ID tie-breaker.
+alter table public.site_plans add column created_at timestamptz;
+update public.site_plans set created_at='2025-01-01 00:00:00+00';
+insert into public.site_plans(id,organization_id,chantier_id,created_at)
+  select v.id,p.organization_id,p.chantier_id,'2026-01-01 00:00:00+00'
+  from public.site_plans p cross join (values('sync-b'),('sync-a')) v(id) where p.id='p';
 alter table public.reserves
   add column description text, add column priority text, add column status text,
   add column kind text, add column created_at text, add column plan_x numeric,
@@ -22,6 +29,15 @@ alter table public.reserves
   add column companies jsonb, add column responsable_nom text, add column history jsonb,
   add column comments jsonb, add column version bigint not null default 1,
   add column plan_number integer generated always as identity;
+update public.reserves set created_at='2025-01-01';
+insert into public.reserves(id,organization_id,chantier_id,title,created_at)
+  select 'unplaced',organization_id,chantier_id,'Réserve sans position','2026-01-01'
+  from public.site_plans where id='p';
+-- This second principal can see more than one site in the same tenant.
+-- Its full mobile snapshot must be refused, never silently trimmed.
+insert into public.organization_memberships(organization_id,user_id,role,status,is_primary)
+  select organization_id,'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee','admin','active',true
+  from public.site_plans where id='p';
 create function auth.uid() returns uuid language sql stable set search_path='' as $$
   select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid
 $$;
@@ -50,11 +66,12 @@ create policy fixture_profile on public.profiles for select to authenticated
 create policy fixture_chantier on public.chantiers for select to authenticated
   using(organization_id=public.auth_user_org() and deleted_at is null);
 create policy fixture_plan on public.site_plans for select to authenticated
-  using(organization_id=public.auth_user_org() and deleted_at is null and file_deleted_at is null);
+  using(organization_id=public.auth_user_org() and deleted_at is null and file_deleted_at is null
+    and (chantier_id='site' or public.auth_user_role()='admin'));
 create policy fixture_company on public.companies for select to authenticated
   using(organization_id=public.auth_user_org());
 create policy fixture_visible on public.reserves for select to authenticated
-  using(organization_id=public.auth_user_org());
+  using(organization_id=public.auth_user_org() and (chantier_id='site' or public.auth_user_role()='admin'));
 create policy fixture_edit on public.reserves for update to authenticated
   using(organization_id=public.auth_user_org()) with check(organization_id=public.auth_user_org());
 drop policy test_create on public.reserves;
@@ -66,6 +83,7 @@ create policy fixture_create on public.reserves for insert to authenticated
     and (company is null or exists(select from public.companies c
       where c.id=reserves.company and c.organization_id=reserves.organization_id)));
 
+\ir ../../supabase/migrations/20261226143001_mobile_sync_visible_v2.sql
 update private.plan_v3_fence set org='00000000-0000-0000-0000-000000000001',site='site' where singleton;
 select private.plan_v3_authority_switch(org,site,true,repeat('d',32)) from private.plan_v3_fence;
 commit;

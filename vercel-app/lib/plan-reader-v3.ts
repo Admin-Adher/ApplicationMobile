@@ -18,7 +18,7 @@ export function planReaderSite() {
 
 // Bound the decoded body as well as the declared size. Compressed or
 // chunked bodies do not necessarily declare their actual JSON byte count.
-async function readBody(response:Response, signal:AbortSignal):Promise<unknown> {
+export async function readPlanJson(response:Response, signal:AbortSignal, limit=maxBytes):Promise<unknown> {
   const reader=response.body?.getReader();
   if (!reader) return null;
   const cancel=()=>{ void reader.cancel().catch(()=>{}); };
@@ -27,7 +27,7 @@ async function readBody(response:Response, signal:AbortSignal):Promise<unknown> 
     const length=response.headers.get('content-length');
     if (signal.aborted || response.redirected || response.status!==200 ||
         response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json' ||
-        (length!==null && (!/^[1-9][0-9]*$/.test(length) || Number(length)>maxBytes))) return null;
+        (length!==null && (!/^[1-9][0-9]*$/.test(length) || Number(length)>limit))) return null;
     const decoder=new TextDecoder('utf-8',{fatal:true});
     let size=0, json='';
     while (!signal.aborted) {
@@ -38,7 +38,7 @@ async function readBody(response:Response, signal:AbortSignal):Promise<unknown> 
         return JSON.parse(json+decoder.decode());
       }
       size+=value.byteLength;
-      if (size>maxBytes) return null;
+      if (size>limit) return null;
       json+=decoder.decode(value,{stream:true});
     }
     return null;
@@ -73,7 +73,7 @@ export async function readPlanProjection(actor:string,site:string,plan:string,co
       method,body,signal:controller.signal,cache:'no-store',redirect:'error',credentials:'omit',
       headers:{'content-type':'application/json','x-bt-time':time,'x-bt-nonce':nonce,'x-bt-sig':signature},
     });
-    const data=await readBody(response,controller.signal);
+    const data=await readPlanJson(response,controller.signal);
     if (!row(data) || !row(data.visible) || !row(data.service)) return null;
     const {visible,service}=data;
     if (visible.org!==org || visible.actor!==actor || visible.site?.id!==site || visible.plan?.id!==plan ||

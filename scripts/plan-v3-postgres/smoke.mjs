@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createAuthorizedPlanWriter } from '../../cloudflare/plan-authority-v3.mjs';
 import { invalidateSite, readProjection } from '../../cloudflare/plan-projection-v3.mjs';
+import { readMobileSnapshots } from '../../cloudflare/plan-sync-export-v3.mjs';
 import { memoryD1 } from './sqlite.mjs';
 
 const env=process.env;
@@ -27,6 +28,7 @@ const auth={async getUser(token){
   return {data:{user:{id:actor,is_anonymous:false}}};
 }};
 const {db,sqlite}=memoryD1();
+sqlite.exec(readFileSync(new URL('../../cloudflare/plan-sync-v3.sql',import.meta.url),'utf8'));
 const project=()=>readProjection(db,{...scope,actor,plan,compare:false});
 const count=(sql,...args)=>sqlite.prepare(sql).get(...args).n;
 const deadline=()=>Date.now()+120000;
@@ -40,17 +42,57 @@ async function verifyExternalFence(claim) {
   }
   return {...claim,mediaWritersFenced:true,legacyRoutesFenced:true,ddlFenced:true,validUntil:deadline()};
 }
-async function asActor(fn) {
+async function asActor(fn,subject=actor) {
   const c=await pool.connect();
   try {
-    await c.query('BEGIN');
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
     await c.query('SET LOCAL ROLE authenticated');
     await c.query("select set_config('request.jwt.claim.sub',$1,true),set_config('request.jwt.claims',$2,true)",
-      [actor,JSON.stringify(jwt)]);
+      [subject,JSON.stringify({...jwt,sub:subject})]);
     return await fn(c);
   } finally {
     try {await c.query('ROLLBACK');} finally {c.release();}
   }
+}
+// No organization or site filter here. PostgreSQL RLS determines the set.
+// Form the expected tokens separately from the RPC and the export query.
+const visibleRows={
+  reserves:'select id,tableoid::text as rel,xmin::text as tx,ctid::text as pos,to_jsonb(r) as body from public.reserves r',
+  site_plans:'select id,tableoid::text as rel,xmin::text as tx,ctid::text as pos,to_jsonb(p) as body from public.site_plans p',
+};
+async function verifyMobile(gen,prior) {
+  const ids={
+    reserves:[...(prior?['integration-created']:[]),'unplaced','created','pin'],
+    site_plans:['sync-a','sync-b','p'],
+  };
+  return asActor(async c=>{
+    const principal=(await c.query("select current_user as principal,auth.uid() as subject,"+
+      "row_security_active('public.reserves') and row_security_active('public.site_plans') as rls")).rows[0];
+    assert.deepEqual(principal,{principal:'authenticated',subject:actor,rls:true});
+    const lists=await readMobileSnapshots(c,{...scope,actor});
+    for(const kind of ['reserves','site_plans']) {
+      const {rows}=await c.query(visibleRows[kind]);
+      assert.equal(rows.length,ids[kind].length);
+      const items=ids[kind].map(id=>{
+        const row=rows.find(x=>x.id===id);
+        assert.ok(row,'Expected RLS-visible '+kind+' row '+id);
+        return [id,row.rel+'/'+row.tx+'/'+row.pos,row.body];
+      });
+      assert.deepEqual(lists[kind],{owner:actor,org,kind,count:items.length,items});
+      const pages=sqlite.prepare('select rows_json from bt_sync_pages where gen=? and actor=? and kind=? order by page')
+        .all(gen,actor,kind);
+      assert.deepEqual(pages.flatMap(p=>JSON.parse(p.rows_json)),items);
+      // The exact previous PostgreSQL tokens must elide only unchanged
+      // bodies. A newly created reservation still travels in full.
+      const base=prior?.[kind]??lists[kind];
+      const known=Object.fromEntries(base.items.map(([id,rev])=>[id,rev]));
+      const warm=await c.query('select public.mobile_sync_visible_v2($1,$2,$3,$4::jsonb) as data',
+        [kind,actor,org,JSON.stringify(known)]);
+      assert.deepEqual(warm.rows[0].data,{...lists[kind],
+        items:items.map(([id,rev,body])=>[id,rev,Object.hasOwn(known,id)?null:body])});
+    }
+    return lists;
+  });
 }
 async function pins(conn) {
   return (await conn.query('select id,plan_id,title,version::int as version from public.reserves '+
@@ -69,11 +111,12 @@ const loader={
     return {siteName,ai:false,expectedPlans:1,expectedPins:(await pins(pool)).length,validUntil:deadline()};
   },
   async exportSite(){
-    return {catalog:[{meta,selection,candidate,prepared,pins:await pins(pool)}],actors:[actor]};
+    return {catalog:[{meta,selection,candidate,prepared,pins:await pins(pool)}],actors:[actor],syncLists:true};
   },
   async authenticate(_,subject){
     assert.equal(subject,actor);
-    return {actor,validUntil:deadline(),async readV2(requested,compare){
+    return {actor,validUntil:deadline(),readSyncLists:()=>asActor(c=>readMobileSnapshots(c,{...scope,actor})),
+      async readV2(requested,compare){
       assert.equal(requested,plan);
       return asActor(async c=>{
         const {rows:[authority]}=await c.query('select user_id,organization_id,status as membership_status,'+
@@ -94,11 +137,28 @@ const request={...scope,plan,reserve:'integration-created',operation:'integratio
   fields:{title:'Nouvelle réserve',company:'c',created_at:'2026-01-02',plan_x:12.5,plan_y:20}};
 let active=false;
 try {
-  await pool.query(readFileSync(new URL('./fixture.sql',import.meta.url),'utf8'));
+  // node-postgres does not expand psql's include directive. Resolve just
+  // this one fixed migration before executing the fixture transaction.
+  const rpc='../../supabase/migrations/20261226143001_mobile_sync_visible_v2.sql';
+  const fixture=readFileSync(new URL('./fixture.sql',import.meta.url),'utf8');
+  const parts=fixture.split('\\ir '+rpc);
+  assert.equal(parts.length,2);
+  await pool.query(parts.join(readFileSync(new URL(rpc,import.meta.url),'utf8')));
   active=true;
+  const multiSite='eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee';
+  await asActor(async c=>{
+    for(const kind of ['reserves','site_plans']) {
+      const {rows}=await c.query(visibleRows[kind]);
+      assert.ok(rows.some(x=>x.body.chantier_id==='other'));
+    }
+    await assert.rejects(readMobileSnapshots(c,{...scope,actor:multiSite}),/SYNC_INVENTORY/);
+  },multiSite);
+  await assert.rejects(asActor(c=>c.query("select public.mobile_sync_visible_v2('reserves',$1,$2,'{}')",
+    [multiSite,org])),{code:'42501'});
   const writer=createAuthorizedPlanWriter({db,pool,auth,pilot:{...scope,issuer,enabled:true},
     loader,verifyExternalFence});
   const first=await writer.publishSite(org,site);
+  const before=await verifyMobile(first.gen);
   const initial=(await project()).visible.pins;
   assert.ok(initial.some(r=>r.id==='pin') && !initial.some(r=>r.id===request.reserve));
 
@@ -112,6 +172,8 @@ try {
   assert.equal(created.result.reserve_id,request.reserve);
   assert.equal(created.refresh,'published');
   assert.notEqual(created.generation,first.gen);
+  await verifyMobile(created.generation,before);
+  console.log('Both RLS collections matched PostgreSQL bodies, order, tuple tokens, warm deltas and SQLite sync pages.');
   assert.equal(count("select count(*) n from bt_generations where gen=? and state='blocked'",first.gen),1);
   const saved=(await pool.query('select j.nonce, r.intent, b.title, b.plan_x::float as x '+
     'from private.plan_v3_creations j join private.plan_v3_receipts r using(nonce) '+

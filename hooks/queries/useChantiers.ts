@@ -1,4 +1,5 @@
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
+import { nativePlanSyncV3, readNativePlanSyncV3 } from '@/lib/nativePlanSyncV3';
 import { createVisibleSync, isVisibleReadDenied, mergeVisiblePlans } from '@/lib/visibleSync';
 import { readReservePages } from '@/lib/reservePlanSync';
 import { wakeRead } from '@/lib/androidWakeReceipt';
@@ -36,6 +37,8 @@ export function useChantiers() {
   useEffect(() => { isOnlineRef.current = isOnline; }, [isOnline]);
   const queueRef = useRef(queue);
   const userId = user?.id;
+  const delegated = nativePlanSyncV3(user);
+  const scoped = delegated || nativeSyncV2;
   const activeUserIdRef = useRef<string | null>(userId ?? null);
   const planRows = useRef(createVisibleSync('site_plans')).current;
   const planOwner = useRef(user);
@@ -100,7 +103,7 @@ export function useChantiers() {
       }
     });
     readCache<SitePlan>(SITE_PLANS_CACHE_KEY, userId).then(manualCached => {
-      if (nativeSyncV2) {
+      if (scoped) {
         if (planOwner.current?.id !== userId) return;
         manualCached = planRows.local(userId, manualCached, queueRef.current);
       }
@@ -162,7 +165,7 @@ export function useChantiers() {
       let cached = await readCache<SitePlan>(SITE_PLANS_CACHE_KEY, userId);
       const rqCached = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans());
       if (!cached && rqCached?.length) cached = rqCached;
-      if (nativeSyncV2) cached = planRows.local(userId, cached, queueRef.current);
+      if (scoped) cached = planRows.local(userId, cached, queueRef.current);
       if (!isSupabaseConfigured) return cached ?? [];
       if (!(await isSupabaseSessionValid())) return cached ?? [];
       if (!queueLoaded || signal.aborted) return cached ?? [];
@@ -178,14 +181,17 @@ export function useChantiers() {
         const confirm = wakeRead(queryClient, user, queryKeys.sitePlans(), signal);
         const full = () => readReservePages(async (from, to) => await plans(true)
           .order('id', { ascending: true }).range(from, to).abortSignal(signal), signal);
-        const { data, error } = nativeSyncV2 && user
-          ? { data: await planRows.read(user, signal, () => user === planOwner.current,
-            params => (supabase as any).rpc('mobile_sync_visible_v2', params).abortSignal(signal), full), error: null }
+        const current = () => user === planOwner.current;
+        const { data, error } = scoped && user
+          ? { data: delegated
+            ? await readNativePlanSyncV3(planRows, user, signal, current)
+            : await planRows.read(user, signal, current,
+              params => (supabase as any).rpc('mobile_sync_visible_v2', params).abortSignal(signal), full), error: null }
           : await plans(false).abortSignal(signal);
         if (signal.aborted) return cached ?? [];
         if (error) throw error;
         const fresh = (data ?? []).map(toSitePlan).filter((plan: SitePlan) => !plan.deletedAt);
-        const merged = nativeSyncV2
+        const merged = scoped
           ? mergeVisiblePlans<SitePlan>(fresh, cached, queueRef.current)
           : mergeWithCache<SitePlan>(fresh, cached, pendingIdsForTable(queueRef.current ?? [], 'site_plans'), { queueLoaded });
         await writeCache(SITE_PLANS_CACHE_KEY, merged, userId);
@@ -193,8 +199,8 @@ export function useChantiers() {
         return merged;
       } catch (err) {
         if (signal.aborted) return cached ?? [];
-        if (nativeSyncV2 && (err as Error)?.name === 'AbortError') throw err;
-        if (nativeSyncV2 && isVisibleReadDenied(err)) {
+        if (scoped && (err as Error)?.name === 'AbortError') throw err;
+        if (scoped && isVisibleReadDenied(err)) {
           if (!userId || user !== planOwner.current) return [];
           planRows.deny(userId);
           const live = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans());

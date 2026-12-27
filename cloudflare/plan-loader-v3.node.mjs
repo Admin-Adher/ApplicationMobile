@@ -14,13 +14,14 @@ const issuer='https://project.invalid/auth/v1';
 const sessions=people.map((sub,i)=>({token:'test.'+Buffer.from(JSON.stringify({iss:issuer,aud:'authenticated',
   role:'authenticated',sub,session_id:sessionIds[i],exp:Math.floor(Date.now()/1000)+3600})).toString('base64url')+'.test'}));
 
-function fixture(t) {
+function fixture(t,syncLists) {
   const events=[],hooks={};
   const sql=new DatabaseSync(':memory:');
   t.after(()=>sql.close());
   for(const name of ['projection','coordinator']) {
     sql.exec(readFileSync(new URL('./plan-'+name+'-v3.sql',import.meta.url),'utf8'));
   }
+  if(syncLists===true)sql.exec(readFileSync(new URL('./plan-sync-v3.sql',import.meta.url),'utf8'));
   const db={
     withSession(mode){assert.equal(mode,'first-primary');return db;},
     prepare(text){return {bind(...args){return {
@@ -98,6 +99,20 @@ function fixture(t) {
             assert.deepEqual(JSON.parse(args[1]),{sub:subject,role:'authenticated',session_id:sessionIds[people.indexOf(subject)]});
             return;
           }
+          if(q.includes('public.mobile_sync_visible_v2')) {
+            assert.ok(rls && subject);
+            assert.deepEqual(args,[subject,org,site]);
+            const lists={exact_reserves:true,exact_site_plans:true};
+            for(const kind of ['reserves','site_plans']) {
+              const keys=ids.map(id=>kind==='reserves'?'reserve-'+id:id);
+              keys.push(kind==='reserves'?'unplaced':'archived');
+              const items=keys.map((id,i)=>[id,'123/45/(0,'+(i+1)+')',{id,organization_id:org,
+                chantier_id:site,title:subject,description:'é'.repeat(6000)}]);
+              lists[kind]={owner:subject,kind,org,count:items.length,items};
+            }
+            hooks.sync?.(lists,subject);
+            return {rows:[lists]};
+          }
           if(q.includes('public.plan_open_visible')) {
             assert.ok(rls && subject);
             assert.match(q,/public.plan_compare_visible/);
@@ -111,7 +126,7 @@ function fixture(t) {
       };
     },
   };
-  const options={db,pool,pilot:{enabled:true,org,site,issuer},
+  const options={db,pool,pilot:{enabled:true,org,site,issuer,syncLists},
     auth:{async getUser(token){
       events.push('Auth');
       const i=sessions.findIndex(s=>s.token===token);
@@ -184,6 +199,104 @@ test('an empty or duplicate roster and the loss of the D1 claim all stop publica
     const x=fixture(t);
     Object.assign(x.hooks,override);
     await assert.rejects(x.publish(),/ACTORS|FENCE|CLAIM_UNCERTAIN/);
+    assert.equal(await x.read(people[0]),null);
+  }
+});
+
+test('mobile sync is opt-in and never queries or needs a sync schema by default',async t=>{
+  for(const enabled of [undefined,false,'true',1]) {
+    const x=fixture(t,enabled);
+    await x.publish();
+    assert.ok(!x.events.some(q=>q.includes('mobile_sync_visible_v2')));
+  }
+});
+
+test('each verified actor exports both full mobile inventories after both views to the same generation',async t=>{
+  const x=fixture(t,true);
+  const expected=new Map();
+  x.hooks.sync=(lists,subject)=>{
+    assert.equal(x.events.filter(q=>q.includes('public.plan_compare_visible')).length,2*(expected.size+1));
+    expected.set(subject,structuredClone(lists));
+  };
+  const publication=await x.publish();
+  assert.equal(expected.size,2);
+  assert.equal(x.events.filter(q=>q.includes('mobile_sync_visible_v2')).length,2);
+  for(const actor of people) for(const kind of ['reserves','site_plans']) {
+    const rows=x.sql.prepare('select * from bt_sync_pages where actor=? and kind=? order by page').all(actor,kind);
+    assert.ok(rows.length>=2);
+    assert.deepEqual(rows.flatMap(r=>JSON.parse(r.rows_json)),expected.get(actor)[kind].items);
+    rows.forEach((r,i)=>{
+      assert.equal(r.gen,publication.gen);
+      assert.equal(r.page,i);
+      assert.equal(r.page_count,rows.length);
+      assert.equal(r.row_count,10);
+      assert.ok(Buffer.byteLength(r.rows_json)<=98304);
+      for(const token of [...sessionIds,...sessions.map(s=>s.token)])assert.ok(!r.rows_json.includes(token));
+    });
+    assert.ok(await x.read(actor));
+  }
+});
+
+test('a later actor with fallback, cross-site, incomplete or stale mobile inventory aborts every grant and page',async t=>{
+  for(const mutate of [s=>s.reserves={fallback:true},s=>s.reserves.items[0][2].chantier_id='other',
+    s=>s.site_plans.items.pop(),s=>s.site_plans.owner=people[0],s=>s.exact_reserves=false,
+    s=>s.reserves.items[7][1]='',s=>s.site_plans.items[9][2]=null]) {
+    const x=fixture(t,true);
+    x.hooks.sync=(lists,actor)=>{if(actor===people[1])mutate(lists);};
+    await assert.rejects(x.publish(),/SYNC_/);
+    for(const table of ['bt_sync_pages','bt_grants','bt_review','bt_catalog']) {
+      assert.equal(x.sql.prepare('select count(*) as n from '+table).get().n,0);
+    }
+    assert.equal(await x.read(people[0]),null);
+  }
+});
+
+test('a lost D1 lease or expired session during the RLS sync snapshot stops publication',async t=>{
+  for(const expire of [false,true]) {
+    const x=fixture(t,true);
+    x.hooks.sync=()=>{
+      if(expire) {
+        const expired=Date.now()+7200000;
+        t.mock.method(Date,'now',()=>expired);
+      } else x.sql.exec("update bt_plan_writers set status='uncertain' where status='held'");
+    };
+    await assert.rejects(x.publish(),/FENCE|CLAIM_UNCERTAIN/);
+    assert.equal(x.sql.prepare('select count(*) as n from bt_sync_pages').get().n,0);
+    assert.equal(await x.read(people[0]),null);
+  }
+});
+
+test('the mobile callback accepts no caller scope, requires both inspections, and is consumed once',async t=>{
+  const x=fixture(t,true);
+  const wrapped={...x.loader,async authenticate(lease,actor) {
+    const reader=await x.loader.authenticate(lease,actor);
+    await assert.rejects(reader.readSyncLists(),/SYNC_LEASE/);
+    return {...reader,async readSyncLists(){
+      await assert.rejects(reader.readSyncLists({actor:people[0]}),/SYNC_LEASE/);
+      const pending=reader.readSyncLists();
+      await assert.rejects(reader.readSyncLists(),/SYNC_LEASE/);
+      return pending;
+    }};
+  }};
+  const writer=createAuthorizedPlanWriter({...x.options,loader:wrapped});
+  assert.equal((await writer.publishSite(org,site)).actors,2);
+});
+
+test('missing sync callback or silently dropped entire sync batch cannot activate a picture-only generation',async t=>{
+  for(const missing of [true,false]) {
+    const x=fixture(t,true);
+    const loader={...x.loader,async authenticate(lease,actor) {
+      const reader=await x.loader.authenticate(lease,actor);
+      return missing?{...reader,readSyncLists:undefined}:reader;
+    }};
+    const db={...x.options.db,prepare(q){
+      if(q.startsWith('INSERT INTO bt_sync_pages'))return {bind:()=>({run:()=>({success:true,meta:{changes:0}})})};
+      return x.options.db.prepare(q);
+    }};
+    const writer=createAuthorizedPlanWriter({...x.options,db,loader});
+    await assert.rejects(writer.publishSite(org,site),missing?/SYNC_DISABLED/:/incomplete or sealed/);
+    assert.equal(x.sql.prepare("select count(*) as n from bt_generations where state='active'").get().n,0);
+    assert.equal(x.sql.prepare('select count(*) as n from bt_grants').get().n,0);
     assert.equal(await x.read(people[0]),null);
   }
 });

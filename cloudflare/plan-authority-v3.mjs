@@ -249,7 +249,8 @@ export function createAuthorizedPlanWriter({db,pool,auth,pilot,verifyExternalFen
           const reader=await loader.authenticate(lease,id);
           if(!changed || id!==userId) return reader;
           check(!exclude && reader.actor===userId,'STALE_GRANT');
-          return {actor:reader.actor,validUntil:reader.validUntil,async readV2(plan,compare) {
+          return {actor:reader.actor,validUntil:reader.validUntil,
+            ...(reader.readSyncLists?{readSyncLists:()=>reader.readSyncLists()}:{}),async readV2(plan,compare) {
             const copy=structuredClone(await reader.readV2(plan,compare));
             const a=copy?.service?.authority;
             check(a?.user_id===userId && a.organization_id===org && a.membership_status==='active' &&

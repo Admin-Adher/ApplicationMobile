@@ -4,7 +4,7 @@ import { pendingIdsForTable, type PendingIdQueuedOperation } from './offlineQueu
 type Collection = 'reserves' | 'site_plans';
 interface Owner { id: string; role: string; organizationId?: string | null }
 type Entry = { rev: string; body: string };
-type Snapshot = { owner: Owner; org: string | null; rows: Map<string, Entry>; start: number };
+type Snapshot = { owner: Owner; org: string | null; rows: Map<string, Entry>; start: number; strict: boolean };
 type Params = { p_owner: string; p_kind: Collection; p_org: string | null; p_known: Record<string, string> };
 type Response = { data: any; error?: { code?: string } | null };
 type Row = { id: string };
@@ -37,7 +37,7 @@ export function createVisibleSync(kind: Collection) {
 
   async function read(
     owner: Owner, signal: AbortSignal, current: () => boolean,
-    get: (params: Params) => Promise<Response>, full: () => Promise<Row[]>,
+    get: (params: Params) => Promise<Response>, full?: () => Promise<Row[]>,
   ): Promise<Row[]> {
     const sequence = ++generation;
     function check() {
@@ -70,32 +70,36 @@ export function createVisibleSync(kind: Collection) {
   }
 
   async function load(
-    owner: Owner, get: (params: Params) => Promise<Response>, full: () => Promise<Row[]>, check: () => void,
+    owner: Owner, get: (params: Params) => Promise<Response>, full: (() => Promise<Row[]>) | undefined, check: () => void,
   ): Promise<Row[]> {
     const org = owner.role === 'super_admin' ? null : owner.organizationId || null;
     const now = Date.now();
-    const base = snapshot?.owner === owner && snapshot.org === org &&
+    // The delegated transport supplies no SQL fallback. Its revision stamps
+    // cannot be reused by the old reader, even for the same mounted owner.
+    const strict = !full;
+    const base = snapshot?.owner === owner && snapshot.org === org && snapshot.strict === strict &&
       now >= snapshot.start && now - snapshot.start < MAX_AGE ? snapshot : undefined;
     const fallback = async () => {
       check();
       snapshot = undefined;
+      if (!full) throw new Error('Incomplete delegated list');
       const all = await full();
       check();
       return all;
     };
     check();
-    if (unavailable) return fallback();
+    if (unavailable && full) return fallback();
     const known: Record<string, string> = Object.create(null);
     base?.rows.forEach(({ rev }, id) => { known[id] = rev; });
     const { data, error } = await get({ p_owner: owner.id, p_kind: kind, p_org: org, p_known: known });
     check();
     if (error) {
       // Do not turn auth failures, outages or overload into a second request.
-      if (error.code !== 'PGRST202' && error.code !== '42883') throw error;
+      if (strict || (error.code !== 'PGRST202' && error.code !== '42883')) throw error;
       unavailable = true;
       return fallback();
     }
-    if (data?.fallback === true) { unavailable = true; return fallback(); }
+    if (data?.fallback === true) { if (full) unavailable = true; return fallback(); }
     if (!data || typeof data !== 'object') throw new Error('Empty list response');
     if (data.owner !== owner.id || data.kind !== kind || data.org !== org) {
       snapshot = undefined;
@@ -105,6 +109,8 @@ export function createVisibleSync(kind: Collection) {
       return fallback();
     }
     const rows = new Map<string, Entry>();
+    // Also detect duplicates after the snapshot retention budget is spent.
+    const seen = new Set<string>();
     const all: Row[] = [];
     let chars = 0;
     // Give native input and drawing a turn during both cold serialization
@@ -119,7 +125,8 @@ export function createVisibleSync(kind: Collection) {
       }
       if (!Array.isArray(item) || item.length !== 3) return fallback();
       const [id, rev, body] = item;
-      if (typeof id !== 'string' || !id || rows.has(id) || typeof rev !== 'string' || !rev) return fallback();
+      if (typeof id !== 'string' || !id || seen.has(id) || typeof rev !== 'string' || !rev) return fallback();
+      seen.add(id);
       if (body === null) {
         const prev = base?.rows.get(id);
         if (!prev || prev.rev !== rev) return fallback();
@@ -141,10 +148,10 @@ export function createVisibleSync(kind: Collection) {
     if (chars > MAX_SNAPSHOT_CHARS) {
       // The response is still complete. Do not retain oversized snapshots
       // or keep reattempting them for the duration of this mounted session.
-      unavailable = true;
+      if (full) unavailable = true;
       snapshot = undefined;
     } else {
-      snapshot = { owner, org, rows, start: base?.start ?? now };
+      snapshot = { owner, org, rows, start: base?.start ?? now, strict };
     }
     return all;
   }

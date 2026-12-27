@@ -149,3 +149,149 @@ it('orders local invalidation after older writes, independently of other failed 
   await assert.rejects(sync.store(no));
   assert.equal(await sync.store(async () => 'ok'), 'ok');
 });
+
+const revision = '123/456/(0,1)';
+const pilot = { organizationId: 'org', getSession: async () => ({ access_token: 'signed', user: { id: 'me' } }) };
+const triple = (id: string, deleted: string | null = null) => [id, revision, item(id, 'ch1', deleted)[2]];
+async function withPlanFetch(request: typeof fetch, run: () => Promise<void>) {
+  const saved = globalThis.fetch;
+  globalThis.fetch = request;
+  try { await run(); } finally { globalThis.fetch = saved; }
+}
+
+it('routes both exact pilot lists through the same-origin API with the current session and separate revision maps', async () => {
+  const auth = guard();
+  let requests = 0, sessions = 0, progress = 0;
+  const sync = createWorkspaceVisibleSync(false, no, {
+    organizationId: 'org',
+    getSession: async () => ({ access_token: 'fresh-' + (++sessions), user: { id: 'me' } }),
+  });
+  const read = (table: string) => sync.read(table, me, me.id, auth.begin(me.id), options, no, () => progress++);
+  await withPlanFetch(async (url, init) => {
+    requests++;
+    assert.equal(url, '/api/plan-sync');
+    assert.equal(init?.method, 'POST');
+    assert.equal(init?.mode, 'same-origin');
+    assert.equal(init?.redirect, 'error');
+    assert.equal(init?.cache, 'no-store');
+    assert.equal(init?.credentials, 'omit');
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get('Authorization'), 'Bearer fresh-' + requests);
+    assert.equal(headers.get('content-type'), 'application/json');
+    assert.equal(headers.get('x-buildtrack-client'), 'web');
+    assert.equal(headers.get('x-buildtrack-client-version'), 'web-current');
+    assert.equal(headers.get('x-buildtrack-media-protocol'), '1');
+    const kind = requests % 2 ? 'reserves' : 'site_plans';
+    assert.deepEqual(JSON.parse(String(init?.body)), {
+      p_org: 'org', p_owner: me.id, p_kind: kind,
+      p_known: requests <= 2 ? {} : { [kind]: revision, trash: revision },
+    });
+    const items = requests <= 2 ? [triple(kind), triple('trash', 'today')] : [[kind, revision, null]];
+    return Response.json(result(kind, items).data);
+  }, async () => {
+    assert.deepEqual((await read('reserves')).map(x => x.id), ['reserves', 'trash']);
+    assert.deepEqual((await read('site_plans')).map(x => x.id), ['site_plans']);
+    assert.deepEqual((await read('reserves')).map(x => x.id), ['reserves']);
+    assert.deepEqual((await read('site_plans')).map(x => x.id), ['site_plans']);
+  });
+  assert.equal(requests, 4);
+  assert.equal(sessions, requests);
+  assert.equal(progress, requests);
+});
+
+it('leaves other workspaces, support accounts, differently scoped lists and unrelated tables alone', async () => {
+  const lease = guard().begin(me.id);
+  const full = async () => [{ id: 'legacy' }];
+  const sync = createWorkspaceVisibleSync(false, no, { organizationId: 'org', getSession: no });
+  assert.ok(sync.delegates(me));
+  for (const profile of [{ ...me, role: 'super_admin' }, { ...me, organization_id: null },
+    { ...me, organization_id: 'ORG' }, { ...me, organization_id: 'other' }]) {
+    assert.equal(sync.delegates(profile), false);
+    assert.deepEqual(await sync.read('reserves', profile, me.id, lease, options, full, done), await full());
+  }
+  for (const organizationId of [undefined, '', '*', ' org']) {
+    assert.equal(createWorkspaceVisibleSync(false, no, { organizationId, getSession: no }).delegates(me), false);
+  }
+  assert.deepEqual(await sync.read('tasks', me, me.id, lease, options, full, done), await full());
+  for (const extra of [{ limit: 1 }, { ascending: true }, { scoped: false }, { orgId: 'other' }]) {
+    assert.deepEqual(await sync.read('site_plans', me, me.id, lease, { ...options, ...extra }, full, done), await full());
+  }
+  const v2 = createWorkspaceVisibleSync(true, async p => result(p.p_kind, [item('old','ch1')]),
+    { organizationId: 'other', getSession: no });
+  assert.deepEqual(await v2.read('reserves', me, me.id, lease, options, no, done), [item('old','ch1')[2]]);
+});
+
+it('never retries the RPC or pages SQL on delegated errors, malformed lists or unknown revisions', async () => {
+  const auth = guard();
+  let sql = 0, updates = 0, posts = 0;
+  const legacy = async () => { sql++; return result('reserves', []); };
+  const full = async () => { sql++; return []; };
+  const good = result('reserves', [triple('r')]).data;
+  const responses = [
+    ...[401, 403, 404, 426, 500, 503].map(status => () => Response.json({ code: 'PGRST202' }, { status })),
+    () => { throw new TypeError('offline'); }, () => new Response('<html>unavailable</html>'),
+    () => Response.json(null), () => Response.json({ fallback: true }),
+    () => Response.json({ ...good, count: 2 }), () => Response.json({ ...good, org: 'other' }),
+    () => Response.json({ ...good, owner: 'other' }), () => Response.json({ ...good, kind: 'site_plans' }),
+    () => Response.json(result('reserves', [['r', revision, null]]).data),
+    () => Response.json(result('reserves', [triple('r'), triple('r')]).data),
+    () => Response.json(result('reserves', [['r','bad',triple('r')[2]]]).data),
+    () => Response.json(result('reserves', [['r',revision,triple('another')[2]]]).data),
+  ];
+  for (const reply of responses) {
+    const sync = createWorkspaceVisibleSync(true, legacy, pilot);
+    await withPlanFetch(async () => { posts++; return reply(); }, async () => {
+      await assert.rejects(sync.read('reserves', me, me.id, auth.begin(me.id), options, full, () => updates++));
+    });
+  }
+  assert.equal(sql, 0);
+  assert.equal(updates, 0);
+  assert.equal(posts, responses.length);
+});
+
+it('blocks missing, anonymous or switched sessions and aborts in-flight delegated reads on sign-out', async () => {
+  const auth = guard();
+  let posts = 0;
+  await withPlanFetch(async () => { posts++; return Response.json({}); }, async () => {
+    for (const session of [null, { access_token: '', user: { id: 'me' } },
+      { access_token: 'signed', user: { id: 'me', is_anonymous: true } },
+      { access_token: 'another', user: { id: 'other' } }]) {
+      const sync = createWorkspaceVisibleSync(false, no, { ...pilot, getSession: async () => session });
+      await assert.rejects(sync.read('site_plans', me, me.id, auth.begin(me.id), options, no, done), isVisibleReadDenied);
+    }
+    const sync = createWorkspaceVisibleSync(false, no, {
+      ...pilot, getSession: async () => { auth.begin(me.id); return pilot.getSession(); },
+    });
+    await assert.rejects(sync.read('site_plans', me, me.id, auth.begin(me.id), options, no, done), { name: 'AbortError' });
+  });
+  assert.equal(posts, 0);
+  let aborted = false;
+  const sync = createWorkspaceVisibleSync(false, no, pilot);
+  await withPlanFetch(async (_, init) => {
+    init?.signal?.addEventListener('abort', () => { aborted = true; });
+    auth.setAuthenticatedUser(null);
+    return Response.json(result('site_plans', [triple('late')]).data);
+  }, async () => {
+    await assert.rejects(sync.read('site_plans', me, me.id, auth.begin(me.id), options, no, done), { name: 'AbortError' });
+  });
+  assert.equal(aborted, true);
+});
+
+it('a web denial discards previous revisions before a later online refresh', async () => {
+  const auth = guard();
+  const sync = createWorkspaceVisibleSync(true, no, pilot);
+  let requests = 0;
+  const read = () => sync.read('reserves', me, me.id, auth.begin(me.id), options, no, done);
+  await withPlanFetch(async (_, init) => {
+    requests++;
+    const known = JSON.parse(String(init?.body)).p_known;
+    assert.deepEqual(known, requests === 2 ? { old: revision } : {});
+    if (requests === 2) return Response.json({}, { status: 403 });
+    return Response.json(result('reserves', requests === 1 ? [triple('old')] : []).data);
+  }, async () => {
+    await read();
+    await assert.rejects(read(), isVisibleReadDenied);
+    assert.deepEqual(await read(), []);
+  });
+  assert.equal(requests, 3);
+});

@@ -4,6 +4,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { invalidateSite } from './plan-projection-v3.mjs';
+import { mobilePages } from './plan-sync-export-v3.mjs';
 
 const json = JSON.stringify;
 const record = x => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -122,6 +123,18 @@ async function exportActor(loader, lease, scope, actor, catalog, index, put) {
     }
     put('INSERT INTO bt_review(gen,actor,plan,review) VALUES(?,?,?,?)',actor,plan,json(review));
   }
+  if(!scope.syncLists) return 0;
+  // Super admins request an unscoped mobile list. A single-tenant snapshot
+  // must never stand in for that broader request.
+  requireValue(policy.authority.role!=='super_admin' && live(deadline) &&
+    typeof reader.readSyncLists==='function','SYNC_DISABLED');
+  const pages=mobilePages(snapshot(await reader.readSyncLists()),{actor,org:scope.org,site:scope.site,control:policy.control});
+  requireValue(live(deadline),'SESSION');
+  for(const {kind,page,rows,pageCount,rowCount} of pages) {
+    put('INSERT INTO bt_sync_pages(gen,actor,kind,page,rows_json,page_count,row_count) VALUES(?,?,?,?,?,?,?)',
+      actor,kind,page,rows,pageCount,rowCount);
+  }
+  return pages.length;
 }
 
 // The verified exclusive lease supplies only the immutable reservation
@@ -133,11 +146,12 @@ const reserve = `
   )`;
 // Fail the schema's seal trigger (valid_until=0) if a deadline elapsed or
 // if extra principals appeared. The batch rolls back the old retirement too.
-const seal = `
+const seal = syncLists => `
   UPDATE bt_generations SET state='active',valid_until=CASE WHEN
      ? > unixepoch('subsec')*1000
      AND (SELECT count(*) FROM bt_grants WHERE gen=bt_generations.gen)=?
      AND (SELECT min(valid_until) FROM bt_grants WHERE gen=bt_generations.gen)>unixepoch('subsec')*1000
+     ${syncLists ? 'AND (SELECT count(*) FROM bt_sync_pages WHERE gen=bt_generations.gen)=?' : ''}
     THEN ? ELSE 0 END WHERE gen=?`;
 
 async function publish(db,writer,loader,lease,org,site) {
@@ -158,13 +172,16 @@ async function publish(db,writer,loader,lease,org,site) {
   // reservation trigger in meta.changes, while sqlite3_changes excludes it.
   requireValue(reserved.success && Number.isSafeInteger(reserved.meta.changes) && reserved.meta.changes>0,'BUSY');
   try {
-    const {catalog,actors} = snapshot(await loader.exportSite(lease));
+    const {catalog,actors,syncLists=false} = snapshot(await loader.exportSite(lease));
+    requireValue(typeof syncLists==='boolean','SYNC_DISABLED');
+    scope.syncLists=syncLists;
     const index = checkCatalog(scope,catalog);
     requireValue(Array.isArray(actors) && actors.length && actors.every(uuid) &&
       new Set(actors).size === actors.length,'ACTORS');
     const grantsAndReviews = [];
     const put = (sql,...args) => grantsAndReviews.push(statement(sql,gen,...args));
-    for (const actor of actors) await exportActor(loader,lease,scope,actor,catalog,index,put);
+    let pageCount=0;
+    for (const actor of actors) pageCount+=await exportActor(loader,lease,scope,actor,catalog,index,put);
     // Keep parent catalog rows ahead of all dependent reviews in the batch.
     const batch = catalog.map(({meta,selection,candidate,prepared,pins})=>statement(
       'INSERT INTO bt_catalog(gen,plan,meta,selection,candidate,prepared,pins,menu_position) VALUES(?,?,?,?,?,?,?,?)',
@@ -174,7 +191,7 @@ async function publish(db,writer,loader,lease,org,site) {
     // Invalidation blocks staging as well as active. The first INSERT will
     // then abort this entire batch, even in the gap after the fence check.
     batch.push(statement("UPDATE bt_generations SET state='blocked' WHERE org=? AND site=? AND state='active'",org,site));
-    batch.push(statement(seal,validUntil,actors.length,validUntil,gen));
+    batch.push(statement(seal(syncLists),validUntil,actors.length,...(syncLists?[pageCount]:[]),validUntil,gen));
     const results = await db.batch(batch);
     requireValue(results.length === batch.length && results.every(r => r.success) &&
       results.at(-1).meta.changes === 1,'ACTIVATION');
