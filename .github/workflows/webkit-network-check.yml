@@ -1,0 +1,36 @@
+name: Private transport preflight
+on:
+  push:
+    branches: [ci/plan-webkit-checks]
+    paths: [.github/workflows/webkit-network-check.yml]
+permissions:
+  id-token: write
+jobs:
+  verify:
+    if: github.repository == 'Admin-Adher/ApplicationMobile' && github.event.repository.private == false && github.run_attempt == 1
+    timeout-minutes: 5
+    runs-on: macos-15
+    steps:
+      - name: Confirm the runner can verify its identity and reach a closed anonymous endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json,os,urllib.request,urllib.error,urllib.parse,ssl,socket
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):return None
+          def test(name,url,h=None,body=None):
+              req=urllib.request.Request(url,headers=h or {},data=body)
+              opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+              try:
+                  with opener.open(req,timeout=12) as res:
+                      if name=='identity':
+                          assert json.load(res)['value']
+                      print(name,res.status)
+              except urllib.error.HTTPError as e:print(name,'http',e.code)
+              except urllib.error.URLError as e:print(name,'transport',type(e.reason).__name__)
+              except Exception as e:print(name,type(e).__name__)
+          url=os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience='+urllib.parse.quote('urn:buildtrack:preflight:'+os.environ['GITHUB_RUN_ID'],safe='')
+          test('identity',url,{'Authorization':'Bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN'],'Content-Type':'application/json'})
+          test('deny','https://bt-wk-82518390549b.atelier-612d2388fe.workers.dev/start',{'Content-Type':'application/json'},b'{}')
+          PY
