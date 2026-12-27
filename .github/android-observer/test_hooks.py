@@ -85,7 +85,7 @@ class Harness(mockui.Drive):
 
 
 class Hooks(unittest.TestCase):
-    def passage(self,d,direct=True,order='1'):
+    def passage(self,d,direct=True,order='1',login=None,resume=None):
         stream=[]
         def command(args,**kw):
             if 'logcat' in args and '-d' in args and getattr(d,'trace',None):
@@ -96,8 +96,8 @@ class Hooks(unittest.TestCase):
              patch.object(dr,'epoch',lambda:round(d.now*1000)),patch.object(dr.time,'sleep',d.track), \
              patch.object(dr.time,'monotonic',lambda:d.now),patch.dict(os.environ,PLAN_ORDER=order,BUILD='candidate',GITHUB_ACTIONS='true'), \
              patch.object(run,'confirm',return_value=(None,None,SPEC)) as registration, \
-             patch.object(dr,'Device',return_value=d),patch.object(dr,'login',return_value={}), \
-             patch.object(dr,'resume_after_restart',return_value={}), \
+             patch.object(dr,'Device',return_value=d),patch.object(dr,'login',return_value={},side_effect=login), \
+             patch.object(dr,'resume_after_restart',return_value={},side_effect=resume), \
              patch.object(run,'emit',side_effect=lambda **x:stream.append(x)), \
              patch.object(run.subprocess,'run',side_effect=command), \
              patch.object(run.urllib.request,'urlopen',side_effect=AssertionError('forbidden network')):

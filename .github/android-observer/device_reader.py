@@ -41,6 +41,17 @@ def ms(t):
     return round(t * 1000, 1)
 class Stop(Exception):
     pass
+class SessionLost(Stop):
+    """Keep the original stop code, never retain a UI label in the exception."""
+    def __init__(self,trigger):
+        super().__init__('session_lost')
+        self.trigger=trigger if type(trigger) is str and trigger in (
+            'reconnect_exact','reconnect_suffix','reconnect_prefix','login_pair','login_form'
+        ) else None
+def session_diagnostic(exc):
+    if isinstance(exc,SessionLost) and exc.trigger:
+        return {'session_trigger':exc.trigger}
+    return {}
 AMBIGUOUS = frozenset(('ambiguous_control','ambiguous_title','ambiguous_result'))
 SECURITY_STOP = frozenset(('wrong_site','session_lost','session_expired','forbidden',
                            'SESSION','FORBIDDEN','wrong_device','wrong_package',
@@ -351,11 +362,13 @@ def pause_pending(d,phase=None,deadline=None):
 
 def check_access(ui,site,s):
     # These are explicit messages, independent of the model's enabled flag.
-    for label,code in (('Reconnectez-vous au chantier.','session_lost'),
-                       ('Session expirée','session_expired'),
+    reconnect='Reconnectez-vous au chantier.'
+    if reconnect in ui.alltexts: raise SessionLost('reconnect_exact')
+    if any(t.endswith(reconnect) for t in ui.alltexts): raise SessionLost('reconnect_suffix')
+    for label,code in (('Session expirée','session_expired'),
                        ('Action indisponible pour ce chantier ou ce profil.','forbidden')):
         if any(t.endswith(label) for t in ui.alltexts): raise Stop(code)
-    if ui.has('Connexion') and ui.has('Se connecter'): raise Stop('session_lost')
+    if ui.has('Connexion') and ui.has('Se connecter'): raise SessionLost('login_pair')
     active=[n for n in ui.matching(re.compile(r'Chantier actif : .+')) if n.button]
     check(all(n.istext('Chantier actif : '+site) for n in active),'wrong_site')
     check(len(active)<=1,'ambiguous_control')
@@ -731,7 +744,7 @@ def run_one(d,site,a,b,index,timeout):
                    compare_peak_check_ms=ms(d.peak_dump))
         started=None
     except Stop as e:
-        out.update(phase=phase,error=str(e))
+        out.update(phase=phase,error=str(e),**session_diagnostic(e))
     except Exception:
         out.update(phase=phase,error='driver_error')
     if started is not None:
@@ -749,7 +762,7 @@ def run_one(d,site,a,b,index,timeout):
         except Stop as exc:
             out['return_error']=str(exc)
             if str(exc) in SECURITY_STOP or 'error' not in out:
-                out.update(phase='return',error=str(exc))
+                out.update(phase='return',error=str(exc),**session_diagnostic(exc))
         except Exception:
             out['return_error']='driver_error'
     if d.ambiguous_frames: out['ambiguous_frames']=d.ambiguous_frames
@@ -802,7 +815,10 @@ def _login_view(d):
     if not any(n.get('package')==PKG for n in root.iter('node')): return None,[]
     ui=UI(src,d.size)
     for start,code in _LOGIN_PROBLEMS.items():
-        if any(s.startswith(start) for s in ui.alltexts): raise Stop(code)
+        if any(s.startswith(start) for s in ui.alltexts):
+            if code=='session_lost':
+                raise SessionLost('reconnect_exact' if start in ui.alltexts else 'reconnect_prefix')
+            raise Stop(code)
     fields=[n for n in root.iter('node') if n.get('package')==PKG
             and n.get('class')=='android.widget.EditText' and n.get('enabled')=='true'
             and n.get('visible-to-user')!='false' and on_screen(bounds(n.get('bounds','')),d.size)]
@@ -1005,7 +1021,7 @@ def resume_after_restart(d,site):
             if epoch()-times['login_submit_epoch_ms']<10000:
                 last='postlogin_form'
                 continue
-            raise Stop('session_lost')
+            raise SessionLost('login_form')
         if _site_open(ui,site):
             times['site_ready_epoch_ms']=epoch()
             return times

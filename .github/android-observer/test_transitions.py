@@ -123,9 +123,67 @@ class Regression(unittest.TestCase):
                 rc,events,r=self.passage(d,order='1,2')
                 self.assertEqual(rc,3,r)
                 self.assertEqual(r['error'],code)
+                self.assertEqual(r.get('session_trigger'),'reconnect_exact' if code=='session_lost' else None)
                 self.assertFalse(r['returned'])
                 self.assertEqual(d.unsafe_taps,[])
                 self.assertEqual(d.restarts,0)
+    def test_loss_is_immediate_and_only_observation_gets_a_closed_code(self):
+        reconnect='Reconnectez-vous au chantier.'
+        for phase,label,trigger,start in [
+                ('explore','PRIVATE_FIXTURE '+reconnect,'reconnect_suffix',1),
+                ('explore','Connexion','login_pair',1),
+                ('closing_reader',reconnect,'reconnect_exact',3)]:
+            with self.subTest(phase=phase,trigger=trigger):
+                class Loss(Transition):
+                    def ui(self):
+                        snap=super().ui()
+                        if self.unstable and self.label=='Connexion':
+                            extra=ui.ui(ui.node('Se connecter',True))
+                            snap.nodes.extend(extra.nodes)
+                            snap.alltexts.update(extra.alltexts)
+                        return snap
+                d=Loss(phase,label,False,start=start)
+                rc,events,r=self.passage(d,order='1,2')
+                self.assertEqual(rc,3)
+                self.assertEqual(r['error'],'session_lost')
+                self.assertEqual(r['session_trigger'],trigger)
+                self.assertEqual(r['phase'],'return' if phase=='closing_reader' else 'open_a')
+                self.assertFalse(r['returned'] or r['verified_v3'] or r['ok'])
+                self.assertEqual(d.observed,start)
+                self.assertEqual((d.unsafe_taps,d.restarts,d.stops),([],0,0))
+                self.assertNotIn('PRIVATE_FIXTURE',str(events))
+                self.assertEqual([e['stage'] for e in events if 'session_trigger' in str(e)],['observation'])
+        self.assertEqual(dr.session_diagnostic(dr.SessionLost('PRIVATE_FIXTURE')), {})
+    def test_session_loss_before_first_tap_never_logs_the_message_or_rereads(self):
+        for suffix,trigger in [('', 'reconnect_exact'),(' PRIVATE_FIXTURE','reconnect_prefix')]:
+            with self.subTest(trigger=trigger):
+                d=hooks.Harness()
+                xml='<hierarchy>'+ui.node('Reconnectez-vous au chantier.'+suffix)+'</hierarchy>'
+                d.fast.dump_hierarchy=lambda **kw:xml
+                rc,events,r=self.passage(d,order='1,2',login=lambda dev,*args:dr._login_view(dev))
+                self.assertEqual(rc,2)
+                self.assertEqual((r['index'],r['phase'],r['error'],r['session_trigger']),
+                                 (1,'access','session_lost',trigger))
+                self.assertFalse(r['ok'] or r['verified_v3'] or r['ui_complete'])
+                self.assertEqual((d.dumps,d.restarts,d.taps),(0,0,[]))
+                self.assertNotIn('PRIVATE_FIXTURE',str(events))
+                self.assertEqual([e['stage'] for e in events if 'session_trigger' in str(e)],['observation'])
+    def test_restored_login_form_after_restart_stops_without_another_attempt(self):
+        d=hooks.Harness()
+        def field(y,password):
+            return ui.node('',box=(40,y,400,y+60)).replace('/>',
+                f' class="android.widget.EditText" password="{password}"/>')
+        xml='<hierarchy>'+ui.node('Connexion')+field(210,'false')+field(300,'true')+'</hierarchy>'
+        d.fast.dump_hierarchy=lambda **kw:xml
+        rc,events,first=self.passage(d,order='1,2,3',resume=dr.resume_after_restart)
+        self.assertEqual(rc,2)
+        self.assertEqual(d.restarts,1)
+        self.assertNotIn('session_trigger',first)
+        rows=[e['row'] for e in events if e['stage']=='observation']
+        self.assertEqual([r['index'] for r in rows],[1,2])
+        self.assertEqual(rows[1]['session_trigger'],'login_form')
+        self.assertFalse(rows[1]['verified_v3'] or rows[1]['ok'])
+        self.assertEqual([e['stage'] for e in events if 'session_trigger' in str(e)],['observation'])
     def test_third_read_error_stops(self):
         d=hooks.Harness()
         def row(device,site,a,b,index,timeout):

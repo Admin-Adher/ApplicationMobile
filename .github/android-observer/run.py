@@ -177,6 +177,13 @@ def main():
             else:
                 timing=dr.resume_after_restart(d,site)
         except dr.Stop as e:
+            if isinstance(e,dr.SessionLost):
+                # The launch failed before a timed action. Record only the
+                # trigger on its failed observation and stop without rereading.
+                emit(stage='access',index=i,error=str(e),view={})
+                emit(stage='observation',row=dr.assess(dict(index=i,against=a.against,phase='access',
+                     error=str(e),returned=False,verified_v3=False,**dr.session_diagnostic(e))))
+                return 2
             emit(stage='access',index=i,error=str(e),view=summary(d,a,b,site))
             if i==first or not str(e).startswith('postlogin_'): return 2
             misses+=1
