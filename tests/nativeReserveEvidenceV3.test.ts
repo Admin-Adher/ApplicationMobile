@@ -21,7 +21,7 @@ const source = readFileSync('app/reserve/[id].tsx', 'utf8');
 const tree = ts.createSourceFile('screen.tsx', source, ts.ScriptTarget.Latest, true);
 const component = tree.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === 'ReserveDetailScreen') as ts.FunctionDeclaration;
 const names = ['keepEvidencePhoto','saveEditPhoto','saveLiftPhoto','handleSubmitLiftRequest','handleSaveEdit',
-  'handleRejectVerification','handleAddComment','handleSaveEditComment'];
+  'handleRejectVerification','handleAddComment','handleSaveEditComment','handleSignatureSave','handleEnterpriseAck'];
 const funcs = component.body!.statements.filter(n => ts.isFunctionDeclaration(n) && names.includes(n.name!.text));
 assert.equal(funcs.length, names.length);
 const js = ts.transpileModule(funcs.map(f => f.getText(tree)).join('\n'), {
@@ -34,6 +34,9 @@ function harness(local: boolean, online = true) {
     localCaptures: { current: new Map<string,string>() },
     persistEvidencePhoto, storedPhotos, user: { ...user, role: 'conducteur' }, permissions: { canEdit: true },
     reserve: { ...original }, storedReserve: original, isSupabaseConfigured: true,
+    sigPadRef: { current: { isEmpty:()=>false, getSVGData:()=>'<svg/>' } }, signataireName:'Staff',
+    signingForCompany:null, canSignReserveForCurrentUser:()=>true,
+    setSignatureModalVisible:vi.fn(), setSigningForCompany:vi.fn(),
     rejectReason:' Motif ', reserveCompanyNames:['A'], setShowRejectModal:vi.fn(), setRejectReason:vi.fn(),
     comment:' Message ', addComment:vi.fn(), setComment:vi.fn(), setShowCommentBox:vi.fn(),
     updateComment:vi.fn(), editingCommentId:'c', editingCommentText:' Edit ', setEditingCommentId:vi.fn(),setEditingCommentText:vi.fn(),
@@ -204,4 +207,58 @@ it('shows only the owner’s local text request and never needs a speculative co
   const queue=[{terminal:true,terminalStatus:'plan_local_draft',planCommand}];
   assert.equal(evidenceDrafts(queue,user,original)[0].comment,'Contrôle');
   assert.deepEqual(evidenceDrafts(queue,{...user,id:'other'},original),[]);
+});
+
+it('keeps the edit modal on storage failure or account change, and closes after an owner-bound queue receipt',async()=>{
+  for(const result of ['queued',undefined,'draft','changed']){
+    const {captured:x,handlers}=harness(true);
+    x.editPhotos=storedPhotos(original);
+    let release!: (v:string|undefined)=>void;
+    x.updateReserveFields.mockReturnValueOnce(new Promise<string|undefined>(resolve=>{release=resolve;}));
+    const pending=handlers.handleSaveEdit();
+    assert.equal(x.setEditModalVisible.mock.calls.length,0);
+    if(result==='changed')x.liveOwner.current='other';
+    release(result==='changed'?'queued':result);
+    await pending;
+    assert.equal(x.setEditModalVisible.mock.calls.length,result==='queued'?1:0);
+    assert.equal(x.setSaveSuccess.mock.calls.length,0);
+  }
+});
+
+it('does not advertise an unsupported signature or acknowledgment as applied or discard the signature pad',async()=>{
+  for(const local of [true,false]){
+    const {captured:x,handlers}=harness(local);
+    x.reserve.enterpriseAcknowledgedAt='2026-03-01';
+    x.updateReserveFields.mockResolvedValue(undefined);
+    await handlers.handleSignatureSave();
+    assert.equal(x.setSignatureModalVisible.mock.calls.length,local?0:1);
+    x.reserve.enterpriseAcknowledgedAt=undefined;
+    handlers.handleEnterpriseAck();
+    const buttons=x.Alert.alert.mock.calls.at(-1)![2];
+    await buttons[1].onPress();
+    assert.equal(x.updateReserveFields.mock.calls.length,2);
+    assert.equal(x.setSaveSuccess.mock.calls.length,local?0:2);
+  }
+});
+
+it('never accepts a temporary photo URI in a new pilot reserve after a failed copy',async()=>{
+  const page=readFileSync('app/reserve/new.tsx','utf8');
+  const tree=ts.createSourceFile('new.tsx',page,ts.ScriptTarget.Latest,true);
+  const found:ts.FunctionDeclaration[]=[];
+  const find=(node:ts.Node):void=>{
+    if(ts.isFunctionDeclaration(node)&&node.name?.text==='savePhoto')found.push(node);
+    ts.forEachChild(node,find);
+  };
+  find(tree);
+  assert.equal(found.length,1);
+  const code=ts.transpileModule(found[0].getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const {captured:x}=harness(true);
+  const setPhotos=vi.fn(),setPhotoUploading=vi.fn();
+  const save=runInNewContext(code+'\nsavePhoto',{...x,setPhotos,setPhotoUploading,planSqlBlocked:()=>true});
+  x.persistLocalPhoto.mockResolvedValueOnce(uri);
+  await save(uri);
+  assert.equal(setPhotos.mock.calls.length,0);
+  assert.equal(x.Alert.alert.mock.calls.length,1);
+  await save(uri);
+  assert.equal(setPhotos.mock.calls[0][0]([])[0].uri,path);
 });

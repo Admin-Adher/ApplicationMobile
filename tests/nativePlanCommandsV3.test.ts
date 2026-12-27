@@ -5,7 +5,7 @@ import type { Reserve } from '../constants/types';
 import { afterEach, beforeEach, it, vi } from 'vitest';
 import {
   blockedNativePlanMutation, legacyReserveMutation, nativePlanWriteScopeV3, nativePlanWritesV3,
-  sendNativePlanCommand, planCommandPending,
+  sendNativePlanCommand, planCommandPending, linkedOrUnknownPhoto,
   validNativePlanCommand, type NativePlanCommand,
 } from '../lib/nativePlanCommandsV3';
 
@@ -461,4 +461,34 @@ it('blocks persisted lift fields that could include evidence, an actor, a confli
       {reason:'x'.repeat(max+1)},{reason:' '},{reason:'\0'},{reason:'\ud800'}].map(fields=>({lift:{...lift,...fields}}))]){
     assert.equal(planCommandBody(commentFixture(patch).entry.planCommand,actor.name),null);
   }
+});
+
+it('quarantines ambiguous native photo removals, including historical SQL RPCs and absent caches',()=>{
+  const deletion={table:'photos',op:'delete',filter:{column:'id',value:'p'}};
+  const rpc={table:'other',op:'rpc',rpc:{fn:'soft_delete_photo',args:{p_photo_id:'p'}}};
+  const gallery={id:'p'};
+  const other={...actor,organizationId:operation};
+  for(const entry of [deletion,rpc]){
+    assert.equal(blockedNativePlanMutation(entry,actor,actor),true);
+    for(const rows of [undefined,[],[{id:'other'}],[gallery,gallery],[{...gallery,reserveId:'pin'}],
+      [{...gallery,reserve_id:'pin'}],[{...gallery,deletedAt:'yesterday'}]]){
+      const linked=(id:string)=>linkedOrUnknownPhoto(rows,id);
+      assert.equal(blockedNativePlanMutation(entry,actor,actor,linked),true);
+      assert.equal(blockedNativePlanMutation(entry,other,other,linked),false);
+    }
+    assert.equal(blockedNativePlanMutation(entry,actor,actor,id=>linkedOrUnknownPhoto([gallery],id)),false);
+  }
+  assert.equal(blockedNativePlanMutation({...deletion,filter:undefined},actor,actor,()=>false),true);
+  assert.equal(blockedNativePlanMutation({...rpc,rpc:{fn:'soft_delete_photo'}},actor,actor,()=>false),true);
+});
+
+it('holds indirect deletes and identity updates during cutover while leaving counters independent',()=>{
+  const other={...actor,organizationId:operation};
+  const identity=['name','id','deleted_at','organization_id'].map(key=>({table:'companies',op:'update',data:{[key]:null}}));
+  for (const row of [...['oprs','lots','companies'].map(table=>({table,op:'delete'})),...identity]) {
+    assert.equal(blockedNativePlanMutation(row,actor,other),true);
+    assert.equal(blockedNativePlanMutation(row,other,actor),true);
+    assert.equal(blockedNativePlanMutation(row,other,other),false);
+  }
+  assert.equal(blockedNativePlanMutation({table:'companies',op:'update',data:{actual_workers:2}},actor,actor),false);
 });

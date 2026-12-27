@@ -1,3 +1,4 @@
+import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
 import { Alert } from 'react-native';
@@ -15,6 +16,7 @@ const COMPANIES_CACHE_KEY = 'buildtrack_companies_cache_v1';
 
 export function useCompanies() {
   const { user } = useAuth();
+  const planSqlBlocked = useNativePlanWriteScopeV3(user);
   const userId = user?.id;
   const { isOnline, enqueueOperation, queue, queueLoaded } = useNetwork();
   const queryClient = useQueryClient();
@@ -125,12 +127,20 @@ export function useCompanies() {
   }, [queryClient, user, isOnlineRef, enqueueOperation, persist]);
 
   const updateCompanyFull = useCallback(async (c: Company) => {
+    const pilot = planSqlBlocked();
+    if (pilot) {
+      const current = queryClient.getQueryData<Company[]>(queryKeys.companies())?.filter(item => item.id === c.id);
+      if (current?.length !== 1 || current[0].name !== c.name) {
+        Alert.alert('Modification suspendue', 'Le nom de l’entreprise identifie ses réserves sur le chantier pilote.');
+        return;
+      }
+    }
     queryClient.setQueryData<Company[]>(queryKeys.companies(), old =>
       (old ?? []).map(x => x.id === c.id ? c : x)
     );
     persist(queryClient.getQueryData<Company[]>(queryKeys.companies()) ?? []);
     const payload = {
-      name: c.name, short_name: c.shortName ?? '', color: c.color,
+      ...(pilot ? {} : { name: c.name }), short_name: c.shortName ?? '', color: c.color,
       planned_workers: c.plannedWorkers ?? 0, actual_workers: c.actualWorkers ?? 0,
       hours_worked: c.hoursWorked ?? 0, zone: c.zone ?? '', contact: c.phone ?? '',
       email: c.email ?? null, lots: c.lots ?? null, siret: c.siret ?? null,
@@ -152,9 +162,13 @@ export function useCompanies() {
         enqueueOperation({ table: 'companies', op: 'update', filter: { column: 'id', value: c.id }, data: payload });
       });
     }
-  }, [queryClient, isOnlineRef, enqueueOperation, persist]);
+  }, [queryClient, isOnlineRef, enqueueOperation, persist, planSqlBlocked]);
 
   const deleteCompany = useCallback(async (id: string) => {
+    if (planSqlBlocked()) {
+      Alert.alert('Suppression suspendue', 'Les réserves liées à cette entreprise doivent être préservées sur le chantier pilote.');
+      return;
+    }
     const prev = queryClient.getQueryData<Company[]>(queryKeys.companies()) ?? [];
     const previous = prev.find(c => c.id === id);
     queryClient.setQueryData<Company[]>(queryKeys.companies(), prev.filter(c => c.id !== id));
@@ -180,7 +194,7 @@ export function useCompanies() {
         enqueueOperation({ table: 'companies', op: 'delete', filter: { column: 'id', value: id } });
       }
     }
-  }, [queryClient, isOnlineRef, enqueueOperation, persist]);
+  }, [queryClient, isOnlineRef, enqueueOperation, persist, planSqlBlocked]);
 
   const updateCompanyWorkers = useCallback(async (id: string, actual: number) => {
     const companies = queryClient.getQueryData<Company[]>(queryKeys.companies()) ?? [];

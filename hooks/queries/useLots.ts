@@ -1,3 +1,4 @@
+import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
 import { startupListRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
@@ -20,6 +21,7 @@ const LOTS_CACHE_KEY = 'buildtrack_lots_cache_v1';
 
 export function useLots() {
   const { user } = useAuth();
+  const planSqlBlocked = useNativePlanWriteScopeV3(user);
   const userId = user?.id;
   const { isOnline, enqueueOperation, queue, queueLoaded } = useNetwork();
   const queryClient = useQueryClient();
@@ -126,6 +128,10 @@ export function useLots() {
   }, [queryClient, user, isOnlineRef, enqueueOperation, persist]);
 
   const deleteLot = useCallback(async (id: string) => {
+    if (planSqlBlocked()) {
+      Alert.alert('Suppression suspendue', 'Les réserves liées à ce lot doivent être préservées sur le chantier pilote.');
+      return;
+    }
     const prev = queryClient.getQueryData<Lot[]>(queryKeys.lots()) ?? [];
     const previous = prev.find(l => l.id === id);
     queryClient.setQueryData<Lot[]>(queryKeys.lots(), prev.filter(l => l.id !== id));
@@ -151,7 +157,7 @@ export function useLots() {
         console.warn('[sync] deleteLot: aucune ligne supprimée');
       }
     }
-  }, [queryClient, isOnlineRef, enqueueOperation, persist]);
+  }, [queryClient, isOnlineRef, enqueueOperation, persist, planSqlBlocked]);
 
   return {
     lots: query.data ?? STANDARD_LOTS,

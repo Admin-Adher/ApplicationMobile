@@ -886,14 +886,19 @@ export function useReserves() {
     enqueueOperation({ table: 'reserves', op: 'insert', data: payload });
   }, [queryClient, user, planSqlBlocked, submitPlan, isOnlineRef, enqueueOperation, persist, applyUploadedPhotoPayload]);
 
+  const submitPlanEdit = useCallback((r: Reserve) => {
+    const previous = queryClient.getQueryData<Reserve[]>(queryKeys.reserves())?.find(item => item.id === r.id) ?? null;
+    const deadline = !r.deadline || r.deadline === '—' ? null : toIsoDeadline(r.deadline);
+    return submitPlan(r.id, r.chantierId, 'edit', r, editPlanIntent(previous, r, deadline));
+  }, [queryClient, submitPlan]);
+
   const updateReserve = useCallback(async (r: Reserve, intent?: 'placement') => {
-    const previousReserve = (queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [])
-      .find(item => item.id === r.id) ?? null;
     if (planSqlBlocked() || planCommandPending(queueRef.current, r.id)) {
-      const deadline = !r.deadline || r.deadline === '—' ? null : toIsoDeadline(r.deadline);
-      await submitPlan(r.id, r.chantierId, 'edit', r, editPlanIntent(previousReserve, r, deadline));
+      await submitPlanEdit(r);
       return;
     }
+    const previousReserve = (queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [])
+      .find(item => item.id === r.id) ?? null;
     const placement = reservePlacementForEdit(r, previousReserve, intent);
     const reserve: Reserve = {
       ...r,
@@ -1056,7 +1061,7 @@ export function useReserves() {
         refreshPlacement();
       }
     }
-  }, [queryClient, userId, planSqlBlocked, submitPlan, isOnlineRef, enqueueOperation, persist, applyUploadedPhotoPayload]);
+  }, [queryClient, userId, planSqlBlocked, submitPlanEdit, isOnlineRef, enqueueOperation, persist, applyUploadedPhotoPayload]);
 
   const updateReserveFields = useCallback(async (r: Reserve, intent?: 'placement' | EvidenceAction) => {
     // Keep whole evidence forms local. Never infer a text action from a
@@ -1077,8 +1082,12 @@ export function useReserves() {
         ? liftPlanIntent(row, user, commentRights.current, operation, request ? 'request' : 'reject', intent.reason) : null);
       return saved === true ? 'queued' as const : saved === 'draft' ? saved : undefined;
     }
+    // Close the editor only after the actual versioned edit is durable.
+    // A generic draft is not executable or restorable from this form.
+    if (planSqlBlocked() || planCommandPending(queueRef.current, r.id))
+      return await submitPlanEdit(r) ? 'queued' as const : undefined;
     return updateReserve(r, intent);
-  }, [updateReserve, storePlan, queryClient, user]);
+  }, [updateReserve, storePlan, queryClient, user, planSqlBlocked, submitPlanEdit]);
 
   const deleteReserve = useCallback(async (id: string) => {
     const prev = queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [];

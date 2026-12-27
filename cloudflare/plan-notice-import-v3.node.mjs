@@ -6,6 +6,7 @@ import {readFileSync} from 'node:fs';
 import {actor,org,site,fixture,create,req,token} from './plan-d1-fixture.mjs';
 import {createNoticeImporter} from './plan-notice-import-v3.mjs';
 import {createPlanNotifier,createPrivateNotifier,suppressNoticeDestination} from './plan-reminders-v3.mjs';
+import {createD1NoticeRelay,noticeRelayCounts} from './plan-notice-relay-v3.mjs';
 import {createPrivateNoticeJobs,createPrivateNoticeRevocations} from './plan-notice-jobs-v3.mjs';
 
 const opaque=s=>createHash('sha256').update('synthetic-only:'+s).digest('hex');
@@ -444,11 +445,11 @@ test('a private recipient revoked at the provider boundary never reaches the tra
 async function jobFixture(t,{mode='active',reply}={}) {
   const x=await background(t);
   const jobs=[],calls=[];
-  const pilot={...x.opts.pilot,privateNotices:mode,noticeJobs:mode,noticeQueueName:'synthetic'};
+  const pilot={...x.opts.pilot,privateNotices:mode,noticeJobs:mode,noticeRelay:'d1',noticeQueueName:'synthetic'};
   const options={...x.opts,pilot,
     noticeQueue:{async send(body){jobs.push(structuredClone(body));},
       async sendBatch(messages){assert.ok(messages.length<=100);jobs.push(...messages.map(m=>structuredClone(m.body)));}},
-    noticeRelay:{async fetch(req){
+    noticeRelay:{authorize:x.opts.verifyPrivateRecipient,async fetch(req){
       const body=await req.json();
       calls.push({body,method:req.method,url:req.url,redirect:req.redirect,key:req.headers.get('idempotency-key')});
       return reply?reply(body):Response.json({claim:body.claim,outcome:'accepted'});
@@ -578,4 +579,219 @@ test('a provider timeout after handoff is never resent through the private queue
   assert.deepEqual(await consume(jobs[0]),{uncertain:1});
   assert.deepEqual(await consume(jobs[0]),{duplicate:1});
   assert.equal(calls.length,1);
+});
+
+// Full private queue -> D1 relay -> synthetic provider. Never use a real
+// network, vault, account or return a destination to the queue worker.
+const relayRequest=(message,patch={})=>new Request('https://notice.internal/v3/submit',{
+  method:'POST',headers:{'content-type':'application/json','idempotency-key':message.claim},
+  body:JSON.stringify(message),...patch,
+});
+async function relayFixture(t,{approve,submit,forward,wrap}={}){
+  const x=await jobFixture(t);
+  const {options,sql,pilot}=x;
+  sql.exec(readFileSync(new URL('./plan-notice-relay-v3.sql',import.meta.url),'utf8'));
+  const verified=[],submitted=[],posted=[];
+  const provider={
+    async authorize(attempt,claim){
+      verified.push({attempt,claim});
+      const proof={...await x.opts.verifyPrivateRecipient(attempt),claim,legacyFenced:true,leaseHeld:!!claim};
+      return approve?approve(proof):proof;
+    },
+    async submit(message,{idempotencyKey,signal}){
+      submitted.push({message,idempotencyKey,signal});
+      return submit?submit(message):{claim:message.claim,outcome:'accepted'};
+    }};
+  const relay=createD1NoticeRelay({db:wrap?wrap(options.db,sql):options.db,pilot,noticeProvider:provider});
+  const worker=createPrivateNoticeJobs({...options,verifyPrivateRecipient:undefined,noticeRelay:{
+    authorize:relay.authorize,
+    async fetch(request){
+      const body=await request.clone().json();
+      posted.push(body);
+      return forward?forward({request,body,relay,sql,verified,db:options.db}):relay.fetch(request);
+    },
+  }});
+  await worker.scheduled({cron:'* * * * *',scheduledTime:Date.now()});
+  return {...x,relay,verified,submitted,posted,provider,worker,
+    consume:(index=0)=>x.consume(x.jobs[index],worker)};
+}
+
+test('the D1 relay accepts only explicitly enabled, private jobs with both provider operations',async t=>{
+  const {options,pilot,provider}=await relayFixture(t);
+  for(const delta of [{noticeRelay:undefined},{noticeRelay:'external'},{noticeJobs:'preview'},{privateNotices:'preview'}])
+    assert.throws(()=>createD1NoticeRelay({...options,pilot:{...pilot,...delta},noticeProvider:provider}));
+  for(const bad of [{submit:provider.submit},{authorize:provider.authorize},null])
+    assert.throws(()=>createD1NoticeRelay({...options,noticeProvider:bad}));
+  assert.throws(()=>createPrivateNoticeJobs({...options,noticeRelay:{fetch:async()=>null}}));
+  assert.throws(()=>createPrivateNoticeJobs({...options,pilot:{...pilot,noticeRelay:undefined}}));
+});
+
+test('the relay races duplicate requests under a single claim and stores only an irreversible nonce digest',async t=>{
+  const responses=[];
+  const x=await relayFixture(t,{async forward({request,body,relay}){
+    responses.push(...await Promise.all([request,...Array.from({length:7},()=>relayRequest(body))].map(r=>relay.fetch(r))));
+    return responses.find(r=>r.status===200);
+  }});
+  assert.deepEqual(await x.consume(),{accepted:1});
+  assert.equal(x.submitted.length,1);
+  assert.equal(x.verified.length,2);
+  assert.equal(responses.filter(r=>r.status===409).length,7);
+  const {message,idempotencyKey}=x.submitted[0];
+  assert.deepEqual(Object.keys(message).sort(),['claim','expires','nonce']);
+  assert.equal(message.claim,idempotencyKey);
+  assert.equal(x.verified[0].claim,null);
+  assert.equal(x.verified[1].claim,message.claim);
+  assert.equal(x.verified[1].attempt.nonce,message.nonce);
+  for(const suffix of ['leases','uses','receipts']){
+    const table='bt_notice_relay_'+suffix;
+    const row=x.sql.prepare('SELECT * FROM '+table).get();
+    assert.equal(row.id,message.claim);
+    assert.ok(!JSON.stringify(row).includes(message.nonce));
+    assert.throws(()=>x.sql.exec('UPDATE '+table+' SET id=id'));
+    assert.throws(()=>x.sql.exec('DELETE FROM '+table));
+    assert.throws(()=>x.sql.exec('INSERT OR REPLACE INTO '+table+' SELECT * FROM '+table));
+  }
+  assert.equal((await x.relay.fetch(relayRequest(message))).status,409);
+  assert.deepEqual(await x.consume(),{duplicate:1});
+  assert.equal(x.submitted.length,1);
+});
+
+test('the relay refuses a forged claim, wrong first nonce, mismatched TTL, malformed JSON or extra data before spending',async t=>{
+  const failures=[];
+  const x=await relayFixture(t,{async forward({request,body,relay,verified}){
+    for(const invalid of [
+      relayRequest({...body,claim:randomUUID()}),
+      relayRequest({...body,nonce:verified[0].attempt.nonce}),
+      relayRequest({...body,expires:body.expires-1}),
+      relayRequest({...body,target:'actor'}),
+      relayRequest(body,{headers:{'content-type':'application/json','idempotency-key':randomUUID()}}),
+      relayRequest(body,{body:'{"nonce":"bad",'+JSON.stringify(body).slice(1)}),
+      relayRequest(body,{body:' '.repeat(300)+JSON.stringify(body)}),
+      new Request('https://other.invalid/v3/submit',relayRequest(body)),
+    ]){
+      const response=await relay.fetch(invalid);
+      failures.push([response.status,response.headers.get('cache-control'),await response.text()]);
+    }
+    return relay.fetch(request);
+  }});
+  assert.deepEqual(await x.consume(),{accepted:1});
+  assert.deepEqual(failures,Array.from({length:8},()=>[409,'private, no-store','']));
+  assert.equal(x.submitted.length,1);
+});
+
+test('incomplete independent approval or a substituted second claim stops before the relay',async t=>{
+  for(const patch of [{leaseHeld:false},{claim:randomUUID()},{legacyFenced:false}]){
+    const x=await relayFixture(t,{approve:proof=>proof.claim?{...proof,...patch}:proof});
+    assert.deepEqual(await x.consume(),{revoked:1});
+    assert.equal(x.posted.length,0);
+    assert.equal(x.submitted.length,0);
+    assert.equal(x.sql.prepare('SELECT count(*) n FROM bt_notice_relay_leases').get().n,0);
+  }
+});
+
+test('a late opt-out defeats the relay barrier even after the original private handoff',async t=>{
+  const x=await relayFixture(t,{async forward({request,relay,db,verified}){
+    const {channel,target}=verified[1].attempt;
+    await suppressNoticeDestination(db,channel,target);
+    return relay.fetch(request);
+  }});
+  assert.deepEqual(await x.consume(),{uncertain:1});
+  assert.equal(x.submitted.length,0);
+  assert.equal(x.sql.prepare('SELECT count(*) n FROM bt_notice_relay_uses').get().n,0);
+  assert.equal((await x.relay.fetch(relayRequest(x.posted[0]))).status,409);
+});
+
+test('a lost spend acknowledgement or a late suppression after use cannot release the relay key',async t=>{
+  for(const lost of [true,false]){
+    const x=await relayFixture(t,{wrap(db,sql){
+      return {withSession(policy){
+        const session=db.withSession(policy);
+        return {prepare(text){
+          const statement=session.prepare(text);
+          if(!text.startsWith('INSERT INTO bt_notice_relay_uses'))return statement;
+          return {bind(...args){return {async run(){
+            const result=await statement.bind(...args).run();
+            if(lost)throw Error('ack lost');
+            const {channel,target}=sql.prepare('SELECT channel,target FROM bt_notice_claims').get();
+            await suppressNoticeDestination(db,channel,target);
+            return result;
+          }}}};
+        }};
+      }};
+    }});
+    assert.deepEqual(await x.consume(),{uncertain:1});
+    assert.equal(x.submitted.length,0);
+    assert.equal(x.sql.prepare('SELECT count(*) n FROM bt_notice_relay_uses').get().n,1);
+    assert.equal((await x.relay.fetch(relayRequest(x.posted[0]))).status,409);
+  }
+});
+
+test('an ambiguous provider result leaves the relay spent and cannot be promoted or retried',async t=>{
+  for(const submit of [
+    ()=>{throw Error('private provider error');},
+    ({claim})=>({claim,outcome:'accepted',providerDetails:'secret'}),
+    ()=>({claim:randomUUID(),outcome:'accepted'}),
+  ]){
+    const x=await relayFixture(t,{submit});
+    assert.deepEqual(await x.consume(),{uncertain:1});
+    assert.deepEqual(await x.consume(),{duplicate:1});
+    const result=await x.relay.fetch(relayRequest(x.posted[0]));
+    assert.equal(result.status,409);
+    assert.equal(await result.text(),'');
+    assert.equal(x.sql.prepare('SELECT count(*) n FROM bt_notice_relay_receipts').get().n,0);
+    assert.equal(x.submitted.length,1);
+  }
+});
+
+test('receipt disagreement is refused before a conclusive provider decline is recorded',async t=>{
+  let blocked=false;
+  const x=await relayFixture(t,{submit:({claim})=>({claim,outcome:'declined'}),async forward({request,body,relay,sql}){
+    const response=await relay.fetch(request);
+    assert.throws(()=>sql.prepare("INSERT INTO bt_notice_results VALUES(?,'accepted',1)").run(body.claim));
+    blocked=true;
+    return response;
+  }});
+  assert.deepEqual(await x.consume(),{declined:1});
+  assert.ok(blocked);
+  assert.equal(x.sql.prepare('SELECT outcome FROM bt_notice_relay_receipts').get().outcome,'declined');
+});
+
+test('a provider timeout leaves a consumed but unresolved relay key and an aborted callback',async t=>{
+  const x=await relayFixture(t,{submit:()=>new Promise(()=>{})});
+  assert.deepEqual(await x.consume(),{uncertain:1});
+  assert.deepEqual(await x.consume(),{duplicate:1});
+  assert.equal(x.submitted.length,1);
+  assert.equal(x.submitted[0].signal.aborted,true);
+  assert.equal((await x.relay.fetch(relayRequest(x.posted[0]))).status,409);
+  assert.deepEqual(await noticeRelayCounts(x.options.db,x.pilot),{
+    leases:1,spent:1,accepted:0,declined:0,spentWithoutReceipt:1,unmatchedReceipts:0,
+  });
+});
+
+test('a lost worker response preserves the provider receipt for aggregate reconciliation only',async t=>{
+  const x=await relayFixture(t,{async forward({request,relay}){
+    await relay.fetch(request);
+    throw Error('ack lost');
+  }});
+  assert.deepEqual(await x.consume(),{uncertain:1});
+  assert.deepEqual(await x.consume(),{duplicate:1});
+  assert.equal(x.submitted.length,1);
+  assert.equal((await x.relay.fetch(relayRequest(x.posted[0]))).status,409);
+  assert.deepEqual(await noticeRelayCounts(x.options.db,x.pilot),{
+    leases:1,spent:1,accepted:1,declined:0,spentWithoutReceipt:0,unmatchedReceipts:1,
+  });
+  assert.deepEqual(await noticeRelayCounts(x.options.db,{...x.pilot,site:'different'}),{
+    leases:0,spent:0,accepted:0,declined:0,spentWithoutReceipt:0,unmatchedReceipts:0,
+  });
+});
+
+test('the D1 relay also handles daily reminders and refuses unreviewed fields before provider authorization',async t=>{
+  const x=await relayFixture(t);
+  await x.worker.scheduled({cron:dailyCron,scheduledTime:Date.now()});
+  assert.deepEqual(await x.consume(2),{accepted:1});
+  assert.equal(x.verified[0].attempt.kind,'overdue');
+  const attempt=x.verified[0].attempt;
+  for(const delta of [{address:'private'},{site:'another'},{companyId:'unmasked'},{kind:'other'}])
+    await assert.rejects(x.relay.authorize({...attempt,...delta}),/^Error: NOTICE_RELAY$/);
+  assert.equal(x.verified.length,2);
 });

@@ -263,7 +263,7 @@ function createNotifier(options,privateMode) {
     return {...identity,deadline:Math.min(identity.deadline,gate)};
   }
 
-  async function decide(session,{reserve,channel,operation}) {
+  async function decide(session,{reserve,channel,operation},claim=null) {
     const {user,control,deadline}=await principal(session);
     const {actor,roleVersion}=user;
     const sql=primary();
@@ -332,7 +332,7 @@ function createNotifier(options,privateMode) {
       // the actual delivery. The provider rechecks the same destination,
       // assignment and suppressions at the last possible point.
       const attempt=Object.freeze({...notice,role:user.role,companyId,nonce:randomBytes(16).toString('hex')});
-      const approval=await verifyPrivateRecipient(attempt);
+      const approval=await verifyPrivateRecipient(attempt,claim);
       check(same(approval?.attempt,attempt)&&approval.siteAuthorized===true&&approval.assignmentVerified===true&&
         approval.accountCurrent===true&&approval.consentCurrent===true&&approval.destinationCurrent===true&&
         approval.writersFenced===true&&approval.deliveryExclusive===true&&Number.isSafeInteger(approval.expires));
@@ -369,7 +369,7 @@ function createNotifier(options,privateMode) {
     // of the final DB response is an operational incident, not a retry signal.
     let outcome='revoked';
     try {
-      const next=await decide(credential,input);
+      const next=await decide(credential,input,claim);
       if(next&&same(n,next.notice)) {
         const expires=Math.min(until,next.until);
         const live=privateMode?await sql.prepare(`SELECT 1 AS ok FROM bt_notice_private

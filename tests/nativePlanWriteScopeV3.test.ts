@@ -5,6 +5,9 @@ import { useChantiers } from '../hooks/queries/useChantiers';
 import { useVisites } from '../hooks/queries/useVisites';
 import { usePhotos } from '../hooks/queries/usePhotos';
 import { useOprs } from '../hooks/queries/useOprs';
+import { useCompanies } from '../hooks/queries/useCompanies';
+import { useLots } from '../hooks/queries/useLots';
+import type { Company } from '../constants/types';
 import type { Chantier, Opr, Photo, Reserve, SitePlan, Visite } from '../constants/types';
 
 const state = vi.hoisted(() => ({
@@ -61,6 +64,7 @@ vi.mock('@/lib/nativePlanSheetsV3', () => import('../lib/nativePlanSheetsV3'));
 vi.mock('@/lib/nativePlanFormsV3', () => import('../lib/nativePlanFormsV3'));
 vi.mock('@/lib/terrainPatch', () => import('../lib/terrainPatch'));
 vi.mock('@/lib/nativeSyncV2', () => ({ nativeSyncV2: false }));
+vi.mock('@/constants/standardLots', () => ({ STANDARD_LOTS: [] }));
 vi.mock('@/lib/plan-annotations/latest-write-queue', () => ({ LatestWriteQueue: class {} }));
 vi.mock('@/lib/plan-annotations/site-plan-write-policy', () => ({}));
 vi.mock('@/lib/planCoordinates', () => ({}));
@@ -306,4 +310,65 @@ it('does not rebase a stale lift or send it without rights and does not report f
   assert.equal(await useReserves().updateReserveFields(saved,action),undefined);
   assert.match(state.alert.mock.calls.at(-1)![0],/non confirmé/);
   for (const fn of [state.sql,state.upload,state.cache,state.local]) assert.equal(fn.mock.calls.length,0);
+});
+
+it('only reports an executable scalar edit after durable storage, never a signature, receipt or failed write',async()=>{
+  const r=useReserves();
+  const next={...saved,title:'Reprise'};
+  let release!: () => void;
+  state.durable.mockReturnValueOnce(new Promise<void>(resolve=>{release=resolve;}));
+  const pending=r.updateReserveFields(next);
+  assert.equal(state.durable.mock.calls[0][0].planCommand.kind,'edit');
+  release();
+  assert.equal(await pending,'queued');
+  state.durable.mockRejectedValueOnce(Error('storage'));
+  assert.equal(await r.updateReserveFields(next),undefined);
+  assert.match(state.alert.mock.calls.at(-1)![0],/non confirmé/);
+  for (const change of [{enterpriseSignature:'<svg/>'},{enterpriseAcknowledgedAt:'2026-03-01'},
+    {company:'Other',companies:['Other']}]){
+    assert.equal(await r.updateReserveFields({...saved,...change}),undefined);
+    assert.equal(state.durable.mock.calls.at(-1)![0].planCommand.kind,'draft');
+  }
+  for(const fn of [state.sql,state.upload,state.cache,state.local])assert.equal(fn.mock.calls.length,0);
+});
+
+it.each([true,false])('keeps linked and unverified photo deletes out of SQL and the queue online=%s',async online=>{
+  state.online=online;
+  const gallery={id:photo.id};
+  for(const rows of [[],[photo],[gallery,gallery],[{...gallery,reserve_id:'pin'}]]){
+    state.rows.photos=rows;
+    await usePhotos().deletePhoto(photo.id);
+  }
+  for(const fn of [state.sql,state.local,state.cache])assert.equal(fn.mock.calls.length,0);
+  state.rows.photos=[gallery];
+  if(online)state.sql.mockResolvedValueOnce({error:null});
+  await usePhotos().deletePhoto(photo.id);
+  assert.equal(state.sql.mock.calls.length,online?1:0);
+  assert.equal(state.local.mock.calls.length,online?0:1);
+  assert.equal(state.cache.mock.calls.length,online?2:0);
+});
+
+it.each([true,false])('prevents indirect OPR, lot and company deletion before optimistic changes online=%s',async online=>{
+  state.online=online;
+  const company={id:'co',name:'Test'} as Company;
+  state.rows.companies=[company];
+  state.rows.lots=[{id:'lot'}];
+  state.rows.oprs=[{...opr,items:[{id:'i',status:'reserve',reserveId:saved.id}]}];
+  await useLots().deleteLot('lot');
+  await useOprs().deleteOpr(opr.id);
+  await useCompanies().deleteCompany(company.id);
+  await useCompanies().updateCompanyFull({...company,name:'Changed'});
+  for(const fn of [state.sql,state.upload,state.cache,state.local,state.durable])assert.equal(fn.mock.calls.length,0);
+  assert.equal(state.alert.mock.calls.length,4);
+  state.online=false;
+  await useCompanies().updateCompanyFull({...company,actualWorkers:3});
+  const write=state.local.mock.calls[0][0];
+  assert.equal(write.table,'companies');
+  assert.equal(write.data.actual_workers,3);
+  assert.equal(Object.prototype.hasOwnProperty.call(write.data,'name'),false);
+  state.user.organizationId=other;
+  await useLots().deleteLot('lot');
+  await useOprs().deleteOpr(opr.id);
+  await useCompanies().deleteCompany(company.id);
+  assert.deepEqual(state.local.mock.calls.slice(1).map(([row])=>row.table),['lots','oprs','companies']);
 });

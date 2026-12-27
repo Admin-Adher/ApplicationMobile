@@ -144,8 +144,10 @@ export default {
   Monitor scheduler failures and queue delay. Overflow prevents that event
   tick from enqueuing jobs. Outages can cause missed messages. Check load
   and expiry budgets on synthetic traffic before enabling a site.
-- For active jobs supply `options.noticeRelay` as a private service binding.
-  Its only submission path is POST `/v3/submit`. The body contains
+- For active jobs set `pilot.noticeRelay='d1'` and supply
+  `options.noticeRelay` with private `authorize` and `fetch` methods.
+  Follow the D1 relay contract below. Its sole submission path is
+  POST `/v3/submit`. The body contains
   `claim`, `expires` and the second authorization `nonce`. The Idempotency-Key
   header is the claim. The relay must resolve and consume its independent
   lease once, verify the live claim, current consent, destination and
@@ -179,3 +181,78 @@ node --test cloudflare/plan-{reminders,notice-import,notice-legacy}-v3.node.mjs
 Live queue setup, signed operator event sources, provider lease and
 delivery service, opt-out propagation and the account pool remain deployment
 dependencies. No tests here exercise real delivery or change production.
+
+## Private D1 relay
+
+Install the additive `plan-notice-relay-v3.sql` after the current
+`plan-reminders-v3.sql` on an isolated writer primary. Keep previous
+senders stopped. The relay needs the same private D1 primary as the
+caller. Do not copy or reset the ledger. Test upgrades, limits and failure
+recovery before any rollout.
+
+```js
+import {createPrivateNoticeJobs} from './plan-notice-jobs-v3.mjs';
+import {createD1NoticeRelay} from './plan-notice-relay-v3.mjs';
+
+export function privateWorker(options, noticeProvider) {
+  const {db,pilot} = options;
+  const noticeRelay = createD1NoticeRelay({db,pilot,noticeProvider});
+  return createPrivateNoticeJobs({...options,noticeRelay});
+}
+```
+
+This server composition returns the two private handlers for active mode.
+Keep preview on its independent read-only verification callback. Never
+expose the relay as a public endpoint. A caller-provided URL, header or
+nonce cannot replace private binding authentication. No real provider
+implementation, queue registration or credentials are included.
+
+1. Supply a trusted internal gateway as `noticeProvider`. Its
+   `authorize(attempt,claim)` method checks the current account, assignment,
+   consent, opt-outs, ownership of every endpoint, generation, legacy
+   deliveries and cutover under the operator interlock. It receives the
+   private attempt, including scoped identities. Keep that data inside
+   the trusted gateway. Never forward the attempt to a messaging vendor.
+   Return the exact attempt and claim with the verification fields above
+   and `legacyFenced=true`. The first claim argument is null. The second
+   is the immutable D1 claim UUID. For the second check, independently
+   reserve the exact nonce and claim through submission, and return
+   `leaseHeld=true` only under that live interlock. The relay caps its
+   local authorization at 30 seconds. Release unused leases on expiry.
+2. D1 binds the digest of the second nonce to the exact current private
+   claim before handoff. Submission accepts only the canonical JSON body
+   `{claim,expires,nonce}` produced by the worker, up to 256 bytes with
+   the matching Idempotency-Key header. A single conditional INSERT marks
+   the lease permanently spent. A fresh primary read verifies the
+   handoff, current policy, suppression and release again before provider
+   submission. The relay rejects duplicates and lost acknowledgements
+   with a generic empty failure. It never submits again.
+3. Implement `submit({claim,expires,nonce},{idempotencyKey,signal})` in
+   the same trusted gateway. Revalidate the live lease, consent, ownership,
+   suppression and cutover under the provider lock at the last possible
+   moment. Abort on expiry or cancellation, suppress any legacy slot,
+   deduplicate persistent delivery by claim and return exactly
+   `{claim,outcome}` with accepted or declined only after a conclusive
+   result. Honor the 2.5 second relay budget within the caller's three
+   seconds. Disable automatic transport retries. Prevent per-device
+   duplicates and reconcile partial fan-out separately. A database write
+   cannot make an external side effect atomic.
+4. Implement approved generic content, verified sender identities, email
+   opt-out handling, browser or native endpoint invalidation, bounce and
+   provider receipt processing within that gateway. Existing legacy
+   handlers may log recipient data or record email success after sending.
+   Do not use these as the relay, a lease service, a provider receipt or
+   a fallback. Keep them fenced and reconcile historical deliveries.
+5. On shutdown or rollback drain both workers and reconcile
+   `noticeRelayCounts(db,{org,site,baseline})` with `noticeDeliveryCounts`.
+   Inspect spentWithoutReceipt, unmatchedReceipts and any newer worker
+   uncertainty with the provider. In-flight work may temporarily count
+   as a gap. Preserve every claim and use. Never retry a gap, infer
+   delivery from a spent key or assume a missing acknowledgement means
+   the message was unsent.
+
+Local tests use synthetic SQL data, a simulated account source and a
+provider double. They cover concurrent attempts, altered requests, partial
+or stale approvals, late suppression, provider failure, deadlines, lost
+worker or database acknowledgements and aggregate reconciliation. They
+cannot prove live gateway exclusion or vendor idempotency.

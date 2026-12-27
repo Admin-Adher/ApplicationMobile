@@ -41,8 +41,8 @@ retrying. Never trim references or adjust totals to force a partial import.
 ## Blocked baseline
 
 1. Set `pilot.requirePhotoRegistry` to true for import and every subsequent
-   D1 publication. Existing callers that omit it retain their prior behavior
-   and lack the coverage check. Install the existing private
+   D1 publication. An omitted or false setting now stops the service
+   before admitting commands. Install the private
    `plan-photo-v3.sql` after `plan-d1-lock-v3.sql`.
 2. Verify the frozen export. Stop on `report.failed`, `report.notReady` or
    absence of the one-use `seed` function. Only then import both full journals

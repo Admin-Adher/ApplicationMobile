@@ -4,6 +4,8 @@ import { normalizeAppLanguage } from '@/constants/language';
 import { forgetProposal, matchDraft, readProposal, type Proposal } from '@/lib/copilot/mobileModel';
 import { nativePlanNumbers } from '@/lib/nativeReportPins';
 import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
+import { persistEvidencePhoto } from '@/lib/nativeReserveEvidenceV3';
+import * as FileSystem from 'expo-file-system/legacy';
 import {
   View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity,
   Alert, Platform, Image, ActivityIndicator, KeyboardAvoidingView, Modal,
@@ -695,7 +697,11 @@ export default function NewReserveScreen() {
       const author = user?.name ?? t('reserveNew.defaultAuthor');
       const today = new Date().toISOString().split('T')[0];
 
-      const finalUri = await persistLocalPhoto(uri);
+      // A pilot creation with photos stays local. Never bind a draft to a
+      // picker URI returned as a fallback after a failed copy.
+      const finalUri = planSqlBlocked()
+        ? await persistEvidencePhoto(uri, persistLocalPhoto, FileSystem)
+        : await persistLocalPhoto(uri);
       if (!isOnline) {
         Alert.alert(
           t('reserveNew.offlinePhotoTitle'),

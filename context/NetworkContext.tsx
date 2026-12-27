@@ -4,7 +4,7 @@ import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { legacySheet, pendingSheet } from '@/lib/nativePlanSheetsV3';
 import {
   blockedNativePlanMutation, legacyReserveMutation, nativePlanWriteScopeV3, sendNativePlanCommand, planCommandPending,
-  validNativePlanCommand, type NativePlanCommand,
+  linkedOrUnknownPhoto, validNativePlanCommand, type NativePlanCommand,
 } from '@/lib/nativePlanCommandsV3';
 import React, {
   createContext, useContext, useEffect, useRef,
@@ -724,7 +724,7 @@ async function refetchActiveQueries(
 const QUEUE_ORG_SCOPED_INSERT_TABLES = new Set(['reserves', 'photos', 'site_plans', 'chantiers']);
 
 const linkedReservePhoto = (id: string) =>
-  !!queryClient.getQueryData<Photo[]>(queryKeys.photos())?.some(photo => photo.id === id && !!photo.reserveId);
+  linkedOrUnknownPhoto(queryClient.getQueryData<Photo[]>(queryKeys.photos()), id);
 
 const CRITICAL_SOFT_DELETE_RPCS: Record<string, { fn: string; idArg: string; reason: string }> = {
   photos: { fn: 'soft_delete_photo', idArg: 'p_photo_id', reason: 'offline_queue_soft_delete_photo' },
@@ -3646,7 +3646,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
   }, [saveQueue, scheduleSync, user]);
 
   const enqueueOperationDurable = useCallback(async (op: EnqueueOperationInput) => {
-    if (blockedNativePlanMutation(op, currentUser.current, user)) {
+    if (blockedNativePlanMutation(op, currentUser.current, user, linkedReservePhoto)) {
       throw new Error('Cette modification de plan ou de réserve est suspendue. Vérifiez le chantier et la synchronisation.');
     }
     if (!queueLoadedRef.current || !userId || op.op !== 'rpc' ||

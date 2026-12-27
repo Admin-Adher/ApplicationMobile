@@ -755,6 +755,9 @@ export default function ReserveDetailScreen() {
     setEditingCommentText('');
     setShowRejectModal(false);
     setRejectReason('');
+    setSignatureModalVisible(false);
+    setSigningForCompany(null);
+    setSignataireName('');
   }, [ownerKey]);
 
   const drafts = evidenceDrafts(queue, user, storedReserve);
@@ -844,8 +847,8 @@ export default function ReserveDetailScreen() {
     setEditModalVisible(true);
   }
 
-  function handleSignatureSave() {
-    if (!reserve || !storedReserve) return;
+  async function handleSignatureSave() {
+    if (!reserve || !storedReserve || liveOwner.current !== ownerKey) return;
     // Même règle que le web : l'accusé de réception doit être enregistré avant la signature.
     if (!reserve.enterpriseAcknowledgedAt) {
       Alert.alert(t('reserveDetail.acknowledgement'), t('reserveDetail.availableAfterAck'));
@@ -898,6 +901,12 @@ export default function ReserveDetailScreen() {
         }],
       };
     }
+    // The D1 command set cannot commit signatures. Keep the pad open even
+    // when the queue retained a draft, and never advertise a signed lift.
+    if (localEvidence()) {
+      await updateReserveFields(updated);
+      return;
+    }
     updateReserveFields(updated);
     setSignatureModalVisible(false);
     setSigningForCompany(null);
@@ -915,7 +924,8 @@ export default function ReserveDetailScreen() {
         { text: t('common.cancel'), style: 'cancel' },
         {
           text: t('reserveDetail.alerts.confirm'),
-          onPress: () => {
+          onPress: async () => {
+            if (liveOwner.current !== ownerKey) return;
             const today = new Date().toISOString().slice(0, 10);
             const author = user?.name ?? 'Entreprise';
             const updated: Reserve = {
@@ -928,6 +938,10 @@ export default function ReserveDetailScreen() {
                 createdAt: new Date().toISOString(),
               }],
             };
+            if (localEvidence()) {
+              await updateReserveFields(updated);
+              return;
+            }
             updateReserveFields(updated);
             setSaveSuccess(true);
             setTimeout(() => setSaveSuccess(false), 2500);
@@ -1287,8 +1301,8 @@ export default function ReserveDetailScreen() {
       } else {
         // A legacy display placeholder is not a new photo. Preserve the exact
         // stored values so an ordinary versioned edit remains dispatchable.
-        void updateReserveFields({ ...updated, photoUri: storedReserve.photoUri, photos: storedReserve.photos });
-        setEditModalVisible(false);
+        const result = await updateReserveFields({ ...updated, photoUri: storedReserve.photoUri, photos: storedReserve.photos });
+        if (result === 'queued' && liveOwner.current === ownerKey) setEditModalVisible(false);
       }
       return;
     }
@@ -1570,6 +1584,7 @@ export default function ReserveDetailScreen() {
     const companyCount = reserveCompanyNames.length;
     const doUpdate = () => {
       updateReserveStatus(reserve.id, newStatus, user?.name ?? t('reserveDetail.defaultAuthor'));
+      if (localEvidence()) return;
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2500);
     };
@@ -1602,6 +1617,7 @@ export default function ReserveDetailScreen() {
           text: t('reserveDetail.approve'),
           onPress: () => {
             updateReserveStatus(reserve.id, 'closed', user?.name ?? t('reserveDetail.defaultAuthor'));
+            if (localEvidence()) return;
             setSaveSuccess(true);
             setTimeout(() => setSaveSuccess(false), 2500);
           },

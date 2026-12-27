@@ -74,6 +74,15 @@ export function referencesReserve(item: unknown) {
   return record(item) && !!(item.reserveId || item.reserve_id || item.status === 'reserve');
 }
 
+// A cache miss, a legacy snake_case relation or an ambiguous ID cannot
+// establish that a destructive operation only affects a gallery item.
+export function linkedOrUnknownPhoto(rows: readonly unknown[] | undefined, id: string) {
+  if (!id || !Array.isArray(rows)) return true;
+  const found = rows.filter(row => record(row) && row.id === id);
+  return found.length !== 1 || found[0].reserveId != null || found[0].reserve_id != null ||
+    found[0].deletedAt != null || found[0].deleted_at != null;
+}
+
 export function changesReserveLinks(table: unknown, change: unknown) {
   return record(change) && ((table === 'visites' && change.target === 'reserve_ids') ||
     (table === 'oprs' && change.target === 'items' &&
@@ -88,13 +97,17 @@ export function legacyReserveMutation(row: Row, linkedPhoto?: (id: string) => bo
   const args = rpc?.args;
   if (table === 'reserves' || !!row.conflictCheck || args?.p_table === 'reserves' || legacySheet(row) ||
       reserveRpcs.has(rpc?.fn ?? '') || (rpc?.fn === 'apply_web_terrain_action' && args?.p_action === 'reserve_archive')) return true;
-  if (op === 'delete' && (table === 'chantiers' || table === 'visites')) return true;
+  if (op === 'delete' && ['chantiers','visites','oprs','lots','companies'].includes(table)) return true;
+  if (table === 'companies' && (op === 'update' || op === 'upsert') &&
+      ['name','organization_id','deleted_at','id'].some(key => Object.prototype.hasOwnProperty.call(data ?? {},key))) return true;
   if (table === 'chantiers' && (op === 'update' || op === 'upsert') &&
       siteKeys.some(key => Object.prototype.hasOwnProperty.call(data ?? {}, key))) return true;
   if (table === 'photos' && (data?.reserve_id ||
       ((op === 'update' || op === 'upsert') && Object.prototype.hasOwnProperty.call(data ?? {}, 'reserve_id')))) return true;
   const photo = rpc?.fn === 'soft_delete_photo' ? args?.p_photo_id
     : table === 'photos' && row.filter?.column === 'id' ? row.filter.value : undefined;
+  if (rpc?.fn === 'soft_delete_photo' || (op === 'delete' && table === 'photos'))
+    return typeof photo !== 'string' || !photo || linkedPhoto?.(photo) !== false;
   if (typeof photo === 'string' && linkedPhoto?.(photo)) return true;
   if (table === 'visites' && record(data) && 'reserve_ids' in data &&
       (op !== 'insert' || !Array.isArray(data.reserve_ids) || data.reserve_ids.length > 0)) return true;

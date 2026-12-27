@@ -117,6 +117,10 @@ export function useOprs() {
   }, [queryClient, user, permissions.canEdit, enqueueOperationDurable, persist, planSqlBlocked]);
 
   const deleteOpr = useCallback(async (id: string) => {
+    if (planSqlBlocked()) {
+      Alert.alert('Suppression suspendue', 'Les liens entre OPR et réserves doivent être préservés sur le chantier pilote.');
+      return;
+    }
     const prev = queryClient.getQueryData<Opr[]>(queryKeys.oprs()) ?? [];
     const previous = prev.find(o => o.id === id);
     queryClient.setQueryData<Opr[]>(queryKeys.oprs(), prev.filter(o => o.id !== id));
@@ -142,7 +146,7 @@ export function useOprs() {
         console.warn('[sync] deleteOpr: aucune ligne supprimée');
       }
     }
-  }, [queryClient, isOnlineRef, enqueueOperation, persist]);
+  }, [queryClient, isOnlineRef, enqueueOperation, persist, planSqlBlocked]);
 
   return {
     oprs: query.data ?? [],

@@ -1,5 +1,6 @@
 import { startupListRead, wakeRead } from '@/lib/androidWakeReceipt';
 import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
+import { linkedOrUnknownPhoto } from '@/lib/nativePlanCommandsV3';
 import { Alert } from 'react-native';
 import { useIsRestoring, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
@@ -139,12 +140,19 @@ export function usePhotos() {
 
   const deletePhoto = useCallback(async (id: string) => {
     const prev = queryClient.getQueryData<Photo[]>(queryKeys.photos()) ?? [];
-    if (planSqlBlocked() && prev.some(photo => photo.id === id && photo.reserveId)) {
-      Alert.alert('Suppression suspendue', 'Les photos de réserves ne sont pas modifiables sur ce chantier.');
+    const pilot = planSqlBlocked();
+    if (pilot && linkedOrUnknownPhoto(prev, id)) {
+      Alert.alert('Suppression suspendue', 'Vérifiez que la photo est présente dans la galerie et sans lien avec une réserve.');
       return;
     }
-    queryClient.setQueryData<Photo[]>(queryKeys.photos(), prev.filter(p => p.id !== id));
-    persist(prev.filter(p => p.id !== id));
+    const removeCached = () => {
+      const next = prev.filter(p => p.id !== id);
+      queryClient.setQueryData<Photo[]>(queryKeys.photos(), next);
+      persist(next);
+    };
+    // The pilot outbox rechecks the row at dispatch. Removing it here
+    // would turn our own valid offline action into an unverified delete.
+    if (!pilot) removeCached();
     if (!isOnlineRef.current && isSupabaseConfigured) {
       enqueueOperation({ table: 'photos', op: 'delete', filter: { column: 'id', value: id }, data: { deleted_reason: 'mobile_offline_delete_photo' } });
       return;
@@ -157,6 +165,8 @@ export function usePhotos() {
       if (error) {
         console.warn('[sync] deletePhoto error, queuing for retry:', error.message);
         enqueueOperation({ table: 'photos', op: 'delete', filter: { column: 'id', value: id }, data: { deleted_reason: 'mobile_delete_photo' } });
+      } else if (pilot && queryClient.getQueryData<Photo[]>(queryKeys.photos()) === prev) {
+        removeCached();
       }
     }
   }, [queryClient, isOnlineRef, enqueueOperation, persist, planSqlBlocked]);

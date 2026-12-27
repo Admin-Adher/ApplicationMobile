@@ -23,16 +23,19 @@ export function legacyPlanBatch(kind: WebQueuedOperation['kind'], payload: Recor
   if (kind !== 'field_write') return false;
   const { table, writes } = payload;
   if (table === 'site_plans' || table === 'reserves' || table === 'site_plan_progress') return true;
+  if (table === 'lots') return !Array.isArray(writes) || writes.some(write => !write || write.action === 'delete');
   if (table !== 'visites' && table !== 'chantiers' && table !== 'oprs' && table !== 'companies' &&
       table !== 'photos') return false;
   return !Array.isArray(writes) || writes.some(write => {
     if (!write || typeof write !== 'object') return true;
     if (table === 'oprs') {
+      // The old delete contains no snapshot of the reserve links in items.
+      if (write.action === 'delete') return true;
       if (!Array.isArray(write.fields?.items)) return false;
       return write.action !== 'insert' || write.fields.items.some((item: Record<string,unknown> | null) =>
         item?.reserveId || item?.reserve_id || item?.status === 'reserve');
     }
-    if (table === 'photos') return !!write.before?.reserve_id || !!write.fields?.reserve_id ||
+    if (table === 'photos') return write.action === 'delete' || !!write.before?.reserve_id || !!write.fields?.reserve_id ||
       (write.action === 'update' && Object.hasOwn(write.fields ?? {},'reserve_id'));
     if (table === 'chantiers' || table === 'companies') {
       if (write.action === 'delete') return true;

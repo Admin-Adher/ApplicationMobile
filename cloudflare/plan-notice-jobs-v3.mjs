@@ -84,7 +84,8 @@ export function createPrivateNoticeJobs(options={}) {
   check(['preview','active'].includes(mode)&&mode===pilot.privateNotices&&pilot.noticeImport===true&&
     typeof noticeQueueName==='string'&&/^[a-z0-9-]{1,63}$/.test(noticeQueueName)&&
     typeof noticeQueue?.sendBatch==='function'&&typeof noticeQueue?.send==='function'&&
-    (mode==='preview'||typeof noticeRelay?.fetch==='function'));
+    (mode==='preview'||(pilot.noticeRelay==='d1'&&typeof noticeRelay?.authorize==='function'&&
+      typeof noticeRelay?.fetch==='function')));
   const pins=privateNoticeRecipients(pilot);
   check(pins.size>0&&pins.size<=64);
   const routes=new Map();
@@ -97,6 +98,8 @@ export function createPrivateNoticeJobs(options={}) {
     routes.set(route,{actor,channel,roleVersion});
   }
   const notifier=createPrivateNotifier({...options,pilot,
+    verifyPrivateRecipient:mode==='active'?(attempt,claim)=>noticeRelay.authorize(attempt,claim)
+      :options.verifyPrivateRecipient,
     deliverPrivateNotice:(message,lease)=>submit(noticeRelay,message,lease)});
   const primary=()=>db.withSession('first-primary');
   async function generation() {

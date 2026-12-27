@@ -682,3 +682,13 @@ it('does not silently drop a photo or split a failed versioned lift into two wri
   }
   assert.equal(vi.mocked(fetch).mock.calls.length,0);
 });
+
+it('keeps queued OPR, photo and lot deletes without a proven link snapshot out of SQL in pilot mode',()=>{
+  for (const table of ['oprs','photos','lots']){
+    const row:WebQueuedOperation={key:'held',owner,kind:'field_write',createdAt:1,
+      payload:{table,writes:[{action:'delete',id:'item',before:{status:'draft'}}]}};
+    assert.equal(holdLegacyPlanWrite(org,row),true);
+    assert.equal(holdLegacyPlanWrite('other',row),false);
+    assert.equal(holdLegacyPlanWrite('other',{...row,payload:{...row.payload,organization_id:org}}),true);
+  }
+});
