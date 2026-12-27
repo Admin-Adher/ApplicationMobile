@@ -4,7 +4,7 @@
 import {createHash} from 'node:crypto';
 import {Buffer} from 'node:buffer';
 import {isDeepStrictEqual as same} from 'node:util';
-import {reserveLocations,sheetRequest} from './plan-d1-sheet-v3.mjs';
+import {reserveLocations,sheetRequest,standardLotIds} from './plan-d1-sheet-v3.mjs';
 import {fitsMobileRow} from './plan-d1-capacity-v3.mjs';
 import {ref,safeKey} from './plan-photo-types-v3.mjs';
 import {reserveInventoryFromRows} from './plan-reserve-inventory-v3.mjs';
@@ -213,7 +213,8 @@ function frozenExport(scope,proof,raw) {
     x.version===1&&same(x.transfer,scope)&&x.baseline===proof.baseline&&x.snapshot===proof.snapshot);
   safeJson(x);
   const {expected}=proof;
-  check(exact(expected,[...families,'buildings','levels'])&&Object.values(expected).every(count)&&
+  const extra=Object.hasOwn(expected??{},'standardLots')?['standardLots','organizationLots']:[];
+  check(exact(expected,[...families,'buildings','levels',...extra])&&Object.values(expected).every(count)&&
     families.every(k=>Array.isArray(x[k])&&expected[k]===x[k].length)&&
     expected.plans===scope.manifest.plans.total&&expected.progress===scope.manifest.progress.total&&
     expected.operations===scope.manifest.changes.total);
@@ -258,6 +259,7 @@ function checkCatalog({org,site},s,reserves,locations) {
   for(const lot of lots.values())check(exact(lot,['id','organization_id','chantier_id','company_id','deleted_at'])&&
     (lot.company_id===null||firms.has(lot.company_id))&&(lot.chantier_id===null||lot.chantier_id===site)&&
     nullableTime(lot.deleted_at));
+  for(const lot of standardLotIds(s))lots.set(lot,{company_id:null});
   const buildings=new Map(locations.map(b=>[b.id,b.levels]));
   for(const row of [...s.plans,...reserves]){
     check(fitsMobileRow(row));
@@ -283,7 +285,7 @@ function checkCatalog({org,site},s,reserves,locations) {
   for(const link of s.links){
     const a=assets.get(link.asset_id),p=plans.get(link.resource_id);
     check(exact(link,['resource_type','resource_id','asset_id','organization_id','slot'])&&link.organization_id===org&&
-      link.resource_type==='site_plans'&&link.slot==='uri'&&a&&p&&p.uri!==null&&!linked.has(p.id)&&!used.has(a.id));
+      link.resource_type==='site_plans'&&['uri','auto'].includes(link.slot)&&a&&p&&p.uri!==null&&!linked.has(p.id)&&!used.has(a.id));
     check(p.uri.startsWith('btmedia://')?p.uri==='btmedia://'+a.id:
       p.uri===a.legacy_url||p.uri.replace(/^\/?(photos|documents)\//i,'')===a.object_key);
     linked.add(p.id);used.add(a.id);

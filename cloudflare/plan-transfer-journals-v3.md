@@ -64,7 +64,7 @@ reference cannot be matched to the exported plan, the whole handoff
 stops for reconciliation. Never relabel an old operation or drop a row.
 Only an explicitly deleted plan or deleted file may have a null URI.
 Every active drawing needs a unique documents asset and a site_plans link
-in slot uri. Storage existence, actual bytes, client scope and R2 preparation
+in slot `uri` or `auto`. Both require the same exact asset, owner, storage key and unique link. Storage existence, actual bytes, client scope and R2 preparation
 are checked separately in the private publishing pipeline.
 
 ## Validation and release boundary
@@ -85,3 +85,16 @@ any import, independently verify baseline access, grant expiry, frozen
 sources, storage coverage, schema compatibility and target capacity.
 Follow the existing operator lock and recovery procedure in
 `plan-reader-v3.md`. A partial seed must stay closed.
+
+
+## Built-in lots
+
+For sites using the mobile built-in catalogue, require two additional
+independent counts in `trust.expected`, `organizationLots: 0` for the
+entire tenant (before filtering by site) and `standardLots: 17` for
+the application catalogue. Both must be attested alongside the frozen
+export. Keep `lots` empty and its original count zero. The importer
+preserves the built-in identifiers without creating a tenant lot, assigning
+a company or conferring new permissions. When a tenant has any custom lot,
+the built-in option must be absent. For a table without soft deletion, the
+exporter projects `NULL AS deleted_at` on lots present in the frozen source.

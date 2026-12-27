@@ -187,3 +187,50 @@ test('nothing escapes after an incompatible reserve row, late transfer fault or 
     await reject(x.read());
   }
 });
+
+test('auto assets require the same exact binding, tenant and unique slot as explicit links',async t=>{
+  const d=data();d.links[0].slot='auto';
+  const both=await archive(t,d).read();
+  assert.equal(both.sheets.links[0].slot,'auto');
+  for(const delta of [v=>v.links.push({...v.links[0],slot:'uri'}),
+    v=>v.links[0].organization_id=randomUUID(),v=>v.links[0].asset_id=randomUUID(),
+    v=>v.plans[0].uri='btmedia://'+randomUUID()]){
+    const copy=structuredClone(d);delta(copy);
+    await reject(archive(t,copy).read());
+  }
+});
+
+test('standard lot references survive only with independent whole-tenant evidence and match the actual application',async t=>{
+  const {standardLotIds}=await import('./plan-d1-sheet-v3.mjs');
+  const catalogue=readFileSync(new URL('../constants/standardLots.ts',import.meta.url),'utf8');
+  const ids=[...catalogue.matchAll(/\bid:\s*'([^']+)'/g)].map(m=>m[1]);
+  const d=data();d.lots=[];d.progress=[];d.operations=[];
+  const row={...record,lot_id:ids[1]};
+  const a=archive(t,d,[row]);
+  const trusted=(x,changes={})=>{
+    const v=envelope(x.frozen);
+    Object.assign(v.proof.expected,{standardLots:ids.length,organizationLots:0},changes);
+    return v;
+  };
+  await reject(a.read());
+  for(const delta of [{standardLots:16},{organizationLots:1},{standardLots:0},{organizationLots:undefined}])
+    await reject(a.read(trusted(a,delta)));
+  const mixed=archive(t,data(),[row]);
+  await reject(mixed.read(trusted(mixed)));
+  const unknown=archive(t,d,[{...row,lot_id:'lot-99'}]);
+  await reject(unknown.read(trusted(unknown)));
+  const result=await a.read(trusted(a));
+  assert.deepEqual(result.reserves.reserves,[row]);
+  assert.deepEqual(standardLotIds(result.sheets),ids);
+  assert.deepEqual(result.sheets.lots,[]);
+  const seeded=await fixture(t,async({inventory})=>{
+    const x=data(inventory.sheets.plans[0],inventory.baseline);
+    x.progress=[];x.operations=[];x.lots=[];x.links[0].slot='auto';
+    const copy=archive(t,x,[row]);
+    Object.assign(inventory,await copy.read(trusted(copy)));
+  },{configurePhotoRows(rows,pins){pins.push(pin);rows.push(row);}});
+  assert.deepEqual(seeded.list('reserves')[0][2],row);
+  const items=seeded.sql.prepare("SELECT payload FROM bt_sheet_parts WHERE kind='scope' ORDER BY part").all();
+  const scope=JSON.parse(Buffer.concat(items.map(i=>Buffer.from(i.payload,'base64'))).toString());
+  assert.deepEqual(scope.pairs,ids.map(id=>[id,null]));
+});

@@ -139,6 +139,18 @@ export function reserveLocations({site,expected}) {
   return ordered;
 }
 
+// The mobile client uses the built-in catalogue only when there are no
+// tenant lots. An empty filtered list alone is not evidence. Require the
+// operator's independent, organization-wide count and explicit opt-in.
+// Keep these non-owned references out of the source record counts.
+export function standardLotIds(inventory) {
+  const {expected,lots}=inventory;
+  if(!Object.hasOwn(expected??{},'standardLots'))return [];
+  check(expected.standardLots===17 && expected.organizationLots===0 &&
+    expected.lots===0 && Array.isArray(lots) && lots.length===0,'INVENTORY');
+  return Array.from({length:17},(_,i)=>'lot-'+String(i).padStart(2,'0'));
+}
+
 // The trusted exporter supplies independent counts and complete site_plans,
 // progress, operation IDs and current R2 registry links from one snapshot.
 // Keep no access tokens, signed URLs, service keys or session IDs in D1.
@@ -170,6 +182,7 @@ export async function seedSheetsD1(db,claim,inventory) {
       (lot.chantier_id===null||lot.chantier_id===c.site),'INVENTORY');
     pairs.push([lot.id,lot.company_id]);
   }
+  for(const key of standardLotIds(data))pairs.push([key,null]);
   for(const link of links) {
     const asset=registry.get(link.asset_id),p=catalog.get(link.resource_id);
     check(p&&asset&&link.resource_type==='site_plans'&&link.organization_id===c.org,'INVENTORY');

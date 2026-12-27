@@ -534,7 +534,7 @@ it('transports complete relinks with the plan and one history entry from the mob
   for(const invalid of [{...next,levelId:undefined},{...next,lotId:'*'},{...next,planId:'other'},
       {...next,history:previous.history}])assert.equal(editPlanIntent(previous,invalid,null),null);
   for(const bad of [{...relink,level_id:null},{...relink,plan:''},{...relink,company:'fake'}]){
-    const row=fixture({...intent,patch:{...intent.patch,relink:bad}}).entry;
+    const row:ReturnType<typeof fixture>['entry']=fixture({...intent,patch:{...intent.patch,relink:bad}}).entry;
     assert.equal(planCommandBody(row.planCommand,actor.name),null);
   }
   const f=fixture(intent);
