@@ -1,6 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import { buildTerrainChanges, projectTerrainChanges, projectQueuedTerrainRows } from '@/lib/terrainPatch';
 import { showAlert } from '@/lib/appAlert';
+import { startupListRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
 import { Alert } from 'react-native';
@@ -56,12 +57,14 @@ export function useOprs() {
         if (user!.role !== 'super_admin' && user!.organizationId) {
           q = q.eq('organization_id', user!.organizationId);
         }
+        const confirm = startupListRead(queryClient, user, queryKeys.oprs());
         const { data, error } = await q;
         if (error) throw error;
         const fresh = (data ?? []).map(toOpr);
         const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'oprs');
         const merged = projectQueuedTerrainRows(mergeWithCache<Opr>(fresh, cached, pendingIds, { queueLoaded }), 'oprs', queueRef.current, row => fromOpr(row, user!.organizationId), toOpr);
         await writeCache(OPRS_CACHE_KEY, merged, userId);
+        if (Array.isArray(data) && !queueRef.current?.length) confirm?.();
         return merged;
       } catch (err) {
         console.warn(`[useOprs] fetch failed, using cache`, err);

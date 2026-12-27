@@ -85,6 +85,6 @@ describe('native plan metadata',()=>{
     await expect(decodePlanResponse(x.response)).rejects.toThrow();
     expect(x.buffers).toEqual(mode==='invalid'?[12,x.n]:[12]);
     expect(x.blob).toHaveBeenCalledTimes(1);
-    expect(x.closed).toEqual([12,x.n,x.n+15]);
+    expect(x.closed).toEqual([12,x.n,3,x.n+15]);
   });
 });

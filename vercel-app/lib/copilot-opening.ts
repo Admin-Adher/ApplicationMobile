@@ -44,7 +44,14 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
 type Bundle = {data:Row;timing:string;transportV2:boolean};
 async function resolvePlanBundle(request:Request,input:Input,page:number,recovering:boolean): Promise<Bundle|undefined> {
   const started = Date.now();
-  const session = await verifiedBearer(request,undefined,{reportUnavailable:true});
+  check(!request.signal.aborted,'NETWORK');
+  let session;
+  try {
+    session = await verifiedBearer(request,undefined,{reportUnavailable:true,cancelAuthOnDisconnect:true});
+  } finally {
+    // Auth can reject or resolve with an SDK error when fetch is aborted.
+    check(!request.signal.aborted,'NETWORK');
+  }
   check(session,'SESSION');
   const {client,token,authUser:{id:owner}} = session;
   const authenticated = Date.now();

@@ -18,6 +18,7 @@ import { C } from '@/constants/colors';
 import { genId, nowTimestampFR } from '@/lib/utils';
 import { createResumeClock, isStartupBlockingQueryKey, STARTUP_BLOCKING_QUERY_KEYS } from '@/lib/startupQueries';
 import { backgroundRead, refreshInBackground, refreshOnAndroidWake } from '@/lib/backgroundReads';
+import { beginStartupLists } from '@/lib/androidWakeReceipt';
 import { joinAndroidWake } from '@/lib/androidWakeHandoff';
 import { readCache } from '@/lib/offlineCache';
 
@@ -331,6 +332,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const owner = authH.user!.id;
     const androidWake = (Platform.OS === 'android' || nativeSyncV2) && refreshedServerKeyRef.current?.owner === owner;
     const shared = androidWake ? wakeRead.current : undefined;
+    const startingUser = authH.user!;
+    const startup = !androidWake && nativeSyncV2 ? beginStartupLists(startingUser) : undefined;
     wakeRead.current = undefined;
     let covered = false;
 
@@ -378,11 +381,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (!covered) {
           const filters: QueryFilters = {
             type: 'active',
-            predicate: query => !isStartupBlockingQueryKey(query.queryKey),
+            predicate: query => !isStartupBlockingQueryKey(query.queryKey) &&
+              (!startup || startingUser !== wakeOwner.current || startup.needsRead(query)),
           };
           const refresh = Platform.OS === 'web'
             ? queryClient.refetchQueries(filters, { cancelRefetch: false })
             : refreshInBackground(queryClient, filters, current);
+          // refreshInBackground selects its targets synchronously.
+          startup?.close();
           void refresh.catch((err) => {
             console.warn('[AppContext] background refresh failed:', (err as any)?.message ?? err);
           });
@@ -413,6 +419,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
       if (timeout) clearTimeout(timeout);
+      startup?.close();
       if (backgroundRefreshTimer) clearTimeout(backgroundRefreshTimer);
       interactionTask?.cancel?.();
     };

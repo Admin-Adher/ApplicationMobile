@@ -100,6 +100,9 @@ export function useRealtimeSync() {
         chantiers: wakeSubscription(user, queryKeys.chantiers()),
         sitePlans: wakeSubscription(user, queryKeys.sitePlans()),
         photos: wakeSubscription(user, queryKeys.photos()),
+        visites: wakeSubscription(user, queryKeys.visites()),
+        lots: wakeSubscription(user, queryKeys.lots()),
+        oprs: wakeSubscription(user, queryKeys.oprs()),
       };
       const reconcileReserves = planBackgroundRefresh(() => {
         void queryClient.refetchQueries({ queryKey: queryKeys.reserves(), type: 'active' });
@@ -136,13 +139,13 @@ export function useRealtimeSync() {
         { topic: `rq-site-plans-v2-${uid}`, table: 'site_plans', status: watched.sitePlans.status, refresh: () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.sitePlans() });
         } },
-        { topic: `rq-visites-v2-${uid}`, table: 'visites', refresh: () => {
+        { topic: `rq-visites-v2-${uid}`, table: 'visites', status: watched.visites.status, refresh: () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.visites() });
         } },
-        { topic: `rq-lots-v2-${uid}`, table: 'lots', refresh: () => {
+        { topic: `rq-lots-v2-${uid}`, table: 'lots', status: watched.lots.status, refresh: () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.lots() });
         } },
-        { topic: `rq-oprs-v2-${uid}`, table: 'oprs', refresh: () => {
+        { topic: `rq-oprs-v2-${uid}`, table: 'oprs', status: watched.oprs.status, refresh: () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.oprs() });
         } },
         { topic: `rq-companies-v2-${uid}`, table: 'companies', refresh: () => {

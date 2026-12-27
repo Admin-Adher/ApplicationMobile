@@ -113,3 +113,113 @@ describe('React Native plan transport',()=>{
     }
   });
 });
+
+// Hold both native callbacks explicitly. Independently ordered completion
+// catches a fail-fast join releasing native storage under the other reader.
+async function pendingSlices(mode='bytes') {
+  const data=sheet(3), wire=new Uint8Array(await planFrame(request,data,{})!.arrayBuffer());
+  const n=wire.length-15, closed:number[]=[], started:string[]=[];
+  if(mode==='invalid')wire[wire.indexOf(0xc3)]=0xff;
+  let metadata!:(abort?:boolean)=>void, image!:(abort?:boolean)=>void;
+  class Slice {
+    constructor(readonly raw:Uint8Array,readonly type=''){}
+    get size() {return this.raw.length;}
+    slice(start:number,end:number,type?:string){return new Slice(this.raw.subarray(start,end),type);}
+    close(){closed.push(this.size);}
+  }
+  class Reader {
+    result:ArrayBuffer|string|null=null;
+    onload?:()=>void;
+    onabort?:()=>void;
+    complete(value:ArrayBuffer|string,abort=false){
+      if(abort)return this.onabort?.();
+      this.result=value;
+      this.onload?.();
+    }
+    readAsArrayBuffer(part:Slice){
+      if(part.size===12)return this.complete(part.raw.slice().buffer);
+      if(part.size===wire.length){
+        started.push('fallback');
+        if(mode==='unsupported')throw Object.assign(Error(),{name:'NotSupportedError'});
+        return this.complete(part.raw.slice().buffer);
+      }
+      started.push('bytes');
+      metadata=abort=>this.complete(part.raw.slice().buffer,abort);
+    }
+    readAsText(part:Slice){
+      started.push('text');
+      metadata=abort=>this.complete(Buffer.from(part.raw).toString('utf8'),abort);
+    }
+    readAsDataURL(part:Slice){
+      started.push('jpeg');
+      if(mode==='unsupported')throw Object.assign(Error(),{name:'NotSupportedError'});
+      image=abort=>this.complete('data:'+part.type+';base64,'+Buffer.from(part.raw).toString('base64'),abort);
+    }
+  }
+  vi.stubGlobal('navigator',{product:'ReactNative'});
+  vi.stubGlobal('FileReader',Reader);
+  if(mode==='text')vi.stubGlobal('TextDecoder',undefined);
+  if(mode==='invalid')vi.stubGlobal('TextDecoder',class {
+    decode(bytes:Uint8Array){return Buffer.from(bytes).toString('utf8');}
+  });
+  const blob=vi.fn().mockResolvedValue(new Slice(wire)), post=vi.fn().mockResolvedValue(binary({blob}));
+  intercept(post);
+  let settled=false;
+  const result=fetchPreparedSheet(url,init).finally(()=>{settled=true;});
+  // Attach before releasing either callback, including on early rejection.
+  void result.catch(()=>{});
+  async function pending(){
+    await new Promise(resolve=>setTimeout(resolve,0));
+    expect(started).toEqual([mode==='text'?'text':'bytes','jpeg']);
+    expect(closed).toEqual([12]);
+    expect(settled).toBe(false);
+  }
+  function released(){
+    expect(closed).toEqual([12,n,3,wire.length]);
+    expect(blob).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledTimes(1);
+  }
+  await pending();
+  return {data,result,pending,released,started,metadata,image};
+}
+
+describe('parallel native plan slices',()=>{
+  it.each(['bytes','text'])('starts the JPEG alongside %s and accepts either completion order',async mode=>{
+    const x=await pendingSlices(mode);
+    const [first,second]=mode==='text'?[x.image,x.metadata]:[x.metadata,x.image];
+    first();
+    await x.pending();
+    second();
+    expect(await x.result).toEqual(x.data);
+    x.released();
+  });
+  it.each(['bytes','text','jpeg','invalid'])('waits for the sibling when %s fails',async mode=>{
+    const x=await pendingSlices(mode);
+    const [first,second]=mode==='jpeg'?[x.image,x.metadata]:[x.metadata,x.image];
+    first(mode!=='invalid');
+    await x.pending();
+    second();
+    await expect(x.result).rejects.toThrow('INVALID_RESPONSE');
+    expect(x.started).toEqual([mode==='text'?'text':'bytes','jpeg']);
+    x.released();
+  });
+  it.each([true,false])('does not replay a failed native response with bodyUsed=%s',async bodyUsed=>{
+    vi.stubGlobal('navigator',{product:'ReactNative'});
+    vi.stubGlobal('FileReader',class {readAsArrayBuffer(){} readAsDataURL(){}});
+    const unsupported=async()=>{throw Object.assign(Error(),{name:'NotSupportedError'});};
+    const arrayBuffer=vi.fn(unsupported), blob=vi.fn(unsupported);
+    const post=vi.fn().mockResolvedValue(binary({bodyUsed,blob,arrayBuffer}));
+    intercept(post);
+    await expect(fetchPreparedSheet(url,init)).rejects.toThrow('INVALID_RESPONSE');
+    expect(blob).toHaveBeenCalledTimes(1);
+    expect(arrayBuffer).toHaveBeenCalledTimes(bodyUsed?0:1);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+  it.each([true,false])('keeps unsupported readers local with metadata aborted=%s',async abort=>{
+    const x=await pendingSlices('unsupported');
+    x.metadata(abort);
+    await expect(x.result).rejects.toThrow('INVALID_RESPONSE');
+    expect(x.started).toEqual(abort?['bytes','jpeg']:['bytes','jpeg','fallback']);
+    x.released();
+  });
+});

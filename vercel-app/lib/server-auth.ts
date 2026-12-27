@@ -49,12 +49,27 @@ function supabaseUrl(): string {
   ).trim();
 }
 
-export function createServiceClient(): SupabaseClient | null {
+// getUser(token) has no signal parameter. Only bind its fetch to this
+// request. PostgREST and storage keep their own transport options intact.
+function cancellableAuthFetch(signal: AbortSignal): typeof fetch {
+  return (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.split('?', 1)[0].endsWith('/auth/v1/user')) return fetch(input, init);
+    const sdkSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    return fetch(input, {
+      ...init,
+      signal: sdkSignal ? AbortSignal.any([signal, sdkSignal]) : signal,
+    });
+  };
+}
+
+export function createServiceClient(authSignal?: AbortSignal): SupabaseClient | null {
   const url = supabaseUrl();
   const serviceKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim();
   if (!url || !serviceKey) return null;
   return createClient(url, serviceKey, {
     auth: { autoRefreshToken: false, persistSession: false },
+    ...(authSignal ? { global: { fetch: cancellableAuthFetch(authSignal) } } : {}),
   });
 }
 
@@ -66,9 +81,12 @@ export function bearerToken(request: Request): string | null {
 
 export async function verifiedBearer(
   request: Request,
-  client: SupabaseClient | null = createServiceClient(),
-  options?: { reportUnavailable?: boolean },
+  client?: SupabaseClient | null,
+  options?: { reportUnavailable?: boolean; cancelAuthOnDisconnect?: boolean },
 ) {
+  if (client === undefined) {
+    client = createServiceClient(options?.cancelAuthOnDisconnect ? request.signal : undefined);
+  }
   if (!client && options?.reportUnavailable) throw new Error('Authentication service unavailable');
   if (!client) return null;
   const token = bearerToken(request);

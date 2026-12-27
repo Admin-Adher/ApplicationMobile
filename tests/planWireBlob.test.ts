@@ -90,7 +90,7 @@ describe('native JPEG blob decoding',()=>{
     if(mode==='jpeg')wire[12+n]=0;
     const probe=native(wire);
     await expect(decodePlanResponse(probe.response)).rejects.toThrow();
-    const slices=mode==='jpeg'?[12,n,8000]:mode==='metadata'?[12,n]:[12];
+    const slices=mode==='jpeg'||mode==='metadata'?[12,n,8000]:[12];
     expect(probe.closed).toEqual([...slices,wire.length]);
     expect(probe.blob).toHaveBeenCalledTimes(1);
     expect(probe.arrayBuffer).toHaveBeenCalledTimes(0);

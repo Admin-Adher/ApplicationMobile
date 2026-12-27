@@ -1,6 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import { buildTerrainChanges, projectTerrainChanges, projectQueuedTerrainRows } from '@/lib/terrainPatch';
 import { showAlert } from '@/lib/appAlert';
+import { startupListRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
 import { Alert } from 'react-native';
@@ -57,12 +58,14 @@ export function useVisites() {
         if (user!.role !== 'super_admin' && user!.organizationId) {
           q = q.eq('organization_id', user!.organizationId);
         }
+        const confirm = startupListRead(queryClient, user, queryKeys.visites());
         const { data, error } = await q;
         if (error) throw error;
         const fresh = (data ?? []).map(toVisite);
         const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'visites');
         const merged = projectQueuedTerrainRows(mergeWithCache<Visite>(fresh, cached, pendingIds, { queueLoaded }), 'visites', queueRef.current, row => fromVisite(row, user!.organizationId), toVisite);
         await writeCache(VISITES_CACHE_KEY, merged, userId);
+        if (Array.isArray(data) && !queueRef.current?.length) confirm?.();
         return merged;
       } catch (err) {
         console.warn(`[useVisites] fetch failed, using cache`, err);

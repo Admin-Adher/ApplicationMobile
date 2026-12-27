@@ -33,9 +33,12 @@ function utf8Decoder() {
 function metadata(bytes:Uint8Array,decoder=utf8Decoder()) {
   if(decoder) {
     // A native implementation may ignore the byteOffset of a subarray.
-    try { return decoder.decode(
-      bytes.byteOffset===0 && bytes.byteLength===bytes.buffer.byteLength ? bytes : bytes.slice()); }
-    catch { /* The byte fallback also rejects malformed UTF-8. */ }
+    try {
+      const text=decoder.decode(
+        bytes.byteOffset===0 && bytes.byteLength===bytes.buffer.byteLength ? bytes : bytes.slice());
+      // Some bridges ignore fatal:true and silently replace damaged bytes.
+      if(!text.includes('\ufffd'))return text;
+    } catch { /* The byte fallback also rejects malformed UTF-8. */ }
   }
   // Escape literal percent signs too: signed URLs must round-trip exactly.
   const chunks:string[]=[], block:string[]=[];
@@ -144,13 +147,9 @@ function utf8Size(text:string) {
   return n;
 }
 
-async function nativeMetadata(blob:Blob,n:number) {
+async function nativeMetadata(part:Blob,n:number) {
   const decoder=utf8Decoder();
-  if(decoder || typeof FileReader.prototype?.readAsText!=='function')
-    return metadata(await section(blob,12,12+n),decoder);
-  const part=blob.slice(12,12+n,'application/json');
-  try {
-    if(part.size!==n)throw Error('FRAME');
+  if(!decoder && typeof FileReader.prototype?.readAsText==='function') {
     try {
       const text=await new Promise<string>((resolve,reject)=>{
         const reader=new FileReader();
@@ -162,37 +161,55 @@ async function nativeMetadata(blob:Blob,n:number) {
     } catch(reason) {
       if(!unsupported(reason))throw reason;
     }
-    // Older runtimes can strip a BOM or replace malformed characters.
-    // Re-read just these bytes from the same blob, never from the server.
-    const bytes=new Uint8Array(await blobBytes(part));
-    if(bytes.length!==n)throw Error('FRAME');
-    return metadata(bytes,decoder);
-  } finally { close(part); }
+  }
+  // Older runtimes can strip a BOM or replace malformed characters.
+  // Read just these bytes from the same blob, never from the server.
+  const bytes=new Uint8Array(await blobBytes(part));
+  if(bytes.length!==n)throw Error('FRAME');
+  return metadata(bytes,decoder);
+}
+
+async function nativeJPEG(jpeg:Blob,m:number) {
+  const uri=await new Promise<string>((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>typeof reader.result==='string' ? resolve(reader.result) : reject(Error('BODY'));
+    reader.onerror=reader.onabort=()=>reject(Error('BODY'));
+    reader.readAsDataURL(jpeg);
+  });
+  // Older bridges can ignore the slice MIME type. Reuse the same blob
+  // locally in that case, never replay the authenticated HTTP request.
+  if(!uri.startsWith(prefix))return;
+  if(uri.length!==prefix.length+4*Math.ceil(m/3) ||
+     (uri.endsWith('==') ? 2 : uri.endsWith('=') ? 1 : 0)!==(3-m%3)%3)throw Error('FRAME');
+  if(!uri.startsWith('/9j/',prefix.length))throw Error('JPEG');
+  return uri;
 }
 
 async function decodeNative(blob:Blob) {
   if(blob.size<15)throw Error('SHORT');
   if(blob.size>maxPlanJPEG+maxJSON+12)throw Error('SIZE');
   const {n,m}=lengths(await section(blob,0,12),blob.size);
-  const data=parse(await nativeMetadata(blob,n));
-  const jpeg=blob.slice(12+n,blob.size,'image/jpeg');
+  const part=blob.slice(12,12+n,'application/json');
+  let jpeg:Blob|undefined;
   try {
+    if(part.size!==n)throw Error('FRAME');
+    jpeg=blob.slice(12+n,blob.size,'image/jpeg');
     if(jpeg.size!==m)throw Error('FRAME');
-    const uri=await new Promise<string>((resolve,reject)=>{
-      const reader=new FileReader();
-      reader.onload=()=>typeof reader.result==='string' ? resolve(reader.result) : reject(Error('BODY'));
-      reader.onerror=reader.onabort=()=>reject(Error('BODY'));
-      reader.readAsDataURL(jpeg);
-    });
-    // Older bridges can ignore the slice MIME type. Reuse the same blob
-    // locally in that case, never replay the authenticated HTTP request.
-    if(!uri.startsWith(prefix))return;
-    if(uri.length!==prefix.length+4*Math.ceil(m/3) ||
-       (uri.endsWith('==') ? 2 : uri.endsWith('=') ? 1 : 0)!==(3-m%3)%3)throw Error('FRAME');
-    if(!uri.startsWith('/9j/',prefix.length))throw Error('JPEG');
-    data.prepared.part.images=[uri];
+    // Keep the shared native storage alive until both readers have stopped,
+    // including when one fails synchronously or the text needs a byte check.
+    const [info,image]=await Promise.allSettled([
+      nativeMetadata(part,n).then(parse),nativeJPEG(jpeg,m)
+    ]);
+    // An unsupported bridge must never mask a corrupt or aborted sibling.
+    if(info.status==='rejected' && !unsupported(info.reason))throw info.reason;
+    if(image.status==='rejected' && !unsupported(image.reason))throw image.reason;
+    if(info.status==='rejected' || image.status==='rejected' || !image.value)return;
+    const data=info.value;
+    data.prepared.part.images=[image.value];
     return data;
-  } finally { close(jpeg); }
+  } finally {
+    try { close(part); } finally { if(jpeg)close(jpeg); }
+  }
 }
 
 async function readFrame(res:Response) {
@@ -209,7 +226,13 @@ async function readFrame(res:Response) {
     }
     return decodeBytes(buffer);
   }
-  return readBlob(res,native);
+  try { return await readBlob(res,native); }
+  catch(reason) {
+    // The native path already has both readers. A bridge failure must
+    // never renegotiate JSON and issue another authenticated POST.
+    if(native && (reason instanceof PlanBinaryUnavailable || unsupported(reason)))throw Error('BODY');
+    throw reason;
+  }
 }
 
 async function readBlob(res:Response,native:boolean) {

@@ -1,3 +1,4 @@
+import { startupListRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
 import { Alert } from 'react-native';
@@ -56,12 +57,14 @@ export function useLots() {
         if (user!.role !== 'super_admin' && user!.organizationId) {
           q = q.eq('organization_id', user!.organizationId);
         }
+        const confirm = startupListRead(queryClient, user, queryKeys.lots());
         const { data, error } = await q;
         if (error) throw error;
         const fresh = (!data?.length) ? STANDARD_LOTS : data.map(toLot);
         const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'lots');
         const merged = mergeWithCache<Lot>(fresh, cached, pendingIds, { queueLoaded });
         await writeCache(LOTS_CACHE_KEY, merged, userId);
+        if (Array.isArray(data) && !queueRef.current?.length) confirm?.();
         return merged.length > 0 ? merged : STANDARD_LOTS;
       } catch (err) {
         console.warn(`[useLots] fetch failed, using cache`, err);
