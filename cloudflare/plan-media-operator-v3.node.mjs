@@ -165,3 +165,20 @@ test('transport permits only source reads, R2 HEAD and explicit conditional copy
   const put={method:'PUT',headers:{'if-none-match':'*'}};
   await assert.rejects(a(dest,put));assert.equal(await b(dest,put),200);
 });
+test('a pinned deleted-only exclusion is checked without downloading or copying the object',async()=>{
+  for(const deleted of [false,true]){
+    const {copy,run,data,events,created}=setup();
+    copy.copies[0].excludeDeleted=true;
+    if(deleted){data.reserves[0].deleted_at='today';copy.expected.active--;}
+    const r=await run(copy);
+    assert.equal(r.failed,deleted?0:1);
+    assert.equal(events.reads,deleted?2:0);
+    assert.equal(created.size,deleted?2:0);
+    if(deleted){
+      assert.equal(r.excludedDeleted,1);
+      assert.equal(r.verifiedCopies,2);
+      assert.ok([...created.keys()].every(k=>!k.includes(copy.copies[0].asset)));
+      assert.equal(data.reserves[0].deleted_at,'today');
+    }
+  }
+});

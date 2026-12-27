@@ -35,8 +35,8 @@ function capability(env,args,now){
     c.expected.reserves>0&&c.expected.plans>0&&c.expected.active<=c.expected.reserves&&
     c.expected.pdfs<=c.expected.plans&&c.expected.legacy<=c.expected.photos);
   if(copy)check(c.expected.legacy===3&&Array.isArray(c.copies)&&c.copies.length===3&&
-    c.copies.every(p=>keys(p,['asset','id','version','etag'])&&uuid(p.asset)&&uuid(p.id)&&id(p.version)&&validTag(p.etag))&&
-    new Set(c.copies.map(p=>p.asset)).size===3&&new Set(c.copies.map(p=>p.id)).size===3);
+    c.copies.every(p=>keys(p,['asset','id','version','etag',...(p.excludeDeleted===true?['excludeDeleted']:[])])&&uuid(p.asset)&&uuid(p.id)&&id(p.version)&&validTag(p.etag))&&
+    c.copies.filter(p=>p.excludeDeleted).length<=1&&new Set(c.copies.map(p=>p.asset)).size===3&&new Set(c.copies.map(p=>p.id)).size===3);
   return c;
 }
 
@@ -249,6 +249,15 @@ async function copy(ctx,snapshot,legacy,objects,n){
   const current=await readInventory(ctx);
   if(!same(current,snapshot)){n.drift++;check(false);}
   live();
+  // A deleted-only owner may be explicitly excluded. Still require the full
+  // inventory and all pins to match, even for the object left in place.
+  const excluded=scope.copies.find(p=>p.excludeDeleted);
+  if(excluded){
+    const owners=snapshot.photos.links.filter(l=>l.asset_id===excluded.asset);
+    check(owners.length>0&&owners.every(l=>snapshot.reserves.some(r=>
+      r.id===l.resource_id&&r.deleted_at!=null)));
+    n.excludedDeleted=1;
+  }
   const io=ctx.copyIO();
   const unchanged=async source=>{
     const a=legacy.find(item=>item.object_key===source.key);
@@ -263,27 +272,33 @@ async function copy(ctx,snapshot,legacy,objects,n){
       check(host===origin);
       await unchanged(source);
       pending=source;
-      return io.read(origin,source,s);
+      const response=await io.read(origin,source,s);
+      n.sourceStatus=response.status;
+      n.tagMatch=Number(response.headers.get('etag')?.replace(/^"(.*)"$/,'$1')===source.etag);
+      return response;
     },
     async createOnly(key,data,type,s){
       // Check the source identity once more after downloading, before PUT.
       await unchanged(pending);
       s.throwIfAborted();
       const status=await io.createOnly(key,data,type,s);
+      n.writeStatus=status;
       if([200,201,204].includes(status))n.newCopies++;
       return status;
     },
     head(key,s){live();return io.head(key,s);},
     get(key,etag,s){live();return io.get(key,etag,s);},
   };
-  const registry={assets:snapshot.photos.assets,links:snapshot.photos.links,
-    expected:{photos:n.pairsActive,assets:n.linkedPhotos,links:n.photoLinks}};
+  const assets=snapshot.photos.assets.filter(a=>a.id!==excluded?.asset);
+  const links=snapshot.photos.links.filter(l=>l.asset_id!==excluded?.asset);
+  const selected=objects.filter(o=>o.id!==excluded?.id);
+  const registry={assets,links,expected:{photos:n.pairsActive,assets:assets.length,links:links.length}};
   // This operation makes no D1 claims. The opaque run ID exists only inside
   // the offline copy validator and never becomes a grant or a generation.
   const pilot={enabled:true,dataStore:'d1',syncLists:true,org:scope.org,site:scope.site,baseline:randomUUID()};
-  const result=await copyLegacyPlanPhotos({mode:scope.mode,origin,pilot,io:guarded,expected:3,signal},
-    snapshot.reserves,registry,objects);
-  check(result.receipts.length===3&&result.receipts.every(r=>scope.copies.some(p=>
+  const result=await copyLegacyPlanPhotos({mode:scope.mode,origin,pilot,io:guarded,expected:selected.length,signal},
+    snapshot.reserves,registry,selected);
+  check(result.receipts.length===selected.length&&result.receipts.every(r=>scope.copies.some(p=>!p.excludeDeleted&&
     p.asset===r.asset&&p.id===r.source&&p.version===r.version)));
   for(const a of legacy){
     const object=objects.find(item=>item.name===a.object_key);
@@ -312,7 +327,7 @@ export function previewTransport(scope,signal,origin,account,bucket,live,send){
       check(!url.search&&!req.headers.has('apikey')&&!/^Bearer /i.test(req.headers.get('authorization')??'')&&
         path.startsWith('/'+bucket+'/'));
       if(method!=='HEAD'){
-        check(canCopy&&scope.copies.some(p=>path.startsWith('/'+bucket+'/photos/plan-v3/'+scope.org+'/'+p.asset+'/'))&&
+        check(canCopy&&scope.copies.some(p=>!p.excludeDeleted&&path.startsWith('/'+bucket+'/photos/plan-v3/'+scope.org+'/'+p.asset+'/'))&&
           /\/[a-f0-9]{64}\.(?:jpg|png|webp)$/.test(path)&&
           ((method==='GET'&&req.headers.has('if-match'))||(method==='PUT'&&req.headers.get('if-none-match')==='*')));
       }
@@ -397,7 +412,7 @@ export async function runOperator(env,args,open){
     const stages=['PHOTO_COPY_SOURCE','PHOTO_COPY_LINK','PHOTO_COPY_HEADERS','PHOTO_COPY_BLOB',
       'PHOTO_COPY_HEAD','PHOTO_COPY_PUT','PHOTO_COPY_DIGEST','PHOTO_COPY_SIZE','PHOTO_COPY_TYPE',
       'PHOTO_COPY_DESTINATION','PHOTO_COPY_CONDITION','PHOTO_COPY_COLLISION','PHOTO_COPY_CONFIG',
-      'PHOTO_COPY_REDIRECT','PHOTO_OBJECT','PHOTO_INVENTORY','ERR_MODULE_NOT_FOUND','ERR_UNKNOWN_FILE_EXTENSION'];
+      'PHOTO_COPY_REDIRECT','PHOTO_OBJECT','PHOTO_INVENTORY','ERR_MODULE_NOT_FOUND','ERR_UNKNOWN_FILE_EXTENSION','PHOTO_COPY_METADATA','PHOTO_COPY_INPUT'];
     n.failCode=Math.max(0,stages.indexOf(error?.message)+1,stages.indexOf(error?.code)+1);
   }
   finally{
