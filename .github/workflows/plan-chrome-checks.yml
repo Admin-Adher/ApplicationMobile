@@ -1,0 +1,61 @@
+name: Isolated web rendering fixtures
+on:
+  push:
+    branches: [ci/plan-webkit-checks]
+    paths: [".github/workflows/plan-chrome-checks.yml"]
+permissions: {}
+concurrency:
+  group: chrome-sheet-fixtures
+  cancel-in-progress: false
+jobs:
+  chrome:
+    if: github.repository == 'Admin-Adher/ApplicationMobile' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    steps:
+      - name: Fetch only public test code and the 19 checked source files
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_CONFIG_GLOBAL: /dev/null
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git init -q
+          git remote add origin https://github.com/Admin-Adher/ApplicationMobile.git
+          git config remote.origin.promisor true
+          git config remote.origin.partialclonefilter blob:none
+          git fetch -q --no-tags --depth=1 --filter=blob:none origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD -- chrome/check.py ios10/{build.mjs,loopback.py,rasters.json,scenario.js,sources.json}
+          git fetch -q --no-tags --depth=1 --filter=blob:none origin 68224d110a0f19566d22ec54cd11af9572f698a8
+          python3 - <<'PY'
+          import json,re,subprocess
+          with open('ios10/sources.json') as f:
+              files=list(json.load(f))
+          if len(files)!=19 or not all(re.fullmatch(r'(?:lib|vercel-app)/[A-Za-z0-9_/-]+\.ts',p) for p in files):
+              raise SystemExit('Unexpected source manifest')
+          subprocess.run(['git','checkout','-q','FETCH_HEAD','--',*files],check=True)
+          PY
+      - name: Check four viewport sizes
+        shell: bash
+        run: |
+          set -euo pipefail
+          engine=""
+          for exe in "$RUNNER_TOOL_CACHE"/node/{24,22}.*/{arm64,x64}/bin/node "$(command -v node || true)"; do
+            if [[ -x "$exe" ]] && "$exe" -e 'if(typeof require("node:module").stripTypeScriptTypes !== "function") process.exit(1)'; then
+              engine="$exe"
+              break
+            fi
+          done
+          [[ -n "$engine" ]] || { echo "No compatible preinstalled Node runtime"; exit 1; }
+          export PATH="$(dirname "$engine"):$PATH"
+          node --version
+          chromedriver --version
+          umask 077
+          export BT_OUTPUT="$(mktemp -d "$RUNNER_TEMP/fixture.XXXXXXXX")"
+          trap 'rm -rf -- "$BT_OUTPUT"' EXIT
+          export BT_PROBE=1
+          node ios10/build.mjs "$GITHUB_WORKSPACE"
+          python3 -I chrome/check.py
+
