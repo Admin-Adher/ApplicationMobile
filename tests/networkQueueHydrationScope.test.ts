@@ -13,8 +13,9 @@ const appContextSource = readFileSync(
 
 describe('tenant-aware queue hydration', () => {
   it('defers anonymous hydration while cold-start authentication is unresolved', () => {
-    expect(source).toContain('const { user, isLoading: isAuthLoading, isSessionValidationPending } = useAuth();');
+    expect(source).toContain('const { user, permissions, isLoading: isAuthLoading, isSessionValidationPending } = useAuth();');
 
+    expect(source).toContain('planRights.current = permissions;');
     expect(source).toContain('planActor.current = isAuthLoading || isSessionValidationPending ? null : user;');
     const hydrationEffect = source.indexOf('// ── Hydrate queue when user.id changes');
     const authGuard = source.indexOf('if (!userId && isAuthLoading) return;', hydrationEffect);
