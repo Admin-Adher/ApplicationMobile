@@ -1,0 +1,15 @@
+const fs=require('node:fs'), p=require('../../package.json'), a=require('../../app.json');
+p.main='scripts/plan-v3-apk/fixture.js';
+const keep=new Set(['expo-asset','expo-constants','expo-file-system','expo-font','expo-build-properties']);
+const exclude=Object.keys(p.dependencies).filter(name=>/^(expo-|react-native-|@infinitered\/|@react-native-async-storage\/)/.test(name)&&!keep.has(name));
+exclude.push('@infinitered/react-native-mlkit-core','expo-updates-interface','expo-dev-launcher','expo-dev-menu');
+p.expo={autolinking:{exclude}};
+a.expo.plugins=[['expo-build-properties',{android:{usesCleartextTraffic:true}}]];
+a.expo.android.permissions=[];
+a.expo.name='Plan V3 fixture';
+a.expo.android.package='com.buildtrack.planfixture';
+delete a.expo.android.googleServicesFile;
+a.expo.updates={enabled:false};
+delete a.expo.extra;
+fs.writeFileSync('package.json',JSON.stringify(p));
+fs.writeFileSync('app.json',JSON.stringify(a));

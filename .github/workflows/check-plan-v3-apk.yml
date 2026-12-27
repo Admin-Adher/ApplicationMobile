@@ -1,0 +1,99 @@
+name: Plan V3 Android smoke test
+on:
+  pull_request:
+    paths:
+      - .github/workflows/check-plan-v3-apk.yml
+      - scripts/plan-v3-apk/**
+      - cloudflare/plan-reader-v3.mjs
+      - cloudflare/plan-projection-v3.mjs
+      - cloudflare/plan-projection-v3.sql
+      - cloudflare/plan-coordinator-v3.sql
+      - vercel-app/lib/plan-reader-v3.ts
+      - vercel-app/lib/plan-wire-server.ts
+      - lib/copilot/plan-wire.ts
+      - lib/copilot/plan-intelligence.ts
+      - lib/copilot/plan-image-layout.ts
+      - lib/copilot/comparison-read.ts
+permissions:
+  contents: read
+concurrency:
+  group: plan-v3-apk-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  android:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Check signed reads, binary frames and revocation without network
+        run: node scripts/plan-v3-apk/server.mjs --self-test
+      - name: Build isolated x86_64 APK with a test signature
+        run: |
+          set -eu
+          npm ci
+          mv google-services.json "$RUNNER_TEMP/google-services.json"
+          node scripts/plan-v3-apk/prepare.cjs
+          npx expo prebuild --platform android --clean --no-install
+          cd android
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon --max-workers=3 -PreactNativeArchitectures=x86_64 \
+            -Pkotlin.compiler.execution.strategy=in-process \
+            '-Dorg.gradle.jvmargs=-Xmx4352m -XX:MaxMetaspaceSize=1536m -XX:+ExitOnOutOfMemoryError -Dfile.encoding=UTF-8'
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$signer" verify --verbose app/build/outputs/apk/release/*.apk
+      - name: Open and compare two synthetic sheets, then check revocation on Android 15
+        run: |
+          set -eo pipefail
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm || sudo chown "$(id -un)" /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager --install "emulator" "platform-tools" "$image" > "$RUNNER_TEMP/sdk.log"
+          avdmanager create avd --force -n bt_plan -k "$image" --device pixel_6 <<<no
+          adb start-server
+          export ANDROID_SERIAL=emulator-5554
+          log="$RUNNER_TEMP/emulator.log"
+          trap 'adb emu kill || true' EXIT
+          boot() {
+            local gpu="$1"
+            emulator -avd bt_plan -port 5554 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics -gpu "$gpu" -cores 2 -memory 3072 -camera-back none -camera-front none -no-skin > "$log" 2>&1 &
+            local pid=$!
+            for _ in {1..100}; do
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              if timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then return 0; fi
+              sleep 2
+            done
+            tail -80 "$log"
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" || true
+            return 1
+          }
+          boot swiftshader || boot software
+          adb shell input keyevent 82
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          adb install android/app/build/outputs/apk/release/*.apk
+          adb reverse tcp:18761 tcp:18761
+          node scripts/plan-v3-apk/server.mjs > "$RUNNER_TEMP/gateway.log" 2>&1 &
+          gateway=$!
+          trap 'kill "$gateway" || true; cat "$RUNNER_TEMP/gateway.log"; adb emu kill || true' EXIT
+          for i in {1..30}; do
+            if grep -q 'Gateway ready' "$RUNNER_TEMP/gateway.log"; then break; fi
+            sleep 1
+          done
+          grep -q 'Gateway ready' "$RUNNER_TEMP/gateway.log"
+          python3 -u scripts/plan-v3-apk/verify.py
+          grep -q 'replay refused (403)' "$RUNNER_TEMP/gateway.log"
