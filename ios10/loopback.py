@@ -1,22 +1,79 @@
 """Private in-memory WebKit transport. Never logs paths, URLs, credentials or response bodies."""
-import http.server, os, sys, json, time, threading, secrets, urllib.request, urllib.parse, urllib.error
+import io, http.server, os, sys, json, time, threading, secrets, urllib.request, urllib.parse, urllib.error
 import re, pathlib, subprocess, statistics, math, struct
 from concurrent.futures import ThreadPoolExecutor
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self,*args,**kwargs): return None
+class SecureTransport(Exception):
+    pass
+
 def check(ok):
     if not ok: raise ValueError()
+
+def quote_option(s):
+    check(isinstance(s,str) and not re.search(r'[\x00-\x1f\x7f]',s))
+    return '"'+s.replace('\\','\\\\').replace('"','\\"')+'"'
+
+def github_url(run):
+    base=os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']
+    url=urllib.parse.urlsplit(base)
+    check(url.scheme=='https' and url.hostname and url.hostname.endswith('.actions.githubusercontent.com')
+          and url.port in (None,443) and not url.username and not url.password and not url.fragment)
+    check('audience' not in urllib.parse.parse_qs(url.query,keep_blank_values=True))
+    query=url.query+('&' if url.query else '')+urllib.parse.urlencode({'audience':'urn:buildtrack:webkit:'+run})
+    return urllib.parse.urlunsplit(url._replace(query=query))
+
 def raw(url,body=None,token=None,timeout=40,cap=4300000):
-    headers={'Cache-Control':'no-store','Content-Type':'application/json'}
-    if token: headers['Authorization']='Bearer '+token
-    req=urllib.request.Request(url,data=encode(body) if body is not None else None,headers=headers)
-    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
-    with opener.open(req,timeout=timeout) as response:
-        check(response.status==200)
-        buf=response.read(cap+1)
-        check(len(buf)<=cap)
-        return buf
+    # System TLS roots on macOS and Linux. Curl gets no runner credentials
+    # through its argv or environment. No redirects, user curlrc or proxies.
+    check(0<cap<=4300000 and 0<timeout<=40)
+    conf=['url = '+quote_option(url), 'header = "Cache-Control: no-store"']
+    if body is None:
+        check(url==github_url(os.environ['GITHUB_RUN_ID']) and token)
+        conf.append('header = "Accept: application/json"')
+    else:
+        check(relay and url in [relay+path for path in ('/start','/stage','/file','/sync')])
+        payload=encode(body)
+        check(0<len(payload)<=16000 and payload.startswith(b'{'))
+        conf.extend(['header = "Content-Type: application/json"','header = "Expect:"',
+                     'data-raw = '+quote_option(payload.decode('utf-8'))])
+    if token:conf.append('header = '+quote_option('Authorization: Bearer '+token))
+    cfg=('\n'.join(conf)+'\n').encode('utf-8')
+    args=['/usr/bin/curl','--disable','--silent','--globoff','--http1.1','--proto','=https',
+          '--noproxy','*','--max-redirs','0','--connect-timeout',str(min(timeout,10)),
+          '--max-time',str(timeout),'--max-filesize',str(cap),'--user-agent','BuildTrack-Private-QA/1',
+          '--write-out','\n%{http_code}','--config','-']
+    try:
+        with subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                              env={'PATH':'/usr/bin:/bin','LC_ALL':'C'},close_fds=True) as proc:
+            try:
+                proc.stdin.write(cfg)
+                proc.stdin.close()
+                data=proc.stdout.read(cap+5)
+                if len(data)>cap+4:raise SecureTransport('LIMIT')
+                rc=proc.wait(timeout=timeout+2)
+            finally:
+                if proc.poll() is None:proc.kill()
+    except (OSError,subprocess.TimeoutExpired):
+        raise SecureTransport('LOCAL') from None
+    if rc:
+        raise SecureTransport({6:'DNS',7:'CONNECT',28:'TIMEOUT',35:'TLS',51:'TLS',60:'TLS',
+                               63:'LIMIT',77:'ROOTS',18:'PARTIAL',52:'EMPTY',56:'RECV'}.get(rc,'CURL'))
+    check(len(data)>=4 and data[-4:-3]==b'\n' and data[-3:].isdigit())
+    status=int(data[-3:])
+    if status!=200:
+        # Keep the existing staging diagnostic contract without retaining
+        # any URL, headers or arbitrary content from another endpoint.
+        frame=data[:-4] if url==relay+'/stage' and len(data)<=132 else b''
+        raise urllib.error.HTTPError('',status,'HTTPS failure',{},io.BytesIO(frame))
+    return data[:-4]
+
+def reason(exc):
+    if isinstance(exc,urllib.error.HTTPError):return 'HTTP'+str(exc.code)
+    if isinstance(exc,SecureTransport):return str(exc)
+    if isinstance(exc,KeyError):return 'MISSING'
+    if isinstance(exc,ValueError):return 'INVALID'
+    return 'UNEXPECTED'
+
 def encode(value):
     return json.dumps(value,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
 wire='application/vnd.buildtrack.plan-v2'
@@ -32,17 +89,26 @@ def initialize():
     check(re.fullmatch(r'https://bt-wk-[a-f0-9]{12}\.[a-z0-9-]+\.workers\.dev',relay))
     run=os.environ['GITHUB_RUN_ID']
     check(os.environ['GITHUB_ACTIONS']=='true' and os.environ['GITHUB_RUN_ATTEMPT']=='1' and run.isdecimal())
-    url=os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience='+urllib.parse.quote('urn:buildtrack:webkit:'+run,safe='')
     deadline=time.monotonic()+500
+    last=None
+    print('Private job admission starting',flush=True)
     while True:
         check(time.monotonic()<deadline)
+        phase='identity'
         try:
-            proof=json.loads(raw(url,None,os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']))['value']
-            result=json.loads(raw(relay+'/start',{'oidc':proof}))
+            proof=json.loads(raw(github_url(run),None,os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN'],cap=32000))['value']
+            check(isinstance(proof,str) and 0<len(proof)<12000)
+            phase='relay'
+            result=json.loads(raw(relay+'/start',{'oidc':proof},cap=32000))
             ticket=result['ticket']
             check(isinstance(ticket,str) and ticket)
             break
-        except Exception:time.sleep(8)
+        except Exception as exc:
+            note=phase+' '+reason(exc)
+            if note!=last:
+                print('Admission pending',note,flush=True)
+                last=note
+            time.sleep(8)
     print('Private job admitted',flush=True)
     for step in range(60):
         for attempt in range(3):
@@ -184,5 +250,5 @@ def main():
 if __name__=='__main__':
     try:main()
     except Exception as e:
-        print('Probe did not pass',e.code if isinstance(e,urllib.error.HTTPError) else '',flush=True)
+        print('Probe did not pass',reason(e),flush=True)
         sys.exit(1)
