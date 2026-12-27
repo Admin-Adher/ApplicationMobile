@@ -1,12 +1,14 @@
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { ModuleKind, ScriptTarget, transpileModule } from 'typescript';
 import { it, vi } from 'vitest';
 
-const plans = readFileSync(new URL('../app/(tabs)/plans.tsx',import.meta.url),'utf8');
-const form = readFileSync(new URL('../app/reserve/new.tsx',import.meta.url),'utf8');
-const viewer = readFileSync(new URL('../components/PdfPlanViewer.tsx',import.meta.url),'utf8');
+const readSource = (path:string) => readFileSync(resolve(import.meta.dirname,'..',path),'utf8');
+const plans = readSource('app/(tabs)/plans.tsx');
+const form = readSource('app/reserve/new.tsx');
+const viewer = readSource('components/PdfPlanViewer.tsx');
 
 // Exercise the actual screen callbacks without importing Expo, mounting a
 // native view or granting the fixture access to a network, disk or session.
