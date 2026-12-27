@@ -1,0 +1,76 @@
+// One primary snapshot for the catalog, file binding, pins, policy and the
+// caller's review. No access decisions from KV or the client's local cache.
+export const readSql = `
+SELECT g.site_name, g.ai, g.expected_plans, g.valid_until AS deadline,
+       a.role, a.permissions, a.control, a.valid_until AS access_deadline,
+       c.selection, c.candidate, c.prepared, r.review,
+       CASE WHEN ?6 THEN '[]' ELSE c.pins END AS pins,
+       (SELECT json_group_array(json(x.entry)) FROM (
+          SELECT CASE WHEN ?6 THEN json_object('id',p.plan,
+            'revision_number',json_extract(p.meta,'$.revision_number'),
+            'file_type',json_extract(p.meta,'$.file_type')) ELSE p.meta END AS entry
+          FROM bt_catalog p WHERE p.gen=g.gen ORDER BY p.plan
+       ) x) AS plans
+FROM bt_generations g
+JOIN bt_grants a ON a.gen=g.gen AND a.actor=?3
+JOIN bt_catalog c ON c.gen=g.gen AND c.plan=?4
+JOIN bt_review r ON r.gen=g.gen AND r.actor=a.actor AND r.plan=c.plan
+WHERE g.org=?1 AND g.site=?2 AND g.state='active'
+ AND g.valid_until>?5 AND a.valid_until>?5
+ AND g.expected_plans=(SELECT count(*) FROM bt_review e WHERE e.gen=g.gen AND e.actor=a.actor)
+`;
+
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const id = value => typeof value === 'string' && value.length > 0;
+const safeRef = value => id(value) && !/[?#]/.test(value);
+export async function readProjection(db, {actor,org,site,plan,compare}, now = Date.now()) {
+  if (![actor,org,site,plan].every(id) || typeof compare !== 'boolean' || !Number.isSafeInteger(now)) return null;
+  const sql=db.withSession('first-primary');
+  const row=await sql.prepare(readSql).bind(org,site,actor,plan,now,Number(compare)).first();
+  if (!row || !Number.isSafeInteger(row.deadline) || !Number.isSafeInteger(row.access_deadline) ||
+      Math.min(row.deadline,row.access_deadline) <= Date.now()) return null;
+
+  const sheet=JSON.parse(row.selection), plans=JSON.parse(row.plans), pins=JSON.parse(row.pins);
+  const asset=JSON.parse(row.candidate), prepared=JSON.parse(row.prepared), review=JSON.parse(row.review);
+  const permissions=JSON.parse(row.permissions), control=JSON.parse(row.control);
+  if (!object(permissions) || Object.values(permissions).some(x => typeof x!=='boolean') ||
+      typeof control?.enabled!=='boolean' || !['admin','super_admin','conducteur','chef_equipe'].includes(row.role) ||
+      !Array.isArray(plans) || plans.length!==row.expected_plans || plans.length>500 ||
+      !plans.every(p => id(p?.id) && ['pdf','image'].includes(p.file_type)) ||
+      !Array.isArray(pins) || pins.length>500 || !pins.every(p => p?.plan_id===plan) ||
+      sheet?.id!==plan || !safeRef(sheet.uri) ||
+      !plans.some(p => p.id===plan && p.revision_number===sheet.revision_number)) return null;
+  if (asset?.organization_id!==org || asset.resource_type!=='site_plans' || asset.resource_id!==plan ||
+      asset.provider!=='r2' || !['ready','legacy'].includes(asset.status) || !id(asset.asset_id) ||
+      !safeRef(asset.object_key) || (asset.legacy_url!=null && /[?#]/.test(asset.legacy_url)) ||
+      prepared?.version!==2 || prepared.assetId!==asset.asset_id || !id(prepared.etag) ||
+      prepared.manifest?.version!==2 ||
+      (sheet.uri.startsWith('btmedia://') ? sheet.uri!=='btmedia://'+asset.asset_id :
+       sheet.uri!==asset.legacy_url && sheet.uri.replace(/^\/?(photos|documents)\//i,'')!==asset.object_key)) return null;
+
+  const ids=new Set(plans.map(p=>p.id));
+  if (review?.asset!==asset.asset_id || review.page!==1 || !Array.isArray(review.examples) ||
+      review.examples.length>512 || !review.examples.every(e=>ids.has(e?.source_plan) && id(e.source_asset)) ||
+      !Array.isArray(review.references) || !review.references.every(r=>ids.has(r?.source_plan) && Array.isArray(r.features)) ||
+      !Number.isSafeInteger(review.memory?.version) || review.memory.version<0 || review.memory.code ||
+      !Array.isArray(review.memory.revisions)) return null;
+  return {
+    visible:{actor,org,site:compare ? {id:site} : {id:site,name:row.site_name},plan:sheet,plans,pins},
+    service:{
+      authority:{user_id:actor,organization_id:org,membership_status:'active',role:row.role,permissions_override:permissions},
+      control,project:site,plan,uri:sheet.uri,uploaded_at:sheet.uploaded_at,revision_number:sheet.revision_number,
+      candidates:[asset],enabled:row.ai===1,prepared,review:compare ? {...review,examples:[]} : review,
+    },
+  };
+}
+
+// Internal writer only. Reserve a generation BEFORE exporting its source.
+// Invalidate even unfinished exports, never just the current generation.
+// Keep writer exclusivity until the mutation and replacement seal finish.
+export async function invalidateSite(db,org,site) {
+  if (!id(org) || !id(site)) throw Error('SCOPE');
+  const result=await db.prepare("UPDATE bt_generations SET state='blocked' WHERE org=? AND site=? AND state IN ('staging','active')")
+    .bind(org,site).run();
+  if (!result.success) throw Error('INVALIDATION');
+  return result.meta.changes;
+}
