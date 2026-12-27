@@ -22,7 +22,7 @@ const status={reserve:'pin',operation:'finish',event:{id:'e',reserve_id:'pin',to
   actor_id:actor,actor_name:'Reader',occurred_at:at}};
 const expected=data=>({...data,expected:Object.fromEntries(Object.entries(data).filter(([,v])=>Array.isArray(v))
   .map(([k,v])=>[k,v.length]))});
-async function fixture(t,beforeImport) {
+async function fixture(t,beforeImport,options={}) {
   const sql=new DatabaseSync(':memory:');
   t.after(()=>sql.close());
   const install=name=>sql.exec(readFileSync(new URL('./plan-'+name+'-v3.sql',import.meta.url),'utf8'));
@@ -39,12 +39,18 @@ async function fixture(t,beforeImport) {
   const review={page:1,asset,examples:[],references:[],memory:{version:0,revisions:[]}};
   const sheet={...selection,...meta,organization_id:org,chantier_id:site,created_at:at,annotations:[],
     deleted_at:null,file_deleted_at:null,replaced_by_plan_id:null,is_latest_revision:true};
+  const pins=options.photoRef?[{id:'one',kind:'reserve',status:'open',title:'Own',plan_id:plan,
+    plan_number:1,plan_x:10,plan_y:20}]:[];
+  const reserves=pins.map(pin=>({...pin,organization_id:org,chantier_id:site,version:1,created_at:at,
+    deleted_at:null,archived_at:null,photo_uri:options.photoRef,photos:[{id:'first',uri:options.photoRef}],
+    comments:[],history:[]}));
   const json=JSON.stringify;
-  insert("INSERT INTO bt_generations VALUES (?,?,?,'Site',0,1,0,'staging',0)",baseline,org,site);
-  insert("INSERT INTO bt_catalog VALUES (?,?,?,?,?,?,'[]',0)",baseline,plan,...[meta,selection,candidate,prepared].map(v=>json(v)));
+  insert("INSERT INTO bt_generations VALUES (?,?,?,'Site',0,1,?,'staging',0)",baseline,org,site,pins.length);
+  insert("INSERT INTO bt_catalog VALUES (?,?,?,?,?,?,?,0)",baseline,plan,...[meta,selection,candidate,prepared,pins].map(v=>json(v)));
   insert("INSERT INTO bt_grants VALUES(?,?,'conducteur','{}',?,?)",baseline,actor,json(control),exp*1000);
   insert('INSERT INTO bt_review VALUES(?,?,?,?)',baseline,actor,plan,json(review));
-  insert("INSERT INTO bt_sync_pages VALUES(?,?,'reserves',0,'[]',1,0)",baseline,actor);
+  insert("INSERT INTO bt_sync_pages VALUES(?,?,'reserves',0,?,1,?)",baseline,actor,
+    json(reserves.map(row=>[row.id,'123/1/(1,1)',row])),pins.length);
   insert("INSERT INTO bt_sync_pages VALUES(?,?,'site_plans',0,?,1,1)",baseline,actor,json([[plan,'123/1/(1,1)',sheet]]));
   insert("UPDATE bt_generations SET valid_until=?,state='active'",exp*1000);
   for(const name of ['coordinator','journal','d1-sheet','d1-lock'])install(name);
@@ -87,14 +93,15 @@ async function fixture(t,beforeImport) {
     readPreparedV2:async()=>flags.assets?{assetId:asset,planId:plan,version:1,page:1,part:{images:['ok'],analysis:{}}}:null,
     verifyExternalFence:async c=>({...c,validUntil:exp*1000,legacyRoutesFenced:flags.fenced,
       sourceWritesFenced:true,mediaWritersFenced:true,membershipsFenced:true,reviewsFenced:true,ddlFenced:true})};
-  const inventory={...scope,baseline,reserves:expected({plans:[{id:plan,lastNumber:20}],reserves:[],
-    assignments:[],events:[],receipts:[]}),sheets:expected({site:{id:site,organization_id:org,company_ids:[],deleted_at:null},
+  const inventory={...scope,baseline,reserves:expected({plans:[{id:plan,lastNumber:20}],reserves,
+    assignments:pins.map(pin=>({plan,reserve:pin.id,number:pin.plan_number})),events:[],receipts:[]}),sheets:expected({site:{id:site,organization_id:org,company_ids:[],deleted_at:null},
     plans:[sheet],companies:[],lots:[],operations:[],progress:[],assets:[{...candidate,id:asset,deleted_at:null}],
     links:[{...candidate,slot:'uri'}]})};
   const open=()=>readProjection(db,{actor,org,site,plan,compare:false});
   const list=k=>JSON.parse(sql.prepare("select rows_json from bt_sync_pages join bt_generations using(gen) where state='active' and kind=?").get(k)?.rows_json??'null');
   if(beforeImport)await beforeImport({opts,inventory,open,sql});
   await importD1Journals(opts,inventory);
+  await options.afterImport?.({opts,inventory,sql});
   assert.equal(await open(),null);
   const service=createPlanService(opts);
   await service.rebuild();

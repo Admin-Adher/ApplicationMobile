@@ -1,5 +1,6 @@
 'use client';
 import ReportPicker from './ReportPicker';
+import { downloadPlanReport } from '@/lib/web-plan-report-v3';
 import type { Task as PageTask } from '../../../lib/copilot/contracts';
 import { DuplicateHint } from './copilot/Launcher';
 import type { WebContext } from './copilot/model';
@@ -36,6 +37,8 @@ const planReaderV2 = process.env.NEXT_PUBLIC_PLAN_READER_V2 === '1';
 import { publishWhenCurrent, createWorkspaceReadQueue, workspaceTablesForTab, sameWorkspaceAuthority } from '@/lib/progressive-workspace-load';
 import { readWorkspacePages, workspaceReadDeadline } from '@/lib/workspace-pages';
 import { boundedRead, readSupabase } from '@/lib/bounded-read';
+import { webPhotoTarget, useWebReservePhoto } from '@/lib/use-reserve-photo-v3';
+import type { PhotoTarget } from '../../../lib/reservePhotoAccessV3';
 import { supabaseBrowser } from '@/lib/supabase-browser';
 import { canTrackPdfPlan, progressRpc, type ProgressOperation } from '../../../lib/plan-progress/core';
 import {prepareMepPhotoOperation,hasLocalMepPhotos} from '../../../lib/plan-progress/media-refs';
@@ -1705,6 +1708,7 @@ function reservePhotoItems(
   reserve: any,
   photos: any[],
   indexedPhotos?: ReadonlyMap<string, any[]>,
+  directOnly = false,
 ) {
   if (!reserve) return [];
   const fromReserve = Array.isArray(reserve.photos) ? reserve.photos : [];
@@ -1714,7 +1718,7 @@ function reservePhotoItems(
     : [];
   // An index miss means this reserve has no gallery rows. A full fallback
   // scan on every miss is quadratic and could even reintroduce deleted rows.
-  const fromTable = indexedPhotos ? indexedPhotos.get(String(reserve.id)) ?? [] : photos.filter(photo => {
+  const fromTable = directOnly ? [] : indexedPhotos ? indexedPhotos.get(String(reserve.id)) ?? [] : photos.filter(photo => {
     const reserveId = photo.reserve_id ?? photo.reserveId;
     return reserveId && String(reserveId) === String(reserve.id);
   });
@@ -1722,10 +1726,10 @@ function reservePhotoItems(
   const byStableId = new Map<string, number>();
   const byMediaRef = new Map<string, number>();
   [...fromReserve, ...legacyReservePhotos, ...fromTable].forEach(photo => {
-    const uri = assetUrl(photo, 'photos');
-    if (!uri) return;
+    const uri = directOnly ? photo?.uri : assetUrl(photo, 'photos');
+    if (!uri || typeof uri !== 'string') return;
     const stableId = String(photo.id ?? '').trim();
-    const mediaRef = assetDedupeKey(uri);
+    const mediaRef = directOnly ? uri : assetDedupeKey(uri);
     const normalizedPhoto = { ...photo, uri, annotations: photoAnnotationsFrom(photo) };
     const existingIndex = (stableId ? byStableId.get(stableId) : undefined)
       ?? (mediaRef ? byMediaRef.get(mediaRef) : undefined);
@@ -1777,18 +1781,24 @@ function PrivateMediaImage({
 
 function PrivatePhotoFrame({
   photo,
+  target = null,
   className,
   compact = false,
   fit,
   immediate = false,
 }: {
   photo: any;
+  target?: PhotoTarget | null;
   className?: string;
   compact?: boolean;
   fit?: 'cover' | 'contain';
   immediate?: boolean;
 }) {
-  const { access, observe, requestNow } = useVisiblePrivateMedia(photo?.uri, { immediate });
+  const legacy = useVisiblePrivateMedia(target ? '' : photo?.uri, { immediate, enabled: !target });
+  const privatePhoto = useWebReservePhoto(target, target ? photo?.original?.uri ?? photo?.uri : '', immediate);
+  const access = target ? privatePhoto : legacy.access;
+  const observe = target ? privatePhoto.observe : legacy.observe;
+  const requestNow = target ? undefined : legacy.requestNow;
   const [loadedUrl, setLoadedUrl] = useState('');
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
   const imageFit = fit ?? (compact ? 'cover' : 'contain');
@@ -1807,8 +1817,10 @@ function PrivatePhotoFrame({
       data-image-ready={imageReady ? 'true' : 'false'}
       onMouseEnter={requestNow}
     >
+      {target && access.status === 'unavailable' ? <span role="status">Photo indisponible</span> : null}
       {access.url ? (
         <NextImage
+          unoptimized={target ? true : undefined}
           key={access.url}
           src={access.url}
           alt={photo?.comment ?? photo?.name ?? 'Photo réserve'}
@@ -5248,6 +5260,10 @@ function BuildTrackWebWorkspace() {
 
   async function exportOprWeb(opr: OprSummary, kind: OprPrintKind) {
     if (!canExport(profile) || generatingReport) return;
+    if (pilotReports()) {
+      setError('Les rapports OPR sont suspendus pour le chantier pilote.');
+      return;
+    }
     const owner = workspaceOwnerRef.current;
     setGeneratingReport('opr-' + opr.id);
     setError('');
@@ -5997,8 +6013,40 @@ function BuildTrackWebWorkspace() {
     return data.chantiers.find(project => project.id === selectedProjectId)?.name ?? 'Chantier';
   }
 
+  function pilotReports() {
+    return webPlanWriteScope(profile?.organization_id) || visibleLists.delegates(profile);
+  }
+
+  async function downloadPilotReport(
+    type: 'individual_reserve' | 'global_reserves' | 'csv_reserves', rows: any[], language: TextLang,
+  ) {
+    const org = profile?.organization_id, user = authUser?.id;
+    const watcher = planWatcher.current;
+    if (!org || !profile || profile.role === 'super_admin' || supportOrg || !user || !planListLease ||
+        !watcher || !visibleLists.delegates(profile) || !canExport(profile)) {
+      throw new Error('Vérifiez votre compte et la synchronisation du chantier pilote.');
+    }
+    await downloadPlanReport({
+      org, user, type, rows, language, signal: planListLease.signal,
+      current: () => planListLease.isCurrent() && authUserIdRef.current === user &&
+        statusOwner.current === actionOwner && planWatcher.current === watcher &&
+        sameWorkspaceAuthority(workspaceSnapshotRef.current.profile, profile) &&
+        canExport(workspaceSnapshotRef.current.profile),
+      confirmed: () => workspaceSnapshotRef.current.data.reserves,
+      async getSession() {
+        const { data, error } = await supabaseBrowser.auth.getSession();
+        return error ? null : data.session;
+      },
+      download: downloadBlobFile,
+    });
+  }
+
   async function emailReservePdf(reserve: any, language: TextLang) {
     if (!canExport(profile) || !reserve?.id || generatingReport) return;
+    if (pilotReports()) {
+      setError('L’envoi par email est suspendu pour le chantier pilote. Vous pouvez télécharger la fiche.');
+      return;
+    }
     const input = await askTextDialog('Envoyer la fiche PDF par email', {
       label: 'Adresses de l’organisation, séparées par une virgule',
     });
@@ -6040,6 +6088,14 @@ function BuildTrackWebWorkspace() {
       const targetReserves = type === 'daily' || type === 'weekly' ? activeReserves
         : type === 'company_slip' ? activeReserves.filter(reserve => reserveMatchesCompanyIdOrName(reserve, options?.company))
         : options?.reserves ?? filteredReserves;
+      if (pilotReports()) {
+        if (options?.recipients || (type !== 'individual_reserve' && type !== 'global_reserves')) {
+          throw new Error('Seules les fiches et les listes de réserves actives sont disponibles pour le chantier pilote.');
+        }
+        await downloadPilotReport(type, type === 'individual_reserve' ? [targetReserve] : targetReserves, language);
+        setNotice(type === 'individual_reserve' ? 'Fiche générée sans aperçu du plan.' : 'Liste générée sans photos.');
+        return;
+      }
       const targetPlans = options?.plans ?? projectScoped.plans;
       const reservePlanId = targetReserve?.plan_id ?? targetReserve?.planId;
       const reservePlan = reservePlanId ? projectScoped.plans.find((plan: any) => String(plan.id) === String(reservePlanId)) : null;
@@ -6218,6 +6274,11 @@ function BuildTrackWebWorkspace() {
   async function downloadReservesCsv() {
     if (!canExport(profile)) return;
     try {
+      if (pilotReports()) {
+        await downloadPilotReport('csv_reserves', filteredReserves.filter(row =>
+          !isReserveArchived(row) && !isReserveDeleted(row)), reportLanguage);
+        return;
+      }
       const [{ buildCsvReport }, { toReserve }, { fieldReportTranslator }] = await Promise.all([
         import('../../../lib/reserveCsv'), import('../../../lib/mappers'), import('@/lib/field-report-translation'),
       ]);
@@ -7297,11 +7358,11 @@ function BuildTrackWebWorkspace() {
     const photosByReserve = buildReservePhotoIndex(photos);
     return {
       reserves: reserves.map((reserve: any) => {
-        const reservePhotos = reservePhotoItems(reserve, photos, photosByReserve);
+        const reservePhotos = reservePhotoItems(reserve, photos, photosByReserve, !!webPhotoTarget(profile, reserve));
         return reservePhotos.length ? { ...reserve, photos: reservePhotos, photo_uri: reserve.photo_uri ?? reservePhotos[0]?.uri ?? null } : reserve;
       }),
       deletedReserves: deletedReserves.map((reserve: any) => {
-        const reservePhotos = reservePhotoItems(reserve, photos, photosByReserve);
+        const reservePhotos = reservePhotoItems(reserve, photos, photosByReserve, !!webPhotoTarget(profile, reserve));
         return reservePhotos.length ? { ...reserve, photos: reservePhotos, photo_uri: reserve.photo_uri ?? reservePhotos[0]?.uri ?? null } : reserve;
       }),
       photos,
@@ -8445,7 +8506,7 @@ function BuildTrackWebWorkspace() {
                 requestedId={linkedOprId || requestedOprId}
                 canEdit={canEdit(profile)}
                 canCreate={canCreate(profile) && Boolean(profile?.organization_id) && selectedProjectId !== 'all'}
-                canExport={canExport(profile)}
+                canExport={!pilotReports() && canExport(profile)}
                 onSave={saveOprWeb}
                 onDelete={canDelete(profile) ? deleteOprWeb : undefined}
                 isPending={hasPendingOpr}
@@ -8459,7 +8520,7 @@ function BuildTrackWebWorkspace() {
               />
             )}
             {activeTab === 'media' && (
-              <MediaView photos={projectScoped.photos} documents={projectScoped.documents} isSubcontractor={profile?.role === 'sous_traitant'}
+              <MediaView profile={profile} photos={projectScoped.photos} documents={projectScoped.documents} isSubcontractor={profile?.role === 'sous_traitant'}
                 channels={data.channels}
                 onAddPhoto={canCreate(profile) && selectedProjectId !== 'all' ? addGalleryPhoto : undefined}
                 onEditPhoto={canEdit(profile) ? editGalleryPhoto : undefined}
@@ -8616,12 +8677,13 @@ function BuildTrackWebWorkspace() {
           }}
           evidence={(id, index) => {
             const row = data.reserves.find(item => item.id === id && inProject(item) && !isReserveDeleted(item));
+            if (webPhotoTarget(profile, row)) return undefined;
             const photos = reservePhotoItems(row, data.photos.filter(item => !getChantierId(item) || inProject(item)))
               .filter(photo => isRegistryBackedRef(photo.uri) && (photo.kind === 'resolution') === (index === 1));
             return (index === 1 ? photos[photos.length - 1] : photos[0])?.uri;
           }}
           readPhoto={async (ref, signal) => {
-            if (!isRegistryBackedRef(ref)) throw Error('INPUT');
+            if (webPhotoTarget(profile) || !isRegistryBackedRef(ref)) throw Error('INPUT');
             const url = (await resolvePrivateMediaRefs([ref])).get(ref);
             if (!url?.startsWith('https://') || workspaceOwnerRef.current !== outboxOwner) throw Error('INPUT');
             const res = await fetch(url, { signal, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', redirect: 'error' });
@@ -8664,6 +8726,7 @@ function BuildTrackWebWorkspace() {
       )}
       {reserveModalMode && (
         <ReserveModal
+          profile={profile}
           mode={reserveModalMode}
           editingId={editingReserveId ?? undefined}
           reviewNotice={reviewNotice}
@@ -8944,11 +9007,12 @@ function ReservesView(props: {
       return reserveDetailHistoryIdRef.current ? showReserveNavigatorDetail(synced) : synced;
     });
   }, [reserveNavigatorScopeKey]);
-  const selectedPhotos = reservePhotoItems(detailReserve, props.photos);
+  const photoTarget = webPhotoTarget(props.profile, detailReserve);
+  const selectedPhotos = reservePhotoItems(detailReserve, props.photos, undefined, !!photoTarget);
   const selectedLocalOnlyPhotos = localOnlyPhotoCount(detailReserve, props.photos);
   const lightboxPhoto = photoLightboxIndex !== null ? selectedPhotos[photoLightboxIndex] : null;
-  const lightboxPhotoMedia = usePrivateMediaAccess(lightboxPhoto?.uri, {
-    enabled: Boolean(lightboxPhoto),
+  const lightboxPhotoMedia = usePrivateMediaAccess(photoTarget ? '' : lightboxPhoto?.uri, {
+    enabled: !photoTarget && Boolean(lightboxPhoto),
     priority: 'critical',
   });
   // A refresh of the same view keeps manual choices. An explicit change of
@@ -9988,7 +10052,7 @@ function ReservesView(props: {
                       onClick={() => setPhotoLightboxIndex(index)}
                       aria-label={`Ouvrir la photo ${index + 1} sur ${selectedPhotos.length}`}
                     >
-                      <PrivatePhotoFrame photo={photo} compact fit="cover" immediate={index < 2} />
+                      <PrivatePhotoFrame target={photoTarget} photo={photo} compact fit="cover" immediate={index < 2} />
                       <span className={styles.reservePhotoKindBadge}>{photo.kind === 'resolution' ? 'Levée' : 'Constat'}</span>
                     </button>
                   ))}
@@ -10119,6 +10183,7 @@ function ReservesView(props: {
                 </button>
               )}
               <PrivatePhotoFrame
+                target={photoTarget}
                 photo={lightboxPhoto}
                 className={styles.reservePhotoLightboxImageFrame}
                 fit="contain"
@@ -10133,7 +10198,7 @@ function ReservesView(props: {
 
             <footer className={styles.reservePhotoLightboxFooter}>
               <span>{lightboxPhoto.name ?? lightboxPhoto.comment ?? 'Photo réserve'}</span>
-              {photoCopyFeedback !== 'idle' && (
+              {!photoTarget && photoCopyFeedback !== 'idle' && (
                 <span
                   className={`${styles.reservePhotoLightboxCopyFeedback} ${photoCopyFeedback === 'error' ? styles.reservePhotoLightboxCopyFeedbackError : ''}`}
                   role="status"
@@ -10142,7 +10207,7 @@ function ReservesView(props: {
                   {photoCopyFeedback === 'copied' ? 'Lien copié' : 'Copie impossible'}
                 </span>
               )}
-              <div>
+              {!photoTarget && <div>
                 <button
                   type="button"
                   className={
@@ -10160,7 +10225,7 @@ function ReservesView(props: {
                 {lightboxPhotoMedia.url ? (
                   <a href={lightboxPhotoMedia.url} target="_blank" rel="noreferrer">Ouvrir dans un onglet</a>
                 ) : null}
-              </div>
+              </div>}
             </footer>
           </section>
         </div>
@@ -14309,8 +14374,8 @@ function GalleryPhotoForm({ title, details, busy, onSave, onCancel }: {
   );
 }
 
-function MediaView({ photos, documents, isSubcontractor, channels, onAddPhoto, onEditPhoto, onDeletePhoto, onSharePhoto, canExportPhoto }: {
-  photos: any[]; documents: any[]; isSubcontractor?: boolean; channels: MessageChannelRecord[];
+function MediaView({ profile, photos, documents, isSubcontractor, channels, onAddPhoto, onEditPhoto, onDeletePhoto, onSharePhoto, canExportPhoto }: {
+  profile: Profile | null; photos: any[]; documents: any[]; isSubcontractor?: boolean; channels: MessageChannelRecord[];
   onAddPhoto?: (file: File, details: GalleryPhotoDetails) => Promise<void>;
   onEditPhoto?: (photo: any, details: GalleryPhotoDetails) => Promise<void>;
   onDeletePhoto?: (photo: any) => Promise<void>;
@@ -14408,6 +14473,17 @@ function MediaView({ photos, documents, isSubcontractor, channels, onAddPhoto, o
         {feedback ? <p role="status">{feedback}</p> : null}
         <div className={styles.mediaGrid}>
           {filteredPhotos.map((photo: any) => {
+            const linked = photo.reserve_id ?? photo.reserveId;
+            const target = linked && webPhotoTarget(profile, { ...photo, id: linked });
+            if (target) return (
+              <article key={photo.id ?? photo.uri} className={styles.galleryPhoto}>
+                <div className={styles.mediaCard}>
+                  <PrivatePhotoFrame target={target} photo={photo} compact fit="cover" />
+                  <strong>{photo.comment ?? photo.title ?? photo.name ?? 'Photo de réserve'}</strong>
+                  <small>{photo.location || photo.building || 'Sans localisation'} · {prettyDate(photo.taken_at ?? photo.takenAt ?? photo.created_at, true)}</small>
+                </div>
+              </article>
+            );
             const ref = assetUrl(photo, 'photos');
             return (
               <article key={photo.id ?? ref} className={styles.galleryPhoto}><PrivateMediaLink className={styles.mediaCard} source={ref}>
@@ -16867,7 +16943,8 @@ function suggestionBuildings(project: any, visit: any) {
   });
 }
 
-function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, selectedProjectId, saving, recoveryNotice, onClose, onSubmit, onToggleCompany }: {
+function ReserveModal({ profile, mode, editingId, reviewNotice, draft, setDraft, data, selectedProjectId, saving, recoveryNotice, onClose, onSubmit, onToggleCompany }: {
+  profile: Profile | null;
   editingId?: string;
   reviewNotice?: boolean;
   mode: 'create' | 'edit';
@@ -16885,7 +16962,9 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
   const [formId] = useState(createPhotoAnnotationId);
   const current = currentFields(draft);
   const scopeKey = JSON.stringify([formId, current, draft.planId, draft.visiteId]);
-  const existingPhoto = draft.photos.find(photo => photo.kind !== 'resolution' && (photo.file || isRegistryBackedRef(photo.uri)));
+  const photoTarget = webPhotoTarget(profile, data.reserves.find(row => row.id === editingId));
+  const existingPhoto = draft.photos.find(photo => photo.kind !== 'resolution' &&
+    (photo.file || (!photoTarget && isRegistryBackedRef(photo.uri))));
   const [showTemplates, setShowTemplates] = useState(false);
   const [annotatingPhoto, setAnnotatingPhoto] = useState<WebPhotoDraft | null>(null);
   useEscapeClose(!saving && !annotatingPhoto, onClose);
@@ -17237,17 +17316,18 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
                       <button
                         type="button"
                         className={styles.reservePhotoPreviewButton}
+                        disabled={!!photoTarget && !photo.file}
                         onClick={() => setAnnotatingPhoto(photo)}
                       >
-                        <PrivatePhotoFrame photo={photo} compact fit="cover" />
+                        <PrivatePhotoFrame target={photo.file ? null : photoTarget} photo={photo} compact fit="cover" />
                       </button>
                       <div className={styles.reservePhotoActions}>
-                        {!saving && (photo.file || isRegistryBackedRef(photo.uri)) && (
+                        {!saving && (photo.file || (!photoTarget && isRegistryBackedRef(photo.uri))) && (
                           <PageAction task="photo" compact projectId={projectId}
                             context={{ current, scopeKey: scopeKey + ':' + photo.id,
                               file: photo.file, photoRef: photo.file ? undefined : photo.uri, label: photo.name }} />
                         )}
-                        <button type="button" onClick={() => setAnnotatingPhoto(photo)}>Annoter</button>
+                        {(!photoTarget || photo.file) && <button type="button" onClick={() => setAnnotatingPhoto(photo)}>Annoter</button>}
                         <button type="button" onClick={() => togglePhotoKind(photo.id)}>
                           {photo.kind === 'resolution' ? 'Levée' : 'Constat'}
                         </button>
@@ -17468,7 +17548,7 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
           <button type="button" onClick={onClose}>Annuler</button>
           <button type="submit" disabled={saving}>{saving ? 'Enregistrement...' : mode === 'edit' ? 'Enregistrer' : 'Créer'}</button>
         </div>
-        {annotatingPhoto ? (
+        {annotatingPhoto && (!photoTarget || annotatingPhoto.file) ? (
           <PhotoAnnotatorModal
             photo={annotatingPhoto}
             onClose={() => setAnnotatingPhoto(null)}

@@ -71,7 +71,8 @@ import {
 import { getReserveDescriptionText } from '@/lib/reserveDescription';
 import LocationPicker from '@/components/LocationPicker';
 import SignaturePad, { SignaturePadRef } from '@/components/SignaturePad';
-import { PhotoAnnotationOverlay, PhotoWithAnnotations } from '@/components/PhotoAnnotator';
+import { PrivateReservePhotoV3, nativePhotoTarget } from '@/components/PrivateReservePhotoV3';
+import { PhotoAnnotationOverlay } from '@/components/PhotoAnnotator';
 import { requireAnnotatedPlanCapture } from '@/lib/plan-annotations/report-capture';
 
 const STATUS_ORDER: ReserveStatus[] = ['open', 'in_progress', 'waiting', 'verification', 'closed'];
@@ -651,12 +652,15 @@ export default function ReserveDetailScreen() {
   const { exportLanguage } = useLanguage();
   const { isOnline, queue } = useNetwork();
   const planSqlBlocked = useNativePlanWriteScopeV3(user);
+  const storedReserve = reserves.find(r => r.id === id);
+  const photoTarget = nativePhotoTarget(user, storedReserve);
+  const localCaptures = useRef(new Map<string, string>());
   const ownerKey = JSON.stringify([user?.id, user?.organizationId, id]);
   const liveOwner = useRef(ownerKey);
   liveOwner.current = ownerKey;
   const liveQueue = useRef(queue);
   liveQueue.current = queue;
-  const localEvidence = () => planSqlBlocked() || planCommandPending(liveQueue.current, id);
+  const localEvidence = () => !!photoTarget || planSqlBlocked() || planCommandPending(liveQueue.current, id);
   const { projectName } = useSettings();
   const [comment, setComment] = useState('');
   const [showCommentBox, setShowCommentBox] = useState(false);
@@ -735,6 +739,7 @@ export default function ReserveDetailScreen() {
   }
 
   useEffect(() => {
+    localCaptures.current.clear();
     setEditModalVisible(false);
     setEditPhotos([]);
     setLiftModalVisible(false);
@@ -747,7 +752,6 @@ export default function ReserveDetailScreen() {
     setRejectReason('');
   }, [ownerKey]);
 
-  const storedReserve = reserves.find(r => r.id === id);
   const drafts = evidenceDrafts(queue, user, storedReserve);
   const reserve = useMemo(
     () => storedReserve ? enrichReserveForPdf(storedReserve, photos) : undefined,
@@ -791,7 +795,15 @@ export default function ReserveDetailScreen() {
     );
   }
 
-  const allPhotos: ReservePhoto[] = getReservePdfPhotos(reserve);
+  // A published photo must be present on the reserve itself. Gallery rows
+  // are not evidence of a current link, nor proof that a file URI is local.
+  const allPhotos: ReservePhoto[] = getReservePdfPhotos(photoTarget && storedReserve ? storedReserve : reserve);
+  const renderDraftPhoto = photoTarget ? (photo: ReservePhoto) => (
+    <PrivateReservePhotoV3
+      target={localCaptures.current.get(photo.id) === photo.uri ? null : photoTarget}
+      uri={photo.uri} annotations={photo.annotations ?? []} style={{width:'100%',height:84}} showBadge={false}
+    />
+  ) : undefined;
 
   const defectCount = allPhotos.filter(p => p.kind === 'defect').length;
   const resolutionCount = allPhotos.filter(p => p.kind === 'resolution').length;
@@ -963,6 +975,7 @@ export default function ReserveDetailScreen() {
       const saved = await persistEvidencePhoto(uri, persistLocalPhoto, FileSystem);
       if (liveOwner.current !== ownerKey) return;
       const photo: ReservePhoto = { id: genId(), uri: saved, kind, takenAt: formatDateFR(new Date()), takenBy: user?.name ?? '' };
+      localCaptures.current.set(photo.id, saved);
       if (kind === 'resolution') setLiftPhoto(photo);
       else setEditPhotos(prev => [...prev, photo]);
       Alert.alert('Photo locale', 'Enregistrez le formulaire pour conserver un brouillon sur cet appareil. La photo ne sera pas envoyée.');
@@ -1296,7 +1309,7 @@ export default function ReserveDetailScreen() {
 
   async function handleExportPDF() {
     if (!reserve || pdfLoading || emailLoading) return;
-    if (!permissions.canExport) return;
+    if (photoTarget || !permissions.canExport) return;
     setPdfLoading(true);
     try {
       const rawPhotos = getReservePdfPhotos(reserve);
@@ -1380,7 +1393,7 @@ export default function ReserveDetailScreen() {
 
   async function handleSendByEmail() {
     if (!reserve) return;
-    if (!permissions.canExport) return;
+    if (photoTarget || !permissions.canExport) return;
     const emails = emailTo.split(/[,;\s]+/).map(e => e.trim()).filter(e => e.includes('@'));
     if (emails.length === 0) {
       Alert.alert(t('reserveDetail.alerts.emailRequiredTitle'), t('reserveDetail.alerts.emailRequiredText'));
@@ -1758,7 +1771,10 @@ export default function ReserveDetailScreen() {
           <PriorityBadge priority={reserve.priority} />
         </View>
 
-        {permissions.canExport && (
+        {permissions.canExport && photoTarget && (
+          <Text style={styles.photoHintSmall}>Pour exporter cette fiche, utilisez le rapport web du chantier.</Text>
+        )}
+        {permissions.canExport && !photoTarget && (
           <View style={styles.shareRow}>
             <TouchableOpacity accessibilityRole="button" style={styles.exportPdfBtn} onPress={handleExportPDF}
               accessibilityState={{ busy: pdfLoading }} disabled={pdfLoading || emailLoading}>
@@ -1774,7 +1790,7 @@ export default function ReserveDetailScreen() {
 
         {activeChantier && reserve.chantierId===activeChantier.id && (
           <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginBottom:12}}>
-            {permissions.canEdit && reserve.status!=='closed' && reserve.kind!=='observation' &&
+            {!photoTarget && permissions.canEdit && reserve.status!=='closed' && reserve.kind!=='observation' &&
               <SiteAction task="verify" accent projectId={activeChantier.id} targetId={reserve.id}
                 photos={allPhotos} contextLabel={reserve.title}/>}
             <SiteAction task="chat" projectId={activeChantier.id} focus={{kind:'reserve',id:reserve.id}} contextLabel={reserve.title}/>
@@ -1810,7 +1826,7 @@ export default function ReserveDetailScreen() {
                       onPress={() => { setSelectedPhotoIndex(idx); setPhotoFullScreen(true); }}
                       activeOpacity={0.85}
                     >
-                      <PhotoWithAnnotations
+                      <PrivateReservePhotoV3 target={photoTarget}
                         uri={photo.uri}
                         annotations={photo.annotations ?? []}
                         style={styles.photoThumbImg}
@@ -1820,7 +1836,7 @@ export default function ReserveDetailScreen() {
                         <Text style={styles.photoKindBadgeText}>{photo.kind === 'defect' ? t('reserveNew.photoDefect') : t('reserveNew.photoResolved')}</Text>
                       </View>
                     </TouchableOpacity>
-                    {permissions.canEdit && (
+                    {!photoTarget && permissions.canEdit && (
                       <TouchableOpacity style={styles.annotateBtn} onPress={() => setAnnotatorPhoto(photo)}
                         accessibilityRole="button" accessibilityLabel={t('photoAnnotator.titleEdit') + ' ' + (idx + 1)}>
                         <Ionicons name="pencil-outline" size={18} color={C.primary} />
@@ -2430,6 +2446,7 @@ export default function ReserveDetailScreen() {
               <Text style={mStyles.label}>{t('reserveDetail.photosLabel', { count: editPhotos.length })}</Text>
               {editModalVisible && (
                 <DraftPhotoControls
+                  renderPreview={renderDraftPhoto}
                   photos={editPhotos} onChange={setEditPhotos} disabled={editPhotoUploading}
                   onToggleKind={toggleEditPhotoKind}
                 />
@@ -2509,9 +2526,9 @@ export default function ReserveDetailScreen() {
           >
             <Ionicons name="close" size={22} color="#fff" />
           </TouchableOpacity>
-          {allPhotos.length > 0 && (
+          {photoFullScreen && allPhotos.length > 0 && (
             <>
-              <PhotoWithAnnotations
+              <PrivateReservePhotoV3 target={photoTarget}
                 uri={allPhotos[selectedPhotoIndex]?.uri ?? ''}
                 annotations={allPhotos[selectedPhotoIndex]?.annotations ?? []}
                 style={styles.photoFull}
@@ -2594,6 +2611,7 @@ export default function ReserveDetailScreen() {
               <Text style={mStyles.label}>{t('reserveDetail.liftRequest.photoOptional')}</Text>
               {liftModalVisible && (
                 <DraftPhotoControls
+                  renderPreview={renderDraftPhoto}
                   photos={liftPhoto ? [liftPhoto] : []} onChange={next => setLiftPhoto(next[0] ?? null)}
                   disabled={liftSubmitting || liftPhotoUploading} limit={1}
                 />
@@ -2701,7 +2719,7 @@ export default function ReserveDetailScreen() {
       </Modal>
 
       {/* Annotateur photo */}
-      {annotatorPhoto && (
+      {!photoTarget && annotatorPhoto && (
         <PhotoAnnotationOverlay
           photoUri={annotatorPhoto.uri}
           annotations={annotatorPhoto.annotations ?? []}

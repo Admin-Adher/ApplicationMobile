@@ -13,6 +13,11 @@ import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { authenticateRequest, createServiceClient, getOrganizationUsers, type AuthenticatedRequest } from '@/lib/server-auth';
 import { collectRegistryMediaRefs, replaceResolvedMediaRefs, resolveAuthorizedMediaRefs } from '@/lib/private-media-server';
+import { planReport, protectedReport } from '@/lib/plan-report-v3';
+import { resolveReservePhoto } from '@/lib/plan-photo-v3';
+import { buildCsvReport } from '../../../../lib/reserveCsv';
+import { fieldReportTranslator } from '@/lib/field-report-translation';
+import { localeForLang } from '@/lib/i18n';
 
 export const maxDuration = 60;
 export const runtime = 'nodejs';
@@ -660,7 +665,7 @@ async function acquirePdfBrowser(diagnostic: Record<string, any>) {
   }
 }
 
-async function renderPdfBuffer(html: string): Promise<Buffer> {
+async function renderPdfBuffer(html: string, localOnly = false): Promise<Buffer> {
   html = withPdfPagination(html);
   let browser: any = null;
   let page: any = null;
@@ -675,7 +680,7 @@ async function renderPdfBuffer(html: string): Promise<Buffer> {
     diagnostic.stage = 'prepare-renderer';
     const browserPromise = acquirePdfBrowser(diagnostic);
     const inlineStartedAt = Date.now();
-    const htmlPromise = inlineRemoteImagesForPdf(html).then(pdfHtml => {
+    const htmlPromise = (localOnly ? Promise.resolve(html) : inlineRemoteImagesForPdf(html)).then(pdfHtml => {
       diagnostic.remoteImageInliningMs = Date.now() - inlineStartedAt;
       return pdfHtml;
     });
@@ -684,11 +689,12 @@ async function renderPdfBuffer(html: string): Promise<Buffer> {
 
     diagnostic.stage = 'new-page';
     page = await browser.newPage();
+    if (localOnly) await page.setJavaScriptEnabled(false);
     const blockedExternalRequests: string[] = [];
     await page.setRequestInterception(true);
     page.on('request', (request: any) => {
       const requestUrl = String(request.url?.() ?? '');
-      if (/^https?:\/\//i.test(requestUrl)) {
+      if (localOnly ? !/^data:image\/(?:jpeg|png|webp);base64,/i.test(requestUrl) : /^https?:\/\//i.test(requestUrl)) {
         if (blockedExternalRequests.length < 12) {
           blockedExternalRequests.push(requestUrl.slice(0, 240));
         }
@@ -704,6 +710,8 @@ async function renderPdfBuffer(html: string): Promise<Buffer> {
     diagnostic.blockedExternalRequestSample = blockedExternalRequests;
     diagnostic.stage = 'wait-images';
     diagnostic.imageWait = await waitForPdfImages(page);
+    if (localOnly && (blockedExternalRequests.length || diagnostic.imageWait?.timedOut !== false ||
+        diagnostic.imageWait?.loaded !== diagnostic.imageWait?.total)) throw new Error('Image indisponible');
 
     diagnostic.stage = 'render-pdf';
     const pdfBuffer = await page.pdf({
@@ -716,7 +724,7 @@ async function renderPdfBuffer(html: string): Promise<Buffer> {
     return pdfBuffer;
   } catch (error: any) {
     if (browser && !browser.isConnected?.()) pdfBrowserPromise = null;
-    console.error('[generate-pdf] PDF diagnostic:', {
+    if (!localOnly) console.error('[generate-pdf] PDF diagnostic:', {
       ...diagnostic,
       error: compactPdfError(error),
     });
@@ -724,7 +732,7 @@ async function renderPdfBuffer(html: string): Promise<Buffer> {
   } finally {
     if (page) {
       await page.close().catch((closeError: any) => {
-        console.warn('[generate-pdf] Page close error:', closeError?.message ?? closeError);
+        if (!localOnly) console.warn('[generate-pdf] Page close error:', closeError?.message ?? closeError);
       });
     }
   }
@@ -866,6 +874,24 @@ export async function POST(req: NextRequest) {
         },
         { status, headers }
       );
+    }
+    // No browser-supplied records, recipients, remote fetches or HTML fallback
+    // on the pilot. This branch must precede all legacy media resolution.
+    if (protectedReport(callerProfile.organization_id, payload)) {
+      return planReport(req, callerProfile.auth.authority, payload, {
+        reauthenticate: async () => (await authenticatedCallerProfile(req, supabase))?.auth.authority ?? null,
+        photo: resolveReservePhoto,
+        async render(type, model) {
+          if (type === 'csv_reserves') {
+            const csv = buildCsvReport(model.reserves, fieldReportTranslator(model.language), localeForLang(model.language));
+            return new TextEncoder().encode('\uFEFF' + csv);
+          }
+          const html = type === 'individual_reserve'
+            ? buildIndividualReserveHtml({ ...model, planTextOnly: true })
+            : buildGlobalReservesHtml({ ...model, completeText: true });
+          return renderPdfBuffer(html, true);
+        },
+      });
     }
     const mediaRefs = Array.from(collectRegistryMediaRefs(payload));
     if (mediaRefs.length > 0) {

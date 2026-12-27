@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "prebuild": "node scripts/audit-email-runtime.cjs",
+    "prebuild": "node scripts/audit-email-runtime.cjs && node scripts/check-plan-storage.cjs",
     "build": "next build",
     "start": "next start"
   },

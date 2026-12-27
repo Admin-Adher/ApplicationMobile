@@ -109,11 +109,11 @@ export async function presignR2Read(
 
 export async function headR2Object(
   key: string, signal?: AbortSignal,
-): Promise<{ ok: boolean; size?: number; etag?: string; contentType?: string; status?: number; error?: string }> {
+): Promise<{ ok: boolean; size?: number; etag?: string; contentType?: string; lastModified?: string; contentEncoding?: string; status?: number; error?: string }> {
   try {
     const response = await r2Client().fetch(
       `${r2Endpoint()}/${env('R2_BUCKET')}/${encodeKey(key)}`,
-      { method: 'HEAD', signal },
+      { method: 'HEAD', signal, redirect: 'error', cache: 'no-store', credentials: 'omit' },
     );
     if (!response.ok) return { ok: false, status: response.status, error: `HTTP ${response.status}` };
     const size = Number(response.headers.get('content-length') ?? '');
@@ -121,6 +121,8 @@ export async function headR2Object(
       ok: true,
       size: Number.isFinite(size) ? size : undefined,
       etag: response.headers.get('etag')?.replace(/^\"|\"$/g, '') || undefined,
+      lastModified: response.headers.get('last-modified') || undefined,
+      contentEncoding: response.headers.get('content-encoding') || undefined,
       contentType: response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || undefined,
     };
   } catch (error: any) {
@@ -141,4 +143,18 @@ export async function deleteR2Object(key: string): Promise<{ ok: boolean; error?
   } catch (err: any) {
     return { ok: false, error: err?.message ?? String(err) };
   }
+}
+
+// Server-only conditional GET. No public/presigned URL, redirect or storage
+// fallback. Callers must validate the response before serving a single byte.
+export async function getPinnedR2Photo(key: string, etag: string, signal: AbortSignal): Promise<Response> {
+  const bucket = env('R2_BUCKET');
+  if (!isR2Configured() || !/^[a-z0-9]+$/.test(env('R2_ACCOUNT_ID')) ||
+      !/^[a-z0-9][a-z0-9-]*$/.test(bucket) || !/^[a-zA-Z0-9._-]{1,128}$/.test(etag) ||
+      /[\\?#\x00-\x1f\x7f]/.test(key) || key.includes('://') ||
+      key.split('/').some(s => !s || s === '.' || s === '..')) throw Error('PHOTO_OBJECT');
+  const request = await r2Client().sign(`${r2Endpoint()}/${bucket}/${encodeKey(key)}`, {
+    method: 'GET', headers: { 'If-Match': '"' + etag + '"' },
+  });
+  return fetch(request, { signal, cache: 'no-store', redirect: 'error', credentials: 'omit' });
 }

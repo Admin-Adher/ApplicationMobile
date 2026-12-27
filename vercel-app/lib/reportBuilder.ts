@@ -194,7 +194,7 @@ export function buildGlobalReservesHtml(payload: any): string {
   for (const r of reserves) byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
   const total = (reserves as any[]).length;
 
-  const byCompany: Record<string, { total: number; closed: number }> = {};
+  const byCompany: Record<string, { total: number; closed: number }> = Object.create(null);
   for (const r of reserves as any[]) {
     const names = getReserveCompanyNames(r);
     for (const n of names.length ? names : [copy.noValue]) {
@@ -246,7 +246,8 @@ export function buildGlobalReservesHtml(payload: any): string {
         { omittedNote: rawPhotos.length > PHOTOS_PER_RESERVE_IN_REPORT ? copy.photosMore(rawPhotos.length - PHOTOS_PER_RESERVE_IN_REPORT) : null },
       );
       const desc = hasCustomReserveDescription(r.description, r.title) ? String(r.description ?? '').trim() : '';
-      const descHtml = desc ? `<div style="color:#64748b;font-size:10px;margin-top:2px">${escHtml(desc.length > 240 ? desc.slice(0, 240) + '…' : desc)}</div>` : '';
+      const description = payload.completeText === true || desc.length <= 240 ? desc : desc.slice(0, 240) + '…';
+      const descHtml = desc ? `<div style="color:#64748b;font-size:10px;margin-top:2px">${escHtml(description)}</div>` : '';
       return `<tr style="background:${bg}">
         <td style="text-align:center;width:36px;padding:6px 8px;vertical-align:top">
           ${(r.plan_id ?? r.planId) || storedPlanNumber(r) ? `<span style="display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;border-radius:10px;background:#003082;color:#fff;font-weight:700;font-size:10px">${reportNumber(r, i + 1)}</span>` : offPlanReference(r)}
@@ -268,6 +269,7 @@ export function buildGlobalReservesHtml(payload: any): string {
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     body { background: #fff; color: #1e293b; font-size: 12px; line-height: 1.5; font-family: Arial, Helvetica, sans-serif; }
+    ${payload.completeText === true ? 'body { overflow-wrap: anywhere; } table { table-layout: fixed; }' : ''}
     @page { margin: 15mm 12mm; size: A4; }
     @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
     table { width: 100%; border-collapse: collapse; font-size: 11px; }
@@ -289,6 +291,7 @@ export function buildGlobalReservesHtml(payload: any): string {
   <div style="margin-bottom:20px">
     <div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:0.7px;border-bottom:1.5px solid #e2e8f0;padding-bottom:6px;margin-bottom:10px">${copy.companySummary}</div>
     <table style="border:1px solid #e2e8f0;border-radius:8px;overflow:hidden">
+      ${payload.completeText === true ? '<colgroup><col style="width:47%"><col style="width:14%"><col style="width:17%"><col style="width:22%"></colgroup>' : ''}
       <thead><tr style="background:#003082">
         <th style="color:#fff;padding:8px 12px;text-align:left;font-size:10px">${copy.company}</th>
         <th style="color:#fff;padding:8px 12px;text-align:center;font-size:10px">Total</th>
@@ -303,6 +306,7 @@ export function buildGlobalReservesHtml(payload: any): string {
       ${copy.detailedList(total)}
     </div>
     <table style="border:1px solid #e2e8f0;border-radius:8px;overflow:hidden">
+      ${payload.completeText === true ? '<colgroup><col style="width:6%"><col style="width:28%"><col style="width:15%"><col style="width:14%"><col style="width:13%"><col style="width:10%"><col style="width:14%"></colgroup>' : ''}
       <thead><tr style="background:#003082">
         <th style="color:#fff;padding:8px 10px;text-align:left;font-size:10px">#</th>
         <th style="color:#fff;padding:8px 10px;text-align:left;font-size:10px">${copy.observation}</th>
@@ -354,6 +358,9 @@ export function buildIndividualReserveHtml(payload: any): string {
           </svg>
         </div>
       </div>`;
+  } else if (payload.planTextOnly === true && reserve.plan_id) {
+    const note = { fr: 'Aperçu non inclus', en: 'Preview not included', es: 'Vista previa no incluida' }[lang];
+    planSection = `<div style="padding:10px;margin-bottom:10px;font-size:11px;overflow-wrap:anywhere">${copy.locationPlan} · ${escHtml(reserve.plan_id)} · #${reportNumber(reserve, pinNum)} · ${note}</div>`;
   } else {
     planSection = `<div style="width:100%;height:100px;border-radius:8px;border:1.5px dashed #DDE4EE;background:#F9FAFB;display:flex;align-items:center;justify-content:center;margin-bottom:10px;font-size:11px;color:#9CA3AF">${copy.noPlan}</div>`;
   }
@@ -374,7 +381,7 @@ export function buildIndividualReserveHtml(payload: any): string {
           // Dimensions auto plafonnées : la boîte épouse toujours l'image
           // (calque d'annotations en % aligné) ET une photo portrait ne peut
           // plus envahir la page ni se faire couper par un saut de page.
-          return `<div style="flex:1;min-width:0;text-align:center;page-break-inside:avoid">
+          return `<div style="flex:1;min-width:0;text-align:center;page-break-inside:avoid;${payload.planTextOnly === true ? 'display:flex;flex-direction:column;align-items:center;' : ''}">
             <div style="position:relative;display:inline-block;max-width:100%">
               <img src="${escHtml(p.uri)}" onerror="this.style.opacity='0.15'"
                 style="width:auto;height:auto;max-width:100%;max-height:240px;background:#F9FAFB;border-radius:6px;border:1.5px solid #DDE4EE;display:block"/>
@@ -402,6 +409,7 @@ export function buildIndividualReserveHtml(payload: any): string {
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: Arial, Helvetica, sans-serif; background: #fff; color: #1A2742; font-size: 11px; line-height: 1.4; }
+    ${payload.planTextOnly === true ? 'body { overflow-wrap: anywhere; }' : ''}
     @page { size: A4 portrait; margin: 10mm 12mm; }
     @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
     .container { padding: 0; max-width: 780px; margin: 0 auto; }
@@ -438,7 +446,7 @@ export function buildIndividualReserveHtml(payload: any): string {
         <div style="font-size:9px;color:#9CA3AF;margin-top:4px">${dateStr}</div>
       </div>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+    <div style="${payload.planTextOnly === true ? 'display:block;' : 'display:grid;grid-template-columns:1fr 1fr;gap:10px;'}margin-bottom:10px">
       <div>
         <div class="col2" style="margin-bottom:8px">
           <div class="info-cell">

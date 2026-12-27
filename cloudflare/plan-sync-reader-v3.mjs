@@ -3,6 +3,7 @@
 import {signedBytes} from './plan-reader-v3.mjs';
 
 const path='/private/plan-v3/sync';
+const reportPath='/private/plan-v3/reserve-report';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const version=/^\d+\/\d+\/\(\d+,\d+\)$/;
 const validId=s=>typeof s==='string' && s.length>0 && s.length<=255 && s.trim()===s &&
@@ -24,19 +25,61 @@ function input(bytes) {
   return x;
 }
 
+// The server supplies account permissions, never a row snapshot, file,
+// project name or a recipient. Only an exact selection can be exported.
+function reportInput(bytes) {
+  const raw=text.decode(bytes),x=JSON.parse(raw);
+  if(!record(x)||JSON.stringify(x)!==raw||Object.keys(x).length!==7||
+     typeof x.actor!=='string'||!uuid.test(x.actor)||typeof x.org!=='string'||!uuid.test(x.org)||
+     !validId(x.site)||x.site==='*'||!['admin','conducteur','chef_equipe'].includes(x.role)||
+     !record(x.permissions)||!Object.values(x.permissions).every(v=>typeof v==='boolean')||
+     !(x.generation===null||(typeof x.generation==='string'&&uuid.test(x.generation)))||
+     !Array.isArray(x.selection)||!x.selection.length||x.selection.length>2000||
+     x.selection.some(e=>!Array.isArray(e)||e.length!==2||!validId(e[0])||!Number.isSafeInteger(e[1])||e[1]<1)||
+     new Set(x.selection.map(e=>e[0])).size!==x.selection.length)return;
+  return {actor:x.actor,org:x.org,site:x.site,kind:'reserves',known:{},report:x};
+}
+
+function reportData({gen,deadline,site_name,role,permissions},control,items,report) {
+  const grants=JSON.parse(permissions);
+  if(!record(grants)||typeof gen!=='string'||!uuid.test(gen)||!validId(site_name)||role!==report.role||
+     Object.keys(grants).length!==Object.keys(report.permissions).length||
+     Object.entries(grants).some(([k,v])=>!Object.hasOwn(report.permissions,k)||report.permissions[k]!==v)||
+     !(Object.hasOwn(grants,'canExport')?grants.canExport===true:role==='admin'||role==='conducteur')||
+     control.enabled!==true||control.photos_private!==true||control.documents_private!==true||
+     (control.details!=null&&!record(control.details))||
+     !Number.isSafeInteger(control.details?.minimum_media_protocol??1)||
+     (control.details?.minimum_media_protocol??1)<0||
+     (report.generation!==null&&gen!==report.generation))return;
+  const rows=new Map(items.map(([id,,row])=>[id,row]));
+  const selected=[];
+  for(const [id,version] of report.selection) {
+    const row=rows.get(id);
+    if(!row||row.version!==version||row.archived_at!==null||row.deleted_at!==null)return;
+    if(report.generation===null)selected.push(row);
+  }
+  // The final confirmation carries no row bodies or media references.
+  return {owner:report.actor,org:report.org,site:report.site,name:site_name,
+    generation:gen,deadline,rows:selected};
+}
+
 // One snapshot across all pages. Never issue several eventually consistent
 // queries or a delta based on a client-supplied generation or row list.
-const sql=`SELECT p.page,p.page_count,p.row_count,p.rows_json,g.gen,a.control,
+const sql=report=>`SELECT p.page,p.page_count,p.row_count,p.rows_json,g.gen,a.control,
+            ${report?'g.site_name,a.role,a.permissions,':''}
             min(g.valid_until,a.valid_until) AS deadline
   FROM bt_generations g JOIN bt_grants a ON a.gen=g.gen
   JOIN bt_sync_pages p ON p.gen=g.gen AND p.actor=a.actor
   WHERE g.state='active' AND g.org=? AND g.site=? AND a.actor=? AND p.kind=?
     AND a.role IN ('admin','conducteur','chef_equipe')
     AND min(g.valid_until,a.valid_until)>?
+    ${report?`AND NOT EXISTS(SELECT key FROM json_each(a.permissions) GROUP BY key HAVING count(*)>1)
+      AND NOT EXISTS(SELECT key FROM json_each(a.control) GROUP BY key HAVING count(*)>1)
+      AND NOT EXISTS(SELECT key FROM json_each(a.control,'$.details') GROUP BY key HAVING count(*)>1)`:''}
   ORDER BY p.page LIMIT 65`;
-async function read(db,{org,site,actor,kind,known}) {
+async function read(db,{org,site,actor,kind,known,report}) {
   const session=db.withSession('first-primary');
-  const {results:pages,success}=await session.prepare(sql).bind(org,site,actor,kind,Date.now()).all();
+  const {results:pages,success}=await session.prepare(sql(report)).bind(org,site,actor,kind,Date.now()).all();
   if(!success||!Array.isArray(pages)||!pages.length||pages.length>64)return;
   const {gen,deadline,row_count:count}=pages[0];
   if(!Number.isSafeInteger(count)||count<0||count>2000||!Number.isSafeInteger(deadline))return;
@@ -45,7 +88,7 @@ async function read(db,{org,site,actor,kind,known}) {
     if(p.page!==index||p.page_count!==pages.length||p.row_count!==count||
        p.gen!==gen||p.deadline!==deadline||p.rows_json.length>98304)return;
     const rows=JSON.parse(p.rows_json);
-    if(!Array.isArray(rows)||(!rows.length&&pages.length!==1))return;
+    if(!Array.isArray(rows)||(!rows.length&&pages.length!==1)||(report&&JSON.stringify(rows)!==p.rows_json))return;
     for(const entry of rows) {
       if(!Array.isArray(entry)||entry.length!==3||items.length>=count)return;
       const [id,rev,body]=entry;
@@ -58,17 +101,20 @@ async function read(db,{org,site,actor,kind,known}) {
   if(items.length!==count)return;
   const control=JSON.parse(pages[0].control);
   if(!record(control)||typeof control.enabled!=='boolean')return;
-  const output=JSON.stringify({control,data:{owner:actor,kind,org,count,items}});
+  const data=report?reportData(pages[0],control,items,report):{owner:actor,kind,org,count,items};
+  if(!data)return;
+  const output=JSON.stringify({control,data});
   if(new TextEncoder().encode(output).byteLength>4194304||deadline<=Date.now())return;
   return output;
 }
 export default {
   async fetch(request,env) {
     try {
-      const mac=await signedBytes(request,env.PLAN_SYNC_SECRET,path,270336);
+      const report=new URL(request.url).pathname===reportPath;
+      const mac=await signedBytes(request,env.PLAN_SYNC_SECRET,report?reportPath:path,270336);
       if(!mac)return reply(403);
       let fields;
-      try{fields=input(mac.body);}catch{return reply(403);}
+      try{fields=report?reportInput(mac.body):input(mac.body);}catch{return reply(403);}
       if(!fields||Math.abs(Date.now()-Number(mac.time))>20000)return reply(403);
       if(!env.PLAN_DB)return reply(503);
       const payload=await read(env.PLAN_DB,fields);

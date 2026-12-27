@@ -1,0 +1,45 @@
+import { strict as assert } from 'node:assert';
+import { afterEach, beforeEach, it, vi } from 'vitest';
+import { createPlanPhotoCopyIO } from '../vercel-app/lib/plan-photo-copy-io-v3';
+const {sign,send}=vi.hoisted(()=>({sign:vi.fn(),send:vi.fn()}));
+vi.mock('aws4fetch',()=>({AwsClient:class { sign=sign; }}));
+const origin='https://fixture.supabase.co',token='fixture-source-only',signal=new AbortController().signal;
+const key='photos/plan-v3/'+('11111111-2222-4333-8444-555555555555/').repeat(2)+'a'.repeat(64)+'.jpg';
+const source={bucket:'photos',key:'old/α b.jpg',etag:'source'};
+const image=new Uint8Array(14);
+beforeEach(()=>{
+  vi.stubGlobal('fetch',send);
+  vi.stubEnv('R2_ACCOUNT_ID','fixtures');vi.stubEnv('R2_BUCKET','private');
+  vi.stubEnv('R2_ACCESS_KEY_ID','fixture');vi.stubEnv('R2_SECRET_ACCESS_KEY','fixture');
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL',origin);vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY',token);
+  send.mockImplementation(async()=>new Response(null));
+  sign.mockImplementation((url,init)=>new Request(url,init));
+});
+afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();vi.resetAllMocks();});
+it('keeps source credentials on the trusted private path, R2 writes use If-None-Match and no redirects',async()=>{
+  const io=createPlanPhotoCopyIO();
+  await io.read(origin,source,signal);
+  await io.createOnly(key,image,'image/jpeg',signal);
+  const [[url,read],[request,options]]=send.mock.calls;
+  assert.equal(url,origin+'/storage/v1/object/authenticated/photos/old/%CE%B1%20b.jpg');
+  assert.equal(read.headers.Authorization,'Bearer '+token);
+  assert.equal(read.headers['If-Match'],'"source"');
+  assert.equal(read.redirect,'error');
+  assert.equal(request.url,'https://fixtures.r2.cloudflarestorage.com/private/'+key);
+  assert.equal(request.headers.get('if-none-match'),'*');
+  assert.equal(request.headers.get('authorization'),null);
+  assert.equal(request.headers.get('apikey'),null);
+  assert.equal(request.method,'PUT');
+  assert.equal(options.redirect,'error');
+});
+it('refuses incorrect project, credentials, missing condition and path traversal',async()=>{
+  const io=createPlanPhotoCopyIO();
+  await assert.rejects(io.read('https://other.supabase.co',source,signal));
+  await assert.rejects(io.read(origin,{...source,key:'../other'},signal));
+  await assert.rejects(io.createOnly('photos/other.jpg',image,'image/jpeg',signal));
+  sign.mockImplementationOnce(url=>new Request(url));
+  await assert.rejects(io.createOnly(key,image,'image/jpeg',signal));
+  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY','');
+  assert.throws(createPlanPhotoCopyIO);
+  assert.equal(send.mock.calls.length,0);
+});
