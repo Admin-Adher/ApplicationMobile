@@ -247,7 +247,12 @@ describe('BuildTrack web plan and reserve workspaces', () => {
     expect(assetNormalizers).not.toMatch(/privateMedia(?:Access|Url)|requestPrivateMedia|fetch\(/);
     expect(reservePhotoItems).toContain("assetUrl(photo, 'photos')");
     expect(reservePhotoItems).not.toMatch(/privateMedia(?:Access|Url)|requestPrivateMedia|fetch\(/);
-    expect(page).toContain('<PrivatePhotoFrame photo={photo} compact fit="cover" immediate={index < 2} />');
+    expect(page).toContain('<PrivatePhotoFrame target={photoTarget} photo={photo} compact fit="cover" immediate={index < 2} />');
+    expect(page).toContain("useVisiblePrivateMedia(target ? '' : photo?.uri, { immediate, enabled: !target })");
+    const scopedHook = read('vercel-app/lib/use-reserve-photo-v3.ts');
+    expect(scopedHook).toContain('new IntersectionObserver');
+    expect(scopedHook).toContain("rootMargin:'280px'");
+    expect(scopedHook).toContain('if(visible)start();else close();');
     expect(mediaHook).toContain('new IntersectionObserver');
     expect(mediaHook).toContain("rootMargin = '280px'");
     expect(page).toContain("priority: 'critical',");

@@ -31,6 +31,7 @@ function harness(local: boolean, online = true) {
   const noop = () => {};
   const captured = {
     localEvidence: () => local, isOnline: online, ownerKey: 'actor', liveOwner: { current: 'actor' },
+    localCaptures: { current: new Map<string,string>() },
     persistEvidencePhoto, storedPhotos, user: { ...user, role: 'conducteur' }, permissions: { canEdit: true },
     reserve: { ...original }, storedReserve: original, isSupabaseConfigured: true,
     rejectReason:' Motif ', reserveCompanyNames:['A'], setShowRejectModal:vi.fn(), setRejectReason:vi.fn(),
@@ -60,6 +61,8 @@ it.each([true,false])('keeps the picker and lift evidence local in the pilot onl
   await handlers.saveLiftPhoto(uri);
   assert.equal(x.uploadPhoto.mock.calls.length, 0);
   assert.equal(x.persistLocalPhoto.mock.calls.length, 2);
+  assert.equal(x.localCaptures.current.get('new'), path);
+  assert.equal(x.localCaptures.current.has('proof'), false);
   assert.equal(x.setLiftPhoto.mock.calls[0][0].uri, path);
   assert.equal(x.setEditPhotos.mock.calls[0][0]([])[0].uri, path);
   await handlers.handleSubmitLiftRequest();

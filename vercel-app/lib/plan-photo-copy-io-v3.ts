@@ -1,6 +1,6 @@
 // Operator adapter only. No route imports this module. Read and write
 // credentials are used against their configured origins exclusively.
-import { AwsClient } from 'aws4fetch';
+import { r2Client } from './r2-signing';
 import { headR2Object, getPinnedR2Photo, isR2Configured } from './r2';
 
 type Source = { bucket:string; key:string; etag:string };
@@ -13,8 +13,7 @@ export function createPlanPhotoCopyIO(){
   if(!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(origin)||!token||!isR2Configured()||
      !account||!/^[a-z0-9]+$/.test(account)||!bucket||!/^[a-z0-9][a-z0-9-]*$/.test(bucket))
     throw Error('PHOTO_COPY_CONFIG');
-  const signer=new AwsClient({accessKeyId:process.env.R2_ACCESS_KEY_ID!.trim(),
-    secretAccessKey:process.env.R2_SECRET_ACCESS_KEY!.trim(),service:'s3',region:'auto'});
+  const signer=r2Client();
   const options={cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'} as const;
   const validate=(key:string)=>{
     if(!/^photos\/plan-v3\/(?:[a-f0-9-]{36}\/){2}[a-f0-9]{64}\.(?:jpg|png|webp)$/.test(key))

@@ -1,4 +1,4 @@
-import { AwsClient } from 'aws4fetch';
+import { r2Client } from './r2-signing';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Cloudflare R2 — stockage de fichiers (photos, plans, documents).
@@ -58,15 +58,6 @@ export function r2EndpointHost(): string | null {
   } catch {
     return null;
   }
-}
-
-function r2Client(): AwsClient {
-  return new AwsClient({
-    accessKeyId: env('R2_ACCESS_KEY_ID'),
-    secretAccessKey: env('R2_SECRET_ACCESS_KEY'),
-    service: 's3',
-    region: 'auto',
-  });
 }
 
 // Encode chaque segment du chemin sans toucher aux « / » (clé S3).

@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import { afterEach, beforeEach, it, vi } from 'vitest';
 import { createPlanPhotoCopyIO } from '../vercel-app/lib/plan-photo-copy-io-v3';
 const {sign,send}=vi.hoisted(()=>({sign:vi.fn(),send:vi.fn()}));
-vi.mock('aws4fetch',()=>({AwsClient:class { sign=sign; }}));
+vi.mock('../vercel-app/lib/r2-signing',()=>({r2Client:()=>({sign})}));
 const origin='https://fixture.supabase.co',token='fixture-source-only',signal=new AbortController().signal;
 const key='photos/plan-v3/'+('11111111-2222-4333-8444-555555555555/').repeat(2)+'a'.repeat(64)+'.jpg';
 const source={bucket:'photos',key:'old/α b.jpg',etag:'source'};

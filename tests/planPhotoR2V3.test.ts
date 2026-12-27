@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import { afterEach, beforeEach, it, vi } from 'vitest';
 import { getPinnedR2Photo, headR2Object } from '../vercel-app/lib/r2';
 const {sign,head,send}=vi.hoisted(()=>({sign:vi.fn(),head:vi.fn(),send:vi.fn()}));
-vi.mock('aws4fetch',()=>({AwsClient:class { sign=sign;fetch=head; }}));
+vi.mock('../vercel-app/lib/r2-signing',()=>({r2Client:()=>({sign,fetch:head})}));
 
 const key='photos/α b.jpg',url='https://fixtures.r2.cloudflarestorage.com/private/photos/%CE%B1%20b.jpg';
 const modified='Sat, 03 Jan 2026 08:03:00 GMT',signal=new AbortController().signal;
