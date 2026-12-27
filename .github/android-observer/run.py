@@ -31,11 +31,66 @@ def confirm():
             emit(stage='setup_transport_failed')
         time.sleep(8)
     raise dr.Stop('activation_timeout')
-def summary(d,s,other,site):
+# Diagnostics are separate from v3_evidence. Never use these flags to certify a
+# read. Query markers describe failure paths, not necessarily the final result.
+ACCESS_EVENTS=('config','session','queue','legacy','aborted','timeout','invalid','auth',
+               'forbidden','limited','server','other','denied','cache','empty')
+ACCESS_FILTER=('^(BT_QA_ACCESS_('+'|'.join(ACCESS_EVENTS)+')|'
+               'BT_V3_d1(plans|reserves)_[0-9]{1,14}_[0-9]{1,14}_[0-9]{13}_[0-9]{13}_0)$')
+
+def access_flags(raw):
+    flags={'available':True}
+    for line in raw.split(b'\n'):
+        marker=line.removesuffix(b'\r')
+        if not re.fullmatch(ACCESS_FILTER.encode('ascii'),marker):
+            continue
+        if marker.startswith(b'BT_V3_d1'):
+            flags['plans_accepted' if marker.startswith(b'BT_V3_d1plans_') else 'reserves_accepted']=True
+        else:
+            for name in ACCESS_EVENTS:
+                if marker==b'BT_QA_ACCESS_'+name.encode('ascii'):
+                    flags[name]=True
+    return flags
+
+def access_trace(d):
+    unavailable={'available':False}
     try:
-        ui=d.ui()
+        if not (d.adb==['adb','-s','emulator-5554'] and d.fast.serial=='emulator-5554'
+                and dr.PKG=='com.buildtrack.app' and dr.DIRECT_READER
+                and os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('BUILD')=='candidate'
+                and os.environ.get('QA_COLD_BUILD_CHECKED')=='1' and os.environ.get('QA_D1_LOAD')=='1'):
+            return unavailable
+        pid=d.call('shell','pidof','-s',dr.PKG).strip()
+        if not re.fullmatch(rb'[1-9][0-9]{0,8}',pid):
+            return unavailable
+        raw=d.call('logcat','-d','-v','raw','--pid='+pid.decode('ascii'),'-e',ACCESS_FILTER,'-s','ReactNativeJS:I')
+        if d.call('shell','pidof','-s',dr.PKG).strip()!=pid:
+            return unavailable
+        return access_flags(raw)
+    except Exception:
+        return unavailable
+
+def access_screen(d,site):
+    # Reuse the failure summary's first hierarchy. The empty-list layouts
+    # have a top Plans heading with a plain site switcher below it.
+    src=d.fast.dump_hierarchy(compressed=False,pretty=False)
+    ui=dr.UI(src,d.size)
+    top=[n for n in ui.nodes if n.center()[1]<d.size[1]*.27]
+    tab=dr._plans_tab(d,ui)
+    return ui,dict(
+        plans_heading=any(not n.button and n.istext('Plans') for n in top),
+        plain_site_switch=any(n.button and any(v==site or v.startswith((site+', ',site+' '))
+                                              for v in n.labels) for n in top),
+        tab_selected=bool(tab and any(n.get('package')==dr.PKG and n.get('selected')=='true'
+            and n.get('clickable')=='true' and n.get('visible-to-user')!='false'
+            and dr.bounds(n.get('bounds',''))==tab.box for n in dr.ET.fromstring(src).iter('node'))))
+
+def summary(d,s,other,site,*,postlogin=False):
+    try:
+        ui,access=access_screen(d,site) if postlogin else (d.ui(),{})
         names=ui.alltexts
         result=dr.diagnostic(d)
+        result.update(access)
         result.update(
           site_exact=any(site in x for x in names),
           site_button=any('Chantier actif' in x for x in names),
@@ -188,7 +243,10 @@ def main(*,require_full_series=False):
                 emit(stage='observation',row=dr.assess(dict(index=i,against=a.against,phase='access',
                      error=str(e),returned=False,verified_v3=False,**dr.session_diagnostic(e))))
                 return 2
-            emit(stage='access',index=i,error=str(e),view=summary(d,a,b,site))
+            postlogin=str(e).startswith('postlogin_')
+            view=summary(d,a,b,site,postlogin=postlogin)
+            if postlogin: view['query']=access_trace(d)
+            emit(stage='access',index=i,error=str(e),view=view)
             if i==first or not str(e).startswith('postlogin_'): return 2
             misses+=1
             time.sleep(20)
