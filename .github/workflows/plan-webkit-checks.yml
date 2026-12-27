@@ -29,7 +29,7 @@ jobs:
           git config remote.origin.partialclonefilter blob:none
           git fetch -q --no-tags --depth=1 --filter=blob:none origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD -- ios10/{build.mjs,loopback.py,main.swift,rasters.json,run-macos.sh,scenario.js,sources.json}
-          git fetch -q --no-tags --depth=1 --filter=blob:none origin b2d7cd05d3c1a493a434430d215ab226158f7abf
+          git fetch -q --no-tags --depth=1 --filter=blob:none origin 01e4679056b39316138de5d2d9590a709f40528a
           python3 - <<'PY'
           import json,re,subprocess
           with open('ios10/sources.json') as f:
@@ -58,6 +58,6 @@ jobs:
           trap 'rm -rf -- "$BT_OUTPUT"' EXIT
           export BT_PROBE=1
           node ios10/build.mjs "$GITHUB_WORKSPACE"
-          export BT_RELAY=https://bt-wk-1e263e5d1c61.atelier-612d2388fe.workers.dev
+          export BT_RELAY=https://bt-wk-82518390549b.atelier-612d2388fe.workers.dev
           python3 -I ios10/loopback.py
 
