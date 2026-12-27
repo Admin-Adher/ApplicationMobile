@@ -207,7 +207,7 @@ test('authorization revocation, expired proof and asset failure never expose par
 
 test('the locked capacity callback checks total rows, per-plan pins, cold bytes and page fragmentation',async t=>{
   const {opts,sql}=await setup(t);
-  const writer=createPlanCoordinator({db:opts.db,source:{legacyWritersFenced:async()=>true,
+  const writer=createPlanCoordinator({db:opts.db,source:{d1Baseline:opts.pilot.baseline,legacyWritersFenced:async()=>true,
     describeSite:async()=>{throw Error('unused');}}});
   const row={id:'a',organization_id:org,chantier_id:site,plan_id:plan,created_at:at};
   const rows=(n,width=0)=>Array.from({length:n},(_,i)=>({...row,id:'x'+i,body:'a'.repeat(width)}));

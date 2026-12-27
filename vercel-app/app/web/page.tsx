@@ -10312,6 +10312,7 @@ function WebPdfPlan({
   onPreviewReady: reportPreview,
   onRetryMedia,
   onManualMediaRetry,
+  allowExternalOpen = true,
   pins: allPins,
   focusedReserveId,
   canCreate: allowCreate,
@@ -10340,6 +10341,7 @@ function WebPdfPlan({
   onPreviewReady?: (preview: PlanPreviewRecord) => void;
   onRetryMedia?: () => void;
   onManualMediaRetry?: () => void;
+  allowExternalOpen?: boolean;
   pins: PlanPin[];
   focusedReserveId?: string | null;
   canCreate?: boolean;
@@ -10700,7 +10702,7 @@ function WebPdfPlan({
         }).catch(() => undefined);
       } catch (pdfError: any) {
         if (cancelled) return;
-        console.warn('[web-pdf] plan loading failed', {
+        if (allowExternalOpen) console.warn('[web-pdf] plan loading failed', {
           name: pdfError?.name,
           message: pdfError?.message,
         });
@@ -11226,6 +11228,9 @@ function WebPdfPlan({
     } catch { return; } // A protected canvas must not block the normal reader.
   }
 
+  // The scoped PDF is usable only inside this mounted reader. Opening
+  // a separate tab would detach it from expiry and account changes.
+  const externalUri = allowExternalOpen ? uri : '';
   const pdfShell = (
     <div
       className={`${styles.webPdfShell} ${isFullscreen ? styles.webPdfShellFullscreen : ''}`}
@@ -11312,13 +11317,13 @@ function WebPdfPlan({
               {t('plans.drawing')}
             </button>
           )}
-          {uri ? (
-            <a className={styles.webPdfToolbarDesktopAction} href={uri} target="_blank" rel="noreferrer">
+          {externalUri ? (
+            <a className={styles.webPdfToolbarDesktopAction} href={externalUri} target="_blank" rel="noreferrer">
               {t('plans.openPdf')} <span className={styles.srOnly}>({t('plans.newTab')})</span>
             </a>
           ) : null}
         </div>
-        {(uri || canAnnotate || (canMovePins && focusedPin)) && (
+        {(externalUri || canAnnotate || (canMovePins && focusedPin)) && (
           <div ref={actionMenuRef} className={styles.webPdfActionMenu}>
             <button
               ref={actionMenuButtonRef}
@@ -11363,8 +11368,8 @@ function WebPdfPlan({
                     {t('plans.drawing')}
                   </button>
                 )}
-                {uri ? (
-                  <a className={styles.webPdfActionMenuCompactOnly} href={uri} target="_blank" rel="noreferrer" onClick={() => setActionMenuOpen(false)}>
+                {externalUri ? (
+                  <a className={styles.webPdfActionMenuCompactOnly} href={externalUri} target="_blank" rel="noreferrer" onClick={() => setActionMenuOpen(false)}>
                     {t('plans.openPdf')} <span className={styles.srOnly}>({t('plans.newTab')})</span>
                   </a>
                 ) : null}
@@ -12724,6 +12729,7 @@ function PlansView({
                     onPreviewReady={pilotPdf ? undefined : cacheSelectedPlanPreview}
                     onRetryMedia={pilotPdf ? undefined : retrySelectedMedia}
                     onManualMediaRetry={pilotPdf ? retrySelectedMedia : undefined}
+                    allowExternalOpen={!pilotPdf}
                     pins={planPins}
                     focusedReserveId={focusedPlanReserveId}
                     canCreate={planCanCreate}

@@ -169,6 +169,6 @@ export function createD1Source({db,pilot,directory,sessionsForSite,readPreparedV
           site_plans:manifest(actor,org,'site_plans',sheet.plans)};
       }};
   }
-  return Object.freeze({fence,principal,describeSite,exportSite,authenticate,
+  return Object.freeze({d1Baseline:baseline,fence,principal,describeSite,exportSite,authenticate,
     async legacyWritersFenced(claim){return live(await fence(claim));}});
 }

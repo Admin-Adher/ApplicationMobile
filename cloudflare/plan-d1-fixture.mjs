@@ -47,7 +47,7 @@ async function fixture(t,beforeImport) {
   insert("INSERT INTO bt_sync_pages VALUES(?,?,'reserves',0,'[]',1,0)",baseline,actor);
   insert("INSERT INTO bt_sync_pages VALUES(?,?,'site_plans',0,?,1,1)",baseline,actor,json([[plan,'123/1/(1,1)',sheet]]));
   insert("UPDATE bt_generations SET valid_until=?,state='active'",exp*1000);
-  for(const name of ['coordinator','journal','d1-sheet'])install(name);
+  for(const name of ['coordinator','journal','d1-sheet','d1-lock'])install(name);
   const db={
     withSession(mode){assert.equal(mode,'first-primary');return db;},
     prepare(text){return {bind(...params){return {

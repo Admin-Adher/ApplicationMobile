@@ -32,6 +32,9 @@ export function createPlanPostgresSource({pool,authority,loader}) {
   // Contents alone cannot prove membership, client policy or media exclusion.
   // Never synthesize a positive result for a missing external interlock.
   return Object.freeze({
+    // Account administration can republish from the D1 loader. A legacy
+    // SQL inventory never carries the enrolled generation identifier.
+    d1Baseline:loader?.d1Baseline,
     async legacyWritersFenced(claim) {
       return !!pool && await gated(pool,claim) &&
         await authority?.accessAndMediaFenced?.(claim)===true;

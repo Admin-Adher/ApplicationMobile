@@ -236,7 +236,14 @@ an unfenced background task or a membership writer outside the perimeter.
 ### Data and identity
 
 1. Use a new private D1 binding with the projection, sync and coordinator
-   schemas. Apply `plan-journal-v3.sql` and `plan-d1-sheet-v3.sql` there.
+   schemas. Apply `plan-journal-v3.sql`, `plan-d1-sheet-v3.sql` and then
+   `plan-d1-lock-v3.sql` once before the first journal import. The first
+   import claim permanently binds this site to its verified D1 generation.
+   The database rejects old publishers and mutators before they can take
+   a claim or invalidate a reader. Preserve the seed receipt even if an
+   import is interrupted. Use a fresh binding after reconciliation for any
+   new baseline or switch back to PostgreSQL. Remove old publishers and
+   their bindings separately. This check does not revoke direct SQL reads.
    The reader, both journals, command handler and coordinator must all
    use the same binding.
 2. Freeze the entire site, including storage, reviews, schema, membership

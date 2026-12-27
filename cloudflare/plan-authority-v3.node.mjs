@@ -143,7 +143,7 @@ function setup(t) {
   const verifyExternalFence=async proof=>({...proof,mediaWritersFenced:true,legacyRoutesFenced:true,ddlFenced:true,
     validUntil:Date.now()+60000,...hooks.drift});
   const options={db,pool,auth,pilot:{enabled:true,...scope,issuer},verifyExternalFence,loader};
-  return {events,hooks,read,options,authority:createPlanAuthority(options),writer:createAuthorizedPlanWriter(options)};
+  return {sql,events,hooks,read,options,authority:createPlanAuthority(options),writer:createAuthorizedPlanWriter(options)};
 }
 
 test('disabled scope, unsigned session hints, inactive sessions and drift fail before authorization',async t=>{
@@ -346,4 +346,24 @@ test('a downgrade to roles without the full reader removes the grant, including 
     assert.equal(await x.read(userId),null);
     assert.equal(!!(await x.read(actor)),!stale);
   }
+});
+
+test('account revocation retains the enrolled generation when it republishes',async t=>{
+  const {sql,writer,options,read}=setup(t);
+  const {gen}=await writer.publishSite(org,scope.site);
+  for(const name of ['journal','d1-sheet','d1-lock'])
+    sql.exec(readFileSync(new URL('./plan-'+name+'-v3.sql',import.meta.url),'utf8'));
+  sql.prepare(`insert into bt_plan_writers(nonce,org,site,operation,d1_baseline,d1_seed)
+    values(?,?,?,'mutate',?,1)`).run('1'.repeat(32),org,scope.site,gen);
+  sql.exec("update bt_plan_writers set status='released' where d1_seed=1");
+  const owner=createAuthorizedPlanWriter({...options,loader:{...options.loader,d1Baseline:gen}});
+  await owner.publishSite(org,scope.site);
+  assert.ok(await read(userId));
+  const result=await owner.revokeMembership(session(),request);
+  assert.equal(result.result.status,'revoked');
+  assert.equal(result.refresh,'published');
+  assert.equal(await read(userId),null);
+  assert.ok(await read(actor));
+  await assert.rejects(writer.publishSite(org,scope.site),/writer source/);
+  assert.ok(await read(actor));
 });

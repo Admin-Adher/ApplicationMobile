@@ -1,3 +1,4 @@
+import {createPlanPostgresWriter} from './plan-postgres-v3.mjs';
 import {importD1Journals} from './plan-d1-writer-v3.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -179,4 +180,47 @@ test('the operator must verify the exact SQL lock before either journal changes'
     assert.equal(sql.prepare('select count(*) n from bt_plan_writers').get().n,0);
     assert.ok(await open());
   });
+});
+
+test('the first D1 claim requires the exact live baseline and excludes another pending writer',async t=>{
+  await fixture(t,async ({opts,inventory,sql,open})=>{
+    const seed=sql.prepare(`INSERT INTO bt_plan_writers(nonce,org,site,operation,d1_baseline,d1_seed)
+      VALUES (?,?,?,'mutate',?,1)`);
+    const id=randomUUID().replaceAll('-','');
+    assert.throws(()=>seed.run(id,org,site,randomUUID()),/writer source/);
+    const fresh=createPlanService(opts);
+    await assert.rejects(fresh.rebuild(),/writer source/);
+    // Reproduce an old claim acquired while the operator checks inventory.
+    sql.prepare("INSERT INTO bt_plan_writers(nonce,org,site,operation) VALUES(?,?,?,'publish')").run(id,org,site);
+    await assert.rejects(importD1Journals(opts,inventory),/BUSY/);
+    assert.ok(await open());
+    assert.equal(sql.prepare('SELECT count(*) n FROM bt_plan_writers WHERE d1_seed=1').get().n,0);
+    sql.prepare("UPDATE bt_plan_writers SET status='released' WHERE nonce=?").run(id);
+  });
+});
+
+test('a late PostgreSQL publisher cannot claim or quarantine a D1-owned project',async t=>{
+  const {opts,sql,open,cmd,list}=await fixture(t);
+  await cmd.createReserve(req,create);
+  const original=await open(),rows=list('reserves');
+  assert.equal(original.visible.pins.length,1);
+  const count=sql.prepare('SELECT count(*) n FROM bt_plan_writers WHERE org=? AND site=?');
+  const before=count.get(org,site).n;
+  // This is the actual SQL publisher, with no D1 owner marker.
+  const fail=()=>assert.fail('Publisher reached the obsolete source');
+  const old=createPlanPostgresWriter({db:opts.db,pool:{query:fail},authority:{accessAndMediaFenced:fail},
+    loader:{describeSite:fail,exportSite:fail,authenticate:fail}});
+  await assert.rejects(old.publishSite(org,site),/writer source/);
+  const id=randomUUID().replaceAll('-','');
+  const legacy=sql.prepare('INSERT INTO bt_plan_writers(nonce,org,site,operation) VALUES(?,?,?,?)');
+  for(const kind of ['publish','mutate'])assert.throws(()=>legacy.run(id,org,site,kind),/writer source/);
+  const replace=sql.prepare(`INSERT OR REPLACE INTO bt_plan_writers(nonce,org,site,operation,d1_baseline,d1_seed)
+    VALUES(?,?,?,'mutate',?,?)`);
+  assert.throws(()=>replace.run(id,org,site,randomUUID(),0),/writer source/);
+  assert.throws(()=>replace.run(id,org,site,opts.pilot.baseline,1),/writer source/);
+  assert.throws(()=>sql.exec('UPDATE bt_plan_writers SET d1_seed=0 WHERE d1_seed=1'));
+  assert.equal(count.get(org,site).n,before);
+  assert.deepEqual(await open(),original);
+  assert.deepEqual(list('reserves'),rows);
+  assert.equal(legacy.run(id,org,'other','publish').changes,1);
 });

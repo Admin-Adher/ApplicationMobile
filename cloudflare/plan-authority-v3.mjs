@@ -244,6 +244,7 @@ export function createAuthorizedPlanWriter({db,pool,auth,pilot,verifyExternalFen
       (changed && !readerRoles.includes(change.role));
     try {
       const strictLoader={
+        d1Baseline:loader.d1Baseline,
         describeSite:claim=>loader.describeSite(claim),
         async authenticate(lease,id) {
           const reader=await loader.authenticate(lease,id);

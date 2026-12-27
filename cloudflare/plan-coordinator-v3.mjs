@@ -10,6 +10,13 @@ const acquire = `
   SELECT ?,?,?,? WHERE NOT EXISTS (
     SELECT 1 FROM bt_plan_writers WHERE org=? AND site=? AND status!='released'
   )`;
+// This form is available only on the isolated writer binding. A database
+// without the D1 owner migration must fail before either journal changes.
+const acquireD1 = `
+  INSERT INTO bt_plan_writers(nonce,org,site,operation,d1_baseline,d1_seed)
+  SELECT ?,?,?,?,?,? WHERE NOT EXISTS (
+    SELECT 1 FROM bt_plan_writers WHERE org=? AND site=? AND status!='released'
+  )`;
 const owned = `
   SELECT 1 AS held FROM bt_plan_writers w
   WHERE nonce=? AND org=? AND site=? AND operation=? AND status='held'
@@ -25,7 +32,10 @@ function check(ok,reason) {
   if (!ok) throw Error(reason);
 }
 
-export function createPlanCoordinator({db, source}) {
+export function createPlanCoordinator({db, source, seedD1=false}) {
+  const baseline=source?.d1Baseline;
+  if(seedD1 || baseline!==undefined)
+    check(typeof baseline==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(baseline),'BASELINE');
   const leases = new WeakMap();
   const key = c => [c.nonce,c.org,c.site,c.operation];
   async function confirmed(claim) {
@@ -52,7 +62,9 @@ export function createPlanCoordinator({db, source}) {
     const claim = Object.freeze({org,site,operation,nonce:randomBytes(16).toString('hex')});
     // A lost acquisition response must not start any external call. Claims
     // left held by a lost response or process crash require reconciliation.
-    const result = await db.prepare(acquire).bind(...key(claim),org,site).run();
+    const result = baseline===undefined
+      ? await db.prepare(acquire).bind(...key(claim),org,site).run()
+      : await db.prepare(acquireD1).bind(...key(claim),baseline,Number(seedD1),org,site).run();
     // At most one claim matches. Some adapters include trigger changes.
     check(result.success && Number.isSafeInteger(result.meta.changes) && result.meta.changes>=0,'CLAIM_UNCERTAIN');
     check(result.meta.changes>0,'BUSY');

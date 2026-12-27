@@ -227,3 +227,13 @@ it('routes the actual selection and retry to a single resolver, including dorman
   outside.screen.retrySelectedMedia();
   assert.equal(outside.legacyRetry.mock.calls.length,1);assert.equal(outside.requested.mock.calls.length,0);
 });
+
+it('keeps the restricted PDF out of both desktop and compact external-open actions',()=>{
+  const shell=page.slice(page.indexOf('function WebPdfPlan('),page.indexOf('  return pdfShell;'));
+  assert.match(page,/allowExternalOpen=\{!pilotPdf\}/);
+  assert.match(shell,/allowExternalOpen = true/);
+  assert.match(shell,/const externalUri = allowExternalOpen \? uri : ''/);
+  assert.equal(shell.match(/href=\{externalUri\}/g)?.length,2);
+  assert.doesNotMatch(shell,/href=\{uri\}/);
+  assert.match(shell,/externalUri \|\| canAnnotate \|\| \(canMovePins && focusedPin\)/);
+});

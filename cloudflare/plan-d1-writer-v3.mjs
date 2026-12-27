@@ -131,7 +131,6 @@ export async function importD1Journals(options,inventory) {
   const plans=new Set(data.sheets.plans.map(row=>row.id));
   check(plans.size===data.reserves.plans.length&&data.reserves.plans.every(row=>plans.has(row.id)),'INVENTORY');
   await verifyImport(db,pilot,data);
-  const coordinator=createPlanCoordinator({db,source});
   // Only the offline operator has this connection. Hold the source's
   // shared cutover lock across both imports, never a request-time read.
   // This transaction cannot undo D1 commits. A partial seed must remain
@@ -148,6 +147,7 @@ export async function importD1Journals(options,inventory) {
       [scope.org,scope.site,pilot.baseline]);
     check(rows?.length===1 && rows[0]?.locked===true,'CUTOVER');
     for(const [seed,records] of [[seedReserveD1,data.reserves],[seedSheetsD1,data.sheets]]) {
+      const coordinator=createPlanCoordinator({db,source,seedD1:seed===seedReserveD1});
       await coordinator.mutateSite(scope,async c=>seed(db,{...c,validUntil:await source.fence(c)},records));
     }
     check((await conn.query('COMMIT'))?.command==='COMMIT','COMMIT_UNKNOWN');
