@@ -19,6 +19,9 @@ module.exports = { storageScope };
 // an operator requests a one-use preview. Do not output values or hashes.
 function planChecks(env) {
   if (env.VERCEL_ENV !== 'preview' || !env.BUILDTRACK_PLAN_D1_ACCOUNT_ID) return null;
+  // Only an active list pilot requires the full pair. An unrelated or
+  // deliberately parked preview should continue to build normally.
+  if (env.PLAN_SYNC_V3_MODE === 'off' && env.PLAN_READER_V3_MODE === 'off') return null;
   const worker = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/;
   const valid = value => /^[a-f0-9]{64}$/.test(value);
   const site = env.PLAN_READER_V3_SITE;

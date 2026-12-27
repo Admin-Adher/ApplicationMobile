@@ -31,3 +31,16 @@ test('private reader preflight requires two distinct configured readers and reve
   }
   assert.equal(planChecks({...scope,BUILDTRACK_PLAN_SYNC_SECRET:scope.BUILDTRACK_PLAN_READER_SECRET}).separated,false);
 });
+
+test('never start a list pilot with a shadow or parked reader', async () => {
+  const {planChecks} = await import('../vercel-app/scripts/check-plan-storage.cjs');
+  const scope={VERCEL_ENV:'preview',BUILDTRACK_PLAN_D1_ACCOUNT_ID:'a'.repeat(32),
+    PLAN_READER_V3_MODE:'off',PLAN_SYNC_V3_MODE:'off'};
+  assert.equal(planChecks(scope),null);
+  for (const mode of ['shadow','off','active ','']) {
+    const flags=planChecks({...scope,PLAN_READER_V3_MODE:mode,PLAN_SYNC_V3_MODE:'active'});
+    assert.equal(flags.readerMode,false);
+    assert.equal(flags.syncMode,true);
+  }
+  assert.equal(planChecks({...scope,PLAN_READER_V3_MODE:'active'}).syncMode,false);
+});
