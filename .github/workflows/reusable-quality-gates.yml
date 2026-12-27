@@ -55,6 +55,9 @@ jobs:
       - name: Run application and tenant-isolation contracts
         run: npm test
 
+      - name: Check Cloudflare plan reader, publication and legacy writers
+        run: node --test cloudflare/plan-*-v3.node.mjs
+
       - name: Verify shared PDF progress editor assets
         run: node scripts/build-plan-progress.cjs --check
 
@@ -223,3 +226,9 @@ jobs:
         run: |
           createdb inspection_tests
           psql -X -v ON_ERROR_STOP=1 -d inspection_tests -f supabase/tests/video_inspections.sql
+
+      - name: Check legacy writers and races at the Cloudflare cutover
+        run: |
+          createdb bt_v3_test
+          psql -X -v ON_ERROR_STOP=1 -d bt_v3_test -f supabase/tests/plan_v3_fence.sql
+          PGDATABASE=bt_v3_test bash supabase/tests/plan_v3_concurrency.sh

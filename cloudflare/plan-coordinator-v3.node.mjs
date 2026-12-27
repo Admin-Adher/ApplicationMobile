@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { createPlanCoordinator } from './plan-coordinator-v3.mjs';
+import { createPlanPostgresWriter } from './plan-postgres-v3.mjs';
 import { createPlanPublisher } from './plan-publisher-v3.mjs';
 import { readProjection } from './plan-projection-v3.mjs';
 
@@ -99,7 +100,7 @@ function setup(t, prior=false) {
   const other=createPlanCoordinator({db,source});
   const publish=()=>createPlanPublisher({db,writer,loader}).publishSite(org,site);
   const read=()=>readProjection(db,{org,site,actor,plan,compare:false});
-  return {run,stage,states,status,claims,db,source,hooks,writer,other,publish,read};
+  return {run,stage,states,status,claims,db,source,loader,hooks,writer,other,publish,read};
 }
 
 test('the real publisher can publish, revoke on mutation and rebuild under fresh claims',async t=>{
@@ -300,4 +301,116 @@ test('D1 includes trigger writes in the change count for staging, invalidation a
   assert.equal(x.claims().at(-1).status,'uncertain');
   assert.equal(await x.read(),null);
   await assert.rejects(x.publish(),/BUSY/);
+});
+
+function transitionFixture(t) {
+  const x=setup(t);
+  const edit={org,site,reserve:'pin',operation:'op',baseVersion:1,patch:{title:'new'}};
+  const options={};
+  let nonce;
+  const events=[];
+  const gate=()=>({rows:options.absent?[]:[{locked:true}]});
+  const conn={
+    async query(q,params){
+      events.push(q);
+      assert.equal(await x.read(),null,'previous version must be invalidated before any write');
+      if(q.startsWith('select private.plan_v3_admit')) {
+        nonce=x.claims().at(-1).nonce;
+        assert.deepEqual(params,[org,site,'pin',nonce]);
+        return {rows:options.other?[]:[{nonce}]};
+      }
+      if(q.startsWith('select set_config')) assert.equal(params[0],actor);
+      if(q.startsWith('select public.apply_reserve_patch')) {
+        assert.ok(nonce);
+        assert.equal(events.at(-3),'SET LOCAL ROLE authenticated');
+        const digest=createHash('sha256').update('{"base_version":1,"fn":"apply_reserve_patch","patch":{"title":"new"},"reserve_id":"pin"}').digest('hex');
+        assert.deepEqual(params,['op',digest,'pin',1,'{"title":"new"}',actor]);
+        if(options.raise) throw Error('SQL');
+        return {rows:[{result:{status:options.conflict?'version_conflict':'ok',reserve_id:'pin'}}]};
+      }
+      if(q==='COMMIT') {
+        if(options.lost) throw Error('CONNECTION');
+        return {command:'COMMIT'};
+      }
+    },
+    release(destroy){ events.push(destroy?'discard':'release'); },
+  };
+  const pool={query:gate,connect:async()=>conn};
+  const authority={
+    authorizeEdit:async(session,change)=>{
+      assert.equal(session,'verified');
+      assert.ok(Object.isFrozen(change.patch));
+      return {actor,org,site,reserve:'pin',allowed:!options.denied};
+    },
+    accessAndMediaFenced:async()=>!options.incomplete,
+  };
+  const loader={...x.loader,describeSite:x.source.describeSite};
+  const pg=createPlanPostgresWriter({db:x.db,pool,authority,loader});
+  return {...x,options,edit,events,write:(data=edit)=>pg.editReserve('verified',data)};
+}
+
+test('the legacy bridge reopens only a newly published version after the database commit',async t=>{
+  const x=transitionFixture(t);
+  const first=await x.publish();
+  const result=await x.write();
+  assert.equal(result.refresh,'published');
+  assert.equal(result.result.status,'ok');
+  assert.notEqual(result.generation,first.gen);
+  assert.deepEqual(x.events.slice(-2),['COMMIT','release']);
+  assert.deepEqual(x.states(),['blocked','active']);
+  assert.equal((await x.read()).visible.actor,actor);
+});
+
+test('unauthorized edits or a requested plan transfer never invalidate the current version',async t=>{
+  const x=transitionFixture(t);
+  await x.publish();
+  x.options.denied=true;
+  await assert.rejects(x.write(),/FORBIDDEN/);
+  await assert.rejects(x.write({...x.edit,patch:{plan_id:'other'}}),/EDIT/);
+  assert.deepEqual(x.events,[]);
+  assert.deepEqual(x.states(),['active']);
+});
+
+for(const mode of ['absent','incomplete','other','raise','lost']) {
+  test('the SQL writer stays closed on '+mode,async t=>{
+    const x=transitionFixture(t);
+    await x.publish();
+    x.options[mode]=true;
+    await assert.rejects(x.write());
+    assert.equal(await x.read(),null);
+    assert.equal(x.claims().at(-1).status,'uncertain');
+    if(mode==='absent' || mode==='incomplete') assert.deepEqual(x.events,[]);
+    else assert.deepEqual(x.events.slice(-2),['ROLLBACK','discard']);
+  });
+}
+
+test('a failed refresh reports the committed change without inviting a replay',async t=>{
+  const x=transitionFixture(t);
+  await x.publish();
+  x.hooks.onExport=()=>{throw Error('offline');};
+  const response=await x.write();
+  assert.equal(response.result.status,'ok');
+  assert.equal(response.refresh,'pending');
+  assert.equal(x.events.filter(q=>q==='COMMIT').length,1);
+  assert.equal(await x.read(),null);
+});
+
+test('a version conflict preserves the original application outcome',async t=>{
+  const x=transitionFixture(t);
+  x.options.conflict=true;
+  const result=await x.write();
+  assert.equal(result.result.status,'version_conflict');
+  assert.equal(result.refresh,'published');
+});
+
+test('malformed text, coordinates and caller digests fail before any D1 change',async t=>{
+  const x=transitionFixture(t);
+  await x.publish();
+  for(const patch of [{title:'a\0b'},{title:'\ud800'},{plan_y:-1},{plan_x:Infinity},{plan_x:0.00000001},
+      {plan_y:'25'},{description:'x'.repeat(65537)},{title:{}},{}]) {
+    await assert.rejects(x.write({...x.edit,patch}),/EDIT/);
+  }
+  await assert.rejects(x.write({...x.edit,requestHash:'invented'}),/DIGEST/);
+  assert.deepEqual(x.states(),['active']);
+  assert.deepEqual(x.events,[]);
 });

@@ -18,7 +18,7 @@ permissions:
   contents: read
 concurrency:
   group: plan-v3-apk-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   android:
     if: github.event.pull_request.head.repo.full_name == github.repository
@@ -90,7 +90,7 @@ jobs:
           node scripts/plan-v3-apk/server.mjs > "$RUNNER_TEMP/gateway.log" 2>&1 &
           gateway=$!
           trap 'kill "$gateway" || true; cat "$RUNNER_TEMP/gateway.log"; adb emu kill || true' EXIT
-          for i in {1..30}; do
+          for _ in {1..30}; do
             if grep -q 'Gateway ready' "$RUNNER_TEMP/gateway.log"; then break; fi
             sleep 1
           done

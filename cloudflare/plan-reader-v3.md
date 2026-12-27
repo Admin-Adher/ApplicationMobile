@@ -85,3 +85,53 @@ Block preexisting uncoordinated staging generations before a new export.
 
 With Node 24, run `node --test cloudflare/plan-*-v3.node.mjs`.
 The fixtures are synthetic. Run the server and app checks with `npm test`.
+
+## Legacy reservation cutover
+
+The migration ending in `_plan_v3_fence.sql` installs a **disabled** gate
+for one pilot site. The durable singleton is touched even in legacy mode.
+Activation waits for uncommitted changes. A transaction starting earlier
+must either observe the updated scope or abort. An AFTER row guard checks
+both ownerships, the plan and the final row, including RPC and trigger
+updates. TRUNCATE is refused on guarded relations while the pilot is on.
+
+Only a dedicated internal writer may receive schema usage and EXECUTE on
+`private.plan_v3_locked(uuid,text)` and
+`private.plan_v3_admit(uuid,text,text,text)`. It must be able to assume
+`authenticated` within a transaction. No direct registry or receipt table
+access is needed. A private primary pool must not serve client queries.
+An inaccessible gate, missing trigger, disabled guard or uncertain commit
+must stop the operation. Preserve receipt and claim tombstones.
+
+`createPlanPostgresWriter({db,pool,authority,loader})` connects these checks
+to the D1 coordinator. `authority.authorizeEdit(session,edit)` must verify
+current identity, scope, edit permission and reserve before returning
+`{allowed:true,actor,org,site,reserve}`. The server recomputes the outbox
+digest. Only the listed same-site patch fields use this adapter. The
+database RPC still enforces the actor's ordinary rights and version.
+The D1 invalidation commits before a receipt is issued. A durable mutation
+followed by a failed refresh reports `refresh: 'pending'`. Rebuild without
+resending that edit. A lost commit acknowledgement requires reconciliation.
+
+**Before activation** move every other write route behind the coordinator,
+including status, creation, deletion and the preparation cron. Establish
+independent durable exclusion for access, client policy, platform roles,
+tenant media links/objects and R2 changes. These are intentionally outside
+the database content trigger. Only then can `authority.accessAndMediaFenced`
+confirm those exclusions. It must remain true even between calls. Do not
+substitute a configuration switch. Use the full actor-specific loader,
+including `describeSite`, and verify revocation. No online role is granted by
+this migration. Do not turn on the reader just because the gate is installed.
+
+With publishers stopped and drained and D1 fully blocked, the operator
+can set the singleton's org and site together, confirm the eight pairs of
+guards, and start a fresh verified publication. Never clear or move the
+scope while a publisher, staging row or active generation exists. Rollback
+requires stopping and draining every writer, blocking and checking D1,
+reconciling all receipts, then restoring legacy writes in a separate commit.
+
+The PostgreSQL CI job runs `plan_v3_fence.sql` and
+`plan_v3_concurrency.sh` on a disposable database. The isolated APK job
+uses two synthetic drawings over loopback, the real signed Worker path
+with SQLite, binary decoder and comparison, plus an access removal.
+It does not replace the full cold test under real synchronization.
