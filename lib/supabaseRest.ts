@@ -170,12 +170,19 @@ let lastSessionFailureAt = 0;
 let authenticatedSessionPromise: Promise<SupabaseAuthenticatedSession | null> | null = null;
 let forcedAuthenticatedSessionPromise: Promise<SupabaseAuthenticatedSession | null> | null = null;
 let tokenGeneration = 0;
+// This empty slot belongs only to reads already in flight. Once replaced,
+// the auth event's identity is retained only by those readers until settlement.
+let nextAuthEvent: { session?: SupabaseAuthenticatedSession | null } = {};
 
 function cacheBearer(value: CachedBearer, expectedGeneration: number): void {
   if (expectedGeneration === tokenGeneration) memoryToken = value;
 }
 
-export function clearSupabaseRestTokenCache(): void {
+export function clearSupabaseRestTokenCache(event?: unknown, session?: unknown): void {
+  if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') {
+    nextAuthEvent.session = authenticatedSessionFrom(session);
+  }
+  nextAuthEvent = {};
   tokenGeneration += 1;
   memoryToken = null;
   authenticatedSessionPromise = null;
@@ -264,6 +271,7 @@ function authenticatedSessionFrom(value: any): SupabaseAuthenticatedSession | nu
     !accessToken ||
     accessToken === SUPABASE_KEY ||
     typeof expiresAt !== 'number' ||
+    !Number.isFinite(expiresAt) ||
     typeof userId !== 'string' ||
     !userId
   ) {
@@ -302,6 +310,7 @@ async function loadSupabaseAuthenticatedSession(
         return storedSession;
       }
 
+      if (expectedGeneration !== tokenGeneration) return null;
       if (nowMs - lastRefreshFailureAt > TOKEN_FAILURE_COOLDOWN_MS) {
         const refreshed = await forceRefreshSession();
         if (refreshed) {
@@ -309,7 +318,7 @@ async function loadSupabaseAuthenticatedSession(
           const refreshedStored = authenticatedSessionFrom(await getSessionFromStorage());
           if (refreshedStored?.accessToken === refreshed) return refreshedStored;
         }
-        lastRefreshFailureAt = Date.now();
+        if (expectedGeneration === tokenGeneration) lastRefreshFailureAt = Date.now();
       }
     }
   } catch {}
@@ -317,6 +326,7 @@ async function loadSupabaseAuthenticatedSession(
   // A 401 from a private endpoint is stronger evidence than the local expiry
   // timestamp. Refresh once even when the persisted access token still looks
   // fresh, then reject the old token if the refresh did not replace it.
+  if (expectedGeneration !== tokenGeneration) return null;
   if (forceRefresh && cached?.refresh_token) {
     const staleAccessToken = cached.access_token;
     const refreshed = await forceRefreshSession().catch(() => null);
@@ -329,11 +339,12 @@ async function loadSupabaseAuthenticatedSession(
       ) {
         return refreshedStored;
       }
-    } else {
+    } else if (expectedGeneration === tokenGeneration) {
       lastRefreshFailureAt = Date.now();
     }
   }
 
+  if (expectedGeneration !== tokenGeneration) return null;
   if (forceRefresh || nowMs - lastSessionFailureAt > TOKEN_FAILURE_COOLDOWN_MS) {
     try {
       const { data } = await withTimeout(
@@ -351,7 +362,7 @@ async function loadSupabaseAuthenticatedSession(
         return sdkSession;
       }
     } catch {
-      lastSessionFailureAt = Date.now();
+      if (expectedGeneration === tokenGeneration) lastSessionFailureAt = Date.now();
     }
   }
 
@@ -374,9 +385,20 @@ export function getSupabaseAuthenticatedSession(options?: {
   if (current) return current;
 
   const generation = tokenGeneration;
+  const event = nextAuthEvent;
   let work!: Promise<SupabaseAuthenticatedSession | null>;
   work = loadSupabaseAuthenticatedSession(forceRefresh, generation)
-    .then(session => (generation === tokenGeneration ? session : null))
+    .then(session => {
+      if (generation === tokenGeneration) return session;
+      // The SDK may announce the exact session that its pending read
+      // is about to return. No token substitution, cache replay or retry.
+      // A logout, login, owner change or second event always supersedes it.
+      const announced = event.session;
+      return generation + 1 === tokenGeneration && session && announced &&
+        announced.accessToken === session.accessToken && announced.userId === session.userId &&
+        announced.expiresAt === session.expiresAt && session.expiresAt - 10 > Math.floor(Date.now() / 1000)
+        ? session : null;
+    })
     .finally(() => {
       if (forceRefresh) {
         if (forcedAuthenticatedSessionPromise === work) forcedAuthenticatedSessionPromise = null;
@@ -411,17 +433,19 @@ export async function getSupabaseRestAccessToken(): Promise<string> {
         return cached.access_token;
       }
 
+      if (generation !== tokenGeneration) return '';
       if (nowMs - lastRefreshFailureAt > TOKEN_FAILURE_COOLDOWN_MS) {
         const refreshed = await forceRefreshSession();
         if (refreshed) {
           await rememberRefreshedToken(refreshed, generation);
           return refreshed;
         }
-        lastRefreshFailureAt = Date.now();
+        if (generation === tokenGeneration) lastRefreshFailureAt = Date.now();
       }
     }
   } catch {}
 
+  if (generation !== tokenGeneration) return '';
   if (nowMs - lastSessionFailureAt > TOKEN_FAILURE_COOLDOWN_MS) {
     try {
       const { data } = await withTimeout(
@@ -442,7 +466,7 @@ export async function getSupabaseRestAccessToken(): Promise<string> {
         return token;
       }
     } catch {
-      lastSessionFailureAt = Date.now();
+      if (generation === tokenGeneration) lastSessionFailureAt = Date.now();
     }
   }
 
@@ -485,7 +509,16 @@ async function restRequest<T = any>(
     };
   }
 
+  const requestGeneration = tokenGeneration;
+  const event = nextAuthEvent;
   const token = await getSupabaseRestAccessToken();
+  if (requestGeneration !== tokenGeneration &&
+      !(requestGeneration + 1 === tokenGeneration && event.session?.accessToken === token)) {
+    return {
+      data: null, error: { code: 'REST_ABORTED', message: 'Session modifiée avant envoi' },
+      meta: { ...NO_RESPONSE_META },
+    };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const unlink = linkAbortSignal(controller, options?.signal);
@@ -509,15 +542,16 @@ async function restRequest<T = any>(
     // switch, server-side revocation). Invalidate it immediately and perform at
     // most one bounded refresh/retry. The queue remains intact if that retry
     // also fails.
-    if (response.status === 401 && token && token !== SUPABASE_KEY) {
+    if (response.status === 401 && token && token !== SUPABASE_KEY &&
+        requestGeneration === tokenGeneration && !controller.signal.aborted) {
       clearSupabaseRestTokenCache();
       const refreshGeneration = tokenGeneration;
       if (Date.now() - lastRefreshFailureAt > TOKEN_FAILURE_COOLDOWN_MS) {
         const refreshed = await forceRefreshSession().catch(() => null);
-        if (refreshed) {
+        if (refreshed && refreshGeneration === tokenGeneration) {
           await rememberRefreshedToken(refreshed, refreshGeneration);
-          response = await send(refreshed);
-        } else if (!refreshed) {
+          if (refreshGeneration === tokenGeneration && !controller.signal.aborted) response = await send(refreshed);
+        } else if (!refreshed && refreshGeneration === tokenGeneration) {
           lastRefreshFailureAt = Date.now();
         }
       }

@@ -6,6 +6,35 @@ type Session = { user?: { id?: string }; access_token?: string };
 export type FirstProfileRead = (read: Read) => Promise<Authority>;
 export class SupersededStartupRead extends Error {}
 
+// The storage restore, getSession and the first auth event may settle in
+// any order. Ignore late bootstrap results after a newer authority wins.
+export function createBootstrapOwnership() {
+  let active = true;
+  let initial: { owner: string; token: string } | undefined;
+  let checkingOwner: string | undefined;
+  function invalidate() {
+    active = false;
+    initial = undefined;
+  }
+  function observeInitial(session: Session | null) {
+    if (!active) return;
+    const owner = session?.user?.id, token = session?.access_token;
+    if (!owner || !token || initial) return invalidate();
+    initial = { owner, token };
+  }
+  function current(session: Session | null) {
+    if (!active) return false;
+    const owner = session?.user?.id;
+    if (initial && (owner !== initial.owner || session?.access_token !== initial.token)) return false;
+    if (owner) checkingOwner = owner;
+    return true;
+  }
+  function canRestore(owner: string) {
+    return active && (!initial || initial.owner === owner) && (!checkingOwner || checkingOwner === owner);
+  }
+  return { observeInitial, current, canRestore, invalidate };
+}
+
 // One provider mount, one pair of startup callers. Never share a completed
 // read or a write. The session token is compared locally, never sent or logged.
 export function createStartupProfileRead() {

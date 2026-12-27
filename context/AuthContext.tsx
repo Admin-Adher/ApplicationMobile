@@ -24,9 +24,9 @@ import { ROLE_PERMISSIONS, resolvePermissions } from '@/lib/permissions';
 import { clearMediaDiskCache, setMediaCacheUserId } from '@/lib/media';
 import { clearPlanCache } from '@/lib/planCache';
 import { transitionPrivateCacheOwner } from '@/lib/planDisplay';
-import { getSessionFromStorage } from '@/lib/offlineCache';
+import { getSessionFromStorage, invalidateOfflineSessionWork } from '@/lib/offlineCache';
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
-import { createStartupProfileRead, SupersededStartupRead, type FirstProfileRead } from '@/lib/startupProfileRead';
+import { createBootstrapOwnership, createStartupProfileRead, SupersededStartupRead, type FirstProfileRead } from '@/lib/startupProfileRead';
 import { canRestoreCachedProfile } from '@/lib/authSessionOwnership';
 
 export { ROLE_PERMISSIONS, resolvePermissions } from '@/lib/permissions';
@@ -147,8 +147,12 @@ async function linkInvitationForCurrentUser(inviteeName?: string): Promise<Invit
 
 async function fetchProfile(
   userId: string, skipInvitationLink = false, firstRead?: FirstProfileRead,
+  stillCurrent?: () => boolean,
 ): Promise<User | null> {
   try {
+    const check = (row?: Record<string, unknown> | null) => {
+      if ((stillCurrent && !stillCurrent()) || (row && row.id !== userId)) throw new SupersededStartupRead();
+    };
     const readAuthority = async (): Promise<Record<string, unknown> | null> => {
       const { data, error } = await (supabase as any).rpc('get_profile_for_current_user');
       if (error) throw error;
@@ -158,10 +162,13 @@ async function fetchProfile(
 
     // Always reread independently after ensuring a profile or linking an invitation.
     let profileData = await (firstRead ? firstRead(readAuthority) : readAuthority());
+    check(profileData);
     if (!profileData) {
       const { error } = await (supabase as any).rpc('ensure_current_user_profile', { p_name: null });
+      check();
       if (error) throw error;
       profileData = await readAuthority();
+      check(profileData);
     }
 
     if (!profileData) {
@@ -180,8 +187,10 @@ async function fetchProfile(
         // reconstructed from the compatibility columns in profiles.
       } else {
         const rpcLink = await linkInvitationForCurrentUser(profileData.name as string);
+        check();
         if (rpcLink?.linked) {
           const refreshed = await readAuthority();
+          check(refreshed);
           if (refreshed) {
             profileData = refreshed;
             orgId = (refreshed.organization_id as string) ?? undefined;
@@ -352,7 +361,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [usersOwner, setUsersOwner] = useState('');
   const usersLoadedRef = useRef('');
   const directoryRequest = useRef<{ owner: string; controller: AbortController } | null>(null);
-  const startupControl = useRef<ReturnType<typeof createStartupProfileRead> | undefined>(undefined);
+  const startupControl = useRef<Pick<ReturnType<typeof createStartupProfileRead>, 'invalidate' | 'close'> | undefined>(undefined);
   const isSeedingRef = useRef(false);
   const abortSeedingRef = useRef(false);
   const isRegisteringRef = useRef(false);
@@ -457,7 +466,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // ─────────────────────────────────────────────────────────────────────────
 
     const startupRead = nativeSyncV2 ? createStartupProfileRead() : undefined;
-    startupControl.current = startupRead;
+    const bootstrap = createBootstrapOwnership();
+    let authListenerDisposed = false;
+    let authEventGeneration = 0;
+    startupControl.current = {
+      close() { startupRead?.close(); },
+      invalidate() {
+        // Login, logout and registration may start before their SDK event.
+        authEventGeneration++;
+        bootstrap.invalidate();
+        startupRead?.invalidate();
+        invalidateOfflineSessionWork();
+      },
+    };
     // Safety valve: if auth init hangs for any reason, unblock the UI after 3s
     // (réduit de 10s à 3s grâce au cached profile en fallback immédiat)
     const AUTH_TIMEOUT_MS = 3_000;
@@ -483,7 +504,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setIsSessionValidationPending(true);
 
     readRestorableCachedProfile().then((cached) => {
-      if (cached) {
+      if (cached && bootstrap.canRestore(cached.id)) {
         debugLogOk(`[AuthContext] Profil restauré depuis cache (instant-restore) → ${cached.email}`);
         setUser(cached);
         setIsOfflineSession(true); // sera repassé à false si getSession() valide
@@ -500,6 +521,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     debugLog('[AuthContext] getSession() → validation arrière-plan');
     supabase.auth.getSession().then(async ({ data: { session } }: { data: { session: any } }) => {
       try {
+        if (!bootstrap.current(session)) return;
         if (session?.user) {
           debugLogOk(`[AuthContext] Session trouvée → user=${session.user.email}`);
           // Wake private-media components immediately. They may have mounted
@@ -507,7 +529,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // stay blank until the next screen navigation.
           notifySessionRecovered();
           setSessionExpired(false);
-          const profile = await fetchProfile(session.user.id, false, startupRead?.forSession('getSession', session));
+          const profile = await fetchProfile(session.user.id, false, startupRead?.forSession('getSession', session),
+            () => bootstrap.current(session));
+          if (!bootstrap.current(session)) return;
           if (profile) {
             debugLogOk(`[AuthContext] fetchProfile() → OK (role=${profile.role}, org=${profile.organizationId ?? 'aucune'})`);
             setUser(profile);
@@ -517,6 +541,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             // fetchProfile null — likely network error → garder le cached profile
             // (déjà setUser via instant-restore) en mode offline
             const cached = await readCachedProfile();
+            if (!bootstrap.current(session)) return;
             if (canRestoreCachedProfile(cached, session)) {
               debugLogWarn('[AuthContext] fetchProfile() → null (hors ligne?) → cached profile conservé');
               setUser(cached);
@@ -532,6 +557,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // access only while a stored Supabase session for the same owner is
           // still present on the device.
           const cached = await readRestorableCachedProfile();
+          if (!bootstrap.current(session)) return;
           if (cached) {
             debugLogWarn('[AuthContext] getSession() → null → profil + session locale conservés (hors ligne)');
             setUser(cached);
@@ -545,13 +571,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch (err: any) {
         debugLogError(`[AuthContext] getSession().then exception: ${err?.message ?? err}`);
       } finally {
-        setIsSessionValidationPending(false);
+        bootstrap.invalidate();
+        if (!authListenerDisposed) setIsSessionValidationPending(false);
         clearTimeout(safetyTimer);
         clearTimeout(validationTimer);
         resolveLoading();
         debugLog('[AuthContext] isLoading → false (background sync done)');
       }
     }).catch(async (err: any) => {
+      if (authListenerDisposed) return;
       debugLogError(`[AuthContext] getSession() rejeté: ${err?.message ?? err}`);
       // getSession() rejeté (réseau) — le cached profile est déjà en place via
       // l'instant-restore, on libère juste isLoading
@@ -561,8 +589,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       resolveLoading();
     });
 
-    let authListenerDisposed = false;
-    let authEventGeneration = 0;
     let activeProfileRefresh: Promise<void> | null = null;
     let pendingProfileRefresh: { event: any; session: any; generation: number } | null = null;
     const deferredAuthTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -604,9 +630,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         activeProfileRefresh = (async () => {
           debugLog(`[AuthContext] onAuthStateChange → fetchProfile() pour ${session.user.email}`);
           const firstRead = _event === 'INITIAL_SESSION' ? startupRead?.forSession('INITIAL_SESSION', session) : undefined;
-          const profile = await fetchProfile(session.user.id, false, firstRead);
+          const profile = await fetchProfile(session.user.id, false, firstRead, () => isCurrentAuthEvent(generation));
           if (!isCurrentAuthEvent(generation)) return;
           if (profile) {
+            bootstrap.invalidate();
             debugLogOk(`[AuthContext] onAuthStateChange → fetchProfile OK (role=${profile.role})`);
             setUser(profile);
             setIsOfflineSession(false);
@@ -615,6 +642,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             // fetchProfile null — likely offline, use cached profile
             const cached = await readCachedProfile();
             if (!isCurrentAuthEvent(generation)) return;
+            bootstrap.invalidate();
             if (canRestoreCachedProfile(cached, session)) {
               debugLogWarn('[AuthContext] onAuthStateChange → fetchProfile null (hors ligne?) → profil en cache restauré');
               setUser(cached);
@@ -659,10 +687,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event: any, session: any) => {
-      if (_event !== 'INITIAL_SESSION' || !session?.user || authEventGeneration !== 0) startupRead?.invalidate();
+      if (_event === 'INITIAL_SESSION' && session?.user && authEventGeneration === 0) {
+        bootstrap.observeInitial(session);
+      } else {
+        bootstrap.invalidate();
+        startupRead?.invalidate();
+        invalidateOfflineSessionWork();
+      }
       // Never reuse a REST bearer token across logout/login, token refresh, or
       // account-switch events.
-      clearSupabaseRestTokenCache();
+      clearSupabaseRestTokenCache(_event, session);
       clearSupabaseStoredAuthCache();
       primeSupabaseSessionReadCache(session ?? null);
       debugLog(`[AuthContext] onAuthStateChange → event=${_event} session=${session ? session.user?.email : 'null'}`);
@@ -673,6 +707,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     return () => {
+      bootstrap.invalidate();
       startupRead?.invalidate();
       startupControl.current = undefined;
       authListenerDisposed = true;
