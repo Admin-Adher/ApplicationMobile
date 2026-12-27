@@ -20,8 +20,8 @@ jobs:
     steps:
       - name: Record the start of the 85 minute budget and validate the disposable binding
         env:
-          QA_RELAY: https://bt-qa-fbd832afd213523f.atelier-612d2388fe.workers.dev
-          QA_CHECK: bt-device-qa-f5f2ffd658
+          QA_RELAY: https://bt-qa-69886591c5d07ace.atelier-612d2388fe.workers.dev
+          QA_CHECK: bt-device-qa-ad0ac8418e
         run: |
           set -eu
           date -u +%s > "$RUNNER_TEMP/qa_started"
@@ -37,7 +37,7 @@ jobs:
           java-version: 17
       - uses: actions/checkout@v4
         with:
-          ref: 5ed9c6f95a49a26d42e2d082d79c3832c9d31932
+          ref: 11e42fdc5b518c2b324b335561ce9791e6f42cc9
           path: candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -49,7 +49,7 @@ jobs:
           QA_D1_SCOPE: '1'
           PUBLIC_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
           PROJECT: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
-          QA_CHECK: bt-device-qa-f5f2ffd658
+          QA_CHECK: bt-device-qa-ad0ac8418e
         run: python3 .github/android-observer/identity.py
       - name: Compile the unpublished Android candidate with updates off
         working-directory: candidate
@@ -66,10 +66,10 @@ jobs:
           set -euo pipefail
           unset GITHUB_RUN_NUMBER ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           export BUILD_NUMBER=1348
-          export EXPO_PUBLIC_SUPABASE_URL="https://bt-qa-fbd832afd213523f.atelier-612d2388fe.workers.dev"
+          export EXPO_PUBLIC_SUPABASE_URL="https://bt-qa-69886591c5d07ace.atelier-612d2388fe.workers.dev"
           export EXPO_PUBLIC_API_URL="$EXPO_PUBLIC_SUPABASE_URL" EXPO_PUBLIC_APP_URL="$EXPO_PUBLIC_SUPABASE_URL"
           test -s lib/backgroundReads.ts
-          test "$(git rev-parse HEAD)" = "5ed9c6f95a49a26d42e2d082d79c3832c9d31932"
+          test "$(git rev-parse HEAD)" = "11e42fdc5b518c2b324b335561ce9791e6f42cc9"
           echo "Candidate source $(git rev-parse HEAD)"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" "platforms;android-36" > "$RUNNER_TEMP/compile-sdk.log"
           node --test ../.github/android-observer/test-v3-network.mjs
@@ -116,7 +116,7 @@ jobs:
           replace_once("lib/wakeSubscriptions.ts", "if (generation === current && !kept) rejoin();", "if (generation === current) console.info(\"BT_TEST_STREAM_\" + (kept?\"kept\":\"rejoin\")); if (generation === current && !kept) rejoin();")
           replace_once("components/copilot/MobileCopilot.tsx", "const required = catalog ? missing(task, form, catalog) : undefined;", "if (task === \"plan\" && loaded) console.info(\"BT_TEST_CATALOG_\" + (disabled?\"disabled\":!catalog?.enabled?\"inactive\":catalog.remaining===0?\"quota\":unavailable?\"unavailable\":\"ready\")); const required = catalog ? missing(task, form, catalog) : undefined;")
           replace_once("components/copilot/MobilePlan.tsx", "const heading = copy.page + ' ' + page;", "if (ready && preview) console.info(\"BT_TEST_ACTION_\" + (!blocked?\"ready\":props.loadingCatalog?\"pending\":locked?\"busy\":!online?\"offline\":unavailable?\"unavailable\":\"error\")); const heading = copy.page + ' ' + page;")
-          replace_once("lib/media.ts", "function apiBaseUrl(): string {\n  return canonicalApiBaseUrl();", "function apiBaseUrl(): string {\n  return 'https://bt-qa-fbd832afd213523f.atelier-612d2388fe.workers.dev';")
+          replace_once("lib/media.ts", "function apiBaseUrl(): string {\n  return canonicalApiBaseUrl();", "function apiBaseUrl(): string {\n  return 'https://bt-qa-69886591c5d07ace.atelier-612d2388fe.workers.dev';")
           replace_once("components/copilot/CopilotReader.tsx", "const headers = typeof session", "console.info(\"BT_TEST_CLOCK_auth_\" + Date.now()); const headers = typeof session")
           replace_once("components/copilot/CopilotReader.tsx", "const data = await read(origin", "console.info(\"BT_TEST_CLOCK_request_\" + Date.now()); const data = await read(origin")
           replace_once("components/copilot/CopilotReader.tsx", "const prepared = withPrepared", "console.info(\"BT_TEST_CLOCK_response_\" + Date.now()); const prepared = withPrepared")
@@ -127,7 +127,7 @@ jobs:
           replace_once("components/copilot/MobilePlanTools.tsx", "<Text style={s.heading}>{labels.common} · {diff.common}</Text>", "<Text onLayout={() => console.info(\"BT_TEST_CLOCK_summary_\" + Date.now())} style={s.heading}>{labels.common} · {diff.common}</Text>")
           replace_once("components/copilot/MobilePlanTools.tsx", "<FlatList style={s.grow} {...planListWindow} data={rows}", "<FlatList onLayout={() => console.info(\"BT_TEST_CLOCK_elements_\" + Date.now())} style={s.grow} {...planListWindow} data={rows}")
           replace_once("components/copilot/MobilePlanTools.tsx", "if (!controller.signal.aborted) setSecond(result);", "if (!controller.signal.aborted) { console.info(\"BT_TEST_CLOCK_second_\" + Date.now()); setSecond(result); }")
-          replace_once("lib/copilot/mobileService.ts", "const response = await fetch(url, init)", "const target = new URL(url); if (target.pathname.startsWith(\"/api/copilot\")) url = \"https://bt-qa-fbd832afd213523f.atelier-612d2388fe.workers.dev\" + target.pathname; console.info(\"BT_TEST_CLOCK_fetch_\" + Date.now()); const response = await fetch(url, init)")
+          replace_once("lib/copilot/mobileService.ts", "const response = await fetch(url, init)", "const target = new URL(url); if (target.pathname.startsWith(\"/api/copilot\")) url = \"https://bt-qa-69886591c5d07ace.atelier-612d2388fe.workers.dev\" + target.pathname; console.info(\"BT_TEST_CLOCK_fetch_\" + Date.now()); const response = await fetch(url, init)")
           replace_once("lib/copilot/mobileService.ts", "switch (response.status) {", "console.info(\"BT_TEST_CLOCK_headers_\" + Date.now()); if (target.pathname === '/api/copilot/file') console.info('BT_TEST_FILE_HTTP_' + response.status); if (response.headers.get(\"content-type\")?.startsWith(\"application/vnd.buildtrack.plan-v2\")) console.info(\"BT_TEST_CLOCK_binary_\" + Date.now()); switch (response.status) {")
           # The SDK dispatch function is invoked only after queueing/coalescing.
           # Authentication, unrelated RPCs and failed/aborted responses do not count.
@@ -322,7 +322,7 @@ jobs:
         env:
           PUBLIC_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
           PROJECT: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
-          QA_CHECK: bt-device-qa-f5f2ffd658
+          QA_CHECK: bt-device-qa-ad0ac8418e
           QA_D1_LOAD: '1'
           PLAN_DIRECT_READER: '1'
           PLAN_ORDER: "35,23,21,20,1,34,33,32,31,30,29,28,27,26,25,22,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,24"
