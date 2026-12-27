@@ -267,7 +267,7 @@ it('rechecks the pilot, list source, account and command-specific permissions be
 });
 
 it('rejects unsupported forms and invalid versions before adding a draft or dispatching anything',async()=>{
-  for (const id of ['building_id','level_id','visite_id','lot_id'])
+  for (const id of ['linked_task_id','level_id','visite_id','enterprise_signature'])
     assert.throws(()=>planCreateFields({...fields,[id]:'linked'},0));
   assert.throws(()=>planCreateFields(fields,1),/photos/);
   for (const bad of [{plan_y:null},{created_at:'yesterday'},{status:'closed'},{companies:[]},{photos:[]},
@@ -691,4 +691,32 @@ it('keeps queued OPR, photo and lot deletes without a proven link snapshot out o
     assert.equal(holdLegacyPlanWrite('other',row),false);
     assert.equal(holdLegacyPlanWrite('other',{...row,payload:{...row.payload,organization_id:org}}),true);
   }
+});
+
+it('preserves all selected location and lot identifiers through a claimed web creation without projecting attachments',async()=>{
+  const refs={building_id:'block-a',level_id:'second',lot_id:'trade'};
+  const row={...fields,...refs,comments:[],visite_id:null,photos:null,closed_at:null,closed_by:null,
+    id:scope.reserveId,plan_id:scope.plan,organization_id:org,chantier_id:scope.chantier_id};
+  const form=planCreateFields(row,0);
+  assert.deepEqual(form,{...fields,...refs});
+  await queueWebPlanWrite(owner,'create_reserve',{...scope,fields:form});
+  const [op]=await listWorkspaceOperations(owner);
+  const post=vi.fn(async(url:string,options:RequestInit)=>{
+    assert.equal(url,'/api/plan-command/create');
+    assert.equal(db.committed().get(op.key)?.planStatus,'uncertain');
+    assert.deepEqual(JSON.parse(String(options.body)),{operation,reserve:scope.reserveId,plan:scope.plan,fields:form});
+    return Response.json({result:{status:'ok',reserve_id:scope.reserveId,version:1,plan_number:21},refresh:'published'});
+  });
+  vi.stubGlobal('fetch',post);
+  assert.equal(await sendWebPlanStatus(op,fullAccess),'published');
+  assert.equal(await sendWebPlanStatus(op,fullAccess),'held');
+  assert.equal(post.mock.calls.length,1);
+  for(const change of [{visite_id:'visit'},{photos:[{}]},{comments:[{}]},{photo_uri:'local'},
+    {enterprise_signature:'x'},{level_id:'*'},{building_id:null},{lot_id:' lot'},{linked_task_id:'task'}])
+    assert.throws(()=>planCreateFields({...row,...change},0));
+  for(const invalid of [{...form,lot_id:'*'},{...form,building_id:null},{...form,level_id:1}])
+    await assert.rejects(queueWebPlanWrite(owner,'create_reserve',{...scope,fields:invalid}));
+  for(const [key,value] of Object.entries(refs))
+    await assert.rejects(queueWebPlanWrite(owner,'reserve_edit',{...scope,baseVersion:1,patch:{[key]:value}}));
+  assert.deepEqual(await listWorkspaceOperations(owner),[]);
 });

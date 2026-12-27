@@ -318,7 +318,7 @@ it('routes create, versioned edit and soft delete with exact bodies and no SQL m
 });
 
 it('blocks unsupported forms, history replacement, attachments, stale versions and scope changes', async () => {
-  for (const data of [{ photoUri: 'file:///local' }, { lotId: 'lot' }, { gpsLat: 0 }, { linkedTaskId: 'task' }]) {
+  for (const data of [{ photoUri: 'file:///local' }, { visiteId: 'visit' }, { gpsLat: 0 }, { linkedTaskId: 'task' }]) {
     assert.equal(createPlanIntent({ ...created, ...data }, null), null);
     assert.equal(editPlanIntent(saved, { ...saved, ...data }, null), null);
   }
@@ -492,3 +492,34 @@ it('holds indirect deletes and identity updates during cutover while leaving cou
   }
   assert.equal(blockedNativePlanMutation({table:'companies',op:'update',data:{actual_workers:2}},actor,actor),false);
 });
+
+it('includes all selected creation links in one D1 request while keeping unsupported fields local',async()=>{
+  const refs={buildingId:'block-a',levelId:'one',lotId:'trade'};
+  const intent=createPlanIntent({...created,...refs},null);
+  assert.ok(intent&&intent.kind==='create');
+  const f=fixture(intent);
+  mock.post.mockResolvedValueOnce(Response.json({result:{status:'ok',reserve_id:reserve,version:1,plan_number:21},refresh:'published'}));
+  assert.equal(await f.send(),'published');
+  const [url,options]=mock.post.mock.calls[0];
+  assert.equal(url,'https://fixture.invalid/api/plan-command/create');
+  const body=JSON.parse(String(options?.body));
+  assert.deepEqual(body.fields,{...createPlanIntentFields(),building_id:'block-a',level_id:'one',lot_id:'trade'});
+  assert.equal(await f.send(f.disk()[0]),'uncertain');
+  for(const extra of [{photos:[{id:'p'}]},{visiteId:'visit'},{linkedTaskId:'task'},{levelId:'*'},{lotId:' wrong'}])
+    assert.equal(createPlanIntent({...created,...refs,...extra} as Reserve,null),null);
+  assert.equal(createPlanIntent({...created,levelId:'one'},null),null);
+  assert.equal(editPlanIntent(saved,{...saved,lotId:'trade'},null),null);
+  const linked={...saved,...refs};
+  assert.equal(editPlanIntent(linked,{...linked,building:'Other'},null),null);
+  assert.equal(editPlanIntent(linked,{...linked,level:'Other'},null),null);
+  for(const fields of [{...intent.fields,building_id:null},{...intent.fields,level_id:3},
+    {...intent.fields,lot_id:'*'},{...intent.fields,visite_id:'visit'}])
+    assert.equal(planCommandBody(fixture({...intent,fields}).entry.planCommand,actor.name),null);
+  assert.equal(mock.post.mock.calls.length,1);
+});
+
+function createPlanIntentFields(){
+  const plain=createPlanIntent(created,null);
+  assert.ok(plain&&plain.kind==='create');
+  return plain.fields;
+}

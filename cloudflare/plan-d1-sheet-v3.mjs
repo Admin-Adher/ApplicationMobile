@@ -105,6 +105,40 @@ async function read(db,c,kind,ref) {
   return ref===undefined?rows:rows[0];
 }
 
+// The site hierarchy is optional on older exports. Never infer it from
+// labels on a pin. Count every level from the same frozen source snapshot.
+export function reserveLocations({site,expected}) {
+  // Legacy site records store the hierarchy as JSON in a text column.
+  // Decode exactly once. A missing or malformed array cannot imply no levels.
+  let buildings=site?.buildings;
+  if(typeof buildings==='string'){
+    check(Buffer.byteLength(buildings)<=1048576,'INVENTORY');
+    try{buildings=JSON.parse(buildings);}catch{throw Error('INVENTORY');}
+    check(Array.isArray(buildings),'INVENTORY');
+  }
+  if(buildings==null&&expected?.buildings==null&&expected?.levels==null)return [];
+  check(Array.isArray(buildings)&&buildings.length===expected?.buildings,'INVENTORY');
+  const atSite=row=>(row.organization_id==null||row.organization_id===site.organization_id)&&
+    (row.chantier_id==null||row.chantier_id===site.id);
+  const keys=new Set();
+  let count=0;
+  const ordered=buildings.map(b=>{
+    check(obj(b)&&atSite(b)&&id(b.id)&&b.id!=='*'&&id(b.name)&&b.deleted_at==null&&
+      !keys.has(b.id)&&Array.isArray(b.levels),'INVENTORY');
+    keys.add(b.id);
+    const levels=new Set();
+    return {id:b.id,name:b.name,levels:b.levels.map(l=>{
+      check(obj(l)&&atSite(l)&&(l.building_id==null||l.building_id===b.id)&&
+        id(l.id)&&l.id!=='*'&&id(l.name)&&l.deleted_at==null&&!levels.has(l.id),'INVENTORY');
+      levels.add(l.id);
+      count++;
+      return {id:l.id,name:l.name};
+    })};
+  });
+  check(count===expected.levels,'INVENTORY');
+  return ordered;
+}
+
 // The trusted exporter supplies independent counts and complete site_plans,
 // progress, operation IDs and current R2 registry links from one snapshot.
 // Keep no access tokens, signed URLs, service keys or session IDs in D1.
@@ -126,6 +160,9 @@ export async function seedSheetsD1(db,claim,inventory) {
   };
   const registry=tenant(assets),catalog=tenant(plans),firms=tenant(companies);
   const companyIds=site.company_ids??[],allowed=[],pairs=[];
+  const buildings=reserveLocations(data);
+  const firmNames=companies.filter(f=>f.deleted_at==null&&id(f.name)).map(f=>[f.id,f.name]);
+  const deletedLots=lots.filter(l=>l.deleted_at!=null).map(l=>l.id);
   check(companyIds.every(x=>firms.has(x)),'INVENTORY');
   for(const p of plans) check(p.chantier_id===c.site,'INVENTORY');
   for(const lot of tenant(lots).values()) {
@@ -158,7 +195,8 @@ export async function seedSheetsD1(db,claim,inventory) {
       sources.has(key(op.plan_id,op.source_ref))&&
       array(op.changes,500)&&op.changes.length>0&&size(op.changes)<=1000000,'INVENTORY');
   check((await head(session,c)).revision===null,'ALREADY_SEEDED');
-  return commit(session,c,0,[tag('scope',c.site,{allowed,companyIds,companies:[...firms.keys()],pairs}),
+  return commit(session,c,0,[tag('scope',c.site,{allowed,companyIds,companies:[...firms.keys()],pairs,
+    buildings,firmNames,deletedLots}),
     ...plans.map(planTag),...progress.map(progressTag),...operations.map(operationTag)],{revision:0});
 }
 
@@ -213,6 +251,47 @@ function access(s,info,p) {
   if(!isActive(p)||!info.allowed.includes(p.id)) throw new Decision('not_found');
   permit(p.organization_id===s.org&&p.chantier_id===s.site);
   permit(['admin','conducteur'].includes(s.role)||!info.companyIds.length||info.companyIds.includes(s.companyId));
+}
+// Called only inside the reserve writer's held mutation claim. Reuse its
+// primary session and the same plan ACL as sheet writes. The sealed scope
+// contains tenant-checked lots and only the hierarchy of this exact site.
+export async function reserveReferenceError(session,claim,change,subject) {
+  const c=scope(claim,false,subject?.expires),s=subjectOf(subject,c);
+  check(change.kind==='create'&&change.actor===s.actor&&change.sessionId===s.sessionId&&
+    change.org===c.org&&change.site===c.site&&s.permissions.canCreate===true,'FORBIDDEN');
+  const {revision}=await head(session,c);
+  check(revision!==null,'NOT_SEEDED');
+  const info=await read(session,c,'scope',c.site),p=await read(session,c,'plan',change.plan);
+  check(info&&(await head(session,c)).revision===revision,'SNAPSHOT');
+  try {access(s,info,p);}
+  catch(error) {
+    if(error instanceof Decision)return error.message;
+    throw error;
+  }
+  const f=change.fields;
+  if(f.building_id) {
+    const b=info.buildings?.find(row=>row.id===f.building_id);
+    if(!b||b.name!==f.building||
+        (p.building_id!=null&&p.building_id!==b.id)||(p.building&&p.building!==b.name))return 'invalid_payload';
+    if(f.level_id) {
+      const l=b.levels.find(row=>row.id===f.level_id);
+      if(!l||l.name!==f.level||(p.level_id!=null&&p.level_id!==l.id)||
+          (p.level&&p.level!==l.name))return 'invalid_payload';
+    }
+  }
+  if(f.lot_id) {
+    const pair=info.pairs.find(([lot])=>lot===f.lot_id);
+    if(!pair||!Array.isArray(info.deletedLots)||info.deletedLots.includes(f.lot_id))return 'invalid_payload';
+    const owner=pair[1];
+    if(owner!==null) {
+      if((info.companyIds.length&&!info.companyIds.includes(owner))||
+          (s.role==='chef_equipe'&&s.companyId!==owner))return 'forbidden';
+      const name=info.firmNames?.find(([key])=>key===owner)?.[1];
+      if(!name||info.firmNames.filter(([,value])=>value===name).length!==1||
+          !f.companies?.includes(name)||f.company!==f.companies[0])return 'invalid_payload';
+    }
+  }
+  return null;
 }
 function media(value) {
   if(Array.isArray(value)||obj(value)) return Object.values(value).some(media);

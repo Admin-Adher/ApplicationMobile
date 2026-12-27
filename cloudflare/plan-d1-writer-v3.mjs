@@ -10,7 +10,7 @@ import {syncCapacityD1} from './plan-d1-capacity-v3.mjs';
 import {createD1Source,verifyBaselineCatalog} from './plan-d1-source-v3.mjs';
 import {d1MutationRequest,bindSubject} from './plan-mutations-v3.mjs';
 import {commitReserveD1,seedReserveD1} from './plan-journal-v3.mjs';
-import {activeProgressD1,commitSheetD1,seedSheetsD1,sheetRequest} from './plan-d1-sheet-v3.mjs';
+import {activeProgressD1,commitSheetD1,reserveLocations,seedSheetsD1,sheetRequest} from './plan-d1-sheet-v3.mjs';
 import {createAuthorizedPlanWriter} from './plan-authority-v3.mjs';
 
 const check=(ok,message='FORBIDDEN')=>{if(!ok)throw Error(message);};
@@ -69,7 +69,7 @@ export function createD1Writer(options) {
       const held=Object.freeze({...claim,validUntil});
       const capacity=syncCapacityD1(db,held,pilot.baseline);
       return sheet ? commitSheetD1(db,held,kind,args,after.user,capacity)
-        : commitReserveD1(db,held,change,actorName,capacity);
+        : commitReserveD1(db,held,change,actorName,capacity,after.user);
     });
     try {
       const current=await rebuild();
@@ -97,6 +97,7 @@ export function createD1Writer(options) {
 // only visible pins or the number of records. Reject a partial import
 // before acquiring either destructive invalidation lock.
 async function verifyImport(db,pilot,data) {
+  reserveLocations(data.sheets);
   const {org,site,baseline,admissions}=pilot;
   const session=db.withSession('first-primary');
   const expected={site_plans:data.sheets.plans,reserves:data.reserves.reserves};

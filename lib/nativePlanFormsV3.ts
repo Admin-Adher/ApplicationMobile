@@ -27,7 +27,8 @@ const editable: Record<string, string> = {
   title: 'title', description: 'description', building: 'building', zone: 'zone', level: 'level',
   priority: 'priority', deadline: 'deadline', planX: 'plan_x', planY: 'plan_y',
 };
-const extras = ['created_at', 'kind', 'status', 'company', 'companies', 'responsable_nom'];
+const links = ['building_id', 'level_id', 'lot_id'];
+const extras = ['created_at', 'kind', 'status', 'company', 'companies', 'responsable_nom', ...links];
 const statuses = ['open', 'in_progress', 'waiting', 'verification', 'closed'];
 
 export type CommentRights = Pick<UserPermissions, 'canCreate' | 'canEdit'>;
@@ -113,6 +114,7 @@ function content(fields: Record<string, unknown>, create: boolean, name: string)
   if (!keys(fields, [...Object.values(editable), 'history', ...(create ? extras : [])]) ||
       !Object.keys(fields).some(field => field !== 'history')) return false;
   for (const [key, value] of Object.entries(fields)) {
+    if (links.includes(key) && (!id(value) || !printable(value) || value === '*')) return false;
     if (key === 'history') {
       if (!Array.isArray(value) || value.length > 1 || (!create && value.length !== 1) ||
           !value.every(entry => validHistory(entry, name))) return false;
@@ -128,6 +130,7 @@ function content(fields: Record<string, unknown>, create: boolean, name: string)
   }
   if (fields.priority != null && !['low', 'medium', 'high', 'critical'].includes(String(fields.priority))) return false;
   return !create || (typeof fields.title === 'string' && !!fields.title.trim() &&
+    (!fields.building_id || id(fields.building)) && (!fields.level_id || (!!fields.building_id && id(fields.level))) &&
     (instant(fields.created_at) || date(fields.created_at)) &&
     (fields.kind == null || ['reserve', 'observation'].includes(String(fields.kind))) &&
     fields.status === 'open' && fields.plan_x != null && fields.plan_y != null);
@@ -187,11 +190,16 @@ const empty = (value: unknown) => value == null || value === '' ||
 // photos, signatures, links, history or a changed assignment.
 export function createPlanIntent(r: Reserve, deadline: string | null): PlanIntent | null {
   const allowed = ['id', 'planId', 'chantierId', 'createdAt', 'kind', 'status', 'company', 'companies',
-    'responsableNom', 'history', ...Object.keys(editable)];
+    'responsableNom', 'history', 'buildingId', 'levelId', 'lotId', ...Object.keys(editable)];
   if (!r.planId || Object.entries(r).some(([field, value]) => !allowed.includes(field) && !empty(value))) return null;
+  if ([r.buildingId, r.levelId, r.lotId].some(v => v != null && (!id(v) || !printable(v) || v === '*')) ||
+      (r.buildingId && !id(r.building)) || (r.levelId && (!r.buildingId || !id(r.level)))) return null;
   const companies = r.companies ?? (r.company ? [r.company] : []);
   if (r.company && r.company !== companies[0]) return null;
   return { kind: 'create', plan: r.planId, fields: {
+    ...(r.buildingId == null ? {} : {building_id: r.buildingId}),
+    ...(r.levelId == null ? {} : {level_id: r.levelId}),
+    ...(r.lotId == null ? {} : {lot_id: r.lotId}),
     title: r.title, description: r.description, priority: r.priority, deadline, building: r.building,
     zone: r.zone, level: r.level, plan_x: r.planX, plan_y: r.planY, created_at: r.createdAt,
     kind: r.kind ?? null, status: r.status, company: companies[0] ?? '', companies,
@@ -205,6 +213,7 @@ export function editPlanIntent(previous: Reserve | null, next: Reserve, deadline
   for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
     const field = key as keyof Reserve;
     if (JSON.stringify(previous[field]) === JSON.stringify(next[field])) continue;
+    if ((field === 'building' && previous.buildingId) || (field === 'level' && previous.levelId)) return null;
     if (field === 'history') {
       if (!Array.isArray(previous.history) || !Array.isArray(next.history) ||
           next.history.length !== previous.history.length + 1 ||

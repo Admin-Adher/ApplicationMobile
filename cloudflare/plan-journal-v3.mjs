@@ -3,6 +3,8 @@
 // the authenticated principal, permissions and external fences for this nonce.
 import {Buffer} from 'node:buffer';
 import {reduceReserve} from './plan-state-v3.mjs';
+import {linkedCreation} from './plan-mutations-v3.mjs';
+import {reserveReferenceError} from './plan-d1-sheet-v3.mjs';
 import {fitsMobileRow} from './plan-d1-capacity-v3.mjs';
 
 const kinds=['plans','reserves','events','assignments','receipts'];
@@ -145,7 +147,7 @@ const counterSql=`SELECT max(json_extract(p.body,'$.lastNumber'),coalesce((
     AND json_extract(p.body,'$.disabled')=0`;
 const noWrite=(status,reserve)=>({receipt:{status,reserve_id:reserve}});
 
-async function apply(db,m,actorName) {
+async function apply(db,m,actorName,claim,subject) {
   const {org,site,reserve,kind}=m;
   const current=await db.prepare(`SELECT body FROM bt_journal_log WHERE org=? AND site=? AND
     kind='reserves' AND ref=? ORDER BY revision DESC LIMIT 1`).bind(org,site,reserve).first();
@@ -161,6 +163,10 @@ async function apply(db,m,actorName) {
       WHERE (kind='assignments' AND json_extract(body,'$.reserve')=?)
          OR (kind='reserves' AND ref=?) LIMIT 1`).bind(reserve,reserve).first();
     if(used) return noWrite('conflict',reserve);
+    if(linkedCreation(m)) {
+      const reason=await reserveReferenceError(db,claim,m,subject);
+      if(reason)return noWrite(reason,reserve);
+    }
   }
   let latestEvent=null;
   const lift=kind==='edit'&&Object.hasOwn(m.patch,'lift');
@@ -171,10 +177,11 @@ async function apply(db,m,actorName) {
     const latest=await db.prepare(latestSql).bind(org,site,reserve).first();
     if(latest) latestEvent=JSON.parse(latest.body);
   }
-  return reduceReserve(m,previous,{now:new Date().toISOString(),planNumber:counter.high+1,latestEvent,actorName});
+  return reduceReserve(m,previous,{now:new Date().toISOString(),planNumber:counter.high+1,latestEvent,actorName,
+    referencesChecked:linkedCreation(m)});
 }
 
-export async function commitReserveD1(db,claim,change,actorName,capacity) {
+export async function commitReserveD1(db,claim,change,actorName,capacity,subject) {
   const c=scope(claim),m=structuredClone(change);
   const {org,site,operation,reserve,actor,requestHash}=m;
   check(c.org===org && c.site===site && id(operation) && id(reserve) &&
@@ -191,7 +198,7 @@ export async function commitReserveD1(db,claim,change,actorName,capacity) {
     const value=old.result?receipt(JSON.parse(old.result),reserve):noWrite('duplicate_operation_mismatch',reserve).receipt;
     return commit(session,c,revision,{},value);
   }
-  let decision=await apply(session,m,actorName);
+  let decision=await apply(session,m,actorName,claim,subject);
   // This includes accumulated history, previous photos and the entire
   // mobile tuple. Reject before storing any event or permanent number.
   if(decision.row&&(!fitsMobileRow(decision.row)||(capacity&&

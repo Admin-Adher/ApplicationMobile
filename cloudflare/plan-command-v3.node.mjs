@@ -10,8 +10,8 @@ const secret='42'.repeat(32);
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const base='/private/plan-v3/';
 const fresh=x=>({...x,operation:randomUUID()});
-async function setup(t) {
-  const x=await fixture(t);
+async function setup(t,beforeImport) {
+  const x=await fixture(t,beforeImport);
   const options={...x.opts,commandSecret:secret,readerSecret:'17'.repeat(32),syncSecret:'18'.repeat(32)};
   const handler=createPlanCommandHandler(options);
   const sourceRef=x.list('site_plans')[0][2].uri;
@@ -372,4 +372,79 @@ test('both staff permissions required before locking, mixed, unbound and forged 
   }
   assert.deepEqual(list('reserves'),prior);
   assert.equal(sql.prepare("SELECT count(*) n FROM bt_journal_log WHERE kind='events'").get().n,0);
+});
+
+function scopedReferences({inventory}){
+  const sheets=inventory.sheets;
+  sheets.site.buildings=[
+    {id:'block-a',name:'A',levels:[{id:'one',name:'1'}]},
+    {id:'block-b',name:'B',levels:[{id:'two',name:'2'}]},
+  ];
+  sheets.site.company_ids=['co'];
+  sheets.companies=[{id:'co',organization_id:org,name:'Trades'},{id:'other',organization_id:org,name:'Other'}];
+  sheets.lots=[
+    {id:'trade',organization_id:org,chantier_id:site,company_id:'co'},
+    {id:'general',organization_id:org,chantier_id:null,company_id:null},
+    {id:'expired',organization_id:org,chantier_id:site,company_id:null,deleted_at:at},
+    {id:'outside',organization_id:org,chantier_id:site,company_id:'other'},
+  ];
+  Object.assign(sheets.expected,{lots:4,companies:2,buildings:2,levels:2});
+}
+const linkedFields={building:'A',building_id:'block-a',level:'1',level_id:'one',lot_id:'trade',
+  company:'Trades',companies:['Trades']};
+
+test('a linked creation validates the sealed hierarchy and lot before allocating a version and number',async t=>{
+  const {ack,deny,list,inputs,flags,sql}=await setup(t,scopedReferences);
+  const fields={...inputs.create.fields,...linkedFields};
+  const input={...inputs.create,fields};
+  const count=kind=>sql.prepare('SELECT count(*) n FROM bt_journal_log WHERE kind=?').get(kind).n;
+  const before=sql.prepare('SELECT count(*) n FROM bt_plan_writers').get().n;
+  flags.role.permissions.canCreate=false;
+  await deny('create',{input},503);
+  flags.role.permissions.canCreate=true;
+  for(const bad of [{building_id:''},{lot_id:'*'},{level_id:' forbidden'},{lot_id:null},
+    {level_id:3},{visite_id:'visit'},{building_id:null},{version:1},{photos:[]},{level:' '}])
+    await deny('create',{input:{...input,fields:{...fields,...bad}}});
+  await deny('create',{input:{...input,baseVersion:1}});
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_plan_writers').get().n,before);
+  for(const patch of [{building_id:'missing'},{building:'B'},{level_id:'two',level:'2'},
+    {level:'Stale label'},{lot_id:'missing'},{lot_id:'expired'},{company:'Other',companies:['Other']},
+    {lot_id:'outside',company:'Other',companies:['Other']}]){
+    const stale=fresh({...input,fields:{...fields,...patch}});
+    const refusal=await ack('create',{input:stale});
+    assert.equal(refusal.result.status,patch.lot_id==='outside'?'forbidden':'invalid_payload');
+    assert.deepEqual(await ack('create',{input:stale}),refusal);
+    assert.equal((await ack('create',{input:{...stale,fields}})).result.status,'duplicate_operation_mismatch');
+  }
+  assert.equal(count('assignments'),0);
+  assert.equal(count('reserves'),0);
+  const ok=await ack('create',{input});
+  assert.deepEqual(ok.result,{status:'ok',reserve_id:input.reserve,version:1,plan_number:21});
+  assert.deepEqual(await ack('create',{input,extra:{client:'web',build:null}}),ok);
+  for(const patch of [{building_id:'block-b'},{level_id:'two'},{lot_id:'general'}])
+    assert.equal((await ack('create',{input:{...input,fields:{...fields,...patch}}})).result.status,
+      'duplicate_operation_mismatch');
+  assert.equal((await ack('create',{input:fresh(input)})).result.status,'conflict');
+  for(const patch of [{level_id:'two'},{building_id:'block-b'},{lot_id:'general'}])
+    await deny('edit',{input:{...inputs.edit,patch}});
+  for(const patch of [{building:'B'},{level:'2'}])assert.equal(
+    (await ack('edit',{input:fresh({...inputs.edit,patch})})).result.status,'conflict');
+  assert.equal((await ack('edit')).result.version,2);
+  assert.equal((await ack('edit',{input:fresh(inputs.edit)})).result.status,'version_conflict');
+  assert.deepEqual(await ack('create',{input}),ok);
+  const updated=list('reserves')[0][2];
+  for(const [key,value] of Object.entries(linkedFields))assert.deepEqual(updated[key],value);
+  assert.equal(updated.version,2);
+  assert.equal(count('assignments'),1);
+  assert.equal(count('reserves'),2);
+});
+
+test('missing reference catalogues never turn a selected link into plain text',async t=>{
+  const {ack,inputs,list}=await setup(t);
+  for(const link of [{lot_id:'unknown'},{building_id:'unknown',building:'A'}]){
+    const input=fresh({...inputs.create,fields:{...inputs.create.fields,...link}});
+    assert.equal((await ack('create',{input})).result.status,'invalid_payload');
+  }
+  assert.deepEqual(list('reserves'),[]);
+  assert.equal((await ack('create')).result.plan_number,21);
 });

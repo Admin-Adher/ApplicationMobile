@@ -4,7 +4,7 @@
 // the receipt, optional row and event. A null row does NOT mean no event.
 import {isDeepStrictEqual as same} from 'node:util';
 import {Buffer} from 'node:buffer';
-import {d1MutationRequest,bindSubject,liftComment} from './plan-mutations-v3.mjs';
+import {d1MutationRequest,bindSubject,liftComment,linkedCreation} from './plan-mutations-v3.mjs';
 
 const states=['open','in_progress','waiting','verification','closed'];
 const id=x=>typeof x==='string' && x.length>0 && x.length<=255 && x.trim()===x &&
@@ -45,7 +45,7 @@ function createRow(m,planNumber) {
     status:'open',priority:f.priority??'medium',kind:f.kind??'reserve',deadline:f.deadline??null,
     building:f.building??null,zone:f.zone??null,level:f.level??null,company:f.company??null,
     companies:f.companies??null,responsable_nom:f.responsable_nom??null,
-    building_id:null,level_id:null,lot_id:null,visite_id:null,linked_task_id:null,
+    building_id:f.building_id??null,level_id:f.level_id??null,lot_id:f.lot_id??null,visite_id:null,linked_task_id:null,
     history:f.history??[],comments:[],photos:null,photo_uri:null,photo_annotations:null,
     enterprise_signature:null,enterprise_signataire:null,enterprise_acknowledged_at:null,
     company_signatures:null,closed_at:null,closed_by:null,archived_at:null,archived_by:null,
@@ -179,6 +179,7 @@ export function reduceReserve(change,previous,context) {
   }
   if(m.kind==='create') {
     if(previous!==null) return result('conflict');
+    if(linkedCreation(m)&&context.referencesChecked!==true)return result('invalid_payload');
     const row=createRow(m,context.planNumber);
     return result('ok',{version:1,plan_number:row.plan_number},row);
   }
@@ -198,6 +199,8 @@ export function reduceReserve(change,previous,context) {
     if(fold.error)return result(fold.error);
     ({row,event}=fold);
   } else {
+    if(m.kind==='edit'&&['building','level'].some(key=>previous[key+'_id']!=null&&
+        Object.hasOwn(m.patch,key)&&m.patch[key]!==previous[key]))return result('conflict');
     if(m.kind==='edit'&&Object.hasOwn(m.patch,'comment')) {
       const decision=editComment(previous,m,context);
       if(decision.error)return result(decision.error);

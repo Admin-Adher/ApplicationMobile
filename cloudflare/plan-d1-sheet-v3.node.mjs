@@ -3,7 +3,7 @@ import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {memoryD1} from '../scripts/plan-v3-postgres/sqlite.mjs';
 import {createPlanCoordinator} from './plan-coordinator-v3.mjs';
-import {sheetRequest,seedSheetsD1,commitSheetD1,readSheetsD1,readSheetProgressD1} from './plan-d1-sheet-v3.mjs';
+import {sheetRequest,reserveReferenceError,seedSheetsD1,commitSheetD1,readSheetsD1,readSheetProgressD1} from './plan-d1-sheet-v3.mjs';
 import {seedReserveD1} from './plan-journal-v3.mjs';
 
 const org='11111111-2222-4333-8444-555555555555',actor='22222222-2222-4333-8444-555555555555';
@@ -286,4 +286,55 @@ test('sheet and reserve bootstrap cannot share a nonce, nor can two sheet update
     return commitSheetD1(x.db,c,'annotatePlan',{...annotation,added:[{id:'another'}]},editor);
   }),/sheet fence/);
   assert.equal(x.sqlite.prepare('SELECT max(revision) n FROM bt_sheet_commits').get().n,1);
+});
+
+test('location inventories require independent counts, unique keys and a complete tree',async t=>{
+  for(const change of [d=>{delete d.expected.levels;},d=>{d.expected.buildings=2;},
+    d=>{d.site.buildings[0].levels[0].id='*';},d=>{d.site.buildings[0].levels.push({id:'l',name:'Other'});d.expected.levels=2;},
+    d=>{d.site.buildings.push(d.site.buildings[0]);d.expected.buildings=2;d.expected.levels=2;},
+    d=>{d.site.buildings[0].organization_id=actor;},d=>{d.site.buildings[0].levels[0].chantier_id='other';},
+    d=>{d.site.buildings[0].levels[0].building_id='other';},
+    d=>{d.site.buildings=null;},d=>{d.lots[0].organization_id=actor;}]){
+    const x=setup(t),data=fixture();
+    data.site.buildings=[{id:'b',name:'A',levels:[{id:'l',name:'2'}]}];
+    Object.assign(data.expected,{buildings:1,levels:1});
+    change(data);
+    await assert.rejects(x.init(data),/INVENTORY/);
+    assert.equal(x.sqlite.prepare('select count(*) n from bt_sheet_parts').get().n,0);
+  }
+});
+
+test('the exact plan, actor, company and active write claim bind a reference check',async t=>{
+  const x=setup(t),data=fixture();
+  data.site.buildings=[{id:'b',name:'A',levels:[{id:'l',name:'2'}]},{id:'other',name:'B',levels:[]}];
+  Object.assign(data.expected,{buildings:2,levels:1});
+  Object.assign(data.plans[0],{building_id:'b',level_id:'l',building:'A',level:'2'});
+  data.companies[0].name='Trades';
+  await x.init(data);
+  const fields={building_id:'b',building:'A',level_id:'l',level:'2',lot_id:'lot',company:'Trades',companies:['Trades']};
+  const m={kind:'create',...scope,plan,actor,sessionId:editor.sessionId,fields};
+  let expired;
+  await x.mutate(async c=>{
+    expired=c;
+    const check=(patch={},change={})=>reserveReferenceError(x.db,c,{...m,fields:{...fields,...patch}},{...editor,...change});
+    assert.equal(await check(),null);
+    assert.equal(await check({building_id:'other',building:'B',level_id:undefined}),'invalid_payload');
+    assert.equal(await check({},{role:'chef_equipe',companyId:'other'}),'forbidden');
+    assert.equal(await check({},{role:'chef_equipe',companyId:'firm'}),null);
+    assert.equal(await check({},{role:'chef_equipe',companyId:null}),'forbidden');
+    for(const bad of [{permissions:{canCreate:false}},{role:'sous_traitant'},{actor:asset},{sessionId:asset}])
+      await assert.rejects(check({},bad),/FORBIDDEN/);
+    return commitSheetD1(x.db,c,'annotatePlan',annotation,editor);
+  });
+  await assert.rejects(reserveReferenceError(x.db,expired,m,editor),/FENCE/);
+});
+
+test('site inventory accepts single-encoded building text with independent counts and rejects malformed hierarchies',async()=>{
+  const {reserveLocations}=await import('./plan-d1-sheet-v3.mjs');
+  const data=[{id:'a',name:'A',levels:[{id:'r',name:'Level 1'}]}];
+  const text=JSON.stringify(data);
+  const parse=(buildings,levels=1)=>reserveLocations({site:{id:'s',buildings},expected:{buildings:1,levels}});
+  assert.deepEqual(parse(text),data);
+  for(const item of ['null','[',JSON.stringify(text),'{}','[]',' '.repeat(1048577)])assert.throws(()=>parse(item),/INVENTORY/);
+  assert.throws(()=>parse(text,2),/INVENTORY/);
 });

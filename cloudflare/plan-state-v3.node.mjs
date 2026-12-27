@@ -304,3 +304,19 @@ test('staff lift is D1-only and indivisible even with stale journal order or imp
     assert.equal(row.comments.length,1);
   }
 });
+
+test('foreign keys are D1 creation fields only, require catalogue evidence and participate in the hash',()=>{
+  const keys={building:'A',building_id:'building',level:'2',level_id:'second',lot_id:'trade'};
+  const input={org,site,plan,reserve,operation:'linked',fields:{...fields,...keys}};
+  assert.throws(()=>mutationRequest('create',input),/EDIT/);
+  const linked=bindSubject(d1MutationRequest('create',input),person);
+  rejected(reduceReserve(linked,null,ctx),'invalid_payload');
+  const row=reduceReserve(linked,null,{...ctx,referencesChecked:true}).row;
+  for(const [k,v] of Object.entries(keys))assert.equal(row[k],v);
+  for(const key of ['building_id','level_id','lot_id']){
+    const next=d1MutationRequest('create',{...input,fields:{...input.fields,[key]:'new'}});
+    assert.notEqual(next.requestHash,linked.requestHash);
+    assert.throws(()=>d1MutationRequest('edit',{org,site,reserve,operation:'move',baseVersion:1,patch:{[key]:'new'}}),/EDIT/);
+  }
+  assert.throws(()=>d1MutationRequest('create',{...input,fields:{...fields,level:'2',level_id:'second'}}),/EDIT/);
+});

@@ -62,13 +62,18 @@ function liftEdit(patch,operation,baseVersion) {
   check(string(lift.reason,500)&&lift.reason.length>0&&lift.reason.trim()===lift.reason&&liftComment(lift).length<=500);
   return ordered({lift});
 }
+const referenceKeys=['building_id','level_id','lot_id'];
+export const linkedCreation=m=>m.kind==='create'&&referenceKeys.some(k=>Object.hasOwn(m.fields,k));
 function content(input,create,d1) {
   const values=fieldsOf(input,['title','description','priority','deadline','building','zone','level','plan_x','plan_y',
+    ...(d1&&create?referenceKeys:[]),
     ...(d1?['history']:[]),
     ...(create?['created_at','kind','status','company','companies','responsable_nom']:[])]);
   check(Object.keys(values).some(key=>key!=='history'));
   for(const [key,value] of Object.entries(values)) {
-    if(key==='history') {
+    if(referenceKeys.includes(key)) {
+      check(id(value)&&value!=='*'&&!/[\x00-\x1f\x7f]/.test(value));
+    } else if(key==='history') {
       // Form history is one new entry, never a client snapshot of the log.
       // Quick creation on a sheet may have an explicitly empty history.
       check(Array.isArray(value)&&(value.length===1||(create&&value.length===0)));
@@ -88,6 +93,8 @@ function content(input,create,d1) {
   }
   check(values.priority==null || priorities.includes(values.priority));
   if(create) {
+    check((!values.building_id||id(values.building))&&
+      (!values.level_id||(values.building_id&&id(values.level))));
     check(values.title?.trim() && (iso(values.created_at)||date(values.created_at)) &&
       (values.kind==null || ['reserve','observation'].includes(values.kind)) &&
       (values.status===undefined || values.status==='open') &&

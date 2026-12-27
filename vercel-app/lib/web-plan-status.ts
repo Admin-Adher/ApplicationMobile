@@ -35,6 +35,14 @@ const point = (v: unknown) => typeof v === 'number' && v >= 0 && v <= 100 && !St
 const iso = (v: unknown) => typeof v === 'string' && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
 const fields = ['title','description','building','zone','level','priority','deadline','plan_x','plan_y','history'];
 const createFields = [...fields,'kind','status','created_at','company','companies'];
+const links = ['building_id','level_id','lot_id'];
+
+function checkCreateLinks(row: Record<string,unknown>) {
+  for (const key of links) if (Object.hasOwn(row,key) && (!id(row[key]) || row[key] === '*'))
+    throw Error('Vérifiez les identifiants du bâtiment, du niveau et du lot.');
+  if ((row.building_id && !id(row.building)) || (row.level_id && (!row.building_id || !id(row.level))))
+    throw Error('Le niveau doit correspondre au bâtiment sélectionné.');
+}
 
 export function canWritePlanComment(role?: string, edit?: boolean, create?: boolean) {
   return ['admin','conducteur','chef_equipe'].includes(role ?? '') && edit === true && create === true;
@@ -87,10 +95,13 @@ export function planCommentMatches(actor: string, row: unknown, payload: Record<
 // empty comments and photos. Never omit a user-selected relation.
 export function planCreateFields(row: Record<string,unknown>, photoCount: number) {
   if (photoCount) throw Error('Les photos ne sont pas prises en charge pour cette création sur plan.');
-  if (row.lot_id || row.visite_id) throw Error('La création sur plan ne prend pas en charge les lots ou visites.');
-  if (row.building_id || row.level_id)
-    throw Error('La création sur plan ne prend pas en charge un bâtiment ou un niveau lié au référentiel.');
-  return Object.fromEntries(createFields.map(name=>[name,row[name]]));
+  const allowed = [...createFields,...links,'id','reserveId','plan','plan_id','organization_id','chantier_id'];
+  if (Object.entries(row).some(([key,value]) => !allowed.includes(key) && value != null &&
+      !(Array.isArray(value) && !value.length)))
+    throw Error('La création sur plan ne peut pas conserver cette pièce jointe, visite ou autre donnée liée.');
+  const result = Object.fromEntries([...createFields,...links.filter(key=>row[key]!=null)].map(name=>[name,row[name]]));
+  checkCreateLinks(result);
+  return result;
 }
 
 function command(kind: WebQueuedOperation['kind'], payload: Record<string,unknown>) {
@@ -128,7 +139,8 @@ function command(kind: WebQueuedOperation['kind'], payload: Record<string,unknow
     return {path:'edit',body:{reserve,operation,baseVersion,patch}};
   }
   if (!keys.some(k => k !== 'history')) throw Error('Aucun champ modifié.');
-  if (keys.some(key => !(creating ? createFields : fields).includes(key)))
+  if (creating) checkCreateLinks(values);
+  if (keys.some(key => !(creating ? [...createFields,...links] : fields).includes(key)))
     throw Error('Le pilote ne permet pas de modifier les rattachements, le type ou les entreprises de la réserve.');
   for (const [k,v] of Object.entries(values)) {
     if (k === 'plan_x' || k === 'plan_y') {
