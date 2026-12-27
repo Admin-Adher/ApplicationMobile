@@ -18,12 +18,31 @@ def request(action):
         return json.load(res)
 
 
+def save_scope(answer):
+    # No credential or private roster in the build. Only the exact public
+    # org gate is needed in the disposable bundle. Never write it to Git.
+    from instrument_d1 import ORG
+    if not isinstance(answer,dict) or set(answer) != {'ok','org'} or answer['ok'] is not True:
+        raise ValueError('Wrong reservation')
+    org=answer['org']
+    if not isinstance(org,str) or not ORG.fullmatch(org):
+        raise ValueError('Wrong scope')
+    path=os.path.join(os.environ['RUNNER_TEMP'],'qa_d1_org')
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    with os.fdopen(fd,'w') as stream:
+        stream.write(org+'\n')
+
+
 def reserve():
-    # The reservation reply carries no test credential or project data.
+    # The reservation reply carries no test credential or private roster.
     deadline=time.monotonic()+360
     while time.monotonic()<deadline:
         try:
-            if request('reserve')=={'ok':True}:
+            answer=request('reserve')
+            if os.environ.get('QA_D1_SCOPE')=='1':
+                save_scope(answer)
+                return
+            if answer=={'ok':True}:
                 return
         except Exception:
             pass

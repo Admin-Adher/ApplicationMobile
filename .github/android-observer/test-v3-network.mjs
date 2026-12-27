@@ -82,3 +82,63 @@ test('never copies free-form header fields and never labels ordinary sync with p
   for(const n of [3,5]) assert.match(lines[n],/_0_0_-1$/);
   assert.match(lines[6],/_1870000000133_0$/);
 });
+
+import {observeD1, refreshActiveLists} from './v3-network.mjs';
+const origin='https://qa.invalid';
+const syncPath=origin + '/api/plan-sync';
+function listInit() {
+  return {method:'POST',credentials:'omit', redirect:'error',headers:{
+    Authorization:'Bearer do-not-log','content-type':'application/json'}};
+}
+function syncReply(extra={},status=200) {
+  return reply({'Content-Type':'application/json; charset=utf-8','x-bt-qa-source':'d1',...extra},status);
+}
+async function captureList(fn) {
+  const prior = console.info, fetchPrior = globalThis.fetch;
+  const lines=[];
+  console.info=msg=>{lines.push(msg);};
+  try {await fn(lines);} finally {console.info=prior;globalThis.fetch=fetchPrior;}
+  return lines;
+}
+test('D1 markers only after visible manifest acceptance, one per receipt, no body consumed',async()=>{
+  for (const [kind,label] of [['reserves','d1reserves'],['site_plans','d1plans']]) {
+    const value=syncReply();
+    const lines=await captureList(async trace=>{
+      const observer=observeD1(origin);
+      globalThis.fetch=async()=>value;
+      assert.equal(await observer.send(kind,syncPath,listInit()),value);
+      assert.equal(value.bodyUsed,false);
+      assert.equal(trace.length,0);
+      observer.accepted();
+      observer.accepted();
+    });
+    assert.equal(lines.length,1);
+    assert.match(lines[0],new RegExp('^BT_V3_'+label+'_[0-9]+_[0-9]+_1870000000000_1870000000133_0$'));
+  }
+});
+test('D1 proof cannot be produced by legacy, denied, redirected or untrusted transfers',async()=>{
+  const output=await captureList(async()=>{
+    for (const [response,init,path,kind] of [
+      [syncReply(),{method:'GET'}],[syncReply(),{headers:{}}],[syncReply(),{redirect:'follow'}],
+      [syncReply(),{signal:AbortSignal.abort()}],
+      [syncReply(),{},origin+'/rest/v1/rpc/mobile_sync_visible_v2'],
+      [syncReply(),{},'https://other.invalid/api/plan-sync'],[syncReply(),{},syncPath,'untrusted'],
+      [syncReply({'x-bt-qa-source':'legacy'})],[syncReply({'x-bt-qa-end-ms':'0'})],
+      [syncReply({'content-type':'text/plain'})],[syncReply({},206)],[syncReply({},401)],
+      [Object.defineProperty(syncReply(),'redirected',{value:true})],
+      [Object.defineProperty(syncReply(),'url',{value:'https://other.invalid'})]
+    ]) {
+      const probe=observeD1(origin);
+      globalThis.fetch=async()=>response;
+      await probe.send(kind??'reserves',path??syncPath,{...listInit(),...init});
+      probe.accepted();
+    }
+  });
+  assert.deepEqual(output,[]);
+});
+test('load asks only for the two active exact lists and never cancels in-flight work',async()=>{
+  const requests=[];
+  const client={refetchQueries(...args){requests.push(args);return Promise.reject(new Error('private'));}};
+  refreshActiveLists(client,{reserves:()=>['a'],sitePlans:()=>['b']});
+  assert.deepEqual(requests,['a','b'].map(k=>[{exact:true,type:'active',queryKey:[k]},{cancelRefetch:false}]));
+});

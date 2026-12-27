@@ -163,6 +163,7 @@ def main():
     misses=0
     passed=[]
     cold_build=os.environ.get("QA_COLD_BUILD_CHECKED")=="1" and os.environ.get("BUILD")=="candidate" and os.environ.get("GITHUB_ACTIONS")=="true"
+    load = os.environ.get("QA_D1_LOAD") == "1"
     for i in order:
         a=plans[i-1]
         b=plans[a.against-1]
@@ -218,7 +219,7 @@ def main():
         # briefly outside both measured intervals for an overlapping request
         # still in flight. Never trigger a new fetch or retry a failed tap.
         trace=b''
-        proof=evidence.inspect(trace)
+        proof=evidence.inspect(trace,require_d1=True,require_load=load)
         verified_process=False
         try:
             for delay in (0,0.5,1.5,2.0):
@@ -227,14 +228,14 @@ def main():
                     stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
                 if raw.returncode: break
                 trace=raw.stdout
-                proof=evidence.inspect(trace)
+                proof=evidence.inspect(trace,require_d1=True,require_load=load)
                 if not row.get('ui_valid') or not proof['unique_reads'] or all(proof[k]['sync_reads'] for k in evidence.ACTIONS):
                     break
             verified_process=d.call('shell','pidof','-s',dr.PKG).strip()==pid
         except Exception:
             pass
         proof.update(cold_build=cold_build,same_process=verified_process)
-        certified=cold_build and verified_process and evidence.certify(row,proof)
+        certified=cold_build and verified_process and evidence.certify(row,proof,require_d1=True,require_load=load)
         row.update(verified_v3=certified,proof=proof)
         if certified:
             passed.append(i)
@@ -270,7 +271,9 @@ def main():
         if i!=order[-1]:
             # Keep the instrumented reader running through both complete
             # actions. Only after recording them stop the disposable test app.
-            cool_down=65 if consecutive_failures else 15
+            # Only shorten idle time *after* a clean, fully stopped process.
+            # Keep all retry, security, UI, transfer and timeout checks.
+            cool_down=65 if consecutive_failures else (4 if load and row.get('ui_valid') and row.get('returned') else 15)
             emit(stage='rest_between_launches',seconds=cool_down,index=i)
             time.sleep(cool_down)
     emit(stage='completed',misses=misses)

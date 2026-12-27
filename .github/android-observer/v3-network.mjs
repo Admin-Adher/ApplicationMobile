@@ -62,3 +62,51 @@ export function observeFile(path, init, run) {
   console.info('BT_V3_start_' + action);
   return tracked(action, run, init.signal);
 }
+
+// One observer per list.read call. Capture only the request timing here.
+// Do not treat 200, JSON parsing, the previous snapshot, a 401 retry or a
+// redirected request as proof that the delegated list was actually usable.
+export function observeD1(origin) {
+  let pending;
+  async function send(kind, url, init) {
+    pending = undefined;
+    const start = Math.floor(performance.now());
+    const response = await fetch(url, init);
+    const end = Math.floor(performance.now());
+    try {
+      const prefix = kind === 'reserves' ? 'BT_V3_d1reserves_'
+        : kind === 'site_plans' ? 'BT_V3_d1plans_' : null;
+      const headers = new Headers(init.headers);
+      if (prefix && url === origin + '/api/plan-sync' && init.method === 'POST'
+          && init.redirect === 'error' && init.credentials === 'omit' && !init.signal?.aborted
+          && /^Bearer \S+$/.test(headers.get('authorization') || '')
+          && headers.get('content-type') === 'application/json' && response.status === 200
+          && response.ok && !response.redirected && (!response.url || response.url === url)
+          && response.headers.get('x-bt-qa-source') === 'd1'
+          && /^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(response.headers.get('content-type') || '')) {
+        const first = millis(response,'x-bt-qa-start-ms');
+        const last = millis(response,'x-bt-qa-end-ms');
+        if (first && last > first) pending = prefix + [start,end,first,last,0].join('_');
+      }
+    } catch { pending = undefined; }
+    return response;
+  }
+  function accepted() {
+    const line = pending;
+    pending = undefined;
+    if (line) console.info(line);
+  }
+  return {send,accepted};
+}
+
+// In a dedicated load test, ask the mounted application to re-read its
+// lists. Never fabricate a request, cancel a real sync, delay the reader,
+// repeat a click, or count these hints as completed transfers.
+export function refreshActiveLists(client, keys) {
+  for (const getKey of [() => keys.reserves(), () => keys.sitePlans()]) {
+    try {
+      void client.refetchQueries({type:'active', exact:true, queryKey:getKey()},
+        {cancelRefetch:false}).catch(()=>{});
+    } catch { /* No matching D1 proof means no certification. */ }
+  }
+}
