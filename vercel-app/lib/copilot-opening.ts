@@ -89,7 +89,6 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     check(projection,'UNAVAILABLE');
     v=projection.visible; s=projection.service;
     check(v.org===org && s.authority?.organization_id===org,'FORBIDDEN');
-    visibilityMs=resolverMs=Date.now()-authenticated;
   } else {
     const caller = createUserScopedClient(token);
     check(caller,'UNAVAILABLE');
@@ -162,7 +161,12 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
       path.replace(/^\/?(photos|documents)\//i,'') === asset.object_key))),'FORBIDDEN');
 
   const separate=transportV2 && s.prepared?.version===2;
-  if (delegated) check(separate,'UNAVAILABLE');
+  const assetId = String(asset.asset_id);
+  const reviews = firstReviews(s.review,v.plans,owner,input,assetId,page);
+  if (delegated) {
+    check(asset.provider==='r2','FORBIDDEN');
+    check(separate && reviews,'UNAVAILABLE');
+  }
   const [url,prepared]=await Promise.all([
     signAuthorizedObject(client,asset,180),
     separate ? readPreparedV2(delegated ? null : client,s.prepared,asset,projectId,planId,canonical,comparison,request.signal)
@@ -174,10 +178,8 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   // During KV propagation, repeat the complete authorized v1 flow exactly
   // once. Neither a rejected session nor a failed policy may take this path.
   if (separate && !prepared) return resolvePlanBundle(request,input,page,true);
-  const assetId = String(asset.asset_id);
   const renderVersion = canonical && typeof plan.uploaded_at === 'string' && plan.uploaded_at
     ? JSON.stringify([plan.uploaded_at,plan.revision_number]) : undefined;
-  const reviews = firstReviews(s.review,v.plans,owner,input,assetId,page);
   // A file open consumes no AI. The optional balance is still verified
   // by the model route before every inference, never inferred here.
   const picker = request.headers.get('x-buildtrack-plan-catalog') === '1' ? {
@@ -192,9 +194,13 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     const {images,pageCount,analysis:{width,height,features,partial}}=prepared.part;
     prepared.part={images,pageCount,pages:[],analysis:{width,height,features,partial,lines:[]}};
   }
-  const timing = 'auth;dur='+(authenticated-started)+', plan;dur='+(loaded-authenticated)+
-    ', visibility;dur='+visibilityMs+', resolver;dur='+resolverMs+', sign;dur='+(Date.now()-loaded);
+  // A Cloudflare round trip includes transport and verification. It
+  // cannot be reported as two SQL calls or as the pure D1 execution time.
+  const loading = delegated ? ', cfprojection;dur='+(loaded-authenticated) :
+    ', plan;dur='+(loaded-authenticated)+', visibility;dur='+visibilityMs+', resolver;dur='+resolverMs;
+  const timing = 'auth;dur='+(authenticated-started)+loading+', sign;dur='+(Date.now()-loaded);
   if (prepared || Date.now()-started > 1000) console.info('plan-open-ms',comparison?'compare':prepared?'prepared':'original',timing);
-  if(transportV2) console.info('plan-v2-source',separate?'parts':prepared?'inline':'original');
+  if(delegated) console.info('plan-v3-source','d1-parts');
+  else if(transportV2) console.info('plan-v2-source',separate?'parts':prepared?'inline':'original');
   return {data:{assetId,url,renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews,prepared},timing,transportV2};
 }

@@ -26,6 +26,7 @@ const fixture=()=>{
     visible:{actor,org,site:{id:site},plan:sheet,plans:[sheet],pins:[]},
     service:{
       authority:{user_id:actor,organization_id:org,membership_status:'active',role:'chef_equipe'},
+      review:{asset:'a',page:1,memory:{version:0,revisions:[]},references:[],examples:[]},
       ...sheet,project:site,plan,prepared:{version:2},control:{enabled:true},
       candidates:[{asset_id:'a',organization_id:org,resource_type:'site_plans',resource_id:plan,
         object_key:'private-object',status:'ready',provider:'r2'}],
@@ -90,6 +91,8 @@ it('delegates only the configured site for prepared opening and comparison',asyn
     const out=await run({headers:{...headers,'x-buildtrack-compare':compare?'1':'0'}});
     assert.equal(out.data.assetId,'a');
     assert.equal(out.transportV2,true);
+    assert.match(out.timing,/^auth;dur=\d+, cfprojection;dur=\d+, sign;dur=\d+$/);
+    assert.equal(out.data.reviews.assetId,'a');
     assert.deepEqual(out.data.prepared.part.pages,compare?[]:[1]);
     const index=Number(compare);
     assert.deepEqual(JSON.parse(String(s.worker.mock.calls[index][1]?.body)),{actor,org,site,plan,compare});
@@ -234,4 +237,18 @@ it('propagates cancellation and drops abandoned shadow comparisons',async()=>{
   await new Promise<void>(resolve=>setImmediate(resolve));
   assert.deepEqual(shadowLogs(),[]);
   assert.equal(s.sign.mock.calls.length,0);
+});
+
+it('refuses another storage provider or an unbound review before signing',async()=>{
+  const foreign=fixture();
+  foreign.service.candidates[0].provider='other';
+  s.worker.mockResolvedValueOnce(Response.json(foreign));
+  await assert.rejects(run(),/FORBIDDEN/);
+  const stale=fixture();
+  stale.service.review.asset='old';
+  s.worker.mockResolvedValueOnce(Response.json(stale));
+  await assert.rejects(run(),/UNAVAILABLE/);
+  assert.equal(s.sign.mock.calls.length,0);
+  assert.equal(s.v2.mock.calls.length,0);
+  noSQL();
 });
