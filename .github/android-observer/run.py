@@ -3,6 +3,7 @@ import sys,os,re,contextlib,json,time,logging,subprocess,secrets,urllib.request,
 import select
 import device_reader as dr
 import device_resume,device_filter
+import v3_evidence as evidence
 logging.disable(logging.CRITICAL)
 
 def emit(**obj):
@@ -160,6 +161,8 @@ def main():
     consecutive_failures=0
     d.call('shell','svc','power','stayon','true')
     misses=0
+    passed=[]
+    cold_build=os.environ.get("QA_COLD_BUILD_CHECKED")=="1" and os.environ.get("BUILD")=="candidate" and os.environ.get("GITHUB_ACTIONS")=="true"
     for i in order:
         a=plans[i-1]
         b=plans[a.against-1]
@@ -190,6 +193,8 @@ def main():
         orig=dr.stop_reading
         dr.stop_reading=before_close
         try:
+            pid=d.call('shell','pidof','-s',dr.PKG).strip()
+            dr.check(pid.isdigit(),'wrong_process')
             d.call('logcat','-c')
             signal=RenderSignal(d)
             try:
@@ -202,20 +207,45 @@ def main():
                        signal_fallback=signal.failed)
         finally:
             dr.stop_reading=orig
+        # Only the current process may corroborate this UI observation. Wait
+        # briefly outside both measured intervals for an overlapping request
+        # still in flight. Never trigger a new fetch or retry a failed tap.
+        trace=b''
+        proof=evidence.inspect(trace)
+        verified_process=False
+        try:
+            for delay in (0,0.5,1.5,2.0):
+                if delay: time.sleep(delay)
+                raw=subprocess.run(['adb','-s','emulator-5554','logcat','-d','-v','raw','--pid='+pid.decode('ascii'),'-s','ReactNativeJS:I'],
+                    stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
+                if raw.returncode: break
+                trace=raw.stdout
+                proof=evidence.inspect(trace)
+                if not row.get('ui_valid') or not proof['unique_reads'] or all(proof[k]['sync_reads'] for k in evidence.ACTIONS):
+                    break
+            verified_process=d.call('shell','pidof','-s',dr.PKG).strip()==pid
+        except Exception:
+            pass
+        proof.update(cold_build=cold_build,same_process=verified_process)
+        certified=cold_build and verified_process and evidence.certify(row,proof)
+        row.update(verified_v3=certified,proof=proof)
+        if certified:
+            passed.append(i)
+            row.update(ok=True,under_5s=True,unverified=[])
+        else:
+            misses+=1
         emit(stage='observation',row=row)
         try:
-            trace=subprocess.run(['adb','-s','emulator-5554','logcat','-d','-s','ReactNativeJS:I'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
-            events=re.findall(rb'BT_TEST_CLOCK_(auth|request|fetch|headers|binary|response|page|draw|decoded|second|panel|summary|elements)_(\d{13})',trace.stdout)
-            counts={key.lower():trace.stdout.count(('BT_TEST_'+key).encode()) for key in
+            events=re.findall(rb'BT_TEST_CLOCK_(auth|request|fetch|headers|binary|response|page|draw|decoded|second|panel|summary|elements)_(\d{13})',trace)
+            counts={key.lower():trace.count(('BT_TEST_'+key).encode()) for key in
                     ('SOCKET_attempt','SOCKET_kept','SOCKET_restart','STREAM_kept','STREAM_rejoin')}
-            catalog=re.findall(rb'BT_TEST_CATALOG_(disabled|inactive|quota|unavailable|ready)\b',trace.stdout)
-            action=re.findall(rb'BT_TEST_ACTION_(ready|pending|busy|offline|unavailable|error)\b',trace.stdout)
+            catalog=re.findall(rb'BT_TEST_CATALOG_(disabled|inactive|quota|unavailable|ready)\b',trace)
+            action=re.findall(rb'BT_TEST_ACTION_(ready|pending|busy|offline|unavailable|error)\b',trace)
             emit(stage='timeline',index=i,events=[[n.decode(),int(t)] for n,t in events][:40],
                  catalog=[s.decode() for s in catalog[-1:]], action=[s.decode() for s in action[-1:]],**counts)
             del trace
         except Exception:
             emit(stage='timeline_unavailable',index=i)
-        if not (row['ui_valid'] and row['timings_within_budget']): misses+=1
         if not row['ui_complete']:
             unsafe=row.get('error') in dr.SECURITY_STOP or row.get('return_error') in dr.SECURITY_STOP
             emit(stage='ui_check',view=saved or ({} if unsafe else summary(d,a,b,site)))
@@ -233,11 +263,13 @@ def main():
         if i!=order[-1]:
             # Keep the instrumented reader running through both complete
             # actions. Only after recording them stop the disposable test app.
-            cool_down=100 if consecutive_failures else 55
+            cool_down=65 if consecutive_failures else 15
             emit(stage='rest_between_launches',seconds=cool_down,index=i)
             time.sleep(cool_down)
     emit(stage='completed',misses=misses)
-    return 6 if misses else 0
+    references=[plans[i-1].against for i in passed]
+    complete=evidence.full_coverage(order,passed) and evidence.full_coverage(order,references)
+    return 0 if not misses and complete else 6
 out=sys.stdout
 if __name__=='__main__':
     with open(os.devnull,'w') as silent,contextlib.redirect_stdout(silent),contextlib.redirect_stderr(silent):

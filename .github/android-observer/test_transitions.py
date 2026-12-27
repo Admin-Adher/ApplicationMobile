@@ -57,7 +57,8 @@ class Regression(unittest.TestCase):
             with self.subTest(phase=phase,label=label):
                 d=Transition(phase,label,button,3,start)
                 rc,events,r=self.passage(d)
-                self.assertEqual(rc,0,r)
+                self.assertEqual(rc,6,r)  # UI-only simulations cannot establish live overlap.
+                self.assertFalse(r['verified_v3'])
                 self.assertTrue(r['ui_valid'] and r['returned'])
                 self.assertEqual(d.unsafe_taps,[])
                 self.assertEqual(r['ambiguous_frames'],3)

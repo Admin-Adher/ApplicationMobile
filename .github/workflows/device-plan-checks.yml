@@ -29,7 +29,7 @@ jobs:
           java-version: 17
       - uses: actions/checkout@v4
         with:
-          ref: d05d41b6ad11c99e2f21b10ee809515a55a0a3b1
+          ref: 01bbbd52d30d944893c038d21ec41bc099caad9c
           path: candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -57,10 +57,12 @@ jobs:
           set -euo pipefail
           unset GITHUB_RUN_NUMBER ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           export BUILD_NUMBER=1348
-          export EXPO_PUBLIC_SUPABASE_URL="https://bt-qa-faa00764480db837.atelier-612d2388fe.workers.dev"
+          export EXPO_PUBLIC_SUPABASE_URL="https://bt-qa-3c025e4df0b7456d.atelier-612d2388fe.workers.dev"
           test -s lib/backgroundReads.ts
           echo "Candidate source $(git rev-parse HEAD)"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" "platforms;android-36" > "$RUNNER_TEMP/compile-sdk.log"
+          node --test ../.github/android-observer/test-v3-network.mjs
+          cp ../.github/android-observer/v3-network.mjs lib/v3Network.js
           npm ci --no-fund --no-audit
           node - <<'JS'
           const fs=require('node:fs'), a=require('./app.json');
@@ -84,7 +86,9 @@ jobs:
               ('lib/planCache.ts','async function getCachedPlanUriForScope(', 'null'),
               ('lib/media.ts','async function existingDiskPath(', 'null'),
               ('lib/media.ts','function cachedValue(', 'null'),
-              ('lib/copilot/plan-page-cache.ts','get(key:string|undefined) {','undefined')
+              ('lib/copilot/plan-page-cache.ts','get(key:string|undefined) {','undefined'),
+              ('lib/copilot/plan-page-cache.ts','hasSelection(owner:string,input:Input,page:number) {','false'),
+              ('lib/copilot/plan-page-cache.ts','put(key:string|undefined, pageNumber:number, source:RenderedPage) {','undefined')
           ):
               t=Path(path).read_text()
               start=t.index(fn)
@@ -98,7 +102,7 @@ jobs:
           replace_once("lib/wakeSubscriptions.ts", "if (generation === current && !kept) rejoin();", "if (generation === current) console.info(\"BT_TEST_STREAM_\" + (kept?\"kept\":\"rejoin\")); if (generation === current && !kept) rejoin();")
           replace_once("components/copilot/MobileCopilot.tsx", "const required = catalog ? missing(task, form, catalog) : undefined;", "if (task === \"plan\" && loaded) console.info(\"BT_TEST_CATALOG_\" + (disabled?\"disabled\":!catalog?.enabled?\"inactive\":catalog.remaining===0?\"quota\":unavailable?\"unavailable\":\"ready\")); const required = catalog ? missing(task, form, catalog) : undefined;")
           replace_once("components/copilot/MobilePlan.tsx", "const heading = copy.page + ' ' + page;", "if (ready && preview) console.info(\"BT_TEST_ACTION_\" + (!blocked?\"ready\":props.loadingCatalog?\"pending\":locked?\"busy\":!online?\"offline\":unavailable?\"unavailable\":\"error\")); const heading = copy.page + ' ' + page;")
-          replace_once("lib/media.ts", "function apiBaseUrl(): string {\n  return canonicalApiBaseUrl();", "function apiBaseUrl(): string {\n  return 'https://bt-qa-faa00764480db837.atelier-612d2388fe.workers.dev';")
+          replace_once("lib/media.ts", "function apiBaseUrl(): string {\n  return canonicalApiBaseUrl();", "function apiBaseUrl(): string {\n  return 'https://bt-qa-3c025e4df0b7456d.atelier-612d2388fe.workers.dev';")
           replace_once("components/copilot/CopilotReader.tsx", "const headers = typeof session", "console.info(\"BT_TEST_CLOCK_auth_\" + Date.now()); const headers = typeof session")
           replace_once("components/copilot/CopilotReader.tsx", "const data = await read(origin", "console.info(\"BT_TEST_CLOCK_request_\" + Date.now()); const data = await read(origin")
           replace_once("components/copilot/CopilotReader.tsx", "const prepared = withPrepared", "console.info(\"BT_TEST_CLOCK_response_\" + Date.now()); const prepared = withPrepared")
@@ -109,8 +113,17 @@ jobs:
           replace_once("components/copilot/MobilePlanTools.tsx", "<Text style={s.heading}>{labels.common} · {diff.common}</Text>", "<Text onLayout={() => console.info(\"BT_TEST_CLOCK_summary_\" + Date.now())} style={s.heading}>{labels.common} · {diff.common}</Text>")
           replace_once("components/copilot/MobilePlanTools.tsx", "<FlatList style={s.grow} {...planListWindow} data={rows}", "<FlatList onLayout={() => console.info(\"BT_TEST_CLOCK_elements_\" + Date.now())} style={s.grow} {...planListWindow} data={rows}")
           replace_once("components/copilot/MobilePlanTools.tsx", "if (!controller.signal.aborted) setSecond(result);", "if (!controller.signal.aborted) { console.info(\"BT_TEST_CLOCK_second_\" + Date.now()); setSecond(result); }")
-          replace_once("lib/copilot/mobileService.ts", "const response = await fetch(url, init)", "const target = new URL(url); if (target.pathname.startsWith(\"/api/copilot\")) url = \"https://bt-qa-faa00764480db837.atelier-612d2388fe.workers.dev\" + target.pathname; console.info(\"BT_TEST_CLOCK_fetch_\" + Date.now()); const response = await fetch(url, init)")
+          replace_once("lib/copilot/mobileService.ts", "const response = await fetch(url, init)", "const target = new URL(url); if (target.pathname.startsWith(\"/api/copilot\")) url = \"https://bt-qa-3c025e4df0b7456d.atelier-612d2388fe.workers.dev\" + target.pathname; console.info(\"BT_TEST_CLOCK_fetch_\" + Date.now()); const response = await fetch(url, init)")
           replace_once("lib/copilot/mobileService.ts", "switch (response.status) {", "console.info(\"BT_TEST_CLOCK_headers_\" + Date.now()); if (response.headers.get(\"content-type\")?.startsWith(\"application/vnd.buildtrack.plan-v2\")) console.info(\"BT_TEST_CLOCK_binary_\" + Date.now()); switch (response.status) {")
+          # The SDK dispatch function is invoked only after queueing/coalescing.
+          # Authentication, unrelated RPCs and failed/aborted responses do not count.
+          replace_once('lib/supabase.ts', "import { wakeHeartbeat }", "import { observeList } from './v3Network';\nimport { wakeHeartbeat }")
+          replace_once('lib/supabase.ts', 'const retryTimeoutMs = timeoutForUrl(url);', 'let qaList = false; const retryTimeoutMs = timeoutForUrl(url);')
+          replace_once('lib/supabase.ts', "if (nativeSyncV2 && method === 'GET' && !upstream && kind === 'other')", "qaList = true; if (nativeSyncV2 && method === 'GET' && !upstream && kind === 'other')")
+          replace_once('lib/supabase.ts', 'return fetch(input, { ...(authInit ?? {}), signal: controller.signal })', 'return observeList(qaList, () => fetch(input, { ...(authInit ?? {}), signal: controller.signal }), controller.signal)')
+          replace_once('lib/copilot/mobileService.ts', "import { canReadPlanBinary,", "import { observeFile } from '../v3Network';\nimport { canReadPlanBinary,")
+          replace_once('lib/copilot/mobileService.ts', 'const response = await fetch(url, init)', 'const response = await observeFile(target.pathname, init, () => fetch(url, init))')
+          replace_once('components/copilot/CopilotReader.tsx', 'if (result) {console.info(', 'if (result) {console.info(prepared ? (progress?.comparison ? "BT_V3_used_compare" : "BT_V3_used_open") : "BT_V3_invalid"); console.info(')
           PY
           export NODE_ENV=production
           npx expo prebuild --platform android --clean --no-install
@@ -135,6 +148,8 @@ jobs:
           with ZipFile('buildtrack-release.apk') as apk:
               js=apk.read('assets/index.android.bundle')
               assert len(js)>1000000 and any(f.startswith('lib/x86_64/') for f in apk.namelist())
+              for marker in (b'BT_V3_used_open',b'BT_V3_used_compare',b'x-bt-qa-start-ms',b'x-bt-qa-end-ms'):
+                  assert marker in js, 'Missing measurement hooks'
               for k in ('EXPO_PUBLIC_SUPABASE_URL','EXPO_PUBLIC_API_URL'):
                   assert os.environ[k].encode() in js, k
           m=(Path(os.environ['RUNNER_TEMP'])/'manifest.txt').read_text()
@@ -143,7 +158,8 @@ jobs:
           assert 'https://u.expo.dev/' not in m, 'Unexpected OTA URL'
           print('Branch build verified, release mode, local test signature, no production updates.')
           PY
-          sha256sum "$apk"
+          sha256sum "$apk" > "$RUNNER_TEMP/qa-build.sha256"
+          cat "$RUNNER_TEMP/qa-build.sha256"
       - name: Check cold Release APK with real foreground reads on Android 15
         run: |
           set -eo pipefail
@@ -183,6 +199,7 @@ jobs:
           adb shell wm size 720x1612
           adb shell wm density 320
           python3 -m pip install --quiet 'uiautomator2==3.2.10' 'pillow>=10' > "$RUNNER_TEMP/pip.txt"
+          sha256sum -c "$RUNNER_TEMP/qa-build.sha256"
           adb install buildtrack-release.apk
           adb shell pm revoke --user 0 com.buildtrack.app android.permission.POST_NOTIFICATIONS
           adb shell pm set-permission-flags --user 0 com.buildtrack.app android.permission.POST_NOTIFICATIONS user-set user-fixed
@@ -281,7 +298,9 @@ jobs:
           export ANDROID_SERIAL=emulator-5554
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+          sha256sum -c "$RUNNER_TEMP/qa-build.sha256"
           (cd .github/android-observer && python3 -m unittest discover -q)
           remaining=$(( 6900 - $(date -u +%s) + $(cat "$RUNNER_TEMP/qa_started") ))
           test "$remaining" -gt 0
+          export QA_COLD_BUILD_CHECKED=1
           timeout --kill-after=5s "${remaining}s" python3 .github/android-observer/run.py 2>/dev/null

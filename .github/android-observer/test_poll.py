@@ -80,7 +80,7 @@ class Poll(unittest.TestCase):
     def test_thirty_five_cold_processes(self):
         d=Delayed()
         rc,rows=self.exercise(d,35)
-        self.assertEqual(rc,0)
+        self.assertEqual(rc,6)  # A full set of mocked UI events alone cannot pass.
         self.assertEqual((d.restarts,d.snapshots,len(d.homes)),(34,35,70))
         for i,r in enumerate(rows):
             self.assertEqual((r['index'],r['against']),(i+1,(i+1)%35+1))

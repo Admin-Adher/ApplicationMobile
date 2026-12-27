@@ -87,6 +87,11 @@ class Harness(mockui.Drive):
 class Hooks(unittest.TestCase):
     def passage(self,d,direct=True,order='1'):
         stream=[]
+        def command(args,**kw):
+            if 'logcat' in args and '-d' in args and getattr(d,'trace',None):
+                self.assertIn('--pid=999',args)
+                return SimpleNamespace(stdout=d.trace(d.restarts),returncode=0)
+            return SimpleNamespace(stdout=b'',returncode=1)
         with patch.object(dr,'DIRECT_READER',direct),patch.object(dr,'CLOCK',lambda:d.now), \
              patch.object(dr,'epoch',lambda:round(d.now*1000)),patch.object(dr.time,'sleep',d.track), \
              patch.object(dr.time,'monotonic',lambda:d.now),patch.dict(os.environ,PLAN_ORDER=order,BUILD='candidate',GITHUB_ACTIONS='true'), \
@@ -94,7 +99,7 @@ class Hooks(unittest.TestCase):
              patch.object(dr,'Device',return_value=d),patch.object(dr,'login',return_value={}), \
              patch.object(dr,'resume_after_restart',return_value={}), \
              patch.object(run,'emit',side_effect=lambda **x:stream.append(x)), \
-             patch.object(run.subprocess,'run',return_value=SimpleNamespace(stdout=b'',returncode=1)), \
+             patch.object(run.subprocess,'run',side_effect=command), \
              patch.object(run.urllib.request,'urlopen',side_effect=AssertionError('forbidden network')):
             if not direct:
                 with self.assertRaisesRegex(dr.Stop,'direct_mode_required'):run.main()
@@ -114,7 +119,8 @@ class Hooks(unittest.TestCase):
             with self.subTest(mode=mode):
                 d=Harness(mode)
                 rc,stream,r=self.passage(d)
-                self.assertEqual(rc,0,r)
+                self.assertEqual(rc,6,r)  # UI-only simulations cannot establish live overlap.
+                self.assertFalse(r['verified_v3'])
                 self.assertTrue(r['direct'] and r['ui_valid'])
                 self.assertEqual(d.homes,['picker','selectB'])
                 self.assertEqual(d.taps[1][:3],(mockui.DIRECT,(542,308,680,416),1))
