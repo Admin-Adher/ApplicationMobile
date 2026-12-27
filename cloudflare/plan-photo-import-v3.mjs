@@ -3,6 +3,7 @@
 // from a public handler. Use a trusted adapter to headR2Object.
 import {isDeepStrictEqual as same} from 'node:util';
 import {Buffer} from 'node:buffer';
+import {randomBytes} from 'node:crypto';
 import {id,uuid,ref,safeKey,metadata} from './plan-photo-types-v3.mjs';
 const check=(ok,code='PHOTO_INVENTORY')=>{if(!ok)throw Error(code);};
 const required=(pilot)=>pilot?.enabled===true&&pilot.dataStore==='d1'&&pilot.syncLists===true&&
@@ -15,11 +16,13 @@ function matches(value,asset) {
   if(value.startsWith('https://'))return value===asset.legacy_url;
   return !value.includes('://')&&value.replace(/^\/?photos\//,'')===asset.object_key;
 }
-function refs(row) {
+const localFile=value=>typeof value==='string'&&/^file:\/\/\/.+/i.test(value);
+function refs(row,diagnose=false) {
   const values=new Map();
   function add(value,slot) {
     if(value==null||value==='')return;
-    check(ref(value)&&!(/^[a-z][a-z0-9+.-]*:/i.test(value)&&!/^https:\/\/|^btmedia:\/\//.test(value)),'PHOTO_REFERENCE');
+    check(ref(value)&&((diagnose&&localFile(value))||
+      !(/^[a-z][a-z0-9+.-]*:/i.test(value)&&!/^https:\/\/|^btmedia:\/\//.test(value))),'PHOTO_REFERENCE');
     const slots=values.get(value)??new Set(['auto']);
     if(slot!=='photo_uri')slots.add('photos');
     slots.add(slot);
@@ -35,7 +38,7 @@ function refs(row) {
   return values;
 }
 
-export function preparePlanPhotos(pilot,rows,activePlans,{assets,links,expected}) {
+function inspectLinks(pilot,rows,activePlans,{assets,links,expected},diagnose) {
   check(required(pilot)&&Array.isArray(rows)&&Array.isArray(activePlans)&&activePlans.length>0&&
     activePlans.every(id)&&new Set(activePlans).size===activePlans.length);
   check(Array.isArray(assets)&&assets.length===expected?.assets&&Array.isArray(links)&&links.length===expected.links);
@@ -59,9 +62,11 @@ export function preparePlanPhotos(pilot,rows,activePlans,{assets,links,expected}
     list.push(l);byOwner.set(l.resource_id,list);
   }
   const eligible=new Set(activePlans),out=[];
+  let pending=0;
   for(const r of rows) {
     if(r.deleted_at!=null||r.archived_at!=null||!eligible.has(r.plan_id))continue;
-    for(const [value,slots] of refs(r)) {
+    for(const [value,slots] of refs(r,diagnose)) {
+      if(diagnose&&localFile(value)){pending++;continue;}
       const found=new Map();
       for(const l of byOwner.get(r.id)??[]) {
         const a=registry.get(l.asset_id);
@@ -74,11 +79,96 @@ export function preparePlanPhotos(pilot,rows,activePlans,{assets,links,expected}
       out.push({reserve:r.id,plan:r.plan_id,ref:value,asset});
     }
   }
-  check(out.length===expected.photos,'PHOTO_COUNT');
-  return out;
+  check(out.length+pending===expected.photos,'PHOTO_COUNT');
+  return {out,pending};
 }
 
-export async function seedPlanPhotos({db,pilot,bucket},rows,inventory) {
+// Diagnostic counts never supply a subset to the importer. Missing local
+// references still count towards the expected number of active links.
+export function auditPlanPhotos(pilot,rows,activePlans,inventory,recovered) {
+  const {out,pending}=inspectLinks(pilot,rows,activePlans,inventory,true);
+  const linked=new Set(out.map(p=>p.asset.id));
+  check(recovered.every(asset=>linked.has(asset)),'PHOTO_COPY_LINK');
+  return {eligiblePairs:out.length,eligibleAssets:linked.size,pendingFiles:pending};
+}
+
+export function preparePlanPhotos(pilot,rows,activePlans,inventory) {
+  return inspectLinks(pilot,rows,activePlans,inventory,false).out;
+}
+
+// Private operator handoff. Keep the recovered registry in memory only.
+// The narrow operator projection must match the complete, independent
+// revision-zero export. Neither the projection nor filtered rows may seed D1.
+export function bindPhotoSeed(pilot,snapshot,registry,expiry) {
+  const {org,site,baseline}=pilot;
+  const {reserves,plans}=structuredClone(snapshot);
+  const inventory=structuredClone(registry);
+  const live=()=>check(Number.isSafeInteger(expiry)&&Date.now()<expiry&&Date.now()>=expiry-3600000,'PHOTO_EXPIRED');
+  live();
+  check(required(pilot)&&pilot.requirePhotoRegistry===true,'DISABLED');
+  preparePlanPhotos(pilot,reserves,plans.map(p=>p.id),inventory);
+  let consumed=false;
+  return async ({db,pilot:target,bucket,verifyExternalFence},fullRows)=>{
+    live();
+    const scope=structuredClone(target),rows=structuredClone(fullRows);
+    check(!consumed&&required(scope)&&scope.requirePhotoRegistry===true&&scope.org===org&&scope.site===site&&
+      scope.baseline===baseline&&typeof verifyExternalFence==='function','PHOTO_SCOPE');
+    const source=new Map(reserves.map(row=>[row.id,row]));
+    check(Array.isArray(rows)&&rows.length===source.size,'PHOTO_ROWS');
+    for(const row of rows){
+      const projection=source.get(row.id);
+      check(projection&&Object.keys(projection).every(k=>Object.hasOwn(row,k)&&same(projection[k],row[k])),'PHOTO_ROWS');
+      source.delete(row.id);
+    }
+    consumed=true;
+    async function fence(){
+      live();
+      const claim=Object.freeze({org,site,baseline,operation:'publish',nonce:randomBytes(16).toString('hex')});
+      const proof=await verifyExternalFence(claim);
+      check(proof&&Object.keys(claim).every(k=>claim[k]===proof[k])&&
+        ['legacyRoutesFenced','sourceWritesFenced','mediaWritersFenced','membershipsFenced','reviewsFenced','ddlFenced']
+          .every(k=>proof[k]===true)&&Number.isSafeInteger(proof.validUntil)&&proof.validUntil>Date.now(),'PHOTO_FENCE');
+      live();
+      return proof.validUntil;
+    }
+    const until=await fence();
+    const catalog=await db.withSession('first-primary').prepare(`SELECT c.plan,c.meta,c.selection FROM bt_catalog c
+      JOIN bt_generations g ON g.gen=c.gen WHERE c.gen=? AND g.org=? AND g.site=?
+      AND g.state='blocked' AND g.valid_until>? AND g.expected_plans=?`)
+      .bind(baseline,org,site,Date.now(),plans.length).all();
+    const active=new Map(plans.map(p=>[p.id,p]));
+    check(catalog.success&&catalog.results?.length===active.size,'PHOTO_PLANS');
+    for(const entry of catalog.results){
+      const plan=active.get(entry.plan),meta=JSON.parse(entry.meta),selection=JSON.parse(entry.selection);
+      check(plan&&plan.id===meta.id&&plan.id===selection.id&&plan.file_type===meta.file_type&&
+        plan.uri===selection.uri,'PHOTO_PLANS');
+      active.delete(entry.plan);
+    }
+    return seedPlanPhotos({db,pilot:scope,bucket,beforePhotoSeal:async()=>{
+      await fence();
+      check(until>Date.now(),'PHOTO_FENCE');
+    }},rows,inventory);
+  };
+}
+
+// The original set is immutable. A later reserve deletion may remove
+// access to one of its entries, but no new visible reference may be absent.
+export async function assertPublishedPhotoCoverage(session,{org,site,baseline},rows,activePlans) {
+  const set=await session.prepare('SELECT expected FROM bt_photo_sets WHERE baseline=? AND org=? AND site=? AND sealed=1')
+    .bind(baseline,org,site).first();
+  check(set&&Number.isSafeInteger(set.expected)&&set.expected>=0,'PHOTO_UNSEALED');
+  const data=await session.prepare('SELECT reserve,plan,ref FROM bt_photo_items WHERE baseline=?').bind(baseline).all();
+  check(data.success&&data.results?.length===set.expected,'PHOTO_COUNT');
+  const key=(reserve,plan,value)=>JSON.stringify([reserve,plan,value]);
+  const entries=new Set(data.results.map(r=>key(r.reserve,r.plan,r.ref)));
+  const active=new Set(activePlans);
+  for(const row of rows){
+    if(row.deleted_at!=null||row.archived_at!=null||!active.has(row.plan_id))continue;
+    for(const value of refs(row).keys())check(entries.has(key(row.id,row.plan_id,value)),'PHOTO_LINK');
+  }
+}
+
+export async function seedPlanPhotos({db,pilot,bucket,beforePhotoSeal},rows,inventory) {
   const scope=structuredClone(pilot),allRows=structuredClone(rows),data=structuredClone(inventory);
   check(required(scope)&&typeof db?.withSession==='function'&&typeof bucket?.head==='function','DISABLED');
   const {org,site,baseline}=scope;
@@ -124,6 +214,7 @@ export async function seedPlanPhotos({db,pilot,bucket},rows,inventory) {
   }
   flush();
   batch.push(statement('UPDATE bt_photo_sets SET sealed=1 WHERE baseline=? AND org=? AND site=?',baseline,org,site));
+  if(beforePhotoSeal)await beforePhotoSeal();
   const result=await session.batch(batch);
   check(result.length===batch.length&&result.every(x=>x.success)&&result.at(-1).meta?.changes===1,'PHOTO_UNKNOWN');
   return {photos:photos.length,assets:pinned.size};

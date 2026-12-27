@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {createHash,createHmac,randomUUID,randomBytes} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {runOperator,previewTransport} from '../vercel-app/scripts/plan-media-operator-v3.mjs';
+import {runOperator,previewTransport,verifyOperatorPhotos} from '../vercel-app/scripts/plan-media-operator-v3.mjs';
+import {actor,org,site,at,fixture} from './plan-d1-fixture.mjs';
+import worker from './plan-photo-v3.mjs';
 
-const origin='https://fixture.supabase.co',org=randomUUID(),site='site',sha='a'.repeat(40);
+const origin='https://fixture.supabase.co',sha='a'.repeat(40);
 const env={VERCEL:'1',VERCEL_ENV:'preview',VERCEL_TARGET_ENV:'preview',VERCEL_GIT_COMMIT_SHA:sha};
 const modified='Sat, 03 Jan 2026 08:03:00 GMT',type='image/jpeg';
 const bytes=new Uint8Array([255,216,255,1,2,3,4,5,6,7,8,9,255,217]);
@@ -181,4 +184,174 @@ test('a pinned deleted-only exclusion is checked without downloading or copying 
       assert.equal(data.reserves[0].deleted_at,'today');
     }
   }
+});
+
+function excluded(x){
+  const r=x.data.reserves[x.copy.expected.active];
+  r.archived_at=null;r.deleted_at=at;
+  Object.assign(x.data.reserves.at(-1),{deleted_at:null,archived_at:at});
+  x.copy.copies[2].excludeDeleted=true;
+}
+function recover(x,baseline=randomUUID(),patch={}){
+  const c={...x.copy,mode:'verify-legacy-photos',baseline,...patch};
+  return verifyOperatorPhotos({...env,BUILDTRACK_PLAN_MEDIA_OPERATOR:JSON.stringify(c)},
+    ['--verify-legacy-photos'],async()=>x.resources);
+}
+
+test('two restored copies, one deleted-only exclusion and three pending local references cannot supply a partial seed',async()=>{
+  const x=setup(true);
+  excluded(x);
+  const original=structuredClone(x.data);
+  const copied=await x.run(x.copy);
+  assert.equal(copied.newCopies,2);
+  assert.equal(copied.verifiedCopies,2);
+  assert.equal(copied.excludedDeleted,1);
+  delete x.io.createOnly;
+  const {report,seed}=await recover(x);
+  assert.equal(report.failed,0);
+  assert.equal(report.verifiedCopies,2);
+  assert.equal(report.newCopies,0);
+  assert.equal(report.excludedDeleted,1);
+  assert.equal(report.pairsDeleted,1);
+  assert.equal(report.pendingFiles,3);
+  assert.equal(report.eligiblePairs,813);
+  assert.equal(report.eligiblePairs+report.pendingFiles,report.pairsActive);
+  assert.equal(report.readyToSeed,0);
+  assert.equal(report.notReady,1);
+  assert.equal(seed,null);
+  assert.ok(counts(report));
+  assert.equal(x.events.get,4);
+  assert.equal(x.created.size,2);
+  assert.deepEqual(original,x.data);
+});
+
+test('verification cannot create a missing copy or accept changed bytes, source identity, or an active exclusion',async()=>{
+  for(const testCase of ['missing','bytes','source','exclusion','expired','cli']){
+    const x=setup();
+    excluded(x);
+    assert.equal((await x.run(x.copy)).newCopies,2);
+    let writes=0;
+    x.io.createOnly=async()=>{writes++;throw Error('must never be called');};
+    if(testCase==='missing')x.created.delete([...x.created.keys()][0]);
+    if(testCase==='bytes')x.io.get=async()=>{
+      const altered=bytes.slice();altered[4]++;
+      return new Response(altered,{headers:image().headers});
+    };
+    if(testCase==='source')[...x.storage.values()][0].version=randomUUID();
+    if(testCase==='exclusion') {
+      x.data.reserves[x.copy.expected.active].deleted_at=null;
+      x.copy.expected.active++;
+    }
+    if(testCase==='cli'){
+      const c={...x.copy,mode:'verify-legacy-photos',baseline:randomUUID()};
+      assert.equal((await x.run(c)).failed,1);
+      continue;
+    }
+    const {report,seed}=await recover(x,randomUUID(),testCase==='expired'?{expiry:0}:{});
+    assert.equal(report.failed,1);
+    assert.equal(report.notReady,1);
+    assert.equal(report.readyToSeed,0);
+    if(testCase==='missing')assert.equal(report.copyMissing,1);
+    assert.equal(seed,null);
+    assert.equal(writes,0);
+  }
+});
+
+const install=sql=>sql.exec(readFileSync(new URL('./plan-photo-v3.sql',import.meta.url),'utf8'));
+
+// Simulate a later independently complete export. Both active photos and
+// the deleted-only row remain linked to the exact original references.
+async function complete(t,onSeed) {
+  const x=setup();
+  excluded(x);
+  const {reserves,tenant_media_links:links,tenant_media_objects:assets,site_plans:plans}=x.data;
+  const owners=[reserves[0],reserves[1],reserves[x.copy.expected.active]];
+  const rows=['one','two','deleted'];
+  const photos=owners.map(r=>r.photo_uri);
+  const ctx=await fixture(t,({opts})=>{opts.pilot.requirePhotoRegistry=true;},{
+    photoRef:photos[0],
+    configurePhotoRows(records,pins){
+      pins.push({...pins[0],id:rows[1],plan_number:2});
+      records.push({...records[0],...pins[1],photo_uri:photos[1],photos:[{uri:photos[1]}]});
+      records.push({...records[0],id:rows[2],deleted_at:at,photo_uri:photos[2],photos:[{uri:photos[2]}],
+        plan_id:null,plan_number:null,plan_x:null,plan_y:null});
+    },
+    async afterImport({opts,inventory,sql}){
+      install(sql);
+      const full=inventory.reserves.reserves;
+      const sheet=inventory.sheets.plans[0];
+      const doc=inventory.sheets.assets[0];
+      const l=links.filter(link=>link.resource_type==='reserves'&&owners.some(r=>r.id===link.resource_id));
+      for(const link of l)link.resource_id=rows[owners.findIndex(r=>r.id===link.resource_id)];
+      l.push({organization_id:org,asset_id:doc.id,resource_type:'site_plans',resource_id:sheet.id,slot:'uri'});
+      links.splice(0,links.length,...l);
+      assets.splice(0,assets.length,...assets.filter(a=>a.provider==='supabase'),
+        {...doc,etag:null,content_type:'application/pdf',actual_size:null});
+      plans.splice(0,plans.length,sheet);
+      x.files.set(doc.object_key,{...head,contentType:'application/pdf'});
+      const fields=['id','organization_id','chantier_id','plan_id','archived_at','deleted_at','photo_uri','photos'];
+      reserves.splice(0,reserves.length,...full.map(r=>Object.fromEntries(fields.map(k=>[k,r[k]]))));
+      x.copy.expected={reserves:3,active:2,plans:1,pdfs:1,photos:3,legacy:3,local:0};
+      const source=structuredClone(x.data);
+      assert.equal((await x.run(x.copy)).newCopies,2);
+      delete x.io.createOnly;
+      const verify=()=>recover(x,opts.pilot.baseline);
+      const target={...opts,bucket:{head:x.io.head}};
+      await onSeed({sql,full,target,verify,x});
+      assert.deepEqual(x.data,source);
+    },
+  });
+  return {ctx,photos};
+}
+
+async function lookup(ctx,reserve,ref){
+  const key=randomBytes(32).toString('hex'),path='/private/plan-v3/photo';
+  const nonce=randomBytes(16).toString('hex'),time=String(Date.now());
+  const body=JSON.stringify({actor,org,site,reserve,ref,client:'web',protocol:1,build:null});
+  const digest=createHash('sha256').update(body).digest('hex');
+  const sig=createHmac('sha256',key).update(['POST',path,time,nonce,digest].join('\n')).digest('hex');
+  return worker.fetch(new Request('https://worker.invalid'+path,{method:'POST',body,headers:{
+    'Content-Type':'application/json','x-bt-nonce':nonce,'x-bt-time':time,'x-bt-sig':sig,
+  }}),{PLAN_DB:ctx.opts.db,PLAN_PHOTO_SECRET:key});
+}
+test('recover both active copies into a blocked D1 baseline and authorize only their exact owners after publication',async t=>{
+  const {ctx,photos}=await complete(t,async({sql,full,target,verify,x})=>{
+    const {report,seed}=await verify();
+    assert.equal(report.failed,0);
+    assert.equal(report.readyToSeed,1);
+    assert.equal(report.eligibleAssets,2);
+    assert.equal(report.pairsDeleted,1);
+    assert.equal(report.verifiedCopies,2);
+    assert.equal(report.newCopies,0);
+    assert.equal(typeof seed,'function');
+    await assert.rejects(seed({...target,pilot:{...target.pilot,baseline:randomUUID()}},full),/PHOTO_SCOPE/);
+    const changed=structuredClone(full);changed[0].photo_uri=changed[1].photo_uri;
+    await assert.rejects(seed(target,changed),/PHOTO_ROWS/);
+    assert.deepEqual(await seed(target,full),{photos:2,assets:2});
+    await assert.rejects(seed(target,full),/PHOTO_SCOPE/);
+    const items=sql.prepare('SELECT reserve,ref,object_key FROM bt_photo_items ORDER BY reserve').all();
+    assert.deepEqual(items.map(i=>i.reserve),['one','two']);
+    for(const [i,p] of items.entries()){
+      assert.equal(p.ref,full[i].photo_uri);
+      assert.equal(x.created.has(p.object_key),true);
+    }
+    assert.equal(sql.prepare('SELECT sealed FROM bt_photo_sets').get().sealed,1);
+  });
+  assert.equal((await lookup(ctx,'one',photos[0])).status,200);
+  assert.equal((await lookup(ctx,'two',photos[1])).status,200);
+  assert.equal((await lookup(ctx,'one',photos[1])).status,403);
+  assert.equal((await lookup(ctx,'deleted',photos[2])).status,403);
+  assert.equal((await lookup(ctx,'one','file:///unavailable')).status,403);
+});
+
+test('a missing seal prevents a strict publication, even after both copies were verified',async t=>{
+  await assert.rejects(complete(t,async({sql,full,target,verify})=>{
+    const a=await verify();
+    await assert.rejects(a.seed({...target,bucket:{head:async()=>({...head,etag:'changed'})}},full),/PHOTO_HEAD/);
+    const b=await verify();
+    let calls=0;
+    const verifyExternalFence=async c=>({...await target.verifyExternalFence(c),mediaWritersFenced:++calls===1});
+    await assert.rejects(b.seed({...target,verifyExternalFence},full),/PHOTO_FENCE/);
+    assert.equal(sql.prepare('SELECT count(*) n FROM bt_photo_sets').get().n,0);
+  }),/PHOTO_UNSEALED/);
 });

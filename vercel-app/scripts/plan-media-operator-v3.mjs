@@ -18,7 +18,7 @@ const counts=()=>Object.fromEntries([...fields,'planRows','revisions','archived'
   'planHeads','planMissing','planErrors','planMismatch','planUnknownType','planVerified',
   'newCopies','verifiedCopies','notReady','completed','failed'].map(name=>[name,0]));
 
-function capability(env,args,now){
+function capability(env,args,now,verify){
   check(env.VERCEL==='1'&&env.VERCEL_ENV==='preview'&&
     (!env.VERCEL_TARGET_ENV||env.VERCEL_TARGET_ENV==='preview')&&
     /^[a-f0-9]{40}$/.test(env.VERCEL_GIT_COMMIT_SHA)&&!env.NODE_DEBUG);
@@ -26,9 +26,10 @@ function capability(env,args,now){
   check(typeof raw==='string'&&raw.length>0&&raw.length<=8192);
   const c=JSON.parse(raw);
   // Canonical compact JSON also rejects duplicate or escaped duplicate keys.
-  check(JSON.stringify(c)===raw&&['audit','copy-legacy-photos'].includes(c.mode)&&same(args,['--'+c.mode]));
-  const copy=c.mode==='copy-legacy-photos';
-  check(keys(c,['org','site','sha','expiry','mode','expected',...(copy?['copies']:[])])&&
+  const modes=verify?['verify-legacy-photos']:['audit','copy-legacy-photos'];
+  check(JSON.stringify(c)===raw&&modes.includes(c.mode)&&same(args,['--'+c.mode]));
+  const copy=c.mode!=='audit';
+  check(keys(c,['org','site','sha','expiry','mode','expected',...(copy?['copies']:[]),...(verify?['baseline']:[])])&&
     c.sha===env.VERCEL_GIT_COMMIT_SHA&&uuid(c.org)&&rowId(c.site)&&
     Number.isSafeInteger(c.expiry)&&c.expiry>now&&c.expiry<=now+3600000&&
     keys(c.expected,fields)&&fields.every(f=>Number.isSafeInteger(c.expected[f])&&c.expected[f]>=0)&&
@@ -37,6 +38,7 @@ function capability(env,args,now){
   if(copy)check(c.expected.legacy===3&&Array.isArray(c.copies)&&c.copies.length===3&&
     c.copies.every(p=>keys(p,['asset','id','version','etag',...(p.excludeDeleted===true?['excludeDeleted']:[])])&&uuid(p.asset)&&uuid(p.id)&&id(p.version)&&validTag(p.etag))&&
     c.copies.filter(p=>p.excludeDeleted).length<=1&&new Set(c.copies.map(p=>p.asset)).size===3&&new Set(c.copies.map(p=>p.id)).size===3);
+  if(verify)check(uuid(c.baseline)&&c.copies.filter(p=>p.excludeDeleted).length===1);
   return c;
 }
 
@@ -171,6 +173,8 @@ function inspect(snapshot,n){
     for(const [uri,slots] of pairs){
       n.pairs++;
       if(state==='active'&&planIds.has(row.plan_id))n.pairsActive++;
+      if(state==='deleted')n.pairsDeleted=(n.pairsDeleted??0)+1;
+      if(state==='archived')n.pairsArchived=(n.pairsArchived??0)+1;
       if(/^(?:file|content|ph|blob|data):/i.test(uri)){
         n.local++;n[state==='active'?'localActive':state==='archived'?'localArchived':'localDeleted']++;
         continue;
@@ -278,6 +282,7 @@ async function copy(ctx,snapshot,legacy,objects,n){
       return response;
     },
     async createOnly(key,data,type,s){
+      check(scope.mode==='copy-legacy-photos');
       // Check the source identity once more after downloading, before PUT.
       await unchanged(pending);
       s.throwIfAborted();
@@ -286,7 +291,12 @@ async function copy(ctx,snapshot,legacy,objects,n){
       if([200,201,204].includes(status))n.newCopies++;
       return status;
     },
-    head(key,s){live();return io.head(key,s);},
+    async head(key,s){
+      live();
+      const h=await io.head(key,s);
+      if(scope.mode==='verify-legacy-photos'&&h?.status===404)n.copyMissing++;
+      return h;
+    },
     get(key,etag,s){live();return io.get(key,etag,s);},
   };
   const assets=snapshot.photos.assets.filter(a=>a.id!==excluded?.asset);
@@ -305,6 +315,7 @@ async function copy(ctx,snapshot,legacy,objects,n){
     if(!same(object,(await info(ctx,a)).object)){n.drift++;check(false);}
   }
   n.verifiedCopies=result.receipts.length;
+  return result;
 }
 
 // Enforce scope even on SDK retries. No storage listing, source mutation,
@@ -372,15 +383,29 @@ async function connect({scope,signal,live}){
   }catch{globalThis.fetch=send;throw Error('CLOSED');}
 }
 
-// For testing, inject a fake connector. Imports alone never start the job.
+// Only this in-process entry point accepts a verification grant. There is
+// no default connector, CLI switch, serialized registry or public route.
+export async function verifyOperatorPhotos(env,args,open){
+  let seed;
+  const report=await execute(env,args,open,fn=>{seed=fn;});
+  return {report,seed:report.failed||report.notReady?null:seed??null};
+}
+
 export async function runOperator(env,args,open){
+  return execute(env,args,open);
+}
+
+async function execute(env,args,open,deliver){
   const n=counts();
+  const verify=typeof deliver==='function';
+  if(verify)Object.assign(n,{eligiblePairs:0,eligibleAssets:0,pendingFiles:0,copyMissing:0,readyToSeed:0,
+    pairsDeleted:0,pairsArchived:0});
   let resources;
   n.progress=0;
   const abort=new AbortController();
   try{
     n.progress=1;
-    const scope=capability(env,args,Date.now());
+    const scope=capability(env,args,Date.now(),verify);
     const signal=AbortSignal.any([abort.signal,AbortSignal.timeout(Math.max(0,scope.expiry-Date.now()))]);
     const live=()=>{
       const now=Date.now();
@@ -401,10 +426,27 @@ export async function runOperator(env,args,open){
     const objects=await inspectSources(ctx,legacy,n);
     live();
     n.progress=7;
-    if(scope.mode==='copy-legacy-photos')await copy(ctx,snapshot,legacy,objects,n);
+    const result=scope.mode!=='audit'?await copy(ctx,snapshot,legacy,objects,n):null;
     n.progress=8;
     if(!same(snapshot,await readInventory(ctx)))n.drift++;
     live();
+    if(verify){
+      check(!n.drift&&!n.newCopies&&n.verifiedCopies===2&&n.excludedDeleted===1&&
+        !n.photoErrors&&!n.photoMissing&&!n.photoMismatch&&!n.planErrors&&!n.planMissing&&!n.planMismatch);
+      const {auditPlanPhotos,bindPhotoSeed}=await import('../../cloudflare/plan-photo-import-v3.mjs');
+      const pilot={enabled:true,dataStore:'d1',syncLists:true,requirePhotoRegistry:true,
+        org:scope.org,site:scope.site,baseline:scope.baseline};
+      const {registry,receipts}=result;
+      Object.assign(n,auditPlanPhotos(pilot,snapshot.reserves,snapshot.plans.map(p=>p.id),
+        registry,receipts.map(r=>r.asset)));
+      // Only a complete inventory can leave the diagnostic stage. Keep the
+      // original active count, including every pending local reference.
+      if(!n.local&&!n.pendingFiles&&!n.unreferenced&&n.eligiblePairs===n.pairsActive){
+        deliver(bindPhotoSeed(pilot,snapshot,registry,scope.expiry));
+        n.readyToSeed=1;
+      }
+      live();
+    }
     n.progress=9;
     n.completed=1;
   }catch(error){
@@ -412,7 +454,8 @@ export async function runOperator(env,args,open){
     const stages=['PHOTO_COPY_SOURCE','PHOTO_COPY_LINK','PHOTO_COPY_HEADERS','PHOTO_COPY_BLOB',
       'PHOTO_COPY_HEAD','PHOTO_COPY_PUT','PHOTO_COPY_DIGEST','PHOTO_COPY_SIZE','PHOTO_COPY_TYPE',
       'PHOTO_COPY_DESTINATION','PHOTO_COPY_CONDITION','PHOTO_COPY_COLLISION','PHOTO_COPY_CONFIG',
-      'PHOTO_COPY_REDIRECT','PHOTO_OBJECT','PHOTO_INVENTORY','ERR_MODULE_NOT_FOUND','ERR_UNKNOWN_FILE_EXTENSION','PHOTO_COPY_METADATA','PHOTO_COPY_INPUT'];
+      'PHOTO_COPY_REDIRECT','PHOTO_OBJECT','PHOTO_INVENTORY','ERR_MODULE_NOT_FOUND','ERR_UNKNOWN_FILE_EXTENSION','PHOTO_COPY_METADATA','PHOTO_COPY_INPUT',
+      'PHOTO_COPY_MISSING','PHOTO_LINK','PHOTO_REFERENCE','PHOTO_COUNT'];
     n.failCode=Math.max(0,stages.indexOf(error?.message)+1,stages.indexOf(error?.code)+1);
   }
   finally{
@@ -420,9 +463,9 @@ export async function runOperator(env,args,open){
     try{resources?.dispose?.();}catch{n.failed=1;}
   }
   if(n.drift||n.wrongPins)n.failed=1;
-  // No publication is performed. Even a verified copy does not change the
-  // original provider registry or resolve local-only files.
-  n.notReady=Number(!!(n.failed||n.invalid||n.unmatched||n.ambiguous||n.local||n.legacy||
+  // For verification, readiness means ready to seed, never published.
+  if(verify&&n.failed)n.readyToSeed=0;
+  n.notReady=Number(!!(n.failed||n.invalid||n.unmatched||n.ambiguous||n.local||(verify?!n.readyToSeed:n.legacy)||
     n.photoErrors||n.photoMismatch||n.photoMissing||n.planErrors||n.planMismatch||n.planMissing));
   return n;
 }

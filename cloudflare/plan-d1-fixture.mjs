@@ -44,13 +44,14 @@ async function fixture(t,beforeImport,options={}) {
   const reserves=pins.map(pin=>({...pin,organization_id:org,chantier_id:site,version:1,created_at:at,
     deleted_at:null,archived_at:null,photo_uri:options.photoRef,photos:[{id:'first',uri:options.photoRef}],
     comments:[],history:[]}));
+  options.configurePhotoRows?.(reserves,pins);
   const json=JSON.stringify;
   insert("INSERT INTO bt_generations VALUES (?,?,?,'Site',0,1,?,'staging',0)",baseline,org,site,pins.length);
   insert("INSERT INTO bt_catalog VALUES (?,?,?,?,?,?,?,0)",baseline,plan,...[meta,selection,candidate,prepared,pins].map(v=>json(v)));
   insert("INSERT INTO bt_grants VALUES(?,?,'conducteur','{}',?,?)",baseline,actor,json(control),exp*1000);
   insert('INSERT INTO bt_review VALUES(?,?,?,?)',baseline,actor,plan,json(review));
   insert("INSERT INTO bt_sync_pages VALUES(?,?,'reserves',0,?,1,?)",baseline,actor,
-    json(reserves.map(row=>[row.id,'123/1/(1,1)',row])),pins.length);
+    json(reserves.map(row=>[row.id,'123/1/(1,1)',row])),reserves.length);
   insert("INSERT INTO bt_sync_pages VALUES(?,?,'site_plans',0,?,1,1)",baseline,actor,json([[plan,'123/1/(1,1)',sheet]]));
   insert("UPDATE bt_generations SET valid_until=?,state='active'",exp*1000);
   for(const name of ['coordinator','journal','d1-sheet','d1-lock'])install(name);

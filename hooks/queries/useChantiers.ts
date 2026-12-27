@@ -33,6 +33,11 @@ import {
 const CHANTIERS_CACHE_KEY = 'buildtrack_chantiers_cache_v1';
 const SITE_PLANS_CACHE_KEY = 'buildtrack_site_plans_cache_v1';
 
+// Query rows survive a provider remount. Track the owner for the lifetime
+// of that QueryClient, without keeping the client alive or persisting data.
+type ListAccess = { scope: string | null; disk: Map<string, string | null> };
+const listAccess = new WeakMap<object, ListAccess>();
+
 export function useChantiers() {
   const { user, isSessionValidationPending } = useAuth();
   const { isOnline, enqueueOperation, enqueueOperationDurable, queue, queueLoaded } = useNetwork();
@@ -56,28 +61,30 @@ export function useChantiers() {
     owner.id, owner.organizationId, owner.role, owner.companyId, owner.permissionsOverride,
   ]) : null;
   const listScope = scopeOf(user);
-  const sameOwner = () => !!user && scopeOf(planOwner.current) === listScope;
+  const access = useMemo<ListAccess>(() => listAccess.get(queryClient) ??
+    { scope: listScope, disk: new Map() }, [queryClient]);
+  const sameOwner = () => !!user && access.scope === listScope && scopeOf(planOwner.current) === listScope;
   // Both lists use shared query keys. Hide the previous owner's snapshots
   // during a switch, even when the previous session ended without logout.
-  const mountedScope = useRef<string | null>(null);
-  const ownsLists = !!user && mountedScope.current === listScope;
+  const ownsLists = !!user && access.scope === listScope;
   // Legacy disk caches are keyed only by user ID. Once their authorization
-  // changes, do not trust them again during this mount, even on switch-back.
-  const diskScopes = useRef(new Map<string, string | null>());
-  const canReadDisk = () => !!userId && diskScopes.current.get(userId) === listScope;
+  // changes, do not trust them again for this client, even on switch-back.
+  const canReadDisk = () => !!userId && access.disk.get(userId) === listScope;
   useEffect(() => {
-    if (mountedScope.current === listScope) return;
-    mountedScope.current = listScope;
+    const previous = access.scope;
+    access.scope = listScope;
+    listAccess.set(queryClient, access);
     if (userId) {
-      if (!diskScopes.current.has(userId)) diskScopes.current.set(userId, listScope);
-      else if (!canReadDisk()) diskScopes.current.set(userId, null);
+      if (!access.disk.has(userId)) access.disk.set(userId, listScope);
+      else if (access.disk.get(userId) !== listScope) access.disk.set(userId, null);
     }
+    if (previous === null || previous === listScope) return;
     for (const queryKey of [queryKeys.chantiers(), queryKeys.sitePlans()]) {
       if (queryClient.getQueryData<unknown[]>(queryKey)?.length) {
         queryClient.setQueryData(queryKey, [], { updatedAt: 0 });
       }
     }
-  }, [listScope, userId, queryClient]);
+  }, [access, listScope, userId, queryClient]);
   useEffect(() => () => planRows.reset(), [planRows, user]);
   const sitePlanWriteQueueRef = useRef(new LatestWriteQueue<SitePlanWriteSnapshot>());
   const activeSitePlanWriteCountRef = useRef(new Map<string, number>());

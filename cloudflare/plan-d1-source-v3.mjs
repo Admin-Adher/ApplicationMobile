@@ -7,6 +7,7 @@ import {Buffer} from 'node:buffer';
 import {isDeepStrictEqual as same} from 'node:util';
 import {readReserveD1} from './plan-journal-v3.mjs';
 import {readSheetsD1} from './plan-d1-sheet-v3.mjs';
+import {assertPublishedPhotoCoverage} from './plan-photo-import-v3.mjs';
 
 const check=(ok,message='D1_SOURCE')=>{if(!ok)throw Error(message);};
 const live=t=>Number.isSafeInteger(t)&&t>Date.now();
@@ -78,7 +79,8 @@ export async function verifyBaselineCatalog(session,{org,site,baseline},data) {
 }
 
 export function createD1Source({db,pilot,directory,sessionsForSite,readPreparedV2,ttlMs=300000,verifyExternalFence}) {
-  const {org,site,baseline,admissions}=structuredClone(pilot);
+  const {org,site,baseline,admissions,requirePhotoRegistry=false}=structuredClone(pilot);
+  check(typeof requirePhotoRegistry==='boolean','DISABLED');
   check(pilot.enabled===true&&pilot.dataStore==='d1'&&pilot.syncLists===true&&uuid(org)&&
     typeof site==='string'&&site.trim()===site&&site&&site!=='*'&&uuid(baseline)&&
     Array.isArray(admissions)&&admissions.length>0&&admissions.every(x=>uuid(x?.actor)&&
@@ -126,6 +128,7 @@ export function createD1Source({db,pilot,directory,sessionsForSite,readPreparedV
     check(base&&live(base.valid_until)&&initial.length===base.expected_plans&&initial.length>0,'BASELINE');
     const catalog=projectCatalog(scope,initial,reserve,sheet).map((row,i)=>({...row,
       candidate:JSON.parse(initial[i].candidate),prepared:JSON.parse(initial[i].prepared)}));
+    if(requirePhotoRegistry)await assertPublishedPhotoCoverage(d,{org,site,baseline},reserve.reserves,catalog.map(r=>r.meta.id));
     const descriptor={siteName:base.site_name,ai:base.ai===1,expectedPlans:catalog.length,
       expectedPins:catalog.reduce((n,r)=>n+r.pins.length,0),validUntil:Math.min(deadline,base.valid_until,Date.now()+ttlMs)};
     check(live(descriptor.validUntil),'FENCE');

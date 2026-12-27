@@ -108,7 +108,9 @@ async function verifiedImage(response,{size,type,etag,modified},signal){
 }
 
 export async function copyLegacyPlanPhotos({pilot,origin,expected,io,signal,mode},rows,inventory,objects){
-  check(mode==='copy-legacy-photos'&&['read','head','createOnly','get'].every(k=>typeof io?.[k]==='function'),'DISABLED');
+  const verify=mode==='verify-legacy-photos';
+  check((verify||mode==='copy-legacy-photos')&&['read','head','get'].every(k=>typeof io?.[k]==='function')&&
+    (verify||typeof io.createOnly==='function'),'DISABLED');
   const registry=structuredClone(inventory);
   const {copies,keys}=candidates(pilot,rows,registry,objects,origin,expected);
   const org=pilot.org,receipts=[];
@@ -122,6 +124,7 @@ export async function copyLegacyPlanPhotos({pilot,origin,expected,io,signal,mode
     active.throwIfAborted();
     let raw=await io.head(key,active);
     if(raw?.ok===false&&raw.status===404){
+      check(!verify,'PHOTO_COPY_MISSING');
       active.throwIfAborted();
       const status=await io.createOnly(key,bytes,source.type,active);
       check([200,201,204,412].includes(status),'PHOTO_COPY_PUT');
