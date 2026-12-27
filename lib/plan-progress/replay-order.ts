@@ -6,8 +6,13 @@ type Entry = {
   rpc?: { fn?: string; args?: Record<string, unknown> } | null;
   kind?: string;
   payload?: Record<string, unknown>;
+  planCommand?: { kind: string; plan?: string; sourceRef?: string };
 };
 function scope(entry: Entry) {
+  const sheet = entry.planCommand;
+  if (sheet?.kind === 'progress' || sheet?.kind === 'annotate') {
+    return JSON.stringify([sheet.kind, sheet.plan, sheet.sourceRef]);
+  }
   if (entry.rpc?.fn === 'apply_terrain_patch') return JSON.stringify(['terrain', entry.rpc.args?.p_table, entry.rpc.args?.p_id]);
   if (entry.rpc?.fn === 'set_message_reaction') return JSON.stringify(['message', entry.rpc.args?.p_message_id]);
   if (entry.kind === 'message_reaction') return JSON.stringify(['message', entry.payload?.messageId]);

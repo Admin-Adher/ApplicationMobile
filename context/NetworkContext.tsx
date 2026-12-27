@@ -1,6 +1,11 @@
 import { offerWakeSubscriptions } from '@/lib/wakeSubscriptions';
 import { wakeHeartbeat } from '@/lib/wakeHeartbeat';
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
+import { legacySheet, pendingSheet } from '@/lib/nativePlanSheetsV3';
+import {
+  legacyReserveMutation, nativePlanWritesV3, sendNativePlanCommand, planCommandPending,
+  validNativePlanCommand, type NativePlanCommand,
+} from '@/lib/nativePlanCommandsV3';
 import React, {
   createContext, useContext, useEffect, useRef,
   useState, useCallback, useMemo,
@@ -279,6 +284,8 @@ export interface QueuedOperation {
   coalesceKey?: string;
   /** Present for atomic Postgres functions replayed through PostgREST RPC. */
   rpc?: { fn: string; args?: Record<string, any> };
+  /** Dedicated HTTP command. No RPC name or SQL fallback payload. */
+  planCommand?: NativePlanCommand;
   /** Present only for reserve-status mutations. */
   conflictCheck?: {
     entityId: string;
@@ -879,7 +886,9 @@ function syncExit<T extends QueuedOperationOutcome>(_id: SyncExitId, outcome: T)
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function NetworkProvider({ children }: { children: React.ReactNode }) {
-  const { user, isLoading: isAuthLoading } = useAuth();
+  const { user, isLoading: isAuthLoading, isSessionValidationPending } = useAuth();
+  const planActor = useRef(user);
+  planActor.current = isAuthLoading || isSessionValidationPending ? null : user;
   const userId = user?.id;
   const userOrganizationId = user?.organizationId ?? null;
   const mepPhotoOwnerRef=useRef('');mepPhotoOwnerRef.current=userId&&userOrganizationId?userId+':'+userOrganizationId:'';
@@ -2205,6 +2214,34 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       });
     };
 
+    // Keep an ambiguous command visible, including after a crash. A missing
+    // receipt never re-enters the generic SQL retry or rebase paths below.
+    const executePlanCommand = async (op: QueuedOperation): Promise<QueuedOperationOutcome> => {
+      const owner = planActor.current;
+      const active = () => !!owner && owner === planActor.current && isCurrentGeneration() &&
+        queueLoadedRef.current && owner.id === userId && owner.organizationId === userOrganizationId;
+      const result = await sendNativePlanCommand<QueuedOperation>(op, owner, passSignal, active, {
+        readCurrent: () => queueRef.current,
+        write: writeQueueStrict,
+        publish: next => {
+          queueRef.current = next;
+          setQueue(next);
+        },
+      }).catch(() => 'uncertain' as const);
+      if (result === 'deferred') return fail(op, 'Session indisponible avant l’envoi de la modification.');
+      const held: QueuedOperation = { ...op, planCommand: { ...op.planCommand!, state: 'uncertain' } };
+      // The recovery backup must also carry the non-replayable state.
+      const index = currentQueue.indexOf(op);
+      if (index >= 0) currentQueue[index] = held;
+      if (result === 'published' || result === 'pending') return { kind: 'applied', operation: held };
+      if (result === 'denied') return terminalLocalOperation(held, 'forbidden',
+        'Modification refusée. Vérifiez le compte et les droits sur ce plan.');
+      if (result === 'invalid') return terminalLocalOperation(held, 'invalid_local_operation',
+        'Commande bloquée. Vérifiez le compte et l’organisation avant de la rapprocher.');
+      return terminalLocalOperation(held, 'plan_command_uncertain',
+        'Envoi non confirmé. Vérifiez le plan et son historique avant toute nouvelle saisie.');
+    };
+
     let processed = 0;
     /** Entrées physiques déjà traitées par cette passe. */
     const processedEntryIds = new Set<string>();
@@ -2226,6 +2263,12 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     const executeQueuedOperation = async (
       op: QueuedOperation,
     ): Promise<QueuedOperationOutcome> => {
+      if ('planCommand' in op) return executePlanCommand(op);
+      if (legacyReserveMutation(op) && (nativePlanWritesV3(currentUser.current) ||
+          nativePlanWritesV3(user) || queueRef.current.some(item => item.planCommand))) {
+        return terminalLocalOperation(op, 'legacy_plan_mutation',
+          'Ancienne modification suspendue. Vérifiez l’historique avant de la ressaisir.');
+      }
       let retryOpForCatch: QueuedOperation = op;
       try {
         // ── Status-change conflict detection ───────────────────────────────
@@ -3484,6 +3527,10 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
   const resolveConflict = useCallback(async (conflictId: string, chosenStatus: string) => {
     const conflict = conflicts.find(c => c.id === conflictId);
     if (!conflict) return;
+    if (nativePlanWritesV3(currentUser.current) || planCommandPending(queueRef.current, conflict.reserveId)) {
+      setSyncStatus('error');
+      return;
+    }
 
     const now = new Date().toISOString().split('T')[0];
     const history = [
@@ -3577,14 +3624,33 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
   }, [saveQueue, scheduleSync]);
 
   const enqueueOperationDurable = useCallback(async (op: EnqueueOperationInput) => {
-    if (!queueLoadedRef.current || !userId || op.op !== 'rpc' || !['apply_plan_progress', 'apply_terrain_patch', 'set_message_reaction'].includes(op.rpc?.fn ?? '') ||
+    if (!queueLoadedRef.current || !userId || op.op !== 'rpc' ||
+      (!op.planCommand && !['apply_plan_progress', 'apply_terrain_patch', 'set_message_reaction'].includes(op.rpc?.fn ?? '')) ||
       lastLoadedScopeRef.current !== queueHydrationScopeKey(offlineQueueKey, userOrganizationId, queueNeedsHistoricalVisitRecoveryEvaluation(queueRef.current))) {
       throw new Error('La file du compte n’est pas prête.');
     }
+    if (op.planCommand && (!validNativePlanCommand(op, planActor.current) || op.planCommand.owner !== userId ||
+        op.planCommand.org !== userOrganizationId ||
+        (op.planCommand.kind !== 'draft' && op.planCommand.reserve && planCommandPending(queueRef.current, op.planCommand.reserve, true)) ||
+        queueRef.current.some(entry => entry.id === op.planCommand?.operation))) {
+      throw new Error('Vérifiez votre compte et les changements en attente pour cette réserve.');
+    }
+    const sheet = op.planCommand;
+    if ((sheet?.kind === 'annotate' || sheet?.kind === 'progress') && queueRef.current.some(entry =>
+      legacySheet(entry, sheet.plan) || (pendingSheet(entry, sheet.plan, sheet.kind) &&
+        (entry.terminal || ((entry.planCommand?.kind === 'progress' || entry.planCommand?.kind === 'annotate') &&
+          entry.planCommand.sourceRef !== sheet.sourceRef))))) {
+      throw new Error('Vérifiez les modifications de ce plan en attente de rapprochement.');
+    }
     const generation = queueHydrationGenerationRef.current;
     const operation: QueuedOperation = {
-      ...op, id: genQueueId(), queueEntryId: genQueueId(), dispatchState: 'never_started', queuedAt: new Date().toISOString(),
+      ...op, id: op.planCommand?.operation ?? genQueueId(), queueEntryId: genQueueId(), dispatchState: 'never_started', queuedAt: new Date().toISOString(),
     };
+    if (op.planCommand?.kind === 'draft') {
+      operation.terminal = true;
+      operation.terminalStatus = 'plan_local_draft';
+      operation.lastError = 'Saisie conservée localement. Vérifiez le chantier et les champs avant de la ressaisir.';
+    }
     const next = [...queueRef.current, operation];
     queueRef.current = next;
     setQueue(next);

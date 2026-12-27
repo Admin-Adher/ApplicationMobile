@@ -1,5 +1,9 @@
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { nativePlanSyncV3, readNativePlanSyncV3 } from '@/lib/nativePlanSyncV3';
+import { nativePlanWritesV3, planCommandPending } from '@/lib/nativePlanCommandsV3';
+import {
+  createPlanIntent, editPlanIntent, planCommandBody, type NativePlanCommand, type PlanIntent,
+} from '@/lib/nativePlanFormsV3';
 import { createVisibleSync, isVisibleReadDenied, visibleLocalRows } from '@/lib/visibleSync';
 import { wakeRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -249,7 +253,8 @@ export function useReserves() {
   const userId = user?.id;
   const delegated = nativePlanSyncV3(user);
   const scoped = delegated || nativeSyncV2;
-  const { isOnline, enqueueOperation, queue, queueLoaded } = useNetwork();
+  const { isOnline, enqueueOperation, enqueueOperationDurable, queue, queueLoaded } = useNetwork();
+  const planWrites = nativePlanWritesV3(user);
   const queryClient = useQueryClient();
   const previewOwner = useRef<typeof user | null>(null);
   const serverRows = useRef(createVisibleSync('reserves')).current;
@@ -476,6 +481,41 @@ export function useReserves() {
     persist(queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? []);
   }, [queryClient, persist]);
 
+  // The SQL code below remains available only to non-pilot accounts.
+  // Never publish speculative reserve data or discard an unsupported field.
+  const submitPlan = useCallback(async (
+    id: string, site: string | undefined, action: string, input: unknown,
+    intent: PlanIntent | null, batch = false,
+  ): Promise<boolean> => {
+    if (!planWrites || !user?.organizationId || !user.name || previewOwner.current !== user || !isSupabaseConfigured) {
+      Alert.alert('Modification suspendue', 'Vérifiez votre compte et la file de synchronisation avant de poursuivre.');
+      return false;
+    }
+    const meta = { owner: user.id, org: user.organizationId, site: site ?? '', reserve: id,
+      operation: newOperationId(), state: 'queued' as const };
+    const candidate = intent && { ...meta, ...intent };
+    const command: NativePlanCommand = candidate && planCommandBody(candidate, user.name) &&
+      !planCommandPending(queueRef.current, id, true)
+      ? candidate : { ...meta, kind: 'draft', action, input };
+    try {
+      await enqueueOperationDurable({ table: 'reserves', op: 'rpc', planCommand: command });
+      if (previewOwner.current !== user) return false;
+      if (command.kind === 'draft') {
+        Alert.alert('Saisie conservée localement',
+          'Aucun envoi. Vérifiez le chantier et la file. Les photos, liens et modifications d’historique nécessitent une prise en charge séparée.');
+        return false;
+      }
+      if (!batch && (!isOnlineRef.current || intent?.kind === 'create')) {
+        Alert.alert('En attente', 'La modification apparaîtra après synchronisation.');
+      }
+      return true;
+    } catch {
+      if (previewOwner.current === user) Alert.alert('Enregistrement non confirmé',
+        'Vérifiez la file de synchronisation et l’historique avant toute nouvelle saisie.');
+      return false;
+    }
+  }, [planWrites, user, enqueueOperationDurable]);
+
   const addReserve = useCallback(async (r: Reserve) => {
     const orgId = user?.organizationId ?? null;
     const reserve: Reserve = {
@@ -484,6 +524,11 @@ export function useReserves() {
       title: r.title.trim(),
       description: getReserveDescriptionText(r.description, r.title, ''),
     };
+    if (planWrites || planCommandPending(queueRef.current, r.id)) {
+      const deadline = !r.deadline || r.deadline === '—' ? null : toIsoDeadline(r.deadline);
+      const accepted = await submitPlan(r.id, r.chantierId, 'create', r, createPlanIntent(r, deadline));
+      return accepted ? reserve : undefined;
+    }
     queryClient.setQueryData<Reserve[]>(queryKeys.reserves(), old => {
       if ((old ?? []).some(x => x.id === reserve.id)) return old ?? [];
       return [reserve, ...(old ?? [])];
@@ -822,11 +867,16 @@ export function useReserves() {
     // is restored. Do not rollback — user data must never be silently lost.
     console.warn('[sync] addReserve non-RLS error, queuing for retry:', error.message);
     enqueueOperation({ table: 'reserves', op: 'insert', data: payload });
-  }, [queryClient, user, isOnlineRef, enqueueOperation, persist, applyUploadedPhotoPayload]);
+  }, [queryClient, user, planWrites, submitPlan, isOnlineRef, enqueueOperation, persist, applyUploadedPhotoPayload]);
 
   const updateReserve = useCallback(async (r: Reserve, intent?: 'placement') => {
     const previousReserve = (queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [])
       .find(item => item.id === r.id) ?? null;
+    if (planWrites || planCommandPending(queueRef.current, r.id)) {
+      const deadline = !r.deadline || r.deadline === '—' ? null : toIsoDeadline(r.deadline);
+      await submitPlan(r.id, r.chantierId, 'edit', r, editPlanIntent(previousReserve, r, deadline));
+      return;
+    }
     const placement = reservePlacementForEdit(r, previousReserve, intent);
     const reserve: Reserve = {
       ...r,
@@ -989,7 +1039,7 @@ export function useReserves() {
         refreshPlacement();
       }
     }
-  }, [queryClient, userId, isOnlineRef, enqueueOperation, persist, applyUploadedPhotoPayload]);
+  }, [queryClient, userId, planWrites, submitPlan, isOnlineRef, enqueueOperation, persist, applyUploadedPhotoPayload]);
 
   const updateReserveFields = useCallback(async (r: Reserve, intent?: 'placement') => {
     return updateReserve(r, intent);
@@ -999,6 +1049,11 @@ export function useReserves() {
     const prev = queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [];
     const previous = prev.find(r => r.id === id);
     const deletedAt = new Date().toISOString();
+    if (planWrites || planCommandPending(queueRef.current, id)) {
+      await submitPlan(id, previous?.chantierId, 'delete', { id, deletedAt, baseVersion: previous?.version },
+        previous?.planId && previous.version != null ? { kind: 'delete', baseVersion: previous.version, deletedAt } : null);
+      return;
+    }
     const deletedBy = user?.name ?? i18n.t('common.system');
     const deletedHistory = previous
       ? [
@@ -1106,9 +1161,14 @@ export function useReserves() {
         console.warn('[sync] deleteReserve: aucune ligne supprimée (probablement déjà supprimée ou jamais synchronisée)');
       }
     }
-  }, [queryClient, user, isOnlineRef, enqueueOperation, persist]);
+  }, [queryClient, planWrites, submitPlan, user, isOnlineRef, enqueueOperation, persist]);
 
   const restoreReserve = useCallback(async (id: string, author?: string) => {
+    if (planWrites || planCommandPending(queueRef.current, id)) {
+      const row = queryClient.getQueryData<Reserve[]>(queryKeys.reserves())?.find(item => item.id === id);
+      await submitPlan(id, row?.chantierId, 'restore', { id, author }, null);
+      return;
+    }
     const prev = queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [];
     const previous = prev.find(r => r.id === id);
     if (!previous || !previous.deletedAt) return;
@@ -1186,9 +1246,14 @@ export function useReserves() {
         }
       }
     }
-  }, [queryClient, user, isOnlineRef, enqueueOperation, persist]);
+  }, [queryClient, planWrites, submitPlan, user, isOnlineRef, enqueueOperation, persist]);
 
   const permanentlyDeleteReserve = useCallback(async (id: string) => {
+    if (planWrites || planCommandPending(queueRef.current, id)) {
+      const row = queryClient.getQueryData<Reserve[]>(queryKeys.reserves())?.find(item => item.id === id);
+      await submitPlan(id, row?.chantierId, 'permanentDelete', { id }, null);
+      return;
+    }
     const prev = queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [];
     const previous = prev.find(r => r.id === id);
     if (!previous) return;
@@ -1224,14 +1289,18 @@ export function useReserves() {
         console.warn('[sync] permanentlyDeleteReserve: aucune ligne supprimee (probablement deja absente cote serveur)');
       }
     }
-  }, [queryClient, isOnlineRef, persist]);
+  }, [queryClient, planWrites, submitPlan, isOnlineRef, persist]);
 
   // Fix 11: use query.data instead of queryClient.getQueryData for fresher reactive data
-  const updateReserveStatus = useCallback(async (id: string, status: ReserveStatus, author?: string) => {
-    const reserves = query.data ?? [];
+  const updateReserveStatus = useCallback(async (id: string, status: ReserveStatus, author?: string, batch = false) => {
+    const reserves = planWrites ? queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [] : query.data ?? [];
     const reserve = reserves.find(r => r.id === id);
-    if (!reserve) return;
-    const actualAuthor = author ?? user?.name ?? i18n.t('common.system');
+    if (!planWrites && planCommandPending(queueRef.current, id)) {
+      Alert.alert('Statut suspendu', 'Vérifiez les modifications en attente pour cette réserve.');
+      return;
+    }
+    if (!reserve || (planWrites && reserve.status === status)) return;
+    const actualAuthor = (planWrites ? user?.name : author ?? user?.name) ?? i18n.t('common.system');
     const now = new Date().toISOString().split('T')[0];
     const statusLabels: Record<string, string> = {
       open: i18n.t('reserveLabels.status.open'),
@@ -1241,7 +1310,8 @@ export function useReserves() {
       closed: i18n.t('reserveLabels.status.closed'),
     };
     const historyEntry = {
-      id: genId(), action: i18n.t('syncAlerts.statusChangedAction'), author: actualAuthor, createdAt: new Date().toISOString(),
+      id: genId(), action: batch ? 'Statut modifié (lot)' : i18n.t('syncAlerts.statusChangedAction'),
+      author: actualAuthor, createdAt: new Date().toISOString(),
       oldValue: statusLabels[reserve.status], newValue: statusLabels[status],
     };
     const isClosing = status === 'closed' && reserve.status !== 'closed';
@@ -1252,11 +1322,6 @@ export function useReserves() {
       closedAt: isClosing ? now : isReopening ? undefined : reserve.closedAt,
       closedBy: isClosing ? actualAuthor : isReopening ? undefined : reserve.closedBy,
     };
-    queryClient.setQueryData<Reserve[]>(queryKeys.reserves(), old =>
-      (old ?? []).map(x => x.id === id ? updated : x)
-    );
-    persist(queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? []);
-
     const event: ReserveStatusEventPayload = {
       id: newOperationId(),
       reserve_id: id,
@@ -1270,13 +1335,21 @@ export function useReserves() {
       closed_at: updated.closedAt ?? null,
       closed_by: updated.closedBy ?? null,
     };
+    if (planWrites) {
+      await submitPlan(id, reserve.chantierId, 'status', event, reserve.planId ? { kind: 'status', event } : null, batch);
+      return;
+    }
+    const operationId = newOperationId();
+    queryClient.setQueryData<Reserve[]>(queryKeys.reserves(), old =>
+      (old ?? []).map(x => x.id === id ? updated : x)
+    );
+    persist(queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? []);
     const fallbackPayload = {
       status,
       history: updated.history,
       closed_at: updated.closedAt ?? null,
       closed_by: updated.closedBy ?? null,
     };
-    const operationId = newOperationId();
     const queueStatusEvent = () => enqueueOperation({
       table: 'reserves',
       op: 'rpc',
@@ -1311,7 +1384,7 @@ export function useReserves() {
     }
     console.warn('[sync] updateReserveStatus RPC result, queuing:', outcome?.status ?? rpcResult.error?.message);
     queueStatusEvent();
-  }, [query.data, user, queryClient, persist, enqueueOperation, updateReserve]);
+  }, [query.data, user, queryClient, persist, enqueueOperation, submitPlan, planWrites, updateReserve]);
 
   // Archive / désarchive : action distincte du changement de statut.
   // Une réserve archivée garde son statut métier (ouverte, en cours, clôturée…)
@@ -1357,6 +1430,11 @@ export function useReserves() {
   }, [query.data, user, updateReserve]);
 
   const addComment = useCallback(async (reserveId: string, content: string, author?: string) => {
+    if (planWrites || planCommandPending(queueRef.current, reserveId)) {
+      const row = queryClient.getQueryData<Reserve[]>(queryKeys.reserves())?.find(item => item.id === reserveId);
+      await submitPlan(reserveId, row?.chantierId, 'addComment', { reserveId, content, author }, null);
+      return;
+    }
     // IMPORTANT : lire depuis queryClient.getQueryData (live cache) et non depuis
     // query.data (qui peut être stale dans le closure du useCallback). Sinon, après
     // une suppression de commentaire, l'ajout suivant repart de l'ancienne liste
@@ -1384,9 +1462,14 @@ export function useReserves() {
     if (isSupabaseConfigured) {
       queueComment();
     }
-  }, [queryClient, user, persist, enqueueOperation]);
+  }, [queryClient, planWrites, submitPlan, user, persist, enqueueOperation]);
 
   const updateComment = useCallback(async (reserveId: string, commentId: string, newContent: string) => {
+    if (planWrites || planCommandPending(queueRef.current, reserveId)) {
+      const row = queryClient.getQueryData<Reserve[]>(queryKeys.reserves())?.find(item => item.id === reserveId);
+      await submitPlan(reserveId, row?.chantierId, 'updateComment', { reserveId, commentId, newContent }, null);
+      return;
+    }
     const reserves = queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [];
     const reserve = reserves.find(r => r.id === reserveId);
     if (!reserve) return;
@@ -1413,9 +1496,14 @@ export function useReserves() {
     if (isSupabaseConfigured) {
       queueComment();
     }
-  }, [queryClient, user, persist, enqueueOperation]);
+  }, [queryClient, planWrites, submitPlan, user, persist, enqueueOperation]);
 
   const deleteComment = useCallback(async (reserveId: string, commentId: string) => {
+    if (planWrites || planCommandPending(queueRef.current, reserveId)) {
+      const row = queryClient.getQueryData<Reserve[]>(queryKeys.reserves())?.find(item => item.id === reserveId);
+      await submitPlan(reserveId, row?.chantierId, 'deleteComment', { reserveId, commentId }, null);
+      return;
+    }
     const reserves = queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [];
     const reserve = reserves.find(r => r.id === reserveId);
     if (!reserve) return;
@@ -1439,13 +1527,29 @@ export function useReserves() {
     if (isSupabaseConfigured) {
       queueComment();
     }
-  }, [queryClient, user, persist, enqueueOperation]);
+  }, [queryClient, planWrites, submitPlan, user, persist, enqueueOperation]);
 
   const batchUpdateReserves = useCallback(async (
     ids: string[],
     updates: Partial<Pick<Reserve, 'status' | 'company' | 'companies' | 'deadline' | 'priority'>>,
     author?: string
   ) => {
+    if (planWrites || ids.some(id => planCommandPending(queueRef.current, id))) {
+      const fields = Object.keys(updates);
+      const rows = queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [];
+      for (const id of new Set(ids)) {
+        const previous = rows.find(row => row.id === id);
+        if (fields.length === 1 && updates.status && previous) {
+          await updateReserveStatus(id, updates.status, author, true);
+        } else {
+          const next = previous && { ...previous, ...updates };
+          const deadline = !next?.deadline || next.deadline === '—' ? null : toIsoDeadline(next.deadline);
+          await submitPlan(id, previous?.chantierId, 'batch', { id, updates },
+            previous && next ? editPlanIntent(previous, next, deadline) : null, true);
+        }
+      }
+      return;
+    }
     const actualAuthor = author ?? user?.name ?? 'Système';
     const statusLabels: Record<string, string> = {
       open: 'Ouvert', in_progress: 'En cours', waiting: 'En attente',
@@ -1574,7 +1678,7 @@ export function useReserves() {
         updated.forEach(queueReserve);
       });
     }
-  }, [queryClient, user, persist, enqueueOperation]);
+  }, [queryClient, user, persist, enqueueOperation, planWrites, submitPlan, updateReserveStatus]);
 
   return {
     reserves: query.data ?? [],

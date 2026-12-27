@@ -1,0 +1,260 @@
+import { strict as assert } from 'node:assert';
+import { readFileSync } from 'node:fs';
+import { createPlanIntent, editPlanIntent, planCommandBody, type PlanDraft, type PlanIntent } from '../lib/nativePlanFormsV3';
+import type { Reserve } from '../constants/types';
+import { afterEach, beforeEach, it, vi } from 'vitest';
+import {
+  legacyReserveMutation, nativePlanWritesV3, sendNativePlanCommand, planCommandPending,
+  validNativePlanCommand, type NativePlanCommand,
+} from '../lib/nativePlanCommandsV3';
+
+const mock = vi.hoisted(() => ({
+  platform: { OS: 'android' }, session: vi.fn(), post: vi.fn<typeof fetch>(),
+}));
+vi.mock('react-native', () => ({ Platform: mock.platform }));
+vi.mock('../lib/supabaseRest', () => ({ getSupabaseAuthenticatedSession: mock.session }));
+vi.mock('../lib/clientVersion', () => ({
+  privateMediaClientHeaders: () => ({ 'X-BuildTrack-Client': mock.platform.OS, 'X-BuildTrack-Build': '1348' }),
+}));
+
+const org = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const actor = { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', role: 'admin', name: 'Test', organizationId: org };
+const session = { accessToken: 'test-token', userId: actor.id };
+const reserve = 'pin';
+const site = 'pilot-site';
+const operation = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const event = {
+  id: 'event-1', reserve_id: reserve, actor_id: actor.id, actor_name: actor.name,
+  from_status: 'open', to_status: 'closed', occurred_at: '2026-01-03T00:00:00.000Z',
+  closed_by: actor.name, closed_at: '2026-01-03',
+  history_entry: { id: 'entry-1', author: actor.name, action: 'Clôturé', createdAt: '2026-01-03T00:00:00.000Z' },
+};
+const ack = { result: { status: 'ok', reserve_id: reserve, version: 3 }, refresh: 'published' };
+
+function fixture(intent: PlanIntent | PlanDraft = { kind: 'status', event }) {
+  const planCommand: NativePlanCommand = { owner: actor.id, org, operation, reserve, site, ...intent, state: 'queued' };
+  const entry = {
+    table: 'reserves', op: 'rpc', id: operation, queueEntryId: 'entry', dispatchState: 'started', planCommand,
+  };
+  let disk = [structuredClone(entry)];
+  let memory = [entry];
+  const storage = {
+    readCurrent: () => memory,
+    write: vi.fn(async (next: typeof memory) => { disk = structuredClone(next); }),
+    publish: (next: typeof memory) => { memory = next; },
+  };
+  const controller = new AbortController();
+  const send = (row = entry, current = () => true) =>
+    sendNativePlanCommand(row, actor, controller.signal, current, storage);
+  return { entry, storage, send, controller, disk: () => disk };
+}
+beforeEach(() => {
+  mock.platform.OS = 'android';
+  vi.stubEnv('EXPO_PUBLIC_PLAN_WRITES_V3_ORG', org);
+  vi.stubEnv('EXPO_PUBLIC_PLAN_WRITES_V3_SITE', site);
+  vi.stubEnv('EXPO_PUBLIC_PLAN_SYNC_V3_ORG', org);
+  vi.stubEnv('EXPO_PUBLIC_API_URL', 'https://fixture.invalid/');
+  vi.stubGlobal('fetch', mock.post);
+  mock.session.mockResolvedValue(session);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
+
+it('requires both organization opt-ins, valid mobile scope and the original owner', async () => {
+  const f = fixture();
+  for (const env of ['EXPO_PUBLIC_PLAN_WRITES_V3_ORG', 'EXPO_PUBLIC_PLAN_SYNC_V3_ORG']) {
+    for (const value of [undefined, '*', org + ' ', actor.id]) {
+      vi.stubEnv(env, value);
+      assert.equal(nativePlanWritesV3(actor), false);
+      assert.equal(await f.send(), 'invalid');
+    }
+    vi.stubEnv(env, org);
+  }
+  mock.platform.OS = 'web';
+  assert.equal(nativePlanWritesV3(actor), false);
+  mock.platform.OS = 'ios';
+  assert.equal(nativePlanWritesV3(actor), true);
+  assert.equal(nativePlanWritesV3({ ...actor, role: 'super_admin' }), false);
+  assert.equal(validNativePlanCommand(f.entry, { ...actor, id: org }), false);
+  assert.equal(validNativePlanCommand(f.entry, { ...actor, name: 'Autre' }), false);
+  mock.session.mockResolvedValueOnce(null).mockResolvedValueOnce({ ...session, userId: org });
+  assert.equal(await f.send(), 'deferred');
+  assert.equal(await f.send(), 'denied');
+  vi.stubEnv('EXPO_PUBLIC_API_URL', 'http://fixture.invalid');
+  assert.equal(await f.send(), 'invalid');
+  assert.equal(mock.post.mock.calls.length, 0);
+  assert.equal(f.storage.write.mock.calls.length, 0);
+});
+
+it('persists the per-entry claim before POST, sends the original operation and complete history once', async () => {
+  for (const refresh of ['published', 'pending']) {
+    const f = fixture();
+    mock.post.mockImplementationOnce(async (input, init) => {
+      assert.equal(f.disk()[0].planCommand.state, 'uncertain');
+      assert.equal(input, 'https://fixture.invalid/api/plan-command/status');
+      assert.equal(init?.method, 'POST');
+      assert.equal(init?.redirect, 'error');
+      assert.equal(init?.credentials, 'omit');
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get('Authorization'), 'Bearer test-token');
+      assert.equal(headers.get('X-BuildTrack-Client'), 'android');
+      assert.equal(headers.get('Content-Type'), 'application/json');
+      assert.deepEqual(JSON.parse(String(init?.body)), { reserve, operation, event });
+      return Response.json({ ...ack, refresh });
+    });
+    assert.equal(await f.send(), refresh);
+    assert.equal(await f.send(f.disk()[0]), 'uncertain');
+    assert.equal(await f.send(), 'uncertain');
+  }
+  assert.equal(mock.post.mock.calls.length, 2);
+});
+
+it('does not send on storage failure, duplicate identity, superseded owner or aborted pass', async () => {
+  const failed = fixture();
+  failed.storage.write.mockRejectedValueOnce(Error('full'));
+  assert.equal(await failed.send(), 'uncertain');
+  const duplicate = fixture();
+  duplicate.storage.publish([duplicate.entry, structuredClone(duplicate.entry)]);
+  assert.equal(await duplicate.send(), 'uncertain');
+  const changed = fixture();
+  let active = true;
+  changed.storage.write.mockImplementationOnce(async () => { active = false; });
+  assert.equal(await changed.send(changed.entry, () => active), 'uncertain');
+  const aborted = fixture();
+  aborted.controller.abort();
+  assert.equal(await aborted.send(), 'deferred');
+  assert.equal(mock.post.mock.calls.length, 0);
+});
+
+it('recomputes the claim on concurrent enqueue and keeps both records across a dropped response', async () => {
+  const f = fixture();
+  const other = { ...f.entry, id: 'other', queueEntryId: 'second', planCommand: { ...f.entry.planCommand, reserve: 'second' } };
+  f.storage.write.mockImplementationOnce(async () => f.storage.publish([f.entry, other]));
+  mock.post.mockRejectedValueOnce(Error('lost'));
+  assert.equal(await f.send(), 'uncertain');
+  assert.equal(f.disk().length, 2);
+  assert.equal(f.disk()[1].planCommand.state, 'queued');
+  assert.equal(await f.send(f.disk()[0]), 'uncertain');
+  assert.equal(mock.post.mock.calls.length, 1);
+});
+
+it('never refreshes and resends after a denial, timeout, malformed receipt or server error', async () => {
+  const cases: [Response, string][] = [
+    [new Response(null, { status: 401 }), 'denied'],
+    [new Response(null, { status: 403 }), 'denied'],
+    [new Response(null, { status: 503 }), 'uncertain'],
+    [Response.json({ ...ack, result: { ...ack.result, status: 'forbidden' } }), 'denied'],
+    [Response.json({ ...ack, fallback: true }), 'uncertain'],
+    [Response.json({ ...ack, result: { ...ack.result, reserve_id: 'other' } }), 'uncertain'],
+    [Response.json({ ...ack, refresh: 'later' }), 'uncertain'],
+    [new Response(JSON.stringify(ack)), 'uncertain'],
+  ];
+  for (const version of [undefined, null, 0, '1', 1.1, -1, Number.MAX_SAFE_INTEGER + 1]) {
+    cases.push([Response.json({ ...ack, result: { ...ack.result, version } }), 'uncertain']);
+  }
+  for (const [response, expected] of cases) {
+    const f = fixture();
+    mock.post.mockResolvedValueOnce(response);
+    assert.equal(await f.send(), expected);
+    assert.equal(await f.send(f.disk()[0]), 'uncertain');
+  }
+  vi.useFakeTimers();
+  const f = fixture();
+  mock.post.mockImplementationOnce(async (_url, init) => {
+    await vi.advanceTimersByTimeAsync(55_000);
+    assert.equal(init?.signal?.aborted, false);
+    await vi.advanceTimersByTimeAsync(5_000);
+    assert.equal(init?.signal?.aborted, true);
+    return Response.json(ack);
+  });
+  assert.equal(await f.send(), 'uncertain');
+  assert.equal(mock.post.mock.calls.length, cases.length + 1);
+  assert.equal(mock.session.mock.calls.length, cases.length + 1);
+});
+
+it('keeps legacy updates and conflict resolutions out of the pilot and a pending command out of SQL after rollback', () => {
+  const old = { op: 'rpc', table: 'reserves', rpc: { fn: 'append_reserve_status_event', args: { p_event: event } } };
+  const edit = { table: 'reserves', op: 'update', filter: { column: 'id', value: reserve } };
+  assert.equal(legacyReserveMutation(old), true);
+  assert.equal(legacyReserveMutation({ ...edit, conflictCheck: { entityId: reserve } }), true);
+  assert.equal(legacyReserveMutation({ ...edit, data: { closed_at: null } }), true);
+  assert.equal(legacyReserveMutation({ ...edit, data: { priority: 'high' } }), true);
+  assert.equal(planCommandPending([old], reserve, true), true);
+  assert.equal(planCommandPending([old], reserve, false), false);
+  assert.equal(planCommandPending([fixture().entry], reserve, false), true);
+  const source = (path: string) => readFileSync(path, 'utf8');
+  const queue = source('context/NetworkContext.tsx');
+  const status = source('hooks/queries/useReserves.ts').split('const updateReserveStatus = useCallback')[1]
+    .split('const archiveReserve = useCallback')[0];
+  assert.match(queue, /if \('planCommand' in op\) return executePlanCommand\(op\);[\s\S]*?legacyReserveMutation\(op\)[\s\S]*?supabaseRestRpc\(op.rpc.fn/);
+  assert.match(queue, /nativePlanWritesV3\(currentUser.current\) \|\| planCommandPending\(queueRef.current, conflict.reserveId\)/);
+  assert.match(status, /await submitPlan\([\s\S]*?return;[\s\S]*?queryClient.setQueryData[\s\S]*?appendReserveStatusEventOperation\(/);
+  assert.match(source('context/AppContext.tsx'), /planCommandPending\(queue, id\)\) return statusUpdate;/);
+});
+
+const initial = { id: 'h0', author: actor.name, action: 'Création', createdAt: event.occurred_at };
+const created: Reserve = {
+  id: reserve, title: 'Porte', description: 'Joint', priority: 'medium', deadline: '—', status: 'open',
+  createdAt: '2026-01-03', building: 'A', zone: 'est', level: '1', planX: 35, planY: 72,
+  planId: 'plan', chantierId: site, history: [initial], comments: [], companies: ['Entreprise'],
+};
+const saved = { ...created, version: 3, planNumber: 7 };
+const changed = { ...saved, title: 'Porte 2', history: [...saved.history, { ...initial, id: 'h1', action: 'Titre' }] };
+
+it('routes create, versioned edit and soft delete with exact bodies and no SQL metadata', async () => {
+  const create = createPlanIntent(created, null);
+  const edit = editPlanIntent(saved, changed, null);
+  assert.ok(create && create.kind === 'create');
+  assert.ok(edit && edit.kind === 'edit');
+  assert.deepEqual(create.fields.history, [initial]);
+  assert.deepEqual(edit.patch, { title: changed.title, history: [changed.history[1]] });
+  const commands: PlanIntent[] = [create, edit, { kind: 'delete', baseVersion: saved.version, deletedAt: event.occurred_at }];
+  for (const [index, command] of commands.entries()) {
+    const f = fixture(command);
+    mock.post.mockResolvedValueOnce(Response.json({ result: { ...ack.result, plan_number: 1 }, refresh: 'pending' }));
+    assert.equal(await f.send(), 'pending');
+    const [url, init] = mock.post.mock.calls[index];
+    const { kind, ...rest } = command;
+    assert.equal(url, 'https://fixture.invalid/api/plan-command/' + kind);
+    assert.deepEqual(JSON.parse(String(init?.body)), { operation, reserve, ...rest });
+    assert.equal(await f.send(f.disk()[0]), 'uncertain');
+  }
+  assert.equal(mock.post.mock.calls.length, 3);
+});
+
+it('blocks unsupported forms, history replacement, attachments, stale versions and scope changes', async () => {
+  for (const data of [{ photoUri: 'file:///local' }, { lotId: 'lot' }, { gpsLat: 0 }, { linkedTaskId: 'task' }]) {
+    assert.equal(createPlanIntent({ ...created, ...data }, null), null);
+    assert.equal(editPlanIntent(saved, { ...saved, ...data }, null), null);
+  }
+  assert.equal(editPlanIntent(saved, { ...changed, version: 2 }, null), null);
+  assert.equal(editPlanIntent(saved, { ...changed, history: [changed.history[1]] }, null), null);
+  assert.equal(editPlanIntent(saved, { ...changed, history: [...changed.history, initial] }, null), null);
+  const invalid: (PlanIntent | PlanDraft)[] = [
+    { kind: 'draft', action: 'edit', input: { ...changed, photos: [] } },
+    { kind: 'edit', patch: { company: 'Autre' }, baseVersion: 3 },
+    { kind: 'edit', patch: { history: [initial] }, baseVersion: 3 },
+    { kind: 'edit', patch: { title: 'A', history: [{ ...initial, author: 'Autre' }] }, baseVersion: 3 },
+    { kind: 'edit', patch: { title: 'A', history: [{ ...initial, id: 'invalid id' }] }, baseVersion: 3 },
+    { kind: 'edit', patch: { description: 'é'.repeat(33000) }, baseVersion: 3 },
+    { kind: 'edit', patch: { plan_x: 101 }, baseVersion: 3 },
+    { kind: 'edit', patch: { title: 'A' }, baseVersion: 0 },
+    { kind: 'delete', deletedAt: '2026-01-01', baseVersion: 3 },
+    createPlanIntent({ ...created, status: 'closed' }, null)!,
+    createPlanIntent({ ...created, history: changed.history }, null)!,
+  ];
+  for (const intent of invalid) {
+    const f = fixture(intent);
+    assert.equal(planCommandBody(f.entry.planCommand, actor.name), null);
+    assert.equal(await f.send(), 'invalid');
+  }
+  for (const value of ['*', '', 'other', undefined]) {
+    vi.stubEnv('EXPO_PUBLIC_PLAN_WRITES_V3_SITE', value);
+    assert.equal(await fixture().send(), 'invalid');
+  }
+  assert.equal(mock.post.mock.calls.length, 0);
+});

@@ -3,6 +3,7 @@ import { mobileCopy } from '@/components/copilot/mobileCopy';
 import { normalizeAppLanguage } from '@/constants/language';
 import { forgetProposal, matchDraft, readProposal, type Proposal } from '@/lib/copilot/mobileModel';
 import { nativePlanNumbers } from '@/lib/nativeReportPins';
+import { nativePlanWritesV3 } from '@/lib/nativePlanCommandsV3';
 import {
   View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity,
   Alert, Platform, Image, ActivityIndicator, KeyboardAvoidingView, Modal,
@@ -776,6 +777,13 @@ export default function NewReserveScreen() {
         visiteId: visiteId || undefined,
       };
       const savedReserve = await addReserve(newReserve);
+      if (!savedReserve || nativePlanWritesV3(user)) {
+        // A local draft stays editable. A durable command is still awaiting
+        // server validation, so no notification, visit link or photo row yet.
+        setIsSubmitting(false);
+        if (savedReserve) router.back();
+        return;
+      }
       if (kind !== 'observation') {
         notifyReserveCreated({
           reserve: newReserve,

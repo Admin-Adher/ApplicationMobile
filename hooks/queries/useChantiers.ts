@@ -1,10 +1,13 @@
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { nativePlanSyncV3, readNativePlanSyncV3 } from '@/lib/nativePlanSyncV3';
+import { nativePlanWritesV3 } from '@/lib/nativePlanCommandsV3';
+import { annotationIntent, pendingSheet, previewAnnotations } from '@/lib/nativePlanSheetsV3';
+import { newOperationId } from '@/lib/reserveOutbox';
 import { createVisibleSync, isVisibleReadDenied, mergeVisiblePlans } from '@/lib/visibleSync';
 import { readReservePages } from '@/lib/reservePlanSync';
 import { wakeRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
@@ -30,8 +33,10 @@ const CHANTIERS_CACHE_KEY = 'buildtrack_chantiers_cache_v1';
 const SITE_PLANS_CACHE_KEY = 'buildtrack_site_plans_cache_v1';
 
 export function useChantiers() {
-  const { user } = useAuth();
-  const { isOnline, enqueueOperation, queue, queueLoaded } = useNetwork();
+  const { user, isSessionValidationPending } = useAuth();
+  const { isOnline, enqueueOperation, enqueueOperationDurable, queue, queueLoaded } = useNetwork();
+  const planWrites = nativePlanWritesV3(user);
+  const annotationTails = useRef(new Map<string, { owner: typeof user; plan: SitePlan }>());
   const queryClient = useQueryClient();
   const isOnlineRef = useRef(isOnline);
   useEffect(() => { isOnlineRef.current = isOnline; }, [isOnline]);
@@ -216,7 +221,18 @@ export function useChantiers() {
 
   });
 
+  const displayedPlans = useMemo(() => planWrites && user
+    ? (sitePlansQuery.data ?? []).map(plan => previewAnnotations(plan, user, queue))
+    : sitePlansQuery.data ?? [], [planWrites, user, sitePlansQuery.data, queue]);
+  const blockPlanSnapshot = useCallback((planId?: string) => {
+    if (!nativePlanWritesV3(planOwner.current) &&
+        !queueRef.current.some(row => planId ? pendingSheet(row, planId) : !!row.planCommand)) return false;
+    Alert.alert('Modification suspendue', 'Les remplacements de fichiers et changements de version ne sont pas disponibles sur ce chantier.');
+    return true;
+  }, []);
+
   const addChantier = useCallback(async (c: Chantier, plans: SitePlan[], onCreated?: (ch: Channel) => void) => {
+    if (plans.length && blockPlanSnapshot()) return;
     const existing = queryClient.getQueryData<Chantier[]>(queryKeys.chantiers()) ?? [];
     if (existing.some(x => x.name.trim().toLowerCase() === c.name.trim().toLowerCase())) {
       Alert.alert(
@@ -312,7 +328,7 @@ export function useChantiers() {
       }
       queryClient.invalidateQueries({ queryKey: queryKeys.sitePlans() });
     }
-  }, [queryClient, user, isOnlineRef, enqueueOperation]);
+  }, [queryClient, user, isOnlineRef, enqueueOperation, blockPlanSnapshot]);
 
   const updateChantier = useCallback(async (c: Chantier) => {
     queryClient.setQueryData<Chantier[]>(queryKeys.chantiers(), old =>
@@ -346,6 +362,7 @@ export function useChantiers() {
   }, [queryClient, isOnlineRef, enqueueOperation, userId]);
 
   const deleteChantier = useCallback(async (id: string) => {
+    if (blockPlanSnapshot()) return;
     const linkedLocalReserves = (queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [])
       .filter(reserve => reserve.chantierId === id);
     if (linkedLocalReserves.length > 0) {
@@ -424,9 +441,10 @@ export function useChantiers() {
         }
       }
     }
-  }, [queryClient, isOnlineRef, enqueueOperation, userId]);
+  }, [queryClient, isOnlineRef, enqueueOperation, userId, blockPlanSnapshot]);
 
   const addSitePlan = useCallback(async (p: SitePlan) => {
+    if (blockPlanSnapshot(p.id)) return;
     const orgId = user?.organizationId ?? null;
     queryClient.setQueryData<SitePlan[]>(queryKeys.sitePlans(), old => {
       if ((old ?? []).some(x => x.id === p.id)) return old ?? [];
@@ -465,9 +483,36 @@ export function useChantiers() {
         enqueueOperation({ table: 'site_plans', op: 'insert', data: insertPayload });
       }
     }
-  }, [queryClient, user, isOnlineRef, enqueueOperation]);
+  }, [queryClient, user, isOnlineRef, enqueueOperation, blockPlanSnapshot]);
 
   const updateSitePlan = useCallback(async (p: SitePlan) => {
+    if (planWrites) {
+      try {
+        if (!user?.organizationId || user !== planOwner.current || isSessionValidationPending || !queueLoaded ||
+            p.chantierId !== process.env.EXPO_PUBLIC_PLAN_WRITES_V3_SITE) throw Error('Vérifiez le compte et le chantier.');
+        const tail = annotationTails.current.get(p.id);
+        const base = tail?.owner === user ? tail.plan : displayedPlans.find(plan => plan.id === p.id);
+        const intent = annotationIntent(base, p);
+        if (!intent) return;
+        const current = { owner: user, plan: p };
+        annotationTails.current.set(p.id, current);
+        try {
+          await enqueueOperationDurable({
+            table: 'site_plans', op: 'rpc', planCommand: {
+              owner: user.id, org: user.organizationId, site: p.chantierId,
+              operation: newOperationId(), state: 'queued', ...intent,
+            },
+          });
+        } finally {
+          if (annotationTails.current.get(p.id) === current) annotationTails.current.delete(p.id);
+        }
+      } catch {
+        if (user === planOwner.current) Alert.alert('Annotation non confirmée',
+          'Vérifiez le chantier et la file de synchronisation. Les changements de fichier ne sont pas pris en charge.');
+      }
+      return;
+    }
+    if (blockPlanSnapshot(p.id)) return;
     const previousPlan = (queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans()) ?? []).find(plan => plan.id === p.id);
     queryClient.setQueryData<SitePlan[]>(queryKeys.sitePlans(), old =>
       (old ?? []).map(x => x.id === p.id ? p : x)
@@ -639,9 +684,11 @@ export function useChantiers() {
         }
       }
     }
-  }, [queryClient, isOnlineRef, enqueueOperation, userId]);
+  }, [queryClient, isOnlineRef, enqueueOperation, userId, planWrites, user, isSessionValidationPending,
+    queueLoaded, displayedPlans, enqueueOperationDurable, blockPlanSnapshot]);
 
   const deleteSitePlan = useCallback(async (id: string) => {
+    if (blockPlanSnapshot(id)) return;
     const prev = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans()) ?? [];
     const previous = prev.find(p => p.id === id);
     queryClient.setQueryData<SitePlan[]>(queryKeys.sitePlans(), prev.filter(p => p.id !== id));
@@ -670,9 +717,10 @@ export function useChantiers() {
         console.warn('[sync] deleteSitePlan: aucune ligne supprimée');
       }
     }
-  }, [queryClient, isOnlineRef, enqueueOperation]);
+  }, [queryClient, isOnlineRef, enqueueOperation, blockPlanSnapshot]);
 
   const addSitePlanVersion = useCallback(async (parentPlanId: string, newPlan: SitePlan) => {
+    if (blockPlanSnapshot(parentPlanId)) return;
     const orgId = user?.organizationId ?? null;
     const allPlans = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans()) ?? [];
     const parent = allPlans.find(p => p.id === parentPlanId);
@@ -759,9 +807,10 @@ export function useChantiers() {
         });
       }
     }
-  }, [queryClient, user, isOnlineRef, enqueueOperation]);
+  }, [queryClient, user, isOnlineRef, enqueueOperation, blockPlanSnapshot]);
 
   const migrateReservesToPlan = useCallback(async (fromPlanId: string, toPlanId: string): Promise<number> => {
+    if (blockPlanSnapshot()) return 0;
     if (fromPlanId === toPlanId) return 0;
     const reserves = queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [];
     const toMigrate = reserves.filter(r => r.planId === fromPlanId && r.status !== 'closed');
@@ -802,7 +851,7 @@ export function useChantiers() {
       });
     }
     return migrated.length;
-  }, [queryClient, isOnlineRef, enqueueOperation, userId]);
+  }, [queryClient, isOnlineRef, enqueueOperation, userId, blockPlanSnapshot]);
 
   // Synchronisation temps réel : rechargement automatique quand un chantier change
   useEffect(() => {
@@ -824,7 +873,7 @@ export function useChantiers() {
 
   return {
     chantiers: chantiersQuery.data ?? [],
-    sitePlans: sitePlansQuery.data ?? [],
+    sitePlans: displayedPlans,
     isLoadingChantiers: chantiersQuery.isLoading,
     isLoadingSitePlans: sitePlansQuery.isLoading,
     addChantier,
