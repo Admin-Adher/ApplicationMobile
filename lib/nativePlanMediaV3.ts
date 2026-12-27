@@ -10,6 +10,15 @@ type Grant = { ref:string; assetId:string; url:string; expiresAt:number };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const unavailable = () => Error('Accès au PDF indisponible. Vérifiez le compte et la connexion.');
 
+// Persisted JSON has no TypeScript guarantees. Apply the same identifier
+// and deadline checks when reopening a cached file as for a fresh grant.
+export function validPilotGrant(ref:string, assetId:unknown, expiresAt:unknown, now:number) {
+  return typeof assetId === 'string' && uuid.test(assetId) &&
+    (!ref.startsWith('btmedia://') || ref.slice(10) === assetId) &&
+    typeof expiresAt === 'number' && Number.isSafeInteger(expiresAt) &&
+    expiresAt > now && expiresAt <= now + 180_000;
+}
+
 // Selection is independent of readiness. A missing sync or site setting must
 // reject the request inside the pilot, never select the legacy media resolver.
 export function nativePlanMediaV3(owner: MediaOwner | null | undefined) {
@@ -85,10 +94,8 @@ export async function resolvePilotPdfs(
     const now = Date.now();
     return parsed.assets.map((asset:Grant, index:number) => {
       if (!asset || Object.keys(asset).sort().join(',') !== 'assetId,expiresAt,ref,url' ||
-          asset.ref !== plans[index].uri || typeof asset.assetId !== 'string' || !uuid.test(asset.assetId) ||
-          (asset.ref.startsWith('btmedia://') && asset.ref.slice(10) !== asset.assetId) ||
-          !Number.isSafeInteger(asset.expiresAt) || asset.expiresAt <= now ||
-          asset.expiresAt > now + 180_000 || !signedR2(asset.url,asset.expiresAt-now)) throw unavailable();
+          asset.ref !== plans[index].uri || !validPilotGrant(asset.ref,asset.assetId,asset.expiresAt,now) ||
+          !signedR2(asset.url,asset.expiresAt-now)) throw unavailable();
       return asset;
     });
   } catch {

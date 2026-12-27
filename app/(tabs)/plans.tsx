@@ -277,6 +277,7 @@ async function fetchAsDataUrl(uri: string): Promise<string> {
 }
 
 async function exportPlanPDF(
+  reportAllowed: () => boolean,
   planName: string,
   chantierName: string,
   planBuilding: string | null | undefined,
@@ -293,6 +294,7 @@ async function exportPlanPDF(
   locale: string = 'fr-FR',
   planAnnotations: SitePlan['annotations'] = [],
 ) {
+  if (!reportAllowed()) return;
   const companyPalette = getPdfCompanyPalette(companiesForColor);
   const languageCode = locale.split('-')[0].toUpperCase();
   const displayBuilding = planBuilding || reserves.find(r => !!r.building)?.building || '';
@@ -364,9 +366,11 @@ async function exportPlanPDF(
   // On mobile, file:// paths are inaccessible from Print.printAsync's sandboxed WebView,
   // so we must read and base64-encode the file first (expo-file-system).
   // On web, we fetch via XHR/FileReader as before.
+  if (!reportAllowed()) return;
   let exportUri = planUri ?? null;
   if (planUri) {
     exportUri = await loadFileAsDataUrl(planUri, fileType);
+    if (!reportAllowed()) return;
   }
 
   const hasPins = pinsWithCoords.length > 0;
@@ -504,6 +508,7 @@ ${photosBlock}
 ${fallbackCanvasScript ? `<script>${fallbackCanvasScript}<\/script>` : ''}
 </body></html>`;
 
+  if (!reportAllowed()) return;
   if (Platform.OS === 'web') {
     const win = window.open('', '_blank');
     if (win) {
@@ -533,6 +538,7 @@ ${fallbackCanvasScript ? `<script>${fallbackCanvasScript}<\/script>` : ''}
 // Global chantier report — all buildings × all plans for a selected company
 // ─────────────────────────────────────────────────────────────────────────────
 async function exportGlobalReport(
+  reportAllowed: () => boolean,
   chantierName: string,
   chantierPlans: SitePlan[],
   filteredReserves: Reserve[],
@@ -549,6 +555,7 @@ async function exportGlobalReport(
   const STATUS_COLORS = RESERVE_STATUS_COLORS as Record<string, string>;
   const PRIORITY_COLORS = RESERVE_PRIORITY_COLORS as Record<string, string>;
 
+  if (!reportAllowed()) return;
   const companyPalette = getPdfCompanyPalette(companiesForColor);
 
   // The dialog already applied the filters and manual selection. Use exactly the rows in the preview.
@@ -636,6 +643,7 @@ async function exportGlobalReport(
         );
       };
 
+      if (!reportAllowed()) return;
       let planImgHtml = '';
       if (plan.uri) {
         // Use isPlanPdf() so plans without an explicit fileType (fileType===undefined,
@@ -888,6 +896,7 @@ ${orphanSectionHtml}
 </body>
 </html>`;
 
+  if (!reportAllowed()) return;
   if (Platform.OS === 'web') {
     const win = window.open('', '_blank');
     if (win) {
@@ -1713,13 +1722,31 @@ const PlansContent = React.memo(function PlansContent({
     return [...planReserves.filter(r => r.id !== placementReserve.id), draftPin];
   }, [planReserves, placementReserve, placementDraftOnPlan, currentPlanId, placingNew]);
 
+  // These report generators still resolve source files independently of
+  // the viewer. A display grant never authorizes an export or an email.
+  const unknownMediaOwner = Platform.OS !== 'web' && !!process.env.EXPO_PUBLIC_PLAN_MEDIA_V3_ORG &&
+    !user?.organizationId;
+  const canExportReports = permissions.canExport && !unknownMediaOwner && !nativePlanMediaV3(user);
+  const reportScopeKey = JSON.stringify([user?.id, user?.organizationId, user?.role, user?.companyId,
+    activeChantierId, currentPlanId]);
+  const reportAccess = useMemo(() => canExportReports ? Symbol(reportScopeKey) : null,
+    [canExportReports, reportScopeKey]);
+  const activeReportAccess = useRef<symbol | null>(null);
+  React.useLayoutEffect(() => {
+    activeReportAccess.current = reportAccess;
+    if (!canExportReports) {
+      setPdfModalVisible(false);
+      reportSelection.current = null;
+    }
+    return () => { activeReportAccess.current = null; };
+  }, [reportAccess, canExportReports]);
+  const reportAllowed = () => !!reportAccess && activeReportAccess.current === reportAccess;
   const reportRows = useMemo(
-    () => pdfModalVisible ? enrichReserveListForPdf(chantierReserves, photos) : [],
-    [pdfModalVisible, chantierReserves, photos],
+    () => canExportReports && pdfModalVisible ? enrichReserveListForPdf(chantierReserves, photos) : [],
+    [canExportReports, pdfModalVisible, chantierReserves, photos],
   );
-  const reportScopeKey = JSON.stringify([user?.id, activeChantierId, currentPlanId]);
   function openPdfModal() {
-    if (!permissions.canExport) {
+    if (!reportAllowed()) {
       Alert.alert(t('common.error'), t('common.accessDenied', { defaultValue:
         i18n.language.startsWith('es') ? 'Exportación no autorizada.' :
           i18n.language.startsWith('en') ? 'You cannot export reports.' : 'Export non autorisé.',
@@ -1730,7 +1757,7 @@ const PlansContent = React.memo(function PlansContent({
   }
 
   const submitPlanReport: PickerProps<Reserve>['onSubmit'] = async (rows, scope, action, email, meta) => {
-    if (!permissions.canExport || !currentPlan || submittingReport.current || !rows.length || scope === 'list') return;
+    if (!reportAllowed() || !currentPlan || submittingReport.current || !rows.length || scope === 'list') return;
     const available = new Set(reportRows);
     if (rows.some(row => !available.has(row) || (scope === 'plan' && row.planId !== currentPlan.id))) return;
     if (action === 'email' && scope !== 'global') return;
@@ -1760,6 +1787,7 @@ const PlansContent = React.memo(function PlansContent({
               )
           );
           for (let i = 0; i < plansToCapture.length; i++) {
+            if (!reportAllowed()) return;
             const plan = plansToCapture[i];
             const imagePlan = !isPlanPdf(plan);
             setGlobalReportProgress({ current: i + 1, total: plansToCapture.length, planName: plan.name });
@@ -1771,6 +1799,7 @@ const PlansContent = React.memo(function PlansContent({
         }
 
         await exportGlobalReport(
+          reportAllowed,
           activeChantier?.name ?? '',
           chantierPlans,
           rows,
@@ -1786,6 +1815,7 @@ const PlansContent = React.memo(function PlansContent({
         );
       } else {
         await exportPlanPDF(
+          reportAllowed,
           currentPlan.name ?? 'Plan',
           activeChantier?.name ?? '',
           currentPlan.building ?? null,
@@ -1814,6 +1844,7 @@ const PlansContent = React.memo(function PlansContent({
   };
 
   async function handleEmailReport(filteredReserves: Reserve[], recipients: string, company: string | null) {
+    if (!reportAllowed()) return;
     const emails = recipients.split(/[,;\s]+/).map(e => e.trim().toLowerCase()).filter(Boolean);
     if (!emails.length || emails.some(e => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))) {
       Alert.alert(t('plansScreen.alerts.emailRequiredTitle'), t('plansScreen.alerts.emailRequired'));
@@ -1878,6 +1909,7 @@ const PlansContent = React.memo(function PlansContent({
         fileType: (p as any).fileType ?? undefined,
       }));
 
+      if (!reportAllowed()) return;
       const result = await generateAndSendPdfReport({
         usePlanPinNumbers: true,
         chantierName: activeChantier?.name ?? '',
@@ -1891,6 +1923,7 @@ const PlansContent = React.memo(function PlansContent({
         sendByEmail: true,
       });
 
+      if (!reportAllowed()) return;
       if (!result.success) {
         Alert.alert(t('plansScreen.alerts.sendErrorTitle'), result.error ?? t('plansScreen.alerts.sendReportFailed'));
         return;
@@ -1906,7 +1939,7 @@ const PlansContent = React.memo(function PlansContent({
             encoding: FileSystem.EncodingType.Base64,
           });
           const canShare = await Sharing.isAvailableAsync();
-          if (canShare) {
+          if (canShare && reportAllowed()) {
             setPdfModalVisible(false);
             await Sharing.shareAsync(fileUri, {
               mimeType: 'application/pdf',
@@ -4182,7 +4215,7 @@ const PlansContent = React.memo(function PlansContent({
                   <View style={styles.tabletPanelHdr}>
                     <Ionicons name="list-outline" size={14} color={C.primary} />
                     <Text style={styles.tabletPanelTitle}>{planReserves.length > 0 ? commonReserveText(planReserves.length) : t('plansUi.reserves')}</Text>
-                    {permissions.canExport && (
+                    {canExportReports && (
                       <TouchableOpacity style={styles.exportBtn} onPress={openPdfModal} accessibilityLabel={t('plansUi.exportPdf')}>
                         <Ionicons name="document-text-outline" size={13} color={C.primary} />
                         <Text style={styles.exportBtnText}>PDF</Text>
@@ -4239,7 +4272,7 @@ const PlansContent = React.memo(function PlansContent({
           onReservePress={(r) => { setSelected(r); }}
           onExport={openPdfModal}
           canCreate={canAddOnPlan}
-          canExport={permissions.canExport}
+          canExport={canExportReports}
           onAdd={startNewPlacement}
           highlightedReserveId={highlightedReserveId}
           sheetHeight={availableHeight}
@@ -4355,7 +4388,7 @@ const PlansContent = React.memo(function PlansContent({
         </KeyboardAvoidingView>
       </Modal>
 
-      {pdfModalVisible && currentPlan && permissions.canExport && (
+      {pdfModalVisible && currentPlan && canExportReports && (
         <ReportPicker<Reserve>
           key={reportScopeKey}
           scopeKey={reportScopeKey}
@@ -4717,7 +4750,7 @@ const PlansContent = React.memo(function PlansContent({
       {/* Hidden PDF plan viewer — pre-renders each PDF plan page to JPEG for the
           global report on native. On web, PDF.js in preRenderPdfPageToDataUrl()
           handles this directly without needing a mounted WebView component. */}
-      {Platform.OS !== 'web' && preRenderState !== null && (
+      {Platform.OS !== 'web' && canExportReports && preRenderState !== null && (
         <View style={{ position: 'absolute', left: -9999, width: 720, height: 540, opacity: 0, pointerEvents: 'none' }}>
           <PdfPlanViewer
             ref={preRenderRef}

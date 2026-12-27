@@ -129,6 +129,23 @@ it('limits offline access to a valid isolated grant and the same revision, role,
   await open();await clearPlanCache();await assert.rejects(open(false));
 });
 
+it('denies malformed on-disk grants, substituted assets and a clock rollback without network fallback',async()=>{
+  await open();
+  const path = [...state.disk.keys()].find(p=>p.endsWith('.manifest.json'))!;
+  const saved = state.disk.get(path)!;
+  for (const change of [{expiresAt:'invalid'}, {expiresAt:String(Date.now()+60_000)},
+    {assetId:'invalid'}, {assetId:actor.id}, {lastAccess:Date.now()+60_000}, {pending:''}]) {
+    const manifest = JSON.parse(saved);
+    const key = Object.keys(manifest.entries)[0];
+    Object.assign(manifest.entries[key], change);
+    state.disk.set(path, JSON.stringify(manifest));
+    await assert.rejects(open(false));
+  }
+  state.disk.set(path,saved);
+  await open(false);
+  assert.equal(state.send.mock.calls.length,1);
+});
+
 it('rejects an account switch after dispatch or during download without storing access',async()=>{
   state.send.mockImplementationOnce(async () => {state.owner='other';return Response.json({assets:[grant()]});});
   await assert.rejects(open());assert.equal(state.download.mock.calls.length,0);

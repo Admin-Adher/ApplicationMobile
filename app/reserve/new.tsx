@@ -37,6 +37,7 @@ import {
 import LocationPicker from '@/components/LocationPicker';
 import PdfPlanViewer from '@/components/PdfPlanViewer';
 import { getCachedPlanUri } from '@/lib/planCache';
+import { nativePlanMediaV3 } from '@/lib/nativePlanMediaV3';
 import { normalizePlanPercent, planPoint } from '@/lib/planCoordinates';
 
 type DraftPin = { x: number; y: number };
@@ -86,7 +87,7 @@ export default function NewReserveScreen() {
   const bottomInset = useBottomNavigationInset();
   const router = useRouter();
   const { companies, addReserve, reserves, addPhoto, activeChantierId, chantiers, sitePlans, lots, linkReserveToVisite, visites, profiles } = useApp();
-  const { user, permissions } = useAuth();
+  const { user, permissions, isSessionValidationPending } = useAuth();
   const planSqlBlocked = useNativePlanWriteScopeV3(user);
   const { isOnline } = useNetwork();
   const params = useLocalSearchParams<{
@@ -147,6 +148,8 @@ export default function NewReserveScreen() {
   const [annotatorPhoto, setAnnotatorPhoto] = useState<ReservePhoto | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [pinModalVisible, setPinModalVisible] = useState(false);
+  const [openedMediaScope, setOpenedMediaScope] = useState('');
+  const [pinViewerReady, setPinViewerReady] = useState(false);
   const [draftPin, setDraftPin] = useState<DraftPin | null>(initialDraftPin);
   // Only an explicit confirmation may change the point saved in the form.
   const [previewPin, setPreviewPin] = useState<DraftPin | null>(null);
@@ -336,7 +339,22 @@ export default function NewReserveScreen() {
     [chantierPlans, selectedPlanId]
   );
   const selectedPlanSupportsInlinePin = !!selectedPlan?.uri && selectedPlan.fileType !== 'dxf';
-  const selectedPlanIsImage = selectedPlan?.fileType === 'image' || isImagePlanUri(selectedPlan?.uri);
+  const mediaPilot = nativePlanMediaV3(user);
+  const selectedPlanIsImage = selectedPlan?.fileType === 'image' ||
+    ((!mediaPilot || selectedPlan?.fileType !== 'pdf') && isImagePlanUri(selectedPlan?.uri));
+  const pilotPdf = mediaPilot && !selectedPlanIsImage;
+  const unknownMediaOwner = Platform.OS !== 'web' && !!process.env.EXPO_PUBLIC_PLAN_MEDIA_V3_ORG &&
+    !user?.organizationId;
+  // A placement belongs to one PDF revision and one authenticated account.
+  const pinMediaScope = pilotPdf || unknownMediaOwner ? JSON.stringify([
+    user?.id,user?.organizationId,user?.companyId,user?.role,isSessionValidationPending,
+    selectedPlan?.chantierId,selectedPlan?.id,selectedPlan?.fileType,selectedPlan?.uri,selectedPlan?.uploadedAt,
+    selectedPlan?.revisionCode,selectedPlan?.revisionNumber,selectedPlan?.isLatestRevision,
+    selectedPlan?.deletedAt,selectedPlan?.fileDeletedAt,selectedPlan?.replacedByPlanId,
+  ]) : '';
+  const pinModalActive = pinModalVisible && openedMediaScope === pinMediaScope;
+  const canConfirmPin = pinModalActive && (!pilotPdf || pinViewerReady) &&
+    !!previewPin && selectedPlanSupportsInlinePin && !!selectedPlan?.uri;
   const selectedPlanPinnedReserves = useMemo(
     () => reserves.filter(r => r.planId === selectedPlanId && r.planX != null && r.planY != null),
     [reserves, selectedPlanId]
@@ -453,11 +471,11 @@ export default function NewReserveScreen() {
   }, [filteredPlans, locationFromPlan, selectedPlanId, selectedBuildingObj]);
 
   useEffect(() => {
-    if (pinModalVisible && previewPlanId.current !== selectedPlanId) {
+    if (pinModalVisible && (!pinModalActive || previewPlanId.current !== selectedPlanId)) {
       setPreviewPin(null);
       setPinModalVisible(false);
     }
-  }, [selectedPlanId, pinModalVisible]);
+  }, [selectedPlanId, pinModalVisible, pinModalActive]);
 
   if (!permissions.canCreate) {
     return (
@@ -603,7 +621,13 @@ export default function NewReserveScreen() {
       );
       return;
     }
-    if (!isOnline && Platform.OS !== 'web' && !plan.uri.startsWith('file://') && !plan.uri.startsWith('data:')) {
+    if (unknownMediaOwner || (pilotPdf && isSessionValidationPending)) {
+      Alert.alert(t('reserveNew.planUnavailableTitle'), t('reserveNew.planUnavailableText'));
+      return;
+    }
+    // The pilot viewer checks its own revision-scoped offline grant. A
+    // historical cache hit or miss must not decide whether it can open.
+    if (!pilotPdf && !isOnline && Platform.OS !== 'web' && !plan.uri.startsWith('file://') && !plan.uri.startsWith('data:')) {
       const cached = await getCachedPlanUri(plan.uri);
       if (!cached) {
         Alert.alert(
@@ -614,6 +638,8 @@ export default function NewReserveScreen() {
       }
     }
     previewPlanId.current = selectedPlanId;
+    setOpenedMediaScope(pinMediaScope);
+    setPinViewerReady(false);
     setPreviewPin(draftPin);
     setPinModalVisible(true);
   }
@@ -629,7 +655,7 @@ export default function NewReserveScreen() {
   }
 
   function confirmPinPlacement() {
-    if (!previewPin || previewPlanId.current !== selectedPlanId || !selectedPlanSupportsInlinePin || !selectedPlan?.uri) return;
+    if (!canConfirmPin || previewPlanId.current !== selectedPlanId) return;
     setDraftPin(previewPin);
     setPinModalVisible(false);
   }
@@ -1242,7 +1268,7 @@ export default function NewReserveScreen() {
       </ScrollView>
 
       <Modal
-        visible={pinModalVisible}
+        visible={pinModalActive}
         animationType="slide"
         presentationStyle="fullScreen"
         onRequestClose={cancelPinPlacement}
@@ -1264,10 +1290,12 @@ export default function NewReserveScreen() {
           </View>
 
           <View style={styles.pinModalViewer}>
-            {selectedPlanSupportsInlinePin && selectedPlan?.uri ? (
+            {pinModalActive && selectedPlanSupportsInlinePin && selectedPlan?.uri ? (
               <PdfPlanViewer
                 key={selectedPlan.id}
+                mediaPlan={selectedPlan}
                 planUri={selectedPlan.uri}
+                onReady={pilotPdf ? () => setPinViewerReady(true) : undefined}
                 planId={selectedPlan.id}
                 isImagePlan={selectedPlanIsImage}
                 annotations={[]}
@@ -1315,9 +1343,9 @@ export default function NewReserveScreen() {
                 <Text style={styles.pinModalSecondaryText}>{t('common.cancel')}</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.pinModalPrimaryBtn, !previewPin && styles.pinModalPrimaryBtnDisabled]}
+                style={[styles.pinModalPrimaryBtn, !canConfirmPin && styles.pinModalPrimaryBtnDisabled]}
                 onPress={confirmPinPlacement}
-                disabled={!previewPin || !selectedPlanSupportsInlinePin || !selectedPlan?.uri}
+                disabled={!canConfirmPin}
                 accessibilityRole="button"
                 accessibilityLabel={t('reserveNew.validatePinPosition')}
               >

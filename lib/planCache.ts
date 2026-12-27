@@ -482,7 +482,7 @@ async function pilotBatch(
   owner: MediaOwner, plans: SitePlan[], online: boolean, current: () => boolean, background: boolean,
 ) {
   const generation = cacheGeneration;
-  const [{ mediaRevision, resolvePilotPdfs }, Crypto] = await Promise.all([
+  const [{ mediaRevision, resolvePilotPdfs, validPilotGrant }, Crypto] = await Promise.all([
     import('./nativePlanMediaV3'), import('expo-crypto'),
   ]);
   const scope = 'media3-' + owner.id;
@@ -500,7 +500,7 @@ async function pilotBatch(
   const token = Crypto.randomUUID();
   const directory = cacheDir(scope);
   async function local(entry: ManifestEntry | undefined, key: string) {
-    if (!entry || entry.url !== key || !entry.filename.startsWith(key + '-') ||
+    if (!entry || entry.url !== key || typeof entry.filename !== 'string' || !entry.filename.startsWith(key + '-') ||
         !/^[a-f0-9]{64}-[a-f0-9-]{36}\.pdf$/.test(entry.filename)) return;
     const path = directory + entry.filename;
     const info = await FileSystem.getInfoAsync(path);
@@ -514,10 +514,14 @@ async function pilotBatch(
     await manifestMutationQueues.get(scope);
     const fresh = (await loadManifest(scope)).entries[key];
     check();
-    if (!path || mediaRevision(owner,plan) !== revision || fresh?.pending || !fresh?.assetId ||
+    const now = Date.now();
+    if (!path || mediaRevision(owner,plan) !== revision || !fresh || fresh.pending !== undefined ||
+        !validPilotGrant(plan.uri ?? '',fresh.assetId,fresh.expiresAt,now) ||
+        !Number.isSafeInteger(fresh.lastAccess) || fresh.lastAccess > now ||
+        !fresh.expiresAt || fresh.expiresAt > fresh.lastAccess + 180_000 ||
         fresh.url !== key || fresh.assetId !== entry.assetId || manifestMutationQueues.has(scope) ||
-        fresh.filename !== entry.filename || !fresh.expiresAt || fresh.expiresAt <= Date.now() ||
-        fresh.expiresAt > Date.now() + 180_000) throw Error('Accès hors ligne expiré.');
+        fresh.filename !== entry.filename || fresh.size !== entry.size ||
+        fresh.expiresAt !== entry.expiresAt) throw Error('Accès hors ligne expiré.');
     return path;
   }
 

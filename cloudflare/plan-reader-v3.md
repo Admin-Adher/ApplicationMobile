@@ -312,10 +312,16 @@ only in an isolated native build with matching sync settings. Limit the
 trial to the admitted site and PDF roles. A mismatch fails closed. Leave
 the flags unset on deployed clients. The web viewer, general media
 registry, other file types and upload/replacement pipeline remain separate.
+Native placement of a reserve on a pilot PDF uses the same viewer and
+requires the current account and revision to finish loading. All report
+exports from the Plans screen are disabled for the pilot organization,
+including print and email, until report generation uses that grant too.
 
 The native trial downloads the PDF before first display. Offline reopening
 requires an unexpired matching grant (60–180 seconds at issue). Pending
-requests and denials invalidate offline reuse. Re-authorize online before
+requests and denials invalidate offline reuse. A malformed grant or a
+device clock earlier than the recorded grant cannot authorize offline
+access. Re-authorize online before
 reopening. Warmup uses batches of ten. For cold measurements verify that
 the instrumentation disables the new pilot manifest lookup as well as the
 legacy caches. Measure first paint, total transfer, revocation, switching
