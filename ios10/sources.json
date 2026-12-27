@@ -1,0 +1,21 @@
+{
+  "lib/copilot/plan-wire.ts": "c7fda1ecc738a36730be97d8d94165869e3b4488aac5c531891ab28e4c7fdffb",
+  "lib/copilot/prepared-plan.ts": "f7adcae5db6dea459db1d9e39aec60340d96790c3bdc02bbd22cb3dca75d1aae",
+  "lib/copilot/plan-page-cache.ts": "077aba4bf0fe07c196dcc4abe6aca85f55689f074b956f517d69732ff125e3f0",
+  "lib/copilot/plan-intelligence.ts": "205ef3671963363a1e350d77042f4f92b60cf6d400589ef5e1c21f16fb412ab5",
+  "lib/copilot/plan-technical-labels.ts": "6493bd8285b0a5ea7b399aade5a6637c960019a263e663e90cd8b4ef8d03410d",
+  "lib/copilot/plan-analogy.ts": "f1c3623c62bf5a653aaf000c24224b2ee58f28f7438af5bffb44160749a6952f",
+  "lib/copilot/plan-learning.ts": "d9be0478d5e6984796971e8e98887da64444d47f5e2e9ecc39d39e42fc8399f9",
+  "lib/copilot/retrieval.ts": "a5070e2bcc7147a4763bd5853eeb80d097448a4fc216d4d2db82b1eeab25d70b",
+  "lib/copilot/catalog.ts": "59f0341fb4a232eccd9de2d53e1b467beea8bc64ef18f3e1959c6f4814ffb965",
+  "lib/copilot/plan-initial-reviews.ts": "c9fc37df2cd4e2053213cb2b6be04a17395f13170ca21d403cb53121a8fed41d",
+  "lib/copilot/plan-extract-raster.ts": "2127ad577f9d0c338e7734121d2645c6b565a3cb6e7a42224996f4f65fe552d0",
+  "lib/copilot/planSelection.ts": "eec1124124242d79f3ce035237cda0764db26bb6edbc95e25db7538d4b96045c",
+  "lib/copilot/comparison-read.ts": "3700d4af25edc719f2e2f4504da9db22062227f1e97a905febe4de2b612cbab8",
+  "lib/copilot/planListWindow.ts": "56e391cc67e5f0bd25714c9598fd250f9352d8a71491197bec05ffb84b02733c",
+  "lib/planReadPriority.ts": "10cf14154863124f95fd88e06e89091f14d5a7f0e39ddfdcf46863288949492a",
+  "vercel-app/lib/plan-wire-server.ts": "38a2b28e34750172ba6b69d8c9d93f636cdd0e589cda61a62f25e84392d95eed",
+  "vercel-app/lib/plan-read-priority.ts": "d247206758ab066fe979105cce37ad73592a969b283eaaf15eaf4a252fabd893",
+  "vercel-app/app/web/copilot/plan-file-client.ts": "47251ecdf236d0a8f0aaa0964c1968bdb82e6176e2e64a5cb74da7cbe2caf5db",
+  "vercel-app/app/web/copilot/plan-document.ts": "d290c029594c128668aaf3c260101ff0b5bc325038e4df9059fae159fef1816e"
+}
