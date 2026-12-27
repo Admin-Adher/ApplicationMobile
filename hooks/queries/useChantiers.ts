@@ -1,6 +1,7 @@
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { nativePlanSyncV3, readNativePlanSyncV3 } from '@/lib/nativePlanSyncV3';
 import { nativePlanWritesV3 } from '@/lib/nativePlanCommandsV3';
+import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
 import { annotationIntent, pendingSheet, previewAnnotations } from '@/lib/nativePlanSheetsV3';
 import { newOperationId } from '@/lib/reserveOutbox';
 import { createVisibleSync, isVisibleReadDenied, mergeVisiblePlans } from '@/lib/visibleSync';
@@ -36,6 +37,7 @@ export function useChantiers() {
   const { user, isSessionValidationPending } = useAuth();
   const { isOnline, enqueueOperation, enqueueOperationDurable, queue, queueLoaded } = useNetwork();
   const planWrites = nativePlanWritesV3(user);
+  const planSqlBlocked = useNativePlanWriteScopeV3(user);
   const annotationTails = useRef(new Map<string, { owner: typeof user; plan: SitePlan }>());
   const queryClient = useQueryClient();
   const isOnlineRef = useRef(isOnline);
@@ -225,11 +227,11 @@ export function useChantiers() {
     ? (sitePlansQuery.data ?? []).map(plan => previewAnnotations(plan, user, queue))
     : sitePlansQuery.data ?? [], [planWrites, user, sitePlansQuery.data, queue]);
   const blockPlanSnapshot = useCallback((planId?: string) => {
-    if (!nativePlanWritesV3(planOwner.current) &&
+    if (!planSqlBlocked() &&
         !queueRef.current.some(row => planId ? pendingSheet(row, planId) : !!row.planCommand)) return false;
     Alert.alert('Modification suspendue', 'Les remplacements de fichiers et changements de version ne sont pas disponibles sur ce chantier.');
     return true;
-  }, []);
+  }, [planSqlBlocked]);
 
   const addChantier = useCallback(async (c: Chantier, plans: SitePlan[], onCreated?: (ch: Channel) => void) => {
     if (plans.length && blockPlanSnapshot()) return;
@@ -331,6 +333,12 @@ export function useChantiers() {
   }, [queryClient, user, isOnlineRef, enqueueOperation, blockPlanSnapshot]);
 
   const updateChantier = useCallback(async (c: Chantier) => {
+    // This form always sends a complete snapshot including buildings and
+    // company_ids. A stale copy must not overwrite plan metadata or access.
+    if (planSqlBlocked()) {
+      Alert.alert('Modification suspendue', 'Le nom, les bâtiments et les entreprises du chantier sont liés aux plans.');
+      return;
+    }
     queryClient.setQueryData<Chantier[]>(queryKeys.chantiers(), old =>
       (old ?? []).map(x => x.id === c.id ? c : x)
     );
@@ -359,7 +367,7 @@ export function useChantiers() {
         }
       }
     }
-  }, [queryClient, isOnlineRef, enqueueOperation, userId]);
+  }, [queryClient, isOnlineRef, enqueueOperation, userId, planSqlBlocked]);
 
   const deleteChantier = useCallback(async (id: string) => {
     if (blockPlanSnapshot()) return;
@@ -610,10 +618,10 @@ export function useChantiers() {
           snapshot,
           async latest => {
             latestSitePlanSnapshotRef.current.set(coalesceKey, latest);
-            if (activeUserIdRef.current !== latest.ownerId) throw new Error('site_plan_owner_changed');
+            if (activeUserIdRef.current !== latest.ownerId || planSqlBlocked()) throw new Error('site_plan_owner_changed');
             const prep = await uploadLocalPhotosInPayload('site_plans', latest.updatePayload);
             if (!prep.allOk) throw new Error('site_plan_file_upload_failed');
-            if (activeUserIdRef.current !== latest.ownerId) throw new Error('site_plan_owner_changed');
+            if (activeUserIdRef.current !== latest.ownerId || planSqlBlocked()) throw new Error('site_plan_owner_changed');
             latest.retryPayload = prep.data!;
             latestSitePlanSnapshotRef.current.set(coalesceKey, latest);
             if (latest.fileChanged) {
@@ -623,6 +631,7 @@ export function useChantiers() {
                 p_reason: 'mobile_update_site_plan_file',
               });
               if (replacement.error) throw replacement.error;
+              if (activeUserIdRef.current !== latest.ownerId || planSqlBlocked()) throw new Error('site_plan_owner_changed');
 
               // The guarded RPC intentionally updates only file columns. Once
               // the file transition is accepted, persist the complete newest
@@ -685,7 +694,7 @@ export function useChantiers() {
       }
     }
   }, [queryClient, isOnlineRef, enqueueOperation, userId, planWrites, user, isSessionValidationPending,
-    queueLoaded, displayedPlans, enqueueOperationDurable, blockPlanSnapshot]);
+    queueLoaded, displayedPlans, enqueueOperationDurable, blockPlanSnapshot, planSqlBlocked]);
 
   const deleteSitePlan = useCallback(async (id: string) => {
     if (blockPlanSnapshot(id)) return;

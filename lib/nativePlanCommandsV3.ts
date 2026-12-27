@@ -1,6 +1,8 @@
+import { Platform } from 'react-native';
 import { canonicalApiBaseUrl } from './apiBase';
 import { privateMediaClientHeaders } from './clientVersion';
 import { nativePlanSyncV3 } from './nativePlanSyncV3';
+import { legacySheet } from './nativePlanSheetsV3';
 import { publishAfterDurableWrite } from './queuePublication';
 import { planCommandBody, uuid, type NativePlanCommand } from './nativePlanFormsV3';
 import { getSupabaseAuthenticatedSession } from './supabaseRest';
@@ -27,6 +29,15 @@ type Result = 'pending' | 'published' | 'denied' | 'uncertain' | 'deferred' | 'i
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
+// A reader rollout is read-only until writes are enabled for that same org.
+// Neither a missing role nor mismatched flags can re-enable PostgreSQL.
+export function nativePlanWriteScopeV3(actor: Pick<Owner, 'organizationId'> | null | undefined) {
+  const org = actor?.organizationId;
+  return (Platform.OS === 'android' || Platform.OS === 'ios') &&
+    typeof org === 'string' && !!org && org !== '*' && org.trim() === org &&
+    (org === process.env.EXPO_PUBLIC_PLAN_SYNC_V3_ORG || org === process.env.EXPO_PUBLIC_PLAN_WRITES_V3_ORG);
+}
+
 export function nativePlanWritesV3(actor: Actor) {
   const org = process.env.EXPO_PUBLIC_PLAN_WRITES_V3_ORG;
   return !!org && uuid.test(org) && actor?.organizationId === org && nativePlanSyncV3(actor);
@@ -44,12 +55,56 @@ export function validNativePlanCommand(row: Row, actor: Actor) {
   return command.kind === 'draft' || !!planCommandBody(command, actor.name);
 }
 
-export function legacyReserveMutation(row: Row) {
-  return !row.planCommand && (['reserves', 'site_plans', 'site_plan_progress'].includes(row.table) || !!row.conflictCheck ||
-    (row.table === 'chantiers' && row.op === 'delete') ||
-    row.rpc?.args?.p_table === 'reserves' || ['create_reserve_with_photos', 'append_reserve_status_event',
-      'apply_reserve_patch', 'link_reserves_to_visite', 'unlink_reserves_from_visite', 'apply_plan_progress', 'replace_site_plan_file_safely',
-      'create_site_plan_revision_with_reserve_migration'].includes(row.rpc?.fn ?? ''));
+const reserveRpcs = new Set([
+  'create_reserve_with_photos', 'append_reserve_status_event', 'apply_reserve_patch',
+  'link_reserves_to_visite', 'unlink_reserves_from_visite',
+  'soft_delete_chantier', 'delete_web_visit', 'update_web_opr_items',
+  'apply_web_reserve_form', 'apply_web_reserve_edit', 'apply_web_reserve_pin', 'apply_web_reserve_comment',
+  'apply_web_reserve_lift', 'sign_web_reserve_lift', 'trash_web_reserve', 'apply_web_reserve_workflow',
+]);
+const siteKeys = ['name', 'buildings', 'company_ids', 'organization_id', 'deleted_at', 'id'];
+
+export function referencesReserve(item: unknown) {
+  return record(item) && !!(item.reserveId || item.reserve_id || item.status === 'reserve');
+}
+
+export function changesReserveLinks(table: unknown, change: unknown) {
+  return record(change) && ((table === 'visites' && change.target === 'reserve_ids') ||
+    (table === 'oprs' && change.target === 'items' &&
+      (referencesReserve(change.before) || referencesReserve(change.after) || !change.key)));
+}
+
+// Inspect the RPC target as well as the queue label. Historical operations
+// can change links indirectly, and a whole-list update can remove a link.
+export function legacyReserveMutation(row: Row, linkedPhoto?: (id: string) => boolean) {
+  if (row.planCommand) return false;
+  const { table, op, data, rpc } = row;
+  const args = rpc?.args;
+  if (table === 'reserves' || !!row.conflictCheck || args?.p_table === 'reserves' || legacySheet(row) ||
+      reserveRpcs.has(rpc?.fn ?? '') || (rpc?.fn === 'apply_web_terrain_action' && args?.p_action === 'reserve_archive')) return true;
+  if (op === 'delete' && (table === 'chantiers' || table === 'visites')) return true;
+  if (table === 'chantiers' && (op === 'update' || op === 'upsert') &&
+      siteKeys.some(key => Object.prototype.hasOwnProperty.call(data ?? {}, key))) return true;
+  if (table === 'photos' && (data?.reserve_id ||
+      ((op === 'update' || op === 'upsert') && Object.prototype.hasOwnProperty.call(data ?? {}, 'reserve_id')))) return true;
+  const photo = rpc?.fn === 'soft_delete_photo' ? args?.p_photo_id
+    : table === 'photos' && row.filter?.column === 'id' ? row.filter.value : undefined;
+  if (typeof photo === 'string' && linkedPhoto?.(photo)) return true;
+  if (table === 'visites' && record(data) && 'reserve_ids' in data &&
+      (op !== 'insert' || !Array.isArray(data.reserve_ids) || data.reserve_ids.length > 0)) return true;
+  if (table === 'oprs' && Array.isArray(data?.items) &&
+      (op !== 'insert' || data.items.some(referencesReserve))) return true;
+  return rpc?.fn === 'apply_terrain_patch' && Array.isArray(args?.p_changes) &&
+    args.p_changes.some((change: unknown) => changesReserveLinks(args.p_table, change));
+}
+
+export function blockedNativePlanMutation(row: Row, current: Actor, original: Actor, linkedPhoto?: (id: string) => boolean) {
+  // An old queue may predate the current account's organization assignment.
+  const args = row.rpc?.args;
+  const scoped = nativePlanWriteScopeV3(current) || nativePlanWriteScopeV3(original) ||
+    [row.data?.organization_id, args?.p_organization_id, args?.p_reserve?.organization_id,
+      args?.p_new_plan?.organization_id].some(organizationId => nativePlanWriteScopeV3({ organizationId }));
+  return scoped && legacyReserveMutation(row, linkedPhoto);
 }
 
 export function planCommandPending(queue: readonly Row[] = [], reserve: string, includeLegacy = false) {
@@ -57,8 +112,9 @@ export function planCommandPending(queue: readonly Row[] = [], reserve: string, 
   // submitted through the pilot, while rollback still cannot route it to SQL.
   return queue.some(row => (row.planCommand?.reserve === reserve && (!includeLegacy || row.planCommand.kind !== 'draft')) ||
     (includeLegacy && legacyReserveMutation(row) &&
-    [row.filter?.value, row.data?.id, row.conflictCheck?.entityId, row.rpc?.args?.p_event?.reserve_id,
-      row.rpc?.args?.p_reserve_id, row.rpc?.args?.p_reserve?.id, row.rpc?.args?.p_id].includes(reserve)));
+    ([row.filter?.value, row.data?.id, row.data?.reserve_id, row.conflictCheck?.entityId, row.rpc?.args?.p_event?.reserve_id,
+      row.rpc?.args?.p_reserve_id, row.rpc?.args?.p_reserve?.id, row.rpc?.args?.p_id].includes(reserve) ||
+      (Array.isArray(row.rpc?.args?.p_reserve_ids) && row.rpc.args.p_reserve_ids.includes(reserve)))));
 }
 
 // The queue's general dispatch barrier marks a whole pass at once. This

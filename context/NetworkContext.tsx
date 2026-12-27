@@ -3,7 +3,7 @@ import { wakeHeartbeat } from '@/lib/wakeHeartbeat';
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { legacySheet, pendingSheet } from '@/lib/nativePlanSheetsV3';
 import {
-  legacyReserveMutation, nativePlanWritesV3, sendNativePlanCommand, planCommandPending,
+  blockedNativePlanMutation, legacyReserveMutation, nativePlanWriteScopeV3, sendNativePlanCommand, planCommandPending,
   validNativePlanCommand, type NativePlanCommand,
 } from '@/lib/nativePlanCommandsV3';
 import React, {
@@ -41,7 +41,7 @@ import { beginAndroidWake } from '@/lib/androidWakeReceipt';
 import { completedQueueRefresh, wakeRefreshOwner } from '@/lib/foregroundSync';
 import { RESERVES_CACHE_KEY, VISITES_CACHE_KEY } from '@/lib/cacheKeys';
 import { triggerMessagePush, triggerReserveCreatedPush } from '@/lib/push/client';
-import type { Comment, InventoryMovement, InventoryProduct, Reserve, Visite } from '@/constants/types';
+import type { Comment, InventoryMovement, InventoryProduct, Photo, Reserve, Visite } from '@/constants/types';
 import {
   applyReservePatchOperation,
   buildRequestHash,
@@ -722,6 +722,9 @@ async function refetchActiveQueries(
 }
 
 const QUEUE_ORG_SCOPED_INSERT_TABLES = new Set(['reserves', 'photos', 'site_plans', 'chantiers']);
+
+const linkedReservePhoto = (id: string) =>
+  !!queryClient.getQueryData<Photo[]>(queryKeys.photos())?.some(photo => photo.id === id && !!photo.reserveId);
 
 const CRITICAL_SOFT_DELETE_RPCS: Record<string, { fn: string; idArg: string; reason: string }> = {
   photos: { fn: 'soft_delete_photo', idArg: 'p_photo_id', reason: 'offline_queue_soft_delete_photo' },
@@ -2264,8 +2267,8 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       op: QueuedOperation,
     ): Promise<QueuedOperationOutcome> => {
       if ('planCommand' in op) return executePlanCommand(op);
-      if (legacyReserveMutation(op) && (nativePlanWritesV3(currentUser.current) ||
-          nativePlanWritesV3(user) || queueRef.current.some(item => item.planCommand))) {
+      if (blockedNativePlanMutation(op, currentUser.current, user, linkedReservePhoto) ||
+          (legacyReserveMutation(op, linkedReservePhoto) && queueRef.current.some(item => item.planCommand))) {
         return terminalLocalOperation(op, 'legacy_plan_mutation',
           'Ancienne modification suspendue. Vérifiez l’historique avant de la ressaisir.');
       }
@@ -3467,6 +3470,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
         const collect = (d: Record<string, any> | null | undefined) => {
           if (!d) return;
           if (typeof d.photo_uri === 'string' && isLocalUri(d.photo_uri)) referencedUris.add(d.photo_uri);
+          if (typeof d.photoUri === 'string' && isLocalUri(d.photoUri)) referencedUris.add(d.photoUri);
           if (Array.isArray(d.photos)) {
             for (const p of d.photos) {
               if (p && typeof p.uri === 'string' && isLocalUri(p.uri)) referencedUris.add(p.uri);
@@ -3479,6 +3483,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
           for (const op of ops) {
             collect(op?.data);
             collect(op?.rpc?.args?.p_reserve);
+            if (op?.planCommand?.kind === 'draft') collect(op.planCommand.input);
           }
         };
         collectOps(leftover);
@@ -3527,7 +3532,8 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
   const resolveConflict = useCallback(async (conflictId: string, chosenStatus: string) => {
     const conflict = conflicts.find(c => c.id === conflictId);
     if (!conflict) return;
-    if (nativePlanWritesV3(currentUser.current) || planCommandPending(queueRef.current, conflict.reserveId)) {
+    if (nativePlanWriteScopeV3(user) || nativePlanWriteScopeV3(currentUser.current) ||
+        planCommandPending(queueRef.current, conflict.reserveId)) {
       setSyncStatus('error');
       return;
     }
@@ -3565,7 +3571,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       reloadHandlerRef.current?.();
       setTimeout(() => setSyncStatus('idle'), 4000);
     }
-  }, [conflicts]);
+  }, [conflicts, user]);
 
   const dismissConflicts = useCallback(() => {
     setConflicts([]);
@@ -3612,6 +3618,11 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       dispatchState: options?.proveNeverStarted === true ? 'never_started' : 'unknown',
       queuedAt: new Date().toISOString(),
     };
+    if (blockedNativePlanMutation(op, currentUser.current, user, linkedReservePhoto)) {
+      newOp.terminal = true;
+      newOp.terminalStatus = 'legacy_plan_mutation';
+      newOp.lastError = 'Ancienne modification suspendue. Vérifiez l’historique avant de la ressaisir.';
+    }
     // queueRef est la source atomique : React peut différer le state updater et
     // l'effet qui recopient la file. Sans cette mise à jour synchrone, le moteur
     // lancé juste après l'enqueue voit encore [] et l'opération attend le prochain
@@ -3621,9 +3632,12 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     setQueue(updated);
     void saveQueue(updated);
     scheduleSync();
-  }, [saveQueue, scheduleSync]);
+  }, [saveQueue, scheduleSync, user]);
 
   const enqueueOperationDurable = useCallback(async (op: EnqueueOperationInput) => {
+    if (blockedNativePlanMutation(op, currentUser.current, user)) {
+      throw new Error('Cette modification de plan ou de réserve est suspendue. Vérifiez le chantier et la synchronisation.');
+    }
     if (!queueLoadedRef.current || !userId || op.op !== 'rpc' ||
       (!op.planCommand && !['apply_plan_progress', 'apply_terrain_patch', 'set_message_reaction'].includes(op.rpc?.fn ?? '')) ||
       lastLoadedScopeRef.current !== queueHydrationScopeKey(offlineQueueKey, userOrganizationId, queueNeedsHistoricalVisitRecoveryEvaluation(queueRef.current))) {
@@ -3666,7 +3680,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       scheduleSync();
       throw Object.assign(new Error('Enregistrement local non confirmé. Rouvrez le plan pour contrôler la file de synchronisation.'), { code: 'LOCAL_SAVE_UNCONFIRMED' });
     }
-  }, [userId, userOrganizationId, offlineQueueKey, writeQueueStrict, scheduleSync]);
+  }, [user, userId, userOrganizationId, offlineQueueKey, writeQueueStrict, scheduleSync]);
 
   /**
    * Suppression EXPLICITE demandée par l'utilisateur.

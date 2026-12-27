@@ -1,4 +1,6 @@
 import * as Crypto from 'expo-crypto';
+import { changesReserveLinks, referencesReserve } from '@/lib/nativePlanCommandsV3';
+import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
 import { buildTerrainChanges, projectTerrainChanges, projectQueuedTerrainRows } from '@/lib/terrainPatch';
 import { showAlert } from '@/lib/appAlert';
 import { startupListRead } from '@/lib/androidWakeReceipt';
@@ -20,6 +22,7 @@ const OPRS_CACHE_KEY = 'buildtrack_oprs_cache_v1';
 
 export function useOprs() {
   const { user, permissions } = useAuth();
+  const planSqlBlocked = useNativePlanWriteScopeV3(user);
   const userId = user?.id;
   const { isOnline, enqueueOperation, enqueueOperationDurable, queue, queueLoaded } = useNetwork();
   const queryClient = useQueryClient();
@@ -80,16 +83,24 @@ export function useOprs() {
 
   const addOpr = useCallback(async (o: Opr) => {
     if (!permissions.canCreate) return;
+    if (planSqlBlocked() && o.items.some(referencesReserve)) {
+      Alert.alert('Création suspendue', 'Les liens avec des réserves ne sont pas modifiables sur ce chantier.');
+      return;
+    }
     if (isSupabaseConfigured) enqueueOperation({ table: 'oprs', op: 'insert', data: fromOpr(o, user?.organizationId ?? null) }, { proveNeverStarted: true });
     queryClient.setQueryData<Opr[]>(queryKeys.oprs(), old => (old ?? []).some(row => row.id === o.id) ? old : [o, ...(old ?? [])]);
     persist(queryClient.getQueryData<Opr[]>(queryKeys.oprs()) ?? []);
-  }, [queryClient, user, permissions.canCreate, enqueueOperation, persist]);
+  }, [queryClient, user, permissions.canCreate, enqueueOperation, persist, planSqlBlocked]);
 
   const updateOpr = useCallback(async (next: Opr, previous: Opr) => {
     if (!permissions.canEdit || next.id !== previous.id) return;
     const orgId = user?.organizationId ?? null;
     const changes = buildTerrainChanges('oprs', fromOpr(previous, orgId), fromOpr(next, orgId));
     if (!changes.length) return;
+    if (planSqlBlocked() && changes.some(change => changesReserveLinks('oprs', change))) {
+      Alert.alert('Modification suspendue', 'Les liens avec des réserves ne sont pas modifiables sur ce chantier.');
+      return;
+    }
     if (isSupabaseConfigured) {
       try {
         await enqueueOperationDurable({ table: 'oprs', op: 'rpc', data: { id: next.id }, rpc: {
@@ -103,7 +114,7 @@ export function useOprs() {
     queryClient.setQueryData<Opr[]>(queryKeys.oprs(), old => (old ?? []).map(row =>
       row.id === next.id ? toOpr(projectTerrainChanges(fromOpr(row, orgId), changes)) : row));
     persist(queryClient.getQueryData<Opr[]>(queryKeys.oprs()) ?? []);
-  }, [queryClient, user, permissions.canEdit, enqueueOperationDurable, persist]);
+  }, [queryClient, user, permissions.canEdit, enqueueOperationDurable, persist, planSqlBlocked]);
 
   const deleteOpr = useCallback(async (id: string) => {
     const prev = queryClient.getQueryData<Opr[]>(queryKeys.oprs()) ?? [];

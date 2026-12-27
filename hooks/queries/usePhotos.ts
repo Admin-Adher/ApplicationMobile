@@ -1,4 +1,6 @@
 import { startupListRead, wakeRead } from '@/lib/androidWakeReceipt';
+import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
+import { Alert } from 'react-native';
 import { useIsRestoring, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -16,6 +18,7 @@ const PHOTOS_CACHE_KEY = 'buildtrack_photos_cache_v1';
 
 export function usePhotos() {
   const { user } = useAuth();
+  const planSqlBlocked = useNativePlanWriteScopeV3(user);
   const userId = user?.id;
   const { isOnline, enqueueOperation, queue, queueLoaded } = useNetwork();
   const queryClient = useQueryClient();
@@ -90,6 +93,10 @@ export function usePhotos() {
   }, [userId]);
 
   const addPhoto = useCallback(async (p: Photo) => {
+    if (p.reserveId && planSqlBlocked()) {
+      Alert.alert('Ajout suspendu', 'Les photos de réserves ne sont pas modifiables sur ce chantier.');
+      return;
+    }
     const orgId = user?.organizationId ?? null;
     queryClient.setQueryData<Photo[]>(queryKeys.photos(), old => {
       if ((old ?? []).some(x => x.id === p.id)) return old ?? [];
@@ -128,10 +135,14 @@ export function usePhotos() {
         enqueueOperation({ table: 'photos', op: 'insert', data: finalPayload });
       }
     }
-  }, [queryClient, user, isOnlineRef, enqueueOperation, persist]);
+  }, [queryClient, user, isOnlineRef, enqueueOperation, persist, planSqlBlocked]);
 
   const deletePhoto = useCallback(async (id: string) => {
     const prev = queryClient.getQueryData<Photo[]>(queryKeys.photos()) ?? [];
+    if (planSqlBlocked() && prev.some(photo => photo.id === id && photo.reserveId)) {
+      Alert.alert('Suppression suspendue', 'Les photos de réserves ne sont pas modifiables sur ce chantier.');
+      return;
+    }
     queryClient.setQueryData<Photo[]>(queryKeys.photos(), prev.filter(p => p.id !== id));
     persist(prev.filter(p => p.id !== id));
     if (!isOnlineRef.current && isSupabaseConfigured) {
@@ -148,7 +159,7 @@ export function usePhotos() {
         enqueueOperation({ table: 'photos', op: 'delete', filter: { column: 'id', value: id }, data: { deleted_reason: 'mobile_delete_photo' } });
       }
     }
-  }, [queryClient, isOnlineRef, enqueueOperation, persist]);
+  }, [queryClient, isOnlineRef, enqueueOperation, persist, planSqlBlocked]);
 
   return {
     photos: query.data ?? [],

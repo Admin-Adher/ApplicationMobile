@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import { afterEach, beforeEach, it, vi } from 'vitest';
 import { addPlanStatus, canDiscardFieldOperation, canDiscardReserveChange, listWebOperations, listWorkspaceOperations,
   transitionPlanStatus, type WebQueuedOperation } from '../vercel-app/lib/web-outbox';
-import { planCreateFields, planStatusEnabled, queueWebPlanWrite, sendWebPlanStatus,
+import { holdLegacyPlanWrite, planCreateFields, planStatusEnabled, queueWebPlanWrite, sendWebPlanStatus, webPlanWriteScope,
   touchesPlanReserve, touchesReserveStatus } from '../vercel-app/lib/web-plan-status';
 import { assertProgressSettled, readWebPlanProgress } from '../vercel-app/lib/web-plan-sheet';
 
@@ -28,8 +28,10 @@ function fakeDatabase() {
   let tail = Promise.resolve();
   let committed = new Map<string,WebQueuedOperation>();
   function transaction() {
+    let remaining=0;
     const tx = { objectStore:()=>store, oncomplete:()=>{}, onabort:()=>{} };
     function request(read:()=>unknown) {
+      remaining++;
       let success = ()=>{};
       const req = {result:undefined as unknown,addEventListener:(_:string,f:()=>void)=>{success=f;}};
       tail = tail.then(async()=>{
@@ -37,6 +39,7 @@ function fakeDatabase() {
           req.result = structuredClone(read());
           success();
           await Promise.resolve();
+          if (--remaining) return;
           committed=structuredClone(rows);
           tx.oncomplete();
         } catch {tx.onabort();}
@@ -302,6 +305,86 @@ it('isolates previous creations, pin and visit writes and keeps a definitive ver
 const sourceRef = 'btmedia://'+operation;
 const sheet = {organization_id:org,chantier_id:'site',planId:'sheet',id:operation,sourceRef};
 const delta = {added:[{id:'a',text:'Note'}],removed:['b']};
+
+it('holds indirect SQL mutations including batches and retains earlier work before admitting new D1 commands',async()=>{
+  const old:WebQueuedOperation={key:'old',owner,kind:'plan_revision',payload:{parentId:'sheet'},createdAt:1};
+  const batch = (table:string, ...writes:unknown[]):WebQueuedOperation =>
+    ({...old,kind:'field_write',payload:{table,writes}});
+  const update={action:'update',fields:{name:'Sheet'}};
+  for (const row of [old,{...old,payload:{migrateReserves:true}},batch('site_plans',{action:'insert'}),
+    batch('site_plans',update),batch('site_plans',{action:'delete'}),
+    batch('visites',update,{action:'delete'}),batch('chantiers',{action:'delete'}),
+    batch('visites',{action:'update',fields:{reserve_ids:[]}}),
+    batch('visites',{action:'insert',fields:{reserve_ids:['r']}}),
+    batch('oprs',{action:'insert',fields:{items:[{reserveId:'r'}]}}),
+    batch('photos',{action:'update',fields:{reserve_id:null}}),
+    batch('photos',{action:'insert',fields:{reserve_id:'r'}}),
+    batch('chantiers',update),batch('chantiers',{action:'update',fields:{company_ids:[]}}),
+    batch('companies',update),batch('companies',{action:'delete'}),
+    batch('oprs',update,{action:'update',fields:{items:[]}})]) {
+    assert.equal(holdLegacyPlanWrite(org,row),true);
+    assert.equal(holdLegacyPlanWrite('other',row),false);
+    assert.equal(holdLegacyPlanWrite('other',{...row,payload:{...row.payload,organization_id:org}}),true);
+    db.rows.set(row.key,row);
+    await assert.rejects(queueWebPlanWrite(owner,'reserve_edit',{...scope,baseVersion:3,patch}),/précédente/);
+    await assert.rejects(queueWebPlanWrite(owner,'plan_annotation',{...sheet,delta}),/précédente/);
+    assert.deepEqual(await listWorkspaceOperations(owner),[row]);
+    db.rows.clear();
+  }
+  assert.equal(vi.mocked(fetch).mock.calls.length,0);
+});
+
+it('allows unrelated pending work and keeps the D1 lane independent of the legacy replay guard',async()=>{
+  const other:WebQueuedOperation={key:'other',owner,kind:'field_write',payload:{},createdAt:1};
+  for (const table of ['tasks','visites','chantiers','oprs','companies','photos']) {
+    const fields = table==='companies' ? {actual_workers:1} : {description:'New description'};
+    const row={...other,payload:{table,writes:[{action:'update',fields}]}};
+    assert.equal(holdLegacyPlanWrite(org,row),false);
+    db.rows.set(row.key,row);
+  }
+  await queueWebPlanWrite(owner,'plan_annotation',{...sheet,delta});
+  const commands=await listWorkspaceOperations(owner);
+  assert.equal(commands.length,2);
+  const op=commands.find(r=>r.planStatus)!;
+  assert.equal(holdLegacyPlanWrite(org,op),false);
+  assert.equal(holdLegacyPlanWrite(org,{...op,planStatus:undefined}),true);
+  vi.stubEnv('NEXT_PUBLIC_PLAN_WRITES_V3_ORG',undefined);
+  assert.equal(holdLegacyPlanWrite(org,{...op,planStatus:undefined}),true);
+  vi.stubEnv('NEXT_PUBLIC_PLAN_SYNC_V3_ORG',undefined);
+  assert.equal(holdLegacyPlanWrite(org,{...op,planStatus:undefined}),false);
+});
+
+it('holds SQL and refuses a command when only one side of the rollout is enabled',async()=>{
+  const op=await queued();
+  for (const name of ['NEXT_PUBLIC_PLAN_SYNC_V3_ORG','NEXT_PUBLIC_PLAN_WRITES_V3_ORG']) {
+    vi.stubEnv(name,undefined);
+    assert.equal(webPlanWriteScope(org),true);
+    assert.equal(holdLegacyPlanWrite(org,{...op,planStatus:undefined}),true);
+    assert.equal(await sendWebPlanStatus(op,access),'unavailable');
+    await assert.rejects(queueWebPlanWrite(owner,'plan_annotation',{...sheet,delta}),/lecture seule/);
+    vi.stubEnv(name,org);
+  }
+  assert.equal(webPlanWriteScope('other'),false);
+  assert.equal(webPlanWriteScope('*'),false);
+  assert.equal(vi.mocked(fetch).mock.calls.length,0);
+});
+
+it('rechecks the legacy owner inside the send transaction and lets an in-flight response settle',async()=>{
+  const op=await queued();
+  const old:WebQueuedOperation={key:'old',owner,kind:'plan_revision',payload:{migrateReserves:true},createdAt:2};
+  db.rows.set(old.key,old);
+  assert.equal(await sendWebPlanStatus(op,access),'held');
+  assert.equal(vi.mocked(fetch).mock.calls.length,0);
+  assert.equal(db.rows.get(op.key)?.planStatus,'queued');
+  db.rows.delete(old.key);
+  vi.stubGlobal('fetch',vi.fn(async()=>{
+    db.rows.set(old.key,old);
+    return Response.json(ack);
+  }));
+  assert.equal(await sendWebPlanStatus(op,access),'published');
+  assert.deepEqual(await listWorkspaceOperations(owner),[old]);
+  assert.equal(vi.mocked(fetch).mock.calls.length,1);
+});
 const element = {id:'item',docId:'sheet',name:'Porte'};
 const change = {target:'elements',key:'item',before:null,after:element};
 const calibrated = {target:'calibrations',key:'sheet:1',before:null,after:0.5};

@@ -1,4 +1,4 @@
-import { addPlanWrite, transitionPlanStatus, type PlanWriteKind, type WebQueuedOperation } from './web-outbox';
+import { addPlanWrite, legacyPlanBatch, transitionPlanStatus, type PlanWriteKind, type WebQueuedOperation } from './web-outbox';
 import { sheetCommand } from './web-plan-sheet';
 
 type Session = { access_token: string; user: { id: string; is_anonymous?: boolean } };
@@ -16,6 +16,13 @@ const record = (v: unknown): v is Record<string,unknown> =>
 export function planStatusEnabled(org?: string | null) {
   const pilot = process.env.NEXT_PUBLIC_PLAN_WRITES_V3_ORG;
   return !!pilot && uuid.test(pilot) && org === pilot;
+}
+
+// Delegating reads without enabling commands makes the pilot read-only.
+// Losing eligibility for a D1 command must never re-enable SQL mutations.
+export function webPlanWriteScope(org?: string | null) {
+  return !!org && org !== '*' && org.trim() === org &&
+    (org === process.env.NEXT_PUBLIC_PLAN_SYNC_V3_ORG || org === process.env.NEXT_PUBLIC_PLAN_WRITES_V3_ORG);
 }
 
 const id = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 255 &&
@@ -39,6 +46,9 @@ export function planCreateFields(row: Record<string,unknown>, photoCount: number
 function command(kind: WebQueuedOperation['kind'], payload: Record<string,unknown>) {
   const {id:operation,reserveId:reserve,organization_id:org,chantier_id:site,plan,event,
     fields:data,patch,baseVersion,deletedAt} = payload;
+  if (id(org) && webPlanWriteScope(org) &&
+      (!planStatusEnabled(org) || process.env.NEXT_PUBLIC_PLAN_SYNC_V3_ORG !== org))
+    throw Error('Les plans de cette organisation sont en lecture seule. La modification n’a pas été envoyée.');
   if (!id(org) || !planStatusEnabled(org) || process.env.NEXT_PUBLIC_PLAN_SYNC_V3_ORG !== org ||
       !id(site) || site === '*' || process.env.NEXT_PUBLIC_PLAN_WRITES_V3_SITE !== site)
     throw Error('Vérifiez le chantier pilote et synchronisez le plan avant de modifier cette réserve.');
@@ -107,10 +117,17 @@ export function touchesReserveStatus(row: WebQueuedOperation) {
 }
 
 export function touchesPlanReserve(row: WebQueuedOperation) {
-  return touchesReserveStatus(row) ||
+  return legacyPlanBatch(row.kind, row.payload) || touchesReserveStatus(row) ||
     ['create_reserve','reserve_edit','reserve_edit_full','reserve_delete','reserve_pin','reserve_comment',
       'reserve_workflow','visit_reserves'].includes(row.kind) ||
     (row.kind === 'terrain_action' && record(row.payload.change) && row.payload.change.action === 'reserve_archive');
+}
+
+export function holdLegacyPlanWrite(org: string | null | undefined, row: WebQueuedOperation) {
+  if (row.planStatus) return false;
+  const target = row.payload.organization_id;
+  return (webPlanWriteScope(org) || (typeof target === 'string' && webPlanWriteScope(target))) &&
+    (touchesPlanReserve(row) || row.kind === 'plan_annotation' || row.kind === 'plan_progress');
 }
 
 // No callback for SQL, no network retry and no optimistic success. The

@@ -3,7 +3,7 @@ import { mobileCopy } from '@/components/copilot/mobileCopy';
 import { normalizeAppLanguage } from '@/constants/language';
 import { forgetProposal, matchDraft, readProposal, type Proposal } from '@/lib/copilot/mobileModel';
 import { nativePlanNumbers } from '@/lib/nativeReportPins';
-import { nativePlanWritesV3 } from '@/lib/nativePlanCommandsV3';
+import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
 import {
   View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity,
   Alert, Platform, Image, ActivityIndicator, KeyboardAvoidingView, Modal,
@@ -87,6 +87,7 @@ export default function NewReserveScreen() {
   const router = useRouter();
   const { companies, addReserve, reserves, addPhoto, activeChantierId, chantiers, sitePlans, lots, linkReserveToVisite, visites, profiles } = useApp();
   const { user, permissions } = useAuth();
+  const planSqlBlocked = useNativePlanWriteScopeV3(user);
   const { isOnline } = useNetwork();
   const params = useLocalSearchParams<{
     building?: string; level?: string; zone?: string; buildingId?: string; levelId?: string;
@@ -777,7 +778,7 @@ export default function NewReserveScreen() {
         visiteId: visiteId || undefined,
       };
       const savedReserve = await addReserve(newReserve);
-      if (!savedReserve || nativePlanWritesV3(user)) {
+      if (!savedReserve || planSqlBlocked()) {
         // A local draft stays editable. A durable command is still awaiting
         // server validation, so no notification, visit link or photo row yet.
         setIsSubmitting(false);

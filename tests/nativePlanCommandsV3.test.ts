@@ -4,7 +4,8 @@ import { createPlanIntent, editPlanIntent, planCommandBody, type PlanDraft, type
 import type { Reserve } from '../constants/types';
 import { afterEach, beforeEach, it, vi } from 'vitest';
 import {
-  legacyReserveMutation, nativePlanWritesV3, sendNativePlanCommand, planCommandPending,
+  blockedNativePlanMutation, legacyReserveMutation, nativePlanWriteScopeV3, nativePlanWritesV3,
+  sendNativePlanCommand, planCommandPending,
   validNativePlanCommand, type NativePlanCommand,
 } from '../lib/nativePlanCommandsV3';
 
@@ -88,6 +89,88 @@ it('requires both organization opt-ins, valid mobile scope and the original owne
   assert.equal(await f.send(), 'invalid');
   assert.equal(mock.post.mock.calls.length, 0);
   assert.equal(f.storage.write.mock.calls.length, 0);
+});
+
+it('keeps either configured native organization off SQL even without an eligible role or a matching second flag', async () => {
+  const f = fixture();
+  const legacy = { table: 'reserves', op: 'update' };
+  for (const os of ['android', 'ios']) {
+    mock.platform.OS = os;
+    for (const [read, write] of [[org, undefined], [undefined, org], [org, actor.id], [actor.id, org], [org, org]]) {
+      vi.stubEnv('EXPO_PUBLIC_PLAN_SYNC_V3_ORG', read);
+      vi.stubEnv('EXPO_PUBLIC_PLAN_WRITES_V3_ORG', write);
+      for (const role of ['admin', '', 'super_admin']) {
+        const owner = { ...actor, role };
+        const eligible = read === org && write === org && role === 'admin';
+        assert.equal(nativePlanWriteScopeV3(owner), true);
+        assert.equal(blockedNativePlanMutation(legacy, owner, null), true);
+        assert.equal(nativePlanWritesV3(owner), eligible);
+        assert.equal(validNativePlanCommand(f.entry, owner), eligible);
+        if (!eligible) {
+          assert.equal(await sendNativePlanCommand(f.entry, owner, f.controller.signal, () => true, f.storage), 'invalid');
+        }
+      }
+      assert.equal(nativePlanWriteScopeV3({ organizationId: org }), true);
+      assert.equal(nativePlanWriteScopeV3({ organizationId: operation }), false);
+    }
+  }
+  assert.equal(mock.post.mock.calls.length, 0);
+  assert.equal(mock.session.mock.calls.length, 0);
+  assert.equal(f.storage.write.mock.calls.length, 0);
+  mock.platform.OS = 'web';
+  assert.equal(nativePlanWriteScopeV3(actor), false);
+  mock.platform.OS = 'android';
+  for (const flag of [undefined, '', '*', org + ' ']) {
+    vi.stubEnv('EXPO_PUBLIC_PLAN_SYNC_V3_ORG', flag);
+    vi.stubEnv('EXPO_PUBLIC_PLAN_WRITES_V3_ORG', flag);
+    assert.equal(nativePlanWriteScopeV3(actor), false);
+    assert.equal(nativePlanWriteScopeV3(null), false);
+  }
+});
+
+it('quarantines old RPCs by their actual target and preserves unrelated queue entries', () => {
+  const other = { ...actor, organizationId: operation };
+  const rpc = (fn: string, args: Record<string, unknown> = {}) => ({ table: 'other', op: 'rpc', rpc: { fn, args } });
+  const terrain = (p_table: string, target: string, before: unknown, after: unknown) =>
+    rpc('apply_terrain_patch', { p_table, p_changes: [{ key: 'id', target, before, after }] });
+  const linked = rpc('link_reserves_to_visite', { p_reserve_ids: [reserve] });
+  const rows = [
+    ...['reserves', 'site_plans', 'site_plan_progress'].flatMap(table => [
+      { table, op: 'insert' }, { table, op: 'update' }, { table, op: 'delete' },
+      rpc('apply_terrain_patch', { p_table: table }),
+    ]),
+    ...['apply_reserve_patch', 'append_reserve_status_event', 'create_reserve_with_photos',
+      'unlink_reserves_from_visite', 'apply_plan_progress', 'replace_site_plan_file_safely',
+      'create_site_plan_revision_with_reserve_migration', 'soft_delete_site_plan', 'soft_delete_chantier',
+      'delete_web_visit', 'update_web_opr_items', 'apply_web_reserve_form', 'apply_web_plan_annotations',
+      'create_web_plan_revision', 'remove_web_plan_file', 'replace_web_plan_file'].map(fn => rpc(fn)),
+    linked, rpc('apply_web_terrain_action', { p_action: 'reserve_archive' }),
+    { table: 'chantiers', op: 'delete' }, { table: 'visites', op: 'delete' },
+    ...['name', 'buildings', 'company_ids', 'organization_id', 'deleted_at', 'id'].map(key =>
+      ({ table: 'chantiers', op: 'update', data: { [key]: null } })),
+    { table: 'visites', op: 'update', data: { reserve_ids: [] } },
+    { table: 'photos', op: 'insert', data: { reserve_id: reserve } },
+    { table: 'photos', op: 'update', data: { reserve_id: null } },
+    terrain('visites', 'reserve_ids', [reserve], []),
+    terrain('oprs', 'items', { reserveId: reserve }, null),
+    terrain('oprs', 'items', null, { status: 'reserve' }),
+  ];
+  for (const row of rows) {
+    assert.equal(blockedNativePlanMutation(row, actor, other), true);
+    assert.equal(blockedNativePlanMutation(row, other, actor), true);
+    assert.equal(blockedNativePlanMutation(row, other, other), false);
+  }
+  assert.equal(blockedNativePlanMutation(rpc('apply_reserve_patch', { p_organization_id: org }), other, other), true);
+  assert.equal(blockedNativePlanMutation(rpc('soft_delete_photo', { p_photo_id: 'pic' }), actor, actor, id => id === 'pic'), true);
+  assert.equal(planCommandPending([linked], reserve, true), true);
+  assert.equal(planCommandPending([linked], 'different', true), false);
+  for (const row of [
+    fixture().entry, { table: 'tasks', op: 'update' }, { table: 'photos', op: 'insert', data: { reserve_id: null } },
+    { table: 'visites', op: 'insert', data: { reserve_ids: [] } },
+    { table: 'chantiers', op: 'update', data: { description: 'description' } },
+    terrain('visites', 'checklist_items', null, { checked: true }), terrain('oprs', 'items', null, { status: 'ok' }),
+    rpc('apply_web_terrain_action', { p_action: 'task_comment' }), rpc('set_message_reaction'),
+  ]) assert.equal(blockedNativePlanMutation(row, actor, actor), false);
 });
 
 it('persists the per-entry claim before POST, sends the original operation and complete history once', async () => {
@@ -190,10 +273,18 @@ it('keeps legacy updates and conflict resolutions out of the pilot and a pending
   const queue = source('context/NetworkContext.tsx');
   const status = source('hooks/queries/useReserves.ts').split('const updateReserveStatus = useCallback')[1]
     .split('const archiveReserve = useCallback')[0];
-  assert.match(queue, /if \('planCommand' in op\) return executePlanCommand\(op\);[\s\S]*?legacyReserveMutation\(op\)[\s\S]*?supabaseRestRpc\(op.rpc.fn/);
-  assert.match(queue, /nativePlanWritesV3\(currentUser.current\) \|\| planCommandPending\(queueRef.current, conflict.reserveId\)/);
+  assert.match(queue, /if \('planCommand' in op\) return executePlanCommand\(op\);[\s\S]*?blockedNativePlanMutation\(op, currentUser.current, user[\s\S]*?legacy_plan_mutation[\s\S]*?supabaseRestRpc\(op.rpc.fn/);
+  assert.match(queue, /nativePlanWriteScopeV3\(currentUser.current\) \|\|\s*planCommandPending\(queueRef.current, conflict.reserveId\)/);
+  assert.match(queue, /const enqueueOperationDurable = useCallback[\s\S]*?blockedNativePlanMutation\(op,[\s\S]*?throw new Error/);
   assert.match(status, /await submitPlan\([\s\S]*?return;[\s\S]*?queryClient.setQueryData[\s\S]*?appendReserveStatusEventOperation\(/);
-  assert.match(source('context/AppContext.tsx'), /planCommandPending\(queue, id\)\) return statusUpdate;/);
+  assert.match(source('context/AppContext.tsx'), /planSqlBlocked\(\) \|\| planCommandPending\(queue, id\)\) return statusUpdate;/);
+  assert.match(source('app/reserve/new.tsx'), /if \(!savedReserve \|\| planSqlBlocked\(\)\)[\s\S]*?return;[\s\S]*?notifyReserveCreated\(/);
+  const progress = source('app/plan-progress.tsx');
+  assert.match(progress, /const pilot = nativePlanWriteScopeV3\(auth.user\)/);
+  assert.match(progress, /if \(pilot && !nativePlanWritesV3\(user\)\)[\s\S]*?return;[\s\S]*?new ProgressSession/);
+  for (const part of source('app/(tabs)/plans.tsx').split('await uploadDocumentDetailed(').slice(0, -1)) {
+    assert.match(part.slice(-220), /if \(blockLegacyFileChange\(\)\)[\s\S]*?return;/);
+  }
 });
 
 const initial = { id: 'h0', author: actor.name, action: 'Création', createdAt: event.occurred_at };

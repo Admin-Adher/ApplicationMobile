@@ -18,7 +18,7 @@ import { useApp } from '@/context/AppContext';
 import { useAuth } from '@/context/AuthContext';
 import { useNetwork } from '@/context/NetworkContext';
 import { ensurePlanCached, getCachedPlanUri } from '@/lib/planCache';
-import { nativePlanWritesV3, validNativePlanCommand } from '@/lib/nativePlanCommandsV3';
+import { nativePlanWriteScopeV3, nativePlanWritesV3, validNativePlanCommand } from '@/lib/nativePlanCommandsV3';
 import { legacySheet, pendingSheet, progressIntent, readNativeSheetProgress } from '@/lib/nativePlanSheetsV3';
 import { loadFileAsDataUrl } from '@/lib/pdfBase';
 import { loadBundledPdfJsSources } from '@/lib/pdfjsAsset';
@@ -64,7 +64,7 @@ export default function PlanProgressScreen() {
     const timer = setTimeout(() => { setClosing(false); Alert.alert('Enregistrement','La fermeture n’a pas pu être confirmée. Les données restent affichées ; réessayez.'); },45_000);
     return () => clearTimeout(timer);
   },[closing]);
-  const pilot = nativePlanWritesV3(auth.user);
+  const pilot = nativePlanWriteScopeV3(auth.user);
   const permissions = JSON.stringify({ edit: auth.permissions.canCreate && auth.permissions.canEdit,
     editOwn: auth.permissions.canEditOwn, delete: !pilot && auth.permissions.canDelete,
     export: !pilot && auth.permissions.canExport,companyId:auth.user?.companyId??null });
@@ -79,6 +79,10 @@ export default function PlanProgressScreen() {
     const user = auth.user;
     if (!network.queueLoaded || !user?.organizationId || !plan?.uri) return;
     if (pilot && auth.isSessionValidationPending) return;
+    if (pilot && !nativePlanWritesV3(user)) {
+      setError('Avancement indisponible. Vérifiez le compte et la configuration de la synchronisation.');
+      return;
+    }
     const source = plan.uri;
     const org = user.organizationId;
     const controller = new AbortController();

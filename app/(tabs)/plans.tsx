@@ -28,6 +28,7 @@ import { VideoInspection, type InspectionHandle } from '@/components/inspection/
 import { useInspectionOwner } from '@/components/inspection/InspectionQueueWorker';
 import { canTrackPdfPlan } from '@/lib/plan-progress/core';
 import { useAuth } from '@/context/AuthContext';
+import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
 import { useLanguage } from '@/context/LanguageContext';
 import ReportPicker from '@/components/ReportPicker';
 import type { PickerProps, ReportSnapshot } from '@/lib/reportPicker';
@@ -946,6 +947,7 @@ const PlansContent = React.memo(function PlansContent({
     createReserve,
   } = useLocalSearchParams<{ focusPlanId?: string; focusReserveId?: string; focusPlanRequest?: string; placeReserveId?: string; placePlanId?: string; placeNonce?: string; createReserve?: string }>();
   const { permissions, user, isSessionValidationPending } = useAuth();
+  const planSqlBlocked = useNativePlanWriteScopeV3(user);
   const inspectionOwner = useInspectionOwner();
   const inspection = useRef<InspectionHandle>(null);
   const canMovePins: boolean = Object.prototype.hasOwnProperty.call(permissions, 'canMovePins')
@@ -2555,7 +2557,16 @@ const PlansContent = React.memo(function PlansContent({
     setCompanyFilter('all'); setLevelFilter('all'); setStatusFilter('all');
   }
 
+  // File uploads happen before the mutation hook. Do not upload a file that
+  // cannot be attached to a plan, including after a change of organization.
+  function blockLegacyFileChange() {
+    if (!planSqlBlocked()) return false;
+    Alert.alert('Modification suspendue', 'Les changements de fichiers et de versions ne sont pas disponibles sur ce chantier.');
+    return true;
+  }
+
   async function handleImportPlan() {
+    if (blockLegacyFileChange()) return;
     if (!currentPlanId || !currentPlan) return;
     setImporting(true);
     try {
@@ -2582,6 +2593,7 @@ const PlansContent = React.memo(function PlansContent({
             Alert.alert(t('plansScreen.alerts.emptyDxfTitle'), t('plansScreen.alerts.emptyDxf'));
             return;
           }
+          if (blockLegacyFileChange()) return;
           const { url: dxfStorageUrl, error: dxfUploadError } = await uploadDocumentDetailed(asset.uri, `plan_dxf_${currentPlanId}_${docName}`, 'application/octet-stream');
           const dxfUri = dxfStorageUrl ?? asset.uri;
           setDxfData(prev => ({ ...prev, [currentPlanId]: parsed }));
@@ -2597,6 +2609,7 @@ const PlansContent = React.memo(function PlansContent({
           }
           return;
         }
+        if (blockLegacyFileChange()) return;
         const { url: storageUrl, error: uploadError } = await uploadDocumentDetailed(asset.uri, `plan_${currentPlanId}_${docName}`, asset.mimeType ?? undefined);
         const finalUri = storageUrl ?? asset.uri;
         setDxfData(prev => {
@@ -2631,6 +2644,7 @@ const PlansContent = React.memo(function PlansContent({
   }
 
   function openRevisionModal() {
+    if (blockLegacyFileChange()) return;
     if (!currentPlan) return;
     const siblings = chantierPlans.filter(p => p.id === currentPlan.id || p.parentPlanId === currentPlan.id || currentPlan.parentPlanId === p.id);
     const nextCode = `R${String(siblings.length + 1).padStart(2, '0')}`;
@@ -2639,6 +2653,7 @@ const PlansContent = React.memo(function PlansContent({
   }
 
   async function handleCreateRevision() {
+    if (blockLegacyFileChange()) return;
     if (!currentPlan || !revisionModal.code.trim()) return;
     setImporting(true);
     setRevisionModal(prev => ({ ...prev, visible: false }));
@@ -2652,6 +2667,7 @@ const PlansContent = React.memo(function PlansContent({
           return;
         }
         const revDocExt = asset.name.split('.').pop()?.toLowerCase() ?? '';
+        if (blockLegacyFileChange()) return;
         const { url: storageUrl, error: revUploadError } = await uploadDocumentDetailed(
           asset.uri,
           `plan_rev_${genId()}_${asset.name}`,
@@ -2696,6 +2712,7 @@ const PlansContent = React.memo(function PlansContent({
   }
 
   function handleAddPlan() {
+    if (blockLegacyFileChange()) return;
     if (!activeChantierId) return;
     const bldg = chantierHierarchyBuildings.find(b => b.id === selectedBuilding);
     const lvl = bldg?.levels.find(l => l.id === selectedLevel);
@@ -2709,6 +2726,7 @@ const PlansContent = React.memo(function PlansContent({
   }
 
   function handleDeletePlanFile() {
+    if (blockLegacyFileChange()) return;
     if (!currentPlan?.uri) return;
     Alert.alert(
       t('plansScreen.alerts.removeFileTitle'),
@@ -2738,6 +2756,7 @@ const PlansContent = React.memo(function PlansContent({
   }
 
   function handleDeletePlan() {
+    if (blockLegacyFileChange()) return;
     if (!currentPlanId || !currentPlan) return;
     const linkedReserves = reserves.filter(r => r.planId === currentPlanId);
     const msg = linkedReserves.length > 0
@@ -2766,6 +2785,7 @@ const PlansContent = React.memo(function PlansContent({
   }
 
   async function importFileForNewPlan() {
+    if (blockLegacyFileChange()) return;
     setNewPlanModal(p => ({ ...p, uploading: true }));
     try {
       const result = await DocumentPicker.getDocumentAsync({
@@ -2780,6 +2800,10 @@ const PlansContent = React.memo(function PlansContent({
         const isPdfFile = ext === 'pdf' || asset.mimeType === 'application/pdf';
         const fileType: 'pdf' | 'image' | 'dxf' = isDxf ? 'dxf' : isPdfFile ? 'pdf' : 'image';
         const mimeType = isDxf ? 'application/octet-stream' : (asset.mimeType ?? undefined);
+        if (blockLegacyFileChange()) {
+          setNewPlanModal(p => ({ ...p, uploading: false }));
+          return;
+        }
         const { url: storageUrl } = await uploadDocumentDetailed(asset.uri, `plan_new_${genId()}_${docName}`, mimeType);
         const finalUri = storageUrl ?? asset.uri;
         const autoName = docName.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
@@ -2798,6 +2822,7 @@ const PlansContent = React.memo(function PlansContent({
   }
 
   function handleConfirmNewPlan() {
+    if (blockLegacyFileChange()) return;
     if (!activeChantierId || !newPlanModal.name.trim() || !newPlanModal.uri) return;
     const newPlan: SitePlan = {
       id: genId(), chantierId: activeChantierId,

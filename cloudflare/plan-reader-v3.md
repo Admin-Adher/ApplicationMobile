@@ -277,6 +277,24 @@ web, or `EXPO_PUBLIC_PLAN_WRITES_V3_ORG` and `EXPO_PUBLIC_PLAN_WRITES_V3_SITE`
 on native. Match the reader site and the synchronized organization exactly.
 Public client variables never contain credentials.
 
+The client treats the organizations named by either SYNC or WRITES as
+protected. SYNC alone gives a read-only pilot. WRITES alone, different
+organizations, an ineligible account or an unavailable transport cannot
+enable SQL delivery of plan commands. Leave both flags unset for an
+organization that has not entered the pilot.
+
+The web outbox checks older batches when a command is queued and again in
+the IndexedDB transaction claiming it for delivery. Keep unresolved batches
+for review. A plan revision, a visit deletion or an OPR edit can move or
+detach reserves without naming every affected id. The mobile queue also
+checks the RPC target and the current account before replay. These client
+guards cannot stop an older installation. Keep the server fence mandatory.
+
+Full application reads include the separate private media resolver used by
+the initial PDF viewer and offline downloads. Verify its storage registry
+and resource checks independently of the prepared reader and list traffic.
+An active reader and successful D1 lists alone do not retire that dependency.
+
 | POST under /api/plan-command | Input in addition to the operation UUID |
 | --- | --- |
 | create | reserve, plan, fields |

@@ -15,6 +15,37 @@ export type WebQueuedOperation = {
 
 export class ReserveEditConflict extends Error {}
 
+// A revision may move every pin. Deleting a visit can unlink reserves
+// and changing OPR items can also update them. Such batches cannot be
+// reconciled from a single reserveId or safely split client-side.
+export function legacyPlanBatch(kind: WebQueuedOperation['kind'], payload: Record<string, unknown>) {
+  if (kind === 'plan_revision') return true;
+  if (kind !== 'field_write') return false;
+  const { table, writes } = payload;
+  if (table === 'site_plans' || table === 'reserves' || table === 'site_plan_progress') return true;
+  if (table !== 'visites' && table !== 'chantiers' && table !== 'oprs' && table !== 'companies' &&
+      table !== 'photos') return false;
+  return !Array.isArray(writes) || writes.some(write => {
+    if (!write || typeof write !== 'object') return true;
+    if (table === 'oprs') {
+      if (!Array.isArray(write.fields?.items)) return false;
+      return write.action !== 'insert' || write.fields.items.some((item: Record<string,unknown> | null) =>
+        item?.reserveId || item?.reserve_id || item?.status === 'reserve');
+    }
+    if (table === 'photos') return !!write.before?.reserve_id || !!write.fields?.reserve_id ||
+      (write.action === 'update' && Object.hasOwn(write.fields ?? {},'reserve_id'));
+    if (table === 'chantiers' || table === 'companies') {
+      if (write.action === 'delete') return true;
+      const keys = table === 'chantiers'
+        ? ['name','company_ids','buildings','organization_id','deleted_at','id']
+        : ['name','organization_id','deleted_at','id'];
+      return write.action === 'update' && keys.some(key => Object.hasOwn(write.fields ?? {},key));
+    }
+    return write.action === 'delete' || (Object.hasOwn(write.fields ?? {},'reserve_ids') &&
+      (write.action !== 'insert' || !Array.isArray(write.fields.reserve_ids) || write.fields.reserve_ids.length > 0));
+  });
+}
+
 export function isReserveEditConflict(operation: WebQueuedOperation) {
   return (operation.kind === 'reserve_edit' || operation.kind === 'reserve_edit_full') &&
     (operation.failure === 'version_conflict' ||
@@ -78,6 +109,16 @@ export async function listWebOperations(owner: string): Promise<WebQueuedOperati
 // to an older tab. Exactly one unreconciled command is allowed per reserve.
 const lane = (owner: string) => 'plan-v3:' + owner;
 const sheet = (kind:string) => kind === 'plan_progress' || kind === 'plan_annotation';
+function conflictsWithLegacy(row: WebQueuedOperation, pending: WebQueuedOperation[]) {
+  const reserve = row.payload.reserveId;
+  return pending.some(({kind,payload:p}) => {
+    if (legacyPlanBatch(kind,p)) return true;
+    if (sheet(row.kind)) return kind === row.kind && p.planId === row.payload.planId;
+    return p.reserveId === reserve || p.rowId === reserve ||
+      (kind === 'create_reserve' && p.id === reserve) ||
+      (Array.isArray(p.reserveIds) && p.reserveIds.includes(reserve));
+  });
+}
 function commandKey(owner:string, kind:string, payload:Record<string,unknown>) {
   const ref = sheet(kind) ? payload.planId : payload.reserveId;
   if (typeof ref !== 'string' || !ref) return null;
@@ -105,12 +146,7 @@ export async function addPlanWrite(owner: string, kind: PlanWriteKind, payload: 
   await transaction('readwrite',store => {
     const request = store.index('owner').getAll(owner) as IDBRequest<WebQueuedOperation[]>;
     request.addEventListener('success',() => {
-      const reserve = row.payload.reserveId;
-      blocked = sheet(row.kind)
-        ? request.result.some(old => old.kind === row.kind && old.payload.planId === row.payload.planId)
-        : request.result.some(({kind,payload:p}) => p.reserveId === reserve || p.rowId === reserve ||
-        (kind === 'create_reserve' && p.id === reserve) ||
-        (Array.isArray(p.reserveIds) && p.reserveIds.includes(reserve)));
+      blocked = conflictsWithLegacy(row,request.result);
       if (!blocked) store.add(row);
     });
     return request;
@@ -130,11 +166,15 @@ export async function transitionPlanStatus(
   const expected = next === 'uncertain' ? 'queued' : next === 'discard' ? 'denied' : 'uncertain';
   let changed = false;
   await transaction('readwrite',store => {
+    // IndexedDB processes these two reads in order in the same transaction.
+    // An older tab may have added work after the D1 command was queued.
+    const pending = next === 'uncertain' ? store.index('owner').getAll(op.owner) : null;
     const request = store.get(op.key) as IDBRequest<WebQueuedOperation | undefined>;
     request.addEventListener('success',() => {
       const row = request.result;
       if (!row || row.owner !== lane(op.owner) || row.kind !== op.kind || row.planStatus !== expected ||
           row.payload.id !== op.payload.id || JSON.stringify(row.payload) !== JSON.stringify(op.payload)) return;
+      if (pending && conflictsWithLegacy(row,pending.result)) return;
       if (next === 'acknowledged' || next === 'discard') store.delete(op.key);
       else store.put({ ...row, planStatus: next, error: next === 'uncertain'
         ? 'Confirmation en attente. Aucun renvoi automatique.'

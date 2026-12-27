@@ -7,7 +7,7 @@ import { callCopilot } from '../app/web/copilot/client';
 import { ProgressSession } from '../../lib/plan-progress/session';
 import { supabaseBrowser } from '@/lib/supabase-browser';
 import { listWebOperations } from '@/lib/web-outbox';
-import { planStatusEnabled } from '@/lib/web-plan-status';
+import { webPlanWriteScope } from '@/lib/web-plan-status';
 import { assertProgressSettled, readWebPlanProgress } from '@/lib/web-plan-sheet';
 import { progressPdfData } from '@/lib/plan-progress-pdf-cache';
 import { waitForPlanUri } from '../../lib/plan-progress/startup';
@@ -53,7 +53,7 @@ export default function PlanProgress(props: Props) {
     ready.current = false;
     setEditorReady(false);
     const captured = props;
-    const pilot = planStatusEnabled(captured.organizationId);
+    const pilot = webPlanWriteScope(captured.organizationId);
     const owned = () => active && latest.current.owner === captured.owner && latest.current.companyId===captured.companyId &&
       latest.current.plan.id === captured.plan.id && latest.current.plan.uri === captured.plan.uri &&
       latest.current.plan.chantier_id === captured.plan.chantier_id &&

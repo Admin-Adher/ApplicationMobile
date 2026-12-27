@@ -184,14 +184,14 @@ import {
 import workspaceStyles from './plan-reserve-workspace/PlanReserveWorkspace.module.css';
 import styles from './web.module.css';
 import { useWebOutbox } from '@/lib/use-web-outbox';
-import { planCreateFields, planStatusEnabled, queueWebPlanWrite, sendWebPlanStatus, touchesPlanReserve } from '@/lib/web-plan-status';
+import { holdLegacyPlanWrite, planCreateFields, webPlanWriteScope, queueWebPlanWrite, sendWebPlanStatus } from '@/lib/web-plan-status';
 import { reserveDuplicatePayload } from '@/lib/reserve-duplicate';
 import { reserveBatchOperation, type ReserveBatchChange } from '@/lib/reserve-batch';
 import { DEFAULT_RESERVE_LIST_FILTERS, matchesReserveListFilters, reserveLotLabel, reserveLotSearchText, selectedReserveRows, sortReserveList, type ReserveListFilters, type ReserveListSort } from '@/lib/reserve-list-model';
 import { companyActiveTasks, companyOpenReserves, filterTeams, type TeamsSort } from '@/lib/teams-list-model';
 import { createRefreshMergeGuard } from '@/lib/refresh-merge-guard';
 import { withPdfPagination } from '../../../lib/pdfPagination';
-import { canDiscardFieldOperation, canDiscardReserveChange, isReserveEditConflict, isWebNetworkFailure, ReserveEditConflict, saveWebOperation, saveWebOperations, type WebQueuedOperation } from '@/lib/web-outbox';
+import { canDiscardFieldOperation, canDiscardReserveChange, isReserveEditConflict, isWebNetworkFailure, legacyPlanBatch, ReserveEditConflict, saveWebOperation, saveWebOperations, type WebQueuedOperation } from '@/lib/web-outbox';
 import {
   recoverReserveDraft, reserveEditPatch, reserveGalleryChanged,
   type ReserveDraft, type WebPhotoAnnotation, type WebPhotoAnnotationPoint, type WebPhotoAnnotationTool, type WebPhotoDraft,
@@ -3876,8 +3876,14 @@ function BuildTrackWebWorkspace() {
   }
 
   function unsupportedReserveWrite(row?: any) {
-    if (!planStatusEnabled(profile?.organization_id) && !planStatusEnabled(row?.organization_id)) return false;
+    if (!webPlanWriteScope(profile?.organization_id) && !webPlanWriteScope(row?.organization_id)) return false;
     setError('Cette action sur les réserves n’est pas encore disponible pour le chantier pilote.');
+    return true;
+  }
+
+  function unsupportedPlanChange(row?: { organization_id?: string | null }) {
+    if (!webPlanWriteScope(profile?.organization_id) && !webPlanWriteScope(row?.organization_id)) return false;
+    setError('Action suspendue sur ce chantier pilote. Elle peut modifier les plans ou leurs réserves.');
     return true;
   }
 
@@ -3923,7 +3929,7 @@ function BuildTrackWebWorkspace() {
 
     const currentStatus = String(reserve.status ?? 'open');
     if (status === currentStatus) return;
-    const delegatedStatus = planStatusEnabled(profile?.organization_id) || planStatusEnabled(reserve.organization_id);
+    const delegatedStatus = webPlanWriteScope(profile?.organization_id) || webPlanWriteScope(reserve.organization_id);
     if (delegatedStatus && (!outboxOwner || !profile || supportOrg || profile.role === 'super_admin' ||
         !canEdit(profile) || reserve.organization_id !== profile.organization_id || statusOwner.current !== actionOwner)) {
       setError('Ce compte ne peut pas modifier le statut de cette réserve.');
@@ -3981,7 +3987,7 @@ function BuildTrackWebWorkspace() {
 
   async function changeReserveBatchWeb(ids: string[], change: ReserveBatchChange) {
     if (!canEdit(profile) || !profile?.organization_id || !outboxOwner) throw new Error('Modification non autorisée.');
-    if (planStatusEnabled(profile.organization_id)) throw Error('Modifiez les réserves du chantier pilote une par une.');
+    if (webPlanWriteScope(profile.organization_id)) throw Error('Modifiez les réserves du chantier pilote une par une.');
     const organization = profile.organization_id;
     if (change.field === 'deadline' && (!/^\d{4}-\d{2}-\d{2}$/.test(change.value) || fieldDateInput(change.value) !== change.value)) {
       throw new Error('Renseignez une échéance valide.');
@@ -4033,7 +4039,7 @@ function BuildTrackWebWorkspace() {
     const organization = profile?.organization_id;
     setError('');
     try {
-      if (planStatusEnabled(organization) || planStatusEnabled(reserve?.organization_id))
+      if (webPlanWriteScope(organization) || webPlanWriteScope(reserve?.organization_id))
         throw Error('Les demandes de levée ne sont pas encore disponibles pour le chantier pilote.');
       if (!reserve?.id || !organization || !canUseReserveTunnel(profile)) throw new Error('Demande de levée non autorisée.');
       if (!['open', 'in_progress', 'waiting'].includes(String(reserve.status ?? 'open'))) {
@@ -4136,7 +4142,7 @@ function BuildTrackWebWorkspace() {
     };
     setError('');
     try {
-      if (planStatusEnabled(org) || planStatusEnabled(reserve.organization_id)) {
+      if (webPlanWriteScope(org) || webPlanWriteScope(reserve.organization_id)) {
         if (!canEdit(profile) || plan.id !== reserve.plan_id)
           throw Error('Seul le déplacement d’une épingle sur son plan actuel est disponible.');
         await queueWebPlanWrite(outboxOwner,'reserve_edit',{
@@ -4193,7 +4199,7 @@ function BuildTrackWebWorkspace() {
     const delta = planAnnotationDelta(previous, annotations);
     if (!delta.added.length && !delta.removed.length) return true;
     try {
-      if (planStatusEnabled(profile.organization_id) || planStatusEnabled(plan.organization_id)) {
+      if (webPlanWriteScope(profile.organization_id) || webPlanWriteScope(plan.organization_id)) {
         const {organization_id,chantier_id} = planReserveScope({...plan,plan_id:plan.id});
         await queueWebPlanWrite(outboxOwner,'plan_annotation',{
           id:crypto.randomUUID(),organization_id,chantier_id,planId:plan.id,sourceRef:plan.uri,delta,
@@ -4234,7 +4240,7 @@ function BuildTrackWebWorkspace() {
 
   async function deleteReserveWeb(reserve: any) {
     if (!canDelete(profile) || !reserve?.id || reserve.deleted_at) return;
-    if (planStatusEnabled(profile?.organization_id) || planStatusEnabled(reserve.organization_id)) {
+    if (webPlanWriteScope(profile?.organization_id) || webPlanWriteScope(reserve.organization_id)) {
       if (saving || !window.confirm(`Mettre la réserve ${reserve.id} en corbeille ? La restauration n’est pas encore disponible sur ce chantier.`)) return;
       setSaving(true);
       setError('');
@@ -4459,7 +4465,7 @@ function BuildTrackWebWorkspace() {
   }
 
   async function loadReserveEditSource(operation: WebQueuedOperation) {
-    if (planStatusEnabled(profile?.organization_id)) return null;
+    if (webPlanWriteScope(profile?.organization_id)) return null;
     const id = String(operation.payload.reserveId);
     const organizationId = String(operation.payload.organization_id);
     const [reserve, photos] = await Promise.all([
@@ -4734,7 +4740,7 @@ function BuildTrackWebWorkspace() {
           throw new Error('Synchronisez et rouvrez la fiche avant de modifier cette réserve.');
         }
         const patch = reserveEditPatch(editBase.draft, reserveDraft, basePayload);
-        if (planStatusEnabled(profile.organization_id) || planStatusEnabled(editBase.row.organization_id)) {
+        if (webPlanWriteScope(profile.organization_id) || webPlanWriteScope(editBase.row.organization_id)) {
           if (editBase.recovered) throw Error('Vérifiez cet ancien brouillon avant toute nouvelle modification.');
           if (editBase.draft.status !== reserveDraft.status)
             throw Error('Conservez le statut dans ce formulaire et changez-le séparément depuis la réserve.');
@@ -4812,7 +4818,7 @@ function BuildTrackWebWorkspace() {
         photos: null,
         photo_annotations: null,
       };
-      if (planStatusEnabled(profile.organization_id)) {
+      if (webPlanWriteScope(profile.organization_id)) {
         // Keep this outside the legacy network-failure handler. A lost
         // confirmation can never be copied into create_reserve_with_photos.
         try {
@@ -4973,6 +4979,7 @@ function BuildTrackWebWorkspace() {
 
   async function deleteVisitWeb(visit: any) {
     if (!profile || !canDelete(profile) || !visit?.id) return;
+    if (unsupportedPlanChange(visit)) return;
     if (!window.confirm(`Supprimer la visite « ${visit.title} » ? Les réserves resteront disponibles.`)) return;
     await enqueueFieldWrites('visites', [{ action: 'delete', id: visit.id, organization: visit.organization_id ?? null }]);
   }
@@ -5018,6 +5025,8 @@ function BuildTrackWebWorkspace() {
 
   async function updateCompanyWeb(companyId: string, payload: Record<string, any>) {
     if (!isAdmin(profile)) return false;
+    if (legacyPlanBatch('field_write', { table:'companies', writes:[{action:'update',fields:payload}] }) &&
+        unsupportedPlanChange()) return false;
     const { data: updated, error } = await supabaseBrowser.from('companies').update(payload).eq('id', companyId).select().maybeSingle();
     if (error || !updated) {
       setError(error?.message || 'Modification de l’entreprise refusée.');
@@ -5029,6 +5038,7 @@ function BuildTrackWebWorkspace() {
 
   async function deleteCompanyWeb(companyId: string) {
     if (!isAdmin(profile)) return;
+    if (unsupportedPlanChange()) return;
     const previous = data.companies.find(item => item.id === companyId);
     setData(prev => ({ ...prev, companies: prev.companies.filter(item => item.id !== companyId) }));
     const { error } = await supabaseBrowser.from('companies').delete().eq('id', companyId);
@@ -5114,6 +5124,8 @@ function BuildTrackWebWorkspace() {
           ...fields, id, organization_id: profile.organization_id, chantier_id: selectedProjectId,
           conducteur: userLabel(profile, authUser), status: 'draft', opr_revision: 0,
         } };
+    if (webPlanWriteScope(profile.organization_id) && legacyPlanBatch('field_write', { table:'oprs', writes:[write] }))
+      throw new Error('La modification des réserves depuis une OPR est suspendue sur ce chantier pilote.');
     if (!await enqueueFieldWrites('oprs', [write])) throw new Error('Impossible de conserver le procès-verbal sur ce navigateur.');
     return id as string;
   }
@@ -5198,6 +5210,7 @@ function BuildTrackWebWorkspace() {
     if (!profile?.organization_id || !canDelete(profile) || STANDARD_LOTS.some(standard => standard.id === lot.id)) {
       throw new Error('Suppression du lot non autorisée.');
     }
+    if (webPlanWriteScope(profile.organization_id)) throw Error('Suppression suspendue pour préserver les réserves liées au lot.');
     if ([...data.reserves, ...data.deletedReserves].some(reserve => reserve.lot_id === lot.id)) {
       throw new Error('Ce lot est encore associé à des réserves.');
     }
@@ -5305,6 +5318,8 @@ function BuildTrackWebWorkspace() {
 
   async function updateProjectSettings(projectId: string, patch: Record<string, any>) {
     if (!canEditChantier(profile)) return;
+    if (legacyPlanBatch('field_write', { table:'chantiers', writes:[{action:'update',fields:patch}] }) &&
+        unsupportedPlanChange()) throw Error('Modification suspendue pour préserver les plans du chantier.');
     setData(prev => ({
       ...prev,
       chantiers: prev.chantiers.map(project => project.id === projectId ? { ...project, ...patch } : project),
@@ -5373,6 +5388,7 @@ function BuildTrackWebWorkspace() {
 
   async function deleteChantierWeb(project: any) {
     if (!profile || !canDelete(profile) || !project?.id) return false;
+    if (unsupportedPlanChange(project)) return false;
     setSaving(true);
     setError('');
     const projectId = String(project.id);
@@ -5425,6 +5441,7 @@ function BuildTrackWebWorkspace() {
 
   async function createSitePlanWeb(draft: any, file: File | null) {
     if (!profile?.organization_id || !canCreate(profile)) return false;
+    if (unsupportedPlanChange(draft)) return false;
     const name = String(draft.name ?? '').trim();
     const chantierId = String(draft.chantier_id || (selectedProjectId !== 'all' ? selectedProjectId : '')).trim();
     if (!name || !chantierId) {
@@ -5459,6 +5476,7 @@ function BuildTrackWebWorkspace() {
 
   async function updateSitePlanWeb(plan: any, patch: Record<string, any>, file?: File | null) {
     if (!profile?.organization_id || !canCreate(profile) || !plan?.id) return false;
+    if (unsupportedPlanChange(plan)) return false;
     const fileType = file ? detectWebPlanFileType(file) : null;
     if (file && !fileType) {
       setError('Format plan non supporté. Utilisez PDF, image ou DXF.');
@@ -5480,6 +5498,7 @@ function BuildTrackWebWorkspace() {
 
   async function deleteSitePlanFileWeb(plan: any) {
     if (!profile || !canDelete(profile) || !plan?.id || !plan.uri) return false;
+    if (unsupportedPlanChange(plan)) return false;
     return enqueueFieldWrites('site_plans', [fieldUpdate(plan, {
       uri: null, file_type: null, dxf_name: null, size: null, pdf_page_count: null,
     })]);
@@ -5487,6 +5506,7 @@ function BuildTrackWebWorkspace() {
 
   async function deleteSitePlanWeb(plan: any) {
     if (!profile || !canDelete(profile) || !plan?.id) return false;
+    if (unsupportedPlanChange(plan)) return false;
     const confirmed = window.confirm(`Mettre le plan "${plan.name}" dans la corbeille ? Les réserves attachées bloqueront l'action tant qu'elles n'ont pas été migrées.`);
     if (!confirmed) return false;
     setSaving(true);
@@ -5519,6 +5539,7 @@ function BuildTrackWebWorkspace() {
   async function createSitePlanRevisionWeb(parentPlan: any, draft: any, file: File | null, migrateReserves: boolean) {
     const org = profile?.organization_id;
     if (!org || !canCreate(profile) || !parentPlan?.id) return false;
+    if (unsupportedPlanChange(parentPlan)) return false;
     if (outbox.rows.some(operation => operation.kind === 'plan_revision' && operation.payload.parentId === parentPlan.id)) {
       setError('Une révision de ce plan est déjà dans la file de synchronisation.');
       return false;
@@ -6294,6 +6315,7 @@ function BuildTrackWebWorkspace() {
 
   async function enqueueFieldWrites(table: FieldTable, writes: FieldWrite[], file?: File) {
     if (!profile?.organization_id || !writes.length) return false;
+    if (legacyPlanBatch('field_write', { table, writes }) && unsupportedPlanChange()) return false;
     setError('');
     try {
       await outbox.enqueue('field_write', {
@@ -6360,8 +6382,7 @@ function BuildTrackWebWorkspace() {
       }
       return;
     }
-    if (planStatusEnabled(profile?.organization_id) && (touchesPlanReserve(operation) ||
-        operation.kind === 'plan_annotation' || operation.kind === 'plan_progress')) {
+    if (holdLegacyPlanWrite(profile?.organization_id, operation)) {
       throw new Error('Vérifiez cette ancienne opération avant toute reprise sur le plan.');
     }
     const assertOwner = async () => {
@@ -7119,35 +7140,39 @@ function BuildTrackWebWorkspace() {
 
   // Secondary tables arrive independently. Keep the two expensive projections
   // stable until their own rows or pending edits change.
-  const projectedReserves = useMemo(() => projectPendingRowPatches(projectTerrainChanges(projectReserveComments(data.reserves, outbox.rows), outbox.rows, 'reserve_archive'), outbox.rows, 'reserve_pin'),
-    [data.reserves, outbox.rows]);
-  const projectedPhotos = useMemo(() => projectFieldRows(data.photos, 'photos', outbox.rows),
-    [data.photos, outbox.rows]);
+  // Retain quarantined drafts in the outbox without presenting a local pin
+  // move, visit removal or OPR change as a confirmed Cloudflare update.
+  const projectable = useMemo(() => outbox.rows.filter(row => !holdLegacyPlanWrite(profile?.organization_id, row)),
+    [profile?.organization_id, outbox.rows]);
+  const projectedReserves = useMemo(() => projectPendingRowPatches(projectTerrainChanges(projectReserveComments(data.reserves, projectable), projectable, 'reserve_archive'), projectable, 'reserve_pin'),
+    [data.reserves, projectable]);
+  const projectedPhotos = useMemo(() => projectFieldRows(data.photos, 'photos', projectable),
+    [data.photos, projectable]);
   const projectedSitePlans = useMemo(() => {
     // Keep confirmed drawings visible while a D1 command is unresolved,
     // even if this tab reopened after the pilot was switched off.
-    if (planStatusEnabled(profile?.organization_id) ||
+    if (webPlanWriteScope(profile?.organization_id) ||
         outbox.rows.some(row => row.planStatus && row.kind === 'plan_annotation')) return data.sitePlans;
     return projectPlanAnnotations(data.sitePlans, outbox.rows);
   }, [data.sitePlans, outbox.rows, profile?.organization_id]);
   const fieldData = useMemo(() => ({
-    chantiers: projectFieldRows(data.chantiers, 'chantiers', outbox.rows),
+    chantiers: projectFieldRows(data.chantiers, 'chantiers', projectable),
     messages: projectMessageReactions(projectFieldRows(data.messages, 'messages', outbox.rows) as MessageRecord[], outbox.rows, profile && authUser ? userLabel(profile, authUser) : ''),
     timeEntries: projectFieldRows(data.timeEntries, 'time_entries', outbox.rows),
-    companies: projectFieldRows(data.companies, 'companies', outbox.rows),
+    companies: projectFieldRows(data.companies, 'companies', projectable),
     journalEntries: projectFieldRows(data.journalEntries, 'journal_entries', outbox.rows),
     checklists: projectFieldRows(data.checklists, 'checklists', outbox.rows),
     tasks: projectTerrainChanges(projectFieldRows(data.tasks, 'tasks', outbox.rows), outbox.rows, 'task_comment'),
-    visites: projectTerrainChanges(projectFieldRows(data.visites, 'visites', outbox.rows), outbox.rows, 'visit_checklist_item'),
+    visites: projectTerrainChanges(projectFieldRows(data.visites, 'visites', projectable), projectable, 'visit_checklist_item'),
     incidents: projectFieldRows(data.incidents, 'incidents', outbox.rows),
     regulatoryDocs: projectFieldRows(data.regulatoryDocs, 'regulatory_docs', outbox.rows),
     documents: projectFieldRows(data.documents, 'documents', outbox.rows),
     photos: projectedPhotos,
-    oprs: projectFieldRows(data.oprs, 'oprs', outbox.rows),
+    oprs: projectFieldRows(data.oprs, 'oprs', projectable),
     reserves: projectedReserves,
     inventoryProducts: projectPendingRowPatches(data.inventoryProducts, outbox.rows, 'inventory_product_edit'),
     sitePlans: projectedSitePlans,
-  }), [data, outbox.rows, profile, authUser, projectedReserves, projectedPhotos, projectedSitePlans]);
+  }), [data, outbox.rows, profile, authUser, projectedReserves, projectedPhotos, projectedSitePlans, projectable]);
 
   const reserveScope = useMemo(() => {
     const byProject = (item: any) => selectedProjectId === 'all' || item.chantier_id === selectedProjectId || item.chantierId === selectedProjectId;
@@ -7972,11 +7997,11 @@ function BuildTrackWebWorkspace() {
                 progressContext={profile?.organization_id && outboxOwner ? {
                   owner: outboxOwner, userId: authUser?.id ?? '', organizationId: profile.organization_id,
                   companyId: profile.company_id, lots: data.lots,people:data.profiles.filter(p=>!p.membership_status||p.membership_status==='active').map(p=>({id:p.id,name:p.name||p.id,company_id:p.company_id})),
-                  permissions: { edit: canCreate(profile) && canEdit(profile), editOwn: resolveWebPermissions(profile).canEditOwn, delete: canDelete(profile), export: !planStatusEnabled(profile.organization_id) && canExport(profile) },
+                  permissions: { edit: canCreate(profile) && canEdit(profile), editOwn: resolveWebPermissions(profile).canEditOwn, delete: canDelete(profile), export: !webPlanWriteScope(profile.organization_id) && canExport(profile) },
                   pendingCount: outbox.rows.filter(row => row.kind === 'plan_progress' && row.payload.planId === selectedPlan?.id && row.payload.sourceRef === selectedPlan?.uri).length,
                   syncError: outbox.rows.some(row => row.kind === 'plan_progress' && row.payload.planId === selectedPlan?.id && row.payload.sourceRef === selectedPlan?.uri && row.error),
                   enqueue: async (operation: ProgressOperation) => {
-                    if (planStatusEnabled(profile.organization_id) || planStatusEnabled(selectedPlan?.organization_id)) {
+                    if (webPlanWriteScope(profile.organization_id) || webPlanWriteScope(selectedPlan?.organization_id)) {
                       if (!selectedPlan || operation.planId !== selectedPlan.id || operation.sourceRef !== selectedPlan.uri)
                         throw Error('Le plan a changé. Rechargez le suivi.');
                       const {organization_id,chantier_id} = planReserveScope({...selectedPlan,plan_id:selectedPlan.id});

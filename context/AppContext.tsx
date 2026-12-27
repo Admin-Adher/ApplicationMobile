@@ -1,5 +1,6 @@
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
-import { nativePlanWritesV3, planCommandPending } from '@/lib/nativePlanCommandsV3';
+import { planCommandPending } from '@/lib/nativePlanCommandsV3';
+import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, AppStateStatus, InteractionManager, Platform } from 'react-native';
@@ -200,6 +201,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const channelsH = useChannels();
   const messagesH = useMessages();
   const authH = useAuth();
+  const planSqlBlocked = useNativePlanWriteScopeV3(authH.user);
   const { isOnline, enqueueOperation, queueLoaded, queue } = useNetwork();
   const { preferences: notificationPreferences } = useNotificationPreferences();
   const startupFetchingCount = useIsFetching({
@@ -799,7 +801,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const statusUpdate = reservesH.updateReserveStatus(id, status, actualAuthor);
     // A queued command is not evidence that the status changed. The D1
     // projection can even retain a more recent status for an offline event.
-    if (nativePlanWritesV3(authH.user) || planCommandPending(queue, id)) return statusUpdate;
+    if (planSqlBlocked() || planCommandPending(queue, id)) return statusUpdate;
 
     const reserve = reservesH.reserves.find(r => r.id === id);
     if (!reserve) return statusUpdate;
@@ -836,7 +838,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       addNotificationMessageToStore(notifMsg);
     }
     return statusUpdate;
-  }, [reservesH.updateReserveStatus, reservesH.reserves, companiesH.companies, addNotificationMessageToStore, profilesH.profiles, chantiersH.chantiers, authH.user, queue]);
+  }, [reservesH.updateReserveStatus, reservesH.reserves, companiesH.companies, addNotificationMessageToStore, profilesH.profiles, chantiersH.chantiers, authH.user, queue, planSqlBlocked]);
 
   const addChantierWithChannel = useCallback((c: Chantier, plans: SitePlan[]) => {
     chantiersH.addChantier(c, plans, (buildingCh: Channel) => {

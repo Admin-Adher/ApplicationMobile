@@ -48,12 +48,19 @@ export function pendingSheet(row: QueueRow, plan: string, kind?: SheetIntent['ki
   const cmd = row.planCommand;
   return !!cmd && (cmd.kind === 'annotate' || cmd.kind === 'progress') && cmd.plan === plan && (!kind || kind === cmd.kind);
 }
-export function legacySheet(row: QueueRow, plan: string) {
+const sheetRpcs = new Set([
+  'apply_plan_progress', 'replace_site_plan_file_safely', 'create_site_plan_revision_with_reserve_migration',
+  'soft_delete_site_plan', 'create_web_plan_revision', 'remove_web_plan_file', 'replace_web_plan_file',
+  'apply_web_plan_annotations',
+]);
+const sheetTable = (table: unknown) => table === 'site_plans' || table === 'site_plan_progress';
+
+export function legacySheet(row: QueueRow, plan?: string) {
   if (row.planCommand) return false;
-  return (['site_plans', 'site_plan_progress'].includes(row.table ?? '') ||
-    ['apply_plan_progress', 'replace_site_plan_file_safely', 'create_site_plan_revision_with_reserve_migration']
-      .includes(row.rpc?.fn ?? '')) &&
-    [row.filter?.value, row.data?.id, row.rpc?.args?.p_plan_id, row.rpc?.args?.p_parent_plan_id].includes(plan);
+  const args = row.rpc?.args;
+  if (!sheetTable(row.table) && !sheetTable(args?.p_table) && !sheetRpcs.has(row.rpc?.fn ?? '')) return false;
+  return plan === undefined || [row.filter?.value, row.data?.id, args?.p_id, args?.p_plan_id, args?.p_parent_plan_id,
+      record(args?.p_new_plan) ? args.p_new_plan.id : undefined].includes(plan);
 }
 
 function normalized(drawings: PlanDrawing[]) {
