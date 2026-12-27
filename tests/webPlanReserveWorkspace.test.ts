@@ -69,7 +69,9 @@ describe('BuildTrack web plan and reserve workspaces', () => {
     expect(reader).toContain('data-web-pdf-primary-actions');
     expect(reader).toContain('aria-expanded={actionMenuOpen}');
     expect(reader).toContain("fullscreenButtonRef.current?.focus({ preventScroll: true })");
-    expect(reader).toMatch(/\{uri \? \(\s*<a[^>]*href=\{uri\}/);
+    expect(reader).toContain("const externalUri = allowExternalOpen ? uri : ''");
+    expect(reader.match(/\{externalUri \? \(\s*<a[^>]*href=\{externalUri\}/g)).toHaveLength(2);
+    expect(reader).not.toContain('href={uri}');
     expect(reader).not.toContain('href={selectedPlan.uri}');
     expect(interaction).toContain("export type PdfZoomMode = 'fit' | 'manual'");
     expect(css).toMatch(/\.plansLayout\[data-has-plan='true'\] \.planCanvas,[^{]+\{[^}]*height: 100%;[^}]*min-height: 0;/);
