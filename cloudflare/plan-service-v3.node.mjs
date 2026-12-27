@@ -19,7 +19,7 @@ test('only explicit signed commands are exposed, with a fixed server scope',asyn
   assert.throws(()=>init({pilot:{...pilot,enabled:false}}),/DISABLED/);
   const {commands}=init();
   assert.ok(Object.isFrozen(commands));
-  assert.deepEqual(Object.keys(commands).sort(),['changeReserveStatus','createReserve','deleteReserve','editReserve','revokeMembership']);
+  assert.deepEqual(Object.keys(commands).sort(),['annotatePlan','applyProgress','changeReserveStatus','createReserve','deleteReserve','editReserve','revokeMembership','updateMembership']);
   for(const send of Object.values(commands)) {
     await assert.rejects(send(request('GET'),cmd),/SCOPE/);
     await assert.rejects(send(request('POST',''),cmd),/SESSION/);
@@ -35,12 +35,23 @@ test('all commands use the original bearer and stop on failed auth before D1 or 
   const at='2026-01-03T00:00:00.000Z';
   const base={reserve:'r',operation:'op'};
   const data={
+    annotatePlan:{plan:'p',added:[{id:'one'}],removed:[]},
+    applyProgress:{plan:'p',operation:'11111111-2222-4333-8444-555555555555',sourceRef:'a',changes:[{id:'one'}]},
     editReserve:cmd,
     createReserve:{...base,plan:'p',fields:{title:'a',created_at:at,plan_x:1,plan_y:2}},
     changeReserveStatus:{...base,event:{id:'e',reserve_id:'r',to_status:'open',occurred_at:at}},
     deleteReserve:{...base,baseVersion:1,deletedAt:at},
     revokeMembership:{userId:'00000000-0000-4000-8000-000000000011',roleVersion:2},
+    updateMembership:{userId:'00000000-0000-4000-8000-000000000011',roleVersion:2,
+      role:'chef_equipe',companyId:null,permissionsOverride:{canMovePins:false}},
   };
   for(const [name,body] of Object.entries(data))await assert.rejects(commands[name](request(),body),/SESSION/);
-  assert.deepEqual(tokens,Array(5).fill('aa.bb.cc'));
+  assert.deepEqual(tokens,Array(8).fill('aa.bb.cc'));
+});
+test('membership updates reject attempts to supply a privilege or a different RPC before authorization',async()=>{
+  const {commands}=init();
+  const body={userId:'00000000-0000-4000-8000-000000000011',roleVersion:2,
+    role:'chef_equipe',companyId:null,permissionsOverride:{canMovePins:false}};
+  for(const field of [{is_platform_admin:true},{fn:'other'},{permissionsOverride:{admin:true}},{role:'super_admin'}])
+    await assert.rejects(commands.updateMembership(request(),{...body,...field}),/SCOPE|MEMBERSHIP/);
 });

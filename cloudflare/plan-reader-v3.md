@@ -104,6 +104,8 @@ Apply the migrations ending in `_plan_v3_authority.sql` and
 `_plan_v3_create.sql` in timestamp order on the same primary after the
 content fence. These install the separately disabled access guard, a
 single-use receipt for membership changes and a creation journal.
+Follow with `_plan_v3_sheet.sql` for current-plan annotations and progress.
+A sheet receipt cannot update a different plan or replace a file or link.
 No authenticated application role receives access to these tables.
 
 ## Server integration
@@ -116,7 +118,7 @@ server function `readPreparedV2` from `vercel-app/lib/plan-storage-v2.ts`.
 Pass the verified project Auth issuer, organization and site in `pilot`.
 A missing dependency, unconfigured scope or disabled pilot stops startup.
 
-The service exposes five named commands. Supply the original POST request
+The service exposes eight named commands. Supply the original POST request
 and a decoded, size-limited JSON object. The service binds scope from its
 own configuration. Never dispatch a caller-provided function name.
 
@@ -127,6 +129,14 @@ own configuration. Never dispatch a caller-provided function name.
 | changeReserveStatus | event, optional requestHash |
 | deleteReserve | baseVersion, deletedAt, optional requestHash |
 | revokeMembership | userId and roleVersion only, no reserve or operation |
+| updateMembership | userId, roleVersion, role, companyId and permissionsOverride |
+| annotatePlan | plan, added and removed only |
+| applyProgress | plan, operation (UUID), sourceRef and changes |
+
+The last four commands take no reserve ID. A changed membership must
+match the fresh role, version and permissions on every read. A loss of
+reader privileges requires removal from the publication roster. Progress
+and annotations use their existing RPCs with the actor's current rights.
 
 The token is checked against Auth. The primary checks the same live
 session and evaluates effective permissions and visibility under the

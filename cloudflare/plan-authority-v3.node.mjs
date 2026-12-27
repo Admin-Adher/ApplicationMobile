@@ -34,11 +34,11 @@ function setup(t) {
     },
   };
   const read=id=>readProjection(db,{...scope,actor:id,plan:'p',compare:false});
-  let revoked=false;
+  let revoked=false,profile;
   const pool={
     async query(q){assert.match(q,/plan_v3_authority_locked/);return {rows:[{locked:true}]};},
     async connect(){
-      let role=false,claims=false,admitted=false,changed=false;
+      let role=false,claims=false,admitted=false,changed=false,update;
       return {
         async query(q,args) {
           events.push(q);
@@ -72,10 +72,25 @@ function setup(t) {
           }
           if(q.startsWith('select t.role_version')) {
             assert.ok(claims && role);
-            assert.deepEqual(args,[org,userId,actor]);
+            assert.deepEqual(args,[org,userId,actor,scope.site,hooks.companyId??null]);
+            assert.match(q,/c.organization_id=\$1 and c.id=\$5/);
+            assert.match(q,/s.organization_id=\$1 and s.id=\$4/);
+            hooks.targets=(hooks.targets??0)+1;
+            assert.match(q,/not public.auth_is_platform_admin\(\) and public.auth_user_role\(\)='admin'/);
             assert.match(q,/public.auth_is_platform_admin\(\) and not exists/);
-            return {rows:hooks.hidden?[]:[{role_version:String(revoked?7:admitted&&hooks.concurrent?8:6),
+            return {rows:hooks.hidden?[]:[{...profile,role_version:String(revoked?7:admitted&&hooks.concurrent?8:profile?.role_version??6),
               status:revoked?'revoked':'active'}]};
+          }
+          if(q.includes('admin_update_membership')) {
+            assert.ok(claims && role && admitted);
+            assert.equal(await read(actor),null);
+            assert.ok(q.includes('to_jsonb(public.admin_update_membership($1::uuid,$2::text,$3::text,$4::jsonb))'));
+            assert.equal(args[0],userId);
+            assert.equal(args[4],actor);
+            if(hooks.refused) throw Object.assign(Error('forbidden'),{code:'42501'});
+            update={organization_id:org,user_id:userId,role:args[1],company_id:args[2],
+              permissions_override:JSON.parse(args[3]),status:'active',role_version:7,...hooks.receipt};
+            return {rows:[{member:update}]};
           }
           if(q.includes('admin_revoke_membership')) {
             assert.ok(q.includes('to_jsonb(public.admin_revoke_membership($1::uuid)) as member'));
@@ -89,7 +104,8 @@ function setup(t) {
           }
           if(q==='COMMIT') {
             if(changed)revoked=true;
-            if(changed && hooks.unknown) throw Error('LOST');
+            if(update)profile=update;
+            if((changed||update) && hooks.unknown) throw Error('LOST');
             return {command:'COMMIT'};
           }
         },
@@ -106,11 +122,14 @@ function setup(t) {
   const loader={
     async describeSite(){return {siteName:'Test',ai:false,expectedPlans:1,expectedPins:0,validUntil:Date.now()+60000};},
     async exportSite(){return {catalog:[{meta,selection,candidate,prepared,pins:[]}],
-      actors:revoked&&!hooks.stale?[actor]:[actor,userId]};},
+      actors:(revoked || (profile && !['admin','conducteur','chef_equipe'].includes(profile.role))) &&
+        !hooks.stale?[actor]:[actor,userId]};},
     async authenticate(_,id){
       return {actor:id,validUntil:Date.now()+60000,readV2:async (_,compare)=>({
         visible:{org,actor:id,site:compare ? {id:scope.site} : {id:scope.site,name:'Test'},plan:selection,plans:[meta],pins:[]},
-        service:{authority:{user_id:id,organization_id:org,membership_status:'active',role:'admin',permissions_override:{}},
+        service:{authority:{user_id:id,organization_id:org,membership_status:'active',role:'admin',permissions_override:{},
+          ...(id===userId && profile ? {role:profile.role,company_id:profile.company_id,
+            role_version:profile.role_version,permissions_override:profile.permissions_override,...hooks.staleFields} : {})},
           control:{enabled:true},project:scope.site,plan:'p',uri:selection.uri,uploaded_at:'t',revision_number:null,
           enabled:false,candidates:[candidate],prepared,
           review:{asset:'a',page:1,memory:{version:0,revisions:[]},examples:[],references:[]}},
@@ -230,4 +249,101 @@ test('the existing RPC can refuse a change; stale grants never reactivate after 
   assert.equal(changed.refresh,'pending');
   assert.equal(await x.read(userId),null);
   assert.equal(await x.read(actor),null);
+});
+
+const change={...request,role:'chef_equipe',companyId:null,permissionsOverride:{canMovePins:false,canEdit:true}};
+
+test('a membership change is verified twice, the exact policy is republished and retries are idempotent',async t=>{
+  const x=setup(t);
+  await x.writer.publishSite(org,scope.site);
+  x.hooks.companyId='co1';
+  const data={...change,companyId:'co1'};
+  const body=structuredClone(data);
+  const pending=x.writer.updateMembership(session(),body);
+  body.permissionsOverride.canMovePins=true;
+  const result=await pending;
+  assert.equal(x.hooks.targets,2);
+  assert.deepEqual(result.result,{status:'updated',roleVersion:7});
+  assert.equal(result.refresh,'published');
+  const {authority}=(await x.read(userId)).service;
+  assert.equal(authority.role,data.role);
+  assert.deepEqual(authority.permissions_override,data.permissionsOverride);
+  const replay=await x.writer.updateMembership(session(),data);
+  assert.deepEqual(replay,{result:{status:'already_updated'},refresh:'unchanged'});
+  const conflict=await x.writer.updateMembership(session(),{...data,permissionsOverride:{}});
+  assert.equal(conflict.result.status,'version_conflict');
+  assert.equal(x.events.filter(q=>q.includes('admin_update_membership')).length,1);
+});
+
+test('reject invalid tenant roles, permissions, company, session scope and concurrent version changes',async t=>{
+  const x=setup(t);
+  await x.writer.publishSite(org,scope.site);
+  for(const field of [{role:'super_admin'},{role:'manager'},{companyId:undefined},{companyId:''},
+    {roleVersion:-1},{roleVersion:1.5},{site:'other'},{userId:actor},{org:actor},{is_primary:true},
+    ...[null,undefined,[],Object.create({canMovePins:true}),{canEdit:1},{canMovePins:'true'},
+      {canManageUsers:true},{is_platform_admin:true}].map(permissionsOverride=>({permissionsOverride}))]) {
+    await assert.rejects(x.writer.updateMembership(session(),{...change,...field}),/MEMBERSHIP|SCOPE|FORBIDDEN/);
+  }
+  assert.equal(x.hooks.targets,undefined);
+  x.hooks.hidden=true;
+  await assert.rejects(x.writer.updateMembership(session(),change),/FORBIDDEN/);
+  x.hooks.hidden=false;
+  x.hooks.concurrent=true;
+  const pending=await x.writer.updateMembership(session(),change);
+  assert.equal(pending.result.status,'version_conflict');
+  assert.equal(x.hooks.targets,3);
+  assert.ok(!x.events.some(q=>q.includes('admin_update_membership')));
+});
+
+test('the admin RPC may refuse updates and a lost commit never restores old grants',async t=>{
+  const x=setup(t);
+  await x.writer.publishSite(org,scope.site);
+  x.hooks.refused=true;
+  const rejected=await x.writer.updateMembership(session(),change);
+  assert.equal(rejected.result.status,'forbidden');
+  assert.equal((await x.read(userId)).service.authority.role,'admin');
+  x.hooks.refused=false;
+  x.hooks.unknown=true;
+  await assert.rejects(x.writer.updateMembership(session(),change),/LOST/);
+  assert.equal(await x.read(userId),null);
+  assert.equal(await x.read(actor),null);
+});
+
+test('every field of the membership RPC receipt must match or the transaction rolls back',async t=>{
+  for(const invalid of [{user_id:actor},{organization_id:actor},{status:'revoked'},{role:'admin'},
+    {company_id:'co2'},{permissions_override:{}},{role_version:8}]) {
+    const x=setup(t);
+    await x.writer.publishSite(org,scope.site);
+    x.hooks.receipt=invalid;
+    await assert.rejects(x.writer.updateMembership(session(),change),/UPDATE_SCOPE/);
+    assert.deepEqual(x.events.slice(-2),['ROLLBACK','discard']);
+    assert.equal(await x.read(userId),null);
+    assert.equal(await x.read(actor),null);
+  }
+});
+
+test('a stale role, company, permissions or version in the next export leaves access blocked',async t=>{
+  for(const fields of [{role:'admin'},{company_id:'co2'},{permissions_override:{}},{role_version:6}]) {
+    const x=setup(t);
+    await x.writer.publishSite(org,scope.site);
+    x.hooks.staleFields=fields;
+    const updated=await x.writer.updateMembership(session(),change);
+    assert.equal(updated.result.status,'updated');
+    assert.equal(updated.refresh,'pending');
+    assert.equal(await x.read(userId),null);
+    assert.equal(await x.read(actor),null);
+  }
+});
+
+test('a downgrade to roles without the full reader removes the grant, including on stale export',async t=>{
+  for(const role of ['magasinier','observateur','sous_traitant']) for(const stale of [false,true]) {
+    const x=setup(t);
+    await x.writer.publishSite(org,scope.site);
+    x.hooks.stale=stale;
+    const result=await x.writer.updateMembership(session(),{...change,role});
+    assert.equal(result.result.status,'updated');
+    assert.equal(result.refresh,stale?'pending':'published');
+    assert.equal(await x.read(userId),null);
+    assert.equal(!!(await x.read(actor)),!stale);
+  }
 });

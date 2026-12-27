@@ -2,10 +2,11 @@
 // and trigger behavior below run through SQLite using the checked-in schemas.
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-export function memoryD1() {
+export function memoryD1(beforeCoordinator) {
   const sqlite=new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys=ON');
   for(const name of ['projection','coordinator']) {
+    if(name==='coordinator') beforeCoordinator?.(sqlite);
     sqlite.exec(readFileSync(new URL('../../cloudflare/plan-'+name+'-v3.sql',import.meta.url),'utf8'));
   }
   const db={

@@ -1,6 +1,7 @@
 // Server-only composition. There is deliberately no dynamic RPC handler or
 // public path to publish, transfer ownership, or choose the pilot scope.
 import {createAuthorizedPlanWriter} from './plan-authority-v3.mjs';
+import {createSheetWriter} from './plan-sheet-v3.mjs';
 import {createPlanLoader} from './plan-loader-v3.mjs';
 
 export function createPlanService({db,pool,auth,pilot,verifyExternalFence,
@@ -20,6 +21,7 @@ export function createPlanService({db,pool,auth,pilot,verifyExternalFence,
     },
   });
   const writer=createAuthorizedPlanWriter({...settings,loader,verifyExternalFence});
+  const sheets=createSheetWriter({...settings,loader,verifyExternalFence},writer.publishSite);
   const {org,site}=scope;
   // Each caller supplies a request with an authorization header and its
   // typed command payload. Never merge caller configuration into settings.
@@ -34,11 +36,14 @@ export function createPlanService({db,pool,auth,pilot,verifyExternalFence,
   }
   return Object.freeze({
     commands:Object.freeze({
+      applyProgress:command(sheets.applyProgress),
+      annotatePlan:command(sheets.annotatePlan),
       createReserve:command(writer.createReserve),
       editReserve:command(writer.editReserve),
       changeReserveStatus:command(writer.changeReserveStatus),
       deleteReserve:command(writer.deleteReserve),
       revokeMembership:command(writer.revokeMembership),
+      updateMembership:command(writer.updateMembership),
     }),
     rebuild:()=>writer.publishSite(org,site),
   });

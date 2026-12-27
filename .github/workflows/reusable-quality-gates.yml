@@ -262,3 +262,6 @@ jobs:
           trap 'rm -rf "$driver"' EXIT
           npm install --prefix "$driver" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund pg@8.16.3
           NODE_PATH="$driver/node_modules" node scripts/plan-v3-postgres/smoke.mjs
+
+      - name: Verify the exact plan scope of annotation and progress writes
+        run: psql -X -v ON_ERROR_STOP=1 -d bt_v3_test -f supabase/tests/plan_v3_sheet.sql

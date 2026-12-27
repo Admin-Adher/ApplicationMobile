@@ -3,6 +3,7 @@
 // live server-side interlock covering every independent media writer.
 import { randomBytes } from 'node:crypto';
 import { Buffer } from 'node:buffer';
+import { isDeepStrictEqual as same } from 'node:util';
 import { createPlanPostgresSource,createPlanPostgresWriter } from './plan-postgres-v3.mjs';
 import { createPlanCoordinator } from './plan-coordinator-v3.mjs';
 
@@ -76,23 +77,50 @@ const accessSql=`select me.name as actor_name
         and r.chantier_id=c.id and r.id=$7 and r.plan_id=p.id
     ) end)`;
 
-// admin_revoke_membership takes only the target user. A platform admin
+const tenantRoles=['admin','conducteur','chef_equipe','magasinier','observateur','sous_traitant'];
+const readerRoles=['admin','conducteur','chef_equipe'];
+const permissionKeys=new Set([
+  'canCreate','canEdit','canEditOwn','canDelete','canExport','canManageTeams','canViewTeams',
+  'canUpdateAttendance','canMovePins','canEditChantier','canViewInventory','canRecordInventory',
+  'canManageInventoryProducts','canAdjustInventory','canExportInventory',
+]);
+
+// As in AuthContext, this is a full replacement. Missing companyId or
+// permissionsOverride must never silently clear the user's current settings.
+function membershipChange(input) {
+  const {role,companyId,permissionsOverride:p}=input??{};
+  check(tenantRoles.includes(role) && (companyId===null || id(companyId)) &&
+    p && Object.getPrototypeOf(p)===Object.prototype,'MEMBERSHIP');
+  const entries=Object.entries(p);
+  check(entries.every(([key,value])=>permissionKeys.has(key) && typeof value==='boolean'),'MEMBERSHIP');
+  return Object.freeze({role,companyId,permissionsOverride:Object.freeze(Object.fromEntries(entries))});
+}
+function matchesPolicy(member,change) {
+  return member?.role===change.role && member.company_id===change.companyId &&
+    same(member.permissions_override,change.permissionsOverride);
+}
+
+// Both membership RPCs select the tenant internally. A platform admin
 // would otherwise select that user's primary membership in another tenant.
 // Reject ambiguous cross-tenant cases before invocation and verify the actual
 // RPC return in the same transaction before allowing it to commit.
-const targetSql=`select t.role_version,t.status
+const targetSql=`select t.role_version,t.status,t.role,t.company_id,t.permissions_override
   from public.organization_memberships t
   where auth.uid()=$3 and t.organization_id=$1 and t.user_id=$2 and t.user_id<>auth.uid()
     and public.auth_user_org()=$1
-    and (public.auth_user_role()='admin' or (public.auth_is_platform_admin() and not exists (
+    and exists (select 1 from public.chantiers s where s.organization_id=$1 and s.id=$4 and s.deleted_at is null)
+    and ($5::text is null or exists (select 1 from public.companies c where c.organization_id=$1 and c.id=$5))
+    and ((not public.auth_is_platform_admin() and public.auth_user_role()='admin')
+      or (public.auth_is_platform_admin() and not exists (
       select 1 from public.organization_memberships other where other.user_id=t.user_id
       and other.organization_id<>t.organization_id and other.status='active'
     )))`;
-function targetStatus(rows,version) {
+function targetStatus(rows,version,change) {
   check(rows.length===1);
   const current=Number(rows[0].role_version);
-  check(Number.isSafeInteger(current) && current>=0,'MEMBERSHIP');
-  if(rows[0].status==='revoked' && current===version+1) return 'already_revoked';
+  check(/^[0-9]+$/.test(String(rows[0].role_version)) && Number.isSafeInteger(current) && current>=0,'MEMBERSHIP');
+  if(!change && rows[0].status==='revoked' && current===version+1) return 'already_revoked';
+  if(change && rows[0].status==='active' && current===version+1 && matchesPolicy(rows[0],change)) return 'already_updated';
   return rows[0].status==='active' && current===version ? 'ready' : 'version_conflict';
 }
 
@@ -157,14 +185,17 @@ export function createAuthorizedPlanWriter({db,pool,auth,pilot,verifyExternalFen
     check(scoped({org:organization,site:project}),'SCOPE');
     return writer.publishSite(org,site);
   }
-  async function revokeMembership(session,input) {
+  async function membership(session,input,change) {
     const {userId,roleVersion}=input??{};
+    const keys=['userId','roleVersion','org','site'];
+    if(change) keys.push('role','companyId','permissionsOverride');
     check(uuid(userId) && Number.isSafeInteger(roleVersion) && roleVersion>=0 &&
-      roleVersion<Number.MAX_SAFE_INTEGER && Object.keys(input).every(k=>['userId','roleVersion','org','site'].includes(k)),'SCOPE');
+      roleVersion<Number.MAX_SAFE_INTEGER && Object.keys(input).every(k=>keys.includes(k)),'SCOPE');
     const identity=await validate(session,input);
     const {actor}=identity;
     check(userId!==actor);
-    const target=async conn=>targetStatus((await conn.query(targetSql,[org,userId,actor])).rows,roleVersion);
+    const target=async conn=>targetStatus((await conn.query(targetSql,
+      [org,userId,actor,site,change?.companyId??null])).rows,roleVersion,change);
     const preflight=await transaction(pool,async conn=>{
       await verified(conn,scope,identity);
       await authenticated(conn,identity);
@@ -181,8 +212,17 @@ export function createAuthorizedPlanWriter({db,pool,auth,pilot,verifyExternalFen
         const state=await target(conn);
         if(state!=='ready') return {status:state};
         check(live(identity.expires),'SESSION');
-        await conn.query('SAVEPOINT before_revoke');
+        await conn.query('SAVEPOINT before_membership');
         try {
+          if(change) {
+            const {rows}=await conn.query(
+              'select to_jsonb(public.admin_update_membership($1::uuid,$2::text,$3::text,$4::jsonb)) as member where auth.uid()=$5::uuid',
+              [userId,change.role,change.companyId,JSON.stringify(change.permissionsOverride),actor]);
+            const member=rows[0]?.member;
+            check(rows.length===1 && member?.organization_id===org && member.user_id===userId &&
+              member.status==='active' && member.role_version===roleVersion+1 && matchesPolicy(member,change),'UPDATE_SCOPE');
+            return {status:'updated',roleVersion:member.role_version};
+          }
           const {rows}=await conn.query(
             'select to_jsonb(public.admin_revoke_membership($1::uuid)) as member where auth.uid()=$2::uuid',[userId,actor]);
           const member=rows[0]?.member;
@@ -190,22 +230,36 @@ export function createAuthorizedPlanWriter({db,pool,auth,pilot,verifyExternalFen
             member.status==='revoked' && member.is_primary===false && member.role_version===roleVersion+1,'REVOKE_SCOPE');
           return {status:'revoked',roleVersion:member.role_version};
         } catch(error) {
-          if(!['42501','P0002'].includes(error?.code)) throw error;
-          await conn.query('ROLLBACK TO SAVEPOINT before_revoke');
-          return {status:error.code==='42501'?'forbidden':'not_found'};
+          if(!['42501','P0002','22023','23503'].includes(error?.code)) throw error;
+          await conn.query('ROLLBACK TO SAVEPOINT before_membership');
+          return {status:error.code==='42501'?'forbidden':error.code==='P0002'?'not_found':'invalid_payload'};
         }
       });
       return {committed:true,nonce:claim.nonce,value};
     });
-    // The full publisher rechecks every principal. Keep D1 closed if an
-    // obsolete loader attempts to include the removed member in this export.
+    // Never publish the old authority after a downgrade, even if a stale
+    // loader supplies matching but out-of-date data for every single sheet.
+    const changed=['updated','already_updated'].includes(result.status);
+    const exclude=['revoked','already_revoked'].includes(result.status) ||
+      (changed && !readerRoles.includes(change.role));
     try {
       const strictLoader={
         describeSite:claim=>loader.describeSite(claim),
-        authenticate:(lease,id)=>loader.authenticate(lease,id),
+        async authenticate(lease,id) {
+          const reader=await loader.authenticate(lease,id);
+          if(!changed || id!==userId) return reader;
+          check(!exclude && reader.actor===userId,'STALE_GRANT');
+          return {actor:reader.actor,validUntil:reader.validUntil,async readV2(plan,compare) {
+            const copy=structuredClone(await reader.readV2(plan,compare));
+            const a=copy?.service?.authority;
+            check(a?.user_id===userId && a.organization_id===org && a.membership_status==='active' &&
+              a.role_version===roleVersion+1 && matchesPolicy(a,change),'STALE_GRANT');
+            return copy;
+          }};
+        },
         async exportSite(lease) {
           const data=await loader.exportSite(lease);
-          if(['revoked','already_revoked'].includes(result.status)) {
+          if(exclude) {
             check(Array.isArray(data?.actors) && !data.actors.includes(userId),'STALE_GRANT');
             return {...data,actors:[...data.actors]};
           }
@@ -217,5 +271,10 @@ export function createAuthorizedPlanWriter({db,pool,auth,pilot,verifyExternalFen
       return {result,refresh:'published',generation:gen};
     } catch { return {result,refresh:'pending'}; }
   }
-  return Object.freeze({...writer,publishSite,revokeMembership});
+  return Object.freeze({...writer,publishSite,
+    revokeMembership:(session,input)=>membership(session,input,null),
+    updateMembership:async(session,input)=>membership(session,input,membershipChange(input)),
+  });
 }
+
+export {buildAuthority,transaction,verified,authenticated};
