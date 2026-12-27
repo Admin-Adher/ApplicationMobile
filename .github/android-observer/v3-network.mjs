@@ -20,6 +20,11 @@ function emit(mode, started, ended, response) {
       data[2] = millis(response,'x-bt-qa-start-ms');
       data[3] = millis(response,'x-bt-qa-end-ms');
       data[4] = mode === 'sync' ? 0 : Number(timing[2]);
+      // Keep timings on the *same* binary read. Do not have a later
+      // request, a clock skew or log rotation change attribution.
+      if (mode !== 'sync' && data[2] && data[3]) {
+        data.push(Number(timing[1]), Number(timing[3]));
+      }
     }
   }
   console.info('BT_V3_' + mode + '_' + data.join('_'));

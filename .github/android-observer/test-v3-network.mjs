@@ -23,7 +23,7 @@ async function capture(fn) {
   const lines = [];
   console.info = msg => { lines.push(msg); };
   try { await fn(); } finally { console.info = prior; }
-  for(const l of lines) assert.match(l,/^BT_V3_(?:(?:sync|compare|open)_\d+_\d+_\d+_\d+_-?\d+|invalid|start_(?:open|compare))$/);
+  for(const l of lines) assert.match(l,/^BT_V3_(?:(?:sync|compare|open)_\d+_\d+_\d+_\d+_-?\d+(?:_\d+_\d+)?|invalid|start_(?:open|compare))$/);
   return lines;
 }
 test('records only the exact binary response and two valid delegated timings',async()=>{
@@ -35,7 +35,7 @@ test('records only the exact binary response and two valid delegated timings',as
     });
     assert.equal(lines.length,2);
     assert.equal(lines[0],'BT_V3_start_'+(b?'compare':'open'));
-    assert.match(lines[1],/_1870000000000_1870000000133_87$/);
+    assert.match(lines[1],/_1870000000000_1870000000133_87_1_6$/);
   }
 });
 test('refuses SQL, malformed, missing relay, error, non-binary, and aborted responses',async()=>{
@@ -68,4 +68,17 @@ test('records successful JSON sync, preserving the original resolved and rejecte
   assert.match(lines[0],/^BT_V3_sync_\d+_\d+_1870000000000_1870000000133_0$/);
   assert.match(lines[1],/_0_0_-1$/);
   assert.match(lines[2],/_0_0_-1$/);
+});
+
+test('never copies free-form header fields and never labels ordinary sync with plan stages',async()=>{
+  const header='auth;dur=3, cfprojection;dur=22, sign;dur=108';
+  const lines=await capture(async()=>{
+    for (const extra of ['',';description=private',', x=private']) {
+      await observeFile(path,init(),async()=>reply({'Server-Timing':header+extra}));
+    }
+    await observeList(true,async()=>reply({'Content-Type':'application/json'}));
+  });
+  assert.match(lines[1],/_22_3_108$/);
+  for(const n of [3,5]) assert.match(lines[n],/_0_0_-1$/);
+  assert.match(lines[6],/_1870000000133_0$/);
 });

@@ -2,7 +2,7 @@
 import math
 import re
 
-SPAN = re.compile(rb'BT_V3_(open|compare|sync)_(\d{1,15})_(\d{1,15})_(\d{1,13})_(\d{1,13})_(-?\d{1,7})')
+SPAN = re.compile(rb'BT_V3_(open|compare|sync)_(\d{1,15})_(\d{1,15})_(\d{1,13})_(\d{1,13})_(-?\d{1,7})(?:_(\d{1,7})_(\d{1,7}))?')
 CLOCK = re.compile(rb'BT_TEST_CLOCK_(draw|decoded|elements|second|panel|summary)_(\d{13})')
 ACTIONS = ('open', 'compare')
 
@@ -21,6 +21,7 @@ def valid(span):
 
 def inspect(raw):
     spans = {}
+    phases = {}
     sync = []
     order = []
     invalid = False
@@ -41,7 +42,15 @@ def inspect(raw):
             invalid = True
             continue
         mode = match[1].decode()
-        span = tuple(map(int, match.groups()[1:]))
+        span = tuple(map(int, match.groups()[1:6]))
+        if match[7] is not None:
+            auth, sign = int(match[7]), int(match[8])
+            # All three server durations are sequential. No absolute
+            # timestamps are compared across the device, server and relay.
+            if mode not in ACTIONS or auth + sign + span[4] > span[3] - span[2] + 5:
+                invalid = True
+                continue
+            phases[mode] = (auth, sign)
         if mode == 'sync':
             if valid(span) and span[4] == 0:
                 sync.append(span)
@@ -82,6 +91,9 @@ def inspect(raw):
             'sync_reads':len(matched),
             'overlap_ms':max((min(a,b) for a,b in matched),default=0),
         }
+        if source and not invalid and name in phases:
+            proof[name].update(auth_ms=phases[name][0], sign_ms=phases[name][1],
+                               relay_ms=span[3]-span[2], fetch_ms=span[1]-span[0])
     return proof
 
 

@@ -23,6 +23,21 @@ ROW = dict(direct=True,returned=True,ui_complete=True,ui_valid=True,timings_with
            open_total_ms=4999.9,compare_ms=2000)
 
 class Evidence(unittest.TestCase):
+    def test_same_response_stages_and_legacy_absence(self):
+        old = proof.inspect(EXAMPLE)
+        self.assertNotIn('auth_ms',old['open'])
+        extended = EXAMPLE.replace(b'350_104',b'350_104_15_81').replace(b'930_69',b'930_69_120_80')
+        info = proof.inspect(extended)
+        self.assertTrue(proof.certify(ROW,info))
+        for mode,values in [('open',(15,104,81,200,280)),('compare',(120,69,80,350,420))]:
+            self.assertEqual(tuple(info[mode][k] for k in ('auth_ms','cf_ms','sign_ms','relay_ms','fetch_ms')),values)
+            self.assertEqual(info[mode]['overlap_ms'],old[mode]['overlap_ms'])
+    def test_untrusted_or_impossible_stages_are_never_valid(self):
+        for suffix in [b'_42',b'_100_100',b'_0_private',b'_1_2_3',b'_-1_0',b'_1_12345678']:
+            info=proof.inspect(EXAMPLE.replace(b'350_104',b'350_104'+suffix))
+            self.assertFalse(proof.certify(ROW,info))
+            self.assertNotIn('auth_ms',info['open'])
+        self.assertFalse(proof.certify(ROW,proof.inspect(EXAMPLE.replace(b'500_0',b'500_0_1_1'))))
     def test_device_and_relay_overlap_even_if_sync_returns_last(self):
         info = proof.inspect(EXAMPLE)
         self.assertTrue(proof.certify(ROW,info))
