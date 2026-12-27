@@ -1,0 +1,51 @@
+name: Report pagination fixtures
+on:
+  push:
+    branches: [ci/plan-webkit-checks]
+    paths: [".github/workflows/print-plan-fixtures.yml"]
+permissions: {}
+concurrency:
+  group: print-plan-fixtures
+  cancel-in-progress: false
+jobs:
+  chrome:
+    if: github.repository == 'Admin-Adher/ApplicationMobile' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    steps:
+      - name: Fetch pinned report templates and synthetic illustrations
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_CONFIG_GLOBAL: /dev/null
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git init -q
+          git remote add origin https://github.com/Admin-Adher/ApplicationMobile.git
+          git config remote.origin.promisor true
+          git config remote.origin.partialclonefilter blob:none
+          git fetch -q --no-tags --depth=1 --filter=blob:none origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD -- printing/{print.py,fixtures.mjs} ios10/rasters.json
+          git fetch -q --no-tags --depth=1 --filter=blob:none origin 01e4679056b39316138de5d2d9590a709f40528a
+          git checkout -q FETCH_HEAD -- lib/{reserveCsv,reportLabels,reportReserveScope,planPinColor,pdfCompanyColors,pdfPagination}.ts vercel-app/lib/{reportBuilder,reserveLabels,plan-numbers,reserveDescription,visit-signature}.ts
+      - name: Print synthetic evidence with the application template
+        shell: bash
+        run: |
+          set -euo pipefail
+          engine=""
+          for exe in "$RUNNER_TOOL_CACHE"/node/{24,22}.*/{arm64,x64}/bin/node "$(command -v node || true)"; do
+            if [[ -x "$exe" ]] && "$exe" -e 'if(typeof require("node:module").stripTypeScriptTypes !== "function") process.exit(1)'; then
+              engine="$exe"
+              break
+            fi
+          done
+          [[ -n "$engine" ]] || { echo "No compatible preinstalled Node runtime"; exit 1; }
+          export PATH="$(dirname "$engine"):$PATH"
+          node --version
+          chromedriver --version
+          google-chrome --version
+          umask 077
+          python3 -I printing/print.py
+
