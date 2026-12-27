@@ -7,12 +7,14 @@ import UIKit
 import AppKit
 #endif
 
-// Only an in-memory HTML page is loaded. It contains two synthetic drawings,
-// no external script, no network transport and no persistent website store.
+// The default fixture runs in memory. An explicit local run allows one
+// fixed loopback document per platform with a non-persistent data store.
 @MainActor
 final class Probe: NSObject, WKNavigationDelegate {
     let view: WKWebView
     private var done = false
+    private var local: URL?
+    private var started = false
     override init() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -21,6 +23,23 @@ final class Probe: NSObject, WKNavigationDelegate {
         view.navigationDelegate = self
     }
     func start(_ file: URL) {
+        let env = ProcessInfo.processInfo.environment
+        if env["BT_PROBE"] == "1" {
+            #if os(iOS)
+            let platform = "ios/"
+            #else
+            let platform = "mac/"
+            #endif
+            guard let raw = env["BT_BASE"],
+                  raw.range(of: #"\Ahttp://127\.0\.0\.1:[1-9][0-9]{0,4}/[A-Za-z0-9_-]{1,128}/\z"#, options: .regularExpression) != nil,
+                  let url = URL(string: raw + platform), let port = url.port,
+                  (1024...65535).contains(port), url.absoluteString == raw + platform
+            else { finish(false); return }
+            local = url
+            view.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30))
+            DispatchQueue.main.asyncAfter(deadline: .now()+900) { self.finish(false) }
+            return
+        }
         guard let html = try? String(contentsOf: file, encoding: .utf8) else { finish(false); return }
         view.loadHTMLString(html, baseURL: nil)
         DispatchQueue.main.asyncAfter(deadline: .now()+45) { self.finish(false) }
@@ -28,8 +47,27 @@ final class Probe: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let address = action.request.url?.absoluteString ?? "about:blank"
-        if address.isEmpty || address == "about:blank" { decisionHandler(.allow) }
+        if let local = local {
+            guard !started, action.targetFrame?.isMainFrame == true,
+                  action.request.httpMethod == "GET", address == local.absoluteString
+            else { decisionHandler(.cancel); finish(false); return }
+            started = true
+            decisionHandler(.allow)
+        } else if address.isEmpty || address == "about:blank" { decisionHandler(.allow) }
         else { decisionHandler(.cancel); finish(false) }
+    }
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if let local = local {
+            guard response.isForMainFrame, let http = response.response as? HTTPURLResponse,
+                  http.url == local, http.statusCode == 200, http.mimeType == "text/html"
+            else { decisionHandler(.cancel); finish(false); return }
+        }
+        decisionHandler(.allow)
+    }
+    func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        webView.stopLoading()
+        finish(false)
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { poll() }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(false) }
@@ -88,10 +126,16 @@ enum Entry {
         _ = UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(ProbeDelegate.self))
         #else
         let app = NSApplication.shared
-        app.setActivationPolicy(.prohibited)
+        let visible = ProcessInfo.processInfo.environment["BT_PROBE"] == "1"
+        app.setActivationPolicy(visible ? .accessory : .prohibited)
         let probe = Probe()
         let host = NSWindow(contentRect: probe.view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         host.contentView = probe.view
+        if visible {
+            host.center()
+            host.orderFrontRegardless()
+            app.activate(ignoringOtherApps: true)
+        }
         DispatchQueue.main.async { probe.start(URL(fileURLWithPath: CommandLine.arguments[1])) }
         withExtendedLifetime((host, probe)) { app.run() }
         exit(1)

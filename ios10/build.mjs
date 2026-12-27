@@ -9,7 +9,10 @@ import {Script} from 'node:vm';
 import assert from 'node:assert/strict';
 const here=dirname(fileURLToPath(import.meta.url));
 const root=resolve(process.argv[2]||join(here,'..'));
-const output=resolve(process.argv[3]||join(here,'.tmp','out'));
+const probe=process.env.BT_PROBE==='1';
+if(probe)assert.ok(process.env.BT_OUTPUT&&fs.lstatSync(process.env.BT_OUTPUT).isDirectory());
+const output=resolve(probe?process.env.BT_OUTPUT:process.argv[3]||join(here,'.tmp','out'));
+if(probe)fs.mkdirSync(join(output,'fixtures'),{mode:0o700});
 const file=name=>fs.readFileSync(join(here,name),'utf8');
 const sources=new Map();
 for(const [name,digest] of Object.entries(JSON.parse(file('sources.json')))){
@@ -33,10 +36,20 @@ for(const [i,pixels] of JSON.parse(file('rasters.json')).entries()){
   const data={assetId,url:'https://synthetic.invalid/unused/'+id,planPins:[{id:'pin-'+id}],
     prepared:{version:1,page:1,planId:id,assetId,part},
     reviews:{owner:'fixture',planId:id,projectId:'test',page:1,lang:'fr',assetId,memory:{version:1,revisions:[]}}};
-  if(!i)data.catalog={project:'Test',enabled:true,canCreate:false,canExport:false,
+  const catalog={project:'Test',enabled:true,canCreate:false,canExport:false,
     plans:['A','B'].map(id=>({id,label:id})),visits:[],companies:[],documents:[],reserves:[]};
-  const frame=planFrame(new Request('https://synthetic.invalid/api/copilot/file',
-    {method:'POST',headers:{Accept:planMediaType}}),data,{});
+  if(!i)data.catalog=catalog;
+  const encode=item=>planFrame(new Request('https://synthetic.invalid/api/copilot/file',
+    {method:'POST',headers:{Accept:planMediaType}}),item,{});
+  if(probe){
+    // Public, synthetic frames for the isolated transport rehearsal only.
+    for(const mode of ['open','compare']){
+      const sample=encode({...data,catalog:mode==='open'?catalog:undefined});
+      assert.equal(sample.headers.get('Content-Type'),planMediaType);
+      fs.writeFileSync(join(output,'fixtures',id+'-'+mode),new Uint8Array(await sample.arrayBuffer()),{mode:0o600});
+    }
+  }
+  const frame=encode(data);
   assert.equal(frame?.headers.get('Content-Type'),planMediaType);
   samples[id]=Array.from(new Uint8Array(await frame.arrayBuffer()));
 }
@@ -63,12 +76,12 @@ function include(name){
 }
 for(const name of sources.keys())if(name!==encoder)include(name);
 const script=['"use strict";','const modules=Object.create(null);',...units,
-  'const samples='+JSON.stringify(samples)+';',file('scenario.js')].join('\n');
+  'const localProbe='+probe+';', 'const samples='+JSON.stringify(samples)+';',file('scenario.js')].join('\n');
 new Script(script);
 fs.mkdirSync(output,{recursive:true});
-const html=`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><title>BuildTrack synthetic</title><body><pre id="result">PENDING</pre><script>${script.replace(/<\/script/gi,'<\\/script')}<\/script></body>`;
+const html=`<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; img-src data:; connect-src '${probe?"self":"none"}'; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>BuildTrack</title><body><pre id="result">PENDING</pre><script>${script.replace(/<\/script/gi,'<\\/script')}<\/script></body>`;
 fs.writeFileSync(join(output,'index.html'),html);
-fs.writeFileSync(join(output,'core.js'),script+'\nrunScenario("core").then(()=>globalThis.outcome="PASS_CORE",()=>globalThis.outcome="FAIL_CORE");');
+if(!probe)fs.writeFileSync(join(output,'core.js'),script+'\nrunScenario("core").then(()=>globalThis.outcome="PASS_CORE",()=>globalThis.outcome="FAIL_CORE");');
 const result=await new Script(script+'\nrunScenario("node")').runInThisContext();
 assert.equal(result,'PASS_NODE');
-console.log(JSON.stringify({candidate:'5ed9c6f95a49a26d42e2d082d79c3832c9d31932',sources:sources.size,tests:result}));
+console.log(JSON.stringify({candidate:'68224d110a0f19566d22ec54cd11af9572f698a8',sources:sources.size,tests:result}));

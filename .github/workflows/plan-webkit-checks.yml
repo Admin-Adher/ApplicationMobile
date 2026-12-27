@@ -1,4 +1,4 @@
-name: Synthetic WebKit plans
+name: WebKit transport fixtures
 on:
   push:
     branches: [ci/plan-webkit-checks]
@@ -11,7 +11,7 @@ jobs:
   webkit:
     if: github.repository == 'Admin-Adher/ApplicationMobile' && github.event.repository.private == false && github.run_attempt == 1
     runs-on: macos-26
-    timeout-minutes: 12
+    timeout-minutes: 13
     steps:
       - name: Fetch only public test code and the 19 checked source files
         shell: bash
@@ -27,8 +27,8 @@ jobs:
           git config remote.origin.promisor true
           git config remote.origin.partialclonefilter blob:none
           git fetch -q --no-tags --depth=1 --filter=blob:none origin "$GITHUB_SHA"
-          git checkout -q FETCH_HEAD -- ios10/{build.mjs,main.swift,rasters.json,run-macos.sh,scenario.js,sources.json}
-          git fetch -q --no-tags --depth=1 --filter=blob:none origin 5ed9c6f95a49a26d42e2d082d79c3832c9d31932
+          git checkout -q FETCH_HEAD -- ios10/{build.mjs,loopback.py,main.swift,rasters.json,run-macos.sh,scenario.js,sources.json}
+          git fetch -q --no-tags --depth=1 --filter=blob:none origin 68224d110a0f19566d22ec54cd11af9572f698a8
           python3 - <<'PY'
           import json,re,subprocess
           with open('ios10/sources.json') as f:
@@ -37,7 +37,7 @@ jobs:
               raise SystemExit('Unexpected source manifest')
           subprocess.run(['git','checkout','-q','FETCH_HEAD','--',*files],check=True)
           PY
-      - name: Run isolated WebKit checks with two synthetic drawings
+      - name: Run isolated WebKit checks
         shell: bash
         run: |
           set -euo pipefail
@@ -52,4 +52,10 @@ jobs:
           export PATH="$(dirname "$engine"):$PATH"
           node --version
           xcodebuild -version
-          bash ios10/run-macos.sh "$GITHUB_WORKSPACE"
+          umask 077
+          export BT_OUTPUT="$(mktemp -d "$RUNNER_TEMP/fixture.XXXXXXXX")"
+          trap 'rm -rf -- "$BT_OUTPUT"' EXIT
+          export BT_PROBE=1
+          node ios10/build.mjs "$GITHUB_WORKSPACE"
+          python3 -I ios10/loopback.py
+

@@ -120,7 +120,175 @@ async function runScenario(mode) {
   }finally{globalThis.fetch=original;}
   return full?'PASS_WEBKIT':'PASS_NODE';
 }
+
+// A loopback-only run against the same 19 pinned sources. Keep credentials
+// and origin selection out of the page, including its error output.
+async function runLocalProbe(){
+  const check=ok=>{if(!ok)throw Error('PROBE');};
+  check(/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/[A-Za-z0-9_-]{1,128}\/(mac|ios)\/$/.test(location.href));
+  const original=globalThis.fetch;
+  const local=async(path,init={})=>{
+    check(['scope','sync','file','metric'].includes(path));
+    const response=await original.call(globalThis,path,{...init,cache:'no-store',mode:'same-origin',
+      credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'});
+    check(response.ok&&!response.redirected&&response.url===new URL(path,location.href).href);
+    return response;
+  };
+  const post=(path,data,signal)=>local(path,{method:'POST',signal,
+    headers:{'content-type':'application/json'},body:JSON.stringify(data)});
+  const {owner,projectId,plans,count}=await (await local('scope')).json();
+  const id=x=>typeof x==='string'&&x.length>0&&x.length<=255&&x.trim()===x;
+  check(id(owner)&&id(projectId)&&Array.isArray(plans)&&plans.every(id)&&new Set(plans).size===plans.length);
+  check((count===75&&plans.length===35)||(count===2&&plans.length===2&&plans[0]==='A'&&plans[1]==='B'));
+
+  const copilot=name=>modules['lib/copilot/'+name+'.ts'];
+  const {planMediaType}=copilot('plan-wire');
+  const {locateWithPins,comparisonFeatures,comparePlans}=copilot('plan-intelligence');
+  const {comparisonRows,featureCounts}=copilot('planListWindow');
+  const {openPlan}=modules['vercel-app/app/web/copilot/plan-document.ts'];
+  const {beginReaderTurn}=modules['vercel-app/lib/plan-read-priority.ts'];
+  const panel=document.createElement('main');
+  document.body.appendChild(panel);
+  const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+  function visible(element){
+    const box=element.getBoundingClientRect();
+    check(document.visibilityState==='visible'&&box.width>0&&box.height>0&&box.top>=0&&box.left>=0&&
+      box.bottom<=innerHeight&&box.right<=innerWidth&&
+      document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)===element);
+  }
+  async function paint(source,text){
+    const image=new Image();
+    check(source.startsWith('data:image/jpeg;base64,'));
+    image.src=source;
+    await image.decode();
+    check(image.naturalWidth>0&&image.naturalHeight>0);
+    const scale=Math.min((innerWidth-32)/image.naturalWidth,innerHeight*0.32/image.naturalHeight);
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.max(1,Math.floor(image.naturalWidth*scale));
+    canvas.height=Math.max(1,Math.floor(image.naturalHeight*scale));
+    const context=canvas.getContext('2d');
+    context.drawImage(image,0,0,canvas.width,canvas.height);
+    const label=document.createElement('div');
+    label.textContent=text;
+    panel.append(canvas,label);
+    await frame();await frame();
+    visible(canvas);visible(label);
+    // Verify that the decoded bitmap reached the visible drawing surface.
+    const pixels=context.getImageData(0,0,canvas.width,canvas.height).data;
+    let low=255,high=0;
+    for(let i=0;i<pixels.length;i+=4){
+      if(pixels[i+3]!==255)continue;
+      low=Math.min(low,pixels[i],pixels[i+1],pixels[i+2]);
+      high=Math.max(high,pixels[i],pixels[i+1],pixels[i+2]);
+      if(high-low>4)break;
+    }
+    check(high-low>4);
+  }
+
+  let pending=null,reads=0,validated=0;
+  globalThis.fetch=async (url,init)=>{
+    const task=pending;
+    check(task&&!task.requested&&!task.synced&&url==='/api/copilot/file'&&init.method==='POST'&&
+      init.redirect==='error'&&init.cache==='no-store'&&init.signal===task.signal);
+    const item=JSON.parse(init.body),h=new Headers(init.headers);
+    check(Object.keys(item).sort().join(',')==='lang,planId,projectId,task'&&item.projectId===projectId&&
+      item.planId===task.planId&&item.task==='plan'&&item.lang==='fr'&&h.get('accept')===planMediaType&&
+      h.get('content-type')==='application/json'&&h.get('x-buildtrack-prepared')==='1'&&
+      h.get('x-buildtrack-plan-reviews')==='1'&&h.get('x-buildtrack-client')==='web'&&
+      h.get('x-buildtrack-media-protocol')==='1'&&!h.has('authorization')&&!h.has('cookie')&&
+      h.get('x-buildtrack-plan-catalog')===(task.compare?null:'1')&&
+      h.get('x-buildtrack-compare')===(task.compare?'1':null));
+    task.requested=true;
+    reads++;
+    const response=await local('file',init);
+    check(response.status===200&&response.headers.get('content-type')?.split(';')[0]===planMediaType);
+    return response;
+  };
+
+  async function measure(planId,first){
+    const compare=!!first,kind=compare?'site_plans':'reserves';
+    const control=new AbortController(),signal=control.signal;
+    const turn=beginReaderTurn();
+    const task={planId,compare,signal,requested:false,synced:false};
+    check(!pending);
+    pending=task;
+    async function read(){
+      let catalog,memory,asset,opened=0;
+      const input={task:'plan',projectId,planId,lang:'fr',page:1};
+      const headers={'X-BuildTrack-Client':'web','X-BuildTrack-Media-Protocol':'1'};
+      const doc=await openPlan(input,headers,signal,compare?undefined:value=>{catalog=value;},owner,
+        (assetId,layer,initial)=>{
+          opened++;
+          asset=assetId;
+          const scope={...input,assetId,pinLinks:true,roomExamples:true};
+          memory=initial?.(owner,scope);
+          check(memory&&Array.isArray(memory.revisions)&&!initial(owner,scope));
+        },undefined,undefined,compare?'comparison':undefined);
+      check(opened===1&&task.requested);
+      if(!compare){
+        check(catalog?.plans?.length===count);
+        const ids=new Set(catalog.plans.map(p=>p.id));
+        check(ids.size===count&&plans.every(id=>ids.has(id)));
+      }
+      let pages;
+      const page=await doc(1,signal,n=>{pages=n;});
+      check(page.page===1&&pages>=1&&page.assetId===asset&&Array.isArray(page.analysis?.features));
+      if(!compare){
+        const {features,pinRooms}=locateWithPins(page.analysis,memory,page.planPins??[]);
+        const groups=featureCounts(features);
+        check(pinRooms.length===(page.planPins??[]).length&&
+          [...groups.values()].reduce((a,b)=>a+b,0)===features.length);
+        panel.replaceChildren();
+        await paint(page.image,features.length+' éléments · '+groups.size+' groupes · '+pinRooms.length+' repères');
+        turn.ready();
+        return features;
+      }
+      const other=comparisonFeatures(page.analysis,memory);
+      const diff=comparePlans(first,other);
+      const rows=comparisonRows(diff,false,{added:'Ajouts',removed:'Retraits',moved:'Modifiés'});
+      const titles=rows.filter(r=>r.title).map(r=>r.title);
+      check(titles.length===3&&rows.length===3+diff.added.length+diff.removed.length+diff.moved.length&&
+        diff.common+diff.moved.length+diff.removed.length===first.filter(f=>!f.axis).length&&
+        diff.common+diff.moved.length+diff.added.length===other.filter(f=>!f.axis).length);
+      await paint(page.image,titles.join(' / '));
+      check(panel.querySelectorAll('canvas').length===2);
+      visible(panel.querySelector('canvas'));
+      turn.ready();
+    }
+    try{
+      const started=performance.now();
+      const sync=post('sync',{kind},signal).then(response=>response.json()).then(data=>{
+        check(task.requested&&data.kind===kind&&data.count===(compare?80:942));
+        task.synced=true;
+      });
+      // Measure image and results through two visible animation frames.
+      // Wait for sync validation separately so it cannot inflate this time.
+      const [result]=await Promise.all([read().then(features=>({
+        features,ms:Math.max(1,Math.ceil(performance.now()-started)),
+      })),sync]);
+      check(task.synced&&task.requested);
+      validated++;
+      return result;
+    }finally{
+      control.abort();turn.close();pending=null;
+    }
+  }
+
+  try{
+    for(let i=0;i<plans.length;i++){
+      const left=await measure(plans[i]);
+      const right=await measure(plans[(i+1)%plans.length],left.features);
+      check(reads===2*(i+1)&&validated===reads);
+      await post('metric',{index:i+1,open:left.ms,compare:right.ms,plans:count,overlap:true});
+    }
+    check(reads===plans.length*2&&validated===reads);
+    return 'PASS_WEBKIT';
+  }finally{
+    panel.remove();
+    globalThis.fetch=original;
+  }
+}
 if(typeof document!=='undefined'){
   const signal=value=>{document.getElementById('result').textContent=value;globalThis.outcome=value;};
-  runScenario('webkit').then(signal,()=>signal('FAIL_WEBKIT'));
+  (localProbe?runLocalProbe():runScenario('webkit')).then(signal,()=>signal('FAIL_WEBKIT'));
 }
