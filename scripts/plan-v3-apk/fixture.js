@@ -4,7 +4,7 @@ import {Image, Text, View, Pressable} from 'react-native';
 import {planMediaType, decodePlanResponse, canReadPlanBinary} from '../../lib/copilot/plan-wire';
 import {planImageLayout} from '../../lib/copilot/plan-image-layout';
 import {comparisonRead} from '../../lib/copilot/comparison-read';
-import {comparePlans} from '../../lib/copilot/plan-intelligence';
+
 
 function requireTest(value) {
   if(!value) throw Error('Unexpected plan response');
@@ -39,10 +39,11 @@ async function read(id,signal,revoked=false) {
 function Fixture(){
   const [status,set]=React.useState('OPEN');
   const [a,left]=React.useState(null), [b,right]=React.useState(null);
-  const failed=()=>set('FAILED');
+  const failed=error=>{console.error('Fixture failure',error?.message||error?.nativeEvent?.error||status);set('FAILED');};
   const slot=React.useMemo(()=>comparisonRead((choice,controller,current)=>{
     read('B',controller.signal).then(result=>{
       requireTest(current() && result.images[0]!==choice.images[0]);
+      const {comparePlans}=require('../../lib/copilot/plan-intelligence');
       const diff=comparePlans(choice.features,result.features);
       requireTest(diff.common===1 && diff.moved.length===1 && !diff.added.length && !diff.removed.length);
       right(result);
@@ -59,7 +60,7 @@ function Fixture(){
         await read('A',undefined,true);
         set('DENIED');
       }
-    } catch {failed();}
+    } catch (error) {failed(error);}
   }
   return <View style={{flex:1,paddingTop:70,alignItems:'center',backgroundColor:'white'}}>
     <Text>BuildTrack · V3 · synthetic test</Text>
@@ -67,7 +68,7 @@ function Fixture(){
     {b && <Drawing sheet={b} ready={()=>set('REVOKE')} fail={failed}/>}
     {status==='REVOKE' && <Text>ONE MOVED</Text>}
     <Pressable onPress={press} disabled={!['OPEN','COMPARE','REVOKE'].includes(status)}
-      accessibilityLabel={status} style={{padding:18}}><Text>{status}</Text></Pressable>
+      accessible accessibilityRole="button" testID={"V3_"+status} accessibilityLabel={status} style={{padding:18}}><Text style={{color:'#141414',fontSize:18}}>{status}</Text></Pressable>
   </View>;
 }
 registerRootComponent(Fixture);

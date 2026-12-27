@@ -1,11 +1,12 @@
 const fs=require('node:fs'), p=require('../../package.json'), a=require('../../app.json');
 p.main='scripts/plan-v3-apk/fixture.js';
-const keep=new Set(['expo-asset','expo-constants','expo-file-system','expo-font','expo-build-properties']);
+const keep=new Set(['expo-asset','expo-constants','expo-file-system','expo-font','expo-localization','expo-splash-screen','expo-build-properties','react-native-safe-area-context','react-native-webview']);
 const exclude=Object.keys(p.dependencies).filter(name=>/^(expo-|react-native-|@infinitered\/|@react-native-async-storage\/)/.test(name)&&!keep.has(name));
 exclude.push('@infinitered/react-native-mlkit-core','expo-updates-interface','expo-dev-launcher','expo-dev-menu');
 p.expo={autolinking:{exclude}};
-a.expo.plugins=[['expo-build-properties',{android:{usesCleartextTraffic:true}}]];
+a.expo.plugins=['expo-asset','expo-font',['expo-build-properties',{android:{usesCleartextTraffic:true}}]];
 a.expo.android.permissions=[];
+a.expo.userInterfaceStyle='light';
 a.expo.name='Plan V3 fixture';
 a.expo.android.package='com.buildtrack.planfixture';
 delete a.expo.android.googleServicesFile;

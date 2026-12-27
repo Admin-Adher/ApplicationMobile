@@ -18,7 +18,7 @@ permissions:
   contents: read
 concurrency:
   group: plan-v3-apk-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   android:
     if: github.event.pull_request.head.repo.full_name == github.repository
@@ -81,7 +81,13 @@ jobs:
             return 1
           }
           boot swiftshader || boot software
-          adb shell input keyevent 82
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell settings put system screen_off_timeout 600000
+          adb shell input keyevent KEYCODE_HOME
+          adb shell wm size 720x1612
+          adb shell wm density 320
+          sleep 5
           adb shell cmd connectivity airplane-mode enable
           adb shell svc wifi disable
           test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
@@ -95,5 +101,10 @@ jobs:
             sleep 1
           done
           grep -q 'Gateway ready' "$RUNNER_TEMP/gateway.log"
-          python3 -u scripts/plan-v3-apk/verify.py
+          adb logcat -c
+          if ! python3 -u scripts/plan-v3-apk/verify.py; then
+            adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true
+            adb logcat -d -t 2000 -s ReactNativeJS:V AndroidRuntime:E ReactNative:E | tail -65
+            exit 1
+          fi
           grep -q 'replay refused (403)' "$RUNNER_TEMP/gateway.log"

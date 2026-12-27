@@ -8,7 +8,8 @@ def adb(*args):
     return subprocess.check_output(['adb', *map(str, args)], timeout=25)
 
 def await_control(label):
-    for _ in range(10):
+    nodes = {}
+    for _ in range(14):
         try:
             adb('shell', 'uiautomator', 'dump', '/sdcard/v3.xml')
             tree = ElementTree.fromstring(adb('exec-out', 'cat', '/sdcard/v3.xml'))
@@ -16,7 +17,13 @@ def await_control(label):
             time.sleep(1)
             continue
         nodes = {token: n for n in tree.iter('node') for token in
-                 [n.get('content-desc'), n.get('text')] if token}
+                 [n.get('content-desc'), n.get('text'), (n.get('resource-id') or '').split('V3_')[-1]] if token}
+        # A system crash/ANR dialog from a freshly booted emulator may
+        # obscure the app. Only dismiss the OS's wait button.
+        if 'Wait' in nodes and nodes['Wait'].get('package') == 'android':
+            tap(list(map(int, re.findall(r'\d+', nodes['Wait'].get('bounds')))))
+            time.sleep(2)
+            continue
         if 'FAILED' in nodes:
             raise RuntimeError('APK reported failure')
         if label in nodes:
@@ -25,6 +32,7 @@ def await_control(label):
             print('Observed', label, flush=True)
             return list(map(int, re.findall(r'\d+', nodes[label].get('bounds'))))
         time.sleep(1)
+    print('Visible labels on isolated emulator:', list(nodes)[:24])
     raise RuntimeError('Missing control ' + label)
 
 def tap(bounds):
@@ -45,7 +53,8 @@ def colors(first, second):
     print('Visible red and blue samples', red, blue, flush=True)
     assert (red > 500, blue > 500) == (first, second)
 
-adb('shell', 'am', 'start', '-W', '-n', 'com.buildtrack.planfixture/.MainActivity')
+print(adb('shell', 'am', 'start', '-W', '-S', '-n', 'com.buildtrack.planfixture/.MainActivity').decode())
+time.sleep(5)
 tap(await_control('OPEN'))
 compare = await_control('COMPARE')
 colors(True, False)
