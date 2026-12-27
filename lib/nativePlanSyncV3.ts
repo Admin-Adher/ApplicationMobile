@@ -10,7 +10,7 @@ type Owner = Parameters<List['read']>[0];
 export function nativePlanSyncV3(owner: Owner | null | undefined): boolean {
   const org = process.env.EXPO_PUBLIC_PLAN_SYNC_V3_ORG;
   return (Platform.OS === 'android' || Platform.OS === 'ios') &&
-    !!org && org !== '*' && org.trim() === org && owner?.organizationId === org &&
+    !!org && org !== '*' && org.trim() === org && !!owner && owner.organizationId === org &&
     !!owner.id && !!owner.role && owner.role !== 'super_admin';
 }
 
