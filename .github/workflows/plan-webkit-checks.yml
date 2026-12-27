@@ -1,17 +1,18 @@
-name: WebKit compatibility fixtures
+name: WebKit read-only checks
 on:
   push:
     branches: [ci/plan-webkit-checks]
-    paths: [".github/workflows/plan-webkit-checks.yml", "ios10/**"]
-permissions: {}
+    paths: [.github/workflows/plan-webkit-checks.yml]
+permissions:
+  id-token: write
 concurrency:
-  group: webkit-compat-fixtures
+  group: webkit-private-checks
   cancel-in-progress: false
 jobs:
   webkit:
     if: github.repository == 'Admin-Adher/ApplicationMobile' && github.event.repository.private == false && github.run_attempt == 1
     runs-on: macos-15
-    timeout-minutes: 13
+    timeout-minutes: 39
     steps:
       - name: Fetch only public test code and the 19 checked source files
         shell: bash
@@ -28,7 +29,7 @@ jobs:
           git config remote.origin.partialclonefilter blob:none
           git fetch -q --no-tags --depth=1 --filter=blob:none origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD -- ios10/{build.mjs,loopback.py,main.swift,rasters.json,run-macos.sh,scenario.js,sources.json}
-          git fetch -q --no-tags --depth=1 --filter=blob:none origin 68224d110a0f19566d22ec54cd11af9572f698a8
+          git fetch -q --no-tags --depth=1 --filter=blob:none origin b2d7cd05d3c1a493a434430d215ab226158f7abf
           python3 - <<'PY'
           import json,re,subprocess
           with open('ios10/sources.json') as f:
@@ -57,5 +58,6 @@ jobs:
           trap 'rm -rf -- "$BT_OUTPUT"' EXIT
           export BT_PROBE=1
           node ios10/build.mjs "$GITHUB_WORKSPACE"
+          export BT_RELAY=https://bt-wk-1e263e5d1c61.atelier-612d2388fe.workers.dev
           python3 -I ios10/loopback.py
 
