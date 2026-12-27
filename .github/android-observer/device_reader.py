@@ -334,12 +334,20 @@ def visible_drawing(img,node,scale):
            if ink(tile.crop((w*i//4,h*j//3,w*(i+1)//4,h*(j+1)//3)))}
     return len(cells)>=4 and len({i for i,j in cells})>=2 and len({j for i,j in cells})>=2
 
-def pause_pending(d):
+def pause_pending(d,phase=None,deadline=None):
     # Repeated full trees can consume the emulator CPU while a request is
     # pending. Limit only fast *unsuccessful* checks to one per 150 ms.
     # Preserve the 45 ms minimum after slower dumps, and the original full
     # tree, explicit error checks, stabilization reads and elapsed clocks.
-    time.sleep(max(.045,.15-getattr(d,'last_dump',0)))
+    last=getattr(d,'last_dump',0)
+    normal=max(.045,.15-last)
+    signal=getattr(d,'render_signal',None)
+    # Only negative checks can wait on a marker. Ambiguous trees, tap
+    # stability, access checks and both pixel checks keep the original path.
+    if phase and deadline is not None and signal is not None:
+        signal.pause(phase,normal,max(normal,.5-last),deadline)
+    else:
+        time.sleep(normal)
 
 def check_access(ui,site,s):
     # These are explicit messages, independent of the model's enabled flag.
@@ -388,7 +396,7 @@ def wait(d,fn,code,deadline,strict=False):
         if n:
             return ui,n
         if strict:
-            pause_pending(d)
+            pause_pending(d,code,deadline)
         else:
             time.sleep(.045)
     raise Stop(code)
@@ -582,7 +590,7 @@ def timed_compare(d,site,a,b,button,timeout,out,start):
             pair=found
             if not pair:
                 since_pair=None
-                pause_pending(d)
+                pause_pending(d,'compare_timeout',start+timeout)
                 continue
             left,right,state=pair
             if since_pair is None:

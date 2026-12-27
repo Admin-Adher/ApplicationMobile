@@ -1,5 +1,6 @@
 """Disposable, read-only instrumented session. Never print HTTP responses or UI trees."""
 import sys,os,re,contextlib,json,time,logging,subprocess,secrets,urllib.request,urllib.error,urllib.parse
+import select
 import device_reader as dr
 import device_resume,device_filter
 logging.disable(logging.CRITICAL)
@@ -79,6 +80,86 @@ def stop_process(d):
                          stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
     dr.check(state.returncode in (0,1) and not state.stdout.strip(),'process_not_stopped')
 
+class RenderSignal:
+    """Optional wake-up hints for negative checks in the isolated emulator.
+
+    Never authorizes a tap, changes the timer, or replaces the full hierarchy,
+    screenshot or post-run trace. Never writes log contents to disk or stdout.
+    The foreground hook independently verifies both the process and each row.
+    """
+    markers=re.compile(rb'BT_TEST_CLOCK_(fetch|headers|response|draw|decoded|elements|second|panel|summary)_(\d{13})$')
+    wake={'open_timeout':(b'decoded',), 'explore_not_ready':(b'elements',),
+          'compare_timeout':(b'second',b'panel',b'summary')}
+    def __init__(self,d):
+        self.proc=None
+        self.pending=b''
+        self.inflight=False
+        self.waits=0
+        self.woken=0
+        self.failed=False
+        if not (getattr(d,'adb',None)==['adb','-s','emulator-5554'] and d.fast
+                and dr.PKG=='com.buildtrack.app' and dr.DIRECT_READER
+                and os.environ.get('GITHUB_ACTIONS')=='true'
+                and os.environ.get('BUILD')=='candidate'):
+            return
+        pid=d.call('shell','pidof','-s',dr.PKG).strip()
+        dr.check(pid.isdigit(),'wrong_process')
+        try:
+            self.proc=subprocess.Popen(d.adb+['logcat','-v','raw','--pid='+pid.decode('ascii'),
+                    '-e','BT_TEST_CLOCK_','-s','ReactNativeJS:I'],
+                    stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,bufsize=0)
+        except OSError:
+            self.failed=True
+    def close(self):
+        p,self.proc=self.proc,None
+        self.pending=b''
+        if p is None: return
+        try:
+            p.terminate()
+            try: p.wait(timeout=.5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait(timeout=1)
+        except (OSError,subprocess.TimeoutExpired):
+            self.failed=True
+        finally:
+            p.stdout.close()
+    def consume(self,data,phase):
+        lines=(self.pending+data).split(b'\n')
+        self.pending=lines.pop()[-64:]
+        wake=False
+        for line in lines:
+            match=self.markers.fullmatch(line.strip())
+            if not match: continue
+            event=match.group(1)
+            self.inflight=event==b'fetch'
+            if event in self.wake[phase]: wake=True
+        return wake
+    def pause(self,phase,normal,slow,deadline):
+        start=dr.CLOCK()
+        end=min(start+normal,deadline)
+        if self.proc and phase in self.wake:
+            self.waits+=1
+            try:
+                stream=self.proc.stdout
+                while True:
+                    # The slower cadence is only for a live transfer. If no
+                    # matching markers arrive, use the normal poll interval.
+                    stop=min(start+slow,deadline) if self.inflight else end
+                    delay=stop-dr.CLOCK()
+                    if delay<=0 or not select.select([stream],[],[],delay)[0]: return
+                    data=os.read(stream.fileno(),4096)
+                    if not data: raise EOFError
+                    if self.consume(data,phase):
+                        self.woken+=1
+                        return
+            except (OSError,EOFError,ValueError):
+                self.failed=True
+                self.close()
+        remaining=end-dr.CLOCK()
+        if remaining>0: time.sleep(remaining)
+
 def main():
     dr.check(dr.DIRECT_READER, 'direct_mode_required')
     email,pw,spec=confirm()
@@ -124,14 +205,29 @@ def main():
         dr.stop_reading=before_close
         try:
             d.call('logcat','-c')
-            row=dr.run_one(d,site,a,b,i,45)
+            signal=RenderSignal(d)
+            try:
+                d.render_signal=signal
+                row=dr.run_one(d,site,a,b,i,45)
+            finally:
+                d.render_signal=None
+                signal.close()
+            row.update(signal_waits=signal.waits,signal_wakes=signal.woken,
+                       signal_fallback=signal.failed)
         finally:
             dr.stop_reading=orig
         emit(stage='observation',row=row)
         try:
             trace=subprocess.run(['adb','-s','emulator-5554','logcat','-d','-s','ReactNativeJS:I'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
             events=re.findall(rb'BT_TEST_CLOCK_(auth|request|fetch|headers|binary|response|page|draw|decoded|second|panel|summary|elements)_(\d{13})',trace.stdout)
-            emit(stage='timeline',index=i,events=[[n.decode(),int(t)] for n,t in events][:40])
+            emit(stage='timeline',index=i,events=[[n.decode(),int(t)] for n,t in events][:40],
+                 socket_attempt=trace.stdout.count(b'BT_TEST_SOCKET_attempt'),
+                 socket_kept=trace.stdout.count(b'BT_TEST_SOCKET_kept'),
+                 socket_restart=trace.stdout.count(b'BT_TEST_SOCKET_restart'),
+                 stream_kept=trace.stdout.count(b'BT_TEST_STREAM_kept'),
+                 stream_rejoin=trace.stdout.count(b'BT_TEST_STREAM_rejoin'),
+                 catalog=[kind.decode() for kind in re.findall(rb'BT_TEST_CATALOG_(disabled|inactive|quota|unavailable|ready)',trace.stdout)][-1:],
+                 action=[kind.decode() for kind in re.findall(rb'BT_TEST_ACTION_(ready|pending|busy|offline|unavailable|error)',trace.stdout)][-1:])
             del trace
         except Exception:
             emit(stage='timeline_unavailable',index=i)
