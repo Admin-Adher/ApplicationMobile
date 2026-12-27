@@ -90,8 +90,8 @@ async function bytes(response:Response, expected:Fingerprint, signal:AbortSignal
 }
 
 // The caller must complete all normal visibility, policy, source and link
-// checks first. A miss requires the fully authorized v1 flow, never a guess.
-export async function readPreparedV2(client:SupabaseClient, stored:Row|undefined, asset:Row,
+// checks first. Delegated reads pass no SQL client and must reject a miss.
+export async function readPreparedV2(client:SupabaseClient|null, stored:Row|undefined, asset:Row,
     projectId:string, planId:string, canonical:boolean, comparison:boolean,
     signal?:AbortSignal, read:ReadPart=readPrivate):Promise<PreparedPlan|undefined> {
   if (!planStorageV2Enabled() || signal?.aborted || !stored || stored.version!==2 ||
@@ -112,6 +112,7 @@ export async function readPreparedV2(client:SupabaseClient, stored:Row|undefined
       const current=await headR2Object(asset.object_key,controller.signal);
       if (!current.ok || !current.etag) return;
       if (current.etag!==stored.etag) {
+        if (!client) return;
         await client.rpc('server_requeue_plan_preparation',{
           p_site:projectId,p_plan:planId,p_asset:asset.asset_id,p_old_etag:stored.etag,
         });

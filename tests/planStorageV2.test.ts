@@ -18,7 +18,7 @@ type Fixture = {rpc:typeof mocks.rpc};
 let storage:{
   planStorageV2Enabled():boolean;
   runPlanTransport(client:Fixture,ticket:string):Promise<number>;
-  readPreparedV2(client:Fixture,stored:unknown,asset:unknown,site:string,plan:string,canonical:boolean,
+  readPreparedV2(client:Fixture|null,stored:unknown,asset:unknown,site:string,plan:string,canonical:boolean,
     comparison:boolean,signal?:AbortSignal):Promise<{part:unknown}|undefined>;
 };
 beforeAll(async()=>{
@@ -120,6 +120,15 @@ it('verifies replaceable sources and only requeues the stale revision',async()=>
   expect(mocks.rpc).toHaveBeenLastCalledWith('server_requeue_plan_preparation',{
     p_site:'s',p_plan:'p',p_asset:'a',p_old_etag:'etag',
   });
+});
+it('rejects a stale delegated source without an SQL requeue or private part read',async()=>{
+  const stored=await publish();
+  mocks.rpc.mockClear();
+  mocks.head.mockResolvedValue({ok:true,etag:'replaced'});
+  expect(await storage.readPreparedV2(null,stored,{...asset,status:'legacy'},'s','p',true,false)).toBeUndefined();
+  expect(mocks.head).toHaveBeenCalledOnce();
+  expect(mocks.get).not.toHaveBeenCalled();
+  expect(mocks.rpc).not.toHaveBeenCalled();
 });
 it('returns no page on a corrupted or missing object, including eventual KV visibility',async()=>{
   const stored=await publish();

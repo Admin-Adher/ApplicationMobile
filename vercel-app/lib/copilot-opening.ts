@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { planReaderSite, readPlanProjection } from './plan-reader-v3';
 import { planStorageV2Enabled, readPreparedV2 } from './plan-storage-v2';
 import { planMediaType } from '../../lib/copilot/plan-wire';
 import type { Input } from '../../lib/copilot/contracts';
@@ -12,6 +14,13 @@ import { previewPins } from './copilot-plan';
 import { signAuthorizedObject } from './private-media-server';
 import { checkRateLimit } from './rateLimit';
 import { checkPrivateMediaClient, createUserScopedClient, verifiedBearer } from './server-auth';
+
+// Compare only the authority fields replicated for this reader. Every
+// other field, including the full client policy, must match exactly.
+function comparableService(service:Row) {
+  const {user_id,organization_id,role,permissions_override,membership_status}=service.authority;
+  return {...service,authority:{user_id,organization_id,role,permissions_override,membership_status}};
+}
 
 // Only the caller's current menu establishes visibility of other plans.
 // A missing/oversize review uses the usual separately authorized read.
@@ -59,38 +68,68 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   const {projectId,planId,lang} = input;
   check(input.task === 'plan' && planId && !input.assetId && !input.ductScanRef &&
     Number.isSafeInteger(page) && page >= 1 && page <= 9999);
-  const caller = createUserScopedClient(token);
-  check(caller,'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
   const keys = {p_site:projectId,p_plan:planId};
   const preparedRequested=page===1 && request.headers.get('x-buildtrack-prepared')==='1';
   const comparison=preparedRequested && request.headers.get('x-buildtrack-compare')==='1' &&
     request.headers.get('x-buildtrack-plan-catalog')!=='1';
   const transportV2=preparedRequested && !recovering && request.headers.get('accept')===planMediaType && planStorageV2Enabled();
-  const resolveName=comparison ? 'server_compare_prepared_plan' :
-    preparedRequested ? 'server_open_prepared_plan' : 'server_plan_open';
-  const visibility=caller.rpc(comparison?'plan_compare_visible':'plan_open_visible',keys);
-  const params={...keys,p_actor:owner,p_page:page};
-  const resolver=transportV2
-    ? client.rpc('server_plan_read_v2',{...params,p_compare:comparison})
-    : client.rpc(resolveName,params);
-  // A fast sheet change can abandon both requests. Let the upstream
-  // transport release them even while it is still receiving a large page.
+  const mode=process.env.PLAN_READER_V3_MODE;
+  const site=planReaderSite();
+  // An absent pilot scope must never silently re-enable SQL in active mode.
+  if (mode==='active') check(site,'UNAVAILABLE');
+  const delegated=mode==='active' && projectId===site;
+  const org=process.env.PLAN_READER_V3_ORG;
+  let v:Row, s:Row;
   let visibilityMs=0, resolverMs=0;
-  const [visible,service] = await Promise.all([
-    Promise.resolve(visibility.abortSignal?.(request.signal) ?? visibility)
-      .then(result=>{ visibilityMs=Date.now()-authenticated;return result; }),
-    Promise.resolve(resolver.abortSignal?.(request.signal) ?? resolver)
-      .then(result=>{ resolverMs=Date.now()-authenticated;return result; }),
-  ]);
+  if (delegated) {
+    check(transportV2 && !recovering && org,'UNAVAILABLE');
+    const projection=await readPlanProjection(owner,projectId,planId,comparison,request.signal).catch(()=>null);
+    check(!request.signal.aborted,'NETWORK');
+    check(projection,'UNAVAILABLE');
+    v=projection.visible; s=projection.service;
+    check(v.org===org && s.authority?.organization_id===org,'FORBIDDEN');
+    visibilityMs=resolverMs=Date.now()-authenticated;
+  } else {
+    const caller = createUserScopedClient(token);
+    check(caller,'UNAVAILABLE');
+    const shadow=mode==='shadow' && projectId===site && transportV2
+      ? readPlanProjection(owner,projectId,planId,comparison,request.signal).catch(()=>null) : undefined;
+    check(!request.signal.aborted,'NETWORK');
+    const resolveName=comparison ? 'server_compare_prepared_plan' :
+      preparedRequested ? 'server_open_prepared_plan' : 'server_plan_open';
+    const visibility=caller.rpc(comparison?'plan_compare_visible':'plan_open_visible',keys);
+    const params={...keys,p_actor:owner,p_page:page};
+    const resolver=transportV2
+      ? client.rpc('server_plan_read_v2',{...params,p_compare:comparison})
+      : client.rpc(resolveName,params);
+    // A fast sheet change can abandon both requests. Let the upstream
+    // transport release them even while it is still receiving a large page.
+    const [visible,service] = await Promise.all([
+      Promise.resolve(visibility.abortSignal?.(request.signal) ?? visibility)
+        .then(result=>{ visibilityMs=Date.now()-authenticated;return result; }),
+      Promise.resolve(resolver.abortSignal?.(request.signal) ?? resolver)
+        .then(result=>{ resolverMs=Date.now()-authenticated;return result; }),
+    ]);
+    check(!request.signal.aborted,'NETWORK');
+    const errors = [visible.error,service.error].filter(Boolean);
+    if (transportV2 && !visible.error && service.error?.code==='PGRST202')
+      return resolvePlanBundle(request,input,page,true);
+    if (errors.length && errors.every(e => e?.code === 'PGRST202')) return;
+    check(!errors.length,'UNAVAILABLE');
+    v=visible.data; s=service.data;
+    // Shadow is advisory. Never block a response or log plan contents,
+    // tenant or user identifiers, even on a mismatch.
+    if (shadow && org && v?.org===org && s?.authority?.organization_id===org) {
+      void shadow.then(candidate=>{
+        if (request.signal.aborted) return;
+        const match=candidate && isDeepStrictEqual(candidate.visible,v) &&
+          isDeepStrictEqual(comparableService(candidate.service),comparableService(s));
+        console.info('plan-v3-shadow',!candidate?'miss':match?'match':'different');
+      }).catch(()=>{});
+    }
+  }
   const loaded = Date.now();
-  check(!request.signal.aborted,'NETWORK');
-  const errors = [visible.error,service.error].filter(Boolean);
-  if (transportV2 && !visible.error && service.error?.code==='PGRST202')
-    return resolvePlanBundle(request,input,page,true);
-  if (errors.length && errors.every(e => e?.code === 'PGRST202')) return;
-  check(!errors.length,'UNAVAILABLE');
-  const v = visible.data, s = service.data;
   const a = s?.authority;
   check(v && s && v.actor === owner && a?.user_id === owner && a.organization_id &&
     a.organization_id === v.org && a.membership_status === 'active' &&
@@ -99,13 +138,19 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   check(gate.allowed,gate.status === 503 ? 'UNAVAILABLE' : 'FORBIDDEN');
   check(v.site?.id === projectId && s.project === projectId && s.plan === planId,'FORBIDDEN');
   check(Array.isArray(v.plans) && Array.isArray(v.pins) && Array.isArray(s.candidates),'UNAVAILABLE');
-  if (v.plans.length > 500 || v.pins.length > 500) return;
+  if (v.plans.length > 500 || v.pins.length > 500) {
+    check(!delegated,'UNAVAILABLE');
+    return;
+  }
   const plan = v.plan;
   check(plan?.id === planId && plan.uri && plan.uri === s.uri &&
     plan.revision_number === s.revision_number && plan.uploaded_at === s.uploaded_at &&
     v.plans.some((p:Row) => p.id === planId && p.revision_number === plan.revision_number) &&
     v.pins.every((r:Row) => r.plan_id === planId),'FORBIDDEN');
-  if (!s.candidates.length) return;
+  if (!s.candidates.length) {
+    check(!delegated,'UNAVAILABLE');
+    return;
+  }
   const [asset] = s.candidates;
   const ref = plan.uri as string;
   const path = ref.split('?')[0];
@@ -117,13 +162,15 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
       path.replace(/^\/?(photos|documents)\//i,'') === asset.object_key))),'FORBIDDEN');
 
   const separate=transportV2 && s.prepared?.version===2;
+  if (delegated) check(separate,'UNAVAILABLE');
   const [url,prepared]=await Promise.all([
     signAuthorizedObject(client,asset,180),
-    separate ? readPreparedV2(client,s.prepared,asset,projectId,planId,canonical,comparison,request.signal)
+    separate ? readPreparedV2(delegated ? null : client,s.prepared,asset,projectId,planId,canonical,comparison,request.signal)
       : preparedRequested ? readPrepared(client,s.prepared,asset,projectId,planId,canonical) : undefined,
   ]);
   check(url?.startsWith('https://'),'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
+  if (delegated) check(prepared,'UNAVAILABLE');
   // During KV propagation, repeat the complete authorized v1 flow exactly
   // once. Neither a rejected session nor a failed policy may take this path.
   if (separate && !prepared) return resolvePlanBundle(request,input,page,true);

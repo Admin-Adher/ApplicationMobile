@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 import { it } from 'vitest';
 import { offerWakeSubscriptions, wakeSubscriptionRecovery } from '../lib/wakeSubscriptions';
 
