@@ -140,7 +140,9 @@ async function publish(db,writer,loader,lease,org,site) {
   const gen = randomUUID();
   const statement = (sql,...args) => db.prepare(sql).bind(...args);
   const reserved = await statement(reserve,gen,org,site,siteName,Number(ai),expectedPlans,expectedPins,org,site).run();
-  requireValue(reserved.success && reserved.meta.changes === 1,'BUSY');
+  // A single generated key is inserted. D1 includes the coordinator's
+  // reservation trigger in meta.changes, while sqlite3_changes excludes it.
+  requireValue(reserved.success && Number.isSafeInteger(reserved.meta.changes) && reserved.meta.changes>0,'BUSY');
   try {
     const {catalog,actors} = snapshot(await loader.exportSite(lease));
     const index = checkCatalog(scope,catalog);

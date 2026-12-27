@@ -1,0 +1,303 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { createPlanCoordinator } from './plan-coordinator-v3.mjs';
+import { createPlanPublisher } from './plan-publisher-v3.mjs';
+import { readProjection } from './plan-projection-v3.mjs';
+
+const schema = name=>readFileSync(new URL('./plan-'+name+'-v3.sql',import.meta.url),'utf8');
+const org='11111111-2222-4333-8444-555555555555', actor='22222222-2222-4333-8444-555555555555';
+const site='sample', plan='A', scope={org,site};
+const accepted=({nonce})=>({committed:true,nonce,value:42});
+
+function setup(t, prior=false) {
+  const sql=new DatabaseSync(':memory:');
+  t.after(()=>sql.close());
+  sql.exec('PRAGMA foreign_keys=ON');
+  sql.exec(schema('projection'));
+  const run=(text,...args)=>sql.prepare(text).run(...args);
+  const one=(text,...args)=>sql.prepare(text).get(...args);
+  const status=nonce=>one('SELECT status FROM bt_plan_writers WHERE nonce=?',nonce)?.status;
+  const claims=()=>sql.prepare('SELECT * FROM bt_plan_writers ORDER BY rowid').all();
+  const states=()=>sql.prepare('SELECT state FROM bt_generations ORDER BY rowid').all().map(row=>row.state);
+  const stage=(gen,o=org,s=site)=>run(`INSERT INTO bt_generations
+    (gen,org,site,site_name,ai,expected_plans,expected_pins) VALUES (?,?,?,'Test',0,1,0)`,gen,o,s);
+  if (prior) {
+    stage('active');
+    run(`INSERT INTO bt_catalog VALUES('active','A','{"id":"A"}','{"id":"A"}',
+      '{"resource_id":"A"}','{"version":2}','[]')`);
+    run(`INSERT INTO bt_grants VALUES('active',?,'admin','{}','{"enabled":true}',?)`,actor,Date.now()+60000);
+    run("INSERT INTO bt_review VALUES('active',?,'A','{}')",actor);
+    run("UPDATE bt_generations SET state='active',valid_until=? WHERE gen='active'",Date.now()+60000);
+    stage('pending');
+    stage('other-org',actor);
+    stage('other-site',org,'other');
+  }
+  sql.exec(schema('coordinator'));
+  sql.exec(schema('coordinator'));
+  const hooks={};
+  const db={
+    withSession(policy){assert.equal(policy,'first-primary');return db;},
+    prepare(text){
+      return {bind(...args){return {
+        run(){
+          const before=one('SELECT total_changes() AS n').n;
+          const meta=run(text,...args);
+          if(hooks.d1)meta.changes=one('SELECT total_changes() AS n').n-before;
+          hooks.afterStatement?.(text,args);
+          return {success:true,meta};
+        },
+        first(){
+          return text.includes('?1') ?
+            one(text,Object.fromEntries(args.map((a,i)=>['?'+(i+1),a]))) : one(text,...args);
+        },
+      };}};
+    },
+    async batch(statements){
+      await hooks.beforeBatch?.();
+      sql.exec('BEGIN');
+      let results;
+      try {
+        results=statements.map(stmt=>stmt.run());
+        sql.exec('COMMIT');
+      } catch (error) {
+        sql.exec('ROLLBACK');
+        throw error;
+      }
+      hooks.afterBatch?.();
+      return results;
+    },
+  };
+  const source={
+    legacyWritersFenced:async()=>true,
+    describeSite:async()=>({siteName:'Test',ai:false,expectedPlans:1,expectedPins:0,validUntil:Date.now()+60000}),
+  };
+  const selection={id:plan,uri:'btmedia://a',revision_number:null,uploaded_at:'t'};
+  const meta={id:plan,file_type:'pdf',revision_number:null};
+  const candidate={provider:'r2',asset_id:'a',object_key:'private/a',status:'ready',
+    organization_id:org,resource_type:'site_plans',resource_id:plan};
+  const binding=createHash('sha256').update(JSON.stringify([2,org,site,plan,'a','etag',1])).digest('hex');
+  const prepared={assetId:'a',version:2,etag:'etag',manifest:{version:2,binding}};
+  const loader={
+    async exportSite(lease) {
+      await hooks.onExport?.(lease);
+      return {catalog:[{meta,selection,candidate,prepared,pins:[]}],actors:[actor]};
+    },
+    async authenticate(){
+      return {actor,validUntil:Date.now()+60000,readV2:async (_,compare)=>({
+        visible:{org,actor,site:compare ? {id:site} : {id:site,name:'Test'},plan:selection,plans:[meta],pins:[]},
+        service:{authority:{user_id:actor,organization_id:org,membership_status:'active',role:'admin',permissions_override:{}},
+          control:{enabled:true},project:site,plan,uri:selection.uri,uploaded_at:'t',revision_number:null,
+          enabled:false,candidates:[candidate],prepared,
+          review:{asset:'a',page:1,memory:{version:0,revisions:[]},examples:[],references:[]}},
+      })};
+    },
+  };
+  const writer=createPlanCoordinator({db,source});
+  const other=createPlanCoordinator({db,source});
+  const publish=()=>createPlanPublisher({db,writer,loader}).publishSite(org,site);
+  const read=()=>readProjection(db,{org,site,actor,plan,compare:false});
+  return {run,stage,states,status,claims,db,source,hooks,writer,other,publish,read};
+}
+
+test('the real publisher can publish, revoke on mutation and rebuild under fresh claims',async t=>{
+  const x=setup(t);
+  let used;
+  x.hooks.onExport=async lease=>{
+    used=lease;
+    assert.ok(Object.isFrozen(lease));
+    assert.equal(await x.writer.verifyFence(lease),true);
+    assert.equal(await x.writer.verifyFence({...lease}),false);
+    assert.equal(await x.other.verifyFence(lease),false);
+  };
+  await x.publish();
+  assert.equal(await x.writer.verifyFence(used),false);
+  assert.equal((await x.read()).visible.actor,actor);
+  const result=await x.writer.mutateSite(scope,async claim=>{
+    assert.equal(await x.read(),null);
+    assert.ok(Object.isFrozen(claim));
+    return accepted(claim);
+  });
+  assert.equal(result,42);
+  await x.publish();
+  assert.equal((await x.read()).visible.plan.id,plan);
+  const claims=x.claims();
+  assert.deepEqual(claims.map(x=>x.status),['released','released','released']);
+  assert.equal(new Set(claims.map(x=>x.nonce)).size,3);
+  assert.deepEqual(x.states(),['blocked','active']);
+});
+
+test('both active and historic staging are blocked atomically before an authorized change',async t=>{
+  const x=setup(t,true);
+  await x.writer.mutateSite(scope,claim=>{
+    assert.deepEqual(x.states(),['blocked','blocked','staging','staging']);
+    assert.throws(()=>x.stage('rogue'),/nonce/);
+    return accepted(claim);
+  });
+  assert.deepEqual(x.states(),['blocked','blocked','staging','staging']);
+  await x.publish();
+  assert.equal((await x.read()).visible.actor,actor);
+});
+
+test('a failed invalidation rolls back acquisition and never enters the mutation',async t=>{
+  const x=setup(t,true);
+  x.run(`CREATE TRIGGER stop_invalidation BEFORE UPDATE ON bt_generations
+    WHEN OLD.gen='pending' BEGIN SELECT RAISE(ABORT,'interrupted'); END`);
+  let writes=0;
+  await assert.rejects(x.writer.mutateSite(scope,()=>{writes++;}),/interrupted/);
+  assert.equal(writes,0);
+  assert.deepEqual(x.states(),['active','staging','staging','staging']);
+  assert.deepEqual(x.claims(),[]);
+});
+
+test('two instances serialize publication and writes per tenant/site while unrelated work proceeds',async t=>{
+  const x=setup(t);
+  const started=Promise.withResolvers(), resume=Promise.withResolvers();
+  x.hooks.onExport=async()=>{started.resolve();await resume.promise;};
+  const pending=x.publish();
+  await started.promise;
+  await assert.rejects(x.other.mutateSite(scope,accepted),/BUSY/);
+  await assert.rejects(x.other.withExclusive(scope,()=>{}),/BUSY/);
+  assert.equal(await x.other.mutateSite({org:actor,site},accepted),42);
+  assert.equal(await x.other.mutateSite({org,site:'different'},accepted),42);
+  assert.deepEqual(x.states(),['staging']);
+  resume.resolve();
+  await pending;
+  const writing=Promise.withResolvers(), finish=Promise.withResolvers();
+  const update=x.other.mutateSite(scope,async claim=>{
+    writing.resolve();await finish.promise;return accepted(claim);
+  });
+  await writing.promise;
+  assert.equal(await x.read(),null);
+  await assert.rejects(x.publish(),/BUSY/);
+  await assert.rejects(x.writer.mutateSite(scope,accepted),/BUSY/);
+  finish.resolve();
+  assert.equal(await update,42);
+});
+
+test('an expired publication deadline never permits takeover, including after quarantine',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const x=setup(t);
+  const entered=Promise.withResolvers(), resume=Promise.withResolvers();
+  const pending=x.writer.withExclusive(scope,async lease=>{entered.resolve(lease);await resume.promise;});
+  const lease=await entered.promise;
+  t.mock.timers.tick(86400000);
+  assert.equal(await x.writer.verifyFence(lease),false);
+  await assert.rejects(x.other.mutateSite(scope,accepted),/BUSY/);
+  resume.resolve();
+  await assert.rejects(pending,/FENCE/);
+  assert.equal(x.status(lease.nonce),'uncertain');
+  await assert.rejects(x.publish(),/BUSY/);
+});
+
+test('missing or ambiguous external fences authorize neither publication nor mutation',async t=>{
+  const x=setup(t);
+  const disabled=createPlanCoordinator({db:x.db});
+  await assert.rejects(disabled.mutateSite(scope,accepted),/DISABLED/);
+  await assert.rejects(disabled.withExclusive(scope,()=>{}),/DISABLED/);
+  assert.deepEqual(x.claims(),[]);
+  for (const proof of [false,null,1,'true',undefined]) for(const publish of [false,true]) {
+    const y=setup(t,true);
+    let calls=0;
+    y.source.legacyWritersFenced=()=>proof;
+    y.source.describeSite=()=>{calls++;};
+    const action=publish?y.publish():y.writer.mutateSite(scope,()=>{calls++;});
+    await assert.rejects(action,/FENCE/);
+    assert.equal(calls,0);
+    assert.equal(y.claims()[0].status,'uncertain');
+    assert.deepEqual(y.states(),['blocked','blocked','staging','staging']);
+  }
+});
+
+test('a lost fence aborts before seal or quarantines a just-committed generation',async t=>{
+  for (const timing of ['onExport','afterBatch']) {
+    const x=setup(t);
+    x.hooks[timing]=()=>{x.source.legacyWritersFenced=()=>false;};
+    await assert.rejects(x.publish(),/FENCE/);
+    assert.equal(x.claims()[0].status,'uncertain');
+    assert.deepEqual(x.states(),['blocked']);
+    assert.equal(await x.read(),null);
+  }
+});
+
+test('a missing terminal receipt, wrong nonce, rejection or lost final fence keeps the lock',async t=>{
+  for (const attempt of [
+    ()=>undefined,()=>({committed:true,nonce:'other'}),c=>({committed:false,nonce:c.nonce}),
+    ()=>{throw Error('TIMEOUT');},(c,x)=>{x.source.legacyWritersFenced=()=>false;return accepted(c);},
+  ]) {
+    const x=setup(t);
+    await x.publish();
+    await assert.rejects(x.writer.mutateSite(scope,c=>attempt(c,x)),/MUTATION_UNCERTAIN|TIMEOUT|FENCE/);
+    assert.equal(x.claims().at(-1).status,'uncertain');
+    assert.equal(await x.read(),null);
+    await assert.rejects(x.other.mutateSite(scope,accepted),/BUSY/);
+    await assert.rejects(x.publish(),/BUSY/);
+  }
+});
+
+test('lost acquisition and batch responses never lead to a retry or stale read',async t=>{
+  const x=setup(t,true);
+  let writes=0;
+  x.hooks.afterStatement=text=>{if(text.includes('INSERT INTO bt_plan_writers')) throw Error('LOST');};
+  await assert.rejects(x.writer.mutateSite(scope,()=>{writes++;}),/LOST/);
+  assert.equal(writes,0);
+  assert.equal(x.claims()[0].status,'held');
+  assert.deepEqual(x.states(),['blocked','blocked','staging','staging']);
+  delete x.hooks.afterStatement;
+  await assert.rejects(x.other.mutateSite(scope,accepted),/BUSY/);
+  const y=setup(t);
+  y.hooks.afterBatch=()=>{throw Error('LOST');};
+  await assert.rejects(y.publish(),/LOST/);
+  assert.equal(y.claims()[0].status,'uncertain');
+  assert.deepEqual(y.states(),['blocked']);
+  assert.equal(await y.read(),null);
+});
+
+test('a late batch loses its exact reservation if the claim is quarantined after verification',async t=>{
+  const x=setup(t);
+  x.hooks.beforeBatch=()=>{
+    assert.deepEqual(x.states(),['staging']);
+    assert.throws(()=>x.run("UPDATE bt_plan_writers SET status='released'"),/unfenced generation/);
+    x.run("UPDATE bt_plan_writers SET status='uncertain' WHERE status='held'");
+    assert.deepEqual(x.states(),['blocked']);
+  };
+  await assert.rejects(x.publish(),/CLAIM_UNCERTAIN/);
+  assert.equal(await x.read(),null);
+  await assert.rejects(x.other.mutateSite(scope,accepted),/BUSY/);
+});
+
+test('the previous nonce cannot be reused, reassigned or used to release a new owner after recovery',async t=>{
+  const x=setup(t);
+  await assert.rejects(x.writer.mutateSite(scope,()=>null),/MUTATION_UNCERTAIN/);
+  const {nonce}=x.claims()[0];
+  const replace=()=>x.run("INSERT OR REPLACE INTO bt_plan_writers(nonce,org,site,operation) VALUES(?,?,?,'publish')",nonce,org,site);
+  assert.throws(replace,/claim unavailable/);
+  assert.throws(()=>x.run("UPDATE bt_plan_writers SET site='other',status='released'"),/invalid claim/);
+  assert.throws(()=>x.run('DELETE FROM bt_plan_writers'),/permanent/);
+  // Simulate out-of-band reconciliation after the original adapter stopped.
+  x.run("UPDATE bt_plan_writers SET status='released' WHERE nonce=? AND org=? AND site=? AND status='uncertain'",nonce,org,site);
+  assert.throws(replace,/claim unavailable/);
+  await x.other.mutateSite(scope,current=>{
+    assert.notEqual(current.nonce,nonce);
+    assert.equal(x.run("UPDATE bt_plan_writers SET status='released' WHERE nonce=? AND status='held'",nonce).changes,0);
+    assert.equal(x.status(current.nonce),'held');
+    return accepted(current);
+  });
+});
+
+test('D1 includes trigger writes in the change count for staging, invalidation and quarantine',async t=>{
+  const x=setup(t);
+  x.hooks.d1=true;
+  await x.publish();
+  assert.ok(await x.read());
+  assert.equal(await x.writer.mutateSite(scope,accepted),42);
+  assert.equal(await x.read(),null);
+  await x.publish();
+  x.source.legacyWritersFenced=()=>false;
+  await assert.rejects(x.publish(),/FENCE/);
+  assert.equal(x.claims().at(-1).status,'uncertain');
+  assert.equal(await x.read(),null);
+  await assert.rejects(x.publish(),/BUSY/);
+});

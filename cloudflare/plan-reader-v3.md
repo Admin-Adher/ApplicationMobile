@@ -6,7 +6,7 @@ unprepared pages still have their original dependencies.
 
 ## Deployment boundaries
 
-- Bind a private D1 database as `PLAN_DB` and apply `plan-projection-v3.sql`.
+- Bind a private D1 database as `PLAN_DB` and apply `plan-projection-v3.sql` followed by `plan-coordinator-v3.sql`.
   Only upload `plan-reader-v3.mjs` and `plan-projection-v3.mjs` to the reader.
   It has no publication endpoint. Without `PLAN_READER_SECRET` it serves no data.
 - The API server first authenticates the user with Supabase Auth and rate limits
@@ -55,10 +55,31 @@ binding belongs in the mobile app or a public endpoint.
    After revocation remove blocked generations under the retention policy.
    Do not restore an older grant by switching back to a stale source.
 
-No application-wide writer lock is installed by these modules. An isolated
+The coordinator only protects changes submitted through its adapter. An isolated
 staging import, successful SQL timings and a synthetic revocation test do
 not establish end-to-end readiness. Require a live revocation test and
 a signed Android run covering cold reads during synchronization before release.
+
+## Coordination and recovery
+
+Instantiate `createPlanCoordinator({db,source})` on the trusted writer and
+supply it as `writer` to the publisher. The source must confirm its durable
+exclusion of legacy writes through `legacyWritersFenced(claim)` and return
+the immutable reservation header through `describeSite(claim)`. A migration
+switch alone cannot establish that guarantee.
+
+Use `writer.mutateSite({org,site},fn)` for a single authorized mutation. The
+lock and invalidation of active and staged copies commit together. The
+adapter returns `{committed:true,nonce:claim.nonce,value}` only after a
+definitive source commit. Rebuild the site under a fresh publication claim.
+Keep all affected scopes closed during any cross-site change.
+
+On an ambiguous outcome, stop and drain the original operation, including
+delayed retries. Match its exact organization, site and nonce. Quarantine
+a held claim as uncertain, verify invalidation, reconcile against the
+authoritative source, restore all writer exclusions and release that exact
+uncertain claim. Keep nonce tombstones. Elapsed time cannot release a lock.
+Block preexisting uncoordinated staging generations before a new export.
 
 ## Local checks
 

@@ -1,0 +1,104 @@
+// Trusted server only. Never bundle into the reader Worker or accept source
+// adapters, callbacks, claims or grants from a request. D1 serializes these
+// callers only. The authoritative source must independently enforce a durable
+// fence on ALL legacy writes for the whole operation, including queued jobs.
+// Leave the pilot disabled until that condition holds across every route.
+import { randomBytes } from 'node:crypto';
+
+const acquire = `
+  INSERT INTO bt_plan_writers(nonce,org,site,operation)
+  SELECT ?,?,?,? WHERE NOT EXISTS (
+    SELECT 1 FROM bt_plan_writers WHERE org=? AND site=? AND status!='released'
+  )`;
+const owned = `
+  SELECT 1 AS held FROM bt_plan_writers w
+  WHERE nonce=? AND org=? AND site=? AND operation=? AND status='held'
+    AND (operation='publish' OR NOT EXISTS (
+      SELECT 1 FROM bt_generations g WHERE g.org=w.org AND g.site=w.site
+        AND g.state IN ('active','staging')
+    ))`;
+const update = `
+  UPDATE bt_plan_writers SET status=?
+  WHERE nonce=? AND org=? AND site=? AND operation=? AND status='held'`;
+
+function check(ok,reason) {
+  if (!ok) throw Error(reason);
+}
+
+export function createPlanCoordinator({db, source}) {
+  const leases = new WeakMap();
+  const key = c => [c.nonce,c.org,c.site,c.operation];
+  async function confirmed(claim) {
+    if (await source.legacyWritersFenced(claim) !== true) return false;
+    const row = await db.withSession('first-primary').prepare(owned).bind(...key(claim)).first();
+    return row?.held === 1;
+  }
+  async function verifyFence(lease) {
+    const claim = leases.get(lease);
+    return !!claim && await confirmed(claim) && lease.validUntil > Date.now();
+  }
+  async function transition(claim,status) {
+    const result = await db.prepare(update).bind(status,...key(claim)).run();
+    check(result.success && Number.isSafeInteger(result.meta.changes) && result.meta.changes>0,'CLAIM_UNCERTAIN');
+  }
+
+  async function run(operation,scope,fn) {
+    const {org,site} = scope ?? {};
+    check(typeof org==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(org) &&
+      typeof site==='string' && site.length && site.length<=255 && site.trim()===site &&
+      !/[\x00-\x1f\x7f\ud800-\udfff]/u.test(site),'SCOPE');
+    check(typeof fn==='function' && typeof source?.legacyWritersFenced==='function' &&
+      (operation==='mutate' || typeof source.describeSite==='function'),'DISABLED');
+    const claim = Object.freeze({org,site,operation,nonce:randomBytes(16).toString('hex')});
+    // A lost acquisition response must not start any external call. Claims
+    // left held by a lost response or process crash require reconciliation.
+    const result = await db.prepare(acquire).bind(...key(claim),org,site).run();
+    // At most one claim matches. Some adapters include trigger changes.
+    check(result.success && Number.isSafeInteger(result.meta.changes) && result.meta.changes>=0,'CLAIM_UNCERTAIN');
+    check(result.meta.changes>0,'BUSY');
+    let lease;
+    try {
+      check(await confirmed(claim),'FENCE');
+      let value;
+      if (operation==='publish') {
+        // Only the immutable reservation header is read before staging.
+        const {siteName,ai,expectedPlans,expectedPins,validUntil} = await source.describeSite(claim);
+        lease = Object.freeze({...claim,siteName,ai,expectedPlans,expectedPins,validUntil});
+        leases.set(lease,claim);
+        check(Number.isSafeInteger(validUntil) && await verifyFence(lease),'FENCE');
+        value = await fn(lease);
+        check(await verifyFence(lease),'FENCE');
+      } else {
+        // The authorized mutation adapter must await a durable, terminal
+        // source receipt for this nonce. An enqueue or timeout is not final.
+        const receipt = await fn(claim);
+        check(receipt?.committed===true && receipt.nonce===claim.nonce,'MUTATION_UNCERTAIN');
+        check(await confirmed(claim),'FENCE');
+        value = receipt.value;
+      }
+      await transition(claim,'released');
+      return value;
+    } catch (error) {
+      // No automatic unlock on failure. The nonce predicate also prevents a
+      // delayed acknowledgement from touching a later owner's generation.
+      await transition(claim,'uncertain');
+      throw error;
+    } finally {
+      if (lease) leases.delete(lease);
+    }
+  }
+
+  return Object.freeze({
+    withExclusive:(scope,fn)=>run('publish',scope,fn),
+    verifyFence,
+    mutateSite:(scope,fn)=>run('mutate',scope,fn),
+  });
+}
+
+// Recovery is operator-only. Stop and drain the original writer, including
+// source retries. For the exact org, site and nonce, transition a held row
+// to uncertain and verify all active/staging rows are blocked. Reconcile the
+// authoritative outcome and restore all source fences before transitioning
+// that same uncertain nonce to released. Never replay a mutation on timeout,
+// delete a claim, unseal old data or attempt takeover based on elapsed time.
+// Rebuild independently from current authenticated reads after recovery.
