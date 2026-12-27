@@ -4,22 +4,9 @@ import { syncPlanLists } from '../vercel-app/lib/plan-sync-v3';
 
 vi.mock('../vercel-app/lib/rateLimit',()=>({checkRateLimit:()=>({allowed:true})}));
 
-// Make Auth's network lifetime deterministic. As in the SDK, getUser gets
-// a bearer but no signal. It uses the client's custom fetch for cancellation.
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: (url: string, _key: string, options: {global?: {fetch: typeof fetch}}) => ({
-    auth: {
-      async getUser(token: string) {
-        const response = await (options.global?.fetch ?? fetch)(url + '/auth/v1/user',
-          {headers: {authorization: 'Bearer ' + token}});
-        return response.ok
-          ? {data: {user: await response.json()}, error: null}
-          : {data: {user: null}, error: {status: response.status}};
-      },
-    },
-  }),
-}));
-
+// Keep the installed Supabase SDK and only control its HTTP transport.
+// Return real JSON errors so its error decoder can distinguish 401 from
+// transient transport failures. No externally issued identity is required.
 const org = '11111111-2222-4333-8444-555555555555';
 const actor = '22222222-3333-4444-8555-666666666666';
 const user = {id: actor, user_metadata: {name: 'Alice'}};
@@ -76,7 +63,7 @@ it('shares only concurrent checks for the same bearer and isolates each subseque
   expect(results[1]?.authUser.user_metadata.name).toBe('Alice');
   const next=read(sync);
   await ready(2);
-  live[1].release(new Response(null,{status:401}));
+  live[1].release(Response.json({code:401,error_code:'bad_jwt',msg:'Invalid JWT'},{status:401}));
   expect(await next.result).toBeNull();
 });
 
@@ -126,7 +113,7 @@ it('cancels the underlying fetch only when the last reader leaves and cannot ove
   await settle();
   const also=read(sync);
   await joined(also);
-  live[1].release(new Response(null,{status:401}));
+  live[1].release(Response.json({code:401,error_code:'bad_jwt',msg:'Invalid JWT'},{status:401}));
   expect(await Promise.all([next.result,also.result])).toEqual([null,null]);
   expect(live).toHaveLength(2);
 });
@@ -154,7 +141,7 @@ it('returns HTTP 503 for both list requests when the concurrent opening receives
     for (const list of lists)expect(list.listener).toHaveBeenCalled();
   },{interval:2});
   const reject=expect(first.result).rejects.toThrow('Authentication service unavailable');
-  live[0].release(new Response(null,{status:504}));
+  live[0].release(Response.json({code:504,msg:'Gateway timeout'},{status:504}));
   await reject;
   for(const list of lists) {
     const response=await list.result;
@@ -175,7 +162,7 @@ it.each([408,429,500,502,503,504,0])('reports transient status %i to all readers
   const requests=[read(),read(sync)];
   await joined(...requests);
   const errors=requests.map(x=>expect(x.result).rejects.toThrow('Authentication service unavailable'));
-  if(code)live[0].release(new Response(null,{status:code}));
+  if(code)live[0].release(Response.json({code,msg:'Unavailable'},{status:code}));
   else live[0].fail();
   await Promise.all(errors);
   const retry=read(sync);
@@ -194,7 +181,7 @@ it('bounds slow checks independently of a transport ignoring abort and starts fr
   expect(live[0].signal.aborted).toBe(true);
   const retry=read();
   await ready(2);
-  live[0].release(new Response(null,{status:401}));
+  live[0].release(Response.json({code:401,error_code:'bad_jwt',msg:'Invalid JWT'},{status:401}));
   live[1].release(Response.json(user));
   expect((await retry.result)?.authUser.id).toBe(actor);
 });
@@ -207,7 +194,7 @@ it('new reads outside the join window do not inherit an older in-flight decision
   vi.mocked(Date.now).mockReturnValue(now+501);
   const late=read(sync);
   await ready(2);
-  live[1].release(new Response(null,{status:401}));
+  live[1].release(Response.json({code:401,error_code:'bad_jwt',msg:'Invalid JWT'},{status:401}));
   expect(await late.result).toBeNull();
   live[0].release(Response.json(user));
   expect((await first.result)?.authUser.id).toBe(actor);
@@ -215,6 +202,7 @@ it('new reads outside the join window do not inherit an older in-flight decision
 
 it('bounds subscribers per pending token and does not evict callers on overflow',async()=>{
   const requests=Array.from({length:9},()=>read(sync));
+  await joined(...requests);
   await ready(2);
   for(const entry of live)entry.release(Response.json(user));
   expect((await Promise.all(requests.map(r=>r.result))).every(s=>s?.authUser.id===actor)).toBe(true);
