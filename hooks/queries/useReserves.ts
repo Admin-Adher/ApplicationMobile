@@ -1,9 +1,10 @@
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { nativePlanSyncV3, readNativePlanSyncV3 } from '@/lib/nativePlanSyncV3';
 import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
+import type { EvidenceAction } from '@/lib/nativeReserveEvidenceV3';
 import { nativePlanWritesV3, planCommandPending } from '@/lib/nativePlanCommandsV3';
 import {
-  createPlanIntent, editPlanIntent, planCommandBody, type NativePlanCommand, type PlanIntent,
+  commentPlanIntent, createPlanIntent, editPlanIntent, planCommandBody, type NativePlanCommand, type PlanIntent,
 } from '@/lib/nativePlanFormsV3';
 import { createVisibleSync, isVisibleReadDenied, visibleLocalRows } from '@/lib/visibleSync';
 import { wakeRead } from '@/lib/androidWakeReceipt';
@@ -250,7 +251,9 @@ function createReserveWithPhotosRpcArgs(source: Record<string, any>, reserve: Re
 }
 
 export function useReserves() {
-  const { user, isSessionValidationPending } = useAuth();
+  const { user, permissions, isSessionValidationPending } = useAuth();
+  const commentRights = useRef(permissions);
+  commentRights.current = permissions;
   const userId = user?.id;
   const delegated = nativePlanSyncV3(user);
   const scoped = delegated || nativeSyncV2;
@@ -486,7 +489,7 @@ export function useReserves() {
   // Never publish speculative reserve data or discard an unsupported field.
   const submitPlan = useCallback(async (
     id: string, site: string | undefined, action: string, input: unknown,
-    intent: PlanIntent | null, batch = false,
+    build: PlanIntent | null | ((operation: string) => PlanIntent | null), batch = false,
   ): Promise<boolean> => {
     if (!nativePlanWritesV3(user) || !user?.organizationId || !user.name || previewOwner.current !== user || !isSupabaseConfigured) {
       Alert.alert('Modification suspendue', 'Vérifiez votre compte et la file de synchronisation avant de poursuivre.');
@@ -494,6 +497,7 @@ export function useReserves() {
     }
     const meta = { owner: user.id, org: user.organizationId, site: site ?? '', reserve: id,
       operation: newOperationId(), state: 'queued' as const };
+    const intent = typeof build === 'function' ? build(meta.operation) : build;
     const candidate = intent && { ...meta, ...intent };
     const command: NativePlanCommand = candidate && planCommandBody(candidate, user.name) &&
       !planCommandPending(queueRef.current, id, true)
@@ -502,6 +506,15 @@ export function useReserves() {
       await enqueueOperationDurable({ table: 'reserves', op: 'rpc', planCommand: command });
       if (previewOwner.current !== user) return false;
       if (command.kind === 'draft') {
+        if (action === 'liftRequest' || action === 'editPhotos' || action === 'rejectLift') {
+          Alert.alert('Brouillon enregistré sur cet appareil',
+            'Retrouvez-le sur la fiche de la réserve. Aucun envoi automatique. Le statut et les photos du chantier restent inchangés.');
+          return true;
+        }
+        if (action === 'addComment' || action === 'updateComment' || action === 'deleteComment') {
+          Alert.alert('Commentaire en brouillon', 'La demande reste dans la file de cet appareil. Vérifiez vos droits et la version de la réserve avant de la ressaisir.');
+          return false;
+        }
         Alert.alert('Saisie conservée localement',
           'Aucun envoi. Vérifiez le chantier et la file. Les photos, liens et modifications d’historique nécessitent une prise en charge séparée.');
         return false;
@@ -1042,9 +1055,23 @@ export function useReserves() {
     }
   }, [queryClient, userId, planSqlBlocked, submitPlan, isOnlineRef, enqueueOperation, persist, applyUploadedPhotoPayload]);
 
-  const updateReserveFields = useCallback(async (r: Reserve, intent?: 'placement') => {
+  const updateReserveFields = useCallback(async (r: Reserve, intent?: 'placement' | EvidenceAction) => {
+    // Keep an indivisible photo edit or lift request local. This explicit
+    // intent never falls through to a scalar command or a legacy mutation.
+    if (intent === 'liftRequest' || intent === 'editPhotos') {
+      const saved = await submitPlan(r.id, r.chantierId, intent, r, null);
+      return saved ? 'draft' as const : undefined;
+    }
+    if (typeof intent === 'object') {
+      if (intent?.action !== 'rejectLift') return;
+      const saved = await submitPlan(r.id, r.chantierId, 'rejectLift', {
+        id: r.id, chantierId: r.chantierId, planId: r.planId, title: r.title,
+        baseVersion: r.version, status: 'in_progress', reason: intent.reason,
+      }, null);
+      return saved ? 'draft' as const : undefined;
+    }
     return updateReserve(r, intent);
-  }, [updateReserve]);
+  }, [updateReserve, submitPlan]);
 
   const deleteReserve = useCallback(async (id: string) => {
     const prev = queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [];
@@ -1434,8 +1461,9 @@ export function useReserves() {
   const addComment = useCallback(async (reserveId: string, content: string, author?: string) => {
     if (planSqlBlocked() || planCommandPending(queueRef.current, reserveId)) {
       const row = queryClient.getQueryData<Reserve[]>(queryKeys.reserves())?.find(item => item.id === reserveId);
-      await submitPlan(reserveId, row?.chantierId, 'addComment', { reserveId, content, author }, null);
-      return;
+      return submitPlan(reserveId, row?.chantierId, 'addComment', { reserveId, content },
+        operation => author != null && author !== user?.name ? null :
+          commentPlanIntent(row, user, commentRights.current, operation, { action: 'add', content }));
     }
     // IMPORTANT : lire depuis queryClient.getQueryData (live cache) et non depuis
     // query.data (qui peut être stale dans le closure du useCallback). Sinon, après
@@ -1469,8 +1497,10 @@ export function useReserves() {
   const updateComment = useCallback(async (reserveId: string, commentId: string, newContent: string) => {
     if (planSqlBlocked() || planCommandPending(queueRef.current, reserveId)) {
       const row = queryClient.getQueryData<Reserve[]>(queryKeys.reserves())?.find(item => item.id === reserveId);
-      await submitPlan(reserveId, row?.chantierId, 'updateComment', { reserveId, commentId, newContent }, null);
-      return;
+      return submitPlan(reserveId, row?.chantierId, 'updateComment', { reserveId, commentId, newContent },
+        operation => commentPlanIntent(row, user, commentRights.current, operation, {
+          action: 'edit', id: commentId, content: newContent,
+        }));
     }
     const reserves = queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [];
     const reserve = reserves.find(r => r.id === reserveId);
@@ -1503,8 +1533,8 @@ export function useReserves() {
   const deleteComment = useCallback(async (reserveId: string, commentId: string) => {
     if (planSqlBlocked() || planCommandPending(queueRef.current, reserveId)) {
       const row = queryClient.getQueryData<Reserve[]>(queryKeys.reserves())?.find(item => item.id === reserveId);
-      await submitPlan(reserveId, row?.chantierId, 'deleteComment', { reserveId, commentId }, null);
-      return;
+      return submitPlan(reserveId, row?.chantierId, 'deleteComment', { reserveId, commentId },
+        operation => commentPlanIntent(row, user, commentRights.current, operation, { action: 'delete', id: commentId }));
     }
     const reserves = queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [];
     const reserve = reserves.find(r => r.id === reserveId);

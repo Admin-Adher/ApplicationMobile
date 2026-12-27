@@ -30,6 +30,7 @@ import {
 import { createAuthScopedLoadGuard } from '@/lib/auth-load-guard';
 import { openWebPdf, webPdfClaim, webPdfPilot, type WebPdfAccess, type WebPdfClaim } from '@/lib/web-plan-media-v3';
 import { createWorkspaceVisibleSync, lostVisibleRows } from '@/lib/workspace-visible-sync';
+import { samePlanRows, watchPlanLists } from '@/lib/workspace-plan-refresh';
 import { isVisibleReadDenied } from '../../../lib/visibleSync';
 const planReaderV2 = process.env.NEXT_PUBLIC_PLAN_READER_V2 === '1';
 import { publishWhenCurrent, createWorkspaceReadQueue, workspaceTablesForTab, sameWorkspaceAuthority } from '@/lib/progressive-workspace-load';
@@ -185,7 +186,8 @@ import {
 import workspaceStyles from './plan-reserve-workspace/PlanReserveWorkspace.module.css';
 import styles from './web.module.css';
 import { useWebOutbox } from '@/lib/use-web-outbox';
-import { holdLegacyPlanWrite, planCreateFields, webPlanWriteScope, queueWebPlanWrite, sendWebPlanStatus } from '@/lib/web-plan-status';
+import { canWritePlanComment, holdLegacyPlanWrite, planCommentMatches, planCreateFields, planStatusEnabled,
+  webPlanWriteScope, queueWebPlanWrite, sendWebPlanStatus } from '@/lib/web-plan-status';
 import { reserveDuplicatePayload } from '@/lib/reserve-duplicate';
 import { reserveBatchOperation, type ReserveBatchChange } from '@/lib/reserve-batch';
 import { DEFAULT_RESERVE_LIST_FILTERS, matchesReserveListFilters, reserveLotLabel, reserveLotSearchText, selectedReserveRows, sortReserveList, type ReserveListFilters, type ReserveListSort } from '@/lib/reserve-list-model';
@@ -3003,6 +3005,8 @@ export default function BuildTrackWebPage() {
 
 function BuildTrackWebWorkspace() {
   const [authLoadGuard] = useState(createAuthScopedLoadGuard);
+  const [planListLease, setPlanListLease] = useState<ReturnType<typeof authLoadGuard.begin> | null>(null);
+  const planWatcher = useRef<ReturnType<typeof watchPlanLists>>(null);
   const [visibleLists] = useState(() => createWorkspaceVisibleSync(planReaderV2, (params, signal) =>
     supabaseBrowser.rpc('mobile_sync_visible_v2', params).abortSignal(signal), {
       organizationId: process.env.NEXT_PUBLIC_PLAN_SYNC_V3_ORG,
@@ -3393,7 +3397,7 @@ function BuildTrackWebWorkspace() {
   };
 
   useEffect(() => {
-    if (!session?.user?.id || !profile?.organization_id) return;
+    if (!session?.user?.id || !profile?.organization_id || session.user.id !== profile.id) return;
     const orgFilter = `organization_id=eq.${profile.organization_id}`;
     if (profile.role === 'magasinier') {
       const warehouseChannel = supabaseBrowser
@@ -3407,6 +3411,7 @@ function BuildTrackWebWorkspace() {
         .subscribe();
       return () => { supabaseBrowser.removeChannel(warehouseChannel); };
     }
+    let active = true;
     const channel = supabaseBrowser
       .channel('web-live')
       .on('postgres_changes' as any, { event: '*', schema: 'public', table: 'messages', filter: orgFilter }, (payload: any) => {
@@ -3417,12 +3422,14 @@ function BuildTrackWebWorkspace() {
           }
           return { ...prev, messages: mergeRealtimeRow(prev.messages, payload) };
         });
-      })
-      .on('postgres_changes' as any, { event: '*', schema: 'public', table: 'reserves', filter: orgFilter }, (payload: any) => {
+      });
+    if (!visibleLists.delegates(profile)) {
+      channel.on('postgres_changes' as any, { event: '*', schema: 'public', table: 'reserves', filter: orgFilter }, (payload: any) => {
         setData(prev => {
+          if (!active || authUserIdRef.current !== profile.id || visibleLists.delegates(workspaceSnapshotRef.current.profile)) return prev;
           const incoming = payload?.eventType === 'INSERT' ? payload?.new : null;
           if (incoming?.id && ![...prev.reserves, ...prev.deletedReserves].some((r: any) => r.id === incoming.id)) {
-            queueMicrotask(() => realtimeEventRef.current?.('reserve', incoming));
+            queueMicrotask(() => { if (active) realtimeEventRef.current?.('reserve', incoming); });
           }
           const merged = mergeRealtimeRow([...prev.reserves, ...prev.deletedReserves], payload);
           const visible = visibleReservesForProfile(merged, profile, prev.companies);
@@ -3432,7 +3439,9 @@ function BuildTrackWebWorkspace() {
             deletedReserves: visible.filter((reserve: any) => isReserveDeleted(reserve)),
           };
         });
-      })
+      });
+    }
+    channel
       .on('postgres_changes' as any, { event: '*', schema: 'public', table: 'inventory_products', filter: orgFilter }, (payload: any) => {
         setData(prev => ({ ...prev, inventoryProducts: mergeRealtimeRow(prev.inventoryProducts, payload) }));
       })
@@ -3441,9 +3450,76 @@ function BuildTrackWebWorkspace() {
       })
       .subscribe();
     return () => {
+      active = false;
       supabaseBrowser.removeChannel(channel);
     };
-  }, [session?.user?.id, profile?.organization_id, profile?.role]);
+  }, [session?.user?.id, profile?.id, profile?.organization_id, profile?.role, visibleLists]);
+
+  useEffect(() => {
+    if (!planListLease || !profile || !authUser?.id) return;
+    const userId = authUser.id;
+    const current = () => planListLease.isCurrent() && !planListLease.signal.aborted &&
+      authUserIdRef.current === userId && statusOwner.current === actionOwner &&
+      sameWorkspaceAuthority(workspaceSnapshotRef.current.profile,profile);
+    const discard = () => void visibleLists.store(() => clearWorkspaceSnapshot(userId)).catch(() => undefined);
+    const watcher = watchPlanLists(visibleLists,profile,userId,planListLease,{
+      current,
+      denied() {
+        discard();
+        planWatcher.current = null;
+        setPlanListLease(null);
+        setData(previous => ({
+          ...previous,sitePlans:[],reserves:[],deletedReserves:[],
+          photos:previous.photos.filter(photo => !(photo.reserve_id ?? photo.reserveId)),
+        }));
+        setSelectedPlanId(null);
+        setSelectedReserveId(null);
+        setPageAction(null);
+        setLoadedTables(previous => previous.filter(table => table !== 'site_plans' && table !== 'reserves'));
+        setFailedLoadTables(previous => [...new Set([...previous,'site_plans','reserves'])]);
+      },
+      publish(rows,sitePlans) {
+        const before = workspaceSnapshotRef.current.data;
+        const visible = visibleReservesForProfile(rows,profile,before.companies);
+        const reserves = visible.filter(row => !isReserveDeleted(row));
+        const deletedReserves = visible.filter(isReserveDeleted);
+        const changedPlans = !samePlanRows(before.sitePlans,sitePlans);
+        const changedReserves = !samePlanRows(before.reserves,reserves) || !samePlanRows(before.deletedReserves,deletedReserves);
+        if (!changedPlans && !changedReserves) return;
+        const lostPlans = lostVisibleRows(before.sitePlans,sitePlans);
+        if (lostPlans) setPageAction(null);
+        if (lostVisibleRows(before.reserves,reserves) || lostPlans) discard();
+        else void visibleLists.store(async () => {
+          const entry = await readWorkspaceSnapshot<{ profile: Profile; workspace: Partial<WebState> }>(userId);
+          if (!entry) return;
+          if (!current() || !sameWorkspaceAuthority(entry.snapshot.profile,profile)) return clearWorkspaceSnapshot(userId);
+          const workspace = {...entry.snapshot.workspace,reserves,sitePlans};
+          await writeWorkspaceSnapshot(userId,{profile:entry.snapshot.profile,workspace},entry.savedAt);
+        }).catch(discard);
+        if (changedReserves) {
+          const known = new Set([...before.reserves,...before.deletedReserves].map(row => row.id));
+          const incoming = reserves.find(row => !known.has(row.id));
+          if (incoming) realtimeEventRef.current?.('reserve',incoming);
+          setSelectedReserveId(id => id && reserves.some(row => row.id === id) ? id : null);
+        }
+        if (changedPlans) setSelectedPlanId(id => id && sitePlans.some(row => row.id === id) ? id : sitePlans[0]?.id ?? null);
+        const visibleIds = new Set(visible.map(row => row.id));
+        setData(previous => ({
+          ...previous,
+          ...(changedReserves ? {reserves,deletedReserves} : {}),
+          ...(changedPlans ? {sitePlans} : {}),
+          ...(changedReserves ? {
+            photos: previous.photos.filter(photo => {
+              const reserveId = photo.reserve_id ?? photo.reserveId;
+              return reserveId ? visibleIds.has(reserveId) : profile.role !== 'sous_traitant';
+            }),
+          } : {}),
+        }));
+      },
+    });
+    planWatcher.current = watcher;
+    return () => { watcher?.stop(); planWatcher.current = null; };
+  }, [planListLease,profile,authUser?.id,actionOwner,visibleLists]);
 
   // Persistance du suivi de lecture des messages (par utilisateur).
   useEffect(() => {
@@ -3480,6 +3556,7 @@ function BuildTrackWebWorkspace() {
 
   async function loadEverything(user: SupabaseUser, opts: { background?: boolean } = {}) {
     const loadLease = authLoadGuard.begin(user.id);
+    setPlanListLease(null);
     const companyReadRevision = companyRefreshGuard.checkpoint();
     if (!loadLease.isCurrent()) return;
     if (opts.background) setSyncing(true);
@@ -3816,6 +3893,9 @@ function BuildTrackWebWorkspace() {
         inventoryMovements,
       };
       saveOfflineSnapshot(loadedProfile, nextData);
+      if (visibleLists.delegates(loadedProfile) && !loadLease.signal.aborted &&
+          !failedTables.some(table => table === 'reserves' || table === 'site_plans' ||
+            (table === 'companies' && loadedProfile.role === 'sous_traitant'))) setPlanListLease(loadLease);
       // Datasets were published independently; do not overwrite later edits/realtime here.
       setSelectedProjectId(prev => prev !== 'all' && chantiers.some((c: any) => c.id === prev) ? prev : chantiers[0]?.id ?? 'all');
       setSelectedReserveId(prev => prev && scopedReserves.some((r: any) => r.id === prev) ? prev : null);
@@ -4302,21 +4382,36 @@ function BuildTrackWebWorkspace() {
   }
 
   async function saveReserveComment(reserve: any, action: 'add' | 'edit' | 'delete', content?: string, target?: Comment) {
-    if (unsupportedReserveWrite(reserve)) return false;
     const org = profile?.organization_id;
     if (!reserve?.id || !org || !authUser?.id || !(canCreate(profile) || canUseReserveTunnel(profile))) return false;
     const text = content?.trim() ?? '';
     if (action !== 'delete' && (!text || text.length > 500)) return false;
     if (action !== 'add' && !target) return false;
     const id = crypto.randomUUID();
-    const change: ReserveCommentChange = action === 'add'
-      ? { action, comment: { id, author: userLabel(profile, authUser), authorId: authUser.id, content: text, createdAt: nowISO() } }
-      : action === 'edit'
-        ? { action, commentId: target!.id, previousContent: target!.content, content: text, editedAt: nowISO() }
-        : { action, commentId: target!.id };
     setError('');
     try {
-      await outbox.enqueue('reserve_comment', { id, reserveId: reserve.id, organization_id: org, change });
+      if (webPlanWriteScope(org) || webPlanWriteScope(reserve.organization_id)) {
+        if (!canWritePlanComment(profile?.role,canEdit(profile),canCreate(profile)) ||
+            (action !== 'add' && target?.authorId !== authUser.id))
+          throw Error('Votre compte ne permet pas cette action sur le commentaire.');
+        const comment = action === 'add' ? {action,id,content:text} :
+          action === 'edit' ? {action,id:target!.id,content:text,previousContent:target!.content} :
+            {action,id:target!.id};
+        const payload = {...planReserveScope(reserve),id,reserveId:reserve.id,
+          baseVersion:reserve.version,patch:{comment}};
+        const confirmed = workspaceSnapshotRef.current.data.reserves.find(row => row.id === reserve.id);
+        if (!planCommentMatches(authUser.id,confirmed,payload))
+          throw Error('Synchronisez la réserve et vérifiez le commentaire avant de réessayer.');
+        await queueWebPlanWrite(outboxOwner,'reserve_edit',payload);
+        if (statusOwner.current !== actionOwner || authUserIdRef.current !== authUser.id) return false;
+      } else {
+        const change: ReserveCommentChange = action === 'add'
+          ? { action, comment: { id, author: userLabel(profile, authUser), authorId: authUser.id, content: text, createdAt: nowISO() } }
+          : action === 'edit'
+            ? { action, commentId: target!.id, previousContent: target!.content, content: text, editedAt: nowISO() }
+            : { action, commentId: target!.id };
+        await outbox.enqueue('reserve_comment', { id, reserveId: reserve.id, organization_id: org, change });
+      }
       if (navigator.onLine) void outbox.flush();
       else setNotice('Commentaire conservé sur ce navigateur.');
       return true;
@@ -6358,6 +6453,17 @@ function BuildTrackWebWorkspace() {
       const active = !!profile && !supportOrg && profile.role !== 'super_admin' && visibleLists.delegates(profile);
       const outcome = await sendWebPlanStatus(operation, {
         owner: outboxOwner, org: profile?.organization_id ?? '', current,
+        role: profile?.role,
+        commentReserve(id) {
+          if (!planListLease?.isCurrent() || planListLease.signal.aborted || !planWatcher.current) return undefined;
+          const snapshot = workspaceSnapshotRef.current.data;
+          const row = snapshot.reserves.find(reserve => reserve.id === id);
+          if (!row || !snapshot.sitePlans.some(plan => plan.id === row.plan_id &&
+              plan.organization_id === row.organization_id && plan.chantier_id === row.chantier_id &&
+              !plan.deleted_at && !plan.file_deleted_at && !plan.replaced_by_plan_id && plan.is_latest_revision !== false))
+            return null;
+          return row;
+        },
         canEdit: active && canEdit(profile), canMovePins: active && canMovePins(profile),
         canEditOwn: active && resolveWebPermissions(profile).canEditOwn,
         canCreate: active && canCreate(profile), canDelete: active && canDelete(profile),
@@ -6376,7 +6482,8 @@ function BuildTrackWebWorkspace() {
         setNotice(message + (outcome === 'pending' ? ' La mise à jour du plan est en attente.' : ''));
         if (operation.kind === 'reserve_delete') setSelectedReserveId(id => id === operation.payload.reserveId ? null : id);
         if (outcome === 'published' && authUser && visibleLists.delegates(profile)) {
-          await loadEverything(authUser,{ background:true });
+          if (planWatcher.current) await planWatcher.current.refresh();
+          else await loadEverything(authUser,{ background:true });
         }
       } else if (outcome === 'unavailable') {
         setError('Envoi suspendu. Vérifiez le compte et la disponibilité du service des plans.');
@@ -7961,8 +8068,12 @@ function BuildTrackWebWorkspace() {
                 onRestore={restoreReserveWeb}
                 onPermanentDelete={permanentlyDeleteReserveWeb}
                 onComment={saveReserveComment}
-                commentActor={{ id: authUser?.id ?? '', name: userLabel(profile, authUser) }}
-                canComment={canCreate(profile) || canUseReserveTunnel(profile)}
+                commentActor={{ id: authUser?.id ?? '', name: userLabel(profile, authUser),
+                  strict: webPlanWriteScope(profile?.organization_id) }}
+                canComment={webPlanWriteScope(profile?.organization_id)
+                  ? !supportOrg && visibleLists.delegates(profile) && planStatusEnabled(profile?.organization_id) &&
+                    canWritePlanComment(profile?.role,canEdit(profile),canCreate(profile))
+                  : canCreate(profile) || canUseReserveTunnel(profile)}
                 onCreate={() => openReserveCreate()}
                 onEdit={openReserveEdit}
                 onDuplicate={duplicateReserveWeb}
@@ -8667,7 +8778,7 @@ function ReservesView(props: {
   onRestore: (reserve: any) => Promise<void> | void;
   onPermanentDelete: (reserve: any) => Promise<void> | void;
   onComment: (reserve: any, action: 'add' | 'edit' | 'delete', content?: string, target?: Comment) => Promise<boolean>;
-  commentActor: { id: string; name: string };
+  commentActor: { id: string; name: string; strict: boolean };
   canComment: boolean;
   onCreate: () => void;
   onEdit: (reserve: any) => void;
@@ -8776,6 +8887,8 @@ function ReservesView(props: {
   const mobileDetailReserve = reserveDetailOpen ? explicitlySelectedReserve : null;
   const showMobileReserveDetail = isCompactReserveView && !!mobileDetailReserve;
   const detailReserve = showMobileReserveDetail ? mobileDetailReserve : selectedReserve;
+  const canCommentOnDetail = !isTrashView && props.canComment &&
+    (props.commentActor.strict || !webPlanWriteScope(detailReserve?.organization_id));
   const correctiveTask = detailReserve && (
     props.correctiveTasks.find(task => task.id === detailReserve.linked_task_id) ??
     props.correctiveTasks.find(task => task.reserve_id === detailReserve.id)
@@ -9896,7 +10009,7 @@ function ReservesView(props: {
                   context={{ choice: detailReserve.id, label: reserveReference(detailReserve) }} />
               </PageActions>
             )}
-            {!isTrashView && props.canComment && <form
+            {canCommentOnDetail && <form
               className={styles.commentForm}
               onSubmit={async event => {
                 event.preventDefault();
@@ -9971,7 +10084,7 @@ function ReservesView(props: {
               </div>
             )}
             <ReserveCommentList key={detailReserve.id} comments={Array.isArray(detailReserve.comments) ? detailReserve.comments : []}
-              actor={props.commentActor} editable={!isTrashView && props.canComment}
+              actor={props.commentActor} editable={canCommentOnDetail}
               onChange={(action, comment, content) => props.onComment(detailReserve, action, content, comment)} />
             <HistoryBlock title="Historique" rows={detailReserve.history ?? []} />
             </div>
@@ -10058,7 +10171,7 @@ function ReservesView(props: {
 
 function ReserveCommentList({ comments, actor, editable, onChange }: {
   comments: Comment[];
-  actor: { id: string; name: string };
+  actor: { id: string; name: string; strict: boolean };
   editable: boolean;
   onChange: (action: 'edit' | 'delete', comment: Comment, content?: string) => Promise<boolean>;
 }) {
@@ -10080,11 +10193,12 @@ function ReserveCommentList({ comments, actor, editable, onChange }: {
     <section className={styles.historyBlock} aria-label="Commentaires de la réserve">
       <h3>Commentaires</h3>
       {comments.length ? comments.map((comment, index) => {
-        const own = editable && Boolean(actor.id) && (comment.authorId ? comment.authorId === actor.id : comment.author === actor.name);
+        const own = editable && Boolean(actor.id) && (comment.authorId ? comment.authorId === actor.id :
+          !actor.strict && comment.author === actor.name);
         return (
           <div key={comment.id ?? index} className={styles.timelineItem}>
             <strong>{comment.author}</strong>
-            {editing && editing.id === comment.id ? (
+            {editing && editing.id === comment.id && (!actor.strict || own) ? (
               <form className={styles.commentForm} onSubmit={event => { event.preventDefault(); void change('edit', editing); }}>
                 <input aria-label="Texte du commentaire" autoFocus value={content} onChange={event => setContent(event.target.value)} maxLength={500} />
                 <button type="submit" disabled={busy || !content.trim()}>Enregistrer le commentaire</button>

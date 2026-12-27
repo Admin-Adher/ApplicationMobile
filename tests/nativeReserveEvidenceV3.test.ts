@@ -1,0 +1,175 @@
+import { strict as assert } from 'node:assert';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
+import { it, vi } from 'vitest';
+import { evidenceDrafts, persistEvidencePhoto, storedPhotos } from '../lib/nativeReserveEvidenceV3';
+import type { Reserve, ReservePhoto } from '../constants/types';
+
+const path = 'file:///documents/photos/fixture.jpg';
+const uri = 'file:///cache/camera.jpg';
+const user = { id: 'actor', organizationId: 'org', name: 'Test' };
+const original: Reserve = {
+  id: 'r', chantierId: 'site', planId: 'p', title: 'R', description: 'Details', version: 3, priority: 'medium',
+  company: 'A', companies: ['A'], building: 'A', zone: 'north', level: '1', status: 'open', history: [], comments: [],
+  createdAt: '2026-06-01', deadline: '—', photoUri: 'btmedia://existing',
+};
+const photo: ReservePhoto = { id: 'proof', kind: 'resolution', uri: path, takenBy: user.name, takenAt: '2026-06-01' };
+
+// Exercise the real event handlers without loading Expo, the network or a device.
+const source = readFileSync('app/reserve/[id].tsx', 'utf8');
+const tree = ts.createSourceFile('screen.tsx', source, ts.ScriptTarget.Latest, true);
+const component = tree.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === 'ReserveDetailScreen') as ts.FunctionDeclaration;
+const names = ['keepEvidencePhoto','saveEditPhoto','saveLiftPhoto','handleSubmitLiftRequest','handleSaveEdit',
+  'handleRejectVerification','handleAddComment','handleSaveEditComment'];
+const funcs = component.body!.statements.filter(n => ts.isFunctionDeclaration(n) && names.includes(n.name!.text));
+assert.equal(funcs.length, names.length);
+const js = ts.transpileModule(funcs.map(f => f.getText(tree)).join('\n'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+}).outputText;
+function harness(local: boolean, online = true) {
+  const noop = () => {};
+  const captured = {
+    localEvidence: () => local, isOnline: online, ownerKey: 'actor', liveOwner: { current: 'actor' },
+    persistEvidencePhoto, storedPhotos, user: { ...user, role: 'conducteur' }, permissions: { canEdit: true },
+    reserve: { ...original }, storedReserve: original, isSupabaseConfigured: true,
+    rejectReason:' Motif ', reserveCompanyNames:['A'], setShowRejectModal:vi.fn(), setRejectReason:vi.fn(),
+    comment:' Message ', addComment:vi.fn(), setComment:vi.fn(), setShowCommentBox:vi.fn(),
+    updateComment:vi.fn(), editingCommentId:'c', editingCommentText:' Edit ', setEditingCommentId:vi.fn(),setEditingCommentText:vi.fn(),
+    persistLocalPhoto: vi.fn(async (_: string) => path), uploadPhoto: vi.fn(async () => 'remote'),
+    FileSystem: { documentDirectory: 'file:///documents/', getInfoAsync: vi.fn(async () => ({ exists: true, size: 2 })) },
+    Alert: {alert:vi.fn()}, INTERACTIVE_UPLOAD_TIMEOUT_MS: 100, formatDateFR: () => '2026-06-01', genId: () => 'new',
+    LIFT_REQUEST_STATUSES: ['open'], setLiftSubmitting: noop, liftSubmitting: false, liftPhotoUploading: false,
+    setLiftPhotoUploading: noop, setEditPhotoUploading: noop, setLiftPhoto: vi.fn(), setEditPhotos: vi.fn(),
+    t: (s: string) => s, statusLabels: { open: 'Open', verification: 'Verification' },
+    liftPhoto: photo as ReservePhoto | null, liftComment: 'Note', setLiftComment: vi.fn(), setLiftModalVisible: vi.fn(),
+    updateReserveFields: vi.fn(async (): Promise<string | undefined> => 'draft'),
+    updateReserveStatus: vi.fn(), addPhoto: vi.fn(), setSaveSuccess: vi.fn(), setTimeout: noop,
+    editPhotoUploading: false, editTitle: 'Edited', editBuilding: 'A', editLevel: '1', editZone: 'north',
+    editDescription: 'Details', editCompanies: ['A'], editPriority: 'medium', editDeadline: '',
+    buildChangeSummary: () => [{oldVal:'R',newVal:'Edited'}], getReserveDescriptionText: (x: string) => x,
+    editPhotos: [photo], allPhotos: storedPhotos(original), setEditModalVisible: vi.fn(),
+  };
+  const handlers = runInNewContext(js + '\n({' + names.join(',') + '})', captured);
+  return { captured, handlers };
+}
+
+it.each([true,false])('keeps the picker and lift evidence local in the pilot online=%s', async online => {
+  const { captured: x, handlers } = harness(true, online);
+  await handlers.saveEditPhoto(uri);
+  await handlers.saveLiftPhoto(uri);
+  assert.equal(x.uploadPhoto.mock.calls.length, 0);
+  assert.equal(x.persistLocalPhoto.mock.calls.length, 2);
+  assert.equal(x.setLiftPhoto.mock.calls[0][0].uri, path);
+  assert.equal(x.setEditPhotos.mock.calls[0][0]([])[0].uri, path);
+  await handlers.handleSubmitLiftRequest();
+  await handlers.handleSaveEdit();
+  assert.deepEqual(x.updateReserveFields.mock.calls.map(args => (args as unknown[])[1]), ['liftRequest','editPhotos']);
+  const lift = (x.updateReserveFields.mock.calls[0] as unknown[])[0] as Reserve;
+  assert.equal(lift.photos?.[0].uri, path);
+  assert.ok(lift.comments[0].content.includes('Note'));
+  assert.equal(lift.status, 'verification');
+  for (const fn of [x.addPhoto,x.updateReserveStatus,x.setSaveSuccess]) assert.equal(fn.mock.calls.length, 0);
+});
+
+it('preserves a plain status change and a scalar edit without converting the legacy photo placeholder', async () => {
+  const { captured: x, handlers } = harness(true);
+  x.liftPhoto = null;
+  x.liftComment = '  ';
+  await handlers.handleSubmitLiftRequest();
+  assert.equal(x.updateReserveStatus.mock.calls.length, 1);
+  assert.equal(x.updateReserveFields.mock.calls.length, 0);
+  x.editPhotos = storedPhotos(original);
+  await handlers.handleSaveEdit();
+  const args = x.updateReserveFields.mock.calls[0] as unknown[];
+  assert.equal(args.length, 1);
+  assert.equal((args[0] as Reserve).photoUri, original.photoUri);
+  assert.equal((args[0] as Reserve).photos, undefined);
+  assert.equal((args[0] as Reserve).title, 'Edited');
+});
+
+it('retains a subcontractor request without invoking the staff-only status command', async () => {
+  const { captured: x, handlers } = harness(true);
+  x.user.role = 'sous_traitant';
+  x.liftPhoto = null;
+  x.liftComment = '';
+  await handlers.handleSubmitLiftRequest();
+  assert.equal(x.updateReserveStatus.mock.calls.length, 0);
+  assert.equal((x.updateReserveFields.mock.calls[0] as unknown[])[1], 'liftRequest');
+});
+
+it('keeps unsaved forms open, rejects a failed copy, and discards picker results after an account switch', async () => {
+  const { captured: x, handlers } = harness(true);
+  x.updateReserveFields.mockResolvedValue(undefined);
+  x.liftPhoto = null;
+  await handlers.handleSubmitLiftRequest();
+  await handlers.handleSaveEdit();
+  assert.equal(x.setEditModalVisible.mock.calls.length + x.setLiftModalVisible.mock.calls.length, 0);
+  assert.equal(x.updateReserveStatus.mock.calls.length, 0);
+  x.persistLocalPhoto.mockResolvedValueOnce(uri);
+  await handlers.saveEditPhoto(uri);
+  x.FileSystem.getInfoAsync.mockResolvedValueOnce({ exists:false, size:0 });
+  await handlers.saveLiftPhoto(uri);
+  const pending = handlers.saveLiftPhoto(uri);
+  x.liveOwner.current = 'other';
+  await pending;
+  for (const fn of [x.uploadPhoto,x.setLiftPhoto,x.setEditPhotos,x.setSaveSuccess]) assert.equal(fn.mock.calls.length, 0);
+});
+
+it('keeps the online and offline flow for another organization', async () => {
+  for (const online of [true,false]) {
+    const { captured: x, handlers } = harness(false,online);
+    await handlers.saveEditPhoto(uri);
+    await handlers.saveLiftPhoto(uri);
+    await handlers.handleSubmitLiftRequest();
+    await handlers.handleSaveEdit();
+    assert.equal(x.uploadPhoto.mock.calls.length, online ? 2 : 0);
+    assert.equal(x.persistLocalPhoto.mock.calls.length, online ? 0 : 2);
+    assert.equal(x.updateReserveStatus.mock.calls.length, 1);
+    assert.equal(x.addPhoto.mock.calls.length, 2);
+    assert.equal(x.setSaveSuccess.mock.calls.length, 2);
+  }
+});
+
+it('limits the draft summary to the same account, site, drawing and reserve after a restart', () => {
+  const entry = {terminal:true,terminalStatus:'plan_local_draft',planCommand:{
+    owner:user.id,org:user.organizationId,site:original.chantierId!,reserve:original.id,operation:'op',
+    state:'queued' as const,kind:'draft' as const,action:'liftRequest',
+    input:{...original,photos:[photo],comments:[{id:'one',authorId:user.id,content:'Note'}]},
+  }};
+  const rehydrated = JSON.parse(JSON.stringify([entry]));
+  assert.deepEqual(evidenceDrafts(rehydrated,user,original),[
+    {operation:'op',action:'liftRequest',title:'R',comment:'Note',photos:1},
+  ]);
+  for (const actor of [null,{...user,id:'other'},{...user,organizationId:'other'}])
+    assert.equal(evidenceDrafts(rehydrated,actor,original).length,0);
+  for (const row of [{...original,id:'other'},{...original,chantierId:'other'},{...original,planId:'other'}])
+    assert.equal(evidenceDrafts(rehydrated,user,row).length,0);
+  assert.equal(evidenceDrafts([{...entry,terminal:false}],user,original).length,0);
+  assert.ok(source.includes('drafts.map(') && source.includes('Aucun envoi automatique.'));
+  const network = readFileSync('context/NetworkContext.tsx','utf8');
+  assert.ok(network.includes("if (op?.planCommand?.kind === 'draft') collect(op.planCommand.input)"));
+});
+
+it('does not split a refusal into a status and a separate comment, and retains input when writing fails', async () => {
+  for (const local of [true,false]) {
+    const { captured:x, handlers } = harness(local);
+    x.reserve.status='verification';
+    handlers.handleRejectVerification();
+    await Promise.resolve();
+    assert.equal(x.addComment.mock.calls.length,local?0:1);
+    assert.equal(x.updateReserveStatus.mock.calls.length,local?0:1);
+    assert.equal(x.setSaveSuccess.mock.calls.length,local?0:1);
+    if(local) {
+      assert.equal(x.updateReserveFields.mock.calls.length,1);
+      const intent=(x.updateReserveFields.mock.calls[0] as unknown[])[1];
+      assert.deepEqual(JSON.parse(JSON.stringify(intent)),{action:'rejectLift',reason:'Motif'});
+      x.addComment.mockResolvedValue(false);
+      x.updateComment.mockResolvedValue(false);
+      await handlers.handleAddComment();
+      await handlers.handleSaveEditComment();
+      assert.equal(x.setComment.mock.calls.length,0);
+      assert.equal(x.setEditingCommentText.mock.calls.length,0);
+    }
+  }
+});

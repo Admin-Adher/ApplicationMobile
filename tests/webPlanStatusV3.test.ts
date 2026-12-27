@@ -1,8 +1,11 @@
 import { strict as assert } from 'node:assert';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { ScriptTarget, transpileModule } from 'typescript';
 import { afterEach, beforeEach, it, vi } from 'vitest';
 import { addPlanStatus, canDiscardFieldOperation, canDiscardReserveChange, listWebOperations, listWorkspaceOperations,
   transitionPlanStatus, type WebQueuedOperation } from '../vercel-app/lib/web-outbox';
-import { holdLegacyPlanWrite, planCreateFields, planStatusEnabled, queueWebPlanWrite, sendWebPlanStatus, webPlanWriteScope,
+import { canWritePlanComment, planCommentMatches, holdLegacyPlanWrite, planCreateFields, planStatusEnabled, queueWebPlanWrite, sendWebPlanStatus, webPlanWriteScope,
   touchesPlanReserve, touchesReserveStatus } from '../vercel-app/lib/web-plan-status';
 import { assertProgressSettled, readWebPlanProgress } from '../vercel-app/lib/web-plan-sheet';
 
@@ -485,4 +488,128 @@ it('requires a current verified progress read bound to the exact actor, site, pl
   transport.mockImplementationOnce(async()=>{controller.abort();return Response.json(reply);});
   await assert.rejects(load());
   assert.equal(transport.mock.calls.length,invalid.length+2);
+});
+
+const ownComment = {id:'c',authorId:'alice',author:'A',content:' Avant '};
+const confirmed = {id:'r',organization_id:org,chantier_id:'site',plan_id:'sheet',version:3,comments:[ownComment]};
+const commentAccess = {...fullAccess,role:'conducteur',commentReserve:()=>confirmed};
+const add = {action:'add',id:operation,content:'Nouveau'};
+const edit = {action:'edit',id:'c',content:'Après',previousContent:' Avant '};
+const remove = {action:'delete',id:'c'};
+const commentPayload = (comment:unknown)=>({...scope,baseVersion:3,patch:{comment}});
+const source = readFileSync('vercel-app/app/web/page.tsx','utf8');
+const handlerSource = transpileModule(source.slice(source.indexOf('  async function saveReserveComment('),
+  source.indexOf('  async function fillMissingReserveDescriptions(')),{compilerOptions:{target:ScriptTarget.ES2022}}).outputText;
+function commentScreen(overrides:Record<string,unknown>={}) {
+  const enqueue=vi.fn(),flush=vi.fn();
+  const save = runInNewContext(handlerSource+'\nsaveReserveComment',{
+    profile:{role:'conducteur',organization_id:org},authUser:{id:'alice'},authUserIdRef:{current:'alice'},
+    actionOwner:'test',statusOwner:{current:'test'},webPlanWriteScope,queueWebPlanWrite,canWritePlanComment,
+    planCommentMatches,planReserveScope:()=>({organization_id:org,chantier_id:'site',plan:'sheet'}),
+    workspaceSnapshotRef:{current:{data:{reserves:[confirmed]}}},outboxOwner:owner,outbox:{enqueue,flush},
+    crypto:{randomUUID:()=>operation},canCreate:()=>true,canEdit:()=>true,canUseReserveTunnel:()=>true,
+    navigator:{onLine:false},setNotice:vi.fn(),setError:vi.fn(),userLabel:()=> 'A',nowISO:()=> 'client-date',
+    ...overrides,
+  });
+  return {save,enqueue,flush};
+}
+
+it('queues each pilot comment alone and posts the exact edit contract without a client author or clock',async()=>{
+  for (const comment of [add,edit,remove]) {
+    const {save,enqueue}=commentScreen();
+    const content = 'content' in comment ? ' '+comment.content+' ' : undefined;
+    assert.equal(await save(confirmed,comment.action,content,comment===add?undefined:ownComment),true);
+    assert.equal(enqueue.mock.calls.length,0);
+    const [op]=await listWorkspaceOperations(owner);
+    assert.equal(op.kind,'reserve_edit');
+    assert.deepEqual(op.payload,commentPayload(comment));
+    assert.deepEqual(await listWebOperations(owner),[]);
+    const send=vi.fn(async(url:string,options:RequestInit)=>{
+      assert.equal(url,'/api/plan-command/edit');
+      assert.equal(db.committed().get(op.key)?.planStatus,'uncertain');
+      assert.deepEqual(JSON.parse(String(options.body)),{reserve:'r',operation,baseVersion:3,patch:{comment}});
+      return Response.json(ack);
+    });
+    vi.stubGlobal('fetch',send);
+    assert.equal(await sendWebPlanStatus(op,commentAccess),'published');
+    assert.equal(send.mock.calls.length,1);
+    assert.deepEqual(await listWorkspaceOperations(owner),[]);
+  }
+});
+
+it('rejects mixed patches, client authors, invalid IDs and untrimmed or oversized edits before queueing',async()=>{
+  for (const bad of [null,{}, {...add,id:'other'}, {...add,authorId:'alice'}, {...add,createdAt:'x'},
+    {...add,content:''}, {...add,content:' x '}, {...add,content:'x'.repeat(501)}, {...add,content:'a\0b'},
+    {...edit,previousContent:''}, {...edit,previousContent:'x'.repeat(501)}, {...edit,editedAt:'x'},
+    {...remove,content:'x'}, {...remove,action:'other'},
+    ...['','has spaces','id\u0001','i\u0081d','a'.repeat(129)].map(id=>({...remove,id}))]) {
+    await assert.rejects(queueWebPlanWrite(owner,'reserve_edit',commentPayload(bad)));
+  }
+  for(const payload of [{...commentPayload(edit),patch:{comment:edit,history}},
+    {...commentPayload(edit),event:{}},{...commentPayload(remove),baseVersion:0},
+    {...commentPayload(remove),patch:{title:'other',comment:remove}}])
+    await assert.rejects(queueWebPlanWrite(owner,'reserve_edit',payload));
+  await assert.rejects(queueWebPlanWrite(owner,'reserve_status',{...payload,patch:{comment:add}}));
+  assert.deepEqual(await listWorkspaceOperations(owner),[]);
+  assert.equal(vi.mocked(fetch).mock.calls.length,0);
+});
+
+it('allows boundary lengths and preserves the exact previous text, including whitespace',async()=>{
+  const text=' '.repeat(500);
+  const target={...ownComment,id:'x'.repeat(128),content:text};
+  const op=commentPayload({...edit,id:target.id,previousContent:text,content:'é'.repeat(500)});
+  assert.equal(planCommentMatches('alice',{...confirmed,comments:[target]},op),true);
+  await queueWebPlanWrite(owner,'reserve_edit',op);
+  assert.deepEqual((await listWorkspaceOperations(owner))[0].payload,op);
+});
+
+it('rejects a matching display name, missing rights, unsupported roles, changed versions and stale comments in the form',async()=>{
+  for (const target of [{...ownComment,authorId:undefined},{...ownComment,authorId:'bob'}])
+    for(const action of ['edit','delete'])
+      assert.equal(await commentScreen().save(confirmed,action,'new',target),false);
+  for (const override of [{canEdit:()=>false},{canCreate:()=>false},
+    {profile:{role:'sous_traitant',organization_id:org}},{profile:{role:'observateur',organization_id:org}}])
+    assert.equal(await commentScreen(override).save(confirmed,'add','new'),false);
+  assert.equal(await commentScreen().save({...confirmed,version:2},'add','new'),false);
+  assert.equal(await commentScreen().save(confirmed,'edit','new',{...ownComment,content:'Avant'}),false);
+  assert.deepEqual(await listWorkspaceOperations(owner),[]);
+});
+
+it('rechecks the actor, active reserve, role and both rights before sending a queued comment',async()=>{
+  for (const changed of [{role:'sous_traitant'},{role:'observateur'},{role:'super_admin'},{canCreate:false},{canEdit:false},
+    {commentReserve:()=>null}, ...[{version:4},{deleted_at:'gone'},{plan_id:'other'},{chantier_id:'other'},
+      {comments:[]},{comments:[ownComment,ownComment]},{comments:[{...ownComment,authorId:undefined}]},
+      {comments:[{...ownComment,authorId:'bob'}]},{comments:[{...ownComment,content:'Avant'}]}]
+      .map(row=>({commentReserve:()=>({...confirmed,...row})}))]) {
+    await queueWebPlanWrite(owner,'reserve_edit',commentPayload(edit));
+    const [op]=await listWorkspaceOperations(owner);
+    assert.equal(await sendWebPlanStatus(op,{...commentAccess,...changed}),'refused');
+    const [held]=await listWorkspaceOperations(owner);
+    assert.equal(held.planStatus,'denied');
+    assert.equal(await transitionPlanStatus(held,'discard'),true);
+  }
+  assert.equal(vi.mocked(fetch).mock.calls.length,0);
+});
+
+it('waits for hydrated lists, blocks a switched account and rechecks authorship after obtaining the claim',async()=>{
+  await queueWebPlanWrite(owner,'reserve_edit',commentPayload(remove));
+  const [op]=await listWorkspaceOperations(owner);
+  assert.equal(await sendWebPlanStatus(op,{...commentAccess,commentReserve:()=>undefined}),'unavailable');
+  assert.equal(await sendWebPlanStatus(op,{...commentAccess,getSession:async()=>({access_token:'test',user:{id:'bob'}})}),'unavailable');
+  assert.equal((await listWorkspaceOperations(owner))[0].planStatus,'queued');
+  let checks=0;
+  assert.equal(await sendWebPlanStatus(op,{...commentAccess,commentReserve:()=>++checks===1?confirmed:null}),'refused');
+  assert.equal(vi.mocked(fetch).mock.calls.length,0);
+});
+
+it('retains the historical comment queue outside the pilot and never upgrades its existing entries',async()=>{
+  const other='outside';
+  const {save,enqueue}=commentScreen({profile:{role:'sous_traitant',organization_id:other},canEdit:()=>false,canCreate:()=>false});
+  assert.equal(await save({...confirmed,organization_id:other},'add',' Texte '),true);
+  assert.deepEqual(JSON.parse(JSON.stringify(enqueue.mock.calls[0])),['reserve_comment',{
+    id:operation,reserveId:'r',organization_id:other,
+    change:{action:'add',comment:{id:operation,content:'Texte',author:'A',authorId:'alice',createdAt:'client-date'}},
+  }]);
+  assert.equal(holdLegacyPlanWrite(org,{key:'old',owner,kind:'reserve_comment',payload:scope,createdAt:1}),true);
+  assert.deepEqual(await listWorkspaceOperations(owner),[]);
 });

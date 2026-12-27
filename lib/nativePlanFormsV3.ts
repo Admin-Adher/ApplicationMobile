@@ -1,4 +1,4 @@
-import type { Reserve } from '../constants/types';
+import type { Reserve, UserPermissions } from '../constants/types';
 import type { ReserveStatusEventPayload } from './reserveOutbox';
 import { sheetBody, type SheetIntent } from './nativePlanSheetsV3';
 
@@ -29,6 +29,54 @@ const editable: Record<string, string> = {
 };
 const extras = ['created_at', 'kind', 'status', 'company', 'companies', 'responsable_nom'];
 const statuses = ['open', 'in_progress', 'waiting', 'verification', 'closed'];
+
+export type CommentRights = Pick<UserPermissions, 'canCreate' | 'canEdit'>;
+type CommentActor = { id: string; role?: string } | null | undefined;
+type CommentChange = { action: 'add'; content: string } | { action: 'edit'; id: string; content: string } |
+  { action: 'delete'; id: string };
+
+export function canWritePlanComment(actor: CommentActor, rights?: CommentRights) {
+  return !!actor && uuid.test(actor.id) && ['admin', 'conducteur', 'chef_equipe'].includes(actor.role ?? '') &&
+    rights?.canEdit === true && rights.canCreate === true;
+}
+
+const exactFields = (value: unknown, fields: string[]): value is Record<string, unknown> =>
+  keys(value, fields) && Object.keys(value as object).length === fields.length &&
+  Object.getPrototypeOf(value) === Object.prototype;
+const validCommentText = (value: unknown) =>
+  text(value, 500) && !!value.length && value === value.trim();
+
+// An individual comment is the entire patch. Never mix a scalar edit,
+// author metadata, client dates or status changes into this operation.
+function validCommentPatch(patch: Record<string, unknown>, operation: string) {
+  if (!exactFields(patch, ['comment'])) return false;
+  const c = patch.comment as Record<string, unknown> | null;
+  if (!c || !text(c.id, 128) || !c.id || /[\s\x00-\x1f\x7f-\x9f]/.test(c.id)) return false;
+  if (c.action === 'delete') return exactFields(c, ['action', 'id']);
+  if (!validCommentText(c.content)) return false;
+  if (c.action === 'add') return exactFields(c, ['action', 'id', 'content']) && c.id === operation;
+  return c.action === 'edit' && exactFields(c, ['action', 'id', 'content', 'previousContent']) &&
+    text(c.previousContent, 500) && c.previousContent.length > 0;
+}
+
+export function commentPlanIntent(
+  row: Reserve | undefined, actor: CommentActor, rights: CommentRights | undefined,
+  operation: string, change: CommentChange,
+): PlanIntent | null {
+  if (!actor || !canWritePlanComment(actor, rights) || !row || !id(row.planId) || row.deletedAt ||
+      !['add', 'edit', 'delete'].includes(change?.action) ||
+      !version(row.version) || !Array.isArray(row.comments) || !uuid.test(operation)) return null;
+  const key = change.action === 'add' ? operation : change.id;
+  const matches = row.comments.filter(c => c?.id === key);
+  if (change.action === 'add' ? matches.length !== 0 || row.history?.some(h => h.id === key) :
+      matches.length !== 1 || matches[0].authorId !== actor.id) return null;
+  if (change.action !== 'delete' && typeof change.content !== 'string') return null;
+  const comment = change.action === 'add' ? { action: 'add', id: key, content: change.content.trim() } :
+    change.action === 'edit' ? { action: 'edit', id: key, content: change.content.trim(), previousContent: matches[0].content } :
+    { action: 'delete', id: key };
+  const patch = { comment };
+  return validCommentPatch(patch, operation) ? { kind: 'edit', baseVersion: row.version, patch } : null;
+}
 
 const printable = (value: string) => Array.from(value).every(ch => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127);
 function validHistory(h: any, name: string) {
@@ -99,7 +147,8 @@ function validatedBody(command: NativePlanCommand, name: string) {
       ? { operation, reserve, event: command.event } : null;
     case 'create': return id(command.plan) && content(command.fields, true, name)
       ? { operation, reserve, plan: command.plan, fields: command.fields } : null;
-    case 'edit': return version(command.baseVersion) && content(command.patch, false, name)
+    case 'edit': return version(command.baseVersion) && (validCommentPatch(command.patch, operation) ||
+      content(command.patch, false, name))
       ? { operation, reserve, baseVersion: command.baseVersion, patch: command.patch } : null;
     case 'delete': return version(command.baseVersion) && instant(command.deletedAt)
       ? { operation, reserve, baseVersion: command.baseVersion, deletedAt: command.deletedAt } : null;

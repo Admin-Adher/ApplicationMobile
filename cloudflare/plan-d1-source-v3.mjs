@@ -34,6 +34,49 @@ async function all(db,sql,...params) {
   check(result.success&&Array.isArray(result.results));
   return result.results;
 }
+// Share the exact eligibility and pin mapping between the pre-import
+// check and all later publications. Unpositioned pins remain in the set.
+function projectCatalog({org,site},initial,reserve,sheet) {
+  const active=sheet.plans.filter(p=>!p.deleted_at&&!p.file_deleted_at&&!p.replaced_by_plan_id&&
+    p.is_latest_revision!==false&&['pdf','image'].includes(p.file_type));
+  const byId=new Map(active.map(p=>[p.id,p]));
+  check(byId.size===initial.length&&active.length===byId.size,'INVENTORY');
+  const pins=new Map();
+  for(const r of reserve.reserves) {
+    check(r.organization_id===org&&r.chantier_id===site,'SCOPE');
+    if(!r.deleted_at&&!r.archived_at&&byId.has(r.plan_id)) {
+      const list=pins.get(r.plan_id)??[];
+      list.push(Object.fromEntries(fields.map(k=>[k,r[k]??null])));
+      pins.set(r.plan_id,list);
+    }
+  }
+  return initial.map((r,i)=>{
+    const meta=JSON.parse(r.meta), selection=JSON.parse(r.selection);
+    const plan=byId.get(meta.id);
+    check(byId.delete(meta.id),'STALE_PLAN');
+    check(r.menu_position===i&&plan&&plan.organization_id===org&&plan.chantier_id===site&&
+      [...Object.entries(meta),...Object.entries(selection)].every(([k,v])=>same(plan[k],v)),'STALE_PLAN');
+    return {meta,selection,pins:(pins.get(meta.id)??[]).sort(sortId)};
+  });
+}
+
+// Operator-only. Matching counts cannot detect a replaced pin, stale status
+// or shifted coordinate. Compare all fields per plan before any writer is
+// claimed. The initial generation is immutable. Its later copies are rebuilt
+// from the journals and must be allowed to differ after a legitimate write.
+export async function verifyBaselineCatalog(session,{org,site,baseline},data) {
+  const initial=await all(session,`SELECT c.menu_position,c.meta,c.selection,c.pins
+    FROM bt_catalog c JOIN bt_generations g ON g.gen=c.gen WHERE c.gen=? AND g.org=? AND g.site=?
+    AND g.state='active' AND g.valid_until>? ORDER BY c.menu_position`,baseline,org,site,Date.now());
+  check(initial.length>0,'BASELINE');
+  const catalog=projectCatalog({org,site},initial,data.reserves,data.sheets);
+  for(const [i,plan] of catalog.entries()) {
+    const actual=JSON.parse(initial[i].pins);
+    check(Array.isArray(actual)&&actual.every(p=>typeof p?.id==='string')&&
+      same(actual.sort(sortId),plan.pins),'STALE_PINS');
+  }
+}
+
 export function createD1Source({db,pilot,directory,sessionsForSite,readPreparedV2,ttlMs=300000,verifyExternalFence}) {
   const {org,site,baseline,admissions}=structuredClone(pilot);
   check(pilot.enabled===true&&pilot.dataStore==='d1'&&pilot.syncLists===true&&uuid(org)&&
@@ -81,27 +124,8 @@ export function createD1Source({db,pilot,directory,sessionsForSite,readPreparedV
       readReserveD1(db,claim),readSheetsD1(db,claim,{includeProgress:false}),
     ]);
     check(base&&live(base.valid_until)&&initial.length===base.expected_plans&&initial.length>0,'BASELINE');
-    const active=sheet.plans.filter(p=>!p.deleted_at&&!p.file_deleted_at&&!p.replaced_by_plan_id&&
-      p.is_latest_revision!==false&&['pdf','image'].includes(p.file_type));
-    const byId=new Map(active.map(p=>[p.id,p]));
-    check(byId.size===initial.length&&active.length===byId.size,'INVENTORY');
-    const pins=new Map();
-    for(const r of reserve.reserves) {
-      check(r.organization_id===org&&r.chantier_id===site,'SCOPE');
-      if(!r.deleted_at&&!r.archived_at&&byId.has(r.plan_id)) {
-        const list=pins.get(r.plan_id)??[];
-        list.push(Object.fromEntries(fields.map(k=>[k,r[k]??null])));
-        pins.set(r.plan_id,list);
-      }
-    }
-    const catalog=initial.map((r,i)=>{
-      const meta=JSON.parse(r.meta), selection=JSON.parse(r.selection);
-      const plan=byId.get(meta.id);
-      check(r.menu_position===i&&plan&&plan.organization_id===org&&plan.chantier_id===site&&
-        Object.entries({...meta,...selection}).every(([k,v])=>same(plan[k],v)),'STALE_PLAN');
-      return {meta,selection,candidate:JSON.parse(r.candidate),prepared:JSON.parse(r.prepared),
-        pins:(pins.get(meta.id)??[]).sort(sortId)};
-    });
+    const catalog=projectCatalog(scope,initial,reserve,sheet).map((row,i)=>({...row,
+      candidate:JSON.parse(initial[i].candidate),prepared:JSON.parse(initial[i].prepared)}));
     const descriptor={siteName:base.site_name,ai:base.ai===1,expectedPlans:catalog.length,
       expectedPins:catalog.reduce((n,r)=>n+r.pins.length,0),validUntil:Math.min(deadline,base.valid_until,Date.now()+ttlMs)};
     check(live(descriptor.validUntil),'FENCE');

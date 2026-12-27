@@ -889,7 +889,9 @@ function syncExit<T extends QueuedOperationOutcome>(_id: SyncExitId, outcome: T)
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function NetworkProvider({ children }: { children: React.ReactNode }) {
-  const { user, isLoading: isAuthLoading, isSessionValidationPending } = useAuth();
+  const { user, permissions, isLoading: isAuthLoading, isSessionValidationPending } = useAuth();
+  const planRights = useRef(permissions);
+  planRights.current = permissions;
   const planActor = useRef(user);
   planActor.current = isAuthLoading || isSessionValidationPending ? null : user;
   const userId = user?.id;
@@ -2230,7 +2232,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
           queueRef.current = next;
           setQueue(next);
         },
-      }).catch(() => 'uncertain' as const);
+      }, () => planRights.current).catch(() => 'uncertain' as const);
       if (result === 'deferred') return fail(op, 'Session indisponible avant l’envoi de la modification.');
       const held: QueuedOperation = { ...op, planCommand: { ...op.planCommand!, state: 'uncertain' } };
       // The recovery backup must also carry the non-replayable state.
@@ -2239,6 +2241,15 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       if (result === 'published' || result === 'pending') return { kind: 'applied', operation: held };
       if (result === 'denied') return terminalLocalOperation(held, 'forbidden',
         'Modification refusée. Vérifiez le compte et les droits sur ce plan.');
+      if (result === 'version_conflict' || result === 'conflict') return terminalLocalOperation(held, result,
+        'La réserve a changé. Votre saisie reste dans la file. Relisez la version actuelle avant de la reprendre.',
+        { provesServerReachable: true });
+      if (result === 'deleted' || result === 'not_found') return terminalLocalOperation(held, result,
+        'La réserve est supprimée ou indisponible. Votre saisie reste dans la file sans nouvel envoi.',
+        { provesServerReachable: true });
+      if (result === 'invalid_payload' || result === 'duplicate_operation_mismatch') return terminalLocalOperation(held, result,
+        'Le serveur a refusé la modification. Vérifiez la saisie et l’historique avant de la reprendre.',
+        { provesServerReachable: true });
       if (result === 'invalid') return terminalLocalOperation(held, 'invalid_local_operation',
         'Commande bloquée. Vérifiez le compte et l’organisation avant de la rapprocher.');
       return terminalLocalOperation(held, 'plan_command_uncertain',
@@ -3643,7 +3654,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       lastLoadedScopeRef.current !== queueHydrationScopeKey(offlineQueueKey, userOrganizationId, queueNeedsHistoricalVisitRecoveryEvaluation(queueRef.current))) {
       throw new Error('La file du compte n’est pas prête.');
     }
-    if (op.planCommand && (!validNativePlanCommand(op, planActor.current) || op.planCommand.owner !== userId ||
+    if (op.planCommand && (!validNativePlanCommand(op, planActor.current, planRights.current) || op.planCommand.owner !== userId ||
         op.planCommand.org !== userOrganizationId ||
         (op.planCommand.kind !== 'draft' && op.planCommand.reserve && planCommandPending(queueRef.current, op.planCommand.reserve, true)) ||
         queueRef.current.some(entry => entry.id === op.planCommand?.operation))) {

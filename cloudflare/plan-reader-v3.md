@@ -223,8 +223,11 @@ belong to one site. Reject a partial list or an unscoped support identity.
 
 The web workspace and native readers use POST /api/plan-sync for eligible
 full lists only. The plan picker, comparison and image still use the
-separate file contract. Realtime, offline writes, document preparation,
-media replacement and non-pilot scopes require their own migration.
+separate file contract. In the delegated scope the reservation and plan
+lists are refreshed from the authenticated manifests, including after
+foreground recovery, instead of merging PostgreSQL change events. The
+foreground polling interval is 60 seconds. It does not provide immediate
+cross-device delivery. Other subscriptions are unchanged.
 
 ## Isolated D1 command pilot
 
@@ -262,7 +265,12 @@ an unfenced background task or a membership writer outside the perimeter.
    `private.plan_v3_d1_switch`. Keep the credentials for this operator-only
    step out of deployed applications and Workers.
    Use `importD1Journals(options, inventory)` once from the operator process.
-   It matches both complete lists against each admission. A separate
+   It matches both complete lists against each admission. Before locking,
+   it also compares each plan and every visible pin in the immutable
+   catalog with that export, including linked rows with no coordinates.
+   A stale status, coordinate, revision or attachment to a different
+   plan fails the import even when counts agree. A closed inspection copy
+   with no grants cannot serve as this baseline. A separate
    `options.cutoverPool` on the primary must be able to execute
    `private.plan_v3_d1_locked(uuid,text,uuid)` in a read-write transaction.
    The shared lock covers both journal imports. No connection to this pool
@@ -314,6 +322,18 @@ for review. A plan revision, a visit deletion or an OPR edit can move or
 detach reserves without naming every affected id. The mobile queue also
 checks the RPC target and the current account before replay. These client
 guards cannot stop an older installation. Keep the server fence mandatory.
+
+An individual reserve comment travels as the only field in a versioned
+edit. Both creation and editing permissions are required in the D1 pilot.
+Only the stored author ID can change or remove a comment. A matching
+display name is insufficient. New comments use the operation UUID. The
+server derives the author and timestamps, checks the previous text on
+edits, and commits the row and receipt together. Removal updates the
+current list and retains the immutable journal. Photo changes and mixed
+verification requests are outside this command. On native, inspect local
+drafts separately before any cutover or device reset. They do not upload
+automatically. Document preparation, media replacement and non-pilot
+scopes still require separate migration.
 
 Full application reads include the separate private media resolver used by
 the initial PDF viewer and offline downloads. Verify its storage registry

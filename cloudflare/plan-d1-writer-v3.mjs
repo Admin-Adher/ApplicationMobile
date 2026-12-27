@@ -7,7 +7,7 @@ import {createAccountDirectory} from './plan-d1-accounts-v3.mjs';
 import {createPlanCoordinator} from './plan-coordinator-v3.mjs';
 import {createPlanPublisher} from './plan-publisher-v3.mjs';
 import {syncCapacityD1} from './plan-d1-capacity-v3.mjs';
-import {createD1Source} from './plan-d1-source-v3.mjs';
+import {createD1Source,verifyBaselineCatalog} from './plan-d1-source-v3.mjs';
 import {d1MutationRequest,bindSubject} from './plan-mutations-v3.mjs';
 import {commitReserveD1,seedReserveD1} from './plan-journal-v3.mjs';
 import {activeProgressD1,commitSheetD1,seedSheetsD1,sheetRequest} from './plan-d1-sheet-v3.mjs';
@@ -21,6 +21,7 @@ function permitted(subject,kind,payload) {
   check(kind==='applyProgress' ? p.canEditOwn===true || (p.canCreate===true&&p.canEdit===true)
     : p[privilege[kind]]===true);
   if(kind==='edit'&&('plan_x' in payload.patch || 'plan_y' in payload.patch))check(p.canMovePins===true);
+  if(kind==='edit'&&Object.hasOwn(payload.patch,'comment'))check(p.canCreate===true);
 }
 export function createD1Writer(options) {
   const {db,pool,auth,verifyExternalFence}=options;
@@ -116,6 +117,7 @@ async function verifyImport(db,pilot,data) {
       check(inventory.size===0,'INVENTORY');
     }
   }
+  await verifyBaselineCatalog(session,pilot,data);
 }
 
 // Offline operator entry point only; never included in the command table.

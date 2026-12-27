@@ -1,4 +1,7 @@
 import { wakeSubscriptionRecovery } from '@/lib/wakeSubscriptions';
+import { nativePlanSyncV3 } from '@/lib/nativePlanSyncV3';
+import { observeDelegatedPlanLists } from '@/lib/nativePlanRefreshV3';
+import { useNetwork } from '@/context/NetworkContext';
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { subscribeTableGroup } from '@/lib/androidTableGroup';
 import { wakeSubscription } from '@/lib/androidWakeReceipt';
@@ -23,7 +26,14 @@ const GLOBAL_TABLES = ['profiles'] as const;
 
 export function useRealtimeSync() {
   const queryClient = useQueryClient();
-  const { user } = useAuth();
+  const { user, isLoading, isSessionValidationPending } = useAuth();
+  const { isOnline, queueLoaded, syncAuthBlocked, backendReachable } = useNetwork();
+  const delegated = user?.role !== 'magasinier' && nativePlanSyncV3(user);
+  const ready = !!user && !isLoading && !isSessionValidationPending && isOnline &&
+    queueLoaded && !syncAuthBlocked && backendReachable !== false;
+  const canRefresh = useRef(ready);
+  canRefresh.current = ready;
+  const planRefresh = useRef<ReturnType<typeof observeDelegatedPlanLists> | null>(null);
   // Wake receipts belong to the exact authenticated profile. Rebind
   // subscriptions when a provisional profile is replaced at startup.
   const subscriptionOwner = nativeSyncV2 ? user : undefined;
@@ -32,10 +42,27 @@ export function useRealtimeSync() {
   const [reconnectSeq, setReconnectSeq] = useState(0);
   const [profileSeq, setProfileSeq] = useState(0);
 
+  // Keep the D1 cadence independent of unrelated SQL reconnects. A replaced
+  // profile or an inactive app retires all pending speculative list reads.
+  useEffect(() => {
+    if (!isSupabaseConfigured || !delegated || !user) return;
+    const loop = observeDelegatedPlanLists(queryClient, () => wakeOwner.current === user &&
+      canRefresh.current && AppState.currentState === 'active' && nativePlanSyncV3(user));
+    planRefresh.current = loop;
+    loop.update(AppState.currentState === 'active' && canRefresh.current);
+    const sub = AppState.addEventListener('change', state => {
+      loop.update(state === 'active' && canRefresh.current);
+    });
+    return () => { loop.close(); planRefresh.current = null; sub.remove(); };
+  }, [delegated, queryClient, user]);
+  useEffect(() => {
+    planRefresh.current?.update(ready && AppState.currentState === 'active');
+  }, [ready]);
+
   useEffect(() => {
     if (!isSupabaseConfigured || Platform.OS === 'web') return;
     const recovery = wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1),
-      ['rq-reserves-v2-', 'rq-site-tables-v1-']);
+      delegated ? ['rq-site-tables-v1-'] : ['rq-reserves-v2-', 'rq-site-tables-v1-']);
     const profileRecovery = wakeSubscriptionRecovery(() => setProfileSeq(seq => seq + 1),
       ['rq-profiles-v2-']);
     let backgroundAt = 0;
@@ -56,7 +83,7 @@ export function useRealtimeSync() {
       }
     });
     return () => { recovery.cancel(); profileRecovery.cancel(); sub.remove(); };
-  }, []);
+  }, [delegated]);
 
   useEffect(() => {
     if (!isSupabaseConfigured) return;
@@ -114,24 +141,26 @@ export function useRealtimeSync() {
       const reconcileReserves = planBackgroundRefresh(() => {
         void queryClient.refetchQueries({ queryKey: queryKeys.reserves(), type: 'active' });
       });
-      const reserveSub = supabase
-        .channel(`rq-reserves-v2-${uid}`)
-        .on('postgres_changes', orgFilter('reserves'), () => {
-          if (!listening) return;
-          // An actual change already triggers a complete, immediate refresh.
-          reconcileReserves.cancel();
-          queryClient.invalidateQueries({ queryKey: queryKeys.reserves() });
-        })
-        .subscribe(status => {
-          watched.reserves.status(status);
-          if (!listening || status !== 'SUBSCRIBED') return;
-          // Realtime does not replay changes missed while its database
-          // connection was down. Reconcile the full server snapshot whenever
-          // the channel (re)subscribes so delayed offline inserts cannot remain
-          // hidden behind an older local cache.
-          reconcileReserves.request();
-        });
-      channels.push(reserveSub);
+      if (!delegated) {
+        const reserveSub = supabase
+          .channel(`rq-reserves-v2-${uid}`)
+          .on('postgres_changes', orgFilter('reserves'), () => {
+            if (!listening) return;
+            // An actual change already triggers a complete, immediate refresh.
+            reconcileReserves.cancel();
+            queryClient.invalidateQueries({ queryKey: queryKeys.reserves() });
+          })
+          .subscribe(status => {
+            watched.reserves.status(status);
+            if (!listening || status !== 'SUBSCRIBED') return;
+            // Realtime does not replay changes missed while its database
+            // connection was down. Reconcile the full server snapshot whenever
+            // the channel (re)subscribes so delayed offline inserts cannot remain
+            // hidden behind an older local cache.
+            reconcileReserves.request();
+          });
+        channels.push(reserveSub);
+      }
 
       // Keep reserves independent, including their immediate reconnect
       // reconciliation. Profiles do not use the project filter and stay
@@ -178,7 +207,7 @@ export function useRealtimeSync() {
         join: (channel, status) => { channel.subscribe(status); },
         close: channel => { void supabase.removeChannel(channel); },
       }, (Platform.OS === 'android' || nativeSyncV2) ? `rq-site-tables-v1-${uid}` : undefined,
-      bindings.map(binding => ({
+      bindings.filter(binding => !delegated || binding.table !== 'site_plans').map(binding => ({
         topic: binding.topic,
         attach: (channel, current) => {
           channel.on('postgres_changes', orgFilter(binding.table), () => {
@@ -202,7 +231,7 @@ export function useRealtimeSync() {
       clearTimeout(timer);
       cleanupFn?.();
     };
-  }, [queryClient, user?.id, user?.organizationId, user?.role, reconnectSeq, subscriptionOwner]);
+  }, [queryClient, user?.id, user?.organizationId, user?.role, reconnectSeq, subscriptionOwner, delegated]);
 
   // The profile stream has its own lifecycle. A failed profile join must
   // not restart a confirmed site subscription or trigger a reserve scan.

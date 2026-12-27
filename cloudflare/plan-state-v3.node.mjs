@@ -240,3 +240,38 @@ test('rejects invalid server state, unsafe clocks and version overflow rather th
   assert.throws(()=>reduceReserve(edit({title:'new'},limit),{...first(),version:limit},ctx),/VERSION/);
   assert.throws(()=>reduceReserve(status({history_entry:history}),{...first(),version:limit-1},ctx),/VERSION/);
 });
+
+test('D1 comments require one named delta, operation-bound addition and a stable author id',()=>{
+  const operation='44444444-2222-4333-8444-555555555555';
+  const base={org,site,reserve,operation,baseVersion:1};
+  const add={action:'add',id:operation,content:'À contrôler'};
+  const input={...base,patch:{comment:add}};
+  const run=(comment,row=first())=>reduceReserve(
+    bindSubject(d1MutationRequest('edit',{...base,patch:{comment}}),person),row,ctx);
+  assert.throws(()=>mutationRequest('edit',input));
+  assert.throws(()=>d1MutationRequest('create',{org,site,reserve,operation,plan,fields:{...fields,comment:add}}));
+  for(const patch of [{comment:add,title:'edited'},{comment:add,history:[history]},{comments:[add]},
+    ...[{id:'other'},{authorId:actor},{createdAt:now},{author:actorName},{previousContent:'old'},
+      {action:'replace'},{content:' '},{content:'a'.repeat(501)},{content:'x\0y'}].map(x=>({comment:{...add,...x}}))])
+    assert.throws(()=>d1MutationRequest('edit',{...base,patch}));
+  const current={id:'legacy',author:actorName,content:'Initial',createdAt:now};
+  const change={action:'edit',id:current.id,content:'À revoir',previousContent:'Initial'};
+  const del={action:'delete',id:current.id};
+  for(const c of [current,{...current,authorId:org}])for(const action of [change,del])
+    rejected(run(action,{...first(),comments:[c]}),'forbidden');
+  const owned={...current,authorId:actor};
+  for(const op of [change,del]) {
+    rejected(run(op,{...first(),comments:[owned,owned]}),'invalid_payload');
+    rejected(run(op,{...first(),comments:{}}),'invalid_payload');
+    rejected(run(op,{...first(),comments:[owned],deleted_at:now}),'deleted');
+  }
+  rejected(run(add,{...first(),history:[{...history,id:add.id}]}),'duplicate_operation_mismatch');
+  rejected(run(add,{...first(),comments:[add]}),'duplicate_operation_mismatch');
+  const original={...first(),comments:[current,owned].map((c,i)=>i?c:{...c,id:'other'})};
+  rejected(run({...change,previousContent:'Stale'},original),'conflict');
+  assert.equal(run({...change,content:'Initial'},original).row,null);
+  const updated=run(change,original).row;
+  assert.deepEqual(updated.comments,[original.comments[0],{...owned,content:'À revoir',editedAt:now}]);
+  assert.deepEqual(run(del,original).row.comments,[original.comments[0]]);
+  assert.equal(original.comments[1].content,'Initial');
+});

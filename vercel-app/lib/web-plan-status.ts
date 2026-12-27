@@ -5,6 +5,9 @@ type Session = { access_token: string; user: { id: string; is_anonymous?: boolea
 type Access = {
   owner: string; org: string; canEdit: boolean;
   canMovePins?: boolean; canCreate?: boolean; canDelete?: boolean; canEditOwn?: boolean;
+  role?: string;
+  // undefined while hydrating, null once a fresh list excludes this reserve.
+  commentReserve?: (id: string) => Record<string,unknown> | null | undefined;
   getSession: () => Promise<Session | null>;
   current: () => boolean;
 };
@@ -33,6 +36,40 @@ const iso = (v: unknown) => typeof v === 'string' && Number.isFinite(Date.parse(
 const fields = ['title','description','building','zone','level','priority','deadline','plan_x','plan_y','history'];
 const createFields = [...fields,'kind','status','created_at','company','companies'];
 
+export function canWritePlanComment(role?: string, edit?: boolean, create?: boolean) {
+  return ['admin','conducteur','chef_equipe'].includes(role ?? '') && edit === true && create === true;
+}
+
+const exact = (obj: Record<string,unknown>, keys: string[]) =>
+  Object.keys(obj).length === keys.length && keys.every(k=>Object.hasOwn(obj,k));
+const commentText = (x: unknown): x is string =>
+  typeof x === 'string' && x.length > 0 && x.length <= 500 && !/[\0\ud800-\udfff]/u.test(x);
+
+function validComment(value: unknown, operation: unknown): value is Record<string,unknown> {
+  if (!record(value) || !id(value.id) || value.id.length > 128 || /[\s\x00-\x1f\x7f-\x9f]/.test(value.id)) return false;
+  if (value.action === 'delete') return exact(value,['action','id']);
+  if (!commentText(value.content) || value.content !== value.content.trim()) return false;
+  if (value.action === 'add') return value.id === operation && exact(value,['action','id','content']);
+  return value.action === 'edit' && exact(value,['action','id','content','previousContent']) &&
+    commentText(value.previousContent);
+}
+
+// Check the confirmed row, never a projected edit or an author display name.
+export function planCommentMatches(actor: string, row: unknown, payload: Record<string,unknown>) {
+  const {patch,baseVersion,organization_id,chantier_id,plan,reserveId} = payload;
+  if (!actor || !record(row) || row.id !== reserveId || row.organization_id !== organization_id ||
+      row.chantier_id !== chantier_id || row.plan_id !== plan || row.deleted_at ||
+      !positive(baseVersion) || row.version !== baseVersion || !record(patch) ||
+      !exact(patch,['comment']) || !validComment(patch.comment,payload.id)) return false;
+  const change = patch.comment;
+  const comments = row.comments ?? [];
+  if (!Array.isArray(comments)) return false;
+  const matches = comments.filter(c=>c?.id === change.id);
+  if (change.action === 'add') return matches.length === 0;
+  return matches.length === 1 && matches[0].authorId === actor &&
+    (change.action === 'delete' || matches[0].content === change.previousContent);
+}
+
 // Scope and the plan are bound separately. The D1 service initializes
 // empty comments and photos. Never omit a user-selected relation.
 export function planCreateFields(row: Record<string,unknown>, photoCount: number) {
@@ -52,6 +89,8 @@ function command(kind: WebQueuedOperation['kind'], payload: Record<string,unknow
   if (!id(org) || !planStatusEnabled(org) || process.env.NEXT_PUBLIC_PLAN_SYNC_V3_ORG !== org ||
       !id(site) || site === '*' || process.env.NEXT_PUBLIC_PLAN_WRITES_V3_SITE !== site)
     throw Error('Vérifiez le chantier pilote et synchronisez le plan avant de modifier cette réserve.');
+  if (kind !== 'reserve_edit' && record(patch) && Object.hasOwn(patch,'comment'))
+    throw Error('Envoyez le commentaire séparément des autres modifications.');
   if (kind === 'plan_progress' || kind === 'plan_annotation') return sheetCommand(kind,payload);
   if (!id(plan) || !id(reserve) || !id(operation) || !uuid.test(operation)) throw Error('Identifiant de réserve ou d’opération invalide.');
   if (kind === 'reserve_status' && record(event) && event.reserve_id === reserve && record(event.history_entry))
@@ -63,6 +102,12 @@ function command(kind: WebQueuedOperation['kind'], payload: Record<string,unknow
   if ((!creating && (kind !== 'reserve_edit' || !positive(baseVersion))) || !record(values))
     throw Error('Synchronisez la version de la réserve avant de réessayer.');
   const keys = Object.keys(values);
+  if (!creating && Object.hasOwn(values,'comment')) {
+    if (!exact(payload,['id','organization_id','chantier_id','plan','reserveId','baseVersion','patch']) ||
+        !exact(values,['comment']) || !validComment(values.comment,operation))
+      throw Error('Vérifiez le commentaire et envoyez-le séparément des autres modifications.');
+    return {path:'edit',body:{reserve,operation,baseVersion,patch}};
+  }
   if (!keys.some(k => k !== 'history')) throw Error('Aucun champ modifié.');
   if (keys.some(key => !(creating ? createFields : fields).includes(key)))
     throw Error('Le pilote ne permet pas de modifier les rattachements, le type ou les entreprises de la réserve.');
@@ -143,12 +188,18 @@ export async function sendWebPlanStatus(op: WebQueuedOperation, access: Access):
   const session = await access.getSession().catch(() => null);
   if (!bound() || !session?.access_token || !session.user?.id || session.user.is_anonymous ||
       session.user.id + ':' + org !== owner) return 'unavailable';
+  const comment = path === 'edit' && record(patch) && Object.hasOwn(patch,'comment');
+  const canComment = () => canWritePlanComment(access.role,access.canEdit,access.canCreate);
+  // On reconnect the outbox may wake before the first V3 list is available.
+  if (comment && canComment() && access.commentReserve?.(String(reserveId)) === undefined) return 'unavailable';
   if (!await transitionPlanStatus(op,'uncertain')) return 'held';
   const refuse = async (): Promise<Outcome> =>
     await transitionPlanStatus(op,'denied') ? 'refused' : 'held';
   if (!bound()) return 'held';
   const move = path === 'edit' && record(patch) && ('plan_x' in patch || 'plan_y' in patch);
-  const allowed = path === 'progress' ? access.canEditOwn || (access.canCreate && access.canEdit) :
+  const allowed = comment ? canComment() &&
+    planCommentMatches(session.user.id,access.commentReserve?.(String(reserveId)),op.payload) :
+    path === 'progress' ? access.canEditOwn || (access.canCreate && access.canEdit) :
     path === 'create' || path === 'annotate' ? access.canCreate : path === 'delete' ? access.canDelete :
     access.canEdit && (!move || access.canMovePins);
   if (allowed !== true) return refuse();

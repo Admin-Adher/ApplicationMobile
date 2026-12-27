@@ -224,3 +224,43 @@ test('a late PostgreSQL publisher cannot claim or quarantine a D1-owned project'
   assert.deepEqual(list('reserves'),rows);
   assert.equal(legacy.run(id,org,'other','publish').changes,1);
 });
+
+test('even a sealed catalog with a matching row count must agree with the frozen plan pins',async t=>{
+  await fixture(t,async ({opts,inventory,sql,open})=>{
+    const replaced=(pins)=>({...opts,db:{withSession(mode){
+      const db=opts.db.withSession(mode);
+      return {prepare(query){
+        if(!query.includes('c.pins'))return db.prepare(query);
+        return {bind(...args){return {async all(){
+          const page=await db.prepare(query).bind(...args).all();
+          page.results[0].pins=JSON.stringify(pins);
+          return page;
+        }}}};
+      }};
+    }}});
+    await assert.rejects(importD1Journals(replaced([{id:'stale'}]),inventory),/STALE_PINS/);
+    assert.ok(await open());
+    assert.equal(sql.prepare('select count(*) n from bt_plan_writers').get().n,0);
+  });
+});
+
+test('pin parity includes null coordinates and ignores historical, archived and removed rows',async ()=>{
+  const {verifyBaselineCatalog}=await import('./plan-d1-source-v3.mjs');
+  const baseline=randomUUID(),pilot={org,site,baseline};
+  const sheet={id:plan,organization_id:org,chantier_id:site,file_type:'pdf',revision_number:4};
+  const a={id:'a',title:'Paint',status:'open',kind:'reserve',plan_id:plan,plan_number:4,plan_x:0,plan_y:90};
+  const b={...a,id:'b',plan_x:null,plan_y:null,plan_number:7};
+  const data={sheets:{plans:[sheet,{...sheet,id:'old',is_latest_revision:false}]},
+    reserves:{reserves:[a,b,{...a,id:'deleted',deleted_at:at},{...a,id:'archived',archived_at:at},
+      {...a,id:'old-plan',plan_id:'old'}].map(pin=>({...pin,organization_id:org,chantier_id:site,comments:[]}))}};
+  const run=(pins,revision=4)=>verifyBaselineCatalog({prepare(){return {bind(){return {all(){
+    return {success:true,results:[{menu_position:0,pins:JSON.stringify(pins),
+      meta:JSON.stringify({id:plan,revision_number:revision}),selection:JSON.stringify({id:plan,revision_number:4})}]};
+  }}}}}},pilot,data);
+  await run([b,a]);
+  for(const pins of [[a],[b,b],[a,b,b],[a,{...b,id:'wrong'}],[a,{...b,plan_x:0}],
+    [{...a,plan_y:89},b],[{...a,status:'closed'},b],[a,{...b,plan_id:'old'}]]) {
+    await assert.rejects(run(pins),/STALE_PINS/);
+  }
+  await assert.rejects(run([a,b],3),/STALE_PLAN/);
+});

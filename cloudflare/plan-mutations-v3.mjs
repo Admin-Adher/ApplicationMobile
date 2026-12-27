@@ -35,6 +35,21 @@ function historyEntry(input) {
     && [h.oldValue,h.newValue].every(x=>x==null || string(x,4096)));
   return h;
 }
+// A single comment delta is a D1-only edit. Never accept a comments array,
+// author, timestamp, history, photo or a sibling edit with it. Bind the add
+// to its durable operation so a replay cannot create a second comment.
+function commentEdit(patch,operation) {
+  fieldsOf(patch,['comment']);
+  const c=fieldsOf(patch.comment,['action','id','content','previousContent']);
+  check(id(c.id)&&c.id.length<=128&&!/[\s\x00-\x1f\x7f-\x9f]/.test(c.id));
+  check(['add','edit','delete'].includes(c.action));
+  if(c.action==='add') check(uuid(operation)&&c.id===operation);
+  if(c.action==='delete') check(!Object.hasOwn(c,'content'));
+  else check(string(c.content,500)&&c.content.length>0&&c.content.trim()===c.content);
+  if(c.action==='edit') check(string(c.previousContent,500)&&c.previousContent.length>0);
+  else check(!Object.hasOwn(c,'previousContent'));
+  return ordered({comment:c});
+}
 function content(input,create,d1) {
   const values=fieldsOf(input,['title','description','priority','deadline','building','zone','level','plan_x','plan_y',
     ...(d1?['history']:[]),
@@ -118,7 +133,8 @@ function requestFor(kind,input,d1) {
       result.requestHash=data.requestHash;
       return Object.freeze(result);
     }
-    result.patch=content(data.patch,false,d1);
+    result.patch=d1&&record(data.patch)&&Object.hasOwn(data.patch,'comment')
+      ? commentEdit(data.patch,operation) : content(data.patch,false,d1);
     body={fn:'apply_reserve_patch',reserve_id:reserve,base_version:baseVersion,patch:result.patch};
   }
   result.requestHash=digest(body);

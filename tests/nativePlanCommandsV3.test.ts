@@ -349,3 +349,82 @@ it('blocks unsupported forms, history replacement, attachments, stale versions a
   }
   assert.equal(mock.post.mock.calls.length, 0);
 });
+
+const commentRights = { canEdit:true,canCreate:true };
+const add = { action:'add', id:operation, content:'Note' };
+const modify = { action:'edit', id:'legacy-17', content:'Révisé', previousContent:'  Original\n' };
+const drop = { action:'delete', id:'legacy-17' };
+const commentFixture = (patch: Record<string,unknown>)=>fixture({kind:'edit',baseVersion:3,patch});
+
+it('posts one strict comment on the existing edit route after the durable claim',async()=>{
+  for (const comment of [add,modify,drop]) {
+    const f=commentFixture({comment});
+    mock.post.mockImplementationOnce(async (input,init)=>{
+      assert.equal(String(input),'https://fixture.invalid/api/plan-command/edit');
+      assert.equal(init?.method,'POST');
+      assert.equal(new Headers(init?.headers).get('authorization'),'Bearer test-token');
+      assert.equal(f.disk()[0].planCommand.state,'uncertain');
+      assert.deepEqual(JSON.parse(String(init?.body)),{operation,reserve,baseVersion:3,patch:{comment}});
+      return Response.json(ack);
+    });
+    assert.equal(await sendNativePlanCommand(f.entry,actor,f.controller.signal,()=>true,f.storage,()=>commentRights),'published');
+    assert.equal(await f.send(f.disk()[0]),'uncertain');
+  }
+  assert.equal(mock.post.mock.calls.length,3);
+});
+
+it('rejects mixed and forged persisted comment bodies without posting',async()=>{
+  const values:unknown[]=[
+    null, [], {}, {...add,id:'other'}, {...add,previousContent:'x'}, {...add,authorId:actor.id},
+    {...add,author:actor.name}, {...add,createdAt:'now'}, {...add,content:''}, {...add,content:' a'},
+    {...add,content:'x'.repeat(501)}, {...add,content:'bad\0text'}, {...modify,previousContent:''},
+    {...modify,previousContent:'x'.repeat(501)}, {...modify,editedAt:'now'}, {...modify,id:'a b'},
+    {...modify,id:'x'.repeat(129)}, {...modify,id:'\u0085'}, {...modify,id:'a\t'}, {...drop,content:'x'},
+    {...drop,previousContent:'x'}, {...drop,action:'other'},
+  ];
+  for (const patch of [...values.map(comment=>({comment})),{comment:add,title:'other'},{comment:add,history:[initial]}]) {
+    const f=commentFixture(patch);
+    assert.equal(planCommandBody(f.entry.planCommand,actor.name),null);
+    assert.equal(await sendNativePlanCommand(f.entry,actor,f.controller.signal,()=>true,f.storage,()=>commentRights),'invalid');
+  }
+  for(const comment of [{...modify,previousContent:' '},{...modify,id:'x'.repeat(128),content:'a'.repeat(500)}]){
+    const f=commentFixture({comment});
+    assert.ok(planCommandBody(f.entry.planCommand,actor.name));
+  }
+  assert.equal(mock.post.mock.calls.length,0);
+});
+
+it('rechecks comment rights at dispatch and during session resolution',async()=>{
+  const f=commentFixture({comment:drop});
+  for (const rights of [undefined,{canEdit:true,canCreate:false},{canEdit:false,canCreate:true}]){
+    assert.equal(validNativePlanCommand(f.entry,actor,rights),false);
+    assert.equal(await sendNativePlanCommand(f.entry,actor,f.controller.signal,()=>true,f.storage,()=>rights),'denied');
+  }
+  assert.equal(validNativePlanCommand(f.entry,{...actor,role:'sous_traitant'},commentRights),false);
+  let rights=commentRights;
+  mock.session.mockImplementationOnce(async()=>{rights={...rights,canEdit:false};return session;});
+  assert.equal(await sendNativePlanCommand(f.entry,actor,f.controller.signal,()=>true,f.storage,()=>rights),'deferred');
+  assert.equal(f.disk()[0].planCommand.state,'queued');
+  assert.equal(mock.post.mock.calls.length,0);
+});
+
+it('distinguishes normalized HTTP 200 refusals, never retries a receipt, and retains malformed receipts as uncertain',async()=>{
+  const codes=['version_conflict','conflict','deleted','not_found','invalid_payload','duplicate_operation_mismatch','forbidden'];
+  for(const status of codes) {
+    const f=commentFixture({comment:modify});
+    const result={reserve_id:reserve,status,...(status==='version_conflict'?{current_version:4}:{})};
+    mock.post.mockResolvedValueOnce(Response.json({refresh:'pending',result}));
+    assert.equal(await sendNativePlanCommand(f.entry,actor,f.controller.signal,()=>true,f.storage,()=>commentRights),
+      status==='forbidden'?'denied':status);
+    assert.equal(await f.send(f.disk()[0]),'uncertain');
+  }
+  for(const fields of [{current_version:0},{current_version:'4'},{message:'private'},{reserve_id:'different'},{status:'unknown'}]){
+    const f=commentFixture({comment:modify});
+    mock.post.mockResolvedValueOnce(Response.json({refresh:'published',result:{reserve_id:reserve,status:'version_conflict',...fields}}));
+    assert.equal(await sendNativePlanCommand(f.entry,actor,f.controller.signal,()=>true,f.storage,()=>commentRights),'uncertain');
+  }
+  assert.equal(mock.post.mock.calls.length,codes.length+5);
+  const network=readFileSync('context/NetworkContext.tsx','utf8');
+  assert.match(network,/if \(result === 'version_conflict' \|\| result === 'conflict'\) return terminalLocalOperation\(held, result/);
+  assert.match(network,/validNativePlanCommand\(op, planActor.current, planRights.current\)/);
+});

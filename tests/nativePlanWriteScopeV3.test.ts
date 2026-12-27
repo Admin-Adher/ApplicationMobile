@@ -10,6 +10,7 @@ import type { Chantier, Opr, Photo, Reserve, SitePlan, Visite } from '../constan
 const state = vi.hoisted(() => ({
   user: { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     role: 'admin' as string | undefined, name: 'Test' },
+  permissions: { canCreate: true, canEdit: true },
   sql: vi.fn(), upload: vi.fn(), cache: vi.fn(), local: vi.fn(), durable: vi.fn(), alert: vi.fn(), online: true,
   rows: {} as Record<string, unknown[]>,
 }));
@@ -26,7 +27,7 @@ vi.mock('@tanstack/react-query', () => ({
 }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
 vi.mock('@/context/AuthContext', () => ({ useAuth: () => ({
-  user: state.user, permissions: { canCreate: true, canEdit: true }, isSessionValidationPending: false,
+  user: state.user, permissions: state.permissions, isSessionValidationPending: false,
 }) }));
 vi.mock('@/context/NetworkContext', () => ({ useNetwork: () => ({
   queue: [], queueLoaded: true, isOnline: state.online, enqueueOperation: state.local, enqueueOperationDurable: state.durable,
@@ -83,6 +84,7 @@ const opr = { id: 'o', items: [{ id: 'item', status: 'ok' }] } as Opr;
 beforeEach(() => {
   state.user.organizationId = org;
   state.user.role = 'admin';
+  state.permissions = { canCreate: true, canEdit: true };
   state.online = true;
   state.rows = { reserves: [saved], sitePlans: [plan], visites: [visit], photos: [photo], oprs: [opr] };
   vi.stubEnv('EXPO_PUBLIC_PLAN_WRITES_V3_SITE', plan.chantierId);
@@ -144,4 +146,114 @@ it('retains the D1 path for the exact organization and SQL elsewhere', async () 
   assert.equal(state.durable.mock.calls.length, 1);
   assert.equal(state.local.mock.calls[0][0].rpc.fn, 'append_reserve_status_event');
   assert.equal(state.local.mock.calls[1][0].table, 'site_plans');
+});
+
+it.each(['editPhotos','liftRequest'] as const)('persists %s as a non-replayable draft before confirming', async action => {
+  const r = useReserves();
+  const next: Reserve = {
+    ...saved, status: 'verification',
+    comments: [{ id: 'm', content: 'Evidence', author: state.user.name, authorId: state.user.id, createdAt: '2026-01-03' }],
+    photos: [{ id: 'p', uri: 'file:///documents/photos/p.jpg', kind: 'resolution', takenAt: '2026-01-03', takenBy: 'T' }],
+  };
+  let release!: () => void;
+  state.durable.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  const pending = r.updateReserveFields(next, action);
+  assert.equal(state.alert.mock.calls.length, 0);
+  assert.equal(state.durable.mock.calls.length, 1);
+  const entry = JSON.parse(JSON.stringify(state.durable.mock.calls[0][0]));
+  assert.deepEqual(Object.keys(entry).sort(), ['op','planCommand','table']);
+  assert.equal(entry.planCommand.kind, 'draft');
+  assert.equal(entry.planCommand.action, action);
+  assert.equal(entry.planCommand.owner, state.user.id);
+  assert.equal(entry.planCommand.org, org);
+  assert.equal(entry.planCommand.site, saved.chantierId);
+  assert.deepEqual(entry.planCommand.input, next);
+  release();
+  assert.equal(await pending, 'draft');
+  assert.match(state.alert.mock.calls.at(-1)![0], /Brouillon enregistré/);
+  state.durable.mockRejectedValueOnce(Error('storage'));
+  assert.equal(await r.updateReserveFields(next, action), undefined);
+  assert.match(state.alert.mock.calls.at(-1)![0], /non confirmé/);
+  vi.stubEnv('EXPO_PUBLIC_PLAN_WRITES_V3_ORG', undefined);
+  assert.equal(await r.updateReserveFields(next, action), undefined);
+  assert.equal(state.durable.mock.calls.length, 2);
+  for (const fn of [state.sql, state.upload, state.cache, state.local]) assert.equal(fn.mock.calls.length, 0);
+});
+
+const existing = { id: 'existing', content: '  Ancien texte\n', author: 'Another display name', authorId: state.user.id,
+  createdAt: '2026-03-01' };
+it.each(['admin','conducteur','chef_equipe'])('submits only individual versioned comments for staff role %s', async role => {
+  state.user.role = role;
+  state.rows.reserves = [{ ...saved, comments: [existing] }];
+  const r = useReserves();
+  for (const online of [true,false]) {
+    state.online = online;
+    await r.addComment(saved.id,'  Message  ');
+    await r.updateComment(saved.id,existing.id,'  Edit  ');
+    await r.deleteComment(saved.id,existing.id);
+    const [add,edit,remove] = state.durable.mock.calls.slice(-3).map(([row]) => row.planCommand);
+    for (const cmd of [add,edit,remove]) {
+      assert.equal(cmd.kind,'edit');
+      assert.equal(cmd.baseVersion,3);
+      assert.equal(cmd.site,saved.chantierId);
+      assert.equal(cmd.reserve,saved.id);
+    }
+    assert.deepEqual(add.patch,{comment:{action:'add',id:add.operation,content:'Message'}});
+    assert.deepEqual(edit.patch,{comment:{action:'edit',id:existing.id,content:'Edit',previousContent:existing.content}});
+    assert.deepEqual(remove.patch,{comment:{action:'delete',id:existing.id}});
+    for (const fn of [state.sql,state.upload,state.cache,state.local]) assert.equal(fn.mock.calls.length,0);
+  }
+});
+
+it('preserves unsupported comment inputs locally without matching by name, widening rights or changing the SQL cache',async()=>{
+  for (const comments of [[],[existing,existing],[{...existing,authorId:undefined,author:state.user.name}],
+      [{...existing,authorId:other,author:state.user.name}]]) {
+    state.rows.reserves=[{...saved,comments}];
+    const r=useReserves();
+    await r.updateComment(saved.id,existing.id,'mine');
+    await r.deleteComment(saved.id,existing.id);
+  }
+  for(const version of [undefined,0,-1,1.1]){
+    state.rows.reserves=[{...saved,comments:[existing],version}];
+    await useReserves().addComment(saved.id,'draft');
+  }
+  state.rows.reserves=[{...saved,comments:[existing]}];
+  for(const [canCreate,canEdit] of [[false,true],[true,false],[false,false]]){
+    state.permissions={canCreate,canEdit};
+    await useReserves().addComment(saved.id,'draft');
+  }
+  state.permissions={canCreate:true,canEdit:true};
+  for(const role of ['magasinier','observateur','sous_traitant']){
+    state.user.role=role;
+    await useReserves().addComment(saved.id,'draft');
+  }
+  state.user.role='admin';
+  await useReserves().addComment(saved.id,'draft','Another author');
+  assert.equal(state.durable.mock.calls.length,19);
+  for (const [row] of state.durable.mock.calls) assert.equal(row.planCommand.kind,'draft');
+  for (const fn of [state.sql,state.upload,state.cache,state.local]) assert.equal(fn.mock.calls.length,0);
+});
+
+it('stores a refusal with its reason in exactly one local draft',async()=>{
+  const result=await useReserves().updateReserveFields(saved,{action:'rejectLift',reason:'Still open'});
+  assert.equal(result,'draft');
+  assert.equal(state.durable.mock.calls.length,1);
+  const c=state.durable.mock.calls[0][0].planCommand;
+  assert.equal(c.kind,'draft');
+  assert.equal(c.input.status,'in_progress');
+  assert.equal(c.input.reason,'Still open');
+  for (const fn of [state.sql,state.upload,state.cache,state.local]) assert.equal(fn.mock.calls.length,0);
+});
+
+it.each([true,false])('keeps the existing comment queue and legacy ownership outside the pilot, online=%s',async online=>{
+  state.online=online;
+  state.user.organizationId=other;
+  state.rows.reserves=[{...saved,comments:[{...existing,author:state.user.name,authorId:undefined}]}];
+  const r=useReserves();
+  await r.addComment(saved.id,'first');
+  await r.updateComment(saved.id,existing.id,'second');
+  await r.deleteComment(saved.id,existing.id);
+  assert.deepEqual(state.local.mock.calls.map(([r])=>r.commentPatch.action),['add','edit','delete']);
+  assert.equal(state.durable.mock.calls.length,0);
+  assert.ok(state.cache.mock.calls.length>0);
 });

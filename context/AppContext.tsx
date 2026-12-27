@@ -1,5 +1,6 @@
 import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { planCommandPending } from '@/lib/nativePlanCommandsV3';
+import type { EvidenceAction } from '@/lib/nativeReserveEvidenceV3';
 import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -97,16 +98,16 @@ interface AppContextValue {
   deleteSitePlan: (id: string) => void;
   addReserve: (r: Reserve) => void | Promise<Reserve | void>;
   updateReserve: (r: Reserve) => void;
-  updateReserveFields: (r: Reserve, intent?: 'placement') => void;
+  updateReserveFields: (r: Reserve, intent?: 'placement' | EvidenceAction) => void | Promise<void | 'draft'>;
   deleteReserve: (id: string) => void;
   restoreReserve: (id: string, author?: string) => void;
   permanentlyDeleteReserve: (id: string) => Promise<void>;
   updateReserveStatus: (id: string, status: ReserveStatus, author?: string) => void | Promise<void>;
   archiveReserve: (id: string, author?: string) => void;
   unarchiveReserve: (id: string, author?: string) => void;
-  addComment: (reserveId: string, content: string, author?: string) => void;
-  updateComment: (reserveId: string, commentId: string, newContent: string) => void;
-  deleteComment: (reserveId: string, commentId: string) => void;
+  addComment: (reserveId: string, content: string, author?: string) => void | Promise<void | boolean>;
+  updateComment: (reserveId: string, commentId: string, newContent: string) => void | Promise<void | boolean>;
+  deleteComment: (reserveId: string, commentId: string) => void | Promise<void | boolean>;
   addCompany: (c: Company) => void;
   updateCompanyWorkers: (id: string, actual: number) => void;
   updateCompanyFull: (c: Company) => void;

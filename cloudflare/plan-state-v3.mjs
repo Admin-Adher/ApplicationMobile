@@ -55,6 +55,31 @@ function createRow(m,planNumber) {
   };
 }
 
+// Only an immutable actor ID proves ownership. Legacy name-only comments
+// remain visible, but are never adopted by a different account by name.
+function editComment(prev,m,{actorName,now}) {
+  const {id:ref,action,content,previousContent}=m.patch.comment;
+  const comments=prev.comments??[],history=prev.history??[];
+  if(!Array.isArray(comments)||!Array.isArray(history)||!id(actorName))
+    return {error:'invalid_payload'};
+  const found=comments.filter(c=>c?.id===ref);
+  if(action==='add') {
+    if(found.length||history.some(h=>h?.id===ref))return {error:'duplicate_operation_mismatch'};
+    const identity={id:ref,author:actorName,createdAt:now};
+    return {row:{...prev,
+      comments:[...comments,{...identity,authorId:m.actor,content}],
+      history:[...history,{...identity,actorId:m.actor,action:'Commentaire ajouté'}]}};
+  }
+  if(!found.length)return {error:'conflict'};
+  if(found.length!==1)return {error:'invalid_payload'};
+  const current=found[0];
+  if(current.authorId!==m.actor)return {error:'forbidden'};
+  if(action==='delete')return {row:{...prev,comments:comments.filter(c=>c!==current)}};
+  if(current.content!==previousContent)return {error:'conflict'};
+  if(current.content===content)return {row:prev};
+  return {row:{...prev,comments:comments.map(c=>c===current?{...c,content,editedAt:now}:c)}};
+}
+
 function editRow(prev,patch) {
   const row={...prev};
   for(const [key,value] of Object.entries(patch)) {
@@ -142,7 +167,11 @@ export function reduceReserve(change,previous,context) {
     ({row,event}=fold);
   } else {
     if(previous.version!==m.baseVersion) return result('version_conflict',{current_version:previous.version});
-    row=m.kind==='delete'?{...previous,...m.patch}:editRow(previous,m.patch);
+    if(m.kind==='edit'&&Object.hasOwn(m.patch,'comment')) {
+      const decision=editComment(previous,m,context);
+      if(decision.error)return result(decision.error);
+      row=decision.row;
+    } else row=m.kind==='delete'?{...previous,...m.patch}:editRow(previous,m.patch);
     if(m.kind==='edit'&&m.patch.history) {
       // Replay is decided from the immutable operation receipt first. A
       // different operation cannot repurpose an entry ID or rewrite history.

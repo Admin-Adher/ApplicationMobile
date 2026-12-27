@@ -16,10 +16,11 @@ export async function warmOfflineWorkspace() {
   });
 }
 
-export async function writeWorkspaceSnapshot<T>(id: string, snapshot: T) {
+// A partial refresh cannot renew the offline lifetime of unrelated tables.
+export async function writeWorkspaceSnapshot<T>(id: string, snapshot: T, savedAt = Date.now()) {
   if (!('caches' in window)) return;
   const cache = await caches.open(DATA_CACHE);
-  await cache.put(cacheKey(id), new Response(JSON.stringify({ savedAt: Date.now(), snapshot })));
+  await cache.put(cacheKey(id), new Response(JSON.stringify({ savedAt, snapshot })));
 }
 
 export async function readWorkspaceSnapshot<T>(id: string): Promise<{ savedAt: number; snapshot: T } | null> {

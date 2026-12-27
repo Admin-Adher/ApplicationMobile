@@ -4,7 +4,7 @@ import { privateMediaClientHeaders } from './clientVersion';
 import { nativePlanSyncV3 } from './nativePlanSyncV3';
 import { legacySheet } from './nativePlanSheetsV3';
 import { publishAfterDurableWrite } from './queuePublication';
-import { planCommandBody, uuid, type NativePlanCommand } from './nativePlanFormsV3';
+import { canWritePlanComment, planCommandBody, uuid, type CommentRights, type NativePlanCommand } from './nativePlanFormsV3';
 import { getSupabaseAuthenticatedSession } from './supabaseRest';
 export type { NativePlanCommand } from './nativePlanFormsV3';
 
@@ -25,7 +25,8 @@ type Store<T> = {
   write: (next: T[]) => Promise<void>;
   publish: (next: T[]) => void;
 };
-type Result = 'pending' | 'published' | 'denied' | 'uncertain' | 'deferred' | 'invalid';
+type Result = 'pending' | 'published' | 'denied' | 'uncertain' | 'deferred' | 'invalid' |
+  'version_conflict' | 'conflict' | 'deleted' | 'not_found' | 'invalid_payload' | 'duplicate_operation_mismatch';
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
@@ -45,13 +46,17 @@ export function nativePlanWritesV3(actor: Actor) {
 
 // No RPC name or SQL payload is stored. An older client can only reject this
 // queue entry as incomplete. A disabled pilot must retain it for review too.
-export function validNativePlanCommand(row: Row, actor: Actor) {
+const commentEdit = (command: NativePlanCommand) =>
+  command.kind === 'edit' && record(command.patch) && Object.prototype.hasOwnProperty.call(command.patch, 'comment');
+
+export function validNativePlanCommand(row: Row, actor: Actor, rights?: CommentRights) {
   const command = row.planCommand;
   if (!actor || !nativePlanWritesV3(actor) || !actor.name || !command || command.state !== 'queued' ||
       row.op !== 'rpc' || row.table !== (command.kind === 'annotate' ? 'site_plans' :
         command.kind === 'progress' ? 'site_plan_progress' : 'reserves') || row.rpc || row.data || row.conflictCheck ||
       !uuid.test(actor.id) || command.owner !== actor.id || command.org !== actor.organizationId ||
       !uuid.test(command.operation)) return false;
+  if (commentEdit(command) && !canWritePlanComment(actor, rights)) return false;
   return command.kind === 'draft' || !!planCommandBody(command, actor.name);
 }
 
@@ -122,19 +127,23 @@ export function planCommandPending(queue: readonly Row[] = [], reserve: string, 
 // A crash anywhere after the claim leaves a non-replayable command.
 export async function sendNativePlanCommand<T extends Entry>(
   row: T, actor: Actor, signal: AbortSignal, current: () => boolean, store: Store<T>,
+  currentRights?: () => CommentRights | undefined,
 ): Promise<Result> {
   const command = row.planCommand;
   if (!command || command.state !== 'queued') return 'uncertain';
   if (!actor) return 'deferred';
+  if (commentEdit(command) && !canWritePlanComment(actor, currentRights?.())) return 'denied';
   if (!row.queueEntryId || row.dispatchState !== 'started' || row.id !== command.operation ||
-      !validNativePlanCommand(row, actor)) return 'invalid';
+      !validNativePlanCommand(row, actor, currentRights?.())) return 'invalid';
   const payload = planCommandBody(command, actor.name ?? '');
   if (!payload) return 'invalid';
   const { reserve, operation, kind } = command;
   const body = JSON.stringify(payload);
   const origin = canonicalApiBaseUrl();
   if (!/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(origin)) return 'invalid';
-  const active = () => !signal.aborted && current() && nativePlanWritesV3(actor);
+  const comment = commentEdit(command);
+  const active = () => !signal.aborted && current() && nativePlanWritesV3(actor) &&
+    (!comment || canWritePlanComment(actor, currentRights?.()));
   if (!active()) return 'deferred';
   const session = await getSupabaseAuthenticatedSession().catch(() => null);
   if (!active() || !session?.accessToken) return 'deferred';
@@ -174,11 +183,25 @@ export async function sendNativePlanCommand<T extends Entry>(
     if (!active() || controller.signal.aborted || !record(ack) || ack.error || ack.fallback ||
         !record(ack.result) || ack.result.reserve_id !== reserve ||
         (ack.refresh !== 'pending' && ack.refresh !== 'published')) return 'uncertain';
-    if (ack.result.status === 'forbidden') return 'denied';
     if (kind === 'annotate' || kind === 'progress') {
+      if (ack.result.status === 'forbidden') return 'denied';
       if (ack.result.status !== 'ok' || Object.keys(ack.result).length !== (kind === 'progress' ? 2 : 1) ||
           (kind === 'progress' && typeof ack.result.replayed !== 'boolean')) return 'uncertain';
       return ack.refresh;
+    }
+    // Only the normalized reserve receipt proves a rejection. A truncated or
+    // malformed response must keep the original non-replayable claim.
+    if (ack.result.status !== 'ok') {
+      const { status, version, current_version } = ack.result;
+      const positive = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
+      if (Object.keys(ack).length !== 2 ||
+          Object.keys(ack.result).some(key => !['status', 'reserve_id', 'version', 'current_version'].includes(key)) ||
+          (version !== undefined && !positive(version)) ||
+          (current_version !== undefined && (status !== 'version_conflict' || !positive(current_version)))) return 'uncertain';
+      if (status === 'forbidden') return 'denied';
+      if (status === 'version_conflict' || status === 'conflict' || status === 'deleted' || status === 'not_found' ||
+          status === 'invalid_payload' || status === 'duplicate_operation_mismatch') return status;
+      return 'uncertain';
     }
     const version = ack.result.version;
     if (ack.result.status !== 'ok' || typeof version !== 'number' ||

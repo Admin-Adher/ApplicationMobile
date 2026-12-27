@@ -39,6 +39,9 @@ import DictationTextInput from '@/components/DictationTextInput';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { useNetwork } from '@/context/NetworkContext';
+import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
+import { planCommandPending } from '@/lib/nativePlanCommandsV3';
+import { evidenceDrafts, persistEvidencePhoto, storedPhotos } from '@/lib/nativeReserveEvidenceV3';
 import { useSettings } from '@/context/SettingsContext';
 import { generateAndSendIndividualReserve } from '@/lib/email/client';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -646,7 +649,14 @@ export default function ReserveDetailScreen() {
   const { reserves, tasks, updateReserveStatus, updateReserveFields, deleteReserve, addComment, updateComment, deleteComment, companies, channels, addPhoto, sitePlans, activeChantierId, chantiers, photos } = useApp();
   const { user, permissions } = useAuth();
   const { exportLanguage } = useLanguage();
-  const { isOnline } = useNetwork();
+  const { isOnline, queue } = useNetwork();
+  const planSqlBlocked = useNativePlanWriteScopeV3(user);
+  const ownerKey = JSON.stringify([user?.id, user?.organizationId, id]);
+  const liveOwner = useRef(ownerKey);
+  liveOwner.current = ownerKey;
+  const liveQueue = useRef(queue);
+  liveQueue.current = queue;
+  const localEvidence = () => planSqlBlocked() || planCommandPending(liveQueue.current, id);
   const { projectName } = useSettings();
   const [comment, setComment] = useState('');
   const [showCommentBox, setShowCommentBox] = useState(false);
@@ -724,7 +734,21 @@ export default function ReserveDetailScreen() {
     });
   }
 
+  useEffect(() => {
+    setEditModalVisible(false);
+    setEditPhotos([]);
+    setLiftModalVisible(false);
+    setLiftPhoto(null);
+    setLiftComment('');
+    setComment('');
+    setEditingCommentId(null);
+    setEditingCommentText('');
+    setShowRejectModal(false);
+    setRejectReason('');
+  }, [ownerKey]);
+
   const storedReserve = reserves.find(r => r.id === id);
+  const drafts = evidenceDrafts(queue, user, storedReserve);
   const reserve = useMemo(
     () => storedReserve ? enrichReserveForPdf(storedReserve, photos) : undefined,
     [storedReserve, photos],
@@ -799,7 +823,7 @@ export default function ReserveDetailScreen() {
     setEditDeadline(reserve.deadline === '—' ? '' : formatDate(reserve.deadline));
     // Base d'édition = photos réellement stockées, jamais la version enrichie
     // pour PDF (qui matérialiserait la photo héritée et les copies de galerie).
-    setEditPhotos(storedReserve?.photos ?? (storedReserve?.photoUri ? [{ id: 'legacy', uri: storedReserve.photoUri, kind: 'defect', takenAt: storedReserve.createdAt, takenBy: '' }] : []));
+    setEditPhotos(storedReserve ? storedPhotos(storedReserve) : []);
     setEditModalVisible(true);
   }
 
@@ -934,8 +958,27 @@ export default function ReserveDetailScreen() {
     }
   }
 
+  async function keepEvidencePhoto(uri: string, kind: ReservePhoto['kind']) {
+    try {
+      const saved = await persistEvidencePhoto(uri, persistLocalPhoto, FileSystem);
+      if (liveOwner.current !== ownerKey) return;
+      const photo: ReservePhoto = { id: genId(), uri: saved, kind, takenAt: formatDateFR(new Date()), takenBy: user?.name ?? '' };
+      if (kind === 'resolution') setLiftPhoto(photo);
+      else setEditPhotos(prev => [...prev, photo]);
+      Alert.alert('Photo locale', 'Enregistrez le formulaire pour conserver un brouillon sur cet appareil. La photo ne sera pas envoyée.');
+    } catch {
+      if (liveOwner.current === ownerKey) Alert.alert('Photo non ajoutée', 'Impossible de conserver une copie sur cet appareil. Vérifiez le stockage et réessayez.');
+    }
+  }
+
   async function saveEditPhoto(uri: string) {
+    if (liveOwner.current !== ownerKey) return;
     setEditPhotoUploading(true);
+    if (localEvidence()) {
+      try { await keepEvidencePhoto(uri, 'defect'); }
+      finally { setEditPhotoUploading(false); }
+      return;
+    }
     try {
       const filename = `reserve_photo_${Date.now()}.jpg`;
       // Si hors-ligne, on évite le tour par le SDK Supabase (qui peut rester
@@ -952,6 +995,7 @@ export default function ReserveDetailScreen() {
 
       // If upload failed, copy the temp photo to persistent storage so it won't be cleared by the OS
       const finalUri = storageUrl ?? await persistLocalPhoto(uri);
+      if (liveOwner.current !== ownerKey) return;
 
       if (!storageUrl) {
         Alert.alert(
@@ -968,6 +1012,7 @@ export default function ReserveDetailScreen() {
     } catch {
       const today = formatDateFR(new Date());
       const finalUri = await persistLocalPhoto(uri).catch(() => uri);
+      if (liveOwner.current !== ownerKey) return;
       const newPhoto: ReservePhoto = { id: genId(), uri: finalUri, kind: 'defect', takenAt: today, takenBy: user?.name ?? '' };
       setEditPhotos(prev => [...prev, newPhoto]);
       if (isSupabaseConfigured) {
@@ -1012,7 +1057,13 @@ export default function ReserveDetailScreen() {
   }
 
   async function saveLiftPhoto(uri: string) {
+    if (liveOwner.current !== ownerKey) return;
     setLiftPhotoUploading(true);
+    if (localEvidence()) {
+      try { await keepEvidencePhoto(uri, 'resolution'); }
+      finally { setLiftPhotoUploading(false); }
+      return;
+    }
     try {
       const filename = `reserve_lift_${Date.now()}.jpg`;
       let storageUrl: string | null = null;
@@ -1025,6 +1076,7 @@ export default function ReserveDetailScreen() {
       }
 
       const finalUri = storageUrl ?? await persistLocalPhoto(uri);
+      if (liveOwner.current !== ownerKey) return;
       if (!storageUrl) {
         Alert.alert(
           isOnline ? t('reserveDetail.alerts.deferredSyncTitle') : t('reserveDetail.alerts.offlineTitle'),
@@ -1039,6 +1091,7 @@ export default function ReserveDetailScreen() {
     } catch {
       const today = formatDateFR(new Date());
       const finalUri = await persistLocalPhoto(uri).catch(() => uri);
+      if (liveOwner.current !== ownerKey) return;
       setLiftPhoto({ id: genId(), uri: finalUri, kind: 'resolution', takenAt: today, takenBy: user?.name ?? '' });
       if (isSupabaseConfigured) {
         Alert.alert(
@@ -1052,7 +1105,7 @@ export default function ReserveDetailScreen() {
   }
 
   async function handleSubmitLiftRequest() {
-    if (!reserve || !storedReserve || liftSubmitting || liftPhotoUploading) return;
+    if (!reserve || !storedReserve || liftSubmitting || liftPhotoUploading || liveOwner.current !== ownerKey) return;
     if (!LIFT_REQUEST_STATUSES.includes(reserve.status)) return;
 
     setLiftSubmitting(true);
@@ -1102,6 +1155,22 @@ export default function ReserveDetailScreen() {
         closedBy: undefined,
       };
 
+      if (localEvidence()) {
+        // The D1 writer grants status changes only to staff with canEdit.
+        // A subcontractor's lift request cannot be reduced to that command.
+        if (liftPhoto || trimmedComment || user?.role === 'sous_traitant' || !permissions.canEdit) {
+          const result = await updateReserveFields(updated, 'liftRequest');
+          if (result === 'draft' && liveOwner.current === ownerKey) {
+            setLiftModalVisible(false);
+            setLiftComment('');
+            setLiftPhoto(null);
+          }
+        } else {
+          await updateReserveStatus(reserve.id, 'verification', author);
+          if (liveOwner.current === ownerKey) setLiftModalVisible(false);
+        }
+        return;
+      }
       await Promise.resolve(updateReserveStatus(reserve.id, 'verification', author) as any);
       await Promise.resolve(updateReserveFields(updated) as any);
       if (liftPhoto) {
@@ -1143,8 +1212,8 @@ export default function ReserveDetailScreen() {
     return changes;
   }
 
-  function handleSaveEdit() {
-    if (!reserve || !storedReserve) return;
+  async function handleSaveEdit() {
+    if (!reserve || !storedReserve || liveOwner.current !== ownerKey || (localEvidence() && editPhotoUploading)) return;
     if (!editTitle.trim()) {
       Alert.alert(t('reserveDetail.alerts.requiredTitle'), t('reserveDetail.alerts.requiredTitleText'));
       return;
@@ -1191,6 +1260,18 @@ export default function ReserveDetailScreen() {
       photos: editPhotos.length > 0 ? editPhotos : undefined,
       history: changes.length > 0 ? [...storedReserve.history, historyEntry] : storedReserve.history,
     };
+    if (localEvidence()) {
+      if (JSON.stringify(editPhotos) !== JSON.stringify(storedPhotos(storedReserve))) {
+        const result = await updateReserveFields(updated, 'editPhotos');
+        if (result === 'draft' && liveOwner.current === ownerKey) setEditModalVisible(false);
+      } else {
+        // A legacy display placeholder is not a new photo. Preserve the exact
+        // stored values so an ordinary versioned edit remains dispatchable.
+        void updateReserveFields({ ...updated, photoUri: storedReserve.photoUri, photos: storedReserve.photos });
+        setEditModalVisible(false);
+      }
+      return;
+    }
     updateReserveFields(updated);
     const existingPhotoIds = new Set(allPhotos.map(p => p.id));
     // startsWith couvre l'ancien id 'legacy' ET les entrées synthétiques
@@ -1508,7 +1589,27 @@ export default function ReserveDetailScreen() {
     if (!reserve || reserve.status !== 'verification' || !permissions.canEdit || user?.role === 'sous_traitant') return;
     const reason = rejectReason.trim();
     const companyCount = reserveCompanyNames.length;
-    const doReject = () => {
+    const doReject = async () => {
+      if (liveOwner.current !== ownerKey) return;
+      if (localEvidence()) {
+        // A refusal with a reason is one business action. Never send the
+        // status and the new individual comment as independent commands.
+        if (reason) {
+          if (!storedReserve) return;
+          const result = await updateReserveFields(storedReserve, { action: 'rejectLift', reason });
+          if (liveOwner.current !== ownerKey) return;
+          if (result !== 'draft') {
+            setShowRejectModal(true);
+            return;
+          }
+        } else {
+          await updateReserveStatus(reserve.id, 'in_progress', user?.name ?? t('reserveDetail.defaultAuthor'));
+          if (liveOwner.current !== ownerKey) return;
+        }
+        setShowRejectModal(false);
+        setRejectReason('');
+        return;
+      }
       updateReserveStatus(reserve.id, 'in_progress', user?.name ?? t('reserveDetail.defaultAuthor'));
       if (reason) {
         addComment(reserve.id, t('reserveDetail.liftRejectedComment', { reason }));
@@ -1533,10 +1634,11 @@ export default function ReserveDetailScreen() {
     }
   }
 
-  function handleAddComment() {
-    if (!reserve) return;
+  async function handleAddComment() {
+    if (!reserve || liveOwner.current !== ownerKey) return;
     if (comment.trim().length === 0) return;
-    addComment(reserve.id, comment.trim());
+    const result = addComment(reserve.id, comment.trim());
+    if (localEvidence() && ((await result) === false || liveOwner.current !== ownerKey)) return;
     setComment('');
     setShowCommentBox(false);
   }
@@ -1551,18 +1653,19 @@ export default function ReserveDetailScreen() {
     setEditingCommentText('');
   }
 
-  function handleSaveEditComment() {
-    if (!reserve || !editingCommentId) return;
+  async function handleSaveEditComment() {
+    if (!reserve || !editingCommentId || liveOwner.current !== ownerKey) return;
     const trimmed = editingCommentText.trim();
     if (trimmed.length === 0) return;
-    updateComment(reserve.id, editingCommentId, trimmed);
+    const result = updateComment(reserve.id, editingCommentId, trimmed);
+    if (localEvidence() && ((await result) === false || liveOwner.current !== ownerKey)) return;
     setEditingCommentId(null);
     setEditingCommentText('');
   }
 
   function handleDeleteComment(commentId: string) {
     if (!reserve) return;
-    const doDelete = () => deleteComment(reserve.id, commentId);
+    const doDelete = () => { if (liveOwner.current === ownerKey) void deleteComment(reserve.id, commentId); };
     if (Platform.OS === 'web') {
       if (typeof window !== 'undefined' && window.confirm(t('reserveDetail.alerts.deleteCommentWeb'))) {
         doDelete();
@@ -1630,6 +1733,17 @@ export default function ReserveDetailScreen() {
       )}
 
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomInset + 24 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        {drafts.map(draft => (
+          <View key={draft.operation} style={{ marginBottom: 12, padding: 12, borderWidth: 1, borderColor: C.textSub, borderRadius: 10 }}>
+            <Text style={{ color: C.text, fontFamily: 'Inter_600SemiBold' }}>
+              {draft.action === 'rejectLift' ? 'Refus de levée en brouillon' :
+                draft.action === 'liftRequest' ? 'Demande de levée en brouillon' : 'Modification des photos en brouillon'}
+            </Text>
+            <Text style={{ color: C.text }}>{draft.title}{draft.action === 'rejectLift' ? '' : ' · ' + draft.photos + ' photo(s)'}</Text>
+            {draft.comment ? <Text style={{ color: C.text }}>{draft.comment}</Text> : null}
+            <Text style={{ color: C.textSub }}>Sur cet appareil uniquement. Aucun envoi automatique.</Text>
+          </View>
+        ))}
         {overdue && (
           <View style={styles.overdueBanner}>
             <Ionicons name="warning" size={16} color={C.open} />
@@ -2119,7 +2233,7 @@ export default function ReserveDetailScreen() {
 
           {[...reserve.comments].reverse().map(c => {
             const isOwner = (c.authorId && user?.id && c.authorId === user.id) ||
-                            (!c.authorId && c.author === user?.name);
+                            (!localEvidence() && !c.authorId && c.author === user?.name);
             const isEditing = editingCommentId === c.id;
             return (
               <View key={c.id} style={styles.commentCard}>

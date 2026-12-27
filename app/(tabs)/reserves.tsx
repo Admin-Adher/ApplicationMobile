@@ -1366,8 +1366,8 @@ export default function ReservesScreen() {
     if (!tabletComment.trim()) return;
     setTabletCommentSending(true);
     try {
-      await addComment(reserve.id, tabletComment.trim(), user?.name ?? t('roles.conducteur'));
-      setTabletComment('');
+      const saved = await addComment(reserve.id, tabletComment.trim(), user?.name ?? t('roles.conducteur'));
+      if (saved !== false) setTabletComment('');
     } catch {
       Alert.alert(t('common.error'), t('reservesScreen.context.commentFailed'));
     } finally {

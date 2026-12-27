@@ -254,3 +254,55 @@ test('progress read brackets the document with a live account and exact active g
   await deny('read-progress',{input});
   assert.deepEqual(sql.prepare('select count(*) n from bt_plan_writers').get(),before);
 });
+
+test('signed D1 comment delivery on all clients is versioned, atomic, replayable and never edits the pin',async t=>{
+  const {ack,list,open}=await setup(t);
+  await ack('create');
+  const row=()=>list('reserves')[0][2],before=list('reserves')[0][1],pins=(await open()).visible.pins;
+  const id=randomUUID(),content='À contrôler';
+  const make=(baseVersion,comment,operation=randomUUID())=>({reserve:create.reserve,operation,baseVersion,patch:{comment}});
+  const send=async(input,client='android')=>(await ack('edit',{input,extra:client==='android'?{}:{client,build:null}})).result;
+  const add=make(1,{action:'add',id,content},id);
+  const created=await send(add,'web');
+  assert.deepEqual(created,{status:'ok',reserve_id:create.reserve,version:2});
+  assert.notEqual(before,list('reserves')[0][1]);
+  const createdAt=row().comments[0].createdAt;
+  assert.equal(new Date(createdAt).toISOString(),createdAt);
+  assert.deepEqual(row().comments,[{id,author:'Reader',authorId:actor,content,createdAt}]);
+  assert.deepEqual(row().history,[{id,author:'Reader',actorId:actor,action:'Commentaire ajouté',createdAt}]);
+  assert.ok(!Object.hasOwn(row(),'comment'));
+  assert.deepEqual(await send(add),created);
+  assert.equal((await send(make(1,{action:'add',id,content:'Different'},id))).status,'duplicate_operation_mismatch');
+  const edit={action:'edit',id,content:'Contrôlé',previousContent:content};
+  assert.equal((await send(make(1,edit))).status,'version_conflict');
+  assert.equal((await send(make(2,{...edit,previousContent:'Stale'}))).status,'conflict');
+  assert.equal((await send(make(2,edit),'ios')).version,3);
+  assert.equal(row().comments[0].content,'Contrôlé');
+  assert.ok(row().comments[0].editedAt);
+  const del=make(3,{action:'delete',id});
+  assert.equal((await send(del)).version,4);
+  assert.deepEqual(await send(add),created);
+  assert.deepEqual(row().comments,[]);
+  assert.equal(row().version,4);
+  assert.equal(row().history.length,1);
+  assert.deepEqual((await open()).visible.pins,pins);
+});
+
+test('both current permissions are required for comments, no combined edits or client authors',async t=>{
+  const {ack,deny,flags,sql,list}=await setup(t);
+  await ack('create');
+  const operation=randomUUID(),comment={id:operation,action:'add',content:'Note'};
+  const input={operation,reserve:create.reserve,baseVersion:1,patch:{comment}};
+  const writers=()=>sql.prepare('SELECT count(*) n FROM bt_plan_writers').get().n;
+  const before=writers();
+  for(const key of ['canCreate','canEdit']) {
+    flags.role.permissions[key]=false;
+    await deny('edit',{input},503);
+    flags.role.permissions[key]=true;
+  }
+  for(const patch of [{comment,title:'changed'},{comment:{...comment,authorId:actor}},
+    {comment:{...comment,id:randomUUID()}},{comments:[]},{comment:{action:'delete',id:operation,content:'x'}}])
+    await deny('edit',{input:{...input,patch}});
+  assert.equal(writers(),before);
+  assert.deepEqual(list('reserves')[0][2].comments,[]);
+});
