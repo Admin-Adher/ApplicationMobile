@@ -44,8 +44,17 @@ def initialize():
             break
         except Exception:time.sleep(8)
     print('Private job admitted',flush=True)
-    for step in range(120):
-        result=json.loads(raw(relay+'/stage',{'step':step},ticket))
+    for step in range(60):
+        for attempt in range(3):
+            try:
+                result=json.loads(raw(relay+'/stage',{'step':step},ticket))
+                break
+            except urllib.error.HTTPError as error:
+                try:code=json.loads(error.read(128)).get('error','')
+                except Exception:code=''
+                if re.fullmatch(r'QA_[A-Z]{2,18}',code):print('Batch check',step,code,flush=True)
+                if attempt==2 or code not in ('QA_BUSY','QA_RESOLVER','QA_VISIBLE','QA_FAILURE'):raise
+                time.sleep(3)
         if result.get('done') is True:
             ticket=result['ticket']
             scope=result['scope']
@@ -87,7 +96,7 @@ class Trace:
             print(client,len(self.rows),*self.rows[-1],flush=True)
             start=self.events['open'][0]
             self.events.clear()
-        if not fake:time.sleep(max(0,start+2.2-time.monotonic()))
+        if not fake:time.sleep(max(0,start+3.1-time.monotonic()))
 traces={client:Trace() for client in ('mac','ios')}
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*a):pass

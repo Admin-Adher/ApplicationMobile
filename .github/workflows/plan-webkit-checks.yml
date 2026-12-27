@@ -1,16 +1,16 @@
-name: WebKit local transport and paint
+name: WebKit compatibility fixtures
 on:
   push:
     branches: [ci/plan-webkit-checks]
     paths: [".github/workflows/plan-webkit-checks.yml", "ios10/**"]
 permissions: {}
 concurrency:
-  group: synthetic-webkit-plans
+  group: webkit-compat-fixtures
   cancel-in-progress: false
 jobs:
   webkit:
     if: github.repository == 'Admin-Adher/ApplicationMobile' && github.event.repository.private == false && github.run_attempt == 1
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 13
     steps:
       - name: Fetch only public test code and the 19 checked source files
