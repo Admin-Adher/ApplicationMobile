@@ -147,22 +147,25 @@ class RenderSignal:
         remaining=end-dr.CLOCK()
         if remaining>0: time.sleep(remaining)
 
-def main():
+def main(*,require_full_series=False):
     dr.check(dr.DIRECT_READER, 'direct_mode_required')
     email,pw,spec=confirm()
     site,plans=dr.read_spec(json.dumps(spec))
     dr.check(len(plans)==35,'missing_coverage')
+    order=[int(i) for i in os.environ['PLAN_ORDER'].split(',')]
+    dr.check(order and len(order)==len(set(order)) and all(1<=n<=len(plans) for n in order),'invalid_order')
+    cold_build=os.environ.get("QA_COLD_BUILD_CHECKED")=="1" and os.environ.get("BUILD")=="candidate" and os.environ.get("GITHUB_ACTIONS")=="true"
+    if require_full_series:
+        dr.check(cold_build and os.environ.get('QA_D1_LOAD')=='1','missing_verification')
+        dr.check(evidence.full_coverage(order,[p.against for p in plans]),'missing_coverage')
     device_filter.install(dr)
     device_resume.install(dr)
     d=dr.Device('emulator-5554','u2')
-    order=[int(i) for i in os.environ['PLAN_ORDER'].split(',')]
-    dr.check(order and len(order)==len(set(order)) and all(1<=n<=len(plans) for n in order),'invalid_order')
     first=order[0]
     consecutive_failures=0
     d.call('shell','svc','power','stayon','true')
     misses=0
     passed=[]
-    cold_build=os.environ.get("QA_COLD_BUILD_CHECKED")=="1" and os.environ.get("BUILD")=="candidate" and os.environ.get("GITHUB_ACTIONS")=="true"
     load = os.environ.get("QA_D1_LOAD") == "1"
     for i in order:
         a=plans[i-1]
@@ -222,7 +225,9 @@ def main():
         proof=evidence.inspect(trace,require_d1=True,require_load=load)
         verified_process=False
         try:
-            for delay in (0,0.5,1.5,2.0):
+            # Keep the 15 s transport window for outstanding accepted D1 reads.
+            # This does not extend the UI budget or change a recorded interval.
+            for delay in (0,0.5,1.5,2.0,4.0,7.0):
                 if delay: time.sleep(delay)
                 raw=subprocess.run(['adb','-s','emulator-5554','logcat','-d','-v','raw','--pid='+pid.decode('ascii'),'-s','ReactNativeJS:I'],
                     stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
@@ -249,7 +254,9 @@ def main():
                     ('SOCKET_attempt','SOCKET_kept','SOCKET_restart','STREAM_kept','STREAM_rejoin')}
             catalog=re.findall(rb'BT_TEST_CATALOG_(disabled|inactive|quota|unavailable|ready)\b',trace)
             action=re.findall(rb'BT_TEST_ACTION_(ready|pending|busy|offline|unavailable|error)\b',trace)
+            file_statuses=re.findall(rb'(?m)^BT_TEST_FILE_HTTP_([1-5]\d\d)\r?$',trace)
             emit(stage='timeline',index=i,events=[[n.decode(),int(t)] for n,t in events][:40],
+                 file_http=[int(status) for status in file_statuses[:8]],
                  catalog=[s.decode() for s in catalog[-1:]], action=[s.decode() for s in action[-1:]],**counts)
             del trace
         except Exception:
@@ -284,7 +291,7 @@ out=sys.stdout
 if __name__=='__main__':
     with open(os.devnull,'w') as silent,contextlib.redirect_stdout(silent),contextlib.redirect_stderr(silent):
         try:
-            rc=main()
+            rc=main(require_full_series=True)
         except dr.Stop as e:
             emit(error=str(e),stage='observer')
             rc=4

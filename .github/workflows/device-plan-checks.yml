@@ -8,8 +8,9 @@ permissions:
   id-token: write
 jobs:
   verify:
+    if: github.run_attempt == '1'
     runs-on: ubuntu-latest
-    timeout-minutes: 117
+    timeout-minutes: 88
     strategy:
       fail-fast: false
       matrix:
@@ -17,19 +18,26 @@ jobs:
     env:
       BUILD: ${{ matrix.code }}
     steps:
+      - name: Record the start of the 85 minute budget and validate the disposable binding
+        env:
+          QA_RELAY: https://bt-qa-d8ba9999bea00ffa.atelier-612d2388fe.workers.dev
+          QA_CHECK: bt-device-qa-d8ba9999be
+        run: |
+          set -eu
+          date -u +%s > "$RUNNER_TEMP/qa_started"
+          [[ "$QA_RELAY" =~ ^https://bt-qa-[a-f0-9]{16}\.[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.workers\.dev$ ]]
+          [[ "$QA_CHECK" =~ ^bt-device-qa-[a-f0-9]{10}$ ]]
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           sparse-checkout: .github/android-observer
-      - name: Record test start for the two hour limit
-        run: date -u +%s > "$RUNNER_TEMP/qa_started"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
       - uses: actions/checkout@v4
         with:
-          ref: 773eed7bbbb5893762be256b1123a97e943694f8
+          ref: 5a07a44afbf3d82be72a499e429d3e1062efb11c
           path: candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -41,7 +49,7 @@ jobs:
           QA_D1_SCOPE: '1'
           PUBLIC_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
           PROJECT: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
-          QA_CHECK: bt-device-qa-3c030e3427
+          QA_CHECK: bt-device-qa-d8ba9999be
         run: python3 .github/android-observer/identity.py
       - name: Compile the unpublished Android candidate with updates off
         working-directory: candidate
@@ -58,8 +66,10 @@ jobs:
           set -euo pipefail
           unset GITHUB_RUN_NUMBER ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           export BUILD_NUMBER=1348
-          export EXPO_PUBLIC_SUPABASE_URL="https://bt-qa-2c8a08884ea98af2.atelier-612d2388fe.workers.dev"
+          export EXPO_PUBLIC_SUPABASE_URL="https://bt-qa-d8ba9999bea00ffa.atelier-612d2388fe.workers.dev"
+          export EXPO_PUBLIC_API_URL="$EXPO_PUBLIC_SUPABASE_URL" EXPO_PUBLIC_APP_URL="$EXPO_PUBLIC_SUPABASE_URL"
           test -s lib/backgroundReads.ts
+          test "$(git rev-parse HEAD)" = "5a07a44afbf3d82be72a499e429d3e1062efb11c"
           echo "Candidate source $(git rev-parse HEAD)"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" "platforms;android-36" > "$RUNNER_TEMP/compile-sdk.log"
           node --test ../.github/android-observer/test-v3-network.mjs
@@ -106,7 +116,7 @@ jobs:
           replace_once("lib/wakeSubscriptions.ts", "if (generation === current && !kept) rejoin();", "if (generation === current) console.info(\"BT_TEST_STREAM_\" + (kept?\"kept\":\"rejoin\")); if (generation === current && !kept) rejoin();")
           replace_once("components/copilot/MobileCopilot.tsx", "const required = catalog ? missing(task, form, catalog) : undefined;", "if (task === \"plan\" && loaded) console.info(\"BT_TEST_CATALOG_\" + (disabled?\"disabled\":!catalog?.enabled?\"inactive\":catalog.remaining===0?\"quota\":unavailable?\"unavailable\":\"ready\")); const required = catalog ? missing(task, form, catalog) : undefined;")
           replace_once("components/copilot/MobilePlan.tsx", "const heading = copy.page + ' ' + page;", "if (ready && preview) console.info(\"BT_TEST_ACTION_\" + (!blocked?\"ready\":props.loadingCatalog?\"pending\":locked?\"busy\":!online?\"offline\":unavailable?\"unavailable\":\"error\")); const heading = copy.page + ' ' + page;")
-          replace_once("lib/media.ts", "function apiBaseUrl(): string {\n  return canonicalApiBaseUrl();", "function apiBaseUrl(): string {\n  return 'https://bt-qa-2c8a08884ea98af2.atelier-612d2388fe.workers.dev';")
+          replace_once("lib/media.ts", "function apiBaseUrl(): string {\n  return canonicalApiBaseUrl();", "function apiBaseUrl(): string {\n  return 'https://bt-qa-d8ba9999bea00ffa.atelier-612d2388fe.workers.dev';")
           replace_once("components/copilot/CopilotReader.tsx", "const headers = typeof session", "console.info(\"BT_TEST_CLOCK_auth_\" + Date.now()); const headers = typeof session")
           replace_once("components/copilot/CopilotReader.tsx", "const data = await read(origin", "console.info(\"BT_TEST_CLOCK_request_\" + Date.now()); const data = await read(origin")
           replace_once("components/copilot/CopilotReader.tsx", "const prepared = withPrepared", "console.info(\"BT_TEST_CLOCK_response_\" + Date.now()); const prepared = withPrepared")
@@ -117,8 +127,8 @@ jobs:
           replace_once("components/copilot/MobilePlanTools.tsx", "<Text style={s.heading}>{labels.common} · {diff.common}</Text>", "<Text onLayout={() => console.info(\"BT_TEST_CLOCK_summary_\" + Date.now())} style={s.heading}>{labels.common} · {diff.common}</Text>")
           replace_once("components/copilot/MobilePlanTools.tsx", "<FlatList style={s.grow} {...planListWindow} data={rows}", "<FlatList onLayout={() => console.info(\"BT_TEST_CLOCK_elements_\" + Date.now())} style={s.grow} {...planListWindow} data={rows}")
           replace_once("components/copilot/MobilePlanTools.tsx", "if (!controller.signal.aborted) setSecond(result);", "if (!controller.signal.aborted) { console.info(\"BT_TEST_CLOCK_second_\" + Date.now()); setSecond(result); }")
-          replace_once("lib/copilot/mobileService.ts", "const response = await fetch(url, init)", "const target = new URL(url); if (target.pathname.startsWith(\"/api/copilot\")) url = \"https://bt-qa-2c8a08884ea98af2.atelier-612d2388fe.workers.dev\" + target.pathname; console.info(\"BT_TEST_CLOCK_fetch_\" + Date.now()); const response = await fetch(url, init)")
-          replace_once("lib/copilot/mobileService.ts", "switch (response.status) {", "console.info(\"BT_TEST_CLOCK_headers_\" + Date.now()); if (response.headers.get(\"content-type\")?.startsWith(\"application/vnd.buildtrack.plan-v2\")) console.info(\"BT_TEST_CLOCK_binary_\" + Date.now()); switch (response.status) {")
+          replace_once("lib/copilot/mobileService.ts", "const response = await fetch(url, init)", "const target = new URL(url); if (target.pathname.startsWith(\"/api/copilot\")) url = \"https://bt-qa-d8ba9999bea00ffa.atelier-612d2388fe.workers.dev\" + target.pathname; console.info(\"BT_TEST_CLOCK_fetch_\" + Date.now()); const response = await fetch(url, init)")
+          replace_once("lib/copilot/mobileService.ts", "switch (response.status) {", "console.info(\"BT_TEST_CLOCK_headers_\" + Date.now()); if (target.pathname === '/api/copilot/file') console.info('BT_TEST_FILE_HTTP_' + response.status); if (response.headers.get(\"content-type\")?.startsWith(\"application/vnd.buildtrack.plan-v2\")) console.info(\"BT_TEST_CLOCK_binary_\" + Date.now()); switch (response.status) {")
           # The SDK dispatch function is invoked only after queueing/coalescing.
           # Authentication, unrelated RPCs and failed/aborted responses do not count.
           replace_once('lib/supabase.ts', "import { wakeHeartbeat }", "import { observeList } from './v3Network';\nimport { wakeHeartbeat }")
@@ -292,11 +302,11 @@ jobs:
           echo "Unpublished candidate installed"
           trap - EXIT
       - name: Time all cold app launches and report only numeric stage times
-        timeout-minutes: 92
+        timeout-minutes: 85
         env:
           PUBLIC_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
           PROJECT: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
-          QA_CHECK: bt-device-qa-3c030e3427
+          QA_CHECK: bt-device-qa-d8ba9999be
           QA_D1_LOAD: '1'
           PLAN_DIRECT_READER: '1'
           PLAN_ORDER: "35,23,21,20,1,34,33,32,31,30,29,28,27,26,25,22,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,24"
@@ -307,7 +317,17 @@ jobs:
           trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
           sha256sum -c "$RUNNER_TEMP/qa-build.sha256"
           (cd .github/android-observer && python3 -m unittest discover -q)
-          remaining=$(( 6900 - $(date -u +%s) + $(cat "$RUNNER_TEMP/qa_started") ))
+          remaining=$(( 5100 - $(date -u +%s) + $(cat "$RUNNER_TEMP/qa_started") ))
           test "$remaining" -gt 0
           export QA_COLD_BUILD_CHECKED=1
           timeout --kill-after=5s "${remaining}s" python3 .github/android-observer/run.py 2>/dev/null
+      - name: Discard the isolated AVD and local build even after a failed observation
+        if: always()
+        timeout-minutes: 2
+        run: |
+          set -eu
+          timeout 8s "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 emu kill >/dev/null 2>&1 || true
+          rm -rf -- "${RUNNER_TEMP:?}/avd" "${GITHUB_WORKSPACE:?}/candidate/android/app/build"
+          rm -f -- "$GITHUB_WORKSPACE/buildtrack-release.apk" "$RUNNER_TEMP/qa_d1_org" \
+            "$RUNNER_TEMP/qa-build.sha256" "$RUNNER_TEMP/qa_started" "$RUNNER_TEMP/observer.py" \
+            "$RUNNER_TEMP/emulator.log" "$RUNNER_TEMP/manifest.txt" "$RUNNER_TEMP/package.txt"
