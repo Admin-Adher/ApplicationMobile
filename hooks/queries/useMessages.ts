@@ -541,7 +541,7 @@ export function useMessages() {
   // Recharger les messages quand l'app revient en premier plan
   useEffect(() => {
     if (!isSupabaseConfigured) return;
-    const recovery = wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1));
+    const recovery = wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1), ['messages-realtime-v2-']);
     let backgroundAt = 0;
     let lastReconnectAt = 0;
     const subscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {

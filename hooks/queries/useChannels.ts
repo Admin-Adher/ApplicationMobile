@@ -158,7 +158,7 @@ export function useChannels() {
 
   useEffect(() => {
     if (!isSupabaseConfigured || Platform.OS === 'web' || !user || user.role === 'magasinier') return;
-    const recovery = wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1));
+    const recovery = wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1), ['channels-realtime-v2-']);
     let backgroundAt = 0;
     let lastReconnectAt = 0;
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {

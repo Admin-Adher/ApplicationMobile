@@ -30,10 +30,14 @@ export function useRealtimeSync() {
   const wakeOwner = useRef(user);
   wakeOwner.current = user;
   const [reconnectSeq, setReconnectSeq] = useState(0);
+  const [profileSeq, setProfileSeq] = useState(0);
 
   useEffect(() => {
     if (!isSupabaseConfigured || Platform.OS === 'web') return;
-    const recovery = wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1));
+    const recovery = wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1),
+      ['rq-reserves-v2-', 'rq-site-tables-v1-']);
+    const profileRecovery = wakeSubscriptionRecovery(() => setProfileSeq(seq => seq + 1),
+      ['rq-profiles-v2-']);
     let backgroundAt = 0;
     let lastReconnectAt = 0;
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
@@ -41,14 +45,17 @@ export function useRealtimeSync() {
         const sleptMs = backgroundAt > 0 ? Date.now() - backgroundAt : 0;
         if (sleptMs > 5000 && Date.now() - lastReconnectAt > 2000) {
           lastReconnectAt = Date.now();
-          recovery.resume(nativeSyncV2 && sleptMs <= 30_000 ? wakeOwner.current : undefined);
+          const owner = nativeSyncV2 && sleptMs <= 30_000 ? wakeOwner.current : undefined;
+          recovery.resume(owner);
+          profileRecovery.resume(owner);
         }
       } else if (state === 'background' || state === 'inactive') {
         recovery.cancel();
+        profileRecovery.cancel();
         backgroundAt = Date.now();
       }
     });
-    return () => { recovery.cancel(); sub.remove(); };
+    return () => { recovery.cancel(); profileRecovery.cancel(); sub.remove(); };
   }, []);
 
   useEffect(() => {
@@ -182,15 +189,6 @@ export function useRealtimeSync() {
         recover: binding.refresh,
       })));
 
-      // Global tables (no org filter)
-      const profileSub = supabase
-        .channel(`rq-profiles-v2-${uid}`)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
-          queryClient.invalidateQueries({ queryKey: queryKeys.profiles() });
-        })
-        .subscribe();
-      channels.push(profileSub);
-
       cleanupFn = () => {
         listening = false;
         stopTables();
@@ -205,5 +203,27 @@ export function useRealtimeSync() {
       cleanupFn?.();
     };
   }, [queryClient, user?.id, user?.organizationId, user?.role, reconnectSeq, subscriptionOwner]);
-}
 
+  // The profile stream has its own lifecycle. A failed profile join must
+  // not restart a confirmed site subscription or trigger a reserve scan.
+  useEffect(() => {
+    if (!isSupabaseConfigured || !user?.id || user.role === 'magasinier') return;
+    const uid = user.id;
+    let profile: ReturnType<typeof supabase.channel> | undefined;
+    let live = true;
+    const timer = setTimeout(() => {
+      if (!live) return;
+      profile = supabase
+        .channel(`rq-profiles-v2-${uid}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
+          if (live) queryClient.invalidateQueries({ queryKey: queryKeys.profiles() });
+        })
+        .subscribe();
+    }, REALTIME_STARTUP_DELAY_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      if (profile) void supabase.removeChannel(profile);
+    };
+  }, [queryClient, user?.id, user?.organizationId, user?.role, profileSeq, subscriptionOwner]);
+}
