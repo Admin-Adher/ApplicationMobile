@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {actor,org,site,token,req,create,status,fixture} from './plan-d1-fixture.mjs';
-import {createPlanNotifier,planReminder} from './plan-reminders-v3.mjs';
+import {createPlanNotifier,planReminder,suppressNoticeDestination,noticeDeliveryCounts} from './plan-reminders-v3.mjs';
 import {invalidateSite} from './plan-projection-v3.mjs';
 
 const user={actor,org,site,companyId:'firm',role:'conducteur'};
@@ -314,4 +314,137 @@ test('a late opt-out in the database blocks both claim creation and final dispat
     assert.deepEqual(sent,[]);
     assert.equal(dbRows().length,onClaim?0:1);
   }
+});
+
+test('destination suppression is immutable, channel-specific and survives policy refresh and rebuild',async t=>{
+  const {opts,run,sql,reads,update,service,sent,dbRows}=await setup(t);
+  const target='a'.repeat(64),block=()=>suppressNoticeDestination(opts.db,'email',target);
+  assert.deepEqual(await Promise.all([block(),block()]),[{blocked:true},{blocked:true}]);
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_suppressions').get().n,1);
+  assert.equal(await run(),'skipped');
+  await service.rebuild();
+  update(2);
+  assert.equal(await run(),'skipped');
+  assert.equal(reads.length,0);
+  assert.equal(dbRows().length,0);
+  assert.equal(await run(opts,{...input,channel:'push'}),'accepted');
+  assert.equal(sent.length,1);
+  assert.throws(()=>sql.exec('DELETE FROM bt_notice_suppressions'));
+  assert.throws(()=>sql.exec('UPDATE bt_notice_suppressions SET blocked_at=1'));
+  assert.throws(()=>sql.exec('INSERT OR REPLACE INTO bt_notice_suppressions SELECT * FROM bt_notice_suppressions'));
+  for(const [ch,value] of [['email','bad@example.invalid'],['sms',target],['email',''],['push',null]]){
+    await assert.rejects(suppressNoticeDestination(opts.db,ch,value),e=>
+      e.message==='NOTICE_SUPPRESSION_UNCONFIRMED'&&!e.cause);
+  }
+});
+
+test('retry after a lost suppression acknowledgement confirms the original block, never a new grant',async t=>{
+  const {opts,run,sql}=await setup(t);
+  const {db}=opts,original=db.prepare;
+  let lost=false;
+  db.prepare=q=>{
+    const statement=original(q);
+    if(lost||!q.startsWith('INSERT INTO bt_notice_suppressions'))return statement;
+    return {bind(...args){const bound=statement.bind(...args);return {run(){
+      bound.run();lost=true;throw Error('private database details');
+    }};}};
+  };
+  const block=()=>suppressNoticeDestination(db,'email','a'.repeat(64));
+  await assert.rejects(block(),e=>e.message==='NOTICE_SUPPRESSION_UNCONFIRMED'&&!e.cause);
+  assert.equal(await run(),'skipped');
+  assert.deepEqual(await block(),{blocked:true});
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_suppressions').get().n,1);
+});
+
+test('a late opt-out blocks a claim, the atomic handoff, or the final primary read',async t=>{
+  for(const when of ['claim','handoff','verify']) {
+    const {opts,run,sent,sql,dbRows}=await setup(t);
+    const original=opts.db.prepare;
+    let raced=false;
+    const step={claim:'INSERT INTO bt_notice_claims',handoff:'INSERT INTO bt_notice_handoffs',
+      verify:'SELECT 1 AS ok FROM bt_notice_handoffs'}[when];
+    opts.db.prepare=q=>{
+      if(!raced&&q.startsWith(step)){
+        sql.prepare("INSERT INTO bt_notice_suppressions(channel,target) VALUES('email',?)").run('a'.repeat(64));
+        raced=true;
+      }
+      return original(q);
+    };
+    if(when==='claim')await assert.rejects(run(),/notice claim rejected/);
+    else assert.equal(await run(),'revoked');
+    assert.ok(raced);
+    assert.deepEqual(sent,[]);
+    assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_handoffs').get().n,when==='verify'?1:0);
+    assert.equal(dbRows().length,when==='claim'?0:1);
+    assert.equal(await run(),'skipped');
+  }
+});
+
+test('the handoff guard atomically rejects a changed policy or generation and bogus receipts',async t=>{
+  for(const issue of ['policy','generation']) {
+    const {opts,run,sql,update,sent,dbRows}=await setup(t);
+    const original=opts.db.prepare;
+    let changed=false;
+    opts.db.prepare=q=>{
+      if(!changed&&q.startsWith('INSERT INTO bt_notice_handoffs')){
+        if(issue==='policy')update(2,{disabled:1});
+        else sql.exec("UPDATE bt_generations SET state='blocked' WHERE state='active'");
+        changed=true;
+      }
+      return original(q);
+    };
+    assert.equal(await run(),'revoked');
+    assert.ok(changed);
+    assert.deepEqual(sent,[]);
+    assert.equal(dbRows()[0].outcome,'revoked');
+    assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_handoffs').get().n,0);
+    assert.throws(()=>sql.prepare('INSERT INTO bt_notice_handoffs(id,expires) VALUES(?,?)')
+      .run(dbRows()[0].id,Date.now()+10000));
+  }
+});
+
+test('a lost handoff acknowledgement leaves an immutable, single-use attempt without a provider call',async t=>{
+  const {opts,run,sent,sql}=await setup(t);
+  const original=opts.db.prepare;
+  let lost=false;
+  opts.db.prepare=q=>{
+    const statement=original(q);
+    if(lost||!q.startsWith('INSERT INTO bt_notice_handoffs'))return statement;
+    return {bind(...args){const bound=statement.bind(...args);return {run(){
+      bound.run();lost=true;throw Error('network');
+    }};}};
+  };
+  assert.equal(await run(),'revoked');
+  assert.equal(await run(),'duplicate');
+  assert.deepEqual(sent,[]);
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_handoffs').get().n,1);
+  assert.throws(()=>sql.exec('UPDATE bt_notice_handoffs SET expires=0'));
+  assert.throws(()=>sql.exec('DELETE FROM bt_notice_handoffs'));
+  assert.throws(()=>sql.exec('INSERT OR REPLACE INTO bt_notice_handoffs SELECT * FROM bt_notice_handoffs'));
+});
+
+test('a provider outcome needs a durable handoff and audit counts distinguish both crash windows',async t=>{
+  const {opts,run,sql,dbRows,operation,sent}=await setup(t);
+  const audit=(s=opts.pilot)=>noticeDeliveryCounts(opts.db,s);
+  const original=opts.db.prepare;
+  let once=true;
+  opts.db.prepare=q=>{
+    if(once&&q.startsWith('INSERT INTO bt_notice_handoffs')){once=false;throw Error('no write');}
+    return original(q);
+  };
+  sql.exec("CREATE TRIGGER lose_final BEFORE INSERT ON bt_notice_results BEGIN SELECT RAISE(ABORT,'no final response'); END");
+  await assert.rejects(run(),/no final response/);
+  await assert.rejects(run(opts,{...input,channel:'push'}),/no final response/);
+  sql.exec('DROP TRIGGER lose_final');
+  assert.equal(sent.length,1);
+  const before=dbRows().find(r=>r.channel==='email');
+  assert.throws(()=>sql.prepare("INSERT INTO bt_notice_results(id,outcome) VALUES(?,'accepted')").run(before.id),
+    /missing notice handoff/);
+  assert.equal(await run({...opts,deliverNotice:async()=>{throw Error('unclear');}},{...input,operation}),'uncertain');
+  assert.deepEqual(await audit(),{claims:3,accepted:0,declined:0,uncertain:1,revoked:0,
+    missingWithoutHandoff:1,missingWithHandoff:1});
+  assert.equal((await audit({...opts.pilot,baseline:randomUUID()})).claims,0);
+  await assert.rejects(audit({...opts.pilot,site:'*'}),/NOTICE_AUDIT_FAILED/);
+  assert.equal(await run(),'duplicate');
+  assert.equal(await run(opts,{...input,channel:'push'}),'duplicate');
 });

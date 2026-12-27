@@ -166,3 +166,66 @@ CREATE TRIGGER IF NOT EXISTS bt_notice_no_rewrite BEFORE UPDATE ON bt_notice_res
 BEGIN SELECT RAISE(ABORT,'immutable notice result'); END;
 CREATE TRIGGER IF NOT EXISTS bt_notice_no_erase BEFORE DELETE ON bt_notice_results
 BEGIN SELECT RAISE(ABORT,'permanent notice result'); END;
+
+-- Delivery barrier for both routes. Stop previous senders before installing.
+-- Apply on the private writer only, after the session/private claim schema.
+-- An opaque destination may be shared across actors and sites. Suppress it
+-- across this binding for this channel, independently of policy refreshes.
+CREATE TABLE IF NOT EXISTS bt_notice_suppressions (
+  channel TEXT NOT NULL CHECK(channel IN ('email','push')),
+  target TEXT NOT NULL CHECK(length(target)=64 AND target NOT GLOB '*[^a-f0-9]*'),
+  blocked_at INTEGER NOT NULL DEFAULT (unixepoch('subsec')*1000),
+  PRIMARY KEY(channel,target)
+);
+CREATE TRIGGER IF NOT EXISTS bt_notice_suppression_once BEFORE INSERT ON bt_notice_suppressions
+WHEN EXISTS(SELECT 1 FROM bt_notice_suppressions WHERE channel=NEW.channel AND target=NEW.target)
+BEGIN SELECT RAISE(ABORT,'existing suppression'); END;
+CREATE TRIGGER IF NOT EXISTS bt_notice_suppression_fixed BEFORE UPDATE ON bt_notice_suppressions
+BEGIN SELECT RAISE(ABORT,'immutable suppression'); END;
+CREATE TRIGGER IF NOT EXISTS bt_notice_suppression_retained BEFORE DELETE ON bt_notice_suppressions
+BEGIN SELECT RAISE(ABORT,'permanent suppression'); END;
+CREATE TRIGGER IF NOT EXISTS bt_notice_claim_blocked BEFORE INSERT ON bt_notice_claims
+WHEN EXISTS(SELECT 1 FROM bt_notice_suppressions WHERE channel=NEW.channel AND target=NEW.target)
+BEGIN SELECT RAISE(ABORT,'notice claim rejected'); END;
+
+-- One immutable handoff per claim. A handoff proves the durable decision
+-- to start an attempt. A separate receipt records the provider outcome.
+-- Expiry or a missing provider receipt never frees this key for reuse.
+CREATE TABLE IF NOT EXISTS bt_notice_handoffs (
+  id TEXT PRIMARY KEY NOT NULL REFERENCES bt_notice_claims(id),
+  expires INTEGER NOT NULL CHECK(typeof(expires)='integer'),
+  started_at INTEGER NOT NULL DEFAULT (unixepoch('subsec')*1000)
+);
+CREATE VIEW IF NOT EXISTS bt_notice_submittable AS
+SELECT c.id,c.deadline
+  FROM bt_notice_claims c
+  JOIN bt_notice_current p ON p.org=c.org AND p.site=c.site AND p.baseline=c.baseline
+    AND p.actor=c.actor AND p.channel=c.channel AND p.target=c.target AND p.opted_out=0
+    AND p.role_version=c.role_version AND p.policyRevision=c.policy_revision
+    AND p.directoryRevision=c.directory_revision AND p.policyRevision>=p.directoryRevision
+    AND p.expires>=c.deadline
+  WHERE c.day=date('now') AND c.deadline>unixepoch('subsec')*1000
+    AND NOT EXISTS(SELECT 1 FROM bt_notice_suppressions s WHERE s.channel=c.channel AND s.target=c.target)
+    AND NOT EXISTS(SELECT 1 FROM bt_notice_results r WHERE r.id=c.id)
+    AND ((c.mode='session' AND EXISTS(
+      SELECT 1 FROM bt_notice_live n WHERE n.gen=c.gen AND n.org=c.org AND n.site=c.site
+        AND n.actor=c.actor AND n.baseline=c.baseline AND n.reserve=c.reserve AND n.revision=c.revision
+        AND n.expires>=c.deadline AND (c.kind!='escalation' OR n.role='admin')))
+      OR (c.mode='private' AND EXISTS(
+      SELECT 1 FROM bt_notice_private n WHERE n.gen=c.gen AND n.org=c.org AND n.site=c.site
+        AND n.actor=c.actor AND n.baseline=c.baseline AND n.reserve=c.reserve AND n.revision=c.revision
+        AND n.channel=c.channel AND n.target=c.target AND n.role_version=c.role_version
+        AND n.policyRevision=c.policy_revision AND n.directoryRevision=c.directory_revision
+        AND n.expires>=c.deadline AND (c.kind!='escalation' OR n.role='admin'))));
+CREATE TRIGGER IF NOT EXISTS bt_notice_handoff_guard BEFORE INSERT ON bt_notice_handoffs
+WHEN NEW.expires<=unixepoch('subsec')*1000
+  OR EXISTS(SELECT 1 FROM bt_notice_handoffs WHERE id=NEW.id)
+  OR NOT EXISTS(SELECT 1 FROM bt_notice_submittable WHERE id=NEW.id AND deadline>=NEW.expires)
+BEGIN SELECT RAISE(ABORT,'notice handoff rejected'); END;
+CREATE TRIGGER IF NOT EXISTS bt_notice_handoff_fixed BEFORE UPDATE ON bt_notice_handoffs
+BEGIN SELECT RAISE(ABORT,'immutable notice handoff'); END;
+CREATE TRIGGER IF NOT EXISTS bt_notice_handoff_retained BEFORE DELETE ON bt_notice_handoffs
+BEGIN SELECT RAISE(ABORT,'permanent notice handoff'); END;
+CREATE TRIGGER IF NOT EXISTS bt_notice_result_requires_handoff BEFORE INSERT ON bt_notice_results
+WHEN NEW.outcome!='revoked' AND NOT EXISTS(SELECT 1 FROM bt_notice_handoffs WHERE id=NEW.id)
+BEGIN SELECT RAISE(ABORT,'missing notice handoff'); END;

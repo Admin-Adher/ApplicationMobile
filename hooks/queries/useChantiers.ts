@@ -50,6 +50,34 @@ export function useChantiers() {
   const planRows = useRef(createVisibleSync('site_plans')).current;
   const planOwner = useRef(user);
   planOwner.current = user;
+  // Session validation can replace the cached profile object while local
+  // storage is pending. Only the same identity, tenant and role may continue.
+  const scopeOf = (owner: typeof user) => owner ? JSON.stringify([
+    owner.id, owner.organizationId, owner.role, owner.companyId, owner.permissionsOverride,
+  ]) : null;
+  const listScope = scopeOf(user);
+  const sameOwner = () => !!user && scopeOf(planOwner.current) === listScope;
+  // Both lists use shared query keys. Hide the previous owner's snapshots
+  // during a switch, even when the previous session ended without logout.
+  const mountedScope = useRef<string | null>(null);
+  const ownsLists = !!user && mountedScope.current === listScope;
+  // Legacy disk caches are keyed only by user ID. Once their authorization
+  // changes, do not trust them again during this mount, even on switch-back.
+  const diskScopes = useRef(new Map<string, string | null>());
+  const canReadDisk = () => !!userId && diskScopes.current.get(userId) === listScope;
+  useEffect(() => {
+    if (mountedScope.current === listScope) return;
+    mountedScope.current = listScope;
+    if (userId) {
+      if (!diskScopes.current.has(userId)) diskScopes.current.set(userId, listScope);
+      else if (!canReadDisk()) diskScopes.current.set(userId, null);
+    }
+    for (const queryKey of [queryKeys.chantiers(), queryKeys.sitePlans()]) {
+      if (queryClient.getQueryData<unknown[]>(queryKey)?.length) {
+        queryClient.setQueryData(queryKey, [], { updatedAt: 0 });
+      }
+    }
+  }, [listScope, userId, queryClient]);
   useEffect(() => () => planRows.reset(), [planRows, user]);
   const sitePlanWriteQueueRef = useRef(new LatestWriteQueue<SitePlanWriteSnapshot>());
   const activeSitePlanWriteCountRef = useRef(new Map<string, number>());
@@ -96,8 +124,9 @@ export function useChantiers() {
   }, [userId]);
 
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || !canReadDisk()) return;
     readCache<Chantier>(CHANTIERS_CACHE_KEY, userId).then(manualCached => {
+      if (!sameOwner() || !canReadDisk()) return;
       if (!manualCached?.length) return;
       const rqCurrent = queryClient.getQueryData<Chantier[]>(queryKeys.chantiers());
       if (!rqCurrent?.length) {
@@ -110,8 +139,8 @@ export function useChantiers() {
       }
     });
     readCache<SitePlan>(SITE_PLANS_CACHE_KEY, userId).then(manualCached => {
+      if (!sameOwner() || !canReadDisk()) return;
       if (scoped) {
-        if (planOwner.current?.id !== userId) return;
         manualCached = planRows.local(userId, manualCached, queueRef.current);
       }
       if (!manualCached?.length) return;
@@ -128,10 +157,15 @@ export function useChantiers() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
 
+  // A startup refresh joins an in-flight query (cancelRefetch: false).
+  // Don't start either query with queueLoaded=false: a delayed cache read
+  // could otherwise publish a fresh empty list after hydration has finished.
+  // The separate owner-scoped cache effects above still run while offline.
   const chantiersQuery = useQuery({
     queryKey: queryKeys.chantiers(),
     queryFn: async ({ signal }): Promise<Chantier[]> => {
-      let cached = await readCache<Chantier>(CHANTIERS_CACHE_KEY, userId);
+      let cached = canReadDisk() ? await readCache<Chantier>(CHANTIERS_CACHE_KEY, userId) : null;
+      if (!sameOwner() || signal.aborted) return [];
       const rqCached = queryClient.getQueryData<Chantier[]>(queryKeys.chantiers());
       if (!cached && rqCached?.length) cached = rqCached;
       if (!isSupabaseConfigured) return cached ?? [];
@@ -139,7 +173,9 @@ export function useChantiers() {
       // return [] and the empty array would overwrite the local cache,
       // making the user think every chantier was deleted (typical symptom
       // after a cold start following an APK auto-update).
-      if (!(await isSupabaseSessionValid())) return cached ?? [];
+      const sessionReady = await isSupabaseSessionValid();
+      if (!sameOwner() || signal.aborted) return [];
+      if (!sessionReady) return cached ?? [];
       if (!queueLoaded || signal.aborted) return cached ?? [];
       try {
         let q = ((supabase as any).from('chantiers') as any).select('*').order('created_at', { ascending: false });
@@ -148,34 +184,41 @@ export function useChantiers() {
         }
         const confirm = wakeRead(queryClient, user, queryKeys.chantiers(), signal);
         const { data, error } = await q.abortSignal(signal);
-        if (signal.aborted) return cached ?? [];
+        if (!sameOwner() || signal.aborted) return [];
         if (error) throw error;
         const fresh = (data ?? []).map(toChantier).filter((chantier: Chantier) => !chantier.deletedAt);
         const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'chantiers');
         const merged = mergeWithCache<Chantier>(fresh, cached, pendingIds, { queueLoaded });
         await writeCache(CHANTIERS_CACHE_KEY, merged, userId);
+        if (!sameOwner() || signal.aborted) return [];
         if (Array.isArray(data) && !queueRef.current?.length) confirm?.();
         return merged;
       } catch (err) {
-        if (signal.aborted) return cached ?? [];
+        if (!sameOwner() || signal.aborted) return [];
         console.warn('[useChantiers] fetch failed, using cache', err);
         return cached ?? [];
       }
     },
-    enabled: !!user,
+    enabled: !!user && queueLoaded,
 
   });
 
   const sitePlansQuery = useQuery({
     queryKey: queryKeys.sitePlans(),
     queryFn: async ({ signal }): Promise<SitePlan[]> => {
-      let cached = await readCache<SitePlan>(SITE_PLANS_CACHE_KEY, userId);
+      const current = () => sameOwner() && !signal.aborted;
+      let cached = canReadDisk() ? await readCache<SitePlan>(SITE_PLANS_CACHE_KEY, userId) : null;
+      if (!current()) return [];
       const rqCached = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans());
       if (!cached && rqCached?.length) cached = rqCached;
       if (scoped) cached = planRows.local(userId, cached, queueRef.current);
       if (!isSupabaseConfigured) return cached ?? [];
-      if (!(await isSupabaseSessionValid())) return cached ?? [];
+      const sessionReady = await isSupabaseSessionValid();
+      if (!current()) return [];
+      if (!sessionReady) return cached ?? [];
       if (!queueLoaded || signal.aborted) return cached ?? [];
+      const actor = planOwner.current;
+      const currentRequest = () => actor === planOwner.current && current();
       try {
         const plans = (paged: boolean) => {
           let spQ = (supabase as any).from('site_plans').select('*', paged ? { count: 'exact' } : {})
@@ -185,47 +228,47 @@ export function useChantiers() {
           }
           return spQ;
         };
-        const confirm = wakeRead(queryClient, user, queryKeys.sitePlans(), signal);
+        const confirm = wakeRead(queryClient, actor, queryKeys.sitePlans(), signal);
         const full = () => readReservePages(async (from, to) => await plans(true)
           .order('id', { ascending: true }).range(from, to).abortSignal(signal), signal);
-        const current = () => user === planOwner.current;
-        const { data, error } = scoped && user
+        const { data, error } = scoped && actor
           ? { data: delegated
-            ? await readNativePlanSyncV3(planRows, user, signal, current)
-            : await planRows.read(user, signal, current,
+            ? await readNativePlanSyncV3(planRows, actor, signal, currentRequest)
+            : await planRows.read(actor, signal, currentRequest,
               params => (supabase as any).rpc('mobile_sync_visible_v2', params).abortSignal(signal), full), error: null }
           : await plans(false).abortSignal(signal);
-        if (signal.aborted) return cached ?? [];
+        if (!current()) return [];
         if (error) throw error;
         const fresh = (data ?? []).map(toSitePlan).filter((plan: SitePlan) => !plan.deletedAt);
         const merged = scoped
           ? mergeVisiblePlans<SitePlan>(fresh, cached, queueRef.current)
           : mergeWithCache<SitePlan>(fresh, cached, pendingIdsForTable(queueRef.current ?? [], 'site_plans'), { queueLoaded });
         await writeCache(SITE_PLANS_CACHE_KEY, merged, userId);
+        if (!current()) return [];
         if (Array.isArray(data) && !queueRef.current?.length) confirm?.();
         return merged;
       } catch (err) {
-        if (signal.aborted) return cached ?? [];
+        if (!current()) return [];
         if (scoped && (err as Error)?.name === 'AbortError') throw err;
         if (scoped && isVisibleReadDenied(err)) {
-          if (!userId || user !== planOwner.current) return [];
+          if (!userId || !currentRequest()) return [];
           planRows.deny(userId);
           const live = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans());
           const drafts = planRows.local(userId, live ?? cached, queueRef.current) ?? [];
           await writeCache(SITE_PLANS_CACHE_KEY, drafts, userId);
-          return user === planOwner.current ? drafts : [];
+          return currentRequest() ? drafts : [];
         }
         console.warn('[useChantiers/sitePlans] fetch failed, using cache', err);
         return cached ?? [];
       }
     },
-    enabled: !!user && user.role !== 'magasinier',
+    enabled: !!user && user.role !== 'magasinier' && queueLoaded,
 
   });
 
-  const displayedPlans = useMemo(() => planWrites && user
+  const displayedPlans = useMemo(() => !ownsLists || user?.role === 'magasinier' ? [] : planWrites && user
     ? (sitePlansQuery.data ?? []).map(plan => previewAnnotations(plan, user, queue))
-    : sitePlansQuery.data ?? [], [planWrites, user, sitePlansQuery.data, queue]);
+    : sitePlansQuery.data ?? [], [ownsLists, planWrites, user, sitePlansQuery.data, queue]);
   const blockPlanSnapshot = useCallback((planId?: string) => {
     if (!planSqlBlocked() &&
         !queueRef.current.some(row => planId ? pendingSheet(row, planId) : !!row.planCommand)) return false;
@@ -881,7 +924,7 @@ export function useChantiers() {
   }, [userId, queryClient]);
 
   return {
-    chantiers: chantiersQuery.data ?? [],
+    chantiers: ownsLists ? chantiersQuery.data ?? [] : [],
     sitePlans: displayedPlans,
     isLoadingChantiers: chantiersQuery.isLoading,
     isLoadingSitePlans: sitePlansQuery.isLoading,

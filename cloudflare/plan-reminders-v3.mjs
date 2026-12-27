@@ -134,8 +134,66 @@ const claimSql=`INSERT INTO bt_notice_claims(id,org,site,gen,baseline,actor,rese
 // The operator publishes complete snapshots and revocations under the
 // external interlock. Never substitute a previous row on role or expiry
 // mismatch. Only a fresh proof can rule out a legacy delivery of this slot.
-const currentPolicy=`SELECT * FROM bt_notice_current
-  WHERE policyRevision>=directoryRevision AND org=? AND site=? AND baseline=? AND actor=? AND channel=? AND role_version=?`;
+const currentPolicy=`SELECT p.*,EXISTS(SELECT 1 FROM bt_notice_suppressions s
+    WHERE s.channel=p.channel AND s.target=p.target) AS blocked
+  FROM bt_notice_current p WHERE p.policyRevision>=p.directoryRevision AND p.org=? AND p.site=?
+    AND p.baseline=? AND p.actor=? AND p.channel=? AND p.role_version=?`;
+
+// Server operator only. A destination opt-out applies to every actor using
+// this stable vault key on the channel. This cannot reinstate a destination.
+export async function suppressNoticeDestination(db,channel,target) {
+  try {
+    check(['email','push'].includes(channel)&&typeof target==='string'&&/^[a-f0-9]{64}$/.test(target));
+    const session=db.withSession('first-primary');
+    const result=await session.prepare(`INSERT INTO bt_notice_suppressions(channel,target)
+      SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM bt_notice_suppressions WHERE channel=? AND target=?)`)
+      .bind(channel,target,channel,target).run();
+    check(result?.success===true&&[0,1].includes(result.meta?.changes));
+    const state=await db.withSession('first-primary').prepare(
+      'SELECT 1 AS blocked FROM bt_notice_suppressions WHERE channel=? AND target=?').bind(channel,target).first();
+    check(state?.blocked===1);
+    return Object.freeze({blocked:true});
+  } catch {throw Error('NOTICE_SUPPRESSION_UNCONFIRMED');}
+}
+
+// Operator reconciliation is aggregate-only. An in-flight job can also
+// appear here. Missing outcomes are never an instruction to submit again.
+export async function noticeDeliveryCounts(db,{org,site,baseline}={}) {
+  try {
+    check(uuid(org)&&id(site)&&site!=='*'&&uuid(baseline));
+    const row=await db.withSession('first-primary').prepare(`SELECT count(*) AS claims,
+      count(CASE WHEN r.outcome='accepted' THEN 1 END) AS accepted,
+      count(CASE WHEN r.outcome='declined' THEN 1 END) AS declined,
+      count(CASE WHEN r.outcome='uncertain' THEN 1 END) AS uncertain,
+      count(CASE WHEN r.outcome='revoked' THEN 1 END) AS revoked,
+      count(CASE WHEN r.id IS NULL AND h.id IS NULL THEN 1 END) AS missingWithoutHandoff,
+      count(CASE WHEN r.id IS NULL AND h.id IS NOT NULL THEN 1 END) AS missingWithHandoff
+      FROM bt_notice_claims c LEFT JOIN bt_notice_results r ON r.id=c.id
+      LEFT JOIN bt_notice_handoffs h ON h.id=c.id WHERE c.org=? AND c.site=? AND c.baseline=?`)
+      .bind(org,site,baseline).first();
+    const counts={};
+    for(const k of ['claims','accepted','declined','uncertain','revoked','missingWithoutHandoff','missingWithHandoff']){
+      check(Number.isSafeInteger(row?.[k])&&row[k]>=0);
+      counts[k]=row[k];
+    }
+    check(Object.values(counts).slice(1).reduce((a,b)=>a+b,0)===counts.claims);
+    return Object.freeze(counts);
+  } catch {throw Error('NOTICE_AUDIT_FAILED');}
+}
+
+// Never expose a replay-by-ID method. Only the initial claimant that has
+// just obtained a matching second approval can cross the handoff guard.
+async function startHandoff(db,claim,expires) {
+  const started=await db.withSession('first-primary')
+    .prepare('INSERT INTO bt_notice_handoffs(id,expires) VALUES(?,?)').bind(claim,expires).run();
+  check(started?.success===true&&started.meta?.changes===1,'HANDOFF_UNKNOWN');
+  // A suppression or policy change can win while D1 acknowledges the write.
+  // Read the primary again before invoking the provider's external interlock.
+  const final=await db.withSession('first-primary').prepare(`SELECT 1 AS ok FROM bt_notice_handoffs h
+    JOIN bt_notice_submittable v ON v.id=h.id WHERE h.id=? AND h.expires=?
+      AND h.expires>unixepoch('subsec')*1000`).bind(claim,expires).first();
+  return final?.ok===1;
+}
 
 export function createD1NoticePolicy({db,verifyNoticeFence}) {
   check(typeof db?.withSession==='function'&&typeof verifyNoticeFence==='function','DISABLED');
@@ -147,7 +205,7 @@ export function createD1NoticePolicy({db,verifyNoticeFence}) {
     check(row&&Number.isSafeInteger(row.expires)&&row.expires>Date.now()&&
       Number.isSafeInteger(row.directoryRevision)&&Number.isSafeInteger(row.policyRevision),'NOTICE_POLICY');
     const {directoryRevision,policyRevision}=row;
-    if(row.opted_out!==0||row.target===null)return {scope,directoryRevision,policyRevision,
+    if(row.blocked!==0||row.opted_out!==0||row.target===null)return {scope,directoryRevision,policyRevision,
       expires:row.expires,complete:true,legacyFenced:true,current:true,suppressed:true};
     const attempt=Object.freeze({...scope,directoryRevision,policyRevision,target:row.target,nonce:randomBytes(16).toString('hex')});
     const proof=await verifyNoticeFence(attempt);
@@ -325,7 +383,8 @@ function createNotifier(options,privateMode) {
             AND p.policyRevision=? AND p.directoryRevision=? AND p.expires>=?`)
           .bind(gen,actor,baseline,org,site,reserve,revision,n.roleVersion,channel,target,
             n.policyRevision,n.directoryRevision,expires).first();
-        if(live?.ok===1&&Date.now()<expires&&day(Date.now())===n.day) {
+        if(live?.ok===1&&Date.now()<expires&&await startHandoff(db,claim,expires)&&
+            Date.now()<expires&&day(Date.now())===n.day) {
           outcome='uncertain';
           const message=Object.freeze({...n,claim,expires});
           const receipt=privateMode?await deliverNotice(message,next.lease):await deliverNotice(message);

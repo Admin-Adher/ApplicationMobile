@@ -5,7 +5,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {actor,org,site,fixture,create,req,token} from './plan-d1-fixture.mjs';
 import {createNoticeImporter} from './plan-notice-import-v3.mjs';
-import {createPlanNotifier,createPrivateNotifier} from './plan-reminders-v3.mjs';
+import {createPlanNotifier,createPrivateNotifier,suppressNoticeDestination} from './plan-reminders-v3.mjs';
 
 const opaque=s=>createHash('sha256').update('synthetic-only:'+s).digest('hex');
 const company='example-company-id',label='Test company';
@@ -401,4 +401,39 @@ test('exact array assignment by id is accepted, other company ids and private se
   const {refresh,run,operation}=await background(t,{role:'conducteur',useReader:true});
   await refresh(1);
   assert.equal(await run({},{operation,channel:'push'}),'skipped');
+});
+
+test('a blocked shared email stays blocked across actors, a fresh operator import and both dispatch modes',async t=>{
+  const {options,opts,sql,refresh,run,preview,sent,checks}=await background(t,{shared:true});
+  await refresh(1);
+  assert.equal(await preview('email'),'eligible');
+  await suppressNoticeDestination(options.db,'email',opaque('shared'));
+  await refresh(2);
+  assert.equal(await preview('email'),'skipped');
+  assert.equal(await run(),'skipped');
+  assert.equal(checks.length,0);
+  assert.equal(sent.length,0);
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_claims').get().n,0);
+  assert.equal(await run(opts,{channel:'push'}),'accepted');
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_handoffs').get().n,1);
+});
+
+test('a private recipient revoked at the provider boundary never reaches the transport',async t=>{
+  const {opts,refresh,run,recipient,sql,sent}=await background(t);
+  await refresh(1);
+  const original=opts.db.prepare;
+  let revoked=false;
+  opts.db.prepare=q=>{
+    if(!revoked&&q.startsWith('INSERT INTO bt_notice_handoffs')){
+      sql.prepare(`INSERT INTO bt_notice_policies(org,site,baseline,actor,channel,revision,role_version,target,preferences,opted_out,expires)
+        SELECT org,site,baseline,actor,channel,revision+1,role_version,null,'{}',1,expires
+        FROM bt_notice_policies WHERE actor=? AND channel='email'`).run(recipient);
+      revoked=true;
+    }
+    return original(q);
+  };
+  assert.equal(await run(),'revoked');
+  assert.ok(revoked);
+  assert.deepEqual(sent,[]);
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_handoffs').get().n,0);
 });

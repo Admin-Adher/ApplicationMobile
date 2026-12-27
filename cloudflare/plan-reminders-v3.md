@@ -64,6 +64,51 @@ Only unambiguous company assignments are eligible before escalation.
    Return the same claim and either `accepted` or `declined` as outcome.
    A provider acceptance does not prove that the recipient read a message.
 
+## Delivery barrier and destination opt-outs
+
+The session and private worker share one D1 ledger. Stop all previous senders
+before applying the additive schema in `plan-reminders-v3.sql` to an existing
+private database with the session/private claim schema. Preserve the claims
+and results. Rehearse the upgrade and validate the triggers and foreign keys
+on an isolated copy. An older installation without `bt_notice_claims.mode`
+requires the migration described in `plan-notice-private-v3.md` first. Never
+mix previous senders with this schema or resume one during rollback.
+
+- An authenticated, operator-only withdrawal handler must apply the opt-out
+  at the provider and call `suppressNoticeDestination(db,channel,target)`
+  for each affected binding. Use a stable 64-character lowercase hexadecimal
+  vault key per physical destination and channel. Reuse it across all aliases,
+  actors, sites and tenants in that binding. Keep keys stable across consent
+  refreshes. Never accept a raw target or an arbitrary key from the browser.
+- A suppression is durable and permanent for that key and channel. There is
+  no automatic unblock. An immutable block survives directory refresh,
+  user reassignment and generation rebuilds. A successful response contains
+  only `blocked=true`. If confirmation fails, keep dispatch disabled and
+  retry this idempotent suppression until the primary confirms it. Account
+  or membership revocation remains a separate scoped operation through
+  `createNoticeImporter().revoke`. Preserve the legacy opt-out source.
+- After the second authorization the worker writes a single immutable
+  `bt_notice_handoffs` record. Its insertion rechecks the live grant or
+  private scope, policy, channel, target, reserve revision, deadline and
+  suppressions in the same statement. A fresh primary read repeats those
+  checks before invoking the adapter. Missing confirmation stops submission.
+  A non-revoked result requires a recorded handoff.
+- A handoff is an attempt marker. It cannot prove provider acceptance.
+  A withdrawal can still race the final database read. Hold the independent
+  provider interlock through submission and check suppressions, leases and
+  destination ownership there too. Require the provider to deduplicate
+  `message.claim`. Never retry on provider timeout or uncertain receipt.
+  The operator must connect actual withdrawal events and validate the
+  provider interlock before enabling either route.
+
+For aggregate reconciliation use `noticeDeliveryCounts(db,{org,site,baseline})`
+on the private primary. It reports claims, accepted, declined, uncertain,
+revoked, missingWithHandoff and missingWithoutHandoff. These categories
+include work in progress. Inspect unresolved cases only after draining both
+senders. Historical records can lack handoff markers even if a provider
+accepted the message. Treat every missing receipt as a reconciliation case.
+Never use the absence of a handoff as permission to resend.
+
 ## Recovery and rollout limits
 
 A claim is unique per actor and per destination for the same site, reserve,
