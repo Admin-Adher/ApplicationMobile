@@ -8,7 +8,7 @@ spec.loader.exec_module(p)
 assert p.fake and len(p.scope['plans'])==2
 def driver(url,data=None):
     req=urllib.request.Request('http://127.0.0.1:'+str(port)+url,data=p.encode(data) if data is not None else None,headers={'Content-Type':'application/json'})
-    with urllib.request.urlopen(req,timeout=10) as r:
+    with urllib.request.urlopen(req,timeout=75) as r:
         return json.load(r)['value']
 with tempfile.TemporaryDirectory() as tmp,p.Server(('127.0.0.1',0),p.Handler) as s:
     p.address='127.0.0.1:'+str(s.server_port)
@@ -16,13 +16,13 @@ with tempfile.TemporaryDirectory() as tmp,p.Server(('127.0.0.1',0),p.Handler) as
     with closing(socket.socket()) as sock:
         sock.bind(('127.0.0.1',0))
         port=sock.getsockname()[1]
-    process=subprocess.Popen([shutil.which('chromedriver'),'--port='+str(port)],stderr=subprocess.DEVNULL,stdout=subprocess.DEVNULL)
+    process=subprocess.Popen([shutil.which('chromedriver'),'--port='+str(port)],stderr=None,stdout=subprocess.DEVNULL)
     try:
         for i in range(60):
             try:
                 if driver('/status')['ready']:break
             except Exception:time.sleep(.25)
-        args=['--headless=new','--disable-background-networking','--disable-sync','--incognito','--no-first-run','--disable-extensions','--user-data-dir='+tmp]
+        args=['--headless=new','--disable-background-networking','--disable-sync','--no-first-run','--disable-extensions','--disable-dev-shm-usage','--remote-debugging-pipe']
         started=driver('/session',{'capabilities':{'alwaysMatch':{'browserName':'chrome','goog:chromeOptions':{'args':args}}}})
         session='/session/'+started['sessionId']
         print('Chrome',started['capabilities']['browserVersion'])

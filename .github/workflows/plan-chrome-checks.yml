@@ -37,7 +37,7 @@ jobs:
               raise SystemExit('Unexpected source manifest')
           subprocess.run(['git','checkout','-q','FETCH_HEAD','--',*files],check=True)
           PY
-      - name: Check four viewport sizes
+      - name: Check four viewport sizes using a fresh browser profile
         shell: bash
         run: |
           set -euo pipefail
@@ -52,6 +52,7 @@ jobs:
           export PATH="$(dirname "$engine"):$PATH"
           node --version
           chromedriver --version
+          google-chrome --version
           umask 077
           export BT_OUTPUT="$(mktemp -d "$RUNNER_TEMP/fixture.XXXXXXXX")"
           trap 'rm -rf -- "$BT_OUTPUT"' EXIT
