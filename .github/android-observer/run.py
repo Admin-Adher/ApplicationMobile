@@ -7,30 +7,16 @@ logging.disable(logging.CRITICAL)
 
 def emit(**obj):
     print(json.dumps(obj,separators=(',',':'),ensure_ascii=True),file=out,flush=True)
-def request(action, pw=None):
-    url=os.environ['PROJECT'].rstrip('/')+'/functions/v1/'+os.environ['QA_CHECK']
-    audience='urn:buildtrack:device:'+os.environ['GITHUB_RUN_ID']
-    gh=urllib.request.Request(os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience='+urllib.parse.quote(audience,safe=''),headers={'Authorization':'bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
-    with urllib.request.urlopen(gh,timeout=12) as res:
-        token=json.load(res)['value']
-    body=json.dumps({'oidc':token,'op':action,'password':pw}).encode()
-    anon=os.environ['PUBLIC_KEY']
-    headers={'Content-Type':'application/json','Authorization':'Bearer '+anon,'apikey':anon}
-    req=urllib.request.Request(url,data=body,headers=headers)
-    with urllib.request.urlopen(req,timeout=45) as res:
-        return json.load(res)
+from identity import request
+
 def confirm():
-    pw=secrets.token_urlsafe(27)+'!1Qa'
-    deadline=time.monotonic()+640
-    state='new'
+    deadline=time.monotonic()+900
+    emit(stage='waiting_for_restricted_access')
     while time.monotonic()<deadline:
         try:
-            a=request(state,pw if state=='new' else None)
-            if a.get('ok') and state=='new':
-                emit(stage='waiting_for_restricted_access')
-                state='ready'
-            elif a.get('ready') and state=='ready':
-                return a['login'],pw,a['spec']
+            a=request('ready')
+            if a.get('ready') is True and re.fullmatch(r'[a-zA-Z0-9_-]{36}!1Qa', a['challenge']):
+                return a['login'],a['challenge'],a['spec']
         except urllib.error.HTTPError as ex:
             code='http'
             try:
@@ -220,14 +206,12 @@ def main():
         try:
             trace=subprocess.run(['adb','-s','emulator-5554','logcat','-d','-s','ReactNativeJS:I'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8)
             events=re.findall(rb'BT_TEST_CLOCK_(auth|request|fetch|headers|binary|response|page|draw|decoded|second|panel|summary|elements)_(\d{13})',trace.stdout)
+            counts={key.lower():trace.stdout.count(('BT_TEST_'+key).encode()) for key in
+                    ('SOCKET_attempt','SOCKET_kept','SOCKET_restart','STREAM_kept','STREAM_rejoin')}
+            catalog=re.findall(rb'BT_TEST_CATALOG_(disabled|inactive|quota|unavailable|ready)\b',trace.stdout)
+            action=re.findall(rb'BT_TEST_ACTION_(ready|pending|busy|offline|unavailable|error)\b',trace.stdout)
             emit(stage='timeline',index=i,events=[[n.decode(),int(t)] for n,t in events][:40],
-                 socket_attempt=trace.stdout.count(b'BT_TEST_SOCKET_attempt'),
-                 socket_kept=trace.stdout.count(b'BT_TEST_SOCKET_kept'),
-                 socket_restart=trace.stdout.count(b'BT_TEST_SOCKET_restart'),
-                 stream_kept=trace.stdout.count(b'BT_TEST_STREAM_kept'),
-                 stream_rejoin=trace.stdout.count(b'BT_TEST_STREAM_rejoin'),
-                 catalog=[kind.decode() for kind in re.findall(rb'BT_TEST_CATALOG_(disabled|inactive|quota|unavailable|ready)',trace.stdout)][-1:],
-                 action=[kind.decode() for kind in re.findall(rb'BT_TEST_ACTION_(ready|pending|busy|offline|unavailable|error)',trace.stdout)][-1:])
+                 catalog=[s.decode() for s in catalog[-1:]], action=[s.decode() for s in action[-1:]],**counts)
             del trace
         except Exception:
             emit(stage='timeline_unavailable',index=i)

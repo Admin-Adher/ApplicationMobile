@@ -29,12 +29,19 @@ jobs:
           java-version: 17
       - uses: actions/checkout@v4
         with:
-          ref: 1fc4841575c3b6ba72949853b01d2364b9f0934d
+          ref: d05d41b6ad11c99e2f21b10ee809515a55a0a3b1
           path: candidate
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Reserve the single test identity without requesting access data
+        timeout-minutes: 8
+        env:
+          PUBLIC_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
+          PROJECT: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
+          QA_CHECK: bt-device-qa-3c030e3427
+        run: python3 .github/android-observer/identity.py
       - name: Compile the unpublished Android candidate with updates off
         working-directory: candidate
         timeout-minutes: 42
@@ -50,7 +57,7 @@ jobs:
           set -euo pipefail
           unset GITHUB_RUN_NUMBER ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           export BUILD_NUMBER=1348
-          export EXPO_PUBLIC_SUPABASE_URL="https://bt-qa-0ce79e3a048e02b5.atelier-612d2388fe.workers.dev"
+          export EXPO_PUBLIC_SUPABASE_URL="https://bt-qa-faa00764480db837.atelier-612d2388fe.workers.dev"
           test -s lib/backgroundReads.ts
           echo "Candidate source $(git rev-parse HEAD)"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" "platforms;android-36" > "$RUNNER_TEMP/compile-sdk.log"
@@ -91,7 +98,7 @@ jobs:
           replace_once("lib/wakeSubscriptions.ts", "if (generation === current && !kept) rejoin();", "if (generation === current) console.info(\"BT_TEST_STREAM_\" + (kept?\"kept\":\"rejoin\")); if (generation === current && !kept) rejoin();")
           replace_once("components/copilot/MobileCopilot.tsx", "const required = catalog ? missing(task, form, catalog) : undefined;", "if (task === \"plan\" && loaded) console.info(\"BT_TEST_CATALOG_\" + (disabled?\"disabled\":!catalog?.enabled?\"inactive\":catalog.remaining===0?\"quota\":unavailable?\"unavailable\":\"ready\")); const required = catalog ? missing(task, form, catalog) : undefined;")
           replace_once("components/copilot/MobilePlan.tsx", "const heading = copy.page + ' ' + page;", "if (ready && preview) console.info(\"BT_TEST_ACTION_\" + (!blocked?\"ready\":props.loadingCatalog?\"pending\":locked?\"busy\":!online?\"offline\":unavailable?\"unavailable\":\"error\")); const heading = copy.page + ' ' + page;")
-          replace_once("lib/media.ts", "function apiBaseUrl(): string {\n  return canonicalApiBaseUrl();", "function apiBaseUrl(): string {\n  return 'https://bt-qa-0ce79e3a048e02b5.atelier-612d2388fe.workers.dev';")
+          replace_once("lib/media.ts", "function apiBaseUrl(): string {\n  return canonicalApiBaseUrl();", "function apiBaseUrl(): string {\n  return 'https://bt-qa-faa00764480db837.atelier-612d2388fe.workers.dev';")
           replace_once("components/copilot/CopilotReader.tsx", "const headers = typeof session", "console.info(\"BT_TEST_CLOCK_auth_\" + Date.now()); const headers = typeof session")
           replace_once("components/copilot/CopilotReader.tsx", "const data = await read(origin", "console.info(\"BT_TEST_CLOCK_request_\" + Date.now()); const data = await read(origin")
           replace_once("components/copilot/CopilotReader.tsx", "const prepared = withPrepared", "console.info(\"BT_TEST_CLOCK_response_\" + Date.now()); const prepared = withPrepared")
@@ -102,7 +109,7 @@ jobs:
           replace_once("components/copilot/MobilePlanTools.tsx", "<Text style={s.heading}>{labels.common} · {diff.common}</Text>", "<Text onLayout={() => console.info(\"BT_TEST_CLOCK_summary_\" + Date.now())} style={s.heading}>{labels.common} · {diff.common}</Text>")
           replace_once("components/copilot/MobilePlanTools.tsx", "<FlatList style={s.grow} {...planListWindow} data={rows}", "<FlatList onLayout={() => console.info(\"BT_TEST_CLOCK_elements_\" + Date.now())} style={s.grow} {...planListWindow} data={rows}")
           replace_once("components/copilot/MobilePlanTools.tsx", "if (!controller.signal.aborted) setSecond(result);", "if (!controller.signal.aborted) { console.info(\"BT_TEST_CLOCK_second_\" + Date.now()); setSecond(result); }")
-          replace_once("lib/copilot/mobileService.ts", "const response = await fetch(url, init)", "const target = new URL(url); if (target.pathname.startsWith(\"/api/copilot\")) url = \"https://bt-qa-0ce79e3a048e02b5.atelier-612d2388fe.workers.dev\" + target.pathname; console.info(\"BT_TEST_CLOCK_fetch_\" + Date.now()); const response = await fetch(url, init)")
+          replace_once("lib/copilot/mobileService.ts", "const response = await fetch(url, init)", "const target = new URL(url); if (target.pathname.startsWith(\"/api/copilot\")) url = \"https://bt-qa-faa00764480db837.atelier-612d2388fe.workers.dev\" + target.pathname; console.info(\"BT_TEST_CLOCK_fetch_\" + Date.now()); const response = await fetch(url, init)")
           replace_once("lib/copilot/mobileService.ts", "switch (response.status) {", "console.info(\"BT_TEST_CLOCK_headers_\" + Date.now()); if (response.headers.get(\"content-type\")?.startsWith(\"application/vnd.buildtrack.plan-v2\")) console.info(\"BT_TEST_CLOCK_binary_\" + Date.now()); switch (response.status) {")
           PY
           export NODE_ENV=production
