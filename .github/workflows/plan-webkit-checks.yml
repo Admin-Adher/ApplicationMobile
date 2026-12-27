@@ -1,8 +1,8 @@
-name: WebKit transport fixtures
+name: WebKit local transport and paint
 on:
   push:
     branches: [ci/plan-webkit-checks]
-    paths: [.github/workflows/plan-webkit-checks.yml]
+    paths: [".github/workflows/plan-webkit-checks.yml", "ios10/**"]
 permissions: {}
 concurrency:
   group: synthetic-webkit-plans

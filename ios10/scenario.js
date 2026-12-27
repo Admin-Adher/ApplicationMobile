@@ -130,7 +130,7 @@ async function runLocalProbe(){
   const local=async(path,init={})=>{
     check(['scope','sync','file','metric'].includes(path));
     const response=await original.call(globalThis,path,{...init,cache:'no-store',mode:'same-origin',
-      credentials:'omit',referrerPolicy:'no-referrer',redirect:'error'});
+      credentials:'omit',referrerPolicy:'origin',redirect:'error'});
     check(response.ok&&!response.redirected&&response.url===new URL(path,location.href).href);
     return response;
   };
@@ -279,7 +279,8 @@ async function runLocalProbe(){
       const left=await measure(plans[i]);
       const right=await measure(plans[(i+1)%plans.length],left.features);
       check(reads===2*(i+1)&&validated===reads);
-      await post('metric',{index:i+1,open:left.ms,compare:right.ms,plans:count,overlap:true});
+      const receipt=await post('metric',{index:i+1,open:left.ms,compare:right.ms,plans:count,overlap:true});
+      check((await receipt.json()).ok===true);
     }
     check(reads===plans.length*2&&validated===reads);
     return 'PASS_WEBKIT';
