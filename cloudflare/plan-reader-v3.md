@@ -295,6 +295,32 @@ the initial PDF viewer and offline downloads. Verify its storage registry
 and resource checks independently of the prepared reader and list traffic.
 An active reader and successful D1 lists alone do not retire that dependency.
 
+### Optional native PDF authorization
+
+The separate `plan-media-v3.mjs` Worker uses the same primary D1 binding as
+the reader and its own random 32-byte `PLAN_MEDIA_SECRET` in lower-case hex.
+The API uses `BUILDTRACK_PLAN_MEDIA_ORIGIN`, `BUILDTRACK_PLAN_MEDIA_SECRET`
+and `PLAN_MEDIA_V3_MODE=active` only with active reader and sync modes.
+Keep the key distinct from the reader, sync and command keys. An authenticated
+request submits an ordered list of plan ids and exact references. The server
+checks the active actor, D1 projection, private media policy and client
+version. Only matching objects in the R2 document catalog get signed.
+There is no SQL fallback or client-controlled object key in this endpoint.
+
+Use `EXPO_PUBLIC_PLAN_MEDIA_V3_ORG` and `EXPO_PUBLIC_PLAN_MEDIA_V3_SITE`
+only in an isolated native build with matching sync settings. Limit the
+trial to the admitted site and PDF roles. A mismatch fails closed. Leave
+the flags unset on deployed clients. The web viewer, general media
+registry, other file types and upload/replacement pipeline remain separate.
+
+The native trial downloads the PDF before first display. Offline reopening
+requires an unexpired matching grant (60–180 seconds at issue). Pending
+requests and denials invalidate offline reuse. Re-authorize online before
+reopening. Warmup uses batches of ten. For cold measurements verify that
+the instrumentation disables the new pilot manifest lookup as well as the
+legacy caches. Measure first paint, total transfer, revocation, switching
+accounts and interrupted transfers before considering rollout.
+
 | POST under /api/plan-command | Input in addition to the operation UUID |
 | --- | --- |
 | create | reserve, plan, fields |

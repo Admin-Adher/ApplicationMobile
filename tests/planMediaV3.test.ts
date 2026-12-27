@@ -1,0 +1,153 @@
+import { strict as assert } from 'node:assert';
+import { createHash, createHmac } from 'node:crypto';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, it, vi } from 'vitest';
+import { resolvePlanFiles } from '../vercel-app/lib/plan-media-v3';
+
+const {auth,gate,rate,sign}=vi.hoisted(()=>({auth:vi.fn(),gate:vi.fn(),rate:vi.fn(),sign:vi.fn()}));
+vi.mock('../vercel-app/lib/server-auth',()=>({verifiedBearer:auth,checkPrivateMediaClient:gate}));
+vi.mock('../vercel-app/lib/rateLimit',()=>({checkRateLimit:rate}));
+vi.mock('../vercel-app/lib/r2',()=>({presignR2Read:sign,r2EndpointHost:()=> 'fixtures.r2.cloudflarestorage.com'}));
+const org='11111111-2222-4333-8444-555555555555',site='school';
+const actor='22222222-3333-4444-8555-666666666666',assetId='33333333-4444-4555-8666-777777777777';
+const origin='https://files.fixture.workers.dev', path='/private/plan-v3/media', key='73'.repeat(32);
+const plans=[{id:'one',ref:'btmedia://'+assetId},{id:'two',ref:'https://files.invalid/b.pdf'}];
+const config={
+  PLAN_READER_V3_MODE:'active', PLAN_SYNC_V3_MODE:'active', PLAN_MEDIA_V3_MODE:'active',
+  PLAN_READER_V3_ORG:org, PLAN_READER_V3_SITE:site, BUILDTRACK_PLAN_MEDIA_ORIGIN:origin,
+  BUILDTRACK_PLAN_MEDIA_SECRET:key, BUILDTRACK_PLAN_READER_SECRET:'26'.repeat(32),
+  BUILDTRACK_PLAN_SYNC_SECRET:'18'.repeat(32),
+};
+const doc=()=>({actor,org,site,role:'conducteur',control:{enabled:true,documents_private:true,photos_private:true,details:{minimum_media_protocol:1}},
+  validUntil:Date.now()+300000,assets:plans.map(({id,ref},i)=>({id,ref,candidate:{
+    resource_id:id,resource_type:'site_plans',organization_id:org,asset_id:i?actor:assetId,object_key:id+'.pdf',
+    bucket:'documents',provider:'r2',status:i?'legacy':'ready',legacy_url:i?ref:null,
+  }}))});
+const send=vi.fn<typeof fetch>();
+function req(body=JSON.stringify({site,plans}),extra:Record<string,string>={},signal?:AbortSignal) {
+  return new Request('https://app.invalid/api/plan-media-v3',{method:'POST',signal,body,headers:{
+    Authorization:'Bearer session','Content-Type':'application/json','x-buildtrack-client':'android',
+    'x-buildtrack-build':'1000','x-buildtrack-media-protocol':'1',...extra,
+  }});
+}
+beforeEach(()=>{
+  for(const [k,v] of Object.entries(config))vi.stubEnv(k,v);
+  auth.mockResolvedValue({authUser:{id:actor},token:'private'});
+  gate.mockReturnValue({allowed:true});
+  rate.mockReturnValue({allowed:true});
+  sign.mockImplementation(async (object:string,ttl:number)=>({expiresIn:ttl,
+    url:'https://fixtures.r2.cloudflarestorage.com/'+object+'?X-Amz-Signature=fixture&X-Amz-Expires='+ttl}));
+  send.mockImplementation(async()=>Response.json(doc()));
+  vi.stubGlobal('fetch',send);
+});
+afterEach(()=>{ vi.unstubAllEnvs();vi.unstubAllGlobals();vi.resetAllMocks(); });
+
+it('round trips a published D1 generation through the signed Worker and stops after revocation',async()=>{
+  const file=(name:string)=>pathToFileURL(resolve(import.meta.dirname,'../cloudflare/'+name)).href;
+  const {default:worker}=await import(file('plan-media-v3.mjs'));
+  const demo=await import(file('plan-d1-fixture.mjs'));
+  const cleanups:Array<()=>void>=[];
+  try {
+    const {opts,open,sql}=await demo.fixture({after:(fn:()=>void)=>cleanups.push(fn)});
+    const {visible}=await open();
+    vi.stubEnv('PLAN_READER_V3_ORG',demo.org);
+    vi.stubEnv('PLAN_READER_V3_SITE',demo.site);
+    auth.mockResolvedValue({authUser:{id:demo.actor}});
+    send.mockImplementation(async (url,init)=>worker.fetch(new Request(url,init),{
+      PLAN_DB:opts.db,PLAN_MEDIA_SECRET:key,
+    }));
+    const body=JSON.stringify({site:demo.site,plans:[{id:demo.plan,ref:visible.plan.uri}]});
+    const response=await resolvePlanFiles(req(body));
+    assert.equal(response.status,200);
+    const assets=(await response.json()).assets;
+    assert.equal(assets.length,1);
+    assert.equal(assets[0].ref,visible.plan.uri);
+    assert.equal(sign.mock.calls[0][0],'plans/a');
+    sql.exec("UPDATE bt_generations SET state='blocked' WHERE state='active'");
+    assert.equal((await resolvePlanFiles(req(body))).status,403);
+    assert.equal(sign.mock.calls.length,1);
+  } finally {for(const fn of cleanups)fn();}
+});
+
+it('binds only the ordered id/reference pairs and user to the Worker without forwarding credentials',async()=>{
+  const response=await resolvePlanFiles(req());
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('cache-control'),'private, no-store');
+  assert.equal(send.mock.calls.length,1);
+  const [url,init]=send.mock.calls[0];
+  assert.equal(url,origin+path);
+  assert.equal(init?.credentials,'omit');
+  assert.equal(init?.redirect,'error');
+  const headers=new Headers(init?.headers);
+  assert.equal(headers.has('authorization'),false);
+  const raw=JSON.stringify({actor,org,site,plans});
+  assert.equal(init?.body,raw);
+  const parts=['POST',path,headers.get('x-bt-time'),headers.get('x-bt-nonce'),createHash('sha256').update(raw).digest('hex')];
+  assert.equal(headers.get('x-bt-sig'),createHmac('sha256',key).update(parts.join('\n')).digest('hex'));
+  const {assets}=await response.json();
+  assert.equal(assets.length,2);
+  assert.deepEqual(Object.keys(assets[0]).sort(),['assetId','expiresAt','ref','url']);
+  assert.deepEqual(assets.map((x:{ref:string})=>x.ref),plans.map(p=>p.ref));
+  assert.deepEqual(sign.mock.calls,[['one.pdf',180],['two.pdf',180]]);
+});
+
+it('does not contact the Worker on invalid scope, unsupported methods, anonymous users or malformed input',async()=>{
+  for (const body of [JSON.stringify({site,plans,actor}),JSON.stringify({site:'other',plans}),
+    JSON.stringify({site,plans:[plans[0],plans[0]]}),JSON.stringify({site,plans:[{...plans[1],ref:'ref?private'}]}),
+    '{"site":"s","site":"school","plans":[]}',JSON.stringify({site,plans:[]}), 'x'.repeat(70000)]) {
+    assert.equal((await resolvePlanFiles(req(body))).status,400);
+  }
+  assert.equal((await resolvePlanFiles(req(undefined,{'x-buildtrack-build':'NaN'}))).status,426);
+  assert.equal((await resolvePlanFiles(new Request('https://app.invalid'))).status,405);
+  auth.mockResolvedValueOnce(null).mockResolvedValueOnce({authUser:{id:actor,is_anonymous:true}})
+    .mockRejectedValueOnce(Error('temporary'));
+  for (const status of [401,403,503])assert.equal((await resolvePlanFiles(req())).status,status);
+  rate.mockReturnValueOnce({allowed:false});
+  assert.equal((await resolvePlanFiles(req())).status,429);
+  for(const name of ['PLAN_MEDIA_V3_MODE','PLAN_SYNC_V3_MODE','PLAN_READER_V3_MODE','BUILDTRACK_PLAN_MEDIA_ORIGIN','BUILDTRACK_PLAN_MEDIA_SECRET']){
+    const field=name as keyof typeof config;
+    vi.stubEnv(name,'');
+    assert.equal((await resolvePlanFiles(req())).status,503);
+    vi.stubEnv(name,config[field]);
+  }
+  vi.stubEnv('BUILDTRACK_PLAN_READER_SECRET',key);
+  assert.equal((await resolvePlanFiles(req())).status,503);
+  assert.equal(send.mock.calls.length,0);
+  assert.equal(sign.mock.calls.length,0);
+});
+
+it('rejects a partial, expired, reordered, cross-site, wrong-policy or substituted projection before signing',async()=>{
+  for(const bad of [{actor:org},{org:actor},{site:'elsewhere'},{role:'guest'},{control:{enabled:false}},
+    {control:{...doc().control,documents_private:false}},{control:{...doc().control,details:{minimum_android_build:'NaN'}}},
+    {validUntil:Date.now()+50000},{assets:doc().assets.slice(0,1)},{assets:doc().assets.reverse()}]){
+    send.mockResolvedValueOnce(Response.json({...doc(),...bad}));
+    assert.notEqual((await resolvePlanFiles(req())).status,200);
+  }
+  for(const change of [{resource_id:'one'},{organization_id:actor},{resource_type:'documents'},{legacy_url:'changed'},
+    {provider:'supabase'},{status:'removed'},{bucket:'photos'},{object_key:'../other.pdf'}]){
+    const v=doc();
+    Object.assign(v.assets[1].candidate,change);
+    send.mockResolvedValueOnce(Response.json(v));
+    assert.equal((await resolvePlanFiles(req())).status,403);
+  }
+  gate.mockReturnValueOnce({allowed:false,status:426});
+  assert.equal((await resolvePlanFiles(req())).status,426);
+  assert.equal(sign.mock.calls.length,0);
+});
+
+it('never returns partial URLs on signer failure, Worker error, cancellation or expiration',async()=>{
+  send.mockRejectedValueOnce(Error('network')).mockResolvedValueOnce(new Response(null,{status:403}));
+  sign.mockRejectedValueOnce(Error('signing')).mockResolvedValueOnce({url:'https://wrong.invalid/',expiresIn:180});
+  for (const status of [503,403,503]){
+    const res=await resolvePlanFiles(req());assert.equal(res.status,status);assert.equal(await res.text(),'');
+  }
+  const cancel=new AbortController();
+  sign.mockImplementationOnce(async()=>{cancel.abort();return {url:'https://wrong.invalid/',expiresIn:180};});
+  const aborted=await resolvePlanFiles(req(undefined,{},cancel.signal));
+  assert.equal(aborted.status,503);assert.equal(await aborted.text(),'');
+  send.mockResolvedValueOnce(Response.json({...doc(),validUntil:Date.now()+90000}));
+  const short=await resolvePlanFiles(req(undefined,{'x-buildtrack-client':'ios'}));
+  assert.equal(short.status,200);
+  assert.ok(sign.mock.calls.slice(-2).every(([,ttl])=>ttl>=60 && ttl<=85));
+});

@@ -43,7 +43,8 @@ import { isSameUserName } from '@/lib/mappers';
 import { deletedReservesForUser, visibleReservesForUser } from '@/lib/reserveVisibility';
 import { currentMediaCacheUserId, isManagedMediaRef, resolveMediaRefs } from '@/lib/media';
 import { planWarmup } from '@/lib/planReadPriority';
-import { syncPlansForOffline } from '@/lib/planCache';
+import { nativePlanMediaV3 } from '@/lib/nativePlanMediaV3';
+import { syncPilotPdfs, syncPlansForOffline } from '@/lib/planCache';
 
 export { STANDARD_LOTS } from '@/hooks/queries/useLots';
 export const STATIC_CHANNELS: Channel[] = [];
@@ -273,28 +274,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       || !activeChantierId
     ) return;
 
-    const refs = chantiersH.sitePlans
+    const owner = authH.user;
+    if (process.env.EXPO_PUBLIC_PLAN_MEDIA_V3_ORG && !owner.organizationId) return;
+    const pilot = nativePlanMediaV3(owner);
+    const candidates = chantiersH.sitePlans
       .filter(plan => (
         plan.chantierId === activeChantierId
         && plan.fileType !== 'dxf'
         && !plan.deletedAt
         && !plan.fileDeletedAt
-        && (isManagedMediaRef(plan.uri) || /^https?:\/\//i.test(plan.uri ?? ''))
-      ))
-      .map(plan => plan.uri as string);
-    if (refs.length === 0) return;
+        && (isManagedMediaRef(plan.uri) || /^https?:\/\//i.test(plan.uri ?? '') ||
+          (pilot && plan.fileType === 'pdf' && /^\/?documents\//i.test(plan.uri ?? '')))
+      ));
+    const pdfs = pilot ? candidates.filter(p => p.fileType !== 'image' && !p.replacedByPlanId &&
+      p.isLatestRevision !== false) : [];
+    const refs = candidates.filter(p => !pilot || p.fileType === 'image').map(p => p.uri as string);
+    if (!refs.length && !pdfs.length) return;
 
     // Do not race an interactive opening or comparison for signed links.
     // The full offline pass already yields between its own transfers.
     const warmup = planWarmup(authH.user.id, currentMediaCacheUserId);
     // V2 prepares only the selected sheet. The automatic offline pass
     // below still processes every document that is missing on disk.
-    if (!nativeSyncV2) void warmup.run(() => resolveMediaRefs(refs.slice(0, 6), { cacheDisk: false })).catch(() => {});
+    if (refs.length && !nativeSyncV2) void warmup.run(() => resolveMediaRefs(refs.slice(0, 6), { cacheDisk: false })).catch(() => {});
     let syncTimer: ReturnType<typeof setTimeout> | null = null;
     const task = InteractionManager.runAfterInteractions(() => {
       if (warmup.cancelled) return;
       syncTimer = setTimeout(() => {
         if (!warmup.active()) return;
+        if (pdfs.length) void syncPilotPdfs(owner, pdfs, warmup.active).catch(() => {});
+        if (!refs.length) return;
         void syncPlansForOffline(refs, nativeSyncV2
           ? { concurrency: 1, current: warmup.active } : { concurrency: 1 }).catch(error => {
           console.warn('[AppContext] offline plan sync failed:', (error as Error)?.message ?? error);
@@ -306,7 +315,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       task.cancel();
       if (syncTimer) clearTimeout(syncTimer);
     };
-  }, [activeChantierId, authH.isSessionValidationPending, authH.user?.id, chantiersH.sitePlans, isOnline]);
+  }, [activeChantierId, authH.isSessionValidationPending, authH.user?.id, authH.user?.organizationId,
+    authH.user?.role, authH.user?.companyId, chantiersH.sitePlans, isOnline]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;

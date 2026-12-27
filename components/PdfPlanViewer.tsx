@@ -6,11 +6,13 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useTranslation } from 'react-i18next';
 import { C } from '@/constants/colors';
-import { PlanDrawing, PlanDrawingTool, Reserve } from '@/constants/types';
+import { PlanDrawing, PlanDrawingTool, Reserve, type SitePlan } from '@/constants/types';
 import { genId } from '@/lib/utils';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as pdfjsLib from '@/lib/pdfjs';
-import { ensurePlanCached, getCachedPlanUri, getPlanUriForDisplay } from '@/lib/planCache';
+import { useAuth } from '@/context/AuthContext';
+import { nativePlanMediaV3 } from '@/lib/nativePlanMediaV3';
+import { openPilotPdf, ensurePlanCached, getCachedPlanUri, getPlanUriForDisplay } from '@/lib/planCache';
 import { isResolvablePlanUri, planWebViewBaseUrl } from '@/lib/planDisplay';
 import { reusePdfRuntime } from '../lib/pdfjsRuntime';
 import { getLoadedBundledPdfJsSources, loadBundledPdfJsSources } from '@/lib/pdfjsAsset';
@@ -121,6 +123,7 @@ function getPlanDrawingSignature(drawings: PlanDrawing[] | undefined | null): st
 }
 
 export interface PdfPlanViewerProps {
+  mediaPlan?: SitePlan;
   selectionDisplay?: (owner: string, ref: string) => Promise<string | undefined>;
   planUri: string;
   planId: string;
@@ -236,7 +239,7 @@ function annSvg(d: PlanDrawing, cw: number, ch: number): React.ReactElement | nu
 
 const PdfPlanViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>((props, ref) => {
   if (Platform.OS !== 'web') {
-    return <MobileViewer {...props} ref={ref as any} />;
+    return <ScopedMobileViewer {...props} ref={ref as any} />;
   }
   return <WebViewer {...props} ref={ref as any} />;
 });
@@ -1386,8 +1389,22 @@ window.captureCanvas=function(quality){
 </body></html>`;
 }
 
+// Remount on any change of the grant scope. Never keep a previous user's
+// WebView, captured page or local fallback alive across a scope transition.
+const ScopedMobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>((props, ref) => {
+  const { user, isSessionValidationPending } = useAuth();
+  const plan = props.mediaPlan;
+  const pilot = nativePlanMediaV3(user) && (!props.isImagePlan || plan?.fileType === 'pdf');
+  if (process.env.EXPO_PUBLIC_PLAN_MEDIA_V3_ORG && !props.isImagePlan && !user?.organizationId) return null;
+  if (pilot && (isSessionValidationPending || !plan)) return null;
+  const key = pilot ? JSON.stringify([user?.id,user?.organizationId,user?.companyId,user?.role,
+    plan?.id,plan?.chantierId,plan?.fileType,plan?.uri,plan?.uploadedAt,plan?.revisionCode,plan?.revisionNumber,
+    plan?.isLatestRevision,plan?.deletedAt,plan?.fileDeletedAt,plan?.replacedByPlanId]) : undefined;
+  return <MobileViewer {...props} key={key} ref={ref as any} />;
+});
+
 const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function MobileViewerInner({
-  planUri, planId, annotations, onAnnotationsChange, selectionDisplay,
+  planUri, planId, annotations, onAnnotationsChange, selectionDisplay, mediaPlan,
   reserves, ghostReserves = [], pinNumberMap, pinSizes = {}, focusedPinId,
   onReserveSelect, onPlanTap, onPinMove, onPinFocus,
   canAnnotate, canCreate, placing = false, onAnnotatingChange, canMovePins = true, pinSize = 22, onZoomChange, isImagePlan = false, onReady,
@@ -1395,6 +1412,13 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
 }, ref) {
   const { t } = useTranslation();
   const { isOnline } = useNetwork();
+  const { user, isSessionValidationPending } = useAuth();
+  const pilot = nativePlanMediaV3(user) && (!isImagePlan || mediaPlan?.fileType === 'pdf');
+  const mounted = useRef(true);
+  React.useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const WebView = require('react-native-webview').default;
   const webViewRef = useRef<any>(null);
   const readerForeground = useRef(false);
@@ -1405,7 +1429,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   // mounted viewer for this revision may be reused by its reader.
   const currentCapture = useRef<{key:string;image:string} | null>(null);
   const captureResolveRef = useRef<((url: string | null) => void) | null>(null);
-  const rasterUser = currentMediaCacheUserId();
+  const rasterUser = pilot ? null : currentMediaCacheUserId();
   const fallbackKey = `${planId}:${planUri}`;
   const activeFallbackKeyRef = useRef(fallbackKey);
   const remoteFallbackInFlightRef = useRef<string | null>(null);
@@ -1413,8 +1437,8 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
   const [inlineFallback, setInlineFallback] = useState<{ key: string; localUri: string } | null>(null);
   const forcedInlineLocalUri = inlineFallback?.key === fallbackKey ? inlineFallback.localUri : null;
 
-  const isLocalUri = planUri.startsWith('file://') || planUri.startsWith('content://');
-  const isRemoteUri = isResolvablePlanUri(planUri) || isManagedMediaRef(planUri);
+  const isLocalUri = !pilot && (planUri.startsWith('file://') || planUri.startsWith('content://'));
+  const isRemoteUri = pilot || isResolvablePlanUri(planUri) || isManagedMediaRef(planUri);
   const initialPdfJsSources = isImagePlan ? null : getLoadedBundledPdfJsSources();
   const [resolvedUri, setResolvedUri] = useState<string>(
     (isLocalUri || isRemoteUri) ? '' : planUri,
@@ -1501,7 +1525,12 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
       // A local copy stays first. On a miss, display the authorized short-lived
       // URL immediately and let the offline download continue independently.
       try {
-        const { uri: displayUri, fromCache: wasCached } = selectionDisplay
+        if (pilot && (!user || isSessionValidationPending || !mediaPlan || mediaPlan.id !== planId ||
+            mediaPlan.uri !== planUri || isImagePlan)) throw Error('PDF inaccessible.');
+        const { uri: displayUri, fromCache: wasCached } = pilot
+          ? await openPilotPdf(user!,mediaPlan!,isOnline,() => mounted.current && !cancelled)
+            .then(({localUri}) => ({uri:localUri,fromCache:true}))
+          : selectionDisplay
           ? await getPlanUriForDisplay(planUri, selectionDisplay)
           : await getPlanUriForDisplay(planUri);
         if (cancelled) return;
@@ -1539,6 +1568,14 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
         }
       } catch (e: unknown) {
         if (cancelled) return;
+        if (pilot) {
+          setResolvedUri('');
+          setFromCache(false);
+          setUriLoading(false);
+          setOfflineUnavailable(!isOnline);
+          setLoadError(t('pdfPlanViewer.planLoadError'));
+          return;
+        }
         // Network failed — try the cache as a last resort (handles "was cached
         // but the cached lookup itself failed" edge case).
         try {
@@ -1630,7 +1667,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
       setOfflineUnavailable(false);
     }
     return () => { cancelled = true; };
-  }, [planUri, planId, isImagePlan, isLocalUri, isRemoteUri, forcedInlineLocalUri]);
+  }, [planUri, planId, isImagePlan, isLocalUri, isRemoteUri, forcedInlineLocalUri, pilot]);
 
   const [mode, setMode] = useState<'view' | 'annotate'>('view');
   useEffect(() => {
@@ -1871,7 +1908,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
         setZoomPct(Math.round(msg.zoom * 100));
         onZoomChange?.(msg.zoom);
       } else if (msg.type === 'planError') {
-        console.warn('[PdfPlanViewer] WebView plan load error:', msg.error);
+        if (!pilot) console.warn('[PdfPlanViewer] WebView plan load error:', msg.error);
         if (canUseDirectLocalUri(resolvedUri) && forcedInlineLocalUri !== resolvedUri) {
           setInlineFallback({ key: fallbackKey, localUri: resolvedUri });
           setUriLoading(true);
@@ -1880,7 +1917,7 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
           return;
         }
         if (
-          isRemoteUri
+          !pilot && isRemoteUri
           && (resolvedUri.startsWith('http://') || resolvedUri.startsWith('https://'))
           && !forcedInlineLocalUri
           && remoteFallbackInFlightRef.current !== fallbackKey
@@ -1908,12 +1945,12 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
             });
           return;
         }
-        setLoadError(msg.error || t('pdfPlanViewer.planLoadError'));
+        setLoadError((!pilot && msg.error) || t('pdfPlanViewer.planLoadError'));
       }
     } catch (error) {
-      console.warn('[PdfPlanViewer] Rejected WebView bridge action:', error instanceof Error ? error.message : 'unknown');
+      if (!pilot) console.warn('[PdfPlanViewer] Rejected WebView bridge action:', error instanceof Error ? error.message : 'unknown');
     }
-  }, [canAnnotate, canCreate, canMovePins, reserves, onPlanTap, onReserveSelect, onAnnotationsChange, onZoomChange, onPinMove, onPinFocus, onReady, injectViewerSnapshot, injectToolState, injectAnnotations, inject, planId, planUri, resolvedUri, forcedInlineLocalUri, fallbackKey, isRemoteUri, isOnline, rasterUser, t]);
+  }, [canAnnotate, canCreate, canMovePins, reserves, onPlanTap, onReserveSelect, onAnnotationsChange, onZoomChange, onPinMove, onPinFocus, onReady, injectViewerSnapshot, injectToolState, injectAnnotations, inject, planId, planUri, resolvedUri, forcedInlineLocalUri, fallbackKey, isRemoteUri, isOnline, rasterUser, pilot, t]);
 
   // Don't hold a freshly signed source for the lifetime of an open modal.
   // The committed document still pauses its first page and later draw steps.

@@ -1,3 +1,5 @@
+import type { SitePlan } from '../constants/types';
+import type { MediaOwner } from './nativePlanMediaV3';
 import { offlinePlanTransfer } from './offlinePlanTransfers';
 import { pendingPlanRead } from './planReadPriority';
 import { Platform } from 'react-native';
@@ -20,6 +22,9 @@ type ManifestEntry = {
   size: number;
   lastAccess: number;
   filename: string;
+  pending?: string;
+  assetId?: string;
+  expiresAt?: number;
 };
 
 type Manifest = {
@@ -105,6 +110,7 @@ async function loadManifest(scope: string): Promise<Manifest> {
       return parsed as Manifest;
     }
   } catch (error) {
+    if (scope.startsWith('media3-')) throw Error('Cache indisponible.');
     console.warn('[planCache] loadManifest failed:', error);
   }
   return { version: 2, entries: {} };
@@ -116,6 +122,7 @@ async function saveManifest(scope: string, manifest: Manifest): Promise<void> {
     await ensureCacheDir(scope);
     await FileSystem.writeAsStringAsync(manifestPath(scope), JSON.stringify(manifest));
   } catch (error) {
+    if (scope.startsWith('media3-')) throw Error('Cache indisponible.');
     console.warn('[planCache] saveManifest failed:', error);
     throw error;
   }
@@ -150,6 +157,7 @@ async function evictIfNeeded(scope: string, manifest: Manifest): Promise<Manifes
     .sort((left, right) => left[1].lastAccess - right[1].lastAccess);
   for (const [key, entry] of oldestFirst) {
     if (total <= MAX_CACHE_SIZE) break;
+    if (scope.startsWith('media3-') && !/^[a-f0-9]{64}-[a-f0-9-]{36}\.pdf$/.test(entry.filename)) continue;
     await FileSystem.deleteAsync(`${cacheDir(scope)}${entry.filename}`, { idempotent: true }).catch(() => {});
     total -= entry.size;
     delete manifest.entries[key];
@@ -465,4 +473,139 @@ export async function getPlanCacheStats(): Promise<{ count: number; bytes: numbe
     count: entries.length,
     bytes: entries.reduce((sum, entry) => sum + entry.size, 0),
   };
+}
+
+// No legacy keys, local paths or signed URLs are accepted as input here.
+// Each authorization first invalidates any offline grant on disk. A failure,
+// restart, or a stale response cannot reinstate it.
+async function pilotBatch(
+  owner: MediaOwner, plans: SitePlan[], online: boolean, current: () => boolean, background: boolean,
+) {
+  const generation = cacheGeneration;
+  const [{ mediaRevision, resolvePilotPdfs }, Crypto] = await Promise.all([
+    import('./nativePlanMediaV3'), import('expo-crypto'),
+  ]);
+  const scope = 'media3-' + owner.id;
+  const active = () => generation === cacheGeneration && currentMediaCacheUserId() === owner.id && current();
+  const check = () => { if (!active() || !FileSystem.documentDirectory) throw Error('Session expirée.'); };
+  const automatic = async <T>(run: () => Promise<T>) => background
+    ? offlinePlanTransfer(async () => { await pendingPlanRead(); return active(); },run) : run();
+  check();
+  const items = await Promise.all(plans.map(async plan => {
+    const revision = mediaRevision(owner, plan);
+    const key = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, revision);
+    return { plan, revision, key };
+  }));
+  check();
+  const token = Crypto.randomUUID();
+  const directory = cacheDir(scope);
+  async function local(entry: ManifestEntry | undefined, key: string) {
+    if (!entry || entry.url !== key || !entry.filename.startsWith(key + '-') ||
+        !/^[a-f0-9]{64}-[a-f0-9-]{36}\.pdf$/.test(entry.filename)) return;
+    const path = directory + entry.filename;
+    const info = await FileSystem.getInfoAsync(path);
+    if (info.exists && !info.isDirectory && info.size > 0 && info.size === entry.size) return path;
+  }
+
+  if (!online) {
+    const {plan, key, revision} = items[0];
+    const entry = (await loadManifest(scope)).entries[key];
+    const path = await local(entry,key);
+    await manifestMutationQueues.get(scope);
+    const fresh = (await loadManifest(scope)).entries[key];
+    check();
+    if (!path || mediaRevision(owner,plan) !== revision || fresh?.pending || !fresh?.assetId ||
+        fresh.url !== key || fresh.assetId !== entry.assetId || manifestMutationQueues.has(scope) ||
+        fresh.filename !== entry.filename || !fresh.expiresAt || fresh.expiresAt <= Date.now() ||
+        fresh.expiresAt > Date.now() + 180_000) throw Error('Accès hors ligne expiré.');
+    return path;
+  }
+
+  const requested: typeof items = [];
+  const assets = await automatic(async () => {
+    await mutateManifest(scope, async manifest => {
+      check();
+      for (const item of items) {
+        const {key} = item;
+        const entry = manifest.entries[key];
+        // Never preempt an interactive authorization for speculative work.
+        if (background && (entry?.pending || await local(entry,key))) continue;
+        requested.push(item);
+        const previous = entry ?? {url:key, size:0, filename:key + '-' + token + '.pdf'};
+        manifest.entries[key] = {...previous, lastAccess:Date.now(), pending:token, expiresAt:0};
+      }
+      check();
+    });
+    check();
+    if (!requested.length) return [];
+    return resolvePilotPdfs(owner,requested.map(item => item.plan),active);
+  });
+  let result = '';
+  for (const [index, grant] of assets.entries()) {
+    const {plan, key, revision} = requested[index];
+    function verify(entry: ManifestEntry | undefined) {
+      check();
+      if (mediaRevision(owner,plan) !== revision || entry?.pending !== token ||
+          Date.now() >= grant.expiresAt) throw Error('Accès expiré.');
+    }
+    result = await automatic(async () => {
+      const entry = (await loadManifest(scope)).entries[key];
+      verify(entry);
+      const old = await local(entry,key);
+      const cached = entry.assetId === grant.assetId && old;
+      const filename = cached ? entry.filename : key + '-' + token + '.pdf';
+      const path = directory + filename;
+      try {
+        let size = entry.size;
+        if (!cached) {
+          verify(entry);
+          const downloaded = await withTimeout(FileSystem.downloadAsync(grant.url,path),'PDF');
+          if (downloaded.status !== 200 || downloaded.uri !== path) throw Error('PDF inaccessible.');
+          const info = await FileSystem.getInfoAsync(path);
+          if (!info.exists || info.isDirectory || !info.size || info.size > MAX_CACHE_SIZE) throw Error('PDF invalide.');
+          size = info.size;
+        }
+        await mutateManifest(scope, async manifest => {
+          verify(manifest.entries[key]);
+          manifest.entries[key] = { url:key, size, lastAccess:Date.now(), filename,
+            assetId:grant.assetId, expiresAt:grant.expiresAt };
+          await evictIfNeeded(scope,manifest);
+          check();
+        });
+        if (old && old !== path) await FileSystem.deleteAsync(old,{idempotent:true}).catch(() => {});
+        check();
+        const committed = (await loadManifest(scope)).entries[key];
+        check();
+        if (committed?.filename !== filename || committed.pending ||
+            committed.expiresAt !== grant.expiresAt || Date.now() >= grant.expiresAt) throw Error('Accès expiré.');
+        return path;
+      } catch {
+        if (!cached) await FileSystem.deleteAsync(path,{idempotent:true}).catch(() => {});
+        throw Error('Accès au PDF indisponible.');
+      }
+    });
+  }
+  check();
+  return result;
+}
+
+export async function openPilotPdf(owner: MediaOwner, plan: SitePlan, online: boolean, current: () => boolean) {
+  try {
+    const localUri = await pilotBatch(owner,[plan],online,current,false);
+    if (!localUri || !current() || currentMediaCacheUserId() !== owner.id) throw Error();
+    return {localUri};
+  } catch {
+    throw Error('PDF indisponible. Vérifiez le compte et la connexion.');
+  }
+}
+
+export async function syncPilotPdfs(owner: MediaOwner, plans: SitePlan[], current: () => boolean) {
+  try {
+    const unique = [...new Map(plans.map(plan => [plan.id,plan])).values()];
+    for (let i=0; i<unique.length && current(); i+=10) {
+      await pilotBatch(owner,unique.slice(i,i+10),true,current,true);
+    }
+  } catch {
+    throw Error('Synchronisation des PDF indisponible.');
+  }
 }

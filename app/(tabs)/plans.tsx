@@ -57,7 +57,8 @@ import { PLAN_INLINE_TITLE_WIDTH, planToolbarLayout } from '@/components/plans/t
 import ReservesSheet from '@/components/plans/ReservesSheet';
 import BuildingPickerSheet, { type BuildingItem } from '@/components/BuildingPickerSheet';
 import LevelPickerSheet, { type LevelItem } from '@/components/LevelPickerSheet';
-import { ensurePlanCached, syncPlansForOffline } from '@/lib/planCache';
+import { nativePlanMediaV3 } from '@/lib/nativePlanMediaV3';
+import { ensurePlanCached, syncPilotPdfs, syncPlansForOffline } from '@/lib/planCache';
 import { getExportTranslator, localeForExportLanguage } from '@/lib/exportLanguage';
 import {
   buildReservePhotoStackHtml,
@@ -1577,6 +1578,7 @@ const PlansContent = React.memo(function PlansContent({
   useEffect(() => {
     if (Platform.OS === 'web' || !user?.id || isSessionValidationPending || !activeChantierId ||
       !currentPlan?.uri || currentPlan.chantierId !== activeChantierId || !isPlanPdf(currentPlan)) return;
+    if (process.env.EXPO_PUBLIC_PLAN_MEDIA_V3_ORG && !user.organizationId) return;
     const isResolvable = (uri: string) => isManagedMediaRef(uri) || /^https?:\/\//i.test(uri);
     if (!isResolvable(currentPlan.uri)) return;
     const activePlan = currentPlan;
@@ -1598,6 +1600,14 @@ const PlansContent = React.memo(function PlansContent({
     // at a time: active plan first, then its neighbours.
     void (async () => {
       await waitForActivePlanReady();
+      if (nativePlanMediaV3(user)) {
+        // The foreground viewer already downloaded the selected PDF. Never
+        // retry a failed foreground grant from this speculative pass.
+        if (!user || !isOnline || readyPlanIdRef.current !== activePlan.id) return;
+        const neighbours = adjacentPlans.filter(plan => plan?.uri && plan.chantierId === activeChantierId && isPlanPdf(plan));
+        await warmup.run(() => syncPilotPdfs(user, neighbours, warmup.active).catch(() => {}));
+        return;
+      }
       if (process.env.EXPO_PUBLIC_PLAN_READER_V2 === '1') {
         // The viewer already has its authorized URL. One scoped batch covers
         // missing durable copies instead of up to three independent grants.
@@ -1623,7 +1633,7 @@ const PlansContent = React.memo(function PlansContent({
 
     return warmup.cancel;
   }, [currentPlan?.id, currentPlan?.uri, currentPlan?.fileType, currentPlan?.chantierId,
-    filteredPlans, activeChantierId, user?.id, isSessionValidationPending]);
+    filteredPlans, activeChantierId, user?.id, user?.organizationId, user?.role, user?.companyId, isSessionValidationPending, nativePlanMediaV3(user) && isOnline]);
 
   const allPlanReserves = useMemo(() => {
     // Filtres systématiques du plan :
@@ -3760,6 +3770,7 @@ const PlansContent = React.memo(function PlansContent({
               <PdfPlanViewer
                 key={currentPlanId}
                 ref={pdfViewerRef}
+                mediaPlan={currentPlan!}
                 selectionDisplay={selection?.display}
                 planUri={currentPlan!.uri!}
                 planId={currentPlanId!}
@@ -4710,6 +4721,7 @@ const PlansContent = React.memo(function PlansContent({
         <View style={{ position: 'absolute', left: -9999, width: 720, height: 540, opacity: 0, pointerEvents: 'none' }}>
           <PdfPlanViewer
             ref={preRenderRef}
+            mediaPlan={sitePlans.find(p => p.id === preRenderState.planId)}
             planUri={preRenderState.uri}
             planId={preRenderState.planId}
             isImagePlan={preRenderState.isImagePlan}

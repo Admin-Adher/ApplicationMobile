@@ -67,6 +67,19 @@ it('shares only concurrent checks for the same bearer and isolates each subseque
   expect(await next.result).toBeNull();
 });
 
+it('only shares a pending PDF media check in the active pilot',async()=>{
+  const media='/api/plan-media-v3';
+  vi.stubEnv('PLAN_MEDIA_V3_MODE','active');
+  const a=read(file), b=read(media);
+  await joined(a,b);
+  expect(transport).toHaveBeenCalledTimes(1);
+  vi.stubEnv('PLAN_MEDIA_V3_MODE','off');
+  const c=read(media);
+  await ready(2);
+  for (const entry of live) entry.release(Response.json(user));
+  await Promise.all([a.result,b.result,c.result]);
+});
+
 it('never joins across refreshes, origins, pilots, writes, methods or a caller-provided verifier',async()=>{
   const requests=[read(),read(sync,'second.opaque.token'),read(sync,undefined,'POST','https://other.invalid'),
     read('/api/plan-command/edit'),read('/api/plan-command/edit'),read(sync,undefined,'GET'),read(sync+'?other')];

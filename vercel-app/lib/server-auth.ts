@@ -80,7 +80,7 @@ export function bearerToken(request: Request): string | null {
   return auth.slice(7).trim() || null;
 }
 
-// Only the two V3 read endpoints use the service-created verifier this way.
+// Only the active V3 read endpoints use the service-created verifier this way.
 // Explicit clients, writes, legacy reads and other pilots keep their own call.
 // This table is local to one server instance and contains *pending* checks
 // only. A different token (including a refresh) always starts a fresh check.
@@ -99,7 +99,8 @@ async function planReadKey(request: Request, token: string): Promise<string | un
   if (request.method !== 'POST' || process.env.PLAN_READER_V3_MODE !== 'active' ||
       process.env.PLAN_SYNC_V3_MODE !== 'active') return;
   const { pathname, search, hash, origin } = new URL(request.url);
-  if (search || hash || (pathname !== '/api/copilot/file' && pathname !== '/api/plan-sync')) return;
+  const media = pathname === '/api/plan-media-v3' && process.env.PLAN_MEDIA_V3_MODE === 'active';
+  if (search || hash || (!media && pathname !== '/api/copilot/file' && pathname !== '/api/plan-sync')) return;
   const site = process.env.PLAN_READER_V3_SITE;
   const org = process.env.PLAN_READER_V3_ORG;
   if (!site || site === '*' || site.length > 255 || site.trim() !== site ||

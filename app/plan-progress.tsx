@@ -17,7 +17,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useApp } from '@/context/AppContext';
 import { useAuth } from '@/context/AuthContext';
 import { useNetwork } from '@/context/NetworkContext';
-import { ensurePlanCached, getCachedPlanUri } from '@/lib/planCache';
+import { nativePlanMediaV3 } from '@/lib/nativePlanMediaV3';
+import { ensurePlanCached, getCachedPlanUri, openPilotPdf } from '@/lib/planCache';
 import { nativePlanWriteScopeV3, nativePlanWritesV3, validNativePlanCommand } from '@/lib/nativePlanCommandsV3';
 import { legacySheet, pendingSheet, progressIntent, readNativeSheetProgress } from '@/lib/nativePlanSheetsV3';
 import { loadFileAsDataUrl } from '@/lib/pdfBase';
@@ -42,7 +43,14 @@ export default function PlanProgressScreen() {
   const web = useRef<WebView>(null);
   const latest = useRef({ auth, network, plan });
   latest.current = { auth, network, plan };
-  const [html, setHtml] = useState('');
+  const mediaScope = nativePlanMediaV3(auth.user) ? JSON.stringify([
+    auth.user?.id,auth.user?.organizationId,auth.user?.role,auth.user?.companyId,auth.isSessionValidationPending,
+    plan?.id,plan?.chantierId,plan?.uri,plan?.fileType,plan?.revisionCode,plan?.revisionNumber,plan?.uploadedAt,
+    plan?.isLatestRevision,plan?.replacedByPlanId,plan?.deletedAt,plan?.fileDeletedAt,
+  ]) : '';
+  const shownFor = useRef('');
+  const [documentHtml, setHtml] = useState('');
+  const html = shownFor.current === mediaScope ? documentHtml : '';
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [closing, setClosing] = useState(false);
@@ -78,7 +86,8 @@ export default function PlanProgressScreen() {
     setHtml(''); setError('');
     const user = auth.user;
     if (!network.queueLoaded || !user?.organizationId || !plan?.uri) return;
-    if (pilot && auth.isSessionValidationPending) return;
+    const mediaPilot = nativePlanMediaV3(user);
+    if ((pilot || mediaPilot) && auth.isSessionValidationPending) return;
     if (pilot && !nativePlanWritesV3(user)) {
       setError('Avancement indisponible. Vérifiez le compte et la configuration de la synchronisation.');
       return;
@@ -88,6 +97,9 @@ export default function PlanProgressScreen() {
     const controller = new AbortController();
     const owned = () => active && latest.current.auth.user?.id === user.id &&
       latest.current.auth.user?.organizationId === user.organizationId && latest.current.auth.user?.companyId===user.companyId &&
+      (!mediaPilot || (!latest.current.auth.isSessionValidationPending && latest.current.auth.user?.role === user.role &&
+        latest.current.plan?.revisionNumber === plan.revisionNumber && latest.current.plan?.uploadedAt === plan.uploadedAt &&
+        latest.current.plan?.revisionCode === plan.revisionCode && !latest.current.plan?.deletedAt && !latest.current.plan?.fileDeletedAt)) &&
       latest.current.plan?.uri === source && latest.current.plan?.id === plan.id &&
       latest.current.plan?.chantierId === plan.chantierId && (!pilot || (!latest.current.auth.isSessionValidationPending &&
         nativePlanWritesV3(latest.current.auth.user) && latest.current.auth.user?.role === user.role));
@@ -150,7 +162,8 @@ export default function PlanProgressScreen() {
     void (async () => {
       if (!canTrackPdfPlan(plan)) throw new Error('Choisissez un PDF dont l’import est synchronisé depuis Plans.');
       const opening = session.open();
-      const file = pilot ? opening.then(async () => {
+      const file = mediaPilot ? opening.then(() => openPilotPdf(user,plan,latest.current.network.isOnline,owned))
+        : pilot ? opening.then(async () => {
         if (!owned()) throw Error('Le compte a changé.');
         const localUri = await getCachedPlanUri(source);
         if (!localUri || !owned()) throw Error('Ouvrez d’abord le PDF dans Plans pour le conserver sur cet appareil.');
@@ -217,7 +230,8 @@ export default function PlanProgressScreen() {
         if(message.type==='mepLayerPlans')return app.sitePlans.filter(p=>p.chantierId===plan.chantierId&&p.id!==plan.id&&canTrackPdfPlan(p)&&!p.deletedAt&&!p.fileDeletedAt).map(p=>({id:p.id,name:p.name,pages:p.pdfPageCount||1,building:p.building||'',level:p.level||'',revision:p.revisionCode||''}));
         if(message.type==='mepLayerPdf'){
           const target=app.sitePlans.find(p=>p.id===message.payload?.planId&&p.chantierId===plan.chantierId&&canTrackPdfPlan(p)&&!p.deletedAt&&!p.fileDeletedAt);if(!target?.uri)throw Error('Plan de calque inaccessible.');
-          const cached=await ensurePlanCached(target.uri);const info=await FileSystem.getInfoAsync(cached.localUri);if(!info.exists||info.size>25*1024*1024)throw Error('PDF de calque manquant ou supérieur à 25 Mo.');
+          const cached = mediaPilot ? await openPilotPdf(user,target,latest.current.network.isOnline,owned) : await ensurePlanCached(target.uri);
+          const info=await FileSystem.getInfoAsync(cached.localUri);if(!info.exists||info.size>25*1024*1024)throw Error('PDF de calque manquant ou supérieur à 25 Mo.');
           const pdfSource=await loadFileAsDataUrl(cached.localUri,'pdf');return {source:pdfSource,pages:target.pdfPageCount||1,id:target.id,name:target.name,revision:target.revisionCode||''};
         }
         if(message.type==='pickMepPhotos'&&((auth.permissions.canCreate&&auth.permissions.canEdit)||auth.permissions.canEditOwn)){
@@ -246,14 +260,17 @@ export default function PlanProgressScreen() {
         throw new Error('Action non autorisée.');
       } };
       const drawingPreference = await AsyncStorage.getItem(drawingKey).catch(() => null);
+      const hasPending = (await pending()).length > 0;
       if (!owned()) return;
+      shownFor.current = mediaScope;
       setHtml(editorHtml(template, { nonce, document, drawingPreference, history: session.history, elementActivity:session.elementActivity, plan: { id: plan.id, name: plan.name, pages: plan.pdfPageCount ?? 1,building:plan.building||'',level:plan.level||'',revision:plan.revisionCode||'' },people:auth.users.map(p=>({id:p.id,name:p.name,companyId:p.companyId})),
         projectName: project?.name ?? 'Chantier', groups, companyId: user.companyId,userId:user.id, permissions: JSON.parse(permissions), pdfSource, pdfjs,
-        syncText: (await pending()).length ? 'Modifications en attente de synchronisation' : session.fresh ? 'Suivi chargé · synchronisé' : 'Données locales · actualisation à la connexion' }));
+        syncText: hasPending ? 'Modifications en attente de synchronisation' : session.fresh ? 'Suivi chargé · synchronisé' : 'Données locales · actualisation à la connexion' }));
     })().catch(cause => { if (active) setError(cause instanceof Error ? cause.message : 'Impossible de charger l’avancement.'); });
     return () => { active = false; controller.abort(); bridge.current = null; };
     // The queue is read through a ref; a replay must not reload an active drawing.
-  }, [auth.user?.id, auth.user?.organizationId, auth.user?.role, pilot, pilot && auth.isSessionValidationPending,
+  }, [auth.user?.id, auth.user?.organizationId, auth.user?.role, pilot, (pilot || nativePlanMediaV3(auth.user)) && auth.isSessionValidationPending,
+    mediaScope,
     plan?.id, plan?.chantierId, plan?.uri, network.queueLoaded, permissions, attempt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
