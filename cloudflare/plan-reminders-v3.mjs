@@ -4,7 +4,7 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {createAccountDirectory} from './plan-d1-accounts-v3.mjs';
 import {createD1Source} from './plan-d1-source-v3.mjs';
-import {opaqueCompanyKey,privateNoticeRecipients,checkNoticeRecipient} from './plan-notice-import-v3.mjs';
+import {opaqueCompanyKey,privateNoticeRecipients,checkNoticeRecipient,checkD1NoticeRecipient} from './plan-notice-import-v3.mjs';
 
 const check=(ok,message='NOTICE_SCOPE')=>{if(!ok)throw Error(message);};
 const id=x=>typeof x==='string'&&x.length>0&&x.length<=255&&x===x.trim()&&
@@ -243,7 +243,9 @@ function createNotifier(options,privateMode) {
   const noticePolicy=createD1NoticePolicy(options);
   const primary=()=>db.withSession('first-primary');
   let source,pins;
+  const d1Policy=pilot?.privateNoticeSource==='d1';
   if(privateMode) {
+    check(pilot.privateNoticeSource===undefined||(d1Policy&&pilot.noticeImport===true),'DISABLED');
     check(pilot.enabled===true&&pilot.dataStore==='d1'&&uuid(org)&&uuid(baseline)&&id(site)&&site!=='*'&&
       typeof pool?.connect==='function'&&typeof verifyPrivateRecipient==='function','DISABLED');
     pins=privateNoticeRecipients(pilot);
@@ -331,14 +333,18 @@ function createNotifier(options,privateMode) {
       // A purpose-specific external lease must cover both the admission and
       // the actual delivery. The provider rechecks the same destination,
       // assignment and suppressions at the last possible point.
-      const attempt=Object.freeze({...notice,role:user.role,companyId,nonce:randomBytes(16).toString('hex')});
+      const attempt=Object.freeze({...notice,role:user.role,companyId,nonce:randomBytes(16).toString('hex'),
+        ...(d1Policy?{source:'d1'}:{})});
       const approval=await verifyPrivateRecipient(attempt,claim);
       check(same(approval?.attempt,attempt)&&approval.siteAuthorized===true&&approval.assignmentVerified===true&&
         approval.accountCurrent===true&&approval.consentCurrent===true&&approval.destinationCurrent===true&&
         approval.writersFenced===true&&approval.deliveryExclusive===true&&Number.isSafeInteger(approval.expires));
       until=Math.min(until,approval.expires);
       check(Date.now()<until,'EXPIRED');
-      await checkNoticeRecipient(pool,proof,user,channel,policy.preferences,data,companyId);
+      if(d1Policy){
+        check(approval.membershipCurrent===true&&approval.policyCutover===true);
+        await checkD1NoticeRecipient({db,pool,companyKey},attempt,user,policy,data);
+      } else await checkNoticeRecipient(pool,proof,user,channel,policy.preferences,data,companyId);
       lease=attempt;
       check(Date.now()<until&&day(Date.now())===day(now),'EXPIRED');
     }

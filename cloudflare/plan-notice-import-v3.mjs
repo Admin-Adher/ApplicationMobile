@@ -1,7 +1,7 @@
 // Private operator only. Obtain the scope and adapters from a trusted binding.
 // The source projects booleans for opt-outs and endpoint availability. No
 // address, token, subscription or provider credential leaves the source.
-import {randomBytes} from 'node:crypto';
+import {randomBytes,createHash} from 'node:crypto';
 import {Buffer} from 'node:buffer';
 import {isDeepStrictEqual as same} from 'node:util';
 
@@ -52,7 +52,8 @@ const membersQuery=`SELECT m.user_id,m.organization_id,m.company_id,m.role,m.rol
 // is deliberately neither joined nor minted for this private operator check.
 const accountQuery=`SELECT 1 AS ok FROM auth.users u WHERE u.id=$1::uuid
   AND u.role='authenticated' AND u.confirmed_at IS NOT NULL AND u.deleted_at IS NULL
-  AND u.is_anonymous IS FALSE AND (u.banned_until IS NULL OR u.banned_until<=clock_timestamp())`;
+  AND u.is_anonymous IS FALSE AND (u.banned_until IS NULL OR u.banned_until<=clock_timestamp())
+  AND NOT pg_catalog.pg_is_in_recovery() AND current_setting('transaction_read_only')='on'`;
 
 async function readSource(pool,{org,site},actors,checkAccount=false) {
   const conn=await pool.connect();
@@ -171,6 +172,10 @@ export async function checkNoticeRecipient(pool,scope,pin,channel,prefs,reserve,
     row.role===pin.role&&String(row.role_version)===String(pin.roleVersion)&&row.company_id===pin.companyId);
   const current=preferences(row,channel);
   check(current&&same(prefs,{...current,private_role:pin.role,private_company:companyId}));
+  checkAssignment(companies,scope,pin,reserve);
+}
+
+function checkAssignment(companies,scope,pin,reserve) {
   if(pin.companyId===null)return;
   const firms=companies.filter(c=>c.id===pin.companyId&&c.organization_id===scope.org);
   check(firms.length===1&&id(firms[0].name));
@@ -183,6 +188,78 @@ export async function checkNoticeRecipient(pool,scope,pin,channel,prefs,reserve,
     list.includes(pin.companyId)||list.includes(name));
   else if(pin.role!=='admin')check([reserve.company,...list].some(s=>typeof s==='string'&&
     (s===pin.companyId||s.trim().toLowerCase()===name.toLowerCase())));
+}
+
+// Opt-in only after the independently verified policy cutover. The identity
+// connection has no dependency on public tables, RPCs, sessions or devices.
+// A lagging replica, ban, failed transaction or missing account stops the job.
+async function accountOnly(pool,actor) {
+  const conn=await pool.connect();
+  let discard=true;
+  try {
+    await conn.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const {rows}=await conn.query(accountQuery,[actor]);
+    check(rows.length===1&&rows[0].ok===1);
+    check((await conn.query('COMMIT')).command==='COMMIT');
+    discard=false;
+  } finally {
+    if(discard)try {await conn.query('ROLLBACK');}catch { /* discard below */ }
+    conn.release(discard);
+  }
+}
+
+// The company name is never provided by the delivery queue or identity
+// service. Read the original sealed catalogue under the same baseline as
+// the private policy. It is split into pages by the sheet journal.
+const catalogue=`SELECT p.part,p.parts,p.digest,p.payload FROM bt_sheet_parts p
+  JOIN bt_sheet_commits j USING(org,site,revision)
+  JOIN bt_plan_writers w ON w.org=p.org AND w.site=p.site
+  WHERE p.org=? AND p.site=? AND p.kind='scope' AND p.ref=p.site AND p.revision=0 AND j.sealed=1
+    AND w.d1_seed=1 AND w.status='released' AND w.d1_baseline=?
+  ORDER BY p.part LIMIT 257`;
+
+async function sealedDirectory(db,{org,site,baseline},pin) {
+  const {success,results}=await db.prepare(catalogue).bind(org,site,baseline).all();
+  check(success===true&&Array.isArray(results)&&results.length>=1&&results.length<=256);
+  const bytes=Buffer.concat(results.map(({part,parts,digest,payload},i)=>{
+    check(part===i&&parts===results.length&&digest===results[0].digest&&typeof payload==='string');
+    const decoded=Buffer.from(payload,'base64');
+    check(decoded.length>0&&decoded.length<=49152&&decoded.toString('base64')===payload);
+    return decoded;
+  }));
+  check(createHash('sha256').update(bytes).digest('hex')===results[0].digest);
+  const {companyIds,companies,firmNames}=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  check(Array.isArray(companies)&&companies.every(id)&&new Set(companies).size===companies.length&&
+    Array.isArray(companyIds)&&companyIds.every(c=>companies.includes(c))&&
+    Array.isArray(firmNames)&&firmNames.every(f=>Array.isArray(f)&&f.length===2&&companies.includes(f[0])&&id(f[1]))&&
+    new Set(firmNames.map(f=>f[0])).size===firmNames.length);
+  if(!['admin','conducteur'].includes(pin.role)&&companyIds.length)check(companyIds.includes(pin.companyId));
+  return firmNames.map(([id,name])=>({id,name,organization_id:org}));
+}
+
+// Run after the independent, nonce-bound membership and cutover checks.
+// Re-check the active row on the primary following the live account read,
+// even in preview. Withdrawal, changed policy or generation invalidates it.
+export async function checkD1NoticeRecipient({db,pool,companyKey},a,pin,policy,reserve) {
+  const {org,site,baseline,actor,channel,gen,revision,roleVersion,target,directoryRevision,policyRevision}=a;
+  const primary=()=>db.withSession('first-primary');
+  const companies=await sealedDirectory(primary(),a,pin);
+  checkAssignment(companies,a,pin,reserve);
+  if(pin.companyId!==null){
+    const firm=companies.find(c=>c.id===pin.companyId);
+    const alias=await opaqueCompanyKey(companyKey,a,'alias',firm.name);
+    const matches=policy.companies.filter(c=>c.name===alias);
+    check(matches.length===1&&matches[0].id===a.companyId);
+  }
+  await accountOnly(pool,actor);
+  const current=await primary().prepare(`SELECT n.body,p.preferences FROM bt_notice_private n
+    JOIN bt_notice_current p USING(org,site,baseline,actor,channel,policyRevision,directoryRevision)
+    WHERE n.org=? AND n.site=? AND n.baseline=? AND n.actor=? AND n.channel=? AND n.gen=?
+      AND n.reserve=? AND n.revision=? AND n.role_version=? AND n.target=?
+      AND n.directoryRevision=? AND n.policyRevision=? AND NOT EXISTS(
+        SELECT 1 FROM bt_notice_suppressions s WHERE s.channel=n.channel AND s.target=n.target)`)
+    .bind(org,site,baseline,actor,channel,gen,a.reserve,revision,roleVersion,target,directoryRevision,policyRevision).first();
+  check(current&&same(JSON.parse(current.body),reserve)&&same(JSON.parse(current.preferences),policy.preferences));
 }
 
 export function createNoticeImporter({db,pool,pilot,verifyNoticeImport,companyKey,resolveTarget}={}) {

@@ -11,9 +11,10 @@ const digest=x=>createHash('sha256').update(x).digest('hex');
 const opaque=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
 const fields=['org','site','baseline','gen','actor','roleVersion','reserve','revision','channel','target',
   'directoryRevision','policyRevision','kind','slot','day','streak','daysLate','role','companyId','nonce'];
-function validAttempt(a,pin) {
+function validAttempt(a,pin,d1) {
   const event=['status','created'].includes(a.kind);
-  return Object.getPrototypeOf(a)===Object.prototype&&Object.keys(a).length===fields.length&&
+  return Object.getPrototypeOf(a)===Object.prototype&&Object.keys(a).length===fields.length+Number(d1)&&
+    (!d1||(Object.hasOwn(a,'source')&&a.source==='d1'))&&
     fields.every(k=>Object.hasOwn(a,k))&&uuid(a.gen)&&nonceId(a.nonce)&&
     pin&&pin.roleVersion===a.roleVersion&&pin.role===a.role&&
     (pin.companyId===null?a.companyId===null:opaque(a.companyId))&&
@@ -83,6 +84,8 @@ export function createD1NoticeRelay({db,pilot,noticeProvider}={}) {
     uuid(org)&&uuid(baseline)&&typeof site==='string'&&site.trim()===site&&site.length>0&&
     site.length<=255&&site!=='*'&&typeof db?.withSession==='function'&&
     typeof noticeProvider?.authorize==='function'&&typeof noticeProvider?.submit==='function');
+  const d1=scope.privateNoticeSource==='d1';
+  check(scope.privateNoticeSource===undefined||d1);
   const pins=privateNoticeRecipients(scope);
   const primary=()=>db.withSession('first-primary');
 
@@ -92,13 +95,14 @@ export function createD1NoticeRelay({db,pilot,noticeProvider}={}) {
     try {
       const a=Object.freeze(structuredClone(input));
       const pin=pins.get(a.actor);
-      check(a.org===org&&a.site===site&&a.baseline===baseline&&validAttempt(a,pin)&&
+      check(a.org===org&&a.site===site&&a.baseline===baseline&&validAttempt(a,pin,d1)&&
         (claim===null||uuid(claim)));
       const proof=await noticeProvider.authorize(a,claim);
       check(same(proof?.attempt,a)&&proof.claim===claim&&fresh(proof.expires)&&
         proof.siteAuthorized===true&&proof.assignmentVerified===true&&
         proof.accountCurrent===true&&proof.consentCurrent===true&&proof.destinationCurrent===true&&
         proof.writersFenced===true&&proof.deliveryExclusive===true&&proof.legacyFenced===true);
+      if(d1)check(proof.membershipCurrent===true&&proof.policyCutover===true);
       const expires=Math.min(proof.expires,Date.now()+30000);
       if(claim!==null){
         check(proof.leaseHeld===true);
@@ -107,7 +111,7 @@ export function createD1NoticeRelay({db,pilot,noticeProvider}={}) {
           a.kind,a.day,a.slot,a.streak,a.role,a.companyId).run());
       }
       check(fresh(expires));
-      return {attempt:a,expires,siteAuthorized:true,assignmentVerified:true,
+      return {attempt:a,expires,...(d1?{membershipCurrent:true,policyCutover:true}:{}),siteAuthorized:true,assignmentVerified:true,
         accountCurrent:true,consentCurrent:true,destinationCurrent:true,writersFenced:true,deliveryExclusive:true};
     } catch {throw Error('NOTICE_RELAY');}
   }

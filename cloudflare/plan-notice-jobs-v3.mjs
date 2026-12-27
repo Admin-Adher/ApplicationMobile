@@ -94,6 +94,7 @@ export function createPrivateNoticeJobs(options={}) {
     // recipient pin, queue or preview cannot be promoted on redelivery.
     const route=createHash('sha256').update(JSON.stringify([
       'v3',noticeQueueName,mode,org,site,baseline,actor,role,companyId,roleVersion,channel,
+      ...(pilot.privateNoticeSource==='d1'?['d1']:[]),
     ])).digest('hex');
     routes.set(route,{actor,channel,roleVersion});
   }

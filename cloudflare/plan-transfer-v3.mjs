@@ -3,6 +3,10 @@
 // independently from the same frozen source, never from this D1 database.
 import {createHash} from 'node:crypto';
 import {Buffer} from 'node:buffer';
+import {isDeepStrictEqual as same} from 'node:util';
+import {reserveLocations,sheetRequest} from './plan-d1-sheet-v3.mjs';
+import {fitsMobileRow} from './plan-d1-capacity-v3.mjs';
+import {ref,safeKey} from './plan-photo-types-v3.mjs';
 import {reserveInventoryFromRows} from './plan-reserve-inventory-v3.mjs';
 
 const kinds=['reserves','events','assignments','counters','receipts','plans','progress','changes'];
@@ -119,9 +123,10 @@ async function verify(db,input,inventory=false) {
   }
 
   const before=await snapshot();
-  // Internal, bounded by the independent manifest. Do not retain sheet
-  // history or hand any body to a caller while verification is in progress.
-  const rows=inventory?{reserves:[],events:[],assignments:[],counters:[],receipts:[],plans:[]}:null;
+  // Only the dual-journal bridge retains the progress and change ledgers.
+  // Never expose intermediate rows before the independent closing check.
+  const rows=inventory?Object.fromEntries(kinds.filter(k=>inventory==='both'||
+    !['progress','changes'].includes(k)).map(k=>[k,[]])):null;
   for(const kind of kinds) {
     const m=manifest[kind];
     const aggregate=createHash('sha256');
@@ -145,6 +150,7 @@ async function verify(db,input,inventory=false) {
   }
   const after=await snapshot();
   check(before.opened===after.opened&&before.closed===after.closed);
+  if(inventory==='both')return rows;
   return rows?reserveInventoryFromRows(scope,rows):Object.freeze(counts);
 }
 
@@ -158,4 +164,194 @@ export async function verifyPlanTransfer(db,input) {
 export async function readReserveInventory(db,input) {
   try {return await verify(db,input,true);}
   catch {throw Error('TRANSFER_INTEGRITY');}
+}
+
+// Private, offline operator only. A second export from the same frozen
+// source carries the complete sheets and exact original references, NEVER
+// inferred from a key, a title, an active plan, an ETag or an old revision.
+const families=['plans','progress','operations','companies','lots','assets','links'];
+const key=s=>id(s)&&s.length<=255&&s!=='*';
+const sha=s=>createHash('sha256').update(s).digest('hex');
+const bytes=value=>Buffer.byteLength(JSON.stringify(value));
+const plain=x=>x!==null&&typeof x==='object'&&Object.getPrototypeOf(x)===Object.prototype;
+const pair=(a,b)=>JSON.stringify([a,b]);
+const time=x=>id(x)&&Number.isFinite(Date.parse(x));
+const nullableTime=x=>x===null||time(x);
+function safeReference(x) {
+  if(!ref(x)||/(?:^|\/)\.{1,2}(?:\/|$)|%(?:2f|5c|2e|3f|23|00)/i.test(x)||x.startsWith('//'))return false;
+  if(x.startsWith('btmedia://'))return uuid(x.slice(10));
+  if(x.startsWith('https://')){
+    const u=new URL(x);
+    return u.protocol==='https:'&&!!u.hostname&&!u.username&&!u.password&&!u.search&&!u.hash;
+  }
+  return !/^[a-z][a-z0-9+.-]*:/i.test(x)&&safeKey(x.replace(/^\//,''));
+}
+function safeJson(value,depth=0) {
+  check(depth<=64);
+  if(Array.isArray(value)){for(const v of value)safeJson(v,depth+1);return;}
+  if(plain(value)){
+    for(const [k,v] of Object.entries(value)){
+      check(k.isWellFormed()&&!k.includes('\0')&&!['__proto__','constructor','prototype'].includes(k)&&
+        !/^(?:access_token|refresh_token|service_role|password|authorization|signed_?url)$/i.test(k));
+      safeJson(v,depth+1);
+    }
+    return;
+  }
+  if(typeof value==='string')check(value.isWellFormed()&&!value.includes('\0')&&
+    !/https?:\/\/[^\s]*[?&](?:token|signature|x-amz-signature|x-goog-signature)=/i.test(value));
+  else check(value===null||typeof value==='boolean'||(Number.isFinite(value)&&Math.abs(value)<=Number.MAX_SAFE_INTEGER));
+}
+
+function frozenExport(scope,proof,raw) {
+  check(exact(proof,['baseline','snapshot','bytes','fingerprint','expected'])&&
+    uuid(proof.baseline)&&uuid(proof.snapshot)&&count(proof.bytes)&&typeof raw==='string'&&raw.isWellFormed()&&
+    Buffer.byteLength(raw)===proof.bytes&&sha(raw)===proof.fingerprint);
+  const x=JSON.parse(raw);
+  // A single compact serialization rejects duplicate JSON keys, rounding
+  // of integral identifiers, overwritten fields, BOMs and trailing data.
+  check(JSON.stringify(x)===raw&&exact(x,['version','transfer','baseline','snapshot','site',...families])&&
+    x.version===1&&same(x.transfer,scope)&&x.baseline===proof.baseline&&x.snapshot===proof.snapshot);
+  safeJson(x);
+  const {expected}=proof;
+  check(exact(expected,[...families,'buildings','levels'])&&Object.values(expected).every(count)&&
+    families.every(k=>Array.isArray(x[k])&&expected[k]===x[k].length)&&
+    expected.plans===scope.manifest.plans.total&&expected.progress===scope.manifest.progress.total&&
+    expected.operations===scope.manifest.changes.total);
+  const full={site:x.site,...Object.fromEntries(families.map(k=>[k,x[k]])),expected};
+  const locations=reserveLocations(full);
+  if(typeof full.site.buildings==='string')safeJson(JSON.parse(full.site.buildings));
+  return {sheets:full,locations};
+}
+
+function index(rows,org) {
+  const result=new Map();
+  for(const row of rows){
+    check(plain(row)&&row.organization_id===org&&key(row.id)&&!result.has(row.id));
+    result.set(row.id,row);
+  }
+  return result;
+}
+
+// Require a one-to-one projection. Ordering in the supplemental export
+// does not matter. Every non-redacted field, including nested JSON, must
+// match exactly. The historical source_hash is just a join key.
+function compareProjection(rows,full,identity,field) {
+  const byId=new Map(rows.map(row=>[identity(row),row]));
+  check(byId.size===full.length);
+  for(const row of full){
+    check(plain(row)&&Object.hasOwn(row,field));
+    const k=identity(row),other={...row};
+    delete other[field];
+    check(same(other,byId.get(k))&&byId.delete(k));
+  }
+  check(!byId.size);
+}
+
+function checkCatalog({org,site},s,reserves,locations) {
+  check(exact(s.site,['id','organization_id','deleted_at','company_ids','buildings'])&&
+    s.site.id===site&&s.site.organization_id===org&&s.site.deleted_at===null);
+  const firms=index(s.companies,org),lots=index(s.lots,org),plans=index(s.plans,org),assets=index(s.assets,org);
+  const {company_ids:ids}=s.site;
+  check(ids===null||(Array.isArray(ids)&&ids.every(id=>firms.has(id))&&new Set(ids).size===ids.length));
+  for(const c of firms.values())check(exact(c,['id','organization_id','name','deleted_at'])&&
+    key(c.name)&&nullableTime(c.deleted_at));
+  for(const lot of lots.values())check(exact(lot,['id','organization_id','chantier_id','company_id','deleted_at'])&&
+    (lot.company_id===null||firms.has(lot.company_id))&&(lot.chantier_id===null||lot.chantier_id===site)&&
+    nullableTime(lot.deleted_at));
+  const buildings=new Map(locations.map(b=>[b.id,b.levels]));
+  for(const row of [...s.plans,...reserves]){
+    check(fitsMobileRow(row));
+    if(row.building_id!=null)check(buildings.has(row.building_id));
+    if(row.level_id!=null)check(buildings.get(row.building_id)?.some(l=>l.id===row.level_id));
+    if(row.lot_id!=null)check(lots.has(row.lot_id));
+    if(row.company_id!=null)check(firms.has(row.company_id));
+  }
+  check(s.plans.length<=2000&&reserves.length<=2000);
+  const active=new Set(),linked=new Set(),used=new Set();
+  for(const p of plans.values()){
+    check(p.chantier_id===site&&key(p.file_type)&&nullableTime(p.deleted_at)&&nullableTime(p.file_deleted_at)&&
+      (p.replaced_by_plan_id===null||(p.replaced_by_plan_id!==p.id&&plans.has(p.replaced_by_plan_id)))&&
+      (p.is_latest_revision===null||typeof p.is_latest_revision==='boolean'));
+    if(!p.deleted_at&&!p.file_deleted_at&&!p.replaced_by_plan_id&&p.is_latest_revision!==false&&
+      ['pdf','image'].includes(p.file_type))active.add(p.id);
+    check((p.uri===null&&!!(p.deleted_at||p.file_deleted_at))||safeReference(p.uri));
+  }
+  for(const a of assets.values())check(exact(a,['id','organization_id','provider','bucket','status','deleted_at','object_key','legacy_url'])&&
+    uuid(a.id)&&a.provider==='r2'&&a.bucket==='documents'&&['ready','legacy'].includes(a.status)&&
+    a.deleted_at===null&&safeKey(a.object_key)&&safeReference(a.object_key)&&
+    (a.legacy_url===null||safeReference(a.legacy_url)));
+  for(const link of s.links){
+    const a=assets.get(link.asset_id),p=plans.get(link.resource_id);
+    check(exact(link,['resource_type','resource_id','asset_id','organization_id','slot'])&&link.organization_id===org&&
+      link.resource_type==='site_plans'&&link.slot==='uri'&&a&&p&&p.uri!==null&&!linked.has(p.id)&&!used.has(a.id));
+    check(p.uri.startsWith('btmedia://')?p.uri==='btmedia://'+a.id:
+      p.uri===a.legacy_url||p.uri.replace(/^\/?(photos|documents)\//i,'')===a.object_key);
+    linked.add(p.id);used.add(a.id);
+  }
+  check(active.size>0&&active.size<=500&&[...active].every(id=>linked.has(id))&&used.size===assets.size);
+  // The journal splits each document, including the complete site scope,
+  // into at most 256 pages of 48 KiB. Check the same scope before handoff.
+  const scope={allowed:[...active],companyIds:ids??[],companies:[...firms.keys()],
+    pairs:s.lots.map(l=>[l.id,l.company_id]),buildings:locations,
+    firmNames:s.companies.filter(c=>c.deleted_at===null).map(c=>[c.id,c.name]),
+    deletedLots:s.lots.filter(l=>l.deleted_at!==null).map(l=>l.id)};
+  check(bytes(scope)<=49152*256);
+  return {plans,firms,lots};
+}
+
+function checkProgress(s,{plans,firms,lots}) {
+  const sources=new Set();
+  for(const row of s.progress){
+    const {plan_id:plan,source_ref:source,source_hash:hash,document:d}=row;
+    check(exact(row,['organization_id','plan_id','source_ref','source_hash','document','updated_at'])&&
+      plans.has(plan)&&safeReference(source)&&source===plans.get(plan).uri&&time(row.updated_at)&&
+      typeof hash==='string'&&/^[a-f0-9]{32}$/.test(hash)&&!sources.has(pair(plan,source)));
+    sources.add(pair(plan,source));
+    check(exact(d,['elements','calibrations','billed'])&&Array.isArray(d.elements)&&d.elements.length<=10000&&
+      plain(d.calibrations)&&plain(d.billed)&&bytes(d)<=10000000&&bytes(row)<=49152*256);
+    for(const [kind,m] of [['calibrations',d.calibrations],['billed',d.billed]]){
+      for(const [k,v] of Object.entries(m))check(k.startsWith(plan+':')&&k.length>plan.length+1&&
+        Number.isFinite(v)&&v<=1e9&&(kind==='billed'?v>=0:v>0));
+    }
+    const ids=new Set();
+    for(const e of d.elements){
+      check(plain(e)&&id(e.id)&&e.id.length<=600&&e.docId===plan&&!ids.has(e.id)&&typeof e.lotId==='string');
+      ids.add(e.id);
+      const group=JSON.parse(e.lotId);
+      check(Array.isArray(group)&&group.length===2&&firms.has(group[0])&&
+        (group[1]===null||(lots.has(group[1])&&[null,group[0]].includes(lots.get(group[1]).company_id))));
+    }
+  }
+  for(const op of s.operations){
+    check(exact(op,['id','user_id','plan_id','source_ref','changes','created_at'])&&uuid(op.user_id)&&
+      sources.has(pair(op.plan_id,op.source_ref))&&time(op.created_at));
+    sheetRequest('applyProgress',{operation:op.id,plan:op.plan_id,sourceRef:op.source_ref,changes:op.changes});
+    for(const c of op.changes){
+      check(exact(c,['target','key','before','after'])&&['elements','calibrations','billed'].includes(c.target)&&
+        id(c.key)&&c.key.length<=600);
+      if(c.target!=='elements')check(c.key.startsWith(op.plan_id+':')&&c.key.length>op.plan_id.length+1);
+      else for(const v of [c.before,c.after])if(v!==null)
+        check(plain(v)&&(v.id===undefined||v.id===c.key)&&(v.docId===undefined||v.docId===op.plan_id));
+    }
+  }
+}
+
+// No writer, grant, network callback, lock or publication. Both inventories
+// leave together after all checks, or the caller receives one opaque error.
+export async function readJournalInventories(db,input,trust,raw) {
+  try {
+    const scope=structuredClone(input),proof=structuredClone(trust);
+    const {sheets,locations}=frozenExport(scope,proof,raw);
+    const rows=await verify(db,scope,'both');
+    safeJson(rows);
+    compareProjection(rows.plans,sheets.plans,r=>r.id,'uri');
+    compareProjection(rows.progress,sheets.progress,r=>pair(r.plan_id,r.source_hash),'source_ref');
+    compareProjection(rows.changes,sheets.operations,r=>r.id,'source_ref');
+    const reserves=reserveInventoryFromRows(scope,rows);
+    for(const kind of Object.keys(reserves.expected))
+      check(reserves[kind].every(row=>bytes(row)+3<=98304));
+    const catalog=checkCatalog(scope,sheets,reserves.reserves,locations);
+    checkProgress(sheets,catalog);
+    return {org:scope.org,site:scope.site,baseline:proof.baseline,reserves,sheets};
+  } catch {throw Error('TRANSFER_INTEGRITY');}
 }

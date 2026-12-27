@@ -42,6 +42,7 @@ import { useNetwork } from '@/context/NetworkContext';
 import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
 import { useNativePlanReportsV3 } from '@/lib/useNativePlanReportsV3';
 import { planCommandPending } from '@/lib/nativePlanCommandsV3';
+import BottomSheetPicker from '@/components/BottomSheetPicker';
 import { evidenceDrafts, persistEvidencePhoto, storedPhotos } from '@/lib/nativeReserveEvidenceV3';
 import { useSettings } from '@/context/SettingsContext';
 import { generateAndSendIndividualReserve } from '@/lib/email/client';
@@ -648,7 +649,7 @@ export default function ReserveDetailScreen() {
   const { id, requestLift } = useLocalSearchParams<{ id: string; requestLift?: string }>();
   const router = useRouter();
   const { t, i18n } = useTranslation();
-  const { reserves, tasks, updateReserveStatus, updateReserveFields, deleteReserve, addComment, updateComment, deleteComment, companies, channels, addPhoto, sitePlans, activeChantierId, chantiers, photos } = useApp();
+  const { reserves, tasks, updateReserveStatus, updateReserveFields, deleteReserve, addComment, updateComment, deleteComment, companies, channels, addPhoto, sitePlans, activeChantierId, chantiers, photos, lots } = useApp();
   const { user, permissions } = useAuth();
   const { exportLanguage } = useLanguage();
   const { isOnline, queue } = useNetwork();
@@ -782,6 +783,8 @@ export default function ReserveDetailScreen() {
   const [editBuilding, setEditBuilding] = useState<string>(reserve?.building ?? '');
   const [editZone, setEditZone] = useState<string>(reserve?.zone ?? '');
   const [editLevel, setEditLevel] = useState<string>(reserve?.level ?? '');
+  const [editLotId, setEditLotId] = useState('');
+  const editVersion = useRef<number | undefined>(undefined);
   const [editCompanies, setEditCompanies] = useState<string[]>([]);
   const [editPriority, setEditPriority] = useState<ReservePriority>('medium');
   const [editDeadline, setEditDeadline] = useState('');
@@ -838,6 +841,8 @@ export default function ReserveDetailScreen() {
     setEditBuilding(reserve.building);
     setEditZone(reserve.zone);
     setEditLevel(reserve.level);
+    setEditLotId(reserve.lotId ?? '');
+    editVersion.current = reserve.version;
     setEditCompanies(reserve.companies ?? (reserve.company ? [reserve.company] : []));
     setEditPriority(reserve.priority);
     setEditDeadline(reserve.deadline === '—' ? '' : formatDate(reserve.deadline));
@@ -1271,6 +1276,29 @@ export default function ReserveDetailScreen() {
     const author = user?.name ?? t('reserveDetail.defaultAuthor');
     const today = formatDateFR(new Date());
     const changes = buildChangeSummary(reserve);
+    const links: Pick<Reserve,'buildingId'|'levelId'|'lotId'> = {};
+    if (localEvidence()) {
+      if (editVersion.current !== storedReserve.version) {
+        Alert.alert(t('reserveDetail.alerts.requiredTitle'), 'La fiche a changé. Rouvrez-la avant de continuer.');
+        return;
+      }
+      if (editBuilding.trim() !== storedReserve.building || editLevel.trim() !== storedReserve.level) {
+        const buildings = activeChantier?.buildings?.filter(b => b.name === editBuilding.trim()) ?? [];
+        const levels = buildings.length === 1 ? buildings[0].levels.filter(l => l.name === editLevel.trim()) : [];
+        if (levels.length === 1 && activeChantier?.id === storedReserve.chantierId) {
+          links.buildingId = buildings[0].id;
+          links.levelId = levels[0].id;
+        } else if (buildings.length || storedReserve.buildingId || storedReserve.levelId || activeChantier?.buildings?.length) {
+          Alert.alert(t('reserveDetail.alerts.requiredTitle'), 'Sélectionnez un bâtiment et un niveau sans ambiguïté sur ce chantier.');
+          return;
+        }
+      }
+      if ((storedReserve.lotId ?? '') !== editLotId) {
+        links.lotId = editLotId || undefined;
+        const lotName = (id?: string) => lots.find(lot => lot.id === id)?.name ?? (id || t('reserveNew.noLot'));
+        changes.push({label:t('reserveNew.lot'),oldVal:lotName(storedReserve.lotId),newVal:lotName(editLotId)});
+      }
+    }
     const historyEntry = {
       id: genId(),
       action: t('reserveDetail.historyReserveModified'),
@@ -1281,6 +1309,7 @@ export default function ReserveDetailScreen() {
     };
     const updated: Reserve = {
       ...storedReserve,
+      ...links,
       title: editTitle.trim(),
       description: getReserveDescriptionText(editDescription, editTitle, ''),
       building: editBuilding.trim(),
@@ -2510,6 +2539,13 @@ export default function ReserveDetailScreen() {
                 onLevelChange={setEditLevel}
                 onZoneChange={setEditZone}
               />
+              {localEvidence() && lots.length > 0 && (
+                <BottomSheetPicker label={t('reserveNew.lot')} value={editLotId} onChange={setEditLotId}
+                  options={lots.filter(lot => (!lot.chantierId || lot.chantierId === storedReserve?.chantierId) &&
+                    (!lot.companyId || companies.some(c => c.id === lot.companyId && editCompanies.includes(c.name))))
+                    .map(lot => ({label:lot.name, value:lot.id, color:lot.color}))}
+                  allowNone noneLabel={t('reserveNew.noLot')} />
+              )}
 
               <Text style={mStyles.label}>{t('reserveDetail.companies').toUpperCase()}</Text>
               <CompanySelector

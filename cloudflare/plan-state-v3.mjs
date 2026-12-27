@@ -84,6 +84,11 @@ function editRow(prev,patch) {
   const row={...prev};
   for(const [key,value] of Object.entries(patch)) {
     if(key==='history') continue;
+    if(key==='relink'){
+      for(const field of ['building_id','level_id','building','level','lot_id'])
+        if(Object.hasOwn(value,field))row[field]=value[field];
+      continue;
+    }
     if(key==='plan_x'||key==='plan_y') row[key]=point(value);
     else if(key==='priority') row.priority=value??prev.priority;
     else if(key==='deadline') row.deadline=value||null;
@@ -199,6 +204,12 @@ export function reduceReserve(change,previous,context) {
     if(fold.error)return result(fold.error);
     ({row,event}=fold);
   } else {
+    if(m.kind==='edit'&&m.patch.relink){
+      if(context.referencesChecked!==true)return result('invalid_payload');
+      if(previous.plan_id!==m.patch.relink.plan||previous.archived_at!=null||previous.visite_id!=null||
+          previous.linked_task_id!=null||previous.status==='closed'||previous.enterprise_signature!=null||
+          previous.enterprise_acknowledged_at!=null||Object.keys(previous.company_signatures??{}).length)return result('conflict');
+    }
     if(m.kind==='edit'&&['building','level'].some(key=>previous[key+'_id']!=null&&
         Object.hasOwn(m.patch,key)&&m.patch[key]!==previous[key]))return result('conflict');
     if(m.kind==='edit'&&Object.hasOwn(m.patch,'comment')) {

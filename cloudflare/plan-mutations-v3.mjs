@@ -64,12 +64,28 @@ function liftEdit(patch,operation,baseVersion) {
 }
 const referenceKeys=['building_id','level_id','lot_id'];
 export const linkedCreation=m=>m.kind==='create'&&referenceKeys.some(k=>Object.hasOwn(m.fields,k));
-function content(input,create,d1) {
+// A location is a complete pair on a specific plan. An absent lot means
+// unchanged, whereas an explicit null removes the selection. Never accept
+// raw foreign keys on scalar patches or a partial building / floor pair.
+function relinkEdit(patch,operation,baseVersion) {
+  const {relink,...rest}=patch;
+  const place=['building_id','level_id','building','level'];
+  const links=fieldsOf(relink,['plan','lot_id',...place]);
+  const selected=k=>Object.hasOwn(links,k);
+  const valid=x=>id(x)&&x!=='*'&&!/[\x00-\x1f\x7f]/.test(x);
+  check(uuid(operation)&&baseVersion>=1&&valid(links.plan)&&
+    !Object.hasOwn(rest,'building')&&!Object.hasOwn(rest,'level')&&Object.hasOwn(rest,'history'));
+  if(place.some(selected))check(place.every(k=>valid(links[k])));
+  else check(selected('lot_id'));
+  if(selected('lot_id'))check(links.lot_id===null||valid(links.lot_id));
+  return ordered({...content(rest,false,true,true),relink:links});
+}
+function content(input,create,d1,relink=false) {
   const values=fieldsOf(input,['title','description','priority','deadline','building','zone','level','plan_x','plan_y',
     ...(d1&&create?referenceKeys:[]),
     ...(d1?['history']:[]),
     ...(create?['created_at','kind','status','company','companies','responsable_nom']:[])]);
-  check(Object.keys(values).some(key=>key!=='history'));
+  check(relink||Object.keys(values).some(key=>key!=='history'));
   for(const [key,value] of Object.entries(values)) {
     if(referenceKeys.includes(key)) {
       check(id(value)&&value!=='*'&&!/[\x00-\x1f\x7f]/.test(value));
@@ -154,6 +170,7 @@ function requestFor(kind,input,d1) {
     }
     if(d1&&record(data.patch)&&Object.hasOwn(data.patch,'comment'))result.patch=commentEdit(data.patch,operation);
     else if(d1&&record(data.patch)&&Object.hasOwn(data.patch,'lift'))result.patch=liftEdit(data.patch,operation,baseVersion);
+    else if(d1&&record(data.patch)&&Object.hasOwn(data.patch,'relink'))result.patch=relinkEdit(data.patch,operation,baseVersion);
     else result.patch=content(data.patch,false,d1);
     body={fn:'apply_reserve_patch',reserve_id:reserve,base_version:baseVersion,patch:result.patch};
   }

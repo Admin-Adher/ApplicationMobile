@@ -61,7 +61,8 @@ function pick(item,keys) {
 }
 function annotations(items) {
   return items?.map(a=>({
-    ...pick(a,['tool','label','text','x','y']),
+    ...pick(a,['tool','label','text','x','y','strokeWidth']),
+    coordSpace:a.coordSpace==='image'?'image':undefined,
     color:typeof a.color==='string'&&/^#(?:[a-f0-9]{3}|[a-f0-9]{6}|[a-f0-9]{8})$/i.test(a.color)?a.color:undefined,
     points:a.points?.map(p=>pick(p,['x','y'])),
   }));

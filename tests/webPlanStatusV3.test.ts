@@ -5,7 +5,7 @@ import { ScriptTarget, transpileModule } from 'typescript';
 import { afterEach, beforeEach, it, vi } from 'vitest';
 import { addPlanStatus, canDiscardFieldOperation, canDiscardReserveChange, listWebOperations, listWorkspaceOperations,
   transitionPlanStatus, type WebQueuedOperation } from '../vercel-app/lib/web-outbox';
-import { canWritePlanComment, planCommentMatches, holdLegacyPlanWrite, planCreateFields, planStatusEnabled, queueWebPlanWrite, sendWebPlanStatus, webPlanWriteScope,
+import { canWritePlanComment, planCommentMatches, holdLegacyPlanWrite, planCreateFields, planEditFields, planStatusEnabled, queueWebPlanWrite, sendWebPlanStatus, webPlanWriteScope,
   touchesPlanReserve, touchesReserveStatus } from '../vercel-app/lib/web-plan-status';
 import { assertProgressSettled, readWebPlanProgress } from '../vercel-app/lib/web-plan-sheet';
 
@@ -719,4 +719,22 @@ it('preserves all selected location and lot identifiers through a claimed web cr
   for(const [key,value] of Object.entries(refs))
     await assert.rejects(queueWebPlanWrite(owner,'reserve_edit',{...scope,baseVersion:1,patch:{[key]:value}}));
   assert.deepEqual(await listWorkspaceOperations(owner),[]);
+});
+
+it('claims a complete plan-bound web relink and rejects partial edits before enqueue',async()=>{
+  const form={plan_id:scope.plan,building:'Block',building_id:'b',level:'2',level_id:'floor',lot_id:null};
+  const move=planEditFields({building_id:'b',level_id:'floor',lot_id:null,zone:'West'},form);
+  const relink={plan:scope.plan,building:'Block',building_id:'b',level:'2',level_id:'floor',lot_id:null};
+  assert.deepEqual(move,{relink,zone:'West'});
+  assert.throws(()=>planEditFields({building_id:'b'},{...form,level_id:null}));
+  for(const patch of [{relink},{relink,level:'Wrong',history},{relink:{...relink,plan:'other'},history},
+      {relink:{plan:scope.plan,lot_id:'*'},history},{relink:{...relink,company:'Other'},history}])
+    await assert.rejects(queueWebPlanWrite(owner,'reserve_edit',{...scope,baseVersion:3,patch}));
+  await queueWebPlanWrite(owner,'reserve_edit',{...scope,baseVersion:3,patch:{...move,history}});
+  const [op]=await listWorkspaceOperations(owner);
+  assert.equal(await sendWebPlanStatus(op,fullAccess),'published');
+  const calls=vi.mocked(fetch).mock.calls;
+  assert.equal(calls.length,1);
+  assert.deepEqual(JSON.parse(String(calls[0][1]?.body)),{operation,reserve:scope.reserveId,baseVersion:3,patch:{...move,history}});
+  assert.equal(await sendWebPlanStatus(op,fullAccess),'held');
 });

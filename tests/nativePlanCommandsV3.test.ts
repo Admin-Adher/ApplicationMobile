@@ -523,3 +523,24 @@ function createPlanIntentFields(){
   assert.ok(plain&&plain.kind==='create');
   return plain.fields;
 }
+
+it('transports complete relinks with the plan and one history entry from the mobile editor',async()=>{
+  const previous={...saved,buildingId:'a',levelId:'one',lotId:'trade'};
+  const next={...changed,building:'B',buildingId:'b',level:'2',levelId:'two',lotId:undefined};
+  const intent=editPlanIntent(previous,next,null);
+  assert.ok(intent&&intent.kind==='edit');
+  const relink={plan:'plan',building:'B',building_id:'b',level:'2',level_id:'two',lot_id:null};
+  assert.deepEqual(intent.patch,{title:changed.title,history:changed.history.slice(-1),relink});
+  for(const invalid of [{...next,levelId:undefined},{...next,lotId:'*'},{...next,planId:'other'},
+      {...next,history:previous.history}])assert.equal(editPlanIntent(previous,invalid,null),null);
+  for(const bad of [{...relink,level_id:null},{...relink,plan:''},{...relink,company:'fake'}]){
+    const row=fixture({...intent,patch:{...intent.patch,relink:bad}}).entry;
+    assert.equal(planCommandBody(row.planCommand,actor.name),null);
+  }
+  const f=fixture(intent);
+  mock.post.mockResolvedValueOnce(Response.json({...ack,result:{...ack.result,version:4}}));
+  assert.equal(await f.send(),'published');
+  assert.equal(await f.send(f.disk()[0]),'uncertain');
+  assert.equal(mock.post.mock.calls.length,1);
+  assert.deepEqual(JSON.parse(String(mock.post.mock.calls[0][1]?.body)),{operation,reserve,baseVersion:3,patch:intent.patch});
+});

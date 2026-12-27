@@ -381,3 +381,78 @@ test('photo controller checks actor and exact D1 publication before R2, preservi
   });
   assert.equal((await resolveReportPhoto(request(),identity.actor,generation)).status,403);
 });
+
+test('each D1 photo has its own numbered marks and complete escaped captions across strips',async t=>{
+  const label='Inspecter le seuil complet <image> — ligne finale 123456';
+  const marks=['dot','text','rect','arrow','measure','pen'].map((tool,i)=>({
+    tool,coordSpace:'image',label:i===1?label:'Repère '+(i+1),x:i*15,y:60,color:'#ffff00',gpsLat:'excluded',
+    ...(tool==='pen'?{points:[{x:10,y:15},{x:25,y:25}],strokeWidth:5}:{}),
+  }));
+  const first={photo_uri:'btmedia://a',photo_annotations:marks,
+    photos:[{uri:'btmedia://a'},{uri:'btmedia://b'},{uri:'btmedia://c'},
+      {uri:'btmedia://d',kind:'resolution',annotations:[{tool:'text',x:10,y:50,label:'juste ici'}]}]};
+  const x=setup(t,{first});
+  for(const [language,needle,approx] of [['fr','Flèche','Position approximative'],
+    ['en','Arrow','Approximate position'],['es','Flecha','Posición aproximada']]){
+    assert.equal((await x.call({language,type:'individual_reserve'})).status,200);
+    const model=x.service.render.mock.calls.at(-1).arguments[1];
+    const html=withPdfPagination(buildIndividualReserveHtml({...model,planTextOnly:true},true));
+    const attrs=name=>[...html.matchAll(new RegExp('data-bt-'+name+'="([^"]+)"','g'))].map(m=>m[1]);
+    assert.deepEqual(attrs('photo'),['1','2','3','4']);
+    assert.deepEqual(attrs('mark'),['1-1','1-2','1-3','1-4','1-5','1-6','4-1']);
+    assert.deepEqual(attrs('label'),attrs('mark'));
+    assert.equal(html.split(approx).length,2);
+    assert.ok(html.includes(needle));
+    assert.match(html,/Inspecter le seuil complet &lt;image&gt; — ligne finale 123456/);
+    assert.match(html,/points="10,15 25,25".+vector-effect="non-scaling-stroke".+stroke-width="2"/);
+    assert.match(html,/M-3 -3 H3 V3 H-3 Z/);
+    assert.match(html,/M-3 3 L3 -3/);
+    assert.match(html,/M-4 0 H4 M-2 -2/);
+    assert.doesNotMatch(html,/excluded|gpsLat|btmedia|<image>|onerror=/);
+  }
+});
+test('a malformed last annotation cannot silently disappear from an authorized sheet',async t=>{
+  const x=setup(t,{first:{photos:[...proof.photos,{uri:'btmedia://last',annotations:[
+    {tool:'text',x:0,y:100,label:'  '},
+  ]}]}});
+  const result=await x.native();
+  assert.equal(result.ok,false);
+  assert.equal(x.service.render.mock.callCount(),0);
+  assert.equal(x.service.photo.mock.callCount(),0);
+});
+
+test('the private print check refuses missing, swapped, undecodable or invisible evidence and incomplete labels',async t=>{
+  const {checkPdfEvidence}=await import('../vercel-app/lib/report-evidence-v3.ts');
+  const expected=[{src:'data:image/jpeg;base64,/9j/',marks:1},{src:'data:image/jpeg;base64,/9g=',marks:0}];
+  const mark={getAttribute:()=> '1-1'};
+  const render=async(change=()=>{})=>{
+    const images=expected.map(({src,marks},i)=>({
+      src,dataset:{btPhoto:String(i+1)},naturalHeight:30,naturalWidth:20,complete:true,
+      getBoundingClientRect:()=>({width:20,height:30}),decode:async()=>{},
+      parentElement:{querySelectorAll:()=>marks?[mark]:[]},
+    }));
+    const doc={images,querySelectorAll:()=>[mark]};
+    change(doc);
+    globalThis.document=doc;
+    return checkPdfEvidence({expected,timeout:20});
+  };
+  const oldDoc=globalThis.document,oldWindow=globalThis.window;
+  t.after(()=>{
+    if(oldDoc===undefined)delete globalThis.document;else globalThis.document=oldDoc;
+    if(oldWindow===undefined)delete globalThis.window;else globalThis.window=oldWindow;
+  });
+  globalThis.window={setTimeout,clearTimeout};
+  assert.equal(await render(),true);
+  for(const change of [
+    doc=>doc.images.pop(),doc=>doc.images.reverse(),
+    doc=>{doc.images[0].src='https://invalid.invalid';},
+    doc=>{doc.images[0].parentElement.querySelectorAll=()=>[];},
+    doc=>{doc.images[0].decode=async()=>{throw Error('decode');};},
+    doc=>{doc.images[0].decode=()=>new Promise(()=>{});},
+    doc=>{doc.images[1].getBoundingClientRect=()=>({width:0,height:30});},
+    doc=>{doc.querySelectorAll=()=>[];},
+    doc=>{doc.querySelectorAll=()=>[{getAttribute:()=> '2-1'}];},
+  ])assert.equal(await render(change),false);
+  globalThis.document={images:[],querySelectorAll:()=>[]};
+  assert.equal(await checkPdfEvidence({expected:[],timeout:20}),true);
+});

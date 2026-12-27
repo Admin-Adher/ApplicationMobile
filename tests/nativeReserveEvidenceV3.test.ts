@@ -49,6 +49,8 @@ function harness(local: boolean, online = true) {
     liftPhoto: photo as ReservePhoto | null, liftComment: 'Note', setLiftComment: vi.fn(), setLiftModalVisible: vi.fn(),
     updateReserveFields: vi.fn(async (): Promise<string | undefined> => 'draft'),
     updateReserveStatus: vi.fn(), addPhoto: vi.fn(), setSaveSuccess: vi.fn(), setTimeout: noop,
+    editVersion: { current: original.version }, editLotId: '', lots: [{ id:'trade',name:'Trade' }],
+    activeChantier: { id:'site', buildings:[{id:'b',name:'B',levels:[{id:'two',name:'2'}]}] },
     editPhotoUploading: false, editTitle: 'Edited', editBuilding: 'A', editLevel: '1', editZone: 'north',
     editDescription: 'Details', editCompanies: ['A'], editPriority: 'medium', editDeadline: '',
     buildChangeSummary: () => [{oldVal:'R',newVal:'Edited'}], getReserveDescriptionText: (x: string) => x,
@@ -261,4 +263,25 @@ it('never accepts a temporary photo URI in a new pilot reserve after a failed co
   assert.equal(x.Alert.alert.mock.calls.length,1);
   await save(uri);
   assert.equal(setPhotos.mock.calls[0][0]([])[0].uri,path);
+});
+
+it('resolves linked mobile edits only for one building and one level at the original version',async()=>{
+  const {captured:x,handlers}=harness(true);
+  x.editPhotos=storedPhotos(original);
+  x.editBuilding='B';
+  x.editLevel='2';
+  x.editLotId='trade';
+  x.editVersion.current=1;
+  await handlers.handleSaveEdit();
+  assert.equal(x.updateReserveFields.mock.calls.length,0);
+  x.editVersion.current=original.version;
+  x.activeChantier.buildings.push({...x.activeChantier.buildings[0],id:'ambiguous'});
+  await handlers.handleSaveEdit();
+  assert.equal(x.updateReserveFields.mock.calls.length,0);
+  x.activeChantier.buildings.pop();
+  await handlers.handleSaveEdit();
+  assert.equal(x.updateReserveFields.mock.calls.length,1);
+  const row=(x.updateReserveFields.mock.calls[0] as unknown[])[0] as Reserve;
+  assert.deepEqual([row.buildingId,row.levelId,row.lotId],['b','two','trade']);
+  assert.equal(row.photoUri,original.photoUri);
 });

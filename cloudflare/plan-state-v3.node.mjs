@@ -320,3 +320,13 @@ test('foreign keys are D1 creation fields only, require catalogue evidence and p
   }
   assert.throws(()=>d1MutationRequest('create',{...input,fields:{...fields,level:'2',level_id:'second'}}),/EDIT/);
 });
+
+test('a relink cannot bypass the sealed catalogue or rewrite a signed or visit-bound reserve',()=>{
+  const input={org,site,reserve,operation:sessionId,baseVersion:1,patch:{history:[history],relink:{plan,lot_id:'trade'}}};
+  assert.throws(()=>mutationRequest('edit',input),/EDIT/);
+  const change=bindSubject(d1MutationRequest('edit',input),person);
+  rejected(reduceReserve(change,first(),ctx),'invalid_payload');
+  for(const fields of [{archived_at:now},{visite_id:'visit'},{linked_task_id:'task'},{status:'closed'},
+    {enterprise_signature:'x'},{enterprise_acknowledged_at:now},{company_signatures:{trade:{}}},{plan_id:'different'}])
+    rejected(reduceReserve(change,{...first(),...fields},{...ctx,referencesChecked:true}),'conflict');
+});

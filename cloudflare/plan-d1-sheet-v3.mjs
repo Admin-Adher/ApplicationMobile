@@ -255,20 +255,35 @@ function access(s,info,p) {
 // Called only inside the reserve writer's held mutation claim. Reuse its
 // primary session and the same plan ACL as sheet writes. The sealed scope
 // contains tenant-checked lots and only the hierarchy of this exact site.
-export async function reserveReferenceError(session,claim,change,subject) {
+export async function reserveReferenceError(session,claim,change,subject,previous) {
   const c=scope(claim,false,subject?.expires),s=subjectOf(subject,c);
-  check(change.kind==='create'&&change.actor===s.actor&&change.sessionId===s.sessionId&&
-    change.org===c.org&&change.site===c.site&&s.permissions.canCreate===true,'FORBIDDEN');
+  const edit=change.kind==='edit'&&!!change.patch?.relink;
+  check((edit||change.kind==='create')&&change.actor===s.actor&&change.sessionId===s.sessionId&&
+    change.org===c.org&&change.site===c.site&&(edit?s.permissions.canEdit:s.permissions.canCreate)===true,'FORBIDDEN');
+  if(edit)check(previous?.organization_id===c.org&&previous.chantier_id===c.site&&previous.id===change.reserve&&
+    previous.plan_id===change.patch.relink.plan&&previous.version===change.baseVersion,'SCOPE');
   const {revision}=await head(session,c);
   check(revision!==null,'NOT_SEEDED');
-  const info=await read(session,c,'scope',c.site),p=await read(session,c,'plan',change.plan);
+  const info=await read(session,c,'scope',c.site),p=await read(session,c,'plan',edit?previous.plan_id:change.plan);
   check(info&&(await head(session,c)).revision===revision,'SNAPSHOT');
   try {access(s,info,p);}
   catch(error) {
     if(error instanceof Decision)return error.message;
     throw error;
   }
-  const f=change.fields;
+  const f=edit?{...previous,...change.patch.relink}:change.fields;
+  if(edit&&s.role==='chef_equipe'){
+    const own=info.firmNames?.find(([key])=>key===s.companyId)?.[1];
+    if(!own||info.firmNames.filter(([,name])=>name===own).length!==1||
+        !Array.isArray(previous.companies)||!previous.companies.includes(own)||
+        previous.company!==previous.companies[0])return 'forbidden';
+    // Removing or replacing a lot must not allow a crew to bypass the
+    // company check on the original assignment.
+    if(previous.lot_id!=null){
+      const pair=info.pairs.find(([lot])=>lot===previous.lot_id);
+      if(!pair||(pair[1]!==null&&pair[1]!==s.companyId))return 'forbidden';
+    }
+  }
   if(f.building_id) {
     const b=info.buildings?.find(row=>row.id===f.building_id);
     if(!b||b.name!==f.building||
@@ -288,7 +303,7 @@ export async function reserveReferenceError(session,claim,change,subject) {
           (s.role==='chef_equipe'&&s.companyId!==owner))return 'forbidden';
       const name=info.firmNames?.find(([key])=>key===owner)?.[1];
       if(!name||info.firmNames.filter(([,value])=>value===name).length!==1||
-          !f.companies?.includes(name)||f.company!==f.companies[0])return 'invalid_payload';
+          !Array.isArray(f.companies)||!f.companies.includes(name)||f.company!==f.companies[0])return 'invalid_payload';
     }
   }
   return null;

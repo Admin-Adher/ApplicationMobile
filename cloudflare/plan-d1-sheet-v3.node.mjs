@@ -322,6 +322,17 @@ test('the exact plan, actor, company and active write claim bind a reference che
     assert.equal(await check({},{role:'chef_equipe',companyId:'other'}),'forbidden');
     assert.equal(await check({},{role:'chef_equipe',companyId:'firm'}),null);
     assert.equal(await check({},{role:'chef_equipe',companyId:null}),'forbidden');
+    const edit={kind:'edit',...scope,actor,sessionId:editor.sessionId,reserve:'pin',baseVersion:1,
+      patch:{relink:{plan,lot_id:null}}};
+    const original={...fields,id:'pin',organization_id:org,chantier_id:site,plan_id:plan,version:1};
+    const crew={...editor,role:'chef_equipe'};
+    const replace=(old={},who={})=>reserveReferenceError(x.db,c,edit,{...crew,...who},{...original,...old});
+    assert.equal(await replace(),null);
+    assert.equal(await replace({},{companyId:'other'}),'forbidden');
+    assert.equal(await replace({companies:['Other'],company:'Other'}),'forbidden');
+    assert.equal(await replace({lot_id:'missing'}),'forbidden');
+    await assert.rejects(replace({organization_id:actor}),/SCOPE/);
+    await assert.rejects(replace({},{permissions:{canEdit:false}}),/FORBIDDEN/);
     for(const bad of [{permissions:{canCreate:false}},{role:'sous_traitant'},{actor:asset},{sessionId:asset}])
       await assert.rejects(check({},bad),/FORBIDDEN/);
     return commitSheetD1(x.db,c,'annotatePlan',annotation,editor);

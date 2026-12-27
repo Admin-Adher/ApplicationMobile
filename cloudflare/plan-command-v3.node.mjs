@@ -448,3 +448,45 @@ test('missing reference catalogues never turn a selected link into plain text',a
   assert.deepEqual(list('reserves'),[]);
   assert.equal((await ack('create')).result.plan_number,21);
 });
+
+test('versioned relink is bound to the stored plan, current role, sealed hierarchy and original number',async t=>{
+  const {ack,deny,list,inputs,flags,sql}=await setup(t,scopedReferences);
+  await ack('create',{input:{...inputs.create,fields:{...inputs.create.fields,...linkedFields}}});
+  const prior=list('reserves');
+  const relink={plan,building_id:'block-b',level_id:'two',building:'B',level:'2',lot_id:'general'};
+  const history=[{id:'m1',author:'Reader',createdAt:at,action:'Déplacement'}];
+  const edit=x=>fresh({...inputs.edit,patch:{relink:x,history,zone:'West'}});
+  const input=edit(relink);
+  flags.role.permissions.canEdit=false;
+  await deny('edit',{input},503);
+  flags.role.permissions.canEdit=true;
+  for(const fields of [{plan:undefined},{lot_id:'*'},{building_id:null},{level:undefined},
+      {level_id:''},{actor},{companies:['Other']},{visite_id:'secret'}])
+    await deny('edit',{input:edit({...relink,...fields})});
+  for(const patch of [{relink},{relink,history,level:'3'},{relink,history,company:'Other'}])
+    await deny('edit',{input:{...input,patch}});
+  for(const [delta,status] of [[{plan:'wrong'},'conflict'],[{building:'A'},'invalid_payload'],
+    [{level_id:'one'},'invalid_payload'],[{lot_id:'outside'},'forbidden'],[{lot_id:'expired'},'invalid_payload']]){
+    const bad=edit({...relink,...delta});
+    const result=await ack('edit',{input:bad});
+    assert.equal(result.result.status,status);
+    assert.deepEqual(await ack('edit',{input:bad}),result);
+  }
+  assert.deepEqual(list('reserves'),prior);
+  const ok=await ack('edit',{input});
+  assert.deepEqual(ok.result,{status:'ok',reserve_id:input.reserve,version:2});
+  assert.deepEqual(await ack('edit',{input,extra:{client:'ios',build:null}}),ok);
+  assert.equal((await ack('edit',{input:{...input,patch:{...input.patch,relink:{plan,lot_id:null}}}})).result.status,
+    'duplicate_operation_mismatch');
+  assert.equal((await ack('edit',{input:fresh(input)})).result.status,'version_conflict');
+  const row=list('reserves')[0][2];
+  const {plan:_,...changed}=relink;
+  assert.deepEqual(row,{...prior[0][2],...changed,zone:'West',version:2,history});
+  const clear=edit({plan,lot_id:null});
+  clear.baseVersion=2;
+  clear.patch.history=[{...history[0],id:'m2'}];
+  assert.equal((await ack('edit',{input:clear})).result.version,3);
+  assert.equal(list('reserves')[0][2].lot_id,null);
+  assert.equal(list('reserves')[0][2].building_id,'block-b');
+  assert.equal(sql.prepare("SELECT count(*) n FROM bt_journal_log WHERE kind='assignments'").get().n,1);
+});

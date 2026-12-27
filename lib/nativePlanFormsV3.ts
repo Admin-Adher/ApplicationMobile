@@ -110,10 +110,24 @@ function validHistory(h: any, name: string) {
     [h.oldValue, h.newValue].every(value => value == null || text(value, 4096));
 }
 
+const locationKeys = ['building_id', 'level_id', 'building', 'level'];
+function validRelink(value: unknown) {
+  if (!keys(value, ['plan', 'lot_id', ...locationKeys])) return false;
+  const x = value as Record<string, unknown>;
+  const key = (v: unknown) => id(v) && printable(v) && v !== '*';
+  const has = (k: string) => Object.prototype.hasOwnProperty.call(x, k);
+  if (!key(x.plan) || (has('lot_id') && x.lot_id !== null && !key(x.lot_id))) return false;
+  return locationKeys.some(has) ? locationKeys.every(k => key(x[k])) : has('lot_id');
+}
+
 function content(fields: Record<string, unknown>, create: boolean, name: string) {
-  if (!keys(fields, [...Object.values(editable), 'history', ...(create ? extras : [])]) ||
+  if (!keys(fields, [...Object.values(editable), 'history', ...(create ? extras : ['relink'])]) ||
       !Object.keys(fields).some(field => field !== 'history')) return false;
   for (const [key, value] of Object.entries(fields)) {
+    if (key === 'relink') {
+      if (!validRelink(value) || !Array.isArray(fields.history) || 'building' in fields || 'level' in fields) return false;
+      continue;
+    }
     if (links.includes(key) && (!id(value) || !printable(value) || value === '*')) return false;
     if (key === 'history') {
       if (!Array.isArray(value) || value.length > 1 || (!create && value.length !== 1) ||
@@ -210,9 +224,21 @@ export function createPlanIntent(r: Reserve, deadline: string | null): PlanInten
 export function editPlanIntent(previous: Reserve | null, next: Reserve, deadline: string | null): PlanIntent | null {
   if (!previous || !previous.planId || !version(previous.version) || next.version !== previous.version) return null;
   const patch: Record<string, unknown> = {};
+  const moved = previous.buildingId !== next.buildingId || previous.levelId !== next.levelId;
+  const lot = previous.lotId !== next.lotId;
+  if (moved || lot) {
+    const relink = { plan: previous.planId,
+      ...(moved ? {building_id: next.buildingId, level_id: next.levelId, building: next.building, level: next.level} : {}),
+      ...(lot ? {lot_id: next.lotId ?? null} : {}) };
+    if (!validRelink(relink) || previous.archivedAt || previous.deletedAt || previous.visiteId ||
+        previous.linkedTaskId || previous.status === 'closed' || previous.enterpriseSignature ||
+        previous.enterpriseAcknowledgedAt || Object.keys(previous.companySignatures ?? {}).length) return null;
+    patch.relink = relink;
+  }
   for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
     const field = key as keyof Reserve;
     if (JSON.stringify(previous[field]) === JSON.stringify(next[field])) continue;
+    if ((moved && ['buildingId','levelId','building','level'].includes(key)) || (lot && field === 'lotId')) continue;
     if ((field === 'building' && previous.buildingId) || (field === 'level' && previous.levelId)) return null;
     if (field === 'history') {
       if (!Array.isArray(previous.history) || !Array.isArray(next.history) ||
@@ -225,6 +251,7 @@ export function editPlanIntent(previous: Reserve | null, next: Reserve, deadline
     if (!Object.prototype.hasOwnProperty.call(editable, key)) return null;
     patch[editable[key]] = field === 'deadline' ? deadline : next[field] ?? null;
   }
+  if (patch.relink && (!patch.history || 'building' in patch || 'level' in patch)) return null;
   if ((next.planX == null) !== (next.planY == null)) return null;
   return { kind: 'edit', baseVersion: previous.version, patch };
 }

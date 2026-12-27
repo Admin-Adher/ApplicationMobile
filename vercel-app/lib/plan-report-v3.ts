@@ -98,11 +98,14 @@ function annotation(value:unknown) {
     return {x:pct(p.x),y:pct(p.y)};
   }):[];
   const label=value.label||value.text||'';
+  const strokeWidth=value.strokeWidth??8;
+  if(typeof strokeWidth!=='number'||!Number.isFinite(strokeWidth)||strokeWidth<=0||
+     (tool==='text'&&(typeof label!=='string'||!label.trim())))throw Error('ANNOTATION');
   if(typeof label!=='string'||(tool==='pen'&&!points.length))throw Error('ANNOTATION');
   // Never send CSS paint servers, document URLs or raw attributes into SVG.
   const color=typeof value.color==='string'&&/^#(?:[a-f0-9]{3}|[a-f0-9]{6}|[a-f0-9]{8})$/i.test(value.color)
     ?value.color:'#EF4444';
-  return {tool,label,color,points,x:pct(value.x??points[0]?.x),y:pct(value.y??points[0]?.y)};
+  return {tool,label,color,points,strokeWidth,coordSpace:value.coordSpace==='image'?'image':'legacy',x:pct(value.x??points[0]?.x),y:pct(value.y??points[0]?.y)};
 }
 
 async function individual(req:Request,site:string,r:Row,out:Row,service:Service,signal:AbortSignal,

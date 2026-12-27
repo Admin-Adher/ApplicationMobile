@@ -163,10 +163,18 @@ async function apply(db,m,actorName,claim,subject) {
       WHERE (kind='assignments' AND json_extract(body,'$.reserve')=?)
          OR (kind='reserves' AND ref=?) LIMIT 1`).bind(reserve,reserve).first();
     if(used) return noWrite('conflict',reserve);
-    if(linkedCreation(m)) {
-      const reason=await reserveReferenceError(db,claim,m,subject);
-      if(reason)return noWrite(reason,reserve);
+  }
+  const relink=kind==='edit'&&Object.hasOwn(m.patch,'relink');
+  const referencesChecked=linkedCreation(m)||relink;
+  if(referencesChecked){
+    if(relink){
+      if(previous.deleted_at!=null)return noWrite('deleted',reserve);
+      if(previous.version!==m.baseVersion)
+        return {receipt:{status:'version_conflict',reserve_id:reserve,current_version:previous.version}};
+      if(previous.plan_id!==m.patch.relink.plan)return noWrite('conflict',reserve);
     }
+    const reason=await reserveReferenceError(db,claim,m,subject,previous);
+    if(reason)return noWrite(reason,reserve);
   }
   let latestEvent=null;
   const lift=kind==='edit'&&Object.hasOwn(m.patch,'lift');
@@ -178,7 +186,7 @@ async function apply(db,m,actorName,claim,subject) {
     if(latest) latestEvent=JSON.parse(latest.body);
   }
   return reduceReserve(m,previous,{now:new Date().toISOString(),planNumber:counter.high+1,latestEvent,actorName,
-    referencesChecked:linkedCreation(m)});
+    referencesChecked});
 }
 
 export async function commitReserveD1(db,claim,change,actorName,capacity,subject) {

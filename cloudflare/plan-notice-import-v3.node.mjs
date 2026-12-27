@@ -795,3 +795,139 @@ test('the D1 relay also handles daily reminders and refuses unreviewed fields be
     await assert.rejects(x.relay.authorize({...attempt,...delta}),/^Error: NOTICE_RELAY$/);
   assert.equal(x.verified.length,2);
 });
+
+// Simulate an isolated cutover after the initial import. The only remaining
+// source capability is the live account check. No fallback is available.
+async function isolatedJobs(t,{alter,wrap}={}){
+  const x=await jobFixture(t);
+  const {jobs,schedule,options,sql,src}=x;
+  await schedule();
+  const old=jobs.splice(0);
+  sql.exec(readFileSync(new URL('./plan-notice-relay-v3.sql',import.meta.url),'utf8'));
+  const pilot={...options.pilot,privateNoticeSource:'d1'};
+  const submitted=[],checks=[];
+  const provider={
+    async authorize(attempt,claim){
+      checks.push({attempt,claim});
+      const proof={...await x.opts.verifyPrivateRecipient(attempt),claim,legacyFenced:true,leaseHeld:!!claim,
+        membershipCurrent:true,policyCutover:true};
+      return alter?alter(proof,x):proof;
+    },
+    async submit(message){
+      submitted.push(message);
+      return {claim:message.claim,outcome:'accepted'};
+    }};
+  const relay=createD1NoticeRelay({db:options.db,pilot,noticeProvider:provider});
+  const queries=[];
+  const pool={async connect(){
+    const conn=await src.pool.connect();
+    return {...conn,async query(q,params){
+      queries.push(q);
+      assert.doesNotMatch(q,/public\.|auth.sessions/);
+      if(q.includes('auth.users')){
+        assert.match(q,/NOT pg_catalog.pg_is_in_recovery/);
+        assert.match(q,/transaction_read_only/);
+        assert.deepEqual(params,[x.recipient]);
+      }
+      return conn.query(q,params);
+    }};
+  }};
+  const config={...options,db:wrap?wrap(options.db):options.db,pilot,pool,noticeRelay:relay};
+  const worker=createPrivateNoticeJobs(config);
+  const tick=cron=>worker.scheduled({cron,scheduledTime:Date.now()});
+  await tick('* * * * *');
+  return {...x,config,old,checks,queries,submitted,provider,tick,relay,run:job=>x.consume(job??jobs[0],worker)};
+}
+
+test('D1 private delivery uses the sealed site and consent ledger, with only auth.users on the identity pool',async t=>{
+  const x=await isolatedJobs(t);
+  await assert.rejects(x.run(x.old[0]),/NOTICE_JOB/);
+  assert.equal(x.queries.length,0);
+  await x.tick(dailyCron);
+  for(const job of x.jobs)assert.deepEqual(await x.run(job),{accepted:1});
+  assert.equal(x.submitted.length,4);
+  assert.equal(x.src.live.queries,8);
+  assert.ok(x.checks.every(c=>c.attempt.source==='d1'));
+  assert.ok(x.queries.every(q=>q==='COMMIT'||q.startsWith('BEGIN')||q.includes('auth.users')));
+  assert.deepEqual(await x.run(),{duplicate:1});
+  assert.deepEqual(await x.consume(x.old[0]),{duplicate:1});
+  assert.equal(x.calls.length,0);
+  assert.equal(x.submitted.length,4);
+  assert.equal(x.sql.prepare('SELECT count(*) n FROM bt_grants WHERE actor=?').get(x.recipient).n,0);
+});
+
+test('D1 source is explicit and binds the job, relay and both independent authorizations',async t=>{
+  const x=await isolatedJobs(t);
+  for(const privateNoticeSource of ['postgres','unknown',true,null]){
+    const pilot={...x.config.pilot,privateNoticeSource};
+    assert.throws(()=>createPrivateNoticeJobs({...x.config,pilot}));
+    assert.throws(()=>createD1NoticeRelay({...x.config,pilot,noticeProvider:x.provider}));
+  }
+  for(const key of ['membershipCurrent','policyCutover']){
+    for(const late of [false,true]){
+      const y=await isolatedJobs(t,{alter:p=>!!p.claim===late?{...p,[key]:false}:p});
+      if(late)assert.deepEqual(await y.run(),{revoked:1});
+      else await assert.rejects(y.run(),/NOTICE_JOB/);
+      assert.equal(y.submitted.length,0);
+      assert.equal(y.sql.prepare('SELECT count(*) n FROM bt_notice_relay_leases').get().n,0);
+    }
+  }
+  assert.deepEqual(await x.run(),{accepted:1});
+  const {source:unused,...original}=x.checks[0].attempt;
+  await assert.rejects(x.relay.authorize(original),/NOTICE_RELAY/);
+  await assert.rejects(x.relay.authorize({...original,source:'unknown'}),/NOTICE_RELAY/);
+});
+
+test('D1-only jobs stop on a late account ban, revoked membership, opt-out or new active generation',async t=>{
+  for(const race of ['account','membership','destination','generation']){
+    const x=await isolatedJobs(t,{async alter(proof,x){
+      if(proof.claim){
+        if(race==='account')x.src.live.enabled=false;
+        if(race==='membership')await createNoticeImporter(x.opts).revoke(x.recipient,'both',2);
+        if(race==='destination')await suppressNoticeDestination(x.opts.db,'email',proof.attempt.target);
+        if(race==='generation')await x.x.service.rebuild();
+      }
+      return proof;
+    }});
+    assert.deepEqual(await x.run(),{revoked:1},race);
+    assert.equal(x.submitted.length,0);
+    assert.equal(x.sql.prepare('SELECT count(*) n FROM bt_notice_handoffs').get().n,0);
+  }
+});
+
+test('a malformed, incomplete or stale sealed catalogue cannot authorize a D1 notification',async t=>{
+  for(const error of ['invalid','partial','old','site','wrongCase','alias']){
+    const x=await isolatedJobs(t,{wrap(db){
+      return {withSession(mode){
+        const d=db.withSession(mode);
+        return {prepare(query){
+          const statement=d.prepare(query);
+          if(!query.startsWith('SELECT p.part,p.parts,p.digest,p.payload'))return statement;
+          return {bind(...args){return {async all(){
+            const result=await statement.bind(...args).all();
+            const p=result.results[0];
+            if(error==='invalid')p.digest='0'.repeat(64);
+            else if(error==='partial')p.parts++;
+            else {
+              const scope=JSON.parse(Buffer.from(p.payload,'base64'));
+              if(error==='old')delete scope.firmNames;
+              if(error==='site'){scope.companies.push('another');scope.companyIds=['another'];}
+              if(error==='wrongCase')scope.firmNames[0][1]=label.toUpperCase();
+              if(error==='alias'){
+                scope.companies.push('another');
+                scope.firmNames.push(['another',label.toUpperCase()]);
+              }
+              const bytes=Buffer.from(JSON.stringify(scope));
+              p.digest=createHash('sha256').update(bytes).digest('hex');
+              p.payload=bytes.toString('base64');
+            }
+            return result;
+          }}}};
+        }};
+      }};
+    }});
+    await assert.rejects(x.run(),/NOTICE_JOB/,error);
+    assert.equal(x.sql.prepare('SELECT count(*) n FROM bt_notice_claims').get().n,0);
+    assert.equal(x.submitted.length,0);
+  }
+});

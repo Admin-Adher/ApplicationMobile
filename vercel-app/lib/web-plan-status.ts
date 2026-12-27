@@ -44,6 +44,33 @@ function checkCreateLinks(row: Record<string,unknown>) {
     throw Error('Le niveau doit correspondre au bâtiment sélectionné.');
 }
 
+const locationKeys=['building_id','level_id','building','level'];
+function validRelink(value:unknown,plan:unknown){
+  if(!record(value)||!id(plan)||value.plan!==plan||plan==='*'||
+      Object.keys(value).some(k=>!['plan','lot_id',...locationKeys].includes(k)))return false;
+  const key=(x:unknown)=>id(x)&&x!=='*';
+  const lot=Object.hasOwn(value,'lot_id');
+  if(lot&&value.lot_id!==null&&!key(value.lot_id))return false;
+  return locationKeys.some(k=>Object.hasOwn(value,k))?locationKeys.every(k=>key(value[k])):lot;
+}
+
+// Reconstruct the complete selected pair from the form even when its
+// building or level happens to have the same display name as before.
+export function planEditFields(patch:Record<string,unknown>,form:Record<string,unknown>){
+  if(!links.some(k=>Object.hasOwn(patch,k)))return patch;
+  const next={...patch},relink:Record<string,unknown>={plan:form.plan_id};
+  if(locationKeys.some(k=>Object.hasOwn(patch,k)))for(const k of locationKeys){
+    relink[k]=form[k];
+    delete next[k];
+  }
+  if(Object.hasOwn(patch,'lot_id')){
+    relink.lot_id=patch.lot_id;
+    delete next.lot_id;
+  }
+  if(!validRelink(relink,form.plan_id))throw Error('Sélectionnez un bâtiment et un niveau du chantier ou vérifiez le lot.');
+  return {...next,relink};
+}
+
 export function canWritePlanComment(role?: string, edit?: boolean, create?: boolean) {
   return ['admin','conducteur','chef_equipe'].includes(role ?? '') && edit === true && create === true;
 }
@@ -140,9 +167,13 @@ function command(kind: WebQueuedOperation['kind'], payload: Record<string,unknow
   }
   if (!keys.some(k => k !== 'history')) throw Error('Aucun champ modifié.');
   if (creating) checkCreateLinks(values);
-  if (keys.some(key => !(creating ? [...createFields,...links] : fields).includes(key)))
+  if (!creating && Object.hasOwn(values,'relink') && (!validRelink(values.relink,plan) ||
+      !Object.hasOwn(values,'history') || 'level' in values || 'building' in values))
+    throw Error('Vérifiez les rattachements de la réserve au plan.');
+  if (keys.some(key => !(creating ? [...createFields,...links] : [...fields,'relink']).includes(key)))
     throw Error('Le pilote ne permet pas de modifier les rattachements, le type ou les entreprises de la réserve.');
   for (const [k,v] of Object.entries(values)) {
+    if (k === 'relink') continue;
     if (k === 'plan_x' || k === 'plan_y') {
       if (v !== null && !point(v)) throw Error('Position d’épingle invalide.');
     } else if (k === 'history') {

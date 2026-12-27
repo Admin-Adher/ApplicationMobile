@@ -256,3 +256,38 @@ provider double. They cover concurrent attempts, altered requests, partial
 or stale approvals, late suppression, provider failure, deadlines, lost
 worker or database acknowledgements and aggregate reconciliation. They
 cannot prove live gateway exclusion or vendor idempotency.
+
+## D1 dispatch with an account-only connection
+
+After the initial policy import, a private worker can set
+`pilot.privateNoticeSource='d1'`. Set the same value on its private relay.
+Start in preview. Leaving the option unset retains the original live source
+comparison. Other values stop startup. The new route hash rejects old queue
+tasks. Both paths use the same immutable ledger so a previously claimed
+recipient or destination cannot be submitted again after a switch.
+
+The dedicated identity pool now needs only the account status columns
+queried from `auth.users` on the primary. It reads no site, company,
+membership, preference, device or session tables during dispatch. The
+worker reads the exact active reserve and current policy from D1 and
+verifies the sealed company catalogue, site restrictions and original
+subcontractor assignment. A catalogue lacking `firmNames` cannot be used.
+The confirmation step rereads the D1 primary after the live account check.
+Keep the account pool separate from the initial import connection.
+
+Before enabling this mode, fence legacy policy writers and independently
+verify the complete transfer and ongoing feed of membership, account,
+preference, endpoint and opt-out changes. Both verification attempts
+include `source='d1'`. The trusted gateway must additionally attest
+`membershipCurrent=true` for the exact active profile, role, role version,
+company and site and `policyCutover=true` for exclusive, current D1 policy
+authority. Check these under the same live lease through submission.
+Preview needs the same proofs. Deny delivery on any lag, disagreement or
+uncertain ownership. Pause the provider before applying a withdrawal and
+keep the provider fenced until the D1 primary confirms it. Never set these
+flags solely on the basis of an imported policy or static pilot pin.
+
+The initial bulk importer still uses the original source. Positive
+policy refreshes, the trusted gateway and live source cutover are separate
+deployment concerns. The synthetic queue tests exercise both channels,
+account bans, late revocations, catalogue failures and replay across modes.

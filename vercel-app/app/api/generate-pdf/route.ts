@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { authenticateRequest, createServiceClient, getOrganizationUsers, type AuthenticatedRequest } from '@/lib/server-auth';
 import { collectRegistryMediaRefs, replaceResolvedMediaRefs, resolveAuthorizedMediaRefs } from '@/lib/private-media-server';
 import { planReport, protectedReport } from '@/lib/plan-report-v3';
+import { checkPdfEvidence, type ExpectedEvidence } from '@/lib/report-evidence-v3';
 import { resolveReportPhoto } from '@/lib/plan-photo-v3';
 import { buildCsvReport } from '../../../../lib/reserveCsv';
 import { fieldReportTranslator } from '@/lib/field-report-translation';
@@ -665,7 +666,7 @@ async function acquirePdfBrowser(diagnostic: Record<string, any>) {
   }
 }
 
-async function renderPdfBuffer(html: string, localOnly = false): Promise<Buffer> {
+async function renderPdfBuffer(html: string, localOnly = false, expected: ExpectedEvidence[] = []): Promise<Buffer> {
   html = withPdfPagination(html);
   let browser: any = null;
   let page: any = null;
@@ -689,14 +690,19 @@ async function renderPdfBuffer(html: string, localOnly = false): Promise<Buffer>
 
     diagnostic.stage = 'new-page';
     page = await browser.newPage();
-    if (localOnly) await page.setJavaScriptEnabled(false);
+    if (localOnly) {
+      await page.setJavaScriptEnabled(false);
+      await page.setCacheEnabled(false);
+      await page.setBypassServiceWorker(true);
+      await page.emulateMediaType('print');
+    }
     const blockedExternalRequests: string[] = [];
     await page.setRequestInterception(true);
     page.on('request', (request: any) => {
       const requestUrl = String(request.url?.() ?? '');
       if (localOnly ? !/^data:image\/(?:jpeg|png|webp);base64,/i.test(requestUrl) : /^https?:\/\//i.test(requestUrl)) {
         if (blockedExternalRequests.length < 12) {
-          blockedExternalRequests.push(requestUrl.slice(0, 240));
+          blockedExternalRequests.push(localOnly ? 'blocked' : requestUrl.slice(0, 240));
         }
         request.abort().catch(() => undefined);
         return;
@@ -709,9 +715,15 @@ async function renderPdfBuffer(html: string, localOnly = false): Promise<Buffer>
     diagnostic.blockedExternalRequestCount = blockedExternalRequests.length;
     diagnostic.blockedExternalRequestSample = blockedExternalRequests;
     diagnostic.stage = 'wait-images';
-    diagnostic.imageWait = await waitForPdfImages(page);
-    if (localOnly && (blockedExternalRequests.length || diagnostic.imageWait?.timedOut !== false ||
-        diagnostic.imageWait?.loaded !== diagnostic.imageWait?.total)) throw new Error('Image indisponible');
+    if (localOnly) {
+      // A loaded image element can still fail to decode. Compare with the
+      // authorized model, including its order, marks and full captions.
+      if (blockedExternalRequests.length ||
+          await page.evaluate(checkPdfEvidence, { expected, timeout: PDF_IMAGE_WAIT_TIMEOUT_MS }) !== true)
+        throw new Error('Image indisponible');
+    } else {
+      diagnostic.imageWait = await waitForPdfImages(page);
+    }
 
     diagnostic.stage = 'render-pdf';
     const pdfBuffer = await page.pdf({
@@ -719,6 +731,7 @@ async function renderPdfBuffer(html: string, localOnly = false): Promise<Buffer>
       printBackground: true,
       margin: { top: '15mm', bottom: '15mm', left: '12mm', right: '12mm' },
     });
+    if (localOnly && blockedExternalRequests.length) throw new Error('Image indisponible');
     diagnostic.stage = 'done';
     diagnostic.pdfBytes = pdfBuffer.length;
     return pdfBuffer;
@@ -728,6 +741,7 @@ async function renderPdfBuffer(html: string, localOnly = false): Promise<Buffer>
       ...diagnostic,
       error: compactPdfError(error),
     });
+    if (localOnly) throw new Error('RENDER');
     throw enrichPdfError(error, diagnostic);
   } finally {
     if (page) {
@@ -897,6 +911,13 @@ export async function POST(req: NextRequest) {
           const html = type === 'individual_reserve'
             ? buildIndividualReserveHtml({ ...model, planTextOnly: true }, true)
             : buildGlobalReservesHtml({ ...model, completeText: true });
+          if (type === 'individual_reserve') {
+            const photos = model.reserve?.photos;
+            if (!Array.isArray(photos)) throw new Error('PHOTOS');
+            return renderPdfBuffer(html, true, photos.map(photo => ({
+              src: photo.uri, marks: photo.annotations.length,
+            })));
+          }
           return renderPdfBuffer(html, true);
         },
       });

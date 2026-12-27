@@ -189,7 +189,7 @@ import {
 import workspaceStyles from './plan-reserve-workspace/PlanReserveWorkspace.module.css';
 import styles from './web.module.css';
 import { useWebOutbox } from '@/lib/use-web-outbox';
-import { canWritePlanComment, holdLegacyPlanWrite, planCommentMatches, planCreateFields, planStatusEnabled,
+import { canWritePlanComment, holdLegacyPlanWrite, planCommentMatches, planCreateFields, planEditFields, planStatusEnabled,
   webPlanWriteScope, queueWebPlanWrite, sendWebPlanStatus } from '@/lib/web-plan-status';
 import { reserveDuplicatePayload } from '@/lib/reserve-duplicate';
 import { reserveBatchOperation, type ReserveBatchChange } from '@/lib/reserve-batch';
@@ -4887,9 +4887,16 @@ function BuildTrackWebWorkspace() {
             throw Error('Les modifications de photos ne sont pas encore disponibles pour ce plan.');
           if (('plan_x' in patch || 'plan_y' in patch) && !canMovePins(profile))
             throw Error('Votre compte ne permet pas de déplacer une épingle.');
+          if ('building_id' in patch || 'level_id' in patch) {
+            const p = data.sitePlans.find(item => item.id === editBase.row.plan_id);
+            if (!p || (getPlanBuildingId(p) && getPlanBuildingId(p) !== basePayload.building_id) ||
+                (getPlanLevelId(p) && getPlanLevelId(p) !== basePayload.level_id) ||
+                (p.building && p.building !== basePayload.building) || (p.level && p.level !== basePayload.level))
+              throw Error('Sélectionnez un bâtiment et un niveau compatibles avec le plan actuel.');
+          }
           await queueWebPlanWrite(outboxOwner,'reserve_edit',{
             ...planReserveScope(editBase.row),id:crypto.randomUUID(),reserveId:editingReserveId,
-            baseVersion:editBase.row.version,patch:{...patch,history:[makeHistory('Modifiée depuis le web',author)]},
+            baseVersion:editBase.row.version,patch:{...planEditFields(patch,basePayload),history:[makeHistory('Modifiée depuis le web',author)]},
           });
           closeReserveModal();
           setNotice('Modification conservée dans la file de synchronisation.');
@@ -17012,7 +17019,10 @@ function ReserveModal({ profile, mode, editingId, reviewNotice, draft, setDraft,
     .map(row => row.chantier_id ? row : { ...row, chantier_id: projectId }), [data.reserves, editingId, projectId]);
   const plans = data.sitePlans.filter(plan => getChantierId(plan) === projectId);
   const visits = data.visites.filter(visit => getChantierId(visit) === projectId);
+  const keepPlan = mode === 'edit' && webPlanWriteScope(profile?.organization_id);
   const lots = data.lots.filter(lot => {
+    const owner = lot.company_id ?? lot.companyId;
+    if (keepPlan && owner && !data.companies.some(c => c.id === owner && draft.companies.includes(c.name))) return false;
     const lotProjectId = getChantierId(lot);
     return !lotProjectId || lotProjectId === projectId;
   });
@@ -17043,6 +17053,7 @@ function ReserveModal({ profile, mode, editingId, reviewNotice, draft, setDraft,
       const inScope = (location.buildingId && visitScopedBuildingIds.has(location.buildingId)) || visitScopedBuildingNames.has(location.building);
       if (!inScope) return false;
     }
+    if (keepPlan && plan.id === draft.planId) return true;
     if (!draft.building && !draft.level) return true;
     const matchesBuilding = !location.building || !draft.building
       ? true
@@ -17132,9 +17143,7 @@ function ReserveModal({ profile, mode, editingId, reviewNotice, draft, setDraft,
       building: building?.name ?? '',
       level: '',
       levelId: '',
-      planId: '',
-      planX: null,
-      planY: null,
+      ...(keepPlan ? {} : {planId:'',planX:null,planY:null}),
     }));
   }
 
@@ -17144,9 +17153,7 @@ function ReserveModal({ profile, mode, editingId, reviewNotice, draft, setDraft,
       ...prev,
       levelId,
       level: level?.name ?? '',
-      planId: '',
-      planX: null,
-      planY: null,
+      ...(keepPlan ? {} : {planId:'',planX:null,planY:null}),
     }));
   }
 
@@ -17204,7 +17211,7 @@ function ReserveModal({ profile, mode, editingId, reviewNotice, draft, setDraft,
     setDraft(prev => ({
       ...prev,
       lotId,
-      companies: companyName ? [companyName] : prev.companies,
+      companies: companyName && !keepPlan ? [companyName] : prev.companies,
     }));
   }
 
