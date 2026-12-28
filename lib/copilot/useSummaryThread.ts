@@ -2,6 +2,7 @@ import type { Input, Lang } from './contracts';
 import type { SummaryReport } from './summary';
 import { summaryView, type SummaryTurn } from './summaryThread';
 import { mergeTitles, messageInput, type ConversationAction, type ConversationReply, type Thread } from './conversations';
+import { planChatPrompt } from './planChat';
 
 // Next and Expo install React in different packages. Take the hooks from
 // the renderer that owns this UI.
@@ -13,7 +14,7 @@ type Renderer = {
 };
 
 type Params = {
-  projectId: string; lang: Lang; report?: SummaryReport; focus?: Input['focus']; initialDraft?:string;
+  projectId: string; lang: Lang; report?: SummaryReport; focus?: Input['focus']; initialDraft?:string; planPage?:number;
   request: (input: Input, controller: AbortController) => Promise<ConversationReply>;
   onDenied: (reason: Error) => void;
   newId: () => string;
@@ -24,7 +25,7 @@ const blank: SummaryReport = { mode:'rules', text:'', sources:[] };
 
 // Mounted with an account, project and sheet-specific key. Drafts and interim
 // speech stay on this device. History is read only after an explicit action.
-export function useSummaryThread({ projectId, lang, report, request, onDenied, focus, initialDraft, newId }: Params,
+export function useSummaryThread({ projectId, lang, report, request, onDenied, focus, initialDraft, newId, planPage }: Params,
   { useState, useRef, useEffect, useMemo }: Renderer) {
   const view = useMemo(() => summaryView(report ?? blank, lang), [report, lang]);
   const [draft, write] = useState(initialDraft || '');
@@ -34,6 +35,8 @@ export function useSummaryThread({ projectId, lang, report, request, onDenied, f
   const [panel, setPanel] = useState(false);
   const [items, setItems] = useState<Thread[]>([]);
   const [selected, select] = useState<Thread | undefined>(undefined);
+  // An existing thread owns its own page, even when opened from a different drawing.
+  const prompt = planChatPrompt(lang, !selected && !report && focus?.kind === 'plan' ? planPage : undefined, draft);
   const [loading, setLoading] = useState(false);
   const [issue, setIssue] = useState<HistoryIssue | undefined>(undefined);
   const [more, setMore] = useState(false);
@@ -120,7 +123,7 @@ export function useSummaryThread({ projectId, lang, report, request, onDenied, f
         if ((action.id && action.id !== thread.id) || thread.version !== action.version + 1) throw new Error('CONFLICT');
         retry.current = null;
         select(thread);
-        setTurns(prev => [...prev, { question: draft.trim(), result }]);
+        setTurns(prev => [...prev, { question: prompt.question, result }]);
         write('');
       } else throw new Error('MODEL');
     } catch (reason) {
@@ -147,7 +150,7 @@ export function useSummaryThread({ projectId, lang, report, request, onDenied, f
   }
 
   async function send() {
-    const question = draft.trim();
+    const question = prompt.question;
     if (pending.current || panel || !question || question.length > 4000) return;
     try {
       const key = retry.current ?? newId();
@@ -175,5 +178,5 @@ export function useSummaryThread({ projectId, lang, report, request, onDenied, f
     next:() => { if (more) void run({action:'list', offset:items.length}); },
     resume:(id:string) => { void run({action:'read', id}); },
   };
-  return { view, draft, setDraft, turns, busy, error, send, cancel, history };
+  return { view, draft, setDraft, turns, busy, error, send, cancel, history, prompt };
 }

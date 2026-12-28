@@ -296,3 +296,16 @@ it('honours the previous cap during deployment but never accepts a paid allowanc
     expect(await readBudget(admin)).toEqual(limit<=10000?{limit,remaining:limit-50}:undefined);
   }
 });
+
+it('accepts two drawing images only with a server-computed two-plan comparison',async()=>{
+  const sources=[{kind:'plan',n:1},{kind:'plan',n:2}];
+  const dual:ModelInput={...base,task:'plan',images:[before,after],context:JSON.stringify({planComparison:true,sources})};
+  for(const context of [{sources},{planComparison:true,sources:sources.slice(1)},{planComparison:true,sources,ductScan:true}]){
+    await expect(runModel(admin,{...dual,context:JSON.stringify(context)})).rejects.toMatchObject({code:'INPUT'});
+  }
+  expect(run).not.toHaveBeenCalled();
+  complete({...answer,citations:[1,2],marker:{found:false,x:0,y:0}},8);
+  expect((await runModel(admin,dual)).citations).toEqual([1,2]);
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(rpc.mock.calls.at(-1)?.[1]).toMatchObject({p_operation:'settle',p_neurons:8});
+});

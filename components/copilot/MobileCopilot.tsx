@@ -73,7 +73,7 @@ export default function SiteAction(props: Props) {
   const access = useSiteAccess(props.projectId);
   const { effectiveLanguage: lang } = useLanguage();
   const [visible, setVisible] = useState(false);
-  const [opened, setOpened] = useState('');
+  const [opened, setOpened] = useState<{ scope: string; page?: number }>();
   const close = React.useCallback(() => setVisible(false), []);
   if (!access || !available(props.task, access.permissions.canCreate, true)) return null;
 
@@ -83,7 +83,11 @@ export default function SiteAction(props: Props) {
   const snapshotKey = JSON.stringify([user.id, user.organizationId, props.projectId, targetId]);
   const copy = mobileCopy(lang);
   const title = task === 'search' && targetId ? copy.fileSearch : task === 'dictate' ? copy.quick : copy.titles[task];
-  const open = () => { setOpened(scope); setVisible(true); };
+  const open = () => {
+    const page = task === 'chat' && focus?.kind === 'plan' ? props.viewerRef?.current?.currentSheetPage?.(focus.id) : undefined;
+    setOpened({ scope, page });
+    setVisible(true);
+  };
   const accessibilityLabel = [title, props.contextLabel].filter(Boolean).join(' · ');
   const planLabel = lang === 'es' ? 'Leer plano' : lang === 'en' ? 'Read plan' : 'Lire le plan';
   return <>
@@ -99,12 +103,14 @@ export default function SiteAction(props: Props) {
         {!iconOnly && <Text style={[s.strong, { fontSize: 14, lineHeight: 19 }, accent && s.white]}>{title}</Text>}
       </TouchableOpacity>
     )}
-    {opened === scope && <ActionSheet key={scope} {...props} snapshotKey={snapshotKey} visible={visible} close={close} lang={lang} owner={user.id} />}
+    {opened?.scope === scope && <ActionSheet key={JSON.stringify([scope, opened.page])} {...props} planPage={opened.page}
+      snapshotKey={snapshotKey} visible={visible} close={close} lang={lang} owner={user.id} />}
   </>;
 }
 
 type SheetProps = Props & {
   snapshotKey: string;
+  planPage?: number;
   visible: boolean; close(): void; lang: Lang; owner: string;
 };
 
@@ -133,7 +139,7 @@ function ActionSheet(props: SheetProps) {
 }
 
 const SheetBody = React.memo(function SheetBody({
-  projectId, task, targetId, currentPage, viewerRef, selection, snapshotKey, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled, isOnline, lots, pickerExit,
+  projectId, task, targetId, currentPage, viewerRef, selection, snapshotKey, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled, isOnline, lots, pickerExit, planPage,
 }: SheetProps & { isOnline: boolean; lots?: ReturnType<typeof useApp>['lots'] }) {
   const { permissions } = useAuth();
   const keyboard = useSheetKeyboard(visible);
@@ -403,7 +409,7 @@ const SheetBody = React.memo(function SheetBody({
           {(task === 'search' || (task === 'plan' && isOnline)) && <StableReader ref={reader} selection={selection} />}
           {(task === 'summary' && report) || (task === 'chat' && catalog) ? (
             <MobileSummary key={refresh} report={report} projectId={projectId} lang={lang} actions={thread}
-              owner={owner} copy={copy} online={isOnline} focus={focus} contextLabel={contextLabel} initialDraft={draftNote}
+              owner={owner} copy={copy} online={isOnline} focus={focus} contextLabel={contextLabel} initialDraft={draftNote} planPage={planPage}
               canExport={!!(report?.canExport ?? catalog?.canExport) && permissions.canExport}
               unavailable={task === 'chat' && !remote ? catalog?.remaining === 0 ? copy.errors.LIMIT : copy.disabled : undefined}
               compact={keyboard.compact} tiny={keyboard.tiny} onSource={navigate} onClose={finish} onTitle={setThreadTitle}

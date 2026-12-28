@@ -3,6 +3,7 @@ import type { Catalog, Lang, Source } from '../../../../lib/copilot/contracts';
 import type { ConversationReply } from '../../../../lib/copilot/conversations';
 import type { SummaryReport } from '../../../../lib/copilot/summary';
 import { useSummaryThread } from '../../../../lib/copilot/useSummaryThread';
+import { planChatSuggestions } from '../../../../lib/copilot/planChat';
 import { callCopilot } from './client';
 import { errorLabel, hints, local, translate, type Label } from './copy';
 import type { Form, WebContext } from './model';
@@ -29,9 +30,9 @@ function Deadline({ date, lang }: { date: string; lang: Lang }) {
 // always goes into the editable field, never straight into the conversation.
 export default function SummaryThread({ userId, projectId, project, lang, report, form, onNavigate, onRefresh, onDenied, catalog, context }: Props) {
   const t = translate(lang);
-  const { draft, setDraft, turns, busy, error, send, cancel, view, history } = useSummaryThread({
+  const { draft, setDraft, turns, busy, error, send, cancel, view, history, prompt: outgoing } = useSummaryThread({
     report, projectId, lang, onDenied, newId: () => crypto.randomUUID(),
-    focus: context?.focus, initialDraft: context?.question,
+    focus: context?.focus, initialDraft: context?.question, planPage: context?.page,
     request: (input, control) => callCopilot<ConversationReply>(userId, input, control.signal),
   }, React);
   const [listening, setListening] = useState(false);
@@ -45,14 +46,16 @@ export default function SummaryThread({ userId, projectId, project, lang, report
   const locked = busy || listening || history.loading;
   const canSend = !catalog || (catalog.enabled && catalog.remaining !== 0);
   const stale = history.issue === 'conflict' || history.issue === 'missing';
-  const ready = !locked && !stale && canSend && !!draft.trim() && draft.length <= 4000;
+  const ready = !locked && !stale && canSend && !!outgoing.question && outgoing.question.length <= 4000;
   const prompt = t(report && !history.selected ? 'summaryFollow' : 'prompt');
   const focusPrompt: Label = !context?.focus ? 'example' :
     context.focus.kind === 'reserve' ? 'thisReserve' : context.focus.kind === 'visit' ? 'thisVisit' :
       context.focus.kind === 'task' ? 'thisJob' : 'contextual';
-  const suggestions = turns.length ? [t('follow'), t('sourceAsk')] :
-    report ? view.suggestions : [t(focusPrompt), t('example2')];
-  const errorText = notice || (error ? errorLabel(error) : draft.length > 4000 ? 'shorten' : undefined);
+  const suggestions = !turns.length && !report && !history.selected && context?.focus?.kind === 'plan'
+    ? planChatSuggestions[lang]
+    : (turns.length ? [t('follow'), t('sourceAsk')] : report ? view.suggestions : [t(focusPrompt), t('example2')])
+      .map(question => ({ label: question, question }));
+  const errorText = notice || (error ? errorLabel(error) : outgoing.question.length > 4000 ? 'shorten' : undefined);
   const sendLabel = t(error ? 'retry' : 'summarySend');
   const onSource = (source: Source) => {
     if (!locked && !onNavigate(source)) setNotice('stale');
@@ -153,7 +156,7 @@ export default function SummaryThread({ userId, projectId, project, lang, report
         <ResultCard {...common} result={{...report, stats:undefined, warning:undefined}} task="summary"/>
       </details>
       </> : !history.selected && <div className={styles.chatIntro}>
-        {context?.label && <strong>{context.label}</strong>}
+        {context?.label && <strong>{[outgoing.pageLabel, context.label].filter(Boolean).join(' · ')}</strong>}
         {canSend && <p>{local(lang,hints.chat)}</p>}
         {typeof catalog?.remaining === 'number' && <small>
           {catalog.remaining.toLocaleString(lang,{maximumFractionDigits:1})} {t('available')}
@@ -171,23 +174,24 @@ export default function SummaryThread({ userId, projectId, project, lang, report
             <ResultCard {...common} result={result} task="chat" collapseSources/>
           </div>)}
         {busy && <div ref={latest}>
-          <p className={panels.bubble}>{draft}</p>
+          <p className={panels.bubble}>{outgoing.question}</p>
           <span role="status">{t('pending')}</span>
         </div>}
       </div>
       {canSend && !draft && !locked && !stale && (!report || !turns.length) && <div className={styles.suggestions}>
-        {suggestions.map(text => <button key={text} type="button" onClick={() => {
+        {suggestions.map(({label, question: text}) => <button key={text} type="button"
+          title={label === text ? undefined : text} aria-label={text} onClick={() => {
           setNotice(undefined);
           setDraft(text);
           question.current?.focus();
-        }}>{text.replace(/ [?!]$/, suffix => '\u00a0' + suffix[1])}</button>)}
+        }}>{label.replace(/ [?!]$/, suffix => '\u00a0' + suffix[1])}</button>)}
       </div>}
     </div>
     {!canSend ? <div className={styles.footer}><p role="status">{t('chatLimited')}</p></div> :
     <footer className={styles.footer}>
       {errorText && <div className={panels.error} role="alert">{t(errorText)}</div>}
       <div className={styles.composer}>
-        <textarea rows={1} value={busy ? '' : draft} ref={question} maxLength={4000} readOnly={locked}
+        <textarea rows={1} value={busy ? '' : draft} ref={question} maxLength={outgoing.maxLength} readOnly={locked}
           placeholder={busy || listening ? t(busy ? 'pending' : 'summaryListening') : prompt}
           aria-label={prompt} onChange={event => {
             setNotice(undefined);

@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { it, expect } from 'vitest';
+import { planChatSuggestions } from '../lib/copilot/planChat';
 import { calculatePdfFitScale } from '../vercel-app/app/web/plan-reserve-workspace/plan-interaction';
 
 const root = resolve(import.meta.dirname, '..');
@@ -21,6 +22,9 @@ const sheets = [
   ['app-', 'WorkspaceChrome.module.css'],
   ['bar-', 'plan-reserve-workspace/WorkspaceChrome.module.css'],
   ['prw-', 'plan-reserve-workspace/PlanReserveWorkspace.module.css'],
+  ['assistant-', 'copilot/Launcher.module.css'],
+  ['panel-', 'copilot/Copilot.module.css'],
+  ['chat-', 'copilot/SummaryThread.module.css'],
   ['', 'web.module.css'],
 ].map(([prefix, file]) => ({
   prefix,
@@ -67,6 +71,8 @@ function layout(compact: boolean, libraryHidden: boolean, open: boolean) {
               <div class="webPdfShell">
                 <div class="webPdfToolbar" data-web-pdf-toolbar><div class="webPdfToolbarPrimary" data-web-pdf-primary-actions>
                   <div class="webPdfZoomControls"><button>−</button><strong>100%</strong><button>+</button></div>
+                  <button class="assistant-smart" data-task="plan" data-icon="true" aria-label="Lire le plan">${icon}</button>
+                  <button class="assistant-smart" data-task="chat" data-icon="true" aria-label="Poser une question">${icon}</button>
                   <button>↔<span class="webPdfToolbarLabel">Adapter</span></button><button>⛶</button>
                   <button class="webPdfToolbarDesktopAction">Annoter</button></div><div class="webPdfActionMenu"><button class="webPdfActionMenuButton">…</button></div>
                 </div>
@@ -132,6 +138,7 @@ it.runIf(run)('fits the PDF viewport and reserve controls inside the visible wor
               '[data-prw-plan-actions] > button:first-child', '[data-prw-export]',
               '[data-prw-plan-actions] > button:nth-child(3)', '[data-prw-plan-actions] > button[aria-pressed]',
               '[data-prw-plan-actions] > a', '[data-prw-more-action]',
+              '[data-task="plan"]', '[data-task="chat"]',
             ];
             if (document.querySelector('.bar-backButton')) selectors.push('.bar-backButton');
             const list = document.querySelector('.planReserveList');
@@ -206,6 +213,42 @@ it.runIf(run)('fits the PDF viewport and reserve controls inside the visible wor
           }
         }
       }
+    }
+    // The prompts must leave the composer visible on a narrow phone.
+    await page.setViewport({ width: 320, height: 568 });
+    for (const [lang, suggestions] of Object.entries(planChatSuggestions)) {
+      const usable = await page.evaluate((items: typeof suggestions) => {
+        document.body.innerHTML = '<dialog open class="panel-dialog"><header class="panel-header"><button>Fermer</button></header>' +
+          '<div class="panel-main chat-main"><div class="chat-historyBar"><button>Historique</button></div>' +
+          '<div class="panel-scroll chat-scroll"><div class="chat-chatIntro">Bâtiment B · RDC · Plan de niveau</div>' +
+          '<div class="chat-suggestions"></div></div>' +
+          '<footer class="chat-footer"><div class="chat-composer"><textarea rows="1"></textarea></div><small>Question privée</small></footer>' +
+          '</div></dialog>';
+        const group = document.querySelector<HTMLElement>('.chat-suggestions')!;
+        for (const item of items) {
+          const button = document.createElement('button');
+          button.textContent = item.label;
+          button.setAttribute('aria-label', item.question);
+          group.append(button);
+        }
+        const reachable = (element: Element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.height >= 44 && element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        };
+        const field = document.querySelector('textarea')!;
+        const buttons = Array.from(group.querySelectorAll('button'));
+        if (group.clientHeight > 180 || group.scrollWidth > group.clientWidth || !buttons.every(reachable) || !reachable(field)) return false;
+        const dialog = document.querySelector('dialog')!;
+        field.focus();
+        dialog.setAttribute('data-keyboard', '');
+        dialog.style.setProperty('--visible-top', '0px');
+        dialog.style.setProperty('--visible-height', '270px');
+        return buttons.every(button => {
+          button.scrollIntoView({ block: 'center' });
+          return reachable(button) && reachable(field) && field.getBoundingClientRect().bottom <= 270;
+        });
+      }, suggestions);
+      expect(usable, lang).toBe(true);
     }
   } finally {
     await browser.close();

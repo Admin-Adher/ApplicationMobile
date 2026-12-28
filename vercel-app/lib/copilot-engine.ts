@@ -1,6 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Input, Result, Source } from '../../lib/copilot/contracts';
-import { fold } from '../../lib/copilot/retrieval';
+import { fold,passages } from '../../lib/copilot/retrieval';
+import { planQuantities } from './copilot-quantities';
+import { technicalReading } from './copilot-technical';
+import { roomRegister,roomCount } from './copilot-rooms';
+import { siteContext } from './copilot-site-context';
 import { assign, baseline, catalog, clean, companyWork, evidence, find, open, ranked, risks, say, similar, summary, visitWork } from './copilot-evidence';
 import { siteBrief } from './copilot-summary';
 import { check, civilDay } from './copilot-input';
@@ -107,10 +111,12 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
     const plan = task==='plan';
     const row = plan ? find(d.plans,input.planId) : find(d.documents,input.documentId);
     const ref=evidence(plan?'plan':'document',row,lang);
-    const pages=input.pages || [];
+    const pages=input.focus ? passages(input.pages||[],input.question||'',input.page||1) : input.pages || [];
     const sources:Source[]=pages.map(p=>({...ref,page:p.page,detail:p.text}));
     if (!sources.some(s=>s.page===input.page)) sources.push({...ref,page:input.page});
-    const meta={metadata:ref.detail,selectedPage:input.page,pageCount:input.pageCount,
+    const meta={...(input.focus?{...siteContext(d,{...input,task:'chat'},today),
+        history:(input.history||[]).slice(-6).map(h=>({...h,text:clean(h.text,800)}))}:{}),
+      metadata:ref.detail,selectedPage:input.page,pageCount:input.pageCount,
       excerptsAreUnverified:true, imagePage:input.images?.length ? input.page : undefined};
     if (plan) {
       const issues=planEvidence(d.reserves,input);
@@ -120,6 +126,10 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
     const notice=t('Recherche dans le texte des 80 premières pages et la page choisie. Seule la page choisie peut être analysée en image.',
       'Search covers text in the first 80 pages and the selected page. Only the selected page can be analysed visually.',
       'Se busca en el texto de las 80 primeras páginas y la elegida. Solo la página elegida se analiza visualmente.');
+    if(input.focus)return {sources,extra:meta,notice:t(
+      'Lecture de la page choisie et recherche dans les premières pages du PDF.',
+      'Reading the selected page and searching the first pages of the PDF.',
+      'Lectura de la página elegida y búsqueda en las primeras páginas del PDF.')};
     return {sources,notice,extra:meta,
       fallback:pages.map(p=>ref.label+' · p. '+p.page+'\n'+p.text).join('\n\n') ||
         t('Aucun texte extrait de cette page.','No text could be extracted.','No se pudo extraer texto.')};
@@ -137,7 +147,10 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
     overdue: stats.overdueReservesExcludingVerification, verification: stats.awaitingVerification,
     lateTasks: stats.overdueTasks,
   };
-  if (task==='summary') return {...siteBrief(d,today,lang,stats),stats:counters};
+  if (task==='summary') {
+    const brief=siteBrief(d,today,lang,stats);
+    return {...brief,extra:{...brief.extra,...siteContext(d,input,today)},stats:counters};
+  }
   if (task==='chat' && input.brief) {
     // Rebuild every fact with the requesting user's current rights. The old
     // summary can help resolve a pronoun, but belongs to untrusted history.
@@ -201,8 +214,10 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
     const sources:Source[]=[kind==='reserve'?reserve(row):current];
     if (kind==='visit') sources.push(...visitWork(d,row).slice(0,24).map(reserve));
     if (kind==='company') sources.push(...companyWork(d,row).slice(0,24).map(reserve));
-    if (kind==='plan') sources.push(...d.reserves.filter(r=>open(r)&&r.plan_id===id).slice(0,24).map(reserve));
+    const issues=kind==='plan'?planEvidence(d.reserves,{...input,planId:id}):undefined;
+    if(issues)sources.push(...issues.sources);
     const extra = {
+      ...siteContext(d,input,today),planIssues:issues?.planIssues,
       currentRecord:1,
       notes:kind==='visit'?clean(row.notes,3000):undefined,
       metadataOnly:kind==='document'||kind==='plan',
@@ -216,7 +231,7 @@ function related(d:Snapshot, input:Input, today:string):Evidence {
   }).filter(c=>c.outstanding).sort((a,b)=>b.overdue-a.overdue || b.outstanding-a.outstanding).slice(0,20);
   const sources=unique([...ranked(d,input),...risky.slice(0,8),...pending.slice(0,4),
     ...sinceVisit.slice(0,6).map(reserve),...visits.slice(0,3).map(v=>evidence('visit',v,lang))]);
-  return {sources,extra:{...common,byCompany,history:(input.history||[]).slice(-6).map(h=>({...h,text:clean(h.text,800)}))}};
+  return {sources,extra:{...common,...siteContext(d,input,today),byCompany,history:(input.history||[]).slice(-6).map(h=>({...h,text:clean(h.text,800)}))}};
 }
 
 export function packEvidence(data:Evidence,today:string,site:string) {
@@ -231,11 +246,36 @@ export function packEvidence(data:Evidence,today:string,site:string) {
   return {content:JSON.stringify(context),partial:context.partial};
 }
 
-export async function answer(admin:SupabaseClient, input:Input, d:Snapshot, enabled:boolean,memory:PlanMemory={version:0,revisions:[]}): Promise<Result> {
+export type SupportingEvidence={sources:Source[];extra:Record<string,unknown>;notice?:string};
+export async function answer(admin:SupabaseClient, input:Input, d:Snapshot, enabled:boolean,
+    memory:PlanMemory={version:0,revisions:[]},support?:SupportingEvidence): Promise<Result> {
   const {task,lang}=input;
   check(task!=='catalog');
   const today=input.today || new Date().toISOString().slice(0,10);
   const data=related(d,input,today);
+  if(task==='plan'){
+    const source=evidence('plan',find(d.plans,input.planId),lang);
+    const register=roomRegister(input,memory);
+    const direct=roomCount(input,register,source);
+    if(direct&&!support)return direct;
+    if(register)data.extra.roomRegister=register;
+    const reading=technicalReading(input,memory,source);
+    if(reading.direct&&!support)return reading.direct;
+    if(reading.facts){
+      data.extra.technicalReading=reading.facts;
+      const quantities=planQuantities(input,memory,source);
+      const printed=reading.facts.sameLineDimensions;
+      if(quantities.direct&&!support&&Array.isArray(printed)&&!printed.length)return quantities.direct;
+      if(quantities.facts)data.extra.quantities=quantities.facts;
+      if(reading.warning)data.notice=[data.notice,reading.warning].filter(Boolean).join(' ');
+    }
+    if(support){
+      const plan=data.sources.filter(s=>s.kind==='plan');
+      data.sources=[...plan,...support.sources,...data.sources.filter(s=>s.kind!=='plan')];
+      data.extra.supplementary=support.extra;
+      if(support.notice)data.notice=[data.notice,support.notice].filter(Boolean).join(' ');
+    }
+  }
   const page=task==='plan'&&input.analysis?spatial(input,memory,input.pageCount===1?previewPins(d.reserves,input.planId!).planPins:[]):undefined;
   if(page?.direct.length){
     const numbers=new Set(page.direct.map(row=>row.pin.number));

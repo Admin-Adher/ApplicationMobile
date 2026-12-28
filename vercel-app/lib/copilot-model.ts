@@ -108,7 +108,7 @@ function prepare(input: ModelInput) {
     || typeof input.context !== 'string' || input.context.length > 36_000
     || !Array.isArray(images) || images.length > 2 || !images.every(jpeg)
     || (task === 'verify' ? images.length !== 2 || images[0] === images[1]
-      : task === 'photo' ? images.length !== 1 : images.length > (['plan', 'search'].includes(task) ? 1 : 0))) {
+      : task === 'photo' ? images.length !== 1 : task!=='plan' && images.length > (task==='search' ? 1 : 0))) {
     throw new ModelError('INPUT');
   }
   try {
@@ -116,6 +116,9 @@ function prepare(input: ModelInput) {
       typeof value === 'string' ? mask(value) : value);
     if (!object(context)) throw new ModelError('INPUT');
     const ductScan=task==='plan' && context.ductScan===true;
+    if(task==='plan'&&images.length===2&&(context.planComparison!==true||ductScan||
+        !Array.isArray(context.sources)||context.sources.length!==2||
+        !context.sources.every(s=>object(s)&&s.kind==='plan')||images[0]===images[1]))throw new ModelError('INPUT');
     if (context.target !== undefined && (!ductScan || !isScanTarget(context.target))) throw new ModelError('INPUT');
     const numbers = new Set<number>();
     for (const source of Array.isArray(context.sources) ? context.sources : []) {

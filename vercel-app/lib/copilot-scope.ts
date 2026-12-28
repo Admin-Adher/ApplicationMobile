@@ -6,6 +6,8 @@ import { check } from './copilot-input';
 
 import type { Row, Snapshot } from './copilot-data';
 import { previewPins } from './copilot-plan';
+import { withSiteTools } from './copilot-site-context';
+import { progressReader } from './copilot-site-progress';
 
 type ProjectRead = {
   user: NonNullable<ReturnType<typeof createUserScopedClient>>;
@@ -15,7 +17,7 @@ type ProjectRead = {
 const planFields = 'id,name,building,level,revision_code,revision_number,file_type';
 const planFileFields = 'id,uri,uploaded_at,revision_number';
 
-export async function openScope(auth: AuthenticatedRequest, input: Input, readPlanIdentity=false, withPicker=false) {
+export async function openScope(auth: AuthenticatedRequest, input: Input, readPlanIdentity=false, withPicker=false, request?:Request) {
   const {authority:a, supabase:admin} = auth;
   const org = a.organizationId;
   check(org && a.userId && a.membershipStatus === 'active' &&
@@ -73,7 +75,8 @@ export async function openScope(auth: AuthenticatedRequest, input: Input, readPl
     firstPage = undefined;
     return pending;
   }
-  return {user, org, site:site.data as Row, projectId, canCreate, canExport, takePlanRow, takePickerPage,
+  const readProgressV3=request&&input.task==='chat'?progressReader(request,auth,projectId):undefined;
+  return {user, org, site:site.data as Row, projectId, canCreate, canExport, takePlanRow, takePickerPage, readProgressV3,
     enabled: config.data.ai_enabled === true};
 }
 
@@ -148,7 +151,8 @@ async function rows(scope: Scope, table: string, fields: string, planId?: string
   check(false,'TOO_LARGE');
 }
 
-export async function snapshot(scope: Scope, {task,documentId,planId,catalogFor,projectId}: Input): Promise<Snapshot> {
+export async function snapshot(scope: Scope, input: Input): Promise<Snapshot> {
+  const {task,documentId,planId,catalogFor,projectId}=input;
   const {site} = scope;
   if (task === 'catalog' && catalogFor === 'plan') {
     const plans = await rows(scope,'site_plans',planFields,undefined,scope.takePickerPage?.(projectId));
@@ -183,5 +187,5 @@ export async function snapshot(scope: Scope, {task,documentId,planId,catalogFor,
   const known = new Set(reserves.flatMap(r => [r.company,...(Array.isArray(r.companies) ? r.companies : [])]).filter(Boolean));
   const affiliated = companies.filter(c => ids.size ? ids.has(c.id)
     : lots.some(l => l.company_id === c.id) || known.has(c.name) || known.has(c.id));
-  return {site,reserves,visits,companies:affiliated,lots,tasks,plans,documents};
+  return withSiteTools(scope,input,{site,reserves,visits,companies:affiliated,lots,tasks,plans,documents});
 }

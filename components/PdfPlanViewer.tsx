@@ -156,6 +156,7 @@ export interface PdfPlanViewerHandle {
   resetView(): void;
   captureImageDataUrl(): Promise<string | null>;
   currentSheetImage?(id:string,uri:string): string | undefined;
+  currentSheetPage?(id:string): number | undefined;
   setReaderForeground?(visible: boolean): void;
 }
 
@@ -1737,6 +1738,8 @@ const MobileViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(functio
     zoomIn:    () => inject('window.zoomIn && window.zoomIn();'),
     zoomOut:   () => inject('window.zoomOut && window.zoomOut();'),
     resetView: () => inject('window.resetView && window.resetView();'),
+    currentSheetPage: (id:string) => id===planId && pageCount>1 && page<=pageCount &&
+      activeFallbackKeyRef.current===fallbackKey ? page : undefined,
     currentSheetImage: (id:string,uri:string) => {
       const shot=currentCapture.current;
       if(id===planId && uri===planUri && page===1 && pageCount===1 &&
@@ -3025,6 +3028,7 @@ const WebViewer = forwardRef<PdfPlanViewerHandle, PdfPlanViewerProps>(function W
     zoomIn:    () => doZoom(1.3),
     zoomOut:   () => doZoom(1 / 1.3),
     resetView: () => resetView(),
+    currentSheetPage: (id:string) => id===planId && pageCount>1 && page<=pageCount ? page : undefined,
     captureImageDataUrl: () => {
       try {
         const canvas = canvasRef.current;

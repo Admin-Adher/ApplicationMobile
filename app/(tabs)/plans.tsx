@@ -1,5 +1,6 @@
 import { useNetwork } from '@/context/NetworkContext';
 import { selectedPlanReader } from '@/lib/copilot/mobileService';
+import { planChatContext } from '@/lib/copilot/planChat';
 import SiteAction from '@/components/copilot/MobileCopilot';
 import { planPercent, planPoint } from '@/lib/planCoordinates';
 import type { ReportSelection } from '@/lib/nativeReportSelection';
@@ -1558,6 +1559,7 @@ const PlansContent = React.memo(function PlansContent({
   const position = useMemo(() => planPosition(filteredPlans, activePlanId), [filteredPlans, activePlanId]);
   const currentPlan = position.current ?? null;
   const currentPlanId = currentPlan?.id ?? null;
+  const planChat = currentPlan && planChatContext(currentPlan);
 
   // Explicit picker actions only. Never fetch the default sheet, neighbours,
   // deep links or a restored selection on mount or after a background refresh.
@@ -3686,9 +3688,9 @@ const PlansContent = React.memo(function PlansContent({
                     <Ionicons name="options-outline" size={20} color={C.primary} />
                   </TouchableOpacity>
                 )}
-                {currentPlan?.uri && isPlanFile && currentPlan.chantierId === activeChantierId && !inline && (
+                {currentPlan?.uri && isPlanFile && currentPlan.chantierId === activeChantierId && !inline && planChat && (
                   <SiteAction task="chat" planTool iconOnly projectId={currentPlan.chantierId}
-                    focus={{kind:'plan',id:currentPlan.id}} contextLabel={currentPlan.name}/>
+                    focus={planChat.focus} contextLabel={planChat.label} viewerRef={pdfViewerRef}/>
                 )}
                 {pinControlsInline && pinSizeControls}
               </View>
@@ -3698,8 +3700,8 @@ const PlansContent = React.memo(function PlansContent({
                     <SiteAction task="plan" planTool iconOnly={!showLabels} projectId={currentPlan.chantierId}
                       targetId={currentPlan.id} contextLabel={currentPlan.name}
                       currentPage={currentPage} viewerRef={pdfViewerRef} selection={selection}/>
-                    {inline && <SiteAction task="chat" planTool iconOnly projectId={currentPlan.chantierId}
-                      focus={{kind:'plan',id:currentPlan.id}} contextLabel={currentPlan.name}/>}
+                    {inline && planChat && <SiteAction task="chat" planTool iconOnly projectId={currentPlan.chantierId}
+                      focus={planChat.focus} contextLabel={planChat.label} viewerRef={pdfViewerRef}/>}
                   </>}
                   {inspectionOwner && currentPlan?.uri && isPlanFile ? (
                     <VideoInspection

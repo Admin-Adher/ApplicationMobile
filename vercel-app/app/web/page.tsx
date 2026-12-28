@@ -2,6 +2,7 @@
 import ReportPicker from './ReportPicker';
 import { downloadPlanReport } from '@/lib/web-plan-report-v3';
 import type { Task as PageTask } from '../../../lib/copilot/contracts';
+import { planChatContext } from '../../../lib/copilot/planChat';
 import { DuplicateHint } from './copilot/Launcher';
 import type { WebContext } from './copilot/model';
 import { Assistance, PageAction, PageActions, ReservePreview, ScheduleReview } from './PageActions';
@@ -10564,7 +10565,7 @@ function WebPdfPlan({
   onPinOpen,
   onClearFocus,
 }: {
-  planContext: { id: string; projectId: string };
+  planContext: { id: string; projectId: string; building?: string; level?: string };
   uri: string;
   name: string;
   isImage?: boolean;
@@ -11506,6 +11507,8 @@ function WebPdfPlan({
           <PageAction task="plan" compact projectId={planContext.projectId}
             context={{ choice: planContext.id, page: pageNumber, label: name, currentPage,
               currentPdf: !isImage && renderReady ? currentPdf : undefined }} />
+          <PageAction task="chat" compact projectId={planContext.projectId}
+            context={{ ...planChatContext({ ...planContext, name }), page: pageCount > 1 ? pageNumber : undefined }} />
           <button type="button" disabled={!zoomReady} onClick={activatePdfFit} aria-label={t('plans.fit')}>
             <span className={styles.webPdfToolbarIcon} aria-hidden="true">↔</span>
             <span className={styles.webPdfToolbarLabel}>{t('plans.fit')}</span>
@@ -12192,6 +12195,7 @@ function PlansView({
         };
       });
   }, [plans, projects, selectedPlan, reserveCountByPlanId, inspectionOrganizationId]);
+  const activeSheet = switchPlans.find((plan: { id: string }) => plan.id === String(selectedPlan?.id));
   const planLibrary = useMemo(
     () => buildPlanLibraryModel(plans, openPlanIssues, locale),
     [locale, plans, openPlanIssues],
@@ -12952,7 +12956,8 @@ function PlansView({
                 {['pdf', 'image'].includes(selectedPlan.file_type) && (selectedPlanResolvedUri || activeCachedPlanPreview) ? (
                   <WebPdfPlan
                     key={JSON.stringify([authUserId, getChantierId(selectedPlan), selectedPlanPreviewKey])}
-                    planContext={{ id: selectedPlan.id, projectId: getChantierId(selectedPlan) }}
+                    planContext={{ id: selectedPlan.id, projectId: getChantierId(selectedPlan),
+                      building: activeSheet?.building, level: activeSheet?.level }}
                     isImage={selectedPlan.file_type === 'image'}
                     uri={selectedPlanResolvedUri}
                     name={selectedPlan.name}
