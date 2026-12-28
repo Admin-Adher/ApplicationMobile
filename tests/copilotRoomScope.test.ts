@@ -2,7 +2,7 @@ import {describe,expect,it,vi} from 'vitest';
 import {fold} from '../lib/copilot/retrieval';
 import {buildingInventory} from '../vercel-app/lib/copilot-building';
 import {roomFeatures,surveyText} from '../vercel-app/lib/copilot-room-features';
-import {scopePrediction} from '../vercel-app/lib/copilot-room-intent';
+import {quantityRequest,scopePrediction} from '../vercel-app/lib/copilot-room-intent';
 import {roomCount} from '../vercel-app/lib/copilot-rooms';
 import type {Input} from '../lib/copilot/contracts';
 import type {Row,Snapshot} from '../vercel-app/lib/copilot-data';
@@ -34,6 +34,19 @@ async function run(question:string,options:{partial?:boolean;textOnly?:boolean;d
 }
 
 describe('Scope of a multilingual room count',()=>{
+  it.each([
+    ['Quel est le nombre global des chambres du complexe ?',true],
+    ['Bedrooms in the whole building?',true],
+    ['Necesito la cifra de dormitorios del conjunto',true],
+    ['Combien de robinets dans les chambres de cet immeuble ?',false],
+    ['What is the total cost of the bedrooms?',false],
+    ['¿Cuántas tuberías hay en las habitaciones?',false],
+    ['Which bedrooms can we display?',false],
+    ['Liste les chambres par catégorie.',false],
+  ] as const)('classifies the requested action independently of scope for %s',(q,wanted)=>{
+    expect(quantityRequest(fold(q))).toBe(wanted);
+  });
+
   it.each([
     ['Le décompte des chambres du complexe','site'],
     ['Cuántos dormitorios de este bloque','building'],
@@ -93,6 +106,15 @@ describe('Scope of a multilingual room count',()=>{
     expect(reply.result?.text).toContain('Quel bâtiment');
   });
 
+  it('distinguishes a stated target from the open plan without losing the target',async()=>{
+    const options={db:{...db,plans:[plans[0],{...plans[1],building:'Orchidée'}]}};
+    for(const text of [
+      'Le plan ouvert est celui de la Tour Nord, mais combien de chambres pour Orchidée ?',
+      'I have Tour Nord open, but how many bedrooms in Orchidée?',
+      'Estoy preparando el informe de Orchidée. ¿Cuántas habitaciones tiene ese edificio?',
+    ])expect((await run(text,options)).opened).toEqual(['d1']);
+  });
+
   it('does not silently select one building when translated names collide',async()=>{
     const third={...plans[1],building:'South Tower',id:'third'};
     const reply=await run('How many bedrooms in the South Tower?',{db:{...db,plans:[...plans,third]}});
@@ -108,6 +130,9 @@ describe('Scope of a multilingual room count',()=>{
     'How many smoke alarms protect the rooms in this tower?',
     '¿Cuántas habitaciones de la obra tienen terraza?',
     '¿Cuántas habitaciones quedan por instalar en la Torre Sur?',
+    'How many bedrooms in this building have a skylight?',
+    'Combien de chambres du bâtiment ont un puits de lumière ?',
+    '¿Cuántas habitaciones del edificio tienen una claraboya?',
   ])('never substitutes an unfiltered count on any sheet for %s',async question=>{
     expect((await run(question)).opened).toEqual([]);
     expect(roomCount({question,task:'plan',lang:'fr',projectId:'demo'},

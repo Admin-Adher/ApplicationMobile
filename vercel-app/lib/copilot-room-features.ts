@@ -1,9 +1,9 @@
 // Inputs are accent-folded text. Training and inference share this extractor.
 // Keep names, identifiers and numeric values out of the learned vocabulary.
 const groups={
-  site:/\b(chantier|projet|site|complexe|hotel|hotel(iere?|eria)|domaine|operation|resort|project|campus|development|premises|complex|estate|property|obra|proyecto|complejo|establecimiento|recinto|conjunto residencial|sitealias)\b/,
+  site:/\b(chantier|projet|site|complexe|programme immobilier|promocion|hotel|hotel(iere?|eria)|domaine|operation|resort|project|campus|development|premises|complex|estate|property|obra|urbanizacion|proyecto|complejo|establecimiento|recinto|conjunto residencial|sitealias)\b/,
   buildings:/\b(batiments|blocs|immeubles|tours|edifices|buildings|blocks|towers|edificios|bloques|torres)\b/,
-  building:/\b(batiment|immeuble|tour|bloc|edifice|building|tower|block|edificio|torre|bloque|buildingalias)\b/,
+  building:/\b(batiment|immeuble|tour|bloc|edifice|building|tower|block|edificio|inmueble|torre|bloque|buildingalias)\b/,
   current:/\b(ce|cet|cette|ici|actuel|actuelle|this|current|here|este|esta|actual|aqui)\b/,
   total:/\b(total|totale|totaux|en tout|global|globalement|overall|combined|suman|somme|additionne)\b/,
   whole:/\b(entier\w*|integralit\w*|totalite|ensemble|confondus|cumules|combined|both|two|deux|dos|ambos|ambas|tout|tous|toute\w*|chaque|whole|entire|all|every|across|together|todo\w*|toda\w*|entero\w*|complet\w*|conjunto)\b/,
@@ -14,7 +14,7 @@ const groups={
   subset:/\b(avec|sans|seulement|uniquement|qui|dont|hors|sauf|with|without|only|except|which|that|con|sin|solo|excepto|unicamente)\b/,
   type:/\b(simple\w*|doubl\w*|tripl\w*|twin\w*|single\w*|doble\w*|sencill\w*|communicant\w*|communicating|connect\w*|famil\w*|suites?|king|queen|pmr|ada|accessibl\w*|accesibl\w*|adapt\w*|mobilite|discapacidad|froid\w*|cold|fri[oa]s?|techni\w*|tecnic\w*)\b/,
   progress:/\b(acheve\w*|fini\w*|termine\w*|livre\w*|equipe\w*|occupe\w*|disponibl\w*|libres?|valide\w*|reste\w*|renov\w*|ferme\w*|ouvert\w*|ready|occupied|vacant|available|awaiting|still|waiting|remaining|finished|completed|delivered|equipped|open|closed|pending|entregad\w*|ocupad\w*|list[ao]s?|pendient\w*|faltan?|terminad\w*|equipad\w*)\b/,
-  objects:/\b(bains?|portes?|lits?|salles?|fenetres?|terrasses?|balcons?|vue mer|vue sur|douches?|sanitaires?|beds?|bathrooms?|windows?|doors?|balcon\w*|sea views?|showers?|banos?|puertas?|ventanas?|camas?|vistas al|terrazas?)\b/,
+  objects:/\b(bains?|portes?|lits?|salles?|placards?|dressings?|closets?|wardrobes?|armarios?|fenetres?|terrasses?|balcons?|vue mer|vue sur|douches?|sanitaires?|beds?|bathrooms?|windows?|doors?|balcon\w*|sea views?|showers?|banos?|puertas?|ventanas?|camas?|vistas al|terrazas?)\b/,
   equipment:/\b(prises?|detecteurs?|eclairages?|luminaires?|interrupteurs?|plafonds?|climatis\w*|ventilation|cloisons?|reseaux?|cvc|electric\w*|plomber\w*|install\w*|equipements?|sockets?|outlets?|detectors?|lighting|switches|hvac|plumbing|ceiling\w*|air conditioning|inspection\w*|inspecci\w*|enchufes?|detector\w*|climatiz\w*|instal\w*|aire acondicionado|equipos?|iluminacion|tabiques?)\b/,
   issues:/\b(reserv\w*|observations?|retards?|fuites?|anomal\w*|malfacons?|defaut\w*|defect\w*|issues?|snags?|leaks?|incidenc\w*|fugas?|fall[ao]s?)\b/,
   metric:/\b(cout\w*|prix|surfac\w*|superfici\w*|metres?|m2|dimension\w*|largeur\w*|longueur\w*|hauteur\w*|metr\w*|mesur\w*|conform\w*|cost\w*|area\w*|size\w*|width|wide|length|height|measure\w*|price\w*|medid\w*|ancho|altura|largo|preci\w*)\b/,
@@ -31,6 +31,23 @@ const spans=[
 ];
 export function surveyText(q:string){
   let text=q
+    .replace(/\b(project|site|campus) ?wide\b/g,'entire $1')
+    .replace(/\b(?:that up|that for me)\b/g,'')
+    .replace(/\b(?:that number|un seul chiffre|a single figure)\b/g,'total')
+    .replace(/\b(?:the )?ground floor and all (?:the )?upper (?:floors|levels)\b/g,'all floors')
+    .replace(/\b(?:sans exclure aucun|sans oublier (?:aucun|un seul)) (?:etage|niveau)\b/g,'all floors')
+    .replace(/\b(?:donde estoy trabajando|i m looking at|the selected building)\b/g,'this building')
+    .replace(/\b(?:me falta (?:completar |rellenar )?(?:la casilla|el numero|la cifra)|me estan pidiendo el numero)\b/g,'numero')
+    .replace(/\b(?:reunion con la propiedad|reunion con el cliente)\b/g,'reunion')
+    .replace(/\b(?:on (?:my|the) screen|a l ecran|en pantalla)\b/g,'current')
+    .replace(/\b(?:para (?:preparar|calcular) el presupuesto|pour (?:faire|preparer) le budget|for (?:the|our) budget)\b/g,'')
+    .replace(/\b(?:qui s appelle|nomme|appele|called|named|llamad[ao])\b/g,'')
+    .replace(/\b(?:that s open|that is open|open on my screen|activo|actif|activa)\b/g,'current')
+    .replace(/\b(?:that )?second (?:tower|building|block)\b/g,'building')
+    .replace(/\bthat (?=second|first|other)\b/g,'')
+    .replace(/\b(?:me falta|il me manque) (?:el dato|un chiffre|le nombre)\b/g,'')
+    .replace(/\b(?:de ese plano|de este plano) (?=si se tienen en cuenta (?:todos|todas))\b/g,'current ')
+    .replace(/\b(?:incluida la planta baja|con planta baja incluida)\b/g,'all floors')
     .replace(/\bthat (?=(?:(?:entire|whole) )?(?:tower|building|block)\b)/g,'this ')
     .replace(/\b(?:a (?:elle|lui) seul[e]?|(?:un|une) seul[e]? (?:valeur|nombre|chiffre) qui (?:regroupe|couvre|inclut)|con el total|me falta un dato)\b/g,'total')
     .replace(/\bcover sheet\b/g,'cover')
@@ -45,7 +62,7 @@ export function surveyText(q:string){
     .replace(/\b(?:whole|entire) (?:set of )?(?:drawings|plans)\b/g,'all drawings')
     .replace(/\b(?:all|both) (?:the )?pdfs?\b/g,'all drawings');
   for(const span of spans)text=text.replace(span,'all floors');
-  if(/\b(ensemble des|tous les|tous) (?:etages|niveaux)\b/.test(text)){
+  if(/\b(?:all floors|(?:ensemble des|tous les|tous) (?:etages|niveaux))\b/.test(text)){
     text=text.replace(/\b(?:rdc|rez de chaussee) (?:compris|inclus)\b/g,'');
   }
   return text.replace(/\b(?:every|each) (?:building|tower|block) and (?:floor|storey|level)\b/g,'all buildings all floors')
@@ -55,8 +72,7 @@ export function surveyText(q:string){
     .replace(/\b(?:sur toute (?:sa|leur) hauteur|de haut en bas|from top to bottom|de arriba abajo)\b/g,'all floors')
     .replace(/\bsans (?:omettre|oublier) (?:un seul|aucun) batiment(?: ni aucun etage)?\b/g,'tous les batiments')
     .replace(/\b(?:avec|with|con) (?=(?:tous|toutes|all|both|todos|todas|ambas|ambos) (?:(?:les|ses|los|las|sus|the|its) )?(?:etages|niveaux|batiments|tours|blocs|floors|levels|buildings|towers|blocks|pisos|plantas|niveles|edificios|torres|bloques)\b)/g,'')
-    .replace(/\b(?:single|one) (?=(?:site wide |overall )?(?:bedroom |room )?(?:total|count|number))/g,' ')
-    .replace(/\bsite ?wide\b/g,'entire site')
+    .replace(/\b(?:single|one) (?=(?:site wide |entire site |entire project |overall )?(?:bedroom |room )?(?:total|count|number))/g,' ')
     .replace(/\b(?:que j ai ouvert|que tengo abierto|i have open|shown in (?:the |this )?(?:current )?(?:drawing|plan)|je reste sur)\b/g,'current')
     .replace(/\b(?:seule?|mismo|misma) (?=(?:tour|bloc|batiment|edificio|torre|bloque)\b)/g,'')
     .replace(/\bthat (?:includes|covers)\b/g,'including');

@@ -30,8 +30,13 @@ export function bedroomSuggestions({input:{analysis},memory}:Pick<Sheet,'input'|
       .sort((a,b)=>Number(b.clue==='beds')-Number(a.clue==='beds'));
     if(interiors.length){
       const {width,height}=analysis;
+      // A room corrected into equipment no longer appears in the room
+      // register. Its old footprint still rules out a bed suggestion.
+      const recategorized=new Set(memory.revisions.filter(r=>r.action==='correct'&&r.feature.kind!=='room')
+        .map(r=>r.feature.id));
+      const occupied=[...register.rooms,...analysis.features.filter(f=>f.kind==='room'&&recategorized.has(f.id))];
       const zones=suggestZones({width,height,interiors,features:[],lines:[]},
-        {version:memory.version,revisions:memory.revisions},register.rooms.map(f=>({...f,pins:[]})),[],'en');
+        {version:memory.version,revisions:memory.revisions},occupied.map(f=>({...f,pins:[]})),[],'en');
       suggested+=zones.length;
     }
   }

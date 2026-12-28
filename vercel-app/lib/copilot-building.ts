@@ -4,15 +4,14 @@ import { clean,say } from './copilot-evidence';
 import type { Row,Snapshot } from './copilot-data';
 import { coverageLine,incomplete,surveyPlans,type SurveyLoader } from './copilot-survey';
 import { bedroomEvidence } from './copilot-bedrooms';
-import { inventoryScope,numberedOnly,requestedScope,restrictedCount } from './copilot-room-intent';
+import { inventoryScope,numberedOnly,quantityRequest,requestedScope,restrictedCount } from './copilot-room-intent';
 import { roomRegister } from './copilot-rooms';
 import { gridOf,type Grid } from './copilot-grid';
 import { auditBedrooms,roomAlignment,type FloorEvidence } from './copilot-bedroom-audit';
 import type { ModelInput,ModelResult } from './copilot-model';
 
 const inventory=/\b(chambres?|pieces?|rooms?|bedrooms?|habitacion(?:es)?|cuartos?|dormitorios?|espacios?|estancias?|recamaras?)\b/;
-const count=/\b(combien|cb|cmb|nb|nbr|nombre|compte|comptage|compter|comptes|chiffre|denombrement|decompte|seule valeur|sommer|cumule|somme|effectif|quantite|calculer|calcule|additionn\w*|totalis\w*|denombr\w*|recense\w*|total|how many|count|counting|tally|sum|add up|number of|what number|what figure|cuant[oa]s|cifra|cantidad|numero de|recuento|cuentan|conteo|cuenta|cuentame|contar|suma\w*|contamos)\b/;
-const entire=/\b(batiment|immeuble|edifice|edificio|building|bloc|block|bloque|tower|tour|torre|tous (?:les )?(?:etages|niveaux)|tout le bloc|all (?:floors|levels)|todos los (?:niveles|pisos))\b/;
+const entire=/\b(batiment|immeuble|edifice|edificio|inmueble|building|bloc|block|bloque|tower|tour|torre|tous (?:les )?(?:etages|niveaux)|tout le bloc|all (?:floors|levels)|todos los (?:niveles|pisos))\b/;
 const normal=(s:string)=>fold(s.replace(/-/g,' minus ').replace(/\+/g,' plus '));
 const key=(row:Row)=>typeof row.building==='string'?normal(row.building):'';
 const levelKey=(row:Row)=>typeof row.level==='string'?normal(row.level):'';
@@ -102,12 +101,18 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
   const t=(fr:string,en:string,es:string)=>say(lang,fr,en,es);
   // The plan shortcut prefixes its current page. An explicit page in
   // the question itself still wins over a project or building name.
-  let q=requestedScope(input.question||'');
+  const raw=input.question||'';
+  let q=requestedScope(raw,text=>d.plans.some(p=>{
+    const term=typeof p.building==='string'?fold(p.building):'';
+    return term.length>=3&&(' '+text+' ').includes(' '+term+' ');
+  }));
   const prev=fold(input.history?.filter(h=>h.role==='user').at(-1)?.text||'');
   const short=q.split(' ').length<=12;
-  const priorCount=short&&inventory.test(prev)&&count.test(prev)&&!restrictedCount(prev);
-  const repeat=priorCount&&wholeSite.test(q)&&!inventory.test(q)&&!count.test(q);
-  if(!priorCount&&!(inventory.test(q)&&count.test(q)))return;
+  // In a short question the user may put a named building first.
+  // Only accept that form with a separately grounded inventory scope.
+  const nominal=q.split(' ').length<=10&&/\b(?:bedrooms|rooms|chambres|dormitorios|habitaciones) (?:on |sur |en )?(?:all|tous|toutes|todos|todas)\b/.test(q);
+  const priorCount=short&&inventory.test(prev)&&quantityRequest(prev)&&!restrictedCount(prev);
+  if(!priorCount&&!inventory.test(q))return;
   const buildings:Row[]=Array.isArray(d.site.buildings)?d.site.buildings.filter((b:Row)=>typeof b?.name==='string'):[];
   const names=new Map<string,string>();
   for(const plan of d.plans)if(key(plan))names.set(key(plan),clean(plan.building,100));
@@ -120,14 +125,16 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
     const term=fold(named[0][1]);
     if(term.includes(' ')){
       const masked=(' '+q+' ').replace(' '+term+' ',' buildingalias ').trim();
-      if(inventory.test(masked)&&count.test(masked))q=masked;
+      if(inventory.test(masked)&&quantityRequest(masked))q=masked;
     }
   }
+  const countRequested=quantityRequest(q)||nominal;
+  const repeat=priorCount&&wholeSite.test(q)&&!inventory.test(q)&&!countRequested;
   if(restrictedCount(q))return;
-  const following=priorCount&&!inventory.test(q)&&!count.test(q)&&
+  const following=priorCount&&!inventory.test(q)&&!countRequested&&
     (repeat||entire.test(q)||(entire.test(prev)&&named.length===1));
   if(following&&!repeat&&/\b(plan|drawing|plano|page|pagina)\b/.test(prev)&&named.length===1)return;
-  if(!following&&!(count.test(q)&&inventory.test(q)))return;
+  if(!following&&!(countRequested&&inventory.test(q)))return;
   const intent=inventoryScope(q,named.length>0,fold(d.site.name||''));
   if(intent==='local')return;
   const scopedPlans=(named.length===1||entire.test(q))&&/\b(plans|planos|drawings)\b/.test(q)&&
@@ -139,7 +146,7 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
   if(!across&&!entire.test(q)&&!named.length&&intent!=='building')return;
   if(!across&&!scopedPlans&&d.plans.some(p=>typeof p.name==='string'&&fold(p.name).length>=4&&
     (' '+q+' ').includes(' '+fold(p.name)+' ')&&fold(p.name)!==fold(p.building||'')))return;
-  const useCurrent=/\b((ce|cet|cette|le|du|la|ce meme|l|tout ce|toute cette) (batiment|bloc|immeuble|tour)|(?:batiment|immeuble|bloc) entier|tour entiere|(?:this|the|that) (?:(?:entire|whole|current) )?(?:building|tower|block)|(?:este|esta|el|del|la) (?:(?:mismo|misma) )?(?:edificio|bloque|torre)|tous (?:les )?(?:niveaux|etages)|all (?:floors|levels)|todos los (?:niveles|pisos)|todas las plantas)\b/.test(q);
+  const useCurrent=/\b((ce|cet|cette|le|du|la|ce meme|l|tout ce|toute cette) (batiment|bloc|immeuble|tour)|(?:batiment|immeuble|bloc) entier|tour entiere|(?:this|the|that) (?:(?:entire|whole|current|selected) )?(?:building|tower|block)|(?:este|esta|ese|esa|el|del|la) (?:(?:mismo|misma) )?(?:edificio|bloque|torre|inmueble)|tous (?:les )?(?:niveaux|etages)|all (?:floors|levels)|todos los (?:niveles|pisos)|todas las plantas)\b/.test(q);
   if(following)q=prev+' '+q;
   const unknownCode=/\b(?:batiment|bloc|tour|immeuble|block|building|tower|edificio|torre|bloque) (?:[a-z]?\d+|[a-z]$|[b-hj-z]|nord|sud|est|ouest|north|south|east|west|norte|sur$|este|oeste)\b/.test(q);
   const target=named.length===1?named[0][0]:!named.length&&focus&&useCurrent&&!unknownCode?key(focus):'';

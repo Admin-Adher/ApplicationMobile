@@ -1,6 +1,7 @@
 // Run with Node 24. No network, private examples, drawing names or answers.
 // This learns the tool to use, not the contents of a building.
 import { readFileSync, writeFileSync } from 'node:fs';
+import { questionFeatures } from '../vercel-app/lib/copilot-room-question.ts';
 import { roomFeatures, surveyText } from '../vercel-app/lib/copilot-room-features.ts';
 
 const corpus=[
@@ -44,31 +45,62 @@ for(const {asks,site,building,local,filters} of corpus){
   }
 }
 
+// The second classifier distinguishes quantities of rooms from technical
+// questions about the rooms. Both see the same scope phrases during training.
+const actions=[
+  {
+    positive:['chambres de tout le projet','donne moi un chiffre pour les chambres','un seul total de chambres','effectif global des chambres','peux tu comptabiliser les chambres','quel est le nombre de chambres','combien de pieces sont prevues','nombre total des chambres','j ai besoin du chiffre des chambres','quel total des chambres','donne moi le nombre de chambres','combien en tout de chambres'],
+    negatives:['quelles sont les chambres','montre toutes les chambres','liste les chambres','quelle est la surface totale des chambres','combien de prises dans les chambres','compte les gaines des chambres','nombre de chambres avec des reserves','quelle est la difference de nombre de chambres','donne les types de chambres','combien de chambres par type','longueur totale des tuyaux dans les chambres','quel budget pour les chambres','quel est le nombre de plinthes dans les chambres','chambres sans fenetres','localise les chambres','ou se situent les chambres','compte uniquement les chambres a terminer','pourcentage de chambres terminees','combien de chambres avec une anomalie','combien de capteurs dans les chambres','nombre de chambres par categorie'],
+  },{
+    positive:['bedrooms in the whole building','give me one figure for bedrooms','what is the bedroom count','how many guest rooms in total','how many bedrooms are planned','what is the total number of rooms','need the bedroom tally','add up the bedrooms','combined bedroom counts','number of guest rooms','give me the bedroom count','what is the total number of bedrooms'],
+    negatives:['which bedrooms','show all bedrooms','list the bedrooms','what is the total area of bedrooms','how many valves in bedrooms','count the pipes in bedrooms','number of bedrooms with issues','difference in bedroom counts','show bedroom types','how many bedrooms by type','total length of ducts in bedrooms','cost of all bedrooms','what is the number of tiles in bedrooms','rooms without windows','locate bedrooms','where are the rooms','count only unfinished rooms','percentage of bedrooms ready','how many rooms have defects','how many sensors are installed in the rooms','number of bedrooms by category'],
+  },{
+    positive:['habitaciones de todo el conjunto','necesito una cifra de habitaciones','dame el total de dormitorios','cuantas habitaciones en total','cuantos dormitorios hay','cual es el numero de habitaciones','dime la cantidad de habitaciones','cuenta las habitaciones','cuantos dormitorios suman','contar todos los dormitorios','cuantos dormitorios tenemos','cuantas habitaciones en conjunto'],
+    negatives:['cuales son las habitaciones','muestra los dormitorios','enumera las habitaciones','cual es la superficie total de habitaciones','cuantas tomas en las habitaciones','cuenta los grifos de los dormitorios','numero de habitaciones con incidencias','diferencia entre los totales de dormitorios','dime los tipos de habitaciones','cuantas habitaciones por tipo','longitud total de tuberias en los dormitorios','presupuesto de los dormitorios','cual es el numero de enchufes de los dormitorios','habitaciones sin ventanas','localiza las habitaciones','donde estan las habitaciones','cuenta solo los dormitorios que faltan','porcentaje de habitaciones terminadas','cuantos dormitorios con defectos','cuantos grifos en los dormitorios','numero de habitaciones por tipo'],
+  },
+];
+const requests=new Map();
+for(const [i,lang] of corpus.entries()){
+  const scopes=[...lang.site,...lang.building,...lang.local];
+  for(const [label,queries] of [['inventory',[...lang.asks,...actions[i].positive]],['other',actions[i].negatives]]){
+    for(const sentence of queries)for(const scope of scopes){
+      requests.set(sentence+' '+scope,label);
+      requests.set(scope+' '+sentence,label);
+    }
+  }
+}
+
 // Multinomial logistic regression on sparse binary features. Deduplicate
 // identical vectors for full-batch descent, preserving sample frequencies.
-const vectors=new Map(), weights={};
-for(const [text,label] of samples){
-  const x=roomFeatures(surveyText(text)), key=x.join(',');
-  for(const feature of x)weights[feature]??=labels.map(()=>0);
-  const counts=vectors.get(key)??{x,y:labels.map(()=>0),n:0};
-  counts.y[labels.indexOf(label)]++;
-  counts.n++;
-  vectors.set(key,counts);
-}
-for(let epoch=0;epoch<1400;epoch++){
-  const delta=Object.fromEntries(Object.keys(weights).map(k=>[k,labels.map(()=>0)]));
-  for(const {x,y,n} of vectors.values()){
-    const scores=labels.map((_,k)=>Math.exp(x.reduce((s,t)=>s+weights[t][k],0)));
-    const denom=scores.reduce((a,b)=>a+b);
-    for(const t of x)for(let k=0;k<labels.length;k++)delta[t][k]+=y[k]-n*scores[k]/denom;
+function train(samples,labels,extract){
+  const vectors=new Map(), weights={};
+  for(const [text,label] of samples){
+    const x=extract(surveyText(text)), key=x.join(',');
+    for(const feature of x)weights[feature]??=labels.map(()=>0);
+    const counts=vectors.get(key)??{x,y:labels.map(()=>0),n:0};
+    counts.y[labels.indexOf(label)]++;
+    counts.n++;
+    vectors.set(key,counts);
   }
-  for(const [t,w] of Object.entries(weights))for(let k=0;k<labels.length;k++){
-    w[k]+=1.5*(delta[t][k]/samples.size-0.00015*w[k]);
+  for(let epoch=0;epoch<1400;epoch++){
+    const delta=Object.fromEntries(Object.keys(weights).map(k=>[k,labels.map(()=>0)]));
+    for(const {x,y,n} of vectors.values()){
+      const scores=labels.map((_,k)=>Math.exp(x.reduce((s,t)=>s+weights[t][k],0)));
+      const denom=scores.reduce((a,b)=>a+b);
+      for(const t of x)for(let k=0;k<labels.length;k++)delta[t][k]+=y[k]-n*scores[k]/denom;
+    }
+    for(const [t,w] of Object.entries(weights))for(let k=0;k<labels.length;k++){
+      w[k]+=1.5*(delta[t][k]/samples.size-0.00015*w[k]);
+    }
   }
+  console.log(samples.size+' synthetic queries, '+vectors.size+' feature patterns, '+Object.keys(weights).length+' weights per label.');
+  return {labels,samples:samples.size,weights};
 }
 const target=new URL('../vercel-app/lib/copilot-room-weights.json',import.meta.url);
-const rounded=JSON.stringify({labels,samples:samples.size,weights},(_k,v)=>typeof v==='number'?Number(v.toFixed(5)):v,2)+'\n';
+const scope=train(samples,labels,roomFeatures);
+const action=train(requests,['inventory','other'],questionFeatures);
+const rounded=JSON.stringify({...scope,action},(_k,v)=>typeof v==='number'?Number(v.toFixed(5)):v,2)+'\n';
 if(process.argv.includes('--check')){
   if(readFileSync(target,'utf8')!==rounded)throw new Error('Retrain room routing weights');
 }else writeFileSync(target,rounded);
-console.log(samples.size+' synthetic queries, '+vectors.size+' feature patterns, '+Object.keys(weights).length+' weights per label.');
+console.log(new Set([...samples.keys(),...requests.keys()]).size+' unique training queries.');
