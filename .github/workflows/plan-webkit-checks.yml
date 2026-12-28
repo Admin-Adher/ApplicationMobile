@@ -3,8 +3,7 @@ on:
   push:
     branches: [ci/plan-webkit-checks]
     paths: [.github/workflows/plan-webkit-checks.yml]
-permissions:
-  id-token: write
+permissions: {}
 concurrency:
   group: webkit-private-checks
   cancel-in-progress: false
@@ -29,7 +28,7 @@ jobs:
           git config remote.origin.partialclonefilter blob:none
           git fetch -q --no-tags --depth=1 --filter=blob:none origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD -- ios10/{build.mjs,loopback.py,main.swift,rasters.json,run-macos.sh,scenario.js,sources.json}
-          git fetch -q --no-tags --depth=1 --filter=blob:none origin c14cf7aa0bf41763e87dce579e6c8c79fac6850a
+          git fetch -q --no-tags --depth=1 --filter=blob:none origin 85e1fde03c7bccd77fa6498c78c7c4453eda38d7
           python3 - <<'PY'
           import json,re,subprocess
           with open('ios10/sources.json') as f:
@@ -38,7 +37,7 @@ jobs:
               raise SystemExit('Unexpected source manifest')
           subprocess.run(['git','checkout','-q','FETCH_HEAD','--',*files],check=True)
           PY
-      - name: Run isolated WebKit checks
+      - name: Require both display receipts and independent wall clocks
         shell: bash
         run: |
           set -euo pipefail
@@ -58,6 +57,5 @@ jobs:
           trap 'rm -rf -- "$BT_OUTPUT"' EXIT
           export BT_PROBE=1
           node ios10/build.mjs "$GITHUB_WORKSPACE"
-          export BT_RELAY=https://bt-wk-c0c667d10b6b.atelier-612d2388fe.workers.dev
           python3 -I ios10/loopback.py
 

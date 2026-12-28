@@ -28,7 +28,7 @@ jobs:
           git config remote.origin.partialclonefilter blob:none
           git fetch -q --no-tags --depth=1 --filter=blob:none origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD -- printing/{print.py,fixtures.mjs} ios10/rasters.json
-          git fetch -q --no-tags --depth=1 --filter=blob:none origin c14cf7aa0bf41763e87dce579e6c8c79fac6850a
+          git fetch -q --no-tags --depth=1 --filter=blob:none origin 85e1fde03c7bccd77fa6498c78c7c4453eda38d7
           git checkout -q FETCH_HEAD -- lib/{reserveCsv,reportLabels,reportReserveScope,planPinColor,pdfCompanyColors,pdfPagination}.ts vercel-app/lib/{reportBuilder,report-evidence-v3,reserveLabels,plan-numbers,reserveDescription,visit-signature}.ts
       - name: Print synthetic evidence with the application template
         shell: bash

@@ -28,7 +28,7 @@ jobs:
           git config remote.origin.partialclonefilter blob:none
           git fetch -q --no-tags --depth=1 --filter=blob:none origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD -- chrome/check.py ios10/{build.mjs,loopback.py,rasters.json,scenario.js,sources.json}
-          git fetch -q --no-tags --depth=1 --filter=blob:none origin c14cf7aa0bf41763e87dce579e6c8c79fac6850a
+          git fetch -q --no-tags --depth=1 --filter=blob:none origin 85e1fde03c7bccd77fa6498c78c7c4453eda38d7
           python3 - <<'PY'
           import json,re,subprocess
           with open('ios10/sources.json') as f:
