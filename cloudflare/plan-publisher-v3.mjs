@@ -138,7 +138,7 @@ async function exportActor(loader, lease, scope, actor, catalog, index, put, put
   }
   // Keep the staging transaction atomic. Bound the number of statements
   // and result objects per publication without using a giant SQL literal.
-  for(let i=0;i<reviews.length;i+=24) {
+  if(!scope.compact)for(let i=0;i<reviews.length;i+=24) {
     const part=reviews.slice(i,i+24);
     if(part.length===1)put('INSERT INTO bt_review(gen,actor,plan,review) VALUES(?,?,?,?)',actor,...part[0]);
     else put(`INSERT INTO bt_review(gen,actor,plan,review)
@@ -193,7 +193,9 @@ const seal = syncLists => `
 
 async function publish(db,writer,loader,lease,org,site) {
   const {siteName,ai,expectedPlans,expectedPins,validUntil} = lease ?? {};
-  const scope = {org,site,siteName,ai,expectedPlans,expectedPins,validUntil};
+  const compact=loader.compact===true;
+  const scope = {org,site,siteName,ai,expectedPlans,expectedPins,validUntil,compact};
+  if(compact)requireValue(uuid(loader.d1Baseline),'BASELINE');
   const verify = async () => {
     requireValue(lease?.org === org && lease.site === site && lease.validUntil === validUntil &&
       await writer.verifyFence(lease) === true && live(validUntil), 'FENCE');
@@ -209,10 +211,12 @@ async function publish(db,writer,loader,lease,org,site) {
   // reservation trigger in meta.changes, while sqlite3_changes excludes it.
   requireValue(reserved.success && Number.isSafeInteger(reserved.meta.changes) && reserved.meta.changes>0,'BUSY');
   try {
-    const {catalog,actors,syncLists=false} = snapshot(await loader.exportSite(lease));
+    const {catalog,actors,syncLists=false,renewal} = snapshot(await loader.exportSite(lease));
+    if(compact)requireValue(syncLists===true,'SYNC_DISABLED');
     requireValue(typeof syncLists==='boolean','SYNC_DISABLED');
     scope.syncLists=syncLists;
-    const index = checkCatalog(scope,catalog);
+    requireValue(!renewal||compact,'FENCE');
+    const index = renewal?null:checkCatalog(scope,catalog);
     requireValue(Array.isArray(actors) && actors.length && actors.every(uuid) &&
       new Set(actors).size === actors.length,'ACTORS');
     const grantsAndReviews = [];
@@ -224,6 +228,17 @@ async function publish(db,writer,loader,lease,org,site) {
     const firstPages=new Map();
     function putPage(actor,{kind,page,rows,pageCount,rowCount}) {
       const key=kind+'/'+page;
+      if(compact){
+        // Compare the entire export of EACH independently admitted actor,
+        // never infer shared visibility from matching IDs or caller hints.
+        if(actor===actors[0]){
+          requireValue(!firstPages.has(key),'INVENTORY');
+          firstPages.set(key,{rows,pageCount,rowCount});
+          put('INSERT INTO bt_data_pages(gen,actor,kind,page,rows_json,page_count,row_count) VALUES(?,?,?,?,?,?,?)',
+            actor,kind,page,rows,pageCount,rowCount);
+        }else requireValue(equal(firstPages.get(key),{rows,pageCount,rowCount}),'VISIBILITY');
+        return;
+      }
       if(actor===actors[0])firstPages.set(key,rows);
       else if(firstPages.get(key)===rows) {
         put(`INSERT INTO bt_sync_pages(gen,actor,kind,page,rows_json,page_count,row_count)
@@ -236,9 +251,36 @@ async function publish(db,writer,loader,lease,org,site) {
         actor,kind,page,rows,pageCount,rowCount);
     }
     let pageCount=0;
-    for (const actor of actors) pageCount+=await exportActor(loader,lease,scope,actor,catalog,index,put,putPage);
+    if(renewal){
+      requireValue(uuid(renewal.previous)&&uuid(renewal.payload)&&actors.includes(renewal.owner)&&
+        Array.isArray(renewal.grants)&&renewal.grants.length===actors.length,'FENCE');
+      for(const [i,row] of renewal.grants.entries()){
+        requireValue(row.actor===actors[i]&&row.until===validUntil,'FENCE');
+        put('INSERT INTO bt_grants(gen,actor,role,permissions,control,valid_until) VALUES(?,?,?,?,?,?)',
+          row.actor,row.role,row.permissions,row.control,row.until);
+      }
+    }else for (const actor of actors){
+      const count=await exportActor(loader,lease,scope,actor,catalog,index,put,putPage);
+      if(compact)requireValue(count===firstPages.size&&count>=2,'VISIBILITY');
+      pageCount+=count;
+    }
+    if(compact){
+      if(renewal){
+        put(`INSERT INTO bt_compact_links(gen,baseline,payload,owner,pins)
+          SELECT ?,l.baseline,l.payload,l.owner,NULL FROM bt_compact_links l
+          JOIN bt_generations g ON g.gen=l.gen AND g.state='active'
+          WHERE l.gen=? AND l.payload=? AND l.baseline=? AND l.owner=?
+           AND g.valid_until>unixepoch('subsec')*1000`,
+          renewal.previous,renewal.payload,loader.d1Baseline,renewal.owner);
+      }else{
+        const pins=Array(catalog.length);
+        for(const row of catalog)pins[index.positions.get(row.meta.id)]=row.pins;
+        put('INSERT INTO bt_compact_links(gen,baseline,payload,owner,pins) VALUES(?,?,?,?,?)',
+          loader.d1Baseline,gen,actors[0],json(pins));
+      }
+    }
     // Keep parent catalog rows ahead of all dependent reviews in the batch.
-    const batch = catalog.map(({meta,selection,candidate,prepared,pins})=>statement(
+    const batch = compact?[]:catalog.map(({meta,selection,candidate,prepared,pins})=>statement(
       'INSERT INTO bt_catalog(gen,plan,meta,selection,candidate,prepared,pins,menu_position) VALUES(?,?,?,?,?,?,?,?)',
       gen,meta.id,json(meta),json(selection),json(candidate),json(prepared),json(pins),index.positions.get(meta.id)));
     for (const row of grantsAndReviews) batch.push(row);
@@ -246,11 +288,14 @@ async function publish(db,writer,loader,lease,org,site) {
     // Invalidation blocks staging as well as active. The first INSERT will
     // then abort this entire batch, even in the gap after the fence check.
     batch.push(statement("UPDATE bt_generations SET state='blocked' WHERE org=? AND site=? AND state='active'",org,site));
-    batch.push(statement(seal(syncLists),validUntil,actors.length,...(syncLists?[pageCount]:[]),validUntil,gen));
+    // Compact SQL checks the single physical page set before admitting
+    // the link. Renewals require its previously sealed live predecessor.
+    const countPages=syncLists&&!compact;
+    batch.push(statement(seal(countPages),validUntil,actors.length,...(countPages?[pageCount]:[]),validUntil,gen));
     const results = await db.batch(batch);
     requireValue(results.length === batch.length && results.every(r => r.success) &&
       results.at(-1).meta.changes === 1,'ACTIVATION');
-    return {gen, plans:catalog.length, actors:actors.length, validUntil};
+    return {gen, plans:expectedPlans, actors:actors.length, validUntil};
   } catch (error) {
     await statement("UPDATE bt_generations SET state='blocked' WHERE gen=? AND state='staging'",gen).run();
     throw error;

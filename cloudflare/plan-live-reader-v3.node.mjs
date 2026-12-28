@@ -15,12 +15,12 @@ const {signedReaderHeaders}=await import('data:text/javascript;base64,'+
 const origin='https://reader.fixture.workers.dev';
 const key=()=>randomBytes(32).toString('hex');
 const paths=['read','media','sync','reserve-report','photo'];
-async function setup(t){
+async function setup(t,compact=false){
   for(const name of ['PLAN_LIVE_READS_V3_MODE','BUILDTRACK_PLAN_LIVE_READER_ORIGIN']){
     const value=process.env[name];
     t.after(()=>{if(value===undefined)delete process.env[name];else process.env[name]=value;});
   }
-  const x=await photoFixture(t);
+  const x=await photoFixture(t,url,undefined,compact);
   const {opts,flags}=x;
   const {issuer,baseline,admissions}=opts.pilot;
   const calls=[],mode={};
@@ -67,8 +67,8 @@ async function setup(t){
   return {...x,env,mode,calls,flags,signed,send,run};
 }
 
-test('every API signer and live path checks Auth, primary, current grant and fence for each call',async t=>{
-  const x=await setup(t);
+for(const compact of [false,true])test('all live signers recheck Auth, grants and fence on '+(compact?'compact':'full')+' storage',async t=>{
+  const x=await setup(t,compact);
   for(const name of paths){
     const req=x.signed(name);
     assert.equal(req.headers.get('authorization'),'Bearer '+token);

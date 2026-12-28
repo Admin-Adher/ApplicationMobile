@@ -181,3 +181,45 @@ both modules within a single build, using a disposable baseline and key.
 Include batch in the operator pin after the expected version digest. No
 credential or proof survives the process. This tests live storage reads,
 not HTTP routing from the Worker, concurrent writer exclusion or PDF display.
+
+## Optional compact publications on an isolated database
+
+Use only with directory approvals and the live readers. The command Worker
+requires `PLAN_PROJECTION_MODE=compact` for this layout. Omit the variable
+for the original layout. Unknown values and session-based rosters are denied.
+No client can select the storage layout.
+
+1. Provision an empty isolated validation database. Load and reconcile the
+   single immutable baseline with all current grants, both journals, the
+   sealed photo inventory and the real source protections. Keep writers,
+   readers and reminders disconnected.
+2. While the baseline is blocked and before publishing the first derived
+   view, apply `plan-compact-v3.sql` once as a single D1 batch, with one
+   statement per entry including each entire trigger. A failed batch must
+   roll back in full. Do not run individual trigger removals, reapply old
+   schemas to this database or upgrade a live database in place.
+3. Install notification schemas only after the compact views. Publish
+   using the trusted directory, private asset verifier and real interlock.
+   Compare all accounts, per-user reviews, both mobile lists and their
+   permissions before connecting any client. Include revocation, expired
+   proofs, malformed rows, stale media and delayed requests in the tests.
+4. Renewal still issues a new generation and grants. It checks every
+   approval and all assets, while the writer holds the exact live
+   predecessor. Only the original immutable payload can be referenced.
+   No in-place TTL or grant extension is possible. Issuing a new command
+   invalidates the old projection before changing either journal.
+5. The compact clock checks the last 80 seconds of a maximum five-minute
+   generation. A fresh minute trigger normally reaches it at minute four.
+   A short approval or shortened interlock can reduce that interval.
+   Loss of validity stops publication. The optional cleanup removes only
+   expired, blocked, unreferenced derived views, at most two at a time.
+   Keep the source, the latest referenced payload and all journals.
+6. Measure read, write, storage, CPU, signing and queue budgets separately.
+   Include staging, background work, all clients and deletion costs. Every
+   full asset check still reads three KV keys per KV-backed plan. Passing a
+   D1 simulation alone cannot establish that the account stays in quota.
+
+For rollback, stop new traffic and drain both producers. Reconcile all
+committed receipts and unpublished operations. Restore the verified source
+from the journals using the existing recovery procedure before releasing
+the exclusion. Do not point an older writer at this schema.

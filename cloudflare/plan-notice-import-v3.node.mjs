@@ -4,6 +4,12 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {actor,org,site,fixture,create,req,token,status} from './plan-d1-fixture.mjs';
+import {createD1Source} from './plan-d1-source-v3.mjs';
+import {createAccountDirectory} from './plan-d1-accounts-v3.mjs';
+import {createPlanCoordinator} from './plan-coordinator-v3.mjs';
+import {createPlanPublisher} from './plan-publisher-v3.mjs';
+import {reconcileExpoReceipts} from './plan-notice-receipts-v3.mjs';
+import {createNoticeAuthority,noticeEndpoints} from './plan-notice-authority-v3.mjs';
 import {createNoticeImporter} from './plan-notice-import-v3.mjs';
 import {createPlanNotifier,createPrivateNotifier,suppressNoticeDestination} from './plan-reminders-v3.mjs';
 import {createD1NoticeRelay,noticeRelayCounts} from './plan-notice-relay-v3.mjs';
@@ -85,7 +91,7 @@ function source(t) {
   return {sql,pool,releases,add,member,live};
 }
 
-async function setup(t,assigned=label.toUpperCase()) {
+async function setup(t,assigned=label.toUpperCase(),compact=false) {
   const x=await fixture(t,async({inventory,opts})=>{
     inventory.sheets.companies.push({id:company,name:label,organization_id:org});
     inventory.sheets.site.company_ids=[company];
@@ -94,7 +100,7 @@ async function setup(t,assigned=label.toUpperCase()) {
     const conn=await opts.pool.connect();
     (await conn.query('select * from public.organization_memberships')).rows[0].company_id=company;
     conn.release();
-  });
+  },{compact});
   const sql=x.sql,src=source(t);
   sql.exec(readFileSync(new URL('./plan-reminders-v3.sql',import.meta.url),'utf8'));
   const operation=randomUUID();
@@ -271,8 +277,8 @@ test('a concurrent revocation wins against a pending provider lookup and blocked
   assert.equal(inspect('push').target,null);
 });
 
-async function background(t,{role='sous_traitant',assigned=label,useReader=false,shared=false}={}) {
-  const base=await setup(t,assigned);
+async function background(t,{role='sous_traitant',assigned=label,useReader=false,shared=false,compact=false}={}) {
+  const base=await setup(t,assigned,compact);
   const {src,options,expected}=base;
   const recipient=useReader?actor:randomUUID();
   if(!useReader){src.member(recipient);expected.members++;expected.preferences++;}
@@ -463,8 +469,8 @@ test('a private recipient revoked at the provider boundary never reaches the tra
 
 // No HTTP server or real delivery. Exercise the private scheduled and queue
 // handlers with local D1, the isolated account double, and a service binding.
-async function jobFixture(t,{mode='active',reply}={}) {
-  const x=await background(t);
+async function jobFixture(t,{mode='active',reply,compact=false}={}) {
+  const x=await background(t,{compact});
   const jobs=[],calls=[];
   const pilot={...x.opts.pilot,privateNotices:mode,noticeJobs:mode,noticeRelay:'d1',noticeQueueName:'synthetic'};
   const options={...x.opts,pilot,
@@ -1238,8 +1244,8 @@ test('status transitions and seven-day administrator escalations never become su
 // Use the real private jobs, relay and gateway. Only the independent
 // provider lock, destination vault and vendor network are synthetic.
 async function gatewayFixture(t,{mode='active',summary=false,transport='expo',alter,
-    reply,save,deliver,deviceCount=1,preflight}={}){
-  const x=await jobFixture(t,{mode});
+    reply,save,deliver,deviceCount=1,preflight,compact=false}={}){
+  const x=await jobFixture(t,{mode,compact});
   const {options,sql,opts,jobs,consume}=x;
   sql.exec(readFileSync(new URL('./plan-notice-relay-v3.sql',import.meta.url),'utf8'));
   sql.exec(readFileSync(new URL('./plan-notice-provider-v3.sql',import.meta.url),'utf8'));
@@ -1701,4 +1707,316 @@ test('private daily jobs honor both conservative day holds from legacy claims',a
     assert.deepEqual(await worker.queue({queue:'synthetic',messages:[{body}]}),{skipped:1});
   assert.equal(submitted.length,0);
   assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_claims').get().n,0);
+});
+
+// Authority integration. Only the independent custody service and provider
+// responses are synthetic. Run the ledger constraints on a separate SQLite DB.
+
+async function authorityFixture(t,{mode='active',email=false,beforeCheckout,reply,compact=false,deviceCount=1}={}){
+  const x=await gatewayFixture(t,{mode,reply,compact,deviceCount});
+  const {recipient,src,pilot,config}=x;
+  const polls=[];
+  t.mock.method(globalThis,'fetch',(url,init)=>{
+    if(url==='https://exp.host/--/api/v2/push/send')return x.network(url,init);
+    assert.equal(url,'https://exp.host/--/api/v2/push/getReceipts');
+    polls.push(init);
+    return state.poll(init);
+  });
+  const ledger=new DatabaseSync(':memory:');
+  t.after(()=>ledger.close());
+  ledger.exec(readFileSync(new URL('./plan-notice-authority-v3.postgres.sql',import.meta.url),'utf8')
+    .replaceAll('private.','').replace(/revoke all[\s\S]*?;/,''));
+  const state={locked:true,holds:[],slots:[],denials:{},leases:[],deliveries:[]};
+  const devices=Array.from({length:deviceCount},(_,i)=>({
+    kind:'expo',ref:randomUUID(),version:'v1',address:'ExpoPushToken[synthetic_'+i+']',
+  }));
+  const mail=[{kind:'email',ref:recipient,version:'v1',address:'test@example.invalid'}];
+  const endpointKey=opaque('test-vault');
+  const vault={async connect(){return {release(){},async query(q,args=[]){
+    if(q==='SET LOCAL row_security=off')return {};
+    if(['BEGIN','COMMIT','ROLLBACK'].includes(q)){ledger.exec(q);return {command:q};}
+    if(q.startsWith('SELECT private.plan_v3_d1_locked'))return {rows:[{locked:state.locked}]};
+    if(q.includes('private.plan_v3_legacy_day_holds'))return {rows:state.holds};
+    if(q.includes('public.push_tokens'))return {rows:args[2]==='push'?devices:mail};
+    if(q.includes('ANY($1::text[])')){
+      q=q.replace('ANY($1::text[])','(SELECT value FROM json_each($1))').replace('t.endpoint=(', 't.endpoint IN (');
+      args=[JSON.stringify(args[0])];
+    }
+    if(q.startsWith('SELECT t.position'))q=q.replace(' AND NOT pg_catalog.pg_is_in_recovery()','');
+    if(q.startsWith('INSERT INTO private.plan_notice_receipts'))q=q.split('SELECT ticket')[0]+
+      "SELECT json_extract(value,'$.ticket'),json_extract(value,'$.outcome') FROM json_each($1) WHERE true ON CONFLICT(ticket) DO NOTHING";
+    else if(q.includes('jsonb_to_recordset'))q=q.split('SELECT $1')[0]+
+      "SELECT $1,json_extract(value,'$.position'),json_extract(value,'$.endpoint'),json_extract(value,'$.ticket'),json_extract(value,'$.invalid') FROM json_each($2)";
+    const stmt=ledger.prepare(q.replaceAll('private.','').replace(/\$\d+/g,'?'));
+    if(q.startsWith('INSERT'))return {rowCount:stmt.run(...args).changes};
+    const rows=stmt.all(...args);
+    for(const row of rows)for(const k of ['lease','proof','versions'])if(row[k])row[k]=JSON.parse(row[k]);
+    return {rows};
+  }};}};
+  const request={org,site,baseline:pilot.baseline,nonce:'d'.repeat(32),day:new Date().toISOString().slice(0,10)};
+  const interlock={async acquire(input){
+    const history={...request,complete:true,drained:true,slots:state.slots,expected:state.slots.length};
+    delete history.nonce;
+    return {request:input,history,legacyFenced:true,deliveryExclusive:true,policyCutover:true,
+      historyClear:true,suppressed:false,ownershipVerified:true,leaseHeld:true,expires:Date.now()+45000,
+      optoutsVerified:true,importExclusive:true,...x.expected,...state.denials};
+  }};
+  const delivery={async submit(job){
+    state.deliveries.push(job);
+    return {claim:job.lease.claim,accepted:1,declined:0};
+  }};
+  const settings={...config,vault,interlock,endpointKey,...(email?{delivery}:{})};
+  const authority=createNoticeAuthority(settings);
+  const noticeAuthority={...authority,async checkout(lease){
+    state.leases.push(lease);
+    if(beforeCheckout)await beforeCheckout({src,state,devices,x});
+    return authority.checkout(lease);
+  }};
+  const {verifyNoticeImport,resolveTarget,verifyNoticeFence}=authority;
+  await x.refresh(2,{verifyNoticeImport,resolveTarget});
+  const worker=createNoticeWorker({...config,noticeAuthority,verifyNoticeFence});
+  const run=(i=1)=>x.consume(x.jobs[i],worker);
+  const reconcile=(claim=state.leases[0].claim,patch={})=>reconcileExpoReceipts({
+    org,site,baseline:pilot.baseline,expo:'bearer',expoAccessToken:config.expoAccessToken,vault,...patch},claim);
+  return {...x,state,devices,ledger,settings,authority,request,worker,run,polls,reconcile};
+}
+
+test('live authority binds a single Expo checkout, persists tickets and refuses replay',async t=>{
+  const x=await authorityFixture(t);
+  const {authority,ledger,state,settings}=x;
+  assert.throws(()=>createNoticeAuthority({...settings,interlock:null}),/NOTICE_AUTHORITY/);
+  assert.deepEqual(await x.run(),{accepted:1});
+  assert.deepEqual(await x.run(),{duplicate:1});
+  assert.equal(x.sent.length,1);
+  assert.equal(ledger.prepare('SELECT ticket FROM plan_notice_tickets').get().ticket,'ticket-0');
+  const proof=ledger.prepare('SELECT proof FROM plan_notice_grants').get().proof;
+  assert.ok(!proof.includes('ExpoPushToken'));
+  const lease=state.leases[0];
+  await assert.rejects(authority.checkout(lease),/NOTICE_AUTHORITY/);
+  await assert.rejects(authority.storeExpoTickets(lease,[{outcome:'accepted',ticket:'repeat'}]),/NOTICE_AUTHORITY/);
+  await assert.rejects(authority.storeExpoTickets({...lease,nonce:'0'.repeat(32)},[]),/NOTICE_AUTHORITY/);
+  const {attempt}=JSON.parse(proof);
+  for(const delta of [{daysLate:1},{streak:3},{nonce:'z'},{role:'admin'}]){
+    await assert.rejects(authority.authorize({...attempt,...delta},null,'active'),/NOTICE_AUTHORITY/);
+  }
+  state.poll=()=>Response.json({data:{'ticket-0':{status:'error',details:{error:'DeviceNotRegistered'}}}});
+  assert.deepEqual(await x.reconcile(),{ok:0,failed:0,invalid:1,pending:0});
+  assert.deepEqual(await x.reconcile(),{ok:0,failed:0,invalid:1,pending:0});
+  assert.equal(x.polls.length,1);
+  await assert.rejects(authority.authorize(JSON.parse(proof).attempt,null,'active'),/NOTICE_AUTHORITY/);
+});
+
+test('live authority requires complete historical holds, a primary fence and a live lock even in preview',async t=>{
+  const x=await authorityFixture(t,{mode:'preview'});
+  const {authority,state,request}=x;
+  assert.deepEqual(await x.run(),{eligible:1});
+  assert.equal((await authority.history(request)).history.expected,0);
+  state.locked=false;
+  await assert.rejects(authority.history(request),/NOTICE_AUTHORITY/);
+  state.locked=true;
+  for(const denial of [{deliveryExclusive:false},{legacyFenced:false},{expires:1},{request:{}}]){
+    state.denials=denial;
+    await assert.rejects(authority.history(request),/NOTICE_AUTHORITY/);
+  }
+  state.denials={};
+  state.holds=[{reserve:create.reserve,channel:'push',slot:'day/'+request.day}];
+  await assert.rejects(authority.history(request),/NOTICE_AUTHORITY/);
+  state.slots=[{...state.holds[0],actor:null,target:null,outcome:'uncertain'}];
+  assert.deepEqual(await x.run(),{skipped:1});
+  assert.equal(x.sent.length,0);
+});
+
+for(const [cause,beforeCheckout] of Object.entries({
+  account:({src})=>{src.live.enabled=false;},
+  preference:({src})=>src.sql.exec('UPDATE notification_preferences SET push_enabled=0'),
+  endpoint:({devices})=>{devices[0].version='v2';},
+  optout:({state})=>{state.denials.suppressed=true;},
+  ownership:({state})=>{state.denials.ownershipVerified=false;},
+  fence:({state})=>{state.locked=false;},
+  policy:({x})=>createNoticeImporter(x.options).revoke(x.recipient,'push',3),
+}))test('live authority stops before transport on checkout change: '+cause,async t=>{
+  const x=await authorityFixture(t,{beforeCheckout});
+  assert.deepEqual(await x.run(),{uncertain:1});
+  assert.equal(x.sent.length,0);
+  assert.equal(x.ledger.prepare('SELECT count(*) n FROM plan_notice_checkouts').get().n,0);
+});
+
+test('live authority suppresses missing private delivery and refuses duplicate submission',async t=>{
+  const x=await authorityFixture(t,{email:true});
+  assert.deepEqual(await x.run(0),{accepted:1});
+  assert.equal(x.sent.length,0);
+  const [{lease,template}]=x.state.deliveries;
+  assert.equal(template,'overdue');
+  await assert.rejects(x.authority.deliverPrivate(lease,template),/NOTICE_AUTHORITY/);
+  assert.equal(x.state.deliveries.length,1);
+  const updated=createNoticeAuthority({...x.settings,delivery:undefined});
+  const {proof}=x.state.deliveries[0];
+  await assert.rejects(updated.authorize(proof.attempt,null,'active'),/NOTICE_AUTHORITY/);
+});
+
+test('endpoint keys are stable across version changes and reject duplicate Expo aliases',()=>{
+  const key=opaque('test-vault'),a={org,actor,channel:'push'};
+  const r={kind:'expo',ref:'endpoint',version:'1',address:'ExpoPushToken[synthetic]'};
+  const before=noticeEndpoints(key,a,[r]);
+  const after=noticeEndpoints(key,a,[{...r,version:'2'}]);
+  assert.equal(before.target,after.target);
+  assert.notEqual(before.endpointSet,after.endpointSet);
+  assert.throws(()=>noticeEndpoints(key,a,[r,{...r,address:'ExponentPushToken[synthetic]'}]),/NOTICE_AUTHORITY/);
+});
+
+test('authority revokes only the failed Expo endpoint version and never resends its consumed claim',async t=>{
+  const x=await authorityFixture(t,{reply:()=>Response.json({data:[{status:'error',details:{error:'DeviceNotRegistered'}}]})});
+  assert.deepEqual(await x.run(),{declined:1});
+  const proof=JSON.parse(x.ledger.prepare('SELECT proof FROM plan_notice_grants').get().proof);
+  await assert.rejects(x.authority.authorize(proof.attempt,null,'active'),/NOTICE_AUTHORITY/);
+  x.devices[0].version='v2';
+  const next=await x.authority.authorize(proof.attempt,null,'active');
+  assert.notEqual(next.endpointSet,proof.endpointSet);
+  assert.deepEqual(await x.run(),{duplicate:1});
+  assert.equal(x.sent.length,1);
+});
+
+test('authority stops an unverified import before any policy is written',async t=>{
+  const x=await authorityFixture(t);
+  const {verifyNoticeImport,resolveTarget}=x.authority;
+  for(const refusal of [{optoutsVerified:false},{importExclusive:false},{preferences:0},{policyCutover:false}]){
+    x.state.denials=refusal;
+    await rejected(x.refresh(3,{verifyNoticeImport,resolveTarget}));
+    assert.equal(x.inspect('push').policyRevision,2);
+  }
+});
+
+test('compact authority revalidates the live generation after renewal and a status change',async t=>{
+  let serial=0;
+  const x=await authorityFixture(t,{compact:true,reply:()=>Response.json({data:[{status:'ok',id:'ticket-'+(++serial)}]})});
+  const active=()=>x.sql.prepare("SELECT gen,payload FROM bt_compact_links JOIN bt_generations USING(gen) WHERE state='active'").get();
+  const first=active();
+  const {opts}=x.x,{db,pilot}=opts;
+  const loader=createD1Source({...opts,directory:createAccountDirectory(opts),renewFrom:first.gen});
+  await loader.preflight({org,site,baseline:pilot.baseline,operation:'authorize',nonce:randomUUID().replaceAll('-','')});
+  const coordinator=createPlanCoordinator({db,source:loader});
+  const grant={gen:first.gen,actors:pilot.admissions.map(a=>a.actor)};
+  const writer={verifyFence:coordinator.verifyFence,
+    withExclusive:(scope,fn)=>coordinator.withExclusive(scope,fn,grant)};
+  await createPlanPublisher({db,loader,writer}).publishSite(org,site);
+  const renewal=active();
+  assert.notEqual(renewal.gen,first.gen);
+  assert.equal(renewal.payload,first.payload);
+  assert.deepEqual(await x.run(),{accepted:1});
+  assert.deepEqual(await x.run(),{duplicate:1});
+  const operation=randomUUID();
+  assert.equal((await x.x.cmd.changeReserveStatus(req,{...status,operation})).refresh,'published');
+  const next=active();
+  assert.notEqual(next.gen,renewal.gen);
+  assert.notEqual(next.payload,renewal.payload);
+  assert.deepEqual(await x.run(),{});
+  await x.worker.scheduled({cron:'* * * * *',scheduledTime:Date.now()});
+  const i=x.jobs.findIndex(j=>j.operation===operation&&j.route===x.jobs[1].route);
+  assert.ok(i>=0);
+  assert.deepEqual(await x.run(i),{accepted:1});
+  assert.deepEqual(await x.run(i),{duplicate:1});
+  assert.deepEqual(x.sql.prepare("SELECT kind,gen FROM bt_notice_claims ORDER BY revision").all().map(row=>({...row})),
+    [{kind:'overdue',gen:renewal.gen},{kind:'status',gen:next.gen}]);
+  assert.equal(x.sent.length,2);
+  assert.equal(x.ledger.prepare('SELECT count(*) n FROM plan_notice_tickets').get().n,2);
+  x.state.poll=({body})=>Response.json({data:{[JSON.parse(body).ids[0]]:{status:'ok'}}});
+  for(const lease of x.state.leases)assert.deepEqual(await x.reconcile(lease.claim),{ok:1,failed:0,invalid:0,pending:0});
+  assert.deepEqual(x.polls.map(r=>JSON.parse(r.body)),[{ids:['ticket-1']},{ids:['ticket-2']}]);
+  assert.deepEqual(await x.run(i),{duplicate:1});
+  assert.equal(x.sent.length,2);
+  assert.deepEqual(x.sql.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('private receipt lookup checks scope, keeps missing tickets pending and cannot resubmit',async t=>{
+  const x=await authorityFixture(t,{compact:true});
+  assert.deepEqual(await x.run(),{accepted:1});
+  for(const change of [{org:randomUUID()},{site:'another'},{baseline:randomUUID()},{expoAccessToken:undefined}]){
+    await assert.rejects(x.reconcile(undefined,change),/^Error: NOTICE_RECEIPTS$/);
+  }
+  await assert.rejects(x.reconcile(randomUUID()),/NOTICE_RECEIPTS/);
+  assert.equal(x.polls.length,0);
+  x.state.poll=()=>Response.json({data:{}});
+  assert.deepEqual(await x.reconcile(),{ok:0,failed:0,invalid:0,pending:1});
+  const [init]=x.polls;
+  assert.equal(init.redirect,'manual');
+  assert.equal(init.headers.authorization,'Bearer synthetic');
+  assert.deepEqual(JSON.parse(init.body),{ids:['ticket-0']});
+  x.state.poll=()=>Response.json({data:{'ticket-0':{status:'error',details:{error:'InvalidCredentials'}}}});
+  assert.deepEqual(await x.reconcile(),{ok:0,failed:1,invalid:0,pending:0});
+  assert.deepEqual(await x.reconcile(),{ok:0,failed:1,invalid:0,pending:0});
+  assert.equal(x.polls.length,2);
+  assert.deepEqual(await x.run(),{duplicate:1});
+  assert.equal(x.sent.length,1);
+});
+
+test('unexpected Expo receipts and ambiguous replies cannot create confirmation or revoke the device',async t=>{
+  const x=await authorityFixture(t);
+  assert.deepEqual(await x.run(),{accepted:1});
+  for(const response of [
+    ()=>Promise.reject(Error('synthetic secret')),
+    ()=>Response.json({data:{}},{status:503}),
+    ()=>Response.json({data:{'ticket-0':{status:'ok'}},errors:[{}]}),
+    ()=>Response.json({data:{other:{status:'ok'}}}),
+    ()=>Response.json({data:{'ticket-0':{status:'ok',details:{error:'DeviceNotRegistered'}}}}),
+    ()=>Response.json({data:{'ticket-0':{status:'error'}}}),
+    ()=>new Response('{"data":{"ticket-0":{"status":"error","status":"ok"}}}',{headers:{'content-type':'application/json'}}),
+    ()=>Response.json({data:{'ticket-0':{status:'error',message:'x'.repeat(65536)}}}),
+  ]){
+    x.state.poll=response;
+    await assert.rejects(x.reconcile(),e=>e.message==='NOTICE_RECEIPTS'&&!e.cause);
+  }
+  assert.equal(x.ledger.prepare('SELECT count(*) n FROM plan_notice_receipts').get().n,0);
+  assert.deepEqual(await x.run(),{duplicate:1});
+  assert.equal(x.sent.length,1);
+});
+
+test('receipt polling uses only missing tickets and a conflicting terminal result is immutable',async t=>{
+  const x=await authorityFixture(t,{compact:true,deviceCount:2});
+  assert.deepEqual(await x.run(),{accepted:1});
+  x.state.poll=()=>Response.json({data:{'ticket-1':{status:'ok'}}});
+  assert.deepEqual(await x.reconcile(),{ok:1,failed:0,invalid:0,pending:1});
+  x.state.poll=()=>{
+    x.ledger.exec("INSERT INTO plan_notice_receipts VALUES('ticket-0','DeviceNotRegistered')");
+    return Response.json({data:{'ticket-0':{status:'ok'}}});
+  };
+  await assert.rejects(x.reconcile(),/NOTICE_RECEIPTS/);
+  assert.deepEqual(await x.reconcile(),{ok:1,failed:0,invalid:1,pending:0});
+  assert.deepEqual(x.polls.map(r=>JSON.parse(r.body)),[{ids:['ticket-0','ticket-1']},{ids:['ticket-0']}]);
+  assert.equal(x.sent.length,1);
+});
+
+import {noticeRpc} from './plan-notice-authority-runtime-v3.mjs';
+
+test('private RPC isolates both primary logins and never grants operator or transport access to preview',async t=>{
+  const x=await authorityFixture(t,{mode:'preview'});
+  const {org,site,baseline,noticeRecipients,noticeQueueName}=x.pilot;
+  const raw={org,site,baseline,noticeRecipients,noticeQueueName,mode:'preview',expo:'standard',overdue:'individual'};
+  const env={PLAN_NOTICE_PILOT:JSON.stringify(raw),PLAN_NOTICES_V3_MODE:'preview',
+    PLAN_NOTICE_COMPANY_KEY:opaque('company'),PLAN_NOTICE_ENDPOINT_KEY:x.settings.endpointKey,
+    PLAN_NOTICE_ACCOUNTS:{connectionString:'postgresql://accounts.invalid/primary'},
+    PLAN_NOTICE_VAULT:{connectionString:'postgresql://ledger.invalid/primary'},
+    PLAN_DB:x.settings.db,PLAN_NOTICE_INTERLOCK:x.settings.interlock};
+  let opened=0,closed=0;
+  class Pool {
+    constructor({connectionString}){
+      this.real=connectionString===env.PLAN_NOTICE_ACCOUNTS.connectionString?x.settings.pool:x.settings.vault;
+      opened++;
+    }
+    connect(){return this.real.connect();}
+    async end(){closed++;}
+  }
+  assert.equal((await noticeRpc(Pool,env,'history',[x.request])).history.expected,0);
+  assert.equal(opened,2);
+  assert.equal(closed,2);
+  for(const name of ['checkout','verifyNoticeImport','resolveTarget','deliverPrivate','storeExpoTickets','__proto__','fetch'])
+    await assert.rejects(noticeRpc(Pool,env,name,[x.request]),/NOTICE_AUTHORITY/);
+  for(const settings of [{PLAN_NOTICE_QUEUE_KEY:opaque('queue')},{PLAN_NOTICE_EXPO_TOKEN:'test'},
+    {PLAN_NOTICE_INTERLOCK:null},{PLAN_NOTICE_ENDPOINT_KEY:env.PLAN_NOTICE_COMPANY_KEY},
+    {PLAN_NOTICE_VAULT:env.PLAN_NOTICE_ACCOUNTS}])
+    await assert.rejects(noticeRpc(Pool,{...env,...settings},'history',[x.request]),/NOTICE_AUTHORITY/);
+  assert.equal(opened,2);
+  x.state.locked=false;
+  await assert.rejects(noticeRpc(Pool,env,'history',[x.request]),/NOTICE_AUTHORITY/);
+  assert.equal(opened,4);
+  assert.equal(closed,opened);
 });

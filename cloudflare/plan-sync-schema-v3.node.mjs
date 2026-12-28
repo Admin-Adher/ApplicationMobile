@@ -19,10 +19,10 @@ function setup(t,{coordinated=false,observe}={}) {
   if(coordinated) db.exec(sql('coordinator'));
   let schema=sql('sync');
   if(observe) {
-    // Count actual property visits in the duplicate-scope check without
+    // Count actual row visits in the duplicate-scope check without
     // changing the keys, page bytes or any of the comparisons.
     db.function('observed_key',key=>{observe();return key;});
-    schema=schema.replace('WHERE k.key IN','WHERE observed_key(k.key) IN');
+    schema=schema.replace('CASE WHEN x.type IS NOT','CASE WHEN observed_key(x.type) IS NOT');
   }
   db.exec(schema);
   db.exec(schema);
@@ -237,14 +237,14 @@ test('an incomplete batch cannot retire a good generation, and a mutation blocks
   release('c');
 });
 
-test('an exact staging copy does not enumerate properties again and still requires complete grants',t=>{
+test('an exact staging copy does not validate identical rows again and still requires complete grants',t=>{
   let visited=0;
   const x=setup(t,{observe:()=>visited++});
   x.stage('g',[actor,second]);
   const extra=Object.fromEntries(Array.from({length:37},(_,i)=>['field'+i,'value']));
   const rows=Array.from({length:32},(_,i)=>row('id'+i,extra));
   x.page({rows});
-  assert.equal(visited,32*40);
+  assert.equal(visited,32);
   visited=0;
   const copy=user=>x.run(`INSERT INTO bt_sync_pages(gen,actor,kind,page,rows_json,page_count,row_count)
     SELECT ?,?,kind,page,rows_json,?,? FROM bt_sync_pages WHERE gen=? AND actor=? AND kind=? AND page=?`,
@@ -277,7 +277,7 @@ test('different bytes or page coordinates always run the full validator',t=>{
     x.db.exec('SAVEPOINT candidate');
     visited=0;
     x.page({...original,user:second,...delta});
-    assert.ok(visited>=3,JSON.stringify(delta));
+    assert.ok(visited>=1,JSON.stringify(delta));
     x.db.exec('ROLLBACK TO candidate; RELEASE candidate');
   }
   const duplicate=JSON.stringify(original.rows).replace('}',',"chantier_id":"elsewhere"}');
@@ -301,4 +301,18 @@ test('the first witness cannot authorize another scope or bypass duplicate-ID se
     denied(()=>x.page({gen,user:second,rows}));
   }
   assert.equal(x.state(),'staging');
+});
+
+test('scope keys cannot be repeated with a null, an escaped spelling or an identical value',t=>{
+  const x=setup(t);x.stage();
+  const base=JSON.stringify([row()]);
+  for(const key of ['id','organization_id','chantier_id']) {
+    const escaped='\\u'+key.charCodeAt(0).toString(16).padStart(4,'0')+key.slice(1);
+    for(const k of [key,escaped])for(const value of [null,row()[2][key],'foreign']){
+      denied(()=>x.page({json:base.replace('}',',"'+k+'":'+JSON.stringify(value)+'}')}));
+    }
+  }
+  assert.equal(x.count(),0);
+  x.page({rows:[row('p',{nested:{id:'b',organization_id:'c',chantier_id:'d'}})]});
+  assert.equal(x.count(),1);
 });

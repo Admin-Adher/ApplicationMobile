@@ -112,9 +112,11 @@ function settings(env) {
   check(typeof db?.withSession==='function'&&typeof db.prepare==='function'&&typeof db.batch==='function');
   const publication=env.PLAN_PUBLICATION_MODE;
   check(publication===undefined||publication==='directory');
+  const compact=env.PLAN_PROJECTION_MODE==='compact';
+  check(env.PLAN_PROJECTION_MODE===undefined||compact&&publication==='directory');
   check(publication==='directory'?env.PLAN_ROSTER===undefined:env.PLAN_PUBLICATION_ACCOUNTS===undefined);
   return {db,commandSecret,pilot:{...cfg,enabled:true,syncLists:true,dataStore:'d1',requirePhotoRegistry:true,
-    ...(publication?{publication}:{})}};
+    ...(publication?{publication}:{}),...(compact?{compact}:{})}};
 }
 
 // Auth confirms the JWT. The existing account directory independently checks
@@ -190,7 +192,7 @@ function dependencies(env,request,options,preparedPart,send,AwsClient){
 // Retain the immutable baseline, all unfinished attempts and every journal,
 // writer nonce, notification receipt and photo record. Run in small batches
 // to avoid locking an active site for the duration of a backlog.
-export async function collectExpiredViews(db,{org,site,baseline}){
+export async function collectExpiredViews(db,{org,site,baseline,compact}){
   check(uuid(org)&&id(site)&&uuid(baseline));
   const result=await db.prepare(`DELETE FROM bt_generations WHERE gen IN (
     SELECT g.gen FROM bt_generations g
@@ -203,6 +205,7 @@ export async function collectExpiredViews(db,{org,site,baseline}){
         AND a.state='active' AND a.valid_until>unixepoch('subsec')*1000)
       AND NOT EXISTS(SELECT 1 FROM bt_plan_writers x WHERE x.org=g.org AND x.site=g.site AND x.status!='released')
       AND NOT EXISTS(SELECT 1 FROM bt_photo_sets s WHERE s.baseline=g.gen)
+    ${compact===true?'AND NOT EXISTS(SELECT 1 FROM bt_compact_links l WHERE l.payload=g.gen AND l.gen<>g.gen)':''}
     ORDER BY g.valid_until,g.gen LIMIT 2)`).bind(org,site,baseline).run();
   check(result?.success);
 }
@@ -254,13 +257,18 @@ export function createPlanCommandWorker({Pool,preparedPart,send=globalThis.fetch
                AND NOT EXISTS(SELECT 1 FROM bt_plan_writers x WHERE x.org=g.org AND x.site=g.site AND x.status!='released')`
           ).bind(baseline,org,site).first();
           check(expiry(row?.expires));
-          if(row.expires>Date.now()+120000){
+          // A tuned minute tick usually renews a five-minute compact
+          // generation at minute four. Reserve at least a minute for
+          // asset checks without increasing TTL or reviving an expiry.
+          const windowMs=opts.pilot.compact?80000:120000;
+          if(row.expires>Date.now()+windowMs){
             if(env.PLAN_PRUNE_MODE==='active')await collectExpiredViews(opts.db,opts.pilot);
             return;
           }
           check(row.hard_end>row.expires);
           const claim={org,site,baseline,operation:'authorize',nonce:randomBytes(16).toString('hex')};
-          const db=opts.db,loader=createD1Source({...opts,directory:createAccountDirectory(opts)});
+          const db=opts.db,loader=createD1Source({...opts,directory:createAccountDirectory(opts),
+            ...(opts.pilot.compact?{renewFrom:row.gen}:{})});
           await loader.preflight(claim);
           const coordinator=createPlanCoordinator({db,source:loader});
           const grant={gen:row.gen,actors:opts.pilot.admissions.map(a=>a.actor)};

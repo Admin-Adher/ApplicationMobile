@@ -15,8 +15,8 @@ export function registry(){
     expected:{photos:1,assets:1,links:4},
   };
 }
-export function photoFixture(t,ref=url,setup) {
-  return fixture(t,undefined,{photoRef:ref,afterImport:async({opts,inventory,sql})=>{
+export function photoFixture(t,ref=url,setup,compact=false) {
+  return fixture(t,undefined,{compact,photoRef:ref,afterImport:async({opts,inventory,sql})=>{
     sql.exec(readFileSync(new URL('./plan-photo-v3.sql',import.meta.url),'utf8'));
     const bucket={head:async k=>k===key?head:null};
     const seed=()=>seedPlanPhotos({...opts,bucket},inventory.reserves.reserves,registry());

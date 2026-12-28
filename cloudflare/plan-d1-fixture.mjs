@@ -120,6 +120,17 @@ async function fixture(t,beforeImport,options={}) {
       inventory.reserves.reserves,{assets:[],links:[],expected:{photos:0,assets:0,links:0}});
   }
   assert.equal(await open(),null);
+  if(options.compact){
+    install('compact');
+    const original=opts.verifyExternalFence;
+    opts.verifyExternalFence=async c=>({...await original(c),liveReadersOnly:true});
+    delete opts.sessionsForSite;
+    opts.pilot.compact=true;
+    opts.pilot.publication='directory';
+    opts.publicationDirectory={resolveAll:async()=>opts.pilot.admissions.map(pin=>({
+      ...pin,org,site,role:'conducteur',actorName:'Reader',permissionsOverride:{},
+      permissions:flags.role.permissions,approvedUntil:exp*1000,expires:Date.now()+59000}))};
+  }
   const service=createPlanService(opts);
   await service.rebuild();
   return {opts,flags,open,list,sql,service,cmd:service.commands};

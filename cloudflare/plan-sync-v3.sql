@@ -20,7 +20,7 @@ ON bt_sync_pages(gen,kind,page,page_count,row_count);
 
 -- No replacement, including INSERT OR REPLACE with recursive triggers off.
 -- The grant must already exist, even if a writer defers foreign keys.
-CREATE TRIGGER IF NOT EXISTS bt_sync_stage_exact BEFORE INSERT ON bt_sync_pages
+CREATE TRIGGER IF NOT EXISTS bt_sync_stage_bounded BEFORE INSERT ON bt_sync_pages
 BEGIN
   SELECT RAISE(ABORT,'missing sync grant or sealed generation') WHERE NOT EXISTS (
     SELECT 1 FROM bt_grants a JOIN bt_generations g ON g.gen=a.gen
@@ -73,8 +73,11 @@ BEGIN
       OR json_extract(x.value,'$[2].organization_id') IS NOT g.org
       OR json_type(x.value,'$[2].chantier_id') IS NOT 'text'
       OR json_extract(x.value,'$[2].chantier_id') IS NOT g.site
-      OR (SELECT count(*) FROM json_each(x.value,'$[2]') k
-          WHERE k.key IN ('id','organization_id','chantier_id'))<>3
+      -- Removing the first occurrence must leave no second key, even
+      -- a JSON null or an escaped spelling. Do not iterate every field.
+      OR json_type(json_remove(x.value,'$[2].id'),'$[2].id') IS NOT NULL
+      OR json_type(json_remove(x.value,'$[2].organization_id'),'$[2].organization_id') IS NOT NULL
+      OR json_type(json_remove(x.value,'$[2].chantier_id'),'$[2].chantier_id') IS NOT NULL
     END
   ) END;
 END;
@@ -82,6 +85,7 @@ END;
 -- Upgrade an existing installation only AFTER installing the replacement.
 -- Keep writers drained during schema changes. Reapplying is idempotent.
 DROP TRIGGER IF EXISTS bt_sync_stage;
+DROP TRIGGER IF EXISTS bt_sync_stage_exact;
 
 CREATE TRIGGER IF NOT EXISTS bt_sync_no_update BEFORE UPDATE ON bt_sync_pages
 BEGIN SELECT RAISE(ABORT,'immutable sync page'); END;

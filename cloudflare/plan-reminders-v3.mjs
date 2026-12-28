@@ -131,6 +131,60 @@ const transitionSql=`SELECT json_extract(done.body,'$.actor') AS author,
     AND json_extract(done.body,'$.receipt.status')='ok'
     AND w.started_at BETWEEN unixepoch()-300 AND unixepoch()`;
 
+async function reminderEvidence(sql,{org,site,reserve,channel,revision},data,operation,now) {
+  let event=null,streak=0;
+  if(operation!==undefined) {
+    const t=await sql.prepare(transitionSql)
+      .bind(reserve,reserve,reserve,org,site,revision,operation,reserve).first();
+    if(!t)return null;
+    const kind=t.created===1&&t.previous===null?'created':
+      t.next_status===data.status&&t.previous&&t.previous!==data.status?'status':null;
+    if(!kind)return null;
+    event={kind,operation,author:t.author};
+  } else {
+    const result=await sql.prepare(`SELECT coalesce(max(c.streak),0) AS streak FROM bt_notice_claims c
+      JOIN bt_notice_results r ON r.id=c.id AND r.outcome='accepted'
+      WHERE c.org=? AND c.site=? AND c.reserve=? AND c.channel=? AND c.day=?
+        AND c.kind IN ('overdue','escalation')
+        AND NOT EXISTS(SELECT 1 FROM bt_notice_push_summaries s WHERE s.id=c.id)`)
+      .bind(org,site,reserve,channel,day(now-dayMs)).first();
+    check(Number.isSafeInteger(result?.streak));
+    streak=result.streak;
+  }
+  return {event,streak};
+}
+
+async function assignmentAliases(data,policy,companyKey,proof,privateMode) {
+  const names=assignmentNames(data);
+  if(!Array.isArray(names)||!names.length||!names.every(n=>typeof n==='string'&&id(n.trim())))return null;
+  const companies=[];
+  for(const name of names) {
+    let alias=await opaqueCompanyKey(companyKey,proof,'alias',name.trim());
+    if(privateMode&&Array.isArray(data.companies)&&data.companies.length) {
+      const key=await opaqueCompanyKey(companyKey,proof,'company',name.trim());
+      const exact=policy.companies.find(c=>c.id===key);
+      if(exact) {
+        if(policy.companies.some(c=>c.name===alias&&c.id!==key))return null;
+        alias=exact.name;
+      }
+    }
+    companies.push(alias);
+  }
+  return companies;
+}
+
+// Independent primary reread by the destination authority. A relay attempt
+// cannot assert its own kind, company, status transition, age or escalation.
+export async function confirmPrivateReminder(sql,a,data,policy,companyKey) {
+  const operation=a.slot.startsWith('event/')?a.slot.slice(6):undefined;
+  const evidence=await reminderEvidence(sql,a,data,operation,Date.now());
+  const companies=await assignmentAliases(data,policy,companyKey,a,true);
+  check(evidence&&companies,'NOTICE_POLICY');
+  const {kind,slot,day,streak,daysLate}=a;
+  check(same(decideReminder({...data,companies},a,policy,a.channel,Date.now(),evidence.streak,evidence.event,true),
+    {kind,slot,day,streak,daysLate}),'NOTICE_POLICY');
+}
+
 const claimSql=`INSERT INTO bt_notice_claims(id,org,site,gen,baseline,actor,reserve,revision,channel,
     target,kind,day,slot,streak,deadline,role_version,policy_revision,directory_revision,mode)
   SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
@@ -207,7 +261,7 @@ async function startHandoff(db,claim,expires) {
 // Optional, negative-only cutover history. An old sender can have accepted
 // a message even when its reserve counter was never updated. Index the
 // reconciled slots separately from the live fence, never as permissions.
-function legacyHistory(history,pilot) {
+export function legacyHistory(history,pilot) {
   const valid=x=>check(x,'NOTICE_HISTORY');
   const exact=(value,keys)=>object(value)&&Object.keys(value).length===keys.length&&
     keys.every(k=>Object.hasOwn(value,k));
@@ -328,26 +382,10 @@ function createNotifier(options,privateMode) {
       same(JSON.parse(row.control),control))),'NOT_VISIBLE');
     const data=JSON.parse(row.body);
     check(data.id===reserve);
-    let event=null,streak=0;
     const now=Date.now();
-    if(operation!==undefined) {
-      const t=await sql.prepare(transitionSql)
-        .bind(reserve,reserve,reserve,org,site,row.revision,operation,reserve).first();
-      if(!t)return null;
-      const kind=t.created===1&&t.previous===null?'created':
-        t.next_status===data.status&&t.previous&&t.previous!==data.status?'status':null;
-      if(!kind)return null;
-      event={kind,operation,author:t.author};
-    } else {
-      const result=await sql.prepare(`SELECT coalesce(max(c.streak),0) AS streak FROM bt_notice_claims c
-        JOIN bt_notice_results r ON r.id=c.id AND r.outcome='accepted'
-        WHERE c.org=? AND c.site=? AND c.reserve=? AND c.channel=? AND c.day=?
-          AND c.kind IN ('overdue','escalation')
-          AND NOT EXISTS(SELECT 1 FROM bt_notice_push_summaries s WHERE s.id=c.id)`)
-        .bind(org,site,reserve,channel,day(now-dayMs)).first();
-      check(Number.isSafeInteger(result?.streak));
-      streak=result.streak;
-    }
+    const evidence=await reminderEvidence(sql,{org,site,reserve,channel,revision:row.revision},data,operation,now);
+    if(!evidence)return null;
+    const {streak,event}=evidence;
     const proof=Object.freeze({org,site,baseline,gen:row.gen,actor,roleVersion,channel,reserve,day:day(now),operation:operation??null});
     const policy=structuredClone(await noticePolicy(proof));
     check(object(policy)&&same(policy.scope,proof)&&policy.complete===true&&policy.legacyFenced===true&&
@@ -355,21 +393,8 @@ function createNotifier(options,privateMode) {
     let until=Math.min(deadline,row.expires,policy.expires),lease;
     check(Date.now()<until&&day(Date.now())===day(now),'EXPIRED');
     if(policy.suppressed!==false||typeof policy.target!=='string'||!/^[a-f0-9]{64}$/.test(policy.target))return null;
-    const names=assignmentNames(data);
-    if(!Array.isArray(names)||!names.length||!names.every(n=>typeof n==='string'&&id(n.trim())))return null;
-    const companies=[];
-    for(const name of names) {
-      let alias=await opaqueCompanyKey(companyKey,proof,'alias',name.trim());
-      if(privateMode&&Array.isArray(data.companies)&&data.companies.length) {
-        const key=await opaqueCompanyKey(companyKey,proof,'company',name.trim());
-        const exact=policy.companies.find(c=>c.id===key);
-        if(exact) {
-          if(policy.companies.some(c=>c.name===alias&&c.id!==key))return null;
-          alias=exact.name;
-        }
-      }
-      companies.push(alias);
-    }
+    const companies=await assignmentAliases(data,policy,companyKey,proof,privateMode);
+    if(!companies)return null;
     const companyId=user.companyId===null?null:await opaqueCompanyKey(companyKey,proof,'company',user.companyId);
     const checkedAt=Date.now();
     check(checkedAt<until&&day(checkedAt)===day(now),'EXPIRED');

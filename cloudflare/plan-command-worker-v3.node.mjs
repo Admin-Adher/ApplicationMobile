@@ -20,13 +20,13 @@ const digest=x=>createHash('sha256').update(x).digest('hex');
 const secret=()=>randomBytes(32).toString('hex');
 const cron=()=>({scheduledTime:Date.now(),cron:'* * * * *'});
 
-async function setup(t,store='kv',additionalActors=[],AwsClient){
+async function setup(t,store='kv',additionalActors=[],AwsClient,compact=false){
   const history=[],objects=new Map(),mode={};
   const image=Buffer.from([255,216,255,1,255,217]);
   const pack=x=>gzipSync(JSON.stringify(x));
   const parts={image,geometry:pack({pageCount:1,width:100,height:70,features:[],partial:false}),
     detail:pack({pages:[{page:1,text:''}],lines:[]})};
-  const x=await fixture(t,({opts})=>{opts.ttlMs=45000;},{additionalActors,configurePrepared(prepared) {
+  const x=await fixture(t,({opts})=>{opts.ttlMs=45000;},{additionalActors,compact,configurePrepared(prepared) {
     const m=prepared.manifest;
     m.store=store;m.id=randomUUID();
     for(const [key,body] of Object.entries(parts)){
@@ -247,10 +247,10 @@ test('revocation racing a renewal blocks the claim before a new grant or publica
   assert.equal(x.active(),undefined);
 });
 
-async function accountOnly(t) {
+async function accountOnly(t,compact=false) {
   const others=Array.from({length:8},()=>randomUUID());
-  const x=await setup(t,'kv',others);
-  const patch={PLAN_PUBLICATION_MODE:'directory',PLAN_ROSTER:undefined,
+  const x=await setup(t,'kv',others,undefined,compact);
+  const patch={...(compact?{PLAN_PROJECTION_MODE:'compact'}:{}),PLAN_PUBLICATION_MODE:'directory',PLAN_ROSTER:undefined,
     PLAN_PUBLICATION_ACCOUNTS:{connectionString:'postgresql://publish.invalid/db'}};
   const calls=[],approvedUntil=Date.now()+210000;
   x.mode.fence=p=>({...p,liveReadersOnly:true});
@@ -490,4 +490,112 @@ test('wrong inventory or proof, non-KV layers and corrupt KV cannot reopen a cha
     assert.equal(requests.length,fail==='pin'||fail==='r2'?0:1);
     assert.equal(x.history.filter(s=>s==='kv').length,fail==='kv'?3:0);
   }
+});
+
+test('compact directory renewal creates fresh grants, shares bytes, and never shares reviews',async t=>{
+  const x=await accountOnly(t,true);
+  const old=x.active(),env={...x.env,...x.patch};
+  const count=table=>x.sql.prepare('SELECT count(*) n FROM '+table).get().n;
+  const pages=count('bt_data_pages');
+  const grants=gen=>x.sql.prepare('SELECT count(*) n FROM bt_grants WHERE gen=?').get(gen).n;
+  assert.equal(grants(old),9);
+  assert.equal(count('bt_fixed_review'),9);
+  await x.worker.scheduled(cron(),env);
+  const next=x.active();
+  assert.ok(next&&next!==old);
+  assert.equal(grants(next),9);
+  assert.equal(count('bt_data_pages'),pages);
+  assert.equal(count('bt_fixed_review'),9);
+  assert.equal(x.sql.prepare("SELECT count(*) n FROM bt_review WHERE gen=?").get(next).n,9);
+  assert.equal(x.sql.prepare("SELECT count(*) n FROM bt_sync_pages WHERE gen=?").get(next).n,18);
+  assert.equal(x.sql.prepare("SELECT payload FROM bt_compact_links WHERE gen=?").get(next).payload,old);
+  assert.equal(x.history.filter(k=>k==='head').length,1);
+  assert.equal(x.history.filter(k=>k==='kv').length,3);
+  assert.equal(x.calls.length,4);
+  assert.ok(await x.open());
+  assert.throws(()=>x.sql.prepare('DELETE FROM bt_generations WHERE gen=?').run(old),/protected/);
+  const nextApproval=Date.now()+360000;
+  x.mode.change=rows=>rows.map(r=>({...r,approvedUntil:nextApproval}));
+  const res=await x.run(x.patch);
+  assert.equal(res.status,200);
+  assert.equal((await res.json()).refresh,'published');
+  assert.equal(count('bt_data_pages'),pages+2);
+  assert.ok((await x.open()).visible.pins.some(p=>p.id===create.reserve));
+  assert.equal(x.sql.prepare("SELECT count(*) n FROM bt_journal_log WHERE kind='receipts'").get().n,1);
+  x.sql.function('unixepoch',arg=>Date.now()/1000+230);
+  for(let i=0;i<2;i++)await x.worker.scheduled(cron(),{...env,PLAN_PRUNE_MODE:'active'});
+  assert.equal(count('bt_compact_links'),1);
+  assert.equal(count('bt_data_pages'),pages);
+  assert.deepEqual(x.sql.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('compact mode refuses a session roster, stale approvals and invalid storage at renewal',async t=>{
+  for(const reason of ['sessions','approvals','asset','revoked','changed']){
+    const x=await accountOnly(t,true),current=x.active(),old=x.claims();
+    const env={...x.env,...x.patch};
+    if(reason==='sessions')delete env.PLAN_PUBLICATION_MODE;
+    if(reason==='asset')x.mode.corrupt=true;
+    if(reason==='approvals')x.mode.change=rows=>rows.slice(1);
+    if(reason==='changed')x.mode.change=(rows,n)=>n===3?[{...rows[0],actorName:'changed'},...rows.slice(1)]:rows;
+    if(reason==='revoked')x.mode.change=(rows,n)=>{
+      if(n===1)x.sql.prepare("UPDATE bt_generations SET state='blocked' WHERE gen=?").run(current);
+      return rows;
+    };
+    await assert.rejects(x.worker.scheduled(cron(),env),/PLAN_RENEWAL/);
+    if(reason==='sessions'||reason==='approvals'){
+      assert.equal(x.claims(),old);
+      assert.equal(x.active(),current);
+    }else{
+      assert.equal(x.active(),undefined);
+      assert.equal(await x.open(),null);
+    }
+    assert.equal(x.sql.prepare("SELECT count(*) n FROM bt_compact_links").get().n,1);
+  }
+});
+
+test('compact snapshots reject altered pins, grants, reused payloads and in-place extensions',async t=>{
+  const x=await accountOnly(t,true);
+  const old=x.active(),base=x.opts.pilot.baseline;
+  const {sql}=x;
+  const run=(q,...args)=>sql.prepare(q).run(...args);
+  const reject=fn=>assert.throws(fn,e=>e.code==='ERR_SQLITE_ERROR'&&(e.errcode&255)===19);
+  reject(()=>run("UPDATE bt_generations SET valid_until=valid_until+1 WHERE gen=?",old));
+  reject(()=>run("DELETE FROM bt_grants WHERE gen=?",old));
+  reject(()=>run("DELETE FROM bt_compact_links WHERE gen=?",old));
+  reject(()=>run("DELETE FROM bt_compact_complete WHERE baseline=?",base));
+  reject(()=>run("DELETE FROM bt_data_pages WHERE gen=?",old));
+  reject(()=>run("UPDATE bt_fixed_review SET review='{}' WHERE gen=?",base));
+  reject(()=>run("DELETE FROM bt_generations WHERE gen=?",base));
+  const owner=sql.prepare('SELECT owner FROM bt_compact_links WHERE gen=?').get(old).owner;
+  const stage=(count,omit=false)=>{
+    const gen=randomUUID();
+    run("INSERT INTO bt_plan_writers(nonce,org,site,operation,d1_baseline) VALUES (?,?,?,'publish',?)",secret().slice(0,32),org,site,base);
+    run(`INSERT INTO bt_generations(gen,org,site,site_name,ai,expected_plans,expected_pins)
+      SELECT ?,org,site,site_name,ai,expected_plans,? FROM bt_generations WHERE gen=?`,gen,count,old);
+    run('INSERT INTO bt_grants SELECT ?,actor,role,permissions,control,valid_until FROM bt_grants WHERE gen=? AND (?=0 OR actor=?)',gen,old,Number(omit),owner);
+    return gen;
+  };
+  const make=(gen,payload,pins)=>run('INSERT INTO bt_compact_links VALUES(?,?,?,?,?)',gen,base,payload,owner,pins);
+  for(const pin of [
+    JSON.stringify([JSON.stringify({id:'a',plan_id:plan})]),
+    JSON.stringify([{plan_id:plan}]),
+    JSON.stringify([{plan_id:plan,id:'a'},{plan_id:plan,id:'a'}]),
+    JSON.stringify([{plan_id:'wrong',id:'a'}]),
+    '[{"id":"a","plan_id":'+JSON.stringify(plan)+',"plan_id":"wrong"}]',
+    '[{"id":"a","id":null,"plan_id":'+JSON.stringify(plan)+'}]',
+  ]){
+    sql.exec('SAVEPOINT bad');
+    const gen=stage(JSON.parse(pin).length);
+    run('INSERT INTO bt_data_pages SELECT ?,actor,kind,page,rows_json,page_count,row_count FROM bt_data_pages WHERE gen=?',gen,old);
+    assert.throws(()=>make(gen,gen,'['+pin+']'),/invalid compact pins/);
+    sql.exec('ROLLBACK TO bad; RELEASE bad');
+  }
+  for(const reason of ['missing','other','blocked']){
+    sql.exec('SAVEPOINT bad');
+    const gen=stage(0,reason==='missing');
+    if(reason==='blocked')run("UPDATE bt_generations SET state='blocked' WHERE gen=?",old);
+    reject(()=>make(gen,reason==='other'?randomUUID():old,null));
+    sql.exec('ROLLBACK TO bad; RELEASE bad');
+  }
+  assert.equal(x.active(),old);
 });

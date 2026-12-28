@@ -11,7 +11,7 @@ const digest=x=>createHash('sha256').update(x).digest('hex');
 const opaque=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
 const fields=['org','site','baseline','gen','actor','roleVersion','reserve','revision','channel','target',
   'directoryRevision','policyRevision','kind','slot','day','streak','daysLate','role','companyId','nonce'];
-function validAttempt(a,pin,d1,summaries) {
+export function validAttempt(a,pin,d1,summaries) {
   const event=['status','created'].includes(a.kind);
   const summary=summaries&&a.kind==='overdue'&&a.channel==='push';
   return Object.getPrototypeOf(a)===Object.prototype&&Object.keys(a).length===fields.length+Number(d1)+Number(summary)&&

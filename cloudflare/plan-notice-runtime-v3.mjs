@@ -52,7 +52,7 @@ export async function createNoticeQueueCipher(secret,pilot){
   return Object.freeze({seal,open});
 }
 
-function settings(env) {
+export function privateNoticePilot(env) {
   const raw=env.PLAN_NOTICE_PILOT;
   check(typeof raw==='string'&&raw.length>0&&raw.length<=32768);
   const c=JSON.parse(raw);
@@ -69,13 +69,18 @@ function settings(env) {
     ...(c.expo==='vault'?{}:{noticeExpo:c.expo}),
     ...(c.overdue==='summary'?{privateOverduePush:'summary'}:{})};
   privateNoticeRecipients(pilot);
+  return pilot;
+}
+
+function settings(env) {
+  const pilot=privateNoticePilot(env);
   const db=env.PLAN_DB,authority=env.PLAN_NOTICE_AUTHORITY;
   const connectionString=env.PLAN_NOTICE_ACCOUNTS?.connectionString;
   const expoAccessToken=env.PLAN_NOTICE_EXPO_TOKEN;
   check(typeof db?.withSession==='function'&&typeof db?.prepare==='function'&&typeof db?.batch==='function'&&
     typeof authority?.history==='function'&&typeof authority.verifyNoticeFence==='function'&&
     typeof connectionString==='string'&&/^postgres(?:ql)?:\/\//.test(connectionString)&&
-    (mode==='active'&&c.expo==='bearer'?typeof expoAccessToken==='string'&&expoAccessToken!==env.PLAN_NOTICE_COMPANY_KEY
+    (pilot.privateNotices==='active'&&pilot.noticeExpo==='bearer'?typeof expoAccessToken==='string'&&expoAccessToken!==env.PLAN_NOTICE_COMPANY_KEY
       :expoAccessToken===undefined));
   check(env.PLAN_NOTICE_QUEUE_KEY!==env.PLAN_NOTICE_COMPANY_KEY&&env.PLAN_NOTICE_QUEUE_KEY!==expoAccessToken&&
     typeof env.PLAN_NOTICE_QUEUE?.sendBatch==='function'&&typeof env.PLAN_NOTICE_QUEUE.send==='function');

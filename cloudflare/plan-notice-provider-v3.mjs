@@ -1,6 +1,7 @@
 // Private service composition only. No HTTP entry point or fallback to
 // legacy routes. The separate live authority owns cutover, account and
 // destination leases and the receipt vault. No credential is stored in D1.
+import {readExpoReply} from './plan-notice-expo-response-v3.mjs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {createD1NoticeRelay} from './plan-notice-relay-v3.mjs';
@@ -36,27 +37,7 @@ const consume=`INSERT INTO bt_notice_provider_calls(id,transport,destinations)
     AND EXISTS(SELECT 1 FROM bt_notice_push_summaries s WHERE s.id=r.id)=?`;
 
 async function tickets(response,expected,signal) {
-  check(response.status===200&&!response.redirected&&/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type')??''));
-  const reader=response.body?.getReader();
-  check(reader);
-  const bytes=new Uint8Array(65536);
-  const stop=()=>reader.cancel().catch(()=>{});
-  signal.addEventListener('abort',stop,{once:true});
-  let n=0;
-  try {
-    while(!signal.aborted) {
-      const {value,done}=await reader.read();
-      if(done)break;
-      check(value instanceof Uint8Array&&value.length>0&&n+value.length<=bytes.length);
-      bytes.set(value,n);n+=value.length;
-    }
-  } finally {signal.removeEventListener('abort',stop);stop();}
-  check(!signal.aborted);
-  const raw=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(0,n));
-  const payload=JSON.parse(raw);
-  // Ignore JSON whitespace outside strings only. JSON.parse alone
-  // accepts duplicate status and ticket keys, losing prior results.
-  check(raw.replace(/"(?:[^"\\]|\\.)*"|\s+/gu,s=>s[0]==='"'?s:'')===JSON.stringify(payload));
+  const payload=await readExpoReply(response,signal);
   check(!payload.errors&&Array.isArray(payload.data)&&payload.data.length===expected);
   const ids=new Set();
   return payload.data.map(item=>{

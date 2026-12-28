@@ -100,9 +100,12 @@ export async function verifyPublicationAssets(catalog,site,readPreparedV2,validU
   current();
 }
 
-export function createD1Source({db,pilot,directory,sessionsForSite,publicationDirectory,readPreparedV2,ttlMs=300000,verifyExternalFence}) {
+export function createD1Source({db,pilot,directory,sessionsForSite,publicationDirectory,readPreparedV2,ttlMs=300000,verifyExternalFence,renewFrom}) {
   const {org,site,baseline,admissions,requirePhotoRegistry}=structuredClone(pilot);
   const direct=pilot.publication==='directory';
+  const compact=pilot.compact===true;
+  check(!compact||direct&&ttlMs<=300000,'DISABLED');
+  check(renewFrom===undefined||compact&&uuid(renewFrom),'DISABLED');
   check(direct ? typeof publicationDirectory?.resolveAll==='function'&&sessionsForSite===undefined :
     pilot.publication===undefined&&publicationDirectory===undefined&&typeof sessionsForSite==='function','DISABLED');
   check(requirePhotoRegistry===true,'DISABLED');
@@ -127,11 +130,21 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
   async function principal(session) {
     return approvedUser(await directory.resolve(session));
   }
-  async function approvedUser(user) {
+  async function compactApprovals(){
+    const rows=await all(current(),`SELECT a.actor,a.role,a.permissions,a.control,
+      min(a.valid_until,g.valid_until) as expires FROM bt_generations g
+      JOIN bt_grants a ON a.gen=g.gen
+      JOIN bt_compact_complete c ON c.baseline=g.gen AND c.actor=a.actor
+      WHERE g.gen=? AND g.org=? AND g.site=? AND g.state='blocked'
+       AND EXISTS(SELECT 1 FROM bt_photo_sets s WHERE s.baseline=g.gen AND s.org=g.org AND s.site=g.site AND s.sealed=1)`,
+      baseline,org,site);
+    return new Map(rows.map(row=>[row.actor,row]));
+  }
+  async function approvedUser(user,approvedRows) {
     const approved=admissions.find(x=>x.actor===user.actor);
     check(user.org===org&&user.site===site&&approved&&approved.roleVersion===user.roleVersion&&
       user.companyId===approved.companyId&&live(user.expires),'FORBIDDEN');
-    const row=await current().prepare(`SELECT a.role,a.permissions,a.control,
+    const row=approvedRows?approvedRows.get(user.actor):await current().prepare(`SELECT a.role,a.permissions,a.control,
       min(a.valid_until,g.valid_until) as expires FROM bt_generations g
       JOIN bt_grants a ON a.gen=g.gen WHERE g.gen=? AND a.actor=? AND g.org=? AND g.site=?
       AND g.state IN ('active','blocked') AND g.valid_until>0
@@ -152,13 +165,14 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
     const principals=await publicationDirectory.resolveAll(Object.freeze({...scope,baseline,nonce}));
     check(Array.isArray(principals)&&principals.length===admissions.length,'ACTORS');
     const owners=new Map();
+    const approvedRows=compact?await compactApprovals():undefined;
     let expires=Infinity;
     for(const result of principals) {
       const {expires:end,approvedUntil,...user}=structuredClone(result);
       check(live(end)&&end<=Date.now()+60000&&live(approvedUntil)&&end<=approvedUntil&&
         !Object.hasOwn(user,'sessionId')&&!Object.hasOwn(user,'token')&&!owners.has(user.actor),'ACTORS');
       expires=Math.min(expires,end);
-      owners.set(user.actor,await approvedUser({...user,expires:approvedUntil}));
+      owners.set(user.actor,await approvedUser({...user,expires:approvedUntil},approvedRows));
     }
     check(live(expires),'ACTORS');
     return {owners,expires};
@@ -189,9 +203,32 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
   // snapshots on the next reservation and reject references to previous ones.
   let reserved;
   const exports=new WeakMap();
+  // The writer claim prevents intervening mutations. SQL checks the
+  // predecessor again in the link INSERT and on activation. No journal
+  // can be changed without first revoking the active generation.
+  async function unchanged(claim){
+    const end=await fence(claim);
+    const d=current();
+    const row=await d.prepare(`SELECT g.site_name,g.ai,g.expected_plans,g.expected_pins,
+        l.payload,l.owner,b.valid_until AS hard_end
+      FROM bt_generations g JOIN bt_compact_links l ON l.gen=g.gen
+      JOIN bt_generations b ON b.gen=l.baseline AND b.org=g.org AND b.site=g.site
+      JOIN bt_plan_writers w ON w.org=g.org AND w.site=g.site AND w.nonce=?
+      WHERE g.gen=? AND g.org=? AND g.site=? AND l.baseline=?
+      AND b.state='blocked' AND g.state='active' AND g.valid_until>?
+      AND w.status='held' AND w.operation='publish' AND w.d1_baseline=b.gen`)
+      .bind(claim.nonce,renewFrom,org,site,baseline,Date.now()).first();
+    check(row&&live(row.hard_end),'FENCE');
+    const source=await all(d,'SELECT meta,candidate,prepared FROM bt_fixed_catalog WHERE gen=? ORDER BY menu_position',baseline);
+    check(source.length===row.expected_plans,'INVENTORY');
+    const catalog=source.map(c=>({meta:JSON.parse(c.meta),candidate:JSON.parse(c.candidate),prepared:JSON.parse(c.prepared)}));
+    return {catalog,renewal:{previous:renewFrom,payload:row.payload,owner:row.owner},
+      descriptor:{siteName:row.site_name,ai:row.ai===1,expectedPlans:row.expected_plans,expectedPins:row.expected_pins,
+        validUntil:Math.min(end,row.hard_end,Date.now()+ttlMs)}};
+  }
   async function describeSite(claim) {
     check(claim.operation==='publish','FENCE');
-    const data=await snapshot(claim);
+    const data=renewFrom?await unchanged(claim):await snapshot(claim);
     const evidence=direct?await publicationOwners(claim.nonce):undefined;
     if(direct) data.descriptor.validUntil=Math.min(data.descriptor.validUntil,
       ...[...evidence.owners.values()].map(item=>item.deadline));
@@ -222,6 +259,14 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
       }
     }
     check(live(lease.validUntil),'LEASE');
+    if(data.renewal){
+      const grants=[...owners.values()].map(({user,control,deadline})=>{
+        check(deadline>=lease.validUntil,'ACTORS');
+        return {actor:user.actor,role:user.role,permissions:JSON.stringify(user.permissionsOverride),
+          control:JSON.stringify(control),until:lease.validUntil};
+      });
+      return {actors:[...owners.keys()],syncLists:true,renewal:{...data.renewal,grants}};
+    }
     exports.set(lease,{data,owners,lists:null});
     return {catalog:data.catalog,actors:[...owners.keys()],syncLists:true};
   }
@@ -281,6 +326,6 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
     }
     return live(until);
   }
-  return Object.freeze({d1Baseline:baseline,fence,principal,preflight,describeSite,exportSite,authenticate,
+  return Object.freeze({d1Baseline:baseline,compact,fence,principal,preflight,describeSite,exportSite,authenticate,
     legacyWritersFenced});
 }

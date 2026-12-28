@@ -8,7 +8,7 @@ import {expect,it} from 'vitest';
 
 const root=resolve(import.meta.dirname,'..');
 const {expo}=JSON.parse(readFileSync(resolve(root,'app.json'),'utf8'));
-const {inspectPlanRelease}=await import(pathToFileURL(resolve(root,'scripts/plan-v3-release/check.mjs')).href);
+const {inspectPlanRelease,inspectWebAndroidRelease}=await import(pathToFileURL(resolve(root,'scripts/plan-v3-release/check.mjs')).href);
 const runner=resolve(root,'scripts/plan-v3-release/mobile.mjs');
 const {mobilePlanInputs,requireMobileEndpoints}=await import(pathToFileURL(runner).href);
 const endpoints={EXPO_PUBLIC_SUPABASE_URL:'https://auth.invalid',EXPO_PUBLIC_APP_URL:'https://app.invalid',
@@ -208,4 +208,65 @@ it('isolates Metro cache across CI releases including rollback to an unscoped bu
     }
     expect(dirs.size).toBe(4);
   }finally{rmSync(cwd,{recursive:true,force:true});}
+});
+
+function apkInputs(){
+  const {ios:omitted,...config}=inputs();
+  const sha=config.sha,batch={baseline:randomUUID(),pin:randomBytes(32).toString('hex'),
+    origin:'https://example.vercel.app'};
+  Object.assign(config.server.env,{R2_ACCOUNT_ID:randomBytes(16).toString('hex'),
+    R2_ACCESS_KEY_ID:randomBytes(16).toString('hex'),R2_SECRET_ACCESS_KEY:randomBytes(32).toString('hex'),
+    BUILDTRACK_PLAN_STORE_SECRET:randomBytes(32).toString('hex'),
+    PLAN_HEAD_BATCH_MODE:'active',PLAN_HEAD_BATCH_BASELINE:batch.baseline,PLAN_HEAD_BATCH_PIN:batch.pin,
+    PLAN_HEAD_BATCH_SECRET:randomBytes(32).toString('hex')});
+  Object.assign(config.android.env,endpoints,{EXPO_PUBLIC_API_URL:config.apiOrigin});
+  const ref='refs/heads/main';
+  return {...config,batch,nativeChanged:'false',push:{ref,after:sha,head_commit:{id:sha,message:'[web-only]'}},
+    dispatch:{ref,sha,inputs:{build_apk:true,publish_ota:false,fresh_install:false,force_ota:false,
+      allow_native_without_bump:false,retry_fresh_run:''}}};
+}
+
+it('separates web plus Android from the three-platform diagnostic and accepts only one APK build',()=>{
+  const config=apkInputs(),before=structuredClone(config);
+  expect(inspectWebAndroidRelease(config)).toEqual({configurationReady:true,blocked:[]});
+  expect(inspectPlanRelease(config)).toEqual({configurationReady:false,blocked:['ios']});
+  expect(inspectWebAndroidRelease({...config,nativeChanged:'true',dispatch:undefined}).configurationReady).toBe(true);
+  expect(config).toEqual(before);
+});
+
+it('rejects shared OTA, iOS, stale commits, ambiguous APK dispatches and overrides',()=>{
+  const c=apkInputs(),{push,dispatch}=c;
+  for(const patch of [{ios:inputs().ios},{push:undefined},{push:{...push,ref:'refs/heads/preview'}},
+    {push:{...push,after:'other'}},{push:{...push,head_commit:{...push.head_commit,message:'release'}}},
+    {dispatch:undefined},{dispatch:{...dispatch,sha:'other'}},{dispatch:{...dispatch,ref:'refs/heads/preview'}},
+    {nativeChanged:'true'},{nativeChanged:undefined},
+    ...Object.keys(dispatch.inputs).map(name=>({dispatch:{...dispatch,inputs:{...dispatch.inputs,
+      [name]:name!=='build_apk'}}}))]){
+    expect(inspectWebAndroidRelease({...c,...patch})).toEqual({configurationReady:false,blocked:['distribution']});
+  }
+});
+
+it('requires pinned document checks, KV access and valid Android endpoints without returning private inputs',()=>{
+  for(const key of ['PLAN_HEAD_BATCH_MODE','PLAN_HEAD_BATCH_SECRET','PLAN_HEAD_BATCH_BASELINE',
+    'PLAN_HEAD_BATCH_PIN','BUILDTRACK_PLAN_STORE_SECRET']){
+    const c=apkInputs();
+    delete c.server.env[key];
+    expect(inspectWebAndroidRelease(c)).toEqual({configurationReady:false,blocked:['storage']});
+  }
+  for(const change of [{origin:'https://example.vercel.app/path'},{baseline:randomUUID()},
+    {pin:randomBytes(32).toString('hex')}]){
+    const c=apkInputs();
+    Object.assign(c.batch,change);
+    expect(inspectWebAndroidRelease(c)).toEqual({configurationReady:false,blocked:['storage']});
+  }
+  for(const key of ['R2_SECRET_ACCESS_KEY','BUILDTRACK_PLAN_COMMAND_SECRET','BUILDTRACK_PLAN_STORE_SECRET']){
+    const c=apkInputs();
+    c.server.env.PLAN_HEAD_BATCH_SECRET=c.server.env[key];
+    expect(inspectWebAndroidRelease(c)).toEqual({configurationReady:false,blocked:['storage']});
+  }
+  for(const key of Object.keys(endpoints)){
+    const c=apkInputs();
+    delete c.android.env[key];
+    expect(inspectWebAndroidRelease(c)).toEqual({configurationReady:false,blocked:['android']});
+  }
 });

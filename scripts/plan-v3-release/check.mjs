@@ -2,6 +2,7 @@
 // in the operator process. Never put server variables into a client manifest.
 // The result contains no values from the environments, including scope IDs.
 import {readFileSync} from 'node:fs';
+import {mobilePlanInputs,requireMobileEndpoints} from './mobile.mjs';
 
 const config=file=>JSON.parse(readFileSync(new URL('../../'+file,import.meta.url),'utf8'));
 const {expo}=config('app.json');
@@ -50,7 +51,7 @@ function clientReady(build,platform,{org,site,sha,apiOrigin}){
 // server.env stays local to the server. Client env fields are public-only.
 // A pass only confirms configuration. It does not prove a linked Worker,
 // live authority, delivery, device eligibility, or a successful publication.
-export function inspectPlanRelease(input){
+function inspect(input,platforms){
   try{
     const {org,site,sha,apiOrigin,server}=input;
     if(!uuid(org)||!siteId(site)||typeof sha!=='string'||!/^([a-f0-9]{40})$/.test(sha)||
@@ -61,8 +62,66 @@ export function inspectPlanRelease(input){
       throw Error('SCOPE');
     const blocked=[];
     if(server?.sha!==sha||!serverReady(server.env,org,site))blocked.push('server');
-    for(const platform of ['web','android','ios']){
+    for(const platform of platforms){
       if(!clientReady(input[platform],platform,{org,site,sha,apiOrigin}))blocked.push(platform);
+    }
+    return {configurationReady:blocked.length===0,blocked};
+  }catch{return {configurationReady:false,blocked:['scope']};}
+}
+
+export function inspectPlanRelease(input){
+  return inspect(input,['web','android','ios']);
+}
+
+// Compare the independent scope of the command Worker with the Vercel
+// configuration. The private Worker signing secret stays on the Worker.
+// Endpoint availability, the signature exchange and live delivery still
+// require separate tests on the deployed versions.
+function batchReady(env,batch){
+  const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+  const label=v=>typeof v==='string'&&/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(v);
+  if(!object(env)||!object(batch)||!uuid(batch.baseline)||!hex(batch.pin)||
+    typeof batch.origin!=='string'||!/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.vercel\.app$/.test(batch.origin)||
+    env.PLAN_HEAD_BATCH_MODE!=='active'||env.PLAN_HEAD_BATCH_BASELINE!==batch.baseline||
+    env.PLAN_HEAD_BATCH_PIN!==batch.pin||env.NODE_DEBUG||!label(env.R2_BUCKET)||
+    !['R2_ACCOUNT_ID','R2_ACCESS_KEY_ID'].every(k=>typeof env[k]==='string'&&/^[a-f0-9]{32}$/.test(env[k]))||
+    Object.keys(env).some(k=>k==='PLAN_OBJECTS'||k.startsWith('PLAN_R2_')))return false;
+  const keys=[env.PLAN_HEAD_BATCH_SECRET,env.BUILDTRACK_PLAN_STORE_SECRET,env.R2_SECRET_ACCESS_KEY,
+    ...services.map(k=>env['BUILDTRACK_PLAN_'+k+'_SECRET'])];
+  return keys.every(hex)&&new Set([...keys,batch.pin]).size===keys.length+1&&
+    Object.keys(env).every(k=>k==='PLAN_HEAD_BATCH_SECRET'||!/(?:SECRET|TOKEN|_KEY|FINGERPRINT)/.test(k)||
+      env[k]!==env.PLAN_HEAD_BATCH_SECRET);
+}
+
+// Only the final push message on main can suppress the automatic OTA.
+// The stock publication command selects both platforms. A separate APK
+// dispatch must select the existing signing identity, with no OTA fallback.
+// Use the boolean inputs context and the classification from detect-changes.
+function apkOnly(sha,{push,dispatch,nativeChanged}){
+  if(push?.ref!=='refs/heads/main'||push.after!==sha||push.head_commit?.id!==sha||
+    typeof push.head_commit.message!=='string'||!push.head_commit.message.includes('[web-only]'))return false;
+  if(nativeChanged==='true')return dispatch===undefined; // The push already creates the APK.
+  if(nativeChanged!=='false'||dispatch?.ref!==push.ref||dispatch.sha!==sha)return false;
+  const args=dispatch.inputs;
+  return args?.build_apk===true&&args.publish_ota===false&&args.fresh_install===false&&
+    args.force_ota===false&&args.allow_native_without_bump===false&&!args.retry_fresh_run;
+}
+
+// Diagnostic for the web and Android APK rollout only. It never dispatches
+// a build, changes a channel, provisions keys or substitutes an iOS manifest.
+export function inspectWebAndroidRelease(input){
+  const {blocked}=inspect(input,['web','android']);
+  if(blocked.includes('scope'))return {configurationReady:false,blocked};
+  try{
+    if('ios' in input||!apkOnly(input.sha,input))blocked.push('distribution');
+    if(!batchReady(input.server?.env,input.batch))blocked.push('storage');
+    if(!blocked.includes('android')){
+      try{
+        const env=input.android.env;
+        requireMobileEndpoints(env);
+        mobilePlanInputs({...env,BUILDTRACK_PLAN_V3_RELEASE_ORG:input.org,
+          BUILDTRACK_PLAN_V3_RELEASE_SITE:input.site},'apk');
+      }catch{blocked.push('android');}
     }
     return {configurationReady:blocked.length===0,blocked};
   }catch{return {configurationReady:false,blocked:['scope']};}

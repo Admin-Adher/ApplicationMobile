@@ -4,8 +4,9 @@
 `scheduled` and `queue` handlers only. It combines the D1 policy reader,
 immutable relay, private provider ledger and an account-only primary
 connection. Expo submission uses fixed generic French templates. SMTP and
-browser push require a separate trusted delivery service. This repository
-contains no live destination vault, cutover authority or credentials.
+browser push require a separate trusted delivery service. The private
+authority factory below requires an independent live interlock. No service
+binding, destination credentials or production schedule is installed.
 
 ## Before enabling the Worker
 
@@ -55,6 +56,68 @@ for both the source importer and each policy refresh. The same key and
 scope must be used for the lifetime of those opaque company mappings.
 Keep these values outside client configuration, logs and deployment files.
 
+## Private authority installation
+
+Run `createNoticeAuthority` from `plan-notice-authority-v3.mjs` inside a
+separate, operator-only RPC service. Bind its six delivery methods below
+to `PLAN_NOTICE_AUTHORITY`. Give only the private source importer access
+to its `verifyNoticeImport` and `resolveTarget` methods. No HTTP entry
+point is needed. The factory has these inputs.
+
+- Use the same private D1 primary `db`, reviewed `pilot` and scoped
+  `companyKey` as the notification Worker. The separate `pool` must read
+  the full, uncached primary projections from the import guide including
+  account status. Do not expand the Worker's account-only login.
+- Apply `plan-notice-authority-v3.postgres.sql` once on the primary after
+  the D1 write fence and legacy daily ledger. Use an independent `vault`
+  pool with access to the private D1 lock function, legacy day holds and
+  the narrow address projections in the module. Its login needs permission
+  to bypass row filtering on these specific projected reads. Restrict its
+  ledger privileges to SELECT and INSERT on grants, checkouts, submissions
+  and tickets, plus SELECT on terminal receipts. Give INSERT on receipts
+  only to the independent Expo receipt reconciler. Never grant this role
+  to application users or expose this pool to a client.
+- Keep a separate random 32-byte `endpointKey` as lowercase hexadecimal
+  inside the vault. The operator verifies the ordered endpoint set using
+  `noticeEndpoints`. Keep the key stable across refreshes and reconcile
+  receipts and suppressions before rotation. No token or email address
+  belongs in the ledger. A terminal DeviceNotRegistered result blocks
+  the exact endpoint version. A fresh registration requires owner review.
+- Provide the independent `interlock.acquire(request)` binding described
+  below. For email, browser or mixed delivery also bind
+  `delivery.submit({lease,template,proof})`. It must revalidate ownership,
+  endpoints, consent and lease under the same lock, deduplicate by claim
+  and endpoint, deliver the approved template, and persist the outcome
+  before returning the counts required by `deliverPrivate`. An unbound
+  private channel is disabled on import.
+
+### Required independent interlock
+
+Each call receives a new challenge with the exact `phase`, `mode`,
+`attempt`, nullable `claim` and nullable opaque `route`. Return that
+unaltered request, a positive lifetime of at most 60 seconds expressed
+as epoch milliseconds in `expires`, and the complete reviewed `history`
+described below. The operator must independently verify that no other
+producer can submit and hold all source and provider locks until expiry.
+Only then may it report `legacyFenced`, `deliveryExclusive` and
+`policyCutover` as true. The SQL lock alone cannot verify external senders.
+
+- For `import` and `target`, hold the same exclusive source snapshot
+  through the D1 commit, keyed by scope, revision and import nonce. Confirm
+  `importExclusive`. On import include `optoutsVerified` and the independent
+  `companies`, `members`, `preferences` counts. A target requires a live
+  suppression check and verified ownership of the exact route.
+- For `policy` and every route, return an explicit `suppressed` decision.
+  Recheck `ownershipVerified` on all routes against the independently pinned
+  owners, endpoint versions and roles. For `authorize`, `checkout` and
+  `submit`, confirm `historyClear` for the precise attempt. For a non-null
+  claim, confirm `leaseHeld` only under the same one-use provider lease
+  through dispatch. A withdrawal must invalidate the lease immediately.
+- Never synthesize successful checks. With no independent interlock or
+  verified history, keep the worker disabled, including preview. Reconcile
+  unresolved submissions and missing receipts without replay. Test
+  connection latency against the relay's 2.5-second limit before activation.
+
 ## Required authority contract
 
 The authority owns live opt-outs, membership, endpoint ownership,
@@ -103,6 +166,27 @@ ambiguous state. The Worker cannot infer these guarantees from D1 alone.
   subscriptions and credentials inside this service. Handle bounces and
   invalid subscriptions there.
 
+## Private Expo receipt reconciliation
+
+Run `reconcileExpoReceipts(options, claim)` from
+`plan-notice-receipts-v3.mjs` only from a trusted reconciliation job.
+Use an existing private claim ID and independently pin `org`, `site`,
+`baseline` and the Expo project mode in `options`. Supply `expo='bearer'`
+and `expoAccessToken` for protected projects, or `expo='standard'` with no
+token for an explicitly unprotected project. The separate `vault` pool
+needs primary SELECT access to the relevant grant, ticket and receipt
+columns and INSERT on receipts. Never give it write access to claims,
+tickets, submissions, device registrations or the D1 outbox.
+
+The job looks up at most 100 unresolved tickets per claim using only
+Expo's fixed `getReceipts` endpoint. It returns counts for `ok`, `failed`,
+`invalid` and `pending`. An Expo success does not confirm display or user
+interaction. Poll pending tickets again without submitting a notification.
+A missing ticket stays unresolved. A malformed or conflicting result
+requires investigation. Terminal results cannot be overwritten.
+DeviceNotRegistered blocks the exact endpoint version in subsequent
+authority checks. The module has no schedule, HTTP route or send method.
+
 ## Queue and recovery
 
 The production entry point pads and encrypts whole jobs with Web Crypto
@@ -138,3 +222,21 @@ Run local checks with Node 24, synthetic identities and mocked transports.
 ```sh
 node --test cloudflare/plan-{reminders,notice-import,notice-legacy}-v3.node.mjs
 ```
+
+## Authority service binding
+
+The private entry is `plan-command-runtime/notice-authority.mjs` with
+`nodejs_compat`. Configure no public URL, HTTP route or cron. Only the
+notification queue Worker should have this `PLAN_NOTICE_AUTHORITY` binding.
+The operator-only importer and receipt reconciler are not exposed by RPC.
+
+Supply the same validated `PLAN_NOTICE_PILOT`, `PLAN_NOTICES_V3_MODE`,
+`PLAN_NOTICE_COMPANY_KEY` and D1 binding as the isolated queue environment.
+Add an independent `PLAN_NOTICE_ENDPOINT_KEY`, the restricted primary
+account reader `PLAN_NOTICE_ACCOUNTS` and a separate private ledger login
+`PLAN_NOTICE_VAULT`. Disable caching on both connections. The authority
+requires the live exclusive `PLAN_NOTICE_INTERLOCK.acquire` contract above.
+For routes using the private provider supply `PLAN_NOTICE_DELIVERY.submit`.
+Unsupported channels remain unavailable. Keep Expo send credentials and
+queue encryption keys off this service. A preview denies checkout, ticket
+storage and private submission even if a stale caller requests them.
