@@ -2,7 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID,createHash,createHmac} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {stripTypeScriptTypes} from 'node:module';
+import {createRequire,stripTypeScriptTypes} from 'node:module';
+import {commandStorage} from './plan-storage-client-v3.mjs';
 import {gzipSync} from 'node:zlib';
 import {fixture,actor,site,org,token,create,plan} from './plan-d1-fixture.mjs';
 import {createPlanCommandWorker} from './plan-command-worker-v3.mjs';
@@ -19,7 +20,7 @@ const digest=x=>createHash('sha256').update(x).digest('hex');
 const secret=()=>randomBytes(32).toString('hex');
 const cron=()=>({scheduledTime:Date.now(),cron:'* * * * *'});
 
-async function setup(t,store='kv',additionalActors=[]){
+async function setup(t,store='kv',additionalActors=[],AwsClient){
   const history=[],objects=new Map(),mode={};
   const image=Buffer.from([255,216,255,1,255,217]);
   const pack=x=>gzipSync(JSON.stringify(x));
@@ -74,12 +75,13 @@ async function setup(t,store='kv',additionalActors=[]){
     query(){assert.fail('no direct SQL');}
     async end(){history.push('close');}
   }
-  const worker=createPlanCommandWorker({Pool,preparedPart,
+  const worker=createPlanCommandWorker({Pool,preparedPart,AwsClient,
     createPublicationDirectory({pool,pilot}){
       assert.equal(pool.publication,true);
       return {resolveAll:request=>mode.resolve(request,pilot)};
     },
     async send(url,init){
+    if(url instanceof Request)return mode.storage(url,objects);
     history.push('getUser');
     assert.equal(url,issuer+'/user');
     assert.equal(init.redirect,'manual');
@@ -331,4 +333,90 @@ test('optional cleanup retires only expired derived views and keeps the baseline
   assert.equal(x.claims(),claims);
   assert.equal(count('bt_journal_log'),journal);
   assert.deepEqual(x.sql.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+// The root-only test job need not install the isolated Worker package.
+// Run the full signing exercise whenever either private package is present.
+const require=createRequire(import.meta.url);
+let signer;
+try{
+  signer=require.resolve('aws4fetch',{paths:[
+    new URL('./plan-command-runtime/',import.meta.url).pathname,
+    new URL('../vercel-app/',import.meta.url).pathname,
+  ]});
+}catch(e){if(e.code!=='MODULE_NOT_FOUND')throw e;}
+const cross=()=>({PLAN_OBJECTS:undefined,PLAN_R2_ACCOUNT_ID:secret().slice(0,32),
+  PLAN_R2_ACCESS_KEY_ID:secret().slice(0,32),PLAN_R2_SECRET_ACCESS_KEY:secret(),PLAN_R2_BUCKET:'plans-test'});
+
+test('the private command signs one original HEAD and three exact R2 layer reads', {skip:!signer},async t=>{
+  const {AwsClient}=require(signer),x=await setup(t,'r2',[],AwsClient);
+  const config=cross(),seen=new Set();
+  x.mode.storage=async(req,objects)=>{
+    const u=new URL(req.url);
+    assert.equal(u.origin,'https://'+config.PLAN_R2_ACCOUNT_ID+'.r2.cloudflarestorage.com');
+    assert.equal(u.search,'');
+    assert.equal(req.redirect,'manual');
+    assert.equal(req.cache,'no-store');
+    assert.match(req.headers.get('authorization'),/\/auto\/s3\/aws4_request, SignedHeaders=.*Signature=[a-f0-9]{64}$/);
+    assert.ok(!req.headers.has('cookie'));
+    assert.ok(u.pathname.startsWith('/plans-test/'));
+    const key=u.pathname.slice('/plans-test/'.length);
+    seen.add(key);
+    if(req.method==='HEAD'){
+      assert.equal(key,'plans/a');
+      assert.equal(req.headers.get('if-match'),'"one"');
+      return new Response(null,{headers:{etag:'"one"','content-length':'24000000'}});
+    }
+    assert.equal(req.method,'GET');
+    assert.ok(objects.has(key));
+    const data=objects.get(key);
+    return new Response(data,{headers:{etag:'"layer"','content-length':String(data.length)}});
+  };
+  const ack=await (await x.run(config)).json();
+  assert.equal(ack.refresh,'published');
+  assert.equal(seen.size,4);
+  assert.equal(x.history.includes('r2'),false);
+  assert.equal(x.history.includes('kv'),false);
+});
+
+test('incomplete or dual bucket configuration and unapproved operations never send a request',async t=>{
+  class NoSigner {sign(){assert.fail('no signing');}}
+  const env=cross(),send=()=>assert.fail('no network');
+  const x=await setup(t);
+  const before=x.claims();
+  for(const field of Object.keys(env).slice(1)){
+    assert.throws(()=>commandStorage({...env,[field]:undefined},NoSigner,send));
+    assert.equal((await x.run({[field]:env[field]})).status,503);
+  }
+  assert.equal(before,x.claims());
+  for(const patch of [{PLAN_OBJECTS:{}},{PLAN_R2_BUCKET:'other/path'},{PLAN_R2_ACCOUNT_ID:'account.invalid'},
+    {PLAN_R2_BUCKET:'../test'},{PLAN_R2_SECRET_ACCESS_KEY:'secret'},{PLAN_COMMAND_SECRET:env.PLAN_R2_SECRET_ACCESS_KEY}])
+    assert.throws(()=>commandStorage({...env,...patch},NoSigner,send));
+  const adapter=commandStorage(env,NoSigner,send),folder='private/plan-v2/'+randomUUID()+'/';
+  for(const k of ['https://other.invalid/file','a/../b','a//b','danger?data','unsafe#path',folder+'image.jpg'])
+    await assert.rejects(adapter.head(k,'one'),/PLAN_STORAGE/);
+  for(const k of ['plans/a',folder+'file',folder+'detail.json.gz?x',folder+'image.jpg/other'])
+    await assert.rejects(adapter.get(k,20),/PLAN_STORAGE/);
+  await assert.rejects(adapter.get(folder+'image.jpg',1050001),/PLAN_STORAGE/);
+});
+
+test('R2 redirects, partial objects, weak or mismatched tags and malformed lengths fail closed',async()=>{
+  const env=cross();
+  const AwsClient=signer?require(signer).AwsClient:class {
+    sign(url,init){
+      return new Request(url,{...init,headers:{...init.headers,authorization:'AWS4-HMAC-SHA256 Credential='+env.PLAN_R2_ACCESS_KEY_ID+'/test'}});
+    }
+  };
+  const key='private/plan-v2/'+randomUUID()+'/geometry.json.gz';
+  for(const patch of [{status:302},{status:206},{status:404},{headers:{'content-length':'0'}},
+    {headers:{'content-encoding':'gzip'}},{headers:{location:'https://other.invalid'}},
+    {headers:{'content-range':'bytes 0-5/8'}},{headers:{etag:'W/"one"'}}]){
+    const client=commandStorage(env,AwsClient,async()=>new Response('data',{status:patch.status,
+      headers:{etag:'"one"','content-length':'4',...patch.headers}}));
+    await assert.rejects(client.get(key,4),/PLAN_STORAGE/);
+  }
+  const client=commandStorage(env,AwsClient,async req=>new Response(req.method==='GET'?'data':null,
+    {headers:{etag:'"another"','content-length':'4'}}));
+  await assert.rejects(client.get(key,12),/PLAN_STORAGE/);
+  await assert.rejects(client.head('plans/original','one'),/PLAN_STORAGE/);
 });

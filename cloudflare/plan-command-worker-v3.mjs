@@ -2,6 +2,7 @@
 // session roster from a plan command. The only HTTP routes are the seven
 // signed operations in createPlanCommandHandler.
 import {Buffer} from 'node:buffer';
+import {commandStorage} from './plan-storage-client-v3.mjs';
 import {createHash,randomBytes} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
 import {createPlanCommandHandler} from './plan-command-v3.mjs';
@@ -44,9 +45,9 @@ async function bytes(body,limit) {
 // Same v2 manifest and application decoder as the API. Read the actual
 // bound bucket and KV, including the original document ETag. No presigned
 // URL, remote object path, credential forwarding or preparation queue.
-function preparedReader(env,pilot,preparedPart){
-  const bucket=env.PLAN_OBJECTS,kv=env.PLAN_PARTS;
-  check(typeof bucket?.get==='function'&&typeof bucket.head==='function'&&typeof kv?.get==='function');
+function preparedReader(env,pilot,preparedPart,AwsClient,send){
+  const bucket=commandStorage(env,AwsClient,send),kv=env.PLAN_PARTS;
+  check(typeof kv?.get==='function');
   return async (client,stored,asset,site,plan,canonical,comparison)=>{
     check(client===null&&canonical===false&&comparison===false&&site===pilot.site&&id(plan)&&
       asset?.resource_type==='site_plans'&&asset.resource_id===plan&&asset.organization_id===pilot.org&&
@@ -62,11 +63,11 @@ function preparedReader(env,pilot,preparedPart){
       check(Number.isSafeInteger(n)&&n>0&&n<=(k==='image'?1050000:2000000)&&hex(m[k].sha256));
     }
     check(m.image.bytes+m.geometry.bytes+m.detail.bytes<=2000000);
-    const head=await bucket.head(asset.object_key);
+    const head=await bucket.head(asset.object_key,stored.etag);
     check(head?.etag===stored.etag);
     async function read(k){
       const path='private/plan-v2/'+m.id+'/'+layers[k];
-      const body=m.store==='kv'?await kv.get(path,'stream'):(await bucket.get(path))?.body;
+      const body=m.store==='kv'?await kv.get(path,'stream'):(await bucket.get(path,m[k].bytes))?.body;
       const data=await bytes(body,m[k].bytes);
       check(data.length===m[k].bytes&&digest(data)===m[k].sha256);
       return data;
@@ -124,7 +125,7 @@ export function supabaseAuth(env,pilot,send) {
   }};
 }
 
-function dependencies(env,request,options,preparedPart,send){
+function dependencies(env,request,options,preparedPart,send,AwsClient){
   const {pilot,db}=options,{org,site,baseline,admissions}=pilot;
   const fence=env.PLAN_FENCE,roster=env.PLAN_ROSTER;
   const direct=pilot.publication==='directory';
@@ -134,7 +135,7 @@ function dependencies(env,request,options,preparedPart,send){
   const progress=request&&new URL(request.url).pathname==='/private/plan-v3/read-progress';
   check(typeof fence?.verifyFence==='function'&&(direct||progress||single||typeof roster?.listSessions==='function'));
   const auth=supabaseAuth(env,pilot,send);
-  const readPreparedV2=preparedReader(env,pilot,preparedPart);
+  const readPreparedV2=preparedReader(env,pilot,preparedPart,AwsClient,send);
   async function sessionsForSite({org:o,site:s,nonce}){
     check(!progress&&o===org&&s===site&&/^[0-9a-f]{32}$/.test(nonce));
     if(single){
@@ -198,7 +199,7 @@ export async function collectExpiredViews(db,{org,site,baseline}){
 
 // Keep every socket and credential in its own invocation. No shared pg
 // pool, global session cache, generic SQL RPC, or HTTP publication path.
-export function createPlanCommandWorker({Pool,preparedPart,send=globalThis.fetch,createPublicationDirectory}){
+export function createPlanCommandWorker({Pool,preparedPart,send=globalThis.fetch,createPublicationDirectory,AwsClient}){
   check([Pool,preparedPart,send].every(x=>typeof x==='function'));
   async function run(env,request,work){
     const config=settings(env);
@@ -214,7 +215,7 @@ export function createPlanCommandWorker({Pool,preparedPart,send=globalThis.fetch
         publicationPool=new Pool({connectionString:address,max:1,connectionTimeoutMillis:5000,query_timeout:6000});
         config.publicationDirectory=createPublicationDirectory({pool:publicationPool,pilot:config.pilot});
       }
-      const deps=dependencies(env,request,{...config,pool},preparedPart,send);
+      const deps=dependencies(env,request,{...config,pool},preparedPart,send,AwsClient);
       return await work(deps);
     }finally{
       await publicationPool?.end().catch(()=>{});

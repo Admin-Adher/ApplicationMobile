@@ -24,7 +24,7 @@ environments and credentials for validation and release.
 | `PLAN_ACCOUNTS` | Dedicated Hyperdrive binding to the primary, caching disabled. The login may read the session and user fields in `plan-d1-accounts-v3.mjs` and assume the authenticated role with RLS. No role bypass, site data write, operator or cutover privileges |
 | `PLAN_AUTH_ISSUER` | Pinned HTTPS project issuer ending in `/auth/v1` |
 | `PLAN_AUTH_PUBLISHABLE_KEY` | Project publishable key. Never a privileged key |
-| `PLAN_OBJECTS` | Private R2 bucket containing originals and any R2 preparation layers |
+| `PLAN_OBJECTS` | Same-account private R2 bucket containing originals and any R2 preparation layers. Omit for cross-account access |
 | `PLAN_PARTS` | Private KV namespace for KV preparation layers |
 | `PLAN_COMMAND_SECRET` | Independent 32-byte signing secret as lowercase hex, shared only with the authenticated API |
 | `PLAN_READER_FINGERPRINT`, `PLAN_SYNC_FINGERPRINT` | Distinct lowercase SHA-256 digests of the **text** of the reader and sync secrets. Compute privately when rotating the keys. Do not copy their values to this Worker |
@@ -38,6 +38,25 @@ The API needs the corresponding command origin and signing secret. Match
 the reader, sync and write organization and site exactly on every client.
 Do not enable the clients until the fresh production baseline, live
 provider checks, traffic limits and failure recovery meet the release criteria.
+
+## Read-only R2 in a separate account
+
+Choose exactly one storage configuration for the command Worker. For
+another account omit `PLAN_OBJECTS` and provision all four private values
+`PLAN_R2_ACCOUNT_ID`, `PLAN_R2_BUCKET`, `PLAN_R2_ACCESS_KEY_ID` and
+`PLAN_R2_SECRET_ACCESS_KEY`. Issue a separate R2 Object Read Only token
+restricted to that one private bucket. Never copy a Vercel write token.
+Verify the token scope independently before activation. Keep `PLAN_PARTS`
+available for KV manifests. The cross-account option covers R2 only.
+
+The Worker signs a conditional HEAD of each approved original and GETs
+only the matching V2 image, geometry and detail objects when stored in
+R2. The account ID fixes the standard R2 endpoint. Custom origins,
+redirects, partial responses and mixed binding configurations are
+unsupported. Verify the pinned original ETag and all three byte counts
+and digests in isolation before enabling writes. Run the Worker test
+suite after installing its package to exercise real signing against
+the in-memory transport.
 
 ## Required external interlocks
 
