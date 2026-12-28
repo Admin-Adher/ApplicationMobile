@@ -11,7 +11,7 @@ concurrency:
 jobs:
   webkit:
     if: github.repository == 'Admin-Adher/ApplicationMobile' && github.event.repository.private == false && github.run_attempt == 1
-    runs-on: macos-26
+    runs-on: macos-latest
     timeout-minutes: 39
     steps:
       - name: Fetch only public test code and the 19 checked source files
