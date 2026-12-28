@@ -73,6 +73,26 @@ describe('Scope of a multilingual room count',()=>{
     expect((await run(question)).opened).toEqual([id]);
   });
 
+  it('keeps type words in a unique proper name separate from filters in the question',async()=>{
+    const building='Park Single';
+    const options={db:{...db,plans:[plans[0],{...plans[1],building}]}};
+    const answer=await run('Combien de chambres pour Park Single ?',options);
+    expect(answer.opened).toEqual(['d1']);
+    expect(answer.result?.text).toContain('Park Single');
+    for(const text of ['How many single bedrooms in Park Single?', 'Combien de chambres livrées pour Park Single ?',
+      'Combien de chambres au RDC de Park Single ?', '¿Cuántas habitaciones dobles en Park Single?']){
+      expect((await run(text,options)).opened).toEqual([]);
+    }
+  });
+
+  it('asks for a building if the selected drawing has no assignment',async()=>{
+    const reply=await run('Combien de chambres dans ce bâtiment ?',{
+      db:{...db,plans:[{...plans[0],building:null},plans[1]]},
+    });
+    expect(reply.opened).toEqual([]);
+    expect(reply.result?.text).toContain('Quel bâtiment');
+  });
+
   it('does not silently select one building when translated names collide',async()=>{
     const third={...plans[1],building:'South Tower',id:'third'};
     const reply=await run('How many bedrooms in the South Tower?',{db:{...db,plans:[...plans,third]}});

@@ -107,12 +107,23 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
   const short=q.split(' ').length<=12;
   const priorCount=short&&inventory.test(prev)&&count.test(prev)&&!restrictedCount(prev);
   const repeat=priorCount&&wholeSite.test(q)&&!inventory.test(q)&&!count.test(q);
-  if(restrictedCount(q)||(!priorCount&&!(inventory.test(q)&&count.test(q))))return;
+  if(!priorCount&&!(inventory.test(q)&&count.test(q)))return;
   const buildings:Row[]=Array.isArray(d.site.buildings)?d.site.buildings.filter((b:Row)=>typeof b?.name==='string'):[];
   const names=new Map<string,string>();
   for(const plan of d.plans)if(key(plan))names.set(key(plan),clean(plan.building,100));
   for(const b of buildings)if(normal(b.name))names.set(normal(b.name),clean(b.name,100));
   const named=namesIn(q,names);
+  // A multi-word proper name can contain a room type, trade or floor.
+  // Mask only a unique, exact catalogue term, leaving actual filters and
+  // a separate counted noun intact. Never infer a name from partial text.
+  if(named.length===1){
+    const term=fold(named[0][1]);
+    if(term.includes(' ')){
+      const masked=(' '+q+' ').replace(' '+term+' ',' buildingalias ').trim();
+      if(inventory.test(masked)&&count.test(masked))q=masked;
+    }
+  }
+  if(restrictedCount(q))return;
   const following=priorCount&&!inventory.test(q)&&!count.test(q)&&
     (repeat||entire.test(q)||(entire.test(prev)&&named.length===1));
   if(following&&!repeat&&/\b(plan|drawing|plano|page|pagina)\b/.test(prev)&&named.length===1)return;
