@@ -42,6 +42,10 @@ reference anywhere in this export conservatively blocks handoff. Preserve
 the full inventory and obtain a newly approved, complete frozen export before
 retrying. Never trim references or adjust totals to force a partial import.
 
+The audit also counts iOS `assets-library:` and drawing `btlocal:` paths.
+Query parameters on a device URI do not make it a remote asset. These
+references never become storage keys or appear in an operator report.
+
 Count a reference only once per reserve, even if both `photo_uri` and
 `photos` contain it. An explicit `plan_id: null` identifies an independent
 reserve. A missing, unknown or inactive plan on a linked active reserve
@@ -71,13 +75,19 @@ blocks verification. Do not assign a plan to resolve a missing link.
    This check uses the sealed inventory and does not reread R2 during
    each publication.
 
-The importer verifies the same R2 metadata for every eligible object.
+The operator keeps a private, in-memory snapshot of the R2 ETag, size,
+modification time and media type for each verified object. The importer
+checks all four again before sealing, even when the legacy inventory has
+empty fields. A mismatch requires a new verification. No extra storage
+requests are needed.
 `bt_photo_sets.expected` remains the count of plan-bound links in
 `bt_photo_items`. The private table `bt_unassigned_photos` retains independent
 links and pinned metadata under the same atomic seal. Its insert and seal
 triggers require the exact independent references from revision zero.
 Each publication compares these records against the current journal in
-both directions. If an earlier sealed baseline omitted evidence, stop and
+both directions. For plan photos, a missing link also blocks publication
+unless the journal explicitly archives or deletes that same reserve on
+the same plan. If an earlier sealed baseline omitted evidence, stop and
 prepare a complete new baseline. A sealed registry cannot be repaired
 in place. The photo Worker has no lookup into the retention table.
 

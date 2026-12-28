@@ -152,9 +152,11 @@ export default {
   header is the claim. The relay must resolve and consume its independent
   lease once, verify the live claim, current consent, destination and
   legacy fence under the provider lock, deduplicate persistently by claim
-  and return HTTP 200 JSON with exactly `claim` and `outcome`. Only
-  `accepted` and `declined` are conclusive. The adapter limits receipts
-  to 256 bytes and waits at most three seconds or until lease expiry.
+  and return HTTP 200 with compact JSON from `Response.json` containing
+  exactly `claim` and `outcome`. Duplicate fields and noncanonical receipts
+  remain uncertain. Only `accepted` and `declined` are conclusive. The adapter
+  limits receipts to 256 bytes and waits at most three seconds or until
+  lease expiry, whichever comes first.
   Timeouts or ambiguous receipts stay unresolved and cannot trigger a resend.
 - Feed verified changes to `createPrivateNoticeRevocations({db,pilot})`.
   Apply global provider suppression first. A destination change takes

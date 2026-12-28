@@ -535,6 +535,22 @@ test('private relay ambiguity consumes the claim and malformed receipts never be
   }
 });
 
+test('duplicate fields cannot turn an ambiguous relay receipt into an accepted delivery',async t=>{
+  for(const wire of [
+    claim=>'{"claim":"'+claim+'","outcome":"declined","outcome":"accepted"}',
+    claim=>'{"claim":"'+randomUUID()+'","claim":"'+claim+'","outcome":"accepted"}',
+    claim=>'{"claim":"'+claim+'","outcome":"declined","outco\\u006de":"accepted"}',
+  ]){
+    const reply=({claim})=>new Response(wire(claim),{headers:{'content-type':'application/json'}});
+    const {jobs,schedule,consume,calls,sql}=await jobFixture(t,{reply});
+    await schedule();
+    assert.deepEqual(await consume(jobs[0]),{uncertain:1});
+    assert.deepEqual(await consume(jobs[0]),{duplicate:1});
+    assert.equal(calls.length,1);
+    assert.equal(sql.prepare('SELECT outcome FROM bt_notice_results').get().outcome,'uncertain');
+  }
+});
+
 test('withdrawals keep working without a source or provider and protect already queued work',async t=>{
   const {pilot,options,recipient,jobs,schedule,consume,calls,sql}=await jobFixture(t);
   const withdraw=createPrivateNoticeRevocations({db:options.db,pilot:{...pilot,noticeJobs:undefined}});
@@ -783,6 +799,33 @@ test('a lost worker response preserves the provider receipt for aggregate reconc
   assert.deepEqual(await noticeRelayCounts(x.options.db,{...x.pilot,site:'different'}),{
     leases:0,spent:0,accepted:0,declined:0,spentWithoutReceipt:0,unmatchedReceipts:0,
   });
+});
+
+test('an ambiguous or expired response cannot erase the separate provider receipt or trigger a retry',async t=>{
+  const clock=Date.now;
+  const now=t.mock.method(Date,'now',clock);
+  for(const kind of ['duplicate','expired','late']){
+    const x=await relayFixture(t,{async forward({request,relay,body}){
+      const response=await relay.fetch(request);
+      if(kind!=='duplicate'){
+        // A delayed JavaScript timer must not extend an already elapsed lease.
+        const delayed=kind==='expired'?body.expires:clock()+3001;
+        now.mock.mockImplementation(()=>delayed);
+        return response;
+      }
+      const {claim}=await response.json();
+      return new Response('{"claim":"'+claim+'","outcome":"declined","outcome":"accepted"}',
+        {headers:{'content-type':'application/json'}});
+    }});
+    const result=await x.consume();
+    now.mock.mockImplementation(clock);
+    assert.deepEqual(result,{uncertain:1},kind);
+    assert.deepEqual(await x.consume(),{duplicate:1});
+    assert.equal(x.submitted.length,1);
+    assert.deepEqual(await noticeRelayCounts(x.options.db,x.pilot),{
+      leases:1,spent:1,accepted:1,declined:0,spentWithoutReceipt:0,unmatchedReceipts:1,
+    });
+  }
 });
 
 test('the D1 relay also handles daily reminders and refuses unreviewed fields before provider authorization',async t=>{

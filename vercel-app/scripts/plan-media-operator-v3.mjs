@@ -3,7 +3,7 @@
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual as same} from 'node:util';
 import {randomUUID} from 'node:crypto';
-import {id,uuid,safeKey,ref,validTag,validDate,metadata,okSize} from '../../cloudflare/plan-photo-types-v3.mjs';
+import {id,uuid,safeKey,ref,validTag,validDate,metadata,okSize,localFile} from '../../cloudflare/plan-photo-types-v3.mjs';
 import {copyLegacyPlanPhotos} from '../../cloudflare/plan-photo-copy-v3.mjs';
 
 const check=ok=>{if(!ok)throw Error('CLOSED');};
@@ -181,7 +181,7 @@ function inspect(snapshot,n){
       }
       if(state==='deleted')n.pairsDeleted=(n.pairsDeleted??0)+1;
       if(state==='archived')n.pairsArchived=(n.pairsArchived??0)+1;
-      if(/^(?:file|content|ph|blob|data):/i.test(uri)){
+      if(localFile(uri)){
         n.local++;n[state==='active'?'localActive':state==='archived'?'localArchived':'localDeleted']++;
         if(state==='active'&&row.plan_id===null)n.localUnassigned++;
         continue;
@@ -194,7 +194,7 @@ function inspect(snapshot,n){
   return {legacy,files};
 }
 
-async function heads({head,signal,live},files,n){
+async function heads({head,signal,live,verifiedPhotos},files,n){
   let index=0;
   async function worker(){
     while(index<files.length){
@@ -211,10 +211,12 @@ async function heads({head,signal,live},files,n){
       }
       const mime=h.contentType??'application/octet-stream',unknown=mime==='application/octet-stream';
       if(unknown)n[kind+'UnknownType']++;
+      const proof=kind==='photo'?metadata(h):undefined;
       const valid=validTag(h.etag)&&validDate(h.lastModified)&&!h.contentEncoding&&Number.isSafeInteger(h.size)&&h.size>0&&
         (a.etag==null||tag(a.etag)===h.etag)&&(a.actual_size==null||Number(a.actual_size)===h.size)&&
         (a.content_type==null||String(a.content_type).toLowerCase()===mime)&&
-        (type==='pdf'?unknown||mime==='application/pdf':kind==='photo'?!!metadata(h):unknown||/^image\/(?:png|jpeg|webp)$/.test(mime));
+        (type==='pdf'?unknown||mime==='application/pdf':kind==='photo'?!!proof:unknown||/^image\/(?:png|jpeg|webp)$/.test(mime));
+      if(valid&&proof)verifiedPhotos?.set(a.object_key,proof);
       n[kind+(valid?'Verified':'Mismatch')]++;
     }
   }
@@ -301,6 +303,7 @@ async function copy(ctx,snapshot,legacy,objects,n){
     async head(key,s){
       live();
       const h=await io.head(key,s);
+      ctx.verifiedPhotos?.set(key,metadata(h));
       if(scope.mode==='verify-legacy-photos'&&h?.status===404)n.copyMissing++;
       return h;
     },
@@ -421,7 +424,7 @@ async function execute(env,args,open,deliver){
     live();
     n.progress=2;
     resources=await open({scope,signal,live});
-    const ctx={...resources,scope,signal,live};
+    const ctx={...resources,scope,signal,live,verifiedPhotos:verify?new Map():undefined};
     n.progress=3;
     const snapshot=await readInventory(ctx);
     n.progress=4;
@@ -450,7 +453,7 @@ async function execute(env,args,open,deliver){
       // original active count, including every pending local reference.
       if(!n.local&&!n.pendingFiles&&!n.unreferenced&&!n.pairsUnknownPlan&&
         n.eligiblePairs===n.pairsActive&&n.unassignedPairs===n.pairsUnassigned){
-        deliver(bindPhotoSeed(pilot,snapshot,registry,scope.expiry));
+        deliver(bindPhotoSeed(pilot,snapshot,registry,scope.expiry,ctx.verifiedPhotos));
         n.readyToSeed=1;
       }
       live();
@@ -463,7 +466,7 @@ async function execute(env,args,open,deliver){
       'PHOTO_COPY_HEAD','PHOTO_COPY_PUT','PHOTO_COPY_DIGEST','PHOTO_COPY_SIZE','PHOTO_COPY_TYPE',
       'PHOTO_COPY_DESTINATION','PHOTO_COPY_CONDITION','PHOTO_COPY_COLLISION','PHOTO_COPY_CONFIG',
       'PHOTO_COPY_REDIRECT','PHOTO_OBJECT','PHOTO_INVENTORY','ERR_MODULE_NOT_FOUND','ERR_UNKNOWN_FILE_EXTENSION','PHOTO_COPY_METADATA','PHOTO_COPY_INPUT',
-      'PHOTO_COPY_MISSING','PHOTO_LINK','PHOTO_REFERENCE','PHOTO_COUNT','PHOTO_PLAN'];
+      'PHOTO_COPY_MISSING','PHOTO_LINK','PHOTO_REFERENCE','PHOTO_COUNT','PHOTO_PLAN','PHOTO_HEAD'];
     n.failCode=Math.max(0,stages.indexOf(error?.message)+1,stages.indexOf(error?.code)+1);
   }
   finally{

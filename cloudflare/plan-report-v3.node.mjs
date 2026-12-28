@@ -411,6 +411,43 @@ test('each D1 photo has its own numbered marks and complete escaped captions acr
     assert.doesNotMatch(html,/excluded|gpsLat|btmedia|<image>|onerror=/);
   }
 });
+test('report sheets preserve both legacy gallery mark formats with the web viewer precedence',async t=>{
+  const mark=label=>({tool:'text',x:10,y:15,label,coordSpace:'image',gpsLat:'excluded'});
+  const x=setup(t,{first:{photos:[
+    {uri:'btmedia://a',photo_annotations:[mark('First <1>')]},
+    {uri:'btmedia://b',annotations:null,photoAnnotations:[mark('Second <2>')]},
+    {uri:'btmedia://c',annotations:[mark('Current')],photo_annotations:[mark('stale')]},
+  ]}});
+  for(const send of [()=>x.call({type:'individual_reserve'}),()=>x.native(),()=>x.native({},{'x-buildtrack-client':'ios'})]){
+    assert.equal((await send()).status,200);
+    const model=x.service.render.mock.calls.at(-1).arguments[1];
+    const html=buildIndividualReserveHtml({...model,planTextOnly:true},true);
+    assert.deepEqual(model.reserve.photos.map(p=>p.annotations.map(a=>a.label)),[['First <1>'],['Second <2>'],['Current']]);
+    assert.match(html,/First &lt;1&gt;/);
+    assert.match(html,/Second &lt;2&gt;/);
+    assert.doesNotMatch(JSON.stringify(x.snapshots),/gpsLat|excluded|stale|photoAnnotations/);
+  }
+  for(const type of ['global_reserves','csv_reserves']){
+    assert.equal((await x.call({type})).status,200);
+    assert.doesNotMatch(JSON.stringify(x.snapshots.at(-2)),/First|Second|Current|btmedia|photos/);
+  }
+});
+
+for(const [kind,first] of [
+  ['orphaned cover marks',{photo_uri:null,photo_annotations:[{x:1,y:2}]}],
+  ['invalid gallery coordinates',{photos:[{uri:'btmedia://a',photoAnnotations:[{x:101,y:2}]}]}],
+  ['invalid gallery list',{photos:[{uri:'btmedia://a',photo_annotations:{}}]}],
+]){
+  test('individual sheet declines '+kind+' before reading any image',async t=>{
+    const x=setup(t,{first});
+    assert.equal((await x.native()).ok,false);
+    assert.equal((await x.call({type:'individual_reserve'})).ok,false);
+    assert.equal(x.service.photo.mock.callCount(),0);
+    assert.equal(x.service.render.mock.callCount(),0);
+    assert.equal((await x.call()).status,200);
+  });
+}
+
 test('a malformed last annotation cannot silently disappear from an authorized sheet',async t=>{
   const x=setup(t,{first:{photos:[...proof.photos,{uri:'btmedia://last',annotations:[
     {tool:'text',x:0,y:100,label:'  '},

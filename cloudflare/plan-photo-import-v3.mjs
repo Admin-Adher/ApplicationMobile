@@ -4,7 +4,7 @@
 import {isDeepStrictEqual as same} from 'node:util';
 import {Buffer} from 'node:buffer';
 import {randomBytes} from 'node:crypto';
-import {id,uuid,ref,safeKey,metadata} from './plan-photo-types-v3.mjs';
+import {id,uuid,ref,safeKey,metadata,localFile} from './plan-photo-types-v3.mjs';
 const check=(ok,code='PHOTO_INVENTORY')=>{if(!ok)throw Error(code);};
 const required=(pilot)=>pilot?.enabled===true&&pilot.dataStore==='d1'&&pilot.syncLists===true&&
   uuid(pilot.org)&&id(pilot.site)&&uuid(pilot.baseline);
@@ -16,13 +16,14 @@ function matches(value,asset) {
   if(value.startsWith('https://'))return value===asset.legacy_url;
   return !value.includes('://')&&value.replace(/^\/?photos\//,'')===asset.object_key;
 }
-const localFile=value=>typeof value==='string'&&/^(?:file|content|ph|blob|data):/i.test(value);
 function refs(row,diagnose=false) {
   const values=new Map();
   function add(value,slot) {
     if(value==null||value==='')return;
-    check(ref(value)&&((diagnose&&localFile(value))||
-      !(/^[a-z][a-z0-9+.-]*:/i.test(value)&&!/^https:\/\/|^btmedia:\/\//.test(value))),'PHOTO_REFERENCE');
+    if(localFile(value))check(diagnose&&value.length<=4096&&value.trim()===value&&
+      !/[\\\x00-\x1f\x7f\ud800-\udfff]/u.test(value),'PHOTO_REFERENCE');
+    else check(ref(value)&&!(/^[a-z][a-z0-9+.-]*:/i.test(value)&&
+      !/^https:\/\/|^btmedia:\/\//.test(value)),'PHOTO_REFERENCE');
     const slots=values.get(value)??new Set(['auto']);
     if(slot!=='photo_uri')slots.add('photos');
     slots.add(slot);
@@ -32,7 +33,7 @@ function refs(row,diagnose=false) {
   const photos=row.photos??[];
   check(Array.isArray(photos));
   photos.forEach((photo,i)=>{
-    check(photo&&typeof photo==='object'&&ref(photo.uri),'PHOTO_REFERENCE');
+    check(photo&&typeof photo==='object'&&typeof photo.uri==='string'&&photo.uri,'PHOTO_REFERENCE');
     add(photo.uri,'photos:'+(i+1));
   });
   return values;
@@ -119,14 +120,19 @@ export function preparePlanPhotos(pilot,rows,activePlans,inventory) {
 // Private operator handoff. Keep the recovered registry in memory only.
 // The narrow operator projection must match the complete, independent
 // revision-zero export. Neither the projection nor filtered rows may seed D1.
-export function bindPhotoSeed(pilot,snapshot,registry,expiry) {
+export function bindPhotoSeed(pilot,snapshot,registry,expiry,verifiedPhotos) {
   const {org,site,baseline}=pilot;
   const {reserves,plans}=structuredClone(snapshot);
   const inventory=structuredClone(registry);
   const live=()=>check(Number.isSafeInteger(expiry)&&Date.now()<expiry&&Date.now()>=expiry-3600000,'PHOTO_EXPIRED');
   live();
   check(required(pilot)&&pilot.requirePhotoRegistry===true,'DISABLED');
-  preparePlanPhotos(pilot,reserves,plans.map(p=>p.id),inventory);
+  // The legacy registry may have no tag, size or content type of its own.
+  // Keep the operator's observed metadata private and bound to this run.
+  const proofs=structuredClone(verifiedPhotos);
+  check(proofs instanceof Map,'PHOTO_HEAD');
+  for(const {asset} of preparePlanPhotos(pilot,reserves,plans.map(p=>p.id),inventory))
+    check(proofs.get(asset.object_key),'PHOTO_HEAD');
   let consumed=false;
   return async ({db,pilot:target,bucket,verifyExternalFence},fullRows)=>{
     live();
@@ -164,7 +170,7 @@ export function bindPhotoSeed(pilot,snapshot,registry,expiry) {
         plan.uri===selection.uri,'PHOTO_PLANS');
       active.delete(entry.plan);
     }
-    return seedPlanPhotos({db,pilot:scope,bucket,beforePhotoSeal:async()=>{
+    return seedPlanPhotos({db,pilot:scope,bucket,proofs,beforePhotoSeal:async()=>{
       await fence();
       check(until>Date.now(),'PHOTO_FENCE');
     }},rows,inventory);
@@ -180,7 +186,12 @@ export async function assertPublishedPhotoCoverage(session,{org,site,baseline},r
   const data=await session.prepare('SELECT reserve,plan,ref FROM bt_photo_items WHERE baseline=?').bind(baseline).all();
   check(data.success&&data.results?.length===set.expected,'PHOTO_COUNT');
   const key=(reserve,plan,value)=>JSON.stringify([reserve,plan,value]);
-  const entries=new Set(data.results.map(r=>key(r.reserve,r.plan,r.ref)));
+  // The pilot cannot edit photo references. A plan photo can stop being
+  // visible only when the same reserve was explicitly archived or deleted.
+  const inactive=new Set(rows.filter(r=>r.deleted_at!=null||r.archived_at!=null)
+    .map(r=>JSON.stringify([r.id,r.plan_id])));
+  const entries=new Set(data.results.filter(r=>!inactive.has(JSON.stringify([r.reserve,r.plan])))
+    .map(r=>key(r.reserve,r.plan,r.ref)));
   // Independent reserves have no write path. Require exact agreement in
   // both directions, including after a rebuild of a previously sealed set.
   const retained=await session.prepare('SELECT reserve,ref FROM bt_unassigned_photos WHERE baseline=?')
@@ -192,13 +203,13 @@ export async function assertPublishedPhotoCoverage(session,{org,site,baseline},r
   for(const row of rows){
     for(const value of activeRefs(row,active).keys()){
       const link=key(row.id,row.plan_id,value);
-      check(row.plan_id===null?remaining.delete(link):entries.has(link),'PHOTO_LINK');
+      check(row.plan_id===null?remaining.delete(link):entries.delete(link),'PHOTO_LINK');
     }
   }
-  check(!remaining.size,'PHOTO_COUNT');
+  check(!entries.size&&!remaining.size,'PHOTO_COUNT');
 }
 
-export async function seedPlanPhotos({db,pilot,bucket,beforePhotoSeal},rows,inventory) {
+export async function seedPlanPhotos({db,pilot,bucket,beforePhotoSeal,proofs},rows,inventory) {
   const scope=structuredClone(pilot),allRows=structuredClone(rows),data=structuredClone(inventory);
   check(required(scope)&&typeof db?.withSession==='function'&&typeof bucket?.head==='function','DISABLED');
   const {org,site,baseline}=scope;
@@ -217,7 +228,8 @@ export async function seedPlanPhotos({db,pilot,bucket,beforePhotoSeal},rows,inve
   const assets=[...new Map(photos.map(p=>[p.asset.id,p.asset])).values()];
   for(let i=0;i<assets.length;i+=4)await Promise.all(assets.slice(i,i+4).map(async a=>{
     const head=metadata(await bucket.head(a.object_key));
-    check(head&&(a.etag==null||etag(a.etag)===head.etag)&&
+    check(head&&(proofs===undefined||same(head,proofs.get(a.object_key)))&&
+      (a.etag==null||etag(a.etag)===head.etag)&&
       (a.actual_size==null||Number(a.actual_size)===head.bytes)&&
       (!a.content_type||a.content_type.toLowerCase()===head.format),'PHOTO_HEAD');
     pinned.set(a.id,head);

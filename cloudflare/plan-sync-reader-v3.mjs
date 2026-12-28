@@ -82,7 +82,12 @@ function reportRow(row,plans,sheet) {
     if(row.photo_uri!=null&&typeof row.photo_uri!=='string')throw Error('REPORT_PHOTO');
     item.photo_uri=row.photo_uri;
     item.photo_annotations=annotations(row.photo_annotations);
-    item.photos=row.photos?.map(p=>({...pick(p,['uri','kind']),annotations:annotations(p.annotations)}));
+    // A cover mark has no reliable position on an arbitrary gallery image.
+    if(item.photo_annotations?.length&&!item.photo_uri?.trim())throw Error('REPORT_COVER');
+    // Match the gallery reader on older records. Project only the same
+    // approved fields, regardless of which spelling carried the marks.
+    item.photos=row.photos?.map(p=>({...pick(p,['uri','kind']),
+      annotations:annotations(p.annotations??p.photo_annotations??p.photoAnnotations)}));
   }
   return item;
 }

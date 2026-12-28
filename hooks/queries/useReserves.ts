@@ -26,6 +26,7 @@ import { getReserveDescriptionText } from '@/lib/reserveDescription';
 import { mergeWithCache, readCache, writeCache, pendingIdsForTable, isSupabaseSessionValid } from '@/lib/offlineCache';
 import { isLocalUri, uploadLocalPhotosInPayload } from '@/lib/storage';
 import { hasPendingReserveCreateOperation } from '@/lib/reservePhotoIntegrity';
+import { reservePhotoRetention } from '@/lib/reservePhotoRetention';
 import { triggerReserveCreatedPush } from '@/lib/push/client';
 import { RESERVES_CACHE_KEY } from '@/lib/cacheKeys';
 import i18n from '@/lib/i18n';
@@ -193,6 +194,8 @@ function stripOrphanedLocalPhotoRefs(reserve: Reserve): Reserve {
     : reserve.photoUri;
 
   if (nextPhotoUri === reserve.photoUri && nextPhotos === reserve.photos) return reserve;
+  // Hiding an untrusted local URI from the UI must not discard the original.
+  reservePhotoRetention.observe(reserve, AsyncStorage);
   return {
     ...reserve,
     photoUri: nextPhotoUri,
@@ -416,6 +419,7 @@ export function useReserves() {
         const pendingDeletePayloads = pendingReserveDeletionPayloads(currentQueue);
         const fresh = ((data ?? []).map(toReserve) as Reserve[])
           .map(reserve => {
+            reservePhotoRetention.observe(reserve, AsyncStorage);
             const pendingDelete = pendingDeletePayloads.get(reserve.id);
             if (!pendingDelete) return reserve;
             return {

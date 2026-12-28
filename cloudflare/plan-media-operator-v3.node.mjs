@@ -425,6 +425,64 @@ test('retain a verified independent R2 photo without a pin, Worker permission or
   assert.equal((await lookup(ctx,'independent',photos[3])).status,403);
 });
 
+test('never accept a changed R2 object between verification and seal, even without initial tags',async t=>{
+  await complete(t,async({sql,full,target,verify,retained})=>{
+    assert.equal(retained.etag,null);
+    assert.equal(retained.actual_size,null);
+    assert.equal(retained.content_type,null);
+    for(const [independent,patch] of [[true,{etag:'replaced'}],[true,{size:head.size+1}],
+      [true,{contentType:'image/png'}],[true,{lastModified:'Sun, 04 Jan 2026 08:03:00 GMT'}],
+      [false,{lastModified:'Sun, 04 Jan 2026 08:03:00 GMT'}]]){
+      const {seed}=await verify();
+      const bucket={head:async k=>{
+        const current=await target.bucket.head(k);
+        return (k===retained.object_key)===independent?{...current,...patch}:current;
+      }};
+      await assert.rejects(seed({...target,bucket},full),/PHOTO_HEAD/);
+      assert.equal(sql.prepare('SELECT count(*) n FROM bt_photo_sets').get().n,0);
+    }
+    const {seed}=await verify();
+    assert.deepEqual(await seed(target,full),{photos:3,assets:3});
+  },true);
+});
+
+test('reject a lost plan photo during publication but preserve explicit soft deletion',async t=>{
+  await complete(t,async({full,target,verify})=>{
+    const {seed}=await verify();
+    await seed(target,full);
+    const check=rows=>assertPublishedPhotoCoverage(target.db,target.pilot,rows,[full[0].plan_id]);
+    const [row,...rest]=full;
+    await assert.rejects(check([{...row,photos:[],photo_uri:null},...rest]),/PHOTO_COUNT/);
+    await assert.rejects(check(rest),/PHOTO_COUNT/);
+    await check([{...row,photo_uri:null},...rest]);
+    await check([{...row,deleted_at:at},...rest]);
+    await check([{...row,archived_at:at},...rest]);
+  },true);
+});
+
+test('count private iOS and drawing URIs as local and never substitute an unrelated photo',async()=>{
+  const x=setup();
+  excluded(x);
+  const rows=x.data.reserves;
+  rows[6].photo_uri='assets-library://asset/one?id=local';
+  rows[6].photos=[{uri:rows[6].photo_uri}];
+  rows[7].photo_uri='btlocal://'+randomUUID();
+  rows[7].plan_id=null;
+  rows[8].photo_uri='content://device/photo?id=2';
+  const audit=await x.run();
+  assert.equal(audit.localActive,3);
+  assert.equal(audit.localUnassigned,1);
+  assert.equal(audit.invalid,0);
+  assert.equal((await x.run(x.copy)).newCopies,2);
+  const {report,seed}=await recover(x);
+  assert.equal(report.failed,0);
+  assert.equal(report.pendingFiles,3);
+  assert.equal(report.pendingUnassigned,1);
+  assert.equal(report.readyToSeed,0);
+  assert.equal(seed,null);
+  assert.ok(counts(report));
+});
+
 test('reject missing R2 proof and roll back both registries when retention fails',async t=>{
   await assert.rejects(complete(t,async({sql,full,target,verify,retained})=>{
     for(const bad of [{ok:false,status:404},{...head,contentType:'text/html'}]){
@@ -497,7 +555,8 @@ test('check both independent slots and reject a stale count, wrong owner, missin
   assert.throws(()=>run(row,{...inventory,links:links.map(l=>({...l,slot:'photos:2'}))}),/PHOTO_LINK/);
   assert.throws(()=>run({...row,id:'other'}),/PHOTO_INVENTORY/);
   assert.throws(()=>run({...row,plan_id:undefined}),/PHOTO_PLAN/);
-  for(const uri of ['file:///missing','content://missing','ph://missing','blob:unavailable','data:image/png,123'])
+  for(const uri of ['file:///missing','content://missing','ph://missing','blob:unavailable','data:image/png,123',
+    'assets-library://asset/one?id=local','btlocal://'+randomUUID(),'  FiLe:///unavailable'])
     for(const patch of [{},{archived_at:at},{deleted_at:at}])
       assert.throws(()=>run({...row,...patch,photos:[{uri}]}),/PHOTO_REFERENCE/);
 });

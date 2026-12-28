@@ -20,7 +20,7 @@ async function submit(relay,{claim,expires},lease) {
   check(uuid(claim)&&Number.isSafeInteger(expires)&&expires>Date.now()&&
     typeof lease?.nonce==='string'&&/^[a-f0-9]{32}$/.test(lease.nonce));
   const controller=new AbortController();
-  const timeout=Math.min(3000,expires-Date.now());
+  const start=Date.now(),timeout=Math.min(3000,expires-start);
   check(timeout>0);
   let reader,timer;
   const deadline=new Promise((_,reject)=>{
@@ -44,9 +44,13 @@ async function submit(relay,{claim,expires},lease) {
       check(value instanceof Uint8Array&&value.length>0&&value.length<=bytes.length-offset);
       bytes.set(value,offset);offset+=value.length;
     }
-    const result=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,offset)));
-    check(exact(result,['claim','outcome'])&&result.claim===claim&&
-      ['accepted','declined'].includes(result.outcome));
+    // The private relay uses Response.json. JSON.parse alone keeps only
+    // the last value when a claim or outcome occurs twice.
+    const wire=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(0,offset));
+    const result=JSON.parse(wire);
+    check(!controller.signal.aborted&&Date.now()<start+timeout&&
+      exact(result,['claim','outcome'])&&result.claim===claim&&
+      ['accepted','declined'].includes(result.outcome)&&JSON.stringify(result)===wire);
     return result;
   }
   try{return await Promise.race([send(),deadline]);}

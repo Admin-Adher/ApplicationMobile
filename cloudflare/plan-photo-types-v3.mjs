@@ -3,6 +3,9 @@ export const id=s=>typeof s==='string' && s.length>0 && s.length<=255 && s.trim(
 export const uuid=s=>typeof s==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(s);
 export const ref=s=>typeof s==='string' && s.length>0 && s.length<=4096 && s.trim()===s &&
   !/[\\?#\x00-\x1f\x7f\ud800-\udfff]/u.test(s);
+// Detect device references before URL validation. Asset-library and content
+// URIs may have local query parameters. They are never keys or fetch targets.
+export const localFile=s=>typeof s==='string'&&/^(?:file|content|ph|assets-library|btlocal|blob|data):/i.test(s.trimStart());
 export const safeKey=s=>ref(s)&&!s.includes('://')&&s.split('/').every(k=>k&&k!=='.'&&k!=='..');
 export const okSize=n=>Number.isSafeInteger(n)&&n>=12&&n<=4194304;
 export const formats=['image/jpeg','image/png','image/webp','application/octet-stream'];

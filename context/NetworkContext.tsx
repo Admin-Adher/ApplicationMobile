@@ -40,6 +40,7 @@ import { queryKeys } from '@/lib/queryKeys';
 import { beginAndroidWake } from '@/lib/androidWakeReceipt';
 import { completedQueueRefresh, wakeRefreshOwner } from '@/lib/foregroundSync';
 import { RESERVES_CACHE_KEY, VISITES_CACHE_KEY } from '@/lib/cacheKeys';
+import { reservePhotoRetention } from '@/lib/reservePhotoRetention';
 import { triggerMessagePush, triggerReserveCreatedPush } from '@/lib/push/client';
 import type { Comment, InventoryMovement, InventoryProduct, Photo, Reserve, Visite } from '@/constants/types';
 import {
@@ -3499,17 +3500,21 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
         };
         collectOps(leftover);
         const allKeys = await AsyncStorage.getAllKeys();
+        reservePhotoRetention.restore(allKeys);
         for (const key of allKeys) {
           const isQueueKey = key.startsWith(OFFLINE_QUEUE_PREFIX) && key !== offlineQueueKey;
           const isBackupKey = key.startsWith(OFFLINE_QUEUE_BACKUP_PREFIX);
           if (!isQueueKey && !isBackupKey) continue;
-          try {
-            const raw = await AsyncStorage.getItem(key);
-            if (!raw) continue;
-            const parsed = JSON.parse(raw);
-            collectOps(Array.isArray(parsed) ? parsed : parsed?.queue);
-          } catch {}
+          // Skip this cleanup pass when another queue cannot be checked.
+          const raw = await AsyncStorage.getItem(key);
+          if (!raw) return;
+          const parsed = JSON.parse(raw);
+          const operations = Array.isArray(parsed) ? parsed : parsed?.queue;
+          if (!Array.isArray(operations)) return;
+          collectOps(operations);
         }
+        collectOps(queueRef.current);
+        if (!isCurrentGeneration()) return;
         await purgeOrphanedPhotoFiles(referencedUris);
       } catch {}
     })();
