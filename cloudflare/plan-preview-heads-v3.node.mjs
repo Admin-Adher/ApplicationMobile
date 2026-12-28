@@ -86,3 +86,30 @@ test('unverified sources, duplicate links and unsafe keys stop all storage reque
     assert.equal(x.state.heads,0);
   }
 });
+
+test('the preview can exercise the exact batch client and Vercel verifier in memory',async()=>{
+  for(const status of [200,412]){
+    const x=setup();
+    const [one,two]=[randomUUID(),randomUUID()];
+    const {tenant_media_objects:assets,tenant_media_links:links,site_plans:plans}=x.data;
+    links[1].asset_id=assets[0].id=one;
+    links[0].asset_id=assets[1].id=two;
+    plans[0].uri='btmedia://'+one;
+    x.args[2]=hash([one+':a',two+':b'].sort().join(','));
+    x.args.push('batch');
+    await assert.rejects(x.run(),/PLAN_HEADS/);
+    assert.equal(x.state.heads,0);
+    const e=x.env;
+    x.args[3]=hash([e.VERCEL_GIT_COMMIT_SHA,e.PLAN_READER_V3_ORG,e.PLAN_READER_V3_SITE,
+      e.NEXT_PUBLIC_SUPABASE_URL,...x.args.slice(0,3),'batch'].join('\n'));
+    x.state.status=status;
+    if(status===200){
+      const result=await x.run();
+      assert.equal(result.verified,2);
+      assert.ok(result.batchMs>=0);
+      assert.equal(x.state.conditional,2);
+      assert.deepEqual(Object.keys(result),['verified','batchMs']);
+    }else await assert.rejects(x.run(),/PLAN_HEAD_BATCH/);
+    assert.equal(x.state.heads,2);
+  }
+});

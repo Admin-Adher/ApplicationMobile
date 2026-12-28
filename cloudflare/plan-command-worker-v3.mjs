@@ -2,6 +2,7 @@
 // session roster from a plan command. The only HTTP routes are the seven
 // signed operations in createPlanCommandHandler.
 import {Buffer} from 'node:buffer';
+import {publicationHeads} from './plan-head-batch-v3.mjs';
 import {commandStorage} from './plan-storage-client-v3.mjs';
 import {createHash,randomBytes} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
@@ -46,8 +47,15 @@ async function bytes(body,limit) {
 // bound bucket and KV, including the original document ETag. No presigned
 // URL, remote object path, credential forwarding or preparation queue.
 function preparedReader(env,pilot,preparedPart,AwsClient,send){
-  const bucket=commandStorage(env,AwsClient,send),kv=env.PLAN_PARTS;
+  const batch=publicationHeads(env,pilot,send),kv=env.PLAN_PARTS;
   check(typeof kv?.get==='function');
+  if(!batch)return bindReader(commandStorage(env,AwsClient,send),kv,pilot,preparedPart);
+  const closed=async()=>{throw Error('PLAN_HEAD_BATCH');};
+  closed.forPublication=async(catalog,nonce)=>bindReader(await batch(catalog,nonce),kv,pilot,preparedPart);
+  return Object.freeze(closed);
+}
+
+function bindReader(bucket,kv,pilot,preparedPart){
   return async (client,stored,asset,site,plan,canonical,comparison)=>{
     check(client===null&&canonical===false&&comparison===false&&site===pilot.site&&id(plan)&&
       asset?.resource_type==='site_plans'&&asset.resource_id===plan&&asset.organization_id===pilot.org&&
@@ -63,7 +71,7 @@ function preparedReader(env,pilot,preparedPart,AwsClient,send){
       check(Number.isSafeInteger(n)&&n>0&&n<=(k==='image'?1050000:2000000)&&hex(m[k].sha256));
     }
     check(m.image.bytes+m.geometry.bytes+m.detail.bytes<=2000000);
-    const head=await bucket.head(asset.object_key,stored.etag);
+    const head=await bucket.head(asset.object_key,stored.etag,plan,asset.asset_id);
     check(head?.etag===stored.etag);
     async function read(k){
       const path='private/plan-v2/'+m.id+'/'+layers[k];

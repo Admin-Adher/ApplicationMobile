@@ -420,3 +420,74 @@ test('R2 redirects, partial objects, weak or mismatched tags and malformed lengt
   await assert.rejects(client.get(key,12),/PLAN_STORAGE/);
   await assert.rejects(client.head('plans/original','one'),/PLAN_STORAGE/);
 });
+
+function batchFixture(x){
+  const cfg=JSON.parse(x.env.PLAN_COMMAND_PILOT);
+  const c=JSON.parse(x.sql.prepare("SELECT candidate FROM bt_catalog LIMIT 1").get().candidate);
+  const entries=[[plan,c.asset_id,c.object_key,'one']];
+  const pin=digest(JSON.stringify([1,org,site,cfg.baseline,entries]));
+  const key=secret();
+  const env={PLAN_OBJECTS:undefined,PLAN_HEAD_BATCH_MODE:'active',
+    PLAN_HEAD_BATCH_PIN:pin,PLAN_HEAD_BATCH_SECRET:key,PLAN_HEAD_BATCH_ORIGIN:'https://fixture.vercel.app'};
+  const mac=(label,body)=>createHmac('sha256',key).update(label+'\n'+body).digest('hex');
+  const requests=[];
+  x.mode.storage=async req=>{
+    assert.equal(req.method,'POST');
+    assert.equal(req.url,env.PLAN_HEAD_BATCH_ORIGIN+'/api/plan-head-batch-v3');
+    assert.equal(req.redirect,'manual');
+    assert.equal(req.headers.has('authorization'),false);
+    assert.equal(req.headers.has('cookie'),false);
+    const body=await req.text();
+    const [version,when,nonce,rows]=JSON.parse(body);
+    assert.equal(version,1);
+    assert.ok(Math.abs(Date.now()-when)<15000);
+    assert.match(nonce,/^[a-f0-9]{32}$/);
+    assert.deepEqual(rows,entries);
+    assert.equal(req.headers.get('x-bt-signature'),mac('request',body));
+    requests.push(body);
+    const proof=mac('checked',body);
+    return new Response(null,{status:204,headers:{'x-bt-proof':proof}});
+  };
+  return {env,requests};
+}
+test('a pinned external version check still requires the live fence and three local KV layers',async t=>{
+  const x=await setup(t);
+  const {env,requests}=batchFixture(x);
+  const before=x.claims();
+  for(const patch of [{PLAN_OBJECTS:x.env.PLAN_OBJECTS},{PLAN_R2_BUCKET:'sample'},
+    {PLAN_HEAD_BATCH_SECRET:x.env.PLAN_COMMAND_SECRET},{PLAN_HEAD_BATCH_PIN:undefined},
+    {PLAN_HEAD_BATCH_MODE:'off'},{PLAN_HEAD_BATCH_ORIGIN:'https://a.vercel.app/other'}]){
+    assert.equal((await x.run({...env,...patch})).status,503);
+  }
+  assert.equal(x.claims(),before);
+  x.mode.fence=p=>({...p,mediaWritersFenced:false});
+  assert.equal((await x.run(env)).status,503);
+  assert.equal(requests.length,0);
+  delete x.mode.fence;
+  const response=await x.run(env);
+  assert.equal((await response.json()).refresh,'published');
+  assert.equal(requests.length,1);
+  assert.equal(x.history.filter(s=>s==='kv').length,3);
+  assert.equal(x.history.includes('head'),false);
+  assert.equal(x.history.includes('r2'),false);
+});
+test('wrong inventory or proof, non-KV layers and corrupt KV cannot reopen a changed generation',async t=>{
+  for(const fail of ['pin','proof','redirect','r2','kv']){
+    const x=await setup(t,fail==='r2'?'r2':'kv');
+    const {env,requests}=batchFixture(x);
+    if(fail==='pin')env.PLAN_HEAD_BATCH_PIN=secret();
+    if(fail==='kv')x.mode.corrupt=true;
+    const valid=x.mode.storage;
+    x.mode.storage=async req=>{
+      const response=await valid(req);
+      if(fail==='proof')response.headers.set('x-bt-proof',req.headers.get('x-bt-signature'));
+      if(fail==='redirect')response.headers.set('location','https://other.invalid');
+      return response;
+    };
+    const result=await (await x.run(env)).json();
+    assert.equal(result.refresh,'pending');
+    assert.equal(x.active(),undefined);
+    assert.equal(requests.length,fail==='pin'||fail==='r2'?0:1);
+    assert.equal(x.history.filter(s=>s==='kv').length,fail==='kv'?3:0);
+  }
+});

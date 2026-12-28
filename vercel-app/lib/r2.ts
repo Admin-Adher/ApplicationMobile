@@ -68,16 +68,21 @@ function encodeKey(key: string): string {
 export async function presignR2Upload(
   key: string,
   contentType: string,
+  createOnly = false,
 ): Promise<{ uploadUrl: string; expiresIn: number }> {
   const url = new URL(`${r2Endpoint()}/${env('R2_BUCKET')}/${encodeKey(key)}`);
   url.searchParams.set('X-Amz-Expires', String(PRESIGN_EXPIRES_SECONDS));
   const signed = await r2Client().sign(
     new Request(url.toString(), {
       method: 'PUT',
-      headers: { 'Content-Type': contentType },
+      headers: { 'Content-Type': contentType, ...(createOnly && { 'If-None-Match': '*' }) },
     }),
-    { aws: { signQuery: true } }
+    { aws: { signQuery: true, allHeaders: createOnly } }
   );
+  if (createOnly) {
+    const names = new URL(signed.url).searchParams.get('X-Amz-SignedHeaders')?.split(';');
+    if (!names?.includes('if-none-match') || !names.includes('content-type')) throw Error('R2_CREATE_ONLY');
+  }
   return {
     uploadUrl: signed.url,
     expiresIn: PRESIGN_EXPIRES_SECONDS,

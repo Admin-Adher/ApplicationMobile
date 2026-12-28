@@ -42,7 +42,7 @@ describe('sync transfer cancellation', () => {
 
     // Le point d'entree de la passe expose l'option, et la relaie a chaque photo.
     expect(storage).toContain('signal?: AbortSignal | null;');
-    expect(storage).toContain('_uploadPhotoWithError(uri, filename, undefined, options?.signal)');
+    expect(storage).toMatch(/_uploadPhotoWithError\(uri, filename, undefined, options\?\.signal,\s*table === 'messages' \|\| table === 'inventory_products' \? table : undefined\)/);
   });
 
   it('gives every long-lived fetch a real abort, not just a rejected promise', () => {

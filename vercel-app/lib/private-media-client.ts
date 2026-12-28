@@ -381,7 +381,7 @@ export async function uploadRegisteredWebFile(
   bucket: 'photos' | 'documents',
   file: File,
   prefix: string,
-  options?:{signal?:AbortSignal;expectedUserId?:string},
+  options?:{signal?:AbortSignal;expectedUserId?:string;destination?:'messages'|'inventory_products'},
 ) {
   const safe = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
   const filename = `${safe(prefix)}_${Date.now()}_${safe(file.name || 'upload')}`;
@@ -405,6 +405,7 @@ export async function uploadRegisteredWebFile(
       filename,
       contentType,
       size: file.size,
+      destination: options?.destination,
     }),
   });
   const reservation = await reservationResponse.json().catch(() => ({}));
@@ -417,7 +418,7 @@ export async function uploadRegisteredWebFile(
     const upload = await fetch(reservation.uploadUrl, {
       method: 'PUT',
       signal:options?.signal,
-      headers: { 'Content-Type': contentType },
+      headers: { 'Content-Type': contentType, ...(reservation.createOnly === true && { 'If-None-Match': '*' }) },
       body: file,
     });
     if (!upload.ok) throw Object.assign(new Error(`Téléversement R2 impossible (HTTP ${upload.status}).`), { status: upload.status });

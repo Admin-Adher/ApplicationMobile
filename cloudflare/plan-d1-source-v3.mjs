@@ -203,7 +203,9 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
     check(data&&nonce===lease.nonce&&lease.org===org&&lease.site===site&&live(lease.validUntil)&&
       Object.entries(data.descriptor).every(([k,v])=>lease[k]===v),'LEASE');
     reserved=undefined;
-    await verifyPublicationAssets(data.catalog,site,readPreparedV2,lease.validUntil,evidence?.expires);
+    const prepare=Object.hasOwn(readPreparedV2,'forPublication')
+      ? await readPreparedV2.forPublication(data.catalog,nonce) : readPreparedV2;
+    await verifyPublicationAssets(data.catalog,site,prepare,lease.validUntil,evidence?.expires);
     let owners;
     if(direct) {
       check(live(evidence.expires),'ACTORS');

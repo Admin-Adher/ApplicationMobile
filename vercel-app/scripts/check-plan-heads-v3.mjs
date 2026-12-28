@@ -1,7 +1,7 @@
 // One protected preview build only. No route, file output, source download,
 // write or customer-specific configuration. The operator pins the exact
 // build, scope, expiry, inventory size and independently prepared ETags.
-import {createHash} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {commandStorage} from '../../cloudflare/plan-storage-client-v3.mjs';
@@ -15,15 +15,16 @@ const encode=x=>x.split('/').map(s=>encodeURIComponent(s).replace(/[!'()*]/g,
   c=>'%'+c.charCodeAt(0).toString(16).toUpperCase())).join('/');
 
 export async function inspectPlanHeads(env,argv,{AwsClient,send,stage=()=>{}}){
-  const [expires,count,expected,pin]=argv;
+  const [expires,count,expected,pin,mode]=argv;
+  const batch=mode==='batch'&&argv.length===5;
   const {PLAN_READER_V3_ORG:org,PLAN_READER_V3_SITE:site,VERCEL_GIT_COMMIT_SHA:sha}=env;
   const base=(env.NEXT_PUBLIC_SUPABASE_URL||'').trim();
   const live=()=>check(Number(expires)>Date.now()&&Number(expires)<=Date.now()+3600000);
-  check(argv.length===4&&env.VERCEL==='1'&&env.VERCEL_ENV==='preview'&&!env.NODE_DEBUG&&
+  check((argv.length===4||batch)&&env.VERCEL==='1'&&env.VERCEL_ENV==='preview'&&!env.NODE_DEBUG&&
     (!env.VERCEL_TARGET_ENV||env.VERCEL_TARGET_ENV==='preview')&&/^[a-f0-9]{40}$/.test(sha)&&
     id(org)&&id(site)&&/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(base)&&
     /^[1-9]\d{0,2}$/.test(count)&&Number(count)<=100&&/^[a-f0-9]{64}$/.test(expected)&&
-    digest([sha,org,site,base,expires,count,expected].join('\n'))===pin);
+    digest([sha,org,site,base,expires,count,expected,...(batch?[mode]:[])].join('\n'))===pin);
   live();
   const svc=env.SUPABASE_SERVICE_ROLE_KEY;
   const account=env.R2_ACCOUNT_ID,bucket=env.R2_BUCKET;
@@ -77,12 +78,53 @@ export async function inspectPlanHeads(env,argv,{AwsClient,send,stage=()=>{}}){
       check(r.status===200&&!r.redirected&&!r.body&&!r.headers.has('content-range')&&
         Number(r.headers.get('content-length'))>0&&/^"[a-zA-Z0-9._-]{1,128}"$/.test(etag));
       list.push(o.id+':'+etag.slice(1,-1));
-      checks.push({key:o.object_key,etag:etag.slice(1,-1)});
+      checks.push({key:o.object_key,etag:etag.slice(1,-1),asset:o.id,
+        plan:links.find(x=>x.asset_id===o.id).resource_id});
     }));
   }
   live();
   stage('versions');
   check(digest(list.sort().join(','))===expected);
+  if(batch){
+    // Exercise both halves in the same private build. Only conditional
+    // HEADs can leave this process. No HTTP endpoint or secret is deployed.
+    stage('batch');
+    const {publicationHeads}=await import('../../cloudflare/plan-head-batch-v3.mjs');
+    const {verifyHeadBatch}=await import('../lib/plan-head-batch-v3.mjs');
+    const baseline=randomUUID(),nonce=randomBytes(16).toString('hex');
+    const entries=checks.map(({plan,asset,key,etag})=>[plan,asset,key,etag])
+      .sort(([a],[b])=>a<b?-1:a>b?1:0);
+    const settings={PLAN_HEAD_BATCH_MODE:'active',PLAN_HEAD_BATCH_SECRET:randomBytes(32).toString('hex'),
+      PLAN_HEAD_BATCH_PIN:digest(JSON.stringify([1,org,site,baseline,entries]))};
+    const catalog=entries.map(([plan,asset,object_key,etag])=>({
+      meta:{id:plan,file_type:'pdf'},candidate:{asset_id:asset,object_key,resource_id:plan,resource_type:'site_plans',
+        organization_id:org,bucket:'documents',provider:'r2',status:'ready'},
+      prepared:{assetId:asset,etag,version:2,manifest:{version:2,store:'kv',
+        binding:digest(JSON.stringify([2,org,site,plan,asset,etag,1]))}}
+    }));
+    const remaining=new Map();
+    for(const entry of entries){
+      const k='https://'+account+'.r2.cloudflarestorage.com/'+bucket+'/'+encode(entry[2])+'|"' +entry[3]+'"';
+      remaining.set(k,(remaining.get(k)??0)+1);
+    }
+    const server={...settings,PLAN_HEAD_BATCH_BASELINE:baseline,PLAN_READER_V3_ORG:org,PLAN_READER_V3_SITE:site,
+      R2_ACCESS_KEY_ID:env.R2_ACCESS_KEY_ID,R2_SECRET_ACCESS_KEY:env.R2_SECRET_ACCESS_KEY,
+      R2_ACCOUNT_ID:account,R2_BUCKET:bucket};
+    const checkHeads=publicationHeads({...settings,PLAN_HEAD_BATCH_ORIGIN:'https://fixture.vercel.app'},
+      {org,site,baseline},req=>verifyHeadBatch(req,server,{AwsClient,send(request,options){
+        live();
+        const key=request.url+'|'+request.headers.get('if-match'),left=remaining.get(key);
+        check(request.method==='HEAD'&&request.redirect==='manual'&&left>0);
+        if(left===1)remaining.delete(key);else remaining.set(key,left-1);
+        return send(request,{signal:AbortSignal.any([options.signal,timeout])});
+      }}));
+    const start=Date.now();
+    const verified=await checkHeads(catalog,nonce);
+    for(const [plan,asset,key,etag] of entries)check((await verified.head(key,etag,plan,asset)).etag===etag);
+    check(!remaining.size);
+    live();
+    return {verified:entries.length,batchMs:Date.now()-start};
+  }
   // Replay only the verified set through the production adapter in this
   // preview process. No Worker deployment or credential transfer occurs.
   stage('conditional');
@@ -111,6 +153,7 @@ if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
     const config=JSON.parse(readFileSync(new URL('../vercel.json',import.meta.url),'utf8'));
     const env={...process.env,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL||config.env?.NEXT_PUBLIC_SUPABASE_URL};
     const result=await inspectPlanHeads(env,process.argv.slice(2),{AwsClient,send:fetch,stage:s=>{step=s;}});
+    if(result.batchMs!==undefined)console.log('[plan-heads] batch-ms',result.batchMs);
     console.log('[plan-heads] verified',result.verified);
     console.log('[plan-heads] conditional',result.verified);
   }catch{console.log('[plan-heads] unavailable',step);process.exitCode=1;}

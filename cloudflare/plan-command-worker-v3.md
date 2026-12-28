@@ -145,3 +145,39 @@ any primary record, baseline, unresolved attempt, journal or receipt.
 Track D1 storage, growth and write volume independently. A high write rate
 may exceed this small cleanup budget. Never remove the original baseline
 or clear a writer claim as a capacity workaround.
+
+## Optional verification of a fixed PDF inventory by Vercel
+
+Use this mode only for PDF inventories whose prepared layers all reside in
+the bound KV namespace. It replaces the direct bucket connection solely
+for checking original versions. The existing independent writer fence,
+operator approval, primary account checks and rollback controls still apply.
+This mode neither grants PDF access nor establishes exclusive storage control.
+
+Keep PLAN_OBJECTS and every PLAN_R2_* field unset. Set PLAN_HEAD_BATCH_MODE
+to active on both sides only after validation. The Worker additionally pins
+PLAN_HEAD_BATCH_ORIGIN to the exact operator-owned HTTPS Vercel project origin.
+The server uses its existing R2 settings, PLAN_READER_V3_ORG, PLAN_READER_V3_SITE
+and PLAN_HEAD_BATCH_BASELINE. Bind a new independent PLAN_HEAD_BATCH_SECRET
+on both servers as 64 lowercase hex characters. Use different keys per
+environment and baseline. Never put these settings in a mobile or web bundle.
+
+Compute PLAN_HEAD_BATCH_PIN independently from the approved immutable snapshot
+on both sides. Use the lowercase SHA-256 hex of the UTF-8 compact JSON array
+[1,org,site,baseline,rows]. Each row is [planId,assetId,objectKey,etag].
+Use strict JavaScript string ordering on planId, distinct plans and assets,
+unquoted ETags, at most 100 rows and a 128 KiB request body. Retain the
+snapshot privately. Any change requires an independent review and a new pin.
+
+For each publication the Worker signs the full list and publication nonce.
+The Vercel endpoint verifies the signature and snapshot before conditionally
+checking the original versions in groups of four. It returns an empty 204
+and a proof bound to this request only. The Worker rejects expired replies,
+missing or substituted rows and redirects. A failed check after a committed
+edit requires reconciliation. Never repeat the edit to refresh a publication.
+
+The optional batch argument of the protected preview diagnostic exercises
+both modules within a single build, using a disposable baseline and key.
+Include batch in the operator pin after the expected version digest. No
+credential or proof survives the process. This tests live storage reads,
+not HTTP routing from the Worker, concurrent writer exclusion or PDF display.

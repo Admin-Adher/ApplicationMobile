@@ -10,10 +10,12 @@ do $$ begin
 end $$;
 
 begin;
-alter table public.reserves add column version bigint not null default 1,
-  add column deadline text default '2000-01-02', add column status text default 'open',
+-- The multi-session fixture has already installed these three columns.
+alter table public.reserves add column if not exists version bigint not null default 1,
+  add column if not exists deadline text, add column if not exists status text,
   add column archived_at timestamptz, add column deleted_at timestamptz,
   add column overdue_last_notified_date date, add column overdue_push_last_notified_date date;
+update public.reserves set deadline='2000-01-02',status='open',version=1 where id='pin';
 create table public.email_optouts(email text primary key);
 create table public.email_notification_log(
   notification_type text,recipient_email text,event_key text,reserve_id text);

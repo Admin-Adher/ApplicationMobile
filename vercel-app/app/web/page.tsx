@@ -6375,7 +6375,7 @@ function BuildTrackWebWorkspace() {
   }
 
   async function uploadMessagePhoto(file: File, channelId: string) {
-    return uploadRegisteredWebFile('photos', file, safeStorageName(`message_${channelId}_${crypto.randomUUID()}`));
+    return uploadRegisteredWebFile('photos', file, safeStorageName(`message_${channelId}_${crypto.randomUUID()}`), { destination: 'messages' });
   }
 
   function canManageMessageChannel(channel: MessageChannelRecord) {

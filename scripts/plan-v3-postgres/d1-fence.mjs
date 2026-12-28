@@ -1,6 +1,7 @@
 // Disposable PostgreSQL 17 fixture only. Two independent sessions contend
 // while a third observes actual PostgreSQL lock waits.
 import assert from 'node:assert/strict';
+import {businessImageSteps} from './business-images.mjs';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -177,6 +178,8 @@ try {
   assert.equal(await query(a,'select count(*)::int as value from private.plan_v3_legacy_days'),2);
   console.log('Legacy claim contention, rollback and cutover checks passed.');
   console.log('D1 cutover, import lock, concurrent writers, stale snapshots and rollback passed.');
+  for (const step of businessImageSteps) await a.query(step);
+  console.log('Business upload scope, session, legacy asset and stale activation checks passed.');
 } finally {
   a.release(true);
   b.release(true);

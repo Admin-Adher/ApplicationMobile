@@ -97,7 +97,11 @@ describe('offline reserve media recovery', () => {
     expect(nativeUpload).not.toHaveBeenCalled();
   });
 
-  it('does not retry a transfer after the sync pass is cancelled', async () => {
+  it.each([
+    ['reserves', payload],
+    ['messages', { attachment_uri: uri }],
+    ['inventory_products', { photo_url: uri }],
+  ] as const)('does not retry a %s transfer after the sync pass is cancelled', async (table, original) => {
     const controller = new AbortController();
     const cancelAsync = vi.fn(async () => {});
     fetchMock.mockResolvedValueOnce(reserveResponse());
@@ -106,15 +110,27 @@ describe('offline reserve media recovery', () => {
       cancelAsync,
     });
 
-    const sync = uploadLocalPhotosInPayload('reserves', payload, { signal: controller.signal });
+    const sync = uploadLocalPhotosInPayload(table, original, { signal: controller.signal });
     await vi.advanceTimersByTimeAsync(0);
     controller.abort();
 
     const result = await sync;
-    expect(result).toMatchObject({ allOk: false, data: payload });
+    expect(result).toMatchObject({ allOk: false, data: original });
     expect(result.uploadErrors[0]).toContain('Synchronisation du média interrompue');
     expect(nativeUpload).toHaveBeenCalledTimes(1);
     expect(cancelAsync).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('scoped business image upload', () => {
+  it.each([['messages', 'attachment_uri'], ['inventory_products', 'photo_url']])(
+    'sends the destination and signed creation condition for %s', async (table, field) => {
+      fetchMock.mockResolvedValueOnce(Response.json({ ...(await reserveResponse().json()), createOnly: true }))
+        .mockResolvedValueOnce(Response.json({ ok: true, mediaRef }));
+      const result = await uploadLocalPhotosInPayload(table, { [field]: uri });
+      expect(result.allOk).toBe(true);
+      expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).destination).toBe(table);
+      expect(nativeUpload.mock.calls[0][2].headers).toMatchObject({ 'If-None-Match': '*' });
+    });
 });

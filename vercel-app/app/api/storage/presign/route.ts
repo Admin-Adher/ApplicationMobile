@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { businessImageEnabled, businessImageKey, businessImageSession } from '../../../../lib/business-image-v3';
 import { checkRateLimit } from '@/lib/rateLimit';
 import { isR2Configured, presignR2Upload } from '@/lib/r2';
 import { authenticateRequest, createServiceClient, enforcePrivateMediaClient } from '@/lib/server-auth';
@@ -62,7 +63,15 @@ export async function POST(req: NextRequest) {
     const contentType = String(body?.contentType ?? body?.content_type ?? '');
     const expectedSize = Number(body?.size ?? body?.expectedSize ?? 0);
     const provider = isR2Configured() ? 'r2' : 'supabase';
-    const { data, error } = await auth.supabase.rpc('server_begin_media_upload', {
+    const business = businessImageEnabled(auth) && kind === 'photo' &&
+      (body?.destination === 'messages' || body?.destination === 'inventory_products');
+    const scope = business && provider === 'r2' ? businessImageSession(auth) : undefined;
+    if (business && !scope) {
+      return NextResponse.json({ error: 'Envoi privé indisponible' }, { status: 409, headers });
+    }
+    const { data, error } = scope ? await auth.supabase.rpc('server_business_image_v3', {
+      ...scope, p_size: expectedSize, p_destination: body.destination, p_content_type: contentType,
+    }) : await auth.supabase.rpc('server_begin_media_upload', {
       p_user_id: auth.authority.userId,
       p_kind: kind,
       p_filename: filename,
@@ -76,9 +85,15 @@ export async function POST(req: NextRequest) {
     }
 
     if (provider === 'r2') {
+      if (scope && (reservation.organization_id !== scope.p_org || reservation.bucket !== 'photos' ||
+          reservation.media_ref !== 'btmedia://' + reservation.asset_id ||
+          !businessImageKey(scope.p_org, reservation.asset_id, reservation.object_key))) {
+        return NextResponse.json({ error: 'Réservation non conforme' }, { status: 409, headers });
+      }
       const { uploadUrl, expiresIn } = await presignR2Upload(
         reservation.object_key,
         contentType,
+        Boolean(scope),
       );
       return NextResponse.json({
         provider,
@@ -87,6 +102,7 @@ export async function POST(req: NextRequest) {
         bucket: reservation.bucket,
         objectKey: reservation.object_key,
         uploadUrl,
+        ...(scope && { createOnly: true }),
         expiresIn,
       }, { headers });
     }

@@ -1,0 +1,115 @@
+// Server-only proof for one independently pinned document inventory.
+// No object lookup, presigning, writes or caller-supplied storage settings.
+import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
+import {commandStorage} from '../../cloudflare/plan-storage-client-v3.mjs';
+import {id,uuid,safeKey,validTag} from '../../cloudflare/plan-photo-types-v3.mjs';
+
+const path='/api/plan-head-batch-v3';
+const maximum=131072;
+const headers={'cache-control':'private, no-store','x-content-type-options':'nosniff',
+  'cross-origin-resource-policy':'same-origin'};
+const check=x=>{if(!x)throw Error('HEAD_BATCH');};
+const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const sign=(secret,label,bytes)=>createHmac('sha256',secret).update(label+'\n').update(bytes).digest('hex');
+const matches=(actual,expected)=>hex(actual)&&timingSafeEqual(Buffer.from(actual),Buffer.from(expected));
+
+function settings(env){
+  const {PLAN_READER_V3_ORG:org,PLAN_READER_V3_SITE:site,PLAN_HEAD_BATCH_BASELINE:baseline,
+    PLAN_HEAD_BATCH_SECRET:secret,PLAN_HEAD_BATCH_PIN:pin}=env;
+  check(env.PLAN_HEAD_BATCH_MODE==='active'&&uuid(org)&&id(site)&&uuid(baseline)&&
+    hex(pin)&&hex(secret)&&secret!==pin&&!env.NODE_DEBUG);
+  // Only the existing Vercel R2 configuration may be selected here.
+  for(const name of Object.keys(env)){
+    check(name!=='PLAN_OBJECTS'&&!name.startsWith('PLAN_R2_'));
+    if(name!=='PLAN_HEAD_BATCH_SECRET'&&/(?:SECRET|TOKEN|_KEY|FINGERPRINT)/.test(name))
+      check(env[name]!==secret);
+  }
+  return {org,site,baseline,secret,pin};
+}
+
+async function body(req,signal){
+  const length=req.headers.get('content-length');
+  check(req.body&&!req.bodyUsed&&!req.headers.has('content-encoding')&&
+    (length===null||(!req.headers.has('transfer-encoding')&&/^[1-9]\d{0,5}$/.test(length)&&Number(length)<=maximum)));
+  const reader=req.body.getReader(),buffer=Buffer.alloc(maximum);
+  const stop=()=>{reader.cancel().catch(()=>{});};
+  signal.addEventListener('abort',stop,{once:true});
+  let n=0;
+  try{
+    while(!signal.aborted){
+      const {done,value}=await reader.read();
+      if(done)break;
+      check(value instanceof Uint8Array&&value.length>0&&n+value.length<=maximum);
+      buffer.set(value,n);
+      n+=value.length;
+    }
+  }finally{signal.removeEventListener('abort',stop);stop();}
+  check(!signal.aborted&&n>0&&(length===null||n===Number(length)));
+  return buffer.subarray(0,n);
+}
+
+function inventory(raw,{org,site,baseline,pin}){
+  const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(raw);
+  const parsed=JSON.parse(text);
+  check(Array.isArray(parsed)&&parsed.length===4&&JSON.stringify(parsed)===text);
+  const [version,time,nonce,entries]=parsed;
+  check(version===1&&Number.isSafeInteger(time)&&typeof nonce==='string'&&/^[a-f0-9]{32}$/.test(nonce)&&
+    Array.isArray(entries)&&entries.length>=1&&entries.length<=100);
+  let previous='';
+  const assets=new Set();
+  for(const entry of entries){
+    check(Array.isArray(entry)&&entry.length===4);
+    const [plan,asset,key,etag]=entry;
+    check(id(plan)&&previous<plan&&uuid(asset)&&!assets.has(asset)&&safeKey(key)&&
+      !key.startsWith('private/plan-v2/')&&validTag(etag));
+    previous=plan;
+    assets.add(asset);
+  }
+  const expected=createHash('sha256').update(JSON.stringify([1,org,site,baseline,entries])).digest('hex');
+  check(matches(pin,expected));
+  return {time,entries};
+}
+
+export async function verifyHeadBatch(req,env,io){
+  const stop=new AbortController();
+  try{
+    const config=settings(env);
+    const {AwsClient,send}=io;
+    const url=new URL(req.url),h=req.headers,signature=h.get('x-bt-signature');
+    check(req.method==='POST'&&url.protocol==='https:'&&req.url===url.origin+path&&
+      h.get('content-type')==='application/json'&&hex(signature)&&
+      !['origin','referer','cookie','authorization','sec-fetch-site','access-control-request-method',
+        'access-control-request-headers','x-bt-proof'].some(name=>h.has(name))&&!req.signal.aborted);
+    const raw=await body(req,AbortSignal.any([req.signal,AbortSignal.timeout(16000)]));
+    check(matches(signature,sign(config.secret,'request',raw)));
+    const {time,entries}=inventory(raw,config);
+    const fresh=()=>{
+      const age=Date.now()-time;
+      check(!req.signal.aborted&&!stop.signal.aborted&&age>=-1000&&age<=15000);
+      return 15001-age;
+    };
+    const deadline=AbortSignal.timeout(fresh());
+    const storage=commandStorage({
+      PLAN_R2_ACCOUNT_ID:env.R2_ACCOUNT_ID,PLAN_R2_BUCKET:env.R2_BUCKET,
+      PLAN_R2_ACCESS_KEY_ID:env.R2_ACCESS_KEY_ID,PLAN_R2_SECRET_ACCESS_KEY:env.R2_SECRET_ACCESS_KEY,
+    },AwsClient,request=>{
+      fresh();
+      check(!deadline.aborted&&request.method==='HEAD'&&request.headers.has('if-match'));
+      return send(request,{signal:AbortSignal.any([request.signal,req.signal,stop.signal,deadline])});
+    });
+    for(let i=0;i<entries.length;i+=4){
+      fresh();
+      await Promise.all(entries.slice(i,i+4).map(async([,,key,etag])=>{
+        const current=await storage.head(key,etag);
+        check(current.etag===etag);
+      }));
+    }
+    const proof=sign(config.secret,'checked',raw);
+    fresh();
+    check(!deadline.aborted);
+    return new Response(null,{status:204,headers:{...headers,'x-bt-proof':proof}});
+  }catch{
+    stop.abort();
+    return new Response(null,{status:403,headers});
+  }
+}

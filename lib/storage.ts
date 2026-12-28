@@ -236,7 +236,9 @@ async function retryMediaStep<T>(attempt: () => Promise<T>): Promise<T> {
   }
 }
 
+type BusinessDestination = 'messages' | 'inventory_products';
 type PresignedUpload = {
+  createOnly?: boolean;
   provider: 'r2' | 'supabase';
   assetId: string;
   mediaRef: string;
@@ -257,6 +259,7 @@ async function requestPresignedUpload(
   accessToken: string,
   timeoutMs: number,
   signal?: AbortSignal | null,
+  destination?: BusinessDestination,
 ): Promise<PresignedUpload> {
   const label = 'réservation du média';
   return fetchMedia(async requestSignal => {
@@ -267,7 +270,7 @@ async function requestPresignedUpload(
         Authorization: `Bearer ${accessToken}`,
         ...privateMediaClientHeaders(),
       },
-      body: JSON.stringify({ kind, filename, contentType, size }),
+      body: JSON.stringify({ kind, filename, contentType, size, destination }),
       signal: requestSignal,
     });
     if (!response.ok) throw mediaApiError('Réservation du média refusée', response.status);
@@ -301,7 +304,7 @@ async function putFileToR2(
         {
           httpMethod: 'PUT',
           uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
-          headers: { 'Content-Type': contentType },
+          headers: { 'Content-Type': contentType, ...(presigned.createOnly === true && { 'If-None-Match': '*' }) },
         },
         timeoutMs,
         'envoi vers R2',
@@ -322,7 +325,7 @@ async function putFileToR2(
     const response = await fetch(uploadUrl, {
       method: 'PUT',
       body: blob,
-      headers: { 'Content-Type': contentType },
+      headers: { 'Content-Type': contentType, ...(presigned.createOnly === true && { 'If-None-Match': '*' }) },
       signal: requestSignal,
     });
     if (!response.ok) throw mediaHttpError('Envoi vers R2 refusé', response.status);
@@ -413,6 +416,7 @@ async function uploadRegisteredMedia(
   timeoutMs: number,
   tag: string,
   signal?: AbortSignal | null,
+  destination?: BusinessDestination,
 ): Promise<{ url: string | null; error: string | null }> {
   const deadline = Date.now() + timeoutMs;
   const remaining = (maximum = timeoutMs) => {
@@ -433,7 +437,7 @@ async function uploadRegisteredMedia(
     if (!Number.isFinite(size) || size <= 0) return { url: null, error: 'Taille de fichier invalide' };
     const token = await getAccessToken();
     const reservation = await requestPresignedUpload(
-      kind, filename, contentType, size, token, remaining(MEDIA_API_TIMEOUT_MS), signal,
+      kind, filename, contentType, size, token, remaining(MEDIA_API_TIMEOUT_MS), signal, destination,
     );
     if (reservation.provider === 'r2') {
       // Replay the same object key with the same file after a transient failure.
@@ -529,6 +533,7 @@ async function _uploadPhotoWithError(
   filename: string,
   timeoutMs: number = PHOTO_UPLOAD_TIMEOUT_MS,
   signal?: AbortSignal | null,
+  destination?: BusinessDestination,
 ): Promise<{ url: string | null; error: string | null }> {
   if (!isSupabaseConfigured) return { url: null, error: 'Supabase non configuré' };
   const startedAt = Date.now();
@@ -548,7 +553,7 @@ async function _uploadPhotoWithError(
     const remaining = remainingBudgetMs();
     if (remaining <= 0) return { url: null, error: timeoutMessage() };
     return await uploadRegisteredMedia(
-      'photo', uri, filename, contentType, remaining, '[uploadPhoto]', signal,
+      'photo', uri, filename, contentType, remaining, '[uploadPhoto]', signal, destination,
     );
 
   } catch (e) {
@@ -741,7 +746,8 @@ export async function uploadLocalPhotosInPayload(
   }
   // Tous les envois de cette charge utile partagent le signal d'annulation.
   const uploadPhotoWithSignal = (uri: string, filename: string) =>
-    _uploadPhotoWithError(uri, filename, undefined, options?.signal);
+    _uploadPhotoWithError(uri, filename, undefined, options?.signal,
+      table === 'messages' || table === 'inventory_products' ? table : undefined);
   const data = { ...payload };
   let allOk = true;
   let hadLocal = false;
