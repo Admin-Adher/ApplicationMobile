@@ -10,7 +10,7 @@ import { createVisibleSync, isVisibleReadDenied, visibleLocalRows } from '@/lib/
 import { wakeRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
-import { Alert } from 'react-native';
+import { Alert, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
@@ -26,7 +26,8 @@ import { getReserveDescriptionText } from '@/lib/reserveDescription';
 import { mergeWithCache, readCache, writeCache, pendingIdsForTable, isSupabaseSessionValid } from '@/lib/offlineCache';
 import { isLocalUri, uploadLocalPhotosInPayload } from '@/lib/storage';
 import { hasPendingReserveCreateOperation } from '@/lib/reservePhotoIntegrity';
-import { reservePhotoRetention } from '@/lib/reservePhotoRetention';
+import { reservePhotoRetention } from '../../lib/reservePhotoRetention';
+import { coverDiagnostic } from '../../lib/reserveCoverDiagnostic';
 import { triggerReserveCreatedPush } from '@/lib/push/client';
 import { RESERVES_CACHE_KEY } from '@/lib/cacheKeys';
 import i18n from '@/lib/i18n';
@@ -268,7 +269,10 @@ export function useReserves() {
   useEffect(() => () => serverRows.reset(), [serverRows, user]);
   useEffect(() => {
     previewOwner.current = queueLoaded && !isSessionValidationPending ? user : null;
-    return () => { previewOwner.current = null; };
+    return () => {
+      previewOwner.current = null;
+      if (user) coverDiagnostic.forget(user);
+    };
   }, [user, queueLoaded, isSessionValidationPending]);
   const isOnlineRef = useRef(isOnline);
   useEffect(() => { isOnlineRef.current = isOnline; }, [isOnline]);
@@ -437,11 +441,16 @@ export function useReserves() {
         await writeCache(RESERVES_CACHE_KEY, merged, userId);
         clearServerRetry();
         const local = newerRows();
+        if (Platform.OS === 'android' && user && user === previewOwner.current && !signal.aborted &&
+            !local && Array.isArray(data) && queryClient.getQueryCache().find({
+              queryKey: queryKeys.reserves(), exact: true,
+            }) === pendingQuery) coverDiagnostic.remember(user, data);
         if (!local && currentQueue.length === 0 && !queueRef.current?.length) confirm?.();
         return local ?? merged;
       } catch (err) {
         if (scoped && (err as Error)?.name === 'AbortError' && !signal.aborted) throw err;
         if (signal.aborted) return cached ?? [];
+        if (user && user === previewOwner.current && isVisibleReadDenied(err)) coverDiagnostic.forget(user);
         if (scoped && isVisibleReadDenied(err)) {
           if (!userId || user !== previewOwner.current) return [];
           serverRows.deny(userId);

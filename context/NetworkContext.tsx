@@ -40,7 +40,7 @@ import { queryKeys } from '@/lib/queryKeys';
 import { beginAndroidWake } from '@/lib/androidWakeReceipt';
 import { completedQueueRefresh, wakeRefreshOwner } from '@/lib/foregroundSync';
 import { RESERVES_CACHE_KEY, VISITES_CACHE_KEY } from '@/lib/cacheKeys';
-import { reservePhotoRetention } from '@/lib/reservePhotoRetention';
+import { reservePhotoRetention } from '../lib/reservePhotoRetention';
 import { triggerMessagePush, triggerReserveCreatedPush } from '@/lib/push/client';
 import type { Comment, InventoryMovement, InventoryProduct, Photo, Reserve, Visite } from '@/constants/types';
 import {
