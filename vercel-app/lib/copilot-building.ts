@@ -5,6 +5,9 @@ import type { Row,Snapshot } from './copilot-data';
 import { coverageLine,incomplete,surveyPlans,type SurveyLoader } from './copilot-survey';
 import { bedroomEvidence } from './copilot-bedrooms';
 import { roomRegister } from './copilot-rooms';
+import { gridOf,type Grid } from './copilot-grid';
+import { auditBedrooms,roomAlignment,type FloorEvidence } from './copilot-bedroom-audit';
+import type { ModelInput,ModelResult } from './copilot-model';
 
 const inventory=/\b(chambres?|pieces?|rooms?|bedrooms?|habitacion(?:es)?|cuartos?|dormitorios?|espacios?)\b/;
 const count=/\b(combien|nombre|compte|compter|denombr\w*|recense\w*|total|how many|count|number of|cuant[oa]s|cantidad|numero de)\b/;
@@ -36,7 +39,7 @@ const titleLevel=(row:Row)=>Number(fold(row.name||'').match(/\b(?:nivel|niveau|l
 
 type RecordPage={
   row:Row;source:Source;ids:string[];suggested:number;other:boolean;
-  series?:string;references:Set<string>;
+  series?:string;references:Set<string>;grid?:Grid;
 };
 type Floor={name:string;ids:Set<string>;files:number;suggested:number};
 const emptyFloor=(name:string):Floor=>({name,ids:new Set(),files:0,suggested:0});
@@ -65,7 +68,8 @@ function overlapping(page:RecordPage,pages:RecordPage[],declared:Set<string>){
 // This tool receives an authorized catalogue and an authorized single-sheet
 // loader. Retain only label sets while iterating, never a building of rasters.
 export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefined,
-    load:SurveyLoader,signal:AbortSignal):Promise<Result|undefined>{
+    load:SurveyLoader,signal:AbortSignal,generate?:(input:ModelInput)=>Promise<ModelResult>):Promise<Result|undefined>{
+  const started=Date.now();
   const {lang}=input;
   const t=(fr:string,en:string,es:string)=>say(lang,fr,en,es);
   let q=fold(input.question||'');
@@ -111,7 +115,7 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
     const series=/\b(\d+\.[a-z]\d+\.\d+[a-z])\.\d+\b/gi;
     const references=new Set(Array.from(text.matchAll(series),m=>m[1].toUpperCase()));
     const title=String(row.name||'').matchAll(series).next().value;
-    pages.push({row,source:sheet.source,ids,suggested:beds.suggested,other,references,series:title?.[1].toUpperCase()});
+    pages.push({row,source:sheet.source,ids,suggested:beds.suggested,other,references,grid:onlyBeds?gridOf(sheet.input):undefined,series:title?.[1].toUpperCase()});
   });
   const grouped=new Map<string,Map<string,Floor>>();
   const declared=new Set(buildings.map(b=>normal(b.name)));
@@ -156,12 +160,16 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
   }
   const details:string[]=[];
   let total=0,estimated=0;
+  const floorEvidence:FloorEvidence[]=[];
   for(const [block,floors] of grouped){
     let subtotal=0,extra=0;
     for(const floor of floors.values()){
       if(!floor.files)partial=true;
       subtotal+=floor.ids.size;
-      extra+=Math.max(0,floor.suggested-floor.ids.size);
+      const inferred=Math.max(0,floor.suggested-floor.ids.size);
+      extra+=inferred;
+      if(floor.ids.size||inferred)floorEvidence.push({building:names.get(block)!,level:floor.name,
+        labels:[...floor.ids],estimated:inferred});
       if(!across){
         const labels=list(floor.ids,lang);
         details.push('• '+floor.name+' — '+(floor.files?Math.max(floor.ids.size,floor.suggested)+(labels?' ('+labels+')':''):
@@ -198,8 +206,17 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
     if((size+=line.length+1)>7200){lines.push('…');break;}
     lines.push(line);
   }
-  return {text:lines.join('\n'),sources:sources.slice(0,12),mode:'rules',warning:partial?t(
+  const baseline:Result={text:lines.join('\n'),sources:sources.slice(0,12),mode:'rules',warning:partial?t(
     'Relevé partiel ou estimatif. Vérifier les niveaux couverts et les espaces sans numéro avant de retenir un total.',
     'Partial or estimated count. Verify floor coverage and unnumbered spaces before confirming the total.',
     'Recuento parcial o estimado. Verifica las plantas y los espacios sin número antes de confirmar el total.'):undefined};
+  if(across&&onlyBeds&&generate){
+    const geometry=roomAlignment(floorEvidence,pages.filter(p=>key(p.row)&&levelKey(p.row)).map(p=>({
+      building:names.get(key(p.row))!,level:clean(p.row.level,80),label:clean(p.row.name,160),labels:p.ids,
+      grid:p.grid,source:p.source,
+    })));
+    return auditBedrooms(input,baseline,floorEvidence,geometry,sources,generate,
+      !incomplete(coverage)&&!signal.aborted&&Date.now()-started<40_000);
+  }
+  return baseline;
 }

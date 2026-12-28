@@ -15,6 +15,7 @@ import type { SurveySheet } from './copilot-survey';
 import { buildingInventory,wholeSite } from './copilot-building';
 import { createSurvey,type Survey } from './copilot-batch';
 import { compareCatalogue } from './copilot-catalogue';
+import { runModel } from './copilot-model';
 import { relatedDocuments,relatedOperations,isTechnical } from './copilot-technical';
 import { siteContext,withSiteTools } from './copilot-site-context';
 
@@ -167,7 +168,7 @@ export async function siteChat(request:Request,auth:Auth,scope:Scope,input:Input
     survey??=createSurvey(auth,input.projectId,selection.map(p=>p.id));
     return loadSheet(request,auth,scope,input,{kind:'plan',row},1,survey);
   };
-  const building=await buildingInventory(input,d,file?.kind==='plan'?file.row:undefined,load,request.signal);
+  const building=await buildingInventory(input,d,file?.kind==='plan'?file.row:undefined,load,request.signal,model=>runModel(auth.supabase,model));
   if(building)return building;
   if(wholeSite.test(q)&&(drawingWords.test(q)||roomWords.test(q)||isTechnical(q)||compareWords.test(q))&&
     (!issueWords.test(q)||isTechnical(q)||compareWords.test(q))){

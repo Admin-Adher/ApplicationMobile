@@ -312,8 +312,9 @@ describe('Project-wide survey',()=>{
     expect(result.text).toContain('Alpha — 50');
     expect(result.text).toContain('Bravo — 1');
     expect(tools.open).toHaveBeenCalledTimes(51);
-    expect(tools.model).not.toHaveBeenCalled();
-    expect(result.warning).toBeUndefined();
+    expect(tools.model).toHaveBeenCalledTimes(1);
+    expect(result.mode).toBe('rules');
+    expect(result.warning).toBeTruthy();
   });
   it('deduplicates details but preserves a shared file assigned to different buildings',async()=>{
     const plans=[row('d1'),row('d2'),row('d3','Bravo')];
@@ -322,7 +323,7 @@ describe('Project-wide survey',()=>{
       history:[{role:'user',text:'Combien de chambres dans ce bâtiment ?'}]},{...all,plans});
     expect(result.text).toContain('2 chambres numérotées');
     expect(result.text).toContain('une seule fois');
-    expect(result.warning).toBeUndefined();
+    expect(result.warning).toContain('non validée');
     expect(result.text).not.toContain('900');
     expect(result.text).toContain('1 PDF distinct');
     expect(JSON.stringify(result)).not.toContain('PRIVATE_TAG');
