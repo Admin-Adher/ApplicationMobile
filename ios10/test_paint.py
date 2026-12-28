@@ -30,6 +30,11 @@ class Receipts(unittest.TestCase):
     def complete(self):
         self.pair()
         self.pair('compare','site_plans','B',70,1)
+    def test_import_only_retry_policy(self):
+        for i in range(5):
+            self.assertEqual(server.retry_batch('QA_ORIGIN',i),i<2)
+            for code in ('QA_DRIFT','QA_DENY','QA_SCOPE','QA_STEP','QA_ACCESS','QA_STALE','QA_SIGN',''):
+                self.assertFalse(server.retry_batch(code,i))
     def test_stricter_of_two_clocks(self):
         self.complete()
         self.trace.accept(self.msg,'ios')

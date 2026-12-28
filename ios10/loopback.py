@@ -103,6 +103,12 @@ relay=os.environ.get('BT_RELAY','')
 fake=not relay
 scope={'owner':'fixture','projectId':'test','plans':['A','B'],'count':2}
 ticket=None
+# Only retry isolated import batches, before any measurement. The server
+# verifies the lease, index and snapshot on each attempt. No action in
+# the timing series, scope failure or authorization failure is retried.
+def retry_batch(code,attempt):
+    return attempt<2 and code in ('QA_BUSY','QA_RESOLVER','QA_VISIBLE','QA_FAILURE','QA_ORIGIN')
+
 def initialize():
     global ticket,scope
     if fake:return
@@ -142,7 +148,7 @@ def initialize():
                 if code=='QA_AWAIT' and attempt<27:
                     time.sleep(8)
                     continue
-                if attempt>=2 or code not in ('QA_BUSY','QA_RESOLVER','QA_VISIBLE','QA_FAILURE'):raise
+                if not retry_batch(code,attempt):raise
                 time.sleep(3)
         if result.get('done') is True:
             ticket=result['ticket']

@@ -61,6 +61,6 @@ jobs:
           # Check both local WebKit engines before requesting a one-run identity.
           env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u BT_RELAY python3 -I ios10/loopback.py
           echo "Synthetic Mac and iPhone checks passed"
-          export BT_RELAY=https://bt-wk-7a5cb3c6fefd.atelier-612d2388fe.workers.dev
+          export BT_RELAY=https://bt-wk-3f3132852fa1.atelier-612d2388fe.workers.dev
           python3 -I ios10/loopback.py
 
