@@ -78,6 +78,28 @@ export async function verifyBaselineCatalog(session,{org,site,baseline},data) {
   }
 }
 
+// A sheet needs one conditional HEAD followed by three concurrent layer
+// reads. Limit each wave to two sheets, release decoded pages immediately
+// and drain the wave before rejecting or starting more work.
+export async function verifyPublicationAssets(catalog,site,readPreparedV2,validUntil,approvalUntil) {
+  function current(){
+    check(live(validUntil),'LEASE');
+    if(approvalUntil!==undefined)check(live(approvalUntil),'ACTORS');
+  }
+  async function verify({meta,candidate,prepared}){
+    const file=await readPreparedV2(null,structuredClone(prepared),structuredClone(candidate),site,meta.id,false,false);
+    check(file?.version===1&&file.page===1&&file.planId===meta.id&&file.assetId===candidate.asset_id&&
+      Array.isArray(file.part?.images)&&file.part.images.length===1&&!!file.part.analysis,'ASSET');
+  }
+  for(let i=0;i<catalog.length;i+=2){
+    current();
+    const wave=await Promise.allSettled(catalog.slice(i,i+2).map(verify));
+    const failure=wave.find(x=>x.status==='rejected');
+    if(failure)throw failure.reason;
+  }
+  current();
+}
+
 export function createD1Source({db,pilot,directory,sessionsForSite,publicationDirectory,readPreparedV2,ttlMs=300000,verifyExternalFence}) {
   const {org,site,baseline,admissions,requirePhotoRegistry}=structuredClone(pilot);
   const direct=pilot.publication==='directory';
@@ -181,11 +203,7 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
     check(data&&nonce===lease.nonce&&lease.org===org&&lease.site===site&&live(lease.validUntil)&&
       Object.entries(data.descriptor).every(([k,v])=>lease[k]===v),'LEASE');
     reserved=undefined;
-    for(const {meta,candidate,prepared} of data.catalog) {
-      const file=await readPreparedV2(null,structuredClone(prepared),structuredClone(candidate),site,meta.id,false,false);
-      check(file?.version===1&&file.page===1&&file.planId===meta.id&&file.assetId===candidate.asset_id&&
-        file.part?.images?.length===1&&!!file.part.analysis,'ASSET');
-    }
+    await verifyPublicationAssets(data.catalog,site,readPreparedV2,lease.validUntil,evidence?.expires);
     let owners;
     if(direct) {
       check(live(evidence.expires),'ACTORS');

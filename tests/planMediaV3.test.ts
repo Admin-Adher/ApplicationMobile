@@ -240,3 +240,23 @@ it('takes a web selection through the real media Worker, rejects a withdrawn D1 
     assert.equal(sign.mock.calls.length,1);
   } finally {for(const fn of cleanups.reverse())fn();}
 });
+
+it('requires 65 seconds left on the approval to issue a one-minute PDF link',async()=>{
+  const now=Date.now();
+  const clock=vi.spyOn(Date,'now').mockReturnValue(now);
+  try{
+    for(const delta of [60000,64000,64999]){
+      send.mockResolvedValueOnce(Response.json({...doc(),validUntil:now+delta}));
+      assert.equal((await resolvePlanFiles(req())).status,403);
+    }
+    assert.equal(sign.mock.calls.length,0);
+    send.mockResolvedValueOnce(Response.json({...doc(),validUntil:now+65000}));
+    assert.equal((await resolvePlanFiles(req())).status,200);
+    assert.deepEqual(sign.mock.calls,[['one.pdf',60],['two.pdf',60]]);
+    sign.mockClear();
+    clock.mockReturnValue(now+1);
+    send.mockResolvedValueOnce(Response.json({...doc(),validUntil:now+65000}));
+    assert.equal((await resolvePlanFiles(req())).status,403);
+    assert.equal(sign.mock.calls.length,0);
+  }finally{clock.mockRestore();}
+});

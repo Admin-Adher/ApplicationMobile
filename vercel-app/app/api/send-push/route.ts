@@ -1,4 +1,4 @@
-import { legacyReserveNoticeAllowed } from '@/lib/plan-notice-legacy-v3';
+import { claimLegacyReminder, legacyReserveNoticeAllowed, parseReminderDeadline } from '@/lib/plan-notice-legacy-v3';
 import { NextRequest, NextResponse } from 'next/server';
 import { getReserveStatusLabel } from '@/lib/reserveLabels';
 import { checkRateLimit } from '@/lib/rateLimit';
@@ -382,22 +382,25 @@ async function pushForReserve(supabase: any, profile: any, body: any, statusChan
 
 async function pushOverdueReserves(supabase: any) {
   const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  today.setUTCHours(0, 0, 0, 0);
   const todayISO = today.toISOString().split('T')[0];
   const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
+  yesterday.setUTCDate(yesterday.getUTCDate() - 1);
   const yesterdayISO = yesterday.toISOString().split('T')[0];
   const stats = { scanned: 0, notified: 0, sent: 0, errors: 0, rejected: 0, unconfirmed: 0, configurationError: false };
   const limit = 7;
 
   const { data: reserves, error } = await supabase
     .from('reserves')
-    .select('id, title, priority, status, deadline, companies, company, chantier_id, organization_id, archived_at, deleted_at, overdue_push_last_notified_date, overdue_push_reminder_count')
+    .select('id, title, priority, status, deadline, companies, company, chantier_id, organization_id, archived_at, deleted_at, version, overdue_push_last_notified_date, overdue_push_reminder_count')
     .not('status', 'in', '(closed,verification)')
-    .not('deadline', 'is', null)
-    .lt('deadline', todayISO);
+    .not('deadline', 'is', null);
   if (error) throw error;
-  const list = (reserves ?? []).filter(legacyReserveNoticeAllowed);
+  const list = (reserves ?? []).filter((r: any) => {
+    if (!legacyReserveNoticeAllowed(r)) return false;
+    const deadline = parseReminderDeadline(r.deadline);
+    return deadline !== null && deadline.getTime() < today.getTime();
+  });
   stats.scanned = list.length;
   if (list.length === 0) return stats;
   const orgIds: string[] = Array.from(new Set<string>(list.map((r: any) => String(r.organization_id ?? '')).filter(Boolean)));
@@ -452,7 +455,7 @@ async function pushOverdueReserves(supabase: any) {
       const orgCompanies = companiesByOrg.get(reserve.organization_id) ?? [];
       const matchedCompanies = orgCompanies.filter(c => names.some(name => sameName(name, c.name)));
       if (matchedCompanies.length === 0) continue;
-      const daysLate = Math.max(1, Math.round((today.getTime() - new Date(reserve.deadline).getTime()) / 86400000));
+      const daysLate = Math.max(1, Math.round((today.getTime() - parseReminderDeadline(reserve.deadline)!.getTime()) / 86400000));
       const previousCount = typeof reserve.overdue_push_reminder_count === 'number' ? reserve.overdue_push_reminder_count : 0;
       const continuing = reserve.overdue_push_last_notified_date === yesterdayISO || reserve.overdue_push_last_notified_date === todayISO;
       const reminderCount = continuing ? previousCount : 0;
@@ -481,6 +484,7 @@ async function pushOverdueReserves(supabase: any) {
         }
       }
 
+      if (!seenUsers.size || !await claimLegacyReminder(supabase, reserve, todayISO, 'push')) continue;
       const [pushStats, browserStats] = await Promise.all([
         sendExpoPushMessages(supabase, messages),
         sendBrowserPush(supabase, reserve.organization_id, [...seenUsers], 'Une réserve est en retard.', '/web?reserve=' + encodeURIComponent(reserve.id)),

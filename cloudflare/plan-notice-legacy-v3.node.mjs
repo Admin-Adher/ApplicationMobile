@@ -6,7 +6,7 @@ import {stripTypeScriptTypes} from 'node:module';
 import {runInNewContext} from 'node:vm';
 
 const org=randomUUID(),site='school';
-const row={id:'r',organization_id:org,chantier_id:site,deadline:'2020-01-01',status:'open'};
+const row={id:'r',version:1,organization_id:org,chantier_id:site,deadline:'2020-01-01',status:'open'};
 const fence={PLAN_NOTICE_V3_LEGACY:'fenced',PLAN_READER_V3_ORG:org,PLAN_READER_V3_SITE:site};
 
 // Load the actual route bodies without Next, a network, or provider imports.
@@ -118,10 +118,27 @@ function mockLegacy({reply,problem,deviceAliases=false,truncated=false}={}){
     };
     return query;
   }
+  const attempts = new Set();
+  async function rpc(name, payload) {
+    assert.equal(name,'server_claim_legacy_reminder');
+    assert.equal(payload.p_org,org);
+    assert.equal(payload.p_site,site);
+    assert.equal(payload.p_reserve,'r');
+    assert.equal(payload.p_day,new Date().toISOString().slice(0,10));
+    assert.equal(payload.p_version,1);
+    const identity=JSON.stringify([payload.p_channel,payload.p_email]);
+    if (attempts.has(identity)) return {data:false};
+    attempts.add(identity);
+    if (problem==='claim') return {error:{message:'unconfirmed'},data:null};
+    return {data:true};
+  }
   const ctx={
+    parseReminderDeadline:load('lib/plan-notice-legacy-v3','parseReminderDeadline',{}),
+    claimLegacyReminder:load('lib/plan-notice-legacy-v3','claimLegacyReminder',{process:{env:{}}}),
     process:{env:{CRON_SECRET:'synthetic'}},NextResponse:Response,legacyReserveNoticeAllowed:gate({}),
-    createServiceClient:()=>({from}),authenticateRequest:async()=>({authority:{userId:'owner',organizationId:org}}),
+    createServiceClient:()=>({from,rpc}),authenticateRequest:async()=>({authority:{userId:'owner',organizationId:org}}),
     checkRateLimit:()=>({allowed:true}),getReserveStatusLabel:()=>'',deliverBrowserPush:async()=>({webSent:0,webExpired:0}),
+    isOptedOut:async()=>false,OPTOUT_EXEMPT_EMAIL_TYPES:new Set(),EmailQueueError:class extends Error{},
     getOrganizationUsers:async()=>[{id:'usr1',organizationId:org,companyId:'company',role:'conducteur',email:'qa@example.invalid'}],
     fetch:async(_url,options)=>{
       const batch=JSON.parse(options.body);
@@ -131,10 +148,13 @@ function mockLegacy({reply,problem,deviceAliases=false,truncated=false}={}){
     reserveOverdueEmail:()=>({subject:'test',html:'test'}),withUnsubscribeFooter:()=>'',listUnsubscribeHeaders:()=>({}),
     APP_URL:'https://example.invalid',buildReserveUrl:()=>'',sendEmail:async m=>{email.push(m);return {success:true};},
   };
-  return {rows,writes,sent,email,ctx,from,run:async(type='reserve-overdue')=>{
-    const route=type==='cron'?'cron/overdue-reserves':'send-push';
-    const run=load('app/api/'+route+'/route',type==='cron'?'GET':'POST',ctx);
-    const response=await run({headers:new Headers({authorization:'Bearer synthetic'}),json:async()=>({type,reserveId:'r'})});
+  return {rows,writes,sent,email,ctx,from,attempts,run:async(type='reserve-overdue')=>{
+    const route=type==='cron'?'cron/overdue-reserves':type==='manual'?'send-email':'send-push';
+    const run=load('app/api/'+route+'/route',type==='cron'?'GET':'POST',{...ctx});
+    const response=await run({headers:new Headers({authorization:'Bearer synthetic'}),json:async()=>type==='manual'
+        ?{type:'reserve-overdue',reserveId:'r',email:'qa@example.invalid',recipientName:'QA',
+          reserveTitle:'test',deadline:'2020-01-01',daysLate:1,companyName:'Example'}
+        :{type,reserveId:'r'}});
     return {code:response.status,body:await response.json()};
   }};
 }
@@ -244,5 +264,63 @@ test('daily reminders cannot assume the channel is enabled without a preference 
     x.rows.notification_preferences.length=0;
     assert.equal((await x.run(action)).code,200);
     assert.equal(x.sent.length+x.email.length+x.writes.length,0);
+  }
+});
+
+test('two legacy daily jobs share one irreversible claim per channel and recipient',async()=>{
+  for(const kind of ['reserve-overdue','cron']){
+    const x=mockLegacy();
+    const results=await Promise.all([x.run(kind),x.run(kind)]);
+    assert.equal(results.every(r=>r.code===200),true);
+    assert.equal(results.reduce((total,x)=>total+x.body.stats.notified,0),1);
+    assert.equal(x.attempts.size,1);
+    assert.equal(x.sent.length+x.email.length,1);
+  }
+  const y=mockLegacy();
+  await Promise.all([y.run('cron'),y.run('reserve-overdue')]);
+  assert.equal(y.attempts.size,2);
+  assert.equal(y.sent.length,1);
+  assert.equal(y.email.length,1);
+});
+
+test('direct legacy overdue email and scheduled reminder use the same normalized recipient key',async()=>{
+  const x=mockLegacy();
+  x.rows.profiles[0].email='qa@example.invalid';
+  const direct=await x.run('manual');
+  assert.equal(direct.code,200);
+  assert.equal(x.email.length,1);
+  assert.equal((await x.run('cron')).body.stats.emailsSent,0);
+  assert.equal(x.email.length,1);
+  assert.equal(x.attempts.size,1);
+});
+
+test('unknown claim or lost provider response cannot trigger a second submission',async()=>{
+  for(const kind of ['reserve-overdue','cron']){
+    const x=mockLegacy({problem:'claim'});
+    assert.equal((await x.run(kind)).body.ok,false);
+    await x.run(kind);
+    assert.equal(x.email.length+x.sent.length+x.writes.length,0);
+    const y=mockLegacy({reply:()=>Promise.reject(Error('offline'))});
+    y.ctx.sendEmail=async m=>{y.email.push(m);throw Error('offline');};
+    assert.equal((await y.run(kind)).body.ok,false);
+    await y.run(kind);
+    assert.equal(y.email.length+y.sent.length,1);
+    assert.equal(y.writes.length,0);
+  }
+});
+
+test('both daily channels agree on UTC, French dates and invalid calendar days',async()=>{
+  for(const kind of ['reserve-overdue','cron']){
+    for(const [deadline,expected] of [['31/01/2020',1],['2020-01-31',1],['29/02/2024',1],
+      ['31/02/2020',0],['2021-02-29',0],['2020-01-01oops',0],['01/01/2999',0],
+      [new Date().toISOString().slice(0,10),0],['—',0]]){
+      const x=mockLegacy();
+      x.rows.reserves[0].deadline=deadline;
+      const result=await x.run(kind);
+      assert.equal(result.code,200);
+      assert.equal(result.body.stats.scanned,expected);
+      assert.equal(x.attempts.size,expected);
+      assert.equal(x.sent.length+x.email.length,expected);
+    }
   }
 });

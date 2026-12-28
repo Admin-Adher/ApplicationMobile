@@ -366,3 +366,44 @@ The initial bulk importer still uses the original source. Positive
 policy refreshes, the trusted gateway and live source cutover are separate
 deployment concerns. The synthetic queue tests exercise both channels,
 account bans, late revocations, catalogue failures and replay across modes.
+
+## Holding legacy daily reminders during handover
+
+Install `20261228180000_plan_v3_legacy_days.sql` atomically before
+deploying these legacy handlers. It requires the private plan fence,
+versioned reserves, both daily reminder columns, archive and deletion
+flags, email opt-outs and the email notification log. Confirm that only
+the server service role can execute `server_claim_legacy_reminder` and
+that PostgREST has reloaded its schema. Missing or ambiguous responses
+stop the affected send.
+
+Each daily push fan-out takes one permanent claim per organization,
+reserve and UTC day. The scheduled and direct overdue email routes
+share one claim per normalized recipient on that day, including
+escalations. The version and current fence are checked inside the
+transaction. The claim outlives failed replies, provider errors, lost
+counter updates and changes to the reserve. This deliberately trades
+automatic retries for at-most-once submission. Reconcile omissions and
+partial submissions without clearing or resending a claim.
+
+Before enabling Cloudflare, stop older versions and other producers,
+block new legacy submissions with the site fence, and drain every
+in-flight request. The database lock covers authorization only. It
+does not extend over the external provider call. Extract the private
+reconciliation slots with the operator connection after draining.
+
+```sql
+select reserve,channel,slot,actor,target,outcome
+from private.plan_v3_legacy_day_holds
+where org=$1 and site=$2 and utc_day=$3;
+```
+
+Merge the distinct holds with the other verified legacy history for
+the same scope and day. Count the resulting distinct slots independently.
+A hold suppresses the entire channel for the reserve, even if a single
+recipient was attempted. Preserve it as uncertain until the operator
+has reconciled the provider. A hold cannot establish delivery or prove
+that a producer has stopped. Keep the independent authority, consent,
+event history and exclusive provider checks in place. Before any return
+to legacy senders, stop and drain D1, reconcile its deliveries and keep
+legacy delivery blocked for any overlapping or unresolved slots.

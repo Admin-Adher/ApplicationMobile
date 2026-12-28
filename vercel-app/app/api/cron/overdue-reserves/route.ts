@@ -1,4 +1,4 @@
-import { legacyReserveNoticeAllowed } from '@/lib/plan-notice-legacy-v3';
+import { claimLegacyReminder, legacyReserveNoticeAllowed, parseReminderDeadline } from '@/lib/plan-notice-legacy-v3';
 import { NextRequest, NextResponse } from 'next/server';
 import { sendEmail } from '@/lib/sender';
 import { reserveOverdueEmail, reserveOverdueEscalationEmail, APP_URL } from '@/lib/templates';
@@ -66,27 +66,8 @@ function getServiceClient() {
 
 function todayISO(): string {
   const d = new Date();
-  d.setHours(0, 0, 0, 0);
+  d.setUTCHours(0, 0, 0, 0);
   return d.toISOString().split('T')[0];
-}
-
-// Les deadlines sont du texte dans 2 formats : ISO `yyyy-mm-dd` (web) et
-// FR `dd/mm/yyyy` (mobile), plus des sentinelles ('—', mojibake). On parse
-// les deux formats ; toute valeur non reconnue est ignorée.
-function parseDeadline(value: unknown): Date | null {
-  const raw = String(value ?? '').trim();
-  if (!raw || raw === '—' || raw === 'â€”') return null;
-  let m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (m) {
-    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-    return Number.isNaN(d.getTime()) ? null : d;
-  }
-  m = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-  if (m) {
-    const d = new Date(Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1])));
-    return Number.isNaN(d.getTime()) ? null : d;
-  }
-  return null;
 }
 
 function overdueEmailAllowed(pref: any, critical = false) {
@@ -134,14 +115,14 @@ export async function GET(req: NextRequest) {
     // fiable possible, on récupère les réserves ouvertes et on filtre en JS.
     const { data: reserves, error: rErr } = await supabase
       .from('reserves')
-      .select('id, title, priority, status, deadline, companies, company, chantier_id, organization_id, archived_at, deleted_at, overdue_last_notified_date, overdue_reminder_count')
+      .select('id, title, priority, status, deadline, companies, company, chantier_id, organization_id, archived_at, deleted_at, version, overdue_last_notified_date, overdue_reminder_count')
       .not('status', 'in', '(closed,verification)')
       .not('deadline', 'is', null);
     if (rErr) throw rErr;
 
     const list = (reserves ?? []).filter((r: any) => {
       if (!legacyReserveNoticeAllowed(r)) return false;
-      const deadlineDate = parseDeadline(r.deadline);
+      const deadlineDate = parseReminderDeadline(r.deadline);
       return deadlineDate !== null && deadlineDate.getTime() < todayMs;
     });
     stats.scanned = list.length;
@@ -202,9 +183,7 @@ export async function GET(req: NextRequest) {
     ]);
 
     // Date d'hier (pour détecter les ruptures de série → reset compteur)
-    const yesterdayD = new Date();
-    yesterdayD.setHours(0, 0, 0, 0);
-    yesterdayD.setDate(yesterdayD.getDate() - 1);
+    const yesterdayD = new Date(todayMs - 86400000);
     const yesterday = yesterdayD.toISOString().split('T')[0];
 
     for (const r of list) {
@@ -221,7 +200,7 @@ export async function GET(req: NextRequest) {
         );
         if (matchedCompanies.length === 0) continue;
 
-        const deadlineDate = parseDeadline(r.deadline)!;
+        const deadlineDate = parseReminderDeadline(r.deadline)!;
         const daysLate = Math.max(1, Math.round((todayMs - deadlineDate.getTime()) / 86400000));
 
         // Si la réserve n'a pas été notifiée hier (ou jamais), on remet le compteur à 0
@@ -264,6 +243,7 @@ export async function GET(req: NextRequest) {
                 language: p.preferred_language,
               } as any);
 
+              if (!await claimLegacyReminder(supabase, r, today, 'email', p.email)) continue;
               const sendRes = await sendEmail({
                 to: p.email,
                 subject: tpl.subject,
@@ -311,6 +291,7 @@ export async function GET(req: NextRequest) {
               language: a.preferred_language,
             });
 
+            if (!await claimLegacyReminder(supabase, r, today, 'email', a.email)) continue;
             const sendRes = await sendEmail({
               to: a.email,
               subject: tpl.subject,

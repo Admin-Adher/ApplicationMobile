@@ -164,6 +164,18 @@ try {
   assert.equal(await query(a,`select exists(select from private.plan_v3_authority where singleton
     and org is null and site is null and d1_baseline is null) and exists(select from private.plan_v3_fence
       where singleton and org is null and site is null) as value`),true);
+  // Two real connections contend for the same uncommitted daily slot.
+  const claim=(client,email=null)=>query(client,`select public.server_claim_legacy_reminder(
+    $1,$2,'pin',1,(clock_timestamp() at time zone 'UTC')::date,$3,$4) as value`,
+    [org,site,email?'email':'push',email]);
+  await race(async c=>assert.equal(await claim(c),true),async c=>!await claim(c));
+  await race(async c=>assert.equal(await claim(c,'a@example.invalid'),true),
+    c=>claim(c,'A@example.invalid'),'ROLLBACK');
+  await race(c=>c.query('update private.plan_v3_fence set org=$1,site=$2 where singleton',[org,site]),
+    async c=>!await claim(c,'held@example.invalid'));
+  await a.query('update private.plan_v3_fence set org=null,site=null where singleton');
+  assert.equal(await query(a,'select count(*)::int as value from private.plan_v3_legacy_days'),2);
+  console.log('Legacy claim contention, rollback and cutover checks passed.');
   console.log('D1 cutover, import lock, concurrent writers, stale snapshots and rollback passed.');
 } finally {
   a.release(true);

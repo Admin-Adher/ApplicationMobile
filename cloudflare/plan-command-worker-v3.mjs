@@ -72,7 +72,9 @@ function preparedReader(env,pilot,preparedPart,AwsClient,send){
       check(data.length===m[k].bytes&&digest(data)===m[k].sha256);
       return data;
     }
-    const [image,geometry,detail]=await Promise.all(Object.keys(layers).map(read));
+    const results=await Promise.allSettled(Object.keys(layers).map(read));
+    check(results.every(r=>r.status==='fulfilled'));
+    const [image,geometry,detail]=results.map(r=>r.value);
     const unpack=b=>JSON.parse(text(gunzipSync(b,{maxOutputLength:2000000})));
     const {pageCount,width,height,features,partial}=unpack(geometry);
     const {pages,...extra}=unpack(detail);

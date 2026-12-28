@@ -36,3 +36,5 @@ begin
 end $$;
 
 \ir plan_v3_retention.sql
+
+\ir plan_v3_legacy_days.sql

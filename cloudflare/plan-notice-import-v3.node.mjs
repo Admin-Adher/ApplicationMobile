@@ -1684,3 +1684,21 @@ test('FCM credential failure keeps the private job uncertain and never invalidat
   assert.equal(x.sql.prepare("SELECT count(*) n FROM bt_notice_provider_reports").get().n,0);
   assert.equal(x.sql.prepare("SELECT count(*) n FROM bt_notice_results WHERE outcome='uncertain'").get().n,1);
 });
+
+test('private daily jobs honor both conservative day holds from legacy claims',async t=>{
+  const {options,relay,jobs,pilot,submitted,sql}=await relayFixture(t);
+  const {org,site,baseline}=pilot;
+  const day=jobs[0].date;
+  const slots=['email','push'].map(channel=>({reserve:create.reserve,channel,slot:'day/'+day,
+    actor:null,target:null,outcome:'uncertain'}));
+  const history={org,site,baseline,day,expected:2,complete:true,drained:true,slots};
+  const worker=createPrivateNoticeJobs({...options,noticeRelay:relay,legacyNoticeHistory:history});
+  const first=jobs.length;
+  await worker.scheduled({cron:dailyCron,scheduledTime:Date.now()});
+  const daily=jobs.slice(first);
+  assert.equal(daily.length,2);
+  for(const body of daily)
+    assert.deepEqual(await worker.queue({queue:'synthetic',messages:[{body}]}),{skipped:1});
+  assert.equal(submitted.length,0);
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_claims').get().n,0);
+});
