@@ -149,6 +149,7 @@ class Trace:
                 check(key==ids[(n+int(name=='compare'))%len(ids)])
             else:check(name in ('reserves','site_plans'))
             self.events[name]=[time.monotonic(),None]
+            if n==0:print('First request',client,name,flush=True)
             return n
     def end(self,name):
         with self.lock:self.events[name][1]=time.monotonic()
@@ -226,7 +227,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:self.handle_one()
         except Exception as exc:
             status=exc.code if isinstance(exc,urllib.error.HTTPError) else 500
-            print('Transport failed',status,flush=True)
+            frame=exc.__traceback__
+            while frame.tb_next:frame=frame.tb_next
+            print('Transport failed',status,reason(exc),'line',frame.tb_lineno,flush=True)
             self.send({},code=502)
     do_POST=do_GET
 class Server(http.server.ThreadingHTTPServer):
@@ -245,6 +248,7 @@ def main():
         finally:server.shutdown()
     ok=True
     for client,t in traces.items():
+        print('Validated',client,len(t.rows),'pending',len(t.events),flush=True)
         check(len(t.rows)==len(scope['plans']) and not t.events)
         for k,r in zip(('open','compare'),zip(*t.rows)):
             print(client,k,'n',len(r),'median',statistics.median(r),'max',max(r),'slow',sum(x>=5000 for x in r))

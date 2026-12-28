@@ -81,7 +81,7 @@ unset endpoint
 folder="$(xcrun simctl get_app_container "$udid" invalid.synthetic.PlanProbe data)"
 for ((n=0;n<limit;n++)); do
   if [[ -s "$folder/Documents/probe.txt" ]]; then
-    [[ "$(cat "$folder/Documents/probe.txt")" == PASS_IOS ]]
+    if [[ "$(cat "$folder/Documents/probe.txt")" != PASS_IOS ]]; then echo "FAIL_IOS"; exit 1; fi
     echo "PASS_IOS ($runtime)"
     exit 0
   fi

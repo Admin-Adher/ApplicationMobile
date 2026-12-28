@@ -37,7 +37,7 @@ jobs:
               raise SystemExit('Unexpected source manifest')
           subprocess.run(['git','checkout','-q','FETCH_HEAD','--',*files],check=True)
           PY
-      - name: Run isolated synthetic WebKit checks
+      - name: Verify both synthetic rendering traces
         shell: bash
         run: |
           set -euo pipefail
