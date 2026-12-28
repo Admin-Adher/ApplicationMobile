@@ -1,5 +1,6 @@
 // Run with Node 24. No network, private examples, drawing names or answers.
 // This learns the tool to use, not the contents of a building.
+import { train } from './room-classifier.mjs';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { questionFeatures } from '../vercel-app/lib/copilot-room-question.ts';
 import { roomFeatures, surveyText } from '../vercel-app/lib/copilot-room-features.ts';
@@ -70,35 +71,9 @@ for(const [i,lang] of corpus.entries()){
   }
 }
 
-// Multinomial logistic regression on sparse binary features. Deduplicate
-// identical vectors for full-batch descent, preserving sample frequencies.
-function train(samples,labels,extract){
-  const vectors=new Map(), weights={};
-  for(const [text,label] of samples){
-    const x=extract(surveyText(text)), key=x.join(',');
-    for(const feature of x)weights[feature]??=labels.map(()=>0);
-    const counts=vectors.get(key)??{x,y:labels.map(()=>0),n:0};
-    counts.y[labels.indexOf(label)]++;
-    counts.n++;
-    vectors.set(key,counts);
-  }
-  for(let epoch=0;epoch<1400;epoch++){
-    const delta=Object.fromEntries(Object.keys(weights).map(k=>[k,labels.map(()=>0)]));
-    for(const {x,y,n} of vectors.values()){
-      const scores=labels.map((_,k)=>Math.exp(x.reduce((s,t)=>s+weights[t][k],0)));
-      const denom=scores.reduce((a,b)=>a+b);
-      for(const t of x)for(let k=0;k<labels.length;k++)delta[t][k]+=y[k]-n*scores[k]/denom;
-    }
-    for(const [t,w] of Object.entries(weights))for(let k=0;k<labels.length;k++){
-      w[k]+=1.5*(delta[t][k]/samples.size-0.00015*w[k]);
-    }
-  }
-  console.log(samples.size+' synthetic queries, '+vectors.size+' feature patterns, '+Object.keys(weights).length+' weights per label.');
-  return {labels,samples:samples.size,weights};
-}
 const target=new URL('../vercel-app/lib/copilot-room-weights.json',import.meta.url);
-const scope=train(samples,labels,roomFeatures);
-const action=train(requests,['inventory','other'],questionFeatures);
+const scope=train(samples,labels,text=>roomFeatures(surveyText(text)));
+const action=train(requests,['inventory','other'],text=>questionFeatures(surveyText(text)));
 const rounded=JSON.stringify({...scope,action},(_k,v)=>typeof v==='number'?Number(v.toFixed(5)):v,2)+'\n';
 if(process.argv.includes('--check')){
   if(readFileSync(target,'utf8')!==rounded)throw new Error('Retrain room routing weights');

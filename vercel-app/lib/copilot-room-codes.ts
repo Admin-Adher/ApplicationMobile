@@ -37,7 +37,7 @@ function codes(value:string,blocked?:Set<string>){
 }
 
 function accepted(f:PlanFeature){
-  return f.kind==='room' && !f.reference && (f.confirmed||!(f.candidate||f.inferred||f.learned));
+  return f.kind==='room' && !f.axis && !f.reference && (f.confirmed||!(f.candidate||f.inferred||f.learned));
 }
 
 // Both single-sheet answers and cross-drawing inventories must honor the

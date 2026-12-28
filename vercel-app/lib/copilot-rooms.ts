@@ -2,7 +2,8 @@ import type { Input, Result, Source } from '../../lib/copilot/contracts';
 import type { PlanMemory } from '../../lib/copilot/plan-intelligence';
 import { fold } from '../../lib/copilot/retrieval';
 import { say } from './copilot-evidence';
-import { restrictedCount } from './copilot-room-intent';
+import { quantityRequest,restrictedCount } from './copilot-room-intent';
+import { spaceInventory } from './copilot-space-use';
 import { drawingRooms } from './copilot-room-codes';
 import { bedroomSuggestions } from './copilot-bedrooms';
 
@@ -10,8 +11,8 @@ const asksBedrooms=(q:string)=>/\b(chambres?|bedrooms?|habitacion(?:es)?|dormito
 function simpleCount(q:string){
   if(restrictedCount(q))return false;
   if(/\b(mesur\w*|dimension\w*|hauteur\w*|largeur\w*|longueur\w*|cote\w*|perimet\w*|superfici\w*|surface\w*|aire|cout\w*|carre\w*|metre\w*|area|size|width|length|height|how big|altura|medidas?|cuanto mide|cuanto miden)\b/.test(q))return false;
-  return /\b(combien|nombre|compte|compter|denombr\w*|how many|count|number of|cuant[ao]s|cantidad|numero de)\b/.test(q) &&
-    (asksBedrooms(q)||/\b(pieces?|rooms?|cuartos?)\b/.test(q)) &&
+  return quantityRequest(q) &&
+    (asksBedrooms(q)||/\b(pieces?|rooms?|cuartos?|estancias?|espacios?)\b/.test(q)) &&
     !/\b(jointes?|froides?|cold|fri[oa]s?|techniques?|technical|tecnic[oa]s?|reserves?|reservas?|defauts?|defects?|sanitaires?|portes?|et|and|avec|sans|with|without|con|sin|issues?|incidencias?|cada|par|per|type|ada|king|queen|m2|fermees?|libres?|occupees?|accessibles?|pmr|suites?|bains?|bathrooms?|y tambien)\b/.test(q) &&
     !/\b(?:chambre|piece|room|bedroom|habitacion|dormitorio|recamara) (?:n |no )?(?:[a-z]{1,3} ?)?\d/.test(q);
 }
@@ -23,14 +24,16 @@ export function roomRegister(input:Input,memory:PlanMemory,allIdentifiers=false)
   const estimate=!allIdentifiers && asksBedrooms(q) && simpleCount(q) &&
     !/\b(numerote\w*|numbered|numerad\w*|compar\w*|versus)\b/.test(q);
   const suggested=estimate?bedroomSuggestions({input,memory},rooms):0;
-  if(!rooms.ids.length&&!suggested)return;
-  return {page,numberedRooms:rooms.ids.length,numberedBedrooms:rooms.bedrooms.length,
-    identifiers:allIdentifiers?rooms.ids:rooms.ids.slice(0,100),...(suggested?{suggested}:{}),
+  const {ids,uses}=spaceInventory(rooms);
+  if(!ids.length&&!suggested)return;
+  return {page,numberedRooms:ids.length,uses,numberedBedrooms:rooms.bedrooms.length,
+    identifiers:allIdentifiers?ids:ids.slice(0,100),...(allIdentifiers?{bedroomIds:rooms.bedrooms}:{}),...(suggested?{suggested}:{}),
     partial:!!input.analysis?.partial||input.pages?.some(p=>p.page===page&&p.text.length>=120000)===true,
     reviewed:rooms.reviewed};
 }
 
-export function roomCount(input:Input,register:ReturnType<typeof roomRegister>,source:Source):Result|undefined {
+type Register=NonNullable<ReturnType<typeof roomRegister>>;
+export function roomCount(input:Input,register:(Omit<Register,'uses'>&Partial<Pick<Register,'uses'>>)|undefined,source:Source):Result|undefined {
   const q=fold(input.question??'');
   if(!register||!simpleCount(q))return;
   const {numberedRooms,numberedBedrooms:bedrooms,page,suggested=0}=register;
@@ -46,6 +49,32 @@ export function roomCount(input:Input,register:ReturnType<typeof roomRegister>,s
       (register.partial?'Lectura parcial. ':'')+'Verifica la estimación con los rótulos sin número o los espacios con camas.')};
   }
   if(asksBedrooms(q)&&!bedrooms)return;
+  const use=register.uses;
+  if(!asksBedrooms(q)&&use&&numberedRooms&&
+    (use.wet+use.living+use.technical+use.circulation+use.exterior>0)){
+    const t=(fr:string,en:string,es:string)=>say(input.lang,fr,en,es);
+    const details=[
+      [use.bedroom,t('Chambres','Bedrooms','Dormitorios')],
+      [use.living,t('Vie et travail','Living and work spaces','Estancias y oficinas')],
+      [use.wet,t('Sanitaires','Bathrooms and toilets','Sanitarios')],
+      [use.circulation,t('Circulations','Circulation','Circulaciones')],
+      [use.technical,t('Locaux techniques','Technical spaces','Locales técnicos')],
+      [numberedRooms-use.bedroom-use.living-use.wet-use.circulation-use.technical,
+        t('Autres repères intérieurs','Other interior labels','Otros espacios interiores')],
+    ].filter(([n])=>Number(n)>0).map(([n,name])=>'• '+name+' — '+n);
+    const noun=numberedRooms===1?t('espace intérieur numéroté','numbered indoor space','espacio interior numerado'):
+      t('espaces intérieurs numérotés','numbered indoor spaces','espacios interiores numerados');
+    const uncertain=register.partial||use.unknown>0;
+    const prefix=uncertain?t('au moins ','at least ','al menos '):'';
+    const title=t('Page ','Page ','Página ')+page+' — '+prefix+numberedRooms+' '+noun+'.';
+    if(use.exterior)details.push(t('Extérieurs hors total','Outdoor spaces excluded','Exteriores excluidos')+' — '+use.exterior+'.');
+    if(use.unknown)details.push(t('Repères non classés à vérifier','Unclassified labels to check','Etiquetas sin clasificar por verificar')+' — '+use.unknown+'.');
+    const warning=t('Classement indicatif des libellés du plan. Les espaces sans numéro sont exclus.',
+      'Uses estimated from drawing labels. Unnumbered spaces are excluded.',
+      'Clasificación orientativa por rótulos del plano. Se excluyen espacios sin número.');
+    return {mode:'rules',text:[title,...details].join('\n'),sources:[{...source,page}],
+      warning:(uncertain?t('Lecture partielle. ','Partial reading. ','Lectura parcial. '):'')+warning};
+  }
   if(bedrooms&&bedrooms!==numberedRooms&&!asksBedrooms(q))return;
   const n=bedrooms||numberedRooms;
   const ids=n===numberedRooms?register.identifiers:[];

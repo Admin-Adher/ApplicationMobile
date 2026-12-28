@@ -161,13 +161,17 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
   const onlyBeds=bedrooms.test(q)&&!/\b(pieces?|rooms?|espacios?|cuartos?|estancias?)\b/.test(q.replace(/\bguest rooms?\b/g,'bedrooms'));
   const numbered=numberedOnly.test(q);
   const pages:RecordPage[]=[];
-  let graphical=0;
+  let graphical=0,unclassified=0;
   const coverage=await surveyPlans(input,rows,load,signal,(row,sheet)=>{
     if(sheet.input.analysis)graphical++;
     const reg=onlyBeds?undefined:roomRegister(sheet.input,sheet.memory,true);
     const beds=bedroomEvidence(sheet);
     const other=!!reg&&reg.numberedRooms!==reg.numberedBedrooms;
-    const ids=other?[...new Set([...reg.identifiers,...beds.ids])]:beds.ids;
+    // On a detail, a bedroom sub-code can already be represented by
+    // its parent room on the overview. Add each physical bedroom once.
+    const normalized=new Set(reg?.bedroomIds);
+    const ids=other?[...new Set([...reg.identifiers.filter(id=>!normalized.has(id)),...beds.ids])]:beds.ids;
+    if(reg?.uses.unknown)unclassified++;
     const text=sheet.input.pages?.[0]?.text||'';
     const series=/\b(\d+\.[a-z]\d+\.\d+[a-z])\.\d+\b/gi;
     const references=new Set(Array.from(text.matchAll(series),m=>m[1].toUpperCase()));
@@ -237,7 +241,7 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
     estimated+=extra;
     if(across&&subtotal+extra)details.push('• '+names.get(block)+' — '+(subtotal+extra)+(extra?' ≈':''));
   }
-  partial||=!!(unknown||unlabelled||estimated||overlaps);
+  partial||=!!(unknown||unlabelled||estimated||overlaps||unclassified);
   const unit=total===1?(other?t('pièce numérotée','numbered room','espacio numerado'):t('chambre numérotée','numbered bedroom','habitación numerada')):
     other?t('pièces numérotées','numbered rooms','espacios numerados'):t('chambres numérotées','numbered bedrooms','habitaciones numeradas');
   const spaces=total+estimated===1?(other?t('pièce','room','espacio'):t('chambre','bedroom','habitación')):
@@ -257,6 +261,8 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
   if(duplicates)lines.push(t('Numéros répétés au même niveau comptés une seule fois',
     'Repeated labels on the same level counted once','Números repetidos en la misma planta contados una vez')+' — '+duplicates+'.');
   if(overlaps)lines.push(t('Recoupements probables entre plans, à vérifier','Likely drawing overlaps to check','Posibles solapamientos por revisar')+' — '+overlaps+'.');
+  if(unclassified)lines.push(t('Pages avec des repères non classés à vérifier',
+    'Pages with unclassified labels to check','Páginas con etiquetas sin clasificar por verificar')+' — '+unclassified+'.');
   if(unknown||unlabelled)lines.push(t('Pages sans localisation ou sans repère exploitable',
     'Pages without location or usable labels','Páginas sin ubicación o identificación útil')+' — '+(unknown+unlabelled)+'.');
   if(!estimated)lines.push(t('Comptage par bâtiment, niveau et numéro. Les espaces sans numéro sont exclus.',
