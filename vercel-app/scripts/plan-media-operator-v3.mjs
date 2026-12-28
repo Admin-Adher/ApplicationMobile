@@ -12,7 +12,8 @@ const keys=(o,list)=>o&&typeof o==='object'&&!Array.isArray(o)&&same(Object.keys
 const fields=['reserves','active','plans','pdfs','photos','legacy','local'];
 const rowId=s=>id(s)&&!/[(),"\\]/.test(s);
 const counts=()=>Object.fromEntries([...fields,'planRows','revisions','archived','deleted','localActive','localArchived','localDeleted',
-  'pairs','pairsActive','photoLinks','planLinks','linkedPhotos','linkedPlans','unmatched','ambiguous',
+  'pairs','pairsActive','pairsOnPlans','pairsUnassigned','pairsUnknownPlan','localUnassigned',
+  'photoLinks','planLinks','linkedPhotos','linkedPlans','unmatched','ambiguous',
   'invalid','unreferenced','wrongPins','drift','sourceVerified','sourceMissing','sourceErrors',
   'photoHeads','photoMissing','photoErrors','photoMismatch','photoUnknownType','photoVerified',
   'planHeads','planMissing','planErrors','planMismatch','planUnknownType','planVerified',
@@ -172,11 +173,17 @@ function inspect(snapshot,n){
     else if(row.photos!==null)n.invalid++;
     for(const [uri,slots] of pairs){
       n.pairs++;
-      if(state==='active'&&planIds.has(row.plan_id))n.pairsActive++;
+      if(state==='active'){
+        n.pairsActive++;
+        if(planIds.has(row.plan_id))n.pairsOnPlans++;
+        else if(row.plan_id===null)n.pairsUnassigned++;
+        else n.pairsUnknownPlan++;
+      }
       if(state==='deleted')n.pairsDeleted=(n.pairsDeleted??0)+1;
       if(state==='archived')n.pairsArchived=(n.pairsArchived??0)+1;
       if(/^(?:file|content|ph|blob|data):/i.test(uri)){
         n.local++;n[state==='active'?'localActive':state==='archived'?'localArchived':'localDeleted']++;
+        if(state==='active'&&row.plan_id===null)n.localUnassigned++;
         continue;
       }
       pics.match(row,uri,slots);
@@ -399,7 +406,7 @@ async function execute(env,args,open,deliver){
   const n=counts();
   const verify=typeof deliver==='function';
   if(verify)Object.assign(n,{eligiblePairs:0,eligibleAssets:0,pendingFiles:0,copyMissing:0,readyToSeed:0,
-    pairsDeleted:0,pairsArchived:0});
+    pairsDeleted:0,pairsArchived:0,unassignedPairs:0,unassignedAssets:0,pendingUnassigned:0});
   let resources;
   n.progress=0;
   const abort=new AbortController();
@@ -441,7 +448,8 @@ async function execute(env,args,open,deliver){
         registry,receipts.map(r=>r.asset)));
       // Only a complete inventory can leave the diagnostic stage. Keep the
       // original active count, including every pending local reference.
-      if(!n.local&&!n.pendingFiles&&!n.unreferenced&&n.eligiblePairs===n.pairsActive){
+      if(!n.local&&!n.pendingFiles&&!n.unreferenced&&!n.pairsUnknownPlan&&
+        n.eligiblePairs===n.pairsActive&&n.unassignedPairs===n.pairsUnassigned){
         deliver(bindPhotoSeed(pilot,snapshot,registry,scope.expiry));
         n.readyToSeed=1;
       }
@@ -455,7 +463,7 @@ async function execute(env,args,open,deliver){
       'PHOTO_COPY_HEAD','PHOTO_COPY_PUT','PHOTO_COPY_DIGEST','PHOTO_COPY_SIZE','PHOTO_COPY_TYPE',
       'PHOTO_COPY_DESTINATION','PHOTO_COPY_CONDITION','PHOTO_COPY_COLLISION','PHOTO_COPY_CONFIG',
       'PHOTO_COPY_REDIRECT','PHOTO_OBJECT','PHOTO_INVENTORY','ERR_MODULE_NOT_FOUND','ERR_UNKNOWN_FILE_EXTENSION','PHOTO_COPY_METADATA','PHOTO_COPY_INPUT',
-      'PHOTO_COPY_MISSING','PHOTO_LINK','PHOTO_REFERENCE','PHOTO_COUNT'];
+      'PHOTO_COPY_MISSING','PHOTO_LINK','PHOTO_REFERENCE','PHOTO_COUNT','PHOTO_PLAN'];
     n.failCode=Math.max(0,stages.indexOf(error?.message)+1,stages.indexOf(error?.code)+1);
   }
   finally{
@@ -465,7 +473,7 @@ async function execute(env,args,open,deliver){
   if(n.drift||n.wrongPins)n.failed=1;
   // For verification, readiness means ready to seed, never published.
   if(verify&&n.failed)n.readyToSeed=0;
-  n.notReady=Number(!!(n.failed||n.invalid||n.unmatched||n.ambiguous||n.local||(verify?!n.readyToSeed:n.legacy)||
+  n.notReady=Number(!!(n.failed||n.invalid||n.unmatched||n.ambiguous||n.local||n.pairsUnknownPlan||(verify?!n.readyToSeed:n.legacy)||
     n.photoErrors||n.photoMismatch||n.photoMissing||n.planErrors||n.planMismatch||n.planMissing));
   return n;
 }

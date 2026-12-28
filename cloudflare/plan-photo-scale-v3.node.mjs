@@ -48,11 +48,12 @@ function database(t,{org,site,baseline},plans,rows){
   return {sql,db,chunks:()=>chunks};
 }
 
-test('942 synthetic rows, 35 plans, three private copies and three unregistered local files',async t=>{
+test('942 synthetic rows, 892 on 35 plans, one independent, three private copies and three local files',async t=>{
   const org=randomUUID(),site='site',baseline=randomUUID(),plans=Array.from({length:35},(_,i)=>'plan-'+i);
   const pilot={org,site,baseline,enabled:true,syncLists:true,dataStore:'d1'};
   const rows=Array.from({length:942},(_,i)=>({id:randomUUID(),organization_id:org,chantier_id:site,plan_id:plans[i%35],
-    photo_uri:null,photos:[],deleted_at:null,archived_at:i<892?null:'2026-01-03'}));
+    photo_uri:null,photos:[],deleted_at:null,archived_at:i<893?null:'2026-01-03'}));
+  rows[892].plan_id=null;
   const assets=[],links=[],objects=[],origin='https://fixture.supabase.co';
   function add(row,ready,supabase){
     const id=randomUUID(),key='archive/'+randomUUID()+'.jpg';
@@ -72,7 +73,7 @@ test('942 synthetic rows, 35 plans, three private copies and three unregistered 
   assert.equal(links.length,1037);
   for(let i=0;i<43;i++)add(rows[892+i],i<4,i===42);
   for(let i=771;i<774;i++)rows[i].photo_uri='file:///unavailable/'+i;
-  const registry={assets,links,expected:{photos:774,assets:814,links:1080}};
+  const registry={assets,links,expected:{photos:775,assets:814,links:1080}};
   const preflight=()=>preparePlanPhotos(pilot,rows,plans,registry);
   assert.throws(preflight,/PHOTO_OBJECT/);
   const stored=new Set();
@@ -87,16 +88,18 @@ test('942 synthetic rows, 35 plans, three private copies and three unregistered 
   // A separate synthetic complete source includes three independently
   // registered replacements. No copying or guessing a published file URI.
   for(let i=771;i<774;i++){rows[i].photo_uri=null;add(rows[i],true,false);}
-  const complete={assets:[...copied.registry.assets,...assets.slice(814)],links,expected:{photos:774,assets:817,links:1083}};
+  const complete={assets:[...copied.registry.assets,...assets.slice(814)],links,expected:{photos:775,assets:817,links:1083}};
   const {db,sql,chunks}=database(t,pilot,plans,rows);
   const seen=new Set(),typed=new Set(complete.assets.filter(a=>a.content_type).map(a=>a.object_key));
   const bucket={head:async key=>{
     assert.ok(!seen.has(key));seen.add(key);
     return typed.has(key)?head:{...head,contentType:undefined};
   }};
-  assert.deepEqual(await seedPlanPhotos({db,pilot,bucket},rows,complete),{photos:774,assets:774});
+  assert.deepEqual(await seedPlanPhotos({db,pilot,bucket},rows,complete),{photos:775,assets:775});
   assert.ok(chunks()>1);
-  assert.equal(seen.size,774);
+  assert.equal(seen.size,775);
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_photo_items').get().n,774);
+  assert.deepEqual(sql.prepare('SELECT reserve FROM bt_unassigned_photos').all().map(r=>r.reserve),[rows[892].id]);
   assert.equal(sql.prepare("SELECT count(*) n FROM bt_photo_items WHERE format='application/octet-stream'").get().n,651);
   assert.equal(sql.prepare('SELECT sealed FROM bt_photo_sets').get().sealed,1);
 });

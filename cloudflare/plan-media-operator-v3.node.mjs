@@ -5,8 +5,8 @@ import {readFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {runOperator,previewTransport,verifyOperatorPhotos} from '../vercel-app/scripts/plan-media-operator-v3.mjs';
-import {actor,org,site,at,fixture} from './plan-d1-fixture.mjs';
-import {assertPublishedPhotoCoverage} from './plan-photo-import-v3.mjs';
+import {actor,org,site,at,fixture,req} from './plan-d1-fixture.mjs';
+import {assertPublishedPhotoCoverage,preparePlanPhotos} from './plan-photo-import-v3.mjs';
 import worker from './plan-photo-v3.mjs';
 
 const origin='https://fixture.supabase.co',sha='a'.repeat(40);
@@ -263,12 +263,14 @@ const install=sql=>sql.exec(readFileSync(new URL('./plan-photo-v3.sql',import.me
 
 // Simulate a later independently complete export. Both active photos and
 // the deleted-only row remain linked to the exact original references.
-async function complete(t,onSeed) {
+async function complete(t,onSeed,retain=false) {
   const x=setup();
   excluded(x);
   const {reserves,tenant_media_links:links,tenant_media_objects:assets,site_plans:plans}=x.data;
   const owners=[reserves[0],reserves[1],reserves[x.copy.expected.active]];
   const rows=['one','two','deleted'];
+  const retained=assets.find(a=>a.bucket==='photos'&&a.provider==='r2');
+  if(retain){owners.push(reserves[2]);rows.push('independent');}
   const photos=owners.map(r=>r.photo_uri);
   const ctx=await fixture(t,({opts})=>{opts.pilot.requirePhotoRegistry=true;},{
     photoRef:photos[0],
@@ -277,6 +279,7 @@ async function complete(t,onSeed) {
       records.push({...records[0],...pins[1],photo_uri:photos[1],photos:[{uri:photos[1]}]});
       records.push({...records[0],id:rows[2],deleted_at:at,photo_uri:photos[2],photos:[{uri:photos[2]}],
         plan_id:null,plan_number:null,plan_x:null,plan_y:null});
+      if(retain)records.push({...records[2],id:rows[3],deleted_at:null,photo_uri:photos[3],photos:[{uri:photos[3]}]});
     },
     async afterImport({opts,inventory,sql}){
       install(sql);
@@ -287,19 +290,19 @@ async function complete(t,onSeed) {
       for(const link of l)link.resource_id=rows[owners.findIndex(r=>r.id===link.resource_id)];
       l.push({organization_id:org,asset_id:doc.id,resource_type:'site_plans',resource_id:sheet.id,slot:'uri'});
       links.splice(0,links.length,...l);
-      assets.splice(0,assets.length,...assets.filter(a=>a.provider==='supabase'),
+      assets.splice(0,assets.length,...assets.filter(a=>a.provider==='supabase'||(retain&&a===retained)),
         {...doc,etag:null,content_type:'application/pdf',actual_size:null});
       plans.splice(0,plans.length,sheet);
       x.files.set(doc.object_key,{...head,contentType:'application/pdf'});
       const fields=['id','organization_id','chantier_id','plan_id','archived_at','deleted_at','photo_uri','photos'];
       reserves.splice(0,reserves.length,...full.map(r=>Object.fromEntries(fields.map(k=>[k,r[k]]))));
-      x.copy.expected={reserves:3,active:2,plans:1,pdfs:1,photos:3,legacy:3,local:0};
+      x.copy.expected={reserves:rows.length,active:rows.length-1,plans:1,pdfs:1,photos:rows.length,legacy:3,local:0};
       const source=structuredClone(x.data);
       assert.equal((await x.run(x.copy)).newCopies,2);
       delete x.io.createOnly;
       const verify=()=>recover(x,opts.pilot.baseline);
-      const target={...opts,bucket:{head:x.io.head}};
-      await onSeed({sql,full,target,verify,x});
+      const target={...opts,bucket:{head:async k=>retain&&k===retained.object_key?x.files.get(k):x.io.head(k)}};
+      await onSeed({sql,full,target,verify,x,retained});
       assert.deepEqual(x.data,source);
     },
   });
@@ -361,4 +364,140 @@ test('a missing seal prevents a strict publication, even after both copies were 
     await assert.rejects(b.seed({...target,verifyExternalFence},full),/PHOTO_FENCE/);
     assert.equal(sql.prepare('SELECT count(*) n FROM bt_photo_sets').get().n,0);
   }),/PHOTO_UNSEALED/);
+});
+
+test('retain a verified independent R2 photo without a pin, Worker permission or reserve write',async t=>{
+  const {ctx,photos}=await complete(t,async({sql,full,target,verify,x,retained})=>{
+    const {report,seed}=await verify();
+    assert.ok(counts(report));
+    assert.equal(report.readyToSeed,1);
+    assert.equal(report.eligiblePairs,3);
+    assert.equal(report.pairsActive,3);
+    assert.equal(report.pairsOnPlans,2);
+    assert.equal(report.pairsUnassigned,1);
+    assert.equal(report.unassignedPairs,1);
+    assert.equal(report.unassignedAssets,1);
+    assert.equal(report.excludedDeleted,1);
+    assert.equal(x.created.size,2);
+    const {baseline}=target.pilot;
+    const row=full[3];
+    sql.exec('SAVEPOINT incomplete');
+    sql.prepare('INSERT INTO bt_photo_sets (baseline,org,site,expected) VALUES (?,?,?,0)').run(baseline,org,site);
+    const add=(id,uri)=>sql.prepare('INSERT INTO bt_unassigned_photos VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(baseline,id,uri,retained.id,retained.object_key,head.etag,modified,head.size,type);
+    for(const r of full.slice(0,3))assert.throws(()=>add(r.id,r.photo_uri),/invalid unassigned/);
+    assert.throws(()=>add(row.id,full[0].photo_uri),/invalid unassigned/);
+    assert.throws(()=>sql.exec('UPDATE bt_photo_sets SET sealed=1'),/incomplete unassigned/);
+    assert.throws(()=>sql.prepare('INSERT INTO bt_photo_items VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(baseline,row.id,full[0].plan_id,row.photo_uri,retained.id,retained.object_key,head.etag,modified,head.size,type),
+      /invalid photo link/);
+    sql.exec('ROLLBACK TO incomplete; RELEASE incomplete');
+    const seen=[];
+    const bucket={head:async k=>{seen.push(k);return target.bucket.head(k);}};
+    assert.deepEqual(await seed({...target,bucket},full),{photos:3,assets:3});
+    assert.equal(seen.length,3);
+    assert.equal(seen.filter(k=>k===retained.object_key).length,1);
+    const item=sql.prepare('SELECT * FROM bt_unassigned_photos').get();
+    assert.deepEqual({...item},{baseline,reserve:row.id,ref:row.photo_uri,asset:retained.id,object_key:retained.object_key,
+      etag:head.etag,modified,bytes:head.size,format:'application/octet-stream'});
+    assert.equal(sql.prepare('SELECT expected FROM bt_photo_sets WHERE sealed=1').get().expected,2);
+    assert.deepEqual(sql.prepare('SELECT reserve FROM bt_photo_items ORDER BY reserve').all().map(r=>r.reserve),['one','two']);
+    for(const q of ['DELETE FROM bt_unassigned_photos','UPDATE bt_unassigned_photos SET etag=42',
+      'INSERT OR REPLACE INTO bt_unassigned_photos SELECT * FROM bt_unassigned_photos'])assert.throws(()=>sql.exec(q));
+    await assert.rejects(seed(target,full),/PHOTO_SCOPE/);
+    const check=rows=>assertPublishedPhotoCoverage(target.db,target.pilot,rows,[full[0].plan_id]);
+    await check(full);
+    await assert.rejects(check(full.slice(0,3)),/PHOTO_COUNT/);
+    for(const [patch,reason] of [
+      [{photo_uri:null,photos:[]},/PHOTO_COUNT/],[{photo_uri:full[0].photo_uri},/PHOTO_LINK/],
+      [{photos:[{uri:'file:///pending'}]},/PHOTO_REFERENCE/],[{plan_id:'retired'},/PHOTO_PLAN/],
+      [{plan_id:full[0].plan_id},/PHOTO_LINK/],[{id:'other'},/PHOTO_LINK/],
+    ])await assert.rejects(check([...full.slice(0,3),{...row,...patch}]),reason);
+  },true);
+  assert.equal((await lookup(ctx,'one',photos[0])).status,200);
+  assert.equal((await lookup(ctx,'independent',photos[3])).status,403);
+  assert.equal((await lookup(ctx,'one',photos[3])).status,403);
+  assert.equal((await lookup(ctx,'deleted',photos[2])).status,403);
+  assert.deepEqual((await ctx.open()).visible.pins.map(p=>p.id),['one','two']);
+  await assert.rejects(ctx.cmd.editReserve(req,{reserve:'independent',operation:randomUUID(),
+    baseVersion:1,patch:{title:'Change'}}),/NOT_VISIBLE/);
+  await ctx.service.rebuild();
+  assert.equal((await lookup(ctx,'independent',photos[3])).status,403);
+});
+
+test('reject missing R2 proof and roll back both registries when retention fails',async t=>{
+  await assert.rejects(complete(t,async({sql,full,target,verify,retained})=>{
+    for(const bad of [{ok:false,status:404},{...head,contentType:'text/html'}]){
+      const {seed}=await verify();
+      const bucket={head:k=>k===retained.object_key?bad:target.bucket.head(k)};
+      await assert.rejects(seed({...target,bucket},full),/PHOTO_HEAD/);
+    }
+    const {seed}=await verify();
+    sql.exec("CREATE TRIGGER reject_retention BEFORE INSERT ON bt_unassigned_photos BEGIN SELECT RAISE(ABORT,'no space'); END");
+    await assert.rejects(seed(target,full),/no space/);
+    for(const table of ['bt_photo_sets','bt_photo_items','bt_unassigned_photos'])
+      assert.equal(sql.prepare('SELECT count(*) n FROM '+table).get().n,0);
+    assert.equal(sql.prepare("SELECT count(*) n FROM bt_generations WHERE state='active'").get().n,0);
+  },true),/PHOTO_UNSEALED/);
+});
+
+test('an older seal without independent evidence blocks publication even after the schema upgrade',async t=>{
+  await assert.rejects(complete(t,async({sql,target,verify,full})=>{
+    sql.exec(`DROP TRIGGER bt_unassigned_photo_finish;
+      CREATE TRIGGER skip_retention BEFORE INSERT ON bt_unassigned_photos BEGIN SELECT RAISE(IGNORE); END`);
+    const {seed}=await verify();
+    await seed(target,full);
+    sql.exec('DROP TRIGGER skip_retention');
+    install(sql);
+    assert.equal(sql.prepare('SELECT expected FROM bt_photo_sets WHERE sealed=1').get().expected,2);
+    assert.equal(sql.prepare('SELECT count(*) n FROM bt_photo_items').get().n,2);
+    assert.equal(sql.prepare('SELECT count(*) n FROM bt_unassigned_photos').get().n,0);
+  },true),/PHOTO_LINK/);
+});
+
+test('count unresolved independent references, prohibit a partial handoff and never infer their plan',async()=>{
+  for(const plan_id of [null,'unknown']){
+    const x=setup();
+    excluded(x);
+    x.data.reserves[2].plan_id=plan_id;
+    x.data.reserves[6].plan_id=plan_id;
+    const audit=await x.run();
+    assert.equal(audit.pairsActive,9);
+    assert.equal(audit.pairsOnPlans,7);
+    assert.equal(audit.pairsUnassigned,plan_id===null?2:0);
+    assert.equal(audit.pairsUnknownPlan,plan_id===null?0:2);
+    assert.equal(audit.localUnassigned,plan_id===null?1:0);
+    assert.equal((await x.run(x.copy)).newCopies,2);
+    delete x.io.createOnly;
+    const {report,seed}=await recover(x);
+    assert.equal(report.failed,Number(plan_id!==null));
+    if(plan_id===null){
+      assert.equal(report.pendingFiles,3);
+      assert.equal(report.pendingUnassigned,1);
+      assert.equal(report.unassignedPairs,1);
+      assert.equal(report.unassignedAssets,1);
+    }
+    assert.equal(report.readyToSeed,0);
+    assert.equal(report.notReady,1);
+    assert.equal(seed,null);
+    assert.ok(counts(report));
+  }
+});
+
+test('check both independent slots and reject a stale count, wrong owner, missing link or local URI',()=>{
+  const x=setup();
+  const pilot={org,site,baseline:randomUUID(),enabled:true,dataStore:'d1',syncLists:true};
+  const row={...x.data.reserves[2],plan_id:null};
+  const links=x.data.tenant_media_links.filter(l=>l.resource_id===row.id);
+  const assets=x.data.tenant_media_objects.filter(a=>a.id===links[0].asset_id);
+  const inventory={assets,links,expected:{photos:1,assets:1,links:links.length}};
+  const run=(r,data=inventory)=>preparePlanPhotos(pilot,[r],['a'],data);
+  for(const r of [row,{...row,photos:null},{...row,photo_uri:null}])assert.equal(run(r).length,1);
+  assert.throws(()=>run(row,{...inventory,expected:{...inventory.expected,photos:0}}),/PHOTO_COUNT/);
+  assert.throws(()=>run(row,{...inventory,links:links.map(l=>({...l,slot:'photos:2'}))}),/PHOTO_LINK/);
+  assert.throws(()=>run({...row,id:'other'}),/PHOTO_INVENTORY/);
+  assert.throws(()=>run({...row,plan_id:undefined}),/PHOTO_PLAN/);
+  for(const uri of ['file:///missing','content://missing','ph://missing','blob:unavailable','data:image/png,123'])
+    for(const patch of [{},{archived_at:at},{deleted_at:at}])
+      assert.throws(()=>run({...row,...patch,photos:[{uri}]}),/PHOTO_REFERENCE/);
 });

@@ -27,8 +27,12 @@ Keep the registry and callable importer in memory. Report only the counters.
 | `verifiedCopies` | Restored objects whose bytes match the source |
 | `pairsDeleted`, `pairsArchived` | Ineligible reserve links, counted separately |
 | `excludedDeleted` | Pinned legacy asset left in place for deleted owners only |
-| `eligiblePairs`, `eligibleAssets` | Candidate links and distinct objects for active reserves on current plans |
+| `pairsActive` | All distinct active reserve and reference pairs, including local files |
+| `pairsOnPlans`, `pairsUnassigned`, `pairsUnknownPlan` | Active pairs by current plan, explicit null plan or missing or inactive plan |
+| `eligiblePairs`, `eligibleAssets` | Candidate links and distinct objects for all active reserves, including independent reserves |
+| `unassignedPairs`, `unassignedAssets` | Independent subset of the eligible counts, for private retention only |
 | `pendingFiles` | Local links still present in the active set |
+| `localUnassigned`, `pendingUnassigned` | Local links on independent active reserves observed during the audit and verification respectively |
 | `localActive`, `localArchived`, `localDeleted` | All device references by reserve state |
 | `readyToSeed` | Verification permits a subsequent private import |
 
@@ -38,12 +42,20 @@ reference anywhere in this export conservatively blocks handoff. Preserve
 the full inventory and obtain a newly approved, complete frozen export before
 retrying. Never trim references or adjust totals to force a partial import.
 
+Count a reference only once per reserve, even if both `photo_uri` and
+`photos` contain it. An explicit `plan_id: null` identifies an independent
+reserve. A missing, unknown or inactive plan on a linked active reserve
+blocks verification. Do not assign a plan to resolve a missing link.
+
 ## Blocked baseline
 
 1. Set `pilot.requirePhotoRegistry` to true for import and every subsequent
    D1 publication. An omitted or false setting now stops the service
    before admitting commands. Install the private
-   `plan-photo-v3.sql` after `plan-d1-lock-v3.sql`.
+   `plan-photo-v3.sql` after `plan-d1-lock-v3.sql`. Reapply the complete
+   idempotent photo schema to existing private databases before upgrading
+   the publisher. This adds the retention table and its triggers without
+   changing existing seals.
 2. Verify the frozen export. Stop on `report.failed`, `report.notReady` or
    absence of the one-use `seed` function. Only then import both full journals
    with `importD1Journals(options, inventory)`.
@@ -55,8 +67,19 @@ retrying. Never trim references or adjust totals to force a partial import.
    the generation blocked. Reverify before another attempt.
 4. The caller separately controls `service.rebuild()`. With mandatory coverage
    verification, publication refuses an unsealed registry or any active reference
-   without an exact matching reserve and plan. This check uses the sealed
-   inventory and does not reread R2 during each publication.
+   without an exact matching reserve and plan or independent record.
+   This check uses the sealed inventory and does not reread R2 during
+   each publication.
+
+The importer verifies the same R2 metadata for every eligible object.
+`bt_photo_sets.expected` remains the count of plan-bound links in
+`bt_photo_items`. The private table `bt_unassigned_photos` retains independent
+links and pinned metadata under the same atomic seal. Its insert and seal
+triggers require the exact independent references from revision zero.
+Each publication compares these records against the current journal in
+both directions. If an earlier sealed baseline omitted evidence, stop and
+prepare a complete new baseline. A sealed registry cannot be repaired
+in place. The photo Worker has no lookup into the retention table.
 
 Visibility still depends on live Worker authorization, the current plan,
 grant and reserve, and the media service's R2 checks. Verification and import

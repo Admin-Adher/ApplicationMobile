@@ -16,7 +16,7 @@ function matches(value,asset) {
   if(value.startsWith('https://'))return value===asset.legacy_url;
   return !value.includes('://')&&value.replace(/^\/?photos\//,'')===asset.object_key;
 }
-const localFile=value=>typeof value==='string'&&/^file:\/\/.+/i.test(value);
+const localFile=value=>typeof value==='string'&&/^(?:file|content|ph|blob|data):/i.test(value);
 function refs(row,diagnose=false) {
   const values=new Map();
   function add(value,slot) {
@@ -35,6 +35,21 @@ function refs(row,diagnose=false) {
     check(photo&&typeof photo==='object'&&ref(photo.uri),'PHOTO_REFERENCE');
     add(photo.uri,'photos:'+(i+1));
   });
+  return values;
+}
+
+function activeRefs(row,active,diagnose=false) {
+  if(row.deleted_at!=null||row.archived_at!=null){
+    // The operator blocks handoff on device paths anywhere in the export.
+    // Enforce the same condition on direct seeds and later publications.
+    if(!diagnose)check(!localFile(row.photo_uri)&&
+      !(Array.isArray(row.photos)&&row.photos.some(p=>localFile(p?.uri))),'PHOTO_REFERENCE');
+    return new Map();
+  }
+  const values=refs(row,diagnose);
+  // Only an explicit null denotes an independent reserve. A missing field
+  // or an unknown drawing with active photos must never silently drop them.
+  check(!values.size||row.plan_id===null||active.has(row.plan_id),'PHOTO_PLAN');
   return values;
 }
 
@@ -62,11 +77,14 @@ function inspectLinks(pilot,rows,activePlans,{assets,links,expected},diagnose) {
     list.push(l);byOwner.set(l.resource_id,list);
   }
   const eligible=new Set(activePlans),out=[];
-  let pending=0;
+  let pending=0,pendingUnassigned=0;
   for(const r of rows) {
-    if(r.deleted_at!=null||r.archived_at!=null||!eligible.has(r.plan_id))continue;
-    for(const [value,slots] of refs(r,diagnose)) {
-      if(diagnose&&localFile(value)){pending++;continue;}
+    for(const [value,slots] of activeRefs(r,eligible,diagnose)) {
+      if(diagnose&&localFile(value)){
+        pending++;
+        if(r.plan_id===null)pendingUnassigned++;
+        continue;
+      }
       const found=new Map();
       for(const l of byOwner.get(r.id)??[]) {
         const a=registry.get(l.asset_id);
@@ -80,16 +98,18 @@ function inspectLinks(pilot,rows,activePlans,{assets,links,expected},diagnose) {
     }
   }
   check(out.length+pending===expected.photos,'PHOTO_COUNT');
-  return {out,pending};
+  return {out,pending,pendingUnassigned};
 }
 
 // Diagnostic counts never supply a subset to the importer. Missing local
 // references still count towards the expected number of active links.
 export function auditPlanPhotos(pilot,rows,activePlans,inventory,recovered) {
-  const {out,pending}=inspectLinks(pilot,rows,activePlans,inventory,true);
+  const {out,pending,pendingUnassigned}=inspectLinks(pilot,rows,activePlans,inventory,true);
   const linked=new Set(out.map(p=>p.asset.id));
+  const retained=out.filter(p=>p.plan===null);
   check(recovered.every(asset=>linked.has(asset)),'PHOTO_COPY_LINK');
-  return {eligiblePairs:out.length,eligibleAssets:linked.size,pendingFiles:pending};
+  return {eligiblePairs:out.length,eligibleAssets:linked.size,pendingFiles:pending,
+    unassignedPairs:retained.length,unassignedAssets:new Set(retained.map(p=>p.asset.id)).size,pendingUnassigned};
 }
 
 export function preparePlanPhotos(pilot,rows,activePlans,inventory) {
@@ -161,11 +181,21 @@ export async function assertPublishedPhotoCoverage(session,{org,site,baseline},r
   check(data.success&&data.results?.length===set.expected,'PHOTO_COUNT');
   const key=(reserve,plan,value)=>JSON.stringify([reserve,plan,value]);
   const entries=new Set(data.results.map(r=>key(r.reserve,r.plan,r.ref)));
+  // Independent reserves have no write path. Require exact agreement in
+  // both directions, including after a rebuild of a previously sealed set.
+  const retained=await session.prepare('SELECT reserve,ref FROM bt_unassigned_photos WHERE baseline=?')
+    .bind(baseline).all();
+  check(retained.success&&Array.isArray(retained.results),'PHOTO_COUNT');
+  const remaining=new Set(retained.results.map(r=>key(r.reserve,null,r.ref)));
+  check(remaining.size===retained.results.length,'PHOTO_COUNT');
   const active=new Set(activePlans);
   for(const row of rows){
-    if(row.deleted_at!=null||row.archived_at!=null||!active.has(row.plan_id))continue;
-    for(const value of refs(row).keys())check(entries.has(key(row.id,row.plan_id,value)),'PHOTO_LINK');
+    for(const value of activeRefs(row,active).keys()){
+      const link=key(row.id,row.plan_id,value);
+      check(row.plan_id===null?remaining.delete(link):entries.has(link),'PHOTO_LINK');
+    }
   }
+  check(!remaining.size,'PHOTO_COUNT');
 }
 
 export async function seedPlanPhotos({db,pilot,bucket,beforePhotoSeal},rows,inventory) {
@@ -193,26 +223,30 @@ export async function seedPlanPhotos({db,pilot,bucket,beforePhotoSeal},rows,inve
     pinned.set(a.id,head);
   }));
   const statement=(sql,...args)=>session.prepare(sql).bind(...args);
-  const batch=[statement('INSERT INTO bt_photo_sets(baseline,org,site,expected) VALUES(?,?,?,?)',baseline,org,site,photos.length)];
-  let chunk=[],bytes=2;
-  function flush() {
-    if(!chunk.length)return;
-    batch.push(statement(`INSERT INTO bt_photo_items
-      SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),
-        json_extract(value,'$[3]'),json_extract(value,'$[4]'),json_extract(value,'$[5]'),
-        json_extract(value,'$[6]'),json_extract(value,'$[7]'),json_extract(value,'$[8]')
-      FROM json_each(?)`,baseline,'['+chunk.join(',')+']'));
-    chunk=[];bytes=2;
+  const planned=photos.filter(p=>p.plan!==null),unassigned=photos.filter(p=>p.plan===null);
+  const batch=[statement('INSERT INTO bt_photo_sets(baseline,org,site,expected) VALUES(?,?,?,?)',baseline,org,site,planned.length)];
+  function append(items,insert) {
+    let chunk=[],bytes=2;
+    function flush() {
+      if(!chunk.length)return;
+      batch.push(statement(insert+`json_extract(value,'$[2]'),json_extract(value,'$[3]'),
+        json_extract(value,'$[4]'),json_extract(value,'$[5]'),json_extract(value,'$[6]'),
+        json_extract(value,'$[7]'),json_extract(value,'$[8]') FROM json_each(?)`,
+        baseline,'['+chunk.join(',')+']'));
+      chunk=[];bytes=2;
+    }
+    for(const p of items){
+      const h=pinned.get(p.asset.id);
+      const encoded=JSON.stringify([p.reserve,p.plan,p.ref,p.asset.id,p.asset.object_key,h.etag,h.modified,h.bytes,h.format]);
+      const size=Buffer.byteLength(encoded)+1;
+      if(bytes+size>98304)flush();
+      check(size<98302);
+      chunk.push(encoded);bytes+=size;
+    }
+    flush();
   }
-  for(const p of photos){
-    const h=pinned.get(p.asset.id);
-    const encoded=JSON.stringify([p.reserve,p.plan,p.ref,p.asset.id,p.asset.object_key,h.etag,h.modified,h.bytes,h.format]);
-    const size=Buffer.byteLength(encoded)+1;
-    if(bytes+size>98304)flush();
-    check(size<98302);
-    chunk.push(encoded);bytes+=size;
-  }
-  flush();
+  append(planned,"INSERT INTO bt_photo_items SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),");
+  append(unassigned,"INSERT INTO bt_unassigned_photos SELECT ?,json_extract(value,'$[0]'),");
   batch.push(statement('UPDATE bt_photo_sets SET sealed=1 WHERE baseline=? AND org=? AND site=?',baseline,org,site));
   if(beforePhotoSeal)await beforePhotoSeal();
   const result=await session.batch(batch);

@@ -54,3 +54,48 @@ CREATE TRIGGER IF NOT EXISTS bt_photo_no_erase BEFORE DELETE ON bt_photo_items
 BEGIN SELECT RAISE(ABORT,'immutable photo registry'); END;
 CREATE TRIGGER IF NOT EXISTS bt_photo_keep_set BEFORE DELETE ON bt_photo_sets
 BEGIN SELECT RAISE(ABORT,'immutable photo baseline'); END;
+
+-- Private retention only. Never project these rows into bt_photo_items.
+-- The original counter remains the count of plan-bound links. Both tables
+-- share a single atomic seal. This extension also applies to an existing
+-- schema without replacing any of its triggers or modifying sealed records.
+CREATE TABLE IF NOT EXISTS bt_unassigned_photos (
+  baseline TEXT NOT NULL REFERENCES bt_photo_sets(baseline),
+  reserve TEXT NOT NULL, ref TEXT NOT NULL,
+  asset TEXT NOT NULL, object_key TEXT NOT NULL, etag TEXT NOT NULL,
+  modified TEXT NOT NULL,
+  bytes INTEGER NOT NULL CHECK(typeof(bytes)='integer' AND bytes BETWEEN 12 AND 4194304),
+  format TEXT NOT NULL CHECK(format IN ('image/jpeg','image/webp','image/png','application/octet-stream')),
+  PRIMARY KEY(baseline,reserve,ref)
+);
+CREATE TRIGGER IF NOT EXISTS bt_unassigned_photo_slot BEFORE INSERT ON bt_unassigned_photos
+WHEN EXISTS(SELECT 1 FROM bt_unassigned_photos WHERE baseline=NEW.baseline AND reserve=NEW.reserve AND ref=NEW.ref)
+ OR NOT EXISTS(
+    SELECT 1 FROM bt_photo_sets s JOIN bt_journal_log l ON l.org=s.org AND l.site=s.site
+      AND l.kind='reserves' AND l.revision=0 AND l.ref=NEW.reserve
+    WHERE s.baseline=NEW.baseline AND s.sealed=0 AND json_extract(l.body,'$.id') IS NEW.reserve
+      AND json_extract(l.body,'$.organization_id') IS s.org AND json_extract(l.body,'$.chantier_id') IS s.site
+      AND json_type(l.body,'$.plan_id')='null'
+      AND json_extract(l.body,'$.deleted_at') IS NULL AND json_extract(l.body,'$.archived_at') IS NULL
+      AND (json_extract(l.body,'$.photo_uri') IS NEW.ref OR EXISTS(
+        SELECT 1 FROM json_each(l.body,'$.photos') p WHERE p.type='object' AND json_extract(p.value,'$.uri') IS NEW.ref)))
+BEGIN SELECT RAISE(ABORT,'invalid unassigned photo'); END;
+-- Do not trust a count supplied by a caller. Every distinct reference on an
+-- active independent reserve must be present in this same baseline.
+CREATE TRIGGER IF NOT EXISTS bt_unassigned_photo_finish BEFORE UPDATE ON bt_photo_sets
+WHEN EXISTS(
+  SELECT 1 FROM bt_journal_log l WHERE l.org=OLD.org AND l.site=OLD.site AND l.kind='reserves' AND l.revision=0
+    AND json_type(l.body,'$.plan_id')='null'
+    AND json_extract(l.body,'$.deleted_at') IS NULL AND json_extract(l.body,'$.archived_at') IS NULL
+    AND ((coalesce(json_extract(l.body,'$.photo_uri'),'')!='' AND NOT EXISTS(
+      SELECT 1 FROM bt_unassigned_photos u WHERE u.baseline=OLD.baseline AND u.reserve=l.ref
+        AND u.ref IS json_extract(l.body,'$.photo_uri')))
+    OR EXISTS(SELECT 1 FROM json_each(l.body,'$.photos') p WHERE json_type(l.body,'$.photos')!='null'
+      AND (p.type!='object' OR NOT EXISTS(
+      SELECT 1 FROM bt_unassigned_photos u WHERE u.baseline=OLD.baseline AND u.reserve=l.ref
+        AND u.ref IS json_extract(p.value,'$.uri'))))))
+BEGIN SELECT RAISE(ABORT,'incomplete unassigned photos'); END;
+CREATE TRIGGER IF NOT EXISTS bt_unassigned_photo_no_replace BEFORE UPDATE ON bt_unassigned_photos
+BEGIN SELECT RAISE(ABORT,'immutable photo registry'); END;
+CREATE TRIGGER IF NOT EXISTS bt_unassigned_photo_no_erase BEFORE DELETE ON bt_unassigned_photos
+BEGIN SELECT RAISE(ABORT,'immutable photo registry'); END;
