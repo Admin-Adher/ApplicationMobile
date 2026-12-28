@@ -84,4 +84,4 @@ fs.writeFileSync(join(output,'index.html'),html);
 if(!probe)fs.writeFileSync(join(output,'core.js'),script+'\nrunScenario("core").then(()=>globalThis.outcome="PASS_CORE",()=>globalThis.outcome="FAIL_CORE");');
 const result=await new Script(script+'\nrunScenario("node")').runInThisContext();
 assert.equal(result,'PASS_NODE');
-console.log(JSON.stringify({candidate:'85e1fde03c7bccd77fa6498c78c7c4453eda38d7',sources:sources.size,tests:result}));
+console.log(JSON.stringify({candidate:'cfe5629ab3fdb82cf6f64c317da3e306b5f8278c',sources:sources.size,tests:result}));
