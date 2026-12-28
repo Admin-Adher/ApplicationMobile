@@ -139,6 +139,40 @@ export function reserveLocations({site,expected}) {
   return ordered;
 }
 
+// The operator may preserve an empty drawing with retired identifiers.
+// This does not amend the site hierarchy, relabel the plan or extend grants.
+// Resolve the exact exception set both on the transfer and before import.
+export function readOnlyLocationPlans(sheets,reserves,locations) {
+  const buildings=new Map(locations.map(b=>[b.id,new Set(b.levels.map(l=>l.id))]));
+  const knownLevels=new Set(locations.flatMap(b=>b.levels.map(l=>l.id)));
+  const current=r=>(r.building_id==null||buildings.has(r.building_id))&&
+    (r.level_id==null||buildings.get(r.building_id)?.has(r.level_id));
+  const present=Object.hasOwn(sheets,'readOnlyLocations');
+  const list=present?sheets.readOnlyLocations:[];
+  check(array(list,500)&&(!present||list.length>0),'INVENTORY');
+  const approved=new Map();
+  for(const entry of list){
+    check(fields(entry,['plan','building','level'])&&Object.keys(entry).length===3&&
+      id(entry.plan)&&entry.plan!=='*'&&!approved.has(entry.plan)&&
+      [entry.building,entry.level].every(k=>k===null||(id(k)&&k!=='*')),'INVENTORY');
+    approved.set(entry.plan,entry);
+  }
+  const locked=new Set();
+  for(const p of sheets.plans) {
+    if(current(p))continue;
+    const entry=approved.get(p.id);
+    // A real level belonging to another building means a conflict.
+    check(entry&&isActive(p)&&entry.building===(p.building_id??null)&&entry.level===(p.level_id??null)&&
+      !knownLevels.has(entry.level)&&!locked.has(p.id),'INVENTORY');
+    locked.add(p.id);
+  }
+  check(approved.size===locked.size,'INVENTORY');
+  for(const row of reserves.reserves)check(current(row)&&!locked.has(row.plan_id),'INVENTORY');
+  for(const row of reserves.assignments)check(!locked.has(row.plan),'INVENTORY');
+  for(const row of [...sheets.progress,...sheets.operations])check(!locked.has(row.plan_id),'INVENTORY');
+  return locked;
+}
+
 // The mobile client uses the built-in catalogue only when there are no
 // tenant lots. An empty filtered list alone is not evidence. Require the
 // operator's independent, organization-wide count and explicit opt-in.
@@ -192,10 +226,16 @@ export async function seedSheetsD1(db,claim,inventory) {
       p.uri===asset.legacy_url||p.uri.replace(/^\/?(photos|documents)\//i,'')===asset.object_key;
     if(matches) {check(!allowed.includes(p.id),'INVENTORY');allowed.push(p.id);}
   }
+  const readOnly=(data.readOnlyLocations??[]).map(entry=>entry.plan);
+  for(const plan of readOnly){
+    const index=allowed.indexOf(plan);
+    check(index>=0,'INVENTORY');
+    allowed.splice(index,1);
+  }
   const sources=new Set();
   for(const p of progress) {
     const ref=key(p.plan_id,p.source_ref);
-    check(catalog.has(p.plan_id)&&p.organization_id===c.org&&id(p.source_ref,4096)&&
+    check(!readOnly.includes(p.plan_id)&&catalog.has(p.plan_id)&&p.organization_id===c.org&&id(p.source_ref,4096)&&
       !sources.has(ref)&&fields(p.document,['elements','calibrations','billed'])&&
       array(p.document.elements,10000)&&obj(p.document.calibrations)&&
       obj(p.document.billed)&&size(p.document)<=10000000&&
@@ -209,7 +249,7 @@ export async function seedSheetsD1(db,claim,inventory) {
       array(op.changes,500)&&op.changes.length>0&&size(op.changes)<=1000000,'INVENTORY');
   check((await head(session,c)).revision===null,'ALREADY_SEEDED');
   return commit(session,c,0,[tag('scope',c.site,{allowed,companyIds,companies:[...firms.keys()],pairs,
-    buildings,firmNames,deletedLots}),
+    buildings,firmNames,deletedLots,...(readOnly.length?{readOnly}:{})}),
     ...plans.map(planTag),...progress.map(progressTag),...operations.map(operationTag)],{revision:0});
 }
 
@@ -260,8 +300,8 @@ function subjectOf(subject,c) {
     ['admin','conducteur','chef_equipe'].includes(s.role),'FORBIDDEN');
   return s;
 }
-function access(s,info,p) {
-  if(!isActive(p)||!info.allowed.includes(p.id)) throw new Decision('not_found');
+function access(s,info,p,read=false) {
+  if(!isActive(p)||(!info.allowed.includes(p.id)&&!(read&&info.readOnly?.includes(p.id)))) throw new Decision('not_found');
   permit(p.organization_id===s.org&&p.chantier_id===s.site);
   permit(['admin','conducteur'].includes(s.role)||!info.companyIds.length||info.companyIds.includes(s.companyId));
 }
@@ -539,7 +579,7 @@ export async function readSheetProgressD1(db,claim,plan,sourceRef,subject) {
   const {revision}=await head(session,c);
   check(revision!==null&&id(plan)&&id(sourceRef,4096),'SCOPE');
   const info=await read(session,c,'scope',c.site),p=await read(session,c,'plan',plan);
-  access(s,info,p);
+  access(s,info,p,true);
   valid(p.file_type==='pdf'&&p.uri===sourceRef);
   const result=await read(session,c,'progress',key(plan,sourceRef));
   const doc=result?.document??empty();
@@ -571,7 +611,7 @@ export async function activeProgressD1(db,subject,{plan,sourceRef},deadline) {
   }
   const start=await snapshot(),c={org,site};
   const info=await read(d,c,'scope',site),p=await read(d,c,'plan',plan);
-  access(s,info,p);
+  access(s,info,p,true);
   check(p.file_type==='pdf'&&p.uri===sourceRef,'SCOPE');
   const current=await read(d,c,'progress',key(plan,sourceRef));
   if(current)check(current.plan_id===plan&&current.source_ref===sourceRef&&current.organization_id===org,'SCOPE');

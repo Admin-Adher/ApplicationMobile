@@ -10,7 +10,7 @@ import {syncCapacityD1} from './plan-d1-capacity-v3.mjs';
 import {createD1Source,verifyBaselineCatalog} from './plan-d1-source-v3.mjs';
 import {d1MutationRequest,bindSubject} from './plan-mutations-v3.mjs';
 import {commitReserveD1,seedReserveD1} from './plan-journal-v3.mjs';
-import {activeProgressD1,commitSheetD1,reserveLocations,seedSheetsD1,sheetRequest} from './plan-d1-sheet-v3.mjs';
+import {activeProgressD1,commitSheetD1,reserveLocations,readOnlyLocationPlans,seedSheetsD1,sheetRequest} from './plan-d1-sheet-v3.mjs';
 import {createAuthorizedPlanWriter} from './plan-authority-v3.mjs';
 
 const check=(ok,message='FORBIDDEN')=>{if(!ok)throw Error(message);};
@@ -56,10 +56,16 @@ export function createD1Writer(options) {
     const active=await db.withSession('first-primary').prepare(`SELECT c.plan
       FROM bt_generations g JOIN bt_catalog c ON c.gen=g.gen JOIN bt_grants a ON a.gen=g.gen
       WHERE g.org=? AND g.site=? AND g.state='active' AND a.actor=?
-      AND min(g.valid_until,a.valid_until)>? AND c.plan=coalesce(?,(
+      AND min(g.valid_until,a.valid_until)>?
+      AND EXISTS(SELECT 1 FROM bt_journal_log l WHERE l.org=g.org AND l.site=g.site
+        AND l.revision=0 AND l.kind='plans' AND l.ref=c.plan AND json_type(l.body,'$.disabled')='false')
+      AND NOT EXISTS(SELECT 1 FROM bt_journal_log target WHERE target.org=g.org AND target.site=g.site
+        AND target.revision=0 AND target.kind='plans' AND target.ref=? AND json_type(target.body,'$.disabled')='true')
+      AND c.plan=coalesce(?,(
         SELECT json_extract(body,'$.plan_id') FROM bt_journal_log
         WHERE org=g.org AND site=g.site AND kind='reserves' AND ref=? ORDER BY revision DESC LIMIT 1))`)
-      .bind(org,site,actor,Date.now(),sheet||kind==='create'?command.plan:null,command.reserve??null).first();
+      .bind(org,site,actor,Date.now(),kind==='edit'?command.patch.relink?.plan??null:null,
+        sheet||kind==='create'?command.plan:null,command.reserve??null).first();
     check(active?.plan,'NOT_VISIBLE');
     const result=await coordinator.mutateSite(scope,async claim=>{
       const after=await loader.principal(credential);
@@ -96,8 +102,15 @@ export function createD1Writer(options) {
 // inventory in their separately verified baseline. Compare every body, not
 // only visible pins or the number of records. Reject a partial import
 // before acquiring either destructive invalidation lock.
-async function verifyImport(db,pilot,data) {
-  reserveLocations(data.sheets);
+async function verifyImport(db,pilot,data,inventory) {
+  const locked=readOnlyLocationPlans(data.sheets,data.reserves,reserveLocations(data.sheets));
+  if(locked.size||Object.hasOwn(pilot,'readOnlyLocations')){
+    check(locked.size>0&&same(pilot.readOnlyLocations,data.sheets.readOnlyLocations)&&
+      data.reserves.plans.every(p=>!locked.has(p.id)||p.disabled===true),'INVENTORY');
+    // Keep transfer verification confined to the offline operator path.
+    const {matchesReviewedTransfer}=await import('./plan-transfer-v3.mjs');
+    check(matchesReviewedTransfer(inventory,data),'INVENTORY');
+  }
   const {org,site,baseline,admissions}=pilot;
   const session=db.withSession('first-primary');
   const expected={site_plans:data.sheets.plans,reserves:data.reserves.reserves};
@@ -134,7 +147,7 @@ export async function importD1Journals(options,inventory) {
   check(data.org===scope.org&&data.site===scope.site&&data.baseline===pilot.baseline,'SCOPE');
   const plans=new Set(data.sheets.plans.map(row=>row.id));
   check(plans.size===data.reserves.plans.length&&data.reserves.plans.every(row=>plans.has(row.id)),'INVENTORY');
-  await verifyImport(db,pilot,data);
+  await verifyImport(db,pilot,data,inventory);
   // Only the offline operator has this connection. Hold the source's
   // shared cutover lock across both imports, never a request-time read.
   // This transaction cannot undo D1 commits. A partial seed must remain

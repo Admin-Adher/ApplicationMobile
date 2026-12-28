@@ -121,6 +121,8 @@ async function individual(req:Request,site:string,r:Row,out:Row,service:Service,
   // Older records may have a separate cover, or may repeat the first photo.
   if(r.photo_uri&&!items.some(p=>p?.uri===r.photo_uri))items.unshift({uri:r.photo_uri});
   // Refuse the entire sheet on overflow, omitted evidence or invalid metadata.
+  if(!r.plan_id&&(items.length||(r.photo_annotations!=null&&
+      (!Array.isArray(r.photo_annotations)||r.photo_annotations.length))))throw Error('PLAN');
   if(items.length>24)throw Error('COUNT');
   const evidence=items.map(p=>{
     if(!row(p)||typeof p.uri!=='string'||!p.uri||p.uri.length>4096||

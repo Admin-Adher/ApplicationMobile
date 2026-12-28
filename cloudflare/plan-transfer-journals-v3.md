@@ -98,3 +98,35 @@ preserves the built-in identifiers without creating a tenant lot, assigning
 a company or conferring new permissions. When a tenant has any custom lot,
 the built-in option must be absent. For a table without soft deletion, the
 exporter projects `NULL AS deleted_at` on lots present in the frozen source.
+
+## Optional read-only treatment for missing location IDs
+
+By default, an unresolved building or level stops the import. The optional
+read-only mode requires an explicit decision about each empty drawing.
+It preserves the original identifiers and labels without changing the site
+hierarchy or granting a user access to another drawing.
+
+Pin the exact same ordered array of `{plan, building, level}` triples in
+the independently verified `trust.readOnlyLocations` and the private
+`pilot.readOnlyLocations`. These fields contain IDs. Use null for an
+absent building or level. Supply the entire list once, with no duplicates,
+wildcards or extra entries. Omit both properties to retain strict mode.
+The main media checks, inventory digests, snapshot, baseline and user
+permissions still apply.
+
+Only active drawings with retired references qualify. A known level under
+a different building is a conflict. Any active, archived or deleted issue,
+permanent assignment, progress document or operation tied to the drawing
+prevents an exception. All issue locations must still resolve.
+
+Use the original output of `readJournalInventories` directly in
+`importD1Journals` within one offline process. Any alteration or serialized
+copy of an exceptional inventory fails verification before the import
+lock. Restart the verification from the frozen source after a failed handoff.
+
+The sealed reserve journal disables new numbering on reviewed drawings.
+The sheet journal separately excludes them from annotation and progress
+writes. Existing authorized reads, including the private progress read,
+continue to use the normal grant and expiry checks. Removing the option
+afterwards does not unlock writes. A later correction requires a new
+verified baseline and matching site hierarchy.

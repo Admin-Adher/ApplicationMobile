@@ -372,3 +372,20 @@ it.each([true,false])('prevents indirect OPR, lot and company deletion before op
   await useCompanies().deleteCompany(company.id);
   assert.deepEqual(state.local.mock.calls.slice(1).map(([row])=>row.table),['lots','oprs','companies']);
 });
+
+it.each([true,false])('keeps edits on an issue without a plan as local drafts online=%s',async online=>{
+  state.online=online;
+  const entry:Reserve={...saved,planId:undefined,planNumber:null,planX:undefined,planY:undefined};
+  state.rows.reserves=[entry];
+  const r=useReserves();
+  assert.equal(await r.updateReserveFields({...entry,title:'Reprise'}),undefined);
+  await r.deleteReserve(entry.id);
+  assert.deepEqual(state.durable.mock.calls.map(([row])=>row.planCommand.action),['edit','delete']);
+  for(const [row] of state.durable.mock.calls){
+    assert.equal(row.planCommand.kind,'draft');
+    assert.equal(row.planCommand.reserve,entry.id);
+    assert.equal(row.planCommand.input.planId,undefined);
+  }
+  assert.deepEqual(state.rows.reserves,[entry]);
+  for(const fn of [state.sql,state.upload,state.cache,state.local])assert.equal(fn.mock.calls.length,0);
+});

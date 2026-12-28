@@ -4,7 +4,7 @@
 import {createHash} from 'node:crypto';
 import {Buffer} from 'node:buffer';
 import {isDeepStrictEqual as same} from 'node:util';
-import {reserveLocations,sheetRequest,standardLotIds} from './plan-d1-sheet-v3.mjs';
+import {reserveLocations,sheetRequest,standardLotIds,readOnlyLocationPlans} from './plan-d1-sheet-v3.mjs';
 import {fitsMobileRow} from './plan-d1-capacity-v3.mjs';
 import {ref,safeKey} from './plan-photo-types-v3.mjs';
 import {reserveInventoryFromRows} from './plan-reserve-inventory-v3.mjs';
@@ -203,7 +203,8 @@ function safeJson(value,depth=0) {
 }
 
 function frozenExport(scope,proof,raw) {
-  check(exact(proof,['baseline','snapshot','bytes','fingerprint','expected'])&&
+  const reviewed=Object.hasOwn(proof,'readOnlyLocations');
+  check(exact(proof,['baseline','snapshot','bytes','fingerprint','expected',...(reviewed?['readOnlyLocations']:[])])&&
     uuid(proof.baseline)&&uuid(proof.snapshot)&&count(proof.bytes)&&typeof raw==='string'&&raw.isWellFormed()&&
     Buffer.byteLength(raw)===proof.bytes&&sha(raw)===proof.fingerprint);
   const x=JSON.parse(raw);
@@ -219,6 +220,7 @@ function frozenExport(scope,proof,raw) {
     expected.plans===scope.manifest.plans.total&&expected.progress===scope.manifest.progress.total&&
     expected.operations===scope.manifest.changes.total);
   const full={site:x.site,...Object.fromEntries(families.map(k=>[k,x[k]])),expected};
+  if(reviewed)full.readOnlyLocations=proof.readOnlyLocations;
   const locations=reserveLocations(full);
   if(typeof full.site.buildings==='string')safeJson(JSON.parse(full.site.buildings));
   return {sheets:full,locations};
@@ -248,7 +250,7 @@ function compareProjection(rows,full,identity,field) {
   check(!byId.size);
 }
 
-function checkCatalog({org,site},s,reserves,locations) {
+function checkCatalog({org,site},s,reserves,locations,locked) {
   check(exact(s.site,['id','organization_id','deleted_at','company_ids','buildings'])&&
     s.site.id===site&&s.site.organization_id===org&&s.site.deleted_at===null);
   const firms=index(s.companies,org),lots=index(s.lots,org),plans=index(s.plans,org),assets=index(s.assets,org);
@@ -260,11 +262,8 @@ function checkCatalog({org,site},s,reserves,locations) {
     (lot.company_id===null||firms.has(lot.company_id))&&(lot.chantier_id===null||lot.chantier_id===site)&&
     nullableTime(lot.deleted_at));
   for(const lot of standardLotIds(s))lots.set(lot,{company_id:null});
-  const buildings=new Map(locations.map(b=>[b.id,b.levels]));
   for(const row of [...s.plans,...reserves]){
     check(fitsMobileRow(row));
-    if(row.building_id!=null)check(buildings.has(row.building_id));
-    if(row.level_id!=null)check(buildings.get(row.building_id)?.some(l=>l.id===row.level_id));
     if(row.lot_id!=null)check(lots.has(row.lot_id));
     if(row.company_id!=null)check(firms.has(row.company_id));
   }
@@ -293,8 +292,9 @@ function checkCatalog({org,site},s,reserves,locations) {
   check(active.size>0&&active.size<=500&&[...active].every(id=>linked.has(id))&&used.size===assets.size);
   // The journal splits each document, including the complete site scope,
   // into at most 256 pages of 48 KiB. Check the same scope before handoff.
-  const scope={allowed:[...active],companyIds:ids??[],companies:[...firms.keys()],
-    pairs:s.lots.map(l=>[l.id,l.company_id]),buildings:locations,
+  const scope={allowed:[...active].filter(id=>!locked.has(id)),...(locked.size?{readOnly:[...locked]}:{}),
+    companyIds:ids??[],companies:[...firms.keys()],
+    pairs:[...lots].map(([id,l])=>[id,l.company_id]),buildings:locations,
     firmNames:s.companies.filter(c=>c.deleted_at===null).map(c=>[c.id,c.name]),
     deletedLots:s.lots.filter(l=>l.deleted_at!==null).map(l=>l.id)};
   check(bytes(scope)<=49152*256);
@@ -338,6 +338,14 @@ function checkProgress(s,{plans,firms,lots}) {
   }
 }
 
+// Bind an exceptional handoff to the verified inventory in this operator
+// process. A reconstructed or altered payload cannot grant an exception.
+const reviewedExports=new WeakMap();
+export function matchesReviewedTransfer(original,copy) {
+  const verified=reviewedExports.get(original?.sheets);
+  return !!verified&&same(verified,copy);
+}
+
 // No writer, grant, network callback, lock or publication. Both inventories
 // leave together after all checks, or the caller receives one opaque error.
 export async function readJournalInventories(db,input,trust,raw) {
@@ -352,8 +360,15 @@ export async function readJournalInventories(db,input,trust,raw) {
     const reserves=reserveInventoryFromRows(scope,rows);
     for(const kind of Object.keys(reserves.expected))
       check(reserves[kind].every(row=>bytes(row)+3<=98304));
-    const catalog=checkCatalog(scope,sheets,reserves.reserves,locations);
+    const locked=readOnlyLocationPlans(sheets,reserves,locations);
+    const catalog=checkCatalog(scope,sheets,reserves.reserves,locations,locked);
     checkProgress(sheets,catalog);
-    return {org:scope.org,site:scope.site,baseline:proof.baseline,reserves,sheets};
+    const inventory={org:scope.org,site:scope.site,baseline:proof.baseline,reserves,sheets};
+    if(locked.size){
+      check([...rows.events,...rows.receipts].every(row=>!locked.has(row.plan_id)));
+      for(const row of reserves.plans)if(locked.has(row.id))row.disabled=true;
+      reviewedExports.set(sheets,structuredClone(inventory));
+    }
+    return inventory;
   } catch {throw Error('TRANSFER_INTEGRITY');}
 }

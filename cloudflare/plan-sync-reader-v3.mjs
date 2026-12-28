@@ -111,7 +111,13 @@ function reportData({gen,deadline,site_name,role,permissions,expected_plans,cata
   for(const [id,version] of report.selection) {
     const row=rows.get(id);
     if(!row||row.version!==version||row.archived_at!==null||row.deleted_at!==null)return;
-    if(report.generation===null)selected.push(reportRow(row,plans,report.format==='individual_reserve'));
+    const sheet=report.format==='individual_reserve';
+    // Site visibility authorizes the text. A sheet carrying evidence also
+    // needs a current plan. Stop before extracting any media reference.
+    if(sheet&&!plans.has(row.plan_id)&&(
+      (row.photo_uri!=null&&row.photo_uri!=='')||
+      [row.photos,row.photo_annotations].some(v=>v!=null&&(!Array.isArray(v)||v.length!==0))))return;
+    if(report.generation===null)selected.push(reportRow(row,plans,sheet));
   }
   // The final confirmation carries no row bodies or media references.
   return {owner:report.actor,org:report.org,site:report.site,name:site_name,

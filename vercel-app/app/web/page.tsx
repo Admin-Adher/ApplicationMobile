@@ -6130,6 +6130,16 @@ function BuildTrackWebWorkspace() {
         if (options?.recipients || (type !== 'individual_reserve' && type !== 'global_reserves')) {
           throw new Error('Seules les fiches et les listes de réserves actives sont disponibles pour le chantier pilote.');
         }
+        if (type === 'individual_reserve' && targetReserve) {
+          const r = targetReserve;
+          const cover = r.photo_uri ?? r.photoUri;
+          const photos = Array.isArray(r.photos) ? r.photos : [];
+          const count = photos.length + (cover && !photos.some((p: any) => p?.uri === cover) ? 1 : 0);
+          if (!(r.plan_id ?? r.planId) && (count || r.photo_annotations?.length || r.photoAnnotations?.length)) {
+            throw new Error('Fiche indisponible. Les photos nécessitent un plan autorisé. La réserve reste dans la liste et le CSV.');
+          }
+          if (count > 24) throw new Error('La fiche dépasse la limite de 24 photos. Aucune photo n’a été retirée.');
+        }
         await downloadPilotReport(type, type === 'individual_reserve' ? [targetReserve] : targetReserves, language);
         setNotice(type === 'individual_reserve' ? 'Fiche générée sans aperçu du plan.' : 'Liste générée sans photos.');
         return;

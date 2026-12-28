@@ -40,6 +40,8 @@ async function fixture(t,beforeImport,options={}) {
   const review={page:1,asset,examples:[],references:[],memory:{version:0,revisions:[]}};
   const sheet={...selection,...meta,organization_id:org,chantier_id:site,created_at:at,annotations:[],
     deleted_at:null,file_deleted_at:null,replaced_by_plan_id:null,is_latest_revision:true};
+  // The plan must carry the same fields in the baseline and both journals.
+  options.configureSheet?.(sheet,meta);
   const pins=options.photoRef?[{id:'one',kind:'reserve',status:'open',title:'Own',plan_id:plan,
     plan_number:1,plan_x:10,plan_y:20}]:[];
   const reserves=pins.map(pin=>({...pin,organization_id:org,chantier_id:site,version:1,created_at:at,

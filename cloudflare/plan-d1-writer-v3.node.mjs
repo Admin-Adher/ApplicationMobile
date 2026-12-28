@@ -264,3 +264,29 @@ test('pin parity includes null coordinates and ignores historical, archived and 
   }
   await assert.rejects(run([a,b],3),/STALE_PLAN/);
 });
+
+test('site inventory retains independent rows without granting writes or allocating a pin',async t=>{
+  const record={organization_id:org,chantier_id:site,id:'independent',title:'Inspection',status:'open',version:7,
+    plan_id:null,plan_number:null,plan_x:null,plan_y:null,created_at:at,archived_at:null,deleted_at:null,
+    comments:[],history:[],photos:null,photo_uri:null};
+  const {list,open,cmd,sql}=await fixture(t,undefined,{configurePhotoRows:rows=>rows.push(record)});
+  const entry=[record.id,d1Stamp('reserves',record),record];
+  assert.deepEqual(list('reserves'),[entry]);
+  assert.deepEqual((await open()).visible.pins,[]);
+  const writers=()=>sql.prepare('SELECT count(*) n FROM bt_plan_writers').get().n;
+  const before=writers();
+  const patch={reserve:record.id,operation:randomUUID(),baseVersion:7};
+  for(const action of [
+    ()=>cmd.editReserve(req,{...patch,patch:{title:'Change'}}),
+    ()=>cmd.editReserve(req,{...patch,patch:{plan_x:0,plan_y:10}}),
+    ()=>cmd.editReserve(req,{...patch,patch:{lift:{action:'request',plan,fromStatus:'open',reason:'Control'}}}),
+    ()=>cmd.deleteReserve(req,{...patch,deletedAt:at}),
+    ()=>cmd.changeReserveStatus(req,{...status,reserve:record.id,event:{...status.event,reserve_id:record.id}}),
+  ])await assert.rejects(action(),/NOT_VISIBLE/);
+  assert.equal(writers(),before);
+  assert.deepEqual(list('reserves'),[entry]);
+  assert.deepEqual((await open()).visible.pins,[]);
+  assert.equal((await cmd.createReserve(req,create)).result.plan_number,21);
+  assert.deepEqual(list('reserves').find(([id])=>id===record.id),entry);
+  assert.deepEqual((await open()).visible.pins.map(r=>r.id),[create.reserve]);
+});

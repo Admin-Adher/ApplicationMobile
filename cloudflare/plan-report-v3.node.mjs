@@ -456,3 +456,55 @@ test('the private print check refuses missing, swapped, undecodable or invisible
   globalThis.document={images:[],querySelectorAll:()=>[]};
   assert.equal(await checkPdfEvidence({expected:[],timeout:20}),true);
 });
+
+test('site-wide export preserves the ID of an issue without a plan, including its text-only sheet',async t=>{
+  const second={plan_id:null,plan_number:null,plan_name:'stale',plan_revision:'bad',
+    photo_uri:null,photos:[],photo_annotations:[],history:[]};
+  const x=setup(t,{second}),selection=[['r1',2]];
+  assert.equal((await x.call({selection})).status,200);
+  const model=x.service.render.mock.calls.at(-1).arguments[1];
+  assert.equal(model.reserves[0].id,'r1');
+  assert.equal(model.reserves[0].plan_number,null);
+  assert.equal(model.reserves[0].plan_id,null);
+  const html=buildGlobalReservesHtml({...model,completeText:true});
+  assert.match(html,/>r1</);
+  assert.doesNotMatch(html,/stale|Drawing &lt;A&gt;/);
+  assert.equal((await x.native({type:'csv_reserves',selection})).status,200);
+  const {reserves}=x.service.render.mock.calls.at(-1).arguments[1];
+  const csv=buildCsvReport(reserves,s=>s,'en','en');
+  assert.match(csv,/"r1";"Synthétique 1"/);
+  assert.match(csv,/;"";"";"";"";"2";/);
+  for(const send of [()=>x.call({selection,type:'individual_reserve'}),()=>x.native({selection}),
+    ()=>x.native({selection},{'x-buildtrack-client':'ios'})]){
+    assert.equal((await send()).status,200);
+    const sheet=x.service.render.mock.calls.at(-1).arguments[1];
+    assert.equal(sheet.reserve.id,'r1');
+    assert.deepEqual(sheet.reserve.photos,[]);
+    const page=buildIndividualReserveHtml({...sheet,planTextOnly:true},true);
+    assert.match(page,/>r1</);
+    assert.doesNotMatch(page,/stale|Drawing &lt;A&gt;|<img /);
+  }
+  assert.equal(x.service.photo.mock.callCount(),0);
+  assert.equal((await x.call({selection:[['r1',3]]})).ok,false);
+});
+
+for(const [kind,evidence] of [
+  ['cover',{photo_uri:'btmedia://excluded'}],
+  ['gallery',{photos:[{uri:'btmedia://excluded'}]}],
+  ['annotation',{photo_annotations:[{x:1,y:2}]}],
+]){
+  test('no plan cannot release '+kind+' metadata, but remains in the authorized list',async t=>{
+    const second={plan_id:null,plan_number:null,...evidence};
+    const x=setup(t,{second}),selection=[['r1',2]];
+    assert.equal((await x.call({selection,type:'individual_reserve'})).ok,false);
+    assert.equal((await x.native({selection})).ok,false);
+    assert.deepEqual(x.snapshots,[]);
+    assert.equal(x.service.render.mock.callCount(),0);
+    assert.equal(x.service.photo.mock.callCount(),0);
+    for(const type of ['global_reserves','csv_reserves']){
+      assert.equal((await x.call({selection,type})).status,200);
+      assert.equal(x.service.render.mock.calls.at(-1).arguments[1].reserves[0].id,'r1');
+    }
+    assert.doesNotMatch(JSON.stringify(x.snapshots),/excluded|photo_annotations|photo_uri|photos/);
+  });
+}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {fixture,org,site,actor,plan,at,req} from './plan-d1-fixture.mjs';
+import {fixture,org,site,actor,plan,at,req,create} from './plan-d1-fixture.mjs';
 import {readJournalInventories} from './plan-transfer-v3.mjs';
 
 const sha=x=>createHash('sha256').update(x).digest('hex');
@@ -37,7 +37,7 @@ function envelope(x){
   for(const k of ['plans','progress','operations','companies','lots','assets','links'])expected[k]=x[k].length;
   return {proof:{baseline:x.baseline,snapshot:x.snapshot,expected,bytes:Buffer.byteLength(raw),fingerprint:sha(raw)},raw};
 }
-function archive(t,x=data(),reserves=[record],inspect=()=>{}){
+function archive(t,x=data(),reserves=[record],inspect=()=>{},configure=()=>{}){
   const sql=new DatabaseSync(':memory:');
   t.after(()=>sql.close());
   sql.exec('PRAGMA foreign_keys=ON');
@@ -52,6 +52,7 @@ function archive(t,x=data(),reserves=[record],inspect=()=>{}){
     events:[{...tenant,id:1,reserve_id:pin.id,to_status:'open',created_at:at,occurred_at:at}],
     plans:x.plans.map(({uri,...p})=>p),progress:x.progress.map(({source_ref,...p})=>p),
     changes:x.operations.map(({source_ref,...p})=>p)};
+  configure(rows);
   const identity=(k,r)=>({assignments:JSON.stringify([r.plan_id,r.reserve_id]).replace(',',', '),
     progress:r.plan_id+':'+r.source_hash,receipts:r.operation_id,counters:r.plan_id})[k]??String(r.id);
   sql.prepare('INSERT INTO bt_transfer(batch,org,site) VALUES(?,?,?)').run(batch,org,site);
@@ -233,4 +234,116 @@ test('standard lot references survive only with independent whole-tenant evidenc
   const items=seeded.sql.prepare("SELECT payload FROM bt_sheet_parts WHERE kind='scope' ORDER BY part").all();
   const scope=JSON.parse(Buffer.concat(items.map(i=>Buffer.from(i.payload,'base64'))).toString());
   assert.deepEqual(scope.pairs,ids.map(id=>[id,null]));
+});
+
+const retired={building_id:'old-wing',level_id:'old-level'};
+const triple={plan,building:retired.building_id,level:retired.level_id};
+function detached(sheet={...drawing,...retired},baseline=randomUUID()){
+  const x=data(sheet,baseline);
+  x.progress=[];x.operations=[];
+  return x;
+}
+function noLedger(rows){
+  rows.assignments=[];rows.counters=[];rows.events=[];rows.receipts=[];
+}
+const detachedArchive=(t,x=detached())=>archive(t,x,[],undefined,noLedger);
+function reviewed(a,locations=[triple]){
+  const input=envelope(a.frozen);
+  input.proof.readOnlyLocations=structuredClone(locations);
+  return a.read(input);
+}
+
+test('the reviewed list must match every missing location once without allowing reassignment',async t=>{
+  const a=detachedArchive(t);
+  await reject(a.read());
+  for(const list of [null,[],[triple,triple],[{...triple,plan:'*'}],[{...triple,plan:'elsewhere'}],
+      [{...triple,building:'b'}],[{...triple,level:null}],[{...triple,extra:true}],[triple,{...triple,plan:'other'}]])
+    await reject(reviewed(a,list));
+  for(const patch of [{deleted_at:at},{file_deleted_at:at},{is_latest_revision:false},
+      {building_id:'b',level_id:'l'},{level_id:'l'}]){
+    const x=detached({...drawing,...retired,...patch});
+    await reject(reviewed(detachedArchive(t,x),[{plan,building:x.plans[0].building_id,level:x.plans[0].level_id}]));
+  }
+  const badLink=detached();
+  badLink.links[0].asset_id=randomUUID();
+  await reject(reviewed(detachedArchive(t,badLink)));
+});
+
+test('missing locations never admit linked issues, old assignments, work tracking or archived evidence',async t=>{
+  for(const patch of [{},{archived_at:at},{deleted_at:at},{plan_id:null,plan_number:null}]){
+    await reject(reviewed(archive(t,detached(),[{...record,...patch}])));
+  }
+  const withProgress=data({...drawing,...retired});
+  await reject(reviewed(detachedArchive(t,withProgress)));
+  withProgress.operations=[];
+  await reject(reviewed(detachedArchive(t,withProgress)));
+  const orphan={...record,plan_id:null,plan_number:null,level_id:retired.level_id};
+  await reject(reviewed(archive(t,detached(),[orphan],undefined,noLedger)));
+});
+
+test('a mixed catalogue retains normal counters, operations and assignments for other plans',async t=>{
+  const x=data(),other=randomUUID(),key='old-drawing';
+  x.plans.push({...drawing,...retired,id:key,uri:'btmedia://'+other});
+  x.assets.push({...x.assets[0],id:other,object_key:'plans/b'});
+  x.links.push({...x.links[0],resource_id:key,asset_id:other});
+  const result=await reviewed(archive(t,x),[{...triple,plan:key}]);
+  assert.deepEqual(result.reserves.plans,[{id:plan,lastNumber:20,disabled:false},{id:key,lastNumber:0,disabled:true}]);
+  assert.deepEqual(result.sheets.plans,x.plans);
+  assert.deepEqual(result.sheets.operations,x.operations);
+  assert.deepEqual(result.reserves.assignments,[{plan,reserve:record.id,number:4}]);
+});
+
+test('both the original reviewed export and identical pilot list are required before the first lock',async t=>{
+  const {importD1Journals}=await import('./plan-d1-writer-v3.mjs');
+  await fixture(t,async({inventory,opts,sql})=>{
+    const a=detachedArchive(t,detached(inventory.sheets.plans[0],inventory.baseline));
+    const both=await reviewed(a);
+    await assert.rejects(importD1Journals(opts,both),/INVENTORY/);
+    opts.pilot.readOnlyLocations=[{...triple,plan:'other'}];
+    await assert.rejects(importD1Journals(opts,both),/INVENTORY/);
+    opts.pilot.readOnlyLocations=[triple];
+    await assert.rejects(importD1Journals(opts,structuredClone(both)),/INVENTORY/);
+    both.reserves.plans[0].disabled=false;
+    await assert.rejects(importD1Journals(opts,both),/INVENTORY/);
+    both.reserves.plans[0].disabled=true;
+    both.sheets.assets[0].object_key='changed';
+    await assert.rejects(importD1Journals(opts,both),/INVENTORY/);
+    assert.equal(sql.prepare('SELECT count(*) n FROM bt_plan_writers').get().n,0);
+    Object.assign(inventory,await reviewed(a));
+  },{configureSheet:sheet=>Object.assign(sheet,retired)});
+});
+
+test('an empty retired-location drawing remains readable but sealed journals reject every write before invalidation',async t=>{
+  const {createPlanService}=await import('./plan-service-v3.mjs');
+  const {open,list,cmd,service,opts,sql}=await fixture(t,async({inventory,opts})=>{
+    const a=detachedArchive(t,detached(inventory.sheets.plans[0],inventory.baseline));
+    opts.pilot.readOnlyLocations=[triple];
+    Object.assign(inventory,await reviewed(a));
+  },{configureSheet:(sheet,meta)=>{
+    Object.assign(sheet,retired);
+    for(const entry of [sheet,meta])Object.assign(entry,{building:'Original',level:'Upper'});
+  }});
+  const sheet=list('site_plans')[0][2],sourceRef=sheet.uri;
+  assert.equal(sheet.building_id,retired.building_id);
+  assert.equal(sheet.level_id,retired.level_id);
+  assert.equal((await open()).visible.plans[0].building,'Original');
+  assert.deepEqual(await service.readProgress(req,{plan,sourceRef},actor),{elements:[],calibrations:{},billed:{}});
+  const count=()=>sql.prepare('SELECT count(*) n FROM bt_plan_writers').get().n;
+  const before=count();
+  const pilot=structuredClone(opts.pilot);delete pilot.readOnlyLocations;
+  const again=createPlanService({...opts,pilot});
+  for(const writer of [cmd,again.commands]){
+    for(const action of [
+      ()=>writer.createReserve(req,create),
+      ()=>writer.createReserve(req,{...create,fields:{...create.fields,lot_id:'lot'}}),
+      ()=>writer.annotatePlan(req,{plan,added:[{id:'a',text:'Note'}],removed:[],operation:randomUUID()}),
+      ()=>writer.applyProgress(req,{plan,sourceRef,operation:randomUUID(),
+        changes:[{target:'calibrations',key:plan+':1',before:null,after:1}]})
+    ])await assert.rejects(action(),/NOT_VISIBLE/);
+  }
+  assert.equal(count(),before);
+  assert.deepEqual(list('reserves'),[]);
+  await again.rebuild();
+  assert.deepEqual((await open()).visible.pins,[]);
+  assert.deepEqual(list('site_plans')[0][2],sheet);
 });

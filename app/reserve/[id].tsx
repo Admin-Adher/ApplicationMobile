@@ -658,7 +658,9 @@ export default function ReserveDetailScreen() {
   const photoTarget = nativePhotoTarget(user, storedReserve);
   const reports = useNativePlanReportsV3(activeChantierId, reserves, exportLanguage, id);
   const privateReport = reports.pilot || !!photoTarget;
-  const canShareSheet = reports.allowed && !!storedReserve && !storedReserve.archivedAt &&
+  const noPlanEvidence = !!storedReserve && !storedReserve.planId &&
+    !!(storedReserve.photoUri || storedReserve.photos?.length || storedReserve.photoAnnotations?.length);
+  const canShareSheet = reports.allowed && !!storedReserve && !noPlanEvidence && !storedReserve.archivedAt &&
     !storedReserve.deletedAt && storedReserve.chantierId === activeChantierId;
   const localCaptures = useRef(new Map<string, string>());
   const ownerKey = JSON.stringify([user?.id, user?.organizationId, id]);
@@ -1828,9 +1830,20 @@ export default function ReserveDetailScreen() {
           <PriorityBadge priority={reserve.priority} />
         </View>
 
+        {!reserve.planId && planSqlBlocked() && (
+          <Text style={styles.photoHintSmall}>{({
+            fr:'Réserve sans plan. Les modifications restent sur cet appareil et ne sont pas envoyées au chantier.',
+            en:'This issue has no plan. Changes stay on this device and are not sent to the site.',
+            es:'Esta reserva no tiene plano. Los cambios se guardan en este dispositivo y no se envían a la obra.',
+          })[exportLanguage]}</Text>
+        )}
         {permissions.canExport && privateReport && (
-          <Text style={styles.photoHintSmall}>{canShareSheet
-            ? ({fr:'Fiche sans aperçu du plan, jusqu’à trois photos.', en:'No plan preview, up to three photos.', es:'Sin vista del plano, hasta tres fotos.'})[exportLanguage]
+          <Text style={styles.photoHintSmall}>{reports.allowed && noPlanEvidence
+            ? ({fr:'Fiche indisponible. Les photos nécessitent un plan autorisé. La réserve reste dans la liste et le CSV.',
+                en:'A sheet with photos needs an authorized plan. This issue is still included in the list and CSV.',
+                es:'Se necesita un plano autorizado para la ficha con fotos. La reserva sigue en la lista y el CSV.'})[exportLanguage]
+            : canShareSheet
+            ? ({fr:'Fiche sans aperçu du plan, jusqu’à 24 photos.', en:'No plan preview, up to 24 photos.', es:'Sin vista del plano, hasta 24 fotos.'})[exportLanguage]
             : t('common.accessDenied', {defaultValue:'Export indisponible pour cette réserve.'})}</Text>
         )}
         {permissions.canExport && (!privateReport || canShareSheet) && (
