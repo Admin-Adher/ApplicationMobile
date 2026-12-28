@@ -34,3 +34,5 @@ begin
     then raise exception 'D1 gate permission leaked'; end if;
   end loop;
 end $$;
+
+\ir plan_v3_retention.sql

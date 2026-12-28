@@ -1673,3 +1673,14 @@ test('private runtime redacts account and authority exceptions and never logs cr
   assert.equal(x.sent.length+x.vault.length+x.checkout.length,0);
   assert.equal(x.sql.prepare("SELECT count(*) n FROM bt_notice_claims").get().n,0);
 });
+
+test('FCM credential failure keeps the private job uncertain and never invalidates its device or retries',async t=>{
+  const x=await offline(t)({reply:()=>Response.json({data:[{status:'error',details:{error:'InvalidCredentials'}}]})});
+  assert.deepEqual(await x.run(),{uncertain:1});
+  assert.deepEqual(await x.run(),{duplicate:1});
+  assert.equal(x.sent.length,1);
+  assert.equal(x.saved.length,0);
+  assert.equal(x.sql.prepare("SELECT count(*) n FROM bt_notice_relay_receipts").get().n,0);
+  assert.equal(x.sql.prepare("SELECT count(*) n FROM bt_notice_provider_reports").get().n,0);
+  assert.equal(x.sql.prepare("SELECT count(*) n FROM bt_notice_results WHERE outcome='uncertain'").get().n,1);
+});

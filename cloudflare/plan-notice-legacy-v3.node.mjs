@@ -14,7 +14,7 @@ const fence={PLAN_NOTICE_V3_LEGACY:'fenced',PLAN_READER_V3_ORG:org,PLAN_READER_V
 function load(path,method,context){
   const source=readFileSync(new URL('../vercel-app/'+path+'.ts',import.meta.url),'utf8');
   const code=stripTypeScriptTypes(source).replace(/^import\s+\{[^}]*\}\s+from\s+'[^']+';/gm,'')
-    .replace(/^export /gm,'');
+    .replace(/^import crypto from 'crypto';/gm,'').replace(/^export /gm,'');
   return runInNewContext(code+'\n'+method,context);
 }
 function gate(env){
@@ -85,5 +85,164 @@ test('both legacy daily routes filter the fenced reserve before looking up recip
     assert.equal(status,200);
     assert.equal(body.stats.scanned,0);
     assert.deepEqual(tables,['reserves']);
+  }
+});
+
+function mockLegacy({reply,problem,deviceAliases=false,truncated=false}={}){
+  const reg={id:'reg1',user_id:'usr1',organization_id:org,updated_at:'2026-01-01',token:'ExpoPushToken[abc123]'};
+  const rows={
+    reserves:[{...row,company:'Example'}],profiles:[{id:'owner'}],
+    companies:[{id:'company',organization_id:org,name:'Example'}],
+    push_tokens:[reg,...(deviceAliases?[{...reg,id:'reg2',token:'ExponentPushToken[abc123]'}]:[])],
+    notification_preferences:[{user_id:'usr1',push_enabled:true,email_enabled:true,reserve_overdue_push:true}],
+    email_notification_log:[],email_optouts:[],chantiers:[],
+  };
+  const writes=[],sent=[],email=[];
+  function from(table){
+    assert.ok(Object.hasOwn(rows,table));
+    const data=rows[table];
+    const query={
+      data,count:data.length,error:null,select(_fields,opts){
+        if(table===problem){
+          if(truncated)query.count++;
+          else query.error={message:'offline'};
+        }
+        return query;
+      },
+      eq(key,value){if(query.filters)query.filters[key]=value;return query;},
+      update(patch){writes.push([table,patch]);return query;},
+      delete(){query.filters={};writes.push([table,query.filters]);return query;},
+      insert(patch){writes.push([table,patch]);return query;},
+      lt(){return query;},not(){return query;},in(){return query;},
+      async maybeSingle(){return {data:data[0]??null,error:query.error};},
+    };
+    return query;
+  }
+  const ctx={
+    process:{env:{CRON_SECRET:'synthetic'}},NextResponse:Response,legacyReserveNoticeAllowed:gate({}),
+    createServiceClient:()=>({from}),authenticateRequest:async()=>({authority:{userId:'owner',organizationId:org}}),
+    checkRateLimit:()=>({allowed:true}),getReserveStatusLabel:()=>'',deliverBrowserPush:async()=>({webSent:0,webExpired:0}),
+    getOrganizationUsers:async()=>[{id:'usr1',organizationId:org,companyId:'company',role:'conducteur',email:'qa@example.invalid'}],
+    fetch:async(_url,options)=>{
+      const batch=JSON.parse(options.body);
+      sent.push(batch);
+      return reply?reply(batch):Response.json({data:[{status:'ok',id:'ticket1'}]});
+    },
+    reserveOverdueEmail:()=>({subject:'test',html:'test'}),withUnsubscribeFooter:()=>'',listUnsubscribeHeaders:()=>({}),
+    APP_URL:'https://example.invalid',buildReserveUrl:()=>'',sendEmail:async m=>{email.push(m);return {success:true};},
+  };
+  return {rows,writes,sent,email,ctx,from,run:async(type='reserve-overdue')=>{
+    const route=type==='cron'?'cron/overdue-reserves':'send-push';
+    const run=load('app/api/'+route+'/route',type==='cron'?'GET':'POST',ctx);
+    const response=await run({headers:new Headers({authorization:'Bearer synthetic'}),json:async()=>({type,reserveId:'r'})});
+    return {code:response.status,body:await response.json()};
+  }};
+}
+
+test('legacy scheduler and reserve handler fail visibly when FCM credentials are refused',async()=>{
+  for(const type of ['reserve-overdue','reserve-created','reserve-status-changed']){
+    const x=mockLegacy({reply:()=>Response.json({data:[{status:'error',details:{error:'InvalidCredentials'}}]})});
+    const {code,body}=await x.run(type);
+    assert.equal(code,502);
+    assert.equal(body.ok,false);
+    assert.equal(body.retryable,false);
+    assert.equal(body.stats.configurationError,true);
+    assert.equal(body.stats.sent,0);
+    assert.equal(body.stats.rejected,1);
+    assert.equal(x.sent.length,1);
+    assert.deepEqual(x.writes,[]);
+  }
+});
+
+test('legacy Expo requests deduplicate aliases without leaking registration details',async()=>{
+  const x=mockLegacy({deviceAliases:true});
+  const {code,body}=await x.run();
+  assert.equal(code,200);
+  assert.equal(body.stats.sent,1);
+  assert.equal(x.sent[0].length,1);
+  assert.equal(x.sent[0][0].registration,undefined);
+  assert.equal(x.writes.length,1);
+  assert.equal(x.writes[0][0],'reserves');
+});
+
+test('legacy push rejects incomplete, contradictory and ambiguous acknowledgments without deleting a device',async()=>{
+  for(const reply of [
+    ()=>Response.json({data:[{status:'ok'}]}),
+    ()=>Response.json({data:[{status:'ok',id:'x',details:{error:'DeviceNotRegistered'}}]}),
+    ()=>Response.json({data:[{status:'ok',id:'x'},{status:'ok',id:'x'}]}),
+    ()=>Response.json({data:[]}),
+    ()=>new Response('{"data":[{"status":"error","status":"ok","id":"x"}]}',{headers:{'content-type':'application/json'}}),
+    ()=>Response.redirect('https://example.invalid/',307),
+    ()=>Promise.reject(Error('offline')),
+  ]){
+    const x=mockLegacy({reply});
+    const {code,body}=await x.run();
+    assert.equal(code,502);
+    assert.equal(body.stats.unconfirmed,1);
+    assert.equal(body.stats.sent,0);
+    assert.deepEqual(x.writes,[]);
+  }
+});
+
+test('permanent device rejection is scoped to the exact owner and registration version',async()=>{
+  const x=mockLegacy({reply:()=>Response.json({data:[{status:'error',details:{error:'DeviceNotRegistered'}}]})});
+  const {code,body}=await x.run();
+  assert.equal(code,502);
+  assert.equal(body.stats.rejected,1);
+  assert.deepEqual(x.writes,[['push_tokens',{organization_id:org,id:'reg1',user_id:'usr1',
+    token:'ExpoPushToken[abc123]',updated_at:'2026-01-01',enabled:true}]]);
+});
+
+test('legacy daily sender requires complete history, opt-outs and preferences',async()=>{
+  for(const problem of ['email_notification_log','email_optouts','notification_preferences']){
+    for(const truncated of [true,false]){
+      const x=mockLegacy({problem,truncated});
+      const {code,body}=await x.run('cron');
+      assert.equal(code,500);
+      assert.equal(body.ok,false);
+      assert.equal(x.email.length,0);
+      assert.equal(x.writes.length,0);
+    }
+  }
+  const y=mockLegacy();
+  assert.equal((await y.run('cron')).body.stats.emailsSent,1);
+  assert.equal(y.email.length,1);
+});
+
+test('legacy email lookup fails closed when opt-outs or preferences are unavailable',async()=>{
+  const x=mockLegacy({problem:'email_optouts'});
+  const check=load('lib/emailOptout','isOptedOut',x.ctx);
+  await assert.rejects(check({from:x.from},'qa@example.invalid'),/NOTICE_OPTOUTS/);
+  const y=mockLegacy({problem:'notification_preferences'});
+  const allowed=load('app/api/send-email/route','shouldSendConfigurableEmail',y.ctx);
+  await assert.rejects(allowed('reserve-created','qa@example.invalid',{}),/NOTICE_PREFERENCES/);
+});
+
+test('archived and removed reserves never trigger the event or scheduled senders',async()=>{
+  for(const field of ['deleted_at','archived_at']){
+    for(const action of ['cron','reserve-overdue','reserve-created','reserve-status-changed']){
+      const x=mockLegacy();
+      x.rows.reserves[0][field]='2026-03-02';
+      assert.equal((await x.run(action)).code,200);
+      assert.equal(x.sent.length+x.email.length+x.writes.length,0);
+    }
+  }
+});
+
+test('legacy reserve push never uses a registration from a different organization',async()=>{
+  for(const action of ['reserve-overdue','reserve-created','reserve-status-changed']){
+    const x=mockLegacy();
+    x.rows.push_tokens[0].organization_id=randomUUID();
+    assert.equal((await x.run(action)).code,200);
+    assert.equal(x.sent.length+x.writes.length,0);
+  }
+});
+
+test('daily reminders cannot assume the channel is enabled without a preference record',async()=>{
+  for(const action of ['cron','reserve-overdue']){
+    const x=mockLegacy();
+    x.rows.notification_preferences.length=0;
+    assert.equal((await x.run(action)).code,200);
+    assert.equal(x.sent.length+x.email.length+x.writes.length,0);
   }
 });

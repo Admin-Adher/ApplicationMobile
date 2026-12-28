@@ -1,6 +1,7 @@
 // Server-only cutover gate. Read the site from the authenticated database
 // row, never from an event payload. An incomplete fence stops delivery.
-export function legacyReserveNoticeAllowed(row: {organization_id?: unknown; chantier_id?: unknown}) {
+export function legacyReserveNoticeAllowed(row: {organization_id?: unknown; chantier_id?: unknown; archived_at?: unknown; deleted_at?: unknown}) {
+  if (row?.archived_at != null || row?.deleted_at != null) return false;
   const mode = process.env.PLAN_NOTICE_V3_LEGACY;
   if (mode === undefined) return true;
   const org = process.env.PLAN_READER_V3_ORG;

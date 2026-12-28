@@ -4,13 +4,15 @@
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
+import {commandStorage} from '../../cloudflare/plan-storage-client-v3.mjs';
+import {safeKey} from '../../cloudflare/plan-photo-types-v3.mjs';
 
 const check=x=>{if(!x)throw Error('PLAN_HEADS');};
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const id=x=>typeof x==='string'&&/^[a-zA-Z0-9_.:-]{1,255}$/.test(x);
-const key=x=>typeof x==='string'&&x.length<=4096&&!/[\\?#\x00-\x1f\x7f]/.test(x)&&
-  !x.includes('://')&&x.split('/').every(k=>k&&k!=='.'&&k!=='..');
-const encode=x=>x.split('/').map(encodeURIComponent).join('/');
+const key=x=>safeKey(x)&&!x.startsWith('private/plan-v2/');
+const encode=x=>x.split('/').map(s=>encodeURIComponent(s).replace(/[!'()*]/g,
+  c=>'%'+c.charCodeAt(0).toString(16).toUpperCase())).join('/');
 
 export async function inspectPlanHeads(env,argv,{AwsClient,send,stage=()=>{}}){
   const [expires,count,expected,pin]=argv;
@@ -63,7 +65,7 @@ export async function inspectPlanHeads(env,argv,{AwsClient,send,stage=()=>{}}){
   const client=new AwsClient({accessKeyId:env.R2_ACCESS_KEY_ID,secretAccessKey:env.R2_SECRET_ACCESS_KEY,
     service:'s3',region:'auto',retries:0});
   stage('headers');
-  const list=[];
+  const list=[],checks=[];
   for(let i=0;i<objects.length;i+=4){
     await Promise.all(objects.slice(i,i+4).map(async o=>{
       live();
@@ -75,11 +77,30 @@ export async function inspectPlanHeads(env,argv,{AwsClient,send,stage=()=>{}}){
       check(r.status===200&&!r.redirected&&!r.body&&!r.headers.has('content-range')&&
         Number(r.headers.get('content-length'))>0&&/^"[a-zA-Z0-9._-]{1,128}"$/.test(etag));
       list.push(o.id+':'+etag.slice(1,-1));
+      checks.push({key:o.object_key,etag:etag.slice(1,-1)});
     }));
   }
   live();
   stage('versions');
   check(digest(list.sort().join(','))===expected);
+  // Replay only the verified set through the production adapter in this
+  // preview process. No Worker deployment or credential transfer occurs.
+  stage('conditional');
+  const storage=commandStorage({
+    PLAN_R2_ACCOUNT_ID:account,PLAN_R2_BUCKET:bucket,
+    PLAN_R2_ACCESS_KEY_ID:env.R2_ACCESS_KEY_ID,PLAN_R2_SECRET_ACCESS_KEY:env.R2_SECRET_ACCESS_KEY,
+  },AwsClient,request=>{
+    live();
+    check(request.method==='HEAD'&&request.headers.has('if-match'));
+    return send(request,{signal:AbortSignal.any([request.signal,timeout])});
+  });
+  for(let i=0;i<checks.length;i+=4){
+    await Promise.all(checks.slice(i,i+4).map(async item=>{
+      const current=await storage.head(item.key,item.etag);
+      check(current.etag===item.etag);
+    }));
+  }
+  live();
   return {verified:list.length};
 }
 
@@ -91,5 +112,6 @@ if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
     const env={...process.env,NEXT_PUBLIC_SUPABASE_URL:process.env.NEXT_PUBLIC_SUPABASE_URL||config.env?.NEXT_PUBLIC_SUPABASE_URL};
     const result=await inspectPlanHeads(env,process.argv.slice(2),{AwsClient,send:fetch,stage:s=>{step=s;}});
     console.log('[plan-heads] verified',result.verified);
+    console.log('[plan-heads] conditional',result.verified);
   }catch{console.log('[plan-heads] unavailable',step);process.exitCode=1;}
 }

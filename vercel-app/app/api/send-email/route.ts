@@ -123,7 +123,7 @@ async function reserveForCaller(caller: CallerContext, reserveId: unknown) {
   if (!supabase || !caller.organizationId || !reserveId) return false;
   const { data, error } = await supabase
     .from('reserves')
-    .select('id, organization_id, chantier_id')
+    .select('id, organization_id, chantier_id, archived_at, deleted_at')
     .eq('id', String(reserveId))
     .eq('organization_id', caller.organizationId)
     .maybeSingle();
@@ -163,24 +163,22 @@ async function shouldSendConfigurableEmail(type: string, email: string, body: an
   const column = columnByType[type];
   if (!column) return true;
   const supabase = serviceClient();
-  if (!supabase) return true;
+  if (!supabase) throw Error('NOTICE_PREFERENCES');
   const normalizedEmail = String(email ?? '').trim().toLowerCase();
-  if (!normalizedEmail) return true;
+  if (!normalizedEmail) return false;
   const { data: profile, error: profileError } = await supabase
     .from('profiles')
     .select('id')
     .eq('email', normalizedEmail)
     .maybeSingle();
-  if (profileError || !profile?.id) return true;
+  if (profileError) throw Error('NOTICE_PREFERENCES');
+  if (!profile?.id) return true;
   const { data: pref, error: prefError } = await supabase
     .from('notification_preferences')
     .select('email_enabled, reserve_created_email, reserve_status_email, reserve_critical_email, reserve_overdue_email')
     .eq('user_id', profile.id)
     .maybeSingle();
-  if (prefError) {
-    console.warn('[email prefs] lecture impossible:', prefError.message);
-    return true;
-  }
+  if (prefError) throw Error('NOTICE_PREFERENCES');
   return emailPreferenceAllows(pref, column, body?.priority === 'critical');
 }
 

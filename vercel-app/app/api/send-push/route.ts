@@ -55,11 +55,8 @@ function notificationRoute(pathname: string, id: string) {
   return { pathname, id: String(id), path: pathname.replace('[id]', encodeURIComponent(String(id))) };
 }
 
-function isExpoPushToken(token: unknown) {
-  return typeof token === 'string' && (
-    token.startsWith('ExpoPushToken[') ||
-    token.startsWith('ExponentPushToken[')
-  );
+function isExpoPushToken(token: unknown): token is string {
+  return typeof token === 'string' && /^Expo(?:nent)?PushToken\[[\w-]{1,240}\]$/.test(token);
 }
 
 type PushPreferenceColumn =
@@ -103,7 +100,7 @@ function isQuietHour(pref: any) {
 }
 
 function pushPreferenceAllows(pref: any, column: PushPreferenceColumn, critical = false) {
-  if (!pref) return true;
+  if (!pref) return column === 'messages_push';
   if (pref.push_enabled === false) return false;
   const criticalAllowed = critical && pref.reserve_critical_push !== false;
   if (pref[column] === false && !criticalAllowed) return false;
@@ -115,15 +112,15 @@ async function preferencesForProfiles(supabase: any, profileIds: string[]) {
   const ids = Array.from(new Set((profileIds ?? []).filter(Boolean)));
   const map = new Map<string, any>();
   if (ids.length === 0) return map;
-  const { data, error } = await supabase
+  const { data, error, count } = await supabase
     .from('notification_preferences')
-    .select('user_id, push_enabled, messages_push, reserve_created_push, reserve_status_push, reserve_critical_push, reserve_overdue_push, critical_always_push, quiet_hours_enabled, quiet_hours_start, quiet_hours_end, quiet_hours_timezone')
+    .select('user_id, push_enabled, messages_push, reserve_created_push, reserve_status_push, reserve_critical_push, reserve_overdue_push, critical_always_push, quiet_hours_enabled, quiet_hours_start, quiet_hours_end, quiet_hours_timezone', { count: 'exact' })
     .in('user_id', ids);
-  if (error) {
-    console.warn('[push prefs] lecture impossible:', error.message);
-    return map;
+  if (error || !Array.isArray(data) || count !== data.length) throw Error('NOTICE_PREFERENCES');
+  for (const row of data) {
+    if (map.has(row.user_id)) throw Error('NOTICE_PREFERENCES');
+    map.set(row.user_id, row);
   }
-  for (const row of data ?? []) map.set(row.user_id, row);
   return map;
 }
 
@@ -148,6 +145,7 @@ async function authenticatedProfile(req: NextRequest, supabase: any) {
 async function enabledTokensForProfiles(
   supabase: any,
   profileIds: string[],
+  organizationId: string,
   column: PushPreferenceColumn,
   critical = false,
 ) {
@@ -155,8 +153,9 @@ async function enabledTokensForProfiles(
   if (ids.length === 0) return { tokens: [], allowedIds: [] };
   const { data, error } = await supabase
     .from('push_tokens')
-    .select('token, user_id')
+    .select('id, token, user_id, updated_at, organization_id')
     .eq('enabled', true)
+    .eq('organization_id', organizationId)
     .in('user_id', ids);
   if (error) throw error;
   const prefs = await preferencesForProfiles(supabase, ids);
@@ -164,7 +163,7 @@ async function enabledTokensForProfiles(
   const allowed = new Set(allowedIds);
   const seen = new Set<string>();
   const tokens = (data ?? []).filter((row: any) => {
-    if (!allowed.has(row.user_id)) return false;
+    if (row.organization_id !== organizationId || !allowed.has(row.user_id)) return false;
     if (!isExpoPushToken(row.token) || seen.has(row.token)) return false;
     seen.add(row.token);
     return true;
@@ -174,55 +173,88 @@ async function enabledTokensForProfiles(
 
 async function sendBrowserPush(supabase: any, org: string, ids: string[], body: string, href: string) {
   try {
-    return await deliverBrowserPush(supabase, org, ids, { body, href });
+    return { ...await deliverBrowserPush(supabase, org, ids, { body, href }), webUnavailable: false };
   } catch {
     console.warn('[send-push] Browser notification delivery unavailable');
-    return { webSent: 0, webExpired: 0 };
+    return { webSent: 0, webExpired: 0, webUnavailable: true };
   }
 }
 
 async function sendExpoPushMessages(supabase: any, messages: any[]) {
-  const valid = (messages ?? []).filter(m => isExpoPushToken(m.to));
-  const stats = { requested: valid.length, sent: 0, invalidTokens: 0 };
+  // The two Expo token prefixes can refer to the same installation.
+  // Keep the registration version local. It never belongs in the provider payload.
+  const seen = new Set<string>();
+  const valid = messages.filter(message => {
+    if (!isExpoPushToken(message.to)) return false;
+    const endpoint = message.to.slice(message.to.indexOf('['));
+    if (seen.has(endpoint)) return false;
+    seen.add(endpoint);
+    return true;
+  });
+  const stats = { requested: valid.length, sent: 0, invalidTokens: 0, rejected: 0,
+    unconfirmed: 0, configurationError: false, cleanupErrors: 0 };
   if (valid.length === 0) return stats;
-
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    'Accept-Encoding': 'gzip, deflate',
-    'Content-Type': 'application/json',
-  };
+  const headers: Record<string, string> = { Accept: 'application/json', 'Content-Type': 'application/json' };
   if (process.env.EXPO_ACCESS_TOKEN) headers.Authorization = `Bearer ${process.env.EXPO_ACCESS_TOKEN}`;
 
-  const invalid = new Set<string>();
+  const ids = new Set<string>();
   for (let i = 0; i < valid.length; i += 100) {
     const chunk = valid.slice(i, i + 100);
-    const response = await fetch('https://exp.host/--/api/v2/push/send', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(chunk),
-    });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(body?.errors?.[0]?.message || body?.error || response.statusText);
+    let tickets: any[];
+    try {
+      const response = await fetch('https://exp.host/--/api/v2/push/send', {
+        method: 'POST', headers, redirect: 'manual',
+        body: JSON.stringify(chunk.map(({ registration, ...message }) => message)),
+      });
+      if (response.status !== 200 || response.redirected ||
+          !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) throw Error();
+      const raw = await response.text();
+      const body = JSON.parse(raw);
+      // Reject ambiguous keys and incomplete batches before accounting for any ticket.
+      if (raw.replace(/"(?:[^"\\]|\\.)*"|\s+/gu, s => s[0] === '"' ? s : '') !== JSON.stringify(body) ||
+          body.errors || !Array.isArray(body.data) || body.data.length !== chunk.length) throw Error();
+      tickets = body.data;
+      for (const ticket of tickets) {
+        if (ticket?.status === 'ok') {
+          if (typeof ticket.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(ticket.id) ||
+              ids.has(ticket.id) || ticket.details?.error) throw Error();
+          ids.add(ticket.id);
+        } else if (ticket?.status !== 'error' || Object.hasOwn(ticket, 'id') ||
+                   typeof ticket.details?.error !== 'string' || !ticket.details.error) throw Error();
+      }
+    } catch {
+      stats.unconfirmed += chunk.length;
+      continue;
     }
-    const tickets = Array.isArray(body?.data) ? body.data : [];
-    tickets.forEach((ticket: any, index: number) => {
-      if (ticket?.status === 'ok') stats.sent += 1;
-      else if (ticket?.details?.error === 'DeviceNotRegistered') invalid.add(chunk[index]?.to);
-    });
-  }
-
-  if (invalid.size > 0) {
-    stats.invalidTokens = invalid.size;
-    // DeviceNotRegistered = token définitivement mort (app désinstallée,
-    // token régénéré). On supprime la ligne au lieu de la désactiver pour
-    // éviter l'accumulation indéfinie de cadavres dans push_tokens.
-    await supabase
-      .from('push_tokens')
-      .delete()
-      .in('token', Array.from(invalid));
+    for (const [index, ticket] of tickets.entries()) {
+      // An Expo ticket acknowledges submission only, never on-device delivery.
+      if (ticket.status === 'ok') {
+        stats.sent++;
+        continue;
+      }
+      stats.rejected++;
+      if (ticket.details.error === 'InvalidCredentials') stats.configurationError = true;
+      if (ticket.details.error !== 'DeviceNotRegistered') continue;
+      stats.invalidTokens++;
+      const row = chunk[index].registration;
+      if (!row?.id || !row.user_id || !row.organization_id || !row.updated_at || row.token !== chunk[index].to) continue;
+      try {
+        const { error } = await supabase.from('push_tokens').delete()
+          .eq('organization_id', row.organization_id).eq('id', row.id).eq('user_id', row.user_id)
+          .eq('token', row.token).eq('updated_at', row.updated_at).eq('enabled', true);
+        if (error) stats.cleanupErrors++;
+      } catch {
+        stats.cleanupErrors++;
+      }
+    }
   }
   return stats;
+}
+
+function pushIncomplete(stats: {
+  rejected?: number; unconfirmed?: number; cleanupErrors?: number; webUnavailable?: boolean;
+}) {
+  return !!(stats.rejected || stats.unconfirmed || stats.cleanupErrors || stats.webUnavailable);
 }
 
 async function resolveReserveRecipientProfileIds(supabase: any, reserve: any) {
@@ -297,9 +329,9 @@ async function pushForMessage(supabase: any, profile: any, body: any) {
     throw Object.assign(new Error('Seul l expediteur peut notifier ce message'), { statusCode: 403 });
   }
   const recipientIds = await resolveMessageRecipientProfileIds(supabase, message, profile);
-  const { tokens, allowedIds } = await enabledTokensForProfiles(supabase, recipientIds, 'messages_push');
+  const { tokens, allowedIds } = await enabledTokensForProfiles(supabase, recipientIds, profile.organization_id, 'messages_push');
   const [pushStats, browserStats] = await Promise.all([sendExpoPushMessages(supabase, tokens.map((row: any) => ({
-    to: row.token,
+    to: row.token, registration: row,
     sound: 'default',
     title: `Message de ${message.sender}`,
     body: previewText(message.content, message.attachment_uri ? 'Photo jointe' : 'Nouveau message'),
@@ -313,7 +345,7 @@ async function pushForReserve(supabase: any, profile: any, body: any, statusChan
   if (!body.reserveId) throw new Error('reserveId manquant');
   const { data: reserve, error } = await supabase
     .from('reserves')
-    .select('id, title, status, priority, companies, company, organization_id, chantier_id')
+    .select('id, title, status, priority, companies, company, organization_id, chantier_id, archived_at, deleted_at')
     .eq('id', body.reserveId)
     .maybeSingle();
   if (error) throw error;
@@ -330,6 +362,7 @@ async function pushForReserve(supabase: any, profile: any, body: any, statusChan
   const { tokens, allowedIds } = await enabledTokensForProfiles(
     supabase,
     recipientIds.filter((id: string) => id !== profile.id),
+    reserve.organization_id,
     statusChange ? 'reserve_status_push' : 'reserve_created_push',
     isCritical,
   );
@@ -337,7 +370,7 @@ async function pushForReserve(supabase: any, profile: any, body: any, statusChan
   const title = statusChange ? 'Statut de reserve modifie' : 'Nouvelle reserve';
   const fallback = statusChange ? `${reserve.id} - ${statusLabel}` : `${reserve.id} - ${reserve.title}`;
   const [pushStats, browserStats] = await Promise.all([sendExpoPushMessages(supabase, tokens.map((row: any) => ({
-    to: row.token,
+    to: row.token, registration: row,
     sound: 'default',
     title,
     body: previewText(statusChange ? `${reserve.title} (${body.previousStatus || reserve.status} -> ${statusLabel})` : fallback, fallback),
@@ -354,12 +387,12 @@ async function pushOverdueReserves(supabase: any) {
   const yesterday = new Date(today);
   yesterday.setDate(yesterday.getDate() - 1);
   const yesterdayISO = yesterday.toISOString().split('T')[0];
-  const stats = { scanned: 0, notified: 0, sent: 0, errors: 0 };
+  const stats = { scanned: 0, notified: 0, sent: 0, errors: 0, rejected: 0, unconfirmed: 0, configurationError: false };
   const limit = 7;
 
   const { data: reserves, error } = await supabase
     .from('reserves')
-    .select('id, title, priority, status, deadline, companies, company, chantier_id, organization_id, overdue_push_last_notified_date, overdue_push_reminder_count')
+    .select('id, title, priority, status, deadline, companies, company, chantier_id, organization_id, archived_at, deleted_at, overdue_push_last_notified_date, overdue_push_reminder_count')
     .not('status', 'in', '(closed,verification)')
     .not('deadline', 'is', null)
     .lt('deadline', todayISO);
@@ -380,7 +413,8 @@ async function pushOverdueReserves(supabase: any) {
     organization_id: profile.organizationId,
     role: profile.role,
   }));
-  const { data: tokens } = await supabase.from('push_tokens').select('token, user_id').eq('enabled', true).in('organization_id', orgIds);
+  const { data: tokens, error: tokenError } = await supabase.from('push_tokens').select('id, token, user_id, updated_at, organization_id').eq('enabled', true).in('organization_id', orgIds);
+  if (tokenError) throw Error('NOTICE_TOKENS');
   const prefsByUser = await preferencesForProfiles(supabase, profiles.map((p: any) => p.id));
 
   const companiesByOrg = new Map<string, any[]>();
@@ -403,11 +437,11 @@ async function pushOverdueReserves(supabase: any) {
       adminsByOrg.set(p.organization_id, arr);
     }
   }
-  const tokensByUser = new Map<string, string[]>();
+  const tokensByUser = new Map<string, any[]>();
   for (const t of tokens ?? []) {
     if (!isExpoPushToken(t.token)) continue;
     const arr = tokensByUser.get(t.user_id) ?? [];
-    arr.push(t.token);
+    arr.push(t);
     tokensByUser.set(t.user_id, arr);
   }
 
@@ -430,12 +464,14 @@ async function pushOverdueReserves(supabase: any) {
       const seenUsers = new Set<string>();
       const messages: any[] = [];
       for (const profileRow of recipients) {
+        if (profileRow.organization_id !== reserve.organization_id) continue;
         if (!pushPreferenceAllows(prefsByUser.get(profileRow.id), 'reserve_overdue_push', reserve.priority === 'critical')) continue;
         if (seenUsers.has(profileRow.id)) continue;
         seenUsers.add(profileRow.id);
-        for (const token of tokensByUser.get(profileRow.id) ?? []) {
+        for (const registration of tokensByUser.get(profileRow.id) ?? []) {
+          if (registration.organization_id !== reserve.organization_id) continue;
           messages.push({
-            to: token,
+            to: registration.token, registration,
             sound: 'default',
             title: escalate ? 'Escalade reserve en retard' : 'Reserve en retard',
             body: previewText(`${reserve.id} - ${reserve.title} (${daysLate}j de retard)`),
@@ -451,6 +487,10 @@ async function pushOverdueReserves(supabase: any) {
       ]);
       const sent = pushStats.sent + browserStats.webSent;
       stats.sent += sent;
+      stats.rejected += pushStats.rejected;
+      stats.unconfirmed += pushStats.unconfirmed;
+      stats.configurationError ||= pushStats.configurationError;
+      if (pushIncomplete({ ...pushStats, ...browserStats })) stats.errors++;
       if (sent > 0) {
         const nextCount = escalate ? reminderCount : reminderCount + 1;
         const { error: updateError } = await supabase
@@ -493,6 +533,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Non autorise' }, { status: 401, headers });
       }
       const stats = await pushOverdueReserves(supabase);
+      if (stats.errors) return NextResponse.json({ ok: false, retryable: false, stats }, { status: 502, headers });
       return NextResponse.json({ ok: true, stats }, { headers });
     }
 
@@ -520,6 +561,9 @@ export async function POST(req: NextRequest) {
     else if (type === 'reserve-status-changed') stats = await pushForReserve(supabase, profile, body, true);
     else return NextResponse.json({ error: `Type inconnu: ${type}` }, { status: 400, headers });
 
+    if ('rejected' in stats && pushIncomplete(stats)) {
+      return NextResponse.json({ ok: false, retryable: false, stats }, { status: 502, headers });
+    }
     return NextResponse.json({ ok: true, stats }, { headers });
   } catch (err: any) {
     const status = err?.statusCode || 500;
