@@ -1,6 +1,7 @@
-// Three opaque parts per revision. Only the server knows the signing key.
+// Existing split store or frozen, read-only packed store. No HTTP write
+// operation is allowed for a packed object, even with a valid signature.
 // No bucket listing, client credentials, redirects or public CDN routes.
-const path=/^\/private\/plan-v2\/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\/(?:image\.jpg|(?:geometry|detail)\.json\.gz)$/;
+const path=/^\/private\/plan-v2\/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\/(?:packed-v1\.bin|image\.jpg|(?:geometry|detail)\.json\.gz)$/;
 const hex=b=>Array.from(new Uint8Array(b),n=>n.toString(16).padStart(2,'0')).join('');
 const enc=new TextEncoder();
 const reply=(status,body=null)=>new Response(body,{status,headers:{
@@ -11,6 +12,9 @@ export default {
   async fetch(request,env) {
     try {
       const url=new URL(request.url), method=request.method;
+      const packed=env.PLAN_KV_LAYOUT==='packed-v1';
+      if((!packed&&env.PLAN_KV_LAYOUT!==undefined)||packed!==url.pathname.endsWith('/packed-v1.bin')||
+        (packed&&method!=='GET'))return reply(403);
       const timestamp=request.headers.get('x-bt-time')||'', signature=request.headers.get('x-bt-sig')||'';
       const checksum=request.headers.get('x-bt-content')||'';
       if(!['GET','PUT','DELETE'].includes(method)||url.search||!path.test(url.pathname)||

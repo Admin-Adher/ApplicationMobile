@@ -1,3 +1,4 @@
+import { createHash, createHmac } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -43,6 +44,7 @@ const prefix='private/plan-v2/'+lease+'/';
 beforeEach(()=>{
   vi.resetAllMocks();
   vi.stubEnv('PLAN_READER_V2','1');
+  vi.stubEnv('PLAN_KV_LAYOUT',undefined);
   vi.stubEnv('VERCEL_ENV','production');
   vi.stubGlobal('fetch',mocks.fetch);
   objects.clear();
@@ -153,4 +155,100 @@ it.each(['r2','kv'])('removes only the three orphaned files in their original %s
   const remove=store==='kv'?mocks.kvRemove:mocks.remove;
   expect(remove.mock.calls.map(a=>a[0]).sort()).toEqual(['detail.json.gz','geometry.json.gz','image.jpg'].map(n=>prefix+n));
   expect(mocks.rpc).toHaveBeenLastCalledWith('server_finish_plan_transport',{p_lease:ticket,p_manifest:null});
+});
+
+const packedKey=prefix+'packed-v1.bin';
+async function freezeKV(){
+  const stored=await publish('kv');
+  const data=Buffer.concat(['image.jpg','geometry.json.gz','detail.json.gz'].map(n=>objects.get(prefix+n)!));
+  objects.set(packedKey,data);
+  vi.stubEnv('PLAN_KV_LAYOUT','packed-v1');
+  mocks.rpc.mockClear();
+  const open=(compare=false)=>storage.readPreparedV2(client,stored,asset,'s','p',true,compare);
+  return {stored,data,open};
+}
+
+it('reads one bounded packed KV object in exact layer order for either view',async()=>{
+  const {open}=await freezeKV();
+  expect((await open())?.part).toEqual(part);
+  const {width,height,features,partial}=part.analysis;
+  expect((await open(true))?.part).toEqual({...part,pages:[],analysis:{width,height,features,partial,lines:[]}});
+  expect(mocks.kvGet.mock.calls.map(args=>args[0])).toEqual([packedKey,packedKey]);
+  expect(mocks.get).not.toHaveBeenCalled();
+  expect(mocks.rpc).not.toHaveBeenCalled();
+});
+
+it('authenticates every packed slice even for comparison, but never inflates comparison detail',async()=>{
+  const {open,stored,data}=await freezeKV();
+  const start=stored.manifest.image.bytes+stored.manifest.geometry.bytes;
+  for(const at of [0,stored.manifest.image.bytes,start]){
+    const bad=Buffer.from(data);
+    bad[at]^=1;
+    objects.set(packedKey,bad);
+    expect(await open(true)).toBeUndefined();
+  }
+  const invalidDetail=Buffer.alloc(stored.manifest.detail.bytes);
+  stored.manifest.detail.sha256=createHash('sha256').update(invalidDetail).digest('hex');
+  objects.set(packedKey,Buffer.concat([data.subarray(0,start),invalidDetail]));
+  expect(await open(true)).toBeDefined();
+  expect(await open()).toBeUndefined();
+  expect(mocks.kvGet).toHaveBeenCalledTimes(5);
+});
+
+it('rejects missing, truncated, oversized and misaligned packed data without fallback',async()=>{
+  const {stored,data,open}=await freezeKV();
+  mocks.kvGet.mockResolvedValueOnce(new Response(null,{status:404}));
+  expect(await open()).toBeUndefined();
+  for(const body of [data.subarray(1),Buffer.concat([data,Buffer.of(1)])]){
+    objects.set(packedKey,body);
+    expect(await open()).toBeUndefined();
+  }
+  mocks.kvGet.mockResolvedValueOnce(new Response(new Uint8Array(data),{headers:{'content-length':String(data.length+1)}}));
+  expect(await open()).toBeUndefined();
+  objects.set(packedKey,data);
+  stored.manifest.geometry.bytes++;
+  stored.manifest.detail.bytes--;
+  expect(await open()).toBeUndefined();
+  stored.manifest.detail.bytes=2_000_000;
+  expect(await open(true)).toBeUndefined();
+  expect(mocks.kvGet.mock.calls.map(args=>args[0])).toEqual(Array(5).fill(packedKey));
+  expect(mocks.get).not.toHaveBeenCalled();
+});
+
+it.each(['packed-v1','','packed-v2'])('freezes transport before leasing and keeps R2 reads independent of layout %j',async layout=>{
+  const r2=await publish();
+  const {stored}=await freezeKV();
+  vi.stubEnv('PLAN_KV_LAYOUT',layout);
+  expect(await storage.runPlanTransport(client,ticket)).toBe(403);
+  expect((await storage.readPreparedV2(client,r2,asset,'s','p',true,false))?.part).toEqual(part);
+  mocks.head.mockResolvedValue({ok:true,etag:'changed'});
+  expect(await storage.readPreparedV2(client,stored,asset,'s','p',false,false)).toBeUndefined();
+  expect(mocks.kvGet).not.toHaveBeenCalled();
+  expect(mocks.head).toHaveBeenCalledTimes(layout==='packed-v1'?1:0);
+  expect(mocks.rpc).not.toHaveBeenCalled();
+});
+
+it('authorizes only the canonical signed GET under the packed layout',async()=>{
+  const worker=await vi.importActual<typeof import('../vercel-app/lib/plan-worker-v2')>('../vercel-app/lib/plan-worker-v2');
+  const signal=new AbortController().signal,secret='b'.repeat(64);
+  vi.stubEnv('BUILDTRACK_PLAN_STORE_SECRET',secret);
+  await expect(worker.readPlanKV(packedKey,signal)).rejects.toThrow('STORE');
+  vi.stubEnv('PLAN_KV_LAYOUT','packed-v1');
+  for(const path of [prefix+'image.jpg',packedKey+'?x=1',prefix+'../packed-v1.bin']){
+    await expect(worker.readPlanKV(path,signal)).rejects.toThrow('STORE');
+  }
+  for(const path of [packedKey,prefix+'detail.json.gz']){
+    await expect(worker.putPlanKV(path,new Uint8Array(1),signal)).rejects.toThrow('STORE');
+    await expect(worker.deletePlanKV(path,signal)).rejects.toThrow('STORE');
+  }
+  await worker.readPlanKV(packedKey,signal);
+  const [url,init]=mocks.fetch.mock.calls[0];
+  expect(new URL(url).pathname).toBe('/'+packedKey);
+  expect(init.method).toBe('GET');
+  expect(init.headers['X-BT-Sig']).toBe(createHmac('sha256',secret)
+    .update(['GET','/'+packedKey,init.headers['X-BT-Time'],'-'].join('\n')).digest('hex'));
+  vi.stubEnv('PLAN_KV_LAYOUT','unknown');
+  await expect(worker.readPlanKV(packedKey,signal)).rejects.toThrow('STORE');
+  await expect(worker.readPlanKV(prefix+'image.jpg',signal)).rejects.toThrow('STORE');
+  expect(mocks.fetch).toHaveBeenCalledOnce();
 });

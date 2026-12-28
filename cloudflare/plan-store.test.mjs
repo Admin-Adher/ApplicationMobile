@@ -8,7 +8,7 @@ test('the private store binds the verb, body, resource and validity window',asyn
  const path='/private/plan-v2/01234567-aaaa-4111-9000-0123456789ab/image.jpg';
  function invoke(method,bytes,opts={}){
    const t=String(Date.now()+(opts.offset||0)),d=bytes?createHash('sha256').update(bytes).digest('hex'):'-';
-   const sig=createHmac('sha256',opts.secret||secret).update([opts.verb||method,opts.sign||path,t,d].join('\n')).digest('hex');
+   const sig=createHmac('sha256',opts.secret||secret).update([opts.verb||method,opts.sign||opts.path||path,t,d].join('\n')).digest('hex');
    return store.fetch(new Request('https://store.invalid'+(opts.path||path),{method,headers:{
    'x-bt-time':t,'x-bt-sig':sig,'x-bt-content':d,'content-length':String(bytes?.length||0)},body:opts.body||bytes}),env)
  }
@@ -23,4 +23,20 @@ test('the private store binds the verb, body, resource and validity window',asyn
  assert.equal(data.headers.get('cache-control'),'private, no-store')
  assert.equal((await invoke('DELETE')).status,204)
  assert.equal(map.size,0)
+ const bundle=path.replace(/image\.jpg$/,'packed-v1.bin');
+ map.set(bundle.slice(1),'bytes');
+ assert.equal((await invoke('GET',null,{path:bundle})).status,403);
+ env.PLAN_KV_LAYOUT='packed-v1';
+ assert.equal((await invoke('GET',null,{path:bundle,sign:path})).status,403);
+ assert.equal((await invoke('GET',null,{path:bundle,secret:'other'})).status,403);
+ assert.equal((await invoke('GET',null,{path:bundle})).status,200);
+ for(const object of [path,bundle]){
+   assert.equal((await invoke('PUT','abc',{path:object})).status,403);
+   assert.equal((await invoke('DELETE',null,{path:object})).status,403);
+ }
+ assert.equal((await invoke('GET')).status,403);
+ assert.equal(map.size,1);
+ env.PLAN_KV_LAYOUT='';
+ assert.equal((await invoke('GET',null,{path:bundle})).status,403);
+ assert.equal((await invoke('GET')).status,403);
 })

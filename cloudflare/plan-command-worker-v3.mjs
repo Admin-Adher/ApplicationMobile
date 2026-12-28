@@ -48,14 +48,16 @@ async function bytes(body,limit) {
 // URL, remote object path, credential forwarding or preparation queue.
 function preparedReader(env,pilot,preparedPart,AwsClient,send){
   const batch=publicationHeads(env,pilot,send),kv=env.PLAN_PARTS;
+  const packed=env.PLAN_KV_LAYOUT==='packed-v1';
   check(typeof kv?.get==='function');
-  if(!batch)return bindReader(commandStorage(env,AwsClient,send),kv,pilot,preparedPart);
+  const bind=bucket=>bindReader(bucket,kv,pilot,preparedPart,packed);
+  if(!batch)return bind(commandStorage(env,AwsClient,send));
   const closed=async()=>{throw Error('PLAN_HEAD_BATCH');};
-  closed.forPublication=async(catalog,nonce)=>bindReader(await batch(catalog,nonce),kv,pilot,preparedPart);
+  closed.forPublication=async(catalog,nonce)=>bind(await batch(catalog,nonce));
   return Object.freeze(closed);
 }
 
-function bindReader(bucket,kv,pilot,preparedPart){
+function bindReader(bucket,kv,pilot,preparedPart,packed){
   return async (client,stored,asset,site,plan,canonical,comparison)=>{
     check(client===null&&canonical===false&&comparison===false&&site===pilot.site&&id(plan)&&
       asset?.resource_type==='site_plans'&&asset.resource_id===plan&&asset.organization_id===pilot.org&&
@@ -70,19 +72,35 @@ function bindReader(bucket,kv,pilot,preparedPart){
       const n=m[k]?.bytes;
       check(Number.isSafeInteger(n)&&n>0&&n<=(k==='image'?1050000:2000000)&&hex(m[k].sha256));
     }
-    check(m.image.bytes+m.geometry.bytes+m.detail.bytes<=2000000);
+    const total=m.image.bytes+m.geometry.bytes+m.detail.bytes;
+    check(total<=2000000);
     const head=await bucket.head(asset.object_key,stored.etag,plan,asset.asset_id);
     check(head?.etag===stored.etag);
-    async function read(k){
-      const path='private/plan-v2/'+m.id+'/'+layers[k];
-      const body=m.store==='kv'?await kv.get(path,'stream'):(await bucket.get(path,m[k].bytes))?.body;
-      const data=await bytes(body,m[k].bytes);
+    const root='private/plan-v2/'+m.id+'/';
+    function checked(k,data){
       check(data.length===m[k].bytes&&digest(data)===m[k].sha256);
       return data;
     }
-    const results=await Promise.allSettled(Object.keys(layers).map(read));
-    check(results.every(r=>r.status==='fulfilled'));
-    const [image,geometry,detail]=results.map(r=>r.value);
+    async function read(k){
+      const path=root+layers[k];
+      const body=m.store==='kv'?await kv.get(path,'stream'):(await bucket.get(path,m[k].bytes))?.body;
+      return checked(k,await bytes(body,m[k].bytes));
+    }
+    async function readLayers(){
+      if(packed&&m.store==='kv'){
+        // The manifest alone defines the boundaries. Never retry a missing
+        // or corrupt packed value against the independent legacy keys.
+        const data=await bytes(await kv.get(root+'packed-v1.bin','stream'),total);
+        check(data.length===total);
+        const a=m.image.bytes,b=a+m.geometry.bytes;
+        return [checked('image',data.subarray(0,a)),checked('geometry',data.subarray(a,b)),
+          checked('detail',data.subarray(b))];
+      }
+      const results=await Promise.allSettled(Object.keys(layers).map(read));
+      check(results.every(r=>r.status==='fulfilled'));
+      return results.map(r=>r.value);
+    }
+    const [image,geometry,detail]=await readLayers();
     const unpack=b=>JSON.parse(text(gunzipSync(b,{maxOutputLength:2000000})));
     const {pageCount,width,height,features,partial}=unpack(geometry);
     const {pages,...extra}=unpack(detail);
@@ -98,6 +116,7 @@ function bindReader(bucket,kv,pilot,preparedPart){
 function settings(env) {
   const raw=env.PLAN_COMMAND_PILOT;
   check(env.PLAN_WRITES_V3_MODE==='active'&&typeof raw==='string'&&raw.length<=32768);
+  check(env.PLAN_KV_LAYOUT===undefined||env.PLAN_KV_LAYOUT==='packed-v1');
   const cfg=JSON.parse(raw);
   check(JSON.stringify(cfg)===raw&&exact(cfg,['org','site','baseline','issuer','admissions'])&&
     uuid(cfg.org)&&id(cfg.site)&&uuid(cfg.baseline)&&typeof cfg.issuer==='string'&&

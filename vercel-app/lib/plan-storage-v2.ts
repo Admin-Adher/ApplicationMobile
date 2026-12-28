@@ -69,12 +69,12 @@ const readPrivate:ReadPart = async (path,signal)=>{
   const {url}=await presignR2Read(path,60);
   return fetch(url,{signal,cache:'no-store',redirect:'error'});
 };
-async function bytes(response:Response, expected:Fingerprint, signal:AbortSignal) {
+async function bytes(response:Response, length:number, signal:AbortSignal) {
   const reader=response.body?.getReader();
   if (!reader) throw Error('EMPTY');
   try {
-    if (response.status!==200 || Number(response.headers.get('content-length'))>expected.bytes) throw Error('GET');
-    const data=Buffer.alloc(expected.bytes);
+    if (response.status!==200 || Number(response.headers.get('content-length'))>length) throw Error('GET');
+    const data=Buffer.alloc(length);
     let at=0;
     for (;;) {
       signal.throwIfAborted();
@@ -84,9 +84,28 @@ async function bytes(response:Response, expected:Fingerprint, signal:AbortSignal
       data.set(value,at);
       at+=value.byteLength;
     }
-    if (at!==data.length || digest(data)!==expected.sha256) throw Error('INTEGRITY');
+    if (at!==length) throw Error('INTEGRITY');
     return data;
   } finally { await reader.cancel().catch(()=>{}); }
+}
+
+function checked(data:Buffer,expected:Fingerprint) {
+  if (data.length!==expected.bytes || digest(data)!==expected.sha256) throw Error('INTEGRITY');
+  return data;
+}
+
+async function packedLayers(manifest:Manifest,signal:AbortSignal,comparison:boolean) {
+  const endImage=manifest.image.bytes;
+  const endGeometry=endImage+manifest.geometry.bytes;
+  const size=endGeometry+manifest.detail.bytes;
+  if (size>max) throw Error('SIZE');
+  const response=await readPlanKV('private/plan-v2/'+manifest.id+'/packed-v1.bin',signal);
+  const data=await bytes(response,size,signal);
+  const image=checked(data.subarray(0,endImage),manifest.image);
+  const geometry=checked(data.subarray(endImage,endGeometry),manifest.geometry);
+  // A comparison still authenticates the whole object, but skips detail decompression.
+  const detail=checked(data.subarray(endGeometry),manifest.detail);
+  return [image,geometry,comparison?undefined:detail] as const;
 }
 
 // The caller must complete all normal visibility, policy, source and link
@@ -100,7 +119,8 @@ export async function readPreparedV2(client:SupabaseClient|null, stored:Row|unde
       asset.resource_id!==planId || !['ready','legacy'].includes(asset.status)) return;
   const manifest=stored.manifest;
   if (!matches(manifest,binding(asset.organization_id,projectId,planId,asset.asset_id,stored.etag))) return;
-  if (manifest.store==='kv' && !planKVEnabled()) return;
+  const layout=manifest.store==='kv'?process.env.PLAN_KV_LAYOUT:undefined;
+  if (manifest.store==='kv' && (!planKVEnabled() || (layout!==undefined && layout!=='packed-v1'))) return;
   const load=manifest.store==='kv'?readPlanKV:read;
   const controller=new AbortController();
   const cancel=()=>controller.abort();
@@ -112,7 +132,7 @@ export async function readPreparedV2(client:SupabaseClient|null, stored:Row|unde
       const current=await headR2Object(asset.object_key,controller.signal);
       if (!current.ok || !current.etag) return;
       if (current.etag!==stored.etag) {
-        if (!client) return;
+        if (!client || layout==='packed-v1') return;
         await client.rpc('server_requeue_plan_preparation',{
           p_site:projectId,p_plan:planId,p_asset:asset.asset_id,p_old_etag:stored.etag,
         });
@@ -120,8 +140,11 @@ export async function readPreparedV2(client:SupabaseClient|null, stored:Row|unde
       }
     }
     controller.signal.throwIfAborted();
-    const get=async (layer:Layer)=>bytes(await load(key(manifest.id,layer),controller.signal),manifest[layer],controller.signal);
-    const [image,geometry,detail]=await Promise.all([get('image'),get('geometry'),comparison?undefined:get('detail')]);
+    const get=async (layer:Layer)=>checked(await bytes(await load(key(manifest.id,layer),controller.signal),
+      manifest[layer].bytes,controller.signal),manifest[layer]);
+    const [image,geometry,detail]=layout==='packed-v1'
+      ?await packedLayers(manifest,controller.signal,comparison)
+      :await Promise.all([get('image'),get('geometry'),comparison?undefined:get('detail')]);
     controller.signal.throwIfAborted();
     const unpack=(data:Buffer)=>JSON.parse(gunzipSync(data,{maxOutputLength:max}).toString('utf8'));
     const {pageCount,width,height,features,partial}=unpack(geometry);
@@ -138,7 +161,9 @@ export async function readPreparedV2(client:SupabaseClient|null, stored:Row|unde
 // One ticket, one existing private job. Never render a PDF, trust a client
 // path, or feed a live /file response to this converter.
 export async function runPlanTransport(client:SupabaseClient,ticket:string):Promise<number> {
-  if (!planStorageV2Enabled()) return 403;
+  // The ticket reveals its backend only after taking a lease. Freeze this
+  // shared conversion and deletion queue before consuming any opaque ticket.
+  if (!planStorageV2Enabled() || process.env.PLAN_KV_LAYOUT!==undefined) return 403;
   const {data:job,error}=await client.rpc('server_claim_plan_transport',{p_ticket:ticket});
   if (error) return 503;
   if (!job?.lease || typeof job.lease!=='string' || !uuid.test(job.lease)) return 403;

@@ -20,8 +20,9 @@ const digest=x=>createHash('sha256').update(x).digest('hex');
 const secret=()=>randomBytes(32).toString('hex');
 const cron=()=>({scheduledTime:Date.now(),cron:'* * * * *'});
 
-async function setup(t,store='kv',additionalActors=[],AwsClient,compact=false){
+async function setup(t,store='kv',additionalActors=[],AwsClient,compact=false,configureManifest){
   const history=[],objects=new Map(),mode={};
+  let packedKey;
   const image=Buffer.from([255,216,255,1,255,217]);
   const pack=x=>gzipSync(JSON.stringify(x));
   const parts={image,geometry:pack({pageCount:1,width:100,height:70,features:[],partial:false}),
@@ -33,6 +34,8 @@ async function setup(t,store='kv',additionalActors=[],AwsClient,compact=false){
       m[key]={bytes:body.length,sha256:digest(body)};
       objects.set('private/plan-v2/'+m.id+'/'+key+(key==='image'?'.jpg':'.json.gz'),body);
     }
+    packedKey='private/plan-v2/'+m.id+'/packed-v1.bin';
+    configureManifest?.(m);
   }});
   const {opts,sql}=x;
   const {issuer,baseline,admissions}=opts.pilot;
@@ -101,7 +104,7 @@ async function setup(t,store='kv',additionalActors=[],AwsClient,compact=false){
   }
   const active=()=>sql.prepare("SELECT gen FROM bt_generations WHERE state='active'").get()?.gen;
   const claims=()=>sql.prepare("SELECT count(*) n FROM bt_plan_writers").get().n;
-  return {...x,env,worker,run,mode,history,active,claims,operation};
+  return {...x,env,worker,run,mode,history,active,claims,operation,objects,packedKey,parts};
 }
 
 for(const store of ['kv','r2'])test('the private command entry publishes checked '+store+' layers after a signed edit',async t=>{
@@ -490,6 +493,73 @@ test('wrong inventory or proof, non-KV layers and corrupt KV cannot reopen a cha
     assert.equal(requests.length,fail==='pin'||fail==='r2'?0:1);
     assert.equal(x.history.filter(s=>s==='kv').length,fail==='kv'?3:0);
   }
+});
+
+const packedLayout={PLAN_KV_LAYOUT:'packed-v1'};
+const packedBytes=({parts})=>Buffer.concat([parts.image,parts.geometry,parts.detail]);
+
+test('packed KV uses one exact key for both compact renewal and publication after pinned HEADs',async t=>{
+  const x=await accountOnly(t,true),batch=batchFixture(x);
+  const patch={...x.patch,...batch.env,...packedLayout};
+  x.objects.set(x.packedKey,packedBytes(x));
+  const previous=x.active();
+  await x.worker.scheduled(cron(),{...x.env,...patch});
+  const renewed=x.active();
+  assert.ok(renewed&&renewed!==previous);
+  assert.equal(x.history.filter(k=>k==='kv').length,1);
+  assert.equal((await (await x.run(patch)).json()).refresh,'published');
+  assert.ok(x.active()&&x.active()!==renewed);
+  assert.equal(batch.requests.length,2);
+  assert.equal(x.history.filter(k=>k==='kv').length,2);
+  assert.ok((await x.open()).visible.pins.some(p=>p.id===create.reserve));
+});
+
+test('missing, short, oversized and individually corrupted packed KV values have no fallback',async t=>{
+  for(const reason of ['missing','short','long','image','geometry','detail']){
+    const x=await setup(t);
+    const data=packedBytes(x);
+    // Alter only a JPEG payload byte or a gzip timestamp. The original
+    // three keys remain available and their bytes are still correct.
+    const a=x.parts.image.length,b=a+x.parts.geometry.length;
+    if(reason==='image')data[3]^=1;
+    if(reason==='geometry')data[a+4]^=1;
+    if(reason==='detail')data[b+4]^=1;
+    x.objects.set(x.packedKey,reason==='missing'?null:reason==='short'?data.subarray(0,-1):
+      reason==='long'?Buffer.concat([data,Buffer.of(0)]):data);
+    assert.equal((await (await x.run(packedLayout)).json()).refresh,'pending',reason);
+    assert.equal(x.history.filter(k=>k==='kv').length,1);
+    assert.equal(x.active(),undefined);
+  }
+  const x=await setup(t,'kv',[],undefined,false,m=>{m.detail.bytes=2000000;});
+  assert.equal((await (await x.run(packedLayout)).json()).refresh,'pending');
+  assert.ok(!x.history.includes('kv')&&!x.history.includes('head'));
+});
+
+test('packed mode rejects a corrupt renewal and leaves raw R2 layer reads unchanged',async t=>{
+  const x=await accountOnly(t,true);
+  x.objects.set(x.packedKey,packedBytes(x).subarray(1));
+  await assert.rejects(x.worker.scheduled(cron(),{...x.env,...x.patch,...packedLayout}),/PLAN_RENEWAL/);
+  assert.equal(x.active(),undefined);
+  assert.equal(x.history.filter(k=>k==='kv').length,1);
+  const r2=await setup(t,'r2');
+  assert.equal((await (await r2.run(packedLayout)).json()).refresh,'published');
+  assert.equal(r2.history.filter(k=>k==='r2').length,3);
+  assert.ok(!r2.history.includes('kv'));
+});
+
+test('unknown KV layouts fail before mutation or renewal, omission still requires the three original keys',async t=>{
+  const x=await setup(t),old=x.active(),claims=x.claims();
+  for(const PLAN_KV_LAYOUT of [null,false,'','legacy','packed-v2','packed-v1 ']){
+    assert.equal((await x.run({PLAN_KV_LAYOUT})).status,503);
+    await assert.rejects(x.worker.scheduled(cron(),{...x.env,PLAN_KV_LAYOUT}),/PLAN_RENEWAL/);
+  }
+  assert.equal(x.claims(),claims);
+  assert.equal(x.active(),old);
+  assert.deepEqual(x.history,[]);
+  x.objects.set(x.packedKey,packedBytes(x));
+  x.objects.set(x.packedKey.replace('packed-v1.bin','image.jpg'),null);
+  assert.equal((await (await x.run()).json()).refresh,'pending');
+  assert.equal(x.history.filter(k=>k==='kv').length,3);
 });
 
 test('compact directory renewal creates fresh grants, shares bytes, and never shares reviews',async t=>{

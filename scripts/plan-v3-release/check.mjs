@@ -114,7 +114,10 @@ export function inspectWebAndroidRelease(input){
   if(blocked.includes('scope'))return {configurationReady:false,blocked};
   try{
     if('ios' in input||!apkOnly(input.sha,input))blocked.push('distribution');
-    if(!batchReady(input.server?.env,input.batch))blocked.push('storage');
+    if(!batchReady(input.server?.env,input.batch)||input.server.env.PLAN_KV_LAYOUT!=='packed-v1'||
+      input.store?.PLAN_KV_LAYOUT!=='packed-v1'||input.command?.PLAN_KV_LAYOUT!=='packed-v1'||
+      input.command?.PLAN_PROJECTION_MODE!=='compact'||input.command?.PLAN_PUBLICATION_MODE!=='directory'||
+      input.command?.PLAN_RENEW_MODE!=='active'||input.command?.PLAN_PRUNE_MODE!=='active')blocked.push('storage');
     if(!blocked.includes('android')){
       try{
         const env=input.android.env;

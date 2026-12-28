@@ -223,3 +223,48 @@ For rollback, stop new traffic and drain both producers. Reconcile all
 committed receipts and unpublished operations. Restore the verified source
 from the journals using the existing recovery procedure before releasing
 the exclusion. Do not point an older writer at this schema.
+
+### Frozen prepared objects and free-tier checks
+
+The optional pilot uses the same server-only `PLAN_KV_LAYOUT=packed-v1`
+on the private store, command Worker and API. Omitting it everywhere retains
+the original layout. Unknown values fail closed. Scope these deployments to
+an isolated frozen catalogue. The setting affects the **entire** deployment.
+It suspends the shared conversion and deletion queue before claiming a
+ticket, including R2 tickets. Never enable it on a live shared writer.
+Independent fences for legacy URLs, SQL mutations and direct storage writes
+are still necessary.
+
+Use `packRevision` from `plan-pack-v3.mjs` as a private operator dependency
+only. A single trusted operator with exclusive write access must bind the
+namespace directly. Verify both the scope and completeness of the immutable
+inventory and its separately approved digests. For each fixed record
+`{org,site,plan,asset,etag,manifest}`, supply the approved SHA-256 of its
+exact compact JSON bytes. Each call checks a live lease through
+`assertHeld(digest,mode)`. KV does not provide conditional creation.
+Do not start concurrent writers or retry an uncertain put until visibility
+has been reconciled.
+
+1. Check available bytes and remaining read and write budgets. Use one
+   `stage` call per revision. This reads three original parts and one
+   destination, then writes at most one new object. Originals stay intact.
+2. After propagation, run the independent `verify` pass for **every** record
+   with the same pins. Each call reads four keys. Require exact full
+   inventory coverage and a fresh verification through both deployed
+   readers before accepting requests. A partial set blocks activation.
+3. The canonical value concatenates image, compressed geometry and compressed
+   detail in manifest order, at most 2,000,000 bytes. Readers verify all
+   three digests even in comparison mode. The HTTP store only allows a
+   signed GET in this layout. A missing or corrupt value never falls back
+   to the earlier split keys. To roll back, stop ingress, check the frozen
+   originals, revert the layout in all three deployments and retest before
+   reopening ingress. Retain the independent write fences during rollback.
+
+For N KV plans and P successful publications, budget N × P KV reads with
+the packed layout, plus displays, staging, failures, retries and all other
+account usage. An idle cron check does not read KV. A renewal still checks
+all authors, current PDF identities and all prepared data. Real Worker CPU,
+request counts, D1 read and write totals, lease timing and notification
+costs must be measured independently before enabling the free deployment.
+`inspectWebAndroidRelease` checks matching operator settings only. It cannot
+establish capacity, active exclusion, data completeness or live access.
