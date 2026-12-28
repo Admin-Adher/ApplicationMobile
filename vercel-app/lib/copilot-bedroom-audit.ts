@@ -9,32 +9,61 @@ export type DrawingEvidence={building:string;level:string;label:string;labels:st
   grid?:Grid;source:Source};
 
 export function roomAlignment(floors:FloorEvidence[],drawings:DrawingEvidence[]){
+  // The plan ID identifies an assignment, not a PDF. Identical layouts
+  // can be valid peers, but one page cannot supply conflicting evidence.
+  const pages=new Map<string,DrawingEvidence>();
+  const assignments=new Map<string,DrawingEvidence>();
+  const signature=(d:DrawingEvidence)=>JSON.stringify([d.building,d.level,d.label,
+    [...d.labels].sort(),d.grid?.vertical,d.grid?.horizontal]);
+  for(const d of drawings){
+    const assigned=assignments.get(d.source.id);
+    if(assigned&&(assigned.building!==d.building||assigned.level!==d.level))return;
+    assignments.set(d.source.id,d);
+    const key=JSON.stringify([d.source.id,d.source.page??1]);
+    const previous=pages.get(key);
+    if(previous){
+      if(signature(previous)!==signature(d))return;
+    }else pages.set(key,d);
+  }
+  const gridded=[...pages.values()].filter((d):d is DrawingEvidence&{grid:Grid}=>!!d.grid);
+  const sameLabels=(a:string[],b:string[])=>{
+    const remaining=new Set(a);
+    return remaining.size===a.length&&a.length===b.length&&b.every(id=>remaining.delete(id));
+  };
   const proposals=new Map<string,{building:string;level:string;referenceBuildings:string[];
     vertical:number;horizontal:number;errorPoints:number;candidate:string;sources:Source[]}>();
-  for(const slab of drawings){
-    if(!slab.grid||slab.labels.length||!/\b(dalle|slab|losa)\b/.test(fold(slab.label)))continue;
+  for(const slab of gridded){
+    if(slab.labels.length||!/\b(dalle|slab|losa)\b/.test(fold(slab.label)))continue;
     const floor=floors.find(f=>f.building===slab.building&&f.level===slab.level);
-    if(!floor||floor.estimated||floor.labels.length<4||!floor.labels.every(s=>/^\d+$/.test(s)))continue;
-    const refs=drawings.flatMap(ref=>{
-      if(!ref.grid||ref.building===floor.building||ref.level!==floor.level||ref.labels.length!==floor.labels.length+1)return [];
-      const match=matchGrids(slab.grid!,ref.grid);
-      if(!match||!floor.labels.every(id=>ref.labels.includes(id)))return [];
+    if(!floor||floor.estimated||floor.labels.length<4||new Set(floor.labels).size!==floor.labels.length||
+      !floor.labels.every(s=>/^\d+$/.test(s)))continue;
+    const level=gridded.filter(d=>d.level===floor.level);
+    // Collect complete layouts before checking the proposed extra number.
+    // A conflicting layout (including the target's own) vetoes the inference.
+    const refs=level.flatMap(ref=>{
+      if(!ref.labels.length)return [];
+      const match=matchGrids(slab.grid,ref.grid);
+      if(!match)return [];
       const other=floors.find(f=>f.building===ref.building&&f.level===ref.level);
-      if(!other||other.estimated||other.labels.length!==ref.labels.length||
-        !other.labels.every(id=>ref.labels.includes(id)))return [];
-      const extra=ref.labels.find(id=>!floor.labels.includes(id))!;
-      const sorted=ref.labels.map(Number).sort((a,b)=>a-b);
-      if(!/^\d+$/.test(extra)||!sorted.every((n,i)=>i===0||n===sorted[i-1]+1))return [];
-      return [{ref,match,extra}];
+      return other&&!other.estimated&&sameLabels(other.labels,ref.labels)?[{ref,match}]:[];
     });
     const buildings=[...new Set(refs.map(r=>r.ref.building))];
-    // Two separately assigned peer buildings and complete matching grids.
-    // The inferred room stays conditional even with identical coordinates.
-    if(buildings.length<2||new Set(refs.map(r=>r.extra)).size!==1)continue;
+    if(buildings.length<2||buildings.includes(floor.building))continue;
     const [first]=refs;
+    const labels=first.ref.labels;
+    if(labels.length!==floor.labels.length+1||!floor.labels.every(id=>labels.includes(id))||
+      !refs.every(({ref})=>sameLabels(labels,ref.labels)))continue;
+    const extra=labels.find(id=>!floor.labels.includes(id))!;
+    const sorted=labels.map(Number).sort((a,b)=>a-b);
+    if(!/^\d+$/.test(extra)||!sorted.every((n,i)=>Number.isSafeInteger(n)&&(i===0||n===sorted[i-1]+1)))continue;
+    // A fit within tolerance is not transitive. All gridded views of the
+    // participating floors must agree with one another, including revisions.
+    const views=level.filter(d=>d.building===floor.building||buildings.includes(d.building));
+    if(views.some((a,i)=>a.labels.some(id=>!(a.building===floor.building?floor.labels:labels).includes(id))||
+      views.some((b,j)=>j<i&&!matchGrids(a.grid,b.grid))))continue;
     proposals.set(JSON.stringify([floor.building,floor.level]),{building:floor.building,level:floor.level,
       referenceBuildings:buildings,vertical:first.match.vertical,horizontal:first.match.horizontal,
-      errorPoints:Math.max(...refs.map(r=>r.match.error)),candidate:first.extra,
+      errorPoints:Math.max(...refs.map(r=>r.match.error)),candidate:extra,
       sources:[slab.source,...refs.map(r=>r.ref.source)]});
   }
   return proposals.size===1?[...proposals.values()][0]:undefined;

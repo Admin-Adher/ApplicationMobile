@@ -4,27 +4,55 @@ import { clean,say } from './copilot-evidence';
 import type { Row,Snapshot } from './copilot-data';
 import { coverageLine,incomplete,surveyPlans,type SurveyLoader } from './copilot-survey';
 import { bedroomEvidence } from './copilot-bedrooms';
+import { inventoryScope,numberedOnly,requestedScope,restrictedCount } from './copilot-room-intent';
 import { roomRegister } from './copilot-rooms';
 import { gridOf,type Grid } from './copilot-grid';
 import { auditBedrooms,roomAlignment,type FloorEvidence } from './copilot-bedroom-audit';
 import type { ModelInput,ModelResult } from './copilot-model';
 
-const inventory=/\b(chambres?|pieces?|rooms?|bedrooms?|habitacion(?:es)?|cuartos?|dormitorios?|espacios?)\b/;
-const count=/\b(combien|nombre|compte|compter|denombr\w*|recense\w*|total|how many|count|number of|cuant[oa]s|cantidad|numero de)\b/;
-const entire=/\b(batiment|immeuble|edifice|edificio|building|tous (?:les )?(?:etages|niveaux)|tout le bloc|all (?:floors|levels)|todos los (?:niveles|pisos))\b/;
+const inventory=/\b(chambres?|pieces?|rooms?|bedrooms?|habitacion(?:es)?|cuartos?|dormitorios?|espacios?|estancias?|recamaras?)\b/;
+const count=/\b(combien|cb|cmb|nb|nbr|nombre|compte|comptage|compter|comptes|chiffre|denombrement|decompte|seule valeur|sommer|cumule|somme|effectif|quantite|calculer|calcule|additionn\w*|totalis\w*|denombr\w*|recense\w*|total|how many|count|counting|tally|sum|add up|number of|what number|what figure|cuant[oa]s|cifra|cantidad|numero de|recuento|cuentan|conteo|cuenta|cuentame|contar|suma\w*|contamos)\b/;
+const entire=/\b(batiment|immeuble|edifice|edificio|building|bloc|block|bloque|tower|tour|torre|tous (?:les )?(?:etages|niveaux)|tout le bloc|all (?:floors|levels)|todos los (?:niveles|pisos))\b/;
 const normal=(s:string)=>fold(s.replace(/-/g,' minus ').replace(/\+/g,' plus '));
 const key=(row:Row)=>typeof row.building==='string'?normal(row.building):'';
 const levelKey=(row:Row)=>typeof row.level==='string'?normal(row.level):'';
+// Match only a complete known type + direction, and never resolve collisions
+// by order. The catalogue still supplies the exact building and drawing IDs.
+const kinds:Record<string,string>={
+  tour:'tower',torre:'tower',tower:'tower',bloc:'block',block:'block',bloque:'block',
+  batiment:'building',immeuble:'building',edificio:'building',building:'building',
+};
+const directions:Record<string,string>={
+  est:'east',east:'east',este:'east',ouest:'west',west:'west',oeste:'west',
+  nord:'north',north:'north',norte:'north',sud:'south',south:'south',sur:'south',
+};
+function aliases(label:string){
+  const words=label.split(' ');
+  if(words.length!==2)return [];
+  const [a,b]=words;
+  const type=kinds[a]||kinds[b],direction=directions[kinds[a]?b:a];
+  if(!type||!direction)return [];
+  const aliases:string[]=[];
+  for(const [name,kind] of Object.entries(kinds))if(kind===type){
+    const lang=['tour','bloc','batiment','immeuble'].includes(name)?0:['tower','building','block'].includes(name)?1:2;
+    const points=[['nord','sud','est','ouest'],['north','south','east','west'],['norte','sur','este','oeste']];
+    const point=points[lang].find(s=>directions[s]===direction)!;
+    aliases.push(lang===1?point+' '+name:name+' '+point);
+    if(lang===1)aliases.push(point+'ern '+name);
+  }
+  return aliases;
+}
+
 function namesIn(q:string,names:Map<string,string>){
+  const words=(s:string)=>s.replace(/([a-z])(\d)/g,'$1 $2').replace(/(\d)([a-z])/g,'$1 $2');
+  const haystack=' '+words(q)+' ';
   const found=[...names].filter(([,label])=>{
     const term=fold(label);
-    if(term.length<2)return (' '+q+' ').includes(' batiment '+term+' ')||(' '+q+' ').includes(' building '+term+' ');
-    const words=(s:string)=>s.replace(/([a-z])(\d)/g,'$1 $2').replace(/(\d)([a-z])/g,'$1 $2');
-    return (' '+words(q)+' ').includes(' '+words(term)+' ');
+    if(term.length<2)return Object.keys(kinds).some(noun=>haystack.includes(' '+noun+' '+term+' '));
+    return [term,...aliases(term)].some(name=>haystack.includes(' '+words(name)+' '));
   });
   return found.filter(([,a])=>!found.some(([,b])=>b.length>a.length&&(' '+fold(b)+' ').includes(' '+fold(a)+' ')));
 }
-
 function list(ids:Set<string>,lang:Input['lang']){
   const values=[...ids].sort((a,b)=>a.localeCompare(b,'en',{numeric:true}));
   if(values.length>2&&values.every((id,i)=>/^\d+$/.test(id)&&id.length===values[0].length&&Number(id)===Number(values[0])+i)){
@@ -34,7 +62,7 @@ function list(ids:Set<string>,lang:Input['lang']){
 }
 
 export const wholeSite=/\b((?:les|the|los) \d+ (?:plans|pdfs?|drawings|planos)|tous (?:les )?(?:batiments|immeubles|blocs|plans|pdf)|(?:plans|batiments|blocs) confondus|(?:ensemble|totalite) des (?:plans|batiments)|(?:tout le|ensemble du|totalite du) (?:chantier|projet|site)|(?:chantier|projet) entier|all (?:project )?(?:plans|buildings|drawings|blocks|pdfs)|(?:whole|entire) (?:site|project)|toda la obra|todo el proyecto|todos los (?:planos|edificios|bloques))\b/;
-const bedrooms=/\b(chambres?|bedrooms?|habitacion(?:es)?|dormitorios?)\b/;
+const bedrooms=/\b(chambres?|bedrooms?|habitacion(?:es)?|dormitorios?|recamaras?|guest rooms?)\b/;
 const titleLevel=(row:Row)=>Number(fold(row.name||'').match(/\b(?:nivel|niveau|level) (\d+)\b/)?.[1]);
 
 type RecordPage={
@@ -72,30 +100,38 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
   const started=Date.now();
   const {lang}=input;
   const t=(fr:string,en:string,es:string)=>say(lang,fr,en,es);
-  let q=fold(input.question||'');
+  // The plan shortcut prefixes its current page. An explicit page in
+  // the question itself still wins over a project or building name.
+  let q=requestedScope(input.question||'');
   const prev=fold(input.history?.filter(h=>h.role==='user').at(-1)?.text||'');
-  if(wholeSite.test(q)&&!inventory.test(q)&&q.split(' ').length<=10&&inventory.test(prev)&&count.test(prev))q=prev+' '+q;
-  if(/\b(jointes?|froides?|reserves?|issues?|incidencias?|avec|sans|seulement|par type|pmr|ada|king|queen|suites?|bains?|sanitaires?|surface\w*|dimension\w*|mesur\w*|m2|techniques?|compare\w*|conform\w*|accessibles?|with|without|con bano|sin bano)\b/.test(q))return;
+  const short=q.split(' ').length<=12;
+  const priorCount=short&&inventory.test(prev)&&count.test(prev)&&!restrictedCount(prev);
+  const repeat=priorCount&&wholeSite.test(q)&&!inventory.test(q)&&!count.test(q);
+  if(restrictedCount(q)||(!priorCount&&!(inventory.test(q)&&count.test(q))))return;
   const buildings:Row[]=Array.isArray(d.site.buildings)?d.site.buildings.filter((b:Row)=>typeof b?.name==='string'):[];
   const names=new Map<string,string>();
   for(const plan of d.plans)if(key(plan))names.set(key(plan),clean(plan.building,100));
   for(const b of buildings)if(normal(b.name))names.set(normal(b.name),clean(b.name,100));
   const named=namesIn(q,names);
-  const following=count.test(prev)&&inventory.test(prev)&&q.split(' ').length<=12&&
-    (entire.test(q)||(entire.test(prev)&&named.length===1));
+  const following=priorCount&&!inventory.test(q)&&!count.test(q)&&
+    (repeat||entire.test(q)||(entire.test(prev)&&named.length===1));
+  if(following&&!repeat&&/\b(plan|drawing|plano|page|pagina)\b/.test(prev)&&named.length===1)return;
   if(!following&&!(count.test(q)&&inventory.test(q)))return;
-  const all=/\b(entier|ensemble|tout ce|tout le|tous (?:les )?(?:etages|niveaux)|whole|entire|all floors|all levels|todo el|todos los|completo)\b/.test(q);
-  const scopedPlans=(named.length===1||/\b(ce batiment|this building|este edificio)\b/.test(q))&&
-    /\b(plans|planos|drawings)\b/.test(q)&&!/\b(tous (?:les )?batiments|batiments confondus|all buildings|todos los edificios)\b/.test(q);
-  const across=(wholeSite.test(q)&&!scopedPlans)||(!named.length&&/\b(du chantier|du projet|sur le chantier|on site|de la obra)\b/.test(q)&&
-    !/\b(ce plan|cet etage|ce batiment|this plan|this building|este plano|este edificio)\b/.test(q))||
-    (!input.focus&&!named.length&&/\b(au total|in total|en total)\b/.test(q)&&!entire.test(q)&&!/\b(plan|page|drawing|plano)\b/.test(q));
-  if(!across&&!entire.test(q)&&!named.length)return;
-  if(!across&&!scopedPlans&&!all&&(/\b(plan|drawing|plano|rdc|r \d+|niveau \d+|etage \d+|floor \d+|piso \d+)\b/.test(q)||
-    d.plans.some(p=>typeof p.name==='string'&&fold(p.name).length>=4&&q.includes(fold(p.name)))))return;
-  const useCurrent=/\b(ce batiment|cet immeuble|batiment entier|tout le bloc|this (?:entire )?building|the (?:whole )?building|este edificio|todo el edificio|tous (?:les )?(?:niveaux|etages)|all (?:floors|levels)|todos los (?:niveles|pisos))\b/.test(q)||
-    /\b(?:le|du) batiment$/.test(q);
-  const target=named.length===1?named[0][0]:!named.length&&focus&&useCurrent?key(focus):'';
+  const intent=inventoryScope(q,named.length>0,fold(d.site.name||''));
+  if(intent==='local')return;
+  const scopedPlans=(named.length===1||entire.test(q))&&/\b(plans|planos|drawings)\b/.test(q)&&
+    !/\b(tous (?:les )?batiments|batiments confondus|all buildings|todos los edificios)\b/.test(q);
+  const enumerated=named.length>1&&named.length===names.size&&d.plans.every(p=>key(p))&&
+    /\b(et|and|y|ensemble|combined|juntas|juntos)\b/.test(q);
+  const across=enumerated||!named.length&&!scopedPlans&&(wholeSite.test(q)||intent==='site'||
+    !input.focus&&/\b(au total|in total|en total)\b/.test(q)&&!entire.test(q));
+  if(!across&&!entire.test(q)&&!named.length&&intent!=='building')return;
+  if(!across&&!scopedPlans&&d.plans.some(p=>typeof p.name==='string'&&fold(p.name).length>=4&&
+    (' '+q+' ').includes(' '+fold(p.name)+' ')&&fold(p.name)!==fold(p.building||'')))return;
+  const useCurrent=/\b((ce|cet|cette|le|du|la|ce meme|l|tout ce|toute cette) (batiment|bloc|immeuble|tour)|(?:batiment|immeuble|bloc) entier|tour entiere|(?:this|the|that) (?:(?:entire|whole|current) )?(?:building|tower|block)|(?:este|esta|el|del|la) (?:(?:mismo|misma) )?(?:edificio|bloque|torre)|tous (?:les )?(?:niveaux|etages)|all (?:floors|levels)|todos los (?:niveles|pisos)|todas las plantas)\b/.test(q);
+  if(following)q=prev+' '+q;
+  const unknownCode=/\b(?:batiment|bloc|tour|immeuble|block|building|tower|edificio|torre|bloque) (?:[a-z]?\d+|[a-z]$|[b-hj-z]|nord|sud|est|ouest|north|south|east|west|norte|sur$|este|oeste)\b/.test(q);
+  const target=named.length===1?named[0][0]:!named.length&&focus&&useCurrent&&!unknownCode?key(focus):'';
   const ask=():Result=>({mode:'rules',sources:[],text:t('Quel bâtiment dois-je compter ?','Which building should I count?','¿Qué edificio debo contar?')+
     '\n'+[...names.values()].slice(0,20).join(' · ')});
   if(!across&&(!target||!names.has(target)))return ask();
@@ -104,9 +140,12 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
   const name=across?t('Chantier entier','Entire project','Toda la obra'):names.get(target)!;
   const rows=across?d.plans:d.plans.filter(p=>key(p)===target);
   if(!rows.length)return {mode:'rules',sources:[],text:name+' — '+t('Aucun plan actif accessible.','No accessible active drawing.','No hay planos activos accesibles.')};
-  const onlyBeds=bedrooms.test(q)&&!/\b(pieces?|rooms?|espacios?|cuartos?)\b/.test(q);
+  const onlyBeds=bedrooms.test(q)&&!/\b(pieces?|rooms?|espacios?|cuartos?|estancias?)\b/.test(q.replace(/\bguest rooms?\b/g,'bedrooms'));
+  const numbered=numberedOnly.test(q);
   const pages:RecordPage[]=[];
+  let graphical=0;
   const coverage=await surveyPlans(input,rows,load,signal,(row,sheet)=>{
+    if(sheet.input.analysis)graphical++;
     const reg=onlyBeds?undefined:roomRegister(sheet.input,sheet.memory,true);
     const beds=bedroomEvidence(sheet);
     const other=!!reg&&reg.numberedRooms!==reg.numberedBedrooms;
@@ -166,13 +205,13 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
     for(const floor of floors.values()){
       if(!floor.files)partial=true;
       subtotal+=floor.ids.size;
-      const inferred=Math.max(0,floor.suggested-floor.ids.size);
+      const inferred=numbered?0:Math.max(0,floor.suggested-floor.ids.size);
       extra+=inferred;
       if(floor.ids.size||inferred)floorEvidence.push({building:names.get(block)!,level:floor.name,
         labels:[...floor.ids],estimated:inferred});
       if(!across){
         const labels=list(floor.ids,lang);
-        details.push('• '+floor.name+' — '+(floor.files?Math.max(floor.ids.size,floor.suggested)+(labels?' ('+labels+')':''):
+        details.push('• '+floor.name+' — '+(floor.files?(floor.ids.size+inferred)+(labels?' ('+labels+')':''):
           t('à vérifier','not verified','pendiente de revisión')));
       }
     }
@@ -189,6 +228,11 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
     total?name+' — '+total+' '+unit+(partial?t(' relevées à ce stade',' identified so far',' identificadas hasta ahora'):''):
       name+' — '+t('Aucun décompte fiable.','No reliable count.','No hay un recuento fiable.');
   const lines=[title,coverageLine(coverage,lang)];
+  const missingGraphics=onlyBeds&&!numbered&&coverage.pages>graphical;
+  if(missingGraphics){
+    partial=true;
+    lines.push(t('Pages sans analyse graphique','Pages without graphical analysis','Páginas sin análisis gráfico')+' — '+(coverage.pages-graphical)+'.');
+  }
   if(estimated)lines.push((total?total+' '+unit+' + ':'')+estimated+' '+(estimated===1?
     t('estimée d’après le mobilier (≈).','estimated from furniture (≈).','estimada por el mobiliario (≈).'):
     t('estimées d’après le mobilier (≈).','estimated from furniture (≈).','estimadas por el mobiliario (≈).')));
@@ -211,12 +255,12 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
     'Partial or estimated count. Verify floor coverage and unnumbered spaces before confirming the total.',
     'Recuento parcial o estimado. Verifica las plantas y los espacios sin número antes de confirmar el total.'):undefined};
   if(across&&onlyBeds&&generate){
-    const geometry=roomAlignment(floorEvidence,pages.filter(p=>key(p.row)&&levelKey(p.row)).map(p=>({
+    const geometry=numbered||missingGraphics||incomplete(coverage)?undefined:roomAlignment(floorEvidence,pages.filter(p=>key(p.row)&&levelKey(p.row)).map(p=>({
       building:names.get(key(p.row))!,level:clean(p.row.level,80),label:clean(p.row.name,160),labels:p.ids,
       grid:p.grid,source:p.source,
     })));
     return auditBedrooms(input,baseline,floorEvidence,geometry,sources,generate,
-      !incomplete(coverage)&&!signal.aborted&&Date.now()-started<40_000);
+      !missingGraphics&&!incomplete(coverage)&&!signal.aborted&&Date.now()-started<40_000);
   }
   return baseline;
 }
