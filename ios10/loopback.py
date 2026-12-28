@@ -153,16 +153,34 @@ class Trace:
             return n
     def end(self,name):
         with self.lock:self.events[name][1]=time.monotonic()
+    def painted(self,body,client):
+        with self.lock:
+            check(set(body)=={'mode','index','ms'} and body['index']==len(self.rows)+1)
+            key=body['mode']
+            check(key in ('open','compare') and key in self.events)
+            event=self.events[key]
+            check(len(event)==2 and event[1] is not None)
+            now=time.monotonic()
+            ms=body['ms']
+            check(type(ms) in [int,float] and math.isfinite(ms) and 0<ms<=60000)
+            # If a WebKit clock pauses, the independent monotonic wall
+            # clock through delivery of the paint receipt still counts.
+            wall=math.ceil(1000*(now-event[0]))
+            check(0<wall<=60000)
+            event.extend([ms,max(wall,ms)])
+            if not self.rows:print('First paint',client,key,ms,wall,flush=True)
     def accept(self,body,client):
         with self.lock:
             check(set(body)=={'index','open','compare','plans','overlap'})
             check(body['index']==len(self.rows)+1 and body['plans']==scope['count'] and body['overlap'] is True)
             for a,b in [('open','reserves'),('compare','site_plans')]:
                 x,y=self.events[a],self.events[b]
-                check(max(x[0],y[0])<min(x[1],y[1]))
-                ms=body[a]
-                check(type(ms) in [int,float] and math.isfinite(ms) and 0<ms<=60000 and ms+25>=1000*(x[1]-x[0]))
-            self.rows.append([round(body[k],2) for k in ('open','compare')])
+                check(len(x)==4 and len(y)==2 and y[1] is not None)
+                overlap=min(x[1],y[1])-max(x[0],y[0])
+                if not self.rows:print('Overlap ms',client,a,round(1000*overlap,2),flush=True)
+                check(overlap>0)
+                check(type(body[a]) in [int,float] and body[a]==x[2])
+            self.rows.append([self.events[k][3] for k in ('open','compare')])
             print(client,len(self.rows),*self.rows[-1],flush=True)
             start=self.events['open'][0]
             self.events.clear()
@@ -188,10 +206,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if op=='':return self.send((folder/'index.html').read_bytes(),'text/html; charset=utf-8')
             check(op=='scope')
             return self.send(scope)
-        check(op in ('sync','metric','file') and self.headers.get('Origin') in (None,'http://'+address))
+        check(op in ('sync','metric','file','painted') and self.headers.get('Origin') in (None,'http://'+address))
         count=int(self.headers.get('Content-Length','0'))
         check(0<count<=8192)
         body=json.loads(self.rfile.read(count))
+        if op=='painted':
+            trace.painted(body,client)
+            return self.send({'ok':True})
         if op=='metric':
             trace.accept(body,client)
             return self.send({'ok':True})
@@ -200,7 +221,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             check(set(body)=={'kind'} and name in ('site_plans','reserves'))
             n=trace.start(name,None,client)
             total=80 if name=='site_plans' else 942
-            if fake:time.sleep(.12)
+            if fake:time.sleep(.40)
             else:
                 r=json.loads(raw(relay+'/sync',{'kind':name,'client':client},ticket,timeout=18))
                 check(r=={'kind':name,'count':total})
@@ -228,7 +249,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as exc:
             status=exc.code if isinstance(exc,urllib.error.HTTPError) else 500
             frame=exc.__traceback__
-            while frame.tb_next:frame=frame.tb_next
+            while frame.tb_next and frame.tb_next.tb_frame.f_code.co_name!='check':frame=frame.tb_next
             print('Transport failed',status,reason(exc),'line',frame.tb_lineno,flush=True)
             self.send({},code=502)
     do_POST=do_GET

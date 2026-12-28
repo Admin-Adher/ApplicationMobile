@@ -128,7 +128,7 @@ async function runLocalProbe(){
   check(/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/[A-Za-z0-9_-]{1,128}\/(mac|ios)\/$/.test(location.href));
   const original=globalThis.fetch;
   const local=async(path,init={})=>{
-    check(['scope','sync','file','metric'].includes(path));
+    check(['scope','sync','file','metric','painted'].includes(path));
     const response=await original.call(globalThis,path,{...init,cache:'no-store',mode:'same-origin',
       credentials:'omit',referrerPolicy:'origin',redirect:'error'});
     check(response.ok&&!response.redirected&&response.url===new URL(path,location.href).href);
@@ -263,9 +263,12 @@ async function runLocalProbe(){
       });
       // Measure image and results through two visible animation frames.
       // Wait for sync validation separately so it cannot inflate this time.
-      const [result]=await Promise.all([read().then(features=>({
-        features,ms:Math.max(1,Math.ceil(performance.now()-started)),
-      })),sync]);
+      const [result]=await Promise.all([read().then(async features=>{
+        const ms=Math.max(1,Math.ceil(performance.now()-started));
+        const receipt=await post('painted',{index:Math.floor(validated/2)+1,mode:compare?'compare':'open',ms},signal);
+        check((await receipt.json()).ok===true);
+        return {features,ms};
+      }),sync]);
       check(task.synced&&task.requested);
       validated++;
       return result;

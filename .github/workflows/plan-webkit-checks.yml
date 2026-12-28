@@ -37,7 +37,7 @@ jobs:
               raise SystemExit('Unexpected source manifest')
           subprocess.run(['git','checkout','-q','FETCH_HEAD','--',*files],check=True)
           PY
-      - name: Verify both synthetic rendering traces
+      - name: Require both display receipts and independent wall clocks
         shell: bash
         run: |
           set -euo pipefail
