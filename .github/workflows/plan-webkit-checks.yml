@@ -11,7 +11,7 @@ concurrency:
 jobs:
   webkit:
     if: github.repository == 'Admin-Adher/ApplicationMobile' && github.event.repository.private == false && github.run_attempt == 1
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 39
     steps:
       - name: Fetch only public test code and the 19 checked source files
@@ -58,6 +58,6 @@ jobs:
           trap 'rm -rf -- "$BT_OUTPUT"' EXIT
           export BT_PROBE=1
           node ios10/build.mjs "$GITHUB_WORKSPACE"
-          export BT_RELAY=https://bt-wk-fdb9c06fb9c6.atelier-612d2388fe.workers.dev
+          export BT_RELAY=https://bt-wk-a5fad860e3e5.atelier-612d2388fe.workers.dev
           python3 -I ios10/loopback.py
 
