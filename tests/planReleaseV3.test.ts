@@ -1,0 +1,189 @@
+import {randomBytes,randomUUID} from 'node:crypto';
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {expect,it} from 'vitest';
+
+const root=resolve(import.meta.dirname,'..');
+const {expo}=JSON.parse(readFileSync(resolve(root,'app.json'),'utf8'));
+const {inspectPlanRelease}=await import(pathToFileURL(resolve(root,'scripts/plan-v3-release/check.mjs')).href);
+const runner=resolve(root,'scripts/plan-v3-release/mobile.mjs');
+const {mobilePlanInputs,requireMobileEndpoints}=await import(pathToFileURL(runner).href);
+const endpoints={EXPO_PUBLIC_SUPABASE_URL:'https://auth.invalid',EXPO_PUBLIC_APP_URL:'https://app.invalid',
+  EXPO_PUBLIC_API_URL:'https://api.invalid',EXPO_PUBLIC_SUPABASE_KEY:'sb_publishable_'+randomUUID()};
+const services=['READER','SYNC','COMMAND','MEDIA','PHOTO'];
+type Env=Record<string,string>;
+
+function inputs(){
+  const org=randomUUID(),site=randomUUID(),sha=randomBytes(20).toString('hex'),apiOrigin='https://app.invalid';
+  const env:Env={VERCEL_ENV:'production',PLAN_READER_V2:'1',PLAN_READER_V3_ORG:org,PLAN_READER_V3_SITE:site,
+    PLAN_READER_V3_MODE:'active',PLAN_SYNC_V3_MODE:'active',PLAN_WRITES_V3_MODE:'active',
+    PLAN_LIVE_READS_V3_MODE:'active',BUILDTRACK_PLAN_LIVE_READER_ORIGIN:'https://read.fixture.workers.dev',
+    PLAN_WEB_MEDIA_V3_MODE:'active',PLAN_MEDIA_V3_MODE:'active',PLAN_PHOTO_V3_MODE:'active',
+    PLAN_REPORT_V3_MODE:'active',PLAN_REPORT_V3_NATIVE_MODE:'active',PLAN_NOTICE_V3_LEGACY:'fenced',
+    R2_ACCOUNT_ID:'example',R2_ACCESS_KEY_ID:'fixture',R2_SECRET_ACCESS_KEY:'fixture',R2_BUCKET:'sample'};
+  for(const name of services){
+    env['BUILDTRACK_PLAN_'+name+'_ORIGIN']=name==='COMMAND'?'https://cmd.fixture.workers.dev':env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN;
+    env['BUILDTRACK_PLAN_'+name+'_SECRET']=randomBytes(32).toString('hex');
+  }
+  const client=(platform:string)=>{
+    const native=platform!=='web',prefix=(native?'EXPO_PUBLIC_':'NEXT_PUBLIC_')+'PLAN_';
+    const env:Env={[prefix+'SYNC_V3_ORG']:org};
+    for(const k of ['WRITES','PHOTO','MEDIA']){
+      env[prefix+k+'_V3_ORG']=org;
+      env[prefix+k+'_V3_SITE']=site;
+    }
+    if(native)Object.assign(env,{EXPO_PUBLIC_PLAN_REPORT_V3_ORG:org,EXPO_PUBLIC_PLAN_REPORT_V3_SITE:site,
+      EXPO_PUBLIC_PLAN_READER_V2:'1',EXPO_PUBLIC_API_URL:apiOrigin});
+    return {sha,platform,env,channel:'production',projectId:expo.extra.eas.projectId,runtimeVersion:expo.version};
+  };
+  return {org,site,sha,apiOrigin,server:{sha,env},web:client('web'),android:client('android'),ios:client('ios')};
+}
+
+it('checks the production release for all three clients without changing any input',()=>{
+  const config=inputs(),before=structuredClone(config);
+  expect(inspectPlanRelease(config)).toEqual({configurationReady:true,blocked:[]});
+  expect(config).toEqual(before);
+});
+
+it('rejects every missing server or client flag including the prepared transport required on native',()=>{
+  for(const target of ['server','android','ios','web'] as const){
+    for(const key of Object.keys(inputs()[target].env)){
+      const config=inputs();
+      delete config[target].env[key];
+      expect(inspectPlanRelease(config),key).toEqual({configurationReady:false,blocked:[target]});
+    }
+  }
+});
+
+it('cannot approve another environment, a mismatched release or a private value in a public projection',()=>{
+  for(const target of ['web','android','ios'] as const){
+    const config=inputs();
+    config[target].sha=randomBytes(20).toString('hex');
+    expect(inspectPlanRelease(config)).toEqual({configurationReady:false,blocked:[target]});
+    config[target].sha=config.sha;
+    const prefix=target==='web'?'NEXT_PUBLIC_':'EXPO_PUBLIC_';
+    config[target].env[prefix+'PLAN_WRITES_V3_SITE']='unrelated';
+    expect(inspectPlanRelease(config)).toEqual({configurationReady:false,blocked:[target]});
+    config[target].env[prefix+'PLAN_WRITES_V3_SITE']=config.site;
+    config[target].env[prefix+'PLAN_READER_SECRET']=config.server.env.BUILDTRACK_PLAN_READER_SECRET;
+    expect(inspectPlanRelease(config)).toEqual({configurationReady:false,blocked:[target]});
+  }
+  for(const target of ['android','ios'] as const){
+    for(const field of ['runtimeVersion','projectId','platform','channel'] as const){
+      const config=inputs();
+      config[target][field]='wrong';
+      expect(inspectPlanRelease(config)).toEqual({configurationReady:false,blocked:[target]});
+    }
+    const config=inputs();
+    config[target].env.EXPO_PUBLIC_API_URL='https://other.invalid';
+    expect(inspectPlanRelease(config)).toEqual({configurationReady:false,blocked:[target]});
+  }
+});
+
+it('requires a valid scope, separate service keys, the production server and the legacy notice fence',()=>{
+  for(const patch of [{site:'*'},{org:'test'},{sha:'main'},{apiOrigin:'http://app.invalid'}])
+    expect(inspectPlanRelease({...inputs(),...patch})).toEqual({configurationReady:false,blocked:['scope']});
+  for(const patch of [
+    {BUILDTRACK_PLAN_COMMAND_ORIGIN:'https://other.invalid'},
+    {BUILDTRACK_PLAN_COMMAND_ORIGIN:'https://read.fixture.workers.dev'},
+    {BUILDTRACK_PLAN_PHOTO_ORIGIN:'https://old.fixture.workers.dev'},
+    {PLAN_LIVE_READS_V3_MODE:'shadow'},
+    {PLAN_READER_V3_MODE:'shadow'},{PLAN_NOTICE_V3_LEGACY:'disabled'},{VERCEL_ENV:'preview'},
+  ]){
+    const config=inputs();
+    Object.assign(config.server.env,patch);
+    expect(inspectPlanRelease(config)).toEqual({configurationReady:false,blocked:['server']});
+  }
+  const config=inputs();
+  config.server.env.BUILDTRACK_PLAN_PHOTO_SECRET=config.server.env.BUILDTRACK_PLAN_COMMAND_SECRET;
+  expect(inspectPlanRelease(config)).toEqual({configurationReady:false,blocked:['server']});
+});
+
+it('keeps an unconfigured release unchanged and blocks incomplete or conflicting mobile scopes',()=>{
+  const {org,site}=inputs();
+  const pins={BUILDTRACK_PLAN_V3_RELEASE_ORG:org,BUILDTRACK_PLAN_V3_RELEASE_SITE:site};
+  for(const kind of ['ota','apk','fresh']){
+    expect(mobilePlanInputs({},kind)).toBeNull();
+    expect(mobilePlanInputs({BUILDTRACK_PLAN_V3_RELEASE_ORG:'',BUILDTRACK_PLAN_V3_RELEASE_SITE:''},kind)).toBeNull();
+    for(const partial of [
+      {BUILDTRACK_PLAN_V3_RELEASE_ORG:org},{BUILDTRACK_PLAN_V3_RELEASE_SITE:site},
+      {EXPO_PUBLIC_PLAN_SYNC_V3_ORG:org},{...pins,EXPO_PUBLIC_PLAN_WRITES_V3_SITE:'different'},
+      {...pins,BUILDTRACK_PLAN_V3_RELEASE_SITE:'*'},{...pins,BUILDTRACK_PLAN_V3_RELEASE_SITE:'x\nBAD=x'},
+      {...pins,BUILDTRACK_PLAN_V3_RELEASE_ORG:'bad'},{...pins,EXPO_PUBLIC_PLAN_READER_V2:'0'},
+    ])expect(()=>mobilePlanInputs({...partial,EXPO_TOKEN:'fixture'},kind)).toThrow('Incomplete');
+  }
+  expect(()=>mobilePlanInputs(pins,'ota')).toThrow('Incomplete');
+});
+
+it('passes only the ten public plan settings to OTA and both APK builds, without writing them to logs',()=>{
+  const scope=inputs(),key=randomUUID();
+  const {EXPO_PUBLIC_API_URL:api,...expected}=scope.android.env;
+  expect(api).toBe(scope.apiOrigin);
+  const cwd=mkdtempSync(resolve(tmpdir(),'plan-release-'));
+  try{
+    const eas=resolve(cwd,'eas.json'),fresh={channel:'production',environment:'production',
+      android:{buildType:'apk'},env:{EXPO_PUBLIC_API_URL:api}};
+    const run=(kind:string,pins:Env)=>{
+      const file=resolve(cwd,'scope');
+      writeFileSync(file,'');
+      writeFileSync(eas,JSON.stringify({build:{fresh}}));
+      const result=spawnSync(process.execPath,[runner,kind],{cwd,encoding:'utf8',env:{
+        NODE_ENV:'test',GITHUB_ENV:file,GITHUB_REF:'refs/heads/main',EXPO_TOKEN:key,...endpoints,...pins}});
+      expect(result.stdout).toEqual('');
+      for(const value of [scope.org,scope.site,key])expect(result.stderr).not.toContain(value);
+      return {code:result.status,flags:readFileSync(file,'utf8'),profile:JSON.parse(readFileSync(eas,'utf8')).build.fresh};
+    };
+    for(const kind of ['ota','apk','fresh']){
+      const empty=run(kind,{});
+      expect(empty).toEqual({code:0,flags:'',profile:fresh});
+      const broken=run(kind,{BUILDTRACK_PLAN_V3_RELEASE_ORG:scope.org});
+      expect(broken.code).not.toBe(0);
+      expect(broken.flags).toBe('');
+      expect(broken.profile).toEqual(fresh);
+      const res=run(kind,{BUILDTRACK_PLAN_V3_RELEASE_ORG:scope.org,BUILDTRACK_PLAN_V3_RELEASE_SITE:scope.site});
+      expect(res.code).toBe(0);
+      const flags=Object.fromEntries(res.flags.trim().split('\n').map(line=>line.split('=')));
+      expect(flags).toEqual(expected);
+      expect(res.profile.env).toEqual(kind==='fresh'?{...fresh.env,...expected}:fresh.env);
+      for(const client of [scope.android,scope.ios])client.env={...flags,EXPO_PUBLIC_API_URL:api};
+      expect(inspectPlanRelease(scope).configurationReady).toBe(true);
+    }
+  }finally{rmSync(cwd,{recursive:true,force:true});}
+});
+
+it('rejects missing release inputs, credentials in URLs and private key types',()=>{
+  expect(()=>requireMobileEndpoints(endpoints)).not.toThrow();
+  for(const name of Object.keys(endpoints))
+    expect(()=>requireMobileEndpoints({...endpoints,[name]:''})).toThrow('Incomplete');
+  for(const role of ['anon','service_role']){
+    const key='test.'+Buffer.from(JSON.stringify({role})).toString('base64url')+'.test';
+    const run=()=>requireMobileEndpoints({...endpoints,EXPO_PUBLIC_SUPABASE_KEY:key});
+    if(role==='anon')expect(run).not.toThrow();else expect(run).toThrow('Incomplete');
+  }
+  for(const url of ['http://app.invalid','https://user@app.invalid/','https://app.invalid/?key=private'])
+    expect(()=>requireMobileEndpoints({...endpoints,EXPO_PUBLIC_API_URL:url})).toThrow('Incomplete');
+});
+
+it('wires the optional masked scope only into main release jobs before compilation',()=>{
+  const yaml=readFileSync(resolve(root,'.github/workflows/build-apk.yml'),'utf8');
+  for(const key of Object.keys(endpoints)){
+    const line=yaml.split('\n').find(s=>s.startsWith('  '+key+':'));
+    expect(line).toMatch(/: \$\{\{ secrets\.\w+(?: \|\| secrets\.\w+)? \}\}$/);
+  }
+  for(const [job,kind,step] of [['publish-ota','ota',' update --channel production'],
+    ['build','apk','npx expo prebuild'],['fresh-apk','fresh','eas build --local']]){
+    const block=yaml.split('\n  '+job+':\n')[1].split(/\n  [a-z-]+:\n/)[0];
+    expect(block).toContain('environment: mobile-release');
+    expect(block).toContain("github.ref == 'refs/heads/main'");
+    const prepare=block.indexOf('node scripts/plan-v3-release/mobile.mjs '+kind);
+    expect(prepare).toBeGreaterThan(0);
+    expect(block.indexOf(step)).toBeGreaterThan(prepare);
+    for(const suffix of ['ORG','SITE']){
+      const pin='BUILDTRACK_PLAN_V3_RELEASE_'+suffix;
+      expect(block.slice(0,prepare)).toContain(pin+': ${{ secrets.'+pin+' }}');
+    }
+  }
+});

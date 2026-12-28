@@ -1,5 +1,4 @@
-import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { planReaderSite, readPlanJson } from './plan-reader-v3';
+import { planReaderSite, readPlanJson, signedReaderHeaders } from './plan-reader-v3';
 import { checkPrivateMediaClient, verifiedBearer } from './server-auth';
 import { checkRateLimit } from './rateLimit';
 import { presignR2Read, r2EndpointHost } from './r2';
@@ -100,13 +99,10 @@ export async function resolvePlanFiles(request:Request):Promise<Response> {
     request.signal.throwIfAborted();
     const body=JSON.stringify({actor,org,site,plans});
     if (Buffer.byteLength(body)>maximum) return reject(413);
-    const time=String(Date.now()), nonce=randomBytes(16).toString('hex');
-    const digest=createHash('sha256').update(body).digest('hex');
-    const mac=createHmac('sha256',key).update(['POST',path,time,nonce,digest].join('\n')).digest('hex');
     const signal=AbortSignal.any([request.signal,AbortSignal.timeout(4500)]);
     const response=await fetch(origin+path,{method:'POST',body,signal,
       cache:'no-store',credentials:'omit',redirect:'error',
-      headers:{'Content-Type':'application/json','x-bt-time':time,'x-bt-nonce':nonce,'x-bt-sig':mac}});
+      headers:signedReaderHeaders(origin,key,path,body,session.token)});
     if (response.status===403) { await response.body?.cancel(); return reject(403); }
     const value=await readPlanJson(response,signal,1_048_576);
     if (!record(value) || !record(value.control) || value.control.enabled!==true ||

@@ -47,7 +47,7 @@ export function createD1Writer(options) {
     check(expectedActor===undefined||before.user.actor===expectedActor);
     permitted(before.user,kind,command);
     const prove={...scope,operation:'authorize',nonce:randomBytes(16).toString('hex')};
-    await loader.fence(prove);
+    await loader.preflight(prove);
     const {actor,actorName}=before.user;
     const change=sheet?null:bindSubject(command,{...before.user,allowed:true,reserve:command.reserve,
       plan:kind==='create'?command.plan:undefined});

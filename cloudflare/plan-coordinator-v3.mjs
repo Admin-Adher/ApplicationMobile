@@ -25,6 +25,16 @@ const acquireGrantedD1 = acquireD1 + ` AND EXISTS (
     WHERE g.org=? AND g.site=? AND g.gen=? AND a.actor=? AND g.state='active'
       AND min(g.valid_until,a.valid_until)>unixepoch('subsec')*1000
   )`;
+// A scheduled refresh may only rebuild an existing live roster, never
+// revive an expired generation or replace a missing grant during a race.
+const acquireRenewalD1 = acquireD1 + ` AND EXISTS (
+    SELECT 1 FROM bt_generations g WHERE g.org=? AND g.site=? AND g.gen=?
+      AND g.state='active' AND g.valid_until>unixepoch('subsec')*1000
+      AND (SELECT count(*) FROM bt_grants a WHERE a.gen=g.gen)=?
+      AND NOT EXISTS(SELECT 1 FROM json_each(?) p WHERE NOT EXISTS(
+        SELECT 1 FROM bt_grants a WHERE a.gen=g.gen AND a.actor=p.value
+          AND a.valid_until>unixepoch('subsec')*1000))
+  )`;
 const owned = `
   SELECT 1 AS held FROM bt_plan_writers w
   WHERE nonce=? AND org=? AND site=? AND operation=? AND status='held'
@@ -71,7 +81,12 @@ export function createPlanCoordinator({db, source, seedD1=false}) {
     // A lost acquisition response must not start any external call. Claims
     // left held by a lost response or process crash require reconciliation.
     let statement;
-    if(grant!==undefined) {
+    if(grant!==undefined&&operation==='publish') {
+      check(baseline!==undefined&&!seedD1&&grant?.gen&&Array.isArray(grant.actors)&&
+        grant.actors.length&&new Set(grant.actors).size===grant.actors.length,'DISABLED');
+      statement=db.prepare(acquireRenewalD1).bind(...key(claim),baseline,0,org,site,
+        org,site,grant.gen,grant.actors.length,JSON.stringify(grant.actors));
+    } else if(grant!==undefined) {
       check(baseline!==undefined&&!seedD1&&grant?.gen&&grant.actor,'DISABLED');
       statement=db.prepare(acquireGrantedD1).bind(...key(claim),baseline,0,org,site,org,site,grant.gen,grant.actor);
     } else if(baseline!==undefined) {
@@ -116,7 +131,7 @@ export function createPlanCoordinator({db, source, seedD1=false}) {
   }
 
   return Object.freeze({
-    withExclusive:(scope,fn)=>run('publish',scope,fn),
+    withExclusive:(scope,fn,grant)=>run('publish',scope,fn,grant),
     verifyFence,
     mutateSite:(scope,fn,grant)=>run('mutate',scope,fn,grant),
   });

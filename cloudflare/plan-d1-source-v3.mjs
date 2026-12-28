@@ -78,15 +78,18 @@ export async function verifyBaselineCatalog(session,{org,site,baseline},data) {
   }
 }
 
-export function createD1Source({db,pilot,directory,sessionsForSite,readPreparedV2,ttlMs=300000,verifyExternalFence}) {
+export function createD1Source({db,pilot,directory,sessionsForSite,publicationDirectory,readPreparedV2,ttlMs=300000,verifyExternalFence}) {
   const {org,site,baseline,admissions,requirePhotoRegistry}=structuredClone(pilot);
+  const direct=pilot.publication==='directory';
+  check(direct ? typeof publicationDirectory?.resolveAll==='function'&&sessionsForSite===undefined :
+    pilot.publication===undefined&&publicationDirectory===undefined&&typeof sessionsForSite==='function','DISABLED');
   check(requirePhotoRegistry===true,'DISABLED');
   check(pilot.enabled===true&&pilot.dataStore==='d1'&&pilot.syncLists===true&&uuid(org)&&
     typeof site==='string'&&site.trim()===site&&site&&site!=='*'&&uuid(baseline)&&
     Array.isArray(admissions)&&admissions.length>0&&admissions.every(x=>uuid(x?.actor)&&
     Number.isSafeInteger(x.roleVersion)&&x.roleVersion>0&&(x.companyId===null||typeof x.companyId==='string'))&&
     new Set(admissions.map(x=>x.actor)).size===admissions.length&&
-    [db?.withSession,directory?.resolve,sessionsForSite,readPreparedV2,verifyExternalFence].every(f=>typeof f==='function')&&
+    [db?.withSession,directory?.resolve,readPreparedV2,verifyExternalFence].every(f=>typeof f==='function')&&
     Number.isSafeInteger(ttlMs)&&ttlMs>0,'DISABLED');
   const current=()=>db.withSession('first-primary');
   const scope=Object.freeze({org,site});
@@ -96,11 +99,13 @@ export function createD1Source({db,pilot,directory,sessionsForSite,readPreparedV
     check(proof?.operation===operation&&proof.nonce===nonce&&proof.org===org&&proof.site===site&&
       proof.baseline===baseline&&proof.ddlFenced===true&&proof.legacyRoutesFenced===true&&
       proof.mediaWritersFenced===true&&proof.sourceWritesFenced===true&&proof.membershipsFenced===true&&
-      proof.reviewsFenced===true&&live(proof.validUntil),'FENCE');
+      proof.reviewsFenced===true&&live(proof.validUntil)&&(!direct||proof.liveReadersOnly===true),'FENCE');
     return proof.validUntil;
   }
   async function principal(session) {
-    const user=await directory.resolve(session);
+    return approvedUser(await directory.resolve(session));
+  }
+  async function approvedUser(user) {
     const approved=admissions.find(x=>x.actor===user.actor);
     check(user.org===org&&user.site===site&&approved&&approved.roleVersion===user.roleVersion&&
       user.companyId===approved.companyId&&live(user.expires),'FORBIDDEN');
@@ -117,6 +122,29 @@ export function createD1Source({db,pilot,directory,sessionsForSite,readPreparedV
     const control=JSON.parse(row.control);
     check(control.enabled===true&&control.photos_private===true&&control.documents_private===true,'POLICY');
     return {user,control,deadline:Math.min(row.expires,user.expires)};
+  }
+  // An approval is evidence for building a read model only. It cannot
+  // authenticate a command or a read, not even for its own principal.
+  async function publicationOwners(nonce) {
+    check(direct&&typeof nonce==='string'&&/^[0-9a-f]{32}$/.test(nonce),'FENCE');
+    const principals=await publicationDirectory.resolveAll(Object.freeze({...scope,baseline,nonce}));
+    check(Array.isArray(principals)&&principals.length===admissions.length,'ACTORS');
+    const owners=new Map();
+    let expires=Infinity;
+    for(const result of principals) {
+      const {expires:end,approvedUntil,...user}=structuredClone(result);
+      check(live(end)&&end<=Date.now()+60000&&live(approvedUntil)&&end<=approvedUntil&&
+        !Object.hasOwn(user,'sessionId')&&!Object.hasOwn(user,'token')&&!owners.has(user.actor),'ACTORS');
+      expires=Math.min(expires,end);
+      owners.set(user.actor,await approvedUser({...user,expires:approvedUntil}));
+    }
+    check(live(expires),'ACTORS');
+    return {owners,expires};
+  }
+  async function preflight(claim) {
+    const end=await fence(claim);
+    if(direct)await publicationOwners(claim.nonce);
+    check(live(end),'FENCE');
   }
   async function snapshot(claim) {
     const deadline=await fence(claim);
@@ -142,11 +170,14 @@ export function createD1Source({db,pilot,directory,sessionsForSite,readPreparedV
   async function describeSite(claim) {
     check(claim.operation==='publish','FENCE');
     const data=await snapshot(claim);
-    reserved={nonce:claim.nonce,data};
+    const evidence=direct?await publicationOwners(claim.nonce):undefined;
+    if(direct) data.descriptor.validUntil=Math.min(data.descriptor.validUntil,
+      ...[...evidence.owners.values()].map(item=>item.deadline));
+    reserved={nonce:claim.nonce,data,evidence};
     return Object.freeze({...data.descriptor});
   }
   async function exportSite(lease) {
-    const {nonce,data}=reserved??{};
+    const {nonce,data,evidence}=reserved??{};
     check(data&&nonce===lease.nonce&&lease.org===org&&lease.site===site&&live(lease.validUntil)&&
       Object.entries(data.descriptor).every(([k,v])=>lease[k]===v),'LEASE');
     reserved=undefined;
@@ -155,27 +186,44 @@ export function createD1Source({db,pilot,directory,sessionsForSite,readPreparedV
       check(file?.version===1&&file.page===1&&file.planId===meta.id&&file.assetId===candidate.asset_id&&
         file.part?.images?.length===1&&!!file.part.analysis,'ASSET');
     }
-    const sessions=await sessionsForSite(Object.freeze({...scope,nonce}));
-    check(Array.isArray(sessions)&&sessions.length,'ACTORS');
-    const owners=new Map();
-    for(const session of sessions) {
-      const checked=await principal(session);
-      check(!owners.has(checked.user.actor),'ACTORS');
-      owners.set(checked.user.actor,checked);
+    let owners;
+    if(direct) {
+      check(live(evidence.expires),'ACTORS');
+      owners=evidence.owners;
+      seal={...evidence,nonce,validUntil:lease.validUntil};
+    } else {
+      const sessions=await sessionsForSite(Object.freeze({...scope,nonce}));
+      check(Array.isArray(sessions)&&sessions.length,'ACTORS');
+      owners=new Map();
+      for(const session of sessions) {
+        const checked=await principal(session);
+        check(!owners.has(checked.user.actor),'ACTORS');
+        owners.set(checked.user.actor,checked);
+      }
     }
     check(live(lease.validUntil),'LEASE');
-    exports.set(lease,{data,owners});
+    exports.set(lease,{data,owners,lists:null});
     return {catalog:data.catalog,actors:[...owners.keys()],syncLists:true};
   }
   async function authenticate(lease,actor) {
     const snapshot=exports.get(lease);
     const principal=snapshot?.owners.get(actor);
     check(principal&&live(principal.deadline)&&live(lease.validUntil),'SESSION');
+    // Bound a large multi-account export to its actual staging lease.
+    // Do not continue loading another actor after the writer was stopped.
+    if(direct) {
+      const currentLease=await current().prepare(`SELECT 1 AS held FROM bt_plan_writers w
+        JOIN bt_plan_reservations r ON r.nonce=w.nonce
+        JOIN bt_generations g ON g.gen=r.gen AND g.org=w.org AND g.site=w.site
+        WHERE w.org=? AND w.site=? AND w.nonce=? AND w.d1_baseline=? AND w.status='held'
+          AND w.operation='publish' AND g.state='staging'`).bind(org,site,lease.nonce,baseline).first();
+      check(currentLease?.held===1&&live(seal?.expires)&&seal.nonce===lease.nonce,'FENCE');
+    }
     const {user,control,deadline}=principal;
     const {catalog,sheet,reserve}=snapshot.data;
     const indexed=new Map(catalog.map(x=>[x.meta.id,x]));
-    const menu=catalog.map(x=>x.meta);
-    const compact=menu.map(({id,revision_number,file_type})=>({id,revision_number,file_type}));
+    const menu=Object.freeze(catalog.map(x=>Object.freeze({...x.meta})));
+    const compact=Object.freeze(menu.map(({id,revision_number,file_type})=>Object.freeze({id,revision_number,file_type})));
     const reviews=new Map((await all(current(),'SELECT plan,review FROM bt_review WHERE gen=? AND actor=?',baseline,actor))
       .map(r=>[r.plan,JSON.parse(r.review)]));
     check(reviews.size===indexed.size,'REVIEW');
@@ -193,10 +241,26 @@ export function createD1Source({db,pilot,directory,sessionsForSite,readPreparedV
       },
       async readSyncLists(){
         check(live(deadline),'SESSION');
-        return {reserves:manifest(actor,org,'reserves',reserve.reserves),
+        // Import verified the complete inventories for every admission.
+        // Sort and stamp the common journal once per exclusive lease.
+        snapshot.lists??={reserves:manifest(actor,org,'reserves',reserve.reserves),
           site_plans:manifest(actor,org,'site_plans',sheet.plans)};
+        return {reserves:{...snapshot.lists.reserves,owner:actor},
+          site_plans:{...snapshot.lists.site_plans,owner:actor}};
       }};
   }
-  return Object.freeze({d1Baseline:baseline,fence,principal,describeSite,exportSite,authenticate,
-    async legacyWritersFenced(claim){return live(await fence(claim));}});
+  // The coordinator invokes this before the atomic batch and again before
+  // releasing the exclusive lease. Re-read all approvals using that exact
+  // nonce. Any change quarantines the claim, including after a lost reply.
+  let seal;
+  async function legacyWritersFenced(claim) {
+    const until=await fence(claim);
+    if(direct&&claim.operation==='publish'&&seal?.nonce===claim.nonce) {
+      const again=await publicationOwners(claim.nonce);
+      check(live(seal.expires)&&until>=seal.validUntil&&same(again.owners,seal.owners),'AUTHORITY_CHANGED');
+    }
+    return live(until);
+  }
+  return Object.freeze({d1Baseline:baseline,fence,principal,preflight,describeSite,exportSite,authenticate,
+    legacyWritersFenced});
 }

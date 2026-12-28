@@ -126,7 +126,7 @@ async function bound(row,org,site) {
   if(binding===row.binding)return c;
 }
 
-async function read(db,{actor,org,site,plans}) {
+async function read(db,{actor,org,site,plans},expires=Infinity) {
   const result=await db.withSession('first-primary').prepare(sql)
     .bind(org,site,actor,Date.now(),JSON.stringify(plans)).all();
   if(!result?.success||!Array.isArray(result.results))throw Error('D1');
@@ -143,21 +143,22 @@ async function read(db,{actor,org,site,plans}) {
     if(!candidate)return;
     assets.push({id,ref,candidate});
   }
-  const output=JSON.stringify({actor,org,site,role,control,validUntil,assets});
+  const output=JSON.stringify({actor,org,site,role,control,validUntil:Math.min(validUntil,expires),assets});
   if(encoder.encode(output).byteLength<=1048576 && validUntil>Date.now())return output;
 }
 
-export default {
+export const createReader=verify=>({
   async fetch(request,env) {
     try {
-      const proof=await signedBytes(request,env.PLAN_MEDIA_SECRET,path,65536);
+      const proof=await verify(request,env.PLAN_MEDIA_SECRET,path,65536);
       if(!proof)return reply(403);
       let input;
       try {input=parse(proof.body);} catch {return reply(403);}
       if(!input||!fresh(proof.time))return reply(403);
       if(!env.PLAN_DB)return reply(503);
-      const output=await read(env.PLAN_DB,input);
+      const output=await read(env.PLAN_DB,input,proof.expires);
       return output&&fresh(proof.time)?reply(200,output):reply(403);
     } catch {return reply(503);}
   },
-};
+});
+export default createReader(signedBytes);

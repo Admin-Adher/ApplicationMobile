@@ -11,13 +11,20 @@ do $$ begin
 end $$;
 begin;
 \ir ../migrations/20261227104000_plan_v3_d1.sql
+\ir ../migrations/20261228143000_plan_v3_publication.sql
 commit;
 
 do $$
 declare r text;
 begin
+  if exists(select from private.plan_v3_publication_approvals)
+    or exists(select from private.plan_v3_authority where d1_baseline is not null)
+  then raise exception 'Unexpected publication activation'; end if;
   foreach r in array array['anon','authenticated','service_role'] loop
     if has_table_privilege(r,'private.plan_v3_authority','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+      or has_table_privilege(r,'private.plan_v3_publication_approvals','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+      or has_function_privilege(r,'private.plan_v3_publication_guard()','EXECUTE')
+      or has_function_privilege(r,'private.plan_v3_publication_directory(uuid,text,uuid,text)','EXECUTE')
       or has_column_privilege(r,'private.plan_v3_authority','d1_baseline','SELECT,INSERT,UPDATE')
       or has_function_privilege(r,'private.plan_v3_d1_receipt()','EXECUTE')
       or has_function_privilege(r,'private.plan_v3_d1_locked(uuid,text,uuid)','EXECUTE')

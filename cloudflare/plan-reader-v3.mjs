@@ -53,7 +53,7 @@ function parseBody(bytes) {
 }
 
 // Internal helper shared by two separately keyed Worker entry points.
-export async function signedBytes(request,secret,path,limit) {
+export async function signedBytes(request,secret,path,limit,credential) {
   const url = new URL(request.url);
   const time = request.headers.get('x-bt-time') || '';
   const nonce = request.headers.get('x-bt-nonce') || '';
@@ -69,15 +69,20 @@ export async function signedBytes(request,secret,path,limit) {
   const key = await crypto.subtle.importKey('raw', encoder.encode(secret),
     { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
   const signature = Uint8Array.from(sig.match(/../g), n => parseInt(n, 16));
-  const signed = [request.method, url.pathname, time, nonce, sha].join('\n');
+  const fields = [request.method, url.pathname, time, nonce, sha];
+  if (credential !== undefined) {
+    if (!/^[a-f0-9]{64}$/.test(credential)) return null;
+    fields.push('live-v1',credential);
+  }
+  const signed = fields.join('\n');
   if (!await crypto.subtle.verify('HMAC', key, signature, encoder.encode(signed))) return null;
   return Math.abs(Date.now()-Number(time))<=20000 ? {body,time} : null;
 }
 
-export default {
+export const createReader=verify=>({
   async fetch(request, env) {
     try {
-      const proof=await signedBytes(request,env.PLAN_READER_SECRET,path,limit);
+      const proof=await verify(request,env.PLAN_READER_SECRET,path,limit);
       if(!proof) return reply(403);
       const {body,time}=proof;
       let input;
@@ -90,4 +95,5 @@ export default {
       return reply(200, JSON.stringify({ visible: data.visible, service: data.service }));
     } catch { return reply(503); }
   },
-};
+});
+export default createReader(signedBytes);

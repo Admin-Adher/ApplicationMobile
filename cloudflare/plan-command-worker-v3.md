@@ -1,0 +1,128 @@
+# Private D1 command Worker
+
+The entry point is `cloudflare/plan-command-runtime/index.mjs`. Build it
+with the Workers bundler, `nodejs_compat` and the `workerd` package
+condition from a checkout including `lib/copilot`. Install the isolated
+package with `npm ci --prefix cloudflare/plan-command-runtime --ignore-scripts`.
+Keep the command Worker separate from the reader and provision no public
+bootstrap, grant, SQL, session, storage or membership endpoint.
+
+The inactive configuration responds with an empty 503. The active runtime
+constructs the existing signed handler separately for each request. It
+provides the real account directory, R2 and KV reads, the application's
+shared page decoder and external service bindings. No application role
+can choose an origin, data store, actor roster or baseline.
+
+## Private configuration
+
+Provision the following bindings outside source control. Use distinct
+environments and credentials for validation and release.
+
+| Binding | Requirement |
+| --- | --- |
+| `PLAN_DB` | Same primary D1 binding as the enrolled reader and both journals, with the original sealed photo registry and current grants |
+| `PLAN_ACCOUNTS` | Dedicated Hyperdrive binding to the primary, caching disabled. The login may read the session and user fields in `plan-d1-accounts-v3.mjs` and assume the authenticated role with RLS. No role bypass, site data write, operator or cutover privileges |
+| `PLAN_AUTH_ISSUER` | Pinned HTTPS project issuer ending in `/auth/v1` |
+| `PLAN_AUTH_PUBLISHABLE_KEY` | Project publishable key. Never a privileged key |
+| `PLAN_OBJECTS` | Private R2 bucket containing originals and any R2 preparation layers |
+| `PLAN_PARTS` | Private KV namespace for KV preparation layers |
+| `PLAN_COMMAND_SECRET` | Independent 32-byte signing secret as lowercase hex, shared only with the authenticated API |
+| `PLAN_READER_FINGERPRINT`, `PLAN_SYNC_FINGERPRINT` | Distinct lowercase SHA-256 digests of the **text** of the reader and sync secrets. Compute privately when rotating the keys. Do not copy their values to this Worker |
+| `PLAN_COMMAND_PILOT` | Private compact JSON with exactly org, site, baseline, issuer and admissions. Each approved admission contains exactly actor, companyId and roleVersion. Bind the issuer independently in PLAN_AUTH_ISSUER |
+| `PLAN_FENCE` | Private service binding to a live interlock for the exact operation, site and baseline |
+| `PLAN_ROSTER` | Private service binding to the in-memory session broker for multi-user publication or scheduled refresh |
+| `PLAN_WRITES_V3_MODE` | Set to `active` only after all imports, checks, old-client fences and rollback controls in `plan-reader-v3.md` are complete |
+| `PLAN_RENEW_MODE` | Optional `active` with a separate minute trigger and roster. Keep the trigger absent while disabled |
+
+The API needs the corresponding command origin and signing secret. Match
+the reader, sync and write organization and site exactly on every client.
+Do not enable the clients until the fresh production baseline, live
+provider checks, traffic limits and failure recovery meet the release criteria.
+
+## Required external interlocks
+
+In the default session mode the following two methods run on private service bindings. They are
+dependencies of this package, never implemented by accepting a switch,
+test proof or data from the request.
+
+- `PLAN_FENCE.verifyFence(claim)` must independently establish the live
+  writer interlock. Echo org, site, baseline, operation and nonce. Return
+  validUntil in epoch milliseconds and all six confirmed conditions,
+  ddlFenced, legacyRoutesFenced, sourceWritesFenced, mediaWritersFenced,
+  membershipsFenced and reviewsFenced. Hold exclusion across publication
+  and active grant life. Loss of exclusion must invalidate the site before
+  another writer can proceed. A SQL control row alone cannot prove exclusion
+  of independent routes, jobs, DDL, R2 or KV writes.
+- `PLAN_ROSTER.listSessions(query)` takes org, site, baseline and nonce.
+  Echo those four fields with expires in epoch milliseconds and sessions,
+  one object containing only token for every pinned account. Supply live
+  sessions in memory. Never log, persist to D1, or manufacture tokens.
+  A multi-user mutation checks the broker before invalidation. The
+  publication independently rechecks sessions and baseline grants.
+  A one-user command can use its own already verified bearer for publication.
+  The signed `read-progress` operation has no publication step and only
+  needs its own live session, even on a multi-user site.
+  Scheduled refresh in session mode always requires the independent broker.
+
+The optional scheduled handler accepts only a fresh minute event for
+`* * * * *`. It refreshes an active generation during its last two minutes.
+Its atomic claim rechecks the exact generation and live roster. It cannot
+extend the original approvals. Arrange independent reapproval before their
+hard expiry. A stopped site or a committed edit with pending publication
+requires operator reconciliation. Never retry a write to repair publication.
+
+## Independent publication approvals
+
+In the default mode every multi-user refresh requires the full live
+session roster above. For users working different shifts, an alternative
+is available only on an isolated database behind the live readers.
+
+1. Install the private directory described in
+   [plan-publication-directory-v3.md](plan-publication-directory-v3.md).
+   Provision a second Hyperdrive binding named `PLAN_PUBLICATION_ACCOUNTS`
+   for the dedicated read-only approval login. Disable query caching.
+   Keep the account session login and this login separate.
+2. Install the live readers and configure all five signed Vercel callers as
+   described under “Live account checks” in [plan-reader-v3.md](plan-reader-v3.md).
+   Remove all previous reader bindings to this database and their routes.
+   Disable alternate consumers. The independent interlock must additionally
+   attest `liveReadersOnly` on every check and prevent any legacy reader
+   from returning during the lifetime of these grants. On loss of any
+   approval it must block the site before a conflicting change.
+3. Set `PLAN_PUBLICATION_MODE` to `directory` only for this environment.
+   Omit `PLAN_ROSTER`. No client can select the publisher. A mix of
+   configurations fails closed. Never reuse these generations or a binding
+   to this database on rollback to an older reader.
+4. Every command still checks its own bearer and primary session. Before
+   a mutation can retire the active generation, the publisher checks the
+   entire approved roster against the original baseline. A fresh snapshot
+   for the publication nonce determines a common upper bound on the new
+   generation. The proof from the private directory lasts at most one
+   minute for committing that publication. All the approvals must still
+   match immediately before the atomic batch and before releasing the
+   claim. No bearer is stored or issued by the publication service.
+   A stale proof, an expired approval or an absent account stops the
+   publication. Reconcile any uncertain claim before resuming.
+5. The minute trigger may also use this mode, subject to the same checks.
+   Each generation expires at the earliest applicable limit including the
+   baseline, individual grants, approvals, writer fence and five-minute
+   projection TTL. Never use renewal to extend any underlying approval.
+
+## Checks
+
+Run `node --test cloudflare/plan-command-worker-v3.node.mjs` with Node 24.
+The suite uses SQLite, generated identities and layers, and simulated
+external adapters. Recheck the real private bindings, session revocation,
+D1 query and storage budgets, response times and end-to-end recovery in an
+isolated deployment before activating live traffic.
+
+## Derived view retention
+
+With the renewal trigger enabled, set `PLAN_PRUNE_MODE` to `active` only
+after confirming storage and retention requirements. On minutes when
+renewal is unnecessary, remove at most two expired blocked projections
+created by a released publication on this baseline. This does not touch
+any primary record, baseline, unresolved attempt, journal or receipt.
+Track D1 storage, growth and write volume independently. A high write rate
+may exceed this small cleanup budget. Never remove the original baseline
+or clear a writer claim as a capacity workaround.

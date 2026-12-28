@@ -39,9 +39,13 @@ export function syncCapacityD1(db,claim,baseline) {
     if(kind==='reserves'&&rows.filter(x=>x.plan_id===row.plan_id&&!x.deleted_at&&!x.archived_at).length>500)
       return false;
     const changed=rows.map(triple);
-    // Only the changed collection needs retesting. Both collections are
-    // independently paged with the same trusted policy and actor.
+    // Same D1 collection, UUID envelope size and server on every account.
+    // Check every account and control, but serialize a given control once.
+    const tested=new Set();
     for(const {actor,control} of r.results) {
+      if(typeof actor!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(actor))
+        throw Error('SYNC_SCOPE');
+      if(tested.has(control))continue;
       const list=k=>{
         const items=k===kind?changed:[];
         return {owner:actor,org,kind:k,items,count:items.length};
@@ -49,6 +53,7 @@ export function syncCapacityD1(db,claim,baseline) {
       try {
         mobilePages({reserves:list('reserves'),site_plans:list('site_plans')},
           {actor,org,site,control:JSON.parse(control)});
+        tested.add(control);
       } catch(error) {
         if(error.message==='SYNC_SIZE') return false;
         throw error;

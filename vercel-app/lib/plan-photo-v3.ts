@@ -1,6 +1,5 @@
-import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { getPinnedR2Photo } from './r2';
-import { planReaderSite, readPlanJson } from './plan-reader-v3';
+import { planReaderSite, readPlanJson, signedReaderHeaders } from './plan-reader-v3';
 import { verifiedBearer } from './server-auth';
 import { checkRateLimit } from './rateLimit';
 
@@ -87,12 +86,11 @@ async function resolvePinnedPhoto(request:Request,report?:{actor:string;generati
     const body=JSON.stringify({actor,org,site,...input,client,protocol:Number(protocol),build:client==='android'?Number(build):null});
     if(Buffer.byteLength(body)>16384)return deny(413);
     const signal=AbortSignal.any([request.signal,AbortSignal.timeout(14000)]);
-    const digest=createHash('sha256').update(body).digest('hex');
     const decision=async()=>{
-      const time=String(Date.now()),nonce=randomBytes(16).toString('hex');
-      const sig=createHmac('sha256',key).update(['POST',path,time,nonce,digest].join('\n')).digest('hex');
+      const signed=signedReaderHeaders(origin,key,path,body,session.token);
+      const nonce=signed['x-bt-nonce'];
       const response=await fetch(origin+path,{method:'POST',body,signal,
-        headers:{'content-type':'application/json','x-bt-time':time,'x-bt-nonce':nonce,'x-bt-sig':sig},
+        headers:signed,
         cache:'no-store',redirect:'error',credentials:'omit'});
       if(response.status===403){await response.body?.cancel();return null;}
       if(response.headers.get('x-bt-photo-nonce')!==nonce){

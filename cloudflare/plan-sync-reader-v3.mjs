@@ -148,7 +148,7 @@ const sql=report=>`SELECT p.page,p.page_count,p.row_count,p.rows_json,g.gen,a.co
       AND NOT EXISTS(SELECT key FROM json_each(a.control) GROUP BY key HAVING count(*)>1)
       AND NOT EXISTS(SELECT key FROM json_each(a.control,'$.details') GROUP BY key HAVING count(*)>1)`:''}
   ORDER BY p.page LIMIT 65`;
-async function read(db,{org,site,actor,kind,known,report}) {
+async function read(db,{org,site,actor,kind,known,report},expires=Infinity) {
   const session=db.withSession('first-primary');
   const {results:pages,success}=await session.prepare(sql(report)).bind(org,site,actor,kind,Date.now()).all();
   if(!success||!Array.isArray(pages)||!pages.length||pages.length>64)return;
@@ -172,24 +172,25 @@ async function read(db,{org,site,actor,kind,known,report}) {
   if(items.length!==count)return;
   const control=JSON.parse(pages[0].control);
   if(!record(control)||typeof control.enabled!=='boolean')return;
-  const data=report?reportData(pages[0],control,items,report):{owner:actor,kind,org,count,items};
+  const data=report?reportData({...pages[0],deadline:Math.min(deadline,expires)},control,items,report):{owner:actor,kind,org,count,items};
   if(!data)return;
   const output=JSON.stringify({control,data});
   if(new TextEncoder().encode(output).byteLength>4194304||deadline<=Date.now())return;
   return output;
 }
-export default {
+export const createReader=verify=>({
   async fetch(request,env) {
     try {
       const report=new URL(request.url).pathname===reportPath;
-      const mac=await signedBytes(request,env.PLAN_SYNC_SECRET,report?reportPath:path,270336);
+      const mac=await verify(request,env.PLAN_SYNC_SECRET,report?reportPath:path,270336);
       if(!mac)return reply(403);
       let fields;
       try{fields=report?reportInput(mac.body):input(mac.body);}catch{return reply(403);}
       if(!fields||Math.abs(Date.now()-Number(mac.time))>20000)return reply(403);
       if(!env.PLAN_DB)return reply(503);
-      const payload=await read(env.PLAN_DB,fields);
+      const payload=await read(env.PLAN_DB,fields,mac.expires);
       return payload?reply(200,payload):reply(403);
     }catch{return reply(503);}
   },
-};
+});
+export default createReader(signedBytes);

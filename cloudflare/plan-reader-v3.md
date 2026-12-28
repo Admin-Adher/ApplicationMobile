@@ -4,6 +4,58 @@ This is an opt-in implementation for prepared first-page opens and comparisons.
 The default reader remains unchanged. Other screens, offline writes and
 unprepared pages still have their original dependencies.
 
+## Live account checks
+
+For account-based D1 publication use the single private entry
+`cloudflare/plan-command-runtime/readers.mjs` for opening a plan, sync,
+reserve reports, photos and media. Install its isolated dependencies and
+bundle with the same Workers settings as in `plan-command-worker-v3.md`.
+The original individual signed-only entry points are for separate preview
+databases. Never bind them to a database with account-based publications.
+
+1. Provide the live reader with the same approved `PLAN_COMMAND_PILOT`,
+   primary `PLAN_DB`, uncached `PLAN_ACCOUNTS`, `PLAN_AUTH_ISSUER`,
+   `PLAN_AUTH_PUBLISHABLE_KEY` and private `PLAN_FENCE` as the command
+   Worker. Use four distinct private 32-byte lowercase hex keys in
+   `PLAN_READER_SECRET`, `PLAN_SYNC_SECRET`, `PLAN_PHOTO_SECRET` and
+   `PLAN_MEDIA_SECRET`. Keep command and operator keys separate. Set
+   `PLAN_LIVE_READS_V3_MODE=active` on this Worker. No other value enables it.
+2. Before serving the pilot, disable all old reader routes and remove
+   their bindings to the pilot database. Require the independent fence to
+   verify this continuously. Every live read sends a fresh `authorize`
+   claim and requires the six writer interlocks plus `liveReadersOnly=true`.
+   An expired proof or a different nonce, baseline, operation, site or
+   organization denies access.
+3. On the authenticated API server, set `PLAN_LIVE_READS_V3_MODE=active`.
+   Pin `BUILDTRACK_PLAN_LIVE_READER_ORIGIN` to the canonical HTTPS origin
+   of this one Worker. Set all four existing reader, sync, photo and
+   media origins to that exact origin with their corresponding private
+   keys. Keep the existing per-feature activation and scope checks. Both
+   new settings must be absent for isolated previews. Partial settings,
+   an invalid mode or a different origin fail before bearer forwarding.
+   Never log request credentials or include them in a body or URL.
+4. Validate the complete pilot in isolation. For each endpoint verify
+   logout, account suspension, role and membership changes, loss of a
+   fence and concurrent grant revocation. Test both report reads and
+   both photo checks. Measure latency and D1 usage before activation.
+   To roll back, first stop account-based publishers and traffic, revoke
+   affected generations and drain outstanding requests and signed URLs.
+   Keep preview bindings detached from this database.
+
+The new wire signature adds two newline-separated fields to the existing
+request signature, `live-v1` and the lowercase SHA-256 digest of the exact
+bearer token. The live Worker accepts only this format. Each request,
+including an in-window replay, checks Auth and the same session on the
+primary under RLS. The live role and permission overrides must match
+both the original and the current grant. The pilot pins the company and
+role version. A report additionally requires effective `canExport`. The
+reader checks the grant again before releasing the response. Photo,
+report and media deadlines cannot exceed the session, grant or fence.
+Already-issued media URLs remain valid until their own short expiry.
+
+Run `node --test cloudflare/plan-live-reader-v3.node.mjs` on Node 24 for
+the API signer and all five paths against a local SQLite fixture.
+
 ## Deployment boundaries
 
 - Bind a private D1 database as `PLAN_DB` and apply `plan-projection-v3.sql` followed by `plan-coordinator-v3.sql`.

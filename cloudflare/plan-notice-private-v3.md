@@ -5,6 +5,11 @@ the trusted adapters below. All examples in the tests use synthetic local
 data. The optional scheduler and queue consumer below have no public
 handler, active bindings, credentials or automatic activation.
 
+For the dedicated D1 entry point with encrypted queue messages and the
+Expo transport, follow [the private provider guide](plan-notice-provider-v3.md).
+The lower-level composition examples below assume trusted internal
+adapters and do not provide the production queue encryption wrapper.
+
 ## Change manifest
 
 | File | Change |
@@ -139,6 +144,8 @@ export default {
   a current, independently verified journal transition at dispatch.
 - Schedule `0 7 * * *` for the UTC overdue scan. Its queue consumer follows
   two-record pages and resumes from the beginning on a new generation.
+  The dedicated provider entry point scans up to 1000 references per page
+  and queues independent checks in encrypted batches of up to 50.
   Delivery claims remain single use across repetitions. Previous-day jobs
   expire. Preview queues are isolated from active queues by their route keys.
 - Set the queue consumer batch size to one. The pilot rejects more than
@@ -270,8 +277,10 @@ export function privateWorker(options, noticeProvider) {
 This server composition returns the two private handlers for active mode.
 Keep preview on its independent read-only verification callback. Never
 expose the relay as a public endpoint. A caller-provided URL, header or
-nonce cannot replace private binding authentication. No real provider
-implementation, queue registration or credentials are included.
+nonce cannot replace private binding authentication. The optional
+`plan-notice-provider-v3.mjs` supplies Expo submission and a private
+delivery binding. Queue registration, the independent lease authority,
+the SMTP and browser vault and credentials remain deployment dependencies.
 
 1. Supply a trusted internal gateway as `noticeProvider`. Its
    `authorize(attempt,claim)` method checks the current account, assignment,

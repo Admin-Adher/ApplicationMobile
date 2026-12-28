@@ -69,10 +69,10 @@ async function authorize(db,{org,site,actor,reserve,ref,protocol,build}){
     !Number.isSafeInteger(row.until_ms)||row.until_ms<=Date.now())return;
   return row;
 }
-export default {
+export const createReader=verify=>({
   async fetch(request,env){
     try{
-      const proof=await signedBytes(request,env.PLAN_PHOTO_SECRET,path,16384);
+      const proof=await verify(request,env.PLAN_PHOTO_SECRET,path,16384);
       if(!proof||request.signal.aborted)return deny();
       let q;
       try{q=parse(proof.body);}catch{return deny();}
@@ -84,8 +84,9 @@ export default {
       // This metadata never reaches a device. Vercel reads R2 using its own
       // account credentials, then checks the primary again before replying.
       return Response.json({...q,gen:row.gen,asset:row.asset,key:row.object_key,etag:row.etag,
-        modified:row.modified,bytes:row.bytes,format:row.format,until:row.until_ms},
+        modified:row.modified,bytes:row.bytes,format:row.format,until:Math.min(row.until_ms,proof.expires??Infinity)},
         {headers:{...headers,'X-BT-Photo-Nonce':request.headers.get('x-bt-nonce')}});
     }catch{return deny(503);}
   },
-};
+});
+export default createReader(signedBytes);

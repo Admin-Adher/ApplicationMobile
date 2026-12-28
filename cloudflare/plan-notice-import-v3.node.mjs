@@ -8,6 +8,8 @@ import {createNoticeImporter} from './plan-notice-import-v3.mjs';
 import {createPlanNotifier,createPrivateNotifier,suppressNoticeDestination} from './plan-reminders-v3.mjs';
 import {createD1NoticeRelay,noticeRelayCounts} from './plan-notice-relay-v3.mjs';
 import {createPrivateNoticeJobs,createPrivateNoticeRevocations} from './plan-notice-jobs-v3.mjs';
+import {createNoticeWorker,noticeProviderCounts} from './plan-notice-provider-v3.mjs';
+import {createPrivateNoticeRuntime,createNoticeCompanyKey,createNoticeQueueCipher} from './plan-notice-runtime-v3.mjs';
 
 const opaque=s=>createHash('sha256').update('synthetic-only:'+s).digest('hex');
 const company='example-company-id',label='Test company';
@@ -515,7 +517,7 @@ test('recent sealed events and the daily scan submit one private lease per chann
   assert.deepEqual(claims.map(x=>x.channel+':'+x.kind).sort(),
     ['email:created','email:overdue','push:created','push:overdue']);
   for(const {body,method,url,redirect,key} of calls){
-    assert.equal(method,'POST');assert.equal(url,'https://notice.internal/v3/submit');assert.equal(redirect,'error');
+    assert.equal(method,'POST');assert.equal(url,'https://notice.internal/v3/submit');assert.equal(redirect,'manual');
     assert.deepEqual(Object.keys(body).sort(),['claim','expires','nonce']);
     assert.equal(key,body.claim);
     assert.ok(claims.some(c=>c.id===key));assert.ok(checks.some(x=>x.nonce===body.nonce));
@@ -1231,4 +1233,443 @@ test('status transitions and seven-day administrator escalations never become su
   assert.equal((await x.cmd.changeReserveStatus(req,{...status,operation})).refresh,'published');
   assert.equal(await run(patch,{channel:'push',operation}),'accepted');
   assert.deepEqual(sent.map(n=>n.kind),['escalation','status']);
+});
+
+// Use the real private jobs, relay and gateway. Only the independent
+// provider lock, destination vault and vendor network are synthetic.
+async function gatewayFixture(t,{mode='active',summary=false,transport='expo',alter,
+    reply,save,deliver,deviceCount=1,preflight}={}){
+  const x=await jobFixture(t,{mode});
+  const {options,sql,opts,jobs,consume}=x;
+  sql.exec(readFileSync(new URL('./plan-notice-relay-v3.sql',import.meta.url),'utf8'));
+  sql.exec(readFileSync(new URL('./plan-notice-provider-v3.sql',import.meta.url),'utf8'));
+  const pilot={...options.pilot,privateNoticeSource:'d1',noticeGateway:'private-v1',noticeExpo:'bearer',
+    ...(summary?{privateOverduePush:'summary'}:{})};
+  const stamps=new Map(),checkout=[],sent=[],saved=[],vault=[];
+  const noticeAuthority={
+    async authorize(attempt,claim,phase){
+      assert.equal(phase,mode);
+      const proof={...await opts.verifyPrivateRecipient(attempt),claim,legacyFenced:true,leaseHeld:!!claim,
+        membershipCurrent:true,policyCutover:true,endpointSet:opaque('route'),
+        transport:attempt.channel==='email'?'vault':transport,destinations:attempt.channel==='email'?1:deviceCount};
+      if(claim)stamps.set(claim,proof);
+      return preflight?preflight(proof):proof;
+    },
+    async checkout(lease){
+      checkout.push(lease);
+      const proof=stamps.get(lease.claim);
+      const result={...proof,historyClear:true,sameEndpoints:true,leaseCurrent:true,
+        ...(proof.transport==='expo'?{tokens:Array.from({length:deviceCount},(_,i)=>'ExpoPushToken[fixture_'+i+']')}:{})};
+      return alter?alter(result,x):result;
+    },
+    async storeExpoTickets(lease,tickets){
+      saved.push({lease,tickets});
+      return save?save(lease,tickets):{claim:lease.claim,stored:tickets.length};
+    },
+    async deliverPrivate(lease,template){
+      vault.push({lease,template});
+      return deliver?deliver(lease,template):{claim:lease.claim,accepted:1,declined:0};
+    },
+  };
+  const config={...options,pilot,noticeAuthority,expoAccessToken:'synthetic'};
+  const worker=createNoticeWorker(config);
+  await worker.scheduled({cron:dailyCron,scheduledTime:Date.now()});
+  return {...x,config,worker,pilot,stamps,checkout,sent,saved,vault,run:(index=1)=>consume(jobs[index],worker),
+    async network(url,init){
+      sent.push({url,init});
+      if(reply)return reply(init);
+      return Response.json({data:Array.from({length:deviceCount},(_,i)=>({status:'ok',id:'ticket-'+i}))});
+    }};
+}
+function offline(t){
+  let x;
+  t.mock.method(globalThis,'fetch',(...args)=>x.network(...args));
+  return async options=>(x=await gatewayFixture(t,options));
+}
+
+test('gateway sends only minimal Expo data and binds all device tickets to a single immutable call',async t=>{
+  const x=await offline(t)({summary:true,deviceCount:2});
+  assert.deepEqual(Object.keys(x.worker),['scheduled','queue']);
+  assert.deepEqual(await x.run(),{summarized:1});
+  assert.deepEqual(await x.run(),{duplicate:1});
+  assert.equal(x.sent.length,1);
+  const [{url,init}]=x.sent;
+  assert.equal(url,'https://exp.host/--/api/v2/push/send');
+  assert.equal(init.redirect,'manual');
+  assert.equal(init.headers.authorization,'Bearer synthetic');
+  assert.deepEqual(JSON.parse(init.body),[0,1].map(i=>({to:'ExpoPushToken[fixture_'+i+']',title:'BuildTrack',
+    body:'Consultez les réserves en retard dans BuildTrack.',sound:'default',channelId:'buildtrack'})));
+  assert.equal(x.saved.length,1);
+  assert.deepEqual(x.saved[0].tickets,[0,1].map(i=>({outcome:'accepted',ticket:'ticket-'+i})));
+  assert.equal(x.saved[0].lease.summary,true);
+  assert.equal(x.vault.length,0);
+  for(const name of ['approvals','calls','reports']){
+    const table='bt_notice_provider_'+name;
+    const rows=x.sql.prepare('SELECT * FROM '+table).all();
+    assert.equal(rows.length,1);
+    assert.doesNotMatch(JSON.stringify(rows),/ticket-|fixture_|synthetic|Token|Bearer/);
+    assert.throws(()=>x.sql.exec('DELETE FROM '+table),/permanent/);
+    assert.throws(()=>x.sql.exec('UPDATE '+table+' SET id=id'),/immutable/);
+    assert.throws(()=>x.sql.exec('INSERT OR REPLACE INTO '+table+' SELECT * FROM '+table),/unavailable/);
+  }
+  assert.equal(x.sql.prepare("SELECT accepted FROM bt_notice_provider_reports").get().accepted,2);
+});
+
+test('gateway preview never checks out a destination or authorizes a submission',async t=>{
+  const x=await offline(t)({mode:'preview'});
+  assert.deepEqual(await x.run(),{eligible:1});
+  assert.deepEqual(await x.run(0),{eligible:1});
+  assert.equal(x.checkout.length+x.saved.length+x.sent.length+x.vault.length,0);
+  assert.equal(x.sql.prepare('SELECT count(*) n FROM bt_notice_provider_approvals').get().n,0);
+  for(const patch of [{noticeGateway:'unknown'},{privateNoticeSource:undefined},{privateNotices:'active'}])
+    assert.throws(()=>createNoticeWorker({...x.config,pilot:{...x.pilot,...patch}}));
+  await x.schedule(dailyCron);
+  await assert.rejects(x.run(3),/NOTICE_JOB/);
+});
+
+test('gateway requires live cutover, a private vault and explicit endpoint ownership before dispatch',async t=>{
+  const setup=offline(t);
+  const x=await setup();
+  for(const patch of [{expoAccessToken:undefined},{noticeAuthority:{}},
+    {noticeAuthority:{...x.config.noticeAuthority,storeExpoTickets:undefined}},
+    {pilot:{...x.pilot,noticeExpo:'invalid'}}]) assert.throws(()=>createNoticeWorker({...x.config,...patch}));
+  for(const patch of [{historyClear:false},{sameEndpoints:false},{leaseCurrent:false},{legacyFenced:false},
+    {consentCurrent:false},{accountCurrent:false},{membershipCurrent:false},{leaseHeld:false},{policyCutover:false},
+    {expires:Date.now()-1},{claim:randomUUID()},{endpointSet:opaque('other')},{tokens:['not-a-token']},
+    {transport:'vault',tokens:undefined}]){
+    const y=await setup({alter:proof=>({...proof,...patch})});
+    assert.deepEqual(await y.run(),{uncertain:1});
+    assert.equal(y.sent.length+y.vault.length,0);
+    assert.deepEqual(await y.run(),{duplicate:1});
+  }
+});
+
+test('gateway rechecks the primary after checkout and refuses a late withdrawal or generation change',async t=>{
+  const setup=offline(t);
+  for(const change of ['withdraw','generation','duplicate']){
+    const x=await setup({deviceCount:2,async alter(proof,y){
+      if(change==='withdraw')await suppressNoticeDestination(y.options.db,'push',proof.attempt.target);
+      if(change==='generation')await y.x.service.rebuild();
+      if(change==='duplicate')proof.tokens[1]=proof.tokens[0];
+      return proof;
+    }});
+    if(change==='generation')await assert.rejects(x.run(),/NOTICE_JOB/);
+    else assert.deepEqual(await x.run(),{uncertain:1});
+    assert.equal(x.sql.prepare("SELECT count(*) n FROM bt_notice_results WHERE outcome='uncertain'").get().n,1);
+    assert.equal(x.sent.length+x.saved.length,0);
+    assert.equal(x.sql.prepare('SELECT count(*) n FROM bt_notice_provider_calls').get().n,0);
+  }
+});
+
+test('gateway keeps partial, malformed and unconfirmed submissions uncertain without retry',async t=>{
+  const setup=offline(t);
+  const ok={status:'ok',id:'one'},invalid={status:'error',details:{error:'DeviceNotRegistered'}};
+  for(const response of [[ok,invalid],[ok],[ok,ok],[invalid,{}],undefined,'lost']){
+    const x=await setup({deviceCount:2,reply:()=>response==='lost'?Promise.reject(Error('endpoint secret')):
+      Response.json({data:response})});
+    assert.deepEqual(await x.run(),{uncertain:1});
+    assert.deepEqual(await x.run(),{duplicate:1});
+    assert.equal(x.sent.length,1);
+    assert.equal(x.sql.prepare('SELECT count(*) n FROM bt_notice_relay_receipts').get().n,0);
+    if(response?.[1]===invalid){
+      assert.deepEqual(x.saved[0].tickets[1],{outcome:'declined',invalid:true});
+      const {accepted,declined}=x.sql.prepare("SELECT * FROM bt_notice_provider_reports").get();
+      assert.deepEqual([accepted,declined],[1,1]);
+      assert.throws(()=>x.sql.exec("INSERT INTO bt_notice_relay_receipts SELECT id,'accepted',0 FROM bt_notice_provider_calls"),/uncertain/);
+    }
+  }
+  const x=await setup({save:()=>({claim:randomUUID(),stored:1})});
+  assert.deepEqual(await x.run(),{uncertain:1});
+  assert.equal(x.sent.length,1);
+  const y=await setup({reply:()=>Response.json({data:[invalid]})});
+  assert.deepEqual(await y.run(),{declined:1});
+});
+
+test('private SMTP and browser provider receive a scoped lease and fixed template only',async t=>{
+  const setup=offline(t);
+  const x=await setup({transport:'vault'});
+  for(const index of [0,1])assert.deepEqual(await x.run(index),{accepted:1});
+  assert.equal(x.sent.length,0);
+  assert.equal(x.vault.length,2);
+  for(const {lease,template} of x.vault){
+    assert.deepEqual(Object.keys(lease).sort(),['claim','expires','nonce','summary']);
+    assert.equal(template,'overdue');
+  }
+  const y=await setup({transport:'vault',deliver:lease=>({claim:lease.claim,accepted:1,declined:0,private:'forbidden'})});
+  assert.deepEqual(await y.run(),{uncertain:1});
+  assert.equal(y.sent.length,0);
+});
+
+test('gateway rejects equivalent Expo aliases, ambiguous ticket keys and lost report confirmations',async t=>{
+  const setup=offline(t);
+  const x=await setup({deviceCount:2,alter:p=>({...p,tokens:[p.tokens[0],p.tokens[0].replace('Expo','Exponent')]})});
+  assert.deepEqual(await x.run(),{uncertain:1});
+  assert.equal(x.sent.length,0);
+  const z=await setup({reply:()=>new Response('{"data":[{"status":"error","status":"ok","id":"one"}]}',
+    {headers:{'content-type':'application/json'}})});
+  assert.deepEqual(await z.run(),{uncertain:1});
+  assert.equal(z.sent.length,1);
+  assert.deepEqual(await noticeProviderCounts(z.config.db,z.pilot),
+    {approvals:1,calls:1,reports:0,destinations:1,accepted:0,declined:0,partial:0,unconfirmed:1});
+  assert.deepEqual(await z.run(),{duplicate:1});
+});
+
+async function runtimeFixture(t,mode='active'){
+  const x=await offline(t)({mode});
+  const {pilot,config}=x;
+  const {org,site,baseline,noticeRecipients,noticeQueueName}=pilot;
+  const raw={org,site,baseline,noticeRecipients,noticeQueueName,mode,expo:'bearer',overdue:'individual'};
+  const key=opaque('company-mapping-key');
+  const companyKey=createNoticeCompanyKey(key,pilot);
+  await x.refresh(2,{companyKey});
+  const lifecycle={opened:0,closed:0,accounts:0,statements:0};
+  class Pool {
+    constructor(opts){
+      assert.equal(opts.max,1);
+      lifecycle.opened++;
+    }
+    async connect(){
+      const conn=await x.src.pool.connect();
+      return {...conn,async query(q,params){
+        lifecycle.statements++;
+        if(q.includes('auth.users')){
+          lifecycle.accounts++;
+          assert.doesNotMatch(q,/public\.|auth\.sessions/);
+          assert.deepEqual(params,[x.recipient]);
+        } else assert.ok(['COMMIT','ROLLBACK','BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'].includes(q));
+        return conn.query(q,params);
+      }};
+    }
+    async end(){lifecycle.closed++;}
+  }
+  const history=async request=>{
+    const {nonce,...scope}=request;
+    assert.match(nonce,/^[a-f0-9]{32}$/);
+    return {request,expires:Date.now()+45000,history:{...scope,complete:true,drained:true,expected:0,slots:[]}};
+  };
+  const env={PLAN_NOTICE_PILOT:JSON.stringify(raw),PLAN_NOTICES_V3_MODE:mode,
+    PLAN_NOTICE_COMPANY_KEY:key,PLAN_NOTICE_QUEUE_KEY:opaque('private-queue'),PLAN_DB:config.db,PLAN_NOTICE_QUEUE:config.noticeQueue,
+    PLAN_NOTICE_AUTHORITY:{...config.noticeAuthority,history,verifyNoticeFence:config.verifyNoticeFence},
+    PLAN_NOTICE_ACCOUNTS:{connectionString:'postgres://local.invalid/account-only'},
+    ...(mode==='active'?{PLAN_NOTICE_EXPO_TOKEN:'synthetic'}:{})};
+  const worker=createPrivateNoticeRuntime({Pool});
+  const schedule=(patch={})=>worker.scheduled({cron:dailyCron,scheduledTime:Date.now()},{...env,...patch});
+  const dispatch=(patch={})=>worker.queue({queue:noticeQueueName,messages:[{body:x.jobs[1]}]},{...env,...patch});
+  x.jobs.length=0;
+  const cipher=await createNoticeQueueCipher(env.PLAN_NOTICE_QUEUE_KEY,pilot);
+  return {...x,env,worker,lifecycle,schedule,dispatch,history,key,companyKey,cipher};
+}
+
+test('private runtime opens only the account projection and closes the pool once per invocation',async t=>{
+  const x=await runtimeFixture(t);
+  assert.deepEqual(Object.keys(x.worker),['scheduled','queue']);
+  assert.deepEqual(await x.schedule(),{enqueued:2});
+  assert.deepEqual(await x.dispatch(),{accepted:1});
+  assert.deepEqual(x.lifecycle,{opened:2,closed:2,accounts:2,statements:6});
+  assert.deepEqual(await x.dispatch(),{duplicate:1});
+  assert.equal(x.sent.length,1);
+  assert.deepEqual(await noticeProviderCounts(x.config.db,x.pilot),
+    {approvals:1,calls:1,reports:1,destinations:1,accepted:1,declined:0,partial:0,unconfirmed:0});
+  assert.deepEqual(await noticeProviderCounts(x.config.db,{...x.pilot,site:'another'}),
+    {approvals:0,calls:0,reports:0,destinations:0,accepted:0,declined:0,partial:0,unconfirmed:0});
+  assert.equal(x.lifecycle.opened,x.lifecycle.closed);
+});
+
+test('runtime requires canonical pins, current reconciled history, scoped company keys and a distinct active credential',async t=>{
+  const x=await runtimeFixture(t);
+  const {env,companyKey,pilot,schedule}=x;
+  assert.notEqual(companyKey({...pilot,kind:'company',value:'same'}),companyKey({...pilot,kind:'alias',value:'same'}));
+  assert.throws(()=>companyKey({...pilot,org:randomUUID(),kind:'alias',value:'same'}));
+  for(const patch of [{PLAN_NOTICE_PILOT:env.PLAN_NOTICE_PILOT+' '},{PLAN_NOTICE_PILOT:'secret'},
+    {PLAN_NOTICES_V3_MODE:'preview'},{PLAN_NOTICE_EXPO_TOKEN:x.key},{PLAN_NOTICE_ACCOUNTS:undefined},
+    {PLAN_NOTICE_AUTHORITY:undefined},{PLAN_NOTICE_COMPANY_KEY:'other'},
+    {PLAN_NOTICE_QUEUE_KEY:x.key},{PLAN_NOTICE_QUEUE_KEY:undefined},{PLAN_NOTICE_QUEUE_KEY:'invalid'}])
+    await assert.rejects(schedule(patch),/^Error: NOTICE_RUNTIME$/);
+  for(const alter of [r=>r.request.nonce='unknown',r=>r.history.expected++,r=>r.history.drained=false,
+    r=>r.expires=Date.now()-1,r=>r.history.day='2020-06-01',()=>{throw Error('sensitive endpoints');}]){
+    const authority={...env.PLAN_NOTICE_AUTHORITY,async history(request){
+      const proof=await x.history(request);alter(proof);return proof;
+    }};
+    await assert.rejects(schedule({PLAN_NOTICE_AUTHORITY:authority}),/^Error: NOTICE_RUNTIME$/);
+  }
+  assert.equal(x.sent.length+x.vault.length+x.jobs.length,0);
+  assert.equal(x.lifecycle.closed,x.lifecycle.opened);
+});
+
+test('preview runtime requires no Expo credentials and refuses a live delivery secret',async t=>{
+  const x=await runtimeFixture(t,'preview');
+  await assert.rejects(x.schedule({PLAN_NOTICE_EXPO_TOKEN:'synthetic'}),/NOTICE_RUNTIME/);
+  assert.deepEqual(await x.schedule(),{enqueued:2});
+  assert.deepEqual(await x.dispatch(),{eligible:1});
+  assert.equal(x.sent.length+x.vault.length+x.checkout.length,0);
+});
+
+// Expand just the final projection for queue volume. The main generation,
+// account, membership, claim, preference and relay checks stay in place.
+function projectedQueue(x,count,due){
+  x.sql.exec(`CREATE TEMP TABLE candidates(ref TEXT PRIMARY KEY, due TEXT);
+    CREATE TEMP VIEW bt_notice_private AS SELECT
+      n.org,n.site,n.gen,n.baseline,n.actor,n.channel,n.target,n.role_version,
+      n.policyRevision,n.directoryRevision,n.role,n.expires,c.ref AS reserve,n.revision,
+      json_set(n.body,'$.id',c.ref,'$.deadline',c.due) AS body
+      FROM main.bt_notice_private n CROSS JOIN candidates c;`);
+  const insert=x.sql.prepare('INSERT INTO candidates VALUES(?,?)'),eligible=[];
+  for(let i=0;i<count;i++){
+    const ref='item '+String(i).padStart(4,'0');
+    if(due(i))eligible.push(ref);
+    insert.run(ref,due(i)?'01/01/2000':i%2?'—':'2099-12-01');
+  }
+  const consume=body=>x.worker.queue({queue:x.pilot.noticeQueueName,messages:[{body}]},x.env);
+  return {consume,eligible};
+}
+
+test('private daily fanout covers 942 rows in one scan, including empty ranges and both sides of each batch',async t=>{
+  const x=await runtimeFixture(t,'preview');
+  const {consume,eligible}=projectedQueue(x,942,i=>i<200||i===900||i===941);
+  await x.schedule();
+  const {route}=await x.cipher.open(x.jobs[1]);
+  let considered=0;
+  for(let i=1;i<x.jobs.length;i++){
+    assert.ok(i<250);
+    const job=await x.cipher.open(x.jobs[i]),before=x.jobs.length;
+    assert.equal(job.route,route);
+    if(job.kind==='reminder')assert.deepEqual(Object.keys(job).sort(),['date','kind','reserve','route']);
+    const result=await consume(x.jobs[i]);
+    assert.ok(x.jobs.length-before<=(i===1?eligible.length:0));
+    considered+=result.eligible??0;
+  }
+  const scans=(await Promise.all(x.jobs.map(x.cipher.open))).filter(j=>j.route===route&&j.kind==='daily');
+  assert.equal(scans.length,1);
+  assert.equal(considered,eligible.length);
+  assert.deepEqual(x.checks.map(c=>c.reserve).sort(),eligible);
+  assert.equal(x.lifecycle.accounts,eligible.length);
+  assert.equal(x.lifecycle.opened,x.lifecycle.closed);
+  assert.equal(x.sent.length+x.vault.length+x.checkout.length,0);
+});
+
+test('private queue renewal restarts the scan and re-authorizes old candidates without stale grants',async t=>{
+  const x=await runtimeFixture(t,'preview');
+  const {consume}=projectedQueue(x,1001,i=>i===0||i===1||i===1000);
+  await x.schedule();
+  assert.deepEqual(await consume(x.jobs[1]),{eligible:1});
+  const cursor=await x.cipher.open(x.jobs[2]),child=await x.cipher.open(x.jobs[3]);
+  assert.equal(cursor.kind,'daily');
+  assert.equal(child.kind,'reminder');
+  const boundary=x.jobs.length;
+  await x.x.service.rebuild();
+  assert.deepEqual(await consume(x.jobs[2]),{eligible:1});
+  assert.equal(x.checks[1].reserve,x.checks[0].reserve);
+  assert.notEqual(x.checks[1].gen,cursor.cursor.gen);
+  assert.equal((await x.cipher.open(x.jobs[boundary])).cursor.gen,x.checks[1].gen);
+  assert.deepEqual(await consume(x.jobs[boundary]),{eligible:1});
+  assert.equal(x.checks[2].reserve,'item 1000');
+  assert.deepEqual(await consume(x.jobs[3]),{eligible:1});
+  assert.equal(x.checks[3].gen,x.checks[1].gen);
+  assert.deepEqual(await consume(await x.cipher.seal({...child,date:'2000-01-01'})),{expired:1});
+  x.sql.prepare('UPDATE candidates SET due=? WHERE ref=?').run('2099-12-01',child.reserve);
+  assert.deepEqual(await consume(x.jobs[3]),{skipped:1});
+  x.sql.prepare('UPDATE candidates SET due=? WHERE ref=?').run('2000-01-01',child.reserve);
+  x.src.live.enabled=false;
+  await assert.rejects(consume(x.jobs[3]),/NOTICE_RUNTIME/);
+  x.src.live.enabled=true;
+  const late=Date.now()+301000;
+  t.mock.method(Date,'now',()=>late);
+  if(new Date(late).toISOString().slice(0,10)===child.date)await assert.rejects(consume(x.jobs[3]),/NOTICE_RUNTIME/);
+  else assert.deepEqual(await consume(x.jobs[3]),{expired:1});
+  assert.equal(x.sent.length+x.vault.length+x.checkout.length,0);
+  assert.equal(x.lifecycle.opened,x.lifecycle.closed);
+});
+
+test('private active fanout deduplicates all child deliveries across repeated scans and rebuilds',async t=>{
+  const x=await offline(t)({summary:true});
+  await moreDue(x.x,3);
+  assert.deepEqual(await x.run(),{summarized:1});
+  assert.equal(x.jobs.length,4);
+  await x.x.service.rebuild();
+  assert.deepEqual(await x.run(),{duplicate:1});
+  assert.equal(x.jobs.length,6);
+  for(let i=2;i<x.jobs.length;i++){
+    assert.equal(x.jobs[i].kind,'reminder');
+    assert.deepEqual(await x.run(i),{deferred:1});
+  }
+  assert.equal(x.sent.length,1);
+  assert.equal(x.checkout.length,1);
+  assert.equal(x.checkout[0].summary,true);
+});
+
+test('private queue covers 942 overdue reminders in 19 encrypted batches with no clear references',async t=>{
+  const x=await runtimeFixture(t,'preview');
+  const {consume,eligible}=projectedQueue(x,942,()=>true);
+  const sizes=[];
+  const original=x.env.PLAN_NOTICE_QUEUE.sendBatch;
+  x.env.PLAN_NOTICE_QUEUE.sendBatch=async messages=>{sizes.push(messages.length);return original(messages);};
+  await x.schedule();
+  assert.deepEqual(await consume(x.jobs[1]),{});
+  assert.deepEqual(sizes,[2,...Array(18).fill(50),42]);
+  const tasks=x.jobs.slice(2);
+  assert.equal(new Set(tasks.map(job=>job.payload)).size,942);
+  const ids=[];
+  for(const task of tasks){
+    assert.deepEqual(Object.keys(task).sort(),['payload','v']);
+    assert.equal(task.v,1);
+    assert.equal(task.payload.length,1574);
+    ids.push((await x.cipher.open(task)).reserve);
+  }
+  assert.deepEqual(ids,eligible);
+  for(const index of [0,49,50,899,900,941])assert.deepEqual(await consume(tasks[index]),{eligible:1});
+  assert.equal(x.lifecycle.accounts,6);
+  assert.equal(x.sent.length+x.vault.length+x.checkout.length,0);
+});
+
+test('queue rejects plaintext, altered envelopes and cross-scope reuse before any account or provider call',async t=>{
+  const x=await runtimeFixture(t,'preview');
+  const {consume}=projectedQueue(x,1001,i=>i===0||i===1);
+  await x.schedule();
+  await consume(x.jobs[1]);
+  const cursor=x.jobs[2],job=x.jobs[3],clear=await x.cipher.open(job);
+  assert.equal((await x.cipher.open(cursor)).cursor.after,'item 0999');
+  assert.equal(clear.reserve,'item 0001');
+  assert.notDeepEqual(await x.cipher.seal(clear),job);
+  const before=structuredClone(x.lifecycle);
+  for(const invalid of [clear,{...job,v:0},{...job,extra:true},
+    {...job,payload:job.payload+'='},{...job,payload:job.payload.slice(0,-2)},
+    {...job,payload:(job.payload[0]==='A'?'B':'A')+job.payload.slice(1)}]){
+    await assert.rejects(consume(invalid),/^Error: NOTICE_RUNTIME$/);
+  }
+  for(const patch of [{site:'different'},{baseline:randomUUID()},{noticeQueueName:'other'},
+    {noticeJobs:'active'},{privateOverduePush:'summary'},{noticeExpo:'standard'}]){
+    const cipher=await createNoticeQueueCipher(x.env.PLAN_NOTICE_QUEUE_KEY,{...x.pilot,...patch});
+    await assert.rejects(consume(await cipher.seal(clear)),/^Error: NOTICE_RUNTIME$/);
+  }
+  await assert.rejects(x.dispatch({PLAN_NOTICE_QUEUE_KEY:opaque('second')}),/^Error: NOTICE_RUNTIME$/);
+  assert.deepEqual(x.lifecycle,before);
+  assert.equal(x.sent.length+x.vault.length+x.checkout.length,0);
+});
+
+test('provider refuses redirection without forwarding any bearer credential or repeating the request',async t=>{
+  const x=await offline(t)({reply:()=>Response.redirect('https://different.invalid/',307)});
+  assert.deepEqual(await x.run(),{uncertain:1});
+  assert.deepEqual(await x.run(),{duplicate:1});
+  assert.equal(x.sent.length,1);
+  assert.equal(x.sent[0].init.redirect,'manual');
+  assert.equal(x.saved.length,0);
+});
+
+test('private runtime redacts account and authority exceptions and never logs credentials',async t=>{
+  const x=await runtimeFixture(t);
+  const logs=[];
+  for(const name of ['debug','error','info','log','warn'])t.mock.method(console,name,(...args)=>logs.push(args));
+  const sensitive='fixture_credential_never_log';
+  const env={...x.env,PLAN_NOTICE_EXPO_TOKEN:sensitive};
+  const failing={...env.PLAN_NOTICE_AUTHORITY,async authorize(){throw Error(sensitive);}};
+  await x.schedule();
+  await assert.rejects(x.dispatch({...env,PLAN_NOTICE_AUTHORITY:failing}),/^Error: NOTICE_RUNTIME$/);
+  class BrokenPool {
+    constructor(){throw Error(sensitive);}
+  }
+  const worker=createPrivateNoticeRuntime({Pool:BrokenPool});
+  await assert.rejects(worker.queue({queue:x.pilot.noticeQueueName,messages:[{body:x.jobs[1]}]},env),/^Error: NOTICE_RUNTIME$/);
+  assert.equal(logs.length,0);
+  assert.equal(x.sent.length+x.vault.length+x.checkout.length,0);
+  assert.equal(x.sql.prepare("SELECT count(*) n FROM bt_notice_claims").get().n,0);
 });

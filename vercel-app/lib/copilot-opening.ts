@@ -84,7 +84,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   let visibilityMs=0, resolverMs=0;
   if (delegated) {
     check(transportV2 && !recovering && org,'UNAVAILABLE');
-    const projection=await readPlanProjection(owner,projectId,planId,comparison,request.signal).catch(()=>null);
+    const projection=await readPlanProjection(owner,projectId,planId,comparison,request.signal,token).catch(()=>null);
     check(!request.signal.aborted,'NETWORK');
     check(projection,'UNAVAILABLE');
     v=projection.visible; s=projection.service;
@@ -93,7 +93,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     const caller = createUserScopedClient(token);
     check(caller,'UNAVAILABLE');
     const shadow=mode==='shadow' && projectId===site && transportV2
-      ? readPlanProjection(owner,projectId,planId,comparison,request.signal).catch(()=>null) : undefined;
+      ? readPlanProjection(owner,projectId,planId,comparison,request.signal,token).catch(()=>null) : undefined;
     check(!request.signal.aborted,'NETWORK');
     const resolveName=comparison ? 'server_compare_prepared_plan' :
       preparedRequested ? 'server_open_prepared_plan' : 'server_plan_open';

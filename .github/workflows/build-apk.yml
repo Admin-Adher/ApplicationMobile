@@ -45,10 +45,10 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL || 'https://jzeojdpgglbxjdasjgta.supabase.co' }}
-  EXPO_PUBLIC_SUPABASE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY || 'sb_publishable_82T9HBSLycSJ2T6OBaDNLA_01V1mXda' }}
-  EXPO_PUBLIC_APP_URL: ${{ secrets.EXPO_PUBLIC_APP_URL || 'https://buildtrack-mobile.vercel.app' }}
-  EXPO_PUBLIC_API_URL: ${{ secrets.BUILDTRACK_API_URL || secrets.EXPO_PUBLIC_APP_URL || 'https://buildtrack-mobile.vercel.app' }}
+  EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
+  EXPO_PUBLIC_SUPABASE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_KEY }}
+  EXPO_PUBLIC_APP_URL: ${{ secrets.EXPO_PUBLIC_APP_URL }}
+  EXPO_PUBLIC_API_URL: ${{ secrets.BUILDTRACK_API_URL || secrets.EXPO_PUBLIC_APP_URL }}
 
 # Moindre privilege : seul le job qui publie une GitHub Release a besoin
 # d'ecrire. Les tests et l'OTA n'en ont aucun usage.
@@ -248,6 +248,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Configure mobile plan scope for both OTA platforms
+        env:
+          BUILDTRACK_PLAN_V3_RELEASE_ORG: ${{ secrets.BUILDTRACK_PLAN_V3_RELEASE_ORG }}
+          BUILDTRACK_PLAN_V3_RELEASE_SITE: ${{ secrets.BUILDTRACK_PLAN_V3_RELEASE_SITE }}
+        run: node scripts/plan-v3-release/mobile.mjs ota
+
       - name: Publish OTA update
         if: env.EXPO_TOKEN != ''
         run: npx eas-cli@22.2.0 update --channel production --message "OTA auto — build ${{ github.run_number }} (${{ github.sha }})" --non-interactive
@@ -336,6 +342,12 @@ jobs:
           JSON.parse(content);
           fs.writeFileSync('google-services.json', `${content}\n`);
           NODE
+
+      - name: Configure mobile plan scope for Android
+        env:
+          BUILDTRACK_PLAN_V3_RELEASE_ORG: ${{ secrets.BUILDTRACK_PLAN_V3_RELEASE_ORG }}
+          BUILDTRACK_PLAN_V3_RELEASE_SITE: ${{ secrets.BUILDTRACK_PLAN_V3_RELEASE_SITE }}
+        run: node scripts/plan-v3-release/mobile.mjs apk
 
       - name: Generate native Android project
         run: npx expo prebuild --platform android --clean
@@ -584,6 +596,11 @@ jobs:
             credentialsSource:'remote', android:{buildType:'apk'}};
           for (const [file, value] of [['app.json',app],['eas.json',eas]]) fs.writeFileSync(file, JSON.stringify(value,null,2)+'\n');
           NODE
+      - name: Configure mobile plan scope for the local EAS profile
+        env:
+          BUILDTRACK_PLAN_V3_RELEASE_ORG: ${{ secrets.BUILDTRACK_PLAN_V3_RELEASE_ORG }}
+          BUILDTRACK_PLAN_V3_RELEASE_SITE: ${{ secrets.BUILDTRACK_PLAN_V3_RELEASE_SITE }}
+        run: node scripts/plan-v3-release/mobile.mjs fresh
       - name: Reuse BuildTrack credentials or initialize the first Expo keystore
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}

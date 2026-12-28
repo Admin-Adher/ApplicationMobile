@@ -85,15 +85,24 @@ function checkReview(review, plan, assets) {
 // Reproduce exactly what readProjection can return, including the smaller
 // comparison menu and the actor's current reviews. Ignore only V2 authority
 // fields which are deliberately not replicated.
-async function exportActor(loader, lease, scope, actor, catalog, index, put) {
+async function exportActor(loader, lease, scope, actor, catalog, index, put, putPage) {
   const reader = await loader.authenticate(lease, actor);
   const deadline = reader?.validUntil;
   requireValue(reader?.actor === actor && live(deadline) && typeof reader.readV2 === 'function', 'SESSION');
   let policy;
+  const immutableMenus=new Map();
+  const reviews=[];
+  const d1=uuid(loader.d1Baseline);
   for (const {meta:{id:plan},selection,candidate,prepared,pins} of catalog) {
     let review;
     for (const compare of [false,true]) {
-      const {visible, service} = snapshot(await reader.readV2(plan,compare));
+      const input=await reader.readV2(plan,compare);
+      const menu=input?.visible?.plans;
+      const repeated=d1&&menu&&immutableMenus.get(compare)===menu;
+      // Only a D1 menu containing frozen, flat records is reusable. Copy
+      // and compare each independently returned SQL menu in full.
+      const {visible, service}=snapshot(repeated?
+        {...input,visible:{...input.visible,plans:[]}}:input);
       const {user_id,organization_id,membership_status,role,permissions_override} = service.authority;
       const authority = {user_id,organization_id,membership_status,role,permissions_override};
       const {org, site, siteName, ai} = scope;
@@ -113,27 +122,55 @@ async function exportActor(loader, lease, scope, actor, catalog, index, put) {
       }
       requireValue(equal(visible,{
         actor,org,site:compare ? {id:site} : {id:site,name:siteName},
-        plan:selection,plans:compare ? index.compact : index.menu,pins:compare ? [] : pins,
+        plan:selection,plans:repeated?[]:compare ? index.compact : index.menu,pins:compare ? [] : pins,
       }), 'VISIBILITY');
+      if(d1&&!repeated&&Object.isFrozen(menu)&&Array.isArray(menu)&&menu.every(item=>
+        record(item)&&Object.isFrozen(item)&&Object.values(Object.getOwnPropertyDescriptors(item))
+          .every(d=>Object.hasOwn(d,'value')&&(d.value===null||['number','string','boolean'].includes(typeof d.value)))))
+        immutableMenus.set(compare,menu);
       requireValue(equal({...service,authority},{
         ...policy,project:site,plan,uri:selection.uri,uploaded_at:selection.uploaded_at,
         revision_number:selection.revision_number,candidates:[candidate],enabled:ai,prepared,
         review:compare ? {...review,examples:[]} : review,
       }), 'SERVICE');
     }
-    put('INSERT INTO bt_review(gen,actor,plan,review) VALUES(?,?,?,?)',actor,plan,json(review));
+    reviews.push([plan,json(review)]);
+  }
+  // Keep the staging transaction atomic. Bound the number of statements
+  // and result objects per publication without using a giant SQL literal.
+  for(let i=0;i<reviews.length;i+=24) {
+    const part=reviews.slice(i,i+24);
+    if(part.length===1)put('INSERT INTO bt_review(gen,actor,plan,review) VALUES(?,?,?,?)',actor,...part[0]);
+    else put(`INSERT INTO bt_review(gen,actor,plan,review)
+      WITH owner(gen,actor) AS (VALUES (?,?)),
+        data(plan,review) AS (VALUES ${part.map(()=>'(?,?)').join(',')})
+      SELECT gen,actor,plan,review FROM owner CROSS JOIN data`,
+      actor,...part.flat());
   }
   if(!scope.syncLists) return 0;
   // Super admins request an unscoped mobile list. A single-tenant snapshot
   // must never stand in for that broader request.
   requireValue(policy.authority.role!=='super_admin' && live(deadline) &&
     typeof reader.readSyncLists==='function','SYNC_DISABLED');
-  const pages=mobilePages(snapshot(await reader.readSyncLists()),{actor,org:scope.org,site:scope.site,control:policy.control});
-  requireValue(live(deadline),'SESSION');
-  for(const {kind,page,rows,pageCount,rowCount} of pages) {
-    put('INSERT INTO bt_sync_pages(gen,actor,kind,page,rows_json,page_count,row_count) VALUES(?,?,?,?,?,?,?)',
-      actor,kind,page,rows,pageCount,rowCount);
+  const lists=await reader.readSyncLists();
+  const {control}=policy;
+  const previous=index.mobile;
+  let pages;
+  // The trusted D1 publisher can reuse the checked serialization only
+  // after an independent account export matches the complete private
+  // snapshot. UUID owners have equal wire sizes. The cached copy is never
+  // handed to the loader. Never infer access from equal counts or IDs.
+  if(previous&&equal(previous.control,control)&&equal(lists,{
+    reserves:{...previous.lists.reserves,owner:actor},
+    site_plans:{...previous.lists.site_plans,owner:actor},
+  }))pages=previous.pages;
+  else {
+    const checked=snapshot(lists);
+    pages=mobilePages(checked,{actor,org:scope.org,site:scope.site,control});
+    if(!previous&&uuid(loader.d1Baseline))index.mobile={lists:checked,control,pages};
   }
+  requireValue(live(deadline),'SESSION');
+  for(const page of pages)putPage(actor,page);
   return pages.length;
 }
 
@@ -180,8 +217,26 @@ async function publish(db,writer,loader,lease,org,site) {
       new Set(actors).size === actors.length,'ACTORS');
     const grantsAndReviews = [];
     const put = (sql,...args) => grantsAndReviews.push(statement(sql,gen,...args));
+    // Every actor is still authenticated and independently exported. Avoid
+    // materializing N copies of an identical payload in the Worker's D1
+    // HTTP batch. Compare full bytes, including the revision hints. The
+    // source was inserted earlier in this same atomic staging transaction.
+    const firstPages=new Map();
+    function putPage(actor,{kind,page,rows,pageCount,rowCount}) {
+      const key=kind+'/'+page;
+      if(actor===actors[0])firstPages.set(key,rows);
+      else if(firstPages.get(key)===rows) {
+        put(`INSERT INTO bt_sync_pages(gen,actor,kind,page,rows_json,page_count,row_count)
+          SELECT ?,?,kind,page,rows_json,?,? FROM bt_sync_pages
+          WHERE gen=? AND actor=? AND kind=? AND page=?`,
+          actor,pageCount,rowCount,gen,actors[0],kind,page);
+        return;
+      }
+      put('INSERT INTO bt_sync_pages(gen,actor,kind,page,rows_json,page_count,row_count) VALUES(?,?,?,?,?,?,?)',
+        actor,kind,page,rows,pageCount,rowCount);
+    }
     let pageCount=0;
-    for (const actor of actors) pageCount+=await exportActor(loader,lease,scope,actor,catalog,index,put);
+    for (const actor of actors) pageCount+=await exportActor(loader,lease,scope,actor,catalog,index,put,putPage);
     // Keep parent catalog rows ahead of all dependent reviews in the batch.
     const batch = catalog.map(({meta,selection,candidate,prepared,pins})=>statement(
       'INSERT INTO bt_catalog(gen,plan,meta,selection,candidate,prepared,pins,menu_position) VALUES(?,?,?,?,?,?,?,?)',

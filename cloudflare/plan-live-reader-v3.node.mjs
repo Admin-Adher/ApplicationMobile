@@ -1,0 +1,151 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {stripTypeScriptTypes} from 'node:module';
+import {readFileSync} from 'node:fs';
+import {actor,org,site,token,plan} from './plan-d1-fixture.mjs';
+import {photoFixture,url} from './plan-photo-fixture.mjs';
+import {createLiveReader} from './plan-live-reader-v3.mjs';
+import preview from './plan-reader-v3.mjs';
+
+// Use the actual API signer with the same private wire paths.
+const ts=readFileSync(new URL('../vercel-app/lib/plan-reader-v3.ts',import.meta.url),'utf8');
+const {signedReaderHeaders}=await import('data:text/javascript;base64,'+
+  Buffer.from(stripTypeScriptTypes(ts)).toString('base64'));
+const origin='https://reader.fixture.workers.dev';
+const key=()=>randomBytes(32).toString('hex');
+const paths=['read','media','sync','reserve-report','photo'];
+async function setup(t){
+  for(const name of ['PLAN_LIVE_READS_V3_MODE','BUILDTRACK_PLAN_LIVE_READER_ORIGIN']){
+    const value=process.env[name];
+    t.after(()=>{if(value===undefined)delete process.env[name];else process.env[name]=value;});
+  }
+  const x=await photoFixture(t);
+  const {opts,flags}=x;
+  const {issuer,baseline,admissions}=opts.pilot;
+  const calls=[],mode={};
+  const env={PLAN_DB:opts.db,PLAN_LIVE_READS_V3_MODE:'active',
+    PLAN_COMMAND_PILOT:JSON.stringify({org,site,baseline,issuer,admissions}),
+    PLAN_READER_SECRET:key(),PLAN_MEDIA_SECRET:key(),PLAN_PHOTO_SECRET:key(),PLAN_SYNC_SECRET:key(),
+    PLAN_AUTH_ISSUER:issuer,PLAN_AUTH_PUBLISHABLE_KEY:'sb_publishable_'+key(),
+    PLAN_ACCOUNTS:{connectionString:'postgresql://account.invalid/db'},
+    PLAN_FENCE:{async verifyFence(claim){
+      assert.equal(claim.operation,'authorize');
+      calls.push('fence');
+      return {...await opts.verifyExternalFence(claim),liveReadersOnly:true,...mode.fence};
+    }}};
+  const secrets=[env.PLAN_READER_SECRET,env.PLAN_MEDIA_SECRET,env.PLAN_SYNC_SECRET,env.PLAN_SYNC_SECRET,env.PLAN_PHOTO_SECRET];
+  const inputs=[{plan,compare:false},{plans:[{id:plan,ref:x.list('site_plans')[0][2].uri}]},
+    {kind:'reserves',known:{}},{role:'conducteur',permissions:{},generation:null,selection:[['one',1]],format:'global_reserves'},
+    {reserve:'one',ref:url,client:'web',protocol:1,build:null}];
+  class Pool {
+    async connect(){calls.push('primary');return opts.pool.connect();}
+    async end(){calls.push('end');}
+  }
+  const worker=createLiveReader({Pool,async send(target,init){
+    assert.equal(target,issuer+'/user');
+    assert.equal(init.redirect,'manual');
+    assert.equal(init.headers.authorization,'Bearer '+token);
+    calls.push('auth');
+    return Response.json({id:actor,is_anonymous:false,...mode.auth});
+  }});
+  function signed(name='read',patch={},preview=false){
+    const i=paths.indexOf(name),path='/private/plan-v3/'+name;
+    const body=JSON.stringify({actor,org,site,...inputs[i],...patch});
+    if(preview){
+      delete process.env.PLAN_LIVE_READS_V3_MODE;
+      delete process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN;
+    }else{
+      process.env.PLAN_LIVE_READS_V3_MODE='active';
+      process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN=origin;
+    }
+    const headers=signedReaderHeaders(origin,secrets[i],path,body,token);
+    return new Request(origin+path,{method:'POST',headers,body});
+  }
+  const send=(request,overrides)=>worker.fetch(request,{...env,...overrides});
+  const run=name=>send(signed(name));
+  return {...x,env,mode,calls,flags,signed,send,run};
+}
+
+test('every API signer and live path checks Auth, primary, current grant and fence for each call',async t=>{
+  const x=await setup(t);
+  for(const name of paths){
+    const req=x.signed(name);
+    assert.equal(req.headers.get('authorization'),'Bearer '+token);
+    const replay=req.clone();
+    const response=await x.send(req);
+    assert.equal(response.status,200,name);
+    assert.equal((await response.text()).includes(token),false);
+    assert.deepEqual(x.calls.splice(0),['auth','primary','end','fence']);
+    x.flags.live=false;
+    assert.notEqual((await x.send(replay)).status,200,name);
+    assert.deepEqual(x.calls.splice(0),['auth','primary','end']);
+    x.flags.live=true;
+  }
+});
+
+test('legacy signatures, bearer substitution and unsigned configuration cannot enable or downgrade live reads',async t=>{
+  const x=await setup(t);
+  for(const name of paths){
+    const req=x.signed(name),old=x.signed(name,{},true);
+    assert.equal(old.headers.has('authorization'),false);
+    old.headers.set('authorization','Bearer '+token);
+    assert.equal((await x.send(old)).status,403);
+    req.headers.set('authorization','Bearer '+token+'x');
+    assert.equal((await x.send(req)).status,403);
+    const empty=x.signed(name);
+    empty.headers.delete('authorization');
+    assert.equal((await x.send(empty)).status,403);
+  }
+  assert.equal((await preview.fetch(x.signed(),x.env)).status,403);
+  for(const patch of [{PLAN_LIVE_READS_V3_MODE:undefined},{PLAN_FENCE:undefined},
+    {PLAN_SYNC_SECRET:x.env.PLAN_MEDIA_SECRET},{PLAN_AUTH_ISSUER:'https://other.invalid/auth/v1'}]){
+    assert.equal((await x.send(x.signed(),patch)).status,503);
+  }
+  assert.deepEqual(x.calls,[]);
+  for(const patch of [{actor:randomUUID()},{site:'other'},{org:randomUUID()}])
+    assert.equal((await x.send(x.signed('read',patch))).status,403);
+  assert.deepEqual(x.calls,[]);
+  const sign=value=>signedReaderHeaders(origin,key(),'/private/plan-v3/read','{}',value);
+  assert.throws(()=>sign(undefined));
+  process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN='https://elsewhere.fixture.workers.dev';
+  assert.throws(()=>sign(token));
+  delete process.env.PLAN_LIVE_READS_V3_MODE;
+  assert.throws(()=>sign(token));
+});
+
+test('no account mismatch, unavailable interlock or disabled export can grant a read',async t=>{
+  const x=await setup(t),role=structuredClone(x.flags.role);
+  for(const patch of [{role:'admin'},{company_id:'other'},{role_version:7},{permissions_override:{canEdit:true}}]){
+    x.flags.role={...role,...patch};
+    assert.notEqual((await x.run('read')).status,200);
+  }
+  x.flags.role=role;
+  role.permissions.canExport=false;
+  assert.notEqual((await x.run('reserve-report')).status,200);
+  role.permissions.canExport=true;
+  for(const field of ['liveReadersOnly','ddlFenced','sourceWritesFenced','membershipsFenced',
+    'legacyRoutesFenced','mediaWritersFenced','reviewsFenced','validUntil','nonce','baseline','site','org','operation']){
+    x.mode.fence={[field]:false};
+    assert.notEqual((await x.run('read')).status,200);
+  }
+  x.mode.fence={validUntil:Date.now()+25000};
+  assert.equal((await (await x.run('media')).json()).validUntil,x.mode.fence.validUntil);
+  assert.equal((await (await x.run('photo')).json()).until,x.mode.fence.validUntil);
+  x.mode.auth={id:randomUUID()};
+  assert.notEqual((await x.run('read')).status,200);
+});
+
+test('a concurrent revocation after reading the projection discards the entire response',async t=>{
+  const x=await setup(t);
+  let queries=0;
+  const db={withSession(mode){
+    const session=x.opts.db.withSession(mode);
+    if(++queries===3)x.sql.prepare("UPDATE bt_generations SET state='blocked' WHERE state='active'").run();
+    return session;
+  }};
+  const result=await x.send(x.signed('read'),{PLAN_DB:db});
+  assert.equal(queries,3);
+  assert.equal(result.status,503);
+  assert.equal(await result.text(),'');
+});

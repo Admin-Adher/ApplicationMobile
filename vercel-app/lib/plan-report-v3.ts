@@ -1,6 +1,5 @@
-import {createHash,createHmac,randomBytes} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {planReaderSite,readPlanJson} from './plan-reader-v3';
+import {planReaderSite,readPlanJson,signedReaderHeaders} from './plan-reader-v3';
 import {checkPrivateMediaClient,type ServerAuthority} from './server-auth';
 
 type Row = Record<string,unknown>;
@@ -195,12 +194,9 @@ export async function planReport(req:Request,user:ServerAuthority,payload:unknow
       const body=JSON.stringify({actor:user.userId,org,site,role:user.role,permissions:user.permissionsOverride,
         generation,selection,format:type});
       if(Buffer.byteLength(body)>270336)throw Error('SIZE');
-      const time=String(Date.now()),nonce=randomBytes(16).toString('hex');
-      const digest=createHash('sha256').update(body).digest('hex');
-      const mac=createHmac('sha256',key).update(['POST',path,time,nonce,digest].join('\n')).digest('hex');
       const readSignal=AbortSignal.any([signal,AbortSignal.timeout(6000)]);
       const result=await fetch(origin+path,{method:'POST',body,signal:readSignal,redirect:'error',cache:'no-store',
-        credentials:'omit',headers:{'Content-Type':'application/json','x-bt-time':time,'x-bt-nonce':nonce,'x-bt-sig':mac}});
+        credentials:'omit',headers:signedReaderHeaders(origin,key,path,body,req.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1])});
       const response=await readPlanJson(result,readSignal,4194304);
       if(native&&row(response)&&row(response.control)&&row(response.control.details)){
         const build=response.control.details.minimum_android_build??0;

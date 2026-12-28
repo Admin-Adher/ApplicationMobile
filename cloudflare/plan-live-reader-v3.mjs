@@ -1,0 +1,124 @@
+// The live entry always supplies its own verifier. No environment flag or
+// request can select the old signed-only verifier inside this Worker.
+import {createHash,randomBytes} from 'node:crypto';
+import {isDeepStrictEqual as same} from 'node:util';
+import {createReader as plan,signedBytes} from './plan-reader-v3.mjs';
+import {createReader as sync} from './plan-sync-reader-v3.mjs';
+import {createReader as photo} from './plan-photo-v3.mjs';
+import {createReader as media} from './plan-media-v3.mjs';
+import {createAccountDirectory} from './plan-d1-accounts-v3.mjs';
+import {supabaseAuth} from './plan-command-worker-v3.mjs';
+import {uuid,id} from './plan-photo-types-v3.mjs';
+
+const routes=new Map([
+  ['/private/plan-v3/read',plan],
+  ['/private/plan-v3/sync',sync],
+  ['/private/plan-v3/reserve-report',sync],
+  ['/private/plan-v3/photo',photo],
+  ['/private/plan-v3/media',media],
+]);
+const guards=['ddlFenced','legacyRoutesFenced','mediaWritersFenced','sourceWritesFenced',
+  'membershipsFenced','reviewsFenced','liveReadersOnly'];
+const exact=(x,keys)=>x&&typeof x==='object'&&Object.getPrototypeOf(x)===Object.prototype&&
+  Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
+const live=x=>Number.isSafeInteger(x)&&x>Date.now();
+const check=ok=>{if(!ok)throw Error('READ_DISABLED');};
+const deny=(status=403)=>new Response(null,{status,headers:{'cache-control':'private, no-store',
+  'x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin'}});
+
+function configuration(env){
+  const raw=env.PLAN_COMMAND_PILOT;
+  const keys=[env.PLAN_READER_SECRET,env.PLAN_SYNC_SECRET,env.PLAN_PHOTO_SECRET,env.PLAN_MEDIA_SECRET];
+  check(env.PLAN_LIVE_READS_V3_MODE==='active'&&typeof raw==='string'&&raw.length<=32768&&
+    keys.every(k=>typeof k==='string'&&/^[a-f0-9]{64}$/.test(k))&&new Set(keys).size===keys.length&&
+    typeof env.PLAN_FENCE?.verifyFence==='function'&&typeof env.PLAN_DB?.withSession==='function');
+  const cfg=JSON.parse(raw);
+  check(JSON.stringify(cfg)===raw&&exact(cfg,['org','site','baseline','issuer','admissions'])&&
+    uuid(cfg.org)&&id(cfg.site)&&uuid(cfg.baseline)&&typeof cfg.issuer==='string'&&
+    /^https:\/\/[a-z0-9.-]+\/auth\/v1$/.test(cfg.issuer)&&cfg.issuer===env.PLAN_AUTH_ISSUER&&
+    Array.isArray(cfg.admissions)&&cfg.admissions.length&&cfg.admissions.every(p=>
+      exact(p,['actor','companyId','roleVersion'])&&uuid(p.actor)&&(p.companyId===null||id(p.companyId))&&
+      Number.isSafeInteger(p.roleVersion)&&p.roleVersion>0)&&
+    new Set(cfg.admissions.map(p=>p.actor)).size===cfg.admissions.length);
+  return {...cfg,enabled:true};
+}
+
+// Check the currently active D1 grant and its immutable predecessor on
+// the primary. Company and role version are pinned outside both grants.
+const grantSql=`SELECT g.gen,a.role,a.permissions,a.control,
+    ba.role AS base_role,ba.permissions AS base_permissions,ba.control AS base_control,
+    min(g.valid_until,a.valid_until,b.valid_until,ba.valid_until) AS deadline
+  FROM bt_generations g JOIN bt_grants a ON a.gen=g.gen
+  JOIN bt_plan_writers w ON w.org=g.org AND w.site=g.site AND w.d1_seed=1 AND w.status='released'
+  JOIN bt_generations b ON b.gen=w.d1_baseline AND b.org=g.org AND b.site=g.site AND b.state='blocked'
+  JOIN bt_grants ba ON ba.gen=b.gen AND ba.actor=a.actor
+  JOIN bt_photo_sets s ON s.baseline=b.gen AND s.org=b.org AND s.site=b.site AND s.sealed=1
+  WHERE g.state='active' AND g.org=? AND g.site=? AND a.actor=? AND b.gen=?
+    AND NOT EXISTS(SELECT 1 FROM bt_plan_writers x WHERE x.org=g.org AND x.site=g.site AND x.status!='released')
+    AND (SELECT count(*) FROM bt_review r WHERE r.gen=g.gen AND r.actor=a.actor)=g.expected_plans
+    AND (SELECT count(DISTINCT kind) FROM bt_sync_pages p WHERE p.gen=g.gen AND p.actor=a.actor)=2`;
+async function current(db,pilot,user){
+  const row=await db.withSession('first-primary').prepare(grantSql)
+    .bind(pilot.org,pilot.site,user.actor,pilot.baseline).first();
+  check(uuid(row?.gen)&&live(row.deadline)&&row.role===user.role&&row.base_role===user.role&&
+    same(JSON.parse(row.permissions),user.permissionsOverride)&&
+    same(JSON.parse(row.base_permissions),user.permissionsOverride));
+  const control=JSON.parse(row.control);
+  check(control?.enabled===true&&control.photos_private===true&&control.documents_private===true&&
+    same(control,JSON.parse(row.base_control)));
+  return row;
+}
+async function authorize(env,pilot,user,path){
+  const {org,site,baseline}=pilot;
+  const pin=pilot.admissions.find(p=>p.actor===user.actor);
+  check(user.org===org&&user.site===site&&live(user.expires)&&pin&&
+    user.roleVersion===pin.roleVersion&&user.companyId===pin.companyId&&
+    (path!=='/private/plan-v3/reserve-report'||user.permissions.canExport===true));
+  const claim={org,site,baseline,operation:'authorize',nonce:randomBytes(16).toString('hex')};
+  const proof=await env.PLAN_FENCE.verifyFence({...claim});
+  check(Object.entries(claim).every(([k,v])=>proof?.[k]===v)&&guards.every(k=>proof[k]===true)&&
+    live(proof.validUntil));
+  const row=await current(env.PLAN_DB,pilot,user);
+  return {row,expires:Math.min(row.deadline,user.expires,proof.validUntil)};
+}
+
+export function createLiveReader({Pool,send=globalThis.fetch}){
+  check(typeof Pool==='function'&&typeof send==='function');
+  return {async fetch(request,env){
+    try{
+      const path=new URL(request.url).pathname,reader=routes.get(path);
+      const token=/^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/.exec(request.headers.get('authorization')??'')?.[1];
+      if(!reader||!token||token.length>16384||request.signal.aborted)return deny();
+      const pilot=configuration(env);
+      let verified;
+      const verify=async(req,secret,route,limit)=>{
+        const mac=await signedBytes(req,secret,route,limit,createHash('sha256').update(token).digest('hex'));
+        if(!mac||request.signal.aborted)return null;
+        const raw=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(mac.body);
+        const input=JSON.parse(raw);
+        if(JSON.stringify(input)!==raw||input?.org!==pilot.org||input.site!==pilot.site||
+           !pilot.admissions.some(p=>p.actor===input.actor))return null;
+        const connectionString=env.PLAN_ACCOUNTS?.connectionString;
+        check(typeof connectionString==='string'&&/^postgres(?:ql)?:\/\//.test(connectionString));
+        const pool=new Pool({connectionString,max:1,connectionTimeoutMillis:5000,query_timeout:6000});
+        let user;
+        try{
+          const directory=createAccountDirectory({pilot,pool,auth:supabaseAuth(env,pilot,send)});
+          user=await directory.resolve({token});
+        }finally{await pool.end();}
+        if(user.actor!==input.actor||request.signal.aborted)return null;
+        const {row,expires}=await authorize(env,pilot,user,path);
+        if(!live(expires))return null;
+        verified={row,user,expires,time:Number(mac.time)};
+        return {...mac,expires};
+      };
+      const result=await reader(verify).fetch(request,env);
+      if(result.status!==200)return result;
+      // A replacement or revocation during projection makes the result
+      // unusable. A blocked generation cannot become active again.
+      check(verified&&same(verified.row,await current(env.PLAN_DB,pilot,verified.user))&&
+        live(verified.expires)&&!request.signal.aborted&&Math.abs(Date.now()-verified.time)<=20000);
+      return result;
+    }catch{return deny(503);}
+  }};
+}

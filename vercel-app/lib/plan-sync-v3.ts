@@ -1,7 +1,6 @@
-import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { checkPrivateMediaClient, verifiedBearer } from './server-auth';
 import { checkRateLimit } from './rateLimit';
-import { planReaderSite, readPlanJson } from './plan-reader-v3';
+import { planReaderSite, readPlanJson, signedReaderHeaders } from './plan-reader-v3';
 
 const endpoint='/private/plan-v3/sync';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -62,13 +61,10 @@ export async function syncPlanLists(request:Request):Promise<Response> {
     request.signal.throwIfAborted();
     const body=JSON.stringify({actor,org,site,kind,known});
     if(Buffer.byteLength(body)>270336)return reject(413);
-    const time=String(Date.now()),nonce=randomBytes(16).toString('hex');
-    const digest=createHash('sha256').update(body).digest('hex');
-    const mac=createHmac('sha256',key).update(['POST',endpoint,time,nonce,digest].join('\n')).digest('hex');
     const signal=AbortSignal.any([request.signal,AbortSignal.timeout(4500)]);
     const response=await fetch(origin+endpoint,{method:'POST',body,signal,
       cache:'no-store',credentials:'omit',redirect:'error',
-      headers:{'Content-Type':'application/json','x-bt-time':time,'x-bt-nonce':nonce,'x-bt-sig':mac}});
+      headers:signedReaderHeaders(origin,key,endpoint,body,session.token)});
     if(response.status===403){await response.body?.cancel(); return reject(403);}
     const value=await readPlanJson(response,signal,4194304);
     if(!row(value)||!row(value.control)||typeof value.control.enabled!=='boolean'||!row(value.data))return reject();

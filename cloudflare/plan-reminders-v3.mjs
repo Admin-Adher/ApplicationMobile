@@ -24,6 +24,12 @@ function calendarDate(input) {
   const ms=Date.parse(iso+'T00:00:00Z');
   return Number.isFinite(ms)&&day(ms)===iso?iso:null;
 }
+// Candidate selection only. Dispatch must read the live row and run
+// the full reminder policy again even on a previously scanned deadline.
+export function dueBeforeDay(value,today) {
+  const date=calendarDate(value);
+  return date!==null&&date<today;
+}
 function minutes(s) {
   check(typeof s==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(s),'QUIET_HOURS');
   return Number(s.slice(0,2))*60+Number(s.slice(-2));
@@ -506,8 +512,7 @@ function createNotifier(options,privateMode) {
     check(Math.min(live.expires,deadline)>Date.now()&&day(Date.now())===today,'EXPIRED');
     const counts={},scope={actor,gen,day:today,channel};
     for(const {reserve,due} of page.results.slice(0,2)) {
-      const date=calendarDate(due);
-      if(!date||date>=today)continue;
+      if(!dueBeforeDay(due,today))continue;
       const result=await process(credential,{reserve,channel},scope);
       counts[result]=(counts[result]??0)+1;
     }

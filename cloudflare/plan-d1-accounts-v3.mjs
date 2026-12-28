@@ -52,7 +52,7 @@ function number(x) {
   return Number(x);
 }
 
-function principal(row,identity,org,site,expires) {
+export function principal(row,identity,org,site,expires) {
   check(row?.actor===identity.actor && row.org===org && roles.includes(row.role) && text(row.actor_name));
   check(row.company_id===null || text(row.company_id));
   const {permissions,permissions_override:overrides}=row;

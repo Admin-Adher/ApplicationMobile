@@ -363,3 +363,28 @@ test('all plans, actors and comparison reads must agree on ordering',async t=>{
     assert.equal(x.count('bt_review'),0);
   }
 });
+
+test('the D1 batch can reuse equal pages but isolates even a one-field difference between readers',async t=>{
+  const x=setup(t);
+  x.sql.exec(readFileSync(new URL('./plan-sync-v3.sql',import.meta.url),'utf8'));
+  x.hooks.inventory=data=>{data.syncLists=true;};
+  x.hooks.session=reader=>{
+    reader.readSyncLists=async()=>{
+      const list=(kind,label)=>({owner:reader.actor,kind,org,count:1,items:[
+        ['item','123/1/(1,1)',{id:'item',organization_id:org,chantier_id:site,label}]]});
+      return {site_plans:list('site_plans','shared'),reserves:list('reserves',reader.actor)};
+    };
+  };
+  const prepare=x.db.prepare;
+  let reused=0;
+  x.db.prepare=q=>{
+    if(q.startsWith('INSERT INTO bt_sync_pages')&&q.includes('SELECT'))reused++;
+    return prepare(q);
+  };
+  await x.publish();
+  assert.equal(reused,1);
+  const rows=x.sql.prepare('SELECT actor,kind,rows_json FROM bt_sync_pages').all();
+  assert.equal(rows.length,4);
+  for(const row of rows)
+    assert.equal(JSON.parse(row.rows_json)[0][2].label,row.kind==='site_plans'?'shared':row.actor);
+});

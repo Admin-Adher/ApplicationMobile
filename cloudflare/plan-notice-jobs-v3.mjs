@@ -1,8 +1,9 @@
 // Server-only composition. Bind scheduled and queue on a separate Worker
 // without HTTP ingress. The queue contains no contact or message content.
 import {createHash} from 'node:crypto';
+import {id} from './plan-photo-types-v3.mjs';
 import {createNoticeImporter,privateNoticeRecipients} from './plan-notice-import-v3.mjs';
-import {createPrivateNotifier,suppressNoticeDestination} from './plan-reminders-v3.mjs';
+import {createPrivateNotifier,dueBeforeDay,suppressNoticeDestination} from './plan-reminders-v3.mjs';
 
 const check=x=>{if(!x)throw Error('NOTICE_JOB');};
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
@@ -30,7 +31,7 @@ async function submit(relay,{claim,expires},lease,summary=false) {
     const method=summary?'fetchDailySummary':'fetch';
     const endpoint=summary?'daily-summary':'submit';
     const response=await relay[method](new Request('https://notice.internal/v3/'+endpoint,{
-      method:'POST',redirect:'error',signal:controller.signal,
+      method:'POST',redirect:'manual',signal:controller.signal,
       headers:{'content-type':'application/json','idempotency-key':claim},
       body:JSON.stringify({claim,expires,nonce:lease.nonce}),
     }));
@@ -87,6 +88,7 @@ export function createPrivateNoticeJobs(options={}) {
   const {db,noticeQueue,noticeRelay}=options;
   const pilot=structuredClone(options.pilot);
   const {org,site,baseline,noticeJobs:mode,noticeQueueName}=pilot??{};
+  const gateway=pilot?.noticeGateway==='private-v1';
   const summaries=pilot?.privateOverduePush==='summary';
   check(['preview','active'].includes(mode)&&mode===pilot.privateNotices&&pilot.noticeImport===true&&
     typeof noticeQueueName==='string'&&/^[a-z0-9-]{1,63}$/.test(noticeQueueName)&&
@@ -104,6 +106,7 @@ export function createPrivateNoticeJobs(options={}) {
       'v3',noticeQueueName,mode,org,site,baseline,actor,role,companyId,roleVersion,channel,
       ...(pilot.privateNoticeSource==='d1'?['d1']:[]),
       ...(summaries&&channel==='push'?['summary']:[]),
+      ...(gateway?[pilot.noticeGateway,pilot.noticeExpo??null,'daily-fanout-v1']:[]),
     ])).digest('hex');
     routes.set(route,{actor,channel,roleVersion});
   }
@@ -142,8 +145,8 @@ export function createPrivateNoticeJobs(options={}) {
   async function queue(batch) {
     check(batch?.queue===noticeQueueName&&Array.isArray(batch.messages)&&batch.messages.length===1);
     const job=structuredClone(batch.messages[0].body);
-    const daily=job?.kind==='daily';
-    check((daily||job?.kind==='event')&&exact(job,['route','kind','date',daily?'cursor':'operation'])&&
+    const daily=job?.kind==='daily',reminder=gateway&&job?.kind==='reminder';
+    check((daily||reminder||job?.kind==='event')&&exact(job,['route','kind','date',daily?'cursor':reminder?'reserve':'operation'])&&
       key(job.route)&&routes.has(job.route)&&typeof job.date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(job.date));
     const {actor,channel,roleVersion}=routes.get(job.route);
     if(job.date<day(Date.now()))return {expired:1};
@@ -155,6 +158,12 @@ export function createPrivateNoticeJobs(options={}) {
       .bind(org,site,baseline,actor,channel,roleVersion).first();
     check(policy);
     if(policy.opted_out===1||policy.target===null)return {skipped:1};
+    if(reminder){
+      check(id(job.reserve));
+      const outcome=await notifier.process(actor,{reserve:job.reserve,channel},job.date);
+      if(outcome==='skipped')check(await generation()===gen);
+      return {[outcome]:1};
+    }
     if(!daily){
       check(uuid(job.operation));
       const row=await primary().prepare(events+' AND r.ref=?').bind(org,site,job.operation).first();
@@ -173,6 +182,32 @@ export function createPrivateNoticeJobs(options={}) {
     if(cursor!==null)check(exact(cursor,['gen','after'])&&uuid(cursor.gen)&&typeof cursor.after==='string'&&
       cursor.after.length>0&&cursor.after.length<=255);
     const start=cursor?.gen===gen?{...cursor,actor,channel,day:job.date}:null;
+    if(gateway){
+      // A single scan covers a site with up to 1000 open items. Enqueue
+      // candidates in batches of 50. Large scans never deliver inline.
+      // Children carry a private ID only. No account, endpoint, amount,
+      // content, lease or stale authorization crosses the queue.
+      const rows=await primary().prepare(`SELECT reserve,
+        CASE WHEN length(json_extract(body,'$.deadline'))<=128 THEN json_extract(body,'$.deadline') END AS due
+        FROM bt_notice_private WHERE org=? AND site=? AND baseline=? AND gen=? AND actor=?
+          AND channel=? AND role_version=? AND reserve>?
+          AND json_extract(body,'$.status') IN ('open','waiting','in_progress')
+          AND json_extract(body,'$.deadline') IS NOT NULL ORDER BY reserve LIMIT 1001`)
+        .bind(org,site,baseline,gen,actor,channel,roleVersion,start?.after??'').all();
+      check(rows?.success===true&&Array.isArray(rows.results)&&rows.results.length<=1001&&
+        rows.results.every(r=>id(r.reserve)));
+      const page=rows.results.slice(0,1000);
+      const rest=page.filter(r=>dueBeforeDay(r.due,job.date));
+      const first=rest.length<=50?rest.shift():null;
+      const batch=rest.map(({reserve})=>({body:{route:job.route,date:job.date,kind:'reminder',reserve}}));
+      if(rows.results.length>1000)batch.unshift({body:{...job,cursor:{gen,after:page.at(-1).reserve}}});
+      check(await generation()===gen&&job.date===day(Date.now()));
+      for(let i=0;i<batch.length;i+=50)await noticeQueue.sendBatch(batch.slice(i,i+50));
+      if(!first)return {};
+      const outcome=await notifier.process(actor,{reserve:first.reserve,channel},job.date);
+      check(await generation()===gen&&job.date===day(Date.now()));
+      return {[outcome]:1};
+    }
     // A first page has no cursor. Pin it to the scheduled UTC day too,
     // even if account or generation lookup crosses midnight.
     const {counts,next}=await notifier.daily(actor,channel,start,job.date);

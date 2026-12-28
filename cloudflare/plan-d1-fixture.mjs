@@ -37,6 +37,7 @@ async function fixture(t,beforeImport,options={}) {
     status:'ready',bucket:'documents',object_key:'plans/a',legacy_url:null};
   const prepared={assetId:asset,version:2,etag:'one',manifest:{version:2,binding:createHash('sha256')
     .update(JSON.stringify([2,org,site,plan,asset,'one',1])).digest('hex')}};
+  options.configurePrepared?.(prepared,candidate);
   const review={page:1,asset,examples:[],references:[],memory:{version:0,revisions:[]}};
   const sheet={...selection,...meta,organization_id:org,chantier_id:site,created_at:at,annotations:[],
     deleted_at:null,file_deleted_at:null,replaced_by_plan_id:null,is_latest_revision:true};
@@ -56,6 +57,12 @@ async function fixture(t,beforeImport,options={}) {
   insert("INSERT INTO bt_sync_pages VALUES(?,?,'reserves',0,?,1,?)",baseline,actor,
     json(reserves.map(row=>[row.id,'123/1/(1,1)',row])),reserves.length);
   insert("INSERT INTO bt_sync_pages VALUES(?,?,'site_plans',0,?,1,1)",baseline,actor,json([[plan,'123/1/(1,1)',sheet]]));
+  for(const other of options.additionalActors??[]) {
+    insert("INSERT INTO bt_grants VALUES(?,?,'conducteur','{}',?,?)",baseline,other,json(control),exp*1000);
+    insert('INSERT INTO bt_review VALUES(?,?,?,?)',baseline,other,plan,json(review));
+    insert("INSERT INTO bt_sync_pages SELECT gen,?,kind,page,rows_json,1,CASE WHEN kind='reserves' THEN ? ELSE 1 END FROM bt_sync_pages WHERE gen=? AND actor=?",
+      other,reserves.length,baseline,actor);
+  }
   insert("UPDATE bt_generations SET valid_until=?,state='active'",exp*1000);
   for(const name of ['coordinator','journal','d1-sheet','d1-lock'])install(name);
   const db={
@@ -103,6 +110,7 @@ async function fixture(t,beforeImport,options={}) {
     links:[{...candidate,slot:'uri'}]})};
   const open=()=>readProjection(db,{actor,org,site,plan,compare:false});
   const list=k=>JSON.parse(sql.prepare("select rows_json from bt_sync_pages join bt_generations using(gen) where state='active' and kind=?").get(k)?.rows_json??'null');
+  for(const other of options.additionalActors??[])opts.pilot.admissions.push({actor:other,roleVersion:5,companyId:null});
   if(beforeImport)await beforeImport({opts,inventory,open,sql});
   await importD1Journals(opts,inventory);
   if(options.afterImport)await options.afterImport({opts,inventory,sql});

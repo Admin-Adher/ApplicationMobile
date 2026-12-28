@@ -16,6 +16,25 @@ export function planReaderSite() {
   return site && site!=='*' && validId(site) ? site : undefined;
 }
 
+// Preview requests keep their original wire format. Configuring either
+// live setting requires both settings and pins the destination before any
+// bearer can leave this server. Never retry a failed live read as a preview.
+export function signedReaderHeaders(origin:string,key:string,path:string,body:string,token?:string) {
+  const mode=process.env.PLAN_LIVE_READS_V3_MODE;
+  const pinned=process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN;
+  const time=String(Date.now()),nonce=randomBytes(16).toString('hex');
+  const fields=['POST',path,time,nonce,createHash('sha256').update(body).digest('hex')];
+  const headers:Record<string,string>={'content-type':'application/json','x-bt-time':time,'x-bt-nonce':nonce};
+  if(mode!==undefined||pinned!==undefined){
+    if(mode!=='active'||pinned!==origin||!originPattern.test(origin)||!token||token.length>16384||
+       !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token))throw Error('Live reader unavailable');
+    headers.authorization='Bearer '+token;
+    fields.push('live-v1',createHash('sha256').update(token).digest('hex'));
+  }
+  headers['x-bt-sig']=createHmac('sha256',key).update(fields.join('\n')).digest('hex');
+  return headers;
+}
+
 // Bound the decoded body as well as the declared size. Compressed or
 // chunked bodies do not necessarily declare their actual JSON byte count.
 export async function readPlanJson(response:Response, signal:AbortSignal, limit=maxBytes):Promise<unknown> {
@@ -53,7 +72,7 @@ export async function readPlanJson(response:Response, signal:AbortSignal, limit=
 // In shadow mode the V2 result stays authoritative. An active pilot must
 // reject every miss, including a denied Worker request, without SQL retry.
 export async function readPlanProjection(actor:string,site:string,plan:string,compare:boolean,
-    signal:AbortSignal):Promise<Projection|null> {
+    signal:AbortSignal,token?:string):Promise<Projection|null> {
   signal.throwIfAborted();
   const mode=process.env.PLAN_READER_V3_MODE;
   const org=process.env.PLAN_READER_V3_ORG;
@@ -65,13 +84,10 @@ export async function readPlanProjection(actor:string,site:string,plan:string,co
 
   const controller=new AbortController();
   const read=async ():Promise<Projection|null>=>{
-    const method='POST', time=String(Date.now()), nonce=randomBytes(16).toString('hex');
     const body=JSON.stringify({actor,org,site,plan,compare});
-    const digest=createHash('sha256').update(body,'utf8').digest('hex');
-    const signature=createHmac('sha256',key).update([method,path,time,nonce,digest].join('\n'),'utf8').digest('hex');
     const response=await fetch(origin+path,{
-      method,body,signal:controller.signal,cache:'no-store',redirect:'error',credentials:'omit',
-      headers:{'content-type':'application/json','x-bt-time':time,'x-bt-nonce':nonce,'x-bt-sig':signature},
+      method:'POST',body,signal:controller.signal,cache:'no-store',redirect:'error',credentials:'omit',
+      headers:signedReaderHeaders(origin,key,path,body,token),
     });
     const data=await readPlanJson(response,controller.signal);
     if (!row(data) || !row(data.visible) || !row(data.service)) return null;
@@ -88,7 +104,7 @@ export async function readPlanProjection(actor:string,site:string,plan:string,co
     stop=()=>{ controller.abort(); resolve(null); };
   });
   signal.addEventListener('abort',stop,{once:true});
-  const timer=setTimeout(stop,timeoutMs);
+  const timer=setTimeout(stop,process.env.PLAN_LIVE_READS_V3_MODE==='active'?4500:timeoutMs);
   try {
     const result=await Promise.race([read(),interrupted]);
     signal.throwIfAborted();
