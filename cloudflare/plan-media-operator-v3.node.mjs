@@ -560,3 +560,46 @@ test('check both independent slots and reject a stale count, wrong owner, missin
     for(const patch of [{},{archived_at:at},{deleted_at:at}])
       assert.throws(()=>run({...row,...patch,photos:[{uri}]}),/PHOTO_REFERENCE/);
 });
+
+test('read-only preview limits verification to pinned reads, even with a write-capable bucket',async()=>{
+  const {copy}=setup(),sent=[];
+  const scope={...copy,mode:'verify-legacy-photos',baseline:randomUUID()};
+  scope.copies[2].excludeDeleted=true;
+  const r2='https://account.r2.cloudflarestorage.com/bucket/';
+  const path=asset=>r2+'photos/plan-v3/'+org+'/'+asset+'/'+'c'.repeat(64)+'.jpg';
+  const fetch=previewTransport(scope,new AbortController().signal,origin,'account','bucket',()=>{},async (req,opts)=>{
+    assert.equal(opts.redirect,'error');assert.equal(opts.cache,'no-store');
+    sent.push(req.method);return 200;
+  });
+  const a=path(copy.copies[0].asset),gone=path(copy.copies[2].asset);
+  const old=origin+'/storage/v1/object/authenticated/photos/demo.jpg';
+  const pinned={headers:{'if-match':'"tag"'}};
+  const data=origin+'/rest/v1/reserves?organization_id=eq.';
+  for(const name of [a,old]){
+    await assert.rejects(fetch(name));
+    await assert.rejects(fetch(name,{method:'PUT',headers:{'if-none-match':'*'}}));
+    await assert.rejects(fetch(name,{method:'DELETE'}));
+    assert.equal(await fetch(name,pinned),200);
+  }
+  await assert.rejects(fetch(gone,pinned));
+  await assert.rejects(fetch(path(randomUUID()),pinned));
+  await assert.rejects(fetch(a,{headers:{...pinned.headers,apikey:'private'}}));
+  await assert.rejects(fetch(data+randomUUID()));
+  await assert.rejects(fetch(data+org,{method:'POST'}));
+  await assert.rejects(fetch(origin+'/storage/v1/object/public/photos/demo.jpg',pinned));
+  assert.equal(await fetch(data+org),200);
+  assert.equal(await fetch(a,{method:'HEAD'}),200);
+  assert.deepEqual(sent,['GET','GET','GET','HEAD']);
+});
+
+test('preview inventory is closed without a scoped verification grant, returns counts only',async()=>{
+  const operator=new URL('../vercel-app/scripts/plan-media-operator-v3.mjs',import.meta.url).href;
+  const code='const m=await import('+JSON.stringify(operator)+');console.log(JSON.stringify(await m.verifyPreviewInventory()))';
+  for(const input of [{},{...env,BUILDTRACK_PLAN_MEDIA_OPERATOR:JSON.stringify(setup().copy)}]){
+    const child=spawnSync(process.execPath,['--input-type=module','-e',code],{env:input,encoding:'utf8'});
+    assert.equal(child.status,0);assert.equal(child.stderr,'');
+    const report=JSON.parse(child.stdout);
+    assert.ok(counts(report));assert.equal(report.failed,1);assert.equal(report.progress,1);
+    assert.equal(report.readyToSeed,0);
+  }
+});

@@ -339,18 +339,23 @@ export function previewTransport(scope,signal,origin,account,bucket,live,send){
     check(!url.username&&!url.password&&!url.hash&&
       (url.origin===origin||url.origin===r2));
     const canCopy=scope.mode==='copy-legacy-photos';
+    const verify=scope.mode==='verify-legacy-photos';
+    const canRead=canCopy||verify;
+    if(verify)check(method==='GET'||method==='HEAD');
     if(url.origin===origin){
       check(method==='GET'&&(
-        /^\/rest\/v1\/(reserves|site_plans|tenant_media_links|tenant_media_objects)$/.test(path)||
+        /^\/rest\/v1\/(reserves|site_plans|tenant_media_links|tenant_media_objects)$/.test(path)&&
+          (!verify||url.searchParams.get('organization_id')==='eq.'+scope.org)||
         path.startsWith('/storage/v1/object/info/photos/')||
-        (canCopy&&path.startsWith('/storage/v1/object/authenticated/photos/'))));
+        (canRead&&path.startsWith('/storage/v1/object/authenticated/photos/')&&
+          (!verify||req.headers.has('if-match')))));
     }else{
       check(!url.search&&!req.headers.has('apikey')&&!/^Bearer /i.test(req.headers.get('authorization')??'')&&
         path.startsWith('/'+bucket+'/'));
       if(method!=='HEAD'){
-        check(canCopy&&scope.copies.some(p=>!p.excludeDeleted&&path.startsWith('/'+bucket+'/photos/plan-v3/'+scope.org+'/'+p.asset+'/'))&&
+        check(canRead&&scope.copies.some(p=>!p.excludeDeleted&&path.startsWith('/'+bucket+'/photos/plan-v3/'+scope.org+'/'+p.asset+'/'))&&
           /\/[a-f0-9]{64}\.(?:jpg|png|webp)$/.test(path)&&
-          ((method==='GET'&&req.headers.has('if-match'))||(method==='PUT'&&req.headers.get('if-none-match')==='*')));
+          ((method==='GET'&&req.headers.has('if-match'))||(canCopy&&method==='PUT'&&req.headers.get('if-none-match')==='*')));
       }
     }
     const bounded=AbortSignal.any([signal,req.signal,AbortSignal.timeout(20000)]);
@@ -365,6 +370,8 @@ async function connect({scope,signal,live}){
   const account=env.R2_ACCOUNT_ID?.trim(),bucket=env.R2_BUCKET?.trim();
   check(/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(origin)&&
     !!account&&/^[a-f0-9]{32}$/.test(account)&&!!bucket&&/^[a-z0-9][a-z0-9-]*$/.test(bucket));
+  const verify=scope.mode==='verify-legacy-photos';
+  if(verify)check(scope.org===env.PLAN_READER_V3_ORG&&scope.site===env.PLAN_READER_V3_SITE);
   // The repository uses Next-style extensionless imports. Resolve only the
   // three known edges of the existing R2 modules under Node 22.15 and later.
   const {registerHooks}=await import('node:module');
@@ -380,7 +387,13 @@ async function connect({scope,signal,live}){
     const api=await import(r2);
     check(api.isR2Configured());
     head=api.headR2Object;
-    if(scope.mode==='copy-legacy-photos')copyIO=(await import(adapter)).createPlanPhotoCopyIO;
+    if(scope.mode==='copy-legacy-photos'||verify){
+      const make=(await import(adapter)).createPlanPhotoCopyIO;
+      copyIO=verify?()=>{
+        const {read,head,get}=make();
+        return {read,head,get};
+      }:make;
+    }
   }finally{hook.deregister();}
   const {createServiceClient}=await import('../lib/server-auth.ts');
   live();
@@ -399,6 +412,14 @@ export async function verifyOperatorPhotos(env,args,open){
   let seed;
   const report=await execute(env,args,open,fn=>{seed=fn;});
   return {report,seed:report.failed||report.notReady?null:seed??null};
+}
+
+// Explicit private preview check. Never expose the seed capability or
+// turn a successful storage verification into a publication decision.
+export async function verifyPreviewInventory(){
+  const {report}=await verifyOperatorPhotos(process.env,['--verify-legacy-photos'],connect);
+  check(Object.values(report).every(v=>Number.isSafeInteger(v)&&v>=0));
+  return report;
 }
 
 export async function runOperator(env,args,open){

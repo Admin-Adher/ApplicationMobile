@@ -4,8 +4,12 @@ The existing preview CLI still accepts only audit and copy. Its aggregate
 report cannot reconstruct a registry. The separate in-process entry point
 `verifyOperatorPhotos(env, ['--verify-legacy-photos'], open)` in
 `vercel-app/scripts/plan-media-operator-v3.mjs` requires an injected reader.
-There is no public route, built-in live connector, receipt file or deployment
-step for this operation. The tests use synthetic records and in-memory SQLite.
+The optional in-process function `verifyPreviewInventory()` binds the reader
+to the configured preview organization and site. It accepts a verification
+grant only and returns aggregate numeric counters. The adapter cannot PUT
+objects, return the seed function or switch the application to D1. No public
+route, automatic build step or receipt file is installed. The tests use
+synthetic records and in-memory SQLite.
 
 ## Verification
 
