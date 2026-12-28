@@ -11,14 +11,21 @@ function denied(fn) {
   // Syntax errors, missing tables or unsupported bind types must fail the test.
   assert.throws(fn,e=>e.code==='ERR_SQLITE_ERROR' && (e.errcode & 255)===19);
 }
-function setup(t,{coordinated=false}={}) {
+function setup(t,{coordinated=false,observe}={}) {
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
   db.exec('PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=OFF;');
   db.exec(sql('projection'));
   if(coordinated) db.exec(sql('coordinator'));
-  db.exec(sql('sync'));
-  db.exec(sql('sync'));
+  let schema=sql('sync');
+  if(observe) {
+    // Count actual property visits in the duplicate-scope check without
+    // changing the keys, page bytes or any of the comparisons.
+    db.function('observed_key',key=>{observe();return key;});
+    schema=schema.replace('WHERE k.key IN','WHERE observed_key(k.key) IN');
+  }
+  db.exec(schema);
+  db.exec(schema);
   const run=(q,...args)=>db.prepare(q).run(...args);
   const one=(q,...args)=>db.prepare(q).get(...args);
   const grant=(gen,user)=>run("INSERT INTO bt_grants VALUES(?,?,'admin','{}','{\"enabled\":true}',?)",gen,user,expires);
@@ -228,4 +235,70 @@ test('an incomplete batch cannot retire a good generation, and a mutation blocks
   claim('c','mutate');
   assert.equal(x.state('next'),'blocked');
   release('c');
+});
+
+test('an exact staging copy does not enumerate properties again and still requires complete grants',t=>{
+  let visited=0;
+  const x=setup(t,{observe:()=>visited++});
+  x.stage('g',[actor,second]);
+  const extra=Object.fromEntries(Array.from({length:37},(_,i)=>['field'+i,'value']));
+  const rows=Array.from({length:32},(_,i)=>row('id'+i,extra));
+  x.page({rows});
+  assert.equal(visited,32*40);
+  visited=0;
+  const copy=user=>x.run(`INSERT INTO bt_sync_pages(gen,actor,kind,page,rows_json,page_count,row_count)
+    SELECT ?,?,kind,page,rows_json,?,? FROM bt_sync_pages WHERE gen=? AND actor=? AND kind=? AND page=?`,
+    'g',user,1,rows.length,'g',actor,'site_plans',0);
+  denied(()=>copy('missing'));
+  copy(second);
+  denied(()=>copy(second));
+  assert.equal(visited,0);
+  assert.equal(x.one('SELECT rows_json FROM bt_sync_pages WHERE actor=?',second).rows_json,JSON.stringify(rows));
+  x.page({kind:'reserves',rows:[]});
+  denied(()=>x.seal());
+  x.page({kind:'reserves',rows:[],user:second});
+  x.seal();
+  assert.equal(x.state(),'active');
+});
+
+test('different bytes or page coordinates always run the full validator',t=>{
+  let visited=0;
+  const x=setup(t,{observe:()=>visited++});
+  x.stage('g',[actor,second]);
+  x.stage('another',[second]);
+  const original={pages:2,total:3,rows:[row()]};
+  x.page(original);
+  for(const delta of [
+    {gen:'another'},{kind:'reserves'},{index:1},{pages:3},{total:4},
+    {json:JSON.stringify(original.rows)+' '},
+    {rows:[row('p',{title:'extra'})]},
+    {rows:[['p','rev-2',row()[2]]]},
+  ]) {
+    x.db.exec('SAVEPOINT candidate');
+    visited=0;
+    x.page({...original,user:second,...delta});
+    assert.ok(visited>=3,JSON.stringify(delta));
+    x.db.exec('ROLLBACK TO candidate; RELEASE candidate');
+  }
+  const duplicate=JSON.stringify(original.rows).replace('}',',"chantier_id":"elsewhere"}');
+  denied(()=>x.page({...original,user:second,json:duplicate}));
+  denied(()=>x.page({...original,user:second,rows:[row('p',{organization_id:'foreign'})]}));
+  denied(()=>x.page({...original,user:second,rows:[row('p',{chantier_id:'elsewhere'})]}));
+  assert.equal(x.count(),1);
+});
+
+test('the first witness cannot authorize another scope or bypass duplicate-ID sealing',t=>{
+  const x=setup(t);
+  x.stage('g',[actor,second]);
+  const rows=[row(),row()];
+  for(const user of [actor,second]) {
+    x.page({user,rows});
+    x.page({user,kind:'reserves',rows:[]});
+  }
+  denied(()=>x.seal());
+  for(const [gen,owner,project] of [['new-org','foreign',site],['new-site',org,'elsewhere']]) {
+    x.stage(gen,[second],owner,project);
+    denied(()=>x.page({gen,user:second,rows}));
+  }
+  assert.equal(x.state(),'staging');
 });

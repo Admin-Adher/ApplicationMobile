@@ -1,5 +1,5 @@
 import {randomBytes,randomUUID} from 'node:crypto';
-import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
@@ -186,4 +186,26 @@ it('wires the optional masked scope only into main release jobs before compilati
       expect(block.slice(0,prepare)).toContain(pin+': ${{ secrets.'+pin+' }}');
     }
   }
+});
+
+it('isolates Metro cache across CI releases including rollback to an unscoped build',()=>{
+  const cwd=mkdtempSync(resolve(tmpdir(),'plan-cache-'));
+  try{
+    const file=resolve(cwd,'scope'),dirs=new Set<string>();
+    for(const kind of ['ota','apk','fresh','ota']){
+      writeFileSync(file,'');
+      const result=spawnSync(process.execPath,[runner,kind],{cwd,encoding:'utf8',env:{
+        ...endpoints,NODE_ENV:'test',EXPO_TOKEN:randomUUID(),GITHUB_ACTIONS:'true',GITHUB_ENV:file,
+        GITHUB_REF:'refs/heads/main',RUNNER_TEMP:cwd,
+      }});
+      expect(result.status).toBe(0);
+      expect(result.stdout+result.stderr).toBe('');
+      const settings=readFileSync(file,'utf8').trim();
+      expect(settings.startsWith('TMPDIR='+resolve(cwd,'buildtrack-metro-'))).toBe(true);
+      const dir=settings.slice('TMPDIR='.length);
+      expect(readdirSync(dir)).toEqual([]);
+      dirs.add(dir);
+    }
+    expect(dirs.size).toBe(4);
+  }finally{rmSync(cwd,{recursive:true,force:true});}
 });

@@ -1,6 +1,7 @@
 // Build-time public settings only. Runner inputs are masked to avoid logging
 // project identifiers. Both identifiers will be visible in an enabled bundle.
-import {appendFileSync,readFileSync,writeFileSync} from 'node:fs';
+import {isAbsolute,join} from 'node:path';
+import {appendFileSync,mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 
 const check=ok=>{if(!ok)throw Error('Incomplete or inconsistent mobile plan release');};
@@ -58,4 +59,16 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
     }
     appendFileSync(process.env.GITHUB_ENV,Object.entries(flags).map(([k,v])=>k+'='+v+'\n').join(''));
   }
+}
+
+// On CI, give the next steps an empty Metro transform cache even on a
+// reused runner or after reverting to an unscoped release. Only an opaque
+// temp directory is added. No endpoint, credential or tenant in the path.
+// GitHub removes the contents of RUNNER_TEMP at the end of the job.
+if(process.argv[1]===fileURLToPath(import.meta.url)&&process.env.GITHUB_ACTIONS==='true'){
+  const {GITHUB_ENV,GITHUB_REF,RUNNER_TEMP}=process.env;
+  check(GITHUB_REF==='refs/heads/main'&&GITHUB_ENV&&RUNNER_TEMP&&isAbsolute(RUNNER_TEMP)&&
+    !/[\r\n\0]/.test(RUNNER_TEMP));
+  const folder=mkdtempSync(join(RUNNER_TEMP,'buildtrack-metro-'));
+  appendFileSync(GITHUB_ENV,'TMPDIR='+folder+'\n');
 }

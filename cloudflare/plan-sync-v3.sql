@@ -13,9 +13,14 @@ CREATE TABLE IF NOT EXISTS bt_sync_pages (
   FOREIGN KEY(gen,actor) REFERENCES bt_grants(gen,actor) ON DELETE CASCADE
 );
 
+-- Index only the page coordinates, never the payload. The first matching
+-- rowid is normally the first actor, whose page the publisher copies.
+CREATE INDEX IF NOT EXISTS bt_sync_copy_lookup
+ON bt_sync_pages(gen,kind,page,page_count,row_count);
+
 -- No replacement, including INSERT OR REPLACE with recursive triggers off.
 -- The grant must already exist, even if a writer defers foreign keys.
-CREATE TRIGGER IF NOT EXISTS bt_sync_stage BEFORE INSERT ON bt_sync_pages
+CREATE TRIGGER IF NOT EXISTS bt_sync_stage_exact BEFORE INSERT ON bt_sync_pages
 BEGIN
   SELECT RAISE(ABORT,'missing sync grant or sealed generation') WHERE NOT EXISTS (
     SELECT 1 FROM bt_grants a JOIN bt_generations g ON g.gen=a.gen
@@ -37,7 +42,23 @@ BEGIN
 
   -- Use strict JSON types, not SQLite affinity. Reject duplicate scope
   -- properties so JSON.parse and json_extract cannot pick different owners.
-  SELECT RAISE(ABORT,'invalid sync row') WHERE EXISTS (
+  -- CASE is lazy. Reuse only the row validation of an immutable page of
+  -- this staging generation, never a grant or an actor's visibility check.
+  -- Every row of that page was checked against one scope. Reconfirm this
+  -- scope from the first row as well as the generation ID. Empty pages,
+  -- missing witnesses and every divergent byte take the full check.
+  SELECT RAISE(ABORT,'invalid sync row') WHERE CASE WHEN NEW.row_count>0 AND (
+    SELECT p.actor<>NEW.actor AND CAST(p.rows_json AS BLOB)=CAST(NEW.rows_json AS BLOB)
+      AND EXISTS (
+        SELECT 1 FROM bt_grants a JOIN bt_generations g ON g.gen=a.gen
+        WHERE a.gen=p.gen AND a.actor=p.actor AND g.state='staging'
+          AND json_extract(NEW.rows_json,'$[0][2].organization_id') IS g.org
+          AND json_extract(NEW.rows_json,'$[0][2].chantier_id') IS g.site
+      )
+    FROM bt_sync_pages p WHERE p.gen=NEW.gen AND p.kind=NEW.kind AND p.page=NEW.page
+      AND p.page_count=NEW.page_count AND p.row_count=NEW.row_count
+    ORDER BY p.rowid LIMIT 1
+  ) THEN 0 ELSE EXISTS (
     SELECT 1 FROM bt_generations g, json_each(NEW.rows_json) x WHERE g.gen=NEW.gen AND
     CASE WHEN x.type IS NOT 'array' THEN 1 ELSE
       json_array_length(x.value)<>3
@@ -55,8 +76,12 @@ BEGIN
       OR (SELECT count(*) FROM json_each(x.value,'$[2]') k
           WHERE k.key IN ('id','organization_id','chantier_id'))<>3
     END
-  );
+  ) END;
 END;
+
+-- Upgrade an existing installation only AFTER installing the replacement.
+-- Keep writers drained during schema changes. Reapplying is idempotent.
+DROP TRIGGER IF EXISTS bt_sync_stage;
 
 CREATE TRIGGER IF NOT EXISTS bt_sync_no_update BEFORE UPDATE ON bt_sync_pages
 BEGIN SELECT RAISE(ABORT,'immutable sync page'); END;
