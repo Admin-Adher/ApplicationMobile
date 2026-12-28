@@ -30,7 +30,8 @@ function capability(env,args,now,verify){
   const modes=verify?['verify-legacy-photos']:['audit','copy-legacy-photos'];
   check(JSON.stringify(c)===raw&&modes.includes(c.mode)&&same(args,['--'+c.mode]));
   const copy=c.mode!=='audit';
-  check(keys(c,['org','site','sha','expiry','mode','expected',...(copy?['copies']:[]),...(verify?['baseline']:[])])&&
+  const deferred=verify&&Object.hasOwn(c,'deferredCovers');
+  check(keys(c,['org','site','sha','expiry','mode','expected',...(copy?['copies']:[]),...(verify?['baseline']:[]),...(deferred?['deferredCovers']:[])])&&
     c.sha===env.VERCEL_GIT_COMMIT_SHA&&uuid(c.org)&&rowId(c.site)&&
     Number.isSafeInteger(c.expiry)&&c.expiry>now&&c.expiry<=now+3600000&&
     keys(c.expected,fields)&&fields.every(f=>Number.isSafeInteger(c.expected[f])&&c.expected[f]>=0)&&
@@ -40,6 +41,10 @@ function capability(env,args,now,verify){
     c.copies.every(p=>keys(p,['asset','id','version','etag',...(p.excludeDeleted===true?['excludeDeleted']:[])])&&uuid(p.asset)&&uuid(p.id)&&id(p.version)&&validTag(p.etag))&&
     c.copies.filter(p=>p.excludeDeleted).length<=1&&new Set(c.copies.map(p=>p.asset)).size===3&&new Set(c.copies.map(p=>p.id)).size===3);
   if(verify)check(uuid(c.baseline)&&c.copies.filter(p=>p.excludeDeleted).length===1);
+  if(deferred)check(Array.isArray(c.deferredCovers)&&c.deferredCovers.length===c.expected.local&&
+    c.deferredCovers.length>0&&c.deferredCovers.length<=3&&
+    c.deferredCovers.every(a=>keys(a,['reserve','plan','version','uri'])&&rowId(a.reserve)&&rowId(a.plan)&&
+      Number.isSafeInteger(a.version)&&a.version>0&&id(a.uri)&&localFile(a.uri)));
   return c;
 }
 
@@ -55,7 +60,8 @@ const spec={
 async function readInventory({client,scope,signal,live}){
   const {org,site}=scope;
   async function pages(table,configure){
-    const [columns,order]=spec[table];
+    const [projection,order]=spec[table];
+    const columns=projection+(scope.deferredCovers&&table==='reserves'?',version,photo_annotations':'');
     const out=[];
     let total;
     do{
@@ -429,7 +435,7 @@ export async function runOperator(env,args,open){
 async function execute(env,args,open,deliver){
   const n=counts();
   const verify=typeof deliver==='function';
-  if(verify)Object.assign(n,{eligiblePairs:0,eligibleAssets:0,pendingFiles:0,copyMissing:0,readyToSeed:0,
+  if(verify)Object.assign(n,{eligiblePairs:0,eligibleAssets:0,pendingFiles:0,deferredCovers:0,copyMissing:0,readyToSeed:0,
     pairsDeleted:0,pairsArchived:0,unassignedPairs:0,unassignedAssets:0,pendingUnassigned:0});
   let resources;
   n.progress=0;
@@ -472,7 +478,17 @@ async function execute(env,args,open,deliver){
         registry,receipts.map(r=>r.asset)));
       // Only a complete inventory can leave the diagnostic stage. Keep the
       // original active count, including every pending local reference.
-      if(!n.local&&!n.pendingFiles&&!n.unreferenced&&!n.pairsUnknownPlan&&
+      if(scope.deferredCovers){
+        check(n.local===scope.deferredCovers.length&&n.pendingFiles===n.local&&n.localActive===n.local&&
+          !n.invalid&&!n.ambiguous&&!n.unmatched&&!n.unreferenced&&!n.wrongPins&&!n.pairsUnknownPlan&&
+          !n.copyMissing&&!n.pendingUnassigned&&n.eligiblePairs+n.pendingFiles===n.pairsActive&&
+          n.unassignedPairs===n.pairsUnassigned);
+        const {prepareDeferredCovers}=await import('../../cloudflare/plan-photo-deferred-v3.mjs');
+        const prepared=prepareDeferredCovers(pilot,snapshot,registry,scope.deferredCovers,scope.expiry,ctx.verifiedPhotos);
+        n.deferredCovers=prepared.deferredCovers;
+        deliver(prepared.seed);
+        n.readyToSeed=1;
+      }else if(!n.local&&!n.pendingFiles&&!n.unreferenced&&!n.pairsUnknownPlan&&
         n.eligiblePairs===n.pairsActive&&n.unassignedPairs===n.pairsUnassigned){
         deliver(bindPhotoSeed(pilot,snapshot,registry,scope.expiry,ctx.verifiedPhotos));
         n.readyToSeed=1;
@@ -497,7 +513,7 @@ async function execute(env,args,open,deliver){
   if(n.drift||n.wrongPins)n.failed=1;
   // For verification, readiness means ready to seed, never published.
   if(verify&&n.failed)n.readyToSeed=0;
-  n.notReady=Number(!!(n.failed||n.invalid||n.unmatched||n.ambiguous||n.local||n.pairsUnknownPlan||(verify?!n.readyToSeed:n.legacy)||
+  n.notReady=Number(!!(n.failed||n.invalid||n.unmatched||n.ambiguous||n.local!==(n.deferredCovers??0)||n.pairsUnknownPlan||(verify?!n.readyToSeed:n.legacy)||
     n.photoErrors||n.photoMismatch||n.photoMissing||n.planErrors||n.planMismatch||n.planMissing));
   return n;
 }

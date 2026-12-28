@@ -16,7 +16,7 @@ isolated deployment before connecting an operator job.
 | Input | Treatment |
 | --- | --- |
 | `chantiers` and `companies` | Check the pinned active site. Read the organization's directory to catch duplicate names across companies. Store only opaque ID and alias keys. |
-| `organization_memberships` and `profiles` | Require an admitted actor, active status, matching organization, role, role version and company. |
+| `organization_memberships` and `profiles` | Require an admitted actor, active status, matching organization, role, role version and company. Read `is_primary` and `updated_at` on competing active memberships. As in the account reader, stop if another organization takes precedence or ties. |
 | `notification_preferences` | Read the matching actor and organization. Keep explicit email, push, reserve events, critical and quiet-hours settings per channel. Ignore unrelated fields. |
 | `email_optouts` | Match globally against the trimmed, lowercased profile address at source. Return only eligibility. Never look up a destination for an opted-out address. |
 | `push_tokens` and `web_push_subscriptions` | Check for an enabled native token or a browser subscription in scope. Device details remain in the delivery system. |

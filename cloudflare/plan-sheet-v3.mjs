@@ -40,7 +40,9 @@ const allowed=`select p.id from public.site_plans p
 export function createSheetWriter(options,rebuild) {
   const {db,pool,loader}=options;
   const {authority,scope,validate}=buildAuthority(options);
-  const writer=createPlanCoordinator({db,source:createPlanPostgresSource({pool,authority,loader})});
+  const source=createPlanPostgresSource({pool,authority,loader});
+  check(source.d1Baseline===undefined&&options.pilot?.dataStore!=='d1','DISABLED');
+  const writer=createPlanCoordinator({db,source});
   check(typeof rebuild==='function','DISABLED');
   async function write(session,input,progress) {
     const x=snapshot(input,progress);

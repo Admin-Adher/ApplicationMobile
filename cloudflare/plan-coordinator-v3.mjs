@@ -17,6 +17,14 @@ const acquireD1 = `
   SELECT ?,?,?,?,?,? WHERE NOT EXISTS (
     SELECT 1 FROM bt_plan_writers WHERE org=? AND site=? AND status!='released'
   )`;
+// A concurrent publisher can replace or close the generation between a
+// command's preflight and its claim. Validate that same grant in the INSERT,
+// before the invalidation trigger fires. Imports have no reader grant.
+const acquireGrantedD1 = acquireD1 + ` AND EXISTS (
+    SELECT 1 FROM bt_generations g JOIN bt_grants a ON a.gen=g.gen
+    WHERE g.org=? AND g.site=? AND g.gen=? AND a.actor=? AND g.state='active'
+      AND min(g.valid_until,a.valid_until)>unixepoch('subsec')*1000
+  )`;
 const owned = `
   SELECT 1 AS held FROM bt_plan_writers w
   WHERE nonce=? AND org=? AND site=? AND operation=? AND status='held'
@@ -52,7 +60,7 @@ export function createPlanCoordinator({db, source, seedD1=false}) {
     check(result.success && Number.isSafeInteger(result.meta.changes) && result.meta.changes>0,'CLAIM_UNCERTAIN');
   }
 
-  async function run(operation,scope,fn) {
+  async function run(operation,scope,fn,grant) {
     const {org,site} = scope ?? {};
     check(typeof org==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(org) &&
       typeof site==='string' && site.length && site.length<=255 && site.trim()===site &&
@@ -62,9 +70,16 @@ export function createPlanCoordinator({db, source, seedD1=false}) {
     const claim = Object.freeze({org,site,operation,nonce:randomBytes(16).toString('hex')});
     // A lost acquisition response must not start any external call. Claims
     // left held by a lost response or process crash require reconciliation.
-    const result = baseline===undefined
-      ? await db.prepare(acquire).bind(...key(claim),org,site).run()
-      : await db.prepare(acquireD1).bind(...key(claim),baseline,Number(seedD1),org,site).run();
+    let statement;
+    if(grant!==undefined) {
+      check(baseline!==undefined&&!seedD1&&grant?.gen&&grant.actor,'DISABLED');
+      statement=db.prepare(acquireGrantedD1).bind(...key(claim),baseline,0,org,site,org,site,grant.gen,grant.actor);
+    } else if(baseline!==undefined) {
+      statement=db.prepare(acquireD1).bind(...key(claim),baseline,Number(seedD1),org,site);
+    } else {
+      statement=db.prepare(acquire).bind(...key(claim),org,site);
+    }
+    const result = await statement.run();
     // At most one claim matches. Some adapters include trigger changes.
     check(result.success && Number.isSafeInteger(result.meta.changes) && result.meta.changes>=0,'CLAIM_UNCERTAIN');
     check(result.meta.changes>0,'BUSY');
@@ -103,7 +118,7 @@ export function createPlanCoordinator({db, source, seedD1=false}) {
   return Object.freeze({
     withExclusive:(scope,fn)=>run('publish',scope,fn),
     verifyFence,
-    mutateSite:(scope,fn)=>run('mutate',scope,fn),
+    mutateSite:(scope,fn,grant)=>run('mutate',scope,fn,grant),
   });
 }
 

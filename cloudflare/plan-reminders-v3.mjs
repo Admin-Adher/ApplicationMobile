@@ -130,6 +130,9 @@ const claimSql=`INSERT INTO bt_notice_claims(id,org,site,gen,baseline,actor,rese
   SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(
     SELECT 1 FROM bt_notice_claims WHERE org=? AND site=? AND reserve=? AND channel=? AND slot=?
       AND (actor=? OR target=?))`;
+const summaryClaimSql=claimSql+` AND NOT EXISTS(
+    SELECT 1 FROM bt_notice_claims WHERE org=? AND site=? AND day=?
+      AND mode='private' AND channel='push' AND kind='overdue' AND (actor=? OR target=?))`;
 
 // The operator publishes complete snapshots and revocations under the
 // external interlock. Never substitute a previous row on role or expiry
@@ -195,8 +198,43 @@ async function startHandoff(db,claim,expires) {
   return final?.ok===1;
 }
 
-export function createD1NoticePolicy({db,verifyNoticeFence}) {
+// Optional, negative-only cutover history. An old sender can have accepted
+// a message even when its reserve counter was never updated. Index the
+// reconciled slots separately from the live fence, never as permissions.
+function legacyHistory(history,pilot) {
+  const valid=x=>check(x,'NOTICE_HISTORY');
+  const exact=(value,keys)=>object(value)&&Object.keys(value).length===keys.length&&
+    keys.every(k=>Object.hasOwn(value,k));
+  valid(exact(history,['org','site','baseline','day','drained','complete','expected','slots']));
+  const {org,site,baseline,day:date,slots}=history;
+  valid(uuid(org)&&id(site)&&site!=='*'&&uuid(baseline)&&org===pilot?.org&&site===pilot.site&&
+    baseline===pilot.baseline&&date===day(Date.now())&&history.drained===true&&history.complete===true&&
+    Array.isArray(slots)&&slots.length===history.expected);
+  const index=new Set(),seen=new Set();
+  const key=(reserve,channel,slot,recipient)=>JSON.stringify([reserve,channel,slot,recipient]);
+  for(const entry of slots){
+    valid(exact(entry,['reserve','channel','slot','actor','target','outcome']));
+    const {reserve,channel,slot,actor,target,outcome}=entry;
+    valid(id(reserve)&&['email','push'].includes(channel)&&['accepted','uncertain'].includes(outcome)&&
+      (slot==='day/'+date||slot==='event/*'||(typeof slot==='string'&&slot.startsWith('event/')&&uuid(slot.slice(6))))&&
+      ((actor===null&&target===null)||(uuid(actor)&&typeof target==='string'&&/^[a-f0-9]{64}$/.test(target))));
+    const identity=key(reserve,channel,slot,[actor,target]);
+    valid(!seen.has(identity));
+    seen.add(identity);
+    index.add(key(reserve,channel,slot,actor));
+    index.add(key(reserve,channel,slot,target));
+  }
+  return attempt=>{
+    valid(attempt.org===org&&attempt.site===site&&attempt.baseline===baseline&&attempt.day===date);
+    const {reserve,channel,operation,actor,target}=attempt;
+    const candidates=operation===null?['day/'+date]:['event/'+operation,'event/*'];
+    return candidates.some(slot=>[actor,target,null].some(value=>index.has(key(reserve,channel,slot,value))));
+  };
+}
+
+export function createD1NoticePolicy({db,verifyNoticeFence,legacyNoticeHistory,pilot}) {
   check(typeof db?.withSession==='function'&&typeof verifyNoticeFence==='function','DISABLED');
+  const overlap=legacyNoticeHistory===undefined?null:legacyHistory(legacyNoticeHistory,pilot);
   return async scope=>{
     const {org,site,baseline,actor,channel,roleVersion}=scope;
     const read=()=>db.withSession('first-primary').prepare(currentPolicy)
@@ -212,7 +250,7 @@ export function createD1NoticePolicy({db,verifyNoticeFence}) {
     check(same(proof?.attempt,attempt)&&proof.legacyFenced===true&&proof.complete===true&&
       Number.isSafeInteger(proof.expires)&&proof.expires>Date.now()&&same(row,await read()),'NOTICE_POLICY');
     return {scope,directoryRevision,policyRevision,expires:Math.min(proof.expires,row.expires),complete:true,
-      legacyFenced:true,current:true,suppressed:proof.suppressed!==false||row.opted_out!==0,
+      legacyFenced:true,current:true,suppressed:proof.suppressed!==false||row.opted_out!==0||overlap?.(attempt)===true,
       optedOut:row.opted_out!==0,preferences:JSON.parse(row.preferences),target:row.target,
       companies:JSON.parse(row.companies).map(c=>{
         check(object(c)&&Object.keys(c).length===2&&[c.id,c.alias].every(x=>typeof x==='string'&&
@@ -238,6 +276,10 @@ function createNotifier(options,privateMode) {
   const mode=privateMode?'private':'session';
   const notices=privateMode?pilot?.privateNotices:pilot?.notices;
   const deliverNotice=privateMode?options.deliverPrivateNotice:options.deliverNotice;
+  const summaries=privateMode&&pilot?.privateOverduePush==='summary';
+  const deliverSummary=options.deliverPrivateSummary;
+  check(!privateMode||pilot?.privateOverduePush===undefined||summaries,'DISABLED');
+  check(!summaries||notices==='preview'||(typeof deliverSummary==='function'&&deliverSummary!==deliverNotice),'DISABLED');
   check(typeof companyKey==='function'&&['preview','active'].includes(notices)&&
     (notices==='preview'||typeof deliverNotice==='function'),'DISABLED');
   const noticePolicy=createD1NoticePolicy(options);
@@ -294,7 +336,9 @@ function createNotifier(options,privateMode) {
       const result=await sql.prepare(`SELECT coalesce(max(c.streak),0) AS streak FROM bt_notice_claims c
         JOIN bt_notice_results r ON r.id=c.id AND r.outcome='accepted'
         WHERE c.org=? AND c.site=? AND c.reserve=? AND c.channel=? AND c.day=?
-          AND c.kind IN ('overdue','escalation')`).bind(org,site,reserve,channel,day(now-dayMs)).first();
+          AND c.kind IN ('overdue','escalation')
+          AND NOT EXISTS(SELECT 1 FROM bt_notice_push_summaries s WHERE s.id=c.id)`)
+        .bind(org,site,reserve,channel,day(now-dayMs)).first();
       check(Number.isSafeInteger(result?.streak));
       streak=result.streak;
     }
@@ -334,6 +378,7 @@ function createNotifier(options,privateMode) {
       // the actual delivery. The provider rechecks the same destination,
       // assignment and suppressions at the last possible point.
       const attempt=Object.freeze({...notice,role:user.role,companyId,nonce:randomBytes(16).toString('hex'),
+        ...(summaries&&channel==='push'&&notice.kind==='overdue'?{summary:true}:{}),
         ...(d1Policy?{source:'d1'}:{})});
       const approval=await verifyPrivateRecipient(attempt,claim);
       check(same(approval?.attempt,attempt)&&approval.siteAuthorized===true&&approval.assignmentVerified===true&&
@@ -354,7 +399,7 @@ function createNotifier(options,privateMode) {
         ?Math.min(until,checkedAt-(checkedAt%60000)+60000):until};
   }
 
-  async function process(session,request,scope) {
+  async function process(session,request,scope,expectedDay) {
     check(object(request)&&Object.keys(request).every(k=>['reserve','channel','operation'].includes(k))
       &&id(request.reserve)&&['push','email'].includes(request.channel)
       &&(!Object.hasOwn(request,'operation')||uuid(request.operation)));
@@ -362,14 +407,32 @@ function createNotifier(options,privateMode) {
     const first=await decide(credential,input);
     if(!first)return 'skipped';
     const n0=first.notice;
+    if(expectedDay!==undefined)check(expectedDay===n0.day,'EXPIRED');
     if(scope)check(scope.gen===n0.gen&&scope.actor===n0.actor&&scope.day===n0.day,'STALE_CURSOR');
     if(notices==='preview')return 'eligible';
     const {notice:n,until}=first;
     const {gen,actor,reserve,revision,channel,target,slot,kind,streak}=n;
     const claim=randomUUID(),sql=primary();
-    const result=await sql.prepare(claimSql).bind(claim,org,site,gen,baseline,actor,reserve,revision,channel,
-      target,kind,n.day,slot,streak,until,n.roleVersion,n.policyRevision,n.directoryRevision,mode,org,site,reserve,channel,slot,actor,target).run();
+    const summary=summaries&&channel==='push'&&kind==='overdue';
+    const insert=sql.prepare(summary?summaryClaimSql:claimSql).bind(claim,org,site,gen,baseline,actor,reserve,revision,channel,
+      target,kind,n.day,slot,streak,until,n.roleVersion,n.policyRevision,n.directoryRevision,mode,org,site,reserve,channel,slot,actor,target,
+      ...(summary?[org,site,n.day,actor,target]:[]));
+    // Both statements commit together. Losing a race cannot create a marker
+    // or a result for the other reserves on this or a later page.
+    let result;
+    if(summary){
+      const marker=sql.prepare('INSERT INTO bt_notice_push_summaries(id) SELECT id FROM bt_notice_claims WHERE id=?').bind(claim);
+      const reservation=await sql.batch([insert,marker]);
+      [result]=reservation;
+      check(reservation.length===2&&reservation[1]?.success&&reservation[1].meta?.changes===result?.meta?.changes,'CLAIM_UNKNOWN');
+    }else result=await insert.run();
     check(result?.success&&[0,1].includes(result.meta?.changes),'CLAIM_UNKNOWN');
+    if(summary&&!result.meta.changes){
+      const existing=await sql.prepare(`SELECT 1 AS claimed FROM bt_notice_claims
+        WHERE org=? AND site=? AND reserve=? AND channel='push' AND slot=? AND (actor=? OR target=?) LIMIT 1`)
+        .bind(org,site,reserve,slot,actor,target).first();
+      return existing?.claimed===1?'duplicate':'deferred';
+    }
     if(!result.meta.changes)return 'duplicate';
     // The claim is never released by timeout. Loss of the provider receipt or
     // of the final DB response is an operational incident, not a retry signal.
@@ -393,25 +456,29 @@ function createNotifier(options,privateMode) {
             Date.now()<expires&&day(Date.now())===n.day) {
           outcome='uncertain';
           const message=Object.freeze({...n,claim,expires});
-          const receipt=privateMode?await deliverNotice(message,next.lease):await deliverNotice(message);
-          if(receipt?.claim===claim&&['accepted','declined'].includes(receipt.outcome))outcome=receipt.outcome;
+          const receipt=summary?await deliverSummary(Object.freeze({claim,expires,nonce:next.lease.nonce})):
+            privateMode?await deliverNotice(message,next.lease):await deliverNotice(message);
+          const decision=receipt?.outcome;
+          if(Date.now()<expires&&['accepted','declined'].includes(decision)&&
+            same(receipt,{claim,outcome:decision}))outcome=decision;
         }
       }
     } catch { /* Never log recipient data or automatically replay a claim. */ }
     const saved=await sql.prepare('INSERT INTO bt_notice_results(id,outcome) VALUES(?,?)').bind(claim,outcome).run();
     check(saved?.success&&saved.meta?.changes===1,'OUTCOME_UNKNOWN');
-    return outcome;
+    return summary&&outcome==='accepted'?'summarized':outcome;
   }
   // One bounded, private scheduler step. Every delivery is authorized
   // separately even when a caller resumes with a saved cursor. Stop on
   // generation or account changes and restart at the beginning. A completed
   // claim cannot be replayed by a stale cursor.
-  async function daily(session,channel,cursor=null) {
+  async function daily(session,channel,cursor=null,expectedDay) {
     check(channel==='email'||channel==='push');
     const credential=structuredClone(session),position=structuredClone(cursor);
     const {user,control,deadline}=await principal(credential);
     const {actor}=user;
     const sql=primary(),today=day(Date.now());
+    if(expectedDay!==undefined)check(expectedDay===today,'EXPIRED');
     const live=privateMode?await sql.prepare(`SELECT gen,role,expires FROM bt_notice_private
       WHERE org=? AND site=? AND actor=? AND baseline=? AND channel=? AND role_version=? LIMIT 1`)
       .bind(org,site,actor,baseline,channel,user.roleVersion).first()
@@ -447,5 +514,5 @@ function createNotifier(options,privateMode) {
     const next=page.results.length>2?{...scope,after:page.results[1].reserve}:null;
     return {counts,next};
   }
-  return Object.freeze({daily,process:(session,request)=>process(session,request,null)});
+  return Object.freeze({daily,process:(session,request,expectedDay)=>process(session,request,null,expectedDay)});
 }

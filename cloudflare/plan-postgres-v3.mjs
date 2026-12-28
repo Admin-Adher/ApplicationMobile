@@ -48,6 +48,9 @@ export function createPlanPostgresWriter({db,pool,authority,loader}) {
   const writer=createPlanCoordinator({db,source});
   const publisher=createPlanPublisher({db,writer,loader});
   async function mutate(session,input,kind,authorize) {
+    // Account changes republish through this adapter with a D1 loader.
+    // Its owner marker must never be spent on a PostgreSQL reserve edit.
+    if(source.d1Baseline!==undefined)throw Error('DISABLED');
     const request=mutationRequest(kind,input);
     const subject=await authorize?.call(authority,session,request);
     const change=bindSubject(request,subject);

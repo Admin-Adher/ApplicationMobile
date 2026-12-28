@@ -16,7 +16,7 @@ const safe=fn=>async(...args)=>{try{return await fn(...args);}catch{throw Error(
 // resolves the lease and destination, independently checks the D1 claim,
 // current preferences and legacy interlock and consumes the nonce once.
 // No external URL, free-form text, address, device token or retry path.
-async function submit(relay,{claim,expires},lease) {
+async function submit(relay,{claim,expires},lease,summary=false) {
   check(uuid(claim)&&Number.isSafeInteger(expires)&&expires>Date.now()&&
     typeof lease?.nonce==='string'&&/^[a-f0-9]{32}$/.test(lease.nonce));
   const controller=new AbortController();
@@ -27,7 +27,9 @@ async function submit(relay,{claim,expires},lease) {
     timer=setTimeout(()=>{controller.abort();reject(Error('NOTICE_TIMEOUT'));},timeout);
   });
   async function send() {
-    const response=await relay.fetch(new Request('https://notice.internal/v3/submit',{
+    const method=summary?'fetchDailySummary':'fetch';
+    const endpoint=summary?'daily-summary':'submit';
+    const response=await relay[method](new Request('https://notice.internal/v3/'+endpoint,{
       method:'POST',redirect:'error',signal:controller.signal,
       headers:{'content-type':'application/json','idempotency-key':claim},
       body:JSON.stringify({claim,expires,nonce:lease.nonce}),
@@ -85,11 +87,13 @@ export function createPrivateNoticeJobs(options={}) {
   const {db,noticeQueue,noticeRelay}=options;
   const pilot=structuredClone(options.pilot);
   const {org,site,baseline,noticeJobs:mode,noticeQueueName}=pilot??{};
+  const summaries=pilot?.privateOverduePush==='summary';
   check(['preview','active'].includes(mode)&&mode===pilot.privateNotices&&pilot.noticeImport===true&&
     typeof noticeQueueName==='string'&&/^[a-z0-9-]{1,63}$/.test(noticeQueueName)&&
     typeof noticeQueue?.sendBatch==='function'&&typeof noticeQueue?.send==='function'&&
     (mode==='preview'||(pilot.noticeRelay==='d1'&&typeof noticeRelay?.authorize==='function'&&
-      typeof noticeRelay?.fetch==='function')));
+      typeof noticeRelay?.fetch==='function'&&(!summaries||(typeof noticeRelay.fetchDailySummary==='function'&&
+        noticeRelay.fetchDailySummary!==noticeRelay.fetch)))));
   const pins=privateNoticeRecipients(pilot);
   check(pins.size>0&&pins.size<=64);
   const routes=new Map();
@@ -99,13 +103,15 @@ export function createPrivateNoticeJobs(options={}) {
     const route=createHash('sha256').update(JSON.stringify([
       'v3',noticeQueueName,mode,org,site,baseline,actor,role,companyId,roleVersion,channel,
       ...(pilot.privateNoticeSource==='d1'?['d1']:[]),
+      ...(summaries&&channel==='push'?['summary']:[]),
     ])).digest('hex');
     routes.set(route,{actor,channel,roleVersion});
   }
   const notifier=createPrivateNotifier({...options,pilot,
     verifyPrivateRecipient:mode==='active'?(attempt,claim)=>noticeRelay.authorize(attempt,claim)
       :options.verifyPrivateRecipient,
-    deliverPrivateNotice:(message,lease)=>submit(noticeRelay,message,lease)});
+    deliverPrivateNotice:(message,lease)=>submit(noticeRelay,message,lease),
+    deliverPrivateSummary:message=>submit(noticeRelay,message,message,true)});
   const primary=()=>db.withSession('first-primary');
   async function generation() {
     const row=await primary().prepare(current).bind(org,site,baseline).first();
@@ -159,7 +165,7 @@ export function createPrivateNoticeJobs(options={}) {
         WHERE org=? AND site=? AND reserve=? AND slot=? AND channel=? AND (actor=? OR target=?) LIMIT 1`)
         .bind(org,site,row.reserve,'event/'+job.operation,channel,actor,policy.target).first();
       if(duplicate?.claimed===1)return {duplicate:1};
-      const outcome=await notifier.process(actor,{reserve:row.reserve,channel,operation:job.operation});
+      const outcome=await notifier.process(actor,{reserve:row.reserve,channel,operation:job.operation},job.date);
       if(outcome==='skipped')check(await generation()===gen);
       return {[outcome]:1};
     }
@@ -167,7 +173,9 @@ export function createPrivateNoticeJobs(options={}) {
     if(cursor!==null)check(exact(cursor,['gen','after'])&&uuid(cursor.gen)&&typeof cursor.after==='string'&&
       cursor.after.length>0&&cursor.after.length<=255);
     const start=cursor?.gen===gen?{...cursor,actor,channel,day:job.date}:null;
-    const {counts,next}=await notifier.daily(actor,channel,start);
+    // A first page has no cursor. Pin it to the scheduled UTC day too,
+    // even if account or generation lookup crosses midnight.
+    const {counts,next}=await notifier.daily(actor,channel,start,job.date);
     check(await generation()===gen&&job.date===day(Date.now()));
     if(next)await noticeQueue.send({...job,cursor:{gen:next.gen,after:next.after}});
     return counts;

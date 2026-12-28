@@ -53,7 +53,7 @@ export function createD1Writer(options) {
       plan:kind==='create'?command.plan:undefined});
     // Before invalidating the active site, reject foreign, inaccessible
     // and missing plan references. Read the stored plan for an existing pin.
-    const active=await db.withSession('first-primary').prepare(`SELECT c.plan
+    const active=await db.withSession('first-primary').prepare(`SELECT c.plan,g.gen
       FROM bt_generations g JOIN bt_catalog c ON c.gen=g.gen JOIN bt_grants a ON a.gen=g.gen
       WHERE g.org=? AND g.site=? AND g.state='active' AND a.actor=?
       AND min(g.valid_until,a.valid_until)>?
@@ -76,7 +76,7 @@ export function createD1Writer(options) {
       const capacity=syncCapacityD1(db,held,pilot.baseline);
       return sheet ? commitSheetD1(db,held,kind,args,after.user,capacity)
         : commitReserveD1(db,held,change,actorName,capacity,after.user);
-    });
+    },{gen:active.gen,actor});
     try {
       const current=await rebuild();
       return {result,refresh:'published',generation:current.gen};
@@ -144,10 +144,16 @@ export async function importD1Journals(options,inventory) {
   const source=createD1Source({...options,pilot,directory:createAccountDirectory({...options,pilot})});
   const scope={org:pilot.org,site:pilot.site};
   const data=structuredClone(inventory);
+  const defer=Object.hasOwn(options,'deferredCovers'),photoSeed=options.deferredCovers;
   check(data.org===scope.org&&data.site===scope.site&&data.baseline===pilot.baseline,'SCOPE');
   const plans=new Set(data.sheets.plans.map(row=>row.id));
   check(plans.size===data.reserves.plans.length&&data.reserves.plans.every(row=>plans.has(row.id)),'INVENTORY');
   await verifyImport(db,pilot,data,inventory);
+  let deferred;
+  if(defer){
+    const {deferredCoverImport}=await import('./plan-photo-deferred-v3.mjs');
+    deferred=await deferredCoverImport(photoSeed,db,pilot,data.reserves.reserves);
+  }
   // Only the offline operator has this connection. Hold the source's
   // shared cutover lock across both imports, never a request-time read.
   // This transaction cannot undo D1 commits. A partial seed must remain
@@ -164,13 +170,22 @@ export async function importD1Journals(options,inventory) {
       [scope.org,scope.site,pilot.baseline]);
     check(rows?.length===1 && rows[0]?.locked===true,'CUTOVER');
     for(const [seed,records] of [[seedReserveD1,data.reserves],[seedSheetsD1,data.sheets]]) {
+      deferred?.live();
       const coordinator=createPlanCoordinator({db,source,seedD1:seed===seedReserveD1});
-      await coordinator.mutateSite(scope,async c=>seed(db,{...c,validUntil:await source.fence(c)},records));
+      await coordinator.mutateSite(scope,async c=>{
+        const until=await source.fence(c);
+        deferred?.live();
+        const validUntil=deferred?Math.min(deferred.expiry,until):until;
+        if(deferred&&seed===seedReserveD1)records.reserves=await deferred.persist(c,validUntil);
+        return seed(db,{...c,validUntil},records);
+      });
     }
+    deferred?.live();
     check((await conn.query('COMMIT'))?.command==='COMMIT','COMMIT_UNKNOWN');
     discard=false;
   } catch(error) {
     try {await conn.query('ROLLBACK');} catch { /* discard below */ }
     throw error;
   } finally {conn.release(discard);}
+  deferred?.finish();
 }

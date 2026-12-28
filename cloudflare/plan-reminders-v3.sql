@@ -134,6 +134,38 @@ CREATE TABLE IF NOT EXISTS bt_notice_results (
 );
 CREATE INDEX IF NOT EXISTS bt_notice_history ON bt_notice_claims(org,site,reserve,channel,day);
 
+-- A summary is authorized by one eligible private reminder. The authorization
+-- is not proof of delivery for that reserve or any other individual reserve.
+CREATE TABLE IF NOT EXISTS bt_notice_push_summaries (
+  id TEXT PRIMARY KEY NOT NULL REFERENCES bt_notice_claims(id)
+);
+CREATE INDEX IF NOT EXISTS bt_notice_daily_actor ON bt_notice_claims(org,site,day,actor)
+  WHERE mode='private' AND channel='push' AND kind='overdue';
+CREATE INDEX IF NOT EXISTS bt_notice_daily_target ON bt_notice_claims(org,site,day,target)
+  WHERE mode='private' AND channel='push' AND kind='overdue';
+CREATE TRIGGER IF NOT EXISTS bt_notice_summary_guard BEFORE INSERT ON bt_notice_push_summaries
+WHEN EXISTS(SELECT 1 FROM bt_notice_push_summaries WHERE id=NEW.id)
+  OR EXISTS(SELECT 1 FROM bt_notice_handoffs WHERE id=NEW.id)
+  OR EXISTS(SELECT 1 FROM bt_notice_results WHERE id=NEW.id)
+  OR NOT EXISTS(SELECT 1 FROM bt_notice_claims c WHERE c.id=NEW.id
+    AND c.mode='private' AND c.channel='push' AND c.kind='overdue' AND c.day=date('now')
+    AND NOT EXISTS(SELECT 1 FROM bt_notice_claims p WHERE p.org=c.org AND p.site=c.site
+      AND p.day=c.day AND p.mode='private' AND p.channel='push' AND p.kind='overdue'
+      AND p.id<>c.id AND (p.actor=c.actor OR p.target=c.target)))
+BEGIN SELECT RAISE(ABORT,'notice summary rejected'); END;
+CREATE TRIGGER IF NOT EXISTS bt_notice_summary_fixed BEFORE UPDATE ON bt_notice_push_summaries
+BEGIN SELECT RAISE(ABORT,'immutable notice summary'); END;
+CREATE TRIGGER IF NOT EXISTS bt_notice_summary_retained BEFORE DELETE ON bt_notice_push_summaries
+BEGIN SELECT RAISE(ABORT,'permanent notice summary'); END;
+-- A worker with stale settings cannot start a second ordinary reminder.
+CREATE TRIGGER IF NOT EXISTS bt_notice_summary_protect BEFORE INSERT ON bt_notice_claims
+WHEN NEW.mode='private' AND NEW.channel='push' AND NEW.kind='overdue'
+  AND EXISTS(SELECT 1 FROM bt_notice_claims c JOIN bt_notice_push_summaries s USING(id)
+    WHERE c.org=NEW.org AND c.site=NEW.site AND c.day=NEW.day
+      AND c.mode='private' AND c.channel='push' AND c.kind='overdue'
+      AND (c.actor=NEW.actor OR c.target=NEW.target))
+BEGIN SELECT RAISE(ABORT,'notice summary already reserved'); END;
+
 -- The live guard and the claim are in the same statement. No replacing a
 -- claim by ID, actor or shared endpoint, including via INSERT OR REPLACE.
 CREATE TRIGGER IF NOT EXISTS bt_notice_claim_guard BEFORE INSERT ON bt_notice_claims

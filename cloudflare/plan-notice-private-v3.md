@@ -109,8 +109,10 @@ pool and D1 binding above. Use the same values for `pilot.noticeJobs` and
 `pilot.privateNotices`, starting with `preview`. Both require explicit
 configuration. Set `pilot.noticeImport=true`, pin `pilot.noticeQueueName`
 and provide the corresponding dedicated Cloudflare Queue as
-`options.noticeQueue`. Apply the additive recent writer index in
-`plan-reminders-v3.sql` on the private database. Validate the query plan,
+`options.noticeQueue`. Apply the additive recent writer index and the
+summary ledger and guards in `plan-reminders-v3.sql` on the private
+database before updating either worker, including when summaries are
+disabled. The receipt and streak checks use that ledger. Validate the query plan,
 limits and existing schema first. Keep the queue, audit logs, failure
 queue, binding access and reserve cursors private.
 
@@ -146,7 +148,7 @@ export default {
   and expiry budgets on synthetic traffic before enabling a site.
 - For active jobs set `pilot.noticeRelay='d1'` and supply
   `options.noticeRelay` with private `authorize` and `fetch` methods.
-  Follow the D1 relay contract below. Its sole submission path is
+  Follow the D1 relay contract below. The default submission path is
   POST `/v3/submit`. The body contains
   `claim`, `expires` and the second authorization `nonce`. The Idempotency-Key
   header is the claim. The relay must resolve and consume its independent
@@ -172,6 +174,68 @@ export default {
   separate. Verify all routing versions and other producers, drain pending
   work and reconcile prior slots before authorizing the relay. The
   environment switch alone cannot prove exclusive delivery.
+
+### Optional daily push summary
+
+Leave `pilot.privateOverduePush` unset for ordinary delivery. To test a
+generic daily push, use `'summary'` on both the private worker and its
+relay. Drain previous queues first. Use a separate queue for preview.
+Preview counts eligible reserves without claiming slots. It does not
+predict the number of submitted summaries. Email, creation and status
+events, admin escalations and authenticated sessions keep their own rules.
+Do not run an independent session reminder schedule for the same audience.
+
+- Provide the separate relay method `fetchDailySummary(request)` on the
+  private binding, accepting only POST `/v3/daily-summary`. It must call
+  the dedicated provider method `submitDailySummary(message,options)`.
+  A direct private adapter must implement `deliverPrivateSummary(message)`.
+  The submission contains only `claim`, `expires` and `nonce`. Authorization
+  includes `summary=true` to verify the eligible reserve and the lease.
+  The provider must deliver only a generic reminder to review overdue
+  items. Never include a reserve identifier, title, description, attachment,
+  count or link. No single-reserve transport may serve as fallback.
+- One D1 transaction reserves the first eligible ordinary push and records
+  its immutable summary marker. A prior ordinary private push for the same
+  organization, site, UTC day and actor or destination also consumes the
+  budget. Retries, policy revisions, a rebuild, refusal or an uncertain
+  receipt cannot release it. Confirm the provider also excludes the
+  previous delivery system for the entire recipient day during cutover.
+- A confirmed summary increments `summarized`. An exact claim replay is
+  `duplicate`. Other eligible reserves count as `deferred` on that page.
+  There is no automatic replay or successful receipt for those reserves.
+  Page counters include observations on repeated page reads. Reevaluate
+  eligibility on the next UTC day. A summary does not advance any
+  individual reserve's accepted reminder streak.
+
+**Before activation, validate how each reserve should escalate after a
+summary.** A generic reminder cannot establish seven consecutive
+individual reminders. Leave this option disabled until that treatment
+and the dedicated provider behavior have been approved.
+
+### Carry over prior deliveries during the switch
+
+After draining old producers, use the same optional
+`options.legacyNoticeHistory` in the session and private workers for an
+additional check against the reconciled provider ledger. Keep that ledger
+in private durable storage and load the snapshot on every worker start.
+The snapshot can only suppress a slot. The live fence, opt-outs, provider
+lock and idempotency checks remain mandatory with or without a snapshot.
+
+- Set `org`, `site` and `baseline` to the reviewed scope and `day` to the
+  current UTC date. Set `complete` and `drained` to true only after verifying
+  both conditions. Use the independent count of distinct reconciled rows
+  for `expected`. Duplicate rows, a count mismatch, an old date or invalid
+  scope stop initialization. Refresh the snapshot before the next UTC day.
+- Supply `slots` as records with exactly `reserve`, `channel`, `slot`,
+  `actor`, `target` and `outcome`. Include both `accepted` and `uncertain`
+  outcomes for `email` and `push`. Keep addresses and tokens out. Either a
+  matching actor UUID or the same opaque destination key blocks redelivery.
+  If the pair cannot be established, use null for both to block everyone
+  for the reserve, channel and slot.
+- Use `day/YYYY-MM-DD` for current reminders and `event/<operation UUID>`
+  for recent transitions. Use `event/*` to hold all transitions on that
+  reserve and channel if the legacy operation cannot be identified.
+  Keep dispatch stopped if even this mapping cannot be established.
 
 Run the tests with Node 24. They use local SQL, provider doubles and
 TypeScript route bodies with simulated server dependencies.

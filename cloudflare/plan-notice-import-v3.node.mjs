@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {actor,org,site,fixture,create,req,token} from './plan-d1-fixture.mjs';
+import {actor,org,site,fixture,create,req,token,status} from './plan-d1-fixture.mjs';
 import {createNoticeImporter} from './plan-notice-import-v3.mjs';
 import {createPlanNotifier,createPrivateNotifier,suppressNoticeDestination} from './plan-reminders-v3.mjs';
 import {createD1NoticeRelay,noticeRelayCounts} from './plan-notice-relay-v3.mjs';
@@ -23,7 +23,7 @@ function source(t) {
     'reserve_critical_email','reserve_critical_push','critical_always_push','quiet_hours_enabled'];
   sql.exec(`CREATE TABLE chantiers(id,organization_id,deleted_at,company_ids);
     CREATE TABLE companies(id,name,organization_id);
-    CREATE TABLE organization_memberships(user_id,organization_id,company_id,status,role,role_version);
+    CREATE TABLE organization_memberships(user_id,organization_id,company_id,status,role,role_version,is_primary,updated_at);
     CREATE TABLE profiles(id,organization_id,company_id,role,email);
     CREATE TABLE notification_preferences(user_id,organization_id,
       ${flags.map(k=>k+' INTEGER NOT NULL DEFAULT 1').join(',')},
@@ -36,7 +36,7 @@ function source(t) {
   add('chantiers',site,org,null,JSON.stringify([company]));
   add('companies',company,label,org);
   function member(a) {
-    add('organization_memberships',a,org,company,'active','conducteur','5');
+    add('organization_memberships',a,org,company,'active','conducteur','5',1,10);
     add('profiles',a,org,company,'conducteur',' Test@Example.Invalid ');
     sql.prepare('INSERT INTO notification_preferences(user_id,organization_id) VALUES(?,?)').run(a,org);
     add('push_tokens',a,org,1,'never-copy-a-push-token');
@@ -356,6 +356,25 @@ test('no fuzzy subcontractor assignment and no provider submission on stale or i
   assert.deepEqual(sent,[]);
 });
 
+test('a stale profile cannot authorize notifications after a primary organization switch',async t=>{
+  const {refresh,run,opts,src,recipient,sent,expected}=await background(t);
+  const other=randomUUID();
+  src.add('organization_memberships',recipient,other,'other','active','conducteur','1',0,11);
+  assert.equal((await refresh(1)).suppressed,0);
+  let pass=0;
+  assert.equal(await run({verifyPrivateRecipient:async a=>{
+    if(++pass===2)src.sql.prepare('UPDATE organization_memberships SET is_primary=organization_id=? WHERE user_id=?')
+      .run(other,recipient);
+    return opts.verifyPrivateRecipient(a);
+  }}),'revoked');
+  expected.members--;expected.preferences--;
+  assert.equal((await refresh(2)).suppressed,2);
+  // Two equally recent secondary memberships are also ambiguous.
+  src.sql.prepare('UPDATE organization_memberships SET is_primary=0,updated_at=10 WHERE user_id=?').run(recipient);
+  assert.equal((await refresh(3)).suppressed,2);
+  assert.deepEqual(sent,[]);
+});
+
 test('a late opt-out, ban, membership or directory change prevents the private dispatch',async t=>{
   for(const issue of ['optout','role','account','company','preference','withdraw','inactive','generation','site']) {
     const {refresh,run,sent,opts,src,recipient,x}=await background(t);
@@ -519,6 +538,28 @@ test('private jobs reject the wrong queue, unexpected fields, wrong scope, stale
   assert.equal(calls.length,0);
 });
 
+test('an event or first daily page crossing midnight cannot consume the next UTC slot',async t=>{
+  const {jobs,schedule,options,consume,calls,sql}=await jobFixture(t);
+  await schedule();
+  await schedule(dailyCron);
+  const clock=Date.now;
+  const now=t.mock.method(Date,'now',clock);
+  const worker=createPrivateNoticeJobs({...options,db:{withSession(mode){
+    now.mock.mockImplementation(clock);
+    return options.db.withSession(mode);
+  }}});
+  const yesterday=clock()-86400000;
+  for(const job of [jobs[0],jobs[2]]){
+    const previous={...job,date:new Date(yesterday).toISOString().slice(0,10)};
+    now.mock.mockImplementation(()=>yesterday);
+    await assert.rejects(consume(previous,worker),/^Error: NOTICE_JOB$/);
+    assert.deepEqual(await consume(previous,worker),{expired:1});
+  }
+  assert.equal(calls.length,0);
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_claims').get().n,0);
+  assert.deepEqual(await consume(jobs[2]),{accepted:1});
+});
+
 test('private relay ambiguity consumes the claim and malformed receipts never become acceptance',async t=>{
   for(const reply of [
     ()=>{throw Error('sensitive provider error');},
@@ -631,6 +672,49 @@ async function relayFixture(t,{approve,submit,forward,wrap}={}){
   return {...x,relay,verified,submitted,posted,provider,worker,
     consume:(index=0)=>x.consume(x.jobs[index],worker)};
 }
+
+test('cutover preserves prior accepted and unresolved slots across account or destination changes',async t=>{
+  const x=await relayFixture(t);
+  const {options,relay,jobs,pilot,recipient,operation,submitted,sql}=x;
+  const {org,site,baseline}=pilot;
+  const date=jobs[0].date;
+  const slots=[
+    // Same recipient, new destination.
+    {reserve:create.reserve,channel:'email',slot:'day/'+date,actor:recipient,target:opaque('previous'),outcome:'accepted'},
+    // A different actor now uses the original destination.
+    {reserve:create.reserve,channel:'push',slot:'event/'+operation,actor:randomUUID(),
+      target:opaque('push'+recipient),outcome:'uncertain'},
+    // No reliable mapping for old email events, so hold the whole slot.
+    {reserve:create.reserve,channel:'email',slot:'event/*',actor:null,target:null,outcome:'uncertain'},
+  ];
+  const history={org,site,baseline,day:date,expected:3,complete:true,drained:true,slots};
+  const worker=createPrivateNoticeJobs({...options,noticeRelay:relay,legacyNoticeHistory:history});
+  slots.length=0;
+  await worker.scheduled({cron:dailyCron,scheduledTime:Date.now()});
+  const consume=job=>worker.queue({queue:'synthetic',messages:[{body:job}]});
+  assert.deepEqual(await Promise.all(jobs.map(consume)),[{skipped:1},{skipped:1},{skipped:1},{accepted:1}]);
+  assert.deepEqual(await consume(jobs[3]),{duplicate:1});
+  assert.equal(submitted.length,1);
+  assert.deepEqual(sql.prepare('SELECT channel,slot FROM bt_notice_claims').all().map(row=>({...row})),
+    [{channel:'push',slot:'day/'+date}]);
+});
+
+test('a cutover history cannot authorize delivery, cross scopes or silently drop an unknown row',async t=>{
+  const {options,relay,pilot,jobs,submitted,sql}=await relayFixture(t);
+  const {org,site,baseline}=pilot;
+  const history={org,site,baseline,day:jobs[0].date,expected:0,complete:true,drained:true,slots:[]};
+  const build=(legacyNoticeHistory,patch)=>createPrivateNoticeJobs({...options,noticeRelay:relay,legacyNoticeHistory,...patch});
+  const row={reserve:create.reserve,channel:'email',slot:'event/*',actor:null,target:null,outcome:'uncertain'};
+  for(const patch of [{site:'different'},{baseline:randomUUID()},{org:randomUUID()},{day:'2000-01-01'},
+    {drained:false},{complete:false},{expected:1},{expected:2,slots:[row,row]},
+    ...[{target:'contact'},{channel:'sms'},{slot:'event/no-id'},{outcome:'unknown'},{raw:true}]
+      .map(change=>({expected:1,slots:[{...row,...change}]}))])
+    assert.throws(()=>build({...history,...patch}),/NOTICE_HISTORY/);
+  const worker=build(history,{verifyNoticeFence:async attempt=>({...await options.verifyNoticeFence(attempt),legacyFenced:false})});
+  await assert.rejects(worker.queue({queue:'synthetic',messages:[{body:jobs[0]}]}),/^Error: NOTICE_JOB$/);
+  assert.equal(submitted.length,0);
+  assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_claims').get().n,0);
+});
 
 test('the D1 relay accepts only explicitly enabled, private jobs with both provider operations',async t=>{
   const {options,pilot,provider}=await relayFixture(t);
@@ -770,6 +854,24 @@ test('receipt disagreement is refused before a conclusive provider decline is re
   assert.deepEqual(await x.consume(),{declined:1});
   assert.ok(blocked);
   assert.equal(x.sql.prepare('SELECT outcome FROM bt_notice_relay_receipts').get().outcome,'declined');
+});
+
+test('a delayed abort timer cannot validate a provider receipt outside the relay deadline',async t=>{
+  const clock=Date.now;
+  const now=t.mock.method(Date,'now',clock);
+  const x=await relayFixture(t,{submit:({claim})=>{
+    const delayed=clock()+2501;
+    now.mock.mockImplementation(()=>delayed);
+    return {claim,outcome:'accepted'};
+  }});
+  const result=await x.consume();
+  now.mock.mockImplementation(clock);
+  assert.deepEqual(result,{uncertain:1});
+  assert.deepEqual(await x.consume(),{duplicate:1});
+  assert.equal(x.submitted.length,1);
+  assert.deepEqual(await noticeRelayCounts(x.options.db,x.pilot),{
+    leases:1,spent:1,accepted:0,declined:0,spentWithoutReceipt:1,unmatchedReceipts:0,
+  });
 });
 
 test('a provider timeout leaves a consumed but unresolved relay key and an aborted callback',async t=>{
@@ -973,4 +1075,160 @@ test('a malformed, incomplete or stale sealed catalogue cannot authorize a D1 no
     assert.equal(x.sql.prepare('SELECT count(*) n FROM bt_notice_claims').get().n,0);
     assert.equal(x.submitted.length,0);
   }
+});
+
+async function moreDue(x,count=2){
+  for(let i=2;i<=count;i++){
+    const result=await x.cmd.createReserve(req,{...create,operation:randomUUID(),reserve:'pin-'+i,
+      fields:{...create.fields,company:label,deadline:'2020-01-01'}});
+    assert.equal(result.refresh,'published');
+  }
+}
+
+async function summaryJobs(t,{reply,withdraw,count=2}={}){
+  const x=await relayFixture(t);
+  await moreDue(x.x,count);
+  const {options,provider,sql,submitted,jobs}=x;
+  const pilot={...x.pilot,privateOverduePush:'summary'};
+  const summaries=[],wrong=[];
+  const gateway={...provider,async submitDailySummary(message,{idempotencyKey}){
+    summaries.push({message,idempotencyKey});
+    return reply?reply(message):{claim:message.claim,outcome:'accepted'};
+  }};
+  const relay=createD1NoticeRelay({...options,pilot,noticeProvider:gateway});
+  const noticeRelay={...relay,async fetchDailySummary(request){
+    // Even the same credential cannot reach the single-reserve transport.
+    assert.equal(request.url,'https://notice.internal/v3/daily-summary');
+    wrong.push((await relay.fetch(relayRequest(await request.clone().json()))).status);
+    if(withdraw){
+      const {channel,target}=sql.prepare("SELECT channel,target FROM bt_notice_claims WHERE kind='overdue'").get();
+      await suppressNoticeDestination(options.db,channel,target);
+    }
+    return relay.fetchDailySummary(request);
+  }};
+  const worker=createPrivateNoticeJobs({...options,pilot,noticeRelay});
+  jobs.length=0;
+  await worker.scheduled({cron:dailyCron,scheduledTime:Date.now()});
+  return {...x,pilot,worker,relay,noticeRelay,gateway,summaries,wrong,submitted,
+    consume:(index=1)=>worker.queue({queue:'synthetic',messages:[{body:jobs[index]}]})};
+}
+
+test('private push summary holds one site/day slot across concurrent pages, redelivery and a rebuild',async t=>{
+  const x=await summaryJobs(t,{count:3});
+  const {sql,summaries,submitted,wrong,consume}=x;
+  const pages=await Promise.all([consume(),consume()]);
+  assert.deepEqual(pages.map(c=>c.deferred),[1,1]);
+  assert.equal(pages.filter(c=>c.summarized===1).length,1);
+  assert.equal(pages.filter(c=>c.duplicate===1).length,1);
+  assert.deepEqual(await consume(2),{deferred:1});
+  assert.deepEqual(await consume(3),{deferred:1});
+  await x.x.service.rebuild();
+  assert.deepEqual(await consume(),{duplicate:1,deferred:1});
+  assert.deepEqual(wrong,[409]);
+  assert.equal(submitted.length,0);
+  assert.equal(summaries.length,1);
+  const {message,idempotencyKey}=summaries[0];
+  assert.deepEqual(Object.keys(message).sort(),['claim','expires','nonce']);
+  assert.equal(message.claim,idempotencyKey);
+  for(const name of ['claims','results','push_summaries','relay_uses','relay_receipts'])
+    assert.equal(sql.prepare('SELECT count(*) n FROM bt_notice_'+name).get().n,1);
+  assert.throws(()=>sql.exec('DELETE FROM bt_notice_push_summaries'));
+  assert.throws(()=>sql.exec('UPDATE bt_notice_push_summaries SET id=id'));
+  assert.throws(()=>sql.exec('INSERT OR REPLACE INTO bt_notice_push_summaries SELECT * FROM bt_notice_push_summaries'));
+  // Regular email and new event notifications use the regular relay.
+  assert.deepEqual(await consume(0),{accepted:2});
+  const start=x.jobs.length;
+  await x.worker.scheduled({cron:'* * * * *',scheduledTime:Date.now()});
+  assert.deepEqual(await consume(start+1),{accepted:1});
+  assert.equal(submitted.length,3);
+  assert.equal(summaries.length,1);
+});
+
+test('declined, missing or revoked push summary receipts never fall back or free a daily slot',async t=>{
+  for(const state of ['declined','uncertain','withdraw']){
+    const x=await summaryJobs(t,{withdraw:state==='withdraw',reply:({claim})=>{
+      if(state==='uncertain')throw Error('offline');
+      return {claim,outcome:'declined'};
+    }});
+    const result=await x.consume();
+    assert.deepEqual(result,state==='withdraw'?{uncertain:1,skipped:1}:{[state]:1,deferred:1});
+    await x.consume();
+    assert.equal(x.summaries.length,state==='withdraw'?0:1);
+    assert.equal(x.submitted.length,0);
+    assert.equal(x.sql.prepare("SELECT count(*) n FROM bt_notice_results WHERE outcome='accepted'").get().n,0);
+  }
+});
+
+test('private push summary requires explicit support at every layer and rejects mismatched jobs',async t=>{
+  const x=await summaryJobs(t);
+  const {options,pilot,provider,gateway,noticeRelay,jobs}=x;
+  assert.throws(()=>createPrivateNotifier({...x.opts,pilot}));
+  assert.throws(()=>createD1NoticeRelay({...options,pilot,noticeProvider:provider}));
+  assert.throws(()=>createD1NoticeRelay({...options,pilot,noticeProvider:{...provider,submitDailySummary:provider.submit}}));
+  assert.throws(()=>createPrivateNoticeJobs({...options,pilot}));
+  for(const privateOverduePush of [true,false,'other']){
+    const p={...pilot,privateOverduePush};
+    assert.throws(()=>createPrivateNoticeJobs({...options,pilot:p,noticeRelay}));
+    assert.throws(()=>createD1NoticeRelay({...options,pilot:p,noticeProvider:gateway}));
+  }
+  const ordinary=createPrivateNoticeJobs(options);
+  await assert.rejects(ordinary.queue({queue:'synthetic',messages:[{body:jobs[1]}]}),/^Error: NOTICE_JOB$/);
+  assert.equal(x.summaries.length+x.submitted.length,0);
+});
+
+test('one shared destination or actor consumes only one summary across reserves and transport changes',async t=>{
+  const {opts,options,sql,refresh,recipient,x,sent}=await background(t,{shared:true});
+  await moreDue(x,3);
+  options.pilot.noticeRecipients.push({actor,companyId:company,role:'conducteur',roleVersion:5});
+  await refresh(1);
+  const sentSummaries=[];
+  const service=createPrivateNotifier({...opts,pilot:{...opts.pilot,privateOverduePush:'summary'},
+    async deliverPrivateSummary(message){
+      sentSummaries.push(message);return {claim:message.claim,outcome:'accepted'};
+    }});
+  const request=(user,reserve)=>service.process(user,{reserve,channel:'push'});
+  assert.deepEqual((await Promise.all([request(actor,'pin-2'),request(recipient,'pin')])).sort(),['deferred','summarized']);
+  const winner=sql.prepare('SELECT actor,reserve FROM bt_notice_claims').get();
+  assert.equal(await request(winner.actor,winner.reserve),'duplicate');
+  await refresh(2,{resolveTarget:async request=>({request,allowed:true,expires:Date.now()+60000,target:opaque('changed')})});
+  assert.equal(await request(winner.actor,'pin-3'),'deferred');
+  await assert.rejects(createPrivateNotifier(opts).process(winner.actor,{reserve:'pin-3',channel:'push'}),/NOTICE_PRIVATE/);
+  assert.equal(sentSummaries.length,1);
+  assert.deepEqual(Object.keys(sentSummaries[0]).sort(),['claim','expires','nonce']);
+  assert.deepEqual(sent,[]);
+});
+
+test('a summary marker failure rolls back the claim and an existing regular push holds the day',async t=>{
+  const x=await summaryJobs(t);
+  x.sql.exec(`CREATE TRIGGER fail_marker BEFORE INSERT ON bt_notice_push_summaries
+    BEGIN SELECT RAISE(ABORT,'no marker'); END`);
+  await assert.rejects(x.consume(),/NOTICE_JOB/);
+  assert.equal(x.sql.prepare('SELECT count(*) n FROM bt_notice_claims').get().n,0);
+  x.sql.exec('DROP TRIGGER fail_marker');
+  assert.equal(await x.run({},{channel:'push'}),'accepted');
+  assert.deepEqual(await x.consume(),{duplicate:1,deferred:1});
+  assert.equal(x.summaries.length+x.submitted.length,0);
+  assert.equal(x.sql.prepare('SELECT count(*) n FROM bt_notice_push_summaries').get().n,0);
+});
+
+test('status transitions and seven-day administrator escalations never become summaries',async t=>{
+  const {opts,run,refresh,x,sent}=await background(t,{role:'admin'});
+  await refresh(1);
+  const pilot={...opts.pilot,privateOverduePush:'summary'};
+  const patch={pilot,deliverPrivateSummary:()=>assert.fail('wrong route'),
+    db:{withSession(mode){
+      const session=opts.db.withSession(mode);
+      return {prepare(text){
+        if(text.includes('max(c.streak)')){
+          assert.match(text,/NOT EXISTS.*bt_notice_push_summaries/);
+          return {bind:()=>({first:()=>({streak:7})})};
+        }
+        return session.prepare(text);
+      }};
+    }}};
+  assert.equal(await run(patch,{channel:'push'}),'accepted');
+  const operation=randomUUID();
+  assert.equal((await x.cmd.changeReserveStatus(req,{...status,operation})).refresh,'published');
+  assert.equal(await run(patch,{channel:'push',operation}),'accepted');
+  assert.deepEqual(sent.map(n=>n.kind),['escalation','status']);
 });

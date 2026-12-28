@@ -603,3 +603,53 @@ test('preview inventory is closed without a scoped verification grant, returns c
     assert.equal(report.readyToSeed,0);
   }
 });
+
+async function withDeferred(){
+  const x=setup();
+  excluded(x);
+  const deferredCovers=[];
+  for(const [i,row] of x.data.reserves.entries()){
+    Object.assign(row,{version:i+1,photo_annotations:null});
+    if(!row.photo_uri?.startsWith('file:'))continue;
+    row.photo_uri='file:///data/user/0/com.buildtrack.app/files/photos/reserve_'+(1000000000000+i)+'_abcde.jpeg';
+    deferredCovers.push({reserve:row.id,plan:row.plan_id,version:row.version,uri:row.photo_uri});
+  }
+  assert.equal((await x.run(x.copy)).newCopies,2);
+  delete x.io.createOnly;
+  return {x,deferredCovers};
+}
+
+test('explicit private verification separates exactly the approved covers without writing or hiding pending files',async()=>{
+  const {x,deferredCovers}=await withDeferred();
+  const original=structuredClone(x.data);
+  const {report,seed}=await recover(x,randomUUID(),{deferredCovers});
+  assert.equal(report.failed,0,JSON.stringify(report));
+  assert.equal(report.notReady,0);
+  assert.equal(report.readyToSeed,1);
+  assert.equal(typeof seed,'function');
+  assert.equal(report.newCopies,0);
+  assert.equal(report.deferredCovers,3);
+  assert.equal(report.pendingFiles,3);
+  assert.equal(report.eligiblePairs+report.pendingFiles,report.pairsActive);
+  assert.ok(counts(report));
+  assert.deepEqual(original,x.data);
+  assert.equal((await recover(x)).seed,null);
+  for(const mode of [x.audit,x.copy])assert.equal((await x.run({...mode,deferredCovers})).failed,1);
+});
+
+test('missing, duplicated, outdated or overbroad cover approvals cannot make an inventory ready',async()=>{
+  for(const alter of [
+    a=>a.pop(),a=>{a[2]=a[1];},a=>a[0].version++,a=>{a[0].plan=randomUUID();},
+    a=>{a[0].uri+='x';},a=>{a[0].extra=true;},a=>{a[0].uri='https://invalid.example/img';},
+    (a,x)=>{x.data.reserves.find(r=>r.id===a[0].reserve).photo_annotations=[{}];},
+  ]){
+    const {x,deferredCovers}=await withDeferred();
+    alter(deferredCovers,x);
+    const {report,seed}=await recover(x,randomUUID(),{deferredCovers});
+    assert.equal(seed,null);
+    assert.equal(report.notReady,1);
+    assert.equal(report.readyToSeed,0);
+    assert.equal(report.newCopies,0);
+    assert.ok(counts(report));
+  }
+});

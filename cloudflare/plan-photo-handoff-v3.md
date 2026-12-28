@@ -36,11 +36,12 @@ Keep the registry and callable importer in memory. Report only the counters.
 | `eligiblePairs`, `eligibleAssets` | Candidate links and distinct objects for all active reserves, including independent reserves |
 | `unassignedPairs`, `unassignedAssets` | Independent subset of the eligible counts, for private retention only |
 | `pendingFiles` | Local links still present in the active set |
+| `deferredCovers` | Exact approved subset of pending files retained privately on import |
 | `localUnassigned`, `pendingUnassigned` | Local links on independent active reserves observed during the audit and verification respectively |
 | `localActive`, `localArchived`, `localDeleted` | All device references by reserve state |
 | `readyToSeed` | Verification permits a subsequent private import |
 
-With two matches, one deleted-only exclusion and three pending active paths,
+By default, with two matches, one deleted-only exclusion and three pending active paths,
 the checker returns `notReady=1`, `readyToSeed=0` and `seed=null`. Any device
 reference anywhere in this export conservatively blocks handoff. Preserve
 the full inventory and obtain a newly approved, complete frozen export before
@@ -54,6 +55,41 @@ Count a reference only once per reserve, even if both `photo_uri` and
 `photos` contain it. An explicit `plan_id: null` identifies an independent
 reserve. A missing, unknown or inactive plan on a linked active reserve
 blocks verification. Do not assign a plan to resolve a missing link.
+
+## Optional deferral of individual Android covers
+
+Only a private verification grant can authorize this path. Use the optional
+`deferredCovers` array for up to three approved covers. Pin each one with
+its exact `{reserve, plan, version, uri}` in the same
+organization, site and baseline. Keep the grant and device paths out of
+reports, build logs, client storage and source control. The original totals
+still include each deferred cover. All active links must reconcile as
+eligible pairs plus deferred covers. Any other unresolved file blocks import.
+
+The operator calls `prepareDeferredCovers(pilot, snapshot, registry, approvals,
+expiry, verifiedPhotos)` with the original inventory and approvals. Include
+`version` and `photo_annotations` in the reserve projection. Only the exact
+app-generated Android `photo_uri` on an active reserve with a known drawing
+and no cover annotations is eligible. A repeated path in the gallery, a
+resolution photo or an attachment blocks the handoff. Preserve empty covers
+as empty. Never promote another image from the gallery.
+
+Install `plan-photo-deferred-v3.sql` after the photo schema and before the
+import. Set `options.deferredCovers = seed` for both steps 2 and 3 below
+only when using this capability. Pass the original frozen inventory to both.
+The writer first checks all original pages, then stores and reads back the
+private register under the exclusive import claim. Only the journal copy
+changes, with the approved cover fields set to null. The photo seal checks
+the original count against the sum of plan, independent and deferred links.
+The grant must still be valid at seal time. A failed initialization can
+leave a blocked baseline and private register. Reconcile before retrying.
+
+For private recovery, read `entries` in `bt_deferred_covers` by all three of
+`org`, `site` and `baseline`. Check the reserve, plan, version and URI against
+the original immutable sync page before any manual follow-up. The register
+retains references only. It cannot retrieve image bytes from a device.
+Preserve this private register and the original pages during recovery.
+Never restore a local path into the active journal or edit a sealed registry.
 
 ## Blocked baseline
 

@@ -82,6 +82,20 @@ async function commit(db,c,revision,documents,value) {
   check(seen.nonce===nonce&&seen.revision===revision,'COMMIT_UNKNOWN');
   return {committed:true,nonce,value};
 }
+// Shared by the held reader and the offline restoration verifier.
+export function decodeSheetBody(parts) {
+  const first=parts[0];
+  check(Number.isSafeInteger(first?.parts)&&range(first.parts,1,256)&&parts.length===first.parts,'SNAPSHOT');
+  const data=parts.map((row,j)=>{
+    check(row.part===j&&row.ref===first.ref&&row.parts===first.parts&&row.digest===first.digest,'SNAPSHOT');
+    const bytes=Buffer.from(row.payload,'base64');
+    check(bytes.toString('base64')===row.payload,'SNAPSHOT');
+    return bytes;
+  });
+  const raw=Buffer.concat(data);
+  check(digest(raw)===first.digest,'SNAPSHOT');
+  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+}
 async function read(db,c,kind,ref) {
   const query=`SELECT ref,part,parts,digest,payload FROM bt_sheet_parts p
     WHERE p.org=? AND p.site=? AND p.kind=?`+(ref===undefined?'':' AND p.ref=?')+`
@@ -91,16 +105,9 @@ async function read(db,c,kind,ref) {
   check(r?.success && Array.isArray(r.results),'SNAPSHOT');
   const rows=[];
   for(let i=0;i<r.results.length;) {
-    const first=r.results[i],data=[];
-    check(Number.isSafeInteger(first.parts)&&range(first.parts,1,256),'SNAPSHOT');
-    for(let j=0;j<first.parts;j++) {
-      const row=r.results[i++];
-      check(row?.part===j&&row.ref===first.ref&&row.parts===first.parts&&row.digest===first.digest,'SNAPSHOT');
-      data.push(Buffer.from(row.payload,'base64'));
-    }
-    const raw=Buffer.concat(data);
-    check(digest(raw)===first.digest,'SNAPSHOT');
-    rows.push(JSON.parse(raw.toString('utf8')));
+    const end=i+r.results[i].parts;
+    rows.push(decodeSheetBody(r.results.slice(i,end)));
+    i=end;
   }
   return ref===undefined?rows:rows[0];
 }

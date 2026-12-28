@@ -11,9 +11,11 @@ const digest=x=>createHash('sha256').update(x).digest('hex');
 const opaque=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
 const fields=['org','site','baseline','gen','actor','roleVersion','reserve','revision','channel','target',
   'directoryRevision','policyRevision','kind','slot','day','streak','daysLate','role','companyId','nonce'];
-function validAttempt(a,pin,d1) {
+function validAttempt(a,pin,d1,summaries) {
   const event=['status','created'].includes(a.kind);
-  return Object.getPrototypeOf(a)===Object.prototype&&Object.keys(a).length===fields.length+Number(d1)&&
+  const summary=summaries&&a.kind==='overdue'&&a.channel==='push';
+  return Object.getPrototypeOf(a)===Object.prototype&&Object.keys(a).length===fields.length+Number(d1)+Number(summary)&&
+    (!summary||(Object.hasOwn(a,'summary')&&a.summary===true))&&
     (!d1||(Object.hasOwn(a,'source')&&a.source==='d1'))&&
     fields.every(k=>Object.hasOwn(a,k))&&uuid(a.gen)&&nonceId(a.nonce)&&
     pin&&pin.roleVersion===a.roleVersion&&pin.role===a.role&&
@@ -41,17 +43,20 @@ const issue=`INSERT INTO bt_notice_relay_leases(id,digest,expires)
     AND c.actor=? AND c.reserve=? AND c.revision=? AND c.channel=? AND c.target=?
     AND c.role_version=? AND c.policy_revision=? AND c.directory_revision=?
     AND c.kind=? AND c.day=? AND c.slot=? AND c.streak=?
+    AND EXISTS(SELECT 1 FROM bt_notice_push_summaries s WHERE s.id=c.id)=?
     AND json_extract(p.preferences,'$.private_role')=?
     AND json_extract(p.preferences,'$.private_company') IS ?`;
 const match=`r.id=? AND r.digest=? AND r.expires=? AND r.org=? AND r.site=? AND r.baseline=?`;
 const spend=`INSERT INTO bt_notice_relay_uses(id)
   SELECT r.id FROM bt_notice_relay_ready r WHERE ${match}
+    AND EXISTS(SELECT 1 FROM bt_notice_push_summaries s WHERE s.id=r.id)=?
     AND NOT EXISTS(SELECT 1 FROM bt_notice_relay_uses WHERE id=r.id)`;
 const confirm=`SELECT 1 AS ok FROM bt_notice_relay_ready r JOIN bt_notice_relay_uses u USING(id)
   WHERE ${match} AND NOT EXISTS(SELECT 1 FROM bt_notice_relay_receipts WHERE id=r.id)`;
 
-async function envelope(request,signal) {
-  check(request.method==='POST'&&request.url==='https://notice.internal/v3/submit'&&
+async function envelope(request,signal,summary) {
+  const endpoint=summary?'daily-summary':'submit';
+  check(request.method==='POST'&&request.url==='https://notice.internal/v3/'+endpoint&&
     request.headers.get('content-type')==='application/json'&&
     !['authorization','cookie','content-encoding'].some(h=>request.headers.has(h)));
   const reader=request.body?.getReader();
@@ -85,6 +90,9 @@ export function createD1NoticeRelay({db,pilot,noticeProvider}={}) {
     site.length<=255&&site!=='*'&&typeof db?.withSession==='function'&&
     typeof noticeProvider?.authorize==='function'&&typeof noticeProvider?.submit==='function');
   const d1=scope.privateNoticeSource==='d1';
+  const summaries=scope.privateOverduePush==='summary';
+  check(scope.privateOverduePush===undefined||(summaries&&typeof noticeProvider.submitDailySummary==='function'&&
+    noticeProvider.submitDailySummary!==noticeProvider.submit));
   check(scope.privateNoticeSource===undefined||d1);
   const pins=privateNoticeRecipients(scope);
   const primary=()=>db.withSession('first-primary');
@@ -95,7 +103,7 @@ export function createD1NoticeRelay({db,pilot,noticeProvider}={}) {
     try {
       const a=Object.freeze(structuredClone(input));
       const pin=pins.get(a.actor);
-      check(a.org===org&&a.site===site&&a.baseline===baseline&&validAttempt(a,pin,d1)&&
+      check(a.org===org&&a.site===site&&a.baseline===baseline&&validAttempt(a,pin,d1,summaries)&&
         (claim===null||uuid(claim)));
       const proof=await noticeProvider.authorize(a,claim);
       check(same(proof?.attempt,a)&&proof.claim===claim&&fresh(proof.expires)&&
@@ -108,7 +116,7 @@ export function createD1NoticeRelay({db,pilot,noticeProvider}={}) {
         check(proof.leaseHeld===true);
         wrote(await primary().prepare(issue).bind(digest(a.nonce),expires,claim,org,site,baseline,a.gen,
           a.actor,a.reserve,a.revision,a.channel,a.target,a.roleVersion,a.policyRevision,a.directoryRevision,
-          a.kind,a.day,a.slot,a.streak,a.role,a.companyId).run());
+          a.kind,a.day,a.slot,a.streak,Number(a.summary===true),a.role,a.companyId).run());
       }
       check(fresh(expires));
       return {attempt:a,expires,...(d1?{membershipCurrent:true,policyCutover:true}:{}),siteAuthorized:true,assignmentVerified:true,
@@ -116,31 +124,36 @@ export function createD1NoticeRelay({db,pilot,noticeProvider}={}) {
     } catch {throw Error('NOTICE_RELAY');}
   }
 
-  async function fetch(request) {
+  async function dispatch(request,summary) {
     const headers={'cache-control':'private, no-store'};
     const abort=new AbortController();
     const stop=()=>abort.abort();
     const interrupted=new Promise((_,reject)=>{
       abort.signal.addEventListener('abort',()=>reject(Error('NOTICE_RELAY')),{once:true});
     });
+    const deadline=Date.now()+2500;
     const timer=setTimeout(stop,2500);
     let leaseTimer;
     async function once(){
-      const message=await envelope(request,abort.signal);
+      const message=await envelope(request,abort.signal,summary);
       const {claim,expires,nonce}=message;
-      check(!abort.signal.aborted&&fresh(expires));
-      leaseTimer=setTimeout(stop,Math.min(2500,expires-Date.now()));
+      const until=Math.min(deadline,expires);
+      check(!abort.signal.aborted&&fresh(until));
+      leaseTimer=setTimeout(stop,until-Date.now());
       const args=[claim,digest(nonce),expires,org,site,baseline];
-      wrote(await primary().prepare(spend).bind(...args).run());
+      wrote(await primary().prepare(spend).bind(...args,Number(summary)).run());
       // Fail closed on lost write acknowledgement, expiry or withdrawal
       // between the atomic consumption and the independent final check.
       const current=await primary().prepare(confirm).bind(...args).first();
-      check(!abort.signal.aborted&&fresh(expires)&&current?.ok===1);
-      const receipt=await noticeProvider.submit(message,{idempotencyKey:claim,signal:abort.signal});
-      check(!abort.signal.aborted&&accepted(receipt?.outcome)&&same(receipt,{claim,outcome:receipt.outcome}));
+      check(!abort.signal.aborted&&fresh(until)&&current?.ok===1);
+      const method=summary?'submitDailySummary':'submit';
+      const receipt=await noticeProvider[method](message,{idempotencyKey:claim,signal:abort.signal});
+      const outcome=receipt?.outcome;
+      // Delayed timers must not promote a late answer into a receipt.
+      check(!abort.signal.aborted&&fresh(until)&&accepted(outcome)&&same(receipt,{claim,outcome}));
       wrote(await primary().prepare('INSERT INTO bt_notice_relay_receipts(id,outcome) VALUES(?,?)')
-        .bind(claim,receipt.outcome).run());
-      return Response.json({claim,outcome:receipt.outcome},{headers});
+        .bind(claim,outcome).run());
+      return Response.json({claim,outcome},{headers});
     }
     try {
       if(!request?.signal||request.signal.aborted)return new Response(null,{status:409,headers});
@@ -152,7 +165,8 @@ export function createD1NoticeRelay({db,pilot,noticeProvider}={}) {
       request?.signal?.removeEventListener('abort',stop);
     }
   }
-  return Object.freeze({authorize,fetch});
+  return Object.freeze({authorize,fetch:request=>dispatch(request,false),
+    ...(summaries?{fetchDailySummary:request=>dispatch(request,true)}:{})});
 }
 
 // Aggregate-only reconciliation. Pending operations may appear as gaps

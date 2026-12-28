@@ -189,6 +189,24 @@ test('ambiguous and refused submissions are terminal and cannot be replayed',asy
   assert.deepEqual(dbRows().map(r=>r.outcome).sort(),['declined','uncertain']);
 });
 
+test('a late or ambiguous direct receipt cannot confirm the delivery or release its slot',async t=>{
+  const clock=Date.now;
+  const now=t.mock.method(Date,'now',clock);
+  const {opts,run,dbRows,sent}=await setup(t);
+  for(const channel of ['email','push']){
+    const request={...input,channel};
+    const result=await run({...opts,async deliverNotice({claim,expires}){
+      if(channel==='email')now.mock.mockImplementation(()=>expires);
+      return channel==='email'?{claim,outcome:'accepted'}:{claim,outcome:'accepted',error:'conflict'};
+    }},request);
+    now.mock.mockImplementation(clock);
+    assert.equal(result,'uncertain');
+    assert.equal(await run(opts,request),'duplicate');
+  }
+  assert.deepEqual(dbRows().map(r=>r.outcome),['uncertain','uncertain']);
+  assert.deepEqual(sent,[]);
+});
+
 test('denied or incomplete delivery policies and legacy overlap never claim a delivery',async t=>{
   const {opts,run,sent,dbRows,firms,update}=await setup(t);
   assert.throws(()=>createPlanNotifier({...opts,verifyNoticeFence:undefined}),/DISABLED/);

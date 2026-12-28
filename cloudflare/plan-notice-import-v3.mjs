@@ -46,6 +46,12 @@ const membersQuery=`SELECT m.user_id,m.organization_id,m.company_id,m.role,m.rol
     AND p.company_id IS NOT DISTINCT FROM m.company_id AND p.role=m.role
   LEFT JOIN public.notification_preferences n ON n.user_id=m.user_id AND n.organization_id=m.organization_id
   WHERE m.organization_id=$1::uuid AND m.user_id=ANY($2::uuid[]) AND m.status='active'
+    AND NOT EXISTS (
+      SELECT 1 FROM public.organization_memberships x
+      WHERE x.user_id=m.user_id AND x.status='active' AND x.organization_id<>m.organization_id
+        AND (x.is_primary IS NULL OR m.is_primary IS NULL OR x.updated_at IS NULL OR m.updated_at IS NULL
+          OR (x.is_primary,x.updated_at)>=(m.is_primary,m.updated_at))
+    )
     AND m.role IN ('admin','conducteur','chef_equipe','sous_traitant') ORDER BY m.user_id`;
 
 // An offline recipient must still be a live, confirmed account. A session
