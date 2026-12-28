@@ -29,7 +29,7 @@ jobs:
           git config remote.origin.partialclonefilter blob:none
           git fetch -q --no-tags --depth=1 --filter=blob:none origin "$GITHUB_SHA"
           git checkout -q FETCH_HEAD -- ios10/{build.mjs,loopback.py,main.swift,rasters.json,run-macos.sh,scenario.js,sources.json}
-          git fetch -q --no-tags --depth=1 --filter=blob:none origin cfe5629ab3fdb82cf6f64c317da3e306b5f8278c
+          git fetch -q --no-tags --depth=1 --filter=blob:none origin df0862e83824f57c952f104cbafa6bea74ece81d
           python3 - <<'PY'
           import json,re,subprocess
           with open('ios10/sources.json') as f:
@@ -61,6 +61,6 @@ jobs:
           # Check both local WebKit engines before requesting a one-run identity.
           env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u BT_RELAY python3 -I ios10/loopback.py
           echo "Synthetic Mac and iPhone checks passed"
-          export BT_RELAY=https://bt-wk-ebff860382f8.atelier-612d2388fe.workers.dev
+          export BT_RELAY=https://bt-wk-7a5cb3c6fefd.atelier-612d2388fe.workers.dev
           python3 -I ios10/loopback.py
 

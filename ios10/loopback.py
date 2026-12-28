@@ -22,7 +22,19 @@ def github_url(run):
     query=url.query+('&' if url.query else '')+urllib.parse.urlencode({'audience':'urn:buildtrack:webkit:'+run})
     return urllib.parse.urlunsplit(url._replace(query=query))
 
-def raw(url,body=None,token=None,timeout=40,cap=4300000):
+# Keep the normal byte limit and never log curl output. Only an authenticated
+# file response can record these three elapsed times. No response bytes, links,
+# addresses or headers go to the test log.
+def split_timings(data,cap):
+    payload,sep,trail=data.rpartition(b'\n')
+    check(sep and re.fullmatch(rb'[0-9]{3}(?: [0-9]{1,3}\.[0-9]{1,9}){3}',trail))
+    if len(payload)>cap:raise SecureTransport('LIMIT')
+    code,tls,first,done=trail.split()
+    a,b,c=(round(1000*float(x)) for x in (tls,first,done))
+    check(0<=a<=b<=c<=60000)
+    return payload+b'\n'+code,(a,b-a,c-b)
+
+def raw(url,body=None,token=None,timeout=40,cap=4300000,clock=None):
     # System TLS roots on macOS and Linux. Curl gets no runner credentials
     # through its argv or environment. No redirects, user curlrc or proxies.
     check(0<cap<=4300000 and 0<timeout<=40)
@@ -38,18 +50,23 @@ def raw(url,body=None,token=None,timeout=40,cap=4300000):
                      'data-raw = '+quote_option(payload.decode('utf-8'))])
     if token:conf.append('header = '+quote_option('Authorization: Bearer '+token))
     cfg=('\n'.join(conf)+'\n').encode('utf-8')
+    fmt='\n%{http_code}'
+    if clock is not None:
+        check(relay and url==relay+'/file' and token and not clock)
+        fmt+=' %{time_appconnect} %{time_starttransfer} %{time_total}'
+    limit=cap+(64 if clock is not None else 4)
     args=['/usr/bin/curl','--disable','--silent','--globoff','--http1.1','--proto','=https',
           '--noproxy','*','--max-redirs','0','--connect-timeout',str(min(timeout,10)),
           '--max-time',str(timeout),'--max-filesize',str(cap),'--user-agent','BuildTrack-Private-QA/1',
-          '--write-out','\n%{http_code}','--config','-']
+          '--write-out',fmt,'--config','-']
     try:
         with subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                               env={'PATH':'/usr/bin:/bin','LC_ALL':'C'},close_fds=True) as proc:
             try:
                 proc.stdin.write(cfg)
                 proc.stdin.close()
-                data=proc.stdout.read(cap+5)
-                if len(data)>cap+4:raise SecureTransport('LIMIT')
+                data=proc.stdout.read(limit+1)
+                if len(data)>limit:raise SecureTransport('LIMIT')
                 rc=proc.wait(timeout=timeout+2)
             finally:
                 if proc.poll() is None:proc.kill()
@@ -58,6 +75,9 @@ def raw(url,body=None,token=None,timeout=40,cap=4300000):
     if rc:
         raise SecureTransport({6:'DNS',7:'CONNECT',28:'TIMEOUT',35:'TLS',51:'TLS',60:'TLS',
                                63:'LIMIT',77:'ROOTS',18:'PARTIAL',52:'EMPTY',56:'RECV'}.get(rc,'CURL'))
+    if clock is not None:
+        data,ms=split_timings(data,cap)
+        clock.extend(ms)
     check(len(data)>=4 and data[-4:-3]==b'\n' and data[-3:].isdigit())
     status=int(data[-3:])
     if status!=200:
@@ -139,6 +159,7 @@ class Trace:
     def __init__(self):
         self.rows=[]
         self.events={}
+        self.parts={}
         self.lock=threading.Lock()
     def start(self,name,key,client):
         with self.lock:
@@ -151,8 +172,13 @@ class Trace:
             self.events[name]=[time.monotonic(),None]
             if n==0:print('First request',client,name,flush=True)
             return n
-    def end(self,name):
-        with self.lock:self.events[name][1]=time.monotonic()
+    def end(self,name,clock=None):
+        with self.lock:
+            self.events[name][1]=time.monotonic()
+            if clock is not None:
+                check(name in ('open','compare') and name not in self.parts)
+                check(len(clock)==3 and all(type(t) is int and 0<=t<=60000 for t in clock))
+                self.parts[name]=tuple(clock)
     def painted(self,body,client):
         with self.lock:
             check(set(body)=={'mode','index','ms'} and body['index']==len(self.rows)+1)
@@ -168,6 +194,16 @@ class Trace:
             wall=math.ceil(1000*(now-event[0]))
             check(0<wall<=60000)
             event.extend([ms,max(wall,ms)])
+            if key in self.parts:
+                check(client in ('mac','ios'))
+                delivery=math.ceil(1000*(event[1]-event[0]))
+                check(0<=delivery<=wall)
+                # Connection through TLS, wait for first byte, transfer,
+                # loopback overhead, time through the paint acknowledgement,
+                # WebKit time and wall time. Both original clocks still count.
+                phases=self.parts.pop(key)
+                print('Phases',client,len(self.rows)+1,key,*phases,delivery-sum(phases),
+                      wall-delivery,ms,wall,flush=True)
             if not self.rows:print('First paint',client,key,ms,wall,flush=True)
     def accept(self,body,client):
         with self.lock:
@@ -234,15 +270,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         check(body=={'projectId':scope['projectId'],'planId':body['planId'],'task':'plan','lang':'fr'})
         name='compare' if compare else 'open'
         index=trace.start(name,body['planId'],client)
+        clock=None
         if fake:
             time.sleep(.10)
             data=(folder/'fixtures'/(body['planId']+'-'+name)).read_bytes()
         else:
-            data=raw(relay+'/file',{'index':index,'compare':compare,'client':client},ticket,timeout=18)
+            clock=[]
+            data=raw(relay+'/file',{'index':index,'compare':compare,'client':client},ticket,timeout=18,clock=clock)
         magic,size,pixels=struct.unpack('>III',data[:12])
         check(magic==0x42545032 and 0<size<=3000000 and 0<pixels<=1050000 and len(data)==12+size+pixels)
         check(json.loads(data[12:12+size])['prepared']['planId']==body['planId'])
-        trace.end(name)
+        trace.end(name,clock)
         return self.send(data,wire)
     def do_GET(self):
         try:self.handle_one()
