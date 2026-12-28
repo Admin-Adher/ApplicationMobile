@@ -3,14 +3,15 @@ on:
   push:
     branches: [ci/plan-webkit-checks]
     paths: [.github/workflows/plan-webkit-checks.yml]
-permissions: {}
+permissions:
+  id-token: write
 concurrency:
-  group: webkit-private-checks
+  group: webkit-paired-read-only
   cancel-in-progress: false
 jobs:
   webkit:
     if: github.repository == 'Admin-Adher/ApplicationMobile' && github.event.repository.private == false && github.run_attempt == 1
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 39
     steps:
       - name: Fetch only public test code and the 19 checked source files
@@ -37,7 +38,7 @@ jobs:
               raise SystemExit('Unexpected source manifest')
           subprocess.run(['git','checkout','-q','FETCH_HEAD','--',*files],check=True)
           PY
-      - name: Require both display receipts and independent wall clocks
+      - name: Run isolated WebKit checks
         shell: bash
         run: |
           set -euo pipefail
@@ -57,5 +58,9 @@ jobs:
           trap 'rm -rf -- "$BT_OUTPUT"' EXIT
           export BT_PROBE=1
           node ios10/build.mjs "$GITHUB_WORKSPACE"
+          # Check both local WebKit engines before requesting a one-run identity.
+          env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u BT_RELAY python3 -I ios10/loopback.py
+          echo "Synthetic Mac and iPhone checks passed"
+          export BT_RELAY=https://bt-wk-ebff860382f8.atelier-612d2388fe.workers.dev
           python3 -I ios10/loopback.py
 
