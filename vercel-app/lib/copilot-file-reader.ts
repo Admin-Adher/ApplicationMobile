@@ -181,7 +181,7 @@ async function preview(page: PDFPageProxy, signal: AbortSignal) {
   }
 }
 
-async function extract(bytes: Uint8Array, selected: number, question: string, signal: AbortSignal, drawing:boolean) {
+async function extract(bytes: Uint8Array, selected: number, question: string, signal: AbortSignal, drawing:boolean, survey:boolean) {
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   signal.throwIfAborted();
   const task = getDocument({
@@ -196,10 +196,14 @@ async function extract(bytes: Uint8Array, selected: number, question: string, si
     const pdf = await task.promise;
     if (selected > pdf.numPages || pdf.numPages > 9999) return;
     const numbers = [selected];
-    for (let n = 1; n <= pdf.numPages && numbers.length < maxPages; n++) if (n !== selected) numbers.push(n);
+    for (let n = 1; n <= pdf.numPages && (survey || numbers.length < maxPages); n++) if (n !== selected) numbers.push(n);
     const pages: PageText[] = [];
     let image: string | undefined;
+    // Bound a single file's text in memory. The survey checks pageCount
+    // against the returned pages and reports any missing or clipped page.
+    let chars=0;
     for (const n of numbers) {
+      if(survey&&chars>=2_000_000)break;
       signal.throwIfAborted();
       const page = await pdf.getPage(n).catch(() => undefined);
       if (!page) {
@@ -208,7 +212,8 @@ async function extract(bytes: Uint8Array, selected: number, question: string, si
       }
       try {
         const text = await pageText(page, signal);
-        if (n === selected && (!text||drawing)) image = await preview(page, signal).catch(()=>undefined);
+        chars+=text.length;
+        if (!survey && n === selected && (!text||drawing)) image = await preview(page, signal).catch(()=>undefined);
         pages.push({ page: n, text });
       } catch {
         if (n === selected) return;
@@ -217,6 +222,7 @@ async function extract(bytes: Uint8Array, selected: number, question: string, si
       }
     }
     signal.throwIfAborted();
+    if(survey)return {pages,pageCount:pdf.numPages};
     const extras = passages(pages.slice(1), question, selected).slice(0, 6);
     if (!pages[0]?.text && !image && !extras.length) return;
     return { pages: [pages[0], ...extras], pageCount: pdf.numPages, ...(image ? { images: [image] } : {}) };
@@ -228,7 +234,7 @@ async function extract(bytes: Uint8Array, selected: number, question: string, si
 }
 
 export async function readPrivatePdf(
-  url: string, question: string, signal: AbortSignal, page: number, drawing=false,
+  url: string, question: string, signal: AbortSignal, page: number, drawing=false, survey=false,
 ): Promise<PdfRead | undefined> {
   if (signal.aborted || !Number.isInteger(page) || page < 1 || page > 9999) return;
   try {
@@ -237,7 +243,7 @@ export async function readPrivatePdf(
     const limit = AbortSignal.any([signal, AbortSignal.timeout(maxMillis)]);
     const file = await download(target, limit, 'pdf');
     if (!file || limit.aborted || String.fromCharCode(...file.bytes.subarray(0, 5)) !== '%PDF-') return;
-    const result = await extract(file.bytes, page, question, limit, drawing);
+    const result = await extract(file.bytes, page, question, limit, drawing, survey);
     if (!limit.aborted) return result;
   } catch {
     // Neither errors containing signed URLs nor document text belong in logs.

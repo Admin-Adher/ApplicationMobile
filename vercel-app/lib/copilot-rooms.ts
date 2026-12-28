@@ -11,7 +11,7 @@ function identifiers(text:string) {
   return Array.from(normalized.matchAll(labels),m=>({id:m[2],generic:/^(ROOM|PIECE)$/.test(m[1])}));
 }
 
-export function roomRegister(input:Input,memory:PlanMemory) {
+export function roomRegister(input:Input,memory:PlanMemory,allIdentifiers=false) {
   const page=input.page??1;
   const analysis=input.analysis;
   const labels=identifiers(input.pages?.find(p=>p.page===page)?.text??'');
@@ -40,7 +40,7 @@ export function roomRegister(input:Input,memory:PlanMemory) {
   if(!numbers.size)return;
   const sorted=[...numbers.keys()].sort((a,b)=>a.localeCompare(b,'en',{numeric:true}));
   return {page,numberedRooms:sorted.length,numberedBedrooms:[...numbers.values()].filter(g=>!g).length,
-    identifiers:sorted.slice(0,100), partial:!!analysis?.partial||input.pages?.some(p=>p.page===page&&p.text.length>=120000)===true,
+    identifiers:allIdentifiers?sorted:sorted.slice(0,100), partial:!!analysis?.partial||input.pages?.some(p=>p.page===page&&p.text.length>=120000)===true,
     reviewed:verified.size>0};
 }
 

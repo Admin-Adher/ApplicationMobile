@@ -10,8 +10,11 @@ import { evidence, find, say } from './copilot-evidence';
 import { answer,type SupportingEvidence } from './copilot-engine';
 import { planMemory } from './copilot-memory';
 import { resolveFile } from './copilot-scope';
-import { compareSheets,compareWords,type Sheet } from './copilot-compare';
-import { buildingInventory } from './copilot-building';
+import { compareSheets,compareWords } from './copilot-compare';
+import type { SurveySheet } from './copilot-survey';
+import { buildingInventory,wholeSite } from './copilot-building';
+import { createSurvey,type Survey } from './copilot-batch';
+import { compareCatalogue } from './copilot-catalogue';
 import { relatedDocuments,relatedOperations,isTechnical } from './copilot-technical';
 import { siteContext,withSiteTools } from './copilot-site-context';
 
@@ -19,7 +22,7 @@ type Auth=Parameters<typeof resolveFile>[0];
 type Scope=Parameters<typeof resolveFile>[1];
 type FileRef={kind:'document'|'plan';row:Row};
 const roomWords=/\b(pieces?|chambres?|rooms?|bedrooms?|habitacion(?:es)?|dormitorios?|cuartos?)\b/;
-const drawingWords=/\b(plans?|drawing|floorplan|sheet|plano|planos)\b/;
+const drawingWords=/\b(plans?|drawings?|floorplans?|sheets?|planos?|pdfs?)\b/;
 const siteWords=/\b(tout le chantier|ensemble du chantier|tous les batiments|tous les plans|chantier entier|tout le projet|ensemble du projet|whole site|entire project|all buildings|toda la obra|todo el proyecto)\b/;
 const issueWords=/\b(reserves?|observations?|defauts?|incidencias?|reservas?|issues?|defects?|pins?)\b/;
 const fileWords=/\b(pdf|documents?|dossier|cctp|documentos?|file)\b/;
@@ -85,13 +88,13 @@ function selectedPage(input:Input){
   return 1;
 }
 
-async function loadSheet(request:Request,auth:Auth,scope:Scope,input:Input,ref:FileRef,page=selectedPage(input)):Promise<Sheet|Result>{
+async function loadSheet(request:Request,auth:Auth,scope:Scope,input:Input,ref:FileRef,page=selectedPage(input),survey?:Survey):Promise<SurveySheet|Result>{
   const {kind,row}=ref;
   const {lang,projectId,question}=input;
 
   check(page>=1);
   const file:Input=kind==='plan'?{projectId,lang,task:'plan',planId:row.id}:{projectId,lang,task:'search',documentId:row.id};
-  let opened:Row|undefined;
+  let opened:Row|undefined,surveyIdentity:string|undefined;
   const imageFile=kind==='plan'?row.file_type==='image':row.type==='photo'||/\.(?:png|jpe?g|webp)$/i.test(row.name||'');
   if(kind==='plan'&&page===1&&!imageFile){
     const headers=new Headers(request.headers);
@@ -99,7 +102,9 @@ async function loadSheet(request:Request,auth:Auth,scope:Scope,input:Input,ref:F
     headers.delete('x-buildtrack-plan-catalog');
     headers.set('x-buildtrack-prepared','1');
     headers.set('accept',planMediaType);
-    opened=(await openPlanBundle(new Request(request.url,{headers,signal:request.signal}),file,page))?.data;
+    const bundle=await openPlanBundle(new Request(request.url,{headers,signal:request.signal}),file,page,survey);
+    opened=bundle?.data;
+    surveyIdentity=bundle?.surveyIdentity;
   }
   check(!request.signal.aborted,'NETWORK');
   const resolved=opened??await resolveFile(auth,scope,file);
@@ -110,26 +115,29 @@ async function loadSheet(request:Request,auth:Auth,scope:Scope,input:Input,ref:F
   const raw=async()=>{
     if(typeof resolved.url!=='string'||!resolved.url)return;
     const reader=await import('./copilot-file-reader');
+    if(!imageFile&&survey)return reader.readPrivatePdf(resolved.url,question??'',request.signal,page,true,true);
     if(!imageFile)return reader.readPrivatePdf(resolved.url,question??'',request.signal,page,kind==='plan');
     const image=page===1?await reader.readPrivateImage(resolved.url,request.signal):undefined;
     return image?{pageCount:1,images:[image],pages:[]}:undefined;
   };
-  const part=prepared??await raw();
+  const additional=survey&&prepared&&prepared.pageCount>1?await raw():undefined;
+  const part=prepared&&additional?{...prepared,pages:[...prepared.pages,...additional.pages.filter(p=>p.page!==1)]}
+    :prepared??await raw();
   check(!request.signal.aborted,'NETWORK');
-  if(!part||(!part.images?.length&&!part.pages.some(p=>p.page===page&&p.text.trim()))){
+  if(!part||(!part.images?.length&&!part.pages.some(p=>(survey||p.page===page)&&p.text.trim()))){
     return {mode:'rules',sources:[source],text:say(lang,
       'Je n’ai pas pu lire la page '+page+' de ce fichier. Vérifie la page ou essaie « Lire le plan ». Les repères des réserves ne permettent pas de compter les pièces.',
       'I could not read page '+page+' of this file. Check the page or open the drawing. Issue pins do not count rooms.',
       'No pude leer la página '+page+' del archivo. Comprueba la página o abre el plano. Las incidencias no permiten contar habitaciones.')};
   }
   // An uncached download may race a replacement or a loss of access.
-  if(!prepared)await resolveFile(auth,scope,{...file,assetId});
+  if(!prepared||additional)await resolveFile(auth,scope,{...file,assetId});
   const owner=auth.authority.userId;
   const binding={lang,projectId,planId:row.id,assetId,page,pinLinks:true as const,roomExamples:true as const};
   const memory=prepared?(initialReviews(owner,binding,opened?.reviews)?.(owner,binding)
     ??await planMemory(auth,scope,binding)):undefined;
   check(!request.signal.aborted,'NETWORK');
-  return {source,memory:memory??{version:0,revisions:[]},input:{...file,assetId,page,question,today:input.today,history:input.history,
+  return {source,...(survey&&prepared&&surveyIdentity?{surveyIdentity}:{}),memory:memory??{version:0,revisions:[]},input:{...file,assetId,page,question,today:input.today,history:input.history,
     focus:{kind,id:row.id},analysis:prepared?.analysis,images:part.images,pages:part.pages,pageCount:part.pageCount}};
 }
 
@@ -139,7 +147,7 @@ export async function siteChat(request:Request,auth:Auth,scope:Scope,input:Input
   check(enabled,'UNAVAILABLE');
   check(input.task==='chat'&&input.projectId===scope.projectId&&d.site.id===scope.projectId,'FORBIDDEN');
   check(!request.signal.aborted,'NETWORK');
-  if(input.brief)return answer(auth.supabase,input,d,enabled);
+  if(input.brief&&!wholeSite.test(fold(input.question||'')))return answer(auth.supabase,input,d,enabled);
   const previous=input.history?.filter(h=>h.role==='user').at(-1)?.text;
   const prior=fold(previous??'');
   let q=fold(input.question||'');
@@ -148,20 +156,28 @@ export async function siteChat(request:Request,auth:Auth,scope:Scope,input:Input
     const {kind,id}=input.focus;
     const groups={reserve:d.reserves,task:d.tasks,visit:d.visits,company:d.companies,plan:d.plans,document:d.documents};
     const row=find(groups[kind],id);
-    if(siteWords.test(q)&&!/\b(batiment|building|edificio)\b/.test(q)){
-      const whole={...input,focus:undefined};
-      const current=await withSiteTools(scope,whole,{...d,siteTools:undefined});
-      return answer(auth.supabase,whole,current,enabled);
-    }
     if(kind==='plan'||kind==='document')file={kind,row};
     if(kind==='reserve'&&row.plan_id&&drawingWords.test(q)&&roomWords.test(q)){
       file={kind:'plan',row:find(d.plans,row.plan_id)};
     }
   }
 
-  const building=await buildingInventory(input,d,file?.kind==='plan'?file.row:undefined,
-    row=>loadSheet(request,auth,scope,input,{kind:'plan',row},1),request.signal);
+  let survey:Survey|undefined;
+  const load=(row:Row,selection:Row[])=>{
+    survey??=createSurvey(auth,input.projectId,selection.map(p=>p.id));
+    return loadSheet(request,auth,scope,input,{kind:'plan',row},1,survey);
+  };
+  const building=await buildingInventory(input,d,file?.kind==='plan'?file.row:undefined,load,request.signal);
   if(building)return building;
+  if(wholeSite.test(q)&&(drawingWords.test(q)||roomWords.test(q)||isTechnical(q)||compareWords.test(q))&&
+    (!issueWords.test(q)||isTechnical(q)||compareWords.test(q))){
+    return compareCatalogue(auth.supabase,input,d,load,request.signal);
+  }
+  if(input.focus&&(siteWords.test(q)||wholeSite.test(q))&&!/\b(batiment|building|edificio)\b/.test(q)){
+    const whole={...input,focus:undefined};
+    const current=await withSiteTools(scope,whole,{...d,siteTools:undefined});
+    return answer(auth.supabase,whole,current,enabled);
+  }
   const followup=previous&&q.split(' ').length<=10&&!issueWords.test(q)&&!roomWords.test(q)&&!isTechnical(q)&&
     (drawingWords.test(prior)||roomWords.test(prior)||compareWords.test(prior))&&
     d.plans.some(r=>mentions(q,r.building)||mentions(q,r.name));

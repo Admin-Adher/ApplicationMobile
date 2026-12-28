@@ -47,7 +47,7 @@ describe('Questions depuis le plan actif', () => {
 
   it('propose des questions techniques complètes derrière des libellés courts', () => {
     for (const list of Object.values(planChatSuggestions)) {
-      expect(new Set(list.map(item => item.label)).size).toBe(5);
+      expect(new Set(list.map(item => item.label)).size).toBe(6);
       for (const item of list) {
         expect(item.label.length).toBeLessThan(21);
         expect(item.question).toMatch(/\?$/);
@@ -64,6 +64,20 @@ describe('Questions depuis le plan actif', () => {
     expect(prompt).toMatchObject({ question, pageLabel: '' });
     const input = messageInput('site', lang, prompt.question, requestId, undefined, undefined, focus);
     expect(parseInput(input)).toMatchObject({ question, focus });
+  });
+
+  it.each([
+    ['fr', 'Chantier entier', 'tous bâtiments confondus'],
+    ['en', 'Entire project', 'all buildings'],
+    ['es', 'Toda la obra', 'todos los edificios'],
+  ] as const)('transmet la question sur tout le chantier sans préfixer la page active (%s)', (lang, label, buildings) => {
+    const { focus } = planChatContext(sheets[1]);
+    const { question } = planChatSuggestions[lang].find(item => item.label === label)!;
+    expect(question).toContain(buildings);
+    const prompt = planChatPrompt(lang, 7, question);
+    expect(prompt).toMatchObject({ question, pageLabel: '', maxLength: 4000 });
+    const input = messageInput('site', lang, prompt.question, requestId, undefined, undefined, focus);
+    expect(parseInput(input)).toMatchObject({ question, focus, projectId: 'site' });
   });
 
   it('affiche et transmet la page active, sauf si une autre page est demandée explicitement', () => {

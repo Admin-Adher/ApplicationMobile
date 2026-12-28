@@ -15,8 +15,10 @@ export function planChatContext(plan: { id: string; name: string; building?: str
 export function planChatPrompt(lang: Lang, page: number | undefined, draft: string) {
   const text = draft.trim();
   const query = page ? fold(text) : '';
-  const wholeBuilding = /\b(tout ce batiment|tous niveaux confondus|entire building|all floors|todo este edificio|todas las plantas)\b/.test(query);
-  const active = !wholeBuilding && page && Number.isInteger(page) && page >= 1 && page <= 9999 ? page : undefined;
+  const acrossSheets = /\b(tout ce batiment|tous niveaux confondus|tous (?:les )?batiments|tous les plans)\b/.test(query)
+    || /\b(entire building|all floors|all buildings|all (?:project )?plans)\b/.test(query)
+    || /\b(todo este edificio|todas las plantas|todos los edificios|todos los planos|toda la obra)\b/.test(query);
+  const active = !acrossSheets && page && Number.isInteger(page) && page >= 1 && page <= 9999 ? page : undefined;
   const explicit = active && query.match(/\b(?:page|pagina|sheet|feuille) (\d{1,4})\b/);
   const pageLabel = active ? (lang === 'es' ? 'Página ' : 'Page ') + (explicit ? explicit[1] : active) : '';
   const prefix = pageLabel && !explicit ? pageLabel + ' · ' : '';
@@ -30,6 +32,7 @@ export const planChatSuggestions: Record<Lang, { label: string; question: string
     { label: 'Dimensions', question: 'Quelles dimensions peut-on vérifier sur ce plan ?' },
     { label: 'Avant réception', question: 'Quels points techniques faut-il contrôler avant réception ?' },
     { label: 'Bâtiment entier', question: 'Combien de chambres ou pièces numérotées y a-t-il dans tout ce bâtiment, tous niveaux confondus ?' },
+    { label: 'Chantier entier', question: 'Combien de chambres au total sur tous les plans du chantier, tous bâtiments confondus ?' },
   ],
   en: [
     { label: 'Room count', question: 'How many rooms are on this plan?' },
@@ -37,6 +40,7 @@ export const planChatSuggestions: Record<Lang, { label: string; question: string
     { label: 'Dimensions', question: 'Which dimensions can be verified on this plan?' },
     { label: 'Handover checks', question: 'What technical details should be checked before handover?' },
     { label: 'Entire building', question: 'How many numbered bedrooms or rooms are there in this entire building, across all floors?' },
+    { label: 'Entire project', question: 'How many bedrooms are there in total across all project plans and all buildings?' },
   ],
   es: [
     { label: 'Habitaciones', question: '¿Cuántas habitaciones hay en este plano?' },
@@ -44,5 +48,6 @@ export const planChatSuggestions: Record<Lang, { label: string; question: string
     { label: 'Dimensiones', question: '¿Qué dimensiones se pueden verificar en este plano?' },
     { label: 'Antes de la entrega', question: '¿Qué aspectos técnicos hay que revisar antes de la entrega?' },
     { label: 'Edificio completo', question: '¿Cuántas habitaciones o estancias numeradas hay en todo este edificio, en todas las plantas?' },
+    { label: 'Toda la obra', question: '¿Cuántas habitaciones hay en total en los planos de toda la obra, incluidos todos los edificios?' },
   ],
 };

@@ -1,4 +1,5 @@
 import {beforeEach,describe,expect,it,vi} from 'vitest';
+import {planChatSuggestions} from '../lib/copilot/planChat';
 import type {Input} from '../lib/copilot/contracts';
 import type {Snapshot} from '../vercel-app/lib/copilot-data';
 import {siteChat} from '../vercel-app/lib/copilot-agent';
@@ -276,13 +277,117 @@ describe('Inventory across an entire building',()=>{
     tools.open.mockRejectedValue(Error('FORBIDDEN'));
     await expect(ask({question},db)).rejects.toThrow('FORBIDDEN');
   });
-  it('distinguishes level signs and never loads beyond the private reading bound',async()=>{
+  it('distinguishes level signs and reads the entire building across batches',async()=>{
     const plans=Array.from({length:15},(_,i)=>({...db.plans[0],level:i===0?'R-1':i===1?'R+1':'RDC',id:'plan'+i}));
     const result=await ask({question:'How many numbered bedrooms or rooms are there in this entire building, across all floors?',
       lang:'en',focus:{kind:'plan',id:'plan0'}},{...db,plans});
-    expect(tools.open).toHaveBeenCalledTimes(12);
+    expect(tools.open).toHaveBeenCalledTimes(15);
     expect(result.text).toContain('R-1 — 1');
     expect(result.text).toContain('R+1 — 1');
-    expect(result.warning).toContain('Partial');
+    expect(result.warning).toBeUndefined();
+  });
+});
+
+describe('Project-wide survey',()=>{
+  let actor=0;
+  const question='Combien de chambres au total, tous bâtiments confondus ?';
+  const surveySite={...data.site,buildings:['Alpha','Bravo'].map(name=>({name,levels:[{name:'RDC'}]}))};
+  const row=(id:string,building='Alpha',name='Plan')=>({id,building,level:'RDC',file_type:'pdf',name});
+  const all={...data,site:surveySite,plans:Array.from({length:51},(_,i)=>row('d'+i,i===50?'Bravo':'Alpha'))};
+  const open=(planId:string,text:string,pageCount=1)=>{
+    const part={...sheet,pageCount,analysis:{...sheet.analysis,lines:[]},pages:[{page:1,text}]};
+    return {data:{assetId:'asset-'+planId,url:'PRIVATE_SIGNED',prepared:{...prepared,planId,assetId:'asset-'+planId,part}}};
+  };
+  const survey=(changes:Partial<Input>={},db:Snapshot=all)=>{
+    const request=new Request('https://app.example/api/copilot');
+    const caller={...auth,authority:{...auth.authority,userId:'surveyor-'+ ++actor}};
+    return siteChat(request,caller,scope,{...base,focus:{kind:'plan',id:db.plans[0].id},question,...changes},db,true);
+  };
+  beforeEach(()=>{
+    tools.open.mockImplementation(async (_r,{planId})=>open(planId,'Chambre '+(planId==='d50'?400:400+Number(planId.slice(1)))));
+  });
+  it.each(['fr','en','es'] as const)('uses the entire catalogue from the %s drawing shortcut',async lang=>{
+    const result=await survey({lang,question:planChatSuggestions[lang].at(-1)!.question});
+    expect(result.text).toContain('51/51');
+    expect(result.text).toContain('Alpha — 50');
+    expect(result.text).toContain('Bravo — 1');
+    expect(tools.open).toHaveBeenCalledTimes(51);
+    expect(tools.model).not.toHaveBeenCalled();
+    expect(result.warning).toBeUndefined();
+  });
+  it('deduplicates details but preserves a shared file assigned to different buildings',async()=>{
+    const plans=[row('d1'),row('d2'),row('d3','Bravo')];
+    tools.open.mockImplementation(async (_r,{planId})=>({...open(planId,'Bedroom 480 Room 900'),surveyIdentity:'PRIVATE_TAG'}));
+    const result=await survey({focus:undefined,question:'Et pour tout le chantier ?',
+      history:[{role:'user',text:'Combien de chambres dans ce bâtiment ?'}]},{...all,plans});
+    expect(result.text).toContain('2 chambres numérotées');
+    expect(result.text).toContain('une seule fois');
+    expect(result.warning).toBeUndefined();
+    expect(result.text).not.toContain('900');
+    expect(result.text).toContain('1 PDF distinct');
+    expect(JSON.stringify(result)).not.toContain('PRIVATE_TAG');
+  });
+  it('keeps an explicit building filter even when all its drawings are requested',async()=>{
+    const result=await survey({question:'Combien de chambres sur tous les plans de Bravo ?'});
+    expect(result.text).toContain('Bravo — 1');
+    expect(tools.open).toHaveBeenCalledTimes(1);
+  });
+  it('uses the complete page set even when only the first page was prepared',async()=>{
+    tools.open.mockImplementation(async (_r,{planId})=>open(planId,'Chambre 400',3));
+    tools.pdf.mockResolvedValue({pageCount:3,pages:[{page:1,text:'Chambre 400'},{page:2,text:'Chambre 401'},{page:3,text:'Chambre 402'}]});
+    const result=await survey({}, {...all,plans:[row('d1')]});
+    expect(result.text).toContain('3 chambres numérotées');
+    expect(result.text).toContain('3 pages analysées');
+    expect(tools.sign.mock.calls[0][2].assetId).toBe('asset-d1');
+  });
+  it('preserves the level and number when resolving duplicate discipline sheets',async()=>{
+    const plans=[row('d1','Alpha','Mobilier niveau 4'),{...row('d2','Alpha-niv4','Réseaux niveau 04'),level:'R+4'}];
+    tools.open.mockImplementation(async (_r,{planId})=>open(planId,'Chambre 450 Chambre 451'));
+    const result=await survey({}, {...all,plans});
+    expect(result.text).toContain('2 chambres numérotées');
+    expect(result.text).toContain('Recoupements probables');
+    expect(result.warning).toBeTruthy();
+    const different=await survey({}, {...all,plans:[plans[0],{...plans[1],name:'Niveau 5'}]});
+    expect(different.text).toContain('4 chambres numérotées');
+  });
+  it('never counts unreadable, missing or unassigned sheets as zero and stops on revocation',async()=>{
+    tools.open.mockImplementation(async (_r,{planId})=>planId==='d2'?undefined:open(planId,'Chambre 480',2));
+    const result=await survey({}, {...all,plans:[row('d1'),row('d2'),row('d3','')]});
+    expect(result.text).toContain('2/3');
+    expect(result.text).toContain('pages manquantes');
+    expect(result.warning).toBeTruthy();
+    tools.open.mockImplementation(async (_r,{planId})=>{
+      if(planId==='d50')throw Error('FORBIDDEN');
+      return open(planId,'Chambre 480');
+    });
+    await expect(survey()).rejects.toThrow('FORBIDDEN');
+    expect(tools.model).not.toHaveBeenCalled();
+  });
+  it('reconciles an apartment detail with estimated rooms on its parent sheet',async()=>{
+    const plans=[row('overview','Alpha','Niveau bas'),row('detail','Alpha Est','51.B72.6Z.09 appartement')];
+    tools.open.mockImplementation(async (_r,{planId})=>{
+      if(planId==='detail')return open(planId,'Bedroom B510 Bedroom B512');
+      const data=open(planId,'51.B72.6Z.02');
+      const features=[10,40,70].map(x=>({kind:'room',label:'Bedroom',id:String(x),x,y:45}));
+      Object.assign(data.data.prepared.part.analysis,{features});
+      return data;
+    });
+    const result=await survey({}, {...all,plans});
+    expect(result.text).toContain('environ 3 chambres');
+    expect(result.text).toContain('2 chambres numérotées + 1');
+    expect(result.text).not.toContain('Alpha Est — 2');
+    expect(result.warning).toBeTruthy();
+  });
+  it('ranks a late technical hit before compacting context without exposing source text in chat',async()=>{
+    tools.open.mockImplementation(async (_r,{planId})=>open(planId,planId==='d50'?'SECRET_EXCERPT ventilation':'Trame'));
+    const result=await survey({question:'Croise tous les plans et contrôle la ventilation'});
+    const request=tools.model.mock.calls[0][1];
+    const context=JSON.parse(request.context);
+    expect(context.coverage.read).toBe(51);
+    expect(context.sources[0].excerpt).toContain('ventilation');
+    expect(result.sources[0].id).toBe('d50');
+    expect(request.images).toEqual([]);
+    expect(request.context.length).toBeLessThan(36000);
+    expect(JSON.stringify(result)).not.toMatch(/SECRET_EXCERPT|PRIVATE_SIGNED|data:image/);
   });
 });

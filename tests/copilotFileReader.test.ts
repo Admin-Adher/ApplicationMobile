@@ -52,6 +52,15 @@ describe('Copilot private PDF fallback', () => {
     expect(fetchFile.mock.calls[0][1]).toMatchObject({ cache: 'no-store', redirect: 'error', credentials: 'omit' });
   }, 15_000);
 
+  it('scans all text pages for surveys even beyond the interactive passage window', async () => {
+    await fixture(...Array.from({ length: 19 }, (_, i) => 'Chambre ' + (500+i)));
+    const result = await readPrivatePdf(signed, '', new AbortController().signal, 1, true, true);
+    expect(result?.pages).toHaveLength(19);
+    expect(result?.pages.at(-1)).toEqual({ page: 19, text: 'Chambre 518' });
+    expect(result?.images).toBeUndefined();
+    expect(fetchFile).toHaveBeenCalledOnce();
+  }, 15_000);
+
   it('renders only the selected textless page as a bounded JPEG', async () => {
     await fixture('', '');
     const result = await read(signed, 2);

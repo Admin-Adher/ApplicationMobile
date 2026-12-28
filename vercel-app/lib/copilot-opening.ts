@@ -5,6 +5,7 @@ import { planMediaType } from '../../lib/copilot/plan-wire';
 import type { Input } from '../../lib/copilot/contracts';
 import type { PlanMemory } from '../../lib/copilot/plan-intelligence';
 import type { Row } from './copilot-data';
+import { takeSurveyPlan, type Survey } from './copilot-batch';
 import { catalog } from './copilot-evidence';
 import { check } from './copilot-input';
 import { groupExamples } from './copilot-memory';
@@ -47,16 +48,19 @@ function firstReviews(raw: Row | undefined, plans: Row[], owner: string, input: 
 
 // Returns undefined only for the existing paginated/indirect reader or a
 // rolling migration. Authorization failures never fall back to another file.
-export async function openPlanBundle(request: Request, input: Input, page: number) {
-  return resolvePlanBundle(request,input,page,false);
+export async function openPlanBundle(request: Request, input: Input, page: number, survey?: Survey) {
+  check(!request.signal.aborted,'NETWORK');
+  const member = survey === undefined ? undefined : takeSurveyPlan(survey,request,input,page);
+  return resolvePlanBundle(request,input,page,false,member);
 }
-type Bundle = {data:Row;timing:string;transportV2:boolean};
-async function resolvePlanBundle(request:Request,input:Input,page:number,recovering:boolean): Promise<Bundle|undefined> {
+type Bundle = {data:Row;timing:string;transportV2:boolean;surveyIdentity?:string};
+async function resolvePlanBundle(request:Request,input:Input,page:number,recovering:boolean,
+    member?:ReturnType<typeof takeSurveyPlan>): Promise<Bundle|undefined> {
   const started = Date.now();
   check(!request.signal.aborted,'NETWORK');
   let session;
   try {
-    session = await verifiedBearer(request,undefined,{reportUnavailable:true,cancelAuthOnDisconnect:true});
+    session = member ?? await verifiedBearer(request,undefined,{reportUnavailable:true,cancelAuthOnDisconnect:true});
   } finally {
     // Auth can reject or resolve with an SDK error when fetch is aborted.
     check(!request.signal.aborted,'NETWORK');
@@ -64,7 +68,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   check(session,'SESSION');
   const {client,token,authUser:{id:owner}} = session;
   const authenticated = Date.now();
-  if (!recovering) check(checkRateLimit('copilot:'+owner,45,60000).allowed,'RATE');
+  if (!recovering && !member) check(checkRateLimit('copilot:'+owner,45,60000).allowed,'RATE');
   const {projectId,planId,lang} = input;
   check(input.task === 'plan' && planId && !input.assetId && !input.ductScanRef &&
     Number.isSafeInteger(page) && page >= 1 && page <= 9999);
@@ -113,7 +117,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     check(!request.signal.aborted,'NETWORK');
     const errors = [visible.error,service.error].filter(Boolean);
     if (transportV2 && !visible.error && service.error?.code==='PGRST202')
-      return resolvePlanBundle(request,input,page,true);
+      return resolvePlanBundle(request,input,page,true,member);
     if (errors.length && errors.every(e => e?.code === 'PGRST202')) return;
     check(!errors.length,'UNAVAILABLE');
     v=visible.data; s=service.data;
@@ -131,7 +135,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   const loaded = Date.now();
   const a = s?.authority;
   check(v && s && v.actor === owner && a?.user_id === owner && a.organization_id &&
-    a.organization_id === v.org && a.membership_status === 'active' &&
+    a.organization_id === v.org && (!member || member.organizationId === v.org) && a.membership_status === 'active' &&
     ['admin','super_admin','conducteur','chef_equipe'].includes(a.role),'FORBIDDEN');
   const gate = checkPrivateMediaClient(request,s.control);
   check(gate.allowed,gate.status === 503 ? 'UNAVAILABLE' : 'FORBIDDEN');
@@ -177,7 +181,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   if (delegated) check(prepared,'UNAVAILABLE');
   // During KV propagation, repeat the complete authorized v1 flow exactly
   // once. Neither a rejected session nor a failed policy may take this path.
-  if (separate && !prepared) return resolvePlanBundle(request,input,page,true);
+  if (separate && !prepared) return resolvePlanBundle(request,input,page,true,member);
   const renderVersion = canonical && typeof plan.uploaded_at === 'string' && plan.uploaded_at
     ? JSON.stringify([plan.uploaded_at,plan.revision_number]) : undefined;
   // A file open consumes no AI. The optional balance is still verified
@@ -202,5 +206,10 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   if (prepared || Date.now()-started > 1000) console.info('plan-open-ms',comparison?'compare':prepared?'prepared':'original',timing);
   if(delegated) console.info('plan-v3-source','d1-parts');
   else if(transportV2) console.info('plan-v2-source',separate?'parts':prepared?'inline':'original');
-  return {data:{assetId,url,renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews,prepared},timing,transportV2};
+  // Server-only identity for coverage reporting. Never include a storage
+  // identifier in the client response or use it to bypass a plan lookup.
+  const surveyIdentity=member&&prepared&&typeof s.prepared?.etag==='string'?
+    s.prepared.etag.replaceAll('"',''):undefined;
+  return {data:{assetId,url,renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews,prepared},timing,transportV2,
+    ...(surveyIdentity?{surveyIdentity}:{})};
 }
