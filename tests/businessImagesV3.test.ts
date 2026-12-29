@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { presignR2Upload } from '../vercel-app/lib/r2';
 import { uploadRegisteredWebFile } from '../vercel-app/lib/private-media-client';
 
@@ -82,6 +83,11 @@ it('preserves ordinary reservations outside the configured tenant', async () => 
 
 it('uses the real offline signer to bind the create-only condition and the MIME type', async () => {
   for (const name of ['ACCOUNT_ID','ACCESS_KEY_ID','SECRET_ACCESS_KEY','BUCKET']) vi.stubEnv('R2_' + name, 'fixture');
+  const digest = (s: string) => createHash('sha256').update(s).digest('hex');
+  const original = org + '/document/' + id + '/original.pdf';
+  vi.stubEnv('PLAN_SOURCE_R2_KEYS', digest(original));
+  vi.stubEnv('PLAN_SOURCE_R2_PIN', digest(digest(original)));
+  await expect(presignR2Upload(original, 'application/pdf', true)).rejects.toThrow('R2_WRITE_GUARD');
   const signed = await presignR2Upload(key, 'image/jpeg', true);
   expect(new URL(signed.uploadUrl).searchParams.get('X-Amz-SignedHeaders')?.split(';'))
     .toEqual(expect.arrayContaining(['content-type', 'if-none-match']));
