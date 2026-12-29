@@ -15,9 +15,9 @@ const next=revision=>String(BigInt(revision)+1n);
 const headFields=['org','site','epoch','revision','generation','digest','challenge','observedAt'];
 const fields=['org','site','epoch','operation','actor','kind','requestHash','expectedRevision','nonce'];
 const sqlArgs='$1::uuid,$2::text,$3::uuid,$4::text,$5::uuid,$6::text,$7::text,$8::bigint,$9::text';
-const read='select private.plan_v3_journal_read($1::uuid,$2::text,$3::text) as proof';
-const authorize='select private.plan_v3_journal_authorize('+sqlArgs+') as proof';
-const project='select private.plan_v3_journal_project('+sqlArgs+',$10::uuid,$11::text) as proof';
+const read='select plan_journal_api_v3.plan_v3_journal_read($1::uuid,$2::text,$3::text) as proof';
+const authorize='select plan_journal_api_v3.plan_v3_journal_authorize('+sqlArgs+') as proof';
+const project='select plan_journal_api_v3.plan_v3_journal_project('+sqlArgs+',$10::uuid,$11::text) as proof';
 const args=q=>fields.map(k=>q[k]);
 const pin=({org,site,baseline})=>{
   check(uuid(org)&&id(site)&&uuid(baseline));

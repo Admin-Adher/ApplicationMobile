@@ -164,3 +164,32 @@ test('lost relock, wrong checkpoint, overlong grant or ambiguous acknowledgement
     await assert.rejects(ticket.importAndPublish(),denied);
   }
 });
+test('a refused source attempt never seeds and does not strand a new, independent collection',async t=>{
+  const x=await setup(t);
+  const verify=x.params.collection.verifyFrozenSource;
+  x.params.collection.verifyFrozenSource=async()=>false;
+  await assert.rejects(prepareInitialPlanImport(x.params),denied);
+  assert.equal(x.count('bt_plan_writers'),0);
+  x.params.collection.verifyFrozenSource=verify;
+  const ticket=await prepareInitialPlanImport(x.params);
+  assert.equal(x.active(),x.epoch);
+  assert.notEqual(ticket.head.generation,x.epoch);
+});
+test('a second D1 writer between import and publication prevents target activation',async t=>{
+  const x=await setup(t);
+  const seed=x.params.photoSeed;
+  x.params.photoSeed=async (...args)=>{
+    await seed(...args);
+    const nonce=randomUUID().replaceAll('-','');
+    x.sql.prepare("insert into bt_plan_writers(nonce,org,site,operation,d1_baseline) values(?,?,?,'publish',?)")
+      .run(nonce,org,site,x.epoch);
+    x.sql.prepare("update bt_plan_writers set status='released' where nonce=?").run(nonce);
+  };
+  const ticket=await prepareInitialPlanImport(x.params);
+  x.flags.switched=true;
+  await assert.rejects(ticket.importAndPublish(),denied);
+  assert.equal(x.active(),undefined);
+  assert.equal(x.count('bt_plan_journal_manifests'),0);
+  assert.equal(x.count('bt_generations'),1);
+  assert.equal(x.sql.prepare("select count(*) n from bt_plan_writers where status='uncertain'").get().n,1);
+});

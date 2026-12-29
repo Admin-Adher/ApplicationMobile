@@ -32,6 +32,7 @@ async function closeTarget(db,{org,site,generation}){
 // clone the branded transfer object itself for import: its original identity
 // is part of the transfer verifier. Compare a separate immutable snapshot.
 export async function prepareInitialPlanImport({options,inventory,collection,verifyHeld,photoSeed,createPdfIndex}){
+  let releaseUnused;
   try{
     const pilot=structuredClone(options.pilot),input=structuredClone(collection.source);
     const {org,site,baseline,admissions}=pilot;
@@ -45,6 +46,7 @@ export async function prepareInitialPlanImport({options,inventory,collection,ver
       !Object.hasOwn(cfg,'generation')&&!Object.hasOwn(pilot,'generation')&&
       frozen.org===org&&frozen.site===site&&frozen.baseline===baseline&&
       cutoverPool&&cutoverPool!==cfg.pool&&typeof cutoverPool.connect==='function'&&
+      Object.hasOwn(cfg,'deferredCovers')===(collection.deferredCovers!==undefined)&&
       typeof photoSeed==='function'&&(!Object.hasOwn(cfg,'deferredCovers')||photoSeed===cfg.deferredCovers));
     check(Array.isArray(input.approved)&&input.approved.length===admissions.length&&
       new Set(admissions.map(a=>a.actor)).size===admissions.length&&
@@ -62,6 +64,7 @@ export async function prepareInitialPlanImport({options,inventory,collection,ver
     const key=JSON.stringify([org,site]);
     check(!sites.has(key));
     sites.add(key);
+    releaseUnused=()=>sites.delete(key);
     const target=reserveInitialPlanTarget({db,org,site,baseline,approved:input.approved,verifyHeld:held});
     const {generation}=target;
     const scope=Object.freeze({org,site,epoch:baseline,generation,revision:'0'});
@@ -123,5 +126,10 @@ export async function prepareInitialPlanImport({options,inventory,collection,ver
         deny();
       }finally{c?.release(discard);}
     }});
-  }catch{deny();}
+  }catch{
+    // Nothing reached importD1Journals. A failed source read does not
+    // permanently strand this process. An attempted import stays spent.
+    releaseUnused?.();
+    deny();
+  }
 }

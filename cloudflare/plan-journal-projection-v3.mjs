@@ -154,7 +154,7 @@ function verifyBytes(h,q,key,candidate){
 
 // Separate autocommit statements. A read-only replica or retained repeatable
 // snapshot cannot establish a primary observation across the Worker request.
-const sql=`SELECT private.plan_v3_journal_read($1::uuid,$2::text,$3::text) AS proof
+const sql=`SELECT plan_journal_api_v3.plan_v3_journal_read($1::uuid,$2::text,$3::text) AS proof
   WHERE NOT pg_is_in_recovery() AND current_setting('transaction_read_only')='off'
     AND current_setting('transaction_isolation')='read committed'`;
 async function boundedCall(signal,ms,callback){

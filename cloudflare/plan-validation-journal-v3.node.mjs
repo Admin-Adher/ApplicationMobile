@@ -9,6 +9,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
 const sql=readFileSync(new URL('./plan-validation-journal-v3.postgres.sql',import.meta.url),'utf8');
+const apiSql=readFileSync(new URL('./plan-journal-api-v3.postgres.sql',import.meta.url),'utf8');
 const noticeSql=readFileSync(new URL('./plan-journal-notice-check-v3.postgres.sql',import.meta.url),'utf8');
 test('operator notice check adds no trigger, table, write or grant',()=>{
   assert.doesNotMatch(noticeSql.replace(/--[^\n]*/g,'').replaceAll("'INSERT'","''"),
@@ -99,7 +100,7 @@ test('journal admission, projection and proof against an isolated primary',
   const randomNonce=()=>randomUUID().replaceAll('-','');
   const nonce=randomNonce(),hash='f'.repeat(64),operation=randomUUID();
   const args=[...baseArgs,operation,actor,'edit',hash,'0',nonce];
-  const [readFn,authFn,projectFn]=['read','authorize','project'].map(k=>'private.plan_v3_journal_'+k);
+  const [readFn,authFn,projectFn]=['read','authorize','project'].map(k=>'plan_journal_api_v3.plan_v3_journal_'+k);
   const authTypes='uuid,text,uuid,text,uuid,text,text,bigint,text';
   const sig=[readFn+'(uuid,text,text)',authFn+'('+authTypes+')',projectFn+'('+authTypes+',uuid,text)'];
   const call=async(c,fn,params)=>{
@@ -110,7 +111,7 @@ test('journal admission, projection and proof against an isolated primary',
     await db.query('update private.plan_v3_fence set org=$1,site=$2',[org,site]);
     await veto(db.query('begin;'+sql+'commit;'));
     await db.query('rollback;update private.plan_v3_fence set org=null,site=null');
-    await db.query('begin;'+sql+noticeSql+'commit;');
+    await db.query('begin;'+sql+noticeSql+apiSql+'commit;');
     for(const role of ['anon','authenticated','service_role']){
       for(const entry of sig)assert.equal((await db.query('select has_function_privilege($1,$2,\'EXECUTE\') ok',[role,entry])).rows[0].ok,false);
       for(const table of ['scopes','operations','projections']){
@@ -120,7 +121,7 @@ test('journal admission, projection and proof against an isolated primary',
       }
     }
     for(const [i,name] of readRoles.entries())await db.query(
-      "create role "+name+" login noinherit password '"+password+"';grant usage on schema private to "+name+
+      "create role "+name+" login noinherit password '"+password+"';grant usage on schema plan_journal_api_v3 to "+name+
       ';grant execute on function '+sig[i]+' to '+name);
     await db.query("create role journal_notices login noinherit password '"+password+"';"+
       'grant usage on schema private to journal_notices;'+
@@ -141,6 +142,9 @@ test('journal admission, projection and proof against an isolated primary',
   await t.test('no implicit activation, no direct access, no role substitution',async()=>{
     await veto(read());await veto(authorize());await veto(project());
     for(const conn of [reader,writer,projector]){
+      await veto(call(conn,'private.plan_v3_journal_read',[org,site,randomNonce()]),'42501');
+      const [rights]=(await conn.query("select has_schema_privilege('private','usage') as raw, count(*)::int as permitted from pg_proc where pronamespace='plan_journal_api_v3'::regnamespace and has_function_privilege(oid,'execute')")).rows;
+      assert.deepEqual(rights,{raw:false,permitted:1});
       await veto(conn.query('select * from private.plan_v3_journal_operations'),'42501');
       await veto(conn.query('delete from private.plan_v3_journal_projections'),'42501');
       await veto(conn.query('insert into private.plan_v3_journal_scopes default values'),'42501');

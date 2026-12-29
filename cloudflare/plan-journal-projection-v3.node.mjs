@@ -18,7 +18,7 @@ const next=revision=>state({...base,revision,generation:randomUUID()});
 function rig(initial=state()){
   const calls=[],ctl={current:initial};
   const pool={async query({text,values,query_timeout}){
-    assert.match(text,/private\.plan_v3_journal_read\(\$1::uuid,\$2::text,\$3::text\)/);
+    assert.match(text,/plan_journal_api_v3\.plan_v3_journal_read\(\$1::uuid,\$2::text,\$3::text\)/);
     assert.match(text,/NOT pg_is_in_recovery\(\)/);
     assert.match(text,/transaction_isolation.*read committed/);
     const [o,s,challenge]=values;
