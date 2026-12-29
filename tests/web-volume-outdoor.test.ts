@@ -59,6 +59,24 @@ describe('Unlabelled balconies',()=>{
     expect(left[0].x).toBeLessThan(left[1].x);
     expect(right[0].x).toBeGreaterThan(right[1].x);
   });
+  it('requires four printed sides when an annotation cuts across the low table',()=>{
+    const marked=balcony();
+    // The label and the open notch remove exactly the same number of
+    // clear pixels. Only the marked table retains its straight left edge.
+    for(let y=195;y<=206;y++)marked.pixels.fill(0xff333333,y*300+114,y*300+122);
+    const result=traceOutdoor(marked,[],[glass],[slab]);
+    expect(result.coffeeTables).toHaveLength(1);
+    expect(result.loungers).toHaveLength(1);
+    expect(result.tables).toHaveLength(1);
+    expect(result.chairs).toHaveLength(2);
+    const notched=balcony();
+    for(let y=195;y<=206;y++){
+      notched.pixels[y*300+110]=0xffffffff;
+      notched.pixels[y*300+118]=0xff333333;
+      if(y===195||y===206)notched.pixels.fill(0xff333333,y*300+110,y*300+118);
+    }
+    expect(traceOutdoor(notched,[],[glass],[slab]).loungers).toEqual([]);
+  });
   it('requires a projecting slab and separate supporting symbols',()=>{
     expect(traceOutdoor(balcony(),[],[],[slab]).loungers).toEqual([]);
     expect(traceOutdoor(balcony(),[],[glass],[]).loungers).toEqual([]);

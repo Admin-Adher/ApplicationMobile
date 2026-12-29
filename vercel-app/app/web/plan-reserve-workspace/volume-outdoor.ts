@@ -131,13 +131,33 @@ export function traceOutdoor(sheet:SheetPixels,interiors:Interior[]=[],
     const l=Math.max(0,Math.floor(Math.min(x,x+dx)-pad)),t=Math.max(0,Math.floor(Math.min(y,y+dy)-pad));
     const r=Math.min(w,Math.ceil(Math.max(x,x+dx)+pad)),bottom=Math.min(h,Math.ceil(Math.max(y,y+dy)+pad));
     const items=patches(l,t,r-l,bottom-t,u,v);
+    // A printed note can intrude into the clear centre of a low table.
+    // For a partly occluded patch require ink along all four straight sides
+    // in the glazing frame, independent of the bench and its backrest.
+    const tableOutline=(c:Item)=>{
+      if(c.area>.76*c.w*c.h)return true;
+      if(c.area<.68*c.w*c.h)return false;
+      for(const horizontal of [false,true])for(const side of [-1,1]){
+        let hits=0;
+        for(let i=1;i<=12;i++){
+          const t=i/13-.5;
+          for(const k of [-.5,.5,1.5]){
+            const a=midX(c)+(horizontal?t*c.w:side*(c.w/2+k));
+            const b=midY(c)+(horizontal?side*(c.h/2+k):t*c.h);
+            if(ink(Math.floor(a*u-b*v),Math.floor(a*v+b*u))){hits++;break;}
+          }
+        }
+        if(hits<9)return false;
+      }
+      return true;
+    };
     for(const seat of items){
       const {w:d,h:len,area}=seat,s=midX(seat),z=midY(seat),off=z-base;
       if(d<8||d>40||len<1.95*d||len>2.65*d||area<.83*d*len||
         Math.abs(off)<.6*len||Math.abs(off)>1.15*len||s<origin-len||s>origin+span+len)continue;
-      const front=items.find(c=>c.area>.4*area&&c.area<.8*area&&c.area>.76*c.w*c.h&&
+      const front=items.find(c=>c.area>.4*area&&c.area<.8*area&&
         c.w>.65*d&&c.w<1.15*d&&c.h>.54*len&&c.h<.87*len&&
-        Math.abs(midY(c)-z)<.18*len&&Math.abs(midX(c)-s)>1.2*d&&Math.abs(midX(c)-s)<1.9*d);
+        Math.abs(midY(c)-z)<.18*len&&Math.abs(midX(c)-s)>1.2*d&&Math.abs(midX(c)-s)<1.9*d&&tableOutline(c));
       if(!front)continue;
       const face=Math.sign(midX(front)-s);
       const frame=items.some(c=>c.area>.1*area&&c.area<.4*area&&Math.abs(midY(c)-z)<.18*len&&
