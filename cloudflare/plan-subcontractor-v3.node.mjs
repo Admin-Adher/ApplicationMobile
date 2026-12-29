@@ -114,6 +114,35 @@ for(const compact of [false,true])test('only assigned rows from sealed D1, compa
   assert.equal(x.sql.prepare('select count(*) n from bt_grants where actor=?').get(actor).n,0);
 });
 
+test('company projection rechecks the exact live session, with no access to raw auth data',async t=>{
+  const x=await setup(t,{compact:true});
+  const {baseline}=x.config.pilot;
+  const row={...x.state.account,...x.state.login,site,baseline,not_after_ms:Date.now()+60000};
+  const pool={async connect(){
+    const c=await x.config.pool.connect();
+    return {...c,async query(sql,args){
+      if(sql.includes('plan_v3_live.plan_v3_live_account')){
+        assert.deepEqual(args,[org,site,baseline,actor,sessionId]);
+        return {rows:replies.shift()};
+      }
+      return c.query(sql,args);
+    }};
+  }};
+  const replies=[[row],[row]];
+  const reader=createSubcontractorReserveReader({...x.config,pool,accountMode:'projection-v1'});
+  const read=()=>reader.read(x.session,input);
+  assert.equal((await read()).count,4);
+  for(const rows of [[],[row,row],[{...row,company_id:'firm-2'}],[{...row,role:'admin'}],
+    [{...row,session_id:randomUUID()}],[{...row,not_after_ms:0}]]){
+    replies.push([row],rows);
+    assert.equal(await read(),null);
+    assert.equal(replies.length,0);
+    assert.equal(x.state.release.at(-1),true);
+  }
+  assert.ok(x.state.queries.every(sql=>!/(auth\.|public\.|set local role|set_config)/i.test(sql)));
+  assert.throws(()=>createSubcontractorReserveReader({...x.config,pool,accountMode:'other'}));
+});
+
 test('latest assignment replaces old visibility, even for an exact previously known revision',async t=>{
   const x=await setup(t,{records:{},scope:null});
   const empty={owner:actor,kind:'reserves',org,count:0,items:[]};

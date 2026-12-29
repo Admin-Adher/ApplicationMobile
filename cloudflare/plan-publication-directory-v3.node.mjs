@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createPublicationDirectory} from './plan-publication-directory-v3.mjs';
+import {networkIsolated} from './plan-network-access-v3.mjs';
 
 const read=file=>readFileSync(new URL('../supabase/migrations/'+file,import.meta.url),'utf8');
 const authority=read('20260810192253_organization_membership_authority.sql');
@@ -53,7 +54,7 @@ test('fresh read-only snapshot, exact parameter binding, immutable proofs in pin
   assert.ok([users,users[0],users[0].permissions,users[1].permissionsOverride].every(Object.isFrozen));
   assert.deepEqual(calls.map(c=>c.sql),['BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY',
     "SET LOCAL statement_timeout='5s'",
-    'select * from private.plan_v3_publication_directory($1::uuid,$2::text,$3::uuid,$4::text)',
+    'select * from private.plan_v3_publication_directory($1::uuid,$2::text,$3::uuid,$4::text) where '+networkIsolated,
     'COMMIT',undefined]);
   assert.deepEqual(calls[2].args,[org,site,baseline,nonce]);
   assert.equal(calls.at(-1).discard,false);
@@ -214,6 +215,20 @@ grant usage on schema private to fixture_reader;`);
   };
   verify();
   const blocked=/PLAN_V3_PUBLICATION_DENIED/;
+  const isolated=()=>sql(start+'select '+networkIsolated.replaceAll('\n',' ')+' as isolated;\nrollback;');
+  assert.match(isolated(),/isolated = "t"/);
+  sql('create schema net; create table net.requests(id integer); grant usage on schema net to public;');
+  for(const [grant,revoke] of [
+    ['grant insert on net.requests to public','revoke insert on net.requests from public'],
+    ['grant select(id) on net.requests to public','revoke select(id) on net.requests from public'],
+    ['create function net.dispatch() returns int language sql as $$select 1$$','revoke execute on function net.dispatch() from public'],
+    ['create sequence net.seq; grant usage on net.seq to fixture_reader','revoke usage on net.seq from fixture_reader']
+  ]){
+    sql(grant+';');
+    assert.match(isolated(),/isolated = "f"/);
+    sql(revoke+';');
+    assert.match(isolated(),/isolated = "t"/);
+  }
   const [,adminHead,adminBody]=source('auth_is_platform_admin');
   const generic='set plan_cache_mode=force_generic_plan ';
   const wrapperHead=adminHead.replace('language sql','language plpgsql').replace('as ',generic+'as ');

@@ -8,6 +8,7 @@ import {authenticated,identifyPlanSession} from './plan-authority-v3.mjs';
 import {d1Stamp} from './plan-d1-source-v3.mjs';
 import {fitsMobileRow} from './plan-d1-capacity-v3.mjs';
 import {id,uuid} from './plan-photo-types-v3.mjs';
+import {readProjectedAccount} from './plan-d1-accounts-v3.mjs';
 
 const record=x=>!!x&&typeof x==='object'&&Object.getPrototypeOf(x)===Object.prototype;
 const exact=(x,keys)=>record(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
@@ -46,22 +47,25 @@ const membershipSql=`select m.user_id as actor,m.organization_id as org,m.role,m
           or (x.is_primary,x.updated_at)>=(m.is_primary,m.updated_at))
     )`;
 
-async function member(pool,identity,org,pin){
+async function member(pool,identity,scope,pin,accountMode){
+  const {org}=scope;
   const {actor,sessionId}=identity;
   const conn=await pool.connect();
   let discard=true;
   try {
     await conn.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await conn.query("SET LOCAL statement_timeout='5s'");
-    const login=await conn.query(sessionSql,[actor,sessionId]);
+    const login=accountMode==='projection-v1'
+      ?{rows:[await readProjectedAccount(conn,scope,identity)]}
+      :await conn.query(sessionSql,[actor,sessionId]);
     const user=login.rows[0];
     check(login.rows.length===1&&user?.actor===actor&&user.session_id===sessionId);
     const end=user.not_after_ms;
     check(end===null||((typeof end==='number'||typeof end==='string')&&/^[1-9]\d*$/.test(String(end))&&live(Number(end))));
     const deadline=Math.min(identity.expires,pin.expires,end===null?Infinity:Number(end));
     check(live(deadline));
-    await authenticated(conn,identity);
-    const {rows}=await conn.query(membershipSql,[actor,org]);
+    if(accountMode===undefined)await authenticated(conn,identity);
+    const {rows}=accountMode==='projection-v1'?login:await conn.query(membershipSql,[actor,org]);
     const row=rows[0];
     check(rows.length===1&&row?.actor===actor&&row.org===org&&row.role==='sous_traitant'&&
       row.company_id===pin.companyId&&(row.role_version===pin.roleVersion||row.role_version===String(pin.roleVersion)));
@@ -180,7 +184,8 @@ async function project(db,{actor,org,site,kind,known},companyId,name,revision){
 // Separate trusted pins are an additional restriction, never a grant.
 // The caller supplies only the verified transport token and sync fields.
 // Return only the sync data object or null. No fallback on any failure.
-export function createSubcontractorReserveReader({db,pool,auth,verifyFence,pilot}={}){
+export function createSubcontractorReserveReader({db,pool,auth,verifyFence,pilot,accountMode}={}){
+  check(accountMode===undefined||accountMode==='projection-v1');
   check(exact(pilot,['org','site','baseline','issuer','subcontractors'])&&
     uuid(pilot.org)&&id(pilot.site)&&uuid(pilot.baseline)&&typeof pilot.issuer==='string'&&
     /^https:\/\/[a-z0-9.-]+\/auth\/v1$/.test(pilot.issuer)&&
@@ -210,7 +215,7 @@ export function createSubcontractorReserveReader({db,pool,auth,verifyFence,pilot
           v.length<=64&&/^\d+\/\d+\/\(\d+,\d+\)$/.test(v))&&Buffer.byteLength(JSON.stringify(fields))<=270336);
       const identity=await identifyPlanSession(auth,session,issuer);
       check(identity.actor===actor);
-      const first=await member(pool,identity,org,pin);
+      const first=await member(pool,identity,scope,pin,accountMode);
       const start=await fence();
       const before=await head(db,scope,actor);
       check(live(first)&&live(start));
@@ -229,7 +234,7 @@ export function createSubcontractorReserveReader({db,pool,auth,verifyFence,pilot
         check(Buffer.byteLength(payload)<=4194304);
       }
       const end=await fence();
-      const last=await member(pool,identity,org,pin);
+      const last=await member(pool,identity,scope,pin,accountMode);
       check(same(before,await head(db,scope,actor))&&[first,start,before.deadline,end,last].every(live));
       return forSync?payload:data;
     }catch{return null;}

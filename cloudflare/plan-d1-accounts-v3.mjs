@@ -1,6 +1,6 @@
-// Server-only, read-only account directory. The dedicated primary login
-// needs SELECT on the auth user/session columns below and SET ROLE to
-// authenticated. It has no need for any project or document table.
+// Server-only account directory. The projection connection only executes a
+// scoped function. The legacy RLS connection has a separate role contract.
+// Neither mode needs direct access to project or document tables.
 import {authenticated, identifyPlanSession} from './plan-authority-v3.mjs';
 
 const uuid=x=>typeof x==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
@@ -52,6 +52,19 @@ function number(x) {
   return Number(x);
 }
 
+// An execute-only connection must never retry by assuming an app role.
+export async function readProjectedAccount(conn,{org,site,baseline},{actor,sessionId}){
+  check(uuid(org)&&uuid(baseline)&&text(site)&&site!=='*'&&uuid(actor)&&uuid(sessionId));
+  const {rows}=await conn.query(
+    'select * from plan_v3_live.plan_v3_live_account($1::uuid,$2::text,$3::uuid,$4::uuid,$5::uuid)',
+    [org,site,baseline,actor,sessionId]);
+  const row=rows[0];
+  check(rows.length===1&&row?.actor===actor&&row.org===org&&row.site===site&&
+    row.baseline===baseline&&row.session_id===sessionId&&
+    number(row.not_after_ms)>Date.now(),'SESSION');
+  return row;
+}
+
 export function principal(row,identity,org,site,expires) {
   check(row?.actor===identity.actor && row.org===org && roles.includes(row.role) && text(row.actor_name));
   check(row.company_id===null || text(row.company_id));
@@ -70,7 +83,8 @@ export function principal(row,identity,org,site,expires) {
 // This is account evidence only. D1 must still bind the actor to this
 // generation, site, company, exact operation and plan or reservation.
 export function createAccountDirectory({pool,auth,pilot}={}) {
-  const {org,site,issuer,enabled}=pilot??{};
+  const {org,site,issuer,enabled,accountMode,baseline}=pilot??{};
+  check(accountMode===undefined||accountMode==='projection-v1'&&uuid(baseline),'DISABLED');
   check(enabled===true && uuid(org) && text(site) && site!=='*' &&
     typeof issuer==='string' && /^https:\/\/[a-z0-9.-]+(?::[0-9]+)?\/auth\/v1$/.test(issuer) &&
     typeof pool?.connect==='function' && typeof auth?.getUser==='function','DISABLED');
@@ -83,14 +97,16 @@ export function createAccountDirectory({pool,auth,pilot}={}) {
     try {
       await conn.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
       await conn.query("SET LOCAL statement_timeout='5s'");
-      const live=await conn.query(sessionSql,[actor,sessionId]);
+      const live=accountMode==='projection-v1'
+        ?{rows:[await readProjectedAccount(conn,{org,site,baseline},identity)]}
+        :await conn.query(sessionSql,[actor,sessionId]);
       const login=live.rows[0];
       check(live.rows.length===1 && login?.actor===actor && login.session_id===sessionId,'SESSION');
       const expires=login.not_after_ms===null ? identity.expires :
         Math.min(identity.expires,number(login.not_after_ms));
       check(expires>Date.now(),'SESSION');
-      await authenticated(conn,identity);
-      const {rows}=await conn.query(accountSql,[actor,org]);
+      if(accountMode===undefined)await authenticated(conn,identity);
+      const {rows}=accountMode==='projection-v1'?live:await conn.query(accountSql,[actor,org]);
       check(rows.length===1);
       const result=principal(rows[0],identity,org,site,expires);
       check((await conn.query('COMMIT'))?.command==='COMMIT','COMMIT_UNKNOWN');

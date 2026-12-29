@@ -7,6 +7,7 @@ import {privateNoticeRecipients} from './plan-notice-import-v3.mjs';
 import {validAttempt} from './plan-notice-relay-v3.mjs';
 import {legacyHistory} from './plan-reminders-v3.mjs';
 import {id,uuid} from './plan-photo-types-v3.mjs';
+import {networkIsolated} from './plan-network-access-v3.mjs';
 
 const deny=()=>{throw Error('CONSENT_CLOSED');};
 const check=v=>{if(!v)deny();};
@@ -14,6 +15,7 @@ const safe=fn=>async(...args)=>{try{return await fn(...args);}catch{deny();}};
 const exact=(v,fields)=>v&&Object.getPrototypeOf(v)===Object.prototype&&
   same(Object.keys(v).sort(),[...fields].sort());
 const positive=v=>Number.isSafeInteger(v)&&v>0;
+const timestamp=v=>(typeof v==='string'||typeof v==='number')&&/^[1-9]\d*$/.test(String(v))&&positive(Number(v));
 const nonce=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
 const opaque=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const today=()=>new Date().toISOString().slice(0,10);
@@ -79,7 +81,64 @@ const ready=`SELECT 1 AS ok FROM bt_notice_relay_ready r
     AND NOT EXISTS(SELECT 1 FROM bt_notice_relay_receipts WHERE id=r.id)
     AND NOT EXISTS(SELECT 1 FROM bt_notice_provider_reports WHERE id=r.id)`;
 
-export function createConsentGuard({pool,pilot,endpointKey,fence,db}={}){
+async function fenceDeadline(fence,scope){
+  const q={...scope,operation:'authorize',nonce:randomBytes(16).toString('hex')};
+  const proof=await fence.verifyFence({...q});
+  const {validUntil}=proof;
+  check(same(proof,{...q,validUntil,ddlFenced:true,legacyRoutesFenced:true,sourceWritesFenced:true,
+    mediaWritersFenced:true,membershipsFenced:true,reviewsFenced:true,liveReadersOnly:true})&&
+    positive(validUntil)&&validUntil>Date.now()&&validUntil<=Date.now()+300000);
+  return validUntil;
+}
+
+// An isolated, execute-only login checks one actor. Never return an address,
+// reuse a check as a permit or replace the locked handoff with this snapshot.
+// The receipt is deliberately local to this call. No endpoint key is needed.
+export function createConsentProjection({pool,pilot,fence}={}){
+  const cfg=structuredClone(pilot);
+  const {org,site,baseline,privateNotices:mode}=cfg;
+  const pins=privateNoticeRecipients(cfg),actors=[...pins.keys()].sort();
+  check(uuid(org)&&id(site)&&uuid(baseline)&&cfg.enabled===true&&cfg.dataStore==='d1'&&
+    cfg.privateNoticeSource==='d1'&&cfg.noticeImport===true&&actors.length>0&&actors.length<=64&&
+    (cfg.admissions===undefined||cfg.admissions.every(p=>pins.has(p.actor)))&&
+    typeof pool?.connect==='function'&&typeof fence?.verifyFence==='function');
+  const eligible=safe(async input=>{
+    const request=structuredClone(input);
+    check(exact(request,['org','site','baseline','actor','roleVersion','channel','revision','day']));
+    const {actor,channel,revision,day}=request,pin=pins.get(actor);
+    check(request.org===org&&request.site===site&&request.baseline===baseline&&pin&&
+      pin.roleVersion===request.roleVersion&&['email','push'].includes(channel)&&positive(revision)&&day===today());
+    const until=await fenceDeadline(fence,{org,site,baseline});
+    const challenge=randomBytes(16).toString('hex');
+    const conn=await pool.connect();
+    let discard=true;
+    try{
+      await conn.query('BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE');
+      await conn.query("SET LOCAL lock_timeout='300ms'");
+      await conn.query("SET LOCAL statement_timeout='1200ms'");
+      await conn.query("SET LOCAL idle_in_transaction_session_timeout='3s'");
+      const {rows}=await conn.query(`SELECT challenge,eligible,valid_until_ms,
+        floor(extract(epoch from clock_timestamp())*1000)::bigint AS observed
+        FROM plan_v3_consent.plan_v3_consent_projection($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+        [org,site,baseline,actors,actor,pin.role,pin.roleVersion,pin.companyId,channel,mode,revision,day,challenge]);
+      const row=rows[0];
+      check(rows.length===1&&exact(row,['challenge','eligible','valid_until_ms','observed'])&&
+        row.challenge===challenge&&typeof row.eligible==='boolean'&&timestamp(row.valid_until_ms)&&
+        timestamp(row.observed)&&Math.abs(Number(row.observed)-Date.now())<=2000&&
+        Math.min(until,Number(row.valid_until_ms))>Date.now());
+      check((await conn.query('COMMIT')).command==='COMMIT');
+      discard=false;
+      check(day===today()&&Math.min(until,Number(row.valid_until_ms))>Date.now());
+      return row.eligible;
+    }finally{
+      if(discard)try{await conn.query('ROLLBACK');}catch{}
+      conn.release(discard);
+    }
+  });
+  return Object.freeze({eligible});
+}
+
+export function createConsentGuard({pool,pilot,endpointKey,fence,db,projectionPool}={}){
   const cfg=structuredClone(pilot);
   const {org,site,baseline,privateNotices:mode}=cfg;
   const pins=privateNoticeRecipients(cfg),actors=[...pins.keys()].sort();
@@ -90,6 +149,11 @@ export function createConsentGuard({pool,pilot,endpointKey,fence,db}={}){
     typeof pool?.connect==='function'&&typeof fence?.verifyFence==='function'&&opaque(endpointKey));
   // Sending a bearer directly from a queue worker bypasses final revocation.
   check(mode==='preview'||(mode==='active'&&cfg.noticeExpo===undefined));
+  // This optional second login is restricted to the private projection.
+  // It can add a veto only. The original vault still owns endpoint checks.
+  check(projectionPool!==pool);
+  const projectionReader=projectionPool===undefined?null:
+    createConsentProjection({pool:projectionPool,pilot:cfg,fence});
 
   async function transaction(phase,fn){
     const conn=await pool.connect();
@@ -101,7 +165,7 @@ export function createConsentGuard({pool,pilot,endpointKey,fence,db}={}){
       await conn.query("SET LOCAL statement_timeout='1200ms'");
       await conn.query("SET LOCAL idle_in_transaction_session_timeout='3s'");
       const lock=await conn.query(`SELECT private.plan_consent_lock($1,$2,$3,$4,$5) AS stamp,
-        floor(extract(epoch from clock_timestamp())*1000)::bigint AS observed`,
+        floor(extract(epoch from clock_timestamp())*1000)::bigint AS observed WHERE ${networkIsolated}`,
         [org,site,baseline,actors,phase==='import']);
       const stamp=lock.rows[0]?.stamp;
       check(lock.rows.length===1&&Array.isArray(stamp)&&stamp.length===actors.length&&
@@ -148,12 +212,9 @@ export function createConsentGuard({pool,pilot,endpointKey,fence,db}={}){
     validate(r);
     const {attempt:a,phase,route,claim}=r;
     const start=Date.now();
-    const q={...scope,operation:'authorize',nonce:randomBytes(16).toString('hex')};
-    const proof=await fence.verifyFence({...q});
-    const {validUntil}=proof;
-    check(same(proof,{...q,validUntil,ddlFenced:true,legacyRoutesFenced:true,sourceWritesFenced:true,
-      mediaWritersFenced:true,membershipsFenced:true,reviewsFenced:true,liveReadersOnly:true})&&
-      positive(validUntil)&&validUntil>Date.now()&&validUntil<=Date.now()+300000);
+    const eligible=!projectionReader||phase==='history'||phase==='import'||await projectionReader.eligible({
+      ...scope,actor:a.actor,roleVersion:a.roleVersion,channel:a.channel,revision:a.directoryRevision??a.revision,day:a.day});
+    const validUntil=await fenceDeadline(fence,scope);
     const deadline=Math.min(start+60000,validUntil,Date.parse(a.day+'T00:00:00Z')+86400000);
     const result=await transaction(phase,async(c,epochs)=>{
       const rows=async(sql,args)=>(await c.query(sql,args)).rows;
@@ -199,7 +260,7 @@ export function createConsentGuard({pool,pilot,endpointKey,fence,db}={}){
         m.live===true&&m[a.channel+'_enabled']===true&&
         (['admin','conducteur'].includes(pin.role)||current.company_ids===null||
         (Array.isArray(current.company_ids)&&(!current.company_ids.length||current.company_ids.includes(pin.companyId))));
-      const resolved=allowed?await rows(destinations,[a.actor,org,a.channel]):[];
+      const resolved=eligible&&allowed?await rows(destinations,[a.actor,org,a.channel]):[];
       let owned=false;
       if(resolved.length&&resolved.every(row=>row.sole===true)){
         const {target,endpointSet}=noticeEndpoints(endpointKey,a,resolved);

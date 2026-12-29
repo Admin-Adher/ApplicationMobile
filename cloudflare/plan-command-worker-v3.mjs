@@ -118,6 +118,7 @@ function bindReader(bucket,kv,pilot,preparedPart,packed){
 
 function settings(env) {
   const raw=env.PLAN_COMMAND_PILOT;
+  check(env.PLAN_ACCOUNT_MODE===undefined||env.PLAN_ACCOUNT_MODE==='projection-v1');
   check(env.PLAN_WRITES_V3_MODE==='active'&&typeof raw==='string'&&raw.length<=32768);
   check(env.PLAN_KV_LAYOUT===undefined||env.PLAN_KV_LAYOUT==='packed-v1');
   const cfg=JSON.parse(raw);
@@ -138,6 +139,7 @@ function settings(env) {
   check(env.PLAN_PROJECTION_MODE===undefined||compact&&publication==='directory');
   check(publication==='directory'?env.PLAN_ROSTER===undefined:env.PLAN_PUBLICATION_ACCOUNTS===undefined);
   return {db,commandSecret,pilot:{...cfg,enabled:true,syncLists:true,dataStore:'d1',requirePhotoRegistry:true,
+    ...(env.PLAN_ACCOUNT_MODE?{accountMode:env.PLAN_ACCOUNT_MODE}:{}),
     ...(publication?{publication}:{}),...(compact?{compact}:{})}};
 }
 

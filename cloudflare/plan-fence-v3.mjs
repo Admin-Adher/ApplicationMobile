@@ -3,6 +3,7 @@
 import {randomBytes} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {id,uuid} from './plan-photo-types-v3.mjs';
+import {networkIsolated} from './plan-network-access-v3.mjs';
 
 const deny=()=>{throw Error('PLAN_FENCE_CLOSED');};
 const check=value=>{if(!value)deny();};
@@ -36,6 +37,7 @@ const postgres=`select pg_backend_pid() as backend,$4::text as challenge,
     and not exists(select from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace
       where n.nspname in ('private','public','auth','storage') and c.relkind in ('r','p','v','f')
         and has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE'))
+    and ${networkIsolated}
     and private.plan_v3_d1_locked($1::uuid,$2::text,$3::uuid) is true`;
 
 // One primary statement. Never treat a free slot, an uncertain claim, a

@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createServer} from 'node:net';
 import {execFileSync} from 'node:child_process';
-import {createConsentGuard} from './plan-consent-guard-v3.mjs';
+import {createConsentGuard,createConsentProjection} from './plan-consent-guard-v3.mjs';
 import {createNoticeAuthority,noticeEndpoints} from './plan-notice-authority-v3.mjs';
 
 const org=randomUUID(),baseline=randomUUID(),site='test';
@@ -51,11 +51,43 @@ const require=createRequire(new URL('./plan-command-runtime/package.json',import
 let driver;
 try{driver=require('pg');}catch{}
 const ddl=readFileSync(new URL('./plan-consent-guard-v3.postgres.sql',import.meta.url),'utf8');
+const projectionDdl=readFileSync(new URL('../supabase/migrations/20261229115000_plan_v3_consent_projection.sql',
+  import.meta.url),'utf8');
+const signature='plan_v3_consent.plan_v3_consent_projection(uuid,text,uuid,uuid[],uuid,text,bigint,text,text,text,bigint,date,text)';
 
 test('schema has no client grants, sends, activation or replays',()=>{
   assert.doesNotMatch(ddl,/\bgrant\b|\bnotify\b|\binsert into\b|\bcreate role\b/i);
   assert.match(ddl,/enable always trigger bt_consent_change/);
   assert.match(ddl,/for share/);
+  assert.doesNotMatch(projectionDdl.replace(/--.*/g,''),/\b(grant(?! option)|notify|insert into|create role|alter role|execute format|set role)\b/i);
+  assert.match(projectionDdl,/security definer set search_path='' set row_security=off/);
+  assert.match(projectionDdl,/revoke all on function private\.plan_v3_consent_projection/);
+});
+
+test('projection never accepts a wrong actor, a stale fence or an unbound reply',async()=>{
+  const request={...scope,actor:pin.actor,roleVersion:pin.roleVersion,channel:'email',revision:1,day:fresh().day};
+  const releases=[];
+  let bad={},commit=true;
+  const pool={async connect(){return {
+    async query(q,args){
+      if(q==='COMMIT')return {command:commit?'COMMIT':'ROLLBACK'};
+      if(q.includes('plan_v3_consent.plan_v3_consent_projection'))return {rows:[{
+        challenge:args.at(-1),eligible:true,valid_until_ms:Date.now()+20000,observed:Date.now(),...bad}]};
+      return {};
+    },release(discard){releases.push(discard);}
+  };}};
+  const opts={pool,pilot,fence:{verifyFence:locked}};
+  const reader=createConsentProjection(opts);
+  for(const delta of [{actor:randomUUID()},{channel:'sms'},{roleVersion:1},{day:'2000-01-01'},
+    {org:randomUUID()},{site:'*'},{baseline:randomUUID()},{revision:0},{extra:true}])
+    await assert.rejects(reader.eligible({...request,...delta}),denied);
+  await assert.rejects(createConsentProjection({...opts,fence:{verifyFence:()=>({})}}).eligible(request),denied);
+  assert.equal(releases.length,0);
+  for(bad of [{eligible:1},{observed:1},{valid_until_ms:1},{challenge:nonce()},{address:'unexpected'}])
+    await assert.rejects(reader.eligible(request),denied);
+  bad={};commit=false;
+  await assert.rejects(reader.eligible(request),denied);
+  assert.deepEqual(releases,Array(6).fill(true));
 });
 
 test('PostgreSQL serializes the final handoff, rejects replay and invalidates outstanding imports on revocation',
@@ -75,6 +107,8 @@ test('PostgreSQL serializes the final handoff, rejects replay and invalidates ou
   run('pg_ctl',['-D',data,'-l',join(dir,'server.log'),'-o',"-h 127.0.0.1 -k '' -p "+port,'-w','start']);
   started=true;
   const pool=new driver.Pool({host:'127.0.0.1',port,password,database:'postgres',user:'postgres',max:5,ssl:false});
+  const projectionPool=new driver.Pool({host:'127.0.0.1',port,password,database:'postgres',
+    user:'consent_reader',max:2,ssl:false});
   try{
     await pool.query(`
       create role anon;create role authenticated;create role service_role;
@@ -85,7 +119,8 @@ test('PostgreSQL serializes the final handoff, rejects replay and invalidates ou
       create table public.email_notification_log(reserve_id text,notification_type text,event_key text);
       create table public.reserves(organization_id uuid,chantier_id text,id text,overdue_last_notified_date text,overdue_push_last_notified_date text);
       create table public.chantiers(organization_id uuid,id text,company_ids text[],deleted_at timestamp);
-      create table public.companies(organization_id uuid,id text);
+      create table public.companies(organization_id uuid,id text,deleted_at timestamp);
+      create table private.platform_admins(user_id uuid,status text);
       create table public.organization_memberships(organization_id uuid,user_id uuid,role text,company_id text,role_version bigint,status text,is_primary boolean,updated_at timestamp);
       create table public.profiles(id uuid,organization_id uuid,email text,company_id text,role text);
       create table public.notification_preferences(user_id uuid,organization_id uuid,email_enabled boolean,push_enabled boolean);
@@ -143,6 +178,37 @@ test('PostgreSQL serializes the final handoff, rejects replay and invalidates ou
     await assert.rejects(guard.acquire(opening()),denied);
     await pool.query("insert into private.plan_notice_epochs(actor) values($1)",[actor]);
     assert.equal((await guard.acquire(opening())).history.slots.length,2);
+    await pool.query(projectionDdl);
+    const projection=createConsentProjection({pool:projectionPool,pilot,fence:{verifyFence:locked}});
+    const evidence={...scope,actor,roleVersion:pin.roleVersion,channel:'email',revision:1,day:fresh().day};
+    await pool.query(`
+      create role consent_reader login noinherit password '${password}';
+      revoke execute on all functions in schema private from public;
+      grant execute on function private.plan_v3_d1_locked(uuid,text,uuid),
+        private.plan_v3_notice_drained(uuid,text) to consent_migrator;
+      grant usage on schema plan_v3_consent to consent_reader;
+      alter table public.organization_memberships owner to consent_migrator;
+      alter table public.organization_memberships enable row level security;
+      alter table public.profiles enable row level security;
+      alter table public.chantiers enable row level security;
+      alter table public.companies enable row level security;
+      alter table public.notification_preferences enable row level security;
+      alter table public.email_optouts enable row level security;
+      alter table public.push_tokens enable row level security;
+      alter table public.web_push_subscriptions enable row level security;
+      alter table auth.users enable row level security;`);
+    await assert.rejects(projection.eligible(evidence),denied);
+    await pool.query('grant execute on function '+signature+' to consent_reader');
+    await assert.rejects(projection.eligible(evidence),denied);
+    const register=`insert into private.plan_v3_consent_readers(org,site,baseline,reader,actor,mode,role,role_version,
+      company_id,approved_until) values ($1,$2,$3,'consent_reader',$4,'active','conducteur',2,'team',now()+interval '1 hour')`;
+    await pool.query(register,[org,site,baseline,actor]);
+    await assert.rejects(projection.eligible(evidence),denied);
+    for(const table of ['auth.users','public.profiles','public.push_tokens','public.web_push_subscriptions',
+      'private.plan_v3_consent_readers','private.plan_consent_imports','private.plan_notice_grants',
+      'private.plan_consent_permits','private.plan_consent_consumed']){
+      await assert.rejects(projectionPool.query('select * from '+table),e=>e.code==='42501');
+    }
     const replica=await pool.connect();
     try{
       await replica.query('set session_replication_role=replica');
@@ -160,12 +226,102 @@ test('PostgreSQL serializes the final handoff, rejects replay and invalidates ou
     assert.equal((await authority.history(fresh())).history.expected,2);
     const {day,...attempt}=imp;
     const counts=await authority.verifyNoticeImport(attempt);
+    assert.equal(await projection.eligible(evidence),true);
+    assert.equal(await projection.eligible({...evidence,channel:'push'}),false);
+    await assert.rejects(projection.eligible({...evidence,revision:2}),denied);
+    // Exercise the SQL boundary directly, without relying on JS validation.
+    const challenge=nonce(),call='select * from plan_v3_consent.plan_v3_consent_projection('+
+      Array.from({length:13},(_,i)=>'$'+(i+1)).join(',')+')';
+    const params=[org,site,baseline,[actor],actor,pin.role,2,'team','email','active',1,evidence.day,challenge];
+    const projected=(await projectionPool.query(call,params)).rows;
+    assert.equal(projected.length,1);
+    assert.deepEqual(Object.keys(projected[0]).sort(),['challenge','eligible','valid_until_ms']);
+    assert.equal(projected[0].challenge,challenge);
+    assert.equal(projected[0].eligible,true);
+    for(const [index,bad] of [[0,randomUUID()],[1,'wrong'],[2,randomUUID()],[3,[]],[3,[actor,actor]],
+      [3,[actor,randomUUID()]],[4,randomUUID()],[5,'admin'],[6,1],[7,null],[8,'web'],[9,'preview'],
+      [10,0],[11,'2000-01-01'],[12,'x']]){
+      await assert.rejects(projectionPool.query(call,params.with(index,bad)),e=>e.code==='42501');
+    }
+    await assert.rejects(projectionPool.query(call.replace('plan_v3_consent.','private.'),params),e=>e.code==='42501');
+    await pool.query('grant usage on schema private to consent_reader');
+    await assert.rejects(projection.eligible(evidence),denied);
+    await pool.query('revoke usage on schema private from consent_reader');
+    await pool.query('grant execute on function '+signature+' to consent_reader with grant option');
+    await assert.rejects(projection.eligible(evidence),denied);
+    await pool.query('revoke grant option for execute on function '+signature+' from consent_reader');
+    // Synthetic pg_net-shaped objects in the disposable cluster only.
+    // A grant inherited through PUBLIC must stop the projection even when
+    // the dedicated role itself has no entry in the ACL.
+    await pool.query(`
+      create schema net;
+      create table net.http_request_queue(id bigint);
+      create table net._http_response(id bigint);
+      grant usage on schema net to public;
+      grant select,insert,update,delete on net.http_request_queue,net._http_response to public;`);
+    const netAccess=await projectionPool.query(`select
+      has_schema_privilege('net','USAGE') as usage,
+      has_table_privilege('net.http_request_queue','INSERT') as enqueue,
+      has_table_privilege('net._http_response','SELECT') as inspect`);
+    assert.deepEqual(netAccess.rows,[{usage:true,enqueue:true,inspect:true}]);
+    await assert.rejects(projection.eligible(evidence),denied);
+    await pool.query('revoke all on net.http_request_queue,net._http_response from public');
+    assert.equal(await projection.eligible(evidence),true);
+    await pool.query('grant select(id) on net._http_response to public');
+    await assert.rejects(projection.eligible(evidence),denied);
+    await pool.query('revoke select(id) on net._http_response from public');
+    await pool.query('create function net.synthetic() returns integer language sql as $$select 1$$');
+    await assert.rejects(projection.eligible(evidence),denied);
+    await pool.query('revoke execute on function net.synthetic() from public');
+    assert.equal(await projection.eligible(evidence),true);
+    // The local primary still owns these fixtures even after PUBLIC lost
+    // access. It cannot issue a permit until the fixtures are gone.
+    await assert.rejects(guard.acquire(opening()),denied);
+    await pool.query('drop function net.synthetic(); drop table net.http_request_queue,net._http_response; drop schema net;');
+    // PUBLIC only, exact installed invoker trigger, no callable RPC.
+    const trigger='public.enforce_site_plan_file_delete_permission()';
+    const source=readFileSync(new URL('../supabase/migrations/20260609133000_complete_anti_loss_guardrails.sql',
+      import.meta.url),'utf8').match(/CREATE OR REPLACE FUNCTION public\.enforce_site_plan_file_delete_permission\(\)[\s\S]*?\$\$;/)[0];
+    await pool.query(source);
+    assert.equal(await projection.eligible(evidence),true);
+    await assert.rejects(projectionPool.query('select '+trigger),/trigger functions can only be called as triggers/);
+    for(const [change,restore] of [
+      ['alter function '+trigger+' security definer','alter function '+trigger+' security invoker'],
+      ['alter function '+trigger+' set search_path=private','alter function '+trigger+' set search_path=public'],
+      ['alter function '+trigger+' stable','alter function '+trigger+' volatile'],
+      ['grant execute on function '+trigger+' to consent_reader','revoke execute on function '+trigger+' from consent_reader'],
+      [source.replace('v_file_changed boolean','v_file_changed  boolean'),source],
+    ]){
+      await pool.query(change);
+      await assert.rejects(projection.eligible(evidence),denied);
+      await pool.query(restore);
+      assert.equal(await projection.eligible(evidence),true);
+    }
+    const projectedGuard=createConsentGuard({pilot,endpointKey:key,pool,projectionPool,db,fence:{verifyFence:locked}});
+    const unregistered=randomUUID();
+    await pool.query(register,[org,site,baseline,unregistered]);
+    await assert.rejects(projection.eligible(evidence),denied);
+    await pool.query('delete from private.plan_v3_consent_readers where actor=$1',[unregistered]);
+    await pool.query('grant select(email) on public.profiles to consent_reader');
+    await assert.rejects(projection.eligible(evidence),denied);
+    await pool.query('revoke select(email) on public.profiles from consent_reader');
+    await pool.query('grant authenticated to consent_reader');
+    await assert.rejects(projection.eligible(evidence),denied);
+    await pool.query('revoke authenticated from consent_reader');
+    await pool.query('insert into public.profiles values ($1,$2,$3,null,$4)',[unregistered,randomUUID(),address,'admin']);
+    assert.equal(await projection.eligible(evidence),false);
+    await pool.query('delete from public.profiles where id=$1',[unregistered]);
+    await pool.query('insert into private.platform_admins values ($1,$2)',[actor,'active']);
+    await assert.rejects(projection.eligible(evidence),denied);
+    await pool.query('delete from private.platform_admins');
+    assert.equal(await projection.eligible(evidence),true);
     await assert.rejects(guard.acquire(make('import',{...fresh(),revision:2})),denied);
     const receipt=await authority.resolveTarget({...attempt,...identity});
     assert.equal(receipt.allowed,true);
     assert.equal(receipt.target,route.target);
     assert.deepEqual([counts.companies,counts.members,counts.preferences],[1,1,1]);
     const request=make('target',{...imp,...identity},route);
+    assert.equal((await projectedGuard.acquire(request)).ownershipVerified,true);
     assert.equal((await guard.acquire(request)).ownershipVerified,true);
     assert.equal((await guard.acquire({...request,route:{...route,target:'0'.repeat(64)}})).suppressed,true);
     await assert.rejects(guard.acquire(make('target',{...imp,...identity,nonce:nonce()},route)),denied);
@@ -216,19 +372,31 @@ test('PostgreSQL serializes the final handoff, rejects replay and invalidates ou
     assert.equal(calls,1);
     assert.equal(readyChecks,1);
     await pool.query('insert into public.email_optouts values($1)',[address]);
+    await assert.rejects(projection.eligible(evidence),denied);
     await assert.rejects(guard.acquire(make('checkout',outstanding,route,claim2)),denied);
     await pool.query('delete from public.email_optouts');
     await assert.rejects(guard.acquire(request),denied);
     await pool.query("update public.notification_preferences set email_enabled=false");
+    await pool.query("insert into public.push_tokens values(gen_random_uuid(),$1,$2,'ExpoPushToken[synthetic]',true,now())",
+      [actor,org]);
     const imp2={...fresh(),revision:2};
     await guard.acquire(make('import',imp2));
+    assert.equal(await projection.eligible({...evidence,revision:2}),false);
+    const push={...evidence,revision:2,channel:'push'};
+    assert.equal(await projection.eligible(push),true);
+    await pool.query("insert into public.push_tokens values(gen_random_uuid(),$1,$2,'ExponentPushToken[synthetic]',true,now())",
+      [unregistered,randomUUID()]);
+    assert.equal(await projection.eligible(push),false);
+    await pool.query('delete from public.push_tokens where user_id=$1',[unregistered]);
+    assert.equal(await projection.eligible(push),true);
     assert.equal((await guard.acquire(make('target',{...imp2,...identity},route))).suppressed,true);
     await pool.query("update auth.users set banned_until=now()+interval '1 hour'");
+    await assert.rejects(projection.eligible(push),denied);
     await assert.rejects(guard.acquire(make('target',{...imp2,...identity},route)),denied);
     await pool.query('alter table public.email_optouts disable trigger bt_notice_invalidate');
     await assert.rejects(guard.acquire(opening()),denied);
     await pool.query('alter table public.email_optouts enable always trigger bt_notice_invalidate');
     await pool.query('alter table auth.users disable trigger bt_consent_change');
     await assert.rejects(guard.acquire(opening()),denied);
-  }finally{await pool.end();}
+  }finally{await projectionPool.end();await pool.end();}
 });

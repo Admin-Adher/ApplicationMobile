@@ -1,13 +1,14 @@
 // Server-only. A publication proof is never an authenticated app session.
 import {principal} from './plan-d1-accounts-v3.mjs';
 import {id,uuid} from './plan-photo-types-v3.mjs';
+import {networkIsolated} from './plan-network-access-v3.mjs';
 
 const check=ok=>{if(!ok) throw Error('PUBLICATION_DIRECTORY');};
 const exact=(x,fields)=>x!==null&&typeof x==='object'&&Object.getPrototypeOf(x)===Object.prototype&&
   Object.keys(x).length===fields.length&&fields.every(k=>Object.hasOwn(x,k));
 const fields=['org','site','baseline','nonce','actor','actor_name','role','company_id','role_version',
   'permissions_override','permissions','approved_until_ms'];
-const sql='select * from private.plan_v3_publication_directory($1::uuid,$2::text,$3::uuid,$4::text)';
+const sql=`select * from private.plan_v3_publication_directory($1::uuid,$2::text,$3::uuid,$4::text) where ${networkIsolated}`;
 
 export function createPublicationDirectory({pool,pilot}={}) {
   const {org,site,baseline,admissions}=pilot??{};

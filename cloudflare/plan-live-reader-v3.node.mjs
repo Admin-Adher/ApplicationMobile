@@ -84,6 +84,18 @@ for(const compact of [false,true])test('all live signers recheck Auth, grants an
   }
 });
 
+test('a separate company roster keeps the supervisor sync path and rejects overlapping accounts',async t=>{
+  const x=await setup(t,true);
+  const {admissions,...scope}=JSON.parse(x.env.PLAN_COMMAND_PILOT);
+  const pin={actor:randomUUID(),companyId:'firm-1',roleVersion:4,expires:Date.now()+60000};
+  const roster=p=>({PLAN_SUBCONTRACTOR_SYNC:JSON.stringify({...scope,subcontractors:[p]})});
+  assert.equal((await x.send(x.signed('sync'),roster(pin))).status,200);
+  assert.deepEqual(x.calls.splice(0),['auth','primary','end','fence']);
+  assert.notEqual((await x.send(x.signed('sync'),roster({...pin,actor:admissions[0].actor}))).status,200);
+  assert.notEqual((await x.send(x.signed('sync'),{PLAN_ACCOUNT_MODE:'other'})).status,200);
+  assert.deepEqual(x.calls,[]);
+});
+
 test('legacy signatures, bearer substitution and unsigned configuration cannot enable or downgrade live reads',async t=>{
   const x=await setup(t);
   for(const name of paths){

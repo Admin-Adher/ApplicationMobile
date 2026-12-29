@@ -18,7 +18,7 @@ function token(patch={}) {
   return {token:'test.'+Buffer.from(JSON.stringify(claims)).toString('base64url')+'.test'};
 }
 
-function setup() {
+function setup(config=pilot) {
   const queries=[],released=[],users=[];
   const now=Date.now();
   const state={logins:[{actor,session_id:sessionId,not_after_ms:String(now+50_000)}],
@@ -30,6 +30,7 @@ function setup() {
   const pool={async connect(){return {
     async query(sql,args=[]) {
       queries.push([sql,args]);
+      if(sql.includes('plan_v3_live.plan_v3_live_account'))return {rows:state.projection};
       if(sql.includes('from auth.users'))return {rows:state.logins};
       if(sql.includes('from public.organization_memberships'))return {rows:state.accounts};
       if(sql==='COMMIT')return {command:state.badCommit?'ROLLBACK':'COMMIT'};
@@ -37,8 +38,28 @@ function setup() {
     },
     release(destroy){released.push(destroy);},
   };}};
-  return {now,state,queries,released,users,...createAccountDirectory({pool,auth,pilot})};
+  return {now,state,queries,released,users,...createAccountDirectory({pool,auth,pilot:config})};
 }
+
+test('a scoped login can only query its own private projection, never fall back to SET ROLE',async()=>{
+  const baseline='22222222-2222-4222-8222-222222222222';
+  const config={...pilot,baseline,accountMode:'projection-v1'};
+  const s=setup(config),row={...source(),...s.state.logins[0],baseline,site};
+  s.state.projection=[row];
+  const account=await s.resolve(token());
+  assert.equal(account.actor,actor);
+  assert.equal(account.expires,s.now+50000);
+  assert.deepEqual(s.queries[2][1],[org,site,baseline,actor,sessionId]);
+  for(const rows of [[],[row,row],...[{site:'other'},{baseline:org},{org:baseline},{session_id:actor},
+    {actor:sessionId},{not_after_ms:null},{not_after_ms:Date.now()-1},{role:'sous_traitant'}].map(p=>[{...row,...p}])]){
+    s.state.projection=rows;
+    await assert.rejects(s.resolve(token()));
+    assert.equal(s.released.at(-1),true);
+  }
+  assert.ok(s.queries.every(([sql])=>!/(auth\.|public\.|set role|set local role|set_config)/i.test(sql)));
+  assert.throws(()=>setup({...config,accountMode:'unknown'}));
+  assert.throws(()=>setup({...config,baseline:undefined}));
+});
 
 test('directory binds its pilot, signed identity and account-only RLS transaction',async()=>{
   const s=setup();

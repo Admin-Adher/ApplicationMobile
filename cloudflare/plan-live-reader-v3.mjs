@@ -41,7 +41,8 @@ function configuration(env){
       exact(p,['actor','companyId','roleVersion'])&&uuid(p.actor)&&(p.companyId===null||id(p.companyId))&&
       Number.isSafeInteger(p.roleVersion)&&p.roleVersion>0)&&
     new Set(cfg.admissions.map(p=>p.actor)).size===cfg.admissions.length);
-  return {...cfg,enabled:true};
+  check(env.PLAN_ACCOUNT_MODE===undefined||env.PLAN_ACCOUNT_MODE==='projection-v1');
+  return {...cfg,enabled:true,accountMode:env.PLAN_ACCOUNT_MODE};
 }
 
 // Keep the separate, company-scoped path off until every pin, session
@@ -66,7 +67,7 @@ async function restrictedSync(request,env,pilot,mac,token,Pool,send){
   const pool=new Pool({connectionString,max:1,connectionTimeoutMillis:5000,query_timeout:6000});
   let payload;
   try{
-    const reader=createSubcontractorReserveReader({pilot:roster,pool,db:env.PLAN_DB,
+    const reader=createSubcontractorReserveReader({pilot:roster,pool,db:env.PLAN_DB,accountMode:pilot.accountMode,
       auth:supabaseAuth(env,pilot,send),verifyFence:q=>env.PLAN_FENCE.verifyFence(q)});
     payload=await reader.readSync({token},input);
   }finally{await pool.end();}
