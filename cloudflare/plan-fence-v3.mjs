@@ -4,6 +4,7 @@ import {randomBytes} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {id,uuid} from './plan-photo-types-v3.mjs';
 import {networkIsolated} from './plan-network-access-v3.mjs';
+import {fenceObservation} from './plan-fence-epoch-v3.mjs';
 
 const deny=()=>{throw Error('PLAN_FENCE_CLOSED');};
 const check=value=>{if(!value)deny();};
@@ -116,27 +117,36 @@ export async function verifyPlanFence(env,claim,Pool) {
     const scope=JSON.parse(raw);
     const bindings={control:env.PLAN_CONTROL_GUARD,ingress:env.PLAN_INGRESS_GUARD,storage:env.PLAN_STORAGE_GUARD};
     const db=env.PLAN_DB,connectionString=env.PLAN_FENCE_PG?.connectionString;
-    check(JSON.stringify(scope)===raw&&exact(scope,['org','site','baseline','login','holds'])&&
-      uuid(scope.org)&&id(scope.site)&&uuid(scope.baseline)&&typeof scope.login==='string'&&
-      /^[a-z][a-z0-9_]{0,62}$/.test(scope.login)&&exact(scope.holds,domains)&&
+    const remote=env.PLAN_FENCE_MODE==='epoch-v1';
+    check(remote?env.PLAN_FENCE_PG===undefined:
+      env.PLAN_FENCE_MODE===undefined&&env.PLAN_FENCE_SECRET===undefined&&env.PLAN_FENCE_ORIGIN===undefined&&
+      typeof connectionString==='string'&&/^postgres(?:ql)?:\/\//.test(connectionString)&&
+      typeof scope.login==='string'&&/^[a-z][a-z0-9_]{0,62}$/.test(scope.login));
+    check(JSON.stringify(scope)===raw&&exact(scope,['org','site','baseline','holds',...(remote?[]:['login'])])&&
+      uuid(scope.org)&&id(scope.site)&&uuid(scope.baseline)&&exact(scope.holds,domains)&&
       domains.every(d=>uuid(scope.holds[d])&&typeof bindings[d]?.inspectExclusion==='function')&&
       new Set(Object.values(scope.holds)).size===domains.length&&new Set(Object.values(bindings)).size===domains.length&&
-      typeof db?.withSession==='function'&&typeof connectionString==='string'&&/^postgres(?:ql)?:\/\//.test(connectionString)&&
+      typeof db?.withSession==='function'&&
       exact(claim,fields)&&claim.org===scope.org&&claim.site===scope.site&&claim.baseline===scope.baseline&&
       ['authorize','publish','mutate'].includes(claim.operation)&&typeof claim.nonce==='string'&&/^[a-f0-9]{32}$/.test(claim.nonce));
     claim=Object.freeze({...claim});
-    pool=new Pool({connectionString,max:1,connectionTimeoutMillis:2500,query_timeout:3000});
-    conn=await pool.connect();
-    await conn.query('BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE');
-    await conn.query("SET LOCAL statement_timeout='2s'");
-    await conn.query("SET LOCAL idle_in_transaction_session_timeout='8s'");
-    const backend=await primary(conn,scope);
+    if(!remote){
+      pool=new Pool({connectionString,max:1,connectionTimeoutMillis:2500,query_timeout:3000});
+      conn=await pool.connect();
+      await conn.query('BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE');
+      await conn.query("SET LOCAL statement_timeout='2s'");
+      await conn.query("SET LOCAL idle_in_transaction_session_timeout='8s'");
+    }
+    // No effects or proofs may escape the following observation interval.
+    // A revoke and re-enroll changes the epoch even for an identical scope.
+    const witness=remote?await fenceObservation(env,scope):await primary(conn,scope);
     const first=await owner(db,claim);
     const before=await inspect(bindings,scope,claim,first);
     check(same(before,await inspect(bindings,scope,claim,first)));
-    check(await primary(conn,scope)===backend);
+    if(!remote)check(await primary(conn,scope)===witness);
     check(same(first,await owner(db,claim)));
-    check((await conn.query('COMMIT'))?.command==='COMMIT');
+    if(remote)check(await fenceObservation(env,scope)===witness);
+    else check((await conn.query('COMMIT'))?.command==='COMMIT');
     committed=true;
     validUntil=Math.min(start+300000,first.deadline,claim.operation==='authorize'?first.activeUntil:Infinity);
   } catch {deny();}

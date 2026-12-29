@@ -69,10 +69,11 @@ const blocked=`SELECT t.endpoint FROM private.plan_notice_tickets t
   LEFT JOIN private.plan_notice_receipts r USING(ticket)
   WHERE (t.invalid OR r.outcome='DeviceNotRegistered') AND t.endpoint=ANY($1::text[]) LIMIT 1`;
 
-export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKey,interlock,delivery}={}){
+export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKey,interlock,delivery,deliveryMode}={}){
   const scope=structuredClone(pilot),pins=privateNoticeRecipients(scope);
   const {org,site,baseline,privateNotices:mode}=scope;
   check(scope.noticeExpo===undefined||['bearer','standard'].includes(scope.noticeExpo));
+  check(deliveryMode===undefined||deliveryMode==='expo-only-v1'&&scope.noticeExpo===undefined);
   check(uuid(org)&&uuid(baseline)&&id(site)&&site!=='*'&&pins.size>0&&pins.size<=64&&
     scope.enabled===true&&scope.dataStore==='d1'&&scope.privateNoticeSource==='d1'&&
     typeof db?.withSession==='function'&&typeof pool?.connect==='function'&&typeof vault?.connect==='function'&&
@@ -129,8 +130,11 @@ export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKe
     const {target,endpointSet,versions,contacts}=noticeEndpoints(endpointKey,a,rows);
     check(!(await c.query(blocked,[versions])).rows.length);
     const transport=scope.noticeExpo&&rows.every(r=>r.kind==='expo')?'expo':'vault';
-    if(!importing)check(transport==='expo'||typeof delivery?.submit==='function');
-    return {route:{target,endpointSet,transport,destinations:rows.length},versions,contacts,rows};
+    // Never claim an unsupported channel or silently split a mixed set.
+    const supported=transport==='expo'||typeof delivery?.submit==='function'&&
+      (deliveryMode!=='expo-only-v1'||rows.every(r=>r.kind==='expo'));
+    if(!importing)check(supported);
+    return {route:{target,endpointSet,transport,destinations:rows.length},versions,contacts,rows,supported};
   }
   // The trusted importer and each target review must remain under the same
   // source lease. The importer separately cross-checks the actual row counts.
@@ -145,11 +149,10 @@ export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKe
   const resolveTarget=request=>transaction(async c=>{
     const a={...request,day:day()};
     scoped(a);
-    const {route}=await resolve(c,a,true);
+    const {route,supported}=await resolve(c,a,true);
     const {lock}=await guard(c,'target',a,null,route);
     check(lock.importExclusive===true&&typeof lock.suppressed==='boolean');
-    const allowed=!lock.suppressed&&lock.ownershipVerified===true&&
-      (route.transport==='expo'||typeof delivery?.submit==='function');
+    const allowed=supported&&!lock.suppressed&&lock.ownershipVerified===true;
     return {request,expires:lock.expires,allowed,...(allowed?{target:route.target}:{})};
   });
   async function review(c,a,claim,phase){
@@ -187,6 +190,7 @@ export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKe
       a.channel==='push'&&preferences.quiet_hours_enabled?now-now%60000+60000:Infinity);
     check(fresh(expires));
     const proof={attempt:a,claim,expires,transport:route.transport,destinations:rows.length,endpointSet:route.endpointSet,
+      ...(deliveryMode==='expo-only-v1'?{provider:deliveryMode}:{}),
       accountCurrent:true,membershipCurrent:true,siteAuthorized:true,assignmentVerified:true,
       consentCurrent:true,destinationCurrent:true,writersFenced:true,deliveryExclusive:true,legacyFenced:true,
       policyCutover:true,leaseHeld:claim!==null};

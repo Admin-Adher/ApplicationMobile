@@ -1,7 +1,7 @@
 // Private service composition only. No HTTP entry point or fallback to
 // legacy routes. The separate live authority owns cutover, account and
 // destination leases and the receipt vault. No credential is stored in D1.
-import {readExpoReply} from './plan-notice-expo-response-v3.mjs';
+import {sendExpoBatch,templates} from './plan-notice-expo-send-v3.mjs';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {createD1NoticeRelay} from './plan-notice-relay-v3.mjs';
@@ -17,14 +17,6 @@ const required=['accountCurrent','membershipCurrent','siteAuthorized','assignmen
 const binding=({attempt,transport,destinations,endpointSet})=>createHash('sha256')
   .update(JSON.stringify([Object.entries(attempt).sort(([a],[b])=>a<b?-1:a>b?1:0),transport,destinations,endpointSet]))
   .digest('hex');
-const templates=Object.freeze({
-  created:'Une nouvelle réserve est disponible.',
-  status:'Le statut d’une réserve a changé.',
-  overdue:'Une réserve est en retard.',
-  escalation:'Une réserve en retard nécessite votre attention.',
-  summary:'Consultez les réserves en retard dans BuildTrack.',
-});
-
 // Final single-use barrier after the live provider checkout. All the
 // authoritative keys come from the relay's actual immutable claim.
 const consume=`INSERT INTO bt_notice_provider_calls(id,transport,destinations)
@@ -35,24 +27,6 @@ const consume=`INSERT INTO bt_notice_provider_calls(id,transport,destinations)
     AND c.channel=? AND c.target=? AND c.policy_revision=? AND c.directory_revision=?
     AND c.kind=? AND c.day=? AND c.slot=? AND c.streak=?
     AND EXISTS(SELECT 1 FROM bt_notice_push_summaries s WHERE s.id=r.id)=?`;
-
-async function tickets(response,expected,signal) {
-  const payload=await readExpoReply(response,signal);
-  check(!payload.errors&&Array.isArray(payload.data)&&payload.data.length===expected);
-  const ids=new Set();
-  return payload.data.map(item=>{
-    if(item?.status==='ok'){
-      check(typeof item.id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(item.id)&&
-        !ids.has(item.id)&&!item.details?.error);
-      ids.add(item.id);
-      return {outcome:'accepted',ticket:item.id};
-    }
-    // Never delete a token by address. The authority must revoke only
-    // the same endpoint version that was checked out for this lease.
-    check(item?.status==='error'&&item.details?.error==='DeviceNotRegistered'&&!Object.hasOwn(item,'id'));
-    return {outcome:'declined',invalid:true};
-  });
-}
 
 function provider({db,pilot,noticeAuthority:authority,expoAccessToken}){
   const {org,site,baseline,noticeExpo:expo,privateOverduePush}=pilot;
@@ -109,16 +83,9 @@ function provider({db,pilot,noticeAuthority:authority,expoAccessToken}){
       const release=structuredClone(await authority.releaseExpo(lease));
       const tokens=release?.tokens;
       check(same(release,{claim,endpointSet:result.endpointSet,tokens})&&
-        Array.isArray(tokens)&&tokens.length===destinations&&
-        tokens.every(t=>typeof t==='string'&&/^Expo(?:nent)?PushToken\[[\w-]{1,240}\]$/.test(t))&&
-        new Set(tokens.map(t=>t.slice(t.indexOf('[')))).size===tokens.length);
-      const body=JSON.stringify(tokens.map(to=>({to,title:'BuildTrack',body:templates[template],
-        sound:'default',channelId:'buildtrack'})));
+        Array.isArray(tokens)&&tokens.length===destinations);
       live();
-      const response=await fetch('https://exp.host/--/api/v2/push/send',{method:'POST',
-        redirect:'manual',signal,headers:{'content-type':'application/json',accept:'application/json',
-          ...(expo==='bearer'?{authorization:'Bearer '+expoAccessToken}:{})},body});
-      const outcomes=await tickets(response,destinations,signal);
+      const outcomes=await sendExpoBatch({tokens,template,signal,expo,expoAccessToken});
       live();
       // Ticket IDs and invalid endpoints stay in the independent receipt
       // vault. A missing write acknowledgement is never a successful send.

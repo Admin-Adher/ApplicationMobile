@@ -1258,12 +1258,12 @@ test('status transitions and seven-day administrator escalations never become su
 // Use the real private jobs, relay and gateway. Only the independent
 // provider lock, destination vault and vendor network are synthetic.
 async function gatewayFixture(t,{mode='active',summary=false,transport='expo',alter,
-    reply,save,deliver,deviceCount=1,preflight,compact=false,release}={}){
+    reply,save,deliver,deviceCount=1,preflight,compact=false,release,vaultOnly=false}={}){
   const x=await jobFixture(t,{mode,compact});
   const {options,sql,opts,jobs,consume}=x;
   sql.exec(readFileSync(new URL('./plan-notice-relay-v3.sql',import.meta.url),'utf8'));
   sql.exec(readFileSync(new URL('./plan-notice-provider-v3.sql',import.meta.url),'utf8'));
-  const pilot={...options.pilot,privateNoticeSource:'d1',noticeGateway:'private-v1',noticeExpo:'bearer',
+  const pilot={...options.pilot,privateNoticeSource:'d1',noticeGateway:'private-v1',...(vaultOnly?{}:{noticeExpo:'bearer'}),
     ...(summary?{privateOverduePush:'summary'}:{})};
   const stamps=new Map(),checkout=[],sent=[],saved=[],vault=[];
   const noticeAuthority={
@@ -1295,7 +1295,7 @@ async function gatewayFixture(t,{mode='active',summary=false,transport='expo',al
       return deliver?deliver(lease,template):{claim:lease.claim,accepted:1,declined:0};
     },
   };
-  const config={...options,pilot,noticeAuthority,expoAccessToken:'synthetic'};
+  const config={...options,pilot,noticeAuthority,...(vaultOnly?{}:{expoAccessToken:'synthetic'})};
   const worker=createNoticeWorker(config);
   await worker.scheduled({cron:dailyCron,scheduledTime:Date.now()});
   return {...x,config,worker,pilot,stamps,checkout,sent,saved,vault,run:(index=1)=>consume(jobs[index],worker),
@@ -1731,8 +1731,8 @@ test('private daily jobs honor both conservative day holds from legacy claims',a
 // Authority integration. Only the independent custody service and provider
 // responses are synthetic. Run the ledger constraints on a separate SQLite DB.
 
-async function authorityFixture(t,{mode='active',email=false,beforeCheckout,beforeRelease,reply,compact=false,deviceCount=1}={}){
-  const x=await gatewayFixture(t,{mode,reply,compact,deviceCount});
+async function authorityFixture(t,{mode='active',email=false,beforeCheckout,beforeRelease,reply,compact=false,deviceCount=1,vaultOnly=false}={}){
+  const x=await gatewayFixture(t,{mode,reply,compact,deviceCount,vaultOnly});
   const {recipient,src,pilot,config}=x;
   const polls=[];
   t.mock.method(globalThis,'fetch',(url,init)=>{
@@ -1786,7 +1786,8 @@ async function authorityFixture(t,{mode='active',email=false,beforeCheckout,befo
     state.deliveries.push(job);
     return {claim:job.lease.claim,accepted:1,declined:0};
   }};
-  const settings={...config,vault,interlock,endpointKey,...(email?{delivery}:{})};
+  const settings={...config,vault,interlock,endpointKey,...(email?{delivery}:{}),
+    ...(vaultOnly?{delivery,deliveryMode:'expo-only-v1'}:{})};
   const authority=createNoticeAuthority(settings);
   const noticeAuthority={...authority,async checkout(lease){
     state.leases.push(lease);
@@ -1806,6 +1807,23 @@ async function authorityFixture(t,{mode='active',email=false,beforeCheckout,befo
     org,site,baseline:pilot.baseline,expo:'bearer',expoAccessToken:config.expoAccessToken,vault,...patch},claim);
   return {...x,state,devices,ledger,settings,authority,request,worker,run,polls,reconcile};
 }
+
+test('private Expo handoff seals one grant without releasing tokens to the queue worker',async t=>{
+  const x=await authorityFixture(t,{vaultOnly:true});
+  assert.deepEqual(await x.run(),{accepted:1});
+  assert.deepEqual(await x.run(),{duplicate:1});
+  assert.equal(x.sent.length,0);
+  assert.equal(x.state.deliveries.length,1);
+  const [{lease,template,proof}]=x.state.deliveries;
+  assert.equal(template,'overdue');
+  assert.equal(proof.attempt.channel,'push');
+  assert.equal(proof.transport,'vault');
+  assert.equal(proof.provider,'expo-only-v1');
+  assert.equal(proof.leaseHeld,true);
+  assert.doesNotMatch(JSON.stringify(x.state.deliveries),/ExpoPushToken/);
+  await assert.rejects(x.authority.deliverPrivate(lease,template),/NOTICE_AUTHORITY/);
+  await assert.rejects(x.authority.releaseExpo(lease),/NOTICE_AUTHORITY/);
+});
 
 test('live authority binds a single Expo checkout, persists tickets and refuses replay',async t=>{
   const x=await authorityFixture(t);

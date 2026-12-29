@@ -209,3 +209,53 @@ test('an otherwise valid replacement hold, replayed observation or delayed teard
   mode.afterEnd=()=>t.mock.timers.tick(10000);
   await deny(verify());
 });
+
+test('a signed server witness replaces only the SQL probe and detects a restored authority between inspections',async t=>{
+  const x=await setup(t);
+  const {answerFenceProbe}=await import('./plan-fence-epoch-v3.mjs');
+  const {login,...scope}=x.scope,{holds,...target}=scope;
+  const secret=randomBytes(32).toString('hex');
+  const env={...x.env,PLAN_FENCE_MODE:'epoch-v1',PLAN_FENCE_SECRET:secret,
+    PLAN_FENCE_SCOPE:JSON.stringify(scope),PLAN_FENCE_ORIGIN:'https://buildtrack-mobile.vercel.app'};
+  delete env.PLAN_FENCE_PG;
+  const api={PLAN_FENCE_MODE:'epoch-v1',PLAN_FENCE_SECRET:secret,PLAN_FENCE_TARGET:JSON.stringify(target)};
+  const calls=[];
+  let epoch=randomUUID()+'/11',replay,old;
+  t.mock.method(globalThis,'fetch',async(url,init)=>{
+    assert.equal(url,env.PLAN_FENCE_ORIGIN+'/api/cron/plan-fence-proof');
+    assert.equal(init.redirect,'error');
+    assert.equal(init.cache,'no-store');
+    assert.equal(init.body,undefined);
+    assert.ok(!JSON.stringify(init.headers).includes(secret));
+    if(replay)return old;
+    const result=await answerFenceProbe(new Request(url,init),api,async p=>{
+      assert.equal(p.p_org,org);assert.equal(p.p_site,site);assert.equal(p.p_baseline,target.baseline);
+      calls.push(p.p_challenge);
+      return {challenge:p.p_challenge,epoch,observed:Date.now()};
+    });
+    old=result;
+    return result;
+  });
+  const verify=(extra={})=>verifyPlanFence({...env,...extra},x.claim);
+  assert.equal((await verify()).liveReadersOnly,true);
+  assert.equal(x.log.filter(p=>p.domain).length,6);
+  assert.equal(new Set(calls).size,2);
+  replay=true;await deny(verify());replay=false;
+  x.mode.guard=r=>{epoch=randomUUID()+'/12';return r;};
+  await deny(verify());
+  delete x.mode.guard;
+  await deny(verify({PLAN_FENCE_PG:x.env.PLAN_FENCE_PG}));
+  await deny(verify({PLAN_FENCE_ORIGIN:'https://invalid.vercel.app'}));
+  await deny(verify({PLAN_FENCE_SECRET:randomBytes(32).toString('hex')}));
+  await deny(verify({PLAN_FENCE_MODE:'unrecognized'}));
+  await deny(verify({PLAN_FENCE_MODE:undefined}));
+  await deny(verify({PLAN_FENCE_SCOPE:JSON.stringify({...scope,site:'different'})}));
+  assert.equal(calls.length,4);
+  const {command}=sessionBindings({...x,env});
+  await withFenceSession(command,async scoped=>{
+    assert.equal((await scoped.PLAN_FENCE.verifyFence(x.claim)).liveReadersOnly,true);
+    x.mode.guard=r=>({...r,inFlight:1});
+    await deny(scoped.PLAN_FENCE.verifyFence(x.claim));
+  });
+  assert.equal(calls.length,new Set(calls).size);
+});

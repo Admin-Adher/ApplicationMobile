@@ -13,6 +13,9 @@ export async function noticeRpc(Pool,env,name,args){
     const pilot=privateNoticePilot(env);
     check(pilot.privateNotices==='active'||['history','verifyNoticeFence','authorize'].includes(name));
     const db=env.PLAN_DB,interlock=env.PLAN_NOTICE_INTERLOCK,delivery=env.PLAN_NOTICE_DELIVERY;
+    const deliveryMode=env.PLAN_NOTICE_DELIVERY_MODE;
+    check(delivery===undefined?deliveryMode===undefined:
+      deliveryMode==='expo-only-v1'&&pilot.noticeExpo===undefined&&pilot.privateNotices==='active');
     const endpointKey=env.PLAN_NOTICE_ENDPOINT_KEY;
     const companyKey=createNoticeCompanyKey(env.PLAN_NOTICE_COMPANY_KEY,pilot);
     const accounts=env.PLAN_NOTICE_ACCOUNTS?.connectionString,ledger=env.PLAN_NOTICE_VAULT?.connectionString;
@@ -25,7 +28,7 @@ export async function noticeRpc(Pool,env,name,args){
     const connect=connectionString=>new Pool({connectionString,max:1,connectionTimeoutMillis:2500,query_timeout:3500});
     pool=connect(accounts);
     vault=connect(ledger);
-    const service=createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKey,interlock,delivery});
+    const service=createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKey,interlock,delivery,deliveryMode});
     return await service[name](...args);
   }catch{throw Error('NOTICE_AUTHORITY');}
   finally{

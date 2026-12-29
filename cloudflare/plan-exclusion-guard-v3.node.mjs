@@ -225,6 +225,11 @@ async function domainSetup(t,domain){
         assert.equal(q.adapter,x.opts.adapters[name]);
         return {...q,epoch,inFlight:cfg.block===name?1:0};
       },
+      inspectOwnership(q){
+        assert.equal(q.resource,'legacy-jobs');
+        assert.equal(q.epoch,epoch);
+        return {...q,inFlight:cfg.block===name?1:0};
+      },
       execute(q,body){
         assert.equal(q.resource,name);
         assert.equal(q.epoch,epoch);
@@ -248,6 +253,21 @@ async function domainSetup(t,domain){
   };
   return {...x,g,open,restart,history,receipts,driver:cfg,bindings:env};
 }
+test('a parked legacy queue must revalidate its primary even after local enrollment and restart',async t=>{
+  const x=await domainSetup(t,'ingress');
+  await x.open();
+  const {hold}=x.g.close(x.closeInput),q={...x.scope,baseline:x.closeInput.baseline,hold};
+  x.driver.block='legacy-jobs';
+  await assert.rejects(x.g.drain(q));
+  delete x.driver.block;
+  await x.g.drain(q);
+  assert.equal((await x.g.inspectExclusion(x.query())).hold,hold);
+  x.driver.block='legacy-jobs';
+  await assert.rejects(x.restart().inspectExclusion(x.query()));
+  delete x.driver.block;
+  x.bindings.GUARD_LEGACY_JOBS.inspectOwnership=q=>({...q,epoch:randomUUID(),inFlight:0});
+  await assert.rejects(x.g.inspectExclusion(x.query()));
+});
 test('producer custody is mandatory. A scoped writer cannot self-enroll, bypass, retry or change the epoch',async t=>{
   const x=await domainSetup(t,'control');
   assert.throws(()=>x.g.initialize(x.scope));

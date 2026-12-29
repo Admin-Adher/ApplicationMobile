@@ -140,12 +140,22 @@ export function createGuardedResource(storage,config,driver){
     return receipt(q,row.state==='pending'?await advance(row):row);
   });
 
-  const observe=q=>atom(()=>{
-    assertHold(q);
-    check(!pending().length);
-    return {...q,status:'held',release:'quarantine-and-drain',observed:Date.now(),
-      protectedThrough:Number.MAX_SAFE_INTEGER,inFlight:0};
-  });
+  const observe=async q=>{
+    // The operator may recover the legacy queues offline after D1 closes.
+    // A previous SQLite enrollment must never vouch for a released epoch.
+    if(scope.resource==='legacy-jobs'){
+      const {installation,epoch}=atom(()=>{assertHold(q);return requireOwner();});
+      const probe=Object.freeze({...q,installation,epoch});
+      const answer=await driver.inspectOwnership(probe);
+      check(exact(answer,[...Object.keys(probe),'inFlight'])&&matches(answer,probe)&&answer.inFlight===0);
+    }
+    return atom(()=>{
+      assertHold(q);
+      check(!pending().length);
+      return {...q,status:'held',release:'quarantine-and-drain',observed:Date.now(),
+        protectedThrough:Number.MAX_SAFE_INTEGER,inFlight:0};
+    });
+  };
   const probe=input=>{
     const q=checkQuery(input,['baseline','hold','challenge']);
     check(uuid(q.baseline)&&uuid(q.hold)&&hex(q.challenge));
