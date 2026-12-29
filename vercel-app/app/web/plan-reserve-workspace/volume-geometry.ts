@@ -7,6 +7,7 @@ import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligen
 // renderer never looks up an adjoining storey. Supply levels bottom to top.
 export type StairRun = {steps:number; ascent?:1|-1};
 export type VolumeLevel = {
+  quality?: import('./volume-learning').Quality;
   id: string;
   label: string;
   width: number;

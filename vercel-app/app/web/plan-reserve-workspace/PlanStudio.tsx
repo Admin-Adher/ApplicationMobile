@@ -135,7 +135,7 @@ export function PlanStudio({selection, projectId, planId, page, lang, url, locke
           <span>{error || t[9]}</span><div><button type="button" onClick={()=>selection?.change('plan')}>{t[7]}</button>
           <button type="button" onClick={retry}>{t[6]}</button></div></div> :
           <div className={ui.model}><Suspense fallback={pending}>
-            <Viewer levels={levels} activeId={activeId} selectedPinId={selected?.id} showPins={showPins}
+            <Viewer onRecheck={retry} levels={levels} activeId={activeId} selectedPinId={selected?.id} showPins={showPins}
               onSelectPin={id=>{if(primary.pins.some(p=>p.id===id)){setFloor(planId);onPin(id);}}}
               onLevel={split ? undefined : setFloor} lang={lang} compact={split || !!selection?.compact}/>
           </Suspense></div>}

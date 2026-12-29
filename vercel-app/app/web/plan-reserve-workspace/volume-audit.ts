@@ -1,0 +1,318 @@
+import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
+import type { Point } from '../../../../lib/copilot/plan-intelligence';
+import type { VolumeLevel } from './volume-geometry';
+import type { WallTrace } from './volume-walls';
+import { insideRoom } from './volume-geometry';
+
+export type VolumeIssue={
+  kind:'glazing'|'wall'|'slab'|'furniture'|'stairs'|'outline'|'evidence';
+  status:'corrected'|'review'; count:number;
+};
+export type VolumeSite=Pick<VolumeIssue,'kind'|'status'>&{x:number;y:number};
+export type VolumeReport={checked:number;repaired:number;remaining:number;issues:VolumeIssue[];sites?:VolumeSite[]};
+type Kind=VolumeIssue['kind'];
+const furniture=['beds','chairs','loungers','tables','coffeeTables'] as const;
+const valid=(p:Point)=>!!p && Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
+const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
+const mix=(a:Point,b:Point,k:number)=>({x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k});
+const side=(a:Point,b:Point,p:Point)=>(b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x);
+const key=(p:Point)=>p.x+','+p.y;
+function intersects(a:Point,b:Point,c:Point,d:Point){
+  return Math.max(a.x,b.x)>=Math.min(c.x,d.x)&&Math.max(c.x,d.x)>=Math.min(a.x,b.x)&&
+    Math.max(a.y,b.y)>=Math.min(c.y,d.y)&&Math.max(c.y,d.y)>=Math.min(a.y,b.y)&&
+    side(a,b,c)*side(a,b,d)<=0&&side(c,d,a)*side(c,d,b)<=0;
+}
+function simple(r:Point[]){
+  if(!Array.isArray(r)||r.length<3||r.length>512||!r.every(valid))return false;
+  let area=0;
+  for(let i=0;i<r.length;i++){
+    const a=r[i],b=r[(i+1)%r.length];
+    if(a.x===b.x&&a.y===b.y)return false;
+    area+=a.x*b.y-b.x*a.y;
+    for(let j=i+2;j<r.length;j++){
+      if(!i&&j===r.length-1)continue;
+      if(intersects(a,b,r[j],r[(j+1)%r.length]))return false;
+    }
+  }
+  return Math.abs(area)>1e-8;
+}
+
+// Restrict every change to generated rendering primitives. Check the same
+// sheet twice. A new defect, even in a different category, vetoes the batch.
+export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conservative?:boolean;watch?:readonly VolumeIssue['kind'][]}):
+  {level:VolumeLevel;report:VolumeReport}{
+  // A watch list is local to this pass. It freezes only the affected
+  // visual repair and increases sampling for the requested categories.
+  // Exact duplicates remain removable regardless of the watch list.
+  const watch=new Set(options?.watch?.slice(0,7));
+  const stop=(kind:Kind)=>({level,report:{checked:1,repaired:0,remaining:1,
+    issues:[{kind,status:'review' as const,count:1}]}});
+  const {width:w,height:h,pixels}=sheet,extent=Math.max(w,h);
+  if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||Math.min(w,h)<32||extent>2400||
+    w*h>4_000_000||pixels?.length!==w*h||!(level.width>0&&level.height>0)||
+    !(Math.abs(w*level.height/(h*level.width)-1)<.003))return stop('evidence');
+  const rings=level.footprints??[];
+  if(!rings.length||rings.length>1365||rings.reduce((n,r)=>n+(r?.length??0),0)>4096||
+     !rings.every(simple))return stop('slab');
+  if(level.rooms.length>512||level.rooms.some(r=>r.polygon&&
+    (r.polygon.length>512||!r.polygon.every(valid))))return stop('outline');
+  const walls=level.structuralWalls??[],glass=level.sliders??[],stairs=level.stairs??[];
+  const other=[level.openings,level.posts,level.rails,level.thresholds];
+  if(walls.length>512||glass.length>100||stairs.length>100||other.some(x=>x&&x.length>200)||
+    [...walls,...glass,...other.flatMap(a=>a??[])].some(s=>!s||!valid(s.a)||!valid(s.b))||
+    furniture.some(k=>(level[k]?.length??0)>100)||(level.decks?.length??0)>100)return stop('evidence');
+  const quads=[...furniture.flatMap(k=>level[k]??[]),...stairs,...level.decks??[]];
+  if(quads.some(r=>r?.length!==4||!simple(r)))return stop('outline');
+  const px=(p:Point)=>({x:p.x*w/100,y:p.y*h/100});
+  const tone=(x:number,y:number)=>{
+    if(x<0||y<0||x>=w||y>=h)return 255;
+    const c=pixels[Math.floor(y)*w+Math.floor(x)];
+    return ((c&255)+(c>>>8&255)+(c>>>16&255))/3;
+  };
+  const supported=(p:Point)=>rings.reduce((hit,ring)=>hit!==insideRoom(p,ring),false);
+  function frame(line:WallTrace){
+    const a=px(line.a),b=px(line.b),length=dist(a,b);
+    const u=(b.x-a.x)/(length||1),v=(b.y-a.y)/(length||1);
+    const along=(p:Point)=>(p.x-a.x)*u+(p.y-a.y)*v;
+    const across=(p:Point)=>(p.y-a.y)*u-(p.x-a.x)*v;
+    const ink=(t:number,d:number)=>tone(a.x+t*u-d*v,a.y+t*v+d*u);
+    return {length,along,across,ink};
+  }
+  // An inferred pane alone is not evidence that a wall is wrong. Look
+  // for two continuous tracks enclosing a changing, partly open channel.
+  function proof(line:WallTrace & {panels?:number}){
+    if(![3,5,6].includes(line.panels??0)||![.2,.5,.8].every(t=>supported(mix(line.a,line.b,t))))return false;
+    const {length,ink}=frame(line);
+    if(length<40)return false;
+    const rows=Array.from({length:17},(_,j)=>{
+      let dark=0,light=0;
+      for(let i=0;i<31;i++){
+        const value=ink(length*(.08+.84*i/30),j-8);
+        if(value<105)dark++;
+        if(value>190)light++;
+      }
+      return {dark,light};
+    });
+    for(let i=0;i<rows.length;i++)for(let j=i+3;j<=i+8&&j<rows.length;j++){
+      if(rows[i].dark<28||rows[j].dark<28||i>9||j<7)continue;
+      if(rows.slice(i+1,j).some(r=>r.dark>=6&&r.light>=6))return true;
+    }
+    return false;
+  }
+  const banks=glass.map(line=>({...frame(line),verified:proof(line)}));
+  const edges=rings.flatMap(r=>r.map((a,i)=>({a,b:r[(i+1)%r.length]})));
+  const decks=level.decks??[];
+  // The viewer retains only these decks and extrudes exactly three
+  // parapets. The closing edge meets the facade and still needs a check.
+  // Never suppress an alert for an adjacent or merely parallel stroke.
+  const parapets=new Set<string>();
+  const spanId=(a:Point,b:Point)=>[key(a),key(b)].sort().join('/');
+  if(level.structuralWalls!==undefined)for(const deck of decks){
+    const c=deck.reduce((sum,p)=>({x:sum.x+p.x/4,y:sum.y+p.y/4}),{x:0,y:0});
+    if(![c,...deck.map(p=>({x:p.x*.85+c.x*.15,y:p.y*.85+c.y*.15}))].every(supported))continue;
+    for(let i=0;i<3;i++)parapets.add(spanId(deck[i],deck[i+1]));
+  }
+  const boundaries=edges.concat(decks.flatMap(r=>r.map((a,i)=>({a,b:r[(i+1)%r.length]}))));
+  // A bounding box or a centre test can be wrong near a courtyard. Only
+  // discard a fully disjoint symbol with neither a crossing nor a floor
+  // island inside it. Decks are protected even if their outline is partial.
+  function disjoint(q:Point[]){
+    if(q.some(p=>supported(p)||decks.some(d=>insideRoom(p,d))))return false;
+    for(const {a,b} of boundaries){
+      if(insideRoom(a,q))return false;
+      for(let i=0;i<4;i++)if(intersects(a,b,q[i],q[(i+1)%4]))return false;
+    }
+    return true;
+  }
+  const center=(q:Point[])=>mix(mix(q[0],q[2],.5),mix(q[1],q[3],.5),.5);
+  // Check raster support for each substantial outline, including holes.
+  // Never infer a new surface merely because one edge is unsubstantiated.
+  function rimEvidence(ring:Point[]){
+    let samples=0,ink=0;
+    for(let i=0;i<ring.length;i++){
+      const a=px(ring[i]),b=px(ring[(i+1)%ring.length]);
+      const n=Math.min(32,Math.ceil(dist(a,b)/4));
+      for(let j=0;j<n;j++){
+        const point=mix(a,b,(j+.5)/n);
+        samples++;
+        for(let d=-3;d<=3;d++)if(Math.min(tone(point.x+d,point.y),tone(point.x,point.y+d))<185){
+          ink++;
+          break;
+        }
+      }
+    }
+    return samples<24||ink>=samples*.2;
+  }
+  const measure=(source:VolumeLevel,propose:boolean,duplicatesOnly=false)=>{
+    const flags=new Map<string,Kind>();
+    const positions=new Map<string,Point>();
+    function note(kind:Kind,id:string,at?:Point){
+      const token=kind+'/'+id;
+      flags.set(token,kind);
+      if(at&&valid(at))positions.set(token,{x:at.x,y:at.y});
+    }
+    const candidate={...source};
+    let checked=rings.length,changes=0,sensitive=0;
+    const canAdjust=propose&&!duplicatesOnly;
+    if(watch.has('slab')||watch.has('evidence')){
+      for(const [index,ring] of rings.entries()){
+        checked++;
+        if(!rimEvidence(ring))note('slab',String(index),mix(ring[0],ring[1],.5));
+      }
+    }
+    for(const [i,r] of source.rooms.entries()){
+      if(r.kind!=='room'||r.axis||r.reference)continue;
+      checked++;
+      const polygon=r.polygon;
+      if(!polygon?.length||!valid(r)||!supported(r)){note('outline',String(i),valid(r)?r:polygon?.[0]);continue;}
+      if(watch.has('outline')){
+        // Corners inset from the printed boundary avoid judging the shared
+        // line between rooms. Only inspect samples inside a concave room.
+        checked++;
+        let misses=0;
+        for(let j=0;j<8;j++){
+          const point=mix(polygon[Math.floor(j*polygon.length/8)],r,.12);
+          if(insideRoom(point,polygon)&&!supported(point))misses++;
+        }
+        if(misses>=2||!simple(polygon))note('outline',String(i),valid(r)?r:polygon?.[0]);
+      }
+    }
+    for(const k of furniture){
+      const items=source[k];
+      if(!items?.length)continue;
+      const keep=items.filter(q=>{
+        checked++;
+        const middle=center(q),inset=watch.has('furniture') ? .03 : .1;
+        if([middle,...q.map(p=>mix(p,middle,inset))].every(supported))return true;
+        note('furniture',k+q.map(key).join('/'),middle);
+        if(!canAdjust||options?.conservative||watch.has('furniture')||!disjoint(q))return true;
+        sensitive++;changes++;
+        return false;
+      });
+      if(keep.length!==items.length)candidate[k]=keep;
+    }
+    for(const [index,q] of stairs.entries()){
+      checked++;
+      const run=source.stairRuns?.[index];
+      const pts=q.map(px);
+      // In detailed mode count separate transverse strokes rather than
+      // accepting a broad dark patch as a sequence of treads.
+      const detailed=watch.has('stairs');
+      const n=detailed?Math.min(512,Math.max(32,Math.round(dist(pts[0],pts[3])))):25;
+      let rows=0,bands=0,active=false;
+      for(let k=1;k<=n;k++){
+        const a=mix(pts[0],pts[3],k/(n+1)),b=mix(pts[1],pts[2],k/(n+1));
+        let ink=0;
+        for(let i=1;i<=9;i++){
+          const p=mix(a,b,i/10);
+          if(tone(p.x,p.y)<205)ink++;
+        }
+        if(ink>=5){rows++;if(!active)bands++;}
+        active=ink>=5;
+      }
+      if(detailed)checked++;
+      if(!supported(center(q))||rows<2||(detailed&&bands<Math.max(2,(run?.steps??4)*.5))||(run&&(!Number.isInteger(run.steps)||run.steps<2||run.steps>48)))
+        note('stairs',String(index),center(q));
+    }
+    const seen=new Set<string>(),result:WallTrace[]=[],prior:WallTrace[]=[];
+    const current=source.structuralWalls??[];
+    for(const line of current){
+      checked++;
+      const id=spanId(line.a,line.b);
+      if(seen.has(id)||dist(line.a,line.b)===0){
+        note('wall','duplicate/'+id,mix(line.a,line.b,.5));
+        if(propose){changes++;continue;}
+      }
+      seen.add(id);
+      const a=px(line.a),b=px(line.b);
+      if(watch.has('wall')&&dist(a,b)>=12){
+        // Near duplicates may be the two faces of a real partition.
+        // Compare both end points, including opposite drawing direction.
+        checked++;
+        if(prior.some(other=>{
+          const p=px(other.a),q=px(other.b);
+          return Math.max(dist(p,a),dist(q,b))<=1||Math.max(dist(q,a),dist(p,b))<=1;
+        }))note('wall','near/'+id,mix(line.a,line.b,.5));
+        prior.push(line);
+      }
+      const cuts:{lo:number;hi:number}[]=[];
+      for(const bank of banks){
+        const start=bank.along(a),end=bank.along(b),span=Math.abs(end-start);
+        if(span<12||Math.abs(bank.across(a)-bank.across(b))>span*.045)continue;
+        const lo=Math.max(0,Math.min(start,end)),hi=Math.min(bank.length,Math.max(start,end));
+        if(hi-lo<Math.max(12,Math.min(span,bank.length)*.65))continue;
+        const t=(lo-start)/(end-start),z=(hi-start)/(end-start);
+        const separation=Math.max(Math.abs(bank.across(mix(a,b,t))),Math.abs(bank.across(mix(a,b,z))));
+        if(separation>(watch.has('glazing')?4:3))continue;
+        note('glazing',id,mix(line.a,line.b,(t+z)/2));
+        if(canAdjust&&!watch.has('glazing')&&bank.verified&&separation<=(options?.conservative ? .35 : 1.75))
+          cuts.push({lo:Math.min(t,z),hi:Math.max(t,z)});
+      }
+      if(!cuts.length){result.push(line);continue;}
+      let cursor=0;
+      for(const {lo,hi} of cuts.sort((x,y)=>x.lo-y.lo)){
+        if(lo-cursor>1e-8)result.push({a:mix(line.a,line.b,cursor),b:mix(line.a,line.b,lo)});
+        cursor=Math.max(cursor,hi);
+      }
+      if(cursor<1-1e-8)result.push({a:mix(line.a,line.b,cursor),b:line.b});
+      sensitive++;changes++;
+    }
+    if(source.structuralWalls&&changes)candidate.structuralWalls=result;
+    // A continuous heavy stroke at the rear edge can be a missed return
+    // or a low parapet. Flag it, never close an opening on that basis.
+    const all=[...current,...glass,...other.flatMap(a=>a??[])];
+    let probes=0;
+    for(const edge of edges){
+      const {length,along,across,ink}=frame(edge);
+      if(length<Math.max(32,extent*.028))continue;
+      if(++probes>160){note('evidence','budget');break;}
+      checked++;
+      if(parapets.has(spanId(edge.a,edge.b)))continue;
+      if(all.some(line=>{
+        const a=px(line.a),b=px(line.b);
+        return Math.max(Math.abs(across(a)),Math.abs(across(b)))<Math.max(6,extent*.006)&&
+          Math.min(length,Math.max(along(a),along(b)))-Math.max(0,Math.min(along(a),along(b)))>length*.18;
+      }))continue;
+      let dense=0;
+      for(let i=1;i<=31;i++){
+        let marks=0;
+        for(let j=-3;j<=3;j++)if(ink(i*length/32,j)<155)marks++;
+        if(marks>=2)dense++;
+      }
+      if(dense>=30)note('wall','edge/'+key(edge.a),mix(edge.a,edge.b,.5));
+    }
+    return {candidate,checked,flags,changes,sensitive,positions};
+  };
+  const before=measure(level,true);
+  function verify(plan:ReturnType<typeof measure>){
+    if(!plan.changes||plan.sensitive>64||(plan.candidate.structuralWalls?.length??0)>512)return;
+    const after=measure(plan.candidate,false);
+    if(after.flags.size<before.flags.size&&[...after.flags.keys()].every(id=>before.flags.has(id)))
+      return {level:plan.candidate,flags:after.flags};
+  }
+  // An unsafe visual adjustment must not prevent a separately validated
+  // duplicate-only pass. No iterative retries or unbounded recursion.
+  const accepted=verify(before)??(before.changes>before.sensitive&&before.sensitive
+    ?verify(measure(level,true,true)):undefined);
+  const final=accepted??{flags:before.flags,level};
+  const issues:VolumeIssue[]=[];
+  for(const [id,kind] of before.flags){
+    const status=final.flags.has(id)?'review':'corrected';
+    const group=issues.find(x=>x.kind===kind&&x.status===status);
+    if(group)group.count++;
+    else issues.push({kind,status,count:1});
+  }
+  // Anchors stay in original PDF percentages. Never include a room, a
+  // reservation, or arbitrary source fields when copying coordinates.
+  const sites:VolumeSite[]=[];
+  for(const status of ['review','corrected'] as const){
+    for(const [id,kind] of before.flags){
+      if(sites.length===32)break;
+      if(final.flags.has(id)!==(status==='review'))continue;
+      const at=before.positions.get(id);
+      if(at)sites.push({kind,status,x:at.x,y:at.y});
+    }
+  }
+  return {level:final.level,report:{checked:before.checked,sites,
+    repaired:before.flags.size-final.flags.size,remaining:final.flags.size,issues}};
+}

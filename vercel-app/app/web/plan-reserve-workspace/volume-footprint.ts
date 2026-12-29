@@ -169,21 +169,34 @@ function components(mask:Uint8Array,w:number,queue:Uint32Array,visit:(size:numbe
   }
 }
 
-// Separable square erosion/dilation in O(width * height).
+// A square dilation expands each run by the radius in both dimensions.
+// Erosion is the same operation on zero runs, with zero padding outside
+// the sheet. Merge overlaps before writing to keep the total work linear.
 function filter(mask:Uint8Array,tmp:Uint8Array,w:number,r:number,grow:boolean) {
-  const h=mask.length/w, threshold=grow ? 1 : r*2+1;
-  function scan(src:Uint8Array,dst:Uint8Array,rows:number,cols:number,dy:number,dx:number) {
-    for (let row=0;row<rows;row++) {
-      let sum=0;
-      for (let x=-r,k=row*dy-r*dx;x<cols;x++,k+=dx) {
-        if (x+r<cols) sum+=src[k+r*dx];
-        if (x>r) sum-=src[k-(r+1)*dx];
-        if (x>=0) dst[k]=sum>=threshold ? 1 : 0;
-      }
+  const h=mask.length/w, ink=grow?1:0, background=1-ink;
+  tmp.fill(background);
+  for(let y=0;y<h;y++){
+    const row=mask.subarray(y*w,(y+1)*w);
+    let start=row.indexOf(ink);
+    while(start>=0){
+      const left=Math.max(0,start-r);
+      let end:number;
+      do {
+        const stop=row.indexOf(background,start);
+        end=stop<0?w:stop;
+        start=row.indexOf(ink,end+1);
+      } while(start>=0 && start-end<=2*r);
+      const right=Math.min(w,end+r);
+      for(let j=Math.max(0,y-r);j<=Math.min(h-1,y+r);j++)
+        tmp.fill(ink,j*w+left,j*w+right);
     }
   }
-  scan(mask,tmp,h,w,w,1);
-  scan(tmp,mask,w,h,1,w);
+  if(!grow){
+    tmp.fill(0,0,r*w);
+    tmp.fill(0,(h-r)*w);
+    for(let i=1;i<h;i++)tmp.fill(0,i*w-r,i*w+r);
+  }
+  mask.set(tmp);
 }
 
 // Each exposed face is traversed with the occupied cell on its right.

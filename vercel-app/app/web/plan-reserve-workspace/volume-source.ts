@@ -146,7 +146,7 @@ export function combineLevels(base: SheetGeometry, extra?: SheetGeometry): Volum
 
 export async function sheetGeometry(
   sheet: VolumeSheet, analysis: PlanAnalysis | undefined, memory: PlanMemory,
-  pins: PlanPin[], lang: Lang, assetId?: string, image?: string,
+  pins: PlanPin[], lang: Lang, assetId?: string, image?: string, owner?: string,
 ): Promise<SheetGeometry> {
   if (!analysis || !Number.isFinite(analysis.width + analysis.height) ||
       !(analysis.width > 0 && analysis.height > 0)) throw Error('EMPTY');
@@ -165,13 +165,14 @@ export async function sheetGeometry(
     ({id,label,kind,x,y,polygon,confirmed,candidate}));
   if (!candidates.length) throw Error('EMPTY');
   let rooms:PlanFeature[]=candidates;
+  let raster:import('../../../../lib/copilot/plan-extract-raster').SheetPixels|undefined;
   let surfaces:Partial<VolumeLevel>={};
   let registrationWalls:VolumeLevel['structuralWalls'];
   if(image){
     const [{readVolumeRaster,volumeFootprint,volumeSupportedRooms},{traceVolumeWalls}]=await Promise.all([
       import('./volume-footprint'),import('./volume-walls'),
     ]);
-    const raster=await readVolumeRaster(image);
+    raster=await readVolumeRaster(image);
     rooms=volumeSupportedRooms(raster,analysis,candidates);
     if (!rooms.length) throw Error('EMPTY');
     const bays:Bay[]=[];
@@ -207,10 +208,26 @@ export async function sheetGeometry(
     .map(({x,y,label}) => ({x,y,label}));
   const metersPerWidth = memory.metersPerWidth && Number.isFinite(memory.metersPerWidth) &&
     memory.metersPerWidth > 0 ? memory.metersPerWidth : undefined;
+  let level:VolumeLevel={...surfaces,id:sheet.planId,label:sheet.label,width:analysis.width,height:analysis.height,rooms,pins,metersPerWidth};
+  if(raster&&level.footprints?.length){
+    const [{auditVolume},{reviewIdentity,readReview,observe}]=await Promise.all([
+      import('./volume-audit'),import('./volume-learning'),
+    ]);
+    const id=owner&&assetId?await reviewIdentity(owner,sheet.projectId,sheet.planId,assetId,
+      sheet.version??'',sheet.page??1,level):undefined;
+    const review=id?readReview(id):undefined;
+    const watch=review?[...review.watch,...review.automatic]:[];
+    const result=auditVolume(raster,level,{watch});
+    if(review)observe(review,result.report);
+    level={...result.level,quality:{report:result.report,review}};
+  }else{
+    // A room-only fallback cannot vouch for a slab, facade or opening.
+    level.quality={report:{checked:0,repaired:0,remaining:1,issues:[{kind:'evidence',status:'review',count:1}]}};
+  }
   return {
-    assetId, axes, registrationWalls, uncertain: rooms.length!==candidates.length || !!analysis.partial || !!outlines.length ||
+    assetId, axes, registrationWalls, uncertain: !!level.quality?.report.remaining || rooms.length!==candidates.length || !!analysis.partial || !!outlines.length ||
       features.some(f => f.kind === 'room' && !f.polygon?.length),
-    level:{ ...surfaces, id:sheet.planId, label:sheet.label, width:analysis.width, height:analysis.height, rooms, pins, metersPerWidth },
+    level,
   };
 }
 

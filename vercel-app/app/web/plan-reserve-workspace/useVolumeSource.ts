@@ -86,7 +86,7 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal):Promise
     const prepared = preparedPart(file.prepared,planId,assetId,page);
     const part = prepared ?? await (await import('../copilot/read-file')).readSource(file.url,{plan:true,page,question:''},signal);
     signal.throwIfAborted();
-    result = await sheetGeometry(ticket,part.analysis,memory,file.planPins ?? [],lang,assetId,part.images?.[0]);
+    result = await sheetGeometry(ticket,part.analysis,memory,file.planPins ?? [],lang,assetId,part.images?.[0],userId);
   }
   if ((await sessionFor(userId,signal)).access_token !== session.access_token) throw Error('SESSION');
   return result;

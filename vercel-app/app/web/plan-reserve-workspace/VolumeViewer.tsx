@@ -7,6 +7,7 @@ import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { initialCamera, prepareVolumes, projectVolumes, type Camera, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
 import { WorkspaceIcon } from './WorkspaceChrome';
 import { paintModel } from './volume-light';
+import { VolumeReview, siteLabel } from './VolumeReview';
 import css from './VolumeViewer.module.css';
 
 export type { VolumeLevel } from './volume-geometry';
@@ -20,6 +21,7 @@ type Props = {
   lang: Lang;
   compact?: boolean;
   showPins?: boolean;
+  onRecheck?:()=>void;
 };
 
 const copy = {
@@ -144,12 +146,13 @@ function Floor({floor,focus,uid,choose}:{
   </g>;
 }
 
-export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true}:Props) {
+export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true,onRecheck}:Props) {
   const t=copy[lang], labels=pinLabels(lang);
   const uid=useId().replace(/:/g,'');
   const paint=useRef<HTMLCanvasElement>(null);
   const [ink,setInk]=useState(false);
   const [showInfo,setShowInfo]=useState(false);
+  const [siteLevel,setSiteLevel]=useState<string>();
   const [details,setDetails]=useState(true);
   const [moving,setMoving]=useState(false);
   const [fallback,setFallback]=useState(false);
@@ -197,6 +200,16 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
     width,height,activeId,calibrated,assembled),
     [floors,camera,yaw,elevation,width,height,activeId,calibrated,assembled]);
   const current=scene.find(f=>f.active);
+  const quality=levels.find(l=>l.id===activeId)?.quality;
+  const showing=siteLevel===activeId&&!!quality?.report.sites?.length&&!!current?.texture;
+  const locate=()=>{
+    setSiteLevel(showing?undefined:activeId);
+    setShowInfo(false);
+    if(!showing){
+      if(canExplode)setExploded(true);
+      move({...initialCamera,yaw:-yawOffset,elevation:80-(canExplode?-9:tiltOffset)});
+    }
+  };
   const selected=current?.markers.find(m=>m.pin.id===selectedPinId);
   const focus=picked?.floor===activeId && picked.pin===selectedPinId ? picked.room : selected?.room;
   const optional=scene.some(f=>f.cover || f.openings.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
@@ -255,7 +268,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
               case '+': case '=': zoom(1.2); break;
               case '-': zoom(1/1.2); break;
               case '0': move(initialCamera); break;
-              case 'Escape': setPopup(undefined); setPicked(undefined); setShowInfo(false); break;
+              case 'Escape': setSiteLevel(undefined); setPopup(undefined); setPicked(undefined); setShowInfo(false); break;
               default:return;
             }
             event.preventDefault();
@@ -308,6 +321,17 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
                     onClick={e=>{ e.stopPropagation(); choose(floor,room.id); }}><title>{room.label}</title></polygon>)}
                 </g>}
             </g>)}
+            {showing&&quality?.report.sites?.map((site,i)=>{
+              const [a,b,c,d,e,f]=current.texture!.matrix;
+              const x=a*site.x+c*site.y+e,y=b*site.x+d*site.y+f;
+              const color=site.status==='review'?'#bc4800':'#00796a';
+              return <g key={'check'+i} transform={'translate('+x+','+y+')'} pointerEvents="none">
+                <title>{siteLabel(lang,site.kind)}</title>
+                <circle r={10} stroke="white" fill="none" strokeWidth={5}/>
+                <circle r={10} stroke={color} fill={color} fillOpacity={.12} strokeWidth={2.5}/>
+                <circle r={2.5} fill={color}/>
+              </g>;
+            })}
             {groups.map(({at,pins})=>{
               const chosen=pins[0].pin.id===selectedPinId;
               return <g key={pins[0].pin.id} pointerEvents="none">
@@ -326,8 +350,14 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
           onClick={()=>setShowInfo(v=>!v)}>
           <WorkspaceIcon name="warning" size={15}/>
           {lang==='fr'?'Modèle estimatif':lang==='es'?'Modelo estimado':'Estimated model'}
+          {!!quality?.report.remaining&&<b aria-hidden="true">· {quality.report.remaining}</b>}
         </button>
+        {showing&&!showInfo&&<button type="button" className={css.hideSites} onClick={()=>setSiteLevel(undefined)}>
+          {lang==='fr'?'Masquer les points':lang==='es'?'Ocultar puntos':'Hide locations'} ×
+        </button>}
         {showInfo && <div className={css.info} onKeyDown={e=>{if(e.key==='Escape')setShowInfo(false);}}>
+          {quality&&<VolumeReview quality={quality} lang={lang} label={current.label} showing={showing}
+            toggle={current.texture?locate:undefined} retry={onRecheck}/>}
           <span>{t.estimated} {partial && t.partial+'.'}</span>
           {scene.some(f=>f.cover) && <span>{lang==='fr'?'Le contour double suggère une couverture. Il ne prouve ni la hauteur ni l’accès à cette surface.'
             :lang==='es'?'La cubierta es indicativa. No se conocen su altura ni su accesibilidad.'
