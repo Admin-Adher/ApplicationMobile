@@ -51,6 +51,9 @@ const nextConfig: NextConfig = {
     '/api/cron/plan-prepare': [
       './node_modules/@sparticuz/chromium/bin/**/*',
     ],
+    '/api/cron/plan-wakeups': [
+      './node_modules/@sparticuz/chromium/bin/**/*',
+    ],
     '/api/generate-pdf': [
       './node_modules/@sparticuz/chromium/bin/**/*',
       './node_modules/@sparticuz/chromium-min/bin/**/*',

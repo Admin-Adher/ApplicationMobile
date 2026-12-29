@@ -1,0 +1,46 @@
+// No public route, ticket, database login, payload or storage credential.
+// The server and SQL dispatcher must independently agree about the mode.
+const path='/api/cron/plan-wakeups';
+const destination='https://buildtrack-mobile.vercel.app'+path;
+const closed=()=>{throw Error('PLAN_TIMER_CLOSED');};
+const tickLength=30000;
+const hex=bytes=>Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
+export async function planTimer(event,env,{now=Date.now,delay=wait,send=fetch}={}){
+  try{
+    event.noRetry();
+    const mode=env.PLAN_WAKEUP_MODE,secret=env.PLAN_WAKEUP_SECRET;
+    const time=event.scheduledTime;
+    if(!['active','shadow'].includes(mode)||typeof secret!=='string'||!/^[a-f0-9]{64}$/.test(secret)||
+      !Number.isSafeInteger(time)||time<=0||Math.floor(time/60000)!==Math.floor(now()/60000)||
+      event.cron!=='* * * *')closed();
+    const minute=Math.floor(time/60000)*60000;
+    const material=Uint8Array.from(secret.match(/../g),part=>parseInt(part,16));
+    const key=await crypto.subtle.importKey('raw',material,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+    const wake=async start=>{
+      // Avoid the clock boundary. A delayed trigger skips missed slots,
+      // never signs a catch-up request and never moves work to another tick.
+      const gap=start+1500-now();
+      if(gap>0)await delay(gap);
+      if(now()<start||now()>=start+tickLength-3000)closed();
+      const tick=String(start/tickLength);
+      const message=new TextEncoder().encode(['v1','POST',path,tick,mode].join('\n'));
+      const proof=hex(await crypto.subtle.sign('HMAC',key,message));
+      if(now()<start||now()>=start+tickLength-3000)closed();
+      const result=await send(destination,{method:'POST',redirect:'error',cache:'no-store',
+        headers:{'x-plan-tick':tick,'x-plan-proof':proof},signal:AbortSignal.timeout(130000)});
+      if(result.body)await result.body.cancel();
+      if(result.status!==204||result.redirected)closed();
+    };
+    // Both calls belong to this invocation. A slow conversion cannot delay
+    // the next tick. A lost response only fails the invocation.
+    const outcomes=await Promise.allSettled([wake(minute),wake(minute+tickLength)]);
+    if(outcomes.some(result=>result.status!=='fulfilled'))closed();
+  }catch{closed();}
+}
+
+export default {
+  scheduled(event,env){return planTimer(event,env);},
+  fetch(){return new Response(null,{status:404,headers:{'cache-control':'no-store'}});}
+};

@@ -1,0 +1,90 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHmac,randomBytes} from 'node:crypto';
+import worker,{planTimer} from './plan-prepare-timer-v3.mjs';
+
+const start=Date.UTC(2026,0,1),key=randomBytes(32).toString('hex');
+const closed=/^Error: PLAN_TIMER_CLOSED$/;
+const ok=()=>new Response(null,{status:204});
+function fixture(mode='shadow',offset=2400){
+  const env={PLAN_WAKEUP_MODE:mode,PLAN_WAKEUP_SECRET:key};
+  const log=[],sleep=[],attempts=[];
+  let time=start+offset;
+  const event={scheduledTime:start,cron:'* * * *',noRetry(){log.push('noRetry');}};
+  const options={now:()=>time,async delay(ms){
+    const gate=Promise.withResolvers();
+    sleep.push({after:ms,wake:()=>{time+=ms;gate.resolve();}});
+    await gate.promise;
+  },async send(url,init){
+    attempts.push({url,init});
+    return ok();
+  }};
+  const run=()=>planTimer(event,env,options);
+  return {run,log,attempts,env,event,options,sleep};
+}
+const turn=()=>new Promise(resolve=>setImmediate(resolve));
+async function until(fn){
+  for(let i=0;i<1000;i++){if(fn())return;await turn();}
+  assert.fail('pending timer');
+}
+for(const mode of ['active','shadow'])test('two bound server checks without client data in '+mode,async()=>{
+  const f=fixture(mode);
+  const run=f.run();
+  await until(()=>f.attempts.length===1&&f.sleep.length===1);
+  assert.equal(f.sleep[0].after,29100);
+  f.sleep[0].wake();
+  await run;
+  assert.deepEqual(f.log,['noRetry']);
+  assert.equal(f.attempts.length,2);
+  for(const [i,{url,init}] of f.attempts.entries()){
+    assert.equal(url,'https://buildtrack-mobile.vercel.app/api/cron/plan-wakeups');
+    const tick=String(start/30000+i);
+    const proof=createHmac('sha256',Buffer.from(key,'hex'))
+      .update('v1\nPOST\n/api/cron/plan-wakeups\n'+tick+'\n'+mode).digest('hex');
+    assert.deepEqual(init.headers,{'x-plan-tick':tick,'x-plan-proof':proof});
+    assert.deepEqual([init.method,init.body,init.redirect,init.cache],['POST',undefined,'error','no-store']);
+  }
+});
+
+test('no client route and no dispatch from unconfigured, stale or foreign triggers',async()=>{
+  assert.equal(worker.fetch().status,404);
+  for(const patch of [{PLAN_WAKEUP_MODE:''},{PLAN_WAKEUP_MODE:'test'},{PLAN_WAKEUP_SECRET:undefined},
+    {PLAN_WAKEUP_SECRET:key+'0'},{PLAN_WAKEUP_SECRET:'Z'.repeat(64)}]){
+    const f=fixture();Object.assign(f.env,patch);
+    await assert.rejects(f.run(),closed);
+    assert.deepEqual(f.attempts,[]);
+  }
+  for(const patch of [{cron:'*/2 * * * *'},{scheduledTime:start-1},{scheduledTime:start+60000},
+    {scheduledTime:NaN},{noRetry:undefined}]){
+    const f=fixture();Object.assign(f.event,patch);
+    await assert.rejects(f.run(),closed);
+    assert.deepEqual(f.attempts,[]);
+  }
+});
+
+test('late arrival skips the missed slot and fails without a catch-up',async()=>{
+  const f=fixture('active',32000);
+  await assert.rejects(f.run(),closed);
+  assert.deepEqual(f.attempts.map(a=>a.init.headers['x-plan-tick']),[String(start/30000+1)]);
+  assert.deepEqual(f.sleep,[]);
+});
+
+test('slow or ambiguous responses never retry or block the next slot',async()=>{
+  for(const failure of [()=>{throw Error('private endpoint');},()=>new Response('private',{status:200}),
+    ()=>new Response(null,{status:503}),()=>({status:204,redirected:true})]){
+    const f=fixture('active');
+    const gate=Promise.withResolvers(),seen=[];
+    f.options.send=async(url,init)=>{
+      seen.push(init.headers['x-plan-tick']);
+      if(seen.length===1){await gate.promise;return failure();}
+      return ok();
+    };
+    const pending=f.run();
+    await until(()=>seen.length===1&&f.sleep.length===1);
+    f.sleep[0].wake();
+    await until(()=>seen.length===2);
+    gate.resolve();
+    await assert.rejects(pending,closed);
+    assert.deepEqual(seen,[String(start/30000),String(start/30000+1)]);
+  }
+});
