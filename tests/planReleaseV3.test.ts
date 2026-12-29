@@ -425,3 +425,69 @@ it('keeps assigned text lifts off unless all delivery targets agree and the priv
   Object.assign(c.web.env,{NEXT_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS:'off'});
   expect(inspectWebAndroidRelease(c).blocked).toContain('assigned-lift');
 });
+
+function journalInputs(){
+  const c=apkInputs(),{org,site,batch}=c,baseline=batch.baseline;
+  const origin='https://controller.vercel.app';
+  const pin=createHash('sha256').update(origin).digest('hex');
+  const link=(role:string)=>({PLAN_CHANNEL_ORIGIN:origin,PLAN_CHANNEL_PIN:pin,PLAN_CHANNEL_ROLE:role});
+  const read={PLAN_JOURNAL_READ_MODE:'primary-v1',PLAN_JOURNAL_SYNC_MODE:'complete-v1',
+    PLAN_JOURNAL_PROGRESS_MODE:'sheet-v1',PLAN_JOURNAL_PHOTO_MODE:'eu-v1'};
+  const dual={PLAN_STORAGE_DUAL_MODE:'eu-v1',PLAN_STORAGE_DUAL_PIN:randomBytes(32).toString('hex'),
+    PLAN_HEAD_BATCH_LAYERS:'packed-v1',PLAN_JOURNAL_MODE:'independent-v1'};
+  const pilot={PLAN_COMMAND_PILOT:JSON.stringify({org,site,baseline,issuer:'https://auth.invalid/auth/v1',
+    admissions:[{actor:randomUUID(),companyId:null,roleVersion:1}]}),PLAN_ACCOUNT_MODE:'projection-v1'};
+  Object.assign(c.server.env,link('ingress'),read,dual,{PLAN_PDF_EU_MODE:'inventory-v1',BT_EU_MODE:'active',
+    PLAN_JOURNAL_READ_PG:'fixture',PLAN_JOURNAL_READ_MINIMUM:JSON.stringify({org,site,epoch:baseline,
+      revision:'0',generation:randomUUID(),digest:randomBytes(32).toString('hex')})});
+  const command:Env={...c.command,...link('writer'),...pilot,...dual,PLAN_RENEW_MODE:'journal-v1',
+    PLAN_WRITES_V3_MODE:'active',PLAN_HEAD_BATCH_MODE:'active',PLAN_HEAD_BATCH_PIN:batch.pin,
+    PLAN_HEAD_BATCH_ORIGIN:batch.origin};
+  delete command.PLAN_PRUNE_MODE;
+  const reader:Env={...read,...pilot,PLAN_LIVE_READS_V3_MODE:'active'};
+  const fence:Env={...link('fence'),PLAN_FENCE_SCOPE:JSON.stringify({org,site,baseline,journal:'independent-v1'})};
+  return {...c,command,journal:{reader,fence,origin,pin,cron:'* * * * *'}};
+}
+
+it('requires a complete scheduled independent journal and rejects partial or legacy bindings',()=>{
+  const ready=journalInputs(),before=structuredClone(ready);
+  expect(inspectWebAndroidRelease(ready)).toEqual({configurationReady:true,blocked:[]});
+  expect(ready).toEqual(before);
+  const deny=(changed:unknown)=>expect(inspectWebAndroidRelease(changed).blocked).toContain('storage');
+  deny({...ready,journal:undefined});
+  deny({...ready,journal:{...ready.journal,cron:'*/2 * * * *'}});
+  for(const name of ['command','reader','fence'] as const){
+    const fixture=name==='command'?ready.command:ready.journal[name];
+    for(const key of Object.keys(fixture)){
+      const c=journalInputs();
+      delete (name==='command'?c.command:c.journal[name])[key];
+      deny(c);
+    }
+  }
+  for(const key of Object.keys(ready.server.env).filter(k=>/^PLAN_(?:JOURNAL|CHANNEL|STORAGE_DUAL)_/.test(k))){
+    const c=journalInputs();
+    delete c.server.env[key];
+    deny(c);
+  }
+  for(const patch of [{PLAN_RENEW_MODE:'active'},{PLAN_PRUNE_MODE:'active'},{PLAN_JOURNAL_PROJECT_PG:'fixture'},
+    {PLAN_SUBCONTRACTOR_SYNC:'on'},{PLAN_CHANNEL_PIN:randomBytes(32).toString('hex')},
+    {PLAN_HEAD_BATCH_ORIGIN:ready.journal.origin},{PLAN_JOURNAL_READ_PG:'fixture'}]){
+    deny({...ready,command:{...ready.command,...patch}});
+  }
+  const legacy=apkInputs();
+  legacy.server.env.PLAN_JOURNAL_MODE='independent-v1';
+  deny(legacy);
+  const changed=journalInputs();
+  changed.server.env.PLAN_JOURNAL_READ_MINIMUM=ready.server.env.PLAN_JOURNAL_READ_MINIMUM;
+  deny(changed);
+});
+
+it('refuses private journal settings in either public build without disclosing their values',()=>{
+  for(const [client,prefix] of [['android','EXPO_PUBLIC_'],['web','NEXT_PUBLIC_']] as const){
+    for(const key of ['PLAN_JOURNAL_READ_PG','PLAN_CHANNEL_KEY','PLAN_INTENT_PG']){
+      const c=journalInputs();
+      Object.assign(c[client].env,{[prefix+key]:randomUUID()});
+      expect(inspectWebAndroidRelease(c)).toEqual({configurationReady:false,blocked:[client]});
+    }
+  }
+});

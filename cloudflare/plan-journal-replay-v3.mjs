@@ -236,3 +236,7 @@ export function createIsolatedPlanProjector({intentStore,pilot,db,projectPool,so
   });
   return Object.freeze({approveTiming:invoke(false),confirmGeneration:invoke(true)});
 }
+
+// Private SQLite checkpoint mechanics shared with the compact verifier.
+// These helpers have no network, SQL credentials or access to a live image.
+export const checkpointReplay=Object.freeze({binding,snapshot,sane,collect,pinOf});

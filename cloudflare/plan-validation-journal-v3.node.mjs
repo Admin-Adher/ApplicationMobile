@@ -169,6 +169,10 @@ test('journal admission, projection and proof against an isolated primary',
     await db.query('set role journal_reader');
     try{await veto(call(db,readFn,[org,site,randomNonce()]));}finally{await db.query('reset role');}
   });
+  const {installRenewal,exerciseRenewal}=await import('./plan-journal-renew-pg-fixture.mjs');
+  await t.test('inactive renewal upgrade, no grants and explicit opt-in for each dedicated role',async()=>{
+    await installRenewal(db,readRoles);
+  });
   await t.test('seed and live proof use distinct baseline and generation',async()=>{
     await db.query('update private.plan_v3_fence set org=$1,site=$2',[org,site]);
     await db.query('update private.plan_v3_authority set org=$1,site=$2,d1_baseline=$3',baseArgs);
@@ -343,6 +347,9 @@ test('journal admission, projection and proof against an isolated primary',
     assert.deepEqual(await consume(fourth),JSON.parse(payload));
     assert.equal(await notice(fourth.head),true);
     await veto(control.reserve({actor,kind,input,generation:fourth.head.generation}));
+  });
+  await t.test('technical renewal and business operations serialize on one immutable journal',async t=>{
+    await exerciseRenewal(t,{db,reader,writer,projector,call,read,authorize,project,notice,build,args,veto});
   });
   await t.test('fence and authority revocation prevent stale proofs and new admissions',async()=>{
     await db.query('update private.synthetic_exclusion set ready=false');

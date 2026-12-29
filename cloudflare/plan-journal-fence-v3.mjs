@@ -1,6 +1,7 @@
 // The D1 owner is not a trusted attestor. Keep the eleven other resource
 // holds, and require a second, independent proof for the precise phase.
 // Never label this as a D1 schema lock. A failed check cannot select legacy.
+import {inspectPendingRenewal,validateRenewal} from './plan-journal-renew-control-v3.mjs';
 import {randomBytes} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {id,uuid} from './plan-photo-types-v3.mjs';
@@ -20,13 +21,19 @@ function validate(q){
   check(keys(q,['org','site','baseline','operation','nonce','challenge','active','grant'])&&
     uuid(q.org)&&id(q.site)&&uuid(q.baseline)&&hex(q.nonce,32)&&hex(q.challenge,32));
   if(q.operation==='authorize')check(uuid(q.active)&&q.grant===null);
-  else check(['mutate','publish'].includes(q.operation)&&q.active===null&&validGrant(q.grant,q));
+  else if(q.grant?.kind==='renewCompact'){
+    check(q.operation==='publish'&&q.active===null);
+    validateRenewal(q.grant,{org:q.org,site:q.site,epoch:q.baseline});
+  }else check(['mutate','publish'].includes(q.operation)&&q.active===null&&validGrant(q.grant,q));
 }
 function head(q,p){
   check(keys(p,['org','site','epoch','revision','generation','digest'])&&p.org===q.org&&p.site===q.site&&
     p.epoch===q.baseline&&revision(p.revision)&&uuid(p.generation)&&hex(p.digest,64));
   if(q.operation==='authorize')check(p.generation===q.active);
-  else check(p.revision===q.grant.expectedRevision);
+  else {
+    check(p.revision===q.grant.expectedRevision);
+    if(q.grant.kind==='renewCompact')check(p.generation===q.grant.previous&&p.digest===q.grant.priorDigest);
+  }
   return p;
 }
 
@@ -67,7 +74,7 @@ export function fenceKind(proof,mode){
 // Both pools belong to the separate private verifier, never to the D1
 // command service. The projection connection only observes a pending grant;
 // it cannot turn this particular call into an approval.
-export function primaryJournalFence({scope,readPool,projectPool,verifyIntent}){
+export function primaryJournalFence({scope,readPool,projectPool,verifyIntent,renewal}){
   check(readPool!==projectPool&&[readPool?.query,projectPool?.query,verifyIntent].every(f=>typeof f==='function'));
   async function one(pool,sql,params){
     const r=await pool.query(sql,params);
@@ -81,6 +88,10 @@ export function primaryJournalFence({scope,readPool,projectPool,verifyIntent}){
     return {head:p,grant:null,challenge,observedAt};
   },async pending(q){
     const a=q.grant;
+    if(a.kind==='renewCompact'){
+      check(renewal==='journal-v1');
+      return await inspectPendingRenewal(projectPool,{org:q.org,site:q.site,epoch:q.baseline},a,q.challenge);
+    }
     const r=await one(projectPool,`select plan_journal_api_v3.plan_v3_journal_project(
       $1::uuid,$2::text,$3::uuid,$4::text,$5::uuid,$6::text,$7::text,$8::bigint,$9::text,NULL::uuid,$10::text) as proof`,
       [q.org,q.site,q.baseline,a.operation,a.actor,a.kind,a.requestHash,a.expectedRevision,a.nonce,'inspect-v1:'+q.challenge]);

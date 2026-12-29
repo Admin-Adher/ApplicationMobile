@@ -6,7 +6,7 @@ import {uuid,id} from './plan-photo-types-v3.mjs';
 const methods=Object.freeze({
   record:['ingress',2060000,2000],receipt:['ingress',2048,2000],
   observe:['fence',4096,3000],approveTiming:['writer',4096,4000],
-  confirmGeneration:['writer',12288,39000],
+  confirmGeneration:['writer',12288,39000],confirmRenewal:['writer',4096,39000],
 });
 const fixed='/api/private/plan-journal-v3';
 const deny=()=>{throw Error('PLAN_JOURNAL_CLOSED');};
@@ -82,7 +82,7 @@ export function privateJournalClient(config,send=fetch){
     typeof send==='function');
   const port={};
   for(const [name,[who,max,ms]] of Object.entries(methods)){
-    if(role!==who)continue;
+    if(role!==who||name==='confirmRenewal'&&config.renewal!=='journal-v1')continue;
     port[name]=async(input,external)=>{
       try{
         const at=Date.now(),nonce=randomBytes(16).toString('hex'),body=JSON.stringify(input);
@@ -116,13 +116,17 @@ export function privateJournalEndpoint(config,{port,projector,fence}){
   const keys={ingress,writer,fence:fenceKey},keysList=Object.values(keys);
   check(keysList.every(k=>cleanKey(k,parts))&&new Set(keysList).size===3);
   const routes={ingress:port,writer:projector,fence};
-  for(const [name,[who]] of Object.entries(methods))check(typeof routes[who]?.[name]==='function');
+  for(const [name,[who]] of Object.entries(methods)){
+    if(name==='confirmRenewal'&&config.renewal!=='journal-v1')continue;
+    check(typeof routes[who]?.[name]==='function');
+  }
   return async request=>{
     try{
       const h=request.headers,name=h.get('x-bt-call'),timestamp=h.get('x-bt-at'),nonce=h.get('x-bt-nonce');
       check(request.method==='POST'&&request.url===parts[0]&&Object.hasOwn(methods,name)&&
         !h.has('authorization')&&!h.has('cookie')&&!h.has('origin')&&
         /^[1-9]\d{12}$/.test(timestamp??'')&&hex(nonce,32));
+      check(name!=='confirmRenewal'||config.renewal==='journal-v1');
       const [who,max,ms]=methods[name],at=Number(timestamp),key=keys[who];
       check(fresh(at,2000));
       return await limited(ms,request.signal,async signal=>{
@@ -157,7 +161,7 @@ export function configuredJournalPort(env,role,send=fetch){
   const key=env.PLAN_CHANNEL_KEY,protection=env.PLAN_CHANNEL_PROTECTION;
   check(!Object.keys(env).some(k=>!names.includes(k)&&
     /(?:SECRET|TOKEN|PASSWORD|_KEY|PROTECTION)/.test(k)&&(env[k]===key||env[k]===protection)));
-  return privateJournalClient({scope,origin:env.PLAN_CHANNEL_ORIGIN,digest:env.PLAN_CHANNEL_PIN,
+  return privateJournalClient({scope,renewal:role==='writer'?env.PLAN_RENEW_MODE:undefined,origin:env.PLAN_CHANNEL_ORIGIN,digest:env.PLAN_CHANNEL_PIN,
     key,protection,role},send);
 }
 export function attachJournalPort(env,role,send=fetch){

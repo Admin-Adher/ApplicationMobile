@@ -167,3 +167,13 @@ export function createVerifiedPlanProjector({pilot,db,projectPool,deriveTransiti
     }catch{deny();}
   }});
 }
+
+// Verifier-only. Reuse the full mirror comparison and append-once path.
+// The additional verifier checks the compact predecessor and exact deadlines
+// at each hold. A staged manifest cannot advance the independent SQL head.
+export async function stageRenewedPlanJournal({db,candidate,verifyHeld,validUntil}){
+  try{
+    check(live(validUntil)&&BigInt(candidate.head.revision)>0n);
+    return await stage(db,candidate,verifyHeld,validUntil);
+  }catch{deny();}
+}
