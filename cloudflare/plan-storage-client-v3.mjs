@@ -12,17 +12,22 @@ const encode=key=>key.split('/').map(s=>encodeURIComponent(s).replace(/[!'()*]/g
 
 export function commandStorage(env,AwsClient,send){
   const local=env.PLAN_OBJECTS;
+  const jurisdiction=env.PLAN_R2_JURISDICTION;
   if(!fields.some(k=>env[k]!==undefined)){
-    check(typeof local?.get==='function'&&typeof local.head==='function');
+    check(jurisdiction===undefined&&typeof local?.get==='function'&&typeof local.head==='function');
     return {head:key=>local.head(key),get:key=>local.get(key)};
   }
   const [account,bucket,accessKeyId,secretAccessKey]=fields.map(k=>env[k]);
-  check(local===undefined&&typeof AwsClient==='function'&&typeof send==='function'&&
+  check((jurisdiction===undefined||jurisdiction==='eu')&&
+    local===undefined&&typeof AwsClient==='function'&&typeof send==='function'&&
     hex32(account)&&hex32(accessKeyId)&&typeof secretAccessKey==='string'&&
     /^[a-f0-9]{64}$/.test(secretAccessKey)&&secretAccessKey!==env.PLAN_COMMAND_SECRET&&
     typeof bucket==='string'&&/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket));
   const client=new AwsClient({accessKeyId,secretAccessKey,service:'s3',region:'auto',retries:0});
-  const base='https://'+account+'.r2.cloudflarestorage.com/'+bucket+'/';
+  // Keep the destination fixed before signing. An EU miss must never
+  // retry against a bucket of the same name outside the jurisdiction.
+  const host=account+(jurisdiction==='eu'?'.eu':'')+'.r2.cloudflarestorage.com';
+  const base='https://'+host+'/'+bucket+'/';
   async function read(method,key,headers,size){
     const target=base+encode(key);
     const request=await client.sign(target,{method,headers,redirect:'manual',cache:'no-store',

@@ -51,7 +51,13 @@ available for KV manifests. The cross-account option covers R2 only.
 
 The Worker signs a conditional HEAD of each approved original and GETs
 only the matching V2 image, geometry and detail objects when stored in
-R2. The account ID fixes the standard R2 endpoint. Custom origins,
+R2. For an EU bucket also bind `PLAN_R2_JURISDICTION=eu` on the
+private command Worker. This selects the account's EU endpoint for
+every signed request. Leave the variable absent for standard R2, local
+bindings and batch verification. A failure never switches jurisdictions.
+The EU bucket must cover every original used in the pilot. With PDF-only
+copies, require KV for all prepared layers. Keep the application media
+signer and unrelated buckets unchanged. Custom origins,
 redirects, partial responses and mixed binding configurations are
 unsupported. Verify the pinned original ETag and all three byte counts
 and digests in isolation before enabling writes. Run the Worker test

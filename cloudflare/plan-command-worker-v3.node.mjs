@@ -351,12 +351,14 @@ try{
 const cross=()=>({PLAN_OBJECTS:undefined,PLAN_R2_ACCOUNT_ID:secret().slice(0,32),
   PLAN_R2_ACCESS_KEY_ID:secret().slice(0,32),PLAN_R2_SECRET_ACCESS_KEY:secret(),PLAN_R2_BUCKET:'plans-test'});
 
-test('the private command signs one original HEAD and three exact R2 layer reads', {skip:!signer},async t=>{
+for(const jurisdiction of [undefined,'eu'])
+test('the private command signs one original HEAD and three exact R2 layer reads ('+(jurisdiction??'default')+')', {skip:!signer},async t=>{
   const {AwsClient}=require(signer),x=await setup(t,'r2',[],AwsClient);
-  const config=cross(),seen=new Set();
+  const config={...cross(),PLAN_R2_JURISDICTION:jurisdiction},seen=new Set();
   x.mode.storage=async(req,objects)=>{
     const u=new URL(req.url);
-    assert.equal(u.origin,'https://'+config.PLAN_R2_ACCOUNT_ID+'.r2.cloudflarestorage.com');
+    assert.equal(u.origin,'https://'+config.PLAN_R2_ACCOUNT_ID+
+      (jurisdiction?'.eu.r2.cloudflarestorage.com':'.r2.cloudflarestorage.com'));
     assert.equal(u.search,'');
     assert.equal(req.redirect,'manual');
     assert.equal(req.cache,'no-store');
@@ -382,11 +384,34 @@ test('the private command signs one original HEAD and three exact R2 layer reads
   assert.equal(x.history.includes('kv'),false);
 });
 
+test('EU originals use a conditional HEAD and KV only, and never retry in the default jurisdiction', {skip:!signer},async t=>{
+  const {AwsClient}=require(signer),x=await setup(t,'kv',[],AwsClient);
+  const config={...cross(),PLAN_R2_JURISDICTION:'eu'};
+  const seen=[];
+  x.mode.storage=async req=>{
+    seen.push([req.method,req.url,req.headers.get('if-match')]);
+    return new Response(null,{headers:{etag:'"one"','content-length':'32768'}});
+  };
+  assert.equal((await (await x.run(config)).json()).refresh,'published');
+  assert.deepEqual(seen,[['HEAD','https://'+config.PLAN_R2_ACCOUNT_ID+'.eu.r2.cloudflarestorage.com/plans-test/plans/a','"one"']]);
+  assert.equal(x.history.filter(s=>s==='kv').length,3);
+  const calls=[];
+  const reader=commandStorage(config,AwsClient,async req=>{
+    calls.push(req.url);
+    return new Response(null,{status:404});
+  });
+  await assert.rejects(reader.head('plans/a','one'),/PLAN_STORAGE/);
+  assert.deepEqual(calls,[seen[0][1]]);
+});
+
 test('incomplete or dual bucket configuration and unapproved operations never send a request',async t=>{
   class NoSigner {sign(){assert.fail('no signing');}}
   const env=cross(),send=()=>assert.fail('no network');
   const x=await setup(t);
   const before=x.claims();
+  for(const value of ['','EU','eu.','eu/','other.invalid',null,false,1,['eu']])
+    assert.throws(()=>commandStorage({...env,PLAN_R2_JURISDICTION:value},NoSigner,send),/PLAN_STORAGE/);
+  assert.equal((await x.run({PLAN_R2_JURISDICTION:'eu'})).status,503);
   for(const field of Object.keys(env).slice(1)){
     assert.throws(()=>commandStorage({...env,[field]:undefined},NoSigner,send));
     assert.equal((await x.run({[field]:env[field]})).status,503);
@@ -457,7 +482,7 @@ test('a pinned external version check still requires the live fence and three lo
   const x=await setup(t);
   const {env,requests}=batchFixture(x);
   const before=x.claims();
-  for(const patch of [{PLAN_OBJECTS:x.env.PLAN_OBJECTS},{PLAN_R2_BUCKET:'sample'},
+  for(const patch of [{PLAN_OBJECTS:x.env.PLAN_OBJECTS},{PLAN_R2_BUCKET:'sample'},{PLAN_R2_JURISDICTION:'eu'},
     {PLAN_HEAD_BATCH_SECRET:x.env.PLAN_COMMAND_SECRET},{PLAN_HEAD_BATCH_PIN:undefined},
     {PLAN_HEAD_BATCH_MODE:'off'},{PLAN_HEAD_BATCH_ORIGIN:'https://a.vercel.app/other'}]){
     assert.equal((await x.run({...env,...patch})).status,503);

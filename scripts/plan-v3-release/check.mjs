@@ -93,27 +93,55 @@ function batchReady(env,batch){
       env[k]!==env.PLAN_HEAD_BATCH_SECRET);
 }
 
-// Only the final push message on main can suppress the automatic OTA.
-// The stock publication command selects both platforms. A separate APK
-// dispatch must select the existing signing identity, with no OTA fallback.
-// Use the boolean inputs context and the classification from detect-changes.
-function apkOnly(sha,{push,dispatch,nativeChanged}){
-  if(push?.ref!=='refs/heads/main'||push.after!==sha||push.head_commit?.id!==sha||
-    typeof push.head_commit.message!=='string'||!push.head_commit.message.includes('[web-only]'))return false;
-  if(nativeChanged==='true')return dispatch===undefined; // The push already creates the APK.
-  if(nativeChanged!=='false'||dispatch?.ref!==push.ref||dispatch.sha!==sha)return false;
-  const args=dispatch.inputs;
-  return args?.build_apk===true&&args.publish_ota===false&&args.fresh_install===false&&
-    args.force_ota===false&&args.allow_native_without_bump===false&&!args.retry_fresh_run;
+// For an OTA, observe the completed build-apk.yml push and its jobs on the
+// merge SHA before manual dispatch. A successful run by itself is ambiguous:
+// it can also mean the automatic, shared OTA has already been published.
+const releaseJobs=['Publish OTA Update (EAS)','Build APK','Signed APK for new installations',
+  'Publish new-install APK outside latest'];
+function webOnlyRun(run,sha){
+  if(!Number.isSafeInteger(run?.id)||run.id<=0||run.path!=='.github/workflows/build-apk.yml'||
+    run.event!=='push'||run.head_branch!=='main'||run.head_sha!==sha||
+    run.status!=='completed'||run.conclusion!=='success'||!Array.isArray(run.jobs))return false;
+  return releaseJobs.every(name=>{
+    const jobs=run.jobs.filter(job=>job?.name===name);
+    return jobs.length===1&&jobs[0].run_id===run.id&&jobs[0].head_sha===sha&&
+      jobs[0].status==='completed'&&jobs[0].conclusion==='skipped';
+  });
 }
 
-// Diagnostic for the web and Android APK rollout only. It never dispatches
-// a build, changes a channel, provisions keys or substitutes an iOS manifest.
+// Accept a single projected delivery target. Never infer Android-only from
+// the workflow name, a missing input, or a string such as "false".
+const only=(value,keys)=>object(value)&&Object.keys(value).every(key=>keys.includes(key));
+function androidOnly(input){
+  const {sha,push,dispatch,nativeChanged}=input;
+  if(!only(input,['org','site','sha','apiOrigin','server','web','android','batch','store','command',
+    'nativeChanged','push','dispatch','pushRun'])||
+    !only(input.android,['sha','platform','env','channel','projectId','runtimeVersion']))return false;
+  if(push?.ref!=='refs/heads/main'||push.after!==sha||push.head_commit?.id!==sha||
+    typeof push.head_commit.message!=='string'||!push.head_commit.message.includes('[web-only]'))return false;
+  // A native change already triggers an APK. Never issue a second build.
+  if(nativeChanged==='true')return dispatch===undefined&&!('pushRun' in input);
+  if(nativeChanged!=='false'||!only(dispatch,['ref','sha','inputs','event'])||
+    dispatch.ref!==push.ref||dispatch.sha!==sha||
+    ('event' in dispatch&&dispatch.event!=='workflow_dispatch'))return false;
+  const args=dispatch.inputs;
+  if(!only(args,['build_apk','publish_ota','android_only','fresh_install','force_ota',
+    'allow_native_without_bump','retry_fresh_run'])||
+    args.fresh_install!==false||args.force_ota!==false||args.allow_native_without_bump!==false||
+    ('retry_fresh_run' in args&&args.retry_fresh_run!==''))return false;
+  if(args.publish_ota===false)return args.build_apk===true&&!('pushRun' in input)&&
+    (!('android_only' in args)||typeof args.android_only==='boolean');
+  return args.publish_ota===true&&args.android_only===true&&args.build_apk===false&&
+    dispatch.event==='workflow_dispatch'&&webOnlyRun(input.pushRun,sha);
+}
+
+// Preflight only. This neither dispatches nor certifies delivery. For OTA
+// include pushRun with its GitHub jobs and the planned manual dispatch.
 export function inspectWebAndroidRelease(input){
   const {blocked}=inspect(input,['web','android']);
   if(blocked.includes('scope'))return {configurationReady:false,blocked};
   try{
-    if('ios' in input||!apkOnly(input.sha,input))blocked.push('distribution');
+    if('ios' in input||!androidOnly(input))blocked.push('distribution');
     if(!batchReady(input.server?.env,input.batch)||input.server.env.PLAN_KV_LAYOUT!=='packed-v1'||
       input.store?.PLAN_KV_LAYOUT!=='packed-v1'||input.command?.PLAN_KV_LAYOUT!=='packed-v1'||
       input.command?.PLAN_PROJECTION_MODE!=='compact'||input.command?.PLAN_PUBLICATION_MODE!=='directory'||
@@ -122,6 +150,8 @@ export function inspectWebAndroidRelease(input){
       try{
         const env=input.android.env;
         requireMobileEndpoints(env);
+        // The ten public flags are identical for APK and OTA. The private
+        // Expo token check belongs to mobile.mjs on the release runner.
         mobilePlanInputs({...env,BUILDTRACK_PLAN_V3_RELEASE_ORG:input.org,
           BUILDTRACK_PLAN_V3_RELEASE_SITE:input.site},'apk');
       }catch{blocked.push('android');}

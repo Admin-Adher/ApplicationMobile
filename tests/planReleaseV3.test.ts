@@ -248,6 +248,78 @@ it('rejects shared OTA, iOS, stale commits, ambiguous APK dispatches and overrid
   }
 });
 
+function otaInputs(){
+  const c=apkInputs();
+  const id=1234,head_sha=c.sha;
+  const pushRun={id,head_sha,path:'.github/workflows/build-apk.yml',head_branch:'main',
+    event:'push',status:'completed',conclusion:'success',
+    jobs:['Publish OTA Update (EAS)','Build APK','Signed APK for new installations',
+      'Publish new-install APK outside latest'].map(name=>({
+        name,run_id:id,head_sha,status:'completed',conclusion:'skipped',
+      }))};
+  return {...c,pushRun,dispatch:{...c.dispatch,event:'workflow_dispatch',
+    inputs:{...c.dispatch.inputs,build_apk:false,publish_ota:true,android_only:true}}};
+}
+
+it('allows exactly one manual Android OTA after the final web-only push skipped mobile delivery',()=>{
+  const c=otaInputs();
+  c.push.head_commit.message='[web-only] Merge verified plan changes';
+  const before=structuredClone(c);
+  expect(inspectWebAndroidRelease(c)).toEqual({configurationReady:true,blocked:[]});
+  expect(c).toEqual(before);
+});
+
+it('requires the actual merge commit and completed push jobs, including the shared OTA skip',()=>{
+  const c=otaInputs(),{push,pushRun}=c;
+  const reject=(patch:object)=>expect(inspectWebAndroidRelease({...c,...patch}))
+    .toEqual({configurationReady:false,blocked:['distribution']});
+  reject({pushRun:undefined});
+  reject({push:{...push,head_commit:{...push.head_commit,message:'Merge PR'},commits:[push.head_commit]}});
+  reject({push:{...push,head_commit:{...push.head_commit,id:randomBytes(20).toString('hex')}}});
+  for(const patch of [{head_sha:'other'},{head_branch:'preview'},{event:'pull_request'},
+    {path:'.github/workflows/security-gates.yml'},{status:'queued'},{conclusion:'failure'},
+    {jobs:undefined},{jobs:pushRun.jobs.slice(1)},{jobs:[...pushRun.jobs,pushRun.jobs[0]]}]){
+    reject({pushRun:{...pushRun,...patch}});
+  }
+  for(const job of pushRun.jobs){
+    for(const patch of [{status:'in_progress'},{conclusion:'success'},{conclusion:null},
+      {conclusion:'failure'},{run_id:999},{head_sha:'other'}]){
+      reject({pushRun:{...pushRun,jobs:pushRun.jobs.map(j=>j===job?{...j,...patch}:j)}});
+    }
+  }
+});
+
+it('rejects ambiguous targets, additional artifacts, native changes and shared OTA requests',()=>{
+  const c=otaInputs(),{dispatch,android}=c;
+  for(const patch of [
+    {ios:undefined},{ios:inputs().ios},{artifacts:[android,inputs().ios]},
+    {android:{...android,platforms:['android','ios']}},{android:{...android,channels:['production','preview']}},
+    {dispatch:{...dispatch,event:undefined}},{dispatch:{...dispatch,sha:'other'}},
+    {dispatch:{...dispatch,ref:'refs/heads/preview'}},{dispatch:{...dispatch,channel:'other'}},
+    {nativeChanged:'true'},{nativeChanged:false},{nativeChanged:undefined},
+    ...[{android_only:false},{android_only:undefined},{android_only:'true'},{publish_ota:'true'},
+      {build_apk:true},{build_apk:'false'},{fresh_install:true},{force_ota:true},
+      {allow_native_without_bump:true},{retry_fresh_run:'1'},{ios:true}]
+      .map(change=>({dispatch:{...dispatch,inputs:{...dispatch.inputs,...change}}})),
+  ])expect(inspectWebAndroidRelease({...c,...patch})).toEqual({configurationReady:false,blocked:['distribution']});
+});
+
+it('keeps production, V3, credentials and storage checks on the Android OTA path',()=>{
+  const c=otaInputs();
+  for(const key of ['channel','platform','projectId','sha','runtimeVersion']){
+    const android={...c.android,[key]:'other'};
+    expect(inspectWebAndroidRelease({...c,android})).toEqual({configurationReady:false,blocked:['android']});
+  }
+  for(const target of ['android','web','server'] as const){
+    for(const key of Object.keys(c[target].env).filter(k=>k.includes('_V3_')||k in endpoints)){
+      const changed=structuredClone(c);
+      delete changed[target].env[key];
+      expect(inspectWebAndroidRelease(changed),key).toEqual({configurationReady:false,blocked:[target]});
+    }
+  }
+  expect(inspectWebAndroidRelease({...c,store:{}})).toEqual({configurationReady:false,blocked:['storage']});
+});
+
 it('requires pinned document checks, KV access and valid Android endpoints without returning private inputs',()=>{
   for(const key of ['PLAN_HEAD_BATCH_MODE','PLAN_HEAD_BATCH_SECRET','PLAN_HEAD_BATCH_BASELINE',
     'PLAN_HEAD_BATCH_PIN','BUILDTRACK_PLAN_STORE_SECRET']){

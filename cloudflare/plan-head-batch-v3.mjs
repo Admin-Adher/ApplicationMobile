@@ -20,7 +20,7 @@ export function publicationHeads(env,pilot,send){
     ![env.PLAN_READER_FINGERPRINT,env.PLAN_SYNC_FINGERPRINT].includes(hash(secret))&&
     typeof origin==='string'&&/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.vercel\.app$/.test(origin)&&
     ['PLAN_OBJECTS','PLAN_R2_ACCOUNT_ID','PLAN_R2_BUCKET','PLAN_R2_ACCESS_KEY_ID',
-      'PLAN_R2_SECRET_ACCESS_KEY'].every(k=>env[k]===undefined));
+      'PLAN_R2_SECRET_ACCESS_KEY','PLAN_R2_JURISDICTION'].every(k=>env[k]===undefined));
   const target=origin+'/api/plan-head-batch-v3';
   const mac=(label,body)=>createHmac('sha256',secret).update(label+'\n'+body).digest('hex');
   return async (catalog,nonce)=>{
