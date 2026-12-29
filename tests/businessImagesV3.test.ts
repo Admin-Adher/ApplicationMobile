@@ -81,6 +81,23 @@ it('preserves ordinary reservations outside the configured tenant', async () => 
   expect(mocks.sign).toHaveBeenCalledWith(key, 'image/jpeg', false);
 });
 
+function pinSource(source: string) {
+  const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+  vi.stubEnv('PLAN_SOURCE_R2_KEYS', sha(source));
+  vi.stubEnv('PLAN_SOURCE_R2_PIN', sha(sha(source)));
+}
+
+it('blocks missing or mismatched manifests and never signs over a source even with create-only', async () => {
+  vi.stubEnv('PLAN_SOURCE_R2_KEYS', undefined);
+  vi.stubEnv('PLAN_SOURCE_R2_PIN', undefined);
+  await expect(presignR2Upload(key, 'image/jpeg', true)).rejects.toThrow('R2_WRITE_GUARD');
+  pinSource(key);
+  await expect(presignR2Upload(key, 'image/jpeg', true)).rejects.toThrow('R2_WRITE_GUARD');
+  vi.stubEnv('PLAN_SOURCE_R2_KEYS', '0'.repeat(64));
+  await expect(presignR2Upload(key, 'image/jpeg', true)).rejects.toThrow('R2_WRITE_GUARD');
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it('uses the real offline signer to bind the create-only condition and the MIME type', async () => {
   for (const name of ['ACCOUNT_ID','ACCESS_KEY_ID','SECRET_ACCESS_KEY','BUCKET']) vi.stubEnv('R2_' + name, 'fixture');
   const digest = (s: string) => createHash('sha256').update(s).digest('hex');

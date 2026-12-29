@@ -1,4 +1,4 @@
-import { claimLegacyReminder, legacyReserveNoticeAllowed } from '@/lib/plan-notice-legacy-v3';
+import { runLegacyDispatch, legacyReserveNoticeAllowed } from '@/lib/plan-notice-legacy-v3';
 import { after, NextRequest, NextResponse } from 'next/server';
 import { sendEmail } from '@/lib/sender';
 import { enqueueInvitation, enqueueRecovery, processEmailJobs, EmailQueueError } from '@/lib/email-outbox';
@@ -227,11 +227,11 @@ export async function POST(req: NextRequest) {
       && caller.role !== 'super_admin') {
       return NextResponse.json({ error: 'Droits administrateur requis' }, { status: 403, headers });
     }
-    let overdueReserve;
+    let noticeReserve;
     if (String(type).startsWith('reserve-')) {
       const reserve = await reserveForCaller(caller, body.reserveId);
       if (!reserve) return NextResponse.json({ error: 'Réserve hors organisation' }, { status: 403, headers });
-      if (type === 'reserve-overdue') overdueReserve = reserve;
+      noticeReserve = reserve;
       if (!legacyReserveNoticeAllowed(reserve)) {
         return NextResponse.json({ success: true, suppressed: true }, { headers });
       }
@@ -361,10 +361,11 @@ export async function POST(req: NextRequest) {
 
     const html = exempt ? template.html : withUnsubscribeFooter(template.html, APP_URL, to, body.language);
     const extraHeaders = exempt ? undefined : listUnsubscribeHeaders(APP_URL, to);
-    if (type === 'reserve-overdue' && (!overdueReserve || !await claimLegacyReminder(
-      serviceClient(), overdueReserve, new Date().toISOString().slice(0, 10), 'email', to,
-    ))) return NextResponse.json({ success: true, suppressed: true }, { headers });
-    const result = await sendEmail({ to, subject: template.subject, html, headers: extraHeaders });
+    const submit = () => sendEmail({ to, subject: template.subject, html, headers: extraHeaders });
+    const result = noticeReserve
+      ? await runLegacyDispatch(serviceClient(), noticeReserve, type, 'email', to, submit, r => r.success === true)
+      : await submit();
+    if (!result) return NextResponse.json({ success: true, suppressed: true }, { headers });
     if (!result.success) {
       return NextResponse.json({ success: false, error: result.error, code: result.code, requestId: result.requestId }, { status: 503, headers });
     }

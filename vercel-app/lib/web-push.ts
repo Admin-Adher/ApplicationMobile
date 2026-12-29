@@ -48,7 +48,7 @@ export function browserPushVapid() {
 
 export async function deliverBrowserPush(supabase: any, organizationId: string, recipients: string[], notice: { body: string; href: string }) {
   const vapidDetails = browserPushVapid();
-  const stats = { webSent: 0, webExpired: 0 };
+  const stats: {webSent: number; webExpired: number; webUnconfirmed?: number} = { webSent: 0, webExpired: 0 };
   if (!vapidDetails || !recipients.length) return stats;
   for (let offset = 0; offset < recipients.length; offset += 100) {
     const { data: rows, error } = await supabase.from('web_push_subscriptions')
@@ -67,6 +67,8 @@ export async function deliverBrowserPush(supabase: any, organizationId: string, 
             const { error: removeError } = await supabase.from('web_push_subscriptions').delete()
               .eq('endpoint_hash', row.endpoint_hash).eq('organization_id', organizationId).eq('updated_at', row.updated_at);
             if (!removeError) stats.webExpired++;
+          } else {
+            stats.webUnconfirmed = (stats.webUnconfirmed ?? 0) + 1;
           }
         }
       }));

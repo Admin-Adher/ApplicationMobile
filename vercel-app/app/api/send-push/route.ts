@@ -1,4 +1,4 @@
-import { claimLegacyReminder, legacyReserveNoticeAllowed, parseReminderDeadline } from '@/lib/plan-notice-legacy-v3';
+import { runLegacyDispatch, legacyReserveNoticeAllowed, parseReminderDeadline } from '@/lib/plan-notice-legacy-v3';
 import { NextRequest, NextResponse } from 'next/server';
 import { getReserveStatusLabel } from '@/lib/reserveLabels';
 import { checkRateLimit } from '@/lib/rateLimit';
@@ -173,7 +173,8 @@ async function enabledTokensForProfiles(
 
 async function sendBrowserPush(supabase: any, org: string, ids: string[], body: string, href: string) {
   try {
-    return { ...await deliverBrowserPush(supabase, org, ids, { body, href }), webUnavailable: false };
+    const delivered = await deliverBrowserPush(supabase, org, ids, { body, href });
+    return { ...delivered, webUnavailable: !!delivered.webUnconfirmed };
   } catch {
     console.warn('[send-push] Browser notification delivery unavailable');
     return { webSent: 0, webExpired: 0, webUnavailable: true };
@@ -345,7 +346,7 @@ async function pushForReserve(supabase: any, profile: any, body: any, statusChan
   if (!body.reserveId) throw new Error('reserveId manquant');
   const { data: reserve, error } = await supabase
     .from('reserves')
-    .select('id, title, status, priority, companies, company, organization_id, chantier_id, archived_at, deleted_at')
+    .select('id, title, status, priority, companies, company, organization_id, chantier_id, archived_at, deleted_at, version')
     .eq('id', body.reserveId)
     .maybeSingle();
   if (error) throw error;
@@ -369,14 +370,19 @@ async function pushForReserve(supabase: any, profile: any, body: any, statusChan
   const statusLabel = getReserveStatusLabel(body.newStatus || reserve.status, true);
   const title = statusChange ? 'Statut de reserve modifie' : 'Nouvelle reserve';
   const fallback = statusChange ? `${reserve.id} - ${statusLabel}` : `${reserve.id} - ${reserve.title}`;
-  const [pushStats, browserStats] = await Promise.all([sendExpoPushMessages(supabase, tokens.map((row: any) => ({
-    to: row.token, registration: row,
-    sound: 'default',
-    title,
-    body: previewText(statusChange ? `${reserve.title} (${body.previousStatus || reserve.status} -> ${statusLabel})` : fallback, fallback),
-    data: notificationRoute('/reserve/[id]', reserve.id),
-    channelId: 'buildtrack',
-  }))), sendBrowserPush(supabase, profile.organization_id, allowedIds, statusChange ? 'Le statut d’une réserve a changé.' : 'Une nouvelle réserve est disponible.', '/web?reserve=' + encodeURIComponent(reserve.id))]);
+  const outcome = await runLegacyDispatch(supabase, reserve,
+    statusChange ? 'reserve-status-changed' : 'reserve-created', 'push', undefined,
+    () => Promise.all([sendExpoPushMessages(supabase, tokens.map((row: any) => ({
+      to: row.token, registration: row,
+      sound: 'default',
+      title,
+      body: previewText(statusChange ? `${reserve.title} (${body.previousStatus || reserve.status} -> ${statusLabel})` : fallback, fallback),
+      data: notificationRoute('/reserve/[id]', reserve.id),
+      channelId: 'buildtrack',
+    }))), sendBrowserPush(supabase, profile.organization_id, allowedIds, statusChange ? 'Le statut d’une réserve a changé.' : 'Une nouvelle réserve est disponible.', '/web?reserve=' + encodeURIComponent(reserve.id))]),
+    ([push, browser]) => push.unconfirmed === 0 && push.rejected === 0 && !browser.webUnavailable);
+  if (!outcome) return { recipients: 0, sent: 0, suppressed: true };
+  const [pushStats, browserStats] = outcome;
   return { recipients: recipientIds.length, ...pushStats, ...browserStats };
 }
 
@@ -484,11 +490,14 @@ async function pushOverdueReserves(supabase: any) {
         }
       }
 
-      if (!seenUsers.size || !await claimLegacyReminder(supabase, reserve, todayISO, 'push')) continue;
-      const [pushStats, browserStats] = await Promise.all([
-        sendExpoPushMessages(supabase, messages),
-        sendBrowserPush(supabase, reserve.organization_id, [...seenUsers], 'Une réserve est en retard.', '/web?reserve=' + encodeURIComponent(reserve.id)),
-      ]);
+      if (!seenUsers.size) continue;
+      const outcome = await runLegacyDispatch(supabase, reserve, 'reserve-overdue', 'push', undefined,
+        () => Promise.all([
+          sendExpoPushMessages(supabase, messages),
+          sendBrowserPush(supabase, reserve.organization_id, [...seenUsers], 'Une réserve est en retard.', '/web?reserve=' + encodeURIComponent(reserve.id)),
+        ]), ([push, browser]) => push.unconfirmed === 0 && push.rejected === 0 && !browser.webUnavailable, todayISO);
+      if (!outcome) continue;
+      const [pushStats, browserStats] = outcome;
       const sent = pushStats.sent + browserStats.webSent;
       stats.sent += sent;
       stats.rejected += pushStats.rejected;

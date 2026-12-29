@@ -88,7 +88,7 @@ test('both legacy daily routes filter the fenced reserve before looking up recip
   }
 });
 
-function mockLegacy({reply,problem,deviceAliases=false,truncated=false}={}){
+function mockLegacy({reply,problem,deviceAliases=false,truncated=false,guarded=false}={}){
   const reg={id:'reg1',user_id:'usr1',organization_id:org,updated_at:'2026-01-01',token:'ExpoPushToken[abc123]'};
   const rows={
     reserves:[{...row,company:'Example'}],profiles:[{id:'owner'}],
@@ -118,24 +118,36 @@ function mockLegacy({reply,problem,deviceAliases=false,truncated=false}={}){
     };
     return query;
   }
-  const attempts = new Set();
+  const attempts = new Set(),pending=new Set();
+  const env=guarded?{...fence,PLAN_NOTICE_V3_LEGACY:'guarded'}:{};
+
   async function rpc(name, payload) {
-    assert.equal(name,'server_claim_legacy_reminder');
+    if (guarded && name==='server_ack_legacy_notice') {
+      if(problem==='lost-ack')return {data:null,error:{}};
+      return {data:pending.delete(payload.p_ticket)};
+    }
+    assert.equal(name,guarded?'server_begin_legacy_notice':'server_claim_legacy_reminder');
     assert.equal(payload.p_org,org);
     assert.equal(payload.p_site,site);
     assert.equal(payload.p_reserve,'r');
     assert.equal(payload.p_day,new Date().toISOString().slice(0,10));
     assert.equal(payload.p_version,1);
-    const identity=JSON.stringify([payload.p_channel,payload.p_email]);
-    if (attempts.has(identity)) return {data:false};
+    const identity=JSON.stringify([payload.p_channel,payload.p_email,payload.p_kind]);
+    if (attempts.has(identity)) return {data:guarded?null:false};
     attempts.add(identity);
+    if(guarded){
+      const ticket=randomUUID();
+      pending.add(ticket);
+      if(problem==='malformed')return {data:'invalid'};
+      if(problem!=='claim')return {data:ticket};
+    }
     if (problem==='claim') return {error:{message:'unconfirmed'},data:null};
     return {data:true};
   }
   const ctx={
     parseReminderDeadline:load('lib/plan-notice-legacy-v3','parseReminderDeadline',{}),
-    claimLegacyReminder:load('lib/plan-notice-legacy-v3','claimLegacyReminder',{process:{env:{}}}),
-    process:{env:{CRON_SECRET:'synthetic'}},NextResponse:Response,legacyReserveNoticeAllowed:gate({}),
+    runLegacyDispatch:load('lib/plan-notice-legacy-v3','runLegacyDispatch',{process:{env}}),
+    process:{env:{CRON_SECRET:'synthetic'}},NextResponse:Response,legacyReserveNoticeAllowed:gate(env),
     createServiceClient:()=>({from,rpc}),authenticateRequest:async()=>({authority:{userId:'owner',organizationId:org}}),
     checkRateLimit:()=>({allowed:true}),getReserveStatusLabel:()=>'',deliverBrowserPush:async()=>({webSent:0,webExpired:0}),
     isOptedOut:async()=>false,OPTOUT_EXEMPT_EMAIL_TYPES:new Set(),EmailQueueError:class extends Error{},
@@ -148,7 +160,7 @@ function mockLegacy({reply,problem,deviceAliases=false,truncated=false}={}){
     reserveOverdueEmail:()=>({subject:'test',html:'test'}),withUnsubscribeFooter:()=>'',listUnsubscribeHeaders:()=>({}),
     APP_URL:'https://example.invalid',buildReserveUrl:()=>'',sendEmail:async m=>{email.push(m);return {success:true};},
   };
-  return {rows,writes,sent,email,ctx,from,attempts,run:async(type='reserve-overdue')=>{
+  return {rows,writes,sent,email,ctx,from,attempts,pending,run:async(type='reserve-overdue')=>{
     const route=type==='cron'?'cron/overdue-reserves':type==='manual'?'send-email':'send-push';
     const run=load('app/api/'+route+'/route',type==='cron'?'GET':'POST',{...ctx});
     const response=await run({headers:new Headers({authorization:'Bearer synthetic'}),json:async()=>type==='manual'
@@ -323,4 +335,45 @@ test('both daily channels agree on UTC, French dates and invalid calendar days',
       assert.equal(x.sent.length+x.email.length,expected);
     }
   }
+});
+
+test('pilot reserves an attempt before all three legacy routes and never sends it twice',async()=>{
+  for(const type of ['manual','cron','reserve-overdue','reserve-created','reserve-status-changed']){
+    const x=mockLegacy({guarded:true});
+    const {code}=await x.run(type);
+    assert.equal(code,200,type);
+    assert.equal(x.attempts.size,1,type);
+    assert.equal(x.pending.size,0,type);
+    await x.run(type==='cron'?'manual':type);
+    assert.equal(x.sent.length+x.email.length,1,type);
+  }
+});
+
+test('legacy pilot loses no pending admission on timeout, malformed reply, or lost acknowledgement',async()=>{
+  for(const problem of ['claim','malformed','lost-ack']){
+    const x=mockLegacy({guarded:true,problem});
+    await x.run('reserve-created');
+    await x.run('reserve-created');
+    assert.equal(x.pending.size,1);
+    assert.equal(x.sent.length,problem==='lost-ack'?1:0);
+  }
+  for(const externallyUnconfirmed of ['expo','web','smtp']){
+    const x=mockLegacy({guarded:true,reply:externallyUnconfirmed==='expo'?()=>Response.json({data:[]}):undefined});
+    if(externallyUnconfirmed==='web') x.ctx.deliverBrowserPush=async()=>({webSent:0,webUnconfirmed:1});
+    if(externallyUnconfirmed==='smtp') x.ctx.sendEmail=async m=>{x.email.push(m);return {success:false};};
+    const kind=externallyUnconfirmed==='smtp'?'manual':'reserve-created';
+    await x.run(kind);
+    await x.run(kind);
+    assert.equal(x.pending.size,1,externallyUnconfirmed);
+    assert.equal(x.sent.length+x.email.length,1,externallyUnconfirmed);
+  }
+});
+
+test('guarded legacy admission stays site scoped and refuses an outdated UTC day',async()=>{
+  const send=load('lib/plan-notice-legacy-v3','runLegacyDispatch',{process:{env:{...fence,PLAN_NOTICE_V3_LEGACY:'guarded'}}});
+  const args=['reserve-created','push',undefined,async()=>true,()=>true];
+  assert.equal(await send(null,{...row,chantier_id:'other'},...args),true);
+  assert.equal(await send(null,{...row,chantier_id:null},...args),undefined);
+  assert.equal(await send(null,row,...args,'1999-01-01'),undefined);
+  await assert.rejects(send(null,row,...args),/NOTICE_ADMISSION/);
 });

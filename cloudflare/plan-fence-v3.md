@@ -24,8 +24,8 @@ operator procedures.
   initial import. A pin identifies the expected exclusion and proves nothing
   about whether it exists.
 - Three independently administered private service bindings must inspect
-  the actual systems that deny competing writes. These external controllers
-  are **not supplied** here. While any dependency is missing, keep the site
+  the actual systems that deny competing writes. The [controller implementation](plan-exclusion-guard-v3.md) requires
+  exclusive resource adapters and a verified transfer of ownership. While any dependency is missing, keep the site
   closed. A database row, an operator declaration, a static mock or a poll
   of previously successful requests cannot establish durable exclusion.
 

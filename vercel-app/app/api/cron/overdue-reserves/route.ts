@@ -1,4 +1,4 @@
-import { claimLegacyReminder, legacyReserveNoticeAllowed, parseReminderDeadline } from '@/lib/plan-notice-legacy-v3';
+import { runLegacyDispatch, legacyReserveNoticeAllowed, parseReminderDeadline } from '@/lib/plan-notice-legacy-v3';
 import { NextRequest, NextResponse } from 'next/server';
 import { sendEmail } from '@/lib/sender';
 import { reserveOverdueEmail, reserveOverdueEscalationEmail, APP_URL } from '@/lib/templates';
@@ -243,16 +243,17 @@ export async function GET(req: NextRequest) {
                 language: p.preferred_language,
               } as any);
 
-              if (!await claimLegacyReminder(supabase, r, today, 'email', p.email)) continue;
-              const sendRes = await sendEmail({
-                to: p.email,
-                subject: tpl.subject,
-                html: withUnsubscribeFooter(tpl.html, APP_URL, p.email, p.preferred_language),
-                headers: listUnsubscribeHeaders(APP_URL, p.email),
-              });
+              const sendRes = await runLegacyDispatch(supabase, r, 'reserve-overdue', 'email', p.email,
+                () => sendEmail({
+                  to: p.email,
+                  subject: tpl.subject,
+                  html: withUnsubscribeFooter(tpl.html, APP_URL, p.email, p.preferred_language),
+                  headers: listUnsubscribeHeaders(APP_URL, p.email),
+                }), result => result.success === true, today);
+              if (!sendRes) continue;
               if (!sendRes.success) {
                 stats.errors++;
-                console.warn('[cron overdue] envoi échoué', p.email, sendRes.error);
+                console.warn('[cron overdue] envoi échoué', sendRes.code);
               } else {
                 stats.emailsSent++;
                 sentForReserve++;
@@ -291,16 +292,17 @@ export async function GET(req: NextRequest) {
               language: a.preferred_language,
             });
 
-            if (!await claimLegacyReminder(supabase, r, today, 'email', a.email)) continue;
-            const sendRes = await sendEmail({
-              to: a.email,
-              subject: tpl.subject,
-              html: withUnsubscribeFooter(tpl.html, APP_URL, a.email, a.preferred_language),
-              headers: listUnsubscribeHeaders(APP_URL, a.email),
-            });
+            const sendRes = await runLegacyDispatch(supabase, r, 'reserve-overdue', 'email', a.email,
+              () => sendEmail({
+                to: a.email,
+                subject: tpl.subject,
+                html: withUnsubscribeFooter(tpl.html, APP_URL, a.email, a.preferred_language),
+                headers: listUnsubscribeHeaders(APP_URL, a.email),
+              }), result => result.success === true, today);
+            if (!sendRes) continue;
             if (!sendRes.success) {
               stats.errors++;
-              console.warn('[cron overdue] escalade échouée', a.email, sendRes.error);
+              console.warn('[cron overdue] escalade échouée', sendRes.code);
             } else {
               stats.emailsSent++;
               sentForReserve++;

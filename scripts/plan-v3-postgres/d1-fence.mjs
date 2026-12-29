@@ -89,6 +89,48 @@ try {
   await a.query('update private.plan_v3_fence set drain_org=null,drain_site=null where singleton');
   assert.equal(await query(a,'select count(*)::int as value from private.plan_v3_ingress_jobs'),0);
   console.log('Legacy queue drain, claim contention and stale snapshot checks passed.');
+  // A notice admission holds a shared lock until its ticket is durable.
+  // Fence activation must see that ticket even when its statement began
+  // before the admission committed. No transport is installed or invoked.
+  const notice=(c,email)=>query(c,`select public.server_begin_legacy_notice(
+    $1,$2,'pin',1,(clock_timestamp() at time zone 'UTC')::date,'email',$3,
+    'reserve-status-changed') as value`,[org,site,email]);
+  const ack=(c,ticket)=>query(c,'select public.server_ack_legacy_notice($1) as value',[ticket]);
+  const pending=c=>query(c,'select private.plan_v3_notice_pending($1,$2) as value',[org,site]);
+  const first='first-'+nonce()+'@example.invalid',second='second-'+nonce()+'@example.invalid';
+  let ticket;
+  await race(async c=>{ticket=await notice(c,first);assert.ok(ticket);},async c=>{
+    await assert.rejects(arm(c),{code:'55000',message:'PLAN_V3_NOTICE_PENDING'});
+    return true;
+  });
+  assert.equal(await pending(a),true);
+  assert.equal(await query(a,'select org is null as value from private.plan_v3_fence where singleton'),true);
+  assert.equal(await notice(a,first),null);
+  assert.equal(await ack(a,ticket),true);
+  assert.equal(await pending(a),false);
+  assert.equal(await ack(a,ticket),false);
+  // In reverse order the blocked admission must return null on commit.
+  // A fresh slot rules out a false pass due to the earlier ticket.
+  await race(arm,async c=>(await notice(c,second))===null);
+  assert.equal(await pending(a),false);
+  await a.query('update private.plan_v3_fence set org=null,site=null where singleton');
+  await race(drain,async c=>(await notice(c,second))===null);
+  await a.query('update private.plan_v3_fence set drain_org=null,drain_site=null where singleton');
+  await race(async c=>assert.ok(await notice(c,second)),arm,'ROLLBACK');
+  assert.equal(await pending(a),false);
+  assert.equal(await query(a,'select org=$1 and site=$2 as value from private.plan_v3_fence where singleton',[org,site]),true);
+  await a.query('update private.plan_v3_fence set org=null,site=null where singleton');
+  await race(arm,async c=>{ticket=await notice(c,second);return ticket;},'ROLLBACK');
+  assert.equal(await pending(a),true);
+  await race(async c=>assert.equal(await ack(c,ticket),true),async c=>(await ack(c,ticket))===false);
+  // Concurrent producers racing for one normalized address get one ticket.
+  const third='third-'+nonce()+'@example.invalid';
+  await race(async c=>{ticket=await notice(c,third);assert.ok(ticket);},
+    async c=>(await notice(c,' '+third.toUpperCase()+' '))===null);
+  assert.equal(await ack(a,ticket),true);
+  assert.equal(await notice(a,third),null);
+  assert.equal(await pending(a),false);
+  console.log('Notice admission, pending ticket, reverse lock ordering and rollback checks passed.');
   await rollback(async()=>assert.equal((await a.query(edit)).rowCount,1));
   assert.equal((await a.query('update private.plan_v3_fence set org=$1,site=$2 where singleton',[org,site])).rowCount,1);
   await assert.rejects(toggle(a,true),fenced);
@@ -205,7 +247,7 @@ try {
   for (const step of businessImageSteps) await a.query(step);
   console.log('Business upload scope, session, legacy asset and stale activation checks passed.');
   await checkMediaGC({a,b,org,arm,drain,authority,toggle,race,rollback});
-  for(const file of ['gate-v3.fixture','authority-v3.postgres','gate-v3.postgres','gate-v3.checks']){
+  for(const file of ['gate-v3.fixture','authority-v3.postgres','gate-v3.postgres','reconciliation-v3.postgres','gate-v3.checks']){
     await a.query(readFileSync(new URL('../../cloudflare/plan-notice-'+file+'.sql',import.meta.url),'utf8'));
   }
   const consent=(c,enabled)=>c.query('update public.notification_preferences set push_enabled=$1 where user_id=$2',[enabled,actor]);

@@ -8,6 +8,11 @@ browser push require a separate trusted delivery service. The private
 authority factory below requires an independent live interlock. No service
 binding, destination credentials or production schedule is installed.
 
+See [consent and dispatch checks](plan-consent-guard-v3.md) for the
+additional database migrations, guarded legacy drain, RPC service and
+final private vault check. An active pilot using this guard must select
+the vault for every channel, including Expo.
+
 ## Before enabling the Worker
 
 1. Keep the existing producers under operator control. Follow

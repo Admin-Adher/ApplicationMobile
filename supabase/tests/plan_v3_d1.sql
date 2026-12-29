@@ -40,3 +40,5 @@ end $$;
 \ir plan_v3_legacy_days.sql
 
 \ir plan_v3_ingress.sql
+
+\ir plan_v3_notice_drain.sql
