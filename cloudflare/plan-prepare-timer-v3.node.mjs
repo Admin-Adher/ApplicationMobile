@@ -16,10 +16,11 @@ function fixture(mode='shadow',offset=2400){
   const env={PLAN_WAKEUP_RECEIPT:'nonce-v2',PLAN_WAKEUP_ORIGIN:origin,PLAN_WAKEUP_MODE:mode,PLAN_WAKEUP_SECRET:key};
   const log=[],sleep=[],attempts=[];
   let time=start+offset;
-  const event={scheduledTime:start,cron:'* * * * *',noRetry(){log.push('noRetry');}};
+  const event={scheduledTime:start-5000,cron:'* * * * *',noRetry(){log.push('noRetry');}};
   const options={pin,now:()=>time,async delay(ms){
     const gate=Promise.withResolvers();
-    sleep.push({after:ms,wake:()=>{time+=ms;gate.resolve();}});
+    const target=time+ms;
+    sleep.push({after:ms,wake:()=>{time=target;gate.resolve();}});
     await gate.promise;
   },async send(url,init){
     attempts.push({url,init});
@@ -63,7 +64,7 @@ test('no client route and no dispatch from unconfigured, stale or foreign trigge
     await assert.rejects(f.run(),closed);
     assert.deepEqual(f.attempts,[]);
   }
-  for(const patch of [{cron:'* * * *'},{cron:'*/2 * * * *'},{scheduledTime:start-1},{scheduledTime:start+60000},
+  for(const patch of [{cron:'* * * *'},{cron:'*/2 * * * *'},{scheduledTime:start-60000},{scheduledTime:start+60000},
     {scheduledTime:NaN},{noRetry:undefined}]){
     const f=fixture();Object.assign(f.event,patch);
     await assert.rejects(f.run(),closed);
@@ -120,5 +121,23 @@ test('the scheduled entry rejects an unpinned origin before any network call',as
     await assert.rejects(f.run(),closed);
     assert.deepEqual(f.attempts,[]);
     assert.deepEqual(f.sleep,[]);
+  }
+});
+
+test('every trigger phase owns two disjoint slots in the next UTC minute, including a delivery across :00',async()=>{
+  for (const phase of [0,1000,28500,30000,55000,59999]){
+    const f=fixture('shadow',phase+418);
+    f.event.scheduledTime=start+phase;
+    const run=f.run();
+    await until(()=>f.sleep.length===2);
+    assert.deepEqual(f.attempts,[]);
+    assert.deepEqual(f.sleep.map(g=>g.after),[61500-phase-418,91500-phase-418]);
+    f.sleep[0].wake();
+    await until(()=>f.attempts.length===1);
+    // Both delays started together. Only the remaining 30s now elapse.
+    f.sleep[1].wake();
+    await run;
+    assert.deepEqual(f.attempts.map(a=>a.init.headers['x-plan-tick']),
+      [String(start/30000+2),String(start/30000+3)]);
   }
 });

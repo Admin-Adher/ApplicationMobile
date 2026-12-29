@@ -5,6 +5,7 @@
 import {isDeepStrictEqual as same} from 'node:util';
 import {Buffer} from 'node:buffer';
 import {d1MutationRequest,bindSubject,liftComment,linkedCreation} from './plan-mutations-v3.mjs';
+import {siteLiftRequest} from './plan-site-lift-v3.mjs';
 
 const states=['open','in_progress','waiting','verification','closed'];
 const id=x=>typeof x==='string' && x.length>0 && x.length<=255 && x.trim()===x &&
@@ -170,6 +171,32 @@ function applyLift(m,prev,context) {
   if(fold.row.status!==target)return {error:'conflict'};
   fold.row.comments=[...comments,{...identity,authorId:m.actor,content:liftComment(lift)}];
   return fold;
+}
+
+// A site-only lift can perform exactly one transition: request verification.
+// The caller must also prove the absence of a permanent plan assignment
+// under the same held journal claim. Never route a generic edit here.
+export function reduceSiteLift(change,previous,context){
+  const {kind,actor,sessionId,requestHash,...fields}=change;
+  const {org,site,reserve,companyId,baseVersion,fromStatus,reason}=fields;
+  const {name,now}=context;
+  const command=bindSubject(siteLiftRequest(fields),{actor,sessionId,org,site,reserve,allowed:true});
+  check(kind===command.kind&&requestHash===command.requestHash&&same(command,change)&&iso(now),'BINDING');
+  check(previous?.id===reserve&&previous.organization_id===org&&previous.chantier_id===site&&
+    previous.plan_id===null&&previous.plan_number===null&&previous.plan_x===null&&previous.plan_y===null&&
+    previous.deleted_at==null&&previous.archived_at==null&&previous.version===baseVersion&&
+    previous.status===fromStatus,'SCOPE');
+  const scalar=previous.company??'',tokens=previous.companies??[];
+  check(id(name)&&typeof scalar==='string'&&Array.isArray(tokens)&&tokens.every(v=>typeof v==='string'),'FORBIDDEN');
+  let start=0,end=scalar.length;
+  while(start<end&&scalar[start]===' ')start++;
+  while(start<end&&scalar[end-1]===' ')end--;
+  check(scalar.slice(start,end)===name||tokens.includes(companyId)||tokens.includes(name),'FORBIDDEN');
+  const lift={action:'request',plan:null,fromStatus,reason};
+  const fold=applyLift({...command,patch:{lift}},previous,context);
+  if(fold.error)return {receipt:{status:fold.error,reserve_id:reserve}};
+  check(fold.row.status==='verification'&&fold.row.version===baseVersion+2,'VERSION');
+  return {...fold,receipt:{status:'ok',reserve_id:reserve,version:fold.row.version}};
 }
 
 export function reduceReserve(change,previous,context) {

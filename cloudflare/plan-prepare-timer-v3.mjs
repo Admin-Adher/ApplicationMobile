@@ -17,11 +17,15 @@ export async function planTimer(event,env,{now=Date.now,delay=wait,send=fetch,pi
     // receipt mode independently on both ends. Never retry as a lower version.
     const protocol=env.PLAN_WAKEUP_RECEIPT;
     if(protocol!==undefined&&protocol!=='nonce-v2')closed();
-    const time=event.scheduledTime;
+    const time=event.scheduledTime,received=now();
     if(!['active','shadow'].includes(mode)||typeof secret!=='string'||!/^[a-f0-9]{64}$/.test(secret)||
-      !Number.isSafeInteger(time)||time<=0||Math.floor(time/60000)!==Math.floor(now()/60000)||
+      !Number.isSafeInteger(time)||time<=0||!Number.isSafeInteger(received)||received<time||received-time>=60000||
       event.cron!=='* * * * *')closed();
-    const minute=Math.floor(time/60000)*60000;
+    // Cloudflare may schedule at any second, including :55. Always own
+    // both slots in the NEXT UTC minute. Adjacent events then never own
+    // the same slot even when their phase changes or delivery crosses :00.
+    // Warm up in shadow before handoff. A late slot is never replayed.
+    const minute=(Math.floor(time/60000)+1)*60000;
     const origin=env.PLAN_WAKEUP_ORIGIN;
     if(typeof origin!=='string'||!/^https:\/\/[a-z0-9][a-z0-9-]{0,62}\.vercel\.app$/.test(origin)||
        hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(origin)))!==pin)closed();

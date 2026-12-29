@@ -2,7 +2,8 @@
 // HTTP handler. The coordinator owns writer exclusion; the server must check
 // the authenticated principal, permissions and external fences for this nonce.
 import {Buffer} from 'node:buffer';
-import {reduceReserve} from './plan-state-v3.mjs';
+import {reduceReserve,reduceSiteLift} from './plan-state-v3.mjs';
+import {siteLiftTargetSql} from './plan-site-lift-v3.mjs';
 import {linkedCreation} from './plan-mutations-v3.mjs';
 import {reserveReferenceError} from './plan-d1-sheet-v3.mjs';
 import {fitsMobileRow} from './plan-d1-capacity-v3.mjs';
@@ -187,6 +188,37 @@ async function apply(db,m,actorName,claim,subject) {
   }
   return reduceReserve(m,previous,{now:new Date().toISOString(),planNumber:counter.high+1,latestEvent,actorName,
     referencesChecked});
+}
+
+// Isolated from the plan writer. A site-only lift never reads a plan
+// counter, creates an assignment or accepts a client-defined status.
+export async function commitSiteLiftD1(db,claim,change,actorName,capacity,{name,revision}){
+  const c=scope(claim),m=structuredClone(change);
+  const {org,site,operation,reserve,actor,requestHash}=m;
+  check(m.kind==='assignedSiteLift'&&org===c.org&&site===c.site&&Number.isSafeInteger(c.validUntil)&&
+    Number.isSafeInteger(revision)&&revision>=0&&typeof capacity==='function','SCOPE');
+  const session=db.withSession('first-primary');
+  const state=await head(session,c);
+  check(state.revision!==null&&state.revision>=revision,'NOT_SEEDED');
+  const current=await session.prepare(`SELECT r.body FROM bt_journal_log r
+    JOIN bt_journal_commits j USING(org,site,revision)
+    WHERE r.org=? AND r.site=? AND r.kind='reserves' AND r.ref=? AND r.revision=? AND j.sealed=1
+      AND ${siteLiftTargetSql}
+      AND NOT EXISTS(SELECT 1 FROM bt_journal_log later WHERE later.org=r.org AND later.site=r.site
+        AND later.kind='reserves' AND later.ref=r.ref AND later.revision>r.revision)
+      AND NOT EXISTS(SELECT 1 FROM bt_journal_log used WHERE used.kind IN ('receipts','events') AND used.ref=?)`)
+    .bind(org,site,reserve,revision,operation).first();
+  check(current,'FENCE');
+  const latest=await session.prepare(latestSql).bind(org,site,reserve).first();
+  let decision=reduceSiteLift(m,JSON.parse(current.body),{name,actorName,now:new Date().toISOString(),
+    latestEvent:latest?JSON.parse(latest.body):null});
+  if(decision.row&&(!fitsMobileRow(decision.row)||
+      !await capacity('reserves',decision.row,async()=>(await readReserveD1(db,claim)).reserves)))
+    decision=noWrite('invalid_payload',reserve);
+  const value=receipt(decision.receipt,reserve);
+  const delta={receipts:[{operation,reserve,actor,requestHash,receipt:value}]};
+  if(decision.row){delta.reserves=[decision.row];delta.events=[decision.event];}
+  return commit(session,c,state.revision+1,delta,value);
 }
 
 export async function commitReserveD1(db,claim,change,actorName,capacity,subject) {

@@ -400,3 +400,28 @@ it('checks the isolated KV layout on all three services and the compact schedule
     }
   }
 });
+
+it('keeps assigned text lifts off unless all delivery targets agree and the private projection is enabled',()=>{
+  const flags={EXPO_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS:'assigned-text-v1'};
+  const c=apkInputs();
+  const pins={BUILDTRACK_PLAN_V3_RELEASE_ORG:c.org,BUILDTRACK_PLAN_V3_RELEASE_SITE:c.site};
+  expect(()=>mobilePlanInputs(flags,'apk')).toThrow('Incomplete');
+  expect(()=>mobilePlanInputs({...pins,EXPO_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS:'true'},'apk')).toThrow('Incomplete');
+  for(const kind of ['ota','apk','fresh'])
+    expect(mobilePlanInputs({...pins,...flags,EXPO_TOKEN:'fixture'},kind)).toMatchObject(flags);
+  expect(inspectWebAndroidRelease(c).configurationReady).toBe(true);
+  const deployed=[
+    [c.android.env,flags],
+    [c.web.env,{NEXT_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS:'assigned-text-v1'}],
+    [c.server.env,{PLAN_SUBCONTRACTOR_LIFTS:'assigned-text-v1'}],
+    [c.command,{PLAN_SUBCONTRACTOR_LIFTS:'assigned-text-v1'}],
+  ] as const;
+  for(const [target,patch] of deployed){
+    Object.assign(target,patch);
+    expect(inspectWebAndroidRelease(c)).toEqual({configurationReady:false,blocked:['assigned-lift']});
+  }
+  Object.assign(c.command,{PLAN_ACCOUNT_MODE:'projection-v1'});
+  expect(inspectWebAndroidRelease(c)).toEqual({configurationReady:true,blocked:[]});
+  Object.assign(c.web.env,{NEXT_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS:'off'});
+  expect(inspectWebAndroidRelease(c).blocked).toContain('assigned-lift');
+});

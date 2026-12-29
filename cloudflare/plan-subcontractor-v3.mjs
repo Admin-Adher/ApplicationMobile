@@ -9,6 +9,7 @@ import {d1Stamp} from './plan-d1-source-v3.mjs';
 import {fitsMobileRow} from './plan-d1-capacity-v3.mjs';
 import {id,uuid} from './plan-photo-types-v3.mjs';
 import {readProjectedAccount} from './plan-d1-accounts-v3.mjs';
+import {siteLiftTargetSql} from './plan-site-lift-v3.mjs';
 
 const record=x=>!!x&&typeof x==='object'&&Object.getPrototypeOf(x)===Object.prototype;
 const exact=(x,keys)=>record(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
@@ -163,12 +164,13 @@ export {head as assignedHead,company as assignedCompany};
 const visibleFields=['id','organization_id','chantier_id','kind','status','title','description',
   'building','level','zone','priority','deadline','created_at','updated_at','closed_at','archived_at','deleted_at'];
 const link=/(?:[a-z][a-z0-9+.-]{0,20}:\/\/|data:|blob:|btmedia:|(?:^|\s)\/?(?:photos|documents)\/)/i;
-function assignedRow(row,name){
+function assignedRow(row,name,siteOnly){
   check(!link.test(name));
   // A hint for text-only requests. The command still independently
   // resolves the assignment and all permissions under its own claim.
+  const noPlan=siteOnly&&row.plan_id===null&&row.plan_number===null&&row.plan_x===null&&row.plan_y===null;
   const result={version:row.version,company:name,companies:[name],
-    assigned_lift_eligible:id(row.plan_id)&&row.archived_at==null&&row.deleted_at==null&&
+    assigned_lift_eligible:(id(row.plan_id)||noPlan)&&row.archived_at==null&&row.deleted_at==null&&
       ['open','waiting','in_progress'].includes(row.status)};
   for(const key of visibleFields){
     if(!Object.hasOwn(row,key))continue;
@@ -187,7 +189,8 @@ function assignedRow(row,name){
 // PostgreSQL reserve_matches_current_user_company compares BTRIM(company)
 // to the name only. The JSON array accepts exact name OR ID tokens. Do not
 // read another principal's unrestricted sync pages, even for filtering.
-const listSql=`SELECT r.ref,r.body,count(*) OVER () AS visible FROM bt_journal_log r
+const listSql=`SELECT r.ref,r.body,count(*) OVER () AS visible,
+    CASE WHEN ${siteLiftTargetSql} THEN 1 ELSE 0 END AS site_only FROM bt_journal_log r
   JOIN bt_journal_commits j USING(org,site,revision)
   WHERE r.org=? AND r.site=? AND r.kind='reserves' AND j.sealed=1 AND r.revision<=?
     AND NOT EXISTS(SELECT 1 FROM bt_journal_log later WHERE later.org=r.org AND later.site=r.site
@@ -202,7 +205,7 @@ async function project(db,{actor,org,site,kind,known},companyId,name,revision,sc
   const list=await rows(db,listSql,org,site,revision,scope===assignedScope?1:0,name,companyId,name);
   check(list.length<=2000);
   const seen=new Set(),items=[];
-  for(const {ref,body,visible} of list){
+  for(const {ref,body,visible,site_only} of list){
     check(visible===list.length&&typeof body==='string');
     const row=JSON.parse(body);
     check(record(row)&&JSON.stringify(row)===body&&id(ref)&&row.id===ref&&!seen.has(ref)&&
@@ -214,7 +217,7 @@ async function project(db,{actor,org,site,kind,known},companyId,name,revision,sc
     while(start<end&&scalar[end-1]===' ')end--;
     check(scalar.slice(start,end)===name||tokens.includes(companyId)||tokens.includes(name));
     check(scope!==assignedScope||row.deleted_at==null);
-    const output=scope===assignedScope?assignedRow(row,name):row;
+    const output=scope===assignedScope?assignedRow(row,name,site_only===1):row;
     const stamp=d1Stamp(kind,output);
     seen.add(ref);
     items.push([ref,stamp,Object.hasOwn(known,ref)&&known[ref]===stamp?null:output]);

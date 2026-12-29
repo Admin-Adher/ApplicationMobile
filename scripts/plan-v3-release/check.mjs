@@ -166,6 +166,14 @@ export function inspectWebAndroidRelease(input){
       input.store?.PLAN_KV_LAYOUT!=='packed-v1'||input.command?.PLAN_KV_LAYOUT!=='packed-v1'||
       input.command?.PLAN_PROJECTION_MODE!=='compact'||input.command?.PLAN_PUBLICATION_MODE!=='directory'||
       input.command?.PLAN_RENEW_MODE!=='active'||input.command?.PLAN_PRUNE_MODE!=='active')blocked.push('storage');
+    // Public build flags are not permissions. Reject a partial rollout
+    // before a client can enqueue work the authenticated server will refuse.
+    // The operator verifies private actor pins independently on both Workers.
+    const lifts=[input.web?.env?.NEXT_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS,
+      input.android?.env?.EXPO_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS,
+      input.server?.env?.PLAN_SUBCONTRACTOR_LIFTS,input.command?.PLAN_SUBCONTRACTOR_LIFTS];
+    if(lifts.some(v=>v!==undefined)&&(!lifts.every(v=>v==='assigned-text-v1')||
+        input.command?.PLAN_ACCOUNT_MODE!=='projection-v1'))blocked.push('assigned-lift');
     if(!blocked.includes('android')){
       try{
         const env=input.android.env;

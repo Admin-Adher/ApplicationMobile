@@ -9,7 +9,8 @@ import {id,uuid} from './plan-photo-types-v3.mjs';
 import {createD1Source} from './plan-d1-source-v3.mjs';
 import {createPlanCoordinator} from './plan-coordinator-v3.mjs';
 import {d1MutationRequest,bindSubject} from './plan-mutations-v3.mjs';
-import {commitReserveD1} from './plan-journal-v3.mjs';
+import {commitReserveD1,commitSiteLiftD1} from './plan-journal-v3.mjs';
+import {siteLiftRequest,siteLiftTargetSql} from './plan-site-lift-v3.mjs';
 import {syncCapacityD1} from './plan-d1-capacity-v3.mjs';
 
 const check=x=>{if(!x)throw Error('LIFT_DISABLED');};
@@ -60,6 +61,7 @@ async function resolve({auth,pool,pilot},token,pin){
 // authorize an operation or an idempotent acknowledgement. Do not fetch a
 // full reserve, a grant, a sync page or any unassigned company's receipt.
 const targetSql=`SELECT r.revision,json_extract(r.body,'$.plan_id') AS plan,
+    CASE WHEN ${siteLiftTargetSql} THEN 1 ELSE 0 END AS site_only,
     json_extract(r.body,'$.version') AS version,json_extract(r.body,'$.status') AS status,
     CASE WHEN b.ref IS NULL THEN NULL
       WHEN b.org=r.org AND b.site=r.site AND json_extract(b.body,'$.actor')=?
@@ -104,10 +106,12 @@ export async function assignedLift(options,token,data,transportDeadline,isCurren
   const name=await assignedCompany(primary,pilot,companyId,pin.scope);
   const target=await primary.prepare(targetSql)
     .bind(actor,operation,org,site,reserve,head.revision,name,companyId,name).first();
-  check(id(target?.plan)&&target.prior!=='');
+  const siteOnly=target?.site_only===1&&target.plan===null;
+  check((siteOnly||id(target?.plan))&&target.prior!=='');
   const {plan,revision}=target;
-  const mutation=d1MutationRequest('edit',{org,site,operation,reserve,baseVersion,
-    patch:{lift:{action:'request',plan,fromStatus,reason}}});
+  const mutation=siteOnly
+    ?siteLiftRequest({org,site,operation,reserve,companyId,baseVersion,fromStatus,reason})
+    :d1MutationRequest('edit',{org,site,operation,reserve,baseVersion,patch:{lift:{action:'request',plan,fromStatus,reason}}});
   const change=bindSubject(mutation,{...before.user,org,site,reserve,allowed:true});
   const deadline=Math.min(before.deadline,first,head.deadline,transportDeadline);
   if(target.prior!==null){
@@ -126,14 +130,16 @@ export async function assignedLift(options,token,data,transportDeadline,isCurren
   await source.preflight({org,site,operation:'authorize',nonce:randomBytes(16).toString('hex')});
   check(live(deadline)&&fresh());
   const coordinator=createPlanCoordinator({db,source});
-  const assignedLift={plan,reserve,revision,baseVersion,fromStatus,name,companyId,operation,deadline};
+  const evidence={reserve,revision,baseVersion,fromStatus,name,companyId,operation,deadline};
+  const grant=siteOnly?{siteLift:evidence}:{assignedLift:{...evidence,plan}};
   const result=await coordinator.mutateSite({org,site},async claim=>{
     const after=await resolve(options,token,pin);
     const validUntil=Math.min(deadline,after.deadline,await source.fence(claim));
     check(same(before.user,after.user)&&live(validUntil)&&fresh());
     const held={...claim,validUntil};
+    if(siteOnly)return commitSiteLiftD1(db,held,change,after.user.actorName,syncCapacityD1(db,held,baseline),evidence);
     return commitReserveD1(db,held,change,after.user.actorName,syncCapacityD1(db,held,baseline));
-  },{actor,gen:head.gen,assignedLift});
+  },{actor,gen:head.gen,...grant});
   try{await rebuild();return {refresh:'published',result};}
   catch{return {refresh:'pending',result};}
 }

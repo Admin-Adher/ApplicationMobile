@@ -8,10 +8,10 @@ const commandSecret=randomBytes(32).toString('hex');
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const path='/private/plan-v3/assigned-lift';
 
-async function setup(t,overrides={}){
+async function setup(t,overrides={},numbered=overrides.plan_id!==null){
   const x=await fixture(t,({inventory})=>{
-    inventory.reserves.assignments=[{plan,reserve:'pin',number:1}];
-    inventory.reserves.expected.assignments=1;
+    inventory.reserves.assignments=numbered?[{plan,reserve:'pin',number:1}]:[];
+    inventory.reserves.expected.assignments=inventory.reserves.assignments.length;
     inventory.sheets.companies=[{id:companyId,name,organization_id:org},{id:'firm-2',name:'Other',organization_id:org}];
     inventory.sheets.expected.companies=2;
     inventory.sheets.site.company_ids=['firm-2'];
@@ -20,7 +20,7 @@ async function setup(t,overrides={}){
     const row={...pin,organization_id:org,chantier_id:site,version:1,created_at:at,
       deleted_at:null,archived_at:null,comments:[],history:[],companies:[companyId,'Other'],...overrides};
     reserves.push(row);
-    if(!row.archived_at&&!row.deleted_at)pins.push(pin);
+    if(!row.archived_at&&!row.deleted_at&&row.plan_id===plan)pins.push(pin);
   }});
   const {issuer,baseline}=x.opts.pilot;
   const expires=Date.now()+120000;

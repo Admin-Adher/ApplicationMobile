@@ -463,6 +463,56 @@ test('PostgreSQL company policy and live RLS checks agree with the scoped D1 pro
       await sql(restore);
       assert.deepEqual(await read(),projected);
     }
+    await t.test('a site lift restores its row, tenant event and actor receipt without a plan number',async sub=>{
+      const {setup:lift}=await import('./plan-assigned-lift-fixture.mjs');
+      const {readDrainedPlanState,verifyRestoredPlanState}=await import('./plan-d1-recovery-v3.mjs');
+      const sample=await lift(sub,{plan_id:null,plan_number:null,plan_x:null,plan_y:null});
+      const {db,pilot}=sample.opts;
+      assert.equal((await sample.send()).status,200);
+      sample.sql.exec("UPDATE bt_generations SET state='blocked' WHERE state='active'");
+      const saved=await readDrainedPlanState(db,pilot);
+      // Exercise the actual numbering constraint, event and outbox schemas
+      // and the composite tenant foreign key in the disposable database.
+      const numbers=source('20261221154854_permanent_reserve_plan_numbers.sql');
+      const ledger=source('20260615120000_reserve_local_first_slice.sql');
+      const tenant=source('20260810193111_enforce_tenant_integrity_and_rpc_scope.sql');
+      const ddl=[
+        numbers.match(/alter table public\.reserves add constraint reserves_plan_number_valid[\s\S]*?;/)[0],
+        ledger.match(/create table if not exists public\.reserve_status_events[\s\S]*?;/)[0],
+        ledger.match(/create table if not exists public\.reserve_outbox_operations[\s\S]*?;/)[0],
+        tenant.match(/alter table public\.reserve_status_events\s+add column if not exists organization_id[^;]*;/)[0],
+        tenant.match(/alter table public\.reserve_status_events add constraint reserve_status_events_tenant_reserve_fkey[^;]*;/)[0],
+      ].join('\n').replaceAll('public.','restored.');
+      await sql(`create schema restored;
+        create table restored.organizations(id uuid primary key);
+        create table restored.reserves(id text primary key,organization_id uuid,chantier_id text,
+          plan_id text,plan_number integer,plan_x numeric(6,3),plan_y numeric(6,3),version bigint,
+          status text,history jsonb,comments jsonb,other jsonb,unique(organization_id,id));
+        ${ddl}`);
+      await sql('insert into restored.organizations values($1)',[pilot.org]);
+      await sql(`insert into restored.reserves
+          select * from jsonb_populate_record(null::restored.reserves,$1::jsonb||
+            jsonb_build_object('other',$1::jsonb-array['id','organization_id','chantier_id','plan_id','plan_number',
+              'plan_x','plan_y','version','status','history','comments']))`,[saved.reserves[0]]);
+      await sql(`insert into restored.reserve_status_events
+        select * from jsonb_populate_record(null::restored.reserve_status_events,$1)`,[saved.events[0]]);
+      const r=saved.receipts[0];
+      await sql(`insert into restored.reserve_outbox_operations
+        (operation_id,actor_id,entity_type,entity_id,request_hash,result) values ($1,$2,'reserve',$3,$4,$5)`,
+        [r.operation,r.actor,r.reserve,r.requestHash,r.receipt]);
+      await assert.rejects(sql('update restored.reserves set plan_number=1'),{code:'23514'});
+      const rows=async q=>(await sql(q)).rows.map(x=>x.body);
+      const reserves=await rows("select (to_jsonb(r)-'other')||r.other as body from restored.reserves r");
+      const events=await rows(`select to_jsonb(e)||jsonb_build_object(
+        'occurred_at',to_char(occurred_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+        'created_at',to_char(created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) as body
+        from restored.reserve_status_events e`);
+      const receipts=await rows(`select jsonb_build_object('operation',operation_id,'actor',actor_id,
+        'reserve',entity_id,'requestHash',request_hash,'receipt',result) as body
+        from restored.reserve_outbox_operations where entity_type='reserve'`);
+      assert.deepEqual(await verifyRestoredPlanState(db,pilot,{...saved,reserves,events,receipts}),
+        {counters:1,reserves:1,events:1,assignments:0,receipts:1,plans:1,progress:0,operations:0});
+    });
   }finally{await pool.end();await admin.end();}
 });
 

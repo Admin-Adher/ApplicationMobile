@@ -63,7 +63,7 @@ it('accepts the real timer signature in both modes and never forwards an incomin
     let time=now;
     stubs.rpc.mockResolvedValueOnce(ok({tick:tick+1,tickets:[],mode}));
     const origin='https://test-stub.vercel.app';
-    const timer=planTimer({scheduledTime:tick*30000,cron:'* * * * *',noRetry:vi.fn()},
+    const timer=planTimer({scheduledTime:tick*30000-5000,cron:'* * * * *',noRetry:vi.fn()},
       {PLAN_WAKEUP_MODE:mode,PLAN_WAKEUP_SECRET:secret,PLAN_WAKEUP_ORIGIN:origin,PLAN_WAKEUP_RECEIPT:protocol},{
         pin:createHash('sha256').update(origin).digest('hex'),
         now:()=>time,async delay(ms:number){

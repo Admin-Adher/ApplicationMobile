@@ -28,11 +28,14 @@ export function mobilePlanInputs(env,kind){
   check(['ota','apk','fresh'].includes(kind));
   const org=env.BUILDTRACK_PLAN_V3_RELEASE_ORG,site=env.BUILDTRACK_PLAN_V3_RELEASE_SITE;
   const present=Object.keys(env).filter(k=>/^EXPO_PUBLIC_PLAN_.*_V3_/.test(k)&&env[k]);
-  if(!org&&!site&&!present.length)return null;
+  const assigned=env.EXPO_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS;
+  if(!org&&!site&&!present.length&&assigned===undefined)return null;
+  check(assigned===undefined||assigned==='assigned-text-v1');
   check(typeof org==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(org)&&
     typeof site==='string'&&/^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,254}$/.test(site));
   check(kind!=='ota'||!!env.EXPO_TOKEN?.trim());
   const settings={EXPO_PUBLIC_PLAN_READER_V2:'1',EXPO_PUBLIC_PLAN_SYNC_V3_ORG:org};
+  if(assigned)settings.EXPO_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS=assigned;
   for(const name of ['WRITES','MEDIA','PHOTO','REPORT']){
     settings['EXPO_PUBLIC_PLAN_'+name+'_V3_ORG']=org;
     settings['EXPO_PUBLIC_PLAN_'+name+'_V3_SITE']=site;
