@@ -2,6 +2,7 @@ import {describe,expect,it} from 'vitest';
 import type { PlanFeature, Point } from '../lib/copilot/plan-intelligence';
 import { volumeFootprint } from '../vercel-app/app/web/plan-reserve-workspace/volume-footprint';
 import { tracePassage } from '../vercel-app/app/web/plan-reserve-workspace/volume-passage';
+import { restoreWalkway } from '../vercel-app/app/web/plan-reserve-workspace/volume-walkway';
 import { traceGallery } from '../vercel-app/app/web/plan-reserve-workspace/volume-gallery';
 import { insideRoom } from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
 
@@ -100,5 +101,55 @@ describe('Open circulation on the slab',()=>{
     expect(rings).toHaveLength(2);
     expect(contains(rings,442,137)).toBe(false);
     expect(contains(rings,442,267)).toBe(false);
+  });
+});
+
+describe('Gallery verified independently of room bounds',()=>{
+  function clipped() {
+    const {source,paint,point,walls}=plan();
+    const slab=new Uint8Array(source.width*source.height);
+    const rings:Point[][]=[];
+    function patch(l:number,r:number){
+      for(let y=160;y<380;y++)slab.fill(1,y*source.width+l,y*source.width+r);
+      rings.push([point(l,160),point(r,160),point(r,380),point(l,380)]);
+    }
+    // Both end rooms are missing from the measured outlines. Only
+    // partial wall contacts remain where door openings broke the fill.
+    patch(112,226);
+    patch(273,410);
+    patch(474,595);
+    patch(716,875);
+    const recover=()=>restoreWalkway(source,slab,rings);
+    return {source,paint,point,walls,slab,recover};
+  }
+
+  it('reads the measured gallery ends, even when both room edges stop early',()=>{
+    const {recover,slab,source,point,walls}=clipped();
+    expect(recover()).toBe(true);
+    expect(slab[137000+82]).toBe(1);
+    expect(slab[137000+919]).toBe(1);
+    expect(slab[137000+923]).toBe(0);
+    expect(slab[245000+442]).toBe(1);
+    const outline=[[point(80,100),point(920,100),point(920,380),point(80,380)]];
+    expect(traceGallery(source,walls,outline).posts).toHaveLength(9);
+  });
+
+  it('keeps faint antialiased rails when the hatch, returns and piers agree',()=>{
+    const {paint,recover,slab}=clipped();
+    paint(80,100,840,1,0xff979797);
+    paint(80,116,840,1,0xff999999);
+    expect(recover()).toBe(true);
+    expect(slab[123000+200]).toBe(1);
+  });
+
+  it.each(['step','flank','pier','contact'])('refuses partial support without the %s',missing=>{
+    const {paint,recover,slab}=clipped();
+    if(missing==='step')paint(410,385,64,3,0xffffffff);
+    if(missing==='flank')paint(918,117,2,43,0xffffffff);
+    if(missing==='pier')paint(80,106,840,10,0xffffffff);
+    if(missing==='contact')for(let y=160;y<190;y++)slab.fill(0,y*1000+700,y*1000+920);
+    const before=slab.reduce((n,x)=>n+x,0);
+    expect(recover()).toBe(false);
+    expect(slab.reduce((n,x)=>n+x,0)).toBe(before);
   });
 });

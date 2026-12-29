@@ -1,3 +1,4 @@
+import type { Bay } from './volume-bays';
 import { corroboratedCover, traceCover } from './volume-cover';
 import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
 import type { PlanAnalysis, PlanFeature, PlanMemory, Point } from '../../../../lib/copilot/plan-intelligence';
@@ -173,14 +174,16 @@ export async function sheetGeometry(
     const raster=await readVolumeRaster(image);
     rooms=volumeSupportedRooms(raster,analysis,candidates);
     if (!rooms.length) throw Error('EMPTY');
-    const footprints=volumeFootprint(raster,analysis,rooms);
+    const bays:Bay[]=[];
+    const footprints=volumeFootprint(raster,analysis,rooms,bays);
     if(raster&&footprints.length){
       const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairFlights,clipStairWalls},{traceGallery},{traceSliders},{traceTerraceEdges},{tracePassage},{lateralReturns},{traceOutdoor}]=await Promise.all([
         import('./volume-joins'),import('./volume-openings'),import('./volume-furniture'),import('./volume-stairs'),
         import('./volume-gallery'),import('./volume-sliders'),import('./volume-terraces'),import('./volume-passage'),import('./volume-returns'),import('./volume-outdoor')
       ]);
       registrationWalls=traceVolumeWalls(raster,footprints);
-      const joined=refineWallJoints(registrationWalls,raster.width,raster.height);
+      const {completeReturns}=await import('./volume-bays');
+      const joined=refineWallJoints(completeReturns(raster,registrationWalls,bays),raster.width,raster.height);
       const gallery=traceGallery(raster,joined,footprints);
       const glass=traceSliders(raster,gallery.walls,footprints);
       const terraces=traceTerraceEdges(raster,glass.walls,footprints,rooms,glass.sliders,analysis.interiors);

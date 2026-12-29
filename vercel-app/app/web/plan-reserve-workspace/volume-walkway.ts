@@ -107,14 +107,24 @@ export function restoreWalkway(raster:SheetPixels,slab:Uint8Array,rings:Point[][
   if(facade-top>span*.16||extent-facade<(facade-top)*1.5)return false;
   const tolerance=Math.max(2,Math.round(span*.004));
   if(!profile.sides)return false;
-  // The inward facade has to meet the confirmed slab across its width.
+  // Door gaps can partially erase the inward facade in the flood fill.
+  // Allow sparse contact only when all four quarters are independently
+  // supported and both an open aisle and its measured entry are visible.
+  const passages=throughPassages(profile);
+  const contacts=[0,0,0,0];
+  const depth=Math.min(extent-facade-1,Math.max(tolerance,Math.round((facade-top)*.34)));
   let supported=0;
   for(let x=left;x<=right;x++){
-    for(let y=facade;y<=facade+tolerance;y++)if(slab[index(x,y)]){supported++;break;}
+    for(let y=facade;y<=facade+depth;y++)if(slab[index(x,y)]){
+      if(y<=facade+tolerance)supported++;
+      contacts[Math.floor((x-left)*4/span)]++;
+      break;
+    }
   }
-  if(supported<span*.72)return false;
+  if(supported<span*.72 && (!passages.length || supported<span*.27 ||
+     contacts.some(n=>n<span*.03) || contacts.reduce((n,x)=>n+x,0)<span*.46))return false;
   for(let y=top;y<=facade;y++)for(let x=left;x<=right;x++)slab[index(x,y)]=1;
-  for(const {start,end,sill} of throughPassages(profile)){
+  for(const {start,end,sill} of passages){
     for(let y=facade;y<=sill&&y<rows;y++)for(let x=start;x<=end;x++)slab[index(x,y)]=1;
   }
   return true;

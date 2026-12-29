@@ -136,6 +136,39 @@ describe('Printed stair flights',()=>{
     for(let i=236;i<255;i+=6) stroke(i,100,1,86);
     expect(get()).toEqual([]);
   });
+  it('corroborates two independently printed frames beside missing room walls',()=>{
+    const {flight,raster,slab,stroke}=drawing();
+    const check=(rings:Point[][]=[slab])=>traceStairFlights(raster,[],rings);
+    flight(100);
+    stroke(91,100,2,85);
+    expect(check()).toEqual([]);
+    flight(240);
+    // A thickened left edge on the second flight is still a single line.
+    stroke(234,100,5,85);
+    expect(check()).toEqual([]);
+    stroke(230,100,2,85);
+    // A fracture in one room outline interrupts the floor mask beside
+    // the stair. Its independent jamb and measured treads remain present.
+    const hole=[{x:14,y:31},{x:33,y:31},{x:33,y:37},{x:14,y:37}];
+    const flights=check([slab,hole]);
+    expect(flights).toHaveLength(2);
+    expect(flights.map(f=>f.steps)).toEqual([14,14]);
+    expect(flights.every(f=>f.ascent===undefined)).toBe(true);
+    expect(check([slab.map(p=>({x:p.x*.36,y:p.y}))])).toEqual([]);
+    expect(check([])).toEqual([]);
+    // Perpendicular mesh lines disqualify an otherwise plausible pair.
+    stroke(110,100,1,85);
+    expect(check()).toEqual([]);
+    expect(traceStairFlights(raster,[{a:{x:19.8,y:25},b:{x:19.8,y:46}}],[slab])).toEqual([]);
+  });
+  it('rejects independent frames when their pitches are incompatible',()=>{
+    const {flight,raster,slab,stroke}=drawing();
+    flight(100);
+    stroke(91,100,2,85);
+    flight(240,8);
+    stroke(231,100,2,113);
+    expect(traceStairFlights(raster,[],[slab])).toEqual([]);
+  });
   it('rejects unsupported, detached, invalid or anonymous linework',()=>{
     const {raster,walls,slab,flight}=drawing();
     flight(100,6,25);

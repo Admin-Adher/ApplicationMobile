@@ -124,6 +124,50 @@ export function traceVolumeWalls(raster:SheetPixels, footprints:Point[][]):WallT
     w*h>4_000_000||w*h!==pixels.length||!footprints.length||footprints.length>1365||
     footprints.reduce((n,r)=>n+r.length,0)>4096||
     footprints.some(r=>r.length<3||r.some(p=>!(p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100))))return [];
+  // Separate detached wings before voting on their wall directions. An
+  // extra stretch of ink in one wing must not suppress a parallel line
+  // elsewhere. Retain every hole with its containing ring. Overlapping
+  // extents stay in the same group, including nested courtyards.
+  if(footprints.length>1&&footprints.length<=16){
+    const boxes=footprints.map(r=>{
+      const xs=r.map(p=>p.x),ys=r.map(p=>p.y);
+      return {ring:r,l:Math.min(...xs),r:Math.max(...xs),t:Math.min(...ys),b:Math.max(...ys)};
+    });
+    const groups:(typeof boxes)[]=[];
+    for(const box of boxes){
+      const group=[box];
+      for(let j=groups.length-1;j>=0;j--){
+        if(groups[j].some(b=>box.l<=b.r&&box.r>=b.l&&box.t<=b.b&&box.b>=b.t)){
+          group.push(...groups[j]);
+          groups.splice(j,1);
+        }
+      }
+      groups.push(group);
+    }
+    if(groups.length>1&&groups.length<=8){
+      const result=wallRuns(raster,footprints);
+      // Preserve high-confidence strokes on the combined sheet and add
+      // independent orientations only where the global vote missed them.
+      const close=(p:Point,line:WallTrace)=>{
+        const x=(p.x-line.a.x)*w,y=(p.y-line.a.y)*h;
+        const u=(line.b.x-line.a.x)*w,v=(line.b.y-line.a.y)*h;
+        const t=Math.max(0,Math.min(1,(x*u+y*v)/(u*u+v*v||1)));
+        return Math.hypot(x-u*t,y-v*t)<edge*.5;
+      };
+      for(const group of groups){
+        for(const line of wallRuns(raster,group.map(b=>b.ring))){
+          if(result.length>=480)break;
+          if(!result.some(k=>close(line.a,k)&&close(line.b,k)))result.push(line);
+        }
+      }
+      return result;
+    }
+  }
+  return wallRuns(raster,footprints);
+}
+
+function wallRuns(raster:SheetPixels, footprints:Point[][]):WallTrace[] {
+  const {width:w,height:h,pixels}=raster,edge=Math.max(w,h);
   const ink=structuralInk(raster,footprints);
   if(!ink.length)return [];
   const xs=Int16Array.from(ink,k=>k%w),ys=Int16Array.from(ink,k=>Math.floor(k/w));

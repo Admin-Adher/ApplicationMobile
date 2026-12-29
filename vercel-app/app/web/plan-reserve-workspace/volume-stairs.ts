@@ -6,7 +6,7 @@ import type { WallTrace } from './volume-walls';
 // edges in paper order. The interval count is independent of projection.
 // The drawing's positive coordinate direction need not point upstairs.
 export type StairFlight = {poly:Point[]; steps:number; ascent?:1|-1};
-type Flight = StairFlight & {pitch:number; start:number; end:number; center:number; vertical:boolean; landing:boolean; flankWall:boolean};
+type Flight = StairFlight & {pitch:number; start:number; end:number; center:number; vertical:boolean; landing:boolean; flankWall:boolean; printed:boolean};
 
 // A direction word on its own can also label a single doorstep. Require a
 // unique sequence of at least ten ascending, evenly spaced numbers and a
@@ -78,7 +78,7 @@ export function traceStairFlights(raster:SheetPixels,walls:WallTrace[],footprint
   lines:PlanAnalysis['lines']=[]):StairFlight[] {
   const {width:w,height:h,pixels}=raster, extent=Math.max(w,h);
   if (!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||Math.min(w,h)<50||extent>2400||
-      w*h>4_000_000||w*h!==pixels.length||!walls.length||walls.length>480||
+      w*h>4_000_000||w*h!==pixels.length||walls.length>480||
       !footprints.length||footprints.reduce((n,r)=>n+r.length,0)>4096) return [];
   const valid=(p:Point)=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
   if (footprints.some(r=>r.length<3||!r.every(valid))||walls.some(r=>!valid(r.a)||!valid(r.b))) return [];
@@ -202,32 +202,87 @@ export function traceStairFlights(raster:SheetPixels,walls:WallTrace[],footprint
         if(Math.abs(s-t)<2 && s>start && s<end && Math.abs(u-v)>pitch*3 &&
           (Math.abs(Math.max(u,v)-left)<tolerance || Math.abs(Math.min(u,v)-right)<tolerance))junction=true;
       }
-      if(!flankWall&&!junction)continue;
       const center=(left+right)/2;
       const point=(x:number,y:number)=>vertical?{x:x*100/w,y:y*100/h}:{x:y*100/w,y:x*100/h};
       // A stairwell may be an explicit hole in the slab. Require
       // persistent attachment to at least one of its two bordering walls.
       const linked=(y:number)=>[center,left-pitch*1.5,right+pitch*1.5].some(x=>inside(point(x,y)));
-      const linkedEdges=edges.filter(y=>y>=start && y<=end && linked(y) &&
+      const measured=edges.filter(y=>y>=start && y<=end &&
         (numbering || Math.abs((y-start)/pitch-Math.round((y-start)/pitch))<.2));
-      if (linkedEdges.length<10) continue;
-      // When support disappears beside a thin flank, keep only the
-      // longest continuous set of attached treads, never span the gap.
-      if(!flankWall){
-        let first=0,best=0,count=0;
-        for(let i=0;i<linkedEdges.length;i++){
-          if(i && linkedEdges[i]-linkedEdges[i-1]>pitch*2.35)first=i;
-          if(i+1-first>count){count=i+1-first;best=first;}
+      if(measured.length<10)continue;
+
+      // A thin jamb can vanish with the neighbouring room mask. Seek an
+      // independent, long outer line separated from the handrail by white
+      // paper. A thick border alone, an interior grid or two plain ladders
+      // cannot supply that evidence.
+      const backing=(at:number,sign:number)=>{
+        let separated=false;
+        for(let i=1;i<=pitch*2.7;i++){
+          const col=at+i*sign;
+          if(col<0||col>=cols)break;
+          let dark=0,clear=0;
+          for(let y=start;y<=end;y++){
+            const v=gray[y*dy+col*dx];
+            if(v<195)dark++;
+            if(v>222)clear++;
+          }
+          if(separated&&dark>=(end-start+1)*.70)return true;
+          if(clear>=(end-start+1)*.48)separated=true;
         }
-        if(count<10)continue;
-        start=linkedEdges[best];
-        end=linkedEdges[best+count-1];
-      }else{
-        start=linkedEdges[0];
-        end=linkedEdges[linkedEdges.length-1];
+        return false;
+      };
+      const mesh=()=>{
+        for(let col=left+2;col<right-1;col++){
+          let dark=0;
+          for(let y=start;y<=end;y++)if(gray[y*dy+col*dx]<205)dark++;
+          if(dark>(end-start+1)*.78)return true;
+        }
+        return false;
+      };
+      if(!numbering && mesh())continue;
+      const outlined=!numbering && (backing(left,-1)||backing(right,1));
+      if(!flankWall&&!junction&&!outlined)continue;
+      const linkedEdges:number[]=[],near:number[]=[];
+      for(const row of measured){
+        const attached=linked(row);
+        if(attached)linkedEdges.push(row);
+        if(outlined && (attached || inside(point(left-pitch*2.6,row)) ||
+          inside(point(right+pitch*2.6,row))))near.push(row);
       }
-      if(numbering && end-start<numbering.steps*pitch*.76)continue;
-      if (![.05,.25,.5,.75,.95].every(t=>linked(start+t*(end-start)))) continue;
+      // Keep externally supported runs only if most measured treads abut
+      // this floor. A second flight on the same sheet must corroborate them.
+      const printed=near.length>=Math.max(7,measured.length*.55) && linkedEdges.length>=5;
+      if(printed){
+        start=near[0];
+        end=near[near.length-1];
+        // At the edge of a stair opening, one last line may fall just
+        // outside the slab. It must still be a measured, regular tread.
+        if(end-start<8.8*pitch){
+          const before=measured[measured.indexOf(start)-1];
+          const after=measured[measured.indexOf(end)+1];
+          if(before!==undefined && start-before<=1.2*pitch)start=before;
+          if(after!==undefined && after-end<=1.2*pitch)end=after;
+        }
+        if(end-start<8.8*pitch)continue;
+      }else{
+        if((!flankWall&&!junction) || linkedEdges.length<10)continue;
+        // A lone thin flank without an outer line needs continuous support.
+        if(!flankWall){
+          let first=0,best=0,count=0;
+          for(let i=0;i<linkedEdges.length;i++){
+            if(i && linkedEdges[i]-linkedEdges[i-1]>pitch*2.35)first=i;
+            if(i+1-first>count){count=i+1-first;best=first;}
+          }
+          if(count<10)continue;
+          start=linkedEdges[best];
+          end=linkedEdges[best+count-1];
+        }else{
+          start=linkedEdges[0];
+          end=linkedEdges[linkedEdges.length-1];
+        }
+        if(numbering && end-start<numbering.steps*pitch*.76)continue;
+        if(![.05,.25,.5,.75,.95].every(t=>linked(start+t*(end-start))))continue;
+      }
       if (flights.some(f=>f.vertical===vertical && Math.abs(f.center-center)<pitch*2 &&
         f.start<end && f.end>start)) continue;
       // A landing is a clear continuation bounded by the same two
@@ -247,13 +302,13 @@ export function traceStairFlights(raster:SheetPixels,walls:WallTrace[],footprint
       });
       const poly=[point(left,start),point(right,start),point(right,end),point(left,end)];
       flights.push({poly,steps:numbering?.steps??Math.round((end-start)/pitch),ascent:numbering?.ascent,
-        center,vertical,start,end,pitch,landing,flankWall});
+        center,vertical,start,end,pitch,landing,flankWall,printed});
     }
     return true;
   }
   if (!scan(true)||!scan(false)||flights.length>32) return [];
   return flights.filter(f=>(f.flankWall && (f.ascent || f.landing)) || flights.some(g=>g!==f &&
-    (f.flankWall || g.flankWall) && g.vertical===f.vertical &&
+    (f.flankWall || g.flankWall || (f.printed&&g.printed)) && g.vertical===f.vertical &&
     Math.abs(f.pitch-g.pitch)<f.pitch*.08 && Math.abs(f.center-g.center)>f.pitch*3 &&
     Math.min(f.end,g.end)-Math.max(f.start,g.start)>f.pitch*6)).map(({poly,steps,ascent})=>({poly,steps,ascent}));
 }

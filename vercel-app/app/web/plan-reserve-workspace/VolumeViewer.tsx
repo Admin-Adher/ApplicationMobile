@@ -190,7 +190,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   },[floors]);
   const highView=lang==='fr'?'Vue plongeante':lang==='es'?'Vista cenital':'Overhead view';
   const yawOffset=unit?15:canExplode?0:5;
-  const tiltOffset=all?-9:assembled?-4:unit?24:25;
+  const tiltOffset=all?-9:assembled?-4:unit?26:31;
   const yaw=camera.yaw+yawOffset, elevation=clamp(camera.elevation+tiltOffset,14,80);
   const overhead=yaw===0 && elevation===80;
   const scene=useMemo(()=>projectVolumes(floors,{...camera,yaw,elevation},
@@ -337,6 +337,13 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
             :'Openings, furniture and stairs are inferred from the drawing. Verify their shape and count.'}</span>}
           {optional && !fallback && !drawing && details && <span className={css.inventory}>
             <strong>{current.label} · {lang==='fr'?'Éléments détectés':lang==='es'?'Elementos detectados':'Detected features'}</strong>
+            {current.footprints.length>0&&<span>
+              {lang==='fr'?'Emprises distinctes':lang==='es'?'Huellas separadas':'Separate footprints'}
+              <b>{current.footprints.filter(ring=>ring.reduce((sum,p,i)=>{
+                const q=ring[(i+1)%ring.length];
+                return sum+p.x*q.y-p.y*q.x;
+              },0)>0).length}</b>
+            </span>}
             {(lang==='fr'?['Baies coulissantes','Lits','Volées d’escalier','Poteaux','Banquettes de terrasse','Tables rondes']:
               lang==='es'?['Correderas','Camas','Tramos de escalera','Pilares','Asientos de terraza','Mesas redondas']:
               ['Sliding doors','Beds','Stair flights','Posts','Terrace seats','Round tables']).map((name,i)=>{

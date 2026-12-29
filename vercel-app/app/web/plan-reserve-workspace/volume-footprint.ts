@@ -1,3 +1,4 @@
+import { measuredBays, type Bay } from './volume-bays';
 import { restoreWalkway } from './volume-walkway';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { PlanAnalysis, PlanFeature, Point } from '../../../../lib/copilot/plan-intelligence';
@@ -242,7 +243,7 @@ function boundaries(mask:Uint8Array,w:number,h:number) {
   return rings;
 }
 
-export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[]):Point[][] {
+export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[],bays:Bay[]=[]):Point[][] {
   if (!raster || !rooms.length || rooms.length>512 || (analysis.interiors?.length??0)>2048) return [];
   const {width:w,height:h,pixels}=raster, n=w*h, extent=Math.max(w,h);
   if (!validSize(w,h) || pixels.length!==n || !(analysis.width>0 && analysis.height>0) ||
@@ -330,6 +331,23 @@ export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnal
     }
     supportMask(w,h,{...analysis,interiors:[]},closed,slab,1);
   }
+  const enclosures=measuredBays(raster,analysis,rooms);
+  if(enclosures.length){
+    const repairs:PlanFeature[]=enclosures.map(({outline})=>({
+      id:'slab',label:'',kind:'room',x:outline[0].x,y:outline[0].y,polygon:outline,
+    }));
+    // Keep enclosed blank courtyards intact. The mask only restores
+    // floor connected to a verified interior or containing drawing ink.
+    tmp.fill(0);
+    supportMask(w,h,{...analysis,interiors:[]},repairs,tmp,1);
+    const outside=slab.slice();
+    components(outside,w,queue,(size,border)=>{
+      let touched=false;
+      for(let i=0;i<size&&!touched;i++)touched=!!tmp[queue[i]];
+      if(!touched||(!border&&!serviceArea(size)))return;
+      for(let i=0;i<size;i++)if(tmp[queue[i]])slab[queue[i]]=1;
+    });
+  }
   // Add only actual wall ink beside a verified cell. Closing is restricted
   // to enclosed sub-wall-width seams, never across open space between wings.
   const original=slab.slice();
@@ -360,7 +378,8 @@ export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnal
     if (border || count<Math.max(8,size*.1)) for (let i=0;i<size;i++) slab[queue[i]]=0;
   });
   const rings=boundaries(slab,w,h);
-  if(!oblique && restoreWalkway(raster,slab,rings)){
+  if(rings.length)bays.push(...enclosures);
+  if(restoreWalkway(raster,slab,rings)){
     const recovered=boundaries(slab,w,h);
     if(recovered.length)return recovered;
   }
