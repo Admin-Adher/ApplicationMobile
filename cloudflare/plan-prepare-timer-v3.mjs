@@ -16,7 +16,7 @@ export async function planTimer(event,env,{now=Date.now,delay=wait,send=fetch,pi
     // The shadow installation may still use the original protocol. Pin
     // receipt mode independently on both ends. Never retry as a lower version.
     const protocol=env.PLAN_WAKEUP_RECEIPT;
-    if(protocol!==undefined&&protocol!=='nonce-v2')closed();
+    if(protocol!=='nonce-v2'&&!(mode==='shadow'&&protocol===undefined))closed();
     const time=event.scheduledTime,received=now();
     if(!['active','shadow'].includes(mode)||typeof secret!=='string'||!/^[a-f0-9]{64}$/.test(secret)||
       !Number.isSafeInteger(time)||time<=0||!Number.isSafeInteger(received)||received<time||received-time>=60000||

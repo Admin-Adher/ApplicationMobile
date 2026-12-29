@@ -51,7 +51,7 @@ afterEach(()=>{
 it('accepts the real timer signature in both modes and never forwards an incoming request',async()=>{
   const moduleName='../cloudflare/plan-prepare-timer-v3.mjs';
   const {planTimer}=await import(moduleName);
-  for (const protocol of ['nonce-v2',undefined]) for (const mode of ['shadow','active']){
+  for (const [mode,protocol] of [['shadow',undefined],['shadow','nonce-v2'],['active','nonce-v2']] as const){
     vi.stubEnv('PLAN_WAKEUP_RECEIPT',protocol);
     stubs.prepare.mockClear();
     const now=tick*30000+6000;
@@ -197,9 +197,12 @@ it('never negotiates a protocol or falls back to an unsigned receipt',async()=>{
   const proof=createHmac('sha256',Buffer.from(secret,'hex'))
     .update(['v1','POST',endpoint,String(tick),'active'].join('\n')).digest('hex');
   await check(await call({headers:{'x-plan-tick':String(tick),'x-plan-proof':proof}}),403);
-  vi.stubEnv('PLAN_WAKEUP_RECEIPT',undefined);
-  await check(await call(),403);
-  vi.stubEnv('PLAN_WAKEUP_RECEIPT','v1');
-  await check(await call(),404);
+  for (const protocol of [undefined,'','v1','nonce-v2 ']){
+    vi.stubEnv('PLAN_WAKEUP_RECEIPT',protocol);
+    await check(await call(),404);
+    await check(await call({headers:{'x-plan-tick':String(tick),'x-plan-proof':proof}}),404);
+  }
+  expect(stubs.service).not.toHaveBeenCalled();
   expect(stubs.rpc).not.toHaveBeenCalled();
+  expect(stubs.prepare).not.toHaveBeenCalled();
 });

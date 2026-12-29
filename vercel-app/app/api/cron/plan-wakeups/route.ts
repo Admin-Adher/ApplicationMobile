@@ -42,8 +42,9 @@ function ticketsFor(data:unknown,mode:string,tick:string):string[] | null {
 
 export async function POST(request:Request):Promise<Response> {
   const protocol=process.env.PLAN_WAKEUP_RECEIPT;
-  if (protocol!==undefined && protocol!=='nonce-v2') return reply(404);
   const mode=process.env.PLAN_WAKEUP_MODE;
+  // Only an observation without tickets can use the legacy protocol.
+  if (protocol!=='nonce-v2' && !(mode==='shadow' && protocol===undefined)) return reply(404);
   const secret=process.env.PLAN_WAKEUP_SECRET;
   if ((mode!=='shadow' && mode!=='active') || !secret || !hex.test(secret)) return reply(404);
   try {

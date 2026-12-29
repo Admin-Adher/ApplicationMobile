@@ -326,6 +326,10 @@ origin and no trailing slash. The Worker checks its pinned digest and
 refuses redirects. `PLAN_WAKEUP_SECRET` is an independent 32-byte signing
 key encoded as lowercase hex. Both the timer and server must agree on
 `PLAN_WAKEUP_MODE`. In `shadow`, no conversion tickets can be issued.
+Set `PLAN_WAKEUP_RECEIPT=nonce-v2` on both ends before testing the handoff.
+An active timer refuses to send and the active route refuses to allocate
+if this setting is missing or invalid. A legacy shadow run without signed
+receipts is useful for compatibility checks only. It cannot qualify a handoff.
 
 Only consider a handoff after both shadow intervals are observed on the
 target, all pre-existing work is accounted for and rollback has been

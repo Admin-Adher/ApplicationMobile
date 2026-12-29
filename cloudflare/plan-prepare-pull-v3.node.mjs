@@ -145,6 +145,100 @@ test('PostgreSQL pull, fenced scopes, duplicate ticks, retirement and allocator 
   assert.equal((await one('select count(*)::int n from private.plan_preparation')).n,0);
   assert.equal((await one('select active from cron.job')).active,true);
 
+  // Rehearse legacy -> pull -> legacy entirely in the disposable cluster.
+  // The fake network function records only synthetic tickets. There is no
+  // network extension, cron daemon or external connection in this fixture.
+  await t.test('restored dispatchers resume pending plans exactly once after a drained handoff',async()=>{
+    const snapshot=async()=>one(`select (select to_jsonb(j) from cron.job j where jobid=1) as job,
+      (select to_jsonb(c) from private.plan_wakeup_control c) as ctl,
+      array_agg(oid order by proname) as ids,
+      jsonb_agg(jsonb_build_array(proname,proowner,proacl,
+        encode(sha256(convert_to(pg_get_functiondef(oid),'UTF8')),'hex')) order by proname) as functions
+      from pg_proc where pronamespace='private'::regnamespace
+        and proname in ('dispatch_plan_preparation_v1','dispatch_plan_preparation')`);
+    const before=await snapshot();
+    assert.equal(before.functions.length,2);
+    const {ms}=await one('select mod(floor(extract(epoch from clock_timestamp())*1000)::bigint,30000)::int ms');
+    if(ms>27000)await delay(30025-ms);
+    await attempt(async()=>{
+      await sql(`
+        set local role postgres;
+        create schema net authorization poll_owner;
+        set local role poll_owner;
+        create table net.recorded(ticket uuid primary key);
+        create function net.http_post(url text,body jsonb,timeout_milliseconds integer)
+          returns bigint language plpgsql set search_path='' as $$
+          begin
+            if body is distinct from jsonb_build_object('ticket',body->>'ticket') or timeout_milliseconds<>110000
+            then raise exception 'unexpected dispatch'; end if;
+            insert into net.recorded values((body->>'ticket')::uuid);
+            return 1;
+          end $$;
+        create temporary table saved_dispatchers as
+          select proname,pg_get_functiondef(oid) as def from pg_proc where pronamespace='private'::regnamespace
+            and proname in ('dispatch_plan_preparation_v1','dispatch_plan_preparation');
+        update private.plan_v3_fence set drain_org=(select org from private.plan_preparation_sources limit 1),
+          drain_site='closed';
+        insert into private.plan_preparation_sources
+          select org,site,'d',gen_random_uuid(),source from private.plan_preparation_sources where plan='a';
+      `);
+      await sql(section(prep,'create function public.server_claim_plan_preparation','-- Preserve the existing caller-RLS'));
+      await sql(section(ingress,'create or replace function public.server_finish_plan_preparation',
+        'create or replace function public.server_finish_plan_transport'));
+      const cleared=async()=>one(`select not exists(select from private.plan_v3_ingress_jobs)
+        and not exists(select from private.plan_preparation where ticket is not null or lease is not null)
+        and not exists(select from private.plan_transport_groups where ticket is not null or lease is not null) as drained`);
+      const complete=async ticket=>{
+        const claim=async()=>one("select public.server_claim_plan_preparation($1)->>'lease' as lease",[ticket]);
+        const {lease}=await claim();
+        assert.ok(lease);
+        assert.equal((await claim()).lease,null);
+        assert.equal((await cleared()).drained,false);
+        const finish=async()=>one("select public.server_finish_plan_preparation($1,repeat('x',100),'test',null) ok",[lease]);
+        assert.equal((await finish()).ok,true);
+        assert.equal((await finish()).ok,false);
+      };
+      assert.equal((await one('select private.dispatch_plan_preparation(1) sent')).sent,1);
+      const first=(await one('select ticket from net.recorded')).ticket;
+      await complete(first);
+      assert.equal((await cleared()).drained,true);
+      await sql(`set local role postgres;update cron.job set active=false where jobid=1;set local role poll_owner;
+        drop function private.dispatch_plan_preparation(int),private.dispatch_plan_preparation_v1(int) restrict`);
+      await sql(activation);
+      const batch=await poll();
+      assert.equal(batch.tickets.length,2);
+      assert.equal((await one('select count(*)::int n from net.recorded')).n,1);
+      await sql("update private.plan_wakeup_control set mode='shadow'");
+      assert.deepEqual((await poll('shadow')).tickets,[]);
+      assert.equal((await cleared()).drained,false);
+      for(const ticket of batch.tickets)await complete(ticket);
+      assert.equal((await cleared()).drained,true);
+      await sql(`
+        do $$ declare d text; begin
+          for d in select def from saved_dispatchers order by proname desc loop execute d; end loop;
+        end $$;
+        revoke all on function private.dispatch_plan_preparation_v1(integer),
+          private.dispatch_plan_preparation(integer) from public,anon,authenticated,service_role;
+        set local role postgres;update cron.job set active=true where jobid=1;set local role poll_owner;
+      `);
+      const restored=await snapshot();
+      assert.deepEqual(restored.functions,before.functions);
+      assert.deepEqual(restored.job,before.job);
+      assert.deepEqual(restored.ctl,{...before.ctl,last_tick:batch.tick,retired_job_id:1});
+      assert.equal((await one('select private.dispatch_plan_preparation() sent')).sent,1);
+      const last=(await one('select ticket from net.recorded where ticket<>$1',[first])).ticket;
+      assert.equal(new Set([first,...batch.tickets,last]).size,4);
+      await complete(last);
+      assert.equal((await one('select private.dispatch_plan_preparation() sent')).sent,0);
+      assert.equal((await cleared()).drained,true);
+      assert.deepEqual((await sql(`select plan from private.plan_preparation
+        where attempts=1 and payload is not null order by plan`)).rows.map(r=>r.plan),['a','b','c','d']);
+      assert.equal((await one("select count(*)::int n from private.plan_preparation where site='closed'")).n,0);
+    });
+    assert.deepEqual(await snapshot(),before);
+    assert.equal((await one('select count(*)::int n from private.plan_preparation')).n,0);
+  });
+
   await admin('update cron.job set active=false');
   await assert.rejects(sql(activation),/PLAN_WAKEUP_UNPROVEN/);
   await sql('drop function private.dispatch_plan_preparation(int)');

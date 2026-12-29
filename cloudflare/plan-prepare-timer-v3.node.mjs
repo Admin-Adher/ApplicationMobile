@@ -72,6 +72,17 @@ test('no client route and no dispatch from unconfigured, stale or foreign trigge
   }
 });
 
+test('active mode refuses a missing or invalid receipt protocol before scheduling any request',async()=>{
+  for(const protocol of [undefined,'','v1','nonce-v2 ']){
+    const f=fixture('active');
+    f.env.PLAN_WAKEUP_RECEIPT=protocol;
+    await assert.rejects(f.run(),closed);
+    assert.deepEqual(f.log,['noRetry']);
+    assert.deepEqual(f.sleep,[]);
+    assert.deepEqual(f.attempts,[]);
+  }
+});
+
 test('late arrival skips the missed slot and fails without a catch-up',async()=>{
   const f=fixture('active',32000);
   await assert.rejects(f.run(),closed);
