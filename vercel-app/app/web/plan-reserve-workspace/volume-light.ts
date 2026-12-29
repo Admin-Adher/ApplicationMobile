@@ -76,6 +76,17 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       strip(along(Math.max(0,t-post*.64)),along(Math.min(1,t+post*.64)),gauge*.81,.20,.89,frame,frame);
     }
   }
+  // The cutaway leaves the lintel off to keep the passage visible. The
+  // drawing supplies the width but not a reliable door height or finish.
+  function doorway(a:Point,b:Point,gauge:number){
+    const timber:RGB=blue?[148,178,224]:[179,154,124];
+    const along=(f:number)=>({x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f});
+    strip(a,b,gauge*.89,0,.012,timber,blue?[192,211,243]:[218,204,182]);
+    for(const t of [0,1]){
+      const inside=t===0?.08:.92;
+      strip(along(t),along(inside),gauge*1.04,0,.76,timber,timber);
+    }
+  }
   function slider(a:Point,b:Point,gauge:number,panels?:number) {
     // Slider tracks, unlike a punched window, run down to the floor.
     const glass:RGB=blue?[188,212,247]:[214,225,230],frame:RGB=[132,141,150];
@@ -181,7 +192,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {strip,opening,slider,bed,stair,lounger,roundTable,patioPiece,finish};
+  return {strip,opening,doorway,slider,bed,stair,lounger,roundTable,patioPiece,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -399,6 +410,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const table of f.tables)mesh.roundTable(table.map(screen));
       for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
       for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,1,undefined,undefined,gauge*scale*.32);
+      for(const {a,b} of f.doors)mesh.doorway(screen(a),screen(b),gauge*scale);
       mesh.finish();
       part.putImageData(pixels,0,0);
       ctx.save();

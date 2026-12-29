@@ -1,7 +1,7 @@
 import type { VolumeReport } from './volume-audit';
 import type { VolumeLevel } from './volume-geometry';
 
-export const categories=['wall','glazing','slab','outline','stairs','furniture'] as const;
+export const categories=['wall','door','glazing','slab','outline','stairs','furniture'] as const;
 export type Category=typeof categories[number];
 export type Vote=Category|'ok';
 type Entry={page:string;revision:string;vote:Vote};
@@ -55,7 +55,7 @@ function entries(store:Store,id:Identity){
 const hints=new Map<string,{scope:string;revision:string;kinds:Category[]}>();
 export function observe(review:Review,report:VolumeReport){
   // Do not propagate an alert discovered by the very rule it would reinforce.
-  const kinds=categories.filter(k=>k!=='furniture'&&k!=='glazing'&&!review.watch.includes(k)&&
+  const kinds=categories.filter(k=>k!=='door'&&k!=='furniture'&&k!=='glazing'&&!review.watch.includes(k)&&
     !review.automatic.includes(k)&&report.issues.some(i=>i.kind===k));
   hints.delete(review.page);
   hints.set(review.page,{scope:review.scope,revision:review.revision,kinds});

@@ -20,6 +20,7 @@ export type VolumeLevel = {
   rails?: WallTrace[];
   sliders?: (WallTrace & {panels?:number})[];
   thresholds?: WallTrace[];
+  doors?: WallTrace[]; // verified interior spans only, independent of glazed windows
   stairs?: Point[][];
   stairRuns?: StairRun[];
   beds?: Point[][];
@@ -43,7 +44,7 @@ type Floor = {
   id: string; label: string; rooms: Footprint[]; footprints: Point[][]; walls: Wall[];
   structural: boolean;
   cover?: Cover;
-  posts:WallTrace[]; rails:WallTrace[]; sliders:(WallTrace & {panels?:number})[]; thresholds:WallTrace[];
+  doors:WallTrace[]; posts:WallTrace[]; rails:WallTrace[]; sliders:(WallTrace & {panels?:number})[]; thresholds:WallTrace[];
   stairs:Point[][];
   stairRuns:(StairRun|undefined)[];
   beds:Point[][];
@@ -243,7 +244,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   });
   const mapLines=(lines?: (WallTrace & {panels?:number})[])=>structural && footprints.length ? (lines??[]).slice(0,200)
     .filter(w=>w && onSheet(w.a) && onSheet(w.b) && !same(w.a,w.b)).map(w=>({a:world(w.a),b:world(w.b),panels:w.panels})) : [];
-  const thresholds=mapLines(level.thresholds);
+  const thresholds=mapLines(level.thresholds),doors=mapLines(level.doors);
   const posts=mapLines(level.posts),rails=mapLines(level.rails),sliders=mapLines(level.sliders);
   const c=level.cover;
   const cover=c && c.inner.length===4 && c.outer.length===4 && [...c.inner,...c.outer].every(onSheet)
@@ -257,7 +258,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     !/[^a-zA-Z0-9+/=]/.test(jpeg.slice(23))
     ? {source:jpeg,origin:world({x:0,y:0}),right:world({x:100,y:0}),bottom:world({x:0,y:100})}
     : undefined;
-  return {id:level.id,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,cover,structural,surface,markers,partial};
+  return {id:level.id,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,cover,structural,surface,markers,partial};
 }
 
 export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
@@ -322,7 +323,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const markers=floor.id===activeId?floor.markers.map(m=>({...m,at:project(m.at)})):[];
     const footprints=floor.footprints.map(ring=>ring.map(project));
     const mapLines=(lines:(WallTrace & {panels?:number})[])=>lines.map(l=>({a:project(l.a),b:project(l.b),panels:l.panels}));
-    const thresholds=mapLines(floor.thresholds);
+    const thresholds=mapLines(floor.thresholds),doors=mapLines(floor.doors);
     const posts=mapLines(floor.posts),rails=mapLines(floor.rails),sliders=mapLines(floor.sliders);
     const cover=floor.cover?{outer:floor.cover.outer.map(project),inner:floor.cover.inner.map(project)}:undefined;
     const stairs=floor.stairs.map(r=>r.map(project));
@@ -348,7 +349,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
     ].map(project) : undefined;
     const reference=texture ? guides : undefined;
-    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,cover,markers,rise,edge,texture,reference,tilt,
+    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,cover,markers,rise,edge,texture,reference,tilt,
       structural:floor.structural,active:floor.id===activeId};
   });
 }

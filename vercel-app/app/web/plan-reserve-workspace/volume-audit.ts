@@ -2,10 +2,11 @@ import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { VolumeLevel } from './volume-geometry';
 import type { WallTrace } from './volume-walls';
+import { doorSpans } from './volume-doors';
 import { insideRoom } from './volume-geometry';
 
 export type VolumeIssue={
-  kind:'glazing'|'wall'|'slab'|'furniture'|'stairs'|'outline'|'evidence';
+  kind:'glazing'|'door'|'wall'|'slab'|'furniture'|'stairs'|'outline'|'evidence';
   status:'corrected'|'review'; count:number;
 };
 export type VolumeSite=Pick<VolumeIssue,'kind'|'status'>&{x:number;y:number};
@@ -44,7 +45,7 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
   // A watch list is local to this pass. It freezes only the affected
   // visual repair and increases sampling for the requested categories.
   // Exact duplicates remain removable regardless of the watch list.
-  const watch=new Set(options?.watch?.slice(0,7));
+  const watch=new Set(options?.watch?.slice(0,8));
   const stop=(kind:Kind)=>({level,report:{checked:1,repaired:0,remaining:1,
     issues:[{kind,status:'review' as const,count:1}]}});
   const {width:w,height:h,pixels}=sheet,extent=Math.max(w,h);
@@ -57,7 +58,7 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
   if(level.rooms.length>512||level.rooms.some(r=>r.polygon&&
     (r.polygon.length>512||!r.polygon.every(valid))))return stop('outline');
   const walls=level.structuralWalls??[],glass=level.sliders??[],stairs=level.stairs??[];
-  const other=[level.openings,level.posts,level.rails,level.thresholds];
+  const other=[level.openings,level.doors,level.posts,level.rails,level.thresholds];
   if(walls.length>512||glass.length>100||stairs.length>100||other.some(x=>x&&x.length>200)||
     [...walls,...glass,...other.flatMap(a=>a??[])].some(s=>!s||!valid(s.a)||!valid(s.b))||
     furniture.some(k=>(level[k]?.length??0)>100)||(level.decks?.length??0)>100)return stop('evidence');
@@ -143,6 +144,24 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
     }
     return samples<24||ink>=samples*.2;
   }
+  // The symbol must be inside one slab with clear floor on both sides.
+  // Never apply an interior inference to a facade, a courtyard or a stair.
+  function internalDoor(gap:WallTrace){
+    const a=px(gap.a),b=px(gap.b),len=dist(a,b);
+    if(!(len>0))return false;
+    const crossSection=(t:number,d:number)=>{
+      const p=mix(a,b,t);
+      return {x:(p.x-d*(b.y-a.y))*100/w,y:(p.y+d*(b.x-a.x))*100/h};
+    };
+    const corridor=[crossSection(.1,-.38),crossSection(.9,-.38),crossSection(.9,.38),crossSection(.1,.38)];
+    if(!corridor.every(supported))return false;
+    if(edges.some(e=>insideRoom(e.a,corridor)||corridor.some((p,i)=>intersects(p,corridor[(i+1)%4],e.a,e.b))))return false;
+    if([...decks,...stairs].some(r=>corridor.some(p=>insideRoom(p,r))||r.some((p,i)=>
+      insideRoom(p,corridor)||corridor.some((q,j)=>intersects(p,r[(i+1)%4],q,corridor[(j+1)%4])))))return false;
+    return ![...glass,...other.flatMap(a=>a??[])].some(e=>intersects(e.a,e.b,corridor[0],corridor[2])||
+      intersects(e.a,e.b,corridor[1],corridor[3]));
+  }
+  const spans=new Map<WallTrace,ReturnType<typeof doorSpans>>();
   const measure=(source:VolumeLevel,propose:boolean,duplicatesOnly=false)=>{
     const flags=new Map<string,Kind>();
     const positions=new Map<string,Point>();
@@ -216,6 +235,8 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
     }
     const seen=new Set<string>(),result:WallTrace[]=[],prior:WallTrace[]=[];
     const current=source.structuralWalls??[];
+    const doors=[...source.doors??[]];
+    let probeBudget=50000;
     for(const line of current){
       checked++;
       const id=spanId(line.a,line.b);
@@ -248,6 +269,26 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
         if(canAdjust&&!watch.has('glazing')&&bank.verified&&separation<=(options?.conservative ? .35 : 1.75))
           cuts.push({lo:Math.min(t,z),hi:Math.max(t,z)});
       }
+      // A printed door leaf can be as dark as the adjacent wall. Only a
+      // separately substantiated swing and two returns can open the span.
+      if(!flags.has('glazing/'+id)&&dist(a,b)>=22){
+        probeBudget-=Math.ceil(dist(a,b));
+        if(probeBudget<0)note('evidence','door-budget');
+        else{
+          if(!spans.has(line))spans.set(line,doorSpans(sheet,line));
+          const gaps=spans.get(line)!;
+          for(const {lo,hi} of gaps){
+            if(!(lo>=0&&hi>lo&&hi<=1))continue;
+            const door={a:mix(line.a,line.b,lo),b:mix(line.a,line.b,hi)};
+            if(!internalDoor(door))continue;
+            const middle=mix(door.a,door.b,.5);
+            note('door',spanId(door.a,door.b),middle);
+            if(!canAdjust||options?.conservative||watch.has('door')||watch.has('wall')||doors.length>=64)continue;
+            cuts.push({lo,hi});
+            doors.push(door);
+          }
+        }
+      }
       if(!cuts.length){result.push(line);continue;}
       let cursor=0;
       for(const {lo,hi} of cuts.sort((x,y)=>x.lo-y.lo)){
@@ -258,6 +299,7 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
       sensitive++;changes++;
     }
     if(source.structuralWalls&&changes)candidate.structuralWalls=result;
+    if(doors.length!==(source.doors?.length??0))candidate.doors=doors;
     // A continuous heavy stroke at the rear edge can be a missed return
     // or a low parapet. Flag it, never close an opening on that basis.
     const all=[...current,...glass,...other.flatMap(a=>a??[])];

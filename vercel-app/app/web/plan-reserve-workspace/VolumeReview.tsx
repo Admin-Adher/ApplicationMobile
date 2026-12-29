@@ -7,9 +7,9 @@ import { categories, updateReview, type Quality, type Review, type Vote } from '
 import css from './VolumeViewer.module.css';
 
 const names={
-  fr:{wall:'Murs',glazing:'Baies',slab:'Dalles',outline:'Contours',stairs:'Escaliers',furniture:'Mobilier',evidence:'Source à vérifier'},
-  en:{wall:'Walls',glazing:'Glazing',slab:'Slabs',outline:'Outlines',stairs:'Stairs',furniture:'Furniture',evidence:'Source to check'},
-  es:{wall:'Muros',glazing:'Ventanas',slab:'Losas',outline:'Contornos',stairs:'Escaleras',furniture:'Muebles',evidence:'Verificar fuente'},
+  fr:{wall:'Murs',door:'Portes',glazing:'Baies',slab:'Dalles',outline:'Contours',stairs:'Escaliers',furniture:'Mobilier',evidence:'Source à vérifier'},
+  en:{wall:'Walls',door:'Doors',glazing:'Glazing',slab:'Slabs',outline:'Outlines',stairs:'Stairs',furniture:'Furniture',evidence:'Source to check'},
+  es:{wall:'Muros',door:'Puertas',glazing:'Ventanas',slab:'Losas',outline:'Contornos',stairs:'Escaleras',furniture:'Muebles',evidence:'Verificar fuente'},
 };
 export function siteLabel(lang:Lang,kind:VolumeIssue['kind']){return names[lang][kind];}
 
@@ -36,7 +36,7 @@ function assessment(lang:Lang){
     help:t('Avis conservés sur ce navigateur pour ce chantier. Deux feuilles similaires avec le même écart renforcent les prochains contrôles.',
       'Reviews stay in this browser for this project. The same issue on two similar sheets triggers additional checks.',
       'Las revisiones se guardan en este navegador para esta obra. La misma diferencia en dos hojas similares refuerza los controles.'),
-    limits:t('Ces contrôles ciblés ne certifient pas le modèle.','These checks do not certify the model.','Estos controles no certifican el modelo.'),
+    limits:t('Les contrôles ne couvrent pas toutes les portes, les hauteurs ni les sanitaires.','Checks do not cover every doorway, heights or bathroom fixtures.','Los controles no cubren todas las puertas, las alturas ni los sanitarios.'),
   };
 }
 
