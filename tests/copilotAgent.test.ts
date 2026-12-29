@@ -6,6 +6,7 @@ import {siteChat} from '../vercel-app/lib/copilot-agent';
 import {parseInput} from '../vercel-app/lib/copilot-input';
 import {roomRegister} from '../vercel-app/lib/copilot-rooms';
 import {answer} from '../vercel-app/lib/copilot-engine';
+import {ModelError} from '../vercel-app/lib/copilot-model';
 
 const tools=vi.hoisted(()=>({open:vi.fn(),image:vi.fn(),sign:vi.fn(),pdf:vi.fn(),model:vi.fn(),memory:vi.fn()}));
 vi.mock('../vercel-app/lib/copilot-opening',()=>({openPlanBundle:tools.open}));
@@ -160,6 +161,49 @@ describe('Technical questions and drawing comparisons',()=>{
       {imageNumber:2,roomRegister:{numberedBedrooms:2},planIssues:{total:1}},
     ]);
     expect(JSON.stringify(result)).not.toContain('SECRET_EXCERPT');
+  });
+  it('does not send one duplicated or unpaired raster as a two-sheet visual comparison',async()=>{
+    tools.pdf.mockResolvedValue({pages:sheet.pages,pageCount:1});
+    for(const second of [sheet.images,[]]){
+      tools.open.mockImplementation(async (_r:Request,{planId}:Input)=>{
+        if(planId==='c'&&!second.length)return;
+        const part={...sheet,images:planId==='b'?sheet.images:second};
+        const assetId='asset-'+planId;
+        return {data:{assetId,prepared:{...prepared,planId,assetId,part}}};
+      });
+      const result=await ask({question:'Compare ce plan à celui du Bloc c, quelles différences techniques ?'});
+      expect(result.sources.map(s=>s.id)).toEqual(['b','c']);
+      expect(result.mode).toBe('rules');
+      expect(result.warning).toContain('Comparaison visuelle indisponible');
+      expect(tools.model).not.toHaveBeenCalled();
+    }
+  });
+  it('keeps the existing comparison of two text-only pages and discloses the absence of images',async()=>{
+    const {compareSheets}=await import('../vercel-app/lib/copilot-compare');
+    const page=(id:string)=>({
+      source:{kind:'plan' as const,id,label:id},
+      input:{...base,task:'plan' as const,planId:id,page:1,pages:sheet.pages},
+      memory:{version:0,revisions:[]},
+    });
+    const result=await compareSheets(auth.supabase,{...base,question:'Compare les détails techniques'},data,[page('b'),page('c')]);
+    expect(result.sources.map(s=>s.id)).toEqual(['b','c']);
+    expect(result.mode).toBe('model');
+    expect(result.warning).toContain('sans images');
+    expect(tools.model.mock.calls[0][1].images).toEqual([]);
+  });
+  it('identifies a rejected comparison, keeps authorized records and never retries or claims model success',async()=>{
+    twoSheets();
+    const request={question:'Compare ce plan à celui du Bloc c, quelles différences techniques ?'};
+    tools.model.mockRejectedValueOnce(new ModelError('MODEL'));
+    const result=await ask(request);
+    expect(result.mode).toBe('rules');
+    expect(result.warning).toContain('rejetée');
+    expect(result.sources.map(s=>s.id)).toEqual(['b','c']);
+    expect(result.text).not.toContain('SECRET_EXCERPT');
+    expect(tools.model).toHaveBeenCalledTimes(1);
+    tools.model.mockRejectedValueOnce(new ModelError('LIMIT'));
+    await expect(ask(request)).rejects.toMatchObject({code:'LIMIT'});
+    expect(tools.model).toHaveBeenCalledTimes(2);
   });
   it('can compare both numbered inventories without inference or a model call',async()=>{
     twoSheets();

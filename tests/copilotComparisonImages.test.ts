@@ -23,6 +23,10 @@ describe('Bounded comparison overviews',()=>{
       expect(await comparisonOverviews(input)).toBe(input);
     }
   });
+  it('rejects duplicate or empty views even when no resize is necessary',async()=>{
+    expect(await comparisonOverviews(['one','one'])).toBeUndefined();
+    expect(await comparisonOverviews(['one',''])).toBeUndefined();
+  });
   it('keeps both complete, distinct colour sheets in order without changing originals',async()=>{
     const originals=await Promise.all([sheet(1),sheet(2)]);
     const saved=[...originals];

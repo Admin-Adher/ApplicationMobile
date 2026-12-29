@@ -520,7 +520,7 @@ const copilotTasks = {
   verify: 'Compare the first (before) and second (after) images with the stated issue. First check if they show the same relevant area. If incomparable, obscured or ambiguous, use inconclusive. Use visible only for a clearly visible correction, partial for an incomplete correction and persists for an unchanged issue. Explain the evidence in each photo. This is a visual opinion, never approval or closure.',
   plan: [
     'Answer only from the selected drawing(s), supplied excerpts, technical records and authorized issues. Cite drawing, revision if known and page. Read dimensions, labels and units only if legible. Never measure from pixels or infer hidden features.',
-    'The JPEG is the original drawing. Registered issues are a separate overlay in sources of kind reserve. For a question about them, use reserveNumber (never the citation index n), recorded description, status and positionPct. Cite the corresponding sources. Do not report a recorded defect as visually confirmed. Keep closed items separate from active ones.',
+    'A JPEG, when provided, is an overview of the drawing. Registered issues are a separate overlay in sources of kind reserve. For a question about them, use reserveNumber (never the citation index n), recorded description, status and positionPct. Cite the corresponding sources. Do not report a recorded defect as visually confirmed. Keep closed items separate from active ones.',
     'Use planIssues totals even when partial. openByPageThird counts open pins by row and column of a 3 by 3 grid over the entire page. positionPct uses percentages from the top left. Describe concentrations in plain language. Do not infer a room from proximity alone.',
     'A missing number is unavailable on this plan. If positionScope is first-page-unconfirmed, qualify the location as provisional. With no-page-association do not locate records on the current page. For questions about saved issues or groups always return marker.found=false, x=y=0. Only use the generated marker for a single visible drawing feature.',
   ].join(' '),
@@ -594,7 +594,7 @@ function surveyEvidence({ version, groups, alignment }) {
   return { bedroomSurvey: survey };
 }
 
-function copilotFormat(task, bedroomSurvey) {
+function copilotFormat(task, bedroomSurvey, comparisonSources) {
   const fields = {
     text: { type: 'string' },
     citations: { type: 'array', maxItems: 12, items: { type: 'integer' } },
@@ -607,7 +607,11 @@ function copilotFormat(task, bedroomSurvey) {
   if (task === 'verify') {
     fields.verdict = { type: 'string', enum: ['visible', 'partial', 'persists', 'inconclusive'] };
   }
-  if (task === 'photo' || task === 'plan') {
+  if (comparisonSources) {
+    // Restrict generation itself to this pair. No cross-sheet position can
+    // represent an observation in a common coordinate system.
+    fields.citations = { type: 'array', maxItems: 2, items: { type: 'integer', enum: comparisonSources } };
+  } else if (task === 'photo' || task === 'plan') {
     fields.marker = { type: 'object', additionalProperties: false, required: ['found','x','y'],
       properties: { found: { type: 'boolean' }, x: { type: 'integer' }, y: { type: 'integer' } } };
   }
@@ -691,12 +695,17 @@ async function copilot(request, env) {
   if (ducts && photos.length !== 1) return reply({},400);
   const bedroomSurvey = context.bedroomSurvey !== undefined;
   if (bedroomSurvey && (task !== 'chat' || photos.length || !validBedroomSurvey(context.bedroomSurvey))) return reply({}, 400);
-  const format = copilotFormat(task, bedroomSurvey);
+  const comparison = task === 'plan' && context.planComparison === true;
+  const comparisonSources = comparison && Array.isArray(context.sources) && context.sources.length === 2 &&
+    context.sources.every(s => s?.kind === 'plan' && Number.isSafeInteger(s.n) && s.n > 0) &&
+    context.sources[0].n !== context.sources[1].n ? context.sources.map(s => s.n) : undefined;
+  if (comparison && (!comparisonSources || ducts)) return reply({}, 400);
+  const format = copilotFormat(task, bedroomSurvey, comparisonSources);
   const prompt = [
     copilotRules, bedroomSurvey ? bedroomInstructions : copilotTasks[task],
     !bedroomSurvey && ['chat','plan','search'].includes(task) && 'Act as a construction manager. Answer the specific question first. Separate recorded facts, calculations with units and assumptions, then unresolved points. For technical coordination give the affected trades, interface, evidence, and a concrete check before the next operation. Do not prescribe structural sizes, certify safety, cite a standard, tolerance or contract obligation without the relevant supplied document and jurisdiction. Ask for the specific missing detail or section. Do not extrapolate quantities from a sample. History resolves references only.',
     task === 'plan' && 'Use roomRegister for distinct numbered room labels, not a count of every enclosed space. Keep explicit written dimensions separate from estimates in quantities. A scale note alone cannot calibrate a drawing. A bounding rectangle is not clear floor space. Never infer heights from a floor plan. Respect revision, scope and trade conflicts, check title block and notes for purpose and restrictions. For estimates show the basis and require verification before execution.',
-    task === 'plan' && context.planComparison === true && 'Compare A and B separately with their building, level and page. Each sheet references its own image by imageNumber starting at 1. Treat different disciplines as complementary, not successive revisions. Report unresolved differences, never infer a clash or displacement from raw image positions without common reference axes and compatible scales. Never mix reserve numbers between drawings. Return marker.found=false.',
+    comparison && 'Compare A and B separately with their building, level and page. Each sheet references its own overview by imageNumber when present. Without images rely on supplied records only. Use short sentences, no headings ending in a colon. For numbered rooms prefer the distinct labels of each roomRegister. Never use room, issue or page numbers as citations. Cite only the top-level sources used. Do not quote links or certify compliance. Treat different disciplines as complementary, not successive revisions. Report unresolved differences, never infer a clash or displacement from raw image positions without common reference axes and compatible scales. Never mix reserve numbers between drawings.',
     !bedroomSurvey && context.siteFacts && 'Use full totals from siteFacts within the stated scope. Examples are not totals. An unavailable source is not zero. Identify journal or meeting evidence by type and recorded date. Do not attribute a site-wide fact to a single room.',
     format.properties.marker && 'Mark only ONE specific, clearly localized target on the image: the visible defect for photo, the requested feature for plan. Use marker.found=true and its center x,y in integer percentages from 0 to 100 of the entire image. Origin at top left, x increases right, y down. When ambiguous, absent, or for a general question use marker.found=false and x=y=0. Do not invent a position.',
     task === 'reminder' && (context.tone === 'firm' ? 'Use a firm professional tone, without threats.' :

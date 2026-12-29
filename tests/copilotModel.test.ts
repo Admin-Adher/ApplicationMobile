@@ -306,8 +306,21 @@ it('accepts two drawing images only with a server-computed two-plan comparison',
   expect(run).not.toHaveBeenCalled();
   complete({...answer,citations:[1,2],marker:{found:false,x:0,y:0}},8);
   expect((await runModel(admin,dual)).citations).toEqual([1,2]);
+  const schema=run.mock.calls[0][1].response_format.json_schema.schema;
+  expect(schema.properties.citations).toEqual({type:'array',maxItems:2,items:{type:'integer',enum:[1,2]}});
+  expect(schema.properties).not.toHaveProperty('marker');
   expect(run).toHaveBeenCalledTimes(1);
   expect(rpc.mock.calls.at(-1)?.[1]).toMatchObject({p_operation:'settle',p_neurons:8});
+});
+
+it('restricts pair citations to the two authorized sheets and rejects extraneous references even after settlement',async()=>{
+  const sources=[{kind:'plan',n:3},{kind:'plan',n:5}];
+  const pair:ModelInput={...base,task:'plan',images:[before,after],context:JSON.stringify({planComparison:true,sources})};
+  complete({...answer,citations:[3,701]},7);
+  await expect(runModel(admin,pair)).rejects.toMatchObject({code:'MODEL'});
+  expect(run.mock.calls[0][1].response_format.json_schema.schema.properties.citations.items.enum).toEqual([3,5]);
+  expect(rpc.mock.calls.at(-1)?.[1]).toMatchObject({p_operation:'settle',p_neurons:7});
+  expect(run).toHaveBeenCalledTimes(1);
 });
 
 const observations = {

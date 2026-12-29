@@ -25,7 +25,9 @@ async function overview(value:string):Promise<string|undefined> {
 }
 
 export async function comparisonOverviews(images:string[]):Promise<string[]|undefined>{
-  if(images.length!==2||images[0].length+images[1].length<=maxChars*2)return images;
+  if(images.length!==2)return images;
+  if(!images[0]||!images[1]||images[0]===images[1])return;
+  if(images[0].length+images[1].length<=maxChars*2)return images;
   try{
     const [a,b]=await Promise.all(images.map(overview));
     if(a&&b&&a!==b)return [a,b];

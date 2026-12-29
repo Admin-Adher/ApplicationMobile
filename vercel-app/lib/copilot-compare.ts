@@ -8,7 +8,7 @@ import { planEvidence } from './copilot-plan';
 import { planQuantities } from './copilot-quantities';
 import { technicalReading } from './copilot-technical';
 import { roomRegister } from './copilot-rooms';
-import { runModel } from './copilot-model';
+import { ModelError, readBudget, runModel } from './copilot-model';
 import { check } from './copilot-input';
 import { comparisonOverviews } from './copilot-comparison-images';
 
@@ -75,16 +75,31 @@ export async function compareSheets(admin:SupabaseClient,question:Input,d:Snapsh
   }
   // Keep the text, geometries, page numbers and user corrections from the
   // original sheets. Only the two visual overviews cross this size gate.
-  const views=await comparisonOverviews(images);
+  // Two authorized sheets can reference the same raster. Never submit that
+  // as two independent views, or a single unbounded image for both sheets.
+  const views=images.length===1?undefined:await comparisonOverviews(images);
   if(!views)return {text:summary,sources,mode:'rules',warning:say(lang,
     'Comparaison visuelle indisponible. Seules les données relevées sur chaque feuille sont affichées.',
     'Visual comparison unavailable. Only the records for each sheet are shown.',
     'Comparación visual no disponible. Solo se muestran los datos de cada plano.')};
   const reduced=views!==images;
-  const warning=reduced?limitations+' '+say(lang,
+  const warning=!views.length?limitations+' '+say(lang,
+    'Comparaison sur les relevés des deux feuilles, sans images.',
+    'Compared the records on both sheets without images.',
+    'Comparación de los datos de ambos planos, sin imágenes.'):reduced?limitations+' '+say(lang,
     'Vues réduites pour la comparaison. Contrôler les détails fins sur les originaux.',
     'Reduced comparison images. Check fine details on the originals.',
     'Vistas reducidas para comparar. Comprobar los detalles en los originales.'):limitations;
-  const model=await runModel(admin,{lang,task:'plan',question:question.question||'',context:pack(),images:views});
-  return {text:model.text,sources,mode:'model',remaining:model.remaining,limit:model.limit,warning};
+  try{
+    const model=await runModel(admin,{lang,task:'plan',question:question.question||'',context:pack(),images:views});
+    return {text:model.text,sources,mode:'model',remaining:model.remaining,limit:model.limit,warning};
+  }catch(error){
+    // Never retry a paid inference or show rejected content. Only a
+    // validation failure can fall back to the already authorized records.
+    if(!(error instanceof ModelError) || error.code!=='MODEL')throw error;
+    return {text:summary,sources,mode:'rules',...await readBudget(admin),warning:say(lang,
+      'Réponse IA rejetée au contrôle. Seuls les relevés des deux feuilles sont affichés. Aucun nouvel essai automatique.',
+      'AI answer failed validation. Only the two sheet records are shown. No automatic retry.',
+      'La respuesta de IA no superó la validación. Solo se muestran los datos de ambos planos. Sin reintento automático.')};
+  }
 }
