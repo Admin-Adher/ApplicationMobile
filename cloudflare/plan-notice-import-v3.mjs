@@ -190,8 +190,15 @@ function checkAssignment(companies,scope,pin,reserve) {
   // Preserve the narrower reserve_matches_current_user_company SQL policy
   // for subcontractors. No fuzzy match, case folding or generic assignee.
   const list=Array.isArray(reserve.companies)?reserve.companies:[];
-  if(pin.role==='sous_traitant')check((typeof reserve.company==='string'&&reserve.company.trim()===name)||
-    list.includes(pin.companyId)||list.includes(name));
+  if(pin.role==='sous_traitant'){
+    // PostgreSQL BTRIM(text) removes spaces only. JS trim also strips
+    // tabs, line breaks and non-breaking spaces not accepted by RLS.
+    const scalar=typeof reserve.company==='string'?reserve.company:'';
+    let start=0,end=scalar.length;
+    while(start<end&&scalar[start]===' ')start++;
+    while(start<end&&scalar[end-1]===' ')end--;
+    check(scalar.slice(start,end)===name||list.includes(pin.companyId)||list.includes(name));
+  }
   else if(pin.role!=='admin')check([reserve.company,...list].some(s=>typeof s==='string'&&
     (s===pin.companyId||s.trim().toLowerCase()===name.toLowerCase())));
 }

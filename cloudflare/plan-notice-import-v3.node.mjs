@@ -10,7 +10,7 @@ import {createPlanCoordinator} from './plan-coordinator-v3.mjs';
 import {createPlanPublisher} from './plan-publisher-v3.mjs';
 import {reconcileExpoReceipts} from './plan-notice-receipts-v3.mjs';
 import {createNoticeAuthority,noticeEndpoints} from './plan-notice-authority-v3.mjs';
-import {createNoticeImporter} from './plan-notice-import-v3.mjs';
+import {createNoticeImporter,checkNoticeRecipient} from './plan-notice-import-v3.mjs';
 import {createPlanNotifier,createPrivateNotifier,suppressNoticeDestination} from './plan-reminders-v3.mjs';
 import {createD1NoticeRelay,noticeRelayCounts} from './plan-notice-relay-v3.mjs';
 import {createPrivateNoticeJobs,createPrivateNoticeRevocations} from './plan-notice-jobs-v3.mjs';
@@ -342,6 +342,20 @@ test('unsupported roles, unregistered actors and inactive dispatch configuration
   const service=createPrivateNotifier(opts);
   await assert.rejects(service.process(actor,{reserve:create.reserve,channel:'email'}),/NOTICE_PRIVATE/);
   await assert.rejects(service.process(recipient,{reserve:create.reserve,actor,channel:'email'}),/NOTICE_PRIVATE/);
+  assert.equal(sent.length,0);
+});
+
+test('notification assignments follow SQL BTRIM, never Unicode whitespace or generic IDs',async t=>{
+  const {refresh,sql,recipient,src,pin,sent}=await background(t);
+  await refresh(1);
+  const prefs=JSON.parse(sql.prepare("select preferences from bt_notice_current where actor=? and channel='email'").get(recipient).preferences);
+  const resolve=reserve=>checkNoticeRecipient(src.pool,{org,site},pin,'email',prefs,reserve,prefs.private_company);
+  await resolve({company:' '+label+' '});
+  await resolve({companies:[company]});
+  await resolve({companies:[label]});
+  for(const name of ['\t'+label,label+'\n','\u00a0'+label,company,label.toUpperCase()]){
+    await assert.rejects(resolve({company:name}),/NOTICE_IMPORT/);
+  }
   assert.equal(sent.length,0);
 });
 
