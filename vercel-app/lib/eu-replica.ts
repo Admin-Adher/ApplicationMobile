@@ -10,7 +10,8 @@ const sha=(value:string)=>createHash('sha256').update(value,'utf8').digest('hex'
 const reject=():never=>{throw Error('EU_REPLICA_UNAVAILABLE')};
 const hex=/^[a-f0-9]{64}$/;
 export function euEnabled(platform?:string|null, env=process.env) {
-  if(platform!=='web' && platform!=='android')return false;
+  const client=platform?.trim().toLowerCase();
+  if(client!=='web' && client!=='android')return false;
   const mode=env.BT_EU_MODE;
   if(!mode||mode==='off')return false;
   if(mode==='preview')return env.VERCEL_ENV==='preview';

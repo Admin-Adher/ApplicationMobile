@@ -14,9 +14,9 @@ function fixture(photo=false) {
   const proof=sha(['eu1',a.organization_id,a.asset_id,a.provider,a.bucket,sha(a.object_key),a.status,
     ...(photo?['','','','','']:[plan.id,plan.chantier_id,'2',plan.uploaded_at,sha(plan.uri)])].join('\n'));
   const rows=[[sha(key),proof,17,etag,!photo]];
-  const env={BT_EU_ACCOUNT:'a'.repeat(32),BT_EU_PLANS:'drawings',BT_EU_MEDIA:'media',VERCEL_ENV:'preview',
+  const env:NodeJS.ProcessEnv={NODE_ENV:'test',BT_EU_ACCOUNT:'a'.repeat(32),BT_EU_PLANS:'drawings',BT_EU_MEDIA:'media',VERCEL_ENV:'preview',
     BT_EU_MODE:'preview',BT_EU_SCOPE_PIN:sha(JSON.stringify(rows)),BT_EU_ACCESS_KEY_ID:'c'.repeat(32),
-    BT_EU_SECRET_ACCESS_KEY:'d'.repeat(64)} as NodeJS.ProcessEnv;
+    BT_EU_SECRET_ACCESS_KEY:'d'.repeat(64)};
   return {a,env,rows,read:euReader(env,rows)};
 }
 function head(extra:Record<string,string>={},status=200) {
@@ -29,7 +29,10 @@ describe('isolated read-only EU storage',()=>{
     const {env}=fixture();
     expect(euEnabled('android',env)).toBe(true);
     expect(euEnabled('web',env)).toBe(true);
+    expect(euEnabled(' AnDroId ',env)).toBe(true);
+    expect(euEnabled(' Web ',env)).toBe(true);
     expect(euEnabled('ios',env)).toBe(false);
+    expect(euEnabled(' iOS ',env)).toBe(false);
     expect(euEnabled(undefined,env)).toBe(false);
     expect(euEnabled('web',{...env,VERCEL_ENV:'production'})).toBe(false);
     expect(euEnabled('web',{...env,BT_EU_MODE:'off'})).toBe(false);

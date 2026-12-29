@@ -30,6 +30,22 @@ export function isRegistryBackedMediaRef(value: unknown): value is string {
     || /buildtrack-files\.[^/]*workers\.dev/i.test(ref);
 }
 
+function refersToAsset(ref:string,asset:Record<string,any>) {
+  if(ref.startsWith('btmedia://'))return ref==='btmedia://'+asset.asset_id;
+  const path=ref.split('?')[0];
+  return !!path && (path===asset.legacy_url||path.replace(/^\/?(photos|documents)\//i,'')===asset.object_key);
+}
+
+// Links can outlive a sheet. The order of the registry rows, and any hint
+// from the caller, must have no bearing on the revision we authorize.
+function currentSheet(asset:Record<string,any>,sheet:Record<string,any>|undefined,org:string|null) {
+  return !!org && asset.organization_id===org && !!sheet && sheet.organization_id===org &&
+    sheet.id===asset.resource_id && !!sheet.chantier_id && sheet.deleted_at===null &&
+    sheet.file_deleted_at===null && sheet.replaced_by_plan_id===null &&
+    (sheet.is_latest_revision===true||sheet.is_latest_revision===null) &&
+    typeof sheet.uri==='string' && refersToAsset(sheet.uri,asset);
+}
+
 export async function resolveAuthorizedMediaRefs(
   auth: AuthenticatedRequest,
   inputRefs: string[],
@@ -53,10 +69,8 @@ export async function resolveAuthorizedMediaRefs(
     ? Promise.resolve(userClient.from('site_plans').select(fields('site_plans')).in('id', [planId]))
         .then(({ data, error }) => {
           const row=data?.[0] as unknown as Record<string,any>|undefined;
-          if(error||data?.length!==1||!row||row.id!==planId)return false;
-          if(useEu)revisions.set(planId,row);
-          return true;
-        }, () => false)
+          return !error && data?.length===1 && row?.id===planId ? row : undefined;
+        }, () => undefined)
     : undefined;
   // The combined RPC is a registry lookup only. No caller-scoped visibility
   // checks are skipped. The result belongs to this user and exact batch.
@@ -99,7 +113,11 @@ export async function resolveAuthorizedMediaRefs(
         && (refs[0].startsWith('btmedia://')
           ? refs[0] === `btmedia://${direct.asset_id}`
           : path === direct.legacy_url || path.replace(/^\/?(photos|documents)\//i, '') === direct.object_key)) {
-      if (await planVisible) visibleLinks.add(`site_plans:${planId}`);
+      const sheet=await planVisible;
+      if (sheet && planId) {
+        visibleLinks.add(`site_plans:${planId}`);
+        if(useEu)revisions.set(planId,sheet);
+      }
       return;
     }
     const { data: visible, error: visibilityError } = await userClient
@@ -122,8 +140,19 @@ export async function resolveAuthorizedMediaRefs(
   }
 
   const assets = await Promise.all(Array.from(byAsset.values()).map(async rows => {
-    const asset = rows.find(row=>visibleLinks.has(`${row.resource_type}:${row.resource_id}`));
+    const visible=rows.filter(row=>visibleLinks.has(`${row.resource_type}:${row.resource_id}`));
+    let asset=visible[0];
     if(!asset)return null;
+    if(useEu && visible.some(row=>row.resource_type==='site_plans')){
+      const live=visible.filter(row=>row.resource_type==='site_plans' &&
+        currentSheet(row,revisions.get(row.resource_id),auth.authority.organizationId) &&
+        refs.some(ref=>refersToAsset(ref,row)));
+      // Repeated slots for one sheet are harmless. Two distinct current
+      // links, or a mixture of resource classes, cannot select a revision.
+      if(new Set(live.map(row=>row.resource_id)).size!==1 ||
+          visible.some(row=>row.resource_type!=='site_plans'))return null;
+      asset=live[0];
+    }
     const revision=asset.resource_type==='site_plans'?revisions.get(asset.resource_id):undefined;
     const url = await signAuthorizedObject(auth.supabase, asset, expiresIn, useEu?{revision}:undefined);
     if (!url) return null;

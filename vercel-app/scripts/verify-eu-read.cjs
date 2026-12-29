@@ -27,6 +27,23 @@ async function collect(client,root,web,plan,active) {
   check(items.length>0 && items.length===Number(tag(xml,'KeyCount')));
   const sample=items.reduce((a,b)=>a.n<b.n?a:b);
   const url = new URL(root+'/'+sample.key.split('/').map(encodeURIComponent).join('/'));
+  // Exercise the same conditional request as the runtime reader. A
+  // successful GET alone would not prove the If-Match precondition works.
+  if(active){
+    const tag='"'+sample.etag+'"';
+    for(const matched of [true,false]){
+      const expected=matched?tag:'"'+(sample.etag[0]==='f'?'0':'f')+sample.etag.slice(1)+'"';
+      const signedHead=await client.sign(url.href,{method:'HEAD',headers:{'if-match':expected},aws:{allHeaders:true}});
+      const head=await fetch(signedHead,{redirect:'error',cache:'no-store',credentials:'omit',
+        signal:AbortSignal.timeout(4500)});
+      check(!head.redirected && head.status===(matched?200:412));
+      if(matched){
+        check(head.headers.get('etag')===tag && head.headers.get('content-length')===String(sample.n) &&
+          !head.headers.has('content-encoding') && head.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
+            ===(plan?'application/pdf':'image/jpeg'));
+      }
+    }
+  }
   url.searchParams.set('X-Amz-Expires','60');
   const signed=await client.sign(url.href,{method:'GET',aws:{signQuery:true}});
   const r=await fetch(signed,{redirect:'error',headers:web?{Origin:web}:{},signal:AbortSignal.timeout(10000)});
@@ -51,13 +68,17 @@ async function build(env=process.env) {
     /^[a-f0-9]{32}$/.test(accessKeyId||'') && accessKeyId!==env.R2_ACCESS_KEY_ID &&
     /^[a-f0-9]{64}$/.test(secretAccessKey||'') && secretAccessKey!==env.R2_SECRET_ACCESS_KEY &&
     /^[a-f0-9]{64}$/.test(pin||'') && bindings && (!web || /^https:\/\/[a-z0-9.-]+$/.test(web)));
-  const active=env.BT_EU_MODE==='active';
+  const active=env.BT_EU_MODE==='active'||env.BT_EU_MODE==='preview';
   // A probe may run without a web origin. Activation requires an exact
   // CORS response for the configured HTTPS origin from both buckets.
   if(active)check(web && URL.canParse(web) && new URL(web).origin===web);
   const client=new AwsClient({accessKeyId,secretAccessKey,service:'s3',region:'auto',retries:0});
   const base='https://'+account+'.eu.r2.cloudflarestorage.com/';
-  const [a,b]=await Promise.all([collect(client,base+plans,web,true,active),collect(client,base+media,web,false,active)]);
+  // Drain both probes even when one rejects. Do not leave an in-flight
+  // signed request behind a failed build or a restored test transport.
+  const results=await Promise.allSettled([collect(client,base+plans,web,true,active),collect(client,base+media,web,false,active)]);
+  check(results.every(r=>r.status==='fulfilled'));
+  const [a,b]=results.map(r=>r.value);
   const list=a.concat(b).sort(([x],[y])=>x<y?-1:x>y?1:0);
   const proof=Buffer.from(bindings,'base64');
   check(new Set(list.map(x=>x[0])).size===list.length && proof.length===32*list.length &&
@@ -72,11 +93,11 @@ async function build(env=process.env) {
 }
 if(require.main===module){
   const env=process.env;
-  if(env.BT_EU_ACCOUNT || env.BT_EU_MODE==='active') {
+  if(env.BT_EU_ACCOUNT || env.BT_EU_MODE==='active'||env.BT_EU_MODE==='preview') {
     build(env).then(({verified,plans,media})=>{
       writeFileSync(join(__dirname,'../lib/eu-inventory.json'),JSON.stringify(verified));
       console.log('[eu-read] verified documents='+plans+' media='+media+' signed reads=2 cors='+
-        Boolean(env.BT_EU_WEB_ORIGIN));
+        Boolean(env.BT_EU_WEB_ORIGIN)+' conditional-head='+['preview','active'].includes(env.BT_EU_MODE));
     }).catch(()=>{console.error('[eu-read] validation failed');process.exitCode=1;});
   }
 }
