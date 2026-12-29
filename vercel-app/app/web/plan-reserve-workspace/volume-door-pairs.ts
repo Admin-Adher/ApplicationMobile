@@ -13,6 +13,7 @@ export function pairedSwings(L:number,ink:Sample,gap:boolean):Span[]{
   const cross=(t:number,d:number)=>Math.max(ink(t-.72,d),ink(t,d),ink(t+.72,d));
   for(let h=1;h<L-1;h++){
     // The rays should extend beyond the surrounding wall thickness.
+    if(gap&&h>30)break;
     if(cross(h,6)<76||cross(h,-6)<76)continue;
     let left=0,right=0;
     for(let d=4;d<=10;d+=2){
@@ -30,9 +31,17 @@ export function pairedSwings(L:number,ink:Sample,gap:boolean):Span[]{
         for(let i=1;i<=9;i++){
           const t=h+dir*n*i/10;
           if(Math.max(ink(t,z),ink(t,z-1),ink(t,z+1))>112&&ink(t,z+3)<55&&ink(t,z-3)<55)thin++;
-          for(const d of [-.5,-.3,.3,.5])if(ink(t,z+n*d)<60)clear++;
+          // At most two of nine samples may fail. Test the surrounding
+          // white space only after the thin line can actually qualify.
+          if(i-thin>2)break;
         }
-        if(thin<7||clear<29)continue;
+        if(thin<7)continue;
+        for(let i=1;i<=9;i++){
+          const t=h+dir*n*i/10;
+          for(const d of [-.5,-.3,.3,.5])if(ink(t,z+n*d)<60)clear++;
+          if(4*i-clear>7)break;
+        }
+        if(clear<29)continue;
         // Both jambs must have support outside the arc, even where an
         // existing trace stops just short of the hinge.
         let jambs=0;

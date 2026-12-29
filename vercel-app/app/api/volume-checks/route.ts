@@ -1,4 +1,5 @@
-import {authenticateRequest,enforcePrivateMediaClient} from '../../../lib/server-auth';
+import {boundedRead} from '../../../lib/bounded-read';
+import {authenticateRequest,createServiceClient,enforcePrivateMediaClient} from '../../../lib/server-auth';
 import {openScope} from '../../../lib/copilot-scope';
 import {checkRateLimit} from '../../../lib/rateLimit';
 import {CopilotError} from '../../../lib/copilot-input';
@@ -38,15 +39,30 @@ async function body(request:Request){
 // namespace with production, even when both point at the same store.
 export async function POST(request:Request){
   try{
-    const change=await body(request);
-    if(!change)return result(400);
-    const auth=await authenticateRequest(request,undefined,{reportUnavailable:true,checkMediaClient:true});
-    if(!auth)return result(401);
-    const gate=auth.mediaGate??await enforcePrivateMediaClient(request,auth.supabase);
-    if(!gate.allowed)return result(gate.status??403);
-    if(auth.authority.userId!==change.owner)return result(403);
-    if(!checkRateLimit('volume-profile:'+auth.authority.userId,45,60000).allowed)return result(429);
-    const scope=await openScope(auth,{task:'plan',projectId:change.projectId,lang:'fr'});
+    // Bound the *entire* read before touching storage. A stalled membership
+    // check must not consume the full function lifetime or authorize a late write.
+    const grant=await boundedRead(async signal=>{
+      const change=await body(request);
+      signal.throwIfAborted();
+      if(!change)return result(400);
+      const client=createServiceClient(signal);
+      if(!client)return result(503);
+      const auth=await authenticateRequest(request,client,{
+        reportUnavailable:true,checkMediaClient:true,combineMediaChecks:true,
+      });
+      signal.throwIfAborted();
+      if(!auth)return result(401);
+      const gate=auth.mediaGate??await enforcePrivateMediaClient(request,auth.supabase);
+      if(!gate.allowed)return result(gate.status??403);
+      if(auth.authority.userId!==change.owner)return result(403);
+      if(!checkRateLimit('volume-profile:'+auth.authority.userId,45,60000).allowed)return result(429);
+      signal.throwIfAborted();
+      const scope=await openScope(auth,{task:'plan',projectId:change.projectId,lang:'fr'});
+      signal.throwIfAborted();
+      return {change,scope,auth};
+    },{signal:request.signal,timeoutMs:8000,retries:0});
+    if(grant instanceof Response)return grant;
+    const {change,scope,auth}=grant;
     const account=process.env.R2_ACCOUNT_ID?.trim(),bucket=process.env.R2_BUCKET?.trim();
     if(!isR2Configured()||!account||!bucket||!/^[a-f0-9]{32}$/i.test(account)||!/^[a-z0-9-]{3,63}$/.test(bucket))return result(503);
     if(process.env.VERCEL_ENV==='preview'&&!process.env.VERCEL_GIT_COMMIT_REF?.trim())return result(503);

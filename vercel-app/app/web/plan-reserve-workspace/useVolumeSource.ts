@@ -43,7 +43,40 @@ async function companionGrant(ticket:Ticket,token:string,signal:AbortSignal){
   return {currentUrl:item.url as string,assetId:item.assetId as string};
 }
 
-export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:(step:Phase)=>void):Promise<SheetGeometry> {
+// One viewer, one previously computed shape. No storage, URL, grant, PDF
+// bytes or pins. A fresh server-authorized payload is mandatory on every use.
+export function shapeMemo(){
+  let item:{key:string;shape:SheetGeometry;until:number}|undefined;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  function clear(){clearTimeout(timer);item=undefined;}
+  function save(key:string,shape:SheetGeometry){
+    clear();
+    if(!key||shape.level.pins.length||shape.level.quality?.share)return;
+    item={key,shape,until:performance.now()+90000};
+    timer=setTimeout(clear,90000);
+  }
+  async function get(key:string){
+    const row=item;
+    if(!row||row.key!==key||performance.now()>=row.until)return;
+    const review=row.shape.level.quality?.review;
+    if(review){
+      const {readReview}=await import('./volume-learning');
+      if(JSON.stringify(readReview(review))!==JSON.stringify(review))return;
+    }else if(row.shape.withChecks||row.shape.level.footprints?.length)return;
+    return item===row?row.shape:undefined;
+  }
+  return {save,get,clear,has:()=>!!item&&item.until>performance.now()};
+}
+async function shapeKey(input:unknown[]){
+  try{
+    const bytes=new TextEncoder().encode(JSON.stringify(input));
+    if(bytes.length>8000000)return '';
+    const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+    return Array.from(digest).join('.');
+  }catch{return '';}
+}
+
+export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:(step:Phase)=>void,memo?:ReturnType<typeof shapeMemo>):Promise<SheetGeometry> {
   const { userId, projectId, planId, page, lang, pilotUrl } = ticket;
   signal.throwIfAborted();
   if (!projectId || !userId || !planId || !ticket.revision || !Number.isSafeInteger(page) ||
@@ -51,6 +84,7 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
   phase?.('access');
   const session = await sessionFor(userId,signal);
   let result: SheetGeometry;
+  let pending:{key:string;shape:SheetGeometry}|undefined;
   if (pilotUrl !== undefined) {
     // openWebPdf owns the grant and revocation. Read the mounted bytes
     // locally only; never obtain a substitute URL through the legacy path.
@@ -111,9 +145,19 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
     const part = prepared ?? await (await import('../copilot/read-file')).readSource(file.url,{plan:true,page,question:''},signal);
     signal.throwIfAborted();
     phase?.('geometry');
-    result = await sheetGeometry(ticket,part.analysis,memory,file.planPins ?? [],lang,assetId,part.images?.[0],userId);
+    const image=part.images?.[0];
+    const key=memo&&prepared?await shapeKey([userId,projectId,planId,ticket.revision,ticket.version,
+      ticket.label,ticket.building,lang,assetId,page,part.analysis,image,memory]):'';
+    const cached=key?await memo?.get(key):undefined;
+    signal.throwIfAborted();
+    const shape=cached??await sheetGeometry(ticket,part.analysis,memory,[],lang,assetId,image,userId);
+    if(key&&!cached)pending={key,shape};
+    const pins=file.planPins??[];
+    const check=shape.withChecks;
+    result={...shape,level:{...shape.level,pins},withChecks:check?kinds=>({...check(kinds),pins}):undefined};
   }
   if ((await sessionFor(userId,signal)).access_token !== session.access_token) throw Error('SESSION');
+  if(pending)memo?.save(pending.key,pending.shape);
   return result;
 }
 
@@ -137,17 +181,25 @@ export async function mountedVolume(ticket:Ticket,read:()=>Promise<Blob|undefine
   return {...snapshot,uncertain:true,level:{...snapshot.level,quality:undefined,pins:[],texture:undefined}};
 }
 
-async function syncChecks(owner:string,body:object,signal:AbortSignal){
+export async function syncChecks(owner:string,body:object,signal:AbortSignal){
   const session=await sessionFor(owner,signal);
-  const response=await fetch('/api/volume-checks',{method:'POST',cache:'no-store',redirect:'error',
-    signal:AbortSignal.any([signal,AbortSignal.timeout(24000)]),headers:{
-      'Content-Type':'application/json',Authorization:'Bearer '+session.access_token,
-      'X-BuildTrack-Client':'web','X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
-    },body:JSON.stringify(body)});
-  if(!response.ok)throw Error('PROFILE');
-  const data=await response.json();
+  const {boundedRead}=await import('../../../lib/bounded-read');
+  const readOnly='add' in body&&body.add===0&&'remove' in body&&body.remove===0;
+  // A read may retry once. Never replay a mutation on an ambiguous reply.
+  const mask=await boundedRead(async requestSignal=>{
+    const response=await fetch('/api/volume-checks',{method:'POST',cache:'no-store',redirect:'error',
+      signal:requestSignal,headers:{
+        'Content-Type':'application/json',Authorization:'Bearer '+session.access_token,
+        'X-BuildTrack-Client':'web','X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
+      },body:JSON.stringify(body)});
+    if(!response.ok){
+      if([408,502,503,504].includes(response.status))throw Object.assign(Error('PROFILE'),{status:response.status});
+      throw Error('PROFILE');
+    }
+    return (await response.json()).mask;
+  },{signal,timeoutMs:readOnly?10000:16000,retries:readOnly?1:0});
   if((await sessionFor(owner,signal)).access_token!==session.access_token)throw Error('SESSION');
-  return data.mask;
+  return mask;
 }
 
 function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: number, extra: boolean) {
@@ -161,6 +213,23 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
   const ticket = useMemo<Ticket|undefined>(() => enabled && userId && projectId && planId && revision
     ? {userId,lang,projectId,planId,label:label ?? '',revision,version,building,currentUrl,pilotUrl,page}
     : undefined,[enabled,userId,lang,projectId,planId,label,revision,version,building,currentUrl,pilotUrl,page,owner,attempt]);
+  const memo=useMemo(()=>!extra&&!pilotUrl&&userId&&currentUrl?shapeMemo():undefined,
+    [extra,pilotUrl,userId,projectId,planId,page,revision,version,currentUrl,lang,attempt]);
+  useEffect(()=>{
+    if(!memo)return;
+    const {data:{subscription}}=supabaseBrowser.auth.onAuthStateChange((event,session)=>{
+      if(event==='SIGNED_OUT'||event==='USER_UPDATED'||event==='PASSWORD_RECOVERY'||
+        session?.user.id!==userId||session?.user.is_anonymous)memo.clear();
+    });
+    const hide=()=>{if(document.hidden)memo.clear();};
+    window.addEventListener('pagehide',memo.clear);
+    document.addEventListener('visibilitychange',hide);
+    return ()=>{
+      memo.clear();subscription.unsubscribe();
+      window.removeEventListener('pagehide',memo.clear);
+      document.removeEventListener('visibilitychange',hide);
+    };
+  },[memo,userId]);
   const [last,setLast] = useState<Receipt>();
   const [local,setLocal]=useState<{ticket:Ticket;preview:SheetGeometry}>();
   const mounted=useRef(input.mountedPdf);
@@ -176,12 +245,12 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
       void mountedVolume(ticket,mounted.current,draft.signal).then(preview=>{
         if(preview&&!signal.aborted&&!draft.signal.aborted)setLocal({ticket,preview});
       }).catch(()=>{ /* The standard read is independent of the local preview. */ });
-    },400):undefined;
+    },memo?.has()?1150:400):undefined;
     const stopDraft=()=>{clearTimeout(timer);draft.abort();};
     signal.addEventListener('abort',stopDraft,{once:true});
     const deny = () => {
       if (signal.aborted) return;
-      control.abort();
+      memo?.clear();control.abort();
       setLast({ticket,error:'FORBIDDEN'});
     };
     const hide = () => { if (document.hidden) deny(); };
@@ -198,7 +267,7 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
       void readVolumeSheet(ticket,signal,phase=>{
         if(phase==='reading'||phase==='geometry')stopDraft();
         if(!signal.aborted)setLast({ticket,phase});
-      }).then(result => {
+      },memo).then(result => {
         stopDraft();
         if(signal.aborted)return;
         setLocal(undefined);setLast({ticket,result});
@@ -219,7 +288,7 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
         }
       }).catch(e => {
         stopDraft();
-        if (!signal.aborted){setLocal(undefined);setLast({ticket,error:e instanceof Error ? e.message : 'UNAVAILABLE'});}
+        if (!signal.aborted){memo?.clear();setLocal(undefined);setLast({ticket,error:e instanceof Error ? e.message : 'UNAVAILABLE'});}
       });
     });
     return () => {
@@ -229,7 +298,7 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
       window.removeEventListener('pagehide',deny);
       document.removeEventListener('visibilitychange',hide);
     };
-  },[ticket,userId,extra]);
+  },[ticket,userId,extra,memo]);
   if (!ticket) return {loading:false,error:enabled ? 'FORBIDDEN' : undefined};
   if (last?.ticket !== ticket) return {loading:true};
   if (last.phase) return {loading:true,phase:last.phase,preview:local?.ticket===ticket?local.preview:undefined};

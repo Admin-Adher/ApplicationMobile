@@ -25,7 +25,13 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false,pai
     const marks:number[]=[];
     for(let i=1;i<L;i++){
       let hits=0;
-      for(let j=3;j<=10;j++)if(Math.max(ink(i,s*j),ink(i-.55,s*j),ink(i+.55,s*j))>100)hits++;
+      // A corner candidate uses only the first and last three pixels.
+      // Keep one neighbour for the run boundary test.
+      if(corner&&Math.min(i,L-i)>4)continue;
+      for(let j=3;j<=10;j++){
+        if(ink(i,s*j)>100||ink(i-.55,s*j)>100||ink(i+.55,s*j)>100)hits++;
+        if(hits>=6||hits+10-j<6)break;
+      }
       if(hits>=6)marks.push(i);
     }
     const jambs=marks.filter((t,i)=>marks[i+1]!==t+1||marks[i-1]!==t-1);

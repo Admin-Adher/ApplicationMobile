@@ -86,8 +86,9 @@ describe('Conditional writes of the private byte',()=>{
   });
 });
 
+const userClient={};
 const mocks=vi.hoisted(()=>({auth:vi.fn(),gate:vi.fn(),scope:vi.fn(),limit:vi.fn(),configured:vi.fn(),sign:vi.fn()}));
-vi.mock('../vercel-app/lib/server-auth',()=>({authenticateRequest:mocks.auth,enforcePrivateMediaClient:mocks.gate}));
+vi.mock('../vercel-app/lib/server-auth',()=>({createServiceClient:()=>userClient,authenticateRequest:mocks.auth,enforcePrivateMediaClient:mocks.gate}));
 vi.mock('../vercel-app/lib/copilot-scope',()=>({openScope:mocks.scope}));
 vi.mock('../vercel-app/lib/rateLimit',()=>({checkRateLimit:mocks.limit}));
 vi.mock('../vercel-app/lib/r2',()=>({isR2Configured:mocks.configured}));
@@ -160,7 +161,7 @@ describe('POST /api/volume-checks',()=>{
     send.mockResolvedValueOnce(status(404)).mockResolvedValueOnce(status(200));
     const req=request();
     await check(await post(req),200,4);
-    expect(mocks.auth).toHaveBeenCalledWith(req,undefined,expect.objectContaining({checkMediaClient:true,reportUnavailable:true}));
+    expect(mocks.auth).toHaveBeenCalledWith(req,userClient,expect.objectContaining({checkMediaClient:true,reportUnavailable:true,combineMediaChecks:true}));
     expect(mocks.scope).toHaveBeenCalledWith(user,{task:'plan',projectId:change.projectId,lang:'fr'});
     expect(mocks.limit).toHaveBeenCalledWith('volume-profile:'+change.owner,45,60000);
     const key=profileKey('production','test-org',change.owner,change);
@@ -188,6 +189,21 @@ describe('POST /api/volume-checks',()=>{
     await check(await post(request()),503);
     expect(mocks.sign).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
+  });
+  it('expires a stalled project check, even when the dependency ignores abort and resolves late',async()=>{
+    vi.useFakeTimers();
+    try{
+      let finish!:(v:object)=>void;
+      mocks.scope.mockReturnValueOnce(new Promise(resolve=>{finish=resolve;}));
+      const pending=post(request());
+      await vi.advanceTimersByTimeAsync(8001);
+      await check(await pending,503);
+      expect(mocks.scope).toHaveBeenCalledOnce();
+      finish({org:'test-org'});
+      await vi.advanceTimersByTimeAsync(20);
+      expect(mocks.sign).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    }finally{vi.useRealTimers();}
   });
   it('fails closed on unavailable dependencies, abort, corruption and exhausted retries',async()=>{
     mocks.auth.mockRejectedValueOnce(Error('private session details'));

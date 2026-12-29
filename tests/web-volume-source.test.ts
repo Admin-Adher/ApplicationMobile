@@ -287,3 +287,62 @@ describe('Provisional view of an already painted page',()=>{
     expect(read).not.toHaveBeenCalled();
   });
 });
+
+describe('Shared controls on a slow network',()=>{
+  it('retries a transient read once without replaying a change or an access denial',async()=>{
+    const {syncChecks}=await reader();
+    auth.mockResolvedValue(session);
+    const send=vi.fn().mockResolvedValueOnce(new Response(null,{status:503}))
+      .mockResolvedValueOnce(Response.json({mask:4}))
+      .mockResolvedValueOnce(new Response(null,{status:503}))
+      .mockResolvedValueOnce(new Response(null,{status:403}));
+    vi.stubGlobal('fetch',send);
+    const body={add:0,remove:0};
+    expect(await syncChecks('owner',body,signal)).toBe(4);
+    await expect(syncChecks('owner',{...body,add:4},signal)).rejects.toThrow('PROFILE');
+    await expect(syncChecks('owner',body,signal)).rejects.toThrow('PROFILE');
+    expect(send).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('Reopening the current prepared sheet',()=>{
+  it('reuses only identical geometry after checking the new grant, current pins and corrections',async()=>{
+    const {readVolumeSheet,shapeMemo}=await reader();
+    const memo=shapeMemo();
+    auth.mockResolvedValue(session);
+    const send=vi.fn().mockResolvedValueOnce(Response.json(file))
+      .mockResolvedValueOnce(Response.json({...file,planPins:[]}))
+      .mockResolvedValueOnce(Response.json({...file,reviews:{...file.reviews,memory:{...mem,metersPerWidth:18}}}))
+      .mockResolvedValueOnce(new Response(null,{status:403}));
+    vi.stubGlobal('fetch',send);
+    try{
+      const first=await readVolumeSheet(sheet,signal,undefined,memo);
+      expect(first.level.pins).toEqual([pin]);
+      const second=await readVolumeSheet(sheet,signal,undefined,memo);
+      expect(second.level.pins).toEqual([]);
+      expect(second.level.rooms).toBe(first.level.rooms);
+      const changed=await readVolumeSheet(sheet,signal,undefined,memo);
+      expect(changed.level.rooms).not.toBe(first.level.rooms);
+      expect(changed.level.metersPerWidth).toBe(18);
+      await expect(readVolumeSheet(sheet,signal,undefined,memo)).rejects.toThrow('FORBIDDEN');
+      expect(send).toHaveBeenCalledTimes(4);
+    }finally{memo.clear();}
+  });
+  it('expires the one shape and never retains live pins or an unverifiable audit',async()=>{
+    const {shapeMemo}=await reader();
+    const memo=shapeMemo();
+    vi.useFakeTimers();
+    try{
+      const shape=await sheetGeometry(sheet,analysis,mem,[],'fr','one');
+      memo.save('a',{...shape,level:{...shape.level,pins:[pin]}});
+      expect(memo.has()).toBe(false);
+      memo.save('b',{...shape,level:{...shape.level,footprints:[room.polygon]}});
+      expect(await memo.get('b')).toBeUndefined();
+      memo.save('c',shape);
+      expect(await memo.get('c')).toBe(shape);
+      expect(await memo.get('d')).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(90001);
+      expect(memo.has()).toBe(false);
+    }finally{memo.clear();}
+  });
+});
