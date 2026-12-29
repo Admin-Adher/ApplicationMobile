@@ -1,3 +1,4 @@
+import {isEuSignedRead} from './eu-replica';
 import type { PDFPageProxy } from 'pdfjs-dist';
 import { passages, type PageText } from '../../lib/copilot/retrieval';
 
@@ -16,6 +17,7 @@ const maxImageLength = 1_400_000;
 function signedObject(value: string) {
   const url = new URL(value);
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) return;
+  if(isEuSignedRead(url))return url;
   const param = (name: string) => {
     const values = url.searchParams.getAll(name);
     return values.length === 1 ? values[0] : '';

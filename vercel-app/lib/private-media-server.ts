@@ -1,6 +1,7 @@
 import type { AuthenticatedRequest } from '@/lib/server-auth';
 import { createUserScopedClient } from '@/lib/server-auth';
 import { presignR2Read } from '@/lib/r2';
+import {euEnabled,readVerifiedReplica,revisionFields} from './eu-replica';
 
 const RESOURCE_TABLES = new Set([
   'photos',
@@ -44,10 +45,18 @@ export async function resolveAuthorizedMediaRefs(
   if (!userClient) throw new Error('Configuration serveur manquante');
   // The hint only predicts a query, never its result. Check visibility
   // with the current bearer while the registry resolves the resource link.
+  const useEu=euEnabled(auth.mediaPlatform);
+  const fields=(table:string)=>useEu && table==='site_plans'?revisionFields:'id';
+  const revisions=new Map<string,Record<string,any>>();
   const planId = !auth.mediaBatch && refs.length === 1 ? planHint?.id : undefined;
   const planVisible = planId
-    ? Promise.resolve(userClient.from('site_plans').select('id').in('id', [planId]))
-        .then(({ data, error }) => !error && data?.length === 1 && data[0].id === planId, () => false)
+    ? Promise.resolve(userClient.from('site_plans').select(fields('site_plans')).in('id', [planId]))
+        .then(({ data, error }) => {
+          const row=data?.[0] as unknown as Record<string,any>|undefined;
+          if(error||data?.length!==1||!row||row.id!==planId)return false;
+          if(useEu)revisions.set(planId,row);
+          return true;
+        }, () => false)
     : undefined;
   // The combined RPC is a registry lookup only. No caller-scoped visibility
   // checks are skipped. The result belongs to this user and exact batch.
@@ -95,10 +104,13 @@ export async function resolveAuthorizedMediaRefs(
     }
     const { data: visible, error: visibilityError } = await userClient
       .from(table)
-      .select('id')
+      .select(fields(table))
       .in('id', Array.from(ids));
     if (visibilityError) return;
-    for (const row of visible ?? []) visibleLinks.add(`${table}:${String(row.id)}`);
+    for (const row of (visible ?? []) as unknown as Record<string,any>[]) {
+      visibleLinks.add(`${table}:${String(row.id)}`);
+      if(useEu && table==='site_plans')revisions.set(String(row.id),row);
+    }
   }));
 
   const byAsset = new Map<string, any[]>();
@@ -110,9 +122,10 @@ export async function resolveAuthorizedMediaRefs(
   }
 
   const assets = await Promise.all(Array.from(byAsset.values()).map(async rows => {
-    const asset = rows[0];
-    if (!rows.some(row => visibleLinks.has(`${row.resource_type}:${row.resource_id}`))) return null;
-    const url = await signAuthorizedObject(auth.supabase, asset, expiresIn);
+    const asset = rows.find(row=>visibleLinks.has(`${row.resource_type}:${row.resource_id}`));
+    if(!asset)return null;
+    const revision=asset.resource_type==='site_plans'?revisions.get(asset.resource_id):undefined;
+    const url = await signAuthorizedObject(auth.supabase, asset, expiresIn, useEu?{revision}:undefined);
     if (!url) return null;
     const requestedRef = refs.find(ref =>
       ref === `btmedia://${asset.asset_id}`
@@ -161,7 +174,12 @@ export async function signAuthorizedObject(
   client: AuthenticatedRequest['supabase'],
   asset: { provider: string; object_key: string; bucket: string },
   expiresIn: number,
+  replica?: {revision?: Record<string,any>},
 ) {
+  if(replica) {
+    const signed=await readVerifiedReplica(asset,expiresIn,replica.revision);
+    if(signed)return signed;
+  }
   let url = '';
   if (asset.provider === 'r2') {
     url = (await presignR2Read(asset.object_key, expiresIn)).url;

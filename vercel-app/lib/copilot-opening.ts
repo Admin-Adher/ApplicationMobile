@@ -13,6 +13,7 @@ import { modelConfigured } from './copilot-model';
 import { readPrepared } from './prepared-response';
 import { previewPins } from './copilot-plan';
 import { signAuthorizedObject } from './private-media-server';
+import {euEnabled} from './eu-replica';
 import { checkRateLimit } from './rateLimit';
 import { checkPrivateMediaClient, createUserScopedClient, verifiedBearer } from './server-auth';
 
@@ -172,7 +173,9 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     check(separate && reviews,'UNAVAILABLE');
   }
   const [url,prepared]=await Promise.all([
-    signAuthorizedObject(client,asset,180),
+    euEnabled(request.headers.get('x-buildtrack-client'))
+      ? signAuthorizedObject(client,asset,180,{revision:{...plan,organization_id:v.org,chantier_id:projectId}})
+      : signAuthorizedObject(client,asset,180),
     separate ? readPreparedV2(delegated ? null : client,s.prepared,asset,projectId,planId,canonical,comparison,request.signal)
       : preparedRequested ? readPrepared(client,s.prepared,asset,projectId,planId,canonical) : undefined,
   ]);

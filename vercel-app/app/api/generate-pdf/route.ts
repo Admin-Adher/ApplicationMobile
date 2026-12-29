@@ -1,3 +1,4 @@
+import {isEuSignedRead} from '../../../lib/eu-replica';
 import { NextRequest, NextResponse } from 'next/server';
 import type { PdfReportPayload } from '@/types/pdfReport';
 import { buildGlobalReportHtml, buildGlobalReservesHtml, buildIndividualReserveHtml, buildVisitReportHtml } from '@/lib/reportBuilder';
@@ -316,7 +317,7 @@ async function fetchRemoteImageAsDataUrl(url: string, remainingBudget: number) {
 
   try {
     const response = await fetch(url, {
-      signal: controller.signal,
+      signal: controller.signal, redirect:'error', credentials:'omit', cache:'no-store',
       headers: {
         accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
         'user-agent': 'BuildTrack PDF Renderer',
@@ -352,7 +353,7 @@ async function fetchRemoteImageAsDataUrl(url: string, remainingBudget: number) {
       byteLength: optimized.buffer.byteLength,
     };
   } catch (error: any) {
-    console.warn('[generate-pdf] Remote image not embedded:', error?.message ?? error);
+    console.warn('[generate-pdf] Remote image not embedded');
     return null;
   } finally {
     clearTimeout(timeout);
@@ -379,9 +380,10 @@ function allowedRemoteImageHosts(): Set<string> {
 }
 
 function isAllowedRemoteImageUrl(rawUrl: string, allowedHosts: Set<string>): boolean {
-  if (allowedHosts.size === 0) return false;
   try {
     const parsed = new URL(rawUrl);
+    if(isEuSignedRead(parsed))return true;
+    if (allowedHosts.size === 0) return false;
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
     return allowedHosts.has(parsed.host.toLowerCase());
   } catch {
@@ -404,9 +406,10 @@ async function inlineRemoteImagesForPdf(html: string) {
     const url = decodeHtmlAttribute(attrValue);
     if (isAllowedRemoteImageUrl(url, allowedHosts)) {
       fetchable.push(attrValue);
+      if(isEuSignedRead(new URL(url)))disallowed.add(attrValue);
     } else {
       disallowed.add(attrValue);
-      console.warn('[generate-pdf] Remote image blocked (host non autorisé):', url.slice(0, 160));
+      console.warn('[generate-pdf] Remote image blocked');
     }
   }
 
@@ -433,8 +436,8 @@ async function inlineRemoteImagesForPdf(html: string) {
   if (replacements.size === 0 && disallowed.size === 0) return html;
 
   return html.replace(srcRegex, (fullMatch, attrValue: string) => {
-    if (disallowed.has(attrValue)) return '';
     const replacement = replacements.get(attrValue);
+    if (!replacement && disallowed.has(attrValue)) return '';
     return replacement ? `src="${escapeHtmlAttribute(replacement)}"` : fullMatch;
   });
 }

@@ -26,6 +26,7 @@ export type OrganizationUser = {
 
 export type AuthenticatedRequest = {
   // Result for the current request only, never persisted across calls.
+  mediaPlatform?:string;
   mediaGate?: PrivateMediaClientGate;
   mediaBatch?: { owner: string; refs: readonly string[]; candidates: unknown[] };
   authority: ServerAuthority;
@@ -252,6 +253,7 @@ export async function authenticateRequest(
 
   return {
     token,
+    ...(process.env.BT_EU_MODE ? {mediaPlatform:request.headers.get('x-buildtrack-client')??''} : {}),
     ...(mediaGate ? { mediaGate } : {}),
     ...(together?.[2] ? {mediaBatch:together[2]} : {}),
     supabase: client,
