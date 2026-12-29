@@ -6,14 +6,14 @@ import { beforeAll, beforeEach, afterEach, expect, it, vi } from 'vitest';
 
 const mocks=vi.hoisted(()=>({
   head:vi.fn(),put:vi.fn(),get:vi.fn(),remove:vi.fn(),rpc:vi.fn(),fetch:vi.fn(),
-  kv:vi.fn(),kvPut:vi.fn(),kvGet:vi.fn(),kvRemove:vi.fn(),
+  kv:vi.fn(),kvPut:vi.fn(),kvGet:vi.fn(),kvRemove:vi.fn(),isolated:vi.fn(),
 }));
 vi.mock('../vercel-app/lib/r2',()=>({
   isR2Configured:()=>true,presignR2Read:mocks.get,presignR2Upload:mocks.put,
   headR2Object:mocks.head,deleteR2Object:mocks.remove,
 }));
 vi.mock('../vercel-app/lib/plan-worker-v2',()=>({
-  planKVEnabled:mocks.kv,putPlanKV:mocks.kvPut,readPlanKV:mocks.kvGet,deletePlanKV:mocks.kvRemove,
+  planKVEnabled:mocks.kv,putPlanKV:mocks.kvPut,readPlanKV:mocks.kvGet,deletePlanKV:mocks.kvRemove,readPackedPlanKV:mocks.isolated,
 }));
 type Fixture = {rpc:typeof mocks.rpc};
 let storage:{
@@ -45,6 +45,8 @@ beforeEach(()=>{
   vi.resetAllMocks();
   vi.stubEnv('PLAN_READER_V2','1');
   vi.stubEnv('PLAN_KV_LAYOUT',undefined);
+  vi.stubEnv('PLAN_READER_V3_KV_LAYOUT',undefined);
+  vi.stubEnv('BUILDTRACK_PLAN_PACKED_SECRET',undefined);
   vi.stubEnv('VERCEL_ENV','production');
   vi.stubGlobal('fetch',mocks.fetch);
   objects.clear();
@@ -167,6 +169,82 @@ async function freezeKV(){
   const open=(compare=false)=>storage.readPreparedV2(client,stored,asset,'s','p',true,compare);
   return {stored,data,open};
 }
+
+function scopePacked(){
+  vi.stubEnv('PLAN_KV_LAYOUT',undefined);
+  vi.stubEnv('PLAN_READER_V3_KV_LAYOUT','packed-v1');
+  vi.stubEnv('BUILDTRACK_PLAN_PACKED_SECRET','d'.repeat(64));
+  vi.stubEnv('PLAN_READER_V3_MODE','active');
+  vi.stubEnv('PLAN_READER_V3_SITE','s');
+  vi.stubEnv('PLAN_READER_V3_ORG','o');
+}
+
+it('keeps split reads and shared KV and R2 conversions live alongside delegated packed reads',async()=>{
+  const {stored,data,open}=await freezeKV();
+  scopePacked();
+  mocks.isolated.mockImplementation(()=>new Response(new Uint8Array(data)));
+  const delegated=(compare=false)=>storage.readPreparedV2(null,stored,asset,'s','p',true,compare);
+  const [pilot,other,comparison]=await Promise.all([delegated(),open(),delegated(true)]);
+  expect(pilot?.part).toEqual(part);
+  expect(other?.part).toEqual(part);
+  expect(comparison?.part).toMatchObject({pages:[]});
+  expect(mocks.isolated.mock.calls.map(args=>args[0])).toEqual([packedKey,packedKey]);
+  expect(mocks.kvGet.mock.calls.map(args=>args[0])).toEqual(['image.jpg','geometry.json.gz','detail.json.gz'].map(n=>prefix+n));
+  mocks.kvPut.mockClear();
+  await publish('kv');
+  await publish('r2');
+  expect(mocks.kvPut).toHaveBeenCalledTimes(3);
+  expect(mocks.put).toHaveBeenCalledTimes(3);
+});
+
+it('denies scope drift, mixed modes, corrupt data and a missing isolated service without any split read',async()=>{
+  const {stored,data}=await freezeKV();
+  const open=()=>storage.readPreparedV2(null,stored,asset,'s','p',true,false);
+  for(const [key,value] of [['PLAN_READER_V3_SITE','other'],['PLAN_READER_V3_ORG','other'],
+    ['PLAN_READER_V3_MODE','shadow'],['PLAN_KV_LAYOUT','packed-v1'],['PLAN_READER_V3_KV_LAYOUT','bad']]){
+    scopePacked();
+    vi.stubEnv(key,value);
+    expect(await open()).toBeUndefined();
+  }
+  scopePacked();
+  vi.stubEnv('PLAN_READER_V3_KV_LAYOUT',undefined);
+  expect(await open()).toBeUndefined();
+  expect(mocks.isolated).not.toHaveBeenCalled();
+  scopePacked();
+  const bad=new Uint8Array(data);
+  bad[bad.length-1]^=1;
+  mocks.isolated.mockResolvedValueOnce(new Response(bad)).mockRejectedValueOnce(Error('unavailable'));
+  expect(await open()).toBeUndefined();
+  expect(await open()).toBeUndefined();
+  expect(mocks.isolated).toHaveBeenCalledTimes(2);
+  expect(mocks.kvGet).not.toHaveBeenCalled();
+  expect(mocks.rpc).not.toHaveBeenCalled();
+});
+
+it('signs the isolated GET with a separate key on the pinned store and disallows mixed operations',async()=>{
+  const worker=await vi.importActual<typeof import('../vercel-app/lib/plan-worker-v2')>('../vercel-app/lib/plan-worker-v2');
+  const signal=new AbortController().signal;
+  scopePacked();
+  vi.stubEnv('BUILDTRACK_PLAN_STORE_SECRET','a'.repeat(64));
+  vi.stubEnv('BUILDTRACK_PLAN_READER_SECRET','b'.repeat(64));
+  mocks.fetch.mockResolvedValue(new Response(null));
+  await worker.readPackedPlanKV(packedKey,signal);
+  await worker.readPlanKV(prefix+'image.jpg',signal);
+  const [url,init]=mocks.fetch.mock.calls[0];
+  expect(new URL(url).hostname.split('.')[0]).toBe('buildtrack-plan-packed');
+  expect(new URL(url).origin).not.toBe(new URL(mocks.fetch.mock.calls[1][0]).origin);
+  expect(init).toMatchObject({method:'GET',redirect:'error',cache:'no-store'});
+  expect(init.headers['X-BT-Sig']).toBe(createHmac('sha256','d'.repeat(64))
+    .update(['GET','/'+packedKey,init.headers['X-BT-Time'],'-'].join('\n')).digest('hex'));
+  await expect(worker.readPackedPlanKV(prefix+'image.jpg',signal)).rejects.toThrow('STORE');
+  await expect(worker.readPlanKV(packedKey,signal)).rejects.toThrow('STORE');
+  await expect(worker.deletePlanKV(packedKey,signal)).rejects.toThrow('STORE');
+  for(const secret of ['a'.repeat(64),'b'.repeat(64),'bad',undefined]){
+    vi.stubEnv('BUILDTRACK_PLAN_PACKED_SECRET',secret);
+    await expect(worker.readPackedPlanKV(packedKey,signal)).rejects.toThrow('STORE');
+  }
+  expect(mocks.fetch).toHaveBeenCalledTimes(2);
+});
 
 it('reads one bounded packed KV object in exact layer order for either view',async()=>{
   const {open}=await freezeKV();

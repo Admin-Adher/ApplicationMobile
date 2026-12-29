@@ -31,6 +31,24 @@ test('packing is opt-in, immutable, repeatable and verified independently',async
   assert.deepEqual(counts(),[16,1]);
   assert.equal(map.size,4);
 });
+test('a separate operator destination never writes to the source or falls back to original split keys',async()=>{
+  const {ops,map,dest,counts}=setup();
+  const source={get:ops.kv.get};
+  let object=null,writes=0;
+  const kv={
+    async get(k,type){assert.equal(k,dest);assert.equal(type,'arrayBuffer');return object;},
+    async put(k,v){assert.equal(k,dest);writes++;object=Uint8Array.from(v).buffer;}
+  };
+  const options={...ops,kv,source};
+  await assert.rejects(packRevision({...options,mode:'verify'}));
+  assert.equal((await packRevision(options)).state,'staged');
+  assert.equal((await packRevision({...options,mode:'verify'})).state,'verified');
+  object=new ArrayBuffer(6);
+  await assert.rejects(packRevision(options));
+  assert.equal(map.has(dest),false);
+  assert.deepEqual(counts(),[12,0]);
+  assert.equal(writes,1);
+});
 test('a different plan, unapproved revision, invalid size or invalid key is rejected before I/O',async()=>{
   for(const kind of ['scope','pin','size','path','version','store']){
     const {ops,counts}=setup(),m=ops.record.manifest;

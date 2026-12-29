@@ -232,18 +232,29 @@ the exclusion. Do not point an older writer at this schema.
 
 ### Frozen prepared objects and free-tier checks
 
-The optional pilot uses the same server-only `PLAN_KV_LAYOUT=packed-v1`
-on the private store, command Worker and API. Omitting it everywhere retains
-the original layout. Unknown values fail closed. Scope these deployments to
-an isolated frozen catalogue. The setting affects the **entire** deployment.
-It suspends the shared conversion and deletion queue before claiming a
-ticket, including R2 tickets. Never enable it on a live shared writer.
-Independent fences for legacy URLs, SQL mutations and direct storage writes
-are still necessary.
+For a pilot on a shared deployment leave `PLAN_KV_LAYOUT` unset on the
+API and on the split store. That global switch suspends conversions and
+deletions on the entire deployment, including unrelated R2 work.
+
+- Use a separate KV namespace for the immutable packed copies. Bind it
+  only to the private command Worker and the dedicated
+  `buildtrack-plan-packed` store running `plan-store.mjs`. Set
+  `PLAN_KV_LAYOUT=packed-v1` on these two Workers. Keep the existing
+  store and its secret untouched. The packed Worker accepts signed GETs only.
+- On the API provision a separate random 32-byte lowercase hex
+  `BUILDTRACK_PLAN_PACKED_SECRET` matching the new Worker's `STORE_SECRET`.
+  Set `PLAN_READER_V3_KV_LAYOUT=packed-v1` only for an approved active
+  reader. Only delegated reads matching the configured organization and
+  site use the packed Worker. An invalid scope, key, layout, signature or
+  digest stops the read. The existing split path continues for other sites.
+- Verify the private bindings, independent storage and writer exclusions,
+  signed URLs, SQL authority and conversion routing before switching traffic.
+  An isolated namespace alone does not establish exclusive control.
 
 Use `packRevision` from `plan-pack-v3.mjs` as a private operator dependency
 only. A single trusted operator with exclusive write access must bind the
-namespace directly. Verify both the scope and completeness of the immutable
+destination as `kv` and supply a read-only `source` for the split layers.
+Verify both the scope and completeness of the immutable
 inventory and its separately approved digests. For each fixed record
 `{org,site,plan,asset,etag,manifest}`, supply the approved SHA-256 of its
 exact compact JSON bytes. Each call checks a live lease through

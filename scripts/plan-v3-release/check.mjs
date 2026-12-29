@@ -86,7 +86,7 @@ function batchReady(env,batch){
     env.PLAN_HEAD_BATCH_PIN!==batch.pin||env.NODE_DEBUG||!label(env.R2_BUCKET)||
     !['R2_ACCOUNT_ID','R2_ACCESS_KEY_ID'].every(k=>typeof env[k]==='string'&&/^[a-f0-9]{32}$/.test(env[k]))||
     Object.keys(env).some(k=>k==='PLAN_OBJECTS'||k.startsWith('PLAN_R2_')))return false;
-  const keys=[env.PLAN_HEAD_BATCH_SECRET,env.BUILDTRACK_PLAN_STORE_SECRET,env.R2_SECRET_ACCESS_KEY,
+  const keys=[env.PLAN_HEAD_BATCH_SECRET,env.BUILDTRACK_PLAN_STORE_SECRET,env.BUILDTRACK_PLAN_PACKED_SECRET,env.R2_SECRET_ACCESS_KEY,
     ...services.map(k=>env['BUILDTRACK_PLAN_'+k+'_SECRET'])];
   return keys.every(hex)&&new Set([...keys,batch.pin]).size===keys.length+1&&
     Object.keys(env).every(k=>k==='PLAN_HEAD_BATCH_SECRET'||!/(?:SECRET|TOKEN|_KEY|FINGERPRINT)/.test(k)||
@@ -142,7 +142,8 @@ export function inspectWebAndroidRelease(input){
   if(blocked.includes('scope'))return {configurationReady:false,blocked};
   try{
     if('ios' in input||!androidOnly(input))blocked.push('distribution');
-    if(!batchReady(input.server?.env,input.batch)||input.server.env.PLAN_KV_LAYOUT!=='packed-v1'||
+    if(!batchReady(input.server?.env,input.batch)||input.server.env.PLAN_KV_LAYOUT!==undefined||
+      input.server.env.PLAN_READER_V3_KV_LAYOUT!=='packed-v1'||
       input.store?.PLAN_KV_LAYOUT!=='packed-v1'||input.command?.PLAN_KV_LAYOUT!=='packed-v1'||
       input.command?.PLAN_PROJECTION_MODE!=='compact'||input.command?.PLAN_PUBLICATION_MODE!=='directory'||
       input.command?.PLAN_RENEW_MODE!=='active'||input.command?.PLAN_PRUNE_MODE!=='active')blocked.push('storage');

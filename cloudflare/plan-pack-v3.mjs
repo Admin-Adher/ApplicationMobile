@@ -13,7 +13,7 @@ const hex=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 
 // One request per immutable revision. The control plane pins the whole
 // inventory independently. A read-back pass must run after KV propagation.
-export async function packRevision({kv,record,approvedDigest,mode,assertHeld}) {
+export async function packRevision({kv,source=kv,record,approvedDigest,mode,assertHeld}) {
   check(['stage','verify'].includes(mode)&&typeof assertHeld==='function'&&hex(approvedDigest));
   const raw=JSON.stringify(record);
   check(typeof raw==='string'&&raw.length<=8192&&hash(raw)===approvedDigest);
@@ -38,7 +38,7 @@ export async function packRevision({kv,record,approvedDigest,mode,assertHeld}) {
   const data=Buffer.alloc(size);
   let offset=0;
   for(const [i,key] of fields.entries()){
-    const b=await kv.get(root+files[i],'arrayBuffer');
+    const b=await source.get(root+files[i],'arrayBuffer');
     check(b instanceof ArrayBuffer&&b.byteLength===m[key].bytes&&hash(new Uint8Array(b))===m[key].sha256);
     data.set(new Uint8Array(b),offset);
     offset+=b.byteLength;

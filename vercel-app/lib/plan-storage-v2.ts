@@ -5,7 +5,7 @@ import { preparedPart, type PreparedPlan, type PreparedPart } from '../../lib/co
 import type { Row } from './copilot-data';
 import { deleteR2Object, headR2Object, isR2Configured, presignR2Read, presignR2Upload } from './r2';
 import { readPrepared } from './prepared-response';
-import { planKVEnabled, putPlanKV, readPlanKV, deletePlanKV } from './plan-worker-v2';
+import { planKVEnabled, putPlanKV, readPlanKV, readPackedPlanKV, deletePlanKV } from './plan-worker-v2';
 
 export function planStorageV2Enabled() {
   return process.env.PLAN_READER_V2 === '1' ||
@@ -94,12 +94,12 @@ function checked(data:Buffer,expected:Fingerprint) {
   return data;
 }
 
-async function packedLayers(manifest:Manifest,signal:AbortSignal,comparison:boolean) {
+async function packedLayers(manifest:Manifest,signal:AbortSignal,comparison:boolean,load:ReadPart) {
   const endImage=manifest.image.bytes;
   const endGeometry=endImage+manifest.geometry.bytes;
   const size=endGeometry+manifest.detail.bytes;
   if (size>max) throw Error('SIZE');
-  const response=await readPlanKV('private/plan-v2/'+manifest.id+'/packed-v1.bin',signal);
+  const response=await load('private/plan-v2/'+manifest.id+'/packed-v1.bin',signal);
   const data=await bytes(response,size,signal);
   const image=checked(data.subarray(0,endImage),manifest.image);
   const geometry=checked(data.subarray(endImage,endGeometry),manifest.geometry);
@@ -119,7 +119,15 @@ export async function readPreparedV2(client:SupabaseClient|null, stored:Row|unde
       asset.resource_id!==planId || !['ready','legacy'].includes(asset.status)) return;
   const manifest=stored.manifest;
   if (!matches(manifest,binding(asset.organization_id,projectId,planId,asset.asset_id,stored.etag))) return;
-  const layout=manifest.store==='kv'?process.env.PLAN_KV_LAYOUT:undefined;
+  // Never set the shared transport's global freeze switch for a D1 pilot.
+  // A partial pilot configuration must not send its reads to the split store.
+  const isolated=client===null && (process.env.PLAN_READER_V3_KV_LAYOUT!==undefined ||
+    process.env.BUILDTRACK_PLAN_PACKED_SECRET!==undefined);
+  if (isolated && (process.env.PLAN_KV_LAYOUT!==undefined || process.env.PLAN_READER_V3_KV_LAYOUT!=='packed-v1' ||
+      manifest.store!=='kv' || process.env.PLAN_READER_V3_MODE!=='active' ||
+      !projectId || projectId==='*' || projectId!==process.env.PLAN_READER_V3_SITE ||
+      asset.organization_id!==process.env.PLAN_READER_V3_ORG)) return;
+  const layout=isolated?'packed-v1':manifest.store==='kv'?process.env.PLAN_KV_LAYOUT:undefined;
   if (manifest.store==='kv' && (!planKVEnabled() || (layout!==undefined && layout!=='packed-v1'))) return;
   const load=manifest.store==='kv'?readPlanKV:read;
   const controller=new AbortController();
@@ -143,7 +151,7 @@ export async function readPreparedV2(client:SupabaseClient|null, stored:Row|unde
     const get=async (layer:Layer)=>checked(await bytes(await load(key(manifest.id,layer),controller.signal),
       manifest[layer].bytes,controller.signal),manifest[layer]);
     const [image,geometry,detail]=layout==='packed-v1'
-      ?await packedLayers(manifest,controller.signal,comparison)
+      ?await packedLayers(manifest,controller.signal,comparison,isolated?readPackedPlanKV:readPlanKV)
       :await Promise.all([get('image'),get('geometry'),comparison?undefined:get('detail')]);
     controller.signal.throwIfAborted();
     const unpack=(data:Buffer)=>JSON.parse(gunzipSync(data,{maxOutputLength:max}).toString('utf8'));

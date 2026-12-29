@@ -214,7 +214,8 @@ function apkInputs(){
   const {ios:omitted,...config}=inputs();
   const sha=config.sha,batch={baseline:randomUUID(),pin:randomBytes(32).toString('hex'),
     origin:'https://example.vercel.app'};
-  Object.assign(config.server.env,{PLAN_KV_LAYOUT:'packed-v1',R2_ACCOUNT_ID:randomBytes(16).toString('hex'),
+  Object.assign(config.server.env,{PLAN_READER_V3_KV_LAYOUT:'packed-v1',R2_ACCOUNT_ID:randomBytes(16).toString('hex'),
+    BUILDTRACK_PLAN_PACKED_SECRET:randomBytes(32).toString('hex'),
     R2_ACCESS_KEY_ID:randomBytes(16).toString('hex'),R2_SECRET_ACCESS_KEY:randomBytes(32).toString('hex'),
     BUILDTRACK_PLAN_STORE_SECRET:randomBytes(32).toString('hex'),
     PLAN_HEAD_BATCH_MODE:'active',PLAN_HEAD_BATCH_BASELINE:batch.baseline,PLAN_HEAD_BATCH_PIN:batch.pin,
@@ -314,7 +315,8 @@ it('keeps production, V3, credentials and storage checks on the Android OTA path
     for(const key of Object.keys(c[target].env).filter(k=>k.includes('_V3_')||k in endpoints)){
       const changed=structuredClone(c);
       delete changed[target].env[key];
-      expect(inspectWebAndroidRelease(changed),key).toEqual({configurationReady:false,blocked:[target]});
+      const failed=key==='PLAN_READER_V3_KV_LAYOUT'?'storage':target;
+      expect(inspectWebAndroidRelease(changed),key).toEqual({configurationReady:false,blocked:[failed]});
     }
   }
   expect(inspectWebAndroidRelease({...c,store:{}})).toEqual({configurationReady:false,blocked:['storage']});
@@ -322,7 +324,7 @@ it('keeps production, V3, credentials and storage checks on the Android OTA path
 
 it('requires pinned document checks, KV access and valid Android endpoints without returning private inputs',()=>{
   for(const key of ['PLAN_HEAD_BATCH_MODE','PLAN_HEAD_BATCH_SECRET','PLAN_HEAD_BATCH_BASELINE',
-    'PLAN_HEAD_BATCH_PIN','BUILDTRACK_PLAN_STORE_SECRET']){
+    'PLAN_HEAD_BATCH_PIN','BUILDTRACK_PLAN_STORE_SECRET','BUILDTRACK_PLAN_PACKED_SECRET','PLAN_READER_V3_KV_LAYOUT']){
     const c=apkInputs();
     delete c.server.env[key];
     expect(inspectWebAndroidRelease(c)).toEqual({configurationReady:false,blocked:['storage']});
@@ -345,7 +347,18 @@ it('requires pinned document checks, KV access and valid Android endpoints witho
   }
 });
 
-it('checks the same frozen KV layout on all three services and the compact schedule',()=>{
+it('denies a shared conversion freeze or matching packed and shared signing keys',()=>{
+  const c=otaInputs();
+  for(const value of ['','packed-v1','legacy']){
+    c.server.env.PLAN_KV_LAYOUT=value;
+    expect(inspectWebAndroidRelease(c).blocked).toEqual(['storage']);
+  }
+  delete c.server.env.PLAN_KV_LAYOUT;
+  c.server.env.BUILDTRACK_PLAN_PACKED_SECRET=c.server.env.BUILDTRACK_PLAN_STORE_SECRET;
+  expect(inspectWebAndroidRelease(c).blocked).toEqual(['storage']);
+});
+
+it('checks the isolated KV layout on all three services and the compact schedule',()=>{
   for(const name of ['store','server','command'] as const){
     const c=apkInputs();
     const env=name==='server'?c.server.env:c[name];
