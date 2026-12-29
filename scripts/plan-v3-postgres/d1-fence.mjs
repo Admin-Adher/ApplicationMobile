@@ -2,6 +2,7 @@
 // while a third observes actual PostgreSQL lock waits.
 import assert from 'node:assert/strict';
 import {businessImageSteps} from './business-images.mjs';
+import {checkMediaGC} from './media-gc.mjs';
 import {readFileSync} from 'node:fs';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
@@ -203,6 +204,7 @@ try {
   console.log('D1 cutover, import lock, concurrent writers, stale snapshots and rollback passed.');
   for (const step of businessImageSteps) await a.query(step);
   console.log('Business upload scope, session, legacy asset and stale activation checks passed.');
+  await checkMediaGC({a,b,org,arm,drain,authority,toggle,race,rollback});
   for(const file of ['gate-v3.fixture','authority-v3.postgres','gate-v3.postgres','gate-v3.checks']){
     await a.query(readFileSync(new URL('../../cloudflare/plan-notice-'+file+'.sql',import.meta.url),'utf8'));
   }

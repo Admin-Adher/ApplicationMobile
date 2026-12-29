@@ -265,6 +265,56 @@ test('one nonce proves all 75 conditional originals and every decoded packed lay
   assert.equal(consumeLayerProof(proof,x.catalog,x.scope,x.nonce),false);
 });
 
+test('the detached signed snapshot rejects in-place changes while the sender awaits its response',async()=>{
+  const mutations=[
+    rows=>rows.pop(),rows=>rows.push(rows[1]),rows=>rows[1]=rows[0],
+    ([r])=>r.meta.id='other',([r])=>r.meta.file_type='image',
+    ...Object.entries({resource_id:'other',resource_type:'photos',organization_id:randomUUID(),
+      bucket:'other',provider:'other',status:'legacy',asset_id:randomUUID(),object_key:'plans/b'})
+      .map(([k,v])=>([r])=>r.candidate[k]=v),
+    ([r])=>r.prepared.assetId=randomUUID(),([r])=>r.prepared.version=1,([r])=>r.prepared.etag='other',
+    ...Object.entries({version:1,store:'r2',id:randomUUID(),binding:hex(32),extra:true})
+      .map(([k,v])=>([r])=>r.prepared.manifest[k]=v),
+    ...['image','geometry','detail'].flatMap(name=>[
+      ([r])=>r.prepared.manifest[name].bytes++,
+      ([r])=>r.prepared.manifest[name].sha256=hex(32),
+      ([r])=>r.prepared.manifest[name].extra=true,
+      ([r])=>delete r.prepared.manifest[name].bytes,
+      ([r])=>r.prepared.manifest[name].bytes=String(r.prepared.manifest[name].bytes),
+    ]),
+  ];
+  for(const mutate of mutations){
+    const x=packedFixture();
+    const original=structuredClone(x.catalog);
+    const {promise,resolve}=Promise.withResolvers();
+    const verify=publicationHeads(x.worker,x.scope,async req=>{
+      await promise;
+      return verifyHeadBatch(req,x.env,x.io);
+    });
+    const pending=verify(x.catalog,x.nonce);
+    mutate(x.catalog);
+    resolve();
+    const proof=await pending;
+    assert.throws(()=>consumeLayerProof(proof,x.catalog,x.scope,x.nonce),/PLAN_(HEAD_BATCH|BATCH_LAYERS)/);
+    assert.equal(consumeLayerProof(proof,original,x.scope,x.nonce),false);
+  }
+});
+
+test('the scoped pin and both MACs cover exact canonical bytes regardless of catalog order',async()=>{
+  const x=packedFixture(3);
+  const {scope,worker,catalog,nonce}=x;
+  const verify=publicationHeads(worker,scope,async req=>{
+    const raw=await req.clone().text(),[,when]=JSON.parse(raw);
+    assert.equal(raw,JSON.stringify([2,when,nonce,x.entries,worker.PLAN_HEAD_BATCH_PIN]));
+    assert.equal(req.headers.get('x-bt-signature'),mac(worker.PLAN_HEAD_BATCH_SECRET,raw));
+    const reply=await verifyHeadBatch(req,x.env,x.io);
+    assert.equal(reply.headers.get('x-bt-proof'),mac(worker.PLAN_HEAD_BATCH_SECRET,raw,'checked'));
+    return reply;
+  });
+  const proof=await verify(catalog.toReversed(),nonce);
+  assert.equal(consumeLayerProof(proof,structuredClone(catalog),scope,nonce),true);
+});
+
 test('rejects substitution after the reply, crossed nonces, stale evidence and cross-version proofs',async t=>{
   let now=Date.now();
   t.mock.method(Date,'now',()=>now);
