@@ -73,65 +73,58 @@ type WorkspaceChromeProps = {
 };
 
 function ChromeIcon({ name }: { name: WorkspaceChromeAction['icon'] | 'close' | 'logout' | 'menu' | 'check' }) {
-  const common = {
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.9,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
+  const paths = {
+    notification: <>
+      <path d="M18 9a6 6 0 1 0-12 0c0 3.6-.9 5.2-2 6.7a1 1 0 0 0 .8 1.6h14.4a1 1 0 0 0 .8-1.6c-1.1-1.5-2-3.1-2-6.7Z" />
+      <path d="M10 20.5a2.5 2.5 0 0 0 4 0M12 2v1" />
+    </>,
+    reserve: <path d="M12 4.5v15M4.5 12h15" />,
+    visit: <>
+      <rect x="4" y="5" width="16" height="16" rx="2.5" />
+      <path d="M8 3v4m8-4v4M4 10h16m-11 5.5 2 2 4-4" />
+    </>,
+    sync: <>
+      <path d="M20 5v5h-5M4 19v-5h5" />
+      <path d="M4.7 9a8 8 0 0 1 13.1-2.6L20 10M4 14l2.2 3.6A8 8 0 0 0 19.3 15" />
+    </>,
+    close: <path d="m6 6 12 12M18 6 6 18" />,
+    logout: <path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m6-13 5 5-5 5m5-5H9" />,
+    menu: <path d="M3.5 6h17M3.5 12h17M3.5 18h17" />,
+    check: <path d="m5 12 4.5 4.5L19 7" />,
   };
-
-  const paths: Record<string, ReactNode> = {
-    notification: (
-      <>
-        <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4" {...common} />
-      </>
-    ),
-    reserve: (
-      <>
-        <path d="M12 5v14M5 12h14" {...common} />
-      </>
-    ),
-    visit: (
-      <>
-        <path d="M7 3.8h10a2 2 0 0 1 2 2v14.4H5V5.8a2 2 0 0 1 2-2Z" {...common} />
-        <path d="M8.5 8h7M8.5 12h7M8.5 16h4" {...common} />
-      </>
-    ),
-    sync: (
-      <>
-        <path d="M19.2 8.2A7.7 7.7 0 0 0 5.4 6.6L3 9" {...common} />
-        <path d="M3 4.8V9h4.2M4.8 15.8a7.7 7.7 0 0 0 13.8 1.6L21 15" {...common} />
-        <path d="M21 19.2V15h-4.2" {...common} />
-      </>
-    ),
-    close: (
-      <>
-        <path d="m6 6 12 12M18 6 6 18" {...common} />
-      </>
-    ),
-    logout: (
-      <>
-        <path d="M10 5H5.5A1.5 1.5 0 0 0 4 6.5v11A1.5 1.5 0 0 0 5.5 19H10" {...common} />
-        <path d="m14.5 8 4 4-4 4M18.5 12H9" {...common} />
-      </>
-    ),
-    menu: (
-      <>
-        <path d="M4 7h16M4 12h16M4 17h16" {...common} />
-      </>
-    ),
-    check: (
-      <>
-        <path d="m5.5 12.5 4 4 9-9" {...common} />
-      </>
-    ),
-  };
-
   return (
-    <svg className={styles.icon} viewBox="0 0 24 24" aria-hidden="true">
+    <svg className={styles.icon} width="20" height="20" viewBox="0 0 24 24"
+      fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
+      strokeLinejoin="round" aria-hidden="true" focusable="false">
       {paths[name]}
     </svg>
+  );
+}
+
+function HeaderAction({ action }: { action: WorkspaceChromeAction }) {
+  const unread = action.icon === 'notification' ? /\s+\(([0-9]+)\)$/.exec(action.label) : null;
+  const label = unread ? action.label.slice(0, unread.index) : action.label;
+  return (
+    <button
+      type="button"
+      className={`${styles.action} ${styles[`action_${action.variant ?? 'secondary'}`]}`}
+      data-action={action.icon}
+      aria-label={action.label}
+      title={action.label}
+      disabled={action.disabled}
+      aria-busy={action.busy || undefined}
+      onClick={action.onClick}
+    >
+      <span className={action.busy ? styles.spinning : styles.actionIcon}>
+        <ChromeIcon name={action.icon} />
+      </span>
+      <span className={styles.actionLabel}>{label}</span>
+      {unread && (
+        <span className={styles.unread} aria-hidden="true">
+          {unread[1].length > 3 ? '999+' : unread[1]}
+        </span>
+      )}
+    </button>
   );
 }
 
@@ -183,6 +176,7 @@ function WorkspaceProjectPicker({
       <button
         type="button"
         className={styles.projectTrigger}
+        title={selectedLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen(value => !value)}
@@ -369,7 +363,7 @@ export function WorkspaceChrome({
             </button>
             <div className={styles.heading}>
               <p>{eyebrow}</p>
-              <h1>{title}</h1>
+              <h1 title={title}>{title}</h1>
             </div>
           </div>
 
@@ -381,21 +375,7 @@ export function WorkspaceChrome({
               onSelect={onProjectSelect}
             />
             <div className={styles.actions}>
-              {actions.map(action => (
-                <button
-                  type="button"
-                  key={action.id}
-                  className={`${styles.action} ${styles[`action_${action.variant ?? 'secondary'}`]}`}
-                  disabled={action.disabled}
-                  aria-busy={action.busy || undefined}
-                  onClick={action.onClick}
-                >
-                  <span className={action.busy ? styles.spinning : ''}>
-                    <ChromeIcon name={action.icon} />
-                  </span>
-                  <span>{action.label}</span>
-                </button>
-              ))}
+              {actions.map(action => <HeaderAction action={action} key={action.id} />)}
             </div>
           </div>
         </header>

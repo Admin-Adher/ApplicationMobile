@@ -154,3 +154,19 @@
   .search, .list { grid-column: 1 / -1; }
   .heading h3 { font-size: 15px; }
 }
+
+@container plan-preview (max-width: 980px) {
+  .header[data-plan-controls] .nav {
+    max-width: none;
+  }
+
+  .header[data-plan-controls] [data-prw-plan-actions] > :is(button, a),
+  .header[data-plan-controls] [data-prw-more-action] {
+    min-width: 44px;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border-radius: 9px;
+    justify-content: center;
+  }
+}

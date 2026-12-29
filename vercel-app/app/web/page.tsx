@@ -11493,7 +11493,7 @@ function WebPdfPlan({
   const externalUri = allowExternalOpen ? uri : '';
   const pdfShell = (
     <div
-      className={`${styles.webPdfShell} ${isFullscreen ? styles.webPdfShellFullscreen : ''}`}
+      className={`${styles.webPdfShell} ${workspaceStyles.reader} ${isFullscreen ? styles.webPdfShellFullscreen : ''}`}
       role={isFullscreen ? 'dialog' : undefined}
       aria-modal={isFullscreen || undefined}
       aria-label={isFullscreen ? name : undefined}
@@ -11506,37 +11506,37 @@ function WebPdfPlan({
               aria-label={t('plans.zoomOut')}
               disabled={!zoomReady}
               onClick={() => changePlanZoom(-1)}
-            >−</button>
+            ><WorkspaceIcon name="minus" size={18} /></button>
             <strong aria-live="polite" aria-label={t('plans.zoomLevel')}>{zoomLabel}</strong>
             <button
               type="button"
               aria-label={t('plans.zoomIn')}
               disabled={!zoomReady}
               onClick={() => changePlanZoom(1)}
-            >+</button>
+            ><WorkspaceIcon name="plus" size={18} /></button>
           </div>
+          <PageAction task="plan" compact projectId={planContext.projectId}
+            context={{ choice: planContext.id, page: pageNumber, label: name, currentPage,
+              currentPdf: !isImage && renderReady ? currentPdf : undefined }} />
+          <PageAction task="chat" compact projectId={planContext.projectId}
+            context={{ ...planChatContext({ ...planContext, name }), page: pageCount > 1 ? pageNumber : undefined }} />
           {pageCount > 1 && (
             <div className={styles.webPdfZoomControls} role="group" aria-label={t('plans.pages')}>
               <button type="button" aria-label={t('plans.previousPage')} disabled={pageNumber <= 1 || loading} onClick={() => {
                 cancelLiveDrawing();
                 setMoveMode(false);
                 setPageNumber(value => value - 1);
-              }}>‹</button>
+              }}><WorkspaceIcon name="back" size={18} /></button>
               <strong aria-live="polite">{pageNumber}/{pageCount}</strong>
               <button type="button" aria-label={t('plans.nextPage')} disabled={pageNumber >= pageCount || loading} onClick={() => {
                 cancelLiveDrawing();
                 setMoveMode(false);
                 setPageNumber(value => value + 1);
-              }}>›</button>
+              }}><WorkspaceIcon name="chevron" size={18} /></button>
             </div>
           )}
-          <PageAction task="plan" compact projectId={planContext.projectId}
-            context={{ choice: planContext.id, page: pageNumber, label: name, currentPage,
-              currentPdf: !isImage && renderReady ? currentPdf : undefined }} />
-          <PageAction task="chat" compact projectId={planContext.projectId}
-            context={{ ...planChatContext({ ...planContext, name }), page: pageCount > 1 ? pageNumber : undefined }} />
-          <button type="button" disabled={!zoomReady} onClick={activatePdfFit} aria-label={t('plans.fit')}>
-            <span className={styles.webPdfToolbarIcon} aria-hidden="true">↔</span>
+          <button type="button" disabled={!zoomReady} onClick={activatePdfFit} title={t('plans.fit')} aria-label={t('plans.fit')}>
+            <span className={styles.webPdfToolbarIcon} aria-hidden="true"><WorkspaceIcon name="fit" size={18} /></span>
             <span className={styles.webPdfToolbarLabel}>{t('plans.fit')}</span>
           </button>
           <button
@@ -11547,9 +11547,10 @@ function WebPdfPlan({
               setIsFullscreen(value => !value);
             }}
             aria-pressed={isFullscreen}
+            title={isFullscreen ? t('plans.reduce') : t('plans.bigPlan')}
             aria-label={isFullscreen ? t('plans.reduce') : t('plans.bigPlan')}
           >
-            <span className={styles.webPdfToolbarIcon} aria-hidden="true">⛶</span>
+            <span className={styles.webPdfToolbarIcon} aria-hidden="true"><WorkspaceIcon name={isFullscreen ? 'shrink' : 'expand'} size={18} /></span>
             <span className={styles.webPdfToolbarLabel}>{isFullscreen ? t('plans.reduce') : t('plans.bigPlan')}</span>
           </button>
           {canMovePins && focusedPin && (
@@ -11593,10 +11594,12 @@ function WebPdfPlan({
               className={styles.webPdfActionMenuButton}
               aria-expanded={actionMenuOpen}
               aria-controls={actionMenuId}
+              aria-label={t('plans.moreActions')}
+              title={t('plans.moreActions')}
               aria-haspopup="true"
               onClick={() => setActionMenuOpen(value => !value)}
             >
-              <span aria-hidden="true">•••</span>
+              <span aria-hidden="true"><WorkspaceIcon name="more" size={18} /></span>
               <span className={styles.webPdfToolbarLabel}>{t('plans.moreActions')}</span>
             </button>
             {actionMenuOpen && (

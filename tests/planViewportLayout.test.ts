@@ -39,8 +39,20 @@ function layout(compact: boolean, libraryHidden: boolean, open: boolean) {
     <section class="app-workspace app-workspaceContained workspacePlans" data-operational-mobile="true">
       <header class="app-topbar">
         <div class="app-headingRow"><button class="app-mobileMenu">☰</button><div class="app-heading"><p>Chantier</p><h1>Plans</h1></div></div>
-        <div class="app-controls"><div class="app-projectPicker"><button class="app-projectTrigger">Chantier de démonstration</button></div>
-          <div class="app-actions"><button class="app-action">Synchroniser</button></div></div>
+        <div class="app-controls">
+          <div class="app-projectPicker"><button class="app-projectTrigger"><span class="app-projectIndicator"></span>
+            <span class="app-projectValue"><strong>Chantier de démonstration</strong><small>Chantier actif</small></span><span class="app-chevron"></span></button></div>
+          <div class="app-actions">
+            <button class="app-action" data-action="notification" aria-label="Notifications (203)">
+              <span class="app-actionIcon">${icon}</span><span class="app-actionLabel">Notifications</span><span class="app-unread">203</span></button>
+            <button class="app-action" data-action="reserve" aria-label="Nouvelle réserve">
+              <span class="app-actionIcon">${icon}</span><span class="app-actionLabel">Nouvelle réserve</span></button>
+            <button class="app-action" data-action="visit" aria-label="Nouvelle visite">
+              <span class="app-actionIcon">${icon}</span><span class="app-actionLabel">Nouvelle visite</span></button>
+            <button class="app-action" data-action="sync" aria-label="Synchroniser">
+              <span class="app-actionIcon">${icon}</span><span class="app-actionLabel">Synchroniser</span></button>
+          </div>
+        </div>
       </header>
       <div class="twoCols plansLayout prw-planRoot" data-testid="web-plans-workspace" data-has-plan="true"
         data-library-hidden="${libraryHidden}" data-compact-detail="${compact}">
@@ -68,13 +80,15 @@ function layout(compact: boolean, libraryHidden: boolean, open: boolean) {
           </div>
           <div class="planWorkArea ${open ? 'planWorkAreaWithReservePanel' : 'planWorkAreaReserveCollapsed'}" data-prw-plan-workarea data-reserves-open="${open}">
             <div class="planCanvas" data-prw-plan-canvas data-file-type="pdf">
-              <div class="webPdfShell">
+              <div class="webPdfShell prw-reader">
                 <div class="webPdfToolbar" data-web-pdf-toolbar><div class="webPdfToolbarPrimary" data-web-pdf-primary-actions>
                   <div class="webPdfZoomControls"><button>−</button><strong>100%</strong><button>+</button></div>
                   <button class="assistant-smart" data-task="plan" data-icon="true" aria-label="Lire le plan">${icon}</button>
                   <button class="assistant-smart" data-task="chat" data-icon="true" aria-label="Poser une question">${icon}</button>
-                  <button>↔<span class="webPdfToolbarLabel">Adapter</span></button><button>⛶</button>
-                  <button class="webPdfToolbarDesktopAction">Annoter</button></div><div class="webPdfActionMenu"><button class="webPdfActionMenuButton">…</button></div>
+                  ${open ? '<div class="webPdfZoomControls" role="group"><button>‹</button><strong>12/35</strong><button>›</button></div>' : ''}
+                  <button aria-label="Adapter"><span aria-hidden="true">${icon}</span><span class="webPdfToolbarLabel">Adapter</span></button>
+                  <button aria-label="Grand plan"><span aria-hidden="true">${icon}</span><span class="webPdfToolbarLabel">Grand plan</span></button>
+                  <button class="webPdfToolbarDesktopAction">Annoter</button></div><div class="webPdfActionMenu"><button class="webPdfActionMenuButton" aria-haspopup="true" aria-label="Plus d’actions"><span aria-hidden="true">${icon}</span><span class="webPdfToolbarLabel">Plus d’actions</span></button></div>
                 </div>
                 <div class="webPdfViewport"><div class="webPdfPage" style="box-sizing:content-box"><canvas class="webPdfCanvas" width="160" height="100" data-visible="true"></canvas></div></div>
               </div>
@@ -123,7 +137,7 @@ it.runIf(run)('fits the PDF viewport and reserve controls inside the visible wor
     }, sheets);
     for (const [width, height] of [
       [1181, 600], [1280, 540], [1280, 650], [1366, 768], [1440, 900], [1920, 1080],
-      [1024, 768], [844, 390], [740, 360], [568, 320], [390, 844], [320, 640],
+      [1024, 768], [921, 547], [844, 390], [740, 360], [568, 320], [390, 844], [320, 640],
     ]) {
       const compact = width <= 1180;
       await page.setViewport({ width, height });
@@ -132,6 +146,18 @@ it.runIf(run)('fits the PDF viewport and reserve controls inside the visible wor
           const label = `${width}×${height}, library=${!compact && !libraryHidden}, reserves=${open}`;
           const boxes = await page.evaluate((html: string) => {
             document.body.innerHTML = html;
+            const actions = Array.from(document.querySelectorAll<HTMLButtonElement>('.app-actions button'));
+            for (const [index, button] of actions.entries()) {
+              const box = button.getBoundingClientRect();
+              const label = button.querySelector<HTMLElement>('.app-actionLabel')!;
+              const previous = actions[index - 1]?.getBoundingClientRect();
+              if (box.width < 44 || box.height < 44 || button.scrollWidth > button.clientWidth + 1
+                || label.scrollWidth > label.clientWidth + 1 || box.right > innerWidth + 1
+                || (previous && previous.bottom > box.top && previous.right > box.left + 1)
+                || !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))) {
+                throw new Error(`Overlapping or clipped ${button.dataset.action} at ${innerWidth}×${innerHeight}`);
+              }
+            }
             const selectors = [
               '.webPdfViewport', '.webPdfShell',
               '[data-prw-plan-reserve-rail], [data-prw-plan-reserves] button[aria-expanded]',
