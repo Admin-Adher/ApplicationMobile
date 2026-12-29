@@ -27,9 +27,11 @@ function configuration(env,methods=['applyWrite','resolveWrite','blockWrites','i
   const raw=env.PLAN_GUARD_SCOPE;
   check(typeof raw==='string'&&raw.length<=2048);
   const scope=JSON.parse(raw);
-  check(JSON.stringify(scope)===raw&&exact(scope,[...fields,'adapters'])&&uuid(scope.org)&&id(scope.site)&&
+  const journal=scope.journal==='independent-v1'&&scope.domain==='control';
+  check(!journal||env.GUARD_D1_DDL===undefined);
+  check(JSON.stringify(scope)===raw&&exact(scope,[...fields,'adapters',...(journal?['journal']:[])])&&uuid(scope.org)&&id(scope.site)&&
     typeof scope.domain==='string'&&Object.hasOwn(resources,scope.domain));
-  const names=resources[scope.domain],bindings=new Map();
+  const names=journal?resources.control.filter(x=>x!=='d1-ddl'):resources[scope.domain],bindings=new Map();
   check(exact(scope.adapters,names)&&names.every(k=>uuid(scope.adapters[k]))&&
     new Set(Object.values(scope.adapters)).size===names.length);
   for(const name of names){
@@ -85,10 +87,15 @@ export function createExclusionGuard(storage,env){
   }
   async function observe(row,method){
     const start=Date.now();
+    // Fresh per call, including the two separate observations during a
+    // drain. The operator and the caller cannot select a storage round.
+    const round=scope.domain==='storage'?nonce():undefined;
     const checks=names.map(async resource=>{
       const query=Object.freeze({...scope,resource,adapter:adapters[resource],baseline:row.baseline,
         hold:row.hold,challenge:nonce()});
-      const answer=await bindings.get(resource)[method](query);
+      const answer=round&&resource!=='kv-writers'
+        ?await bindings.get(resource)[method](query,round)
+        :await bindings.get(resource)[method](query);
       check(exact(answer,[...Object.keys(query),'status','observed','inFlight','protectedThrough','release'])&&
         matches(answer,query)&&answer.status==='held'&&answer.inFlight===0&&
         answer.release==='quarantine-and-drain'&&stamp(answer.observed,start)&&

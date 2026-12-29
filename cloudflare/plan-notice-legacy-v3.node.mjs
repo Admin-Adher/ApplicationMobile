@@ -405,3 +405,29 @@ test('guarded legacy admission stays site scoped and refuses an outdated UTC day
   assert.equal(await send(null,row,...args,'1999-01-01'),undefined);
   await assert.rejects(send(null,row,...args),/NOTICE_ADMISSION/);
 });
+
+test('journal configuration closes the legacy reserve pilot even with a missing or stale cutover flag',()=>{
+  for(const field of ['PLAN_JOURNAL_READ_MODE','PLAN_JOURNAL_READ_PG','PLAN_JOURNAL_READ_MINIMUM','PLAN_JOURNAL_MODE']){
+    for(const mode of [undefined,'guarded','fenced']){
+      const env={...fence,[field]:'configured',PLAN_NOTICE_V3_LEGACY:mode};
+      assert.equal(gate(env)(row),false);
+      assert.equal(gate(env)({...row,chantier_id:null}),false);
+      assert.equal(gate(env)({...row,chantier_id:'outside'}),true);
+      assert.equal(gate(env)({...row,organization_id:randomUUID()}),true);
+      assert.throws(()=>gate({...env,PLAN_READER_V3_SITE:undefined})(row),/NOTICE_CONFIGURATION/);
+    }
+  }
+});
+
+test('journal pilot cannot start a claim, call a provider or acknowledge legacy reserve notifications',async()=>{
+  for(const mode of [undefined,'guarded']){
+    const env={...fence,PLAN_JOURNAL_READ_MODE:'primary-v1',PLAN_NOTICE_V3_LEGACY:mode};
+    const run=load('lib/plan-notice-legacy-v3','runLegacyDispatch',{process:{env}});
+    const forbidden=()=>assert.fail('unexpected external operation');
+    for(const kind of ['reserve-created','reserve-status-changed','reserve-overdue']){
+      for(const channel of ['push','email']){
+        assert.equal(await run({rpc:forbidden},row,kind,channel,undefined,forbidden,forbidden),undefined);
+      }
+    }
+  }
+});

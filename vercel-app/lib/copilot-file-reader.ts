@@ -1,3 +1,4 @@
+import {legacyR2UrlAllowed} from './r2';
 import {isEuSignedRead} from './eu-replica';
 import type { PDFPageProxy } from 'pdfjs-dist';
 import { passages, type PageText } from '../../lib/copilot/retrieval';
@@ -29,7 +30,7 @@ function signedObject(value: string) {
       url.pathname.length > bucket.length + 2 && param('X-Amz-Algorithm') === 'AWS4-HMAC-SHA256' &&
       param('X-Amz-SignedHeaders') === 'host' && /^[a-f0-9]{64}$/.test(param('X-Amz-Signature')) &&
       /^\d{8}T\d{6}Z$/.test(param('X-Amz-Date')) && /\/\d{8}\/auto\/s3\/aws4_request$/.test(param('X-Amz-Credential')) &&
-      Number(param('X-Amz-Expires')) > 0 && Number(param('X-Amz-Expires')) <= 900) return url;
+      Number(param('X-Amz-Expires')) > 0 && Number(param('X-Amz-Expires')) <= 900 && legacyR2UrlAllowed(url)) return url;
 
   const origin = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? process.env.EXPO_PUBLIC_SUPABASE_URL)?.trim().replace(/\/$/, '');
   if (url.origin === origin && /^[a-z0-9-]+\.supabase\.co$/.test(url.hostname) &&

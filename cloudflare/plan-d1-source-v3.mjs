@@ -5,6 +5,7 @@
 import {createHash} from 'node:crypto';
 import {Buffer} from 'node:buffer';
 import {isDeepStrictEqual as same} from 'node:util';
+import {fenceKind} from './plan-journal-fence-v3.mjs';
 import {readReserveD1} from './plan-journal-v3.mjs';
 import {readSheetsD1} from './plan-d1-sheet-v3.mjs';
 import {assertPublishedPhotoCoverage} from './plan-photo-import-v3.mjs';
@@ -101,9 +102,13 @@ export async function verifyPublicationAssets(catalog,site,readPreparedV2,validU
   current();
 }
 
-export function createD1Source({db,pilot,directory,sessionsForSite,publicationDirectory,readPreparedV2,ttlMs=300000,verifyExternalFence,renewFrom}) {
+export function createD1Source({db,pilot,directory,sessionsForSite,publicationDirectory,readPreparedV2,ttlMs=300000,verifyExternalFence,renewFrom,journalCeiling}) {
+  if(journalCeiling!==undefined)
+    check(pilot?.journal==='independent-v1'&&renewFrom===undefined&&live(journalCeiling),'PLAN_JOURNAL_CLOSED');
   const {org,site,baseline,admissions,requirePhotoRegistry}=structuredClone(pilot);
   const direct=pilot.publication==='directory';
+  const journalFence=pilot.journalFence;
+  check(journalFence===undefined||journalFence==='independent-v1'&&pilot.journal===journalFence,'FENCE');
   const compact=pilot.compact===true;
   check(!compact||direct&&ttlMs<=300000,'DISABLED');
   check(renewFrom===undefined||compact&&uuid(renewFrom),'DISABLED');
@@ -123,7 +128,7 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
     check(o===org&&s===site&&['mutate','authorize','publish'].includes(operation)&&/^[a-f0-9]{32}$/.test(nonce),'FENCE');
     const proof=await verifyExternalFence(Object.freeze({org,site,operation,nonce,baseline}));
     check(proof?.operation===operation&&proof.nonce===nonce&&proof.org===org&&proof.site===site&&
-      proof.baseline===baseline&&proof.ddlFenced===true&&proof.legacyRoutesFenced===true&&
+      proof.baseline===baseline&&fenceKind(proof,journalFence)&&proof.legacyRoutesFenced===true&&
       proof.mediaWritersFenced===true&&proof.sourceWritesFenced===true&&proof.membershipsFenced===true&&
       proof.reviewsFenced===true&&live(proof.validUntil)&&(!direct||proof.liveReadersOnly===true),'FENCE');
     return proof.validUntil;
@@ -196,7 +201,7 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
       candidate:JSON.parse(initial[i].candidate),prepared:JSON.parse(initial[i].prepared)}));
     await assertPublishedPhotoCoverage(d,{org,site,baseline},reserve.reserves,catalog.map(r=>r.meta.id));
     const descriptor={siteName:base.site_name,ai:base.ai===1,expectedPlans:catalog.length,
-      expectedPins:catalog.reduce((n,r)=>n+r.pins.length,0),validUntil:Math.min(deadline,base.valid_until,Date.now()+ttlMs)};
+      expectedPins:catalog.reduce((n,r)=>n+r.pins.length,0),validUntil:Math.min(deadline,base.valid_until,Date.now()+ttlMs,journalCeiling??Infinity)};
     check(live(descriptor.validUntil),'FENCE');
     return {descriptor,catalog,reserve,sheet};
   }

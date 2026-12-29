@@ -8,34 +8,6 @@ browser push require a separate trusted delivery service. The private
 authority factory below requires an independent live interlock. No service
 binding, destination credentials or production schedule is installed.
 
-See [consent and dispatch checks](plan-consent-guard-v3.md) for the
-additional database migrations, guarded legacy drain, RPC service and
-final private vault check. An active pilot using this guard must select
-the vault for every channel, including Expo.
-
-## Initial installation on a compact primary
-
-Keep every client, timer and sender disconnected. After importing and
-sealing the baseline, verify the journal reconciliation and the independent
-exclusions. Complete the compact migration before any derived publication.
-Use the offline Node export `compactNoticeBatch({org,site,baseline})` in
-`plan-notice-install-v3.mjs`. Its three inputs come from the approved private
-scope. Never log the arguments or returned parameter list.
-
-Use a single atomic D1 batch with the returned SQL and bound parameters,
-one entry per statement. Do not execute individual files for this layout.
-The initial and final checks are part of the same transaction. The first
-refuses the wrong site, unfinished imports, competing writers, absent
-compact views, existing notice objects or a first publication. The last
-verifies the expected objects and the absence of dispatchable work. Each
-successful check appends one marker to the compact installation table.
-
-Refuse installation if the available free quota cannot fit all 68 statements
-in one transaction with headroom. Never split the batch or retry a timeout.
-Reconcile all 66 definitions, four compact checks and empty notice tables
-on the primary before proceeding. No reset, deletion, activation or
-delivery is part of this procedure.
-
 ## Before enabling the Worker
 
 1. Keep the existing producers under operator control. Follow
@@ -43,7 +15,7 @@ delivery is part of this procedure.
    actor and company, prepare the consent import, install revocations,
    reconcile history and independently fence every old delivery path.
    Preview requires the verified fence and drained history too.
-2. For the original full layout, apply the current journal and policy
+2. On the private writer primary apply the current journal and policy
    schemas, then `plan-reminders-v3.sql`, `plan-notice-relay-v3.sql` and
    `plan-notice-provider-v3.sql` in order. Review any existing experimental
    schema first. Keep historical claims, suppressions and receipts intact.
@@ -87,7 +59,7 @@ Keep these values outside client configuration, logs and deployment files.
 ## Private authority installation
 
 Run `createNoticeAuthority` from `plan-notice-authority-v3.mjs` inside a
-separate, operator-only RPC service. Bind its six delivery methods below
+separate, operator-only RPC service. Bind its seven delivery methods below
 to `PLAN_NOTICE_AUTHORITY`. Give only the private source importer access
 to its `verifyNoticeImport` and `resolveTarget` methods. No HTTP entry
 point is needed. The factory has these inputs.
@@ -96,9 +68,10 @@ point is needed. The factory has these inputs.
   `companyKey` as the notification Worker. The separate `pool` must read
   the full, uncached primary projections from the import guide including
   account status. Do not expand the Worker's account-only login.
-- Apply `plan-notice-authority-v3.postgres.sql` once on the primary after
+- Apply `plan-notice-authority-v3.postgres.sql` and then
+  `plan-notice-gate-v3.postgres.sql` once on the primary after
   the D1 write fence and legacy daily ledger. Use an independent `vault`
-  pool with access to the private D1 lock function, legacy day holds and
+  pool with access to the private D1 lock function, the two checks below and
   the narrow address projections in the module. Its login needs permission
   to bypass row filtering on these specific projected reads. Restrict its
   ledger privileges to SELECT and INSERT on grants, checkouts, submissions
@@ -118,6 +91,43 @@ point is needed. The factory has these inputs.
   and endpoint, deliver the approved template, and persist the outcome
   before returning the counts required by `deliverPrivate`. An unbound
   private channel is disabled on import.
+
+### Withdrawal and duplicate protection on the primary
+
+Install the gate with all notification producers stopped. It expects
+an empty grant ledger. If grants already exist, preserve them and stop
+until an audited migration can backfill the exact per-endpoint keys.
+Use the operator role to insert one `actor` UUID per reviewed recipient
+in `private.plan_notice_epochs`. Grant the vault login only EXECUTE on
+`private.plan_notice_actor_epoch(uuid)` and
+`private.plan_notice_daily_holds(uuid,text,date)` for these checks.
+Do not grant direct access to epochs or contact slots. Keep transactions
+at READ COMMITTED and disable Hyperdrive query caching.
+
+Every preference, registration, subscription, profile or membership
+mutation advances the enrolled actor's epoch in the same transaction.
+A transfer invalidates both owners. An email opt-out change or truncation
+conservatively invalidates all pending grants. No handler can reset the
+epoch. Re-enabling a preference cannot revive an earlier attempt.
+PostgreSQL rechecks the original epoch under a shared lock at grant,
+checkout and submission. A missing trigger or enrollment stops dispatch.
+Any collision on a physical endpoint within a reserve, channel and slot
+rejects the entire batch, even across different recipient sets. Preserve
+the HMAC key and every consumed slot across releases and rollback.
+
+The private daily check combines the existing day ledger, both reserve
+markers and the email notification log. Include every resulting slot as
+an all-recipient hold in the current UTC history. Retain older evidence
+separately. Never advance counters or resend an old slot to resolve a
+disagreement. This check is a veto. The independent provider interlock
+must still cover any withdrawal between the final transaction and actual
+submission. Stop if that protection is unavailable. Test the final RPC
+latency under the relay deadline, without extending it.
+
+For rollback, stop new dispatches and drain in-flight calls first.
+Leave the immutable ledgers and invalidation triggers in place.
+An older Worker lacks the final release check and cannot be reactivated
+against this deployment.
 
 ### Required independent interlock
 
@@ -177,8 +187,13 @@ ambiguous state. The Worker cannot infer these guarantees from D1 alone.
   `summary`. Check live revocations, status, scope, destination ownership,
   historical and current receipts again under the same lock. Return the
   same authorization with `leaseCurrent`, `sameEndpoints` and `historyClear`
-  confirmed. Only an Expo-only route returns `tokens`, in the precise
-  order covered by the authorization. Reject reuse of a checkout.
+  confirmed. This step never returns tokens. Reject reuse of a checkout.
+- `releaseExpo(lease)` runs only after consumption of the D1 provider
+  call. It repeats the live checks, commits the unique submission on
+  the primary, then returns exactly `claim`, `endpointSet` and the ordered
+  `tokens` for that Expo-only route. The provider verifies the binding
+  and deadline before contacting Expo. A failed or uncertain release
+  consumes the pending D1 attempt. Never retry it.
 - `storeExpoTickets(lease,outcomes)` persists the ordered per-destination
   outcomes privately. Each contains either `outcome='accepted'` and
   `ticket`, or `outcome='declined'` and `invalid=true`. Return exactly

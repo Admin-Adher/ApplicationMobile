@@ -24,8 +24,8 @@ operator procedures.
   initial import. A pin identifies the expected exclusion and proves nothing
   about whether it exists.
 - Three independently administered private service bindings must inspect
-  the actual systems that deny competing writes. The [controller implementation](plan-exclusion-guard-v3.md) requires
-  exclusive resource adapters and a verified transfer of ownership. While any dependency is missing, keep the site
+  the actual systems that deny competing writes. These external controllers
+  are **not supplied** here. While any dependency is missing, keep the site
   closed. A database row, an operator declaration, a static mock or a poll
   of previously successful requests cannot establish durable exclusion.
 
@@ -72,3 +72,45 @@ Run `node --test cloudflare/plan-fence-v3.node.mjs` with Node 24. Tests
 exercise the real SQLite coordinator and journals with simulated PostgreSQL
 and external RPCs. Validate real controller behavior, credentials, latency,
 billing limits and loss of exclusion separately before enabling traffic.
+
+## Scoped source protection
+
+Keep the original split store live for unrelated conversions. Before the
+drain, derive two private, canonical inventories from the reviewed scope.
+
+- On the shared split Worker set `PLAN_SOURCE_KV_GROUPS` to the distinct
+  lowercase v4 manifest UUIDs in ascending ASCII order, comma separated.
+  Set `PLAN_SOURCE_KV_PIN` to the lowercase SHA-256 of those exact UTF-8 bytes.
+  Leave `PLAN_KV_LAYOUT` absent there. Signed PUT and DELETE requests for
+  those groups are denied even if signed before the update.
+- On the server set `PLAN_SOURCE_R2_KEYS` to the distinct lowercase SHA-256
+  digests of the UTF-8 logical source keys, sorted and joined as above.
+  Set `PLAN_SOURCE_R2_PIN` to the SHA-256 of this list with the same encoding.
+  No original key or inventory belongs in client variables or build logs.
+  The shared bucket stays unchanged. Confirm uploads, deletes and cleanup
+  on unrelated synthetic keys still work before approving the drain.
+
+Pass only the split Worker's two fields as `source` to the private release
+diagnostic. Verify `batch.groups`, `batch.objects`, `batch.kvPin` and
+`batch.r2Pin` against independently captured source receipts. Compare the
+optional layer mode on both servers. Never infer an exclusion from these
+checks. Retire direct writers and older deployment URLs separately, wait
+for every previously issued PUT to expire (600 seconds for the common
+signer), drain pending uploads and media jobs and recheck all object
+identities. The storage controller must keep enforcing this exclusion.
+
+## Optional scoped RPC sessions
+
+Set `PLAN_FENCE_SESSION=rpc-session-v1` on both the command Worker and
+its private fence service only after all three private enforcers implement
+`openInspection()`. Each should return `guardSession(RpcTarget, query =>
+this.inspectExclusion(query))` using its own live inspector and the Workers
+RPC base class. Do not bind a placeholder or proxy an additional Worker.
+Test service invocation and subrequest budgets on the deployed versions.
+
+Within one command, this opens one fence and three guard capabilities.
+Only the capabilities are reused. Every check still takes two independent
+observations of each guard and checks both primary stores. Failed probes
+close the session. Handles are disposed at the end of each request or
+scheduled tick. The local test counts openings and observations, without
+certifying the actual Workers limits or the presence of the controllers.

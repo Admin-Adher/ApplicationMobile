@@ -1,3 +1,6 @@
+import {progressSelection,progressView} from './plan-journal-progress-v3.mjs';
+import {activeProgressD1} from './plan-d1-sheet-v3.mjs';
+import {fenceKind} from './plan-journal-fence-v3.mjs';
 import {readJournalPhotoCandidate} from './plan-journal-photo-mirror-v3.mjs';
 // The live entry always supplies its own verifier. No environment flag or
 // request can select the old signed-only verifier inside this Worker.
@@ -20,7 +23,7 @@ const routes=new Map([
   ['/private/plan-v3/photo',photo],
   ['/private/plan-v3/media',media],
 ]);
-const guards=['ddlFenced','legacyRoutesFenced','mediaWritersFenced','sourceWritesFenced',
+const guards=['legacyRoutesFenced','mediaWritersFenced','sourceWritesFenced',
   'membershipsFenced','reviewsFenced','liveReadersOnly'];
 const exact=(x,keys)=>x&&typeof x==='object'&&Object.getPrototypeOf(x)===Object.prototype&&
   Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
@@ -35,6 +38,8 @@ function configuration(env){
       (env.PLAN_JOURNAL_READ_MODE==='primary-v1'&&env.PLAN_ACCOUNT_MODE==='projection-v1')));
   check(env.PLAN_JOURNAL_SYNC_MODE===undefined||(env.PLAN_JOURNAL_SYNC_MODE==='complete-v1'&&
     env.PLAN_JOURNAL_READ_MODE==='primary-v1'&&env.PLAN_SUBCONTRACTOR_SYNC===undefined));
+  check(env.PLAN_JOURNAL_PROGRESS_MODE===undefined||(env.PLAN_JOURNAL_PROGRESS_MODE==='sheet-v1'&&
+    env.PLAN_JOURNAL_SYNC_MODE==='complete-v1'));
   check(env.PLAN_JOURNAL_PHOTO_MODE===undefined||(env.PLAN_JOURNAL_PHOTO_MODE==='eu-v1'&&
     env.PLAN_JOURNAL_SYNC_MODE==='complete-v1'));
   const raw=env.PLAN_COMMAND_PILOT;
@@ -120,7 +125,8 @@ async function authorize(env,pilot,user,path){
     (path!=='/private/plan-v3/reserve-report'||user.permissions.canExport===true));
   const claim={org,site,baseline,operation:'authorize',nonce:randomBytes(16).toString('hex')};
   const proof=await env.PLAN_FENCE.verifyFence({...claim});
-  check(Object.entries(claim).every(([k,v])=>proof?.[k]===v)&&guards.every(k=>proof[k]===true)&&
+  check(Object.entries(claim).every(([k,v])=>proof?.[k]===v)&&
+    fenceKind(proof,env.PLAN_JOURNAL_READ_MODE==='primary-v1'?'independent-v1':undefined)&&guards.every(k=>proof[k]===true)&&
     live(proof.validUntil));
   const row=await current(env.PLAN_DB,pilot,user);
   return {row,expires:Math.min(row.deadline,user.expires,proof.validUntil)};
@@ -147,12 +153,13 @@ export function createLiveReader({Pool,send=globalThis.fetch}){
     try{
       const path=new URL(request.url).pathname,reader=routes.get(path);
       const token=/^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/.exec(request.headers.get('authorization')??'')?.[1];
-      if(!reader||!token||token.length>16384||request.signal.aborted)return deny();
+      const progress=path==='/private/plan-v3/read-progress'&&env.PLAN_JOURNAL_PROGRESS_MODE==='sheet-v1';
+      if((!reader&&!progress)||!token||token.length>16384||request.signal.aborted)return deny();
       const pilot=configuration(env);
       const mode=env.PLAN_JOURNAL_READ_MODE;
       const syncList=path==='/private/plan-v3/sync'&&env.PLAN_JOURNAL_SYNC_MODE==='complete-v1';
       const photos=path==='/private/plan-v3/photo'&&env.PLAN_JOURNAL_PHOTO_MODE==='eu-v1';
-      if(mode!==undefined&&!photos&&!syncList&&path!=='/private/plan-v3/read'&&
+      if(mode!==undefined&&!photos&&!progress&&!syncList&&path!=='/private/plan-v3/read'&&
         !(path==='/private/plan-v3/media'&&env.PLAN_PDF_EU_MODE==='inventory-v1'))return deny(503);
       let verified,signature,pool;
       if(path==='/private/plan-v3/sync'&&env.PLAN_SUBCONTRACTOR_SYNC!==undefined){
@@ -189,7 +196,17 @@ export function createLiveReader({Pool,send=globalThis.fetch}){
       const valid=()=>verified&&live(verified.expires)&&!request.signal.aborted&&Math.abs(Date.now()-verified.time)<=20000;
       let result;
       try{
-        result=await reader(verify).fetch(request,env);
+        if(progress){
+          const mac=await verify(request,env.PLAN_READER_SECRET,path,24576);
+          if(!mac||!valid())return deny();
+          const query=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(mac.body));
+          progressSelection(pilot,query);
+          const source=await activeProgressD1(env.PLAN_DB,verified.user,query,verified.expires,verified.row.gen);
+          check(valid());
+          result=new Response(progressView(query,source,{control:JSON.parse(verified.row.control),
+            authority:{role:verified.user.role,permissions_override:verified.user.permissionsOverride},
+            revision_number:source.revision,uploaded_at:source.uploaded}).payload);
+        }else result=await reader(verify).fetch(request,env);
         if(result.status!==200)return result;
         if(photos){
           const nonce=result.headers.get('x-bt-photo-nonce');
@@ -199,7 +216,7 @@ export function createLiveReader({Pool,send=globalThis.fetch}){
             epoch:pilot.baseline,generation:verified.row.gen,actor:verified.user.actor});
           check(decision.gen===candidate.generation&&decision.actor===verified.user.actor);
           result=Response.json({decision,candidate},{headers:result.headers});
-        }else if(mode!==undefined)result=await journalEnvelope(env.PLAN_DB,pilot,verified.row.gen,result,syncList);
+        }else if(mode!==undefined)result=await journalEnvelope(env.PLAN_DB,pilot,verified.row.gen,result,progress||syncList);
         if(mode!==undefined){
           result.headers.set('x-bt-journal-until',String(verified.expires));
           result.headers.set('x-bt-journal-export',verified.user.permissions.canExport===true?'1':'0');
@@ -211,7 +228,8 @@ export function createLiveReader({Pool,send=globalThis.fetch}){
       // The generation may itself have changed during the second SQL read.
       check(valid()&&same(verified.row,await current(env.PLAN_DB,pilot,verified.user))&&valid()&&
         env.PLAN_JOURNAL_READ_MODE===mode&&(!photos||env.PLAN_JOURNAL_PHOTO_MODE==='eu-v1')&&
-        (!(syncList||photos)||(env.PLAN_JOURNAL_SYNC_MODE==='complete-v1'&&
+        (!progress||env.PLAN_JOURNAL_PROGRESS_MODE==='sheet-v1')&&
+        (!(syncList||photos||progress)||(env.PLAN_JOURNAL_SYNC_MODE==='complete-v1'&&
           env.PLAN_SUBCONTRACTOR_SYNC===undefined)));
       return result;
     }catch{return deny(503);}

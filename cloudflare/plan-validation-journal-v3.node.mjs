@@ -10,6 +10,7 @@ import {join} from 'node:path';
 
 const sql=readFileSync(new URL('./plan-validation-journal-v3.postgres.sql',import.meta.url),'utf8');
 const apiSql=readFileSync(new URL('./plan-journal-api-v3.postgres.sql',import.meta.url),'utf8');
+const inspectSql=readFileSync(new URL('./plan-journal-inspect-v3.postgres.sql',import.meta.url),'utf8');
 const noticeSql=readFileSync(new URL('./plan-journal-notice-check-v3.postgres.sql',import.meta.url),'utf8');
 test('operator notice check adds no trigger, table, write or grant',()=>{
   assert.doesNotMatch(noticeSql.replace(/--[^\n]*/g,'').replaceAll("'INSERT'","''"),
@@ -111,7 +112,7 @@ test('journal admission, projection and proof against an isolated primary',
     await db.query('update private.plan_v3_fence set org=$1,site=$2',[org,site]);
     await veto(db.query('begin;'+sql+'commit;'));
     await db.query('rollback;update private.plan_v3_fence set org=null,site=null');
-    await db.query('begin;'+sql+noticeSql+apiSql+'commit;');
+    await db.query('begin;'+sql+noticeSql+apiSql+inspectSql+'commit;');
     for(const role of ['anon','authenticated','service_role']){
       for(const entry of sig)assert.equal((await db.query('select has_function_privilege($1,$2,\'EXECUTE\') ok',[role,entry])).rows[0].ok,false);
       for(const table of ['scopes','operations','projections']){
@@ -135,6 +136,8 @@ test('journal admission, projection and proof against an isolated primary',
   const read=(challenge=randomNonce(),name=site)=>call(reader,readFn,[org,name,challenge]);
   const authorize=(a=args,c=writer)=>call(c,authFn,a);
   const project=(a=args,h=second.head,c=projector)=>call(c,projectFn,[...a,h.generation,h.digest]);
+  const inspect=(c=projector,grant=args,challenge=randomNonce())=>
+    call(c,projectFn,[...grant,null,'inspect-v1:'+challenge]);
   const gate=createPlanJournalReader({minimum:first.head,pool:reader});
   const consume=(published,load)=>gate.read(query,load??(async()=>({
     manifest:published.manifest,revision:published.head.revision,generation:published.head.generation,payload
@@ -149,6 +152,19 @@ test('journal admission, projection and proof against an isolated primary',
       await veto(conn.query('delete from private.plan_v3_journal_projections'),'42501');
       await veto(conn.query('insert into private.plan_v3_journal_scopes default values'),'42501');
     }
+    await veto(inspect());
+    const api=(await db.query("select proname from pg_proc where pronamespace='plan_journal_api_v3'::regnamespace order by proname")).rows;
+    assert.deepEqual(api.map(x=>x.proname),[authFn,projectFn,readFn].map(n=>n.split('.')[1]));
+    for(const [i,conn] of [reader,writer,projector].entries()){
+      for(const [j,entry] of sig.entries()){
+        const result=await conn.query("select has_function_privilege($1,'EXECUTE') as allowed",[entry]);
+        assert.equal(result.rows[0].allowed,i===j);
+      }
+      await veto(call(conn,'private.plan_v3_journal_project',[...args,null,'inspect-v1:'+randomNonce()]),'42501');
+    }
+    await veto(call(projector,'plan_journal_api_v3.plan_v3_journal_inspect',
+      [...baseArgs,operation,randomNonce()]),'42883');
+    await veto(inspect(reader),'42501');await veto(inspect(writer),'42501');
     await veto(authorize(args,projector),'42501');await veto(project(args,second.head,writer),'42501');
     await db.query('set role journal_reader');
     try{await veto(call(db,readFn,[org,site,randomNonce()]));}finally{await db.query('reset role');}
@@ -197,7 +213,9 @@ test('journal admission, projection and proof against an isolated primary',
     }
     const used=randomNonce();await db.query('insert into private.plan_v3_receipts values($1)',[used]);
     await veto(authorize(args.with(8,used)));
-    await veto(project());
+    await veto(project());await veto(inspect());
+    await veto(db.query('begin;'+inspectSql+'commit;'));
+    await db.query('rollback');
   });
   await t.test('notice check protects only the dispatch transaction and never locks consent',async()=>{
     await db.query('insert into public.notification_preferences values($1,true)',[actor]);
@@ -216,6 +234,7 @@ test('journal admission, projection and proof against an isolated primary',
     try{
       assert.equal((await authorize()).state,'pending');
       await veto(read(),'55P03');await veto(authorize(args,rival),'55P03');
+      await veto(inspect(),'55P03');
     }finally{await writer.query('rollback');}
     assert.deepEqual(await consume(first),JSON.parse(payload));
     const pending=await authorize();
@@ -234,8 +253,39 @@ test('journal admission, projection and proof against an isolated primary',
     await veto(project(args,{generation:randomUUID(),digest:'x'}));
     await veto(read());
   });
+  await t.test('projection login can inspect only the exact pending grant and predecessor on the primary',async()=>{
+    const challenge=randomNonce();
+    const {observedAt,...record}=await inspect(projector,args,challenge);
+    assert.ok(Number.isSafeInteger(observedAt));
+    assert.deepEqual(record,{grant:{org,site,epoch,operation,actor,kind:'edit',requestHash:hash,
+      expectedRevision:'0',nonce},previous:first.head.generation,priorDigest:first.head.digest,challenge});
+    for(const c of [reader,writer])await veto(inspect(c),'42501');
+    for(const [idx,v] of [[0,randomUUID()],[1,'wrong'],[2,randomUUID()],[3,randomUUID()],
+      [4,randomUUID()],[5,'status'],[6,'e'.repeat(64)],[7,1],[8,randomNonce()]]){
+      await veto(inspect(projector,args.with(idx,v)));
+      await veto(inspect(projector,args.with(idx,null)));
+    }
+    for(const malformed of [null,hash,'',challenge,'inspect-v1:','inspect-v1:'+challenge+'a',
+      'inspect-v1:'+'X'.repeat(32),'inspect-v2:'+challenge,'inspect-v1:'+challenge+'\n'])
+      await veto(call(projector,projectFn,[...args,null,malformed]));
+    await veto(call(projector,projectFn,[...args,second.head.generation,'inspect-v1:'+challenge]));
+    await veto(call(projector,projectFn,[...args,second.head.generation,null]));
+    await projector.query('begin isolation level repeatable read');
+    try{await veto(inspect());}finally{await projector.query('rollback');}
+    await db.query('update private.plan_v3_live_pins set revoked=true');
+    try{
+      await veto(inspect());await veto(project());
+      const rows=await db.query('select count(*) n from private.plan_v3_journal_projections');
+      assert.equal(rows.rows[0].n,'1');
+    }finally{await db.query('update private.plan_v3_live_pins set revoked=false');}
+    assert.equal((await inspect()).grant.nonce,nonce);
+    await db.query('update private.synthetic_exclusion set ready=false');
+    try{await veto(inspect(),'42501');}finally{await db.query('update private.synthetic_exclusion set ready=true');}
+    await veto(read());
+  });
   await t.test('independent verified projection, immutable replay and rollback-resistant reader',async()=>{
     const result=await project();
+    await veto(inspect());
     assert.deepEqual(result,{org,site,epoch,operation,actor,kind:'edit',requestHash:hash,expectedRevision:'0',
       revision:'1',nonce,state:'projected',generation:second.head.generation,digest:second.head.digest});
     assert.deepEqual(await project(),result);assert.deepEqual(await authorize(),result);
@@ -250,7 +300,12 @@ test('journal admission, projection and proof against an isolated primary',
       await authorize(next);
       return {manifest:second.manifest,revision:'1',generation:second.head.generation,payload};
     }),/PLAN_JOURNAL_CLOSED/);
+    await veto(inspect());
+    const latest=await inspect(projector,next);
+    assert.equal(latest.previous,second.head.generation);assert.equal(latest.priorDigest,second.head.digest);
+    assert.equal(latest.grant.expectedRevision,'1');
     await project(next,third.head);
+    await veto(inspect(projector,next));
     assert.deepEqual(await consume(third),JSON.parse(payload));
     assert.equal((await authorize()).revision,'1');
     assert.equal((await read()).revision,'2');
@@ -297,5 +352,11 @@ test('journal admission, projection and proof against an isolated primary',
     await veto(read());await veto(authorize());await veto(project());
     await db.query('update private.plan_v3_journal_scopes set revoked=true');
     await veto(db.query('update private.plan_v3_journal_scopes set revoked=false'));
+  });
+  await t.test('cross check of one real create with two isolated stores and three primary logins', async t=>{
+    const {runCross}=await import('./plan-journal-transition-fixture.mjs');
+    const fixture=await runCross(t,db,reader,writer,projector);
+    const {exercisePrivateReplay}=await import('./plan-journal-replay-fixture.mjs');
+    await exercisePrivateReplay(t,fixture,{reader,writer,projector});
   });
 });

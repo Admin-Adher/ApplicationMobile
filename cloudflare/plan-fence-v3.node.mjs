@@ -274,3 +274,55 @@ test('a signed server witness replaces only the SQL probe and detects a restored
   });
   assert.equal(calls.length,new Set(calls).size);
 });
+
+test('independent primary replaces only D1 DDL and binds both observations to the active generation',async t=>{
+  const x=await setup(t);
+  const {createJournalFenceWitness}=await import('./plan-journal-fence-v3.mjs');
+  const scope={org,site,baseline:x.scope.baseline};
+  let tag='a',miss=false;
+  const challenges=new Set();
+  const witness=createJournalFenceWitness({scope,pending:async()=>assert.fail('read only'),async current(q){
+    assert(!challenges.has(q.challenge));challenges.add(q.challenge);
+    const digest=tag.repeat(64);if(miss)tag='b';
+    return {head:{org,site,epoch:scope.baseline,revision:'0',generation:q.active,digest},
+      grant:null,challenge:q.challenge,observedAt:Date.now()};
+  }});
+  const env={...x.env,PLAN_FENCE_SCOPE:JSON.stringify({...x.scope,journal:'independent-v1'}),PLAN_JOURNAL_FENCE:witness};
+  await deny(x.verify(x.claim,env));
+  x.mode.guard=answer=>({...answer,resources:answer.resources.filter(k=>k!=='d1-ddl')});
+  const result=await x.verify(x.claim,env);
+  assert(result.journalFenced);assert.equal('ddlFenced' in result,false);
+  assert(challenges.size>=3);
+  await deny(x.verify(x.claim,{...env,PLAN_JOURNAL_FENCE:undefined}));
+  await deny(x.verify(x.claim,{...env,PLAN_FENCE_SCOPE:x.env.PLAN_FENCE_SCOPE}));
+  await deny(x.verify({...x.claim,operation:'mutate'},env));
+  await deny(x.verify({...x.claim,operation:'publish'},env));
+  miss=true;await deny(x.verify(x.claim,env));miss=false;
+  for(const name of Object.values(resources).flat().filter(k=>k!=='d1-ddl')){
+    x.mode.guard=answer=>({...answer,resources:answer.resources.filter(k=>k!=='d1-ddl'&&k!==name)});
+    await deny(x.verify(x.claim,env));
+  }
+});
+
+test('pending mutation and publication require the same primary grant and the independent authenticated intent',async()=>{
+  const {primaryJournalFence,independentFence}=await import('./plan-journal-fence-v3.mjs');
+  const scope={org,site,baseline:randomUUID()},generation=randomUUID();
+  const grant={org,site,epoch:scope.baseline,operation:randomUUID(),actor:randomUUID(),kind:'create',
+    requestHash:'f'.repeat(64),expectedRevision:'2',nonce:randomBytes(16).toString('hex')};
+  let genuine=true,stale=false;
+  const witness=primaryJournalFence({scope,readPool:{query:async()=>assert.fail('read in pending state')},
+    projectPool:{async query(sql,args){
+      assert.match(sql,/NULL::uuid/);assert.match(args[9],/^inspect-v1:[0-9a-f]{32}$/);
+      return {rowCount:1,command:'SELECT',rows:[{proof:{grant,previous:generation,priorDigest:'e'.repeat(64),
+        challenge:args[9].slice(11),observedAt:Date.now()-(stale?3000:0)}}]};
+    }},verifyIntent:async ({grant:g,head})=>genuine&&g.operation===grant.operation&&head.generation===generation});
+  for(const operation of ['mutate','publish']){
+    const q={...scope,operation,nonce:randomBytes(16).toString('hex')};
+    const run=p=>independentFence(witness,q,null,p);
+    assert.equal((await run(grant)).generation,generation);
+    for(const wrong of [{nonce:'1'.repeat(32)},{actor:randomUUID()},{operation:randomUUID()},
+      {expectedRevision:'1'},{requestHash:'a'.repeat(64)},{kind:'status'},{extra:'unsafe'}])await deny(run({...grant,...wrong}));
+    genuine=false;await deny(run(grant));genuine=true;
+    stale=true;await deny(run(grant));stale=false;
+  }
+});

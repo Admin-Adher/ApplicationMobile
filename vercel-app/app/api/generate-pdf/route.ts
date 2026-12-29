@@ -9,7 +9,7 @@ import { getReserveStatusLabel } from '@/lib/reserveLabels';
 import { normalizeEmailLanguage, APP_URL, type EmailLanguage } from '@/lib/templates';
 import { checkRateLimit } from '@/lib/rateLimit';
 import { isOptedOut, withUnsubscribeFooter, listUnsubscribeHeaders } from '@/lib/emailOptout';
-import { r2EndpointHost, r2PublicHost } from '@/lib/r2';
+import { r2EndpointHost, r2PublicHost, legacyR2UrlAllowed } from '@/lib/r2';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { authenticateRequest, createServiceClient, getOrganizationUsers, type AuthenticatedRequest } from '@/lib/server-auth';
@@ -385,6 +385,7 @@ function isAllowedRemoteImageUrl(rawUrl: string, allowedHosts: Set<string>): boo
     if(isEuSignedRead(parsed))return true;
     if (allowedHosts.size === 0) return false;
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if((parsed.host===r2EndpointHost()||parsed.host===r2PublicHost())&&!legacyR2UrlAllowed(parsed))return false;
     return allowedHosts.has(parsed.host.toLowerCase());
   } catch {
     return false;

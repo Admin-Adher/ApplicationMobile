@@ -369,17 +369,19 @@ test('real primary rejects stale, partial or privileged source probes during a l
   await sql(section(transport,'alter table private.plan_preparation','-- Both modes'));
   await sql(section(ingress,'alter table private.plan_v3_fence add column drain_org','-- Avoid failing a mixed timer'));
   await sql(section(notices,'create table private.plan_v3_notice_attempts','create function public.server_begin_legacy_notice'));
-  await sql('begin;'+install+read('./plan-exclusion-storage-v3.media.sql')+read('./plan-exclusion-storage-v3.postgres.sql')+'commit;');
+  await sql('begin;'+install+read('./plan-exclusion-storage-v3.media.sql')+read('./plan-exclusion-storage-v3.postgres.sql')+read('./plan-storage-api-v3.postgres.sql')+'commit;');
   const {create,take,env,data:sample,scope,calls}=fixture(t);
   const {org,site,baseline}=scope;
   const [[plan,asset,key,etag,manifest]]=sample.catalog;
   const job=[org,site,randomUUID(),baseline];
-  const fn='private.plan_storage_source_v3(uuid,text,uuid,text,bigint)';
+  const fn='plan_storage_api_v3.plan_storage_source_v3(uuid,text,uuid,text,bigint)';
   await sql("create role source_probe login password '"+password+"'");
   const {rows:[{ok}]}=await sql(`select bool_and(not has_function_privilege(rolname,$1,'EXECUTE')) ok
     from pg_roles where rolname in ('source_probe','anon','authenticated','service_role')`,[fn]);
   assert.equal(ok,true);
-  await sql('grant usage on schema private to source_probe;grant execute on function '+fn+' to source_probe');
+  await sql('grant usage on schema plan_storage_api_v3 to source_probe;grant execute on function '+fn+' to source_probe');
+  assert.deepEqual((await sql("select has_schema_privilege('source_probe','private','usage') as internal, has_function_privilege('source_probe','private.plan_storage_source_v3(uuid,text,uuid,text,bigint)','execute') as direct")).rows,
+    [{internal:false,direct:false}]);
   env.PLAN_STORAGE_PG.connectionString='postgresql://source_probe:'+password+'@127.0.0.1:'+port+'/postgres';
   const adapter=create(driver.Pool,AwsClient);
   await sql('insert into public.chantiers values($1,$2)',[org,site]);

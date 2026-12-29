@@ -140,12 +140,13 @@ export function createGuardedResource(storage,config,driver){
     return receipt(q,row.state==='pending'?await advance(row):row);
   });
 
-  const observe=async q=>{
+  const observe=async(q,round)=>{
     // A previous SQLite enrollment cannot vouch for an external owner
     // after recovery, credential rotation or loss of the backend lock.
     const {installation,epoch}=atom(()=>{assertHold(q);return requireOwner();});
     const probe=Object.freeze({...q,installation,epoch});
-    const answer=await driver.inspectOwnership(probe);
+    const answer=round===undefined?await driver.inspectOwnership(probe):
+      await driver.inspectOwnership(probe,round);
     check(exact(answer,[...Object.keys(probe),'inFlight'])&&matches(answer,probe)&&answer.inFlight===0);
     return atom(()=>{
       assertHold(q);
@@ -160,7 +161,7 @@ export function createGuardedResource(storage,config,driver){
     check(uuid(q.baseline)&&uuid(q.hold)&&hex(q.challenge));
     return q;
   };
-  const blockWrites=api(async input=>{
+  const blockWrites=api(async(input,round)=>{
     const q=probe(input);
     const rows=atom(()=>{
       const row=requireOwner();
@@ -173,9 +174,9 @@ export function createGuardedResource(storage,config,driver){
     // partial batch, late acknowledgement, timeout or provider outage.
     const settled=await Promise.allSettled(rows.map(row=>advance(row)));
     check(settled.every(r=>r.status==='fulfilled'));
-    return observe(q);
+    return observe(q,round);
   });
-  const inspectBlock=api(input=>observe(probe(input)));
+  const inspectBlock=api((input,round)=>observe(probe(input),round));
 
   const assertOwned=()=>{requireOwner();};
   return Object.freeze({takeOwnership,assertOwned,adapter:Object.freeze({applyWrite,resolveWrite,blockWrites,inspectBlock})});

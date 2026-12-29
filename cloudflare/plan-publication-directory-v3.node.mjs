@@ -54,7 +54,7 @@ test('fresh read-only snapshot, exact parameter binding, immutable proofs in pin
   assert.ok([users,users[0],users[0].permissions,users[1].permissionsOverride].every(Object.isFrozen));
   assert.deepEqual(calls.map(c=>c.sql),['BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY',
     "SET LOCAL statement_timeout='5s'",
-    'select * from private.plan_v3_publication_directory($1::uuid,$2::text,$3::uuid,$4::text) where '+networkIsolated,
+    'select * from plan_publication_api_v3.plan_v3_publication_directory($1::uuid,$2::text,$3::uuid,$4::text) where '+networkIsolated,
     'COMMIT',undefined]);
   assert.deepEqual(calls[2].args,[org,site,baseline,nonce]);
   assert.equal(calls.at(-1).discard,false);
@@ -160,7 +160,8 @@ test('PostgreSQL account-only authorization, parity, scope and irreversible dead
     return definition(head,body);
   }).join('\n');
   const table='private.plan_v3_publication_approvals';
-  const name='private.plan_v3_publication_directory';
+  const name='plan_publication_api_v3.plan_v3_publication_directory';
+  const api=readFileSync(new URL('./plan-publication-api-v3.postgres.sql',import.meta.url),'utf8');
   const roster=['admin','conducteur','chef_equipe','chef_equipe'].map((role,i)=>({
     role,actor:randomUUID(),overrides:i===3?{canDelete:true,canCreate:false,canViewInventory:false}:{}
   }));
@@ -193,13 +194,15 @@ ${bodies}
 set check_function_bodies=on;
 ${migration.replace(/--.*/g,'').replaceAll('\n',' ')}
 ${rows}
-grant usage on schema private to fixture_reader;`);
+${api.replace(/--.*/g,'').replaceAll('\n',' ')}
+grant usage on schema plan_publication_api_v3 to fixture_reader;`);
   const query=`select jsonb_object_agg(actor,permissions) as result from ${name}('${org}','site','${baseline}','${nonce}');`;
   const start='set session authorization fixture_reader;\nbegin isolation level repeatable read read only;\n';
   const request=start+query+'\nrollback;';
   sql(request,/permission denied for function/);
   sql(`grant execute on function ${name}(uuid,text,uuid,text) to fixture_reader;`);
-  sql(start+'select * from '+table+';',/permission denied for table/);
+  sql(start+'select * from '+table+';',/permission denied for schema/);
+  sql(start+query.replace(name,'private.plan_v3_publication_directory'),/permission denied for schema/);
   sql(start+'select * from public.organization_memberships;',/permission denied for table/);
   const verify=()=>{
     const result=JSON.parse(sql(request).match(/result = "(\{[^\n]+\})"/)[1]);

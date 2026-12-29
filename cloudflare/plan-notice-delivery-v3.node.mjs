@@ -22,6 +22,7 @@ const binding=role=>({connectionString:'postgresql://'+role+'.invalid/test'});
 const locked=q=>({...q,validUntil:Date.now()+100000,ddlFenced:true,legacyRoutesFenced:true,sourceWritesFenced:true,
   mediaWritersFenced:true,membershipsFenced:true,reviewsFenced:true,liveReadersOnly:true});
 const env={PLAN_NOTICE_PILOT:JSON.stringify(raw),PLAN_NOTICES_V3_MODE:'active',
+  PLAN_JOURNAL_MODE:'independent-v1',PLAN_JOURNAL_READ:binding('journal'),
   PLAN_NOTICE_DELIVERY_MODE:'expo-only-v1',PLAN_NOTICE_EXPO_AUTH:'bearer',PLAN_NOTICE_EXPO_TOKEN:'synthetic',
   PLAN_CONSENT_PRIMARY:binding('primary'),PLAN_CONSENT_PROJECTION:binding('projection'),PLAN_NOTICE_TICKETS:binding('tickets'),
   PLAN_NOTICE_ENDPOINT_KEY:key,PLAN_DB:{withSession(){}},PLAN_FENCE:{verifyFence:locked}};
@@ -40,7 +41,8 @@ test('vault refuses preview, mixed configuration, unsupported channels and stale
   class Pool {constructor(){opened++;}}
   t.mock.method(globalThis,'fetch',()=>{sent++;throw Error('forbidden');});
   const job=jobFor({...scope,channel:'push',kind:'status'}, {}, Date.now()+60000);
-  for(const delta of [{PLAN_NOTICE_QUEUE_KEY:'forbidden'},{PLAN_NOTICE_EXPO_AUTH:undefined},
+  for(const delta of [{PLAN_JOURNAL_MODE:undefined},{PLAN_JOURNAL_MODE:'off'},
+    {PLAN_JOURNAL_READ:undefined},{PLAN_JOURNAL_READ:env.PLAN_NOTICE_TICKETS},{PLAN_NOTICE_QUEUE_KEY:'forbidden'},{PLAN_NOTICE_EXPO_AUTH:undefined},
     {PLAN_NOTICE_EXPO_AUTH:'standard'},{PLAN_NOTICE_EXPO_TOKEN:undefined},{PLAN_NOTICE_EXPO_TOKEN:key},
     {PLAN_NOTICE_DELIVERY_MODE:undefined},{PLAN_CONSENT_PROJECTION:undefined},{PLAN_NOTICE_TICKETS:env.PLAN_CONSENT_PRIMARY},
     {PLAN_FENCE:null},{PLAN_NOTICE_PILOT:JSON.stringify({...raw,expo:'bearer'})},
@@ -122,7 +124,8 @@ test('private Expo vault uses the real primary consent gate, persists immutable 
   started=true;
   const connect=user=>new driver.Pool({host:'127.0.0.1',port,password,database:'postgres',user,max:4,ssl:false});
   const pool=connect('postgres'),projectionPool=connect('consent_reader'),tickets=connect('ticket_writer');
-  const registry=new Map([[env.PLAN_CONSENT_PRIMARY,pool],[env.PLAN_CONSENT_PROJECTION,projectionPool],
+  const journal=connect('journal_reader'),generation=randomUUID();
+  const registry=new Map([[env.PLAN_JOURNAL_READ,journal],[env.PLAN_CONSENT_PRIMARY,pool],[env.PLAN_CONSENT_PROJECTION,projectionPool],
     [env.PLAN_NOTICE_TICKETS,tickets]].map(([b,p])=>[b.connectionString,p]));
   let opened=0,closed=0;
   class Pool{
@@ -158,6 +161,20 @@ test('private Expo vault uses the real primary consent gate, persists immutable 
     await pool.query(`
       create function private.plan_v3_notice_drained(uuid,text) returns boolean language sql as $$select true$$;
       create role consent_reader login noinherit password '${password}';
+      create role journal_reader login noinherit password '${password}';
+      create schema plan_journal_api_v3;
+      create table private.fixture_journal (gen uuid);
+      insert into private.fixture_journal values ('${generation}');
+      create function plan_journal_api_v3.plan_v3_journal_read(uuid,text,text) returns jsonb
+        language sql volatile security definer set search_path='' as $$
+          select jsonb_build_object('org',$1,'site',$2,'epoch','${scope.baseline}','generation',gen,
+            'digest',repeat('a',64),'revision','1','challenge',$3,
+            'observedAt',floor(extract(epoch from clock_timestamp())*1000)::bigint)
+            from private.fixture_journal for share
+        $$;
+      revoke all on schema plan_journal_api_v3 from public;
+      grant usage on schema plan_journal_api_v3 to journal_reader;
+      grant execute on all functions in schema plan_journal_api_v3 to journal_reader;
       create role ticket_writer login noinherit password '${password}';
       revoke execute on all functions in schema private from public;
       grant usage on schema plan_v3_consent to consent_reader;
@@ -197,7 +214,7 @@ test('private Expo vault uses the real primary consent gate, persists immutable 
     const {endpointSet,target,versions,contacts}=noticeEndpoints(key,{...scope,actor,channel:'push'},devices);
     const route={endpointSet,target,transport:'vault',destinations:2};
     const issue=async reserve=>{
-      const attempt={...scope,actor,nonce:nonce(),day,roleVersion:2,channel:'push',role:pin.role,gen:randomUUID(),
+      const attempt={...scope,actor,nonce:nonce(),day,roleVersion:2,channel:'push',role:pin.role,gen:generation,
         reserve,revision:4,directoryRevision:1,policyRevision:1,kind:'overdue',slot:'day/'+day,target,source:'d1',
         companyId:'1'.repeat(64),daysLate:1,streak:1};
       const job=jobFor(attempt,route,Math.min(expires-100,Date.now()+25000));
@@ -217,7 +234,23 @@ test('private Expo vault uses the real primary consent gate, persists immutable 
     await assert.rejects(deliver(success),denied);
     await pool.query('revoke update on private.plan_notice_tickets from ticket_writer');
     assert.equal(calls.length,0);
+    // A generation mismatch must fail before durable consumption. At
+    // handoff, the reader must still hold the shared lock on this scope.
+    await pool.query('update private.fixture_journal set gen=gen_random_uuid()');
+    await assert.rejects(deliver(success),denied);
+    assert.equal((await pool.query('select from private.plan_consent_consumed')).rowCount,0);
+    assert.equal(calls.length,0);
+    await pool.query('update private.fixture_journal set gen=$1',[generation]);
+    const accepted=response;
+    let locked=false;
+    response=async()=>{
+      await assert.rejects(pool.query('select from private.fixture_journal for update nowait'),{code:'55P03'});
+      locked=true;
+      return accepted();
+    };
     const attempt=await Promise.allSettled([deliver(success),deliver(success)]);
+    assert.equal(locked,true);
+    assert.equal((await pool.query('select from private.fixture_journal for update nowait')).rowCount,1);
     assert.deepEqual(attempt.filter(r=>r.status==='fulfilled').map(r=>r.value),[{claim,accepted:2,declined:0}]);
     assert.equal(calls.length,1);
     assert.deepEqual(calls[0],devices.map(r=>({to:r.address,title:'BuildTrack',sound:'default',
@@ -266,5 +299,5 @@ test('private Expo vault uses the real primary consent gate, persists immutable 
     assert.equal(calls.length,4);
     assert.equal((await pool.query('select from private.plan_consent_consumed')).rowCount,6);
     assert.equal(opened,closed);
-  }finally{await Promise.all([pool.end(),projectionPool.end(),tickets.end()]);}
+  }finally{await Promise.all([pool.end(),projectionPool.end(),tickets.end(),journal.end()]);}
 });

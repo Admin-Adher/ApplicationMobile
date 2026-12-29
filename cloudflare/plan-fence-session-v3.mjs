@@ -41,7 +41,7 @@ export async function openFenceSession(env,Pool,Target){
       check(typeof stub?.inspectExclusion==='function'&&typeof stub[Symbol.dispose]==='function');
     }
     check(new Set(stubs).size===guards.length);
-    const config={PLAN_DB:env.PLAN_DB,PLAN_FENCE_PG:env.PLAN_FENCE_PG,PLAN_FENCE_SCOPE:env.PLAN_FENCE_SCOPE,
+    const config={PLAN_DB:env.PLAN_DB,PLAN_JOURNAL_FENCE:env.PLAN_JOURNAL_FENCE,PLAN_FENCE_PG:env.PLAN_FENCE_PG,PLAN_FENCE_SCOPE:env.PLAN_FENCE_SCOPE,
       PLAN_FENCE_MODE:env.PLAN_FENCE_MODE,PLAN_FENCE_SECRET:env.PLAN_FENCE_SECRET,PLAN_FENCE_ORIGIN:env.PLAN_FENCE_ORIGIN};
     guards.forEach((name,i)=>{config[name]=stubs[i];});
     return new class extends Target {

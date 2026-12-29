@@ -1,6 +1,7 @@
 // Named commands only. Nothing here selects the PostgreSQL business writer.
 // A definitive commit may still require a later rebuild; never retry the
 // mutation merely because the caller cannot yet see a fresh generation.
+import {journalTiming} from './plan-journal-time-v3.mjs';
 import {randomBytes} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {createAccountDirectory} from './plan-d1-accounts-v3.mjs';
@@ -73,12 +74,16 @@ export function createD1Writer(options) {
     // generation. A concurrent operation or a replay must not take it down.
     const grant=journal&&await journal.reserve({actor,kind,input:structuredClone(args),generation:active.gen});
     if(journal)check(typeof grant?.confirm==='function','PLAN_JOURNAL_CLOSED');
+    const timing=journal?journalTiming(grant.timing,true):undefined;
+    const ceiling=timing?Math.min(timing.validUntil,timing.businessAt+(options.ttlMs??300000)):Infinity;
+    if(journal)check(live(ceiling),'PLAN_JOURNAL_CLOSED');
     const result=await coordinator.mutateSite(scope,async claim=>{
       const after=await loader.principal(credential);
       check(same(before.user,after.user)&&same(before.control,after.control),'AUTHORITY_CHANGED');
-      const validUntil=Math.min(before.deadline,after.deadline,await loader.fence(claim));
+      const validUntil=Math.min(before.deadline,after.deadline,await loader.fence(claim),ceiling);
+      if(timing)journalTiming(timing);
       check(live(validUntil),'FENCE');
-      const held=Object.freeze({...claim,validUntil});
+      const held=Object.freeze({...claim,validUntil,...(timing?{timing}:{})});
       const capacity=syncCapacityD1(db,held,pilot.baseline);
       return sheet ? commitSheetD1(db,held,kind,args,after.user,capacity)
         : commitReserveD1(db,held,change,actorName,capacity,after.user);
@@ -86,8 +91,14 @@ export function createD1Writer(options) {
     if(journal){
       // An uncertain publication or lost receipt is never an acknowledgment.
       // The independent journal stays closed until reconciliation.
-      const current=await rebuild();
-      await grant.confirm(current.gen);
+      // A fresh publication context belongs to this reservation only. The
+      // approved ceiling can shorten, never extend the live D1 lease.
+      journalTiming(timing);
+      const source=createD1Source({...options,pilot,directory,journalCeiling:ceiling});
+      const writer=createPlanCoordinator({db,source});
+      const current=await createPlanPublisher({db,writer,loader:source}).publishSite(scope.org,scope.site);
+      check(live(current.validUntil)&&current.validUntil<=ceiling,'PLAN_JOURNAL_CLOSED');
+      await grant.confirm(current.gen,result);
       return {result,refresh:'published',generation:current.gen};
     }
     try {

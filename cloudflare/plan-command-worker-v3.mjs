@@ -7,6 +7,7 @@ import {commandStorage} from './plan-storage-client-v3.mjs';
 import {createHash,randomBytes} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
 import {createPlanCommandHandler} from './plan-command-v3.mjs';
+import {fenceKind} from './plan-journal-fence-v3.mjs';
 import {createJournalControl} from './plan-journal-control-v3.mjs';
 import {createPlanCoordinator} from './plan-coordinator-v3.mjs';
 import {createPlanPublisher} from './plan-publisher-v3.mjs';
@@ -24,7 +25,7 @@ const reject=()=>new Response(null,{status:503,headers:{'cache-control':'private
   'x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin'}});
 const text=bytes=>new TextDecoder('utf-8',{fatal:true}).decode(bytes);
 const layers={image:'image.jpg',geometry:'geometry.json.gz',detail:'detail.json.gz'};
-const guards=['ddlFenced','legacyRoutesFenced','sourceWritesFenced','mediaWritersFenced',
+const guards=['legacyRoutesFenced','sourceWritesFenced','mediaWritersFenced',
   'membershipsFenced','reviewsFenced'];
 
 async function bytes(body,limit) {
@@ -193,9 +194,10 @@ function dependencies(env,request,options,preparedPart,send,AwsClient){
   async function verifyExternalFence(claim){
     check(exact(claim,['org','site','baseline','nonce','operation'])&&
       claim.org===org&&claim.site===site&&claim.baseline===baseline);
-    const proof=await fence.verifyFence({...claim});
+    const pending=pilot.journalFence&&claim.operation!=='authorize';
+    const proof=await fence.verifyFence(pending?{...claim,grant:options.reservation()}:{...claim});
     check(Object.entries(claim).every(([k,v])=>proof?.[k]===v)&&expiry(proof.validUntil)&&
-      guards.every(k=>proof[k]===true)&&(!direct||proof.liveReadersOnly===true));
+      fenceKind(proof,pilot.journalFence)&&guards.every(k=>proof[k]===true)&&(!direct||proof.liveReadersOnly===true));
     // Catch a disconnected, incomplete or stale roster before invalidating
     // the active generation. Publication obtains a new nonce and live roster.
     if(!direct&&!single&&!progress&&claim.operation==='authorize') {
@@ -261,8 +263,12 @@ export function createPlanCommandWorker({Pool,preparedPart,send=globalThis.fetch
         journalRead=connect(read);
         journalAuthorize=connect(authorize);
         config.pilot.journal=journalMode;
+        config.pilot.journalFence=journalMode;
+        let permit;
+        config.reservation=()=>{check(permit);return permit;};
         config.journal=createJournalControl({pilot:config.pilot,readPool:journalRead,
-          authorizePool:journalAuthorize,projection:env.PLAN_JOURNAL_PROJECTION});
+          authorizePool:journalAuthorize,projection:env.PLAN_JOURNAL_PROJECTION,
+          onReserved(grant){check(!permit);permit=grant;}});
       }
       if(config.pilot.publication==='directory'){
         const address=env.PLAN_PUBLICATION_ACCOUNTS?.connectionString;

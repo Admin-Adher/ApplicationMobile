@@ -1,24 +1,30 @@
 // One primary snapshot for the catalog, file binding, pins, policy and the
 // caller's review. No access decisions from KV or the client's local cache.
-export const readSql = `
-SELECT g.site_name, g.ai, g.expected_plans, g.valid_until AS deadline,
+function projectionQuery(group){
+  const mode=group?'variant.compare_mode':'?6';
+  return `
+SELECT ${group?'entry.key AS ordinal, variant.compare_mode AS mode,':''} g.site_name, g.ai, g.expected_plans, g.valid_until AS deadline,
        a.role, a.permissions, a.control, a.valid_until AS access_deadline,
        c.selection, c.candidate, c.prepared, r.review,
-       CASE WHEN ?6 THEN '[]' ELSE c.pins END AS pins,
+       CASE WHEN ${mode} THEN '[]' ELSE c.pins END AS pins,
        (SELECT json_group_array(json(x.entry)) FROM (
-          SELECT CASE WHEN ?6 THEN json_object('id',p.plan,
+          SELECT CASE WHEN ${mode} THEN json_object('id',p.plan,
             'revision_number',json_extract(p.meta,'$.revision_number'),
             'file_type',json_extract(p.meta,'$.file_type')) ELSE p.meta END AS entry
           FROM bt_catalog p WHERE p.gen=g.gen ORDER BY p.menu_position,p.plan
        ) x) AS plans
 FROM bt_generations g
 JOIN bt_grants a ON a.gen=g.gen AND a.actor=?3
-JOIN bt_catalog c ON c.gen=g.gen AND c.plan=?4
+${group?'JOIN json_each(?4) entry ON 1 CROSS JOIN (SELECT 0 AS compare_mode UNION ALL SELECT 1) variant':''}
+JOIN bt_catalog c ON c.gen=g.gen AND c.plan=${group?'entry.value':'?4'}
 JOIN bt_review r ON r.gen=g.gen AND r.actor=a.actor AND r.plan=c.plan
 WHERE g.org=?1 AND g.site=?2 AND g.state='active'
  AND g.valid_until>?5 AND a.valid_until>?5
  AND g.expected_plans=(SELECT count(*) FROM bt_review e WHERE e.gen=g.gen AND e.actor=a.actor)
-`;
+${group?' AND g.gen=?6 ORDER BY entry.key,variant.compare_mode':''}`;
+}
+export const readSql=projectionQuery(false);
+const groupSql=projectionQuery(true);
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = value => typeof value === 'string' && value.length > 0;
@@ -29,6 +35,32 @@ export async function readProjection(db, {actor,org,site,plan,compare}, now = Da
   const args=[org,site,actor,plan,now,Number(compare)];
   if(generation!==undefined)args.push(generation);
   const row=await sql.prepare(readSql+(generation===undefined?'':' AND g.gen=?7')).bind(...args).first();
+  return decodeProjection(row,{actor,org,site,plan,compare});
+}
+
+// Private publication scans only. Use the same SQL expressions and validator
+// as one live read, but consume both views of each requested plan in a single
+// primary snapshot. A partial, extra or unordered row aborts the entire scan.
+export async function readProjectionGroup(db,{actor,org,site,plans,generation}){
+  if(![actor,org,site,generation].every(id)||!Array.isArray(plans)||!plans.length||plans.length>8||
+    !plans.every(id)||new Set(plans).size!==plans.length)return null;
+  const ids=[...plans];
+  const r=await db.withSession('first-primary').prepare(groupSql)
+    .bind(org,site,actor,JSON.stringify(ids),Date.now(),generation).all();
+  if(!r?.success||!Array.isArray(r.results)||r.results.length!==ids.length*2)return null;
+  const group=[];
+  for(let i=0;i<r.results.length;i++){
+    const row=r.results[i],index=Math.floor(i/2);
+    if(row?.ordinal!==index||row.mode!==i%2)return null;
+    const query={actor,org,site,plan:ids[index],compare:!!row.mode};
+    const value=decodeProjection(row,query);
+    if(!value)return null;
+    group.push({query,value});
+  }
+  return group;
+}
+
+function decodeProjection(row,{actor,org,site,plan,compare}){
   if (!row || !Number.isSafeInteger(row.deadline) || !Number.isSafeInteger(row.access_deadline) ||
       Math.min(row.deadline,row.access_deadline) <= Date.now()) return null;
 

@@ -2,7 +2,14 @@
 // row, never from an event payload. An incomplete fence stops delivery.
 export function legacyReserveNoticeAllowed(row: {organization_id?: unknown; chantier_id?: unknown; archived_at?: unknown; deleted_at?: unknown}) {
   if (row?.archived_at != null || row?.deleted_at != null) return false;
-  const mode = process.env.PLAN_NOTICE_V3_LEGACY;
+  // No legacy reserve dispatch for the journal pilot, even when a deployment
+  // drops its old flag or leaves the previous guarded producer configured.
+  // Keep the existing behavior for other sites and non-journal installations.
+  const journal = process.env.PLAN_JOURNAL_READ_MODE !== undefined ||
+    process.env.PLAN_JOURNAL_READ_PG !== undefined || process.env.PLAN_JOURNAL_READ_MINIMUM !== undefined ||
+    process.env.PLAN_JOURNAL_MODE !== undefined;
+  const previous = process.env.PLAN_NOTICE_V3_LEGACY;
+  const mode = journal && (previous === undefined || previous === 'guarded') ? 'fenced' : previous;
   if (mode === undefined) return true;
   const org = process.env.PLAN_READER_V3_ORG;
   const site = process.env.PLAN_READER_V3_SITE;

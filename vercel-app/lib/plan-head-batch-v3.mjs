@@ -1,5 +1,7 @@
 // Server-only proof for one independently pinned document inventory.
 // No object lookup, presigning, writes or caller-supplied storage settings.
+import {dualStorage,euHeads} from '../../cloudflare/plan-exclusion-storage-v3.dual.mjs';
+import {jobHoldOrigin} from '../../cloudflare/plan-exclusion-jobs-v3.mjs';
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
 import {commandStorage} from '../../cloudflare/plan-storage-client-v3.mjs';
@@ -134,15 +136,16 @@ async function verifyPacked([plan,asset,,,tuple],io,signal){
 export async function verifyHeadBatch(req,env,io){
   const stop=new AbortController();
   try{
-    const config=settings(env);
+    const config=settings(env),dual=dualStorage(env,'server');
+    const label=name=>dual?'eu-publish-v1:'+dual.pin+':'+name:name;
     const {AwsClient,send}=io;
     const url=new URL(req.url),h=req.headers,signature=h.get('x-bt-signature');
-    check(req.method==='POST'&&url.protocol==='https:'&&req.url===url.origin+path&&
+    check((!dual||jobHoldOrigin(url.origin))&&req.method==='POST'&&url.protocol==='https:'&&req.url===url.origin+path&&
       h.get('content-type')==='application/json'&&hex(signature)&&
       !['origin','referer','cookie','authorization','sec-fetch-site','access-control-request-method',
         'access-control-request-headers','x-bt-proof'].some(name=>h.has(name))&&!req.signal.aborted);
     const raw=await body(req,AbortSignal.any([req.signal,AbortSignal.timeout(16000)]));
-    check(matches(signature,sign(config.secret,'request',raw)));
+    check(matches(signature,sign(config.secret,label('request'),raw)));
     const {time,entries}=inventory(raw,config);
     if(config.packed)check(typeof io.readPackedPlanKV==='function'&&typeof io.preparedPart==='function');
     const fresh=()=>{
@@ -152,7 +155,7 @@ export async function verifyHeadBatch(req,env,io){
     };
     const deadline=AbortSignal.timeout(fresh());
     const signal=AbortSignal.any([req.signal,stop.signal,deadline]);
-    const storage=commandStorage({
+    const storage=dual?euHeads(env,dual,io.inventory,entries,true,AwsClient,send,signal,fresh):commandStorage({
       PLAN_R2_ACCOUNT_ID:env.R2_ACCOUNT_ID,PLAN_R2_BUCKET:env.R2_BUCKET,
       PLAN_R2_ACCESS_KEY_ID:env.R2_ACCESS_KEY_ID,PLAN_R2_SECRET_ACCESS_KEY:env.R2_SECRET_ACCESS_KEY,
     },AwsClient,request=>{
@@ -172,7 +175,8 @@ export async function verifyHeadBatch(req,env,io){
         }
       }));
     }
-    const proof=sign(config.secret,'checked',raw);
+    if(dual)storage.finish();
+    const proof=sign(config.secret,label('checked'),raw);
     fresh();
     check(!deadline.aborted);
     return new Response(null,{status:204,headers:{...headers,'x-bt-proof':proof}});
