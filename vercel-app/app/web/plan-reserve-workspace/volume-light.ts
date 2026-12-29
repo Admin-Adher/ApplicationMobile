@@ -101,14 +101,57 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const h=clamp(length*Math.cos(tilt)/rise,.46,1.15);
     const box=(x0:number,x1:number,y0:number,y1:number,z0:number,z1:number,color:RGB,top:RGB)=>
       strip(at(x0,(y0+y1)/2),at(x1,(y0+y1)/2),length*(y1-y0),z0*h,z1*h,color,top);
-    const linen:RGB=blue?[226,237,254]:[255,253,248],oat:RGB=blue?[187,202,233]:[217,201,187];
+    const linen:RGB=blue?[226,237,254]:[255,253,248],oat:RGB=blue?[187,202,233]:[175,151,126];
     box(.02,.98,.02,.99,0,.137,oat,oat);
     box(.025,.975,.06,.98,.136,.239,linen,linen);
-    box(.02,.98,.33,1,.195,.255,oat,blue?[215,226,249]:[230,218,206]);
+    box(.02,.98,.33,1,.195,.255,oat,blue?[215,226,249]:[210,189,167]);
     box(.02,.98,.29,.36,.225,.273,linen,linen);
     box(.062,.485,.08,.267,.233,.296,oat,linen);
     box(.515,.938,.08,.267,.233,.296,oat,linen);
+    const runner:RGB=blue?[120,149,203]:[126,157,154];
+    box(.019,.981,.75,.91,.252,.263,runner,runner);
     box(0,1,0,.048,0,.416,oat,linen);
+  }
+  function lounger([a,b,c,d]:Point[]) {
+    const span=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
+    const mid=(p:Point,q:Point)=>({x:(p.x+q.x)/2,y:(p.y+q.y)/2});
+    const frame:RGB=blue?[138,162,200]:[166,137,110];
+    const cushion:RGB=blue?[210,224,246]:[247,239,220];
+    strip(mid(a,b),mid(d,c),span,0,.105,frame,frame);
+    strip(mid(a,b),mid(d,c),span*.9,.10,.165,frame,cushion);
+    strip(a,d,span*.13,.09,.235,frame,frame);
+  }
+  function roundTable([a,b,c]:Point[]) {
+    const base={x:(a.x+c.x)/2,y:(a.y+c.y)/2};
+    const radius=Math.hypot(a.x-b.x,(a.y-b.y)/sine)/2;
+    const edge:RGB=blue?[127,154,202]:[141,112,85];
+    const top:RGB=blue?[204,221,245]:[216,188,153];
+    const pos=(x:number,y:number)=>({x:base.x+x*radius,y:base.y+y*radius*sine});
+    strip(pos(-.27,0),pos(.27,0),radius*.54,0,.156,edge,edge);
+    const slices=12;
+    for(let i=0;i<slices;i++){
+      const y=(i+.5)*2/slices-1,x=Math.sqrt(1-y*y);
+      strip(pos(-x,y),pos(x,y),2.02*radius/slices,.148,.18,edge,top);
+    }
+  }
+  // A numbered flight has an observed direction. Fit all treads inside
+  // the measured run and use the same estimated storey rise as the walls.
+  function stair(points:Point[],steps:number,ascent:1|-1) {
+    if(points.length!==4 || !Number.isInteger(steps)||steps<2||steps>48 ||
+       (ascent!==1 && ascent!==-1))return;
+    const [a,b,c,d]=points;
+    const at=(p:Point,q:Point,t:number)=>({x:p.x+(q.x-p.x)*t,y:p.y+(q.y-p.y)*t});
+    const depth=Math.hypot(d.x-a.x,(d.y-a.y)/sine)/steps;
+    if(!(depth>0))return;
+    const riser:RGB=blue?[130,153,190]:[154,137,116];
+    const tread:RGB=blue?[212,228,251]:[228,213,191];
+    const lip:RGB=blue?[140,161,205]:[168,145,120];
+    for(let i=0;i<steps;i++){
+      const along=(i+.5)/steps, z=(ascent===1?i+1:steps-i)/steps;
+      strip(at(a,d,along),at(b,c,along),depth*1.005,0,z,riser,tread);
+      const nose=along-ascent*.415/steps;
+      strip(at(a,d,nose),at(b,c,nose),depth*.165,z-.006,z,riser,lip);
+    }
   }
   // Short-range contact shadow where a near return meets a wall. Suppress
   // sampling on the bright top cut and at distant, unrelated occluders.
@@ -128,7 +171,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {strip,opening,slider,bed,finish};
+  return {strip,opening,slider,bed,stair,lounger,roundTable,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -249,12 +292,12 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
     }
     if(!moving){
-      if(f.beds.length){
+      if(f.beds.length||f.loungers.length){
         ctx.save();
         ctx.shadowColor='rgba(68,49,33,.42)';
         ctx.shadowOffsetY=scale*rise*.055;
         ctx.shadowBlur=scale*rise*.11;
-        ctx.fillStyle='#cec8bc'; ctx.fill(rings(f.beds));
+        ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.beds,...f.loungers]));
         ctx.restore();
       }
       // Low sun, broad sky and contact occlusion. Clip the shadows to the
@@ -270,16 +313,18 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
     }
     ctx.restore();
-    // Stair symbol only: indicate the detected extent with an undirected
-    // hatch. A plan alone cannot tell us the rise or which way is up.
-    for(const stair of f.stairs){
+    // Without a direction on this sheet keep a recessed stair symbol.
+    // Count the visible intervals without guessing a second flight.
+    for(const [i,stair] of f.stairs.entries()){
+      const run=f.stairRuns[i];
+      if(run?.ascent)continue;
       const shape=rings([stair]);
-      ctx.fillStyle=blue?'#c2d2ef':'#ddd7ce';ctx.fill(shape);
-      ctx.strokeStyle=blue?'#7b8faf':'#918880';ctx.lineWidth=.85;ctx.stroke(shape);
+      ctx.fillStyle=blue?'#c2d2ef':'#d9c9b4';ctx.fill(shape);
+      ctx.strokeStyle=blue?'#637da5':'#857057';ctx.lineWidth=.85;ctx.stroke(shape);
       const [a,b,c,d]=stair;
       const len=Math.hypot((a.x-d.x),(a.y-d.y)/Math.sin(f.tilt));
       const span=Math.hypot(a.x-b.x,(a.y-b.y)/Math.sin(f.tilt));
-      const ticks=clamp(Math.round(4*len/Math.max(1,span)),5,24);
+      const ticks=run?.steps??clamp(Math.round(4*len/Math.max(1,span)),5,24);
       ctx.beginPath();
       for(let j=1;j<ticks;j++){
         ctx.moveTo(a.x+(d.x-a.x)*j/ticks,a.y+(d.y-a.y)*j/ticks);
@@ -303,7 +348,13 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const {a,b} of f.posts)mesh.strip(screen(a),screen(b),gauge*scale*.93);
       for(const {a,b,panels} of f.sliders)mesh.slider(screen(a),screen(b),gauge*scale,panels);
       for(const {a,b} of f.thresholds)mesh.strip(screen(a),screen(b),gauge*scale,0,.022,[207,206,205],[222,221,219]);
+      for(const [i,stair] of f.stairs.entries()){
+        const run=f.stairRuns[i];
+        if(run?.ascent)mesh.stair(stair.map(screen),run.steps,run.ascent);
+      }
       for(const bed of f.beds)mesh.bed(bed.map(screen));
+      for(const seat of f.loungers)mesh.lounger(seat.map(screen));
+      for(const table of f.tables)mesh.roundTable(table.map(screen));
       for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
       for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,1,undefined,undefined,gauge*scale*.32);
       mesh.finish();

@@ -1,6 +1,8 @@
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { WallTrace } from './volume-walls';
+import { galleryProfile } from './volume-gallery';
+import { printedStep, throughPassages } from './volume-walkway';
 
 const valid=(p:Point)=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
 type PixelLine={a:Point;b:Point;length:number;dx:number;dy:number};
@@ -13,7 +15,7 @@ export function tracePassage(raster:SheetPixels,walls:WallTrace[],footprints:Poi
   const empty={walls,thresholds:[] as WallTrace[]};
   const {width:w,height:h,pixels}=raster,extent=Math.max(w,h);
   if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||Math.min(w,h)<64||extent>2400||
-    w*h>4_000_000||w*h!==pixels.length||!walls.length||walls.length>512||sliders.length<2||
+    w*h>4_000_000||w*h!==pixels.length||!walls.length||walls.length>512||
     sliders.length>100||!footprints.length||footprints.reduce((n,r)=>n+r.length,0)>4096||
     footprints.some(r=>r.length<3||!r.every(valid))||
     [...walls,...sliders].some(l=>!valid(l.a)||!valid(l.b)))return empty;
@@ -55,7 +57,6 @@ export function tracePassage(raster:SheetPixels,walls:WallTrace[],footprints:Poi
     if(bracing.length!==2)return;
     const [left,right]=bracing.sort((x,y)=>x-y),gap=right-left;
     if(gap<32||left>length*.18||right<length*.82)return;
-    const center=(left+right)*.5;
     const neighbours=panels.filter(l=>l.length>=gap*.55&&Math.abs(dx*l.dy-dy*l.dx)<.045&&
       across(l.a)>gap*.3&&across(l.a)<gap*2);
     if(!neighbours.some(l=>{
@@ -69,51 +70,10 @@ export function tracePassage(raster:SheetPixels,walls:WallTrace[],footprints:Poi
       const t=left+gap*u;
       return !inside(at(t,-gap*.25))&&[.25,1.15,2.4].every(n=>inside(at(t,n*gap)));
     }))return;
-    function dark(d:number,limit:number) {
-      let count=0;
-      for(let k=0;k<23;k++) if(tone(left+gap*(.11+.78*k/22),d)<limit)count++;
-      return count;
-    }
-    if(Math.max(dark(-1,155),dark(0,155),dark(1,155))<19)return;
-    // Ignore isolated thin grid traces. A sustained cross-wall or a
-    // cluttered strip is incompatible with a clear passage.
-    let solid=0,ink=0,rows=0;
-    for(let d=Math.ceil(gap*.18);d<=gap*2.5;d++){
-      const n=dark(d,185);ink+=n;rows++;
-      solid=n>=17?solid+1:0;
-      if(solid>=2)return;
-    }
-    if(ink>rows*23*.11)return;
-    // A second fine stroke bounded by returns just outside the slab and
-    // a central stem continuing beyond the main line distinguish a tread
-    // from ordinary paired wall edges. Do not infer the rise or direction.
-    for(let step=5;step<=gap*.18;step++){
-      if(dark(-step,212)<19||dark(-step-2,185)>8)continue;
-      let clear=true;
-      for(let d=2;d<=step-2;d++)if(dark(-d,180)>5)clear=false;
-      if(!clear)continue;
-      function stem(from:number,to:number){
-        let n=0,total=0;
-        for(let d=2-step;d<=-2;d++){
-          let found=false;
-          for(let t=from;t<=to;t++)if(tone(t,d)<195){found=true;break;}
-          if(found)n++;
-          total++;
-        }
-        return total>1&&n>=total*.75;
-      }
-      if(!stem(left-gap*.04,left+gap*.1)||!stem(right-gap*.1,right+gap*.04)||
-         !stem(center-gap*.045,center+gap*.045))continue;
-      let mark=0;
-      for(let d=1;d<=Math.floor(gap*.14);d++){
-        for(let t=center-gap*.04;t<=center+gap*.04;t++)if(tone(t,d)<130){mark++;break;}
-      }
-      if(mark<gap*.085)continue;
-      return {left,right};
-    }
+    if(printedStep(tone,left,right))return {left,right};
   }
   const result:WallTrace[]=[],thresholds:WallTrace[]=[];
-  for(const [i,l] of lines.entries()){
+  if(sliders.length>=2)for(const [i,l] of lines.entries()){
     const hit=detect(l,1)??detect(l,-1);
     if(!hit){result.push(walls[i]);continue;}
     const at=(t:number)=>({x:(l.a.x+l.dx*t)*100/w,y:(l.a.y+l.dy*t)*100/h});
@@ -122,5 +82,23 @@ export function tracePassage(raster:SheetPixels,walls:WallTrace[],footprints:Poi
     if(l.length-hit.right>.1)result.push({a:b,b:walls[i].b});
     thresholds.push({a,b});
   }
-  return thresholds.length&&thresholds.length<=16?{walls:result,thresholds}:empty;
+  if(thresholds.length)return thresholds.length<=16?{walls:result,thresholds}:empty;
+
+  // A thin tread may have no extruded wall at all. In that case the
+  // gallery, its end returns and the full-depth passage supply independent
+  // evidence. Only draw a sill on an existing slab, never remove a wall.
+  const profile=galleryProfile(raster,footprints,false);
+  if(!profile?.sides)return empty;
+  const {point,u,v}=profile;
+  for(const {start,end,sill} of throughPassages(profile)){
+    const gap=end-start;
+    if(![.22,.5,.78].every(k=>{
+      const x=start+gap*k;
+      return !inside(px(point(x,sill+gap*.25)))&&[.25,1.15,2.4].every(n=>inside(px(point(x,sill-n*gap))));
+    }))continue;
+    if(walls.some(({a,b})=>Math.max(Math.abs(v(a)-sill),Math.abs(v(b)-sill))<3&&
+       Math.min(u(a),u(b))<end-gap*.1&&Math.max(u(a),u(b))>start+gap*.1))continue;
+    thresholds.push({a:point(start,sill),b:point(end,sill)});
+  }
+  return thresholds.length&&thresholds.length<=16?{walls,thresholds}:empty;
 }

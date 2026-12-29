@@ -178,7 +178,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const calibrated=levels.every(l=>Number.isFinite(l.metersPerWidth) && l.metersPerWidth!>0);
   const assembled=canExplode && !exploded;
   // A nearly square unit is easier to compare with the PDF from above.
-  // Keep the low three-quarter view for long buildings and stacked levels.
+  // Look over long facades so the front glazing does not hide the beds.
   const unit=useMemo(()=>{
     if(floors.length!==1)return false;
     const floor=floors[0];
@@ -188,14 +188,19 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
     const x=Math.max(...xs)-Math.min(...xs),y=Math.max(...ys)-Math.min(...ys);
     return Math.max(x,y)<1.55*Math.min(x,y);
   },[floors]);
-  const scene=useMemo(()=>projectVolumes(floors,
-    {...camera,yaw:camera.yaw+(unit?15:0),elevation:clamp(camera.elevation+(all?-9:assembled?-4:unit?22:13),14,80)},width,height,activeId,calibrated,assembled),
-    [floors,camera,width,height,activeId,all,assembled,calibrated,unit]);
+  const highView=lang==='fr'?'Vue plongeante':lang==='es'?'Vista cenital':'Overhead view';
+  const yawOffset=unit?15:canExplode?0:5;
+  const tiltOffset=all?-9:assembled?-4:unit?24:25;
+  const yaw=camera.yaw+yawOffset, elevation=clamp(camera.elevation+tiltOffset,14,80);
+  const overhead=yaw===0 && elevation===80;
+  const scene=useMemo(()=>projectVolumes(floors,{...camera,yaw,elevation},
+    width,height,activeId,calibrated,assembled),
+    [floors,camera,yaw,elevation,width,height,activeId,calibrated,assembled]);
   const current=scene.find(f=>f.active);
   const selected=current?.markers.find(m=>m.pin.id===selectedPinId);
   const focus=picked?.floor===activeId && picked.pin===selectedPinId ? picked.room : selected?.room;
-  const optional=scene.some(f=>f.cover || f.openings.length || f.beds.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
-  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,beds:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
+  const optional=scene.some(f=>f.cover || f.openings.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
+  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,beds:[],loungers:[],tables:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
   const canTrace=scene.some(f=>f.texture);
   const drawing=ink && canTrace;
   const previousCamera=useRef(camera);
@@ -219,7 +224,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const opened=groups.find(g=>g.pins[0].pin.id===popup);
   const partial=floors.length<levels.length || floors.some(f=>f.partial);
   const floorName=current?.rooms.find(r=>r.id===focus)?.label;
-  const turn=(yaw:number,elevation=0)=>move(c=>({...c,yaw:c.yaw+yaw,elevation:clamp(c.elevation+elevation,16,80)}));
+  const turn=(yaw:number,elevation=0)=>move(c=>({...c,yaw:c.yaw+yaw,elevation:clamp(c.elevation+elevation,14-tiltOffset,80-tiltOffset)}));
   const zoom=(factor:number)=>move(c=>({...c,zoom:clamp(c.zoom*factor,.48,6)}));
   function pick(id:string) {
     setPicked(undefined);
@@ -271,7 +276,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
             g.moved=true;
             const c=g.from;
             move(g.pan ? {...c,dx:c.dx+x,dy:c.dy+y} :
-              {...c,yaw:c.yaw+x*.33,elevation:clamp(c.elevation-y*.25,16,80)});
+              {...c,yaw:c.yaw+x*.33,elevation:clamp(c.elevation-y*.25,14-tiltOffset,80-tiltOffset)});
           }}
           onPointerCancel={()=>{gesture.current=null;setMoving(false);}}
           onLostPointerCapture={()=>setMoving(false)}
@@ -327,9 +332,19 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
           {scene.some(f=>f.cover) && <span>{lang==='fr'?'Le contour double suggère une couverture. Il ne prouve ni la hauteur ni l’accès à cette surface.'
             :lang==='es'?'La cubierta es indicativa. No se conocen su altura ni su accesibilidad.'
             :'The roof outline is inferred. Height and access are unconfirmed.'}</span>}
-          {optional && <span>{lang==='fr'?'Les baies, les poteaux, les rives, les lits et les escaliers sont des interprétations du dessin. Leur forme et leur nombre restent à vérifier.'
-            :lang==='es'?'Los vanos, las camas y las escaleras son interpretaciones del plano. Comprueba su forma y cantidad.'
-            :'Openings, beds and stairs are inferred from the drawing. Verify their shape and count.'}</span>}
+          {optional && <span>{lang==='fr'?'Les baies, les poteaux, les rives, le mobilier et les escaliers sont des interprétations du dessin. Leur forme et leur nombre restent à vérifier.'
+            :lang==='es'?'Los vanos, los muebles y las escaleras son interpretaciones del plano. Comprueba su forma y cantidad.'
+            :'Openings, furniture and stairs are inferred from the drawing. Verify their shape and count.'}</span>}
+          {optional && !fallback && !drawing && details && <span className={css.inventory}>
+            <strong>{current.label} · {lang==='fr'?'Éléments détectés':lang==='es'?'Elementos detectados':'Detected features'}</strong>
+            {(lang==='fr'?['Baies coulissantes','Lits','Volées d’escalier','Poteaux','Banquettes de terrasse','Tables rondes']:
+              lang==='es'?['Correderas','Camas','Tramos de escalera','Pilares','Asientos de terraza','Mesas redondas']:
+              ['Sliding doors','Beds','Stair flights','Posts','Terrace seats','Round tables']).map((name,i)=>{
+                const count=[current.sliders,current.beds,current.stairs,current.posts,current.loungers,current.tables][i].length;
+                if(!count)return null;
+                return <span key={name}>{name}<b>{count}</b></span>;
+              })}
+          </span>}
           {optional && !fallback && !drawing && <label><input type="checkbox" checked={details} onChange={e=>setDetails(e.currentTarget.checked)}/>
             {lang==='fr'?'Afficher les détails estimés':lang==='es'?'Mostrar detalles estimados':'Show inferred details'}</label>}
           <button type="button" onClick={()=>setShowInfo(false)}>{t.close}</button>
@@ -359,6 +374,12 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
               <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>
             </svg>
             <span>{all ? t.exploded : lang==='fr'?'Assemblé':lang==='es'?'En conjunto':'Assembled'}</span>
+          </button>}
+          {!assembled && <button type="button" onClick={()=>move(c=>overhead ? initialCamera :
+            {...c,yaw:-yawOffset,elevation:80-tiltOffset,dx:0,dy:0,zoom:1})} aria-pressed={overhead} title={highView} aria-label={highView}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 5h18v14H3zM10 5v8h5m-5 4v2m6-14v4"/>
+            </svg>
           </button>}
           {[-1,1].map(s=><button type="button" key={s} onClick={()=>turn(s*18)} title={s<0?t.left:t.right} aria-label={s<0?t.left:t.right}>
             <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" style={{transform:'scaleX('+s+')'}}>

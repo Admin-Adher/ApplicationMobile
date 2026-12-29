@@ -1,0 +1,35 @@
+import {describe,expect,it} from 'vitest';
+import {traceOutdoor} from '../vercel-app/app/web/plan-reserve-workspace/volume-outdoor';
+const polygon=[{x:10,y:10},{x:90,y:10},{x:90,y:90},{x:10,y:90}];
+const zone={polygon,terrace:true as const,clue:'closed' as const,x:50,y:50};
+function fixture(frame=true,disc=true,rotate=false){
+  const pixels=new Uint32Array(160*160).fill(0xffffffff);
+  for(let x=0;x<160;x++)for(let y=0;y<160;y++){
+    const cushion=x>=44&&x<=61&&y>=60&&y<=99&&(x===44||x===61||y===60||y===99);
+    const border=frame&&x>=40&&x<=61&&y>=56&&y<=103&&(x===40||x===61||y===56||y===103);
+    const circle=disc&&Math.abs(Math.hypot(x-73,y-90)-5)<.64;
+    if(cushion||border||circle)pixels[rotate?x*160+y:y*160+x]=0xffbbbbbb;
+  }
+  return {pixels,width:160,height:160};
+}
+describe('Paired terrace symbols',()=>{
+  it.each([true,false])('keeps the measured table and cushion once, transposed=%s',rotate=>{
+    const scene=traceOutdoor(fixture(true,true,rotate),[zone,zone]);
+    expect(scene.loungers).toHaveLength(1);
+    expect(scene.tables).toHaveLength(1);
+    const [a,b]=scene.loungers[0];
+    expect(rotate?a.y:a.x).toBeLessThan(rotate?b.y:b.x);
+  });
+  it('rejects a square cabinet in place of a round side table',()=>{
+    const s=fixture(true,false);
+    for(let i=68;i<=78;i++)for(let j=85;j<=95;j++)if(i===68||i===78||j===85||j===95)
+      s.pixels[j*160+i]=0xffbbbbbb;
+    expect(traceOutdoor(s,[zone]).loungers).toEqual([]);
+  });
+  it('rejects a plain rectangle, a missing table, a non-terrace or a mismatched sheet',()=>{
+    for(const s of [fixture(false),fixture(true,false),{...fixture(),width:64}]){
+      expect(traceOutdoor(s,[zone])).toEqual({loungers:[],tables:[]});
+    }
+    expect(traceOutdoor(fixture(),[{...zone,terrace:undefined}]).tables).toEqual([]);
+  });
+});

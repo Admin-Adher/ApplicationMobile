@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { traceStairs } from '../vercel-app/app/web/plan-reserve-workspace/volume-stairs';
-import type { Point } from '../lib/copilot/plan-intelligence';
+import { clipStairWalls, traceStairFlights, traceStairs } from '../vercel-app/app/web/plan-reserve-workspace/volume-stairs';
+import type { PlanAnalysis, Point } from '../lib/copilot/plan-intelligence';
 import type { WallTrace } from '../vercel-app/app/web/plan-reserve-workspace/volume-walls';
 
 function drawing() {
@@ -24,6 +24,74 @@ function drawing() {
 }
 
 describe('Printed stair flights',()=>{
+  function numbers(reverse=false) {
+    const lines:PlanAnalysis['lines']=[[22,reverse?47:24,'SUBE']];
+    for(let i=0;i<14;i++)lines.push([21,(103+(reverse?13-i:i)*6)/4,String(i+1)]);
+    return lines;
+  }
+  it('uses the numbered order and a direction label even when the raster is faint and broken',()=>{
+    const {flight,raster,slab,walls}=drawing();
+    flight(100);
+    for(let i=0;i<15;i++){
+      const k=(100+6*i)*raster.width;
+      raster.pixels.fill(0xffffffff,k+101,k+125);
+      if(i!==5&&i!==6)raster.pixels.fill(0xffdedede,k+108,k+125);
+    }
+    const check=(lines:PlanAnalysis['lines'])=>traceStairFlights(raster,walls,[slab],lines);
+    expect(check(numbers())).toEqual([{
+      poly:[{x:20,y:25},{x:25,y:25},{x:25,y:46},{x:20,y:46}],steps:14,ascent:1,
+    }]);
+    expect(check(numbers(true))[0]).toMatchObject({steps:14,ascent:-1});
+    expect(check(numbers().slice(1))).toEqual([]);
+    expect(check([...numbers(),[22,24,'UP']])).toEqual([]);
+    const shuffled=numbers();
+    shuffled[6][2]='9';
+    expect(check(shuffled)).toEqual([]);
+    raster.pixels.fill(0xffffffff);
+    expect(check(numbers())).toEqual([]);
+  });
+  it('does not assign direction to an unnumbered flight, an isolated cue or detached labels',()=>{
+    const {flight,raster,slab,walls}=drawing();
+    flight(100,6,25);
+    const check=(lines:PlanAnalysis['lines'])=>traceStairFlights(raster,walls,[slab],lines);
+    for(const lines of [[],numbers().slice(0,1),numbers().slice(1),numbers().map(([x,y,n])=>[x+20,y,n] as [number,number,string])]){
+      const flights=check(lines);
+      expect(flights).toHaveLength(1);
+      expect(flights[0].ascent).toBeUndefined();
+    }
+  });
+  it('removes only transverse wall strokes inside stair treads, preserving registration',()=>{
+    const {flight,raster,slab,walls}=drawing();
+    flight(100,6,25);
+    const flights=traceStairFlights(raster,walls,[slab]);
+    const line=(x:number,y:number,u:number,v:number)=>({a:{x,y},b:{x:u,y:v}});
+    const retained=[line(18,25,26,25),line(20,25,20,46),line(15,35,21,35),line(16,30,31,34)];
+    const strokes=[...retained,line(18,32,28,32),line(27,38,19,38),line(20,34,25,34)];
+    const before=JSON.stringify(strokes);
+    const clipped=clipStairWalls(strokes,flights);
+    expect(clipped).toEqual([...retained,line(18,32,20,32),line(25,32,28,32),line(27,38,25,38),line(20,38,19,38)]);
+    expect(JSON.stringify(strokes)).toEqual(before);
+    expect(clipStairWalls(clipped,flights)).toEqual(clipped);
+    const flip=(p:Point)=>({x:p.y,y:p.x});
+    const rotate=({a,b}:WallTrace)=>({a:flip(a),b:flip(b)});
+    expect(clipStairWalls(strokes.map(rotate),flights.map(f=>({...f,poly:f.poly.map(flip)})))).toEqual(clipped.map(rotate));
+  });
+  it('uses the printed pitch even if one interior tread is occluded',()=>{
+    const {flight,raster,slab,walls,get}=drawing();
+    flight(100,7,25,17);
+    const row=(100+7*8)*raster.width;
+    raster.pixels.fill(0xffffffff,row+101,row+125);
+    const flights=traceStairFlights(raster,walls,[slab]);
+    expect(flights).toHaveLength(1);
+    expect(flights[0].steps).toBe(16);
+    expect(flights[0].poly).toEqual(get()[0]);
+    // The undrawn edge at either end must not be extrapolated.
+    raster.pixels.fill(0xffffffff,100*raster.width+101,100*raster.width+125);
+    const clipped=traceStairFlights(raster,walls,[slab]);
+    expect(clipped[0].steps).toBe(15);
+    expect(clipped[0].poly[0].y).toBe(107*100/raster.height);
+    expect(clipped[0].poly[3].y).toBe(212*100/raster.height);
+  });
   it('requires evidence of a landing or corroboration by another flight on this sheet',()=>{
     const {get,flight}=drawing();
     flight(100);
@@ -32,6 +100,22 @@ describe('Printed stair flights',()=>{
     const result=get();
     expect(result).toHaveLength(2);
     expect(result[0]).toEqual([{x:20,y:25},{x:25,y:25},{x:25,y:46},{x:20,y:46}]);
+  });
+  it('only accepts thin flanks via an adjoining wall when another flight has structural backing',()=>{
+    const {get,flight,walls,raster,slab}=drawing();
+    flight(100);
+    const junction={a:{x:12,y:36},b:{x:19.8,y:36}};
+    walls[0]=junction;
+    expect(get()).toEqual([]);
+    flight(240);
+    expect(get()).toHaveLength(2);
+    const gap=[{x:15,y:40},{x:30,y:40},{x:30,y:44},{x:15,y:44}];
+    const trimmed=traceStairFlights(raster,walls,[slab,gap]);
+    expect(trimmed).toHaveLength(2);
+    expect(trimmed[0].steps).toBe(9);
+    expect(trimmed[0].poly[3].y).toBeLessThan(40);
+    walls[1]={a:{x:40,y:36},b:{x:47.8,y:36}};
+    expect(get()).toEqual([]);
   });
   it('retains a bounded landing and transforms the full flight when the sheet rotates',()=>{
     const {get,flight,raster,slab,walls}=drawing();

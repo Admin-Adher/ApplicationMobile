@@ -58,3 +58,42 @@ describe('Observed mattress symbols',()=>{
     expect(traceBeds(raster,[{...room,polygon:room.polygon!.map(p=>({...p,x:p.x*.31}))}])).toEqual([]);
   });
 });
+
+describe('Overprinted furniture',()=>{
+  function overlay(variant:Parameters<typeof sheet>[0],rotate=false){
+    const raster=sheet(variant,rotate);
+    const at=(x:number,y:number)=>rotate?x*width+376-y:y*width+x;
+    // A black dashed axis cuts through both pillows. The original drawing
+    // remains intact and must still supply the perimeter and oblique fold.
+    for(let y=93;y<172;y++)if(y%8<5){
+      raster.pixels[at(127,y)]=0xff333333;
+      raster.pixels[at(128,y)]=0xff222222;
+    }
+    return raster;
+  }
+  it.each([false,true])('separates a thin dashed axis from a grey bed, rotated=%s',rotate=>{
+    const raster=overlay('bed',rotate),original=raster.pixels.slice();
+    expect(traceBeds(raster,[room])).toHaveLength(1);
+    expect(raster.pixels.every((p,i)=>p===original[i])).toBe(true);
+  });
+  it.each(['plain','cupboard','clutter','single'] as const)('does not turn a crossed %s into a bed',variant=>{
+    expect(traceBeds(overlay(variant),[room])).toEqual([]);
+  });
+  it('recovers a one-pixel dropout and a marginal label without duplicating a second bed',()=>{
+    const raster=sheet('bed');
+    raster.pixels[119*width+132]=0xffffffff;
+    for(let x=149;x<166;x++)for(let y=114;y<119;y++)if((x+y)%3!==0)
+      raster.pixels[y*width+x]=0xff333333;
+    expect(traceBeds(raster,[room])).toHaveLength(1);
+  });
+  it('requires a verified slab for a symbol outside the available room, respecting holes',()=>{
+    const raster=sheet('bed'),outer=room.polygon!;
+    const far={...room,polygon:outer.map(p=>({...p,x:p.x*.24}))};
+    const hole=outer.map(p=>({x:10+p.x*.25,y:18+p.y*.15}));
+    expect(traceBeds(raster,[far])).toEqual([]);
+    expect(traceBeds(raster,[far],[outer])).toHaveLength(1);
+    expect(traceBeds(raster,[far],[outer,hole])).toEqual([]);
+    expect(traceBeds(raster,[far],[outer,[{x:NaN,y:0}]])).toEqual([]);
+    expect(traceBeds(raster,[],[outer])).toEqual([]);
+  });
+});

@@ -5,6 +5,7 @@ import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligen
 
 // Input is already authorized for this exact revision, page and user. This
 // renderer never looks up an adjoining storey. Supply levels bottom to top.
+export type StairRun = {steps:number; ascent?:1|-1};
 export type VolumeLevel = {
   id: string;
   label: string;
@@ -19,7 +20,10 @@ export type VolumeLevel = {
   sliders?: (WallTrace & {panels?:number})[];
   thresholds?: WallTrace[];
   stairs?: Point[][];
+  stairRuns?: StairRun[];
   beds?: Point[][];
+  loungers?: Point[][];
+  tables?: Point[][];
   openings?: {a:Point;b:Point}[]; // detected on this drawing only
   texture?: string; // prevalidated inline JPEG of this sheet, clipped to observed rings
   pins: PlanPin[];
@@ -37,7 +41,10 @@ type Floor = {
   cover?: Cover;
   posts:WallTrace[]; rails:WallTrace[]; sliders:(WallTrace & {panels?:number})[]; thresholds:WallTrace[];
   stairs:Point[][];
+  stairRuns:(StairRun|undefined)[];
   beds:Point[][];
+  loungers:Point[][];
+  tables:Point[][];
   openings:{a:Point;b:Point}[];
   surface?: { source: string; origin: Point; right: Point; bottom: Point };
   markers: Marker[]; partial: boolean;
@@ -207,7 +214,25 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   if (!rooms.length && !footprints.length && !edges.size) return;
   const symbols=(items?:Point[][])=>structural && footprints.length ? (items??[]).slice(0,100)
     .filter(r=>r.length===4 && r.every(onSheet)).map(r=>r.map(world)) : [];
-  const beds=symbols(level.beds),stairs=symbols(level.stairs);
+  const beds=symbols(level.beds);
+  // A symbol detected within a terrace outline must also sit on a
+  // retained slab. Reject detached objects and courtyard furniture.
+  const outdoor=(items?:Point[][])=>symbols(items).filter(quad=>{
+    const center=quad.reduce((c,p)=>({x:c.x+p.x/4,y:c.y+p.y/4}),{x:0,y:0});
+    return [center,...quad.map(p=>({x:p.x*.85+center.x*.15,y:p.y*.85+center.y*.15}))].every(p=>
+      footprints.reduce((hit,ring)=>hit!==insideRoom(p,ring),false));
+  });
+  const loungers=outdoor(level.loungers),tables=outdoor(level.tables);
+  // Validate footprints and their annotations together so a rejected
+  // symbol never moves a direction arrow to the following flight.
+  const stairs:Point[][]=[],stairRuns:(StairRun|undefined)[]=[];
+  if(structural && footprints.length) (level.stairs??[]).slice(0,100).forEach((r,i)=>{
+    if(r.length!==4 || !r.every(onSheet))return;
+    stairs.push(r.map(world));
+    const run=level.stairRuns?.[i];
+    stairRuns.push(run && Number.isInteger(run.steps) && run.steps>=2 && run.steps<=48
+      ? {steps:run.steps,ascent:run.ascent===1 || run.ascent===-1 ? run.ascent : undefined} : undefined);
+  });
   const mapLines=(lines?: (WallTrace & {panels?:number})[])=>structural && footprints.length ? (lines??[]).slice(0,200)
     .filter(w=>w && onSheet(w.a) && onSheet(w.b) && !same(w.a,w.b)).map(w=>({a:world(w.a),b:world(w.b),panels:w.panels})) : [];
   const thresholds=mapLines(level.thresholds);
@@ -224,7 +249,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     !/[^a-zA-Z0-9+/=]/.test(jpeg.slice(23))
     ? {source:jpeg,origin:world({x:0,y:0}),right:world({x:100,y:0}),bottom:world({x:0,y:100})}
     : undefined;
-  return {id:level.id,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,stairs,posts,rails,sliders,thresholds,cover,structural,surface,markers,partial};
+  return {id:level.id,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,cover,structural,surface,markers,partial};
 }
 
 export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
@@ -294,6 +319,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const cover=floor.cover?{outer:floor.cover.outer.map(project),inner:floor.cover.inner.map(project)}:undefined;
     const stairs=floor.stairs.map(r=>r.map(project));
     const beds=floor.beds.map(r=>r.map(project));
+    const loungers=floor.loungers.map(r=>r.map(project)),tables=floor.tables.map(r=>r.map(project));
     const openings=floor.openings.map(w=>({a:project(w.a),b:project(w.b)}));
     const edge=boxOf([...rooms.flatMap(r=>r.points),...footprints.flat(),...(cover?.outer??[]),...walls.flatMap(wall=>[wall.a,wall.b])]);
     // Image coordinates are 0..100 along each axis. Project three basis
@@ -312,7 +338,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
     ].map(project) : undefined;
     const reference=texture ? guides : undefined;
-    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,stairs,posts,rails,sliders,thresholds,cover,markers,rise,edge,texture,reference,tilt,
+    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,cover,markers,rise,edge,texture,reference,tilt,
       structural:floor.structural,active:floor.id===activeId};
   });
 }

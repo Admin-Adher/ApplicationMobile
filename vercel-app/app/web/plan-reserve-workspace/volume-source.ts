@@ -175,9 +175,9 @@ export async function sheetGeometry(
     if (!rooms.length) throw Error('EMPTY');
     const footprints=volumeFootprint(raster,analysis,rooms);
     if(raster&&footprints.length){
-      const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairs},{traceGallery},{traceSliders},{traceTerraceEdges},{tracePassage},{lateralReturns}]=await Promise.all([
+      const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairFlights,clipStairWalls},{traceGallery},{traceSliders},{traceTerraceEdges},{tracePassage},{lateralReturns},{traceOutdoor}]=await Promise.all([
         import('./volume-joins'),import('./volume-openings'),import('./volume-furniture'),import('./volume-stairs'),
-        import('./volume-gallery'),import('./volume-sliders'),import('./volume-terraces'),import('./volume-passage'),import('./volume-returns')
+        import('./volume-gallery'),import('./volume-sliders'),import('./volume-terraces'),import('./volume-passage'),import('./volume-returns'),import('./volume-outdoor')
       ]);
       registrationWalls=traceVolumeWalls(raster,footprints);
       const joined=refineWallJoints(registrationWalls,raster.width,raster.height);
@@ -185,12 +185,15 @@ export async function sheetGeometry(
       const glass=traceSliders(raster,gallery.walls,footprints);
       const terraces=traceTerraceEdges(raster,glass.walls,footprints,rooms,glass.sliders,analysis.interiors);
       const passage=tracePassage(raster,terraces.walls,footprints,glass.sliders);
-      const structuralWalls=lateralReturns(raster,passage.walls,glass.sliders,footprints);
+      const flights=traceStairFlights(raster,registrationWalls,footprints,analysis.lines);
+      const stairs=flights.map(f=>f.poly);
+      const stairRuns=flights.map(({steps,ascent})=>({steps,ascent}));
+      const structuralWalls=clipStairWalls(lateralReturns(raster,passage.walls,glass.sliders,footprints),flights);
       const openings=traceVolumeOpenings(raster,structuralWalls,footprints);
-      const beds=traceBeds(raster,rooms);
-      const stairs=traceStairs(raster,registrationWalls,footprints);
+      const beds=traceBeds(raster,rooms,footprints);
+      const outdoor=traceOutdoor(raster,analysis.interiors);
       const cover=traceCover(raster,footprints,stairs);
-      surfaces={footprints,texture:image,structuralWalls,openings,beds,stairs,cover,
+      surfaces={...outdoor,footprints,texture:image,structuralWalls,openings,beds,stairs,stairRuns,cover,
         thresholds:passage.thresholds,posts:gallery.posts,rails:[...gallery.rails,...terraces.edges],sliders:glass.sliders};
     }
   }

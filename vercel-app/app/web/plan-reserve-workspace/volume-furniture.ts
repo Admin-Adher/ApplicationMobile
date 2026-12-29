@@ -6,10 +6,10 @@ type Patch=Point & { area:number; xx:number; xy:number; yy:number };
 
 // Look for enclosed, bright rectangular interiors. Keep second moments so
 // that pillow alignment is measured in raster space even on rotated sheets.
-function patches(ink:Uint8Array,w:number,h:number,polygons:Point[][]) {
+function patches(ink:Uint8Array,w:number,h:number,polygons:Point[][],seen:Uint8Array,queue:Int32Array) {
   // Restrict the flood to observed geometry. An artificial crop boundary
   // is never counted as a drawn mattress or pillow edge.
-  const seen=new Uint8Array(ink.length).fill(2),queue=new Int32Array(ink.length);
+  seen.fill(2);
   let work=0;
   for(const polygon of polygons) {
     const xs=polygon.map(p=>p.x*w/100),ys=polygon.map(p=>p.y*h/100);
@@ -58,27 +58,76 @@ function patches(ink:Uint8Array,w:number,h:number,polygons:Point[][]) {
 // A mattress is not just a rectangle. Require two independently enclosed
 // pillows, matching side lines and foot, an oblique blanket fold beside the
 // pillows and a clear central fabric panel. No semantic labels or templates.
-export function traceBeds(raster:SheetPixels,rooms:PlanFeature[]):Point[][] {
+export function traceBeds(raster:SheetPixels,rooms:PlanFeature[],footprints:Point[][]=[]):Point[][] {
   const {pixels,width:w,height:h}=raster;
   const polygons=rooms.filter(room=>room.kind==='room'&&!room.axis && room.polygon && room.polygon.length>=3 &&
     room.polygon.length<=512 && room.polygon.every(p=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100))
     .map(room=>room.polygon!);
   if(!polygons.length || polygons.length>600 || !Number.isSafeInteger(w)||!Number.isSafeInteger(h)||w<32||h<32||
     w*h>4_000_000||w*h!==pixels.length)return [];
-  const ink=new Uint8Array(pixels.length);
+  // On skewed drawings some fully enclosed slabs lack a usable room.
+  // Search inside their bounds, but never let a box stand in for the slab.
+  const rings=footprints.length<=64 && footprints.reduce((n,r)=>n+r.length,0)<=4096 &&
+    footprints.every(r=>r.length>=3&&r.every(p=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100)) ? footprints : [];
+  const areas=rings.length?rings:polygons;
+  const ink=new Uint8Array(pixels.length),tone=new Uint8Array(pixels.length);
+  const seen=new Uint8Array(pixels.length),queue=new Int32Array(pixels.length);
   for(let i=0;i<ink.length;i++){
     const c=pixels[i];
-    ink[i]=Number((c&255)+(c>>>8&255)+(c>>>16&255)<=3*226);
+    tone[i]=Math.round(((c&255)+(c>>>8&255)+(c>>>16&255))/3);
+    ink[i]=Number(tone[i]<=226);
   }
-  const pool=patches(ink,w,h,polygons);
+  const accepted:Point[][]=[];
+  const budget={remaining:2200};
+  const scan=(mask:Uint8Array)=>matchBeds(patches(mask,w,h,areas,seen,queue),
+    w,h,ink,polygons,rings,accepted,budget);
+  scan(ink);
+  // A black dashed axis can split two pale pillows. Allow an independent
+  // second segmentation across thin dark strokes flanked by clear paper.
+  // Validate the fold, four mattress edges and interior on the original ink.
+  const cleaned=ink.slice();
+  let changed=false;
+  for(let y=3;y<h-3;y++)for(let i=y*w+3;i<(y+1)*w-3;i++) {
+    if(seen[i]===2)continue;
+    if(!ink[i]){
+      // Repair a single skipped sample only on a sustained straight edge.
+      if(ink[i-2]&&ink[i-1]&&ink[i+1]&&ink[i+2] ||
+        ink[i-2*w]&&ink[i-w]&&ink[i+w]&&ink[i+2*w]){
+        cleaned[i]=1;
+        changed=true;
+      }
+      continue;
+    }
+    if(tone[i]>120)continue;
+    for(const step of [1,w]){
+      const along=step===w?1:w;
+      if(tone[i-along]>135 && tone[i+along]>135)continue;
+      let a=i-step,b=i+step;
+      if(tone[a]<=120)a-=step;
+      if(tone[b]<=120)b+=step;
+      if(ink[a])a-=step;
+      if(ink[b])b+=step;
+      if(b-a<=4*step&&!ink[a]&&!ink[b]){
+        changed=true;
+        for(let j=a+step;j<b;j+=step)cleaned[j]=0;
+        break;
+      }
+    }
+  }
+  if(changed&&budget.remaining>0)scan(cleaned);
+  return accepted;
+}
+
+function matchBeds(pool:Patch[],w:number,h:number,ink:Uint8Array,polygons:Point[][],
+  rings:Point[][],accepted:Point[][],budget:{remaining:number}){
+  const insideSlab=(p:Point)=>rings.reduce((odd,r)=>odd!==insideRoom(p,r),false);
   const pct=(x:number,y:number)=>({x:x*100/w,y:y*100/h});
   const found:{a:Patch;b:Patch;corners:Point[]}[]=[];
-  let budget=2200;
   for(let i=0;i<pool.length;i++)for(let j=i+1;j<pool.length;j++){
     const a=pool[i],b=pool[j];
     if(Math.min(a.area,b.area)<.76*Math.max(a.area,b.area))continue;
     const x=b.x-a.x,y=b.y-a.y,d2=x*x+y*y;
-    if(d2<64||d2>Math.min(a.area,b.area)*4.7||d2<Math.max(a.area,b.area)*1.76)continue;
+    if(d2<64||d2>Math.min(a.area,b.area)*5.6||d2<Math.max(a.area,b.area)*1.76)continue;
     const d=Math.sqrt(d2);
     function aligned(p:Patch) {
       const along=(x*x*p.xx+2*x*y*p.xy+y*y*p.yy)/d2;
@@ -87,11 +136,11 @@ export function traceBeds(raster:SheetPixels,rooms:PlanFeature[]):Point[][] {
       return along>1.55*across && tilt<along*.15 && along*12<d2*.93 && along*12>d2*.33;
     }
     if(!aligned(a)||!aligned(b))continue;
-    if(--budget<0)return [];
+    if(--budget.remaining<0)return;
     const cx=(a.x+b.x)/2,cy=(a.y+b.y)/2;
     const center=pct(cx,cy);
     const eligible=polygons.filter(poly=>insideRoom(center,poly));
-    if(!eligible.length)continue;
+    if(!eligible.length&&!insideSlab(center))continue;
     for(const dir of [-1,1]){
       const ax=x*dir,ay=y*dir;
       // u advances toward the foot, v goes from left to right at the head.
@@ -126,9 +175,16 @@ export function traceBeds(raster:SheetPixels,rooms:PlanFeature[]):Point[][] {
       if(!left||!right||Math.abs(left-right)>.28)continue;
       const head=peak(.26,.64,u=>line(-u,-.9,-u,.9),.51);
       if(!head || (foot+head)/(left+right)<.96 || (foot+head)/(left+right)>1.72)continue;
-      let inner=0;
-      for(let u=.99;u<foot-.09;u+=1/d)for(let v=-.80;v<=.80;v+=1/d)inner+=marked(u,v);
-      if(inner>.065*d2*(foot-1.08)*1.6)continue;
+      // A room label may overlap the side of a bed. Keep the centre
+      // clear if the overall panel contains more than a single grid line.
+      let inner=0,core=0;
+      for(let u=.99;u<foot-.09;u+=1/d)for(let v=-.80;v<=.80;v+=1/d){
+        const hit=marked(u,v);
+        inner+=hit;
+        if(Math.abs(v)<.39)core+=hit;
+      }
+      const area=d2*(foot-1.08)*1.6;
+      if(inner>.16*area || (inner>.1*area && core>.03*area))continue;
       let fold=false;
       for(const side of [-1,1]) {
         for(let near=.27;near<=.52&&!fold;near+=.055) for(let drift=.30;drift<=.60;drift+=.06) {
@@ -137,12 +193,18 @@ export function traceBeds(raster:SheetPixels,rooms:PlanFeature[]):Point[][] {
         }
       }
       if(!fold)continue;
-      const fits=eligible.some(poly=>[[0,-.7],[0,.7],[foot-.08,-left+.1],[foot-.08,right-.1],[foot/2,0]]
-        .every(([u,v])=>insideRoom(point(u,v),poly)));
+      const samples=[[0,-.7],[0,.7],[foot-.08,-left+.1],[foot-.08,right-.1],[foot/2,0]];
+      const fits=(!eligible.length || eligible.some(poly=>samples.every(([u,v])=>insideRoom(point(u,v),poly)))) &&
+        (!rings.length || samples.every(([u,v])=>insideSlab(point(u,v))));
       const corners=[point(-head,-left),point(-head,right),point(foot,right),point(foot,-left)];
       if(fits&&corners.every(p=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100))found.push({a,b,corners});
     }
   }
-  return found.filter(hit=>!found.some(other=>other!==hit &&
-    (hit.a===other.a||hit.a===other.b||hit.b===other.a||hit.b===other.b))).map(hit=>hit.corners);
+  for(const hit of found){
+    if(found.some(other=>other!==hit &&
+      (hit.a===other.a||hit.a===other.b||hit.b===other.a||hit.b===other.b)))continue;
+    const [a,,c]=hit.corners;
+    const center={x:(a.x+c.x)/2,y:(a.y+c.y)/2};
+    if(!accepted.some(r=>insideRoom(center,r)))accepted.push(hit.corners);
+  }
 }

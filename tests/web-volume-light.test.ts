@@ -68,3 +68,52 @@ describe('Depth-tested section rendering',()=>{
     expect(line.every(l=>l.a.y===l.b.y)).toBe(true);
   });
 });
+
+describe('Measured stair flights',()=>{
+  const flight=[{x:36,y:20},{x:58,y:20},{x:58,y:77},{x:36,y:77}];
+  it('uses the numbered end of the run and retains tread edges in the depth buffer',()=>{
+    const a=target(),b=target();
+    a.buffer.stair(flight,12,1);
+    b.buffer.stair(flight,12,-1);
+    expect(a.color(46,8)[3]).toBe(0);
+    expect(b.color(46,8)[3]).toBe(255);
+    // The projected noses can coincide at individual rows. Compare
+    // the whole tread profile, not a single symmetric crossing.
+    const profile=(buffer:ReturnType<typeof target>)=>Array.from({length:34},(_,i)=>buffer.color(46,i+20)[0]);
+    expect(profile(a)).not.toEqual(profile(b));
+    expect(new Set(profile(a)).size).toBeGreaterThan(1);
+    expect(a.color(15,35)[3]).toBe(0);
+    const ignored=target();
+    for(const n of [0,1,1.2,NaN,500])ignored.buffer.stair(flight,n,1);
+    expect(ignored.pixels.some(Boolean)).toBe(false);
+  });
+  it('keeps projected direction and step counts on the correct stair after dropping a malformed symbol',()=>{
+    const level:VolumeLevel={id:'a',label:'L',width:200,height:100,rooms:[],pins:[],
+      footprints:[flight],structuralWalls:[],stairs:[[],flight],stairRuns:[{steps:12,ascent:1},{steps:18,ascent:-1}]};
+    const floors=prepareVolumes([level],'a');
+    for(const yaw of [-90,0,120]){
+      const [f]=projectVolumes(floors,{...initialCamera,yaw},640,420,'a',false);
+      expect(f.stairs).toEqual(f.footprints);
+      expect(f.stairRuns).toEqual([{steps:18,ascent:-1}]);
+    }
+    expect(prepareVolumes([{...level,stairRuns:[]}],'a')[0].stairRuns).toEqual([undefined]);
+  });
+});
+
+describe('Terrace furniture',()=>{
+  it('only projects symbols on the slab and preserves courtyard openings',()=>{
+    const rect=(x:number,y:number,d:number)=>[{x,y},{x:x+d,y},{x:x+d,y:y+d},{x,y:y+d}];
+    const visible=rect(10,10,8),voidItem=rect(33,33,8),outside=rect(90,90,7);
+    const level:VolumeLevel={id:'a',label:'L',width:200,height:100,rooms:[],pins:[],
+      footprints:[rect(5,5,80),rect(30,30,20)],structuralWalls:[],tables:[visible,voidItem],loungers:[visible,outside]};
+    const [f]=projectVolumes(prepareVolumes([level],'a'),initialCamera,800,400,'a',false);
+    expect(f.tables).toHaveLength(1);
+    expect(f.loungers).toEqual(f.tables);
+    const t=target();
+    t.buffer.roundTable(rect(24,24,16));
+    t.buffer.lounger(rect(61,62,18));
+    expect(t.color(32,28)[3]).toBe(255);
+    expect(t.color(69,68)[3]).toBe(255);
+    expect(t.color(50,50)[3]).toBe(0);
+  });
+});

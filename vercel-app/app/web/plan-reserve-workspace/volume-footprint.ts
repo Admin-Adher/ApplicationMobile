@@ -1,3 +1,4 @@
+import { restoreWalkway } from './volume-walkway';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { PlanAnalysis, PlanFeature, Point } from '../../../../lib/copilot/plan-intelligence';
 import { usableRaster } from '../../../../lib/copilot/plan-page-cache';
@@ -209,7 +210,7 @@ function boundaries(mask:Uint8Array,w:number,h:number) {
       const direction=31-Math.clz32(bits);
       if (direction!==previous) {
         ring.push({x:(at%stride)*100/w,y:Math.floor(at/stride)*100/h});
-        if (ring.length>1024) return [];
+        if (ring.length>2048) return [];
       }
       at+=steps[direction];
       previous=direction;
@@ -218,11 +219,21 @@ function boundaries(mask:Uint8Array,w:number,h:number) {
     // A diagonal stroke produces a stair-step on the pixel grid. Replace
     // alternating single-pixel corners with their chords. The discarded
     // triangle spans at most one pixel on its short side.
-    const simple=ring.filter((_,i)=>{
+    // A one-pixel rectangular opening has no diagonal staircase to simplify.
+    const corners=ring.length===4?ring:ring.filter((_,i)=>{
       if (!(i%2)) return true;
       const a=ring[i-1], c=ring[(i+1)%ring.length];
       const dx=Math.abs(a.x-c.x)*w/100, dy=Math.abs(a.y-c.y)*h/100;
       return Math.min(dx,dy)>1.001 || Math.max(dx,dy)>5.001;
+    });
+    // A compressed oblique drawing can exceed the vertex budget even
+    // after the stair steps are paired. Drop exact in-line points only,
+    // leaving the topology and the downstream limits unchanged.
+    const simple=corners.length<=512 ? corners : corners.filter((p,i)=>{
+      const a=corners[(i+corners.length-1)%corners.length],b=corners[(i+1)%corners.length];
+      const dx=Math.round((p.x-a.x)*w/100),dy=Math.round((p.y-a.y)*h/100);
+      const ux=Math.round((b.x-p.x)*w/100),uy=Math.round((b.y-p.y)*h/100);
+      return dx*uy!==dy*ux || dx*ux+dy*uy<=0;
     });
     total+=simple.length;
     if (simple.length<4 || simple.length>512 || total>4096) return [];
@@ -348,5 +359,10 @@ export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnal
     for (let i=0;i<size;i++) if (support[queue[i]]===2) count++;
     if (border || count<Math.max(8,size*.1)) for (let i=0;i<size;i++) slab[queue[i]]=0;
   });
-  return boundaries(slab,w,h);
+  const rings=boundaries(slab,w,h);
+  if(!oblique && restoreWalkway(raster,slab,rings)){
+    const recovered=boundaries(slab,w,h);
+    if(recovered.length)return recovered;
+  }
+  return rings;
 }

@@ -206,3 +206,14 @@
 @container (max-width: 400px) {
   .stage .note { padding:5px 6px; font-size:11px; }
 }
+.inventory { display:grid; gap:4px; padding:9px 0; border-block:1px solid #e6ebf2; font-variant-numeric:tabular-nums; }
+.inventory > strong { color:#142c4c; overflow-wrap:anywhere; margin-bottom:2px; }
+.inventory > span { display:flex; justify-content:space-between; gap:8px; }
+.inventory b { color:#174ab2; }
+@container (max-width: 470px) {
+  .dock button span { display:none; }
+}
+@container (max-width: 265px) {
+  .dock { flex-wrap:wrap; width:max-content; justify-content:center; }
+  .dock button { padding:0 4px; }
+}
