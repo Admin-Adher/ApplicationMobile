@@ -1,14 +1,16 @@
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Interior, Point } from '../../../../lib/copilot/plan-intelligence';
+import type { WallTrace } from './volume-walls';
 import { insideRoom } from './volume-geometry';
 
 type Item={x:number;y:number;w:number;h:number;area:number};
-type Outdoor={loungers:Point[][];tables:Point[][]};
+type Outdoor={loungers:Point[][];tables:Point[][];chairs?:Point[][];coffeeTables?:Point[][]};
 
 // Measure adjacent symbols only on an identified terrace. A nested U frame
 // around a clear cushion and a separate circular table must agree in scale,
 // orientation and position. Never repeat a neighbour's furniture.
-export function traceOutdoor(sheet:SheetPixels,interiors:Interior[]=[]):Outdoor {
+export function traceOutdoor(sheet:SheetPixels,interiors:Interior[]=[],
+  sliders:WallTrace[]=[],footprints:Point[][]=[]):Outdoor {
   const {pixels,width:w,height:h}=sheet;
   const empty=():Outdoor=>({loungers:[],tables:[]});
   if(!Number.isInteger(w)||!Number.isInteger(h)||Math.min(w,h)<32||Math.max(w,h)>2400||
@@ -21,6 +23,38 @@ export function traceOutdoor(sheet:SheetPixels,interiors:Interior[]=[]):Outdoor 
     return (c&255)+(c>>>8&255)+(c>>>16&255)<=3*226;
   };
   let budget=w*h*2;
+  // Measure connected clear areas in the frame of the glazing. Keep the
+  // original pixels for connectivity, including on oblique balconies.
+  function patches(x0:number,y0:number,cols:number,rows:number,u=1,v=0){
+    const items:Item[]=[];
+    const size=cols*rows;
+    if(Math.min(cols,rows)<22||size>200000)return [];
+    if((budget-=size)<0)return [];
+    const seen=new Uint8Array(size),q=new Int32Array(size);
+    for(let i=0;i<size;i++)seen[i]=Number(ink(x0+i%cols,y0+Math.floor(i/cols)));
+    let n=0;
+    function add(i:number){if(!seen[i]){seen[i]=1;q[n++]=i;}}
+    for(let k=0;k<size;k++){
+      if(seen[k])continue;
+      let l=Infinity,r=-Infinity,t=Infinity,b=-Infinity,edge=false;
+      n=0;add(k);
+      for(let j=0;j<n;j++){
+        const s=q[j],x=s%cols,y=Math.floor(s/cols);
+        if(!x||!y||x===cols-1||y===rows-1)edge=true;
+        const a=(x+x0+.5)*u+(y+y0+.5)*v,d=(y+y0+.5)*u-(x+x0+.5)*v;
+        l=Math.min(l,a);r=Math.max(r,a);t=Math.min(t,d);b=Math.max(b,d);
+        if(x)add(s-1);
+        if(x+1<cols)add(s+1);
+        if(y)add(s-cols);
+        if(y+1<rows)add(s+cols);
+      }
+      if(edge||n<18)continue;
+      items.push({x:l-.5,y:t-.5,w:r-l+1,h:b-t+1,area:n});
+      if(items.length>500)return [];
+    }
+    return items;
+  }
+
   for(const zone of interiors){
     const poly=zone.polygon;
     if(!zone.terrace||!poly||poly.length<3||poly.length>256||
@@ -28,28 +62,9 @@ export function traceOutdoor(sheet:SheetPixels,interiors:Interior[]=[]):Outdoor 
     const xs=poly.map(p=>p.x*w/100),ys=poly.map(p=>p.y*h/100);
     const x0=Math.floor(Math.min(...xs)),y0=Math.floor(Math.min(...ys));
     const cols=Math.ceil(Math.max(...xs))-x0,rows=Math.ceil(Math.max(...ys))-y0;
-    const size=cols*rows;
-    if(Math.min(cols,rows)<22||size>200000)continue;
-    if((budget-=size)<0)return empty();
-    const seen=new Uint8Array(size),q=new Int32Array(size),seats:Item[]=[],discs:Item[]=[];
-    for(let i=0;i<size;i++)seen[i]=Number(ink(x0+i%cols,y0+Math.floor(i/cols)));
-    let n=0;
-    function add(i:number){if(!seen[i]){seen[i]=1;q[n++]=i;}}
-    for(let k=0;k<size;k++){
-      if(seen[k])continue;
-      let l=cols,r=0,t=rows,b=0;
-      n=0;add(k);
-      for(let j=0;j<n;j++){
-        const s=q[j],x=s%cols,y=Math.floor(s/cols);
-        l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);
-        if(x)add(s-1);
-        if(x+1<cols)add(s+1);
-        if(y)add(s-cols);
-        if(y+1<rows)add(s+cols);
-      }
-      if(!l||!t||r+1>=cols||b+1>=rows||n<18)continue;
-      const a=r-l+1,d=b-t+1,short=Math.min(a,d),long=Math.max(a,d),fill=n/(a*d);
-      const item={x:x0+l,y:y0+t,w:a,h:d,area:n};
+    const seats:Item[]=[],discs:Item[]=[];
+    for(const item of patches(x0,y0,cols,rows)){
+      const {w:a,h:d,area:n}=item,short=Math.min(a,d),long=Math.max(a,d),fill=n/(a*d);
       if(ink(item.x+(a>>1),item.y+(d>>1)))continue;
       if(short>=8 && short<=40 && long>=short*1.95 && long<=short*2.7 && fill>.84)seats.push(item);
       if(short>=5 && long<=short*1.2 && fill>.65 && fill<.92)discs.push(item);
@@ -97,6 +112,94 @@ export function traceOutdoor(sheet:SheetPixels,interiors:Interior[]=[]):Outdoor 
       out.loungers.push(cushion);
       out.tables.push(circle);
       if(centers.length>80)return empty();
+    }
+  }
+  // Where no terrace label survived extraction, require a shallow slab
+  // outside an observed slider, a framed bench and the separate low table
+  // facing it. Dining tables need their own circular outline and chairs.
+  if(centers.length||sliders.length>80||!footprints.length||
+    footprints.reduce((n,r)=>n+r.length,0)>16000)return out;
+  const onSlab=(p:Point)=>footprints.reduce((inside,ring)=>inside!==insideRoom(p,ring),false);
+  const midX=(a:Item)=>a.x+a.w/2,midY=(a:Item)=>a.y+a.h/2;
+  for(const {a,b} of sliders){
+    const x=a.x*w/100,y=a.y*h/100,dx=b.x*w/100-x,dy=b.y*h/100-y;
+    const span=Math.hypot(dx,dy);
+    if(!(span>=40&&span<=Math.hypot(w,h)))continue;
+    const u=dx/span,v=dy/span,origin=x*u+y*v,base=y*u-x*v;
+    const local=(s:number,t:number)=>point(s*u-t*v,s*v+t*u);
+    const pad=Math.ceil(Math.min(110,span*.95));
+    const l=Math.max(0,Math.floor(Math.min(x,x+dx)-pad)),t=Math.max(0,Math.floor(Math.min(y,y+dy)-pad));
+    const r=Math.min(w,Math.ceil(Math.max(x,x+dx)+pad)),bottom=Math.min(h,Math.ceil(Math.max(y,y+dy)+pad));
+    const items=patches(l,t,r-l,bottom-t,u,v);
+    for(const seat of items){
+      const {w:d,h:len,area}=seat,s=midX(seat),z=midY(seat),off=z-base;
+      if(d<8||d>40||len<1.95*d||len>2.65*d||area<.83*d*len||
+        Math.abs(off)<.6*len||Math.abs(off)>1.15*len||s<origin-len||s>origin+span+len)continue;
+      const front=items.find(c=>c.area>.4*area&&c.area<.8*area&&c.area>.76*c.w*c.h&&
+        c.w>.65*d&&c.w<1.15*d&&c.h>.54*len&&c.h<.87*len&&
+        Math.abs(midY(c)-z)<.18*len&&Math.abs(midX(c)-s)>1.2*d&&Math.abs(midX(c)-s)<1.9*d);
+      if(!front)continue;
+      const face=Math.sign(midX(front)-s);
+      const frame=items.some(c=>c.area>.1*area&&c.area<.4*area&&Math.abs(midY(c)-z)<.18*len&&
+        (c.y<seat.y-1||c.y+c.h>seat.y+len+1)&&c.h>len*.95&&c.h<len*1.35&&
+        c.w>d&&c.w<1.45*d&&(s-midX(c))*face>0&&Math.abs(s-midX(c))<.32*d);
+      if(!frame)continue;
+      const cx=s*u-z*v,cy=s*v+z*u;
+      if(centers.some(p=>Math.hypot(p.x-cx,p.y-cy)<d))continue;
+      const end=face*d/2,half=len/2;
+      const bench=[local(s-end,z-half),local(s+end,z-half),local(s+end,z+half),local(s-end,z+half)];
+      if(!bench.every(onSlab)||onSlab(local(s,base+Math.sign(off)*len*2.35)))continue;
+      centers.push({x:cx,y:cy});
+      if(centers.length>80)return empty();
+      out.loungers.push(bench);
+      const coffee=[local(front.x,front.y),local(front.x+front.w,front.y),
+        local(front.x+front.w,front.y+front.h),local(front.x,front.y+front.h)];
+      if(coffee.every(onSlab))(out.coffeeTables??=[]).push(coffee);
+      // The opposite end of the balcony may be served by a second slider.
+      // Search across the same slab, extending past the first track.
+      const extent=Math.ceil(len*6);
+      const x0=Math.max(0,Math.floor(Math.min(cx,cx+face*u*extent)-len));
+      const y0=Math.max(0,Math.floor(Math.min(cy,cy+face*v*extent)-len));
+      const x1=Math.min(w,Math.ceil(Math.max(cx,cx+face*u*extent)+len));
+      const y1=Math.min(h,Math.ceil(Math.max(cy,cy+face*v*extent)+len));
+      const dining=patches(x0,y0,x1-x0,y1-y0);
+      for(const disc of dining){
+        const tx=midX(disc),ty=midY(disc),dist=(tx*u+ty*v-s)*face;
+        const fill=disc.area/(disc.w*disc.h),radius=Math.sqrt(disc.area/Math.PI)+1;
+        if(dist<len*2||dist>extent||Math.abs(ty*u-tx*v-z)>.37*len||
+          disc.area<.33*area||disc.area>.85*area||fill<.56||fill>.85||
+          Math.abs(disc.w-disc.h)>.21*disc.w)continue;
+        const chairs=dining.filter(c=>{
+          const gap=Math.hypot(midX(c)-tx,midY(c)-ty);
+          return c.area>.1*disc.area&&c.area<.32*disc.area&&gap>radius*1.13&&
+            gap<radius*1.85&&Math.max(c.w,c.h)<1.55*Math.min(c.w,c.h);
+        });
+        if(chairs.length<2||chairs.length>8)continue;
+        let hits=0;
+        for(let i=0;i<32;i++){
+          const theta=i*Math.PI/16;
+          if([-1,0,1].some(k=>ink(Math.floor(tx+(radius+k)*Math.cos(theta)),
+            Math.floor(ty+(radius+k)*Math.sin(theta)))))hits++;
+        }
+        if(hits<24)continue;
+        const box=[point(tx-radius,ty-radius),point(tx+radius,ty-radius),
+          point(tx+radius,ty+radius),point(tx-radius,ty+radius)];
+        if(!box.every(onSlab)||out.tables.some(c=>Math.hypot((c[0].x+c[2].x)*w/200-tx,
+          (c[0].y+c[2].y)*h/200-ty)<radius))continue;
+        if(![.25,.5,.75].every(f=>onSlab(point(cx+(tx-cx)*f,cy+(ty-cy)*f))))continue;
+        out.tables.push(box);
+        if(out.tables.length>80)return empty();
+        for(const chair of chairs){
+          const x=midX(chair),y=midY(chair),gap=Math.hypot(tx-x,ty-y);
+          const du=(tx-x)/gap,dv=(ty-y)/gap;
+          // Back edge 0–3 faces away from the table. Use the clear seat
+          // area to avoid inflating tilted chairs to their bounding boxes.
+          const side=Math.sqrt(chair.area)/2;
+          const corner=(a:number,b:number)=>point(x+a*du-b*dv,y+a*dv+b*du);
+          const square=[corner(-side,-side),corner(side,-side),corner(side,side),corner(-side,side)];
+          if(square.every(onSlab))(out.chairs??=[]).push(square);
+        }
+      }
     }
   }
   return out;

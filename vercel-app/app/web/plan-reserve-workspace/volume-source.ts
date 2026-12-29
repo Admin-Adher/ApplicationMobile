@@ -191,13 +191,16 @@ export async function sheetGeometry(
       const flights=traceStairFlights(raster,registrationWalls,footprints,analysis.lines);
       const stairs=flights.map(f=>f.poly);
       const stairRuns=flights.map(({steps,ascent})=>({steps,ascent}));
-      const structuralWalls=clipStairWalls(lateralReturns(raster,passage.walls,glass.sliders,footprints),flights);
-      const openings=traceVolumeOpenings(raster,structuralWalls,footprints);
+      const {refinePerimeters}=await import('./volume-perimeter');
+      const perimeter=refinePerimeters(raster,footprints,lateralReturns(raster,passage.walls,glass.sliders,footprints),
+        glass.sliders,stairs,[...gallery.rails,...terraces.edges],rooms);
+      const structuralWalls=clipStairWalls(perimeter.walls,flights);
+      const openings=traceVolumeOpenings(raster,structuralWalls,perimeter.footprints);
       const beds=traceBeds(raster,rooms,footprints);
-      const outdoor=traceOutdoor(raster,analysis.interiors);
+      const outdoor=traceOutdoor(raster,analysis.interiors,glass.sliders,perimeter.footprints);
       const cover=traceCover(raster,footprints,stairs);
-      surfaces={...outdoor,footprints,texture:image,structuralWalls,openings,beds,stairs,stairRuns,cover,
-        thresholds:passage.thresholds,posts:gallery.posts,rails:[...gallery.rails,...terraces.edges],sliders:glass.sliders};
+      surfaces={...outdoor,decks:perimeter.decks,footprints:perimeter.footprints,texture:image,structuralWalls,openings,beds,stairs,stairRuns,cover,
+        thresholds:passage.thresholds,posts:gallery.posts,rails:perimeter.rails,sliders:glass.sliders};
     }
   }
   const axes = features.filter(f => f.axis && f.kind === 'symbol' && !f.reference && !f.candidate)

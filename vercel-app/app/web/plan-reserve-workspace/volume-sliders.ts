@@ -214,11 +214,20 @@ export function traceSliders(raster:SheetPixels,walls:WallTrace[],footprints:Poi
     const u=(b.x-a.x)/len,v=(b.y-a.y)/len;
     if(Math.min(Math.abs(u),Math.abs(v))<.01)continue;
     const project=(p:Point)=>(p.x-a.x)*u+(p.y-a.y)*v;
-    const distance=(p:Point)=>Math.abs((p.y-a.y)*u-(p.x-a.x)*v);
+    const offset=(p:Point)=>(p.y-a.y)*u-(p.x-a.x)*v;
     visible=visible.flatMap(wall=>{
       const x=px(wall.a),y=px(wall.b),start=project(x),end=project(y);
-      if(Math.abs(end-start)<len*.25||Math.max(distance(x),distance(y))>Math.min(7,len*.043)||
-         Math.abs((y.y-x.y)*u-(y.x-x.x)*v)>.047*Math.abs(end-start))return [wall];
+      const run=Math.abs(end-start);
+      if(run<len*.25)return [wall];
+      const first=offset(x),last=offset(y),distance=Math.max(Math.abs(first),Math.abs(last));
+      const drift=Math.abs(last-first);
+      const parallel=distance<=Math.min(7,len*.043)&&drift<=.047*run;
+      // A neighbouring orientation can vote for short pieces of the same
+      // oblique rails. A steeper piece must cross the actual glazing axis
+      // inside the panel, and remain within a narrow band at BOTH ends.
+      const crossing=first*last<0&&distance<=Math.min(6,len*.06)&&drift<=.125*run&&
+        Math.abs(first+last)<=drift*.68;
+      if(!parallel&&!crossing)return [wall];
       const low=Math.min(start,end),high=Math.max(start,end);
       if(Math.min(len,high)-Math.max(0,low)<.85*(high-low))return [wall];
       const at=(t:number)=>{

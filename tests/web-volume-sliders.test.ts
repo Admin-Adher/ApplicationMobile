@@ -68,11 +68,19 @@ describe('Multi-track sliding panels',()=>{
   });
 });
 describe('Oblique sliding rails',()=>{
-  function fixture(arrows:boolean,channel:boolean) {
+  function fixture(arrows:boolean,channel:boolean,aliases=false) {
     const size=1120,pixels=new Uint32Array(size*size).fill(0xffffffff);
     const pt=(t:number,n:number)=>({x:(400+t*.8-n*.6)*100/size,y:(300+t*.6+n*.8)*100/size});
     const line=(start:number,end:number,n:number)=>({a:pt(start,n),b:pt(end,n)});
     const walls=[line(0,144,0),line(0,144,3),line(0,144,11)];
+    if(aliases)walls.push(
+      {a:pt(3,-5),b:pt(76,2.7)},
+      {a:pt(135,2.5),b:pt(88,-2.5)},
+      {a:pt(88,10),b:pt(135,10)},
+      {a:pt(20,-4),b:pt(64,5)},
+      {a:pt(70,-40),b:pt(70,40)},
+      {a:pt(-40,-4),b:pt(32,3.5)}
+    );
     const slab=[[pt(-10,-50),pt(155,-50),pt(155,50),pt(-10,50)]];
     for(let y=285;y<400;y++)for(let x=385;x<530;x++){
       const t=(x+.5-400)*.8+(y+.5-300)*.6,n=Math.round((y+.5-300)*.8-(x+.5-400)*.6);
@@ -89,6 +97,20 @@ describe('Oblique sliding rails',()=>{
     expect(result.sliders.map(s=>s.panels)).toEqual([6]);
     const walls=result.walls.filter(l=>Math.hypot(l.a.x-l.b.x,l.a.y-l.b.y)>5);
     expect(walls).toHaveLength(1);
+  });
+  it('clears short skewed votes across proven glass while preserving jambs and unrelated walls',()=>{
+    const result=fixture(true,true,true);
+    expect(result.sliders.map(s=>s.panels)).toEqual([6]);
+    const project=(p:{x:number;y:number})=>Math.round((p.x*11.2-400)*.8+(p.y*11.2-300)*.6);
+    const runs=result.walls.map(({a,b})=>[project(a),project(b)]);
+    expect(runs).not.toContainEqual([3,76]);
+    expect(runs).not.toContainEqual([135,88]);
+    expect(runs).toContainEqual([3,5]);
+    expect(runs).toContainEqual([88,135]);
+    expect(runs).toContainEqual([20,64]);
+    expect(runs).toContainEqual([70,70]);
+    expect(runs).toContainEqual([-40,32]);
+    expect(fixture(false,true,true).walls).toHaveLength(9);
   });
   it('does not open a solid strip or a channel without travel marks',()=>{
     expect(fixture(false,true).sliders).toEqual([]);

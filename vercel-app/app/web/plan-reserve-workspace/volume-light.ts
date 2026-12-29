@@ -121,6 +121,16 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     strip(mid(a,b),mid(d,c),span*.9,.10,.165,frame,cushion);
     strip(a,d,span*.13,.09,.235,frame,frame);
   }
+  function patioPiece([a,b,c,d]:Point[],chair:boolean) {
+    const span=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
+    const mid=(p:Point,q:Point)=>({x:(p.x+q.x)/2,y:(p.y+q.y)/2});
+    const frame:RGB=blue?[129,152,188]:[138,110,85];
+    const top:RGB=blue?[199,216,240]:chair?[165,183,173]:[213,185,151];
+    const height=chair?.153:.12;
+    strip(mid(a,b),mid(d,c),span*.69,0,height-.02,frame,frame);
+    strip(mid(a,b),mid(d,c),span,height-.025,height,frame,top);
+    if(chair)strip(a,d,span*.16,height-.02,.27,frame,top);
+  }
   function roundTable([a,b,c]:Point[]) {
     const base={x:(a.x+c.x)/2,y:(a.y+c.y)/2};
     const radius=Math.hypot(a.x-b.x,(a.y-b.y)/sine)/2;
@@ -171,7 +181,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {strip,opening,slider,bed,stair,lounger,roundTable,finish};
+  return {strip,opening,slider,bed,stair,lounger,roundTable,patioPiece,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -249,11 +259,25 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       ctx.fill(roof,'evenodd');
       ctx.restore();
       ctx.save();
-      ctx.fillStyle=blue?'#dce7fa':'#e7e5e3';
+      const finish=ctx.createLinearGradient(edge.left,edge.top,edge.right,edge.bottom);
+      finish.addColorStop(0,blue?'#dce7fa':'#e6e7e6');
+      finish.addColorStop(.52,blue?'#e7edfc':'#f0eeea');
+      finish.addColorStop(1,blue?'#d5e0f6':'#dbdddb');
+      ctx.fillStyle=finish;
       ctx.fill(roof,'evenodd');
       ctx.strokeStyle=blue?'#456dde':'#aca69e';
       ctx.lineWidth=blue?1.4:1;ctx.stroke(border);
       ctx.strokeStyle=blue?'#a7bce2':'#cecac4';ctx.stroke(rings([f.cover.inner]));
+      if(!moving){
+        // Catch the shadows of the actual walls on this roof alone.
+        ctx.clip(roof,'evenodd');
+        ctx.shadowOffsetX=scale*Math.min(36,rise*.55);
+        ctx.shadowOffsetY=scale*Math.min(40,rise*.72);
+        ctx.shadowColor='rgba(53,50,45,.21)';
+        ctx.shadowBlur=scale*clamp(rise*.4,3,26);
+        ctx.fillStyle='rgba(72,66,59,.8)';
+        ctx.fill(slab,'evenodd');
+      }
       ctx.restore();
     }
     ctx.save();
@@ -283,6 +307,17 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     ctx.fill(slab,'evenodd');
     ctx.save();
     ctx.clip(slab,'evenodd');
+    // A restrained finish distinguishes the measured outdoor side of
+    // a threshold. The colour and the parapet height are illustrative.
+    for(const deck of f.decks){
+      const [a,b]=deck;
+      const finish=ctx.createLinearGradient(a.x,a.y,b.x,b.y);
+      finish.addColorStop(0,blue?'#c2d5ee':'#d7c6b3');
+      finish.addColorStop(.28,blue?'#d1e1f7':'#eadac6');
+      finish.addColorStop(1,blue?'#d8e6fa':'#ede2d1');
+      ctx.fillStyle=finish;
+      ctx.fill(rings([deck]));
+    }
     if(f.active && focus){
       const selected=f.rooms.find(r=>r.id===focus);
       if(selected){
@@ -292,12 +327,12 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
     }
     if(!moving){
-      if(f.beds.length||f.loungers.length){
+      if(f.beds.length||f.loungers.length||f.tables.length){
         ctx.save();
         ctx.shadowColor='rgba(68,49,33,.42)';
         ctx.shadowOffsetY=scale*rise*.055;
         ctx.shadowBlur=scale*rise*.11;
-        ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.beds,...f.loungers]));
+        ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.beds,...f.loungers,...f.chairs,...f.coffeeTables]));
         ctx.restore();
       }
       // Low sun, broad sky and contact occlusion. Clip the shadows to the
@@ -344,6 +379,11 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       const pixels=part.createImageData(light.width,light.height);
       const screen=(p:Point)=>({x:(padX+p.x)*scale-x0,y:(padY+p.y)*scale-y0});
       const mesh=lightBuffer(light.width,light.height,pixels.data,rise*scale,f.tilt,blue,!moving);
+      for(const deck of f.decks)for(let j=0;j<3;j++){
+        const a=screen(deck[j]),b=screen(deck[j+1]),g=gauge*scale;
+        mesh.strip(a,b,g*.66,0,.24,undefined,undefined,g*.30);
+        mesh.strip(a,b,g*.75,.24,.27,blue?[164,182,214]:[194,182,163],undefined,g*.32);
+      }
       for(const {a,b} of f.rails)mesh.strip(screen(a),screen(b),gauge*scale*.72,0,.12);
       for(const {a,b} of f.posts)mesh.strip(screen(a),screen(b),gauge*scale*.93);
       for(const {a,b,panels} of f.sliders)mesh.slider(screen(a),screen(b),gauge*scale,panels);
@@ -354,6 +394,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
       for(const bed of f.beds)mesh.bed(bed.map(screen));
       for(const seat of f.loungers)mesh.lounger(seat.map(screen));
+      for(const chair of f.chairs)mesh.patioPiece(chair.map(screen),true);
+      for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);
       for(const table of f.tables)mesh.roundTable(table.map(screen));
       for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
       for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,1,undefined,undefined,gauge*scale*.32);

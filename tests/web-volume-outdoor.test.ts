@@ -33,3 +33,37 @@ describe('Paired terrace symbols',()=>{
     expect(traceOutdoor(fixture(),[{...zone,terrace:undefined}]).tables).toEqual([]);
   });
 });
+
+describe('Unlabelled balconies',()=>{
+  const pt=(x:number,y:number)=>({x:x/3,y:y/3});
+  const glass={a:pt(75,170),b:pt(227,170)};
+  const slab=[pt(70,50),pt(230,50),pt(230,228),pt(70,228)];
+  function balcony(chairs=true,coffee=true){
+    const pixels=new Uint32Array(300*300).fill(0xffffffff);
+    for(let x=0;x<300;x++)for(let y=0;y<300;y++){
+      const rect=(l:number,t:number,r:number,b:number)=>x>=l&&x<=r&&y>=t&&y<=b&&
+        (x===l||x===r||y===t||y===b);
+      if(rect(84,181,101,220)||rect(80,177,101,224)||(coffee&&rect(110,187,125,214))||
+        Math.abs(Math.hypot(x-194,y-200)-10)<.65||
+        (chairs&&(rect(174,196,183,205)||rect(205,196,214,205))))pixels[y*300+x]=0xffbbbbbb;
+    }
+    return {pixels,width:300,height:300};
+  }
+  it('places each seat once facing the measured table, even with repeated glazing',()=>{
+    const result=traceOutdoor(balcony(),[],[glass,glass],[slab]);
+    expect(result.loungers).toHaveLength(1);
+    expect(result.coffeeTables).toHaveLength(1);
+    expect(result.tables).toHaveLength(1);
+    expect(result.chairs).toHaveLength(2);
+    const [left,right]=result.chairs!;
+    expect(left[0].x).toBeLessThan(left[1].x);
+    expect(right[0].x).toBeGreaterThan(right[1].x);
+  });
+  it('requires a projecting slab and separate supporting symbols',()=>{
+    expect(traceOutdoor(balcony(),[],[],[slab]).loungers).toEqual([]);
+    expect(traceOutdoor(balcony(),[],[glass],[]).loungers).toEqual([]);
+    expect(traceOutdoor(balcony(false),[],[glass],[slab]).tables).toEqual([]);
+    expect(traceOutdoor(balcony(true,false),[],[glass],[slab]).loungers).toEqual([]);
+    expect(traceOutdoor(balcony(),[],[glass],[polygon]).loungers).toEqual([]);
+  });
+});
