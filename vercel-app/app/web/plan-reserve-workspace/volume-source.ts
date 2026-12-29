@@ -1,0 +1,175 @@
+import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
+import type { PlanAnalysis, PlanFeature, PlanMemory, Point } from '../../../../lib/copilot/plan-intelligence';
+import { insideRoom, type VolumeLevel } from './volume-geometry';
+
+export type VolumeSheet = {
+  projectId: string;
+  planId: string;
+  revision: string;
+  version?: string;
+  currentUrl?: string;
+  label: string;
+  building?: string;
+  page?: number;
+};
+
+export type VolumeInput = VolumeSheet & {
+  userId: string;
+  lang: Lang;
+  pins: PlanPin[];
+  enabled: boolean;
+  // Only an already mounted, revocable application blob is eligible.
+  pilotUrl?: string;
+  other?: VolumeSheet & { pins?: PlanPin[] };
+};
+
+type Axis = Point & {label: string};
+export type SheetGeometry = {
+  level: VolumeLevel;
+  axes: Axis[];
+  assetId?: string;
+  uncertain: boolean;
+};
+
+export function volumeRoomAt(rooms: PlanFeature[], pin?: Point) {
+  if (!pin) return;
+  const matches = rooms.filter(r => r.kind === 'room' && !r.axis && r.polygon && r.polygon.length >= 3 &&
+    insideRoom(pin, r.polygon));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function acceptsSource(sheet: VolumeSheet, file: {assetId:string;url:string;renderVersion?:unknown}) {
+  if (!file.assetId || !file.url.startsWith('https://') || !sheet.revision) return false;
+  if (sheet.revision.startsWith('btmedia://')) {
+    return sheet.revision === 'btmedia://' + file.assetId &&
+      (!sheet.version || sheet.version === file.renderVersion);
+  }
+  // Old rows do not carry the asset UUID. Fail closed if the independently
+  // resolved current object and the fresh sheet grant no longer agree.
+  if (!sheet.currentUrl || !sheet.currentUrl.startsWith('https://')) return false;
+  try {
+    const current = new URL(sheet.currentUrl), granted = new URL(file.url);
+    return current.origin === granted.origin && current.pathname === granted.pathname &&
+      !current.username && !current.password && !granted.username && !granted.password;
+  } catch { return false; }
+}
+
+export function floorNumber(label: string) {
+  const name = label.trim().toUpperCase().replace(/\s+/g,'');
+  if (/^(RDC|REZ-DE-CHAUSSÉE|REZ-DE-CHAUSSEE|GROUND|GF|PB)$/.test(name)) return 0;
+  if (/^(?:R|NIVEAU|NIV\.?|LEVEL|NIVEL|ÉTAGE|ETAGE|L)?[+-]?\d{1,2}$/.test(name)) {
+    return Number(name.match(/[+-]?\d+$/)![0]);
+  }
+  if (/^(SS|B)\d{1,2}$/.test(name)) return -Number(name.match(/\d+$/)![0]);
+}
+
+export function adjacentSheets(a: VolumeSheet, b: VolumeSheet) {
+  const x = floorNumber(a.label), y = floorNumber(b.label);
+  return x !== undefined && y !== undefined && Math.abs(x-y) === 1 &&
+    !!a.projectId && a.projectId === b.projectId && !!a.building?.trim() &&
+    a.building === b.building && a.planId !== b.planId && a.revision !== b.revision &&
+    !/^(?:sans bâtiment|unknown|all|sin edificio|no building)$/i.test(a.building.trim());
+}
+
+// Require a non-collinear structural grid with unambiguous corresponding
+// bubbles. Never align levels by the view bounds, by labels of rooms, or
+// by the outlines of the paper. We support translation only.
+function sheetOffset(a: SheetGeometry, b: SheetGeometry): Point | undefined {
+  const left = a.level, right = b.level;
+  if (Math.abs((left.width / left.height) / (right.width / right.height) - 1) > .001) return;
+  if (left.metersPerWidth && right.metersPerWidth &&
+      Math.abs(left.metersPerWidth / right.metersPerWidth - 1) > .001) return;
+  const group = (axes: Axis[]) => {
+    const labels = new Map<string,Point[]>();
+    for (const axis of axes) {
+      const key = axis.label.trim().toUpperCase();
+      if (!/^(?:[A-Z]{1,2}|\d{1,3})$/.test(key)) continue;
+      const row = labels.get(key) ?? [];
+      row.push(axis);
+      labels.set(key,row);
+    }
+    return labels;
+  };
+  const labels = group(b.axes);
+  const matches: {left:Point;right:Point}[] = [];
+  let letters = 0, numbers = 0;
+  for (const [label, pts] of group(a.axes)) {
+    const others = labels.get(label);
+    if (!others || pts.length !== others.length || pts.length > 2) continue;
+    if (pts.length === 2) {
+      // Match opposite ends in physical order, including sheets where
+      // numbering originates from the opposite corner in the PDF stream.
+      const key = Math.abs(pts[1].x - pts[0].x) > Math.abs(pts[1].y - pts[0].y) ? 'x' : 'y';
+      if (Math.abs(pts[1][key] - pts[0][key]) < 8) return;
+      pts.sort((x,y) => x[key] - y[key]);
+      others.sort((x,y) => x[key] - y[key]);
+    }
+    if (/^\d/.test(label)) numbers++;
+    else letters++;
+    pts.forEach((point,i) => matches.push({left:point,right:others[i]}));
+  }
+  if (letters < 2 || numbers < 2) return;
+  const x = matches.reduce((n,m) => n + m.left.x - m.right.x, 0) / matches.length;
+  const y = matches.reduce((n,m) => n + m.left.y - m.right.y, 0) / matches.length;
+  if (!Number.isFinite(x+y) || Math.hypot(x,y) > 20 ||
+      matches.some(m => Math.hypot(m.left.x - m.right.x - x, m.left.y - m.right.y - y) > .15)) return;
+  const origin = matches[0].left;
+  // Twice the area of a triangle of grid points in page percentages.
+  if (!matches.some(({left:p}) => matches.some(({left:q}) =>
+    Math.abs((p.x-origin.x)*(q.y-origin.y) - (p.y-origin.y)*(q.x-origin.x)) >= 60))) return;
+  return {x,y};
+}
+
+export function combineLevels(base: SheetGeometry, extra?: SheetGeometry): VolumeLevel[] {
+  const current = [base.level];
+  if (!extra || !base.assetId || !extra.assetId || base.assetId === extra.assetId) return current;
+  const a = floorNumber(base.level.label), b = floorNumber(extra.level.label);
+  if (a === undefined || b === undefined || Math.abs(a-b) !== 1) return current;
+  const offset = sheetOffset(base,extra);
+  if (!offset) return current;
+  const next = {...extra.level,offset};
+  return a < b ? [base.level,next] : [next,base.level];
+}
+
+export async function sheetGeometry(
+  sheet: VolumeSheet, analysis: PlanAnalysis | undefined, memory: PlanMemory,
+  pins: PlanPin[], lang: Lang, assetId?: string,
+): Promise<SheetGeometry> {
+  if (!analysis || !Number.isFinite(analysis.width + analysis.height) ||
+      !(analysis.width > 0 && analysis.height > 0)) throw Error('EMPTY');
+  const { comparisonFeatures, suggestZones } = await import('../../../../lib/copilot/plan-intelligence');
+  const features = comparisonFeatures(analysis,memory);
+  const explicit = features.filter(f => f.kind === 'room' && !f.axis && !f.candidate &&
+    !!f.polygon && f.polygon.length >= 3);
+  // Preserve the reader's rejection and overlap checks. Inferred closed
+  // areas must coincide with an observed interior polygon on this sheet.
+  // Never extrude a pin radius, slope, open recess, learned label, or arc.
+  const observed = new Set(analysis.interiors?.filter(i => !i.fragment && !i.terrace && !i.sharedFor &&
+    i.polygon && i.polygon.length >= 3).map(i => i.polygon));
+  const outlines = observed.size ? suggestZones(analysis,memory,features,[],lang).filter(f =>
+    f.kind === 'room' && !f.reference && f.polygon && observed.has(f.polygon)) : [];
+  const rooms = [...explicit,...outlines].map(({id,label,kind,x,y,polygon,confirmed,candidate}) =>
+    ({id,label,kind,x,y,polygon,confirmed,candidate}));
+  if (!rooms.length) throw Error('EMPTY');
+  const axes = features.filter(f => f.axis && f.kind === 'symbol' && !f.reference && !f.candidate)
+    .map(({x,y,label}) => ({x,y,label}));
+  const metersPerWidth = memory.metersPerWidth && Number.isFinite(memory.metersPerWidth) &&
+    memory.metersPerWidth > 0 ? memory.metersPerWidth : undefined;
+  return {
+    assetId, axes, uncertain: !!analysis.partial || !!outlines.length ||
+      features.some(f => f.kind === 'room' && !f.polygon?.length),
+    level:{ id:sheet.planId, label:sheet.label, width:analysis.width, height:analysis.height, rooms, pins, metersPerWidth },
+  };
+}
+
+export function visibleLevel(source: SheetGeometry, pins: PlanPin[], page: number): SheetGeometry {
+  const checked = new Map(source.level.pins.map(p => [p.id,p]));
+  const filtered = pins.filter(pin => {
+    if (!pin.id || (pin.page ?? 1) !== page || !Number.isSafeInteger(pin.number) || pin.number < 1 ||
+        ![pin.x,pin.y].every(n => Number.isFinite(n) && n >= 0 && n <= 100)) return false;
+    if (!source.assetId) return true; // Pilot input is scoped by the live plan workspace.
+    const live = checked.get(pin.id);
+    return !!live && live.x === pin.x && live.y === pin.y && live.number === pin.number && (live.page ?? 1) === page;
+  });
+  return {...source,level:{...source.level,pins:filtered}};
+}

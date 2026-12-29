@@ -15,10 +15,10 @@ type IconName = typeof workspaceIcons[keyof typeof workspaceIcons];
 
 export function WorkspaceNavigationIcon({ name, active }: { name: IconName; active: boolean }) {
   const ink = active ? 'currentColor' : 'none';
-  const detail = active ? '#fff' : 'currentColor';
+  const detail = active ? 'var(--chrome-active, #fff)' : 'currentColor';
   return (
     <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor"
-      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
       {name === 'briefcase' && <>
         <path d="M8.5 6V4.5a1.5 1.5 0 0 1 1.5-1.5h4a1.5 1.5 0 0 1 1.5 1.5V6" />
         <rect x="2.5" y="6" width="19" height="14.5" rx="2.75" fill={ink} />

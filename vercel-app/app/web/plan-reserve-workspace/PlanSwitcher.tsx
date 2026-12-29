@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useImperativeHandle, type Ref, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { WorkspaceIcon } from './WorkspaceChrome';
 import { findSwitchPlans, planSequence, type SwitchPlan } from './plan-switcher-model';
 import { readPlanPreview } from './plan-preview-cache';
@@ -126,6 +126,7 @@ function locationLabel(plan: SwitchPlan) {
 
 type Props = {
   lang: keyof typeof copy;
+  searchSheet?: Ref<() => void>;
   selectedId: string;
   plans: SwitchPlan[];
   owner: string;
@@ -133,7 +134,7 @@ type Props = {
   onSelect: (id: string) => void;
 };
 
-export function PlanSwitcher({ lang, selectedId, plans, owner, disabled, onSelect }: Props) {
+export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disabled, onSelect }: Props) {
   const strings = copy[lang];
   const sequence = useMemo(() => planSequence(plans, selectedId, lang), [plans, selectedId, lang]);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -147,12 +148,16 @@ export function PlanSwitcher({ lang, selectedId, plans, owner, disabled, onSelec
     const node = dialog.current;
     if (!node || !open) return;
     node.showModal();
+    node.querySelector<HTMLInputElement>('input[type=search]')?.focus({preventScroll:true});
     list.current?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'center' });
     return () => node.close();
   }, [open]);
   useEffect(() => { if (list.current) list.current.scrollTop = 0; }, [query, all]);
   useEffect(() => { setOpen(false); }, [selectedId, disabled, owner]);
 
+  useImperativeHandle(searchSheet, () => () => {
+    if (!disabled && sequence) { setAll(true); setQuery(''); setOpen(true); }
+  }, [disabled, sequence]);
   if (!sequence) return null;
   const { selected, level, project, index, previous, next } = sequence;
   const rows = open ? findSwitchPlans(all ? project : level, query) : [];

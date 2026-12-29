@@ -1,0 +1,136 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+import type { PlanFeature } from '../lib/copilot/plan-intelligence';
+import {
+  acceptsSource, adjacentSheets, combineLevels, floorNumber, sheetGeometry, visibleLevel, volumeRoomAt,
+} from '../vercel-app/app/web/plan-reserve-workspace/volume-source';
+
+const auth = vi.hoisted(() => vi.fn());
+const blob = vi.hoisted(() => vi.fn());
+const raw = vi.hoisted(() => vi.fn());
+vi.mock('../vercel-app/lib/supabase-browser',() => ({supabaseBrowser:{auth:{getSession:auth}}}));
+vi.mock('../vercel-app/app/web/copilot/read-file',() => ({readBlob:blob,readSource:raw}));
+// Avoid including client-only dependencies in the native TypeScript build.
+const url = pathToFileURL(resolve(import.meta.dirname,'../vercel-app/app/web/plan-reserve-workspace/useVolumeSource.ts')).href;
+const reader = () => import(/* @vite-ignore */ url);
+const room:PlanFeature = {
+  id:'r',kind:'room',label:'Room',x:10,y:15,
+  polygon:[{x:5,y:5},{x:20,y:5},{x:20,y:18},{x:5,y:18}],
+};
+const pin = {id:'p',number:1,title:'Example',status:'open',x:10,y:12};
+const analysis = {width:1800,height:1200,features:[room],lines:[]};
+const mem = {version:0,revisions:[]};
+const sheet = {userId:'owner',projectId:'test',planId:'a',page:1,lang:'fr' as const,
+  label:'R+1',revision:'btmedia://one',building:'A',version:'v1'};
+const next = {...sheet,planId:'b',revision:'btmedia://two',label:'RDC'};
+const axes = [{label:'A',x:10,y:30},{label:'B',x:10,y:70},{label:'1',x:30,y:20},{label:'2',x:50,y:20}];
+const file = {assetId:'one',url:'https://example.invalid/a',renderVersion:'v1',planPins:[pin],
+  reviews:{...sheet,owner:'owner',assetId:'one',memory:mem},
+  prepared:{assetId:'one',version:1,planId:'a',page:1,
+    part:{images:['data:image/jpeg;base64,/9j/AAAA/9k='],pageCount:1,pages:[],analysis}}};
+const session = {data:{session:{user:{id:'owner'},access_token:'test'}}};
+const signal = new AbortController().signal;
+afterEach(() => {vi.unstubAllGlobals();vi.resetAllMocks();});
+
+describe('Plan / 3D source binding',() => {
+  it('only uses a matching object and version, even if a different object was also readable',() => {
+    expect(acceptsSource(sheet,file)).toBe(true);
+    expect(acceptsSource(sheet,{...file,assetId:'two'})).toBe(false);
+    expect(acceptsSource(sheet,{...file,renderVersion:'v2'})).toBe(false);
+    const legacy={...sheet,revision:'legacy',currentUrl:file.url+'?previous=1'};
+    expect(acceptsSource(legacy,file)).toBe(true);
+    expect(acceptsSource(legacy,{...file,url:file.url+'2'})).toBe(false);
+    expect(acceptsSource(legacy,{...file,url:'https://elsewhere.invalid/a'})).toBe(false);
+  });
+  it('keeps only explicit accepted contours and respects corrections and rejections',async () => {
+    const source = {...analysis,features:[room,{...room,id:'axis',axis:true as const},
+      {...room,id:'unknown',candidate:true as const},{...room,id:'point',polygon:undefined}]};
+    const result = await sheetGeometry(sheet,source,{...mem,revisions:[{action:'correct',
+      feature:{...room,label:'Corrected'}}]},[],sheet.lang);
+    expect(result.level.rooms).toHaveLength(1);
+    expect(result.level.rooms[0]).toMatchObject({label:'Corrected',confirmed:true});
+    expect(result.uncertain).toBe(true);
+    await expect(sheetGeometry(sheet,source,{...mem,revisions:[{action:'reject',feature:room}]},[],sheet.lang))
+      .rejects.toThrow('EMPTY');
+  });
+  it('does not infer a room from a single marker, shared edge or ambiguous position',() => {
+    expect(volumeRoomAt([room],pin)).toEqual(room);
+    expect(volumeRoomAt([room],{x:5,y:10})).toBeUndefined();
+    expect(volumeRoomAt([room,{...room,id:'second'}],pin)).toBeUndefined();
+    expect(volumeRoomAt([],pin)).toBeUndefined();
+  });
+  it('intersects live visible pins with the authorized page, identity, number and location',async () => {
+    const source = await sheetGeometry(sheet,analysis,mem,[pin],'fr','one');
+    expect(visibleLevel(source,[pin,{...pin,id:'foreign'},{...pin,x:12},{...pin,number:4}],1).level.pins).toEqual([pin]);
+    expect(visibleLevel(source,[pin],2).level.pins).toEqual([]);
+    expect(visibleLevel(source,[],1).level.pins).toEqual([]);
+  });
+  it('only combines adjacent levels from the same identified building and project',() => {
+    expect(adjacentSheets(sheet,next)).toBe(true);
+    for(const patch of [{building:'X'},{projectId:'X'},{revision:sheet.revision},{planId:'a'},{label:'R+3'},{label:'Roof'}])
+      expect(adjacentSheets(sheet,{...next,...patch})).toBe(false);
+    expect(floorNumber('R-1')).toBe(-1);
+    expect(floorNumber('R + 2')).toBe(2);
+    expect(floorNumber('201A')).toBeUndefined();
+  });
+  it('requires independent, consistent structural axes and orders floors bottom to top',async () => {
+    const a = {...await sheetGeometry(sheet,analysis,mem,[],'fr','one'),axes};
+    const b = {...await sheetGeometry(next,analysis,mem,[],'fr','two'),
+      axes:axes.map(p => ({...p,x:p.x+2,y:p.y-1}))};
+    const both = combineLevels(a,b);
+    expect(both.map(l => l.label)).toEqual(['RDC','R+1']);
+    expect(both[0].offset).toEqual({x:-2,y:1});
+    for(const patch of [{assetId:'one'},{axes:[]},{axes:axes.slice(0,3)},{axes:[...b.axes.slice(0,3),axes[3]]},
+      {level:{...b.level,height:1100}}]) expect(combineLevels(a,{...b,...patch})).toEqual([a.level]);
+    expect(combineLevels({...a,level:{...a.level,metersPerWidth:20}},
+      {...b,level:{...b.level,metersPerWidth:25}})).toHaveLength(1);
+    const line=axes.map(p => ({...p,y:15}));
+    expect(combineLevels({...a,axes:line},{...b,axes:line})).toHaveLength(1);
+  });
+  it('opens a prepared page in one authorized file request, never starts model inference or extra downloads',async () => {
+    const {readVolumeSheet}=await reader();
+    auth.mockResolvedValue(session);
+    const send = vi.fn(async (_url:string,_init:RequestInit) => Response.json(file));
+    vi.stubGlobal('fetch',send);
+    const result = await readVolumeSheet(sheet,signal);
+    expect(result.level.rooms).toHaveLength(1);
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][0]).toBe('/api/copilot/file');
+    expect(JSON.parse(String(send.mock.calls[0][1].body))).toEqual({projectId:'test',task:'plan',planId:'a',lang:'fr'});
+    expect(raw).not.toHaveBeenCalled();
+    expect(blob).not.toHaveBeenCalled();
+  });
+  it('does not publish a refused, replaced or abandoned selection',async () => {
+    const {readVolumeSheet}=await reader();
+    auth.mockResolvedValue(session);
+    const send = vi.fn().mockResolvedValueOnce(new Response(null,{status:403}))
+      .mockResolvedValueOnce(Response.json({...file,renderVersion:'v2'}))
+      .mockResolvedValueOnce(Response.json(file));
+    vi.stubGlobal('fetch',send);
+    await expect(readVolumeSheet(sheet,signal)).rejects.toThrow('FORBIDDEN');
+    await expect(readVolumeSheet(sheet,signal)).rejects.toThrow('FORBIDDEN');
+    auth.mockResolvedValueOnce(session).mockResolvedValueOnce({data:{session:null}});
+    await expect(readVolumeSheet(sheet,signal)).rejects.toThrow('SESSION');
+    const control = new AbortController();
+    control.abort();
+    await expect(readVolumeSheet(sheet,control.signal)).rejects.toThrow();
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+  it('accepts a live V3 blob only on the current origin and never falls back to the legacy resolver',async () => {
+    const {readVolumeSheet}=await reader();
+    auth.mockResolvedValue(session);
+    vi.stubGlobal('location',{origin:'https://local.invalid'});
+    const send = vi.fn().mockResolvedValueOnce(new Response(new Blob(['%PDF-test'],{type:'application/pdf'})));
+    vi.stubGlobal('fetch',send);
+    const pilotUrl='blob:https://local.invalid/test';
+    blob.mockResolvedValue({analysis});
+    for(const uri of ['',file.url,'blob:https://other.invalid/example'])
+      await expect(readVolumeSheet({...sheet,pilotUrl:uri,currentUrl:uri},signal)).rejects.toThrow('FORBIDDEN');
+    await expect(readVolumeSheet({...sheet,pilotUrl,currentUrl:'wrong'},signal)).rejects.toThrow('FORBIDDEN');
+    expect((await readVolumeSheet({...sheet,pilotUrl,currentUrl:pilotUrl},signal)).level.id).toBe('a');
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][0]).toBe(pilotUrl);
+    expect(raw).not.toHaveBeenCalled();
+  });
+});

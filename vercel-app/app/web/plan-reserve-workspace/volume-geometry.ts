@@ -1,0 +1,215 @@
+import type { PlanPin } from '../../../../lib/copilot/contracts';
+import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligence';
+
+// Input is already authorized for this exact revision, page and user. This
+// renderer never looks up an adjoining storey. Supply levels bottom to top.
+export type VolumeLevel = {
+  id: string;
+  label: string;
+  width: number;
+  height: number;
+  rooms: PlanFeature[];
+  pins: PlanPin[];
+  metersPerWidth?: number;
+  offset?: Point; // registered translation, in percentages of the original sheet
+};
+
+type Box = { left: number; top: number; right: number; bottom: number };
+type Footprint = { id: string; label: string; points: Point[]; box: Box; area: number; verified: boolean };
+type Wall = { a: Point; b: Point; rooms: string[] };
+export type Marker = { pin: PlanPin & {id: string}; at: Point; room?: string };
+type Floor = { id: string; label: string; rooms: Footprint[]; walls: Wall[]; markers: Marker[]; partial: boolean };
+const EPS = 1e-8;
+
+function onSheet(p: Point) {
+  return p && p.x >= 0 && p.x <= 100 && p.y >= 0 && p.y <= 100 &&
+    Number.isFinite(p.x) && Number.isFinite(p.y);
+}
+function same(a: Point, b: Point) { return a.x === b.x && a.y === b.y; }
+function orient(a: Point, b: Point, p: Point) {
+  return (b.x-a.x)*(p.y-a.y) - (b.y-a.y)*(p.x-a.x);
+}
+function onEdge(a: Point, b: Point, p: Point) {
+  return Math.abs(orient(a,b,p)) < EPS && (p.x-a.x)*(p.x-b.x) <= EPS && (p.y-a.y)*(p.y-b.y) <= EPS;
+}
+function cross(a: Point,b: Point,c: Point,d: Point) {
+  return orient(a,b,c)*orient(a,b,d) < -EPS && orient(c,d,a)*orient(c,d,b) < -EPS;
+}
+
+// No attribution by nearest centre. A reservation exactly on a partition
+// stays visible as a pin only, never silently assigned to an adjacent room.
+export function insideRoom(p: Point, points: Point[]) {
+  let inside = false;
+  for (let i=0, j=points.length-1;i<points.length;j=i++) {
+    const a=points[i], b=points[j];
+    if (onEdge(a,b,p)) return false;
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < a.x + (b.x-a.x)*(p.y-a.y)/(b.y-a.y)) inside=!inside;
+  }
+  return inside;
+}
+
+function boxOf(points: Point[]): Box {
+  const box = {left:Infinity, top:Infinity, right:-Infinity, bottom:-Infinity};
+  for (const p of points) {
+    box.left=Math.min(box.left,p.x); box.right=Math.max(box.right,p.x);
+    box.top=Math.min(box.top,p.y); box.bottom=Math.max(box.bottom,p.y);
+  }
+  return box;
+}
+
+function footprint(room: PlanFeature): Footprint | undefined {
+  const ring=room.polygon;
+  if (!room.id || !ring || ring.length<3 || ring.length>512 || !ring.every(onSheet)) return;
+  const points=ring.filter((p,i)=>!i || !same(p,ring[i-1]));
+  if (same(points[0],points[points.length-1])) points.pop();
+  if (points.length<3) return;
+  // Remove redundant collinear vertices before the intersection check.
+  for (let i=points.length-1; i>=0 && points.length>=3; --i) {
+    const a=points[(i+points.length-1)%points.length], b=points[i], c=points[(i+1)%points.length];
+    if (Math.abs(orient(a,b,c))<EPS) {
+      if (!onEdge(a,c,b)) return;
+      points.splice(i,1);
+    }
+  }
+  if (points.length<3) return;
+  let area=0;
+  for (let i=0;i<points.length;i++) {
+    const a=points[i], b=points[(i+1)%points.length];
+    area += a.x*b.y - b.x*a.y;
+    for (let j=i+2;j<points.length;j++) {
+      if (!i && j===points.length-1) continue;
+      const c=points[j], d=points[(j+1)%points.length];
+      if (cross(a,b,c,d)||onEdge(a,b,c)||onEdge(a,b,d)||onEdge(c,d,a)||onEdge(c,d,b)) return;
+    }
+  }
+  if (Math.abs(area)<EPS) return;
+  if (area<0) points.reverse();
+  return { id:room.id, label:room.label, points, box:boxOf(points), area:Math.abs(area)/2, verified:!!room.confirmed };
+}
+
+function overlaps(a: Footprint,b: Footprint) {
+  if (a.box.left>=b.box.right || b.box.left>=a.box.right || a.box.top>=b.box.bottom || b.box.top>=a.box.bottom) return false;
+  for (let i=0;i<a.points.length;i++) {
+    const p=a.points[i], q=a.points[(i+1)%a.points.length];
+    if (insideRoom(p,b.points)) return true;
+    for (let j=0;j<b.points.length;j++) {
+      const r=b.points[j], s=b.points[(j+1)%b.points.length];
+      if (cross(p,q,r,s)) return true;
+      // Coincident edges in the same winding enclose intersecting interiors.
+      if (Math.abs(orient(p,q,r))<EPS && Math.abs(orient(p,q,s))<EPS &&
+        (s.x-r.x)*(q.x-p.x)+(s.y-r.y)*(q.y-p.y)>0) {
+        const axis = Math.abs(q.x-p.x)>Math.abs(q.y-p.y)?'x':'y';
+        if (Math.max(Math.min(p[axis],q[axis]),Math.min(r[axis],s[axis])) <
+            Math.min(Math.max(p[axis],q[axis]),Math.max(r[axis],s[axis]))) return true;
+      }
+    }
+  }
+  return b.points.some(p=>insideRoom(p,a.points));
+}
+
+function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefined {
+  const {width,height,offset={x:0,y:0}}=level;
+  const span=calibrated ? level.metersPerWidth! : 100;
+  const sy=span*height/width;
+  if (!(width>0 && height>0 && sy>0) || ![width,height,sy,offset.x,offset.y].every(Number.isFinite)) return;
+  const world=(p:Point)=>({x:(p.x+offset.x)*span/100, y:(p.y+offset.y)*sy/100});
+  const candidates:Footprint[]=[];
+  let budget=6000, partial=false;
+  for (const feature of level.rooms) {
+    if (feature.kind!=='room' || feature.axis) continue;
+    if (candidates.length>=400 || budget<=0) { partial=true; break; }
+    budget-=Math.min(512,feature.polygon?.length??0);
+    const shape=footprint(feature);
+    if (shape) candidates.push(shape);
+    else partial=true;
+  }
+  // Prefer confirmed contours, then the most local outline. Never fill gaps
+  // with a rectangular slab, inferred doors, or an enclosing convex hull.
+  candidates.sort((a,b)=>Number(b.verified)-Number(a.verified) || a.area-b.area);
+  const accepted:Footprint[]=[];
+  for (const room of candidates) {
+    if (accepted.some(other=>other.id===room.id || overlaps(room,other))) partial=true;
+    else accepted.push(room);
+  }
+  if (!accepted.length) return;
+  const markers:Marker[]=[];
+  const ids=new Set<string>();
+  for (const pin of level.pins) {
+    if (!pin.id || ids.has(pin.id) || !onSheet(pin) || !Number.isSafeInteger(pin.number) || pin.number<1) continue;
+    ids.add(pin.id);
+    const matches=candidates.filter(r=>pin.x>r.box.left && pin.x<r.box.right && pin.y>r.box.top &&
+      pin.y<r.box.bottom && insideRoom(pin,r.points));
+    const room=matches.length===1 && accepted.includes(matches[0]) ? matches[0] : undefined;
+    markers.push({pin:{...pin,id:pin.id},at:world(pin),room:room?.id});
+  }
+  const rooms=accepted.map(r=>({...r,points:r.points.map(world)}));
+  const edges=new Map<string,Wall>();
+  for (const room of rooms) {
+    room.points.forEach((point,index)=>{
+      let a=point,b=room.points[(index+1)%room.points.length];
+      if (a.x>b.x || (a.x===b.x && a.y>b.y)) [a,b]=[b,a];
+      const key=[a.x,a.y,b.x,b.y].join(',');
+      const edge=edges.get(key);
+      if (edge) edge.rooms.push(room.id);
+      else edges.set(key,{a,b,rooms:[room.id]});
+    });
+  }
+  return {id:level.id,label:level.label,rooms,walls:[...edges.values()],markers,partial};
+}
+
+export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
+  const active=levels.find(l=>l.id===activeId);
+  if (!active) return [];
+  const calibrated=levels.every(l=>Number.isFinite(l.metersPerWidth) && l.metersPerWidth!>0);
+  const floors:Floor[]=[];
+  for (const level of levels) {
+    if (floors.some(f=>f.id===level.id)) continue;
+    const floor=prepareFloor(level,calibrated);
+    if (floor) floors.push(floor);
+  }
+  if (!floors.some(f=>f.id===activeId)) return [];
+  return floors;
+}
+
+export type Camera = {yaw:number; elevation:number; zoom:number; dx:number; dy:number};
+export const initialCamera:Camera={yaw:-18,elevation:37,zoom:1,dx:0,dy:0};
+
+export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:number,activeId:string,calibrated:boolean) {
+  if (!floors.length || !(height>0 && width>0)) return [];
+  const yaw=camera.yaw*Math.PI/180, tilt=camera.elevation*Math.PI/180;
+  const cos=Math.cos(yaw), sin=Math.sin(yaw);
+  const rotate=(p:Point)=>({x:p.x*cos-p.y*sin,y:(p.x*sin+p.y*cos)*Math.sin(tilt)});
+  const source=floors.flatMap(f=>f.rooms.flatMap(r=>r.points));
+  const frame=boxOf(source);
+  const extent=Math.max(frame.right-frame.left,frame.bottom-frame.top);
+  // 2.7 m is a drawing convention only. An uncalibrated model uses a purely
+  // relative height; cut walls low on small crops to preserve visibility.
+  // Neither participates in dimensions or exports.
+  const ceiling=(calibrated?Math.min(2.7,extent*.2):extent*.079)*Math.cos(tilt);
+  const points=source.map(rotate);
+  const active=floors.find(f=>f.id===activeId);
+  if (active) for (const marker of active.markers) points.push(rotate(marker.at));
+  const box=boxOf(points);
+  const w=box.right-box.left, h=box.bottom-box.top+ceiling;
+  if (!Number.isFinite(w+h) || w<=0 || h<=0) return [];
+  const pitch=h*1.14;
+  const scale=Math.min(width/w,height/(h+pitch*(floors.length-1)))*camera.zoom;
+  const rise=ceiling*scale;
+  return floors.map((floor,index)=>{
+    const x=width/2-(box.left+box.right)*scale/2+camera.dx;
+    const y=height/2+(pitch*((floors.length-1)/2-index)+ceiling/2-(box.bottom+box.top)/2)*scale+camera.dy;
+    function project(point:Point) {
+      const p=rotate(point);
+      return {x:x+p.x*scale,y:y+p.y*scale};
+    }
+    const rooms=floor.rooms.map(r=>({id:r.id,label:r.label,points:r.points.map(project)}));
+    const walls=floor.walls.map(wall=>{
+      const a=project(wall.a), b=project(wall.b);
+      return {a,b,rooms:wall.rooms,depth:(a.y+b.y)/2};
+    }).sort((a,b)=>a.depth-b.depth);
+    const markers=floor.id===activeId?floor.markers.map(m=>({...m,at:project(m.at)})):[];
+    const edge=boxOf(rooms.flatMap(r=>r.points));
+    return {id:floor.id,label:floor.label,rooms,walls,markers,rise,edge,active:floor.id===activeId};
+  });
+}
+export type ProjectedFloor=ReturnType<typeof projectVolumes>[number];

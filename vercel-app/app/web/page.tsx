@@ -102,7 +102,10 @@ import {
   loadPdfJs,
   warmPdfJsWhenIdle,
 } from './plan-reserve-workspace/pdfjs-client';
-import { useResponsiveWorkspaceNavigation } from './plan-reserve-workspace/useResponsiveWorkspace';
+import { useResponsiveWorkspaceNavigation, useMediaQuery } from './plan-reserve-workspace/useResponsiveWorkspace';
+import { PlanStudio, type StudioSelection } from './plan-reserve-workspace/PlanStudio';
+import { companionSheets, type StudioMode } from './plan-reserve-workspace/studio-model';
+import studioUi from './plan-reserve-workspace/PlanStudio.module.css';
 import { PlanSwitcher } from './plan-reserve-workspace/PlanSwitcher';
 import planSwitcherStyles from './plan-reserve-workspace/PlanSwitcher.module.css';
 import { usePrivateMediaAccess, useVisiblePrivateMedia } from './plan-reserve-workspace/usePrivateMedia';
@@ -3027,9 +3030,11 @@ function BuildTrackWebWorkspace() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [textPrompt, setTextPrompt] = useState<WebTextPromptRequest | null>(null);
+  const searchSheet = useRef<(() => void) | null>(null);
+  const desktopTools = useMediaQuery('(min-width: 1181px)', false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     if (typeof window === 'undefined') return false;
-    return window.localStorage.getItem('buildtrack-web-sidebar-collapsed') === '1';
+    return window.localStorage.getItem('buildtrack-web-rail-v2') !== 'expanded';
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   // Keep the first server and client render deterministic. Browser and stored
@@ -3158,7 +3163,7 @@ function BuildTrackWebWorkspace() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    window.localStorage.setItem('buildtrack-web-sidebar-collapsed', sidebarCollapsed ? '1' : '0');
+    window.localStorage.setItem('buildtrack-web-rail-v2', sidebarCollapsed ? 'compact' : 'expanded');
   }, [sidebarCollapsed]);
 
   useEffect(() => {
@@ -7829,6 +7834,24 @@ function BuildTrackWebWorkspace() {
         collapsed={sidebarCollapsed}
         mobileOpen={mobileNavOpen}
         actions={[
+          ...(desktopTools && activeTab === 'plans' && selectedPlan ? [
+            {
+              id: 'find-drawing',
+              label: webLang === 'en' ? 'Search' : webLang === 'es' ? 'Buscar' : 'Rechercher',
+              icon: 'search' as const,
+              variant: 'secondary' as const,
+              onClick: () => searchSheet.current?.(),
+            },
+            ...(canAssist ? [{
+              id: 'plan-assistant',
+              label: webLang === 'en' ? 'AI assistant' : webLang === 'es' ? 'Asistente IA' : 'Assistant IA',
+              icon: 'assistant' as const,
+              variant: 'quiet' as const,
+              onClick: () => openPageAction('chat', planChatContext({
+                id: String(selectedPlan.id), name: selectedPlan.name, building: getPlanBuildingName(selectedPlan), level: getPlanLevelName(selectedPlan),
+              }), getChantierId(selectedPlan)),
+            }] : []),
+          ] : []),
           ...(!isWarehouseWebUser && activeTab !== 'admin' ? [{
             id: 'notifications',
             label: unreadAlerts.length ? `${t('nav.notifications')} (${unreadAlerts.length})` : t('nav.notifications'),
@@ -8088,6 +8111,7 @@ function BuildTrackWebWorkspace() {
             )}
             {activeTab === 'plans' && (
               <PlansView
+              searchSheet={searchSheet}
                 reportProjectName={projectName()}
                 inspectionOrganizationId={profile?.organization_id}
                 onInspectionCreated={() => { if (session.user) void loadEverything(session.user, { background: true }); }}
@@ -10413,6 +10437,7 @@ type LocalPlanPdf = Pick<import('pdfjs-dist/legacy/build/pdf.mjs').PDFDocumentPr
 
 function WebPdfPlan({
   planContext,
+  studio,
   uri,
   name,
   cachedPreview: firstPagePreview,
@@ -10442,6 +10467,7 @@ function WebPdfPlan({
   onClearFocus,
 }: {
   planContext: { id: string; projectId: string; building?: string; level?: string };
+  studio?: StudioSelection;
   uri: string;
   name: string;
   isImage?: boolean;
@@ -10470,7 +10496,7 @@ function WebPdfPlan({
   onPinOpen: (reserveId: string) => void;
   onClearFocus?: () => void;
 }) {
-  const { t } = useWebI18n();
+  const { t, lang } = useWebI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const pageElementRef = useRef<HTMLDivElement | null>(null);
@@ -11342,6 +11368,11 @@ function WebPdfPlan({
   // a separate tab would detach it from expiry and account changes.
   const externalUri = allowExternalOpen ? uri : '';
   const pdfShell = (
+    <PlanStudio selection={studio} lang={lang} planId={String(planContext.id)}
+      projectId={planContext.projectId} url={uri} page={pageNumber} fullscreen={isFullscreen}
+      locked={Boolean(annotationMode || moveMode || requestedPlacement || requestedCreateMode || error || pendingAnnotationWrites)}
+      onPin={onPinClick}>
+    {roomOverlay => (
     <div
       className={`${styles.webPdfShell} ${workspaceStyles.reader} ${isFullscreen ? styles.webPdfShellFullscreen : ''}`}
       role={isFullscreen ? 'dialog' : undefined}
@@ -11658,6 +11689,7 @@ function WebPdfPlan({
             ))}
             {liveDrawing && renderWebPlanDrawing(liveDrawing, 'live-drawing')}
           </svg>
+          {renderReady && !annotationMode && roomOverlay}
           {activePreview && (
             <div
               key={activePreview.id}
@@ -11671,6 +11703,7 @@ function WebPdfPlan({
             <button
               key={pin.reserve.id}
               className={`${styles.pin} ${focusedReserveId === pin.reserve.id ? styles.pinFocused : ''}`}
+              data-studio-selected={studio?.selectedId === pin.reserve.id || undefined}
               style={{ left: `${pin.x}%`, top: `${pin.y}%`, '--plan-pin-color': pin.color, '--plan-pin-foreground': pin.textColor } as CSSProperties}
               title={openPinOnSingleTap ? `${pin.reserve.title} · ouvrir la réserve` : `${pin.reserve.title} · double-clic pour ouvrir la réserve`}
               aria-label={openPinOnSingleTap ? `Ouvrir la réserve de l'épingle ${pin.number}.` : `Sélectionner l'épingle ${pin.number}. Double-clic pour ouvrir la réserve.`}
@@ -11690,6 +11723,8 @@ function WebPdfPlan({
         </div>
       </div>
     </div>
+    )}
+    </PlanStudio>
   );
 
   if (isFullscreen && typeof document !== 'undefined') {
@@ -11756,6 +11791,7 @@ function useLegacyPlanMedia(planWorkspace: { shouldLoadDetailMedia: boolean }, s
 }
 
 function PlansView({
+  searchSheet,
   mediaProfile,
   mediaDelegated,
   reportProjectName,
@@ -11815,8 +11851,17 @@ function PlansView({
   const [mobileBuildingLimit, setMobileBuildingLimit] = useState(WEB_PLAN_MOBILE_BUILDING_BATCH_SIZE);
   const [recentBuildingKeys, setRecentBuildingKeys] = useState<string[]>(() => readStoredStringList(WEB_RECENT_BUILDINGS_KEY));
   const [selectedPlanReserveId, setSelectedPlanReserveId] = useState<string | null>(null);
-  const [planReservePanelOpen, setPlanReservePanelOpen] = useState(false);
-  const [libraryCollapsed, setLibraryCollapsed] = useState(false);
+  const [studioMode, setStudioMode] = useState<StudioMode>('plan');
+  const [panelPreference, setPlanReservePanelOpen] = useState<boolean | undefined>();
+  const [showLate, setShowLate] = useState(false);
+  const [issuePreview, setIssuePreview] = useState(false);
+  const compactStudio = useMediaQuery('(max-width: 959px), (max-height: 480px)');
+  const planReservePanelOpen = panelPreference ?? (!isCompactPlanView && studioMode !== 'split');
+  function changeStudioMode(next: StudioMode) {
+    if (next === 'split' || studioMode === 'split') setPlanReservePanelOpen(undefined);
+    setStudioMode(next);
+  }
+  const [libraryCollapsed, setLibraryCollapsed] = useState(true);
   const planLibraryId = useId();
   const libraryHidden = Boolean(libraryCollapsed && selectedPlan && !isCompactPlanView);
   const [planReserveNavigatorState, setPlanReserveNavigatorState] = useState(() => createPlanReserveNavigatorState('none'));
@@ -11860,7 +11905,7 @@ function PlansView({
   }, [isCompactPlanView, mobilePlanOpen, plans.length]);
 
   useEffect(() => {
-    setLibraryCollapsed(false);
+    setLibraryCollapsed(true);
     setMobileBuildingLimit(WEB_PLAN_MOBILE_BUILDING_BATCH_SIZE);
     setCompactExpandedBuildingKey(null);
     setSelectedBuildingKey('all');
@@ -12067,6 +12112,7 @@ function PlansView({
           ...location, id: String(plan.id), project: String(getChantierId(plan)),
           building: location.building === 'Sans bâtiment' ? '' : location.building,
           name: String(plan.name ?? ''), revision: String(plan.revision_code ?? plan.revisionCode ?? ''),
+          version: plan.uploaded_at ? JSON.stringify([plan.uploaded_at, plan.revision_number]) : undefined,
           source: plan.file_deleted_at || (webPdfPilot(inspectionOrganizationId, plan.organization_id) &&
             (isPdfPlan(plan, source) || !['image','dxf'].includes(plan.file_type))) ? '' : source,
           type: isPdfPlan(plan, source) ? 'pdf' : String(plan.file_type ?? plan.fileType ?? ''),
@@ -12199,7 +12245,10 @@ function PlansView({
     : recentBuildingGroups;
   useEffect(() => {
     setSelectedPlanReserveId(null);
-    setPlanReservePanelOpen(false);
+    setPlanReservePanelOpen(undefined);
+    setStudioMode('plan');
+    setShowLate(false);
+    setIssuePreview(false);
     setFocusedPlanReserveId(null);
     setPinPlacementPreview(null);
     setPlanActionsOpen(false);
@@ -12311,7 +12360,7 @@ function PlansView({
       }
     }, 450);
   };
-  const planPins = displayPlanReserves
+  const planPins = useMemo(() => displayPlanReserves
     .map((reserve: any) => {
       const color = getReservePinColor(reserve, companies ?? []);
       return {
@@ -12323,18 +12372,23 @@ function PlansView({
         textColor: getPlanReserveMarkerTextColor(color),
       };
     })
-    .filter((pin: any) => pin.x != null && pin.y != null) as PlanPin[];
+    .filter((pin: any) => pin.x != null && pin.y != null) as PlanPin[], [displayPlanReserves, companies]);
   const activePlacementPreview = selectedPlan && pinPlacementPreview?.planId === selectedPlan.id
     ? pinPlacementPreview
     : null;
   function selectPlanReserve(reserveId: string) {
     setSelectedPlanReserveId(reserveId);
     setFocusedPlanReserveId(reserveId);
+    if (!isCompactPlanView && studioMode !== 'split') {
+      setPlanReservePanelOpen(true);
+      setIssuePreview(true);
+    }
   }
 
   function clearPlanReserveSelection() {
     setSelectedPlanReserveId(null);
     setFocusedPlanReserveId(null);
+    setIssuePreview(false);
   }
 
   function revealPlanReserveOnCanvas(reserveId: string) {
@@ -12359,6 +12413,61 @@ function PlansView({
       : (STATUS_LABELS[reserve.status] ?? reserve.status);
   }
 
+  function issueImage(reserve: any) {
+    const photo = reserve.photos?.[0];
+    if (!photo?.uri) return null;
+    return <PrivatePhotoFrame key={String(reserve.id)} photo={photo} compact fit="cover"
+      className={studioUi.thumb} target={webPhotoTarget(mediaProfile, reserve)} />;
+  }
+  const studioText = lang === 'en' ? ['All', 'Overdue', 'View details', 'Previous', 'Next', 'No overdue issues']
+    : lang === 'es' ? ['Todas', 'Atrasadas', 'Ver ficha', 'Anterior', 'Siguiente', 'Sin incidencias atrasadas']
+      : ['Toutes', 'En retard', 'Voir la fiche', 'Précédente', 'Suivante', 'Aucune réserve en retard'];
+  const studioPins = useMemo(() => planPins.flatMap(pin => typeof pin.number === 'number' ? [{
+    id: String(pin.reserve.id), number: pin.number, x: pin.x, y: pin.y, page: 1,
+    title: String(pin.reserve.title ?? ''), status: String(pin.reserve.status ?? ''),
+  }] : []), [planPins]);
+  const filterLate = showLate && !isCompactPlanView;
+  const filteredIssues = filterLate ? planReserveNavigator.orderedRows.filter(isReserveOverdue) : planReserveNavigator.orderedRows;
+  const activeIssueIndex = filteredIssues.findIndex((r: any) => r.id === selectedPlanReserveId);
+  const showIssueDetail = !isCompactPlanView && issuePreview && selectedPlanReserve && studioMode !== 'split';
+  const splitFooter = selectedPlanReserve && (
+    <div className={studioUi.footer}>
+      {issueImage(selectedPlanReserve)}
+      <div>
+        <strong>#{storedPlanNumber(selectedPlanReserve) ?? '…'} · {selectedPlanReserve.title}</strong>
+        <small>{getPlanReserveOperationalMeta(selectedPlanReserve)}</small>
+      </div>
+      {([-1, 1] as const).map(step => {
+        const row = filteredIssues[activeIssueIndex + step];
+        return <button type="button" className={studioUi.page} key={step} disabled={!row}
+          aria-label={studioText[step === -1 ? 3 : 4]} onClick={() => row && selectPlanReserve(row.id)}>
+          <WorkspaceIcon name={step === -1 ? 'back' : 'chevron'} size={17} />
+        </button>;
+      })}
+      <button type="button" onClick={() => {
+        if (isCompactPlanView) { onOpenReserve(selectedPlanReserve.id); return; }
+        changeStudioMode('volume'); setIssuePreview(true); setPlanReservePanelOpen(true);
+      }}>{studioText[2]}</button>
+    </div>
+  );
+  useEffect(() => {
+    if (!selectedPlanResolvedUri || selectedPlanMedia.status !== 'ready' || !planWorkspace.showDetail) {
+      setStudioMode('plan');
+    }
+  }, [selectedPlanResolvedUri, selectedPlanMedia.status, planWorkspace.showDetail]);
+  const studioSelection: StudioSelection | undefined = selectedPlan?.file_type === 'pdf'
+    && selectedPlanResolvedUri && selectedPlanMedia.status === 'ready' && authUserId
+    && !selectedPlan.deleted_at && !selectedPlan.file_deleted_at && selectedPlan.is_latest_revision !== false
+    && !selectedPlan.replaced_by_plan_id && (selectedPlan.uri || selectedPlan.url) ? {
+      mode: studioMode, change: changeStudioMode, compact: compactStudio,
+      userId: authUserId, selectedId: selectedPlanReserveId ?? undefined,
+      revision: String(selectedPlan.uri || selectedPlan.url),
+      version: selectedPlan.uploaded_at ? JSON.stringify([selectedPlan.uploaded_at, selectedPlan.revision_number]) : undefined,
+      level: activeSheet?.level || selectedPlan.name, building: activeSheet?.buildingId,
+      choices: pilotPdf ? [] : companionSheets(activeSheet, switchPlans),
+      pins: studioPins, pilot: !!pilotPdf, footer: splitFooter,
+    } : undefined;
+
   function renderPlanReserveQuickCard(reserve: any) {
     const markerColor = getReservePinColor(reserve, companies ?? []);
     return (
@@ -12378,6 +12487,8 @@ function PlansView({
             ×
           </button>
         </div>
+        {!isCompactPlanView && issueImage(reserve)}
+        {isReserveOverdue(reserve) && <span className={studioUi.flair}>{studioText[1]}</span>}
         {reserve.description && <p>{reserve.description}</p>}
         <div className={styles.planReserveQuickActions}>
           <button type="button" onClick={() => onOpenReserve(reserve.id)}>
@@ -12386,7 +12497,7 @@ function PlansView({
           <button
             type="button"
             disabled={reserve.plan_x == null || reserve.plan_y == null}
-            onClick={() => revealPlanReserveOnCanvas(reserve.id)}
+            onClick={() => { changeStudioMode('plan'); revealPlanReserveOnCanvas(reserve.id); }}
           >
             {reserve.plan_x == null || reserve.plan_y == null
               ? t('plans.noPin')
@@ -12399,7 +12510,7 @@ function PlansView({
 
   return (
     <div
-      className={`${styles.twoCols} ${styles.plansLayout} ${workspaceStyles.planRoot}`}
+      className={`${styles.twoCols} ${styles.plansLayout} ${workspaceStyles.planRoot} ${studioUi.root}`}
       data-testid="web-plans-workspace"
       data-has-plan={Boolean(selectedPlan)}
       data-library-hidden={libraryHidden}
@@ -12689,7 +12800,7 @@ function PlansView({
         {selectedPlan ? (
           <>
             <div className={`${styles.sectionHeader} ${styles.planPreviewHeader} ${planSwitcherStyles.header}`} data-prw-plan-preview-header data-plan-controls>
-              <PlanSwitcher lang={lang} owner={authUserId ?? ''} plans={switchPlans} selectedId={String(selectedPlan.id)}
+              <PlanSwitcher searchSheet={searchSheet} lang={lang} owner={authUserId ?? ''} plans={switchPlans} selectedId={String(selectedPlan.id)}
                 disabled={Boolean(activePlacementPreview || planModalMode || progressOpen)}
                 onSelect={id => {
                   const plan = plans.find((item: any) => String(item.id) === id);
@@ -12835,6 +12946,7 @@ function PlansView({
                 {['pdf', 'image'].includes(selectedPlan.file_type) && (selectedPlanResolvedUri || activeCachedPlanPreview) ? (
                   <WebPdfPlan
                     key={JSON.stringify([authUserId, getChantierId(selectedPlan), selectedPlanPreviewKey])}
+                    studio={studioSelection}
                     planContext={{ id: selectedPlan.id, projectId: getChantierId(selectedPlan),
                       building: activeSheet?.building, level: activeSheet?.level }}
                     isImage={selectedPlan.file_type === 'image'}
@@ -12962,6 +13074,13 @@ function PlansView({
                             })
                           : t('plans.onPlanCount', { count: planReserveNavigator.totalCount })}
                       </span>
+                      {!isCompactPlanView && (
+                        <div className={studioUi.filters}>
+                          {[false, true].map((late, index) => <button key={index} type="button"
+                            onClick={() => { setShowLate(late); setIssuePreview(false); }}
+                            aria-pressed={late === filterLate}>{studioText[index]}</button>)}
+                        </div>
+                      )}
                     </div>
                     <div className={styles.planReserveHeaderActions}>
                       {planPins.length !== planReserveNavigator.totalCount && (
@@ -12980,8 +13099,12 @@ function PlansView({
                       </button>
                     </div>
                   </div>
+                  {showIssueDetail ? <div className={studioUi.detail}>
+                    {renderPlanReserveQuickCard(selectedPlanReserve)}
+                  </div> : <>
                   <div className={styles.planReserveList} role="list" aria-label={t('plans.reservesPanel')}>
                     {planReserveNavigator.visibleRows.map((reserve: any) => {
+                      if (filterLate && !isReserveOverdue(reserve)) return null;
                       const selected = selectedPlanReserveId === reserve.id;
                       const markerColor = getReservePinColor(reserve, companies ?? []);
                       return (
@@ -12992,21 +13115,25 @@ function PlansView({
                             aria-current={selected ? 'true' : undefined}
                             onClick={() => selectPlanReserve(reserve.id)}
                           >
+                            {(!isCompactPlanView && issueImage(reserve)) || (
                             <span
                               className={styles.planReserveNumber}
                               style={{ background: markerColor, color: getPlanReserveMarkerTextColor(markerColor) }}
                             >
                               {storedPlanNumber(reserve) ?? '…'}
-                            </span>
+                            </span>)}
                             <span>
-                              <strong>{reserve.title}</strong>
+                              <strong>{!isCompactPlanView && reserve.photos?.[0]?.uri ? '#' + (storedPlanNumber(reserve) ?? '…') + '  ' : ''}{reserve.title}</strong>
                               <small>{getPlanReserveOperationalMeta(reserve)}</small>
+                              {!isCompactPlanView && isReserveOverdue(reserve) && <span className={studioUi.flair}>{studioText[1]}</span>}
                             </span>
                           </button>
                           {isCompactPlanView && selected && renderPlanReserveQuickCard(reserve)}
                         </div>
                       );
                     })}
+                    {filterLate && !!planReserveNavigator.totalCount && !filteredIssues.length &&
+                      <p role="status">{studioText[5]}</p>}
                     {!planReserveNavigator.totalCount && (
                       <div className={styles.planReserveEmpty}>
                         <strong>{t('plans.noReserveOnPlan')}</strong>
@@ -13027,7 +13154,7 @@ function PlansView({
                       <span>{t('plans.remainingReserveCount', { count: planReserveNavigator.hiddenCount })}</span>
                     </button>
                   )}
-                  {!isCompactPlanView && selectedPlanReserve && renderPlanReserveQuickCard(selectedPlanReserve)}
+                  </>}
                 </aside>
               ) : (
                 <button
