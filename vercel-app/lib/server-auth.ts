@@ -241,8 +241,18 @@ export async function authenticateRequest(
   const session = await verifiedBearer(request,client,options);
   if (!session || !client) return null;
   const { token, authUser } = session;
-  const together = options?.checkMediaClient && options?.combineMediaChecks
-    ? await readMediaChecks(request, client, authUser.id, await options.readMediaRefs?.(authUser.id)) : undefined;
+  const combined = options?.checkMediaClient && options?.combineMediaChecks;
+  // Always parse authenticated batches and charge the rate limiter, even on a
+  // schema without the optional aggregate RPC. The preview can explicitly
+  // select the installed checks and avoid a redundant missing-function call.
+  const refs = combined ? await options.readMediaRefs?.(authUser.id) : undefined;
+  const platform = request.headers.get('x-buildtrack-client')?.trim().toLowerCase();
+  const separate = combined && process.env.VERCEL_ENV === 'preview' &&
+    process.env.BT_EU_MODE === 'preview' && process.env.BT_MEDIA_ACCESS_MODE === 'separate' &&
+    (platform === 'web' || platform === 'android');
+  if (combined && request.signal.aborted) throw unavailable();
+  const together = combined && !separate
+    ? await readMediaChecks(request, client, authUser.id, refs) : undefined;
   const [{ data, error }, mediaGate] = together ?? await Promise.all([
     client.rpc('get_authorization_context_for_user', { p_user_id: authUser.id }),
     options?.checkMediaClient ? enforcePrivateMediaClient(request, client) : undefined,
@@ -250,6 +260,8 @@ export async function authenticateRequest(
   const row = Array.isArray(data) ? data[0] : data;
   if (error && options?.reportUnavailable) throw new Error('Authorization service unavailable');
   if (error || !row) return null;
+  if (separate && (request.signal.aborted || row.user_id !== authUser.id ||
+      (Array.isArray(data) && data.length !== 1))) throw unavailable();
 
   return {
     token,

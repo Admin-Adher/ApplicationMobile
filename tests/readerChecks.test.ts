@@ -150,3 +150,57 @@ describe('Private storage policy in one read', () => {
     ]);
   });
 });
+
+describe('Preview with separate installed private media reads', () => {
+  const preview=async(operation:()=>Promise<void>)=>{
+    vi.stubEnv('VERCEL_ENV','preview');
+    vi.stubEnv('BT_EU_MODE','preview');
+    vi.stubEnv('BT_MEDIA_ACCESS_MODE','separate');
+    try { await operation(); } finally { vi.unstubAllEnvs(); }
+  };
+  const make=()=>{
+    const refs=vi.fn(async()=>['ref']);
+    const membership={user_id:'me',role:'chef_equipe',membership_status:'active'};
+    const client={auth:{getUser:vi.fn(async()=>({data:{user:{id:'me'}}}))},rpc:vi.fn()};
+    const options={checkMediaClient:true,combineMediaChecks:true,readMediaRefs:refs,reportUnavailable:true};
+    return {membership,client,options,refs};
+  };
+  it('charges each batch and checks membership and client policy anew before the scoped registry lookup',async()=>preview(async()=>{
+    const { authenticateRequest }=await import(/* @vite-ignore */ url);
+    const {membership,client,options,refs}=make();
+    client.rpc.mockResolvedValueOnce({data:[membership]}).mockResolvedValueOnce({data:{enabled:true}})
+      .mockResolvedValueOnce({data:[membership]}).mockResolvedValueOnce({data:{enabled:true,details:{minimum_android_build:2}}})
+      .mockResolvedValueOnce({data:[membership]}).mockResolvedValueOnce({error:{code:'57014'}});
+    const result=await authenticateRequest(request,client,options);
+    expect(result.mediaGate.allowed).toBe(true);
+    expect(result.mediaBatch).toBeUndefined();
+    expect((await authenticateRequest(request,client,options)).mediaGate.status).toBe(426);
+    expect((await authenticateRequest(request,client,options)).mediaGate.status).toBe(503);
+    expect(refs).toHaveBeenCalledTimes(3);
+    expect(client.auth.getUser).toHaveBeenCalledTimes(3);
+    expect(client.rpc.mock.calls.map(([n])=>n)).toEqual(Array(3).fill([
+      'get_authorization_context_for_user','server_get_private_media_storage_status']).flat());
+  }));
+  it('does not use missing, mismatched or ambiguous authority and never retries a timeout',async()=>preview(async()=>{
+    const {authenticateRequest}=await import(/* @vite-ignore */ url);
+    const {client,options,membership}=make();
+    client.rpc.mockResolvedValueOnce({data:[]}).mockResolvedValueOnce({data:{enabled:true}});
+    expect(await authenticateRequest(request,client,options)).toBeNull();
+    for(const result of [{data:[{...membership,user_id:'other'}]},{data:[membership,membership]},{error:{code:'57014'}}]){
+      client.rpc.mockResolvedValueOnce(result).mockResolvedValueOnce({data:{enabled:true}});
+      await expect(authenticateRequest(request,client,options)).rejects.toThrow();
+    }
+    expect(client.rpc).toHaveBeenCalledTimes(8);
+  }));
+  it('keeps the normal RPC for iOS and for production',async()=>preview(async()=>{
+    const {authenticateRequest}=await import(/* @vite-ignore */ url);
+    const {client,options,membership}=make();
+    client.rpc.mockResolvedValue({data:{authority:membership,control:{enabled:true},candidates:[]}});
+    const headers=new Headers(request.headers);
+    headers.set('x-buildtrack-client','ios');
+    await authenticateRequest(new Request(request.url,{headers}),client,options);
+    vi.stubEnv('VERCEL_ENV','production');
+    await authenticateRequest(request,client,options);
+    expect(client.rpc.mock.calls.map(([n])=>n)).toEqual(['server_read_media_batch','server_read_media_batch']);
+  }));
+});
