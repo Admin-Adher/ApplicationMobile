@@ -30,7 +30,7 @@ function Deadline({ date, lang }: { date: string; lang: Lang }) {
 // always goes into the editable field, never straight into the conversation.
 export default function SummaryThread({ userId, projectId, project, lang, report, form, onNavigate, onRefresh, onDenied, catalog, context }: Props) {
   const t = translate(lang);
-  const { draft, setDraft, turns, busy, error, send, cancel, view, history, prompt: outgoing } = useSummaryThread({
+  const { draft, setDraft, turns, busy, error, send, cancel, view, history, remaining: liveRemaining, prompt: outgoing } = useSummaryThread({
     report, projectId, lang, onDenied, newId: () => crypto.randomUUID(),
     focus: context?.focus, initialDraft: context?.question, planPage: context?.page,
     request: (input, control) => callCopilot<ConversationReply>(userId, input, control.signal),
@@ -44,7 +44,11 @@ export default function SummaryThread({ userId, projectId, project, lang, report
   const latest = useRef<HTMLDivElement>(null);
   const last = turns[turns.length - 1];
   const locked = busy || listening || history.loading;
-  const canSend = !catalog || (catalog.enabled && catalog.remaining !== 0);
+  const remaining = liveRemaining ?? catalog?.remaining ?? report?.remaining;
+  const canSend = (!catalog || catalog.enabled) && remaining !== 0;
+  const budget = typeof remaining === 'number' && <small>
+    {remaining.toLocaleString(lang,{maximumFractionDigits:1})} {t('available')}
+  </small>;
   const stale = history.issue === 'conflict' || history.issue === 'missing';
   const ready = !locked && !stale && canSend && !!outgoing.question && outgoing.question.length <= 4000;
   const prompt = t(report && !history.selected ? 'summaryFollow' : 'prompt');
@@ -158,11 +162,9 @@ export default function SummaryThread({ userId, projectId, project, lang, report
       </> : !history.selected && <div className={styles.chatIntro}>
         {context?.label && <strong>{[outgoing.pageLabel, context.label].filter(Boolean).join(' · ')}</strong>}
         {canSend && <p>{local(lang,hints.chat)}</p>}
-        {typeof catalog?.remaining === 'number' && <small>
-          {catalog.remaining.toLocaleString(lang,{maximumFractionDigits:1})} {t('available')}
-        </small>}
+        {budget}
       </div>}
-      {history.selected && <p className={styles.prior}>{t('chatHint')}</p>}
+      {history.selected && <p className={styles.prior}>{t('chatHint')} {budget}</p>}
       {history.older && <button type="button" disabled={locked} onClick={history.previous}>
         {t(history.loading ? 'chatLoading' : 'chatOlder')}
       </button>}

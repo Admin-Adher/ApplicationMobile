@@ -408,7 +408,7 @@ const SheetBody = React.memo(function SheetBody({
           </View>
           {(task === 'search' || (task === 'plan' && isOnline)) && <StableReader ref={reader} selection={selection} />}
           {(task === 'summary' && report) || (task === 'chat' && catalog) ? (
-            <MobileSummary key={refresh} report={report} projectId={projectId} lang={lang} actions={thread}
+            <MobileSummary key={refresh} report={report} initialRemaining={catalog?.remaining} projectId={projectId} lang={lang} actions={thread}
               owner={owner} copy={copy} online={isOnline} focus={focus} contextLabel={contextLabel} initialDraft={draftNote} planPage={planPage}
               canExport={!!(report?.canExport ?? catalog?.canExport) && permissions.canExport}
               unavailable={task === 'chat' && !remote ? catalog?.remaining === 0 ? copy.errors.LIMIT : copy.disabled : undefined}

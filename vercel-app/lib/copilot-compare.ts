@@ -10,6 +10,7 @@ import { technicalReading } from './copilot-technical';
 import { roomRegister } from './copilot-rooms';
 import { runModel } from './copilot-model';
 import { check } from './copilot-input';
+import { comparisonOverviews } from './copilot-comparison-images';
 
 export type Sheet={input:Input;memory:PlanMemory;source:Source};
 export const compareWords=/\b(compar\w*|crois(?:e|er|ement|es|ons)|superpos\w*|difference[s]?|ecarts?|incoherences?|contradictions?|interferences?|conflits?|clash\w*|versus|vs|diferencias?|contrasta\w*|entre les deux)\b/;
@@ -72,6 +73,18 @@ export async function compareSheets(admin:SupabaseClient,question:Input,d:Snapsh
     sheet.exampleIssues=sheet.exampleIssues.slice(0,2);
     sheet.partial=true;
   }
-  const model=await runModel(admin,{lang,task:'plan',question:question.question||'',context:pack(),images});
-  return {text:model.text,sources,mode:'model',remaining:model.remaining,limit:model.limit,warning:limitations};
+  // Keep the text, geometries, page numbers and user corrections from the
+  // original sheets. Only the two visual overviews cross this size gate.
+  const views=await comparisonOverviews(images);
+  if(!views)return {text:summary,sources,mode:'rules',warning:say(lang,
+    'Comparaison visuelle indisponible. Seules les données relevées sur chaque feuille sont affichées.',
+    'Visual comparison unavailable. Only the records for each sheet are shown.',
+    'Comparación visual no disponible. Solo se muestran los datos de cada plano.')};
+  const reduced=views!==images;
+  const warning=reduced?limitations+' '+say(lang,
+    'Vues réduites pour la comparaison. Contrôler les détails fins sur les originaux.',
+    'Reduced comparison images. Check fine details on the originals.',
+    'Vistas reducidas para comparar. Comprobar los detalles en los originales.'):limitations;
+  const model=await runModel(admin,{lang,task:'plan',question:question.question||'',context:pack(),images:views});
+  return {text:model.text,sources,mode:'model',remaining:model.remaining,limit:model.limit,warning};
 }

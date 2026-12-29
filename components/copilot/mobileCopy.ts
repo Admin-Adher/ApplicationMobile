@@ -60,6 +60,7 @@ export function mobileCopy(lang: Lang) {
     briefShort: t('Votre question…', 'Ask a question…', 'Tu pregunta…'),
     briefSend: t('Envoyer la question', 'Send question', 'Enviar pregunta'),
     briefListening: t('Dictée en cours…', 'Listening…', 'Escuchando…'),
+    neuronsLeft: t('neurones restants', 'neurons left', 'neuronas disponibles'),
     briefNotice: t('Cloudflare traite vos questions. Historique privé par chantier.', 'Cloudflare processes your questions. Private history per site.', 'Cloudflare procesa las preguntas. Historial privado por obra.'),
     briefReplace: t('La question non envoyée sera effacée. Les échanges enregistrés resteront dans l’historique.', 'Your unsent question will be cleared. Saved chats stay in your history.', 'Se borrará la pregunta sin enviar. Las conversaciones guardadas seguirán en el historial.'),
     history: t('Historique', 'History', 'Historial'),

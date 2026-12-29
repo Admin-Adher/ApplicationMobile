@@ -19,7 +19,7 @@ import type { MobileCopy } from './mobileCopy';
 export type ThreadActions = { back(): void; close(): void };
 type Props = {
   actions: React.Ref<ThreadActions>; onClose(): void; onTitle(title: string): void;
-  focus?: Input['focus']; contextLabel?: string; initialDraft?: string; unavailable?: string; planPage?: number;
+  focus?: Input['focus']; contextLabel?: string; initialDraft?: string; unavailable?: string; planPage?: number; initialRemaining?: number;
   report?: SummaryReport; projectId: string; owner: string; lang: Lang; copy: MobileCopy;
   canExport: boolean; online: boolean; compact: boolean; tiny: boolean;
   onSource(source: Source): void; onDenied(reason: Error): void; onRefresh(): void;
@@ -113,11 +113,13 @@ function Reply({ result, copy, onSource, canExport }: {
 }
 
 export function MobileSummary({ report, copy, projectId, owner, lang, canExport, online, compact, tiny,
-  onDenied, onRefresh, onSource, actions, onClose, onTitle, focus, contextLabel, initialDraft, unavailable, planPage }: Props) {
-  const { draft, setDraft, turns, busy, error, send, cancel, view, history, prompt } = useSummaryThread({
+  onDenied, onRefresh, onSource, actions, onClose, onTitle, focus, contextLabel, initialDraft, unavailable: blocked, planPage, initialRemaining }: Props) {
+  const { draft, setDraft, turns, busy, error, send, cancel, view, history, prompt, remaining: liveRemaining } = useSummaryThread({
     report, projectId, lang, focus, initialDraft, onDenied, planPage, newId: () => randomUUID(),
     request: (input, controller) => callCopilot<ConversationReply>(owner, input, controller),
   }, React);
+  const remaining = liveRemaining ?? initialRemaining ?? report?.remaining;
+  const unavailable = blocked ?? (remaining === 0 ? copy.errors.LIMIT : undefined);
   const { width, fontScale } = useWindowDimensions();
   React.useEffect(() => {
     onTitle(history.panel ? '' : history.selected?.title ?? '');
@@ -291,6 +293,9 @@ export function MobileSummary({ report, copy, projectId, owner, lang, canExport,
         <Text selectable style={b.question}>{question}</Text>
         <Reply result={result} copy={copy} onSource={openSource} canExport={canExport} />
       </View>)}
+      {!busy && typeof remaining === 'number' && <Text style={b.caption} accessibilityLiveRegion="polite">
+        {remaining.toLocaleString(lang,{maximumFractionDigits:1})} {copy.neuronsLeft}
+      </Text>}
       {busy && <View onLayout={() => scroll.current?.scrollToEnd()}>
         <Text style={b.question}>{prompt.question}</Text>
       </View>}
