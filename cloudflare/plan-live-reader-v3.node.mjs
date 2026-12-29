@@ -15,6 +15,7 @@ const {signedReaderHeaders}=await import('data:text/javascript;base64,'+
 const origin='https://reader.fixture.workers.dev';
 const key=()=>randomBytes(32).toString('hex');
 const paths=['read','media','sync','reserve-report','photo'];
+const checked=['auth','primary','fence','primary','end'];
 async function setup(t,compact=false){
   for(const name of ['PLAN_LIVE_READS_V3_MODE','BUILDTRACK_PLAN_LIVE_READER_ORIGIN']){
     const value=process.env[name];
@@ -76,7 +77,7 @@ for(const compact of [false,true])test('all live signers recheck Auth, grants an
     const response=await x.send(req);
     assert.equal(response.status,200,name);
     assert.equal((await response.text()).includes(token),false);
-    assert.deepEqual(x.calls.splice(0),['auth','primary','end','fence']);
+    assert.deepEqual(x.calls.splice(0),checked);
     x.flags.live=false;
     assert.notEqual((await x.send(replay)).status,200,name);
     assert.deepEqual(x.calls.splice(0),['auth','primary','end']);
@@ -90,7 +91,7 @@ test('a separate company roster keeps the supervisor sync path and rejects overl
   const pin={actor:randomUUID(),companyId:'firm-1',roleVersion:4,expires:Date.now()+60000};
   const roster=p=>({PLAN_SUBCONTRACTOR_SYNC:JSON.stringify({...scope,subcontractors:[p]})});
   assert.equal((await x.send(x.signed('sync'),roster(pin))).status,200);
-  assert.deepEqual(x.calls.splice(0),['auth','primary','end','fence']);
+  assert.deepEqual(x.calls.splice(0),checked);
   assert.notEqual((await x.send(x.signed('sync'),roster({...pin,actor:admissions[0].actor}))).status,200);
   assert.notEqual((await x.send(x.signed('sync'),{PLAN_ACCOUNT_MODE:'other'})).status,200);
   assert.deepEqual(x.calls,[]);
@@ -160,4 +161,108 @@ test('a concurrent revocation after reading the projection discards the entire r
   assert.equal(queries,3);
   assert.equal(result.status,503);
   assert.equal(await result.text(),'');
+});
+
+// Keep the signed routes and D1 queries real. Only the two independent
+// primary transactions are simulated here, with no table or role access.
+function projection(x){
+  const {session_id}=JSON.parse(Buffer.from(token.split('.')[1],'base64url'));
+  const {baseline}=x.opts.pilot;
+  const row={...x.flags.role,site,baseline,session_id,not_after_ms:Date.now()+90000};
+  const statement='select * from plan_v3_live.plan_v3_live_account($1::uuid,$2::text,$3::uuid,$4::uuid,$5::uuid)';
+  const p={row,next:()=>row,queries:[],releases:[],badCommit:false};
+  x.env.PLAN_ACCOUNT_MODE='projection-v1';
+  x.opts.pool.connect=async()=>{
+    const second=p.releases.length===1;
+    return {async query(sql,args){
+      p.queries.push(sql);
+      if(sql===statement){
+        assert.deepEqual(args,[org,site,baseline,actor,session_id]);
+        const account=second?p.next():row;
+        return {rows:account?[structuredClone(account)]:[]};
+      }
+      if(sql==='COMMIT')return {command:second&&p.badCommit?'ROLLBACK':'COMMIT'};
+      assert.match(sql,/^(BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY|SET LOCAL statement_timeout='5s'|ROLLBACK)$/);
+      return {};
+    },release(discard){p.releases.push(discard);}};
+  };
+  p.transaction=['BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY',"SET LOCAL statement_timeout='5s'",statement,'COMMIT'];
+  return p;
+}
+
+test('all projected routes recheck the account after reading with one Auth request and no role switch',async t=>{
+  const x=await setup(t,true),p=projection(x);
+  for(const name of paths){
+    const result=await x.run(name);
+    assert.equal(result.status,200,name);
+    assert.deepEqual(x.calls.splice(0),checked);
+    assert.deepEqual(p.queries.splice(0),[...p.transaction,...p.transaction]);
+    assert.deepEqual(p.releases.splice(0),[false,false]);
+  }
+});
+
+test('a revoked session or live pin discards every projected payload even with identical D1 grants',async t=>{
+  const x=await setup(t),p=projection(x);
+  const generation=()=>x.sql.prepare("SELECT gen FROM bt_generations WHERE state='active'").get().gen;
+  const before=generation();
+  for(const name of paths){
+    p.next=()=>{throw Error('PLAN_V3_LIVE_DENIED');};
+    const result=await x.run(name);
+    assert.equal(result.status,503,name);
+    assert.equal(await result.text(),'');
+    assert.equal(generation(),before);
+    assert.deepEqual(x.calls.splice(0),checked);
+    assert.deepEqual(p.queries.splice(0),[...p.transaction,...p.transaction.slice(0,-1),'ROLLBACK']);
+    assert.deepEqual(p.releases.splice(0),[false,true]);
+  }
+});
+
+test('changed primary rights, principal, effective deadline or uncertain second commit close the read',async t=>{
+  const x=await setup(t,true),p=projection(x);
+  for(const patch of [null,{session_id:randomUUID()},{actor:randomUUID()},{company_id:'other'},
+    {role:'admin'},{role_version:7},{actor_name:'Other reader'},{permissions_override:{canCreate:true}},
+    {permissions:{...p.row.permissions,canExport:false}},{not_after_ms:Date.now()-1},
+    {not_after_ms:p.row.not_after_ms-1000},{not_after_ms:p.row.not_after_ms+1000}]){
+    p.next=()=>patch&&{...p.row,...patch};
+    const result=await x.run('reserve-report');
+    assert.equal(result.status,503);
+    assert.equal(await result.text(),'');
+    assert.deepEqual(x.calls.splice(0),checked);
+    assert.equal(p.releases.splice(0).length,2);
+  }
+  p.next=()=>p.row;
+  p.badCommit=true;
+  assert.equal((await x.run('read')).status,503);
+  assert.deepEqual(p.releases,[false,true]);
+});
+
+test('a generation replaced during SQL revalidation is still checked before returning any payload',async t=>{
+  const x=await setup(t),p=projection(x);
+  p.next=()=>{
+    x.sql.prepare("UPDATE bt_generations SET state='blocked' WHERE state='active'").run();
+    return p.row;
+  };
+  const result=await x.run('read');
+  assert.equal(result.status,503);
+  assert.equal(await result.text(),'');
+  assert.deepEqual(x.calls,checked);
+  assert.deepEqual(p.releases,[false,false]);
+});
+
+test('legacy session loss during the D1 read fails closed and rejected requests skip the second SQL read',async t=>{
+  const x=await setup(t);
+  let reads=0;
+  const db={withSession(mode){
+    x.calls.push('d1');
+    if(++reads===2)x.flags.live=false;
+    return x.opts.db.withSession(mode);
+  }};
+  const result=await x.send(x.signed('read'),{PLAN_DB:db});
+  assert.equal(result.status,503);
+  assert.equal(await result.text(),'');
+  assert.deepEqual(x.calls.splice(0),['auth','primary','fence','d1','d1','primary','end']);
+  x.flags.live=true;
+  x.mode.fence={membershipsFenced:false};
+  assert.notEqual((await x.run('read')).status,200);
+  assert.deepEqual(x.calls,['auth','primary','fence','end']);
 });

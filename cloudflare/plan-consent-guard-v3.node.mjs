@@ -90,6 +90,23 @@ test('projection never accepts a wrong actor, a stale fence or an unbound reply'
   assert.deepEqual(releases,Array(6).fill(true));
 });
 
+test('projection expiry during commit cannot be returned as a fresh approval',async t=>{
+  let now=Date.now(),commits=0;
+  t.mock.method(Date,'now',()=>now);
+  const pool={connect:async()=>({
+    async query(q,args){
+      if(q.includes('plan_v3_consent_projection'))return {rows:[{
+        challenge:args.at(-1),eligible:true,valid_until_ms:now+50,observed:now}]};
+      if(q==='COMMIT'){commits++;now+=50;return {command:'COMMIT'};}
+      return {};
+    },release(){}
+  })};
+  const reader=createConsentProjection({pool,pilot,fence:{verifyFence:locked}});
+  await assert.rejects(reader.eligible({...scope,actor:pin.actor,roleVersion:pin.roleVersion,
+    channel:'email',revision:1,day:fresh().day}),denied);
+  assert.equal(commits,1);
+});
+
 test('PostgreSQL serializes the final handoff, rejects replay and invalidates outstanding imports on revocation',
   {skip:(!bin||!driver)&&'Requires local PostgreSQL 17 and the locked pg driver'},async t=>{
   const dir=mkdtempSync(join(tmpdir(),'consent-pg-')),data=join(dir,'db');
@@ -322,6 +339,9 @@ test('PostgreSQL serializes the final handoff, rejects replay and invalidates ou
     assert.deepEqual([counts.companies,counts.members,counts.preferences],[1,1,1]);
     const request=make('target',{...imp,...identity},route);
     assert.equal((await projectedGuard.acquire(request)).ownershipVerified,true);
+    // Eligibility alone cannot replace the original HMAC or import check.
+    assert.equal((await projectedGuard.acquire({...request,route:{...route,target:'0'.repeat(64)}})).suppressed,true);
+    await assert.rejects(projectedGuard.acquire(make('target',{...imp,...identity,nonce:nonce()},route)),denied);
     assert.equal((await guard.acquire(request)).ownershipVerified,true);
     assert.equal((await guard.acquire({...request,route:{...route,target:'0'.repeat(64)}})).suppressed,true);
     await assert.rejects(guard.acquire(make('target',{...imp,...identity,nonce:nonce()},route)),denied);
@@ -330,12 +350,26 @@ test('PostgreSQL serializes the final handoff, rejects replay and invalidates ou
       daysLate:1,streak:1};
     const policy={...fresh(),...identity,target,gen:a.gen,reserve:a.reserve,operation:null,directoryRevision:1,policyRevision:1};
     assert.equal((await guard.acquire(make('policy',policy))).suppressed,false);
+    const changeApproval=async duration=>Number((await pool.query(`
+      update private.plan_v3_consent_readers set approved_until=clock_timestamp()+$1::interval
+      returning floor(extract(epoch from approved_until)*1000)::bigint as deadline`,[duration])).rows[0].deadline);
+    const limit=await changeApproval('10 seconds');
+    assert.equal((await projectedGuard.acquire(request)).expires,limit);
+    assert.equal((await projectedGuard.acquire(make('policy',policy))).expires,limit);
+    const capped=randomUUID(),short={...a,reserve:'short',nonce:nonce()};
+    assert.equal((await projectedGuard.acquire(make('authorize',short,route,capped))).expires,limit);
+    assert.equal(Number((await pool.query('select expires from private.plan_consent_permits where claim=$1',
+      [capped])).rows[0].expires),limit);
+    await changeApproval('-1 second');
+    await assert.rejects(projectedGuard.acquire(request),denied);
+    await changeApproval('1 hour');
     await pool.query('insert into private.plan_v3_legacy_day_holds values($1,$2,$3,$4,$5,$6)',[org,site,a.day,'held','email',a.slot]);
     await assert.rejects(guard.acquire(make('authorize',{...a,reserve:'held'},route)),denied);
     const claim=randomUUID(),auth=make('authorize',a,route,claim);
     const attempts=await Promise.allSettled([guard.acquire(auth),guard.acquire(auth)]);
     assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);
-    const expires=Number((await pool.query('select expires from private.plan_consent_permits')).rows[0].expires)-1000;
+    const expires=Number((await pool.query('select expires from private.plan_consent_permits where claim=$1',
+      [claim])).rows[0].expires)-1000;
     const step=phase=>guard.acquire(make(phase,a,route,claim));
     await assert.rejects(step('checkout'),denied);
     const proof={attempt:a,claim,expires,endpointSet,transport:'vault',destinations:1};
@@ -353,6 +387,39 @@ test('PostgreSQL serializes the final handoff, rejects replay and invalidates ou
     await assert.rejects(guard.consume(job,fail),denied);
     await pool.query('insert into private.plan_notice_submissions values($1)',[claim]);
     await assert.rejects(guard.consume({...job,lease:{...lease,expires:expires-1}},fail),denied);
+    // A shortened approval cannot cover the longer, already-issued lease.
+    await changeApproval('5 seconds');
+    await assert.rejects(projectedGuard.consume(job,fail),denied);
+    assert.equal((await pool.query('select from private.plan_consent_consumed')).rowCount,0);
+    await changeApproval('1 hour');
+
+    // A projection-only veto appears between consumption and the physical
+    // handoff. The final reader must see it even with unchanged actor epochs.
+    const cancelled=randomUUID(),later={...a,reserve:'revoked',nonce:nonce()};
+    await projectedGuard.acquire(make('authorize',later,route,cancelled));
+    const revokedProof={...proof,claim:cancelled,attempt:later};
+    const revokedLease={...lease,claim:cancelled,nonce:later.nonce};
+    const revokedJob={...job,proof:revokedProof,lease:revokedLease};
+    await pool.query(`insert into private.plan_notice_grants(
+      claim,org,site,actor,reserve,slot,channel,target,nonce,proof,versions,actor_epoch,contact_keys)
+      values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,private.plan_notice_actor_epoch($4),$12)`,
+      [cancelled,org,site,actor,later.reserve,later.slot,later.channel,target,later.nonce,
+        revokedProof,JSON.stringify(versions),JSON.stringify(contacts)]);
+    await pool.query('insert into private.plan_notice_checkouts values($1,$2)',[cancelled,revokedLease]);
+    await pool.query('insert into private.plan_notice_submissions values($1)',[cancelled]);
+    let vetoes=0,unexpected=0;
+    const revokedDb={withSession:()=>({prepare:()=>({bind:()=>({first:async()=>{
+      await pool.query("insert into private.platform_admins values ($1,'active')",[actor]);
+      vetoes++;return {ok:1};
+    }})})})};
+    const revokedGuard=createConsentGuard({pilot,endpointKey:key,pool,projectionPool,db:revokedDb,fence:{verifyFence:locked}});
+    const refused=()=>{unexpected++;return {claim:cancelled,accepted:1,declined:0};};
+    await assert.rejects(revokedGuard.consume(revokedJob,refused),denied);
+    assert.equal(vetoes,1);
+    await pool.query('delete from private.platform_admins');
+    await assert.rejects(projectedGuard.consume(revokedJob,refused),denied);
+    assert.equal(unexpected,0);
+    assert.equal((await pool.query('select from private.plan_consent_consumed where claim=$1',[cancelled])).rowCount,1);
     let calls=0;
     const handoff=async({claim,rows})=>{
       calls++;assert.equal(rows.length,1);
@@ -360,6 +427,7 @@ test('PostgreSQL serializes the final handoff, rejects replay and invalidates ou
       try{
         await c.query("set lock_timeout='100ms'");
         await c.query('update auth.users set updated_at=clock_timestamp()');
+        await assert.rejects(c.query('delete from private.plan_v3_consent_readers'),e=>e.code==='55P03');
         await assert.rejects(c.query("update auth.users set banned_until=now()+interval '1 hour'"),e=>e.code==='55P03');
         await assert.rejects(c.query('insert into public.email_optouts values($1)',[address]),e=>e.code==='55P03');
       }finally{c.release(true);}
@@ -367,7 +435,9 @@ test('PostgreSQL serializes the final handoff, rejects replay and invalidates ou
     };
     const outstanding={...a,reserve:'two',nonce:nonce()},claim2=randomUUID();
     await guard.acquire(make('authorize',outstanding,route,claim2));
-    await guard.consume(job,handoff);
+    const submissions=await Promise.allSettled([projectedGuard.consume(job,handoff),projectedGuard.consume(job,handoff)]);
+    assert.equal(submissions.filter(s=>s.status==='fulfilled').length,1);
+    await assert.rejects(projectedGuard.consume(job,handoff),denied);
     await assert.rejects(guard.consume(job,handoff),denied);
     assert.equal(calls,1);
     assert.equal(readyChecks,1);
@@ -380,7 +450,7 @@ test('PostgreSQL serializes the final handoff, rejects replay and invalidates ou
     await pool.query("insert into public.push_tokens values(gen_random_uuid(),$1,$2,'ExpoPushToken[synthetic]',true,now())",
       [actor,org]);
     const imp2={...fresh(),revision:2};
-    await guard.acquire(make('import',imp2));
+    await projectedGuard.acquire(make('import',imp2));
     assert.equal(await projection.eligible({...evidence,revision:2}),false);
     const push={...evidence,revision:2,channel:'push'};
     assert.equal(await projection.eligible(push),true);

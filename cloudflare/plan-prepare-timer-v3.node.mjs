@@ -1,17 +1,18 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createHmac,randomBytes} from 'node:crypto';
+import {createHash,createHmac,randomBytes} from 'node:crypto';
 import worker,{planTimer} from './plan-prepare-timer-v3.mjs';
 
+const origin='https://test-stub.vercel.app',pin=createHash('sha256').update(origin).digest('hex');
 const start=Date.UTC(2026,0,1),key=randomBytes(32).toString('hex');
 const closed=/^Error: PLAN_TIMER_CLOSED$/;
 const ok=()=>new Response(null,{status:204});
 function fixture(mode='shadow',offset=2400){
-  const env={PLAN_WAKEUP_MODE:mode,PLAN_WAKEUP_SECRET:key};
+  const env={PLAN_WAKEUP_ORIGIN:origin,PLAN_WAKEUP_MODE:mode,PLAN_WAKEUP_SECRET:key};
   const log=[],sleep=[],attempts=[];
   let time=start+offset;
-  const event={scheduledTime:start,cron:'* * * *',noRetry(){log.push('noRetry');}};
-  const options={now:()=>time,async delay(ms){
+  const event={scheduledTime:start,cron:'* * * * *',noRetry(){log.push('noRetry');}};
+  const options={pin,now:()=>time,async delay(ms){
     const gate=Promise.withResolvers();
     sleep.push({after:ms,wake:()=>{time+=ms;gate.resolve();}});
     await gate.promise;
@@ -22,9 +23,9 @@ function fixture(mode='shadow',offset=2400){
   const run=()=>planTimer(event,env,options);
   return {run,log,attempts,env,event,options,sleep};
 }
-const turn=()=>new Promise(resolve=>setImmediate(resolve));
+const turn=()=>new Promise(resolve=>setTimeout(resolve,2));
 async function until(fn){
-  for(let i=0;i<1000;i++){if(fn())return;await turn();}
+  for(let i=0;i<2500;i++){if(fn())return;await turn();}
   assert.fail('pending timer');
 }
 for(const mode of ['active','shadow'])test('two bound server checks without client data in '+mode,async()=>{
@@ -37,12 +38,12 @@ for(const mode of ['active','shadow'])test('two bound server checks without clie
   assert.deepEqual(f.log,['noRetry']);
   assert.equal(f.attempts.length,2);
   for(const [i,{url,init}] of f.attempts.entries()){
-    assert.equal(url,'https://buildtrack-mobile.vercel.app/api/cron/plan-wakeups');
+    assert.equal(url,origin+'/api/cron/plan-wakeups');
     const tick=String(start/30000+i);
     const proof=createHmac('sha256',Buffer.from(key,'hex'))
       .update('v1\nPOST\n/api/cron/plan-wakeups\n'+tick+'\n'+mode).digest('hex');
     assert.deepEqual(init.headers,{'x-plan-tick':tick,'x-plan-proof':proof});
-    assert.deepEqual([init.method,init.body,init.redirect,init.cache],['POST',undefined,'error','no-store']);
+    assert.deepEqual([init.method,init.body,init.redirect,init.cache],['POST',undefined,'manual','no-store']);
   }
 });
 
@@ -54,7 +55,7 @@ test('no client route and no dispatch from unconfigured, stale or foreign trigge
     await assert.rejects(f.run(),closed);
     assert.deepEqual(f.attempts,[]);
   }
-  for(const patch of [{cron:'*/2 * * * *'},{scheduledTime:start-1},{scheduledTime:start+60000},
+  for(const patch of [{cron:'* * * *'},{cron:'*/2 * * * *'},{scheduledTime:start-1},{scheduledTime:start+60000},
     {scheduledTime:NaN},{noRetry:undefined}]){
     const f=fixture();Object.assign(f.event,patch);
     await assert.rejects(f.run(),closed);
@@ -71,7 +72,7 @@ test('late arrival skips the missed slot and fails without a catch-up',async()=>
 
 test('slow or ambiguous responses never retry or block the next slot',async()=>{
   for(const failure of [()=>{throw Error('private endpoint');},()=>new Response('private',{status:200}),
-    ()=>new Response(null,{status:503}),()=>({status:204,redirected:true})]){
+    ()=>new Response(null,{status:307}),()=>new Response(null,{status:503}),()=>({status:204,redirected:true})]){
     const f=fixture('active');
     const gate=Promise.withResolvers(),seen=[];
     f.options.send=async(url,init)=>{
@@ -86,5 +87,16 @@ test('slow or ambiguous responses never retry or block the next slot',async()=>{
     gate.resolve();
     await assert.rejects(pending,closed);
     assert.deepEqual(seen,[String(start/30000),String(start/30000+1)]);
+  }
+});
+
+test('the scheduled entry rejects an unpinned origin before any network call',async()=>{
+  for(const candidate of [undefined,origin,origin+'/',origin+'?x=1',origin+'@example.invalid']){
+    const f=fixture();
+    f.env.PLAN_WAKEUP_ORIGIN=candidate;
+    delete f.options.pin;
+    await assert.rejects(f.run(),closed);
+    assert.deepEqual(f.attempts,[]);
+    assert.deepEqual(f.sleep,[]);
   }
 });

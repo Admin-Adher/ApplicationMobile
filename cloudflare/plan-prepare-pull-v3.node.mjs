@@ -234,6 +234,27 @@ test('PostgreSQL pull, fenced scopes, duplicate ticks, retirement and allocator 
 
   const org="'00000000-0000-0000-0000-000000000001'";
   await sql("update private.plan_v3_fence set drain_org="+org+",drain_site='closed'");
+  // A V2 cleanup occupies the same worker capacity as a V1 import. Existing
+  // tickets and leases count even if new V2 conversions are disabled.
+  for(const occupied of [1,2])await attempt(async()=>{
+    await sql(`insert into private.plan_transport_groups(id,org,site,store,retry_at,ticket,lease,deadline)
+      select gen_random_uuid(),${org},'open','kv',now()+interval '1 hour',
+        case when i=2 then gen_random_uuid() end,case when i=1 then gen_random_uuid() end,
+        now()+interval '1 minute' from generate_series(1,$1::int) i`,[occupied]);
+    const {tick,tickets}=await poll();
+    assert.equal(tickets.length,2-occupied);
+    assert.deepEqual(tickets,(await sql('select ticket from private.plan_preparation where ticket is not null')).rows.map(r=>r.ticket));
+    assert.equal((await one('select last_tick::int tick from private.plan_wakeup_control')).tick,tick);
+    await assert.rejects(poll(),/PLAN_WAKEUP_STALE/);
+  });
+  // Even a successful UPDATE cannot acknowledge a different tick.
+  await attempt(async()=>{
+    await sql(`create function private.shift_tick() returns trigger language plpgsql as $$
+      begin new.last_tick:=new.last_tick+1;return new;end $$;
+      create trigger shift_tick before update on private.plan_wakeup_control
+        for each row execute function private.shift_tick()`);
+    await assert.rejects(poll(),/PLAN_WAKEUP_STALE/);
+  });
   for(const armed of [false,true])await attempt(async()=>{
     if(armed)await sql('update private.plan_v3_fence set org=drain_org,site=drain_site');
     const {tickets}=await poll();

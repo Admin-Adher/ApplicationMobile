@@ -8,6 +8,7 @@ import {join} from 'node:path';
 
 const read=file=>readFileSync(new URL('../supabase/migrations/'+file,import.meta.url),'utf8');
 const migration=read('20261229114000_plan_v3_live_account.sql');
+const consent=read('20261229115000_plan_v3_consent_projection.sql');
 const authority=read('20260810192253_organization_membership_authority.sql');
 const publication=read('20261228143000_plan_v3_publication.sql');
 const functions=['auth_user_org','auth_user_role','auth_is_platform_admin','auth_user_company_id','auth_user_has_permission'];
@@ -29,6 +30,11 @@ test('private live projection grants no privileges, never trusts caller claims a
   for(const key of functions)assert.ok(migration.includes(createHash('sha256').update(source(key)[2]).digest('hex')),key);
 });
 
+test('consent and live projections enforce the same narrow creator exception',()=>{
+  const membership=sql=>sql.match(/and not exists \(\s+select from pg_catalog\.pg_auth_members g[^;]+;/)[0];
+  assert.equal(membership(consent),membership(migration));
+});
+
 // Dedicated local single-user cluster. No listener or production connection.
 const bin=process.env.PLAN_TEST_PG_BIN;
 test('PostgreSQL live projection requires an independently enrolled login, a current session and immutable pins',
@@ -40,7 +46,7 @@ test('PostgreSQL live projection requires an independently enrolled login, a cur
     assert.equal(r.status,0,r.error?.message??r.stderr);
     return r;
   };
-  run('initdb',['-D',dir,'--username=postgres','--auth-local=reject','--auth-host=reject','--no-locale','--encoding=UTF8','--no-sync']);
+  run('initdb',['-D',dir,'--username=bootstrap_role','--auth-local=reject','--auth-host=reject','--no-locale','--encoding=UTF8','--no-sync']);
   function sql(input,error){
     const r=run('postgres',['--single','-D',dir,'postgres'],input+'\n');
     const errors=r.stderr.match(/(?:ERROR|PANIC|FATAL):.*/g)??[];
@@ -78,11 +84,24 @@ insert into public.profiles values('${actor}','${org}','Reader','${role}',${c},'
 ${i===5?'':add(person,pins,'live_reader',30)}
 ${i===3||i===4?'':add(person,approvals,'publisher',i===1?10:45)}`;
   }).join('\n');
+  // Use a real PG17 CREATEROLE grant, with the bootstrap superuser and
+  // the managed postgres login deliberately distinct. Each sql() invocation
+  // starts a fresh single-user session under the bootstrap identity.
+  sql(`
+create role postgres login nosuperuser createrole;
+set session authorization postgres;
+create role live_reader login noinherit;`);
+  sql(flat(`do $$ begin
+    if (select count(*) from pg_catalog.pg_auth_members where roleid='live_reader'::regrole)<>1
+      or not exists(select from pg_catalog.pg_auth_members
+        where roleid='live_reader'::regrole and member='postgres'::regrole and grantor=10
+          and admin_option and not inherit_option and not set_option)
+    then raise exception 'Missing PostgreSQL creator-only administration'; end if;
+  end $$;`));
   sql(`
 create role anon;
 create role authenticated;
 create role service_role;
-create role live_reader login noinherit;
 create role other_reader login noinherit;
 create role publisher login noinherit;
 create schema private;
@@ -154,6 +173,21 @@ ${rows}`);
     blocked(p);
     sql(undo);
   };
+  // Exercise the real edge, not a second grant with another grantor.
+  for(const [bad,undo] of [['set true','set false'],['inherit true','inherit false'],['admin false','admin true']]){
+    const change=opts=>'grant live_reader to postgres with '+opts+' granted by bootstrap_role;';
+    drift(change(bad),change(undo));
+    assert.equal(live(staff).actor,staff.actor);
+  }
+  drift('alter role postgres nocreaterole;','alter role postgres createrole;');
+  drift('alter role postgres superuser;','alter role postgres nosuperuser;');
+  drift('alter role postgres rename to another_creator;','alter role another_creator rename to postgres;');
+  drift('grant live_reader to other_reader with admin true, inherit false, set false granted by bootstrap_role;',
+    'revoke live_reader from other_reader granted by bootstrap_role;');
+  drift('grant live_reader to other_reader;','revoke live_reader from other_reader;');
+  drift('grant authenticated to live_reader with admin true, inherit false, set false;',
+    'revoke authenticated from live_reader;');
+  assert.equal(live(staff).actor,staff.actor);
   drift('grant authenticated to live_reader;','revoke authenticated from live_reader;');
   drift('grant usage on schema private to live_reader;','revoke usage on schema private from live_reader;');
   drift('grant execute on function public.demo_profiles_seeded() to live_reader;',

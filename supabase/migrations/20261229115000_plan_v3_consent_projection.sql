@@ -53,7 +53,20 @@ begin
       and not r.rolsuper and not r.rolbypassrls and not r.rolcreaterole
       and not r.rolcreatedb and not r.rolreplication
       and r.rolname not in ('anon','authenticated','service_role','authenticator','postgres')
-      and not exists(select from pg_catalog.pg_auth_members m where m.member=r.oid or m.roleid=r.oid);
+      -- PG17 gives a non-superuser creator one administrative edge.
+      -- Only the bootstrap superuser's admin-only edge to postgres is
+      -- permitted. The reader itself can never be a member of any role.
+      and not exists (
+        select from pg_catalog.pg_auth_members g
+        where g.member=r.oid or (g.roleid=r.oid and not exists (
+          select from pg_catalog.pg_roles creator
+          join pg_catalog.pg_roles bootstrap on bootstrap.oid=g.grantor
+          where creator.oid=g.member and creator.rolname='postgres'
+            and creator.rolcreaterole and not creator.rolsuper
+            and bootstrap.oid=10 and bootstrap.rolsuper
+            and g.admin_option and not g.inherit_option and not g.set_option
+        ))
+      );
   -- Same PUBLIC exceptions and ACL checks as the live account reader.
   -- No new exception, revocation or privilege on a shared schema.
   if has_database_privilege(login,current_database(),'CREATE')

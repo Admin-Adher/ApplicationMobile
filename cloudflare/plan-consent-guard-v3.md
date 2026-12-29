@@ -83,7 +83,7 @@ résumé collectif du jour. Plus de 8 192 créneaux bloquent le traitement.
 En mode actif, sélectionner uniquement `expo=vault`. L’accès Expo direct
 est refusé car il libérerait les jetons avant l’ultime contrôle. L’adaptateur
 privé `PLAN_NOTICE_DELIVERY.submit(job)` doit appeler localement
-`createConsentGuard({pool,pilot,endpointKey,fence,db}).consume(job,submit)`.
+`createConsentGuard({pool,projectionPool,pilot,endpointKey,fence,db}).consume(job,submit)`.
 Seul cet adaptateur possède la connexion D1 du relais et le transport.
 La fonction interne `submit` reçoit le numéro de demande, le modèle, les
 destinations et un signal d’annulation. Elle doit interrompre la remise à
@@ -101,6 +101,22 @@ Une écriture D1 isolée ne peut pas annuler un appel externe déjà engagé.
 Une réponse absente ou tardive reste incertaine et interdit toute relance.
 Conserver les registres et leurs clés de rapprochement à chaque changement
 de version, y compris lors du retour arrière.
+
+## Vérification supplémentaire du consentement
+
+Pour le pilote restreint, fournir au garde et au coffre une connexion
+`projectionPool` dédiée au primaire, sans cache. La liaison du garde se
+nomme `PLAN_CONSENT_PROJECTION`. Seuls les droits d’usage sur
+`plan_v3_consent` et d’exécution sur sa fonction de projection sont requis.
+Vérifier les droits effectifs de PUBLIC avant toute création de compte SQL.
+L’accès à la file réseau de la base interdit le raccordement.
+
+Ce contrôle peut empêcher une remise. Le contrôle principal
+`PLAN_CONSENT_PRIMARY` reste indispensable. Les verrous sont pris dans
+le même ordre pour chaque opération, d’abord sur la projection puis sur
+le contrôle principal. Le garde conserve l’échéance la plus proche et
+relit la projection après D1 avant toute remise. Une vérification positive
+isolée ne remplace ni le permis ni sa consommation irréversible.
 
 ## Vérification locale
 

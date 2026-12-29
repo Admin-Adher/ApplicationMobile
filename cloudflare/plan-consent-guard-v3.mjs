@@ -91,10 +91,9 @@ async function fenceDeadline(fence,scope){
   return validUntil;
 }
 
-// An isolated, execute-only login checks one actor. Never return an address,
-// reuse a check as a permit or replace the locked handoff with this snapshot.
-// The receipt is deliberately local to this call. No endpoint key is needed.
-export function createConsentProjection({pool,pilot,fence}={}){
+// Keep the registration and epoch locks until the guarded operation ends.
+// Neither the connection nor the challenge-bound receipt is exposed by RPC.
+function projectionCheck({pool,pilot,fence}={}){
   const cfg=structuredClone(pilot);
   const {org,site,baseline,privateNotices:mode}=cfg;
   const pins=privateNoticeRecipients(cfg),actors=[...pins.keys()].sort();
@@ -102,14 +101,13 @@ export function createConsentProjection({pool,pilot,fence}={}){
     cfg.privateNoticeSource==='d1'&&cfg.noticeImport===true&&actors.length>0&&actors.length<=64&&
     (cfg.admissions===undefined||cfg.admissions.every(p=>pins.has(p.actor)))&&
     typeof pool?.connect==='function'&&typeof fence?.verifyFence==='function');
-  const eligible=safe(async input=>{
+  return async(input,run)=>{
     const request=structuredClone(input);
     check(exact(request,['org','site','baseline','actor','roleVersion','channel','revision','day']));
     const {actor,channel,revision,day}=request,pin=pins.get(actor);
     check(request.org===org&&request.site===site&&request.baseline===baseline&&pin&&
       pin.roleVersion===request.roleVersion&&['email','push'].includes(channel)&&positive(revision)&&day===today());
-    const until=await fenceDeadline(fence,{org,site,baseline});
-    const challenge=randomBytes(16).toString('hex');
+    let expires=await fenceDeadline(fence,{org,site,baseline});
     const conn=await pool.connect();
     let discard=true;
     try{
@@ -117,25 +115,40 @@ export function createConsentProjection({pool,pilot,fence}={}){
       await conn.query("SET LOCAL lock_timeout='300ms'");
       await conn.query("SET LOCAL statement_timeout='1200ms'");
       await conn.query("SET LOCAL idle_in_transaction_session_timeout='3s'");
-      const {rows}=await conn.query(`SELECT challenge,eligible,valid_until_ms,
-        floor(extract(epoch from clock_timestamp())*1000)::bigint AS observed
-        FROM plan_v3_consent.plan_v3_consent_projection($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-        [org,site,baseline,actors,actor,pin.role,pin.roleVersion,pin.companyId,channel,mode,revision,day,challenge]);
-      const row=rows[0];
-      check(rows.length===1&&exact(row,['challenge','eligible','valid_until_ms','observed'])&&
-        row.challenge===challenge&&typeof row.eligible==='boolean'&&timestamp(row.valid_until_ms)&&
-        timestamp(row.observed)&&Math.abs(Number(row.observed)-Date.now())<=2000&&
-        Math.min(until,Number(row.valid_until_ms))>Date.now());
+      const current=()=>check(day===today()&&expires>Date.now());
+      async function read(){
+        current();
+        const challenge=randomBytes(16).toString('hex');
+        const {rows}=await conn.query(`SELECT challenge,eligible,valid_until_ms,
+          floor(extract(epoch from clock_timestamp())*1000)::bigint AS observed
+          FROM plan_v3_consent.plan_v3_consent_projection($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+          [org,site,baseline,actors,actor,pin.role,pin.roleVersion,pin.companyId,channel,mode,revision,day,challenge]);
+        const row=rows[0];
+        check(rows.length===1&&exact(row,['challenge','eligible','valid_until_ms','observed'])&&
+          row.challenge===challenge&&typeof row.eligible==='boolean'&&timestamp(row.valid_until_ms)&&
+          timestamp(row.observed)&&Math.abs(Number(row.observed)-Date.now())<=2000);
+        expires=Math.min(expires,Number(row.valid_until_ms));
+        current();
+        return row.eligible;
+      }
+      const eligible=await read();
+      const result=await run({eligible,expires,recheck:async()=>{check(await read());return expires;}});
+      current();
       check((await conn.query('COMMIT')).command==='COMMIT');
       discard=false;
-      check(day===today()&&Math.min(until,Number(row.valid_until_ms))>Date.now());
-      return row.eligible;
+      current();
+      return result;
     }finally{
       if(discard)try{await conn.query('ROLLBACK');}catch{}
       conn.release(discard);
     }
-  });
-  return Object.freeze({eligible});
+  };
+}
+
+// Standalone eligibility is a snapshot, never a delivery permit.
+export function createConsentProjection(options){
+  const project=projectionCheck(options);
+  return Object.freeze({eligible:safe(input=>project(input,review=>review.eligible))});
 }
 
 export function createConsentGuard({pool,pilot,endpointKey,fence,db,projectionPool}={}){
@@ -153,7 +166,7 @@ export function createConsentGuard({pool,pilot,endpointKey,fence,db,projectionPo
   // It can add a veto only. The original vault still owns endpoint checks.
   check(projectionPool!==pool);
   const projectionReader=projectionPool===undefined?null:
-    createConsentProjection({pool:projectionPool,pilot:cfg,fence});
+    projectionCheck({pool:projectionPool,pilot:cfg,fence});
 
   async function transaction(phase,fn){
     const conn=await pool.connect();
@@ -210,12 +223,26 @@ export function createConsentGuard({pool,pilot,endpointKey,fence,db,projectionPo
 
   async function inspect(r,job,deliver){
     validate(r);
-    const {attempt:a,phase,route,claim}=r;
+    const {attempt:a,phase}=r;
     const start=Date.now();
-    const eligible=!projectionReader||phase==='history'||phase==='import'||await projectionReader.eligible({
-      ...scope,actor:a.actor,roleVersion:a.roleVersion,channel:a.channel,revision:a.directoryRevision??a.revision,day:a.day});
     const validUntil=await fenceDeadline(fence,scope);
-    const deadline=Math.min(start+60000,validUntil,Date.parse(a.day+'T00:00:00Z')+86400000);
+    const until=Math.min(start+60000,validUntil,Date.parse(a.day+'T00:00:00Z')+86400000);
+    // Both external checks precede the transactions. Always lock the
+    // projection first, then the primary. Only imports need an exclusive
+    // epoch lock, so never nest an import inside a shared projection.
+    if(!projectionReader||phase==='history'||phase==='import')return inspectPrimary(r,job,deliver,until);
+    const result=await projectionReader({...scope,actor:a.actor,roleVersion:a.roleVersion,channel:a.channel,
+      revision:a.directoryRevision??a.revision,day:a.day},
+      review=>inspectPrimary(r,job,deliver,Math.min(until,review.expires),review));
+    // The primary lease may have expired while the reader committed.
+    check(result.expires>Date.now()&&today()===a.day);
+    return result;
+  }
+
+  async function inspectPrimary(r,job,deliver,deadline,review){
+    const {attempt:a,phase,route,claim}=r;
+    const eligible=!review||review.eligible;
+    check(deadline>Date.now());
     const result=await transaction(phase,async(c,epochs)=>{
       const rows=async(sql,args)=>(await c.query(sql,args)).rows;
       const one=async(sql,args)=>{const items=await rows(sql,args);check(items.length===1);return items[0];};
@@ -293,10 +320,12 @@ export function createConsentGuard({pool,pilot,endpointKey,fence,db,projectionPo
             }else{
               const live=await db.withSession('first-primary').prepare(ready)
                 .bind(claim,org,site,baseline,digest(a.nonce),job.lease.expires,seal,resolved.length).first();
-              // The D1 call may have outlived PostgreSQL's idle timeout.
-              // Confirm the transaction and the live account one final time.
+              // The D1 read may have outlived either transaction. Challenge
+              // the same reader again and never extend an earlier deadline.
+              if(review)receipt.expires=Math.min(receipt.expires,await review.recheck());
               const identity=await one(projection,[org,[a.actor]]);
-              check(live?.ok===1&&same(identity,m)&&identity.live===true&&receipt.expires>Date.now()&&a.day===today());
+              check(live?.ok===1&&same(identity,m)&&identity.live===true&&job.lease.expires<=receipt.expires&&
+                receipt.expires>Date.now()&&a.day===today());
               await deliver(receipt.expires,resolved);
             }
           }

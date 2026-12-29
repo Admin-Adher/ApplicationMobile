@@ -1,21 +1,27 @@
 // No public route, ticket, database login, payload or storage credential.
 // The server and SQL dispatcher must independently agree about the mode.
 const path='/api/cron/plan-wakeups';
-const destination='https://buildtrack-mobile.vercel.app'+path;
+// Only a deployment secret may supply the origin. Pin the reviewed host
+// before signing. Test transports cannot change the scheduled entry point.
+const originHash='80dd8a25f79a16b03b1bb0a71d9abc60a23b6613a44acf3dd25d3ab7d718d94b';
 const closed=()=>{throw Error('PLAN_TIMER_CLOSED');};
 const tickLength=30000;
 const hex=bytes=>Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
-export async function planTimer(event,env,{now=Date.now,delay=wait,send=fetch}={}){
+export async function planTimer(event,env,{now=Date.now,delay=wait,send=fetch,pin=originHash}={}){
   try{
     event.noRetry();
     const mode=env.PLAN_WAKEUP_MODE,secret=env.PLAN_WAKEUP_SECRET;
     const time=event.scheduledTime;
     if(!['active','shadow'].includes(mode)||typeof secret!=='string'||!/^[a-f0-9]{64}$/.test(secret)||
       !Number.isSafeInteger(time)||time<=0||Math.floor(time/60000)!==Math.floor(now()/60000)||
-      event.cron!=='* * * *')closed();
+      event.cron!=='* * * * *')closed();
     const minute=Math.floor(time/60000)*60000;
+    const origin=env.PLAN_WAKEUP_ORIGIN;
+    if(typeof origin!=='string'||!/^https:\/\/[a-z0-9][a-z0-9-]{0,62}\.vercel\.app$/.test(origin)||
+       hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(origin)))!==pin)closed();
+    const destination=origin+path;
     const material=Uint8Array.from(secret.match(/../g),part=>parseInt(part,16));
     const key=await crypto.subtle.importKey('raw',material,{name:'HMAC',hash:'SHA-256'},false,['sign']);
     const wake=async start=>{
@@ -28,7 +34,7 @@ export async function planTimer(event,env,{now=Date.now,delay=wait,send=fetch}={
       const message=new TextEncoder().encode(['v1','POST',path,tick,mode].join('\n'));
       const proof=hex(await crypto.subtle.sign('HMAC',key,message));
       if(now()<start||now()>=start+tickLength-3000)closed();
-      const result=await send(destination,{method:'POST',redirect:'error',cache:'no-store',
+      const result=await send(destination,{method:'POST',redirect:'manual',cache:'no-store',
         headers:{'x-plan-tick':tick,'x-plan-proof':proof},signal:AbortSignal.timeout(130000)});
       if(result.body)await result.body.cancel();
       if(result.status!==204||result.redirected)closed();

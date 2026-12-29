@@ -123,7 +123,7 @@ export function createLiveReader({Pool,send=globalThis.fetch}){
       const token=/^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/.exec(request.headers.get('authorization')??'')?.[1];
       if(!reader||!token||token.length>16384||request.signal.aborted)return deny();
       const pilot=configuration(env);
-      let verified,signature;
+      let verified,signature,pool;
       if(path==='/private/plan-v3/sync'&&env.PLAN_SUBCONTRACTOR_SYNC!==undefined){
         signature=await signedBytes(request,env.PLAN_SYNC_SECRET,path,270336,createHash('sha256').update(token).digest('hex'));
         const restricted=await restrictedSync(request,env,pilot,signature,token,Pool,send);
@@ -138,24 +138,34 @@ export function createLiveReader({Pool,send=globalThis.fetch}){
            !pilot.admissions.some(p=>p.actor===input.actor))return null;
         const connectionString=env.PLAN_ACCOUNTS?.connectionString;
         check(typeof connectionString==='string'&&/^postgres(?:ql)?:\/\//.test(connectionString));
-        const pool=new Pool({connectionString,max:1,connectionTimeoutMillis:5000,query_timeout:6000});
-        let user;
-        try{
-          const directory=createAccountDirectory({pilot,pool,auth:supabaseAuth(env,pilot,send)});
-          user=await directory.resolve({token});
-        }finally{await pool.end();}
+        check(!pool);
+        pool=new Pool({connectionString,max:1,connectionTimeoutMillis:5000,query_timeout:6000});
+        // Verify this exact JWT once per request. Each resolve still checks
+        // its expiry and opens a fresh transaction on the uncached primary.
+        const auth=supabaseAuth(env,pilot,send);
+        let identity;
+        const directory=createAccountDirectory({pilot,pool,auth:{getUser(value){
+          check(value===token);
+          return identity??=auth.getUser(token);
+        }}});
+        const user=await directory.resolve({token});
         if(user.actor!==input.actor||request.signal.aborted)return null;
         const {row,expires}=await authorize(env,pilot,user,path);
         if(!live(expires))return null;
-        verified={row,user,expires,time:Number(mac.time)};
+        verified={row,user,directory,expires,time:Number(mac.time)};
         return {...mac,expires};
       };
-      const result=await reader(verify).fetch(request,env);
-      if(result.status!==200)return result;
-      // A replacement or revocation during projection makes the result
-      // unusable. A blocked generation cannot become active again.
-      check(verified&&same(verified.row,await current(env.PLAN_DB,pilot,verified.user))&&
-        live(verified.expires)&&!request.signal.aborted&&Math.abs(Date.now()-verified.time)<=20000);
+      const valid=()=>verified&&live(verified.expires)&&!request.signal.aborted&&Math.abs(Date.now()-verified.time)<=20000;
+      let result;
+      try{
+        result=await reader(verify).fetch(request,env);
+        if(result.status!==200)return result;
+        // Session, live pin and publication revocations need not change
+        // D1. Compare all effective permissions and the original deadline.
+        check(valid()&&same(verified.user,await verified.directory.resolve({token})));
+      }finally{await pool?.end();}
+      // The generation may itself have changed during the second SQL read.
+      check(valid()&&same(verified.row,await current(env.PLAN_DB,pilot,verified.user))&&valid());
       return result;
     }catch{return deny(503);}
   }};

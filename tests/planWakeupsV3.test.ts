@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { POST } from '../vercel-app/app/api/cron/plan-wakeups/route';
 
@@ -55,8 +55,10 @@ it('accepts the real timer signature in both modes and never forwards an incomin
     const untilSecond=new Promise<void>(resolve=>{wakeSecond=resolve;});
     let time=now;
     stubs.rpc.mockResolvedValueOnce(ok({tick:tick+1,tickets:[],mode}));
-    const timer=planTimer({scheduledTime:tick*30000,cron:'* * * *',noRetry:vi.fn()},
-      {PLAN_WAKEUP_MODE:mode,PLAN_WAKEUP_SECRET:secret},{
+    const origin='https://test-stub.vercel.app';
+    const timer=planTimer({scheduledTime:tick*30000,cron:'* * * * *',noRetry:vi.fn()},
+      {PLAN_WAKEUP_MODE:mode,PLAN_WAKEUP_SECRET:secret,PLAN_WAKEUP_ORIGIN:origin},{
+        pin:createHash('sha256').update(origin).digest('hex'),
         now:()=>time,async delay(ms:number){
           await untilSecond;
           time+=ms;

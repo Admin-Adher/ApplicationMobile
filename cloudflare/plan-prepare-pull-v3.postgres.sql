@@ -136,9 +136,11 @@ begin
      or (f.org is not null and f.drain_org is not null and (f.org,f.site)<>(f.drain_org,f.drain_site))
   then raise exception 'PLAN_WAKEUP_GUARD' using errcode='55000'; end if;
 
-  -- Same ordering and shared capacity as dispatch_plan_preparation_v1(2).
+  -- Reserve both queues' live slots before refreshing the source rows.
+  -- A V2 cleanup is in the transport table, not in plan_preparation.
+  select 2-(select count(*) from private.plan_preparation where deadline>now())-
+    (select count(*) from private.plan_transport_groups where deadline>now()) into room;
   perform private.refresh_plan_preparation();
-  select 2-count(*)::int into room from private.plan_preparation where deadline>now();
   if room>0 then
     for t in
       with candidates as (
@@ -153,13 +155,12 @@ begin
         returning j.ticket
     loop
       tickets:=array_append(tickets,t);
+      room:=room-1;
     end loop;
   end if;
 
   -- Keep cleanup, conversion scope and charging in the existing allocator.
-  if exists(select from private.plan_transport_budget where singleton and enabled and not manual) then
-    select 2-(select count(*) from private.plan_preparation where deadline>now())-
-      (select count(*) from private.plan_transport_groups where deadline>now()) into room;
+  if room>0 and exists(select from private.plan_transport_budget where singleton and enabled and not manual) then
     while room>0 loop
       t:=private.next_plan_transport_ticket(false);
       exit when t is null;
@@ -172,10 +173,13 @@ begin
   if cardinality(tickets)>2 or p_tick<>floor(extract(epoch from clock_timestamp())/30)::bigint
   then raise exception 'PLAN_WAKEUP_STALE' using errcode='55000'; end if;
   update private.plan_wakeup_control set last_tick=p_tick
-    where singleton and mode=p_mode and (last_tick is null or last_tick<p_tick);
+    where singleton and mode=p_mode and retired_job_id=ctl.retired_job_id
+      and last_tick is not distinct from ctl.last_tick and (last_tick is null or last_tick<p_tick);
   if not found then raise exception 'PLAN_WAKEUP_STALE' using errcode='55000'; end if;
   perform private.plan_wakeup_retired(ctl.retired_job_id);
-  if p_tick<>floor(extract(epoch from clock_timestamp())/30)::bigint
+  if not exists(select from private.plan_wakeup_control where singleton
+       and mode=p_mode and retired_job_id=ctl.retired_job_id and last_tick=p_tick)
+     or p_tick<>floor(extract(epoch from clock_timestamp())/30)::bigint
   then raise exception 'PLAN_WAKEUP_STALE' using errcode='55000'; end if;
   return jsonb_build_object('mode','active','tick',p_tick,'tickets',tickets);
 end $$;

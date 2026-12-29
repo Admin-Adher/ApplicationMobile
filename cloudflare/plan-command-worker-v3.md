@@ -21,7 +21,8 @@ environments and credentials for validation and release.
 | Binding | Requirement |
 | --- | --- |
 | `PLAN_DB` | Same primary D1 binding as the enrolled reader and both journals, with the original sealed photo registry and current grants |
-| `PLAN_ACCOUNTS` | Dedicated Hyperdrive binding to the primary, caching disabled. The login may read the session and user fields in `plan-d1-accounts-v3.mjs` and assume the authenticated role with RLS. No role bypass, site data write, operator or cutover privileges |
+| `PLAN_ACCOUNT_MODE` | Select `projection-v1` on both the live reader and command Worker for the restricted login. Leave both Workers disabled if either binding is missing |
+| `PLAN_ACCOUNTS` | Dedicated primary Hyperdrive binding with caching disabled. In projection mode the only application grants are USAGE on `plan_v3_live` and EXECUTE on its `plan_v3_live_account` function. No role assumption, underlying table access, administrative rights, or publication credential |
 | `PLAN_AUTH_ISSUER` | Pinned HTTPS project issuer ending in `/auth/v1` |
 | `PLAN_AUTH_PUBLISHABLE_KEY` | Project publishable key. Never a privileged key |
 | `PLAN_OBJECTS` | Same-account private R2 bucket containing originals and any R2 preparation layers. Omit for cross-account access |
@@ -288,3 +289,42 @@ request counts, D1 read and write totals, lease timing and notification
 costs must be measured independently before enabling the free deployment.
 `inspectWebAndroidRelease` checks matching operator settings only. It cannot
 establish capacity, active exclusion, data completeness or live access.
+
+## Restricted account preflight
+
+Check effective privileges before creating any direct login. Grants to PUBLIC
+also apply to NOINHERIT accounts. If the role could use the network extension's
+tables, sequences or routines, stop before provisioning. Changing search_path
+cannot isolate them. Keep the existing conversion dispatcher operational.
+
+Rehearse with temporary NOLOGIN roles and roll back all grants before
+considering any connection credentials. Check both the schema and the
+relation privileges. The projection also rejects table privileges inherited
+through PUBLIC on cron metadata and statement statistics, even without
+schema USAGE. Resolve these separately before retiring an extension.
+Do not change shared grants, stop background conversions or enable a login
+merely because the network preflight passes.
+
+An empty approval table denies every request. Staff also need a separate
+publication approval. Company accounts require their own company scope.
+The live reader resolves the same session twice on the primary and checks
+the active D1 generation after the second transaction. A change to effective
+rights, expiry or identity invalidates the response.
+
+## Conversion timer
+
+The scheduled Worker `plan-prepare-timer-v3.mjs` uses the five-field schedule
+`* * * * *` and checks two 30-second intervals. Keep the schedule absent
+until the isolated handler and database have been verified. Store
+`PLAN_WAKEUP_ORIGIN` outside source control, with the exact approved HTTPS
+origin and no trailing slash. The Worker checks its pinned digest and
+refuses redirects. `PLAN_WAKEUP_SECRET` is an independent 32-byte signing
+key encoded as lowercase hex. Both the timer and server must agree on
+`PLAN_WAKEUP_MODE`. In `shadow`, no conversion tickets can be issued.
+
+Only consider a handoff after both shadow intervals are observed on the
+target, all pre-existing work is accounted for and rollback has been
+rehearsed. Retain the old schedule definition and the exact dispatchers.
+Active mode requires evidence of their retirement. V1 and V2 share two
+slots. Never replay a missing response. Restore the original dispatcher
+only after stopping allocation on the new path and reconciling live leases.
