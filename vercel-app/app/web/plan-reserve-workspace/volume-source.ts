@@ -1,3 +1,4 @@
+import { corroboratedCover, traceCover } from './volume-cover';
 import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
 import type { PlanAnalysis, PlanFeature, PlanMemory, Point } from '../../../../lib/copilot/plan-intelligence';
 import { gridRegistration } from './volume-registration';
@@ -137,7 +138,9 @@ export function combineLevels(base: SheetGeometry, extra?: SheetGeometry): Volum
   const offset = sheetOffset(base,extra);
   if (!offset) return current;
   const next = {...extra.level,offset};
-  return a < b ? [base.level,next] : [next,base.level];
+  const [lower,upper]=a<b ? [base.level,next] : [next,base.level];
+  const matched=corroboratedCover(lower,upper);
+  return [lower, matched || !upper.cover ? upper : {...upper,cover:undefined}];
 }
 
 export async function sheetGeometry(
@@ -172,15 +175,22 @@ export async function sheetGeometry(
     if (!rooms.length) throw Error('EMPTY');
     const footprints=volumeFootprint(raster,analysis,rooms);
     if(raster&&footprints.length){
-      const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairs}]=await Promise.all([
-        import('./volume-joins'),import('./volume-openings'),import('./volume-furniture'),import('./volume-stairs')
+      const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairs},{traceGallery},{traceSliders},{traceTerraceEdges}]=await Promise.all([
+        import('./volume-joins'),import('./volume-openings'),import('./volume-furniture'),import('./volume-stairs'),
+        import('./volume-gallery'),import('./volume-sliders'),import('./volume-terraces')
       ]);
       registrationWalls=traceVolumeWalls(raster,footprints);
-      const structuralWalls=refineWallJoints(registrationWalls,raster.width,raster.height);
+      const joined=refineWallJoints(registrationWalls,raster.width,raster.height);
+      const gallery=traceGallery(raster,joined,footprints);
+      const glass=traceSliders(raster,gallery.walls,footprints);
+      const terraces=traceTerraceEdges(raster,glass.walls,footprints,rooms,glass.sliders,analysis.interiors);
+      const structuralWalls=terraces.walls;
       const openings=traceVolumeOpenings(raster,structuralWalls,footprints);
       const beds=traceBeds(raster,rooms);
       const stairs=traceStairs(raster,registrationWalls,footprints);
-      surfaces={footprints,texture:image,structuralWalls,openings,beds,stairs};
+      const cover=traceCover(raster,footprints,stairs);
+      surfaces={footprints,texture:image,structuralWalls,openings,beds,stairs,cover,
+        posts:gallery.posts,rails:[...gallery.rails,...terraces.edges],sliders:glass.sliders};
     }
   }
   const axes = features.filter(f => f.axis && f.kind === 'symbol' && !f.reference && !f.candidate)

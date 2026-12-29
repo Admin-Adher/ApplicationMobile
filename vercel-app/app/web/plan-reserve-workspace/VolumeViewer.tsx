@@ -194,8 +194,8 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const current=scene.find(f=>f.active);
   const selected=current?.markers.find(m=>m.pin.id===selectedPinId);
   const focus=picked?.floor===activeId && picked.pin===selectedPinId ? picked.room : selected?.room;
-  const optional=scene.some(f=>f.openings.length || f.beds.length || f.stairs.length);
-  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,beds:[],openings:[],stairs:[]})),[details,scene]);
+  const optional=scene.some(f=>f.cover || f.openings.length || f.beds.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length);
+  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,beds:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[]})),[details,scene]);
   const canTrace=scene.some(f=>f.texture);
   const drawing=ink && canTrace;
   const previousCamera=useRef(camera);
@@ -324,7 +324,10 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
         </button>
         {showInfo && <div className={css.info} onKeyDown={e=>{if(e.key==='Escape')setShowInfo(false);}}>
           <span>{t.estimated} {partial && t.partial+'.'}</span>
-          {optional && <span>{lang==='fr'?'Les baies, les lits et les escaliers sont des interprétations du dessin. Leur forme et leur nombre restent à vérifier.'
+          {scene.some(f=>f.cover) && <span>{lang==='fr'?'Le contour double suggère une couverture. Il ne prouve ni la hauteur ni l’accès à cette surface.'
+            :lang==='es'?'La cubierta es indicativa. No se conocen su altura ni su accesibilidad.'
+            :'The roof outline is inferred. Height and access are unconfirmed.'}</span>}
+          {optional && <span>{lang==='fr'?'Les baies, les poteaux, les rives, les lits et les escaliers sont des interprétations du dessin. Leur forme et leur nombre restent à vérifier.'
             :lang==='es'?'Los vanos, las camas y las escaleras son interpretaciones del plano. Comprueba su forma y cantidad.'
             :'Openings, beds and stairs are inferred from the drawing. Verify their shape and count.'}</span>}
           {optional && !fallback && !drawing && <label><input type="checkbox" checked={details} onChange={e=>setDetails(e.currentTarget.checked)}/>

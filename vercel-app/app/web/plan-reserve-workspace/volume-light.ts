@@ -76,6 +76,20 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       strip(along(Math.max(0,t-post*.64)),along(Math.min(1,t+post*.64)),gauge*.81,.20,.89,frame,frame);
     }
   }
+  function slider(a:Point,b:Point,gauge:number) {
+    // Slider tracks, unlike a punched window, run down to the floor.
+    const glass:RGB=blue?[188,212,247]:[214,225,230],frame:RGB=[132,141,150];
+    const along=(f:number)=>({x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f});
+    strip(a,b,gauge*.28,0,.91,glass,glass);
+    strip(a,b,gauge*.84,0,.05,frame,frame);
+    strip(a,b,gauge*.7,.866,.91,frame,frame);
+    strip(a,b,gauge,.91,1);
+    const length=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
+    const post=Math.min(.09,Math.max(1,gauge*.15)/length);
+    for(const t of [0,1/3,2/3,1]){
+      strip(along(Math.max(0,t-post*.6)),along(Math.min(1,t+post*.6)),gauge*.62,.045,.9,frame,frame);
+    }
+  }
   // Local coordinates run from the headboard to the foot of a drawn bed.
   // Only the footprint comes from the source. Linen is a visual convention.
   function bed(r:Point[]) {
@@ -112,7 +126,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {strip,opening,bed,finish};
+  return {strip,opening,slider,bed,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -152,7 +166,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const p of [ends[0],ends[3]]){
         ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(p.x,p.y+dy);ctx.stroke();
       }
-      if(level.footprints.length>1 && base.footprints.length){
+      if(!level.cover && level.footprints.length>1 && base.footprints.length){
         ctx.save();ctx.translate(0,dy);
         ctx.strokeStyle='rgba(80,94,129,.39)';ctx.setLineDash([4,3]);
         ctx.stroke(rings(base.footprints));ctx.restore();
@@ -175,14 +189,36 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     }
     ctx.save();
     ctx.lineJoin='round';
+    if(f.cover){
+      // A low roof plane, not a walkable level. Never add a room, a
+      // vertical perimeter or a measurement. Keep stair voids independent.
+      const border=rings([f.cover.outer]);
+      const roof=rings([f.cover.outer,...f.stairs]);
+      ctx.save();
+      ctx.translate(0,thickness);
+      ctx.fillStyle=blue?'#8ea6ce':'#c3c0bd';
+      if(!moving){
+        ctx.shadowOffsetY=scale*(assembled?3:12);
+        ctx.shadowColor='rgba(44,40,47,.23)';ctx.shadowBlur=scale*(assembled?6:20);
+      }
+      ctx.fill(roof,'evenodd');
+      ctx.restore();
+      ctx.save();
+      ctx.fillStyle=blue?'#dce7fa':'#e7e5e3';
+      ctx.fill(roof,'evenodd');
+      ctx.strokeStyle=blue?'#456dde':'#aca69e';
+      ctx.lineWidth=blue?1.4:1;ctx.stroke(border);
+      ctx.strokeStyle=blue?'#a7bce2':'#cecac4';ctx.stroke(rings([f.cover.inner]));
+      ctx.restore();
+    }
     ctx.save();
     ctx.translate(0,thickness);
     ctx.fillStyle=blue?'#96ade0':'#bdb8b3';
     if(!moving){
-      ctx.shadowOffsetY=clamp(rise*.3,6,25)*scale;
+      ctx.shadowOffsetY=(f.cover?thickness*.7:clamp(rise*.3,6,25))*scale;
       ctx.shadowOffsetX=clamp(rise*.12,3,14)*scale;
       ctx.shadowColor='rgba(40,34,41,.25)';
-      ctx.shadowBlur=scale*clamp(rise*.54,10,42);
+      ctx.shadowBlur=scale*(f.cover?6:clamp(rise*.54,10,42));
     }
     ctx.fill(slab,'evenodd');
     ctx.shadowColor='rgba(40,36,39,.2)';
@@ -261,6 +297,9 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       const pixels=part.createImageData(light.width,light.height);
       const screen=(p:Point)=>({x:(padX+p.x)*scale-x0,y:(padY+p.y)*scale-y0});
       const mesh=lightBuffer(light.width,light.height,pixels.data,rise*scale,f.tilt,blue,!moving);
+      for(const {a,b} of f.rails)mesh.strip(screen(a),screen(b),gauge*scale*.72,0,.12);
+      for(const {a,b} of f.posts)mesh.strip(screen(a),screen(b),gauge*scale*.93);
+      for(const {a,b} of f.sliders)mesh.slider(screen(a),screen(b),gauge*scale);
       for(const bed of f.beds)mesh.bed(bed.map(screen));
       for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
       for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,1,undefined,undefined,gauge*scale*.32);

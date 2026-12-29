@@ -157,8 +157,57 @@ export function traceVolumeWalls(raster:SheetPixels, footprints:Point[][]):WallT
   // not lift into an X-shaped partition. Require an independent span
   // in the same orientation family before keeping a small return.
   const sustained=new Set(kept.filter(k=>k.len>edge*.034).map(k=>k.degree%90));
-  return kept.filter((l,i)=>l.len>edge*.034||(sustained.has(l.degree%90)&&kept.some((k,j)=>i!==j&&
+  const solid=kept.filter((l,i)=>l.len>edge*.034||(sustained.has(l.degree%90)&&kept.some((k,j)=>i!==j&&
     Math.abs(k.degree-l.degree)%90<3&&Math.abs(k.degree-l.degree)>80&&
-    Math.min(distance(l.a,k),distance(l.b,k))<edge*.007)))
-    .map(l=>({a:toPct(l.a),b:toPct(l.b)}));
+    Math.min(distance(l.a,k),distance(l.b,k))<edge*.007)));
+  // A continuous thin wall in a rotated suite may be weaker than the
+  // main wall mask. Only probe perpendicular returns grounded on two
+  // independently detected runs. Require uninterrupted printed evidence
+  // all the way between them, including the middle of the return.
+  const recovered:WallTrace[]=[];
+  let probes=0;
+  for(const a of solid){
+    if(a.degree%90<3||a.degree%90>87||a.len<edge*.017)continue;
+    const c=(a.b.x-a.a.x)/a.len, s=(a.b.y-a.a.y)/a.len;
+    for(const start of [a.a,a.b])for(const b of solid){
+      if(a===b||a.degree!==b.degree||b.len<edge*.017||probes>540)continue;
+      const dx=start.x-b.a.x,dy=start.y-b.a.y;
+      const d=dx*s-dy*c,along=dx*c+dy*s;
+      if(Math.abs(d)<Math.max(24,edge*.021)||Math.abs(d)>edge*.25||
+         along< -edge*.003||along>b.len+edge*.003)continue;
+      const end={x:start.x-d*s,y:start.y+d*c};
+      const mid={x:(start.x+end.x)/2,y:(start.y+end.y)/2};
+      if(solid.some(line=>Math.abs(Math.abs(line.degree-a.degree)-90)<4&&
+        distance(mid,line)<edge*.005))continue;
+      probes++;
+      const n=Math.floor(Math.abs(d));
+      let best=0,shift=0;
+      for(let offset=-2;offset<=2;offset++){
+        let dense=0,covered=0,blank=0;
+        for(let i=0;i<n;i++){
+          const x=start.x-d*s*i/n,y=start.y+d*c*i/n;
+          let dark=0;
+          for(let t=offset-2;t<=offset+2;t++){
+            const u=Math.floor(x+c*t),v=Math.floor(y+s*t);
+            if(u<0||u>=w||v<0||v>=h)continue;
+            const p=pixels[v*w+u];
+            if((p&255)+(p>>>8&255)+(p>>>16&255)<3*166)dark++;
+          }
+          if(dark>=2){covered++;blank=0;}
+          else if(++blank>=4)break;
+          if(dark>=3)dense++;
+        }
+        if(covered>=n*.955 && dense>=n*.74 && dense>best){best=dense;shift=offset;}
+      }
+      if(!best)continue;
+      const point=(p:Point)=>({x:p.x+c*shift,y:p.y+s*shift});
+      const near=recovered.some(line=>{
+        const span={...line,len:Math.hypot(line.b.x-line.a.x,line.b.y-line.a.y),degree:0};
+        return distance(mid,span)<edge*.004;
+      });
+      if(!near && recovered.length<48 && solid.length+recovered.length<480)
+        recovered.push({a:point(start),b:point(end)});
+    }
+  }
+  return [...solid,...recovered].map(l=>({a:toPct(l.a),b:toPct(l.b)}));
 }
