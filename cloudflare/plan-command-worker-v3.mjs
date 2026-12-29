@@ -53,7 +53,10 @@ function preparedReader(env,pilot,preparedPart,AwsClient,send){
   const bind=bucket=>bindReader(bucket,kv,pilot,preparedPart,packed);
   if(!batch)return bind(commandStorage(env,AwsClient,send));
   const closed=async()=>{throw Error('PLAN_HEAD_BATCH');};
-  closed.forPublication=async(catalog,nonce)=>bind(await batch(catalog,nonce));
+  closed.forPublication=async(catalog,nonce)=>{
+    const result=await batch(catalog,nonce);
+    return env.PLAN_HEAD_BATCH_LAYERS==='packed-v1'?result:bind(result);
+  };
   return Object.freeze(closed);
 }
 

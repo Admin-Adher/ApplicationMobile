@@ -2,6 +2,7 @@
 // in the operator process. Never put server variables into a client manifest.
 // The result contains no values from the environments, including scope IDs.
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {mobilePlanInputs,requireMobileEndpoints} from './mobile.mjs';
 
 const config=file=>JSON.parse(readFileSync(new URL('../../'+file,import.meta.url),'utf8'));
@@ -93,6 +94,24 @@ function batchReady(env,batch){
       env[k]!==env.PLAN_HEAD_BATCH_SECRET);
 }
 
+// Compare inventories observed on the two legacy services against an
+// independently captured, pre-drain receipt. Keep the lists private.
+function sourceReady({server,source,batch,command}){
+  const env=server?.env;
+  if(!only(source,['PLAN_SOURCE_KV_GROUPS','PLAN_SOURCE_KV_PIN'])||
+    ![undefined,'packed-v1'].includes(env.PLAN_HEAD_BATCH_LAYERS)||
+    command?.PLAN_HEAD_BATCH_LAYERS!==env.PLAN_HEAD_BATCH_LAYERS)return false;
+  function pinned(raw,actual,expected,count,max,format){
+    if(typeof raw!=='string'||!raw||raw.length>max||actual!==expected||
+      createHash('sha256').update(raw,'utf8').digest('hex')!==expected)return false;
+    const list=raw.split(',');
+    return list.length===count&&list.every((v,i)=>format.test(v)&&(!i||list[i-1]<v));
+  }
+  return batch.groups<=500&&pinned(source.PLAN_SOURCE_KV_GROUPS,source.PLAN_SOURCE_KV_PIN,
+    batch.kvPin,batch.groups,20000,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)&&
+    pinned(env.PLAN_SOURCE_R2_KEYS,env.PLAN_SOURCE_R2_PIN,batch.r2Pin,batch.objects,65000,/^[a-f0-9]{64}$/);
+}
+
 // For an OTA, observe the completed build-apk.yml push and its jobs on the
 // merge SHA before manual dispatch. A successful run by itself is ambiguous:
 // it can also mean the automatic, shared OTA has already been published.
@@ -114,7 +133,7 @@ function webOnlyRun(run,sha){
 const only=(value,keys)=>object(value)&&Object.keys(value).every(key=>keys.includes(key));
 function androidOnly(input){
   const {sha,push,dispatch,nativeChanged}=input;
-  if(!only(input,['org','site','sha','apiOrigin','server','web','android','batch','store','command',
+  if(!only(input,['org','site','sha','apiOrigin','server','web','android','batch','store','command','source',
     'nativeChanged','push','dispatch','pushRun'])||
     !only(input.android,['sha','platform','env','channel','projectId','runtimeVersion']))return false;
   if(push?.ref!=='refs/heads/main'||push.after!==sha||push.head_commit?.id!==sha||
@@ -142,7 +161,7 @@ export function inspectWebAndroidRelease(input){
   if(blocked.includes('scope'))return {configurationReady:false,blocked};
   try{
     if('ios' in input||!androidOnly(input))blocked.push('distribution');
-    if(!batchReady(input.server?.env,input.batch)||input.server.env.PLAN_KV_LAYOUT!==undefined||
+    if(!batchReady(input.server?.env,input.batch)||!sourceReady(input)||input.server.env.PLAN_KV_LAYOUT!==undefined||
       input.server.env.PLAN_READER_V3_KV_LAYOUT!=='packed-v1'||
       input.store?.PLAN_KV_LAYOUT!=='packed-v1'||input.command?.PLAN_KV_LAYOUT!=='packed-v1'||
       input.command?.PLAN_PROJECTION_MODE!=='compact'||input.command?.PLAN_PUBLICATION_MODE!=='directory'||

@@ -2,6 +2,7 @@
 // while a third observes actual PostgreSQL lock waits.
 import assert from 'node:assert/strict';
 import {businessImageSteps} from './business-images.mjs';
+import {readFileSync} from 'node:fs';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -65,6 +66,28 @@ try {
     and exists(select from public.reserves where id='pin' and chantier_id='site') as value`),true);
   assert.equal(await locked(a),false);
   await assert.rejects(toggle(a,true),fenced);
+  // A claim that wins the race must be visible to the cutover transaction.
+  // A stale task that loses must never receive a lease. No real job runs.
+  const queueClaim=c=>c.query(`update private.plan_preparation
+    set lease=gen_random_uuid(),deadline=now()+interval '60 seconds'
+    where org=$1 and site=$2 and plan='p' and lease is null`,[org,site]);
+  const arm=c=>c.query('update private.plan_v3_fence set org=$1,site=$2 where singleton',[org,site]);
+  const drain=c=>c.query('update private.plan_v3_fence set drain_org=$1,drain_site=$2 where singleton',[org,site]);
+  await race(async c=>assert.equal((await queueClaim(c)).rowCount,1),arm,'COMMIT','55000');
+  assert.equal(await query(a,`select public.server_finish_plan_preparation(lease,null,null,'renderer') as value
+    from private.plan_preparation where org=$1 and site=$2 and plan='p'`,[org,site]),true);
+  await race(drain,queueClaim,'COMMIT','55000');
+  await a.query('update private.plan_v3_fence set drain_org=null,drain_site=null where singleton');
+  await race(arm,queueClaim,'COMMIT','55000');
+  await a.query('update private.plan_v3_fence set org=null,site=null where singleton');
+  await a.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+  await a.query('select * from private.plan_v3_fence');
+  await drain(b);
+  await assert.rejects(queueClaim(a),{code:'40001'});
+  await a.query('ROLLBACK');
+  await a.query('update private.plan_v3_fence set drain_org=null,drain_site=null where singleton');
+  assert.equal(await query(a,'select count(*)::int as value from private.plan_v3_ingress_jobs'),0);
+  console.log('Legacy queue drain, claim contention and stale snapshot checks passed.');
   await rollback(async()=>assert.equal((await a.query(edit)).rowCount,1));
   assert.equal((await a.query('update private.plan_v3_fence set org=$1,site=$2 where singleton',[org,site])).rowCount,1);
   await assert.rejects(toggle(a,true),fenced);
@@ -180,6 +203,22 @@ try {
   console.log('D1 cutover, import lock, concurrent writers, stale snapshots and rollback passed.');
   for (const step of businessImageSteps) await a.query(step);
   console.log('Business upload scope, session, legacy asset and stale activation checks passed.');
+  for(const file of ['gate-v3.fixture','authority-v3.postgres','gate-v3.postgres','gate-v3.checks']){
+    await a.query(readFileSync(new URL('../../cloudflare/plan-notice-'+file+'.sql',import.meta.url),'utf8'));
+  }
+  const consent=(c,enabled)=>c.query('update public.notification_preferences set push_enabled=$1 where user_id=$2',[enabled,actor]);
+  // The actual insert and revocation contend for the same recipient row.
+  const epoch=()=>query(a,'select private.plan_notice_actor_epoch($1) as value',[actor]);
+  const grant=(c,version)=>c.query(`insert into private.plan_notice_grants values(
+    $1,$2,'site',$3,'race','day/2026-01-03','push','race','nonce4','{"destinations":1}',
+    '["v5"]',$4,jsonb_build_array(repeat('a',64)))`,[randomUUID(),org,actor,version]);
+  const old=await epoch();
+  await race(c=>consent(c,false),c=>grant(c,old),'COMMIT','55000');
+  await consent(a,true);
+  const fresh=await epoch();
+  assert.notEqual(fresh,old);
+  await race(c=>consent(c,false),c=>grant(c,fresh),'ROLLBACK');
+  console.log('Notification withdrawal, overlapping endpoints and rollback checks passed.');
 } finally {
   a.release(true);
   b.release(true);

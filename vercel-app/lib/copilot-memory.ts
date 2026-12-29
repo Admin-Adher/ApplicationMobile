@@ -5,6 +5,7 @@ import type { Result } from '../../lib/copilot/contracts';
 import type { AuthenticatedRequest } from './server-auth';
 import type { createUserScopedClient } from './server-auth';
 import { check } from './copilot-input';
+import { planReaderSite } from './plan-reader-v3';
 
 type Context={user:NonNullable<ReturnType<typeof createUserScopedClient>>;org:string};
 type Overlay={source_plan:string;features:PlanFeature[]};
@@ -74,6 +75,18 @@ export function groupExamples(rows: {source_plan:string;source_asset:string;exam
 // Caller must re-authorize the current asset with resolveFile even on reads.
 export async function planMemory(auth:AuthenticatedRequest,context:Context,scope:PlanScope,
     change?:{version:number;review:PlanReview}):Promise<PlanMemory>{
+  // The SQL review endpoint predates D1. A pin, calibration or correction
+  // can change the next extraction. Never send it to the old writer while
+  // the pilot is live. A read and another site retain their usual checks.
+  // The database fence also covers older deployments and concurrent calls.
+  if(change && (process.env.PLAN_WRITES_V3_MODE==='active' ||
+      process.env.PLAN_LIVE_READS_V3_MODE==='active')){
+    const org=process.env.PLAN_READER_V3_ORG;
+    const site=planReaderSite();
+    check(auth.authority.organizationId===context.org,'FORBIDDEN');
+    check(org && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(org) &&
+      (org!==context.org || (site && site!==scope.projectId)),'UNAVAILABLE');
+  }
   const [{data,error},references,examples]=await Promise.all([auth.supabase.rpc('plan_review_memory',{
     p_owner:auth.authority.userId,p_org:context.org,p_site:scope.projectId,p_plan:scope.planId,
     p_asset:scope.assetId,p_page:scope.page,p_version:change?.version??null,p_review:change?.review??null,

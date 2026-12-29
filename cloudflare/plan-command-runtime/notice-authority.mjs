@@ -8,6 +8,7 @@ export default class NoticeAuthority extends WorkerEntrypoint {
   verifyNoticeFence(...args){return noticeRpc(pg.Pool,this.env,'verifyNoticeFence',args);}
   authorize(...args){return noticeRpc(pg.Pool,this.env,'authorize',args);}
   checkout(...args){return noticeRpc(pg.Pool,this.env,'checkout',args);}
+  releaseExpo(...args){return noticeRpc(pg.Pool,this.env,'releaseExpo',args);}
   storeExpoTickets(...args){return noticeRpc(pg.Pool,this.env,'storeExpoTickets',args);}
   deliverPrivate(...args){return noticeRpc(pg.Pool,this.env,'deliverPrivate',args);}
   fetch(){return new Response(null,{status:404,headers:{'cache-control':'no-store'}});}

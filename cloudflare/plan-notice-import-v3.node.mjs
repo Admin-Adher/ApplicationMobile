@@ -1244,7 +1244,7 @@ test('status transitions and seven-day administrator escalations never become su
 // Use the real private jobs, relay and gateway. Only the independent
 // provider lock, destination vault and vendor network are synthetic.
 async function gatewayFixture(t,{mode='active',summary=false,transport='expo',alter,
-    reply,save,deliver,deviceCount=1,preflight,compact=false}={}){
+    reply,save,deliver,deviceCount=1,preflight,compact=false,release}={}){
   const x=await jobFixture(t,{mode,compact});
   const {options,sql,opts,jobs,consume}=x;
   sql.exec(readFileSync(new URL('./plan-notice-relay-v3.sql',import.meta.url),'utf8'));
@@ -1264,9 +1264,13 @@ async function gatewayFixture(t,{mode='active',summary=false,transport='expo',al
     async checkout(lease){
       checkout.push(lease);
       const proof=stamps.get(lease.claim);
-      const result={...proof,historyClear:true,sameEndpoints:true,leaseCurrent:true,
-        ...(proof.transport==='expo'?{tokens:Array.from({length:deviceCount},(_,i)=>'ExpoPushToken[fixture_'+i+']')}:{})};
+      const result={...proof,historyClear:true,sameEndpoints:true,leaseCurrent:true};
       return alter?alter(result,x):result;
+    },
+    async releaseExpo(lease){
+      const result={claim:lease.claim,endpointSet:stamps.get(lease.claim).endpointSet,
+        tokens:Array.from({length:deviceCount},(_,i)=>'ExpoPushToken[fixture_'+i+']')};
+      return release?release(result):result;
     },
     async storeExpoTickets(lease,tickets){
       saved.push({lease,tickets});
@@ -1337,6 +1341,7 @@ test('gateway requires live cutover, a private vault and explicit endpoint owner
   const setup=offline(t);
   const x=await setup();
   for(const patch of [{expoAccessToken:undefined},{noticeAuthority:{}},
+    {noticeAuthority:{...x.config.noticeAuthority,releaseExpo:undefined}},
     {noticeAuthority:{...x.config.noticeAuthority,storeExpoTickets:undefined}},
     {pilot:{...x.pilot,noticeExpo:'invalid'}}]) assert.throws(()=>createNoticeWorker({...x.config,...patch}));
   for(const patch of [{historyClear:false},{sameEndpoints:false},{leaseCurrent:false},{legacyFenced:false},
@@ -1352,11 +1357,11 @@ test('gateway requires live cutover, a private vault and explicit endpoint owner
 
 test('gateway rechecks the primary after checkout and refuses a late withdrawal or generation change',async t=>{
   const setup=offline(t);
-  for(const change of ['withdraw','generation','duplicate']){
+  for(const change of ['withdraw','generation','earlyTokens']){
     const x=await setup({deviceCount:2,async alter(proof,y){
       if(change==='withdraw')await suppressNoticeDestination(y.options.db,'push',proof.attempt.target);
       if(change==='generation')await y.x.service.rebuild();
-      if(change==='duplicate')proof.tokens[1]=proof.tokens[0];
+      if(change==='earlyTokens')proof.tokens=['ExpoPushToken[fixture_0]','ExpoPushToken[fixture_1]'];
       return proof;
     }});
     if(change==='generation')await assert.rejects(x.run(),/NOTICE_JOB/);
@@ -1408,7 +1413,7 @@ test('private SMTP and browser provider receive a scoped lease and fixed templat
 
 test('gateway rejects equivalent Expo aliases, ambiguous ticket keys and lost report confirmations',async t=>{
   const setup=offline(t);
-  const x=await setup({deviceCount:2,alter:p=>({...p,tokens:[p.tokens[0],p.tokens[0].replace('Expo','Exponent')]})});
+  const x=await setup({deviceCount:2,release:p=>({...p,tokens:[p.tokens[0],p.tokens[0].replace('Expo','Exponent')]})});
   assert.deepEqual(await x.run(),{uncertain:1});
   assert.equal(x.sent.length,0);
   const z=await setup({reply:()=>new Response('{"data":[{"status":"error","status":"ok","id":"one"}]}',
@@ -1712,7 +1717,7 @@ test('private daily jobs honor both conservative day holds from legacy claims',a
 // Authority integration. Only the independent custody service and provider
 // responses are synthetic. Run the ledger constraints on a separate SQLite DB.
 
-async function authorityFixture(t,{mode='active',email=false,beforeCheckout,reply,compact=false,deviceCount=1}={}){
+async function authorityFixture(t,{mode='active',email=false,beforeCheckout,beforeRelease,reply,compact=false,deviceCount=1}={}){
   const x=await gatewayFixture(t,{mode,reply,compact,deviceCount});
   const {recipient,src,pilot,config}=x;
   const polls=[];
@@ -1726,6 +1731,7 @@ async function authorityFixture(t,{mode='active',email=false,beforeCheckout,repl
   t.after(()=>ledger.close());
   ledger.exec(readFileSync(new URL('./plan-notice-authority-v3.postgres.sql',import.meta.url),'utf8')
     .replaceAll('private.','').replace(/revoke all[\s\S]*?;/,''));
+  ledger.exec('ALTER TABLE plan_notice_grants ADD COLUMN actor_epoch TEXT NOT NULL; ALTER TABLE plan_notice_grants ADD COLUMN contact_keys TEXT NOT NULL;');
   const state={locked:true,holds:[],slots:[],denials:{},leases:[],deliveries:[]};
   const devices=Array.from({length:deviceCount},(_,i)=>({
     kind:'expo',ref:randomUUID(),version:'v1',address:'ExpoPushToken[synthetic_'+i+']',
@@ -1736,7 +1742,8 @@ async function authorityFixture(t,{mode='active',email=false,beforeCheckout,repl
     if(q==='SET LOCAL row_security=off')return {};
     if(['BEGIN','COMMIT','ROLLBACK'].includes(q)){ledger.exec(q);return {command:q};}
     if(q.startsWith('SELECT private.plan_v3_d1_locked'))return {rows:[{locked:state.locked}]};
-    if(q.includes('private.plan_v3_legacy_day_holds'))return {rows:state.holds};
+    if(q.startsWith('SELECT private.plan_notice_actor_epoch'))return {rows:[{epoch:'1'}]};
+    if(q.includes('private.plan_notice_daily_holds'))return {rows:state.holds};
     if(q.includes('public.push_tokens'))return {rows:args[2]==='push'?devices:mail};
     if(q.includes('ANY($1::text[])')){
       q=q.replace('ANY($1::text[])','(SELECT value FROM json_each($1))').replace('t.endpoint=(', 't.endpoint IN (');
@@ -1770,7 +1777,12 @@ async function authorityFixture(t,{mode='active',email=false,beforeCheckout,repl
   const noticeAuthority={...authority,async checkout(lease){
     state.leases.push(lease);
     if(beforeCheckout)await beforeCheckout({src,state,devices,x});
-    return authority.checkout(lease);
+    const result=await authority.checkout(lease);
+    assert.ok(!Object.hasOwn(result,'tokens'));
+    return result;
+  },async releaseExpo(lease){
+    if(beforeRelease)await beforeRelease({src,state,devices,x});
+    return authority.releaseExpo(lease);
   }};
   const {verifyNoticeImport,resolveTarget,verifyNoticeFence}=authority;
   await x.refresh(2,{verifyNoticeImport,resolveTarget});
@@ -1793,6 +1805,7 @@ test('live authority binds a single Expo checkout, persists tickets and refuses 
   assert.ok(!proof.includes('ExpoPushToken'));
   const lease=state.leases[0];
   await assert.rejects(authority.checkout(lease),/NOTICE_AUTHORITY/);
+  await assert.rejects(authority.releaseExpo(lease),/NOTICE_AUTHORITY/);
   await assert.rejects(authority.storeExpoTickets(lease,[{outcome:'accepted',ticket:'repeat'}]),/NOTICE_AUTHORITY/);
   await assert.rejects(authority.storeExpoTickets({...lease,nonce:'0'.repeat(32)},[]),/NOTICE_AUTHORITY/);
   const {attempt}=JSON.parse(proof);
@@ -1860,9 +1873,37 @@ test('endpoint keys are stable across version changes and reject duplicate Expo 
   const before=noticeEndpoints(key,a,[r]);
   const after=noticeEndpoints(key,a,[{...r,version:'2'}]);
   assert.equal(before.target,after.target);
+  assert.deepEqual(before.contacts,after.contacts);
+  const second=noticeEndpoints(key,{...a,actor:randomUUID()},[{...r,address:'ExponentPushToken[synthetic]'},
+    {...r,address:'ExpoPushToken[other]',ref:'another'}]);
+  assert.notEqual(before.target,second.target);
+  assert.equal(before.contacts[0],second.contacts[0]);
+  const endpoint='https://example.invalid/push/fixture';
+  const web=version=>({kind:'web',version,ref:createHash('sha256').update(endpoint).digest('hex'),
+    address:JSON.stringify({endpoint,keys:{auth:version}})});
+  assert.deepEqual(noticeEndpoints(key,a,[web('1')]).contacts,noticeEndpoints(key,a,[web('2')]).contacts);
+  assert.throws(()=>noticeEndpoints(key,a,[web('1'),web('2')]),/NOTICE_AUTHORITY/);
+  assert.throws(()=>noticeEndpoints(key,a,[{...web('1'),ref:opaque('mismatch')}]),/NOTICE_AUTHORITY/);
   assert.notEqual(before.endpointSet,after.endpointSet);
   assert.throws(()=>noticeEndpoints(key,a,[r,{...r,address:'ExponentPushToken[synthetic]'}]),/NOTICE_AUTHORITY/);
 });
+
+for(const [cause,beforeRelease] of Object.entries({
+  revoked:({src})=>src.sql.exec('UPDATE notification_preferences SET push_enabled=0'),
+  reassigned:({devices})=>{devices[0].version='v2';},
+  lostLease:({state})=>{state.denials.leaseHeld=false;},
+  suppressed:({state})=>{state.denials.suppressed=true;},
+})){
+  test('a change after checkout withholds Expo tokens and prevents replay: '+cause,async t=>{
+    const x=await authorityFixture(t,{beforeRelease});
+    assert.deepEqual(await x.run(),{uncertain:1});
+    if(cause==='revoked')await assert.rejects(x.run(),/NOTICE_JOB/);
+    else assert.deepEqual(await x.run(),cause==='suppressed'?{skipped:1}:{duplicate:1});
+    assert.equal(x.sent.length,0);
+    assert.equal(x.ledger.prepare('SELECT count(*) n FROM plan_notice_checkouts').get().n,1);
+    assert.equal(x.ledger.prepare('SELECT count(*) n FROM plan_notice_submissions').get().n,0);
+  });
+}
 
 test('authority revokes only the failed Expo endpoint version and never resends its consumed claim',async t=>{
   const x=await authorityFixture(t,{reply:()=>Response.json({data:[{status:'error',details:{error:'DeviceNotRegistered'}}]})});
@@ -2008,7 +2049,7 @@ test('private RPC isolates both primary logins and never grants operator or tran
   assert.equal((await noticeRpc(Pool,env,'history',[x.request])).history.expected,0);
   assert.equal(opened,2);
   assert.equal(closed,2);
-  for(const name of ['checkout','verifyNoticeImport','resolveTarget','deliverPrivate','storeExpoTickets','__proto__','fetch'])
+  for(const name of ['checkout','releaseExpo','verifyNoticeImport','resolveTarget','deliverPrivate','storeExpoTickets','__proto__','fetch'])
     await assert.rejects(noticeRpc(Pool,env,name,[x.request]),/NOTICE_AUTHORITY/);
   for(const settings of [{PLAN_NOTICE_QUEUE_KEY:opaque('queue')},{PLAN_NOTICE_EXPO_TOKEN:'test'},
     {PLAN_NOTICE_INTERLOCK:null},{PLAN_NOTICE_ENDPOINT_KEY:env.PLAN_NOTICE_COMPANY_KEY},

@@ -1,4 +1,5 @@
 import { r2Client } from './r2-signing';
+import { createHash } from 'node:crypto';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Cloudflare R2 — stockage de fichiers (photos, plans, documents).
@@ -65,11 +66,26 @@ function encodeKey(key: string): string {
   return key.split('/').map(encodeURIComponent).join('/');
 }
 
+// Applied at the last common point for uploads, user deletes and media GC.
+// Only exact object keys are pinned. The legacy bucket also serves other sites.
+function requireWritableObject(key:string) {
+  const raw=process.env.PLAN_SOURCE_R2_KEYS,pin=process.env.PLAN_SOURCE_R2_PIN;
+  if(raw===undefined&&pin===undefined&&process.env.PLAN_WRITES_V3_MODE!=='active')return;
+  const digest=(value:string)=>createHash('sha256').update(value,'utf8').digest('hex');
+  if(!raw||raw.length>65000||!pin||!/^[a-f0-9]{64}$/.test(pin)||digest(raw)!==pin||
+     typeof key!=='string'||/[\\\x00-\x1f\x7f]/.test(key)||key.split('/').some(s=>!s||s==='.'||s==='..'))
+    throw Error('R2_WRITE_GUARD');
+  const keys=raw.split(',');
+  if(!keys.every((v,i)=>/^[a-f0-9]{64}$/.test(v)&&(!i||keys[i-1]<v))||keys.includes(digest(key)))
+    throw Error('R2_WRITE_GUARD');
+}
+
 export async function presignR2Upload(
   key: string,
   contentType: string,
   createOnly = false,
 ): Promise<{ uploadUrl: string; expiresIn: number }> {
+  requireWritableObject(key);
   const url = new URL(`${r2Endpoint()}/${env('R2_BUCKET')}/${encodeKey(key)}`);
   url.searchParams.set('X-Amz-Expires', String(PRESIGN_EXPIRES_SECONDS));
   const signed = await r2Client().sign(
@@ -127,6 +143,7 @@ export async function headR2Object(
 }
 
 export async function deleteR2Object(key: string): Promise<{ ok: boolean; error?: string }> {
+  try { requireWritableObject(key); } catch { return {ok:false,error:'R2_WRITE_GUARD'}; }
   try {
     const response = await r2Client().fetch(
       `${r2Endpoint()}/${env('R2_BUCKET')}/${encodeKey(key)}`,

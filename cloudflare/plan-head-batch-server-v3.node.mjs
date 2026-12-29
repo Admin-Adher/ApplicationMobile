@@ -1,7 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
-import {createRequire} from 'node:module';
+import {createRequire,stripTypeScriptTypes} from 'node:module';
+import {readFileSync} from 'node:fs';
+import {gzipSync} from 'node:zlib';
+import {publicationHeads,consumeLayerProof} from './plan-head-batch-v3.mjs';
+import {layerTuple} from './plan-batch-layers-v3.mjs';
 import {verifyHeadBatch} from '../vercel-app/lib/plan-head-batch-v3.mjs';
 
 const url='https://preview.invalid/api/plan-head-batch-v3';
@@ -9,6 +13,13 @@ const hex=n=>randomBytes(n).toString('hex');
 const mac=(secret,body,label='request')=>createHmac('sha256',secret).update(label+'\n').update(body).digest('hex');
 const pin=(env,entries)=>createHash('sha256').update(JSON.stringify([1,env.PLAN_READER_V3_ORG,
   env.PLAN_READER_V3_SITE,env.PLAN_HEAD_BATCH_BASELINE,entries])).digest('hex');
+function typescript(name,cache){
+  const file=new URL('../lib/copilot/'+name+'.ts',import.meta.url);
+  const source=stripTypeScriptTypes(readFileSync(file,'utf8')).replace("'./plan-page-cache'","'"+cache+"'");
+  return 'data:text/javascript;base64,'+Buffer.from(source).toString('base64');
+}
+const {preparedPart}=await import(typescript('prepared-plan',typescript('plan-page-cache')));
+const digest=x=>createHash('sha256').update(x).digest('hex');
 
 function fixture(n=2){
   const entries=Array.from({length:n},(_,i)=>['plan-'+String(i).padStart(3,'0'),randomUUID(),
@@ -200,4 +211,146 @@ test('a previously valid response cannot authorize another publication nonce or 
   await assert.rejects(verify(rows,'20'.repeat(16)),/PLAN_HEAD_BATCH/);
   slow=true;
   await assert.rejects(verify(rows,'30'.repeat(16)),/PLAN_HEAD_BATCH/);
+});
+
+function packedFixture(count=2,replace={}){
+  const x=fixture(count),{env,state,io,entries}=x;
+  const scope={org:env.PLAN_READER_V3_ORG,site:env.PLAN_READER_V3_SITE,baseline:env.PLAN_HEAD_BATCH_BASELINE};
+  Object.assign(env,{PLAN_HEAD_BATCH_LAYERS:'packed-v1',PLAN_READER_V3_KV_LAYOUT:'packed-v1',
+    BUILDTRACK_PLAN_PACKED_SECRET:hex(32),BUILDTRACK_PLAN_STORE_SECRET:hex(32)});
+  const pack=x=>gzipSync(JSON.stringify(x));
+  const parts={image:Buffer.from([255,216,255,1,255,217]),
+    geometry:pack({pageCount:1,width:100,height:70,features:[],partial:false}),
+    detail:pack({pages:[{page:1,text:''}],lines:[]}),...replace};
+  const data=Buffer.concat([parts.image,parts.geometry,parts.detail]);
+  const groups=new Set(),catalog=entries.map(row=>{
+    const [plan,asset,key,etag]=row;
+    const manifest={version:2,store:'kv',id:randomUUID(),
+      binding:digest(JSON.stringify([2,scope.org,scope.site,plan,asset,etag,1]))};
+    for(const [name,bytes] of Object.entries(parts))manifest[name]={bytes:bytes.length,sha256:digest(bytes)};
+    groups.add('private/plan-v2/'+manifest.id+'/packed-v1.bin');
+    row.push(layerTuple(manifest));
+    return {meta:{id:plan,file_type:'pdf'},candidate:{asset_id:asset,object_key:key,resource_id:plan,
+      resource_type:'site_plans',organization_id:scope.org,bucket:'documents',provider:'r2',status:'ready'},
+      prepared:{version:2,assetId:asset,etag,manifest}};
+  });
+  const repin=()=>env.PLAN_HEAD_BATCH_PIN=digest(JSON.stringify([2,scope.org,scope.site,scope.baseline,entries]));
+  repin();
+  const worker={PLAN_HEAD_BATCH_MODE:'active',PLAN_HEAD_BATCH_LAYERS:'packed-v1',PLAN_KV_LAYOUT:'packed-v1',
+    PLAN_HEAD_BATCH_PIN:env.PLAN_HEAD_BATCH_PIN,PLAN_HEAD_BATCH_SECRET:env.PLAN_HEAD_BATCH_SECRET,
+    PLAN_HEAD_BATCH_ORIGIN:'https://fixture.vercel.app'};
+  const nonce=hex(16);
+  const payload=()=>[2,Date.now(),nonce,entries,env.PLAN_HEAD_BATCH_PIN];
+  const run=()=>x.run({body:JSON.stringify(payload())});
+  state.reads=[];
+  io.preparedPart=preparedPart;
+  io.readPackedPlanKV=async(key,signal)=>{
+    assert.ok(groups.has(key)&&!signal.aborted);
+    state.reads.push(key);
+    return new Response(data);
+  };
+  return {...x,parts,data,catalog,scope,worker,nonce,payload,run,repin};
+}
+
+test('one nonce proves all 75 conditional originals and every decoded packed layer exactly once',async()=>{
+  const x=packedFixture(75);
+  const verify=publicationHeads(x.worker,x.scope,req=>verifyHeadBatch(req,x.env,x.io));
+  const proof=await verify(x.catalog,x.nonce);
+  assert.equal(x.state.requests.length,75);
+  assert.equal(x.state.reads.length,75);
+  assert.equal(new Set(x.state.reads).size,75);
+  assert.equal(JSON.stringify(proof),'{}');
+  assert.equal(consumeLayerProof({},x.catalog,x.scope,x.nonce),false);
+  assert.equal(consumeLayerProof(proof,x.catalog,x.scope,x.nonce),true);
+  assert.equal(consumeLayerProof(proof,x.catalog,x.scope,x.nonce),false);
+});
+
+test('rejects substitution after the reply, crossed nonces, stale evidence and cross-version proofs',async t=>{
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const x=packedFixture();
+  let replay;
+  const verify=publicationHeads(x.worker,x.scope,async req=>replay??=await verifyHeadBatch(req,x.env,x.io));
+  const receipt=()=>verify(x.catalog,x.nonce);
+  const changed=structuredClone(x.catalog);
+  changed[0].prepared.manifest.detail.sha256=hex(32);
+  for(const [catalog,scope,nonce] of [[changed,x.scope,x.nonce],[x.catalog,x.scope,hex(16)],
+    [x.catalog,{...x.scope,baseline:randomUUID()},x.nonce]]){
+    const proof=await receipt();
+    assert.throws(()=>consumeLayerProof(proof,catalog,scope,nonce),/PLAN_HEAD_BATCH/);
+    assert.equal(consumeLayerProof(proof,x.catalog,x.scope,x.nonce),false);
+  }
+  await assert.rejects(verify(x.catalog,hex(16)),/PLAN_HEAD_BATCH/);
+  const proof=await receipt();
+  now+=15001;
+  assert.throws(()=>consumeLayerProof(proof,x.catalog,x.scope,x.nonce),/PLAN_HEAD_BATCH/);
+  const other=fixture();
+  await refused(other.run({body:JSON.stringify(x.payload())}));
+  const y=packedFixture();
+  const body=JSON.stringify([1,now,y.nonce,y.entries.map(row=>row.slice(0,4))]);
+  const req=new Request(url,{method:'POST',body,headers:{'content-type':'application/json',
+    'x-bt-signature':mac(y.env.PLAN_HEAD_BATCH_SECRET,body)}});
+  await refused(verifyHeadBatch(req,y.env,y.io));
+  assert.equal(y.state.clients,0);
+});
+
+test('a signed but unpinned, malformed or mixed layer inventory never reaches storage',async()=>{
+  for(const change of [
+    x=>x.entries[0][4][4][1]=hex(32),x=>x.entries[0][4][5][0]++,x=>x.entries[0][4][6][1]=hex(32),
+    x=>x.entries[0][4][0]=1,x=>x.entries[0][4][1]='r2',x=>x.entries[0][4][3]=hex(32),
+    x=>x.entries[0][4][2]=x.entries[1][4][2],x=>x.entries[0][4][6][0]=2000000,
+    x=>x.entries[0][4][4][0]=1050001,x=>x.entries[0][4][5].push('extra'),
+    x=>x.env.PLAN_HEAD_BATCH_LAYERS='bad',x=>x.env.PLAN_KV_LAYOUT='packed-v1',
+    x=>delete x.env.PLAN_READER_V3_KV_LAYOUT,x=>delete x.io.readPackedPlanKV,
+    x=>x.env.BUILDTRACK_PLAN_PACKED_SECRET=x.env.BUILDTRACK_PLAN_STORE_SECRET,
+    x=>x.env.BUILDTRACK_PLAN_PACKED_SECRET=x.env.PLAN_HEAD_BATCH_SECRET]){
+    const x=packedFixture();
+    change(x);
+    await refused(x.run());
+    assert.equal(x.state.clients,0);
+  }
+  for(const change of [m=>m[3]=hex(32),m=>m[0]=1,m=>m[2]='../a',m=>m[4][0]=0,m=>m[6][0]=2000000]){
+    const x=packedFixture();
+    change(x.entries[0][4]);
+    x.repin();
+    await refused(x.run());
+    assert.equal(x.state.clients,0);
+  }
+  const x=packedFixture();
+  const verify=publicationHeads(x.worker,x.scope,()=>assert.fail('no network'));
+  x.catalog[0].prepared.manifest.review=true;
+  await assert.rejects(verify(x.catalog,x.nonce),/PLAN_BATCH_LAYERS/);
+  assert.throws(()=>publicationHeads({...x.worker,PLAN_KV_LAYOUT:undefined},x.scope),/PLAN_HEAD_BATCH/);
+});
+
+test('missing bytes, any damaged layer, failed decode and cancellation never issue a batch proof',async()=>{
+  for(const patch of [
+    {status:206},{status:404},{headers:{location:'https://other.invalid'}},
+    {headers:{'content-encoding':'gzip'}},{headers:{'content-range':'bytes 0-5/8'}},
+    {headers:{'content-length':'12'}}]){
+    const x=packedFixture(1);
+    x.io.readPackedPlanKV=async()=>new Response(x.data,patch);
+    await refused(x.run());
+  }
+  for(const index of [0,1,2,3,4]){
+    const x=packedFixture(1),{image,geometry}=x.parts;
+    const damaged=Buffer.from(x.data);
+    if(index<3)damaged[[0,image.length,image.length+geometry.length][index]]^=1;
+    x.io.readPackedPlanKV=async()=>new Response(index===4?Buffer.concat([damaged,Buffer.alloc(1)]):
+      index===3?damaged.subarray(1):damaged);
+    await refused(x.run());
+  }
+  for(const replace of [
+    {image:Buffer.from('bad')},{detail:Buffer.from('invalid gzip')},
+    {geometry:gzipSync(Buffer.alloc(2000001))},{geometry:gzipSync('{"width":0}')},
+    {detail:gzipSync('{"pages":[{"page":2,"text":"wrong"}],"lines":[]}')}]){
+    const x=packedFixture(1,replace);
+    await refused(x.run());
+  }
+  const x=packedFixture(1),controller=new AbortController();
+  const body=JSON.stringify(x.payload());
+  x.io.readPackedPlanKV=async()=>{controller.abort();return new Response(x.data);};
+  const req=new Request(url,{method:'POST',signal:controller.signal,body,headers:{'content-type':'application/json',
+    'x-bt-signature':mac(x.env.PLAN_HEAD_BATCH_SECRET,body)}});
+  await refused(verifyHeadBatch(req,x.env,x.io));
 });

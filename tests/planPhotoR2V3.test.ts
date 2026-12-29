@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { afterEach, beforeEach, it, vi } from 'vitest';
-import { getPinnedR2Photo, headR2Object } from '../vercel-app/lib/r2';
+import { getPinnedR2Photo, headR2Object, presignR2Upload, deleteR2Object, presignR2Read } from '../vercel-app/lib/r2';
+import {createHash} from 'node:crypto';
 const {sign,head,send}=vi.hoisted(()=>({sign:vi.fn(),head:vi.fn(),send:vi.fn()}));
 vi.mock('../vercel-app/lib/r2-signing',()=>({r2Client:()=>({sign,fetch:head})}));
 
@@ -12,6 +13,34 @@ beforeEach(()=>{
   vi.stubEnv('R2_ACCESS_KEY_ID','fixture');vi.stubEnv('R2_SECRET_ACCESS_KEY','fixture');
 });
 afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();vi.resetAllMocks();});
+const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
+it('denies both PUT issuance and deletion on pinned originals without blocking reads or unrelated uploads', async()=>{
+  const raw=[key,'plans/b.pdf'].map(digest).sort().join(',');
+  vi.stubEnv('PLAN_SOURCE_R2_KEYS',raw);
+  vi.stubEnv('PLAN_SOURCE_R2_PIN',digest(raw));
+  sign.mockImplementation((r:Request)=>r);
+  head.mockResolvedValue(new Response(null,{status:204}));
+  for(const name of [key,'plans/b.pdf','plans/test/../b.pdf']){
+    for(const mode of [true,false])await assert.rejects(presignR2Upload(name,'image/jpeg',mode),/R2_WRITE_GUARD/);
+    assert.deepEqual(await deleteR2Object(name),{ok:false,error:'R2_WRITE_GUARD'});
+  }
+  assert.equal(sign.mock.calls.length+head.mock.calls.length,0);
+  assert.equal((await presignR2Read(key)).url,url+'?X-Amz-Expires=600');
+  await presignR2Upload('plans/other.pdf','application/pdf');
+  assert.equal((await deleteR2Object('plans/other.pdf')).ok,true);
+});
+it('never accepts a missing, partial, duplicated, reordered or truncated inventory in active mode', async()=>{
+  vi.stubEnv('PLAN_WRITES_V3_MODE','active');
+  const a=digest('a'),b=digest('b');
+  for(const [keys,pin] of [[undefined,undefined],[a,undefined],[undefined,digest(a)],
+    [a,digest(b)],[a+','+a,digest(a+','+a)],[[a,b].sort().reverse().join(','),digest([a,b].sort().reverse().join(','))]]){
+    vi.stubEnv('PLAN_SOURCE_R2_KEYS',keys);
+    vi.stubEnv('PLAN_SOURCE_R2_PIN',pin);
+    await assert.rejects(presignR2Upload(key,'image/jpeg'));
+    assert.equal((await deleteR2Object(key)).ok,false);
+  }
+  assert.equal(sign.mock.calls.length+head.mock.calls.length,0);
+});
 it('reads the frozen object metadata and makes a signed GET with an exact conditional header',async()=>{
   head.mockResolvedValue(new Response(null,{headers:{etag:'"one"','last-modified':modified,
     'content-length':'100','content-type':'image/jpeg'}}));

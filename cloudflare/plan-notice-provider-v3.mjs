@@ -59,7 +59,7 @@ function provider({db,pilot,noticeAuthority:authority,expoAccessToken}){
   const preview=pilot.noticeJobs==='preview';
   check(typeof authority?.authorize==='function'&&(preview||typeof authority.checkout==='function'));
   check(expo===undefined||['standard','bearer'].includes(expo));
-  if(!preview&&expo)check(typeof authority.storeExpoTickets==='function'&&
+  if(!preview&&expo)check(typeof authority.storeExpoTickets==='function'&&typeof authority.releaseExpo==='function'&&
     (expo==='bearer'?typeof expoAccessToken==='string'&&/^[\w.~-]{1,2048}$/.test(expoAccessToken)
       :expoAccessToken===undefined));
   const primary=()=>db.withSession('first-primary');
@@ -98,15 +98,7 @@ function provider({db,pilot,noticeAuthority:authority,expoAccessToken}){
       summary===(a.summary===true)&&summary===(a.kind==='overdue'&&a.channel==='push'&&privateOverduePush==='summary'));
     const template=summary?'summary':a.kind;
     check(Object.hasOwn(templates,template));
-    let body;
-    if(transport==='expo'){
-      const tokens=result.tokens;
-      check(Array.isArray(tokens)&&tokens.length===destinations&&
-        tokens.every(t=>typeof t==='string'&&/^Expo(?:nent)?PushToken\[[\w-]{1,240}\]$/.test(t))&&
-        new Set(tokens.map(t=>t.slice(t.indexOf('[')))).size===tokens.length);
-      body=JSON.stringify(tokens.map(to=>({to,title:'BuildTrack',body:templates[template],
-        sound:'default',channelId:'buildtrack'})));
-    }else check(!Object.hasOwn(result,'tokens'));
+    check(!Object.hasOwn(result,'tokens'));
     live();
     written(await primary().prepare(consume).bind(transport,destinations,binding(result),claim,expires,
       createHash('sha256').update(nonce).digest('hex'),org,site,baseline,a.gen,a.actor,a.reserve,a.revision,
@@ -114,6 +106,15 @@ function provider({db,pilot,noticeAuthority:authority,expoAccessToken}){
     live();
     let report;
     if(transport==='expo') {
+      const release=structuredClone(await authority.releaseExpo(lease));
+      const tokens=release?.tokens;
+      check(same(release,{claim,endpointSet:result.endpointSet,tokens})&&
+        Array.isArray(tokens)&&tokens.length===destinations&&
+        tokens.every(t=>typeof t==='string'&&/^Expo(?:nent)?PushToken\[[\w-]{1,240}\]$/.test(t))&&
+        new Set(tokens.map(t=>t.slice(t.indexOf('[')))).size===tokens.length);
+      const body=JSON.stringify(tokens.map(to=>({to,title:'BuildTrack',body:templates[template],
+        sound:'default',channelId:'buildtrack'})));
+      live();
       const response=await fetch('https://exp.host/--/api/v2/push/send',{method:'POST',
         redirect:'manual',signal,headers:{'content-type':'application/json',accept:'application/json',
           ...(expo==='bearer'?{authorization:'Bearer '+expoAccessToken}:{})},body});

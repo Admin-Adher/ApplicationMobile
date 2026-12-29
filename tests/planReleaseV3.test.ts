@@ -1,4 +1,4 @@
-import {randomBytes,randomUUID} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
@@ -212,9 +212,13 @@ it('isolates Metro cache across CI releases including rollback to an unscoped bu
 
 function apkInputs(){
   const {ios:omitted,...config}=inputs();
+  const pin=(raw:string)=>createHash('sha256').update(raw).digest('hex');
+  const groups=[randomUUID(),randomUUID()].sort().join(','),keys=pin(randomUUID());
   const sha=config.sha,batch={baseline:randomUUID(),pin:randomBytes(32).toString('hex'),
+    kvPin:pin(groups),r2Pin:pin(keys),groups:2,objects:1,
     origin:'https://example.vercel.app'};
   Object.assign(config.server.env,{PLAN_READER_V3_KV_LAYOUT:'packed-v1',R2_ACCOUNT_ID:randomBytes(16).toString('hex'),
+    PLAN_SOURCE_R2_KEYS:keys,PLAN_SOURCE_R2_PIN:batch.r2Pin,
     BUILDTRACK_PLAN_PACKED_SECRET:randomBytes(32).toString('hex'),
     R2_ACCESS_KEY_ID:randomBytes(16).toString('hex'),R2_SECRET_ACCESS_KEY:randomBytes(32).toString('hex'),
     BUILDTRACK_PLAN_STORE_SECRET:randomBytes(32).toString('hex'),
@@ -223,11 +227,37 @@ function apkInputs(){
   Object.assign(config.android.env,endpoints,{EXPO_PUBLIC_API_URL:config.apiOrigin});
   const ref='refs/heads/main';
   return {...config,batch,store:{PLAN_KV_LAYOUT:'packed-v1'},
+    source:{PLAN_SOURCE_KV_GROUPS:groups,PLAN_SOURCE_KV_PIN:batch.kvPin},
     command:{PLAN_KV_LAYOUT:'packed-v1',PLAN_PROJECTION_MODE:'compact',PLAN_PUBLICATION_MODE:'directory',
       PLAN_RENEW_MODE:'active',PLAN_PRUNE_MODE:'active'},nativeChanged:'false',push:{ref,after:sha,head_commit:{id:sha,message:'[web-only]'}},
     dispatch:{ref,sha,inputs:{build_apk:true,publish_ota:false,fresh_install:false,force_ota:false,
       allow_native_without_bump:false,retry_fresh_run:''}}};
 }
+
+it('matches only complete independently pinned source guards and the same layer verifier',()=>{
+  const c=apkInputs();
+  const packed={...c.command,PLAN_HEAD_BATCH_LAYERS:'packed-v1'};
+  for(const patch of [{source:undefined},{source:{...c.source,PLAN_KV_LAYOUT:'packed-v1'}},
+    {source:{...c.source,PLAN_SOURCE_KV_PIN:c.batch.r2Pin}},{command:packed},
+    {batch:{...c.batch,groups:1}},{batch:{...c.batch,objects:2}},{batch:{...c.batch,kvPin:c.batch.r2Pin}}]){
+    expect(inspectWebAndroidRelease({...c,...patch}).blocked).toEqual(['storage']);
+  }
+  c.server.env.PLAN_HEAD_BATCH_LAYERS='packed-v1';
+  expect(inspectWebAndroidRelease({...c,command:packed}).configurationReady).toBe(true);
+  expect(inspectWebAndroidRelease(c).blocked).toEqual(['storage']);
+  delete c.server.env.PLAN_HEAD_BATCH_LAYERS;
+  for(const key of ['PLAN_SOURCE_R2_KEYS','PLAN_SOURCE_R2_PIN']){
+    const changed=structuredClone(c);
+    delete changed.server.env[key];
+    expect(inspectWebAndroidRelease(changed).blocked).toEqual(['storage']);
+  }
+  const groups=c.source.PLAN_SOURCE_KV_GROUPS.split(',');
+  for(const raw of [[groups[1],groups[0]],[groups[0],groups[0]],['0000',groups[1]]].map(v=>v.join(','))){
+    const hash=createHash('sha256').update(raw).digest('hex');
+    expect(inspectWebAndroidRelease({...c,batch:{...c.batch,kvPin:hash},
+      source:{PLAN_SOURCE_KV_GROUPS:raw,PLAN_SOURCE_KV_PIN:hash}}).blocked).toEqual(['storage']);
+  }
+});
 
 it('separates web plus Android from the three-platform diagnostic and accepts only one APK build',()=>{
   const config=apkInputs(),before=structuredClone(config);

@@ -33,16 +33,27 @@ export function noticeEndpoints(secret,{org,actor,channel},rows){
   check(typeof secret==='string'&&/^[a-f0-9]{64}$/.test(secret)&&uuid(org)&&uuid(actor)&&
     ['push','email'].includes(channel)&&Array.isArray(rows)&&rows.length>0&&rows.length<=100);
   const mac=payload=>createHmac('sha256',Buffer.from(secret,'hex')).update(JSON.stringify(payload)).digest('hex');
-  const identities=[],versions=[];
+  const identities=[],versions=[],contacts=[];
   for(const {kind,ref,version,address} of rows){
     check(id(ref)&&id(version)&&typeof address==='string'&&address.length>0);
     if(channel==='email')check(kind==='email'&&rows.length===1&&/^[^@\s]+@[^@\s]+$/.test(address));
     else check(kind==='web'||(kind==='expo'&&/^Expo(?:nent)?PushToken\[[\w-]{1,240}\]$/.test(address)));
     identities.push(mac(['destination',kind,kind==='expo'?address.slice(address.indexOf('[')):address]));
+    // A rotating browser subscription or an overlapping set of Expo devices
+    // can change the aggregate target without changing the physical route.
+    let contact=address;
+    if(kind==='web'){
+      const {endpoint}=JSON.parse(address);
+      check(typeof endpoint==='string'&&new URL(endpoint).protocol==='https:'&&
+        createHash('sha256').update(endpoint).digest('hex')===ref);
+      contact=new URL(endpoint).href;
+    }else if(kind==='expo')contact=address.slice(address.indexOf('['));
+    else contact=address.toLowerCase();
+    contacts.push(mac(['contact-v1',kind,contact]));
     versions.push(mac(['owner',org,actor,kind,ref,version,address]));
   }
-  check(distinct(identities)&&distinct(versions));
-  return {endpointSet:mac(['set',versions]),target:mac(['target',channel,identities.sort()]),versions};
+  check(distinct(identities)&&distinct(versions)&&distinct(contacts));
+  return {endpointSet:mac(['set',versions]),target:mac(['target',channel,identities.sort()]),versions,contacts};
 }
 
 const endpoints=`SELECT 'expo' AS kind,id::text AS ref,updated_at::text AS version,token AS address
@@ -96,8 +107,8 @@ export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKe
     const fence=await c.query(`SELECT private.plan_v3_d1_locked($1,$2,$3) AS locked
       WHERE NOT pg_catalog.pg_is_in_recovery() AND current_setting('row_security')='off'`,[org,site,baseline]);
     check(fence.rows.length===1&&fence.rows[0].locked===true);
-    const holds=await c.query(`SELECT reserve,channel,slot FROM private.plan_v3_legacy_day_holds
-      WHERE org=$1 AND site=$2 AND utc_day=$3 LIMIT 8193`,[org,site,a.day]);
+    const holds=await c.query(`SELECT reserve,channel,slot FROM private.plan_notice_daily_holds($1,$2,$3)`,
+      [org,site,a.day]);
     const covered=new Set(lock.history.slots.filter(s=>s.actor===null&&s.target===null)
       .map(s=>JSON.stringify([s.reserve,s.channel,s.slot])));
     check(holds.rows.length<=8192&&holds.rows.every(h=>covered.has(JSON.stringify([h.reserve,h.channel,h.slot])))&&
@@ -115,11 +126,11 @@ export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKe
   });
   async function resolve(c,a,importing=false){
     const rows=(await c.query(endpoints,[a.actor,org,a.channel])).rows;
-    const {target,endpointSet,versions}=noticeEndpoints(endpointKey,a,rows);
+    const {target,endpointSet,versions,contacts}=noticeEndpoints(endpointKey,a,rows);
     check(!(await c.query(blocked,[versions])).rows.length);
     const transport=scope.noticeExpo&&rows.every(r=>r.kind==='expo')?'expo':'vault';
     if(!importing)check(transport==='expo'||typeof delivery?.submit==='function');
-    return {route:{target,endpointSet,transport,destinations:rows.length},versions,rows};
+    return {route:{target,endpointSet,transport,destinations:rows.length},versions,contacts,rows};
   }
   // The trusted importer and each target review must remain under the same
   // source lease. The importer separately cross-checks the actual row counts.
@@ -146,7 +157,11 @@ export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKe
     const pin=pins.get(a.actor);
     check(validAttempt(a,pin,true,scope.privateOverduePush==='summary')&&
       (pin.companyId===null||await opaqueCompanyKey(companyKey,a,'company',pin.companyId)===a.companyId));
-    const {route,versions,rows}=await resolve(c,a);
+    // Capture before the external checks. The transaction's final INSERT
+    // locks and compares this epoch with all committed revocations.
+    const epoch=(await c.query('SELECT private.plan_notice_actor_epoch($1)::text AS epoch',[a.actor])).rows[0]?.epoch;
+    check(typeof epoch==='string'&&/^[1-9][0-9]{0,18}$/.test(epoch));
+    const {route,versions,contacts,rows}=await resolve(c,a);
     check(route.target===a.target);
     const {lock,overlap}=await guard(c,phase,a,claim,route);
     const operation=a.slot.startsWith('event/')?a.slot.slice(6):null;
@@ -178,15 +193,16 @@ export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKe
     // The address list was collected before requesting the lock. Reread it
     // under the lock to rule out a registration change in that interval.
     check(same((await resolve(c,a)).versions,versions)&&fresh(expires));
-    return {proof,versions,rows};
+    return {proof,versions,rows,epoch,contacts};
   }
   const authorize=(a,claim,requestedMode)=>transaction(async c=>{
     check(mode===requestedMode&&(claim===null||(mode==='active'&&uuid(claim))));
-    const {proof,versions}=await review(c,a,claim,'authorize');
+    const {proof,versions,epoch,contacts}=await review(c,a,claim,'authorize');
     if(claim!==null)check((await c.query(`INSERT INTO private.plan_notice_grants
-      (claim,org,site,actor,reserve,slot,channel,target,nonce,proof,versions)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-      [claim,org,site,a.actor,a.reserve,a.slot,a.channel,a.target,a.nonce,JSON.stringify(proof),JSON.stringify(versions)])).rowCount===1);
+      (claim,org,site,actor,reserve,slot,channel,target,nonce,proof,versions,actor_epoch,contact_keys)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      [claim,org,site,a.actor,a.reserve,a.slot,a.channel,a.target,a.nonce,JSON.stringify(proof),
+        JSON.stringify(versions),epoch,JSON.stringify(contacts)])).rowCount===1);
     return proof;
   });
   async function held(c,lease,checkedOut){
@@ -212,16 +228,30 @@ export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKe
   }
   const checkout=lease=>transaction(async c=>{
     const g=await held(c,lease,false);
-    const {proof,versions,rows}=await review(c,g.proof.attempt,lease.claim,'checkout');
+    const {proof,versions}=await review(c,g.proof.attempt,lease.claim,'checkout');
     check(proof.expires>=lease.expires&&same(versions,g.versions)&&same({...proof,expires:g.proof.expires},g.proof));
     check((await c.query('INSERT INTO private.plan_notice_checkouts(claim,lease) VALUES($1,$2)',
       [lease.claim,JSON.stringify(lease)])).rowCount===1);
-    return {...proof,leaseCurrent:true,sameEndpoints:true,historyClear:true,
-      ...(proof.transport==='expo'?{tokens:rows.map(r=>r.address)}:{})};
+    return {...proof,leaseCurrent:true,sameEndpoints:true,historyClear:true};
+  });
+  // The provider must first have consumed its D1 call. Never disclose a
+  // token at checkout, before the final primary veto and one-use record.
+  async function submit(c,lease,transport){
+    const g=await held(c,lease,true);
+    check(g.proof.transport===transport);
+    const {proof,versions,rows}=await review(c,g.proof.attempt,lease.claim,'submit');
+    check(proof.expires>=lease.expires&&same(versions,g.versions)&&same({...proof,expires:g.proof.expires},g.proof));
+    check((await c.query('INSERT INTO private.plan_notice_submissions(claim) VALUES($1)',[lease.claim])).rowCount===1);
+    return {proof,rows};
+  }
+  const releaseExpo=lease=>transaction(async c=>{
+    const {proof,rows}=await submit(c,lease,'expo');
+    return {claim:lease.claim,endpointSet:proof.endpointSet,tokens:rows.map(r=>r.address)};
   });
   const storeExpoTickets=(lease,outcomes)=>transaction(async c=>{
     const g=await held(c,lease,true);
     check(g.proof.transport==='expo'&&Array.isArray(outcomes)&&outcomes.length===g.versions.length);
+    check((await c.query('SELECT 1 AS ok FROM private.plan_notice_submissions WHERE claim=$1',[lease.claim])).rows[0]?.ok===1);
     const records=outcomes.map((item,i)=>{
       const invalid=item.outcome==='declined';
       check(invalid?same(item,{outcome:'declined',invalid:true}):
@@ -236,11 +266,8 @@ export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKe
   });
   async function deliverPrivate(lease,template){
     const job=await transaction(async c=>{
-      const g=await held(c,lease,true);
-      check(g.proof.transport==='vault'&&template===(lease.summary?'summary':g.proof.attempt.kind));
-      const {proof,versions}=await review(c,g.proof.attempt,lease.claim,'submit');
-      check(proof.expires>=lease.expires&&same(versions,g.versions)&&same({...proof,expires:g.proof.expires},g.proof));
-      check((await c.query('INSERT INTO private.plan_notice_submissions(claim) VALUES($1)',[lease.claim])).rowCount===1);
+      const {proof}=await submit(c,lease,'vault');
+      check(template===(lease.summary?'summary':proof.attempt.kind));
       return {lease,template,proof};
     });
     check(fresh(lease.expires));
@@ -252,5 +279,5 @@ export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKe
   }
   return Object.freeze({verifyNoticeImport:safe(verifyNoticeImport),resolveTarget:safe(resolveTarget),
     history:safe(history),verifyNoticeFence:safe(verifyNoticeFence),authorize:safe(authorize),
-    checkout:safe(checkout),storeExpoTickets:safe(storeExpoTickets),deliverPrivate:safe(deliverPrivate)});
+    checkout:safe(checkout),releaseExpo:safe(releaseExpo),storeExpoTickets:safe(storeExpoTickets),deliverPrivate:safe(deliverPrivate)});
 }

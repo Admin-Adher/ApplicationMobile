@@ -4,6 +4,7 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {fixture,org,site,req,create} from './plan-d1-fixture.mjs';
 import {createPlanService} from './plan-service-v3.mjs';
 import {verifyPlanFence} from './plan-fence-v3.mjs';
+import {withFenceSession,openFenceSession,guardSession} from './plan-fence-session-v3.mjs';
 
 const deny=p=>assert.rejects(p,{message:'PLAN_FENCE_CLOSED'});
 const names=['PLAN_CONTROL_GUARD','PLAN_INGRESS_GUARD','PLAN_STORAGE_GUARD'];
@@ -48,8 +49,72 @@ async function setup(t) {
   }
   const verify=(c=claim,bindings=env)=>verifyPlanFence(bindings,c,Pool);
   const service=createPlanService({...x.opts,verifyExternalFence:verify});
-  return {...x,env,claim,mode,log,verify,scope,cmd:service.commands};
+  return {...x,env,claim,mode,log,verify,scope,Pool,cmd:service.commands};
 }
+
+function sessionBindings(x){
+  const lifecycle={starts:0,ends:0};
+  const env={...x.env,PLAN_FENCE_SESSION:'rpc-session-v1'};
+  class Target {}
+  for(const name of names){
+    env[name]={openInspection(){
+      lifecycle.starts++;
+      const stub=guardSession(Target,q=>x.env[name].inspectExclusion(q));
+      const dispose=stub[Symbol.dispose].bind(stub);
+      stub[Symbol.dispose]=()=>{lifecycle.ends++;dispose();};
+      return stub;
+    }};
+  }
+  const command={PLAN_FENCE_SESSION:env.PLAN_FENCE_SESSION,PLAN_FENCE:{
+    openSession(){lifecycle.starts++;return openFenceSession(env,x.Pool,Target);}
+  }};
+  return {env,command,lifecycle};
+}
+
+test('one RPC session uses four service openings but still probes every source twice for every step',async t=>{
+  const x=await setup(t),{command,lifecycle}=sessionBindings(x);
+  let retained;
+  await withFenceSession(command,async scoped=>{
+    retained=scoped.PLAN_FENCE;
+    const service=createPlanService({...x.opts,verifyExternalFence:claim=>retained.verifyFence(claim)});
+    assert.equal((await service.commands.createReserve(req,create)).refresh,'published');
+    assert.deepEqual(lifecycle,{starts:4,ends:0});
+  });
+  const calls=x.log.filter(v=>v.domain);
+  const transactions=x.log.filter(v=>typeof v==='string'&&v.startsWith('BEGIN')).length;
+  assert.ok(transactions>=10);
+  assert.equal(calls.length,transactions*6);
+  assert.equal(new Set(calls.map(c=>c.challenge)).size,calls.length);
+  assert.deepEqual(lifecycle,{starts:4,ends:3});
+  await deny(retained.verifyFence(x.claim));
+  assert.equal((await x.open()).visible.pins.length,1);
+});
+
+test('an idle handler opens no session, and loss of a live hold permanently closes an active one',async t=>{
+  const x=await setup(t),{command,lifecycle}=sessionBindings(x);
+  await withFenceSession(command,async()=>42);
+  assert.equal(lifecycle.starts,0);
+  await withFenceSession(command,async scoped=>{
+    const verify=()=>scoped.PLAN_FENCE.verifyFence(x.claim);
+    await verify();
+    x.mode.guard=r=>r.domain==='storage'?{...r,inFlight:1}:r;
+    await deny(verify());
+    delete x.mode.guard;
+    await deny(verify());
+  });
+  assert.deepEqual(lifecycle,{starts:4,ends:3});
+});
+
+test('partial session setup disposes earlier inspectors and never retries through legacy bindings',async t=>{
+  const x=await setup(t),{env,command,lifecycle}=sessionBindings(x);
+  env.PLAN_STORAGE_GUARD={openInspection:()=>{throw Error('private data');}};
+  const run=c=>withFenceSession(c,scoped=>scoped.PLAN_FENCE.verifyFence(x.claim));
+  await deny(run({...command,PLAN_FENCE_SESSION:'bad'}));
+  await deny(run(command));
+  assert.deepEqual(lifecycle,{starts:3,ends:2});
+  assert.deepEqual(x.log,[]);
+  assert.equal(await withFenceSession(x.env,async arg=>arg===x.env),true);
+});
 
 test('online verification checks each independent hold twice while the primary transaction is open',async t=>{
   const {claim,verify,log}=await setup(t);

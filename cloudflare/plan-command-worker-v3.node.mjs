@@ -7,6 +7,8 @@ import {commandStorage} from './plan-storage-client-v3.mjs';
 import {gzipSync} from 'node:zlib';
 import {fixture,actor,site,org,token,create,plan} from './plan-d1-fixture.mjs';
 import {createPlanCommandWorker} from './plan-command-worker-v3.mjs';
+import {verifyHeadBatch} from '../vercel-app/lib/plan-head-batch-v3.mjs';
+import {layerTuple} from './plan-batch-layers-v3.mjs';
 
 // Load precisely the shared TypeScript decoder without making this test
 // depend on an app build or on the Worker package being installed.
@@ -522,6 +524,74 @@ test('wrong inventory or proof, non-KV layers and corrupt KV cannot reopen a cha
 
 const packedLayout={PLAN_KV_LAYOUT:'packed-v1'};
 const packedBytes=({parts})=>Buffer.concat([parts.image,parts.geometry,parts.detail]);
+
+async function delegated(t){
+  const x=await accountOnly(t,true);
+  const row=x.sql.prepare('SELECT candidate,prepared FROM bt_catalog LIMIT 1').get();
+  const c=JSON.parse(row.candidate),p=JSON.parse(row.prepared),baseline=x.opts.pilot.baseline;
+  const rows=[[plan,c.asset_id,c.object_key,p.etag,layerTuple(p.manifest)]];
+  const settings={PLAN_HEAD_BATCH_MODE:'active',PLAN_HEAD_BATCH_LAYERS:'packed-v1',
+    PLAN_HEAD_BATCH_PIN:digest(JSON.stringify([2,org,site,baseline,rows])),PLAN_HEAD_BATCH_SECRET:secret()};
+  const server={...settings,PLAN_READER_V3_ORG:org,PLAN_READER_V3_SITE:site,PLAN_HEAD_BATCH_BASELINE:baseline,
+    PLAN_READER_V3_KV_LAYOUT:'packed-v1',BUILDTRACK_PLAN_STORE_SECRET:secret(),BUILDTRACK_PLAN_PACKED_SECRET:secret(),
+    R2_ACCOUNT_ID:secret().slice(0,32),R2_ACCESS_KEY_ID:secret().slice(0,32),R2_SECRET_ACCESS_KEY:secret(),
+    R2_BUCKET:'sample'};
+  class AwsClient {
+    sign(target,init){
+      return new Request(target,{...init,headers:{...init.headers,
+        authorization:'AWS4-HMAC-SHA256 Credential='+server.R2_ACCESS_KEY_ID+'/test'}});
+    }
+  }
+  const io={AwsClient,preparedPart,async send(req){
+    assert.equal(req.method,'HEAD');
+    assert.equal(req.headers.get('if-match'),'"one"');
+    x.history.push('server/head');
+    return new Response(null,{headers:{etag:'"one"','content-length':'123'}});
+  },async readPackedPlanKV(key,signal){
+    assert.ok(!signal.aborted);
+    assert.equal(key,x.packedKey);
+    x.history.push('server/kv');
+    return new Response(packedBytes(x));
+  }};
+  x.mode.storage=async req=>verifyHeadBatch(req,server,io);
+  const patch={...x.patch,...settings,...packedLayout,PLAN_OBJECTS:undefined,
+    PLAN_HEAD_BATCH_ORIGIN:'https://fixture.vercel.app'};
+  return {...x,patch};
+}
+
+test('a signed layer batch renews and publishes the compact catalog without a second KV read',async t=>{
+  const x=await delegated(t),before=x.active();
+  await x.worker.scheduled(cron(),{...x.env,...x.patch});
+  const renewed=x.active();
+  assert.ok(renewed&&renewed!==before);
+  assert.equal((await (await x.run(x.patch)).json()).refresh,'published');
+  assert.ok(x.active()&&x.active()!==renewed);
+  assert.equal(x.history.filter(k=>k==='server/head').length,2);
+  assert.equal(x.history.filter(k=>k==='server/kv').length,2);
+  assert.ok(!x.history.includes('kv')&&!x.history.includes('head'));
+  assert.ok(x.history.lastIndexOf('fence/publish')>x.history.lastIndexOf('server/kv'));
+  assert.ok((await x.open()).visible.pins.some(p=>p.id===create.reserve));
+});
+
+test('a failed signed batch or loss of exclusion never retries local storage or republishes the edit',async t=>{
+  for(const failure of ['integrity','proof','fence']){
+    const x=await delegated(t),call=x.mode.storage;
+    if(failure==='integrity')x.parts.image[3]^=1;
+    x.mode.storage=async req=>{
+      const response=await call(req);
+      if(failure==='proof')response.headers.delete('x-bt-proof');
+      if(failure==='fence')x.mode.fence=()=>null;
+      return response;
+    };
+    const result=await (await x.run(x.patch)).json();
+    assert.equal(result.refresh,'pending');
+    assert.equal(x.active(),undefined);
+    assert.equal(x.list('reserves'),null);
+    assert.equal(x.sql.prepare("SELECT count(*) n FROM bt_journal_log WHERE kind='receipts'").get().n,1);
+    assert.equal(x.history.filter(k=>k==='server/kv').length,1);
+    assert.ok(!x.history.includes('kv')&&!x.history.includes('head'));
+  }
+});
 
 test('packed KV uses one exact key for both compact renewal and publication after pinned HEADs',async t=>{
   const x=await accountOnly(t,true),batch=batchFixture(x);

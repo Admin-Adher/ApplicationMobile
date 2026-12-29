@@ -21,6 +21,23 @@ test('the private store binds the verb, body, resource and validity window',asyn
  const data=await invoke('GET')
  assert.equal(await data.text(),'abc')
  assert.equal(data.headers.get('cache-control'),'private, no-store')
+ const group=path.split('/')[3];
+ env.PLAN_SOURCE_KV_GROUPS=group;
+ assert.equal((await invoke('DELETE')).status,403);
+ env.PLAN_SOURCE_KV_PIN=createHash('sha256').update(group).digest('hex');
+ for(const name of ['image.jpg','geometry.json.gz','detail.json.gz']){
+   const object=path.replace('image.jpg',name);
+   assert.equal((await invoke('PUT','new',{path:object})).status,403);
+   assert.equal((await invoke('DELETE',null,{path:object})).status,403);
+ }
+ assert.equal(await (await invoke('GET')).text(),'abc');
+ const other=path.replace(group,'11111111-aaaa-4111-9000-0123456789ab');
+ assert.equal((await invoke('PUT','ok',{path:other})).status,204);
+ assert.equal((await invoke('DELETE',null,{path:other})).status,204);
+ env.PLAN_SOURCE_KV_GROUPS=group+','+group;
+ assert.equal((await invoke('PUT','other',{path:other})).status,403);
+ delete env.PLAN_SOURCE_KV_GROUPS;
+ delete env.PLAN_SOURCE_KV_PIN;
  assert.equal((await invoke('DELETE')).status,204)
  assert.equal(map.size,0)
  const bundle=path.replace(/image\.jpg$/,'packed-v1.bin');

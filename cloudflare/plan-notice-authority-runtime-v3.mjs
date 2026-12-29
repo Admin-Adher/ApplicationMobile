@@ -4,7 +4,7 @@ import {createNoticeAuthority} from './plan-notice-authority-v3.mjs';
 import {privateNoticePilot,createNoticeCompanyKey} from './plan-notice-runtime-v3.mjs';
 
 const allowed=new Map([['history',1],['verifyNoticeFence',1],['authorize',3],
-  ['checkout',1],['storeExpoTickets',2],['deliverPrivate',2]]);
+  ['checkout',1],['releaseExpo',1],['storeExpoTickets',2],['deliverPrivate',2]]);
 const check=v=>{if(!v)throw Error('NOTICE_AUTHORITY');};
 export async function noticeRpc(Pool,env,name,args){
   let pool,vault;

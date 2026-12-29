@@ -8,6 +8,7 @@ import {isDeepStrictEqual as same} from 'node:util';
 import {readReserveD1} from './plan-journal-v3.mjs';
 import {readSheetsD1} from './plan-d1-sheet-v3.mjs';
 import {assertPublishedPhotoCoverage} from './plan-photo-import-v3.mjs';
+import {consumeLayerProof} from './plan-head-batch-v3.mjs';
 
 const check=(ok,message='D1_SOURCE')=>{if(!ok)throw Error(message);};
 const live=t=>Number.isSafeInteger(t)&&t>Date.now();
@@ -240,9 +241,16 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
     check(data&&nonce===lease.nonce&&lease.org===org&&lease.site===site&&live(lease.validUntil)&&
       Object.entries(data.descriptor).every(([k,v])=>lease[k]===v),'LEASE');
     reserved=undefined;
+    if(direct)check(live(evidence.expires),'ACTORS');
     const prepare=Object.hasOwn(readPreparedV2,'forPublication')
       ? await readPreparedV2.forPublication(data.catalog,nonce) : readPreparedV2;
-    await verifyPublicationAssets(data.catalog,site,prepare,lease.validUntil,evidence?.expires);
+    // The signed batch can prove both the conditional HEADs and the full
+    // decode. All other paths still require the local per-sheet decoder.
+    if(!consumeLayerProof(prepare,data.catalog,{org,site,baseline},nonce)){
+      check(typeof prepare==='function','ASSET');
+      await verifyPublicationAssets(data.catalog,site,prepare,lease.validUntil,evidence?.expires);
+    }
+    check(live(lease.validUntil),'LEASE');
     let owners;
     if(direct) {
       check(live(evidence.expires),'ACTORS');
