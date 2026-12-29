@@ -13,6 +13,29 @@ additional database migrations, guarded legacy drain, RPC service and
 final private vault check. An active pilot using this guard must select
 the vault for every channel, including Expo.
 
+## Initial installation on a compact primary
+
+Keep every client, timer and sender disconnected. After importing and
+sealing the baseline, verify the journal reconciliation and the independent
+exclusions. Complete the compact migration before any derived publication.
+Use the offline Node export `compactNoticeBatch({org,site,baseline})` in
+`plan-notice-install-v3.mjs`. Its three inputs come from the approved private
+scope. Never log the arguments or returned parameter list.
+
+Use a single atomic D1 batch with the returned SQL and bound parameters,
+one entry per statement. Do not execute individual files for this layout.
+The initial and final checks are part of the same transaction. The first
+refuses the wrong site, unfinished imports, competing writers, absent
+compact views, existing notice objects or a first publication. The last
+verifies the expected objects and the absence of dispatchable work. Each
+successful check appends one marker to the compact installation table.
+
+Refuse installation if the available free quota cannot fit all 68 statements
+in one transaction with headroom. Never split the batch or retry a timeout.
+Reconcile all 66 definitions, four compact checks and empty notice tables
+on the primary before proceeding. No reset, deletion, activation or
+delivery is part of this procedure.
+
 ## Before enabling the Worker
 
 1. Keep the existing producers under operator control. Follow
@@ -20,7 +43,7 @@ the vault for every channel, including Expo.
    actor and company, prepare the consent import, install revocations,
    reconcile history and independently fence every old delivery path.
    Preview requires the verified fence and drained history too.
-2. On the private writer primary apply the current journal and policy
+2. For the original full layout, apply the current journal and policy
    schemas, then `plan-reminders-v3.sql`, `plan-notice-relay-v3.sql` and
    `plan-notice-provider-v3.sql` in order. Review any existing experimental
    schema first. Keep historical claims, suppressions and receipts intact.

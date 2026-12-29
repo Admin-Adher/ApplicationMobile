@@ -131,6 +131,7 @@ async function fixture(t,beforeImport,options={}) {
       ...pin,org,site,role:'conducteur',actorName:'Reader',permissionsOverride:{},
       permissions:flags.role.permissions,approvedUntil:exp*1000,expires:Date.now()+59000}))};
   }
+  await options.beforePublish?.({opts,sql});
   const service=createPlanService(opts);
   await service.rebuild();
   return {opts,flags,open,list,sql,service,cmd:service.commands};

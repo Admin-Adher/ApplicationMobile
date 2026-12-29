@@ -204,7 +204,10 @@ No client can select the storage layout.
    statement per entry including each entire trigger. A failed batch must
    roll back in full. Do not run individual trigger removals, reapply old
    schemas to this database or upgrade a live database in place.
-3. Install notification schemas only after the compact views. Publish
+3. Install notification schemas only after the compact views. For this
+   layout build the single-use batch with `compactNoticeBatch` in
+   `plan-notice-install-v3.mjs` from the reviewed checkout. Follow the
+   [compact ledger procedure](plan-notice-provider-v3.md). Publish
    using the trusted directory, private asset verifier and real interlock.
    Compare all accounts, per-user reviews, both mobile lists and their
    permissions before connecting any client. Include revocation, expired

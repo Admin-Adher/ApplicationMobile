@@ -30,7 +30,8 @@ Only unambiguous company assignments are eligible before escalation.
 
 ## Private integration
 
-1. Install `plan-reminders-v3.sql` on the private writer binding after the
+1. For compact storage follow the [compact ledger procedure](plan-notice-provider-v3.md).
+   For the original full layout install `plan-reminders-v3.sql` after the
    projection, sync, coordinator, journal, sheet and D1 lock schemas. Protect
    this binding and snapshot ingestion from client access.
 2. Follow `plan-notice-import-v3.md` to refresh both channel policies and
