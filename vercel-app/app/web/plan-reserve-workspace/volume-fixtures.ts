@@ -75,7 +75,12 @@ export function fixtureWalls(sheet:SheetPixels,walls:WallTrace[],fixtures:Fixtur
     });
     if(adjacent.length!==2)return false;
     const [a,b]=adjacent;
-    if(a.u*b.u+a.v*b.v>-.98||Math.abs(line.along(a.mid)-line.along(b.mid))<line.len*.55)return false;
+    const gap=line.along(a.mid)-line.along(b.mid);
+    if(a.u*b.u+a.v*b.v>-.98||Math.abs(gap)<line.len*.55||gap*(a.u*line.u+a.v*line.v)<=0)return false;
+    // A bridge inferred across blank paper does not prove a counter.
+    let inked=0;
+    for(let i=0;i<20;i++)if([-1,0,1].some(k=>line.at((i+.5)*line.len/20,k)<145))inked++;
+    if(inked<17)return false;
     // The opposing basins must be backed by the same, longer divider.
     return lines.some(other=>other.len>line.len*1.6&&Math.abs(line.u*other.u+line.v*other.v)<.1&&
       other.across(a.mid)*other.across(b.mid)<0&&[a,b].every(p=>

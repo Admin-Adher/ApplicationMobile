@@ -144,25 +144,40 @@ export function combineLevels(base: SheetGeometry, extra?: SheetGeometry): Volum
   return [lower, matched || !upper.cover ? upper : {...upper,cover:undefined}];
 }
 
+export async function volumeCandidates(analysis:PlanAnalysis,memory:PlanMemory,lang:Lang){
+  const { comparisonFeatures, suggestZones } = await import('../../../../lib/copilot/plan-intelligence');
+  const features=comparisonFeatures(analysis,memory);
+  function local(data:PlanMemory,features:ReturnType<typeof comparisonFeatures>){
+    const explicit = features.filter(f => f.kind === 'room' && !f.axis && !f.candidate &&
+      !!f.polygon && f.polygon.length >= 3);
+    // Preserve the reader's rejection and overlap checks. Inferred closed
+    // areas must coincide with an observed interior polygon on this sheet.
+    // Never extrude a pin radius, slope, open recess, learned label, or arc.
+    const observed = new Set(analysis.interiors?.filter(i => !i.fragment && !i.terrace && !i.sharedFor &&
+      i.polygon && i.polygon.length >= 3).map(i => i.polygon));
+    const outlines = observed.size ? suggestZones(analysis,data,features,[],lang).filter(f =>
+      f.kind === 'room' && !f.reference && f.polygon && observed.has(f.polygon)) : [];
+    return [...explicit,...outlines].map(({id,label,kind,x,y,polygon,confirmed,candidate}) =>
+      ({id,label,kind,x,y,polygon,confirmed,candidate}));
+  }
+  const candidates=local(memory,features);
+  // A registered room from another sheet can suppress several legitimate
+  // suggestions in the naming UI. It is not evidence of a void or a slab.
+  // Compute physical support independently, still applying every manual
+  // edit and rejection on this sheet. Never attach a pin to this extra pass.
+  if(!memory.references?.length)return {features,candidates,structure:candidates};
+  const source:PlanMemory={version:memory.version,revisions:memory.revisions};
+  const structure=local(source,comparisonFeatures(analysis,source));
+  return {features,candidates,structure};
+}
+
 export async function sheetGeometry(
   sheet: VolumeSheet, analysis: PlanAnalysis | undefined, memory: PlanMemory,
   pins: PlanPin[], lang: Lang, assetId?: string, image?: string, owner?: string,
 ): Promise<SheetGeometry> {
   if (!analysis || !Number.isFinite(analysis.width + analysis.height) ||
       !(analysis.width > 0 && analysis.height > 0)) throw Error('EMPTY');
-  const { comparisonFeatures, suggestZones } = await import('../../../../lib/copilot/plan-intelligence');
-  const features = comparisonFeatures(analysis,memory);
-  const explicit = features.filter(f => f.kind === 'room' && !f.axis && !f.candidate &&
-    !!f.polygon && f.polygon.length >= 3);
-  // Preserve the reader's rejection and overlap checks. Inferred closed
-  // areas must coincide with an observed interior polygon on this sheet.
-  // Never extrude a pin radius, slope, open recess, learned label, or arc.
-  const observed = new Set(analysis.interiors?.filter(i => !i.fragment && !i.terrace && !i.sharedFor &&
-    i.polygon && i.polygon.length >= 3).map(i => i.polygon));
-  const outlines = observed.size ? suggestZones(analysis,memory,features,[],lang).filter(f =>
-    f.kind === 'room' && !f.reference && f.polygon && observed.has(f.polygon)) : [];
-  const candidates = [...explicit,...outlines].map(({id,label,kind,x,y,polygon,confirmed,candidate}) =>
-    ({id,label,kind,x,y,polygon,confirmed,candidate}));
+  const {features,candidates,structure}=await volumeCandidates(analysis,memory,lang);
   if (!candidates.length) throw Error('EMPTY');
   let rooms:PlanFeature[]=candidates;
   let raster:import('../../../../lib/copilot/plan-extract-raster').SheetPixels|undefined;
@@ -176,7 +191,8 @@ export async function sheetGeometry(
     rooms=volumeSupportedRooms(raster,analysis,candidates);
     if (!rooms.length) throw Error('EMPTY');
     const bays:Bay[]=[];
-    const footprints=volumeFootprint(raster,analysis,rooms,bays);
+    const measured=structure===candidates?rooms:volumeSupportedRooms(raster,analysis,structure);
+    const footprints=volumeFootprint(raster,analysis,measured,bays);
     if(raster&&footprints.length){
       const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairFlights,clipStairWalls},{traceGallery},{traceSliders},{traceTerraceEdges},{tracePassage},{lateralReturns},{traceOutdoor},{traceSanitary}]=await Promise.all([
         import('./volume-joins'),import('./volume-openings'),import('./volume-furniture'),import('./volume-stairs'),
@@ -187,7 +203,7 @@ export async function sheetGeometry(
       const joined=refineWallJoints(completeReturns(raster,registrationWalls,bays),raster.width,raster.height);
       const gallery=traceGallery(raster,joined,footprints);
       const glass=traceSliders(raster,gallery.walls,footprints);
-      const terraces=traceTerraceEdges(raster,glass.walls,footprints,rooms,glass.sliders,analysis.interiors);
+      const terraces=traceTerraceEdges(raster,glass.walls,footprints,measured,glass.sliders,analysis.interiors);
       const passage=tracePassage(raster,terraces.walls,footprints,glass.sliders);
       const flights=traceStairFlights(raster,registrationWalls,footprints,analysis.lines);
       const stairs=flights.map(f=>f.poly);
@@ -195,10 +211,10 @@ export async function sheetGeometry(
       const {refinePerimeters}=await import('./volume-perimeter');
       const outdoor=traceOutdoor(raster,analysis.interiors,glass.sliders,footprints);
       const perimeter=refinePerimeters(raster,footprints,lateralReturns(raster,passage.walls,glass.sliders,footprints),
-        glass.sliders,stairs,[...gallery.rails,...terraces.edges],rooms,outdoor);
+        glass.sliders,stairs,[...gallery.rails,...terraces.edges],measured,outdoor);
       const structuralWalls=clipStairWalls(perimeter.walls,flights);
       const openings=traceVolumeOpenings(raster,structuralWalls,perimeter.footprints);
-      const beds=traceBeds(raster,rooms,footprints);
+      const beds=traceBeds(raster,measured,footprints);
       const cover=traceCover(raster,footprints,stairs);
       const fixtures=traceSanitary(raster,perimeter.footprints);
       surfaces={...outdoor,...fixtures,decks:perimeter.decks,footprints:perimeter.footprints,texture:image,structuralWalls,openings,beds,stairs,stairRuns,cover,
@@ -226,7 +242,7 @@ export async function sheetGeometry(
     level.quality={report:{checked:0,repaired:0,remaining:1,issues:[{kind:'evidence',status:'review',count:1}]}};
   }
   return {
-    assetId, axes, registrationWalls, uncertain: !!level.quality?.report.remaining || rooms.length!==candidates.length || !!analysis.partial || !!outlines.length ||
+    assetId, axes, registrationWalls, uncertain: !!level.quality?.report.remaining || rooms.length!==candidates.length || !!analysis.partial || candidates.some(f=>f.candidate) || structure!==candidates ||
       features.some(f => f.kind === 'room' && !f.polygon?.length),
     level,
   };

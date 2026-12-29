@@ -236,3 +236,22 @@ it.each([408,504])('retries only the companion grant after HTTP %i',async status
   expect(send.mock.calls.map(c=>c[0])).toEqual(['/api/copilot/file','/api/storage/resolve','/api/storage/resolve']);
   expect(raw).not.toHaveBeenCalled();
 });
+
+it('separates cross-sheet labels from measured floor support while honoring local rejections',async()=>{
+  const {volumeCandidates}=await import('../vercel-app/app/web/plan-reserve-workspace/volume-source');
+  const extra={x:35,y:12,clue:'closed' as const,polygon:[{x:30,y:5},{x:40,y:5},{x:40,y:18},{x:30,y:18}]};
+  const source={...analysis,interiors:[extra]};
+  const base=await volumeCandidates(source,mem,'fr');
+  expect(base.structure.map(f=>f.polygon)).toEqual([room.polygon,extra.polygon]);
+  const feature={...room,id:'linked',reference:'adjacent',...extra,candidate:true as const};
+  const memory={...mem,references:[feature]};
+  const linked=await volumeCandidates(source,memory,'fr');
+  expect(linked.candidates).toHaveLength(1);
+  expect(linked.structure).toEqual(base.structure);
+  const rejected=await volumeCandidates(source,{...memory,revisions:[{action:'reject',feature:base.structure[1]}]},'fr');
+  expect(rejected.structure).toHaveLength(1);
+  expect(rejected.structure[0].id).toBe(room.id);
+  const without=await volumeCandidates(analysis,{...mem,references:[{...feature,candidate:undefined}]},'fr');
+  expect(without.structure).toHaveLength(1);
+  expect(without.structure[0].id).toBe(room.id);
+});

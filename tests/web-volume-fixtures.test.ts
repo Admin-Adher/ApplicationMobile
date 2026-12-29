@@ -7,6 +7,7 @@ const slab=[box(10,10,190,190)];
 const fixtures={baths:[box(60,40,92,54)],basins:[box(77,83,69,95),box(98,83,106,95)],toilets:[]};
 function drawing(){
   const pixels=new Uint32Array(40000).fill(0xffffffff);
+  pixels.fill(0xff000000,89*200+69,89*200+107);
   for(const y of [41,53])pixels.fill(0xff000000,200*y+64,200*y+89);
   for(const [x,y] of [[76,47],[73,89],[102,89]])pixels[200*y+x]=0xff000000;
   return {pixels,width:200,height:200};
@@ -35,5 +36,12 @@ describe('Distinguish sanitary outlines from partitions',()=>{
     expect(fixtureWalls(sheet,walls,{...fixtures,basins:fixtures.basins.slice(1)},slab)).toEqual(walls);
     expect(fixtureWalls({...sheet,width:40},walls,fixtures,slab)).toEqual(walls);
     expect(fixtureWalls(sheet,walls,fixtures,[])).toEqual(walls);
+  });
+  it('requires a printed counter and two basins facing away from their shared wall',()=>{
+    const walls=[divider,vanity],sheet=drawing();
+    const inward=fixtures.basins.map(q=>q.slice().reverse());
+    expect(fixtureWalls(sheet,walls,{...fixtures,basins:inward},slab)).toEqual(walls);
+    sheet.pixels.fill(0xffffffff,89*200+75,89*200+101);
+    expect(fixtureWalls(sheet,walls,fixtures,slab)).toEqual(walls);
   });
 });
