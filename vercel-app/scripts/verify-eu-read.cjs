@@ -1,0 +1,76 @@
+'use strict';
+// A preview has no write credentials on the new storage. The exported index
+// contains only opaque fingerprints. Never include a path or a signed URL.
+const { createHash } = require('node:crypto');
+const { writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { AwsClient } = require('aws4fetch');
+const sha = value => createHash('sha256').update(value).digest('hex');
+const check = ok => { if (!ok) throw Error('EU_STORAGE_CHECK'); };
+const tag = (s,k) => (s.split('<'+k+'>')[1]?.split('</'+k+'>')[0] || '')
+  .replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"')
+  .replaceAll('&apos;', "'").replaceAll('&amp;', '&');
+const safe = key => !!key && !/[\\?#\x00-\x1f\x7f]/.test(key) &&
+  key.split('/').every(s=>s && s!=='.' && s!=='..');
+async function collect(client,root,web,plan) {
+  const request = await client.sign(root+'?list-type=2&max-keys=1000');
+  const response = await fetch(request,{redirect:'error',signal:AbortSignal.timeout(12000)});
+  check(response.status===200);
+  const xml = await response.text();
+  check(xml.length<2500000 && tag(xml,'IsTruncated')==='false');
+  const items = xml.split('<Contents>').slice(1).map(text=>{
+    const row = text.split('</Contents>')[0];
+    const key=tag(row,'Key'), n=Number(tag(row,'Size')), etag=tag(row,'ETag').replaceAll('"','');
+    check(safe(key) && Number.isSafeInteger(n) && n>0 && /^[a-f0-9]{32}$/.test(etag));
+    return {key,n,etag};
+  });
+  check(items.length>0 && items.length===Number(tag(xml,'KeyCount')));
+  const sample=items.reduce((a,b)=>a.n<b.n?a:b);
+  const url = new URL(root+'/'+sample.key.split('/').map(encodeURIComponent).join('/'));
+  url.searchParams.set('X-Amz-Expires','60');
+  const signed=await client.sign(url.href,{method:'GET',aws:{signQuery:true}});
+  const r=await fetch(signed,{redirect:'error',headers:web?{Origin:web}:{},signal:AbortSignal.timeout(10000)});
+  check(r.status===200 && !r.redirected && !r.headers.has('content-encoding') &&
+    r.headers.get('etag')==='"'+sample.etag+'"' && r.headers.get('content-length')===String(sample.n));
+  if(web)check(r.headers.get('access-control-allow-origin')===web);
+  if(plan)check(r.headers.get('content-type')?.split(';')[0]==='application/pdf');
+  const buffer=Buffer.from(await r.arrayBuffer());
+  check(buffer.length===sample.n && createHash('md5').update(buffer).digest('hex')===sample.etag);
+  return items.map(({key,n,etag})=>[sha(key),n,etag,plan]);
+}
+async function build(env=process.env) {
+  const {BT_EU_ACCOUNT:account,BT_EU_PLANS:plans,BT_EU_MEDIA:media,
+    BT_EU_ACCESS_KEY_ID:accessKeyId,BT_EU_SECRET_ACCESS_KEY:secretAccessKey,
+    BT_EU_BINDINGS:bindings,BT_EU_PIN:pin,BT_EU_WEB_ORIGIN:web}=env;
+  check(['preview','production'].includes(env.VERCEL_ENV) && env.VERCEL==='1' &&
+    /^[a-f0-9]{32}$/.test(account||'') && account!==env.R2_ACCOUNT_ID &&
+    [plans,media].every(x=>/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(x||'')) && plans!==media &&
+    /^[a-f0-9]{32}$/.test(accessKeyId||'') && accessKeyId!==env.R2_ACCESS_KEY_ID &&
+    /^[a-f0-9]{64}$/.test(secretAccessKey||'') && secretAccessKey!==env.R2_SECRET_ACCESS_KEY &&
+    /^[a-f0-9]{64}$/.test(pin||'') && bindings && (!web || /^https:\/\/[a-z0-9.-]+$/.test(web)));
+  const client=new AwsClient({accessKeyId,secretAccessKey,service:'s3',region:'auto',retries:0});
+  const base='https://'+account+'.eu.r2.cloudflarestorage.com/';
+  const [a,b]=await Promise.all([collect(client,base+plans,web,true),collect(client,base+media,web,false)]);
+  const list=a.concat(b).sort(([x],[y])=>x<y?-1:x>y?1:0);
+  const proof=Buffer.from(bindings,'base64');
+  check(new Set(list.map(x=>x[0])).size===list.length && proof.length===32*list.length &&
+    proof.toString('base64')===bindings);
+  const rows=list.map(([h,n,e],i)=>[h,proof.subarray(32*i,32*(i+1)).toString('hex'),n,e]);
+  check(sha(JSON.stringify(rows))===pin);
+  // Bind the container class as well. A moved key must never cross from
+  // a document to a photo, even when the binary contents are identical.
+  const verified=rows.map((row,i)=>[...row,list[i][3]]);
+  check(sha(JSON.stringify(verified))===env.BT_EU_SCOPE_PIN);
+  return {verified,plans:a.length,media:b.length};
+}
+if(require.main===module){
+  const env=process.env;
+  if(env.BT_EU_ACCOUNT || env.BT_EU_MODE==='active') {
+    build(env).then(({verified,plans,media})=>{
+      writeFileSync(join(__dirname,'../lib/eu-inventory.json'),JSON.stringify(verified));
+      console.log('[eu-read] verified documents='+plans+' media='+media+' signed reads=2 cors='+
+        Boolean(env.BT_EU_WEB_ORIGIN));
+    }).catch(()=>{console.error('[eu-read] validation failed');process.exitCode=1;});
+  }
+}
+module.exports={build};
