@@ -11362,7 +11362,7 @@ function WebPdfPlan({
   // a separate tab would detach it from expiry and account changes.
   const externalUri = allowExternalOpen ? uri : '';
   const pdfShell = (
-    <PlanStudio selection={studio} lang={lang} planId={String(planContext.id)}
+    <PlanStudio selection={studio} mountedPdf={isImage ? undefined : currentPdf} lang={lang} planId={String(planContext.id)}
       projectId={planContext.projectId} url={uri} page={pageNumber} fullscreen={isFullscreen}
       locked={Boolean(annotationMode || moveMode || requestedPlacement || requestedCreateMode || error || pendingAnnotationWrites)}
       onPin={onPinClick}>

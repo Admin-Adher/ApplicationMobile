@@ -61,7 +61,8 @@ function Divider({width, update, label, stacked}:{width:number; update:(n:number
 
 // The original PDF stays mounted, retaining the current page, drafts, zoom and access lifetime.
 // Geometry is requested only after a deliberate switch; neither view edits the source file.
-export function PlanStudio({selection, projectId, planId, page, lang, url, locked, fullscreen, onPin, children}:{
+export function PlanStudio({selection, mountedPdf, projectId, planId, page, lang, url, locked, fullscreen, onPin, children}:{
+  mountedPdf?:()=>Promise<Blob|undefined>;
   selection?:StudioSelection; projectId:string; planId:string; page:number; lang:Lang; url:string;
   locked:boolean; fullscreen:boolean; onPin:(id:string)=>void; children:(overlay:ReactNode)=>ReactNode;
 }) {
@@ -85,8 +86,8 @@ export function PlanStudio({selection, projectId, planId, page, lang, url, locke
   const pins=useMemo(()=>page===1 ? selection?.pins ?? [] : [],[page,selection?.pins]);
   const showPins=!spatial || (markers ?? pins.length<=12);
   const pinLabel=lang==='fr'?'Réserves':lang==='es'?'Incidencias':'Issues';
-  const {levels,error,warning,loading,progress,retry}=useVolumeSource({
-    enabled:spatial, userId:selection?.userId ?? '',projectId,planId,lang,page,
+  const {levels,error,warning,loading,progress,retry,provisional}=useVolumeSource({
+    enabled:spatial, mountedPdf, userId:selection?.userId ?? '',projectId,planId,lang,page,
     label:selection?.level || String(page), revision:selection?.revision ?? '', version:selection?.version,
     currentUrl:url, pilotUrl:selection?.pilot ? url : undefined, pins, building:selection?.building,
     other:companion && selection?.building ? {planId:companion.id,label:companion.level,
@@ -110,7 +111,7 @@ export function PlanStudio({selection, projectId, planId, page, lang, url, locke
     if(!spatial)return;
     void Promise.all([
       import('./VolumeViewer'),import('./volume-footprint'),import('./volume-walls'),
-      import('./volume-audit'),import('./volume-learning'),import('./volume-sanitary'),
+      import('./volume-audit'),import('./volume-learning'),import('./volume-sanitary'),import('./volume-seating'),
       import('./volume-perimeter'),import('./volume-stairs'),import('./volume-outdoor'),
     ]).catch(()=>undefined);
   },[spatial]);
@@ -140,7 +141,7 @@ export function PlanStudio({selection, projectId, planId, page, lang, url, locke
       {split && <Divider width={ratio} update={setRatio} label={t[4]} stacked={stacked}/>}
       {spatial && <section className={ui.volume} aria-label={t[2]}>
         {warning && <div className={ui.note} role="status">{warning}</div>}
-        {selection?.selectedId && primary && !selected && <div className={ui.note} role="status">{t[11]}</div>}
+        {selection?.selectedId && primary && !selected && !provisional && <div className={ui.note} role="status">{t[11]}</div>}
         {loading ? pending : error || !primary?.rooms.length ? <div role="status" className={ui.state}>
           <span>{error || t[9]}</span><div><button type="button" onClick={()=>selection?.change('plan')}>{t[7]}</button>
           <button type="button" onClick={retry}>{t[6]}</button></div></div> :

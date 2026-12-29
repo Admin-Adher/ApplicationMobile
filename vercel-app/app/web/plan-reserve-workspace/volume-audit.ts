@@ -14,7 +14,7 @@ export type VolumeSite=Pick<VolumeIssue,'kind'|'status'>&{x:number;y:number};
 type Coverage={ink:number;edge:number;obstruction:number;overlap:number;width:number;height:number;walls:number;rooms:number;symbols:number;interior:number;secondPass:boolean};
 export type VolumeReport={coverage?:Coverage;checked:number;repaired:number;remaining:number;issues:VolumeIssue[];sites?:VolumeSite[]};
 type Kind=VolumeIssue['kind'];
-const furniture=['beds','chairs','loungers','tables','coffeeTables','baths','basins','toilets','bidets'] as const;
+const furniture=['beds','chairs','loungers','tables','coffeeTables','sofas','armchairs','lowTables','sideTables','rugs','baths','basins','toilets','bidets'] as const;
 const valid=(p:Point)=>!!p && Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
 const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
 const mix=(a:Point,b:Point,k:number)=>({x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k});
@@ -265,6 +265,7 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
     const seen=new Set<string>(),result:WallTrace[]=[],prior:WallTrace[]=[];
     const current=source.structuralWalls??[];
     const doors=[...source.doors??[]];
+    const returns:WallTrace[]=[];
     const keep=new Set(fixtureWalls(sheet,current,fixtures,rings));
     let probeBudget=50000;
     for(const line of current){
@@ -358,7 +359,7 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
          quads.some(q=>insideRoom(a,q)||q.some((p,i)=>intersects(a,b,p,q[(i+1)%4]))))continue;
       note('wall','return/'+spanId(a,b),mix(a,b,.5));
       if(canAdjust&&!options?.conservative&&!watch.has('sanitary')&&!watch.has('wall')&&!watch.has('door')){
-        result.push(line);sensitive++;changes++;
+        returns.push(line);result.push(line);sensitive++;changes++;
       }
     }
     if(source.structuralWalls&&changes)candidate.structuralWalls=result;
@@ -386,7 +387,7 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
       }
       if(dense>=30)note('wall','edge/'+key(edge.a),mix(edge.a,edge.b,.5));
     }
-    return {candidate,checked,flags,changes,sensitive,positions};
+    return {candidate,checked,flags,changes,sensitive,positions,returns};
   };
   let before=measure(level,true);
   // A large multi-room drawing with no apparent access warrants a second
@@ -415,7 +416,10 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
   // Inspect the uncut drawing so a new cut cannot validate itself.
   // Existing openings are annotations, never counted as repairs.
   if(!level.passages&&walls.length&&!(options?.conservative||watch.has('door'))){
-    const existing=openDoors(sheet,walls);
+    // A verified terminal can serve as one jamb. Never feed an inferred
+    // door cut back to the detector, even when it passed the audit.
+    const added=before.returns.filter(r=>final.level.structuralWalls?.includes(r));
+    const existing=openDoors(sheet,added.length?[...walls,...added]:walls);
     coverage.symbols+=existing.length;
     const passages=existing.filter(g=>internalDoor(g,true)&&!unique.some(d=>sameDoor(d,g)));
     coverage.interior+=passages.length;

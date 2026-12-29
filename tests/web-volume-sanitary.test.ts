@@ -47,9 +47,43 @@ describe('Printed bathroom fixtures',()=>{
       expect(traceSanitary(sheet,rings)).toEqual({baths:[],basins:[],toilets:[],bidets:[]});
     expect(traceSanitary({...sheet,width:201},[slab]).baths).toEqual([]);
   });
+  it('does not use a sink in a courtyard or across a gap as proof of a paired vanity',()=>{
+    const sheet=symbols();
+    for(const [x,right] of [[80,95],[75,78]]){
+      const gap=[{x:x/2,y:45},{x:right/2,y:45},{x:right/2,y:55},{x:x/2,y:55}];
+      const fixtures=traceSanitary(sheet,[slab,gap]);
+      expect(fixtures.baths).toHaveLength(1);
+      expect(fixtures.toilets).toHaveLength(1);
+      expect(fixtures.basins).toEqual([]);
+    }
+  });
 });
 
 describe('Sanitary symbols crossed by other strokes',()=>{
+  function shortTaps(mode='both',transpose=false){
+    const sheet=symbols({tank:mode!=='no-pan',drain:mode!=='no-bath'});
+    const ink=(x:number,y:number,dark=true)=>{sheet.pixels[y*200+x]=dark?0xff111111:0xffffffff;};
+    for(let y=91;y<=108;y++)for(let x=51;x<105;x++)ink(x,y,false);
+    if(mode!=='no-backing')for(let x=56;x<98;x++)ink(x,93);
+    for(const mid of [65,87]){
+      if(mid===87&&mode==='solo')continue;
+      for(let y=96;y<=104;y++)for(let x=mid-6;x<=mid+6;x++){
+        const rim=Math.abs(x-mid)>=5||Math.abs(y-100)>=3;
+        const tap=Math.abs(x-mid)<=1&&(mid===87&&mode==='opposed'?y>=101:y<=99);
+        ink(x,y,rim||(tap&&mode!=='no-taps'));
+      }
+    }
+    if(transpose)sheet.pixels=sheet.pixels.map((_,k)=>sheet.pixels[(k%200)*200+Math.floor(k/200)]);
+    return traceSanitary(sheet,[slab]).basins;
+  }
+  it.each([false,true])('keeps the direction of short taps on a shared counter, transpose=%s',transpose=>{
+    const pair=shortTaps('both',transpose);
+    expect(pair).toHaveLength(2);
+    for(const [back,,,front] of pair)expect(transpose?front.x:front.y).toBeGreaterThan(transpose?back.x:back.y);
+  });
+  it.each(['no-backing','no-taps','opposed','solo','no-pan','no-bath'])('does not infer short-tap pairs with %s',mode=>{
+    expect(shortTaps(mode)).toEqual([]);
+  });
   it('requires the inner and outer rims and a drain through diagonal hatching',()=>{
     const read=(rim:boolean,drain:boolean)=>{
       const width=80,height=50,pixels=new Uint32Array(width*height).fill(0xffffffff);

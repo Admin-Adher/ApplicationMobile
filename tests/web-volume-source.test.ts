@@ -257,3 +257,33 @@ it('separates cross-sheet labels from measured floor support while honoring loca
   expect(without.structure).toHaveLength(1);
   expect(without.structure[0].id).toBe(room.id);
 });
+
+describe('Provisional view of an already painted page',()=>{
+  it('never obtains new assets or reads a companion, a pilot URL or incomplete bytes',async()=>{
+    const {mountedVolume}=await reader();
+    const send=vi.fn();vi.stubGlobal('fetch',send);
+    const active={...sheet,currentUrl:'https://example.invalid/a'};
+    const local=vi.fn().mockResolvedValue(undefined);
+    auth.mockResolvedValue(session);
+    await mountedVolume(sheet,local,signal);
+    await mountedVolume({...active,pilotUrl:'blob:test'},local,signal);
+    expect(local).not.toHaveBeenCalled();
+    await mountedVolume(active,local,signal);
+    await mountedVolume(active,async()=>new Blob(['text'],{type:'text/plain'}),signal);
+    expect(blob).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+  it('discards a late read when the owner leaves the document',async()=>{
+    const {mountedVolume}=await reader();
+    const control=new AbortController();
+    auth.mockResolvedValue(session);
+    await expect(mountedVolume({...sheet,currentUrl:'https://example.invalid/a'},async()=>{
+      control.abort();return new Blob(['%PDF-x'],{type:'application/pdf'});
+    },control.signal)).rejects.toThrow();
+    expect(blob).not.toHaveBeenCalled();
+    auth.mockResolvedValue({...session,data:{session:{...session.data.session,user:{id:'another'}}}});
+    const read=vi.fn();
+    await expect(mountedVolume({...sheet,currentUrl:'https://example.invalid/a'},read,signal)).rejects.toThrow('SESSION');
+    expect(read).not.toHaveBeenCalled();
+  });
+});

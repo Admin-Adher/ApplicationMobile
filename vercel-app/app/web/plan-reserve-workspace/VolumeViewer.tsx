@@ -1,6 +1,7 @@
 'use client';
 
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {parseCeilingMeters,parseScale} from './volume-heights';
 import { pinLabels } from '../../../../lib/copilot/planPinView';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
@@ -146,6 +147,32 @@ function Floor({floor,focus,uid,choose}:{
   </g>;
 }
 
+type HeightChoice={ceilingMeters:number;scale?:number};
+function HeightControl({level,choice,change,lang}:{level:VolumeLevel;choice?:HeightChoice;change:(v?:HeightChoice)=>void;lang:Lang}){
+  const t=(fr:string,en:string,es:string)=>lang==='fr'?fr:lang==='es'?es:en;
+  const [height,setHeight]=useState(String(choice?.ceilingMeters??2.7));
+  const [scale,setScale]=useState(String(choice?.scale??level.printScale??''));
+  const [invalid,setInvalid]=useState(false);
+  return <details className={css.measure}>
+    <summary>{t('Hauteur des murs','Wall height','Altura de muros')} · {choice?choice.ceilingMeters+' m':
+      level.metersPerWidth||level.printScale?t('2,70 m estimés','2.70 m estimated','2,70 m estimados'):t('Relative','Relative','Relativa')}</summary>
+    <p>{level.metersPerWidth?t('Plan étalonné','Calibrated plan','Plano calibrado'):
+      level.printScale?t('Échelle imprimée','Printed scale','Escala impresa')+' 1/'+level.printScale:
+      t('Échelle à préciser','Enter the scale','Introduce la escala')}</p>
+    {!level.metersPerWidth&&<label>{t('Échelle 1 /','Scale 1 /','Escala 1 /')}<input maxLength={14} inputMode="decimal" value={scale} onChange={e=>setScale(e.target.value)}/></label>}
+    <label>{t('Sous plafond (m)','Ceiling height (m)','Altura libre (m)')}<input maxLength={15} inputMode="decimal" value={height} onChange={e=>setHeight(e.target.value)}/></label>
+    <button type="button" onClick={()=>{
+      const h=parseCeilingMeters(height),s=parseScale(scale);
+      if(!h||(!s&&!level.metersPerWidth)){setInvalid(true);return;}
+      change({ceilingMeters:h,scale:level.metersPerWidth?undefined:s});setInvalid(false);
+    }}>{t('Appliquer à ce niveau','Apply to this level','Aplicar a esta planta')}</button>
+    {choice&&<button type="button" onClick={()=>{setInvalid(false);setHeight('2.7');setScale(String(level.printScale??''));change();}}>
+      {t('Réinitialiser','Reset','Restablecer')}</button>}
+    {invalid&&<p role="alert">{t('Vérifiez la hauteur et l’échelle.','Check height and scale.','Comprueba la altura y la escala.')}</p>}
+    <small>{t('Réglage temporaire de la vue. Épaisseur de dalle inconnue.','View setting only. Slab thickness is unknown.','Ajuste temporal. Espesor de losa desconocido.')}</small>
+  </details>;
+}
+
 export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true,onRecheck}:Props) {
   const t=copy[lang], labels=pinLabels(lang);
   const uid=useId().replace(/:/g,'');
@@ -173,7 +200,12 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
     observer.observe(el);
     return ()=>observer.disconnect();
   },[]);
-  const floors=useMemo(()=>prepareVolumes(levels,activeId),[levels,activeId]);
+  const [heights,setHeights]=useState(new Map<string,HeightChoice>());
+  const selectedSheet=levels.find(l=>l.id===activeId);
+  const floors=useMemo(()=>prepareVolumes(levels.map(l=>{
+    const manual=heights.get(l.id);
+    return manual?{...l,ceilingMeters:manual.ceilingMeters,printScale:manual.scale??l.printScale}:l;
+  }),activeId),[levels,activeId,heights]);
   const canExplode=floors.length>1;
   const all=exploded && canExplode;
   const padX=all ? Math.min(93,size.w*.15):Math.min(42,size.w*.07);
@@ -206,9 +238,9 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const current=scene.find(f=>f.active);
   const inspect=inspection?.id===activeId&&current?.[inspection.kind][inspection.index]?inspection:undefined;
   const featureNames=lang==='fr'?
-    {doors:'Porte rétablie',passages:'Passage existant',baths:'Baignoire',basins:'Vasque',toilets:'WC',bidets:'Bidet'}:lang==='es'?
-    {doors:'Puerta recuperada',passages:'Paso existente',baths:'Bañera',basins:'Lavabo',toilets:'Inodoro',bidets:'Bidé'}:
-    {doors:'Restored door',passages:'Existing passage',baths:'Bathtub',basins:'Basin',toilets:'Toilet',bidets:'Bidet'};
+    {doors:'Porte rétablie',passages:'Passage existant',baths:'Baignoire',basins:'Vasque',toilets:'WC',bidets:'Bidet',sofas:'Canapé',armchairs:'Fauteuil'}:lang==='es'?
+    {doors:'Puerta recuperada',passages:'Paso existente',baths:'Bañera',basins:'Lavabo',toilets:'Inodoro',bidets:'Bidé',sofas:'Sofá',armchairs:'Sillón'}:
+    {doors:'Restored door',passages:'Existing passage',baths:'Bathtub',basins:'Basin',toilets:'Toilet',bidets:'Bidet',sofas:'Sofa',armchairs:'Armchair'};
   const closeInspection=()=>{setInspection(undefined);move(initialCamera);};
   function examine(kind:Inspection['kind'],index=0){
     setInspection({id:activeId,kind,index});
@@ -229,8 +261,8 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   };
   const selected=current?.markers.find(m=>m.pin.id===selectedPinId);
   const focus=picked?.floor===activeId && picked.pin===selectedPinId ? picked.room : selected?.room;
-  const optional=scene.some(f=>f.cover || f.baths.length || f.toilets.length || f.bidets.length || f.basins.length || f.passages.length || f.doors.length || f.openings.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
-  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],bidets:[],basins:[],beds:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
+  const optional=scene.some(f=>f.cover || f.baths.length || f.toilets.length || f.bidets.length || f.basins.length || f.passages.length || f.doors.length || f.openings.length || f.sofas.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
+  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],bidets:[],basins:[],beds:[],sofas:[],armchairs:[],lowTables:[],sideTables:[],rugs:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
   const canTrace=scene.some(f=>f.texture);
   const drawing=ink && canTrace;
   const previousCamera=useRef(camera);
@@ -388,17 +420,23 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
         {showInfo && <div className={css.info} onKeyDown={e=>{if(e.key==='Escape')setShowInfo(false);}}>
           {quality&&<VolumeReview quality={quality} lang={lang} label={current.label} showing={showing}
             toggle={current.texture?locate:undefined} retry={onRecheck}/>}
-          {!fallback&&(['doors','passages','baths','basins','toilets','bidets'] as const).some(k=>current[k].length>0)&&
+          {!fallback&&(['doors','passages','baths','basins','toilets','bidets','sofas','armchairs'] as const).some(k=>current[k].length>0)&&
             <section className={css.examine}>
               <strong>{lang==='fr'?'Examiner en gros plan':lang==='es'?'Examinar de cerca':'Inspect up close'}</strong>
-              {(['doors','passages','baths','basins','toilets','bidets'] as const).map((kind,i)=>{
+              {(['doors','passages','baths','basins','toilets','bidets','sofas','armchairs'] as const).map((kind,i)=>{
                 const n=current[kind].length;
-                const name=(lang==='fr'?['Portes rétablies','Passages existants','Baignoires','Vasques','WC','Bidets']:
-                  lang==='es'?['Puertas recuperadas','Pasos existentes','Bañeras','Lavabos','Inodoros','Bidés']:
-                  ['Restored doors','Existing passages','Bathtubs','Basins','Toilets','Bidets'])[i];
+                const name=(lang==='fr'?['Portes rétablies','Passages existants','Baignoires','Vasques','WC','Bidets','Canapés','Fauteuils']:
+                  lang==='es'?['Puertas recuperadas','Pasos existentes','Bañeras','Lavabos','Inodoros','Bidés','Sofás','Sillones']:
+                  ['Restored doors','Existing passages','Bathtubs','Basins','Toilets','Bidets','Sofas','Armchairs'])[i];
                 return n?<button key={kind} type="button" onClick={()=>examine(kind)}>{name} ({n})</button>:null;
               })}
             </section>}
+          {selectedSheet&&quality&&<HeightControl key={activeId} level={selectedSheet} lang={lang}
+            choice={heights.get(activeId)} change={value=>setHeights(old=>{
+              const next=new Map(old);
+              if(value)next.set(activeId,value);else next.delete(activeId);
+              return next;
+            })}/>}
           <span>{t.estimated} {partial && t.partial+'.'}</span>
           {scene.some(f=>f.cover) && <span>{lang==='fr'?'Le contour double suggère une couverture. Il ne prouve ni la hauteur ni l’accès à cette surface.'
             :lang==='es'?'La cubierta es indicativa. No se conocen su altura ni su accesibilidad.'
@@ -415,10 +453,10 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
                 return sum+p.x*q.y-p.y*q.x;
               },0)>0).length}</b>
             </span>}
-            {(lang==='fr'?['Baies coulissantes','Lits','Volées d’escalier','Poteaux','Banquettes de terrasse','Tables rondes','Terrasses délimitées','Chaises','Tables basses']:
-              lang==='es'?['Correderas','Camas','Tramos de escalera','Pilares','Asientos de terraza','Mesas redondas','Terrazas delimitadas','Sillas','Mesas auxiliares']:
-              ['Sliding doors','Beds','Stair flights','Posts','Terrace seats','Round tables','Outlined terraces','Chairs','Coffee tables']).map((name,i)=>{
-                const count=[current.sliders,current.beds,current.stairs,current.posts,current.loungers,current.tables,current.decks,current.chairs,current.coffeeTables][i].length;
+            {(lang==='fr'?['Baies coulissantes','Lits','Volées d’escalier','Poteaux','Banquettes de terrasse','Tables rondes','Terrasses délimitées','Chaises','Tables de terrasse','Canapés','Fauteuils','Tables basses','Guéridons','Tapis']:
+              lang==='es'?['Correderas','Camas','Tramos de escalera','Pilares','Asientos de terraza','Mesas redondas','Terrazas delimitadas','Sillas','Mesas de terraza','Sofás','Sillones','Mesas de centro','Mesitas','Alfombras']:
+              ['Sliding doors','Beds','Stair flights','Posts','Terrace seats','Round tables','Outlined terraces','Chairs','Patio tables','Sofas','Armchairs','Coffee tables','Side tables','Rugs']).map((name,i)=>{
+                const count=[current.sliders,current.beds,current.stairs,current.posts,current.loungers,current.tables,current.decks,current.chairs,current.coffeeTables,current.sofas,current.armchairs,current.lowTables,current.sideTables,current.rugs][i].length;
                 if(!count)return null;
                 return <span key={name}>{name}<b>{count}</b></span>;
               })}

@@ -130,3 +130,26 @@ describe('Bathroom fixtures',()=>{
     expect(t.color(50,53)[0]).toBeGreaterThan(170);
   });
 });
+
+describe('Interior seating rendering',()=>{
+  const shape=[{x:22,y:28},{x:78,y:28},{x:78,y:70},{x:22,y:70}];
+  it.each(['sofas','armchairs','lowTables'] as const)('renders raised %s within the measured bounds and behind partitions',kind=>{
+    const t=target();
+    t.buffer.livingPiece(shape,kind);
+    expect(t.color(50,45)[3]).toBe(255);
+    expect(t.color(15,45)[3]).toBe(0);
+    expect(t.color(85,45)[3]).toBe(0);
+    t.buffer.strip({x:1,y:59},{x:99,y:59},4);
+    expect(t.color(50,45)).toEqual(t.color(15,45));
+  });
+  it('distinguishes a rounded chair from a sofa and keeps the selected floor tint',()=>{
+    const sofa=target(),chair=target(),highlight=target(true);
+    sofa.buffer.livingPiece(shape,'sofas');
+    chair.buffer.livingPiece(shape,'armchairs');
+    highlight.buffer.livingPiece(shape,'sofas');
+    expect(chair.color(24,28)[3]).toBe(0);
+    expect(sofa.color(24,28)[3]).toBe(255);
+    expect(sofa.color(50,49)[0]).toBeGreaterThan(sofa.color(50,49)[2]);
+    expect(highlight.color(50,49)[0]).toBeLessThan(highlight.color(50,49)[2]);
+  });
+});

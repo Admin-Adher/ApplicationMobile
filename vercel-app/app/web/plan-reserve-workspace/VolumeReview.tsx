@@ -1,5 +1,6 @@
 'use client';
 
+import {delta,repeated,type Share} from './volume-share';
 import { useState } from 'react';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import type { VolumeIssue } from './volume-audit';
@@ -54,7 +55,7 @@ function assessment(lang:Lang){
   };
 }
 
-function Feedback({initial,lang,retry}:{initial:Review;lang:Lang;retry?:()=>void}){
+function Feedback({initial,lang,retry,share}:{share?:Share;initial:Review;lang:Lang;retry?:()=>void}){
   const t=assessment(lang);
   const [last,setLast]=useState(initial);
   const [state,setState]=useState<'ready'|'saved'|'error'>('ready');
@@ -71,7 +72,13 @@ function Feedback({initial,lang,retry}:{initial:Review;lang:Lang;retry?:()=>void
     setState(next?'saved':'error');
   }
   function choose(action:Vote|'undo'|'reset'|'forgetImport'){
-    save(updateReview(last,action));
+    const before=repeated(last);
+    const next=updateReview(last,action);
+    save(next);
+    if(next&&share&&action!=='forgetImport'){
+      const change=delta(before,repeated(next),action==='reset');
+      if(change.add||change.remove)share.send(change.add,change.remove);
+    }
   }
   async function copyProfile(){
     const value=exportProfile(last);
@@ -82,9 +89,20 @@ function Feedback({initial,lang,retry}:{initial:Review;lang:Lang;retry?:()=>void
       setCopy(previous=>previous?.code===value?{code:value,message:t.copied}:previous);
     }catch{ /* The selectable field also works without clipboard permission. */ }
   }
+  const tr=(fr:string,en:string,es:string)=>lang==='fr'?fr:lang==='es'?es:en;
   return <details className={css.feedback}>
     <summary>{t.feedback}</summary>
     <p>{t.help}</p>
+    {share&&<>
+      <p>{tr('Les contrôles récurrents sont partagés automatiquement entre vos appareils sur ce chantier. Les plans et avis individuels restent sur cet appareil.',
+        'Repeated checks sync across your devices for this site. Drawings and individual votes stay local.',
+        'Los controles repetidos se comparten entre tus dispositivos para esta obra. Los planos y votos individuales se quedan en este dispositivo.')}</p>
+      <div role="status">{share.state==='ready'?tr('Contrôles synchronisés','Checks synced','Controles sincronizados'):
+        share.state==='pending'?tr('Synchronisation des contrôles…','Syncing checks…','Sincronizando controles…'):
+        tr('Mode local · Synchronisation indisponible','Local mode · Sync unavailable','Modo local · Sin sincronización')}
+        {share.shared.length>0&&' · '+share.shared.map(k=>names[lang][k]).join(', ')}</div>
+      {share.state==='local'&&<button type="button" onClick={()=>share.send(0,0)}>{tr('Réessayer','Retry','Reintentar')}</button>}
+    </>}
     {last.vote&&<strong>{t.vote} · {last.vote==='ok'?t.ok:names[lang][last.vote]}</strong>}
     <div className={css.actions}>
       <select aria-label={t.other} value={kind} onChange={e=>setKind(e.currentTarget.value as typeof kind)}>
@@ -117,7 +135,8 @@ function Feedback({initial,lang,retry}:{initial:Review;lang:Lang;retry?:()=>void
     </details>
     <div role="status">{state==='error'?t.unavailable:state==='saved'?t.saved:null}</div>
     {state==='saved'&&retry&&<button className={css.recheck} type="button" onClick={retry}>{t.recheck}</button>}
-    {last.history&&(confirm?<div className={css.actions}>
+    {(last.history||!!share?.shared.length)&&(confirm?<div className={css.actions}>
+      {share&&<small>{tr('Efface aussi les contrôles partagés pour cette famille sur vos appareils.','Also clears shared checks for this family across your devices.','También borra los controles compartidos de esta familia en tus dispositivos.')}</small>}
       <button type="button" onClick={()=>choose('reset')}>{t.confirm}</button>
       <button type="button" onClick={()=>setConfirm(false)}>{t.cancel}</button>
     </div>:<button className={css.forget} type="button" onClick={()=>setConfirm(true)}>{t.reset}</button>)}
@@ -155,6 +174,6 @@ export function VolumeReview({quality,lang,showing,toggle,retry,label}:{
       {!c.interior&&<p>{lang==='fr'?'Aucun passage intérieur confirmé. Vérifiez le tracé PDF.':lang==='es'?'Sin pasos confirmados. Revise el PDF.':'No confirmed interior passages. Check the PDF.'}</p>}
     </details>}
     <small>{t.limits}</small>
-    {review&&<Feedback key={review.revision} initial={review} lang={lang} retry={retry}/>}
+    {review&&<Feedback share={quality.share} key={review.revision} initial={review} lang={lang} retry={retry}/>}
   </section>;
 }

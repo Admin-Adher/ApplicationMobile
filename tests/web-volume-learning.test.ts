@@ -180,3 +180,57 @@ it('distinguishes a room-only preview from a completed raster audit',async()=>{
   expect(model.level.quality?.report).toMatchObject({checked:0,repaired:0,remaining:1});
   expect(model.level.quality?.review).toBeUndefined();
 });
+
+import {connectChecks,delta,repeated,fromMask,combine,type Share} from '../vercel-app/app/web/plan-reserve-workspace/volume-share';
+describe('Shared check settings',()=>{
+  const scope={userId:'owner',projectId:'example'};
+  it('shares only confirmed repeat categories, never manual imports, sheet ids or individual votes',async()=>{
+    const a=await identity(1),b=await identity(2),s=local(),second=local();
+    const first=updateReview(a,'door',s)!;
+    importProfile(first,'BT1-U-B',s);
+    expect(repeated(first,s)).toBe(0);
+    const next=updateReview(b,'door',s)!;
+    const edits=delta(0,repeated(next,s));
+    expect(fromMask(edits.add)).toEqual(['door']);
+    expect(combine(edits,delta(edits.add,0))).toEqual({add:0,remove:edits.add});
+    let mask=0;const messages:object[]=[];
+    const send=async(body:object)=>{
+      messages.push(body);
+      const {add,remove}=body as {add:number;remove:number};
+      mask=(mask|add)&~remove;return mask;
+    };
+    let view:Share|undefined;
+    connectChecks(scope,next,new AbortController().signal,send,c=>{view=c;},s);
+    await Promise.resolve();
+    expect(mask).toBe(0);
+    view!.send(edits.add,edits.remove);
+    await Promise.resolve();
+    const receiver=readReview(b,second)!;
+    connectChecks(scope,receiver,new AbortController().signal,send,c=>{view=c;},second);
+    await Promise.resolve();
+    expect(view!.shared).toEqual(['door']);
+    expect([...second.raw.values()]).toEqual([]);
+    expect(messages.every(m=>Object.keys(m).sort().join()==='add,family,owner,projectId,remove')).toBe(true);
+    expect(JSON.stringify(messages)).not.toContain(first.page);
+    const reset=delta(0,0,true);
+    view!.send(reset.add,reset.remove);
+    await Promise.resolve();
+    expect(mask).toBe(0);
+  });
+  it('holds a failed delta for a subsequent authorized read and ignores late replies',async()=>{
+    const a=readReview(await identity(8),local())!,s=local(),control=new AbortController();
+    let share!:Share;
+    connectChecks(scope,a,control.signal,async()=>{throw Error('offline');},v=>{share=v;},s);
+    await Promise.resolve();share.send(4,0);await Promise.resolve();
+    expect(share.state).toBe('local');
+    expect(s.raw.size).toBe(1);
+    control.abort();share.send(2,0);
+    const seen:object[]=[];
+    connectChecks(scope,a,new AbortController().signal,async body=>{seen.push(body);return 4;},v=>{share=v;},s);
+    await Promise.resolve();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({add:4,remove:0});
+    expect(s.raw.size).toBe(0);
+    expect(share.state).toBe('ready');
+  });
+});

@@ -123,6 +123,65 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     box(.019,.981,.75,.91,.252,.263,runner,runner);
     box(0,1,0,.048,0,.416,oat,linen);
   }
+  // a–b follows the measured back edge. Heights, seams and upholstery
+  // are illustrative. Keep the whole assembly inside its printed extent.
+  function livingPiece([a,b,c,d]:Point[],kind:'sofas'|'armchairs'|'lowTables'){
+    if([a,b,c,d].every(p=>p.x<0)||[a,b,c,d].every(p=>p.x>width)||
+       [a,b,c,d].every(p=>p.y<0)||[a,b,c,d].every(p=>p.y>height+rise))return;
+    const at=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
+    const depth=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
+    const timber:RGB=blue?[135,155,192]:[149,117,90],oak:RGB=blue?[196,214,238]:[210,177,140];
+    if(kind==='lowTables'){
+      for(const v of [.17,.83])strip(at(.12,v),at(.88,v),depth*.075,0,.113,timber,timber);
+      strip(at(.04,.5),at(.96,.5),depth*.85,.045,.055,timber,oak);
+      strip(at(0,.5),at(1,.5),depth,.11,.13,timber,oak);
+      return;
+    }
+    const chair=kind==='armchairs';
+    const fabric:RGB=blue?[173,198,231]:chair?[133,164,159]:[210,194,177];
+    const linen:RGB=blue?[213,227,249]:chair?[166,192,185]:[242,230,212];
+    const accent:RGB=blue?[123,157,208]:[122,158,153];
+    // Taper the top of each upholstered part. A larger exponent rounds
+    // the armchair while preserving the straighter lines of the sofa.
+    const n=detail?20:8;
+    function cushion(u:number,v:number,w:number,h:number,bottom:number,top:number,r:number,color:RGB){
+      const shape=(x:number)=>Math.sign(x)*Math.abs(x)**r;
+      const rim=(scale:number,z:number)=>Array.from({length:n},(_,i)=>{
+        const angle=i*2*Math.PI/n;
+        const p=at(u+.5*w*shape(Math.cos(angle))*scale,v+.5*h*shape(Math.sin(angle))*scale);
+        return {x:p.x,y:p.y-z*rise,z:z*rise};
+      });
+      const base=rim(1,bottom),lip=rim(1,top-.014),cap=rim(.91,top);
+      for(let i=0;i<n;i++){
+        const j=(i+1)%n;
+        const dx=lip[j].x-lip[i].x,dy=(lip[j].y-lip[i].y)/sine;
+        const shade=.91+.105*dy/Math.max(.001,Math.hypot(dx,dy));
+        face([base[i],base[j],lip[j],lip[i]],color,shade,false);
+        face([lip[i],lip[j],cap[j],cap[i]],color,.51+.5*shade,true);
+      }
+      face(cap,color,1,true);
+    }
+    if(chair){
+      cushion(.5,.53,.74,.72,0,.12,1,timber);
+      cushion(.5,.55,.88,.88,.095,.16,.78,linen);
+      const arm=(i:number)=>at(.5+.445*Math.cos(i*Math.PI/14),.52-.46*Math.sin(i*Math.PI/14));
+      for(let i=0;i<14;i++)strip(arm(i),arm(i+1),depth*.105,.08,.28,fabric,linen,depth*.013);
+      for(const x of [.055,.945])strip(at(x,.51),at(x,.87),depth*.105,.08,.28,fabric,linen);
+      return;
+    }
+    strip(at(.07,.5),at(.93,.5),depth*.83,0,.06,timber,timber);
+    cushion(.5,.5,.995,.98,.045,.124,.23,fabric);
+    for(const x of [.044,.956])cushion(x,.5,.087,.98,.09,.221,.28,fabric);
+    for(let i=0;i<3;i++){
+      const x=.23+i*.27;
+      cushion(x,.61,.269,.755,.117,.164,.25,linen);
+      cushion(x,.17,.27,.325,.11,.297,.34,fabric);
+    }
+    if(detail){
+      cushion(.21,.39,.19,.205,.158,.255,.47,accent);
+      cushion(.79,.41,.19,.215,.158,.255,.47,accent);
+    }
+  }
   function lounger([a,b,c,d]:Point[]) {
     const span=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
     const mid=(p:Point,q:Point)=>({x:(p.x+q.x)/2,y:(p.y+q.y)/2});
@@ -192,11 +251,18 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const top:RGB=blue?[204,221,245]:[216,188,153];
     const pos=(x:number,y:number)=>({x:base.x+x*radius,y:base.y+y*radius*sine});
     strip(pos(-.27,0),pos(.27,0),radius*.54,0,.156,edge,edge);
-    const slices=12;
+    const slices=detail?36:14;
+    const ring=(z:number)=>Array.from({length:slices},(_,i)=>{
+      const angle=i*2*Math.PI/slices;
+      const p=pos(Math.cos(angle),Math.sin(angle));
+      return {x:p.x,y:p.y-z*rise,z:z*rise};
+    });
+    const rim=ring(.18),underside=ring(.148);
     for(let i=0;i<slices;i++){
-      const y=(i+.5)*2/slices-1,x=Math.sqrt(1-y*y);
-      strip(pos(-x,y),pos(x,y),2.02*radius/slices,.148,.18,edge,top);
+      const j=(i+1)%slices;
+      face([underside[i],underside[j],rim[j],rim[i]],edge,.88+.1*Math.sin(i*2*Math.PI/slices),false);
     }
+    face(rim,top,1,true);
   }
   // A numbered flight has an observed direction. Fit all treads inside
   // the measured run and use the same estimated storey rise as the walls.
@@ -235,7 +301,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {strip,fixture,opening,doorway,slider,bed,stair,lounger,roundTable,patioPiece,finish};
+  return {strip,fixture,opening,doorway,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -372,6 +438,24 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       ctx.fillStyle=finish;
       ctx.fill(rings([deck]));
     }
+    // A flat rug follows the slab, beneath contact shadows and furniture.
+    for(const rug of f.rugs){
+      const [a,b,c]=rug;
+      const textile=ctx.createLinearGradient(a.x,a.y,c.x,c.y);
+      textile.addColorStop(0,blue?'#c3d6f1':'#d6cebf');
+      textile.addColorStop(1,blue?'#dce8f8':'#e5ded2');
+      ctx.fillStyle=textile;
+      ctx.fill(rings([rug]));
+      if(!moving){
+        const center={x:(a.x+c.x)/2,y:(a.y+c.y)/2};
+        ctx.lineWidth=clamp(Math.hypot(a.x-b.x,a.y-b.y)*.006,.4,2);
+        ctx.strokeStyle=blue?'#b4cbe7':'#c3b9a7';
+        for(const scale of [.91,.955]){
+          const inset=rug.map(p=>({x:center.x+(p.x-center.x)*scale,y:center.y+(p.y-center.y)*scale}));
+          ctx.stroke(rings([inset]));
+        }
+      }
+    }
     if(f.active && focus){
       const selected=f.rooms.find(r=>r.id===focus);
       if(selected){
@@ -381,12 +465,21 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
     }
     if(!moving){
-      if(f.beds.length||f.loungers.length||f.tables.length||f.baths.length||f.toilets.length||f.bidets.length){
+      if(f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||f.toilets.length||f.bidets.length){
         ctx.save();
         ctx.shadowColor='rgba(68,49,33,.42)';
         ctx.shadowOffsetY=scale*rise*.055;
         ctx.shadowBlur=scale*rise*.11;
-        ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...f.toilets,...f.bidets,...f.beds,...f.loungers,...f.chairs,...f.coffeeTables]));
+        // Keep contact shadows under the feet. A solid quadrilateral
+        // beneath a curved chair would look like a second plinth.
+        const inset=(r:Point[],scale:number)=>{
+          const center={x:(r[0].x+r[2].x)/2,y:(r[0].y+r[2].y)/2};
+          return r.map(p=>({x:center.x+(p.x-center.x)*scale,y:center.y+(p.y-center.y)*scale}));
+        };
+        const lounge=[...f.sofas,...f.lowTables].map(r=>inset(r,.85));
+        for(const chair of [...f.armchairs,...f.sideTables])lounge.push(inset(chair,.59));
+        ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...f.toilets,...f.bidets,...f.beds,
+          ...lounge,...f.loungers,...f.chairs,...f.coffeeTables]));
         ctx.restore();
       }
       // Low sun, broad sky and contact occlusion. Clip the shadows to the
@@ -449,6 +542,9 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const kind of ['baths','basins','toilets','bidets'] as const)
         for(const q of f[kind])mesh.fixture(q.map(screen),kind);
       for(const bed of f.beds)mesh.bed(bed.map(screen));
+      for(const kind of ['sofas','armchairs','lowTables'] as const)
+        for(const item of f[kind])mesh.livingPiece(item.map(screen),kind);
+      for(const table of f.sideTables)mesh.roundTable(table.map(screen));
       for(const seat of f.loungers)mesh.lounger(seat.map(screen));
       for(const chair of f.chairs)mesh.patioPiece(chair.map(screen),true);
       for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);

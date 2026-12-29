@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useRef } from 'react';
+import {connectChecks} from './volume-share';
 import { supabaseBrowser } from '../../../lib/supabase-browser';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import {
@@ -116,6 +117,39 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
   return result;
 }
 
+// A provisional rendition may use only the PDF that is already completely
+// loaded and painted in the reader. It never fetches a file or reads reviews.
+// Do not promote it if the authoritative check fails or the sheet changes.
+export async function mountedVolume(ticket:Ticket,read:()=>Promise<Blob|undefined>,signal:AbortSignal){
+  if(ticket.pilotUrl!==undefined||!ticket.currentUrl||ticket.page<1||!ticket.revision)return;
+  const session=await sessionFor(ticket.userId,signal);
+  const local=await read();
+  signal.throwIfAborted();
+  if(!local||local.type!=='application/pdf'||!local.size||local.size>8*1024*1024)return;
+  const {readBlob}=await import('../copilot/read-file');
+  signal.throwIfAborted();
+  const part=await readBlob(local,{page:ticket.page,plan:true,question:'',selectedPageText:true},signal);
+  signal.throwIfAborted();
+  if(!part.images?.[0]||!part.analysis)return;
+  const snapshot=await sheetGeometry(ticket,part.analysis,{version:0,revisions:[]},[],ticket.lang,undefined,part.images[0]);
+  signal.throwIfAborted();
+  if(!snapshot.level.footprints?.length||(await sessionFor(ticket.userId,signal)).access_token!==session.access_token)return;
+  return {...snapshot,uncertain:true,level:{...snapshot.level,quality:undefined,pins:[],texture:undefined}};
+}
+
+async function syncChecks(owner:string,body:object,signal:AbortSignal){
+  const session=await sessionFor(owner,signal);
+  const response=await fetch('/api/volume-checks',{method:'POST',cache:'no-store',redirect:'error',
+    signal:AbortSignal.any([signal,AbortSignal.timeout(24000)]),headers:{
+      'Content-Type':'application/json',Authorization:'Bearer '+session.access_token,
+      'X-BuildTrack-Client':'web','X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
+    },body:JSON.stringify(body)});
+  if(!response.ok)throw Error('PROFILE');
+  const data=await response.json();
+  if((await sessionFor(owner,signal)).access_token!==session.access_token)throw Error('SESSION');
+  return data.mask;
+}
+
 function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: number, extra: boolean) {
   const { userId, lang } = input;
   const {projectId,planId,label,revision,version,building,currentUrl,page=1} = sheet ?? {};
@@ -128,11 +162,23 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
     ? {userId,lang,projectId,planId,label:label ?? '',revision,version,building,currentUrl,pilotUrl,page}
     : undefined,[enabled,userId,lang,projectId,planId,label,revision,version,building,currentUrl,pilotUrl,page,owner,attempt]);
   const [last,setLast] = useState<Receipt>();
+  const [local,setLocal]=useState<{ticket:Ticket;preview:SheetGeometry}>();
+  const mounted=useRef(input.mountedPdf);
+  useEffect(()=>{mounted.current=input.mountedPdf;},[input.mountedPdf]);
   useEffect(() => {
-    setLast(undefined);
+    setLast(undefined);setLocal(undefined);
     if (!ticket) return;
     const control = new AbortController();
     const {signal} = control;
+    const draft=new AbortController();
+    const timer=!extra&&!ticket.pilotUrl&&mounted.current?setTimeout(()=>{
+      if(!mounted.current||signal.aborted||draft.signal.aborted)return;
+      void mountedVolume(ticket,mounted.current,draft.signal).then(preview=>{
+        if(preview&&!signal.aborted&&!draft.signal.aborted)setLocal({ticket,preview});
+      }).catch(()=>{ /* The standard read is independent of the local preview. */ });
+    },400):undefined;
+    const stopDraft=()=>{clearTimeout(timer);draft.abort();};
+    signal.addEventListener('abort',stopDraft,{once:true});
     const deny = () => {
       if (signal.aborted) return;
       control.abort();
@@ -150,11 +196,30 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
     queueMicrotask(() => {
       if (signal.aborted) return;
       void readVolumeSheet(ticket,signal,phase=>{
+        if(phase==='reading'||phase==='geometry')stopDraft();
         if(!signal.aborted)setLast({ticket,phase});
       }).then(result => {
-        if (!signal.aborted) setLast({ticket,result});
+        stopDraft();
+        if(signal.aborted)return;
+        setLocal(undefined);setLast({ticket,result});
+        const review=result.level.quality?.review;
+        if(review&&result.withChecks){
+          let checked=result.level,previous='';
+          connectChecks(ticket,review,signal,(body,scope)=>syncChecks(userId,body,scope),share=>{
+            if(signal.aborted)return;
+            const key=share.shared.join(',');
+            if(previous!==key){
+              checked=result.withChecks!(share.shared);
+              previous=key;
+            }
+            if(!checked.quality)return;
+            const level={...checked,quality:{...checked.quality,share}};
+            setLast({ticket,result:{...result,level,uncertain:result.uncertain||!!checked.quality.report.remaining}});
+          });
+        }
       }).catch(e => {
-        if (!signal.aborted) setLast({ticket,error:e instanceof Error ? e.message : 'UNAVAILABLE'});
+        stopDraft();
+        if (!signal.aborted){setLocal(undefined);setLast({ticket,error:e instanceof Error ? e.message : 'UNAVAILABLE'});}
       });
     });
     return () => {
@@ -164,10 +229,10 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
       window.removeEventListener('pagehide',deny);
       document.removeEventListener('visibilitychange',hide);
     };
-  },[ticket,userId]);
+  },[ticket,userId,extra]);
   if (!ticket) return {loading:false,error:enabled ? 'FORBIDDEN' : undefined};
   if (last?.ticket !== ticket) return {loading:true};
-  if (last.phase) return {loading:true,phase:last.phase};
+  if (last.phase) return {loading:true,phase:last.phase,preview:local?.ticket===ticket?local.preview:undefined};
   return {loading:false,result:last.result,error:last.error};
 }
 
@@ -182,7 +247,8 @@ export function useVolumeSource(input:VolumeInput) {
   const base = useMemo(() => primary.result && visibleLevel(primary.result,pins,page),[primary.result,pins,page]);
   const extra = useMemo(() => secondary.result && visibleLevel(secondary.result,other?.pins ?? [],other?.page ?? 1),
     [secondary.result,other?.pins,other?.page]);
-  const levels = useMemo(() => base ? combineLevels(base,extra) : [],[base,extra]);
+  const provisional=!!primary.preview&&!base&&primary.loading;
+  const levels = useMemo(() => base ? combineLevels(base,extra) : primary.preview?[primary.preview.level]:[],[base,extra,primary.preview]);
   const error = !enabled || !primary.error ? undefined :
     primary.error === 'EMPTY' ? t('Aucun contour de pièce exploitable. Consultez le plan.',
       'No usable room outlines. Open the plan.','No hay contornos utilizables. Consulte el plano.') :
@@ -194,12 +260,13 @@ export function useVolumeSource(input:VolumeInput) {
     : primary.phase==='reading'?t('Lecture du plan et des corrections…','Reading the plan and edits…','Leyendo el plano y las correcciones…')
     : primary.phase==='geometry'?undefined
     : t('Vérification de l’accès au plan…','Checking access to the plan…','Comprobando el acceso al plano…');
-  const warning = !base ? undefined :
+  const warning = provisional?t('Aperçu du PDF ouvert · Vérification des accès et des corrections…',
+    'Open PDF preview · Checking access and edits…','Vista previa del PDF abierto · Comprobando acceso y cambios…'):!base ? undefined :
     secondary.loading ? t('Chargement du niveau adjacent…','Loading adjacent level…','Cargando la planta contigua…') :
     other && levels.length < 2 && !secondary.loading ? t('Second niveau non vérifié ou mal aligné. Seul le niveau actif est affiché.',
       'Second level unavailable or unaligned. Showing the active level only.',
       'Segundo nivel no disponible o desalineado. Solo se muestra el nivel activo.') :
     base.uncertain || (levels.length > 1 && extra?.uncertain) ? t('Contours partiels ou à vérifier.',
       'Partial or unverified outlines.','Contornos parciales o por verificar.') : undefined;
-  return {levels, loading:primary.loading, progress:primary.loading?progress:undefined, error, warning, retry:() => setAttempt((n:number) => n+1)};
+  return {levels, provisional, loading:primary.loading&&!provisional, progress:primary.loading?progress:undefined, error, warning, retry:() => setAttempt((n:number) => n+1)};
 }

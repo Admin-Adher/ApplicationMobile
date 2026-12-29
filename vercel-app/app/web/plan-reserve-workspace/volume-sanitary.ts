@@ -60,13 +60,17 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
   const regions=bowls(tone,w,h,190,footprints);
   const centers:Point[]=[];
   // Coordinates use u,v for the long direction of an observed symbol.
-  function place(kind:keyof Sanitary,p:Point,u:number,v:number,length:number,width:number){
-    if(centers.some(q=>Math.hypot(p.x-q.x,p.y-q.y)<width*(kind==='basins' ? .96 : .65))||result[kind].length>=96)return;
+  function footprint(p:Point,u:number,v:number,length:number,width:number){
     const corner=(a:number,b:number)=>point(p.x+a*u-b*v,p.y+a*v+b*u);
     const a=length/2,b=width/2;
     const quad=[corner(-a,-b),corner(-a,b),corner(a,b),corner(a,-b)];
     if(!quad.every(valid)||![corner(0,0),...quad.map(q=>({x:q.x*.9+p.x*10/w,y:q.y*.9+p.y*10/h}))].every(supported))return;
-    centers.push(p);result[kind].push(quad);
+    return quad;
+  }
+  function place(kind:keyof Sanitary,p:Point,u:number,v:number,length:number,width:number){
+    if(centers.some(q=>Math.hypot(p.x-q.x,p.y-q.y)<width*(kind==='basins' ? .96 : .65))||result[kind].length>=96)return;
+    const quad=footprint(p,u,v,length,width);
+    if(quad){centers.push(p);result[kind].push(quad);}
   }
   const axes:Region[]=[];
   const frame=(p:Point,u:number,v:number)=>(t:number,d:number)=>sample(p.x+t*u-d*v,p.y+t*v+d*u);
@@ -206,7 +210,7 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
   }
   // Look for double vanities near a verified bath. Each basin needs
   // a drain between two clear pockets and a continuous rectangular rim.
-  const sinks:{x:number;y:number;u:number;v:number;score:number;single:number}[]=[];
+  const sinks:{x:number;y:number;u:number;v:number;score:number;single:number;shortTap?:boolean}[]=[];
   for(const tub of axes){
     const reach=Math.ceil(tub.length*4);
     const directions=[[tub.u,tub.v],[-tub.v,tub.u]];
@@ -251,17 +255,66 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
       }
     }
   }
-  for(const p of sinks.sort((a,b)=>b.score-a.score)){
+  // Some taps project only partway into a single clear well. Require two
+  // independently rimmed wells with taps on the same side and an unbroken
+  // backing, near both a verified bath and a pan. Never infer a lone sink.
+  const wells:typeof sinks=[];
+  for(const p of regions){
+    const {length:l,width:b}=p;
+    if(l<8.5||l>11.5||b<4||b>5.8||l<1.7*b||l>2.45*b||
+      !axes.some(t=>Math.hypot(t.x-p.x,t.y-p.y)<4*t.length&&
+        Math.min(Math.abs(t.u*p.u+t.v*p.v),Math.abs(t.u*p.v-t.v*p.u))<.1)||
+      !pans.some(t=>Math.hypot(t.x-p.x,t.y-p.y)<8*t.length))continue;
+    for(const sign of [-1,1]){
+      const u=p.u*sign,v=p.v*sign,at=frame(p,u,v);
+      // Positive transverse direction faces away from the tap and backing.
+      if(Math.min(at(0,-1),at(0,-1.5))>145||at(0,1)<185)continue;
+      let rim=0,ends=0,clear=0;
+      for(const side of [-1,1]){
+        for(let j=-4;j<=4;j++)if(Math.min(at(j,side*3),at(j,side*4))<140)rim++;
+        for(let j=-2;j<=2;j++)if(Math.min(at(side*5,j),at(side*6,j))<140)ends++;
+        for(let j=2;j<=4;j++)for(const d of [-1,0,1])if(at(side*j,d)>185)clear++;
+      }
+      if(rim<16||ends<9||clear<16)continue;
+      wells.push({x:p.x,y:p.y,u,v,single:0,score:0,shortTap:true});
+      break;
+    }
+    if(wells.length>192)break;
+  }
+  if(wells.length<=192)sinks.push(...wells);
+  // Both bowls must fit the slab independently. Even two supported centres
+  // cannot form a shared counter across a courtyard or detached outlines.
+  const supportedSinks=sinks.filter(p=>footprint(p,-p.v,p.u,8,12));
+  function continuous(a:Point,b:Point){
+    const dx=b.x-a.x,dy=b.y-a.y;
+    return !footprints.some(ring=>ring.some((p,i)=>{
+      const q=ring[(i+1)%ring.length];
+      const x=q.x-p.x,y=q.y-p.y,det=dx*y-dy*x;
+      if(Math.abs(det)<1e-10)return false;
+      const t=((p.x-a.x)*y-(p.y-a.y)*x)/det;
+      const s=((p.x-a.x)*dy-(p.y-a.y)*dx)/det;
+      return t>=0&&t<=1&&s>=0&&s<=1;
+    }));
+  }
+  for(const p of supportedSinks.sort((a,b)=>b.score-a.score)){
     const {x,y,u,v}=p;
-    const buddy=sinks.find(q=>{
-      const dx=q.x-x,dy=q.y-y,d=Math.abs(dx*u+dy*v);
-      return d>=18&&d<=25&&Math.abs(dx*v-dy*u)<1.9&&Math.abs(u*q.u+v*q.v)>.99;
+    const at=frame(p,u,v);
+    const buddy=supportedSinks.find(q=>{
+      const dx=q.x-x,dy=q.y-y,d=dx*u+dy*v,dot=u*q.u+v*q.v;
+      if(p.shortTap!==q.shortTap||Math.abs(d)<18||Math.abs(d)>25||Math.abs(dot)<=.99||
+        Math.abs(dx*v-dy*u)>=1.9)return false;
+      if(p.shortTap){
+        if(dot<0)return false;
+        let ink=0;
+        for(let j=0;j<=20;j++)if(Math.min(at(d*j/20,-6),at(d*j/20,-7),at(d*j/20,-8))<125)ink++;
+        if(ink<19)return false;
+      }
+      return continuous(point(x,y),point(q.x,q.y));
     });
     if(!buddy&&!p.single)continue;
-    const at=frame(p,u,v);
     let direction=0;
     for(let j=-5;j<=5;j++)for(let k=5;k<=10;k++)direction+=at(j,k)-at(j,-k);
-    const sign=!buddy?p.single:direction>=0?1:-1;
+    const sign=!buddy?p.single:(p.shortTap||direction>=0?1:-1);
     place('basins',p,-v*sign,u*sign,8,12);
   }
   return result;

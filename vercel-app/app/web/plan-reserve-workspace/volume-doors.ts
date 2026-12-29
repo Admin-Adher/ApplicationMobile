@@ -1,10 +1,11 @@
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { WallTrace } from './volume-walls';
+import { pairedSwings } from './volume-door-pairs';
 
 // Normalize the scan to the PDF reader's longest side. Only short swing
 // symbols with a return, a leaf and a solid or dashed arc qualify.
 // These are image-relative bounds, never a physical width measurement.
-function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false):{lo:number;hi:number}[]{
+function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false,paired=true):{lo:number;hi:number}[]{
   const {pixels,width:w,height:h}=sheet,scale=Math.max(w,h)/2000;
   const x=wall.a.x*w/100,y=wall.a.y*h/100;
   const dx=wall.b.x*w/100-x,dy=wall.b.y*h/100-y,L=Math.hypot(dx,dy)/scale;
@@ -16,7 +17,8 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false):{l
     const c=pixels[q*w+p];
     return 255-((c&255)+(c>>>8&255)+(c>>>16&255))/3;
   }
-  const spans:{lo:number;hi:number;score:number}[]=[];
+  const pairs=corner||!paired?[]:pairedSwings(L,ink,gap);
+  const spans=pairs.slice();
   for(const s of [-1,1]){
     // Sample to either side of the stroke to tolerate a subpixel shift
     // in the PDF raster or a slightly different JPEG decoder.
@@ -43,7 +45,7 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false):{l
       const a=tips[i],b=stops[j];
       const size=Math.abs(b-a),dir=Math.sign(b-a);
       if(size<16||size>30||(gap&&Math.abs(Math.min(a,b)-6)>5))continue;
-      if(++trials>256)return [];
+      if(++trials>256)return select(pairs);
       // Check contrast inside the sweep, plus continuity of the closed leaf.
       let clear=0,threshold=0;
       for(let i=1;i<=9;i++){
@@ -125,6 +127,10 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false):{l
       }
     }
   }
+  return select(spans);
+}
+
+function select(spans:{lo:number;hi:number;score:number}[]){
   const selected:{lo:number;hi:number}[]=[];
   for(const {lo,hi} of spans.sort((a,b)=>b.score-a.score)){
     if(!selected.some(r=>lo<r.hi&&r.lo<hi))selected.push({lo,hi});
@@ -146,6 +152,8 @@ export function openDoors(sheet:SheetPixels,walls:WallTrace[]):WallTrace[]{
   const px=(p:WallTrace['a'])=>({x:p.x*w/100/scale,y:p.y*h/100/scale});
   const visible=(p:WallTrace['a'])=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
   const lines=walls.map(({a,b})=>({a:px(a),b:px(b)}));
+  const ends=lines.flatMap(({a,b})=>[a,b]);
+  let budget=120;
   for(const {a,b} of lines)for(const rev of [false,true]){
     const length=Math.hypot(a.x-b.x,a.y-b.y);
     if(!(length>7))continue;
@@ -155,6 +163,26 @@ export function openDoors(sheet:SheetPixels,walls:WallTrace[]):WallTrace[]{
     const along=(p:typeof a)=>(p.x-origin.x)*u+(p.y-origin.y)*v;
     const across=(p:typeof a)=>(p.y-origin.y)*u-(p.x-origin.x)*v;
     const samples=findSwing(sheet,{a:at(-6),b:at(39)},true);
+    // Opposite faces of thick walls can place both ends off the sill.
+    // Probe only a real gap with a second traced end. Two parallel
+    // readings must agree and the final threshold stripe must be visible.
+    const offset=!samples.length;
+    const stops=!offset||budget>0?ends.filter(p=>Math.abs(across(p))<=12&&along(p)>=12&&along(p)<=36):[];
+    if(offset&&stops.length){
+      budget--;
+      const refs:{lo:number;hi:number;hits:number}[]=[];
+      for(const z of [-3,3,-4,4,-5,5,-6,6]){
+        const matches=findSwing(sheet,{a:at(-6,z),b:at(39,z)},true,false,false);
+        for(const {lo,hi} of matches){
+          if(!stops.some(p=>Math.abs(along(p)-(hi*45-6))<5))continue;
+          const ref=refs.find(r=>Math.max(Math.abs(r.lo-lo),Math.abs(r.hi-hi))*45<=2);
+          if(ref)ref.hits++;
+          else refs.push({lo,hi,hits:1});
+        }
+      }
+      const winner=refs.sort((a,b)=>b.hits-a.hits)[0];
+      if(winner&&winner.hits>=2)samples.push(winner);
+    }
     for(const {lo,hi} of samples){
       const start=lo*45-6,end=hi*45-6;
       // The return may be traced along either face of a thick partition.
@@ -171,6 +199,10 @@ export function openDoors(sheet:SheetPixels,walls:WallTrace[]):WallTrace[]{
         const score=n-Math.abs(d)*.12;
         if(n>=9&&score>best){best=score;shift=d;}
       }
+      const facing=stops.filter(p=>Math.abs(along(p)-end)<5);
+      if(offset&&(!best||!facing.some(p=>Math.abs(across(p)-shift)<=7)))continue;
+      // Two displaced ends and no common sill leave competing positions.
+      if(!best&&facing.length&&facing.every(p=>Math.abs(across(p))>6))continue;
       const door={a:at(start,shift),b:at(end,shift)};
       if(!visible(door.a)||!visible(door.b))continue;
       if(lines.some(({a,b})=>{
@@ -200,7 +232,7 @@ export function parallelSpans(sheet:SheetPixels,wall:WallTrace){
   const refs:{lo:number;hi:number;hits:number}[]=[];
   for(const offset of shifts){
     const shift=(p:WallTrace['a'])=>({x:p.x-100*dy*offset*scale/(len*w),y:p.y+100*dx*offset*scale/(len*h)});
-    const matches=findSwing(sheet,{a:shift(wall.a),b:shift(wall.b)},false);
+    const matches=findSwing(sheet,{a:shift(wall.a),b:shift(wall.b)},false,false,false);
     for(const {lo,hi} of matches){
       const ref=refs.find(r=>Math.max(Math.abs(r.lo-lo),Math.abs(r.hi-hi))*len<=2*scale);
       if(ref)ref.hits++;

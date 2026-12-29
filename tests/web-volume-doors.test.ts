@@ -223,3 +223,74 @@ it.each(['','arc','return','leaf'])('requires the complete dashed swing and oppo
     if(!skip)expect(Math.abs((spans[0].hi-spans[0].lo)*33-20)).toBeLessThan(2);
   }
 });
+
+describe('Paired arcs at interior doors',()=>{
+  function drawing(pair:'adjoining'|'opposed',omit='',angle=0){
+    const width=2000,height=180,pixels=new Uint32Array(width*height).fill(0xffffffff);
+    const c=Math.cos(angle),s=Math.sin(angle);
+    const pt=(t:number,d:number)=>({x:(100.5+t*c-d*s)*100/width,y:(80.5+t*s+d*c)*100/height});
+    for(let x=-56;x<=56;x++)for(let y=-56;y<=56;y++){
+      const t=x*c+y*s,d=y*c-x*s;
+      const base=Math.abs(d)<1.25;
+      let mark=base;
+      if(pair==='adjoining'){
+        const divider=Math.abs(t)<2.4&&d>0&&d<=28;
+        const arc=Math.abs(Math.hypot(Math.abs(t)-2,d)-14)<.73&&Math.abs(t)>=2&&d>=0;
+        mark||=divider&&omit!=='divider'||arc&&(omit!=='arc'||t<0);
+        if(omit==='access'&&d>2&&d<14)mark=true;
+      }else{
+        const ray=Math.abs(t)<.85&&Math.abs(d)<=14.5;
+        const arc=t>0&&Math.abs(Math.hypot(t,d)-14)<.73;
+        mark||=arc&&(omit!=='arc'||d>0)||ray&&omit!=='leaf';
+        if(omit==='access'&&t>=0&&t<14&&Math.abs(d)<6)mark=true;
+      }
+      if(mark)pixels[(80+y)*width+100+x]=0xff111111;
+    }
+    const sheet={width,height,pixels},wall={a:pt(-40,0),b:pt(40,0)};
+    const split=[{a:wall.a,b:pt(0,0)},{a:pt(14,0),b:wall.b}];
+    return {sheet,wall,split,pt};
+  }
+  it.each([0,.23,Math.PI/2])('keeps the divider and both jambs between adjacent doors (%s)',angle=>{
+    const {sheet,wall}=drawing('adjoining','',angle);
+    for(const segment of [wall,{a:wall.b,b:wall.a}]){
+      const cuts=doorSpans(sheet,segment);
+      expect(cuts).toHaveLength(2);
+      expect(cuts[0].hi).toBeLessThan(.5);
+      expect(cuts[1].lo).toBeGreaterThan(.5);
+      for(const {lo,hi} of cuts)expect(Math.abs(80*(hi-lo)-14)).toBeLessThan(2);
+    }
+  });
+  it.each([0,.23,Math.PI/2])('locates an opposed swing once, whether the gap is traced or open (%s)',angle=>{
+    const {sheet,wall,split}=drawing('opposed','',angle);
+    const cuts=doorSpans(sheet,wall);
+    expect(cuts).toHaveLength(1);
+    expect(Math.abs((cuts[0].hi-cuts[0].lo)*80-14)).toBeLessThan(2);
+    expect(openDoors(sheet,split)).toHaveLength(1);
+    expect(openDoors(sheet,[wall,...split])).toEqual([]);
+  });
+  it.each(['divider','arc','access'])('leaves the enclosure intact without the %s',missing=>{
+    const {sheet,wall}=drawing('adjoining',missing);
+    expect(doorSpans(sheet,wall)).toEqual([]);
+  });
+  it.each(['leaf','arc','access'])('rejects a partial opposed swing without the %s',missing=>{
+    const {sheet,wall,split}=drawing('opposed',missing);
+    expect(doorSpans(sheet,wall)).toEqual([]);
+    expect(openDoors(sheet,split)).toEqual([]);
+  });
+});
+
+describe('Sills between offset wall faces',()=>{
+  it.each([0,.31,Math.PI/2])('registers a single existing passage on the printed sill (%s)',angle=>{
+    const {sheet,pt}=symbol(angle,'continuous');
+    const walls=[{a:pt(-25,-4),b:pt(0,-4)},{a:pt(18,4),b:pt(62,4)}];
+    const gaps=openDoors(sheet,walls);
+    expect(gaps).toHaveLength(1);
+    const {a,b}=gaps[0],mid=pt(9,0);
+    expect(Math.hypot((a.x+b.x-2*mid.x)*8,(a.y+b.y-2*mid.y)*2.5)).toBeLessThan(2);
+    expect(openDoors(sheet,[...walls,{a:pt(0,0),b:pt(18,0)}])).toEqual([]);
+  });
+  it.each(['arc','jamb','leaf','sill'])('does not extrapolate a missing %s across a shift',part=>{
+    const {sheet,pt}=symbol(0,part,part==='sill');
+    expect(openDoors(sheet,[{a:pt(-25,-4),b:pt(0,-4)},{a:pt(18,4),b:pt(62,4)}])).toEqual([]);
+  });
+});

@@ -1,3 +1,4 @@
+import { printedScale } from './volume-heights';
 import type { Bay } from './volume-bays';
 import { corroboratedCover, traceCover } from './volume-cover';
 import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
@@ -21,6 +22,7 @@ export type VolumeInput = VolumeSheet & {
   lang: Lang;
   pins: PlanPin[];
   enabled: boolean;
+  mountedPdf?:()=>Promise<Blob|undefined>;
   // Only an already mounted, revocable application blob is eligible.
   pilotUrl?: string;
   other?: VolumeSheet & { pins?: PlanPin[] };
@@ -29,6 +31,7 @@ export type VolumeInput = VolumeSheet & {
 type Axis = Point & {label: string};
 export type SheetGeometry = {
   level: VolumeLevel;
+  withChecks?:(kinds:import('./volume-learning').Category[])=>VolumeLevel;
   axes: Axis[];
   // Keep the original measured lines independent from small corner joins.
   registrationWalls?: VolumeLevel['structuralWalls'];
@@ -194,9 +197,9 @@ export async function sheetGeometry(
     const measured=structure===candidates?rooms:volumeSupportedRooms(raster,analysis,structure);
     const footprints=volumeFootprint(raster,analysis,measured,bays);
     if(raster&&footprints.length){
-      const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairFlights,clipStairWalls},{traceGallery},{traceSliders},{traceTerraceEdges},{tracePassage},{lateralReturns},{traceOutdoor},{traceSanitary}]=await Promise.all([
+      const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairFlights,clipStairWalls},{traceGallery},{traceSliders},{traceTerraceEdges},{tracePassage},{lateralReturns},{traceOutdoor},{traceSanitary},{traceSeating}]=await Promise.all([
         import('./volume-joins'),import('./volume-openings'),import('./volume-furniture'),import('./volume-stairs'),
-        import('./volume-gallery'),import('./volume-sliders'),import('./volume-terraces'),import('./volume-passage'),import('./volume-returns'),import('./volume-outdoor'),import('./volume-sanitary')
+        import('./volume-gallery'),import('./volume-sliders'),import('./volume-terraces'),import('./volume-passage'),import('./volume-returns'),import('./volume-outdoor'),import('./volume-sanitary'),import('./volume-seating')
       ]);
       registrationWalls=traceVolumeWalls(raster,footprints);
       const {completeReturns}=await import('./volume-bays');
@@ -217,7 +220,8 @@ export async function sheetGeometry(
       const beds=traceBeds(raster,measured,footprints);
       const cover=traceCover(raster,footprints,stairs);
       const fixtures=traceSanitary(raster,perimeter.footprints);
-      surfaces={...outdoor,...fixtures,decks:perimeter.decks,footprints:perimeter.footprints,texture:image,structuralWalls,openings,beds,stairs,stairRuns,cover,
+      const seating=traceSeating(raster,perimeter.footprints,glass.sliders);
+      surfaces={...outdoor,...fixtures,...seating,decks:perimeter.decks,footprints:perimeter.footprints,texture:image,structuralWalls,openings,beds,stairs,stairRuns,cover,
         thresholds:passage.thresholds,posts:gallery.posts,rails:perimeter.rails,sliders:glass.sliders};
     }
   }
@@ -225,7 +229,8 @@ export async function sheetGeometry(
     .map(({x,y,label}) => ({x,y,label}));
   const metersPerWidth = memory.metersPerWidth && Number.isFinite(memory.metersPerWidth) &&
     memory.metersPerWidth > 0 ? memory.metersPerWidth : undefined;
-  let level:VolumeLevel={...surfaces,id:sheet.planId,label:sheet.label,width:analysis.width,height:analysis.height,rooms,pins,metersPerWidth};
+  let withChecks:SheetGeometry['withChecks'];
+  let level:VolumeLevel={...surfaces,id:sheet.planId,label:sheet.label,width:analysis.width,height:analysis.height,rooms,pins,metersPerWidth,printScale:printedScale(analysis)};
   if(raster&&level.footprints?.length){
     const [{auditVolume},{reviewIdentity,readReview,observe}]=await Promise.all([
       import('./volume-audit'),import('./volume-learning'),
@@ -234,15 +239,24 @@ export async function sheetGeometry(
       sheet.version??'',sheet.page??1,level):undefined;
     const review=id?readReview(id):undefined;
     const watch=review?[...review.watch,...review.automatic]:[];
-    const result=auditVolume(raster,level,{watch});
+    const original=level, pixels=raster;
+    const result=auditVolume(raster,original,{watch});
     if(review)observe(review,result.report);
     level={...result.level,quality:{report:result.report,review}};
+    // Revisit the original traces, never the geometry inferred by the first
+    // pass. An explicit local assessment takes precedence for this page.
+    if(review)withChecks=kinds=>{
+      const extra=kinds.filter(k=>!watch.includes(k));
+      if(!extra.length||review.vote)return level;
+      const second=auditVolume(pixels,original,{watch:[...watch,...extra]});
+      return {...second.level,quality:{report:second.report,review:{...review,watch:[...review.watch,...extra]}}};
+    };
   }else{
     // A room-only fallback cannot vouch for a slab, facade or opening.
     level.quality={report:{checked:0,repaired:0,remaining:1,issues:[{kind:'evidence',status:'review',count:1}]}};
   }
   return {
-    assetId, axes, registrationWalls, uncertain: !!level.quality?.report.remaining || rooms.length!==candidates.length || !!analysis.partial || candidates.some(f=>f.candidate) || structure!==candidates ||
+    assetId, axes, registrationWalls, withChecks, uncertain: !!level.quality?.report.remaining || rooms.length!==candidates.length || !!analysis.partial || candidates.some(f=>f.candidate) || structure!==candidates ||
       features.some(f => f.kind === 'room' && !f.polygon?.length),
     level,
   };

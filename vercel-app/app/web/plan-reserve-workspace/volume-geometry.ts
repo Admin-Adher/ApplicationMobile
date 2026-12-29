@@ -1,3 +1,4 @@
+import {heightUnits,metersAtScale,parseCeilingMeters} from './volume-heights';
 import type { Cover } from './volume-cover';
 import type { WallTrace } from './volume-walls';
 import type { PlanPin } from '../../../../lib/copilot/contracts';
@@ -29,6 +30,7 @@ export type VolumeLevel = {
   toilets?: Point[][];
   bidets?: Point[][];
   beds?: Point[][];
+  sofas?:Point[][]; armchairs?:Point[][]; lowTables?:Point[][]; sideTables?:Point[][]; rugs?:Point[][];
   decks?: Point[][];
   chairs?: Point[][];
   coffeeTables?: Point[][];
@@ -38,6 +40,8 @@ export type VolumeLevel = {
   texture?: string; // prevalidated inline JPEG of this sheet, clipped to observed rings
   pins: PlanPin[];
   metersPerWidth?: number;
+  printScale?:number;
+  ceilingMeters?:number;
   offset?: Point; // registered translation, in percentages of the original sheet
 };
 
@@ -46,6 +50,7 @@ type Footprint = { id: string; label: string; points: Point[]; box: Box; area: n
 type Wall = { a: Point; b: Point; rooms: string[] };
 export type Marker = { pin: PlanPin & {id: string}; at: Point; room?: string };
 type Floor = {
+  displayHeight?:number;
   id: string; label: string; rooms: Footprint[]; footprints: Point[][]; walls: Wall[];
   structural: boolean;
   cover?: Cover;
@@ -55,6 +60,7 @@ type Floor = {
   stairRuns:(StairRun|undefined)[];
   baths:Point[][]; basins:Point[][]; toilets:Point[][]; bidets:Point[][];
   beds:Point[][];
+  sofas:Point[][]; armchairs:Point[][]; lowTables:Point[][]; sideTables:Point[][]; rugs:Point[][];
   decks:Point[][];
   chairs:Point[][];
   coffeeTables:Point[][];
@@ -238,6 +244,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
       footprints.reduce((hit,ring)=>hit!==insideRoom(p,ring),false));
   });
   const baths=outdoor(level.baths),basins=outdoor(level.basins),toilets=outdoor(level.toilets),bidets=outdoor(level.bidets);
+  const sofas=outdoor(level.sofas),armchairs=outdoor(level.armchairs),lowTables=outdoor(level.lowTables),sideTables=outdoor(level.sideTables),rugs=outdoor(level.rugs);
   const chairs=outdoor(level.chairs),coffeeTables=outdoor(level.coffeeTables);
   const decks=outdoor(level.decks),loungers=outdoor(level.loungers),tables=outdoor(level.tables);
   // Validate footprints and their annotations together so a rejected
@@ -266,7 +273,11 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     !/[^a-zA-Z0-9+/=]/.test(jpeg.slice(23))
     ? {source:jpeg,origin:world({x:0,y:0}),right:world({x:100,y:0}),bottom:world({x:0,y:100})}
     : undefined;
-  return {id:level.id,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,baths,basins,toilets,bidets,cover,structural,surface,markers,partial};
+  // Printed scale is for display only. It never replaces a measured
+  // calibration for XY registration, annotations, exports or quantities.
+  const breadth=level.metersPerWidth??metersAtScale(level.width,level.printScale);
+  const displayHeight=heightUnits(parseCeilingMeters(level.ceilingMeters)??2.7,breadth,calibrated);
+  return {id:level.id,displayHeight,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,baths,basins,toilets,bidets,cover,structural,surface,markers,partial};
 }
 
 export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
@@ -286,7 +297,7 @@ export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
 export type Camera = {yaw:number; elevation:number; zoom:number; dx:number; dy:number};
 export const initialCamera:Camera={yaw:-18,elevation:37,zoom:1,dx:0,dy:0};
 
-export type Inspection={id:string; kind:'doors'|'passages'|'baths'|'basins'|'toilets'|'bidets'; index:number};
+export type Inspection={id:string; kind:'doors'|'passages'|'baths'|'basins'|'toilets'|'bidets'|'sofas'|'armchairs'; index:number};
 function targetOf(floor:Floor,inspect:Inspection){
   const {kind,index}=inspect;
   if(kind==='doors'||kind==='passages'){
@@ -317,24 +328,29 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
   })).sort((a,b)=>a-b);
   const typical=spans[Math.floor(spans.length*.6)] ?? extent;
   const cut=Math.min(calibrated?2.7:extent*.148,extent*.2,typical*.81);
-  const ceiling=cut*Math.cos(tilt);
+  const rises=floors.map(f=>(f.displayHeight??cut)*Math.cos(tilt));
+  const ceiling=Math.max(...rises);
   const points=source.map(rotate);
   const active=floors.find(f=>f.id===activeId);
   if (active) for (const marker of active.markers) points.push(rotate(marker.at));
   const box=boxOf(points);
   const w=box.right-box.left, h=box.bottom-box.top+ceiling;
   if (!Number.isFinite(w+h) || w<=0 || h<=0) return [];
-  const pitch=assembled?ceiling:h*1.14;
-  const scale=Math.min(width/w,height/(h+pitch*(floors.length-1)))*camera.zoom;
-  const rise=ceiling*scale;
+  // Stack each wall on the preceding one. Slab thickness and absolute
+  // elevations are unknown. An exploded view uses the largest clearance.
+  let stack=0;
+  const bases=rises.map(rise=>{const y=stack;stack+=assembled?rise:h*1.14;return y;});
+  const total=bases[bases.length-1]+rises[rises.length-1];
+  const scale=Math.min(width/w,height/(box.bottom-box.top+total))*camera.zoom;
   // Anchor the entire registered scene on the selected object. Retain
   // its pivot when the user orbits, zooms, or resizes the split view.
   const target=active&&inspect?.id===activeId?targetOf(active,inspect):undefined;
-  const center=target?rotate(target):{x:(box.left+box.right)/2,y:(box.bottom+box.top)/2-ceiling/2};
-  const origin=target&&active?floors.indexOf(active):(floors.length-1)/2;
+  const center=target?rotate(target):{x:(box.left+box.right)/2,y:(box.bottom+box.top-total)/2};
+  const origin=target&&active?bases[floors.indexOf(active)]:0;
   return floors.map((floor,index)=>{
+    const rise=rises[index]*scale;
     const x=width/2-center.x*scale+camera.dx;
-    const y=height/2+(pitch*(origin-index)-center.y)*scale+camera.dy;
+    const y=height/2+(origin-bases[index]-center.y)*scale+camera.dy;
     function project(point:Point) {
       const p=rotate(point);
       return {x:x+p.x*scale,y:y+p.y*scale};
@@ -352,6 +368,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const cover=floor.cover?{outer:floor.cover.outer.map(project),inner:floor.cover.inner.map(project)}:undefined;
     const stairs=floor.stairs.map(r=>r.map(project));
     const beds=floor.beds.map(r=>r.map(project));
+    const sofas=floor.sofas.map(q=>q.map(project)),armchairs=floor.armchairs.map(q=>q.map(project)),lowTables=floor.lowTables.map(q=>q.map(project)),sideTables=floor.sideTables.map(q=>q.map(project)),rugs=floor.rugs.map(q=>q.map(project));
     const baths=floor.baths.map(q=>q.map(project)),basins=floor.basins.map(q=>q.map(project)),toilets=floor.toilets.map(q=>q.map(project)),bidets=floor.bidets.map(q=>q.map(project));
     const chairs=floor.chairs.map(r=>r.map(project)),coffeeTables=floor.coffeeTables.map(r=>r.map(project));
     const decks=floor.decks.map(r=>r.map(project));
@@ -374,7 +391,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
     ].map(project) : undefined;
     const reference=texture ? guides : undefined;
-    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,passages,baths,basins,toilets,bidets,cover,markers,rise,edge,texture,reference,tilt,
+    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,passages,baths,basins,toilets,bidets,cover,markers,rise,edge,texture,reference,tilt,
       structural:floor.structural,active:floor.id===activeId};
   });
 }

@@ -207,3 +207,17 @@ it('projects only fixtures supported by the slab, centering the selected item',(
   expect(v.baths[0].reduce((n,p)=>n+p.x/4,0)).toBeCloseTo(300);
   expect(v.baths[0].reduce((n,p)=>n+p.y/4,0)).toBeCloseTo(220);
 });
+
+it('respects distinct manual heights, aligns storeys and keeps the horizontal scale unchanged',()=>{
+  const base={...level,footprints:[a],structuralWalls:[],printScale:100,width:2592,height:1728};
+  const next={...base,id:'c',pins:[],ceilingMeters:3.6};
+  const [one,two]=projectVolumes(prepareVolumes([{...base,ceilingMeters:2.4},next],'a'),initialCamera,640,420,'a',false,true);
+  expect(two.rise/one.rise).toBeCloseTo(1.5);
+  expect(one.footprints[0][0].y-two.footprints[0][0].y).toBeCloseTo(one.rise);
+  expect(one.footprints[0][0].x).toBeCloseTo(two.footprints[0][0].x);
+  const [cal]=prepareVolumes([{...base,metersPerWidth:50}],'a');
+  expect(cal.displayHeight).toBe(2.7);
+  const [printed]=prepareVolumes([base],'a');
+  expect(printed.displayHeight).toBeCloseTo(100*2.7/91.44);
+  expect(printed.footprints[0][1].x).toBe(10);
+});
