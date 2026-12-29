@@ -175,9 +175,9 @@ export async function sheetGeometry(
     if (!rooms.length) throw Error('EMPTY');
     const footprints=volumeFootprint(raster,analysis,rooms);
     if(raster&&footprints.length){
-      const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairs},{traceGallery},{traceSliders},{traceTerraceEdges},{tracePassage}]=await Promise.all([
+      const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairs},{traceGallery},{traceSliders},{traceTerraceEdges},{tracePassage},{lateralReturns}]=await Promise.all([
         import('./volume-joins'),import('./volume-openings'),import('./volume-furniture'),import('./volume-stairs'),
-        import('./volume-gallery'),import('./volume-sliders'),import('./volume-terraces'),import('./volume-passage')
+        import('./volume-gallery'),import('./volume-sliders'),import('./volume-terraces'),import('./volume-passage'),import('./volume-returns')
       ]);
       registrationWalls=traceVolumeWalls(raster,footprints);
       const joined=refineWallJoints(registrationWalls,raster.width,raster.height);
@@ -185,7 +185,7 @@ export async function sheetGeometry(
       const glass=traceSliders(raster,gallery.walls,footprints);
       const terraces=traceTerraceEdges(raster,glass.walls,footprints,rooms,glass.sliders,analysis.interiors);
       const passage=tracePassage(raster,terraces.walls,footprints,glass.sliders);
-      const structuralWalls=passage.walls;
+      const structuralWalls=lateralReturns(raster,passage.walls,glass.sliders,footprints);
       const openings=traceVolumeOpenings(raster,structuralWalls,footprints);
       const beds=traceBeds(raster,rooms);
       const stairs=traceStairs(raster,registrationWalls,footprints);
