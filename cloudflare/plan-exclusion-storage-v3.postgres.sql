@@ -58,7 +58,7 @@ begin
   media:=found and
     exists(select from pg_proc p where p.oid='private.plan_media_producer_v3()'::regprocedure
       and p.prosecdef and p.provolatile='v' and p.proconfig=array['search_path=""']
-      and encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='a0acddb367cb6362732f98f937475101ed4faa22634d2f5f809b4c376333483e') and
+      and encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='3717e54a738b4c803fba77f723aded5603a9c709ccfb1ca3fbf51d39f578b568') and
     (select count(*) from private.plan_media_sources_v3 s where s.epoch=held.epoch)=jsonb_array_length(catalog)
     and not exists(select from jsonb_array_elements(catalog) entry where not exists(
       select from private.plan_media_sources_v3 s where s.epoch=held.epoch and s.plan=entry->>0

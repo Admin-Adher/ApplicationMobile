@@ -402,11 +402,69 @@ test('real primary rejects stale, partial or privileged source probes during a l
   assert.equal((await inspectNow()).epoch,epoch);
   const media=()=>adapter.takeOwnership(take('media-jobs'));
   await deny(media());
-  await sql('select private.seal_plan_media_v3($1)',[job_epoch]);
+  const seal=()=>sql('select private.seal_plan_media_v3($1)',[job_epoch]);
+  const blocked={code:'55000'};
+  await t.test('only one unambiguous soft-deleted PDF link can coexist with the active inventory',async()=>{
+    await sql('begin');
+    await seal(); // The ordinary one-link path remains valid.
+    await sql('rollback');
+    await sql(`insert into public.site_plans(organization_id,chantier_id,id,file_type,uri,deleted_at)
+      values($1,$2,'prior','pdf',$3,now()-interval '1 day')`,[org,site,'btmedia://'+asset]);
+    await sql("insert into public.tenant_media_links values($1,'site_plans','prior',$2)",[org,asset]);
+    const invalid=[
+      "delete from public.site_plans where id='prior'",
+      "update public.site_plans set deleted_at=null,is_latest_revision=false where id='prior'",
+      "update public.site_plans set deleted_at='infinity' where id='prior'",
+      "update public.site_plans set file_deleted_at=now() where id='prior'",
+      "update public.site_plans set file_type='image' where id='prior'",
+      "update public.site_plans set replaced_by_plan_id='a' where id='prior'",
+      "update public.site_plans set uri='btmedia://'||gen_random_uuid()::text where id='prior'",
+      "update public.site_plans set organization_id=gen_random_uuid() where id='prior'",
+      "update public.site_plans set chantier_id='other' where id='prior'",
+      "update public.tenant_media_links set organization_id=gen_random_uuid() where resource_id='prior'",
+      "update public.tenant_media_links set resource_type='reserves' where resource_id='prior'",
+      "insert into public.site_plans select * from public.site_plans where id='prior'",
+      `insert into public.tenant_media_links select organization_id,resource_type,resource_id,gen_random_uuid()
+        from public.tenant_media_links where resource_id='prior'`,
+      `insert into public.site_plans(organization_id,chantier_id,id,file_type,uri,deleted_at)
+        select organization_id,chantier_id,'another-deleted',file_type,uri,deleted_at from public.site_plans where id='prior';
+        insert into public.tenant_media_links select organization_id,resource_type,'another-deleted',asset_id
+        from public.tenant_media_links where resource_id='prior'`,
+      'alter table public.site_plans disable trigger bt_media_source_rows',
+      'alter table public.tenant_media_links disable trigger bt_media_source_truncate',
+    ];
+    for(const change of invalid){
+      await sql('begin');
+      try{
+        await sql(change);
+        await assert.rejects(seal(),blocked,change);
+      }finally{await sql('rollback');}
+    }
+    assert.equal((await sql('select * from private.plan_media_sources_v3')).rowCount,0);
+    const other=await connect();
+    await other.query("begin;select from public.site_plans where id='prior' for update");
+    await assert.rejects(seal(),{code:'55P03'});
+    await other.query('rollback');
+    await other.query("begin isolation level repeatable read;select from public.site_plans where id='prior'");
+    await seal();
+    await assert.rejects(other.query("update public.site_plans set deleted_at=null where id='prior'"),{code:'40001'});
+    await other.query('rollback');
+    assert.deepEqual((await sql('select plan,asset from private.plan_media_sources_v3')).rows,[{plan,asset}]);
+    assert.equal((await sql("select from public.tenant_media_links where asset_id=$1",[asset])).rowCount,2);
+    await assert.rejects(sql("update public.site_plans set deleted_at=null where id='prior'"),blocked);
+    await assert.rejects(sql("update public.site_plans set file_deleted_at=now() where id='prior'"),blocked);
+    await assert.rejects(sql("update public.site_plans set chantier_id='other' where id='prior'"),blocked);
+    await assert.rejects(sql("delete from public.site_plans where id='prior'"),blocked);
+    await assert.rejects(sql("delete from public.tenant_media_links where resource_id='prior'"),blocked);
+    await assert.rejects(sql("update public.tenant_media_links set asset_id=gen_random_uuid() where resource_id='prior'"),blocked);
+    await assert.rejects(sql("insert into public.tenant_media_links values($1,'site_plans','prior',gen_random_uuid())",[org]),blocked);
+    await assert.rejects(sql('truncate public.site_plans'),blocked);
+    await assert.rejects(sql('truncate public.tenant_media_links'),blocked);
+    await sql("insert into public.tenant_media_links values($1,'site_plans','untouched',gen_random_uuid())",[org]);
+  });
   const {epoch:mediaEpoch}=await media();
   assert.notEqual(epoch,mediaEpoch);
   const mediaProbe=()=>adapter.inspectOwnership({...take('media-jobs'),epoch:mediaEpoch,baseline,hold:inspect.hold});
-  const blocked={code:'55000'};
   await assert.rejects(sql("update public.tenant_media_objects set status='delete_pending' where id=$1",[asset]),blocked);
   await assert.rejects(sql("insert into public.tenant_media_objects values($1,gen_random_uuid(),$2,'documents','r2')",[org,key]),blocked);
   await assert.rejects(sql("delete from public.tenant_media_links where asset_id=$1",[asset]),blocked);
@@ -425,5 +483,8 @@ test('real primary rejects stale, partial or privileged source probes during a l
   await sql('update private.plan_job_holds_v3 set released_at=now()');
   await deny(inspectNow());
   await sql('select private.unseal_plan_media_v3($1)',[job_epoch]);
+  assert.equal((await sql("update public.site_plans set deleted_at=null where id='prior'")).rowCount,1);
+  assert.equal((await sql("delete from public.tenant_media_links where resource_id='prior'")).rowCount,1);
+  assert.equal((await sql("delete from public.site_plans where id='prior'")).rowCount,1);
   await sql("update public.tenant_media_objects set status='delete_pending' where id=$1",[asset]);
 });

@@ -2,6 +2,7 @@
 // packed snapshot and the primary job seals have distinct authorities.
 // Inventory hashes or elapsed PUT lifetimes alone never grant a hold.
 import {sealParts} from './plan-exclusion-storage-v3.parts.mjs';
+import {storageHeadBatch} from './plan-exclusion-storage-v3.heads.mjs';
 import {probeUploads} from './plan-exclusion-storage-v3.uploads.mjs';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {networkIsolated} from './plan-network-access-v3.mjs';
@@ -173,7 +174,14 @@ async function locks(env,objects,send){
   }finally{await response.body?.cancel().catch(()=>{});}
 }
 
-async function originals(env,objects,AwsClient,send){
+async function originals(env,scope,{objects,entries:catalog},AwsClient,send){
+  const batch=storageHeadBatch(env,scope,catalog,send);
+  if(batch){
+    const before=await locks(env,objects,send);
+    await batch.verify();
+    check(await locks(env,objects,send)===before);
+    return digest(JSON.stringify([before,batch.seal]));
+  }
   // No local R2 binding: it would not prove identity with the API bucket.
   check(!env.PLAN_OBJECTS);
   const client=commandStorage(env,AwsClient,send);
@@ -228,7 +236,7 @@ export function createStorageDriver(storage,env,Pool,AwsClient,send=globalThis.f
       const needsMedia=uploads||q.resource==='media-jobs';
       if(needsMedia)check(initial.media&&!initial.pending);
       if(uploads)await probeUploads(env,scope,send);
-      const stamp=packed?await packedRoutes(env,send):await originals(env,initial.objects,AwsClient,send);
+      const stamp=packed?await packedRoutes(env,send):await originals(env,scope,initial,AwsClient,send);
       const fingerprint=digest(JSON.stringify([raw,stamp,initial.fingerprint]));
       if(packed)await sealParts(storage,env,initial.entries,fingerprint,take);
       if(packed&&take)check(await packedRoutes(env,send)===stamp);

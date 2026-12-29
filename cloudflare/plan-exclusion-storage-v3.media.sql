@@ -43,6 +43,15 @@ begin
       then raise exception 'PLAN_MEDIA_HELD' using errcode='55000'; end if;
     return null;
   elsif tg_table_name='tenant_media_links' then
+    -- Pin the resource side as well as the asset side. A deleted pilot
+    -- plan with the retained original link cannot gain a different asset.
+    -- Removing/repointing that last link itself is fenced by asset below.
+    if exists(select from public.tenant_media_links kept
+      join private.plan_media_sources_v3 s on s.epoch=e and s.asset=kept.asset_id
+      where kept.organization_id=h.org and kept.resource_type='site_plans' and kept.resource_id<>s.plan
+        and ((tg_op<>'INSERT' and (old.organization_id,old.resource_type,old.resource_id)=(h.org,'site_plans',kept.resource_id))
+          or (tg_op<>'DELETE' and (new.organization_id,new.resource_type,new.resource_id)=(h.org,'site_plans',kept.resource_id))))
+      then raise exception 'PLAN_MEDIA_HELD' using errcode='55000'; end if;
     if exists(select from private.plan_media_sources_v3 s where s.epoch=e and
       ((tg_op<>'INSERT' and (old.organization_id,old.resource_type,old.resource_id)=(h.org,'site_plans',s.plan)) or
        (tg_op<>'DELETE' and (new.organization_id,new.resource_type,new.resource_id)=(h.org,'site_plans',s.plan))))
@@ -75,7 +84,10 @@ end $$;
 -- list of keys. The versioned singleton also fences old snapshots.
 create function private.seal_plan_media_v3(p_epoch uuid) returns void
 language plpgsql security invoker set search_path='' as $$
-declare h private.plan_job_holds_v3%rowtype;
+declare
+  h private.plan_job_holds_v3%rowtype;
+  secondary record;
+  retained boolean:=false;
 begin
   if current_setting('transaction_isolation')<>'read committed' or pg_is_in_recovery() then
     raise exception 'PLAN_MEDIA_CLOSED' using errcode='55000'; end if;
@@ -95,9 +107,6 @@ begin
     <> (select count(*) from public.site_plans where organization_id=h.org and chantier_id=h.site
       and deleted_at is null and file_deleted_at is null and replaced_by_plan_id is null
       and is_latest_revision is not false and file_type in ('pdf','image'))
-    or exists(select from private.plan_media_sources_v3 s join public.tenant_media_links l on l.asset_id=s.asset
-      where s.epoch=h.epoch and (l.organization_id,l.resource_type,l.resource_id)
-        is distinct from (h.org,'site_plans'::text,s.plan))
     or exists(select from private.plan_media_sources_v3 s join public.tenant_media_links l
       on (l.organization_id,l.resource_type,l.resource_id)=(h.org,'site_plans',s.plan)
       where s.epoch=h.epoch and l.asset_id<>s.asset)
@@ -105,6 +114,39 @@ begin
       on m.id<>s.asset and m.provider='r2' and sha256(convert_to(m.object_key,'UTF8'))=s.key_hash
       where s.epoch=h.epoch)
     then raise exception 'PLAN_MEDIA_CLOSED' using errcode='55000'; end if;
+
+  -- Allow at most one retained link in the entire inventory. It must
+  -- identify the very same document on one soft-deleted plan. Never
+  -- import, restore, unlink or count that plan as an active source.
+  for secondary in
+    select s.plan,s.asset,l.organization_id,l.resource_type,l.resource_id
+      from private.plan_media_sources_v3 s join public.tenant_media_links l on l.asset_id=s.asset
+      where s.epoch=h.epoch and (l.organization_id,l.resource_type,l.resource_id)
+        is distinct from (h.org,'site_plans'::text,s.plan)
+      for share of l nowait
+  loop
+    if retained or (secondary.organization_id,secondary.resource_type) is distinct from (h.org,'site_plans'::text)
+      or secondary.resource_id is null or secondary.resource_id=secondary.plan
+      or (select count(*) from public.site_plans where id=secondary.resource_id)<>1
+      or (select count(*) from public.tenant_media_links where organization_id=h.org
+            and resource_type='site_plans' and resource_id=secondary.resource_id)<>1
+      or (select count(*) from pg_trigger where tgrelid in
+        ('public.tenant_media_objects'::regclass,'public.tenant_media_links'::regclass,'public.site_plans'::regclass)
+        and ((tgname='bt_media_source_rows' and tgtype=29) or (tgname='bt_media_source_truncate' and tgtype=34))
+        and tgenabled='A' and tgqual is null and tgattr=''::int2vector and tgnargs=0
+        and not tgdeferrable and tgfoid='private.plan_media_producer_v3()'::regprocedure)<>6
+      or not exists(select from pg_proc p where p.oid='private.plan_media_producer_v3()'::regprocedure
+        and p.prosecdef and p.provolatile='v' and p.proconfig=array['search_path=""']
+        and encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='3717e54a738b4c803fba77f723aded5603a9c709ccfb1ca3fbf51d39f578b568')
+      then raise exception 'PLAN_MEDIA_CLOSED' using errcode='55000'; end if;
+    perform from public.site_plans p
+      where p.organization_id=h.org and p.chantier_id=h.site and p.id=secondary.resource_id
+        and p.file_type='pdf' and p.deleted_at is not null and isfinite(p.deleted_at)
+        and p.deleted_at<=clock_timestamp() and p.file_deleted_at is null and p.replaced_by_plan_id is null
+        and p.uri='btmedia://'||secondary.asset::text for share nowait;
+    if not found then raise exception 'PLAN_MEDIA_CLOSED' using errcode='55000'; end if;
+    retained:=true;
+  end loop;
   update private.plan_media_seal_v3 set epoch=h.epoch where singleton;
 end $$;
 revoke all on function private.seal_plan_media_v3(uuid) from public,anon,authenticated,service_role;
