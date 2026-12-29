@@ -20,9 +20,13 @@ export type VolumeLevel = {
   rails?: WallTrace[];
   sliders?: (WallTrace & {panels?:number})[];
   thresholds?: WallTrace[];
+  passages?: WallTrace[]; // swing over an existing gap, no wall removed
   doors?: WallTrace[]; // verified interior spans only, independent of glazed windows
   stairs?: Point[][];
   stairRuns?: StairRun[];
+  baths?: Point[][];
+  basins?: Point[][];
+  toilets?: Point[][];
   beds?: Point[][];
   decks?: Point[][];
   chairs?: Point[][];
@@ -44,9 +48,11 @@ type Floor = {
   id: string; label: string; rooms: Footprint[]; footprints: Point[][]; walls: Wall[];
   structural: boolean;
   cover?: Cover;
+  passages:WallTrace[];
   doors:WallTrace[]; posts:WallTrace[]; rails:WallTrace[]; sliders:(WallTrace & {panels?:number})[]; thresholds:WallTrace[];
   stairs:Point[][];
   stairRuns:(StairRun|undefined)[];
+  baths:Point[][]; basins:Point[][]; toilets:Point[][];
   beds:Point[][];
   decks:Point[][];
   chairs:Point[][];
@@ -230,6 +236,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     return [center,...quad.map(p=>({x:p.x*.85+center.x*.15,y:p.y*.85+center.y*.15}))].every(p=>
       footprints.reduce((hit,ring)=>hit!==insideRoom(p,ring),false));
   });
+  const baths=outdoor(level.baths),basins=outdoor(level.basins),toilets=outdoor(level.toilets);
   const chairs=outdoor(level.chairs),coffeeTables=outdoor(level.coffeeTables);
   const decks=outdoor(level.decks),loungers=outdoor(level.loungers),tables=outdoor(level.tables);
   // Validate footprints and their annotations together so a rejected
@@ -244,7 +251,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   });
   const mapLines=(lines?: (WallTrace & {panels?:number})[])=>structural && footprints.length ? (lines??[]).slice(0,200)
     .filter(w=>w && onSheet(w.a) && onSheet(w.b) && !same(w.a,w.b)).map(w=>({a:world(w.a),b:world(w.b),panels:w.panels})) : [];
-  const thresholds=mapLines(level.thresholds),doors=mapLines(level.doors);
+  const thresholds=mapLines(level.thresholds),doors=mapLines(level.doors),passages=mapLines(level.passages);
   const posts=mapLines(level.posts),rails=mapLines(level.rails),sliders=mapLines(level.sliders);
   const c=level.cover;
   const cover=c && c.inner.length===4 && c.outer.length===4 && [...c.inner,...c.outer].every(onSheet)
@@ -258,7 +265,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     !/[^a-zA-Z0-9+/=]/.test(jpeg.slice(23))
     ? {source:jpeg,origin:world({x:0,y:0}),right:world({x:100,y:0}),bottom:world({x:0,y:100})}
     : undefined;
-  return {id:level.id,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,cover,structural,surface,markers,partial};
+  return {id:level.id,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,baths,basins,toilets,cover,structural,surface,markers,partial};
 }
 
 export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
@@ -278,7 +285,18 @@ export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
 export type Camera = {yaw:number; elevation:number; zoom:number; dx:number; dy:number};
 export const initialCamera:Camera={yaw:-18,elevation:37,zoom:1,dx:0,dy:0};
 
-export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:number,activeId:string,calibrated:boolean,assembled=false) {
+export type Inspection={id:string; kind:'doors'|'passages'|'baths'|'basins'|'toilets'; index:number};
+function targetOf(floor:Floor,inspect:Inspection){
+  const {kind,index}=inspect;
+  if(kind==='doors'||kind==='passages'){
+    const line=floor[kind][index];
+    if(line)return {x:(line.a.x+line.b.x)/2,y:(line.a.y+line.b.y)/2};
+  }else{
+    return floor[kind][index]?.reduce((s,p)=>({x:s.x+p.x/4,y:s.y+p.y/4}),{x:0,y:0});
+  }
+}
+
+export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:number,activeId:string,calibrated:boolean,assembled=false,inspect?:Inspection) {
   if (!floors.length || !(height>0 && width>0)) return [];
   const yaw=camera.yaw*Math.PI/180, tilt=camera.elevation*Math.PI/180;
   const cos=Math.cos(yaw), sin=Math.sin(yaw);
@@ -308,9 +326,14 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
   const pitch=assembled?ceiling:h*1.14;
   const scale=Math.min(width/w,height/(h+pitch*(floors.length-1)))*camera.zoom;
   const rise=ceiling*scale;
+  // Anchor the entire registered scene on the selected object. Retain
+  // its pivot when the user orbits, zooms, or resizes the split view.
+  const target=active&&inspect?.id===activeId?targetOf(active,inspect):undefined;
+  const center=target?rotate(target):{x:(box.left+box.right)/2,y:(box.bottom+box.top)/2-ceiling/2};
+  const origin=target&&active?floors.indexOf(active):(floors.length-1)/2;
   return floors.map((floor,index)=>{
-    const x=width/2-(box.left+box.right)*scale/2+camera.dx;
-    const y=height/2+(pitch*((floors.length-1)/2-index)+ceiling/2-(box.bottom+box.top)/2)*scale+camera.dy;
+    const x=width/2-center.x*scale+camera.dx;
+    const y=height/2+(pitch*(origin-index)-center.y)*scale+camera.dy;
     function project(point:Point) {
       const p=rotate(point);
       return {x:x+p.x*scale,y:y+p.y*scale};
@@ -323,11 +346,12 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const markers=floor.id===activeId?floor.markers.map(m=>({...m,at:project(m.at)})):[];
     const footprints=floor.footprints.map(ring=>ring.map(project));
     const mapLines=(lines:(WallTrace & {panels?:number})[])=>lines.map(l=>({a:project(l.a),b:project(l.b),panels:l.panels}));
-    const thresholds=mapLines(floor.thresholds),doors=mapLines(floor.doors);
+    const thresholds=mapLines(floor.thresholds),doors=mapLines(floor.doors),passages=mapLines(floor.passages);
     const posts=mapLines(floor.posts),rails=mapLines(floor.rails),sliders=mapLines(floor.sliders);
     const cover=floor.cover?{outer:floor.cover.outer.map(project),inner:floor.cover.inner.map(project)}:undefined;
     const stairs=floor.stairs.map(r=>r.map(project));
     const beds=floor.beds.map(r=>r.map(project));
+    const baths=floor.baths.map(q=>q.map(project)),basins=floor.basins.map(q=>q.map(project)),toilets=floor.toilets.map(q=>q.map(project));
     const chairs=floor.chairs.map(r=>r.map(project)),coffeeTables=floor.coffeeTables.map(r=>r.map(project));
     const decks=floor.decks.map(r=>r.map(project));
     const loungers=floor.loungers.map(r=>r.map(project)),tables=floor.tables.map(r=>r.map(project));
@@ -349,7 +373,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
     ].map(project) : undefined;
     const reference=texture ? guides : undefined;
-    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,cover,markers,rise,edge,texture,reference,tilt,
+    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,passages,baths,basins,toilets,cover,markers,rise,edge,texture,reference,tilt,
       structural:floor.structural,active:floor.id===activeId};
   });
 }

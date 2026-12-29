@@ -3,13 +3,14 @@
 import { useState } from 'react';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import type { VolumeIssue } from './volume-audit';
-import { categories, updateReview, type Quality, type Review, type Vote } from './volume-learning';
+import { categories, exportProfile, importProfile, profileCategories, updateReview,
+  type Quality, type Review, type Vote } from './volume-learning';
 import css from './VolumeViewer.module.css';
 
 const names={
-  fr:{wall:'Murs',door:'Portes',glazing:'Baies',slab:'Dalles',outline:'Contours',stairs:'Escaliers',furniture:'Mobilier',evidence:'Source à vérifier'},
-  en:{wall:'Walls',door:'Doors',glazing:'Glazing',slab:'Slabs',outline:'Outlines',stairs:'Stairs',furniture:'Furniture',evidence:'Source to check'},
-  es:{wall:'Muros',door:'Puertas',glazing:'Ventanas',slab:'Losas',outline:'Contornos',stairs:'Escaleras',furniture:'Muebles',evidence:'Verificar fuente'},
+  fr:{wall:'Murs',door:'Portes',glazing:'Baies',slab:'Dalles',outline:'Contours',stairs:'Escaliers',furniture:'Mobilier',sanitary:'Sanitaires',evidence:'Source à vérifier'},
+  en:{wall:'Walls',door:'Doors',glazing:'Glazing',slab:'Slabs',outline:'Outlines',stairs:'Stairs',furniture:'Furniture',sanitary:'Bathroom fixtures',evidence:'Source to check'},
+  es:{wall:'Muros',door:'Puertas',glazing:'Ventanas',slab:'Losas',outline:'Contornos',stairs:'Escaleras',furniture:'Muebles',sanitary:'Sanitarios',evidence:'Verificar fuente'},
 };
 export function siteLabel(lang:Lang,kind:VolumeIssue['kind']){return names[lang][kind];}
 
@@ -33,6 +34,19 @@ function assessment(lang:Lang){
     unavailable:t('Stockage local indisponible.','Local storage unavailable.','Almacenamiento local no disponible.'),
     saved:t('Mise à jour locale enregistrée.','Saved locally.','Guardado localmente.'),
     recheck:t('Relire le plan','Recheck sheet','Volver a leer el plano'),
+    transfer:t('Transférer les contrôles','Transfer checks','Transferir controles'),
+    privacy:t('Le code contient uniquement le type de plan et les écarts signalés sur au moins deux feuilles. Les contrôles importés restent locaux.',
+      'The code contains only the plan family and issues reported on at least two sheets. Imported checks stay local.',
+      'El código solo incluye el tipo de plano y las diferencias señaladas en al menos dos hojas. Los controles importados son locales.'),
+    copy:t('Copier le code','Copy code','Copiar código'),
+    copied:t('Code copié.','Code copied.','Código copiado.'),
+    manual:t('Sélectionne le code pour le copier.','Select the code to copy it.','Selecciona el código para copiarlo.'),
+    none:t('Aucun écart répété à exporter.','No repeated issues to export.','No hay diferencias repetidas para exportar.'),
+    paste:t('Code à importer','Code to import','Código para importar'),
+    invalid:t('Code invalide ou type de plan différent.','Invalid code or different plan family.','Código no válido o tipo de plano distinto.'),
+    add:t('Ajouter ces contrôles','Add these checks','Añadir estos controles'),
+    imported:t('Contrôles importés','Imported checks','Controles importados'),
+    forget:t('Retirer les imports','Remove imports','Quitar importaciones'),
     help:t('Avis conservés sur ce navigateur pour ce chantier. Deux feuilles similaires avec le même écart renforcent les prochains contrôles.',
       'Reviews stay in this browser for this project. The same issue on two similar sheets triggers additional checks.',
       'Las revisiones se guardan en este navegador para esta obra. La misma diferencia en dos hojas similares refuerza los controles.'),
@@ -46,11 +60,27 @@ function Feedback({initial,lang,retry}:{initial:Review;lang:Lang;retry?:()=>void
   const [state,setState]=useState<'ready'|'saved'|'error'>('ready');
   const [confirm,setConfirm]=useState(false);
   const [kind,setKind]=useState<typeof categories[number]>(initial.vote&&initial.vote!=='ok'?initial.vote:'wall');
-  function choose(action:Vote|'undo'|'reset'){
-    const next=updateReview(last,action);
+  const [code,setCode]=useState('');
+  const [copy,setCopy]=useState<{code:string;message:string}>();
+  const incoming=profileCategories(last,code);
+  function save(next?:Review){
+    setCopy(undefined);
+    setCode('');
     setConfirm(false);
     if(next)setLast(next);
     setState(next?'saved':'error');
+  }
+  function choose(action:Vote|'undo'|'reset'|'forgetImport'){
+    save(updateReview(last,action));
+  }
+  async function copyProfile(){
+    const value=exportProfile(last);
+    if(!value){setCopy({code:'',message:t.none});return;}
+    setCopy({code:value,message:t.manual});
+    try{
+      await navigator.clipboard.writeText(value);
+      setCopy(previous=>previous?.code===value?{code:value,message:t.copied}:previous);
+    }catch{ /* The selectable field also works without clipboard permission. */ }
   }
   return <details className={css.feedback}>
     <summary>{t.feedback}</summary>
@@ -66,6 +96,25 @@ function Feedback({initial,lang,retry}:{initial:Review;lang:Lang;retry?:()=>void
       <button type="button" aria-pressed={last.vote==='ok'} onClick={()=>choose('ok')}>{t.ok}</button>
       {last.vote&&<button type="button" onClick={()=>choose('undo')}>{t.undo}</button>}
     </div>
+    <details>
+      <summary>{t.transfer}</summary>
+      <p>{t.privacy}</p>
+      <div className={css.actions}>
+        <button type="button" onClick={copyProfile}>{t.copy}</button>
+        {copy?.code&&<input aria-label={t.copy} readOnly size={14} value={copy.code} onFocus={e=>e.currentTarget.select()}/>}
+      </div>
+      <div role="status">{copy?.message}</div>
+      <div className={css.actions}>
+        <input aria-label={t.paste} placeholder={t.paste} value={code} autoComplete="off" spellCheck={false}
+          onChange={e=>{setCode(e.currentTarget.value.slice(0,15));setState('ready');}}/>
+      </div>
+      {code&&<div role="status">{incoming?incoming.map(k=>names[lang][k]).join(', '):t.invalid}</div>}
+      {incoming&&<button type="button" onClick={()=>save(importProfile(last,code))}>{t.add}</button>}
+      {!!last.imported.length&&<>
+        <p>{t.imported} · {last.imported.map(k=>names[lang][k]).join(', ')}</p>
+        <button type="button" className={css.forget} onClick={()=>choose('forgetImport')}>{t.forget}</button>
+      </>}
+    </details>
     <div role="status">{state==='error'?t.unavailable:state==='saved'?t.saved:null}</div>
     {state==='saved'&&retry&&<button className={css.recheck} type="button" onClick={retry}>{t.recheck}</button>}
     {last.history&&(confirm?<div className={css.actions}>

@@ -4,7 +4,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { pinLabels } from '../../../../lib/copilot/planPinView';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
-import { initialCamera, prepareVolumes, projectVolumes, type Camera, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
+import { initialCamera, prepareVolumes, projectVolumes, type Camera, type Inspection, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
 import { WorkspaceIcon } from './WorkspaceChrome';
 import { paintModel } from './volume-light';
 import { VolumeReview, siteLabel } from './VolumeReview';
@@ -150,6 +150,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const t=copy[lang], labels=pinLabels(lang);
   const uid=useId().replace(/:/g,'');
   const paint=useRef<HTMLCanvasElement>(null);
+  const [inspection,setInspection]=useState<Inspection>();
   const [ink,setInk]=useState(false);
   const [showInfo,setShowInfo]=useState(false);
   const [siteLevel,setSiteLevel]=useState<string>();
@@ -197,12 +198,25 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const yaw=camera.yaw+yawOffset, elevation=clamp(camera.elevation+tiltOffset,14,80);
   const overhead=yaw===0 && elevation===80;
   const scene=useMemo(()=>projectVolumes(floors,{...camera,yaw,elevation},
-    width,height,activeId,calibrated,assembled),
-    [floors,camera,yaw,elevation,width,height,activeId,calibrated,assembled]);
+    width,height,activeId,calibrated,assembled,inspection),
+    [floors,camera,yaw,elevation,width,height,activeId,calibrated,assembled,inspection]);
   const current=scene.find(f=>f.active);
+  const inspect=inspection?.id===activeId&&current?.[inspection.kind][inspection.index]?inspection:undefined;
+  const featureNames=lang==='fr'?
+    {doors:'Porte rétablie',passages:'Passage existant',baths:'Baignoire',basins:'Vasque',toilets:'WC'}:lang==='es'?
+    {doors:'Puerta recuperada',passages:'Paso existente',baths:'Bañera',basins:'Lavabo',toilets:'Inodoro'}:
+    {doors:'Restored door',passages:'Existing passage',baths:'Bathtub',basins:'Basin',toilets:'Toilet'};
+  const closeInspection=()=>{setInspection(undefined);move(initialCamera);};
+  function examine(kind:Inspection['kind'],index=0){
+    setInspection({id:activeId,kind,index});
+    setDetails(true);setShowInfo(false);setSiteLevel(undefined);setInk(false);
+    setPopup(undefined);setExploded(true);
+    move({yaw:-yawOffset,elevation:80-(canExplode?-9:tiltOffset),zoom:unit?3:8,dx:0,dy:0});
+  }
   const quality=levels.find(l=>l.id===activeId)?.quality;
   const showing=siteLevel===activeId&&!!quality?.report.sites?.length&&!!current?.texture;
   const locate=()=>{
+    setInspection(undefined);
     setSiteLevel(showing?undefined:activeId);
     setShowInfo(false);
     if(!showing){
@@ -212,8 +226,8 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   };
   const selected=current?.markers.find(m=>m.pin.id===selectedPinId);
   const focus=picked?.floor===activeId && picked.pin===selectedPinId ? picked.room : selected?.room;
-  const optional=scene.some(f=>f.cover || f.doors.length || f.openings.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
-  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,beds:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
+  const optional=scene.some(f=>f.cover || f.baths.length || f.toilets.length || f.basins.length || f.passages.length || f.doors.length || f.openings.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
+  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],basins:[],beds:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
   const canTrace=scene.some(f=>f.texture);
   const drawing=ink && canTrace;
   const previousCamera=useRef(camera);
@@ -238,7 +252,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const partial=floors.length<levels.length || floors.some(f=>f.partial);
   const floorName=current?.rooms.find(r=>r.id===focus)?.label;
   const turn=(yaw:number,elevation=0)=>move(c=>({...c,yaw:c.yaw+yaw,elevation:clamp(c.elevation+elevation,14-tiltOffset,80-tiltOffset)}));
-  const zoom=(factor:number)=>move(c=>({...c,zoom:clamp(c.zoom*factor,.48,6)}));
+  const zoom=(factor:number)=>move(c=>({...c,zoom:clamp(c.zoom*factor,.48,12)}));
   function pick(id:string) {
     setPicked(undefined);
     setPopup(undefined);
@@ -267,8 +281,8 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
               case 'ArrowDown': turn(0,-6); break;
               case '+': case '=': zoom(1.2); break;
               case '-': zoom(1/1.2); break;
-              case '0': move(initialCamera); break;
-              case 'Escape': setSiteLevel(undefined); setPopup(undefined); setPicked(undefined); setShowInfo(false); break;
+              case '0': closeInspection(); break;
+              case 'Escape': if(inspect)closeInspection(); setSiteLevel(undefined); setPopup(undefined); setPicked(undefined); setShowInfo(false); break;
               default:return;
             }
             event.preventDefault();
@@ -352,12 +366,36 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
           {lang==='fr'?'Modèle estimatif':lang==='es'?'Modelo estimado':'Estimated model'}
           {!!quality?.report.remaining&&<b aria-hidden="true">· {quality.report.remaining}</b>}
         </button>
+        {inspect&&!showInfo&&<div className={css.inspect} onKeyDown={e=>{if(e.key==='Escape')closeInspection();}}>
+          <button type="button" aria-label={lang==='fr'?'Élément précédent':lang==='es'?'Elemento anterior':'Previous item'}
+            onClick={()=>examine(inspect.kind,(inspect.index+current[inspect.kind].length-1)%current[inspect.kind].length)}>‹</button>
+          <select aria-label={featureNames[inspect.kind]} value={inspect.index}
+            onChange={e=>examine(inspect.kind,Number(e.currentTarget.value))}>
+            {current[inspect.kind].map((_,i,list)=><option key={i} value={i}>
+              {featureNames[inspect.kind]} {i+1} / {list.length}
+            </option>)}
+          </select>
+          <button type="button" aria-label={lang==='fr'?'Élément suivant':lang==='es'?'Elemento siguiente':'Next item'}
+            onClick={()=>examine(inspect.kind,(inspect.index+1)%current[inspect.kind].length)}>›</button>
+          <button type="button" aria-label={t.close} onClick={closeInspection}>×</button>
+        </div>}
         {showing&&!showInfo&&<button type="button" className={css.hideSites} onClick={()=>setSiteLevel(undefined)}>
           {lang==='fr'?'Masquer les points':lang==='es'?'Ocultar puntos':'Hide locations'} ×
         </button>}
         {showInfo && <div className={css.info} onKeyDown={e=>{if(e.key==='Escape')setShowInfo(false);}}>
           {quality&&<VolumeReview quality={quality} lang={lang} label={current.label} showing={showing}
             toggle={current.texture?locate:undefined} retry={onRecheck}/>}
+          {!fallback&&(['doors','passages','baths','basins','toilets'] as const).some(k=>current[k].length>0)&&
+            <section className={css.examine}>
+              <strong>{lang==='fr'?'Examiner en gros plan':lang==='es'?'Examinar de cerca':'Inspect up close'}</strong>
+              {(['doors','passages','baths','basins','toilets'] as const).map((kind,i)=>{
+                const n=current[kind].length;
+                const name=(lang==='fr'?['Portes rétablies','Passages existants','Baignoires','Vasques','WC']:
+                  lang==='es'?['Puertas recuperadas','Pasos existentes','Bañeras','Lavabos','Inodoros']:
+                  ['Restored doors','Existing passages','Bathtubs','Basins','Toilets'])[i];
+                return n?<button key={kind} type="button" onClick={()=>examine(kind)}>{name} ({n})</button>:null;
+              })}
+            </section>}
           <span>{t.estimated} {partial && t.partial+'.'}</span>
           {scene.some(f=>f.cover) && <span>{lang==='fr'?'Le contour double suggère une couverture. Il ne prouve ni la hauteur ni l’accès à cette surface.'
             :lang==='es'?'La cubierta es indicativa. No se conocen su altura ni su accesibilidad.'
@@ -374,15 +412,15 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
                 return sum+p.x*q.y-p.y*q.x;
               },0)>0).length}</b>
             </span>}
-            {(lang==='fr'?['Baies coulissantes','Lits','Volées d’escalier','Poteaux','Banquettes de terrasse','Tables rondes','Terrasses délimitées','Chaises','Tables basses','Passages intérieurs rétablis']:
-              lang==='es'?['Correderas','Camas','Tramos de escalera','Pilares','Asientos de terraza','Mesas redondas','Terrazas delimitadas','Sillas','Mesas auxiliares','Pasos interiores recuperados']:
-              ['Sliding doors','Beds','Stair flights','Posts','Terrace seats','Round tables','Outlined terraces','Chairs','Coffee tables','Restored interior doorways']).map((name,i)=>{
-                const count=[current.sliders,current.beds,current.stairs,current.posts,current.loungers,current.tables,current.decks,current.chairs,current.coffeeTables,current.doors][i].length;
+            {(lang==='fr'?['Baies coulissantes','Lits','Volées d’escalier','Poteaux','Banquettes de terrasse','Tables rondes','Terrasses délimitées','Chaises','Tables basses']:
+              lang==='es'?['Correderas','Camas','Tramos de escalera','Pilares','Asientos de terraza','Mesas redondas','Terrazas delimitadas','Sillas','Mesas auxiliares']:
+              ['Sliding doors','Beds','Stair flights','Posts','Terrace seats','Round tables','Outlined terraces','Chairs','Coffee tables']).map((name,i)=>{
+                const count=[current.sliders,current.beds,current.stairs,current.posts,current.loungers,current.tables,current.decks,current.chairs,current.coffeeTables][i].length;
                 if(!count)return null;
                 return <span key={name}>{name}<b>{count}</b></span>;
               })}
           </span>}
-          {optional && !fallback && !drawing && <label><input type="checkbox" checked={details} onChange={e=>setDetails(e.currentTarget.checked)}/>
+          {optional && !fallback && !drawing && <label><input type="checkbox" checked={details} onChange={e=>{if(inspect)closeInspection();setDetails(e.currentTarget.checked);}}/>
             {lang==='fr'?'Afficher les détails estimés':lang==='es'?'Mostrar detalles estimados':'Show inferred details'}</label>}
           <button type="button" onClick={()=>setShowInfo(false)}>{t.close}</button>
         </div>}
@@ -406,14 +444,14 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
           </button>;
         })}
         <div className={css.dock}>
-          {canExplode && <button type="button" aria-label={t.exploded} title={t.exploded} aria-pressed={all} onClick={()=>{setExploded(!exploded); move(initialCamera);}}>
+          {canExplode && <button type="button" aria-label={t.exploded} title={t.exploded} aria-pressed={all} onClick={()=>{setExploded(!exploded); closeInspection();}}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
               <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>
             </svg>
             <span>{all ? t.exploded : lang==='fr'?'Assemblé':lang==='es'?'En conjunto':'Assembled'}</span>
           </button>}
-          {!assembled && <button type="button" onClick={()=>move(c=>overhead ? initialCamera :
-            {...c,yaw:-yawOffset,elevation:80-tiltOffset,dx:0,dy:0,zoom:1})} aria-pressed={overhead} title={highView} aria-label={highView}>
+          {!assembled && <button type="button" onClick={()=>{setInspection(undefined);move(c=>overhead ? initialCamera :
+            {...c,yaw:-yawOffset,elevation:80-tiltOffset,dx:0,dy:0,zoom:1});}} aria-pressed={overhead} title={highView} aria-label={highView}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M3 5h18v14H3zM10 5v8h5m-5 4v2m6-14v4"/>
             </svg>
@@ -425,7 +463,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
           </button>)}
           <button type="button" title={t.minus} aria-label={t.minus} onClick={()=>zoom(1/1.2)}><WorkspaceIcon name="minus"/></button>
           <button type="button" title={t.plus} aria-label={t.plus} onClick={()=>zoom(1.2)}><WorkspaceIcon name="plus"/></button>
-          <button type="button" title={t.reset} aria-label={t.reset} onClick={()=>move(initialCamera)}><WorkspaceIcon name="expand" size={17}/></button>
+          <button type="button" title={t.reset} aria-label={t.reset} onClick={closeInspection}><WorkspaceIcon name="expand" size={17}/></button>
         </div>
         {opened && <div className={css.popup} onKeyDown={e=>{if(e.key==='Escape'){ e.stopPropagation();setPopup(undefined); }}}>
           <button type="button" onClick={()=>setPopup(undefined)}>{t.close}<WorkspaceIcon name="close" size={16} /></button>

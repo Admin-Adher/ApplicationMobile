@@ -1,5 +1,6 @@
 import {describe,expect,it} from 'vitest';
-import {observe,readReview,reviewIdentity,updateReview} from '../vercel-app/app/web/plan-reserve-workspace/volume-learning';
+import {categories,exportProfile,importProfile,observe,profileCategories,readReview,reviewIdentity,updateReview}
+  from '../vercel-app/app/web/plan-reserve-workspace/volume-learning';
 import {auditVolume} from '../vercel-app/app/web/plan-reserve-workspace/volume-audit';
 import type {VolumeLevel} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
 
@@ -88,6 +89,84 @@ describe('Local review policy for similar plans',()=>{
     expect(readReview(first,{...s,getItem:fail})).toBeUndefined();
     expect(updateReview(first,'ok',{...s,setItem:fail})).toBeUndefined();
     expect(updateReview({...first,scope:'unknown'},'ok',s)).toBeUndefined();
+  });
+});
+
+describe('Manual transfer of extra checks',()=>{
+  it('exports only matching explicit reports on distinct sheets and never exports hints or counts',async()=>{
+    const s=local(),a=await identity(101),b=await identity(102),c=await identity(103);
+    const again=(await reviewIdentity('person','project','plan101','asset101','v2',1,level))!;
+    updateReview(a,'sanitary',s);
+    updateReview(again,'sanitary',s);
+    updateReview(b,'ok',s);
+    observe(readReview(c,s)!,{checked:4,repaired:0,remaining:2,issues:[
+      {kind:'sanitary',status:'review',count:1},{kind:'wall',status:'review',count:1}]});
+    expect(readReview(b,s)?.automatic).toEqual(['wall']);
+    expect(exportProfile(b,s)).toBeUndefined();
+    updateReview(b,'sanitary',s);
+    expect(exportProfile(b,s)).toBe('BT1-U-B');
+    updateReview(c,'sanitary',s);
+    expect(exportProfile(c,s)).toBe('BT1-U-B');
+    updateReview(b,'undo',s);
+    updateReview(c,'ok',s);
+    expect(exportProfile(c,s)).toBeUndefined();
+    updateReview(c,'reset',s);
+  });
+  it('crosses browsers and projects explicitly, adds checks without votes and forgets imports separately',async()=>{
+    const from=local(),to=local(),a=await identity(111),b=await identity(112);
+    const receiver=(await reviewIdentity('other','site','leaf','otherAsset','v1',1,level))!;
+    updateReview(a,'furniture',from);updateReview(b,'furniture',from);
+    const code=exportProfile(a,from)!;
+    expect(importProfile(receiver,code,to)).toMatchObject({vote:undefined,history:true,watch:['furniture'],automatic:[]});
+    expect([...to.raw.values()]).toEqual(['BT1-U-F']);
+    const input={...level,beds:[box(91,91,5)]};
+    const raster={width:200,height:200,pixels:new Uint32Array(40000).fill(0xffffffff)};
+    const apply=()=>auditVolume(raster,input,readReview(receiver,to));
+    expect(apply().report.remaining).toBe(1);
+    updateReview(receiver,'ok',to);
+    expect(importProfile(receiver,'BT1-U-B',to)).toMatchObject({vote:'ok',watch:['furniture','sanitary']});
+    expect(importProfile(receiver,code,to)?.imported).toEqual(['furniture','sanitary']);
+    expect(exportProfile(receiver,to)).toBeUndefined();
+    expect(readReview(a,to)?.watch).toEqual([]);
+    expect(updateReview(receiver,'forgetImport',to)).toMatchObject({vote:'ok',watch:[],imported:[]});
+    expect(apply().report.repaired).toBe(1);
+    importProfile(receiver,code,to);
+    expect(updateReview(receiver,'reset',to)?.history).toBe(false);
+    expect(to.raw.size).toBe(0);
+    expect(exportProfile(a,from)).toBe(code);
+  });
+  it('does not blend imported checks with explicit votes during export or automatic learning',async()=>{
+    const s=local(),a=await identity(121),b=await identity(122);
+    updateReview(a,'door',s);updateReview(b,'door',s);
+    const review=importProfile(a,'BT1-U-WB',s)!;
+    expect(review.watch).toEqual(['wall','door','sanitary']);
+    observe(review,{checked:1,repaired:0,remaining:1,issues:[{kind:'wall',status:'review',count:1}]});
+    expect(exportProfile(b,s)).toBe('BT1-U-D');
+    expect(updateReview(b,'forgetImport',s)?.automatic).toEqual([]);
+    updateReview(b,'reset',s);
+  });
+  it('rejects incompatible, noncanonical, oversized or malformed codes without changing storage',async()=>{
+    const s=local(),a=await identity(131);
+    const detached=await identity(132,1,{...level,footprints:[box(10,10,20),box(40,40,20)]});
+    const collective=await identity(133,1,{...level,rooms:Array(5).fill({})});
+    expect(profileCategories(a,'BT1-U-WDGLOSFB')).toEqual(categories);
+    expect(profileCategories(collective,'BT1-C-W')).toEqual(['wall']);
+    expect(profileCategories(detached,'BT1-D-W')).toEqual(['wall']);
+    for (const bad of ['','BT1-U-','BT2-U-W','BT1-D-W','BT1-C-W','BT1-U-WW','BT1-U-DW',
+      'BT1-U-W ','BT1-U-W\n','BT1-U-0','BT1-U-w','BT1-U-WDGLOSFB!','x'.repeat(10000),JSON.stringify(a)]) {
+      expect(importProfile(a,bad,s)).toBeUndefined();
+    }
+    expect(importProfile(detached,'BT1-U-W',s)).toBeUndefined();
+    expect(importProfile(collective,'BT1-D-W',s)).toBeUndefined();
+    expect(importProfile({...a,scope:''},'BT1-U-W',s)).toBeUndefined();
+    expect(s.raw.size).toBe(0);
+    const fail=()=>{throw Error('disabled');};
+    expect(importProfile(a,'BT1-U-W',{...s,setItem:fail})).toBeUndefined();
+    expect(exportProfile(a,{...s,getItem:fail})).toBeUndefined();
+    importProfile(a,'BT1-U-W',s);
+    const [key]=s.raw.keys();
+    s.setItem(key,'BT1-D-B');
+    expect(readReview(a,s)?.imported).toEqual([]);
   });
 });
 

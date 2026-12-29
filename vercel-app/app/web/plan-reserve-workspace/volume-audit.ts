@@ -2,17 +2,17 @@ import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { VolumeLevel } from './volume-geometry';
 import type { WallTrace } from './volume-walls';
-import { doorSpans } from './volume-doors';
+import { doorSpans, openDoors } from './volume-doors';
 import { insideRoom } from './volume-geometry';
 
 export type VolumeIssue={
-  kind:'glazing'|'door'|'wall'|'slab'|'furniture'|'stairs'|'outline'|'evidence';
+  kind:'glazing'|'door'|'wall'|'slab'|'furniture'|'sanitary'|'stairs'|'outline'|'evidence';
   status:'corrected'|'review'; count:number;
 };
 export type VolumeSite=Pick<VolumeIssue,'kind'|'status'>&{x:number;y:number};
 export type VolumeReport={checked:number;repaired:number;remaining:number;issues:VolumeIssue[];sites?:VolumeSite[]};
 type Kind=VolumeIssue['kind'];
-const furniture=['beds','chairs','loungers','tables','coffeeTables'] as const;
+const furniture=['beds','chairs','loungers','tables','coffeeTables','baths','basins','toilets'] as const;
 const valid=(p:Point)=>!!p && Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
 const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
 const mix=(a:Point,b:Point,k:number)=>({x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k});
@@ -58,7 +58,7 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
   if(level.rooms.length>512||level.rooms.some(r=>r.polygon&&
     (r.polygon.length>512||!r.polygon.every(valid))))return stop('outline');
   const walls=level.structuralWalls??[],glass=level.sliders??[],stairs=level.stairs??[];
-  const other=[level.openings,level.doors,level.posts,level.rails,level.thresholds];
+  const other=[level.passages,level.openings,level.doors,level.posts,level.rails,level.thresholds];
   if(walls.length>512||glass.length>100||stairs.length>100||other.some(x=>x&&x.length>200)||
     [...walls,...glass,...other.flatMap(a=>a??[])].some(s=>!s||!valid(s.a)||!valid(s.b))||
     furniture.some(k=>(level[k]?.length??0)>100)||(level.decks?.length??0)>100)return stop('evidence');
@@ -161,6 +161,15 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
     return ![...glass,...other.flatMap(a=>a??[])].some(e=>intersects(e.a,e.b,corridor[0],corridor[2])||
       intersects(e.a,e.b,corridor[1],corridor[3]));
   }
+  // The same swing can be visible on both faces of a thick partition.
+  // Cut both traces but count the actual doorway once, in sheet pixels.
+  function sameDoor(a:WallTrace,b:WallTrace){
+    const {across,along,length}=frame(a);
+    const p=px(b.a),q=px(b.b);
+    return Math.abs(across(p)-across(q))<length*.15 &&
+      Math.hypot(across(p)+across(q),along(p)+along(q)-length)<length*.67;
+  }
+  const unique:WallTrace[]=[];
   const spans=new Map<WallTrace,ReturnType<typeof doorSpans>>();
   const measure=(source:VolumeLevel,propose:boolean,duplicatesOnly=false)=>{
     const flags=new Map<string,Kind>();
@@ -197,14 +206,15 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
       }
     }
     for(const k of furniture){
+      const kind=k==='baths'||k==='toilets'||k==='basins'?'sanitary':'furniture';
       const items=source[k];
       if(!items?.length)continue;
       const keep=items.filter(q=>{
         checked++;
-        const middle=center(q),inset=watch.has('furniture') ? .03 : .1;
+        const middle=center(q),inset=watch.has(kind) ? .03 : .1;
         if([middle,...q.map(p=>mix(p,middle,inset))].every(supported))return true;
-        note('furniture',k+q.map(key).join('/'),middle);
-        if(!canAdjust||options?.conservative||watch.has('furniture')||!disjoint(q))return true;
+        note(kind,k+q.map(key).join('/'),middle);
+        if(!canAdjust||options?.conservative||watch.has(kind)||!disjoint(q))return true;
         sensitive++;changes++;
         return false;
       });
@@ -282,10 +292,12 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
             const door={a:mix(line.a,line.b,lo),b:mix(line.a,line.b,hi)};
             if(!internalDoor(door))continue;
             const middle=mix(door.a,door.b,.5);
-            note('door',spanId(door.a,door.b),middle);
+            const ref=unique.find(d=>sameDoor(d,door))??door;
+            if(ref===door)unique.push(door);
+            note('door',spanId(ref.a,ref.b),middle);
             if(!canAdjust||options?.conservative||watch.has('door')||watch.has('wall')||doors.length>=64)continue;
             cuts.push({lo,hi});
-            doors.push(door);
+            if(!doors.some(d=>sameDoor(d,door)))doors.push(door);
           }
         }
       }
@@ -337,6 +349,15 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
   const accepted=verify(before)??(before.changes>before.sensitive&&before.sensitive
     ?verify(measure(level,true,true)):undefined);
   const final=accepted??{flags:before.flags,level};
+  // Inspect the uncut drawing so a new cut cannot validate itself.
+  // Existing openings are annotations, never counted as repairs.
+  if(!level.passages&&walls.length&&!(options?.conservative||watch.has('door'))){
+    const passages=openDoors(sheet,walls).filter(g=>internalDoor(g)&&!unique.some(d=>sameDoor(d,g)));
+    if(passages.length){
+      final.level={...final.level,passages};
+      before.checked+=passages.length;
+    }
+  }
   const issues:VolumeIssue[]=[];
   for(const [id,kind] of before.flags){
     const status=final.flags.has(id)?'review':'corrected';

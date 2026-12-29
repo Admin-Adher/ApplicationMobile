@@ -132,6 +132,49 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     strip(mid(a,b),mid(d,c),span*.9,.10,.165,frame,cushion);
     strip(a,d,span*.13,.09,.235,frame,frame);
   }
+  // Local coordinates follow the printed fixture, including rotated units.
+  // Extrude rounded ceramic shells with a recessed bowl. Only horizontal
+  // dimensions come from the drawing; heights and fittings are illustrative.
+  function fixture([a,b,c,d]:Point[],kind:'baths'|'basins'|'toilets'){
+    if([a,b,c,d].every(p=>p.x<0)||[a,b,c,d].every(p=>p.x>width)||
+       [a,b,c,d].every(p=>p.y<0)||[a,b,c,d].every(p=>p.y>height+rise))return;
+    const wc=kind==='toilets',tub=kind==='baths';
+    const porcelain:RGB=blue?[191,210,239]:[225,233,235],bowl:RGB=blue?[163,192,226]:[175,196,202];
+    const chrome:RGB=blue?[105,140,188]:[121,146,153];
+    const pos=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
+    const depth=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
+    const top=wc?.154:tub?.20:.30;
+    const n=detail?32:12;
+    const ring=(radius:number,z:number,round:number)=>{
+      const power=(x:number)=>Math.sign(x)*Math.abs(x)**round;
+      return Array.from({length:n},(_,i)=>{
+        const t=2*Math.PI*i/n;
+        const p=pos(.5+.49*radius*power(Math.cos(t)),(wc?.615:.5)+(wc?.38:.49)*radius*power(Math.sin(t)));
+        return {...p,y:p.y-z*rise,z:z*rise};
+      });
+    };
+    const join=(lower:Face[],upper:Face[],color:RGB,flat:boolean)=>{
+      for(let i=0;i<n;i++){
+        const j=(i+1)%n;
+        face([lower[i],lower[j],upper[j],upper[i]],color,flat?1:.91+.08*Math.sin(2*Math.PI*i/n),flat);
+      }
+    };
+    const rim=ring(1,top,wc?1:.38);
+    const lip=ring(wc?.66:.79,top,tub?.57:1);
+    const well=ring(wc?.42:.66,top-.036,tub?.57:1);
+    join(ring(wc?.65:.92,tub||wc?0:top-.075,wc?1:.38),rim,porcelain,false);
+    face(well,bowl,1,true);
+    join(well,lip,porcelain,false);
+    join(lip,rim,crown,true);
+    if(wc){
+      strip(pos(.05,.13),pos(.95,.13),depth*.235,0,.285,porcelain,crown);
+      strip(pos(.44,.13),pos(.56,.13),depth*.05,.285,.289,chrome,chrome);
+    }else{
+      strip(pos(.455,.085),pos(.545,.085),depth*.075,top,top+.035,chrome,chrome);
+      strip(pos(.47,.165),pos(.53,.165),depth*.19,top+.025,top+.035,chrome,chrome);
+      strip(pos(.46,.31),pos(.54,.31),depth*.04,top-.036,top-.03,chrome,chrome);
+    }
+  }
   function patioPiece([a,b,c,d]:Point[],chair:boolean) {
     const span=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
     const mid=(p:Point,q:Point)=>({x:(p.x+q.x)/2,y:(p.y+q.y)/2});
@@ -192,7 +235,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {strip,opening,doorway,slider,bed,stair,lounger,roundTable,patioPiece,finish};
+  return {strip,fixture,opening,doorway,slider,bed,stair,lounger,roundTable,patioPiece,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -338,12 +381,12 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
     }
     if(!moving){
-      if(f.beds.length||f.loungers.length||f.tables.length){
+      if(f.beds.length||f.loungers.length||f.tables.length||f.baths.length||f.toilets.length){
         ctx.save();
         ctx.shadowColor='rgba(68,49,33,.42)';
         ctx.shadowOffsetY=scale*rise*.055;
         ctx.shadowBlur=scale*rise*.11;
-        ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.beds,...f.loungers,...f.chairs,...f.coffeeTables]));
+        ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...f.toilets,...f.beds,...f.loungers,...f.chairs,...f.coffeeTables]));
         ctx.restore();
       }
       // Low sun, broad sky and contact occlusion. Clip the shadows to the
@@ -403,6 +446,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         const run=f.stairRuns[i];
         if(run?.ascent)mesh.stair(stair.map(screen),run.steps,run.ascent);
       }
+      for(const kind of ['baths','basins','toilets'] as const)
+        for(const q of f[kind])mesh.fixture(q.map(screen),kind);
       for(const bed of f.beds)mesh.bed(bed.map(screen));
       for(const seat of f.loungers)mesh.lounger(seat.map(screen));
       for(const chair of f.chairs)mesh.patioPiece(chair.map(screen),true);
@@ -410,7 +455,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const table of f.tables)mesh.roundTable(table.map(screen));
       for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
       for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,1,undefined,undefined,gauge*scale*.32);
-      for(const {a,b} of f.doors)mesh.doorway(screen(a),screen(b),gauge*scale);
+      for(const {a,b} of [...f.doors,...f.passages])mesh.doorway(screen(a),screen(b),gauge*scale);
       mesh.finish();
       part.putImageData(pixels,0,0);
       ctx.save();

@@ -117,3 +117,16 @@ describe('Terrace furniture',()=>{
     expect(t.color(50,50)[3]).toBe(0);
   });
 });
+
+describe('Bathroom fixtures',()=>{
+  it.each(['baths','basins','toilets'] as const)('shows a recessed bowl and respects the measured width for %s',kind=>{
+    const t=target();
+    t.buffer.fixture([{x:25,y:24},{x:75,y:24},{x:75,y:80},{x:25,y:80}],kind);
+    expect(t.color(50,53)[3]).toBe(255);
+    expect(t.color(50,53)[2]).toBeGreaterThan(t.color(50,53)[0]);
+    expect(t.color(22,53)[3]).toBe(0);
+    expect(t.color(78,53)[3]).toBe(0);
+    t.buffer.strip({x:10,y:63},{x:90,y:63},6);
+    expect(t.color(50,53)[0]).toBeGreaterThan(170);
+  });
+});

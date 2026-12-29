@@ -31,7 +31,7 @@ const file = {assetId:'one',url:'https://example.invalid/a',renderVersion:'v1',p
     part:{images:['data:image/jpeg;base64,/9j/AAAA/9k='],pageCount:1,pages:[],analysis}}};
 const session = {data:{session:{user:{id:'owner'},access_token:'test'}}};
 const signal = new AbortController().signal;
-afterEach(() => {vi.unstubAllGlobals();vi.resetAllMocks();});
+afterEach(() => {vi.useRealTimers();vi.unstubAllGlobals();vi.resetAllMocks();});
 
 describe('Plan / 3D source binding',() => {
   it('only uses a matching object and version, even if a different object was also readable',() => {
@@ -101,6 +101,50 @@ describe('Plan / 3D source binding',() => {
     expect(raw).not.toHaveBeenCalled();
     expect(blob).not.toHaveBeenCalled();
   });
+  it.each([408,504])('recovers once from HTTP %i with the same live selection and session',async status => {
+    const {readVolumeSheet}=await reader();
+    auth.mockResolvedValue(session);
+    const send=vi.fn().mockResolvedValueOnce(new Response(null,{status})).mockResolvedValueOnce(Response.json(file));
+    vi.stubGlobal('fetch',send);
+    expect((await readVolumeSheet(sheet,signal)).level.rooms).toHaveLength(1);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+    expect(send.mock.calls[1][1].signal).toBe(signal);
+    expect(auth).toHaveBeenCalledTimes(3);
+    expect(raw).not.toHaveBeenCalled();
+  });
+  it('stops after the second timeout and never retries a refusal or a generic failure',async () => {
+    const {readVolumeSheet}=await reader();
+    auth.mockResolvedValue(session);
+    for (const [status,message,attempts] of [[504,'TIMEOUT',2],[401,'SESSION',1],[403,'FORBIDDEN',1],
+      [429,'UNAVAILABLE',1],[503,'UNAVAILABLE',1]] as const) {
+      const send=vi.fn(async()=>new Response(null,{status}));
+      vi.stubGlobal('fetch',send);
+      await expect(readVolumeSheet(sheet,signal)).rejects.toThrow(message);
+      expect(send).toHaveBeenCalledTimes(attempts);
+    }
+  });
+  it('does not start a second request after token rotation or cancellation during revalidation',async () => {
+    const {readVolumeSheet}=await reader();
+    const send=vi.fn(async()=>new Response(null,{status:504}));
+    vi.stubGlobal('fetch',send);
+    auth.mockResolvedValueOnce(session).mockResolvedValueOnce({data:{session:{...session.data.session,access_token:'new'}}});
+    await expect(readVolumeSheet(sheet,signal)).rejects.toThrow('SESSION');
+    const controller=new AbortController();
+    auth.mockResolvedValueOnce(session).mockImplementationOnce(async()=>{controller.abort();return session;});
+    await expect(readVolumeSheet(sheet,controller.signal)).rejects.toMatchObject({name:'AbortError'});
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+  it('rechecks the exact revision even on a recovered grant',async () => {
+    const {readVolumeSheet}=await reader();
+    auth.mockResolvedValue(session);
+    const send=vi.fn().mockResolvedValueOnce(new Response(null,{status:408}))
+      .mockResolvedValueOnce(Response.json({...file,renderVersion:'replaced'}));
+    vi.stubGlobal('fetch',send);
+    await expect(readVolumeSheet(sheet,signal)).rejects.toThrow('FORBIDDEN');
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(raw).not.toHaveBeenCalled();
+  });
   it('does not publish a refused, replaced or abandoned selection',async () => {
     const {readVolumeSheet}=await reader();
     auth.mockResolvedValue(session);
@@ -135,6 +179,32 @@ describe('Plan / 3D source binding',() => {
   });
 });
 
+it.each([false,true])('shares one timeout retry with the legacy registry (file already retried: %s)',async spent=>{
+  const {readVolumeSheet}=await reader();
+  const older={...sheet,revision:'https://buildtrack-files.example.workers.dev/test/older.pdf'};
+  auth.mockResolvedValue(session);
+  vi.useFakeTimers();
+  const send=vi.fn();
+  if(spent)send.mockResolvedValueOnce(new Response(null,{status:504}));
+  let started!:()=>void;
+  const waiting=new Promise<void>(resolve=>{started=resolve;});
+  const grant={ref:older.revision,url:file.url,assetId:file.assetId,expiresAt:Date.now()+60_000};
+  send.mockResolvedValueOnce(Response.json(file)).mockImplementationOnce((_url,{signal})=>{
+    started();
+    return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
+  }).mockResolvedValueOnce(Response.json({assets:[grant]}));
+  vi.stubGlobal('fetch',send);
+  const read=readVolumeSheet(older,signal);
+  const checked=spent ? expect(read).rejects.toMatchObject({code:'READ_TIMEOUT'})
+    : expect(read).resolves.toMatchObject({assetId:file.assetId});
+  await waiting;
+  await vi.advanceTimersByTimeAsync(12_000);
+  await checked;
+  const fileApi='/api/copilot/file', registry='/api/storage/resolve';
+  expect(send.mock.calls.map(c=>c[0])).toEqual(spent ? [fileApi,fileApi,registry] : [fileApi,registry,registry]);
+  expect(raw).not.toHaveBeenCalled();
+});
+
 it('cross-checks an adjacent legacy plan with its own live registry grant before using geometry',async()=>{
   const {readVolumeSheet}=await reader();
   const older={...sheet,revision:'https://buildtrack-files.example.workers.dev/test/older.pdf'};
@@ -150,5 +220,19 @@ it('cross-checks an adjacent legacy plan with its own live registry grant before
     else await expect(read).rejects.toThrow('FORBIDDEN');
   }
   expect(send.mock.calls.map(c=>c[0])).toEqual(Array(5).fill(['/api/copilot/file','/api/storage/resolve']).flat());
+  expect(raw).not.toHaveBeenCalled();
+});
+
+it.each([408,504])('retries only the companion grant after HTTP %i',async status=>{
+  const {readVolumeSheet}=await reader();
+  const older={...sheet,revision:'https://buildtrack-files.example.workers.dev/test/older.pdf'};
+  auth.mockResolvedValue(session);
+  const grant={ref:older.revision,url:file.url,assetId:file.assetId,expiresAt:Date.now()+60_000};
+  const send=vi.fn().mockResolvedValueOnce(Response.json(file))
+    .mockResolvedValueOnce(new Response(null,{status}))
+    .mockResolvedValueOnce(Response.json({assets:[grant]}));
+  vi.stubGlobal('fetch',send);
+  expect((await readVolumeSheet(older,signal)).assetId).toBe(file.assetId);
+  expect(send.mock.calls.map(c=>c[0])).toEqual(['/api/copilot/file','/api/storage/resolve','/api/storage/resolve']);
   expect(raw).not.toHaveBeenCalled();
 });

@@ -178,9 +178,9 @@ export async function sheetGeometry(
     const bays:Bay[]=[];
     const footprints=volumeFootprint(raster,analysis,rooms,bays);
     if(raster&&footprints.length){
-      const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairFlights,clipStairWalls},{traceGallery},{traceSliders},{traceTerraceEdges},{tracePassage},{lateralReturns},{traceOutdoor}]=await Promise.all([
+      const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairFlights,clipStairWalls},{traceGallery},{traceSliders},{traceTerraceEdges},{tracePassage},{lateralReturns},{traceOutdoor},{traceSanitary}]=await Promise.all([
         import('./volume-joins'),import('./volume-openings'),import('./volume-furniture'),import('./volume-stairs'),
-        import('./volume-gallery'),import('./volume-sliders'),import('./volume-terraces'),import('./volume-passage'),import('./volume-returns'),import('./volume-outdoor')
+        import('./volume-gallery'),import('./volume-sliders'),import('./volume-terraces'),import('./volume-passage'),import('./volume-returns'),import('./volume-outdoor'),import('./volume-sanitary')
       ]);
       registrationWalls=traceVolumeWalls(raster,footprints);
       const {completeReturns}=await import('./volume-bays');
@@ -200,7 +200,8 @@ export async function sheetGeometry(
       const openings=traceVolumeOpenings(raster,structuralWalls,perimeter.footprints);
       const beds=traceBeds(raster,rooms,footprints);
       const cover=traceCover(raster,footprints,stairs);
-      surfaces={...outdoor,decks:perimeter.decks,footprints:perimeter.footprints,texture:image,structuralWalls,openings,beds,stairs,stairRuns,cover,
+      const fixtures=traceSanitary(raster,perimeter.footprints);
+      surfaces={...outdoor,...fixtures,decks:perimeter.decks,footprints:perimeter.footprints,texture:image,structuralWalls,openings,beds,stairs,stairRuns,cover,
         thresholds:passage.thresholds,posts:gallery.posts,rails:perimeter.rails,sliders:glass.sliders};
     }
   }

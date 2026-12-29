@@ -2,9 +2,9 @@ import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { WallTrace } from './volume-walls';
 
 // Normalize the scan to the PDF reader's longest side. Only short swing
-// symbols with a solid return, isolated leaf and interrupted arc qualify.
+// symbols with a return, a leaf and a solid or dashed arc qualify.
 // These are image-relative bounds, never a physical width measurement.
-export function doorSpans(sheet:SheetPixels,wall:WallTrace):{lo:number;hi:number}[]{
+function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean):{lo:number;hi:number}[]{
   const {pixels,width:w,height:h}=sheet,scale=Math.max(w,h)/2000;
   const x=wall.a.x*w/100,y=wall.a.y*h/100;
   const dx=wall.b.x*w/100-x,dy=wall.b.y*h/100-y,L=Math.hypot(dx,dy)/scale;
@@ -18,11 +18,12 @@ export function doorSpans(sheet:SheetPixels,wall:WallTrace):{lo:number;hi:number
   }
   const spans:{lo:number;hi:number;score:number}[]=[];
   for(const s of [-1,1]){
-    // Find perpendicular jambs on the same side of the trace.
+    // Sample to either side of the stroke to tolerate a subpixel shift
+    // in the PDF raster or a slightly different JPEG decoder.
     const marks:number[]=[];
     for(let i=1;i<L;i++){
       let hits=0;
-      for(let j=3;j<=10;j++)if(ink(i,s*j)>125)hits++;
+      for(let j=3;j<=10;j++)if(Math.max(ink(i,s*j),ink(i-.55,s*j),ink(i+.55,s*j))>100)hits++;
       if(hits>=6)marks.push(i);
     }
     const jambs=marks.filter((t,i)=>marks[i+1]!==t+1||marks[i-1]!==t-1);
@@ -30,7 +31,7 @@ export function doorSpans(sheet:SheetPixels,wall:WallTrace):{lo:number;hi:number
     for(let i=0;i<jambs.length;i++)for(let j=Math.max(0,i-32);j<=i+32&&j<jambs.length;j++){
       const a=jambs[i],b=jambs[j];
       const size=Math.abs(b-a),dir=Math.sign(b-a);
-      if(size<15||size>32)continue;
+      if(size<16||size>30||(gap&&Math.abs(Math.min(a,b)-6)>5))continue;
       if(++trials>256)return [];
       // Check contrast inside the sweep, plus continuity of the closed leaf.
       let clear=0,threshold=0;
@@ -39,7 +40,33 @@ export function doorSpans(sheet:SheetPixels,wall:WallTrace):{lo:number;hi:number
         if(Math.max(ink(t,0),ink(t,1.3),ink(t,-1.3))>135)threshold++;
         for(let j=1;j<=4;j++)if(ink(t,s*(2+j*size*.115))<55)clear++;
       }
-      if(clear<32||threshold<8)continue;
+      if(clear<29||(!gap&&threshold<7))continue;
+      // Dense hatching on the reverse side suggests a cupboard or stair
+      // annotation against a solid partition rather than a passage.
+      let back=0;
+      for(let d=3;d<=15;d+=2)for(let k=1;k<=11;k++)
+        if(ink(a+dir*size*k/12,-s*d)>100)back++;
+      if(back>14)continue;
+      // The end of an arc can itself look like a short return. Require
+      // an independent straight segment on a fixed perpendicular line.
+      let returnInk=0;
+      for(const dt of [-1,0,1,2*dir,3*dir,4*dir]){
+        let marks=0;
+        for(let j=3;j<=11;j++)if(ink(b+dt,j*s)>112)marks++;
+        returnInk=Math.max(returnInk,marks);
+      }
+      // The opposite end of the opening may meet a straight, filled
+      // partition instead of a transverse return. Check for additional
+      // thickness outside the symbol, independent of the thin sill.
+      if(returnInk<6){
+        let jamb=0;
+        for(let i=2;i<=5;i++){
+          let dark=0;
+          for(let d=-5;d<=5;d++)if(ink(b+dir*i,d)>130)dark++;
+          if(dark>=5)jamb++;
+        }
+        if(jamb<3)continue;
+      }
       for(const dt of [-1,0,1]){
         const hinge=a+dt,opening=Math.abs(b-hinge);
         let leaf=0,tip=0,contrast=0;
@@ -50,18 +77,18 @@ export function doorSpans(sheet:SheetPixels,wall:WallTrace):{lo:number;hi:number
           if(ink(hinge+dir*3,d)<60)contrast++;
           if(j>=opening*.7)tip++;
         }
-        if(leaf<(opening-4)*.85||tip<2||contrast<opening*.45)continue;
-        // A thin quarter-circle must be supported independently on both
-        // sides of its middle. Reject broad fills and isolated crossings.
+        if(leaf<(opening-4)*.8||tip<2||contrast<opening*.43)continue;
+        // Check a thin quarter-circle in angular sectors. A leaf touching
+        // the adjacent wall needs stronger evidence from a continuous arc.
         for(const z of [-2,-1,0,1,2])for(const correction of [-1,0,1]){
           const radius=opening+correction;
           let end=0,isolated=0;
           for(let j=0;j<5;j++){
-            if(ink(hinge,s*(z+radius+2+j))<55)end++;
+            if(ink(hinge,s*(z+radius+2+j))<72)end++;
             const d=s*(z+radius-2-j);
-            if(ink(hinge-3*dir,d)<55&&ink(hinge+3*dir,d)<55)isolated++;
+            if(ink(hinge-3*dir,d)<74&&ink(hinge+3*dir,d)<74)isolated++;
           }
-          if(isolated<4||end<4)continue;
+          if(end<4)continue;
 
           let hits=0,dark=0,gaps=0,groups=0,active=false;
           const bins=[0,0,0];
@@ -70,12 +97,14 @@ export function doorSpans(sheet:SheetPixels,wall:WallTrace):{lo:number;hi:number
             const c=dir*Math.sin(angle),d=s*Math.cos(angle);
             const at=(dr:number)=>ink(hinge+c*(radius+dr),s*z+d*(radius+dr));
             const peak=Math.max(at(-.67),at(0),at(.67));
-            const hit=peak>94&&at(-2.2)<65&&at(2.2)<65;
+            const hit=peak>90&&at(-2.25)<80&&at(2.25)<80;
             if(peak<60)gaps++;
-            if(hit){hits++;bins[Math.floor(j/8)]++;if(!active)groups++;if(peak>140)dark++;}
+            if(hit){hits++;bins[Math.floor(j/8)]++;if(!active)groups++;if(peak>127)dark++;}
             active=hit;
           }
-          if(hits<9||dark<5||gaps<4||groups<2||bins[0]<2||bins[1]<3)continue;
+          const continuous=hits>=16&&bins[0]>=5&&bins[1]>=5&&bins[2]>=3;
+          const dashed=hits>=9&&gaps>=3&&groups>=2&&bins[0]>=2&&bins[1]>=3;
+          if(dark<4||(!continuous&&!dashed)||isolated<4&&(!continuous||hits<18))continue;
           const score=hits+dark+leaf*.3+contrast*.2-Math.abs(correction);
           spans.push({lo:Math.min(a,b)/L,hi:Math.max(a,b)/L,score});
         }
@@ -87,4 +116,59 @@ export function doorSpans(sheet:SheetPixels,wall:WallTrace):{lo:number;hi:number
     if(!selected.some(r=>lo<r.hi&&r.lo<hi))selected.push({lo,hi});
   }
   return selected.sort((a,b)=>a.lo-b.lo);
+}
+
+export function doorSpans(sheet:SheetPixels,wall:WallTrace){
+  return findSwing(sheet,wall,false);
+}
+
+// Search outwards from wall ends. These symbols label existing gaps only.
+// They never authorize a wall cut, even if a nearby line obscures a gap.
+export function openDoors(sheet:SheetPixels,walls:WallTrace[]):WallTrace[]{
+  const {width:w,height:h}=sheet,scale=Math.max(w,h)/2000;
+  if(walls.length>512||!scale)return [];
+  const out:(WallTrace & {score:number})[]=[];
+  const px=(p:WallTrace['a'])=>({x:p.x*w/100/scale,y:p.y*h/100/scale});
+  const visible=(p:WallTrace['a'])=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
+  const lines=walls.map(({a,b})=>({a:px(a),b:px(b)}));
+  for(const {a,b} of lines)for(const rev of [false,true]){
+    const length=Math.hypot(a.x-b.x,a.y-b.y);
+    if(!(length>7))continue;
+    const origin=rev?a:b;
+    const u=(rev?-1:1)*(b.x-a.x)/length,v=(rev?-1:1)*(b.y-a.y)/length;
+    const at=(t:number,d=0)=>({x:(origin.x+u*t-d*v)*100*scale/w,y:(origin.y+v*t+d*u)*100*scale/h});
+    const along=(p:typeof a)=>(p.x-origin.x)*u+(p.y-origin.y)*v;
+    const across=(p:typeof a)=>(p.y-origin.y)*u-(p.x-origin.x)*v;
+    const samples=findSwing(sheet,{a:at(-6),b:at(39)},true);
+    for(const {lo,hi} of samples){
+      const start=lo*45-6,end=hi*45-6;
+      // The return may be traced along either face of a thick partition.
+      // Prefer a distinct threshold stripe if it crosses the whole gap.
+      let shift=0,best=0;
+      for(let d=-8;d<=8;d++){
+        let n=0;
+        for(let i=1;i<=11;i++){
+          const p=at(start+(end-start)*i/12,d);
+          if(!visible(p))continue;
+          const c=sheet.pixels[Math.floor(p.y*h/100)*w+Math.floor(p.x*w/100)];
+          if(((c&255)+(c>>>8&255)+(c>>>16&255))<3*145)n++;
+        }
+        const score=n-Math.abs(d)*.12;
+        if(n>=9&&score>best){best=score;shift=d;}
+      }
+      const door={a:at(start,shift),b:at(end,shift)};
+      if(!visible(door.a)||!visible(door.b))continue;
+      if(lines.some(({a,b})=>{
+        const x=along(a),y=along(b);
+        return Math.max(Math.abs(across(a)-shift),Math.abs(across(b)-shift))<4&&
+          Math.min(end,Math.max(x,y))-Math.max(start,Math.min(x,y))>(end-start)*.25;
+      }))continue;
+      const score=best+(end-start)*.1;
+      const duplicate=out.findIndex(d=>Math.hypot(along(px(d.a))+along(px(d.b))-start-end,across(px(d.a))+across(px(d.b))-2*shift)<17);
+      if(duplicate<0)out.push({...door,score});
+      else if(out[duplicate].score<score)out[duplicate]={...door,score};
+      if(out.length===64)return out.map(({a,b})=>({a,b}));
+    }
+  }
+  return out.map(({a,b})=>({a,b}));
 }

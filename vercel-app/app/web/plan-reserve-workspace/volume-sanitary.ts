@@ -1,0 +1,190 @@
+import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
+import type { Point } from '../../../../lib/copilot/plan-intelligence';
+import { insideRoom } from './volume-geometry';
+
+type Sanitary={baths:Point[][];basins:Point[][];toilets:Point[][]};
+type Region=Point & {u:number;v:number;length:number;width:number};
+
+// A fixture's clear bowl may be rotated relative to the sheet. Use its
+// second moments to measure the local axes, then recheck the original ink.
+function bowls(tone:Uint8Array,w:number,h:number,limit:number,rings:Point[][]){
+  const found:Region[]=[];
+  const seen=new Uint8Array(tone.length),q=new Int32Array(tone.length);
+  // A cut at the slab bounding box is never a printed boundary.
+  let left=w,right=0,top=h,bottom=0;
+  for(const ring of rings)for(const p of ring){
+    left=Math.min(left,Math.floor(p.x*w/100));right=Math.max(right,Math.ceil(p.x*w/100));
+    top=Math.min(top,Math.floor(p.y*h/100));bottom=Math.max(bottom,Math.ceil(p.y*h/100));
+  }
+  let n=0;
+  function add(k:number){
+    if(!seen[k]&&tone[k]>limit){seen[k]=1;q[n++]=k;}
+  }
+  for(let row=top+1;row<bottom-1;row++)for(let k=row*w+left+1;k<row*w+right-1;k++){
+    if(seen[k]||tone[k]<=limit||tone[k-1]>limit||tone[k-w]>limit)continue;
+    let edge=false,x=0,y=0,xx=0,yy=0,xy=0;
+    n=0;add(k);
+    for(let i=0;i<n;i++){
+      const s=q[i],a=s%w,b=Math.floor(s/w);
+      if(a<=left||b<=top||a>=right-1||b>=bottom-1){edge=true;continue;}
+      add(s-1);add(s+1);add(s-w);add(s+w);
+      x+=a;y+=b;xx+=a*a;xy+=a*b;yy+=b*b;
+    }
+    if(edge||n<8||n>1500)continue;
+    x/=n;y/=n;xx=xx/n-x*x;xy=xy/n-x*y;yy=yy/n-y*y;
+    const spread=Math.hypot(xx-yy,2*xy),angle=.5*Math.atan2(2*xy,xx-yy);
+    const length=Math.sqrt(6*(xx+yy+spread)),width=Math.sqrt(6*(xx+yy-spread));
+    if(!(width>=2&&length<=55&&n>.8*width*length))continue;
+    found.push({x:x+.5,y:y+.5,length,width,u:Math.cos(angle),v:Math.sin(angle)});
+    if(found.length>9000)return [];
+  }
+  return found;
+}
+
+export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
+  const result:Sanitary={baths:[],basins:[],toilets:[]};
+  const {pixels,width:w,height:h}=sheet;
+  const valid=(p:Point)=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
+  if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||Math.min(w,h)<32||
+    Math.max(w,h)>2400||w*h>4_000_000||w*h!==pixels.length||
+    !footprints.length||footprints.length>128||footprints.reduce((n,r)=>n+r.length,0)>4096||
+    footprints.some(r=>r.length<3||!r.every(valid)))return result;
+  const tone=new Uint8Array(w*h);
+  for(let i=0;i<tone.length;i++){
+    const c=pixels[i];
+    tone[i]=((c&255)+(c>>>8&255)+(c>>>16&255))/3;
+  }
+  const sample=(x:number,y:number)=>x>=0&&x<w&&y>=0&&y<h?tone[Math.floor(y)*w+Math.floor(x)]:255;
+  const point=(x:number,y:number)=>({x:x*100/w,y:y*100/h});
+  const supported=(p:Point)=>footprints.reduce((yes,r)=>yes!==insideRoom(p,r),false);
+  const regions=bowls(tone,w,h,190,footprints);
+  const centers:Point[]=[];
+  // Coordinates use u,v for the long direction of an observed symbol.
+  function place(kind:keyof Sanitary,p:Point,u:number,v:number,length:number,width:number){
+    if(centers.some(q=>Math.hypot(p.x-q.x,p.y-q.y)<width*(kind==='basins' ? .96 : .65))||result[kind].length>=96)return;
+    const corner=(a:number,b:number)=>point(p.x+a*u-b*v,p.y+a*v+b*u);
+    const a=length/2,b=width/2;
+    const quad=[corner(-a,-b),corner(-a,b),corner(a,b),corner(a,-b)];
+    if(!quad.every(valid)||![corner(0,0),...quad.map(q=>({x:q.x*.9+p.x*10/w,y:q.y*.9+p.y*10/h}))].every(supported))return;
+    centers.push(p);result[kind].push(quad);
+  }
+  const axes:Region[]=[];
+  const frame=(p:Point,u:number,v:number)=>(t:number,d:number)=>sample(p.x+t*u-d*v,p.y+t*v+d*u);
+  // A central drain, a rounded inner well and two independent outer
+  // shoulders distinguish a bath from a bed, cupboard or hatch.
+  function bath(p:Region) {
+    const {length:l,width:b,u,v}=p;
+    if(l<15||l>29||b<4.2||b>10||l<2.1*b||l>3.9*b)return;
+    const at=frame(p,u,v);
+    if(![-1,0,1].some(t=>[-1,0,1].some(d=>at(t,d)<145)))return;
+    let clear=0;
+    for(const side of [-1,1]){
+      let inner=0,outer=0,end=0;
+      for(let j=-5;j<=5;j++){
+        const t=j*l*.075;
+        if([.16,.19,.22,.25].some(k=>at(t,side*k*l)<155))inner++;
+        if([.33,.36,.39,.42,.45].some(k=>at(t,side*k*l)<155))outer++;
+        if(Math.abs(j)>=2&&at(t,side*l*.07)>190)clear++;
+        if([.81,.85,.89,.93,.97,1].some(k=>at(side*k*l,t*.55)<155))end++;
+      }
+      if(inner<8||outer<9||end<7)return;
+    }
+    if(clear<13)return;
+    const n=centers.length;
+    place('baths',p,u,v,l*1.83,l*.81);
+    if(centers.length>n)axes.push(p);
+  }
+  for(const p of regions)bath(p);
+  // A transverse drawing axis can split the clear well. Recheck a
+  // combined pair only when aligned and separated by a narrow stroke.
+  const halves=regions.filter(p=>p.length>6&&p.length<15&&p.width>5&&p.width<=9);
+  if(halves.length<450)for(const p of halves)for(const q of halves){
+    if(p.length<=q.length||Math.abs(p.width-q.width)>1.7)continue;
+    const dx=p.x-q.x,dy=p.y-q.y,d=Math.hypot(dx,dy);
+    if(Math.abs(d-(p.length+q.length)/2)>2||Math.abs(dx*p.v-dy*p.u)>1.5)continue;
+    const l=d+(p.length+q.length)/2,u=dx/d,v=dy/d;
+    bath({...p,length:l,u,v,x:p.x-(l-p.length)*u/2,y:p.y-(l-p.length)*v/2});
+  }
+  // A compact pan must have a rounded, free front and a short tank
+  // at its opposite end. Test the fixture on the original sheet.
+  for(const p of regions){
+    const {length:l,width:b}=p;
+    if(l<7||l>10||b<5.2||b>7.5||l<1.17*b||l>1.75*b)continue;
+    if(!axes.some(t=>Math.hypot(t.x-p.x,t.y-p.y)<9*t.length))continue;
+    for(const sign of [-1,1]){
+      const u=p.u*sign,v=p.v*sign,at=frame(p,u,v);
+      let rim=0,clear=0,tank=0,arc=0;
+      for(let j=-5;j<=5;j++){
+        const z=j*b*.08;
+        if([.49,.6,.7].some(k=>at(-l*k,z)<125)&&[.82,.94,1.06,1.18].some(k=>at(-l*k,z)<125))tank++;
+        if([.43,.55,.65,.73].some(k=>at(l*k-z*z*.11,z)<145))arc++;
+        if(at(l*.94,z)>180)clear++;
+        for(const side of [-1,1]){
+          if([.52,.68,.8].some(k=>at(j*l*.075,side*k*b)<140))rim++;
+          if(at(j*l*.075,side*b*1.18)>175)clear++;
+        }
+      }
+      if(tank<8||arc<8||rim<19||clear<16)continue;
+      let back=0,front=0;
+      for(let i=0;i<8;i++)for(let j=-4;j<=4;j++){
+        const d=l*(.73+.09*i);
+        if(at(-d,j*b*.13)<145)back++;
+        if(at(d,j*b*.13)<145)front++;
+      }
+      if(back<41||back-front<14)continue;
+      place('toilets',{x:p.x-u*l*.19,y:p.y-v*l*.19},u,v,l*1.57,b*1.35);
+      break;
+    }
+  }
+  // Look for double vanities near a verified bath. Each basin needs
+  // a drain between two clear pockets and a continuous rectangular rim.
+  const sinks:{x:number;y:number;u:number;v:number;score:number}[]=[];
+  for(const tub of axes){
+    const reach=Math.ceil(tub.length*4);
+    const directions=[[tub.u,tub.v],[-tub.v,tub.u]];
+    for(let j=-reach;j<=reach;j++)for(let i=-reach;i<=reach;i++){
+      const x=Math.floor(tub.x)+i+.5,y=Math.floor(tub.y)+j+.5;
+      if(sample(x,y)>120||Math.abs(i)+Math.abs(j)<22)continue;
+      for(const [u,v] of directions){
+        const at=frame({x,y},u,v);
+        if(Math.max(at(-3,0),at(-2,0))<160||Math.max(at(3,0),at(2,0))<160)continue;
+        let score=0,good=true;
+        for(const side of [-1,1]){
+          let pocket=0,rim=0,lip=0;
+          for(let t=-4;t<=4;t++){
+            if(at(side*3,t*.35)>145||at(side*2,t*.35)>160)pocket++;
+            if(at(t,side*3)<130||at(t,side*4)<130)rim++;
+            if(at(side*5,t*.65)<135||at(side*6,t*.65)<135)lip++;
+          }
+          if(pocket<4||rim<7||lip<6){good=false;break;}
+          score+=pocket+rim+lip;
+        }
+        if(!good||score<45)continue;
+        let ring=0,center=0,outer=0;
+        for(const side of [-1,1]){
+          for(let t=-4;t<=4;t++){
+            if(at(t,side*2)<145)ring++;
+            if(at(t,side*4)<145)outer++;
+          }
+          for(let t=-2;t<=2;t++)if(at(t*.6,side*.6)<155)center++;
+        }
+        if(ring>=10&&center>=6&&outer>=14)sinks.push({x,y,u,v,score:score+outer});
+        if(sinks.length>800)return result;
+      }
+    }
+  }
+  for(const p of sinks.sort((a,b)=>b.score-a.score)){
+    const {x,y,u,v}=p;
+    const buddy=sinks.find(q=>{
+      const dx=q.x-x,dy=q.y-y,d=Math.abs(dx*u+dy*v);
+      return d>=18&&d<=25&&Math.abs(dx*v-dy*u)<1.9&&Math.abs(u*q.u+v*q.v)>.99;
+    });
+    if(!buddy)continue;
+    const at=frame(p,u,v);
+    let direction=0;
+    for(let j=-5;j<=5;j++)for(let k=5;k<=10;k++)direction+=at(j,k)-at(j,-k);
+    const sign=direction>=0?1:-1;
+    place('basins',p,-v*sign,u*sign,8,12);
+  }
+  return result;
+}

@@ -194,3 +194,16 @@ describe('Structural walls and registered drawing',()=>{
     expect(prepareVolumes([{...level,texture:jpeg}],'a')[0].surface).toBeUndefined();
   });
 });
+
+it('projects only fixtures supported by the slab, centering the selected item',()=>{
+  const slab=path([1,1],[90,1],[90,90],[1,90]), hole=path([30,30],[30,42],[42,42],[42,30]);
+  const bath=path([5,12],[12,12],[12,27],[5,27]),voidItem=path([32,32],[35,32],[35,36],[32,36]);
+  const input={...level,footprints:[slab,hole],structuralWalls:[],baths:[bath,voidItem],basins:[voidItem],toilets:[bath]};
+  const floors=prepareVolumes([input],'a');
+  const [v]=projectVolumes(floors,{...initialCamera,yaw:110,zoom:6},600,440,'a',false,false,{id:'a',kind:'baths',index:0});
+  expect(v.baths).toHaveLength(1);
+  expect(v.basins).toHaveLength(0);
+  expect(v.toilets).toHaveLength(1);
+  expect(v.baths[0].reduce((n,p)=>n+p.x/4,0)).toBeCloseTo(300);
+  expect(v.baths[0].reduce((n,p)=>n+p.y/4,0)).toBeCloseTo(220);
+});

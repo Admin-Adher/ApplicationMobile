@@ -30,6 +30,7 @@ async function companionGrant(ticket:Ticket,token:string,signal:AbortSignal){
         Authorization:'Bearer '+token,'X-BuildTrack-Client':'web','X-BuildTrack-Client-Version':'web-current',
         'X-BuildTrack-Media-Protocol':'1'},
       body:JSON.stringify({refs:[ticket.revision],planHint:ticket.planId})});
+    if(response.status===408||response.status===504)throw Error('TIMEOUT');
     if(!response.ok)throw Error('FORBIDDEN');
     return await response.json();
   },{signal,timeoutMs:12_000,retries:0});
@@ -68,13 +69,29 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal):Promise
       import('../../../../lib/copilot/plan-initial-reviews'),
     ]);
     signal.throwIfAborted();
-    const file = await requestPlanFile({task:'plan',projectId,planId,page,lang},{
+    // One retry shared by the two grant steps for this selection only. Keep the
+    // original lifetime and signal, and never replay a successful file request.
+    let retried = false;
+    async function readGrant<T>(read:()=>Promise<T>):Promise<T> {
+      try { return await read(); }
+      catch (error) {
+        signal.throwIfAborted();
+        const timedOut = error instanceof Error && (error.message === 'TIMEOUT' ||
+          ('code' in error && error.code === 'READ_TIMEOUT'));
+        if (retried || !timedOut) throw error;
+        retried = true;
+        if ((await sessionFor(userId,signal)).access_token !== session.access_token) throw Error('SESSION');
+        signal.throwIfAborted();
+        return read();
+      }
+    }
+    const file = await readGrant(() => requestPlanFile({task:'plan',projectId,planId,page,lang},{
       Authorization:'Bearer ' + session.access_token, 'X-BuildTrack-Client':'web',
       'X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
-    },signal,false);
+    },signal,false));
     signal.throwIfAborted();
     const registry=!ticket.currentUrl&&!ticket.revision.startsWith('btmedia://')
-      ? await companionGrant(ticket,session.access_token,signal):undefined;
+      ? await readGrant(() => companionGrant(ticket,session.access_token,signal)):undefined;
     signal.throwIfAborted();
     if (registry && registry.assetId!==file.assetId ||
         !acceptsSource(registry?{...ticket,currentUrl:registry.currentUrl}:ticket,file)) throw Error('FORBIDDEN');

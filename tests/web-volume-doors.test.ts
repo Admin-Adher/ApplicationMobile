@@ -1,10 +1,10 @@
 import {describe,expect,it} from 'vitest';
-import {doorSpans} from '../vercel-app/app/web/plan-reserve-workspace/volume-doors';
+import {doorSpans,openDoors} from '../vercel-app/app/web/plan-reserve-workspace/volume-doors';
 import {auditVolume} from '../vercel-app/app/web/plan-reserve-workspace/volume-audit';
 import {prepareVolumes,projectVolumes,initialCamera,type VolumeLevel} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
 import {lightBuffer} from '../vercel-app/app/web/plan-reserve-workspace/volume-light';
 
-function symbol(angle=0,mode='door'){
+function symbol(angle=0,mode='door',gap=false){
   const width=1600,height=500,pixels=new Uint32Array(width*height).fill(0xffffffff);
   const c=Math.cos(angle),s=Math.sin(angle);
   const pt=(t:number,d:number)=>({x:(400.5+c*t-s*d)*100/width,y:(200.5+s*t+c*d)*100/height});
@@ -14,15 +14,51 @@ function symbol(angle=0,mode='door'){
     const theta=Math.atan2(t,d),r=Math.hypot(t,d);
     const jamb=Math.abs(t-18)<1.1&&d>0&&d<=10.5;
     const leaf=Math.abs(t)<.95&&d>0&&d<=18.5;
-    const stroke=Math.abs(d)<1.4;
+    const stroke=Math.abs(d)<1.4&&(!gap||t<=0||t>=18);
     const arc=theta>0&&theta<1.6&&Math.abs(r-18)<.75&&
-      (theta<.36||theta>.55&&theta<.98||theta>1.21);
+      (mode==='continuous'||theta<.36||theta>.55&&theta<.98||theta>1.21);
     if((mode!=='leaf'&&leaf)||(mode!=='arc'&&arc)||(mode!=='jamb'&&jamb)||stroke)pixels[row*width+col]=0xff171717;
   }
   const level:VolumeLevel={id:'a',label:'L',width,height,rooms:[],pins:[],structuralWalls:[wall],
     footprints:[[pt(-50,-45),pt(85,-45),pt(85,65),pt(-50,65)]]};
   return {sheet:{width,height,pixels},wall,level,pt};
 }
+describe('Swing evidence on both open and closed wall traces',()=>{
+  it.each([0,.31,-.42,Math.PI/2])('recognises solid arcs despite small contrast changes at %s',angle=>{
+    const {sheet,wall}=symbol(angle,'continuous');
+    for(let i=0;i<sheet.pixels.length;i++){
+      const shade=(sheet.pixels[i]===0xffffffff?224:34)+i%17;
+      sheet.pixels[i]=0xff000000|shade*0x010101;
+    }
+    for(const segment of [wall,{a:wall.b,b:wall.a}]){
+      const found=doorSpans(sheet,segment);
+      expect(found).toHaveLength(1);
+      expect(Math.abs((found[0].hi-found[0].lo)*87-18)).toBeLessThan(3);
+    }
+    expect(openDoors(sheet,[wall])).toEqual([]);
+  });
+  it.each(['door','continuous'])('identifies each existing gap only once (%s)',mode=>{
+    const {sheet,wall,pt}=symbol(.23,mode,true);
+    const walls=[{a:wall.a,b:pt(0,0)},{a:pt(18,0),b:wall.b}];
+    for(const traces of [walls,walls.map(({a,b})=>({a:b,b:a})).reverse()]){
+      const result=openDoors(sheet,traces);
+      expect(result).toHaveLength(1);
+      const {a,b}=result[0];
+      expect(Math.hypot((a.x-b.x)*16,(a.y-b.y)*5)).toBeCloseTo(18,-1);
+    }
+    expect(openDoors(sheet,[...walls,wall])).toEqual([]);
+  });
+  it.each(['arc','leaf','jamb'])('preserves unlabelled gaps missing the %s',mode=>{
+    const {sheet,wall,pt}=symbol(.23,mode,true);
+    expect(openDoors(sheet,[{a:wall.a,b:pt(0,0)},{a:pt(18,0),b:wall.b}])).toEqual([]);
+  });
+  it.each([false,true])('rejects a cupboard swing backed by a filled partition, gap %s',gap=>{
+    const {sheet,wall,pt}=symbol(0,'continuous',gap);
+    for(let y=187;y<=198;y++)sheet.pixels.fill(0xff171717,y*sheet.width+399,y*sheet.width+420);
+    expect(doorSpans(sheet,wall)).toEqual([]);
+    expect(openDoors(sheet,[{a:wall.a,b:pt(0,0)},{a:pt(18,0),b:wall.b}])).toEqual([]);
+  });
+});
 describe('Interior doors hidden by a continuous stroke',()=>{
   it.each([0,.28,-.45,Math.PI/2])('opens just the measured passage in either direction at angle %s',angle=>{
     const {sheet,wall,level}=symbol(angle);
@@ -78,5 +114,42 @@ describe('Interior doors hidden by a continuous stroke',()=>{
     expect(pixels[4*(48*100+45)+3]).toBe(0);
     expect(pixels[4*(48*100+22)+3]).toBe(255);
     expect(pixels[4*(60*100+45)+3]).toBe(255);
+  });
+});
+
+describe('Close inspection of interior symbols',()=>{
+  it('distinguishes existing interior swings from corrections and rejects courtyard entrances',()=>{
+    const {sheet,level,wall,pt}=symbol(.23,'continuous',true);
+    const walls=[{a:wall.a,b:pt(0,0)},{a:pt(18,0),b:wall.b}];
+    const input={...level,structuralWalls:walls};
+    const out=auditVolume(sheet,input);
+    expect(out.level.structuralWalls).toBe(walls);
+    expect(out.report.repaired).toBe(0);
+    expect(out.level.doors).toBeUndefined();
+    expect(out.level.passages).toHaveLength(1);
+    expect(auditVolume(sheet,out.level).level.passages).toHaveLength(1);
+    const hole=[pt(4,-4),pt(4,-1),pt(10,-1),pt(10,-4)];
+    expect(auditVolume(sheet,{...input,footprints:[...input.footprints!,hole]}).level.passages).toBeUndefined();
+    expect(auditVolume(sheet,input,{watch:['door']}).level.passages).toBeUndefined();
+  });
+  it('cuts coincident strokes without double-counting a door',()=>{
+    const {sheet,level,wall,pt}=symbol();
+    const out=auditVolume(sheet,{...level,structuralWalls:[wall,{a:pt(-20,0),b:pt(53,0)}]});
+    expect(out.level.structuralWalls).toHaveLength(4);
+    expect(out.level.doors).toHaveLength(1);
+    expect(out.report.issues).toEqual([{kind:'door',status:'corrected',count:1}]);
+  });
+  it('keeps an opening centered across rotation, zoom and split-view resizing',()=>{
+    const {sheet,level}=symbol();
+    const floors=prepareVolumes([auditVolume(sheet,level).level],'a');
+    for(const [w,h,yaw,zoom] of [[320,510,0,3],[780,420,72,8],[1100,680,-135,12]]){
+      const [scene]=projectVolumes(floors,{...initialCamera,yaw,zoom},w,h,'a',false,false,
+        {id:'a',kind:'doors',index:0});
+      const {a,b}=scene.doors[0];
+      expect((a.x+b.x)/2).toBeCloseTo(w/2);
+      expect((a.y+b.y)/2).toBeCloseTo(h/2);
+    }
+    const base=projectVolumes(floors,initialCamera,300,300,'a',false);
+    expect(projectVolumes(floors,initialCamera,300,300,'a',false,false,{id:'a',kind:'doors',index:9})).toEqual(base);
   });
 });
