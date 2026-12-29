@@ -12,9 +12,10 @@ const tick=1900000;
 const secret='abcd0123'.repeat(8);
 const first='a0a00000-0000-4000-8000-000000000001';
 const second='b0b00000-0000-4000-a000-000000000002';
+const nonce='a1'.repeat(16);
 const sign=(mode:string,t=String(tick),path=endpoint,key=secret)=>createHmac('sha256',Buffer.from(key,'hex'))
-  .update(['v1','POST',path,t,mode].join('\n')).digest('hex');
-const headers=(mode='active',t=String(tick))=>({'x-plan-tick':t,'x-plan-proof':sign(mode,t)});
+  .update(['v2','POST',path,t,mode,nonce].join('\n')).digest('hex');
+const headers=(mode='active',t=String(tick))=>({'x-plan-nonce':nonce,'x-plan-tick':t,'x-plan-proof':sign(mode,t)});
 const call=(init:RequestInit={},target=url)=>POST(new Request(target,{method:'POST',headers:headers(),...init}));
 const receipt=(tickets:unknown[]=[],mode='active')=>({mode,tick,tickets});
 const ok=(data:unknown)=>({data,error:null});
@@ -23,6 +24,9 @@ async function check(response:Response,status:number) {
   expect(response.status).toBe(status);
   expect(response.headers.get('cache-control')).toContain('no-store');
   expect(response.headers.has('location')).toBe(false);
+  if(status===204)expect(response.headers.get('x-plan-ack')).toBe(createHmac('sha256',Buffer.from(secret,'hex'))
+    .update(['v2','ACK',endpoint,String(tick),process.env.PLAN_WAKEUP_MODE,nonce].join('\n')).digest('hex'));
+  else expect(response.headers.has('x-plan-ack')).toBe(false);
   expect(await response.text()).toBe('');
 }
 
@@ -30,6 +34,7 @@ beforeEach(()=>{
   vi.resetAllMocks();
   vi.spyOn(Date,'now').mockReturnValue(tick*30000+500);
   vi.stubGlobal('fetch',stubs.fetch);
+  vi.stubEnv('PLAN_WAKEUP_RECEIPT','nonce-v2');
   vi.stubEnv('PLAN_WAKEUP_MODE','active');
   vi.stubEnv('PLAN_WAKEUP_SECRET',secret);
   stubs.service.mockReturnValue({rpc:stubs.rpc});
@@ -46,7 +51,9 @@ afterEach(()=>{
 it('accepts the real timer signature in both modes and never forwards an incoming request',async()=>{
   const moduleName='../cloudflare/plan-prepare-timer-v3.mjs';
   const {planTimer}=await import(moduleName);
-  for (const mode of ['shadow','active']){
+  for (const protocol of ['nonce-v2',undefined]) for (const mode of ['shadow','active']){
+    vi.stubEnv('PLAN_WAKEUP_RECEIPT',protocol);
+    stubs.prepare.mockClear();
     const now=tick*30000+6000;
     vi.spyOn(Date,'now').mockReturnValue(now);
     vi.stubEnv('PLAN_WAKEUP_MODE',mode);
@@ -57,7 +64,7 @@ it('accepts the real timer signature in both modes and never forwards an incomin
     stubs.rpc.mockResolvedValueOnce(ok({tick:tick+1,tickets:[],mode}));
     const origin='https://test-stub.vercel.app';
     const timer=planTimer({scheduledTime:tick*30000,cron:'* * * * *',noRetry:vi.fn()},
-      {PLAN_WAKEUP_MODE:mode,PLAN_WAKEUP_SECRET:secret,PLAN_WAKEUP_ORIGIN:origin},{
+      {PLAN_WAKEUP_MODE:mode,PLAN_WAKEUP_SECRET:secret,PLAN_WAKEUP_ORIGIN:origin,PLAN_WAKEUP_RECEIPT:protocol},{
         pin:createHash('sha256').update(origin).digest('hex'),
         now:()=>time,async delay(ms:number){
           await untilSecond;
@@ -94,7 +101,9 @@ it('rejects noncanonical requests, different ticks, cross-mode proofs, duplicate
   for (const suffix of ['?job=1','?','#x','/','-other']) await check(await call({},url+suffix),403);
   const duplicate=new Headers(headers());
   duplicate.append('x-plan-proof',sign('active'));
-  for (const h of [{},headers('shadow'),headers('active',String(tick-1)),headers('active',String(tick+1)),
+  for (const h of [{},{'x-plan-tick':String(tick),'x-plan-proof':sign('active')},
+    ...['',nonce+'a',nonce.toUpperCase(),'00'.repeat(16)].map(value=>({...headers(),'x-plan-nonce':value})),
+    headers('shadow'),headers('active',String(tick-1)),headers('active',String(tick+1)),
     headers('active','0'+tick),duplicate,...['x','0'.repeat(64),sign('active').toUpperCase(),
       sign('active',String(tick),'/api/cron/plan-prepare'),sign('active',String(tick),endpoint,'11'.repeat(32))]
       .map(proof=>({...headers(),'x-plan-proof':proof}))]){
@@ -182,4 +191,15 @@ it('never replays a lost or refused local preparation and waits for both dispatc
     stubs.prepare.mockClear();
   }
   expect(stubs.rpc).toHaveBeenCalledTimes(5);
+});
+
+it('never negotiates a protocol or falls back to an unsigned receipt',async()=>{
+  const proof=createHmac('sha256',Buffer.from(secret,'hex'))
+    .update(['v1','POST',endpoint,String(tick),'active'].join('\n')).digest('hex');
+  await check(await call({headers:{'x-plan-tick':String(tick),'x-plan-proof':proof}}),403);
+  vi.stubEnv('PLAN_WAKEUP_RECEIPT',undefined);
+  await check(await call(),403);
+  vi.stubEnv('PLAN_WAKEUP_RECEIPT','v1');
+  await check(await call(),404);
+  expect(stubs.rpc).not.toHaveBeenCalled();
 });

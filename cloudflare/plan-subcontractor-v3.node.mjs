@@ -21,6 +21,7 @@ const assignment={
 };
 const input={actor,org,site,kind:'reserves',known:{}};
 const roles=['admin','conducteur','chef_equipe','magasinier','observateur','super_admin',null];
+const assignmentOnly=pilot=>({...pilot,subcontractors:pilot.subcontractors.map(p=>({...p,scope:'assigned-reserves-v1'}))});
 
 async function setup(t,{compact=false,records=assignment,scope=[companyId,'firm-2'],other='Other',deleted=false}={}){
   const x=await fixture(t,({inventory})=>{
@@ -242,6 +243,64 @@ test('ambiguous and deleted companies or a restrictive site deny, empty site lis
   assert.equal((await (await setup(t,{scope:[]})).read()).count,4);
 });
 
+test('only the explicitly pinned actor gets an assignment-only projection outside the site roster',async t=>{
+  const records={...assignment,removed:{company:name,deleted_at:at}};
+  const x=await setup(t,{scope:['firm-2'],records});
+  const {pilot}=x.config;
+  const [pin]=pilot.subcontractors;
+  const otherPin={...pin,actor:randomUUID(),scope:'assigned-reserves-v1'};
+  const another=createSubcontractorReserveReader({...x.config,pilot:{...pilot,subcontractors:[pin,otherPin]}});
+  assert.equal(await another.read(x.session,input),null);
+  assert.equal(await x.read({...input,scope:otherPin.scope}),null);
+  const reader=createSubcontractorReserveReader({...x.config,pilot:assignmentOnly(pilot)});
+  const read=(patch={})=>reader.read(x.session,{...input,...patch});
+  const previous=Object.fromEntries(x.list('reserves').map(([key,rev])=>[key,rev]));
+  assert.ok(previous.removed);
+  const first=await read({known:previous});
+  assert.deepEqual(first.items.map(([key])=>key),['a','b','c','l']);
+  const known={};
+  for(const [key,stamp,row] of first.items){
+    assert.notEqual(stamp,previous[key]);
+    assert.equal(row.company,name);
+    assert.deepEqual(row.companies,[name]);
+    assert.equal(row.archived_at,key==='l'?at:null);
+    assert.equal(row.assigned_lift_eligible,key!=='l');
+    assert.equal(row.version,1);
+    known[key]=stamp;
+  }
+  assert.ok((await read({known})).items.every(([,stamp,row])=>stamp&&row===null));
+  for(const patch of [{actor:otherPin.actor},{org:randomUUID()},{site:'another'},{companyId},
+    {kind:'site_plans'},{kind:'reserve-report'},{scope:otherPin.scope}])assert.equal(await read(patch),null);
+  const account=x.state.account;
+  for(const patch of [{role:'conducteur'},{role_version:6},{company_id:'firm-2'},{org:randomUUID()}]){
+    x.state.account={...account,...patch};
+    assert.equal(await read(),null);
+  }
+  x.state.account=account;
+  x.state.fence=p=>({...p,membershipsFenced:false});
+  assert.equal(await read(),null);
+  assert.equal(await reader.readSync(x.session,{...input,kind:'site_plans'}),null);
+  x.state.fence=undefined;
+  x.state.intercept=(sql,r)=>{
+    if(sql.includes('SELECT r.ref,r.body'))r.results[0].body=JSON.stringify({...JSON.parse(r.results[0].body),
+      description:{uri:'btmedia://unknown'}});
+    return r;
+  };
+  assert.equal(await read(),null);
+  assert.equal(x.sql.prepare('select count(*) n from bt_grants where actor=?').get(actor).n,0);
+});
+
+test('assignment-only pins cannot resolve deleted or ambiguous names or IDs',async t=>{
+  for(const options of [{deleted:true},{other:name},{other:name.toUpperCase()},{other:'Equipe  A'},
+    {other:companyId},{other:companyId.toUpperCase()}]){
+    const x=await setup(t,{...options,scope:['firm-2']});
+    const reader=createSubcontractorReserveReader({...x.config,pilot:assignmentOnly(x.config.pilot)});
+    assert.equal(await reader.read(x.session,input),null);
+    assert.equal(await reader.readSync(x.session,{...input,kind:'site_plans'}),null);
+    assert.ok(x.state.statements.every(q=>!q.includes('SELECT r.ref,r.body')));
+  }
+});
+
 test('fresh nonce-bound guards before and after projection, session and role revocation during read',async t=>{
   const x=await setup(t);
   for(const key of ['ddlFenced','legacyRoutesFenced','mediaWritersFenced','sourceWritesFenced','membershipsFenced',
@@ -307,7 +366,7 @@ let driver;
 try{driver=require('pg');}catch{}
 test('PostgreSQL company policy and live RLS checks agree with the scoped D1 projection',
   {skip:(!bin||!driver)&&'Requires local PostgreSQL and the pg driver'},async t=>{
-  const x=await setup(t);
+  const x=await setup(t,{scope:['firm-2']});
   const dir=mkdtempSync(join(tmpdir(),'plan-subcontractor-'));
   const data=join(dir,'db'),pw=join(dir,'pgpass');
   const run=(cmd,args,input)=>{
@@ -338,6 +397,7 @@ test('PostgreSQL company policy and live RLS checks agree with the scoped D1 pro
     const source=file=>readFileSync(new URL('../supabase/migrations/'+file,import.meta.url),'utf8');
     const authority=source('20260810192253_organization_membership_authority.sql');
     const visibility=source('20260526103000_restrict_subcontractor_reserve_visibility.sql');
+    const policy=source('20260724102529_fix_critical_sync_saturation.sql').match(/CREATE POLICY reserves_select[\s\S]*?;/)[0];
     const helpers=['auth_is_platform_admin','auth_user_org','auth_user_role','auth_user_company_id']
       .map(key=>authority.slice(authority.indexOf('create or replace function public.'+key+'('))
         .match(/^[\s\S]*?\$\$;/)[0]);
@@ -355,6 +415,8 @@ test('PostgreSQL company policy and live RLS checks agree with the scoped D1 pro
   create table public.organization_memberships(user_id uuid,organization_id uuid,role text,company_id text,role_version bigint,permissions_override jsonb,status text,is_primary boolean,updated_at timestamptz,created_at timestamptz);
   create table public.profiles(id uuid,organization_id uuid,role text,company_id text,permissions_override jsonb);
   create table public.samples(id text,data jsonb);
+  create table public.chantiers(id text,organization_id uuid,company_ids jsonb);
+  create table public.reserves(id text,organization_id uuid,chantier_id text,company text,companies jsonb);
   create function auth.uid() returns uuid language sql as $$select current_setting('request.jwt.claim.sub')::uuid$$;
   ${helpers.join('\n')}
   insert into auth.users values('${actor}','authenticated',now(),null,false,null);
@@ -363,20 +425,26 @@ test('PostgreSQL company policy and live RLS checks agree with the scoped D1 pro
   insert into public.profiles values('${actor}','${org}','sous_traitant','${companyId}','{}');
   insert into public.companies values('${companyId}','${name}');
   insert into public.samples values ${values};
+  insert into public.chantiers values ('${site}','${org}','["firm-2"]');
+  insert into public.reserves select id,'${org}','${site}',data->>'company',data->'companies' from public.samples;
+  alter table public.reserves enable row level security;
+  ${policy}
   alter table public.organization_memberships enable row level security;
   alter table public.profiles enable row level security;
   create policy mine on public.organization_memberships for select to authenticated using(user_id=auth.uid());
   create policy mine on public.profiles for select to authenticated using(id=auth.uid());
   grant usage on schema auth to authenticated,account_reader;
   grant select on auth.sessions,auth.users to account_reader;
-  grant select on public.organization_memberships,public.profiles,public.samples to authenticated;`);
-    const reader=createSubcontractorReserveReader({...x.config,pool});
+  grant select on public.organization_memberships,public.profiles,public.reserves,public.chantiers to authenticated;`);
+    assert.equal(await createSubcontractorReserveReader({...x.config,pool}).read(x.session,input),null);
+    const reader=createSubcontractorReserveReader({...x.config,pool,pilot:assignmentOnly(x.config.pilot)});
     const read=()=>reader.read(x.session,input);
     const projected=await read();
     assert.equal(projected?.count,4);
     await sql("select set_config('request.jwt.claim.sub',$1,false)",[actor]);
-    const result=await sql(`select id from public.samples
-      where public.reserve_matches_current_user_company(data->>'company',data->'companies') order by id`);
+    await sql('set role authenticated');
+    const result=await sql('select id from public.reserves order by id');
+    await sql('reset role');
     assert.deepEqual(result.rows.map(r=>r.id),projected.items.map(([key])=>key));
     for(const [block,restore] of [
       ["update public.organization_memberships set status='inactive'","update public.organization_memberships set status='active'"],
@@ -398,7 +466,7 @@ test('PostgreSQL company policy and live RLS checks agree with the scoped D1 pro
   }finally{await pool.end();await admin.end();}
 });
 
-test('live signed sync issues company rows only with matching media controls, bearer and scope',async t=>{
+for(const assigned of [false,true])test('live signed sync requires matching media controls, bearer and scope, assigned='+assigned,async t=>{
   const {createLiveReader}=await import('./plan-live-reader-v3.mjs');
   const {stripTypeScriptTypes}=await import('node:module');
   const source=readFileSync(new URL('../vercel-app/lib/plan-reader-v3.ts',import.meta.url),'utf8');
@@ -408,7 +476,8 @@ test('live signed sync issues company rows only with matching media controls, be
     const value=process.env[name];
     t.after(()=>{if(value===undefined)delete process.env[name];else process.env[name]=value;});
   }
-  const x=await setup(t,{compact:true}),{issuer,baseline,admissions}=x.opts.pilot;
+  const x=await setup(t,{compact:true,scope:assigned?['firm-2']:undefined}),{issuer,baseline,admissions}=x.opts.pilot;
+  const pilot=assigned?assignmentOnly(x.config.pilot):x.config.pilot;
   const origin='https://reader.fixture.workers.dev';
   process.env.PLAN_LIVE_READS_V3_MODE='active';
   process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN=origin;
@@ -418,7 +487,7 @@ test('live signed sync issues company rows only with matching media controls, be
     PLAN_READER_SECRET:key(),PLAN_MEDIA_SECRET:key(),PLAN_PHOTO_SECRET:key(),PLAN_SYNC_SECRET:key(),
     PLAN_AUTH_ISSUER:issuer,PLAN_AUTH_PUBLISHABLE_KEY:'sb_publishable_'+key(),
     PLAN_ACCOUNTS:{connectionString:'postgresql://account.invalid/db'},
-    PLAN_SUBCONTRACTOR_SYNC:JSON.stringify(x.config.pilot),PLAN_FENCE:{verifyFence:x.config.verifyFence}};
+    PLAN_SUBCONTRACTOR_SYNC:JSON.stringify(pilot),PLAN_FENCE:{verifyFence:x.config.verifyFence}};
   const worker=createLiveReader({Pool:class {connect(){return x.config.pool.connect();} async end(){}},
     async send(url,init){
       assert.equal(url,issuer+'/user');
@@ -430,24 +499,63 @@ test('live signed sync issues company rows only with matching media controls, be
     const headers=signedReaderHeaders(origin,env.PLAN_SYNC_SECRET,path,body,token);
     return worker.fetch(new Request(origin+path,{method:'POST',headers,body}),{...env,...settings});
   };
+  if(assigned){
+    const ordinary={PLAN_SUBCONTRACTOR_SYNC:JSON.stringify(x.config.pilot)};
+    assert.equal((await run({},ordinary)).status,403);
+    assert.equal((await run({scope:'assigned-reserves-v1'},ordinary)).status,403);
+    for(const [route,secret] of [['read',env.PLAN_READER_SECRET],['media',env.PLAN_MEDIA_SECRET],
+      ['photo',env.PLAN_PHOTO_SECRET],['reserve-report',env.PLAN_SYNC_SECRET]]){
+      const path='/private/plan-v3/'+route,body=JSON.stringify(input);
+      const headers=signedReaderHeaders(origin,secret,path,body,x.session.token);
+      const denied=await worker.fetch(new Request(origin+path,{method:'POST',headers,body}),env);
+      assert.equal(denied.status,403);
+      assert.equal(await denied.text(),'');
+    }
+    x.state.intercept=(sql,r)=>{
+      if(sql.includes('SELECT r.ref,r.body'))for(const item of r.results){
+        const uri='btmedia://private';
+        item.body=JSON.stringify({...JSON.parse(item.body),description:'See https://fixture.invalid/private',
+          uri,photo_uri:uri,photos:[{uri}],comments:[{uri}],history:[{uri}],report:{uri},plan:{uri},
+          company_signatures:{private:uri},private_future_field:uri});
+      }
+      return r;
+    };
+  }
   const response=await run();
   assert.equal(response.status,200);
   const {data,control}=await response.json();
   assert.equal(control.enabled,true);
-  assert.deepEqual(data,await x.read());
-  for(const fields of [{site:'other'},{kind:'site_plans'},{actor:randomUUID()},{extra:true}]){
+  if(assigned){
+    assert.deepEqual(data.items.map(([id])=>id),['a','b','c','l']);
+    assert.doesNotMatch(JSON.stringify(data),/private|btmedia|https:|plan_|photos?|history|comments|report|firm-2|Other/);
+    assert.equal(await x.read(),null);
+  }else assert.deepEqual(data,await x.read());
+  for(const fields of [{site:'other'},{kind:'site_plans',site:'other'},{kind:'site_plans',known:{old:'bad'}},
+    {actor:randomUUID()},{extra:true},{scope:'assigned-reserves-v1'}]){
     assert.equal((await run(fields)).status,403);
   }
+  const plans={kind:'site_plans',known:{old:'1/2/(3,4)'}};
+  const before=x.state.statements.length;
+  const result=await run(plans);
+  if(assigned){
+    assert.equal(result.status,200);
+    assert.deepEqual(await result.json(),{control,data:{owner:actor,kind:'site_plans',org,count:0,items:[]}});
+    assert.ok(x.state.statements.slice(before).every(q=>!/(bt_catalog|bt_review|bt_sync_pages|bt_journal_log)/.test(q)));
+    assert.equal((await run(plans,{PLAN_SYNC_SECRET:key()})).status,403);
+    assert.equal((await run(plans,{},fullToken)).status,403);
+  }else assert.equal(result.status,403);
   assert.equal((await run({},{PLAN_SYNC_SECRET:key()})).status,403);
   assert.equal((await run({},{PLAN_SUBCONTRACTOR_SYNC:undefined})).status,403);
-  const bad={...x.config.pilot,baseline:randomUUID()};
+  const bad={...pilot,baseline:randomUUID()};
   assert.equal((await run({},{PLAN_SUBCONTRACTOR_SYNC:JSON.stringify(bad)})).status,503);
   x.state.intercept=(sql,r)=>{
     if(sql.includes('AS media'))r.results[0].media='{"enabled":false}';
     return r;
   };
   assert.equal((await run()).status,403);
+  assert.equal((await run(plans)).status,403);
   x.state.intercept=undefined;
   x.state.account=null;
   assert.equal((await run()).status,403);
+  assert.equal((await run(plans)).status,403);
 });

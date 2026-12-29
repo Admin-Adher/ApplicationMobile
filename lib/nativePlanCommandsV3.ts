@@ -8,7 +8,7 @@ import { canWritePlanComment, planCommandBody, uuid, type CommentRights, type Na
 import { getSupabaseAuthenticatedSession } from './supabaseRest';
 export type { NativePlanCommand } from './nativePlanFormsV3';
 
-type Owner = NonNullable<Parameters<typeof nativePlanSyncV3>[0]> & { name?: string | null };
+type Owner = NonNullable<Parameters<typeof nativePlanSyncV3>[0]> & { name?: string | null; companyId?: string | null };
 type Actor = Owner | null | undefined;
 type Row = {
   table: string;
@@ -44,6 +44,11 @@ export function nativePlanWritesV3(actor: Actor) {
   return !!org && uuid.test(org) && actor?.organizationId === org && nativePlanSyncV3(actor);
 }
 
+export function canRequestAssignedLift(actor: Actor, rights?: CommentRights) {
+  return Platform.OS === 'android' && process.env.EXPO_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS === 'assigned-text-v1' &&
+    actor?.role === 'sous_traitant' && !!actor.companyId && rights?.canEditOwn === true && nativePlanWritesV3(actor);
+}
+
 // No RPC name or SQL payload is stored. An older client can only reject this
 // queue entry as incomplete. A disabled pilot must retain it for review too.
 const commentEdit = (command: NativePlanCommand) =>
@@ -58,6 +63,7 @@ export function validNativePlanCommand(row: Row, actor: Actor, rights?: CommentR
       !uuid.test(actor.id) || command.owner !== actor.id || command.org !== actor.organizationId ||
       !uuid.test(command.operation)) return false;
   if (commentEdit(command) && !canWritePlanComment(actor, rights)) return false;
+  if (command.kind === 'assigned-lift' && (!canRequestAssignedLift(actor, rights) || actor.companyId !== command.companyId)) return false;
   return command.kind === 'draft' || !!planCommandBody(command, actor.name);
 }
 
@@ -157,6 +163,7 @@ export async function sendNativePlanCommand<T extends Entry>(
   if (!/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(origin)) return 'invalid';
   const comment = commentEdit(command);
   const active = () => !signal.aborted && current() && nativePlanWritesV3(actor) &&
+    (command.kind !== 'assigned-lift' || (canRequestAssignedLift(actor, currentRights?.()) && actor.companyId === command.companyId)) &&
     (!comment || canWritePlanComment(actor, currentRights?.()));
   if (!active()) return 'deferred';
   const session = await getSupabaseAuthenticatedSession().catch(() => null);
@@ -220,6 +227,8 @@ export async function sendNativePlanCommand<T extends Entry>(
     const version = ack.result.version;
     if (ack.result.status !== 'ok' || typeof version !== 'number' ||
         !Number.isSafeInteger(version) || version < 1) return 'uncertain';
+    if (command.kind === 'assigned-lift' && (version !== command.baseVersion + 2 ||
+        Object.keys(ack).length !== 2 || Object.keys(ack.result).length !== 3)) return 'uncertain';
     const number = ack.result.plan_number;
     if (kind === 'create' && (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1)) return 'uncertain';
     return ack.refresh;

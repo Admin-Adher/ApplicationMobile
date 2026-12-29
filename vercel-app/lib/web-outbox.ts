@@ -1,4 +1,4 @@
-export type PlanWriteKind = 'reserve_status' | 'reserve_edit' | 'create_reserve' | 'reserve_delete' | 'plan_annotation' | 'plan_progress';
+export type PlanWriteKind = 'reserve_status' | 'reserve_edit' | 'reserve_assigned_lift' | 'create_reserve' | 'reserve_delete' | 'plan_annotation' | 'plan_progress';
 
 export type WebQueuedOperation = {
   key: string;
@@ -164,7 +164,7 @@ export async function addPlanWrite(owner: string, kind: PlanWriteKind, payload: 
 export async function transitionPlanStatus(
   op: WebQueuedOperation, next: 'uncertain' | 'denied' | 'acknowledged' | 'discard',
 ) {
-  if (!['reserve_status','reserve_edit','create_reserve','reserve_delete','plan_annotation','plan_progress'].includes(op.kind) ||
+  if (!['reserve_status','reserve_edit','reserve_assigned_lift','create_reserve','reserve_delete','plan_annotation','plan_progress'].includes(op.kind) ||
       op.key !== commandKey(op.owner,op.kind,op.payload)) return false;
   const expected = next === 'uncertain' ? 'queued' : next === 'discard' ? 'denied' : 'uncertain';
   let changed = false;

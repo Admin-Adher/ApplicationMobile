@@ -6,6 +6,7 @@ import {signedBytes} from './plan-reader-v3.mjs';
 import {createPlanService} from './plan-service-v3.mjs';
 import {d1MutationRequest} from './plan-mutations-v3.mjs';
 import {sheetRequest} from './plan-d1-sheet-v3.mjs';
+import {assignedLift} from './plan-assigned-lift-v3.mjs';
 
 const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(x);
 const record=x=>!!x&&typeof x==='object'&&Object.getPrototypeOf(x)===Object.prototype;
@@ -32,6 +33,7 @@ function permits(route,data) {
     input.sourceRef.length>0&&input.sourceRef.length<=4096;
   if(!exact(input,route.keys)||!uuid(input.operation)||
     Buffer.byteLength(JSON.stringify(input))>route.limit) return false;
+  if(route.kind==='assignedLift')return true; // Validated separately without a client-supplied plan.
   try {
     if(route.kind==='annotatePlan'||route.kind==='applyProgress') {
       sheetRequest(route.kind,input);
@@ -65,7 +67,7 @@ export function createPlanCommandHandler(options) {
   if(pilot?.dataStore!=='d1'||pilot.enabled!==true||pilot.syncLists!==true||
     typeof commandSecret!=='string'||!/^[a-f0-9]{64}$/.test(commandSecret)||
     commandSecret===readerSecret||commandSecret===syncSecret)throw Error('DISABLED');
-  const {commands,readProgress}=createPlanService({...options,pilot});
+  const {commands,readProgress,rebuild}=createPlanService({...options,pilot});
   // No caller-controlled property lookup on commands: membership operations,
   // publication and bootstrap are deliberately unreachable from this Worker.
   const routes=new Map();
@@ -79,6 +81,8 @@ export function createPlanCommandHandler(options) {
   add('delete','delete',commands.deleteReserve,['reserve','baseVersion','deletedAt'],4096);
   add('annotate','annotatePlan',commands.annotatePlan,['plan','added','removed']);
   add('progress','applyProgress',commands.applyProgress,['plan','sourceRef','changes'],1024000);
+  if(options.assignedMode==='assigned-text-v1')
+    add('assigned-lift','assignedLift',null,['reserve','baseVersion','fromStatus','reason'],4096);
   return async request=>{
     try {
       const path=new URL(request.url).pathname,route=routes.get(path);
@@ -98,6 +102,13 @@ export function createPlanCommandHandler(options) {
       if(createHash('sha256').update(token).digest('hex')!==credential||
          org!==pilot.org||site!==pilot.site||!uuid(actor)||!['web','ios','android'].includes(client)||
          typeof protocol!=='string'||!/^[1-9]\d{0,7}$/.test(protocol)||!permits(route,data))return reject(403);
+      if(route.kind==='assignedLift'){
+        // A lost claim or acknowledgement is uncertain. Do not turn it
+        // into a terminal 403 or fall through to a staff operation.
+        const {result,refresh}=await assignedLift({...options,pilot},token,data,Number(mac.time)+20000,
+          ()=>!request.signal.aborted,supported,rebuild);
+        return Response.json({operation:input.operation,actor,refresh,result},{headers});
+      }
       const row=await db.withSession('first-primary').prepare(`SELECT a.control FROM bt_grants a
         JOIN bt_generations g ON g.gen=a.gen WHERE g.org=? AND g.site=? AND a.actor=?
         AND g.state='active' AND min(g.valid_until,a.valid_until)>?`).bind(org,site,actor,Date.now()).first();

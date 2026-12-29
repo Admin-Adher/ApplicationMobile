@@ -3,6 +3,7 @@ import type { ReserveStatusEventPayload } from './reserveOutbox';
 import { sheetBody, type SheetIntent } from './nativePlanSheetsV3';
 
 export type PlanIntent =
+  | { kind: 'assigned-lift'; companyId: string; baseVersion: number; fromStatus: string; reason: string }
   | { kind: 'create'; plan: string; fields: Record<string, unknown> }
   | { kind: 'edit'; baseVersion: number; patch: Record<string, unknown> }
   | { kind: 'delete'; baseVersion: number; deletedAt: string }
@@ -31,7 +32,7 @@ const links = ['building_id', 'level_id', 'lot_id'];
 const extras = ['created_at', 'kind', 'status', 'company', 'companies', 'responsable_nom', ...links];
 const statuses = ['open', 'in_progress', 'waiting', 'verification', 'closed'];
 
-export type CommentRights = Pick<UserPermissions, 'canCreate' | 'canEdit'>;
+export type CommentRights = Pick<UserPermissions, 'canCreate' | 'canEdit'> & Partial<Pick<UserPermissions, 'canEditOwn'>>;
 type CommentActor = { id: string; role?: string } | null | undefined;
 type CommentChange = { action: 'add'; content: string } | { action: 'edit'; id: string; content: string } |
   { action: 'delete'; id: string };
@@ -166,7 +167,7 @@ function validEvent(e: ReserveStatusEventPayload, owner: string, name: string, r
 export function planCommandBody(command: NativePlanCommand, name: string) {
   const body = validatedBody(command, name);
   if (!body) return null;
-  const limit = command.kind === 'delete' ? 4096 : command.kind === 'progress' ? 1_000_000 : 65536;
+  const limit = command.kind === 'delete' || command.kind === 'assigned-lift' ? 4096 : command.kind === 'progress' ? 1_000_000 : 65536;
   let bytes = 0;
   for (const char of JSON.stringify(body)) {
     const cp = char.codePointAt(0)!;
@@ -183,6 +184,15 @@ function validatedBody(command: NativePlanCommand, name: string) {
   if (command.kind === 'annotate' || command.kind === 'progress') return sheetBody(command);
   if (!id(reserve)) return null;
   switch (command.kind) {
+    case 'assigned-lift': {
+      const { companyId, baseVersion, fromStatus, reason } = command;
+      if (!exactFields(command, ['kind','operation','reserve','owner','site','org','state','companyId','baseVersion','fromStatus','reason']) ||
+          !id(companyId) || !printable(companyId) || companyId === '*' || !printable(reserve) || reserve === '*' ||
+          !version(baseVersion) || !Number.isSafeInteger(baseVersion + 2) ||
+          !['open','waiting','in_progress'].includes(fromStatus) || !validCommentText(reason) ||
+          ('Demande de levée — ' + reason).length > 500) return null;
+      return { operation, reserve, baseVersion, fromStatus, reason };
+    }
     case 'status': return validEvent(command.event, command.owner, name, reserve)
       ? { operation, reserve, event: command.event } : null;
     case 'create': return id(command.plan) && content(command.fields, true, name)

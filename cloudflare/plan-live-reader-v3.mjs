@@ -7,7 +7,7 @@ import {createReader as sync} from './plan-sync-reader-v3.mjs';
 import {createReader as photo} from './plan-photo-v3.mjs';
 import {createReader as media} from './plan-media-v3.mjs';
 import {createAccountDirectory} from './plan-d1-accounts-v3.mjs';
-import {createSubcontractorReserveReader} from './plan-subcontractor-v3.mjs';
+import {createSubcontractorReserveReader,validSubcontractorPin} from './plan-subcontractor-v3.mjs';
 import {supabaseAuth} from './plan-command-worker-v3.mjs';
 import {uuid,id} from './plan-photo-types-v3.mjs';
 
@@ -59,9 +59,11 @@ async function restrictedSync(request,env,pilot,mac,token,Pool,send){
   check(JSON.stringify(roster)===config&&exact(roster,['org','site','baseline','issuer','subcontractors'])&&
     ['org','site','baseline','issuer'].every(k=>roster[k]===pilot[k])&&
     Array.isArray(roster.subcontractors)&&roster.subcontractors.length>0&&
-    roster.subcontractors.every(p=>uuid(p?.actor)&&!pilot.admissions.some(a=>a.actor===p.actor)));
+    roster.subcontractors.every(p=>validSubcontractorPin(p)&&!pilot.admissions.some(a=>a.actor===p.actor))&&
+    new Set(roster.subcontractors.map(p=>p.actor)).size===roster.subcontractors.length);
   if(pilot.admissions.some(p=>p.actor===input.actor))return;
-  if(input.kind!=='reserves'||!roster.subcontractors.some(p=>p.actor===input.actor))return deny();
+  const pin=roster.subcontractors.find(p=>p.actor===input.actor);
+  if(!pin||(input.kind!=='reserves'&&input.kind!=='site_plans'))return deny();
   const connectionString=env.PLAN_ACCOUNTS?.connectionString;
   check(typeof connectionString==='string'&&/^postgres(?:ql)?:\/\//.test(connectionString));
   const pool=new Pool({connectionString,max:1,connectionTimeoutMillis:5000,query_timeout:6000});

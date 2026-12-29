@@ -2,7 +2,7 @@ import { nativeSyncV2 } from '@/lib/nativeSyncV2';
 import { nativePlanSyncV3, readNativePlanSyncV3 } from '@/lib/nativePlanSyncV3';
 import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
 import type { EvidenceAction } from '@/lib/nativeReserveEvidenceV3';
-import { nativePlanWritesV3, planCommandPending } from '@/lib/nativePlanCommandsV3';
+import { canRequestAssignedLift, nativePlanWritesV3, planCommandPending } from '@/lib/nativePlanCommandsV3';
 import {
   commentPlanIntent, createPlanIntent, editPlanIntent, liftPlanIntent, planCommandBody, type NativePlanCommand, type PlanIntent,
 } from '@/lib/nativePlanFormsV3';
@@ -1090,9 +1090,18 @@ export function useReserves() {
       const saved = await storePlan(r.id, r.chantierId, request ? 'liftRequest' : 'rejectLift', {
         id: r.id, chantierId: r.chantierId, planId: r.planId, title: r.title,
         baseVersion: r.version, status: request ? 'verification' : 'in_progress', reason: intent.reason,
-      }, operation => row && row.chantierId === r.chantierId && row.planId === r.planId &&
-          row.version === r.version && row.status === r.status
-        ? liftPlanIntent(row, user, commentRights.current, operation, request ? 'request' : 'reject', intent.reason) : null);
+      }, operation => {
+        if (!row || row.chantierId !== r.chantierId || row.planId !== r.planId ||
+            row.version !== r.version || row.status !== r.status) return null;
+        if (user?.role === 'sous_traitant') {
+          if (!request || !canRequestAssignedLift(user, commentRights.current) || !user.companyId ||
+              !row.assignedLiftEligible || !r.assignedLiftEligible || row.planId || row.archivedAt || row.deletedAt ||
+              !row.version || row.photoUri || row.photos?.length) return null;
+          return { kind:'assigned-lift', companyId:user.companyId, baseVersion:row.version,
+            fromStatus:row.status, reason:intent.reason };
+        }
+        return liftPlanIntent(row, user, commentRights.current, operation, request ? 'request' : 'reject', intent.reason);
+      });
       return saved === true ? 'queued' as const : saved === 'draft' ? saved : undefined;
     }
     // Close the editor only after the actual versioned edit is durable.

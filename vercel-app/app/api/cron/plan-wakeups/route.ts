@@ -41,22 +41,28 @@ function ticketsFor(data:unknown,mode:string,tick:string):string[] | null {
 }
 
 export async function POST(request:Request):Promise<Response> {
+  const protocol=process.env.PLAN_WAKEUP_RECEIPT;
+  if (protocol!==undefined && protocol!=='nonce-v2') return reply(404);
   const mode=process.env.PLAN_WAKEUP_MODE;
   const secret=process.env.PLAN_WAKEUP_SECRET;
   if ((mode!=='shadow' && mode!=='active') || !secret || !hex.test(secret)) return reply(404);
   try {
     const tick=currentTick();
+    const nonce=request.headers.get('x-plan-nonce');
     const proof=request.headers.get('x-plan-proof');
     if (request.method!=='POST' || new URL(request.url).pathname!==path || /[?#]/.test(request.url) ||
-        request.headers.get('x-plan-tick')!==tick || !proof || !hex.test(proof)) return reply(403);
-    const expected=createHmac('sha256',Buffer.from(secret,'hex'))
-      .update('v1\nPOST\n'+path+'\n'+tick+'\n'+mode).digest();
+        request.headers.get('x-plan-tick')!==tick ||
+        (protocol ? !nonce || !/^[0-9a-f]{32}$/.test(nonce) : nonce!==null) || !proof || !hex.test(proof)) return reply(403);
+    const mac=(verb:'POST'|'ACK')=>createHmac('sha256',Buffer.from(secret,'hex'))
+      .update((protocol?['v2',verb,path,tick,mode,nonce]:['v1',verb,path,tick,mode]).join('\n')).digest();
+    const expected=mac('POST');
     if (!timingSafeEqual(expected,Buffer.from(proof,'hex')) || !await empty(request)) return reply(403);
 
     // PostgreSQL arbitrates replays and checks the expected mode before
     // issuing tickets. No caller-supplied ticket or destination is forwarded.
     const live=()=>!request.signal.aborted && currentTick()===tick &&
-      process.env.PLAN_WAKEUP_MODE===mode && process.env.PLAN_WAKEUP_SECRET===secret;
+      process.env.PLAN_WAKEUP_MODE===mode && process.env.PLAN_WAKEUP_SECRET===secret &&
+      process.env.PLAN_WAKEUP_RECEIPT===protocol;
     if (!live()) return reply(503);
     const client=createServiceClient();
     if (!client) return reply(503);
@@ -74,6 +80,11 @@ export async function POST(request:Request):Promise<Response> {
       const response=await prepare(internal);
       return response instanceof Response && response.status===204;
     }));
-    return reply(!request.signal.aborted && results.every(r=>r.status==='fulfilled' && r.value) ? 204 : 503);
+    if (request.signal.aborted || process.env.PLAN_WAKEUP_RECEIPT!==protocol || process.env.PLAN_WAKEUP_MODE!==mode ||
+        process.env.PLAN_WAKEUP_SECRET!==secret ||
+        !results.every(r=>r.status==='fulfilled' && r.value)) return reply(503);
+    const response=reply(204);
+    if (protocol) response.headers.set('x-plan-ack',mac('ACK').toString('hex'));
+    return response;
   } catch { return reply(503); }
 }

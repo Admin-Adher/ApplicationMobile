@@ -37,7 +37,7 @@ export function signedReaderHeaders(origin:string,key:string,path:string,body:st
 
 // Bound the decoded body as well as the declared size. Compressed or
 // chunked bodies do not necessarily declare their actual JSON byte count.
-export async function readPlanJson(response:Response, signal:AbortSignal, limit=maxBytes):Promise<unknown> {
+export async function readPlanJson(response:Response, signal:AbortSignal, limit=maxBytes, canonical=false):Promise<unknown> {
   const reader=response.body?.getReader();
   if (!reader) return null;
   const cancel=()=>{ void reader.cancel().catch(()=>{}); };
@@ -47,14 +47,18 @@ export async function readPlanJson(response:Response, signal:AbortSignal, limit=
     if (signal.aborted || response.redirected || response.status!==200 ||
         response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='application/json' ||
         (length!==null && (!/^[1-9][0-9]*$/.test(length) || Number(length)>limit))) return null;
-    const decoder=new TextDecoder('utf-8',{fatal:true});
+    const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:canonical});
     let size=0, json='';
     while (!signal.aborted) {
       const {value,done}=await reader.read();
       if (signal.aborted) return null;
       if (done) {
         if (length!==null && !response.headers.has('content-encoding') && size!==Number(length)) return null;
-        return JSON.parse(json+decoder.decode());
+        const raw=json+decoder.decode();
+        const value=JSON.parse(raw);
+        // Assigned writes have a single JSON.stringify wire format. Reject
+        // duplicate or escaped keys before the proxy signs a different body.
+        return canonical&&JSON.stringify(value)!==raw?null:value;
       }
       size+=value.byteLength;
       if (size>limit) return null;

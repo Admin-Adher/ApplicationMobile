@@ -1,6 +1,6 @@
 // Private server runtime. Never derive bindings, the scope, an issuer or the
-// session roster from a plan command. The only HTTP routes are the seven
-// signed operations in createPlanCommandHandler.
+// session roster from a plan command. Only signed operations from
+// createPlanCommandHandler can be reached.
 import {Buffer} from 'node:buffer';
 import {publicationHeads} from './plan-head-batch-v3.mjs';
 import {commandStorage} from './plan-storage-client-v3.mjs';
@@ -138,7 +138,8 @@ function settings(env) {
   const compact=env.PLAN_PROJECTION_MODE==='compact';
   check(env.PLAN_PROJECTION_MODE===undefined||compact&&publication==='directory');
   check(publication==='directory'?env.PLAN_ROSTER===undefined:env.PLAN_PUBLICATION_ACCOUNTS===undefined);
-  return {db,commandSecret,pilot:{...cfg,enabled:true,syncLists:true,dataStore:'d1',requirePhotoRegistry:true,
+  return {db,commandSecret,assignedMode:env.PLAN_SUBCONTRACTOR_LIFTS,assignedRoster:env.PLAN_SUBCONTRACTOR_SYNC,
+    pilot:{...cfg,enabled:true,syncLists:true,dataStore:'d1',requirePhotoRegistry:true,
     ...(env.PLAN_ACCOUNT_MODE?{accountMode:env.PLAN_ACCOUNT_MODE}:{}),
     ...(publication?{publication}:{}),...(compact?{compact}:{})}};
 }

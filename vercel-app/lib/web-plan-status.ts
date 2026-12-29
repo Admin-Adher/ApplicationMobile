@@ -6,6 +6,8 @@ type Access = {
   owner: string; org: string; canEdit: boolean;
   canMovePins?: boolean; canCreate?: boolean; canDelete?: boolean; canEditOwn?: boolean;
   role?: string;
+  companyId?: string | null;
+  assignedReserve?: (id: string) => Record<string,unknown> | null | undefined;
   // undefined while hydrating, null once a fresh list excludes this reserve.
   commentReserve?: (id: string) => Record<string,unknown> | null | undefined;
   getSession: () => Promise<Session | null>;
@@ -98,6 +100,12 @@ function validLift(value: unknown, plan: unknown): value is Record<string,unknow
   return action === 'reject' && fromStatus === 'verification' && ('Levée refusée — ' + reason).length <= 500;
 }
 
+export function assignedLiftMatches(row: unknown, payload: Record<string,unknown>) {
+  return record(row) && row.assigned_lift_eligible === true && !row.plan_id && !row.archived_at && !row.deleted_at &&
+    row.id === payload.reserveId && row.version === payload.baseVersion && row.status === payload.fromStatus &&
+    row.chantier_id === payload.chantier_id && row.organization_id === payload.organization_id;
+}
+
 // Check the confirmed row, never a projected edit or an author display name.
 // A lift carries a server-authored comment and requires the same live rights.
 export function planCommentMatches(actor: string, row: unknown, payload: Record<string,unknown>) {
@@ -143,6 +151,20 @@ function command(kind: WebQueuedOperation['kind'], payload: Record<string,unknow
   if (kind !== 'reserve_edit' && record(patch) && (Object.hasOwn(patch,'comment') || Object.hasOwn(patch,'lift')))
     throw Error('Envoyez le commentaire séparément des autres modifications.');
   if (kind === 'plan_progress' || kind === 'plan_annotation') return sheetCommand(kind,payload);
+  if (kind === 'reserve_assigned_lift') {
+    const {companyId,fromStatus,reason} = payload;
+    if (process.env.NEXT_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS !== 'assigned-text-v1' ||
+        !exact(payload,['id','organization_id','chantier_id','companyId','reserveId','baseVersion','fromStatus','reason']) ||
+        !id(reserve) || reserve === '*' || !id(operation) || !uuid.test(operation) || !id(companyId) || companyId === '*' ||
+        !positive(baseVersion) || !Number.isSafeInteger(baseVersion + 2) ||
+        (fromStatus !== 'open' && fromStatus !== 'in_progress' && fromStatus !== 'waiting'))
+      throw Error('Vérifiez votre compte et synchronisez la réserve avant de demander la levée.');
+    if (!commentText(reason) || reason !== reason.trim() || ('Demande de levée — ' + reason).length > 500)
+      throw Error('Ajoutez un commentaire de 1 à 481 caractères pour demander la levée.');
+    // The local company binds the queued item to its owner. The server
+    // independently resolves the company and plan from live records.
+    return {path:'assigned-lift',body:{operation,reserve,baseVersion,fromStatus,reason}};
+  }
   if (!id(plan) || !id(reserve) || !id(operation) || !uuid.test(operation)) throw Error('Identifiant de réserve ou d’opération invalide.');
   if (kind === 'reserve_status' && record(event) && event.reserve_id === reserve && record(event.history_entry))
     return {path:'status',body:{reserve,operation,event}};
@@ -201,7 +223,7 @@ function command(kind: WebQueuedOperation['kind'], payload: Record<string,unknow
 function prepare(kind: WebQueuedOperation['kind'], payload: Record<string,unknown>) {
   const data = command(kind,payload);
   const body = JSON.stringify(data.body);
-  if (new TextEncoder().encode(body).length > (data.path === 'delete' ? 4096 : data.path === 'progress' ? 1024000 : 65536))
+  if (new TextEncoder().encode(body).length > (data.path === 'delete' || data.path === 'assigned-lift' ? 4096 : data.path === 'progress' ? 1024000 : 65536))
     throw Error('La modification est trop volumineuse. Réduisez le texte de la réserve.');
   return {body,path:data.path,changes:'changes' in data.body ? data.body.changes : undefined};
 }
@@ -217,7 +239,7 @@ export async function queueWebPlanWrite(owner: string, kind: PlanWriteKind, payl
 // Never convert it to a new command, split a form or send it again as SQL.
 export function touchesReserveStatus(row: WebQueuedOperation) {
   const {kind,payload} = row;
-  return kind === 'reserve_status' || kind === 'reserve_lift' ||
+  return kind === 'reserve_status' || kind === 'reserve_lift' || kind === 'reserve_assigned_lift' ||
     (kind === 'reserve_workflow' && ['sign_lift','reject_lift'].includes(String(payload.action))) ||
     ((kind === 'reserve_edit' || kind === 'reserve_edit_full') &&
       (!!payload.event || (record(payload.patch) && (Object.hasOwn(payload.patch,'status') || Object.hasOwn(payload.patch,'lift')))));
@@ -252,14 +274,19 @@ export async function sendWebPlanStatus(op: WebQueuedOperation, access: Access):
       session.user.id + ':' + org !== owner) return 'unavailable';
   const comment = path === 'edit' && record(patch) && (Object.hasOwn(patch,'comment') || Object.hasOwn(patch,'lift'));
   const canComment = () => canWritePlanComment(access.role,access.canEdit,access.canCreate);
+  const assigned = path === 'assigned-lift';
+  const canRequest = () => access.role === 'sous_traitant' && access.companyId === op.payload.companyId &&
+    access.canEditOwn === true && process.env.NEXT_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS === 'assigned-text-v1';
   // On reconnect the outbox may wake before the first V3 list is available.
+  if (assigned && canRequest() && access.assignedReserve?.(String(reserveId)) === undefined) return 'unavailable';
   if (comment && canComment() && access.commentReserve?.(String(reserveId)) === undefined) return 'unavailable';
   if (!await transitionPlanStatus(op,'uncertain')) return 'held';
   const refuse = async (): Promise<Outcome> =>
     await transitionPlanStatus(op,'denied') ? 'refused' : 'held';
   if (!bound()) return 'held';
   const move = path === 'edit' && record(patch) && ('plan_x' in patch || 'plan_y' in patch);
-  const allowed = comment ? canComment() &&
+  const allowed = assigned ? canRequest() && assignedLiftMatches(access.assignedReserve?.(String(reserveId)),op.payload) :
+    comment ? canComment() &&
     planCommentMatches(session.user.id,access.commentReserve?.(String(reserveId)),op.payload) :
     path === 'progress' ? access.canEditOwn || (access.canCreate && access.canEdit) :
     path === 'create' || path === 'annotate' ? access.canCreate : path === 'delete' ? access.canDelete :
@@ -295,6 +322,8 @@ export async function sendWebPlanStatus(op: WebQueuedOperation, access: Access):
         ['forbidden','conflict','version_conflict','invalid_payload','deleted','not_found'].includes(ack.result.status))
       return await refuse();
     if (ack.result.status !== 'ok' || !positive(ack.result.version) ||
+        (assigned && (ack.result.version !== Number(op.payload.baseVersion) + 2 ||
+          Object.keys(ack).length !== 2 || Object.keys(ack.result).length !== 3)) ||
         (path === 'create' && !positive(ack.result.plan_number))) return 'held';
     // The durable receipt belongs to the original owner, even if a different
     // account is active now. The caller must recheck ownership for UI updates.

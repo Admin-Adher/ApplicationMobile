@@ -84,6 +84,7 @@ export function toReserve(row: any): Reserve {
       : [];
   return {
     id: row.id, version: typeof row.version === 'number' ? row.version : undefined,
+    ...(row.assigned_lift_eligible === true ? { assignedLiftEligible: true } : {}),
     title: row.title, description: row.description ?? '', building: row.building,
     zone: row.zone, level: row.level,
     companies,

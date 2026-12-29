@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { createPlanIntent, editPlanIntent, planCommandBody, type PlanDraft, type PlanIntent } from '../lib/nativePlanFormsV3';
 import type { Reserve } from '../constants/types';
+import { toReserve } from '../lib/mappers';
 import { afterEach, beforeEach, it, vi } from 'vitest';
 import {
   blockedNativePlanMutation, legacyReserveMutation, nativePlanWriteScopeV3, nativePlanWritesV3,
@@ -63,6 +64,46 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
+});
+
+it('sends an assignment-only text request once on Android, with a durable claim and no client-supplied plan', async()=>{
+  assert.equal(toReserve({assigned_lift_eligible:true}).assignedLiftEligible,true);
+  assert.equal(toReserve({assigned_lift_eligible:'true'}).assignedLiftEligible,undefined);
+  const member={...actor,role:'sous_traitant',companyId:'firm-1'};
+  const rights={canEdit:false,canCreate:false,canEditOwn:true};
+  const lift={kind:'assigned-lift' as const,companyId:'firm-1',baseVersion:1,fromStatus:'waiting',reason:'Reprise achevée'};
+  const f=fixture(lift);
+  const send=()=>sendNativePlanCommand(f.entry,member,f.controller.signal,()=>true,f.storage,()=>rights);
+  assert.equal(await send(),'invalid');
+  vi.stubEnv('EXPO_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS','assigned-text-v1');
+  mock.platform.OS='ios';
+  assert.equal(await send(),'invalid');
+  mock.platform.OS='android';
+  assert.equal(validNativePlanCommand(f.entry,actor,rights),false);
+  assert.equal(validNativePlanCommand(f.entry,{...member,companyId:'firm-2'},rights),false);
+  assert.equal(validNativePlanCommand(f.entry,member,{...rights,canEditOwn:false}),false);
+  for(const delta of [{baseVersion:0},{fromStatus:'closed'},{reason:' '},{reason:'a'.repeat(482)},
+    {photos:[]},{plan:'untrusted'},{patch:{}},{scope:'all'}]){
+    assert.equal(validNativePlanCommand(fixture({...lift,...delta}).entry,member,rights),false);
+  }
+  assert.equal(mock.post.mock.calls.length,0);
+  mock.post.mockImplementation(async (url,options)=>{
+    assert.equal(f.disk()[0].planCommand.state,'uncertain');
+    assert.equal(url,'https://fixture.invalid/api/plan-command/assigned-lift');
+    assert.deepEqual(JSON.parse(String(options?.body)),{operation,reserve,baseVersion:1,fromStatus:'waiting',reason:lift.reason});
+    return Response.json(ack);
+  });
+  assert.equal(await send(),'published');
+  assert.equal(await send(),'uncertain');
+  assert.equal(mock.post.mock.calls.length,1);
+  for(const response of [new Response(null,{status:503}),Response.json({...ack,result:{...ack.result,version:2}})]){
+    const pending=fixture(lift);
+    mock.post.mockResolvedValueOnce(response);
+    const retry=()=>sendNativePlanCommand(pending.entry,member,pending.controller.signal,()=>true,pending.storage,()=>rights);
+    assert.equal(await retry(),'uncertain');
+    assert.equal(await retry(),'uncertain');
+  }
+  assert.equal(mock.post.mock.calls.length,3);
 });
 
 it('requires both organization opt-ins, valid mobile scope and the original owner', async () => {

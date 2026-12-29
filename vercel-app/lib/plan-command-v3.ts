@@ -4,6 +4,7 @@ import { planReaderSite,readPlanJson } from './plan-reader-v3';
 import { checkRateLimit } from './rateLimit';
 
 const keys={
+  'assigned-lift':['operation','reserve','baseVersion','fromStatus','reason'],
   'read-progress':['plan','sourceRef'],
   status:['operation','reserve','event'],
   create:['operation','reserve','plan','fields'],
@@ -33,6 +34,11 @@ function valid(kind:Command,data:Record<string,unknown>) {
   if(kind==='status')return record(data.event)&&data.event.reserve_id===data.reserve;
   if(kind==='create')return id(data.plan)&&record(data.fields);
   if(typeof data.baseVersion!=='number'||!Number.isSafeInteger(data.baseVersion)||data.baseVersion<1)return false;
+  if(kind==='assigned-lift')return typeof data.reserve==='string'&&data.reserve!=='*'&&
+    !/[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(data.reserve)&&
+    typeof data.fromStatus==='string'&&['open','in_progress','waiting'].includes(data.fromStatus)&&
+    typeof data.reason==='string'&&data.reason.length>0&&data.reason.trim()===data.reason&&
+    !/[\x00\uD800-\uDFFF]/u.test(data.reason)&&('Demande de levée — '+data.reason).length<=500;
   return kind==='edit'?record(data.patch):typeof data.deletedAt==='string';
 }
 
@@ -40,7 +46,8 @@ function valid(kind:Command,data:Record<string,unknown>) {
 // from the authenticated request and server configuration. No mutation retry.
 async function send(kind:Command,request:Request):Promise<Response> {
   const path='/private/plan-v3/'+kind;
-  const limit=kind==='read-progress'?16384:kind==='progress'?1024000:kind==='delete'?4096:65536;
+  const assigned=kind==='assigned-lift';
+  const limit=kind==='read-progress'?16384:kind==='progress'?1024000:kind==='delete'||assigned?4096:65536;
   const org=process.env.PLAN_READER_V3_ORG;
   const site=planReaderSite();
   const origin=process.env.BUILDTRACK_PLAN_COMMAND_ORIGIN;
@@ -49,14 +56,21 @@ async function send(kind:Command,request:Request):Promise<Response> {
     process.env.PLAN_SYNC_V3_MODE!=='active'||!org||!uuid.test(org)||!site||!origin||!endpoint.test(origin)||
     !secret||!/^([a-f0-9]{64})$/.test(secret)||secret===process.env.BUILDTRACK_PLAN_SYNC_SECRET||
     secret===process.env.BUILDTRACK_PLAN_READER_SECRET)return reject();
+  if(assigned){
+    const live=process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN;
+    const reader=process.env.BUILDTRACK_PLAN_READER_SECRET,sync=process.env.BUILDTRACK_PLAN_SYNC_SECRET;
+    if(process.env.PLAN_SUBCONTRACTOR_LIFTS!=='assigned-text-v1'||process.env.PLAN_LIVE_READS_V3_MODE!=='active'||
+      !live||!endpoint.test(live)||live===origin||live!==process.env.BUILDTRACK_PLAN_SYNC_ORIGIN||
+      !reader||!sync||reader===sync||![reader,sync].every(key=>/^[a-f0-9]{64}$/.test(key)))return reject();
+  }
   if(request.method!=='POST')return reject(405);
   const type=request.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   const client=request.headers.get('x-buildtrack-client'),protocol=request.headers.get('x-buildtrack-media-protocol');
   const build=request.headers.get('x-buildtrack-build');
-  if(!client||!['android','ios','web'].includes(client)||!protocol||!/^[1-9]\d{0,7}$/.test(protocol)||
+  if(!client||!['android','ios','web'].includes(client)||(assigned&&client==='ios')||!protocol||!/^[1-9]\d{0,7}$/.test(protocol)||
       (client==='android'&&(!build||!/^[1-9]\d{0,9}$/.test(build))))return reject(426);
   if(type!=='application/json'||!request.body||request.headers.has('content-encoding'))return reject(400);
-  const input=await readPlanJson(new Response(request.body,{headers:request.headers}),request.signal,limit)
+  const input=await readPlanJson(new Response(request.body,{headers:request.headers}),request.signal,limit,assigned)
     .catch(()=>null);
   if(!record(input)||!valid(kind,input))return reject(400);
   try{
@@ -65,7 +79,7 @@ async function send(kind:Command,request:Request):Promise<Response> {
     if(!identity)return reject(401);
     const {authUser,token}=identity;
     const actor=authUser.id;
-    if(typeof actor!=='string'||!uuid.test(actor)||authUser.is_anonymous||
+    if(typeof actor!=='string'||!uuid.test(actor)||(assigned?authUser.is_anonymous!==false:authUser.is_anonymous)||
        record(input.event)&&input.event.actor_id!=null&&input.event.actor_id!==actor)return reject(403);
     if(!checkRateLimit('plan-write:'+actor,30,60000).allowed)return reject(429);
     request.signal.throwIfAborted();
@@ -91,11 +105,12 @@ async function send(kind:Command,request:Request):Promise<Response> {
       return Response.json({actor,org,site,plan:input.plan,sourceRef:input.sourceRef,
         document:{elements,calibrations,billed:{}}},{headers});
     }
-    const ack=await readPlanJson(response,signal,4096);
+    const ack=await readPlanJson(response,signal,4096,assigned);
     if(!record(ack)||!record(ack.result)||(ack.refresh!=='published'&&ack.refresh!=='pending')||
       ack.operation!==input.operation||ack.actor!==actor||typeof ack.result.status!=='string')return reject();
     const {refresh,result}=ack;
     const {status,replayed,version,current_version,plan_number}=result;
+    if(assigned&&status==='ok'&&version!==Number(input.baseVersion)+2)return reject();
     if(kind==='annotate'||kind==='progress'){
       if(typeof status!=='string'||!['ok','forbidden','not_found','invalid_or_stale'].includes(status))return reject();
       if(kind==='progress'&&status==='ok'){
@@ -116,6 +131,7 @@ async function send(kind:Command,request:Request):Promise<Response> {
 }
 
 export const readPlanProgress=(r:Request)=>send('read-progress',r);
+export const requestAssignedLift=(r:Request)=>send('assigned-lift',r);
 export const sendPlanStatus=(r:Request)=>send('status',r);
 export const createPlanReserve=(r:Request)=>send('create',r);
 export const editPlanReserve=(r:Request)=>send('edit',r);

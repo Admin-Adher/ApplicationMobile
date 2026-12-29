@@ -13,6 +13,10 @@ export async function planTimer(event,env,{now=Date.now,delay=wait,send=fetch,pi
   try{
     event.noRetry();
     const mode=env.PLAN_WAKEUP_MODE,secret=env.PLAN_WAKEUP_SECRET;
+    // The shadow installation may still use the original protocol. Pin
+    // receipt mode independently on both ends. Never retry as a lower version.
+    const protocol=env.PLAN_WAKEUP_RECEIPT;
+    if(protocol!==undefined&&protocol!=='nonce-v2')closed();
     const time=event.scheduledTime;
     if(!['active','shadow'].includes(mode)||typeof secret!=='string'||!/^[a-f0-9]{64}$/.test(secret)||
       !Number.isSafeInteger(time)||time<=0||Math.floor(time/60000)!==Math.floor(now()/60000)||
@@ -23,7 +27,7 @@ export async function planTimer(event,env,{now=Date.now,delay=wait,send=fetch,pi
        hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(origin)))!==pin)closed();
     const destination=origin+path;
     const material=Uint8Array.from(secret.match(/../g),part=>parseInt(part,16));
-    const key=await crypto.subtle.importKey('raw',material,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+    const key=await crypto.subtle.importKey('raw',material,{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
     const wake=async start=>{
       // Avoid the clock boundary. A delayed trigger skips missed slots,
       // never signs a catch-up request and never moves work to another tick.
@@ -31,13 +35,20 @@ export async function planTimer(event,env,{now=Date.now,delay=wait,send=fetch,pi
       if(gap>0)await delay(gap);
       if(now()<start||now()>=start+tickLength-3000)closed();
       const tick=String(start/tickLength);
-      const message=new TextEncoder().encode(['v1','POST',path,tick,mode].join('\n'));
-      const proof=hex(await crypto.subtle.sign('HMAC',key,message));
+      const nonce=protocol?hex(crypto.getRandomValues(new Uint8Array(16))):null;
+      const message=verb=>new TextEncoder().encode((nonce?['v2',verb,path,tick,mode,nonce]:['v1',verb,path,tick,mode]).join('\n'));
+      const proof=hex(await crypto.subtle.sign('HMAC',key,message('POST')));
       if(now()<start||now()>=start+tickLength-3000)closed();
       const result=await send(destination,{method:'POST',redirect:'manual',cache:'no-store',
-        headers:{'x-plan-tick':tick,'x-plan-proof':proof},signal:AbortSignal.timeout(130000)});
+        headers:{'x-plan-tick':tick,...(nonce?{'x-plan-nonce':nonce}:{}),'x-plan-proof':proof},signal:AbortSignal.timeout(130000)});
       if(result.body)await result.body.cancel();
       if(result.status!==204||result.redirected)closed();
+      if(!nonce)return;
+      // A generic HTTP success is not a receipt. The server acknowledges the
+      // exact attempt only after the entire batch has completed.
+      const ack=result.headers?.get('x-plan-ack');
+      if(!ack||!/^[a-f0-9]{64}$/.test(ack)||
+        !await crypto.subtle.verify('HMAC',key,Uint8Array.from(ack.match(/../g),v=>parseInt(v,16)),message('ACK')))closed();
     };
     // Both calls belong to this invocation. A slow conversion cannot delay
     // the next tick. A lost response only fails the invocation.

@@ -25,6 +25,29 @@ const acquireGrantedD1 = acquireD1 + ` AND EXISTS (
     WHERE g.org=? AND g.site=? AND g.gen=? AND a.actor=? AND g.state='active'
       AND min(g.valid_until,a.valid_until)>unixepoch('subsec')*1000
   )`;
+// A scoped text lift must never borrow a reader's site-wide grant. Recheck
+// the exact sealed assignment in the INSERT that blocks the live generation.
+// Neither a previously matching revision nor a withdrawn grant is sufficient.
+const acquireAssignedLiftD1 = acquireD1 + ` AND EXISTS (
+    SELECT 1 FROM bt_generations g JOIN bt_catalog c ON c.gen=g.gen
+    JOIN bt_journal_log r ON r.org=g.org AND r.site=g.site AND r.kind='reserves'
+    JOIN bt_journal_commits j ON j.org=r.org AND j.site=r.site AND j.revision=r.revision AND j.sealed=1
+    WHERE g.org=? AND g.site=? AND g.gen=? AND g.state='active'
+      AND min(g.valid_until,?)>unixepoch('subsec')*1000
+      AND NOT EXISTS(SELECT 1 FROM bt_grants a WHERE a.gen IN(g.gen,?) AND a.actor=?)
+      AND c.plan=? AND r.ref=? AND r.revision=?
+      AND NOT EXISTS(SELECT 1 FROM bt_journal_log later WHERE later.org=r.org AND later.site=r.site
+        AND later.kind='reserves' AND later.ref=r.ref AND later.revision>r.revision)
+      AND json_extract(r.body,'$.plan_id')=c.plan
+      AND json_extract(r.body,'$.deleted_at') IS NULL AND json_extract(r.body,'$.archived_at') IS NULL
+      AND json_extract(r.body,'$.version')=? AND json_extract(r.body,'$.status')=?
+      AND ((json_type(r.body,'$.company')='text' AND trim(json_extract(r.body,'$.company'))=?)
+        OR (json_type(r.body,'$.companies')='array' AND EXISTS(
+          SELECT 1 FROM json_each(r.body,'$.companies') k WHERE k.type='text' AND k.value IN (?,?))))
+      AND EXISTS(SELECT 1 FROM bt_journal_log p WHERE p.org=r.org AND p.site=r.site AND p.revision=0
+        AND p.kind='plans' AND p.ref=c.plan AND json_type(p.body,'$.disabled')='false')
+      AND NOT EXISTS(SELECT 1 FROM bt_journal_log used WHERE used.kind IN ('receipts','events') AND used.ref=?)
+  )`;
 // A scheduled refresh may only rebuild an existing live roster, never
 // revive an expired generation or replace a missing grant during a race.
 const acquireRenewalD1 = acquireD1 + ` AND EXISTS (
@@ -86,6 +109,14 @@ export function createPlanCoordinator({db, source, seedD1=false}) {
         grant.actors.length&&new Set(grant.actors).size===grant.actors.length,'DISABLED');
       statement=db.prepare(acquireRenewalD1).bind(...key(claim),baseline,0,org,site,
         org,site,grant.gen,grant.actors.length,JSON.stringify(grant.actors));
+    } else if(grant?.assignedLift) {
+      const {plan,reserve,revision,baseVersion,fromStatus,name,companyId,operation:op,deadline}=grant.assignedLift;
+      check(baseline!==undefined&&!seedD1&&grant.gen&&grant.actor&&name&&companyId&&
+        ['open','in_progress','waiting'].includes(fromStatus)&&Number.isSafeInteger(deadline)&&
+        deadline>Date.now(),'DISABLED');
+      statement=db.prepare(acquireAssignedLiftD1).bind(...key(claim),baseline,0,org,site,
+        org,site,grant.gen,deadline,baseline,grant.actor,plan,reserve,revision,baseVersion,fromStatus,
+        name,companyId,name,op);
     } else if(grant!==undefined) {
       check(baseline!==undefined&&!seedD1&&grant?.gen&&grant.actor,'DISABLED');
       statement=db.prepare(acquireGrantedD1).bind(...key(claim),baseline,0,org,site,org,site,grant.gen,grant.actor);

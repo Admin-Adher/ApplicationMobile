@@ -17,6 +17,12 @@ const live=x=>positive(x)&&x>Date.now();
 const check=ok=>{if(!ok)throw Error('READ_DISABLED');};
 const guards=['ddlFenced','legacyRoutesFenced','mediaWritersFenced','sourceWritesFenced',
   'membershipsFenced','reviewsFenced','liveReadersOnly'];
+const assignedScope='assigned-reserves-v1';
+const pinFields=['actor','companyId','roleVersion','expires'];
+export function validSubcontractorPin(pin){
+  return (exact(pin,pinFields)||(exact(pin,[...pinFields,'scope'])&&pin.scope===assignedScope))&&
+    uuid(pin.actor)&&id(pin.companyId)&&positive(pin.roleVersion)&&positive(pin.expires);
+}
 
 // Same live account and primary requirements as plan-d1-accounts-v3, with
 // a separate role restriction. Never manufacture a full reader principal.
@@ -110,9 +116,11 @@ async function head(db,{org,site,baseline},actor){
   return h;
 }
 
-// Only the sealed tenant directory can bind a name to a membership. Its
-// site list implements chantier company_ids (null is normalized to []).
-async function company(db,{org,site,baseline},companyId){
+// Only the sealed tenant directory can bind a name to a membership. The
+// site roster remains mandatory by default. An explicit assignment-only
+// pin follows reserves_select independently of chantier visibility.
+async function company(db,{org,site,baseline},companyId,scope){
+  check(scope===undefined||scope===assignedScope);
   const parts=await rows(db,`SELECT p.part,p.parts,p.digest,p.payload FROM bt_sheet_parts p
     JOIN bt_sheet_commits j USING(org,site,revision)
     JOIN bt_plan_writers w ON w.org=p.org AND w.site=p.site
@@ -134,13 +142,45 @@ async function company(db,{org,site,baseline},companyId){
   check(Array.isArray(companies)&&companies.every(id)&&Array.isArray(companyIds)&&Array.isArray(firmNames));
   const all=new Set(companies);
   check(all.size===companies.length&&companyIds.every(c=>all.has(c))&&new Set(companyIds).size===companyIds.length&&
-    (!companyIds.length||companyIds.includes(companyId))&&
+    (scope===assignedScope||!companyIds.length||companyIds.includes(companyId))&&
     firmNames.every(f=>Array.isArray(f)&&f.length===2&&all.has(f[0])&&id(f[1]))&&
     new Set(firmNames.map(f=>f[0])).size===firmNames.length);
   const name=firmNames.find(([key])=>key===companyId)?.[1];
-  check(id(name)&&(!all.has(name)||name===companyId)&&firmNames.every(([key,value])=>
-    key===companyId||(value!==companyId&&value.toLowerCase()!==name.toLowerCase())));
+  check(id(name));
+  // Reject ambiguous identities, including collisions the mobile name
+  // comparison would coalesce. Never normalize a token to grant a match.
+  const folded=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ');
+  const own=new Set([folded(companyId),folded(name)]);
+  check(companies.every(key=>key===companyId||!own.has(folded(key)))&&
+    firmNames.every(([key,value])=>key===companyId||!own.has(folded(value))));
   return name;
+}
+export {head as assignedHead,company as assignedCompany};
+
+// Project a separate list for an assignment-only pin. Do not copy plan
+// coordinates, media, signatures, third-party companies or nested objects.
+// New server columns are private until deliberately added to this list.
+const visibleFields=['id','organization_id','chantier_id','kind','status','title','description',
+  'building','level','zone','priority','deadline','created_at','updated_at','closed_at','archived_at','deleted_at'];
+const link=/(?:[a-z][a-z0-9+.-]{0,20}:\/\/|data:|blob:|btmedia:|(?:^|\s)\/?(?:photos|documents)\/)/i;
+function assignedRow(row,name){
+  check(!link.test(name));
+  // A hint for text-only requests. The command still independently
+  // resolves the assignment and all permissions under its own claim.
+  const result={version:row.version,company:name,companies:[name],
+    assigned_lift_eligible:id(row.plan_id)&&row.archived_at==null&&row.deleted_at==null&&
+      ['open','waiting','in_progress'].includes(row.status)};
+  for(const key of visibleFields){
+    if(!Object.hasOwn(row,key))continue;
+    const value=row[key];
+    check(value===null||typeof value==='string');
+    if(value!==null&&link.test(value)){
+      check(['description','title','building','level','zone'].includes(key));
+      result[key]='';
+    }else result[key]=value;
+  }
+  check(fitsMobileRow(result));
+  return result;
 }
 
 // Match only the latest sealed revision, never the latest matching one.
@@ -152,13 +192,14 @@ const listSql=`SELECT r.ref,r.body,count(*) OVER () AS visible FROM bt_journal_l
   WHERE r.org=? AND r.site=? AND r.kind='reserves' AND j.sealed=1 AND r.revision<=?
     AND NOT EXISTS(SELECT 1 FROM bt_journal_log later WHERE later.org=r.org AND later.site=r.site
       AND later.kind='reserves' AND later.ref=r.ref AND later.revision>r.revision)
+    AND (?=0 OR json_extract(r.body,'$.deleted_at') IS NULL)
     AND ((json_type(r.body,'$.company')='text' AND trim(json_extract(r.body,'$.company'))=?)
       OR (json_type(r.body,'$.companies')='array' AND EXISTS(
         SELECT 1 FROM json_each(r.body,'$.companies') k WHERE k.type='text' AND k.value IN (?,?))))
   ORDER BY coalesce(json_extract(r.body,'$.created_at'),'') DESC,r.ref LIMIT 2001`;
 
-async function project(db,{actor,org,site,kind,known},companyId,name,revision){
-  const list=await rows(db,listSql,org,site,revision,name,companyId,name);
+async function project(db,{actor,org,site,kind,known},companyId,name,revision,scope){
+  const list=await rows(db,listSql,org,site,revision,scope===assignedScope?1:0,name,companyId,name);
   check(list.length<=2000);
   const seen=new Set(),items=[];
   for(const {ref,body,visible} of list){
@@ -172,9 +213,11 @@ async function project(db,{actor,org,site,kind,known},companyId,name,revision){
     while(start<end&&scalar[start]===' ')start++;
     while(start<end&&scalar[end-1]===' ')end--;
     check(scalar.slice(start,end)===name||tokens.includes(companyId)||tokens.includes(name));
-    const stamp=d1Stamp(kind,row);
+    check(scope!==assignedScope||row.deleted_at==null);
+    const output=scope===assignedScope?assignedRow(row,name):row;
+    const stamp=d1Stamp(kind,output);
     seen.add(ref);
-    items.push([ref,stamp,Object.hasOwn(known,ref)&&known[ref]===stamp?null:row]);
+    items.push([ref,stamp,Object.hasOwn(known,ref)&&known[ref]===stamp?null:output]);
   }
   const data={owner:actor,kind,org,count:items.length,items};
   check(Buffer.byteLength(JSON.stringify(data))<=4194304);
@@ -195,9 +238,8 @@ export function createSubcontractorReserveReader({db,pool,auth,verifyFence,pilot
   const {org,site,baseline,issuer,subcontractors}=pilot;
   const scope={org,site,baseline},pins=new Map();
   for(const p of subcontractors){
-    check(exact(p,['actor','companyId','roleVersion','expires'])&&uuid(p.actor)&&id(p.companyId)&&
-      positive(p.roleVersion)&&positive(p.expires)&&!pins.has(p.actor));
-    pins.set(p.actor,Object.freeze({...p}));
+    check(validSubcontractorPin(p)&&!pins.has(p.actor));
+    pins.set(p.actor,Object.freeze({...p,scope:Object.hasOwn(p,'scope')?p.scope:undefined}));
   }
   async function fence(){
     const claim={...scope,operation:'authorize',nonce:randomBytes(16).toString('hex')};
@@ -210,7 +252,10 @@ export function createSubcontractorReserveReader({db,pool,auth,verifyFence,pilot
       check(exact(session,['token'])&&exact(input,['actor','org','site','kind','known'])&&record(input.known));
       const fields=structuredClone(input);
       const {actor,known}=fields,pin=pins.get(actor);
-      check(pin&&live(pin.expires)&&fields.org===org&&fields.site===site&&fields.kind==='reserves'&&
+      // The portal refreshes both lists together. Only the authenticated
+      // sync adapter can return an empty plan manifest to evict stale plans.
+      const emptyPlans=forSync&&pin?.scope===assignedScope&&fields.kind==='site_plans';
+      check(pin&&live(pin.expires)&&fields.org===org&&fields.site===site&&(fields.kind==='reserves'||emptyPlans)&&
         Object.keys(known).length<=2000&&Object.entries(known).every(([k,v])=>id(k)&&typeof v==='string'&&
           v.length<=64&&/^\d+\/\d+\/\(\d+,\d+\)$/.test(v))&&Buffer.byteLength(JSON.stringify(fields))<=270336);
       const identity=await identifyPlanSession(auth,session,issuer);
@@ -220,8 +265,9 @@ export function createSubcontractorReserveReader({db,pool,auth,verifyFence,pilot
       const before=await head(db,scope,actor);
       check(live(first)&&live(start));
       const primary=db.withSession('first-primary');
-      const name=await company(primary,scope,pin.companyId);
-      const data=await project(primary,fields,pin.companyId,name,before.revision);
+      const name=await company(primary,scope,pin.companyId,pin.scope);
+      const data=emptyPlans?{owner:actor,kind:'site_plans',org,count:0,items:[]}:
+        await project(primary,fields,pin.companyId,name,before.revision,pin.scope);
       let payload;
       if(forSync){
         const control=JSON.parse(before.media);
@@ -239,5 +285,5 @@ export function createSubcontractorReserveReader({db,pool,auth,verifyFence,pilot
       return forSync?payload:data;
     }catch{return null;}
   }
-  return Object.freeze({read,readSync:(session,input)=>read(session,input,true)});
+  return Object.freeze({read:(session,input)=>read(session,input),readSync:(session,input)=>read(session,input,true)});
 }

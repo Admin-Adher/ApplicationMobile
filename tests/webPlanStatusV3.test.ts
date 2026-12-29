@@ -5,7 +5,7 @@ import { ScriptTarget, transpileModule } from 'typescript';
 import { afterEach, beforeEach, it, vi } from 'vitest';
 import { addPlanStatus, canDiscardFieldOperation, canDiscardReserveChange, listWebOperations, listWorkspaceOperations,
   transitionPlanStatus, type WebQueuedOperation } from '../vercel-app/lib/web-outbox';
-import { canWritePlanComment, planCommentMatches, holdLegacyPlanWrite, planCreateFields, planEditFields, planStatusEnabled, queueWebPlanWrite, sendWebPlanStatus, webPlanWriteScope,
+import { assignedLiftMatches, canWritePlanComment, planCommentMatches, holdLegacyPlanWrite, planCreateFields, planEditFields, planStatusEnabled, queueWebPlanWrite, sendWebPlanStatus, webPlanWriteScope,
   touchesPlanReserve, touchesReserveStatus } from '../vercel-app/lib/web-plan-status';
 import { assertProgressSettled, readWebPlanProgress } from '../vercel-app/lib/web-plan-sheet';
 
@@ -631,6 +631,65 @@ function liftScreen(row:Record<string,unknown>,overrides:Record<string,unknown>=
   });
   return {legacy,error,status,...handlers};
 }
+
+const assignedRow={id:'r',organization_id:org,chantier_id:'site',version:3,status:'waiting',assigned_lift_eligible:true};
+const assignedAccess={...access,role:'sous_traitant',companyId:'firm-1',canEdit:false,canEditOwn:true,assignedReserve:()=>assignedRow};
+const assignedPayload={id:operation,organization_id:org,chantier_id:'site',companyId:'firm-1',
+  reserveId:'r',baseVersion:3,fromStatus:'waiting',reason:'Motif'};
+
+it('queues the approved text-only assignment and posts it once without a plan, company, status target or SQL fallback',async()=>{
+  const screen=liftScreen(assignedRow,{
+    assignedLiftMatches,profile:{id:'alice',role:'sous_traitant',organization_id:org,company_id:'firm-1'},
+    planListLease:{isCurrent:()=>true,signal:{aborted:false}},planWatcher:{current:{}},
+    supportOrg:false,visibleLists:{delegates:()=>true},resolveWebPermissions:()=>({canEditOwn:true}),
+    canEdit:()=>false,canCreate:()=>false,
+  });
+  const send=(change={},file:unknown=null)=>screen.requestReserveLiftWeb({...assignedRow,...change},{comment:'  Motif  ',file});
+  await assert.rejects(send());
+  vi.stubEnv('NEXT_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS','assigned-text-v1');
+  await assert.rejects(send({},{}));
+  for(const delta of [{version:1},{plan_id:'p'},{assigned_lift_eligible:false},{deleted_at:'old'},{archived_at:'old'}])
+    await assert.rejects(send(delta));
+  for(const delta of [{reason:''},{reason:'x'.repeat(482)},{plan:'p'},{status:'verification'},{photos:[]},{baseVersion:0}])
+    await assert.rejects(queueWebPlanWrite(owner,'reserve_assigned_lift',{...assignedPayload,...delta}));
+  assert.deepEqual(await listWorkspaceOperations(owner),[]);
+  await send();
+  const [op]=await listWorkspaceOperations(owner);
+  assert.deepEqual(op.payload,assignedPayload);
+  assert.equal(touchesReserveStatus(op),true);
+  assert.equal(screen.status.mock.calls.length,0);
+  assert.equal(screen.legacy.mock.calls.length,0);
+  assert.equal(await sendWebPlanStatus(op,{...assignedAccess,assignedReserve:()=>undefined}),'unavailable');
+  const post=vi.fn(async (url:string,options:RequestInit)=>{
+    assert.equal(url,'/api/plan-command/assigned-lift');
+    assert.equal(db.committed().get(op.key)?.planStatus,'uncertain');
+    assert.deepEqual(JSON.parse(String(options.body)),{operation,reserve:'r',baseVersion:3,fromStatus:'waiting',reason:'Motif'});
+    return Response.json({...ack,result:{...ack.result,version:5}});
+  });
+  vi.stubGlobal('fetch',post);
+  assert.equal(await sendWebPlanStatus(op,assignedAccess),'published');
+  assert.equal(await sendWebPlanStatus(op,assignedAccess),'held');
+  assert.equal(post.mock.calls.length,1);
+});
+
+it('holds revoked, reassigned, stale or uncertain assignment-only lift requests without replay',async()=>{
+  vi.stubEnv('NEXT_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS','assigned-text-v1');
+  for (const delta of [{role:'conducteur'},{canEditOwn:false},{companyId:'other'},{assignedReserve:()=>null},
+    {assignedReserve:()=>({...assignedRow,version:4})},{assignedReserve:()=>({...assignedRow,assigned_lift_eligible:false})}]){
+    await queueWebPlanWrite(owner,'reserve_assigned_lift',assignedPayload);
+    const [op]=await listWorkspaceOperations(owner);
+    assert.equal(await sendWebPlanStatus(op,{...assignedAccess,...delta}),'refused');
+    const [denied]=await listWorkspaceOperations(owner);
+    assert.equal(await transitionPlanStatus(denied,'discard'),true);
+  }
+  assert.equal(vi.mocked(fetch).mock.calls.length,0);
+  await queueWebPlanWrite(owner,'reserve_assigned_lift',assignedPayload);
+  const [op]=await listWorkspaceOperations(owner);
+  // The generic fixture acknowledges version +1, not the required +2.
+  assert.equal(await sendWebPlanStatus(op,assignedAccess),'held');
+  assert.equal(await sendWebPlanStatus(op,assignedAccess),'held');
+  assert.equal(vi.mocked(fetch).mock.calls.length,1);
+});
 
 it.each(['request','reject'])('posts one staff lift %s through the existing claimed D1 edit lane',async action=>{
   const fromStatus=action==='request'?'waiting':'verification';

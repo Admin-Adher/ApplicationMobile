@@ -376,6 +376,7 @@ export interface ReservePhoto {
 export interface Reserve {
   id: string;
   version?: number;
+  assignedLiftEligible?: boolean;
   title: string;
   description: string;
   building: string;

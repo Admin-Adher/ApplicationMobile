@@ -190,7 +190,7 @@ import {
 import workspaceStyles from './plan-reserve-workspace/PlanReserveWorkspace.module.css';
 import styles from './web.module.css';
 import { useWebOutbox } from '@/lib/use-web-outbox';
-import { canWritePlanComment, holdLegacyPlanWrite, planCommentMatches, planCreateFields, planEditFields, planStatusEnabled,
+import { assignedLiftMatches, canWritePlanComment, holdLegacyPlanWrite, planCommentMatches, planCreateFields, planEditFields, planStatusEnabled,
   webPlanWriteScope, queueWebPlanWrite, sendWebPlanStatus } from '@/lib/web-plan-status';
 import { reserveDuplicatePayload } from '@/lib/reserve-duplicate';
 import { reserveBatchOperation, type ReserveBatchChange } from '@/lib/reserve-batch';
@@ -4158,6 +4158,24 @@ function BuildTrackWebWorkspace() {
     try {
       if (webPlanWriteScope(organization) || webPlanWriteScope(reserve?.organization_id)) {
         if (payload.file) throw Error('La levée avec photo reste indisponible sur ce chantier.');
+        if (profile?.role === 'sous_traitant') {
+          if (!authUser?.id || !organization || !profile.company_id || profile.id !== authUser.id ||
+              !outboxOwner || supportOrg || !visibleLists.delegates(profile) || !resolveWebPermissions(profile).canEditOwn ||
+              statusOwner.current !== actionOwner || authUserIdRef.current !== authUser.id ||
+              !planListLease?.isCurrent() || planListLease.signal.aborted || !planWatcher.current)
+            throw Error('Synchronisez vos réserves avant de demander la levée.');
+          const current = workspaceSnapshotRef.current.data.reserves.find(row => row.id === reserve?.id);
+          const request = { id:crypto.randomUUID(), organization_id:organization, chantier_id:reserve?.chantier_id,
+            companyId:profile.company_id, reserveId:reserve?.id, baseVersion:reserve?.version,
+            fromStatus:reserve?.status, reason:payload.comment.trim() };
+          if (!assignedLiftMatches(current,request) || !assignedLiftMatches(reserve,request))
+            throw Error('La demande de levée est indisponible pour cette version de la réserve.');
+          await queueWebPlanWrite(outboxOwner,'reserve_assigned_lift',request);
+          if (statusOwner.current !== actionOwner || authUserIdRef.current !== authUser.id) return;
+          setNotice('Demande de levée conservée dans la file de synchronisation.');
+          if (navigator.onLine) void outbox.flush();
+          return;
+        }
         return await queueStaffLift(reserve,'request',payload.comment.trim());
       }
       if (!reserve?.id || !organization || !canUseReserveTunnel(profile)) throw new Error('Demande de levée non autorisée.');
@@ -6564,6 +6582,11 @@ function BuildTrackWebWorkspace() {
       const outcome = await sendWebPlanStatus(operation, {
         owner: outboxOwner, org: profile?.organization_id ?? '', current,
         role: profile?.role,
+        companyId: profile?.company_id,
+        assignedReserve(id) {
+          if (!planListLease?.isCurrent() || planListLease.signal.aborted || !planWatcher.current) return undefined;
+          return workspaceSnapshotRef.current.data.reserves.find(row => row.id === id) ?? null;
+        },
         commentReserve(id) {
           if (!planListLease?.isCurrent() || planListLease.signal.aborted || !planWatcher.current) return undefined;
           const snapshot = workspaceSnapshotRef.current.data;
@@ -6585,6 +6608,7 @@ function BuildTrackWebWorkspace() {
       if (!current()) return;
       if (outcome === 'published' || outcome === 'pending') {
         const message = operation.kind === 'plan_annotation' ? 'Annotations enregistrées.' :
+          operation.kind === 'reserve_assigned_lift' ? 'Demande de levée enregistrée.' :
           operation.kind === 'plan_progress' ? 'Avancement enregistré.' :
           operation.kind === 'reserve_delete' ? 'Réserve mise en corbeille.' :
           operation.kind === 'create_reserve' ? 'Réserve créée.' :
@@ -8008,7 +8032,8 @@ function BuildTrackWebWorkspace() {
           {outbox.rows.length ? <><strong>{outbox.rows.length} opération(s) conservée(s) sur ce navigateur</strong>
             <ul>{outbox.rows.map(operation => <li key={operation.key}>
               {operation.planStatus && operation.payload.reserveId != null && operation.kind !== 'reserve_status'
-                ? (operation.kind === 'create_reserve' ? 'Création' : operation.kind === 'reserve_delete' ? 'Mise en corbeille' : 'Modification') +
+                ? (operation.kind === 'create_reserve' ? 'Création' : operation.kind === 'reserve_delete' ? 'Mise en corbeille' :
+                    operation.kind === 'reserve_assigned_lift' ? 'Demande de levée' : 'Modification') +
                   ' · ' + String(operation.payload.reserveId)
                 : operation.kind === 'create_chantier' ? 'Création de chantier' :
                 operation.kind === 'reserve_workflow' ? 'Action sur la réserve · ' + String(operation.payload.reserveId) :

@@ -12,8 +12,8 @@ import type { Chantier, Opr, Photo, Reserve, SitePlan, Visite } from '../constan
 
 const state = vi.hoisted(() => ({
   user: { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-    role: 'admin' as string | undefined, name: 'Test' },
-  permissions: { canCreate: true, canEdit: true },
+    role: 'admin' as string | undefined, name: 'Test', companyId:undefined as string | undefined },
+  permissions: { canCreate: true, canEdit: true } as {canCreate:boolean;canEdit:boolean;canEditOwn?:boolean},
   sql: vi.fn(), upload: vi.fn(), cache: vi.fn(), local: vi.fn(), durable: vi.fn(), alert: vi.fn(), online: true,
   rows: {} as Record<string, unknown[]>,
 }));
@@ -88,6 +88,7 @@ const opr = { id: 'o', items: [{ id: 'item', status: 'ok' }] } as Opr;
 beforeEach(() => {
   state.user.organizationId = org;
   state.user.role = 'admin';
+  state.user.companyId = undefined;
   state.permissions = { canCreate: true, canEdit: true };
   state.online = true;
   state.rows = { reserves: [saved], sitePlans: [plan], visites: [visit], photos: [photo], oprs: [opr] };
@@ -96,6 +97,31 @@ beforeEach(() => {
   vi.stubEnv('EXPO_PUBLIC_PLAN_WRITES_V3_ORG', org);
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); });
+
+it('only queues an explicitly eligible assigned lift on the verified reserve version',async()=>{
+  const row:Reserve={...saved,assignedLiftEligible:true,planId:undefined,planNumber:null,planX:undefined,planY:undefined};
+  const action={action:'requestLift' as const,reason:'Corrigé'};
+  state.user.role='sous_traitant';
+  state.user.companyId='firm-1';
+  state.permissions={canCreate:false,canEdit:false,canEditOwn:true};
+  state.rows.reserves=[row];
+  assert.equal(await useReserves().updateReserveFields(row,action),'draft');
+  vi.stubEnv('EXPO_PUBLIC_PLAN_SUBCONTRACTOR_LIFTS','assigned-text-v1');
+  for(const patch of [{assignedLiftEligible:false},{version:4},{archivedAt:'old'},{deletedAt:'old'},{planId:'p'},{photoUri:'old'}]){
+    state.rows.reserves=[{...row,...patch}];
+    assert.equal(await useReserves().updateReserveFields(row,action),'draft');
+  }
+  state.rows.reserves=[row];
+  assert.equal(await useReserves().updateReserveFields(row,{...action,action:'rejectLift'}),'draft');
+  assert.equal(await useReserves().updateReserveFields(row,action),'queued');
+  const cmd=state.durable.mock.calls.at(-1)![0].planCommand;
+  assert.equal(cmd.kind,'assigned-lift');
+  assert.equal(cmd.companyId,'firm-1');
+  assert.equal(cmd.reason,'Corrigé');
+  assert.equal(cmd.baseVersion,3);
+  assert.equal(cmd.fromStatus,'open');
+  for (const fn of [state.sql,state.upload,state.cache,state.local]) assert.equal(fn.mock.calls.length,0);
+});
 
 it.each([
   [org, undefined, 'admin'], [undefined, org, 'admin'], [org, other, 'admin'], [other, org, 'admin'],

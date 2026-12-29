@@ -92,6 +92,14 @@ test('a separate company roster keeps the supervisor sync path and rejects overl
   const roster=p=>({PLAN_SUBCONTRACTOR_SYNC:JSON.stringify({...scope,subcontractors:[p]})});
   assert.equal((await x.send(x.signed('sync'),roster(pin))).status,200);
   assert.deepEqual(x.calls.splice(0),checked);
+  const narrow={...pin,scope:'assigned-reserves-v1'};
+  assert.equal((await x.send(x.signed('sync'),roster(narrow))).status,200);
+  assert.deepEqual(x.calls.splice(0),checked);
+  for(const scope of ['all','assigned-reserves-v2',true,null,{role:'admin'}]){
+    assert.equal((await x.send(x.signed('sync'),roster({...pin,scope}))).status,503);
+  }
+  const duplicate={PLAN_SUBCONTRACTOR_SYNC:JSON.stringify({...scope,subcontractors:[pin,narrow]})};
+  assert.equal((await x.send(x.signed('sync'),duplicate)).status,503);
   assert.notEqual((await x.send(x.signed('sync'),roster({...pin,actor:admissions[0].actor}))).status,200);
   assert.notEqual((await x.send(x.signed('sync'),{PLAN_ACCOUNT_MODE:'other'})).status,200);
   assert.deepEqual(x.calls,[]);

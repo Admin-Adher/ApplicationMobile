@@ -31,6 +31,7 @@ function harness(local: boolean, online = true) {
   const noop = () => {};
   const captured = {
     localEvidence: () => local, isOnline: online, ownerKey: 'actor', liveOwner: { current: 'actor' },
+    canRequestAssignedLift: vi.fn(()=>false),
     localCaptures: { current: new Map<string,string>() },
     persistEvidencePhoto, storedPhotos, user: { ...user, role: 'conducteur' }, permissions: { canEdit: true },
     reserve: { ...original }, storedReserve: original, isSupabaseConfigured: true,
@@ -104,6 +105,25 @@ it('retains a subcontractor request without invoking the staff-only status comma
   await handlers.handleSubmitLiftRequest();
   assert.equal(x.updateReserveStatus.mock.calls.length, 0);
   assert.equal((x.updateReserveFields.mock.calls[0] as unknown[])[1], 'liftRequest');
+});
+
+it('only forwards a typed action for an eligible subcontractor text request, keeping photos in drafts',async()=>{
+  for(const attached of [false,true]){
+    const {captured:x,handlers}=harness(true);
+    x.user.role='sous_traitant';
+    x.storedReserve={...original,planId:undefined,photoUri:undefined,assignedLiftEligible:true};
+    x.canRequestAssignedLift.mockReturnValue(true);
+    x.liftPhoto=attached?photo:null;
+    await handlers.handleSubmitLiftRequest();
+    const [row,intent]=x.updateReserveFields.mock.calls[0] as unknown[];
+    if(attached)assert.equal(intent,'liftRequest');
+    else {
+      assert.equal(row,x.storedReserve);
+      assert.deepEqual(JSON.parse(JSON.stringify(intent)),{action:'requestLift',reason:'Note'});
+    }
+    assert.equal(x.updateReserveStatus.mock.calls.length,0);
+    assert.equal(x.addPhoto.mock.calls.length,0);
+  }
 });
 
 it('keeps unsaved forms open, rejects a failed copy, and discards picker results after an account switch', async () => {

@@ -41,7 +41,7 @@ import { useLanguage } from '@/context/LanguageContext';
 import { useNetwork } from '@/context/NetworkContext';
 import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
 import { useNativePlanReportsV3 } from '@/lib/useNativePlanReportsV3';
-import { planCommandPending } from '@/lib/nativePlanCommandsV3';
+import { canRequestAssignedLift, planCommandPending } from '@/lib/nativePlanCommandsV3';
 import BottomSheetPicker from '@/components/BottomSheetPicker';
 import { evidenceDrafts, persistEvidencePhoto, storedPhotos } from '@/lib/nativeReserveEvidenceV3';
 import { useSettings } from '@/context/SettingsContext';
@@ -1198,7 +1198,8 @@ export default function ReserveDetailScreen() {
         // The D1 writer grants status changes only to staff with canEdit.
         // A subcontractor's lift request cannot be reduced to that command.
         if (liftPhoto || trimmedComment || user?.role === 'sous_traitant' || !permissions.canEdit) {
-          const result = !liftPhoto && trimmedComment && user?.role !== 'sous_traitant' && permissions.canEdit
+          const result = !liftPhoto && trimmedComment && (user?.role === 'sous_traitant'
+              ? storedReserve.assignedLiftEligible && canRequestAssignedLift(user, permissions) : permissions.canEdit)
             ? await updateReserveFields(storedReserve, { action: 'requestLift', reason: trimmedComment })
             : await updateReserveFields(updated, 'liftRequest');
           if ((result === 'draft' || result === 'queued') && liveOwner.current === ownerKey) {
