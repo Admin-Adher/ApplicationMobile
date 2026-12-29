@@ -1,8 +1,8 @@
-'use strict';
-const {test}=require('node:test');
-const assert=require('node:assert/strict');
-const {createHash}=require('node:crypto');
-const {build}=require('./verify-eu-read.cjs');
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import verify from '../vercel-app/scripts/verify-eu-read.cjs';
+const {build}=verify;
 const hash=(a,v)=>createHash(a).update(v).digest('hex');
 const sha=v=>hash('sha256',v);
 const data=Buffer.from('test'),etag=hash('md5',data);

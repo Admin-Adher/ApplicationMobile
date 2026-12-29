@@ -162,7 +162,8 @@ export const createReader=verify=>({
       try {input=parse(proof.body);} catch {return reply(403);}
       if(!input||!fresh(proof.time))return reply(403);
       if(!env.PLAN_DB)return reply(503);
-      const output=await read(env.PLAN_DB,input,proof.expires,env.PLAN_PDF_EU_MODE==='active');
+      const output=await read(env.PLAN_DB,input,proof.expires,
+        env.PLAN_PDF_EU_MODE==='active'||env.PLAN_PDF_EU_MODE==='inventory-v1');
       return output&&fresh(proof.time)?reply(200,output):reply(403);
     } catch {return reply(503);}
   },

@@ -12,7 +12,7 @@ const tag = (s,k) => (s.split('<'+k+'>')[1]?.split('</'+k+'>')[0] || '')
   .replaceAll('&apos;', "'").replaceAll('&amp;', '&');
 const safe = key => !!key && !/[\\?#\x00-\x1f\x7f]/.test(key) &&
   key.split('/').every(s=>s && s!=='.' && s!=='..');
-async function collect(client,root,web,plan) {
+async function collect(client,root,web,plan,active) {
   const request = await client.sign(root+'?list-type=2&max-keys=1000');
   const response = await fetch(request,{redirect:'error',signal:AbortSignal.timeout(12000)});
   check(response.status===200);
@@ -34,6 +34,9 @@ async function collect(client,root,web,plan) {
     r.headers.get('etag')==='"'+sample.etag+'"' && r.headers.get('content-length')===String(sample.n));
   if(web)check(r.headers.get('access-control-allow-origin')===web);
   if(plan)check(r.headers.get('content-type')?.split(';')[0]==='application/pdf');
+  // The verified media inventory consists of JPEGs. A file extension is
+  // not proof of the response type returned to a browser.
+  if(active && !plan)check(r.headers.get('content-type')?.split(';')[0].trim().toLowerCase()==='image/jpeg');
   const buffer=Buffer.from(await r.arrayBuffer());
   check(buffer.length===sample.n && createHash('md5').update(buffer).digest('hex')===sample.etag);
   return items.map(({key,n,etag})=>[sha(key),n,etag,plan]);
@@ -48,9 +51,13 @@ async function build(env=process.env) {
     /^[a-f0-9]{32}$/.test(accessKeyId||'') && accessKeyId!==env.R2_ACCESS_KEY_ID &&
     /^[a-f0-9]{64}$/.test(secretAccessKey||'') && secretAccessKey!==env.R2_SECRET_ACCESS_KEY &&
     /^[a-f0-9]{64}$/.test(pin||'') && bindings && (!web || /^https:\/\/[a-z0-9.-]+$/.test(web)));
+  const active=env.BT_EU_MODE==='active';
+  // A probe may run without a web origin. Activation requires an exact
+  // CORS response for the configured HTTPS origin from both buckets.
+  if(active)check(web && URL.canParse(web) && new URL(web).origin===web);
   const client=new AwsClient({accessKeyId,secretAccessKey,service:'s3',region:'auto',retries:0});
   const base='https://'+account+'.eu.r2.cloudflarestorage.com/';
-  const [a,b]=await Promise.all([collect(client,base+plans,web,true),collect(client,base+media,web,false)]);
+  const [a,b]=await Promise.all([collect(client,base+plans,web,true,active),collect(client,base+media,web,false,active)]);
   const list=a.concat(b).sort(([x],[y])=>x<y?-1:x>y?1:0);
   const proof=Buffer.from(bindings,'base64');
   check(new Set(list.map(x=>x[0])).size===list.length && proof.length===32*list.length &&

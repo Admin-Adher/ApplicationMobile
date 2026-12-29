@@ -274,8 +274,9 @@ it('routes only the pinned PDF revision to the EU signer after live permission a
   for(const a of input.assets)Object.assign(a,{revision});
   let tag=etag;
   const seen:string[]=[];
-  send.mockImplementation(async (arg:Request|string)=>{
+  send.mockImplementation(async (arg)=>{
     if(typeof arg==='string')return Response.json(input);
+    assert.ok(arg instanceof Request);
     seen.push(arg.method);
     assert.equal(arg.url,'https://'+account+'.eu.r2.cloudflarestorage.com/'+bucket+'/one.pdf');
     assert.equal(arg.headers.get('if-match'),'"'+etag+'"');
@@ -301,4 +302,78 @@ it('routes only the pinned PDF revision to the EU signer after live permission a
   input.assets[1].candidate.bucket='photos';
   assert.equal((await resolvePlanFiles(req())).status,403);
   assert.deepEqual(seen,['HEAD','HEAD']);
+});
+
+it('binds the full EU inventory to a single authorized revision without legacy fallback on Android and web',async()=>{
+  const {pdfPin}=await import('../vercel-app/lib/plan-pdf-eu');
+  const {default:inventory}=await import('../vercel-app/lib/eu-inventory.json') as {default:unknown[]};
+  const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
+  const account='d'.repeat(32),bucket='private-plans',revision='a'.repeat(64),etag='3'.repeat(32);
+  const scope={org,site,id:plans[0].id,assetId,key:'no-extension',ref:plans[0].ref,revision};
+  const pin=pdfPin(account,bucket,scope);
+  const row=[digest(scope.key),digest('opaque'),8192,etag,true];
+  const photo=[digest('photo.jpg'),digest('image'),190,'2'.repeat(32),false];
+  const setRows=(...rows:unknown[][])=>{
+    inventory.splice(0,inventory.length,...rows.sort((a,b)=>String(a[0])<String(b[0])?-1:1));
+    vi.stubEnv('BT_EU_SCOPE_PIN',digest(JSON.stringify(inventory)));
+  };
+  const vars={PLAN_PDF_EU_MODE:'inventory-v1',BT_EU_MODE:'preview',VERCEL_ENV:'preview',BT_EU_ACCOUNT:account,BT_EU_PLANS:bucket,
+    BT_EU_MEDIA:'private-media',PLAN_PDF_EU_INDEX:pin+':'+etag+':8192',
+    BT_EU_ACCESS_KEY_ID:'3'.repeat(32),BT_EU_SECRET_ACCESS_KEY:'5'.repeat(64),
+    PLAN_WEB_MEDIA_V3_MODE:'active',BT_EU_WEB_ORIGIN:'https://app.invalid'};
+  for(const [k,v] of Object.entries(vars))vi.stubEnv(k,v);
+  const input=doc(),asset=input.assets[0];
+  Object.assign(asset,{revision});
+  asset.candidate.object_key=scope.key;
+  input.assets=[asset];
+  const body=JSON.stringify({site,plans:plans.slice(0,1)});
+  const web={'x-buildtrack-client':'web',origin:'https://app.invalid','sec-fetch-site':'same-origin'};
+  let heads=0;
+  send.mockImplementation(async (arg,options)=>{
+    if(typeof arg==='string')return Response.json(input);
+    assert.ok(arg instanceof Request);
+    heads++;
+    assert.equal(arg.method,'HEAD');
+    assert.equal(options?.redirect,'error');
+    assert.equal(options?.cache,'no-store');
+    assert.equal(arg.url,'https://'+account+'.eu.r2.cloudflarestorage.com/'+bucket+'/no-extension');
+    assert.equal(arg.headers.get('if-match'),'"'+etag+'"');
+    return new Response(null,{headers:{etag:'"'+etag+'"','content-length':'8192','content-type':'application/pdf'}});
+  });
+  const original=inventory.slice();
+  try {
+    setRows(row,photo);
+    for(const headers of [web,{}]){
+      const res=await resolvePlanFiles(req(body,headers));
+      assert.equal(res.status,200);
+      const url=new URL((await res.json()).assets[0].url);
+      assert.equal(url.host,account+'.eu.r2.cloudflarestorage.com');
+      assert.equal(url.pathname,'/'+bucket+'/no-extension');
+      assert.equal(url.searchParams.get('X-Amz-Expires'),'180');
+    }
+    vi.stubEnv('BT_EU_WEB_ORIGIN','https://other.invalid');
+    assert.equal((await resolvePlanFiles(req(body,web))).status,403);
+    for(const [k,v] of Object.entries({BT_EU_MODE:'off',VERCEL_ENV:'production',BT_EU_PLANS:'wrong',BT_EU_MEDIA:bucket,
+      BT_EU_ACCOUNT:'7'.repeat(32),BT_EU_SCOPE_PIN:digest('wrong'),PLAN_PDF_EU_ACCOUNT:account,
+      BT_EU_ACCESS_KEY_ID:'',BT_EU_SECRET_ACCESS_KEY:'',R2_ACCESS_KEY_ID:vars.BT_EU_ACCESS_KEY_ID,
+      R2_SECRET_ACCESS_KEY:vars.BT_EU_SECRET_ACCESS_KEY,PLAN_PDF_EU_INDEX:vars.PLAN_PDF_EU_INDEX+',bad'})){
+      const previous=process.env[k];
+      vi.stubEnv(k,v);
+      assert.equal((await resolvePlanFiles(req(body))).status,503,k);
+      vi.stubEnv(k,previous);
+    }
+    for(const rows of [[],[photo],[row,row],[[...row.slice(0,4),false]],[[...row.slice(0,2),1,etag,true]],
+      [[...row.slice(0,3),'4'.repeat(32),true]],[[digest('other'),...row.slice(1)]],[row,[...photo.slice(0,4),true]]]){
+      setRows(...rows);
+      assert.equal((await resolvePlanFiles(req(body))).status,503);
+    }
+    setRows(row,photo);
+    Object.assign(asset,{revision:digest('other version')});
+    assert.equal((await resolvePlanFiles(req(body))).status,503);
+    assert.equal(heads,2);
+    assert.equal(sign.mock.calls.length,0);
+    const ios=await resolvePlanFiles(req(body,{'x-buildtrack-client':'ios'}));
+    assert.equal(ios.status,200);
+    assert.equal(sign.mock.calls.length,1);
+  } finally {inventory.splice(0,inventory.length,...original);}
 });

@@ -15,6 +15,7 @@ const fields=['org','site','domain','resource','adapter','installation','challen
 const names=['org','site','adapter','baseline','account','database','catalog','access'];
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const critical=['bt_plan_writers','bt_generations','bt_journal_commits','bt_sheet_commits','bt_grants','bt_photo_sets'];
+const pagesRead='Pages Metadata Read',accountScope='com.cloudflare.api.account';
 
 export async function inspectD1Catalog(db){
   const session=db.withSession('first-primary');
@@ -28,8 +29,8 @@ export async function inspectD1Catalog(db){
 
 async function inventory(scope,token,send,signal){
   check(typeof token==='string'&&/^[a-zA-Z0-9_-]{32,160}$/.test(token));
-  const read=async(path,list=true)=>{
-    const url='https://api.cloudflare.com/client/v4/accounts/'+scope.account+path+(list?'?page=1&per_page=50':'');
+  const read=async(path,kind='list')=>{
+    const url='https://api.cloudflare.com/client/v4/accounts/'+scope.account+path+(kind==='list'?'?page=1&per_page=50':'');
     const res=await send(url,
       {method:'GET',headers:{authorization:'Bearer '+token,accept:'application/json'},cache:'no-store',
         redirect:'manual',referrerPolicy:'no-referrer',credentials:'omit',signal});
@@ -47,11 +48,13 @@ async function inventory(scope,token,send,signal){
       }
       const {result:r,result_info:i,success,errors}=JSON.parse(raw+decoder.decode());
       check(success===true&&Array.isArray(errors)&&errors.length===0);
-      if(list)check(Array.isArray(r)&&i?.page===1&&i.count===r.length&&i.total_count===r.length&&r.length<=50);
+      if(kind==='list')check(Array.isArray(r)&&i?.page===1&&i.count===r.length&&i.total_count===r.length&&r.length<=50);
+      if(kind==='group')check(Array.isArray(r)&&r.length===1&&(i===undefined||
+        (i?.page===1&&i.count===1&&i.total_count===1&&(i.total_pages===undefined||i.total_pages===1))));
       return r;
     }finally{await res.body?.cancel().catch(()=>{});}
   };
-  const [members,tokens,db]=await Promise.all([read('/members'),read('/tokens'),read('/d1/database/'+scope.database,false)]);
+  const [members,tokens,db]=await Promise.all([read('/members'),read('/tokens'),read('/d1/database/'+scope.database,'db')]);
   check(db?.uuid===scope.database&&db.version==='production'&&members.length>0);
   // Even owner access must be independently restricted. A hidden token,
   // pending invite, unrecognised policy or mutable admin is a hard stop.
@@ -64,16 +67,32 @@ async function inventory(scope,token,send,signal){
     }
     return [m.id,m.roles.map(x=>x.id).sort()];
   });
+  const account=accountScope+'.'+scope.account;
+  let pagesId;
   const credentials=tokens.map(t=>{
     check(hex(t.id)&&t.status==='active'&&Array.isArray(t.policies)&&t.policies.length>0);
     for(const p of t.policies){
-      check(p.effect==='allow'&&Array.isArray(p.permission_groups)&&p.permission_groups.length>0&&
-        p.permission_groups.every(g=>hex(g.id)&&['D1 Read','D1 Metadata Read','Account Settings Read',
-          'Account API Tokens Read','Workers Scripts Read','Workers KV Storage Read'].includes(g.name)));
+      check(p.effect==='allow'&&Array.isArray(p.permission_groups)&&p.permission_groups.length>0);
+      for(const g of p.permission_groups){
+        check(hex(g?.id));
+        if(g.name===pagesRead){
+          check(keys(p.resources,[account])&&p.resources[account]==='*'&&(!pagesId||pagesId===g.id));
+          pagesId=g.id;
+        }else check(['D1 Read','D1 Metadata Read','Account Settings Read',
+          'Account API Tokens Read','Workers Scripts Read','Workers KV Storage Read'].includes(g.name));
+      }
     }
     return [t.id,digest(t.policies)];
   });
   check(new Set(people.map(v=>v[0])).size===people.length&&new Set(credentials.map(v=>v[0])).size===credentials.length);
+  if(pagesId){
+    // The route guard must list Pages projects. Resolve the exact metadata-only
+    // group from the account token catalog on every inspection, using the same
+    // read-only token and deadline. The access digest also pins its policy ID.
+    const [group]=await read('/tokens/permission_groups?name='+encodeURIComponent(pagesRead)+'&scope='+accountScope,'group');
+    check(group?.id===pagesId&&group.name===pagesRead&&Array.isArray(group.scopes)&&
+      group.scopes.length===1&&group.scopes[0]===accountScope);
+  }
   return digest([people.sort(),credentials.sort(),scope.database]);
 }
 

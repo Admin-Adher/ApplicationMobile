@@ -175,6 +175,8 @@ test('private PDF revision proof pins the selected version without changing unsc
   const {db,input,rows,run}=setup(t,{count:1});
   const read=async()=>await (await worker.fetch(request(input),{...env(db),PLAN_PDF_EU_MODE:'active'})).json();
   const first=(await read()).assets[0], row=rows[0];
+  const inventory=await worker.fetch(request(input),{...env(db),PLAN_PDF_EU_MODE:'inventory-v1'});
+  assert.deepEqual((await inventory.json()).assets[0],first);
   assert.equal(first.revision,hash(json([1,row.prepared.manifest.binding,row.selection.uploaded_at,row.selection.revision_number])));
   assert.throws(()=>run("UPDATE bt_catalog SET selection=json_set(selection,'$.uploaded_at','2026-03-10T00:00:00Z')"),/immutable/);
   const next=setup(t,{count:1,change(items){

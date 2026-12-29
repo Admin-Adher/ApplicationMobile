@@ -132,11 +132,14 @@ export async function resolvePlanFiles(request:Request):Promise<Response> {
     const now=Date.now(), ttl=Math.min(180,Math.floor((value.validUntil-now)/1000)-5);
     if (ttl<60) return reject(403);
     const copy=platform==='ios'?undefined:euPdfReader();
-    const host=r2EndpointHost();
-    if (!host || !/^[a-z0-9]+\.r2\.cloudflarestorage\.com$/.test(host)) return reject();
+    const inventory=platform!=='ios' && process.env.PLAN_PDF_EU_MODE==='inventory-v1';
+    if (inventory && platform==='web' && new URL(request.url).origin!==process.env.BT_EU_WEB_ORIGIN) return reject(403);
+    const host=inventory?undefined:r2EndpointHost();
+    if (!inventory && (!host || !/^[a-z0-9]+\.r2\.cloudflarestorage\.com$/.test(host))) return reject();
     const assets=await Promise.all(matches.map(async match=>{
       const {key,ref,assetId}=match;
       const selected=await copy?.({...match,org,site},ttl,signal);
+      if (inventory && !selected) throw Error('PLAN_PDF_EU');
       const signed=selected??await presignR2Read(key,ttl);
       const url=new URL(signed.url);
       if (signed.expiresIn!==ttl || url.protocol!=='https:' || url.host!==(selected?.host??host) ||
