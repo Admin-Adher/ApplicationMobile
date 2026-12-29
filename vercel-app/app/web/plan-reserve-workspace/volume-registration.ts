@@ -43,7 +43,8 @@ export function gridRegistration(base:SheetGeometry,second:SheetGeometry):Point|
   if(!x||!y||x.count+y.count<5||(x.count+y.count)*5<(x.total+y.total)*3||
       Math.hypot(x.delta,y.delta)>20)return;
   const delta={x:x.delta,y:y.delta};
-  const first=base.level.structuralWalls,secondWalls=second.level.structuralWalls;
+  const first=base.registrationWalls ?? base.level.structuralWalls;
+  const secondWalls=second.registrationWalls ?? second.level.structuralWalls;
   if(!first?.length||!secondWalls?.length||first.length>480||secondWalls.length>480)return;
   // Require a shared structural line in the interior, not a title frame.
   const centre=(line:WallTrace,dim:'x'|'y')=>(line.a[dim]+line.b[dim])/2;

@@ -7,7 +7,7 @@ const length=(run:Run)=>run.end-run.start;
 
 // Scan only the even-odd slab. Exclude thin gridlines, furniture outlines,
 // dimension strings, plot borders and ink on other drawings of this page.
-function structuralInk({width:w,height:h,pixels}:SheetPixels,rings:Point[][]) {
+function structuralInk({width:w,height:h,pixels}:SheetPixels,rings:Point[][],fine=false) {
   const edges=rings.flatMap(ring=>ring.map((p,i)=>{
     const q=ring[(i+1)%ring.length];
     return {x:p.x*w/100,y:p.y*h/100,u:q.x*w/100,v:q.y*h/100};
@@ -26,7 +26,7 @@ function structuralInk({width:w,height:h,pixels}:SheetPixels,rings:Point[][]) {
       const k=y*w+x;
       if(!ink[k])continue;
       const weight=ink[k-1]+ink[k+1]+ink[k-w]+ink[k+w]+ink[k-w-1]+ink[k-w+1]+ink[k+w-1]+ink[k+w+1];
-      if(weight>=5)coords.push(k);
+      if(weight>=5 || (fine && weight===4 && (ink[k-1]+ink[k+1])*(ink[k-w]+ink[k+w])>0))coords.push(k);
       if(coords.length>140000)return [];
     }
   }
@@ -54,7 +54,7 @@ function directions(xs:Int16Array,ys:Int16Array,extent:number) {
   return [0,...best.map(p=>p.i)].flatMap(i=>[i,i+90]);
 }
 
-function lines(xs:Int16Array,ys:Int16Array,extent:number,degree:number) {
+function lines(xs:Int16Array,ys:Int16Array,extent:number,degree:number,fine=false) {
   const angle=Math.PI*degree/180,c=Math.cos(angle),s=Math.sin(angle);
   const sorted=new Uint32Array(xs.length),origin=2*extent,stride=4*extent+3;
   for(let i=0;i<xs.length;i++) {
@@ -63,7 +63,7 @@ function lines(xs:Int16Array,ys:Int16Array,extent:number,degree:number) {
   }
   sorted.sort();
   const candidates: Run[]=[];
-  const minimum=Math.max(14,extent*(degree%90 ? .014 : .012));
+  const minimum=Math.max(14,extent*(fine ? .011 : degree%90 ? .014 : .012));
   let start=0,prev=-10,count=0;
   for(let i=0;i<=sorted.length;i++) {
     const v=i<sorted.length ? sorted[i] : Infinity;
@@ -88,6 +88,36 @@ function lines(xs:Int16Array,ys:Int16Array,extent:number,degree:number) {
   return kept.map(v=>({a:at(v.start,v.normal),b:at(v.end,v.normal),len:length(v),degree}));
 }
 
+// A small rotated wing can be outvoted by the main facade. Let each
+// substantial ring nominate an orientation, never an edge or a room.
+// The same dark run and termination tests still apply at this angle.
+function localDirections(rings:Point[][],w:number,h:number) {
+  const hints:{area:number;degree:number}[]=[];
+  for(const path of rings){
+    const pts=path.map(({x,y})=>({x:x*w/100,y:y*h/100}));
+    let area=0;
+    for(let i=0;i<pts.length;i++){
+      const p=pts[i],q=pts[(i+1)%pts.length];
+      area+=(p.x*q.y-q.x*p.y)*.5;
+    }
+    area=Math.abs(area);
+    if(area<w*h*.0016)continue;
+    let size=Infinity,degree=0;
+    for(let d=0;d<90;d++){
+      const radians=d*Math.PI/180,c=Math.cos(radians),s=Math.sin(radians);
+      let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+      for(const p of pts){
+        const x=p.x*c+p.y*s,y=p.y*c-p.x*s;
+        left=Math.min(x,left);right=Math.max(x,right);top=Math.min(y,top);bottom=Math.max(y,bottom);
+      }
+      const box=(right-left)*(bottom-top);
+      if(box<size){size=box;degree=d;}
+    }
+    if(area>.60*size && degree>=2 && degree<=88)hints.push({area,degree});
+  }
+  return [...new Set(hints.sort((a,b)=>b.area-a.area).map(h=>h.degree))].slice(0,6);
+}
+
 export function traceVolumeWalls(raster:SheetPixels, footprints:Point[][]):WallTrace[] {
   const {width:w,height:h,pixels}=raster,edge=Math.max(w,h);
   if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||w<32||h<32||edge>2400||
@@ -97,7 +127,17 @@ export function traceVolumeWalls(raster:SheetPixels, footprints:Point[][]):WallT
   const ink=structuralInk(raster,footprints);
   if(!ink.length)return [];
   const xs=Int16Array.from(ink,k=>k%w),ys=Int16Array.from(ink,k=>Math.floor(k/w));
-  const candidates=directions(xs,ys,edge).flatMap(d=>lines(xs,ys,edge,d)).sort((a,b)=>b.len-a.len);
+  const dominant=directions(xs,ys,edge);
+  const local=localDirections(footprints,w,h).filter(d=>dominant.every(a=>Math.abs(a-d)>1));
+  // Recover fine diagonal strokes separately. Never let a weak edge
+  // displace the long structural lines used to register the other storey.
+  const candidates=dominant.flatMap(d=>lines(xs,ys,edge,d)).sort((a,b)=>b.len-a.len);
+  if(local.length){
+    const faint=structuralInk(raster,footprints,true);
+    const fx=Int16Array.from(faint,k=>k%w),fy=Int16Array.from(faint,k=>Math.floor(k/w));
+    const extra=local.flatMap(d=>[d,d+90]).flatMap(d=>lines(fx,fy,edge,d,true)).sort((a,b)=>b.len-a.len);
+    if(extra.length<600)candidates.push(...extra);
+  }
   if(candidates.length>1200)return [];
   // A double contour or a slightly different angle can vote twice.
   // Never connect endpoints by extending a detected segment.
@@ -113,8 +153,12 @@ export function traceVolumeWalls(raster:SheetPixels, footprints:Point[][]):WallT
     if(kept.length>480)return [];
   }
   const toPct=(p:Point)=>({x:p.x*100/w,y:p.y*100/h});
-  return kept.filter((l,i)=>l.len>edge*.034||kept.some((k,j)=>i!==j&&
+  // A set of short crossed hatch strokes (cupboards, showers) must
+  // not lift into an X-shaped partition. Require an independent span
+  // in the same orientation family before keeping a small return.
+  const sustained=new Set(kept.filter(k=>k.len>edge*.034).map(k=>k.degree%90));
+  return kept.filter((l,i)=>l.len>edge*.034||(sustained.has(l.degree%90)&&kept.some((k,j)=>i!==j&&
     Math.abs(k.degree-l.degree)%90<3&&Math.abs(k.degree-l.degree)>80&&
-    Math.min(distance(l.a,k),distance(l.b,k))<edge*.007))
+    Math.min(distance(l.a,k),distance(l.b,k))<edge*.007)))
     .map(l=>({a:toPct(l.a),b:toPct(l.b)}));
 }

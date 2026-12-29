@@ -1,0 +1,296 @@
+import type { Point } from '../../../../lib/copilot/plan-intelligence';
+import type { ProjectedFloor } from './volume-geometry';
+
+type Face=Point & {z:number};
+type RGB=[number,number,number];
+const clamp=(v:number,lo:number,hi:number)=>Math.max(lo,Math.min(hi,v));
+
+// Small orthographic depth buffer, independent of WebGL and remote assets.
+// At the same screen pixel a larger projected height is nearer the camera.
+// Resolve junctions per pixel instead of painting walls by centre depth.
+export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,rise:number,
+  tilt:number,blue:boolean,detail:boolean) {
+  const depth=new Float32Array(width*height);
+  const sine=Math.sin(tilt);
+  const white:RGB=blue?[225,233,255]:[246,242,237];
+  const crown:RGB=blue?[237,245,255]:[255,254,251];
+  function face(p:Face[],rgb:RGB,shade:number,top:boolean) {
+    const low=Math.max(0,Math.ceil(Math.min(...p.map(v=>v.y))-.5));
+    const high=Math.min(height,Math.ceil(Math.max(...p.map(v=>v.y))-.5));
+    for(let y=low;y<high;y++){
+      let x0=Infinity,x1=-Infinity,z0=0,z1=0;
+      for(let j=0;j<p.length;j++){
+        const a=p[j],b=p[(j+1)%p.length];
+        if((a.y>y+.5)===(b.y>y+.5))continue;
+        const t=(y+.5-a.y)/(b.y-a.y),x=a.x+(b.x-a.x)*t,z=a.z+(b.z-a.z)*t;
+        if(x<x0){x0=x;z0=z;}
+        if(x>x1){x1=x;z1=z;}
+      }
+      if(!(x0<x1))continue;
+      const dz=(z1-z0)/(x1-x0),end=Math.min(width,Math.ceil(x1-.5));
+      for(let x=Math.max(0,Math.ceil(x0-.5));x<end;x++){
+        const k=y*width+x,z=z0+(x+.5-x0)*dz;
+        if(depth[k]>z+.0001)continue;
+        depth[k]=z;
+        const h=z/rise;
+        const light=top?shade:shade*(.89+.14*h-.106/(1+h*16));
+        const i=k*4;
+        rgba[i]=rgb[0]*light;rgba[i+1]=rgb[1]*light;rgba[i+2]=rgb[2]*light;rgba[i+3]=255;
+      }
+    }
+  }
+  // Extrude a strip of fixed physical thickness, including the end returns.
+  function strip(a:Point,b:Point,gauge:number,from=0,to=1,body=white,lid=crown,extend=0) {
+    const dx=b.x-a.x,dy=(b.y-a.y)/sine,len=Math.hypot(dx,dy);
+    if(!(len>.01))return;
+    const u=dx/len,v=dy/len;
+    const point=(p:Point,side:number,end:number)=>({
+      x:p.x+u*end*extend-v*side*gauge*.5,
+      y:p.y+(v*end*extend+u*side*gauge*.5)*sine,
+    });
+    const ring=[point(a,-1,-1),point(b,-1,1),point(b,1,1),point(a,1,-1)];
+    const lift=(p:Point,f:number)=>({x:p.x,y:p.y-f*rise,z:f*rise});
+    const top=ring.map(p=>lift(p,to));
+    for(let i=0;i<4;i++){
+      const n=(i+1)%4, p=ring[i],q=ring[n];
+      if(q.x>=p.x)continue;
+      const nx=(q.y-p.y)/sine,ny=p.x-q.x;
+      // Cool light from the upper left and a diffuse bounce off the slab.
+      const light=.9+.124*(-nx*.93+ny*.38)/Math.max(.001,Math.hypot(nx,ny));
+      face([lift(p,from),lift(q,from),top[n],top[i]],body,light,false);
+    }
+    face(top,lid,1,true);
+  }
+  function opening(a:Point,b:Point,gauge:number) {
+    // Symbolic glazing only. Sill, head and mullion heights are illustrative.
+    const glass:RGB=blue?[208,220,246]:[233,235,239],frame:RGB=[150,151,154];
+    const along=(f:number)=>({x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f});
+    strip(a,b,gauge,0,.19);
+    strip(a,b,gauge*.58,.19,.91,glass,glass);
+    strip(a,b,gauge,.91,1);
+    strip(a,b,gauge*1.03,.185,.21,frame,[235,235,237]);
+    strip(a,b,gauge*.83,.88,.92,frame,frame);
+    const length=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
+    const post=Math.min(.09,Math.max(1,gauge*.16)/length);
+    for(const t of (length>gauge*6?[0,.5,1]:[0,1])){
+      strip(along(Math.max(0,t-post*.64)),along(Math.min(1,t+post*.64)),gauge*.81,.20,.89,frame,frame);
+    }
+  }
+  // Local coordinates run from the headboard to the foot of a drawn bed.
+  // Only the footprint comes from the source. Linen is a visual convention.
+  function bed(r:Point[]) {
+    const [a,b,,d]=r;
+    const at=(x:number,y:number)=>({x:a.x+x*(b.x-a.x)+y*(d.x-a.x),y:a.y+x*(b.y-a.y)+y*(d.y-a.y)});
+    const length=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
+    const h=clamp(length*Math.cos(tilt)/rise,.46,1.15);
+    const box=(x0:number,x1:number,y0:number,y1:number,z0:number,z1:number,color:RGB,top:RGB)=>
+      strip(at(x0,(y0+y1)/2),at(x1,(y0+y1)/2),length*(y1-y0),z0*h,z1*h,color,top);
+    const linen:RGB=blue?[226,237,254]:[255,253,248],oat:RGB=blue?[187,202,233]:[217,201,187];
+    box(.02,.98,.02,.99,0,.137,oat,oat);
+    box(.025,.975,.06,.98,.136,.239,linen,linen);
+    box(.02,.98,.33,1,.195,.255,oat,blue?[215,226,249]:[230,218,206]);
+    box(.02,.98,.29,.36,.225,.273,linen,linen);
+    box(.062,.485,.08,.267,.233,.296,oat,linen);
+    box(.515,.938,.08,.267,.233,.296,oat,linen);
+    box(0,1,0,.048,0,.416,oat,linen);
+  }
+  // Short-range contact shadow where a near return meets a wall. Suppress
+  // sampling on the bright top cut and at distant, unrelated occluders.
+  function finish() {
+    if(!detail)return;
+    const steps=Array.from({length:9},(_,i)=>Math.round(1+rise*.0028*i*i));
+    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+      const k=y*width+x,z=depth[k];
+      if(z<=0||z>=rise-.001)continue;
+      let v=0;
+      for(let sample=0;sample<steps.length;sample++){
+        const r=steps[sample];
+        const left=x>=r?depth[k-r]-z:0,right=x+r<width?depth[k+r]-z:0;
+        if(left>r*.5&&left<rise*.85)v+=.008;
+        if(right>r*.5&&right<rise*.85)v+=.007;
+      }
+      if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
+    }
+  }
+  return {strip,opening,bed,finish};
+}
+
+function rings(paths:Point[][]) {
+  const shape=new Path2D();
+  for(const path of paths){
+    if(path.length<3)continue;
+    shape.moveTo(path[0].x,path[0].y);
+    for(let i=1;i<path.length;i++)shape.lineTo(path[i].x,path[i].y);
+    shape.closePath();
+  }
+  return shape;
+}
+
+export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:number,h:number,
+  padX:number,padY:number,focus:string|undefined,assembled:boolean,moving:boolean) {
+  if(!(w>0 && h>0 && scene.length && typeof Path2D!=='undefined'))return false;
+  const scale=Math.min(moving ? .92 : 1.9,Math.sqrt((moving?600000:2100000)/(w*h)),4096/Math.max(w,h));
+  const width=Math.ceil(w*scale),height=Math.ceil(h*scale);
+  if(canvas.width!==width)canvas.width=width;
+  if(canvas.height!==height)canvas.height=height;
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
+  if(!ctx)return false;
+  ctx.setTransform(scale,0,0,scale,padX*scale,padY*scale);
+  ctx.clearRect(-padX,-padY,width/scale,height/scale);
+  const light=document.createElement('canvas');
+  const base=scene[0];
+  const anchor=base.guides;
+  if(anchor && !assembled){
+    ctx.save();
+    ctx.setLineDash([2,4]);ctx.lineWidth=1;
+    ctx.strokeStyle='rgba(77,83,115,.45)';
+    for(const level of scene.slice(1)){
+      if(!level.guides)continue;
+      // Registration guides are paper coordinates, never extra structure.
+      const dy=level.guides[0].y-anchor[0].y;
+      const ends=[0,1,2,3].map(i=>anchor[i]).sort((a,b)=>a.x-b.x);
+      for(const p of [ends[0],ends[3]]){
+        ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(p.x,p.y+dy);ctx.stroke();
+      }
+      if(level.footprints.length>1 && base.footprints.length){
+        ctx.save();ctx.translate(0,dy);
+        ctx.strokeStyle='rgba(80,94,129,.39)';ctx.setLineDash([4,3]);
+        ctx.stroke(rings(base.footprints));ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
+  for(const f of scene){
+    const paths=f.footprints.length?f.footprints:f.rooms.map(r=>r.points);
+    if(!paths.length)continue;
+    const slab=rings(paths);
+    const blue=scene.length>1&&f.active;
+    const {edge,rise}=f;
+    const gauge=clamp(rise/Math.cos(f.tilt)*.078,1.8,16);
+    const thickness=clamp(rise*.105,2,13);
+    const walls=new Path2D();
+    for(const wall of f.walls){
+      walls.moveTo(wall.a.x,wall.a.y);
+      walls.lineTo(wall.b.x,wall.b.y);
+    }
+    ctx.save();
+    ctx.lineJoin='round';
+    ctx.save();
+    ctx.translate(0,thickness);
+    ctx.fillStyle=blue?'#96ade0':'#bdb8b3';
+    if(!moving){
+      ctx.shadowOffsetY=clamp(rise*.3,6,25)*scale;
+      ctx.shadowOffsetX=clamp(rise*.12,3,14)*scale;
+      ctx.shadowColor='rgba(40,34,41,.25)';
+      ctx.shadowBlur=scale*clamp(rise*.54,10,42);
+    }
+    ctx.fill(slab,'evenodd');
+    ctx.shadowColor='rgba(40,36,39,.2)';
+    ctx.shadowBlur=moving?0:scale*6;
+    ctx.shadowOffsetX=0;ctx.shadowOffsetY=moving?0:scale*3;
+    ctx.fill(slab,'evenodd');
+    if(blue&&!assembled){
+      ctx.shadowColor='transparent';
+      ctx.lineWidth=2;ctx.strokeStyle='#205eff';ctx.stroke(slab);
+    }
+    ctx.restore();
+    const stone=ctx.createLinearGradient(edge.left,edge.top,edge.right,edge.bottom);
+    stone.addColorStop(0,blue?'#dce7ff':'#ebe6df');
+    stone.addColorStop(.52,blue?'#eaf0ff':'#f6f1ed');
+    stone.addColorStop(1,blue?'#d4e2ff':'#ece6de');
+    ctx.fillStyle=stone;
+    ctx.fill(slab,'evenodd');
+    ctx.save();
+    ctx.clip(slab,'evenodd');
+    if(f.active && focus){
+      const selected=f.rooms.find(r=>r.id===focus);
+      if(selected){
+        const path=rings([selected.points]);
+        ctx.fillStyle='rgba(41,104,255,.39)';
+        ctx.fill(path);ctx.lineWidth=3;ctx.strokeStyle='#184af6';ctx.stroke(path);
+      }
+    }
+    if(!moving){
+      if(f.beds.length){
+        ctx.save();
+        ctx.shadowColor='rgba(68,49,33,.42)';
+        ctx.shadowOffsetY=scale*rise*.055;
+        ctx.shadowBlur=scale*rise*.11;
+        ctx.fillStyle='#cec8bc'; ctx.fill(rings(f.beds));
+        ctx.restore();
+      }
+      // Low sun, broad sky and contact occlusion. Clip the shadows to the
+      // measured surface so light cannot create a bridge over a courtyard.
+      ctx.strokeStyle='#b9b4b1';
+      ctx.lineWidth=gauge*.91;
+      for(const [blur,dx,dy,color] of [[.33,.16,.095,.34],[.11,.02,.02,.32],[.052,0,0,.3]]){
+        ctx.shadowBlur=scale*Math.min(36,Math.max(1,blur*rise));
+        ctx.shadowOffsetX=scale*dx*rise;
+        ctx.shadowOffsetY=scale*dy*rise;
+        ctx.shadowColor='rgba(51,41,39,'+color+')';
+        ctx.stroke(walls);
+      }
+    }
+    ctx.restore();
+    // Stair symbol only: indicate the detected extent with an undirected
+    // hatch. A plan alone cannot tell us the rise or which way is up.
+    for(const stair of f.stairs){
+      const shape=rings([stair]);
+      ctx.fillStyle=blue?'#c2d2ef':'#ddd7ce';ctx.fill(shape);
+      ctx.strokeStyle=blue?'#7b8faf':'#918880';ctx.lineWidth=.85;ctx.stroke(shape);
+      const [a,b,c,d]=stair;
+      const len=Math.hypot((a.x-d.x),(a.y-d.y)/Math.sin(f.tilt));
+      const span=Math.hypot(a.x-b.x,(a.y-b.y)/Math.sin(f.tilt));
+      const ticks=clamp(Math.round(4*len/Math.max(1,span)),5,24);
+      ctx.beginPath();
+      for(let j=1;j<ticks;j++){
+        ctx.moveTo(a.x+(d.x-a.x)*j/ticks,a.y+(d.y-a.y)*j/ticks);
+        ctx.lineTo(b.x+(c.x-b.x)*j/ticks,b.y+(c.y-b.y)*j/ticks);
+      }
+      ctx.stroke();
+    }
+    // Bound the depth and colour allocations to the visible floor.
+    const x0=Math.max(0,Math.floor((padX+edge.left-gauge*2)*scale));
+    const x1=Math.min(width,Math.ceil((padX+edge.right+gauge*2)*scale));
+    const y0=Math.max(0,Math.floor((padY+edge.top-rise-gauge*2)*scale));
+    const y1=Math.min(height,Math.ceil((padY+edge.bottom+gauge*2)*scale));
+    if(x1>x0 && y1>y0){
+      light.width=x1-x0;light.height=y1-y0;
+      const part=light.getContext('2d',{willReadFrequently:true});
+      if(!part)return false;
+      const pixels=part.createImageData(light.width,light.height);
+      const screen=(p:Point)=>({x:(padX+p.x)*scale-x0,y:(padY+p.y)*scale-y0});
+      const mesh=lightBuffer(light.width,light.height,pixels.data,rise*scale,f.tilt,blue,!moving);
+      for(const bed of f.beds)mesh.bed(bed.map(screen));
+      for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
+      for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,1,undefined,undefined,gauge*scale*.32);
+      mesh.finish();
+      part.putImageData(pixels,0,0);
+      ctx.save();
+      ctx.resetTransform();
+      ctx.drawImage(light,x0,y0);
+      ctx.restore();
+      // The blue overlay is an interactive highlight, not a new wall.
+      // Carry it to the cut plane so that a small selected room is still
+      // visible when a partition hides its floor.
+      const selected=f.active && focus ? f.rooms.find(room=>room.id===focus) : undefined;
+      if(selected){
+        const points=selected.points;
+        const roof=points.map(p=>({x:p.x,y:p.y-rise}));
+        ctx.save();
+        ctx.fillStyle='rgba(25,92,255,.13)';
+        points.forEach((a,i)=>{
+          const j=(i+1)%points.length,b=points[j];
+          if(a.x<=b.x)return;
+          ctx.fill(rings([[a,b,roof[j],roof[i]]]));
+        });
+        const top=rings([roof]);
+        ctx.strokeStyle='#164cfc';ctx.lineWidth=1.6;
+        ctx.fillStyle='rgba(33,90,254,.24)';ctx.fill(top);ctx.stroke(top);
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
+  return true;
+}

@@ -1,0 +1,148 @@
+import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
+import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligence';
+import { insideRoom } from './volume-geometry';
+
+type Patch=Point & { area:number; xx:number; xy:number; yy:number };
+
+// Look for enclosed, bright rectangular interiors. Keep second moments so
+// that pillow alignment is measured in raster space even on rotated sheets.
+function patches(ink:Uint8Array,w:number,h:number,polygons:Point[][]) {
+  // Restrict the flood to observed geometry. An artificial crop boundary
+  // is never counted as a drawn mattress or pillow edge.
+  const seen=new Uint8Array(ink.length).fill(2),queue=new Int32Array(ink.length);
+  let work=0;
+  for(const polygon of polygons) {
+    const xs=polygon.map(p=>p.x*w/100),ys=polygon.map(p=>p.y*h/100);
+    const l=Math.max(1,Math.floor(Math.min(...xs))-3),r=Math.min(w-1,Math.ceil(Math.max(...xs))+3);
+    const t=Math.max(1,Math.floor(Math.min(...ys))-3),b=Math.min(h-1,Math.ceil(Math.max(...ys))+3);
+    work+=(r-l)*(b-t);
+    if(work>ink.length*5)return [];
+    for(let y=t;y<b;y++) seen.set(ink.subarray(y*w+l,y*w+r),y*w+l);
+  }
+  const patches:Patch[]=[];
+  const max=Math.min(4900,Math.max(w,h)**2*.0012);
+  function visit(k:number) {
+    if (!seen[k]) {seen[k]=1;queue[tail++]=k;}
+    else if(seen[k]===2) border=true;
+  }
+  let tail=0,border=false;
+  for(let k=0;k<seen.length;k++){
+    // Each closed patch has a top-left seed with ink immediately above
+    // and to the left. Do not flood the blank sheet just to find it.
+    if(seen[k] || !ink[k-w] || !ink[k-1])continue;
+    tail=0;visit(k);
+    border=false;
+    for(let i=0;i<tail;i++){
+      const n=queue[i];
+      visit(n-1);visit(n+1);visit(n-w);visit(n+w);
+    }
+    if(border||tail<24||tail>max)continue;
+    let x=0,y=0,xx=0,xy=0,yy=0;
+    for(let i=0;i<tail;i++){
+      const u=queue[i]%w,v=Math.floor(queue[i]/w);
+      x+=u;y+=v;xx+=u*u;xy+=u*v;yy+=v*v;
+    }
+    x/=tail;y/=tail;
+    xx=xx/tail-x*x;xy=xy/tail-x*y;yy=yy/tail-y*y;
+    const spread=Math.hypot(xx-yy,2*xy);
+    const aspect=(xx+yy+spread)/Math.max(.01,xx+yy-spread);
+    if(aspect<1.6 || aspect>8)continue;
+    // A filled rectangle has area = 12 * sqrt(det(covariance)).
+    if(12*Math.sqrt(xx*yy-xy*xy)>tail*1.12)continue;
+    patches.push({x:x+.5,y:y+.5,xx,xy,yy,area:tail});
+    if(patches.length>1600)return [];
+  }
+  return patches;
+}
+
+// A mattress is not just a rectangle. Require two independently enclosed
+// pillows, matching side lines and foot, an oblique blanket fold beside the
+// pillows and a clear central fabric panel. No semantic labels or templates.
+export function traceBeds(raster:SheetPixels,rooms:PlanFeature[]):Point[][] {
+  const {pixels,width:w,height:h}=raster;
+  const polygons=rooms.filter(room=>room.kind==='room'&&!room.axis && room.polygon && room.polygon.length>=3 &&
+    room.polygon.length<=512 && room.polygon.every(p=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100))
+    .map(room=>room.polygon!);
+  if(!polygons.length || polygons.length>600 || !Number.isSafeInteger(w)||!Number.isSafeInteger(h)||w<32||h<32||
+    w*h>4_000_000||w*h!==pixels.length)return [];
+  const ink=new Uint8Array(pixels.length);
+  for(let i=0;i<ink.length;i++){
+    const c=pixels[i];
+    ink[i]=Number((c&255)+(c>>>8&255)+(c>>>16&255)<=3*226);
+  }
+  const pool=patches(ink,w,h,polygons);
+  const pct=(x:number,y:number)=>({x:x*100/w,y:y*100/h});
+  const found:{a:Patch;b:Patch;corners:Point[]}[]=[];
+  let budget=2200;
+  for(let i=0;i<pool.length;i++)for(let j=i+1;j<pool.length;j++){
+    const a=pool[i],b=pool[j];
+    if(Math.min(a.area,b.area)<.76*Math.max(a.area,b.area))continue;
+    const x=b.x-a.x,y=b.y-a.y,d2=x*x+y*y;
+    if(d2<64||d2>Math.min(a.area,b.area)*4.7||d2<Math.max(a.area,b.area)*1.76)continue;
+    const d=Math.sqrt(d2);
+    function aligned(p:Patch) {
+      const along=(x*x*p.xx+2*x*y*p.xy+y*y*p.yy)/d2;
+      const across=p.xx+p.yy-along;
+      const tilt=Math.abs(x*y*(p.yy-p.xx)+(x*x-y*y)*p.xy)/d2;
+      return along>1.55*across && tilt<along*.15 && along*12<d2*.93 && along*12>d2*.33;
+    }
+    if(!aligned(a)||!aligned(b))continue;
+    if(--budget<0)return [];
+    const cx=(a.x+b.x)/2,cy=(a.y+b.y)/2;
+    const center=pct(cx,cy);
+    const eligible=polygons.filter(poly=>insideRoom(center,poly));
+    if(!eligible.length)continue;
+    for(const dir of [-1,1]){
+      const ax=x*dir,ay=y*dir;
+      // u advances toward the foot, v goes from left to right at the head.
+      const point=(u:number,v:number)=>pct(cx+v*ax-u*ay,cy+v*ay+u*ax);
+      const marked=(u:number,v:number)=>{
+        const col=Math.floor(cx+v*ax-u*ay),row=Math.floor(cy+v*ay+u*ax);
+        return col>=0&&col<w&&row>=0&&row<h ? ink[row*w+col] : 0;
+      };
+      function line(u:number,v:number,s:number,t:number) {
+        const samples=Math.ceil(d*Math.hypot(s-u,t-v));
+        let score=0;
+        for(let k=0;k<samples;k++){
+          const r=(k+.5)/samples;
+          const p=u+(s-u)*r,q=v+(t-v)*r;
+          const du=-(t-v)*.68/samples,dv=(s-u)*.68/samples;
+          if(marked(p,q)||marked(p+du,q+dv)||marked(p-du,q-dv))score++;
+        }
+        return score/samples;
+      }
+      function peak(start:number,end:number,support:(n:number)=>number,min:number) {
+        let best:number|undefined;
+        for(let v=start;v<=end;v+=.7/d) {
+          const value=support(v);
+          if(value>min){best=v;min=value;}
+        }
+        return best;
+      }
+      const foot=peak(1.95,3.35,u=>line(u,-.91,u,.91),.86);
+      if(!foot)continue;
+      const left=peak(.90,1.31,v=>line(.12,-v,foot,-v),.69);
+      const right=peak(.90,1.31,v=>line(.12,v,foot,v),.69);
+      if(!left||!right||Math.abs(left-right)>.28)continue;
+      const head=peak(.26,.64,u=>line(-u,-.9,-u,.9),.51);
+      if(!head || (foot+head)/(left+right)<.96 || (foot+head)/(left+right)>1.72)continue;
+      let inner=0;
+      for(let u=.99;u<foot-.09;u+=1/d)for(let v=-.80;v<=.80;v+=1/d)inner+=marked(u,v);
+      if(inner>.065*d2*(foot-1.08)*1.6)continue;
+      let fold=false;
+      for(const side of [-1,1]) {
+        for(let near=.27;near<=.52&&!fold;near+=.055) for(let drift=.30;drift<=.60;drift+=.06) {
+          if(line(near,.77*side,near+drift,-.68*side)>.81 &&
+            line(near+.19,.77*side,near+drift+.19,-.68*side)<.25){fold=true;break;}
+        }
+      }
+      if(!fold)continue;
+      const fits=eligible.some(poly=>[[0,-.7],[0,.7],[foot-.08,-left+.1],[foot-.08,right-.1],[foot/2,0]]
+        .every(([u,v])=>insideRoom(point(u,v),poly)));
+      const corners=[point(-head,-left),point(-head,right),point(foot,right),point(foot,-left)];
+      if(fits&&corners.every(p=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100))found.push({a,b,corners});
+    }
+  }
+  return found.filter(hit=>!found.some(other=>other!==hit &&
+    (hit.a===other.a||hit.a===other.b||hit.b===other.a||hit.b===other.b))).map(hit=>hit.corners);
+}

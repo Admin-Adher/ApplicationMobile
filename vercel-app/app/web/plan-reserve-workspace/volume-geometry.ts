@@ -11,6 +11,9 @@ export type VolumeLevel = {
   rooms: PlanFeature[];
   footprints?: Point[][]; // observed sheet rings; holes and detached outlines use even-odd fill
   structuralWalls?: {a: Point; b: Point}[]; // detected segments, never close their gaps
+  stairs?: Point[][];
+  beds?: Point[][];
+  openings?: {a:Point;b:Point}[]; // detected on this drawing only
   texture?: string; // prevalidated inline JPEG of this sheet, clipped to observed rings
   pins: PlanPin[];
   metersPerWidth?: number;
@@ -24,6 +27,9 @@ export type Marker = { pin: PlanPin & {id: string}; at: Point; room?: string };
 type Floor = {
   id: string; label: string; rooms: Footprint[]; footprints: Point[][]; walls: Wall[];
   structural: boolean;
+  stairs:Point[][];
+  beds:Point[][];
+  openings:{a:Point;b:Point}[];
   surface?: { source: string; origin: Point; right: Point; bottom: Point };
   markers: Marker[]; partial: boolean;
 };
@@ -190,6 +196,11 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
       addWall(p,room.points[(i+1)%room.points.length],room.id));
   }
   if (!rooms.length && !footprints.length && !edges.size) return;
+  const symbols=(items?:Point[][])=>structural && footprints.length ? (items??[]).slice(0,100)
+    .filter(r=>r.length===4 && r.every(onSheet)).map(r=>r.map(world)) : [];
+  const beds=symbols(level.beds),stairs=symbols(level.stairs);
+  const openings=structural && footprints.length ? (level.openings ?? []).slice(0,100)
+    .filter(w=>w && onSheet(w.a) && onSheet(w.b) && !same(w.a,w.b)).map(w=>({a:world(w.a),b:world(w.b)})) : [];
   const jpeg=level.texture;
   // Never send an asset request from the renderer, even for an invalid
   // caller. The image is the full sheet, not a crop of the building.
@@ -197,7 +208,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     !/[^a-zA-Z0-9+/=]/.test(jpeg.slice(23))
     ? {source:jpeg,origin:world({x:0,y:0}),right:world({x:100,y:0}),bottom:world({x:0,y:100})}
     : undefined;
-  return {id:level.id,label:level.label,rooms,footprints,walls:[...edges.values()],structural,surface,markers,partial};
+  return {id:level.id,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,stairs,structural,surface,markers,partial};
 }
 
 export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
@@ -236,7 +247,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     return Math.sqrt((b.right-b.left)*(b.bottom-b.top));
   })).sort((a,b)=>a-b);
   const typical=spans[Math.floor(spans.length*.6)] ?? extent;
-  const cut=Math.min(calibrated?2.7:extent*.079,extent*.2,typical*.62);
+  const cut=Math.min(calibrated?2.7:extent*.148,extent*.2,typical*.81);
   const ceiling=cut*Math.cos(tilt);
   const points=source.map(rotate);
   const active=floors.find(f=>f.id===activeId);
@@ -261,6 +272,9 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     }).sort((a,b)=>a.depth-b.depth);
     const markers=floor.id===activeId?floor.markers.map(m=>({...m,at:project(m.at)})):[];
     const footprints=floor.footprints.map(ring=>ring.map(project));
+    const stairs=floor.stairs.map(r=>r.map(project));
+    const beds=floor.beds.map(r=>r.map(project));
+    const openings=floor.openings.map(w=>({a:project(w.a),b:project(w.b)}));
     const edge=boxOf([...rooms.flatMap(r=>r.points),...footprints.flat(),...walls.flatMap(wall=>[wall.a,wall.b])]);
     // Image coordinates are 0..100 along each axis. Project three basis
     // points with the same registration, rotation and zoom as the walls.
@@ -273,11 +287,12 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     // A flat view of each sheet within the registered common drawing
     // extent makes exterior links and setbacks visible. This is only
     // sheet ink, never an additional slab, room, measurement or wall.
-    const reference=texture && floors.length>1 && !assembled ? [
+    const guides=floors.length>1 && !assembled ? [
       {x:frame.left,y:frame.top},{x:frame.right,y:frame.top},
       {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
     ].map(project) : undefined;
-    return {id:floor.id,label:floor.label,rooms,footprints,walls,markers,rise,edge,texture,reference,
+    const reference=texture ? guides : undefined;
+    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,stairs,markers,rise,edge,texture,reference,tilt,
       structural:floor.structural,active:floor.id===activeId};
   });
 }

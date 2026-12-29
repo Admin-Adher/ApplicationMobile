@@ -28,6 +28,8 @@ type Axis = Point & {label: string};
 export type SheetGeometry = {
   level: VolumeLevel;
   axes: Axis[];
+  // Keep the original measured lines independent from small corner joins.
+  registrationWalls?: VolumeLevel['structuralWalls'];
   assetId?: string;
   uncertain: boolean;
 };
@@ -160,6 +162,7 @@ export async function sheetGeometry(
   if (!candidates.length) throw Error('EMPTY');
   let rooms:PlanFeature[]=candidates;
   let surfaces:Partial<VolumeLevel>={};
+  let registrationWalls:VolumeLevel['structuralWalls'];
   if(image){
     const [{readVolumeRaster,volumeFootprint,volumeSupportedRooms},{traceVolumeWalls}]=await Promise.all([
       import('./volume-footprint'),import('./volume-walls'),
@@ -169,8 +172,15 @@ export async function sheetGeometry(
     if (!rooms.length) throw Error('EMPTY');
     const footprints=volumeFootprint(raster,analysis,rooms);
     if(raster&&footprints.length){
-      const structuralWalls=traceVolumeWalls(raster,footprints);
-      surfaces={footprints,texture:image,structuralWalls};
+      const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairs}]=await Promise.all([
+        import('./volume-joins'),import('./volume-openings'),import('./volume-furniture'),import('./volume-stairs')
+      ]);
+      registrationWalls=traceVolumeWalls(raster,footprints);
+      const structuralWalls=refineWallJoints(registrationWalls,raster.width,raster.height);
+      const openings=traceVolumeOpenings(raster,structuralWalls,footprints);
+      const beds=traceBeds(raster,rooms);
+      const stairs=traceStairs(raster,registrationWalls,footprints);
+      surfaces={footprints,texture:image,structuralWalls,openings,beds,stairs};
     }
   }
   const axes = features.filter(f => f.axis && f.kind === 'symbol' && !f.reference && !f.candidate)
@@ -178,7 +188,7 @@ export async function sheetGeometry(
   const metersPerWidth = memory.metersPerWidth && Number.isFinite(memory.metersPerWidth) &&
     memory.metersPerWidth > 0 ? memory.metersPerWidth : undefined;
   return {
-    assetId, axes, uncertain: rooms.length!==candidates.length || !!analysis.partial || !!outlines.length ||
+    assetId, axes, registrationWalls, uncertain: rooms.length!==candidates.length || !!analysis.partial || !!outlines.length ||
       features.some(f => f.kind === 'room' && !f.polygon?.length),
     level:{ ...surfaces, id:sheet.planId, label:sheet.label, width:analysis.width, height:analysis.height, rooms, pins, metersPerWidth },
   };

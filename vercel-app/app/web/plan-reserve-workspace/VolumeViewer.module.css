@@ -52,7 +52,7 @@
   font-weight: 550;
   box-sizing: border-box;
 }
-.note {
+.stage .note {
   right: 12px;
   display: flex;
   max-width: calc(100% - 24px);
@@ -177,8 +177,32 @@
   .dock button { padding: 0 6px; }
   .dock button span { display: none; }
   .stage .level { font-size: 11px; }
-  .note { top: 8px; right: 8px; font-size: 11px; }
+  .stage .note { top: 8px; right: 8px; font-size: 11px; }
   .caption { top: 40px; }
 }
 
 .model:active .shadow,.model:active .contact{filter:none}
+
+.light { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.stage .trace { position:absolute; top:9px; left:10px; padding:6px 9px; font-size:12px; font-weight:550; border:1px solid #dfe3ec; border-radius:8px; background:#fff; display:flex; align-items:center; gap:5px; }
+.stage .trace[aria-pressed=true] { color:#0645e4; background:#ebf1ff; border-color:#abc1ff; }
+.stage .trace + .note { max-width:calc(100% - 130px); }
+@container (max-width: 430px) {
+  .stage .trace { left:6px; padding:5px 6px; font-size:11px; }
+  .stage .trace + .note { max-width:calc(100% - 111px); }
+  .stage .trace ~ .caption { top:64px; }
+}
+
+.stage .note { padding:6px 9px; font-size:12px; font-weight:550; }
+.stage .note svg { flex:none; }
+.info {
+  position:absolute; top:48px; right:10px; z-index:4; display:grid; gap:9px;
+  max-width:min(310px,calc(100% - 20px)); max-height:calc(100% - 70px); overflow:auto;
+  padding:15px; background:white; border:1px solid #dfe3ec; border-radius:12px;
+  box-shadow:0 6px 20px rgb(12 25 50 / 12%); box-sizing:border-box; line-height:1.45;
+}
+.info label { display:flex; gap:7px; align-items:center; }
+.info button { color:#0645df; border-radius:7px; background:#edf3ff; font-weight:600; padding:7px; }
+@container (max-width: 400px) {
+  .stage .note { padding:5px 6px; font-size:11px; }
+}

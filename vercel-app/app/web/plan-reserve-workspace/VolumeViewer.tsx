@@ -6,6 +6,7 @@ import type { Lang } from '../../../../lib/copilot/contracts';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { initialCamera, prepareVolumes, projectVolumes, type Camera, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
 import { WorkspaceIcon } from './WorkspaceChrome';
+import { paintModel } from './volume-light';
 import css from './VolumeViewer.module.css';
 
 export type { VolumeLevel } from './volume-geometry';
@@ -27,7 +28,7 @@ const copy = {
     note:'Hauteurs estimées', partial:'Contours partiels', single:'Un niveau', exploded:'Vue éclatée',
     reset:'Recentrer', left:'Tourner à gauche', right:'Tourner à droite', plus:'Agrandir', minus:'Réduire',
     help:'Glisser pour tourner. Maj + glisser pour déplacer. Flèches pour orienter.',
-    room:'Pièce', unknown:'Repère hors des contours', close:'Fermer', estimated:'Modèle indicatif. Pour les métrés, utilisez le plan étalonné.',
+    room:'Pièce', unknown:'Repère hors des contours', close:'Fermer', estimated:'Les hauteurs sont estimées. Pour les métrés, utilisez le plan étalonné.',
   },
   en: {
     title:'3D location view', empty:'No usable room outlines on this sheet.',
@@ -146,6 +147,12 @@ function Floor({floor,focus,uid,choose}:{
 export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true}:Props) {
   const t=copy[lang], labels=pinLabels(lang);
   const uid=useId().replace(/:/g,'');
+  const paint=useRef<HTMLCanvasElement>(null);
+  const [ink,setInk]=useState(false);
+  const [showInfo,setShowInfo]=useState(false);
+  const [details,setDetails]=useState(true);
+  const [moving,setMoving]=useState(false);
+  const [fallback,setFallback]=useState(false);
   const box=useRef<HTMLDivElement>(null);
   const [size,setSize]=useState({w:0,h:0});
   const [exploded,setExploded]=useState(true);
@@ -170,12 +177,44 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const width=Math.max(0,size.w-2*padX),height=Math.max(0,size.h-2*padY);
   const calibrated=levels.every(l=>Number.isFinite(l.metersPerWidth) && l.metersPerWidth!>0);
   const assembled=canExplode && !exploded;
+  // A nearly square unit is easier to compare with the PDF from above.
+  // Keep the low three-quarter view for long buildings and stacked levels.
+  const unit=useMemo(()=>{
+    if(floors.length!==1)return false;
+    const floor=floors[0];
+    const points=floor.footprints.length?floor.footprints.flat():floor.rooms.flatMap(r=>r.points);
+    if(!points.length)return false;
+    const xs=points.map(p=>p.x),ys=points.map(p=>p.y);
+    const x=Math.max(...xs)-Math.min(...xs),y=Math.max(...ys)-Math.min(...ys);
+    return Math.max(x,y)<1.55*Math.min(x,y);
+  },[floors]);
   const scene=useMemo(()=>projectVolumes(floors,
-    {...camera,elevation:clamp(camera.elevation+(all?-11:assembled?-4:13),14,80)},width,height,activeId,calibrated,assembled),
-    [floors,camera,width,height,activeId,all,assembled,calibrated]);
+    {...camera,yaw:camera.yaw+(unit?15:0),elevation:clamp(camera.elevation+(all?-9:assembled?-4:unit?22:13),14,80)},width,height,activeId,calibrated,assembled),
+    [floors,camera,width,height,activeId,all,assembled,calibrated,unit]);
   const current=scene.find(f=>f.active);
   const selected=current?.markers.find(m=>m.pin.id===selectedPinId);
   const focus=picked?.floor===activeId && picked.pin===selectedPinId ? picked.room : selected?.room;
+  const optional=scene.some(f=>f.openings.length || f.beds.length || f.stairs.length);
+  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,beds:[],openings:[],stairs:[]})),[details,scene]);
+  const canTrace=scene.some(f=>f.texture);
+  const drawing=ink && canTrace;
+  const previousCamera=useRef(camera);
+  useLayoutEffect(()=>{
+    const canvas=paint.current;
+    if(!canvas||drawing||!current||fallback)return;
+    const changing=previousCamera.current!==camera;
+    previousCamera.current=camera;
+    function draw(target:HTMLCanvasElement,quick:boolean) {
+      try {
+        if(!paintModel(target,rendered,size.w,size.h,padX,padY,focus,assembled,quick))setFallback(true);
+      } catch { setFallback(true); }
+    }
+    draw(canvas,moving||changing);
+    if(!moving&&changing){
+      const id=window.setTimeout(()=>draw(canvas,false),145);
+      return ()=>window.clearTimeout(id);
+    }
+  },[drawing,current,fallback,rendered,size.w,size.h,padX,padY,focus,assembled,moving,camera]);
   const groups=pinGroups(showPins ? current?.markers??[] : selected?[selected]:[],selectedPinId);
   const opened=groups.find(g=>g.pins[0].pin.id===popup);
   const partial=floors.length<levels.length || floors.some(f=>f.partial);
@@ -200,6 +239,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
     role="region" aria-label={t.title}>
     {!floors.length?<div className={css.empty} role="status">{t.empty}</div>:
       current && <>
+        {!drawing && !fallback && <canvas className={css.light} ref={paint} aria-hidden="true"/>}
         <svg className={css.model} width={size.w} height={size.h} tabIndex={0} aria-label={t.help}
           onKeyDown={event=>{
             switch (event.key) {
@@ -210,7 +250,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
               case '+': case '=': zoom(1.2); break;
               case '-': zoom(1/1.2); break;
               case '0': move(initialCamera); break;
-              case 'Escape': setPopup(undefined); setPicked(undefined); break;
+              case 'Escape': setPopup(undefined); setPicked(undefined); setShowInfo(false); break;
               default:return;
             }
             event.preventDefault();
@@ -220,20 +260,22 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
             if (e.button!==0 || !e.isPrimary) return;
             gesture.current={pointer:e.pointerId,x:e.clientX,y:e.clientY,pan:e.shiftKey,from:camera,moved:false};
             setPopup(undefined);
+            setShowInfo(false);
           }}
           onPointerMove={e=>{
             const g=gesture.current;
             if (!g || g.pointer!==e.pointerId || !e.buttons) return;
             const x=e.clientX-g.x, y=e.clientY-g.y;
             if (!g.moved && Math.abs(x)+Math.abs(y)<4) return;
-            if (!g.moved) e.currentTarget.setPointerCapture(e.pointerId);
+            if (!g.moved) { e.currentTarget.setPointerCapture(e.pointerId); setMoving(true); }
             g.moved=true;
             const c=g.from;
             move(g.pan ? {...c,dx:c.dx+x,dy:c.dy+y} :
               {...c,yaw:c.yaw+x*.33,elevation:clamp(c.elevation-y*.25,16,80)});
           }}
-          onPointerCancel={()=>{gesture.current=null;}}
-          onPointerUp={()=>{if(gesture.current)gesture.current.pointer=-1;}}>
+          onPointerCancel={()=>{gesture.current=null;setMoving(false);}}
+          onLostPointerCapture={()=>setMoving(false)}
+          onPointerUp={()=>{setMoving(false);if(gesture.current)gesture.current.pointer=-1;}}>
           <defs>
             {([['normal','#dfdcd7','#faf9f5'],['active','#d5dce7','#f5f8fc'],['focus','#548afa','#bad2ff'],
                 ['slab','#faf9f6','#eae8e2'],
@@ -254,7 +296,12 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
               </g>;
             })}
             {scene.map(floor=><g key={floor.id} opacity={assembled && !floor.active && activeId===scene[0].id ? .84 : 1}>
-              <Floor floor={floor} focus={focus} uid={uid} choose={room=>choose(floor,room)} />
+              {drawing || fallback ? <Floor floor={floor} focus={focus} uid={uid} choose={room=>choose(floor,room)} /> :
+                <g fill="transparent" onClick={()=>choose(floor)}>
+                  <path fillRule="evenodd" d={floor.footprints.map(r=>'M'+r.map(p=>pair(p)).join('L')+'Z').join('')}/>
+                  {floor.rooms.map(room=><polygon key={room.id} points={room.points.map(p=>pair(p)).join(' ')}
+                    onClick={e=>{ e.stopPropagation(); choose(floor,room.id); }}><title>{room.label}</title></polygon>)}
+                </g>}
             </g>)}
             {groups.map(({at,pins})=>{
               const chosen=pins[0].pin.id===selectedPinId;
@@ -265,9 +312,25 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
             })}
           </g>
         </svg>
-        <div className={css.note} title={t.estimated}>
-          <WorkspaceIcon name="warning" size={15}/>{t.note}{partial && ' · '+t.partial}
-        </div>
+        {canTrace && !fallback && <button type="button" className={css.trace} aria-pressed={drawing}
+          onClick={()=>setInk(v=>!v)}>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+            <path d="m2 8 10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/>
+          </svg>{lang==='fr'?'Tracé PDF':lang==='es'?'Trazado PDF':'PDF overlay'}</button>}
+        <button type="button" className={css.note} title={t.estimated} aria-expanded={showInfo}
+          onClick={()=>setShowInfo(v=>!v)}>
+          <WorkspaceIcon name="warning" size={15}/>
+          {lang==='fr'?'Modèle estimatif':lang==='es'?'Modelo estimado':'Estimated model'}
+        </button>
+        {showInfo && <div className={css.info} onKeyDown={e=>{if(e.key==='Escape')setShowInfo(false);}}>
+          <span>{t.estimated} {partial && t.partial+'.'}</span>
+          {optional && <span>{lang==='fr'?'Les baies, les lits et les escaliers sont des interprétations du dessin. Leur forme et leur nombre restent à vérifier.'
+            :lang==='es'?'Los vanos, las camas y las escaleras son interpretaciones del plano. Comprueba su forma y cantidad.'
+            :'Openings, beds and stairs are inferred from the drawing. Verify their shape and count.'}</span>}
+          {optional && !fallback && !drawing && <label><input type="checkbox" checked={details} onChange={e=>setDetails(e.currentTarget.checked)}/>
+            {lang==='fr'?'Afficher les détails estimés':lang==='es'?'Mostrar detalles estimados':'Show inferred details'}</label>}
+          <button type="button" onClick={()=>setShowInfo(false)}>{t.close}</button>
+        </div>}
         {selected && !selected.room ? <div className={css.caption}>{t.unknown}</div>:
           floorName && <div className={css.caption}>{floorName}</div>}
         {all && scene.map(f=><button type="button" className={css.level} key={f.id}
