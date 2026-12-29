@@ -629,8 +629,15 @@ function copilotFormat(task, bedroomSurvey, comparisonSources) {
 }
 
 function validCopilotImage(value) {
-  return typeof value === 'string' && value.length <= 1_400_000
-    && /^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+={0,2}$/u.test(value);
+  const prefix = 'data:image/jpeg;base64,';
+  if (typeof value !== 'string' || value.length > 1_400_000 || !value.startsWith(prefix + '/9j/')) return false;
+  const payload = value.slice(prefix.length);
+  if (payload.length < 28 || payload.length % 4 !== 0) return false;
+  // The decoder alone accepts whitespace and alternate alphabets. Require
+  // an exact canonical round trip, using native codecs on large drawings.
+  const bytes = Buffer.from(payload, 'base64');
+  return bytes.length >= 20 && bytes.readUInt16BE(bytes.length - 2) === 0xffd9 &&
+    bytes.toString('base64') === payload;
 }
 
 // A drawing is evidence only. No reserves, project names, prices, permission

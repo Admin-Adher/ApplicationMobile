@@ -73,6 +73,9 @@ it('rejects unknown tasks, remote images and oversized bodies at the Worker boun
   const invalid = [
     { task: '__proto__' }, { task: 'duplicates' }, { lang: 'de' },
     { task: 'photo', images: ['https://private.test/photo.jpg'] },
+    ...[before.slice(0,-4), before+'====', before.slice(0,40)+'    '+before.slice(40),
+        before.slice(0,40)+'!!!!'+before.slice(40), before.replace('/9j/4AAQ','/9j_4AAQ'),
+        image+'/9j/'+Buffer.alloc(64).toString('base64')].map(value=>({task:'photo',images:[value]})),
     { task: 'verify', images: [before, before] }, { context: { notes: 'z'.repeat(36_000) } },
     { task: 'photo', images: [image + '/9j/' + 'a'.repeat(1_400_000)] },
     { context: { notes: 'z'.repeat(3_100_000) } },
