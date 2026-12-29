@@ -31,7 +31,11 @@ function fixture(t){
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
   const storage={
-    sql:{exec(q,...args){const rows=db.prepare(q).all(...args);return {toArray:()=>rows};}},
+    sql:{exec(q,...args){
+      // Durable Objects bind ArrayBuffer blobs. Node 22 SQLite needs a typed view.
+      const rows=db.prepare(q).all(...args.map(x=>x instanceof ArrayBuffer?new Uint8Array(x):x));
+      return {toArray:()=>rows};
+    }},
     transactionSync(fn){
       db.exec('BEGIN IMMEDIATE');
       try{const r=fn();db.exec('COMMIT');return r;}
