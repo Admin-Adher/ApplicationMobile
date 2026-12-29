@@ -23,6 +23,7 @@ const sheets = [
   ['bar-', 'plan-reserve-workspace/WorkspaceChrome.module.css'],
   ['prw-', 'plan-reserve-workspace/PlanReserveWorkspace.module.css'],
   ['assistant-', 'copilot/Launcher.module.css'],
+  ['actions-', 'PageActions.module.css'],
   ['panel-', 'copilot/Copilot.module.css'],
   ['chat-', 'copilot/SummaryThread.module.css'],
   ['', 'web.module.css'],
@@ -240,6 +241,29 @@ it.runIf(run)('fits the PDF viewport and reserve controls inside the visible wor
         }
       }
     }
+    // The dashboard pair must adapt to its column, including with a sidebar.
+    for (const width of [320, 390, 508, 840, 1440]) {
+      await page.setViewport({ width, height: 600 });
+      const pair = await page.evaluate(() => {
+        document.body.innerHTML = '<div class="app-shell" style="display:block;padding:16px"><div class="actions-pair">' +
+          [['summary', 'Synthèse du chantier', 'Analyse IA via Cloudflare'], ['chat', 'Poser une question', 'Plans, réserves et visites']]
+            .map(([task, title, hint]) => `<button class="assistant-smart" data-task="${task}" data-site-shortcut>
+              <span class="assistant-shortcutIcon"><svg width="22" height="22"></svg></span>
+              <span>${title}<small class="assistant-notice">${hint}</small></span></button>`).join('') + '</div></div>';
+        const [summary, chat] = Array.from(document.querySelectorAll('button'));
+        const a = summary.getBoundingClientRect();
+        const b = chat.getBoundingClientRect();
+        return {
+          aligned: a.width === b.width && a.height === b.height && a.height >= 44,
+          readable: [summary, chat].every(button => button.scrollWidth <= button.clientWidth + 1
+            && button.getBoundingClientRect().right <= innerWidth && button.querySelector('small')!.clientHeight > 0),
+          separate: a.bottom < b.top || a.right < b.left,
+          stacked: a.bottom < b.top,
+        };
+      });
+      expect(pair, String(width)).toEqual({ aligned: true, readable: true, separate: true, stacked: width < 508 });
+    }
+
     // The prompts must leave the composer visible on a narrow phone.
     await page.setViewport({ width: 320, height: 568 });
     for (const [lang, suggestions] of Object.entries(planChatSuggestions)) {

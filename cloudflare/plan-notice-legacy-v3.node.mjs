@@ -31,6 +31,7 @@ function handler(route,method){
         if(table==='reserves'){
           assert.match(columns,/organization_id/);
           assert.match(columns,/chantier_id/);
+          if(route==='send-email')assert.match(columns,/\bpriority\b/);
         }
         return query;
       },
@@ -160,12 +161,12 @@ function mockLegacy({reply,problem,deviceAliases=false,truncated=false,guarded=f
     reserveOverdueEmail:()=>({subject:'test',html:'test'}),withUnsubscribeFooter:()=>'',listUnsubscribeHeaders:()=>({}),
     APP_URL:'https://example.invalid',buildReserveUrl:()=>'',sendEmail:async m=>{email.push(m);return {success:true};},
   };
-  return {rows,writes,sent,email,ctx,from,attempts,pending,run:async(type='reserve-overdue')=>{
+  return {rows,writes,sent,email,ctx,from,attempts,pending,run:async(type='reserve-overdue',manualFields={})=>{
     const route=type==='cron'?'cron/overdue-reserves':type==='manual'?'send-email':'send-push';
     const run=load('app/api/'+route+'/route',type==='cron'?'GET':'POST',{...ctx});
     const response=await run({headers:new Headers({authorization:'Bearer synthetic'}),json:async()=>type==='manual'
         ?{type:'reserve-overdue',reserveId:'r',email:'qa@example.invalid',recipientName:'QA',
-          reserveTitle:'test',deadline:'2020-01-01',daysLate:1,companyName:'Example'}
+          reserveTitle:'test',deadline:'2020-01-01',daysLate:1,companyName:'Example',...manualFields}
         :{type,reserveId:'r'}});
     return {code:response.status,body:await response.json()};
   }};
@@ -247,8 +248,35 @@ test('legacy email lookup fails closed when opt-outs or preferences are unavaila
   await assert.rejects(check({from:x.from},'qa@example.invalid'),/NOTICE_OPTOUTS/);
   const y=mockLegacy({problem:'notification_preferences'});
   const allowed=load('app/api/send-email/route','shouldSendConfigurableEmail',y.ctx);
-  await assert.rejects(allowed('reserve-created','qa@example.invalid',{}),/NOTICE_PREFERENCES/);
+  await assert.rejects(allowed('reserve-created','qa@example.invalid','medium'),/NOTICE_PREFERENCES/);
 });
+
+for(const [type,preference] of [['reserve-created','reserve_created_email'],
+  ['reserve-status-changed','reserve_status_email'],['reserve-overdue','reserve_overdue_email']]){
+  test(type+' email uses only the stored priority for consent and display',async()=>{
+    for(const [stored,requested,criticalEnabled,emailEnabled,expected] of [
+      ['medium','critical',true,true,0],['critical','low',true,true,1],
+      ['critical',undefined,true,true,1],['critical','critical',false,true,0],
+      ['critical','critical',true,false,0],
+    ]){
+      const x=mockLegacy({guarded:true});
+      x.rows.reserves[0].priority=stored;
+      x.rows.profiles[0].id='usr1';
+      Object.assign(x.rows.notification_preferences[0],{[preference]:false,
+        reserve_critical_email:criticalEnabled,email_enabled:emailEnabled});
+      x.ctx.reserveCreatedEmail=x.ctx.reserveOverdueEmail=({priority})=>({subject:priority,html:'test'});
+      x.ctx.reserveStatusChangedEmail=()=>({subject:'status',html:'test'});
+      const payload={type,priority:requested,createdBy:'QA',changedBy:'QA',newStatus:'open'};
+      const {code,body}=await x.run('manual',payload);
+      assert.equal(code,200);
+      assert.equal(!!body.suppressed,!expected);
+      assert.equal(x.attempts.size,expected);
+      assert.equal(x.pending.size,0);
+      assert.equal(x.email.length,expected);
+      if(expected&&type!=='reserve-status-changed')assert.equal(x.email[0].subject,stored);
+    }
+  });
+}
 
 test('archived and removed reserves never trigger the event or scheduled senders',async()=>{
   for(const field of ['deleted_at','archived_at']){

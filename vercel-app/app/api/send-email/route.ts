@@ -123,7 +123,7 @@ async function reserveForCaller(caller: CallerContext, reserveId: unknown) {
   if (!supabase || !caller.organizationId || !reserveId) return false;
   const { data, error } = await supabase
     .from('reserves')
-    .select('id, organization_id, chantier_id, archived_at, deleted_at, version')
+    .select('id, organization_id, chantier_id, archived_at, deleted_at, version, priority')
     .eq('id', String(reserveId))
     .eq('organization_id', caller.organizationId)
     .maybeSingle();
@@ -154,7 +154,7 @@ function emailPreferenceAllows(pref: any, column: string, critical = false) {
   return true;
 }
 
-async function shouldSendConfigurableEmail(type: string, email: string, body: any) {
+async function shouldSendConfigurableEmail(type: string, email: string, priority?: string) {
   const columnByType: Record<string, string> = {
     'reserve-created': 'reserve_created_email',
     'reserve-status-changed': 'reserve_status_email',
@@ -179,7 +179,7 @@ async function shouldSendConfigurableEmail(type: string, email: string, body: an
     .eq('user_id', profile.id)
     .maybeSingle();
   if (prefError) throw Error('NOTICE_PREFERENCES');
-  return emailPreferenceAllows(pref, column, body?.priority === 'critical');
+  return emailPreferenceAllows(pref, column, priority === 'critical');
 }
 
 export async function POST(req: NextRequest) {
@@ -254,6 +254,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, queued: true, requestId }, { status: 202, headers });
     }
 
+    // Seule la priorité enregistrée peut déclencher l'exception de notification critique.
+    const priority = noticeReserve?.priority;
     let template: { subject: string; html: string } | null = null;
     let to: string = '';
 
@@ -275,7 +277,7 @@ export async function POST(req: NextRequest) {
       template = invitationAcceptedEmail({ adminName, inviteeName, inviteeEmail, organizationName, role, language });
     } else if (type === 'reserve-created') {
       const {
-        email, recipientName, reserveTitle, reserveId, priority, deadline,
+        email, recipientName, reserveTitle, reserveId, deadline,
         building, level, zone, description, chantierName, companyName, createdBy, reserveCode,
       } = body;
       if (!email || !recipientName || !reserveTitle || !reserveId || !companyName || !createdBy) {
@@ -306,7 +308,7 @@ export async function POST(req: NextRequest) {
     } else if (type === 'reserve-overdue') {
       const {
         email, recipientName, reserveTitle, reserveId, deadline, daysLate,
-        priority, companyName, chantierName, reserveCode,
+        companyName, chantierName, reserveCode,
       } = body;
       if (!email || !recipientName || !reserveTitle || !reserveId || !deadline || daysLate == null || !companyName) {
         return NextResponse.json({ error: 'Paramètres manquants' }, { status: 400, headers });
@@ -347,7 +349,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const allowedByPreferences = await shouldSendConfigurableEmail(type, to, body);
+    const allowedByPreferences = await shouldSendConfigurableEmail(type, to, priority);
     if (!allowedByPreferences) {
       return NextResponse.json({ success: true, suppressed: true }, { headers });
     }
