@@ -28,14 +28,18 @@ export function createRouteDriver(env,send=globalThis.fetch){
         r.version=answer.version;
       }
       check(config.valid(r)&&!stop.signal.aborted);
-      const reply=await send(origin+routePath,{method:'POST',redirect:'error',cache:'no-store',
+      const reply=await send(origin+routePath,{method:'POST',redirect:'manual',cache:'no-store',
         credentials:'omit',referrerPolicy:'no-referrer',signal:stop.signal,
         headers:{'x-route-time':String(r.time),'x-route-install':r.installation,'x-route-resource':resource,
           'x-route-challenge':r.challenge,...(take?{}:{'x-route-epoch':r.epoch}),
           ...(live?{'x-route-readers':proof,'x-route-version':r.version}:{}),'x-route-proof':config.sign('POST',r,null,proof)}});
-      if(reply.body)await reply.body.cancel();
+      if(reply.status!==204||reply.redirected||(reply.url&&reply.url!==origin+routePath)||
+        reply.headers.has('location')||reply.body){
+        await reply.body?.cancel().catch(()=>{});
+        deny();
+      }
       const epoch=reply.headers.get('x-route-epoch');
-      check(reply.status===204&&!reply.redirected&&!stop.signal.aborted&&Date.now()>=r.time&&Date.now()-r.time<1500&&config.valid(r)&&
+      check(!stop.signal.aborted&&Date.now()>=r.time&&Date.now()-r.time<1500&&config.valid(r)&&
         env.PLAN_ROUTE_HOLD_ORIGIN===origin&&env.PLAN_ROUTE_HOLD_RESOURCE===resource&&
         uid(epoch)&&epoch!==q.installation&&(take||epoch===q.epoch)&&
         same(config.sign('ACK',r,epoch,proof),reply.headers.get('x-route-ack')));

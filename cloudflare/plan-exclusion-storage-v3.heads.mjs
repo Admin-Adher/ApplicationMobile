@@ -60,7 +60,7 @@ export function storageHeadBatch(env,scope,entries,send){
     const bytes=Buffer.from(JSON.stringify([2,start,randomBytes(16).toString('hex'),entries]));
     check(bytes.length<=maxBytes&&current().seal===config.seal&&origin===env.PLAN_STORAGE_HEAD_ORIGIN);
     const req=new Request(origin+path,{method:'POST',body:bytes,cache:'no-store',credentials:'omit',
-      redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(timeout),
+      redirect:'manual',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(timeout),
       headers:{'content-type':'application/json','x-storage-head-proof':config.sign('POST',bytes)}});
     const result=await send(req);
     try{

@@ -57,7 +57,7 @@ for(const pin of pins)it('binds only the pinned '+pin.resource+' epoch and refus
   expect(send).toHaveBeenCalledTimes(4);
   for(const [url,init] of send.mock.calls){
     expect(url).toBe(common.PLAN_CONTROL_HOLD_ORIGIN+'/api/cron/plan-control-hold');
-    expect(init).toMatchObject({method:'POST',redirect:'error',cache:'no-store',credentials:'omit'});
+    expect(init).toMatchObject({method:'POST',redirect:'manual',cache:'no-store',credentials:'omit'});
     expect(init.body).toBeUndefined();
     for(const value of [pilot.org,pilot.site,command.token,'never forward this',pin.secret])
       expect(JSON.stringify(init)).not.toContain(value);
@@ -136,4 +136,20 @@ it('rejects unsigned, reflected, stale, cross-resource or failed observations',a
     await expect(a.inspectOwnership(q)).rejects.toThrow('PLAN_CONTROL_CLOSED');
   }
   await expect(a.inspectOwnership({...pin.inspect(),epoch:randomUUID()})).rejects.toThrow('PLAN_CONTROL_CLOSED');
+});
+
+it('refuses a redirect, changed URL or Location even with authentic proof headers',async()=>{
+  for(const kind of ['status','location','url','redirected']){
+    const send=vi.fn(async(target:string,init:RequestInit)=>{
+      const good=await receive(target,init);
+      const reply=new Response(null,{status:kind==='status'?307:204,headers:good.headers});
+      if(kind==='location')reply.headers.set('location','https://other.invalid');
+      if(kind==='url')Object.defineProperty(reply,'url',{value:'https://other.invalid'});
+      if(kind==='redirected')Object.defineProperty(reply,'redirected',{value:true});
+      return reply;
+    });
+    const a=await driver(pins[0],send);
+    await expect(a.takeOwnership(pins[0].take())).rejects.toThrow();
+    expect(send).toHaveBeenCalledTimes(1);
+  }
 });

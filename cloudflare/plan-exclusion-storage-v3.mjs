@@ -111,7 +111,7 @@ async function packedRoutes(env,send){
     new Set(list.map(p=>p.name)).size===3&&new Set(list.map(p=>p.version)).size===3);
   const get=async path=>{
     const url='https://api.cloudflare.com/client/v4/accounts/'+pins.account+'/workers/scripts/'+path;
-    const request=new Request(url,{redirect:'error',cache:'no-store',credentials:'omit',
+    const request=new Request(url,{redirect:'manual',cache:'no-store',credentials:'omit',
       signal:AbortSignal.timeout(2000),headers:{authorization:'Bearer '+token}});
     const response=await send(request);
     try{
@@ -152,7 +152,7 @@ async function locks(env,objects,send){
     (region===undefined||region==='eu')&&typeof secret==='string'&&/^[A-Za-z0-9_-]{32,256}$/.test(secret)&&
     !Object.keys(env).some(k=>k!=='PLAN_R2_LOCK_TOKEN'&&env[k]===secret));
   const target='https://api.cloudflare.com/client/v4/accounts/'+account+'/r2/buckets/'+bucket+'/lock';
-  const request=new Request(target,{method:'GET',redirect:'error',cache:'no-store',credentials:'omit',
+  const request=new Request(target,{method:'GET',redirect:'manual',cache:'no-store',credentials:'omit',
     signal:AbortSignal.timeout(2000),headers:{authorization:'Bearer '+secret,
       ...(region?{'cf-r2-jurisdiction':region}:{})}});
   const response=await send(request);

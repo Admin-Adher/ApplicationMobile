@@ -26,13 +26,14 @@ async function fixture(t){
   const env={PLAN_DB:source,PLAN_DDL_SCOPE:JSON.stringify(scope),PLAN_DDL_MODE:'sealed-v1',PLAN_DDL_INVENTORY_TOKEN:nonce()};
   const ctl={};
   const send=async(url,init)=>{
-    assert.equal(init.method,'GET');assert.equal(init.redirect,'error');
+    assert.equal(init.method,'GET');assert.equal(init.redirect,'manual');
     const path=new URL(url).pathname.split('/').pop();
     if(ctl.denied===path)return new Response(null,{status:403});
     const result=path===database?{uuid:database,version:'production'}:path==='members'?
       [{id:member,status:'accepted',api_access_enabled:false,policies:[],roles:[{id:role,permissions:{
         worker:{edit:false},d1:{edit:Boolean(ctl.edit)}}}]}]:ctl.tokens??[];
-    return Response.json({success:true,errors:[],result,result_info:{count:result.length,page:1,total_count:ctl.partial?3:result.length}});
+    return Response.json({success:true,errors:[],result,result_info:{count:result.length,page:1,total_count:ctl.partial?3:result.length}},
+      {status:ctl.redirect?307:200,headers:ctl.location?{location:'https://other.invalid'}:{}});
   };
   const driver=()=>createD1Admin(storage,env,send);
   const q={domain:'control',resource:'d1-ddl',org:scope.org,site:scope.site,adapter:scope.adapter,
@@ -52,7 +53,7 @@ test('D1 ownership rejects unreviewed changes and quarantines the persisted inst
 });
 test('a writable member, unknown token or incomplete control API is never a grant',async t=>{
   const {driver,ctl,q}=await fixture(t);
-  for(const s of [{edit:true},{partial:true},{tokens:[{status:'active'}]},{denied:'tokens'},{denied:'members'}]){
+  for(const s of [{redirect:true},{location:true},{edit:true},{partial:true},{tokens:[{status:'active'}]},{denied:'tokens'},{denied:'members'}]){
     Object.assign(ctl,s);
     await assert.rejects(driver().takeOwnership(q),{message:'PLAN_D1_ADMIN_CLOSED'});
     for(const k in s)delete ctl[k];

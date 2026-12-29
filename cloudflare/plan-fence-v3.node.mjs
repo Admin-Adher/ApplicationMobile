@@ -220,10 +220,10 @@ test('a signed server witness replaces only the SQL probe and detects a restored
   delete env.PLAN_FENCE_PG;
   const api={PLAN_FENCE_MODE:'epoch-v1',PLAN_FENCE_SECRET:secret,PLAN_FENCE_TARGET:JSON.stringify(target)};
   const calls=[];
-  let epoch=randomUUID()+'/11',replay,old;
+  let epoch=randomUUID()+'/11',replay,old,redirect;
   t.mock.method(globalThis,'fetch',async(url,init)=>{
     assert.equal(url,env.PLAN_FENCE_ORIGIN+'/api/cron/plan-fence-proof');
-    assert.equal(init.redirect,'error');
+    assert.equal(init.redirect,'manual');
     assert.equal(init.cache,'no-store');
     assert.equal(init.body,undefined);
     assert.ok(!JSON.stringify(init.headers).includes(secret));
@@ -234,6 +234,15 @@ test('a signed server witness replaces only the SQL probe and detects a restored
       return {challenge:p.p_challenge,epoch,observed:Date.now()};
     });
     old=result;
+    if(redirect){
+      // Even a valid receipt cannot authorize a redirect or its destination.
+      const headers=new Headers(result.headers);
+      if(redirect!=='url'&&redirect!=='followed')headers.set('location','https://untrusted.invalid/');
+      const altered=new Response(null,{status:typeof redirect==='number'?redirect:204,headers});
+      if(redirect==='followed')Object.defineProperty(altered,'redirected',{value:true});
+      if(redirect==='url')Object.defineProperty(altered,'url',{value:'https://untrusted.invalid/'});
+      return altered;
+    }
     return result;
   });
   const verify=(extra={})=>verifyPlanFence({...env,...extra},x.claim);
@@ -251,6 +260,12 @@ test('a signed server witness replaces only the SQL probe and detects a restored
   await deny(verify({PLAN_FENCE_MODE:undefined}));
   await deny(verify({PLAN_FENCE_SCOPE:JSON.stringify({...scope,site:'different'})}));
   assert.equal(calls.length,4);
+  for(redirect of [301,302,303,307,308,204,'url','followed']){
+    const before=calls.length;
+    await deny(verify());
+    assert.equal(calls.length,before+1);
+  }
+  redirect=undefined;
   const {command}=sessionBindings({...x,env});
   await withFenceSession(command,async scoped=>{
     assert.equal((await scoped.PLAN_FENCE.verifyFence(x.claim)).liveReadersOnly,true);

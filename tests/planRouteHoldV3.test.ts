@@ -112,7 +112,7 @@ it.each(jobs)('checks the current primary epoch on every %s call without exposin
   expect(send).toHaveBeenCalledTimes(4);
   expect(control.mock.calls.filter(([url])=>url.includes('/workers/workers?'))).toHaveLength(resource===jobs[0]?0:4);
   for(const [url,opts] of [...send.mock.calls,...control.mock.calls]){
-    expect(opts).toMatchObject({redirect:'error',cache:'no-store',credentials:'omit'});
+    expect(opts).toMatchObject({redirect:url.startsWith(origin+'/')?'manual':'error',cache:'no-store',credentials:'omit'});
     expect(opts.body).toBeUndefined();
     const h=new Headers(opts.headers);
     if(url.startsWith(origin+'/'))expect(h.has('authorization')).toBe(false);
@@ -224,4 +224,20 @@ it('refuses inaccessible namespaces, unknown versions and unsigned inventory req
   await expect(tampered.driver.inspectOwnership(inspect(jobs[1]))).rejects.toThrow();
   expect(tampered.control).not.toHaveBeenCalled();
   expect(mocks.rpc).not.toHaveBeenCalled();
+});
+
+it('never accepts a redirected receipt with an otherwise valid route proof',async()=>{
+  for(const kind of ['status','location','url','redirected']){
+    const {driver,send}=await setup(jobs[0]);
+    send.mockImplementationOnce(async(target,init)=>{
+      const good=await POST(new Request(target,init));
+      const reply=new Response(null,{status:kind==='status'?307:204,headers:good.headers});
+      if(kind==='location')reply.headers.set('location','https://other.invalid');
+      if(kind==='url')Object.defineProperty(reply,'url',{value:'https://other.invalid'});
+      if(kind==='redirected')Object.defineProperty(reply,'redirected',{value:true});
+      return reply;
+    });
+    await expect(driver.takeOwnership(take(jobs[0]))).rejects.toThrow();
+    expect(send).toHaveBeenCalledTimes(1);
+  }
 });

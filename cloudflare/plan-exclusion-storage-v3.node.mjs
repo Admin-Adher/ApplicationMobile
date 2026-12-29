@@ -99,7 +99,7 @@ test('rechecks native indefinite rules on both sides of conditional HEAD, restar
       assert.equal(req.url,'https://api.cloudflare.com/client/v4/accounts/'+env.PLAN_R2_ACCOUNT_ID+'/r2/buckets/documents-demo/lock');
       assert.equal(req.headers.get('authorization'),'Bearer '+env.PLAN_R2_LOCK_TOKEN);
       assert.equal(req.headers.get('cf-r2-jurisdiction'),'eu');
-      assert.equal(req.redirect,'error');
+      assert.equal(req.redirect,'manual');
     }else{
       assert.equal(req.url,'https://'+env.PLAN_R2_ACCOUNT_ID+'.eu.r2.cloudflarestorage.com/documents-demo/docs/a%20b.pdf');
       assert.equal(req.headers.get('if-match'),'"etag1"');
@@ -151,7 +151,9 @@ test('no account-wide, partial, temporary, ambiguous, stale or disappeared rule 
     await deny(create().takeOwnership(take()));
   }
   cfg.rule=rule;
-  for(const reply of [()=>Response.redirect('https://invalid.invalid'),()=>Response.json({success:false,result:{rules:[rule]}}),
+  for(const reply of [()=>Response.redirect('https://invalid.invalid'),
+    ()=>Response.json({success:true,errors:[],result:{rules:[rule]}},{headers:{location:'https://other.invalid'}}),
+    ()=>Response.json({success:false,result:{rules:[rule]}}),
     ()=>Response.json({success:true,errors:[],result:{rules:[rule,rule]}}),
     ()=>Response.json({success:true,errors:[],result:{rules:[rule]},junk:'x'.repeat(262144)}),
     ()=>{throw Error('private upstream failure');}]){
@@ -233,7 +235,7 @@ test('packed migration rejects altered layers and reads only the sealed SQLite c
   const inspect={...take('kv-writers'),epoch,baseline:scope.baseline,hold:randomUUID()};
   assert.equal((await create().inspectOwnership(inspect)).epoch,epoch);
   assert.equal((await seal()).epoch,epoch);
-  assert(calls.length>0&&calls.every(req=>req.method==='GET'&&req.url.includes('/workers/scripts/')));
+  assert(calls.length>0&&calls.every(req=>req.method==='GET'&&req.redirect==='manual'&&req.url.includes('/workers/scripts/')));
   const bytes=new Uint8Array(await new Response(read()).arrayBuffer());
   assert.equal(bytes.length,packed.length);
   assert(bytes.every(n=>n===91));
@@ -261,8 +263,17 @@ test('presigner proof, stable source seal, native PUT completion barrier and ful
   data.media=true;
   await deny(admit());
   assert.equal(db.prepare("select * from sqlite_master where name='put_drain'").get(),undefined);
+  cfg.inspect=async req=>{
+    assert.equal(req.redirect,'manual');
+    const ack=await inspectUploadGuard(req,server,()=>env.PLAN_SOURCE_R2_PIN);
+    ack.headers.set('location','https://other.invalid');
+    return ack;
+  };
+  await deny(admit());
+  assert.equal(db.prepare("select * from sqlite_master where name='put_drain'").get(),undefined);
   let prior;
   cfg.inspect=async req=>{
+    assert.equal(req.redirect,'manual');
     const ack=await inspectUploadGuard(req,server,()=>env.PLAN_SOURCE_R2_PIN);
     prior=ack.clone();
     return ack;

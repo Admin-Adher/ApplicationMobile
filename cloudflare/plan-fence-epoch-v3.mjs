@@ -31,12 +31,13 @@ export async function fenceObservation(env,scope){
       separate(env)&&pinned(origin));
     const challenge=randomBytes(16).toString('hex'),at=Date.now();
     const mac=signature(scope,env.PLAN_FENCE_SECRET,at,challenge);
-    const reply=await fetch(origin+path,{method:'POST',redirect:'error',cache:'no-store',
+    const reply=await fetch(origin+path,{method:'POST',redirect:'manual',cache:'no-store',
       signal:AbortSignal.timeout(2400),credentials:'omit',referrerPolicy:'no-referrer',
       headers:{'x-fence-at':String(at),'x-fence-challenge':challenge,'x-fence-proof':mac('POST').toString('hex')}});
     if(reply.body)await reply.body.cancel();
     const epoch=reply.headers.get('x-fence-epoch'),time=reply.headers.get('x-fence-time');
-    check(reply.status===204&&!reply.redirected&&validTime(at)&&validEpoch(epoch)&&
+    check(reply.status===204&&!reply.redirected&&!reply.headers.has('location')&&
+      (!reply.url||reply.url===origin+path)&&validTime(at)&&validEpoch(epoch)&&
       typeof time==='string'&&/^[1-9]\d{12}$/.test(time)&&validTime(Number(time))&&
       matches(reply.headers.get('x-fence-receipt'),mac('ACK',epoch,Number(time))));
     return epoch;

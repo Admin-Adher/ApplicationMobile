@@ -57,14 +57,18 @@ export function createLegacyJobsDriver(env,send=globalThis.fetch){
       const request={installation:q.installation,epoch:take?null:q.epoch,challenge:q.challenge,time:Date.now()};
       const origin=env.PLAN_JOB_HOLD_ORIGIN;
       check(config.live(request)&&jobHoldOrigin(origin));
-      const reply=await send(origin+jobHoldPath,{method:'POST',redirect:'error',cache:'no-store',
+      const reply=await send(origin+jobHoldPath,{method:'POST',redirect:'manual',cache:'no-store',
         credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(1500),
         headers:{'x-job-time':String(request.time),'x-job-install':request.installation,
           'x-job-challenge':request.challenge,...(take?{}:{'x-job-epoch':request.epoch}),
           'x-job-proof':config.sign('POST',request,null)}});
-      if(reply.body)await reply.body.cancel();
+      if(reply.status!==204||reply.redirected||(reply.url&&reply.url!==origin+jobHoldPath)||
+        reply.headers.has('location')||reply.body){
+        await reply.body?.cancel().catch(()=>{});
+        deny();
+      }
       const epoch=reply.headers.get('x-job-epoch');
-      check(reply.status===204&&!reply.redirected&&config.live(request)&&env.PLAN_JOB_HOLD_ORIGIN===origin&&
+      check(config.live(request)&&env.PLAN_JOB_HOLD_ORIGIN===origin&&
         uid(epoch)&&epoch!==q.installation&&(take||epoch===q.epoch)&&
         config.verify('ACK',request,epoch,reply.headers.get('x-job-ack')));
       return take||inspect?{...q,epoch,inFlight:0}:{...q,outcome:'declined',expires:null};

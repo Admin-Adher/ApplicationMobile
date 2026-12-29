@@ -55,14 +55,18 @@ export function createControlDriver(env,send=globalThis.fetch){
       const request={installation:q.installation,epoch:take?null:q.epoch,challenge:q.challenge,time:Date.now()};
       const origin=env.PLAN_CONTROL_HOLD_ORIGIN;
       check(config.live(request)&&jobHoldOrigin(origin));
-      const reply=await send(origin+controlPath,{method:'POST',redirect:'error',cache:'no-store',
+      const reply=await send(origin+controlPath,{method:'POST',redirect:'manual',cache:'no-store',
         credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(1500),
         headers:{'x-control-resource':resource,'x-control-time':String(request.time),
           'x-control-install':request.installation,'x-control-challenge':request.challenge,
           ...(take?{}:{'x-control-epoch':request.epoch}),'x-control-proof':config.sign('POST',request,null)}});
-      if(reply.body)await reply.body.cancel();
+      if(reply.status!==204||reply.redirected||(reply.url&&reply.url!==origin+controlPath)||
+        reply.headers.has('location')||reply.body){
+        await reply.body?.cancel().catch(()=>{});
+        deny();
+      }
       const epoch=reply.headers.get('x-control-epoch');
-      check(reply.status===204&&!reply.redirected&&config.live(request)&&env.PLAN_CONTROL_HOLD_ORIGIN===origin&&
+      check(config.live(request)&&env.PLAN_CONTROL_HOLD_ORIGIN===origin&&
         env.PLAN_CONTROL_HOLD_RESOURCE===resource&&uid(epoch)&&epoch!==q.installation&&(take||epoch===q.epoch)&&
         config.verify('ACK',request,epoch,reply.headers.get('x-control-ack')));
       return take||inspect?{...q,epoch,inFlight:0}:{...q,outcome:'declined',expires:null};

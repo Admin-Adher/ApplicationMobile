@@ -45,7 +45,7 @@ it('binds the private worker to the same SQL claim and refuses all legacy execut
   expect(send).toHaveBeenCalledTimes(4);
   for(const [url,init] of send.mock.calls){
     expect(url).toBe(env.PLAN_JOB_HOLD_ORIGIN+'/api/cron/plan-job-hold');
-    expect(init).toMatchObject({method:'POST',redirect:'error',cache:'no-store',credentials:'omit'});
+    expect(init).toMatchObject({method:'POST',redirect:'manual',cache:'no-store',credentials:'omit'});
     expect(init.body).toBeUndefined();
     for(const value of [pilot.org,pilot.site,command.token,'never forward this',env.PLAN_JOB_HOLD_SECRET])
       expect(JSON.stringify(init)).not.toContain(value);
@@ -128,4 +128,20 @@ it('fails closed on primary errors, mixed receipts, late replies and an offline 
     return good;
   });
   await expect(late.inspectOwnership(inspect())).rejects.toThrow('PLAN_JOB_CLOSED');
+});
+
+it('refuses a redirect, changed URL or Location even with authentic proof headers',async()=>{
+  for(const kind of ['status','location','url','redirected']){
+    const send=vi.fn(async(target:string,init:RequestInit)=>{
+      const good=await receive(target,init);
+      const reply=new Response(null,{status:kind==='status'?307:204,headers:good.headers});
+      if(kind==='location')reply.headers.set('location','https://other.invalid');
+      if(kind==='url')Object.defineProperty(reply,'url',{value:'https://other.invalid'});
+      if(kind==='redirected')Object.defineProperty(reply,'redirected',{value:true});
+      return reply;
+    });
+    const a=await driver(send);
+    await expect(a.takeOwnership(take())).rejects.toThrow();
+    expect(send).toHaveBeenCalledTimes(1);
+  }
 });

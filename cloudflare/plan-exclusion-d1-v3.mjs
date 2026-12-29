@@ -29,11 +29,13 @@ export async function inspectD1Catalog(db){
 async function inventory(scope,token,send,signal){
   check(typeof token==='string'&&/^[a-zA-Z0-9_-]{32,160}$/.test(token));
   const read=async(path,list=true)=>{
-    const res=await send('https://api.cloudflare.com/client/v4/accounts/'+scope.account+path+(list?'?page=1&per_page=50':''),
+    const url='https://api.cloudflare.com/client/v4/accounts/'+scope.account+path+(list?'?page=1&per_page=50':'');
+    const res=await send(url,
       {method:'GET',headers:{authorization:'Bearer '+token,accept:'application/json'},cache:'no-store',
-        redirect:'error',referrerPolicy:'no-referrer',credentials:'omit',signal});
+        redirect:'manual',referrerPolicy:'no-referrer',credentials:'omit',signal});
     try{
-      check(!res.redirected&&res.status===200);
+      check(res.status===200&&!res.redirected&&(!res.url||res.url===url)&&
+        !res.headers.has('location')&&/^application\/json(?:;|$)/i.test(res.headers.get('content-type')));
       const reader=res.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});
       let raw='',bytes=0;
       for(;;){

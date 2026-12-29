@@ -41,7 +41,7 @@ export async function probeUploads(env,scope,send){
   check(jobHoldOrigin(origin)&&env.PLAN_R2_JURISDICTION===undefined);
   const nonce=randomBytes(16).toString('hex'),time=String(Date.now());
   const mac=sign(env,scope,env.PLAN_R2_ACCOUNT_ID,env.PLAN_R2_BUCKET,env.PLAN_SOURCE_R2_PIN,nonce,time);
-  const req=new Request(origin+path,{method:'POST',redirect:'error',cache:'no-store',credentials:'omit',
+  const req=new Request(origin+path,{method:'POST',redirect:'manual',cache:'no-store',credentials:'omit',
     signal:AbortSignal.timeout(2000),headers:{'x-upload-time':time,'x-upload-nonce':nonce,'x-upload-proof':mac('POST')}});
   const response=await send(req);
   try{

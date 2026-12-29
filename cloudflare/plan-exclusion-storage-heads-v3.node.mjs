@@ -64,7 +64,7 @@ function fixture(t,n=75){
     }
     assert.equal(req.method,'POST');
     assert.equal(req.headers.has('authorization'),false);
-    assert.equal(req.redirect,'error');
+    assert.equal(req.redirect,'manual');
     assert.equal(req.cache,'no-store');
     if(opts.replay)return opts.replay;
     const result=await inspectStorageHeads(opts.change?.(req)??req,server,()=>server.PLAN_SOURCE_R2_PIN,AwsClient,
@@ -84,6 +84,7 @@ function fixture(t,n=75){
         opts.during?.();
         return new Response(null,{headers:{etag:'"'+(opts.bad===row[0]?'stale':row[3])+'"','content-length':'123'}});
       });
+    if(opts.location)result.headers.set('location','https://other.invalid');
     opts.last=result;
     return result;
   }
@@ -160,4 +161,12 @@ test('a replay cannot revalidate the lock and quarantines existing ownership',as
   opts.replay=opts.last;
   await deny(driver.inspectOwnership({...take,epoch,baseline,hold:randomUUID(),challenge:nonce()}));
   assert.equal(db.prepare('select closed from originals').get().closed,1);
+});
+
+test('refuses a Location even with an authentic signed batch acknowledgement',async t=>{
+  const {driver,take,opts,operations}=fixture(t,2);
+  opts.location=true;
+  await deny(driver.takeOwnership(take));
+  assert.equal(opts.last.status,204);
+  assert.deepEqual(operations.map(r=>r.method),['GET','POST']);
 });
