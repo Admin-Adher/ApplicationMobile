@@ -35,6 +35,13 @@ test('consent and live projections enforce the same narrow creator exception',()
   assert.equal(membership(consent),membership(migration));
 });
 
+test('both projections use exactly the same relation guards including the extension pins',()=>{
+  const rule=sql=>sql.match(/select from pg_catalog\.pg_class c\s+left join \(values[^;]+?else false end\)/)[0];
+  assert.equal(rule(consent),rule(migration));
+  assert.equal(rule(migration).match(/'pg_cron','1\.6\.4','supabase_admin'/g)?.length,2);
+  assert.equal(rule(migration).match(/'pg_stat_statements','1\.11','postgres'/g)?.length,2);
+});
+
 // Dedicated local single-user cluster. No listener or production connection.
 const bin=process.env.PLAN_TEST_PG_BIN;
 test('PostgreSQL live projection requires an independently enrolled login, a current session and immutable pins',
@@ -46,7 +53,7 @@ test('PostgreSQL live projection requires an independently enrolled login, a cur
     assert.equal(r.status,0,r.error?.message??r.stderr);
     return r;
   };
-  run('initdb',['-D',dir,'--username=bootstrap_role','--auth-local=reject','--auth-host=reject','--no-locale','--encoding=UTF8','--no-sync']);
+  run('initdb',['-D',dir,'--username=supabase_admin','--auth-local=reject','--auth-host=reject','--no-locale','--encoding=UTF8','--no-sync']);
   function sql(input,error){
     const r=run('postgres',['--single','-D',dir,'postgres'],input+'\n');
     const errors=r.stderr.match(/(?:ERROR|PANIC|FATAL):.*/g)??[];
@@ -87,8 +94,15 @@ ${i===3||i===4?'':add(person,approvals,'publisher',i===1?10:45)}`;
   // Use a real PG17 CREATEROLE grant, with the bootstrap superuser and
   // the managed postgres login deliberately distinct. Each sql() invocation
   // starts a fresh single-user session under the bootstrap identity.
+  // Use the stock PG17 extension in this disposable database. Its two views
+  // are not queried. Drop installer privileges before creating any login.
   sql(`
-create role postgres login nosuperuser createrole;
+create role postgres nologin superuser;
+create schema extensions authorization postgres;
+set role postgres;
+create extension pg_stat_statements with schema extensions version '1.11';`);
+  sql(`
+alter role postgres login nosuperuser createrole;
 set session authorization postgres;
 create role live_reader login noinherit;`);
   sql(flat(`do $$ begin
@@ -175,15 +189,15 @@ ${rows}`);
   };
   // Exercise the real edge, not a second grant with another grantor.
   for(const [bad,undo] of [['set true','set false'],['inherit true','inherit false'],['admin false','admin true']]){
-    const change=opts=>'grant live_reader to postgres with '+opts+' granted by bootstrap_role;';
+    const change=opts=>'grant live_reader to postgres with '+opts+' granted by supabase_admin;';
     drift(change(bad),change(undo));
     assert.equal(live(staff).actor,staff.actor);
   }
   drift('alter role postgres nocreaterole;','alter role postgres createrole;');
   drift('alter role postgres superuser;','alter role postgres nosuperuser;');
   drift('alter role postgres rename to another_creator;','alter role another_creator rename to postgres;');
-  drift('grant live_reader to other_reader with admin true, inherit false, set false granted by bootstrap_role;',
-    'revoke live_reader from other_reader granted by bootstrap_role;');
+  drift('grant live_reader to other_reader with admin true, inherit false, set false granted by supabase_admin;',
+    'revoke live_reader from other_reader granted by supabase_admin;');
   drift('grant live_reader to other_reader;','revoke live_reader from other_reader;');
   drift('grant authenticated to live_reader with admin true, inherit false, set false;',
     'revoke authenticated from live_reader;');
@@ -198,6 +212,61 @@ ${rows}`);
   sql(request('select '+trigger+';'),/trigger functions can only be called as triggers/);
   drift('alter function '+trigger+' security definer;','alter function '+trigger+' security invoker;');
   drift('grant execute on function '+trigger+' to live_reader;','revoke execute on function '+trigger+' from live_reader;');
+  // Direct schema lookup remains unavailable even for PUBLIC view ACLs.
+  sql(request('select * from extensions.pg_stat_statements;'),/permission denied for schema/);
+  drift('grant usage on schema extensions to live_reader;','revoke usage on schema extensions from live_reader;');
+  drift('grant create on schema extensions to live_reader;','revoke create on schema extensions from live_reader;');
+  drift('grant select on extensions.pg_stat_statements to live_reader;',
+    'revoke select on extensions.pg_stat_statements from live_reader;');
+  drift('grant select(userid) on extensions.pg_stat_statements to live_reader;',
+    'revoke select(userid) on extensions.pg_stat_statements from live_reader;');
+  drift('revoke select on extensions.pg_stat_statements_info from public;',
+    'grant select on extensions.pg_stat_statements_info to public;');
+  drift('alter extension pg_stat_statements drop view extensions.pg_stat_statements_info;',
+    'alter extension pg_stat_statements add view extensions.pg_stat_statements_info;');
+  drift('alter schema extensions owner to supabase_admin;','alter schema extensions owner to postgres;');
+  assert.equal(live(staff).actor,staff.actor);
+
+  // The embedded cluster has no scheduler. Prove matching names, owners,
+  // ACLs and RLS are insufficient, then attach both tables to a real local
+  // extension. Substitute its name and version only in this test database.
+  sql(`
+create schema cron;
+create table cron.job(username name);
+create table cron.job_run_details(username name);
+alter table cron.job enable row level security;
+alter table cron.job_run_details enable row level security;
+create policy own on cron.job using (username=current_user);
+create policy own on cron.job_run_details using (username=current_user);
+grant select on cron.job,cron.job_run_details to public;
+grant delete on cron.job_run_details to public;`);
+  blocked();
+  sql('alter extension plpgsql add table cron.job; alter extension plpgsql add table cron.job_run_details;');
+  blocked();
+  const original=flat(migration.match(/create function private\.plan_v3_live_account\([\s\S]*?\$\$;/)[0])
+    .replace('create function','create or replace function');
+  const simulated=original.replaceAll("'pg_cron','1.6.4'","'plpgsql','1.0'");
+  sql(simulated);
+  assert.equal(live(staff).actor,staff.actor);
+  for(const name of ['job','job_run_details'])
+    sql(request('select * from cron.'+name+';'),/permission denied for schema/);
+  drift('grant usage on schema cron to public;','revoke usage on schema cron from public;');
+  drift('grant delete on cron.job to public;','revoke delete on cron.job from public;');
+  drift('revoke delete on cron.job_run_details from public;','grant delete on cron.job_run_details to public;');
+  drift('grant select on cron.job_run_details to live_reader;','revoke select on cron.job_run_details from live_reader;');
+  drift('grant select(username) on cron.job to public;','revoke select(username) on cron.job from public;');
+  drift('alter table cron.job disable row level security;','alter table cron.job enable row level security;');
+  drift('alter policy own on cron.job using (true);','alter policy own on cron.job using (username=current_user);');
+  drift('alter policy own on cron.job to other_reader;','alter policy own on cron.job to public;');
+  drift('create policy extra on cron.job_run_details using (true);','drop policy extra on cron.job_run_details;');
+  drift('alter extension plpgsql drop table cron.job;','alter extension plpgsql add table cron.job;');
+  drift('create table cron.extra(n int); grant select on cron.extra to public;','drop table cron.extra;');
+  drift('create sequence cron.extra; grant usage on sequence cron.extra to public;','drop sequence cron.extra;');
+  assert.equal(live(staff).actor,staff.actor);
+  sql('alter extension plpgsql drop table cron.job; alter extension plpgsql drop table cron.job_run_details; drop table cron.job,cron.job_run_details; drop schema cron;');
+  sql(original);
+  assert.equal(live(staff).actor,staff.actor);
+
   // Simulate pg_net locally, with no extension, background job or network.
   sql('create schema net; create table net.http_request_queue(id bigint); create table net._http_response(id bigint); grant usage on schema net to public;');
   assert.equal(live(staff).actor,staff.actor);

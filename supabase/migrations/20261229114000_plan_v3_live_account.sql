@@ -136,8 +136,47 @@ begin
                      '42bca84521fb702577082bd69d8e1c9450880872fd8925b796b15dfbaa9ca9c0')
                )
              ),false))
-           or exists (select from pg_catalog.pg_class c where c.relnamespace=n.oid and
-             case when c.relkind='S' then has_sequence_privilege(login,c.oid,'SELECT,UPDATE,USAGE')
+           -- PUBLIC metadata ACLs survive installation of these extensions.
+           -- Pin only the four inaccessible relations. No business table,
+           -- sequence, network object or individual privilege qualifies.
+           or exists (
+             select from pg_catalog.pg_class c
+             left join (values
+               ('cron','job','pg_cron','1.6.4','supabase_admin',array['SELECT']),
+               ('cron','job_run_details','pg_cron','1.6.4','supabase_admin',array['DELETE','SELECT']),
+               ('extensions','pg_stat_statements','pg_stat_statements','1.11','postgres',array['SELECT']),
+               ('extensions','pg_stat_statements_info','pg_stat_statements','1.11','postgres',array['SELECT'])
+             ) m(ns,rel,ext,ver,owner_name,privs)
+               on m.ns=n.nspname::text and m.rel=c.relname::text
+             where c.relnamespace=n.oid and case
+               when m.ns is not null then not coalesce((
+                 not has_schema_privilege(login,n.oid,'USAGE,CREATE')
+                 and c.relowner<>login and c.relowner=n.nspowner
+                 and exists (
+                   select from pg_catalog.pg_depend d
+                   join pg_catalog.pg_extension e on e.oid=d.refobjid
+                   join pg_catalog.pg_roles o on o.oid=e.extowner
+                   where d.classid='pg_catalog.pg_class'::regclass and d.objid=c.oid and d.objsubid=0
+                     and d.refclassid='pg_catalog.pg_extension'::regclass and d.refobjsubid=0 and d.deptype='e'
+                     and e.extname::text=m.ext and e.extversion=m.ver
+                     and e.extowner=c.relowner and o.rolname::text=m.owner_name
+                 )
+                 and not exists (select from pg_catalog.pg_attribute a where a.attrelid=c.oid and a.attacl is not null)
+                 and not exists (select from aclexplode(c.relacl) g where g.grantee=login)
+                 and (select array_agg(g.privilege_type order by g.privilege_type)
+                     from aclexplode(c.relacl) g where g.grantee=0
+                     having bool_and(g.grantor=c.relowner and not g.is_grantable))=m.privs
+                 and (
+                   (m.ns='extensions' and c.relkind='v')
+                   or (m.ns='cron' and c.relkind='r' and c.relrowsecurity and (
+                     select count(*)=1 and bool_and(p.polpermissive and p.polcmd='*'
+                       and p.polroles=array[0::oid] and p.polwithcheck is null
+                       and pg_catalog.pg_get_expr(p.polqual,p.polrelid)='(username = CURRENT_USER)')
+                     from pg_catalog.pg_policy p where p.polrelid=c.oid
+                   ))
+                 )
+               ),false)
+               when c.relkind='S' then has_sequence_privilege(login,c.oid,'SELECT,UPDATE,USAGE')
                when c.relkind in ('r','p','v','m','f') then
                  has_table_privilege(login,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
                  or has_any_column_privilege(login,c.oid,'SELECT,INSERT,UPDATE,REFERENCES')

@@ -299,9 +299,14 @@ cannot isolate them. Keep the existing conversion dispatcher operational.
 
 Rehearse with temporary NOLOGIN roles and roll back all grants before
 considering any connection credentials. Check both the schema and the
-relation privileges. The projection also rejects table privileges inherited
-through PUBLIC on cron metadata and statement statistics, even without
-schema USAGE. Resolve these separately before retiring an extension.
+relation privileges. Only four inaccessible metadata relations can retain
+their specific PUBLIC grants. The two cron tables require pg_cron 1.6.4 and
+the reviewed per-user row policy. The two statement statistics views require
+pg_stat_statements 1.11. Both schemas must deny USAGE and CREATE. Owners,
+extension membership and grants must match the reviewed definitions. A
+new version requires another review. This exception never applies to net.
+Use fresh roles that have never had access to either metadata schema.
+Drain and discard existing sessions if privileges change.
 Do not change shared grants, stop background conversions or enable a login
 merely because the network preflight passes.
 
