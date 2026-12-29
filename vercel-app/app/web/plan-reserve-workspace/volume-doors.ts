@@ -1,5 +1,6 @@
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { WallTrace } from './volume-walls';
+import { entranceSpans } from './volume-entrance';
 import { pairedSwings } from './volume-door-pairs';
 
 // Normalize the scan to the PDF reader's longest side. Only short swing
@@ -146,7 +147,7 @@ function select(spans:{lo:number;hi:number;score:number}[]){
 
 export function doorSpans(sheet:SheetPixels,wall:WallTrace){
   const spans=findSwing(sheet,wall,false);
-  return spans.length?spans:findSwing(sheet,wall,false,true);
+  return entranceSpans(sheet,wall,spans.length?spans:findSwing(sheet,wall,false,true));
 }
 
 // Search outwards from wall ends. These symbols label existing gaps only.

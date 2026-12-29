@@ -4,6 +4,9 @@ import type { VolumeLevel } from './volume-geometry';
 import type { WallTrace } from './volume-walls';
 import { doorSpans, openDoors, parallelSpans } from './volume-doors';
 import { bathroomReturns, fixtureWalls } from './volume-fixtures';
+import { restoreCorridors } from './volume-corridors';
+import { landingMarks } from './volume-landing';
+import { lateralAccess } from './volume-side-access';
 import { insideRoom } from './volume-geometry';
 
 export type VolumeIssue={
@@ -60,7 +63,7 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
   if(level.rooms.length>512||level.rooms.some(r=>r.polygon&&
     (r.polygon.length>512||!r.polygon.every(valid))))return stop('outline');
   const walls=level.structuralWalls??[],glass=level.sliders??[],stairs=level.stairs??[];
-  const other=[level.passages,level.openings,level.doors,level.posts,level.rails,level.thresholds];
+  const other=[level.halls,level.sideAccess,level.passages,level.openings,level.doors,level.posts,level.rails,level.thresholds];
   if(walls.length>512||glass.length>100||stairs.length>100||other.some(x=>x&&x.length>200)||
     [...walls,...glass,...other.flatMap(a=>a??[])].some(s=>!s||!valid(s.a)||!valid(s.b))||
     furniture.some(k=>(level[k]?.length??0)>100)||(level.decks?.length??0)>100)return stop('evidence');
@@ -312,9 +315,14 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
           }
           const gaps=spans.get(line)!;
           if(propose&&!duplicatesOnly)coverage.symbols+=gaps.length;
-          for(const {lo,hi} of gaps){
+          for(const {lo,hi,threshold} of gaps){
             if(!(lo>=0&&hi>lo&&hi<=1))continue;
-            const door={a:mix(line.a,line.b,lo),b:mix(line.a,line.b,hi)};
+            const door={a:mix(line.a,line.b,threshold?.lo??lo),b:mix(line.a,line.b,threshold?.hi??hi)};
+            if(threshold){
+              const p=mix(door.a,door.b,.1),q=mix(door.a,door.b,.9);
+              if(!valid(door.a)||!valid(door.b)||current.some(e=>e!==line&&intersects(p,q,e.a,e.b))||
+                 quads.some(r=>insideRoom(p,r)||r.some((v,i)=>intersects(p,q,v,r[(i+1)%4]))))continue;
+            }
             if(!internalDoor(door,propose&&!duplicatesOnly))continue;
             const middle=mix(door.a,door.b,.5);
             const ref=unique.find(d=>sameDoor(d,door))??door;
@@ -360,6 +368,17 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
       note('wall','return/'+spanId(a,b),mix(a,b,.5));
       if(canAdjust&&!options?.conservative&&!watch.has('sanitary')&&!watch.has('wall')&&!watch.has('door')){
         returns.push(line);result.push(line);sensitive++;changes++;
+      }
+    }
+    if(canAdjust&&!options?.conservative&&!watch.has('wall')&&!watch.has('door')&&
+       !source.doors?.length&&doors.length){
+      for(const line of landingMarks(sheet,result,doors)){
+        checked++;
+        if(!internalDoor(line)||quads.some(q=>insideRoom(line.a,q)||q.some((v,i)=>
+          intersects(line.a,line.b,v,q[(i+1)%4]))))continue;
+        note('wall','landing/'+spanId(line.a,line.b),mix(line.a,line.b,.5));
+        result.splice(result.indexOf(line),1);
+        sensitive++;changes++;
       }
     }
     if(source.structuralWalls&&changes)candidate.structuralWalls=result;
@@ -426,6 +445,22 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
     if(passages.length){
       final.level={...final.level,passages};
       before.checked+=passages.length;
+    }
+  }
+  // Check access only after the independently supported door repairs.
+  // An inferred threshold cannot justify a new swing. Verify both the
+  // unchanged neighbouring geometry and the absence of new flags.
+  if(!options?.conservative&&!watch.has('wall')&&!watch.has('door')&&!watch.has('sanitary')&&
+     !level.halls&&!level.sideAccess&&final.level.structuralWalls&&!final.flags.size){
+    const hall=restoreCorridors(sheet,final.level);
+    if(hall.gaps.length){
+      const side=lateralAccess(sheet,{...final.level,structuralWalls:hall.walls},hall.gaps);
+      const openings=hall.gaps.concat(side.gaps);
+      const updated={...final.level,structuralWalls:side.walls,halls:hall.gaps,sideAccess:side.gaps};
+      if(openings.every(g=>internalDoor(g))&&!measure(updated,false).flags.size){
+        final.level=updated;
+        before.checked+=openings.length;
+      }
     }
   }
   const issues:VolumeIssue[]=[];

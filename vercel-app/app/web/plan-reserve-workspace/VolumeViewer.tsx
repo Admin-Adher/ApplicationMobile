@@ -238,9 +238,9 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const current=scene.find(f=>f.active);
   const inspect=inspection?.id===activeId&&current?.[inspection.kind][inspection.index]?inspection:undefined;
   const featureNames=lang==='fr'?
-    {doors:'Porte rétablie',passages:'Passage existant',baths:'Baignoire',basins:'Vasque',toilets:'WC',bidets:'Bidet',sofas:'Canapé',armchairs:'Fauteuil'}:lang==='es'?
-    {doors:'Puerta recuperada',passages:'Paso existente',baths:'Bañera',basins:'Lavabo',toilets:'Inodoro',bidets:'Bidé',sofas:'Sofá',armchairs:'Sillón'}:
-    {doors:'Restored door',passages:'Existing passage',baths:'Bathtub',basins:'Basin',toilets:'Toilet',bidets:'Bidet',sofas:'Sofa',armchairs:'Armchair'};
+    {doors:'Porte rétablie',passages:'Passage existant',halls:'Accès de vestibule',sideAccess:'Accès probable à la salle de bains',baths:'Baignoire',basins:'Vasque',toilets:'WC',bidets:'Bidet',sofas:'Canapé',armchairs:'Fauteuil'}:lang==='es'?
+    {doors:'Puerta recuperada',passages:'Paso existente',halls:'Acceso de vestíbulo',sideAccess:'Acceso probable al baño',baths:'Bañera',basins:'Lavabo',toilets:'Inodoro',bidets:'Bidé',sofas:'Sofá',armchairs:'Sillón'}:
+    {doors:'Restored door',passages:'Existing passage',halls:'Vestibule opening',sideAccess:'Probable bathroom access',baths:'Bathtub',basins:'Basin',toilets:'Toilet',bidets:'Bidet',sofas:'Sofa',armchairs:'Armchair'};
   const closeInspection=()=>{setInspection(undefined);move(initialCamera);};
   function examine(kind:Inspection['kind'],index=0){
     setInspection({id:activeId,kind,index});
@@ -420,17 +420,22 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
         {showInfo && <div className={css.info} onKeyDown={e=>{if(e.key==='Escape')setShowInfo(false);}}>
           {quality&&<VolumeReview quality={quality} lang={lang} label={current.label} showing={showing}
             toggle={current.texture?locate:undefined} retry={onRecheck}/>}
-          {!fallback&&(['doors','passages','baths','basins','toilets','bidets','sofas','armchairs'] as const).some(k=>current[k].length>0)&&
+          {!fallback&&(['doors','passages','halls','sideAccess','baths','basins','toilets','bidets','sofas','armchairs'] as const).some(k=>current[k].length>0)&&
             <section className={css.examine}>
               <strong>{lang==='fr'?'Examiner en gros plan':lang==='es'?'Examinar de cerca':'Inspect up close'}</strong>
-              {(['doors','passages','baths','basins','toilets','bidets','sofas','armchairs'] as const).map((kind,i)=>{
+              {(['doors','passages','halls','sideAccess','baths','basins','toilets','bidets','sofas','armchairs'] as const).map((kind,i)=>{
                 const n=current[kind].length;
-                const name=(lang==='fr'?['Portes rétablies','Passages existants','Baignoires','Vasques','WC','Bidets','Canapés','Fauteuils']:
-                  lang==='es'?['Puertas recuperadas','Pasos existentes','Bañeras','Lavabos','Inodoros','Bidés','Sofás','Sillones']:
-                  ['Restored doors','Existing passages','Bathtubs','Basins','Toilets','Bidets','Sofas','Armchairs'])[i];
+                const name=(lang==='fr'?['Portes rétablies','Passages existants','Accès des vestibules','Accès probables aux salles de bains','Baignoires','Vasques','WC','Bidets','Canapés','Fauteuils']:
+                  lang==='es'?['Puertas recuperadas','Pasos existentes','Accesos de vestíbulos','Accesos probables a baños','Bañeras','Lavabos','Inodoros','Bidés','Sofás','Sillones']:
+                  ['Restored doors','Existing passages','Vestibule openings','Probable bathroom entrances','Bathtubs','Basins','Toilets','Bidets','Sofas','Armchairs'])[i];
                 return n?<button key={kind} type="button" onClick={()=>examine(kind)}>{name} ({n})</button>:null;
               })}
             </section>}
+          {!!(current.halls.length||current.sideAccess.length)&&<span>
+            {lang==='fr'?'Les accès déduits des seuils sont à vérifier sur le tracé PDF. Ils ne sont pas comptés comme portes battantes.'
+              :lang==='es'?'Comprueba estos accesos en el PDF. No se cuentan como puertas abatibles.'
+              :'Verify inferred access on the PDF. These openings are excluded from swing door counts.'}
+          </span>}
           {selectedSheet&&quality&&<HeightControl key={activeId} level={selectedSheet} lang={lang}
             choice={heights.get(activeId)} change={value=>setHeights(old=>{
               const next=new Map(old);

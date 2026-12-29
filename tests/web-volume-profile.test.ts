@@ -1,6 +1,8 @@
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {afterEach,beforeAll,beforeEach,describe,expect,it,vi} from 'vitest';
+import {readReview,reviewIdentity,updateReview,type Category} from '../vercel-app/app/web/plan-reserve-workspace/volume-learning';
+import {connectChecks,delta,repeated,type Share} from '../vercel-app/app/web/plan-reserve-workspace/volume-share';
 import {CopilotError} from '../vercel-app/lib/copilot-input';
 import {exchange,parseProfile,profileKey,validMask,type ProfileChange,type StoreCall} from '../vercel-app/lib/volume-profile';
 
@@ -88,6 +90,9 @@ describe('Conditional writes of the private byte',()=>{
 
 const userClient={};
 const mocks=vi.hoisted(()=>({auth:vi.fn(),gate:vi.fn(),scope:vi.fn(),limit:vi.fn(),configured:vi.fn(),sign:vi.fn()}));
+vi.mock('../vercel-app/lib/supabase-browser',()=>({supabaseBrowser:{auth:{
+  getSession:async()=>({data:{session:{user:{id:change.owner},access_token:'fixture-session'}}}),
+}}}));
 vi.mock('../vercel-app/lib/server-auth',()=>({createServiceClient:()=>userClient,authenticateRequest:mocks.auth,enforcePrivateMediaClient:mocks.gate}));
 vi.mock('../vercel-app/lib/copilot-scope',()=>({openScope:mocks.scope}));
 vi.mock('../vercel-app/lib/rateLimit',()=>({checkRateLimit:mocks.limit}));
@@ -189,6 +194,102 @@ describe('POST /api/volume-checks',()=>{
     await check(await post(request()),503);
     expect(mocks.sign).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
+  });
+  it('shares recurring checks across isolated clients through the route and resumes a failed write on reopening',async()=>{
+    const url=pathToFileURL(resolve(import.meta.dirname,'../vercel-app/app/web/plan-reserve-workspace/useVolumeSource.ts')).href;
+    const {syncChecks}=await import(/* @vite-ignore */ url);
+    // Run the real client transport, POST handler and profile merge. Only
+    // external services and identities are simulated. No live fetch fallback.
+    const objects=new Map<string,{body:string;tag:string}>();
+    const writes:string[]=[],payloads:ProfileChange[]=[];
+    let offline=false,interruptions=0;
+    send.mockImplementation(async(input,init)=>{
+      if(input==='/api/volume-checks'){
+        const req=new Request('https://test.invalid'+input,init);
+        if(req.method!=='POST'||req.headers.get('authorization')!=='Bearer fixture-session')return status(401);
+        payloads.push(await req.clone().json());
+        return post(req);
+      }
+      if(!(input instanceof Request))throw Error('Unexpected request');
+      const current=objects.get(input.url);
+      if(input.method==='GET')return current?stored(current.body,current.tag):status(404);
+      if(input.method!=='PUT')return status(405);
+      if(offline){interruptions++;throw new TypeError('Simulated outage');}
+      if(current?input.headers.get('if-match')!==current.tag:input.headers.get('if-none-match')!=='*')return status(412);
+      const body=await input.text();
+      writes.push(body);
+      objects.set(input.url,{body,tag:'"v'+writes.length+'"'});
+      return status(200);
+    });
+    function device(){
+      const entries=new Map<string,string>();
+      const store={getItem:(k:string)=>entries.get(k)??null,setItem:(k:string,v:string)=>entries.set(k,v),
+        removeItem:(k:string)=>entries.delete(k)};
+      let previous:AbortController|undefined;
+      async function open(id:string,projectId=change.projectId){
+        previous?.abort();
+        const controller=previous=new AbortController();
+        const scope={userId:change.owner,projectId};
+        const identity=await reviewIdentity(scope.userId,projectId,'sheet-'+id,'file-'+id,'v1',1,{
+          id,label:'Fixture',width:200,height:200,rooms:[],pins:[],
+          footprints:[[{x:10,y:10},{x:80,y:10},{x:80,y:80},{x:10,y:80}]],
+        });
+        const review=readReview(identity!,store)!;
+        let done!:(state:Share)=>void;
+        const wait=()=>new Promise<Share>(resolve=>{done=resolve;});
+        const start=wait();
+        connectChecks(scope,review,controller.signal,(body,signal)=>syncChecks(scope.userId,body,signal),
+          state=>{if(state.state!=='pending')done(state);},store);
+        const initial=await start;
+        async function assess(choice:Category|'undo'){
+          const before=repeated(review,store);
+          const next=updateReview(review,choice,store)!;
+          const {add,remove}=delta(before,repeated(next,store));
+          if(!add&&!remove)return;
+          const finished=wait();
+          initial.send(add,remove);
+          return finished;
+        }
+        return {initial,assess};
+      }
+      return {open,entries};
+    }
+    const a=device(),b=device(),c=device();
+    const first=await a.open('one');
+    await first.assess('door');
+    await first.assess('door');
+    expect(writes).toEqual([]);
+    expect((await b.open('fresh')).initial.shared).toEqual([]);
+    const second=await a.open('two');
+    expect(await second.assess('door')).toMatchObject({state:'ready',shared:['door']});
+    expect(writes).toEqual(['02']);
+    expect((await b.open('fresh')).initial).toMatchObject({state:'ready',shared:['door']});
+    expect(b.entries.size).toBe(0);
+    expect((await c.open('fresh','unrelated-site')).initial).toMatchObject({state:'ready',shared:[]});
+
+    // One device cannot publish a change. Another adds an independent
+    // category before the first reconnects on a different authorized sheet.
+    await (await a.open('three')).assess('sanitary');
+    const fourth=await a.open('four');
+    offline=true;
+    expect(await fourth.assess('sanitary')).toMatchObject({state:'local'});
+    expect(interruptions).toBe(1);
+    expect(writes).toEqual(['02']);
+    offline=false;
+    await (await b.open('five')).assess('stairs');
+    expect(await (await b.open('six')).assess('stairs')).toMatchObject({shared:['door','stairs']});
+    expect((await a.open('seven','unrelated-site')).initial.shared).toEqual([]);
+    expect((await a.open('seven')).initial).toMatchObject({state:'ready',shared:['door','stairs','sanitary']});
+    expect((await c.open('eight')).initial.shared).toEqual(['door','stairs','sanitary']);
+    expect(c.entries.size).toBe(0);
+    expect(writes).toEqual(['02','22','a2']);
+    expect(objects.size).toBe(1);
+    expect(await (await a.open('four')).assess('undo')).toMatchObject({shared:['door','stairs']});
+    expect((await b.open('nine')).initial.shared).toEqual(['door','stairs']);
+    expect((await c.open('ten','unrelated-site')).initial.shared).toEqual([]);
+    expect(writes).toEqual(['02','22','a2','22']);
+    expect(payloads.every(item=>!!parseProfile(item))).toBe(true);
+    expect(JSON.stringify(payloads)).not.toMatch(/sheet-|file-|Fixture|vote|footprint/);
   });
   it('expires a stalled project check, even when the dependency ignores abort and resolves late',async()=>{
     vi.useFakeTimers();
