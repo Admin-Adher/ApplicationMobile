@@ -76,7 +76,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       strip(along(Math.max(0,t-post*.64)),along(Math.min(1,t+post*.64)),gauge*.81,.20,.89,frame,frame);
     }
   }
-  function slider(a:Point,b:Point,gauge:number) {
+  function slider(a:Point,b:Point,gauge:number,panels?:number) {
     // Slider tracks, unlike a punched window, run down to the floor.
     const glass:RGB=blue?[188,212,247]:[214,225,230],frame:RGB=[132,141,150];
     const along=(f:number)=>({x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f});
@@ -86,7 +86,9 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     strip(a,b,gauge,.91,1);
     const length=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
     const post=Math.min(.09,Math.max(1,gauge*.15)/length);
-    for(const t of [0,1/3,2/3,1]){
+    const count=panels===5||panels===6?panels:3;
+    for(let i=0;i<=count;i++){
+      const t=i/count;
       strip(along(Math.max(0,t-post*.6)),along(Math.min(1,t+post*.6)),gauge*.62,.045,.9,frame,frame);
     }
   }
@@ -299,7 +301,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       const mesh=lightBuffer(light.width,light.height,pixels.data,rise*scale,f.tilt,blue,!moving);
       for(const {a,b} of f.rails)mesh.strip(screen(a),screen(b),gauge*scale*.72,0,.12);
       for(const {a,b} of f.posts)mesh.strip(screen(a),screen(b),gauge*scale*.93);
-      for(const {a,b} of f.sliders)mesh.slider(screen(a),screen(b),gauge*scale);
+      for(const {a,b,panels} of f.sliders)mesh.slider(screen(a),screen(b),gauge*scale,panels);
+      for(const {a,b} of f.thresholds)mesh.strip(screen(a),screen(b),gauge*scale,0,.022,[207,206,205],[222,221,219]);
       for(const bed of f.beds)mesh.bed(bed.map(screen));
       for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
       for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,1,undefined,undefined,gauge*scale*.32);

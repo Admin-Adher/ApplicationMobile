@@ -175,22 +175,23 @@ export async function sheetGeometry(
     if (!rooms.length) throw Error('EMPTY');
     const footprints=volumeFootprint(raster,analysis,rooms);
     if(raster&&footprints.length){
-      const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairs},{traceGallery},{traceSliders},{traceTerraceEdges}]=await Promise.all([
+      const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairs},{traceGallery},{traceSliders},{traceTerraceEdges},{tracePassage}]=await Promise.all([
         import('./volume-joins'),import('./volume-openings'),import('./volume-furniture'),import('./volume-stairs'),
-        import('./volume-gallery'),import('./volume-sliders'),import('./volume-terraces')
+        import('./volume-gallery'),import('./volume-sliders'),import('./volume-terraces'),import('./volume-passage')
       ]);
       registrationWalls=traceVolumeWalls(raster,footprints);
       const joined=refineWallJoints(registrationWalls,raster.width,raster.height);
       const gallery=traceGallery(raster,joined,footprints);
       const glass=traceSliders(raster,gallery.walls,footprints);
       const terraces=traceTerraceEdges(raster,glass.walls,footprints,rooms,glass.sliders,analysis.interiors);
-      const structuralWalls=terraces.walls;
+      const passage=tracePassage(raster,terraces.walls,footprints,glass.sliders);
+      const structuralWalls=passage.walls;
       const openings=traceVolumeOpenings(raster,structuralWalls,footprints);
       const beds=traceBeds(raster,rooms);
       const stairs=traceStairs(raster,registrationWalls,footprints);
       const cover=traceCover(raster,footprints,stairs);
       surfaces={footprints,texture:image,structuralWalls,openings,beds,stairs,cover,
-        posts:gallery.posts,rails:[...gallery.rails,...terraces.edges],sliders:glass.sliders};
+        thresholds:passage.thresholds,posts:gallery.posts,rails:[...gallery.rails,...terraces.edges],sliders:glass.sliders};
     }
   }
   const axes = features.filter(f => f.axis && f.kind === 'symbol' && !f.reference && !f.candidate)

@@ -194,8 +194,8 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const current=scene.find(f=>f.active);
   const selected=current?.markers.find(m=>m.pin.id===selectedPinId);
   const focus=picked?.floor===activeId && picked.pin===selectedPinId ? picked.room : selected?.room;
-  const optional=scene.some(f=>f.cover || f.openings.length || f.beds.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length);
-  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,beds:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[]})),[details,scene]);
+  const optional=scene.some(f=>f.cover || f.openings.length || f.beds.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
+  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,beds:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
   const canTrace=scene.some(f=>f.texture);
   const drawing=ink && canTrace;
   const previousCamera=useRef(camera);

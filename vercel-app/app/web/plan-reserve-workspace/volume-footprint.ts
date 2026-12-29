@@ -280,10 +280,44 @@ export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnal
     // In a slanted suite the detection pass on the undistorted sheet
     // may see walls that have subpixel gaps in the smaller JPEG.
     // Reuse a measured polygon only where the drawing supports its rim.
+    // A rotated wing on the same page must not disqualify an upright
+    // room. Test its measured contour against paired orthogonal strokes
+    // as well, without filling unrelated components from a second mask.
     const near=walls.slice();
+    const orthogonal=partitions(raster,false);
+    for(let i=0;i<near.length;i++) if(orthogonal[i])near[i]=1;
     filter(near,tmp,w,Math.max(2,Math.round(extent*.003)),true);
     const verified=rooms.filter(room=>supportedRim(room.polygon,near,w,h,.65));
     supportMask(w,h,{...analysis,interiors:[]},verified,slab,1);
+    // A furniture symbol can notch a door-derived outline. Recover the
+    // floor only when a second closed outline on the same sheet agrees
+    // with its extents and its own walls. Never modify a room or a metric.
+    const interiors=analysis.interiors??[];
+    const doors=new Set(interiors.filter(i=>i.clue==='door'&&!i.fragment&&!i.terrace&&!i.sharedFor).map(i=>i.polygon));
+    const bounds=(ring:Point[])=>{
+      const xs=ring.map(p=>p.x),ys=ring.map(p=>p.y);
+      let area=0;
+      for(let i=0;i<ring.length;i++){
+        const a=ring[i],b=ring[(i+1)%ring.length];
+        area+=a.x*b.y-b.x*a.y;
+      }
+      const x=Math.min(...xs),y=Math.min(...ys),right=Math.max(...xs),end=Math.max(...ys);
+      return {x,y,right,end,area:Math.abs(area)/2};
+    };
+    const accepted=verified.filter(r=>!r.confirmed && r.polygon && doors.has(r.polygon)).map(r=>bounds(r.polygon!));
+    const closed:PlanFeature[]=[];
+    for(const i of interiors){
+      if(!accepted.length||closed.length>96)break;
+      if(i.clue!=='closed'||i.fragment||i.terrace||i.sharedFor||!i.polygon||i.polygon.length>512)continue;
+      const b=bounds(i.polygon),dx=(b.right-b.x)*.14,dy=(b.end-b.y)*.14;
+      if(!(b.area>0 && b.area>(b.end-b.y)*(b.right-b.x)*.82))continue;
+      if(!accepted.some(a=>b.area>a.area && b.area<1.38*a.area &&
+         Math.abs(a.x-b.x)<dx && Math.abs(a.right-b.right)<dx &&
+         Math.abs(a.y-b.y)<dy && Math.abs(a.end-b.end)<dy))continue;
+      if(!supportedRim(i.polygon,near,w,h,.86))continue;
+      closed.push({id:'slab',label:'',x:i.x,y:i.y,kind:'room',polygon:i.polygon});
+    }
+    supportMask(w,h,{...analysis,interiors:[]},closed,slab,1);
   }
   // Add only actual wall ink beside a verified cell. Closing is restricted
   // to enclosed sub-wall-width seams, never across open space between wings.

@@ -83,7 +83,58 @@ function movingPanels(light:(t:number,n:number)=>number,length:number) {
   return false;
 }
 
-export function traceSliders(raster:SheetPixels,walls:WallTrace[],footprints:Point[][]):{walls:WallTrace[];sliders:WallTrace[]} {
+
+// In an oblique view a one-pixel rail can jump between scan lines.
+// Sample in the frame of the wall and integrate the light between two
+// dark rails. The panel overlaps have a different depth at each leaf.
+function angled(light:(t:number,n:number)=>number,len:number){
+  const n=Math.floor(len);
+  const rows=Array.from({length:25},(_,j)=>{
+    const row=new Float32Array(n+1);
+    for(let i=0;i<n;i++)row[i+1]=row[i]+light(i,j-12);
+    return row;
+  });
+  const avg=(j:number,t:number,rad:number)=>{
+    const a=Math.round((t-rad)*n),b=Math.round((t+rad)*n);
+    return (rows[j][b]-rows[j][a])/(b-a);
+  };
+  const full=(j:number)=>avg(j,.5,.427)<65;
+  for(let lo=4;lo<=14;lo++)for(let hi=lo+3;hi<=Math.min(lo+8,20);hi++){
+    if(!full(lo)||!full(hi))continue;
+    const channel=(t:number,r:number)=>{
+      let sum=0;
+      for(let j=lo+1;j<hi;j++)sum+=avg(j,t,r);
+      return sum/255;
+    };
+    const depths=Array.from({length:6},(_,k)=>channel((k+.5)/6,.046));
+    const steps=Array.from({length:3},(_,k)=>channel((k+.5)/3,.08));
+    if(Math.max(...depths)<1.52||Math.min(...depths)>.37)continue;
+    if(lo>4&&full(lo-1)||hi<20&&full(hi+1))continue;
+    const arrow=(count:number,t:number)=>{
+      const r=1/count;
+      let best=-100;
+      for(const row of [lo-1,lo-2,lo-3,lo-4,hi+1,hi+2,hi+3,hi+4]) {
+        const center=avg(row,t,r*.15);
+        const outer=Math.min(avg(row,t-r*.36,r*.06),avg(row,t+r*.36,r*.06));
+        best=Math.max(best,outer-center);
+      }
+      return best
+    };
+    const [a,b,c,d,e,f]=depths;
+    const graded=(x:number,y:number,z:number)=>x<.43&&y>x+.32&&y<1.38&&z>Math.max(1.48,y+.46);
+    if(graded(a,b,c)&&graded(f,e,d)&&Math.abs(b-e)<.42 &&
+      [1,2,3,4].filter(k=>arrow(6,(k+.5)/6)>54).length>=2)return 6;
+    if((graded(steps[0],steps[1],steps[2])||graded(steps[2],steps[1],steps[0]))&&
+       arrow(3,.5)>76&&Math.max(arrow(3,1/6),arrow(3,5/6))>76)return 3;
+    const five=Array.from({length:5},(_,k)=>channel((k+.5)/5,.058));
+    for(const [x,y,z,j,k] of [five,[...five].reverse()]){
+      if(graded(k,j,z)&&y>1.45&&x>.45&&x<1.25&&Math.abs(z-y)<.54&&arrow(5,.5)>98)return 5;
+    }
+  }
+}
+
+type Slider=WallTrace & {panels?:number};
+export function traceSliders(raster:SheetPixels,walls:WallTrace[],footprints:Point[][]):{walls:WallTrace[];sliders:Slider[]} {
   const empty={walls,sliders:[] as WallTrace[]};
   const {width:w,height:h,pixels}=raster,extent=Math.max(w,h);
   if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||Math.min(w,h)<50||extent>2400||
@@ -95,7 +146,7 @@ export function traceSliders(raster:SheetPixels,walls:WallTrace[],footprints:Poi
     const a=px(l.a),b=px(l.b),len=Math.hypot(b.x-a.x,b.y-a.y);
     return {a,b,len,u:(b.x-a.x)/len,v:(b.y-a.y)/len};
   });
-  const result:WallTrace[]=[],sliders:WallTrace[]=[];
+  const result:WallTrace[]=[],sliders:Slider[]=[];
   let budget=0;
   for(let i=0;i<traces.length;i++){
     const {a,len,u,v}=traces[i];
@@ -109,8 +160,28 @@ export function traceSliders(raster:SheetPixels,walls:WallTrace[],footprints:Poi
       const t=(other.a.x-a.x)*u+(other.a.y-a.y)*v-a0*(u*other.u+v*other.v)/(u*other.v-v*other.u);
       if(t>=-4&&t<=len+4)cuts.push(Math.max(0,Math.min(len,t)));
     }
-    cuts.sort((x,y)=>x-y);
     const at=(t:number,n=0)=>({x:(a.x+u*t-v*n)*100/w,y:(a.y+v*t+u*n)*100/h});
+    // At an angle the joined wall may stop at the edge of a jamb. The
+    // profile is measured on its exact run, never extended to a neighbour.
+    if(Math.min(Math.abs(u),Math.abs(v))>.01 && len>=75 && len<=extent*.16){
+      if(++budget>640)return empty;
+      const panels=angled((t,n)=>{
+        const x=Math.floor(a.x+u*t-v*n),y=Math.floor(a.y+v*t+u*n);
+        if(x<0||x>=w||y<0||y>=h)return 255;
+        const p=pixels[y*w+x];return ((p&255)+(p>>>8&255)+(p>>>16&255))/3;
+      },len);
+      if(panels && [.15,.5,.85].every(t=>inside(at(len*t),footprints))){
+        const inset=Math.min(5,len*.032);
+        result.push({a:walls[i].a,b:at(inset)},{a:at(len-inset),b:walls[i].b});
+        const p=at(inset),q=at(len-inset);
+        const near=(a:Point,b:Point)=>Math.hypot((a.x-b.x)*w/100,(a.y-b.y)*h/100)<=Math.min(7,len*.043);
+        if(!sliders.some(s=>near(p,s.a)&&near(q,s.b)||near(p,s.b)&&near(q,s.a)))
+          sliders.push({a:p,b:q,panels});
+        if(sliders.length>80)return empty;
+        continue;
+      }
+    }
+    cuts.sort((x,y)=>x-y);
     let last=0;
     for(let j=1;j<cuts.length;j++){
       const from=cuts[j-1],to=cuts[j],length=to-from;
@@ -127,11 +198,38 @@ export function traceSliders(raster:SheetPixels,walls:WallTrace[],footprints:Poi
       const inset=Math.max(2,Math.min(5,length*.032));
       const start=from+inset,end=to-inset;
       result.push({a:at(last),b:at(start)});
-      sliders.push({a:at(start),b:at(end)});
+      sliders.push({a:at(start),b:at(end),panels:3});
       if(sliders.length>80)return empty;
       last=end;
     }
     result.push(last?{a:at(last),b:walls[i].b}:walls[i]);
   }
-  return sliders.length?{walls:result,sliders}:empty;
+  if(!sliders.length)return empty;
+  // An oblique frame can also vote for a second, almost horizontal trace.
+  // Remove only its coincident interval inside the detected glass. Preserve
+  // ends, perpendicular returns and any wall further than the track width.
+  let visible=result;
+  for(const slider of sliders){
+    const a=px(slider.a),b=px(slider.b),len=Math.hypot(b.x-a.x,b.y-a.y);
+    const u=(b.x-a.x)/len,v=(b.y-a.y)/len;
+    if(Math.min(Math.abs(u),Math.abs(v))<.01)continue;
+    const project=(p:Point)=>(p.x-a.x)*u+(p.y-a.y)*v;
+    const distance=(p:Point)=>Math.abs((p.y-a.y)*u-(p.x-a.x)*v);
+    visible=visible.flatMap(wall=>{
+      const x=px(wall.a),y=px(wall.b),start=project(x),end=project(y);
+      if(Math.abs(end-start)<len*.25||Math.max(distance(x),distance(y))>Math.min(7,len*.043)||
+         Math.abs((y.y-x.y)*u-(y.x-x.x)*v)>.047*Math.abs(end-start))return [wall];
+      const low=Math.min(start,end),high=Math.max(start,end);
+      if(Math.min(len,high)-Math.max(0,low)<.85*(high-low))return [wall];
+      const at=(t:number)=>{
+        const k=(t-start)/(end-start);
+        return {x:(x.x+(y.x-x.x)*k)*100/w,y:(x.y+(y.y-x.y)*k)*100/h};
+      };
+      const ends:WallTrace[]=[];
+      if(low<0)ends.push({a:at(low),b:at(0)});
+      if(high>len)ends.push({a:at(len),b:at(high)});
+      return ends;
+    });
+  }
+  return {walls:visible,sliders};
 }

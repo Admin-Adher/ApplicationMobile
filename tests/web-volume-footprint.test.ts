@@ -131,3 +131,28 @@ describe('Slab derived from the printed wall network',()=>{
     expect(await readVolumeRaster('data:image/svg+xml,test')).toBeUndefined();
   });
 });
+
+describe('Mixed orthogonal and rotated rooms',()=>{
+  it('repairs a notch on the slab only with a matching closed contour and preserves a manual edit',()=>{
+    const {stroke,raster}=drawing();
+    stroke(10,10,30,1);
+    stroke(10,39,30,1);
+    stroke(10,10,1,30);
+    stroke(39,10,1,12);
+    stroke(39,25,1,15);
+    const door=room(11,11,39,39);
+    door.polygon!.splice(2,0,{x:39,y:20},{x:30,y:20},{x:30,y:27},{x:39,y:27});
+    const diagonal={...room(60,55,75,74),id:'wing',polygon:[{x:60,y:60},{x:70,y:55},{x:75,y:68},{x:65,y:74}]};
+    const clue={x:25,y:25,clue:'door' as const,polygon:door.polygon};
+    const extra={x:25,y:25,clue:'closed' as const,polygon:rectangle(11,11,39,39)};
+    const floor=(interiors:(typeof clue|typeof extra)[])=>volumeFootprint(raster,{...analysis,interiors},[door,diagonal]);
+    const original=JSON.stringify(door);
+    expect(covered(floor([clue]),35,24)).toBe(false);
+    expect(covered(floor([clue,extra]),35,24)).toBe(true);
+    expect(covered(floor([clue,extra]),45,24)).toBe(false);
+    expect(covered(floor([clue,{...extra,polygon:rectangle(14,11,48,39)}]),35,24)).toBe(false);
+    expect(JSON.stringify(door)).toBe(original);
+    door.confirmed=true;
+    expect(covered(floor([clue,extra]),35,24)).toBe(false);
+  });
+});

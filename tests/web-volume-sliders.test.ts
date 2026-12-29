@@ -67,3 +67,31 @@ describe('Multi-track sliding panels',()=>{
     expect(traceSliders(raster,walls,[]).sliders).toHaveLength(0);
   });
 });
+describe('Oblique sliding rails',()=>{
+  function fixture(arrows:boolean,channel:boolean) {
+    const size=1120,pixels=new Uint32Array(size*size).fill(0xffffffff);
+    const pt=(t:number,n:number)=>({x:(400+t*.8-n*.6)*100/size,y:(300+t*.6+n*.8)*100/size});
+    const line=(start:number,end:number,n:number)=>({a:pt(start,n),b:pt(end,n)});
+    const walls=[line(0,144,0),line(0,144,3),line(0,144,11)];
+    const slab=[[pt(-10,-50),pt(155,-50),pt(155,50),pt(-10,50)]];
+    for(let y=285;y<400;y++)for(let x=385;x<530;x++){
+      const t=(x+.5-400)*.8+(y+.5-300)*.6,n=Math.round((y+.5-300)*.8-(x+.5-400)*.6);
+      if(t<0||t>=144)continue;
+      const panel=Math.floor(t/24);
+      const depth=Math.min(panel,5-panel);
+      const travel=arrows&&n===4&&depth>0&&Math.abs(t-(panel+.5)*24)<5;
+      if(travel||(n>=-3&&n<=1&&(!channel||n<-2||n>=-2+depth)))pixels[y*size+x]=0xff000000;
+    }
+    return traceSliders({pixels,width:size,height:size},walls,slab);
+  }
+  it('resolves a mirrored bank of oblique panels and keeps an independent parallel wall',()=>{
+    const result=fixture(true,true);
+    expect(result.sliders.map(s=>s.panels)).toEqual([6]);
+    const walls=result.walls.filter(l=>Math.hypot(l.a.x-l.b.x,l.a.y-l.b.y)>5);
+    expect(walls).toHaveLength(1);
+  });
+  it('does not open a solid strip or a channel without travel marks',()=>{
+    expect(fixture(false,true).sliders).toEqual([]);
+    expect(fixture(true,false).sliders).toEqual([]);
+  });
+});
