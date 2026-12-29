@@ -192,12 +192,12 @@ export async function sheetGeometry(
       const stairs=flights.map(f=>f.poly);
       const stairRuns=flights.map(({steps,ascent})=>({steps,ascent}));
       const {refinePerimeters}=await import('./volume-perimeter');
+      const outdoor=traceOutdoor(raster,analysis.interiors,glass.sliders,footprints);
       const perimeter=refinePerimeters(raster,footprints,lateralReturns(raster,passage.walls,glass.sliders,footprints),
-        glass.sliders,stairs,[...gallery.rails,...terraces.edges],rooms);
+        glass.sliders,stairs,[...gallery.rails,...terraces.edges],rooms,outdoor);
       const structuralWalls=clipStairWalls(perimeter.walls,flights);
       const openings=traceVolumeOpenings(raster,structuralWalls,perimeter.footprints);
       const beds=traceBeds(raster,rooms,footprints);
-      const outdoor=traceOutdoor(raster,analysis.interiors,glass.sliders,perimeter.footprints);
       const cover=traceCover(raster,footprints,stairs);
       surfaces={...outdoor,decks:perimeter.decks,footprints:perimeter.footprints,texture:image,structuralWalls,openings,beds,stairs,stairRuns,cover,
         thresholds:passage.thresholds,posts:gallery.posts,rails:perimeter.rails,sliders:glass.sliders};

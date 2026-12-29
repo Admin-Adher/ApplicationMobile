@@ -25,7 +25,8 @@ function sample(angle=0,stair=false){
   const rooms:PlanFeature[]=[14,54].map(x=>({...p(x,-30),kind:'room',label:'',id:String(x)}));
   const across=line(4,27,42,27),partition=line(41,-53,41,-10);
   const walls=[partition,across],sliders=[line(3,0,80,0)];
-  const read=(runs:Point[][]=[])=>refinePerimeters(sheet,source,walls,sliders,runs,[],rooms);
+  const read=(runs:Point[][]=[],furnished=false)=>refinePerimeters(sheet,source,walls,sliders,runs,[],rooms,
+    furnished?{loungers:[rect(5,5,14,22)],tables:[rect(57,7,67,17)]}:undefined);
   return {sheet,source,rooms,stamp,partition,across,sliders,read,rect};
 }
 
@@ -55,6 +56,27 @@ describe('Independent upper storey perimeters',()=>{
     expect(result.decks).toHaveLength(1);
     expect(result.walls[1].a.x).toBeCloseTo(run[1].x);
     expect(result.walls[1].a.x).toBeGreaterThan(result.footprints[0][0].x);
+  });
+  it('keeps a small internal void without dropping the facade or the terrace',()=>{
+    const f=sample(-.24);
+    const hole=f.rect(39,-71,45,-64).reverse();
+    f.source.push(hole);
+    const result=f.read([],true);
+    expect(result.footprints[2]).toBe(hole);
+    expect(result.decks).toHaveLength(1);
+    expect(result.walls).toHaveLength(4);
+  });
+  it('retains the printed back when an unrelated outdoor edge is broken',()=>{
+    const f=sample(0);
+    f.stamp(18,19,43,32,0xffffffff);
+    const result=f.read([],true);
+    expect(result.decks).toEqual([]);
+    expect(result.walls).toHaveLength(3);
+    const rear=result.walls.at(-1)!;
+    expect(rear.a.y).toBeCloseTo(rear.b.y);
+    expect(rear.b.x-rear.a.x).toBeGreaterThan(8);
+    f.stamp(19,-110,43,-85,0xffffffff);
+    expect(f.read([],true).walls).toHaveLength(2);
   });
   it('does not close a real break or alter a courtyard or a user correction',()=>{
     const f=sample(.15);f.stamp(-9,-47,9,-25,0xffffffff);
