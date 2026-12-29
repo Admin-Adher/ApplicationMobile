@@ -28,7 +28,7 @@ export async function noticeRpc(Pool,env,name,args){
     const connect=connectionString=>new Pool({connectionString,max:1,connectionTimeoutMillis:2500,query_timeout:3500});
     pool=connect(accounts);
     vault=connect(ledger);
-    const service=createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKey,interlock,delivery,deliveryMode});
+    const service=createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKey,interlock,delivery,deliveryMode,journalMode:env.PLAN_JOURNAL_MODE});
     return await service[name](...args);
   }catch{throw Error('NOTICE_AUTHORITY');}
   finally{

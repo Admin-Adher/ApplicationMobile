@@ -64,6 +64,7 @@ function supported(policy,{protocol,client,build}) {
 export function createPlanCommandHandler(options) {
   const {db,commandSecret,readerSecret,syncSecret}=options;
   const pilot=structuredClone(options.pilot);
+  if(pilot?.journal!==undefined&&options.assignedMode==='assigned-text-v1')throw Error('PLAN_JOURNAL_CLOSED');
   if(pilot?.dataStore!=='d1'||pilot.enabled!==true||pilot.syncLists!==true||
     typeof commandSecret!=='string'||!/^[a-f0-9]{64}$/.test(commandSecret)||
     commandSecret===readerSecret||commandSecret===syncSecret)throw Error('DISABLED');
@@ -99,6 +100,7 @@ export function createPlanCommandHandler(options) {
         if(!exact(data,envelope)||JSON.stringify(data)!==raw)return reject(403);
       } catch {return reject(403);}
       const {actor,org,site,client,protocol,credential,input}=data;
+      if(pilot.journal!==undefined&&client!=='web'&&client!=='android')return reject(403);
       if(createHash('sha256').update(token).digest('hex')!==credential||
          org!==pilot.org||site!==pilot.site||!uuid(actor)||!['web','ios','android'].includes(client)||
          typeof protocol!=='string'||!/^[1-9]\d{0,7}$/.test(protocol)||!permits(route,data))return reject(403);

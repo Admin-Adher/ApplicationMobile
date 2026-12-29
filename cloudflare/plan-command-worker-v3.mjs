@@ -7,6 +7,7 @@ import {commandStorage} from './plan-storage-client-v3.mjs';
 import {createHash,randomBytes} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
 import {createPlanCommandHandler} from './plan-command-v3.mjs';
+import {createJournalControl} from './plan-journal-control-v3.mjs';
 import {createPlanCoordinator} from './plan-coordinator-v3.mjs';
 import {createPlanPublisher} from './plan-publisher-v3.mjs';
 import {createD1Source} from './plan-d1-source-v3.mjs';
@@ -244,8 +245,25 @@ export function createPlanCommandWorker({Pool,preparedPart,send=globalThis.fetch
     const connectionString=env.PLAN_ACCOUNTS?.connectionString;
     check(typeof connectionString==='string'&&/^postgres(?:ql)?:\/\//.test(connectionString));
     const pool=new Pool({connectionString,max:1,connectionTimeoutMillis:5000,query_timeout:6000});
-    let publicationPool;
+    let publicationPool,journalRead,journalAuthorize;
     try{
+      const journalMode=env.PLAN_JOURNAL_MODE;
+      const read=env.PLAN_JOURNAL_READ?.connectionString,authorize=env.PLAN_JOURNAL_AUTHORIZE?.connectionString;
+      if(journalMode!==undefined||env.PLAN_JOURNAL_READ!==undefined||env.PLAN_JOURNAL_AUTHORIZE!==undefined||
+        env.PLAN_JOURNAL_PROJECTION!==undefined||env.PLAN_JOURNAL_PROJECT!==undefined){
+        // Never install the SQL projection login on the command Worker.
+        // A time-based refresh cannot replace a witnessed generation.
+        check(journalMode==='independent-v1'&&request&&env.PLAN_JOURNAL_PROJECT===undefined&&
+          !env.PLAN_RENEW_MODE&&!config.assignedMode&&read!==authorize&&[read,authorize].every(address=>
+            typeof address==='string'&&/^postgres(?:ql)?:\/\//.test(address)&&
+            address!==connectionString&&address!==env.PLAN_PUBLICATION_ACCOUNTS?.connectionString));
+        const connect=address=>new Pool({connectionString:address,max:1,connectionTimeoutMillis:3000,query_timeout:5000});
+        journalRead=connect(read);
+        journalAuthorize=connect(authorize);
+        config.pilot.journal=journalMode;
+        config.journal=createJournalControl({pilot:config.pilot,readPool:journalRead,
+          authorizePool:journalAuthorize,projection:env.PLAN_JOURNAL_PROJECTION});
+      }
       if(config.pilot.publication==='directory'){
         const address=env.PLAN_PUBLICATION_ACCOUNTS?.connectionString;
         check(typeof createPublicationDirectory==='function'&&typeof address==='string'&&
@@ -256,6 +274,8 @@ export function createPlanCommandWorker({Pool,preparedPart,send=globalThis.fetch
       const deps=dependencies(env,request,{...config,pool},preparedPart,send,AwsClient);
       return await work(deps);
     }finally{
+      await journalRead?.end().catch(()=>{});
+      await journalAuthorize?.end().catch(()=>{});
       await publicationPool?.end().catch(()=>{});
       await pool.end().catch(()=>{});
     }

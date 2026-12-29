@@ -81,6 +81,15 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   const transportV2=preparedRequested && !recovering && request.headers.get('accept')===planMediaType && planStorageV2Enabled();
   const mode=process.env.PLAN_READER_V3_MODE;
   const site=planReaderSite();
+  // An incomplete journal rollout must never turn a protected opening into
+  // a direct SQL read, even when the generic reader mode is unset or shadow.
+  if(process.env.PLAN_JOURNAL_READ_MODE!==undefined||process.env.PLAN_JOURNAL_READ_MINIMUM!==undefined||
+      process.env.PLAN_JOURNAL_READ_PG!==undefined){
+    let pinned;
+    try{pinned=JSON.parse(process.env.PLAN_JOURNAL_READ_MINIMUM??'');}catch{pinned=null;}
+    check(site&&pinned?.site===site&&pinned.org===process.env.PLAN_READER_V3_ORG&&
+      mode==='active'&&process.env.PLAN_JOURNAL_READ_MODE==='primary-v1','UNAVAILABLE');
+  }
   // An absent pilot scope must never silently re-enable SQL in active mode.
   if (mode==='active') check(site,'UNAVAILABLE');
   const delegated=mode==='active' && projectId===site;

@@ -90,7 +90,7 @@ export const createReader=verify=>({
       const now = Date.now();
       if (!input || Math.abs(now - Number(time)) > 20000) return reply(403);
       if (!env.PLAN_DB) return reply(503);
-      const data = await readProjection(env.PLAN_DB, input, now);
+      const data = await readProjection(env.PLAN_DB, input, now,proof.journalGeneration);
       if (!record(data?.visible) || !record(data?.service)) return reply(403);
       return reply(200, JSON.stringify({ visible: data.visible, service: data.service }));
     } catch { return reply(503); }

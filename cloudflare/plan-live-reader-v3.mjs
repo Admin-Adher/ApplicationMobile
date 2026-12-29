@@ -1,6 +1,7 @@
 // The live entry always supplies its own verifier. No environment flag or
 // request can select the old signed-only verifier inside this Worker.
 import {createHash,randomBytes} from 'node:crypto';
+import {Buffer} from 'node:buffer';
 import {isDeepStrictEqual as same} from 'node:util';
 import {createReader as plan,signedBytes} from './plan-reader-v3.mjs';
 import {createReader as sync} from './plan-sync-reader-v3.mjs';
@@ -28,6 +29,9 @@ const deny=(status=403)=>new Response(null,{status,headers:{'cache-control':'pri
   'x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin'}});
 
 function configuration(env){
+  check(env.PLAN_JOURNAL_READ_PG===undefined&&env.PLAN_JOURNAL_READ_MINIMUM===undefined&&
+    (env.PLAN_JOURNAL_READ_MODE===undefined||
+      (env.PLAN_JOURNAL_READ_MODE==='primary-v1'&&env.PLAN_ACCOUNT_MODE==='projection-v1')));
   const raw=env.PLAN_COMMAND_PILOT;
   const keys=[env.PLAN_READER_SECRET,env.PLAN_SYNC_SECRET,env.PLAN_PHOTO_SECRET,env.PLAN_MEDIA_SECRET];
   check(env.PLAN_LIVE_READS_V3_MODE==='active'&&typeof raw==='string'&&raw.length<=32768&&
@@ -117,6 +121,21 @@ async function authorize(env,pilot,user,path){
   return {row,expires:Math.min(row.deadline,user.expires,proof.validUntil)};
 }
 
+async function journalEnvelope(db,pilot,gen,result){
+  const record=await db.withSession('first-primary').prepare(`SELECT m.revision,m.manifest
+    FROM bt_plan_journal_manifests m JOIN bt_generations g ON g.gen=m.gen
+    WHERE m.gen=? AND m.epoch=? AND g.org=? AND g.site=? AND g.state='active'`)
+    .bind(gen,pilot.baseline,pilot.org,pilot.site).first();
+  const payload=await result.text();
+  check(uuid(gen)&&typeof record?.revision==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(record.revision)&&
+    typeof record.manifest==='string'&&Buffer.byteLength(record.manifest)<=1048576&&
+    Buffer.byteLength(payload)<=1048576);
+  const envelope=JSON.stringify({generation:gen,revision:record.revision,manifest:record.manifest,payload});
+  check(Buffer.byteLength(envelope)<=4194304);
+  return new Response(envelope,{headers:{'content-type':'application/json; charset=utf-8',
+    'cache-control':'private, no-store','x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin'}});
+}
+
 export function createLiveReader({Pool,send=globalThis.fetch}){
   check(typeof Pool==='function'&&typeof send==='function');
   return {async fetch(request,env){
@@ -125,6 +144,8 @@ export function createLiveReader({Pool,send=globalThis.fetch}){
       const token=/^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/.exec(request.headers.get('authorization')??'')?.[1];
       if(!reader||!token||token.length>16384||request.signal.aborted)return deny();
       const pilot=configuration(env);
+      const mode=env.PLAN_JOURNAL_READ_MODE;
+      if(mode!==undefined&&path!=='/private/plan-v3/read')return deny(503);
       let verified,signature,pool;
       if(path==='/private/plan-v3/sync'&&env.PLAN_SUBCONTRACTOR_SYNC!==undefined){
         signature=await signedBytes(request,env.PLAN_SYNC_SECRET,path,270336,createHash('sha256').update(token).digest('hex'));
@@ -155,19 +176,21 @@ export function createLiveReader({Pool,send=globalThis.fetch}){
         const {row,expires}=await authorize(env,pilot,user,path);
         if(!live(expires))return null;
         verified={row,user,directory,expires,time:Number(mac.time)};
-        return {...mac,expires};
+        return {...mac,expires,...(mode===undefined?{}:{journalGeneration:row.gen})};
       };
       const valid=()=>verified&&live(verified.expires)&&!request.signal.aborted&&Math.abs(Date.now()-verified.time)<=20000;
       let result;
       try{
         result=await reader(verify).fetch(request,env);
         if(result.status!==200)return result;
+        if(mode!==undefined)result=await journalEnvelope(env.PLAN_DB,pilot,verified.row.gen,result);
         // Session, live pin and publication revocations need not change
         // D1. Compare all effective permissions and the original deadline.
         check(valid()&&same(verified.user,await verified.directory.resolve({token})));
       }finally{await pool?.end();}
       // The generation may itself have changed during the second SQL read.
-      check(valid()&&same(verified.row,await current(env.PLAN_DB,pilot,verified.user))&&valid());
+      check(valid()&&same(verified.row,await current(env.PLAN_DB,pilot,verified.user))&&valid()&&
+        env.PLAN_JOURNAL_READ_MODE===mode);
       return result;
     }catch{return deny(503);}
   }};

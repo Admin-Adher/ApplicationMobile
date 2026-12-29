@@ -1731,7 +1731,7 @@ test('private daily jobs honor both conservative day holds from legacy claims',a
 // Authority integration. Only the independent custody service and provider
 // responses are synthetic. Run the ledger constraints on a separate SQLite DB.
 
-async function authorityFixture(t,{mode='active',email=false,beforeCheckout,beforeRelease,reply,compact=false,deviceCount=1,vaultOnly=false}={}){
+async function authorityFixture(t,{journalMode,mode='active',email=false,beforeCheckout,beforeRelease,reply,compact=false,deviceCount=1,vaultOnly=false}={}){
   const x=await gatewayFixture(t,{mode,reply,compact,deviceCount,vaultOnly});
   const {recipient,src,pilot,config}=x;
   const polls=[];
@@ -1746,7 +1746,7 @@ async function authorityFixture(t,{mode='active',email=false,beforeCheckout,befo
   ledger.exec(readFileSync(new URL('./plan-notice-authority-v3.postgres.sql',import.meta.url),'utf8')
     .replaceAll('private.','').replace(/revoke all[\s\S]*?;/,''));
   ledger.exec('ALTER TABLE plan_notice_grants ADD COLUMN actor_epoch TEXT NOT NULL; ALTER TABLE plan_notice_grants ADD COLUMN contact_keys TEXT NOT NULL;');
-  const state={locked:true,holds:[],slots:[],denials:{},leases:[],deliveries:[]};
+  const state={locked:true,holds:[],slots:[],denials:{},leases:[],deliveries:[],witnesses:[]};
   const devices=Array.from({length:deviceCount},(_,i)=>({
     kind:'expo',ref:randomUUID(),version:'v1',address:'ExpoPushToken[synthetic_'+i+']',
   }));
@@ -1756,6 +1756,12 @@ async function authorityFixture(t,{mode='active',email=false,beforeCheckout,befo
     if(q==='SET LOCAL row_security=off')return {};
     if(['BEGIN','COMMIT','ROLLBACK'].includes(q)){ledger.exec(q);return {command:q};}
     if(q.startsWith('SELECT private.plan_v3_d1_locked'))return {rows:[{locked:state.locked}]};
+    if(q.startsWith('SELECT private.plan_v3_journal_notice_check')){
+      assert.equal(ledger.isTransaction,true);
+      assert.deepEqual(args.slice(0,3),[org,site,pilot.baseline]);
+      state.witnesses.push(args);
+      return {rows:[{approved:state.witnesses.length!==state.denyAt}]};
+    }
     if(q.startsWith('SELECT private.plan_notice_actor_epoch'))return {rows:[{epoch:'1'}]};
     if(q.includes('private.plan_notice_daily_holds'))return {rows:state.holds};
     if(q.includes('public.push_tokens'))return {rows:args[2]==='push'?devices:mail};
@@ -1786,7 +1792,7 @@ async function authorityFixture(t,{mode='active',email=false,beforeCheckout,befo
     state.deliveries.push(job);
     return {claim:job.lease.claim,accepted:1,declined:0};
   }};
-  const settings={...config,vault,interlock,endpointKey,...(email?{delivery}:{}),
+  const settings={...config,vault,interlock,endpointKey,journalMode,...(email?{delivery}:{}),
     ...(vaultOnly?{delivery,deliveryMode:'expo-only-v1'}:{})};
   const authority=createNoticeAuthority(settings);
   const noticeAuthority={...authority,async checkout(lease){
@@ -2092,4 +2098,19 @@ test('private RPC isolates both primary logins and never grants operator or tran
   await assert.rejects(noticeRpc(Pool,env,'history',[x.request]),/NOTICE_AUTHORITY/);
   assert.equal(opened,4);
   assert.equal(closed,opened);
+});
+
+for(const denyAt of [1,2,3,4])test('independent notice journal gates each handoff stage '+denyAt,async t=>{
+  const x=await authorityFixture(t,{journalMode:'independent-v1',vaultOnly:true});
+  x.state.denyAt=denyAt;
+  const response=await x.run().catch(()=>null);
+  const calls=x.state.witnesses;
+  assert.equal(calls.length,Math.min(3,denyAt));
+  for(const a of calls)assert.deepEqual(a,calls[0]);
+  for(const [i,name] of ['grants','checkouts','submissions'].entries()){
+    assert.equal(x.ledger.prepare('SELECT count(*) n FROM plan_notice_'+name).get().n,Number(i+1<denyAt));
+  }
+  assert.equal(x.sent.length,0);
+  assert.equal(x.state.deliveries.length,Number(denyAt===4));
+  if(denyAt===4)assert.deepEqual(response,{accepted:1});
 });

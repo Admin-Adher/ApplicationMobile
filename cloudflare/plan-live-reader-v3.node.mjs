@@ -274,3 +274,96 @@ test('legacy session loss during the D1 read fails closed and rejected requests 
   assert.notEqual((await x.run('read')).status,200);
   assert.deepEqual(x.calls,['auth','primary','fence','end']);
 });
+
+test('journal mode binds real signed Vercel reads to one live Worker generation and two primary proofs',async t=>{
+  const {createRequire}=await import('node:module');
+  const pg=createRequire(new URL('../vercel-app/package.json',import.meta.url))('pg');
+  const {readPlanProjection}=await import('../vercel-app/lib/plan-reader-v3.ts');
+  const {buildPlanJournalManifest}=await import('./plan-journal-projection-v3.mjs');
+  const {readProjection}=await import('./plan-projection-v3.mjs');
+  const x=await setup(t,true),p=projection(x);
+  const generation=x.sql.prepare("SELECT gen FROM bt_generations WHERE state='active'").get().gen;
+  const epoch=x.opts.pilot.baseline,revision='0';
+  const views=[];
+  for(const compare of [false,true]){
+    const query={actor,org,site,plan,compare};
+    views.push({query,payload:JSON.stringify(await readProjection(x.opts.db,query))});
+  }
+  const {manifest,head}=buildPlanJournalManifest({org,site,epoch,revision,generation},views);
+  x.env.PLAN_JOURNAL_READ_MODE='primary-v1';
+  assert.equal((await x.run('read')).status,503);
+  x.sql.exec(readFileSync(new URL('./plan-journal-projection-v3.sql',import.meta.url),'utf8'));
+  assert.equal((await x.run('read')).status,503);
+  const insert=x.sql.prepare('INSERT OR REPLACE INTO bt_plan_journal_manifests(gen,epoch,revision,manifest) VALUES(?,?,?,?)');
+  assert.throws(()=>insert.run(generation,epoch,'1',manifest));
+  insert.run(generation,epoch,revision,manifest);
+  assert.throws(()=>insert.run(generation,epoch,revision,manifest));
+  assert.throws(()=>x.sql.exec('UPDATE bt_plan_journal_manifests SET manifest=manifest'));
+  assert.throws(()=>x.sql.exec('DELETE FROM bt_plan_journal_manifests'));
+  assert.equal(await readProjection(x.opts.db,views[0].query,Date.now(),randomUUID()),null);
+  for(const name of paths.slice(1))assert.equal((await x.run(name)).status,503);
+  for(const cfg of [{PLAN_JOURNAL_READ_MODE:'unknown'},{PLAN_JOURNAL_READ_PG:'invalid'},
+    {PLAN_JOURNAL_READ_MINIMUM:'invalid'},{PLAN_ACCOUNT_MODE:undefined}]){
+    assert.equal((await x.send(x.signed(),cfg)).status,503);
+  }
+  const ref='x'.repeat(20);
+  const config={host:'db.'+ref+'.supabase.co',user:'bt_journal_reader',password:key(),ca:null};
+  const env={PLAN_LIVE_READS_V3_MODE:'active',BUILDTRACK_PLAN_LIVE_READER_ORIGIN:origin,
+    PLAN_READER_V3_MODE:'active',PLAN_READER_V3_SITE:site,PLAN_READER_V3_ORG:org,
+    BUILDTRACK_PLAN_READER_ORIGIN:origin,BUILDTRACK_PLAN_READER_SECRET:x.env.PLAN_READER_SECRET,
+    NEXT_PUBLIC_SUPABASE_URL:'https://'+ref+'.supabase.co',PLAN_JOURNAL_READ_MODE:'primary-v1',
+    PLAN_JOURNAL_READ_MINIMUM:JSON.stringify(head),PLAN_JOURNAL_READ_PG:JSON.stringify(config)};
+  for(const [k,v] of Object.entries(env)){
+    const old=process.env[k];
+    t.after(()=>{if(old===undefined)delete process.env[k];else process.env[k]=old;});
+    process.env[k]=v;
+  }
+  let changed=false,legacy=false,fail=false;
+  const calls=[];
+  t.mock.method(pg.Pool.prototype,'query',async function({values:[o,s,challenge]}){
+    assert.equal(this.options.ssl.rejectUnauthorized,true);
+    assert.equal(this.options.host,config.host);
+    assert.equal(this.options.user,config.user);
+    assert.equal(o,org);assert.equal(s,site);
+    calls.push('primary');
+    if(fail)throw Error('journal denied');
+    return {command:'SELECT',rowCount:1,rows:[{proof:{...head,challenge,observedAt:Date.now()}}]};
+  });
+  t.mock.method(globalThis,'fetch',async(target,options)=>{
+    calls.push('worker');
+    assert.equal(target,origin+'/private/plan-v3/read');
+    assert.ok(!JSON.stringify(options).includes(config.password));
+    if(legacy)return Response.json(JSON.parse(views[0].payload));
+    const reply=await x.send(new Request(target,options));
+    if(!changed)return reply;
+    const envelope=await reply.json();
+    return Response.json({...envelope,payload:envelope.payload+' '});
+  });
+  const read=(compare=false)=>readPlanProjection(actor,site,plan,compare,new AbortController().signal,token);
+  for(const k of ['PLAN_JOURNAL_READ_MODE','PLAN_JOURNAL_READ_PG','PLAN_JOURNAL_READ_MINIMUM','PLAN_LIVE_READS_V3_MODE']){
+    delete process.env[k];
+    assert.equal(await read(),null);
+    process.env[k]=env[k];
+  }
+  for(const patch of [{host:'localhost'},{user:'postgres'},{ssl:false}]){
+    process.env.PLAN_JOURNAL_READ_PG=JSON.stringify({...config,...patch});
+    assert.equal(await read(),null);
+  }
+  process.env.PLAN_JOURNAL_READ_PG=env.PLAN_JOURNAL_READ_PG;
+  assert.deepEqual(calls,[]);
+  for(const {query,payload} of views){
+    p.releases.length=0;
+    assert.deepEqual(await read(query.compare),JSON.parse(payload));
+    assert.deepEqual(calls.splice(0),['primary','worker','primary']);
+    assert.deepEqual(p.releases,[false,false]);
+  }
+  changed=true;
+  assert.equal(await read(),null);
+  assert.deepEqual(calls.splice(0),['primary','worker']);
+  changed=false;legacy=true;
+  assert.equal(await read(),null);
+  assert.deepEqual(calls.splice(0),['primary','worker']);
+  legacy=false;fail=true;
+  assert.equal(await read(),null);
+  assert.deepEqual(calls,['primary']);
+});

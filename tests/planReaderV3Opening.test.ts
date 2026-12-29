@@ -252,3 +252,18 @@ it('refuses another storage provider or an unbound review before signing',async(
   assert.equal(s.v2.mock.calls.length,0);
   noSQL();
 });
+
+it('partial journal configuration never revives a local SQL or preview read',async()=>{
+  for(const mode of [undefined,'shadow','active']){
+    vi.stubEnv('PLAN_READER_V3_MODE',mode);
+    vi.stubEnv('PLAN_JOURNAL_READ_MODE','primary-v1');
+    vi.stubEnv('PLAN_JOURNAL_READ_MINIMUM',undefined);
+    await assert.rejects(run(),/UNAVAILABLE/);
+    vi.stubEnv('PLAN_JOURNAL_READ_MINIMUM',JSON.stringify({org,site}));
+    await assert.rejects(run(),/UNAVAILABLE/);
+    vi.stubEnv('PLAN_JOURNAL_READ_MODE',undefined);
+    await assert.rejects(run(),/UNAVAILABLE/);
+  }
+  noSQL();
+  assert.equal(s.worker.mock.calls.length,0);
+});

@@ -69,7 +69,8 @@ const blocked=`SELECT t.endpoint FROM private.plan_notice_tickets t
   LEFT JOIN private.plan_notice_receipts r USING(ticket)
   WHERE (t.invalid OR r.outcome='DeviceNotRegistered') AND t.endpoint=ANY($1::text[]) LIMIT 1`;
 
-export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKey,interlock,delivery,deliveryMode}={}){
+export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKey,interlock,delivery,deliveryMode,journalMode}={}){
+  check(journalMode===undefined||journalMode==='independent-v1');
   const scope=structuredClone(pilot),pins=privateNoticeRecipients(scope);
   const {org,site,baseline,privateNotices:mode}=scope;
   check(scope.noticeExpo===undefined||['bearer','standard'].includes(scope.noticeExpo));
@@ -197,6 +198,13 @@ export function createNoticeAuthority({db,pool,vault,pilot,companyKey,endpointKe
     // The address list was collected before requesting the lock. Reread it
     // under the lock to rule out a registration change in that interval.
     check(same((await resolve(c,a)).versions,versions)&&fresh(expires));
+    // Hold the SQL journal scope through the insert in this transaction.
+    // Opt-out, revocation and receipt processing never need this permit.
+    if(journalMode&&claim!==null){
+      const witness=await c.query('SELECT private.plan_v3_journal_notice_check($1,$2,$3,$4,$5) AS approved',
+        [org,site,baseline,a.gen,a.nonce]);
+      check(witness.rows.length===1&&witness.rows[0].approved===true&&fresh(expires));
+    }
     return {proof,versions,rows,epoch,contacts};
   }
   const authorize=(a,claim,requestedMode)=>transaction(async c=>{

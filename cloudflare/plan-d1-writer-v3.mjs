@@ -25,8 +25,10 @@ function permitted(subject,kind,payload) {
     check(p.canCreate===true);
 }
 export function createD1Writer(options) {
-  const {db,pool,auth,verifyExternalFence}=options;
+  const {db,pool,auth,verifyExternalFence,journal}=options;
   const pilot=structuredClone(options.pilot);
+  check((journal===undefined&&pilot.journal===undefined)||
+    (pilot.journal==='independent-v1'&&typeof journal?.reserve==='function'),'PLAN_JOURNAL_CLOSED');
   const scope=Object.freeze({org:pilot.org,site:pilot.site});
   const directory=createAccountDirectory({pool,auth,pilot});
   const loader=createD1Source({...options,pilot,directory});
@@ -67,6 +69,10 @@ export function createD1Writer(options) {
       .bind(org,site,actor,Date.now(),kind==='edit'?command.patch.relink?.plan??null:null,
         sheet||kind==='create'?command.plan:null,command.reserve??null).first();
     check(active?.plan,'NOT_VISIBLE');
+    // Reserve on the independent primary before invalidating the active
+    // generation. A concurrent operation or a replay must not take it down.
+    const grant=journal&&await journal.reserve({actor,kind,input:structuredClone(args),generation:active.gen});
+    if(journal)check(typeof grant?.confirm==='function','PLAN_JOURNAL_CLOSED');
     const result=await coordinator.mutateSite(scope,async claim=>{
       const after=await loader.principal(credential);
       check(same(before.user,after.user)&&same(before.control,after.control),'AUTHORITY_CHANGED');
@@ -77,6 +83,13 @@ export function createD1Writer(options) {
       return sheet ? commitSheetD1(db,held,kind,args,after.user,capacity)
         : commitReserveD1(db,held,change,actorName,capacity,after.user);
     },{gen:active.gen,actor});
+    if(journal){
+      // An uncertain publication or lost receipt is never an acknowledgment.
+      // The independent journal stays closed until reconciliation.
+      const current=await rebuild();
+      await grant.confirm(current.gen);
+      return {result,refresh:'published',generation:current.gen};
+    }
     try {
       const current=await rebuild();
       return {result,refresh:'published',generation:current.gen};
@@ -85,6 +98,7 @@ export function createD1Writer(options) {
   const action=kind=>(session,body,expectedActor)=>mutate(session,body,kind,expectedActor);
   return Object.freeze({
     async readProgress(session,{org,site,plan,sourceRef},expectedActor) {
+      check(!journal,'UNVERIFIED_GENERATION');
       check(org===scope.org&&site===scope.site,'SCOPE');
       const {user,deadline}=await loader.principal(session);
       check(expectedActor===user.actor);
@@ -94,7 +108,7 @@ export function createD1Writer(options) {
     createReserve:action('create'),editReserve:action('edit'),deleteReserve:action('delete'),
     changeReserveStatus:action('status'),annotatePlan:action('annotatePlan'),applyProgress:action('applyProgress'),
     revokeMembership:accounts.revokeMembership,updateMembership:accounts.updateMembership,
-    publishSite:(org,site)=>{check(org===scope.org&&site===scope.site,'SCOPE');return rebuild();},
+    publishSite:(org,site)=>{check(!journal&&org===scope.org&&site===scope.site,'SCOPE');return rebuild();},
   });
 }
 

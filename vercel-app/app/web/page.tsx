@@ -1821,7 +1821,8 @@ function PrivatePhotoFrame({
       {target && access.status === 'unavailable' ? <span role="status">Photo indisponible</span> : null}
       {access.url ? (
         <NextImage
-          unoptimized={target ? true : undefined}
+          // EU links are short-lived. Keep them out of the shared image cache.
+          unoptimized={target || /^https:\/\/[a-f0-9]{32}\.eu\.r2\.cloudflarestorage\.com\//.test(access.url) ? true : undefined}
           key={access.url}
           src={access.url}
           alt={photo?.comment ?? photo?.name ?? 'Photo réserve'}

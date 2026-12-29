@@ -23,10 +23,12 @@ WHERE g.org=?1 AND g.site=?2 AND g.state='active'
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const id = value => typeof value === 'string' && value.length > 0;
 const safeRef = value => id(value) && !/[?#]/.test(value);
-export async function readProjection(db, {actor,org,site,plan,compare}, now = Date.now()) {
+export async function readProjection(db, {actor,org,site,plan,compare}, now = Date.now(), generation) {
   if (![actor,org,site,plan].every(id) || typeof compare !== 'boolean' || !Number.isSafeInteger(now)) return null;
   const sql=db.withSession('first-primary');
-  const row=await sql.prepare(readSql).bind(org,site,actor,plan,now,Number(compare)).first();
+  const args=[org,site,actor,plan,now,Number(compare)];
+  if(generation!==undefined)args.push(generation);
+  const row=await sql.prepare(readSql+(generation===undefined?'':' AND g.gen=?7')).bind(...args).first();
   if (!row || !Number.isSafeInteger(row.deadline) || !Number.isSafeInteger(row.access_deadline) ||
       Math.min(row.deadline,row.access_deadline) <= Date.now()) return null;
 

@@ -88,12 +88,26 @@ export async function readPlanProjection(actor:string,site:string,plan:string,co
 
   const controller=new AbortController();
   const read=async ():Promise<Projection|null>=>{
-    const body=JSON.stringify({actor,org,site,plan,compare});
-    const response=await fetch(origin+path,{
-      method:'POST',body,signal:controller.signal,cache:'no-store',redirect:'error',credentials:'omit',
-      headers:signedReaderHeaders(origin,key,path,body,token),
-    });
-    const data=await readPlanJson(response,controller.signal);
+    const query={actor,org,site,plan,compare},body=JSON.stringify(query);
+    const journal=process.env.PLAN_JOURNAL_READ_MODE;
+    const configured=journal!==undefined||process.env.PLAN_JOURNAL_READ_PG!==undefined||
+      process.env.PLAN_JOURNAL_READ_MINIMUM!==undefined;
+    const load=async(active:AbortSignal)=>{
+      const response=await fetch(origin+path,{
+        method:'POST',body,signal:active,cache:'no-store',redirect:'error',credentials:'omit',
+        headers:signedReaderHeaders(origin,key,path,body,token),
+      });
+      return readPlanJson(response,active,configured?4*maxBytes:maxBytes,configured);
+    };
+    let data:unknown;
+    if(configured){
+      if(journal!=='primary-v1'||mode!=='active'||process.env.PLAN_LIVE_READS_V3_MODE!=='active'||
+          !process.env.PLAN_JOURNAL_READ_PG||!process.env.PLAN_JOURNAL_READ_MINIMUM||!token)return null;
+      const {primaryJournalReader}=await import('./plan-journal-primary-v3.mjs');
+      const reader=primaryJournalReader();
+      data=await reader.read(query,(_:unknown,active:AbortSignal)=>load(active),controller.signal);
+      if(process.env.PLAN_JOURNAL_READ_MODE!==journal||primaryJournalReader()!==reader)return null;
+    }else data=await load(controller.signal);
     if (!row(data) || !row(data.visible) || !row(data.service)) return null;
     const {visible,service}=data;
     if (visible.org!==org || visible.actor!==actor || visible.site?.id!==site || visible.plan?.id!==plan ||
