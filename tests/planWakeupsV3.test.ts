@@ -101,7 +101,7 @@ it('rejects noncanonical requests, different ticks, cross-mode proofs, duplicate
   for (const suffix of ['?job=1','?','#x','/','-other']) await check(await call({},url+suffix),403);
   const duplicate=new Headers(headers());
   duplicate.append('x-plan-proof',sign('active'));
-  for (const h of [{},{'x-plan-tick':String(tick),'x-plan-proof':sign('active')},
+  for (const h of [new Headers(),new Headers({'x-plan-tick':String(tick),'x-plan-proof':sign('active')}),
     ...['',nonce+'a',nonce.toUpperCase(),'00'.repeat(16)].map(value=>({...headers(),'x-plan-nonce':value})),
     headers('shadow'),headers('active',String(tick-1)),headers('active',String(tick+1)),
     headers('active','0'+tick),duplicate,...['x','0'.repeat(64),sign('active').toUpperCase(),
