@@ -110,3 +110,93 @@ export function fixtureWalls(sheet:SheetPixels,walls:WallTrace[],fixtures:Fixtur
       Math.max(line.along(other.a),line.along(other.b))>=-4);
   });
 }
+
+// A short divider may fall below the structural wall length threshold.
+// Look only between a toilet and two aligned basins backed by one wall.
+// Require two dark faces, a light core and a printed end cap. The single
+// line of a swinging door beyond this cap must never extend the divider.
+export function bathroomReturns(sheet:SheetPixels,walls:WallTrace[],fixtures:Fixtures,footprints:Point[][]):WallTrace[]{
+  const {pixels,width:w,height:h}=sheet;
+  const valid=(p:Point)=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
+  const all=[...fixtures.toilets,...fixtures.basins,...fixtures.baths];
+  if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||Math.min(w,h)<32||Math.max(w,h)>2400||
+    w*h>4_000_000||w*h!==pixels.length||walls.length>=512||!footprints.length||
+    footprints.length>128||footprints.reduce((n,r)=>n+r.length,0)>4096||
+    footprints.some(r=>r.length<3||!r.every(valid))||!fixtures.toilets.length||fixtures.basins.length<2||
+    all.length>300||all.some(q=>q.length!==4||!q.every(valid))||walls.some(l=>!valid(l.a)||!valid(l.b)))return walls;
+  const px=(p:Point)=>({x:p.x*w/100,y:p.y*h/100});
+  const pct=(p:Point)=>({x:p.x*100/w,y:p.y*100/h});
+  const marks=all.map(q=>{
+    const [a,,,d]=q.map(px),mid=px({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2});
+    const len=Math.hypot(d.x-a.x,d.y-a.y);
+    return {mid,len,u:(d.x-a.x)/len,v:(d.y-a.y)/len,quad:q.map(px)};
+  });
+  const result=walls.slice();
+  let budget=180;
+  for(const wall of walls){
+    const a=px(wall.a),b=px(wall.b),length=Math.hypot(b.x-a.x,b.y-a.y);
+    if(length<60)continue;
+    const u=(b.x-a.x)/length,v=(b.y-a.y)/length;
+    const along=(p:Point)=>(p.x-a.x)*u+(p.y-a.y)*v;
+    const across=(p:Point)=>(p.y-a.y)*u-(p.x-a.x)*v;
+    const at=(t:number,d:number)=>({x:a.x+t*u-d*v,y:a.y+t*v+d*u});
+    function tone(t:number,d:number){
+      const {x,y}=at(t,d);
+      if(x<0||y<0||x>=w||y>=h)return 255;
+      const c=pixels[Math.floor(y)*w+Math.floor(x)];
+      return ((c&255)+(c>>>8&255)+(c>>>16&255))/3;
+    }
+    const aligned=marks.map(({mid,len,u:x,v:y})=>({t:along(mid),d:across(mid),len,dot:u*y-v*x}));
+    const basins=aligned.slice(fixtures.toilets.length,fixtures.toilets.length+fixtures.basins.length);
+    for(const wc of aligned.slice(0,fixtures.toilets.length)){
+      const sign=Math.sign(wc.d);
+      if(wc.len<8||wc.len>18||Math.abs(wc.d)<6||Math.abs(wc.d)>18||wc.dot*sign<.97||wc.t<5||wc.t>length-5)continue;
+      const sinks=basins.filter(p=>p.len>=6&&p.len<=12&&p.dot*sign>.97&&Math.abs(p.d-wc.d)<5&&p.t>=6&&p.t<=length-6);
+      for(const sink of sinks){
+        const span=Math.abs(sink.t-wc.t),dir=Math.sign(sink.t-wc.t);
+        if(span<34||span>70||!sinks.some(p=>(p.t-sink.t)*dir>=15&&(p.t-sink.t)*dir<=30&&Math.abs(p.d-sink.d)<3))continue;
+        if(--budget<0)return walls;
+        const mid=(wc.t+sink.t)/2;
+        let best:{t:number;end:number;score:number}|undefined;
+        for(let t=Math.ceil(mid-7);t<=mid+7;t++){
+          const ink=(off:number,d:number)=>tone(t+off,d*sign);
+          const pair=(d:number)=>Math.min(ink(-2,d),ink(-1,d))<125&&Math.min(ink(2,d),ink(1,d))<125;
+          if(![0,1,2,3].some(d=>pair(d)))continue;
+          let light=0,end=0,miss=0,solid=0;
+          for(let d=5;d<=42;d++){
+            if(!pair(d)){if(++miss>1)break;continue;}
+            if(ink(0,d)>155)light++;
+            solid++;end=d;miss=0;
+          }
+          if(end<19||end>38||solid<(end-4)*.88||light<solid*.48||
+             ![end,end-1,end-2].some(d=>pair(d)&&ink(0,d)<100))continue;
+          let clear=0;
+          for(let d=end+2;d<=end+10;d++){
+            const profile=[-2,-1,0,1,2].map(n=>ink(n,d));
+            if(profile.filter(c=>c<150).length<=2&&!pair(d))clear++;
+          }
+          if(clear<8)continue;
+          const score=light+solid-Math.abs(t-mid)*.2;
+          if(!best||score>best.score)best={t,end,score};
+        }
+        if(!best)continue;
+        const {t,end}=best;
+        const overlaps=(ps:Point[])=>{
+          const ts=ps.map(along),ds=ps.map(p=>across(p)*sign);
+          return Math.min(...ts)<t+3&&Math.max(...ts)>t-3&&Math.min(...ds)<end+3&&Math.max(...ds)>3;
+        };
+        if(result.some(l=>overlaps([px(l.a),px(l.b)]))||marks.some(m=>overlaps(m.quad)))continue;
+        // The backing wall itself may coincide with the outer slab edge.
+        // Check both sides from just inside it through the clear passage.
+        const inside=Array.from({length:end+7},(_,i)=>i+2).every(d=>[-3,0,3].every(off=>{
+          const p=pct(at(t+off,sign*d));
+          return footprints.reduce((hit,r)=>hit!==insideRoom(p,r),false);
+        }));
+        if(!inside)continue;
+        result.push({a:pct(at(t,0)),b:pct(at(t,(end-1)*sign))});
+        if(result.length>=512||result.length-walls.length>=32)return result;
+      }
+    }
+  }
+  return result.length===walls.length?walls:result;
+}

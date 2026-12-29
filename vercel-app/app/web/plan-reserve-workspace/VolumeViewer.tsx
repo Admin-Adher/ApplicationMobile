@@ -206,9 +206,9 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const current=scene.find(f=>f.active);
   const inspect=inspection?.id===activeId&&current?.[inspection.kind][inspection.index]?inspection:undefined;
   const featureNames=lang==='fr'?
-    {doors:'Porte rétablie',passages:'Passage existant',baths:'Baignoire',basins:'Vasque',toilets:'WC'}:lang==='es'?
-    {doors:'Puerta recuperada',passages:'Paso existente',baths:'Bañera',basins:'Lavabo',toilets:'Inodoro'}:
-    {doors:'Restored door',passages:'Existing passage',baths:'Bathtub',basins:'Basin',toilets:'Toilet'};
+    {doors:'Porte rétablie',passages:'Passage existant',baths:'Baignoire',basins:'Vasque',toilets:'WC',bidets:'Bidet'}:lang==='es'?
+    {doors:'Puerta recuperada',passages:'Paso existente',baths:'Bañera',basins:'Lavabo',toilets:'Inodoro',bidets:'Bidé'}:
+    {doors:'Restored door',passages:'Existing passage',baths:'Bathtub',basins:'Basin',toilets:'Toilet',bidets:'Bidet'};
   const closeInspection=()=>{setInspection(undefined);move(initialCamera);};
   function examine(kind:Inspection['kind'],index=0){
     setInspection({id:activeId,kind,index});
@@ -229,8 +229,8 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   };
   const selected=current?.markers.find(m=>m.pin.id===selectedPinId);
   const focus=picked?.floor===activeId && picked.pin===selectedPinId ? picked.room : selected?.room;
-  const optional=scene.some(f=>f.cover || f.baths.length || f.toilets.length || f.basins.length || f.passages.length || f.doors.length || f.openings.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
-  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],basins:[],beds:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
+  const optional=scene.some(f=>f.cover || f.baths.length || f.toilets.length || f.bidets.length || f.basins.length || f.passages.length || f.doors.length || f.openings.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
+  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],bidets:[],basins:[],beds:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
   const canTrace=scene.some(f=>f.texture);
   const drawing=ink && canTrace;
   const previousCamera=useRef(camera);
@@ -388,14 +388,14 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
         {showInfo && <div className={css.info} onKeyDown={e=>{if(e.key==='Escape')setShowInfo(false);}}>
           {quality&&<VolumeReview quality={quality} lang={lang} label={current.label} showing={showing}
             toggle={current.texture?locate:undefined} retry={onRecheck}/>}
-          {!fallback&&(['doors','passages','baths','basins','toilets'] as const).some(k=>current[k].length>0)&&
+          {!fallback&&(['doors','passages','baths','basins','toilets','bidets'] as const).some(k=>current[k].length>0)&&
             <section className={css.examine}>
               <strong>{lang==='fr'?'Examiner en gros plan':lang==='es'?'Examinar de cerca':'Inspect up close'}</strong>
-              {(['doors','passages','baths','basins','toilets'] as const).map((kind,i)=>{
+              {(['doors','passages','baths','basins','toilets','bidets'] as const).map((kind,i)=>{
                 const n=current[kind].length;
-                const name=(lang==='fr'?['Portes rétablies','Passages existants','Baignoires','Vasques','WC']:
-                  lang==='es'?['Puertas recuperadas','Pasos existentes','Bañeras','Lavabos','Inodoros']:
-                  ['Restored doors','Existing passages','Bathtubs','Basins','Toilets'])[i];
+                const name=(lang==='fr'?['Portes rétablies','Passages existants','Baignoires','Vasques','WC','Bidets']:
+                  lang==='es'?['Puertas recuperadas','Pasos existentes','Bañeras','Lavabos','Inodoros','Bidés']:
+                  ['Restored doors','Existing passages','Bathtubs','Basins','Toilets','Bidets'])[i];
                 return n?<button key={kind} type="button" onClick={()=>examine(kind)}>{name} ({n})</button>:null;
               })}
             </section>}

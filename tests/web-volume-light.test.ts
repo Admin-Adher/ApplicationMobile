@@ -119,7 +119,7 @@ describe('Terrace furniture',()=>{
 });
 
 describe('Bathroom fixtures',()=>{
-  it.each(['baths','basins','toilets'] as const)('shows a recessed bowl and respects the measured width for %s',kind=>{
+  it.each(['baths','basins','toilets','bidets'] as const)('shows a recessed bowl and respects the measured width for %s',kind=>{
     const t=target();
     t.buffer.fixture([{x:25,y:24},{x:75,y:24},{x:75,y:80},{x:25,y:80}],kind);
     expect(t.color(50,53)[3]).toBe(255);

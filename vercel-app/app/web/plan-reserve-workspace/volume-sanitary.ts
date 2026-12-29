@@ -2,7 +2,7 @@ import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { insideRoom } from './volume-geometry';
 
-type Sanitary={baths:Point[][];basins:Point[][];toilets:Point[][]};
+type Sanitary={baths:Point[][];basins:Point[][];toilets:Point[][];bidets:Point[][]};
 type Region=Point & {u:number;v:number;length:number;width:number};
 
 // A fixture's clear bowl may be rotated relative to the sheet. Use its
@@ -42,7 +42,7 @@ function bowls(tone:Uint8Array,w:number,h:number,limit:number,rings:Point[][]){
 }
 
 export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
-  const result:Sanitary={baths:[],basins:[],toilets:[]};
+  const result:Sanitary={baths:[],basins:[],toilets:[],bidets:[]};
   const {pixels,width:w,height:h}=sheet;
   const valid=(p:Point)=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
   if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||Math.min(w,h)<32||
@@ -149,9 +149,9 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
         if(at(1,mid+j*.3)>165||at(2,mid+j*.3)>165)well++;
         if([.65,.78,.9].some(k=>at(k*b,mid+j*.5)<145))cap++;
       }
-      if(rim>=12&&well>=5&&cap>=5&&at(-2,mid)<145&&at(8,mid)>185)return true;
+      if(rim>=12&&well>=5&&cap>=5&&at(-2,mid)<145&&at(8,mid)>185)return mid;
     }
-    return false;
+    return 0;
   }
   const pans:Region[]=[];
   // A compact pan must have a rounded, free front and a short tank
@@ -181,10 +181,26 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
         if(at(d,j*b*.13)<145)front++;
       }
       if(back<41||back-front<14)continue;
-      if((l<7||l<1.17*b)&&(tank<10||arc<10||rim<21||clear<18||back<51||back-front<20||!paired(at,b)))continue;
+      const compact=l<7||l<1.17*b;
+      const companion=compact?paired(at,b):0;
+      if(compact&&(tank<10||arc<10||rim<21||clear<18||back<51||back-front<20||!companion))continue;
       const before=result.toilets.length;
       place('toilets',{x:p.x-u*l*.19,y:p.y-v*l*.19},u,v,l*1.57,b*1.35);
-      if(result.toilets.length>before)pans.push({...p,u,v});
+      if(result.toilets.length>before){
+        pans.push({...p,u,v});
+        // Only the separately observed smaller bowl can become a bidet.
+        // Require clear paper between the two rims. Reject joined hatches.
+        if(companion){
+          let gap=0;
+          // A dimension line may run down the middle of the gap.
+          for(const k of [.4,.5,.6]){
+            let light=0;
+            for(let t=-3;t<=3;t++)if(at(t,k*companion)>175)light++;
+            if(light>=5)gap++;
+          }
+          if(gap>=2)place('bidets',{x:p.x-v*companion,y:p.y+u*companion},u,v,b*1.86,b*1.3);
+        }
+      }
       break;
     }
   }

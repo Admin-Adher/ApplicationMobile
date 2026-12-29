@@ -135,15 +135,15 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   // Local coordinates follow the printed fixture, including rotated units.
   // Extrude rounded ceramic shells with a recessed bowl. Only horizontal
   // dimensions come from the drawing; heights and fittings are illustrative.
-  function fixture([a,b,c,d]:Point[],kind:'baths'|'basins'|'toilets'){
+  function fixture([a,b,c,d]:Point[],kind:'baths'|'basins'|'toilets'|'bidets'){
     if([a,b,c,d].every(p=>p.x<0)||[a,b,c,d].every(p=>p.x>width)||
        [a,b,c,d].every(p=>p.y<0)||[a,b,c,d].every(p=>p.y>height+rise))return;
-    const wc=kind==='toilets',tub=kind==='baths';
+    const wc=kind==='toilets',bidet=kind==='bidets',tub=kind==='baths';
     const porcelain:RGB=blue?[191,210,239]:[225,233,235],bowl:RGB=blue?[163,192,226]:[175,196,202];
     const chrome:RGB=blue?[105,140,188]:[121,146,153];
     const pos=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
     const depth=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
-    const top=wc?.154:tub?.20:.30;
+    const top=wc||bidet?.154:tub?.20:.30;
     const n=detail?32:12;
     const ring=(radius:number,z:number,round:number)=>{
       const power=(x:number)=>Math.sign(x)*Math.abs(x)**round;
@@ -159,10 +159,10 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
         face([lower[i],lower[j],upper[j],upper[i]],color,flat?1:.91+.08*Math.sin(2*Math.PI*i/n),flat);
       }
     };
-    const rim=ring(1,top,wc?1:.38);
+    const rim=ring(1,top,wc?1:bidet?.82:.38);
     const lip=ring(wc?.66:.79,top,tub?.57:1);
     const well=ring(wc?.42:.66,top-.036,tub?.57:1);
-    join(ring(wc?.65:.92,tub||wc?0:top-.075,wc?1:.38),rim,porcelain,false);
+    join(ring(wc||bidet?.65:.92,tub||wc||bidet?0:top-.075,wc||bidet?1:.38),rim,porcelain,false);
     face(well,bowl,1,true);
     join(well,lip,porcelain,false);
     join(lip,rim,crown,true);
@@ -381,12 +381,12 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
     }
     if(!moving){
-      if(f.beds.length||f.loungers.length||f.tables.length||f.baths.length||f.toilets.length){
+      if(f.beds.length||f.loungers.length||f.tables.length||f.baths.length||f.toilets.length||f.bidets.length){
         ctx.save();
         ctx.shadowColor='rgba(68,49,33,.42)';
         ctx.shadowOffsetY=scale*rise*.055;
         ctx.shadowBlur=scale*rise*.11;
-        ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...f.toilets,...f.beds,...f.loungers,...f.chairs,...f.coffeeTables]));
+        ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...f.toilets,...f.bidets,...f.beds,...f.loungers,...f.chairs,...f.coffeeTables]));
         ctx.restore();
       }
       // Low sun, broad sky and contact occlusion. Clip the shadows to the
@@ -446,7 +446,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         const run=f.stairRuns[i];
         if(run?.ascent)mesh.stair(stair.map(screen),run.steps,run.ascent);
       }
-      for(const kind of ['baths','basins','toilets'] as const)
+      for(const kind of ['baths','basins','toilets','bidets'] as const)
         for(const q of f[kind])mesh.fixture(q.map(screen),kind);
       for(const bed of f.beds)mesh.bed(bed.map(screen));
       for(const seat of f.loungers)mesh.lounger(seat.map(screen));

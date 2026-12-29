@@ -27,6 +27,7 @@ export type VolumeLevel = {
   baths?: Point[][];
   basins?: Point[][];
   toilets?: Point[][];
+  bidets?: Point[][];
   beds?: Point[][];
   decks?: Point[][];
   chairs?: Point[][];
@@ -52,7 +53,7 @@ type Floor = {
   doors:WallTrace[]; posts:WallTrace[]; rails:WallTrace[]; sliders:(WallTrace & {panels?:number})[]; thresholds:WallTrace[];
   stairs:Point[][];
   stairRuns:(StairRun|undefined)[];
-  baths:Point[][]; basins:Point[][]; toilets:Point[][];
+  baths:Point[][]; basins:Point[][]; toilets:Point[][]; bidets:Point[][];
   beds:Point[][];
   decks:Point[][];
   chairs:Point[][];
@@ -236,7 +237,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     return [center,...quad.map(p=>({x:p.x*.85+center.x*.15,y:p.y*.85+center.y*.15}))].every(p=>
       footprints.reduce((hit,ring)=>hit!==insideRoom(p,ring),false));
   });
-  const baths=outdoor(level.baths),basins=outdoor(level.basins),toilets=outdoor(level.toilets);
+  const baths=outdoor(level.baths),basins=outdoor(level.basins),toilets=outdoor(level.toilets),bidets=outdoor(level.bidets);
   const chairs=outdoor(level.chairs),coffeeTables=outdoor(level.coffeeTables);
   const decks=outdoor(level.decks),loungers=outdoor(level.loungers),tables=outdoor(level.tables);
   // Validate footprints and their annotations together so a rejected
@@ -265,7 +266,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     !/[^a-zA-Z0-9+/=]/.test(jpeg.slice(23))
     ? {source:jpeg,origin:world({x:0,y:0}),right:world({x:100,y:0}),bottom:world({x:0,y:100})}
     : undefined;
-  return {id:level.id,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,baths,basins,toilets,cover,structural,surface,markers,partial};
+  return {id:level.id,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,baths,basins,toilets,bidets,cover,structural,surface,markers,partial};
 }
 
 export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
@@ -285,7 +286,7 @@ export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
 export type Camera = {yaw:number; elevation:number; zoom:number; dx:number; dy:number};
 export const initialCamera:Camera={yaw:-18,elevation:37,zoom:1,dx:0,dy:0};
 
-export type Inspection={id:string; kind:'doors'|'passages'|'baths'|'basins'|'toilets'; index:number};
+export type Inspection={id:string; kind:'doors'|'passages'|'baths'|'basins'|'toilets'|'bidets'; index:number};
 function targetOf(floor:Floor,inspect:Inspection){
   const {kind,index}=inspect;
   if(kind==='doors'||kind==='passages'){
@@ -351,7 +352,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const cover=floor.cover?{outer:floor.cover.outer.map(project),inner:floor.cover.inner.map(project)}:undefined;
     const stairs=floor.stairs.map(r=>r.map(project));
     const beds=floor.beds.map(r=>r.map(project));
-    const baths=floor.baths.map(q=>q.map(project)),basins=floor.basins.map(q=>q.map(project)),toilets=floor.toilets.map(q=>q.map(project));
+    const baths=floor.baths.map(q=>q.map(project)),basins=floor.basins.map(q=>q.map(project)),toilets=floor.toilets.map(q=>q.map(project)),bidets=floor.bidets.map(q=>q.map(project));
     const chairs=floor.chairs.map(r=>r.map(project)),coffeeTables=floor.coffeeTables.map(r=>r.map(project));
     const decks=floor.decks.map(r=>r.map(project));
     const loungers=floor.loungers.map(r=>r.map(project)),tables=floor.tables.map(r=>r.map(project));
@@ -373,7 +374,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
     ].map(project) : undefined;
     const reference=texture ? guides : undefined;
-    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,passages,baths,basins,toilets,cover,markers,rise,edge,texture,reference,tilt,
+    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,passages,baths,basins,toilets,bidets,cover,markers,rise,edge,texture,reference,tilt,
       structural:floor.structural,active:floor.id===activeId};
   });
 }

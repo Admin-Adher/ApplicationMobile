@@ -29,6 +29,7 @@ describe('Printed bathroom fixtures',()=>{
     expect(fittings.baths).toHaveLength(1);
     expect(fittings.basins).toHaveLength(2);
     expect(fittings.toilets).toHaveLength(1);
+    expect(fittings.bidets).toHaveLength(0);
     const [back,,,front]=fittings.toilets[0];
     expect(transpose?back.y:back.x).toBeGreaterThan(transpose?front.y:front.x);
   });
@@ -43,7 +44,7 @@ describe('Printed bathroom fixtures',()=>{
   it('never promotes fixtures outside the slab or in a courtyard',()=>{
     const sheet=symbols();
     for(const rings of [[],[slab,slab],[[...slab,{x:101,y:50}]]])
-      expect(traceSanitary(sheet,rings)).toEqual({baths:[],basins:[],toilets:[]});
+      expect(traceSanitary(sheet,rings)).toEqual({baths:[],basins:[],toilets:[],bidets:[]});
     expect(traceSanitary({...sheet,width:201},[slab]).baths).toEqual([]);
   });
 });
@@ -76,7 +77,7 @@ describe('Sanitary symbols crossed by other strokes',()=>{
   });
 });
 
-function compact({secondary=true,opposite=true}={}){
+function compact({secondary=true,opposite=true,joined=false}={}){
   const sheet=symbols({single:true});
   for(let y=116;y<=152;y++)for(let x=45;x<=133;x++){
     const dx=x-112,d=Math.abs(y-127.5);
@@ -87,18 +88,22 @@ function compact({secondary=true,opposite=true}={}){
     const bidet=secondary&&(Math.abs(Math.hypot(Math.max(0,Math.abs(dx)-2),e)-3.5)<.95||(dx===2&&e<1));
     const a=Math.abs(y-128),b=Math.abs(x-69);
     const basin=opposite&&a<=6&&b<=4&&(a>=5||b>=2||a<=1);
-    sheet.pixels[y*200+x]=(bowl||back||cistern||bidet||basin)?0xff111111:0xffffffff;
+    sheet.pixels[y*200+x]=(bowl||back||cistern||bidet||basin||(joined&&Math.abs(dx)<4&&y>=133&&y<=136))?0xff111111:0xffffffff;
   }
   return traceSanitary(sheet,[slab]);
 }
 it('requires a separate companion bowl on a compact pan, and a visible basin opposite it',()=>{
   const all=compact();
   expect(all.toilets).toHaveLength(1);
+  expect(all.bidets).toHaveLength(1);
+  expect(all.bidets[0][0].y).toBeGreaterThan(all.toilets[0][0].y);
   expect(all.basins).toHaveLength(1);
   const [back,,,front]=all.basins[0];
   expect(front.x).toBeGreaterThan(back.x);
   const solo=compact({secondary:false});
   expect(solo.toilets).toEqual([]);
+  expect(solo.bidets).toEqual([]);
+  expect(compact({joined:true}).bidets).toEqual([]);
   expect(solo.basins).toEqual([]);
   expect(compact({opposite:false}).basins).toEqual([]);
 });

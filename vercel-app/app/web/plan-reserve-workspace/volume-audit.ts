@@ -3,7 +3,7 @@ import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { VolumeLevel } from './volume-geometry';
 import type { WallTrace } from './volume-walls';
 import { doorSpans, openDoors, parallelSpans } from './volume-doors';
-import { fixtureWalls } from './volume-fixtures';
+import { bathroomReturns, fixtureWalls } from './volume-fixtures';
 import { insideRoom } from './volume-geometry';
 
 export type VolumeIssue={
@@ -14,7 +14,7 @@ export type VolumeSite=Pick<VolumeIssue,'kind'|'status'>&{x:number;y:number};
 type Coverage={ink:number;edge:number;obstruction:number;overlap:number;width:number;height:number;walls:number;rooms:number;symbols:number;interior:number;secondPass:boolean};
 export type VolumeReport={coverage?:Coverage;checked:number;repaired:number;remaining:number;issues:VolumeIssue[];sites?:VolumeSite[]};
 type Kind=VolumeIssue['kind'];
-const furniture=['beds','chairs','loungers','tables','coffeeTables','baths','basins','toilets'] as const;
+const furniture=['beds','chairs','loungers','tables','coffeeTables','baths','basins','toilets','bidets'] as const;
 const valid=(p:Point)=>!!p && Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
 const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
 const mix=(a:Point,b:Point,k:number)=>({x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k});
@@ -225,7 +225,7 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
       }
     }
     for(const k of furniture){
-      const kind=k==='baths'||k==='toilets'||k==='basins'?'sanitary':'furniture';
+      const kind=k==='baths'||k==='toilets'||k==='basins'||k==='bidets'?'sanitary':'furniture';
       const items=source[k];
       if(!items?.length)continue;
       const keep=items.filter(q=>{
@@ -344,6 +344,22 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
       }
       if(cursor<1-1e-8)result.push({a:mix(line.a,line.b,cursor),b:line.b});
       sensitive++;changes++;
+    }
+    // A cap at the printed end of a short double line can support a
+    // missing partition. Recheck all apertures and fixtures before adding it.
+    for(const line of bathroomReturns(sheet,current,fixtures,rings).slice(current.length)){
+      const {a,b}=line;
+      checked++;
+      // The starting point is on an existing wall. Its centre may be
+      // fractionally outside the slab edge. The rest must lie inside it.
+      const inset=mix(a,b,1.5/dist(px(a),px(b)));
+      if(!supported(inset)||edges.some(e=>intersects(inset,b,e.a,e.b))||
+         [...protectedLines,...doors].some(e=>intersects(a,b,e.a,e.b))||
+         quads.some(q=>insideRoom(a,q)||q.some((p,i)=>intersects(a,b,p,q[(i+1)%4]))))continue;
+      note('wall','return/'+spanId(a,b),mix(a,b,.5));
+      if(canAdjust&&!options?.conservative&&!watch.has('sanitary')&&!watch.has('wall')&&!watch.has('door')){
+        result.push(line);sensitive++;changes++;
+      }
     }
     if(source.structuralWalls&&changes)candidate.structuralWalls=result;
     if(doors.length!==(source.doors?.length??0))candidate.doors=doors;
