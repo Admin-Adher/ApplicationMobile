@@ -48,7 +48,7 @@ function verifyGrant(body:unknown,ref:string) {
     grant.ref===ref && typeof grant.assetId==='string' && uuid.test(grant.assetId) &&
     (!ref.startsWith('btmedia://') || ref==='btmedia://'+grant.assetId) &&
     Number.isSafeInteger(grant.expiresAt) && grant.expiresAt>now && grant.expiresAt<=now+180000 &&
-    text(grant.url,16384) && /^https:\/\/[a-z\d]+\.r2\.cloudflarestorage\.com\/[^?#\\\s]+\?[^#\\\s]+$/i.test(grant.url));
+    text(grant.url,16384) && /^https:\/\/(?:[a-z\d]+|[a-f\d]{32}\.eu)\.r2\.cloudflarestorage\.com\/[^?#\\\s]+\?[^#\\\s]+$/i.test(grant.url));
   const query=new URL(grant.url).searchParams;
   const signatures=query.getAll('X-Amz-Signature'), ttl=query.getAll('X-Amz-Expires');
   requireValid(signatures.length===1 && /^[a-f\d]{64}$/i.test(signatures[0]) &&

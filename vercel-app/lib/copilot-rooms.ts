@@ -25,17 +25,35 @@ export function roomRegister(input:Input,memory:PlanMemory,allIdentifiers=false)
     !/\b(numerote\w*|numbered|numerad\w*|compar\w*|versus)\b/.test(q);
   const suggested=estimate?bedroomSuggestions({input,memory},rooms):0;
   const {ids,uses}=spaceInventory(rooms);
-  if(!ids.length&&!suggested)return;
+  if(!ids.length&&!suggested&&!rooms.suites.length)return;
   return {page,numberedRooms:ids.length,uses,numberedBedrooms:rooms.bedrooms.length,
+    ...(rooms.suites.length?{suites:rooms.suites.slice(0,30)}:{}),
     identifiers:allIdentifiers?ids:ids.slice(0,100),...(allIdentifiers?{bedroomIds:rooms.bedrooms}:{}),...(suggested?{suggested}:{}),
-    partial:!!input.analysis?.partial||input.pages?.some(p=>p.page===page&&p.text.length>=120000)===true,
+    partial:!!rooms.suites.length||!!input.analysis?.partial||input.pages?.some(p=>p.page===page&&p.text.length>=120000)===true,
     reviewed:rooms.reviewed};
 }
 
 type Register=NonNullable<ReturnType<typeof roomRegister>>;
-export function roomCount(input:Input,register:(Omit<Register,'uses'>&Partial<Pick<Register,'uses'>>)|undefined,source:Source):Result|undefined {
+type CountRegister=Omit<Register,'uses'>&Partial<Pick<Register,'uses'>>;
+export function roomCount(input:Input,register:CountRegister|undefined,source:Source):Result|undefined {
   const q=fold(input.question??'');
   if(!register||!simpleCount(q))return;
+  const result=register.numberedRooms||register.suggested?countKnown(input,register,source,q):undefined;
+  if(register.suites?.length){
+    const note=say(input.lang,
+      'Le numéro d’une suite ne suffit pas pour compter ses chambres. Vérifier les plans intérieurs des suites',
+      'A suite number does not establish a bedroom count. Check the layouts of suites',
+      'El número de suite no indica cuántos dormitorios contiene. Revisar los planos interiores de las suites')+
+      ' — '+register.suites.join(', ')+'.';
+    return {mode:'rules',text:(result?.text??say(input.lang,
+      'Aucun décompte fiable.','No reliable count.','No hay un recuento fiable.'))+'\n'+note,
+      sources:[{...source,page:register.page}],warning:result?.warning??say(input.lang,
+        'Lecture partielle.','Partial reading.','Lectura parcial.')};
+  }
+  return result;
+}
+
+function countKnown(input:Input,register:CountRegister,source:Source,q:string):Result|undefined{
   const {numberedRooms,numberedBedrooms:bedrooms,page,suggested=0}=register;
   if(suggested&&asksBedrooms(q)){
     const total=bedrooms+suggested;

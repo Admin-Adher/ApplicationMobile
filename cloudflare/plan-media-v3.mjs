@@ -66,7 +66,8 @@ WITH authority AS MATERIALIZED (
   SELECT key AS pos,json_extract(value,'$.id') AS plan,json_extract(value,'$.ref') AS uri FROM json_each(?)
 )
 SELECT q.pos,a.role,a.deadline,CASE WHEN q.pos=0 THEN a.control END AS control,
-  c.plan,m.uri,c.candidate,m.etag,json_extract(c.prepared,'$.manifest.binding') AS binding
+  c.plan,m.uri,c.candidate,m.etag,
+  json_extract(c.selection,'$.uploaded_at') uploaded,json_extract(c.selection,'$.revision_number') revision,json_extract(c.prepared,'$.manifest.binding') AS binding
 FROM authority a JOIN requested q JOIN menu m ON m.plan=q.plan AND m.uri=q.uri
 JOIN bt_catalog c ON c.gen=a.gen AND c.plan=q.plan
 JOIN bt_review r ON r.gen=c.gen AND r.actor=a.actor AND r.plan=c.plan
@@ -126,7 +127,7 @@ async function bound(row,org,site) {
   if(binding===row.binding)return c;
 }
 
-async function read(db,{actor,org,site,plans},expires=Infinity) {
+async function read(db,{actor,org,site,plans},expires=Infinity,pin=false) {
   const result=await db.withSession('first-primary').prepare(sql)
     .bind(org,site,actor,Date.now(),JSON.stringify(plans)).all();
   if(!result?.success||!Array.isArray(result.results))throw Error('D1');
@@ -141,7 +142,12 @@ async function read(db,{actor,org,site,plans},expires=Infinity) {
     if(row.pos!==pos||row.plan!==id||row.uri!==ref||row.role!==role||row.deadline!==validUntil)return;
     const candidate=await bound(row,org,site);
     if(!candidate)return;
-    assets.push({id,ref,candidate});
+    if(pin){
+      const value=JSON.stringify([1,row.binding,row.uploaded,row.revision]);
+      const digest=await crypto.subtle.digest('SHA-256',encoder.encode(value));
+      const revision=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+      assets.push({id,ref,candidate,revision});
+    }else assets.push({id,ref,candidate});
   }
   const output=JSON.stringify({actor,org,site,role,control,validUntil:Math.min(validUntil,expires),assets});
   if(encoder.encode(output).byteLength<=1048576 && validUntil>Date.now())return output;
@@ -156,7 +162,7 @@ export const createReader=verify=>({
       try {input=parse(proof.body);} catch {return reply(403);}
       if(!input||!fresh(proof.time))return reply(403);
       if(!env.PLAN_DB)return reply(503);
-      const output=await read(env.PLAN_DB,input,proof.expires);
+      const output=await read(env.PLAN_DB,input,proof.expires,env.PLAN_PDF_EU_MODE==='active');
       return output&&fresh(proof.time)?reply(200,output):reply(403);
     } catch {return reply(503);}
   },

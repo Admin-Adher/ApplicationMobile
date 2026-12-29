@@ -170,3 +170,19 @@ test('unavailable D1, incomplete result sets and deadlines crossed while reading
   const delayed=setup(t,{grant:now+5,after:()=>Date.now.mock.mockImplementation(()=>now+6)});
   await denied(delayed.send());
 });
+
+test('private PDF revision proof pins the selected version without changing unscoped reader responses',async t=>{
+  const {db,input,rows,run}=setup(t,{count:1});
+  const read=async()=>await (await worker.fetch(request(input),{...env(db),PLAN_PDF_EU_MODE:'active'})).json();
+  const first=(await read()).assets[0], row=rows[0];
+  assert.equal(first.revision,hash(json([1,row.prepared.manifest.binding,row.selection.uploaded_at,row.selection.revision_number])));
+  assert.throws(()=>run("UPDATE bt_catalog SET selection=json_set(selection,'$.uploaded_at','2026-03-10T00:00:00Z')"),/immutable/);
+  const next=setup(t,{count:1,change(items){
+    items[0]=structuredClone(row);
+    items[0].selection.uploaded_at='2026-03-10T00:00:00Z';
+  }});
+  const changed=await worker.fetch(request(next.input),{...env(next.db),PLAN_PDF_EU_MODE:'active'});
+  assert.notEqual((await changed.json()).assets[0].revision,first.revision);
+  run("UPDATE bt_generations SET state='blocked'");
+  await denied(worker.fetch(request(input),{...env(db),PLAN_PDF_EU_MODE:'active'}));
+});

@@ -260,3 +260,45 @@ it('requires 65 seconds left on the approval to issue a one-minute PDF link',asy
     assert.equal(sign.mock.calls.length,0);
   }finally{clock.mockRestore();}
 });
+
+it('routes only the pinned PDF revision to the EU signer after live permission and object checks',async()=>{
+  const {pdfPin}=await import('../vercel-app/lib/plan-pdf-eu');
+  const account='d'.repeat(32),bucket='private-plans',revision='a'.repeat(64),etag='3'.repeat(32);
+  const scope={org,site,id:plans[0].id,assetId,key:'one.pdf',ref:plans[0].ref,revision};
+  const pin=pdfPin(account,bucket,scope);
+  for(const name of Object.keys(scope))assert.notEqual(pdfPin(account,bucket,{...scope,[name]:'f'.repeat(64)}),pin);
+  for(const [k,v] of Object.entries({PLAN_PDF_EU_MODE:'active',PLAN_PDF_EU_ACCOUNT:account,
+    PLAN_PDF_EU_BUCKET:bucket,PLAN_PDF_EU_INDEX:pin+':'+etag+':8192',
+    PLAN_PDF_EU_ACCESS_KEY:'3'.repeat(32),PLAN_PDF_EU_SECRET:'5'.repeat(64)}))vi.stubEnv(k,v);
+  const input=doc();
+  for(const a of input.assets)Object.assign(a,{revision});
+  let tag=etag;
+  const seen:string[]=[];
+  send.mockImplementation(async (arg:Request|string)=>{
+    if(typeof arg==='string')return Response.json(input);
+    seen.push(arg.method);
+    assert.equal(arg.url,'https://'+account+'.eu.r2.cloudflarestorage.com/'+bucket+'/one.pdf');
+    assert.equal(arg.headers.get('if-match'),'"'+etag+'"');
+    assert.match(arg.headers.get('authorization')??'',/if-match/);
+    return new Response(null,{headers:{etag:'"'+tag+'"','content-length':'8192','content-type':'application/pdf'}});
+  });
+  const result=await resolvePlanFiles(req());
+  assert.equal(result.status,200);
+  const grants=(await result.json()).assets;
+  assert.equal(new URL(grants[0].url).hostname,account+'.eu.r2.cloudflarestorage.com');
+  assert.equal(new URL(grants[1].url).hostname,'fixtures.r2.cloudflarestorage.com');
+  assert.deepEqual(seen,['HEAD']);
+  assert.equal(sign.mock.calls.length,1);
+  tag='4'.repeat(32);
+  assert.equal((await resolvePlanFiles(req())).status,503);
+  assert.equal(sign.mock.calls.some(c=>c[0]==='one.pdf'),false);
+  Object.assign(input.assets[0],{revision:'b'.repeat(64)});
+  assert.equal((await resolvePlanFiles(req())).status,200);
+  assert.deepEqual(seen,['HEAD','HEAD']);
+  Object.assign(input.assets[0],{revision:undefined});
+  assert.equal((await resolvePlanFiles(req())).status,503);
+  Object.assign(input.assets[0],{revision});
+  input.assets[1].candidate.bucket='photos';
+  assert.equal((await resolvePlanFiles(req())).status,403);
+  assert.deepEqual(seen,['HEAD','HEAD']);
+});

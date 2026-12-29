@@ -1,3 +1,4 @@
+import { euPdfReader } from './plan-pdf-eu';
 import { planReaderSite, readPlanJson, signedReaderHeaders } from './plan-reader-v3';
 import { checkPrivateMediaClient, verifiedBearer } from './server-auth';
 import { checkRateLimit } from './rateLimit';
@@ -61,7 +62,7 @@ function matchAsset(raw: unknown, sheet: Sheet, org:string) {
   if (sheet.ref.startsWith('btmedia://')
     ? sheet.ref!=='btmedia://'+a.asset_id
     : sheet.ref!==a.legacy_url && sheet.ref.replace(/^\/?(photos|documents)\//i,'')!==a.object_key) return;
-  return {assetId:a.asset_id,key:a.object_key,ref:sheet.ref};
+  return {assetId:a.asset_id,key:a.object_key,ref:sheet.ref,id:sheet.id,revision:raw.revision};
 }
 
 export async function resolvePlanFiles(request:Request):Promise<Response> {
@@ -130,12 +131,15 @@ export async function resolvePlanFiles(request:Request):Promise<Response> {
     // extend a short-lived access grant to meet that minimum.
     const now=Date.now(), ttl=Math.min(180,Math.floor((value.validUntil-now)/1000)-5);
     if (ttl<60) return reject(403);
+    const copy=platform==='ios'?undefined:euPdfReader();
     const host=r2EndpointHost();
     if (!host || !/^[a-z0-9]+\.r2\.cloudflarestorage\.com$/.test(host)) return reject();
-    const assets=await Promise.all(matches.map(async ({key,ref,assetId})=>{
-      const signed=await presignR2Read(key,ttl);
+    const assets=await Promise.all(matches.map(async match=>{
+      const {key,ref,assetId}=match;
+      const selected=await copy?.({...match,org,site},ttl,signal);
+      const signed=selected??await presignR2Read(key,ttl);
       const url=new URL(signed.url);
-      if (signed.expiresIn!==ttl || url.protocol!=='https:' || url.host!==host ||
+      if (signed.expiresIn!==ttl || url.protocol!=='https:' || url.host!==(selected?.host??host) ||
           url.username || url.password || url.hash || !url.searchParams.get('X-Amz-Signature') ||
           url.searchParams.get('X-Amz-Expires')!==String(ttl)) throw Error('SIGNATURE');
       return {ref,assetId,url:signed.url,expiresAt:now+ttl*1000};

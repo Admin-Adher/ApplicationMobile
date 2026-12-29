@@ -47,7 +47,7 @@ export function mediaRevision(owner: MediaOwner, plan: SitePlan) {
 
 function signedR2(value:string, remainingMs:number) {
   if (typeof value !== 'string' || value.length > 16384 ||
-      !/^https:\/\/[a-z\d]+\.r2\.cloudflarestorage\.com\/[^?#\\\s]+\?[^#\\\s]+$/i.test(value)) return false;
+      !/^https:\/\/(?:[a-z\d]+|[a-f\d]{32}\.eu)\.r2\.cloudflarestorage\.com\/[^?#\\\s]+\?[^#\\\s]+$/i.test(value)) return false;
   const query = value.slice(value.indexOf('?') + 1).split('&');
   return query.filter(item => item.startsWith('X-Amz-Signature=')).length === 1 &&
     query.some(item => /^X-Amz-Signature=[a-f0-9]{64}$/i.test(item)) &&

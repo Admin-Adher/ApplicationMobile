@@ -64,3 +64,49 @@ describe('Bedroom tags in context',()=>{
     expect(bedroomEvidence(sheet)).toEqual({ids:['64'],suggested:0});
   });
 });
+
+describe('Hotel room tags on isolated features',()=>{
+  it.each([
+    ['Chambre familiale communicante n° 020','020'],
+    ['CH. PMR A-201','A-201'],
+    ['B992 — Chambre double','B992'],
+    ['Chambre à lits jumeaux 820','820'],
+    ['Habitación adaptada n.º 104B','104B'],
+    ['Hab. estándar 052','052'],
+    ['714 Hab. matrimonial','714'],
+    ['Twin room #918','918'],
+    ['Guest rm 813 – 2 Queens','813'],
+    ['Standard room D451','D451'],
+    ['Chambre d’amis C-82','C-82'],
+    ['Ch. enfant 062','062'],
+    ['BED RM. 78A','78A'],
+    ['DORM. PPAL. B-84','B-84'],
+    ['Alcoba de visitas 82','82'],
+    ['Recámara de huéspedes 021','021'],
+  ])('retains the complete code on %s',(label,id)=>{
+    const sheet=drawing(label,[label,label]);
+    expect(bedroomEvidence(sheet)).toEqual({ids:[id],suggested:0});
+    expect(roomRegister(sheet.input,sheet.memory)).toMatchObject({numberedBedrooms:1,identifiers:[id]});
+  });
+  it.each([
+    'Chambre double 16,3 m²','Chambre PMR 2 places','Chambre 2 lits','Habitación 4 camas',
+    'CH. FROIDE 680','Hab. técnica 805','Chambre de tirage 99','Guest room door 890',
+    'Bedroom 082 Closet','Vestidor de recámara 203','Chambre 16 – Placard','Wardrobe for the bedroom 291',
+    'Balcon de la chambre 863','Lift motor room 930','Dortoir collectif 964','Dormitorio colectivo 805',
+    'BR 32','DORM. 56','Chambre à coucher 25 m²','320 mm chambre double','Bedroom 2 beds','Room 420 – ADA','Room service 380',
+  ])('does not turn a non-bedroom or ambiguous tag into sleeping-room evidence for %s',label=>{
+    expect(bedroomEvidence(drawing(label,[label]))).toEqual({ids:[],suggested:0});
+  });
+  it('distinguishes an adjacent, separately numbered storage space',()=>{
+    const adjacent=drawing('Bedroom 561 Closet 562 Dormitorio principal K-47 Closet principal K-48');
+    expect(bedroomEvidence(adjacent)).toEqual({ids:['561','K-47'],suggested:0});
+  });
+  it('does not pick up a code from a preceding line of raw page text',()=>{
+    expect(bedroomEvidence(drawing('781\nChambre double'))).toEqual({ids:[],suggested:0});
+  });
+  it('honors rejection of abbreviations and reversed tags',()=>{
+    const sheet=drawing('',['312 – Chambre PMR','Hab. doble 822']);
+    sheet.memory.revisions=sheet.input.analysis!.features.map(feature=>({action:'reject',feature}));
+    expect(bedroomEvidence(sheet)).toEqual({ids:[],suggested:0});
+  });
+});

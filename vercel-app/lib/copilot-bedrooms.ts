@@ -46,9 +46,10 @@ export function bedroomSuggestions({input:{analysis},memory}:Pick<Sheet,'input'|
 }
 
 /** Evidence for one authorized sheet. Never treat a pin or file title as a room. */
-export function bedroomEvidence(sheet:Sheet):{ids:string[];suggested:number} {
+export function bedroomEvidence(sheet:Sheet):{ids:string[];suggested:number;suites?:string[]} {
   const register=drawingRooms(sheet.input,sheet.memory);
   const ids=new Set(register.bedrooms);
   detailAlias(ids,sheet.source.label);
-  return {ids:[...ids].sort((a,b)=>a.localeCompare(b,'en',{numeric:true})),suggested:bedroomSuggestions(sheet,register)};
+  return {ids:[...ids].sort((a,b)=>a.localeCompare(b,'en',{numeric:true})),suggested:bedroomSuggestions(sheet,register),
+    ...(register.suites.length?{suites:register.suites}:{})};
 }

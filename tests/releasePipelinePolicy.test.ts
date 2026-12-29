@@ -131,3 +131,13 @@ describe('release pipeline policy', () => {
     expect(block).toContain('git rev-parse HEAD^');
   });
 });
+
+it('separates Android-only manual delivery from the shared OTA job step',()=>{
+  const ota=releaseChain.split('\n  publish-ota:\n')[1].split(/\n  [a-z-]+:\n/)[0];
+  const android=ota.split('- name: Publish Android OTA only')[1].split('- name: Publish OTA update')[0];
+  expect(android).toContain("github.event_name == 'workflow_dispatch' && inputs.android_only");
+  expect(android).toContain('test -n "$EXPO_TOKEN"');
+  expect(android).toContain('update --channel production --platform android');
+  expect(ota.split('- name: Publish OTA update')[1]).toContain("github.event_name != 'workflow_dispatch' || !inputs.android_only");
+  expect(ota.match(/eas-cli@[^ ]+ update /g)).toHaveLength(2);
+});

@@ -123,3 +123,38 @@ describe('Conservative interpretation of mixed-use tags',()=>{
     expect(result?.text).not.toContain('430-03');
   });
 });
+
+describe('Suite labels are not sleeping room counts',()=>{
+  it.each(['Junior suite B-200','Suite présidentielle B-200','B-200 – Suite de lujo'])('flags %s for review',label=>{
+    const f=feature(label);
+    const {register,answer}=ask([f,{...f,id:'copy'}],cases[1].beds,'fr');
+    expect(register?.suites).toEqual(['B-200']);
+    expect(answer?.text).toContain('Aucun décompte fiable');
+    expect(answer?.text).toContain('B-200');
+    expect(answer?.warning).toBeTruthy();
+    expect(answer?.sources).toEqual([{...source,page:3}]);
+  });
+  it('reports the supported bedrooms separately even with multiple suite labels',()=>{
+    const {register,answer}=ask([feature('Bedroom 330'),feature('Suite 332'),feature('Executive Suite 333'),
+      feature('Suite Entry Hall 341'),{...feature('Suite 349'),reference:'overlay'}],cases[0].beds);
+    expect(register?.suites).toEqual(['332','333']);
+    expect(answer?.text).toContain('1 numbered bedroom');
+    expect(answer?.text).toContain('332, 333');
+  });
+  it('warns about a suite-only page in the building without hiding the other floor',async()=>{
+    const {buildingInventory}=await import('../vercel-app/lib/copilot-building');
+    const plans=['North','South'].map((name,i)=>({name,id:'unit'+i,building:'Jade',level:'L1'}));
+    const input:Input={projectId:'demo',task:'chat',lang:'en',question:'How many bedrooms in Jade?'};
+    const db={plans,reserves:[],tasks:[],visits:[],companies:[],documents:[],lots:[],
+      site:{id:'demo',name:'Test',buildings:[{name:'Jade',levels:[{name:'L1'}]}]}};
+    const result=await buildingInventory(input,db,undefined,async row=>({
+      input:{...input,task:'plan' as const,planId:row.id,page:1,analysis:{width:800,height:600,lines:[],
+        features:[feature(row.id==='unit0'?'Suite 830':'Twin room 831')]}},
+      source:{kind:'plan' as const,id:row.id,label:row.name,page:1},memory:{version:0,revisions:[]},
+    }),new AbortController().signal);
+    expect(result?.text).toContain('1 numbered bedroom');
+    expect(result?.text).toContain('Check suite layouts');
+    expect(result?.warning).toBeTruthy();
+    expect(result?.sources.map(s=>s.id).sort()).toEqual(['unit0','unit1']);
+  });
+});

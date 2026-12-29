@@ -161,11 +161,13 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
   const onlyBeds=bedrooms.test(q)&&!/\b(pieces?|rooms?|espacios?|cuartos?|estancias?)\b/.test(q.replace(/\bguest rooms?\b/g,'bedrooms'));
   const numbered=numberedOnly.test(q);
   const pages:RecordPage[]=[];
+  const suiteSources:Source[]=[];
   let graphical=0,unclassified=0;
   const coverage=await surveyPlans(input,rows,load,signal,(row,sheet)=>{
     if(sheet.input.analysis)graphical++;
     const reg=onlyBeds?undefined:roomRegister(sheet.input,sheet.memory,true);
     const beds=bedroomEvidence(sheet);
+    if(beds.suites?.length)suiteSources.push(sheet.source);
     const other=!!reg&&reg.numberedRooms!==reg.numberedBedrooms;
     // On a detail, a bedroom sub-code can already be represented by
     // its parent room on the overview. Add each physical bedroom once.
@@ -241,7 +243,7 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
     estimated+=extra;
     if(across&&subtotal+extra)details.push('• '+names.get(block)+' — '+(subtotal+extra)+(extra?' ≈':''));
   }
-  partial||=!!(unknown||unlabelled||estimated||overlaps||unclassified);
+  partial||=!!(unknown||unlabelled||estimated||overlaps||unclassified||suiteSources.length);
   const unit=total===1?(other?t('pièce numérotée','numbered room','espacio numerado'):t('chambre numérotée','numbered bedroom','habitación numerada')):
     other?t('pièces numérotées','numbered rooms','espacios numerados'):t('chambres numérotées','numbered bedrooms','habitaciones numeradas');
   const spaces=total+estimated===1?(other?t('pièce','room','espacio'):t('chambre','bedroom','habitación')):
@@ -250,6 +252,11 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
     total?name+' — '+total+' '+unit+(partial?t(' relevées à ce stade',' identified so far',' identificadas hasta ahora'):''):
       name+' — '+t('Aucun décompte fiable.','No reliable count.','No hay un recuento fiable.');
   const lines=[title,coverageLine(coverage,lang)];
+  if(suiteSources.length)lines.push(t(
+    'Vérifier la distribution des suites. Un numéro de suite ne donne pas le nombre de chambres. Pages concernées',
+    'Check suite layouts. A suite number does not establish a bedroom count. Pages to check',
+    'Verificar la distribución de las suites. El número de suite no indica cuántos dormitorios contiene. Páginas a revisar')+
+    ' — '+suiteSources.length+'.');
   const missingGraphics=onlyBeds&&!numbered&&coverage.pages>graphical;
   if(missingGraphics){
     partial=true;
@@ -273,6 +280,14 @@ export async function buildingInventory(input:Input,d:Snapshot,focus:Row|undefin
   for(const line of details){
     if((size+=line.length+1)>7200){lines.push('…');break;}
     lines.push(line);
+  }
+  if(suiteSources.length){
+    const seen=new Set(sources.map(s=>JSON.stringify([s.id,s.page])));
+    for(const s of suiteSources){
+      const key=JSON.stringify([s.id,s.page]);
+      if(!seen.has(key))sources.push(s);
+      seen.add(key);
+    }
   }
   const baseline:Result={text:lines.join('\n'),sources:sources.slice(0,12),mode:'rules',warning:partial?t(
     'Relevé partiel ou estimatif. Vérifier les niveaux couverts et les espaces sans numéro avant de retenir un total.',

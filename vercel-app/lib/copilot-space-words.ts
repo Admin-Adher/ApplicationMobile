@@ -5,6 +5,8 @@ const neutral=new Set(('a an the le la les l de du des d en et y del los las el 
   'number numero num no king queen twin double simple standard deluxe accessible pmr ada').split(' '));
 export function spaceWords(label:string){
   const words=label.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+    .replace(/\b(?:guest ?|twin |king |queen |single |double )room\b/g,'bedroom')
+    .replace(/\bopen[ -]plan\b/g,'openplan')
     .replace(/\bs\s*\.\s*s\b/g,'sanitario')
     .replace(/\bw\s*\.\s*c\b/g,'wc')
     .replace(/\b[a-z]{0,3}\d+[a-z]?\b/g,' ').split(/[^a-z]+/).filter(w=>w.length>=2&&!neutral.has(w));
