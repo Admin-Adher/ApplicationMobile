@@ -195,8 +195,11 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const highView=lang==='fr'?'Vue plongeante':lang==='es'?'Vista cenital':'Overhead view';
   const yawOffset=unit?15:canExplode?0:5;
   const tiltOffset=all?-9:assembled?-4:unit?26:31;
-  const yaw=camera.yaw+yawOffset, elevation=clamp(camera.elevation+tiltOffset,14,80);
-  const overhead=yaw===0 && elevation===80;
+  // A small bowl or a doorway along a partition can disappear behind
+  // the cut wall in the normal overhead view. Keep a nonzero depth.
+  const ceiling=inspection?.id===activeId?88:80;
+  const yaw=camera.yaw+yawOffset, elevation=clamp(camera.elevation+tiltOffset,14,ceiling);
+  const overhead=yaw===0 && elevation>=80;
   const scene=useMemo(()=>projectVolumes(floors,{...camera,yaw,elevation},
     width,height,activeId,calibrated,assembled,inspection),
     [floors,camera,yaw,elevation,width,height,activeId,calibrated,assembled,inspection]);
@@ -211,7 +214,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
     setInspection({id:activeId,kind,index});
     setDetails(true);setShowInfo(false);setSiteLevel(undefined);setInk(false);
     setPopup(undefined);setExploded(true);
-    move({yaw:-yawOffset,elevation:80-(canExplode?-9:tiltOffset),zoom:unit?3:8,dx:0,dy:0});
+    move({yaw:-yawOffset,elevation:88-(canExplode?-9:tiltOffset),zoom:unit?3:8,dx:0,dy:0});
   }
   const quality=levels.find(l=>l.id===activeId)?.quality;
   const showing=siteLevel===activeId&&!!quality?.report.sites?.length&&!!current?.texture;
@@ -251,7 +254,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const opened=groups.find(g=>g.pins[0].pin.id===popup);
   const partial=floors.length<levels.length || floors.some(f=>f.partial);
   const floorName=current?.rooms.find(r=>r.id===focus)?.label;
-  const turn=(yaw:number,elevation=0)=>move(c=>({...c,yaw:c.yaw+yaw,elevation:clamp(c.elevation+elevation,14-tiltOffset,80-tiltOffset)}));
+  const turn=(yaw:number,elevation=0)=>move(c=>({...c,yaw:c.yaw+yaw,elevation:clamp(c.elevation+elevation,14-tiltOffset,ceiling-tiltOffset)}));
   const zoom=(factor:number)=>move(c=>({...c,zoom:clamp(c.zoom*factor,.48,12)}));
   function pick(id:string) {
     setPicked(undefined);
@@ -303,7 +306,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
             g.moved=true;
             const c=g.from;
             move(g.pan ? {...c,dx:c.dx+x,dy:c.dy+y} :
-              {...c,yaw:c.yaw+x*.33,elevation:clamp(c.elevation-y*.25,14-tiltOffset,80-tiltOffset)});
+              {...c,yaw:c.yaw+x*.33,elevation:clamp(c.elevation-y*.25,14-tiltOffset,ceiling-tiltOffset)});
           }}
           onPointerCancel={()=>{gesture.current=null;setMoving(false);}}
           onLostPointerCapture={()=>setMoving(false)}

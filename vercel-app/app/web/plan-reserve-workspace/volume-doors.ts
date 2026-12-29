@@ -4,7 +4,7 @@ import type { WallTrace } from './volume-walls';
 // Normalize the scan to the PDF reader's longest side. Only short swing
 // symbols with a return, a leaf and a solid or dashed arc qualify.
 // These are image-relative bounds, never a physical width measurement.
-function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean):{lo:number;hi:number}[]{
+function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false):{lo:number;hi:number}[]{
   const {pixels,width:w,height:h}=sheet,scale=Math.max(w,h)/2000;
   const x=wall.a.x*w/100,y=wall.a.y*h/100;
   const dx=wall.b.x*w/100-x,dy=wall.b.y*h/100-y,L=Math.hypot(dx,dy)/scale;
@@ -27,9 +27,20 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean):{lo:number;hi:n
       if(hits>=6)marks.push(i);
     }
     const jambs=marks.filter((t,i)=>marks[i+1]!==t+1||marks[i-1]!==t-1);
+    // A leaf parked against a return can hide its own tip. Restrict
+    // this case to an end of the trace with a return on the other side.
+    const tips=corner?jambs.filter(t=>Math.min(t,L-t)<=3):jambs;
+    if(!tips.length)continue;
+    const stops=corner?[]:jambs;
+    if(corner)for(let i=1;i<L;i++){
+      if(Math.min(i,L-i)>33)continue;
+      let hits=0;
+      for(let j=3;j<=16;j++)if(ink(i,-s*j)>115)hits++;
+      if(hits>=12)stops.push(i);
+    }
     let trials=0;
-    for(let i=0;i<jambs.length;i++)for(let j=Math.max(0,i-32);j<=i+32&&j<jambs.length;j++){
-      const a=jambs[i],b=jambs[j];
+    for(let i=0;i<tips.length;i++)for(let j=corner?0:Math.max(0,i-32);j<(corner?stops.length:Math.min(i+33,stops.length));j++){
+      const a=tips[i],b=stops[j];
       const size=Math.abs(b-a),dir=Math.sign(b-a);
       if(size<16||size>30||(gap&&Math.abs(Math.min(a,b)-6)>5))continue;
       if(++trials>256)return [];
@@ -40,6 +51,7 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean):{lo:number;hi:n
         if(Math.max(ink(t,0),ink(t,1.3),ink(t,-1.3))>135)threshold++;
         for(let j=1;j<=4;j++)if(ink(t,s*(2+j*size*.115))<55)clear++;
       }
+      if(corner&&(clear<34||threshold<9||Math.min(b,L-b)<5||!stops.includes(b+dir)||stops.includes(b-dir)))continue;
       if(clear<29||(!gap&&threshold<7))continue;
       // Dense hatching on the reverse side suggests a cupboard or stair
       // annotation against a solid partition rather than a passage.
@@ -58,7 +70,7 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean):{lo:number;hi:n
       // The opposite end of the opening may meet a straight, filled
       // partition instead of a transverse return. Check for additional
       // thickness outside the symbol, independent of the thin sill.
-      if(returnInk<6){
+      if(!corner&&returnInk<6){
         let jamb=0;
         for(let i=2;i<=5;i++){
           let dark=0;
@@ -88,7 +100,7 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean):{lo:number;hi:n
             const d=s*(z+radius-2-j);
             if(ink(hinge-3*dir,d)<74&&ink(hinge+3*dir,d)<74)isolated++;
           }
-          if(end<4)continue;
+          if(corner?end>1:end<4)continue;
 
           let hits=0,dark=0,gaps=0,groups=0,active=false;
           const bins=[0,0,0];
@@ -104,7 +116,9 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean):{lo:number;hi:n
           }
           const continuous=hits>=16&&bins[0]>=5&&bins[1]>=5&&bins[2]>=3;
           const dashed=hits>=9&&gaps>=3&&groups>=2&&bins[0]>=2&&bins[1]>=3;
-          if(dark<4||(!continuous&&!dashed)||isolated<4&&(!continuous||hits<18))continue;
+          if(corner){
+            if(hits<12||dark<10||groups<3||gaps<6||Math.min(...bins)<3||contrast<opening*.7)continue;
+          }else if(dark<4||(!continuous&&!dashed)||isolated<4&&(!continuous||hits<18))continue;
           const score=hits+dark+leaf*.3+contrast*.2-Math.abs(correction);
           spans.push({lo:Math.min(a,b)/L,hi:Math.max(a,b)/L,score});
         }
@@ -119,7 +133,8 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean):{lo:number;hi:n
 }
 
 export function doorSpans(sheet:SheetPixels,wall:WallTrace){
-  return findSwing(sheet,wall,false);
+  const spans=findSwing(sheet,wall,false);
+  return spans.length?spans:findSwing(sheet,wall,false,true);
 }
 
 // Search outwards from wall ends. These symbols label existing gaps only.

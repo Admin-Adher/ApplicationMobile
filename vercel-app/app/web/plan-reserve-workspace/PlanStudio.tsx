@@ -85,7 +85,7 @@ export function PlanStudio({selection, projectId, planId, page, lang, url, locke
   const pins=useMemo(()=>page===1 ? selection?.pins ?? [] : [],[page,selection?.pins]);
   const showPins=!spatial || (markers ?? pins.length<=12);
   const pinLabel=lang==='fr'?'Réserves':lang==='es'?'Incidencias':'Issues';
-  const {levels,error,warning,loading,retry}=useVolumeSource({
+  const {levels,error,warning,loading,progress,retry}=useVolumeSource({
     enabled:spatial, userId:selection?.userId ?? '',projectId,planId,lang,page,
     label:selection?.level || String(page), revision:selection?.revision ?? '', version:selection?.version,
     currentUrl:url, pilotUrl:selection?.pilot ? url : undefined, pins, building:selection?.building,
@@ -104,7 +104,17 @@ export function PlanStudio({selection, projectId, planId, page, lang, url, locke
   const overlay=polygon?.length ? <svg className={ui.selection} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
     <polygon vectorEffect="non-scaling-stroke" points={polygon.map(p=>p.x+','+p.y).join(' ')}/>
   </svg> : null;
-  const pending=<div className={ui.state} role="status">{t[5]}</div>;
+  // Overlap public code loading with the authorized read. Never prefetch
+  // drawing bytes, sessions, grants or adjacent sheets on speculation.
+  useEffect(()=>{
+    if(!spatial)return;
+    void Promise.all([
+      import('./VolumeViewer'),import('./volume-footprint'),import('./volume-walls'),
+      import('./volume-audit'),import('./volume-learning'),import('./volume-sanitary'),
+      import('./volume-perimeter'),import('./volume-stairs'),import('./volume-outdoor'),
+    ]).catch(()=>undefined);
+  },[spatial]);
+  const pending=<div className={ui.state} role="status">{progress??t[5]}</div>;
   return <div className={ui.studio} data-mode={mode} data-enabled={available} data-plan-studio="" data-stacked={stacked} data-show-pins={showPins}>
     {available && <div className={ui.bar}>
       <div className={ui.tabs} role="group" aria-label={t[0]}>

@@ -9,7 +9,8 @@ import {
 } from './volume-source';
 
 type Ticket = VolumeSheet & { userId:string; lang:Lang; pilotUrl?:string; page:number };
-type Receipt = { ticket:Ticket; result?:SheetGeometry; error?:string };
+type Phase='access'|'retry'|'reading'|'geometry';
+type Receipt = { ticket:Ticket; phase?:Phase; result?:SheetGeometry; error?:string };
 
 async function sessionFor(owner: string, signal: AbortSignal) {
   const { data:{session}, error } = await supabaseBrowser.auth.getSession();
@@ -41,11 +42,12 @@ async function companionGrant(ticket:Ticket,token:string,signal:AbortSignal){
   return {currentUrl:item.url as string,assetId:item.assetId as string};
 }
 
-export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal):Promise<SheetGeometry> {
+export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:(step:Phase)=>void):Promise<SheetGeometry> {
   const { userId, projectId, planId, page, lang, pilotUrl } = ticket;
   signal.throwIfAborted();
   if (!projectId || !userId || !planId || !ticket.revision || !Number.isSafeInteger(page) ||
       page < 1 || page > 9999) throw Error('FORBIDDEN');
+  phase?.('access');
   const session = await sessionFor(userId,signal);
   let result: SheetGeometry;
   if (pilotUrl !== undefined) {
@@ -60,8 +62,10 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal):Promise
     signal.throwIfAborted();
     const { readBlob } = await import('../copilot/read-file');
     signal.throwIfAborted();
+    phase?.('reading');
     const part = await readBlob(pdf,{page,plan:true,question:'',selectedPageText:true},signal);
     signal.throwIfAborted();
+    phase?.('geometry');
     result = await sheetGeometry(ticket,part.analysis,{version:0,revisions:[]},[],lang,undefined,part.images?.[0]);
   } else {
     const [{ requestPlanFile },{ preparedPart },{ initialReviews }] = await Promise.all([
@@ -80,6 +84,7 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal):Promise
           ('code' in error && error.code === 'READ_TIMEOUT'));
         if (retried || !timedOut) throw error;
         retried = true;
+        phase?.('retry');
         if ((await sessionFor(userId,signal)).access_token !== session.access_token) throw Error('SESSION');
         signal.throwIfAborted();
         return read();
@@ -95,6 +100,7 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal):Promise
     signal.throwIfAborted();
     if (registry && registry.assetId!==file.assetId ||
         !acceptsSource(registry?{...ticket,currentUrl:registry.currentUrl}:ticket,file)) throw Error('FORBIDDEN');
+    phase?.('reading');
     const {assetId} = file;
     const scope = { projectId,planId,lang,page,assetId,pinLinks:true,roomExamples:true } as const;
     const reviews = initialReviews(userId,scope,file.reviews);
@@ -103,6 +109,7 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal):Promise
     const prepared = preparedPart(file.prepared,planId,assetId,page);
     const part = prepared ?? await (await import('../copilot/read-file')).readSource(file.url,{plan:true,page,question:''},signal);
     signal.throwIfAborted();
+    phase?.('geometry');
     result = await sheetGeometry(ticket,part.analysis,memory,file.planPins ?? [],lang,assetId,part.images?.[0],userId);
   }
   if ((await sessionFor(userId,signal)).access_token !== session.access_token) throw Error('SESSION');
@@ -142,7 +149,9 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
     hide();
     queueMicrotask(() => {
       if (signal.aborted) return;
-      void readVolumeSheet(ticket,signal).then(result => {
+      void readVolumeSheet(ticket,signal,phase=>{
+        if(!signal.aborted)setLast({ticket,phase});
+      }).then(result => {
         if (!signal.aborted) setLast({ticket,result});
       }).catch(e => {
         if (!signal.aborted) setLast({ticket,error:e instanceof Error ? e.message : 'UNAVAILABLE'});
@@ -158,6 +167,7 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
   },[ticket,userId]);
   if (!ticket) return {loading:false,error:enabled ? 'FORBIDDEN' : undefined};
   if (last?.ticket !== ticket) return {loading:true};
+  if (last.phase) return {loading:true,phase:last.phase};
   return {loading:false,result:last.result,error:last.error};
 }
 
@@ -179,11 +189,17 @@ export function useVolumeSource(input:VolumeInput) {
     ['SESSION','FORBIDDEN'].includes(primary.error) ? t('Accès au plan à vérifier. Rouvrez la feuille.',
       'Check access by reopening the sheet.','Compruebe el acceso abriendo el plano de nuevo.') :
     t('Lecture 3D indisponible.','3D view unavailable.','Vista 3D no disponible.');
+  const progress=primary.phase==='retry'
+    ? t('Délai dépassé. Nouvelle tentative…','Timed out. Trying again…','Tiempo agotado. Nuevo intento…')
+    : primary.phase==='reading'?t('Lecture du plan et des corrections…','Reading the plan and edits…','Leyendo el plano y las correcciones…')
+    : primary.phase==='geometry'?undefined
+    : t('Vérification de l’accès au plan…','Checking access to the plan…','Comprobando el acceso al plano…');
   const warning = !base ? undefined :
+    secondary.loading ? t('Chargement du niveau adjacent…','Loading adjacent level…','Cargando la planta contigua…') :
     other && levels.length < 2 && !secondary.loading ? t('Second niveau non vérifié ou mal aligné. Seul le niveau actif est affiché.',
       'Second level unavailable or unaligned. Showing the active level only.',
       'Segundo nivel no disponible o desalineado. Solo se muestra el nivel activo.') :
     base.uncertain || (levels.length > 1 && extra?.uncertain) ? t('Contours partiels ou à vérifier.',
       'Partial or unverified outlines.','Contornos parciales o por verificar.') : undefined;
-  return {levels, loading:primary.loading || secondary.loading, error, warning, retry:() => setAttempt((n:number) => n+1)};
+  return {levels, loading:primary.loading, progress:primary.loading?progress:undefined, error, warning, retry:() => setAttempt((n:number) => n+1)};
 }

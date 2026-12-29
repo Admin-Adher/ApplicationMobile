@@ -106,7 +106,9 @@ describe('Plan / 3D source binding',() => {
     auth.mockResolvedValue(session);
     const send=vi.fn().mockResolvedValueOnce(new Response(null,{status})).mockResolvedValueOnce(Response.json(file));
     vi.stubGlobal('fetch',send);
-    expect((await readVolumeSheet(sheet,signal)).level.rooms).toHaveLength(1);
+    const phases:string[]=[];
+    expect((await readVolumeSheet(sheet,signal,(phase:string)=>phases.push(phase))).level.rooms).toHaveLength(1);
+    expect(phases).toEqual(['access','retry','reading','geometry']);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
     expect(send.mock.calls[1][1].signal).toBe(signal);

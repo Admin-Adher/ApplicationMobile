@@ -138,11 +138,27 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
     const l=d+(p.length+q.length)/2,u=dx/d,v=dy/d;
     bath({...p,length:l,u,v,x:p.x-(l-p.length)*u/2,y:p.y-(l-p.length)*v/2});
   }
+  // A nearly round pan is ambiguous. Require a second, smaller bowl
+  // on the same backing, with its own rim, tap and clear front.
+  function paired(at:(t:number,d:number)=>number,b:number){
+    for(const sign of [-1,1])for(const offset of [2.2,2.4,2.6]){
+      const mid=b*offset*sign;
+      let rim=0,well=0,cap=0;
+      for(let j=-3;j<=3;j++){
+        for(const side of [-1,1])if([.48,.6,.72].some(k=>at(j,mid+side*k*b)<145))rim++;
+        if(at(1,mid+j*.3)>165||at(2,mid+j*.3)>165)well++;
+        if([.65,.78,.9].some(k=>at(k*b,mid+j*.5)<145))cap++;
+      }
+      if(rim>=12&&well>=5&&cap>=5&&at(-2,mid)<145&&at(8,mid)>185)return true;
+    }
+    return false;
+  }
+  const pans:Region[]=[];
   // A compact pan must have a rounded, free front and a short tank
   // at its opposite end. Test the fixture on the original sheet.
   for(const p of regions){
     const {length:l,width:b}=p;
-    if(l<7||l>10||b<5.2||b>7.5||l<1.17*b||l>1.75*b)continue;
+    if(l<6.55||l>10||b<5.2||b>7.5||l<1.09*b||l>1.75*b)continue;
     if(!axes.some(t=>Math.hypot(t.x-p.x,t.y-p.y)<9*t.length))continue;
     for(const sign of [-1,1]){
       const u=p.u*sign,v=p.v*sign,at=frame(p,u,v);
@@ -165,13 +181,16 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
         if(at(d,j*b*.13)<145)front++;
       }
       if(back<41||back-front<14)continue;
+      if((l<7||l<1.17*b)&&(tank<10||arc<10||rim<21||clear<18||back<51||back-front<20||!paired(at,b)))continue;
+      const before=result.toilets.length;
       place('toilets',{x:p.x-u*l*.19,y:p.y-v*l*.19},u,v,l*1.57,b*1.35);
+      if(result.toilets.length>before)pans.push({...p,u,v});
       break;
     }
   }
   // Look for double vanities near a verified bath. Each basin needs
   // a drain between two clear pockets and a continuous rectangular rim.
-  const sinks:{x:number;y:number;u:number;v:number;score:number}[]=[];
+  const sinks:{x:number;y:number;u:number;v:number;score:number;single:number}[]=[];
   for(const tub of axes){
     const reach=Math.ceil(tub.length*4);
     const directions=[[tub.u,tub.v],[-tub.v,tub.u]];
@@ -193,7 +212,7 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
           if(pocket<4)obscured=true;
           score+=pocket+rim+lip;
         }
-        if(!good||score<45)continue;
+        if(!good||score<42)continue;
         let ring=0,center=0,outer=0;
         for(const side of [-1,1]){
           for(let t=-4;t<=4;t++){
@@ -205,7 +224,13 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
         // A thin annotation can cross one pocket. Accept it only
         // with stronger evidence for both nested rectangular edges.
         if(obscured&&(ring<12||outer<17))continue;
-        if(ring>=10&&center>=6&&outer>=14)sinks.push({x,y,u,v,score:score+outer-(obscured?20:0)});
+        // Accept an isolated vanity only directly opposite a verified
+        // pan, with two distinct rims and no occluded pocket.
+        const single=!obscured&&ring>=12&&outer>=15&&center>=6?pans.find(p=>{
+          const dx=x-p.x,dy=y-p.y,d=dx*p.u+dy*p.v;
+          return d>4*p.length&&d<7*p.length&&Math.abs(dx*p.v-dy*p.u)<p.width&&Math.abs(u*p.u+v*p.v)<.2;
+        }):undefined;
+        if(single||(score>=45&&ring>=10&&center>=6&&outer>=14))sinks.push({x,y,u,v,single:single?Math.sign(v*single.u-u*single.v):0,score:score+outer-(obscured?20:0)});
         if(sinks.length>800)return result;
       }
     }
@@ -216,11 +241,11 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
       const dx=q.x-x,dy=q.y-y,d=Math.abs(dx*u+dy*v);
       return d>=18&&d<=25&&Math.abs(dx*v-dy*u)<1.9&&Math.abs(u*q.u+v*q.v)>.99;
     });
-    if(!buddy)continue;
+    if(!buddy&&!p.single)continue;
     const at=frame(p,u,v);
     let direction=0;
     for(let j=-5;j<=5;j++)for(let k=5;k<=10;k++)direction+=at(j,k)-at(j,-k);
-    const sign=direction>=0?1:-1;
+    const sign=!buddy?p.single:direction>=0?1:-1;
     place('basins',p,-v*sign,u*sign,8,12);
   }
   return result;

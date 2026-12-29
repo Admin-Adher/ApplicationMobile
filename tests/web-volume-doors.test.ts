@@ -199,3 +199,27 @@ it('rechecks the sheet after removing a false tub rim, with vetoes for openings 
   expect(auditVolume(sheet,input,{watch:['sanitary']}).level.structuralWalls).toEqual([lip]);
   expect(auditVolume(sheet,{...input,openings:[lip]}).level.structuralWalls).toEqual([lip]);
 });
+
+function cornerFixture(skip:string){
+  const width=2000,height=160,pixels=new Uint32Array(width*height).fill(0xffffffff);
+  const point=(t:number,d:number)=>({x:(70.5+t)*100/width,y:(80.5+d)*100/height});
+  const wall={a:point(-32,0),b:point(1,0)};
+  for(let t=-40;t<10;t++)for(let d=-26;d<32;d++){
+    const angle=Math.atan2(-t,d),radius=Math.hypot(t,d);
+    const arc=Math.abs(radius-20)<=.72&&angle>0&&angle<1.6&&
+      (angle<.38||angle>.54&&angle<.98||angle>1.17);
+    const ink=Math.abs(d)<=1&&t<=1||skip!=='leaf'&&t>=0&&t<=3&&d>=0||
+      skip!=='return'&&t>=-23&&t<=-20&&d<0&&d>-24||skip!=='arc'&&arc;
+    if(ink)pixels[(80+d)*width+70+t]=0xff111111;
+  }
+  return {sheet:{width,height,pixels},wall};
+}
+
+it.each(['','arc','return','leaf'])('requires the complete dashed swing and opposing jamb at a wall corner (%s)',skip=>{
+  const {sheet,wall}=cornerFixture(skip);
+  for(const segment of [wall,{a:wall.b,b:wall.a}]){
+    const spans=doorSpans(sheet,segment);
+    expect(spans).toHaveLength(skip?0:1);
+    if(!skip)expect(Math.abs((spans[0].hi-spans[0].lo)*33-20)).toBeLessThan(2);
+  }
+});
