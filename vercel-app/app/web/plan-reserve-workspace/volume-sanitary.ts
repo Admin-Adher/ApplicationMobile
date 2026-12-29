@@ -34,7 +34,7 @@ function bowls(tone:Uint8Array,w:number,h:number,limit:number,rings:Point[][]){
     x/=n;y/=n;xx=xx/n-x*x;xy=xy/n-x*y;yy=yy/n-y*y;
     const spread=Math.hypot(xx-yy,2*xy),angle=.5*Math.atan2(2*xy,xx-yy);
     const length=Math.sqrt(6*(xx+yy+spread)),width=Math.sqrt(6*(xx+yy-spread));
-    if(!(width>=2&&length<=55&&n>.8*width*length))continue;
+    if(!(width>=1.55&&length<=55&&n>.8*width*length))continue;
     found.push({x:x+.5,y:y+.5,length,width,u:Math.cos(angle),v:Math.sin(angle)});
     if(found.length>9000)return [];
   }
@@ -72,7 +72,7 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
   const frame=(p:Point,u:number,v:number)=>(t:number,d:number)=>sample(p.x+t*u-d*v,p.y+t*v+d*u);
   // A central drain, a rounded inner well and two independent outer
   // shoulders distinguish a bath from a bed, cupboard or hatch.
-  function bath(p:Region) {
+  function bath(p:Region,hatched=false) {
     const {length:l,width:b,u,v}=p;
     if(l<15||l>29||b<4.2||b>10||l<2.1*b||l>3.9*b)return;
     const at=frame(p,u,v);
@@ -89,12 +89,45 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
       }
       if(inner<8||outer<9||end<7)return;
     }
-    if(clear<13)return;
+    if(clear<(hatched?9:13))return;
     const n=centers.length;
     place('baths',p,u,v,l*1.83,l*.81);
     if(centers.length>n)axes.push(p);
   }
   for(const p of regions)bath(p);
+  // Hatch strokes can divide the well into oblique strips. Require four
+  // collinear centres, parallel hatching, a distinct central drain and
+  // the same two independent rims as on an unhatched bath.
+  const bands=regions.filter(p=>p.width<3.6&&p.length>=7&&p.length<16&&p.length>3*p.width);
+  if(bands.length<=480)for(let i=0;i<bands.length;i++)for(let j=i+1;j<bands.length;j++){
+    const a=bands[i],b=bands[j],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy);
+    if(d<3.5||d>8||Math.abs(a.length-b.length)>1.5||Math.abs(a.u*b.u+a.v*b.v)<.98)continue;
+    const u=dx/d,v=dy/d,skew=Math.abs(a.u*u+a.v*v);
+    if(skew<.52||skew>.85)continue;
+    const x=(a.x+b.x)/2,y=(a.y+b.y)/2;
+    // A diagonal stripe alone does not occupy a solid drain at the centre.
+    let dark=0;
+    for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)if(sample(x+i,y+j)<100)dark++;
+    if(dark<5)continue;
+    const flank=(sign:number)=>bands.find(c=>{
+      const t=((c.x-x)*u+(c.y-y)*v)*sign;
+      return t>d&&t<d*1.9&&Math.abs((c.y-y)*u-(c.x-x)*v)<1.5&&
+        Math.abs(c.u*a.u+c.v*a.v)>.97&&c.length<a.length;
+    });
+    const first=flank(-1),last=flank(1);
+    if(!first||!last)continue;
+    const length=Math.hypot(last.x-first.x,last.y-first.y)+.4*(a.length+b.length);
+    const width=Math.abs(a.u*v-a.v*u)*a.length;
+    // A diagonal hatch can cross loose rim samples at alternating
+    // offsets. Require a sustained straight line on each long side.
+    const at=frame({x,y},u,v);
+    if(![-1,1].every(side=>[.33,.36,.39,.42].some(k=>{
+      let hits=0;
+      for(let t=-7;t<=7;t++)if(at(t*length*.055,side*k*length)<145)hits++;
+      return hits>=12;
+    })))continue;
+    bath({x,y,length,width,u,v},true);
+  }
   // A transverse drawing axis can split the clear well. Recheck a
   // combined pair only when aligned and separated by a narrow stroke.
   const halves=regions.filter(p=>p.length>6&&p.length<15&&p.width>5&&p.width<=9);
@@ -148,7 +181,7 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
       for(const [u,v] of directions){
         const at=frame({x,y},u,v);
         if(Math.max(at(-3,0),at(-2,0))<160||Math.max(at(3,0),at(2,0))<160)continue;
-        let score=0,good=true;
+        let score=0,good=true,obscured=false;
         for(const side of [-1,1]){
           let pocket=0,rim=0,lip=0;
           for(let t=-4;t<=4;t++){
@@ -156,7 +189,8 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
             if(at(t,side*3)<130||at(t,side*4)<130)rim++;
             if(at(side*5,t*.65)<135||at(side*6,t*.65)<135)lip++;
           }
-          if(pocket<4||rim<7||lip<6){good=false;break;}
+          if(pocket<3||rim<7||lip<6){good=false;break;}
+          if(pocket<4)obscured=true;
           score+=pocket+rim+lip;
         }
         if(!good||score<45)continue;
@@ -168,7 +202,10 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
           }
           for(let t=-2;t<=2;t++)if(at(t*.6,side*.6)<155)center++;
         }
-        if(ring>=10&&center>=6&&outer>=14)sinks.push({x,y,u,v,score:score+outer});
+        // A thin annotation can cross one pocket. Accept it only
+        // with stronger evidence for both nested rectangular edges.
+        if(obscured&&(ring<12||outer<17))continue;
+        if(ring>=10&&center>=6&&outer>=14)sinks.push({x,y,u,v,score:score+outer-(obscured?20:0)});
         if(sinks.length>800)return result;
       }
     }

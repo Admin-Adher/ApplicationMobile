@@ -47,3 +47,31 @@ describe('Printed bathroom fixtures',()=>{
     expect(traceSanitary({...sheet,width:201},[slab]).baths).toEqual([]);
   });
 });
+
+describe('Sanitary symbols crossed by other strokes',()=>{
+  it('requires the inner and outer rims and a drain through diagonal hatching',()=>{
+    const read=(rim:boolean,drain:boolean)=>{
+      const width=80,height=50,pixels=new Uint32Array(width*height).fill(0xffffffff);
+      for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+        const a=Math.abs(x-40),b=Math.abs(y-25);
+        const capsule=(len:number)=>Math.hypot(Math.max(0,a-len),b);
+        const well=Math.abs(capsule(7)-5)<=.7;
+        const lip=rim&&Math.abs(capsule(11)-8)<=.91;
+        const tap=drain&&Math.hypot(a,b)<=1.5;
+        const hatch=(x+y)%5===0&&a<=22&&b<=12;
+        if(well||lip||tap||hatch)pixels[y*width+x]=0xff111111;
+      }
+      return traceSanitary({width,height,pixels},[slab]).baths;
+    };
+    expect(read(true,true)).toHaveLength(1);
+    expect(read(true,false)).toEqual([]);
+    expect(read(false,true)).toEqual([]);
+  });
+  it('requires both raised rims around a partly covered basin',()=>{
+    const sheet=symbols();
+    for(const y of [99,101])sheet.pixels.fill(0xff111111,200*y+89,200*y+92);
+    expect(traceSanitary(sheet,[slab]).basins).toHaveLength(2);
+    sheet.pixels.fill(0xffffffff,200*96+83,200*96+92);
+    expect(traceSanitary(sheet,[slab]).basins).toEqual([]);
+  });
+});
