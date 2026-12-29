@@ -10550,8 +10550,6 @@ function WebPdfPlan({
   const [pdfPageVersion, setPdfPageVersion] = useState(0);
   const [pdfDocument, setPdfDocument] = useState<any>(null);
   const completedPdf = useRef<{ pdf: LocalPlanPdf; length: number } | null>(null);
-  const mediaRecoveryRef = useRef({ key: previewCacheKey ?? name, attempts: 0 });
-  if (mediaRecoveryRef.current.key !== (previewCacheKey ?? name)) mediaRecoveryRef.current = { key: previewCacheKey ?? name, attempts: 0 };
   const [pageNumber, setPageNumber] = useState(1);
   const pageCount: number = pdfDocument?.numPages ?? 1;
   // Existing reserve coordinates are tied to the plan, without a page field.
@@ -10826,7 +10824,6 @@ function WebPdfPlan({
           return pdfSession.loadingTask.promise;
         }, { timeoutMs: 20_000, retries: 0 });
         if (cancelled) return;
-        mediaRecoveryRef.current.attempts = 0;
         setPdfDocument(pdf);
         // PDF.js resolves this passive notification only after every range
         // is local. Never call getData() to complete a partial download.
@@ -10836,18 +10833,14 @@ function WebPdfPlan({
             completedPdf.current = { pdf: doc, length };
           }
         }).catch(() => undefined);
-      } catch (pdfError: any) {
+      } catch {
         if (cancelled) return;
-        if (allowExternalOpen) console.warn('[web-pdf] plan loading failed', {
-          name: pdfError?.name,
-          message: pdfError?.message,
-        });
+        // A failed render is not an expired grant. Dropping the URL here
+        // unmounts the reader, resetting any component-local retry budget.
+        // Leave the grant alone until a deliberate retry. PDF.js errors can
+        // contain a full signed URL, so never log the raw exception.
         setError(true);
         setLoading(false);
-        if (onRetryMedia && mediaRecoveryRef.current.attempts < 1) {
-          mediaRecoveryRef.current.attempts++;
-          onRetryMedia();
-        }
       }
     }
 
@@ -10876,7 +10869,7 @@ function WebPdfPlan({
     setRenderReady(false);
     setLoading(true);
     setError(false);
-    void pdfDocument.getPage(pageNumber).then((page: any) => {
+    void boundedRead(() => pdfDocument.getPage(pageNumber), { timeoutMs: 20_000, retries: 0 }).then((page: any) => {
       if (cancelled) return;
       pdfPageRef.current = page;
       setPdfPageVersion(version => version + 1);
@@ -11003,10 +10996,6 @@ function WebPdfPlan({
         }
       } catch (pdfError: any) {
         if (cancelled || pdfError?.name === 'RenderingCancelledException') return;
-        console.warn('[web-pdf] plan rendering failed', {
-          name: pdfError?.name,
-          message: pdfError?.message,
-        });
         if (!reuse) {
           setPartialPaint(false);
           setError(true);
@@ -11316,6 +11305,11 @@ function WebPdfPlan({
     setScale(null);
     setRetryVersion(value => value + 1);
   }
+
+  // A managed retry must acquire a new grant before opening the file.
+  // Never start a second PDF.js task on the old URL in parallel.
+  const retryFailedPlan = onManualMediaRetry ?? onRetryMedia ?? retryPdfLoad;
+  const openingFailed = error || (!uri && mediaStatus === 'error');
 
   // Only the mounted PDF.js reader may supply bytes, never a cached
   // thumbnail. The analysis reader still verifies access and file identity.
@@ -11654,18 +11648,24 @@ function WebPdfPlan({
               <strong>{t('plans.loadingPdf')}</strong>
             </div>
           )}
-          {cachedPreview && !renderReady && mediaStatus !== 'ready' ? (
-            <div className={styles.webPdfPreviewBadge} role="status">
-              {mediaStatus === 'error' ? 'Aperçu hors ligne' : 'Aperçu instantané · synchronisation du plan'}
+          {cachedPreview && !renderReady && (openingFailed || mediaStatus !== 'ready') ? (
+            <div className={styles.webPdfPreviewBadge} role={openingFailed ? 'alert' : 'status'}
+              onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
+              {openingFailed ? <>
+                {lang === 'es' ? 'Vista previa · No se pudo abrir el archivo' :
+                  lang === 'en' ? 'Preview only · File failed to open' : 'Aperçu uniquement · Ouverture du fichier impossible'}
+                {' '}<button type="button" onClick={retryFailedPlan}>{t('plans.retry')}</button>
+              </> : lang === 'es' ? 'Sincronizando el plano…' : lang === 'en' ? 'Syncing drawing…' : 'Aperçu instantané · synchronisation du plan'}
             </div>
           ) : null}
-          {(error || (!uri && mediaStatus === 'error')) && !cachedPreview && (
-            <div className={styles.webPdfError} role="alert" aria-live="assertive">
+          {openingFailed && !cachedPreview && (
+            <div className={styles.webPdfError} role="alert" aria-live="assertive"
+              onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
               <div className={styles.webPdfErrorContent}>
                 <span className={styles.webPdfErrorIcon} aria-hidden="true">!</span>
                 <strong>{t('plans.pdfUnavailable')}</strong>
                 <span>{t('plans.pdfUnavailableBody')}</span>
-                <button type="button" onClick={onManualMediaRetry ?? (() => { onRetryMedia?.(); retryPdfLoad(); })}>{t('plans.retry')}</button>
+                <button type="button" onClick={retryFailedPlan}>{t('plans.retry')}</button>
               </div>
             </div>
           )}
@@ -11703,7 +11703,7 @@ function WebPdfPlan({
             <button
               key={pin.reserve.id}
               className={`${styles.pin} ${focusedReserveId === pin.reserve.id ? styles.pinFocused : ''}`}
-              data-studio-selected={studio?.selectedId === pin.reserve.id || undefined}
+              data-volume-marker="" data-studio-selected={studio?.selectedId === pin.reserve.id || undefined}
               style={{ left: `${pin.x}%`, top: `${pin.y}%`, '--plan-pin-color': pin.color, '--plan-pin-foreground': pin.textColor } as CSSProperties}
               title={openPinOnSingleTap ? `${pin.reserve.title} · ouvrir la réserve` : `${pin.reserve.title} · double-clic pour ouvrir la réserve`}
               aria-label={openPinOnSingleTap ? `Ouvrir la réserve de l'épingle ${pin.number}.` : `Sélectionner l'épingle ${pin.number}. Double-clic pour ouvrir la réserve.`}
@@ -11855,7 +11855,7 @@ function PlansView({
   const [panelPreference, setPlanReservePanelOpen] = useState<boolean | undefined>();
   const [showLate, setShowLate] = useState(false);
   const [issuePreview, setIssuePreview] = useState(false);
-  const compactStudio = useMediaQuery('(max-width: 959px), (max-height: 480px)');
+  const compactStudio = useMediaQuery('(max-width: 959px) and (orientation: landscape), (max-width: 959px) and (max-height: 739px), (max-width: 359px), (max-height: 480px)');
   const planReservePanelOpen = panelPreference ?? (!isCompactPlanView && studioMode !== 'split');
   function changeStudioMode(next: StudioMode) {
     if (next === 'split' || studioMode === 'split') setPlanReservePanelOpen(undefined);
@@ -11925,7 +11925,9 @@ function PlansView({
   const hasMediaSource = pilotPdf ? planWorkspace.shouldLoadDetailMedia : !!legacyMedia.source;
   const selectedPlanMedia = pilotPdf ? delegatedMedia.media : legacyMedia.media;
   const retrySelectedMedia = pilotPdf ? delegatedMedia.retry
-    : () => retryPrivateMedia(legacyMedia.source, { priority: 'critical' });
+    : isRegistryBackedRef(legacyMedia.source)
+      ? () => retryPrivateMedia(legacyMedia.source, { priority: 'critical' })
+      : undefined;
   const selectedPlanResolvedUri = selectedPlanMedia.url;
   const selectedPlanPreviewKey = selectedPlan && !pilotPdf
     ? [selectedPlan.id, selectedPlan.revision_code ?? selectedPlan.revisionCode ?? '', legacyMedia.source].join(':')
@@ -12982,10 +12984,10 @@ function PlansView({
                     onClearFocus={() => setFocusedPlanReserveId(null)}
                   />
                 ) : hasMediaSource && selectedPlanMedia.status === 'resolving' ? (
-                  <div className={styles.planMediaState} role="status" aria-live="polite">
+                  <div className={styles.planMediaState} role="status" aria-live="polite" style={{ color: '#14336a' }}>
                     <span className={styles.webPdfLoadingSpinner} aria-hidden="true" />
                     <strong>{t('plans.resolvingMedia')}</strong>
-                    <span>{t('plans.resolvingMediaBody')}</span>
+                    <span style={{ color: '#52647c' }}>{t('plans.resolvingMediaBody')}</span>
                     {!pilotPdf && selectedPlan.file_type === 'pdf' && (
                       <PageAction task="plan" projectId={getChantierId(selectedPlan)}
                         context={{ choice: selectedPlan.id, page: 1, label: selectedPlan.name }} />

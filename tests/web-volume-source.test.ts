@@ -134,3 +134,21 @@ describe('Plan / 3D source binding',() => {
     expect(raw).not.toHaveBeenCalled();
   });
 });
+
+it('cross-checks an adjacent legacy plan with its own live registry grant before using geometry',async()=>{
+  const {readVolumeSheet}=await reader();
+  const older={...sheet,revision:'https://buildtrack-files.example.workers.dev/test/older.pdf'};
+  const grant={ref:older.revision,url:file.url+'?other-signature',assetId:file.assetId,expiresAt:Date.now()+60_000};
+  auth.mockResolvedValue(session);
+  const send=vi.fn();
+  vi.stubGlobal('fetch',send);
+  for(const g of [grant,{...grant,assetId:'mismatch'},{...grant,expiresAt:1},{...grant,url:file.url+'2'},null]){
+    send.mockResolvedValueOnce(Response.json(file))
+      .mockResolvedValueOnce(g?Response.json({assets:[g]}):new Response(null,{status:403}));
+    const read=readVolumeSheet(older,signal);
+    if(g===grant)expect((await read).level.rooms).toHaveLength(1);
+    else await expect(read).rejects.toThrow('FORBIDDEN');
+  }
+  expect(send.mock.calls.map(c=>c[0])).toEqual(Array(5).fill(['/api/copilot/file','/api/storage/resolve']).flat());
+  expect(raw).not.toHaveBeenCalled();
+});

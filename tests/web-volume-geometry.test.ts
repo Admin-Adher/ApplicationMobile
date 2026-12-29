@@ -86,3 +86,111 @@ describe('Web 3D geometry from authorized room outlines',()=>{
     expect(JSON.stringify(level)).toBe(before);
   });
 });
+
+describe('Observed storey slab',()=>{
+  const shell=path([2,4],[84,4],[84,74],[50,74],[50,83],[2,83]);
+  const yard=path([40,40],[50,40],[50,50],[40,50]);
+  const wing=path([90,20],[98,20],[98,40],[90,40]);
+  const data={...level,footprints:[shell,yard,wing]};
+  it('projects nonconvex boundaries, a courtyard and disjoint rings without adding walls',()=>{
+    const [floor]=prepareVolumes([data],'a');
+    expect(floor.walls).toHaveLength(7);
+    expect(floor.footprints.map(r=>r.length)).toEqual([6,4,4]);
+    const [view]=projectVolumes([floor],initialCamera,700,400,'a',false);
+    expect(view.footprints).toHaveLength(3);
+    const [outer,hole,remote]=view.footprints;
+    expect(insideRoom(hole[0],outer)).toBe(true);
+    expect(insideRoom(remote[0],outer)).toBe(false);
+    for(const point of view.footprints.flat()) {
+      expect(point.x).toBeGreaterThan(-1e-6);
+      expect(point.y).toBeGreaterThan(-1e-6);
+      expect(point.x).toBeLessThan(700.001);
+      expect(point.y).toBeLessThan(400.001);
+    }
+  });
+  it('uses the same shift and scale as the rooms and pins',()=>{
+    const [floor]=prepareVolumes([{...level,footprints:[a],metersPerWidth:30,offset:{x:1,y:2}}],'a');
+    expect(floor.footprints[0]).toEqual(floor.rooms[0].points);
+    const [view]=projectVolumes([floor],{...initialCamera,yaw:110},700,400,'a',true);
+    expect(view.footprints[0]).toEqual(view.rooms[0].points);
+    expect(insideRoom(view.markers[0].at,view.footprints[0])).toBe(true);
+  });
+  it('never draws a guessed slab and never silently discards an invalid hole',()=>{
+    expect(prepareVolumes([level],'a')[0].footprints).toEqual([]);
+    const [floor]=prepareVolumes([{...level,footprints:[shell,path([1,1],[1,1])]}],'a');
+    expect(floor.footprints).toEqual([]);
+    expect(floor.partial).toBe(true);
+  });
+  it('can show an observed outline alone as partial without inventing rooms or walls',()=>{
+    const [floor]=prepareVolumes([{...data,rooms:[]}],'a');
+    expect(floor.partial).toBe(true);
+    expect(floor.walls).toHaveLength(0);
+    expect(floor.rooms).toHaveLength(0);
+    expect(projectVolumes([floor],initialCamera,900,700,'a',false)[0].footprints).toHaveLength(3);
+    expect(prepareVolumes([{...level,rooms:[]}],'a')).toEqual([]);
+  });
+});
+
+it('retains neighbours despite rounding at a common PDF partition',()=>{
+  const x=7+10.6*3;
+  const edge=x+10.6, next=7+10.6*4;
+  const first=room('left',path([x,1],[edge,1],[edge,30],[x,30]));
+  const second=room('right',path([next,1],[70,1],[70,30],[next,30]));
+  const [floor]=prepare([first,second]);
+  expect(floor.rooms).toHaveLength(2);
+  expect(floor.walls).toHaveLength(7);
+  expect(floor.partial).toBe(false);
+});
+
+describe('Structural walls and registered drawing',()=>{
+  const walls=[{a:{x:1,y:3},b:{x:15,y:3}},{a:{x:17,y:3},b:{x:95,y:3}}];
+  const slab=path([1,1],[94,1],[94,80],[1,80]);
+  const jpeg='data:image/jpeg;base64,/9j/2Q==';
+  it('only extrudes observed segments, preserves gaps and includes remote walls in the viewport',()=>{
+    const [floor]=prepareVolumes([{...level,structuralWalls:[...walls,{a:walls[0].b,b:walls[0].a},
+      {a:walls[0].b,b:walls[0].b},{a:walls[0].a,b:{x:101,y:2}}]}],'a');
+    expect(floor.rooms).toHaveLength(2);
+    expect(floor.walls).toHaveLength(2);
+    expect(floor.walls[0].b.x).toBe(15);
+    expect(floor.walls[1].a.x).toBe(17);
+    expect(floor.markers[0].room).toBe('1');
+    const [view]=projectVolumes([floor],initialCamera,600,300,'a',false);
+    expect(view.walls.every(w=>w.a.x>=-1e-6 && w.b.x<=600.00001)).toBe(true);
+    expect(prepareVolumes([{...level,structuralWalls:[]}],'a')[0].walls).toEqual([]);
+  });
+  it('projects the JPEG with the exact transform used for rooms, pins and structural walls',()=>{
+    const floors=prepareVolumes([{...level,footprints:[slab],texture:jpeg,
+      structuralWalls:walls,metersPerWidth:49.17,offset:{x:-7.9,y:11}}],'a');
+    for (const yaw of [-15,42,96,142]) {
+      const [view]=projectVolumes(floors,{...initialCamera,yaw,zoom:1.75,dx:22,dy:39},680,380,'a',true);
+      const [a,b,c,d,e,f]=view.texture!.matrix;
+      const match=(sheet:Point,shown:Point)=>{
+        expect(a*sheet.x+c*sheet.y+e).toBeCloseTo(shown.x);
+        expect(b*sheet.x+d*sheet.y+f).toBeCloseTo(shown.y);
+      };
+      match(level.pins[0],view.markers[0].at);
+      match(walls[0].a,view.walls.find(w=>w.a.x.toFixed(5)===(a*walls[0].a.x+c*walls[0].a.y+e).toFixed(5))!.a);
+      match(slab[1],view.footprints[0][1]);
+    }
+  });
+  it('stacks identical plates one wall height apart without superimposing the two backgrounds',()=>{
+    const source={...level,footprints:[slab],texture:jpeg,structuralWalls:walls};
+    const floors=prepareVolumes([source,{...source,id:'b',label:'2',pins:[]}],'a');
+    const [ground,upper]=projectVolumes(floors,initialCamera,700,400,'a',false,true);
+    const [low,high]=projectVolumes(floors,initialCamera,700,400,'a',false,false);
+    expect(ground.footprints[0][0].x).toBeCloseTo(upper.footprints[0][0].x);
+    expect(ground.footprints[0][0].y-upper.footprints[0][0].y).toBeCloseTo(ground.rise);
+    expect(low.footprints[0][0].y-high.footprints[0][0].y).toBeGreaterThan(low.rise);
+    for(const view of [ground,upper]){
+      expect(view.reference).toBeUndefined();
+      expect(view.texture).toBeDefined();
+    }
+    for(const view of [low,high]) expect(view.reference).toHaveLength(4);
+  });
+  it('never draws an unmasked, external or non-JPEG texture',()=>{
+    for(const texture of ['https://example.invalid/sheet.jpg','blob:sample','data:image/svg+xml;base64,/9j/','data:image/jpeg;base64,abc']){
+      expect(prepareVolumes([{...level,texture,footprints:[slab]}],'a')[0].surface).toBeUndefined();
+    }
+    expect(prepareVolumes([{...level,texture:jpeg}],'a')[0].surface).toBeUndefined();
+  });
+});

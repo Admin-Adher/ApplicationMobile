@@ -1,4 +1,4 @@
-import { floorNumber } from './volume-source';
+import { floorNumber, legacyPlanRef } from './volume-source';
 import type { SwitchPlan } from './plan-switcher-model';
 
 export type StudioMode = 'plan' | 'volume' | 'split';
@@ -8,7 +8,7 @@ export function companionSheets<T extends SwitchPlan>(selected: T | undefined, s
   const floor = floorNumber(selected.level);
   if (floor === undefined) return [];
   return sheets.filter(s => s.id !== selected.id && s.project === selected.project &&
-    s.source.startsWith('btmedia://') && Math.abs((floorNumber(s.level) ?? NaN) - floor) === 1 &&
+    (s.source.startsWith('btmedia://') || legacyPlanRef(s.source)) && Math.abs((floorNumber(s.level) ?? NaN) - floor) === 1 &&
     s.type === 'pdf' && Boolean(s.source) && s.source !== selected.source &&
     s.buildingId === selected.buildingId && !!s.level && s.level !== selected.level &&
     (!s.levelId || !selected.levelId || s.levelId !== selected.levelId));

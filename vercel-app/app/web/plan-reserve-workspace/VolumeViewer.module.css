@@ -7,7 +7,7 @@
   min-height: 0;
   overflow: hidden;
   container-type: inline-size;
-  background: radial-gradient(ellipse at 42% 34%, #fff 2%, #f6f7fa 62%, #eef0f5);
+  background: radial-gradient(ellipse at 42% 34%, #fff 2%, #f7f7f7 62%, #f0eff0);
   color: #0c1932;
   font-size: 13px;
   line-height: 1.35;
@@ -32,7 +32,8 @@
   cursor: grab;
 }
 .model:active { cursor: grabbing; }
-.shadow { filter: drop-shadow(0 10px 9px rgb(22 29 60 / 19%)) drop-shadow(0 3px 1.5px rgb(29 44 79 / 9%)); }
+.shadow { filter: drop-shadow(0 11px 9px rgb(46 42 39 / 16%)) drop-shadow(0 3px 2px rgb(29 44 79 / 10%)); }
+.contact { filter: drop-shadow(1px 3px 2.5px rgb(53 48 43 / 22%)); }
 .empty {
   height: 100%;
   box-sizing: border-box;
@@ -179,3 +180,5 @@
   .note { top: 8px; right: 8px; font-size: 11px; }
   .caption { top: 40px; }
 }
+
+.model:active .shadow,.model:active .contact{filter:none}

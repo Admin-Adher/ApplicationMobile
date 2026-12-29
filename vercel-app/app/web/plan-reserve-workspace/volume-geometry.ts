@@ -9,6 +9,9 @@ export type VolumeLevel = {
   width: number;
   height: number;
   rooms: PlanFeature[];
+  footprints?: Point[][]; // observed sheet rings; holes and detached outlines use even-odd fill
+  structuralWalls?: {a: Point; b: Point}[]; // detected segments, never close their gaps
+  texture?: string; // prevalidated inline JPEG of this sheet, clipped to observed rings
   pins: PlanPin[];
   metersPerWidth?: number;
   offset?: Point; // registered translation, in percentages of the original sheet
@@ -18,7 +21,12 @@ type Box = { left: number; top: number; right: number; bottom: number };
 type Footprint = { id: string; label: string; points: Point[]; box: Box; area: number; verified: boolean };
 type Wall = { a: Point; b: Point; rooms: string[] };
 export type Marker = { pin: PlanPin & {id: string}; at: Point; room?: string };
-type Floor = { id: string; label: string; rooms: Footprint[]; walls: Wall[]; markers: Marker[]; partial: boolean };
+type Floor = {
+  id: string; label: string; rooms: Footprint[]; footprints: Point[][]; walls: Wall[];
+  structural: boolean;
+  surface?: { source: string; origin: Point; right: Point; bottom: Point };
+  markers: Marker[]; partial: boolean;
+};
 const EPS = 1e-8;
 
 function onSheet(p: Point) {
@@ -57,9 +65,8 @@ function boxOf(points: Point[]): Box {
   return box;
 }
 
-function footprint(room: PlanFeature): Footprint | undefined {
-  const ring=room.polygon;
-  if (!room.id || !ring || ring.length<3 || ring.length>512 || !ring.every(onSheet)) return;
+function checkedRing(ring: Point[]) {
+  if (!Array.isArray(ring) || ring.length<3 || ring.length>512 || !ring.every(onSheet)) return;
   const points=ring.filter((p,i)=>!i || !same(p,ring[i-1]));
   if (same(points[0],points[points.length-1])) points.pop();
   if (points.length<3) return;
@@ -84,11 +91,29 @@ function footprint(room: PlanFeature): Footprint | undefined {
   }
   if (Math.abs(area)<EPS) return;
   if (area<0) points.reverse();
-  return { id:room.id, label:room.label, points, box:boxOf(points), area:Math.abs(area)/2, verified:!!room.confirmed };
+  return {points, area:Math.abs(area)/2};
+}
+
+// Footprint extraction validates relationships between the rings. Recheck
+// sizes and individual geometry here, rejecting the entire set if any ring
+// is lost. Dropping just a bad courtyard could silently close a real void.
+function slabRings(rings: Point[][] = []) {
+  if (!Array.isArray(rings) || rings.length>1365) return [];
+  let budget=4096;
+  for (const ring of rings) {
+    if (!Array.isArray(ring) || (budget-=ring.length)<0 || !checkedRing(ring)) return [];
+  }
+  return rings;
+}
+
+function footprint(room: PlanFeature): Footprint | undefined {
+  const shape=room.id && room.polygon && checkedRing(room.polygon);
+  if (!shape) return;
+  return { id:room.id, label:room.label, ...shape, box:boxOf(shape.points), verified:!!room.confirmed };
 }
 
 function overlaps(a: Footprint,b: Footprint) {
-  if (a.box.left>=b.box.right || b.box.left>=a.box.right || a.box.top>=b.box.bottom || b.box.top>=a.box.bottom) return false;
+  if (a.box.left+EPS>=b.box.right || b.box.left+EPS>=a.box.right || a.box.top+EPS>=b.box.bottom || b.box.top+EPS>=a.box.bottom) return false;
   for (let i=0;i<a.points.length;i++) {
     const p=a.points[i], q=a.points[(i+1)%a.points.length];
     if (insideRoom(p,b.points)) return true;
@@ -99,7 +124,7 @@ function overlaps(a: Footprint,b: Footprint) {
       if (Math.abs(orient(p,q,r))<EPS && Math.abs(orient(p,q,s))<EPS &&
         (s.x-r.x)*(q.x-p.x)+(s.y-r.y)*(q.y-p.y)>0) {
         const axis = Math.abs(q.x-p.x)>Math.abs(q.y-p.y)?'x':'y';
-        if (Math.max(Math.min(p[axis],q[axis]),Math.min(r[axis],s[axis])) <
+        if (Math.max(Math.min(p[axis],q[axis]),Math.min(r[axis],s[axis]))+EPS <
             Math.min(Math.max(p[axis],q[axis]),Math.max(r[axis],s[axis]))) return true;
       }
     }
@@ -131,7 +156,9 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     if (accepted.some(other=>other.id===room.id || overlaps(room,other))) partial=true;
     else accepted.push(room);
   }
-  if (!accepted.length) return;
+  const footprints=slabRings(level.footprints).map(ring=>ring.map(world));
+  const structural=level.structuralWalls!==undefined;
+  if (!accepted.length || (level.footprints?.length && !footprints.length)) partial=true;
   const markers:Marker[]=[];
   const ids=new Set<string>();
   for (const pin of level.pins) {
@@ -144,17 +171,33 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   }
   const rooms=accepted.map(r=>({...r,points:r.points.map(world)}));
   const edges=new Map<string,Wall>();
-  for (const room of rooms) {
-    room.points.forEach((point,index)=>{
-      let a=point,b=room.points[(index+1)%room.points.length];
-      if (a.x>b.x || (a.x===b.x && a.y>b.y)) [a,b]=[b,a];
-      const key=[a.x,a.y,b.x,b.y].join(',');
-      const edge=edges.get(key);
-      if (edge) edge.rooms.push(room.id);
-      else edges.set(key,{a,b,rooms:[room.id]});
-    });
+  function addWall(a:Point,b:Point,roomId?:string) {
+    if (a.x>b.x || (a.x===b.x && a.y>b.y)) [a,b]=[b,a];
+    const key=[a.x,a.y,b.x,b.y].map(n=>n.toFixed(8)).join(',');
+    const edge=edges.get(key);
+    if (!edge) edges.set(key,{a,b,rooms:roomId?[roomId]:[]});
+    else if (roomId) edge.rooms.push(roomId);
   }
-  return {id:level.id,label:level.label,rooms,walls:[...edges.values()],markers,partial};
+  if (structural) {
+    // An empty extraction is evidence to draw zero walls. Never substitute
+    // inferred room boundaries, close an opening or bridge a corridor.
+    for (const wall of level.structuralWalls ?? []) {
+      if (!wall || !onSheet(wall.a) || !onSheet(wall.b) || same(wall.a,wall.b)) { partial=true; continue; }
+      addWall(world(wall.a),world(wall.b));
+    }
+  } else {
+    for (const room of rooms) room.points.forEach((p,i)=>
+      addWall(p,room.points[(i+1)%room.points.length],room.id));
+  }
+  if (!rooms.length && !footprints.length && !edges.size) return;
+  const jpeg=level.texture;
+  // Never send an asset request from the renderer, even for an invalid
+  // caller. The image is the full sheet, not a crop of the building.
+  const surface=footprints.length && jpeg?.startsWith('data:image/jpeg;base64,/9j/') &&
+    !/[^a-zA-Z0-9+/=]/.test(jpeg.slice(23))
+    ? {source:jpeg,origin:world({x:0,y:0}),right:world({x:100,y:0}),bottom:world({x:0,y:100})}
+    : undefined;
+  return {id:level.id,label:level.label,rooms,footprints,walls:[...edges.values()],structural,surface,markers,partial};
 }
 
 export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
@@ -174,25 +217,34 @@ export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
 export type Camera = {yaw:number; elevation:number; zoom:number; dx:number; dy:number};
 export const initialCamera:Camera={yaw:-18,elevation:37,zoom:1,dx:0,dy:0};
 
-export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:number,activeId:string,calibrated:boolean) {
+export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:number,activeId:string,calibrated:boolean,assembled=false) {
   if (!floors.length || !(height>0 && width>0)) return [];
   const yaw=camera.yaw*Math.PI/180, tilt=camera.elevation*Math.PI/180;
   const cos=Math.cos(yaw), sin=Math.sin(yaw);
   const rotate=(p:Point)=>({x:p.x*cos-p.y*sin,y:(p.x*sin+p.y*cos)*Math.sin(tilt)});
-  const source=floors.flatMap(f=>f.rooms.flatMap(r=>r.points));
+  const source=floors.flatMap(f=>[...f.rooms.flatMap(r=>r.points), ...f.footprints.flat(),
+    ...f.walls.flatMap(wall=>[wall.a,wall.b])]);
   const frame=boxOf(source);
   const extent=Math.max(frame.right-frame.left,frame.bottom-frame.top);
   // 2.7 m is a drawing convention only. An uncalibrated model uses a purely
   // relative height; cut walls low on small crops to preserve visibility.
   // Neither participates in dimensions or exports.
-  const ceiling=(calibrated?Math.min(2.7,extent*.2):extent*.079)*Math.cos(tilt);
+  // A very long building is not taller just because the sheet contains
+  // more rooms. Use the typical room span to keep the interiors readable.
+  const spans=floors.flatMap(f=>f.rooms.map(room=>{
+    const b=boxOf(room.points);
+    return Math.sqrt((b.right-b.left)*(b.bottom-b.top));
+  })).sort((a,b)=>a-b);
+  const typical=spans[Math.floor(spans.length*.6)] ?? extent;
+  const cut=Math.min(calibrated?2.7:extent*.079,extent*.2,typical*.62);
+  const ceiling=cut*Math.cos(tilt);
   const points=source.map(rotate);
   const active=floors.find(f=>f.id===activeId);
   if (active) for (const marker of active.markers) points.push(rotate(marker.at));
   const box=boxOf(points);
   const w=box.right-box.left, h=box.bottom-box.top+ceiling;
   if (!Number.isFinite(w+h) || w<=0 || h<=0) return [];
-  const pitch=h*1.14;
+  const pitch=assembled?ceiling:h*1.14;
   const scale=Math.min(width/w,height/(h+pitch*(floors.length-1)))*camera.zoom;
   const rise=ceiling*scale;
   return floors.map((floor,index)=>{
@@ -208,8 +260,25 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       return {a,b,rooms:wall.rooms,depth:(a.y+b.y)/2};
     }).sort((a,b)=>a.depth-b.depth);
     const markers=floor.id===activeId?floor.markers.map(m=>({...m,at:project(m.at)})):[];
-    const edge=boxOf(rooms.flatMap(r=>r.points));
-    return {id:floor.id,label:floor.label,rooms,walls,markers,rise,edge,active:floor.id===activeId};
+    const footprints=floor.footprints.map(ring=>ring.map(project));
+    const edge=boxOf([...rooms.flatMap(r=>r.points),...footprints.flat(),...walls.flatMap(wall=>[wall.a,wall.b])]);
+    // Image coordinates are 0..100 along each axis. Project three basis
+    // points with the same registration, rotation and zoom as the walls.
+    let texture;
+    if (floor.surface) {
+      const o=project(floor.surface.origin), r=project(floor.surface.right), b=project(floor.surface.bottom);
+      texture={source:floor.surface.source,matrix:[(r.x-o.x)/100,(r.y-o.y)/100,
+        (b.x-o.x)/100,(b.y-o.y)/100,o.x,o.y]};
+    }
+    // A flat view of each sheet within the registered common drawing
+    // extent makes exterior links and setbacks visible. This is only
+    // sheet ink, never an additional slab, room, measurement or wall.
+    const reference=texture && floors.length>1 && !assembled ? [
+      {x:frame.left,y:frame.top},{x:frame.right,y:frame.top},
+      {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
+    ].map(project) : undefined;
+    return {id:floor.id,label:floor.label,rooms,footprints,walls,markers,rise,edge,texture,reference,
+      structural:floor.structural,active:floor.id===activeId};
   });
 }
 export type ProjectedFloor=ReturnType<typeof projectVolumes>[number];

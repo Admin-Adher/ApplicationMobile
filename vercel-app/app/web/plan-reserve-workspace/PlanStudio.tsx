@@ -42,19 +42,20 @@ function ModeIcon({mode}:{mode:StudioMode}) {
   </svg>;
 }
 
-function Divider({width, update, label}:{width:number; update:(n:number)=>void; label:string}) {
-  return <div role="separator" aria-orientation="vertical" tabIndex={0} aria-label={label}
+function Divider({width, update, label, stacked}:{width:number; update:(n:number)=>void; label:string; stacked:boolean}) {
+  return <div role="separator" aria-orientation={stacked?'horizontal':'vertical'} tabIndex={0} aria-label={label}
     aria-valuemin={33} aria-valuemax={67} aria-valuenow={width} className={ui.divider}
     onDoubleClick={()=>update(50)}
     onKeyDown={e=>{
-      const n = ({ArrowLeft:width-2,ArrowRight:width+2,Home:33,End:67,Enter:50} as Record<string,number>)[e.key];
+      const n = ({ArrowLeft:width-2,ArrowRight:width+2,ArrowUp:width-2,ArrowDown:width+2,Home:33,End:67,Enter:50} as Record<string,number>)[e.key];
       if (typeof n === 'number') { e.preventDefault(); update(splitPercent(n)); }
     }}
     onPointerDown={e=>{ if (e.button===0) e.currentTarget.setPointerCapture(e.pointerId); }}
     onPointerMove={e=>{
       if(!e.currentTarget.hasPointerCapture(e.pointerId)) return;
       const rect=e.currentTarget.parentElement?.getBoundingClientRect();
-      if(rect?.width) update(splitPercent((e.clientX-rect.left)*100/rect.width));
+      if(rect?.width && rect.height) update(splitPercent(stacked
+        ? (e.clientY-rect.top)*100/rect.height : (e.clientX-rect.left)*100/rect.width));
     }}><span aria-hidden="true">⠿</span></div>;
 }
 
@@ -65,6 +66,15 @@ export function PlanStudio({selection, projectId, planId, page, lang, url, locke
   locked:boolean; fullscreen:boolean; onPin:(id:string)=>void; children:(overlay:ReactNode)=>ReactNode;
 }) {
   const [ratio,setRatio]=useState(50);
+  const [stacked,setStacked]=useState(false);
+  const [markers,setMarkers]=useState<boolean>();
+  useEffect(()=>{
+    const screen=window.matchMedia('(orientation: portrait) and (min-height: 740px)');
+    const update=()=>setStacked(screen.matches);
+    update();
+    screen.addEventListener('change',update);
+    return ()=>screen.removeEventListener('change',update);
+  },[]);
   const [compare,setCompare]=useState('');
   const t=labels[lang];
   const available=!!(selection && url && !fullscreen);
@@ -73,6 +83,8 @@ export function PlanStudio({selection, projectId, planId, page, lang, url, locke
   const split=mode==='split';
   const companion = selection && !selection.pilot && page===1 ? selection.choices.find(s=>s.id===compare) : undefined;
   const pins=useMemo(()=>page===1 ? selection?.pins ?? [] : [],[page,selection?.pins]);
+  const showPins=!spatial || (markers ?? pins.length<=12);
+  const pinLabel=lang==='fr'?'Réserves':lang==='es'?'Incidencias':'Issues';
   const {levels,error,warning,loading,retry}=useVolumeSource({
     enabled:spatial, userId:selection?.userId ?? '',projectId,planId,lang,page,
     label:selection?.level || String(page), revision:selection?.revision ?? '', version:selection?.version,
@@ -87,13 +99,13 @@ export function PlanStudio({selection, projectId, planId, page, lang, url, locke
   const [floor,setFloor]=useState(planId);
   const activeId=split || !levels.some(l=>l.id===floor) ? planId : floor;
   useEffect(()=>{setFloor(planId);},[planId,page,selection?.selectedId,mode]);
-  useEffect(()=>{setCompare('');},[page,planId,selection?.revision]);
+  useEffect(()=>{setCompare('');setMarkers(undefined);},[page,planId,projectId,selection?.revision,selection?.userId]);
   useEffect(()=>{if(selection && mode!==selection.mode) selection.change(mode);},[selection,mode]);
   const overlay=polygon?.length ? <svg className={ui.selection} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
     <polygon vectorEffect="non-scaling-stroke" points={polygon.map(p=>p.x+','+p.y).join(' ')}/>
   </svg> : null;
   const pending=<div className={ui.state} role="status">{t[5]}</div>;
-  return <div className={ui.studio} data-mode={mode} data-enabled={available} data-plan-studio="">
+  return <div className={ui.studio} data-mode={mode} data-enabled={available} data-plan-studio="" data-stacked={stacked} data-show-pins={showPins}>
     {available && <div className={ui.bar}>
       <div className={ui.tabs} role="group" aria-label={t[0]}>
         {(['plan','volume','split'] as const).map((value,index)=>
@@ -101,15 +113,21 @@ export function PlanStudio({selection, projectId, planId, page, lang, url, locke
             aria-pressed={mode===value} title={locked && index>0 ? t[10] : t[index+1]}
             onClick={()=>selection.change(value)}><ModeIcon mode={value}/>{t[index+1]}</button>)}
       </div>
-      {mode==='volume' && page===1 && selection.choices.length>0 && <select aria-label={t[8]} value={companion?.id ?? ''}
+      {spatial && page===1 && selection.choices.length>0 && <select aria-label={t[8]} value={companion?.id ?? ''}
         onChange={event=>{setFloor(planId);setCompare(event.currentTarget.value);}}>
         <option value="">{t[8]}</option>
         {selection.choices.map(sheet=><option key={sheet.id} value={sheet.id}>{sheet.level} · {sheet.name}</option>)}
       </select>}
+      {spatial && pins.length>0 && <button className={ui.markers} type="button" aria-pressed={showPins}
+        onClick={()=>setMarkers(!showPins)}>
+        <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.7" aria-hidden="true">
+          <path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3.3"/>
+          {!showPins && <path d="M3 3L21 21" strokeWidth="2.3" />}
+        </svg>{pinLabel} ({pins.length})</button>}
     </div>}
     <div className={ui.views} style={{'--plan-share':ratio+'%'} as CSSProperties}>
       <div className={ui.paper} inert={mode==='volume'}>{children(overlay)}</div>
-      {split && <Divider width={ratio} update={setRatio} label={t[4]}/>}
+      {split && <Divider width={ratio} update={setRatio} label={t[4]} stacked={stacked}/>}
       {spatial && <section className={ui.volume} aria-label={t[2]}>
         {warning && <div className={ui.note} role="status">{warning}</div>}
         {selection?.selectedId && primary && !selected && <div className={ui.note} role="status">{t[11]}</div>}
@@ -117,7 +135,7 @@ export function PlanStudio({selection, projectId, planId, page, lang, url, locke
           <span>{error || t[9]}</span><div><button type="button" onClick={()=>selection?.change('plan')}>{t[7]}</button>
           <button type="button" onClick={retry}>{t[6]}</button></div></div> :
           <div className={ui.model}><Suspense fallback={pending}>
-            <Viewer levels={levels} activeId={activeId} selectedPinId={selected?.id}
+            <Viewer levels={levels} activeId={activeId} selectedPinId={selected?.id} showPins={showPins}
               onSelectPin={id=>{if(primary.pins.some(p=>p.id===id)){setFloor(planId);onPin(id);}}}
               onLevel={split ? undefined : setFloor} lang={lang} compact={split || !!selection?.compact}/>
           </Suspense></div>}

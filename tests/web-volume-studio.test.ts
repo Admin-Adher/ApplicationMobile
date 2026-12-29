@@ -44,3 +44,10 @@ describe('Drawing, volume and synchronized split', () => {
     expect(volumeRoomAt([{...room,kind:'network'}],{x:7,y:8})).toBeUndefined();
   });
 });
+
+it('restores legacy companion selection only on the same building and adjacent floor',()=>{
+  const first={id:'a',project:'p',name:'A',buildingId:'main',building:'Block',levelId:'g',level:'RDC',
+    revision:'D',source:'https://buildtrack-files.example.workers.dev/one',type:'pdf',count:0};
+  const next={...first,id:'b',source:'https://buildtrack-files.example.workers.dev/two',levelId:'f',level:'R+1'};
+  expect(companionSheets(first,[first,next,{...next,buildingId:'alt'},{...next,source:'https://invalid.example/f'}])).toEqual([next]);
+});

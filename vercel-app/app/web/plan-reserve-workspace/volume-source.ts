@@ -1,5 +1,6 @@
 import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
 import type { PlanAnalysis, PlanFeature, PlanMemory, Point } from '../../../../lib/copilot/plan-intelligence';
+import { gridRegistration } from './volume-registration';
 import { insideRoom, type VolumeLevel } from './volume-geometry';
 
 export type VolumeSheet = {
@@ -36,6 +37,12 @@ export function volumeRoomAt(rooms: PlanFeature[], pin?: Point) {
   const matches = rooms.filter(r => r.kind === 'room' && !r.axis && r.polygon && r.polygon.length >= 3 &&
     insideRoom(pin, r.polygon));
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+// These references are opaque registry identifiers. Never request a
+// legacy URL directly, even when the file is in the same project.
+export function legacyPlanRef(ref:string) {
+  return /^https:\/\/buildtrack-files\.[a-z0-9-]+\.workers\.dev\/[^?#\s\\]+$/i.test(ref);
 }
 
 export function acceptsSource(sheet: VolumeSheet, file: {assetId:string;url:string;renderVersion?:unknown}) {
@@ -112,7 +119,7 @@ function sheetOffset(a: SheetGeometry, b: SheetGeometry): Point | undefined {
   const x = matches.reduce((n,m) => n + m.left.x - m.right.x, 0) / matches.length;
   const y = matches.reduce((n,m) => n + m.left.y - m.right.y, 0) / matches.length;
   if (!Number.isFinite(x+y) || Math.hypot(x,y) > 20 ||
-      matches.some(m => Math.hypot(m.left.x - m.right.x - x, m.left.y - m.right.y - y) > .15)) return;
+      matches.some(m => Math.hypot(m.left.x - m.right.x - x, m.left.y - m.right.y - y) > .15)) return gridRegistration(a,b);
   const origin = matches[0].left;
   // Twice the area of a triangle of grid points in page percentages.
   if (!matches.some(({left:p}) => matches.some(({left:q}) =>
@@ -133,7 +140,7 @@ export function combineLevels(base: SheetGeometry, extra?: SheetGeometry): Volum
 
 export async function sheetGeometry(
   sheet: VolumeSheet, analysis: PlanAnalysis | undefined, memory: PlanMemory,
-  pins: PlanPin[], lang: Lang, assetId?: string,
+  pins: PlanPin[], lang: Lang, assetId?: string, image?: string,
 ): Promise<SheetGeometry> {
   if (!analysis || !Number.isFinite(analysis.width + analysis.height) ||
       !(analysis.width > 0 && analysis.height > 0)) throw Error('EMPTY');
@@ -148,17 +155,32 @@ export async function sheetGeometry(
     i.polygon && i.polygon.length >= 3).map(i => i.polygon));
   const outlines = observed.size ? suggestZones(analysis,memory,features,[],lang).filter(f =>
     f.kind === 'room' && !f.reference && f.polygon && observed.has(f.polygon)) : [];
-  const rooms = [...explicit,...outlines].map(({id,label,kind,x,y,polygon,confirmed,candidate}) =>
+  const candidates = [...explicit,...outlines].map(({id,label,kind,x,y,polygon,confirmed,candidate}) =>
     ({id,label,kind,x,y,polygon,confirmed,candidate}));
-  if (!rooms.length) throw Error('EMPTY');
+  if (!candidates.length) throw Error('EMPTY');
+  let rooms:PlanFeature[]=candidates;
+  let surfaces:Partial<VolumeLevel>={};
+  if(image){
+    const [{readVolumeRaster,volumeFootprint,volumeSupportedRooms},{traceVolumeWalls}]=await Promise.all([
+      import('./volume-footprint'),import('./volume-walls'),
+    ]);
+    const raster=await readVolumeRaster(image);
+    rooms=volumeSupportedRooms(raster,analysis,candidates);
+    if (!rooms.length) throw Error('EMPTY');
+    const footprints=volumeFootprint(raster,analysis,rooms);
+    if(raster&&footprints.length){
+      const structuralWalls=traceVolumeWalls(raster,footprints);
+      surfaces={footprints,texture:image,structuralWalls};
+    }
+  }
   const axes = features.filter(f => f.axis && f.kind === 'symbol' && !f.reference && !f.candidate)
     .map(({x,y,label}) => ({x,y,label}));
   const metersPerWidth = memory.metersPerWidth && Number.isFinite(memory.metersPerWidth) &&
     memory.metersPerWidth > 0 ? memory.metersPerWidth : undefined;
   return {
-    assetId, axes, uncertain: !!analysis.partial || !!outlines.length ||
+    assetId, axes, uncertain: rooms.length!==candidates.length || !!analysis.partial || !!outlines.length ||
       features.some(f => f.kind === 'room' && !f.polygon?.length),
-    level:{ id:sheet.planId, label:sheet.label, width:analysis.width, height:analysis.height, rooms, pins, metersPerWidth },
+    level:{ ...surfaces, id:sheet.planId, label:sheet.label, width:analysis.width, height:analysis.height, rooms, pins, metersPerWidth },
   };
 }
 

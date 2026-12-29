@@ -18,6 +18,7 @@ type Props = {
   onLevel?: (id:string)=>void;
   lang: Lang;
   compact?: boolean;
+  showPins?: boolean;
 };
 
 const copy = {
@@ -61,41 +62,88 @@ function pinGroups(pins:Pin[],selected?:string) {
 
 type Paint = 'normal'|'active'|'focus';
 
+// The slab is an independent observed surface, never a set of new walls.
+// Draw the vertical section below the surface with a small illustrative
+// thickness. The same even-odd contours mask both the slab and its shadow.
+function Slab({floor,uid,d}:{floor:ProjectedFloor;uid:string;d:string}) {
+  const depth=clamp(floor.rise*.13,2,8);
+  const lit:string[]=[], shaded:string[]=[];
+  for (const ring of floor.footprints) {
+    for(let i=0;i<ring.length;i++) {
+      let a=ring[i], b=ring[(i+1)%ring.length];
+      if (a.x===b.x) continue;
+      if (a.x>b.x) [a,b]=[b,a];
+      const side=Math.abs(b.y-a.y)>b.x-a.x ? shaded : lit;
+      side.push('M'+pair(a)+'L'+pair(b)+'L'+pair(b,depth)+'L'+pair(a,depth)+'Z');
+    }
+  }
+  return <g data-volume-slab="">
+    <path d={d} fillRule="evenodd" transform={'translate(0 '+depth+')'} className={css.shadow} fill="#bcbab5"/>
+    <path d={lit.join('')} fill="#d2cfc8" />
+    <path d={shaded.join('')} fill="#aaa9a5" />
+    <path d={d} fillRule="evenodd" fill={'url(#'+uid+'slab)'} strokeLinejoin="round"
+      stroke={floor.active?'#88abe8':'#d5d3cf'} strokeWidth={floor.active?1.4:1}/>
+  </g>;
+}
+
 function Floor({floor,focus,uid,choose}:{
   floor:ProjectedFloor; focus?:string; uid:string; choose:(room?:string)=>void;
 }) {
-  const {rooms,walls,rise,active}=floor;
-  const wallWidth=clamp(rise*.074,1.4,6);
+  const {rooms,walls,rise,active,structural,texture}=floor;
+  const clip=useId().replace(/:/g,'')+'-sheet';
+  const d=floor.footprints.map(ring=>'M'+ring.map(p=>pair(p)).join('L')+'Z').join('');
+  const wallWidth=clamp(rise*.069,1.25,5.5);
   const paint=(ids:string[]):Paint=>!active?'normal':focus && ids.includes(focus)?'focus':'active';
   const floorPoints=rooms.map(room=>room.points.map(p=>pair(p)).join(' '));
   return <g onClick={()=>choose()}>
-    <g className={css.shadow}>
-      {rooms.map((room,i)=><polygon key={room.id} points={floorPoints[i]} fill={active?'#dae7ff':'#edebea'} />)}
-    </g>
-    {rooms.map((room,i)=><polygon key={room.id} points={floorPoints[i]} stroke={active?'#86acff':'#c6c3bf'}
-      strokeWidth={wallWidth} strokeLinejoin="round" fill={'url(#'+uid+paint([room.id])+')'}
+    {texture && floor.reference && <g aria-hidden="true" pointerEvents="none">
+      <defs><clipPath id={clip+'-grid'} clipPathUnits="userSpaceOnUse">
+        <polygon points={floor.reference.map(p=>pair(p)).join(' ')} />
+      </clipPath></defs>
+      <g clipPath={'url(#'+clip+'-grid)'} style={{mixBlendMode:'multiply'}}>
+        <image href={texture.source} width={100} height={100} opacity={.42}
+          preserveAspectRatio="none" transform={'matrix('+texture.matrix.join(' ')+')'} />
+      </g>
+    </g>}
+    {d && <Slab floor={floor} uid={uid} d={d} />}
+    {!structural && <g className={d?css.contact:css.shadow}>
+      {rooms.map((room,i)=><polygon key={room.id} points={floorPoints[i]} fill="#dedbd6" />)}
+    </g>}
+    {rooms.map((room,i)=><polygon key={room.id} points={floorPoints[i]}
+      stroke={structural?'none':active?'#c5cbd6':'#c6c3bf'}
+      strokeWidth={wallWidth} strokeLinejoin="round"
+      fill={structural && paint([room.id])!=='focus'?'#f7f6f3':'url(#'+uid+paint([room.id])+')'}
       onClick={e=>{ e.stopPropagation(); choose(room.id); }}>
       <title>{room.label}</title>
     </polygon>)}
+    {texture && d && <g pointerEvents="none" aria-hidden="true">
+      <defs><clipPath id={clip} clipPathUnits="userSpaceOnUse">
+        <path d={d} clipRule="evenodd" fillRule="evenodd"/>
+      </clipPath></defs>
+      <g clipPath={'url(#'+clip+')'}>
+        <image href={texture.source} width={100} height={100} preserveAspectRatio="none"
+          opacity={0.45} transform={'matrix('+texture.matrix.join(' ')+')'} />
+      </g>
+    </g>}
     {walls.map(({a,b,rooms:ids},i)=>{
       const tone=paint(ids);
       const side=Math.abs(b.x-a.x)>Math.abs(b.y-a.y);
       const fill=tone==='focus'?(side?'#91b6ff':'#6395ff'):tone==='active'?
-        (side?'#ccdefe':'#acbfdf'):(side?'#e7e5df':'#cac9c7');
+        (side?'#e5e3dd':'#c7c7c5'):(side?'#e7e5df':'#cac9c7');
       return <g key={i} onClick={e=>{
         if (ids.length===1) { e.stopPropagation(); choose(ids[0]); }
       }}>
         <polygon points={[pair(a),pair(b),pair(b,-rise),pair(a,-rise)].join(' ')}
-          stroke={fill} strokeWidth={wallWidth*.8} strokeLinejoin="round"
+          stroke={fill} strokeWidth={wallWidth*.66} strokeLinejoin="round"
           fill={'url(#'+uid+tone+(side?'front':'side')+')'} />
         <path d={'M'+pair(a,-rise)+'L'+pair(b,-rise)}
-          stroke={tone==='focus'?'#225aff':active && ids.length===1?'#91b4ff':'#fff'} strokeLinecap="round" strokeWidth={wallWidth} />
+          stroke={tone==='focus'?'#235af3':'#fffdf9'} strokeLinecap="round" strokeWidth={wallWidth} />
       </g>;
     })}
   </g>;
 }
 
-export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact}:Props) {
+export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true}:Props) {
   const t=copy[lang], labels=pinLabels(lang);
   const uid=useId().replace(/:/g,'');
   const box=useRef<HTMLDivElement>(null);
@@ -115,19 +163,20 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
     return ()=>observer.disconnect();
   },[]);
   const floors=useMemo(()=>prepareVolumes(levels,activeId),[levels,activeId]);
-  const canExplode=floors.length>1 && (!compact || !!onLevel);
+  const canExplode=floors.length>1;
   const all=exploded && canExplode;
   const padX=all ? Math.min(93,size.w*.15):Math.min(42,size.w*.07);
   const padY=Math.min(size.h*.23,compact?62:68);
   const width=Math.max(0,size.w-2*padX),height=Math.max(0,size.h-2*padY);
   const calibrated=levels.every(l=>Number.isFinite(l.metersPerWidth) && l.metersPerWidth!>0);
-  const scene=useMemo(()=>projectVolumes(all?floors:floors.filter(f=>f.id===activeId),
-    {...camera,elevation:clamp(camera.elevation+(all?-11:13),14,80)},width,height,activeId,calibrated),
-    [floors,camera,width,height,activeId,all,calibrated]);
+  const assembled=canExplode && !exploded;
+  const scene=useMemo(()=>projectVolumes(floors,
+    {...camera,elevation:clamp(camera.elevation+(all?-11:assembled?-4:13),14,80)},width,height,activeId,calibrated,assembled),
+    [floors,camera,width,height,activeId,all,assembled,calibrated]);
   const current=scene.find(f=>f.active);
   const selected=current?.markers.find(m=>m.pin.id===selectedPinId);
   const focus=picked?.floor===activeId && picked.pin===selectedPinId ? picked.room : selected?.room;
-  const groups=pinGroups(current?.markers??[],selectedPinId);
+  const groups=pinGroups(showPins ? current?.markers??[] : selected?[selected]:[],selectedPinId);
   const opened=groups.find(g=>g.pins[0].pin.id===popup);
   const partial=floors.length<levels.length || floors.some(f=>f.partial);
   const floorName=current?.rooms.find(r=>r.id===focus)?.label;
@@ -143,7 +192,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
     setPopup(undefined);
     if (!floor.active) return onLevel?.(floor.id);
     if (!room) return;
-    const matches=floor.markers.filter(m=>m.room===room);
+    const matches=showPins ? floor.markers.filter(m=>m.room===room) : [];
     if (matches.length===1) return pick(matches[0].pin.id);
     setPicked({floor:activeId,room,pin:selectedPinId});
   }
@@ -186,9 +235,10 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
           onPointerCancel={()=>{gesture.current=null;}}
           onPointerUp={()=>{if(gesture.current)gesture.current.pointer=-1;}}>
           <defs>
-            {([['normal','#dad9d7','#fcfaf9'],['active','#baccf2','#eef5ff'],['focus','#6398ff','#b3ccff'],
-                ['normalfront','#faf8f4','#c2bfb9'],['normalside','#e1dfde','#aaa8a4'],
-                ['activefront','#f2f7ff','#b1c9f3'],['activeside','#d6e5ff','#93abd4'],
+            {([['normal','#dfdcd7','#faf9f5'],['active','#d5dce7','#f5f8fc'],['focus','#548afa','#bad2ff'],
+                ['slab','#faf9f6','#eae8e2'],
+                ['normalfront','#fffdf9','#cbc6bf'],['normalside','#ebe9e6','#b1aeaa'],
+                ['activefront','#fffefa','#cecac3'],['activeside','#eeece8','#aeb3be'],
                 ['focusfront','#c5dcff','#588aff'],['focusside','#96bdff','#4166eb']] as const).map(([id,a,b])=>
               <linearGradient key={id} id={uid+id} x1="0" y1="0" x2="0.35" y2="1">
                 <stop stopColor={a} offset="0"/><stop stopColor={b} offset="1"/>
@@ -203,7 +253,9 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
                 <circle cx={x} cy={v} r={2.2} />
               </g>;
             })}
-            {scene.map(floor=><Floor key={floor.id} floor={floor} focus={focus} uid={uid} choose={room=>choose(floor,room)} />)}
+            {scene.map(floor=><g key={floor.id} opacity={assembled && !floor.active && activeId===scene[0].id ? .84 : 1}>
+              <Floor floor={floor} focus={focus} uid={uid} choose={room=>choose(floor,room)} />
+            </g>)}
             {groups.map(({at,pins})=>{
               const chosen=pins[0].pin.id===selectedPinId;
               return <g key={pins[0].pin.id} pointerEvents="none">
@@ -240,7 +292,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
               <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>
             </svg>
-            <span>{t.exploded}</span>
+            <span>{all ? t.exploded : lang==='fr'?'Assemblé':lang==='es'?'En conjunto':'Assembled'}</span>
           </button>}
           {[-1,1].map(s=><button type="button" key={s} onClick={()=>turn(s*18)} title={s<0?t.left:t.right} aria-label={s<0?t.left:t.right}>
             <svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" style={{transform:'scaleX('+s+')'}}>

@@ -93,3 +93,22 @@
   .bar button {min-height:35px}
   .bar select {flex:1; max-width:210px}
 }
+
+.bar {flex-wrap:wrap}
+.markers {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:6px 11px;
+  min-height:36px; border:1px solid #d6deed; border-radius:9px; color:#45556c; font:inherit;
+  font-size:13px; font-weight:600; background:#fff; cursor:pointer; white-space:nowrap;
+}
+.markers[aria-pressed=true] {color:#093fe3; background:#e6eeff; border-color:#c3d6fd}
+.studio[data-show-pins=false] .paper [data-volume-marker]:not([data-studio-selected=true]) {display:none}
+.studio[data-mode=split][data-stacked=true] .views {
+  grid-template-columns:minmax(0,1fr); grid-template-rows:var(--plan-share) minmax(0,1fr);
+}
+.studio[data-mode=split][data-stacked=true] .volume {grid-area:2/1}
+.divider[aria-orientation=horizontal] {
+  left:0; right:0; top:var(--plan-share); bottom:auto; transform:translateY(-50%);
+  cursor:row-resize; width:100%; height:15px;
+  background:linear-gradient(to bottom,transparent 6px,#ccd6e5 6px 8px,transparent 8px);
+}
+.divider[aria-orientation=horizontal] span {transform:rotate(90deg);position:absolute}

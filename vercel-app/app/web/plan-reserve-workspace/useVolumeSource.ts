@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { supabaseBrowser } from '../../../lib/supabase-browser';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import {
-  acceptsSource, adjacentSheets, combineLevels, sheetGeometry, visibleLevel,
+  acceptsSource, adjacentSheets, combineLevels, sheetGeometry, visibleLevel, legacyPlanRef,
   type SheetGeometry, type VolumeInput, type VolumeSheet,
 } from './volume-source';
 
@@ -16,6 +16,28 @@ async function sessionFor(owner: string, signal: AbortSignal) {
   signal.throwIfAborted();
   if (error || !session?.access_token || session.user.id !== owner || session.user.is_anonymous) throw Error('SESSION');
   return session;
+}
+
+// A neighbouring older sheet has no mounted URL and no asset UUID in
+// its reference. Resolve the visible registry link for this exact user,
+// then compare both the asset and signed path with the separate file grant.
+async function companionGrant(ticket:Ticket,token:string,signal:AbortSignal){
+  if(!legacyPlanRef(ticket.revision))throw Error('FORBIDDEN');
+  const {boundedRead}=await import('../../../lib/bounded-read');
+  const result=await boundedRead(async requestSignal=>{
+    const response=await fetch('/api/storage/resolve',{method:'POST',signal:requestSignal,
+      cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json',
+        Authorization:'Bearer '+token,'X-BuildTrack-Client':'web','X-BuildTrack-Client-Version':'web-current',
+        'X-BuildTrack-Media-Protocol':'1'},
+      body:JSON.stringify({refs:[ticket.revision],planHint:ticket.planId})});
+    if(!response.ok)throw Error('FORBIDDEN');
+    return await response.json();
+  },{signal,timeoutMs:12_000,retries:0});
+  const item=result?.assets?.[0];
+  if(!Array.isArray(result?.assets)||result.assets.length!==1||item?.ref!==ticket.revision||
+      typeof item?.url!=='string'||!item.url.startsWith('https://')||!item.assetId||
+      !Number.isSafeInteger(item.expiresAt)||item.expiresAt<=Date.now())throw Error('FORBIDDEN');
+  return {currentUrl:item.url as string,assetId:item.assetId as string};
 }
 
 export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal):Promise<SheetGeometry> {
@@ -39,7 +61,7 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal):Promise
     signal.throwIfAborted();
     const part = await readBlob(pdf,{page,plan:true,question:'',selectedPageText:true},signal);
     signal.throwIfAborted();
-    result = await sheetGeometry(ticket,part.analysis,{version:0,revisions:[]},[],lang);
+    result = await sheetGeometry(ticket,part.analysis,{version:0,revisions:[]},[],lang,undefined,part.images?.[0]);
   } else {
     const [{ requestPlanFile },{ preparedPart },{ initialReviews }] = await Promise.all([
       import('../copilot/plan-file-client'),import('../../../../lib/copilot/prepared-plan'),
@@ -51,7 +73,11 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal):Promise
       'X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
     },signal,false);
     signal.throwIfAborted();
-    if (!acceptsSource(ticket,file)) throw Error('FORBIDDEN');
+    const registry=!ticket.currentUrl&&!ticket.revision.startsWith('btmedia://')
+      ? await companionGrant(ticket,session.access_token,signal):undefined;
+    signal.throwIfAborted();
+    if (registry && registry.assetId!==file.assetId ||
+        !acceptsSource(registry?{...ticket,currentUrl:registry.currentUrl}:ticket,file)) throw Error('FORBIDDEN');
     const {assetId} = file;
     const scope = { projectId,planId,lang,page,assetId,pinLinks:true,roomExamples:true } as const;
     const reviews = initialReviews(userId,scope,file.reviews);
@@ -60,7 +86,7 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal):Promise
     const prepared = preparedPart(file.prepared,planId,assetId,page);
     const part = prepared ?? await (await import('../copilot/read-file')).readSource(file.url,{plan:true,page,question:''},signal);
     signal.throwIfAborted();
-    result = await sheetGeometry(ticket,part.analysis,memory,file.planPins ?? [],lang,assetId);
+    result = await sheetGeometry(ticket,part.analysis,memory,file.planPins ?? [],lang,assetId,part.images?.[0]);
   }
   if ((await sessionFor(userId,signal)).access_token !== session.access_token) throw Error('SESSION');
   return result;

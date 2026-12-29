@@ -207,7 +207,7 @@ it('routes the actual selection and retry to a single resolver, including dorman
       usePrivateMediaAccess:(ref:string,opts:{planId?:string})=>{
         if(ref || opts.planId)historical(ref,opts.planId);
         return {url:'legacy'};
-      },retryPrivateMedia:legacyRetry,
+      },retryPrivateMedia:legacyRetry,isRegistryBackedRef:(ref:string)=>ref===plan.uri,
       useWebPdfAccess:(value:unknown)=>{if(value)requested(value);return {media:{status:'error',url:''},retry:manual};},
     },{timeout:1000});
     return {screen,historical,legacyRetry,manual,requested};
