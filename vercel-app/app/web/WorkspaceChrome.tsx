@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { BuildTrackBrand } from '../_components/BuildTrackBrand';
 import styles from './WorkspaceChrome.module.css';
 
@@ -253,13 +253,46 @@ export function WorkspaceChrome({
     .map(part => part.charAt(0).toUpperCase())
     .join('') || 'BT';
 
+  const sidebarId = useId();
+  const sidebarRef = useRef<HTMLElement>(null);
+  const openerRef = useRef<HTMLButtonElement>(null);
+
   useEffect(() => {
-    if (!mobileOpen) return undefined;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onMobileOpenChange(false);
+    const drawer = sidebarRef.current;
+    if (!mobileOpen || !drawer) return;
+    const compact = window.matchMedia('(max-width: 1180px)');
+    const onResize = () => {
+      if (!compact.matches) onMobileOpenChange(false);
     };
-    document.addEventListener('keydown', closeOnEscape);
-    return () => document.removeEventListener('keydown', closeOnEscape);
+    if (!compact.matches) { onResize(); return; }
+    const opener = openerRef.current;
+    const target = drawer.querySelector<HTMLButtonElement>('button[aria-current="page"]')
+      ?? drawer.querySelector<HTMLButtonElement>('nav button');
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onMobileOpenChange(false);
+      } else if (event.key === 'Tab') {
+        const items = Array.from(drawer.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+          .filter(button => button.getClientRects().length);
+        const first = items[0], last = items[items.length - 1];
+        if (!first || !last) return;
+        if (!drawer.contains(document.activeElement) ||
+            document.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    compact.addEventListener('change', onResize);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      compact.removeEventListener('change', onResize);
+      if (compact.matches && opener?.isConnected) opener.focus({ preventScroll: true });
+    };
   }, [mobileOpen, onMobileOpenChange]);
 
   return (
@@ -268,12 +301,18 @@ export function WorkspaceChrome({
         <button
           type="button"
           className={styles.scrim}
-          aria-label={closeMenuLabel}
+          tabIndex={-1}
+          aria-hidden="true"
           onClick={() => onMobileOpenChange(false)}
         />
       ) : null}
 
       <aside
+        id={sidebarId}
+        ref={sidebarRef}
+        role={mobileOpen ? 'dialog' : undefined}
+        aria-modal={mobileOpen || undefined}
+        aria-label={navigationLabel}
         className={`${styles.sidebar} ${collapsed ? styles.sidebarCollapsed : ''} ${mobileOpen ? styles.sidebarMobileOpen : ''}`}
         data-bt-i18n-skip="true"
       >
@@ -287,6 +326,16 @@ export function WorkspaceChrome({
           </div>
           <button
             type="button"
+            className={styles.collapseButton}
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? expandSidebarLabel : collapseSidebarLabel}
+            title={collapsed ? expandSidebarLabel : collapseSidebarLabel}
+            onClick={() => onCollapsedChange(!collapsed)}
+          >
+            <span className={`${styles.collapseChevron} ${collapsed ? styles.collapseChevronClosed : ''}`} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
             className={styles.mobileClose}
             aria-label={closeMenuLabel}
             onClick={() => onMobileOpenChange(false)}
@@ -294,16 +343,6 @@ export function WorkspaceChrome({
             <ChromeIcon name="close" />
           </button>
         </div>
-
-        <button
-          type="button"
-          className={styles.collapseButton}
-          aria-label={collapsed ? expandSidebarLabel : collapseSidebarLabel}
-          title={collapsed ? expandSidebarLabel : collapseSidebarLabel}
-          onClick={() => onCollapsedChange(!collapsed)}
-        >
-          <span className={`${styles.collapseChevron} ${collapsed ? styles.collapseChevronClosed : ''}`} aria-hidden="true" />
-        </button>
 
         <nav className={styles.navigation} aria-label={navigationLabel}>
           {navigationGroups.map(group => (
@@ -315,15 +354,15 @@ export function WorkspaceChrome({
                     type="button"
                     key={item.id}
                     className={`${styles.navigationItem} ${item.active ? styles.navigationItemActive : ''}`}
-                    title={collapsed ? item.label : undefined}
+                    title={item.badgeLabel || item.label}
                     aria-current={item.active ? 'page' : undefined}
-                    aria-label={item.label}
+                    aria-label={item.badgeLabel || item.label}
                     onClick={item.onSelect}
                   >
                     <span className={styles.navigationIcon}>{item.icon}</span>
                     <span className={styles.navigationText}>{item.label}</span>
                     {item.badge !== undefined ? (
-                      <span className={styles.navigationBadge} aria-label={item.badgeLabel}>
+                      <span className={styles.navigationBadge} aria-hidden="true">
                         {item.badge}
                       </span>
                     ) : null}
@@ -349,13 +388,17 @@ export function WorkspaceChrome({
 
       <section
         className={`${styles.workspace} ${containedWorkspace ? styles.workspaceContained : ''} ${workspaceClassName}`}
+        inert={mobileOpen || undefined}
         data-operational-mobile={operationalMobile}
       >
         <header className={styles.topbar} data-bt-i18n-skip="true">
           <div className={styles.headingRow}>
             <button
               type="button"
+              ref={openerRef}
               className={styles.mobileMenu}
+              aria-controls={sidebarId}
+              aria-expanded={mobileOpen}
               aria-label={openMenuLabel}
               onClick={() => onMobileOpenChange(true)}
             >

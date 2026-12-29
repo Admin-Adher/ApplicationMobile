@@ -56,6 +56,7 @@ import InspectionEntry from '../inspection/InspectionEntry';
 import { BuildTrackAccess, BuildTrackAccessLoading } from './BuildTrackAccess';
 import { useAuthenticatedWorkspaceSession } from './AuthenticatedWorkspaceSession';
 import { WorkspaceChrome } from './WorkspaceChrome';
+import { WorkspaceNavigationIcon, workspaceIcons } from './WorkspaceNavigationIcon';
 import { WorkspaceLoadBoundary } from './WorkspaceLoadBoundary';
 import { DashboardWebView, type DashboardIntent, type DashboardSource } from './dashboard/DashboardWebView';
 import {
@@ -432,36 +433,36 @@ const PHOTO_ANNOTATION_COLORS = ['#EF4444', '#F59E0B', '#3B82F6', '#10B981', '#8
 const PHOTO_ANNOTATION_STROKES = [2, 8, 18];
 
 const TABS = [
-  { id: 'dashboard', label: 'Dashboard', icon: 'grid' },
-  { id: 'inventory', label: 'Stock', icon: 'grid' },
-  { id: 'chantiers', label: 'Chantiers', icon: 'hammer' },
-  { id: 'plans', label: 'Plans', icon: 'map' },
-  { id: 'reserves', label: 'Réserves', icon: 'warning' },
-  { id: 'messages', label: 'Messages', icon: 'chatbubbles' },
-  { id: 'notifications', label: 'Notifications', icon: 'alert-circle' },
-  { id: 'terrain', label: 'Terrain', icon: 'hammer' },
-  { id: 'journal', label: 'Journal', icon: 'document-text' },
-  { id: 'pointage', label: 'Pointage', icon: 'time' },
-  { id: 'analytics', label: 'Analytics', icon: 'grid' },
-  { id: 'documents', label: 'Documents', icon: 'document-text' },
-  { id: 'checklists', label: 'Checklists', icon: 'checkbox' },
-  { id: 'reglementaire', label: 'Réglementaire', icon: 'warning' },
-  { id: 'search', label: 'Recherche', icon: 'options' },
-  { id: 'incidents', label: 'Incidents', icon: 'alert-circle' },
-  { id: 'opr', label: 'OPR', icon: 'checkbox' },
-  { id: 'visites', label: 'Visites', icon: 'checkbox' },
-  { id: 'planning', label: 'Planning', icon: 'time' },
-  { id: 'media', label: 'Médias', icon: 'images' },
-  { id: 'rapports', label: 'Rapports', icon: 'document-text' },
-  { id: 'meetings', label: 'Réunions', icon: 'document-text' },
-  { id: 'equipes', label: 'Équipes', icon: 'people-circle' },
-  { id: 'settings', label: 'Paramètres', icon: 'options' },
-  { id: 'admin', label: 'Administration', icon: 'settings' },
+  { id: 'dashboard', label: 'Dashboard' },
+  { id: 'inventory', label: 'Stock' },
+  { id: 'chantiers', label: 'Chantiers' },
+  { id: 'plans', label: 'Plans' },
+  { id: 'reserves', label: 'Réserves' },
+  { id: 'messages', label: 'Messages' },
+  { id: 'notifications', label: 'Notifications' },
+  { id: 'terrain', label: 'Terrain' },
+  { id: 'journal', label: 'Journal' },
+  { id: 'pointage', label: 'Pointage' },
+  { id: 'analytics', label: 'Analytics' },
+  { id: 'documents', label: 'Documents' },
+  { id: 'checklists', label: 'Checklists' },
+  { id: 'reglementaire', label: 'Réglementaire' },
+  { id: 'search', label: 'Recherche' },
+  { id: 'incidents', label: 'Incidents' },
+  { id: 'opr', label: 'OPR' },
+  { id: 'visites', label: 'Visites' },
+  { id: 'planning', label: 'Planning' },
+  { id: 'media', label: 'Médias' },
+  { id: 'rapports', label: 'Rapports' },
+  { id: 'meetings', label: 'Réunions' },
+  { id: 'equipes', label: 'Équipes' },
+  { id: 'settings', label: 'Paramètres' },
+  { id: 'admin', label: 'Administration' },
 ] as const;
 
 type TabId = typeof TABS[number]['id'];
 type SearchResultTab = 'documents' | 'incidents' | 'visites' | 'planning' | 'reglementaire' | 'plans';
-type NavIconName = typeof TABS[number]['icon'];
+type NavigationTab = keyof typeof workspaceIcons;
 
 const NAV_GROUPS: { label: string; items: TabId[] }[] = [
   { label: 'Navigation', items: ['dashboard', 'plans', 'reserves', 'messages', 'terrain'] },
@@ -687,165 +688,6 @@ const TERRAIN_CHILD_TABS = new Set<TabId>([
   'equipes',
   'settings',
 ]);
-
-function SidebarNavIcon({ name, active = false }: { name: NavIconName; active?: boolean }) {
-  const strokeProps = {
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.9,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-  };
-  const outlineRect = (x: number, y: number) => <rect x={x} y={y} width="6.2" height="6.2" rx="1.35" {...strokeProps} />;
-  const filledRect = (x: number, y: number) => <rect x={x} y={y} width="6.5" height="6.5" rx="1.45" fill="currentColor" />;
-
-  const paths: Record<NavIconName, ReactNode> = {
-    grid: active ? (
-      <>
-        {filledRect(3.2, 3.2)}
-        {filledRect(14.3, 3.2)}
-        {filledRect(3.2, 14.3)}
-        {filledRect(14.3, 14.3)}
-      </>
-    ) : (
-      <>
-        {outlineRect(3.2, 3.2)}
-        {outlineRect(14.6, 3.2)}
-        {outlineRect(3.2, 14.6)}
-        {outlineRect(14.6, 14.6)}
-      </>
-    ),
-    map: active ? (
-      <>
-        <path d="M8.8 18.9 4.2 21A1.45 1.45 0 0 1 2.2 19.7V6.2c0-.56.32-1.08.82-1.32L8.8 2.2v16.7Z" fill="currentColor" opacity="0.9" />
-        <path d="m8.8 2.2 6.4 3v16.6l-6.4-2.9V2.2Z" fill="currentColor" opacity="0.72" />
-        <path d="m15.2 5.2 4.6-2.1a1.45 1.45 0 0 1 2 1.32v13.38c0 .57-.33 1.09-.84 1.33l-5.76 2.67V5.2Z" fill="currentColor" />
-      </>
-    ) : (
-      <>
-        <path d="M3 6.5 9 4l6 2.5 6-2.5v13.5l-6 2.5-6-2.5-6 2.5V6.5Z" {...strokeProps} />
-        <path d="M9 4v13.5" {...strokeProps} />
-        <path d="M15 6.5V20" {...strokeProps} />
-      </>
-    ),
-    warning: active ? (
-      <>
-        <path d="M10.25 4.35a2 2 0 0 1 3.5 0l8.15 14.2A2 2 0 0 1 20.15 21H3.85a2 2 0 0 1-1.75-2.45l8.15-14.2Z" fill="currentColor" />
-        <path d="M12 8.2v5.4" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
-        <circle cx="12" cy="17" r="1.05" fill="#fff" />
-      </>
-    ) : (
-      <>
-        <path d="M10.25 4.35a2 2 0 0 1 3.5 0l8.15 14.2A2 2 0 0 1 20.15 21H3.85a2 2 0 0 1-1.75-2.45l8.15-14.2Z" {...strokeProps} />
-        <path d="M12 8.2v5.4" {...strokeProps} />
-        <circle cx="12" cy="17" r="0.85" fill="currentColor" />
-      </>
-    ),
-    chatbubbles: active ? (
-      <>
-        <path d="M8.2 4.1h6.4a5.9 5.9 0 0 1 5.9 5.9 5.78 5.78 0 0 1-1.72 4.14l.67 3.06a.75.75 0 0 1-1.05.83l-3.22-1.48H8.2A5.9 5.9 0 1 1 8.2 4.1Z" fill="currentColor" />
-        <path d="M5.7 10.1a7.5 7.5 0 0 0 7.5 7.5h1.7a5.05 5.05 0 0 1-4.85 3.55H6.5l-2.48 1.16a.68.68 0 0 1-.96-.75l.52-2.44A5.05 5.05 0 0 1 5.7 10.1Z" fill="currentColor" opacity="0.58" />
-      </>
-    ) : (
-      <>
-        <path d="M8 4h6.5a6 6 0 0 1 6 6 5.9 5.9 0 0 1-1.72 4.16l.65 3.02-3.2-1.46H8a6 6 0 1 1 0-11.72Z" {...strokeProps} />
-        <path d="M5.6 10.4A5.1 5.1 0 0 0 6.45 19h3.65l2.58 1.2-.4-1.86" {...strokeProps} />
-      </>
-    ),
-    hammer: active ? (
-      <>
-        <path
-          d="M13.15 3.5a1.35 1.35 0 0 1 1.9 0l5.45 5.45a1.35 1.35 0 0 1 0 1.9l-1.05 1.05a1.35 1.35 0 0 1-1.9 0L12.1 6.45a1.35 1.35 0 0 1 0-1.9l1.05-1.05Z"
-          fill="currentColor"
-        />
-        <path
-          d="M12.8 8.6 4.35 17.05a2.05 2.05 0 0 0 2.9 2.9l8.45-8.45"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path d="m11.55 7.35 5.1 5.1" stroke="#fff" strokeWidth="1.7" strokeLinecap="round" opacity="0.85" />
-      </>
-    ) : (
-      <>
-        <path
-          d="M13.15 3.5a1.35 1.35 0 0 1 1.9 0l5.45 5.45a1.35 1.35 0 0 1 0 1.9l-1.05 1.05a1.35 1.35 0 0 1-1.9 0L12.1 6.45a1.35 1.35 0 0 1 0-1.9l1.05-1.05Z"
-          {...strokeProps}
-        />
-        <path d="M12.8 8.6 4.35 17.05a2.05 2.05 0 0 0 2.9 2.9l8.45-8.45" {...strokeProps} />
-        <path d="m11.55 7.35 5.1 5.1" {...strokeProps} />
-      </>
-    ),
-    'alert-circle': (
-      <>
-        <circle cx="12" cy="12" r="9" {...strokeProps} />
-        <path d="M12 7.5v5" {...strokeProps} />
-        <circle cx="12" cy="16.5" r="0.8" fill="currentColor" />
-      </>
-    ),
-    checkbox: (
-      <>
-        <rect x="4" y="4" width="16" height="16" rx="2.4" {...strokeProps} />
-        <path d="m8 12 2.6 2.6L16 9.2" {...strokeProps} />
-      </>
-    ),
-    time: (
-      <>
-        <circle cx="12" cy="12" r="8.8" {...strokeProps} />
-        <path d="M12 7v5l3.1 1.8" {...strokeProps} />
-      </>
-    ),
-    images: (
-      <>
-        <rect x="5" y="5" width="14" height="14" rx="2.2" {...strokeProps} />
-        <path d="m8 15 2.2-2.3a1.2 1.2 0 0 1 1.74.02L15.5 17" {...strokeProps} />
-        <circle cx="14.6" cy="9.2" r="1" fill="currentColor" />
-        <path d="M3 17V4a1 1 0 0 1 1-1h13" {...strokeProps} />
-      </>
-    ),
-    'document-text': (
-      <>
-        <path d="M6 3.8h7.2L18 8.6v11.6H6V3.8Z" {...strokeProps} />
-        <path d="M13 4v5h5" {...strokeProps} />
-        <path d="M9 12h6" {...strokeProps} />
-        <path d="M9 15.5h5" {...strokeProps} />
-      </>
-    ),
-    'people-circle': (
-      <>
-        <circle cx="12" cy="12" r="9" {...strokeProps} />
-        <circle cx="9.2" cy="10" r="2.1" {...strokeProps} />
-        <circle cx="15.1" cy="10.4" r="1.65" {...strokeProps} />
-        <path d="M5.7 16.7c.72-2.1 2.15-3.15 4.3-3.15s3.6 1.05 4.3 3.15" {...strokeProps} />
-        <path d="M13.6 14.4c1.55.1 2.7.85 3.42 2.22" {...strokeProps} />
-      </>
-    ),
-    options: (
-      <>
-        <path d="M5 7h14" {...strokeProps} />
-        <path d="M5 12h14" {...strokeProps} />
-        <path d="M5 17h14" {...strokeProps} />
-        <circle cx="9" cy="7" r="1.7" fill="currentColor" />
-        <circle cx="15" cy="12" r="1.7" fill="currentColor" />
-        <circle cx="10.8" cy="17" r="1.7" fill="currentColor" />
-      </>
-    ),
-    settings: (
-      <>
-        <path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z" {...strokeProps} />
-        <path d="M20.3 13.6v-3.2l-2.3-.45a6.7 6.7 0 0 0-.78-1.88l1.3-1.96-2.25-2.25-1.96 1.3a6.7 6.7 0 0 0-1.88-.78L12 2.1H8.8l-.45 2.3a6.7 6.7 0 0 0-1.88.78l-1.96-1.3L2.26 6.13l1.3 1.96a6.7 6.7 0 0 0-.78 1.88l-2.3.45v3.2l2.3.45c.18.66.44 1.29.78 1.88l-1.3 1.96 2.25 2.25 1.96-1.3c.59.34 1.22.6 1.88.78l.45 2.3H12l.45-2.3c.66-.18 1.29-.44 1.88-.78l1.96 1.3 2.25-2.25-1.3-1.96c.34-.59.6-1.22.78-1.88l2.28-.47Z" {...strokeProps} />
-      </>
-    ),
-  };
-
-  return (
-    <svg className={styles.navIconSvg} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      {paths[name]}
-    </svg>
-  );
-}
 
 // Source unique des libellés/couleurs de statut : lib/reserveLabels.ts
 // (partagée avec les PDF, emails et la page publique réserve).
@@ -3282,7 +3124,7 @@ function BuildTrackWebWorkspace() {
   const isOrgAdminWebUser = String(profile?.role ?? '').toLowerCase() === 'admin';
   const isPlatformAdminWebUser = profile?.role === 'super_admin';
   const isConducteurWebUser = String(profile?.role ?? '').toLowerCase() === 'conducteur';
-  const visibleNavigationGroups: { label: string; items: TabId[] }[] = isWarehouseWebUser
+  const visibleNavigationGroups: { label: string; items: NavigationTab[] }[] = isWarehouseWebUser
     ? [{ label: 'Navigation', items: ['inventory', 'settings'] }]
     : isPlatformAdminWebUser && !supportOrg
       ? [{ label: 'Navigation', items: ['admin'] }]
@@ -7764,6 +7606,14 @@ function BuildTrackWebWorkspace() {
     session?.user?.id,
   ]);
 
+  // Match the native tab counts using only rows already visible in this workspace.
+  const navigationCounts = useMemo(() => ({
+    reserves: projectScoped.reserves.filter(row =>
+      row.status === 'open' && !isReserveDeleted(row) && !isReserveArchived(row)).length,
+    terrain: isSubcontractor(profile) ? 0 : projectScoped.incidents.filter(row =>
+      !row.deleted_at && !row.deletedAt && row.status !== 'resolved' && row.status !== 'closed').length,
+  }), [profile, projectScoped.reserves, projectScoped.incidents]);
+
   // Compteur de messages non lus (tous canaux sauf celui affiché), pour le
   // badge de la sidebar et le titre de l'onglet navigateur.
   const unreadMessagesCount = useMemo(() => {
@@ -7899,6 +7749,8 @@ function BuildTrackWebWorkspace() {
   function closePageAction() {
     setPageAction(prev => prev && { ...prev, open: false });
   }
+  const activeDestination = visibleNavigationGroups.some(group => group.items.some(id => id === activeTab))
+    ? activeTab : TERRAIN_CHILD_TABS.has(activeTab) ? 'terrain' : activeTab;
   const actionProject = data.chantiers.find(row => row.id === pageAction?.projectId);
   const inProject = (row: any) => Boolean(actionProject && getChantierId(row) === actionProject.id);
   const previewMatch = previewMatchId && pageAction?.owner === actionOwner && data.reserves
@@ -7938,25 +7790,23 @@ function BuildTrackWebWorkspace() {
           id: group.label.toLowerCase(),
           label: t(`nav.group.${group.label.toLowerCase()}`),
           items: group.items.map(tabId => {
-            const tab = TABS.find(item => item.id === tabId)!;
-            const label = tabLabel(tab.id, t, profile?.role);
-            const navIsActive = activeTab === tab.id || (tab.id === 'terrain' && TERRAIN_CHILD_TABS.has(activeTab));
-            const messageBadge = tab.id === 'messages' && unreadMessagesCount > 0
-              ? (unreadMessagesCount > 9 ? '9+' : unreadMessagesCount)
-              : undefined;
+            const label = tabLabel(tabId, t, profile?.role);
+            const navIsActive = activeDestination === tabId;
+            const count = tabId === 'messages' ? unreadMessagesCount
+              : tabId === 'reserves' || tabId === 'terrain' ? navigationCounts[tabId] : 0;
             return {
-              id: tab.id,
+              id: tabId,
               label,
-              icon: <SidebarNavIcon name={tab.icon} active={navIsActive} />,
+              icon: <WorkspaceNavigationIcon name={workspaceIcons[tabId]} active={navIsActive} />,
               active: navIsActive,
-              badge: messageBadge,
-              badgeLabel: messageBadge === undefined ? undefined : `${unreadMessagesCount} ${label}`,
+              badge: count > 9 ? '9+' : count || undefined,
+              badgeLabel: count > 0 ? `${label} · ${count}` : undefined,
               onSelect: () => {
-                if (tab.id === 'reserves') {
+                if (tabId === 'reserves') {
                   setReserveDetailRequest(null);
                   setSelectedReserveId(null);
                 }
-                setActiveTab(tab.id);
+                setActiveTab(tabId);
                 setMobileNavOpen(false);
               },
             };
