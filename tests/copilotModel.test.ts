@@ -361,12 +361,30 @@ it('asks for independent grouped arithmetic and records only confirmed provider 
   expect(instructions).not.toContain('The active record');
   expect(instructions).not.toContain('siteFacts');
   expect(JSON.parse(payload.messages[1].content[0].text)).toEqual({
-    question: input.question, evidence: { bedroomSurvey: observations },
+    question: input.question, evidence: { bedroomSurvey: {
+      version: 1,
+      alignment: { target: ['07A'], references: [['07A','08B'],['07A','08B']] },
+      numbered: [{ copies: 2, perFloor: { numbered: 2 } },{ copies: 1, perFloor: { numbered: 1 } }],
+      estimated: [{ copies: 2, perFloor: { estimated: 1 } }],
+    } },
   });
   expect(payload.messages[1].content[0].text).not.toContain(hostile);
   expect(rpc.mock.calls[1][1]).toEqual({
     p_operation: 'settle', p_reservation: rpc.mock.calls[0][1].p_reservation, p_neurons: 6.25,
   });
+});
+
+it('keeps repeated nonzero contributions and excludes unrelated floors and unverified alignment', async () => {
+  const floor = { buildings: ['House'], level: 'L1', copies: 1, labels: [],
+    perFloor: { numbered: 0, estimated: 3 } };
+  const groups = [floor, { ...floor, level: 'L2' }];
+  for (const alignment of [undefined, observations.alignment]) {
+    complete(audited, 4);
+    await runModel(admin, surveyInput({ version: 1, groups, alignment }));
+    const body = run.mock.calls.at(-1)?.[1].messages[1].content[0].text;
+    expect(JSON.parse(body).evidence.bedroomSurvey).toEqual({ version: 1, numbered: [],
+      estimated: [{ copies: 1, perFloor: { estimated: 3 } }, { copies: 1, perFloor: { estimated: 3 } }] });
+  }
 });
 
 it('passes through disagreement for independent verification and never invents a settlement', async () => {
