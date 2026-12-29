@@ -112,8 +112,14 @@ async function exportActor(loader, lease, scope, actor, catalog, index, put, put
           record(permissions_override) && Object.values(permissions_override).every(x => typeof x === 'boolean') &&
           typeof service.control?.enabled === 'boolean', 'POLICY');
         policy = {authority, control:service.control};
+        const limit=Math.min(deadline,scope.validUntil);
+        const pin=scope.initial?.actors.get(actor);
+        if(scope.initial)requireValue(pin && pin.role===role && equal(pin.permissionsOverride,permissions_override) &&
+          live(pin.approvedUntil) && (pin.mediaUntil===undefined ||
+            live(pin.mediaUntil) && pin.mediaUntil<=Math.min(limit,pin.approvedUntil)),'INITIAL_GRANT');
         put('INSERT INTO bt_grants(gen,actor,role,permissions,control,valid_until) VALUES(?,?,?,?,?,?)',
-          actor,role,json(permissions_override),json(service.control),Math.min(deadline,scope.validUntil));
+          actor,role,json(permissions_override),json(service.control),
+          pin?.mediaUntil??Math.min(limit,pin?.approvedUntil??limit));
       }
       if (!compare) {
         if (!index.menu) bindMenu(index,visible?.plans);
@@ -191,12 +197,13 @@ const seal = syncLists => `
      ${syncLists ? 'AND (SELECT count(*) FROM bt_sync_pages WHERE gen=bt_generations.gen)=?' : ''}
     THEN ? ELSE 0 END WHERE gen=?`;
 
-async function publish(db,writer,loader,lease,org,site) {
+async function publish(db,writer,loader,lease,org,site,initial) {
   const {siteName,ai,expectedPlans,expectedPins,validUntil} = lease ?? {};
   const compact=loader.compact===true;
-  const scope = {org,site,siteName,ai,expectedPlans,expectedPins,validUntil,compact};
+  const scope = {org,site,siteName,ai,expectedPlans,expectedPins,validUntil,compact,initial};
   if(compact)requireValue(uuid(loader.d1Baseline),'BASELINE');
   const verify = async () => {
+    if(initial)await initial.held();
     requireValue(lease?.org === org && lease.site === site && lease.validUntil === validUntil &&
       await writer.verifyFence(lease) === true && live(validUntil), 'FENCE');
   };
@@ -204,14 +211,17 @@ async function publish(db,writer,loader,lease,org,site) {
   requireValue(text(siteName) && typeof ai === 'boolean' &&
     Number.isInteger(expectedPlans) && expectedPlans > 0 && expectedPlans <= 500 &&
     Number.isInteger(expectedPins) && expectedPins >= 0 && expectedPins <= expectedPlans*500, 'HEADER');
-  const gen = randomUUID();
+  const gen = initial?.generation??randomUUID();
   const statement = (sql,...args) => db.prepare(sql).bind(...args);
-  const reserved = await statement(reserve,gen,org,site,siteName,Number(ai),expectedPlans,expectedPins,org,site).run();
+  const reserved = await statement(initial?reserve+initialOnly:reserve,gen,org,site,siteName,Number(ai),
+    expectedPlans,expectedPins,org,site,...(initial?[lease.nonce,org,site,initial.baseline]:[])).run();
   // A single generated key is inserted. D1 includes the coordinator's
   // reservation trigger in meta.changes, while sqlite3_changes excludes it.
   requireValue(reserved.success && Number.isSafeInteger(reserved.meta.changes) && reserved.meta.changes>0,'BUSY');
   try {
     const {catalog,actors,syncLists=false,renewal} = snapshot(await loader.exportSite(lease));
+    if(initial)requireValue(!renewal&&syncLists===true&&Array.isArray(actors)&&actors.length===initial.actors.size&&
+      actors.every(actor=>initial.actors.has(actor)),'INITIAL_GRANT');
     if(compact)requireValue(syncLists===true,'SYNC_DISABLED');
     requireValue(typeof syncLists==='boolean','SYNC_DISABLED');
     scope.syncLists=syncLists;
@@ -295,6 +305,7 @@ async function publish(db,writer,loader,lease,org,site) {
     const results = await db.batch(batch);
     requireValue(results.length === batch.length && results.every(r => r.success) &&
       results.at(-1).meta.changes === 1,'ACTIVATION');
+    if(initial)await initial.held();
     return {gen, plans:expectedPlans, actors:actors.length, validUntil};
   } catch (error) {
     await statement("UPDATE bt_generations SET state='blocked' WHERE gen=? AND state='staging'",gen).run();
@@ -316,4 +327,52 @@ export function createPlanPublisher({db,writer,loader}) {
     },
     invalidateSite:(org,site) => invalidateSite(db,org,site),
   });
+}
+
+// Additional atomic conditions for the first post-import publication only.
+// A live baseline, pending import, previous publication or later mutation
+// rules out this branch, even if an earlier operator inspection succeeded.
+const initialOnly=` AND EXISTS (
+  SELECT 1 FROM bt_plan_writers w
+  JOIN bt_generations b ON b.gen=w.d1_baseline AND b.org=w.org AND b.site=w.site
+  JOIN bt_journal_commits j ON j.org=w.org AND j.site=w.site AND j.revision=0 AND j.sealed=1
+  JOIN bt_sheet_commits s ON s.org=w.org AND s.site=w.site AND s.revision=0 AND s.sealed=1
+  JOIN bt_plan_writers r ON r.nonce=j.nonce AND r.d1_baseline=w.d1_baseline
+  JOIN bt_plan_writers t ON t.nonce=s.nonce AND t.d1_baseline=w.d1_baseline
+  WHERE w.nonce=? AND w.org=? AND w.site=? AND w.d1_baseline=? AND w.d1_seed=0
+    AND w.operation='publish' AND w.status='held' AND b.state='blocked'
+    AND b.valid_until>unixepoch('subsec')*1000
+    AND r.org=w.org AND r.site=w.site AND r.d1_seed=1 AND r.operation='mutate' AND r.status='released'
+    AND t.org=w.org AND t.site=w.site AND t.d1_seed=0 AND t.operation='mutate' AND t.status='released'
+    AND NOT EXISTS (SELECT 1 FROM bt_generations g WHERE g.org=w.org AND g.site=w.site AND g.state='active')
+    AND NOT EXISTS (SELECT 1 FROM bt_plan_writers a WHERE a.org=w.org AND a.site=w.site
+      AND a.d1_baseline IS NOT NULL AND a.nonce NOT IN (w.nonce,j.nonce,s.nonce))
+    AND NOT EXISTS (SELECT 1 FROM bt_journal_commits a WHERE a.org=w.org AND a.site=w.site AND a.revision>0)
+    AND NOT EXISTS (SELECT 1 FROM bt_sheet_commits a WHERE a.org=w.org AND a.site=w.site AND a.revision>0)
+)`;
+
+// Private offline capability. No identifier is taken from a request, lease,
+// environment variable or options object. A copied header cannot publish.
+// Normal publishSite always mints its own generation.
+export function reserveInitialPlanTarget({db,org,site,baseline,approved,verifyHeld}) {
+  requireValue(uuid(org)&&id(site)&&site!=='*'&&uuid(baseline)&&Array.isArray(approved)&&approved.length&&
+    typeof verifyHeld==='function'&&typeof db?.prepare==='function','INITIAL_TARGET');
+  const actors=new Map(structuredClone(approved).map(a=>[a.actor,a]));
+  requireValue(actors.size===approved.length&&[...actors].every(([actor,a])=>uuid(actor)&&live(a.approvedUntil)&&
+    (a.mediaUntil===undefined||live(a.mediaUntil)&&a.mediaUntil<=a.approvedUntil)),'INITIAL_TARGET');
+  const generation=randomUUID();
+  requireValue(generation!==baseline,'INITIAL_TARGET');
+  const held=async()=>requireValue(await verifyHeld()===true&&[...actors.values()].every(a=>
+    live(a.approvedUntil)&&(a.mediaUntil===undefined||live(a.mediaUntil))),'INITIAL_FENCE');
+  let spent=false;
+  return Object.freeze({generation,async publishOnce(writer,loader){
+    requireValue(!spent&&arguments.length===2,'INITIAL_TARGET');
+    spent=true;
+    requireValue(loader?.d1Baseline===baseline&&typeof writer?.withExclusive==='function'&&
+      typeof writer.verifyFence==='function'&&typeof loader.exportSite==='function'&&
+      typeof loader.authenticate==='function','INITIAL_TARGET');
+    await held();
+    return writer.withExclusive({org,site},lease=>publish(db,writer,loader,lease,org,site,
+      {generation,baseline,actors,held}));
+  }});
 }

@@ -59,14 +59,31 @@ export async function syncPlanLists(request:Request):Promise<Response> {
     if(session.authUser.id!==actor||session.authUser.is_anonymous===true)return reject(403);
     if(!checkRateLimit('plan-sync:'+actor,60,60000).allowed)return reject(429);
     request.signal.throwIfAborted();
-    const body=JSON.stringify({actor,org,site,kind,known});
+    const journal=process.env.PLAN_JOURNAL_SYNC_MODE!==undefined||process.env.PLAN_JOURNAL_READ_MODE!==undefined||
+      process.env.PLAN_JOURNAL_READ_PG!==undefined||process.env.PLAN_JOURNAL_READ_MINIMUM!==undefined;
+    const ready=()=>process.env.PLAN_JOURNAL_SYNC_MODE==='complete-v1'&&process.env.PLAN_JOURNAL_READ_MODE==='primary-v1'&&
+      process.env.PLAN_LIVE_READS_V3_MODE==='active'&&process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN===origin&&
+      !!process.env.PLAN_JOURNAL_READ_PG&&!!process.env.PLAN_JOURNAL_READ_MINIMUM;
+    if(journal&&!ready())return reject();
+    const query={actor,org,site,kind};
+    const body=JSON.stringify({...query,known:journal?{}:known});
     if(Buffer.byteLength(body)>270336)return reject(413);
     const signal=AbortSignal.any([request.signal,AbortSignal.timeout(4500)]);
-    const response=await fetch(origin+endpoint,{method:'POST',body,signal,
+    const load=(active:AbortSignal)=>fetch(origin+endpoint,{method:'POST',body,signal:active,
       cache:'no-store',credentials:'omit',redirect:'error',
       headers:signedReaderHeaders(origin,key,endpoint,body,session.token)});
-    if(response.status===403){await response.body?.cancel(); return reject(403);}
-    const value=await readPlanJson(response,signal,4194304);
+    let value:unknown;
+    if(journal){
+      const {primaryJournalReader}=await import('./plan-journal-primary-v3.mjs');
+      const reader=primaryJournalReader();
+      value=await reader.read(query,async(_:unknown,active:AbortSignal)=>
+        readPlanJson(await load(active),active,12582912,true),signal);
+      if(!ready()||reader!==primaryJournalReader())return reject();
+    }else{
+      const response=await load(signal);
+      if(response.status===403){await response.body?.cancel(); return reject(403);}
+      value=await readPlanJson(response,signal,4194304);
+    }
     if(!row(value)||!row(value.control)||typeof value.control.enabled!=='boolean'||!row(value.data))return reject();
     const protocol=request.headers.get('x-buildtrack-media-protocol')||'';
     const build=request.headers.get('x-buildtrack-build')||'';
@@ -79,17 +96,19 @@ export async function syncPlanLists(request:Request):Promise<Response> {
     if(data.owner!==actor||data.org!==org||data.kind!==kind)return reject(403);
     if(!Array.isArray(data.items)||data.items.length>2000||data.items.length!==data.count)return reject();
     const seen=new Set<string>();
+    const items:unknown[]=[];
     for(const entry of data.items) {
       if(!Array.isArray(entry)||entry.length!==3)return reject();
       const [id,rev,record]=entry;
       if(!validId(id)||seen.has(id)||!version(rev))return reject();
       if(record===null) {
-        if(!Object.hasOwn(known,id)||known[id]!==rev)return reject();
+        if(journal||!Object.hasOwn(known,id)||known[id]!==rev)return reject();
       } else if(!row(record)||record.organization_id!==org||record.chantier_id!==site||record.id!==id)return reject(403);
       seen.add(id);
+      items.push(journal&&Object.hasOwn(known,id)&&known[id]===rev?[id,rev,null]:entry);
     }
     signal.throwIfAborted();
     // Never return the server policy, storage metadata or private request.
-    return Response.json({owner:actor,org,kind,count:data.count,items:data.items},{headers});
+    return Response.json({owner:actor,org,kind,count:data.count,items},{headers});
   } catch {return reject();}
 }

@@ -80,10 +80,12 @@ export const createReader=verify=>({
       if(!env.PLAN_DB)return deny(503);
       const row=await authorize(env.PLAN_DB,q);
       if(!row||request.signal.aborted)return deny();
+      const journal=proof.journalGeneration!==undefined;
+      if(journal&&(row.gen!==proof.journalGeneration||!id(row.plan)))return deny();
       if(!active(proof.time))return deny();
       // This metadata never reaches a device. Vercel reads R2 using its own
       // account credentials, then checks the primary again before replying.
-      return Response.json({...q,gen:row.gen,asset:row.asset,key:row.object_key,etag:row.etag,
+      return Response.json({...q,...(journal?{plan:row.plan}:{}),gen:row.gen,asset:row.asset,key:row.object_key,etag:row.etag,
         modified:row.modified,bytes:row.bytes,format:row.format,until:Math.min(row.until_ms,proof.expires??Infinity)},
         {headers:{...headers,'X-BT-Photo-Nonce':request.headers.get('x-bt-nonce')}});
     }catch{return deny(503);}

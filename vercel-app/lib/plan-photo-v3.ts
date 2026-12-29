@@ -86,19 +86,34 @@ async function resolvePinnedPhoto(request:Request,report?:{actor:string;generati
     const body=JSON.stringify({actor,org,site,...input,client,protocol:Number(protocol),build:client==='android'?Number(build):null});
     if(Buffer.byteLength(body)>16384)return deny(413);
     const signal=AbortSignal.any([request.signal,AbortSignal.timeout(14000)]);
-    const decision=async()=>{
+    const journal=process.env.PLAN_JOURNAL_PHOTO_MODE!==undefined||process.env.PLAN_JOURNAL_SYNC_MODE!==undefined||
+      process.env.PLAN_JOURNAL_READ_MODE!==undefined||process.env.PLAN_JOURNAL_READ_PG!==undefined||
+      process.env.PLAN_JOURNAL_READ_MINIMUM!==undefined;
+    const ready=()=>process.env.PLAN_JOURNAL_PHOTO_MODE==='eu-v1'&&process.env.PLAN_JOURNAL_SYNC_MODE==='complete-v1'&&
+      process.env.PLAN_JOURNAL_READ_MODE==='primary-v1'&&process.env.PLAN_LIVE_READS_V3_MODE==='active'&&
+      process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN===origin&&!!process.env.PLAN_JOURNAL_READ_PG&&
+      !!process.env.PLAN_JOURNAL_READ_MINIMUM&&(client==='web'||client==='android');
+    if(journal&&!ready())return deny();
+    const eu=journal?(await import('./plan-photo-eu')).euPhotoReader(client):undefined;
+    const primary=journal?(await import('./plan-journal-primary-v3.mjs')).primaryJournalReader:undefined;
+    const reader=primary?.();
+    const load=async(_:unknown,active:AbortSignal)=>{
       const signed=signedReaderHeaders(origin,key,path,body,session.token);
       const nonce=signed['x-bt-nonce'];
-      const response=await fetch(origin+path,{method:'POST',body,signal,
+      const response=await fetch(origin+path,{method:'POST',body,signal:active,
         headers:signed,
         cache:'no-store',redirect:'error',credentials:'omit'});
       if(response.status===403){await response.body?.cancel();return null;}
       if(response.headers.get('x-bt-photo-nonce')!==nonce){
         await response.body?.cancel();throw Error('PHOTO_NONCE');
       }
-      const result=await readPlanJson(response,signal,32768);
+      const raw=await readPlanJson(response,active,journal?4194304:32768,journal);
+      if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('PHOTO_RESPONSE');
+      const envelope=raw as Record<string,unknown>;
+      const result=journal?envelope.decision:raw;
+      if(journal&&(Object.keys(envelope).length!==2||!envelope.candidate))throw Error('PHOTO_RESPONSE');
       if(!result||typeof result!=='object'||Array.isArray(result))throw Error('PHOTO_RESPONSE');
-      const {gen,asset,key:objectKey,etag,modified,bytes:size,format,until,...echo}=result as Record<string,unknown>;
+      const {gen,plan,asset,key:objectKey,etag,modified,bytes:size,format,until,...echo}=result as Record<string,unknown>;
       if(JSON.stringify(echo)!==body||!valid(gen,36)||!uuid.test(gen)||!valid(asset,36)||!uuid.test(asset)||
          !valid(objectKey,4096)||/[?#\\]/.test(objectKey)||objectKey.includes('://')||
          objectKey.split('/').some(s=>!s||s==='.'||s==='..')||
@@ -107,12 +122,25 @@ async function resolvePinnedPhoto(request:Request,report?:{actor:string;generati
          typeof size!=='number'||!Number.isSafeInteger(size)||size<12||size>4194304||
          !valid(format,64)||!['image/jpeg','image/webp','image/png','application/octet-stream'].includes(format)||
          typeof until!=='number'||!Number.isSafeInteger(until)||until<=Date.now())return null;
-      return {gen,asset,objectKey,etag,modified,size,format,until};
+      const grant={gen,asset,objectKey,etag,modified,size,format,until};
+      if(journal){
+        if(!valid(plan,255))return null;
+        return {candidate:envelope.candidate,grant:{...grant,plan}};
+      }
+      if(Object.hasOwn(result,'plan'))return null;
+      return {grant};
+    };
+    const decision=async()=>{
+      if(!journal)return (await load(null,signal))?.grant;
+      if(!reader||!primary||!eu||!ready()||reader!==primary())return null;
+      const verified=await eu.verify(reader,{actor,org,site,...input},load,signal,report?.generation);
+      return ready()&&reader===primary()?verified:null;
     };
     const grant=await decision();
     if(!grant||(report&&grant.gen!==report.generation))return deny(403);
     signal.throwIfAborted();
-    const response=await getPinnedR2Photo(grant.objectKey,grant.etag,signal);
+    const response=eu?await eu.get(grant.objectKey,grant.etag,signal):
+      await getPinnedR2Photo(grant.objectKey,grant.etag,signal);
     const h=response.headers;
     const mime=h.get('content-type')?.split(';')[0].trim().toLowerCase()??'application/octet-stream';
     if(response.status!==200||response.redirected||h.has('content-range')||h.has('content-encoding')||

@@ -1,3 +1,4 @@
+import {readJournalPhotoCandidate} from './plan-journal-photo-mirror-v3.mjs';
 // The live entry always supplies its own verifier. No environment flag or
 // request can select the old signed-only verifier inside this Worker.
 import {createHash,randomBytes} from 'node:crypto';
@@ -32,6 +33,10 @@ function configuration(env){
   check(env.PLAN_JOURNAL_READ_PG===undefined&&env.PLAN_JOURNAL_READ_MINIMUM===undefined&&
     (env.PLAN_JOURNAL_READ_MODE===undefined||
       (env.PLAN_JOURNAL_READ_MODE==='primary-v1'&&env.PLAN_ACCOUNT_MODE==='projection-v1')));
+  check(env.PLAN_JOURNAL_SYNC_MODE===undefined||(env.PLAN_JOURNAL_SYNC_MODE==='complete-v1'&&
+    env.PLAN_JOURNAL_READ_MODE==='primary-v1'&&env.PLAN_SUBCONTRACTOR_SYNC===undefined));
+  check(env.PLAN_JOURNAL_PHOTO_MODE===undefined||(env.PLAN_JOURNAL_PHOTO_MODE==='eu-v1'&&
+    env.PLAN_JOURNAL_SYNC_MODE==='complete-v1'));
   const raw=env.PLAN_COMMAND_PILOT;
   const keys=[env.PLAN_READER_SECRET,env.PLAN_SYNC_SECRET,env.PLAN_PHOTO_SECRET,env.PLAN_MEDIA_SECRET];
   check(env.PLAN_LIVE_READS_V3_MODE==='active'&&typeof raw==='string'&&raw.length<=32768&&
@@ -121,7 +126,7 @@ async function authorize(env,pilot,user,path){
   return {row,expires:Math.min(row.deadline,user.expires,proof.validUntil)};
 }
 
-async function journalEnvelope(db,pilot,gen,result){
+async function journalEnvelope(db,pilot,gen,result,syncList){
   const record=await db.withSession('first-primary').prepare(`SELECT m.revision,m.manifest
     FROM bt_plan_journal_manifests m JOIN bt_generations g ON g.gen=m.gen
     WHERE m.gen=? AND m.epoch=? AND g.org=? AND g.site=? AND g.state='active'`)
@@ -129,9 +134,9 @@ async function journalEnvelope(db,pilot,gen,result){
   const payload=await result.text();
   check(uuid(gen)&&typeof record?.revision==='string'&&/^(0|[1-9][0-9]{0,18})$/.test(record.revision)&&
     typeof record.manifest==='string'&&Buffer.byteLength(record.manifest)<=1048576&&
-    Buffer.byteLength(payload)<=1048576);
+    Buffer.byteLength(payload)<=(syncList?4194304:1048576));
   const envelope=JSON.stringify({generation:gen,revision:record.revision,manifest:record.manifest,payload});
-  check(Buffer.byteLength(envelope)<=4194304);
+  check(Buffer.byteLength(envelope)<=(syncList?12582912:4194304));
   return new Response(envelope,{headers:{'content-type':'application/json; charset=utf-8',
     'cache-control':'private, no-store','x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin'}});
 }
@@ -145,7 +150,10 @@ export function createLiveReader({Pool,send=globalThis.fetch}){
       if(!reader||!token||token.length>16384||request.signal.aborted)return deny();
       const pilot=configuration(env);
       const mode=env.PLAN_JOURNAL_READ_MODE;
-      if(mode!==undefined&&path!=='/private/plan-v3/read')return deny(503);
+      const syncList=path==='/private/plan-v3/sync'&&env.PLAN_JOURNAL_SYNC_MODE==='complete-v1';
+      const photos=path==='/private/plan-v3/photo'&&env.PLAN_JOURNAL_PHOTO_MODE==='eu-v1';
+      if(mode!==undefined&&!photos&&!syncList&&path!=='/private/plan-v3/read'&&
+        !(path==='/private/plan-v3/media'&&env.PLAN_PDF_EU_MODE==='inventory-v1'))return deny(503);
       let verified,signature,pool;
       if(path==='/private/plan-v3/sync'&&env.PLAN_SUBCONTRACTOR_SYNC!==undefined){
         signature=await signedBytes(request,env.PLAN_SYNC_SECRET,path,270336,createHash('sha256').update(token).digest('hex'));
@@ -183,14 +191,28 @@ export function createLiveReader({Pool,send=globalThis.fetch}){
       try{
         result=await reader(verify).fetch(request,env);
         if(result.status!==200)return result;
-        if(mode!==undefined)result=await journalEnvelope(env.PLAN_DB,pilot,verified.row.gen,result);
+        if(photos){
+          const nonce=result.headers.get('x-bt-photo-nonce');
+          check(nonce&&nonce===request.headers.get('x-bt-nonce'));
+          const decision=await result.json();
+          const candidate=await readJournalPhotoCandidate(env.PLAN_DB,{org:pilot.org,site:pilot.site,
+            epoch:pilot.baseline,generation:verified.row.gen,actor:verified.user.actor});
+          check(decision.gen===candidate.generation&&decision.actor===verified.user.actor);
+          result=Response.json({decision,candidate},{headers:result.headers});
+        }else if(mode!==undefined)result=await journalEnvelope(env.PLAN_DB,pilot,verified.row.gen,result,syncList);
+        if(mode!==undefined){
+          result.headers.set('x-bt-journal-until',String(verified.expires));
+          result.headers.set('x-bt-journal-export',verified.user.permissions.canExport===true?'1':'0');
+        }
         // Session, live pin and publication revocations need not change
         // D1. Compare all effective permissions and the original deadline.
         check(valid()&&same(verified.user,await verified.directory.resolve({token})));
       }finally{await pool?.end();}
       // The generation may itself have changed during the second SQL read.
       check(valid()&&same(verified.row,await current(env.PLAN_DB,pilot,verified.user))&&valid()&&
-        env.PLAN_JOURNAL_READ_MODE===mode);
+        env.PLAN_JOURNAL_READ_MODE===mode&&(!photos||env.PLAN_JOURNAL_PHOTO_MODE==='eu-v1')&&
+        (!(syncList||photos)||(env.PLAN_JOURNAL_SYNC_MODE==='complete-v1'&&
+          env.PLAN_SUBCONTRACTOR_SYNC===undefined)));
       return result;
     }catch{return deny(503);}
   }};

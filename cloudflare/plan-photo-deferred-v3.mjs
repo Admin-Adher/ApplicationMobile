@@ -53,6 +53,12 @@ function validate(rows,approvals) {
   };
 }
 
+// Independent source comparison only. Reuse the exact same projection as
+// the private importer. This function cannot persist or authorize a seed.
+export function previewDeferredCovers(rows,approvals) {
+  return validate(rows,approvals)(rows);
+}
+
 export function prepareDeferredCovers(pilot,snapshot,registry,approvals,expiry,verifiedPhotos) {
   const {org,site,baseline}=pilot;
   const live=()=>check(Number.isSafeInteger(expiry)&&Date.now()<expiry&&Date.now()>=expiry-3600000,'PHOTO_EXPIRED');

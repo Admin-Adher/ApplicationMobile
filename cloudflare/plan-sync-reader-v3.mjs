@@ -92,7 +92,7 @@ function reportRow(row,plans,sheet) {
   return item;
 }
 
-function reportData({gen,deadline,site_name,role,permissions,expected_plans,catalog},control,items,report) {
+export function reportData({gen,deadline,site_name,role,permissions,expected_plans,catalog},control,items,report) {
   const grants=JSON.parse(permissions);
   if(!record(grants)||typeof gen!=='string'||!uuid.test(gen)||!validId(site_name)||role!==report.role||
      Object.keys(grants).length!==Object.keys(report.permissions).length||
@@ -148,11 +148,12 @@ const sql=report=>`SELECT p.page,p.page_count,p.row_count,p.rows_json,g.gen,a.co
       AND NOT EXISTS(SELECT key FROM json_each(a.control) GROUP BY key HAVING count(*)>1)
       AND NOT EXISTS(SELECT key FROM json_each(a.control,'$.details') GROUP BY key HAVING count(*)>1)`:''}
   ORDER BY p.page LIMIT 65`;
-async function read(db,{org,site,actor,kind,known,report},expires=Infinity) {
+async function read(db,{org,site,actor,kind,known,report},expires=Infinity,required) {
   const session=db.withSession('first-primary');
   const {results:pages,success}=await session.prepare(sql(report)).bind(org,site,actor,kind,Date.now()).all();
   if(!success||!Array.isArray(pages)||!pages.length||pages.length>64)return;
   const {gen,deadline,row_count:count}=pages[0];
+  if(required!==undefined&&(gen!==required||report||Object.keys(known).length!==0))return;
   if(!Number.isSafeInteger(count)||count<0||count>2000||!Number.isSafeInteger(deadline))return;
   const ids=new Set(),items=[];
   for(const [index,p] of pages.entries()) {
@@ -178,6 +179,10 @@ async function read(db,{org,site,actor,kind,known,report},expires=Infinity) {
   if(new TextEncoder().encode(output).byteLength>4194304||deadline<=Date.now())return;
   return output;
 }
+export async function fullSyncProjection(db,{org,site,actor,kind},generation){
+  if(typeof generation!=='string'||!uuid.test(generation))return;
+  return read(db,{org,site,actor,kind,known:{}},Infinity,generation);
+}
 export const createReader=verify=>({
   async fetch(request,env) {
     try {
@@ -188,7 +193,7 @@ export const createReader=verify=>({
       try{fields=report?reportInput(mac.body):input(mac.body);}catch{return reply(403);}
       if(!fields||Math.abs(Date.now()-Number(mac.time))>20000)return reply(403);
       if(!env.PLAN_DB)return reply(503);
-      const payload=await read(env.PLAN_DB,fields,mac.expires);
+      const payload=await read(env.PLAN_DB,fields,mac.expires,mac.journalGeneration);
       return payload?reply(200,payload):reply(403);
     }catch{return reply(503);}
   },

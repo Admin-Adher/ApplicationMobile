@@ -84,7 +84,7 @@ export function createJournalControl({pilot,readPool,authorizePool,projection}){
 // Runs outside the writer. inspectTransition must independently derive the
 // approved intent and both roots, including every relevant actor's view,
 // from the trusted starting checkpoint and the observed transition.
-export function createJournalProjector({pilot,projectPool,inspectTransition}){
+export function createJournalProjector({pilot,projectPool,inspectTransition,publishManifest}){
   const scope=pin(pilot);
   check(typeof projectPool?.query==='function'&&typeof inspectTransition==='function');
   return Object.freeze({async confirmGeneration(input){
@@ -96,7 +96,8 @@ export function createJournalProjector({pilot,projectPool,inspectTransition}){
     check(hash(proof?.digest)&&same(proof,{...scope,operation:q.operation,actor:q.actor,kind:q.kind,
       requestHash:q.requestHash,expectedRevision:q.expectedRevision,previous,priorDigest,generation,digest:proof.digest}));
     const expected=receipt(q,generation,proof.digest);
-    check(same(await one(projectPool,project,[...args(q),generation,proof.digest]),expected));
+    if(publishManifest!==undefined)check(await publishManifest(Object.freeze({...proof}))===true);
+    check(same(await one(projectPool,project,[...args(q),generation,expected.digest]),expected));
     return expected;
   }});
 }

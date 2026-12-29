@@ -31,6 +31,7 @@ const lang={fr:'Sélection de réserves · sans photos',en:'Selected issues · n
 export function protectedReport(org:string|null,payload:unknown) {
   if(row(payload)&&(Object.hasOwn(payload,'reportV3')||payload.type==='csv_reserves'))return true;
   if(!org)return false;
+  if(journalConfigured()&&(!process.env.PLAN_READER_V3_ORG||process.env.PLAN_READER_V3_ORG===org))return true;
   return org===process.env.NEXT_PUBLIC_PLAN_SYNC_V3_ORG||org===process.env.NEXT_PUBLIC_PLAN_WRITES_V3_ORG||
     org===process.env.NEXT_PUBLIC_PLAN_MEDIA_V3_ORG||org===process.env.NEXT_PUBLIC_PLAN_PHOTO_V3_ORG||
     (org===process.env.PLAN_READER_V3_ORG&&[process.env.PLAN_SYNC_V3_MODE,process.env.PLAN_MEDIA_V3_MODE,
@@ -163,6 +164,123 @@ async function individual(req:Request,site:string,r:Row,out:Row,service:Service,
   return deadline;
 }
 
+function journalConfigured(){
+  return process.env.PLAN_JOURNAL_SYNC_MODE!==undefined||process.env.PLAN_JOURNAL_PHOTO_MODE!==undefined||
+    process.env.PLAN_JOURNAL_READ_MODE!==undefined||process.env.PLAN_JOURNAL_READ_PG!==undefined||
+    process.env.PLAN_JOURNAL_READ_MINIMUM!==undefined;
+}
+function ensure(ok:unknown):asserts ok {if(!ok)throw Error('REPORT_CLOSED');}
+
+async function beforeDeadline<T>(signal:AbortSignal,deadline:number,work:(active:AbortSignal)=>Promise<T>){
+  ensure(!signal.aborted&&live(deadline));
+  const active=AbortSignal.any([signal,AbortSignal.timeout(Math.max(0,Math.min(52000,deadline-Date.now())))]);
+  let stop=()=>{};
+  const closed=new Promise<never>((_,reject)=>{
+    stop=()=>reject(Error('REPORT_CLOSED'));
+    active.addEventListener('abort',stop,{once:true});
+  });
+  try{
+    const data=await Promise.race([work(active),closed]);
+    ensure(!active.aborted&&live(deadline));
+    return data;
+  }finally{active.removeEventListener('abort',stop);}
+}
+
+// Read full server-authorized views on both sides of rendering. No caller
+// row, revision hint or Worker-generated report is used in this branch.
+function journalReportSource(req:Request,user:ServerAuthority,org:string,site:string,origin:string,syncKey:string){
+  const readKey=process.env.BUILDTRACK_PLAN_READER_SECRET;
+  const token=req.headers.get('authorization')?.match(/^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/)?.[1];
+  ensure(token&&readKey&&/^[a-f0-9]{64}$/.test(readKey)&&readKey!==syncKey);
+  const claims=JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString('utf8'));
+  // The account and Worker authenticate the bearer. This only shortens the
+  // lifetime of the report if the session would expire earlier.
+  const actor=user.userId;
+  let deadline=claims.exp*1000;
+  ensure(claims.sub===actor&&Number.isSafeInteger(claims.exp)&&live(deadline));
+  const ready=()=>process.env.PLAN_JOURNAL_SYNC_MODE==='complete-v1'&&process.env.PLAN_JOURNAL_READ_MODE==='primary-v1'&&
+    !!process.env.PLAN_JOURNAL_READ_PG&&!!process.env.PLAN_JOURNAL_READ_MINIMUM&&
+    process.env.PLAN_LIVE_READS_V3_MODE==='active'&&process.env.PLAN_READER_V3_MODE==='active'&&
+    process.env.PLAN_SYNC_V3_MODE==='active'&&process.env.PLAN_REPORT_V3_MODE==='active'&&
+    process.env.PLAN_READER_V3_ORG===org&&planReaderSite()===site&&
+    process.env.BUILDTRACK_PLAN_READER_ORIGIN===origin&&process.env.BUILDTRACK_PLAN_SYNC_ORIGIN===origin&&
+    process.env.BUILDTRACK_PLAN_SYNC_SECRET===syncKey&&process.env.BUILDTRACK_PLAN_READER_SECRET===readKey&&
+    process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN===origin;
+  ensure(ready());
+  let stamp:string|undefined;
+  return async(report:Row,signal:AbortSignal)=>{
+    const [{primaryJournalReader},{reportData}]=await Promise.all([
+      import('./plan-journal-primary-v3.mjs'),import('../../cloudflare/plan-sync-reader-v3.mjs')]);
+    const reader=primaryJournalReader();
+    const fresh=()=>ensure(ready()&&reader===primaryJournalReader()&&!signal.aborted&&live(deadline));
+    let generation='';
+    const view=async(selector:{kind:'reserves'|'site_plans'}|{plan:string;compare:false}):Promise<Row>=>{
+      fresh();
+      const query={actor,org,site,...selector},sync='kind' in selector;
+      const body=JSON.stringify(sync?{...query,known:{}}:query);
+      const route=sync?'/private/plan-v3/sync':'/private/plan-v3/read';
+      const key=sync?syncKey:readKey;
+      const value=await reader.read(query,async(_:unknown,active:AbortSignal)=>{
+        fresh();
+        const response=await fetch(origin+route,{method:'POST',body,signal:active,cache:'no-store',
+          redirect:'error',credentials:'omit',headers:signedReaderHeaders(origin,key,route,body,token)});
+        const until=response.headers.get('x-bt-journal-until');
+        if(!until||!/^\d{13}$/.test(until)||!live(Number(until))||response.headers.get('x-bt-journal-export')!=='1'){
+          void response.body?.cancel().catch(()=>{});
+          throw Error('REPORT_CLOSED');
+        }
+        deadline=Math.min(deadline,Number(until));
+        const envelope=await readPlanJson(response,active,sync?12582912:4194304,true);
+        fresh();
+        ensure(row(envelope)&&typeof envelope.generation==='string'&&uuid.test(envelope.generation)&&
+          typeof envelope.manifest==='string'&&typeof envelope.revision==='string');
+        const attested=JSON.stringify([envelope.generation,envelope.revision,envelope.manifest]);
+        stamp??=attested;
+        ensure(stamp===attested&&(report.generation===null||report.generation===envelope.generation));
+        generation=envelope.generation;
+        return envelope;
+      },signal);
+      fresh();
+      ensure(row(value));
+      return value;
+    };
+    const [plans,reserves]=await Promise.all([view({kind:'site_plans'}),view({kind:'reserves'})]);
+    ensure(row(plans.data)&&Array.isArray(plans.data.items)&&row(reserves.data)&&
+      Array.isArray(reserves.data.items)&&isDeepStrictEqual(plans.control,reserves.control));
+    const active=new Map<string,Row>();
+    for(const entry of plans.data.items){
+      const p=entry[2];
+      if(p.deleted_at||p.file_deleted_at||p.replaced_by_plan_id||p.is_latest_revision===false||
+        !['pdf','image'].includes(p.file_type))continue;
+      ensure(id(p.id)&&!active.has(p.id));
+      active.set(p.id,p);
+    }
+    const first=active.keys().next().value;
+    ensure(first&&active.size<=500);
+    const plan=await view({plan:first,compare:false});
+    const v=plan.visible,s=plan.service;
+    ensure(row(v)&&row(s)&&row(v.site)&&row(v.plan)&&row(s.authority)&&Array.isArray(v.plans)&&
+      v.plans.length===active.size&&isDeepStrictEqual(s.control,plans.control)&&
+      s.authority.role===user.role&&isDeepStrictEqual(s.authority.permissions_override,user.permissionsOverride));
+    const matches=(a:Row,b:Row)=>Object.entries(a).every(([k,x])=>Object.hasOwn(b,k)&&isDeepStrictEqual(b[k],x));
+    ensure(matches(v.plan,active.get(first)!));
+    const catalog=v.plans.map(meta=>{
+      ensure(row(meta)&&id(meta.id));
+      const record=active.get(meta.id);
+      ensure(record&&matches(meta,record)&&meta.file_type===record.file_type&&meta.revision_number===record.revision_number);
+      active.delete(meta.id);
+      return [meta.id,meta.name,meta.revision_code||meta.revision_number];
+    });
+    ensure(active.size===0&&generation);
+    const data=reportData({gen:generation,deadline,site_name:v.site.name,role:s.authority.role,
+      permissions:JSON.stringify(s.authority.permissions_override),expected_plans:catalog.length,
+      catalog:JSON.stringify(catalog)},s.control,reserves.data.items,report);
+    fresh();
+    ensure(data);
+    return {control:s.control,data};
+  };
+}
+
 export async function planReport(req:Request,user:ServerAuthority,payload:unknown,service:Service) {
   try {
     const org=process.env.PLAN_READER_V3_ORG,site=planReaderSite();
@@ -187,17 +305,25 @@ export async function planReport(req:Request,user:ServerAuthority,payload:unknow
     }else if(client!=='web'||req.headers.get('origin')!==url.origin||
       req.headers.get('sec-fetch-site')!=='same-origin')return reject(403);
     if(!input(payload,native?user:null)||payload.site!==site)return reject(400);
-    const {type,selection,language}=payload;
+    const journal=journalConfigured();
+    if(journal)user=structuredClone(user);
+    const {type,selection,language}=journal?structuredClone(payload):payload;
+    const verifiedReport=journal?journalReportSource(req,user,org,site,origin,key):undefined;
     const signal=AbortSignal.any([req.signal,AbortSignal.timeout(52000)]);
-    const read=async(generation:string|null)=>{
-      signal.throwIfAborted();
-      const body=JSON.stringify({actor:user.userId,org,site,role:user.role,permissions:user.permissionsOverride,
-        generation,selection,format:type});
+    const read=async(generation:string|null,requestSignal=signal)=>{
+      requestSignal.throwIfAborted();
+      const report={actor:user.userId,org,site,role:user.role,permissions:user.permissionsOverride,
+        generation,selection,format:type};
+      const body=JSON.stringify(report);
       if(Buffer.byteLength(body)>270336)throw Error('SIZE');
-      const readSignal=AbortSignal.any([signal,AbortSignal.timeout(6000)]);
-      const result=await fetch(origin+path,{method:'POST',body,signal:readSignal,redirect:'error',cache:'no-store',
-        credentials:'omit',headers:signedReaderHeaders(origin,key,path,body,req.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1])});
-      const response=await readPlanJson(result,readSignal,4194304);
+      const readSignal=AbortSignal.any([requestSignal,AbortSignal.timeout(6000)]);
+      let response:unknown;
+      if(verifiedReport)response=await verifiedReport(report,readSignal);
+      else{
+        const result=await fetch(origin+path,{method:'POST',body,signal:readSignal,redirect:'error',cache:'no-store',
+          credentials:'omit',headers:signedReaderHeaders(origin,key,path,body,req.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1])});
+        response=await readPlanJson(result,readSignal,4194304);
+      }
       if(native&&row(response)&&row(response.control)&&row(response.control.details)){
         const build=response.control.details.minimum_android_build??0;
         if(!Number.isSafeInteger(build)||Number(build)<0)return null;
@@ -222,17 +348,20 @@ export async function planReport(req:Request,user:ServerAuthority,payload:unknow
     if(!first)return reject(403);
     const reserves=first.rows.map(display);
     const one=type==='individual_reserve';
-    const deadline=one?Math.min(first.deadline,await individual(req,site,first.rows[0],reserves[0],service,signal,user.userId,first.generation)):first.deadline;
+    const evidence=(active:AbortSignal)=>individual(req,site,first.rows[0],reserves[0],service,active,user.userId,first.generation);
+    const deadline=one?Math.min(first.deadline,await (journal?
+      beforeDeadline(signal,first.deadline,evidence):evidence(signal))):first.deadline;
     if(!live(deadline))return reject(403);
     signal.throwIfAborted();
-    const result=await service.render(type,{language,chantierName:first.name,reserves,
+    const render=()=>service.render(type,{language,chantierName:first.name,reserves,
       ...(one?{reserve:reserves[0]}:{}),companyFilter:lang[language],generatedAt:new Date().toISOString()});
+    const result=await (journal?beforeDeadline(signal,deadline,render):render());
     if(!result.length||result.length>4194304||signal.aborted||!live(deadline))return reject();
     // Rendering can outlive a session or publication. Recheck both the live
     // account and the exact immutable generation before any bytes leave.
-    const current=await service.reauthenticate();
+    const current=await (journal?beforeDeadline(signal,deadline,()=>service.reauthenticate()):service.reauthenticate());
     if(!allowed(current,org)||!isDeepStrictEqual(user,current))return reject(403);
-    const confirmation=await read(first.generation);
+    const confirmation=await (journal?beforeDeadline(signal,deadline,active=>read(first.generation,active)):read(first.generation));
     if(!confirmation||confirmation.name!==first.name||confirmation.deadline!==first.deadline||
       !live(deadline)||signal.aborted)return reject(403);
     const csv=type==='csv_reserves';

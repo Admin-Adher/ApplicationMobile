@@ -377,3 +377,102 @@ it('binds the full EU inventory to a single authorized revision without legacy f
     assert.equal(sign.mock.calls.length,1);
   } finally {inventory.splice(0,inventory.length,...original);}
 });
+
+const journal=vi.hoisted(()=>({reader:undefined as unknown}));
+vi.mock('../vercel-app/lib/plan-journal-primary-v3.mjs',()=>({primaryJournalReader:()=>journal.reader}));
+
+it('verifies the entire journal batch before any EU signature and never retries the previous bucket',async()=>{
+  const {pdfPin}=await import('../vercel-app/lib/plan-pdf-eu');
+  const {default:inventory}=await import('../vercel-app/lib/eu-inventory.json') as {default:unknown[]};
+  const source=pathToFileURL(resolve(import.meta.dirname,'../cloudflare/plan-journal-projection-v3.mjs')).href;
+  const {buildPlanJournalManifest,createPlanJournalReader}=await import(source);
+  const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
+  const role='conducteur',permissions={canEdit:false},grantUntil=Date.now()+240000;
+  const epoch='11111111-2222-4333-8444-555555555555',generation='22222222-2222-4333-8444-555555555555';
+  const scope={org,site,epoch,generation,revision:'4'};
+  const account='d'.repeat(32),bucket='private-plans',etag='3'.repeat(32);
+  const {control,assets}=doc();
+  const expanded=assets.map(({candidate,id,ref})=>{
+    const time='2026-01-03T08:03:00.000Z';
+    const binding=digest(JSON.stringify([2,org,site,id,candidate.asset_id,etag,1]));
+    const revision=digest(JSON.stringify([1,binding,time,1]));
+    const query={actor,org,site,plan:id,compare:false};
+    const payload=JSON.stringify({
+      visible:{actor,org,site:{id:site},plan:{id,uri:ref,uploaded_at:time,revision_number:1},
+        plans:[{id,file_type:'pdf',revision_number:1}]},
+      service:{authority:{user_id:actor,organization_id:org,role,permissions_override:permissions,membership_status:'active'},
+        control,project:site,plan:id,candidates:[candidate],uri:ref,uploaded_at:time,revision_number:1,
+        prepared:{assetId:candidate.asset_id,etag,version:2,manifest:{version:2,binding}}}});
+    const pin=pdfPin(account,bucket,{org,site,id,assetId:candidate.asset_id,key:candidate.object_key,ref,revision});
+    return {view:{query,payload,mediaUntil:grantUntil},asset:{id,ref,candidate,revision},pin};
+  });
+  const {head,manifest}=buildPlanJournalManifest(scope,expanded.map(x=>x.view));
+  const trace:string[]=[];
+  let changed=false,cutover=false;
+  journal.reader=createPlanJournalReader({minimum:head,pool:{
+    async query({values}:{values:string[]}){
+      trace.push('primary');
+      return {command:'SELECT',rowCount:1,rows:[{proof:{...head,challenge:values[2],observedAt:Date.now(),
+        ...(cutover&&trace.includes('worker')?{revision:'5'}:{})}}]};
+    },
+  }});
+  const claims=Buffer.from(JSON.stringify({sub:actor,exp:Math.floor(Date.now()/1000)+105})).toString('base64url');
+  auth.mockResolvedValue({authUser:{id:actor},token:'synthetic.'+claims+'.test'});
+  const original=inventory.slice();
+  const rows=assets.map(({candidate})=>[digest(candidate.object_key),digest('opaque'),8192,etag,true]);
+  inventory.splice(0,inventory.length,...rows.sort((a,b)=>String(a[0])<String(b[0])?-1:1));
+  const vars={PLAN_JOURNAL_READ_MODE:'primary-v1',PLAN_JOURNAL_READ_MINIMUM:JSON.stringify(head),
+    PLAN_JOURNAL_READ_PG:'stub',PLAN_LIVE_READS_V3_MODE:'active',BUILDTRACK_PLAN_LIVE_READER_ORIGIN:origin,
+    PLAN_PDF_EU_MODE:'inventory-v1',BT_EU_MODE:'preview',VERCEL_ENV:'preview',BT_EU_ACCOUNT:account,BT_EU_PLANS:bucket,
+    BT_EU_MEDIA:'private-media',PLAN_PDF_EU_INDEX:expanded.map(x=>x.pin+':'+etag+':8192').join(','),
+    BT_EU_ACCESS_KEY_ID:'3'.repeat(32),BT_EU_SECRET_ACCESS_KEY:'5'.repeat(64),BT_EU_SCOPE_PIN:digest(JSON.stringify(inventory)),
+    PLAN_WEB_MEDIA_V3_MODE:'active',BT_EU_WEB_ORIGIN:'https://app.invalid'};
+  for(const [k,v] of Object.entries(vars))vi.stubEnv(k,v);
+  send.mockImplementation(async (arg,init)=>{
+    if(typeof arg==='string'){
+      trace.push('worker');
+      assert.equal(arg,origin+path);
+      const n=JSON.parse(String(init?.body)).plans.length;
+      const chosen=structuredClone(expanded.slice(0,n).map(x=>x.asset));
+      if(changed)chosen[n-1].revision=digest('other');
+      const payload=JSON.stringify({org,site,actor,role,control,validUntil:grantUntil,assets:chosen,permissions,
+        generation,grantUntil});
+      return Response.json({generation,revision:'4',manifest,payload});
+    }
+    assert.ok(arg instanceof Request);
+    assert.equal(arg.method,'HEAD');
+    assert.equal(new URL(arg.url).hostname,account+'.eu.r2.cloudflarestorage.com');
+    trace.push('head');
+    return new Response(null,{headers:{etag:'"'+etag+'"','content-length':'8192','content-type':'application/pdf'}});
+  });
+  try{
+    const web={'x-buildtrack-client':'web',origin:'https://app.invalid','sec-fetch-site':'same-origin'};
+    for(const request of [req(JSON.stringify({site,plans:plans.slice(0,1)}),web),req()]){
+      const res=await resolvePlanFiles(request);
+      const size=request.headers.get('x-buildtrack-client')==='web'?1:2;
+      assert.equal(res.status,200);
+      const result=await res.json();
+      assert.equal(result.assets.length,size);
+      for(const item of result.assets){
+        const url=new URL(item.url);
+        assert.equal(url.host,account+'.eu.r2.cloudflarestorage.com');
+        assert.ok(Number(url.searchParams.get('X-Amz-Expires'))<=100);
+      }
+      assert.deepEqual(trace.splice(0),['primary','worker','primary',...Array(size).fill('head')]);
+    }
+    for(const k of ['PLAN_PDF_EU_MODE','PLAN_JOURNAL_READ_MODE','PLAN_JOURNAL_READ_PG','PLAN_JOURNAL_READ_MINIMUM'] as const){
+      vi.stubEnv(k,undefined);
+      assert.equal((await resolvePlanFiles(req())).status,503);
+      vi.stubEnv(k,vars[k]);
+    }
+    assert.equal((await resolvePlanFiles(req(undefined,{'x-buildtrack-client':'ios'}))).status,503);
+    assert.deepEqual(trace,[]);
+    changed=true;
+    assert.equal((await resolvePlanFiles(req())).status,503);
+    assert.deepEqual(trace.splice(0),['primary','worker']);
+    changed=false;cutover=true;
+    assert.equal((await resolvePlanFiles(req())).status,503);
+    assert.deepEqual(trace.splice(0),['primary','worker','primary']);
+    assert.equal(sign.mock.calls.length,0);
+  }finally{inventory.splice(0,inventory.length,...original);journal.reader=undefined;}
+});

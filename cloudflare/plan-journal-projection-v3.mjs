@@ -2,6 +2,8 @@
 // primary. No journal credential or trusted minimum comes from the Worker.
 // The caller must still check the live user, grants, revocations and deadlines.
 import {createHash,randomBytes} from 'node:crypto';
+import {photoSelection,photoProjection} from './plan-journal-photo-v3.mjs';
+import {syncSelection,syncProjection,syncBounded} from './plan-journal-sync-v3.mjs';
 import {id,uuid} from './plan-photo-types-v3.mjs';
 
 const deny=()=>{throw Error('PLAN_JOURNAL_CLOSED');};
@@ -24,11 +26,15 @@ function head(h){
   return Object.freeze({...h});
 }
 function selection(h,q){
+  if(plain(q)&&Object.hasOwn(q,'kind'))return syncSelection(h,q);
+  if(plain(q)&&Object.hasOwn(q,'photos'))return photoSelection(h,q);
   check(exact(q,['actor','org','site','plan','compare'])&&q.org===h.org&&q.site===h.site&&
     uid(q.actor)&&id(q.plan)&&typeof q.compare==='boolean');
   return sha(JSON.stringify(['/private/plan-v3/read',q.actor,q.org,q.site,q.plan,q.compare]));
 }
-function projection(q,payload){
+function projection(q,payload,h){
+  if(Object.hasOwn(q,'kind'))return syncProjection(q,payload);
+  if(Object.hasOwn(q,'photos'))return photoProjection(h,q,payload);
   check(bounded(payload));
   const data=JSON.parse(payload);
   check(exact(data,['visible','service'])&&JSON.stringify(data)===payload);
@@ -38,15 +44,76 @@ function projection(q,payload){
     s.project===q.site&&s.plan===q.plan);
   return data;
 }
-function index(entries,key){
+const candidateFields=['asset_id','organization_id','provider','bucket','object_key','status','legacy_url','resource_type','resource_id'];
+const mediaRef=v=>typeof v==='string'&&v.length>0&&v.length<=4096&&v.trim()===v&&!/[\\?#\x00-\x1f\x7f\ud800-\udfff]/u.test(v);
+function mediaSelection(h,q){
+  check(exact(q,['actor','org','site','plans'])&&q.org===h.org&&q.site===h.site&&uid(q.actor)&&
+    Array.isArray(q.plans)&&q.plans.length>0&&q.plans.length<=100);
+  const plans=q.plans.map(p=>{
+    check(exact(p,['id','ref'])&&id(p.id)&&mediaRef(p.ref));
+    return Object.freeze({...p});
+  });
+  check(new Set(plans.map(p=>p.id)).size===plans.length);
+  return Object.freeze({...q,plans:Object.freeze(plans)});
+}
+
+// A media leaf is optional. Only the trusted publisher can add one and only
+// from a full, authorized PDF view with a separately approved grant deadline.
+function mediaLeaf(q,a,grant){
+  const {role,permissions,control,grantUntil}=grant;
+  check(exact(a,['id','ref','candidate','revision'])&&id(a.id)&&mediaRef(a.ref)&&hash(a.revision)&&
+    ['conducteur','chef_equipe','admin'].includes(role)&&plain(permissions)&&
+    Object.values(permissions).every(v=>typeof v==='boolean')&&plain(control)&&control.enabled===true&&
+    control.documents_private===true&&control.photos_private===true&&Number.isSafeInteger(grantUntil)&&grantUntil>0);
+  const c=a.candidate;
+  check(exact(c,candidateFields)&&uid(c.asset_id)&&c.organization_id===q.org&&c.provider==='r2'&&
+    c.bucket==='documents'&&c.resource_type==='site_plans'&&c.resource_id===a.id&&
+    ['ready','legacy'].includes(c.status)&&mediaRef(c.object_key)&&
+    c.object_key.split('/').every(s=>s&&s!=='.'&&s!=='..')&&(c.legacy_url===null||mediaRef(c.legacy_url))&&
+    (a.ref.startsWith('btmedia://')?a.ref==='btmedia://'+c.asset_id:
+      a.ref===c.legacy_url||a.ref.replace(/^\/?(photos|documents)\//i,'')===c.object_key));
+  const key=sha(JSON.stringify(['/private/plan-v3/media',q.actor,q.org,q.site,a.id,a.ref]));
+  return [key,sha(JSON.stringify([key,role,permissions,control,grantUntil,a.revision,...candidateFields.map(k=>c[k])]))];
+}
+function authorizePdf(q,{visible:v,service:s},grantUntil){
+  const p=v.plan,menu=v.plans?.filter(x=>x.id===q.plan);
+  check(!q.compare&&Array.isArray(v.plans)&&menu.length===1&&menu[0].file_type==='pdf'&&
+    menu[0].revision_number===p.revision_number&&p.revision_number===s.revision_number&&
+    (s.revision_number===null||Number.isSafeInteger(s.revision_number))&&s.uploaded_at===p.uploaded_at&&
+    id(s.uploaded_at)&&p.uri===s.uri&&Array.isArray(s.candidates)&&s.candidates.length===1);
+  const candidate=s.candidates[0],prepared=s.prepared;
+  check(prepared?.version===2&&prepared.assetId===candidate.asset_id&&prepared.manifest?.version===2&&
+    typeof prepared.etag==='string'&&prepared.etag.length>0&&prepared.etag.length<=1024);
+  const binding=sha(JSON.stringify([2,q.org,q.site,q.plan,candidate.asset_id,prepared.etag,1]));
+  check(prepared.manifest.binding===binding);
+  const revision=sha(JSON.stringify([1,binding,s.uploaded_at,s.revision_number]));
+  return mediaLeaf(q,{id:q.plan,ref:p.uri,candidate,revision},{role:s.authority.role,
+    permissions:s.authority.permissions_override,control:s.control,grantUntil});
+}
+function verifyMedia(h,q,entries,payload){
+  const value=JSON.parse(payload);
+  check(exact(value,['actor','org','site','role','control','validUntil','assets','permissions','grantUntil','generation'])&&
+    JSON.stringify(value)===payload&&value.actor===q.actor&&value.org===q.org&&value.site===q.site&&
+    value.generation===h.generation&&Array.isArray(value.assets)&&value.assets.length===q.plans.length&&
+    Number.isSafeInteger(value.validUntil)&&value.validUntil>Date.now()&&value.validUntil<=value.grantUntil);
+  const ids=new Set();
+  for(const [i,a] of value.assets.entries()){
+    check(a.id===q.plans[i].id&&a.ref===q.plans[i].ref);
+    const [key,digest]=mediaLeaf(q,a,value);
+    check(entries.get(key)===digest&&!ids.has(a.candidate.asset_id));
+    ids.add(a.candidate.asset_id);
+  }
+  return value;
+}
+
+function index(entries){
   check(Array.isArray(entries)&&entries.length>0&&entries.length<=7500);
-  let previous='',match;
+  let previous='';
   for(const entry of entries){
     check(Array.isArray(entry)&&entry.length===2&&hash(entry[0])&&hash(entry[1])&&previous<entry[0]);
     previous=entry[0];
-    if(previous===key)match=entry[1];
   }
-  return match;
+  return new Map(entries);
 }
 
 // Build from independently authorized source views BEFORE committing their
@@ -56,10 +123,11 @@ export function buildPlanJournalManifest(scope,views){
   try{
     check(exact(scope,scopeKeys)&&validScope(scope));
     const h=Object.freeze({...scope}),entries=[];
-    for(const {query,payload} of views){
+    for(const {query,payload,mediaUntil} of views){
       check(entries.length<7500);
       const key=selection(h,query);
-      projection(query,payload);
+      const view=projection(query,payload,h);
+      if(mediaUntil!==undefined)entries.push(authorizePdf(query,view,mediaUntil));
       entries.push([key,sha(payload)]);
     }
     entries.sort(([a],[b])=>a<b?-1:a>b?1:0);
@@ -76,8 +144,12 @@ function verifyBytes(h,q,key,candidate){
   check(generation===h.generation&&revision===h.revision&&bounded(manifest)&&sha(manifest)===h.digest);
   const document=JSON.parse(manifest),prefix=header(h);
   check(Array.isArray(document)&&document.length===prefix.length+1&&JSON.stringify(document)===manifest&&
-    prefix.every((x,i)=>x===document[i])&&bounded(payload)&&index(document.at(-1),key)===sha(payload));
-  return projection(q,payload);
+    prefix.every((x,i)=>x===document[i])&&
+    (Object.hasOwn(q,'kind')?syncBounded(payload):bounded(payload)));
+  const entries=index(document.at(-1));
+  if(key===null)return verifyMedia(h,q,entries,payload);
+  check(entries.get(key)===sha(payload));
+  return projection(q,payload,h);
 }
 
 // Separate autocommit statements. A read-only replica or retained repeatable
@@ -125,10 +197,11 @@ export function createPlanJournalReader({minimum,pool}){
     highest=h;
     return {h,observedAt,echo};
   }
-  return Object.freeze({async read(query,load,signal){
+  async function verified(query,load,signal,media){
     try{
       check(signal instanceof AbortSignal&&typeof load==='function');
-      const started=Date.now(),key=selection(highest,query),q=Object.freeze({...query});
+      const started=Date.now(),key=media?null:selection(highest,query);
+      const q=media?mediaSelection(highest,query):Object.freeze({...query});
       const result=await boundedCall(signal,4200,async active=>{
         const first=await observe(active);
         check(!active.aborted);
@@ -145,5 +218,9 @@ export function createPlanJournalReader({minimum,pool}){
       check(!signal.aborted&&now>=started&&now-started<=4200&&same(highest,result.h));
       return result.data;
     }catch{deny();}
-  }});
+  }
+  return Object.freeze({
+    read:(q,load,signal)=>verified(q,load,signal,false),
+    readMedia:(q,load,signal)=>verified(q,load,signal,true),
+  });
 }

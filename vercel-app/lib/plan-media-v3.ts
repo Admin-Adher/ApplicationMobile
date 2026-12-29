@@ -77,6 +77,13 @@ export async function resolvePlanFiles(request:Request):Promise<Response> {
   const plans=await sheets(request,site).catch(()=>null);
   if (!plans) return reject(400);
   const platform=request.headers.get('x-buildtrack-client');
+  const journal=process.env.PLAN_JOURNAL_READ_MODE!==undefined||process.env.PLAN_JOURNAL_READ_PG!==undefined||
+    process.env.PLAN_JOURNAL_READ_MINIMUM!==undefined;
+  const journalReady=()=>process.env.PLAN_JOURNAL_READ_MODE==='primary-v1'&&
+    process.env.PLAN_LIVE_READS_V3_MODE==='active'&&process.env.PLAN_PDF_EU_MODE==='inventory-v1'&&
+    process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN===origin&&!!process.env.PLAN_JOURNAL_READ_PG&&
+    !!process.env.PLAN_JOURNAL_READ_MINIMUM&&(platform==='android'||platform==='web');
+  if(journal&&!journalReady())return reject();
   if (platform==='web') {
     // Separate opt-in for the single selected web PDF. The client header
     // is not identity. Session, membership and D1 scope still apply below.
@@ -98,14 +105,30 @@ export async function resolvePlanFiles(request:Request):Promise<Response> {
     if (!actor || !uuid.test(actor) || session.authUser.is_anonymous) return reject(403);
     if (!checkRateLimit('plan-media:'+actor,90,60000).allowed) return reject(429);
     request.signal.throwIfAborted();
-    const body=JSON.stringify({actor,org,site,plans});
+    const query={actor,org,site,plans},body=JSON.stringify(query);
     if (Buffer.byteLength(body)>maximum) return reject(413);
     const signal=AbortSignal.any([request.signal,AbortSignal.timeout(4500)]);
-    const response=await fetch(origin+path,{method:'POST',body,signal,
+    const fetchGrant=(active:AbortSignal)=>fetch(origin+path,{method:'POST',body,signal:active,
       cache:'no-store',credentials:'omit',redirect:'error',
       headers:signedReaderHeaders(origin,key,path,body,session.token)});
-    if (response.status===403) { await response.body?.cancel(); return reject(403); }
-    const value=await readPlanJson(response,signal,1_048_576);
+    let value:unknown,sessionUntil=Infinity;
+    if(journal){
+      // verifiedBearer validated this token. These claims only narrow the
+      // lifetime of the approved media grant and cannot authorize a read.
+      const claims=JSON.parse(Buffer.from(session.token.split('.')[1],'base64url').toString('utf8'));
+      sessionUntil=claims.exp*1000;
+      if(claims.sub!==actor||!Number.isSafeInteger(claims.exp)||!Number.isSafeInteger(sessionUntil)||
+          sessionUntil<=Date.now())return reject(403);
+      const {primaryJournalReader}=await import('./plan-journal-primary-v3.mjs');
+      const reader=primaryJournalReader();
+      value=await reader.readMedia(query,async(_:unknown,active:AbortSignal)=>
+        readPlanJson(await fetchGrant(active),active,4_194_304,true),signal);
+      if(!journalReady()||primaryJournalReader()!==reader)return reject();
+    }else{
+      const response=await fetchGrant(signal);
+      if (response.status===403) { await response.body?.cancel(); return reject(403); }
+      value=await readPlanJson(response,signal,1_048_576);
+    }
     if (!record(value) || !record(value.control) || value.control.enabled!==true ||
         value.control.documents_private!==true || value.control.photos_private!==true ||
         typeof value.validUntil!=='number' || !Number.isSafeInteger(value.validUntil)) return reject();
@@ -129,17 +152,19 @@ export async function resolvePlanFiles(request:Request):Promise<Response> {
     signal.throwIfAborted();
     // The existing R2 signer clamps TTLs to at least 60 seconds. Never
     // extend a short-lived access grant to meet that minimum.
-    const now=Date.now(), ttl=Math.min(180,Math.floor((value.validUntil-now)/1000)-5);
+    const until=Math.min(value.validUntil,sessionUntil);
+    const now=Date.now(), ttl=Math.min(180,Math.floor((until-now)/1000)-5);
     if (ttl<60) return reject(403);
     const copy=platform==='ios'?undefined:euPdfReader();
     const inventory=platform!=='ios' && process.env.PLAN_PDF_EU_MODE==='inventory-v1';
+    if(journal&&(!journalReady()||!inventory||!copy))return reject();
     if (inventory && platform==='web' && new URL(request.url).origin!==process.env.BT_EU_WEB_ORIGIN) return reject(403);
     const host=inventory?undefined:r2EndpointHost();
     if (!inventory && (!host || !/^[a-z0-9]+\.r2\.cloudflarestorage\.com$/.test(host))) return reject();
     const assets=await Promise.all(matches.map(async match=>{
       const {key,ref,assetId}=match;
       const selected=await copy?.({...match,org,site},ttl,signal);
-      if (inventory && !selected) throw Error('PLAN_PDF_EU');
+      if ((inventory||journal) && !selected) throw Error('PLAN_PDF_EU');
       const signed=selected??await presignR2Read(key,ttl);
       const url=new URL(signed.url);
       if (signed.expiresIn!==ttl || url.protocol!=='https:' || url.host!==(selected?.host??host) ||
@@ -148,7 +173,7 @@ export async function resolvePlanFiles(request:Request):Promise<Response> {
       return {ref,assetId,url:signed.url,expiresAt:now+ttl*1000};
     }));
     signal.throwIfAborted();
-    if (Date.now()+ttl*1000>=value.validUntil) return reject(403);
+    if (Date.now()+ttl*1000>=until || (journal&&!journalReady())) return reject(403);
     return Response.json({assets},{headers});
   } catch { return reject(); }
 }

@@ -38,7 +38,7 @@ function parse(bytes) {
 // and the signing candidates leave D1, never pins, reviews or prepared files.
 const sql=`
 WITH authority AS MATERIALIZED (
-  SELECT g.gen,g.org,g.expected_plans,a.actor,a.role,a.control,min(g.valid_until,a.valid_until) AS deadline
+  SELECT g.gen,g.org,g.expected_plans,a.actor,a.role,a.control,a.permissions,min(g.valid_until,a.valid_until) AS deadline
   FROM bt_generations g JOIN bt_grants a ON a.gen=g.gen
   WHERE g.state='active' AND g.org=? AND g.site=? AND a.actor=?
     AND a.role IN ('admin','conducteur','chef_equipe')
@@ -66,6 +66,7 @@ WITH authority AS MATERIALIZED (
   SELECT key AS pos,json_extract(value,'$.id') AS plan,json_extract(value,'$.ref') AS uri FROM json_each(?)
 )
 SELECT q.pos,a.role,a.deadline,CASE WHEN q.pos=0 THEN a.control END AS control,
+  a.gen AS generation,CASE WHEN q.pos=0 THEN a.permissions END AS permissions,
   c.plan,m.uri,c.candidate,m.etag,
   json_extract(c.selection,'$.uploaded_at') uploaded,json_extract(c.selection,'$.revision_number') revision,json_extract(c.prepared,'$.manifest.binding') AS binding
 FROM authority a JOIN requested q JOIN menu m ON m.plan=q.plan AND m.uri=q.uri
@@ -127,7 +128,7 @@ async function bound(row,org,site) {
   if(binding===row.binding)return c;
 }
 
-async function read(db,{actor,org,site,plans},expires=Infinity,pin=false) {
+async function read(db,{actor,org,site,plans},expires=Infinity,pin=false,generation) {
   const result=await db.withSession('first-primary').prepare(sql)
     .bind(org,site,actor,Date.now(),JSON.stringify(plans)).all();
   if(!result?.success||!Array.isArray(result.results))throw Error('D1');
@@ -138,6 +139,7 @@ async function read(db,{actor,org,site,plans},expires=Infinity,pin=false) {
      control.enabled!==true||control.documents_private!==true||control.photos_private!==true)return;
   const assets=[];
   for(const [pos,row] of rows.entries()) {
+    if(generation!==undefined&&(!pin||row.generation!==generation))return;
     const {id,ref}=plans[pos];
     if(row.pos!==pos||row.plan!==id||row.uri!==ref||row.role!==role||row.deadline!==validUntil)return;
     const candidate=await bound(row,org,site);
@@ -149,7 +151,8 @@ async function read(db,{actor,org,site,plans},expires=Infinity,pin=false) {
       assets.push({id,ref,candidate,revision});
     }else assets.push({id,ref,candidate});
   }
-  const output=JSON.stringify({actor,org,site,role,control,validUntil:Math.min(validUntil,expires),assets});
+  const journal=generation===undefined?{}:{generation,grantUntil:validUntil,permissions:JSON.parse(rows[0].permissions)};
+  const output=JSON.stringify({actor,org,site,role,control,validUntil:Math.min(validUntil,expires),assets,...journal});
   if(encoder.encode(output).byteLength<=1048576 && validUntil>Date.now())return output;
 }
 
@@ -163,7 +166,7 @@ export const createReader=verify=>({
       if(!input||!fresh(proof.time))return reply(403);
       if(!env.PLAN_DB)return reply(503);
       const output=await read(env.PLAN_DB,input,proof.expires,
-        env.PLAN_PDF_EU_MODE==='active'||env.PLAN_PDF_EU_MODE==='inventory-v1');
+        env.PLAN_PDF_EU_MODE==='active'||env.PLAN_PDF_EU_MODE==='inventory-v1',proof.journalGeneration);
       return output&&fresh(proof.time)?reply(200,output):reply(403);
     } catch {return reply(503);}
   },

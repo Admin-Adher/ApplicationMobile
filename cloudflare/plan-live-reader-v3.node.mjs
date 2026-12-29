@@ -367,3 +367,113 @@ test('journal mode binds real signed Vercel reads to one live Worker generation 
   assert.equal(await read(),null);
   assert.deepEqual(calls,['primary']);
 });
+
+test('EU media requires an independent grant derived from the verified full PDF view',async t=>{
+  const {createPlanJournalReader,buildPlanJournalManifest}=await import('./plan-journal-projection-v3.mjs');
+  const x=await setup(t,true);
+  projection(x);
+  const grant=x.sql.prepare(`SELECT g.gen AS generation,min(g.valid_until,a.valid_until) AS deadline
+    FROM bt_generations g JOIN bt_grants a ON a.gen=g.gen WHERE g.state='active' AND a.actor=?`).get(actor);
+  const query={actor,org,site,plan,compare:false},payload=JSON.stringify(await x.open());
+  const scope={org,site,epoch:x.opts.pilot.baseline,revision:'0',generation:grant.generation};
+  const source={query,payload,mediaUntil:grant.deadline};
+  const {head,manifest}=buildPlanJournalManifest(scope,[source]);
+  const {head:plain,manifest:unapproved}=buildPlanJournalManifest(scope,[{query,payload}]);
+  assert.throws(()=>buildPlanJournalManifest(scope,[{...source,query:{...query,compare:true}}]));
+  const altered=JSON.parse(payload);
+  altered.service.prepared.etag='other';
+  assert.throws(()=>buildPlanJournalManifest(scope,[{...source,payload:JSON.stringify(altered)}]));
+  x.sql.exec(readFileSync(new URL('./plan-journal-projection-v3.sql',import.meta.url),'utf8'));
+  x.sql.prepare('INSERT INTO bt_plan_journal_manifests(gen,epoch,revision,manifest) VALUES(?,?,?,?)')
+    .run(scope.generation,scope.epoch,scope.revision,manifest);
+  x.env.PLAN_JOURNAL_READ_MODE='primary-v1';
+  x.env.PLAN_PDF_EU_MODE='inventory-v1';
+  const reply=await x.run('media');
+  assert.equal(reply.status,200);
+  const envelope=await reply.json();
+  const data=JSON.parse(envelope.payload);
+  const input={org,actor,site,plans:[{id:plan,ref:JSON.parse(payload).visible.plan.uri}]};
+  const read=(item,request=input,minimum=head)=>createPlanJournalReader({minimum,pool:{
+    async query({values}){return {command:'SELECT',rowCount:1,
+      rows:[{proof:{...minimum,challenge:values[2],observedAt:Date.now()}}]};},
+  }}).readMedia(request,()=>item,new AbortController().signal);
+  assert.deepEqual(await read(envelope),data);
+  await assert.rejects(read({...envelope,manifest:unapproved},input,plain));
+  for(const edit of [{org:randomUUID()},{site:'other'},{actor:randomUUID()},
+      {plans:[{id:'other',ref:input.plans[0].ref}]},{plans:[...input.plans,...input.plans]}]){
+    await assert.rejects(read(envelope,{...input,...edit}));
+  }
+  for(const change of [
+    d=>d.role='admin',d=>d.control.details={minimum_android_build:1},d=>d.permissions={canEdit:false},
+    d=>d.validUntil=d.grantUntil+1,d=>d.grantUntil++,d=>d.generation=randomUUID(),
+    d=>d.assets[0].candidate.object_key='different.pdf',d=>d.assets[0].revision='b'.repeat(64),
+    d=>d.assets[0].candidate.extra=true,d=>d.assets[0].ref='documents/another.pdf',
+  ]){
+    const changed=structuredClone(data);
+    change(changed);
+    await assert.rejects(read({...envelope,payload:JSON.stringify(changed)}),{message:'PLAN_JOURNAL_CLOSED'});
+  }
+  assert.equal((await x.send(x.signed('media'),{PLAN_PDF_EU_MODE:'active'})).status,503);
+});
+
+test('full journal sync omits no bodies, rejects hints at the Worker and binds photo proofs to the signed nonce',async t=>{
+  const {buildPlanJournalManifest,createPlanJournalReader}=await import('./plan-journal-projection-v3.mjs');
+  const {readProjection}=await import('./plan-projection-v3.mjs');
+  const {photoSelection}=await import('./plan-journal-photo-v3.mjs');
+  const {fullSyncProjection}=await import('./plan-sync-reader-v3.mjs');
+  const {stageInitialPlanJournal}=await import('./plan-journal-publish-v3.mjs');
+  const x=await setup(t,true),p=projection(x);
+  const generation=x.sql.prepare("SELECT gen FROM bt_generations WHERE state='active'").get().gen;
+  const epoch=x.opts.pilot.baseline,scope={org,site,epoch,revision:'0',generation};
+  const query={actor,org,site,photos:true};
+  const photoViews=[{query,payload:JSON.stringify({selection:photoSelection(scope,query),generation,entries:[]})}];
+  const views=[...photoViews];
+  for(const compare of [false,true]){
+    const query={actor,org,site,plan,compare};
+    views.push({query,payload:JSON.stringify(await readProjection(x.opts.db,query))});
+  }
+  for(const kind of ['reserves','site_plans']){
+    const query={actor,org,site,kind};
+    views.push({query,payload:await fullSyncProjection(x.opts.db,query,generation)});
+  }
+  for(const name of ['projection','photo-mirror'])
+    x.sql.exec(readFileSync(new URL('./plan-journal-'+name+'-v3.sql',import.meta.url),'utf8'));
+  const source={...buildPlanJournalManifest(scope,views),photoViews};
+  const params={db:x.opts.db,verifyHeld:async()=>true,collectSource:()=>source};
+  await assert.rejects(stageInitialPlanJournal({...params,collectSource:()=>buildPlanJournalManifest(scope,views.slice(1,-1))}));
+  const head=await stageInitialPlanJournal(params);
+  const calls=[];
+  const primary=createPlanJournalReader({minimum:head,pool:{async query({values}){
+    calls.push(values[2]);
+    return {command:'SELECT',rowCount:1,rows:[{proof:{...head,challenge:values[2],observedAt:Date.now()}}]};
+  }}});
+  Object.assign(x.env,{PLAN_JOURNAL_READ_MODE:'primary-v1',PLAN_JOURNAL_SYNC_MODE:'complete-v1',
+    PLAN_JOURNAL_PHOTO_MODE:'eu-v1'});
+  for(const kind of ['reserves','site_plans']){
+    const request={org,site,actor,kind};
+    const response=await x.send(x.signed('sync',{kind}));
+    assert.equal(response.status,200);
+    assert.ok(Number(response.headers.get('x-bt-journal-until'))>Date.now());
+    assert.equal(response.headers.get('x-bt-journal-export'),'1');
+    const envelope=await response.json();
+    const read=data=>primary.read(request,()=>data,new AbortController().signal);
+    const value=await read(envelope);
+    assert.deepEqual(value.data.items,x.list(kind));
+    const delta=JSON.parse(envelope.payload);delta.data.items[0][2]=null;
+    await assert.rejects(read({...envelope,payload:JSON.stringify(delta)}));
+    await assert.rejects(read({...envelope,generation:randomUUID()}));
+  }
+  assert.notEqual((await x.send(x.signed('sync',{known:{one:x.list('reserves')[0][1]}}))).status,200);
+  assert.equal((await x.send(x.signed('sync'),{PLAN_SUBCONTRACTOR_SYNC:'active'})).status,503);
+  assert.equal((await x.send(x.signed('photo'),{PLAN_JOURNAL_SYNC_MODE:undefined})).status,503);
+  const req=x.signed('photo'),response=await x.send(req);
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('x-bt-photo-nonce'),req.headers.get('x-bt-nonce'));
+  const {decision,candidate}=await response.json();
+  assert.equal(decision.plan,plan);assert.equal(decision.gen,generation);
+  const index=await primary.read(query,()=>candidate,new AbortController().signal);
+  assert.deepEqual(index.entries,[]); // A Worker grant alone cannot fill an empty primary-approved index.
+  assert.equal(new Set(calls).size,calls.length);
+  p.next=()=>null;p.releases.length=0;
+  assert.notEqual((await x.run('photo')).status,200);
+});
