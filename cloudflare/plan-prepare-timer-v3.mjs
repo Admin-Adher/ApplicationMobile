@@ -12,13 +12,16 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export async function planTimer(event,env,{now=Date.now,delay=wait,send=fetch,pin=originHash}={}){
   try{
     event.noRetry();
-    const mode=env.PLAN_WAKEUP_MODE,secret=env.PLAN_WAKEUP_SECRET;
+    const policy=env.PLAN_WAKEUP_MODE,secret=env.PLAN_WAKEUP_SECRET;
+    // Both endpoints can be armed in advance. A scheduled event spans
+    // two slots, so derive the effective mode inside wake(), never here.
+    const handoff=typeof policy==='string' && /^handoff@[1-9][0-9]{7}$/.test(policy);
     // The shadow installation may still use the original protocol. Pin
     // receipt mode independently on both ends. Never retry as a lower version.
     const protocol=env.PLAN_WAKEUP_RECEIPT;
-    if(protocol!=='nonce-v2'&&!(mode==='shadow'&&protocol===undefined))closed();
+    if(protocol!=='nonce-v2'&&!(policy==='shadow'&&protocol===undefined))closed();
     const time=event.scheduledTime,received=now();
-    if(!['active','shadow'].includes(mode)||typeof secret!=='string'||!/^[a-f0-9]{64}$/.test(secret)||
+    if((!handoff&&!['active','shadow'].includes(policy))||typeof secret!=='string'||!/^[a-f0-9]{64}$/.test(secret)||
       !Number.isSafeInteger(time)||time<=0||!Number.isSafeInteger(received)||received<time||received-time>=60000||
       event.cron!=='* * * * *')closed();
     // Cloudflare may schedule at any second, including :55. Always own
@@ -39,8 +42,13 @@ export async function planTimer(event,env,{now=Date.now,delay=wait,send=fetch,pi
       if(gap>0)await delay(gap);
       if(now()<start||now()>=start+tickLength-3000)closed();
       const tick=String(start/tickLength);
+      if(env.PLAN_WAKEUP_MODE!==policy||env.PLAN_WAKEUP_RECEIPT!==protocol||
+          env.PLAN_WAKEUP_SECRET!==secret||env.PLAN_WAKEUP_ORIGIN!==origin)closed();
+      const mode=handoff?(Number(tick)<Number(policy.slice(8))?'shadow':'active'):policy;
+      // Bind the agreed transition even while both peers are observing.
+      const signedMode=handoff?policy+'/'+mode:mode;
       const nonce=protocol?hex(crypto.getRandomValues(new Uint8Array(16))):null;
-      const message=verb=>new TextEncoder().encode((nonce?['v2',verb,path,tick,mode,nonce]:['v1',verb,path,tick,mode]).join('\n'));
+      const message=verb=>new TextEncoder().encode((nonce?['v2',verb,path,tick,signedMode,nonce]:['v1',verb,path,tick,mode]).join('\n'));
       const proof=hex(await crypto.subtle.sign('HMAC',key,message('POST')));
       if(now()<start||now()>=start+tickLength-3000)closed();
       const result=await send(destination,{method:'POST',redirect:'manual',cache:'no-store',

@@ -42,27 +42,33 @@ function ticketsFor(data:unknown,mode:string,tick:string):string[] | null {
 
 export async function POST(request:Request):Promise<Response> {
   const protocol=process.env.PLAN_WAKEUP_RECEIPT;
-  const mode=process.env.PLAN_WAKEUP_MODE;
+  const policy=process.env.PLAN_WAKEUP_MODE;
   // Only an observation without tickets can use the legacy protocol.
-  if (protocol!=='nonce-v2' && !(mode==='shadow' && protocol===undefined)) return reply(404);
+  if (protocol!=='nonce-v2' && !(policy==='shadow' && protocol===undefined)) return reply(404);
   const secret=process.env.PLAN_WAKEUP_SECRET;
-  if ((mode!=='shadow' && mode!=='active') || !secret || !hex.test(secret)) return reply(404);
+  if (!policy || !secret || !hex.test(secret)) return reply(404);
+  const handoff=/^handoff@[1-9][0-9]{7}$/.test(policy);
+  if (!handoff && policy!=='shadow' && policy!=='active') return reply(404);
   try {
     const tick=currentTick();
+    // PostgreSQL still requires an independent operator switch. Never try
+    // the opposite mode on a mismatch, even at the first active slot.
+    const mode=handoff?(Number(tick)<Number(policy.slice(8))?'shadow':'active'):policy;
+    const signedMode=handoff?policy+'/'+mode:mode;
     const nonce=request.headers.get('x-plan-nonce');
     const proof=request.headers.get('x-plan-proof');
     if (request.method!=='POST' || new URL(request.url).pathname!==path || /[?#]/.test(request.url) ||
         request.headers.get('x-plan-tick')!==tick ||
         (protocol ? !nonce || !/^[0-9a-f]{32}$/.test(nonce) : nonce!==null) || !proof || !hex.test(proof)) return reply(403);
     const mac=(verb:'POST'|'ACK')=>createHmac('sha256',Buffer.from(secret,'hex'))
-      .update((protocol?['v2',verb,path,tick,mode,nonce]:['v1',verb,path,tick,mode]).join('\n')).digest();
+      .update((protocol?['v2',verb,path,tick,signedMode,nonce]:['v1',verb,path,tick,mode]).join('\n')).digest();
     const expected=mac('POST');
     if (!timingSafeEqual(expected,Buffer.from(proof,'hex')) || !await empty(request)) return reply(403);
 
     // PostgreSQL arbitrates replays and checks the expected mode before
     // issuing tickets. No caller-supplied ticket or destination is forwarded.
     const live=()=>!request.signal.aborted && currentTick()===tick &&
-      process.env.PLAN_WAKEUP_MODE===mode && process.env.PLAN_WAKEUP_SECRET===secret &&
+      process.env.PLAN_WAKEUP_MODE===policy && process.env.PLAN_WAKEUP_SECRET===secret &&
       process.env.PLAN_WAKEUP_RECEIPT===protocol;
     if (!live()) return reply(503);
     const client=createServiceClient();
@@ -81,7 +87,7 @@ export async function POST(request:Request):Promise<Response> {
       const response=await prepare(internal);
       return response instanceof Response && response.status===204;
     }));
-    if (request.signal.aborted || process.env.PLAN_WAKEUP_RECEIPT!==protocol || process.env.PLAN_WAKEUP_MODE!==mode ||
+    if (request.signal.aborted || process.env.PLAN_WAKEUP_RECEIPT!==protocol || process.env.PLAN_WAKEUP_MODE!==policy ||
         process.env.PLAN_WAKEUP_SECRET!==secret ||
         !results.every(r=>r.status==='fulfilled' && r.value)) return reply(503);
     const response=reply(204);

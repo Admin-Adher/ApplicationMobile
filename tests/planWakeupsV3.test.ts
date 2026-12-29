@@ -83,8 +83,48 @@ it('accepts the real timer signature in both modes and never forwards an incomin
   }
 });
 
+it('chooses a mode per slot and authenticates the switch point before any allocation',async()=>{
+  const moduleName='../cloudflare/plan-prepare-timer-v3.mjs';
+  const {planTimer}=await import(moduleName);
+  const origin='https://test-stub.vercel.app',start=60_000_000;
+  for (const [cut,server,blocked] of [[0,0,false],[1,1,false],[2,2,false],[2,3,true],[1,1,true]] as const) {
+    const policy='handoff@'+String(start+cut);
+    vi.stubEnv('PLAN_WAKEUP_MODE','handoff@'+String(start+server));
+    stubs.prepare.mockClear();
+    stubs.rpc.mockClear();
+    stubs.rpc.mockImplementation(async(_name,{p_tick,p_mode})=>{
+      if (blocked) return {data:null,error:{message:'unavailable'}};
+      return ok({mode:p_mode,tick:p_tick,tickets:p_mode==='active'?[p_tick===start?first:second]:[]});
+    });
+    const slots:number[]=[];
+    let advance!:()=>void;
+    const firstDone=new Promise<void>(resolve=>{advance=resolve;});
+    let time=start*30000+6000;
+    vi.mocked(Date.now).mockImplementation(()=>time);
+    const run=planTimer({scheduledTime:start*30000-5000,cron:'* * * * *',noRetry:vi.fn()},
+      {PLAN_WAKEUP_MODE:policy,PLAN_WAKEUP_SECRET:secret,PLAN_WAKEUP_ORIGIN:origin,PLAN_WAKEUP_RECEIPT:'nonce-v2'},
+      {pin:createHash('sha256').update(origin).digest('hex'),now:()=>time,
+        async delay(ms:number){await firstDone;time+=ms;},
+        async send(target:string,init:RequestInit){
+          try{
+            const response=await POST(new Request(target,init));
+            slots.push(response.status);
+            return response;
+          }finally{advance();}
+        }});
+    if(blocked)await expect(run).rejects.toThrow('PLAN_TIMER_CLOSED');
+    else await run;
+    const status=cut!==server?403:blocked?503:204;
+    expect(slots).toEqual([status,status]);
+    expect(stubs.rpc.mock.calls).toEqual(cut!==server?[]:[0,1].map(offset=>
+      ['server_plan_wakeups',{p_mode:offset<cut?'shadow':'active',p_tick:start+offset}]));
+    expect(stubs.prepare).toHaveBeenCalledTimes(blocked?0:2-cut);
+  }
+});
+
 it('is absent unless both the exact mode and a lowercase 32-byte key are set',async()=>{
-  for (const mode of [undefined,'','ACTIVE','off','shadow ']){
+  for (const mode of [undefined,'','ACTIVE','off','shadow ','handoff','handoff@01234567',
+      'handoff@60000000 ','handoff@6000000','handoff@1800000000']){
     vi.stubEnv('PLAN_WAKEUP_MODE',mode);
     await check(await call(),404);
   }

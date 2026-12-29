@@ -337,3 +337,32 @@ rehearsed. Retain the old schedule definition and the exact dispatchers.
 Active mode requires evidence of their retirement. V1 and V2 share two
 slots. Never replay a missing response. Restore the original dispatcher
 only after stopping allocation on the new path and reconciling live leases.
+
+### Coordinating a half-minute boundary
+
+The static `shadow` and `active` modes retain their existing behaviour.
+Changing two deployed environment values at once is not a synchronized
+handoff. After separate approval, both endpoints can instead use the same
+`PLAN_WAKEUP_MODE=handoff@T`, where T is the eight-digit integer obtained
+by dividing the chosen UTC boundary in Unix seconds by 30. Use an exact
+30-second boundary. Never supply an epoch timestamp in seconds or milliseconds.
+The timer resolves each slot independently, even within a single invocation.
+Before T it requests shadow and from T it requests active. The signature
+and receipt authenticate both the agreed boundary and the effective mode.
+Every mismatch fails closed, without retry or cross-mode fallback.
+
+This setting cannot switch PostgreSQL. Verify the signed shadow receipts
+on the stable deployment before T. Leave the legacy job enabled if any
+check is inconclusive or the handoff window is missed. In particular,
+verify the queue is drained and the last legacy run succeeded. The
+independent database operator must complete the guarded transfer before
+the first active poll. Allow time for deployment propagation. A lost
+or delayed cron event is still possible.
+
+Run `plan-prepare-preflight-v3.sql` as a read-only snapshot on the primary
+before and after the transfer while the network extension is installed.
+`relay_state_matches` must be false before the transfer and true after it.
+It checks the SQL side only. Validate signed receipts and service continuity
+separately. Check pending work, retained responses and dependencies even if
+the relay matches. Never remove the extension with outstanding entries or
+unreviewed consumers. A successful handoff does not authorize removal.

@@ -59,6 +59,8 @@ for(const mode of ['active','shadow'])test('two bound server checks without clie
 test('no client route and no dispatch from unconfigured, stale or foreign triggers',async()=>{
   assert.equal(worker.fetch().status,404);
   for(const patch of [{PLAN_WAKEUP_RECEIPT:'v1'},{PLAN_WAKEUP_MODE:''},{PLAN_WAKEUP_MODE:'test'},{PLAN_WAKEUP_SECRET:undefined},
+    {PLAN_WAKEUP_MODE:'handoff@60000000',PLAN_WAKEUP_RECEIPT:undefined},{PLAN_WAKEUP_MODE:'handoff@60000000 '},
+    {PLAN_WAKEUP_MODE:'handoff@06000000'},{PLAN_WAKEUP_MODE:'handoff@1800000000'},
     {PLAN_WAKEUP_SECRET:key+'0'},{PLAN_WAKEUP_SECRET:'Z'.repeat(64)}]){
     const f=fixture();Object.assign(f.env,patch);
     await assert.rejects(f.run(),closed);
