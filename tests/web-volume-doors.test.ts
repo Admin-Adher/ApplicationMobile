@@ -153,3 +153,49 @@ describe('Close inspection of interior symbols',()=>{
     expect(projectVolumes(floors,initialCamera,300,300,'a',false,false,{id:'a',kind:'doors',index:9})).toEqual(base);
   });
 });
+
+describe('Second reading of a complex sheet with no interior swings',()=>{
+  function rooms(mode:string){
+    const {sheet,level,pt}=symbol(0,mode);
+    const walls=[{a:pt(-25,2.7),b:pt(62,2.7)},...Array.from({length:11},(_,i)=>({a:pt(-28+6*i,41),b:pt(-28+6*i,50)}))];
+    const rooms=Array.from({length:4},(_,i)=>({kind:'room' as const,id:'r'+i,label:'room',...pt(i*10,20),polygon:level.footprints![0]}));
+    const beds=[0,24].map(x=>[pt(x,22),pt(x+8,22),pt(x+8,38),pt(x,38)]);
+    return {sheet,input:{...level,rooms,beds,structuralWalls:walls}};
+  }
+  it('re-reads a thin offset swing while keeping its wall and the source geometry aligned',()=>{
+    const {sheet,input}=rooms('continuous');
+    const out=auditVolume(sheet,input);
+    expect(out.report.coverage?.secondPass).toBe(true);
+    expect(out.level.doors).toHaveLength(1);
+    expect(out.level.doors![0].a.y).toBeCloseTo(input.structuralWalls[0].a.y);
+    expect(input.structuralWalls).toHaveLength(12);
+    expect(auditVolume(sheet,input,{watch:['door']}).level.doors).toBeUndefined();
+  });
+  it('does not silently approve a furnished floor with no recognised access or reconstruct doors by count',()=>{
+    const {sheet,input}=rooms('arc');
+    const out=auditVolume(sheet,input);
+    expect(out.report.coverage).toMatchObject({secondPass:true,interior:0});
+    expect(out.report.issues).toContainEqual({kind:'door',status:'review',count:1});
+    expect(out.report.remaining).toBeGreaterThan(0);
+    expect(out.level.structuralWalls).toBe(input.structuralWalls);
+    expect(out.level.doors).toBeUndefined();
+  });
+});
+
+it('rechecks the sheet after removing a false tub rim, with vetoes for openings and user feedback',()=>{
+  const pt=(x:number,y:number)=>({x:x/2,y:y/2});
+  const lip={a:pt(64,53),b:pt(88,53)};
+  const pixels=new Uint32Array(40000).fill(0xffffffff);
+  for(const y of [41,53])pixels.fill(0xff000000,200*y+64,200*y+89);
+  pixels[47*200+76]=0xff000000;
+  const sheet={pixels,width:200,height:200};
+  const input:VolumeLevel={id:'a',label:'L',width:200,height:200,rooms:[],pins:[],structuralWalls:[lip],
+    footprints:[[pt(10,10),pt(190,10),pt(190,190),pt(10,190)]],
+    baths:[[pt(60,40),pt(60,54),pt(92,54),pt(92,40)]]};
+  const out=auditVolume(sheet,input);
+  expect(out.report.issues).toContainEqual({kind:'sanitary',status:'corrected',count:1});
+  expect(out.level.structuralWalls).toEqual([]);
+  expect(auditVolume(sheet,out.level).report.repaired).toBe(0);
+  expect(auditVolume(sheet,input,{watch:['sanitary']}).level.structuralWalls).toEqual([lip]);
+  expect(auditVolume(sheet,{...input,openings:[lip]}).level.structuralWalls).toEqual([lip]);
+});

@@ -2,7 +2,8 @@ import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { VolumeLevel } from './volume-geometry';
 import type { WallTrace } from './volume-walls';
-import { doorSpans, openDoors } from './volume-doors';
+import { doorSpans, openDoors, parallelSpans } from './volume-doors';
+import { fixtureWalls } from './volume-fixtures';
 import { insideRoom } from './volume-geometry';
 
 export type VolumeIssue={
@@ -10,7 +11,8 @@ export type VolumeIssue={
   status:'corrected'|'review'; count:number;
 };
 export type VolumeSite=Pick<VolumeIssue,'kind'|'status'>&{x:number;y:number};
-export type VolumeReport={checked:number;repaired:number;remaining:number;issues:VolumeIssue[];sites?:VolumeSite[]};
+type Coverage={ink:number;edge:number;obstruction:number;overlap:number;width:number;height:number;walls:number;rooms:number;symbols:number;interior:number;secondPass:boolean};
+export type VolumeReport={coverage?:Coverage;checked:number;repaired:number;remaining:number;issues:VolumeIssue[];sites?:VolumeSite[]};
 type Kind=VolumeIssue['kind'];
 const furniture=['beds','chairs','loungers','tables','coffeeTables','baths','basins','toilets'] as const;
 const valid=(p:Point)=>!!p && Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
@@ -146,7 +148,11 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
   }
   // The symbol must be inside one slab with clear floor on both sides.
   // Never apply an interior inference to a facade, a courtyard or a stair.
-  function internalDoor(gap:WallTrace){
+  function internalDoor(gap:WallTrace,count=false){
+    const reject=(why:'edge'|'obstruction'|'overlap')=>{
+      if(count)coverage[why]++;
+      return false;
+    };
     const a=px(gap.a),b=px(gap.b),len=dist(a,b);
     if(!(len>0))return false;
     const crossSection=(t:number,d:number)=>{
@@ -154,12 +160,13 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
       return {x:(p.x-d*(b.y-a.y))*100/w,y:(p.y+d*(b.x-a.x))*100/h};
     };
     const corridor=[crossSection(.1,-.38),crossSection(.9,-.38),crossSection(.9,.38),crossSection(.1,.38)];
-    if(!corridor.every(supported))return false;
-    if(edges.some(e=>insideRoom(e.a,corridor)||corridor.some((p,i)=>intersects(p,corridor[(i+1)%4],e.a,e.b))))return false;
+    if(!corridor.every(supported))return reject('edge');
+    if(edges.some(e=>insideRoom(e.a,corridor)||corridor.some((p,i)=>intersects(p,corridor[(i+1)%4],e.a,e.b))))return reject('edge');
     if([...decks,...stairs].some(r=>corridor.some(p=>insideRoom(p,r))||r.some((p,i)=>
-      insideRoom(p,corridor)||corridor.some((q,j)=>intersects(p,r[(i+1)%4],q,corridor[(j+1)%4])))))return false;
-    return ![...glass,...other.flatMap(a=>a??[])].some(e=>intersects(e.a,e.b,corridor[0],corridor[2])||
-      intersects(e.a,e.b,corridor[1],corridor[3]));
+      insideRoom(p,corridor)||corridor.some((q,j)=>intersects(p,r[(i+1)%4],q,corridor[(j+1)%4])))))return reject('obstruction');
+    if(protectedLines.some(e=>intersects(e.a,e.b,corridor[0],corridor[2])||
+      intersects(e.a,e.b,corridor[1],corridor[3])))return reject('overlap');
+    return true;
   }
   // The same swing can be visible on both faces of a thick partition.
   // Cut both traces but count the actual doorway once, in sheet pixels.
@@ -170,6 +177,18 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
       Math.hypot(across(p)+across(q),along(p)+along(q)-length)<length*.67;
   }
   const unique:WallTrace[]=[];
+  // The line detector works on dark pixels. Show its support so two
+  // clients can distinguish an image discrepancy from a geometry veto.
+  let ink=0;
+  for(let i=0;i<pixels.length;i++){
+    const c=pixels[i];
+    if((c&255)+(c>>>8&255)+(c>>>16&255)<414)ink++;
+  }
+  const coverage:Coverage={ink,edge:0,obstruction:0,overlap:0,width:w,height:h,walls:walls.length,rooms:level.rooms.length,
+    symbols:0,interior:0,secondPass:false};
+  const fixtures={baths:level.baths??[],basins:level.basins??[],toilets:level.toilets??[]};
+  const fixedItems=[...stairs,...decks];
+  const protectedLines=[...glass,...other.flatMap(a=>a??[])];
   const spans=new Map<WallTrace,ReturnType<typeof doorSpans>>();
   const measure=(source:VolumeLevel,propose:boolean,duplicatesOnly=false)=>{
     const flags=new Map<string,Kind>();
@@ -246,6 +265,7 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
     const seen=new Set<string>(),result:WallTrace[]=[],prior:WallTrace[]=[];
     const current=source.structuralWalls??[];
     const doors=[...source.doors??[]];
+    const keep=new Set(fixtureWalls(sheet,current,fixtures,rings));
     let probeBudget=50000;
     for(const line of current){
       checked++;
@@ -285,12 +305,16 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
         probeBudget-=Math.ceil(dist(a,b));
         if(probeBudget<0)note('evidence','door-budget');
         else{
-          if(!spans.has(line))spans.set(line,doorSpans(sheet,line));
+          if(!spans.has(line)){
+            const first=doorSpans(sheet,line);
+            spans.set(line,first.length||!coverage.secondPass?first:parallelSpans(sheet,line));
+          }
           const gaps=spans.get(line)!;
+          if(propose&&!duplicatesOnly)coverage.symbols+=gaps.length;
           for(const {lo,hi} of gaps){
             if(!(lo>=0&&hi>lo&&hi<=1))continue;
             const door={a:mix(line.a,line.b,lo),b:mix(line.a,line.b,hi)};
-            if(!internalDoor(door))continue;
+            if(!internalDoor(door,propose&&!duplicatesOnly))continue;
             const middle=mix(door.a,door.b,.5);
             const ref=unique.find(d=>sameDoor(d,door))??door;
             if(ref===door)unique.push(door);
@@ -299,6 +323,17 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
             cuts.push({lo,hi});
             if(!doors.some(d=>sameDoor(d,door)))doors.push(door);
           }
+        }
+      }
+      // Only a short isolated fixture outline can be retired. Keep real
+      // openings, stair and deck crossings, and any line with a door arc.
+      // Compare the entire resulting sheet again before committing it.
+      if(!cuts.length&&!keep.has(line)&&!spans.get(line)?.length&&
+         ![...protectedLines,...doors].some(e=>intersects(line.a,line.b,e.a,e.b))&&
+         !fixedItems.some(q=>insideRoom(line.a,q)||q.some((p,i)=>intersects(line.a,line.b,p,q[(i+1)%4])))){
+        note('sanitary',id,mix(line.a,line.b,.5));
+        if(canAdjust&&!options?.conservative&&!watch.has('sanitary')&&!watch.has('wall')){
+          sensitive++;changes++;continue;
         }
       }
       if(!cuts.length){result.push(line);continue;}
@@ -337,7 +372,19 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
     }
     return {candidate,checked,flags,changes,sensitive,positions};
   };
-  const before=measure(level,true);
+  let before=measure(level,true);
+  // A large multi-room drawing with no apparent access warrants a second
+  // reading. Keep the same vetoes, budget the work, and do not infer a
+  // door from room count or from a neighbouring apartment.
+  if(!unique.length&&!level.doors?.length&&walls.length>=12&&walls.length<=320&&
+     level.rooms.length>=3&&!before.flags.has('evidence/door-budget')&&
+     walls.reduce((n,r)=>n+dist(px(r.a),px(r.b)),0)<=24000){
+    coverage.secondPass=true;
+    coverage.symbols=coverage.edge=coverage.obstruction=coverage.overlap=0;
+    spans.clear();
+    before=measure(level,true);
+  }
+  coverage.interior=unique.length;
   function verify(plan:ReturnType<typeof measure>){
     if(!plan.changes||plan.sensitive>64||(plan.candidate.structuralWalls?.length??0)>512)return;
     const after=measure(plan.candidate,false);
@@ -352,7 +399,10 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
   // Inspect the uncut drawing so a new cut cannot validate itself.
   // Existing openings are annotations, never counted as repairs.
   if(!level.passages&&walls.length&&!(options?.conservative||watch.has('door'))){
-    const passages=openDoors(sheet,walls).filter(g=>internalDoor(g)&&!unique.some(d=>sameDoor(d,g)));
+    const existing=openDoors(sheet,walls);
+    coverage.symbols+=existing.length;
+    const passages=existing.filter(g=>internalDoor(g,true)&&!unique.some(d=>sameDoor(d,g)));
+    coverage.interior+=passages.length;
     if(passages.length){
       final.level={...final.level,passages};
       before.checked+=passages.length;
@@ -365,6 +415,9 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
     if(group)group.count++;
     else issues.push({kind,status,count:1});
   }
+  const missingAccess=coverage.secondPass&&!coverage.interior&&!level.passages?.length&&
+    (level.beds?.length??0)>=2&&level.rooms.length>=4;
+  if(missingAccess)issues.push({kind:'door',status:'review',count:1});
   // Anchors stay in original PDF percentages. Never include a room, a
   // reservation, or arbitrary source fields when copying coordinates.
   const sites:VolumeSite[]=[];
@@ -376,6 +429,6 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
       if(at)sites.push({kind,status,x:at.x,y:at.y});
     }
   }
-  return {level:final.level,report:{checked:before.checked,sites,
-    repaired:before.flags.size-final.flags.size,remaining:final.flags.size,issues}};
+  return {level:final.level,report:{checked:before.checked,sites,coverage,
+    repaired:before.flags.size-final.flags.size,remaining:final.flags.size+Number(missingAccess),issues}};
 }

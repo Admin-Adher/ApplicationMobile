@@ -172,3 +172,29 @@ export function openDoors(sheet:SheetPixels,walls:WallTrace[]):WallTrace[]{
   }
   return out.map(({a,b})=>({a,b}));
 }
+// Some wall tracers follow the opposite face of a thick partition.
+// Probe a narrow parallel strip only when the entire initial pass found
+// no symbol. Two independent sample positions must agree on both jambs.
+// Project the opening back onto the original wall, never shift the wall.
+export function parallelSpans(sheet:SheetPixels,wall:WallTrace){
+  const {width:w,height:h}=sheet;
+  const dx=(wall.b.x-wall.a.x)*w/100,dy=(wall.b.y-wall.a.y)*h/100;
+  const len=Math.hypot(dx,dy),scale=Math.max(w,h)/2000;
+  if(!(len>=22*scale&&scale>=.75&&scale<=1.2))return [];
+  const shifts=[-1,1,-2,2,-3,3,-4,4];
+  const refs:{lo:number;hi:number;hits:number}[]=[];
+  for(const offset of shifts){
+    const shift=(p:WallTrace['a'])=>({x:p.x-100*dy*offset*scale/(len*w),y:p.y+100*dx*offset*scale/(len*h)});
+    const matches=findSwing(sheet,{a:shift(wall.a),b:shift(wall.b)},false);
+    for(const {lo,hi} of matches){
+      const ref=refs.find(r=>Math.max(Math.abs(r.lo-lo),Math.abs(r.hi-hi))*len<=2*scale);
+      if(ref)ref.hits++;
+      else refs.push({lo,hi,hits:1});
+    }
+  }
+  const spans:{lo:number;hi:number}[]=[];
+  for(const {lo,hi,hits} of refs.sort((a,b)=>b.hits-a.hits)){
+    if(hits>=2&&!spans.some(r=>lo<r.hi&&r.lo<hi))spans.push({lo,hi});
+  }
+  return spans.sort((a,b)=>a.lo-b.lo);
+}

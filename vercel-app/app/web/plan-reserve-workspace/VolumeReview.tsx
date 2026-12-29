@@ -128,6 +128,7 @@ export function VolumeReview({quality,lang,showing,toggle,retry,label}:{
   quality:Quality;lang:Lang;showing:boolean;toggle?:()=>void;retry?:()=>void;label:string;
 }){
   const {report,review}=quality,t=assessment(lang);
+  const c=report.coverage;
   const controls=review?[...review.watch,...review.automatic]:[];
   return <section className={css.review} aria-label={t.title}>
     <strong>{t.title} · {label}</strong>
@@ -140,6 +141,19 @@ export function VolumeReview({quality,lang,showing,toggle,retry,label}:{
       {showing?t.hide:t.locate} ({report.sites.length})
     </button>}
     {controls.length>0&&<div>{t.learned} · {controls.map(k=>names[lang][k]).join(', ')}</div>}
+    {c&&<details className={css.feedback}>
+      <summary>{lang==='fr'?'Lecture des passages':lang==='es'?'Lectura de pasos':'Doorway analysis'}</summary>
+      <p>{c.width} × {c.height} px · {c.walls} {lang==='fr'?'segments de mur':lang==='es'?'segmentos de muro':'wall segments'} · {c.rooms} {lang==='fr'?'zones':lang==='es'?'zonas':'zones'}</p>
+      <p>{c.symbols} {lang==='fr'?'arcs candidats':lang==='es'?'arcos candidatos':'candidate swings'} · {c.interior} {lang==='fr'?'passages intérieurs retenus':lang==='es'?'pasos interiores admitidos':'accepted interior spans'}</p>
+      <p>{c.ink} {lang==='fr'?'pixels de tracé':lang==='es'?'píxeles de trazado':'ink pixels'}</p>
+      {(c.edge+c.obstruction+c.overlap)>0&&<p>
+        {lang==='fr'?'Limite de dalle':lang==='es'?'Borde de losa':'Slab boundary'} {c.edge} ·
+        {lang==='fr'?' Escalier ou terrasse':lang==='es'?' Escalera o terraza':' Stairs or deck'} {c.obstruction} ·
+        {lang==='fr'?' Autre ouverture ou obstacle':lang==='es'?' Otro vano u obstáculo':' Other opening or obstacle'} {c.overlap}
+      </p>}
+      {c.secondPass&&<p>{lang==='fr'?'Seconde lecture sur les deux faces des cloisons.':lang==='es'?'Segunda lectura en ambas caras de los tabiques.':'Both partition faces were checked again.'}</p>}
+      {!c.interior&&<p>{lang==='fr'?'Aucun passage intérieur confirmé. Vérifiez le tracé PDF.':lang==='es'?'Sin pasos confirmados. Revise el PDF.':'No confirmed interior passages. Check the PDF.'}</p>}
+    </details>}
     <small>{t.limits}</small>
     {review&&<Feedback key={review.revision} initial={review} lang={lang} retry={retry}/>}
   </section>;

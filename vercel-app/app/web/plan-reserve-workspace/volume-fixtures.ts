@@ -1,0 +1,107 @@
+import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
+import type { Point } from '../../../../lib/copilot/plan-intelligence';
+import type { WallTrace } from './volume-walls';
+import { insideRoom } from './volume-geometry';
+
+type Fixtures={baths:Point[][];basins:Point[][];toilets:Point[][]};
+
+// Resolve only short strokes belonging to a measured symbol. Never split,
+// move or extend any segment, including the divider between back-to-back sinks.
+export function fixtureWalls(sheet:SheetPixels,walls:WallTrace[],fixtures:Fixtures,footprints:Point[][]):WallTrace[]{
+  const {pixels,width:w,height:h}=sheet;
+  const valid=(p:Point)=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
+  const symbols=[...fixtures.baths,...fixtures.basins];
+  if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||Math.min(w,h)<32||Math.max(w,h)>2400||
+    w*h>4_000_000||w*h!==pixels.length||walls.length>512||!footprints.length||
+    footprints.length>128||footprints.reduce((n,r)=>n+r.length,0)>4096||
+    footprints.some(r=>r.length<3||!r.every(valid))||!symbols.length||symbols.length>200||
+    symbols.some(q=>q.length!==4||!q.every(valid))||walls.some(l=>!valid(l.a)||!valid(l.b)))return walls;
+  const px=(p:Point)=>({x:p.x*w/100,y:p.y*h/100});
+  const tone=(x:number,y:number)=>{
+    if(x<0||x>=w||y<0||y>=h)return 255;
+    const c=pixels[Math.floor(y)*w+Math.floor(x)];
+    return ((c&255)+(c>>>8&255)+(c>>>16&255))/3;
+  };
+  const supported=(x:number,y:number)=>{
+    const point={x:x*100/w,y:y*100/h};
+    return footprints.reduce((hit,r)=>hit!==insideRoom(point,r),false);
+  };
+  function frame(a:Point,b:Point){
+    const len=Math.hypot(b.x-a.x,b.y-a.y),u=(b.x-a.x)/(len||1),v=(b.y-a.y)/(len||1);
+    const along=(p:Point)=>(p.x-a.x)*u+(p.y-a.y)*v;
+    const across=(p:Point)=>(p.y-a.y)*u-(p.x-a.x)*v;
+    const at=(t:number,d:number)=>tone(a.x+t*u-d*v,a.y+t*v+d*u);
+    return {a,b,len,u,v,along,across,at};
+  }
+  const lines=walls.map(l=>frame(px(l.a),px(l.b)));
+  const fixture=(q:Point[])=>{
+    const [a,b,c,d]=q.map(px);
+    const mid={x:(a.x+c.x)/2,y:(a.y+c.y)/2};
+    const axis=frame(a,d),width=Math.hypot(a.x-b.x,a.y-b.y);
+    return {...axis,mid,width,ink:(t:number,n:number)=>axis.at(t+axis.along(mid),n+axis.across(mid))};
+  };
+  const baths=fixtures.baths.map(fixture),basins=fixtures.basins.map(fixture);
+  type Trace=ReturnType<typeof frame>;
+  function tub(line:Trace){
+    return baths.some(({mid,width,len,u,v,ink})=>{
+      const t=line.along(mid),d=Math.abs(line.across(mid));
+      if(len<24||len>56||width<10||width>24||Math.abs(line.u*v-line.v*u)>.07||
+        line.len<.58*len||line.len>1.2*len||Math.abs(t-line.len/2)>.12*len||
+        d<.32*width||d>.505*width)return false;
+      // The centre must still be a clear well interrupted by a drain.
+      // Both shoulders must be drawn independently of the wall candidate.
+      let clear=0,left=0,right=0,transitions=0,light=false;
+      for(let j=-10;j<=10;j++){
+        const s=j*len*.024;
+        const bright=ink(s,0)>185;
+        if(bright)clear++;
+        if(light!==bright)transitions++;
+        light=bright;
+        if([.4,.45,.5,.55].some(k=>ink(s,k*width)<155))left++;
+        if([.4,.45,.5,.55].some(k=>ink(s,-k*width)<155))right++;
+      }
+      if(left<17||right<17||clear<9||![-1,0,1].some(t=>ink(t,0)<150))return false;
+      // Only a hatched surround can justify a line extending past both ends.
+      return line.len<=len*.9||transitions>=6;
+    });
+  }
+  function vanity(line:Trace){
+    const adjacent=basins.filter(({mid,width,len,u,v,ink})=>{
+      const t=line.along(mid);
+      if(len<6||len>12||width<9||width>16||Math.abs(line.u*v-line.v*u)>.08||
+        Math.abs(line.across(mid))>width*.54||Math.min(Math.abs(t),Math.abs(t-line.len))>len*.82)return false;
+      // The drain separates two clear pockets in the original bowl.
+      return ink(0,0)<135&&[-1,1].every(sign=>[.17,.25].some(k=>ink(0,k*width*sign)>150));
+    });
+    if(adjacent.length!==2)return false;
+    const [a,b]=adjacent;
+    if(a.u*b.u+a.v*b.v>-.98||Math.abs(line.along(a.mid)-line.along(b.mid))<line.len*.55)return false;
+    // The opposing basins must be backed by the same, longer divider.
+    return lines.some(other=>other.len>line.len*1.6&&Math.abs(line.u*other.u+line.v*other.v)<.1&&
+      other.across(a.mid)*other.across(b.mid)<0&&[a,b].every(p=>
+        Math.abs(other.across(p.mid))>p.len*.6&&other.along(p.mid)>p.width&&other.along(p.mid)<other.len-p.width));
+  }
+  return walls.filter((_,i)=>{
+    const line=lines[i],{len,a,u,v,at}=line;
+    if(len<14||len>48||(!tub(line)&&!vanity(line)))return true;
+    // Keep perimeter and courtyard edges, joined axes and any stroke
+    // continuing in the raster beyond the short symbol on either side.
+    for(const t of [0,len*.25,len/2,len*.75,len])for(const d of [-3,3])
+      if(!supported(a.x+u*t-v*d,a.y+v*t+u*d))return true;
+    for(const side of [-1,1]){
+      let dark=0,dense=0;
+      for(let j=1;j<=9;j++){
+        const t=side===1?len+j:-j;
+        if(at(t,0)<135){
+          dark++;
+          if(Math.min(at(t,1),at(t,-1))<135)dense++;
+        }
+      }
+      if(dark>=8||dense>=7)return true;
+    }
+    return lines.some(other=>other!==line&&Math.abs(other.u*v-other.v*u)<.07&&
+      Math.abs(line.across(other.a))<2&&Math.abs(line.across(other.b))<2&&
+      Math.min(line.along(other.a),line.along(other.b))<=len+4&&
+      Math.max(line.along(other.a),line.along(other.b))>=-4);
+  });
+}
