@@ -263,6 +263,12 @@ try {
   assert.notEqual(fresh,old);
   await race(c=>consent(c,false),c=>grant(c,fresh),'ROLLBACK');
   console.log('Notification withdrawal, overlapping endpoints and rollback checks passed.');
+  const inventory=readFileSync(new URL('../../supabase/tests/plan_v3_inventory_links.sql',import.meta.url),'utf8')
+    .replace(/^\\set ON_ERROR_STOP on$/m,'')
+    .replace(/^\\ir \.\.\/migrations\/20261229112000_plan_v3_inventory_links\.sql$/m,()=>
+      readFileSync(new URL('../../supabase/migrations/20261229112000_plan_v3_inventory_links.sql',import.meta.url),'utf8'));
+  await a.query(inventory);
+  console.log('Inventory movement, original R2 links and transfer-denial checks passed.');
 } finally {
   a.release(true);
   b.release(true);

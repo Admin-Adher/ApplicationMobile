@@ -7,6 +7,7 @@ import {createReader as sync} from './plan-sync-reader-v3.mjs';
 import {createReader as photo} from './plan-photo-v3.mjs';
 import {createReader as media} from './plan-media-v3.mjs';
 import {createAccountDirectory} from './plan-d1-accounts-v3.mjs';
+import {createSubcontractorReserveReader} from './plan-subcontractor-v3.mjs';
 import {supabaseAuth} from './plan-command-worker-v3.mjs';
 import {uuid,id} from './plan-photo-types-v3.mjs';
 
@@ -41,6 +42,37 @@ function configuration(env){
       Number.isSafeInteger(p.roleVersion)&&p.roleVersion>0)&&
     new Set(cfg.admissions.map(p=>p.actor)).size===cfg.admissions.length);
   return {...cfg,enabled:true};
+}
+
+// Keep the separate, company-scoped path off until every pin, session
+// and media control can be checked. A site-wide reader cannot double as
+// a subcontractor. No report, document or media path can use this route.
+async function restrictedSync(request,env,pilot,mac,token,Pool,send){
+  if(!mac||request.signal.aborted||Math.abs(Date.now()-Number(mac.time))>20000)return deny();
+  const raw=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(mac.body);
+  const input=JSON.parse(raw);
+  if(JSON.stringify(input)!==raw||input?.org!==pilot.org||input.site!==pilot.site)return deny();
+  const config=env.PLAN_SUBCONTRACTOR_SYNC;
+  check(typeof config==='string'&&config.length<=5120);
+  const roster=JSON.parse(config);
+  check(JSON.stringify(roster)===config&&exact(roster,['org','site','baseline','issuer','subcontractors'])&&
+    ['org','site','baseline','issuer'].every(k=>roster[k]===pilot[k])&&
+    Array.isArray(roster.subcontractors)&&roster.subcontractors.length>0&&
+    roster.subcontractors.every(p=>uuid(p?.actor)&&!pilot.admissions.some(a=>a.actor===p.actor)));
+  if(pilot.admissions.some(p=>p.actor===input.actor))return;
+  if(input.kind!=='reserves'||!roster.subcontractors.some(p=>p.actor===input.actor))return deny();
+  const connectionString=env.PLAN_ACCOUNTS?.connectionString;
+  check(typeof connectionString==='string'&&/^postgres(?:ql)?:\/\//.test(connectionString));
+  const pool=new Pool({connectionString,max:1,connectionTimeoutMillis:5000,query_timeout:6000});
+  let payload;
+  try{
+    const reader=createSubcontractorReserveReader({pilot:roster,pool,db:env.PLAN_DB,
+      auth:supabaseAuth(env,pilot,send),verifyFence:q=>env.PLAN_FENCE.verifyFence(q)});
+    payload=await reader.readSync({token},input);
+  }finally{await pool.end();}
+  if(!payload||request.signal.aborted||Math.abs(Date.now()-Number(mac.time))>20000)return deny();
+  return new Response(payload,{headers:{'content-type':'application/json; charset=utf-8',
+    'cache-control':'private, no-store','x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin'}});
 }
 
 // Check the currently active D1 grant and its immutable predecessor on
@@ -90,9 +122,14 @@ export function createLiveReader({Pool,send=globalThis.fetch}){
       const token=/^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/.exec(request.headers.get('authorization')??'')?.[1];
       if(!reader||!token||token.length>16384||request.signal.aborted)return deny();
       const pilot=configuration(env);
-      let verified;
+      let verified,signature;
+      if(path==='/private/plan-v3/sync'&&env.PLAN_SUBCONTRACTOR_SYNC!==undefined){
+        signature=await signedBytes(request,env.PLAN_SYNC_SECRET,path,270336,createHash('sha256').update(token).digest('hex'));
+        const restricted=await restrictedSync(request,env,pilot,signature,token,Pool,send);
+        if(restricted)return restricted;
+      }
       const verify=async(req,secret,route,limit)=>{
-        const mac=await signedBytes(req,secret,route,limit,createHash('sha256').update(token).digest('hex'));
+        const mac=signature??await signedBytes(req,secret,route,limit,createHash('sha256').update(token).digest('hex'));
         if(!mac||request.signal.aborted)return null;
         const raw=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(mac.body);
         const input=JSON.parse(raw);
