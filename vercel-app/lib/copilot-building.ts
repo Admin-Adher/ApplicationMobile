@@ -88,7 +88,9 @@ function overlapping(page:RecordPage,pages:RecordPage[],declared:Set<string>){
     const candidates=pages.filter(p=>p!==page&&p.suggested>=ids.length&&
       key(p.row)&&fold(row.building||'').startsWith(fold(p.row.building)+' ')&&
       levelKey(p.row)===levelKey(row)&&p.references.has(page.series!));
-    if(candidates.length===1)return candidates[0];
+    // Two copies of an overview may point to the same parent floor.
+    // Credit the detail once there, but do not choose between buildings.
+    if(candidates.length && candidates.every(p=>key(p.row)===key(candidates[0].row)))return candidates[0];
   }
 }
 

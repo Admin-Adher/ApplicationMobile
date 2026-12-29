@@ -378,6 +378,17 @@ describe('Project-wide survey',()=>{
     expect(result.text).toContain('2 chambres numérotées + 1');
     expect(result.text).not.toContain('Alpha Est — 2');
     expect(result.warning).toBeTruthy();
+    const copy=row('second-view','Alpha','Niveau bas');
+    for(const ordered of [[copy,...plans],[...plans,copy]]){
+      const repeated=await survey({}, {...all,plans:ordered});
+      expect(repeated.text).toContain('3/3');
+      expect(repeated.text).toContain('environ 3 chambres');
+      expect(repeated.text).toContain('2 chambres numérotées + 1');
+      expect(repeated.text).not.toContain('Alpha Est — 2');
+    }
+    const ambiguous=await survey({}, {...all,plans:[plans[0],
+      row('second-view','Alpha Est','Niveau bas'),{...plans[1],building:'Alpha Est Sud'}]});
+    expect(ambiguous.text).toContain('Alpha Est Sud — 2');
   });
   it('ranks a late technical hit before compacting context without exposing source text in chat',async()=>{
     tools.open.mockImplementation(async (_r,{planId})=>open(planId,planId==='d50'?'SECRET_EXCERPT ventilation':'Trame'));
