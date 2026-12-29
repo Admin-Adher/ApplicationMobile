@@ -68,16 +68,28 @@ function encodeKey(key: string): string {
 
 // Applied at the last common point for uploads, user deletes and media GC.
 // Only exact object keys are pinned. The legacy bucket also serves other sites.
-function requireWritableObject(key:string) {
+function sourceGuard() {
   const raw=process.env.PLAN_SOURCE_R2_KEYS,pin=process.env.PLAN_SOURCE_R2_PIN;
   if(raw===undefined&&pin===undefined&&process.env.PLAN_WRITES_V3_MODE!=='active')return;
   const digest=(value:string)=>createHash('sha256').update(value,'utf8').digest('hex');
-  if(!raw||raw.length>65000||!pin||!/^[a-f0-9]{64}$/.test(pin)||digest(raw)!==pin||
-     typeof key!=='string'||/[\\\x00-\x1f\x7f]/.test(key)||key.split('/').some(s=>!s||s==='.'||s==='..'))
+  if(!raw||raw.length>65000||!pin||!/^[a-f0-9]{64}$/.test(pin)||digest(raw)!==pin)
     throw Error('R2_WRITE_GUARD');
   const keys=raw.split(',');
-  if(!keys.every((v,i)=>/^[a-f0-9]{64}$/.test(v)&&(!i||keys[i-1]<v))||keys.includes(digest(key)))
+  if(!keys.every((v,i)=>/^[a-f0-9]{64}$/.test(v)&&(!i||keys[i-1]<v)))throw Error('R2_WRITE_GUARD');
+  return {pin,locked:(key:string)=>keys.includes(digest(key))};
+}
+
+function requireWritableObject(key:string) {
+  const guard=sourceGuard();
+  if(guard&&(typeof key!=='string'||/[\\\x00-\x1f\x7f]/.test(key)||
+     key.split('/').some(s=>!s||s==='.'||s==='..')||guard.locked(key)))
     throw Error('R2_WRITE_GUARD');
+}
+
+// Private signed probe only. Never return storage keys or credentials.
+export function uploadGuardPin() {
+  if(!isR2Configured()||PRESIGN_EXPIRES_SECONDS!==600)throw Error('R2_WRITE_GUARD');
+  return sourceGuard()?.pin;
 }
 
 export async function presignR2Upload(

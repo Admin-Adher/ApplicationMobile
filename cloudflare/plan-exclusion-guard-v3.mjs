@@ -201,11 +201,10 @@ export function createExclusionGuard(storage,env){
   };
 }
 
-// The deployment uses producer journals in the SAME object as its domain
-// lock. No network fan-out or cached answers on the read path. Only the
-// actual producer executes effects or reconciles previously issued work.
+// The journal lives with the domain lock. Independently recheck custody
+// at the enforcing system on each observation, even after a DO restart.
 export function createDomainGuard(storage,env){
-  const {raw,scope,names,bindings,adapters}=configuration(env,['takeOwnership','execute','resolve']);
+  const {raw,scope,names,bindings,adapters}=configuration(env,['takeOwnership','inspectOwnership','execute','resolve']);
   const context={PLAN_GUARD_SCOPE:raw},owners=new Map();
   for(const resource of names){
     const owner=createGuardedResource(storage,{...scope,resource,adapter:adapters[resource]},bindings.get(resource));

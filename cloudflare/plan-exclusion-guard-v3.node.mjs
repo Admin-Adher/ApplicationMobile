@@ -226,7 +226,7 @@ async function domainSetup(t,domain){
         return {...q,epoch,inFlight:cfg.block===name?1:0};
       },
       inspectOwnership(q){
-        assert.equal(q.resource,'legacy-jobs');
+        assert.equal(q.resource,name);
         assert.equal(q.epoch,epoch);
         return {...q,inFlight:cfg.block===name?1:0};
       },
@@ -252,6 +252,33 @@ async function domainSetup(t,domain){
     g.initialize(x.scope);
   };
   return {...x,g,open,restart,history,receipts,driver:cfg,bindings:env};
+}
+for(const [domain,names] of Object.entries(resources))for(const resource of names){
+  test(resource+' rechecks its enforcing system on drain, resume and every read',async t=>{
+    const x=await domainSetup(t,domain);
+    const driver=x.bindings['GUARD_'+resource.replaceAll('-','_').toUpperCase()];
+    const inspect=driver.inspectOwnership;
+    delete driver.inspectOwnership;
+    assert.throws(x.restart);
+    driver.inspectOwnership=inspect;
+    await x.open();
+    const {hold}=x.g.close(x.closeInput),q={...x.scope,baseline:x.closeInput.baseline,hold};
+    x.driver.block=resource;
+    await assert.rejects(x.g.drain(q));
+    delete x.driver.block;
+    await x.g.drain(q);
+    let last;
+    driver.inspectOwnership=p=>last??=inspect(p);
+    const after=x.restart();
+    assert.equal((await after.inspectExclusion(x.query())).hold,hold);
+    await assert.rejects(after.inspectExclusion(x.query()));
+    driver.inspectOwnership=p=>({...inspect(p),epoch:randomUUID()});
+    await assert.rejects(x.restart().inspectExclusion(x.query()));
+    driver.inspectOwnership=()=>{throw Error('offline')};
+    await assert.rejects(after.inspectExclusion(x.query()));
+    driver.inspectOwnership=inspect;
+    assert.equal((await after.inspectExclusion(x.query())).hold,hold);
+  });
 }
 test('a parked legacy queue must revalidate its primary even after local enrollment and restart',async t=>{
   const x=await domainSetup(t,'ingress');

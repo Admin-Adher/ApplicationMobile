@@ -19,7 +19,7 @@ export function createGuardedResource(storage,config,driver){
   check(exact(config,fields)&&uuid(config.org)&&id(config.site)&&uuid(config.adapter)&&
     typeof config.resource==='string'&&/^[a-z0-9-]{1,32}$/.test(config.resource)&&
     ['control','ingress','storage'].includes(config.domain)&&id(config.resource)&&
-    ['takeOwnership','execute','resolve'].every(key=>typeof driver?.[key]==='function'));
+    ['takeOwnership','inspectOwnership','execute','resolve'].every(key=>typeof driver?.[key]==='function'));
   const scope=Object.freeze({...config}),raw=JSON.stringify(scope);
   // One object for all resources of a domain. Only identifiers in these
   // fixed statements are expanded. Scope, payloads and receipts stay bound.
@@ -141,17 +141,16 @@ export function createGuardedResource(storage,config,driver){
   });
 
   const observe=async q=>{
-    // The operator may recover the legacy queues offline after D1 closes.
-    // A previous SQLite enrollment must never vouch for a released epoch.
-    if(scope.resource==='legacy-jobs'){
-      const {installation,epoch}=atom(()=>{assertHold(q);return requireOwner();});
-      const probe=Object.freeze({...q,installation,epoch});
-      const answer=await driver.inspectOwnership(probe);
-      check(exact(answer,[...Object.keys(probe),'inFlight'])&&matches(answer,probe)&&answer.inFlight===0);
-    }
+    // A previous SQLite enrollment cannot vouch for an external owner
+    // after recovery, credential rotation or loss of the backend lock.
+    const {installation,epoch}=atom(()=>{assertHold(q);return requireOwner();});
+    const probe=Object.freeze({...q,installation,epoch});
+    const answer=await driver.inspectOwnership(probe);
+    check(exact(answer,[...Object.keys(probe),'inFlight'])&&matches(answer,probe)&&answer.inFlight===0);
     return atom(()=>{
       assertHold(q);
-      check(!pending().length);
+      const current=requireOwner();
+      check(current.installation===installation&&current.epoch===epoch&&!pending().length);
       return {...q,status:'held',release:'quarantine-and-drain',observed:Date.now(),
         protectedThrough:Number.MAX_SAFE_INTEGER,inFlight:0};
     });
