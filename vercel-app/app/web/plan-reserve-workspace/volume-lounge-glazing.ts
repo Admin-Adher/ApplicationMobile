@@ -168,6 +168,38 @@ export function loungeGlazing(sheet:SheetPixels,level:VolumeLevel,supported:(p:P
           if(Math.min(light(y,t-pitch*.34,pitch*.055),light(y,t+pitch*.34,pitch*.055))-light(y,t,pitch*.14)>.32)return true;
         return false;
       };
+      // A coloured revision can cover one leaf while the travel marks
+      // and the rails remain legible. Recheck the same five-leaf profile
+      // in the darkest colour channel, excluding bright lettering.
+      const annotatedStack=(k:number)=>{
+        const depths:number[]=[];
+        let overprint=0;
+        for(let j=0;j<5;j++){
+          const samples:number[]=[];
+          let marked=0;
+          for(let t=Math.ceil(l+len*(j+.16)/5);t<=l+len*(j+.84)/5;t++){
+            let depth=0,colour=0;
+            for(let d=k-7;d<=k;d++){
+              const i=Math.floor(x+u*t-v*d),row=Math.floor(y+v*t+u*d);
+              if(i<0||i>=w||row<0||row>=h)return false;
+              const p=pixels[row*w+i],r=p&255,g=p>>>8&255,b=p>>>16&255;
+              const darkest=Math.min(r,g,b);
+              depth+=darkest/255;
+              if(Math.max(r,g,b)-darkest>55)colour++;
+            }
+            if(colour>=4)marked++;
+            samples.push(depth);
+          }
+          if(marked>samples.length*.5){
+            if(j!==1&&j!==3)return false;
+            overprint++;
+          }
+          samples.sort((a,b)=>a-b);
+          depths.push(samples[Math.floor(samples.length*.2)]);
+        }
+        const [a,b,c,d,e]=depths;
+        return overprint===1&&stack(a,b,c,d,e);
+      };
       const end=(x:number,k:number)=>{
         let best=0,t;
         for(let i=x-6;i<=x+6;i++){
@@ -200,11 +232,18 @@ export function loungeGlazing(sheet:SheetPixels,level:VolumeLevel,supported:(p:P
           }
           return true;
         };
+        let annotated=false;
         if(panels===4){
           if(!graded(a,b,c,d)&&!graded(d,c,b,a))continue;
           if(!motionAcross())continue;
-        }else if(!(stack(a,b,c,d,e)&&
-           [1,2,3].filter(i=>travel(k,i)).length>=2))continue;
+        }else{
+          const moves=[1,2,3].filter(i=>travel(k,i)).length;
+          if(moves<2)continue;
+          if(!stack(a,b,c,d,e)){
+            if(moves!==3||!annotatedStack(k))continue;
+            annotated=true;
+          }
+        }
         const start=end(l,k),stop=end(r,k);
         if(start===undefined||stop===undefined||Math.abs(stop-start-len)>len*.065)continue;
         const axis=k-3.5;
@@ -212,19 +251,76 @@ export function loungeGlazing(sheet:SheetPixels,level:VolumeLevel,supported:(p:P
           Math.min(f.a,f.b)<axis+5&&Math.max(f.a,f.b)>axis-5;
         const cuts=printed.filter(f=>spans(f)&&Math.abs((f.a+f.b)/2-axis)<=4&&
           Math.max(Math.abs(f.a-axis),Math.abs(f.b-axis))<=6);
+        // A coloured note can split the trace into two pieces. Require
+        // the shorter piece to continue the longer one towards a jamb.
+        // Never trim a separate, parallel trace beside the original.
+        if(annotated&&cuts.length===1){
+          const main=cuts[0];
+          const fragments=farLines.filter(f=>spans(f)&&overlap(f)>len*.15&&Math.abs(f.a-f.b)<1&&
+            Math.max(Math.abs(f.a-axis),Math.abs(f.b-axis))<2&&Math.abs(f.a+f.b-main.a-main.b)<3&&
+            (f.r>stop&&f.l>=main.r&&f.l-main.r<len*.2||f.l<start&&f.r<=main.l&&main.l-f.r<len*.2));
+          if(fragments.length===1)cuts.push(fragments[0]);
+        }
+        // A broad, dark stack can generate one short diagonal vote
+        // inside the rails. Only trim a vote buried in the dark half,
+        // ending at its own jamb, with no free-standing stroke.
+        const buried=(f:ReturnType<typeof frame>)=>{
+          if(cuts.length!==1||overlap(cuts[0])<len*.9||!travel(k,1)||!travel(k,2))return false;
+          const sign=a>d?1:-1;
+          const outside=sign>0?f.r-stop:start-f.l;
+          const extent=f.r-f.l;
+          if(outside<0||outside>len*.075||extent<len*.38||extent>len*.6||
+             Math.abs(f.a-f.b)>extent*.23||Math.abs(f.a-f.b)<extent*.1)return false;
+          const forward=sign*along(px(f.wall.a))<sign*along(px(f.wall.b));
+          const first=forward?f.a:f.b,last=forward?f.b:f.a;
+          if(first<axis||first>axis+6||last>axis-5||last<axis-11)return false;
+          let dense=0;
+          const origin=sign>0?f.l:f.r;
+          if((origin-mid)*sign<0)return false;
+          // A real junction at either end takes priority over the pattern.
+          const near=(p:Point,q:Point)=>Math.hypot((p.x-q.x)*w/100,(p.y-q.y)*h/100)<3;
+          if(farLines.some(other=>other!==f&&[other.wall.a,other.wall.b].some(p=>
+            near(p,f.wall.a)||near(p,f.wall.b))))return false;
+          for(let j=1;j<=16;j++){
+            const t=origin+sign*extent*j/20,n=first+(last-first)*j/20;
+            if(ink(t,n)<165&&ink(t,n-2)<165&&ink(t,n+2)<165)dense++;
+          }
+          return dense>=12;
+        };
+        if(panels===4)for(const f of farLines){
+          if(spans(f)&&!cuts.includes(f)&&buried(f))cuts.push(f);
+        }
         if(!cuts.length||farLines.some(f=>spans(f)&&!cuts.includes(f))||
            [...blocked,...sliders].map(frame).some(spans))continue;
         // Never bridge a missing piece of the slab or jump across a
         // courtyard to another dwelling with a matching parallel facade.
-        if(![.03,.15,.38,.5,.75,.9,.97].every(f=>[0,.25,.5,.75].every(t=>
-          supported(at(start+f*(stop-start),axis+(center-axis)*t)))))continue;
+        const support=(f:number,t:number)=>supported(at(start+f*(stop-start),axis+(center-axis)*t));
+        if(![.03,.15,.38,.5,.75,.9,.97].every(f=>[0,.25,.5,.75].every(t=>{
+          if(support(f,t))return true;
+          // A deep jamb may narrow the room behind the rail. Permit
+          // only an outside edge within two percent of the sample.
+          if(!annotated||!t||f>.1&&f<.9)return false;
+          return !support(f<.5?0:1,t)&&support(f<.5?.05:.95,t);
+        })))continue;
+        if(annotated){
+          // Keep the entire opening on the slab even when one rail
+          // overlaps a small notch in the mask beneath the annotation.
+          let solid=true;
+          for(let i=start+3;i<stop-3;i+=.5)if(!supported(at(i,axis))){solid=false;break;}
+          if(!solid)continue;
+        }
         const p=at(start,axis),q=at(stop,axis);
         if(!valid(p)||!valid(q))continue;
         const next=walls.filter(w=>!cuts.some(f=>f.wall===w));
         for(const f of cuts){
           const {a,b}=f.wall,forward=along(px(a))<along(px(b));
-          if(f.l<start-1)next.push({a:forward?a:b,b:p});
-          if(f.r>stop+1)next.push({a:q,b:forward?b:a});
+          const clip=(s:number,edge:Point)=>{
+            if(printed.includes(f))return edge;
+            const y=forward?f.a:f.b,z=forward?f.b:f.a;
+            return at(s,y+(z-y)*(s-f.l)/(f.r-f.l));
+          };
+          if(f.l<start-1)next.push({a:forward?a:b,b:clip(start,p)});
+          if(f.r>stop+1)next.push({a:clip(stop,q),b:forward?b:a});
         }
         if(next.length>512||sliders.length>=12)return;
         walls=next;

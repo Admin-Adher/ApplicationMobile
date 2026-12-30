@@ -39,7 +39,7 @@ export function pairStairRuns(lower: VolumeLevel, upper: VolumeLevel): VolumeLev
   for (const [i,top] of above.entries()) {
     const arrival = to[i];
     // On an intermediate storey this could instead be another departure.
-    if (!top || !arrival || arrival.paired || (!arrival.arrival && (!terminal || arrival.ascent))) continue;
+    if (!top || !arrival || arrival.exterior || arrival.paired || (!arrival.arrival && (!terminal || arrival.ascent))) continue;
     const j = below.findIndex(base => base && overlaps(base,top));
     const base = below[j], run = from[j];
     if (!base || below.some((other,k) => k !== j && other && overlaps(other,top)) ||

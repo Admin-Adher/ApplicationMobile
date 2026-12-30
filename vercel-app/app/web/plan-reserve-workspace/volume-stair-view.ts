@@ -13,7 +13,7 @@ export function stairCamera(floors:Parameters<typeof projectVolumes>[0],target:I
   const camera={yaw,elevation:34,dx:0,dy:0,zoom:1};
   const f=projectVolumes(floors,camera,width,height,target.id,calibrated,false,target).find(item=>item.active);
   if(!f)return;
-  const points=f.stairs[target.index],xs=points.map(p=>p.x),ys=points.map(p=>p.y);
+  const points=[...f.stairs[target.index],...f.stairRuns[target.index]?.exterior?.tail??[]],xs=points.map(p=>p.x),ys=points.map(p=>p.y);
   const w=Math.max(...xs)-Math.min(...xs),h=Math.max(...ys)-Math.min(...ys)+f.rise*1.52;
   const zoom=Math.max(1,Math.min(zoomMax,width*.82/Math.max(1,w),height*.82/Math.max(1,h)));
   return {...camera,zoom,yaw:yaw-yawOffset,elevation:camera.elevation-tiltOffset};
