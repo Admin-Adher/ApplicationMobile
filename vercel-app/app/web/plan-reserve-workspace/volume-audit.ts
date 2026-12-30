@@ -7,6 +7,7 @@ import { swingVoids } from './volume-swing-voids';
 import { connectedPassages, connectingDoors } from './volume-connecting';
 import { basinWalls } from './volume-basin-walls';
 import { dressingPassages } from './volume-dressing';
+import { vanityDoors } from './volume-vanity-doors';
 import { wcEntry } from './volume-wc-entry';
 import { wcDoors } from './volume-wc-doors';
 import { doorSpans, openDoors, parallelSpans, passageJambs } from './volume-doors';
@@ -603,6 +604,13 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
     if(entry.walls!==final.level.structuralWalls&&entry.walls.length<=512&&previous.length+entry.gaps.length<=64&&
        entry.walls.every(s=>valid(s.a)&&valid(s.b)&&dist(s.a,s.b)>0)){
       const through={...final.level,structuralWalls:entry.walls,doors:[...previous,...entry.gaps]};
+      if(!measure(through,false).flags.size)final.level=through;
+    }
+    // Check both ends of a double vanity independently. Access through
+    // an adjacent dressing is not evidence that the next doorway is clear.
+    const vanity=vanityDoors(sheet,final.level,connectingGate);
+    if(vanity.walls!==final.level.structuralWalls&&vanity.walls.every(s=>valid(s.a)&&valid(s.b)&&dist(s.a,s.b)>0)){
+      const through={...final.level,structuralWalls:vanity.walls,doors:[...final.level.doors??[],...vanity.gaps]};
       if(!measure(through,false).flags.size)final.level=through;
     }
     const restored=(final.level.doors??[]).slice(existing.length);

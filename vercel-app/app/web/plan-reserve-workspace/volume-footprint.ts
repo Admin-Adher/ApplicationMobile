@@ -152,18 +152,27 @@ function supportMask(w:number,h:number,analysis:PlanAnalysis,rooms:PlanFeature[]
 // Reuse a single work buffer for the exterior and every interior cell.
 function components(mask:Uint8Array,w:number,queue:Uint32Array,visit:(size:number,border:boolean)=>void) {
   const n=mask.length;
-  for (let first=0;first<n;first++) {
-    if (mask[first]) continue;
-    let size=1, border=false;
-    queue[0]=first;
-    mask[first]=1;
-    for (let i=0;i<size;i++) {
-      const k=queue[i], x=k%w;
-      if (!x || x===w-1 || k<w || k>=n-w) border=true;
-      if (x && !mask[k-1]) { mask[k-1]=1; queue[size++]=k-1; }
-      if (x<w-1 && !mask[k+1]) { mask[k+1]=1; queue[size++]=k+1; }
-      if (k>=w && !mask[k-w]) { mask[k-w]=1; queue[size++]=k-w; }
-      if (k+w<n && !mask[k+w]) { mask[k+w]=1; queue[size++]=k+w; }
+  let size=0,border=false;
+  // Enqueue a complete horizontal run on first contact. The queue still
+  // contains every pixel exactly once, in contiguous stretches per row.
+  function add(k:number) {
+    const row=k-k%w,end=row+w;
+    let left=k,right=k+1;
+    while(left>row&&!mask[left-1])left--;
+    while(right<end&&!mask[right])right++;
+    if(left===row||right===end||row===0||end===n)border=true;
+    for(let i=left;i<right;i++){
+      mask[i]=1;
+      queue[size++]=i;
+    }
+  }
+  for(let first=mask.indexOf(0);first>=0;first=mask.indexOf(0,first+1)){
+    size=0;border=false;
+    add(first);
+    for(let i=0;i<size;i++){
+      const k=queue[i];
+      if(k>=w&&!mask[k-w])add(k-w);
+      if(k+w<n&&!mask[k+w])add(k+w);
     }
     visit(size,border);
   }

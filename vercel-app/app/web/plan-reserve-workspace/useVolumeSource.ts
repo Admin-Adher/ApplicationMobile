@@ -125,6 +125,9 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
         return read();
       }
     }
+    // Fetch only the reconstruction code while the file grant is pending.
+    // No PDF or analysis is read here. Retry the normal import on demand.
+    if(!memo?.has())void import('./volume-tools').catch(()=>undefined);
     const file = await readGrant(() => requestPlanFile({task:'plan',projectId,planId,page,lang},{
       Authorization:'Bearer ' + session.access_token, 'X-BuildTrack-Client':'web',
       'X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',

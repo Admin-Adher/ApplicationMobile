@@ -188,9 +188,8 @@ export async function sheetGeometry(
   let surfaces:Partial<VolumeLevel>={};
   let registrationWalls:VolumeLevel['structuralWalls'];
   if(image){
-    const [{readVolumeRaster,volumeFootprint,volumeSupportedRooms},{traceVolumeWalls}]=await Promise.all([
-      import('./volume-footprint'),import('./volume-walls'),
-    ]);
+    const tools=await import('./volume-tools');
+    const {readVolumeRaster,volumeFootprint,volumeSupportedRooms,traceVolumeWalls}=tools;
     raster=await readVolumeRaster(image);
     rooms=volumeSupportedRooms(raster,analysis,candidates);
     if (!rooms.length) throw Error('EMPTY');
@@ -202,12 +201,10 @@ export async function sheetGeometry(
     if(structure!==candidates)accessRooms=measured;
     const footprints=volumeFootprint(raster,analysis,measured,bays);
     if(raster&&footprints.length){
-      const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairFlights,clipStairWalls},{traceGallery},{traceSliders},{traceTerraceEdges},{tracePassage},{lateralReturns},{traceOutdoor},{traceSanitary},{traceSeating}]=await Promise.all([
-        import('./volume-joins'),import('./volume-openings'),import('./volume-furniture'),import('./volume-stairs'),
-        import('./volume-gallery'),import('./volume-sliders'),import('./volume-terraces'),import('./volume-passage'),import('./volume-returns'),import('./volume-outdoor'),import('./volume-sanitary'),import('./volume-seating')
-      ]);
+      const {refineWallJoints,traceVolumeOpenings,traceBeds,traceStairFlights,clipStairWalls,traceGallery,
+        traceSliders,traceTerraceEdges,tracePassage,lateralReturns,traceOutdoor,traceSanitary,traceSeating,
+        completeReturns,refinePerimeters}=tools;
       registrationWalls=traceVolumeWalls(raster,footprints);
-      const {completeReturns}=await import('./volume-bays');
       const joined=refineWallJoints(completeReturns(raster,registrationWalls,bays),raster.width,raster.height);
       const gallery=traceGallery(raster,joined,footprints);
       const glass=traceSliders(raster,gallery.walls,footprints);
@@ -216,7 +213,6 @@ export async function sheetGeometry(
       const flights=traceStairFlights(raster,registrationWalls,footprints,analysis.lines);
       const stairs=flights.map(f=>f.poly);
       const stairRuns=flights.map(({steps,ascent})=>({steps,ascent}));
-      const {refinePerimeters}=await import('./volume-perimeter');
       const outdoor=traceOutdoor(raster,analysis.interiors,glass.sliders,footprints);
       const perimeter=refinePerimeters(raster,footprints,lateralReturns(raster,passage.walls,glass.sliders,footprints),
         glass.sliders,stairs,[...gallery.rails,...terraces.edges],measured,outdoor);
@@ -237,9 +233,7 @@ export async function sheetGeometry(
   let withChecks:SheetGeometry['withChecks'];
   let level:VolumeLevel={...surfaces,id:sheet.planId,label:sheet.label,width:analysis.width,height:analysis.height,rooms,pins,metersPerWidth,printScale:printedScale(analysis),...printedHeights(analysis)};
   if(raster&&level.footprints?.length){
-    const [{auditVolume},{reviewIdentity,readReview,observe}]=await Promise.all([
-      import('./volume-audit'),import('./volume-learning'),
-    ]);
+    const {auditVolume,reviewIdentity,readReview,observe}=await import('./volume-tools');
     const id=owner&&assetId?await reviewIdentity(owner,sheet.projectId,sheet.planId,assetId,
       sheet.version??'',sheet.page??1,level):undefined;
     const review=id?readReview(id):undefined;

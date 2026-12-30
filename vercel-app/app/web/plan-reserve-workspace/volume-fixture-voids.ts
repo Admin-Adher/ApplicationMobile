@@ -3,6 +3,7 @@ import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { VolumeLevel } from './volume-geometry';
 import type { WallTrace } from './volume-walls';
 import { insideRoom } from './volume-geometry';
+import { cabinetVoid } from './volume-cabinet-voids';
 
 const area=(r:Point[])=>r.reduce((s,p,i)=>{
   const q=r[(i+1)%r.length];
@@ -74,8 +75,10 @@ export function fixtureVoids(sheet:SheetPixels,level:VolumeLevel){
     const points=ring.map(px);
     const xs=points.map(p=>p.x),ys=points.map(p=>p.y);
     const x=Math.min(...xs),y=Math.min(...ys),dx=Math.max(...xs)-x,dy=Math.max(...ys)-y;
-    if(Math.min(dx,dy)<28||Math.max(dx,dy)>52||Math.abs(dx-dy)>8||
-       -area(points)<dx*dy*.8||points.some((p,i)=>{
+    const cabinet=ring.length===8&&Math.min(dx,dy)>=9&&Math.min(dx,dy)<=18&&
+      Math.max(dx,dy)>=21&&Math.max(dx,dy)<=36;
+    if(!cabinet&&(Math.min(dx,dy)<28||Math.max(dx,dy)>52||Math.abs(dx-dy)>8))continue;
+    if(-area(points)<dx*dy*.8||points.some((p,i)=>{
          const q=points[(i+1)%points.length];
          return Math.min(Math.abs(p.x-q.x),Math.abs(p.y-q.y))>.2;
        }))continue;
@@ -92,6 +95,12 @@ export function fixtureVoids(sheet:SheetPixels,level:VolumeLevel){
          r.some((p,i)=>overlaps(p,r[(i+1)%r.length],6))))||
        objects.some(r=>insideRoom(ring[0],r)||r.some((p,i)=>overlaps(p,r[(i+1)%4],0)))||
        barriers.some(l=>overlaps(l.a,l.b,.15)))continue;
+    if(cabinet){
+      const protectedLines=[...barriers.slice(walls.length),...level.jambs??[],...level.halls??[],
+        ...level.sideAccess??[],...level.slidingAccess??[],...level.suiteAccess??[]];
+      if(protectedLines.length>1200||protectedLines.some(l=>!valid(l.a)||!valid(l.b)||overlaps(l.a,l.b,8))||
+         objects.some(r=>r.some((p,i)=>overlaps(p,r[(i+1)%4],8))))continue;
+    }
     for(const swap of [false,true])for(const sx of [-1,1])for(const sy of [-1,1]){
       const w=swap?dy:dx,h=swap?dx:dy;
       const frame=(p:Point)=>{
@@ -104,6 +113,10 @@ export function fixtureVoids(sheet:SheetPixels,level:VolumeLevel){
         if(a<0||b<0||a>=width||b>=height)return 1;
         const c=pixels[b*width+a];return 1-((c&255)+(c>>>8&255)+(c>>>16&255))/765;
       };
+      if(cabinet){
+        if(cabinetVoid(ink,frame,ring,walls,w,h))result.holes.add(ring);
+        continue;
+      }
       // The long tub edge must coincide with the complete side of the
       // inferred gap. Require two washbasins beyond the perpendicular wall.
       if(!baths.some(r=>{
