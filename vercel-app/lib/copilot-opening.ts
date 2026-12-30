@@ -14,6 +14,7 @@ import { readPrepared } from './prepared-response';
 import { previewPins } from './copilot-plan';
 import { signAuthorizedObject } from './private-media-server';
 import {euEnabled,readVerifiedReplica,readEuManifest} from './eu-replica';
+import {splitIdentity,validSessionSnapshot} from './split-session';
 import {sheetDigest} from './cloudflare-sheet';
 import {beginVolumeChecks} from './volume-profile-store';
 import { checkRateLimit } from './rateLimit';
@@ -61,17 +62,6 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     member?:ReturnType<typeof takeSurveyPlan>): Promise<Bundle|undefined> {
   const started = Date.now();
   check(!request.signal.aborted,'NETWORK');
-  let session;
-  try {
-    session = member ?? await verifiedBearer(request,undefined,{reportUnavailable:true,cancelAuthOnDisconnect:true});
-  } finally {
-    // Auth can reject or resolve with an SDK error when fetch is aborted.
-    check(!request.signal.aborted,'NETWORK');
-  }
-  check(session,'SESSION');
-  const {client,token,authUser:{id:owner}} = session;
-  const authenticated = Date.now();
-  if (!recovering && !member) check(checkRateLimit('copilot:'+owner,45,60000).allowed,'RATE');
   const {projectId,planId,lang} = input;
   check(input.task === 'plan' && planId && !input.assetId && !input.ductScanRef &&
     Number.isSafeInteger(page) && page >= 1 && page <= 9999);
@@ -100,8 +90,24 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   const split=eu && transportV2 && !delegated && !comparison && !member && !recovering &&
     process.env.VERCEL_ENV==='preview' && process.env.VERCEL_GIT_COMMIT_REF==='perf/mobile-drawing-refresh-pressure' &&
     request.headers.get('x-buildtrack-client')==='web' && request.headers.get('x-buildtrack-split')==='1';
-  const bound=split && request.headers.get('x-buildtrack-binding')==='r2-v2' &&
+  const binding=request.headers.get('x-buildtrack-binding');
+  const bound=split && (binding==='r2-v2'||binding==='r2-v3') &&
     !request.headers.has('x-buildtrack-plan-catalog') && !request.headers.has('x-buildtrack-compare');
+  const liveSession=bound && binding==='r2-v3';
+  let session;
+  try {
+    session = member ?? (liveSession ? await splitIdentity(request) :
+      await verifiedBearer(request,undefined,{reportUnavailable:true,cancelAuthOnDisconnect:true}));
+  } finally {
+    // Auth can reject or resolve with an SDK error when fetch is aborted.
+    check(!request.signal.aborted,'NETWORK');
+  }
+  check(session,'SESSION');
+  const {client,token,authUser:{id:owner}} = session;
+  const lease='lease' in session ? session.lease : undefined;
+  if(liveSession)check(lease,'SESSION');
+  const authenticated = Date.now();
+  if (!recovering && !member) check(checkRateLimit('copilot:'+owner,45,60000).allowed,'RATE');
   if(split){
     check(!('is_anonymous' in session.authUser && session.authUser.is_anonymous),'FORBIDDEN');
     check(checkRateLimit('storage-resolve:'+owner,180,60000).allowed,'RATE');
@@ -133,7 +139,8 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     const readRegistry=async()=>{
       const start=Date.now();
       const params={...keys,p_actor:owner,p_page:page};
-      const resolver=bound ? client.rpc('server_cloudflare_binding_v2',{...keys,p_actor:owner})
+      const resolver=lease ? client.rpc('server_cloudflare_session_v3',{...keys,p_actor:owner,p_session:lease.sessionId})
+        : bound ? client.rpc('server_cloudflare_binding_v2',{...keys,p_actor:owner})
         : split ? client.rpc('server_cloudflare_sheet_v1',{...keys,p_actor:owner})
         : transportV2
         ? client.rpc('server_plan_read_v2',{...params,p_compare:comparison})
@@ -172,6 +179,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     const errors = [visible.error,service.error].filter(Boolean);
     if(bound&&errors.length)console.info('binding-v2','live-error');
     if(split) check(!errors.length,'UNAVAILABLE');
+    if(lease)check(validSessionSnapshot(lease,service.data),'FORBIDDEN');
     if(bound){
       if(!service.data?.registryVerified||!visible.data)console.info('binding-v2','live-denied');
       check(service.data?.registryVerified===true,'FORBIDDEN');
@@ -256,7 +264,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     return readPreparedV2(delegated ? null : client,stored,asset,projectId,planId,canonical,comparison,request.signal);
   };
   const objects=Promise.all([
-    joint ? readVerifiedReplica(asset,180,revision,s.prepared.etag)
+    joint ? readVerifiedReplica(asset,lease?120:180,revision,s.prepared.etag)
       : eu ? signAuthorizedObject(client,asset,180,{revision})
       : signAuthorizedObject(client,asset,180),
     preparedPage(),
@@ -271,6 +279,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   });
   check(url?.startsWith('https://'),'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
+  if(lease)check(validSessionSnapshot(lease,s),'FORBIDDEN');
   if (delegated) check(prepared,'UNAVAILABLE');
   // During KV propagation, repeat the complete authorized v1 flow exactly
   // once. Neither a rejected session nor a failed policy may take this path.
@@ -304,7 +313,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   // Server-only identity for coverage reporting. Never include a storage
   // identifier in the client response or use it to bypass a plan lookup.
   const sheet=joint && prepared ? sheetDigest(owner,projectId,plan,assetId) : undefined;
-  if(sheet) console.info('plan-cloudflare',bound?'eu-r2+kv binding=v2':'eu-r2+kv',timing,checks?.masks?'checks=joint':'checks=separate');
+  if(sheet) console.info('plan-cloudflare',lease?'eu-r2+kv binding=v3':bound?'eu-r2+kv binding=v2':'eu-r2+kv',timing,checks?.masks?'checks=joint':'checks=separate');
   const surveyIdentity=member&&prepared&&typeof s.prepared?.etag==='string'?
     s.prepared.etag.replaceAll('"',''):undefined;
   return {data:{assetId,url,...(sheet?{sheet}:{}),...(sheet&&checks?.masks?{volumeChecks:checks.masks}:{}),

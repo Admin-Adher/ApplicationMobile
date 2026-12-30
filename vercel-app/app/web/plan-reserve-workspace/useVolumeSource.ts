@@ -85,7 +85,7 @@ async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,toke
   const read=()=>requestPlanFile({task:'plan',projectId,planId,page,lang},{
     Authorization:'Bearer '+token,'X-BuildTrack-Client':'web',
     'X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
-    ...(split?{'X-BuildTrack-Split':'1','X-BuildTrack-Volume-Checks':'families-v1','X-BuildTrack-Binding':'r2-v2'}:{}),
+    ...(split?{'X-BuildTrack-Split':'1','X-BuildTrack-Volume-Checks':'families-v1','X-BuildTrack-Binding':'r2-v3'}:{}),
   },signal,false);
   return split ? duringSplitGrant(read) : read();
 }

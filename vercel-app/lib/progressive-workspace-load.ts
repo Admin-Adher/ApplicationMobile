@@ -1,4 +1,4 @@
-import { pendingForegroundRead } from './plan-read-priority';
+import { pendingForegroundRead, splitPreviewSync } from './plan-read-priority';
 
 // Share only scheduling state. Overlapping grants have one deadline,
 // including any further clicks while an expired grant is still in flight.
@@ -47,6 +47,7 @@ export function publishWhenCurrent<T>(
 
 /** Limit database pressure; newly opened modules take the next free slot. */
 export function createWorkspaceReadQueue(priority: (table: string) => number, concurrency = 4, plansReady = false, liveSync = false) {
+  const splitSync = liveSync && splitPreviewSync();
   let running = 0;
   let slowUntil = 0;
   let essential = 0;
@@ -55,12 +56,18 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
   const pending: { table: string; run: () => void }[] = [];
   let waiting: Promise<void> | undefined;
   const pump = () => {
-    pending.sort((a, b) => priority(b.table) - priority(a.table));
     // When Plans is already populated, even its dependencies are refreshes.
     // Avoid a burst before a click and let queued reads yield to the drawing.
     // A tab change calls pump() again and immediately restores normal capacity.
     const plans = priority('site_plans') >= 10;
     const refreshingPlans = plansReady && plans;
+    // On reopening, restore the current site and sheet list ahead of the
+    // much larger reserve transfer. Company visibility is needed before
+    // publishing reserves anyway. Never reorder across tab priorities.
+    const rank = (table: string) => table === 'chantiers' ? 3 :
+      table === 'site_plans' ? 2 : table === 'companies' ? 1 : 0;
+    pending.sort((a, b) => priority(b.table) - priority(a.table) ||
+      (splitSync && refreshingPlans ? rank(b.table) - rank(a.table) : 0));
     if (!plans && handoff !== undefined) {
       clearTimeout(handoff);
       handoff = undefined;
@@ -75,6 +82,10 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
       // them with gallery, history and other unrelated tables.
       if (plans && !plansReady && priority(pending[0].table) <= 0 &&
           (essential > 0 || handoff !== undefined)) return;
+      // On a cold split start the initial five lists have now finished.
+      // Start a real secondary read immediately and keep one in progress,
+      // without releasing four competing requests as the picker opens.
+      if (splitSync && plans && running && priority(pending[0].table) <= 0) return;
       if (refreshingPlans || priority(pending[0].table) <= 0) {
         // Slow database responses can cause several secondary reads to
         // time out and retry together. Leave capacity for the PDF and pins
@@ -112,7 +123,7 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
             if (needed && --essential === 0 && reserveReadStarted && pending.length &&
                 priority('site_plans') >= 10 && priority(pending[0].table) <= 0) {
               reserveReadStarted = false;
-              handoff = setTimeout(() => { handoff = undefined; pump(); }, 1_000);
+              if (!splitSync) handoff = setTimeout(() => { handoff = undefined; pump(); }, 1_000);
             }
             pump();
           });

@@ -1,4 +1,5 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
+import {generateKeyPairSync,sign} from 'node:crypto';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {planMediaType} from '../lib/copilot/plan-wire';
@@ -45,6 +46,18 @@ const headers={Accept:planMediaType,Authorization:'Bearer fixture','x-buildtrack
   'x-buildtrack-client':'web','x-buildtrack-split':'1','x-buildtrack-media-protocol':'1',
   'x-buildtrack-volume-checks':'families-v1','content-type':'application/json'};
 const signal=new AbortController().signal;
+const pair=generateKeyPairSync('ec',{namedCurve:'P-256'});
+const pub={...pair.publicKey.export({format:'jwk'}),kid:'fixture-key',alg:'ES256',use:'sig'};
+const sid='30000000-2222-4333-8444-555555555555';
+function signed(values:Record<string,unknown>={}){
+  const encode=(value:unknown)=>Buffer.from(JSON.stringify(value)).toString('base64url');
+  const body=encode({alg:'ES256',kid:pub.kid,typ:'JWT'})+'.'+encode({sub:owner,
+    exp:Math.floor(Date.now()/1000)+3600,session_id:sid,iss:'https://db.invalid/auth/v1',
+    is_anonymous:false,aud:'authenticated',role:'authenticated',...values});
+  return 'Bearer '+body+'.'+sign('sha256',Buffer.from(body),{
+    key:pair.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url');
+}
+let lastScoped:string|null,sessionArgs:unknown;
 const supabase:string[]=[],reads:Request[]=[];
 const byKey=new Map(Object.entries(masks).map(([family,mask])=>[profileKey('preview/'+branch,org,owner,
   {owner,projectId:site,add:0,remove:0,family:family as Review['family']}),mask]));
@@ -95,7 +108,13 @@ beforeEach(()=>{
     }
     if(url.hostname!=='db.invalid')throw Error('unexpected network request');
     const path=url.pathname.split('/').pop()!;
+    if(path==='jwks.json')return Response.json({keys:[pub]});
     supabase.push(path);
+    if(path==='server_cloudflare_session_v3'){
+      sessionArgs=await req.json();
+      return Response.json(registry);
+    }
+    if(path==='plan_open_visible')lastScoped=req.headers.get('authorization');
     if(path==='user')return Response.json(auth.user);
     if(path==='server_cloudflare_binding_v2'||path==='server_cloudflare_sheet_v1'||path==='server_plan_read_v2')return Response.json(registry);
     if(path==='plan_open_visible')return Response.json(rls);
@@ -266,5 +285,61 @@ describe('immutable R2 binding, fresh authorization',()=>{
     expect(supabase).toContain('server_plan_read_v2');
     expect(supabase).not.toContain('server_cloudflare_binding_v2');
     expect(f.manifest).not.toHaveBeenCalled();
+  });
+});
+
+describe('live split session in the authorized preview',()=>{
+  const joint=(Authorization=signed())=>open({'x-buildtrack-binding':'r2-v3',Authorization});
+  const proof={live:'d'.repeat(64),digest:'e'.repeat(64)};
+  const bound={...rpc,sessionVerified:true,sessionUntil:null,
+    prepared:{version:2,etag:rpc.prepared.etag,assetId:asset.asset_id,proof}};
+  beforeEach(()=>{registry=bound;f.manifest.mockResolvedValue({version:2,store:'kv'});});
+  it('uses the original bearer for RLS and checks the session anew on every opening',async()=>{
+    const token=signed();
+    const result=await joint(token);
+    expect(lastScoped).toBe(token);
+    expect(sessionArgs).toEqual({p_actor:owner,p_session:sid,p_site:site,p_plan:plan});
+    expect(supabase.slice().sort()).toEqual(['plan_open_visible','server_cloudflare_session_v3']);
+    expect(f.replica.mock.calls[0][1]).toBe(120);
+    expect(result.data.sheet).toMatch(/^[a-f0-9]{64}$/);
+    expect(JSON.stringify(result.data)).not.toContain(sid);
+    registry=null;
+    await expect(joint(token)).rejects.toThrow('FORBIDDEN');
+    registry=bound;
+    rls=null;
+    await expect(joint(token)).rejects.toThrow('FORBIDDEN');
+    expect(supabase.filter(n=>n==='server_cloudflare_session_v3')).toHaveLength(3);
+    expect(f.manifest).toHaveBeenCalledOnce();
+    expect(f.replica).toHaveBeenCalledOnce();
+    expect(f.kv).toHaveBeenCalledOnce();
+  });
+  it('does not release media when session proof, membership, policy or account does not match',async()=>{
+    for(const delta of [{sessionVerified:false},{sessionVerified:undefined},{sessionUntil:1},
+      {sessionUntil:undefined},{authority:{...authority,user_id:'other'}},
+      {authority:{...authority,membership_status:'inactive'}},{revision_number:2},
+      {control:{enabled:true,details:{minimum_media_protocol:2}}}]){
+      registry={...bound,...delta};
+      await expect(joint()).rejects.toThrow('FORBIDDEN');
+    }
+    expect(f.manifest).not.toHaveBeenCalled();
+    expect(f.replica).not.toHaveBeenCalled();
+    expect(supabase.some(n=>n==='user'||n==='server_cloudflare_binding_v2')).toBe(false);
+  });
+  it('rejects invalid identity claims before invoking either database reader',async()=>{
+    for(const values of [{session_id:null},{session_id:'bad'},{sub:'someone'},{client_id:'oauth'},
+      {aud:'another'},{role:'anon'},{is_anonymous:true},{iss:'https://other.invalid/auth/v1'},
+      {nbf:Math.floor(Date.now()/1000)+7200},{exp:1}]){
+      await expect(joint(signed(values))).rejects.toThrow();
+    }
+    expect(supabase).toEqual([]);
+    expect(f.manifest).not.toHaveBeenCalled();
+    expect(f.replica).not.toHaveBeenCalled();
+  });
+  it('stays on the normal reader outside the named branch',async()=>{
+    vi.stubEnv('VERCEL_GIT_COMMIT_REF','another');
+    registry=rpc;
+    await joint();
+    expect(supabase).toContain('user');
+    expect(supabase).not.toContain('server_cloudflare_session_v3');
   });
 });

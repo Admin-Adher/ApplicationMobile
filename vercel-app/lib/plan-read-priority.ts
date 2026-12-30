@@ -26,6 +26,17 @@ export function foregroundRead<T>(request: () => Promise<T>): Promise<T> {
 
 export function pendingForegroundRead() { return idle; }
 
+// Scheduling only. Independent of instrumentation, token, site and revision.
+// Standalone bundles and all other deployments retain the normal queue.
+export function splitPreviewSync() {
+  if (typeof window === 'undefined') return false;
+  try {
+    return process.env.NEXT_PUBLIC_VERCEL_ENV === 'preview' &&
+      process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === 'perf/mobile-drawing-refresh-pressure' &&
+      new URLSearchParams(window.location.search).get('choose') === 'split';
+  } catch { return false; }
+}
+
 // Keep the gap between a drawing and the next tap free of speculative
 // requests. Joining the existing foreground burst keeps its 8 s ceiling.
 // Only scheduling state is shared, never a document or its authorization.
