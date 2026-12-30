@@ -28,10 +28,21 @@ function fixture({angle=17,reverse=false,mirror=false,divider=false,broken=false
   }
   const level:VolumeLevel={id:'a',label:'',width,height,pins:[],rooms:[],structuralWalls:walls,
     footprints:[[at(-95,-72),at(95,-72),at(95,87),at(-95,87)]],doors:[door]};
-  return {sheet:{width,height,pixels},level,front,side,stub,across,bridge,doubled,door,walls};
+  return {sheet:{width,height,pixels},level,front,side,stub,across,bridge,doubled,door,walls,line};
 }
 
 describe('Competing wall orientations in a rectangular wing',()=>{
+  it.each([{angle:12},{angle:-27,mirror:true},{angle:36,reverse:true}])(
+    'restores a detached corner only when both tips followed the removed stroke at $angle degrees',options=>{
+      const {sheet,level,line,side}=fixture(options);
+      const front=line(-46,0,34,0),echo=line(-46,-5,42,.4);
+      const run=(openings:typeof side[])=>skewReturns(sheet,{...level,
+        structuralWalls:[front,side,echo],openings});
+      const [a,b]=run([]);
+      expect(a).not.toBe(front);
+      expect([a.a,a.b].some(p=>p===b.a||p===b.b)).toBe(true);
+      expect(run([line(34,0,37,0)])).toEqual([front,side]);
+    });
   it.each([{angle:17},{angle:-27,mirror:true},{angle:36,reverse:true}])(
     'retains the measured angled wall and both sides of the doorway at $angle degrees',options=>{
       const {sheet,level,front,side,stub,door,walls}=fixture(options);

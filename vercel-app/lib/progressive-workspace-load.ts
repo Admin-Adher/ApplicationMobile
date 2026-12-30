@@ -15,7 +15,10 @@ export async function duringSplitGrant<T>(read: () => Promise<T>): Promise<T> {
         resumeRefresh = undefined;
         resolve();
       };
-      const timer = setTimeout(resume, 2500);
+      // On the split preview a slow sheet-list refresh may finish before
+      // the live checks do. Keep the next bulk RPC out of that interval.
+      // Never cancel a running transfer or extend the first click's bound.
+      const timer = setTimeout(resume, splitPreviewSync() ? 4000 : 2500);
       resumeRefresh = resume;
     });
   }

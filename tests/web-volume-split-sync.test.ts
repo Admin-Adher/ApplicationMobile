@@ -85,6 +85,27 @@ describe('split picker workspace priority',()=>{
     await Promise.all(['companies','lots','site_plans'].map(t=>queue.run(t,async()=>sent.push(t))));
     expect(sent).toEqual(['site_plans','companies','lots']);
   });
+  it('lets a slow list finish and limits the wait for reserves to four seconds from the first click',async()=>{
+    const queue=createWorkspaceReadQueue(priority,4,true,true);
+    const plans=deferred(),access=deferred();
+    const rows=vi.fn(async()=>true);
+    const current=queue.run('site_plans',()=>plans.task);
+    const next=queue.run('reserves',rows);
+    await vi.advanceTimersByTimeAsync(0);
+    const grant=duringSplitGrant(()=>access.task);
+    await vi.advanceTimersByTimeAsync(2800);
+    plans.end();
+    await current;
+    const overlap=duringSplitGrant(()=>access.task);
+    await vi.advanceTimersByTimeAsync(1199);
+    expect(rows).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(next).resolves.toBe(true);
+    access.end();
+    await Promise.all([grant,overlap]);
+    expect(rows).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it('releases other transfers on navigation and propagates a refusal unchanged',async()=>{
     let plans=true;
     const queue=createWorkspaceReadQueue(table=>plans?priority(table):table==='messages'?10:0,4,false,true);

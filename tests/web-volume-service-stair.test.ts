@@ -7,10 +7,10 @@ function utility({flip=false,blank=false,filled=false,bridge=false,noTap=false,s
   const pixels=new Uint32Array(width*height).fill(0xffffffff);
   const point=(x:number,y:number)=>({x:(flip?80.5+y:500.5-x)*100/width,y:(flip?500.5-x:80.5+y)*100/height});
   const line=(x:number,y:number,X:number,Y:number)=>({a:point(x,y),b:point(X,Y)});
-  function ink(x:number,y:number,X:number,Y:number){
+  function ink(x:number,y:number,X:number,Y:number,color=0xff040404){
     for(let i=x;i<=X;i++)for(let j=y;j<=Y;j++){
       const p=point(i,j);
-      pixels[Math.floor(p.y*height/100)*width+Math.floor(p.x*width/100)]=0xff040404;
+      pixels[Math.floor(p.y*height/100)*width+Math.floor(p.x*width/100)]=color;
     }
   }
   const head=line(-13,0,50,0),spine=line(0,0,0,91),end=line(-11,6,-11,107);
@@ -45,10 +45,29 @@ function utility({flip=false,blank=false,filled=false,bridge=false,noTap=false,s
     footprints:[[point(-45,-20),point(95,-20),point(95,332),point(-45,332)]],
     stairs:[[point(39,107),point(7,107),point(7,220),point(39,220)]],
     stairRuns:[{steps:18,ascent:-1}],doors:[line(50,44,50,64),line(50,121,50,140)]};
-  return {sheet:{width,height,pixels},level,head,spine,top,leg,main,echo,notch,side,walls,line};
+  return {sheet:{width,height,pixels},level,head,spine,top,leg,main,echo,notch,side,walls,line,ink};
 }
 
 describe('Service room beside a numbered flight',()=>{
+  it.each([true,false])('joins a masked landing stroke to a square pier without blocking an entrance, flipped %s',flip=>{
+    const {sheet,level,main,ink,line}=utility({flip});
+    ink(41,97,51,107);
+    ink(42,98,50,106,0xff808080);
+    ink(36,104,41,107);
+    const run=()=>serviceStair(sheet,level,()=>true)!.updated;
+    expect(run().posts).toBeUndefined();
+    ink(32,104,33,106,0xffdcdcdc);
+    const result=run();
+    expect(result.posts).toHaveLength(1);
+    expect(result.posts![0].square).toBe(true);
+    expect(result.posts![0].a.x).toBeCloseTo(line(41,102,51,102).a.x,7);
+    expect(result.structuralWalls).not.toContain(main);
+    expect(result.doors).toBe(level.doors);
+    expect(result.stairs).toBe(level.stairs);
+    expect(serviceStair(sheet,{...level,passages:[line(30,104,44,104)]},()=>true)!.updated.posts).toBeUndefined();
+    ink(41,97,51,107,0xffffffff);
+    expect(run().posts).toBeUndefined();
+  });
   it('distinguishes the counter and three furniture outlines from walls without moving the stairs or the doors',()=>{
     for(const flip of [true,false]){
       const {sheet,level,head,spine,top,leg,main,echo,notch,side}=utility({flip});

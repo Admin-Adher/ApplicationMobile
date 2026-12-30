@@ -178,13 +178,17 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const frame:RGB=blue?[104,142,191]:[128,140,146];
     const panel:RGB=blue?[187,211,242]:[211,222,224];
     const pos=(t:number,d:number)=>({x:a.x+dx*t-d*dy/span,y:a.y+sine*(dy*t+d*dx/span)});
-    strip(a,b,gauge*.58,0,.022,frame,frame);
+    // Keep the two staggered runners legible from directly above. A
+    // frame-coloured sill used to hide both offsets in the plan view.
+    strip(a,b,gauge*.58,0,.022,frame,blue?[192,211,243]:[223,224,220]);
     for(const dir of [-1,1]){
-      const at=(t:number)=>pos((dir<0?0:.49)+.51*t,dir*gauge*.105);
+      const at=(t:number)=>pos((dir<0?0:.49)+.51*t,dir*gauge*.14);
       strip(at(0),at(1),gauge*.15,.022,.82,panel,panel);
       strip(at(0),at(1),gauge*.19,.82,.84,frame,frame);
       const inset=Math.min(.09,.34*gauge/span);
       for(const t of [0,1])strip(at(t),at(t===0?inset:1-inset),gauge*.19,.022,.84,frame,frame);
+      const end=dir<0?1:0;
+      strip(at(end),at(end===0?inset:1-inset),gauge*.28,.84,.845,frame,blue?[76,117,166]:[85,101,108]);
     }
   }
   function swing(a:Point,b:Point,gauge:number){

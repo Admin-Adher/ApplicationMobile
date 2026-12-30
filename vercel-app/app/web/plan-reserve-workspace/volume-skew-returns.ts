@@ -33,6 +33,7 @@ export function skewReturns(sheet:SheetPixels,level:VolumeLevel):WallTrace[]{
   };
   type Line=ReturnType<typeof frame>;
   const lines=walls.map(frame),access=doors.map(frame),remove=new Set<WallTrace>();
+  const doubled=new Map<Line,Line>();
   const basins=sinks.map(q=>q.map(px));
   const parallel=(l:Line,m:Line)=>Math.abs(l.u*m.u+l.v*m.v)>.98;
   const near=(l:Line,p:Point)=>l.t(p)>=-3&&l.t(p)<=l.len+3&&Math.abs(l.d(p))<=3;
@@ -152,6 +153,7 @@ export function skewReturns(sheet:SheetPixels,level:VolumeLevel):WallTrace[]{
       if(solid<22&&!(bar.len>2*l.len&&hi-lo>l.len*.97&&solid>=15&&
          solid+faint>=22&&detached===0))continue;
       remove.add(l.wall);
+      doubled.set(l,bar);
       bars.add(bar);
       break;
     }
@@ -159,5 +161,39 @@ export function skewReturns(sheet:SheetPixels,level:VolumeLevel):WallTrace[]{
       for(const bar of bars)if(grid(l,bar)){remove.add(l.wall);break;}
     }
   }
-  return remove.size?walls.filter(l=>!remove.has(l)):walls;
+  if(!remove.size)return walls;
+  const kept=walls.filter(l=>!remove.has(l));
+  // Two corners may have snapped to different points on the discarded
+  // stroke. Restore the intersection only inside continuous wall ink,
+  // with no intervening opening, third support or independent end.
+  const protectedLines=[doors,level.passages,level.halls,level.slidingAccess,level.suiteAccess,
+    level.sideAccess,level.sliders,level.thresholds,level.openings,level.rails,level.posts,level.panelTracks];
+  if(!doubled.size||protectedLines.some(a=>a&&a.length>200))return kept;
+  const guards=protectedLines.flatMap(a=>a??[]);
+  if(guards.length>640||guards.some(g=>!valid(g?.a)||!valid(g.b)))return kept;
+  const guard=guards.map(frame);
+  const edits=new Map<WallTrace,WallTrace>();
+  const move=(l:Line,p:Point,tip:Point)=>p===l.a?{a:tip,b:l.wall.b}:{a:l.wall.a,b:tip};
+  for(const [old,bar] of doubled){
+    if(bar.len<20||remove.has(bar.wall)||edits.has(bar.wall))continue;
+    for(const p of [bar.a,bar.b]){
+      if(Math.abs(old.d(p))>.4||old.t(p)<3||old.t(p)>old.len-3||guard.some(g=>near(g,p)))continue;
+      const links=lines.filter(r=>r!==bar&&!remove.has(r.wall)&&near(r,p));
+      if(links.length!==1)continue;
+      const r=links[0],q=length(r.a,p)<length(r.b,p)?r.a:r.b;
+      if(edits.has(r.wall)||r.len<16||Math.abs(r.u*bar.u+r.v*bar.v)>.02||
+         Math.abs(old.d(q))>.4||Math.abs(bar.d(q))>.55||guard.some(g=>near(g,q)))continue;
+      const t=-r.d(bar.a)/(bar.v*r.u-bar.u*r.v);
+      const extension=p===bar.a?-t:t-bar.len;
+      if(!(extension>1&&extension<3))continue;
+      const tip={x:bar.a.x+t*bar.u,y:bar.a.y+t*bar.v};
+      if(length(q,tip)>.55||!Array.from({length:10},(_,i)=>.12+.76*(i+.5)/10)
+        .every(k=>tone(p.x+k*(tip.x-p.x),p.y+k*(tip.y-p.y))<135))continue;
+      const joint={x:tip.x*100/w,y:tip.y*100/h};
+      edits.set(bar.wall,move(bar,p,joint));
+      edits.set(r.wall,move(r,q,joint));
+      break;
+    }
+  }
+  return edits.size?kept.map(l=>edits.get(l)??l):kept;
 }

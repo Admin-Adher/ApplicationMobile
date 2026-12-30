@@ -163,6 +163,7 @@ export function serviceStair(sheet:SheetPixels,level:VolumeLevel,gate:(gap:WallT
       // every connection at its ends, including the adjoining hall.
       const beams=horizontal.filter(l=>l.y<headY&&l.y>=headY-4&&l.x<=mate[0].x&&
         l.X>flank+width*.5&&l.X<flank+width);
+      let pier:(WallTrace & {square:true})|undefined;
       if(beams.length===1){
         const beam=beams[0];
         const echoes=horizontal.filter(l=>l.x>=beam.x&&Math.abs(l.x-mate[0].x)<1&&
@@ -175,6 +176,48 @@ export function serviceStair(sheet:SheetPixels,level:VolumeLevel,gate:(gap:WallT
           })>=18){
             cut.push(echo.line);
             repairs.push(echo.line);
+            // A tread number can mask a short section of both faces.
+            // Require the boxed grey pier, paired dark strokes under it,
+            // a single narrow break with faint print, then the same fill
+            // on the existing beam. Never span a door or blank passage.
+            const thick=echo.y-beam.y;
+            const jamb=local.filter(l=>Math.abs(l.x-sideX)<.4&&l.X-l.x<.4&&
+              l.y<beam.y-12&&l.Y>echo.y+8);
+            const face=(s:number)=>dark(s,beam.y,98)&&dark(s,echo.y,120)&&
+              dark(s,beam.y+thick*.35,175);
+            let gap=0,strokes=0,print=0;
+            for(let i=1;i<=16;i++){
+              const s=beam.X+i;
+              if(face(s))strokes++;
+              else if(strokes)break;
+              else{
+                gap++;
+                if([0,1,2,3].some(z=>dark(s,beam.y+z,240)&&!dark(s,beam.y+z,165)))print++;
+              }
+            }
+            if(jamb.length===1&&gap>=4&&gap<=9&&strokes>=4&&print>=2&&
+               (level.posts?.length??0)<200&&count(k=>face(beam.X-1-k*9))>=18){
+              const flankWall=jamb[0];
+              for(let size=8;size<=12;size++){
+                const outer=sideX+1,edge=outer-size,top=echo.y-size,mid=echo.y-size/2;
+                if(Math.abs(edge-beam.X-gap-strokes)>2||edge-beam.X>17)continue;
+                const core=(k:number)=>edge+1+k*(size-2);
+                if(count(k=>dark(core(k),top,85)&&dark(core(k),echo.y,135)&&
+                  dark(edge,top+1+k*(size-2),85)&&dark(outer,top+1+k*(size-2),85))<16||
+                  count(k=>dark(core(k),top+2,170)&&!dark(core(k),top+2,65))<11)continue;
+                const link=line(beam.X,beam.y,edge,beam.y),column=line(edge,mid,outer,mid);
+                if(local.some(l=>l!==flankWall&&l!==beam&&l!==echo&&l.X>beam.X+.5&&
+                  l.x<outer+1&&l.Y>top-.5&&l.y<echo.y+.5)||
+                  guards.some(g=>g.X>beam.X-1&&g.x<outer+1&&g.Y>top-1&&g.y<echo.y+1)||
+                  !clear(link)||!clear(column))break;
+                pier={...column,square:true};
+                cut.push(beam.line,flankWall.line);
+                add.push(line(beam.x,beam.y,edge,beam.y),line(sideX,flankWall.y,sideX,top),
+                  line(sideX,echo.y,sideX,flankWall.Y));
+                repairs.push(link,pier);
+                break;
+              }
+            }
           }
         }
       }
@@ -222,6 +265,7 @@ export function serviceStair(sheet:SheetPixels,level:VolumeLevel,gate:(gap:WallT
       }
       const updated={...level,serviceSinks:sinks,serviceCounters:counters,serviceCabinets:cabinets,
         structuralWalls:[...walls.filter(l=>!cut.includes(l)),...add],
+        ...(pier?{posts:[...level.posts??[],pier]}:{}),
         ...(sill?{thresholds:[...level.thresholds??[],sill]}:{}),
         ...(opening?{openings:[...level.openings??[],opening]}:{})};
       return {updated,repairs,gaps:[] as WallTrace[],sinks,opening};
