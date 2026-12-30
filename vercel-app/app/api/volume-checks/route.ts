@@ -38,6 +38,7 @@ async function body(request:Request){
 // storage key or another person's preferences. A preview never shares a
 // namespace with production, even when both point at the same store.
 export async function POST(request:Request){
+  const started=Date.now();
   try{
     // Bound the *entire* read before touching storage. A stalled membership
     // check must not consume the full function lifetime or authorize a late write.
@@ -71,13 +72,35 @@ export async function POST(request:Request){
     const key=profileKey(environment,scope.org,auth.authority.userId,change);
     const url='https://'+account+'.r2.cloudflarestorage.com/'+bucket+'/'+key;
     const client=r2Client();
-    const signal=AbortSignal.any([request.signal,AbortSignal.timeout(6000)]);
-    const mask=await exchange(change,async args=>{
-      signal.throwIfAborted();
-      const signed=await client.sign(url,{...args,signal,redirect:'error',cache:'no-store'});
-      return fetch(signed,{signal,redirect:'error',cache:'no-store'});
+    // Bound the entire exchange, including signing, reading the two bytes
+    // and cancelling unused bodies. A stalled transport may ignore abort.
+    // Leave room inside the reader's deadline. Never retry a timed-out PUT.
+    const readOnly=!change.add&&!change.remove;
+    const remaining=Math.min(6000,(readOnly?9500:15000)-(Date.now()-started));
+    if(remaining<=0)return result(503);
+    const deadline=new AbortController();
+    const signal=AbortSignal.any([request.signal,deadline.signal]);
+    signal.throwIfAborted();
+    const timer=setTimeout(()=>deadline.abort(),remaining);
+    let cancel!:()=>void;
+    const cancelled=new Promise<never>((_,reject)=>{
+      cancel=()=>reject(Error('STORAGE_ABORT'));
+      signal.addEventListener('abort',cancel,{once:true});
     });
-    return result(200,mask);
+    try{
+      const latest=exchange(change,async args=>{
+        signal.throwIfAborted();
+        const signed=await client.sign(url,{...args,signal,redirect:'error',cache:'no-store'});
+        signal.throwIfAborted();
+        return fetch(signed,{signal,redirect:'error',cache:'no-store'});
+      });
+      const mask=await Promise.race([latest,cancelled]);
+      signal.throwIfAborted();
+      return result(200,mask);
+    }finally{
+      clearTimeout(timer);
+      signal.removeEventListener('abort',cancel);
+    }
   }catch(e){
     return result(e instanceof CopilotError&&e.code==='FORBIDDEN'?403:503);
   }

@@ -306,6 +306,51 @@ describe('POST /api/volume-checks',()=>{
       expect(send).not.toHaveBeenCalled();
     }finally{vi.useRealTimers();}
   });
+  it.each(['sign','read','body','write','cancel'])('bounds a stalled %s without replaying or starting late writes',async stage=>{
+    vi.useFakeTimers();
+    try{
+      let finish!:()=>void;
+      const stall=new Promise<void>(resolve=>{finish=resolve;});
+      if(stage==='sign')mocks.sign.mockImplementationOnce(async(url:string,init:RequestInit)=>{
+        await stall;return new Request(url,init);
+      });
+      if(stage==='read')send.mockImplementationOnce(async()=>{await stall;return status(404);});
+      if(stage==='body'){
+        const response=stored('00');
+        vi.spyOn(response,'text').mockImplementation(async()=>{await stall;return '00';});
+        send.mockResolvedValueOnce(response);
+      }
+      if(stage==='cancel'){
+        const response=new Response('busy',{status:404});
+        vi.spyOn(response.body!,'cancel').mockReturnValue(stall);
+        send.mockResolvedValueOnce(response);
+      }
+      if(stage==='write')send.mockResolvedValueOnce(status(404)).mockImplementationOnce(async()=>{
+        await stall;return status(200);
+      });
+      let received:Response|undefined;
+      const pending=post(request()).then(response=>{received=response;});
+      await vi.advanceTimersByTimeAsync(6001);
+      const expired=received;
+      finish();await pending;await vi.advanceTimersByTimeAsync(5);
+      expect(expired?.status).toBe(503);
+      expect(send).toHaveBeenCalledTimes(stage==='sign'?0:stage==='write'?2:1);
+    }finally{vi.useRealTimers();}
+  });
+  it('leaves time for a read response after slow authentication and never signs a late write',async()=>{
+    vi.useFakeTimers();
+    try{
+      mocks.auth.mockImplementationOnce(async()=>{await new Promise(resolve=>setTimeout(resolve,7500));return user;});
+      send.mockImplementationOnce(async()=>{await new Promise(resolve=>setTimeout(resolve,4000));return status(404);});
+      let received:Response|undefined;
+      const pending=post(request(JSON.stringify(read))).then(response=>{received=response;});
+      await vi.advanceTimersByTimeAsync(9600);
+      const expired=received;
+      await vi.advanceTimersByTimeAsync(5000);await pending;
+      expect(expired?.status).toBe(503);
+      expect(send).toHaveBeenCalledOnce();
+    }finally{vi.useRealTimers();}
+  });
   it('fails closed on unavailable dependencies, abort, corruption and exhausted retries',async()=>{
     mocks.auth.mockRejectedValueOnce(Error('private session details'));
     await check(await post(request()),503);
