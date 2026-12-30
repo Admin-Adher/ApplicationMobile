@@ -5,7 +5,7 @@ import {afterPdfPaint,launchVolume,type VolumeLaunch,type VolumeRequest} from '.
 import type {SplitPdfOptions} from './split-pdf';
 import {duringSplitGrant} from '../../../lib/progressive-workspace-load';
 import {requestPlanFile} from '../copilot/plan-file-client';
-import {connectChecks} from './volume-share';
+import {connectChecks,initialCheckMask} from './volume-share';
 import { supabaseBrowser } from '../../../lib/supabase-browser';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import {
@@ -85,7 +85,7 @@ async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,toke
   const read=()=>requestPlanFile({task:'plan',projectId,planId,page,lang},{
     Authorization:'Bearer '+token,'X-BuildTrack-Client':'web',
     'X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
-    ...(split?{'X-BuildTrack-Split':'1'}:{}),
+    ...(split?{'X-BuildTrack-Split':'1','X-BuildTrack-Volume-Checks':'families-v1'}:{}),
   },signal,false);
   return split ? duringSplitGrant(read) : read();
 }
@@ -98,7 +98,7 @@ export function startVolumeRead(scope:VolumeRequest,options?:SplitPdfOptions){
 }
 
 export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:(step:Phase)=>void,
-  memo?:ReturnType<typeof shapeMemo>,launch?:VolumeLaunch):Promise<SheetGeometry> {
+  memo?:ReturnType<typeof shapeMemo>,launch?:VolumeLaunch):Promise<SheetGeometry & {initialMask?:number}> {
   const { userId, projectId, planId, page, lang, pilotUrl } = ticket;
   signal.throwIfAborted();
   if (!projectId || !userId || !planId || !ticket.revision || !Number.isSafeInteger(page) ||
@@ -106,6 +106,7 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
   phase?.('access');
   const session = await sessionFor(userId,signal);
   let result: SheetGeometry;
+  let initialMask:number|undefined;
   let pending:{key:string;shape:SheetGeometry}|undefined;
   if (pilotUrl !== undefined) {
     // openWebPdf owns the grant and revocation. Read the mounted bytes
@@ -150,8 +151,12 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
     // Fetch only the reconstruction code while the file grant is pending.
     // No PDF or analysis is read here. Retry the normal import on demand.
     if(!memo?.has())void import('./volume-tools').catch(()=>undefined);
-    const file=await readGrant(()=>(ticket.currentUrl?launch?.take(ticket,session.access_token,signal):undefined)
-      ??requestVolumeFile(ticket,session.access_token,signal));
+    let fromLaunch=false;
+    const file=await readGrant(()=>{
+      const current=ticket.currentUrl?launch?.take(ticket,session.access_token,signal):undefined;
+      fromLaunch=!!current;
+      return current??requestVolumeFile(ticket,session.access_token,signal);
+    });
     signal.throwIfAborted();
     const registry=!ticket.currentUrl&&!ticket.revision.startsWith('btmedia://')
       ? await readGrant(() => companionGrant(ticket,session.access_token,signal)):undefined;
@@ -175,13 +180,15 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
     signal.throwIfAborted();
     const shape=cached??await sheetGeometry(ticket,part.analysis,memory,[],lang,assetId,image,userId);
     if(key&&!cached)pending={key,shape};
+    if(fromLaunch && file.url===ticket.currentUrl && reviews && prepared && shape.withChecks)
+      initialMask=initialCheckMask(file.volumeChecks,shape.level.quality?.review);
     const pins=file.planPins??[];
     const check=shape.withChecks;
     result={...shape,level:{...shape.level,pins},withChecks:check?kinds=>({...check(kinds),pins}):undefined};
   }
   if ((await sessionFor(userId,signal)).access_token !== session.access_token) throw Error('SESSION');
   if(pending)memo?.save(pending.key,pending.shape);
-  return result;
+  return initialMask===undefined?result:{...result,initialMask};
 }
 
 // A provisional rendition may use only the PDF that is already completely
@@ -296,7 +303,7 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
       void readVolumeSheet(ticket,signal,phase=>{
         if(phase==='reading'||phase==='geometry')stopDraft();
         if(!signal.aborted)setLast({ticket,phase});
-      },memo,attempt===0?launch:undefined).then(result => {
+      },memo,attempt===0?launch:undefined).then(({initialMask,...result}) => {
         stopDraft();
         if(signal.aborted)return;
         setLocal(undefined);setLast({ticket,result});
@@ -313,7 +320,7 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
             if(!checked.quality)return;
             const level={...checked,quality:{...checked.quality,share}};
             setLast({ticket,result:{...result,level,uncertain:result.uncertain||!!checked.quality.report.remaining}});
-          });
+          },undefined,initialMask);
         }
       }).catch(e => {
         stopDraft();

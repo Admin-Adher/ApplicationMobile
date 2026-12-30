@@ -25,7 +25,7 @@ export async function requestFile(input: Input, headers: Record<string, string>,
       throw error;
     }
     if (typeof result?.url !== 'string' || typeof result.assetId !== 'string' || !result.assetId) throw Error('UNAVAILABLE');
-    return result as { url: string; assetId: string; sheet?:unknown; catalog?:unknown; renderVersion?:unknown; reviews?:unknown; prepared?:unknown } & PlanPinLayer;
+    return result as { url: string; assetId: string; sheet?:unknown; volumeChecks?:unknown; catalog?:unknown; renderVersion?:unknown; reviews?:unknown; prepared?:unknown } & PlanPinLayer;
   });
 }
 

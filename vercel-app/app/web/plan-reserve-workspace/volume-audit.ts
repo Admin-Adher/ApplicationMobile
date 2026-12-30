@@ -7,6 +7,8 @@ import { swingVoids } from './volume-swing-voids';
 import { connectedPassages, connectingDoors, joinDoorReturns } from './volume-connecting';
 import { basinWalls } from './volume-basin-walls';
 import { dressingPassages } from './volume-dressing';
+import { entryGrid } from './volume-entry-grid';
+import { wetPartitions } from './volume-wet-partitions';
 import { vanityDoors } from './volume-vanity-doors';
 import { wcEntry } from './volume-wc-entry';
 import { wcDoors } from './volume-wc-doors';
@@ -626,6 +628,37 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
           const id='door/'+spanId(old.a,old.b);
           if(before.flags.has(id))before.positions.set(id,mix(door.a,door.b,.5));
         });
+      }
+    }
+    const partition=wetPartitions(sheet,final.level,connectingGate);
+    if(partition.doors.length&&partition.walls.length<=512&&
+       (final.level.doors?.length??0)+partition.doors.length<=64){
+      const updated={...final.level,structuralWalls:partition.walls,
+        doors:[...final.level.doors??[],...partition.doors],
+        slidingAccess:[...final.level.slidingAccess??[],...partition.sliding]};
+      if(!measure(updated,false).flags.size){
+        final.level=updated;
+        for(const wall of partition.repairs){
+          const id='wall/partition/'+spanId(wall.a,wall.b);
+          before.flags.set(id,'wall');
+          before.positions.set(id,mix(wall.a,wall.b,.5));
+          before.checked++;
+        }
+        before.checked+=partition.sliding.length;
+      }
+    }
+    const priorWalls=final.level.structuralWalls;
+    const clean=entryGrid(sheet,final.level,connectingGate);
+    if(priorWalls&&clean!==priorWalls&&clean.length<=512){
+      const adjusted={...final.level,structuralWalls:clean};
+      if(!measure(adjusted,false).flags.size){
+        final.level=adjusted;
+        for(const wall of priorWalls)if(!clean.includes(wall)){
+          const id='wall/axis/'+spanId(wall.a,wall.b);
+          before.flags.set(id,'wall');
+          before.positions.set(id,mix(wall.a,wall.b,.5));
+          before.checked++;
+        }
       }
     }
     const restored=(final.level.doors??[]).slice(existing.length);

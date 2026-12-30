@@ -2,7 +2,7 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {afterEach,beforeAll,beforeEach,describe,expect,it,vi} from 'vitest';
 import {readReview,reviewIdentity,updateReview,type Category} from '../vercel-app/app/web/plan-reserve-workspace/volume-learning';
-import {connectChecks,delta,repeated,type Share} from '../vercel-app/app/web/plan-reserve-workspace/volume-share';
+import {connectChecks,delta,initialCheckMask,repeated,type Share} from '../vercel-app/app/web/plan-reserve-workspace/volume-share';
 import {CopilotError} from '../vercel-app/lib/copilot-input';
 import {exchange,parseProfile,profileKey,validMask,type ProfileChange,type StoreCall} from '../vercel-app/lib/volume-profile';
 
@@ -12,6 +12,41 @@ const status=(n:number)=>new Response(null,{status:n});
 const stored=(body:string,etag='"v1"',length='2')=>new Response(body,{headers:{etag,'content-length':length}});
 
 describe('Private volume check profiles',()=>{
+  const emptyStorage={getItem:()=>null,setItem:()=>{},removeItem:()=>{}};
+  const level={id:'plan',label:'Plan',width:1,height:1,pins:[]};
+  it('uses the exact family determined by the raster, including a zero mask',async()=>{
+    const masks={unit:0,collective:8,detached:128};
+    const ring=[{x:0,y:0},{x:1,y:0},{x:1,y:1}];
+    for(const family of ['unit','collective','detached'] as const){
+      const id=await reviewIdentity('account','site','plan','asset','rev',1,{
+        ...level,footprints:family==='detached'?[ring,ring]:[ring],rooms:Array(family==='unit'?4:5),
+      });
+      expect(id?.family).toBe(family);
+      const review=readReview(id!,emptyStorage);
+      expect(initialCheckMask(masks,review)).toBe(masks[family]);
+      for(const invalid of [null,{},[],{...masks,unit:256},{...masks,detached:'1'},{...masks,extra:0}])
+        expect(initialCheckMask(invalid,review)).toBeUndefined();
+    }
+  });
+  it('never substitutes the initial read for queued writes or explicit resets',async()=>{
+    const id=await reviewIdentity('account','site','plan','asset','rev',1,{
+      ...level,footprints:[[{x:0,y:0},{x:1,y:0},{x:1,y:1}]],rooms:[],
+    });
+    const review=readReview(id!,emptyStorage)!;
+    let value:string|null=JSON.stringify({add:2,remove:0});
+    const store={getItem:()=>value,setItem:(_:string,s:string)=>{value=s;},removeItem:()=>{value=null;}};
+    const send=vi.fn().mockResolvedValueOnce(2).mockResolvedValueOnce(0);
+    const updates:Share[]=[];
+    connectChecks({userId:'account',projectId:'site'},review,new AbortController().signal,
+      send,s=>updates.push(s),store,128);
+    await Promise.resolve();
+    expect(send.mock.calls[0][0]).toMatchObject({family:'unit',add:2,remove:0});
+    expect(updates.at(-1)).toMatchObject({state:'ready',shared:['door']});
+    updates.at(-1)!.send(0,255);
+    await Promise.resolve();
+    expect(send.mock.calls[1][0]).toMatchObject({family:'unit',add:0,remove:255});
+    expect(updates.at(-1)).toMatchObject({state:'ready',shared:[]});
+  });
   it('accepts only disjoint byte masks and the exact profile schema',()=>{
     for(const family of ['collective','detached','unit']){
       const value={...change,add:128,remove:127,family};

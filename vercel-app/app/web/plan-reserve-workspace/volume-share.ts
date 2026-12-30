@@ -6,6 +6,15 @@ type Store=Pick<Storage,'getItem'|'setItem'|'removeItem'>;
 type Scope={projectId:string;userId:string};
 const byte=(n:unknown):n is number=>typeof n==='number'&&Number.isInteger(n)&&n>=0&&n<=255;
 export const fromMask=(mask:number)=>categories.filter((_,i)=>mask&(1<<i));
+// Select only after reviewIdentity has classified the completed geometry.
+// Incomplete or unrecognized transport fields must not clear a preference.
+export function initialCheckMask(value:unknown,review:Review|undefined) {
+  if(!review||!value||typeof value!=='object'||Array.isArray(value)||
+     Object.keys(value).sort().join()!=='collective,detached,unit')return;
+  const masks=value as Record<Review['family'],unknown>;
+  const mask=masks[review.family];
+  if(byte(mask)&&byte(masks.unit)&&byte(masks.collective)&&byte(masks.detached))return mask;
+}
 export function repeated(id:Review,storage?:Store){
   const kinds=profileCategories(id,exportProfile(id,storage))??[];
   return categories.reduce((mask,k,i)=>kinds.includes(k)?mask|(1<<i):mask,0);
@@ -21,7 +30,7 @@ export function combine(first:Queue,next:Queue):Queue{
 // imports are uploaded on opening a sheet. Persist a pending delta so a
 // cancelled transfer can resume after the next authorized opening.
 export function connectChecks(scope:Scope,review:Review,signal:AbortSignal,
-  request:(body:object,signal:AbortSignal)=>Promise<number>,update:(share:Share)=>void,storage?:Store){
+  request:(body:object,signal:AbortSignal)=>Promise<number>,update:(share:Share)=>void,storage?:Store,initial?:number){
   const key='bt.volume.outbox.v1.'+review.scope;
   const empty={add:0,remove:0};
   let shared:Category[]=[],queue=empty,active=false;
@@ -67,5 +76,12 @@ export function connectChecks(scope:Scope,review:Review,signal:AbortSignal,
     void sync();
   }
   queue=read();
+  // An outstanding delta always goes through a fresh authorized exchange.
+  // Explicit refresh and every later send also use that normal path.
+  if(!queue.add&&!queue.remove&&byte(initial)){
+    shared=fromMask(initial);
+    notify('ready');
+    return;
+  }
   void sync();
 }

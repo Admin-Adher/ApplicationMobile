@@ -15,6 +15,7 @@ import { previewPins } from './copilot-plan';
 import { signAuthorizedObject } from './private-media-server';
 import {euEnabled,readVerifiedReplica} from './eu-replica';
 import {sheetDigest} from './cloudflare-sheet';
+import {beginVolumeChecks} from './volume-profile-store';
 import { checkRateLimit } from './rateLimit';
 import { checkPrivateMediaClient, createUserScopedClient, verifiedBearer } from './server-auth';
 
@@ -227,13 +228,18 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     typeof plan.uploaded_at==='string' && !!plan.uploaded_at && typeof s.prepared.etag==='string' &&
     /^[a-f0-9]{32}$/.test(s.prepared.etag);
   const revision={...plan,organization_id:v.org,chantier_id:projectId};
-  const [url,prepared]=await Promise.all([
+  const objects=Promise.all([
     joint ? readVerifiedReplica(asset,180,revision,s.prepared.etag)
       : eu ? signAuthorizedObject(client,asset,180,{revision})
       : signAuthorizedObject(client,asset,180),
     separate ? readPreparedV2(delegated ? null : client,s.prepared,asset,projectId,planId,canonical,comparison,request.signal)
       : preparedRequested ? readPrepared(client,s.prepared,asset,projectId,planId,canonical) : undefined,
   ]);
+  // The joint route has already verified the live bearer, membership, role,
+  // media policy and caller-visible site. The service RPC also requires
+  // inspection_projects.enabled. Share only this request's verified scope.
+  const checks=joint && reviews ? beginVolumeChecks(request,v.org,owner,projectId) : undefined;
+  const [url,prepared]=await (checks?objects.finally(checks.stop):objects);
   check(url?.startsWith('https://'),'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
   if (delegated) check(prepared,'UNAVAILABLE');
@@ -268,9 +274,10 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   // Server-only identity for coverage reporting. Never include a storage
   // identifier in the client response or use it to bypass a plan lookup.
   const sheet=joint && prepared ? sheetDigest(owner,projectId,plan,assetId) : undefined;
-  if(sheet) console.info('plan-cloudflare','eu-r2+kv',timing);
+  if(sheet) console.info('plan-cloudflare','eu-r2+kv',timing,checks?.masks?'checks=joint':'checks=separate');
   const surveyIdentity=member&&prepared&&typeof s.prepared?.etag==='string'?
     s.prepared.etag.replaceAll('"',''):undefined;
-  return {data:{assetId,url,...(sheet?{sheet}:{}),renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews,prepared},timing,transportV2,
+  return {data:{assetId,url,...(sheet?{sheet}:{}),...(sheet&&checks?.masks?{volumeChecks:checks.masks}:{}),
+    renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews,prepared},timing,transportV2,
     ...(surveyIdentity?{surveyIdentity}:{})};
 }

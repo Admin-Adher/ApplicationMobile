@@ -6,6 +6,62 @@ type Face=Point & {z:number};
 type RGB=[number,number,number];
 const clamp=(v:number,lo:number,hi:number)=>Math.max(lo,Math.min(hi,v));
 
+// Illustrative supports only. Resolve proximity in the basin's own axes
+// so yaw, foreshortening and zoom cannot change the pairing.
+export function vanityTops(f:ProjectedFloor):Point[][]{
+  if(!f.basins.length)return [];
+  const lines=[...f.walls,...f.openings,...f.doors,...f.passages,...f.jambs,...f.halls,
+    ...f.sideAccess,...f.suiteAccess,...f.slidingAccess,...f.sliders,...f.thresholds,...f.posts,...f.rails];
+  for(const path of f.footprints)path.forEach((a,i)=>lines.push({a,b:path[(i+1)%path.length]}));
+  const fixtures=[...f.basins,...f.baths,...f.toilets,...f.bidets,...f.stairs,...f.beds,
+    ...f.sofas,...f.armchairs,...f.lowTables,...f.sideTables,...f.tables,...f.chairs,...f.loungers,...f.coffeeTables];
+  const frames=f.basins.map(q=>{
+    const [a,b,,d]=q,ux=b.x-a.x,uy=b.y-a.y,vx=d.x-a.x,vy=d.y-a.y;
+    const det=ux*vy-uy*vx;
+    if(!(Math.abs(det)>1e-8))return;
+    const local=(p:Point)=>({x:((p.x-a.x)*vy-(p.y-a.y)*vx)/det,y:((p.y-a.y)*ux-(p.x-a.x)*uy)/det});
+    const at=(u:number,v:number)=>({x:a.x+ux*u+vx*v,y:a.y+uy*u+vy*v});
+    const matches=f.basins.filter(other=>{
+      if(q===other)return false;
+      const [p,r,s,t]=other.map(local);
+      const separation=Math.abs((p.x+s.x-1)/2);
+      return separation>1.08&&separation<2&&Math.abs((p.y+s.y-1)/2)<.12&&
+        Math.abs(Math.abs(r.x-p.x)-1)<.15&&Math.abs(t.y-p.y-1)<.15&&
+        Math.abs(r.y-p.y)<.08&&Math.abs(t.x-p.x)<.08;
+    });
+    return {q,local,at,mate:matches.length===1?matches[0]:undefined};
+  });
+  const tops:Point[][]=[];
+  const used=new Set<Point[]>();
+  for(const frame of frames){
+    if(!frame||used.has(frame.q))continue;
+    const {q,local,at,mate}=frame;
+    const pair=mate&&frames.some(t=>t?.q===mate&&t.mate===q)?mate:undefined;
+    const points=pair?pair.map(local):[];
+    const left=Math.min(0,...points.map(p=>p.x))-.12,right=Math.max(1,...points.map(p=>p.x))+.12;
+    const back=Math.min(0,...points.map(p=>p.y))-.18,front=Math.max(1,...points.map(p=>p.y))+.12;
+    // Test the whole slab, including short returns ending inside the gap.
+    // Check separating axes of the rectangle, then the line's normal.
+    const cross=lines.some(({a,b})=>{
+      const p=local(a),r=local(b);
+      if(Math.min(p.x,r.x)>right||Math.max(p.x,r.x)<left||Math.min(p.y,r.y)>front||Math.max(p.y,r.y)<back)return false;
+      const dx=r.x-p.x,dy=r.y-p.y;
+      return Math.abs(dx*(front+back-2*p.y)-dy*(left+right-2*p.x))<=Math.abs(dx)*(front-back)+Math.abs(dy)*(right-left);
+    });
+    const occupied=fixtures.some(other=>{
+      if(other===q||other===pair)return false;
+      const ring=other.map(local);
+      return !ring.every(p=>p.x<left)&&!ring.every(p=>p.x>right)&&!ring.every(p=>p.y<back)&&!ring.every(p=>p.y>front);
+    });
+    if(pair)used.add(pair);
+    if(cross||occupied){
+      tops.push(q);
+      if(pair)tops.push(pair);
+    }else tops.push([at(left,back),at(right,back),at(right,front),at(left,front)]);
+  }
+  return tops;
+}
+
 // Small orthographic depth buffer, independent of WebGL and remote assets.
 // At the same screen pixel a larger projected height is nearer the camera.
 // Resolve junctions per pixel instead of painting walls by centre depth.
@@ -195,6 +251,17 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     strip(mid(a,b),mid(d,c),span*.9,.10,.165,frame,cushion);
     strip(a,d,span*.13,.09,.235,frame,frame);
   }
+  // Recessed plinth, wood base and stone top. The estimated .25 height
+  // meets the ceramic shell while staying below the recessed bowl (.264).
+  function vanity([a,b,,d]:Point[]){
+    const at=(u:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*.5,y:a.y+(b.y-a.y)*u+(d.y-a.y)*.5});
+    const depth=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
+    const base:RGB=blue?[138,159,192]:[149,123,98],wood:RGB=blue?[182,202,229]:[215,190,161];
+    const stone:RGB=blue?[217,229,248]:[242,237,226];
+    strip(at(.08),at(.92),depth*.76,0,.033,base,base);
+    strip(at(.025),at(.975),depth*.91,.033,.228,wood,wood);
+    strip(at(0),at(1),depth,.228,.25,stone,stone);
+  }
   // Local coordinates follow the printed fixture, including rotated units.
   // Extrude rounded ceramic shells with a recessed bowl. Only horizontal
   // dimensions come from the drawing; heights and fittings are illustrative.
@@ -305,7 +372,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {strip,fixture,opening,doorway,jamb,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
+  return {strip,vanity,fixture,opening,doorway,jamb,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -359,6 +426,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     const slab=rings(paths);
     const blue=scene.length>1&&f.active;
     const {edge,rise}=f;
+    const vanities=vanityTops(f);
     const gauge=clamp(rise/Math.cos(f.tilt)*.078,1.8,16);
     const thickness=clamp(rise*.105,2,13);
     const walls=new Path2D();
@@ -469,7 +537,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
     }
     if(!moving){
-      if(f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||f.toilets.length||f.bidets.length){
+      if(f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||vanities.length||f.toilets.length||f.bidets.length){
         ctx.save();
         ctx.shadowColor='rgba(68,49,33,.42)';
         ctx.shadowOffsetY=scale*rise*.055;
@@ -482,7 +550,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         };
         const lounge=[...f.sofas,...f.lowTables].map(r=>inset(r,.85));
         for(const chair of [...f.armchairs,...f.sideTables])lounge.push(inset(chair,.59));
-        ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...f.toilets,...f.bidets,...f.beds,
+        ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...vanities.map(r=>inset(r,.8)),...f.toilets,...f.bidets,...f.beds,
           ...lounge,...f.loungers,...f.chairs,...f.coffeeTables]));
         ctx.restore();
       }
@@ -543,6 +611,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         const run=f.stairRuns[i];
         if(run?.ascent)mesh.stair(stair.map(screen),run.steps,run.ascent,f.stairFactor);
       }
+      for(const q of vanities)mesh.vanity(q.map(screen));
       for(const kind of ['baths','basins','toilets','bidets'] as const)
         for(const q of f[kind])mesh.fixture(q.map(screen),kind);
       for(const bed of f.beds)mesh.bed(bed.map(screen));

@@ -47,7 +47,7 @@ export function launchVolume(scope:VolumeRequest,
   const matches=(target:VolumeRequest)=>scope.page===1&&target.page===1&&scope.planId===target.planId&&
     scope.projectId===target.projectId&&scope.userId===target.userId&&scope.lang===target.lang&&
     scope.version===target.version&&scope.revision===target.revision;
-  let watching=false,settled=false;
+  let watching=false,settled=false,matchedSheet=false;
   // Do not discard a live response at the unused-selection deadline. Keep
   // the grant hand-off short, independently of time spent waiting for SQL.
   function expire(){
@@ -98,11 +98,17 @@ export function launchVolume(scope:VolumeRequest,
     // The mounted reader now owns the lifetime of the request.
     clearTimeout(deadline);
     reader.addEventListener('abort',dispose,{once:true});
-    return pending.then(result=>{
+    return pending.then((result):PlanFile=>{
       reader.throwIfAborted();
       signal.throwIfAborted();
       if(!token||activeToken!==token)throw Error('SESSION');
       if('error' in result)throw result.error;
+      // Only hand off preferences after media() verified this exact sheet,
+      // revision, owner and session. A direct take still works without them.
+      if(!matchedSheet && result.file.volumeChecks!==undefined){
+        const {volumeChecks,...ordinary}=result.file;
+        return ordinary;
+      }
       return result.file;
     }).finally(()=>{token=undefined;reader.removeEventListener('abort',dispose);});
   }
@@ -126,6 +132,7 @@ export function launchVolume(scope:VolumeRequest,
     const active=await auth(scope.userId,signal);
     signal.throwIfAborted();
     if(!token || active.access_token!==token)throw Error('SESSION');
+    matchedSheet=true;
     pdf?.authorized(url);
     return url;
   }

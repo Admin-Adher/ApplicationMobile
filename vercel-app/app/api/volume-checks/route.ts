@@ -3,9 +3,8 @@ import {authenticateRequest,createServiceClient,enforcePrivateMediaClient} from 
 import {openScope} from '../../../lib/copilot-scope';
 import {checkRateLimit} from '../../../lib/rateLimit';
 import {CopilotError} from '../../../lib/copilot-input';
-import {r2Client} from '../../../lib/r2-signing';
-import {isR2Configured} from '../../../lib/r2';
-import {parseProfile,profileKey,exchange} from '../../../lib/volume-profile';
+import {parseProfile,exchange} from '../../../lib/volume-profile';
+import {volumeProfileStore} from '../../../lib/volume-profile-store';
 
 export const dynamic='force-dynamic';
 export const maxDuration=30;
@@ -70,14 +69,9 @@ export async function POST(request:Request){
     authorizedMs=Date.now()-started;
     phase='configuration';
     const {change,scope,auth}=grant;
-    const account=process.env.R2_ACCOUNT_ID?.trim(),bucket=process.env.R2_BUCKET?.trim();
-    if(!isR2Configured()||!account||!bucket||!/^[a-f0-9]{32}$/i.test(account)||!/^[a-z0-9-]{3,63}$/.test(bucket))return result(503);
-    if(process.env.VERCEL_ENV==='preview'&&!process.env.VERCEL_GIT_COMMIT_REF?.trim())return result(503);
-    const environment=process.env.VERCEL_ENV==='production'?'production':
-      process.env.VERCEL_ENV==='preview'?'preview/'+process.env.VERCEL_GIT_COMMIT_REF:'local';
-    const key=profileKey(environment,scope.org,auth.authority.userId,change);
-    const url='https://'+account+'.r2.cloudflarestorage.com/'+bucket+'/'+key;
-    const client=r2Client();
+    const store=volumeProfileStore(scope.org,auth.authority.userId);
+    if(!store)return result(503);
+    const url=store.url(change),client=store.client;
     // Bound the entire exchange, including signing, reading the two bytes
     // and cancelling unused bodies. A stalled transport may ignore abort.
     // Leave room inside the reader's deadline. Never retry a timed-out PUT.
