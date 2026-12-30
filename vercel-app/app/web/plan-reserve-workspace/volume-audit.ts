@@ -12,6 +12,7 @@ import { entryGrid } from './volume-entry-grid';
 import { insetSuite } from './volume-inset-suite';
 import { galleryLanding } from './volume-gallery-landing';
 import { wcBacking } from './volume-wc-backing';
+import { isolatedWC } from './volume-wc-isolated';
 import { endBay } from './volume-end-bay';
 import { wetPartitions } from './volume-wet-partitions';
 import { vanityDoors } from './volume-vanity-doors';
@@ -741,6 +742,16 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       final.level=backing.updated;
       for(const line of backing.add){
         const id='wall/backing/'+spanId(line.a,line.b);
+        before.flags.set(id,'wall');
+        before.positions.set(id,mix(line.a,line.b,.5));
+        before.checked++;
+      }
+    }
+    const isolated=isolatedWC(sheet,final.level,connectingGate);
+    if(isolated&&!measure(isolated.updated,false).flags.size){
+      final.level=isolated.updated;
+      for(const line of isolated.repairs){
+        const id='wall/isolated/'+spanId(line.a,line.b);
         before.flags.set(id,'wall');
         before.positions.set(id,mix(line.a,line.b,.5));
         before.checked++;
