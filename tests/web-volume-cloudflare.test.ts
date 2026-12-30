@@ -1,4 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
+import {resolve} from 'node:path';
 import {readFileSync} from 'node:fs';
 import {sheetDigest} from '../vercel-app/lib/cloudflare-sheet';
 import {launchVolume} from '../vercel-app/app/web/plan-reserve-workspace/volume-launch';
@@ -41,7 +42,7 @@ describe('fresh joint sheet grant',()=>{
     open.dispose();
   });
   it('keeps registry verification server-only and in the same snapshot as the linked revision',()=>{
-    const sql=readFileSync(new URL('../supabase/migrations/20261230084142_server_cloudflare_sheet_v1.sql',import.meta.url),'utf8');
+    const sql=readFileSync(resolve(import.meta.dirname,'../supabase/migrations/20261230084142_server_cloudflare_sheet_v1.sql'),'utf8');
     expect(sql).toContain('stable security invoker');
     expect(sql).toContain("set search_path = ''");
     expect(sql).toContain('public.server_plan_read_v2(p_actor,p_site,p_plan,1,false)');
