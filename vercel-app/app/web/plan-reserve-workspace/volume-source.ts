@@ -31,6 +31,7 @@ export type VolumeInput = VolumeSheet & {
 type Axis = Point & {label: string};
 export type SheetGeometry = {
   level: VolumeLevel;
+  study?:()=>{sheet:import('../../../../lib/copilot/plan-extract-raster').SheetPixels;rooms:PlanFeature[]};
   withChecks?:(kinds:import('./volume-learning').Category[])=>VolumeLevel;
   axes: Axis[];
   // Keep the original measured lines independent from small corner joins.
@@ -230,6 +231,7 @@ export async function sheetGeometry(
     .map(({x,y,label}) => ({x,y,label}));
   const metersPerWidth = memory.metersPerWidth && Number.isFinite(memory.metersPerWidth) &&
     memory.metersPerWidth > 0 ? memory.metersPerWidth : undefined;
+  let study:SheetGeometry['study'];
   let withChecks:SheetGeometry['withChecks'];
   let level:VolumeLevel={...surfaces,id:sheet.planId,label:sheet.label,width:analysis.width,height:analysis.height,rooms,pins,metersPerWidth,printScale:printedScale(analysis),...printedHeights(analysis,true)};
   if(raster&&level.footprints?.length){
@@ -244,6 +246,7 @@ export async function sheetGeometry(
     level={...result.level,quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
     // pass. An explicit local assessment takes precedence for this page.
+    if(review)study=()=>({sheet:pixels,rooms:accessRooms??rooms});
     if(review)withChecks=kinds=>{
       const extra=kinds.filter(k=>!watch.includes(k));
       if(!extra.length||review.vote)return level;
@@ -255,7 +258,7 @@ export async function sheetGeometry(
     level.quality={report:{checked:0,repaired:0,remaining:1,issues:[{kind:'evidence',status:'review',count:1}]}};
   }
   return {
-    assetId, axes, registrationWalls, withChecks, uncertain: !!level.quality?.report.remaining || rooms.length!==candidates.length || !!analysis.partial || candidates.some(f=>f.candidate) || structure!==candidates ||
+    assetId, axes, registrationWalls, withChecks, study, uncertain: !!level.quality?.report.remaining || rooms.length!==candidates.length || !!analysis.partial || candidates.some(f=>f.candidate) || structure!==candidates ||
       features.some(f => f.kind === 'room' && !f.polygon?.length),
     level,
   };

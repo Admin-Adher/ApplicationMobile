@@ -4,7 +4,8 @@ import { useEffect, useMemo, useState, useRef } from 'react';
 import {afterPdfPaint,launchVolume,type VolumeLaunch,type VolumeRequest} from './volume-launch';
 import {loadPdfJs} from './pdfjs-client';
 import {requestPlanFile} from '../copilot/plan-file-client';
-import {connectChecks,initialCheckMask} from './volume-share';
+import type {ShapeSession} from './volume-shape-session';
+import {connectChecks,initialCheckMask,type Share} from './volume-share';
 import { supabaseBrowser } from '../../../lib/supabase-browser';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import {
@@ -230,6 +231,22 @@ export async function syncChecks(owner:string,body:object,signal:AbortSignal){
   return mask;
 }
 
+// The first read begins after access, independently of the visible model.
+// A user's explicit change is never queued, copied to another session or retried.
+export async function exchangeShapes(owner:string,body:object,signal:AbortSignal){
+  const session=await sessionFor(owner,signal);
+  const scope=AbortSignal.any([signal,AbortSignal.timeout(26000)]);
+  const response=await fetch('/api/volume-shapes',{method:'POST',cache:'no-store',redirect:'error',
+    signal:scope,headers:{
+      'Content-Type':'application/json',Authorization:'Bearer '+session.access_token,
+      'X-BuildTrack-Client':'web','X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
+    },body:JSON.stringify(body)});
+  if(!response.ok)throw Error('MODEL');
+  const data:unknown=await response.json();
+  if((await sessionFor(owner,scope)).access_token!==session.access_token)throw Error('SESSION');
+  return data;
+}
+
 function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: number, extra: boolean,launch?:VolumeLaunch) {
   const { userId, lang } = input;
   const {projectId,planId,label,revision,version,building,currentUrl,page=1} = sheet ?? {};
@@ -307,18 +324,40 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
         setLocal(undefined);setLast({ticket,result});
         const review=result.level.quality?.review;
         if(review&&result.withChecks){
-          let checked=result.level,previous='';
-          connectChecks(ticket,review,signal,(body,scope)=>syncChecks(userId,body,scope),share=>{
+          let checked=result.level,previous='',selected=checked;
+          let share:Share|undefined,shapes:ShapeSession|undefined;
+          let study:((level:typeof checked)=>void)|undefined;
+          const show=()=>{
+            if(signal.aborted||!selected.quality)return;
+            const level={...selected,quality:{...selected.quality,share,shapes}};
+            const uncertain=result.uncertain||!!selected.quality.report.remaining||!!(shapes?.enabled&&shapes.added.length);
+            setLast({ticket,result:{...result,level,uncertain}});
+          };
+          connectChecks(ticket,review,signal,(body,scope)=>syncChecks(userId,body,scope),next=>{
             if(signal.aborted)return;
-            const key=share.shared.join(',');
+            share=next;
+            const key=next.shared.join(',');
             if(previous!==key){
-              checked=result.withChecks!(share.shared);
+              const before=checked;
+              checked=result.withChecks!(next.shared);
               previous=key;
+              if(checked!==before){
+                selected=checked;shapes=undefined;
+                if(study){study(checked);return;}
+              }
             }
-            if(!checked.quality)return;
-            const level={...checked,quality:{...checked.quality,share}};
-            setLast({ticket,result:{...result,level,uncertain:result.uncertain||!!checked.quality.report.remaining}});
+            show();
           },undefined,initialMask);
+          const {study:source,assetId}=result;
+          if(source&&assetId)void import('./volume-shape-session').then(async ({connectShapes})=>{
+            if(signal.aborted)return;
+            const {sheet,rooms}=source();
+            study=await connectShapes(ticket,assetId,sheet,rooms,signal,
+              (body,scope)=>exchangeShapes(userId,body,scope),(level,memory)=>{
+                selected=level;shapes=memory;show();
+              });
+            if(!signal.aborted)study?.(checked);
+          }).catch(()=>{ /* The standalone 3D view remains usable offline. */ });
         }
       }).catch(e => {
         stopDraft();
