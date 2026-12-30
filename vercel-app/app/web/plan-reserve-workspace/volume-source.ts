@@ -258,7 +258,7 @@ export async function sheetGeometry(
     const review=id?readReview(id):undefined;
     const watch=review?.watch??[],automatic=review?.automatic??[];
     const original=level, pixels=raster;
-    const result=auditVolume(raster,original,{watch,automatic,accessRooms});
+    const result=auditVolume(raster,original,{watch,automatic,accessRooms,lines:analysis.lines});
     if(review)observe(review,result.report);
     level={...result.level,quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
@@ -271,7 +271,7 @@ export async function sheetGeometry(
       // an automatic hint. Keep its explicit veto and show it only once.
       const explicit=[...watch,...extra];
       const hints=automatic.filter(k=>!explicit.includes(k));
-      const second=auditVolume(pixels,original,{accessRooms,watch:explicit,automatic:hints});
+      const second=auditVolume(pixels,original,{accessRooms,watch:explicit,automatic:hints,lines:analysis.lines});
       return {...second.level,quality:{report:second.report,review:{...review,watch:explicit,automatic:hints}}};
     };
   }else{
