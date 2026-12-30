@@ -1,4 +1,5 @@
 import {defaultCeiling} from './volume-heights';
+import type { FloorElevation } from './volume-elevation';
 import { deskCut } from './volume-desk-returns';
 import { wallEnds, wallGauge } from './volume-jamb-ends';
 export { wallGauge } from './volume-jamb-ends';
@@ -105,11 +106,40 @@ function limestone(){
   return tile;
 }
 
+// The nominal rise represents defaultCeiling metres in this projection.
+// A manual ceiling changes the cut plane, never the scale of the furniture.
+// If the plane is too low, keep the parts of each assembly in proportion.
+export function renderElevation(profile:FloorElevation|undefined,rise:number,nominalRise:number){
+  if(!profile)return;
+  const unit=nominalRise/(rise*defaultCeiling);
+  if(!(unit>0&&Number.isFinite(unit)))return;
+  const height=(meters:number)=>Math.min(1,meters*unit);
+  const wetUnit=Math.min(unit,1/profile.basinRim);
+  return {
+    opening:height(profile.opening),wardrobe:height(profile.wardrobe),nightstand:height(profile.nightstand),
+    headboard:height(profile.headboard),headboardBase:profile.headboardBase*Math.min(unit,1/profile.headboard),
+    tubRim:profile.tubRim*wetUnit,deck:(profile.tubRim-.04)*wetUnit,
+    basinRim:height(profile.basinRim),counter:profile.counter*wetUnit,wetUnit,
+  };
+}
+
+// Nearby corners alone do not prove the orientation of a dressing.
+// Undo the projected tilt and require both fronts to face the aisle.
+export function dressingSpan(a:Point,b:Point,first:Point[],last:Point[],sine:number){
+  const dx=b.x-a.x,dy=(b.y-a.y)/sine;
+  const facing=([p,q,,r]:Point[],sign:number)=>{
+    const u=q.x-p.x,v=(q.y-p.y)/sine;
+    return Math.abs(dx*u+dy*v)<.2*Math.abs(dx*v-dy*u)&&
+      sign*((p.x-r.x)*dx+(p.y-r.y)*dy/sine)>0;
+  };
+  return facing(first,1)&&facing(last,-1);
+}
+
 // Small orthographic depth buffer, independent of WebGL and remote assets.
 // At the same screen pixel a larger projected height is nearer the camera.
 // Resolve junctions per pixel instead of painting walls by centre depth.
 export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,rise:number,
-  tilt:number,blue:boolean,detail:boolean,nominalRise=rise,datum?:{origin:Point;axis:Point}) {
+  tilt:number,blue:boolean,detail:boolean,nominalRise=rise,datum?:{origin:Point;axis:Point},profile?:FloorElevation) {
   const depth=new Float32Array(width*height);
   const sine=Math.sin(tilt);
   const white:RGB=blue?[225,233,255]:[246,242,237];
@@ -117,6 +147,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   // Scaled fixtures use illustrative metric heights independent of the
   // ceiling control. Unscaled drawings retain the nominal storey ratio.
   const unit=nominalRise/(rise*defaultCeiling);
+  const levels=renderElevation(profile,rise,nominalRise);
   const stone:RGB=blue?[217,229,248]:[226,215,196];
   const stoneScale=nominalRise/(defaultCeiling*Math.cos(tilt));
   const tile=detail&&datum&&stoneScale>45?limestone():undefined;
@@ -217,11 +248,14 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       strip(along(Math.max(0,t-post*.64)),along(Math.min(1,t+post*.64)),gauge*.81,.20,.89,frame,frame);
     }
   }
-  // The cutaway leaves the lintel off to keep the passage visible. The
-  // drawing supplies the width but not a reliable door height or finish.
+  // Only confirmed interior spans receive a head. The ordinary cutaway
+  // has no reliable opening height and leaves the lintel off.
   const timber:RGB=blue?[148,178,224]:[179,154,124];
+  function lintel(a:Point,b:Point,gauge:number){
+    if(levels&&levels.opening<1)strip(a,b,gauge,levels.opening,1);
+  }
   function jamb(a:Point,b:Point,gauge:number){
-    strip(a,b,gauge*1.04,0,.76,timber,timber);
+    strip(a,b,gauge*1.04,0,levels?.opening??.76,timber,timber);
   }
   function doorway(a:Point,b:Point,gauge:number){
     const along=(f:number)=>({x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f});
@@ -230,6 +264,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       const inside=t===0?.08:.92;
       jamb(along(t),along(inside),gauge);
     }
+    lintel(a,b,gauge);
   }
   // An interior track is neither a facade bay nor a pair of solid
   // walls. Draw both leaves at rest on separate, parallel guides.
@@ -241,22 +276,26 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const pos=(t:number,d:number)=>({x:a.x+dx*t-d*dy/span,y:a.y+sine*(dy*t+d*dx/span)});
     // Keep the two staggered runners legible from directly above. A
     // frame-coloured sill used to hide both offsets in the plan view.
-    strip(a,b,gauge*.58,0,.022,frame,blue?[192,211,243]:[223,224,220]);
+    const scale=levels?levels.opening/.845:1;
+    strip(a,b,gauge*.58,0,.022*scale,frame,blue?[192,211,243]:[223,224,220]);
     for(const dir of [-1,1]){
       const at=(t:number)=>pos((dir<0?0:.49)+.51*t,dir*gauge*.14);
-      strip(at(0),at(1),gauge*.15,.022,.82,panel,panel);
-      strip(at(0),at(1),gauge*.19,.82,.84,frame,frame);
+      strip(at(0),at(1),gauge*.15,.022*scale,.82*scale,panel,panel);
+      strip(at(0),at(1),gauge*.19,.82*scale,.84*scale,frame,frame);
       const inset=Math.min(.09,.34*gauge/span);
-      for(const t of [0,1])strip(at(t),at(t===0?inset:1-inset),gauge*.19,.022,.84,frame,frame);
+      for(const t of [0,1])strip(at(t),at(t===0?inset:1-inset),gauge*.19,.022*scale,.84*scale,frame,frame);
       const end=dir<0?1:0;
-      strip(at(end),at(end===0?inset:1-inset),gauge*.28,.84,.845,frame,blue?[76,117,166]:[85,101,108]);
+      strip(at(end),at(end===0?inset:1-inset),gauge*.28,.84*scale,.845*scale,frame,blue?[76,117,166]:[85,101,108]);
     }
+    lintel(a,b,gauge);
   }
   function swing(a:Point,b:Point,gauge:number){
     const dx=b.x-a.x,dy=(b.y-a.y)/sine;
     // Show one closed leaf. Its travel is a floor marking, not an
     // extra door or another solid surface through the passage.
-    strip(a,b,gauge*.22,.025,.75,timber,timber);
+    const top=levels?.opening??.75;
+    strip(a,b,gauge*.22,levels?top/30:.025,top,timber,timber);
+    lintel(a,b,gauge);
     const tint:RGB=blue?[139,165,203]:[174,164,146];
     for(const sign of [-1,1]){
       let last=b;
@@ -290,19 +329,21 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const [a,b,,d]=r;
     const at=(x:number,y:number)=>({x:a.x+x*(b.x-a.x)+y*(d.x-a.x),y:a.y+x*(b.y-a.y)+y*(d.y-a.y)});
     const length=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
-    const h=clamp(length*Math.cos(tilt)/rise,.46,1.15);
+    const h=levels?Math.min(levels.headboard/.296,clamp(length*Math.cos(tilt)/nominalRise,.46,1.15)*nominalRise/rise)
+      :clamp(length*Math.cos(tilt)/rise,.46,1.15);
     const box=(x0:number,x1:number,y0:number,y1:number,z0:number,z1:number,color:RGB,top:RGB)=>
       strip(at(x0,(y0+y1)/2),at(x1,(y0+y1)/2),length*(y1-y0),z0*h,z1*h,color,top);
     const linen:RGB=blue?[226,237,254]:[255,253,248],oat:RGB=blue?[187,202,233]:[175,151,126];
-    box(.02,.98,.02,.99,0,.137,oat,oat);
-    box(.025,.975,.06,.98,.136,.239,linen,linen);
+    box(.02,.98,levels?.048:.02,.99,0,.137,oat,oat);
+    box(.025,.975,levels?.048:.06,.98,.136,.239,linen,linen);
     box(.02,.98,.33,1,.195,.255,oat,blue?[215,226,249]:[210,189,167]);
     box(.02,.98,.29,.36,.225,.273,linen,linen);
     box(.062,.485,.08,.267,.233,.296,oat,linen);
     box(.515,.938,.08,.267,.233,.296,oat,linen);
     const runner:RGB=blue?[120,149,203]:[126,157,154];
     box(.019,.981,.75,.91,.252,.263,runner,runner);
-    box(0,1,0,.048,0,.416,oat,linen);
+    if(levels)strip(at(0,.024),at(1,.024),length*.048,levels.headboardBase,levels.headboard,oat,linen);
+    else box(0,1,0,.048,0,.416,oat,linen);
   }
   // a–b follows the measured back edge. Heights, seams and upholstery
   // are illustrative. Keep the whole assembly inside its printed extent.
@@ -379,14 +420,16 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   // Keep the surround lower than both the bath rim and recessed well.
   function bathDeck(points:Point[]){
-    panel(points,0,.485*unit,blue?[186,203,225]:[211,199,181],stone);
-    panel(points,.485*unit,.52*unit,stone,stone);
+    const top=levels?.deck??.52*unit,base=levels?top-.035*levels.wetUnit:.485*unit;
+    panel(points,0,base,blue?[186,203,225]:[211,199,181],stone);
+    panel(points,base,top,stone,stone);
   }
   function wallPanel(points:Point[]){panel(points,0,1,white,crown);}
   function backing(points:Point[]){
-    panel(points,0,.32,blue?[187,202,233]:[175,151,126],blue?[208,220,246]:[204,180,158]);
+    panel(points,levels?.headboardBase??0,levels?.headboard??.32,
+      blue?[187,202,233]:[175,151,126],blue?[208,220,246]:[204,180,158]);
   }
-  function vanity(points:Point[],cabinet=false,fitted=false,abutment?:Point[]){
+  function vanity(points:Point[],cabinet=false,fitted=false,abutment?:Point[],service=false){
     const [a,b,c,d]=points;
     const at=(u:number,v:number)=>({
       x:(a.x+(b.x-a.x)*u)*(1-v)+(d.x+(c.x-d.x)*u)*v,
@@ -394,17 +437,19 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     });
     const inset=(u:number,v:number)=>[at(u,v),at(1-u,v),at(1-u,1-v),at(u,1-v)];
     const base:RGB=blue?[138,159,192]:[149,123,98],wood:RGB=blue?[182,202,229]:[215,190,161];
-    if(fitted){
-      panel(inset(.04,.11),0,.075*unit,base,base);
-      panel(inset(.01,.035),.075*unit,.765*unit,wood,wood);
+    if(fitted||(levels&&!cabinet&&!service)){
+      const top=levels?.counter??.80*unit,under=levels?top-.035*levels.wetUnit:.765*unit;
+      const toe=.075*(levels?.wetUnit??unit);
+      panel(inset(.04,.11),0,toe,base,base);
+      panel(inset(.01,.035),toe,under,wood,wood);
       if(abutment){
         // Full side panel between the two tops, flush with the bath.
         // Keep the ordinary toe recess on the rest of the vanity.
         const [p,,,q]=abutment;
         const behind=(r:Point)=>({x:r.x+(a.x-d.x)*.07,y:r.y+(a.y-d.y)*.07});
-        panel([p,q,behind(q),behind(p)],0,.765*unit,stone,stone);
+        panel([p,q,behind(q),behind(p)],0,under,stone,stone);
       }
-      panel(points,.765*unit,.80*unit,stone,stone);
+      panel(points,under,top,stone,stone);
       return;
     }
     panel(inset(.08,.12),0,.033,base,base);
@@ -426,9 +471,9 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const run=span(a,b),depth=(span(a,d)+span(b,c))*.5;
     if(!(depth>.1&&run>.1&&Math.abs((b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x))>.01))return;
     const count=kind==='nightstands'?1:clamp(Math.round(run/depth),1,10);
-    // Only the footprint comes from the plan. Heights and finishes are
-    // display conventions. A hatched surface alone never implies a wardrobe.
-    const vertical=kind==='nightstands'?.24:kind==='consoles'?.32:kind==='benches'?.20:kind==='bayCabinets'?.74:1;
+    // Both models finish at z=.82, including their top board.
+    const vertical=levels&&kind==='wardrobes'?levels.wardrobe/.82:levels&&kind==='nightstands'?levels.nightstand/.82:
+      kind==='nightstands'?.24:kind==='consoles'?.32:kind==='benches'?.20:kind==='bayCabinets'?.74:1;
     const edge:RGB=blue?[110,136,179]:[132,94,66];
     const oak:RGB=blue?[173,195,228]:[207,167,119];
     const cap:RGB=blue?[198,217,243]:[226,197,158];
@@ -503,8 +548,8 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   // Local coordinates follow the printed fixture, including rotated units.
   // Extrude rounded ceramic shells with a recessed bowl. Only horizontal
-  // dimensions come from the drawing; heights and fittings are illustrative.
-  function fixture([a,b,c,d]:Point[],kind:'baths'|'basins'|'toilets'|'bidets',tap?:{u:number;v:number},rectangular=false,hand=false,fitted=false){
+  // dimensions come from the drawing. Keep utility sinks independent.
+  function fixture([a,b,c,d]:Point[],kind:'baths'|'basins'|'toilets'|'bidets'|'serviceSinks',tap?:{u:number;v:number},rectangular=false,hand=false,fitted=false){
     if([a,b,c,d].every(p=>p.x<0)||[a,b,c,d].every(p=>p.x>width)||
        [a,b,c,d].every(p=>p.y<0)||[a,b,c,d].every(p=>p.y>height+rise))return;
     const wc=kind==='toilets',bidet=kind==='bidets',tub=kind==='baths';
@@ -512,8 +557,15 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const chrome:RGB=blue?[105,140,188]:[121,146,153];
     const pos=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
     const depth=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
-    const top=fitted?(tub?.56:.88)*unit:wc||bidet?.154:tub?.20:.30;
-    const recess=fitted?(tub?.03:.055)*unit:.036;
+    const measured=kind==='basins'||tub?levels:undefined;
+    const top=measured?(tub?measured.tubRim:measured.basinRim):fitted?(tub?.56:.88)*unit:wc||bidet?.154:tub?.20:.30;
+    // A counter is solid in the depth buffer. Keep the recessed well
+    // above its face even when a low-profile ceramic rim is specified.
+    const recess=measured?(tub?.03*measured.wetUnit:clamp((top-measured.counter)*.9,0,.055*measured.wetUnit)):
+      fitted?(tub?.03:.055)*unit:.036;
+    const base=tub||wc||bidet?0:measured?measured.counter-.03*measured.wetUnit:fitted?.77*unit:top-.075;
+    const hardware=measured?measured.wetUnit*defaultCeiling:1;
+    const above=(offset:number)=>measured?Math.min(1,top+offset*hardware):top+offset;
     const n=detail?32:12;
     const ring=(radius:number,z:number,round:number)=>{
       const power=(x:number)=>Math.sign(x)*Math.abs(x)**round;
@@ -532,7 +584,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const rim=ring(1,top,wc?1:bidet?.82:hand?.21:.38);
     const lip=ring(wc?.66:hand?.82:rectangular?.61:.79,top,tub?.57:rectangular?.32:1);
     const well=ring(wc?.42:hand?.70:rectangular?.48:.66,top-recess,tub?.57:rectangular?.32:1);
-    join(ring(wc||bidet?pan.foot:.92,tub||wc||bidet?0:fitted?.77*unit:top-.075,wc||bidet?1:.38),rim,porcelain,false);
+    join(ring(wc||bidet?pan.foot:.92,base,wc||bidet?1:.38),rim,porcelain,false);
     face(well,bowl,1,true);
     join(well,lip,porcelain,false);
     join(lip,rim,crown,true);
@@ -541,20 +593,20 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       strip(pos(.44,tank.center),pos(.56,tank.center),depth*.05,.285,.289,chrome,chrome);
     }else if(hand){
       // A wall-hung basin has a flat mounting flange behind the rounded rim.
-      strip(pos(.12,.031),pos(.88,.031),depth*.064,top-.071,top,porcelain,crown);
-      strip(pos(.46,.065),pos(.54,.065),depth*.10,top,top+.045,chrome,chrome);
-      strip(pos(.5,.065),pos(.5,.56),depth*.075,top+.035,top+.045,chrome,chrome);
-      strip(pos(.45,.32),pos(.55,.32),depth*.07,top-.036,top-.03,chrome,chrome);
+      strip(pos(.12,.031),pos(.88,.031),depth*.064,above(-.071),top,porcelain,crown);
+      strip(pos(.46,.065),pos(.54,.065),depth*.10,top,above(.045),chrome,chrome);
+      strip(pos(.5,.065),pos(.5,.56),depth*.075,above(.035),above(.045),chrome,chrome);
+      strip(pos(.45,.32),pos(.55,.32),depth*.07,above(-.036),above(-.03),chrome,chrome);
     }else if(tub&&tap){
       const {u,v}=tap,unit=Math.min(depth,Math.hypot(a.x-b.x,(a.y-b.y)/sine));
       const x=u<.5?.046:.954,y=v<.5?.046:.954;
-      strip(pos(x-.06,y),pos(x+.06,y),unit*.105,top-.03,top+.048,chrome,chrome);
-      strip(pos(x,y),pos(u,v),unit*.065,top+.038,top+.052,chrome,chrome);
-      strip(pos(.46,.5),pos(.54,.5),unit*.065,top-recess,top-recess+.007,chrome,chrome);
+      strip(pos(x-.06,y),pos(x+.06,y),unit*.105,above(-.03),above(.048),chrome,chrome);
+      strip(pos(x,y),pos(u,v),unit*.065,above(.038),above(.052),chrome,chrome);
+      strip(pos(.46,.5),pos(.54,.5),unit*.065,top-recess,top-recess+.007*hardware,chrome,chrome);
     }else{
-      strip(pos(.455,.085),pos(.545,.085),depth*.075,top,top+.035,chrome,chrome);
-      strip(pos(.47,.165),pos(.53,.165),depth*.19,top+.025,top+.035,chrome,chrome);
-      strip(pos(.46,.31),pos(.54,.31),depth*.04,top-recess,top-recess+.006,chrome,chrome);
+      strip(pos(.455,.085),pos(.545,.085),depth*.075,top,above(.035),chrome,chrome);
+      strip(pos(.47,.165),pos(.53,.165),depth*.19,above(.025),above(.035),chrome,chrome);
+      strip(pos(.46,.31),pos(.54,.31),depth*.04,top-recess,measured?Math.min(top,top-recess+.006*hardware):top-recess+.006,chrome,chrome);
     }
   }
   function patioPiece([a,b,c,d]:Point[],chair:boolean,slats=false) {
@@ -632,7 +684,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {strip,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
+  return {strip,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -863,7 +915,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       const m=f.texture?.matrix;
       const datum=m?{origin:screen({x:m[4],y:m[5]}),axis:{x:m[0],y:m[1]}}:undefined;
       const mesh=lightBuffer(light.width,light.height,pixels.data,rise*scale,f.tilt,blue,!moving,
-        (f.nominalRise??rise)*scale,datum);
+        (f.nominalRise??rise)*scale,datum,f.elevation);
       for(const deck of f.decks)for(let j=0;j<3;j++){
         const a=screen(deck[j]),b=screen(deck[j+1]),g=gauge*scale;
         mesh.strip(a,b,g*.66,0,.24,undefined,undefined,g*.30);
@@ -888,10 +940,10 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         const fitted=f.insetCounters.includes(q);
         const deck=fitted?(f.bathSurrounds??[]).find(([p])=>
           [q[2],q[3]].some(r=>r.x===p.x&&r.y===p.y)):undefined;
-        mesh.vanity(q.map(screen),false,fitted,deck?.map(screen));
+        mesh.vanity(q.map(screen),false,fitted,deck?.map(screen),f.serviceCounters.includes(q));
       }
       for(const q of f.serviceCabinets)mesh.vanity(q.map(screen),true);
-      for(const q of f.serviceSinks)mesh.fixture(q.map(screen),'basins');
+      for(const q of f.serviceSinks)mesh.fixture(q.map(screen),'serviceSinks');
       for(const kind of ['baths','basins','toilets','bidets'] as const)
         for(const [i,q] of f[kind].entries()){
           const inset=kind==='basins'&&f.insetCounters.some(top=>
@@ -904,8 +956,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         }
       for(const {a,b} of f.panelTracks)mesh.track(screen(a),screen(b),gauge*scale);
       for(const {a,b} of f.swingPairs)mesh.swing(screen(a),screen(b),gauge*scale);
-      // A recessed approach stays passable. Its low sill identifies
-      // the observed line without asserting an unsupported door height.
+      // A recessed approach stays passable. Only a confirmed dressing
+      // receives a lintel above its two runners.
       for(const {a,b} of f.slidingAccess){
         // Only show dressing runners when two distinct aisle fronts
         // flank the measured opening. Leave the entire passage clear.
@@ -915,6 +967,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         const nextTo=(v:Point)=>f.wardrobes?.find(([p,q])=>Math.min(gap(v,p),gap(v,q))<.46*span);
         const first=nextTo(a),last=nextTo(b);
         if(first&&last&&first!==last&&span>.01){
+          if(f.elevation&&dressingSpan(a,b,first,last,sine))mesh.lintel(screen(a),screen(b),gauge*scale);
           const dx=(b.x-a.x)/span,dy=(b.y-a.y)/sine/span;
           for(const d of [-.16,.16]){
             const rail=(p:Point)=>screen({x:p.x-d*dy*gauge,y:p.y+d*dx*gauge*sine});
@@ -946,7 +999,10 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       const cap=wallEnds([...f.doors,...f.passages,...f.halls,...f.sideAccess,...f.suiteAccess,...f.slidingAccess,
         ...f.sliders,...f.openings,...f.panelTracks],f.tilt,gauge*scale,f.walls);
       for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,1,undefined,undefined,cap(a,b),cap(b,a));
-      for(const {a,b} of f.jambs)mesh.jamb(screen(a),screen(b),gauge*scale);
+      for(const {a,b} of f.jambs){
+        mesh.jamb(screen(a),screen(b),gauge*scale);
+        mesh.lintel(screen(a),screen(b),gauge*scale);
+      }
       for(const {a,b} of [...f.doors,...f.passages])mesh.doorway(screen(a),screen(b),gauge*scale);
       mesh.finish();
       part.putImageData(pixels,0,0);
