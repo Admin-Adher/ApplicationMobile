@@ -1,5 +1,6 @@
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
+import { closedPans } from './volume-sanitary-wc';
 import { insideRoom } from './volume-geometry';
 
 type Sanitary={baths:Point[][];basins:Point[][];toilets:Point[][];bidets:Point[][]};
@@ -7,7 +8,7 @@ type Region=Point & {u:number;v:number;length:number;width:number};
 
 // A fixture's clear bowl may be rotated relative to the sheet. Use its
 // second moments to measure the local axes, then recheck the original ink.
-function bowls(tone:Uint8Array,w:number,h:number,limit:number,rings:Point[][]){
+function bowls(tone:Uint8Array,w:number,h:number,limit:number,rings:Point[][],large=false){
   const found:Region[]=[];
   const seen=new Uint8Array(tone.length),q=new Int32Array(tone.length);
   // A cut at the slab bounding box is never a printed boundary.
@@ -30,11 +31,11 @@ function bowls(tone:Uint8Array,w:number,h:number,limit:number,rings:Point[][]){
       add(s-1);add(s+1);add(s-w);add(s+w);
       x+=a;y+=b;xx+=a*a;xy+=a*b;yy+=b*b;
     }
-    if(edge||n<8||n>1500)continue;
+    if(edge||n<8||n>(large?3400:1500))continue;
     x/=n;y/=n;xx=xx/n-x*x;xy=xy/n-x*y;yy=yy/n-y*y;
     const spread=Math.hypot(xx-yy,2*xy),angle=.5*Math.atan2(2*xy,xx-yy);
     const length=Math.sqrt(6*(xx+yy+spread)),width=Math.sqrt(6*(xx+yy-spread));
-    if(!(width>=1.55&&length<=55&&n>.8*width*length))continue;
+    if(!(width>=1.55&&length<=(large?90:55)&&n>.8*width*length))continue;
     found.push({x:x+.5,y:y+.5,length,width,u:Math.cos(angle),v:Math.sin(angle)});
     if(found.length>9000)return [];
   }
@@ -146,6 +147,120 @@ function backingNormal(x:number,y:number,u:number,v:number,sample:(x:number,y:nu
   if(!best)return;
   const slope=Math.abs(best.slope)<.009?0:best.slope,len=Math.hypot(1,slope);
   return {u:(a+b*slope)/len,v:(b-a*slope)/len};
+}
+
+// Larger-scale symbols have either a freestanding double lip and an
+// eccentric drain, or a smaller central well inside a much wider deck.
+// Work in the well's measured frame, never at an assumed print scale.
+function largeBaths(regions:Region[],sample:(x:number,y:number)=>number,place:(p:Region)=>void){
+  const check=(p:Region)=>{
+    const {x,y,u,v,length:l,width:b}=p;
+    if(l<33||l>90||l<2.15*b||l>2.75*b)return;
+    const at=(t:number,d:number)=>sample(x+t*u-d*v,y+t*v+d*u);
+    // A crossing dimension line cannot count as a drain. Check that the
+    // dark mark is isolated in both directions inside the clear well.
+    function drain(t:number){
+      let ink=0;
+      for(let j=-2;j<=2;j++)for(let k=-2;k<=2;k++)if(at(t+j,k)<215)ink++;
+      if(ink<3)return false;
+      for(let j=-2;j<=2;j++)if(Math.min(at(t+j,-5),at(t+j,5))<221)return false;
+      for(const side of [-1,1]){
+        let gap=0;
+        for(let distance=4;distance<=6;distance++){
+          let clear=0;
+          for(let j=-2;j<=2;j++)if(at(t+side*distance,j)>221)clear++;
+          gap=Math.max(gap,clear);
+        }
+        if(gap<4)return false;
+      }
+      return true;
+    }
+    const deck=drain(0);
+    if(!deck&&!drain(.34*l)&&!drain(-.34*l))return;
+    const a=deck ? .91 : .59,r=deck ? .415 : .26;
+    // The rounded ends must turn away from the rectangle's corners.
+    for(const sign of [-1,1]){
+      for(const side of [-1,1]){
+        if(![.75,.8,.85].some(theta=>[-.8,0,.8].some(k=>
+          at(sign*(.32*l+(.225*l+k)*Math.cos(theta)),side*(.225*l+k)*Math.sin(theta))<218)))return;
+      }
+      let arc=0,clear=0,inner=0;
+      for(let j=-6;j<=6;j++){
+        const c=Math.cos(j*.22),s=Math.sin(j*.22);
+        if([-1.6,-.8,0,.8,1.6].some(k=>at(sign*((a-r)*l+(r*l+k)*c),(r*l+k)*s)<218))arc++;
+        if([-1.6,-.8,0,.8,1.6].some(k=>at(sign*(.32*l+(.225*l+k)*c),(.225*l+k)*s)<218))inner++;
+        if(at(sign*(.31*l+(.22*l-4)*c),(.22*l-4)*s)>221)clear++;
+      }
+      if(arc<10||inner<9||clear<10)return;
+      let rim=0,well=0,double=0;
+      for(let j=-7;j<=7;j++){
+        const t=j*l*.035;
+        if([-1,0,1].some(k=>at(t,sign*(r*l+k))<218))rim++;
+        const first=.224*l,second=r*l;
+        if(deck){
+          if([-1,0,1].some(k=>at(t,sign*(first+k))<220)&&[-1,0,1].some(k=>at(t,sign*(second+k))<220))double++;
+        }else for(const shift of [-.7,0,.7]){
+          if(at(t,sign*(first+shift))<220&&at(t,sign*(second+shift))<220){double++;break;}
+        }
+        if(at(t,sign*.13*l)>225)well++;
+      }
+      if(rim<12||double<8||well<11)return;
+    }
+    place({...p,length:2*a*l,width:2*r*l});
+  };
+  const halves:Region[]=[];
+  for(const p of regions){
+    if(p.width<12)continue;
+    check(p);
+    if(p.length<=49&&p.length<1.65*p.width)halves.push(p);
+  }
+  // Recover the measured well when a transverse annotation splits it.
+  if(halves.length>300)return;
+  for(let i=0;i<halves.length;i++)for(let j=i+1;j<halves.length;j++){
+    const a=halves[i],b=halves[j];
+    if(Math.abs(a.width-b.width)>2.8||Math.abs(a.length-b.length)>.55*a.width)continue;
+    const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy);
+    if(d<1||Math.abs(d-(a.length+b.length)/2)>3)continue;
+    const u=dx/d,v=dy/d,length=d+(a.length+b.length)/2,width=(a.width+b.width)/2;
+    const offset=(length-a.length)/2;
+    check({x:a.x+offset*u,y:a.y+offset*v,length,width,u,v});
+  }
+}
+
+// Look for two distinct nested rectangular wells and their taps. A
+// hatching stroke or a single drain never proves the other basin.
+function vanityWells(tub:Region,sample:(x:number,y:number)=>number){
+  const found:Region[]=[];
+  const scale=tub.length/40;
+  if(scale<1.6||scale>2.6)return found;
+  const radius=Math.ceil(tub.length*2);
+  for(let j=-radius;j<=radius;j++)for(let i=-radius;i<=radius;i++){
+    const x=Math.floor(tub.x)+i+.5,y=Math.floor(tub.y)+j+.5;
+    if(sample(x,y)>216||i*i+j*j<tub.length*tub.length*.2)continue;
+    const u=tub.u*scale,v=tub.v*scale;
+    if(sample(x+2*u,y+2*v)<223||sample(x-2*u,y-2*v)<223)continue;
+    const at=(t:number,d:number)=>sample(x+t*u-d*v,y+t*v+d*u);
+    let valid=true;
+    for(const side of [-1,1]){
+      let inner=0,outer=0,ends=0,light=0;
+      for(let k=-5;k<=5;k++){
+        if(Math.min(at(k*.65,side*1.5),at(k*.65,side*2))<218)inner++;
+        if(Math.min(at(k,side*3.5),at(k,side*4),at(k,side*4.5))<218)outer++;
+        if(Math.min(at(side*5.5,k*.6),at(side*6,k*.6),at(side*6.5,k*.6))<218)ends++;
+        if(at(side*2,k*.2)>221)light++;
+      }
+      if(inner<9||outer<10||ends<9||light<9){valid=false;break;}
+    }
+    if(!valid)continue;
+    for(const sign of [-1,1]){
+      const tap=(k:number)=>Math.min(at(0,k),at(-.5,k),at(.5,k));
+      if(tap(-sign*2.5)>216||tap(-sign*3)>216||at(0,sign*2.5)<224)continue;
+      found.push({x,y,u:-sign*tub.v,v:sign*tub.u,length:8*scale,width:12*scale});
+      break;
+    }
+    if(found.length>96)return [];
+  }
+  return found;
 }
 
 export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
@@ -438,6 +553,25 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
     if(!basin||!continuous(point(pan.x,pan.y),point(basin.x,basin.y)))continue;
     const quad=footprint(basin,-u,-v,8,12);
     if(quad&&quad.every((a,i)=>continuous(a,quad[(i+1)%4])))place('basins',basin,-u,-v,8,12);
+  }
+  if(!result.baths.length){
+    const faint=bowls(tone,w,h,222,footprints,true);
+    const tubs:Region[]=[];
+    largeBaths(faint,sample,p=>{
+      const n=result.baths.length;
+      place('baths',p,p.u,p.v,p.length,p.width);
+      if(result.baths.length>n)tubs.push(p);
+    });
+    const pans=closedPans(faint,tubs,sample,backingNormal,p=>!!footprint(p,p.u,p.v,p.length,p.width));
+    for(const pan of pans)place('toilets',pan,pan.u,pan.v,pan.length,pan.width);
+    if(tubs.length<=12)for(const tub of tubs){
+      const wells=vanityWells(tub,sample).filter(p=>footprint(p,p.u,p.v,p.length,p.width));
+      for(const p of wells)if(wells.some(q=>{
+        const dx=q.x-p.x,dy=q.y-p.y,d=Math.abs(dx*p.v-dy*p.u);
+        return d>1.45*p.width&&d<2.25*p.width&&p.u*q.u+p.v*q.v>.99&&
+          Math.abs(dx*p.u+dy*p.v)<.15*p.width&&continuous(point(p.x,p.y),point(q.x,q.y));
+      }))place('basins',p,p.u,p.v,p.length,p.width);
+    }
   }
   return result;
 }
