@@ -10077,8 +10077,6 @@ function WebPdfPlan({
   mediaStatus,
   onPreviewReady: reportPreview,
   onRetryMedia,
-  onManualMediaRetry,
-  allowExternalOpen = true,
   pins: allPins,
   focusedReserveId,
   canCreate: allowCreate,
@@ -10107,8 +10105,6 @@ function WebPdfPlan({
   mediaStatus?: 'empty' | 'idle' | 'resolving' | 'ready' | 'error';
   onPreviewReady?: (preview: PlanPreviewRecord) => void;
   onRetryMedia?: () => void;
-  onManualMediaRetry?: () => void;
-  allowExternalOpen?: boolean;
   pins: PlanPin[];
   focusedReserveId?: string | null;
   canCreate?: boolean;
@@ -10948,7 +10944,7 @@ function WebPdfPlan({
 
   // A managed retry must acquire a new grant before opening the file.
   // Never start a second PDF.js task on the old URL in parallel.
-  const retryFailedPlan = onManualMediaRetry ?? onRetryMedia ?? retryPdfLoad;
+  const retryFailedPlan = onRetryMedia ?? retryPdfLoad;
   const openingFailed = error || (!uri && mediaStatus === 'error');
 
   // Only the mounted PDF.js reader may supply bytes, never a cached
@@ -10998,9 +10994,6 @@ function WebPdfPlan({
     } catch { return; } // A protected canvas must not block the normal reader.
   }
 
-  // The scoped PDF is usable only inside this mounted reader. Opening
-  // a separate tab would detach it from expiry and account changes.
-  const externalUri = allowExternalOpen ? uri : '';
   const pdfShell = (
     <PlanStudio selection={studio} mountedPdf={!isImage && renderReady ? currentPdf : undefined} lang={lang} planId={String(planContext.id)}
       projectId={planContext.projectId} url={uri} page={pageNumber} fullscreen={isFullscreen}
@@ -11093,13 +11086,13 @@ function WebPdfPlan({
               {t('plans.drawing')}
             </button>
           )}
-          {externalUri ? (
-            <a className={styles.webPdfToolbarDesktopAction} href={externalUri} target="_blank" rel="noreferrer">
+          {uri ? (
+            <a className={styles.webPdfToolbarDesktopAction} href={uri} target="_blank" rel="noreferrer">
               {t('plans.openPdf')} <span className={styles.srOnly}>({t('plans.newTab')})</span>
             </a>
           ) : null}
         </div>
-        {(externalUri || canAnnotate || (canMovePins && focusedPin)) && (
+        {(uri || canAnnotate || (canMovePins && focusedPin)) && (
           <div ref={actionMenuRef} className={styles.webPdfActionMenu}>
             <button
               ref={actionMenuButtonRef}
@@ -11146,8 +11139,8 @@ function WebPdfPlan({
                     {t('plans.drawing')}
                   </button>
                 )}
-                {externalUri ? (
-                  <a className={styles.webPdfActionMenuCompactOnly} href={externalUri} target="_blank" rel="noreferrer" onClick={() => setActionMenuOpen(false)}>
+                {uri ? (
+                  <a className={styles.webPdfActionMenuCompactOnly} href={uri} target="_blank" rel="noreferrer" onClick={() => setActionMenuOpen(false)}>
                     {t('plans.openPdf')} <span className={styles.srOnly}>({t('plans.newTab')})</span>
                   </a>
                 ) : null}
@@ -12411,8 +12404,7 @@ function PlansView({
                     plan.file_type==='pdf' && !plan.deleted_at && !plan.file_deleted_at &&
                     !plan.replaced_by_plan_id && plan.is_latest_revision!==false
                     ? startVolumeRead({userId:authUserId,projectId:getChantierId(plan),planId:id,lang,
-                      revision:choice.source,version:choice.version,page:1},
-                      {module:loadPdfJs()}) : undefined);
+                      revision:choice.source,version:choice.version,page:1}) : undefined);
                   const key = getPlanBuildingKey(plan);
                   setSelectedBuildingKey(key);
                   rememberBuildingGroup(key);

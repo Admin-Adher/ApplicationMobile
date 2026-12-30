@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, useRef } from 'react';
 import {afterPdfPaint,launchVolume,type VolumeLaunch,type VolumeRequest} from './volume-launch';
-import type {SplitPdfOptions} from './split-pdf';
+import {loadPdfJs} from './pdfjs-client';
 import {requestPlanFile} from '../copilot/plan-file-client';
 import {connectChecks,initialCheckMask} from './volume-share';
 import { supabaseBrowser } from '../../../lib/supabase-browser';
@@ -89,10 +89,10 @@ async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,toke
   },signal,false);
 }
 
-export function startVolumeRead(scope:VolumeRequest,options?:SplitPdfOptions){
+export function startVolumeRead(scope:VolumeRequest){
   void import('./volume-tools').catch(()=>undefined);
   void import('./VolumeViewer').catch(()=>undefined);
-  return launchVolume(scope,sessionFor,requestVolumeFile,options);
+  return launchVolume(scope,sessionFor,requestVolumeFile,{module:loadPdfJs()});
 }
 
 export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:(step:Phase)=>void,
