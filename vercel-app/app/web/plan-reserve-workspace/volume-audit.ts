@@ -4,7 +4,7 @@ import type { VolumeLevel } from './volume-geometry';
 import type { WallTrace } from './volume-walls';
 import { fixtureVoids } from './volume-fixture-voids';
 import { swingVoids } from './volume-swing-voids';
-import { connectedPassages, connectingDoors } from './volume-connecting';
+import { connectedPassages, connectingDoors, joinDoorReturns } from './volume-connecting';
 import { basinWalls } from './volume-basin-walls';
 import { dressingPassages } from './volume-dressing';
 import { vanityDoors } from './volume-vanity-doors';
@@ -611,13 +611,16 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
     const previousDoors=final.level.doors??[];
     const generated=previousDoors.filter(d=>!level.doors?.includes(d));
     const vanity=vanityDoors(sheet,final.level,connectingGate,generated);
-    if(vanity.walls!==final.level.structuralWalls&&vanity.walls.every(s=>valid(s.a)&&valid(s.b)&&dist(s.a,s.b)>0)){
-      const through={...final.level,structuralWalls:vanity.walls,doors:[...vanity.doors,...vanity.gaps]};
+    const join=joinDoorReturns(sheet,vanity.walls,vanity.doors,[...protectedLines,
+      ...final.level.passages??[],...final.level.halls??[],...final.level.sideAccess??[],
+      ...final.level.suiteAccess??[],...final.level.slidingAccess??[],...vanity.gaps],connectingGate);
+    if(join.walls!==final.level.structuralWalls&&join.walls.every(s=>valid(s.a)&&valid(s.b)&&dist(s.a,s.b)>0)){
+      const through={...final.level,structuralWalls:join.walls,doors:[...join.doors,...vanity.gaps]};
       if(!measure(through,false).flags.size){
         final.level=through;
         // The review marker must follow the actual cut without recording
         // another correction or moving a door supplied by the caller.
-        vanity.doors.forEach((door,i)=>{
+        join.doors.forEach((door,i)=>{
           const old=previousDoors[i];
           if(old===door)return;
           const id='door/'+spanId(old.a,old.b);

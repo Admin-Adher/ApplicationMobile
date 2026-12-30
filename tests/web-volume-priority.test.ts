@@ -1,10 +1,42 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {pendingForegroundRead} from '../vercel-app/lib/plan-read-priority';
 import {beginPlanChoice,stableThumbnail} from '../vercel-app/app/web/plan-reserve-workspace/plan-switch-priority';
-import {keepSplitChoice} from '../vercel-app/app/web/plan-reserve-workspace/volume-launch';
+import {afterPdfPaint,keepSplitChoice} from '../vercel-app/app/web/plan-reserve-workspace/volume-launch';
 
 afterEach(()=>vi.useRealTimers());
 describe('Plan selection under load',()=>{
+  it('starts on a late paint, once, even if a resize repaints the sheet',()=>{
+    vi.useFakeTimers();
+    const render=vi.fn(),draft=afterPdfPaint<string>(400,render);
+    vi.advanceTimersByTime(1800);
+    expect(render).not.toHaveBeenCalled();
+    draft.update('loaded'); draft.update('next');
+    expect(render).toHaveBeenCalledExactlyOnceWith('loaded');
+  });
+  it('drops old readers before the grace period expires',()=>{
+    vi.useFakeTimers();
+    const render=vi.fn(),draft=afterPdfPaint<string>(400,render);
+    draft.update('old');draft.update(undefined);
+    vi.advanceTimersByTime(500);
+    expect(render).not.toHaveBeenCalled();
+    draft.update('current');
+    expect(render).toHaveBeenCalledExactlyOnceWith('current');
+  });
+  it('skips the local reconstruction if the server response arrives first',()=>{
+    vi.useFakeTimers();
+    const render=vi.fn(),draft=afterPdfPaint<string>(400,render);
+    draft.update('active');draft.cancel();
+    vi.runAllTimers();draft.update('later');
+    expect(render).not.toHaveBeenCalled();
+  });
+  it('uses the last complete paint if it was ready before the timer',()=>{
+    vi.useFakeTimers();
+    const render=vi.fn(),draft=afterPdfPaint<string>(400,render);
+    draft.update('first');draft.update('second');vi.advanceTimersByTime(399);
+    expect(render).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(render).toHaveBeenCalledExactlyOnceWith('second');
+  });
   it('retains the selection during a temporary media failure only for the current sheet',()=>{
     expect(keepSplitChoice(true,true,'error','temporary_failure')).toBe(true);
     expect(keepSplitChoice(true,true,'resolving')).toBe(true);

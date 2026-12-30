@@ -102,7 +102,9 @@ export function PlanStudio({selection, mountedPdf, projectId, planId, page, lang
   const activeId=split || !levels.some(l=>l.id===floor) ? planId : floor;
   useEffect(()=>{setFloor(planId);},[planId,page,selection?.selectedId,mode]);
   useEffect(()=>{setCompare('');setMarkers(undefined);},[page,planId,projectId,selection?.revision,selection?.userId]);
-  useEffect(()=>{if(selection && mode!==selection.mode) selection.change(mode);},[selection,mode]);
+  // A temporarily narrow viewport may show the volume alone. Preserve
+  // the chosen comparison across resize, but always leave 3D for editing.
+  useEffect(()=>{if(selection && mode==='plan' && mode!==selection.mode)selection.change(mode);},[selection,mode]);
   const overlay=polygon?.length ? <svg className={ui.selection} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
     <polygon vectorEffect="non-scaling-stroke" points={polygon.map(p=>p.x+','+p.y).join(' ')}/>
   </svg> : null;

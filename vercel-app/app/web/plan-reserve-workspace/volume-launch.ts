@@ -12,6 +12,26 @@ export function keepSplitChoice(matches:boolean,visible:boolean,status:string,re
   return matches && visible && (status!=='error'||reason==='temporary_failure');
 }
 
+// The first paint and the grace period can arrive in either order. The
+// callback only ever reads a fully painted PDF, at most once per opening.
+// Arrival of the authoritative analysis cancels the draft entirely.
+export function afterPdfPaint<T>(delay:number,run:(read:T)=>void) {
+  let latest:T|undefined;
+  let elapsed=false,closed=false;
+  const flush=()=>{
+    if(closed||!elapsed||latest===undefined)return;
+    closed=true;
+    const read=latest;
+    latest=undefined;
+    run(read);
+  };
+  const timer=setTimeout(()=>{elapsed=true;flush();},delay);
+  return {
+    update(read:T|undefined){if(!closed){latest=read;flush();}},
+    cancel(){closed=true;latest=undefined;clearTimeout(timer);},
+  };
+}
+
 // Only the explicit combined action starts this read. Keep exactly one
 // in-flight response inside the current selection. No shared or persistent
 // cache, no render until the normal media grant has matched this file.

@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {connectedPassages,connectingDoors} from '../vercel-app/app/web/plan-reserve-workspace/volume-connecting';
+import {connectedPassages,connectingDoors,joinDoorReturns} from '../vercel-app/app/web/plan-reserve-workspace/volume-connecting';
 import {openDoors,passageJambs} from '../vercel-app/app/web/plan-reserve-workspace/volume-doors';
 import {auditVolume} from '../vercel-app/app/web/plan-reserve-workspace/volume-audit';
 import type { VolumeLevel } from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
@@ -201,5 +201,54 @@ describe('Floor traces in a connecting lobby',()=>{
       const footprints=[...level.footprints!,...voids];
       expect(auditVolume(sheet,{...level,footprints}).level.footprints,mode).toEqual(footprints);
     }
+  });
+});
+
+describe('Duplicate returns behind a connecting door',()=>{
+  function threshold(angle:number,mode=''){
+    const {sheet,point,line}=drawing(angle,(x,y)=>{
+      if(x<0||x>22)return mode!=='isolated'&&y>-.4&&y<2.6;
+      if(mode==='filled')return y>-.4&&y<2.6;
+      return Math.abs(y)<.45||mode!=='missing'&&Math.abs(y-2)<.45;
+    });
+    const door=line(0,0,22,0);
+    const walls=[line(0,0,-4,0),line(22,0,27,0),line(-39,1,.75,1),line(22,2,56,2),
+      line(-4,-41,-4,0),line(27,2,27,-41)];
+    return {sheet,door,point,line,walls};
+  }
+  it.each([0,Math.PI/2,Math.PI])('joins both ends to the same threshold at %s',angle=>{
+    const {sheet,door,point,walls}=threshold(angle);
+    const old=JSON.stringify(walls);
+    for(const gap of [door,{a:door.b,b:door.a}]){
+      const fix=joinDoorReturns(sheet,walls,[gap],[],()=>true);
+      expect(fix.walls).toHaveLength(4);
+      expect(fix.doors).toHaveLength(1);
+      expect(fix.walls[0].b.x).toBeCloseTo(point(0,1).x);
+      expect(fix.walls[0].b.y).toBeCloseTo(point(0,1).y);
+      expect(fix.walls[1].a.x).toBeCloseTo(point(22,1).x);
+      expect(fix.walls[1].a.y).toBeCloseTo(point(22,1).y);
+      expect([fix.walls[0].b,fix.walls[1].a]).toContain(fix.doors[0].a);
+      expect([fix.walls[0].b,fix.walls[1].a]).toContain(fix.doors[0].b);
+      expect(fix.walls[2].a).toBe(walls[4].a);
+      expect(fix.walls[3].b).toBe(walls[5].b);
+      expect(joinDoorReturns(sheet,fix.walls,fix.doors,[],()=>true).walls).toBe(fix.walls);
+    }
+    expect(JSON.stringify(walls)).toBe(old);
+  });
+  it.each(['filled','missing','isolated'])('requires the two printed edges and the free channel (%s)',mode=>{
+    const {sheet,door,walls}=threshold(0,mode);
+    expect(joinDoorReturns(sheet,walls,[door],[],()=>true).walls).toBe(walls);
+  });
+  it('respects protected doors, crossing walls, unmatched ends and floor vetoes',()=>{
+    const {sheet,door,walls,line}=threshold(0);
+    for(const fixed of [[door],[line(11,-12,11,4)]]){
+      expect(joinDoorReturns(sheet,walls,[door],fixed,()=>true).walls).toBe(walls);
+    }
+    for(const list of [walls.slice(1),[...walls,line(11,-14,11,2)],
+      [...walls.slice(0,3),line(22,5,45,5),...walls.slice(4)],
+      [...walls.slice(0,3),line(22,-2,45,-2),...walls.slice(4)]]){
+      expect(joinDoorReturns(sheet,list,[door],[],()=>true).walls).toBe(list);
+    }
+    expect(joinDoorReturns(sheet,walls,[door],[],g=>g===door).walls).toBe(walls);
   });
 });

@@ -185,3 +185,86 @@ export function connectedPassages(sheet:SheetPixels,before:WallTrace[],after:Wal
   });
   return gaps;
 }
+
+// A swing can be found on one edge of the sill and split a short trace
+// there, leaving the true wall returns on the other edge. Merge only
+// double returns that straddle the same two-line threshold at both ends.
+export function joinDoorReturns(sheet:SheetPixels,walls:WallTrace[],doors:WallTrace[],
+  protectedLines:WallTrace[],gate:(gap:WallTrace)=>boolean){
+  const keep={walls,doors};
+  const {pixels,width:w,height:h}=sheet,scale=Math.max(w,h)/2000;
+  if(scale<.75||scale>1.2||w*h!==pixels.length||walls.length>512||doors.length>64||
+     protectedLines.length>1200||walls.length<6)return keep;
+  const px=(p:Point)=>({x:p.x*w/100/scale,y:p.y*h/100/scale});
+  const changes=new Map<WallTrace,WallTrace|undefined>();
+  const adjusted=doors.slice();
+  for(const [index,door] of doors.entries()){
+    if(protectedLines.includes(door))continue;
+    const a=px(door.a),b=px(door.b),length=Math.hypot(a.x-b.x,a.y-b.y);
+    if(!(length>=16&&length<=26))continue;
+    const u=(b.x-a.x)/length,v=(b.y-a.y)/length;
+    const X=(p:Point)=>(px(p).x-a.x)*u+(px(p).y-a.y)*v;
+    const Y=(p:Point)=>(px(p).y-a.y)*u-(px(p).x-a.x)*v;
+    const near=({a,b}:WallTrace)=>Math.min(X(a),X(b))<length+10&&Math.max(X(a),X(b))> -10&&
+      Math.min(Y(a),Y(b))<4&&Math.max(Y(a),Y(b))> -4;
+    const local=walls.filter(near);
+    if(local.length!==6||local.some(l=>changes.has(l))||
+      protectedLines.some(near)||doors.some(l=>l!==door&&near(l)))continue;
+    const end=(t:number,s:number)=>{
+      const x=(p:Point)=>(X(p)-t)*s;
+      const lines=local.map(line=>{
+        const [p,q]=x(line.a)<x(line.b)?[line.a,line.b]:[line.b,line.a];
+        return {p,q,line};
+      });
+      const tiny=lines.filter(({p,q})=>Math.abs(x(p))<.01&&Math.abs(Y(p))<.01&&
+        x(q)>1.5&&x(q)<9&&Math.abs(Y(q))<.2);
+      const full=lines.filter(({p,q})=>x(p)>=-1.25&&x(p)<=.5&&x(q)>22&&
+        Math.abs(Y(p))>.6&&Math.abs(Y(p))<2.6&&Math.abs(Y(q)-Y(p))<.2);
+      const caps=lines.filter(({p,q})=>x(p)>1&&x(q)<9&&x(q)-x(p)<.2&&
+        Math.min(Math.abs(Y(p)),Math.abs(Y(q)))<2.6&&Math.abs(Y(p)-Y(q))>26);
+      if(tiny.length!==1||full.length!==1||caps.length!==1)return;
+      const cap=caps[0],far=Math.abs(Y(cap.p))<Math.abs(Y(cap.q))?cap.q:cap.p;
+      if(Math.abs(Y(far))>54||x(far)>x(tiny[0].q)+.5)return;
+      return {tiny:tiny[0].line,full:full[0],cap:cap.line,far};
+    };
+    const left=end(0,-1),right=end(length,1);
+    if(!left||!right||Math.abs(Y(left.far)-Y(right.far))>2||Y(left.full.p)*Y(right.full.p)<=0)continue;
+    const outer=Math.abs(Y(left.full.p))>Math.abs(Y(right.full.p))?Y(left.full.p):Y(right.full.p);
+    if(Math.abs(outer)<1.6||Math.abs(outer)>2.4||outer*Y(left.far)>=0)continue;
+    const ink=(x:number,y:number)=>{
+      const i=Math.floor((a.x+u*x-v*y)*scale),j=Math.floor((a.y+v*x+u*y)*scale);
+      if(i<0||j<0||i>=w||j>=h)return 0;
+      const c=pixels[j*w+i];
+      return 255-((c&255)+(c>>>8&255)+(c>>>16&255))/3;
+    };
+    let channel=0;
+    for(let i=1;i<=16;i++){
+      const t=length*(.12+.76*i/17);
+      if(Math.min(ink(t,0),ink(t,outer))>ink(t,outer/2)+65&&
+         Math.min(ink(t,0),ink(t,outer))>170&&ink(t,4)<80&&ink(t,-4)<80)channel++;
+    }
+    if(channel<14)continue;
+    // Confirm the two printed continuations of the wall beyond the
+    // opening. A second rail confined to the threshold is insufficient.
+    let support=0;
+    for(let i=1;i<=14;i++){
+      if(ink(-i,outer/2)>140&&ink(length+i,outer/2)>140&&
+         ink(-i,outer)>140&&ink(length+i,outer)>140)support++;
+    }
+    if(support<12)continue;
+    const point=(x:number,y:number)=>({x:(a.x+u*x-v*y)*scale*100/w,y:(a.y+v*x+u*y)*scale*100/h});
+    const gap={a:point(0,outer/2),b:point(length,outer/2)};
+    if(!gate(gap)||!gate(door))continue;
+    const repair=(e:typeof left,p:Point)=>{
+      const {full,cap,far}=e;
+      const t=cap.a===far?X(cap.b):X(cap.a);
+      const corner=point(t,outer/2+(Y(full.q)-outer/2)*(t-X(p))/(X(full.q)-X(p)));
+      changes.set(e.tiny,undefined);
+      changes.set(full.line,full.p===full.line.a?{a:p,b:full.q}:{a:full.q,b:p});
+      changes.set(cap,cap.a===far?{a:far,b:corner}:{a:corner,b:far});
+    };
+    repair(left,gap.a);repair(right,gap.b);
+    adjusted[index]=gap;
+  }
+  return changes.size?{walls:walls.flatMap(l=>changes.has(l)?changes.get(l)??[]:l),doors:adjusted}:keep;
+}

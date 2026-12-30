@@ -11364,7 +11364,7 @@ function WebPdfPlan({
   // a separate tab would detach it from expiry and account changes.
   const externalUri = allowExternalOpen ? uri : '';
   const pdfShell = (
-    <PlanStudio selection={studio} mountedPdf={isImage ? undefined : currentPdf} lang={lang} planId={String(planContext.id)}
+    <PlanStudio selection={studio} mountedPdf={!isImage && renderReady ? currentPdf : undefined} lang={lang} planId={String(planContext.id)}
       projectId={planContext.projectId} url={uri} page={pageNumber} fullscreen={isFullscreen}
       locked={Boolean(annotationMode || moveMode || requestedPlacement || requestedCreateMode || error || pendingAnnotationWrites)}
       onPin={onPinClick}>
@@ -12470,7 +12470,7 @@ function PlansView({
       }}>{studioText[2]}</button>
     </div>
   );
-  const splitRequest=launch && !pilotPdf && !compactStudio && authUserId && selectedPlan?.file_type==='pdf' &&
+  const splitRequest=launch && !pilotPdf && authUserId && selectedPlan?.file_type==='pdf' &&
     !selectedPlan.deleted_at && !selectedPlan.file_deleted_at && selectedPlan.is_latest_revision!==false &&
     !selectedPlan.replaced_by_plan_id && launch.matches({
       userId:authUserId,lang,projectId:getChantierId(selectedPlan),planId:String(selectedPlan.id),page:1,

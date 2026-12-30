@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState, useRef } from 'react';
-import {launchVolume,type VolumeLaunch,type VolumeRequest} from './volume-launch';
+import {afterPdfPaint,launchVolume,type VolumeLaunch,type VolumeRequest} from './volume-launch';
 import {connectChecks} from './volume-share';
 import { supabaseBrowser } from '../../../lib/supabase-browser';
 import type { Lang } from '../../../../lib/copilot/contracts';
@@ -251,20 +251,26 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
   const [last,setLast] = useState<Receipt>();
   const [local,setLocal]=useState<{ticket:Ticket;preview:SheetGeometry}>();
   const mounted=useRef(input.mountedPdf);
-  useEffect(()=>{mounted.current=input.mountedPdf;},[input.mountedPdf]);
+  const paintReady=useRef<((read:VolumeInput['mountedPdf'])=>void)|undefined>(undefined);
+  useEffect(()=>{
+    mounted.current=input.mountedPdf;
+    paintReady.current?.(input.mountedPdf);
+  },[input.mountedPdf]);
   useEffect(() => {
     setLast(undefined);setLocal(undefined);
     if (!ticket) return;
     const control = new AbortController();
     const {signal} = control;
     const draft=new AbortController();
-    const timer=!extra&&!ticket.pilotUrl&&mounted.current?setTimeout(()=>{
-      if(!mounted.current||signal.aborted||draft.signal.aborted)return;
-      void mountedVolume(ticket,mounted.current,draft.signal).then(preview=>{
+    const paint=!extra&&!ticket.pilotUrl?afterPdfPaint<NonNullable<VolumeInput['mountedPdf']>>(memo?.has()?1150:400,read=>{
+      if(signal.aborted||draft.signal.aborted)return;
+      void mountedVolume(ticket,read,draft.signal).then(preview=>{
         if(preview&&!signal.aborted&&!draft.signal.aborted)setLocal({ticket,preview});
       }).catch(()=>{ /* The standard read is independent of the local preview. */ });
-    },memo?.has()?1150:launch&&!attempt?850:400):undefined;
-    const stopDraft=()=>{clearTimeout(timer);draft.abort();};
+    }):undefined;
+    paintReady.current=paint?.update;
+    paint?.update(mounted.current);
+    const stopDraft=()=>{paint?.cancel();draft.abort();};
     signal.addEventListener('abort',stopDraft,{once:true});
     const deny = () => {
       if (signal.aborted) return;
@@ -310,6 +316,7 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
       });
     });
     return () => {
+      paintReady.current=undefined;
       clearTimeout(expires);
       control.abort();
       subscription.unsubscribe();
