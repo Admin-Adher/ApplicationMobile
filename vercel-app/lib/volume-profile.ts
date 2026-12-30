@@ -23,6 +23,13 @@ export function profileKey(environment:string,org:string,user:string,change:Prof
 }
 export type StoreCall=(args:{method:'GET'|'PUT';headers?:Record<string,string>;body?:string})=>Promise<Response>;
 
+// An instrumentation layer may have cloned a response. Waiting for one
+// stream branch to finish cancelling can then wait for the other branch.
+// Once the status is definitive, release unused bytes independently.
+function discard(response:Response){
+  try{void response.body?.cancel().catch(()=>{});}catch{ /* already released */ }
+}
+
 // Apply deltas, never a stale replacement. In a race, reread and merge.
 // Zero is written conditionally too, so reset cannot erase a later update.
 export async function exchange(change:ProfileChange,call:StoreCall):Promise<number>{
@@ -37,14 +44,14 @@ export async function exchange(change:ProfileChange,call:StoreCall):Promise<numb
       current=parseInt(raw,16);
       headers={'If-Match':etag};
     }else{
-      await response.body?.cancel();
+      discard(response);
       if(response.status!==404)throw Error('STORAGE');
     }
     const next=(current|change.add)&~change.remove;
     if(next===current)return next;
     const updated=await call({method:'PUT',headers:{...headers,'Content-Type':'application/octet-stream',
       'Cache-Control':'private, no-store'},body:next.toString(16).padStart(2,'0')});
-    await updated.body?.cancel();
+    discard(updated);
     if(updated.ok)return next;
     if(updated.status!==412&&updated.status!==409)throw Error('STORAGE');
   }

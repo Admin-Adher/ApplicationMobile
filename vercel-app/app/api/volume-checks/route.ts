@@ -39,6 +39,10 @@ async function body(request:Request){
 // namespace with production, even when both point at the same store.
 export async function POST(request:Request){
   const started=Date.now();
+  // Only phase names, timing and transport status. Never record the
+  // request, a key, a profile value, an exception or an identity.
+  let phase='authorization',status=0;
+  let authorizedMs=0;
   try{
     // Bound the *entire* read before touching storage. A stalled membership
     // check must not consume the full function lifetime or authorize a late write.
@@ -63,6 +67,8 @@ export async function POST(request:Request){
       return {change,scope,auth};
     },{signal:request.signal,timeoutMs:8000,retries:0});
     if(grant instanceof Response)return grant;
+    authorizedMs=Date.now()-started;
+    phase='configuration';
     const {change,scope,auth}=grant;
     const account=process.env.R2_ACCOUNT_ID?.trim(),bucket=process.env.R2_BUCKET?.trim();
     if(!isR2Configured()||!account||!bucket||!/^[a-f0-9]{32}$/i.test(account)||!/^[a-z0-9-]{3,63}$/.test(bucket))return result(503);
@@ -90,12 +96,17 @@ export async function POST(request:Request){
     try{
       const latest=exchange(change,async args=>{
         signal.throwIfAborted();
+        phase='sign';status=0;
         const signed=await client.sign(url,{...args,signal,redirect:'error',cache:'no-store'});
         signal.throwIfAborted();
-        return fetch(signed,{signal,redirect:'error',cache:'no-store'});
+        phase='storage';
+        const response=await fetch(signed,{signal,redirect:'error',cache:'no-store'});
+        status=response.status;phase='response';
+        return response;
       });
       const mask=await Promise.race([latest,cancelled]);
       signal.throwIfAborted();
+      phase='complete';
       return result(200,mask);
     }finally{
       clearTimeout(timer);
@@ -103,5 +114,9 @@ export async function POST(request:Request){
     }
   }catch(e){
     return result(e instanceof CopilotError&&e.code==='FORBIDDEN'?403:503);
+  }finally{
+    if(process.env.VERCEL_ENV==='preview'){
+      console.info('volume-checks',phase,'transport',status,'auth-ms',authorizedMs,'total-ms',Date.now()-started);
+    }
   }
 }

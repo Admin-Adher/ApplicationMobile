@@ -52,6 +52,19 @@ describe('Conditional writes of the private byte',()=>{
     expect(await exchange(change,call)).toBe(132);
     expect(call.mock.calls).toEqual([[{method:'GET'}],[{method:'GET'}]]);
   });
+  it('does not wait on a retained stream clone to finish a read, write or denial',async()=>{
+    for(const code of [404,200,403]){
+      const final=new Response('unused',{status:code}),other=final.clone();
+      const call=vi.fn<StoreCall>(async({method})=>code===200&&method==='GET'?status(404):final);
+      const run=exchange(code===200?change:read,call).catch(()=>-1);
+      const slow=Symbol();
+      try{
+        expect(await Promise.race([run,new Promise(resolve=>setTimeout(()=>resolve(slow),120))]))
+          .toBe(code===200?4:code===404?0:-1);
+        expect(call).toHaveBeenCalledTimes(code===200?2:1);
+      }finally{await other.text();await run;}
+    }
+  });
   it('merges simultaneous creates by rereading the winning value and its tag',async()=>{
     let value:string|undefined,conflicts=0;
     const call:StoreCall=async({method,headers,body})=>{
@@ -306,7 +319,7 @@ describe('POST /api/volume-checks',()=>{
       expect(send).not.toHaveBeenCalled();
     }finally{vi.useRealTimers();}
   });
-  it.each(['sign','read','body','write','cancel'])('bounds a stalled %s without replaying or starting late writes',async stage=>{
+  it.each(['sign','read','body','write'])('bounds a stalled %s without replaying or starting late writes',async stage=>{
     vi.useFakeTimers();
     try{
       let finish!:()=>void;
@@ -318,11 +331,6 @@ describe('POST /api/volume-checks',()=>{
       if(stage==='body'){
         const response=stored('00');
         vi.spyOn(response,'text').mockImplementation(async()=>{await stall;return '00';});
-        send.mockResolvedValueOnce(response);
-      }
-      if(stage==='cancel'){
-        const response=new Response('busy',{status:404});
-        vi.spyOn(response.body!,'cancel').mockReturnValue(stall);
         send.mockResolvedValueOnce(response);
       }
       if(stage==='write')send.mockResolvedValueOnce(status(404)).mockImplementationOnce(async()=>{
