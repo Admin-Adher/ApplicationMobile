@@ -170,8 +170,12 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     const [visible,service] = await (split && !bound ? queuedSplit() : Promise.all([readVisibility(),readRegistry()]));
     check(!request.signal.aborted,'NETWORK');
     const errors = [visible.error,service.error].filter(Boolean);
+    if(bound&&errors.length)console.info('binding-v2','live-error');
     if(split) check(!errors.length,'UNAVAILABLE');
-    if(bound) check(service.data?.registryVerified===true,'FORBIDDEN');
+    if(bound){
+      if(!service.data?.registryVerified||!visible.data)console.info('binding-v2','live-denied');
+      check(service.data?.registryVerified===true,'FORBIDDEN');
+    }
     if (transportV2 && !visible.error && service.error?.code==='PGRST202')
       return resolvePlanBundle(request,input,page,true,member);
     if (errors.length && errors.every(e => e?.code === 'PGRST202')) return;
@@ -189,6 +193,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     }
   }
   const loaded = Date.now();
+  if(bound)console.info('binding-v2','snapshot',!!v,!!s, v?.plan?.uploaded_at===s?.uploaded_at, v?.plan?.revision_number===s?.revision_number);
   const a = s?.authority;
   check(v && s && v.actor === owner && a?.user_id === owner && a.organization_id &&
     a.organization_id === v.org && (!member || member.organizationId === v.org) && a.membership_status === 'active' &&
@@ -236,7 +241,10 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     typeof plan.uploaded_at==='string' && !!plan.uploaded_at && typeof s.prepared.etag==='string' &&
     /^[a-f0-9]{32}$/.test(s.prepared.etag);
   const revision={...plan,organization_id:v.org,chantier_id:projectId};
-  if(bound)check(joint,'UNAVAILABLE');
+  if(bound){
+    if(!joint)console.info('binding-v2','missing-proof');
+    check(joint,'UNAVAILABLE');
+  }
   const preparedPage=async()=>{
     if(!separate)return preparedRequested ? readPrepared(client,s.prepared,asset,projectId,planId,canonical) : undefined;
     let stored=s.prepared;
@@ -257,12 +265,16 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   // media policy and caller-visible site. The service RPC also requires
   // inspection_projects.enabled. Share only this request's verified scope.
   const checks=joint && reviews ? beginVolumeChecks(request,v.org,owner,projectId) : undefined;
-  const [url,prepared]=await (checks?objects.finally(checks.stop):objects);
+  const [url,prepared]=await (checks?objects.finally(checks.stop):objects).catch(error=>{
+    if(bound)console.info('binding-v2',request.signal.aborted?'cancelled':'object-denied');
+    throw error;
+  });
   check(url?.startsWith('https://'),'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
   if (delegated) check(prepared,'UNAVAILABLE');
   // During KV propagation, repeat the complete authorized v1 flow exactly
   // once. Neither a rejected session nor a failed policy may take this path.
+  if(bound&&!prepared)console.info('binding-v2','layers-denied');
   if (joint) check(prepared,'UNAVAILABLE');
   if (separate && !prepared) return resolvePlanBundle(request,input,page,true,member);
   const renderVersion = canonical && typeof plan.uploaded_at === 'string' && plan.uploaded_at

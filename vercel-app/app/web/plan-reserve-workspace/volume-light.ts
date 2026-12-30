@@ -118,6 +118,13 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     face(top,lid,1,true);
   }
+  function post(a:Point,b:Point,gauge:number,square=false){
+    // Only a measured square has two equal dimensions. Undo the tilt
+    // on its printed edge before applying the same depth in plan.
+    const span=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
+    if(!square||!(span>0&&span<=4*gauge))return strip(a,b,gauge*.93);
+    strip(a,b,span,0,1,blue?[212,224,246]:[227,224,218],blue?[226,237,254]:[243,239,231]);
+  }
   function opening(a:Point,b:Point,gauge:number) {
     // Symbolic glazing only. Sill, head and mullion heights are illustrative.
     const glass:RGB=blue?[208,220,246]:[233,235,239],frame:RGB=[150,151,154];
@@ -372,7 +379,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {strip,vanity,fixture,opening,doorway,jamb,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
+  return {strip,post,vanity,fixture,opening,doorway,jamb,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -604,7 +611,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         mesh.strip(a,b,g*.75,.24,.27,blue?[164,182,214]:[194,182,163],undefined,g*.32);
       }
       for(const {a,b} of f.rails)mesh.strip(screen(a),screen(b),gauge*scale*.72,0,.12);
-      for(const {a,b} of f.posts)mesh.strip(screen(a),screen(b),gauge*scale*.93);
+      for(const {a,b,square} of f.posts)mesh.post(screen(a),screen(b),gauge*scale,square);
       for(const {a,b,panels} of f.sliders)mesh.slider(screen(a),screen(b),gauge*scale,panels);
       for(const {a,b} of f.thresholds)mesh.strip(screen(a),screen(b),gauge*scale,0,.022,[207,206,205],[222,221,219]);
       for(const [i,stair] of f.stairs.entries()){

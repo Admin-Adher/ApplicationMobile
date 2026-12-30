@@ -8,6 +8,7 @@ import { connectedPassages, connectingDoors, joinDoorReturns } from './volume-co
 import { basinWalls } from './volume-basin-walls';
 import { dressingPassages } from './volume-dressing';
 import { entryGrid } from './volume-entry-grid';
+import { endBay } from './volume-end-bay';
 import { wetPartitions } from './volume-wet-partitions';
 import { vanityDoors } from './volume-vanity-doors';
 import { wcEntry } from './volume-wc-entry';
@@ -669,6 +670,24 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       const id='door/'+spanId(gap.a,gap.b);
       before.flags.set(id,'door');
       before.positions.set(id,mix(gap.a,gap.b,.5));
+    }
+  }
+  if(!options?.conservative&&!final.flags.size&&final.level.structuralWalls&&
+     !['wall','door','glazing','sanitary','furniture','slab'].some(k=>watch.has(k as Kind))){
+    const bay=endBay(sheet,final.level,connectingGate);
+    if(bay&&!measure(bay.updated,false).flags.size){
+      final.level=bay.updated;
+      const corrected=(kind:Kind,line:WallTrace)=>{
+        const id=kind+'/bay/'+spanId(line.a,line.b);
+        before.flags.set(id,kind);
+        before.positions.set(id,mix(line.a,line.b,.5));
+        before.checked++;
+      };
+      for(const wall of bay.repairs)corrected('wall',wall);
+      for(const door of bay.gaps)corrected('door',door);
+      if(bay.bare)corrected('glazing',bay.bare);
+      coverage.interior+=bay.gaps.length;
+      coverage.symbols+=bay.gaps.length;
     }
   }
   if(!options?.conservative&&!watch.has('door')&&!watch.has('wall')&&!final.flags.size&&

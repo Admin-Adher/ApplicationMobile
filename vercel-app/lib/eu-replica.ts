@@ -94,13 +94,18 @@ export async function readEuManifest(proof:{live:string;digest:string},signal:Ab
   const deadline=new AbortController();
   const timer=setTimeout(()=>deadline.abort(),2000);
   const start=performance.now();
+  // Only a fixed phase label, response status and elapsed time on failure.
+  // Never log a bucket, a key, a digest, a body or an exception.
+  let phase='scope',status=0;
   try {
     if(signal.aborted||env.VERCEL_ENV!=='preview'||
         env.VERCEL_GIT_COMMIT_REF!=='perf/mobile-drawing-refresh-pressure'||!euEnabled('web',env))return;
+    phase='proof';
     const {live,digest}=proof;
     if(typeof live!=='string'||typeof digest!=='string'||!hex.test(live)||!hex.test(digest))return;
     const {host,plans,accessKeyId,secretAccessKey}=settings(env);
     const client=new AwsClient({accessKeyId,secretAccessKey,service:'s3',region:'auto',retries:0});
+    phase='sign';
     const url='https://'+host+'/'+plans+'/private/pr197/bindings-v2/'+live+'/'+digest+'.json';
     const active=AbortSignal.any([signal,deadline.signal]);
     const expired=()=>active.aborted||performance.now()-start>=2000;
@@ -112,7 +117,9 @@ export async function readEuManifest(proof:{live:string;digest:string},signal:Ab
     const read=async()=>{
       const request=await client.sign(url,{method:'GET',signal:active});
       if(expired())return;
+      phase='fetch';
       const r=await fetch(request,{signal:active,redirect:'error',cache:'no-store',credentials:'omit'});
+      status=r.status;phase='headers';
       const reader=r.body?.getReader();
       if(!reader)return;
       const cancel=()=>{void reader.cancel().catch(()=>{});};
@@ -121,6 +128,7 @@ export async function readEuManifest(proof:{live:string;digest:string},signal:Ab
         const length=r.headers.get('content-length'),limit=2048;
         if(expired()||r.redirected||r.status!==200||r.headers.has('content-range')||
             r.headers.has('content-encoding')||(length!==null&&(!/^[1-9]\d{0,3}$/.test(length)||Number(length)>limit)))return;
+        phase='body';
         const bytes=new Uint8Array(limit);
         let size=0;
         while(!expired()){
@@ -131,15 +139,17 @@ export async function readEuManifest(proof:{live:string;digest:string},signal:Ab
           size+=value.byteLength;
         }
         if(expired()||!size||(length!==null&&Number(length)!==size))return;
+        phase='digest';
         const body=bytes.subarray(0,size);
         if(createHash('sha256').update(body).digest('hex')!==digest)return;
+        phase='source';
         const raw=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(body);
         const data=JSON.parse(raw);
         // The authoritative hash covers PostgreSQL jsonb::text, including
         // its spaces. Never reserialize before checking the digest.
         if(!Array.isArray(data)||data.length!==3||data[0]!==2||data[1]!==live)return;
         const manifest=data[2];
-        if(!expired()&&manifest?.store==='kv'&&manifest.version===2)return manifest;
+        if(!expired()&&manifest?.store==='kv'&&manifest.version===2){phase='valid';return manifest;}
       } finally {
         active.removeEventListener('abort',cancel);
         cancel();
@@ -147,7 +157,10 @@ export async function readEuManifest(proof:{live:string;digest:string},signal:Ab
     };
     return await Promise.race([read(),cancelled]);
   } catch {return;}
-  finally {clearTimeout(timer);deadline.abort();}
+  finally {
+    if(phase!=='valid'&&env.VERCEL_ENV==='preview')console.info('binding-r2',phase,status,Math.round(performance.now()-start));
+    clearTimeout(timer);deadline.abort();
+  }
 }
 // Extra host in existing download allowlists. No arbitrary EU account,
 // bucket, unsigned URLs, redirects or unbounded lifetimes.

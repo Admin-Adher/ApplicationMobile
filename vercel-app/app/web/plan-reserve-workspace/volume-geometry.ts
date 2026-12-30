@@ -7,6 +7,7 @@ import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligen
 // Input is already authorized for this exact revision, page and user. This
 // renderer never looks up an adjoining storey. Supply levels bottom to top.
 export type StairRun = {steps:number; ascent?:1|-1};
+type PostTrace=WallTrace & {square?:true};
 export type VolumeLevel = VerticalMeasures & {
   quality?: import('./volume-learning').Quality;
   id: string;
@@ -17,7 +18,7 @@ export type VolumeLevel = VerticalMeasures & {
   footprints?: Point[][]; // observed sheet rings; holes and detached outlines use even-odd fill
   structuralWalls?: {a: Point; b: Point}[]; // detected segments, never close their gaps
   cover?: Cover;
-  posts?: WallTrace[];
+  posts?: PostTrace[];
   rails?: WallTrace[];
   sliders?: (WallTrace & {panels?:number})[];
   thresholds?: WallTrace[];
@@ -61,7 +62,7 @@ type Floor = {
   cover?: Cover;
   jambs:WallTrace[]; suiteAccess:WallTrace[]; slidingAccess:WallTrace[];
   halls:WallTrace[]; sideAccess:WallTrace[]; passages:WallTrace[];
-  doors:WallTrace[]; posts:WallTrace[]; rails:WallTrace[]; sliders:(WallTrace & {panels?:number})[]; thresholds:WallTrace[];
+  doors:WallTrace[]; posts:PostTrace[]; rails:WallTrace[]; sliders:(WallTrace & {panels?:number})[]; thresholds:WallTrace[];
   stairs:Point[][];
   stairRuns:(StairRun|undefined)[];
   baths:Point[][]; basins:Point[][]; toilets:Point[][]; bidets:Point[][];
@@ -263,8 +264,9 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     stairRuns.push(run && Number.isInteger(run.steps) && run.steps>=2 && run.steps<=48
       ? {steps:run.steps,ascent:run.ascent===1 || run.ascent===-1 ? run.ascent : undefined} : undefined);
   });
-  const mapLines=(lines?: (WallTrace & {panels?:number})[])=>structural && footprints.length ? (lines??[]).slice(0,200)
-    .filter(w=>w && onSheet(w.a) && onSheet(w.b) && !same(w.a,w.b)).map(w=>({a:world(w.a),b:world(w.b),panels:w.panels})) : [];
+  const mapLines=(lines?: (PostTrace & {panels?:number})[])=>structural && footprints.length ? (lines??[]).slice(0,200)
+    .filter(w=>w && onSheet(w.a) && onSheet(w.b) && !same(w.a,w.b)).map(w=>({a:world(w.a),b:world(w.b),panels:w.panels,
+      ...(lines===level.posts&&w.square===true?{square:true as const}:{})})) : [];
   const thresholds=mapLines(level.thresholds),doors=mapLines(level.doors),passages=mapLines(level.passages);
   const jambs=mapLines(level.jambs),suiteAccess=mapLines(level.suiteAccess),slidingAccess=mapLines(level.slidingAccess);
   const halls=mapLines(level.halls),sideAccess=mapLines(level.sideAccess);
@@ -380,7 +382,8 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     }).sort((a,b)=>a.depth-b.depth);
     const markers=floor.id===activeId?floor.markers.map(m=>({...m,at:project(m.at)})):[];
     const footprints=floor.footprints.map(ring=>ring.map(project));
-    const mapLines=(lines:(WallTrace & {panels?:number})[])=>lines.map(l=>({a:project(l.a),b:project(l.b),panels:l.panels}));
+    const mapLines=(lines:(PostTrace & {panels?:number})[])=>lines.map(l=>({a:project(l.a),b:project(l.b),panels:l.panels,
+      ...(l.square===true?{square:true as const}:{})}));
     const thresholds=mapLines(floor.thresholds),doors=mapLines(floor.doors),passages=mapLines(floor.passages);
     const jambs=mapLines(floor.jambs),suiteAccess=mapLines(floor.suiteAccess),slidingAccess=mapLines(floor.slidingAccess);
     const halls=mapLines(floor.halls),sideAccess=mapLines(floor.sideAccess);
