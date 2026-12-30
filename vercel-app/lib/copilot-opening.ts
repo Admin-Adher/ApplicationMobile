@@ -6,6 +6,7 @@ import { catalog } from './copilot-evidence';
 import { check } from './copilot-input';
 import { groupExamples } from './copilot-memory';
 import { modelConfigured } from './copilot-model';
+import { layerReader, readPlanLayers } from './plan-layers';
 import { readPrepared } from './prepared-response';
 import { previewPins } from './copilot-plan';
 import { signAuthorizedObject } from './private-media-server';
@@ -54,10 +55,11 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   const preparedRequested=page===1 && request.headers.get('x-buildtrack-prepared')==='1';
   const comparison=preparedRequested && request.headers.get('x-buildtrack-compare')==='1' &&
     request.headers.get('x-buildtrack-plan-catalog')!=='1';
-  const resolveName=comparison ? 'server_compare_prepared_plan' :
+  const layers=preparedRequested && request.headers.get('x-buildtrack-client')==='web' ? layerReader() : undefined;
+  const resolveName=layers ? 'server_plan_read_v2' : comparison ? 'server_compare_prepared_plan' :
     preparedRequested ? 'server_open_prepared_plan' : 'server_plan_open';
   const visibility=caller.rpc(comparison?'plan_compare_visible':'plan_open_visible',keys);
-  const resolver=client.rpc(resolveName,{...keys,p_actor:owner,p_page:page});
+  const resolver=client.rpc(resolveName,{...keys,p_actor:owner,p_page:page,...(layers?{p_compare:comparison}:{})});
   // A fast sheet change can abandon both requests. Let the upstream
   // transport release them even while it is still receiving a large page.
   let visibilityMs=0, resolverMs=0;
@@ -70,7 +72,7 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   const loaded = Date.now();
   check(!request.signal.aborted,'NETWORK');
   const errors = [visible.error,service.error].filter(Boolean);
-  if (errors.length && errors.every(e => e?.code === 'PGRST202')) return;
+  if (!layers && errors.length && errors.every(e => e?.code === 'PGRST202')) return;
   check(!errors.length,'UNAVAILABLE');
   const v = visible.data, s = service.data;
   const a = s?.authority;
@@ -98,8 +100,14 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
     (canonical || (!ref.startsWith('btmedia://') && (path === asset.legacy_url ||
       path.replace(/^\/?(photos|documents)\//i,'') === asset.object_key))),'FORBIDDEN');
 
-  const preparedRead=preparedRequested ? readPrepared(client,s.prepared,asset,projectId,planId,canonical)
-    .catch(()=>undefined) : undefined;
+  const fromKV=layers && s.prepared?.version===2;
+  let layerMs=0;
+  // A new plan may still have a v1 page before conversion. An unavailable or
+  // damaged KV page uses the original PDF, never another registry lookup.
+  const preparedRead=preparedRequested ? (layers && fromKV
+    ? readPlanLayers(client,s.prepared,asset,projectId,planId,canonical,request.signal,layers)
+    : readPrepared(client,s.prepared,asset,projectId,planId,canonical))
+    .catch(()=>undefined).finally(()=>{layerMs=Date.now()-loaded;}) : undefined;
   const url=await signAuthorizedObject(client,asset,180);
   check(url?.startsWith('https://'),'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
@@ -151,6 +159,7 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   }
   const timing = 'auth;dur='+(authenticated-started)+', plan;dur='+(loaded-authenticated)+
     ', visibility;dur='+visibilityMs+', resolver;dur='+resolverMs+', sign;dur='+(signed-loaded)+
+    (layers?', layers;dur='+layerMs+';desc='+(fromKV?(prepared?'kv':'original'):'unconverted'):'')+
     (withHeights?', heights;dur='+heightsMs+';desc='+(volumeElevation?'bundled':'fallback'):'')+
     (sheet?', checks;dur='+checksMs+';desc='+(volumeChecks?'bundled':'fallback'):'');
   if (prepared || Date.now()-started > 1000) console.info('plan-open-ms',comparison?'compare':prepared?'prepared':'original',timing);

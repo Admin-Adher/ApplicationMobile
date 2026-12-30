@@ -11,12 +11,12 @@ export function VolumeElevation({session,lang,label,manual,scaled}:{
 }){
   const t=(fr:string,en:string,es:string)=>lang==='en'?en:lang==='es'?es:fr;
   const names:Record<keyof FloorElevation,string>={
-    ceiling:t('Sous plafond','Ceiling','Techo'),
+    ceiling:t('Hauteur sous plafond','Ceiling height','Altura libre'),
     opening:t('Passage intérieur','Interior opening','Paso interior'),
     wardrobe:t('Armoire','Wardrobe','Armario'),
-    nightstand:t('Dessus du chevet','Nightstand top','Mesita de noche'),
-    headboard:t('Haut de tête de lit','Headboard top','Parte alta del cabecero'),
-    headboardBase:t('Bas de tête de lit','Headboard base','Base del cabecero'),
+    nightstand:t('Dessus du chevet','Nightstand top','Parte superior de la mesita'),
+    headboard:t('Haut de la tête de lit','Headboard top','Parte superior del cabecero'),
+    headboardBase:t('Bas de la tête de lit','Headboard base','Base del cabecero'),
     tubRim:t('Rebord de baignoire','Bathtub rim','Borde de la bañera'),
     counter:t('Plan de vasque','Vanity top','Encimera de lavabo'),
     basinRim:t('Bord de vasque','Basin rim','Borde del lavabo'),
@@ -38,8 +38,8 @@ export function VolumeElevation({session,lang,label,manual,scaled}:{
   const status=state==='pending'?t('Vérification…','Checking…','Verificando…'):
     state==='saving'?t('Publication…','Publishing…','Publicando…'):
     state==='saved'?t('Cotes publiées pour ce niveau.','Heights published for this level.','Alturas publicadas para esta planta.'):
-    state==='conflict'?t('Les cotes ont changé. Recharge les valeurs avant de modifier.','Heights changed. Reload before editing.','Las alturas cambiaron. Vuelve a cargar los valores.'):
-    state==='unavailable'?t('Lecture ou publication non confirmée. Recharge les valeurs.','Read or save unconfirmed. Reload the heights.','Lectura o publicación sin confirmar. Vuelve a cargar las alturas.'):'';
+    state==='conflict'?t('Les cotes ont changé. Rechargez-les avant de les modifier.','Heights changed. Reload them before editing.','Las alturas cambiaron. Vuelve a cargarlas antes de editarlas.'):
+    state==='unavailable'?t('Lecture ou publication non confirmée. Rechargez les cotes.','Could not confirm loading or publishing. Reload the heights.','No se ha podido confirmar la lectura o la publicación. Vuelve a cargar las alturas.'):'';
   const complete=dimensionNames.every(k=>values[k]?.trim());
   const shown=editable?draft:profile;
   return <details className={css.measure}>
@@ -50,23 +50,26 @@ export function VolumeElevation({session,lang,label,manual,scaled}:{
     {manual&&<p>{t('Une hauteur temporaire est active dans cette vue.','A temporary height is active here.','Hay una altura temporal en esta vista.')}</p>}
     {!scaled&&<p>{t('L’échelle du plan est nécessaire au rendu.','A drawing scale is required to render these heights.','Se necesita la escala para representar las alturas.')}</p>}
     {(profile||editable)&&<>
-      <p>{t('En mètres depuis le sol fini.','Metres above finished floor.','Metros desde el suelo terminado.')}</p>
+      <p>{t('En mètres depuis le sol fini.','Metres above the finished floor.','Metros desde el suelo terminado.')}</p>
       {[false,true].map(estimated=><div key={String(estimated)} className={css.heightGroup}>
         <strong>{estimated?t('Estimations 3D','3D estimates','Estimaciones 3D'):
           t('Cotes de référence','Reference heights','Alturas de referencia')}</strong>
         {dimensionNames.slice(estimated?4:0,estimated?undefined:4).map(k=>
-          editable?<label key={k}><span>{names[k]}</span>
+          editable?<label key={k}><span>{names[k]} (m)</span>
             <input maxLength={6} inputMode="decimal" autoComplete="off" disabled={busy||refresh}
               value={values[k]??''} onChange={event=>setValues({...values,[k]:event.currentTarget.value})}/>
           </label>:profile?<div key={k}><span>{names[k]}</span><b>{fmt(profile[k])} m</b></div>:null)}
         {!estimated&&shown&&<div><span>{t('Bandeau calculé','Calculated header','Dintel calculado')}</span>
           <b>{fmt(shown.ceiling-shown.opening)} m</b></div>}
       </div>)}
-      {editable&&complete&&!draft&&<p role="alert">{t('Vérifie les hauteurs et leur ordre.','Check heights and their order.','Comprueba las alturas y su orden.')}</p>}
+      {editable&&!complete&&<small>{t('Renseignez toutes les hauteurs en mètres, avec trois décimales au maximum.',
+        'Enter every height in metres, with up to three decimal places.',
+        'Introduce todas las alturas en metros, con un máximo de tres decimales.')}</small>}
+      {editable&&complete&&!draft&&<p role="alert">{t('Vérifiez les hauteurs, leur ordre et les décimales (trois au maximum).','Check the heights, their order and the number of decimal places (up to three).','Comprueba las alturas, su orden y los decimales (tres como máximo).')}</p>}
     </>}
     {session.canEdit&&!refresh&&(editable?<>
-      <small>{t('Applique ces valeurs à toutes les pièces de cette feuille pour les utilisateurs autorisés. Les autres niveaux restent inchangés.',
-        'Apply to every room on this sheet for authorized readers. Other levels stay unchanged.',
+      <small>{t('Ces cotes s’appliquent à toutes les pièces de cette feuille pour les utilisateurs autorisés. Les autres niveaux restent inchangés.',
+        'These heights apply to every room on this sheet for authorised users. Other levels stay unchanged.',
         'Se aplica a todas las estancias de esta hoja para los usuarios autorizados. No afecta a otras plantas.')}</small>
       <button type="button" className={css.publishHeights} disabled={!draft||busy}
         onClick={()=>{if(draft)session.save(draft);}}>{t('Publier les cotes du niveau','Publish level heights','Publicar alturas de planta')}</button>

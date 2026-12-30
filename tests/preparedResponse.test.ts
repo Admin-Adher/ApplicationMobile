@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const stubs=vi.hoisted(()=>({head:vi.fn(),sign:vi.fn(),scoped:vi.fn(),server:vi.fn()}));
 vi.mock('../vercel-app/lib/r2',()=>({headR2Object:stubs.head}));
@@ -100,5 +100,100 @@ describe('Prepared drawing response',()=>{
     expect(data.prepared).toBeUndefined();
     expect(data.url).toBe(original);
     expect(stubs.server).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Authorized Cloudflare layers',()=>{
+  const domain='https://buildtrack-plan-layers-v1.example-test.workers.dev';
+  const id='11002200-1234-4900-8900-001122334455';
+  const web=(compare=false)=>new Request(req,{headers:{'x-buildtrack-prepared':'1','x-buildtrack-client':'web',
+    ...(compare?{'x-buildtrack-compare':'1'}:{})}});
+  const ref='btmedia://asset';
+  const fetchLayer=vi.fn(),kv=vi.fn();
+  const requestRead=(data:unknown,status='ready',uri=ref,compare=false)=>fixture(status,data as typeof stored,uri,web(compare));
+  let bundle:any;
+  let pieces:Record<string,Buffer>;
+  beforeEach(async()=>{
+    const {generateKeyPairSync,createHash}=await import('node:crypto');
+    const {publicKey,privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+    const key=privateKey.export({format:'der',type:'pkcs8'}).toString('base64');
+    vi.stubEnv('VERCEL_ENV','production');
+    vi.stubEnv('BT_PLAN_LAYER_READER',JSON.stringify({origin:domain,key}));
+    const PUBLIC_KEY=publicKey.export({format:'der',type:'spki'}).toString('base64');
+    const url=pathToFileURL(resolve(import.meta.dirname,'../cloudflare/plan-layers.mjs')).href;
+    const worker=(await import(/* @vite-ignore */ url)).default;
+    const hash=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex');
+    const pack=(x:unknown)=>gzipSync(JSON.stringify(x));
+    const {lines,...geometry}=part.analysis;
+    pieces={image:Buffer.from([255,216,255]),geometry:pack({...geometry,pageCount:2}),detail:pack({lines,pages:part.pages})};
+    const parts=Object.fromEntries(Object.entries(pieces).map(([k,b])=>[k,{sha256:hash(b),bytes:b.length}]));
+    bundle={version:2,assetId:'asset',etag:'old',manifest:{...parts,id,version:2,store:'kv',
+      binding:hash(JSON.stringify([2,'o','s','p','asset','old',1]))}};
+    kv.mockImplementation((name:string)=>new Uint8Array(pieces[name.split('/').pop()!.split('.')[0]]).buffer);
+    fetchLayer.mockImplementation((target:string,options:RequestInit)=>
+      worker.fetch(new Request(target,options),{PUBLIC_KEY,ORIGIN:domain,PARTS:{get:kv}}));
+    vi.stubGlobal('fetch',fetchLayer);
+  });
+  afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
+  it.each([true,false])('uses one private request with a fresh grant (compare=%s)',async comparison=>{
+    const {data,timing}=await requestRead(bundle,'ready',ref,comparison);
+    expect(stubs.server).toHaveBeenCalledWith('server_plan_read_v2',{p_site:'s',p_plan:'p',p_actor:'u',p_page:1,p_compare:comparison});
+    expect(stubs.scoped).toHaveBeenCalledWith(comparison?'plan_compare_visible':'plan_open_visible',{p_site:'s',p_plan:'p'});
+    expect(stubs.head).not.toHaveBeenCalled();
+    expect(data.prepared.part).toEqual(comparison?{...part,pages:[]}:part);
+    expect(data.url).toBe(original);
+    expect(timing).toContain('desc=kv');
+    expect(JSON.stringify(data)).not.toContain(id);
+    expect(fetchLayer).toHaveBeenCalledTimes(1);
+    expect(kv).toHaveBeenCalledTimes(3);
+    const [url,opts]=fetchLayer.mock.calls[0];
+    expect(url).toBe(domain+'/v1/layers');
+    expect(opts).toMatchObject({method:'POST',credentials:'omit',cache:'no-store',redirect:'error'});
+    expect(Object.keys(opts.headers).sort()).toEqual(['X-BT-Group','X-BT-Sig','X-BT-Time']);
+  });
+  it('requires a current ETag on a replaceable plan before returning KV',async()=>{
+    expect((await requestRead(bundle,'legacy')).data.prepared.part).toEqual(part);
+    stubs.head.mockResolvedValue({ok:true,etag:'changed'});
+    stubs.server.mockResolvedValue({data:null});
+    expect((await requestRead(bundle,'legacy','https://test.invalid/legacy')).data.prepared).toBeUndefined();
+    expect(stubs.server).toHaveBeenLastCalledWith('server_requeue_plan_preparation',expect.objectContaining({p_old_etag:'old'}));
+  });
+  it.each(['binding','group','asset','etag','oversize','store','missing'])('blocks invalid manifest %s before fetch',async kind=>{
+    if(kind==='binding')bundle.manifest.binding='a'.repeat(64);
+    if(kind==='group')bundle.manifest.id='../another';
+    if(kind==='asset')bundle.assetId='other';
+    if(kind==='etag')bundle.etag='stale';
+    if(kind==='oversize')bundle.manifest.image.bytes=1_050_001;
+    if(kind==='store')bundle.manifest.store='r2';
+    if(kind==='missing')delete bundle.manifest.detail;
+    expect((await requestRead(bundle)).data.prepared).toBeUndefined();
+    expect(fetchLayer).not.toHaveBeenCalled();
+  });
+  it.each(['image','geometry','detail','missing','redirect','long','short','unavailable'])('falls back to the authorized PDF on %s',async failure=>{
+    if(pieces[failure])pieces[failure][1]^=1;
+    if(failure==='missing')kv.mockResolvedValueOnce(null);
+    if(failure==='redirect')fetchLayer.mockResolvedValueOnce(Response.redirect('https://example.invalid'));
+    if(failure==='long')pieces.detail=Buffer.concat([pieces.detail,Buffer.from('x')]);
+    if(failure==='short')pieces.image=pieces.image.subarray(1);
+    if(failure==='unavailable')fetchLayer.mockRejectedValueOnce(Error('down'));
+    const {data,timing}=await requestRead(bundle);
+    expect(data.prepared).toBeUndefined();
+    expect(data.url).toBe(original);
+    expect(timing).toContain('desc=original');
+    expect(stubs.server).toHaveBeenCalledTimes(1);
+  });
+  it('does not contact the Worker on an archived asset or revoked access',async()=>{
+    await expect(requestRead(bundle,'archived')).rejects.toThrow('FORBIDDEN');
+    stubs.scoped.mockResolvedValueOnce({data:null});
+    await expect(requestRead(bundle)).rejects.toThrow('FORBIDDEN');
+    expect(stubs.sign).not.toHaveBeenCalled();
+    expect(fetchLayer).not.toHaveBeenCalled();
+  });
+  it('does not enable the production reader on a preview or a mobile request',async()=>{
+    await fixture();
+    vi.stubEnv('VERCEL_ENV','preview');
+    await requestRead(stored);
+    expect(fetchLayer).not.toHaveBeenCalled();
+    expect(stubs.server.mock.calls.map(x=>x[0])).toEqual(['server_open_prepared_plan','server_open_prepared_plan']);
   });
 });

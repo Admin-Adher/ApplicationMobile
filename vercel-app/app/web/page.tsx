@@ -366,7 +366,7 @@ type PinPlacementPreview = {
   planId: string;
   x: number;
   y: number;
-  label: string;
+  labelKey: 'plans.newPin' | 'plans.placedPin' | 'plans.movedPin';
 };
 
 type PinMoveResult = Promise<boolean | void> | boolean | void;
@@ -1164,11 +1164,11 @@ function nowISO() {
   return new Date().toISOString();
 }
 
-function prettyDate(value?: string | null, withTime = false) {
+function prettyDate(value?: string | null, withTime = false, locale = 'fr-FR') {
   if (!value) return '—';
   const date = parseDateSafe(value);
   if (!date) return value;
-  return date.toLocaleDateString('fr-FR', {
+  return date.toLocaleDateString(locale, {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -10809,7 +10809,7 @@ function WebPdfPlan({
         planId: 'current',
         x,
         y,
-        label: 'Épingle déplacée',
+        labelKey: 'plans.movedPin',
       };
       setMovePreview(preview);
       if (movePreviewTimerRef.current) window.clearTimeout(movePreviewTimerRef.current);
@@ -11258,7 +11258,7 @@ function WebPdfPlan({
       )}
       {moveMode && focusedPin && (
         <div className={styles.webPdfMoveHint}>
-          Cliquez sur le plan pour repositionner l'épingle {focusedPin.number}.
+          {t('plans.movePinHint', { number: focusedPin.number })}
         </div>
       )}
       <div
@@ -11284,7 +11284,7 @@ function WebPdfPlan({
               ref={cachedImage}
               className={styles.webPdfCachedPreview}
               src={cachedPreview.url}
-              alt={`Aperçu hors ligne du plan ${name}`}
+              alt={t('plans.cachedPreview', { name })}
               data-plan-preview-source="cache"
             />
           ) : null}
@@ -11346,7 +11346,7 @@ function WebPdfPlan({
               className={styles.pinPlacementPreview}
               style={{ left: `${activePreview.x}%`, top: `${activePreview.y}%` }}
             >
-              <span>{activePreview.label}</span>
+              <span role="status">{t(activePreview.labelKey)}</span>
             </div>
           )}
           {pins.map((pin) => (
@@ -11355,8 +11355,9 @@ function WebPdfPlan({
               className={`${styles.pin} ${focusedReserveId === pin.reserve.id ? styles.pinFocused : ''}`}
               data-volume-marker="" data-studio-selected={studio?.selectedId === pin.reserve.id || undefined}
               style={{ left: `${pin.x}%`, top: `${pin.y}%`, '--plan-pin-color': pin.color, '--plan-pin-foreground': pin.textColor } as CSSProperties}
-              title={openPinOnSingleTap ? `${pin.reserve.title} · ouvrir la réserve` : `${pin.reserve.title} · double-clic pour ouvrir la réserve`}
-              aria-label={openPinOnSingleTap ? `Ouvrir la réserve de l'épingle ${pin.number}.` : `Sélectionner l'épingle ${pin.number}. Double-clic pour ouvrir la réserve.`}
+              data-bt-i18n-skip="true"
+              title={pin.reserve.title + ' · ' + t(openPinOnSingleTap ? 'plans.openReserve' : 'plans.openPinHint')}
+              aria-label={t(openPinOnSingleTap ? 'plans.openPin' : 'plans.selectPin', { number: pin.number })}
               onClick={event => {
                 event.stopPropagation();
                 onPinClick(pin.reserve.id);
@@ -11980,7 +11981,7 @@ function PlansView({
       planId: selectedPlan.id,
       x: nextX,
       y: nextY,
-      label: 'Nouvelle épingle',
+      labelKey: 'plans.newPin',
     };
     setPinPlacementPreview(preview);
     if (pinPlacementTimerRef.current) window.clearTimeout(pinPlacementTimerRef.current);
@@ -12003,7 +12004,7 @@ function PlansView({
       planId: selectedPlan.id,
       x: nextX,
       y: nextY,
-      label: 'Pastille placée',
+      labelKey: 'plans.placedPin',
     };
     setPinPlacementPreview(preview);
     if (pinPlacementTimerRef.current) window.clearTimeout(pinPlacementTimerRef.current);
@@ -12065,15 +12066,18 @@ function PlansView({
   }
 
   function getPlanReserveOperationalMeta(reserve: any) {
+    const label = (field: 'priority' | 'status', value: string) => {
+      const key = field + '.' + value;
+      const translated = t(key);
+      return translated === key ? value : translated;
+    };
     const context = [
       reserveCompanies(reserve)[0] ?? reserve.company_name,
       reserve.zone ?? reserve.level,
-      reserve.priority ? (PRIORITY_LABELS[reserve.priority] ?? reserve.priority) : null,
-      reserve.deadline ? prettyDate(reserve.deadline) : null,
+      reserve.priority ? label('priority', reserve.priority) : null,
+      reserve.deadline ? prettyDate(reserve.deadline, false, locale) : null,
     ].filter(Boolean);
-    return context.length > 0
-      ? context.join(' · ')
-      : (STATUS_LABELS[reserve.status] ?? reserve.status);
+    return context.length > 0 ? context.join(' · ') : label('status', reserve.status);
   }
 
   function issueImage(reserve: any) {
@@ -12082,7 +12086,7 @@ function PlansView({
     return <PrivatePhotoFrame key={String(reserve.id)} photo={photo} compact fit="cover"
       className={studioUi.thumb} />;
   }
-  const studioText = lang === 'en' ? ['All', 'Overdue', 'View details', 'Previous', 'Next', 'No overdue issues']
+  const studioText = lang === 'en' ? ['All', 'Overdue', 'View details', 'Previous', 'Next', 'No overdue punch items']
     : lang === 'es' ? ['Todas', 'Atrasadas', 'Ver ficha', 'Anterior', 'Siguiente', 'Sin incidencias atrasadas']
       : ['Toutes', 'En retard', 'Voir la fiche', 'Précédente', 'Suivante', 'Aucune réserve en retard'];
   const studioPins = useMemo(() => planPins.flatMap(pin => typeof pin.number === 'number' ? [{
@@ -12094,7 +12098,7 @@ function PlansView({
   const activeIssueIndex = filteredIssues.findIndex((r: any) => r.id === selectedPlanReserveId);
   const showIssueDetail = !isCompactPlanView && issuePreview && selectedPlanReserve && studioMode !== 'split';
   const splitFooter = selectedPlanReserve && (
-    <div className={studioUi.footer}>
+    <div className={studioUi.footer} data-bt-i18n-skip="true">
       {issueImage(selectedPlanReserve)}
       <div>
         <strong>#{storedPlanNumber(selectedPlanReserve) ?? '…'} · {selectedPlanReserve.title}</strong>
@@ -12163,7 +12167,7 @@ function PlansView({
   function renderPlanReserveQuickCard(reserve: any) {
     const markerColor = getReservePinColor(reserve, companies ?? []);
     return (
-      <div className={styles.planReserveQuickCard} data-prw-plan-reserve-quick-card>
+      <div className={styles.planReserveQuickCard} data-prw-plan-reserve-quick-card data-bt-i18n-skip="true">
         <div className={styles.planReserveQuickHeader}>
           <span
             className={styles.planReserveNumber}
@@ -12632,7 +12636,7 @@ function PlansView({
                 <span className={styles.planPlacementBadge}><WorkspaceIcon name="pin" size={20} /></span>
                 <div className={styles.planPlacementText}>
                   <strong>{placementReserve.id} — {placementReserve.title}</strong>
-                  <small>Cliquez sur le plan pour placer sa pastille{selectedPlan?.name ? ` sur « ${selectedPlan.name} »` : ''}.</small>
+                  <small data-bt-i18n-skip="true">{t('plans.placePinHint')}{selectedPlan?.name && ' · ' + selectedPlan.name}</small>
                 </div>
                 <button type="button" className={styles.planPlacementCancel} onClick={() => onPlacementDone?.()}>
                   Annuler
@@ -12714,7 +12718,7 @@ function PlansView({
                   <button
                     type="button"
                     className={`${styles.pinClickLayer} ${styles.pinCreateLayer}`}
-                    aria-label={placementActive ? 'Toucher pour placer la pastille de la réserve' : 'Toucher pour créer une réserve à cet endroit'}
+                    aria-label={t(placementActive ? 'plans.placePinAt' : 'plans.createPinAt')}
                     onClick={event => {
                       const rect = event.currentTarget.getBoundingClientRect();
                       const px = ((event.clientX - rect.left) / rect.width) * 100;
@@ -12733,8 +12737,9 @@ function PlansView({
                       key={pin.reserve.id}
                       className={`${styles.pin} ${focusedPlanReserveId === pin.reserve.id ? styles.pinFocused : ''}`}
                       style={{ left: `${pin.x}%`, top: `${pin.y}%`, '--plan-pin-color': pin.color, '--plan-pin-foreground': pin.textColor } as CSSProperties}
-                      title={isCompactPlanView ? `${pin.reserve.title} · ouvrir la réserve` : `${pin.reserve.title} · double-clic pour ouvrir la réserve`}
-                      aria-label={isCompactPlanView ? `Ouvrir la réserve de l'épingle ${pin.number}.` : `Sélectionner l'épingle ${pin.number}. Double-clic pour ouvrir la réserve.`}
+                      data-bt-i18n-skip="true"
+                      title={pin.reserve.title + ' · ' + t(isCompactPlanView ? 'plans.openReserve' : 'plans.openPinHint')}
+                      aria-label={t(isCompactPlanView ? 'plans.openPin' : 'plans.selectPin', { number: pin.number })}
                       onClick={event => {
                         event.stopPropagation();
                         selectPlanReserve(pin.reserve.id);
@@ -12754,7 +12759,7 @@ function PlansView({
                     className={styles.pinPlacementPreview}
                     style={{ left: `${activePlacementPreview.x}%`, top: `${activePlacementPreview.y}%` }}
                   >
-                    <span>{activePlacementPreview.label}</span>
+                    <span role="status">{t(activePlacementPreview.labelKey)}</span>
                   </div>
                 )}
               </div>
@@ -12833,6 +12838,7 @@ function PlansView({
                           <button
                             className={`${styles.planReserveRow} ${selected ? styles.planReserveRowActive : ''}`}
                             data-prw-plan-reserve-row
+                            data-bt-i18n-skip="true"
                             aria-current={selected ? 'true' : undefined}
                             onClick={() => selectPlanReserve(reserve.id)}
                           >

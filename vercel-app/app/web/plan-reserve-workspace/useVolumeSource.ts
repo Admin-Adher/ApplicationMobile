@@ -5,6 +5,7 @@ import {afterPdfPaint,launchVolume,type VolumeLaunch,type VolumeRequest} from '.
 import {loadPdfJs} from './pdfjs-client';
 import {smallSheet} from './split-pdf';
 import {readTimingPdf,startPlanTiming} from './plan-timing';
+import {volumeReadError} from './volume-text';
 import {foregroundRead} from '../../../lib/plan-read-priority';
 import {requestPlanFile} from '../copilot/plan-file-client';
 import {connectElevation,applyElevation,type ElevationSession} from './volume-elevation-session';
@@ -424,7 +425,10 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
         }
       }).catch(e => {
         stopDraft();
-        if (!signal.aborted){memo?.clear();setLocal(undefined);setLast({ticket,error:e instanceof Error ? e.message : 'UNAVAILABLE'});}
+        if (!signal.aborted){
+          const error=e instanceof Error?('code' in e&&e.code==='READ_TIMEOUT'?'TIMEOUT':e.message):'UNAVAILABLE';
+          memo?.clear();setLocal(undefined);setLast({ticket,error});
+        }
       });
     });
     return () => {
@@ -455,23 +459,18 @@ export function useVolumeSource(input:VolumeInput,launch?:VolumeLaunch) {
     [secondary.result,other?.pins,other?.page]);
   const provisional=!!primary.preview&&!base&&primary.loading;
   const levels = useMemo(() => base ? combineLevels(base,extra) : primary.preview?[primary.preview.level]:[],[base,extra,primary.preview]);
-  const error = !enabled || !primary.error ? undefined :
-    primary.error === 'EMPTY' ? t('Aucun contour de pièce exploitable. Consultez le plan.',
-      'No usable room outlines. Open the plan.','No hay contornos utilizables. Consulte el plano.') :
-    ['SESSION','FORBIDDEN'].includes(primary.error) ? t('Accès au plan à vérifier. Rouvrez la feuille.',
-      'Check access by reopening the sheet.','Compruebe el acceso abriendo el plano de nuevo.') :
-    t('Lecture 3D indisponible.','3D view unavailable.','Vista 3D no disponible.');
+  const error = enabled && primary.error ? volumeReadError(lang,primary.error) : undefined;
   const progress=primary.phase==='retry'
     ? t('Délai dépassé. Nouvelle tentative…','Timed out. Trying again…','Tiempo agotado. Nuevo intento…')
     : primary.phase==='reading'?t('Lecture du plan et des corrections…','Reading the plan and edits…','Leyendo el plano y las correcciones…')
     : primary.phase==='geometry'?undefined
     : t('Vérification de l’accès au plan…','Checking access to the plan…','Comprobando el acceso al plano…');
   const warning = provisional?t('Aperçu du PDF ouvert · Vérification des accès et des corrections…',
-    'Open PDF preview · Checking access and edits…','Vista previa del PDF abierto · Comprobando acceso y cambios…'):!base ? undefined :
+    'Preview of the open PDF · Checking access and edits…','Vista previa del PDF abierto · Comprobando acceso y cambios…'):!base ? undefined :
     secondary.loading ? t('Chargement du niveau adjacent…','Loading adjacent level…','Cargando la planta contigua…') :
     other && levels.length < 2 && !secondary.loading ? t('Second niveau non vérifié ou mal aligné. Seul le niveau actif est affiché.',
-      'Second level unavailable or unaligned. Showing the active level only.',
-      'Segundo nivel no disponible o desalineado. Solo se muestra el nivel activo.') :
+      'The second level could not be verified or aligned. Only the active level is shown.',
+      'No se ha podido verificar o alinear la segunda planta. Solo se muestra la planta activa.') :
     base.uncertain || (levels.length > 1 && extra?.uncertain) ? t('Contours partiels ou à vérifier.',
       'Partial or unverified outlines.','Contornos parciales o por verificar.') : undefined;
   return {levels, provisional, loading:primary.loading&&!provisional, progress:primary.loading?progress:undefined, error, warning, retry:() => setAttempt((n:number) => n+1)};

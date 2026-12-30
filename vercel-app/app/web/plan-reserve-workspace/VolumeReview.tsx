@@ -25,7 +25,7 @@ function assessment(lang:Lang){
     hide:t('Masquer les points','Hide locations','Ocultar puntos'),
     feedback:t('Comparer au PDF','Compare with PDF','Comparar con PDF'),
     learned:t('Contrôles renforcés','Additional checks','Controles adicionales'),
-    vote:t('Ton avis sur cette feuille','Your review of this sheet','Tu revisión de la hoja'),
+    vote:t('Votre avis sur cette feuille','Your review of this sheet','Tu revisión de la hoja'),
     ok:t('Conforme au PDF','Matches PDF','Coincide con PDF'),
     issue:t('Signaler un écart','Report a mismatch','Indicar diferencia'),
     other:t('Type d’écart','Mismatch type','Tipo de diferencia'),
@@ -42,7 +42,7 @@ function assessment(lang:Lang){
       'El código solo incluye el tipo de plano y las diferencias señaladas en al menos dos hojas. Los controles importados son locales.'),
     copy:t('Copier le code','Copy code','Copiar código'),
     copied:t('Code copié.','Code copied.','Código copiado.'),
-    manual:t('Sélectionne le code pour le copier.','Select the code to copy it.','Selecciona el código para copiarlo.'),
+    manual:t('Sélectionnez le code pour le copier.','Select the code to copy it.','Selecciona el código para copiarlo.'),
     none:t('Aucun écart répété à exporter.','No repeated issues to export.','No hay diferencias repetidas para exportar.'),
     paste:t('Code à importer','Code to import','Código para importar'),
     invalid:t('Code invalide ou type de plan différent.','Invalid code or different plan family.','Código no válido o tipo de plano distinto.'),
@@ -63,7 +63,7 @@ function Feedback({initial,lang,retry,share}:{share?:Share;initial:Review;lang:L
   const [confirm,setConfirm]=useState(false);
   const [kind,setKind]=useState<typeof categories[number]>(initial.vote&&initial.vote!=='ok'?initial.vote:'wall');
   const [code,setCode]=useState('');
-  const [copy,setCopy]=useState<{code:string;message:string}>();
+  const [copy,setCopy]=useState<{code:string;message:'none'|'manual'|'copied'}>();
   const incoming=profileCategories(last,code);
   function save(next?:Review){
     setCopy(undefined);
@@ -83,11 +83,11 @@ function Feedback({initial,lang,retry,share}:{share?:Share;initial:Review;lang:L
   }
   async function copyProfile(){
     const value=exportProfile(last);
-    if(!value){setCopy({code:'',message:t.none});return;}
-    setCopy({code:value,message:t.manual});
+    if(!value){setCopy({code:'',message:'none'});return;}
+    setCopy({code:value,message:'manual'});
     try{
       await navigator.clipboard.writeText(value);
-      setCopy(previous=>previous?.code===value?{code:value,message:t.copied}:previous);
+      setCopy(previous=>previous?.code===value?{code:value,message:'copied'}:previous);
     }catch{ /* The selectable field also works without clipboard permission. */ }
   }
   const tr=(fr:string,en:string,es:string)=>lang==='fr'?fr:lang==='es'?es:en;
@@ -122,7 +122,7 @@ function Feedback({initial,lang,retry,share}:{share?:Share;initial:Review;lang:L
         <button type="button" onClick={copyProfile}>{t.copy}</button>
         {copy?.code&&<input aria-label={t.copy} readOnly size={14} value={copy.code} onFocus={e=>e.currentTarget.select()}/>}
       </div>
-      <div role="status">{copy?.message}</div>
+      <div role="status">{copy&&t[copy.message]}</div>
       <div className={css.actions}>
         <input aria-label={t.paste} placeholder={t.paste} value={code} autoComplete="off" spellCheck={false}
           onChange={e=>{setCode(e.currentTarget.value.slice(0,15));setState('ready');}}/>
@@ -173,7 +173,7 @@ export function VolumeReview({quality,lang,showing,toggle,retry,label}:{
         {lang==='fr'?' Autre ouverture ou obstacle':lang==='es'?' Otro vano u obstáculo':' Other opening or obstacle'} {c.overlap}
       </p>}
       {c.secondPass&&<p>{lang==='fr'?'Seconde lecture sur les deux faces des cloisons.':lang==='es'?'Segunda lectura en ambas caras de los tabiques.':'Both partition faces were checked again.'}</p>}
-      {!c.interior&&<p>{lang==='fr'?'Aucun passage intérieur confirmé. Vérifiez le tracé PDF.':lang==='es'?'Sin pasos confirmados. Revise el PDF.':'No confirmed interior passages. Check the PDF.'}</p>}
+      {!c.interior&&<p>{lang==='fr'?'Aucun passage intérieur confirmé. Vérifiez le tracé PDF.':lang==='es'?'No se ha confirmado ningún paso interior. Comprueba el trazado PDF.':'No confirmed interior passages. Check the PDF.'}</p>}
     </details>}
     <small>{t.limits}</small>
     {review&&<Feedback share={quality.share} key={'feedback-'+review.revision} initial={review} lang={lang} retry={retry}/>}

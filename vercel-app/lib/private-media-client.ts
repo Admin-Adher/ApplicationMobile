@@ -81,13 +81,27 @@ function markFailure(
   });
 }
 
-async function resolveBatch(refs: string[], generation: number, signal: AbortSignal, planHint?:string) {
+// A promoted thumbnail, retry or shared lookup can outlive the viewer.
+// Keep cancellation separate from the optional prediction of its RLS read.
+function selectedPlanHint(ref: string) {
+  let planId: string | undefined;
+  for (const watch of mediaWatches.get(ref)?.values() ?? []) {
+    if (watch.priority !== 'critical') continue;
+    if (!watch.planId || (planId && watch.planId !== planId)) return;
+    planId = watch.planId;
+  }
+  return planId;
+}
+
+async function resolveBatch(refs: string[], generation: number, signal: AbortSignal, priority: PrivateMediaPriority) {
   try {
     const payload = await boundedRead(async requestSignal => {
       const { data } = await supabaseBrowser.auth.getSession();
       const token = data.session?.access_token;
       if (!token) throw Object.assign(new Error('Session requise.'), { code: 'MEDIA_SESSION_REQUIRED' });
       if (requestSignal.aborted) throw new Error('Lecture annulée.');
+      // Recheck after the session wait. The selected sheet may have changed.
+      const planHint = priority === 'critical' && refs.length === 1 ? selectedPlanHint(refs[0]) : undefined;
       const response = await fetch('/api/storage/resolve', {
         method: 'POST', signal: requestSignal,
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, ...PRIVATE_MEDIA_HEADERS },
@@ -133,7 +147,12 @@ async function runResolveLane(priority: PrivateMediaPriority) {
         continue;
       }
     }
-    const refs = Array.from(queue).slice(0, batchSize);
+    // Let a selected sheet use the single-plan endpoint path even when
+    // unrelated critical work arrived in the same tick. Keep other batches.
+    const queued = Array.from(queue);
+    const selected = priority === 'critical' && queued.length > 1
+      ? queued.filter(ref => selectedPlanHint(ref)) : [];
+    const refs = selected.length === 1 ? selected : queued.slice(0, batchSize);
     refs.forEach(ref => {
       queue.delete(ref);
       resolvingRefs.set(ref, signal);
@@ -145,16 +164,13 @@ async function runResolveLane(priority: PrivateMediaPriority) {
       watchedBatch = {ref,controller};
       resolvingRefs.set(ref,controller.signal);
       try {
-        // A hint only starts the normal RLS lookup early. It never grants access.
-        const watchers = mediaWatches.get(ref);
-        const planHint = watchers?.size === 1 ? watchers.values().next().value?.planId : undefined;
-        await foregroundRead(() => resolveBatch(refs,generation,controller.signal,planHint));
+        await foregroundRead(() => resolveBatch(refs, generation, controller.signal, priority));
       } finally {
         signal.removeEventListener('abort',cancel);
         if (watchedBatch?.controller === controller) watchedBatch = undefined;
       }
-    } else if (priority === 'critical') await foregroundRead(() => resolveBatch(refs, generation, signal));
-    else await resolveBatch(refs, generation, signal);
+    } else if (priority === 'critical') await foregroundRead(() => resolveBatch(refs, generation, signal, priority));
+    else await resolveBatch(refs, generation, signal, priority);
   }
 }
 
