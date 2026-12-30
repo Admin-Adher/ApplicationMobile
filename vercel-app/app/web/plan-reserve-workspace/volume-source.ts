@@ -1,3 +1,4 @@
+import { withoutConsoleEdges } from './volume-sofa-groups';
 import { printedHeights, printedScale } from './volume-heights';
 import type { FineDetail } from './volume-fine-walls';
 import type { Bay } from './volume-bays';
@@ -236,7 +237,9 @@ export async function sheetGeometry(
       const cover=traceCover(raster,footprints,stairs);
       const fixtures=traceSanitary(raster,perimeter.footprints);
       const seating=traceSeating(raster,perimeter.footprints,glass.sliders);
-      surfaces={...outdoor,...fixtures,...seating,decks:perimeter.decks,footprints:floor,texture:image,structuralWalls,openings,beds,stairs,stairRuns,cover,
+      const background=withoutConsoleEdges(structuralWalls,seating.consoles,
+        [...openings,...glass.sliders,...passage.thresholds,...perimeter.rails],raster.width,raster.height);
+      surfaces={...outdoor,...fixtures,...seating,decks:perimeter.decks,footprints:floor,texture:image,structuralWalls:background,openings,beds,stairs,stairRuns,cover,
         thresholds:passage.thresholds,posts:gallery.posts,rails:perimeter.rails,sliders:glass.sliders};
     }
   }

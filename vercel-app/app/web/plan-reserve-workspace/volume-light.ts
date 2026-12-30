@@ -1,4 +1,5 @@
 import {defaultCeiling} from './volume-heights';
+import { sofaGroups } from './volume-sofa-groups';
 import type { FloorElevation } from './volume-elevation';
 import { deskCut } from './volume-desk-returns';
 import { wallEnds, wallGauge } from './volume-jamb-ends';
@@ -347,7 +348,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   // a–b follows the measured back edge. Heights, seams and upholstery
   // are illustrative. Keep the whole assembly inside its printed extent.
-  function livingPiece([a,b,c,d]:Point[],kind:'sofas'|'armchairs'|'lowTables'){
+  function livingPiece([a,b,c,d]:Point[],kind:'sofas'|'armchairs'|'lowTables',corner?:'main'|'side'){
     if([a,b,c,d].every(p=>p.x<0)||[a,b,c,d].every(p=>p.x>width)||
        [a,b,c,d].every(p=>p.y<0)||[a,b,c,d].every(p=>p.y>height+rise))return;
     const at=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
@@ -393,6 +394,22 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     strip(at(.07,.5),at(.93,.5),depth*.83,0,.06,timber,timber);
     cushion(.5,.5,.995,.98,.045,.124,.23,fabric);
+    if(corner){
+      // The modules meet at the start of their back edges. Keep that
+      // seat open and continue the backrest around the outer corner.
+      const span=Math.hypot(b.x-a.x,(b.y-a.y)/sine);
+      const end=Math.min(.14,.20*depth/span),nSeats=clamp(Math.round(span/depth),1,6);
+      const pitch=(1-end)/nSeats;
+      cushion(1-end/2,.5,end,.98,.09,.221,.28,fabric);
+      for(let i=0;i<nSeats;i++){
+        const x=(i+.5)*pitch;
+        cushion(x,.61,pitch*.99,.755,.117,.164,.25,linen);
+        cushion(x,.145,pitch,.29,.11,.297,.34,fabric);
+      }
+      if(corner==='main')cushion(end*.5,.643,end,.71,.11,.297,.34,fabric);
+      if(detail&&nSeats>1)cushion(1-end-pitch*.5,.39,pitch*.69,.21,.158,.255,.47,accent);
+      return;
+    }
     for(const x of [.044,.956])cushion(x,.5,.087,.98,.09,.221,.28,fabric);
     for(let i=0;i<3;i++){
       const x=.23+i*.27;
@@ -627,6 +644,23 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     if(chair)strip(a,d,span*.16,height-.02,.27,frame,top);
   }
+  // Circular symbols are stored in square bounds. Long dining tops
+  // carry their four measured corners, with the long side first.
+  function diningTable(points:Point[]) {
+    const [a,b,,d]=points;
+    const length=Math.hypot(b.x-a.x,(b.y-a.y)/sine);
+    const width=Math.hypot(d.x-a.x,(d.y-a.y)/sine);
+    if(!(width>0&&length>0))return;
+    if(length<width*1.7)return roundTable(points);
+    const edge:RGB=blue?[127,154,202]:[141,112,85];
+    const top:RGB=blue?[204,221,245]:[216,188,153];
+    const at=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,
+      y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
+    // Illustrative pedestal supports and height, contained in the top.
+    for(const t of [.22,.78])strip(at(t,.21),at(t,.79),width*.14,0,.70*unit,edge,edge);
+    const cross=(b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x);
+    prism(cross<0?points.slice().reverse():points,.70*unit,.75*unit,edge,top);
+  }
   function roundTable([a,b,c]:Point[]) {
     const base={x:(a.x+c.x)/2,y:(a.y+c.y)/2};
     const radius=Math.hypot(a.x-b.x,(a.y-b.y)/sine)/2;
@@ -715,7 +749,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {strip,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
+  return {strip,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -1066,13 +1100,17 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const q of f.caseworkLinings??[])mesh.wallPanel(q.map(screen));
       for(const q of f.headboardBackings??[])mesh.backing(q.map(screen));
       for(const bed of f.beds)mesh.bed(bed.map(screen));
-      for(const kind of ['sofas','armchairs','lowTables'] as const)
+      for(const {main,side} of sofaGroups(f.sofas)){
+        mesh.livingPiece(main.map(screen),'sofas',side?'main':undefined);
+        if(side)mesh.livingPiece(side.map(screen),'sofas','side');
+      }
+      for(const kind of ['armchairs','lowTables'] as const)
         for(const item of f[kind])mesh.livingPiece(item.map(screen),kind);
       for(const table of f.sideTables)mesh.roundTable(table.map(screen));
       for(const seat of f.loungers)mesh.lounger(seat.map(screen));
       for(const chair of f.chairs)mesh.patioPiece(chair.map(screen),true,f.slattedSeating);
       for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);
-      for(const table of tables)mesh.roundTable(table);
+      for(const table of tables)mesh.diningTable(table);
       for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
       const cap=wallEnds([...f.doors,...f.passages,...f.halls,...f.sideAccess,...f.suiteAccess,...f.slidingAccess,
         ...f.sliders,...f.openings,...f.panelTracks],f.tilt,gauge*scale,f.walls);

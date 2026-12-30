@@ -1,3 +1,4 @@
+import { sofaGroups } from './volume-sofa-groups';
 import type {FloorElevation} from './volume-elevation';
 import {defaultCeiling,heightUnits,metersAtScale,parseCeilingMeters,type VerticalMeasures} from './volume-heights';
 import type { Cover } from './volume-cover';
@@ -370,6 +371,10 @@ export const initialCamera:Camera={yaw:-18,elevation:37,zoom:1,dx:0,dy:0};
 
 export type Inspection={id:string; kind:'doors'|'passages'|'halls'|'sideAccess'|'suiteAccess'|'slidingAccess'|'baths'|'basins'|'toilets'|'bidets'|'sofas'|'armchairs'|'serviceSinks'|'stairs'|'wardrobes'|'nightstands'|'consoles'|'bayCabinets'|'benches'|'beds'|'sideTables'|'lowTables'|'tables'|'chairs'|'loungers'|'coffeeTables'; index:number};
 function targetOf(floor:Floor,inspect:Inspection){
+  if(inspect.kind==="sofas"){
+    const points=sofaGroups(floor.sofas)[inspect.index]?.outline;
+    return points?.reduce((s,p)=>({x:s.x+p.x/points.length,y:s.y+p.y/points.length}),{x:0,y:0});
+  }
   const {kind,index}=inspect;
   if(kind==='doors'||kind==='passages'||kind==='halls'||kind==='sideAccess'||kind==='suiteAccess'||kind==='slidingAccess'){
     const line=floor[kind][index];

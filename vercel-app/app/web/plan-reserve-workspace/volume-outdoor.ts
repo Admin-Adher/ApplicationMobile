@@ -2,7 +2,8 @@ import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Interior, Point } from '../../../../lib/copilot/plan-intelligence';
 import type { WallTrace } from './volume-walls';
 import { insideRoom } from './volume-geometry';
-import { diningSets } from './volume-seat-dining';
+import { contours, diningSets } from './volume-seat-dining';
+import { rectangularSets } from './volume-seat-rect';
 
 type Item={x:number;y:number;w:number;h:number;area:number};
 type Outdoor={loungers:Point[][];tables:Point[][];chairs?:Point[][];coffeeTables?:Point[][]};
@@ -261,8 +262,11 @@ export function traceOutdoor(sheet:SheetPixels,interiors:Interior[]=[],
     const points=footprints.flat(),xs=points.map(p=>p.x*w/100),ys=points.map(p=>p.y*h/100);
     const left=Math.max(0,Math.floor(Math.min(...xs))),top=Math.max(0,Math.floor(Math.min(...ys)));
     const right=Math.min(w,Math.ceil(Math.max(...xs))),bottom=Math.min(h,Math.ceil(Math.max(...ys)));
-    const dining=diningSets({left,top,right,bottom},ink,point,onSlab);
+    const bounds={left,top,right,bottom},shapes=contours(bounds,ink);
+    const dining=diningSets(bounds,ink,point,onSlab,shapes);
     if(dining.tables.length)return {...out,...dining};
+    const rectangular=rectangularSets(bounds,ink,point,onSlab,shapes);
+    if(rectangular.tables.length)return {...out,...rectangular};
   }
   return out;
 }

@@ -1,5 +1,6 @@
 'use client';
 
+import { sofaGroups } from './volume-sofa-groups';
 import { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {defaultCeiling,heightChoice,type HeightChoice,type HeightError} from './volume-heights';
 import { volumeGuide, volumePins } from './volume-text';
@@ -298,7 +299,11 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     width,height,activeId,calibrated,assembled,inspection),
     [floors,camera,yaw,elevation,width,height,activeId,calibrated,assembled,inspection]);
   const limitCamera=cameraLimits(scene,camera,width,height);
-  const current=scene.find(f=>f.active);
+  const current=useMemo(()=>{
+    const view=scene.find(f=>f.active);
+    if(!view?.sofas.length)return view;
+    return {...view,sofas:sofaGroups(view.sofas).map(g=>g.outline)};
+  },[scene]);
   const owner=cameraOwner?.owner, sheet=cameraOwner?.sheet;
   const writer=useRef<ReturnType<typeof rememberCamera>|undefined>(undefined);
   const resumed=useRef(false);
@@ -336,11 +341,11 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     'nightstands','consoles','bayCabinets','benches','beds','sideTables','lowTables','tables','chairs','loungers','coffeeTables'] as const);
   const featureNames=lang==='fr'?
     {doors:'Porte rétablie',passages:'Passage existant',halls:'Accès de vestibule',sideAccess:'Accès probable à la salle de bains',suiteAccess:'Seuil extérieur probable',slidingAccess:'Passage intérieur probable',baths:'Baignoire',basins:'Vasque',toilets:'WC',bidets:'Bidet',sofas:'Canapé',armchairs:'Fauteuil',serviceSinks:'Évier',stairs:'Escalier',wardrobes:'Armoire',
-      nightstands:'Chevet',consoles:'Meuble long',bayCabinets:'Rangement près de la baie',benches:'Meuble en pied de lit',beds:'Lit',sideTables:'Guéridon',lowTables:'Table basse',tables:'Table ronde',chairs:'Chaise',loungers:'Banquette de terrasse',coffeeTables:'Table de terrasse'}:lang==='es'?
+      nightstands:'Chevet',consoles:'Meuble long',bayCabinets:'Rangement près de la baie',benches:'Meuble en pied de lit',beds:'Lit',sideTables:'Guéridon',lowTables:'Table basse',tables:'Table',chairs:'Chaise',loungers:'Banquette de terrasse',coffeeTables:'Table de terrasse'}:lang==='es'?
     {doors:'Puerta recuperada',passages:'Paso existente',halls:'Acceso de vestíbulo',sideAccess:'Acceso probable al baño',suiteAccess:'Umbral exterior probable',slidingAccess:'Paso interior probable',baths:'Bañera',basins:'Lavabo',toilets:'Inodoro',bidets:'Bidé',sofas:'Sofá',armchairs:'Sillón',serviceSinks:'Fregadero',stairs:'Escalera',wardrobes:'Armario',
-      nightstands:'Mesita de noche',consoles:'Mueble alargado',bayCabinets:'Mueble junto al ventanal',benches:'Mueble al pie de cama',beds:'Cama',sideTables:'Mesa auxiliar',lowTables:'Mesa de centro',tables:'Mesa redonda',chairs:'Silla',loungers:'Asiento de terraza',coffeeTables:'Mesa de terraza'}:
+      nightstands:'Mesita de noche',consoles:'Mueble alargado',bayCabinets:'Mueble junto al ventanal',benches:'Mueble al pie de cama',beds:'Cama',sideTables:'Mesa auxiliar',lowTables:'Mesa de centro',tables:'Mesa',chairs:'Silla',loungers:'Asiento de terraza',coffeeTables:'Mesa de terraza'}:
     {doors:'Restored door',passages:'Existing passage',halls:'Vestibule opening',sideAccess:'Probable bathroom access',suiteAccess:'Probable entry threshold',slidingAccess:'Probable interior passage',baths:'Bathtub',basins:'Basin',toilets:'Toilet',bidets:'Bidet',sofas:'Sofa',armchairs:'Armchair',serviceSinks:'Sink',stairs:'Staircase',wardrobes:'Wardrobe',
-      nightstands:'Bedside unit',consoles:'Long cabinet',bayCabinets:'Window-side cabinet',benches:'Footboard unit',beds:'Bed',sideTables:'Side table',lowTables:'Coffee table',tables:'Round table',chairs:'Chair',loungers:'Terrace seat',coffeeTables:'Patio table'};
+      nightstands:'Bedside unit',consoles:'Long cabinet',bayCabinets:'Window-side cabinet',benches:'Footboard unit',beds:'Bed',sideTables:'Side table',lowTables:'Coffee table',tables:'Table',chairs:'Chair',loungers:'Terrace seat',coffeeTables:'Patio table'};
   const target=inspect&&current?.[inspect.kind][inspect.index];
   const stairIndex=inspect?.kind==='stairs' && current?.stairRuns[inspect.index]?.ascent ? inspect.index:undefined;
   const targetPath=target&&stairIndex===undefined&&(Array.isArray(target)?'M'+target.map(p=>pair(p)).join('L')+'Z':
@@ -529,11 +534,11 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
               {inspectable.map((kind,i)=>{
                 const n=current[kind].length;
                 const name=(lang==='fr'?['Portes rétablies','Passages existants','Accès des vestibules','Accès probables aux salles de bains','Seuils extérieurs probables','Passages intérieurs probables','Baignoires','Vasques','WC','Bidets','Canapés','Fauteuils','Éviers','Escaliers','Armoires',
-                  'Chevets','Meubles longs','Rangements près des baies','Meubles en pied de lit','Lits','Guéridons','Tables basses','Tables rondes','Chaises','Banquettes de terrasse','Tables de terrasse']:
+                  'Chevets','Meubles longs','Rangements près des baies','Meubles en pied de lit','Lits','Guéridons','Tables basses','Tables','Chaises','Banquettes de terrasse','Tables de terrasse']:
                   lang==='es'?['Puertas recuperadas','Pasos existentes','Accesos de vestíbulos','Accesos probables a baños','Umbrales exteriores probables','Pasos interiores probables','Bañeras','Lavabos','Inodoros','Bidés','Sofás','Sillones','Fregaderos','Escaleras','Armarios',
-                  'Mesitas de noche','Muebles alargados','Muebles junto al ventanal','Muebles al pie de cama','Camas','Mesas auxiliares','Mesas de centro','Mesas redondas','Sillas','Asientos de terraza','Mesas de terraza']:
+                  'Mesitas de noche','Muebles alargados','Muebles junto al ventanal','Muebles al pie de cama','Camas','Mesas auxiliares','Mesas de centro','Mesas','Sillas','Asientos de terraza','Mesas de terraza']:
                   ['Restored doors','Existing passages','Vestibule openings','Probable bathroom entrances','Probable entry thresholds','Probable interior passages','Bathtubs','Basins','Toilets','Bidets','Sofas','Armchairs','Sinks','Staircases','Wardrobes',
-                  'Bedside units','Long cabinets','Window-side cabinets','Footboard units','Beds','Side tables','Coffee tables','Round tables','Chairs','Terrace seats','Patio tables'])[i];
+                  'Bedside units','Long cabinets','Window-side cabinets','Footboard units','Beds','Side tables','Coffee tables','Tables','Chairs','Terrace seats','Patio tables'])[i];
                 return n?<button key={kind} type="button" onClick={()=>examine(kind)}>{name} ({n})</button>:null;
               })}
             </section>}
@@ -564,9 +569,9 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
                 return sum+p.x*q.y-p.y*q.x;
               },0)>0).length}</b>
             </span>}
-            {(lang==='fr'?['Baies coulissantes','Lits','Volées d’escalier','Poteaux','Banquettes de terrasse','Tables rondes','Terrasses délimitées','Chaises','Tables de terrasse','Canapés','Fauteuils','Tables basses','Guéridons','Tapis']:
-              lang==='es'?['Correderas','Camas','Tramos de escalera','Pilares','Asientos de terraza','Mesas redondas','Terrazas delimitadas','Sillas','Mesas de terraza','Sofás','Sillones','Mesas de centro','Mesas auxiliares','Alfombras']:
-              ['Sliding doors','Beds','Stair flights','Posts','Terrace seats','Round tables','Outlined terraces','Chairs','Patio tables','Sofas','Armchairs','Coffee tables','Side tables','Rugs']).map((name,i)=>{
+            {(lang==='fr'?['Baies coulissantes','Lits','Volées d’escalier','Poteaux','Banquettes de terrasse','Tables','Terrasses délimitées','Chaises','Tables de terrasse','Canapés','Fauteuils','Tables basses','Guéridons','Tapis']:
+              lang==='es'?['Correderas','Camas','Tramos de escalera','Pilares','Asientos de terraza','Mesas','Terrazas delimitadas','Sillas','Mesas de terraza','Sofás','Sillones','Mesas de centro','Mesas auxiliares','Alfombras']:
+              ['Sliding doors','Beds','Stair flights','Posts','Terrace seats','Tables','Outlined terraces','Chairs','Patio tables','Sofas','Armchairs','Coffee tables','Side tables','Rugs']).map((name,i)=>{
                 const count=[current.sliders,current.beds,current.stairs,current.posts,current.loungers,current.tables,current.decks,current.chairs,current.coffeeTables,current.sofas,current.armchairs,current.lowTables,current.sideTables,current.rugs][i].length;
                 if(!count)return null;
                 return <span key={name}>{name}<b>{count}</b></span>;

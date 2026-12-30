@@ -2,9 +2,10 @@ import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { WallTrace } from './volume-walls';
 import { insideRoom } from './volume-geometry';
+import { cornerLounge } from './volume-corner-lounge';
 import { sectionalCouches } from './volume-seat-couch';
 
-type Seating={sofas:Point[][];armchairs:Point[][];lowTables:Point[][];sideTables:Point[][];rugs:Point[][]};
+type Seating={consoles?:Point[][];sofas:Point[][];armchairs:Point[][];lowTables:Point[][];sideTables:Point[][];rugs:Point[][]};
 type Patch={x:number;y:number;cx:number;cy:number;w:number;h:number;area:number};
 
 // Connected clear patches are measured in the local glazing axes. A crop
@@ -195,6 +196,10 @@ export function traceSeating(sheet:SheetPixels,footprints:Point[][],sliders:Wall
     const groups=sectionalCouches(sheet,footprints,onSlab,(l,t,r,b,limit)=>patches(pixels,w,l,t,r,b,1,0,limit));
     out.sofas=groups.sofas;
     out.lowTables=groups.lowTables;
+    if(!out.sofas.length){
+      const lounge=cornerLounge(sheet,footprints,onSlab,sliders);
+      if(lounge.sofas.length)Object.assign(out,lounge);
+    }
   }
   return out;
 }
