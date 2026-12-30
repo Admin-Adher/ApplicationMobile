@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PlanMemory, PlanAnalysis } from '../lib/copilot/plan-intelligence';
+import '../vercel-app/app/web/plan-reserve-workspace/volume-tools';
 import { prepareVolumes } from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
 import {
-  sheetGeometry, volumeCandidates, volumeRoomAt,
+  hasVolumeGeometry, sheetGeometry, volumeCandidates, volumeRoomAt,
 } from '../vercel-app/app/web/plan-reserve-workspace/volume-source';
 
 const size=400;
@@ -43,6 +44,7 @@ describe('Drawing support when linked suggestions cover every local interior',()
     const {level,uncertain}=await render(linked,'drawing');
     expect(uncertain).toBe(true);
     expect(level.rooms).toEqual([]);
+    expect(hasVolumeGeometry(level)).toBe(true);
     expect(level.footprints?.length).toBeGreaterThan(0);
     expect(level.structuralWalls?.length).toBeGreaterThan(0);
     expect(level.footprints).toEqual(plain.level.footprints);
@@ -52,6 +54,14 @@ describe('Drawing support when linked suggestions cover every local interior',()
     expect(floors).toHaveLength(1);
     expect(floors[0].markers).toHaveLength(1);
     expect(floors[0].markers[0].room).toBeUndefined();
+  });
+
+  it('uses the same evidence in the studio and the geometry reader',async()=>{
+    const {level}=await render(linked,'drawing');
+    expect(hasVolumeGeometry({...level,footprints:[]})).toBe(false);
+    expect(hasVolumeGeometry({...level,structuralWalls:[]})).toBe(false);
+    expect(hasVolumeGeometry((await render(empty)).level)).toBe(true);
+    expect(hasVolumeGeometry({rooms:[]})).toBe(false);
   });
 
   it('preserves local rejections even when every zone has a linked suggestion',async()=>{

@@ -5,7 +5,7 @@ import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
 import type { CameraOwner } from './volume-position';
 import type { SwitchPlan } from './plan-switcher-model';
 import { useVolumeSource } from './useVolumeSource';
-import { volumeRoomAt } from './volume-source';
+import { hasVolumeGeometry, volumeRoomAt } from './volume-source';
 import { volumePins } from './volume-text';
 import { clampMode, splitPercent, type StudioMode } from './studio-model';
 import { WorkspaceIcon } from './WorkspaceChrome';
@@ -149,7 +149,7 @@ export function PlanStudio({selection, cameraOwner, mountedPdf, projectId, planI
       {spatial && <section className={ui.volume} aria-label={t[2]} data-bt-i18n-skip="true" lang={lang}>
         {warning && <div className={ui.note} role="status">{warning}</div>}
         {selection?.selectedId && primary && !selected && !provisional && <div className={ui.note} role="status">{t[11]}</div>}
-        {loading ? pending : error || !primary?.rooms.length ? <div role="status" className={ui.state}>
+        {loading ? pending : error || !primary || !hasVolumeGeometry(primary) ? <div role="status" className={ui.state}>
           <span>{error || t[9]}</span><div><button type="button" onClick={()=>selection?.change('plan')}>{t[7]}</button>
           <button type="button" onClick={retry}>{t[6]}</button></div></div> :
           <div className={ui.model}><Suspense fallback={pending}>
