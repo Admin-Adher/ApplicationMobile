@@ -149,6 +149,42 @@ function backingNormal(x:number,y:number,u:number,v:number,sample:(x:number,y:nu
   return {u:(a+b*slope)/len,v:(b-a*slope)/len};
 }
 
+// A screened inner rim can disappear at the dark-ink threshold. Require
+// two capsule outlines, an isolated drain and a clear band between them.
+function screenedBath(p:Region,sample:(x:number,y:number)=>number){
+  const {x,y,u,v,length:l,width:b}=p;
+  if(l<17||l>31||l<2.35*b||l>3.25*b)return false;
+  const at=(t:number,d:number)=>sample(x+t*u-d*v,y+t*v+d*u);
+  let dark=0;
+  for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)if(at(i,j)<180)dark++;
+  if(dark<2)return false;
+  let clearBand=0;
+  for(const s of [-1,1]){
+    let side=0,gap=0,well=0;
+    for(let i=-6;i<=6;i++){
+      const t=i*.048*l;
+      if(Math.min(at(t,s*l*.196),at(t,s*l*.223),at(t,s*l*.25))<218&&
+        Math.min(at(t,s*l*.38),at(t,s*l*.414),at(t,s*l*.45))<160)side++;
+      if(Math.max(at(t,s*l*.289),at(t,s*l*.318))>222)gap++;
+      if(at(t,s*l*.122)>222)well++;
+    }
+    if(side<10||gap<9||well<11)return false;
+    for(const a of [-1,1]){
+      if(at(s*.17*l,a*.045*l)<222||at(s*.31*l,a*.045*l)<222)return false;
+      let inner=0,outer=0,between=0;
+      for(let j=0;j<=8;j++){
+        const c=Math.cos(j*.17),d=Math.sin(j*.17);
+        if([-.8,0,.8].some(k=>at(s*(.315*l+(.225*l+k)*c),a*(.225*l+k)*d)<218))inner++;
+        if([-1,0,1].some(k=>at(s*(.51*l+(.415*l+k)*c),a*(.415*l+k)*d)<165))outer++;
+        if(at(s*(.409*l+.316*l*c),a*.316*l*d)>222)between++;
+      }
+      clearBand+=between;
+      if(inner<6||outer<7||between<5)return false;
+    }
+  }
+  return clearBand>=27;
+}
+
 // Larger-scale symbols have either a freestanding double lip and an
 // eccentric drain, or a smaller central well inside a much wider deck.
 // Work in the well's measured frame, never at an assumed print scale.
@@ -556,6 +592,7 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
   }
   if(!result.baths.length){
     const faint=bowls(tone,w,h,222,footprints,true);
+    for(const p of faint)if(screenedBath(p,sample))place('baths',p,p.u,p.v,p.length*1.85,p.length*.83);
     const tubs:Region[]=[];
     largeBaths(faint,sample,p=>{
       const n=result.baths.length;

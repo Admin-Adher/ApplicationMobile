@@ -94,6 +94,7 @@ export function diningSets(bounds:Bounds,ink:Ink,
   point:(x:number,y:number)=>Point,onSlab:(p:Point)=>boolean){
   const tables:Point[][]=[],chairs:Point[][]=[];
   const shapes=contours(bounds,ink);
+  const measured:{x:number;y:number;r:number;side:number}[]=[];
   const used=new Set<Shape>();
   let start=0;
   for(const disc of shapes){
@@ -152,11 +153,97 @@ export function diningSets(bounds:Bounds,ink:Ink,
     });
     if(!onSlab(point(x,y))||!table.every(onSlab)||!group.every((q,i)=>
       q.every(onSlab)&&onSlab(point(ring[i].c.x,ring[i].c.y))))continue;
-    if(chairs.length+count>100)break;
+    if(chairs.length+count>120)break;
+    const side=count===8&&ring.every(s=>shapes.includes(s.c))?sides.sort((a,b)=>a-b)[4]:0;
+    measured.push({x,y,r,side});
     tables.push(table);
     chairs.push(...group);
     used.add(disc);
     for(const {c} of ring)used.add(c);
+  }
+
+  // Drawing annotations sometimes split a circular top and several seats.
+  // Learn the scale from independent, complete sets on this sheet. Require
+  // a new centre and fresh ink evidence for the entire group at that scale.
+  const refs=measured.filter(m=>m.side>0);
+  if(refs.length<2)return {tables,chairs};
+  const radius=refs.map(m=>m.r),widths=refs.map(m=>m.side);
+  if(Math.max(...radius)>1.08*Math.min(...radius)||Math.max(...widths)>1.14*Math.min(...widths))
+    return {tables,chairs};
+  const median=(values:number[])=>values.sort((a,b)=>a-b)[Math.floor(values.length/2)];
+  const r=median(radius),side=median(widths),gap=r+side/2;
+  const loose=shapes.filter(p=>!used.has(p)&&compact(p)&&p.fill>.46&&p.side>.8*side&&p.side<1.17*side);
+  if(loose.length>600)return {tables,chairs};
+
+  // A pair of opposite, closed seat contours determines both the centre
+  // and rotation. More than one pair can vote for the same setting.
+  const proposals=[];
+  let budget=240;
+  for(let i=0;i<loose.length;i++)for(let j=i+1;j<loose.length;j++){
+    const a=loose[i],b=loose[j],dx=b.x-a.x,dy=b.y-a.y;
+    if(dx>2*gap+.4*side)break;
+    if(Math.abs(Math.hypot(dx,dy)-2*gap)>.4*side)continue;
+    const x=(a.x+b.x)/2,y=(a.y+b.y)/2;
+    if(measured.some(t=>Math.hypot(t.x-x,t.y-y)<1.5*(t.r+r)))continue;
+    if(--budget<0)return {tables,chairs};
+    const angle=Math.atan2(dy,dx);
+    const seats=Array.from({length:8},(_,k)=>{
+      const theta=angle+k*Math.PI/4,u=Math.cos(theta),v=Math.sin(theta);
+      const cx=x+gap*u,cy=y+gap*v;
+      const patch=loose.find(p=>Math.hypot(p.x-cx,p.y-cy)<.24*side);
+      const half=(patch?.side??side)/2;
+      const corner=(s:number,t:number)=>point(cx-u*s+v*t,cy-v*s-u*t);
+      return {patch,u,v,center:point(cx,cy),
+        quad:[corner(-half,-half),corner(half,-half),corner(half,half),corner(-half,half)]};
+    });
+    if(seats.filter(s=>s.patch).length<4)continue;
+    let rim=0;
+    for(let k=0;k<64;k++){
+      const theta=k*Math.PI/32;
+      if([-1,0,1].some(d=>ink(Math.floor(x+(r+d)*Math.cos(theta)),Math.floor(y+(r+d)*Math.sin(theta)))))rim++;
+    }
+    if(rim<52)continue;
+    // Restrict recovery to a printed stroke over a mostly clear top.
+    // Reject blank centres, dense hatching and filled circular symbols.
+    let marks=0,total=0;
+    const inset=Math.floor(r*.72);
+    for(let s=-inset;s<=inset;s++)for(let t=-inset;t<=inset;t++){
+      if(s*s+t*t>inset*inset)continue;
+      total++;
+      if(ink(Math.floor(x+s),Math.floor(y+t)))marks++;
+    }
+    if(marks<inset||marks>.4*total)continue;
+    let score=rim;
+    // A seat intersected by a label must still have a clear interior,
+    // a rounded back and both side strokes. Never complete an empty place.
+    for(const {u,v} of seats){
+      const at=(s:number,t:number)=>ink(Math.floor(x+s*u-t*v),Math.floor(y+s*v+t*u));
+      const half=side*.6;
+      let arc=0,left=0,right=0,clear=0;
+      for(let k=0;k<20;k++){
+        const theta=Math.PI*((k+.5)/20-.5);
+        if([-1,0,1].some(d=>at(gap+(half+d)*Math.cos(theta),(half+d)*Math.sin(theta))))arc++;
+      }
+      for(let k=0;k<8;k++){
+        const s=r+(gap-r)*k/7;
+        if([-1,0,1].some(d=>at(s,half+d)))left++;
+        if([-1,0,1].some(d=>at(s,-half+d)))right++;
+      }
+      for(let s=-2;s<=2;s++)for(let t=-2;t<=2;t++)
+        if(!at(gap+half*s/4,half*t/4))clear++;
+      if(arc<16||left<5||right<5||clear<12||arc+left+right<30){score=0;break;}
+      score+=arc+left+right;
+    }
+    if(!score)continue;
+    const box=[point(x-r,y-r),point(x+r,y-r),point(x+r,y+r),point(x-r,y+r)];
+    if(!onSlab(point(x,y))||!box.every(onSlab)||!seats.every(s=>s.quad.every(onSlab)&&onSlab(s.center)))continue;
+    proposals.push({score,x,y,box,seats});
+  }
+  for(const item of proposals.sort((a,b)=>b.score-a.score)){
+    if(chairs.length+8>120||measured.some(t=>Math.hypot(item.x-t.x,item.y-t.y)<1.5*(t.r+r)))continue;
+    measured.push({x:item.x,y:item.y,r,side});
+    tables.push(item.box);
+    chairs.push(...item.seats.map(s=>s.quad));
   }
   return {tables,chairs};
 }

@@ -271,12 +271,12 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
       addWall(p,room.points[(i+1)%room.points.length],room.id));
   }
   if (!rooms.length && !footprints.length && !edges.size) return;
-  const symbols=(items?:Point[][])=>structural && footprints.length ? (items??[]).slice(0,100)
+  const symbols=(items?:Point[][],limit=100)=>structural && footprints.length ? (items??[]).slice(0,limit)
     .filter(r=>r.length===4 && r.every(onSheet)).map(r=>r.map(world)) : [];
   const beds=symbols(level.beds);
   // A symbol detected within a terrace outline must also sit on a
   // retained slab. Reject detached objects and courtyard furniture.
-  const outdoor=(items?:Point[][])=>symbols(items).filter(quad=>{
+  const outdoor=(items?:Point[][],limit=100)=>symbols(items,limit).filter(quad=>{
     const center=quad.reduce((c,p)=>({x:c.x+p.x/4,y:c.y+p.y/4}),{x:0,y:0});
     return [center,...quad.map(p=>({x:p.x*.85+center.x*.15,y:p.y*.85+center.y*.15}))].every(p=>
       footprints.reduce((hit,ring)=>hit!==insideRoom(p,ring),false));
@@ -305,7 +305,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     bathTaps.push(tap&&tap.u>=-.25&&tap.u<=1.25&&tap.v>=-.25&&tap.v<=1.25?tap:undefined);
   }
   const sofas=outdoor(level.sofas),armchairs=outdoor(level.armchairs),lowTables=outdoor(level.lowTables),sideTables=outdoor(level.sideTables),rugs=outdoor(level.rugs);
-  const chairs=outdoor(level.chairs),coffeeTables=outdoor(level.coffeeTables);
+  const chairs=outdoor(level.chairs,120),coffeeTables=outdoor(level.coffeeTables);
   const decks=outdoor(level.decks),loungers=outdoor(level.loungers),tables=outdoor(level.tables);
   // Validate footprints and their annotations together so a rejected
   // symbol never moves a direction arrow to the following flight.

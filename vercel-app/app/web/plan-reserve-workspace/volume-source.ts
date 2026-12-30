@@ -49,6 +49,12 @@ export function volumeRoomAt(rooms: PlanFeature[], pin?: Point) {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+// The naming UI may legitimately have no suggestions. Use the same
+// evidence requirement for reconstruction and the split/full viewers.
+export function hasVolumeGeometry(level:Pick<VolumeLevel,'rooms'|'structuralWalls'|'footprints'>) {
+  return !!level.rooms.length || !!(level.footprints?.length && level.structuralWalls?.length);
+}
+
 // These references are opaque registry identifiers. Never request a
 // legacy URL directly, even when the file is in the same project.
 export function legacyPlanRef(ref:string) {
@@ -234,7 +240,7 @@ export async function sheetGeometry(
         thresholds:passage.thresholds,posts:gallery.posts,rails:perimeter.rails,sliders:glass.sliders};
     }
   }
-  if (!rooms.length && (!surfaces.footprints?.length || !surfaces.structuralWalls?.length)) throw Error('EMPTY');
+  if (!hasVolumeGeometry({...surfaces,rooms})) throw Error('EMPTY');
   const axes = features.filter(f => f.axis && f.kind === 'symbol' && !f.reference && !f.candidate)
     .map(({x,y,label}) => ({x,y,label}));
   const metersPerWidth = memory.metersPerWidth && Number.isFinite(memory.metersPerWidth) &&

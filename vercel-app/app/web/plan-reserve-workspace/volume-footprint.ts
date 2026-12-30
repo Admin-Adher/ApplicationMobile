@@ -1,5 +1,6 @@
 import { finePartitions, type FineDetail } from './volume-fine-walls';
 import { measuredBays, type Bay } from './volume-bays';
+import { pairedBays } from './volume-paired-bays';
 import { restoreWalkway } from './volume-walkway';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { PlanAnalysis, PlanFeature, Point } from '../../../../lib/copilot/plan-intelligence';
@@ -473,6 +474,10 @@ function restoreFineDrawing(context:Support,raster:SheetPixels,analysis:PlanAnal
 }
 
 export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[],bays:Bay[]=[],detail?:FineDetail):Point[][] {
+  return floorFromDrawing(raster,analysis,rooms,bays,detail,true);
+}
+
+function floorFromDrawing(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[],bays:Bay[],detail:FineDetail|undefined,allowPairs:boolean):Point[][] {
   if(detail)delete detail.ink;
   if (!raster || !rooms.length || rooms.length>512 || (analysis.interiors?.length??0)>2048) return [];
   const {width:w,height:h,pixels}=raster, n=w*h, extent=Math.max(w,h);
@@ -569,6 +574,8 @@ export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnal
   if(!oblique && rooms.length>=2)
     restoreFineDrawing({w,h,n,extent,support,slab,tmp,queue,rooms},raster,analysis,walls,detail);
   const enclosures=measuredBays(raster,analysis,rooms);
+  const pairs=allowPairs&&!enclosures.length?pairedBays(raster,analysis,rooms,slab):[];
+  if(pairs.length)enclosures.push(...pairs);
   if(enclosures.length){
     const repairs:PlanFeature[]=enclosures.map(({outline})=>({
       id:'slab',label:'',kind:'room',x:outline[0].x,y:outline[0].y,polygon:outline,
@@ -617,6 +624,9 @@ export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnal
     if (border || count<Math.max(8,size*.1)) paintRuns(used,0);
   });
   const rings=boundaries(slab,w,h);
+  // If the extra contour exceeds the topology budget, retry once without
+  // these optional bays. A failed repair must never remove the original floor.
+  if(!rings.length&&pairs.length)return floorFromDrawing(raster,analysis,rooms,bays,detail,false);
   if(rings.length)bays.push(...enclosures);
   if(restoreWalkway(raster,slab,rings)){
     const recovered=boundaries(slab,w,h);

@@ -122,7 +122,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
   const other=secondary(level);
   if(walls.length>512||glass.length>100||stairs.length>100||other.some(x=>x&&x.length>200)||
     [...walls,...glass,...other.flatMap(a=>a??[])].some(s=>!s||!valid(s.a)||!valid(s.b))||
-    furniture.some(k=>(level[k]?.length??0)>100)||(level.decks?.length??0)>100)return stop('evidence');
+    furniture.some(k=>(level[k]?.length??0)>(k==='chairs'?120:100))||(level.decks?.length??0)>100)return stop('evidence');
   const quads=[...furniture.flatMap(k=>level[k]??[]),...stairs,...level.decks??[]];
   if(quads.some(r=>r?.length!==4||!simple(r)))return stop('outline');
   const px=(p:Point)=>({x:p.x*w/100,y:p.y*h/100});
