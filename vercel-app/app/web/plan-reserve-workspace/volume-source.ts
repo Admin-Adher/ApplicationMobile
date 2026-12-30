@@ -184,7 +184,7 @@ export async function sheetGeometry(
   if (!analysis || !Number.isFinite(analysis.width + analysis.height) ||
       !(analysis.width > 0 && analysis.height > 0)) throw Error('EMPTY');
   const {features,candidates,structure}=await volumeCandidates(analysis,memory,lang);
-  if (!candidates.length) throw Error('EMPTY');
+  if (!candidates.length && (!image || !structure.length)) throw Error('EMPTY');
   let rooms:PlanFeature[]=candidates;
   let accessRooms:PlanFeature[]|undefined;
   let raster:import('../../../../lib/copilot/plan-extract-raster').SheetPixels|undefined;
@@ -195,12 +195,12 @@ export async function sheetGeometry(
     const {readVolumeRaster,volumeFootprint,volumeSupportedRooms,traceVolumeWalls}=tools;
     raster=await readVolumeRaster(image);
     rooms=volumeSupportedRooms(raster,analysis,candidates);
-    if (!rooms.length) throw Error('EMPTY');
     const bays:Bay[]=[];
     const measured=structure===candidates?rooms:volumeSupportedRooms(raster,analysis,structure);
-    // Linked sheets can hide duplicate suggestions in the naming UI.
-    // Use this page's measured polygons (including its own rejections)
-    // for the vestibule check only, never for labels or pin assignment.
+    // Links may suppress every suggestion in the naming UI. Keep this
+    // page's measured support for tracing and checks, never for pin
+    // assignment. Require both a printed floor and walls in that case.
+    if (!rooms.length && (!raster || !measured.length)) throw Error('EMPTY');
     if(structure!==candidates)accessRooms=measured;
     const detail:FineDetail={
       anchors:features.filter(f=>f.kind==='room'&&!f.axis&&!f.reference&&!f.polygon&&!f.candidate&&!f.confirmed),
@@ -234,6 +234,7 @@ export async function sheetGeometry(
         thresholds:passage.thresholds,posts:gallery.posts,rails:perimeter.rails,sliders:glass.sliders};
     }
   }
+  if (!rooms.length && (!surfaces.footprints?.length || !surfaces.structuralWalls?.length)) throw Error('EMPTY');
   const axes = features.filter(f => f.axis && f.kind === 'symbol' && !f.reference && !f.candidate)
     .map(({x,y,label}) => ({x,y,label}));
   const metersPerWidth = memory.metersPerWidth && Number.isFinite(memory.metersPerWidth) &&
