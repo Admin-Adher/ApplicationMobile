@@ -64,3 +64,65 @@ describe('fresh joint sheet grant',()=>{
     expect(read('https://external.invalid','companies',120)).toBe(false);
   });
 });
+
+describe('overlap empty PDF worker with the two live checks',()=>{
+  function fake() {
+    const destroy=vi.fn();
+    class FakeWorker { promise=Promise.resolve(); destroy=destroy; }
+    const module=Promise.resolve({PDFWorker:FakeWorker}) as unknown as NonNullable<Parameters<typeof launchVolume>[3]>['module'];
+    const download=vi.fn(async(_url:string,_signal:AbortSignal)=>({data:new Uint8Array([19])}));
+    return {options:{module,download},destroy,download};
+  }
+  it('only starts bytes after a valid grant and hands off both resources once',async()=>{
+    const {options,download,destroy}=fake();
+    const open=launchVolume(request,auth,async()=>file,options);
+    await options.module;
+    expect(download).not.toHaveBeenCalled();
+    await Promise.all([open.media(),open.media()]);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(open.pdf?.takePdf(file.url+'other',signal)).toBeUndefined();
+    expect((await open.pdf?.takePdf(file.url,signal))?.data[0]).toBe(19);
+    expect(open.pdf?.takePdf(file.url,signal)).toBeUndefined();
+    const worker=open.pdf?.takeWorker();
+    expect(open.pdf?.takeWorker()).toBeUndefined();
+    open.dispose();
+    expect(destroy).not.toHaveBeenCalled();
+    worker!.destroy();
+    expect(destroy).toHaveBeenCalledTimes(1);
+  });
+  it.each(['denied','signed-out','invalid','unconfirmed'])('never reads a PDF when %s', async mode=>{
+    const {options,download,destroy}=fake();
+    let turn=0;
+    const open=launchVolume(request,async()=>({access_token:mode==='signed-out'?String(++turn):'ok'}),async()=>{
+      if(mode==='denied')throw Error('FORBIDDEN');
+      return {...file,sheet:mode==='unconfirmed'?undefined:mode==='invalid'?'wrong':file.sheet};
+    },options);
+    if(mode==='unconfirmed')expect(await open.media()).toBeUndefined();
+    else await expect(open.media()).rejects.toThrow(mode==='signed-out'?'SESSION':'FORBIDDEN');
+    open.dispose();
+    expect(download).not.toHaveBeenCalled();
+    expect(destroy).toHaveBeenCalledTimes(1);
+  });
+  it('cancels the unclaimed response and destroys a worker exactly once on close',async()=>{
+    const {options,download,destroy}=fake();
+    const open=launchVolume(request,auth,async()=>file,options);
+    await open.media();
+    open.dispose();open.dispose();
+    expect(download.mock.calls[0][1].aborted).toBe(true);
+    expect(open.pdf?.takePdf(file.url,signal)).toBeUndefined();
+    expect(destroy).toHaveBeenCalledTimes(1);
+  });
+  it('hands cancellation to the mounted reader and propagates transfer failures without replay',async()=>{
+    const {options,download}=fake();
+    const open=launchVolume(request,auth,async()=>file,options);
+    download.mockRejectedValueOnce(Error('broken'));
+    await open.media();
+    const reader=new AbortController();
+    const pending=open.pdf!.takePdf(file.url,reader.signal)!;
+    reader.abort();
+    await expect(pending).rejects.toThrow('broken');
+    expect(download.mock.calls[0][1].aborted).toBe(true);
+    expect(download).toHaveBeenCalledTimes(1);
+    open.dispose();
+  });
+});

@@ -1,3 +1,4 @@
+import {splitPdf,type SplitPdfOptions} from './split-pdf';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import type { VolumeSheet } from './volume-source';
 
@@ -37,7 +38,9 @@ export function afterPdfPaint<T>(delay:number,run:(read:T)=>void) {
 // cache, no render until the normal media grant has matched this file.
 export function launchVolume(scope:VolumeRequest,
   auth:(owner:string,signal:AbortSignal)=>Promise<{access_token:string}>,
-  request:(scope:VolumeRequest,token:string,signal:AbortSignal)=>Promise<PlanFile>){
+  request:(scope:VolumeRequest,token:string,signal:AbortSignal)=>Promise<PlanFile>,
+  options?:SplitPdfOptions){
+  const pdf=options && splitPdf(options);
   const controller=new AbortController();
   const {signal}=controller;
   let token:string|undefined;
@@ -52,11 +55,12 @@ export function launchVolume(scope:VolumeRequest,
       const file=await request(scope,token,signal);
       signal.throwIfAborted();
       return {file};
-    }catch(error){return {error};}
+    }catch(error){pdf?.close();return {error};}
   })();
   const dispose=()=>{
     clearTimeout(deadline);
     controller.abort();
+    pdf?.close();
     token=undefined;task=undefined;
   };
   const deadline=setTimeout(dispose,12000);
@@ -94,8 +98,9 @@ export function launchVolume(scope:VolumeRequest,
     const active=await auth(scope.userId,signal);
     signal.throwIfAborted();
     if(!token || active.access_token!==token)throw Error('SESSION');
+    pdf?.authorized(url);
     return url;
   }
-  return {matches,take,dispose,media};
+  return {matches,take,dispose,pdf,media:()=>media().catch(error=>{pdf?.close();throw error;})};
 }
 export type VolumeLaunch=ReturnType<typeof launchVolume>;

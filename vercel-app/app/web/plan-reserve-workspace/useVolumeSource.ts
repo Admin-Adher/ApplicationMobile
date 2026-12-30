@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState, useRef } from 'react';
 import {afterPdfPaint,launchVolume,type VolumeLaunch,type VolumeRequest} from './volume-launch';
+import type {SplitPdfOptions} from './split-pdf';
+import {requestPlanFile} from '../copilot/plan-file-client';
 import {connectChecks} from './volume-share';
 import { supabaseBrowser } from '../../../lib/supabase-browser';
 import type { Lang } from '../../../../lib/copilot/contracts';
@@ -78,7 +80,6 @@ async function shapeKey(input:unknown[]){
 }
 
 async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,token:string,signal:AbortSignal,split=false){
-  const {requestPlanFile}=await import('../copilot/plan-file-client');
   signal.throwIfAborted();
   return requestPlanFile({task:'plan',projectId,planId,page,lang},{
     Authorization:'Bearer '+token,'X-BuildTrack-Client':'web',
@@ -87,11 +88,11 @@ async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,toke
   },signal,false);
 }
 
-export function startVolumeRead(scope:VolumeRequest){
+export function startVolumeRead(scope:VolumeRequest,options?:SplitPdfOptions){
   void import('./volume-tools').catch(()=>undefined);
   void import('./VolumeViewer').catch(()=>undefined);
   return launchVolume(scope,sessionFor,(target,token,signal)=>
-    requestVolumeFile(target,token,signal,process.env.NEXT_PUBLIC_VERCEL_ENV==='preview' && !!target.version));
+    requestVolumeFile(target,token,signal,process.env.NEXT_PUBLIC_VERCEL_ENV==='preview' && !!target.version),options);
 }
 
 export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:(step:Phase)=>void,

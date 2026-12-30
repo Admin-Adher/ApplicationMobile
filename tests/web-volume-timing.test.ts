@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { supabaseUrl } from '../vercel-app/lib/supabase-public-config';
 import {
   afterVisiblePaint, planTimingEnabled, readTimingPdf, startPlanTiming,
 } from '../vercel-app/app/web/plan-reserve-workspace/plan-timing';
@@ -64,7 +65,7 @@ describe('fresh private PDF transfer', () => {
     const second = await readTimingPdf(uri, signal);
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(fetch).toHaveBeenLastCalledWith(uri, {
-      signal, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', mode: 'cors',
+      signal, priority: 'high', credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', mode: 'cors',
     });
     expect(first).toEqual({ data: new TextEncoder().encode('%PDF-1.6') });
     expect(first.data.buffer).not.toBe(second.data.buffer);
@@ -90,6 +91,128 @@ describe('fresh private PDF transfer', () => {
       await expect(readTimingPdf(uri, new AbortController().signal)).rejects.toThrow();
       expect(fetch).toHaveBeenCalledOnce();
     }
+  });
+});
+
+describe('per-opening breakdown', () => {
+  const origin = 'https://preview.invalid';
+  const endpoint = origin + '/api/copilot/file';
+  const pdf = 'https://test.r2.cloudflarestorage.com/files/private.pdf?X-Amz-Signature=' + 'a'.repeat(64);
+  const resource = (name: string, startTime: number, duration: number, extra: object = {}) =>
+    ({ name, startTime, duration, initiatorType: 'fetch', ...extra } as PerformanceResourceTiming);
+  const post = resource(endpoint, 120, 180, { responseStatus: 200, serverTiming: [
+    { name: 'auth', duration: 12.2 }, { name: 'plan', duration: 103 }, { name: 'resolver', duration: 90 },
+    { name: 'visibility', duration: 75 }, { name: 'sign', duration: 0, description: 'private' },
+    { name: 'private', duration: 9 }, { name: 'cfprojection', duration: NaN },
+  ] });
+
+  function setup(entries: PerformanceEntry[], exact: PerformanceEntry[] = []) {
+    let time = 100;
+    vi.stubGlobal('window', { location: { origin } });
+    vi.stubGlobal('PerformanceObserver', undefined);
+    vi.spyOn(performance, 'now').mockImplementation(() => time);
+    vi.spyOn(performance, 'getEntriesByType').mockImplementation(() => entries);
+    vi.spyOn(performance, 'getEntriesByName').mockImplementation(name => name === pdf ? exact : []);
+    vi.stubGlobal('fetch', async () => { time = 510; return new Response('%PDF-1.6'); });
+    return (at: number) => { time = at; };
+  }
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('uses the exact R2 PDF and only whitelisted server durations, independently of paint order', async () => {
+    const setTime = setup([
+      resource(endpoint, 20, 200), resource(endpoint, 110, 30, { responseStatus: 403 }),
+      resource('https://elsewhere.invalid/api/copilot/file', 115, 3), resource(endpoint, 130, 9, { initiatorType: 'img' }),
+      post, resource(endpoint, 400, 40), resource(supabaseUrl + '/rest/v1/site_plans', 200, 300),
+      resource(pdf.replace('private.pdf', 'photo.jpg'), 310, 50),
+    ], [resource(pdf, 15, 20), resource(pdf, 320, 180)]);
+    const clock = startPlanTiming(true);
+    const release = clock.subscribe(vi.fn());
+    setTime(310);
+    await readTimingPdf(pdf, new AbortController().signal);
+    setTime(570);
+    clock.volume();
+    setTime(730);
+    clock.pdf();
+    expect(clock.snapshot()).toEqual({
+      syncAtClick: true, overlap: true, volume: 470, pdf: 630, total: 630,
+      api: 180, server: { auth: 12, plan: 103, resolver: 90, visibility: 75, sign: 0 },
+      r2: 180, pdfAfterR2: 230, volumeAfterApi: 270,
+    });
+    expect(JSON.stringify(clock.snapshot())).not.toMatch(/private|https|Signature|description/);
+    release();
+  });
+
+  it('uses the buffered observer and actual body read when the resource timeline is full', async () => {
+    const setTime = setup([]);
+    const observe = vi.fn(), disconnect = vi.fn();
+    vi.stubGlobal('PerformanceObserver', class {
+      observe = observe;
+      disconnect = disconnect;
+      takeRecords() { return [post]; }
+    });
+    const clock = startPlanTiming(false);
+    const release = clock.subscribe(vi.fn());
+    expect(observe).toHaveBeenCalledWith({ type: 'resource', buffered: true });
+    setTime(310);
+    await readTimingPdf(pdf, new AbortController().signal);
+    setTime(610);
+    clock.pdf();
+    setTime(840);
+    clock.volume();
+    expect(clock.snapshot()).toMatchObject({ api: 180, r2: 200, pdfAfterR2: 100, volumeAfterApi: 540, total: 740 });
+    expect(disconnect).toHaveBeenCalledOnce();
+    release();
+  });
+
+  it('does not guess between concurrent valid API requests or report other R2 downloads', () => {
+    const setTime = setup([post, resource(endpoint, 150, 100), resource(pdf, 310, 200)]);
+    const clock = startPlanTiming(false);
+    const release = clock.subscribe(vi.fn());
+    setTime(530);
+    clock.pdf();
+    setTime(590);
+    clock.volume();
+    expect(clock.snapshot()).toEqual({ syncAtClick: false, pdf: 430, volume: 490, total: 490 });
+    release();
+  });
+
+  it('accepts a sync response that finishes later, without changing the paints or listening after close', () => {
+    const setTime = setup([post]);
+    let deliver!: (entry: PerformanceEntry) => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal('PerformanceObserver', class {
+      constructor(callback: (list: unknown, source: unknown) => void) {
+        deliver = entry => callback({ getEntries: () => [entry] }, this);
+      }
+      observe() {}
+      disconnect = disconnect;
+      takeRecords() { return []; }
+    });
+    const clock = startPlanTiming(true);
+    const release = clock.subscribe(vi.fn());
+    setTime(320);
+    clock.pdf();
+    setTime(400);
+    clock.volume();
+    const paints = clock.snapshot();
+    setTime(1200);
+    deliver(resource(supabaseUrl + '/rest/v1/chantiers', 410, 200));
+    expect(clock.snapshot()).toBe(paints);
+    deliver(resource(supabaseUrl + '/rest/v1/chantiers', 250, 800));
+    expect(clock.snapshot()).toEqual({ ...paints, overlap: true });
+    expect(disconnect).toHaveBeenCalledOnce();
+    release();
+
+    const next = startPlanTiming(true);
+    const close = next.subscribe(vi.fn());
+    close();
+    expect(disconnect).toHaveBeenCalledTimes(2);
+    const initial = next.snapshot();
+    deliver(post);
+    expect(next.snapshot()).toBe(initial);
   });
 });
 

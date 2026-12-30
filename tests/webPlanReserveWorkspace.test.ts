@@ -328,8 +328,9 @@ describe('BuildTrack web plan and reserve workspaces', () => {
     // The report and PDF viewer still open their own documents. Only a
     // deliberate split action additionally starts loading the public module.
     expect(page.match(/loadPdfJs\(\)/g)).toHaveLength(3);
-    expect(page).toContain("if(choice?.source && !compactStudio && !pilotPdf && plan.file_type==='pdf') void loadPdfJs()");
-    expect(page).toContain('loadPdfJs(), transfer ? readTimingPdf(uri, signal) : { url: uri }');
+    expect(page).toMatch(/setLaunch\(authUserId && choice\?\.source && !compactStudio && !pilotPdf &&[^;]+plan\.file_type==='pdf'[^;]+module:loadPdfJs\(\),download:clock \? readTimingPdf : undefined/);
+    expect(page).toContain('createDedicatedPdfLoadingTask(pdfjs, source, firstPdf.current?.takeWorker())');
+    expect(page).toContain('loadPdfJs(), transfer ? firstPdf.current?.takePdf(uri, signal) ?? readTimingPdf(uri, signal) : { url: uri }');
     expect(page).toContain('warmPdfJsWhenIdle()');
     expect(pdfClient).toContain("import('pdfjs-dist')");
     expect(pdfClient).not.toContain("import('pdfjs-dist/webpack.mjs')");

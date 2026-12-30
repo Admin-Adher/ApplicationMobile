@@ -40,7 +40,7 @@ for (const mode of ['managed', 'delegated', 'local']) {
     const open = vi.fn(() => ({ loadingTask: { promise: Promise.reject(failure) } }));
     const context = {
       uri: mode === 'local' ? source : uri, isImage: false, cancelled: false, allowExternalOpen: !pilotPdf,
-      transfer: undefined,
+      firstPdf:{}, transfer: undefined,
       onRetryMedia: pilotPdf ? undefined : selected, onManualMediaRetry: pilotPdf ? selected : undefined,
       console: { warn: log, error: log, log }, boundedRead, loadPdfJs: async () => ({}),
       createDedicatedPdfLoadingTask: open, pdfSession: null, paintedSheet: {}, pdfPageRef: {}, imageRef: {},
@@ -73,7 +73,7 @@ it('gives the worker only fresh bytes during a timed opening and never falls bac
   const readTimingPdf = vi.fn().mockResolvedValueOnce({ data }).mockRejectedValueOnce(failure);
   const open = vi.fn((_pdf: unknown, _source: unknown) => ({ loadingTask: { promise: Promise.reject(failure) } }));
   const context = {
-    uri, isImage: false, cancelled: false, transfer: new AbortController(), readTimingPdf,
+    uri, isImage: false, cancelled: false, firstPdf:{}, transfer: new AbortController(), readTimingPdf,
     boundedRead, loadPdfJs: async () => ({}), createDedicatedPdfLoadingTask: open,
     pdfSession: null, paintedSheet: {}, pdfPageRef: {}, imageRef: {}, setPartialPaint: vi.fn(),
     setPdfDocument: vi.fn(), setLoading: vi.fn(), setError: vi.fn(),

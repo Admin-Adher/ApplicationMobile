@@ -10819,6 +10819,7 @@ function WebPdfPlan({
 
   // This component is keyed by sheet. Changing tabs must not reload the PDF.
   const timingRead = useRef(!!studio?.timing);
+  const firstPdf = useRef(studio?.launch?.pdf);
   useEffect(() => {
     let cancelled = false;
     const transfer = timingRead.current ? new AbortController() : undefined;
@@ -10849,10 +10850,10 @@ function WebPdfPlan({
         }
         const pdf = await boundedRead(async signal => {
           const [pdfjs, source] = await Promise.all([
-            loadPdfJs(), transfer ? readTimingPdf(uri, signal) : { url: uri },
+            loadPdfJs(), transfer ? firstPdf.current?.takePdf(uri, signal) ?? readTimingPdf(uri, signal) : { url: uri },
           ]);
           if (cancelled || signal.aborted) throw new Error('Ouverture annulée.');
-          pdfSession = createDedicatedPdfLoadingTask(pdfjs, source);
+          pdfSession = createDedicatedPdfLoadingTask(pdfjs, source, firstPdf.current?.takeWorker());
           signal.addEventListener('abort', () => { void pdfSession?.destroy()?.catch?.(() => {}); }, { once: true });
           return pdfSession.loadingTask.promise;
         }, { signal: transfer?.signal, timeoutMs: 20_000, retries: 0 });
@@ -12899,12 +12900,12 @@ function PlansView({
                   // Only the explicit side-by-side action opens both readers.
                   // The independent media grant is still required before rendering.
                   const choice=split ? switchPlans.find((p: {id:string})=>p.id===id) : undefined;
-                  if(choice?.source && !compactStudio && !pilotPdf && plan.file_type==='pdf') void loadPdfJs().catch(()=>undefined);
                   setLaunch(authUserId && choice?.source && !compactStudio && !pilotPdf &&
                     plan.file_type==='pdf' && !plan.deleted_at && !plan.file_deleted_at &&
                     !plan.replaced_by_plan_id && plan.is_latest_revision!==false
                     ? startVolumeRead({userId:authUserId,projectId:getChantierId(plan),planId:id,lang,
-                      revision:choice.source,version:choice.version,page:1}) : undefined);
+                      revision:choice.source,version:choice.version,page:1},
+                      {module:loadPdfJs(),download:clock ? readTimingPdf : undefined}) : undefined);
                   const key = getPlanBuildingKey(plan);
                   setSelectedBuildingKey(key);
                   rememberBuildingGroup(key);
