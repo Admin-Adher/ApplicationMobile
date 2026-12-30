@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const stubs = vi.hoisted(() => ({
-  auth:vi.fn(), scoped:vi.fn(), server:vi.fn(), sign:vi.fn(), limit:vi.fn(),
+  auth:vi.fn(), scoped:vi.fn(), server:vi.fn(), sign:vi.fn(), limit:vi.fn(), heights:vi.fn(),
 }));
 // Expo and Next install separate copies of the SDK. Inject the transport at
 // the server boundary so neither dependency tree can make a network request.
@@ -20,6 +20,7 @@ vi.mock('../vercel-app/lib/server-auth',async (load)=>{
 vi.mock('../vercel-app/lib/copilot-model',()=>({modelConfigured:()=>true}));
 vi.mock('../vercel-app/lib/private-media-server',()=>({signAuthorizedObject:stubs.sign}));
 vi.mock('../vercel-app/lib/rateLimit',()=>({checkRateLimit:stubs.limit}));
+vi.mock('../vercel-app/lib/volume-elevation-store',()=>({initialElevation:stubs.heights}));
 
 const req = new Request('https://test.invalid/api/copilot/file',{headers:{
   Authorization:'Bearer session','x-buildtrack-client':'android','x-buildtrack-build':'3',
@@ -56,6 +57,45 @@ beforeEach(()=>{
   stubs.sign.mockResolvedValue('https://test.invalid/signed');
 });
 describe('One authenticated plan opening',()=>{
+  const model=()=>{
+    const request=new Request(req);
+    request.headers.delete('x-buildtrack-plan-catalog');
+    request.headers.set('x-buildtrack-elevation','1');
+    request.headers.set('x-buildtrack-client','web');
+    request.headers.set('x-buildtrack-client-version','web-current');
+    return request;
+  };
+  it('only reads floor dimensions after an authorized and signed 3D opening',async()=>{
+    const {service}=fixture();
+    const request=model();
+    const sheet={owner:'u',projectId:'s',planId:'p',page:3,assetId:'asset'};
+    const profile={...sheet,revision:'',elevation:null,canEdit:false};
+    stubs.heights.mockResolvedValue(profile);
+    expect((await open(req,input,1)).data.volumeElevation).toBeUndefined();
+    expect(stubs.heights).not.toHaveBeenCalled();
+    expect((await open(request,input,3)).data.volumeElevation).toEqual(profile);
+    expect(stubs.heights).toHaveBeenCalledWith(sheet,'o',false,request.signal);
+    expect(stubs.sign.mock.invocationCallOrder[1]).toBeLessThan(stubs.heights.mock.invocationCallOrder[0]);
+    service.authority.role='admin';
+    service.authority.permissions_override.canCreate=true;
+    stubs.heights.mockRejectedValueOnce(Error('UNAVAILABLE'));
+    expect((await open(request,input,3)).data.volumeElevation).toBeUndefined();
+    expect(stubs.heights).toHaveBeenLastCalledWith(sheet,'o',true,request.signal);
+    Object.assign(service.authority.permissions_override,{canEdit:false});
+    await open(request,input,3);
+    expect(stubs.heights).toHaveBeenLastCalledWith(sheet,'o',false,request.signal);
+  });
+  it('never accesses heights for an archived asset, a failed grant or a different organization',async()=>{
+    const request=model();
+    fixture().service.candidates[0].status='archived';
+    await expect(open(request,input,1)).rejects.toThrow('FORBIDDEN');
+    fixture().visible.org='other';
+    await expect(open(request,input,1)).rejects.toThrow('FORBIDDEN');
+    fixture();
+    stubs.sign.mockResolvedValueOnce(null);
+    await expect(open(request,input,1)).rejects.toThrow('UNAVAILABLE');
+    expect(stubs.heights).not.toHaveBeenCalled();
+  });
   it('starts two independent reads, waits for both and exposes only visible sources',async()=>{
     const {visible}=fixture();
     let release!:()=>void;

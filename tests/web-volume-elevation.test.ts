@@ -102,3 +102,94 @@ describe('Dimensions for the current authorized floor',()=>{
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('Bounded retry for published heights',()=>{
+  const session=(token='token',id='owner')=>({data:{session:{user:{id},access_token:token}}});
+  const read={owner:'owner',projectId:'site',planId:'sheet',page:2,assetId:'asset',action:'read'};
+  async function transport(){
+    auth.mockResolvedValue(session());
+    const url=pathToFileURL(resolve(import.meta.dirname,'../vercel-app/app/web/plan-reserve-workspace/useVolumeSource.ts')).href;
+    return import(/* @vite-ignore */ url);
+  }
+  it.each([408,502,503,504])('recovers the same published heights after a %i without showing a failed read',async status=>{
+    const {exchangeElevation}=await transport();
+    const send=vi.fn().mockResolvedValueOnce(new Response(null,{status})).mockResolvedValueOnce(Response.json(saved));
+    vi.stubGlobal('fetch',send);
+    const {current,events}=inspect((body,signal)=>exchangeElevation('owner',body,signal));
+    await vi.waitFor(()=>expect(current()).toMatchObject({...saved,state:'ready'}));
+    expect(events.map(e=>e.state)).toEqual(['pending','ready']);
+    expect(send).toHaveBeenCalledTimes(2);
+    for(const [,init] of send.mock.calls){
+      expect(JSON.parse(init.body)).toEqual(read);
+      expect(init.headers.Authorization).toBe('Bearer token');
+    }
+  });
+  it('stops after the second transient failure',async()=>{
+    const {exchangeElevation}=await transport();
+    const send=vi.fn().mockRejectedValueOnce(new TypeError('network')).mockResolvedValue(new Response(null,{status:503}));
+    vi.stubGlobal('fetch',send);
+    const {current}=inspect((body,signal)=>exchangeElevation('owner',body,signal));
+    await vi.waitFor(()=>expect(current().state).toBe('unavailable'));
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+  it.each([400,401,403,409,429,500])('never repeats a rejected read with status %i',async status=>{
+    const {exchangeElevation}=await transport();
+    const send=vi.fn().mockResolvedValue(new Response(null,{status}));
+    vi.stubGlobal('fetch',send);
+    await expect(exchangeElevation('owner',read,new AbortController().signal)).rejects.toThrow(status===409?'CONFLICT':'MODEL');
+    expect(send).toHaveBeenCalledOnce();
+  });
+  it('does not retry malformed JSON, an ambiguous save or a shape request',async()=>{
+    const {exchangeElevation,exchangeShapes}=await transport();
+    const send=vi.fn().mockResolvedValueOnce(new Response('{')).mockRejectedValueOnce(new TypeError('network'))
+      .mockResolvedValue(new Response(null,{status:503}));
+    vi.stubGlobal('fetch',send);
+    const signal=new AbortController().signal,save={...read,action:'save',revision:'',elevation:profile};
+    await expect(exchangeElevation('owner',read,signal)).rejects.toThrow();
+    await expect(exchangeElevation('owner',save,signal)).rejects.toThrow('network');
+    await expect(exchangeElevation('owner',save,signal)).rejects.toThrow('MODEL');
+    await expect(exchangeShapes('owner',{action:'read'},signal)).rejects.toThrow('MODEL');
+    expect(send).toHaveBeenCalledTimes(4);
+  });
+  it('checks the owner and original token before a retry and again after the response',async()=>{
+    const {exchangeElevation}=await transport();
+    for(const changed of [session('new'),session('token','other')]){
+      for(const after of [false,true]){
+        const send=vi.fn().mockResolvedValueOnce(new Response(null,{status:503})).mockResolvedValueOnce(Response.json(saved));
+        vi.stubGlobal('fetch',send);
+        auth.mockResolvedValueOnce(session());
+        if(after)auth.mockResolvedValueOnce(session());
+        auth.mockResolvedValueOnce(changed);
+        await expect(exchangeElevation('owner',read,new AbortController().signal)).rejects.toThrow('SESSION');
+        expect(send).toHaveBeenCalledTimes(after?2:1);
+      }
+    }
+  });
+  it('never sends a second request after the sheet is closed',async()=>{
+    const {exchangeElevation}=await transport(),controller=new AbortController();
+    const send=vi.fn(async()=>{controller.abort();return new Response(null,{status:503});});
+    vi.stubGlobal('fetch',send);
+    await expect(exchangeElevation('owner',read,controller.signal)).rejects.toThrow();
+    expect(send).toHaveBeenCalledOnce();
+  });
+  it('aborts a stalled read and gives the retry its own deadline',async()=>{
+    const {exchangeElevation}=await transport();
+    let started!:(scope:AbortSignal)=>void;
+    const first=new Promise<AbortSignal>(resolve=>{started=resolve;});
+    const send=vi.fn().mockImplementationOnce((_url:string,init:RequestInit)=>{
+      started(init.signal!);
+      return new Promise(()=>{});
+    }).mockResolvedValueOnce(Response.json(saved));
+    vi.stubGlobal('fetch',send);
+    vi.useFakeTimers();
+    try{
+      const request=exchangeElevation('owner',read,new AbortController().signal);
+      const scope=await first;
+      await vi.advanceTimersByTimeAsync(26001);
+      await expect(request).resolves.toEqual(saved);
+      expect(scope.aborted).toBe(true);
+      expect(send.mock.calls[1][1].signal.aborted).toBe(false);
+      expect(send).toHaveBeenCalledTimes(2);
+    }finally{vi.useRealTimers();}
+  });
+});
