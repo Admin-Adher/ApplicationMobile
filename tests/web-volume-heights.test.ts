@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {heightUnits,metersAtScale,parseCeilingMeters,parseScale,printedScale}
+import {heightUnits,metersAtScale,parseCeilingMeters,parseScale,printedHeights,printedScale}
   from '../vercel-app/app/web/plan-reserve-workspace/volume-heights';
 
 type Line=[number,number,string];
@@ -69,5 +69,33 @@ describe('Manual calibration and projection',()=>{
       expect(heightUnits(2.54,0,calibrated)).toBeUndefined();
       expect(heightUnits(2.54,NaN,calibrated)).toBeUndefined();
     }
+  });
+});
+
+describe('Separate vertical dimensions',()=>{
+  it('keeps negative and zero floor datums separate from either distance',()=>{
+    for(const text of ['N.P.T. -1,20','FFL −1.20 m','Niveau du sol fini -120 cm','Nivel de piso terminado -1200 mm'])
+      expect(printedHeights(sheet([30,34,text]))).toEqual({finishedFloorMeters:-1.2});
+    expect(printedHeights(sheet([45,50,'N.P.T. ±0.00']))).toEqual({finishedFloorMeters:0});
+    expect(printedHeights(sheet([45,50,'FFL +3.30'],[50,52,'FFL +3.60']))).toEqual({});
+    expect(printedHeights(sheet([45,50,'FFL +3.30'],[50,52,'N.P.T. 3,30']))).toEqual({finishedFloorMeters:3.3});
+  });
+  it('requires an explicit whole-level ceiling note and rejects conflicting or incomplete evidence',()=>{
+    for(const label of ['H.S.P. générale 2,85 m','Altura libre general 285cm','Typical ceiling height 2850 mm']){
+      const general:Line=[30,34,label];
+      expect(printedHeights(sheet(general,[36,22,'HSP 2,85 m']))).toEqual({ceilingMeters:2.85});
+      for(const text of ['HSP 2.45','HSP 260','HSP 3.40 ± 0.1','HSP variable'])
+        expect(printedHeights(sheet(general,[50,56,text]))).toEqual({});
+      expect(printedHeights({...sheet(general),partial:true})).toEqual({});
+      expect(printedHeights(sheet(general,[50,101,'x']))).toEqual({});
+    }
+    for(const text of ['Escala 1:50','HSP 3.2','2.8 m','Porte H 2.05','NPT 300','Typical clear height 42','HSP générale 2.8 salon'])
+      expect(printedHeights(sheet([20,20,text],[52,42,text]))).toEqual({});
+  });
+  it('separates floor spacing from wall height, and vetoes a contradictory pair',()=>{
+    const ceiling:Line=[30,40,'Hauteur sous plafond générale 2.80 m'];
+    for(const text of ['Hauteur sol à sol type 3.20 m','Typical floor-to-floor height 320 cm','Altura de piso a piso general 3,20'])
+      expect(printedHeights(sheet(ceiling,[50,60,text]))).toEqual({ceilingMeters:2.8,floorToFloorMeters:3.2});
+    expect(printedHeights(sheet(ceiling,[50,60,'Hauteur sol à sol type 2.6 m']))).toEqual({});
   });
 });

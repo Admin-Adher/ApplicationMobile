@@ -41,6 +41,61 @@ function bowls(tone:Uint8Array,w:number,h:number,limit:number,rings:Point[][]){
   return found;
 }
 
+// A separate WC can have a hand basin beyond the bath's search area.
+// Search only across the clear aisle in front of an observed pan.
+// The tap and the two rims are measured on the sheet, never mirrored.
+function handBasin(pan:Region,at:(t:number,d:number)=>number){
+  const {u,v,length:l}=pan;
+  let best:(Point & {score:number})|undefined;
+  for(let d=Math.ceil(l*2.7);d<=l*5.5;d+=.5)for(let s=-4;s<=4;s+=.5){
+    const read=(t:number,z:number)=>at(d+t,s+z);
+    if(read(0,0)>125||read(1,0)>140||read(2,0)>140||read(-4,0)>145||read(4,0)>145)continue;
+    let front=0,back=0,clear=0;
+    for(let j=-4;j<=4;j++){
+      if(Math.min(read(-4,j),read(-3.5,j))<125)front++;
+      if(Math.min(read(4,j),read(3.5,j))<125)back++;
+      if(Math.max(read(-8,j),read(-9,j))>170)clear++;
+    }
+    if(front<8||back<8||clear<6)continue;
+    // The supporting wall or counter must extend past both ends.
+    let backing=false;
+    for(let t=4;t<=8;t++){
+      let hits=0;
+      for(const sign of [-1,1])for(let j=7;j<=10;j++)if(read(t,sign*j)<125)hits++;
+      if(hits>=7)backing=true;
+    }
+    if(!backing)continue;
+    let ends=0,pockets=0,nested=0;
+    for(const sign of [-1,1]){
+      let edge=0,well=0;
+      for(let j=-3;j<=3;j++)if(Math.min(read(j,sign*5.5),read(j,sign*6))<135)edge++;
+      for(let j=-2;j<=2;j++)for(const k of [2,3])if(read(j,k*sign)>170)well++;
+      if(edge<6){ends=0;break;}
+      ends+=edge;
+      if(well>=7)pockets+=well;
+      // An inset basin can have a smaller clear well within the
+      // rectangular counter. Verify its rim and clear interior too.
+      let rim=0,lip=0,inner=0;
+      for(let j=-3;j<=3;j++)if(Math.min(read(sign*2,j),read(sign*2.5,j))<145)rim++;
+      for(let j=-2;j<=2;j++)if(Math.min(read(j,sign*3),read(j,sign*3.5))<140)lip++;
+      for(let j=-1;j<=1;j++)for(const k of [1.5,2])if(read(j,k*sign)>160)inner++;
+      if(rim>=4&&lip>=4&&inner>=3)nested++;
+    }
+    const open=pockets>=16&&read(-2,0)>155;
+    if(!ends||(!open&&nested!==2))continue;
+    let blocked=false;
+    for(let t=Math.ceil(l*1.2);t<d-7;t++){
+      let light=0;
+      for(let j=-3;j<=3;j++)if(at(t,s*t/d+j)>155)light++;
+      if(light<2){blocked=true;break;}
+    }
+    if(blocked)continue;
+    const score=front+back+clear+ends+pockets;
+    if(!best||best.score<score)best={x:pan.x+d*u-s*v,y:pan.y+d*v+s*u,score};
+  }
+  return best;
+}
+
 export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
   const result:Sanitary={baths:[],basins:[],toilets:[],bidets:[]};
   const {pixels,width:w,height:h}=sheet;
@@ -316,6 +371,13 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
     for(let j=-5;j<=5;j++)for(let k=5;k<=10;k++)direction+=at(j,k)-at(j,-k);
     const sign=!buddy?p.single:(p.shortTap||direction>=0?1:-1);
     place('basins',p,-v*sign,u*sign,8,12);
+  }
+  for(const pan of pans){
+    const {u,v}=pan;
+    const basin=handBasin(pan,frame(pan,u,v));
+    if(!basin||!continuous(point(pan.x,pan.y),point(basin.x,basin.y)))continue;
+    const quad=footprint(basin,-u,-v,8,12);
+    if(quad&&quad.every((a,i)=>continuous(a,quad[(i+1)%4])))place('basins',basin,-u,-v,8,12);
   }
   return result;
 }

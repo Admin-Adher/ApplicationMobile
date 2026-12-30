@@ -156,11 +156,14 @@ export function openDoors(sheet:SheetPixels,walls:WallTrace[]):WallTrace[]{
   const {width:w,height:h}=sheet,scale=Math.max(w,h)/2000;
   if(walls.length>512||!scale)return [];
   const out:(WallTrace & {score:number})[]=[];
+  const recesses:typeof out=[];
+  const sameGap=(a:WallTrace,b:WallTrace)=>Math.hypot((a.a.x+a.b.x-b.a.x-b.b.x)*w/200,
+    (a.a.y+a.b.y-b.a.y-b.b.y)*h/200)<8.5*scale;
   const px=(p:WallTrace['a'])=>({x:p.x*w/100/scale,y:p.y*h/100/scale});
   const visible=(p:WallTrace['a'])=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
   const lines=walls.map(({a,b})=>({a:px(a),b:px(b)}));
   const ends=lines.flatMap(({a,b})=>[a,b]);
-  let budget=120;
+  let budget=120,wideBudget=48;
   for(const {a,b} of lines)for(const rev of [false,true]){
     const length=Math.hypot(a.x-b.x,a.y-b.y);
     if(!(length>7))continue;
@@ -170,6 +173,7 @@ export function openDoors(sheet:SheetPixels,walls:WallTrace[]):WallTrace[]{
     const along=(p:typeof a)=>(p.x-origin.x)*u+(p.y-origin.y)*v;
     const across=(p:typeof a)=>(p.y-origin.y)*u-(p.x-origin.x)*v;
     const samples=findSwing(sheet,{a:at(-6),b:at(39)},true);
+    let recessed=false;
     // Opposite faces of thick walls can place both ends off the sill.
     // Probe only a real gap with a second traced end. Two parallel
     // readings must agree and the final threshold stripe must be visible.
@@ -189,6 +193,33 @@ export function openDoors(sheet:SheetPixels,walls:WallTrace[]):WallTrace[]{
       }
       const winner=refs.sort((a,b)=>b.hits-a.hits)[0];
       if(winner&&winner.hits>=2)samples.push(winner);
+      // A recessed entry can be narrower than the distance between its
+      // flanking walls. Inspect only clear gaps with two long returns.
+      // This labels an existing opening and never subtracts a wall.
+      if(!samples.length&&wideBudget>0){
+        const offsets=stops.filter(p=>along(p)>=26&&Math.abs(across(p))<=5);
+        const flanked=(side:number,t:number)=>lines.some(({a,b})=>
+          Math.max(Math.abs(along(a)-t),Math.abs(along(b)-t))<3&&
+          Math.abs(Math.min(side*across(a),side*across(b)))<7&&
+          Math.max(side*across(a),side*across(b))>=28);
+        for(const side of [-1,1]){
+          if(!offsets.some(p=>flanked(side,along(p)))||!flanked(side,0))continue;
+          wideBudget--;
+          const readings:{lo:number;hi:number}[]=[];
+          for(const d of [4,5,6]){
+            const cuts=entranceSpans(sheet,{a:at(-6,d*side),b:at(39,d*side)},[]);
+            if(cuts.length!==1)continue;
+            const {lo,hi}=cuts[0],start=lo*45-6,end=hi*45-6;
+            if(start<1||start>7||!offsets.some(p=>along(p)-end>=1&&along(p)-end<=7&&flanked(side,along(p))))continue;
+            readings.push({lo,hi});
+          }
+          const first=readings[0];
+          if(readings.length>=2&&readings.every(r=>Math.max(Math.abs(r.lo-first.lo),Math.abs(r.hi-first.hi))*45<=1.5))
+            samples.push(first);
+        }
+        if(samples.length>1)continue;
+        recessed=samples.length===1;
+      }
     }
     for(const {lo,hi} of samples){
       const start=lo*45-6,end=hi*45-6;
@@ -207,6 +238,8 @@ export function openDoors(sheet:SheetPixels,walls:WallTrace[]):WallTrace[]{
         if(n>=9&&score>best){best=score;shift=d;}
       }
       const facing=stops.filter(p=>Math.abs(along(p)-end)<5);
+      if(recessed&&lines.some(({a,b})=>Math.max(along(a),along(b))>start+1&&Math.min(along(a),along(b))<end-1&&
+        Math.min(across(a),across(b))<shift+4&&Math.max(across(a),across(b))>shift-4))continue;
       if(offset&&(!best||!facing.some(p=>Math.abs(across(p)-shift)<=7)))continue;
       // Two displaced ends and no common sill leave competing positions.
       if(!best&&facing.length&&facing.every(p=>Math.abs(across(p))>6))continue;
@@ -218,11 +251,17 @@ export function openDoors(sheet:SheetPixels,walls:WallTrace[]):WallTrace[]{
           Math.min(end,Math.max(x,y))-Math.max(start,Math.min(x,y))>(end-start)*.25;
       }))continue;
       const score=best+(end-start)*.1;
-      const duplicate=out.findIndex(d=>Math.hypot(along(px(d.a))+along(px(d.b))-start-end,across(px(d.a))+across(px(d.b))-2*shift)<17);
-      if(duplicate<0)out.push({...door,score});
-      else if(out[duplicate].score<score)out[duplicate]={...door,score};
+      const target=recessed?recesses:out;
+      const duplicate=target.findIndex(d=>sameGap(d,door));
+      if(duplicate<0)target.push({...door,score});
+      else if(target[duplicate].score<score)target[duplicate]={...door,score};
       if(out.length===64)return out.map(({a,b})=>({a,b}));
     }
+  }
+  // Keep the normal detector's order and coordinates on repeated readings.
+  for(const gap of recesses){
+    if(out.length>=64)break;
+    if(!out.some(d=>sameGap(d,gap)))out.push(gap);
   }
   return out.map(({a,b})=>({a,b}));
 }

@@ -221,3 +221,31 @@ it('respects distinct manual heights, aligns storeys and keeps the horizontal sc
   expect(printed.displayHeight).toBeCloseTo(100*2.7/91.44);
   expect(printed.footprints[0][1].x).toBe(10);
 });
+
+it('uses floor spacing for stacked floors and flights, never for the wall extrusion',()=>{
+  const base={...level,footprints:[a],structuralWalls:[],printScale:50,ceilingMeters:2.5,width:1440,height:960};
+  const go=(floorToFloorMeters:number,assembled=true)=>projectVolumes(prepareVolumes([
+    {...base,floorToFloorMeters,finishedFloorMeters:-2.3},{...base,id:'c',pins:[],finishedFloorMeters:9}
+  ],'a'),initialCamera,640,420,'a',false,assembled);
+  const [one,two]=go(3.2);
+  expect(two.rise).toBeCloseTo(one.rise);
+  expect(one.stairFactor).toBeCloseTo(3.2/2.5);
+  expect(one.footprints[0][0].y-two.footprints[0][0].y).toBeCloseTo(one.rise*3.2/2.5);
+  expect(go(3.2,false)).toEqual(go(4.5,false));
+  for(const bad of [2.4,-5,Infinity,NaN])expect(go(bad)).toEqual(go(2.5));
+});
+
+it('centres both kinds of inferred access without adding a swing or changing the PDF endpoints',()=>{
+  const edge={a:{x:22,y:26},b:{x:24,y:30}};
+  for(const kind of ['suiteAccess','slidingAccess'] as const){
+    const sheet={...level,footprints:[a],structuralWalls:[],[kind]:[edge]};
+    const floors=prepareVolumes([sheet],'a');
+    const [view]=projectVolumes(floors,{...initialCamera,yaw:25,zoom:5},600,440,'a',false,false,
+      {id:'a',kind,index:0});
+    const line=view[kind][0];
+    expect((line.a.x+line.b.x)/2).toBeCloseTo(300);
+    expect((line.a.y+line.b.y)/2).toBeCloseTo(220);
+    expect(view.doors).toHaveLength(0);
+    expect(edge).toEqual({a:{x:22,y:26},b:{x:24,y:30}});
+  }
+});

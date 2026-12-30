@@ -2,11 +2,15 @@ import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { VolumeLevel } from './volume-geometry';
 import type { WallTrace } from './volume-walls';
+import { fixtureVoids } from './volume-fixture-voids';
+import { swingVoids } from './volume-swing-voids';
+import { connectedPassages, connectingDoors } from './volume-connecting';
 import { doorSpans, openDoors, parallelSpans } from './volume-doors';
 import { bathroomReturns, fixtureWalls } from './volume-fixtures';
 import { restoreCorridors } from './volume-corridors';
 import { landingMarks } from './volume-landing';
 import { lateralAccess } from './volume-side-access';
+import { suiteAccess } from './volume-suite-access';
 import { insideRoom } from './volume-geometry';
 
 export type VolumeIssue={
@@ -45,7 +49,11 @@ function simple(r:Point[]){
 
 // Restrict every change to generated rendering primitives. Check the same
 // sheet twice. A new defect, even in a different category, vetoes the batch.
-export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conservative?:boolean;watch?:readonly VolumeIssue['kind'][];accessRooms?:VolumeLevel['rooms']}):
+type Options={conservative?:boolean;watch?:readonly VolumeIssue['kind'][];accessRooms?:VolumeLevel['rooms']};
+export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:Options){
+  return inspect(sheet,level,options);
+}
+function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,pockets?:WallTrace[]):
   {level:VolumeLevel;report:VolumeReport}{
   // A watch list is local to this pass. It freezes only the affected
   // visual repair and increases sampling for the requested categories.
@@ -63,7 +71,8 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
   if(level.rooms.length>512||level.rooms.some(r=>r.polygon&&
     (r.polygon.length>512||!r.polygon.every(valid))))return stop('outline');
   const walls=level.structuralWalls??[],glass=level.sliders??[],stairs=level.stairs??[];
-  const other=[level.halls,level.sideAccess,level.passages,level.openings,level.doors,level.posts,level.rails,level.thresholds];
+  const other=[level.halls,level.sideAccess,level.suiteAccess,level.slidingAccess,
+    level.passages,level.openings,level.doors,level.posts,level.rails,level.thresholds];
   if(walls.length>512||glass.length>100||stairs.length>100||other.some(x=>x&&x.length>200)||
     [...walls,...glass,...other.flatMap(a=>a??[])].some(s=>!s||!valid(s.a)||!valid(s.b))||
     furniture.some(k=>(level[k]?.length??0)>100)||(level.decks?.length??0)>100)return stop('evidence');
@@ -179,6 +188,35 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
     return Math.abs(across(p)-across(q))<length*.15 &&
       Math.hypot(across(p)+across(q),along(p)+along(q)-length)<length*.67;
   }
+  // Retry exactly once on a copy. Both sides must survive the normal
+  // floor, stair, wall and fixture checks. Roll back the entire tentative
+  // change if any opening is unconfirmed or the second pass reports an issue.
+  if(!pockets&&!options?.conservative&&rings.length>1&&
+     !['slab','wall','door','stairs','glazing','outline','evidence'].some(k=>watch.has(k as Kind))){
+    const swings=swingVoids(sheet,rings,walls);
+    const wet=watch.has('sanitary')?undefined:fixtureVoids(sheet,level);
+    const holes=new Set([...swings.keys(),...wet?.holes??[]]);
+    if(holes.size){
+      const footprints=rings.filter(r=>!holes.has(r));
+      const next=inspect(sheet,{...level,footprints},options,wet?.sliding??[]);
+      const openings=[...next.level.doors??[],...next.level.passages??[]];
+      const confirmed=[...swings.values()].every(pair=>pair.every(g=>openings.some(d=>sameDoor(g,d))));
+      if(confirmed&&!next.report.remaining){
+        const {report}=next;
+        report.checked+=holes.size;
+        report.repaired+=holes.size;
+        report.issues.push({kind:'slab',status:'corrected',count:holes.size});
+        for(const ring of holes)if((report.sites?.length??0)<32)
+          report.sites?.push({kind:'slab',status:'corrected',x:ring[0].x,y:ring[0].y});
+        return next;
+      }
+    }
+  }
+  function connectingGate(gap:WallTrace){
+    if(!valid(gap.a)||!valid(gap.b)||!internalDoor(gap))return false;
+    const p=mix(gap.a,gap.b,.06),q=mix(gap.a,gap.b,.94);
+    return !quads.some(r=>insideRoom(p,r)||insideRoom(q,r)||r.some((v,i)=>intersects(p,q,v,r[(i+1)%4])));
+  }
   const unique:WallTrace[]=[];
   // The line detector works on dark pixels. Show its support so two
   // clients can distinguish an image discrepancy from a geometry veto.
@@ -268,6 +306,7 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
     const seen=new Set<string>(),result:WallTrace[]=[],prior:WallTrace[]=[];
     const current=source.structuralWalls??[];
     const doors=[...source.doors??[]];
+    const linked=connectingDoors(sheet,current,connectingGate);
     const returns:WallTrace[]=[];
     const keep=new Set(fixtureWalls(sheet,current,fixtures,rings));
     let probeBudget=50000;
@@ -313,7 +352,9 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
             const first=doorSpans(sheet,line);
             spans.set(line,first.length||!coverage.secondPass?first:parallelSpans(sheet,line));
           }
-          const gaps=spans.get(line)!;
+          const ordinary=spans.get(line)!;
+          const additional=linked.get(line)?.filter(g=>!ordinary.some(o=>o.lo<g.hi&&o.hi>g.lo));
+          const gaps=additional?.length?[...ordinary,...additional]:ordinary;
           if(propose&&!duplicatesOnly)coverage.symbols+=gaps.length;
           for(const {lo,hi,threshold} of gaps){
             if(!(lo>=0&&hi>lo&&hi<=1))continue;
@@ -337,7 +378,7 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
       // Only a short isolated fixture outline can be retired. Keep real
       // openings, stair and deck crossings, and any line with a door arc.
       // Compare the entire resulting sheet again before committing it.
-      if(!cuts.length&&!keep.has(line)&&!spans.get(line)?.length&&
+      if(!cuts.length&&!keep.has(line)&&!linked.has(line)&&!spans.get(line)?.length&&
          ![...protectedLines,...doors].some(e=>intersects(line.a,line.b,e.a,e.b))&&
          !fixedItems.some(q=>insideRoom(line.a,q)||q.some((p,i)=>intersects(line.a,line.b,p,q[(i+1)%4])))){
         note('sanitary',id,mix(line.a,line.b,.5));
@@ -441,6 +482,10 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
     const existing=openDoors(sheet,added.length?[...walls,...added]:walls);
     coverage.symbols+=existing.length;
     const passages=existing.filter(g=>internalDoor(g,true)&&!unique.some(d=>sameDoor(d,g)));
+    const extra=connectedPassages(sheet,walls,final.level.structuralWalls??walls,
+      [...final.level.doors??[],...passages],connectingGate);
+    passages.push(...extra);
+    coverage.symbols+=extra.length;
     coverage.interior+=passages.length;
     if(passages.length){
       final.level={...final.level,passages};
@@ -461,6 +506,54 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
       if(openings.every(g=>internalDoor(g))&&!measure(updated,false).flags.size){
         final.level=updated;
         before.checked+=openings.length;
+      }
+    }
+  }
+  // A bounded approach with printed steps is not an interior door.
+  // Its paired sliding opening must still pass the normal slab checks.
+  if(!options?.conservative&&!['door','wall','glazing','stairs','slab'].some(k=>watch.has(k as Kind))&&
+     !level.suiteAccess&&!level.slidingAccess&&final.level.structuralWalls&&!final.flags.size){
+    const {walls:rest,gaps,sliding}=suiteAccess(sheet,final.level);
+    if(gaps.length&&sliding.every(g=>internalDoor(g))){
+      const updated={...final.level,structuralWalls:rest,suiteAccess:gaps,slidingAccess:sliding};
+      if(!measure(updated,false).flags.size){
+        final.level=updated;
+        before.checked+=gaps.length+sliding.length;
+      }
+    }
+  }
+  // A floor repair is not by itself a reason to interrupt a partition.
+  // Align each measured pocket with one remaining wall, exclude crossings
+  // and test the resulting rendering again with all other openings in place.
+  if(pockets?.length&&pockets.length<=16&&!final.flags.size&&final.level.structuralWalls){
+    const cuts=new Map<WallTrace,WallTrace[]>();
+    const sliding=[...final.level.slidingAccess??[]];
+    const current=final.level.structuralWalls;
+    for(const gap of pockets){
+      if(!connectingGate(gap))continue;
+      const a=px(gap.a),b=px(gap.b);
+      const {along,across,length}=frame(gap);
+      const matches=current.filter(e=>{
+        const p=px(e.a),q=px(e.b);
+        return Math.max(Math.abs(across(p)),Math.abs(across(q)))<1&&
+          Math.min(along(p),along(q))<0&&Math.max(along(p),along(q))>length;
+      });
+      if(matches.length!==1||cuts.has(matches[0]))continue;
+      const wall=matches[0],base=frame(wall);
+      const u=base.along(a)/base.length,v=base.along(b)/base.length;
+      const start=mix(wall.a,wall.b,Math.min(u,v)),end=mix(wall.a,wall.b,Math.max(u,v));
+      const passage={a:start,b:end};
+      if(!connectingGate(passage)||[...current,...sliding,...final.level.doors??[],...final.level.sideAccess??[],
+          ...final.level.halls??[],...final.level.passages??[],...final.level.suiteAccess??[]]
+          .some(line=>line!==wall&&(sameDoor(passage,line)||intersects(start,end,line.a,line.b))))continue;
+      cuts.set(wall,[{a:wall.a,b:start},{a:end,b:wall.b}]);
+      sliding.push(passage);
+    }
+    if(cuts.size&&current.length+cuts.size<=512){
+      const updated={...final.level,structuralWalls:current.flatMap(e=>cuts.get(e)??[e]),slidingAccess:sliding};
+      if(!measure(updated,false).flags.size){
+        final.level=updated;
+        before.checked+=cuts.size;
       }
     }
   }

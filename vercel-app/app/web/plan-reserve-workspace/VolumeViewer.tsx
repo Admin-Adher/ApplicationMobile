@@ -147,29 +147,43 @@ function Floor({floor,focus,uid,choose}:{
   </g>;
 }
 
-type HeightChoice={ceilingMeters:number;scale?:number};
+type HeightChoice={ceilingMeters?:number;floorToFloorMeters?:number;scale?:number};
 function HeightControl({level,choice,change,lang}:{level:VolumeLevel;choice?:HeightChoice;change:(v?:HeightChoice)=>void;lang:Lang}){
   const t=(fr:string,en:string,es:string)=>lang==='fr'?fr:lang==='es'?es:en;
-  const [height,setHeight]=useState(String(choice?.ceilingMeters??2.7));
+  const fmt=(n:number)=>n.toLocaleString(lang,{minimumFractionDigits:2,maximumFractionDigits:3});
+  const initial=level.ceilingMeters?fmt(level.ceilingMeters):'';
+  const spacing=level.floorToFloorMeters?fmt(level.floorToFloorMeters):'';
+  const [height,setHeight]=useState(choice?.ceilingMeters?fmt(choice.ceilingMeters):initial);
+  const [pitch,setPitch]=useState(choice?(choice.floorToFloorMeters?fmt(choice.floorToFloorMeters):''):spacing);
+  const shown=choice?.ceilingMeters??level.ceilingMeters;
+  const measured=!!(level.metersPerWidth||level.printScale||choice?.scale);
   const [scale,setScale]=useState(String(choice?.scale??level.printScale??''));
   const [invalid,setInvalid]=useState(false);
   return <details className={css.measure}>
-    <summary>{t('Hauteur des murs','Wall height','Altura de muros')} · {choice?choice.ceilingMeters+' m':
-      level.metersPerWidth||level.printScale?t('2,70 m estimés','2.70 m estimated','2,70 m estimados'):t('Relative','Relative','Relativa')}</summary>
+    <summary>{t('Hauteur des murs','Wall height','Altura de muros')} · {!measured?t('Relative','Relative','Relativa'):
+      shown?fmt(shown)+' m · '+(choice?.ceilingMeters?t('saisie','manual','manual'):t('plan','drawing','plano')):
+      t('2,70 m estimés','2.70 m estimated','2,70 m estimados')}</summary>
     <p>{level.metersPerWidth?t('Plan étalonné','Calibrated plan','Plano calibrado'):
       level.printScale?t('Échelle imprimée','Printed scale','Escala impresa')+' 1/'+level.printScale:
       t('Échelle à préciser','Enter the scale','Introduce la escala')}</p>
+    {level.finishedFloorMeters!==undefined&&<p>{t('Repère du sol fini','Finished floor datum','Nivel de piso terminado')} · {fmt(level.finishedFloorMeters)} m</p>}
+    {level.floorToFloorMeters&&<p>{t('Sol à sol indiqué sur le plan','Floor spacing on drawing','Entre pisos según plano')} · {fmt(level.floorToFloorMeters)} m</p>}
     {!level.metersPerWidth&&<label>{t('Échelle 1 /','Scale 1 /','Escala 1 /')}<input maxLength={14} inputMode="decimal" value={scale} onChange={e=>setScale(e.target.value)}/></label>}
-    <label>{t('Sous plafond (m)','Ceiling height (m)','Altura libre (m)')}<input maxLength={15} inputMode="decimal" value={height} onChange={e=>setHeight(e.target.value)}/></label>
+    <label>{t('Sous plafond (m)','Ceiling height (m)','Altura libre (m)')}<input maxLength={15} inputMode="decimal" placeholder={fmt(2.7)} value={height} onChange={e=>setHeight(e.target.value)}/></label>
+    <label>{t('Sol à sol (m)','Floor to floor (m)','Entre pisos (m)')}<input maxLength={15} inputMode="decimal" placeholder={t('Facultatif','Optional','Opcional')} value={pitch} onChange={e=>setPitch(e.target.value)}/></label>
     <button type="button" onClick={()=>{
-      const h=parseCeilingMeters(height),s=parseScale(scale);
-      if(!h||(!s&&!level.metersPerWidth)){setInvalid(true);return;}
-      change({ceilingMeters:h,scale:level.metersPerWidth?undefined:s});setInvalid(false);
+      const h=height.trim()?parseCeilingMeters(height):level.ceilingMeters,s=parseScale(scale);
+      const p=parseCeilingMeters(pitch);
+      if((height.trim()&&!h)||(!s&&!level.metersPerWidth)||(pitch.trim()&&(!p||p<(h??2.7)))){
+        setInvalid(true);return;
+      }
+      change({ceilingMeters:h===level.ceilingMeters?undefined:h,floorToFloorMeters:p,
+        scale:level.metersPerWidth?undefined:s});setInvalid(false);
     }}>{t('Appliquer à ce niveau','Apply to this level','Aplicar a esta planta')}</button>
-    {choice&&<button type="button" onClick={()=>{setInvalid(false);setHeight('2.7');setScale(String(level.printScale??''));change();}}>
+    {choice&&<button type="button" onClick={()=>{setInvalid(false);setHeight(initial);setPitch(spacing);setScale(String(level.printScale??''));change();}}>
       {t('Réinitialiser','Reset','Restablecer')}</button>}
-    {invalid&&<p role="alert">{t('Vérifiez la hauteur et l’échelle.','Check height and scale.','Comprueba la altura y la escala.')}</p>}
-    <small>{t('Réglage temporaire de la vue. Épaisseur de dalle inconnue.','View setting only. Slab thickness is unknown.','Ajuste temporal. Espesor de losa desconocido.')}</small>
+    {invalid&&<p role="alert">{t('Vérifiez les mesures. La hauteur sol à sol doit au moins égaler la hauteur sous plafond.','Check measurements. Floor spacing must be at least the ceiling height.','Comprueba las medidas. La distancia entre pisos debe alcanzar la altura libre.')}</p>}
+    <small>{t('Réglage temporaire. Le sol à sol règle l’écart entre les niveaux superposés. L’épaisseur de dalle reste inconnue.','Temporary view. Floor spacing sets stacked levels apart. Slab thickness is unknown.','Ajuste temporal. La distancia entre pisos separa los niveles superpuestos. Espesor de losa desconocido.')}</small>
   </details>;
 }
 
@@ -204,7 +218,8 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const selectedSheet=levels.find(l=>l.id===activeId);
   const floors=useMemo(()=>prepareVolumes(levels.map(l=>{
     const manual=heights.get(l.id);
-    return manual?{...l,ceilingMeters:manual.ceilingMeters,printScale:manual.scale??l.printScale}:l;
+    return manual?{...l,ceilingMeters:manual.ceilingMeters??l.ceilingMeters,
+      floorToFloorMeters:manual.floorToFloorMeters,printScale:manual.scale??l.printScale}:l;
   }),activeId),[levels,activeId,heights]);
   const canExplode=floors.length>1;
   const all=exploded && canExplode;
@@ -238,9 +253,12 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const current=scene.find(f=>f.active);
   const inspect=inspection?.id===activeId&&current?.[inspection.kind][inspection.index]?inspection:undefined;
   const featureNames=lang==='fr'?
-    {doors:'Porte rétablie',passages:'Passage existant',halls:'Accès de vestibule',sideAccess:'Accès probable à la salle de bains',baths:'Baignoire',basins:'Vasque',toilets:'WC',bidets:'Bidet',sofas:'Canapé',armchairs:'Fauteuil'}:lang==='es'?
-    {doors:'Puerta recuperada',passages:'Paso existente',halls:'Acceso de vestíbulo',sideAccess:'Acceso probable al baño',baths:'Bañera',basins:'Lavabo',toilets:'Inodoro',bidets:'Bidé',sofas:'Sofá',armchairs:'Sillón'}:
-    {doors:'Restored door',passages:'Existing passage',halls:'Vestibule opening',sideAccess:'Probable bathroom access',baths:'Bathtub',basins:'Basin',toilets:'Toilet',bidets:'Bidet',sofas:'Sofa',armchairs:'Armchair'};
+    {doors:'Porte rétablie',passages:'Passage existant',halls:'Accès de vestibule',sideAccess:'Accès probable à la salle de bains',suiteAccess:'Seuil extérieur probable',slidingAccess:'Passage coulissant probable',baths:'Baignoire',basins:'Vasque',toilets:'WC',bidets:'Bidet',sofas:'Canapé',armchairs:'Fauteuil'}:lang==='es'?
+    {doors:'Puerta recuperada',passages:'Paso existente',halls:'Acceso de vestíbulo',sideAccess:'Acceso probable al baño',suiteAccess:'Umbral exterior probable',slidingAccess:'Paso corredero probable',baths:'Bañera',basins:'Lavabo',toilets:'Inodoro',bidets:'Bidé',sofas:'Sofá',armchairs:'Sillón'}:
+    {doors:'Restored door',passages:'Existing passage',halls:'Vestibule opening',sideAccess:'Probable bathroom access',suiteAccess:'Probable entry threshold',slidingAccess:'Probable sliding passage',baths:'Bathtub',basins:'Basin',toilets:'Toilet',bidets:'Bidet',sofas:'Sofa',armchairs:'Armchair'};
+  const target=inspect&&current?.[inspect.kind][inspect.index];
+  const targetPath=target&&(Array.isArray(target)?'M'+target.map(p=>pair(p)).join('L')+'Z':
+    'M'+pair(target.a)+'L'+pair(target.b));
   const closeInspection=()=>{setInspection(undefined);move(initialCamera);};
   function examine(kind:Inspection['kind'],index=0){
     setInspection({id:activeId,kind,index});
@@ -261,7 +279,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   };
   const selected=current?.markers.find(m=>m.pin.id===selectedPinId);
   const focus=picked?.floor===activeId && picked.pin===selectedPinId ? picked.room : selected?.room;
-  const optional=scene.some(f=>f.cover || f.baths.length || f.toilets.length || f.bidets.length || f.basins.length || f.passages.length || f.doors.length || f.openings.length || f.sofas.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
+  const optional=scene.some(f=>f.cover || f.suiteAccess.length || f.slidingAccess.length || f.baths.length || f.toilets.length || f.bidets.length || f.basins.length || f.passages.length || f.doors.length || f.openings.length || f.sofas.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
   const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],bidets:[],basins:[],beds:[],sofas:[],armchairs:[],lowTables:[],sideTables:[],rugs:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
   const canTrace=scene.some(f=>f.texture);
   const drawing=ink && canTrace;
@@ -370,6 +388,10 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
                     onClick={e=>{ e.stopPropagation(); choose(floor,room.id); }}><title>{room.label}</title></polygon>)}
                 </g>}
             </g>)}
+            {targetPath&&<g pointerEvents="none" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d={targetPath} stroke="#fff" strokeWidth={4} opacity={.8}/>
+              <path d={targetPath} stroke="#0059ce" strokeWidth={2} strokeDasharray="5 4"/>
+            </g>}
             {showing&&quality?.report.sites?.map((site,i)=>{
               const [a,b,c,d,e,f]=current.texture!.matrix;
               const x=a*site.x+c*site.y+e,y=b*site.x+d*site.y+f;
@@ -420,18 +442,18 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
         {showInfo && <div className={css.info} onKeyDown={e=>{if(e.key==='Escape')setShowInfo(false);}}>
           {quality&&<VolumeReview quality={quality} lang={lang} label={current.label} showing={showing}
             toggle={current.texture?locate:undefined} retry={onRecheck}/>}
-          {!fallback&&(['doors','passages','halls','sideAccess','baths','basins','toilets','bidets','sofas','armchairs'] as const).some(k=>current[k].length>0)&&
+          {!fallback&&(['doors','passages','halls','sideAccess','suiteAccess','slidingAccess','baths','basins','toilets','bidets','sofas','armchairs'] as const).some(k=>current[k].length>0)&&
             <section className={css.examine}>
               <strong>{lang==='fr'?'Examiner en gros plan':lang==='es'?'Examinar de cerca':'Inspect up close'}</strong>
-              {(['doors','passages','halls','sideAccess','baths','basins','toilets','bidets','sofas','armchairs'] as const).map((kind,i)=>{
+              {(['doors','passages','halls','sideAccess','suiteAccess','slidingAccess','baths','basins','toilets','bidets','sofas','armchairs'] as const).map((kind,i)=>{
                 const n=current[kind].length;
-                const name=(lang==='fr'?['Portes rétablies','Passages existants','Accès des vestibules','Accès probables aux salles de bains','Baignoires','Vasques','WC','Bidets','Canapés','Fauteuils']:
-                  lang==='es'?['Puertas recuperadas','Pasos existentes','Accesos de vestíbulos','Accesos probables a baños','Bañeras','Lavabos','Inodoros','Bidés','Sofás','Sillones']:
-                  ['Restored doors','Existing passages','Vestibule openings','Probable bathroom entrances','Bathtubs','Basins','Toilets','Bidets','Sofas','Armchairs'])[i];
+                const name=(lang==='fr'?['Portes rétablies','Passages existants','Accès des vestibules','Accès probables aux salles de bains','Seuils extérieurs probables','Passages coulissants probables','Baignoires','Vasques','WC','Bidets','Canapés','Fauteuils']:
+                  lang==='es'?['Puertas recuperadas','Pasos existentes','Accesos de vestíbulos','Accesos probables a baños','Umbrales exteriores probables','Pasos correderos probables','Bañeras','Lavabos','Inodoros','Bidés','Sofás','Sillones']:
+                  ['Restored doors','Existing passages','Vestibule openings','Probable bathroom entrances','Probable entry thresholds','Probable sliding passages','Bathtubs','Basins','Toilets','Bidets','Sofas','Armchairs'])[i];
                 return n?<button key={kind} type="button" onClick={()=>examine(kind)}>{name} ({n})</button>:null;
               })}
             </section>}
-          {!!(current.halls.length||current.sideAccess.length)&&<span>
+          {!!(current.halls.length||current.sideAccess.length||current.suiteAccess.length||current.slidingAccess.length)&&<span>
             {lang==='fr'?'Les accès déduits des seuils sont à vérifier sur le tracé PDF. Ils ne sont pas comptés comme portes battantes.'
               :lang==='es'?'Comprueba estos accesos en el PDF. No se cuentan como puertas abatibles.'
               :'Verify inferred access on the PDF. These openings are excluded from swing door counts.'}

@@ -96,3 +96,48 @@ export function printedScale(sheet:Sheet|undefined):number|undefined {
   }
   if(found)return [...values][0];
 }
+
+type VerticalMeasures={ceilingMeters?:number;floorToFloorMeters?:number;finishedFloorMeters?:number};
+
+// Keep the datum independent of the two distances. A room-specific value
+// may veto a general note, but cannot set the height of the whole storey.
+export function printedHeights(sheet:Sheet|undefined):VerticalMeasures {
+  if(!sheet||sheet.partial||!positive(sheet.width)||!positive(sheet.height)||
+     !Array.isArray(sheet.lines)||sheet.lines.length>3500)return {};
+  const ceiling=new Set<number>(),pitch=new Set<number>(),floor=new Set<number>();
+  let generalCeiling=false,generalPitch=false;
+  for(const row of sheet.lines){
+    if(!Array.isArray(row))return {};
+    const [x,y,text]=row;
+    if(!Number.isFinite(x)||!Number.isFinite(y)||x<0||x>100||y<0||y>100||
+       typeof text!=='string'||text.length>360)return {};
+    const s=text.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toUpperCase().replace(/\s+/g,' ');
+    const datum=/^(?:N\.? ?P\.? ?T\.?|F\.? ?F\.? ?L\.?|NIVEAU (?:DU )?SOL FINI|FINISHED FLOOR LEVEL|NIVEL DE PISO TERMINADO)(?=\s|[:=+\-]|$)/.exec(s);
+    if(datum){
+      const amount=/^\s*[:=]?\s*([+\-−±]?)\s*(\d{1,4}(?:[.,]\d{1,3})?)\s*(M|CM|MM)?$/.exec(s.slice(datum[0].length));
+      if(!amount||(!amount[3]&&!/[.,]/.test(amount[2]))){floor.add(NaN);continue;}
+      const n=Number(amount[2].replace(',','.'))/(amount[3]==='MM'?1000:amount[3]==='CM'?100:1);
+      floor.add(amount[1]==='±'&&n!==0?NaN:/[-−]/.test(amount[1])?-n:n);
+      continue;
+    }
+    const label=/^(?:(GENERAL|TYPICAL|STANDARD) )?(H\.? ?S\.? ?P\.?|HAUTEUR SOUS PLAFOND|ALTURA LIBRE|CEILING HEIGHT|CLEAR HEIGHT|HAUTEUR SOL A SOL|ALTURA DE PISO A PISO|FLOOR[ -]TO[ -]FLOOR HEIGHT)(?: (GENERALE?|TYPE|TIPICA))?(?=\s|[:=]|$)/.exec(s);
+    if(!label)continue;
+    const isPitch=/SOL A SOL|PISO A PISO|FLOOR/.test(label[2]);
+    const general=!!(label[1]||label[3]);
+    const measure=s.slice(label[0].length).replace(/^\s*[:=]?\s*/,'');
+    const n=parseCeilingMeters(measure);
+    const valid=n&&n>=1.8&&n<=12&&(/[.,]/.test(measure)||/M$/.test(measure));
+    (isPitch?pitch:ceiling).add(valid?n:NaN);
+    if(isPitch)generalPitch||=general;
+    else generalCeiling||=general;
+  }
+  const result:VerticalMeasures={};
+  const [c]=ceiling,[p]=pitch,[z]=floor;
+  if(floor.size===1&&Number.isFinite(z))result.finishedFloorMeters=z;
+  if(generalCeiling&&ceiling.size===1&&positive(c))result.ceilingMeters=c;
+  if(generalPitch&&pitch.size===1&&positive(p)){
+    if(result.ceilingMeters&&p<result.ceilingMeters)delete result.ceilingMeters;
+    else if(p>=(result.ceilingMeters??2.7))result.floorToFloorMeters=p;
+  }
+  return result;
+}

@@ -1,4 +1,4 @@
-import { printedScale } from './volume-heights';
+import { printedHeights, printedScale } from './volume-heights';
 import type { Bay } from './volume-bays';
 import { corroboratedCover, traceCover } from './volume-cover';
 import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
@@ -235,7 +235,7 @@ export async function sheetGeometry(
   const metersPerWidth = memory.metersPerWidth && Number.isFinite(memory.metersPerWidth) &&
     memory.metersPerWidth > 0 ? memory.metersPerWidth : undefined;
   let withChecks:SheetGeometry['withChecks'];
-  let level:VolumeLevel={...surfaces,id:sheet.planId,label:sheet.label,width:analysis.width,height:analysis.height,rooms,pins,metersPerWidth,printScale:printedScale(analysis)};
+  let level:VolumeLevel={...surfaces,id:sheet.planId,label:sheet.label,width:analysis.width,height:analysis.height,rooms,pins,metersPerWidth,printScale:printedScale(analysis),...printedHeights(analysis)};
   if(raster&&level.footprints?.length){
     const [{auditVolume},{reviewIdentity,readReview,observe}]=await Promise.all([
       import('./volume-audit'),import('./volume-learning'),

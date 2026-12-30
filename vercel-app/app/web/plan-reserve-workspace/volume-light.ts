@@ -265,8 +265,8 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     face(rim,top,1,true);
   }
   // A numbered flight has an observed direction. Fit all treads inside
-  // the measured run and use the same estimated storey rise as the walls.
-  function stair(points:Point[],steps:number,ascent:1|-1) {
+  // the run and follow the upper floor when its spacing is known.
+  function stair(points:Point[],steps:number,ascent:1|-1,factor=1) {
     if(points.length!==4 || !Number.isInteger(steps)||steps<2||steps>48 ||
        (ascent!==1 && ascent!==-1))return;
     const [a,b,c,d]=points;
@@ -277,7 +277,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const tread:RGB=blue?[212,228,251]:[228,213,191];
     const lip:RGB=blue?[140,161,205]:[168,145,120];
     for(let i=0;i<steps;i++){
-      const along=(i+.5)/steps, z=(ascent===1?i+1:steps-i)/steps;
+      const along=(i+.5)/steps, z=factor*(ascent===1?i+1:steps-i)/steps;
       strip(at(a,d,along),at(b,c,along),depth*1.005,0,z,riser,tread);
       const nose=along-ascent*.415/steps;
       strip(at(a,d,nose),at(b,c,nose),depth*.165,z-.006,z,riser,lip);
@@ -517,7 +517,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     // Bound the depth and colour allocations to the visible floor.
     const x0=Math.max(0,Math.floor((padX+edge.left-gauge*2)*scale));
     const x1=Math.min(width,Math.ceil((padX+edge.right+gauge*2)*scale));
-    const y0=Math.max(0,Math.floor((padY+edge.top-rise-gauge*2)*scale));
+    const y0=Math.max(0,Math.floor((padY+edge.top-rise*f.stairFactor-gauge*2)*scale));
     const y1=Math.min(height,Math.ceil((padY+edge.bottom+gauge*2)*scale));
     if(x1>x0 && y1>y0){
       light.width=x1-x0;light.height=y1-y0;
@@ -537,7 +537,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const {a,b} of f.thresholds)mesh.strip(screen(a),screen(b),gauge*scale,0,.022,[207,206,205],[222,221,219]);
       for(const [i,stair] of f.stairs.entries()){
         const run=f.stairRuns[i];
-        if(run?.ascent)mesh.stair(stair.map(screen),run.steps,run.ascent);
+        if(run?.ascent)mesh.stair(stair.map(screen),run.steps,run.ascent,f.stairFactor);
       }
       for(const kind of ['baths','basins','toilets','bidets'] as const)
         for(const q of f[kind])mesh.fixture(q.map(screen),kind);

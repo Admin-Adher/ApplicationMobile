@@ -141,3 +141,41 @@ it('requires a separate companion bowl on a compact pan, and a visible basin opp
   expect(solo.basins).toEqual([]);
   expect(compact({opposite:false}).basins).toEqual([]);
 });
+
+describe('Hand basins in separate WCs',()=>{
+  function cloakroom(mode='full',transpose=false,slabs=[slab]){
+    const sheet=symbols({single:true,tank:mode!=='no-pan'});
+    for(let y=114;y<=141;y++)for(let x=69;x<=102;x++){
+      const t=84-x,z=Math.abs(y-127);
+      const back=mode!=='no-backing'&&t===5&&z<=12;
+      const lip=Math.abs(t)<=4&&z<=6&&(Math.abs(t)===4||z>=5);
+      const inset=mode.startsWith('inset')&&Math.abs(t)<=2&&z<=3&&(Math.abs(t)===2||z===3);
+      const tap=!mode.endsWith('no-tap')&&t>=(mode==='stripe'?-4:0)&&t<=3&&z===0;
+      const ink=mode==='solid'&&z<=4&&Math.abs(t)<4;
+      const wall=mode==='wall'&&x>=97&&x<=99;
+      if(back||tap||inset||ink||wall||(lip&&mode!=='no-rim'))sheet.pixels[y*200+x]=0xff111111;
+    }
+    if(transpose)sheet.pixels=sheet.pixels.map((_,k)=>sheet.pixels[(k%200)*200+Math.floor(k/200)]);
+    return traceSanitary(sheet,slabs);
+  }
+  it.each([false,true])('measures a printed hand basin facing the pan, transpose=%s',transpose=>{
+    for(const mode of ['full','inset']){
+      const {basins,toilets}=cloakroom(mode,transpose);
+      expect(toilets).toHaveLength(1);
+      expect(basins).toHaveLength(1);
+      const [back,,corner,front]=basins[0];
+      expect(transpose?back.y:back.x).toBeLessThan(transpose?front.y:front.x);
+      expect(Math.abs((back.x+corner.x)-(transpose?127.5:84.5))).toBeLessThan(1);
+      expect(Math.abs((back.y+corner.y)-(transpose?84.5:127.5))).toBeLessThan(1);
+    }
+  });
+  it.each(['no-pan','no-backing','no-rim','no-tap','inset-no-tap','stripe','solid','wall'])('requires distinct evidence with %s',mode=>{
+    expect(cloakroom(mode).basins).toEqual([]);
+  });
+  it('does not pair a hand basin and pan across a hole in the slab',()=>{
+    const gap=[{x:48,y:58},{x:49,y:58},{x:49,y:69},{x:48,y:69}];
+    expect(cloakroom('full',false,[slab,gap]).basins).toEqual([]);
+    const notch=[{x:41,y:59},{x:42,y:59},{x:42,y:62},{x:41,y:62}];
+    expect(cloakroom('full',false,[slab,notch]).basins).toEqual([]);
+  });
+});
