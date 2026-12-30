@@ -86,6 +86,7 @@ async function shapeKey(input:unknown[]){
 async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,token:string,signal:AbortSignal){
   signal.throwIfAborted();
   return requestPlanFile({task:'plan',projectId,planId,page,lang},{
+    'X-BuildTrack-Elevation':'1',
     Authorization:'Bearer '+token,'X-BuildTrack-Client':'web',
     'X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
   },signal,false);
@@ -98,7 +99,7 @@ export function startVolumeRead(scope:VolumeRequest){
 }
 
 export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:(step:Phase)=>void,
-  memo?:ReturnType<typeof shapeMemo>,launch?:VolumeLaunch):Promise<SheetGeometry & {initialMask?:number}> {
+  memo?:ReturnType<typeof shapeMemo>,launch?:VolumeLaunch):Promise<SheetGeometry & {initialMask?:number;initialHeights?:unknown}> {
   const { userId, projectId, planId, page, lang, pilotUrl } = ticket;
   signal.throwIfAborted();
   if (!projectId || !userId || !planId || !ticket.revision || !Number.isSafeInteger(page) ||
@@ -107,6 +108,7 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
   const session = await sessionFor(userId,signal);
   let result: SheetGeometry;
   let initialMask:number|undefined;
+  let initialHeights:unknown;
   let pending:{key:string;shape:SheetGeometry}|undefined;
   if (pilotUrl !== undefined) {
     // openWebPdf owns the grant and revocation. Read the mounted bytes
@@ -165,6 +167,7 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
         !acceptsSource(registry?{...ticket,currentUrl:registry.currentUrl}:ticket,file)) throw Error('FORBIDDEN');
     phase?.('reading');
     const {assetId} = file;
+    initialHeights=file.volumeElevation;
     const scope = { projectId,planId,lang,page,assetId,pinLinks:true,roomExamples:true } as const;
     const reviews = initialReviews(userId,scope,file.reviews);
     const memory = reviews?.(userId,scope) ?? await (await import('../copilot/client')).requestPlanMemory(userId)(scope,signal);
@@ -188,7 +191,8 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
   }
   if ((await sessionFor(userId,signal)).access_token !== session.access_token) throw Error('SESSION');
   if(pending)memo?.save(pending.key,pending.shape);
-  return initialMask===undefined?result:{...result,initialMask};
+  return {...result,...(initialMask===undefined?{}:{initialMask}),
+    ...(initialHeights===undefined?{}:{initialHeights})};
 }
 
 // A provisional rendition may use only the PDF that is already completely
@@ -236,16 +240,36 @@ export async function syncChecks(owner:string,body:object,signal:AbortSignal){
 // A user's explicit change is never queued, copied to another session or retried.
 async function volumeExchange(endpoint:'/api/volume-shapes'|'/api/volume-elevation',
   owner:string,body:object,signal:AbortSignal){
-  const session=await sessionFor(owner,signal);
-  const scope=AbortSignal.any([signal,AbortSignal.timeout(26000)]);
-  const response=await fetch(endpoint,{method:'POST',cache:'no-store',redirect:'error',
-    signal:scope,headers:{
-      'Content-Type':'application/json',Authorization:'Bearer '+session.access_token,
-      'X-BuildTrack-Client':'web','X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
-    },body:JSON.stringify(body)});
-  if(!response.ok)throw Error(response.status===409?'CONFLICT':'MODEL');
-  const data:unknown=await response.json();
-  if((await sessionFor(owner,scope)).access_token!==session.access_token)throw Error('SESSION');
+  // Classify the exact payload once. A retry cannot pick up a later edit.
+  const payload=JSON.stringify(body);
+  const readHeights=endpoint==='/api/volume-elevation'&&JSON.parse(payload)?.action==='read';
+  const {access_token:token}=await sessionFor(owner,signal);
+  async function send(scope:AbortSignal):Promise<unknown>{
+    scope.throwIfAborted();
+    const response=await fetch(endpoint,{method:'POST',cache:'no-store',redirect:'error',
+      signal:scope,headers:{
+        'Content-Type':'application/json',Authorization:'Bearer '+token,
+        'X-BuildTrack-Client':'web','X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
+      },body:payload});
+    if(readHeights&&[408,502,503,504].includes(response.status))
+      throw Object.assign(Error('MODEL'),{status:response.status});
+    if(!response.ok)throw Error(response.status===409?'CONFLICT':'MODEL');
+    return response.json();
+  }
+  let scope=signal,data:unknown;
+  if(readHeights){
+    const {boundedRead}=await import('../../../lib/bounded-read');
+    let first=true;
+    data=await boundedRead(async attempt=>{
+      if(!first&&(await sessionFor(owner,attempt)).access_token!==token)throw Error('SESSION');
+      first=false;
+      return send(attempt);
+    },{signal,timeoutMs:26000,retries:1});
+  }else{
+    scope=AbortSignal.any([signal,AbortSignal.timeout(26000)]);
+    data=await send(scope);
+  }
+  if((await sessionFor(owner,scope)).access_token!==token)throw Error('SESSION');
   return data;
 }
 
@@ -327,7 +351,7 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
       void readVolumeSheet(ticket,signal,phase=>{
         if(phase==='reading'||phase==='geometry')stopDraft();
         if(!signal.aborted)setLast({ticket,phase});
-      },memo,attempt===0?launch:undefined).then(({initialMask,...result}) => {
+      },memo,attempt===0?launch:undefined).then(({initialMask,initialHeights,...result}) => {
         stopDraft();
         if(signal.aborted)return;
         setLocal(undefined);setLast({ticket,result});
@@ -343,7 +367,7 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
         // Provisional views and pilot blobs must never expose or store a profile.
         if(result.assetId&&result.level.quality&&!ticket.pilotUrl){
           connectElevation(ticket,result.assetId,signal,
-            (body,scope)=>exchangeElevation(userId,body,scope),next=>{dimensions=next;show();});
+            (body,scope)=>exchangeElevation(userId,body,scope),next=>{dimensions=next;show();},initialHeights);
         }
         if(review&&result.withChecks){
           let checked=result.level,previous='';

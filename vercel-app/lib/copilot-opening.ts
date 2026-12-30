@@ -104,6 +104,18 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   check(url?.startsWith('https://'),'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
   const assetId = String(asset.asset_id);
+  const signed=Date.now();
+  // Only an explicit 3D open needs this optional read. Reuse the live
+  // user-scoped plan and exact asset grant above, never a cached decision.
+  // Saves always go through the dedicated endpoint and recheck all rights.
+  const withHeights=!comparison&&request.headers.get('x-buildtrack-elevation')==='1'
+    && request.headers.get('x-buildtrack-plan-catalog')!=='1';
+  const allowed=(flag:unknown)=>flag===undefined||flag===true;
+  const editor=['admin','super_admin','conducteur'].includes(a.role)&&
+    allowed(a.permissions_override?.canCreate)&&allowed(a.permissions_override?.canEdit);
+  const volumeElevation=withHeights?await import('./volume-elevation-store').then(({initialElevation})=>
+    initialElevation({owner,projectId,planId,assetId,page},v.org,editor,request.signal)).catch(()=>undefined):undefined;
+  check(!request.signal.aborted,'NETWORK');
   const renderVersion = canonical && typeof plan.uploaded_at === 'string' && plan.uploaded_at
     ? JSON.stringify([plan.uploaded_at,plan.revision_number]) : undefined;
   const reviews = firstReviews(s.review,v.plans,owner,input,assetId,page);
@@ -122,7 +134,9 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
     prepared.part={images,pageCount,pages:[],analysis:{width,height,features,partial,lines:[]}};
   }
   const timing = 'auth;dur='+(authenticated-started)+', plan;dur='+(loaded-authenticated)+
-    ', visibility;dur='+visibilityMs+', resolver;dur='+resolverMs+', sign;dur='+(Date.now()-loaded);
+    ', visibility;dur='+visibilityMs+', resolver;dur='+resolverMs+', sign;dur='+(signed-loaded)+
+    (withHeights?', heights;dur='+(Date.now()-signed)+';desc='+(volumeElevation?'bundled':'fallback'):'');
   if (prepared || Date.now()-started > 1000) console.info('plan-open-ms',comparison?'compare':prepared?'prepared':'original',timing);
-  return {data:{assetId,url,renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews,prepared},timing};
+  return {data:{assetId,url,renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews,prepared,
+    ...(volumeElevation?{volumeElevation}:{})},timing};
 }

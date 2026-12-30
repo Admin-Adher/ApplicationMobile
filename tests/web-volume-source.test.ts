@@ -349,6 +349,38 @@ describe('Reopening the current prepared sheet',()=>{
 
 describe('Direct split selection',()=>{
   const active={...sheet,currentUrl:'https://test.invalid/media'};
+  it('uses the exact opening profile immediately and keeps it out of the geometry cache',async()=>{
+    const {readVolumeSheet,shapeMemo}=await reader();
+    const {connectElevation}=await import('../vercel-app/app/web/plan-reserve-workspace/volume-elevation-session');
+    const scope={owner:sheet.userId,planId:sheet.planId,assetId:file.assetId,projectId:sheet.projectId,page:1};
+    const elevation={ceiling:3,opening:2.1,wardrobe:2.3,nightstand:.52,headboard:1.2,
+      headboardBase:.1,counter:.85,tubRim:.53,basinRim:.89};
+    const initial={...scope,canEdit:true,revision:'test-rev',elevation};
+    auth.mockResolvedValue(session);
+    const send=vi.fn().mockResolvedValueOnce(Response.json({...file,volumeElevation:initial}))
+      .mockResolvedValueOnce(Response.json(file));
+    vi.stubGlobal('fetch',send);
+    const memo=shapeMemo();
+    try{
+      const {initialHeights}=await readVolumeSheet(active,signal,undefined,memo);
+      expect(send.mock.calls[0][1].headers['X-BuildTrack-Elevation']).toBe('1');
+      expect(initialHeights).toEqual(initial);
+      const request=vi.fn().mockResolvedValue({canEdit:false,revision:'',elevation:null}),show=vi.fn();
+      connectElevation(active,file.assetId,signal,request,show,initialHeights);
+      expect(show).toHaveBeenCalledWith(expect.objectContaining({state:'ready',elevation}));
+      expect(request).not.toHaveBeenCalled();
+      expect((await readVolumeSheet(active,signal,undefined,memo)).initialHeights).toBeUndefined();
+      for(const patch of [{owner:'b'},{projectId:'b'},{assetId:'b'},{page:2},{planId:'b'},
+        {canEdit:1},{elevation:{...elevation,ceiling:0}},{extra:1}]){
+        show.mockClear();request.mockClear();
+        connectElevation(active,file.assetId,signal,request,show,{...initial,...patch});
+        expect(request).toHaveBeenCalledOnce();
+        expect(show).toHaveBeenCalledWith(expect.objectContaining({state:'pending',elevation:null}));
+        await Promise.resolve();
+        expect(show).toHaveBeenLastCalledWith(expect.objectContaining({state:'ready',elevation:null}));
+      }
+    }finally{memo.clear();}
+  });
   it.each([502,522,524])('recovers once from an upstream %i without replaying the rendered file',async status=>{
     const {startVolumeRead,readVolumeSheet}=await reader();
     auth.mockResolvedValue(session);

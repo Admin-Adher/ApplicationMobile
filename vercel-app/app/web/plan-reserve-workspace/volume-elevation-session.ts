@@ -30,7 +30,7 @@ export function applyElevation(level:VolumeLevel,session:ElevationSession|undefi
 }
 
 export function connectElevation(scope:Target,assetId:string,signal:AbortSignal,
-  request:(body:object,signal:AbortSignal)=>Promise<unknown>,publish:(session:ElevationSession)=>void){
+  request:(body:object,signal:AbortSignal)=>Promise<unknown>,publish:(session:ElevationSession)=>void,initial?:unknown){
   if(!assetId||signal.aborted)return;
   const identity={owner:scope.userId,projectId:scope.projectId,planId:scope.planId,assetId,page:scope.page};
   let snapshot:Snapshot={revision:'',elevation:null,canEdit:false};
@@ -63,6 +63,17 @@ export function connectElevation(scope:Target,assetId:string,signal:AbortSignal,
       if(error instanceof Error&&error.message==='CONFLICT')state='conflict';
     }finally{
       busy=false;show(state);
+    }
+  }
+  // The opening already verified this grant. Match every identity field
+  // before the first paint. Re-fetch on older responses or a bad envelope.
+  if(initial&&typeof initial==='object'&&!Array.isArray(initial)){
+    const {owner,projectId,planId,assetId:asset,page,...values}=initial as Record<string,unknown>;
+    if(owner===identity.owner&&projectId===identity.projectId&&planId===identity.planId&&
+       asset===identity.assetId&&page===identity.page){
+      let loaded:Snapshot|undefined;
+      try{loaded=decode(values);}catch{ /* fall through to the independent read */ }
+      if(loaded){snapshot=loaded;show('ready');return;}
     }
   }
   void exchange();

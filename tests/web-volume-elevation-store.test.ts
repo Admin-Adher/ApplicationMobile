@@ -12,7 +12,8 @@ vi.mock('../vercel-app/lib/rateLimit',()=>({checkRateLimit:mocks.limit}));
 vi.mock('../vercel-app/lib/r2',()=>({isR2Configured:mocks.configured}));
 vi.mock('../vercel-app/lib/r2-signing',()=>({r2Client:()=>({sign:mocks.sign})}));
 
-const read={owner:'test-reader',projectId:'test-site',planId:'test-plan',assetId:'test-asset',page:3,action:'read'};
+const sheet={owner:'test-reader',projectId:'test-site',planId:'test-plan',assetId:'test-asset',page:3};
+const read={...sheet,action:'read'};
 const elevation={ceiling:2.9,opening:2.25,wardrobe:2.35,nightstand:.52,headboard:1.3,headboardBase:.1,
   counter:.78,basinRim:.86,tubRim:.54};
 const save={...read,action:'save',revision:'',elevation};
@@ -30,6 +31,7 @@ const request=(data:unknown,type='application/json; charset=utf-8',signal?:Abort
 
 describe('POST /api/volume-elevation',()=>{
   let post:(request:Request)=>Promise<Response>;
+  let initialElevation:(input:typeof sheet,org:string,canEdit:boolean,signal:AbortSignal)=>Promise<unknown>;
   const send=vi.fn<typeof fetch>();
   const objects=new Map<string,{body:string;tag:string}>();
   const writes:Request[]=[];
@@ -51,6 +53,8 @@ describe('POST /api/volume-elevation',()=>{
     // Keep the server entry point out of the native TypeScript graph.
     const url=pathToFileURL(resolve(import.meta.dirname,'../vercel-app/app/api/volume-elevation/route.ts')).href;
     post=(await import(/* @vite-ignore */ url)).POST;
+    const storage=pathToFileURL(resolve(import.meta.dirname,'../vercel-app/lib/volume-elevation-store.ts')).href;
+    initialElevation=(await import(/* @vite-ignore */ storage)).initialElevation;
   });
   beforeEach(()=>{
     vi.stubGlobal('fetch',send);
@@ -216,11 +220,82 @@ describe('POST /api/volume-elevation',()=>{
     const data=JSON.stringify(elevation);
     for(const bad of [status(500),status(403),status(206),object('null'),object('x'),object('{}'),new Response(data),
       object(data,'W/"weak"'),object(data,'"v1"','1'),object(data,'"v1"','1000'),object(data,'"v1"','2048'),
+      new Response(data,{headers:{etag:'"v1"','content-encoding':'gzip'}}),
+      new Response(data,{headers:{etag:'"v1"','content-range':'bytes 0-5/100'}}),
+      new Response(data.padEnd(1025),{headers:{etag:'"v1"'}}),
       object(JSON.stringify({...elevation,label:'extra'}))]){
       send.mockResolvedValueOnce(bad);
       await check(request({...save,revision:'v1'}),503);
     }
     expect(mocks.sign.mock.calls.every(([,args])=>args.method==='GET')).toBe(true);
+  });
+  it('accepts a bounded multi-chunk identity response with no declared length and preserves the CAS tag',async()=>{
+    const bytes=new TextEncoder().encode(JSON.stringify(elevation).padEnd(1024));
+    const stream=()=>new Response(new ReadableStream<Uint8Array>({start(controller){
+      for(const chunk of [bytes.slice(0,40),new Uint8Array(0),bytes.slice(40)])controller.enqueue(chunk);
+      controller.close();
+    }}),{headers:{etag:'"v1"','content-encoding':'identity'}});
+    send.mockResolvedValueOnce(stream());
+    expect(await check(request(read))).toEqual(saved);
+    expect((send.mock.calls[0][0] as Request).headers.get('accept-encoding')).toBe('identity');
+    send.mockResolvedValueOnce(stream()).mockResolvedValueOnce(new Response(null,{headers:{etag:'"v2"'}}));
+    expect(await check(request({...save,revision:'v1'}))).toEqual({...saved,revision:'v2'});
+    expect((send.mock.calls[2][0] as Request).headers.get('if-match')).toBe('"v1"');
+  });
+  it('returns an initial read for the exact authorized sheet, distinguishing absence from failure',async()=>{
+    const signal=new AbortController().signal;
+    const load=()=>initialElevation(sheet,scope.org,false,signal);
+    expect(await load()).toEqual({...sheet,...empty,canEdit:false});
+    send.mockResolvedValueOnce(new Response(JSON.stringify(elevation),{headers:{etag:'"v1"'}}));
+    expect(await load()).toEqual({...sheet,...saved,canEdit:false});
+    send.mockResolvedValueOnce(object(JSON.stringify(elevation),'W/"v1"'));
+    expect(await load()).toBeUndefined();
+    send.mockResolvedValueOnce(status(503));
+    expect(await load()).toBeUndefined();
+    expect(mocks.sign.mock.calls.every(([,args])=>args.method==='GET')).toBe(true);
+    expect(send).toHaveBeenCalledTimes(4);
+    for(const input of [{...sheet,assetId:''},{...sheet,page:0},{...sheet,owner:' a'},save]){
+      expect(await initialElevation(input,scope.org,true,signal)).toBeUndefined();
+    }
+    expect(send).toHaveBeenCalledTimes(4);
+  });
+  it('cancels the optional initial read within 1200 ms even if the signer ignores cancellation',async()=>{
+    vi.useFakeTimers();
+    let resume!:(req:Request)=>void;
+    mocks.sign.mockImplementationOnce(()=>new Promise<Request>(resolve=>{resume=resolve;}));
+    const controller=new AbortController();
+    const pending=initialElevation(sheet,scope.org,true,controller.signal);
+    await vi.advanceTimersByTimeAsync(1199);
+    const scopeSignal=mocks.sign.mock.calls[0][1].signal as AbortSignal;
+    expect(scopeSignal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toBeUndefined();
+    expect(scopeSignal.aborted).toBe(true);
+    expect(controller.signal.aborted).toBe(false);
+    resume(new Request('https://test.invalid/unreachable'));
+    await vi.advanceTimersByTimeAsync(1);
+    controller.abort();
+    expect(await initialElevation(sheet,scope.org,true,controller.signal)).toBeUndefined();
+    expect(mocks.sign).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+  it('releases a stalled initial response on navigation without a retry or an empty profile',async()=>{
+    const controller=new AbortController(),cancel=vi.fn();
+    let begin!:()=>void;
+    const reading=new Promise<void>(resolve=>{begin=resolve;});
+    send.mockImplementationOnce(async()=>{
+      const body=new ReadableStream<Uint8Array>({
+        start(stream){stream.enqueue(new TextEncoder().encode('{"ceiling":'));},
+        pull(){begin();},cancel,
+      });
+      return new Response(body,{headers:{etag:'"v3"'}});
+    });
+    const pending=initialElevation(sheet,scope.org,true,controller.signal);
+    await reading;
+    controller.abort();
+    expect(await pending).toBeUndefined();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
   });
   it('does not retry a contested, aborted or ambiguous write',async()=>{
     for(const code of [409,412,500,200]){

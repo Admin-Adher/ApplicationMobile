@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {parseElevation,type FloorElevation} from '../app/web/plan-reserve-workspace/volume-elevation';
+import {boundedRead} from './bounded-read';
 import {isR2Configured} from './r2';
 import {r2Client} from './r2-signing';
 
@@ -61,7 +62,7 @@ export async function readElevationJSON(body:ReadableStream<Uint8Array>|null,lim
       signal.throwIfAborted();
       const {value,done}=await reader.read();
       if(done)break;
-      if(!value.length||size+value.length>limit){cancel();throw Error('LENGTH');}
+      if(size+value.length>limit){cancel();throw Error('LENGTH');}
       buffer.set(value,size);size+=value.length;
     }
     signal.throwIfAborted();
@@ -85,17 +86,21 @@ export async function exchangeElevation(change:Change,org:string,signal:AbortSig
     if(signal.aborted){discard(response);signal.throwIfAborted();}
     return response;
   }
-  const response=await send('GET');
+  const response=await send('GET',{'Accept-Encoding':'identity'});
   let current:Stored={elevation:null,revision:''};
   if(response.status===200){
     const version=revision(response);
-    const length=response.headers.get('content-length');
-    if(!length||!/^[1-9]\d{0,3}$/.test(length)||Number(length)>1024){
+    const length=response.headers.get('content-length'),encoding=response.headers.get('content-encoding');
+    if(response.redirected||response.headers.has('content-range')||
+       (encoding!==null&&encoding.toLowerCase()!=='identity')||
+       (length!==null&&(!/^[1-9]\d{0,3}$/.test(length)||Number(length)>1024))){
       discard(response);throw Error('STORAGE');
     }
-    const {raw,size}=await readElevationJSON(response.body,Number(length),signal);
+    // A chunked response may omit Content-Length. Bound the actual stream
+    // in both cases and still require an exact match when a length exists.
+    const {raw,size}=await readElevationJSON(response.body,length===null?1024:Number(length),signal);
     const elevation=parseElevation(raw);
-    if(size!==Number(length)||!elevation)throw Error('STORAGE');
+    if((length!==null&&size!==Number(length))||!elevation)throw Error('STORAGE');
     current={elevation,revision:version};
   }else{
     discard(response);
@@ -110,4 +115,21 @@ export async function exchangeElevation(change:Change,org:string,signal:AbortSig
   if(saved.status===409||saved.status===412)throw new ElevationConflict();
   if(![200,201,204].includes(saved.status))throw Error('STORAGE');
   return {elevation:change.elevation,revision:revision(saved)};
+}
+
+// Only after the caller has authorized this exact sheet. A slow or failed
+// lookup leaves the optional profile out of the opening response. Only an
+// authoritative 404 can supply a confirmed empty profile.
+export async function initialElevation(sheet:Sheet,org:string,canEdit:boolean,signal:AbortSignal):
+  Promise<(Sheet&Stored&{canEdit:boolean})|undefined>{
+  if(signal.aborted||typeof canEdit!=='boolean'||!sheet||Object.keys(sheet).length!==5)return;
+  const read=parseElevationChange({...sheet,action:'read'});
+  if(!read||read.action!=='read')return;
+  try{
+    const started=performance.now();
+    const profile=await boundedRead(scope=>exchangeElevation(read,org,scope),{signal,timeoutMs:1200,retries:0});
+    if(signal.aborted||performance.now()-started>1200)return;
+    const {owner,projectId,planId,assetId,page}=read;
+    return {owner,projectId,planId,assetId,page,...profile,canEdit};
+  }catch{return;}
 }
