@@ -10969,7 +10969,8 @@ function WebPdfPlan({
 
   const pdfShell = (
     <PlanStudio selection={studio}
-      cameraOwner={pdfOwner && pdfDocument && positionSheet.current && mediaStatus === 'ready' && !error && !explicitTarget
+      cameraOwner={pdfOwner && pdfDocument && positionSheet.current && mediaStatus === 'ready' && !error
+        && !(linkedSheet || requestedPlacement || requestedCreateMode || focusedReserveId)
         ? {owner: pdfOwner, sheet: positionSheet.current + '.' + pageNumber} : undefined}
       mountedPdf={completedReader(!isImage && renderReady, pdfDocument, downloadedPdf, currentPdf)} lang={lang} planId={String(planContext.id)}
       projectId={planContext.projectId} url={uri} page={pageNumber} fullscreen={isFullscreen}
