@@ -11,7 +11,8 @@ const nextConfig: NextConfig = {
     root: repositoryRoot,
   },
   outputFileTracingRoot: repositoryRoot,
-  serverExternalPackages: ['@sparticuz/chromium', '@sparticuz/chromium-min', 'puppeteer-core'],
+  serverExternalPackages: ['@sparticuz/chromium', '@sparticuz/chromium-min', 'puppeteer-core',
+    'pdfjs-dist', '@napi-rs/canvas'],
   images: {
     // Private-media URLs are short-lived signed URLs. Keep the allow-list
     // exact, resize them server-side, and do not cache longer than the signing
@@ -36,6 +37,11 @@ const nextConfig: NextConfig = {
     dangerouslyAllowLocalIP: false,
   },
   outputFileTracingIncludes: {
+    '/api/copilot': [
+      './node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs',
+      './node_modules/pdfjs-dist/wasm/*.wasm',
+      './node_modules/@napi-rs/canvas-linux-x64-gnu/*.node',
+    ],
     '/api/ocr-assets/**': [
       './node_modules/tesseract.js/dist/worker.min.js',
       './node_modules/tesseract.js-core/tesseract-core-*-lstm.wasm*',
@@ -43,6 +49,9 @@ const nextConfig: NextConfig = {
       './node_modules/@tesseract.js-data/*/4.0.0_best_int/*.traineddata.gz',
     ],
     '/api/cron/plan-prepare': [
+      './node_modules/@sparticuz/chromium/bin/**/*',
+    ],
+    '/api/cron/plan-wakeups': [
       './node_modules/@sparticuz/chromium/bin/**/*',
     ],
     '/api/generate-pdf': [

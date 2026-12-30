@@ -106,6 +106,21 @@ export function contains(p:Point,points:Point[]){
   return inside;
 }
 
+// A broad-phase rejection only. Keep the precise tests for touching edges,
+// concave outlines and rounded pin positions. Never retain geometry between reads.
+function bounds(points:Point[]){
+  let l=Infinity,r=-Infinity,t=Infinity,b=-Infinity;
+  for(const p of points){
+    l=Math.min(l,p.x); r=Math.max(r,p.x);
+    t=Math.min(t,p.y); b=Math.max(b,p.y);
+  }
+  return {l,r,t,b};
+}
+function outside(p:Point,box:ReturnType<typeof bounds>,margin=0){
+  const gap=margin+1e-8;
+  return p.x<box.l-gap||p.x>box.r+gap||p.y<box.t-gap||p.y>box.b+gap;
+}
+
 // Legacy integer percentages describe a cell one percent wide. New
 // placements store thousandths. When both happen to be integers keep
 // the larger envelope, since existing positions have no precision tag.
@@ -134,7 +149,9 @@ export function sectorSummary(item:PinRoom,lang:Lang){
 // Pin decisions are separate from room corrections. Never transfer one
 // to a reused number, a moved pin or a room subsequently redrawn.
 export function roomMembership(features:LocatedFeature[],memory:PlanMemory,pins:PlanPin[],aspect=1):PinRoom[]{
-  const rooms=features.filter(f=>f.kind==='room' && !f.candidate && (f.polygon?.length||0)>=3);
+  if(!pins.length)return [];
+  const rooms=features.filter(f=>f.kind==='room' && !f.candidate && (f.polygon?.length||0)>=3)
+    .map(room=>({room,box:bounds(room.polygon!)}));
   const links=new Map<string,{room:string;pin:PinIdentity;index:number}>();
   const edited=new Map<string,number>();
   const prior=new Map<string,PlanReview>();
@@ -171,7 +188,8 @@ export function roomMembership(features:LocatedFeature[],memory:PlanMemory,pins:
     // A detail overlay retains its own registration tolerance even when
     // the pin itself was saved with sub-percent precision.
     const margin=(f:LocatedFeature)=>f.reference&&!f.confirmed ? .5 : range;
-    for(const f of rooms){
+    for(const {room:f,box} of rooms){
+      if(outside(pin,box,margin(f)+.2))continue;
       const polygon=f.polygon!;
       if(contains(pin,polygon)){
         centers.push(f);candidates.push(f);near.set(f,-1);
@@ -250,12 +268,13 @@ export function comparisonFeatures(analysis:PlanAnalysis,memory:PlanMemory):Loca
 
 export function locateWithPins(analysis:PlanAnalysis,memory:PlanMemory,pins:PlanPin[]){
   const features=comparisonFeatures(analysis,memory);
-  const rooms=features.filter(f=>f.kind==='room' && f.polygon && f.polygon.length>=3);
+  const rooms=features.filter(f=>f.kind==='room' && f.polygon && f.polygon.length>=3)
+    .map(room=>({room,box:bounds(room.polygon!)}));
   const owner=(p:Point)=>{
-    const matches=rooms.filter(room=>contains(p,room.polygon!));
-    const reviewed=matches.filter(room=>room.confirmed);
-    if(reviewed.length)return reviewed.length===1?reviewed[0]:undefined;
-    return matches.length===1?matches[0]:undefined;
+    const matches=rooms.filter(({room,box})=>!outside(p,box)&&contains(p,room.polygon!));
+    const reviewed=matches.filter(({room})=>room.confirmed);
+    if(reviewed.length)return reviewed.length===1?reviewed[0].room:undefined;
+    return matches.length===1?matches[0].room:undefined;
   };
   const pinRooms=roomMembership(features,memory,pins,analysis.height/analysis.width);
   for(const entry of pinRooms)
@@ -285,20 +304,28 @@ export function comparePlans(left:PlanFeature[],right:PlanFeature[]){
   const unmatched=new Set(comparableRight), removed:PlanFeature[]=[],moved:{from:PlanFeature;to:PlanFeature}[]=[];
   const groups=new Map<string,PlanFeature[]>();
   for (const f of comparableRight){
-    const group=groups.get(key(f))||[];
+    const id=key(f);
+    const group=groups.get(id)||[];
     group.push(f);
-    groups.set(key(f),group);
+    groups.set(id,group);
   }
   let common=0;
   // Match exact positions before pairing repeated references by proximity.
-  const sorted=left.filter(f=>!f.axis).sort((a,b)=>Number(exact(b))-Number(exact(a)));
-  function exact(f:PlanFeature){return groups.get(key(f))?.some(r=>r.x===f.x&&r.y===f.y)??false;}
-  for (const from of sorted){
+  // A stable partition preserves tie order and folds each label only once.
+  type Pair={from:PlanFeature;group:PlanFeature[]};
+  const aligned:Pair[]=[],other:Pair[]=[];
+  for(const from of left){
+    if(from.axis)continue;
+    const group=groups.get(key(from))??[];
+    const exact=group.some(r=>r.x===from.x&&r.y===from.y);
+    (exact?aligned:other).push({from,group});
+  }
+  for(const {from,group} of [...aligned,...other]){
     let best=Infinity,to:PlanFeature|undefined;
-    for(const r of groups.get(key(from))||[]){
+    for(const r of group){
       if(!unmatched.has(r))continue;
       const d=Math.hypot(from.x-r.x,from.y-r.y);
-      if(d<best){best=d;to=r;}
+      if(d<best){best=d;to=r;if(!d)break;}
     }
     if(!to){removed.push(from);continue;}
     unmatched.delete(to);
@@ -430,13 +457,26 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
   // passes from immediately offering the same space with a different ID.
   const excluded=memory.revisions.filter(r=>r.action==='reject' && r.feature.kind==='room').map(r=>r.feature);
   const known=[...rooms,...excluded,...(memory.references??[]).filter(f=>f.candidate)];
+  // Interior proposals are checked against every accepted contour. Most
+  // pairs are far apart, so avoid walking every pair of their edges.
+  const boxes=new Map<Point[],ReturnType<typeof bounds>>();
+  function box(points:Point[]){
+    let value=boxes.get(points);
+    if(!value){value=bounds(points);boxes.set(points,value);}
+    return value;
+  }
+  function intersects(a:Point[],b:Point[]){
+    const u=box(a),v=box(b);
+    if(u.r<v.l-1e-8||v.r<u.l-1e-8||u.b<v.t-1e-8||v.b<u.t-1e-8)return false;
+    return overlaps(a,b);
+  }
   for(const f of pendingAreas(memory,features)){
     if(seen.has(f.id))continue;
     const inside=pins.filter(p=>contains(p,f.polygon!)||!clearOfWall(p,f.polygon!,pinRange(p)));
     if(f.reference||inside.length)suggestions.push({...f,candidate:true,pins:inside.map(p=>p.number)});
   }
   function blocked(point:Point,poly?:Point[],except?:LocatedFeature){
-    return known.some(f=>f!==except && (f.polygon?.length ? (poly?overlaps(poly,f.polygon):contains(point,f.polygon))
+    return known.some(f=>f!==except && (f.polygon?.length ? (poly?intersects(poly,f.polygon):contains(point,f.polygon))
       : poly?contains(f,poly):Math.hypot(f.x-point.x,f.y-point.y)<.2));
   }
   const locale=lang==='fr'?0:lang==='en'?1:2;
@@ -538,7 +578,7 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
     if(!codes[0]||!codes[1]||codes[0]===codes[1])continue;
     const id=zoneId(polygon);
     if(seen.has(id)||known.some(f=>!anchors.some(a=>a===f)&&
-      (f.polygon?.length?overlaps(polygon,f.polygon):contains(f,polygon))))continue;
+      (f.polygon?.length?intersects(polygon,f.polygon):contains(f,polygon))))continue;
     const label=['Espace partagé à vérifier','Check shared space','Espacio compartido por verificar'][locale];
     const candidate:LocatedFeature={id,x,y,kind:'room',candidate:true,polygon,pins:[],
       label:label+' · '+codes.join(' + ')};
@@ -605,7 +645,7 @@ export function suggestZones(analysis:PlanAnalysis,memory:PlanMemory,features:Lo
       !f.candidate&&!f.originalPoint&&/\s[A-Z]{1,3}[-.]?\d{1,4}$/i.test(f.label.trim())&&contains(f,polygon)&&
       analysis.features.some(old=>old.id===source&&old.kind==='room'&&old.label===f.label&&
         old.x===f.x&&old.y===f.y&&!old.polygon?.length&&!old.confirmed&&!old.candidate&&!old.reference&&!old.originalPoint));
-    if(!anchor||blocked(anchor,polygon,anchor)||suggestions.some(f=>f.polygon?.length&&overlaps(polygon,f.polygon)))continue;
+    if(!anchor||blocked(anchor,polygon,anchor)||suggestions.some(f=>f.polygon?.length&&intersects(polygon,f.polygon)))continue;
     const id=zoneId(polygon);
     if(seen.has(id))continue;
     const label=['Contour à vérifier','Check outline','Contorno por verificar'][locale];

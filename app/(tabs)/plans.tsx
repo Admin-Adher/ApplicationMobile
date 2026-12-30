@@ -1,3 +1,6 @@
+import { useNetwork } from '@/context/NetworkContext';
+import { selectedPlanReader } from '@/lib/copilot/mobileService';
+import { planChatContext } from '@/lib/copilot/planChat';
 import SiteAction from '@/components/copilot/MobileCopilot';
 import { planPercent, planPoint } from '@/lib/planCoordinates';
 import type { ReportSelection } from '@/lib/nativeReportSelection';
@@ -6,7 +9,7 @@ import React, { useState, useRef, useMemo, useEffect, useCallback } from 'react'
 import {
   View, Text, StyleSheet, TouchableOpacity, ScrollView, FlatList, Platform,
   Modal, PanResponder, Animated, Image, KeyboardAvoidingView, Keyboard,
-  ActivityIndicator, Alert, BackHandler, TextInput, useWindowDimensions, Pressable,
+  ActivityIndicator, Alert, AppState, BackHandler, TextInput, useWindowDimensions, Pressable,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
@@ -26,6 +29,8 @@ import { VideoInspection, type InspectionHandle } from '@/components/inspection/
 import { useInspectionOwner } from '@/components/inspection/InspectionQueueWorker';
 import { canTrackPdfPlan } from '@/lib/plan-progress/core';
 import { useAuth } from '@/context/AuthContext';
+import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
+import { useNativePlanReportsV3 } from '@/lib/useNativePlanReportsV3';
 import { useLanguage } from '@/context/LanguageContext';
 import ReportPicker from '@/components/ReportPicker';
 import type { PickerProps, ReportSnapshot } from '@/lib/reportPicker';
@@ -34,7 +39,8 @@ import StatusBadge from '@/components/StatusBadge';
 import { STATUS_CONFIG } from '@/components/StatusBadge';
 import PriorityBadge from '@/components/PriorityBadge';
 import { uploadDocumentDetailed, isLocalUri } from '@/lib/storage';
-import { isManagedMediaRef, resolveMediaRef } from '@/lib/media';
+import { currentMediaCacheUserId, isManagedMediaRef, resolveMediaRef } from '@/lib/media';
+import { planWarmup } from '@/lib/planReadPriority';
 import { genId, formatDateFR } from '@/lib/utils';
 import { loadFileAsDataUrl, loadPhotoAsDataUrl, loadPhotoAsDataUrlForPdf, preRenderPdfPageToDataUrl, preRenderPlanImageWithAnnotationsToDataUrl, exportPDF as exportPDFHelper, printPDF as printPDFHelper, escapeHtml } from '@/lib/pdfBase';
 import { generateAndSendPdfReport } from '@/lib/email/client';
@@ -53,7 +59,8 @@ import { PLAN_INLINE_TITLE_WIDTH, planToolbarLayout } from '@/components/plans/t
 import ReservesSheet from '@/components/plans/ReservesSheet';
 import BuildingPickerSheet, { type BuildingItem } from '@/components/BuildingPickerSheet';
 import LevelPickerSheet, { type LevelItem } from '@/components/LevelPickerSheet';
-import { ensurePlanCached } from '@/lib/planCache';
+import { nativePlanMediaV3 } from '@/lib/nativePlanMediaV3';
+import { ensurePlanCached, syncPilotPdfs, syncPlansForOffline } from '@/lib/planCache';
 import { getExportTranslator, localeForExportLanguage } from '@/lib/exportLanguage';
 import {
   buildReservePhotoStackHtml,
@@ -272,6 +279,7 @@ async function fetchAsDataUrl(uri: string): Promise<string> {
 }
 
 async function exportPlanPDF(
+  reportAllowed: () => boolean,
   planName: string,
   chantierName: string,
   planBuilding: string | null | undefined,
@@ -288,6 +296,7 @@ async function exportPlanPDF(
   locale: string = 'fr-FR',
   planAnnotations: SitePlan['annotations'] = [],
 ) {
+  if (!reportAllowed()) return;
   const companyPalette = getPdfCompanyPalette(companiesForColor);
   const languageCode = locale.split('-')[0].toUpperCase();
   const displayBuilding = planBuilding || reserves.find(r => !!r.building)?.building || '';
@@ -359,9 +368,11 @@ async function exportPlanPDF(
   // On mobile, file:// paths are inaccessible from Print.printAsync's sandboxed WebView,
   // so we must read and base64-encode the file first (expo-file-system).
   // On web, we fetch via XHR/FileReader as before.
+  if (!reportAllowed()) return;
   let exportUri = planUri ?? null;
   if (planUri) {
     exportUri = await loadFileAsDataUrl(planUri, fileType);
+    if (!reportAllowed()) return;
   }
 
   const hasPins = pinsWithCoords.length > 0;
@@ -499,6 +510,7 @@ ${photosBlock}
 ${fallbackCanvasScript ? `<script>${fallbackCanvasScript}<\/script>` : ''}
 </body></html>`;
 
+  if (!reportAllowed()) return;
   if (Platform.OS === 'web') {
     const win = window.open('', '_blank');
     if (win) {
@@ -528,6 +540,7 @@ ${fallbackCanvasScript ? `<script>${fallbackCanvasScript}<\/script>` : ''}
 // Global chantier report — all buildings × all plans for a selected company
 // ─────────────────────────────────────────────────────────────────────────────
 async function exportGlobalReport(
+  reportAllowed: () => boolean,
   chantierName: string,
   chantierPlans: SitePlan[],
   filteredReserves: Reserve[],
@@ -544,6 +557,7 @@ async function exportGlobalReport(
   const STATUS_COLORS = RESERVE_STATUS_COLORS as Record<string, string>;
   const PRIORITY_COLORS = RESERVE_PRIORITY_COLORS as Record<string, string>;
 
+  if (!reportAllowed()) return;
   const companyPalette = getPdfCompanyPalette(companiesForColor);
 
   // The dialog already applied the filters and manual selection. Use exactly the rows in the preview.
@@ -631,6 +645,7 @@ async function exportGlobalReport(
         );
       };
 
+      if (!reportAllowed()) return;
       let planImgHtml = '';
       if (plan.uri) {
         // Use isPlanPdf() so plans without an explicit fileType (fileType===undefined,
@@ -883,6 +898,7 @@ ${orphanSectionHtml}
 </body>
 </html>`;
 
+  if (!reportAllowed()) return;
   if (Platform.OS === 'web') {
     const win = window.open('', '_blank');
     if (win) {
@@ -900,10 +916,35 @@ ${orphanSectionHtml}
   }
 }
 
+// Messages, badges and other unrelated updates to AppContext can arrive in
+// bursts during sync. Keep the mounted canvas and its controls out of that path.
+function usePlanInputs() {
+  const { isOnline } = useNetwork();
+  const {
+    reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
+    addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
+    updateReserveStatus, updateReserveFields,
+  } = useApp();
+  return {
+    isOnline, reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
+    addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
+    updateReserveStatus, updateReserveFields,
+  };
+}
+
 export default function PlansScreen() {
+  const inputs = usePlanInputs();
+  return <PlansContent {...inputs} />;
+}
+
+const PlansContent = React.memo(function PlansContent({
+  isOnline, reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
+  addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
+  updateReserveStatus, updateReserveFields,
+}: ReturnType<typeof usePlanInputs>) {
   const { t, i18n } = useTranslation();
   const copy = planCopy(i18n.resolvedLanguage ?? i18n.language ?? 'fr');
-  const { exportLanguage, setExportLanguage } = useLanguage();
+  const { effectiveLanguage, exportLanguage, setExportLanguage } = useLanguage();
   const exportT = useMemo(() => getExportTranslator(exportLanguage) as unknown as TFunc, [exportLanguage]);
   const pdfLocale = useMemo(() => localeForExportLanguage(exportLanguage), [exportLanguage]);
   const insets = useSafeAreaInsets();
@@ -917,12 +958,8 @@ export default function PlansScreen() {
     placeNonce: placeNonceParam,
     createReserve,
   } = useLocalSearchParams<{ focusPlanId?: string; focusReserveId?: string; focusPlanRequest?: string; placeReserveId?: string; placePlanId?: string; placeNonce?: string; createReserve?: string }>();
-  const {
-    reserves, companies, sitePlans, photos, activeChantierId, activeChantier, isLoading,
-    addSitePlan, updateSitePlan, deleteSitePlan, addSitePlanVersion, migrateReservesToPlan,
-    updateReserveStatus, updateReserveFields,
-  } = useApp();
-  const { permissions, user } = useAuth();
+  const { permissions, user, isSessionValidationPending } = useAuth();
+  const planSqlBlocked = useNativePlanWriteScopeV3(user);
   const inspectionOwner = useInspectionOwner();
   const inspection = useRef<InspectionHandle>(null);
   const canMovePins: boolean = Object.prototype.hasOwnProperty.call(permissions, 'canMovePins')
@@ -974,6 +1011,8 @@ export default function PlansScreen() {
   const [filtersDraft, setFiltersDraft] = useState<PlanFilters | null>(null);
   const showFilters = filtersDraft !== null;
   const [pickerOpen, setPickerOpen] = useState(false);
+  // A background sync must not change the reader's navigation callback.
+  const leavePlanPicker = useCallback(() => setPickerOpen(false), []);
   const [showPlanActions, setShowPlanActions] = useState(false);
   const [annotating, setAnnotating] = useState(false);
   const placingNew = placementReserveId === DRAFT_PIN_ID;
@@ -1520,6 +1559,27 @@ export default function PlansScreen() {
   const position = useMemo(() => planPosition(filteredPlans, activePlanId), [filteredPlans, activePlanId]);
   const currentPlan = position.current ?? null;
   const currentPlanId = currentPlan?.id ?? null;
+  const planChat = currentPlan && planChatContext(currentPlan);
+
+  // Explicit picker actions only. Never fetch the default sheet, neighbours,
+  // deep links or a restored selection on mount or after a background refresh.
+  const selection = useMemo(() => {
+    if (!(process.env.EXPO_PUBLIC_PLAN_READER_V2 === '1') || Platform.OS === 'web' ||
+        !isOnline || isSessionValidationPending || !user?.id || !user.organizationId || !activeChantierId ||
+        !['admin', 'conducteur', 'chef_equipe', 'super_admin'].includes(user.role)) return;
+    return selectedPlanReader(user.id, activeChantierId, effectiveLanguage);
+  }, [user, activeChantierId, effectiveLanguage, isOnline, isSessionValidationPending]);
+  React.useLayoutEffect(() => {
+    selection?.retain(currentPlan);
+  }, [selection, currentPlan]);
+  React.useLayoutEffect(() => () => selection?.cancel(), [selection]);
+  useFocusEffect(useCallback(() => {
+    if (!selection) return;
+    const stop = AppState.addEventListener('change', state => {
+      if (state !== 'active') selection.cancel();
+    });
+    return () => { stop.remove(); selection.cancel(); };
+  }, [selection]));
 
   function selectPlanScope(plan?: SitePlan | null) {
     const scope = scopeForPlan(plan, chantierHierarchyBuildings);
@@ -1528,7 +1588,9 @@ export default function PlansScreen() {
   }
 
   useEffect(() => {
-    if (Platform.OS === 'web' || !currentPlan?.uri || !isPlanPdf(currentPlan)) return;
+    if (Platform.OS === 'web' || !user?.id || isSessionValidationPending || !activeChantierId ||
+      !currentPlan?.uri || currentPlan.chantierId !== activeChantierId || !isPlanPdf(currentPlan)) return;
+    if (process.env.EXPO_PUBLIC_PLAN_MEDIA_V3_ORG && !user.organizationId) return;
     const isResolvable = (uri: string) => isManagedMediaRef(uri) || /^https?:\/\//i.test(uri);
     if (!isResolvable(currentPlan.uri)) return;
     const activePlan = currentPlan;
@@ -1536,11 +1598,11 @@ export default function PlansScreen() {
 
     const currentIndex = filteredPlans.findIndex(plan => plan.id === activePlan.id);
     const adjacentPlans = [filteredPlans[currentIndex - 1], filteredPlans[currentIndex + 1]];
-    let cancelled = false;
+    const warmup = planWarmup(user.id, currentMediaCacheUserId);
 
     async function waitForActivePlanReady(): Promise<void> {
       const deadline = Date.now() + 15_000;
-      while (!cancelled && readyPlanIdRef.current !== activePlan.id && Date.now() < deadline) {
+      while (!warmup.cancelled && readyPlanIdRef.current !== activePlan.id && Date.now() < deadline) {
         await new Promise<void>(resolve => setTimeout(resolve, 100));
       }
     }
@@ -1550,18 +1612,40 @@ export default function PlansScreen() {
     // at a time: active plan first, then its neighbours.
     void (async () => {
       await waitForActivePlanReady();
-      if (cancelled) return;
-      await ensurePlanCached(activePlanUri).catch(() => {});
+      if (nativePlanMediaV3(user)) {
+        // The foreground viewer already downloaded the selected PDF. Never
+        // retry a failed foreground grant from this speculative pass.
+        if (!user || !isOnline || readyPlanIdRef.current !== activePlan.id) return;
+        const neighbours = adjacentPlans.filter(plan => plan?.uri && plan.chantierId === activeChantierId && isPlanPdf(plan));
+        await warmup.run(() => syncPilotPdfs(user, neighbours, warmup.active).catch(() => {}));
+        return;
+      }
+      if (process.env.EXPO_PUBLIC_PLAN_READER_V2 === '1') {
+        // The viewer already has its authorized URL. One scoped batch covers
+        // missing durable copies instead of up to three independent grants.
+        const refs = [activePlanUri];
+        for (const plan of adjacentPlans) {
+          if (plan?.uri && plan.chantierId === activeChantierId && isPlanPdf(plan) && isResolvable(plan.uri))
+            refs.push(plan.uri);
+        }
+        await warmup.run(() => syncPlansForOffline(refs, { concurrency: 1, current: warmup.active }).catch(() => {}));
+        return;
+      }
+      await warmup.run(async () => {
+        await ensurePlanCached(activePlanUri).catch(() => {});
+      });
       for (const plan of adjacentPlans) {
-        if (cancelled) return;
-        if (plan?.uri && isPlanPdf(plan) && isResolvable(plan.uri)) {
-          await ensurePlanCached(plan.uri).catch(() => {});
+        if (!warmup.active()) return;
+        if (plan?.uri && plan.chantierId === activeChantierId && isPlanPdf(plan) && isResolvable(plan.uri)) {
+          const uri = plan.uri;
+          await warmup.run(() => ensurePlanCached(uri).catch(() => {}));
         }
       }
     })();
 
-    return () => { cancelled = true; };
-  }, [currentPlan?.id, currentPlan?.uri, currentPlan?.fileType, filteredPlans]);
+    return warmup.cancel;
+  }, [currentPlan?.id, currentPlan?.uri, currentPlan?.fileType, currentPlan?.chantierId,
+    filteredPlans, activeChantierId, user?.id, user?.organizationId, user?.role, user?.companyId, isSessionValidationPending, nativePlanMediaV3(user) && isOnline]);
 
   const allPlanReserves = useMemo(() => {
     // Filtres systématiques du plan :
@@ -1594,6 +1678,18 @@ export default function PlansScreen() {
     if (levelFilter !== 'all') list = list.filter(r => r.level === levelFilter || r.id === focusedPinId);
     return list;
   }, [allPlanReserves, statusFilter, companyFilter, levelFilter, focusedPinId]);
+
+  const currentPage = useCallback(() => {
+    if (!currentPlan) return;
+    const image = pdfViewerRef.current?.currentSheetImage?.(currentPlan.id,currentPlan.uri ?? '');
+    if (!image) return;
+    const planPins = planReserves.flatMap(r => {
+      const number = pinNumberMap.get(r.id);
+      if (!number || r.planX == null || r.planY == null || r.archivedAt) return [];
+      return [{number,x:r.planX,y:r.planY,title:r.title || '',status:r.status}];
+    });
+    return { image, planPins };
+  }, [currentPlan, planReserves, pinNumberMap]);
 
   // ── Pastille provisoire du mode placement ───────────────────────────────────
   // Only for the viewer. No reserve ID or plan number is allocated before the form is saved.
@@ -1629,13 +1725,35 @@ export default function PlansScreen() {
     return [...planReserves.filter(r => r.id !== placementReserve.id), draftPin];
   }, [planReserves, placementReserve, placementDraftOnPlan, currentPlanId, placingNew]);
 
+  // Pilot exports require a new report grant. A plan viewer grant never
+  // authorizes legacy generation, hidden rendering, printing or email.
+  const reports = useNativePlanReportsV3(activeChantierId, reserves, exportLanguage, currentPlanId);
+  const unknownMediaOwner = Platform.OS !== 'web' && !!process.env.EXPO_PUBLIC_PLAN_MEDIA_V3_ORG &&
+    !user?.organizationId;
+  const legacyReports = permissions.canExport && !unknownMediaOwner && !nativePlanMediaV3(user) && !reports.pilot;
+  const canExportReports = legacyReports || reports.allowed;
+  const reportScopeKey = JSON.stringify([user?.id, user?.organizationId, user?.role, user?.companyId,
+    activeChantierId, currentPlanId, reports.pilot]);
+  const reportAccess = useMemo(() => canExportReports ? Symbol(reportScopeKey) : null,
+    [canExportReports, reportScopeKey]);
+  const activeReportAccess = useRef<symbol | null>(null);
+  React.useLayoutEffect(() => {
+    activeReportAccess.current = reportAccess;
+    if (!canExportReports) {
+      setPdfModalVisible(false);
+      reportSelection.current = null;
+    }
+    return () => { activeReportAccess.current = null; };
+  }, [reportAccess, canExportReports]);
+  const reportAllowed = () => !!reportAccess && activeReportAccess.current === reportAccess;
   const reportRows = useMemo(
-    () => pdfModalVisible ? enrichReserveListForPdf(chantierReserves, photos) : [],
-    [pdfModalVisible, chantierReserves, photos],
+    () => canExportReports && pdfModalVisible
+      ? reports.pilot ? chantierReserves.filter(r => !r.deletedAt && !r.archivedAt) : enrichReserveListForPdf(chantierReserves, photos)
+      : [],
+    [canExportReports, pdfModalVisible, chantierReserves, photos, reports.pilot],
   );
-  const reportScopeKey = JSON.stringify([user?.id, activeChantierId, currentPlanId]);
   function openPdfModal() {
-    if (!permissions.canExport) {
+    if (!reportAllowed()) {
       Alert.alert(t('common.error'), t('common.accessDenied', { defaultValue:
         i18n.language.startsWith('es') ? 'Exportación no autorizada.' :
           i18n.language.startsWith('en') ? 'You cannot export reports.' : 'Export non autorisé.',
@@ -1646,13 +1764,19 @@ export default function PlansScreen() {
   }
 
   const submitPlanReport: PickerProps<Reserve>['onSubmit'] = async (rows, scope, action, email, meta) => {
-    if (!permissions.canExport || !currentPlan || submittingReport.current || !rows.length || scope === 'list') return;
+    if (!reportAllowed() || !currentPlan || submittingReport.current || !rows.length || scope === 'list') return;
     const available = new Set(reportRows);
     if (rows.some(row => !available.has(row) || (scope === 'plan' && row.planId !== currentPlan.id))) return;
+    if (reports.pilot ? (action !== 'share' || email || !reports.allowed) : !reports.legacy()) return;
     if (action === 'email' && scope !== 'global') return;
     submittingReport.current = true;
     setPdfLoading(true);
     try {
+      if (reports.pilot) {
+        await reports.share('global_reserves', rows);
+        setPdfModalVisible(false);
+        return;
+      }
       if (action === 'email') {
         await handleEmailReport(rows, email, meta.company);
         return;
@@ -1676,6 +1800,7 @@ export default function PlansScreen() {
               )
           );
           for (let i = 0; i < plansToCapture.length; i++) {
+            if (!reportAllowed()) return;
             const plan = plansToCapture[i];
             const imagePlan = !isPlanPdf(plan);
             setGlobalReportProgress({ current: i + 1, total: plansToCapture.length, planName: plan.name });
@@ -1687,6 +1812,7 @@ export default function PlansScreen() {
         }
 
         await exportGlobalReport(
+          reportAllowed,
           activeChantier?.name ?? '',
           chantierPlans,
           rows,
@@ -1702,6 +1828,7 @@ export default function PlansScreen() {
         );
       } else {
         await exportPlanPDF(
+          reportAllowed,
           currentPlan.name ?? 'Plan',
           activeChantier?.name ?? '',
           currentPlan.building ?? null,
@@ -1730,6 +1857,7 @@ export default function PlansScreen() {
   };
 
   async function handleEmailReport(filteredReserves: Reserve[], recipients: string, company: string | null) {
+    if (!reportAllowed() || !reports.legacy()) return;
     const emails = recipients.split(/[,;\s]+/).map(e => e.trim().toLowerCase()).filter(Boolean);
     if (!emails.length || emails.some(e => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e))) {
       Alert.alert(t('plansScreen.alerts.emailRequiredTitle'), t('plansScreen.alerts.emailRequired'));
@@ -1794,6 +1922,7 @@ export default function PlansScreen() {
         fileType: (p as any).fileType ?? undefined,
       }));
 
+      if (!reportAllowed()) return;
       const result = await generateAndSendPdfReport({
         usePlanPinNumbers: true,
         chantierName: activeChantier?.name ?? '',
@@ -1807,6 +1936,7 @@ export default function PlansScreen() {
         sendByEmail: true,
       });
 
+      if (!reportAllowed()) return;
       if (!result.success) {
         Alert.alert(t('plansScreen.alerts.sendErrorTitle'), result.error ?? t('plansScreen.alerts.sendReportFailed'));
         return;
@@ -1822,7 +1952,7 @@ export default function PlansScreen() {
             encoding: FileSystem.EncodingType.Base64,
           });
           const canShare = await Sharing.isAvailableAsync();
-          if (canShare) {
+          if (canShare && reportAllowed()) {
             setPdfModalVisible(false);
             await Sharing.shareAsync(fileUri, {
               mimeType: 'application/pdf',
@@ -2455,6 +2585,9 @@ export default function PlansScreen() {
   }
 
   function handleSelectPlan(planId: string) {
+    if (!placementReserveId && !annotating && !importing && AppState.currentState === 'active') {
+      selection?.select(chantierPlans.find(plan => plan.id === planId));
+    }
     if (planId === currentPlanId) return;
     setSelected(null);
     setPanelView('list');
@@ -2480,7 +2613,16 @@ export default function PlansScreen() {
     setCompanyFilter('all'); setLevelFilter('all'); setStatusFilter('all');
   }
 
+  // File uploads happen before the mutation hook. Do not upload a file that
+  // cannot be attached to a plan, including after a change of organization.
+  function blockLegacyFileChange() {
+    if (!planSqlBlocked()) return false;
+    Alert.alert('Modification suspendue', 'Les changements de fichiers et de versions ne sont pas disponibles sur ce chantier.');
+    return true;
+  }
+
   async function handleImportPlan() {
+    if (blockLegacyFileChange()) return;
     if (!currentPlanId || !currentPlan) return;
     setImporting(true);
     try {
@@ -2507,6 +2649,7 @@ export default function PlansScreen() {
             Alert.alert(t('plansScreen.alerts.emptyDxfTitle'), t('plansScreen.alerts.emptyDxf'));
             return;
           }
+          if (blockLegacyFileChange()) return;
           const { url: dxfStorageUrl, error: dxfUploadError } = await uploadDocumentDetailed(asset.uri, `plan_dxf_${currentPlanId}_${docName}`, 'application/octet-stream');
           const dxfUri = dxfStorageUrl ?? asset.uri;
           setDxfData(prev => ({ ...prev, [currentPlanId]: parsed }));
@@ -2522,6 +2665,7 @@ export default function PlansScreen() {
           }
           return;
         }
+        if (blockLegacyFileChange()) return;
         const { url: storageUrl, error: uploadError } = await uploadDocumentDetailed(asset.uri, `plan_${currentPlanId}_${docName}`, asset.mimeType ?? undefined);
         const finalUri = storageUrl ?? asset.uri;
         setDxfData(prev => {
@@ -2556,6 +2700,7 @@ export default function PlansScreen() {
   }
 
   function openRevisionModal() {
+    if (blockLegacyFileChange()) return;
     if (!currentPlan) return;
     const siblings = chantierPlans.filter(p => p.id === currentPlan.id || p.parentPlanId === currentPlan.id || currentPlan.parentPlanId === p.id);
     const nextCode = `R${String(siblings.length + 1).padStart(2, '0')}`;
@@ -2564,6 +2709,7 @@ export default function PlansScreen() {
   }
 
   async function handleCreateRevision() {
+    if (blockLegacyFileChange()) return;
     if (!currentPlan || !revisionModal.code.trim()) return;
     setImporting(true);
     setRevisionModal(prev => ({ ...prev, visible: false }));
@@ -2577,6 +2723,7 @@ export default function PlansScreen() {
           return;
         }
         const revDocExt = asset.name.split('.').pop()?.toLowerCase() ?? '';
+        if (blockLegacyFileChange()) return;
         const { url: storageUrl, error: revUploadError } = await uploadDocumentDetailed(
           asset.uri,
           `plan_rev_${genId()}_${asset.name}`,
@@ -2621,6 +2768,7 @@ export default function PlansScreen() {
   }
 
   function handleAddPlan() {
+    if (blockLegacyFileChange()) return;
     if (!activeChantierId) return;
     const bldg = chantierHierarchyBuildings.find(b => b.id === selectedBuilding);
     const lvl = bldg?.levels.find(l => l.id === selectedLevel);
@@ -2634,6 +2782,7 @@ export default function PlansScreen() {
   }
 
   function handleDeletePlanFile() {
+    if (blockLegacyFileChange()) return;
     if (!currentPlan?.uri) return;
     Alert.alert(
       t('plansScreen.alerts.removeFileTitle'),
@@ -2663,6 +2812,7 @@ export default function PlansScreen() {
   }
 
   function handleDeletePlan() {
+    if (blockLegacyFileChange()) return;
     if (!currentPlanId || !currentPlan) return;
     const linkedReserves = reserves.filter(r => r.planId === currentPlanId);
     const msg = linkedReserves.length > 0
@@ -2691,6 +2841,7 @@ export default function PlansScreen() {
   }
 
   async function importFileForNewPlan() {
+    if (blockLegacyFileChange()) return;
     setNewPlanModal(p => ({ ...p, uploading: true }));
     try {
       const result = await DocumentPicker.getDocumentAsync({
@@ -2705,6 +2856,10 @@ export default function PlansScreen() {
         const isPdfFile = ext === 'pdf' || asset.mimeType === 'application/pdf';
         const fileType: 'pdf' | 'image' | 'dxf' = isDxf ? 'dxf' : isPdfFile ? 'pdf' : 'image';
         const mimeType = isDxf ? 'application/octet-stream' : (asset.mimeType ?? undefined);
+        if (blockLegacyFileChange()) {
+          setNewPlanModal(p => ({ ...p, uploading: false }));
+          return;
+        }
         const { url: storageUrl } = await uploadDocumentDetailed(asset.uri, `plan_new_${genId()}_${docName}`, mimeType);
         const finalUri = storageUrl ?? asset.uri;
         const autoName = docName.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
@@ -2723,6 +2878,7 @@ export default function PlansScreen() {
   }
 
   function handleConfirmNewPlan() {
+    if (blockLegacyFileChange()) return;
     if (!activeChantierId || !newPlanModal.name.trim() || !newPlanModal.uri) return;
     const newPlan: SitePlan = {
       id: genId(), chantierId: activeChantierId,
@@ -3532,9 +3688,9 @@ export default function PlansScreen() {
                     <Ionicons name="options-outline" size={20} color={C.primary} />
                   </TouchableOpacity>
                 )}
-                {currentPlan?.uri && isPlanFile && currentPlan.chantierId === activeChantierId && !inline && (
+                {currentPlan?.uri && isPlanFile && currentPlan.chantierId === activeChantierId && !inline && planChat && (
                   <SiteAction task="chat" planTool iconOnly projectId={currentPlan.chantierId}
-                    focus={{kind:'plan',id:currentPlan.id}} contextLabel={currentPlan.name}/>
+                    focus={planChat.focus} contextLabel={planChat.label} viewerRef={pdfViewerRef}/>
                 )}
                 {pinControlsInline && pinSizeControls}
               </View>
@@ -3543,18 +3699,9 @@ export default function PlansScreen() {
                   {currentPlan?.uri && isPlanFile && currentPlan.chantierId === activeChantierId && <>
                     <SiteAction task="plan" planTool iconOnly={!showLabels} projectId={currentPlan.chantierId}
                       targetId={currentPlan.id} contextLabel={currentPlan.name}
-                      currentPage={() => {
-                        const image = pdfViewerRef.current?.currentSheetImage?.(currentPlan.id,currentPlan.uri ?? '');
-                        if (!image) return;
-                        const planPins = planReserves.flatMap(r => {
-                          const number = pinNumberMap.get(r.id);
-                          if (!number || r.planX == null || r.planY == null || r.archivedAt) return [];
-                          return [{number,x:r.planX,y:r.planY,title:r.title || '',status:r.status}];
-                        });
-                        return { image, planPins };
-                      }}/>
-                    {inline && <SiteAction task="chat" planTool iconOnly projectId={currentPlan.chantierId}
-                      focus={{kind:'plan',id:currentPlan.id}} contextLabel={currentPlan.name}/>}
+                      currentPage={currentPage} viewerRef={pdfViewerRef} selection={selection}/>
+                    {inline && planChat && <SiteAction task="chat" planTool iconOnly projectId={currentPlan.chantierId}
+                      focus={planChat.focus} contextLabel={planChat.label} viewerRef={pdfViewerRef}/>}
                   </>}
                   {inspectionOwner && currentPlan?.uri && isPlanFile ? (
                     <VideoInspection
@@ -3669,6 +3816,8 @@ export default function PlansScreen() {
               <PdfPlanViewer
                 key={currentPlanId}
                 ref={pdfViewerRef}
+                mediaPlan={currentPlan!}
+                selectionDisplay={selection?.display}
                 planUri={currentPlan!.uri!}
                 planId={currentPlanId!}
                 isImagePlan={isImagePlan}
@@ -4079,7 +4228,7 @@ export default function PlansScreen() {
                   <View style={styles.tabletPanelHdr}>
                     <Ionicons name="list-outline" size={14} color={C.primary} />
                     <Text style={styles.tabletPanelTitle}>{planReserves.length > 0 ? commonReserveText(planReserves.length) : t('plansUi.reserves')}</Text>
-                    {permissions.canExport && (
+                    {canExportReports && (
                       <TouchableOpacity style={styles.exportBtn} onPress={openPdfModal} accessibilityLabel={t('plansUi.exportPdf')}>
                         <Ionicons name="document-text-outline" size={13} color={C.primary} />
                         <Text style={styles.exportBtnText}>PDF</Text>
@@ -4136,7 +4285,7 @@ export default function PlansScreen() {
           onReservePress={(r) => { setSelected(r); }}
           onExport={openPdfModal}
           canCreate={canAddOnPlan}
-          canExport={permissions.canExport}
+          canExport={canExportReports}
           onAdd={startNewPlacement}
           highlightedReserveId={highlightedReserveId}
           sheetHeight={availableHeight}
@@ -4176,7 +4325,10 @@ export default function PlansScreen() {
               <PlanPicker key={JSON.stringify([activeChantierId, user?.id])} copy={copy} plans={filteredPlans}
                 all={orderedPlans} currentId={currentPlanId} counts={reserveCountByPlanId}
                 scopeTitle={selectedLevel !== 'all' ? copy.level : selectedBuilding !== 'all' ? copy.building : undefined}
-                choose={selectFromAllPlans} short={compact} />
+                choose={selectFromAllPlans} short={compact}
+                reader={selection && activeChantierId && !placementReserveId && !annotating && !importing
+                  ? { projectId: activeChantierId, lang: effectiveLanguage, leave: leavePlanPicker }
+                  : undefined} />
             ) : (
               <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 8 }}>
                 <Text style={styles.planTitle}>{currentPlan?.name}</Text>
@@ -4249,7 +4401,7 @@ export default function PlansScreen() {
         </KeyboardAvoidingView>
       </Modal>
 
-      {pdfModalVisible && currentPlan && permissions.canExport && (
+      {pdfModalVisible && currentPlan && canExportReports && (
         <ReportPicker<Reserve>
           key={reportScopeKey}
           scopeKey={reportScopeKey}
@@ -4263,7 +4415,8 @@ export default function PlansScreen() {
           onLanguage={setExportLanguage}
           uiLanguage={i18n.resolvedLanguage ?? i18n.language}
           busy={pdfLoading}
-          allowEmail="global"
+          allowEmail={reports.pilot ? undefined : 'global'}
+          shareListOnly={reports.pilot}
           progress={globalReportProgress ? t('plansScreen.pdf.renderingPlan', {
             current: globalReportProgress.current, total: globalReportProgress.total,
           }) + ' · ' + globalReportProgress.planName : undefined}
@@ -4611,10 +4764,11 @@ export default function PlansScreen() {
       {/* Hidden PDF plan viewer — pre-renders each PDF plan page to JPEG for the
           global report on native. On web, PDF.js in preRenderPdfPageToDataUrl()
           handles this directly without needing a mounted WebView component. */}
-      {Platform.OS !== 'web' && preRenderState !== null && (
+      {Platform.OS !== 'web' && legacyReports && preRenderState !== null && (
         <View style={{ position: 'absolute', left: -9999, width: 720, height: 540, opacity: 0, pointerEvents: 'none' }}>
           <PdfPlanViewer
             ref={preRenderRef}
+            mediaPlan={sitePlans.find(p => p.id === preRenderState.planId)}
             planUri={preRenderState.uri}
             planId={preRenderState.planId}
             isImagePlan={preRenderState.isImagePlan}
@@ -4634,7 +4788,7 @@ export default function PlansScreen() {
       )}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: C.bg },

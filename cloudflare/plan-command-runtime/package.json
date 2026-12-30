@@ -1,0 +1,9 @@
+{
+  "name": "plan-command-runtime",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "aws4fetch": "1.0.20",
+    "pg": "8.16.3"
+  }
+}

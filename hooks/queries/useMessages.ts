@@ -1,8 +1,13 @@
+import { mergeRecentMessages } from '@/lib/mergeRecentMessages';
+import { wakeSubscriptionRecovery } from '@/lib/wakeSubscriptions';
+import { nativeSyncV2 } from '@/lib/nativeSyncV2';
+import { wakeMessages, messageSubscription } from '@/lib/androidWakeReceipt';
 import * as Crypto from 'expo-crypto';
 import { projectMessageReactions } from '@/lib/messageReactions';
 import { showAlert } from '@/lib/appAlert';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, AppStateStatus } from 'react-native';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { planWakeRefresh } from '@/lib/planWakeRefresh';
+import { AppState, AppStateStatus, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
@@ -63,10 +68,17 @@ function trimMessagesForClient(input: Message[]): Message[] {
 
 export function useMessages() {
   const { user } = useAuth();
+  // Wake receipts belong to the exact authenticated profile. Rebind
+  // subscriptions when a provisional profile is replaced at startup.
+  const subscriptionOwner = nativeSyncV2 ? user : undefined;
+  const wakeOwner = useRef(user);
+  wakeOwner.current = user;
   const { isOnline, enqueueOperation, enqueueOperationDurable, registerReloadHandler, queue } = useNetwork();
   const [messages, setMessages] = useState<Message[]>([]);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
   const [reconnectSeq, setReconnectSeq] = useState(0);
+  const [wakeRecent] = useState(planWakeRefresh);
+  useLayoutEffect(() => wakeRecent.retire, [wakeRecent, user?.id, user?.role, user?.organizationId]);
 
   const userNameRef = useRef<string>(user?.name ?? '');
   useEffect(() => { userNameRef.current = user?.name ?? ''; }, [user?.name]);
@@ -98,6 +110,10 @@ export function useMessages() {
   // Bug 4: callback ref for AppContext to receive incoming messages without duplicate realtime subscription
   const incomingMessageHandlerRef = useRef<((msg: Message, raw: any) => void) | null>(null);
 
+  // A socket restart is not a new account. On Android keep the live list
+  // (including offline work) instead of clearing it and rereading a possibly
+  // older 2,500-message disk snapshot while the same account reconnects.
+  const hydrateSequence = (Platform.OS === 'android' || nativeSyncV2) ? 0 : reconnectSeq;
   useEffect(() => {
     if (!user) return;
     // Clear stale messages from previous account immediately
@@ -106,8 +122,9 @@ export function useMessages() {
     if (user.role === 'magasinier') return;
     // Bug 6: namespace cache by userId so different accounts don't share cached messages
     const cacheKey = isSupabaseConfigured ? MESSAGES_CACHE_PREFIX + user.id : MOCK_MESSAGES_KEY;
+    let live = true;
     AsyncStorage.getItem(cacheKey).then(raw => {
-      if (raw) {
+      if (live && raw) {
         try {
           const cached: Message[] = JSON.parse(raw);
           // Bug 3 (already fixed): recalculate isMe based on current user
@@ -125,16 +142,16 @@ export function useMessages() {
         } catch {}
       }
     }).catch(() => {});
-    if (!isSupabaseConfigured) return;
-    loadedChannelIdsRef.current.clear();
-    loadRecentMessages();
-  }, [user?.id, user?.role, reconnectSeq]);
+    if (isSupabaseConfigured) loadRecentMessages();
+    return () => { live = false; };
+  }, [user?.id, user?.role, hydrateSequence]);
 
   async function loadRecentMessages() {
-    if (!isSupabaseConfigured || user?.role === 'magasinier') return;
+    const current = wakeRecent.current();
+    if (!isSupabaseConfigured || !user || user.role === 'magasinier') return;
     // Guard: don't hit Supabase with an expired JWT — it returns [] under RLS
     // and would clear all cached messages. Also avoids a pointless round-trip.
-    if (!(await isSupabaseSessionValid())) return;
+    if (!(await isSupabaseSessionValid()) || !current()) return;
     try {
       // Bug 7: filter by organization_id when available to avoid cross-org messages
       let query = supabase
@@ -144,7 +161,12 @@ export function useMessages() {
         .limit(300);
       const orgId = orgIdRef.current;
       if (orgId) query = query.eq('organization_id', orgId);
+      // A new authorized post-write or recovery read supersedes an
+      // unsent wake, never an older request sent before reconnection.
+      wakeRecent.cancel();
+      const confirm = wakeMessages(user);
       const { data, error } = await query;
+      if (!current()) return;
       if (error) {
         console.warn('[useMessages] loadRecentMessages error:', error.code, error.message);
         return;
@@ -153,30 +175,16 @@ export function useMessages() {
         const userName = userNameRef.current;
         const msgs = data.map((r: any) => toMessage(r, userName));
         setMessages(prev => {
+          if (!current()) return prev;
           // Merge: prefer fresh Supabase data for existing messages
           // (readBy, read, reactions may have changed server-side)
           // but keep cached-only messages (offline creates, older than 200 limit)
-          const freshMap = new Map(msgs.map(m => [m.id, m]));
-          let changed = false;
-          const updated = prev.map(m => {
-            const fresh = freshMap.get(m.id);
-            if (!fresh) return m;
-            freshMap.delete(m.id);
-            changed = true;
-            return { ...m, ...fresh };
-          });
-          const newOnes = Array.from(freshMap.values());
-          if (!changed && newOnes.length === 0) return prev;
-          const merged = [...updated, ...newOnes];
-          merged.sort((a, b) => {
-            const timeDiff = getMessageTimeMs(a) - getMessageTimeMs(b);
-            return timeDiff !== 0 ? timeDiff : a.id.localeCompare(b.id);
-          });
-          return trimMessagesForClient(merged);
+          return mergeRecentMessages<Message>(prev, msgs, sortMessagesAsc, trimMessagesForClient, nativeSyncV2);
         });
       } else {
         console.warn('[useMessages] loadRecentMessages returned empty. data:', data);
       }
+      if (Array.isArray(data)) confirm?.();
     } catch (err) {
       console.warn('[useMessages] loadRecentMessages exception:', err);
     }
@@ -202,6 +210,7 @@ export function useMessages() {
     if (!isSupabaseConfigured || !user || user.role === 'magasinier') return;
 
     const channelName = `messages-realtime-v2-${user.id}`;
+    const watched = messageSubscription(user);
     const globalSub = supabase
       .channel(channelName)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload: any) => {
@@ -242,10 +251,13 @@ export function useMessages() {
         setMessages(prev => prev.filter(m => m.id !== payload.old.id));
       })
       .subscribe((status: string) => {
+        watched.status(status);
         const isNowConnected = status === 'SUBSCRIBED';
         setRealtimeConnected(isNowConnected);
         // Reconnexion : recharger les messages manqués pendant la déconnexion
-        if (isNowConnected && realtimeWasConnectedRef.current) {
+        // An unsent foreground read will include the gap. A read already
+        // in flight cannot cover it, so reconnect immediately as before.
+        if (isNowConnected && realtimeWasConnectedRef.current && !wakeRecent.pending()) {
           console.log('[useMessages] Realtime reconnected — reloading recent messages');
           loadRecentMessagesRef.current();
         }
@@ -254,8 +266,8 @@ export function useMessages() {
         }
       });
 
-    return () => { supabase.removeChannel(globalSub); };
-  }, [user?.id, user?.role, reconnectSeq]);
+    return () => { watched.close(); supabase.removeChannel(globalSub); };
+  }, [user?.id, user?.role, reconnectSeq, wakeRecent, subscriptionOwner]);
 
   const addMessage = useCallback((
     channelId: string,
@@ -529,6 +541,7 @@ export function useMessages() {
   // Recharger les messages quand l'app revient en premier plan
   useEffect(() => {
     if (!isSupabaseConfigured) return;
+    const recovery = wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1), ['messages-realtime-v2-']);
     let backgroundAt = 0;
     let lastReconnectAt = 0;
     const subscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
@@ -538,14 +551,20 @@ export function useMessages() {
         if (sleptMs <= 5000) return;
         if (sleptMs > 5000 && Date.now() - lastReconnectAt > 2000) {
           lastReconnectAt = Date.now();
-          setReconnectSeq(seq => seq + 1);
+          if ((Platform.OS === 'android' || nativeSyncV2)) {
+            loadedChannelIdsRef.current.clear();
+            if (nativeSyncV2) wakeRecent.request(() => loadRecentMessagesRef.current());
+            else loadRecentMessagesRef.current();
+          }
+          recovery.resume(nativeSyncV2 && sleptMs <= 30_000 ? wakeOwner.current : undefined);
         }
       } else if (nextState === 'background' || nextState === 'inactive') {
+        recovery.cancel();
         backgroundAt = Date.now();
       }
     });
-    return () => subscription.remove();
-  }, []);
+    return () => { recovery.cancel(); subscription.remove(); };
+  }, [wakeRecent]);
 
   // Enregistrer le handler de rechargement auprès du NetworkContext
   // pour recharger les messages après la synchronisation de la file offline

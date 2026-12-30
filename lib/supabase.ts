@@ -1,3 +1,6 @@
+import { wakeHeartbeat } from './wakeHeartbeat';
+import { nativeSyncV2 } from './nativeSyncV2';
+import { createListPool, listKind, queuedListGets, queueOpaqueList } from './mobileListReads';
 import { createClient } from '@supabase/supabase-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform, AppState } from 'react-native';
@@ -238,6 +241,8 @@ function timeoutForUrl(url: string): number {
   return FETCH_TIMEOUT_REST_MS;
 }
 
+const scheduleList = createListPool(undefined, nativeSyncV2);
+const joinQueuedGet = queuedListGets();
 function fetchWithTimeout(input: any, init?: any): Promise<Response> {
   const url = typeof input === 'string' ? input : (input?.url ?? String(input));
   const method = String(init?.method ?? input?.method ?? 'GET').toUpperCase();
@@ -263,7 +268,7 @@ function fetchWithTimeout(input: any, init?: any): Promise<Response> {
       .finally(() => clearTimeout(timer));
   };
 
-  return runTimedIdempotentRetry({
+  const dispatch = () => runTimedIdempotentRetry({
     method,
     firstTimeoutMs,
     retryTimeoutMs,
@@ -273,6 +278,23 @@ function fetchWithTimeout(input: any, init?: any): Promise<Response> {
       console.warn(`[supabase-fetch] timeout ${elapsedMs}ms (socket mort probable) — retry ${recoveryMs}ms sur connexion neuve: ${method} ${url.split('?')[0]}`);
     },
   });
+  // Queue only reads already bound to this user's token. A missing credential
+  // must not be resolved after a different account signs in.
+  const kind = Platform.OS === 'web' ? undefined : listKind(url,method,SUPABASE_URL,nativeSyncV2);
+  if (!kind) return dispatch();
+  const requestHeaders = new Headers(init?.headers ?? input?.headers ?? {});
+  const header = requestHeaders.get('authorization');
+  if (!header || header === 'Bearer ' + SUPABASE_KEY) return dispatch();
+  if (!jwtAuthClaims(header.replace(/^Bearer\s+/i,''))) {
+    // Opaque credentials do not enter the JWT coalescer or authorize a
+    // stored-session substitution. Preserve the request's original headers.
+    return nativeSyncV2 && queueOpaqueList(header, SUPABASE_KEY)
+      ? scheduleList(kind,upstream,dispatch) : dispatch();
+  }
+  if (nativeSyncV2 && method === 'GET' && !upstream && kind === 'other') {
+    return joinQueuedGet(url, requestHeaders, task => scheduleList(kind, undefined, task), dispatch);
+  }
+  return scheduleList(kind,upstream,dispatch);
 }
 
 let lockChain: Promise<unknown> = Promise.resolve();
@@ -331,6 +353,7 @@ function safeLock<R>(_name: string, acquireTimeoutMs: number, fn: () => Promise<
 
 const configuredSupabase: SupabaseClientType | null = isSupabaseConfigured
   ? createClient(SUPABASE_URL!, SUPABASE_KEY!, {
+      ...(nativeSyncV2 ? { realtime: { heartbeatCallback: wakeHeartbeat.heartbeat } } : {}),
       auth: {
         storage: SsrSafeStorage,
         autoRefreshToken: true,

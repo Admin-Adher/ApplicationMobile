@@ -63,6 +63,13 @@
   max-width: 430px;
 }
 .pair button[data-task] { padding-inline: 8px; }
+.pair:has(> [data-site-shortcut]) {
+  width: 100%;
+  max-width: 34rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14.5rem), 1fr));
+  grid-auto-rows: 1fr;
+  gap: 12px;
+}
 .document.document {
   grid-template-columns: 52px minmax(0, 1fr) auto;
   min-width: 0;

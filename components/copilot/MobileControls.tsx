@@ -1,3 +1,4 @@
+import { planListWindow } from '../../lib/copilot/planListWindow';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -38,17 +39,18 @@ function fold(value: string) {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 
-export function Options({ copy, options, selected, pick, empty }: {
-  copy: MobileCopy; options: Choice[]; selected: string; pick(id: string): void; empty?: string;
+export function Options({ copy, options, selected, pick, empty, planPicker }: {
+  copy: MobileCopy; options: Choice[]; selected: string; pick(id: string): void; empty?: string; planPicker?: boolean;
 }) {
   const [query, setQuery] = useState('');
   const needle = fold(query.trim());
-  const rows = options.filter(row => fold(row.label + ' ' + (row.detail ?? '')).includes(needle));
+  const rows = planPicker && !needle ? options :
+    options.filter(row => fold(row.label + ' ' + (row.detail ?? '')).includes(needle));
   return (
     <View style={[s.grow, s.spacing]}>
       <TextInput autoFocus={options.length > 10} style={s.input} value={query} onChangeText={setQuery}
         placeholder={copy.filter} placeholderTextColor={C.textSub} accessibilityLabel={copy.filter} />
-      <FlatList keyboardShouldPersistTaps="handled" data={rows} keyExtractor={row => row.id}
+      <FlatList {...(planPicker ? planListWindow : {})} keyboardShouldPersistTaps="handled" data={rows} keyExtractor={row => row.id}
         ListHeaderComponent={empty ? <Action title={empty} icon="apps-outline" onPress={() => pick('')} /> : null}
         ListEmptyComponent={<Text style={s.sub}>{copy.noResults}</Text>}
         renderItem={({ item }) => (

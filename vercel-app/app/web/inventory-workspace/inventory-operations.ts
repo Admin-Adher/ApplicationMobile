@@ -62,7 +62,7 @@ export async function lookupInventoryBarcode(code: string, language: InventoryLa
 }
 
 export async function uploadInventoryPhoto(file: File, projectId: string, productId: string) {
-  return uploadRegisteredWebFile('photos', file, `inventory_${projectId}_${productId}`);
+  return uploadRegisteredWebFile('photos', file, `inventory_${projectId}_${productId}`, { destination: 'inventory_products' });
 }
 
 export async function recordInventoryMovement(input: InventoryMovementMutation): Promise<InventoryMutationOutcome> {

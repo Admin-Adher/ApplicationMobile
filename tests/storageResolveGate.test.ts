@@ -27,7 +27,9 @@ describe('Private PDF and media resolution',()=>{
       .mockResolvedValueOnce(null);
     mocks.sign.mockResolvedValue([]);
     expect((await read()).status).toBe(200);
-    expect(mocks.authenticate).toHaveBeenCalledWith(expect.anything(),undefined,{checkMediaClient:true});
+    expect(mocks.authenticate).toHaveBeenCalledWith(expect.anything(),undefined,{
+      checkMediaClient:true,reportUnavailable:true,combineMediaChecks:true,readMediaRefs:expect.any(Function),
+    });
     expect(mocks.sign).toHaveBeenCalledWith(auth,['btmedia://example'],600);
     expect((await read()).status).toBe(426);
     expect((await read()).status).toBe(401);
@@ -36,10 +38,54 @@ describe('Private PDF and media resolution',()=>{
     expect(mocks.gate).not.toHaveBeenCalled();
   });
 
+  it('bounds and normalizes references once for the verified user and the resolver',async()=>{
+    const auth={authority:{userId:'owner'},supabase:{},mediaGate:{allowed:true,status:200}};
+    let loaded:string[] = [];
+    mocks.authenticate.mockImplementationOnce(async (_req,_client,opts)=>{
+      loaded=await opts.readMediaRefs('owner');
+      return auth;
+    });
+    const refs = [' ref ','ref',...Array.from({length:105},(_,i)=>String(i))];
+    mocks.sign.mockResolvedValue([]);
+    const result=await handle(new Request('https://test.invalid/api/storage/resolve',{
+      method:'POST',body:JSON.stringify({refs,planHint:'unused'}),
+    }));
+    expect(result.status).toBe(200);
+    expect(loaded).toHaveLength(100);
+    expect(loaded.slice(0,2)).toEqual(['ref','0']);
+    expect(mocks.sign).toHaveBeenCalledWith(auth,loaded,600);
+  });
+
   it('fails closed if the policy was unavailable during authentication',async()=>{
     mocks.authenticate.mockResolvedValue({authority:{userId:'owner'},supabase:{}});
     mocks.gate.mockResolvedValue({allowed:false,status:503});
     expect((await read()).status).toBe(503);
+    expect(mocks.sign).not.toHaveBeenCalled();
+  });
+
+  it('does not request token renewal during an outage and recovers on the next read',async()=>{
+    mocks.authenticate.mockRejectedValueOnce(new Error('internal detail'))
+      .mockResolvedValueOnce({authority:{userId:'owner'},mediaGate:{allowed:true,status:200}});
+    const unavailable=await read();
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('cache-control')).toBe('private, no-store');
+    expect(await unavailable.text()).not.toContain('internal detail');
+    expect(mocks.sign).not.toHaveBeenCalled();
+    mocks.sign.mockResolvedValue([]);
+    expect((await read()).status).toBe(200);
+    expect(mocks.sign).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report an auth outage for an abandoned request',async()=>{
+    const stop=new AbortController();
+    mocks.authenticate.mockImplementationOnce(async()=>{
+      stop.abort();
+      throw Error('aborted');
+    });
+    const response=await handle(new Request('https://test.invalid/api/storage/resolve',{
+      method:'POST',signal:stop.signal,body:JSON.stringify({refs:['ref']}),
+    }));
+    expect(response.status).toBe(499);
     expect(mocks.sign).not.toHaveBeenCalled();
   });
 

@@ -41,7 +41,10 @@ export async function POST(request:Request) {
   if (!client) return reply(503);
   const {data:job,error}=await client.rpc('server_claim_plan_preparation',{p_ticket:ticket});
   if (error) return reply(503);
-  if (!job?.lease) return reply(403);
+  if (!job?.lease) {
+    const {runPlanTransport}=await import('../../../../lib/plan-storage-v2');
+    return reply(await runPlanTransport(client,ticket));
+  }
   let stage='storage';
   try {
     if (!job.object_key || Number(job.size)>maxBytes) throw Error('SIZE');

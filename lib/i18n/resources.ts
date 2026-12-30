@@ -4332,6 +4332,10 @@ export const resources = {
         },
         diagnostic: {
           title: 'Diagnostic du compte',
+          checkCovers: 'Vérifier les photos de couverture sur ce téléphone',
+          coverMatches: 'Noms trouvés sur ce téléphone pour {{matched}} des {{total}} couvertures locales des réserves actives chargées. Le contenu des photos n’a pas été vérifié.',
+          noCovers: 'Aucune couverture locale reconnue parmi les réserves actives chargées.',
+          coversUnavailable: 'Contrôle indisponible. Actualisez les réserves et relancez le diagnostic.',
           allSynced: 'Tout est synchronisé avec le serveur',
           problemCount_one: '{{count}} problème détecté',
           problemCount_other: '{{count}} problèmes détectés',
@@ -9069,6 +9073,10 @@ export const resources = {
         },
         diagnostic: {
           title: 'Account diagnostics',
+          checkCovers: 'Check cover photos on this phone',
+          coverMatches: 'File names matched on this phone for {{matched}} of {{total}} local covers in the active issues loaded. Photo contents were not checked.',
+          noCovers: 'No local covers identified in the active issues loaded.',
+          coversUnavailable: 'Check unavailable. Refresh the issues and run the diagnostics again.',
           allSynced: 'Everything is synced with the server',
           problemCount_one: '{{count}} issue detected',
           problemCount_other: '{{count}} issues detected',
@@ -13805,6 +13813,10 @@ export const resources = {
         },
         diagnostic: {
           title: 'Diagnóstico de la cuenta',
+          checkCovers: 'Comprobar las fotos de portada en este teléfono',
+          coverMatches: 'Se encontraron nombres de archivo para {{matched}} de las {{total}} portadas locales de las reservas activas cargadas. No se verificó el contenido de las fotos.',
+          noCovers: 'No se detectaron portadas locales en las reservas activas cargadas.',
+          coversUnavailable: 'Comprobación no disponible. Actualiza las reservas y repite el diagnóstico.',
           allSynced: 'Todo está sincronizado con el servidor',
           problemCount_one: '{{count}} problema detectado',
           problemCount_other: '{{count}} problemas detectados',

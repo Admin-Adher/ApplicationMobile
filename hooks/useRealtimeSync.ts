@@ -1,4 +1,11 @@
-import { useEffect, useState } from 'react';
+import { wakeSubscriptionRecovery } from '@/lib/wakeSubscriptions';
+import { nativePlanSyncV3 } from '@/lib/nativePlanSyncV3';
+import { observeDelegatedPlanLists } from '@/lib/nativePlanRefreshV3';
+import { useNetwork } from '@/context/NetworkContext';
+import { nativeSyncV2 } from '@/lib/nativeSyncV2';
+import { subscribeTableGroup } from '@/lib/androidTableGroup';
+import { wakeSubscription } from '@/lib/androidWakeReceipt';
+import { useEffect, useRef, useState } from 'react';
 import { AppState, AppStateStatus, Platform } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
@@ -19,11 +26,45 @@ const GLOBAL_TABLES = ['profiles'] as const;
 
 export function useRealtimeSync() {
   const queryClient = useQueryClient();
-  const { user } = useAuth();
+  const { user, isLoading, isSessionValidationPending } = useAuth();
+  const { isOnline, queueLoaded, syncAuthBlocked, backendReachable } = useNetwork();
+  const delegated = user?.role !== 'magasinier' && nativePlanSyncV3(user);
+  const ready = !!user && !isLoading && !isSessionValidationPending && isOnline &&
+    queueLoaded && !syncAuthBlocked && backendReachable !== false;
+  const canRefresh = useRef(ready);
+  canRefresh.current = ready;
+  const planRefresh = useRef<ReturnType<typeof observeDelegatedPlanLists> | null>(null);
+  // Wake receipts belong to the exact authenticated profile. Rebind
+  // subscriptions when a provisional profile is replaced at startup.
+  const subscriptionOwner = nativeSyncV2 ? user : undefined;
+  const wakeOwner = useRef(user);
+  wakeOwner.current = user;
   const [reconnectSeq, setReconnectSeq] = useState(0);
+  const [profileSeq, setProfileSeq] = useState(0);
+
+  // Keep the D1 cadence independent of unrelated SQL reconnects. A replaced
+  // profile or an inactive app retires all pending speculative list reads.
+  useEffect(() => {
+    if (!isSupabaseConfigured || !delegated || !user) return;
+    const loop = observeDelegatedPlanLists(queryClient, () => wakeOwner.current === user &&
+      canRefresh.current && AppState.currentState === 'active' && nativePlanSyncV3(user));
+    planRefresh.current = loop;
+    loop.update(AppState.currentState === 'active' && canRefresh.current);
+    const sub = AppState.addEventListener('change', state => {
+      loop.update(state === 'active' && canRefresh.current);
+    });
+    return () => { loop.close(); planRefresh.current = null; sub.remove(); };
+  }, [delegated, queryClient, user]);
+  useEffect(() => {
+    planRefresh.current?.update(ready && AppState.currentState === 'active');
+  }, [ready]);
 
   useEffect(() => {
     if (!isSupabaseConfigured || Platform.OS === 'web') return;
+    const recovery = wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1),
+      delegated ? ['rq-site-tables-v1-'] : ['rq-reserves-v2-', 'rq-site-tables-v1-']);
+    const profileRecovery = wakeSubscriptionRecovery(() => setProfileSeq(seq => seq + 1),
+      ['rq-profiles-v2-']);
     let backgroundAt = 0;
     let lastReconnectAt = 0;
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
@@ -31,14 +72,18 @@ export function useRealtimeSync() {
         const sleptMs = backgroundAt > 0 ? Date.now() - backgroundAt : 0;
         if (sleptMs > 5000 && Date.now() - lastReconnectAt > 2000) {
           lastReconnectAt = Date.now();
-          setReconnectSeq(seq => seq + 1);
+          const owner = nativeSyncV2 && sleptMs <= 30_000 ? wakeOwner.current : undefined;
+          recovery.resume(owner);
+          profileRecovery.resume(owner);
         }
       } else if (state === 'background' || state === 'inactive') {
+        recovery.cancel();
+        profileRecovery.cancel();
         backgroundAt = Date.now();
       }
     });
-    return () => sub.remove();
-  }, []);
+    return () => { recovery.cancel(); profileRecovery.cancel(); sub.remove(); };
+  }, [delegated]);
 
   useEffect(() => {
     if (!isSupabaseConfigured) return;
@@ -84,127 +129,99 @@ export function useRealtimeSync() {
 
       // Org-scoped table subscriptions
       let listening = true;
+      const watched = {
+        reserves: wakeSubscription(user, queryKeys.reserves()),
+        chantiers: wakeSubscription(user, queryKeys.chantiers()),
+        sitePlans: wakeSubscription(user, queryKeys.sitePlans()),
+        photos: wakeSubscription(user, queryKeys.photos()),
+        visites: wakeSubscription(user, queryKeys.visites()),
+        lots: wakeSubscription(user, queryKeys.lots()),
+        oprs: wakeSubscription(user, queryKeys.oprs()),
+      };
       const reconcileReserves = planBackgroundRefresh(() => {
         void queryClient.refetchQueries({ queryKey: queryKeys.reserves(), type: 'active' });
       });
-      const reserveSub = supabase
-        .channel(`rq-reserves-v2-${uid}`)
-        .on('postgres_changes', orgFilter('reserves'), () => {
-          if (!listening) return;
-          // An actual change already triggers a complete, immediate refresh.
-          reconcileReserves.cancel();
-          queryClient.invalidateQueries({ queryKey: queryKeys.reserves() });
-        })
-        .subscribe(status => {
-          if (!listening || status !== 'SUBSCRIBED') return;
-          // Realtime does not replay changes missed while its database
-          // connection was down. Reconcile the full server snapshot whenever
-          // the channel (re)subscribes so delayed offline inserts cannot remain
-          // hidden behind an older local cache.
-          reconcileReserves.request();
-        });
-      channels.push(reserveSub);
+      if (!delegated) {
+        const reserveSub = supabase
+          .channel(`rq-reserves-v2-${uid}`)
+          .on('postgres_changes', orgFilter('reserves'), () => {
+            if (!listening) return;
+            // An actual change already triggers a complete, immediate refresh.
+            reconcileReserves.cancel();
+            queryClient.invalidateQueries({ queryKey: queryKeys.reserves() });
+          })
+          .subscribe(status => {
+            watched.reserves.status(status);
+            if (!listening || status !== 'SUBSCRIBED') return;
+            // Realtime does not replay changes missed while its database
+            // connection was down. Reconcile the full server snapshot whenever
+            // the channel (re)subscribes so delayed offline inserts cannot remain
+            // hidden behind an older local cache.
+            reconcileReserves.request();
+          });
+        channels.push(reserveSub);
+      }
 
-      const taskSub = supabase
-        .channel(`rq-tasks-v2-${uid}`)
-        .on('postgres_changes', orgFilter('tasks'), () => {
+      // Keep reserves independent, including their immediate reconnect
+      // reconciliation. Profiles do not use the project filter and stay
+      // on their existing dedicated topic.
+      const bindings = [
+        { topic: `rq-tasks-v2-${uid}`, table: 'tasks', refresh: () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.tasks() });
-        })
-        .subscribe();
-      channels.push(taskSub);
-
-      const chantierSub = supabase
-        .channel(`rq-chantiers-v2-${uid}`)
-        .on('postgres_changes', orgFilter('chantiers'), () => {
+        } },
+        { topic: `rq-chantiers-v2-${uid}`, table: 'chantiers', status: watched.chantiers.status, refresh: () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.chantiers() });
-        })
-        .subscribe();
-      channels.push(chantierSub);
-
-      const sitePlanSub = supabase
-        .channel(`rq-site-plans-v2-${uid}`)
-        .on('postgres_changes', orgFilter('site_plans'), () => {
+        } },
+        { topic: `rq-site-plans-v2-${uid}`, table: 'site_plans', status: watched.sitePlans.status, refresh: () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.sitePlans() });
-        })
-        .subscribe();
-      channels.push(sitePlanSub);
-
-      const visiteSub = supabase
-        .channel(`rq-visites-v2-${uid}`)
-        .on('postgres_changes', orgFilter('visites'), () => {
+        } },
+        { topic: `rq-visites-v2-${uid}`, table: 'visites', status: watched.visites.status, refresh: () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.visites() });
-        })
-        .subscribe();
-      channels.push(visiteSub);
-
-      const lotSub = supabase
-        .channel(`rq-lots-v2-${uid}`)
-        .on('postgres_changes', orgFilter('lots'), () => {
+        } },
+        { topic: `rq-lots-v2-${uid}`, table: 'lots', status: watched.lots.status, refresh: () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.lots() });
-        })
-        .subscribe();
-      channels.push(lotSub);
-
-      const oprSub = supabase
-        .channel(`rq-oprs-v2-${uid}`)
-        .on('postgres_changes', orgFilter('oprs'), () => {
+        } },
+        { topic: `rq-oprs-v2-${uid}`, table: 'oprs', status: watched.oprs.status, refresh: () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.oprs() });
-        })
-        .subscribe();
-      channels.push(oprSub);
-
-      const companySub = supabase
-        .channel(`rq-companies-v2-${uid}`)
-        .on('postgres_changes', orgFilter('companies'), () => {
+        } },
+        { topic: `rq-companies-v2-${uid}`, table: 'companies', refresh: () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.companies() });
-        })
-        .subscribe();
-      channels.push(companySub);
-
-      const photoSub = supabase
-        .channel(`rq-photos-v2-${uid}`)
-        .on('postgres_changes', orgFilter('photos'), () => {
+        } },
+        { topic: `rq-photos-v2-${uid}`, table: 'photos', status: watched.photos.status, refresh: () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.photos() });
-        })
-        .subscribe();
-      channels.push(photoSub);
-
-      const documentSub = supabase
-        .channel(`rq-documents-v2-${uid}`)
-        .on('postgres_changes', orgFilter('documents'), () => {
+        } },
+        { topic: `rq-documents-v2-${uid}`, table: 'documents', refresh: () => {
           queryClient.invalidateQueries({ queryKey: queryKeys.documents() });
-        })
-        .subscribe();
-      channels.push(documentSub);
-
-      const inventoryProductSub = supabase
-        .channel(`rq-inventory-products-v1-${uid}`)
-        .on('postgres_changes', orgFilter('inventory_products'), () => {
+        } },
+        { topic: `rq-inventory-products-v1-${uid}`, table: 'inventory_products', refresh: () => {
           queryClient.invalidateQueries({ queryKey: ['inventory', 'products'] });
-        })
-        .subscribe();
-      channels.push(inventoryProductSub);
-
-      const inventoryMovementSub = supabase
-        .channel(`rq-inventory-movements-v1-${uid}`)
-        .on('postgres_changes', orgFilter('inventory_movements'), () => {
+        } },
+        { topic: `rq-inventory-movements-v1-${uid}`, table: 'inventory_movements', refresh: () => {
           queryClient.invalidateQueries({ queryKey: ['inventory', 'movements'] });
           queryClient.invalidateQueries({ queryKey: ['inventory', 'products'] });
-        })
-        .subscribe();
-      channels.push(inventoryMovementSub);
-
-      // Global tables (no org filter)
-      const profileSub = supabase
-        .channel(`rq-profiles-v2-${uid}`)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
-          queryClient.invalidateQueries({ queryKey: queryKeys.profiles() });
-        })
-        .subscribe();
-      channels.push(profileSub);
+        } },
+      ];
+      type Live = ReturnType<typeof supabase.channel>;
+      const stopTables = subscribeTableGroup<Live>({
+        open: topic => supabase.channel(topic),
+        join: (channel, status) => { channel.subscribe(status); },
+        close: channel => { void supabase.removeChannel(channel); },
+      }, (Platform.OS === 'android' || nativeSyncV2) ? `rq-site-tables-v1-${uid}` : undefined,
+      bindings.filter(binding => !delegated || binding.table !== 'site_plans').map(binding => ({
+        topic: binding.topic,
+        attach: (channel, current) => {
+          channel.on('postgres_changes', orgFilter(binding.table), () => {
+            if (listening && current()) binding.refresh();
+          });
+        },
+        status: binding.status,
+        recover: binding.refresh,
+      })));
 
       cleanupFn = () => {
         listening = false;
+        stopTables();
+        Object.values(watched).forEach(item => item.close());
         reconcileReserves.cancel();
         channels.forEach(ch => supabase.removeChannel(ch));
       };
@@ -214,5 +231,28 @@ export function useRealtimeSync() {
       clearTimeout(timer);
       cleanupFn?.();
     };
-  }, [queryClient, user?.id, user?.organizationId, user?.role, reconnectSeq]);
+  }, [queryClient, user?.id, user?.organizationId, user?.role, reconnectSeq, subscriptionOwner, delegated]);
+
+  // The profile stream has its own lifecycle. A failed profile join must
+  // not restart a confirmed site subscription or trigger a reserve scan.
+  useEffect(() => {
+    if (!isSupabaseConfigured || !user?.id || user.role === 'magasinier') return;
+    const uid = user.id;
+    let profile: ReturnType<typeof supabase.channel> | undefined;
+    let live = true;
+    const timer = setTimeout(() => {
+      if (!live) return;
+      profile = supabase
+        .channel(`rq-profiles-v2-${uid}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
+          if (live) queryClient.invalidateQueries({ queryKey: queryKeys.profiles() });
+        })
+        .subscribe();
+    }, REALTIME_STARTUP_DELAY_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      if (profile) void supabase.removeChannel(profile);
+    };
+  }, [queryClient, user?.id, user?.organizationId, user?.role, profileSeq, subscriptionOwner]);
 }

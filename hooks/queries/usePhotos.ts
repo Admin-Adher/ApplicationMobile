@@ -1,3 +1,7 @@
+import { startupListRead, wakeRead } from '@/lib/androidWakeReceipt';
+import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
+import { linkedOrUnknownPhoto } from '@/lib/nativePlanCommandsV3';
+import { Alert } from 'react-native';
 import { useIsRestoring, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -15,6 +19,7 @@ const PHOTOS_CACHE_KEY = 'buildtrack_photos_cache_v1';
 
 export function usePhotos() {
   const { user } = useAuth();
+  const planSqlBlocked = useNativePlanWriteScopeV3(user);
   const userId = user?.id;
   const { isOnline, enqueueOperation, queue, queueLoaded } = useNetwork();
   const queryClient = useQueryClient();
@@ -63,6 +68,8 @@ export function usePhotos() {
         // Avoid a direct organization_id filter so legacy reserve photos with a
         // null organization_id still sync correctly.
         const q = ((supabase as any).from('photos') as any).select('*').order('taken_at', { ascending: false });
+        const startup = startupListRead(queryClient, user, queryKeys.photos(), signal);
+        const confirm = wakeRead(queryClient, user, queryKeys.photos(), signal);
         const { data, error } = await q.abortSignal(signal);
         if (signal.aborted) return cached ?? [];
         if (error) throw error;
@@ -70,6 +77,7 @@ export function usePhotos() {
         const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'photos');
         const merged = mergeWithCache<Photo>(fresh, cached, pendingIds, { queueLoaded });
         await writeCache(PHOTOS_CACHE_KEY, merged, userId);
+        if (Array.isArray(data) && !queueRef.current?.length) { confirm?.(); startup?.(); }
         return merged;
       } catch (err) {
         if (signal.aborted) return cached ?? [];
@@ -86,6 +94,10 @@ export function usePhotos() {
   }, [userId]);
 
   const addPhoto = useCallback(async (p: Photo) => {
+    if (p.reserveId && planSqlBlocked()) {
+      Alert.alert('Ajout suspendu', 'Les photos de réserves ne sont pas modifiables sur ce chantier.');
+      return;
+    }
     const orgId = user?.organizationId ?? null;
     queryClient.setQueryData<Photo[]>(queryKeys.photos(), old => {
       if ((old ?? []).some(x => x.id === p.id)) return old ?? [];
@@ -124,12 +136,23 @@ export function usePhotos() {
         enqueueOperation({ table: 'photos', op: 'insert', data: finalPayload });
       }
     }
-  }, [queryClient, user, isOnlineRef, enqueueOperation, persist]);
+  }, [queryClient, user, isOnlineRef, enqueueOperation, persist, planSqlBlocked]);
 
   const deletePhoto = useCallback(async (id: string) => {
     const prev = queryClient.getQueryData<Photo[]>(queryKeys.photos()) ?? [];
-    queryClient.setQueryData<Photo[]>(queryKeys.photos(), prev.filter(p => p.id !== id));
-    persist(prev.filter(p => p.id !== id));
+    const pilot = planSqlBlocked();
+    if (pilot && linkedOrUnknownPhoto(prev, id)) {
+      Alert.alert('Suppression suspendue', 'Vérifiez que la photo est présente dans la galerie et sans lien avec une réserve.');
+      return;
+    }
+    const removeCached = () => {
+      const next = prev.filter(p => p.id !== id);
+      queryClient.setQueryData<Photo[]>(queryKeys.photos(), next);
+      persist(next);
+    };
+    // The pilot outbox rechecks the row at dispatch. Removing it here
+    // would turn our own valid offline action into an unverified delete.
+    if (!pilot) removeCached();
     if (!isOnlineRef.current && isSupabaseConfigured) {
       enqueueOperation({ table: 'photos', op: 'delete', filter: { column: 'id', value: id }, data: { deleted_reason: 'mobile_offline_delete_photo' } });
       return;
@@ -142,9 +165,11 @@ export function usePhotos() {
       if (error) {
         console.warn('[sync] deletePhoto error, queuing for retry:', error.message);
         enqueueOperation({ table: 'photos', op: 'delete', filter: { column: 'id', value: id }, data: { deleted_reason: 'mobile_delete_photo' } });
+      } else if (pilot && queryClient.getQueryData<Photo[]>(queryKeys.photos()) === prev) {
+        removeCached();
       }
     }
-  }, [queryClient, isOnlineRef, enqueueOperation, persist]);
+  }, [queryClient, isOnlineRef, enqueueOperation, persist, planSqlBlocked]);
 
   return {
     photos: query.data ?? [],

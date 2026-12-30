@@ -69,7 +69,9 @@ describe('BuildTrack web plan and reserve workspaces', () => {
     expect(reader).toContain('data-web-pdf-primary-actions');
     expect(reader).toContain('aria-expanded={actionMenuOpen}');
     expect(reader).toContain("fullscreenButtonRef.current?.focus({ preventScroll: true })");
-    expect(reader).toMatch(/\{uri \? \(\s*<a[^>]*href=\{uri\}/);
+    expect(reader).toContain("const externalUri = allowExternalOpen ? uri : ''");
+    expect(reader.match(/\{externalUri \? \(\s*<a[^>]*href=\{externalUri\}/g)).toHaveLength(2);
+    expect(reader).not.toContain('href={uri}');
     expect(reader).not.toContain('href={selectedPlan.uri}');
     expect(interaction).toContain("export type PdfZoomMode = 'fit' | 'manual'");
     expect(css).toMatch(/\.plansLayout\[data-has-plan='true'\] \.planCanvas,[^{]+\{[^}]*height: 100%;[^}]*min-height: 0;/);
@@ -212,9 +214,13 @@ describe('BuildTrack web plan and reserve workspaces', () => {
   it('keeps every private plan preview on the fail-closed media path', () => {
     const page = read('vercel-app/app/web/page.tsx');
     const mediaHook = read('vercel-app/app/web/plan-reserve-workspace/usePrivateMedia.ts');
+    const sheet = read('vercel-app/app/web/plan-reserve-workspace/useCloudflareSheet.ts');
 
     expect(page).toContain('const selectedPlanMediaSource = planWorkspace.shouldLoadDetailMedia');
     expect(page).toContain("usePrivateMediaAccess(selectedPlanMediaSource, { priority: 'critical', planId: selectedPlan?.id })");
+    expect(page).toContain("useCloudflareSheet(source,selectedPlan?.id,opening)");
+    expect(page).toContain("shouldLoadDetailMedia && !joint ? source : ''");
+    expect(sheet).toContain("return delegated ? settled?.media??loading : undefined;");
     const pending = page.split("selectedPlanMedia.status === 'resolving' ? (")[1].split("selectedPlanMedia.status === 'error'")[0];
     expect(pending).toContain('projectId={getChantierId(selectedPlan)}');
     expect(pending).toContain('choice: selectedPlan.id, page: 1');
@@ -245,7 +251,12 @@ describe('BuildTrack web plan and reserve workspaces', () => {
     expect(assetNormalizers).not.toMatch(/privateMedia(?:Access|Url)|requestPrivateMedia|fetch\(/);
     expect(reservePhotoItems).toContain("assetUrl(photo, 'photos')");
     expect(reservePhotoItems).not.toMatch(/privateMedia(?:Access|Url)|requestPrivateMedia|fetch\(/);
-    expect(page).toContain('<PrivatePhotoFrame photo={photo} compact fit="cover" immediate={index < 2} />');
+    expect(page).toContain('<PrivatePhotoFrame target={photoTarget} photo={photo} compact fit="cover" immediate={index < 2} />');
+    expect(page).toContain("useVisiblePrivateMedia(target ? '' : photo?.uri, { immediate, enabled: !target })");
+    const scopedHook = read('vercel-app/lib/use-reserve-photo-v3.ts');
+    expect(scopedHook).toContain('new IntersectionObserver');
+    expect(scopedHook).toContain("rootMargin:'280px'");
+    expect(scopedHook).toContain('if(visible)start();else close();');
     expect(mediaHook).toContain('new IntersectionObserver');
     expect(mediaHook).toContain("rootMargin = '280px'");
     expect(page).toContain("priority: 'critical',");
@@ -297,11 +308,29 @@ describe('BuildTrack web plan and reserve workspaces', () => {
     expect(cache).not.toContain('signedUrl');
   });
 
+  it('keeps a timed opening free of thumbnails, persisted previews and draft measurements', () => {
+    const page = read('vercel-app/app/web/page.tsx');
+    const switcher = read('vercel-app/app/web/plan-reserve-workspace/PlanSwitcher.tsx');
+    const studio = read('vercel-app/app/web/plan-reserve-workspace/PlanStudio.tsx');
+    expect(page).toContain("planTimingEnabled(process.env.NEXT_PUBLIC_VERCEL_ENV, searchParams.get('planTiming'))");
+    expect(switcher).toMatch(/timingEnabled \? <span[^]*?: <PlanThumbnail /);
+    expect(page).toContain('!pilotPdf && !timingEnabled && cachedPlanPreview');
+    expect(page).toContain('if (timingEnabled || !authUserId || !selectedPlanPreviewKey');
+    expect(page).toContain('cacheSelectedPlanPreview = timingEnabled ? undefined');
+    expect(page).toContain('mountedPdf={!studio?.timing && !isImage && renderReady ? currentPdf : undefined}');
+    expect(studio).toContain('onPainted={split && !provisional && page===1 ? selection?.timing?.volume : undefined}');
+  });
+
   it('bundles a dedicated PDF worker locally instead of sharing or requiring a CDN worker', () => {
     const page = read('vercel-app/app/web/page.tsx');
     const pdfClient = read('vercel-app/app/web/plan-reserve-workspace/pdfjs-client.ts');
 
-    expect(page.match(/loadPdfJs\(\)/g)).toHaveLength(2);
+    // The report and PDF viewer still open their own documents. Only a
+    // deliberate split action additionally starts loading the public module.
+    expect(page.match(/loadPdfJs\(\)/g)).toHaveLength(3);
+    expect(page).toMatch(/setLaunch\(authUserId && choice\?\.source && !compactStudio && !pilotPdf &&[^;]+plan\.file_type==='pdf'[^;]+module:loadPdfJs\(\),download:clock \? readTimingPdf : undefined/);
+    expect(page).toContain('createDedicatedPdfLoadingTask(pdfjs, source, firstPdf.current?.takeWorker())');
+    expect(page).toContain('loadPdfJs(), transfer ? firstPdf.current?.takePdf(uri, signal) ?? readTimingPdf(uri, signal) : { url: uri }');
     expect(page).toContain('warmPdfJsWhenIdle()');
     expect(pdfClient).toContain("import('pdfjs-dist')");
     expect(pdfClient).not.toContain("import('pdfjs-dist/webpack.mjs')");

@@ -97,9 +97,10 @@ function fixture() {
   const drafts: RecordRow[] = [];
   const controls = { allowed: true, lookupFailure: false, storageFailure: false, uploadSize: 0, contentType: String(clip.mime),
     custom: null as RecordRow | null, analyzeQuota: true, startQuota: true, replay: false,
-    ledgerFailure:false, badLedger:false, failSettlement:false, spent:0 };
+    ledgerFailure:false, badLedger:false, failSettlement:false, spent:0,
+    duringSigning:()=>{}, duringDownload:()=>{} };
   const events = { quotas: [] as string[], tickets: [] as string[], downloads: 0, commits: 0, notifications: [] as string[][],
-    ledger:[] as RecordRow[], holds:new Map<string,number>() };
+    ledger:[] as RecordRow[], holds:new Map<string,number>(), readLifetimes:[] as number[] };
   const jobs: (() => Promise<void>)[] = [];
   const created = [{ id: 'RSV-1', itemId: item.id, number: 69 }, { id: 'RSV-2', itemId: alternative, number: 70 }];
   const key = [org, owner, id, 'video'].join('/');
@@ -177,12 +178,19 @@ function fixture() {
             assert.equal(path, key);
             assert.deepEqual(options, { upsert: false });
             events.tickets.push(path);
+            controls.duringSigning();
             return { data: { signedUrl: 'https://storage.invalid/upload/' + events.tickets.length } };
           },
-          createSignedUrl(path: string) { assert.equal(path, key); return { data: { signedUrl: 'https://storage.invalid/video' } }; },
+          createSignedUrl(path: string, ttl: number) {
+            assert.equal(path, key);
+            events.readLifetimes.push(ttl);
+            controls.duringSigning();
+            return { data: { signedUrl: 'https://storage.invalid/video' } };
+          },
           async download(path: string) {
             assert.equal(path, key);
             events.downloads++;
+            controls.duringDownload();
             return { data: new Blob([Uint8Array.from(Buffer.from('000000206674797069736f6d0000000069736f6d6d70343269736f3261766331', 'hex'))]) };
           },
         };
@@ -204,6 +212,67 @@ function fixture() {
   async function flush() { while (jobs.length) await jobs.shift()!(); }
   return { plan, config, tables, authority, drafts, controls, events, jobs, created, call, begin, flush };
 }
+
+it('bounds playback by both the original expiry and the normal 30-minute limit', async () => {
+  const f=fixture();
+  await f.begin();
+  await f.call('get');
+  assert.deepEqual(f.events.readLifetimes,[1800]);
+  const expires=new Date(Date.now()+60_000).toISOString();
+  f.drafts[0].expires_at=expires;
+  assert.ok((await f.call('get')).videoUrl);
+  assert.ok(f.events.readLifetimes[1]>0 && f.events.readLifetimes[1]<=55);
+  assert.equal(f.drafts[0].expires_at,expires);
+  f.drafts[0].expires_at=new Date(Date.now()+3000).toISOString();
+  await assert.rejects(f.call('get'),{code:'FORBIDDEN'});
+  assert.equal(f.events.readLifetimes.length,2);
+});
+
+it('does not renew late PUTs but accepts an already received video until expiry', async () => {
+  const f=fixture();
+  await f.call('start',clip);
+  f.drafts[0].expires_at=new Date(Date.now()+600_000).toISOString();
+  await assert.rejects(f.call('start',clip),{code:'UPLOAD'});
+  assert.equal(f.events.tickets.length,1);
+  f.controls.uploadSize=clip.size;
+  assert.equal((await f.call('start',{...clip,resumeIfReceived:true})).confirmed,true);
+  assert.equal(f.drafts[0].status,'review');
+  assert.equal(f.events.tickets.length,1);
+});
+
+it('withholds GET and PUT tickets if signing would extend their lifetime past expiry',async()=>{
+  const clock=vi.spyOn(Date,'now');
+  try {
+    for (const upload of [true,false]) {
+      const now=new Date().getTime();
+      clock.mockReturnValue(now);
+      const f=fixture();
+      if(upload) await f.call('start',clip);
+      else await f.begin();
+      f.drafts[0].expires_at=new Date(now+(upload?7_210_000:60_000)).toISOString();
+      f.controls.duringSigning=()=>{clock.mockReturnValue(now+12_000);};
+      await assert.rejects(upload?f.call('start',clip):f.call('get'),{code:upload?'UPLOAD':'FORBIDDEN'});
+    }
+  } finally {clock.mockRestore();}
+});
+
+it('does not forward video to AI if access expires or is revoked during download',async()=>{
+  for(const reason of ['expiry','deletion','plan','consent','version']) {
+    const f=fixture();
+    await f.begin(true);
+    f.controls.duringDownload=()=>{
+      if(reason==='expiry') f.drafts[0].expires_at='2000-01-01';
+      if(reason==='deletion') f.drafts[0].video_deleted_at=new Date().toISOString();
+      if(reason==='plan') f.controls.allowed=false;
+      if(reason==='consent') f.drafts[0].start_data.allowAI=false;
+      if(reason==='version') f.drafts[0].version++;
+    };
+    await f.flush();
+    assert.equal(f.events.downloads,1);
+    assert.equal(mocks.sent,0);
+    assert.deepEqual(f.events.notifications,[]);
+  }
+});
 
 it('allows a listed manual choice without adding any automatic lot assignment', async () => {
   const f = fixture();

@@ -5,6 +5,7 @@ const mock = vi.hoisted(() => {
   const files = new Map<string,string>();
   return {
     files, user: vi.fn(() => 'owner'),
+    single: vi.fn(async (ref:string) => ref+'.pdf'),
     read: vi.fn(async (path:string) => files.get(path)),
     write: vi.fn(async (path:string,value:string) => { files.set(path,value); }),
     info: vi.fn(async (path:string) => ({exists:files.has(path),size:1})),
@@ -25,7 +26,7 @@ vi.mock('expo-file-system/legacy', () => ({
 vi.mock('../lib/supabase', () => ({ supabase:{} }));
 vi.mock('../lib/media', () => ({
   currentMediaCacheUserId:mock.user, isManagedMediaRef:()=>true,
-  resolveMediaRef:async(ref:string)=>ref+'.pdf', resolveMediaRefs:mock.sign,
+  resolveMediaRef:mock.single, resolveMediaRefs:mock.sign,
 }));
 vi.mock('../lib/planDisplay', () => ({resolvePlanCacheScope:async(user:string)=>user}));
 
@@ -79,5 +80,34 @@ describe('Automatic mobile offline sync',()=>{
     });
     expect(await syncPlansForOffline(['a'])).toEqual({total:1,available:0,failed:1});
     expect(mock.download).not.toHaveBeenCalled();
+  });
+
+  it('does not turn a single batch failure into 75 per-file retries, and recovers on the next pass',async()=>{
+    const refs = Array.from({length:75},(_,i)=>'plan-'+i);
+    mock.sign.mockRejectedValueOnce(Error('timeout'));
+    expect(await syncPlansForOffline(refs)).toEqual({total:75,available:0,failed:75});
+    expect(mock.sign).toHaveBeenCalledTimes(1);
+    expect(mock.single).not.toHaveBeenCalled();
+    expect(mock.download).not.toHaveBeenCalled();
+    await ensurePlanCached(refs[0]);
+    expect(mock.single).toHaveBeenCalledTimes(1);
+    expect(await syncPlansForOffline(refs,{concurrency:1})).toEqual({total:75,available:75,failed:0});
+    expect(mock.sign).toHaveBeenLastCalledWith(refs.slice(1),{cacheDisk:false});
+    expect(mock.single).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry omitted references as individual requests',async()=>{
+    mock.sign.mockResolvedValueOnce({allowed:'allowed.pdf'});
+    expect(await syncPlansForOffline(['allowed','absent'])).toEqual({total:2,available:1,failed:1});
+    expect(mock.download).toHaveBeenCalledTimes(1);
+    expect(mock.single).not.toHaveBeenCalled();
+  });
+
+  it('respects the 100-ref media limit and never drops the last page',async()=>{
+    const refs = Array.from({length:103},(_,i)=>'plan-'+i);
+    expect(await syncPlansForOffline(refs,{concurrency:1})).toEqual({total:103,available:103,failed:0});
+    expect(mock.sign).toHaveBeenCalledTimes(2);
+    expect(mock.sign).toHaveBeenLastCalledWith(refs.slice(100),{cacheDisk:false});
+    expect(mock.single).not.toHaveBeenCalled();
   });
 });

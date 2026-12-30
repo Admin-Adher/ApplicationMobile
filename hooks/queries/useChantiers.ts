@@ -1,5 +1,14 @@
+import { nativeSyncV2 } from '@/lib/nativeSyncV2';
+import { nativePlanSyncV3, readNativePlanSyncV3 } from '@/lib/nativePlanSyncV3';
+import { nativePlanWritesV3 } from '@/lib/nativePlanCommandsV3';
+import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
+import { annotationIntent, pendingSheet, previewAnnotations } from '@/lib/nativePlanSheetsV3';
+import { newOperationId } from '@/lib/reserveOutbox';
+import { createVisibleSync, isVisibleReadDenied, mergeVisiblePlans } from '@/lib/visibleSync';
+import { readReservePages } from '@/lib/reservePlanSync';
+import { wakeRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
@@ -24,15 +33,59 @@ import {
 const CHANTIERS_CACHE_KEY = 'buildtrack_chantiers_cache_v1';
 const SITE_PLANS_CACHE_KEY = 'buildtrack_site_plans_cache_v1';
 
+// Query rows survive a provider remount. Track the owner for the lifetime
+// of that QueryClient, without keeping the client alive or persisting data.
+type ListAccess = { scope: string | null; disk: Map<string, string | null> };
+const listAccess = new WeakMap<object, ListAccess>();
+
 export function useChantiers() {
-  const { user } = useAuth();
-  const { isOnline, enqueueOperation, queue, queueLoaded } = useNetwork();
+  const { user, isSessionValidationPending } = useAuth();
+  const { isOnline, enqueueOperation, enqueueOperationDurable, queue, queueLoaded } = useNetwork();
+  const planWrites = nativePlanWritesV3(user);
+  const planSqlBlocked = useNativePlanWriteScopeV3(user);
+  const annotationTails = useRef(new Map<string, { owner: typeof user; plan: SitePlan }>());
   const queryClient = useQueryClient();
   const isOnlineRef = useRef(isOnline);
   useEffect(() => { isOnlineRef.current = isOnline; }, [isOnline]);
   const queueRef = useRef(queue);
   const userId = user?.id;
+  const delegated = nativePlanSyncV3(user);
+  const scoped = delegated || nativeSyncV2;
   const activeUserIdRef = useRef<string | null>(userId ?? null);
+  const planRows = useRef(createVisibleSync('site_plans')).current;
+  const planOwner = useRef(user);
+  planOwner.current = user;
+  // Session validation can replace the cached profile object while local
+  // storage is pending. Only the same identity, tenant and role may continue.
+  const scopeOf = (owner: typeof user) => owner ? JSON.stringify([
+    owner.id, owner.organizationId, owner.role, owner.companyId, owner.permissionsOverride,
+  ]) : null;
+  const listScope = scopeOf(user);
+  const access = useMemo<ListAccess>(() => listAccess.get(queryClient) ??
+    { scope: listScope, disk: new Map() }, [queryClient]);
+  const sameOwner = () => !!user && access.scope === listScope && scopeOf(planOwner.current) === listScope;
+  // Both lists use shared query keys. Hide the previous owner's snapshots
+  // during a switch, even when the previous session ended without logout.
+  const ownsLists = !!user && access.scope === listScope;
+  // Legacy disk caches are keyed only by user ID. Once their authorization
+  // changes, do not trust them again for this client, even on switch-back.
+  const canReadDisk = () => !!userId && access.disk.get(userId) === listScope;
+  useEffect(() => {
+    const previous = access.scope;
+    access.scope = listScope;
+    listAccess.set(queryClient, access);
+    if (userId) {
+      if (!access.disk.has(userId)) access.disk.set(userId, listScope);
+      else if (access.disk.get(userId) !== listScope) access.disk.set(userId, null);
+    }
+    if (previous === null || previous === listScope) return;
+    for (const queryKey of [queryKeys.chantiers(), queryKeys.sitePlans()]) {
+      if (queryClient.getQueryData<unknown[]>(queryKey)?.length) {
+        queryClient.setQueryData(queryKey, [], { updatedAt: 0 });
+      }
+    }
+  }, [access, listScope, userId, queryClient]);
+  useEffect(() => () => planRows.reset(), [planRows, user]);
   const sitePlanWriteQueueRef = useRef(new LatestWriteQueue<SitePlanWriteSnapshot>());
   const activeSitePlanWriteCountRef = useRef(new Map<string, number>());
   const latestSitePlanSnapshotRef = useRef(new Map<string, SitePlanWriteSnapshot>());
@@ -78,8 +131,9 @@ export function useChantiers() {
   }, [userId]);
 
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || !canReadDisk()) return;
     readCache<Chantier>(CHANTIERS_CACHE_KEY, userId).then(manualCached => {
+      if (!sameOwner() || !canReadDisk()) return;
       if (!manualCached?.length) return;
       const rqCurrent = queryClient.getQueryData<Chantier[]>(queryKeys.chantiers());
       if (!rqCurrent?.length) {
@@ -92,6 +146,10 @@ export function useChantiers() {
       }
     });
     readCache<SitePlan>(SITE_PLANS_CACHE_KEY, userId).then(manualCached => {
+      if (!sameOwner() || !canReadDisk()) return;
+      if (scoped) {
+        manualCached = planRows.local(userId, manualCached, queueRef.current);
+      }
       if (!manualCached?.length) return;
       const rqCurrent = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans());
       if (!rqCurrent?.length) {
@@ -106,10 +164,15 @@ export function useChantiers() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
 
+  // A startup refresh joins an in-flight query (cancelRefetch: false).
+  // Don't start either query with queueLoaded=false: a delayed cache read
+  // could otherwise publish a fresh empty list after hydration has finished.
+  // The separate owner-scoped cache effects above still run while offline.
   const chantiersQuery = useQuery({
     queryKey: queryKeys.chantiers(),
     queryFn: async ({ signal }): Promise<Chantier[]> => {
-      let cached = await readCache<Chantier>(CHANTIERS_CACHE_KEY, userId);
+      let cached = canReadDisk() ? await readCache<Chantier>(CHANTIERS_CACHE_KEY, userId) : null;
+      if (!sameOwner() || signal.aborted) return [];
       const rqCached = queryClient.getQueryData<Chantier[]>(queryKeys.chantiers());
       if (!cached && rqCached?.length) cached = rqCached;
       if (!isSupabaseConfigured) return cached ?? [];
@@ -117,64 +180,111 @@ export function useChantiers() {
       // return [] and the empty array would overwrite the local cache,
       // making the user think every chantier was deleted (typical symptom
       // after a cold start following an APK auto-update).
-      if (!(await isSupabaseSessionValid())) return cached ?? [];
+      const sessionReady = await isSupabaseSessionValid();
+      if (!sameOwner() || signal.aborted) return [];
+      if (!sessionReady) return cached ?? [];
       if (!queueLoaded || signal.aborted) return cached ?? [];
       try {
         let q = ((supabase as any).from('chantiers') as any).select('*').order('created_at', { ascending: false });
         if (user!.role !== 'super_admin' && user!.organizationId) {
           q = q.eq('organization_id', user!.organizationId);
         }
+        const confirm = wakeRead(queryClient, user, queryKeys.chantiers(), signal);
         const { data, error } = await q.abortSignal(signal);
-        if (signal.aborted) return cached ?? [];
+        if (!sameOwner() || signal.aborted) return [];
         if (error) throw error;
         const fresh = (data ?? []).map(toChantier).filter((chantier: Chantier) => !chantier.deletedAt);
         const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'chantiers');
         const merged = mergeWithCache<Chantier>(fresh, cached, pendingIds, { queueLoaded });
         await writeCache(CHANTIERS_CACHE_KEY, merged, userId);
+        if (!sameOwner() || signal.aborted) return [];
+        if (Array.isArray(data) && !queueRef.current?.length) confirm?.();
         return merged;
       } catch (err) {
-        if (signal.aborted) return cached ?? [];
+        if (!sameOwner() || signal.aborted) return [];
         console.warn('[useChantiers] fetch failed, using cache', err);
         return cached ?? [];
       }
     },
-    enabled: !!user,
+    enabled: !!user && queueLoaded,
 
   });
 
   const sitePlansQuery = useQuery({
     queryKey: queryKeys.sitePlans(),
     queryFn: async ({ signal }): Promise<SitePlan[]> => {
-      let cached = await readCache<SitePlan>(SITE_PLANS_CACHE_KEY, userId);
+      const current = () => sameOwner() && !signal.aborted;
+      let cached = canReadDisk() ? await readCache<SitePlan>(SITE_PLANS_CACHE_KEY, userId) : null;
+      if (!current()) return [];
       const rqCached = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans());
       if (!cached && rqCached?.length) cached = rqCached;
+      if (scoped) cached = planRows.local(userId, cached, queueRef.current);
       if (!isSupabaseConfigured) return cached ?? [];
-      if (!(await isSupabaseSessionValid())) return cached ?? [];
+      const sessionReady = await isSupabaseSessionValid();
+      if (!current()) return [];
+      if (!sessionReady) return cached ?? [];
       if (!queueLoaded || signal.aborted) return cached ?? [];
+      const actor = planOwner.current;
+      const currentRequest = () => actor === planOwner.current && current();
       try {
-        let spQ = ((supabase as any).from('site_plans') as any).select('*').order('created_at', { ascending: false });
-        if (user!.role !== 'super_admin' && user!.organizationId) {
-          spQ = spQ.eq('organization_id', user!.organizationId);
-        }
-        const { data, error } = await spQ.abortSignal(signal);
-        if (signal.aborted) return cached ?? [];
+        const plans = (paged: boolean) => {
+          let spQ = (supabase as any).from('site_plans').select('*', paged ? { count: 'exact' } : {})
+            .order('created_at', { ascending: false });
+          if (user!.role !== 'super_admin' && user!.organizationId) {
+            spQ = spQ.eq('organization_id', user!.organizationId);
+          }
+          return spQ;
+        };
+        const confirm = wakeRead(queryClient, actor, queryKeys.sitePlans(), signal);
+        const full = () => readReservePages(async (from, to) => await plans(true)
+          .order('id', { ascending: true }).range(from, to).abortSignal(signal), signal);
+        const { data, error } = scoped && actor
+          ? { data: delegated
+            ? await readNativePlanSyncV3(planRows, actor, signal, currentRequest)
+            : await planRows.read(actor, signal, currentRequest,
+              params => (supabase as any).rpc('mobile_sync_visible_v2', params).abortSignal(signal), full), error: null }
+          : await plans(false).abortSignal(signal);
+        if (!current()) return [];
         if (error) throw error;
         const fresh = (data ?? []).map(toSitePlan).filter((plan: SitePlan) => !plan.deletedAt);
-        const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'site_plans');
-        const merged = mergeWithCache<SitePlan>(fresh, cached, pendingIds, { queueLoaded });
+        const merged = scoped
+          ? mergeVisiblePlans<SitePlan>(fresh, cached, queueRef.current)
+          : mergeWithCache<SitePlan>(fresh, cached, pendingIdsForTable(queueRef.current ?? [], 'site_plans'), { queueLoaded });
         await writeCache(SITE_PLANS_CACHE_KEY, merged, userId);
+        if (!current()) return [];
+        if (Array.isArray(data) && !queueRef.current?.length) confirm?.();
         return merged;
       } catch (err) {
-        if (signal.aborted) return cached ?? [];
+        if (!current()) return [];
+        if (scoped && (err as Error)?.name === 'AbortError') throw err;
+        if (scoped && isVisibleReadDenied(err)) {
+          if (!userId || !currentRequest()) return [];
+          planRows.deny(userId);
+          const live = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans());
+          const drafts = planRows.local(userId, live ?? cached, queueRef.current) ?? [];
+          await writeCache(SITE_PLANS_CACHE_KEY, drafts, userId);
+          return currentRequest() ? drafts : [];
+        }
         console.warn('[useChantiers/sitePlans] fetch failed, using cache', err);
         return cached ?? [];
       }
     },
-    enabled: !!user && user.role !== 'magasinier',
+    enabled: !!user && user.role !== 'magasinier' && queueLoaded,
 
   });
 
+  const displayedPlans = useMemo(() => !ownsLists || user?.role === 'magasinier' ? [] : planWrites && user
+    ? (sitePlansQuery.data ?? []).map(plan => previewAnnotations(plan, user, queue))
+    : sitePlansQuery.data ?? [], [ownsLists, planWrites, user, sitePlansQuery.data, queue]);
+  const blockPlanSnapshot = useCallback((planId?: string) => {
+    if (!planSqlBlocked() &&
+        !queueRef.current.some(row => planId ? pendingSheet(row, planId) : !!row.planCommand)) return false;
+    Alert.alert('Modification suspendue', 'Les remplacements de fichiers et changements de version ne sont pas disponibles sur ce chantier.');
+    return true;
+  }, [planSqlBlocked]);
+
   const addChantier = useCallback(async (c: Chantier, plans: SitePlan[], onCreated?: (ch: Channel) => void) => {
+    if (plans.length && blockPlanSnapshot()) return;
     const existing = queryClient.getQueryData<Chantier[]>(queryKeys.chantiers()) ?? [];
     if (existing.some(x => x.name.trim().toLowerCase() === c.name.trim().toLowerCase())) {
       Alert.alert(
@@ -270,9 +380,15 @@ export function useChantiers() {
       }
       queryClient.invalidateQueries({ queryKey: queryKeys.sitePlans() });
     }
-  }, [queryClient, user, isOnlineRef, enqueueOperation]);
+  }, [queryClient, user, isOnlineRef, enqueueOperation, blockPlanSnapshot]);
 
   const updateChantier = useCallback(async (c: Chantier) => {
+    // This form always sends a complete snapshot including buildings and
+    // company_ids. A stale copy must not overwrite plan metadata or access.
+    if (planSqlBlocked()) {
+      Alert.alert('Modification suspendue', 'Le nom, les bâtiments et les entreprises du chantier sont liés aux plans.');
+      return;
+    }
     queryClient.setQueryData<Chantier[]>(queryKeys.chantiers(), old =>
       (old ?? []).map(x => x.id === c.id ? c : x)
     );
@@ -301,9 +417,10 @@ export function useChantiers() {
         }
       }
     }
-  }, [queryClient, isOnlineRef, enqueueOperation, userId]);
+  }, [queryClient, isOnlineRef, enqueueOperation, userId, planSqlBlocked]);
 
   const deleteChantier = useCallback(async (id: string) => {
+    if (blockPlanSnapshot()) return;
     const linkedLocalReserves = (queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [])
       .filter(reserve => reserve.chantierId === id);
     if (linkedLocalReserves.length > 0) {
@@ -382,9 +499,10 @@ export function useChantiers() {
         }
       }
     }
-  }, [queryClient, isOnlineRef, enqueueOperation, userId]);
+  }, [queryClient, isOnlineRef, enqueueOperation, userId, blockPlanSnapshot]);
 
   const addSitePlan = useCallback(async (p: SitePlan) => {
+    if (blockPlanSnapshot(p.id)) return;
     const orgId = user?.organizationId ?? null;
     queryClient.setQueryData<SitePlan[]>(queryKeys.sitePlans(), old => {
       if ((old ?? []).some(x => x.id === p.id)) return old ?? [];
@@ -423,9 +541,36 @@ export function useChantiers() {
         enqueueOperation({ table: 'site_plans', op: 'insert', data: insertPayload });
       }
     }
-  }, [queryClient, user, isOnlineRef, enqueueOperation]);
+  }, [queryClient, user, isOnlineRef, enqueueOperation, blockPlanSnapshot]);
 
   const updateSitePlan = useCallback(async (p: SitePlan) => {
+    if (planWrites) {
+      try {
+        if (!user?.organizationId || user !== planOwner.current || isSessionValidationPending || !queueLoaded ||
+            p.chantierId !== process.env.EXPO_PUBLIC_PLAN_WRITES_V3_SITE) throw Error('Vérifiez le compte et le chantier.');
+        const tail = annotationTails.current.get(p.id);
+        const base = tail?.owner === user ? tail.plan : displayedPlans.find(plan => plan.id === p.id);
+        const intent = annotationIntent(base, p);
+        if (!intent) return;
+        const current = { owner: user, plan: p };
+        annotationTails.current.set(p.id, current);
+        try {
+          await enqueueOperationDurable({
+            table: 'site_plans', op: 'rpc', planCommand: {
+              owner: user.id, org: user.organizationId, site: p.chantierId,
+              operation: newOperationId(), state: 'queued', ...intent,
+            },
+          });
+        } finally {
+          if (annotationTails.current.get(p.id) === current) annotationTails.current.delete(p.id);
+        }
+      } catch {
+        if (user === planOwner.current) Alert.alert('Annotation non confirmée',
+          'Vérifiez le chantier et la file de synchronisation. Les changements de fichier ne sont pas pris en charge.');
+      }
+      return;
+    }
+    if (blockPlanSnapshot(p.id)) return;
     const previousPlan = (queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans()) ?? []).find(plan => plan.id === p.id);
     queryClient.setQueryData<SitePlan[]>(queryKeys.sitePlans(), old =>
       (old ?? []).map(x => x.id === p.id ? p : x)
@@ -523,10 +668,10 @@ export function useChantiers() {
           snapshot,
           async latest => {
             latestSitePlanSnapshotRef.current.set(coalesceKey, latest);
-            if (activeUserIdRef.current !== latest.ownerId) throw new Error('site_plan_owner_changed');
+            if (activeUserIdRef.current !== latest.ownerId || planSqlBlocked()) throw new Error('site_plan_owner_changed');
             const prep = await uploadLocalPhotosInPayload('site_plans', latest.updatePayload);
             if (!prep.allOk) throw new Error('site_plan_file_upload_failed');
-            if (activeUserIdRef.current !== latest.ownerId) throw new Error('site_plan_owner_changed');
+            if (activeUserIdRef.current !== latest.ownerId || planSqlBlocked()) throw new Error('site_plan_owner_changed');
             latest.retryPayload = prep.data!;
             latestSitePlanSnapshotRef.current.set(coalesceKey, latest);
             if (latest.fileChanged) {
@@ -536,6 +681,7 @@ export function useChantiers() {
                 p_reason: 'mobile_update_site_plan_file',
               });
               if (replacement.error) throw replacement.error;
+              if (activeUserIdRef.current !== latest.ownerId || planSqlBlocked()) throw new Error('site_plan_owner_changed');
 
               // The guarded RPC intentionally updates only file columns. Once
               // the file transition is accepted, persist the complete newest
@@ -597,9 +743,11 @@ export function useChantiers() {
         }
       }
     }
-  }, [queryClient, isOnlineRef, enqueueOperation, userId]);
+  }, [queryClient, isOnlineRef, enqueueOperation, userId, planWrites, user, isSessionValidationPending,
+    queueLoaded, displayedPlans, enqueueOperationDurable, blockPlanSnapshot, planSqlBlocked]);
 
   const deleteSitePlan = useCallback(async (id: string) => {
+    if (blockPlanSnapshot(id)) return;
     const prev = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans()) ?? [];
     const previous = prev.find(p => p.id === id);
     queryClient.setQueryData<SitePlan[]>(queryKeys.sitePlans(), prev.filter(p => p.id !== id));
@@ -628,9 +776,10 @@ export function useChantiers() {
         console.warn('[sync] deleteSitePlan: aucune ligne supprimée');
       }
     }
-  }, [queryClient, isOnlineRef, enqueueOperation]);
+  }, [queryClient, isOnlineRef, enqueueOperation, blockPlanSnapshot]);
 
   const addSitePlanVersion = useCallback(async (parentPlanId: string, newPlan: SitePlan) => {
+    if (blockPlanSnapshot(parentPlanId)) return;
     const orgId = user?.organizationId ?? null;
     const allPlans = queryClient.getQueryData<SitePlan[]>(queryKeys.sitePlans()) ?? [];
     const parent = allPlans.find(p => p.id === parentPlanId);
@@ -717,9 +866,10 @@ export function useChantiers() {
         });
       }
     }
-  }, [queryClient, user, isOnlineRef, enqueueOperation]);
+  }, [queryClient, user, isOnlineRef, enqueueOperation, blockPlanSnapshot]);
 
   const migrateReservesToPlan = useCallback(async (fromPlanId: string, toPlanId: string): Promise<number> => {
+    if (blockPlanSnapshot()) return 0;
     if (fromPlanId === toPlanId) return 0;
     const reserves = queryClient.getQueryData<Reserve[]>(queryKeys.reserves()) ?? [];
     const toMigrate = reserves.filter(r => r.planId === fromPlanId && r.status !== 'closed');
@@ -760,7 +910,7 @@ export function useChantiers() {
       });
     }
     return migrated.length;
-  }, [queryClient, isOnlineRef, enqueueOperation, userId]);
+  }, [queryClient, isOnlineRef, enqueueOperation, userId, blockPlanSnapshot]);
 
   // Synchronisation temps réel : rechargement automatique quand un chantier change
   useEffect(() => {
@@ -781,8 +931,8 @@ export function useChantiers() {
   }, [userId, queryClient]);
 
   return {
-    chantiers: chantiersQuery.data ?? [],
-    sitePlans: sitePlansQuery.data ?? [],
+    chantiers: ownsLists ? chantiersQuery.data ?? [] : [],
+    sitePlans: displayedPlans,
     isLoadingChantiers: chantiersQuery.isLoading,
     isLoadingSitePlans: sitePlansQuery.isLoading,
     addChantier,

@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { wakeSubscriptionRecovery } from '@/lib/wakeSubscriptions';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { nativeSyncV2 } from '@/lib/nativeSyncV2';
+import { planWakeRefresh } from '@/lib/planWakeRefresh';
 import { AppState, AppStateStatus, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
@@ -61,6 +64,8 @@ export function getDmDisplayName(
 
 export function useChannels() {
   const { user } = useAuth();
+  const wakeOwner = useRef(user);
+  wakeOwner.current = user;
   const { isOnline, enqueueOperation } = useNetwork();
   const [generalChannels, setGeneralChannels] = useState<Channel[]>([]);
   const [customChannels, setCustomChannels] = useState<Channel[]>([]);
@@ -72,6 +77,8 @@ export function useChannels() {
   const [pendingDmChannelIds, setPendingDmChannelIds] = useState<Set<string>>(new Set());
   const [hiddenDmChannelIds, setHiddenDmChannelIds] = useState<Record<string, string>>({});
   const [reconnectSeq, setReconnectSeq] = useState(0);
+  const [wakePins] = useState(planWakeRefresh);
+  useLayoutEffect(() => wakePins.retire, [wakePins, user?.id, user?.role, user?.organizationId]);
   const dmUpsertPromisesRef = useRef<Map<string, Promise<void>>>(new Map());
 
   const orgIdRef = useRef<string | null>(user?.organizationId ?? null);
@@ -151,6 +158,7 @@ export function useChannels() {
 
   useEffect(() => {
     if (!isSupabaseConfigured || Platform.OS === 'web' || !user || user.role === 'magasinier') return;
+    const recovery = wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1), ['channels-realtime-v2-']);
     let backgroundAt = 0;
     let lastReconnectAt = 0;
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
@@ -158,18 +166,25 @@ export function useChannels() {
         const sleptMs = backgroundAt > 0 ? Date.now() - backgroundAt : 0;
         if (sleptMs > 5000 && Date.now() - lastReconnectAt > 2000) {
           lastReconnectAt = Date.now();
-          setReconnectSeq(seq => seq + 1);
-          void loadAll();
+          recovery.resume(nativeSyncV2 && sleptMs <= 30_000 ? wakeOwner.current : undefined);
+          if (nativeSyncV2) {
+            // Channel visibility and membership must reconcile immediately.
+            // Only the separate profile preference read yields to a drawing.
+            void _loadChannelsFromSupabase(true);
+            void loadChannelMembersOverride();
+            wakePins.request(() => { void loadPinnedChannels(); });
+          } else void loadAll();
         }
       } else if (state === 'background' || state === 'inactive') {
+        recovery.cancel();
         backgroundAt = Date.now();
       }
     });
-    return () => sub.remove();
+    return () => { recovery.cancel(); sub.remove(); };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id, user?.role]);
+  }, [user?.id, user?.role, user?.organizationId, wakePins]);
 
-  async function _loadChannelsFromSupabase() {
+  async function _loadChannelsFromSupabase(resuming = false) {
     if (user?.role === 'magasinier') return;
     const [customCached, groupCached, generalCached, dmCached, pendingDmCached, hiddenDmCached] = await Promise.all([
       AsyncStorage.getItem(CUSTOM_CHANNELS_KEY)
@@ -199,13 +214,14 @@ export function useChannels() {
       setHiddenDmChannelIds(hiddenDmCached);
     }
 
-    // ── Show cached data IMMEDIATELY so the UI is responsive while we wait
-    // for the Supabase response. This is the same pattern as useReserves:
-    // cache-first display, then background refresh with fresh server data.
-    if (generalCached.length > 0) setGeneralChannels(generalCached);
-    if (customCached.length > 0) setCustomChannels(customCached);
-    if (groupCached.length > 0) setGroupChannels(groupCached);
-    if (dmCached.length > 0) setPersistedDmChannels(dmCached);
+    // A native resume already has the live lists. Do not replace them
+    // with an earlier disk snapshot on the way to an authorized refresh.
+    if (!resuming) {
+      if (generalCached.length > 0) setGeneralChannels(generalCached);
+      if (customCached.length > 0) setCustomChannels(customCached);
+      if (groupCached.length > 0) setGroupChannels(groupCached);
+      if (dmCached.length > 0) setPersistedDmChannels(dmCached);
+    }
 
     if (!isSupabaseConfigured) return;
 
@@ -330,10 +346,11 @@ export function useChannels() {
       });
       void refreshDmMessagePresence(dm.map(c => c.id));
 
-      AsyncStorage.setItem(GENERAL_CHANNELS_KEY, JSON.stringify(general)).catch(() => {});
+      // The generalChannels effect persists the committed list.
       AsyncStorage.setItem(CUSTOM_CHANNELS_KEY, JSON.stringify(mergedCustom)).catch(() => {});
       AsyncStorage.setItem(GROUP_CHANNELS_KEY, JSON.stringify(mergedGroup)).catch(() => {});
     } catch {
+      if (resuming) return;
       if (generalCached.length) setGeneralChannels(generalCached);
       if (customCached.length) setCustomChannels(customCached);
       if (groupCached.length) setGroupChannels(groupCached);
@@ -363,21 +380,24 @@ export function useChannels() {
   }
 
   async function loadPinnedChannels() {
+    const current = wakePins.current();
     try {
       // Show cached pinned channels immediately, then refresh from Supabase.
       const stored = await AsyncStorage.getItem(PINNED_CHANNELS_KEY);
+      if (!current() || user?.id !== userIdRef.current) return;
       if (stored) setPinnedChannelIds(JSON.parse(stored));
 
       const userId = userIdRef.current;
       if (!userId || !isSupabaseConfigured) return;
-      if (!(await isSupabaseSessionValid())) return;
+      if (!(await isSupabaseSessionValid()) || !current()) return;
 
+      wakePins.cancel();
       const { data } = await (supabase as any)
         .from('profiles')
         .select('pinned_channels')
         .eq('id', userId)
         .single();
-      if (data?.pinned_channels && Array.isArray(data.pinned_channels)) {
+      if (current() && data?.pinned_channels && Array.isArray(data.pinned_channels)) {
         setPinnedChannelIds(data.pinned_channels);
         AsyncStorage.setItem(PINNED_CHANNELS_KEY, JSON.stringify(data.pinned_channels)).catch(() => {});
       }
@@ -505,6 +525,7 @@ export function useChannels() {
   }, [enqueueOperation, GROUP_CHANNELS_KEY, persistPrivateChannel]);
 
   const savePinnedChannels = useCallback(async (ids: string[]) => {
+    wakePins.retire(); // An older preference read cannot overwrite this edit.
     try { await AsyncStorage.setItem(PINNED_CHANNELS_KEY, JSON.stringify(ids)); } catch {}
     if (!isSupabaseConfigured) return;
     const userId = userIdRef.current;
@@ -521,7 +542,7 @@ export function useChannels() {
         enqueueOperation({ table: 'profiles', op: 'update', filter: { column: 'id', value: userId }, data: { pinned_channels: ids } });
       }
     })();
-  }, [enqueueOperation, PINNED_CHANNELS_KEY]);
+  }, [enqueueOperation, PINNED_CHANNELS_KEY, wakePins]);
 
   const addCustomChannel = useCallback((name: string, description: string, icon: string, color: string): Channel => {
     const creator = userNameRef.current;

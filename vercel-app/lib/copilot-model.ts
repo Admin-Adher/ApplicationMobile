@@ -13,6 +13,8 @@ type Proposal = {
 };
 export type ModelResult = {
   scan?: DuctCandidates;
+  inventory?: { numbered: number; estimated: number; base: number; possible: number; extraLabel: string };
+  settledNeurons?: number;
   text: string; citations: number[]; draft?: Proposal;
   marker?: { x: number; y: number };
   verdict?: 'visible' | 'partial' | 'persists' | 'inconclusive';
@@ -70,6 +72,28 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+const strings = (list: unknown) => Array.isArray(list) && list.every(v => typeof v === 'string');
+function validSurvey(value: unknown) {
+  if (!object(value) || value.version !== 1 || !Array.isArray(value.groups) || !value.groups.length) return false;
+  const { alignment } = value;
+  if (alignment !== undefined && (!object(alignment) || typeof alignment.building !== 'string'
+    || typeof alignment.level !== 'string' || !strings(alignment.referenceBuildings)
+    || !count(alignment.vertical) || !count(alignment.horizontal)
+    || typeof alignment.errorPoints !== 'number' || !Number.isFinite(alignment.errorPoints) || alignment.errorPoints < 0)) return false;
+  return value.groups.every(g => object(g) && strings(g.buildings) && count(g.copies) && g.copies > 0
+    && typeof g.level === 'string' && strings(g.labels) && object(g.perFloor)
+    && count(g.perFloor.numbered) && count(g.perFloor.estimated));
+}
+
+// Only verify the wire types here. The caller must compare the model's
+// actual counts with its independent survey, including any disagreement.
+function validInventory(value: unknown): value is NonNullable<ModelResult['inventory']> {
+  return object(value) && Object.keys(value).length === 5 && count(value.numbered) && count(value.estimated)
+    && count(value.base) && count(value.possible) && typeof value.extraLabel === 'string'
+    && value.extraLabel.length <= 32 && /^(?:[a-z0-9]+(?:[-_][a-z0-9]+)*)?$/i.test(value.extraLabel);
+}
+
 // Reject arbitrary URLs, mislabeled files and tiny compressed images that
 // expand to extreme dimensions before acquiring a charge on the shared ledger.
 function jpeg(image: unknown): boolean {
@@ -108,14 +132,21 @@ function prepare(input: ModelInput) {
     || typeof input.context !== 'string' || input.context.length > 36_000
     || !Array.isArray(images) || images.length > 2 || !images.every(jpeg)
     || (task === 'verify' ? images.length !== 2 || images[0] === images[1]
-      : task === 'photo' ? images.length !== 1 : images.length > (['plan', 'search'].includes(task) ? 1 : 0))) {
+      : task === 'photo' ? images.length !== 1 : task!=='plan' && images.length > (task==='search' ? 1 : 0))) {
     throw new ModelError('INPUT');
   }
   try {
     const context: unknown = JSON.parse(input.context, (_, value: unknown) =>
       typeof value === 'string' ? mask(value) : value);
     if (!object(context)) throw new ModelError('INPUT');
+    const bedroomSurvey = context.bedroomSurvey !== undefined;
+    if (bedroomSurvey && (task !== 'chat' || images.length || !validSurvey(context.bedroomSurvey))) {
+      throw new ModelError('INPUT');
+    }
     const ductScan=task==='plan' && context.ductScan===true;
+    if(task==='plan'&&images.length===2&&(context.planComparison!==true||ductScan||
+        !Array.isArray(context.sources)||context.sources.length!==2||
+        !context.sources.every(s=>object(s)&&s.kind==='plan')||images[0]===images[1]))throw new ModelError('INPUT');
     if (context.target !== undefined && (!ductScan || !isScanTarget(context.target))) throw new ModelError('INPUT');
     const numbers = new Set<number>();
     for (const source of Array.isArray(context.sources) ? context.sources : []) {
@@ -127,7 +158,7 @@ function prepare(input: ModelInput) {
     // or usage value from the caller can be included in the envelope.
     const body = JSON.stringify({ task, lang, question: mask(question), context, images });
     if (Buffer.byteLength(body) > 3_100_000) throw new ModelError('INPUT');
-    return { body, numbers, ductScan, target:context.target };
+    return { body, numbers, ductScan, target:context.target, bedroomSurvey };
   } catch { throw new ModelError('INPUT'); }
 }
 
@@ -187,13 +218,14 @@ function normalize(raw: unknown, task: Task, sources: Set<number>): ModelResult 
 export async function runModel(admin: SupabaseClient, input: ModelInput): Promise<ModelResult> {
   const config = settings();
   if (!config) throw new ModelError('UNAVAILABLE');
-  const { body, numbers, ductScan, target } = prepare(input);
+  const { body, numbers, ductScan, target, bedroomSurvey } = prepare(input);
   const id = randomUUID();
   const hold = await ledger(admin, 'reserve', id, HOLD);
   if (!hold) throw new ModelError('UNAVAILABLE');
   // A successful last reservation can legitimately leave no balance.
   if (!hold.ok) throw new ModelError(hold.blocked ? 'LIMIT' : 'UNAVAILABLE');
   let budget = hold.budget;
+  let settledNeurons: number | undefined;
   try {
     const response = await fetch(config.url, {
       method: 'POST', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(65_000),
@@ -213,7 +245,10 @@ export async function runModel(admin: SupabaseClient, input: ModelInput): Promis
     // rejected completion also counts. The model's generated JSON is separate.
     if (typeof cost === 'number' && Number.isFinite(cost) && cost > 0 && cost <= 1_000_000) {
       const settlement = await ledger(admin, 'settle', id, cost);
-      if (settlement?.ok) budget = settlement.budget;
+      if (settlement?.ok) {
+        budget = settlement.budget;
+        if (bedroomSurvey) settledNeurons = cost;
+      }
     }
     if (response.status === 422) invalid();
     if (ductScan) {
@@ -224,7 +259,15 @@ export async function runModel(admin: SupabaseClient, input: ModelInput): Promis
       if (!scan) invalid();
       return {text:'',citations:[],scan,...budget};
     }
-    return { ...normalize(payload.result, input.task, numbers), ...budget };
+    const result = normalize(payload.result, input.task, numbers);
+    if (bedroomSurvey) {
+      // The version belongs to the authenticated Worker envelope, never
+      // to the generated content. An older Worker cannot attest this mode.
+      if (payload.bedroomSurveyVersion !== 1 || !object(payload.result) || !validInventory(payload.result.inventory)) invalid();
+      result.inventory = payload.result.inventory;
+      if (settledNeurons !== undefined) result.settledNeurons = settledNeurons;
+    }
+    return { ...result, ...budget };
   } catch (error) {
     if (error instanceof ModelError) throw error;
     throw new ModelError('UNAVAILABLE');

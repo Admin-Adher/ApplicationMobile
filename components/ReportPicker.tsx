@@ -97,7 +97,7 @@ export default function ReportPicker<T extends ReportSource>(props: PickerProps<
   const count = p.selected.length;
   const total = p.items.length;
   const blocked = p.busy || p.stale || !count;
-  const canEmail = props.allowEmail === p.scope;
+  const canEmail = !props.shareListOnly && props.allowEmail === p.scope;
   const scopeName = p.scope === 'plan' ? props.planName || c.plan : c[p.scope];
   const language = languages[props.language];
   const small = width - insets.left - insets.right < 360;
@@ -126,7 +126,7 @@ export default function ReportPicker<T extends ReportSource>(props: PickerProps<
     setPanel(next);
   };
   const submit = async (action: 'share' | 'print' | 'email') => {
-    if (!p.preview || blocked || (action === 'email' && !canEmail)) return;
+    if (!p.preview || blocked || (props.shareListOnly && action !== 'share') || (action === 'email' && !canEmail)) return;
     if (action === 'email') {
       const addresses = email.split(/[\s,;]+/).filter(Boolean);
       if (!addresses.length || addresses.some(a => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a))) {
@@ -242,6 +242,9 @@ export default function ReportPicker<T extends ReportSource>(props: PickerProps<
                 <View style={s.fill}>
                   <Text style={s.heading}>{c.preview} · {count}</Text>
                   <Text style={s.subtitle} numberOfLines={1}>{scopeName} · {language}</Text>
+                  {props.shareListOnly && <Text style={s.subtitle}>{({
+                    fr:'Liste sans plans ni photos', en:'List without plans or photos', es:'Lista sin planos ni fotos',
+                  })[props.language]}</Text>}
                 </View>
               </View>
             )}
@@ -265,7 +268,7 @@ export default function ReportPicker<T extends ReportSource>(props: PickerProps<
             {p.preview && (
               <View style={s.footer}>
                 {canEmail && <Action icon="mail-outline" accessibilityLabel={c.mail} disabled={blocked} press={() => open('mail')} />}
-                <Action label={c.print} icon="print-outline" grow disabled={blocked} press={() => void submit('print')} />
+                {!props.shareListOnly && <Action label={c.print} icon="print-outline" grow disabled={blocked} press={() => void submit('print')} />}
                 <Action label={c.share} icon="share-outline" grow primary disabled={blocked} press={() => void submit('share')} />
               </View>
             )}

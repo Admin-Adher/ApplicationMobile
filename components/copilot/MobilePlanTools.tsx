@@ -1,8 +1,11 @@
-import { beginPlanChoice } from '../../lib/planReadPriority';
+import { comparisonRead } from '../../lib/copilot/comparison-read';
+import { comparisonRows, featureCounts, featureGroup, planListWindow } from '../../lib/copilot/planListWindow';
+import { nativeSyncV2 } from '../../lib/nativeSyncV2';
+import { beginPlanChoice, observePlanChoice } from '../../lib/planReadPriority';
 import { neighbours } from '../../lib/copilot/plan-connectivity';
 import { technicalHint } from '../../lib/copilot/plan-technical-network';
 import React, { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, Image, Keyboard, ScrollView, Text, TextInput, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, AppState, FlatList, Image, Keyboard, ScrollView, Text, TextInput, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { randomUUID } from 'expo-crypto';
 import { C } from '../../constants/colors';
@@ -108,6 +111,22 @@ const noop = () => {};
 const fold = (str: string) => str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const empty: PlanFeature = { id: 'undo', label: '—', kind: 'label', x: 50, y: 50 };
 
+// A review update can replace the caption, counts and differences without
+// touching either large image. A different authorized URI always redraws.
+const ComparisonImage = React.memo(function ComparisonImage({uri}: {uri: string}) {
+  return <Image source={{ uri }} fadeDuration={0} resizeMode="contain" style={{ width: '100%', height: 170 }} />;
+});
+
+const FeatureRow = React.memo(function FeatureRow({item, describe, pick}: {
+  item: LocatedFeature; describe(f: LocatedFeature): string; pick(id: string): void;
+}) {
+  return <TouchableOpacity style={[s.item, s.border]} accessibilityRole="button"
+    onPress={() => pick(item.id)}>
+    <View style={s.grow}><Text style={s.strong}>{item.label}</Text><Text style={s.sub}>{describe(item)}</Text></View>
+    <Ionicons name="locate-outline" size={20} color={C.primary} />
+  </TouchableOpacity>;
+});
+
 // The scope stays identical when extraction completes. Keep the read
 // in flight, then calculate features from the validated page and pins.
 export function usePageTools({ owner, projectId, lang }: {owner:string; projectId:string; lang:Lang},
@@ -125,7 +144,8 @@ export function usePageTools({ owner, projectId, lang }: {owner:string; projectI
     if (!page || mode) return;
     const {main,axes}=planFeatureView([...tools.features,...(tools.suggestions ?? [])]);
     main.sort((a,b)=>Number(!!b.confirmed)-Number(!!a.confirmed) || kinds.indexOf(a.kind)-kinds.indexOf(b.kind));
-    return {main,axes,available:[...main,...axes]};
+    const available=[...main,...axes];
+    return {main,axes,available,counts:featureCounts(available)};
   }, [page,mode,tools.features,tools.suggestions]);
   return {...tools,view};
 }
@@ -133,7 +153,8 @@ export function usePageTools({ owner, projectId, lang }: {owner:string; projectI
 // A comparison uses only the authorized file preview and its saved reviews.
 export function MobilePlanTools(props: Props) {
   const { preview, plans, lang, copy, pins, owner, projectId, reader, canEdit } = props;
-  const labels = planLabels(lang), pinText = pinLabels(lang);
+  const labels = useMemo(() => planLabels(lang), [lang]);
+  const pinText = useMemo(() => pinLabels(lang), [lang]);
   const { width, height } = useWindowDimensions();
   const { tools } = props;
   const [picked, setPicked] = useState('');
@@ -156,7 +177,11 @@ export function MobilePlanTools(props: Props) {
   const [failure, setFailure] = useState('');
   const [pages, setPages] = useState(false);
   const comparingNow = comparing && !second && !failure;
-  useEffect(() => comparingNow ? beginPlanChoice() : undefined, [comparingNow]);
+  useEffect(() => !nativeSyncV2 && comparingNow ? beginPlanChoice() : undefined, [comparingNow]);
+  useEffect(() => {
+    if (!nativeSyncV2 || !comparingNow || other || !props.online) return;
+    return observePlanChoice(onState => AppState.addEventListener('change', onState), true);
+  }, [comparingNow, other, props.online]);
   const [focus, setFocus] = useState<{ page: Preview; feature: PlanFeature }>();
   const [early, setEarly] = useState<ReaderPage>();
   const right = usePageTools(props, second, early, 'comparison');
@@ -181,6 +206,9 @@ export function MobilePlanTools(props: Props) {
   const diff = useMemo(() => second && tools.ready && right.ready
     ? comparePlans(tools.features, right.features) : undefined,
     [tools.features, tools.ready, right.features, right.ready, second]);
+  const emptySide = useMemo(() => !second || !tools.features.some(f=>!f.axis) ||
+    !right.features.some(f=>!f.axis), [second, tools.features, right.features]);
+  const differences = useMemo(() => comparisonRows(diff, emptySide, labels), [diff, emptySide, labels]);
   const denied = React.useRef(props.onDenied);
   denied.current = props.onDenied;
   useEffect(() => {
@@ -188,34 +216,41 @@ export function MobilePlanTools(props: Props) {
   }, [right.error]);
 
   const waitingForNetwork = !props.online && !second;
-  useEffect(() => {
-    if (!other) return;
+  const selectedRead = useMemo(() => comparisonRead<NonNullable<typeof other>>((other,controller,live) => {
     setFailure('');
     setEarly(undefined);
-    if (waitingForNetwork) return;
-    let live = true;
-    const controller = new AbortController();
     previewPlanPage(owner, { projectId, lang, ...other }, controller, reader, undefined, undefined, undefined,
       page => { if (!controller.signal.aborted) setEarly(page); },'comparison').then(result => {
       if (!controller.signal.aborted) setSecond(result);
     }, reason => {
       // The deadline also aborts its controller. Only a discarded
       // selection should ignore the rejection and leave without feedback.
-      if (!live) return;
+      if (!live()) return;
       setEarly(undefined);
       const code = reason instanceof Error ? reason.message : 'NETWORK';
       if (code === 'SESSION' || code === 'FORBIDDEN') denied.current(code);
       else setFailure(copy.errors[code] || copy.errors.INPUT);
     });
-    return () => { live = false; controller.abort(); };
-  }, [other, owner, projectId, lang, reader, copy, waitingForNetwork]);
+  }), [scope,owner,projectId,lang,reader,copy]);
+  React.useLayoutEffect(() => () => selectedRead.cancel(), [selectedRead]);
+  React.useLayoutEffect(() => {
+    if (!other || waitingForNetwork) {
+      selectedRead.cancel();
+      return;
+    }
+    selectedRead.begin(other);
+  }, [other,selectedRead,waitingForNetwork]);
 
   function compare(value?: typeof other) {
+    // Start the authenticated request at the tap, before committing the new
+    // list and closing the keyboard. An offline choice starts on reconnect.
+    selectedRead.cancel();
     setOther(value);
     setEarly(undefined);
     setSecond(undefined);
     setPages(false);
     setFailure('');
+    if (value && props.online && process.env.EXPO_PUBLIC_PLAN_READER_V2 === '1') selectedRead.begin(value);
   }
   function back() {
     Keyboard.dismiss();
@@ -253,7 +288,7 @@ export function MobilePlanTools(props: Props) {
     }
     return true;
   }
-  function description(f: LocatedFeature) {
+  const description = React.useCallback((f: LocatedFeature) => {
     const format = (n: number) => n.toLocaleString(lang, { maximumFractionDigits: 2 });
     return [f.learned ? labels.learned : f.candidate ? (f.inferred ? labels.inferredUse : labels.zone) : f.axis ? labels.axis : featureName(f.kind, lang), roomTranslation(f, lang),
       f.axis && (f.axisEnds?.length===2 ? labels.axisPair : 'x '+format(f.x)+' % · y '+format(f.y)+' %'),
@@ -261,7 +296,10 @@ export function MobilePlanTools(props: Props) {
       f.reference && !f.candidate && labels.projected + ' ' + f.reference, f.room, f.confirmed && labels.valid,
       f.area != null && '≈ ' + format(f.area) + ' m²', f.length != null && '≈ ' + format(f.length) + ' m',
       !!f.pins.length && pinText.count(f.pins.length)].filter(Boolean).join(' · ');
-  }
+  }, [labels, lang, pinText]);
+  const pickFeature = React.useCallback((id: string) => {
+    Keyboard.dismiss(); setSaved(false); setEnd(undefined); setPicked(id);
+  }, []);
   function header(title: string) {
     return <View style={[s.wrap, { paddingHorizontal: 10, paddingVertical: 3 }]}>
       <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.back} style={s.action} onPress={back}>
@@ -307,19 +345,18 @@ export function MobilePlanTools(props: Props) {
         },
       } : undefined} />;
   }
-  const group = (f: LocatedFeature) => f.candidate ? 'zone' : f.axis ? 'axis' : f.kind;
   function chips(active: FeatureKind | 'zone' | 'axis' | undefined, change: (value: FeatureKind) => void, editing = false) {
     return <View style={s.wrap}>
       {!editing && <Action title={axes.length ? labels.noAxes + ' · ' + main.length : labels.all} icon="apps-outline" primary={!active} onPress={() => {if(active==='axis')setQuery('');setFilter(undefined);}} />}
       {!editing && (['zone','axis'] as const).map(key => {
-        const total = available.filter(f => group(f) === key).length;
+        const total = tools.view?.counts.get(key) ?? 0;
         if (!total) return null;
         return <Action key={key} title={(key === 'axis' ? labels.axes : labels.zone) + ' · ' + total}
           primary={active === key} icon={key === 'axis' ? 'grid-outline' : 'scan-outline'}
           onPress={() => {if(active==='axis'||key==='axis')setQuery('');setFilter(active === key ? undefined : key);}} />;
       })}
       {kinds.map(kind => {
-        const total = available.filter(f => group(f) === kind).length;
+        const total = tools.view?.counts.get(kind) ?? 0;
         if (!editing && !total) return null;
         return <TouchableOpacity key={kind} accessibilityRole="button" accessibilityState={{ selected: active === kind }}
           style={[s.action, active === kind && s.primary]} onPress={() => change(kind)}>
@@ -342,19 +379,19 @@ export function MobilePlanTools(props: Props) {
   if (pages && second) return <PageChooser copy={copy} page={second.page} count={second.pageCount}
     choose={page => page === second.page ? setPages(false) : compare({ planId: second.planId, page })} />;
   if (comparing && !other) return <>{header(labels.compare)}
-    <Options copy={copy} options={options} selected="" pick={planId => { Keyboard.dismiss(); compare({ planId, page: 1 }); }} />
+    <Options planPicker copy={copy} options={options} selected="" pick={planId => { compare({ planId, page: 1 }); Keyboard.dismiss(); }} />
   </>;
   if (other) {
     const view = (letter: string, page: Preview) => <View style={width >= 630 ? s.grow : undefined}>
       <Text style={s.strong}>{letter} · {plans.find(p => p.id === page.planId)?.label} · {copy.page} {page.page}</Text>
-      <Image source={{ uri: page.images[0] }} resizeMode="contain" style={{ width: '100%', height: 170 }} />
+      <ComparisonImage uri={page.images[0]} />
     </View>;
     const locate = (page: Preview, item: PlanFeature, prefix: string) => <TouchableOpacity accessibilityRole="button"
       style={[s.item, s.border]} key={prefix + item.id} onPress={() => setFocus({ page, feature: item })}>
       <Ionicons name="locate-outline" size={20} color={C.primary} />
       <Text style={[s.strong, s.grow]}>{prefix} · {item.label}</Text>
     </TouchableOpacity>;
-    if (failure || !second) return <>{header(labels.compare)}
+    if (failure || waitingForNetwork || (!second && !nativeSyncV2)) return <>{header(labels.compare)}
       <ScrollView contentContainerStyle={[s.centered, { gap: 10 }]}>
         {waitingForNetwork ? <Text style={s.warning}>{copy.plan.reconnect}</Text> :
           failure ? <><Text style={s.warning}>{failure}</Text>
@@ -362,23 +399,12 @@ export function MobilePlanTools(props: Props) {
           <ActivityIndicator color={C.primary} />}
       </ScrollView>
     </>;
-    // Large sheets may have hundreds of differences. Render the visible
-    // controls first, without creating every native row and icon at once.
-    type Row = {key:string} & ({title:string} | {from:PlanFeature;to:PlanFeature} | {side:'A'|'B'; item:PlanFeature});
-    const rows: Row[] = [];
-    const emptySide = !tools.features.some(f=>!f.axis) || !right.features.some(f=>!f.axis);
-    if (diff && !emptySide) {
-      rows.push({key:'moved', title:labels.moved+' · '+diff.moved.length});
-      for (const {from,to} of diff.moved) rows.push({key:'m:'+from.id, from,to});
-      rows.push({key:'removed', title:labels.removed+' · '+diff.removed.length});
-      for (const item of diff.removed) rows.push({key:'a:'+item.id, side:'A',item});
-      rows.push({key:'added', title:labels.added+' · '+diff.added.length});
-      for (const item of diff.added) rows.push({key:'b:'+item.id, side:'B',item});
-    }
+    // Mount the native list during the selected request. Its empty header
+    // contains only a spinner until the validated second page arrives.
     return <>{header(labels.compare)}
-      <FlatList style={s.grow} contentContainerStyle={[s.centered, { gap: 10 }]} data={rows}
-        initialNumToRender={8} maxToRenderPerBatch={8} windowSize={7} keyExtractor={row => row.key}
-        ListHeaderComponent={<View style={{gap:10}}>
+      <FlatList style={s.grow} contentContainerStyle={[s.centered, { gap: 10 }]} data={differences}
+        {...planListWindow} keyExtractor={row => row.key}
+        ListHeaderComponent={!second ? <ActivityIndicator color={C.primary} /> : <View style={{gap:10}}>
           <View style={width >= 630 && { flexDirection: 'row', gap: 8 }}>{view('A', preview)}{view('B', second)}</View>
           {second.pageCount > 1 && <Action title={'B · ' + copy.plan.select} icon="documents-outline" onPress={() => setPages(true)} />}
           <Text style={s.sub}>{labels.compareHint}</Text>
@@ -387,7 +413,7 @@ export function MobilePlanTools(props: Props) {
           {(axes.length>0 || right.features.some(f=>f.axis)) && <Text style={s.sub}>{labels.compareGrid}</Text>}
           {diff && (emptySide ? <Text style={s.warning}>{labels.none}</Text> : <Text style={s.heading}>{labels.common} · {diff.common}</Text>)}
         </View>}
-        renderItem={({item:row}) => 'title' in row ? <Text style={s.strong}>{row.title}</Text>
+        renderItem={({item:row}) => !second ? null : 'title' in row ? <Text style={s.strong}>{row.title}</Text>
           : 'from' in row ? <View>{locate(preview,row.from,'A')}{locate(second,row.to,'B')}</View>
           : locate(row.side==='A' ? preview : second,row.item,row.side)} />
     </>;
@@ -475,11 +501,11 @@ export function MobilePlanTools(props: Props) {
   const search = fold(query.trim());
   const grid=filter==='axis';
   const rows = grid ? axes.filter(f=>matchesAxisLabel(f.label,query)) : !filter && !search ? main :
-    main.filter(f => (!filter || group(f) === filter) &&
+    main.filter(f => (!filter || featureGroup(f) === filter) &&
       (!search || matchesPlanFeature(f, lang, search) || fold(f.label + ' ' + description(f)).includes(search)));
   const title=grid ? labels.axes+' · '+axes.length : labels.elements+' · '+main.length;
   return <>{header(title + ' · ' + copy.page + ' ' + preview.page)}
-    <FlatList style={s.grow} data={rows} keyExtractor={f => f.id} keyboardShouldPersistTaps="handled"
+    <FlatList style={s.grow} {...planListWindow} data={rows} keyExtractor={f => f.id} keyboardShouldPersistTaps="handled"
       contentContainerStyle={[s.centered, { gap: 0 }]}
       ListHeaderComponent={<View style={{ gap: 10, marginBottom: 8 }}>
         {!!tools.pinRooms?.length && <PinRoomAction items={tools.pinRooms} lang={lang} disabled={locked}
@@ -504,10 +530,6 @@ export function MobilePlanTools(props: Props) {
         </>}
       </View>}
       ListEmptyComponent={<Text style={s.sub}>{!filter && !main.length && axes.length ? labels.onlyAxes : available.length ? copy.noResults : labels.none}</Text>}
-      renderItem={({ item }) => <TouchableOpacity style={[s.item, s.border]} accessibilityRole="button"
-        onPress={() => { Keyboard.dismiss(); setSaved(false); setEnd(undefined); setPicked(item.id); }}>
-        <View style={s.grow}><Text style={s.strong}>{item.label}</Text><Text style={s.sub}>{description(item)}</Text></View>
-        <Ionicons name="locate-outline" size={20} color={C.primary} />
-      </TouchableOpacity>} />
+      renderItem={({ item }) => <FeatureRow item={item} describe={description} pick={pickFeature} />} />
   </>;
 }

@@ -1,3 +1,4 @@
+import { runLegacyDispatch, legacyReserveNoticeAllowed } from '@/lib/plan-notice-legacy-v3';
 import { after, NextRequest, NextResponse } from 'next/server';
 import { sendEmail } from '@/lib/sender';
 import { enqueueInvitation, enqueueRecovery, processEmailJobs, EmailQueueError } from '@/lib/email-outbox';
@@ -117,16 +118,16 @@ async function recipientAllowed(caller: CallerContext, type: string, to: string)
   return matchesEmail(users) || matchesEmail(companiesResult.data);
 }
 
-async function reserveBelongsToCaller(caller: CallerContext, reserveId: unknown) {
+async function reserveForCaller(caller: CallerContext, reserveId: unknown) {
   const supabase = serviceClient();
   if (!supabase || !caller.organizationId || !reserveId) return false;
   const { data, error } = await supabase
     .from('reserves')
-    .select('id')
+    .select('id, organization_id, chantier_id, archived_at, deleted_at, version, priority')
     .eq('id', String(reserveId))
     .eq('organization_id', caller.organizationId)
     .maybeSingle();
-  return !error && Boolean(data?.id);
+  return !error && data?.id ? data : null;
 }
 
 async function resolveRecipientLanguage(email: string, fallback?: string | null) {
@@ -153,7 +154,7 @@ function emailPreferenceAllows(pref: any, column: string, critical = false) {
   return true;
 }
 
-async function shouldSendConfigurableEmail(type: string, email: string, body: any) {
+async function shouldSendConfigurableEmail(type: string, email: string, priority?: string) {
   const columnByType: Record<string, string> = {
     'reserve-created': 'reserve_created_email',
     'reserve-status-changed': 'reserve_status_email',
@@ -162,25 +163,23 @@ async function shouldSendConfigurableEmail(type: string, email: string, body: an
   const column = columnByType[type];
   if (!column) return true;
   const supabase = serviceClient();
-  if (!supabase) return true;
+  if (!supabase) throw Error('NOTICE_PREFERENCES');
   const normalizedEmail = String(email ?? '').trim().toLowerCase();
-  if (!normalizedEmail) return true;
+  if (!normalizedEmail) return false;
   const { data: profile, error: profileError } = await supabase
     .from('profiles')
     .select('id')
     .eq('email', normalizedEmail)
     .maybeSingle();
-  if (profileError || !profile?.id) return true;
+  if (profileError) throw Error('NOTICE_PREFERENCES');
+  if (!profile?.id) return true;
   const { data: pref, error: prefError } = await supabase
     .from('notification_preferences')
     .select('email_enabled, reserve_created_email, reserve_status_email, reserve_critical_email, reserve_overdue_email')
     .eq('user_id', profile.id)
     .maybeSingle();
-  if (prefError) {
-    console.warn('[email prefs] lecture impossible:', prefError.message);
-    return true;
-  }
-  return emailPreferenceAllows(pref, column, body?.priority === 'critical');
+  if (prefError) throw Error('NOTICE_PREFERENCES');
+  return emailPreferenceAllows(pref, column, priority === 'critical');
 }
 
 export async function POST(req: NextRequest) {
@@ -228,8 +227,14 @@ export async function POST(req: NextRequest) {
       && caller.role !== 'super_admin') {
       return NextResponse.json({ error: 'Droits administrateur requis' }, { status: 403, headers });
     }
-    if (String(type).startsWith('reserve-') && !await reserveBelongsToCaller(caller, body.reserveId)) {
-      return NextResponse.json({ error: 'Réserve hors organisation' }, { status: 403, headers });
+    let noticeReserve;
+    if (String(type).startsWith('reserve-')) {
+      const reserve = await reserveForCaller(caller, body.reserveId);
+      if (!reserve) return NextResponse.json({ error: 'Réserve hors organisation' }, { status: 403, headers });
+      noticeReserve = reserve;
+      if (!legacyReserveNoticeAllowed(reserve)) {
+        return NextResponse.json({ success: true, suppressed: true }, { headers });
+      }
     }
 
     if (type === 'invitation' || type === 'password-reset') {
@@ -249,6 +254,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, queued: true, requestId }, { status: 202, headers });
     }
 
+    // Seule la priorité enregistrée peut déclencher l'exception de notification critique.
+    const priority = noticeReserve?.priority;
     let template: { subject: string; html: string } | null = null;
     let to: string = '';
 
@@ -270,7 +277,7 @@ export async function POST(req: NextRequest) {
       template = invitationAcceptedEmail({ adminName, inviteeName, inviteeEmail, organizationName, role, language });
     } else if (type === 'reserve-created') {
       const {
-        email, recipientName, reserveTitle, reserveId, priority, deadline,
+        email, recipientName, reserveTitle, reserveId, deadline,
         building, level, zone, description, chantierName, companyName, createdBy, reserveCode,
       } = body;
       if (!email || !recipientName || !reserveTitle || !reserveId || !companyName || !createdBy) {
@@ -301,7 +308,7 @@ export async function POST(req: NextRequest) {
     } else if (type === 'reserve-overdue') {
       const {
         email, recipientName, reserveTitle, reserveId, deadline, daysLate,
-        priority, companyName, chantierName, reserveCode,
+        companyName, chantierName, reserveCode,
       } = body;
       if (!email || !recipientName || !reserveTitle || !reserveId || !deadline || daysLate == null || !companyName) {
         return NextResponse.json({ error: 'Paramètres manquants' }, { status: 400, headers });
@@ -342,7 +349,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const allowedByPreferences = await shouldSendConfigurableEmail(type, to, body);
+    const allowedByPreferences = await shouldSendConfigurableEmail(type, to, priority);
     if (!allowedByPreferences) {
       return NextResponse.json({ success: true, suppressed: true }, { headers });
     }
@@ -356,7 +363,11 @@ export async function POST(req: NextRequest) {
 
     const html = exempt ? template.html : withUnsubscribeFooter(template.html, APP_URL, to, body.language);
     const extraHeaders = exempt ? undefined : listUnsubscribeHeaders(APP_URL, to);
-    const result = await sendEmail({ to, subject: template.subject, html, headers: extraHeaders });
+    const submit = () => sendEmail({ to, subject: template.subject, html, headers: extraHeaders });
+    const result = noticeReserve
+      ? await runLegacyDispatch(serviceClient(), noticeReserve, type, 'email', to, submit, r => r.success === true)
+      : await submit();
+    if (!result) return NextResponse.json({ success: true, suppressed: true }, { headers });
     if (!result.success) {
       return NextResponse.json({ success: false, error: result.error, code: result.code, requestId: result.requestId }, { status: 503, headers });
     }

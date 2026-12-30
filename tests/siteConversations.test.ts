@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Input, Result } from '../lib/copilot/contracts';
-import { mergeTitles, messageInput, type Thread } from '../lib/copilot/conversations';
+import { conversationBudget, mergeTitles, messageInput, type Thread } from '../lib/copilot/conversations';
+import { useSummaryThread } from '../lib/copilot/useSummaryThread';
 import { converse } from '../vercel-app/lib/copilot-conversations';
 import { parseInput } from '../vercel-app/lib/copilot-input';
 
@@ -63,7 +64,7 @@ describe('Private site conversations',()=>{
       history:saved.slice(1).flatMap(t=>[{role:'user',text:t.question},{role:'assistant',text:t.result.text}])});
     expect(db.mock.calls[2][0]).toEqual({action:'append',id,version:4,requestId,origin:'summary',title:resume.question,
       context:{brief:fresh.brief},turn:{question:resume.question,result}});
-    expect(reply).toEqual({...result,thread:{...thread,version:5}});
+    expect(reply).toEqual({...result,remaining:17,limit:8000,thread:{...thread,version:5}});
   });
 
   it('saves only the first successful exchange, even when truncation falls on a surrogate pair',async()=>{
@@ -103,5 +104,52 @@ describe('Private site conversations',()=>{
     const other={...thread,id:requestId,updatedAt:'2026-12-11T12:23:00Z'};
     const newer={...thread,version:5,updatedAt:'2026-12-12T12:23:00Z'};
     expect(mergeTitles([other,thread],[newer])).toEqual([newer,other]);
+  });
+});
+
+describe('Live conversation balance on web and mobile',()=>{
+  it('only attaches a bounded balance to a fresh reply and never archives it',async()=>{
+    const entry={thread:{...thread,version:1},turn:{question:fresh.question,result:report}};
+    const db=store({},entry,entry);
+    const generate=vi.fn(async()=>({...report,remaining:21.75,limit:10000,privateToken:'private'}));
+    expect(await converse(parseInput(fresh),db,generate)).toEqual({...report,thread:entry.thread,remaining:21.75,limit:10000});
+    expect(db.mock.calls[1][0].turn).toEqual(entry.turn);
+    expect(await converse(parseInput(fresh),db,generate)).toEqual({...report,thread:entry.thread});
+    expect(generate).toHaveBeenCalledTimes(1);
+    for(const invalid of [{},{remaining:1},{remaining:-1,limit:8000},{remaining:8001,limit:8000},
+      {remaining:NaN,limit:10000},{remaining:1,limit:20000}])expect(conversationBudget(invalid)).toBeUndefined();
+  });
+
+  it('retains the live balance across new chats, omits it from turns and blocks sends at zero',async()=>{
+    const state:unknown[]=[];
+    let cursor=0;
+    const hooks:Parameters<typeof useSummaryThread>[1]={
+      useState<T>(initial:T):[T,(next:T|((prev:T)=>T))=>void]{
+        const i=cursor++;
+        if(!(i in state))state[i]=initial;
+        return [state[i] as T,next=>{state[i]=typeof next==='function'?(next as (prev:T)=>T)(state[i] as T):next;}];
+      },
+      useRef<T>(current:T){const i=cursor++;return (state[i]??={current}) as {current:T};},
+      useMemo:create=>create(),useEffect:()=>{},
+    };
+    const request=vi.fn(async()=>({...report,thread:{...thread,version:1},remaining:0,limit:10000}));
+    request.mockResolvedValueOnce({...report,thread:{...thread,version:1},remaining:42.5,limit:10000});
+    const render=()=>{
+      cursor=0;
+      return useSummaryThread({request,projectId:'s',lang:'fr',onDenied:vi.fn(),newId:()=>requestId},hooks);
+    };
+    render().setDraft('Première question');
+    await render().send();
+    expect(render().remaining).toBe(42.5);
+    expect(render().turns[0].result).toEqual(report);
+    render().history.fresh();
+    expect(render().remaining).toBe(42.5);
+    render().setDraft('Autre question');
+    await render().send();
+    expect(render().remaining).toBe(0);
+    render().history.fresh();
+    render().setDraft('Encore ?');
+    await render().send();
+    expect(request).toHaveBeenCalledTimes(2);
   });
 });

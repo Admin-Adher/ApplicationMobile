@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FlatList, Image, Pressable, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
+import { FlatList, Image, Platform, Pressable, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import Svg, { Polygon, Polyline } from 'react-native-svg';
 import { distinctLegs,type Adjacent } from '../../lib/copilot/plan-connectivity';
 import type { PlanFeature } from '../../lib/copilot/plan-intelligence';
@@ -9,6 +9,7 @@ import type { PlanPin, Result } from '../../lib/copilot/contracts';
 import { highlightsPin, pinSize, type pinLabels, type pinsForPage } from '../../lib/copilot/planPinView';
 import type { MobileCopy } from './mobileCopy';
 import { s } from './MobileControls';
+import { planImageLayout } from '../../lib/copilot/plan-image-layout';
 
 type Point = NonNullable<Result['marker']>;
 type Page = { copy: MobileCopy; page: number; count: number };
@@ -100,6 +101,46 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
   const highlight = !hidden && highlightsPin(marker, layer.items);
   const left = locator ? frame.width / 2 - camera.x * w : w <= frame.width ? (frame.width - w) / 2 : clamp(frame.width / 2 - camera.x * w, frame.width - w, 0);
   const top = locator ? frame.height / 2 - camera.y * h : h <= frame.height ? (frame.height - h) / 2 : clamp(frame.height / 2 - camera.y * h, frame.height - h, 0);
+  // The reader can receive a new catalog, review state and pins during one
+  // decode. Keep the image element stable while those controls change.
+  const imageSource = React.useMemo(() => ({ uri }), [uri]);
+  const [size] = useState(planImageLayout);
+  // Start native decoding with the initial layout. Keep the same fitted
+  // rectangle and require both measurements for the current source.
+  const parallel = process.env.EXPO_PUBLIC_PLAN_READER_V2 === '1' && Platform.OS === 'android' &&
+    !expanded && !feature && !locator && !inspection;
+  const callbacks = useRef({ imageSource, onLoad, onError });
+  React.useLayoutEffect(() => {
+    if (callbacks.current.imageSource !== imageSource) size.clear();
+    callbacks.current = { imageSource, onLoad, onError };
+  }, [imageSource, onLoad, onError, size]);
+  // At 1x Android already centres the unzoomed image inside its frame.
+  // Keep the native view and source stable through layout and decode. The
+  // measured rectangle still positions the pins and drives every zoom.
+  const imageStyle = React.useMemo(() => {
+    if (!parallel && !(w > 0 && h > 0)) return null;
+    if (parallel && (scale === 1 || !(w > 0 && h > 0))) return StyleSheet.absoluteFill;
+    return { position: 'absolute' as const, width: w, height: h, left, top };
+  }, [parallel, scale, w, h, left, top]);
+  const bitmap = React.useMemo(() => {
+    if (imageStyle === null) return null;
+    return <Image source={imageSource} fadeDuration={parallel ? 0 : undefined} resizeMode="contain" accessibilityLabel={copy.page + ' ' + page}
+      style={imageStyle}
+      onLoad={({ nativeEvent: { source } }) => {
+        const live = callbacks.current;
+        if (live.imageSource !== imageSource) return;
+        const ratio = size.decoded(imageSource, source?.width ?? 0, source?.height ?? 0);
+        if (ratio === null) return live.onError();
+        if (ratio === undefined) return;
+        setAspect(ratio);
+        live.onLoad();
+      }} onError={() => {
+        if (callbacks.current.imageSource === imageSource) {
+          size.clear();
+          callbacks.current.onError();
+        }
+      }} />;
+  }, [imageSource, copy.page, page, imageStyle, parallel, size]);
   const x = locator ? frame.width / 2 : left + w * (marker?.x ?? 50) / 100;
   const y = locator ? frame.height / 2 : top + h * (marker?.y ?? 50) / 100;
   const adjustable = !!expanded && !!aspect;
@@ -183,17 +224,19 @@ export function PlanDrawing({ copy, uri, page, count, marker, label, expanded, l
     {(layer.unpaged || layer.partial || layer.closed > 0) && <Text style={p.note}>
       {[layer.closed && labels.closed(layer.closed), layer.unpaged && labels.unpaged, layer.partial && labels.partial].filter(Boolean).join(' ')}
     </Text>}
-    <View style={p.frame} onLayout={({ nativeEvent: { layout } }) => setFrame({ width: layout.width, height: layout.height })}
+    <View style={p.frame} onLayout={({ nativeEvent: { layout: { width, height } } }) => {
+      setFrame(old => old.width === width && old.height === height ? old : { width, height });
+      const live = callbacks.current;
+      const ratio = size.layout(live.imageSource, width, height);
+      if (ratio !== undefined) {
+        setAspect(ratio);
+        live.onLoad();
+      }
+    }}
       onStartShouldSetResponder={() => adjustable}
       onMoveShouldSetResponderCapture={e => adjustable && e.nativeEvent.touches.length > 1}
       onResponderGrant={e => { last.current = null; drag(e); }} onResponderMove={drag}>
-      {w > 0 && h > 0 && <Image source={{ uri }} resizeMode="contain" accessibilityLabel={copy.page + ' ' + page}
-        style={{ position: 'absolute', width: w, height: h, left, top }}
-        onLoad={({ nativeEvent: { source } }) => {
-          if (!source?.height || !source.width) return onError();
-          setAspect(source.width / source.height);
-          onLoad();
-        }} onError={onError} />}
+      {bitmap}
       {!expanded && <Pressable style={StyleSheet.absoluteFill} onPress={expand} disabled={locked} accessible={false} />}
       {!!aspect && !hidden && layer.items.map(pin => {
         const px = left + w * pin.x / 100, py = top + h * pin.y / 100;
@@ -338,3 +381,4 @@ const p = StyleSheet.create({
   tag: { position: 'absolute', width: 86, borderRadius: 8, borderWidth: 1.5, borderColor: '#f37b09',
     backgroundColor: 'white', alignItems: 'center', paddingVertical: 3 },
 });
+

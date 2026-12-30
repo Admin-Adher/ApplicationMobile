@@ -7,6 +7,8 @@ import { callCopilot } from '../app/web/copilot/client';
 import { ProgressSession } from '../../lib/plan-progress/session';
 import { supabaseBrowser } from '@/lib/supabase-browser';
 import { listWebOperations } from '@/lib/web-outbox';
+import { webPlanWriteScope } from '@/lib/web-plan-status';
+import { assertProgressSettled, readWebPlanProgress } from '@/lib/web-plan-sheet';
 import { progressPdfData } from '@/lib/plan-progress-pdf-cache';
 import { waitForPlanUri } from '../../lib/plan-progress/startup';
 import { readSupabase } from '@/lib/bounded-read';
@@ -51,19 +53,31 @@ export default function PlanProgress(props: Props) {
     ready.current = false;
     setEditorReady(false);
     const captured = props;
-    const owned = () => active && latest.current.owner === captured.owner && latest.current.companyId===captured.companyId && latest.current.plan.id === captured.plan.id && latest.current.plan.uri === captured.plan.uri;
+    const pilot = webPlanWriteScope(captured.organizationId);
+    const owned = () => active && latest.current.owner === captured.owner && latest.current.companyId===captured.companyId &&
+      latest.current.plan.id === captured.plan.id && latest.current.plan.uri === captured.plan.uri &&
+      latest.current.plan.chantier_id === captured.plan.chantier_id &&
+      JSON.stringify({...latest.current.permissions,companyId:latest.current.companyId??null})===permissionKey;
     const key = progressScope(props.userId,props.organizationId,props.plan.id,props.plan.uri) + ':' + permissionKey;
     const drawingKey = `bt-progress-drawing-mode-v1:${props.userId}:${props.organizationId}`;
     const projectKey=key+':mep-project';
     const photoScope=captured.userId+':'+captured.organizationId;
-    const pending = async () => (await listWebOperations(captured.owner)).filter(row => row.kind === 'plan_progress' && row.payload.planId === captured.plan.id && row.payload.sourceRef === captured.plan.uri).map(row => row.payload as unknown as ProgressOperation);
+    const pending = async () => {
+      if (pilot) { await assertProgressSettled(captured); return []; }
+      return (await listWebOperations(captured.owner)).filter(row => row.kind === 'plan_progress' && row.payload.planId === captured.plan.id && row.payload.sourceRef === captured.plan.uri).map(row => row.payload as unknown as ProgressOperation);
+    };
     const session = new ProgressSession({ planId: props.plan.id, sourceRef: props.plan.uri, owned, online: () => navigator.onLine,
       actor:{id:captured.userId,name:captured.people?.find(person=>person.id===captured.userId)?.name||'Utilisateur de cet appareil'},
       mepContext:{requireBuilding:true,building:captured.plan.mepBuilding??captured.plan.building},
       newId: () => crypto.randomUUID(), pending,
-      cacheRead: async () => localStorage.getItem(key),
-      cacheWrite: async value => { if (owned()) localStorage.setItem(key,value); },
+      cacheRead: async () => pilot ? null : localStorage.getItem(key),
+      cacheWrite: async value => { if (!pilot && owned()) localStorage.setItem(key,value); },
       read: async () => {
+        if (pilot) {
+          if (!navigator.onLine || !owned()) throw Error('Reconnectez-vous pour charger le suivi du plan.');
+          const {data,error} = await supabaseBrowser.auth.getSession();
+          return readWebPlanProgress(captured,error ? null : data.session,owned,startup.signal);
+        }
         if (!navigator.onLine) return emptyProgress();
         return readSupabase(signal => supabaseBrowser.rpc('read_plan_progress', { p_plan_id: captured.plan.id, p_source_ref: captured.plan.uri }).abortSignal(signal), { signal: startup.signal });
       },
@@ -78,6 +92,8 @@ export default function PlanProgress(props: Props) {
       if (!owned() || event.source !== frame.current?.contentWindow || message?.channel !== 'bt-plan-progress' || message.nonce !== nonce.current || typeof message.id !== 'string') return;
       try {
         let payload = {};
+        if (pilot && !['ready','drawingPreference','exit','closeError','save','reload'].includes(message.type))
+          throw Error('Cette fonction de suivi n’est pas encore disponible pour le chantier pilote.');
         if (message.type === 'ready') { ready.current = true; setEditorReady(true); }
         else if (message.type === 'drawingPreference') {
           const value = message.payload?.value;
@@ -161,12 +177,12 @@ export default function PlanProgress(props: Props) {
       const groups = progressGroups(props.companies,props.lots.filter(lot=>session.assignableLotIds.includes(lot.id)).map(lot => ({ id:lot.id,name:lot.name ?? 'Ouvrages',companyId:lot.company_id,chantierId:lot.chantier_id })),props.plan.chantier_id);
       let drawingPreference: string | null = null;
       try { drawingPreference = localStorage.getItem(drawingKey); } catch {}
-      setHtml(editorHtml(template,{ nonce:nonce.current,document,drawingPreference,history:session.history,elementActivity:session.elementActivity,groups,companyId:props.companyId,userId:props.userId,permissions:props.permissions,
+      setHtml(editorHtml(template,{ nonce:nonce.current,document,drawingPreference,history:session.history,elementActivity:session.elementActivity,groups,companyId:props.companyId,userId:props.userId,permissions:pilot?{...props.permissions,export:false}:props.permissions,
         plan:{ id:props.plan.id,name:props.plan.name,pages:props.plan.pdf_page_count ?? 1,building:props.plan.building||'',mepBuilding:props.plan.mepBuilding??props.plan.building??'',level:props.plan.level||'',revision:props.plan.revision_code||'' },initialMepAction:props.initialMepAction,canOpenMepAction:Boolean(props.onOpenMepAction),people:(props.people||[]).map(p=>({id:p.id,name:p.name||p.id,companyId:p.companyId||p.company_id})),projectName:props.projectName,pdfSource,pdfjs:{ moduleSource,workerSource },
         syncText:(await pending()).length ? 'Modifications en attente de synchronisation' : session.fresh ? 'Suivi chargé · synchronisé' : 'Données locales · actualisation à la connexion' }));
     })().catch(cause => { if (active) setError(cause instanceof Error ? cause.message : 'Impossible de charger l’avancement.'); });
     return () => { active = false; startup.abort(); window.removeEventListener('message',receive); };
-  },[props.owner,props.plan.id,props.plan.uri,permissionKey,attempt]); // eslint-disable-line react-hooks/exhaustive-deps
+  },[props.owner,props.plan.id,props.plan.uri,props.plan.chantier_id,permissionKey,attempt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     frame.current?.contentWindow?.postMessage({ channel:'bt-plan-progress',nonce:nonce.current,type:'status',text:props.syncError ? 'Synchronisation à vérifier dans la file hors ligne' : props.pendingCount ? `${props.pendingCount} modification(s) en attente de synchronisation` : navigator.onLine ? 'File d’attente vide · actualisation du suivi' : 'Hors ligne · enregistré sur cet appareil' },'*');

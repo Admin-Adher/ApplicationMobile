@@ -268,6 +268,12 @@ async function readResolveBody(response: Response): Promise<any> {
   }
 }
 
+function checkMediaGeneration(expected: number): void {
+  if (expected !== mediaGeneration) {
+    throw mediaError('account_changed', 'La session média a changé', true);
+  }
+}
+
 async function resolveBatch(
   refs: string[],
   session: MediaSession,
@@ -277,11 +283,14 @@ async function resolveBatch(
   const unique = Array.from(new Set(refs.filter(isManagedMediaRef))).slice(0, 100);
   if (unique.length === 0) return resolved;
 
+  checkMediaGeneration(expectedGeneration);
   let activeSession = session;
   let response = await sendResolveRequest(unique, activeSession);
   if (response.status === 401) {
+    checkMediaGeneration(expectedGeneration);
     clearSupabaseRestTokenCache();
     const refreshed = await getSupabaseAuthenticatedSession({ forceRefresh: true });
+    checkMediaGeneration(expectedGeneration);
     if (!refreshed || refreshed.userId !== session.userId) {
       throw mediaError('session_unavailable', 'La session média doit être renouvelée', true, 401);
     }
@@ -405,6 +414,7 @@ function batcherFor(
       throw mediaError('account_changed', 'La session média a changé', true);
     }
     const session = await mediaSession(expectedUserId);
+    checkMediaGeneration(generation);
     const output = await resolveMediaRefsWithSession(refs, session, { cacheDisk });
     if (generation !== mediaGeneration) {
       throw mediaError('account_changed', 'La session média a changé', true);
@@ -413,6 +423,10 @@ function batcherFor(
   }, {
     delayMs: MEDIA_BATCH_WINDOW_MS,
     maxBatchSize: 100,
+    // Thumbnails share one request across scroll frames. Explicit plan and
+    // document reads use a separate queue and never wait for the thumbnail.
+    maxInFlight: cacheDisk ? 1 : 2,
+    waitBeforeBatch: cacheDisk ? pendingPlanRead : undefined,
     missingError: () => mediaError('not_found', 'Média introuvable ou hors périmètre', false),
   });
   batchers.set(scope, batcher);
@@ -445,16 +459,19 @@ export async function resolveMediaRefs(
   try {
     session = await mediaSession(offlineMediaUserId);
   } catch (error) {
+    checkMediaGeneration(expectedGeneration);
     if (error instanceof MediaResolutionError && error.retryable) return local;
     throw error;
   }
+  checkMediaGeneration(expectedGeneration);
   const remote = await resolveMediaRefsWithSession(unresolved, session, options);
+  checkMediaGeneration(expectedGeneration);
   return { ...local, ...remote };
 }
 
 export async function resolveMediaRefOrThrow(
   ref: string,
-  options?: { cacheDisk?: boolean },
+  options?: { cacheDisk?: boolean; needed?: () => boolean },
 ): Promise<string> {
   if (!isManagedMediaRef(ref)) return ref;
 
@@ -470,7 +487,12 @@ export async function resolveMediaRefOrThrow(
     ) return local;
   }
 
-  return batcherFor(expectedUserId, options).request(ref);
+  checkMediaGeneration(expectedGeneration);
+  const result = options?.needed
+    ? await batcherFor(expectedUserId, options).request(ref, options.needed)
+    : await batcherFor(expectedUserId, options).request(ref);
+  checkMediaGeneration(expectedGeneration);
+  return result;
 }
 
 export async function resolveMediaRef(

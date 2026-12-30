@@ -132,24 +132,15 @@ export function listUnsubscribeHeaders(appUrl: string, email: string): Record<st
   };
 }
 
-// Vérifie l'opt-out en base. Fail-open : si la table est inaccessible (p. ex.
-// migration pas encore appliquée), on envoie quand même — la désinscription
-// est une exigence de confort/légale, pas un garde-fou de sécurité.
+// Seule une lecture complète permet de confirmer l’absence d’opposition.
 export async function isOptedOut(supabase: any, email: string): Promise<boolean> {
   const normalized = String(email ?? '').trim().toLowerCase();
-  if (!supabase || !normalized) return false;
-  try {
-    const { data, error } = await supabase
-      .from('email_optouts')
-      .select('email')
-      .eq('email', normalized)
-      .maybeSingle();
-    if (error) {
-      console.warn('[email-optout] lecture impossible:', error.message);
-      return false;
-    }
-    return Boolean(data);
-  } catch {
-    return false;
-  }
+  if (!supabase || !normalized) throw Error('NOTICE_OPTOUTS');
+  const { data, error } = await supabase
+    .from('email_optouts')
+    .select('email')
+    .eq('email', normalized)
+    .maybeSingle();
+  if (error || (data !== null && data?.email !== normalized)) throw Error('NOTICE_OPTOUTS');
+  return data !== null;
 }

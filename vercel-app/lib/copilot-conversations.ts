@@ -1,5 +1,5 @@
 import type { Input, Result } from '../../lib/copilot/contracts';
-import type { ConversationReply, Thread, ThreadPage } from '../../lib/copilot/conversations';
+import { conversationBudget, type ConversationReply, type Thread, type ThreadPage } from '../../lib/copilot/conversations';
 import type { SummaryTurn } from '../../lib/copilot/summaryThread';
 import { check, CopilotError } from './copilot-input';
 
@@ -98,5 +98,6 @@ export async function converse(input:Input, db:ConversationStore,
   });
   check(saved.thread && saved.turn && saved.turn.question===question,'UNAVAILABLE');
   check(saved.thread.version===version+1 && (!id || id===saved.thread.id),'CONFLICT');
-  return {...saved.turn.result,thread:saved.thread};
+  // Attach only the validated live balance after the archival write.
+  return {...saved.turn.result,...conversationBudget(result),thread:saved.thread};
 }

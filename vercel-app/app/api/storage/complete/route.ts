@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { businessImageEnabled, businessImageKey, businessImageSession } from '../../../../lib/business-image-v3';
 import { checkRateLimit } from '@/lib/rateLimit';
 import { authenticateRequest, enforcePrivateMediaClient } from '@/lib/server-auth';
 import { headR2Object } from '@/lib/r2';
@@ -95,7 +96,18 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Type du média différent de la réservation' }, { status: 409, headers });
   }
 
-  const { data: completed, error: completeError } = await auth.supabase.rpc('server_complete_media_upload', {
+  const business = businessImageEnabled(auth) && businessImageKey(asset.organization_id, assetId, asset.object_key);
+  const scope = business && asset.provider === 'r2' ? businessImageSession(auth) : undefined;
+  if (business && (!scope || (Array.isArray(rows) && rows.length !== 1))) {
+    return NextResponse.json({ error: 'Validation privée indisponible' }, { status: 409, headers });
+  }
+  if (scope && (asset.organization_id !== scope.p_org || asset.asset_id !== assetId ||
+      asset.bucket !== 'photos' || !etag || !actualContentType || actualContentType !== expectedContentType)) {
+    return NextResponse.json({ error: 'Image non conforme' }, { status: 409, headers });
+  }
+  const { data: completed, error: completeError } = scope ? await auth.supabase.rpc('server_business_image_v3', {
+    ...scope, p_asset: assetId, p_size: size, p_etag: etag,
+  }) : await auth.supabase.rpc('server_complete_media_upload', {
     p_user_id: auth.authority.userId,
     p_asset_id: assetId,
     p_actual_size: size,
@@ -103,6 +115,9 @@ export async function POST(req: NextRequest) {
   });
   if (completeError) {
     return NextResponse.json({ error: completeError.message }, { status: 409, headers });
+  }
+  if (scope && completed !== true) {
+    return NextResponse.json({ error: 'Validation impossible' }, { status: 409, headers });
   }
   if (completed !== true) {
     // A previous attempt may have committed while its response was lost.

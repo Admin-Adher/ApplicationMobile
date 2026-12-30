@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { workspaceIcons } from '../vercel-app/app/web/WorkspaceNavigationIcon';
 import { tabBadge, visibleTabItems } from '../lib/fieldNavigation';
 
 describe('field navigation on tablet and detail screens', () => {
@@ -10,6 +11,10 @@ describe('field navigation on tablet and detail screens', () => {
     const tabs = visibleTabItems(role);
     expect(tabs.map(tab => tab.name)).toEqual(expected);
     expect(new Set(tabs.map(tab => tab.path)).size).toBe(tabs.length);
+    const webKey: Record<string, keyof typeof workspaceIcons> = {
+      admin: 'admin', index: 'dashboard', plans: 'plans', reserves: 'reserves', messages: 'messages', more: 'terrain',
+    };
+    expect(tabs.map(tab => workspaceIcons[webKey[tab.name]])).toEqual(tabs.map(tab => tab.icon));
     for (const tab of tabs) expect(tab.path).toBe('/(tabs)/' + (tab.name === 'index' ? '' : tab.name));
   });
 

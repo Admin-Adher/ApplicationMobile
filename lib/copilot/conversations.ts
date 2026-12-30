@@ -15,6 +15,13 @@ export type ConversationAction =
 export type ThreadPage = { thread: Thread; turns: SummaryTurn[]; older: boolean };
 export type ConversationReply = (Result & {thread?:Thread}) | ThreadPage | {items:Thread[];more:boolean} | {deleted:true};
 
+// Only the current response carries the ledger snapshot. Older servers and
+// replayed answers can omit it. Never convert an absent value into zero.
+export function conversationBudget({remaining,limit}:Pick<Result,'remaining'|'limit'>) {
+  if ((limit===8_000 || limit===10_000) && typeof remaining==='number' &&
+      Number.isFinite(remaining) && remaining>=0 && remaining<=limit) return {remaining,limit};
+}
+
 export function messageInput(
   projectId:string, lang:Lang, question:string, requestId:string, thread?:Thread,
   report?:SummaryReport, focus?:Input['focus'],

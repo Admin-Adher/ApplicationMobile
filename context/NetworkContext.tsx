@@ -1,3 +1,11 @@
+import { offerWakeSubscriptions } from '@/lib/wakeSubscriptions';
+import { wakeHeartbeat } from '@/lib/wakeHeartbeat';
+import { nativeSyncV2 } from '@/lib/nativeSyncV2';
+import { legacySheet, pendingSheet } from '@/lib/nativePlanSheetsV3';
+import {
+  blockedNativePlanMutation, legacyReserveMutation, nativePlanWriteScopeV3, sendNativePlanCommand, planCommandPending,
+  linkedOrUnknownPhoto, validNativePlanCommand, type NativePlanCommand,
+} from '@/lib/nativePlanCommandsV3';
 import React, {
   createContext, useContext, useEffect, useRef,
   useState, useCallback, useMemo,
@@ -25,11 +33,16 @@ import { progressReplayBarrier } from '@/lib/plan-progress/replay-order';
 import {prepareMepPhotoOperation,hasLocalMepPhotos} from '@/lib/plan-progress/media-refs';
 import {uploadMepNativePhoto} from '@/lib/plan-progress/native-photos';
 import { queryClient } from '@/lib/queryClient';
+import { foregroundRead, oneProbe, refreshInBackground } from '@/lib/backgroundReads';
+import { offerAndroidWake } from '@/lib/androidWakeHandoff';
+import { createAndroidRealtimeRestart } from '@/lib/androidRealtimeRestart';
 import { queryKeys } from '@/lib/queryKeys';
+import { beginAndroidWake } from '@/lib/androidWakeReceipt';
 import { completedQueueRefresh, wakeRefreshOwner } from '@/lib/foregroundSync';
 import { RESERVES_CACHE_KEY, VISITES_CACHE_KEY } from '@/lib/cacheKeys';
+import { reservePhotoRetention } from '../lib/reservePhotoRetention';
 import { triggerMessagePush, triggerReserveCreatedPush } from '@/lib/push/client';
-import type { Comment, InventoryMovement, InventoryProduct, Reserve, Visite } from '@/constants/types';
+import type { Comment, InventoryMovement, InventoryProduct, Photo, Reserve, Visite } from '@/constants/types';
 import {
   applyReservePatchOperation,
   buildRequestHash,
@@ -272,6 +285,8 @@ export interface QueuedOperation {
   coalesceKey?: string;
   /** Present for atomic Postgres functions replayed through PostgREST RPC. */
   rpc?: { fn: string; args?: Record<string, any> };
+  /** Dedicated HTTP command. No RPC name or SQL fallback payload. */
+  planCommand?: NativePlanCommand;
   /** Present only for reserve-status mutations. */
   conflictCheck?: {
     entityId: string;
@@ -667,7 +682,10 @@ async function healSupabaseSessionAfterWake(longSleep: boolean): Promise<boolean
   }
 }
 
-async function refetchActiveQueries(reason: string): Promise<boolean> {
+async function refetchActiveQueries(
+  reason: string, current: () => boolean = () => true,
+  recover?: ReturnType<typeof beginAndroidWake>,
+): Promise<boolean> {
   const startedAt = Date.now();
   try {
     if (Platform.OS !== 'web') {
@@ -675,8 +693,22 @@ async function refetchActiveQueries(reason: string): Promise<boolean> {
         InteractionManager.runAfterInteractions(() => resolve());
       });
     }
-    await queryClient.invalidateQueries({ refetchType: 'none' });
-    await queryClient.refetchQueries({ type: 'active' });
+    if (!current()) return false;
+    const filters = reason === 'foreground-follow-up' && recover
+      ? { predicate: recover.needsRead } : {};
+    await queryClient.invalidateQueries({ ...filters, refetchType: 'none' });
+    if (!current()) return false;
+    const background = Platform.OS !== 'web' && (
+      reason === 'foreground' || reason === 'foreground-follow-up' || reason === 'online-transition'
+    );
+    if (background) {
+      const lane = reason === 'foreground' && recover ? foregroundRead : undefined;
+      await refreshInBackground(queryClient, filters, current, lane);
+      if (!current()) return false;
+    } else {
+      // Reconciliation after a write must supersede any pre-write response.
+      await queryClient.refetchQueries({ type: 'active' });
+    }
     // React Query resolves paused or failed refetches too. They cannot
     // replace the wake handler's normal post-write recovery pass.
     return queryClient.getQueryCache().findAll({ type: 'active' }).every(
@@ -691,6 +723,9 @@ async function refetchActiveQueries(reason: string): Promise<boolean> {
 }
 
 const QUEUE_ORG_SCOPED_INSERT_TABLES = new Set(['reserves', 'photos', 'site_plans', 'chantiers']);
+
+const linkedReservePhoto = (id: string) =>
+  linkedOrUnknownPhoto(queryClient.getQueryData<Photo[]>(queryKeys.photos()), id);
 
 const CRITICAL_SOFT_DELETE_RPCS: Record<string, { fn: string; idArg: string; reason: string }> = {
   photos: { fn: 'soft_delete_photo', idArg: 'p_photo_id', reason: 'offline_queue_soft_delete_photo' },
@@ -855,7 +890,11 @@ function syncExit<T extends QueuedOperationOutcome>(_id: SyncExitId, outcome: T)
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function NetworkProvider({ children }: { children: React.ReactNode }) {
-  const { user, isLoading: isAuthLoading } = useAuth();
+  const { user, permissions, isLoading: isAuthLoading, isSessionValidationPending } = useAuth();
+  const planRights = useRef(permissions);
+  planRights.current = permissions;
+  const planActor = useRef(user);
+  planActor.current = isAuthLoading || isSessionValidationPending ? null : user;
   const userId = user?.id;
   const userOrganizationId = user?.organizationId ?? null;
   const mepPhotoOwnerRef=useRef('');mepPhotoOwnerRef.current=userId&&userOrganizationId?userId+':'+userOrganizationId:'';
@@ -941,6 +980,14 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
 
     return isOnlineRef.current;
   }, []);
+
+  const nativeProbe = useMemo(() => oneProbe(async () => {
+    const reading = await checkAppOnline();
+    setBackendReachable(reading.backendReachable);
+    const wasOnline = isOnlineRef.current;
+    const online = applyOnlineReading(reading.online);
+    return { online, wasOnline, backendReachable: reading.backendReachable };
+  }), [applyOnlineReading]);
 
   // processSyncQueueRef is always updated to point to the latest version of
   // processSyncQueue on every render, so stale closures can safely call
@@ -1494,9 +1541,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     }
 
     const check = async () => {
-      const reading = await checkAppOnline();
-      setBackendReachable(reading.backendReachable);
-      const online = applyOnlineReading(reading.online);
+      const { online } = await nativeProbe();
 
       // Safety-net: if we are online with pending ops, trigger a sync attempt —
       // but no more than once every 20 seconds. This covers the case where the
@@ -1520,7 +1565,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     check();
     const interval = setInterval(check, 10_000);
     return () => clearInterval(interval);
-  }, [applyOnlineReading]);
+  }, [nativeProbe]);
 
   // ── Trigger sync + refetch when coming back online ─────────────────────────
 
@@ -1528,7 +1573,10 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     if (isOnline && !prevOnlineRef.current) {
       if (isSupabaseConfigured) {
         if (hasReplayableQueuedOperations(queueRef.current)) processSyncQueueRef.current();
-        wakeRefresh.current.consume(currentUser.current, () => { void refetchActiveQueries('online-transition'); });
+        const owner = currentUser.current;
+        wakeRefresh.current.consume(owner, () => {
+          void refetchActiveQueries('online-transition', () => owner === currentUser.current);
+        });
       }
     }
     if (!isOnline) wakeRefresh.current.reset();
@@ -1579,6 +1627,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
 
     // Track when the app last went to background so we know if a long sleep occurred.
     let backgroundAt = 0;
+    const androidSocket = (Platform.OS === 'android' || nativeSyncV2) ? createAndroidRealtimeRestart() : undefined;
 
     const runWakeUpPass = async () => {
       const sleptMs = backgroundAt > 0 ? Date.now() - backgroundAt : 0;
@@ -1594,28 +1643,73 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // We heal even after a short return because Android can freeze JS while
       // Supabase is mid-refresh. The helper uses short timeouts plus an
       // AsyncStorage/raw-refresh fallback, so this never blocks forever.
-      await healSupabaseSessionAfterWake(longSleep);
+      const wakeOwner = currentUser.current;
+      const restart = androidSocket?.prepare();
+      const handoff = (Platform.OS === 'android' || nativeSyncV2) && sleptMs > 5000 && !longSleep &&
+        wakeOwner && queueLoadedRef.current && isOnlineRef.current && !syncingRef.current &&
+        !queueRef.current.length && !offlineProbeFailuresRef.current
+        ? offerAndroidWake(wakeOwner) : undefined;
+      const subscriptions = nativeSyncV2 && handoff && wakeOwner
+        ? offerWakeSubscriptions(wakeOwner, supabase.realtime) : undefined;
+      const sessionOK = await healSupabaseSessionAfterWake(longSleep);
 
-      // ── 2. Reconnect the Realtime WebSocket ───────────────────────────────
-      try { (supabase as any).realtime?.disconnect?.(); } catch {}
-      try { (supabase as any).realtime?.connect?.(); } catch {}
+      // Preserve subscribed channels only on an acknowledged short wake.
+      // Keep the regular reconnect for long sleeps, writes or offline recovery.
+      let socketReady = () => true;
+      if (restart) {
+        const live = () => !!wakeOwner && currentUser.current === wakeOwner &&
+          AppState.currentState === 'active';
+        const recover = () => restart(supabase.realtime, live);
+        if (nativeSyncV2 && handoff && sessionOK && queueLoadedRef.current &&
+            isOnlineRef.current && !syncingRef.current && !queueRef.current.length &&
+            !offlineProbeFailuresRef.current) {
+          socketReady = wakeHeartbeat.check(supabase.realtime, live, recover, subscriptions);
+        } else {
+          subscriptions?.(false);
+          recover();
+        }
+      } else {
+        try { (supabase as any).realtime?.disconnect?.(); } catch {}
+        try { (supabase as any).realtime?.connect?.(); } catch {}
+      }
 
       // ── 3. Re-ping to get a fresh connectivity reading ───────────────────
       // We can't rely on the stale isOnline state: if the network was already
       // active before sleep, isOnline is still true and the change-based effect
       // won't fire. We ping explicitly and act on the result.
-      const wakeReading = await checkAppOnline();
-      setBackendReachable(wakeReading.backendReachable);
-      const wasOnline = isOnlineRef.current;
-      const online = applyOnlineReading(wakeReading.online);
+      const { wasOnline, online, backendReachable } = await nativeProbe();
+      const owner = currentUser.current;
+      const current = () => owner === currentUser.current;
+      const cleanWake = () => current() && queueLoadedRef.current && isOnlineRef.current &&
+        !syncingRef.current && !queueRef.current.length && !offlineProbeFailuresRef.current;
+      // Only a healthy short Android resume may narrow the speculative
+      // second pass. Keep every real reconnect, write and recovery unchanged.
+      const receipt = (Platform.OS === 'android' || nativeSyncV2) && !longSleep && sessionOK &&
+        owner && wakeOwner === owner && wasOnline && online && backendReachable && cleanWake()
+        ? beginAndroidWake(owner) : undefined;
 
       // ── 4. Refresh active screens immediately ────────────────────────────
       // invalidateQueries alone can be lazy. Refetch active queries now so
       // another user's changes appear without needing a full app restart.
-      const refresh = refetchActiveQueries('foreground');
+      // Preserve the immediate recovery path when the wake has writes to replay.
+      const refresh = hasReplayableQueuedOperations(queueRef.current)
+        ? refetchActiveQueries('foreground-before-writes', current)
+        : refetchActiveQueries('foreground', current, receipt);
+      const receiptConnected = () => {
+        try { return !!receipt && socketReady() && (supabase as any).realtime?.isConnected?.() === true; }
+        catch { return false; }
+      };
+      // Require a committed live server read before sharing this whole pass.
+      // The follow-up still recovers each unconfirmed query independently.
+      handoff?.(receipt ? refresh.then(ok => ok && cleanWake() && receiptConnected() &&
+        queryClient.getQueryCache().findAll({ type: 'active' }).some(q => !receipt.needsRead(q))
+      ) : undefined);
       if (!wasOnline && online) wakeRefresh.current.track(currentUser.current, refresh);
-      await refresh;
-      try { reloadHandlerRef.current?.(); } catch {}
+      const healthy = await refresh;
+      if (!current()) { receipt?.close(); return; }
+      if (!healthy || !receipt || !cleanWake() || !receiptConnected() || receipt.needsMessages()) {
+        try { reloadHandlerRef.current?.(); } catch {}
+      }
 
       // ── 5. Trigger sync if we have pending operations ─────────────────────
       // Pas de garde `!syncingRef.current` : processSyncQueue early-return si
@@ -1633,8 +1727,11 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       // resumed. A short follow-up fetch catches the second-wave readiness
       // without requiring the user to kill and relaunch the app.
       setTimeout(() => {
-        if (isOnlineRef.current) {
-          void refetchActiveQueries('foreground-follow-up');
+        if (!current() || !isOnlineRef.current) { receipt?.close(); return; }
+        const recovery = receiptConnected() && healthy && cleanWake() ? receipt : undefined;
+        void refetchActiveQueries('foreground-follow-up', current, recovery)
+          .finally(() => receipt?.close());
+        if (!recovery || recovery.needsMessages()) {
           try { reloadHandlerRef.current?.(); } catch {}
         }
       }, 2500);
@@ -1661,11 +1758,17 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
         if (backgroundAt <= 0) return;
         wakeUp();
       } else if (next === 'background' || next === 'inactive') {
+        if (nativeSyncV2) wakeHeartbeat.cancel();
+        androidSocket?.cancel();
         backgroundAt = Date.now();
       }
     });
 
-    return () => sub.remove();
+    return () => {
+      if (nativeSyncV2) wakeHeartbeat.cancel();
+      androidSocket?.dispose();
+      sub.remove();
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -2117,6 +2220,43 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       });
     };
 
+    // Keep an ambiguous command visible, including after a crash. A missing
+    // receipt never re-enters the generic SQL retry or rebase paths below.
+    const executePlanCommand = async (op: QueuedOperation): Promise<QueuedOperationOutcome> => {
+      const owner = planActor.current;
+      const active = () => !!owner && owner === planActor.current && isCurrentGeneration() &&
+        queueLoadedRef.current && owner.id === userId && owner.organizationId === userOrganizationId;
+      const result = await sendNativePlanCommand<QueuedOperation>(op, owner, passSignal, active, {
+        readCurrent: () => queueRef.current,
+        write: writeQueueStrict,
+        publish: next => {
+          queueRef.current = next;
+          setQueue(next);
+        },
+      }, () => planRights.current).catch(() => 'uncertain' as const);
+      if (result === 'deferred') return fail(op, 'Session indisponible avant l’envoi de la modification.');
+      const held: QueuedOperation = { ...op, planCommand: { ...op.planCommand!, state: 'uncertain' } };
+      // The recovery backup must also carry the non-replayable state.
+      const index = currentQueue.indexOf(op);
+      if (index >= 0) currentQueue[index] = held;
+      if (result === 'published' || result === 'pending') return { kind: 'applied', operation: held };
+      if (result === 'denied') return terminalLocalOperation(held, 'forbidden',
+        'Modification refusée. Vérifiez le compte et les droits sur ce plan.');
+      if (result === 'version_conflict' || result === 'conflict') return terminalLocalOperation(held, result,
+        'La réserve a changé. Votre saisie reste dans la file. Relisez la version actuelle avant de la reprendre.',
+        { provesServerReachable: true });
+      if (result === 'deleted' || result === 'not_found') return terminalLocalOperation(held, result,
+        'La réserve est supprimée ou indisponible. Votre saisie reste dans la file sans nouvel envoi.',
+        { provesServerReachable: true });
+      if (result === 'invalid_payload' || result === 'duplicate_operation_mismatch') return terminalLocalOperation(held, result,
+        'Le serveur a refusé la modification. Vérifiez la saisie et l’historique avant de la reprendre.',
+        { provesServerReachable: true });
+      if (result === 'invalid') return terminalLocalOperation(held, 'invalid_local_operation',
+        'Commande bloquée. Vérifiez le compte et l’organisation avant de la rapprocher.');
+      return terminalLocalOperation(held, 'plan_command_uncertain',
+        'Envoi non confirmé. Vérifiez le plan et son historique avant toute nouvelle saisie.');
+    };
+
     let processed = 0;
     /** Entrées physiques déjà traitées par cette passe. */
     const processedEntryIds = new Set<string>();
@@ -2138,6 +2278,12 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     const executeQueuedOperation = async (
       op: QueuedOperation,
     ): Promise<QueuedOperationOutcome> => {
+      if ('planCommand' in op) return executePlanCommand(op);
+      if (blockedNativePlanMutation(op, currentUser.current, user, linkedReservePhoto) ||
+          (legacyReserveMutation(op, linkedReservePhoto) && queueRef.current.some(item => item.planCommand))) {
+        return terminalLocalOperation(op, 'legacy_plan_mutation',
+          'Ancienne modification suspendue. Vérifiez l’historique avant de la ressaisir.');
+      }
       let retryOpForCatch: QueuedOperation = op;
       try {
         // ── Status-change conflict detection ───────────────────────────────
@@ -3336,6 +3482,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
         const collect = (d: Record<string, any> | null | undefined) => {
           if (!d) return;
           if (typeof d.photo_uri === 'string' && isLocalUri(d.photo_uri)) referencedUris.add(d.photo_uri);
+          if (typeof d.photoUri === 'string' && isLocalUri(d.photoUri)) referencedUris.add(d.photoUri);
           if (Array.isArray(d.photos)) {
             for (const p of d.photos) {
               if (p && typeof p.uri === 'string' && isLocalUri(p.uri)) referencedUris.add(p.uri);
@@ -3348,21 +3495,26 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
           for (const op of ops) {
             collect(op?.data);
             collect(op?.rpc?.args?.p_reserve);
+            if (op?.planCommand?.kind === 'draft') collect(op.planCommand.input);
           }
         };
         collectOps(leftover);
         const allKeys = await AsyncStorage.getAllKeys();
+        reservePhotoRetention.restore(allKeys);
         for (const key of allKeys) {
           const isQueueKey = key.startsWith(OFFLINE_QUEUE_PREFIX) && key !== offlineQueueKey;
           const isBackupKey = key.startsWith(OFFLINE_QUEUE_BACKUP_PREFIX);
           if (!isQueueKey && !isBackupKey) continue;
-          try {
-            const raw = await AsyncStorage.getItem(key);
-            if (!raw) continue;
-            const parsed = JSON.parse(raw);
-            collectOps(Array.isArray(parsed) ? parsed : parsed?.queue);
-          } catch {}
+          // Skip this cleanup pass when another queue cannot be checked.
+          const raw = await AsyncStorage.getItem(key);
+          if (!raw) return;
+          const parsed = JSON.parse(raw);
+          const operations = Array.isArray(parsed) ? parsed : parsed?.queue;
+          if (!Array.isArray(operations)) return;
+          collectOps(operations);
         }
+        collectOps(queueRef.current);
+        if (!isCurrentGeneration()) return;
         await purgeOrphanedPhotoFiles(referencedUris);
       } catch {}
     })();
@@ -3396,6 +3548,11 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
   const resolveConflict = useCallback(async (conflictId: string, chosenStatus: string) => {
     const conflict = conflicts.find(c => c.id === conflictId);
     if (!conflict) return;
+    if (nativePlanWriteScopeV3(user) || nativePlanWriteScopeV3(currentUser.current) ||
+        planCommandPending(queueRef.current, conflict.reserveId)) {
+      setSyncStatus('error');
+      return;
+    }
 
     const now = new Date().toISOString().split('T')[0];
     const history = [
@@ -3430,7 +3587,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       reloadHandlerRef.current?.();
       setTimeout(() => setSyncStatus('idle'), 4000);
     }
-  }, [conflicts]);
+  }, [conflicts, user]);
 
   const dismissConflicts = useCallback(() => {
     setConflicts([]);
@@ -3477,6 +3634,11 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       dispatchState: options?.proveNeverStarted === true ? 'never_started' : 'unknown',
       queuedAt: new Date().toISOString(),
     };
+    if (blockedNativePlanMutation(op, currentUser.current, user, linkedReservePhoto)) {
+      newOp.terminal = true;
+      newOp.terminalStatus = 'legacy_plan_mutation';
+      newOp.lastError = 'Ancienne modification suspendue. Vérifiez l’historique avant de la ressaisir.';
+    }
     // queueRef est la source atomique : React peut différer le state updater et
     // l'effet qui recopient la file. Sans cette mise à jour synchrone, le moteur
     // lancé juste après l'enqueue voit encore [] et l'opération attend le prochain
@@ -3486,17 +3648,39 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
     setQueue(updated);
     void saveQueue(updated);
     scheduleSync();
-  }, [saveQueue, scheduleSync]);
+  }, [saveQueue, scheduleSync, user]);
 
   const enqueueOperationDurable = useCallback(async (op: EnqueueOperationInput) => {
-    if (!queueLoadedRef.current || !userId || op.op !== 'rpc' || !['apply_plan_progress', 'apply_terrain_patch', 'set_message_reaction'].includes(op.rpc?.fn ?? '') ||
+    if (blockedNativePlanMutation(op, currentUser.current, user, linkedReservePhoto)) {
+      throw new Error('Cette modification de plan ou de réserve est suspendue. Vérifiez le chantier et la synchronisation.');
+    }
+    if (!queueLoadedRef.current || !userId || op.op !== 'rpc' ||
+      (!op.planCommand && !['apply_plan_progress', 'apply_terrain_patch', 'set_message_reaction'].includes(op.rpc?.fn ?? '')) ||
       lastLoadedScopeRef.current !== queueHydrationScopeKey(offlineQueueKey, userOrganizationId, queueNeedsHistoricalVisitRecoveryEvaluation(queueRef.current))) {
       throw new Error('La file du compte n’est pas prête.');
     }
+    if (op.planCommand && (!validNativePlanCommand(op, planActor.current, planRights.current) || op.planCommand.owner !== userId ||
+        op.planCommand.org !== userOrganizationId ||
+        (op.planCommand.kind !== 'draft' && op.planCommand.reserve && planCommandPending(queueRef.current, op.planCommand.reserve, true)) ||
+        queueRef.current.some(entry => entry.id === op.planCommand?.operation))) {
+      throw new Error('Vérifiez votre compte et les changements en attente pour cette réserve.');
+    }
+    const sheet = op.planCommand;
+    if ((sheet?.kind === 'annotate' || sheet?.kind === 'progress') && queueRef.current.some(entry =>
+      legacySheet(entry, sheet.plan) || (pendingSheet(entry, sheet.plan, sheet.kind) &&
+        (entry.terminal || ((entry.planCommand?.kind === 'progress' || entry.planCommand?.kind === 'annotate') &&
+          entry.planCommand.sourceRef !== sheet.sourceRef))))) {
+      throw new Error('Vérifiez les modifications de ce plan en attente de rapprochement.');
+    }
     const generation = queueHydrationGenerationRef.current;
     const operation: QueuedOperation = {
-      ...op, id: genQueueId(), queueEntryId: genQueueId(), dispatchState: 'never_started', queuedAt: new Date().toISOString(),
+      ...op, id: op.planCommand?.operation ?? genQueueId(), queueEntryId: genQueueId(), dispatchState: 'never_started', queuedAt: new Date().toISOString(),
     };
+    if (op.planCommand?.kind === 'draft') {
+      operation.terminal = true;
+      operation.terminalStatus = 'plan_local_draft';
+      operation.lastError = 'Saisie conservée localement. Vérifiez le chantier et les champs avant de la ressaisir.';
+    }
     const next = [...queueRef.current, operation];
     queueRef.current = next;
     setQueue(next);
@@ -3512,7 +3696,7 @@ export function NetworkProvider({ children }: { children: React.ReactNode }) {
       scheduleSync();
       throw Object.assign(new Error('Enregistrement local non confirmé. Rouvrez le plan pour contrôler la file de synchronisation.'), { code: 'LOCAL_SAVE_UNCONFIRMED' });
     }
-  }, [userId, userOrganizationId, offlineQueueKey, writeQueueStrict, scheduleSync]);
+  }, [user, userId, userOrganizationId, offlineQueueKey, writeQueueStrict, scheduleSync]);
 
   /**
    * Suppression EXPLICITE demandée par l'utilisateur.

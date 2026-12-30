@@ -145,6 +145,7 @@ const labels = {
   summaryEmpty: ['Aucune réserve', 'No snags', 'Sin incidencias'],
   summaryWait: ['Préparation de la synthèse du chantier…', 'Preparing your site summary…', 'Preparando el resumen de obra…'],
   summaryRefresh: ['Actualiser la synthèse', 'Refresh summary', 'Actualizar resumen'],
+  siteChatNotice: ['Plans, réserves et visites', 'Plans, snags and visits', 'Planos, incidencias y visitas'],
   summaryNotice: ['Analyse IA via Cloudflare', 'AI analysis via Cloudflare', 'Análisis de IA con Cloudflare'],
   today: ['Synthèse du jour', 'Today’s summary', 'Resumen del día'],
   contextual: ['Que faut-il retenir de cette fiche ?', 'What are the key points of this record?', '¿Cuáles son los puntos clave de esta ficha?'],

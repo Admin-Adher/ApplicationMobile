@@ -111,7 +111,7 @@ export async function readSource(url: string, options: { page: number; plan: boo
 // One unannotated raster per open document. Never store trial outputs or
 // add pixels to the shared page cache. The operator list is read afresh.
 type PlanRaster = {page:number; image:string; sheet:{pixels:Uint32Array; width:number; height:number}};
-async function readBlob(file: Blob, options: {
+export async function readBlob(file: Blob, options: {
   raster?: PlanRaster; onRaster?: (raster: PlanRaster) => void;
   page: number; plan: boolean; question: string; networkTrial?: boolean; selectedPageText?: boolean; onImage?: RasterNotice; onCount?: (count: number) => void;
 }, signal?: AbortSignal, warm?:WarmReader): Promise<FilePart> {

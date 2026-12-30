@@ -1,3 +1,4 @@
+import type { PlanSelection } from '../../lib/copilot/planSelection';
 import { preparedPart } from '../../lib/copilot/prepared-plan';
 import { pageKey, recentPages, usableRaster } from '../../lib/copilot/plan-page-cache';
 import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
@@ -19,7 +20,7 @@ type Job = {
   finish: (error?:string, part?:Pick<Input,'pages'|'images'|'pageCount'|'analysis'>) => void;
 };
 
-export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
+export default forwardRef<ReaderHandle, { selection?: PlanSelection }>(function CopilotReader({ selection }, ref) {
   const view = useRef<WebView>(null);
   const pending = useRef<Job | null>(null);
   const [job,setJob] = useState<Job | null>(null);
@@ -72,7 +73,13 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
         const headers = typeof session === 'function' ? await session() : session;
         if (!mounted.current || signal?.aborted) throw Error('NETWORK');
         const read = withPrepared
-          ? (url:string, init:RequestInit)=>fetchPreparedSheet(url,init,progress?.viewingLocal===true && !progress.comparison)
+          ? (url:string, init:RequestInit) => {
+              if (onCatalog && !progress?.comparison && progress?.owner) {
+                const live = selection?.take(progress.owner, url, init);
+                if (live) return live;
+              }
+              return fetchPreparedSheet(url,init,progress?.viewingLocal===true && !progress.comparison);
+            }
           : fetchCopilotJson;
         const data = await read(origin + '/api/copilot/file', {
           method:'POST', headers:{...headers,'Content-Type':'application/json',
@@ -169,7 +176,7 @@ export default forwardRef<ReaderHandle>(function CopilotReader(_, ref) {
       }
     };
     return {prepare, prepareWithSession:prepare};
-  }, []);
+  }, [selection]);
 
   if (!job) return null;
   return (

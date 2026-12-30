@@ -1,3 +1,4 @@
+import type { PlanSelection } from '../../lib/copilot/planSelection';
 import { recentPages } from '../../lib/copilot/plan-page-cache';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Keyboard, Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
@@ -23,6 +24,7 @@ import { Action, Answer, icons, Options, PhotoField, s } from './MobileControls'
 import { mobileCopy } from './mobileCopy';
 import { MobileSummary, type ThreadActions } from './MobileSummary';
 import { MobilePlan } from './MobilePlan';
+import type { PdfPlanViewerHandle } from '../PdfPlanViewer';
 
 import { linkContext, restoreChoice, tones, type Defaults, type DraftKey, type Tone } from '../../lib/copilot/mobileContext';
 import { PhotoComparison, PointView } from './MobileVisuals';
@@ -35,6 +37,9 @@ type Props = {
   contextLabel?: string;
   iconOnly?: boolean;
   planTool?: boolean;
+  pickerExit?: () => void;
+  selection?: PlanSelection;
+  viewerRef?: React.RefObject<PdfPlanViewerHandle | null>;
   currentPage?: () => {image:string;planPins:PlanPin[]} | undefined;
   accent?: boolean;
   projectId: string;
@@ -60,11 +65,16 @@ export function useSiteAccess(projectId: string) {
 // Keep only denied scope keys, never page bytes or positive permissions.
 const revoked = new Set<string>();
 
+// Preserve the native WebView when catalog or modal state changes. Its own
+// jobs continue to render and changing the owner still remounts the sheet.
+const StableReader = React.memo(CopilotReader);
+
 export default function SiteAction(props: Props) {
   const access = useSiteAccess(props.projectId);
   const { effectiveLanguage: lang } = useLanguage();
   const [visible, setVisible] = useState(false);
-  const [opened, setOpened] = useState('');
+  const [opened, setOpened] = useState<{ scope: string; page?: number }>();
+  const close = React.useCallback(() => setVisible(false), []);
   if (!access || !available(props.task, access.permissions.canCreate, true)) return null;
 
   const { user } = access;
@@ -73,7 +83,11 @@ export default function SiteAction(props: Props) {
   const snapshotKey = JSON.stringify([user.id, user.organizationId, props.projectId, targetId]);
   const copy = mobileCopy(lang);
   const title = task === 'search' && targetId ? copy.fileSearch : task === 'dictate' ? copy.quick : copy.titles[task];
-  const open = () => { setOpened(scope); setVisible(true); };
+  const open = () => {
+    const page = task === 'chat' && focus?.kind === 'plan' ? props.viewerRef?.current?.currentSheetPage?.(focus.id) : undefined;
+    setOpened({ scope, page });
+    setVisible(true);
+  };
   const accessibilityLabel = [title, props.contextLabel].filter(Boolean).join(' · ');
   const planLabel = lang === 'es' ? 'Leer plano' : lang === 'en' ? 'Read plan' : 'Lire le plan';
   return <>
@@ -89,18 +103,56 @@ export default function SiteAction(props: Props) {
         {!iconOnly && <Text style={[s.strong, { fontSize: 14, lineHeight: 19 }, accent && s.white]}>{title}</Text>}
       </TouchableOpacity>
     )}
-    {opened === scope && <ActionSheet key={scope} {...props} snapshotKey={snapshotKey} visible={visible} close={() => setVisible(false)} lang={lang} owner={user.id} />}
+    {opened?.scope === scope && <ActionSheet key={JSON.stringify([scope, opened.page])} {...props} planPage={opened.page}
+      snapshotKey={snapshotKey} visible={visible} close={close} lang={lang} owner={user.id} />}
   </>;
 }
 
-function ActionSheet({ projectId, task, targetId, currentPage, snapshotKey, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled }: Props & {
+type SheetProps = Props & {
   snapshotKey: string;
+  planPage?: number;
   visible: boolean; close(): void; lang: Lang; owner: string;
+};
+
+// Keep the sheet outside virtualized rows. Opening it never mounts a second
+// full PDF viewer or borrows the canvas of the plan underneath the picker.
+export function PickerPlanSheet({ projectId, targetId, name, selection, close, leave }: {
+  projectId: string; targetId: string; name: string; selection: PlanSelection;
+  close: () => void; leave: () => void;
 }) {
+  const access = useSiteAccess(projectId);
+  const { effectiveLanguage: lang } = useLanguage();
+  if (!access || !available('plan', access.permissions.canCreate, true)) return null;
+  const { user } = access;
+  const snapshotKey = JSON.stringify([user.id, user.organizationId, projectId, targetId]);
+  return <ActionSheet key={JSON.stringify([snapshotKey, lang, user.role])} task="plan"
+    projectId={projectId} targetId={targetId} contextLabel={name} selection={selection}
+    owner={user.id} snapshotKey={snapshotKey} visible lang={lang} close={close} pickerExit={leave} />;
+}
+
+// Queue progress and other projects' activity do not affect the current page.
+// Keep access checks live in SiteAction and permissions live in the sheet.
+function ActionSheet(props: SheetProps) {
   const { lots } = useApp();
-  const { permissions } = useAuth();
   const { isOnline } = useNetwork();
+  return <SheetBody {...props} isOnline={isOnline} lots={props.task === 'plan' ? undefined : lots} />;
+}
+
+const SheetBody = React.memo(function SheetBody({
+  projectId, task, targetId, currentPage, viewerRef, selection, snapshotKey, focus, contextLabel, defaults, owner, visible, close, lang, photos, apply, draftNote, disabled, isOnline, lots, pickerExit, planPage,
+}: SheetProps & { isOnline: boolean; lots?: ReturnType<typeof useApp>['lots'] }) {
+  const { permissions } = useAuth();
   const keyboard = useSheetKeyboard(visible);
+  // Pause the covered canvas in this commit, before passive reader
+  // effects start the authorized request or a late PDF URI can boot it.
+  React.useLayoutEffect(() => {
+    if (!visible || task !== 'plan') return;
+    const viewer = viewerRef?.current;
+    viewer?.setReaderForeground?.(true);
+    // Also resume on access loss, scope changes and unmount. Never target a
+    // replacement viewer using the previous sheet's reference during cleanup.
+    return () => viewer?.setReaderForeground?.(false);
+  }, [visible, task, viewerRef]);
   const thread = useRef<ThreadActions>(null);
   const [threadTitle, setThreadTitle] = useState('');
   const noteField = useRef<TextInput>(null);
@@ -112,7 +164,7 @@ function ActionSheet({ projectId, task, targetId, currentPage, snapshotKey, focu
   const [denied, setDenied] = useState(false);
   const [catalogError, setCatalogError] = useState('');
   const [legacy, setLegacy] = useState(false);
-  const combined = task === 'plan' && !!targetId && !!currentPage && !legacy;
+  const combined = task === 'plan' && !!targetId && (!!currentPage || !!pickerExit) && !legacy;
   const pendingCatalog = useRef<AbortController | null>(null);
   const [tone, setTone] = useState<Tone>('warm');
   const [forms, setForms] = useState<Partial<Record<Tone, Form>>>({});
@@ -256,6 +308,7 @@ function ActionSheet({ projectId, task, targetId, currentPage, snapshotKey, focu
   function navigate(source: Source) {
     const id = source.id;
     finish();
+    pickerExit?.();
     if (source.kind === 'company') router.navigate({ pathname: '/(tabs)/reserves', params: { company: source.label } } as any);
     if (source.kind === 'reserve') router.push({ pathname: '/reserve/[id]', params: { id } } as any);
     if (source.kind === 'visit') router.push({ pathname: '/visite/[id]', params: { id } } as any);
@@ -318,13 +371,14 @@ function ActionSheet({ projectId, task, targetId, currentPage, snapshotKey, focu
         edit={task === 'photo' ? marker => update({ marker, useMarker: true }) : undefined} />}
       {task === 'search' && form.preview && <Text style={s.sub}>{copy.actualPage} · {form.page}</Text>}
       <Answer task={task} form={form} result={form.result} copy={copy} siteName={catalog.project}
-        lotName={lots.find(l => l.id === form.result?.draft?.lotId)?.name}
+        lotName={lots?.find(l => l.id === form.result?.draft?.lotId)?.name}
         onChange={update} onSource={navigate} canExport={catalog.canExport && permissions.canExport}
         defaults={defaults} attach={attach} allowMarker={allowMarker} onApply={form.result.draft && canCreate && apply && !disabled ? review : undefined} />
     </View>
   );
   return (
-    <Modal visible transparent statusBarTranslucent navigationBarTranslucent animationType="slide"
+    <Modal visible transparent statusBarTranslucent navigationBarTranslucent
+      animationType={pickerExit ? 'none' : 'slide'}
       onRequestClose={back} supportedOrientations={['portrait', 'landscape']}>
       <View collapsable={false} onLayout={e => keyboard.setWindowHeight(e.nativeEvent.layout.height)}
         style={{ flex: 1, backgroundColor: '#091c3877', justifyContent: 'flex-end',
@@ -352,10 +406,10 @@ function ActionSheet({ projectId, task, targetId, currentPage, snapshotKey, focu
             <TouchableOpacity accessibilityRole="button" accessibilityLabel={copy.close} style={[s.action, { width: 46 }]}
               onPress={closeSheet}><Ionicons name="close" size={22} color={C.primary} /></TouchableOpacity>
           </View>
-          {(task === 'search' || (task === 'plan' && isOnline)) && <CopilotReader ref={reader} />}
+          {(task === 'search' || (task === 'plan' && isOnline)) && <StableReader ref={reader} selection={selection} />}
           {(task === 'summary' && report) || (task === 'chat' && catalog) ? (
-            <MobileSummary key={refresh} report={report} projectId={projectId} lang={lang} actions={thread}
-              owner={owner} copy={copy} online={isOnline} focus={focus} contextLabel={contextLabel} initialDraft={draftNote}
+            <MobileSummary key={refresh} report={report} initialRemaining={catalog?.remaining} projectId={projectId} lang={lang} actions={thread}
+              owner={owner} copy={copy} online={isOnline} focus={focus} contextLabel={contextLabel} initialDraft={draftNote} planPage={planPage}
               canExport={!!(report?.canExport ?? catalog?.canExport) && permissions.canExport}
               unavailable={task === 'chat' && !remote ? catalog?.remaining === 0 ? copy.errors.LIMIT : copy.disabled : undefined}
               compact={keyboard.compact} tiny={keyboard.tiny} onSource={navigate} onClose={finish} onTitle={setThreadTitle}
@@ -503,4 +557,4 @@ function ActionSheet({ projectId, task, targetId, currentPage, snapshotKey, focu
       </View>
     </Modal>
   );
-}
+});

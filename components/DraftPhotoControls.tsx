@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTranslation } from 'react-i18next';
@@ -9,6 +9,7 @@ import { MediaImage } from '@/components/MediaImage';
 interface Props {
   photos: ReservePhoto[];
   onChange: (photos: ReservePhoto[]) => void;
+  renderPreview?: (photo: ReservePhoto) => ReactNode;
   onToggleKind?: (id: string) => void;
   onAnnotate?: (photo: ReservePhoto) => void;
   disabled?: boolean;
@@ -17,7 +18,7 @@ interface Props {
 
 // Removal changes only the form. Keep each complete photo (including local URI
 // and annotations) until the form closes, so several removals can be undone.
-export default function DraftPhotoControls({ photos, onChange, onToggleKind, onAnnotate, disabled, limit = 6 }: Props) {
+export default function DraftPhotoControls({ photos, onChange, renderPreview, onToggleKind, onAnnotate, disabled, limit = 6 }: Props) {
   const { t } = useTranslation();
   const [removed, setRemoved] = useState<{ index: number; photo: ReservePhoto }[]>([]);
 
@@ -48,7 +49,7 @@ export default function DraftPhotoControls({ photos, onChange, onToggleKind, onA
             const kind = defect ? t('reserveNew.photoDefect') : t('reserveNew.photoResolved');
             const preview = (
               <>
-                <MediaImage source={{ uri: photo.uri }} style={s.image} resizeMode="cover" />
+                {renderPreview ? renderPreview(photo) : <MediaImage source={{ uri: photo.uri }} style={s.image} resizeMode="cover" />}
                 <View style={[s.badge, { backgroundColor: defect ? '#9F2424' : '#116740' }]}>
                   <Text style={s.badgeText}>{kind}</Text>
                 </View>

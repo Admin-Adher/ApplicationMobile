@@ -33,6 +33,21 @@ describe('BuildTrack authenticated web workspace', () => {
     expect(css).not.toMatch(/\.sidebarCollapsed \.accountIdentity,\s*\.sidebarCollapsed \.accountAvatar \{\s*display: initial;/);
   });
 
+  it('keeps the full names of compact header controls and uses scalable reader icons', () => {
+    const chrome = read('vercel-app/app/web/WorkspaceChrome.tsx');
+    const page = read('vercel-app/app/web/page.tsx');
+    expect(chrome).toContain('aria-label={action.label}');
+    expect(chrome).toContain('title={action.label}');
+    expect(chrome).toContain('data-action={action.icon}');
+    expect(chrome).toContain("unread[1].length > 3 ? '999+' : unread[1]");
+    const reader = page.slice(page.indexOf('const pdfShell = ('), page.indexOf('createPortal(pdfShell'));
+    expect(reader).toContain('workspaceStyles.reader');
+    expect(reader).toContain("aria-label={t('plans.moreActions')}");
+    expect(reader).toContain('<WorkspaceIcon name="fit"');
+    expect(reader).toContain("name={isFullscreen ? 'shrink' : 'expand'}");
+    expect(reader).not.toMatch(/>[↔⛶‹›]|>•••/);
+  });
+
   it('owns the Dashboard in a deep, localized and accessible feature module', () => {
     const page = read('vercel-app/app/web/page.tsx');
     const dashboard = read('vercel-app/app/web/dashboard/DashboardWebView.tsx');

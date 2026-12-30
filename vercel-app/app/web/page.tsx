@@ -1,6 +1,8 @@
 'use client';
 import ReportPicker from './ReportPicker';
+import { downloadPlanReport } from '@/lib/web-plan-report-v3';
 import type { Task as PageTask } from '../../../lib/copilot/contracts';
+import { planChatContext } from '../../../lib/copilot/planChat';
 import { DuplicateHint } from './copilot/Launcher';
 import type { WebContext } from './copilot/model';
 import { Assistance, PageAction, PageActions, ReservePreview, ScheduleReview } from './PageActions';
@@ -28,9 +30,16 @@ import {
   type WebTranslator,
 } from '@/lib/i18n';
 import { createAuthScopedLoadGuard } from '@/lib/auth-load-guard';
+import { openWebPdf, webPdfClaim, webPdfPilot, type WebPdfAccess, type WebPdfClaim } from '@/lib/web-plan-media-v3';
+import { createWorkspaceVisibleSync, lostVisibleRows } from '@/lib/workspace-visible-sync';
+import { samePlanRows, watchPlanLists } from '@/lib/workspace-plan-refresh';
+import { isVisibleReadDenied } from '../../../lib/visibleSync';
+const planReaderV2 = process.env.NEXT_PUBLIC_PLAN_READER_V2 === '1';
 import { publishWhenCurrent, createWorkspaceReadQueue, workspaceTablesForTab, sameWorkspaceAuthority } from '@/lib/progressive-workspace-load';
 import { readWorkspacePages, workspaceReadDeadline } from '@/lib/workspace-pages';
 import { boundedRead, readSupabase } from '@/lib/bounded-read';
+import { webPhotoTarget, useWebReservePhoto } from '@/lib/use-reserve-photo-v3';
+import type { PhotoTarget } from '../../../lib/reservePhotoAccessV3';
 import { supabaseBrowser } from '@/lib/supabase-browser';
 import { canTrackPdfPlan, progressRpc, type ProgressOperation } from '../../../lib/plan-progress/core';
 import {prepareMepPhotoOperation,hasLocalMepPhotos} from '../../../lib/plan-progress/media-refs';
@@ -47,6 +56,7 @@ import InspectionEntry from '../inspection/InspectionEntry';
 import { BuildTrackAccess, BuildTrackAccessLoading } from './BuildTrackAccess';
 import { useAuthenticatedWorkspaceSession } from './AuthenticatedWorkspaceSession';
 import { WorkspaceChrome } from './WorkspaceChrome';
+import { WorkspaceNavigationIcon, workspaceIcons } from './WorkspaceNavigationIcon';
 import { WorkspaceLoadBoundary } from './WorkspaceLoadBoundary';
 import { DashboardWebView, type DashboardIntent, type DashboardSource } from './dashboard/DashboardWebView';
 import {
@@ -92,7 +102,16 @@ import {
   loadPdfJs,
   warmPdfJsWhenIdle,
 } from './plan-reserve-workspace/pdfjs-client';
-import { useResponsiveWorkspaceNavigation } from './plan-reserve-workspace/useResponsiveWorkspace';
+import { useResponsiveWorkspaceNavigation, useMediaQuery } from './plan-reserve-workspace/useResponsiveWorkspace';
+import { PlanStudio, type StudioSelection } from './plan-reserve-workspace/PlanStudio';
+import { afterVisiblePaint, planTimingEnabled, readTimingPdf, startPlanTiming, type PlanTiming } from './plan-reserve-workspace/plan-timing';
+import { PlanTimingLine } from './plan-reserve-workspace/PlanTimingLine';
+import { companionSheets, type StudioMode } from './plan-reserve-workspace/studio-model';
+import studioUi from './plan-reserve-workspace/PlanStudio.module.css';
+import { foregroundRead, pendingForegroundRead } from '../../lib/plan-read-priority';
+import { useCloudflareSheet } from './plan-reserve-workspace/useCloudflareSheet';
+import { startVolumeRead } from './plan-reserve-workspace/useVolumeSource';
+import { keepSplitChoice } from './plan-reserve-workspace/volume-launch';
 import { PlanSwitcher } from './plan-reserve-workspace/PlanSwitcher';
 import planSwitcherStyles from './plan-reserve-workspace/PlanSwitcher.module.css';
 import { usePrivateMediaAccess, useVisiblePrivateMedia } from './plan-reserve-workspace/usePrivateMedia';
@@ -181,13 +200,15 @@ import {
 import workspaceStyles from './plan-reserve-workspace/PlanReserveWorkspace.module.css';
 import styles from './web.module.css';
 import { useWebOutbox } from '@/lib/use-web-outbox';
+import { assignedLiftMatches, canWritePlanComment, holdLegacyPlanWrite, planCommentMatches, planCreateFields, planEditFields, planStatusEnabled,
+  webPlanWriteScope, queueWebPlanWrite, sendWebPlanStatus } from '@/lib/web-plan-status';
 import { reserveDuplicatePayload } from '@/lib/reserve-duplicate';
 import { reserveBatchOperation, type ReserveBatchChange } from '@/lib/reserve-batch';
 import { DEFAULT_RESERVE_LIST_FILTERS, matchesReserveListFilters, reserveLotLabel, reserveLotSearchText, selectedReserveRows, sortReserveList, type ReserveListFilters, type ReserveListSort } from '@/lib/reserve-list-model';
 import { companyActiveTasks, companyOpenReserves, filterTeams, type TeamsSort } from '@/lib/teams-list-model';
 import { createRefreshMergeGuard } from '@/lib/refresh-merge-guard';
 import { withPdfPagination } from '../../../lib/pdfPagination';
-import { canDiscardFieldOperation, canDiscardReserveChange, isReserveEditConflict, isWebNetworkFailure, ReserveEditConflict, saveWebOperation, saveWebOperations, type WebQueuedOperation } from '@/lib/web-outbox';
+import { canDiscardFieldOperation, canDiscardReserveChange, isReserveEditConflict, isWebNetworkFailure, legacyPlanBatch, ReserveEditConflict, saveWebOperation, saveWebOperations, type WebQueuedOperation } from '@/lib/web-outbox';
 import {
   recoverReserveDraft, reserveEditPatch, reserveGalleryChanged,
   type ReserveDraft, type WebPhotoAnnotation, type WebPhotoAnnotationPoint, type WebPhotoAnnotationTool, type WebPhotoDraft,
@@ -421,36 +442,36 @@ const PHOTO_ANNOTATION_COLORS = ['#EF4444', '#F59E0B', '#3B82F6', '#10B981', '#8
 const PHOTO_ANNOTATION_STROKES = [2, 8, 18];
 
 const TABS = [
-  { id: 'dashboard', label: 'Dashboard', icon: 'grid' },
-  { id: 'inventory', label: 'Stock', icon: 'grid' },
-  { id: 'chantiers', label: 'Chantiers', icon: 'hammer' },
-  { id: 'plans', label: 'Plans', icon: 'map' },
-  { id: 'reserves', label: 'Réserves', icon: 'warning' },
-  { id: 'messages', label: 'Messages', icon: 'chatbubbles' },
-  { id: 'notifications', label: 'Notifications', icon: 'alert-circle' },
-  { id: 'terrain', label: 'Terrain', icon: 'hammer' },
-  { id: 'journal', label: 'Journal', icon: 'document-text' },
-  { id: 'pointage', label: 'Pointage', icon: 'time' },
-  { id: 'analytics', label: 'Analytics', icon: 'grid' },
-  { id: 'documents', label: 'Documents', icon: 'document-text' },
-  { id: 'checklists', label: 'Checklists', icon: 'checkbox' },
-  { id: 'reglementaire', label: 'Réglementaire', icon: 'warning' },
-  { id: 'search', label: 'Recherche', icon: 'options' },
-  { id: 'incidents', label: 'Incidents', icon: 'alert-circle' },
-  { id: 'opr', label: 'OPR', icon: 'checkbox' },
-  { id: 'visites', label: 'Visites', icon: 'checkbox' },
-  { id: 'planning', label: 'Planning', icon: 'time' },
-  { id: 'media', label: 'Médias', icon: 'images' },
-  { id: 'rapports', label: 'Rapports', icon: 'document-text' },
-  { id: 'meetings', label: 'Réunions', icon: 'document-text' },
-  { id: 'equipes', label: 'Équipes', icon: 'people-circle' },
-  { id: 'settings', label: 'Paramètres', icon: 'options' },
-  { id: 'admin', label: 'Administration', icon: 'settings' },
+  { id: 'dashboard', label: 'Dashboard' },
+  { id: 'inventory', label: 'Stock' },
+  { id: 'chantiers', label: 'Chantiers' },
+  { id: 'plans', label: 'Plans' },
+  { id: 'reserves', label: 'Réserves' },
+  { id: 'messages', label: 'Messages' },
+  { id: 'notifications', label: 'Notifications' },
+  { id: 'terrain', label: 'Terrain' },
+  { id: 'journal', label: 'Journal' },
+  { id: 'pointage', label: 'Pointage' },
+  { id: 'analytics', label: 'Analytics' },
+  { id: 'documents', label: 'Documents' },
+  { id: 'checklists', label: 'Checklists' },
+  { id: 'reglementaire', label: 'Réglementaire' },
+  { id: 'search', label: 'Recherche' },
+  { id: 'incidents', label: 'Incidents' },
+  { id: 'opr', label: 'OPR' },
+  { id: 'visites', label: 'Visites' },
+  { id: 'planning', label: 'Planning' },
+  { id: 'media', label: 'Médias' },
+  { id: 'rapports', label: 'Rapports' },
+  { id: 'meetings', label: 'Réunions' },
+  { id: 'equipes', label: 'Équipes' },
+  { id: 'settings', label: 'Paramètres' },
+  { id: 'admin', label: 'Administration' },
 ] as const;
 
 type TabId = typeof TABS[number]['id'];
 type SearchResultTab = 'documents' | 'incidents' | 'visites' | 'planning' | 'reglementaire' | 'plans';
-type NavIconName = typeof TABS[number]['icon'];
+type NavigationTab = keyof typeof workspaceIcons;
 
 const NAV_GROUPS: { label: string; items: TabId[] }[] = [
   { label: 'Navigation', items: ['dashboard', 'plans', 'reserves', 'messages', 'terrain'] },
@@ -676,165 +697,6 @@ const TERRAIN_CHILD_TABS = new Set<TabId>([
   'equipes',
   'settings',
 ]);
-
-function SidebarNavIcon({ name, active = false }: { name: NavIconName; active?: boolean }) {
-  const strokeProps = {
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.9,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-  };
-  const outlineRect = (x: number, y: number) => <rect x={x} y={y} width="6.2" height="6.2" rx="1.35" {...strokeProps} />;
-  const filledRect = (x: number, y: number) => <rect x={x} y={y} width="6.5" height="6.5" rx="1.45" fill="currentColor" />;
-
-  const paths: Record<NavIconName, ReactNode> = {
-    grid: active ? (
-      <>
-        {filledRect(3.2, 3.2)}
-        {filledRect(14.3, 3.2)}
-        {filledRect(3.2, 14.3)}
-        {filledRect(14.3, 14.3)}
-      </>
-    ) : (
-      <>
-        {outlineRect(3.2, 3.2)}
-        {outlineRect(14.6, 3.2)}
-        {outlineRect(3.2, 14.6)}
-        {outlineRect(14.6, 14.6)}
-      </>
-    ),
-    map: active ? (
-      <>
-        <path d="M8.8 18.9 4.2 21A1.45 1.45 0 0 1 2.2 19.7V6.2c0-.56.32-1.08.82-1.32L8.8 2.2v16.7Z" fill="currentColor" opacity="0.9" />
-        <path d="m8.8 2.2 6.4 3v16.6l-6.4-2.9V2.2Z" fill="currentColor" opacity="0.72" />
-        <path d="m15.2 5.2 4.6-2.1a1.45 1.45 0 0 1 2 1.32v13.38c0 .57-.33 1.09-.84 1.33l-5.76 2.67V5.2Z" fill="currentColor" />
-      </>
-    ) : (
-      <>
-        <path d="M3 6.5 9 4l6 2.5 6-2.5v13.5l-6 2.5-6-2.5-6 2.5V6.5Z" {...strokeProps} />
-        <path d="M9 4v13.5" {...strokeProps} />
-        <path d="M15 6.5V20" {...strokeProps} />
-      </>
-    ),
-    warning: active ? (
-      <>
-        <path d="M10.25 4.35a2 2 0 0 1 3.5 0l8.15 14.2A2 2 0 0 1 20.15 21H3.85a2 2 0 0 1-1.75-2.45l8.15-14.2Z" fill="currentColor" />
-        <path d="M12 8.2v5.4" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
-        <circle cx="12" cy="17" r="1.05" fill="#fff" />
-      </>
-    ) : (
-      <>
-        <path d="M10.25 4.35a2 2 0 0 1 3.5 0l8.15 14.2A2 2 0 0 1 20.15 21H3.85a2 2 0 0 1-1.75-2.45l8.15-14.2Z" {...strokeProps} />
-        <path d="M12 8.2v5.4" {...strokeProps} />
-        <circle cx="12" cy="17" r="0.85" fill="currentColor" />
-      </>
-    ),
-    chatbubbles: active ? (
-      <>
-        <path d="M8.2 4.1h6.4a5.9 5.9 0 0 1 5.9 5.9 5.78 5.78 0 0 1-1.72 4.14l.67 3.06a.75.75 0 0 1-1.05.83l-3.22-1.48H8.2A5.9 5.9 0 1 1 8.2 4.1Z" fill="currentColor" />
-        <path d="M5.7 10.1a7.5 7.5 0 0 0 7.5 7.5h1.7a5.05 5.05 0 0 1-4.85 3.55H6.5l-2.48 1.16a.68.68 0 0 1-.96-.75l.52-2.44A5.05 5.05 0 0 1 5.7 10.1Z" fill="currentColor" opacity="0.58" />
-      </>
-    ) : (
-      <>
-        <path d="M8 4h6.5a6 6 0 0 1 6 6 5.9 5.9 0 0 1-1.72 4.16l.65 3.02-3.2-1.46H8a6 6 0 1 1 0-11.72Z" {...strokeProps} />
-        <path d="M5.6 10.4A5.1 5.1 0 0 0 6.45 19h3.65l2.58 1.2-.4-1.86" {...strokeProps} />
-      </>
-    ),
-    hammer: active ? (
-      <>
-        <path
-          d="M13.15 3.5a1.35 1.35 0 0 1 1.9 0l5.45 5.45a1.35 1.35 0 0 1 0 1.9l-1.05 1.05a1.35 1.35 0 0 1-1.9 0L12.1 6.45a1.35 1.35 0 0 1 0-1.9l1.05-1.05Z"
-          fill="currentColor"
-        />
-        <path
-          d="M12.8 8.6 4.35 17.05a2.05 2.05 0 0 0 2.9 2.9l8.45-8.45"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path d="m11.55 7.35 5.1 5.1" stroke="#fff" strokeWidth="1.7" strokeLinecap="round" opacity="0.85" />
-      </>
-    ) : (
-      <>
-        <path
-          d="M13.15 3.5a1.35 1.35 0 0 1 1.9 0l5.45 5.45a1.35 1.35 0 0 1 0 1.9l-1.05 1.05a1.35 1.35 0 0 1-1.9 0L12.1 6.45a1.35 1.35 0 0 1 0-1.9l1.05-1.05Z"
-          {...strokeProps}
-        />
-        <path d="M12.8 8.6 4.35 17.05a2.05 2.05 0 0 0 2.9 2.9l8.45-8.45" {...strokeProps} />
-        <path d="m11.55 7.35 5.1 5.1" {...strokeProps} />
-      </>
-    ),
-    'alert-circle': (
-      <>
-        <circle cx="12" cy="12" r="9" {...strokeProps} />
-        <path d="M12 7.5v5" {...strokeProps} />
-        <circle cx="12" cy="16.5" r="0.8" fill="currentColor" />
-      </>
-    ),
-    checkbox: (
-      <>
-        <rect x="4" y="4" width="16" height="16" rx="2.4" {...strokeProps} />
-        <path d="m8 12 2.6 2.6L16 9.2" {...strokeProps} />
-      </>
-    ),
-    time: (
-      <>
-        <circle cx="12" cy="12" r="8.8" {...strokeProps} />
-        <path d="M12 7v5l3.1 1.8" {...strokeProps} />
-      </>
-    ),
-    images: (
-      <>
-        <rect x="5" y="5" width="14" height="14" rx="2.2" {...strokeProps} />
-        <path d="m8 15 2.2-2.3a1.2 1.2 0 0 1 1.74.02L15.5 17" {...strokeProps} />
-        <circle cx="14.6" cy="9.2" r="1" fill="currentColor" />
-        <path d="M3 17V4a1 1 0 0 1 1-1h13" {...strokeProps} />
-      </>
-    ),
-    'document-text': (
-      <>
-        <path d="M6 3.8h7.2L18 8.6v11.6H6V3.8Z" {...strokeProps} />
-        <path d="M13 4v5h5" {...strokeProps} />
-        <path d="M9 12h6" {...strokeProps} />
-        <path d="M9 15.5h5" {...strokeProps} />
-      </>
-    ),
-    'people-circle': (
-      <>
-        <circle cx="12" cy="12" r="9" {...strokeProps} />
-        <circle cx="9.2" cy="10" r="2.1" {...strokeProps} />
-        <circle cx="15.1" cy="10.4" r="1.65" {...strokeProps} />
-        <path d="M5.7 16.7c.72-2.1 2.15-3.15 4.3-3.15s3.6 1.05 4.3 3.15" {...strokeProps} />
-        <path d="M13.6 14.4c1.55.1 2.7.85 3.42 2.22" {...strokeProps} />
-      </>
-    ),
-    options: (
-      <>
-        <path d="M5 7h14" {...strokeProps} />
-        <path d="M5 12h14" {...strokeProps} />
-        <path d="M5 17h14" {...strokeProps} />
-        <circle cx="9" cy="7" r="1.7" fill="currentColor" />
-        <circle cx="15" cy="12" r="1.7" fill="currentColor" />
-        <circle cx="10.8" cy="17" r="1.7" fill="currentColor" />
-      </>
-    ),
-    settings: (
-      <>
-        <path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z" {...strokeProps} />
-        <path d="M20.3 13.6v-3.2l-2.3-.45a6.7 6.7 0 0 0-.78-1.88l1.3-1.96-2.25-2.25-1.96 1.3a6.7 6.7 0 0 0-1.88-.78L12 2.1H8.8l-.45 2.3a6.7 6.7 0 0 0-1.88.78l-1.96-1.3L2.26 6.13l1.3 1.96a6.7 6.7 0 0 0-.78 1.88l-2.3.45v3.2l2.3.45c.18.66.44 1.29.78 1.88l-1.3 1.96 2.25 2.25 1.96-1.3c.59.34 1.22.6 1.88.78l.45 2.3H12l.45-2.3c.66-.18 1.29-.44 1.88-.78l1.96 1.3 2.25-2.25-1.3-1.96c.34-.59.6-1.22.78-1.88l2.28-.47Z" {...strokeProps} />
-      </>
-    ),
-  };
-
-  return (
-    <svg className={styles.navIconSvg} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      {paths[name]}
-    </svg>
-  );
-}
 
 // Source unique des libellés/couleurs de statut : lib/reserveLabels.ts
 // (partagée avec les PDF, emails et la page publique réserve).
@@ -1698,6 +1560,7 @@ function reservePhotoItems(
   reserve: any,
   photos: any[],
   indexedPhotos?: ReadonlyMap<string, any[]>,
+  directOnly = false,
 ) {
   if (!reserve) return [];
   const fromReserve = Array.isArray(reserve.photos) ? reserve.photos : [];
@@ -1707,7 +1570,7 @@ function reservePhotoItems(
     : [];
   // An index miss means this reserve has no gallery rows. A full fallback
   // scan on every miss is quadratic and could even reintroduce deleted rows.
-  const fromTable = indexedPhotos ? indexedPhotos.get(String(reserve.id)) ?? [] : photos.filter(photo => {
+  const fromTable = directOnly ? [] : indexedPhotos ? indexedPhotos.get(String(reserve.id)) ?? [] : photos.filter(photo => {
     const reserveId = photo.reserve_id ?? photo.reserveId;
     return reserveId && String(reserveId) === String(reserve.id);
   });
@@ -1715,10 +1578,10 @@ function reservePhotoItems(
   const byStableId = new Map<string, number>();
   const byMediaRef = new Map<string, number>();
   [...fromReserve, ...legacyReservePhotos, ...fromTable].forEach(photo => {
-    const uri = assetUrl(photo, 'photos');
-    if (!uri) return;
+    const uri = directOnly ? photo?.uri : assetUrl(photo, 'photos');
+    if (!uri || typeof uri !== 'string') return;
     const stableId = String(photo.id ?? '').trim();
-    const mediaRef = assetDedupeKey(uri);
+    const mediaRef = directOnly ? uri : assetDedupeKey(uri);
     const normalizedPhoto = { ...photo, uri, annotations: photoAnnotationsFrom(photo) };
     const existingIndex = (stableId ? byStableId.get(stableId) : undefined)
       ?? (mediaRef ? byMediaRef.get(mediaRef) : undefined);
@@ -1770,18 +1633,24 @@ function PrivateMediaImage({
 
 function PrivatePhotoFrame({
   photo,
+  target = null,
   className,
   compact = false,
   fit,
   immediate = false,
 }: {
   photo: any;
+  target?: PhotoTarget | null;
   className?: string;
   compact?: boolean;
   fit?: 'cover' | 'contain';
   immediate?: boolean;
 }) {
-  const { access, observe, requestNow } = useVisiblePrivateMedia(photo?.uri, { immediate });
+  const legacy = useVisiblePrivateMedia(target ? '' : photo?.uri, { immediate, enabled: !target });
+  const privatePhoto = useWebReservePhoto(target, target ? photo?.original?.uri ?? photo?.uri : '', immediate);
+  const access = target ? privatePhoto : legacy.access;
+  const observe = target ? privatePhoto.observe : legacy.observe;
+  const requestNow = target ? undefined : legacy.requestNow;
   const [loadedUrl, setLoadedUrl] = useState('');
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
   const imageFit = fit ?? (compact ? 'cover' : 'contain');
@@ -1800,8 +1669,11 @@ function PrivatePhotoFrame({
       data-image-ready={imageReady ? 'true' : 'false'}
       onMouseEnter={requestNow}
     >
+      {target && access.status === 'unavailable' ? <span role="status">Photo indisponible</span> : null}
       {access.url ? (
         <NextImage
+          // EU links are short-lived. Keep them out of the shared image cache.
+          unoptimized={target || /^https:\/\/[a-f0-9]{32}\.eu\.r2\.cloudflarestorage\.com\//.test(access.url) ? true : undefined}
           key={access.url}
           src={access.url}
           alt={photo?.comment ?? photo?.name ?? 'Photo réserve'}
@@ -2846,13 +2718,14 @@ async function fetchScopedTable<T = any>(
     limit?: number;
     scoped?: boolean;
     orgId?: string | null;
-    onError?: (table: string, message: string) => void;
+    onError?: (table: string, message: string, error?: unknown) => void;
+    readList?: (full: () => Promise<T[]>) => Promise<T[]>;
     signal?: AbortSignal;
     onProgress?: () => void;
   } = {},
 ): Promise<T[]> {
   try {
-    return await readWorkspacePages<any>(table, (signal, from, to) => {
+    const full = () => readWorkspacePages<any>(table, (signal, from, to) => {
       let query = supabaseBrowser.from(table).select('*');
       if (options.scoped !== false) {
         if (profile.role === 'super_admin') {
@@ -2871,9 +2744,10 @@ async function fetchScopedTable<T = any>(
       query = query.range(from, to);
       return query.abortSignal(signal);
     }, options);
+    return await (options.readList ? options.readList(full) : full());
   } catch (error: any) {
     console.warn(`[web] ${table}`, error);
-    options.onError?.(table, error?.message ?? String(error));
+    options.onError?.(table, error?.message ?? String(error), error);
     return [];
   }
 }
@@ -2996,6 +2870,16 @@ export default function BuildTrackWebPage() {
 
 function BuildTrackWebWorkspace() {
   const [authLoadGuard] = useState(createAuthScopedLoadGuard);
+  const [planListLease, setPlanListLease] = useState<ReturnType<typeof authLoadGuard.begin> | null>(null);
+  const planWatcher = useRef<ReturnType<typeof watchPlanLists>>(null);
+  const [visibleLists] = useState(() => createWorkspaceVisibleSync(planReaderV2, (params, signal) =>
+    supabaseBrowser.rpc('mobile_sync_visible_v2', params).abortSignal(signal), {
+      organizationId: process.env.NEXT_PUBLIC_PLAN_SYNC_V3_ORG,
+      async getSession() {
+        const { data, error } = await supabaseBrowser.auth.getSession();
+        return error ? null : data.session;
+      },
+    }));
   const authenticatedWorkspace = useAuthenticatedWorkspaceSession({
     onAuthenticatedUserChange: authLoadGuard.setAuthenticatedUser,
   });
@@ -3035,6 +2919,7 @@ function BuildTrackWebWorkspace() {
   const [storageUsage, setStorageUsage] = useState<StorageUsageGuardrail | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>(() => {
     if (typeof window === 'undefined') return 'dashboard';
+    if (process.env.NEXT_PUBLIC_VERCEL_ENV==='preview' && new URLSearchParams(window.location.search).get('choose')==='split') return 'plans';
     const saved = window.localStorage.getItem(WEB_LAST_TAB_KEY);
     if (saved && TABS.some(tab => tab.id === saved) && saved !== 'inventory') return saved as TabId;
     return 'dashboard';
@@ -3049,6 +2934,8 @@ function BuildTrackWebWorkspace() {
   const [selectedProjectId, setSelectedProjectId] = useState<string>('all');
   const actionOwner = JSON.stringify([outboxOwner, profile?.role, profile?.membership_status,
     profilePermissionsOverride(profile), supportOrg?.id]);
+  const statusOwner = useRef(actionOwner);
+  statusOwner.current = actionOwner;
   // Keep denials beyond dialog, page, language and project changes. Only a
   // fresh authorized file response for this owner and plan clears the lock.
   const deniedPlanPreviews = useRef(new Set<string>());
@@ -3150,9 +3037,11 @@ function BuildTrackWebWorkspace() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [textPrompt, setTextPrompt] = useState<WebTextPromptRequest | null>(null);
+  const searchSheet = useRef<(() => void) | null>(null);
+  const desktopTools = useMediaQuery('(min-width: 1181px)', false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     if (typeof window === 'undefined') return false;
-    return window.localStorage.getItem('buildtrack-web-sidebar-collapsed') === '1';
+    return window.localStorage.getItem('buildtrack-web-rail-v2') !== 'expanded';
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   // Keep the first server and client render deterministic. Browser and stored
@@ -3247,7 +3136,7 @@ function BuildTrackWebWorkspace() {
   const isOrgAdminWebUser = String(profile?.role ?? '').toLowerCase() === 'admin';
   const isPlatformAdminWebUser = profile?.role === 'super_admin';
   const isConducteurWebUser = String(profile?.role ?? '').toLowerCase() === 'conducteur';
-  const visibleNavigationGroups: { label: string; items: TabId[] }[] = isWarehouseWebUser
+  const visibleNavigationGroups: { label: string; items: NavigationTab[] }[] = isWarehouseWebUser
     ? [{ label: 'Navigation', items: ['inventory', 'settings'] }]
     : isPlatformAdminWebUser && !supportOrg
       ? [{ label: 'Navigation', items: ['admin'] }]
@@ -3281,7 +3170,7 @@ function BuildTrackWebWorkspace() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    window.localStorage.setItem('buildtrack-web-sidebar-collapsed', sidebarCollapsed ? '1' : '0');
+    window.localStorage.setItem('buildtrack-web-rail-v2', sidebarCollapsed ? 'compact' : 'expanded');
   }, [sidebarCollapsed]);
 
   useEffect(() => {
@@ -3296,6 +3185,7 @@ function BuildTrackWebWorkspace() {
     const previousUserId = workspaceUserIdRef.current;
     if (previousUserId === nextUserId) return;
     workspaceUserIdRef.current = nextUserId;
+    visibleLists.reset();
     resetPrivateMedia();
     setLoadedTables([]); setFailedLoadTables([]);
 
@@ -3375,7 +3265,7 @@ function BuildTrackWebWorkspace() {
   };
 
   useEffect(() => {
-    if (!session?.user?.id || !profile?.organization_id) return;
+    if (!session?.user?.id || !profile?.organization_id || session.user.id !== profile.id) return;
     const orgFilter = `organization_id=eq.${profile.organization_id}`;
     if (profile.role === 'magasinier') {
       const warehouseChannel = supabaseBrowser
@@ -3389,6 +3279,7 @@ function BuildTrackWebWorkspace() {
         .subscribe();
       return () => { supabaseBrowser.removeChannel(warehouseChannel); };
     }
+    let active = true;
     const channel = supabaseBrowser
       .channel('web-live')
       .on('postgres_changes' as any, { event: '*', schema: 'public', table: 'messages', filter: orgFilter }, (payload: any) => {
@@ -3399,12 +3290,14 @@ function BuildTrackWebWorkspace() {
           }
           return { ...prev, messages: mergeRealtimeRow(prev.messages, payload) };
         });
-      })
-      .on('postgres_changes' as any, { event: '*', schema: 'public', table: 'reserves', filter: orgFilter }, (payload: any) => {
+      });
+    if (!visibleLists.delegates(profile)) {
+      channel.on('postgres_changes' as any, { event: '*', schema: 'public', table: 'reserves', filter: orgFilter }, (payload: any) => {
         setData(prev => {
+          if (!active || authUserIdRef.current !== profile.id || visibleLists.delegates(workspaceSnapshotRef.current.profile)) return prev;
           const incoming = payload?.eventType === 'INSERT' ? payload?.new : null;
           if (incoming?.id && ![...prev.reserves, ...prev.deletedReserves].some((r: any) => r.id === incoming.id)) {
-            queueMicrotask(() => realtimeEventRef.current?.('reserve', incoming));
+            queueMicrotask(() => { if (active) realtimeEventRef.current?.('reserve', incoming); });
           }
           const merged = mergeRealtimeRow([...prev.reserves, ...prev.deletedReserves], payload);
           const visible = visibleReservesForProfile(merged, profile, prev.companies);
@@ -3414,7 +3307,9 @@ function BuildTrackWebWorkspace() {
             deletedReserves: visible.filter((reserve: any) => isReserveDeleted(reserve)),
           };
         });
-      })
+      });
+    }
+    channel
       .on('postgres_changes' as any, { event: '*', schema: 'public', table: 'inventory_products', filter: orgFilter }, (payload: any) => {
         setData(prev => ({ ...prev, inventoryProducts: mergeRealtimeRow(prev.inventoryProducts, payload) }));
       })
@@ -3423,9 +3318,76 @@ function BuildTrackWebWorkspace() {
       })
       .subscribe();
     return () => {
+      active = false;
       supabaseBrowser.removeChannel(channel);
     };
-  }, [session?.user?.id, profile?.organization_id, profile?.role]);
+  }, [session?.user?.id, profile?.id, profile?.organization_id, profile?.role, visibleLists]);
+
+  useEffect(() => {
+    if (!planListLease || !profile || !authUser?.id) return;
+    const userId = authUser.id;
+    const current = () => planListLease.isCurrent() && !planListLease.signal.aborted &&
+      authUserIdRef.current === userId && statusOwner.current === actionOwner &&
+      sameWorkspaceAuthority(workspaceSnapshotRef.current.profile,profile);
+    const discard = () => void visibleLists.store(() => clearWorkspaceSnapshot(userId)).catch(() => undefined);
+    const watcher = watchPlanLists(visibleLists,profile,userId,planListLease,{
+      current,
+      denied() {
+        discard();
+        planWatcher.current = null;
+        setPlanListLease(null);
+        setData(previous => ({
+          ...previous,sitePlans:[],reserves:[],deletedReserves:[],
+          photos:previous.photos.filter(photo => !(photo.reserve_id ?? photo.reserveId)),
+        }));
+        setSelectedPlanId(null);
+        setSelectedReserveId(null);
+        setPageAction(null);
+        setLoadedTables(previous => previous.filter(table => table !== 'site_plans' && table !== 'reserves'));
+        setFailedLoadTables(previous => [...new Set([...previous,'site_plans','reserves'])]);
+      },
+      publish(rows,sitePlans) {
+        const before = workspaceSnapshotRef.current.data;
+        const visible = visibleReservesForProfile(rows,profile,before.companies);
+        const reserves = visible.filter(row => !isReserveDeleted(row));
+        const deletedReserves = visible.filter(isReserveDeleted);
+        const changedPlans = !samePlanRows(before.sitePlans,sitePlans);
+        const changedReserves = !samePlanRows(before.reserves,reserves) || !samePlanRows(before.deletedReserves,deletedReserves);
+        if (!changedPlans && !changedReserves) return;
+        const lostPlans = lostVisibleRows(before.sitePlans,sitePlans);
+        if (lostPlans) setPageAction(null);
+        if (lostVisibleRows(before.reserves,reserves) || lostPlans) discard();
+        else void visibleLists.store(async () => {
+          const entry = await readWorkspaceSnapshot<{ profile: Profile; workspace: Partial<WebState> }>(userId);
+          if (!entry) return;
+          if (!current() || !sameWorkspaceAuthority(entry.snapshot.profile,profile)) return clearWorkspaceSnapshot(userId);
+          const workspace = {...entry.snapshot.workspace,reserves,sitePlans};
+          await writeWorkspaceSnapshot(userId,{profile:entry.snapshot.profile,workspace},entry.savedAt);
+        }).catch(discard);
+        if (changedReserves) {
+          const known = new Set([...before.reserves,...before.deletedReserves].map(row => row.id));
+          const incoming = reserves.find(row => !known.has(row.id));
+          if (incoming) realtimeEventRef.current?.('reserve',incoming);
+          setSelectedReserveId(id => id && reserves.some(row => row.id === id) ? id : null);
+        }
+        if (changedPlans) setSelectedPlanId(id => id && sitePlans.some(row => row.id === id) ? id : sitePlans[0]?.id ?? null);
+        const visibleIds = new Set(visible.map(row => row.id));
+        setData(previous => ({
+          ...previous,
+          ...(changedReserves ? {reserves,deletedReserves} : {}),
+          ...(changedPlans ? {sitePlans} : {}),
+          ...(changedReserves ? {
+            photos: previous.photos.filter(photo => {
+              const reserveId = photo.reserve_id ?? photo.reserveId;
+              return reserveId ? visibleIds.has(reserveId) : profile.role !== 'sous_traitant';
+            }),
+          } : {}),
+        }));
+      },
+    });
+    planWatcher.current = watcher;
+    return () => { watcher?.stop(); planWatcher.current = null; };
+  }, [planListLease,profile,authUser?.id,actionOwner,visibleLists]);
 
   // Persistance du suivi de lecture des messages (par utilisateur).
   useEffect(() => {
@@ -3462,6 +3424,7 @@ function BuildTrackWebWorkspace() {
 
   async function loadEverything(user: SupabaseUser, opts: { background?: boolean } = {}) {
     const loadLease = authLoadGuard.begin(user.id);
+    setPlanListLease(null);
     const companyReadRevision = companyRefreshGuard.checkpoint();
     if (!loadLease.isCurrent()) return;
     if (opts.background) setSyncing(true);
@@ -3478,6 +3441,13 @@ function BuildTrackWebWorkspace() {
         setError(loadT('sync.partialLoad', { tables: failedTableList(loadT, failedTables) }));
       }
     };
+    let liveLists = planReaderV2 || visibleLists.delegates(workspaceSnapshotRef.current.profile);
+    let invalidated = false;
+    function invalidateOfflineSnapshot() {
+      if (!liveLists || invalidated || !loadLease.isCurrent()) return;
+      invalidated = true;
+      void visibleLists.store(() => clearWorkspaceSnapshot(user.id)).catch(() => undefined);
+    }
     function saveOfflineSnapshot(loadedProfile: Profile, workspace: Partial<WebState>) {
       if (failedTables.length || !loadedProfile.organization_id || loadedProfile.role === 'super_admin') return;
       // Never store administrative directories, deleted records, or remote media responses.
@@ -3485,14 +3455,18 @@ function BuildTrackWebWorkspace() {
         incidents, oprs, timeEntries, journalEntries, checklists, inventoryProducts, inventoryMovements } = workspace;
       const snapshot = { profile: loadedProfile, workspace: { chantiers, reserves, sitePlans, companies, visites,
         messages, channels, lots, tasks, incidents, oprs, timeEntries, journalEntries, checklists, inventoryProducts, inventoryMovements } };
-      void writeWorkspaceSnapshot(user.id, snapshot).then(() => {
-        if (authUserIdRef.current !== user.id) return clearWorkspaceSnapshot(user.id);
+      void visibleLists.store(() => writeWorkspaceSnapshot(user.id, snapshot)).then(() => {
+        if (authUserIdRef.current !== user.id) return visibleLists.store(() => clearWorkspaceSnapshot(user.id));
+        const pending = pendingForegroundRead();
+        if (pending) return pending.then(() => {
+          if (authUserIdRef.current === user.id) return warmOfflineWorkspace();
+        });
         return warmOfflineWorkspace();
       }).catch(() => undefined);
     }
     try {
       if (!navigator.onLine) {
-        const entry = await readWorkspaceSnapshot<{ profile: Profile; workspace: Partial<WebState> }>(user.id).catch(() => null);
+        const entry = await visibleLists.store(() => readWorkspaceSnapshot<{ profile: Profile; workspace: Partial<WebState> }>(user.id)).catch(() => null);
         if (!loadLease.isCurrent()) return;
         if (!entry || entry.snapshot.profile.id !== user.id) {
           setError('Ouvrez ce chantier en ligne avant sa première utilisation hors connexion.');
@@ -3509,7 +3483,7 @@ function BuildTrackWebWorkspace() {
       // Only bootstrap from disk on first access. A live workspace is already
       // in memory. An authority change below will clear it and load fresh rows.
       const cachedWorkspace = workspaceSnapshotRef.current.profile?.id === user.id ? null
-        : boundedRead(() => readWorkspaceSnapshot<{ profile: Profile; workspace: Partial<WebState> }>(user.id), { timeoutMs: 500, retries: 0 }).catch(() => null);
+        : boundedRead(() => visibleLists.store(() => readWorkspaceSnapshot<{ profile: Profile; workspace: Partial<WebState> }>(user.id)), { timeoutMs: 500, retries: 0 }).catch(() => null);
       let profileRows = await readSupabase(signal => supabaseBrowser.rpc('get_profile_for_current_user').abortSignal(signal), { signal: loadLease.signal });
       let profileError: any = null;
       if (!loadLease.isCurrent()) return;
@@ -3525,7 +3499,13 @@ function BuildTrackWebWorkspace() {
         profileRows = refreshed;
       }
       const loadedProfile = ((Array.isArray(profileRows) ? profileRows[0] : null) ?? null) as Profile | null;
-      if (!loadedProfile) {
+      if (loadedProfile) liveLists = planReaderV2 || visibleLists.delegates(loadedProfile);
+      if (!loadedProfile || (liveLists && loadedProfile.id !== user.id)) {
+        if (liveLists) {
+          visibleLists.reset();
+          invalidateOfflineSnapshot();
+          setData(EMPTY_DATA); setProfile(null);
+        }
         setError(t('login.missingProfile'));
         setFailedLoadTables(['profiles']);
         return;
@@ -3534,10 +3514,13 @@ function BuildTrackWebWorkspace() {
       // React may not have committed the restored table list when the queue starts.
       let readyTables = loadedTables;
       if (!sameWorkspaceAuthority(workspaceSnapshotRef.current.profile, loadedProfile)) {
+        visibleLists.reset();
         readyTables = [];
         setLoadedTables(readyTables); setData(EMPTY_DATA);
         const cached = await cachedWorkspace;
         if (!loadLease.isCurrent()) return;
+        if (workspaceSnapshotRef.current.profile?.id === user.id ||
+            (cached && !sameWorkspaceAuthority(cached.snapshot.profile, loadedProfile))) invalidateOfflineSnapshot();
         if (cached && sameWorkspaceAuthority(cached.snapshot.profile, loadedProfile)) {
           const available = Object.fromEntries(Object.entries(cached.snapshot.workspace).filter(([, rows]) => Array.isArray(rows)));
           setData({ ...EMPTY_DATA, ...available });
@@ -3609,7 +3592,8 @@ function BuildTrackWebWorkspace() {
 
       const plansReady = workspaceTablesForTab('plans').every(table => readyTables.includes(table));
       const queue = createWorkspaceReadQueue(table => workspaceTablesForTab(activeTabRef.current).includes(table) ? 10 :
-        ['chantiers', 'reserves', 'companies', 'site_plans'].includes(table) ? 5 : 0, 4, plansReady);
+        ['chantiers', 'reserves', 'companies', 'site_plans'].includes(table) ? 5 :
+        activeTabRef.current==='plans' && ['storage_usage','photos','messages'].includes(table) ? -1 : 0, 4, plansReady, liveLists);
       readQueueRef.current = queue;
       // Storage usage is informational and must never hold the workspace open.
       void queue.run('storage_usage', () => readSupabase(signal => (supabaseBrowser as any).rpc('get_storage_usage_guardrail', {
@@ -3620,10 +3604,31 @@ function BuildTrackWebWorkspace() {
 
       const readTable = (table: string, key: keyof WebState, options: any = {}, enabled = true) => publishWhenCurrent(queue.run(table, async () => {
         let failed = false;
-        const reportError = (name: string) => { failed = true; onError(name); };
+        let denied = false;
+        const reportError = (name: string, _message?: string, error?: unknown) => {
+          failed = true;
+          onError(name);
+          if (!liveLists || !loadLease.isCurrent() || !isVisibleReadDenied(error)) return;
+          if (table !== 'site_plans' && table !== 'reserves' && table !== 'companies') return;
+          denied = true;
+          // Do not retain earlier rows or restore a saved copy after a refusal.
+          invalidateOfflineSnapshot();
+          if (table === 'site_plans') {
+            setData(previous => ({ ...previous, sitePlans: [] }));
+            setSelectedPlanId(null);
+          } else if (table === 'reserves' || loadedProfile.role === 'sous_traitant') {
+            setData(previous => ({ ...previous, reserves: [], deletedReserves: [] }));
+            setSelectedReserveId(null);
+          }
+        };
         const rows = !enabled ? [] : table === 'profiles'
           ? await fetchOrgUsers(reportError, loadLease.signal)
-          : await fetchScopedTable(table, loadedProfile, { ...options, onError: reportError, signal: loadLease.signal, onProgress: deadline.progress });
+          : await fetchScopedTable(table, loadedProfile, {
+              ...options, onError: reportError, signal: loadLease.signal, onProgress: deadline.progress,
+              readList: (full: () => Promise<any[]>) =>
+                visibleLists.read(table, loadedProfile, user.id, loadLease, options, full, deadline.progress),
+            });
+        if (denied) return [];
         if (failed) {
           const previous = workspaceSnapshotRef.current;
           return sameWorkspaceAuthority(previous.profile, loadedProfile) ? previous.data[key] : [];
@@ -3634,7 +3639,10 @@ function BuildTrackWebWorkspace() {
         if (table === 'reserves' || failedTables.includes(table)) return;
         setData(previous => ({ ...previous, [key]: table === 'companies' ? companyRefreshGuard.merge(rows, companyReadRevision) : rows }));
         if (table === 'chantiers') setSelectedProjectId(previous => previous !== 'all' && rows.some((row: any) => row.id === previous) ? previous : rows[0]?.id ?? 'all');
-        if (table === 'site_plans') setSelectedPlanId(previous => previous && rows.some((row: any) => row.id === previous) ? previous : rows[0]?.id ?? null);
+        if (table === 'site_plans') {
+          if (liveLists && lostVisibleRows(workspaceSnapshotRef.current.data.sitePlans, rows)) invalidateOfflineSnapshot();
+          setSelectedPlanId(previous => previous && rows.some((row: any) => row.id === previous) ? previous : rows[0]?.id ?? null);
+        }
       });
       const chantiersPromise = readTable('chantiers', 'chantiers', {"order":"created_at"}, true);
       const reservesPromise = readTable('reserves', 'reserves', {"order":"created_at"}, true);
@@ -3659,9 +3667,15 @@ function BuildTrackWebWorkspace() {
       const inventoryProductsPromise = readTable('inventory_products', 'inventoryProducts', {"order":"reference","ascending":true}, canViewInventory(loadedProfile));
       const inventoryMovementsPromise = readTable('inventory_movements', 'inventoryMovements', {"order":"created_at"}, canViewInventory(loadedProfile));
       void publishWhenCurrent(Promise.all([chantiersPromise, reservesPromise, companiesPromise]), loadLease, ([, reserves, companies]) => {
-        if (failedTables.includes('reserves') || failedTables.includes('companies')) return;
-        const visible = visibleReservesForProfile(reserves, loadedProfile, companies);
-        setData(previous => ({ ...previous, reserves: visible.filter((reserve: any) => !isReserveDeleted(reserve)), deletedReserves: visible.filter((reserve: any) => isReserveDeleted(reserve)) }));
+        if (failedTables.includes('reserves')) return;
+        if (failedTables.includes('companies') && !liveLists) return;
+        // A failed company lookup must not keep a revoked reserve visible.
+        // Never admit a subcontractor row without the current company check.
+        const scopedCompanies = failedTables.includes('companies') ? [] : companies;
+        const visible = visibleReservesForProfile(reserves, loadedProfile, scopedCompanies);
+        const active = visible.filter((reserve: any) => !isReserveDeleted(reserve));
+        if (liveLists && lostVisibleRows(workspaceSnapshotRef.current.data.reserves, active)) invalidateOfflineSnapshot();
+        setData(previous => ({ ...previous, reserves: active, deletedReserves: visible.filter((reserve: any) => isReserveDeleted(reserve)) }));
         if (!failedTables.includes('reserves') && !failedTables.includes('companies')) setLoadedTables(previous => previous.includes('reserves') ? previous : [...previous, 'reserves']);
       });
 
@@ -3752,6 +3766,9 @@ function BuildTrackWebWorkspace() {
         inventoryMovements,
       };
       saveOfflineSnapshot(loadedProfile, nextData);
+      if (visibleLists.delegates(loadedProfile) && !loadLease.signal.aborted &&
+          !failedTables.some(table => table === 'reserves' || table === 'site_plans' ||
+            (table === 'companies' && loadedProfile.role === 'sous_traitant'))) setPlanListLease(loadLease);
       // Datasets were published independently; do not overwrite later edits/realtime here.
       setSelectedProjectId(prev => prev !== 'all' && chantiers.some((c: any) => c.id === prev) ? prev : chantiers[0]?.id ?? 'all');
       setSelectedReserveId(prev => prev && scopedReserves.some((r: any) => r.id === prev) ? prev : null);
@@ -3764,11 +3781,12 @@ function BuildTrackWebWorkspace() {
     } catch (err: any) {
       if (loadLease.isCurrent()) {
         setFailedLoadTables(previous => previous.length ? previous : ['profiles']);
-        if (offlineSnapshotAt && !isWebNetworkFailure(err)) {
+        if ((offlineSnapshotAt && !isWebNetworkFailure(err)) || (liveLists && isVisibleReadDenied(err))) {
+          visibleLists.reset();
           setProfile(null);
           setData(EMPTY_DATA);
           setOfflineSnapshotAt(null);
-          void clearWorkspaceSnapshot(user.id).catch(() => undefined);
+          void visibleLists.store(() => clearWorkspaceSnapshot(user.id)).catch(() => undefined);
         }
         setError(err?.message ?? loadT('login.loadError'));
       }
@@ -3794,11 +3812,38 @@ function BuildTrackWebWorkspace() {
     previewCacheOwnerRef.current = null;
     await stopBrowserPush().catch(() => undefined);
     await authenticatedWorkspace.signOut();
-    if (ownerId) await Promise.allSettled([clearPlanPreviewsForUser(ownerId), clearWorkspaceSnapshot(ownerId)]);
+    if (ownerId) await Promise.allSettled([clearPlanPreviewsForUser(ownerId), visibleLists.store(() => clearWorkspaceSnapshot(ownerId))]);
+  }
+
+  function planReserveScope(row: any) {
+    const org = profile?.organization_id;
+    if (!org || !profile || !outboxOwner || supportOrg || profile.role === 'super_admin' ||
+        authUserIdRef.current !== authUser?.id || statusOwner.current !== actionOwner ||
+        !visibleLists.delegates(profile) || row.organization_id !== org) {
+      throw Error('Vérifiez votre compte et la synchronisation du chantier pilote.');
+    }
+    const plan = data.sitePlans.find(item => item.id === row.plan_id && item.organization_id === org &&
+      item.chantier_id === row.chantier_id && !item.deleted_at && !item.file_deleted_at && !item.replaced_by_plan_id &&
+      item.is_latest_revision !== false);
+    if (!plan) throw Error('Cette opération nécessite un plan actif du même chantier.');
+    return {organization_id:org, chantier_id:plan.chantier_id, plan:plan.id};
+  }
+
+  function unsupportedReserveWrite(row?: any) {
+    if (!webPlanWriteScope(profile?.organization_id) && !webPlanWriteScope(row?.organization_id)) return false;
+    setError('Cette action sur les réserves n’est pas encore disponible pour le chantier pilote.');
+    return true;
+  }
+
+  function unsupportedPlanChange(row?: { organization_id?: string | null }) {
+    if (!webPlanWriteScope(profile?.organization_id) && !webPlanWriteScope(row?.organization_id)) return false;
+    setError('Action suspendue sur ce chantier pilote. Elle peut modifier les plans ou leurs réserves.');
+    return true;
   }
 
   async function patchReserveWeb(reserve: any, patch: Record<string, any>, expected: Record<string, any> = {}) {
     if (!reserve?.id) return false;
+    if (unsupportedReserveWrite(reserve)) return false;
     setSaving(true);
     setError('');
     let query = supabaseBrowser
@@ -3838,6 +3883,12 @@ function BuildTrackWebWorkspace() {
 
     const currentStatus = String(reserve.status ?? 'open');
     if (status === currentStatus) return;
+    const delegatedStatus = webPlanWriteScope(profile?.organization_id) || webPlanWriteScope(reserve.organization_id);
+    if (delegatedStatus && (!outboxOwner || !profile || supportOrg || profile.role === 'super_admin' ||
+        !canEdit(profile) || reserve.organization_id !== profile.organization_id || statusOwner.current !== actionOwner)) {
+      setError('Ce compte ne peut pas modifier le statut de cette réserve.');
+      return;
+    }
     if (!canEdit(profile)) {
       const allowedForSubcontractor =
         (status === 'in_progress' && currentStatus === 'open') ||
@@ -3862,8 +3913,8 @@ function BuildTrackWebWorkspace() {
       setSaving(true);
       setError('');
       try {
-        // Persist before sending so a response lost after commit reuses the same operation ID.
-        await outbox.enqueue('reserve_status', payload);
+        if (delegatedStatus) await queueWebPlanWrite(outboxOwner,'reserve_status',{...payload,...planReserveScope(reserve)});
+        else await outbox.enqueue('reserve_status', payload);
         if (navigator.onLine) await outbox.flush();
         else setNotice('Changement de statut enregistré dans la file hors connexion.');
       } catch (cause) {
@@ -3890,6 +3941,7 @@ function BuildTrackWebWorkspace() {
 
   async function changeReserveBatchWeb(ids: string[], change: ReserveBatchChange) {
     if (!canEdit(profile) || !profile?.organization_id || !outboxOwner) throw new Error('Modification non autorisée.');
+    if (webPlanWriteScope(profile.organization_id)) throw Error('Modifiez les réserves du chantier pilote une par une.');
     const organization = profile.organization_id;
     if (change.field === 'deadline' && (!/^\d{4}-\d{2}-\d{2}$/.test(change.value) || fieldDateInput(change.value) !== change.value)) {
       throw new Error('Renseignez une échéance valide.');
@@ -3920,6 +3972,7 @@ function BuildTrackWebWorkspace() {
 
   async function duplicateReserveWeb(source: any) {
     if (saving || !source?.id || !canCreate(profile) || source.organization_id !== profile?.organization_id) return;
+    if (unsupportedReserveWrite(source)) return;
     setSaving(true);
     setError('');
     try {
@@ -3936,10 +3989,55 @@ function BuildTrackWebWorkspace() {
     }
   }
 
+  async function queueStaffLift(reserve: any, action: 'request' | 'reject', reason: string) {
+    if (!authUser?.id || !reserve?.id || !canEdit(profile)) throw Error('Action sur la levée non autorisée.');
+    const scope = planReserveScope(reserve);
+    const confirmed = workspaceSnapshotRef.current.data.reserves.find(row => row.id === reserve.id);
+    if (!confirmed || confirmed.version !== reserve.version || confirmed.status !== reserve.status ||
+        confirmed.plan_id !== scope.plan || confirmed.organization_id !== scope.organization_id ||
+        confirmed.chantier_id !== scope.chantier_id || confirmed.archived_at || confirmed.deleted_at ||
+        (action === 'request' ? !['open','in_progress','waiting'].includes(confirmed.status) : confirmed.status !== 'verification'))
+      throw Error('Synchronisez la réserve avant de reprendre cette levée.');
+    if (!reason) return updateReserveStatus(reserve.id, action === 'request' ? 'verification' : 'in_progress');
+    if (!canWritePlanComment(profile?.role,canEdit(profile),canCreate(profile)))
+      throw Error('Votre compte ne permet pas de joindre un commentaire à la levée.');
+    const limit = 500 - (action === 'request' ? 'Demande de levée — ' : 'Levée refusée — ').length;
+    if (reason.length > limit) throw Error(`Limitez le texte de la levée à ${limit} caractères.`);
+    const payload = {...scope,id:crypto.randomUUID(),reserveId:reserve.id,baseVersion:reserve.version,
+      patch:{lift:{action,plan:scope.plan,fromStatus:reserve.status,reason}}};
+    if (!planCommentMatches(authUser.id,confirmed,payload)) throw Error('Vérifiez le texte et la version de la réserve.');
+    await queueWebPlanWrite(outboxOwner,'reserve_edit',payload);
+    if (statusOwner.current !== actionOwner || authUserIdRef.current !== authUser.id) return;
+    setNotice('Levée conservée dans la file de synchronisation.');
+    if (navigator.onLine) void outbox.flush();
+  }
+
   async function requestReserveLiftWeb(reserve: any, payload: { comment: string; file: File | null }) {
     const organization = profile?.organization_id;
     setError('');
     try {
+      if (webPlanWriteScope(organization) || webPlanWriteScope(reserve?.organization_id)) {
+        if (payload.file) throw Error('La levée avec photo reste indisponible sur ce chantier.');
+        if (profile?.role === 'sous_traitant') {
+          if (!authUser?.id || !organization || !profile.company_id || profile.id !== authUser.id ||
+              !outboxOwner || supportOrg || !visibleLists.delegates(profile) || !resolveWebPermissions(profile).canEditOwn ||
+              statusOwner.current !== actionOwner || authUserIdRef.current !== authUser.id ||
+              !planListLease?.isCurrent() || planListLease.signal.aborted || !planWatcher.current)
+            throw Error('Synchronisez vos réserves avant de demander la levée.');
+          const current = workspaceSnapshotRef.current.data.reserves.find(row => row.id === reserve?.id);
+          const request = { id:crypto.randomUUID(), organization_id:organization, chantier_id:reserve?.chantier_id,
+            companyId:profile.company_id, reserveId:reserve?.id, baseVersion:reserve?.version,
+            fromStatus:reserve?.status, reason:payload.comment.trim() };
+          if (!assignedLiftMatches(current,request) || !assignedLiftMatches(reserve,request))
+            throw Error('La demande de levée est indisponible pour cette version de la réserve.');
+          await queueWebPlanWrite(outboxOwner,'reserve_assigned_lift',request);
+          if (statusOwner.current !== actionOwner || authUserIdRef.current !== authUser.id) return;
+          setNotice('Demande de levée conservée dans la file de synchronisation.');
+          if (navigator.onLine) void outbox.flush();
+          return;
+        }
+        return await queueStaffLift(reserve,'request',payload.comment.trim());
+      }
       if (!reserve?.id || !organization || !canUseReserveTunnel(profile)) throw new Error('Demande de levée non autorisée.');
       if (!['open', 'in_progress', 'waiting'].includes(String(reserve.status ?? 'open'))) {
         throw new Error('Cette réserve ne peut pas être envoyée en demande de levée depuis son statut actuel.');
@@ -3970,6 +4068,7 @@ function BuildTrackWebWorkspace() {
   ) {
     const organization = profile?.organization_id;
     if (!organization || !reserve?.id || reserve.organization_id !== organization) return false;
+    if (unsupportedReserveWrite(reserve)) return false;
     if (outbox.rows.some(item => item.kind === 'reserve_workflow' && !item.error &&
       item.payload.reserveId === reserve.id && item.payload.action === action &&
       (action !== 'sign_lift' || (item.payload.fields as Record<string, unknown> | undefined)?.company === fields.company))) return false;
@@ -4022,6 +4121,12 @@ function BuildTrackWebWorkspace() {
     if (!canEdit(profile) || !reserve?.id || reserve.status !== 'verification') return;
     const reason = await askTextDialog('Motif du refus de levée (optionnel)');
     if (reason === null) return;
+    if (webPlanWriteScope(profile?.organization_id) || webPlanWriteScope(reserve.organization_id)) {
+      setError('');
+      try { await queueStaffLift(reserve,'reject',reason.trim()); }
+      catch (cause) { setError(cause instanceof Error ? cause.message : 'Refus de levée impossible.'); }
+      return;
+    }
     await enqueueReserveWorkflow(reserve, 'reject_lift', { reason: reason.trim(), version: reserve.version });
   }
 
@@ -4040,7 +4145,14 @@ function BuildTrackWebWorkspace() {
     };
     setError('');
     try {
-      await outbox.enqueue('reserve_pin', { id: crypto.randomUUID(), rowId: reserve.id, organization_id: org, patch });
+      if (webPlanWriteScope(org) || webPlanWriteScope(reserve.organization_id)) {
+        if (!canEdit(profile) || plan.id !== reserve.plan_id)
+          throw Error('Seul le déplacement d’une épingle sur son plan actuel est disponible.');
+        await queueWebPlanWrite(outboxOwner,'reserve_edit',{
+          ...planReserveScope(reserve),id:crypto.randomUUID(),reserveId:reserve.id,
+          baseVersion:reserve.version,patch:{plan_x:storedX,plan_y:storedY},
+        });
+      } else await outbox.enqueue('reserve_pin', { id: crypto.randomUUID(), rowId: reserve.id, organization_id: org, patch });
       if (navigator.onLine) void outbox.flush();
       else setNotice('Épingle conservée sur ce navigateur.');
       return true;
@@ -4090,7 +4202,12 @@ function BuildTrackWebWorkspace() {
     const delta = planAnnotationDelta(previous, annotations);
     if (!delta.added.length && !delta.removed.length) return true;
     try {
-      await outbox.enqueue('plan_annotation', {
+      if (webPlanWriteScope(profile.organization_id) || webPlanWriteScope(plan.organization_id)) {
+        const {organization_id,chantier_id} = planReserveScope({...plan,plan_id:plan.id});
+        await queueWebPlanWrite(outboxOwner,'plan_annotation',{
+          id:crypto.randomUUID(),organization_id,chantier_id,planId:plan.id,sourceRef:plan.uri,delta,
+        });
+      } else await outbox.enqueue('plan_annotation', {
         id: crypto.randomUUID(), planId: plan.id, organization_id: profile.organization_id, delta,
       });
       if (navigator.onLine) void outbox.flush();
@@ -4118,6 +4235,7 @@ function BuildTrackWebWorkspace() {
   }
 
   async function toggleArchive(reserve: any) {
+    if (unsupportedReserveWrite(reserve)) return;
     await enqueueTerrainChange(reserve.id, {
       action: 'reserve_archive', archived: !reserve.archived_at, at: nowISO(), actor: userLabel(profile, authUser),
     });
@@ -4125,18 +4243,36 @@ function BuildTrackWebWorkspace() {
 
   async function deleteReserveWeb(reserve: any) {
     if (!canDelete(profile) || !reserve?.id || reserve.deleted_at) return;
+    if (webPlanWriteScope(profile?.organization_id) || webPlanWriteScope(reserve.organization_id)) {
+      if (saving || !window.confirm(`Mettre la réserve ${reserve.id} en corbeille ? La restauration n’est pas encore disponible sur ce chantier.`)) return;
+      setSaving(true);
+      setError('');
+      try {
+        await queueWebPlanWrite(outboxOwner,'reserve_delete',{
+          ...planReserveScope(reserve),id:crypto.randomUUID(),reserveId:reserve.id,
+          baseVersion:reserve.version,deletedAt:new Date().toISOString(),
+        });
+        if (navigator.onLine) await outbox.flush();
+        else setNotice('Mise en corbeille enregistrée dans la file hors connexion.');
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : 'Impossible de conserver cette suppression.');
+      } finally { setSaving(false); }
+      return;
+    }
     if (!window.confirm(`Mettre la réserve ${reserve.id} en corbeille ? Elle sera masquée mais récupérable depuis Supabase.`)) return;
     await enqueueReserveWorkflow(reserve, 'trash');
   }
 
   async function restoreReserveWeb(reserve: any) {
     if (!canEdit(profile) || !reserve?.id || !reserve.deleted_at) return;
+    if (unsupportedReserveWrite(reserve)) return;
     if (!window.confirm(`Restaurer la réserve ${reserve.id} dans la liste active ?`)) return;
     await enqueueReserveWorkflow(reserve, 'restore', { deletedAt: reserve.deleted_at });
   }
 
   async function permanentlyDeleteReserveWeb(reserve: any) {
     if (!canPermanentlyDeleteReserve(profile) || !reserve?.id) return;
+    if (unsupportedReserveWrite(reserve)) return;
     const confirmed = window.confirm(
       `Supprimer définitivement la réserve ${reserve.id} ?\n\nCette action est irréversible. La réserve disparaîtra de la corbeille et ne pourra plus être restaurée.`,
     );
@@ -4174,14 +4310,30 @@ function BuildTrackWebWorkspace() {
     if (action !== 'delete' && (!text || text.length > 500)) return false;
     if (action !== 'add' && !target) return false;
     const id = crypto.randomUUID();
-    const change: ReserveCommentChange = action === 'add'
-      ? { action, comment: { id, author: userLabel(profile, authUser), authorId: authUser.id, content: text, createdAt: nowISO() } }
-      : action === 'edit'
-        ? { action, commentId: target!.id, previousContent: target!.content, content: text, editedAt: nowISO() }
-        : { action, commentId: target!.id };
     setError('');
     try {
-      await outbox.enqueue('reserve_comment', { id, reserveId: reserve.id, organization_id: org, change });
+      if (webPlanWriteScope(org) || webPlanWriteScope(reserve.organization_id)) {
+        if (!canWritePlanComment(profile?.role,canEdit(profile),canCreate(profile)) ||
+            (action !== 'add' && target?.authorId !== authUser.id))
+          throw Error('Votre compte ne permet pas cette action sur le commentaire.');
+        const comment = action === 'add' ? {action,id,content:text} :
+          action === 'edit' ? {action,id:target!.id,content:text,previousContent:target!.content} :
+            {action,id:target!.id};
+        const payload = {...planReserveScope(reserve),id,reserveId:reserve.id,
+          baseVersion:reserve.version,patch:{comment}};
+        const confirmed = workspaceSnapshotRef.current.data.reserves.find(row => row.id === reserve.id);
+        if (!planCommentMatches(authUser.id,confirmed,payload))
+          throw Error('Synchronisez la réserve et vérifiez le commentaire avant de réessayer.');
+        await queueWebPlanWrite(outboxOwner,'reserve_edit',payload);
+        if (statusOwner.current !== actionOwner || authUserIdRef.current !== authUser.id) return false;
+      } else {
+        const change: ReserveCommentChange = action === 'add'
+          ? { action, comment: { id, author: userLabel(profile, authUser), authorId: authUser.id, content: text, createdAt: nowISO() } }
+          : action === 'edit'
+            ? { action, commentId: target!.id, previousContent: target!.content, content: text, editedAt: nowISO() }
+            : { action, commentId: target!.id };
+        await outbox.enqueue('reserve_comment', { id, reserveId: reserve.id, organization_id: org, change });
+      }
       if (navigator.onLine) void outbox.flush();
       else setNotice('Commentaire conservé sur ce navigateur.');
       return true;
@@ -4193,6 +4345,7 @@ function BuildTrackWebWorkspace() {
 
   async function fillMissingReserveDescriptions(targets: any[]) {
     if (!isAdmin(profile)) return;
+    if (unsupportedReserveWrite()) return;
     const missing = targets.filter(reserve => reserve.title?.trim() && isReserveDescriptionMissing(reserve.description));
     if (!missing.length) {
       setError('Aucune réserve sans description dans cette sélection.');
@@ -4226,6 +4379,7 @@ function BuildTrackWebWorkspace() {
 
   async function translateReserveTexts(targets: any[], language: TextLang) {
     if (!isAdmin(profile)) return;
+    if (unsupportedReserveWrite()) return;
     const candidates = targets.filter(reserve => reserve.title?.trim() || reserve.description?.trim());
     const langLabel = translateWebStaticText(TEXT_LANG_OPTIONS.find(option => option.value === language)?.label ?? language.toUpperCase(), webLang);
     if (!candidates.length) {
@@ -4329,6 +4483,7 @@ function BuildTrackWebWorkspace() {
   }
 
   async function loadReserveEditSource(operation: WebQueuedOperation) {
+    if (webPlanWriteScope(profile?.organization_id)) return null;
     const id = String(operation.payload.reserveId);
     const organizationId = String(operation.payload.organization_id);
     const [reserve, photos] = await Promise.all([
@@ -4603,6 +4758,30 @@ function BuildTrackWebWorkspace() {
           throw new Error('Synchronisez et rouvrez la fiche avant de modifier cette réserve.');
         }
         const patch = reserveEditPatch(editBase.draft, reserveDraft, basePayload);
+        if (webPlanWriteScope(profile.organization_id) || webPlanWriteScope(editBase.row.organization_id)) {
+          if (editBase.recovered) throw Error('Vérifiez cet ancien brouillon avant toute nouvelle modification.');
+          if (editBase.draft.status !== reserveDraft.status)
+            throw Error('Conservez le statut dans ce formulaire et changez-le séparément depuis la réserve.');
+          if (reserveGalleryChanged(editBase.draft.photos,reserveDraft.photos))
+            throw Error('Les modifications de photos ne sont pas encore disponibles pour ce plan.');
+          if (('plan_x' in patch || 'plan_y' in patch) && !canMovePins(profile))
+            throw Error('Votre compte ne permet pas de déplacer une épingle.');
+          if ('building_id' in patch || 'level_id' in patch) {
+            const p = data.sitePlans.find(item => item.id === editBase.row.plan_id);
+            if (!p || (getPlanBuildingId(p) && getPlanBuildingId(p) !== basePayload.building_id) ||
+                (getPlanLevelId(p) && getPlanLevelId(p) !== basePayload.level_id) ||
+                (p.building && p.building !== basePayload.building) || (p.level && p.level !== basePayload.level))
+              throw Error('Sélectionnez un bâtiment et un niveau compatibles avec le plan actuel.');
+          }
+          await queueWebPlanWrite(outboxOwner,'reserve_edit',{
+            ...planReserveScope(editBase.row),id:crypto.randomUUID(),reserveId:editingReserveId,
+            baseVersion:editBase.row.version,patch:{...planEditFields(patch,basePayload),history:[makeHistory('Modifiée depuis le web',author)]},
+          });
+          closeReserveModal();
+          setNotice('Modification conservée dans la file de synchronisation.');
+          if (navigator.onLine) await outbox.flush();
+          return;
+        }
         const history = [makeHistory('Modifiée depuis le web', author)];
         if (patch.companies) {
           history.push(
@@ -4664,6 +4843,22 @@ function BuildTrackWebWorkspace() {
         photos: null,
         photo_annotations: null,
       };
+      if (webPlanWriteScope(profile.organization_id)) {
+        // Keep this outside the legacy network-failure handler. A lost
+        // confirmation can never be copied into create_reserve_with_photos.
+        try {
+          await queueWebPlanWrite(outboxOwner,'create_reserve',{
+            ...planReserveScope(insertPayload),id:crypto.randomUUID(),reserveId:id,
+            fields:planCreateFields(insertPayload,reserveDraft.photos.length),
+          });
+          closeReserveModal();
+          setNotice('Création de réserve conservée dans la file de synchronisation.');
+          if (navigator.onLine) await outbox.flush();
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : 'Impossible de conserver cette création.');
+        } finally { setSaving(false); }
+        return;
+      }
       let prepared: Awaited<ReturnType<typeof buildReservePhotoPatch>> | undefined;
       try {
         if (!navigator.onLine) {
@@ -4809,6 +5004,7 @@ function BuildTrackWebWorkspace() {
 
   async function deleteVisitWeb(visit: any) {
     if (!profile || !canDelete(profile) || !visit?.id) return;
+    if (unsupportedPlanChange(visit)) return;
     if (!window.confirm(`Supprimer la visite « ${visit.title} » ? Les réserves resteront disponibles.`)) return;
     await enqueueFieldWrites('visites', [{ action: 'delete', id: visit.id, organization: visit.organization_id ?? null }]);
   }
@@ -4854,6 +5050,8 @@ function BuildTrackWebWorkspace() {
 
   async function updateCompanyWeb(companyId: string, payload: Record<string, any>) {
     if (!isAdmin(profile)) return false;
+    if (legacyPlanBatch('field_write', { table:'companies', writes:[{action:'update',fields:payload}] }) &&
+        unsupportedPlanChange()) return false;
     const { data: updated, error } = await supabaseBrowser.from('companies').update(payload).eq('id', companyId).select().maybeSingle();
     if (error || !updated) {
       setError(error?.message || 'Modification de l’entreprise refusée.');
@@ -4865,6 +5063,7 @@ function BuildTrackWebWorkspace() {
 
   async function deleteCompanyWeb(companyId: string) {
     if (!isAdmin(profile)) return;
+    if (unsupportedPlanChange()) return;
     const previous = data.companies.find(item => item.id === companyId);
     setData(prev => ({ ...prev, companies: prev.companies.filter(item => item.id !== companyId) }));
     const { error } = await supabaseBrowser.from('companies').delete().eq('id', companyId);
@@ -4950,6 +5149,8 @@ function BuildTrackWebWorkspace() {
           ...fields, id, organization_id: profile.organization_id, chantier_id: selectedProjectId,
           conducteur: userLabel(profile, authUser), status: 'draft', opr_revision: 0,
         } };
+    if (webPlanWriteScope(profile.organization_id) && legacyPlanBatch('field_write', { table:'oprs', writes:[write] }))
+      throw new Error('La modification des réserves depuis une OPR est suspendue sur ce chantier pilote.');
     if (!await enqueueFieldWrites('oprs', [write])) throw new Error('Impossible de conserver le procès-verbal sur ce navigateur.');
     return id as string;
   }
@@ -4976,6 +5177,10 @@ function BuildTrackWebWorkspace() {
 
   async function exportOprWeb(opr: OprSummary, kind: OprPrintKind) {
     if (!canExport(profile) || generatingReport) return;
+    if (pilotReports()) {
+      setError('Les rapports OPR sont suspendus pour le chantier pilote.');
+      return;
+    }
     const owner = workspaceOwnerRef.current;
     setGeneratingReport('opr-' + opr.id);
     setError('');
@@ -5034,6 +5239,7 @@ function BuildTrackWebWorkspace() {
     if (!profile?.organization_id || !canDelete(profile) || STANDARD_LOTS.some(standard => standard.id === lot.id)) {
       throw new Error('Suppression du lot non autorisée.');
     }
+    if (webPlanWriteScope(profile.organization_id)) throw Error('Suppression suspendue pour préserver les réserves liées au lot.');
     if ([...data.reserves, ...data.deletedReserves].some(reserve => reserve.lot_id === lot.id)) {
       throw new Error('Ce lot est encore associé à des réserves.');
     }
@@ -5141,6 +5347,8 @@ function BuildTrackWebWorkspace() {
 
   async function updateProjectSettings(projectId: string, patch: Record<string, any>) {
     if (!canEditChantier(profile)) return;
+    if (legacyPlanBatch('field_write', { table:'chantiers', writes:[{action:'update',fields:patch}] }) &&
+        unsupportedPlanChange()) throw Error('Modification suspendue pour préserver les plans du chantier.');
     setData(prev => ({
       ...prev,
       chantiers: prev.chantiers.map(project => project.id === projectId ? { ...project, ...patch } : project),
@@ -5209,6 +5417,7 @@ function BuildTrackWebWorkspace() {
 
   async function deleteChantierWeb(project: any) {
     if (!profile || !canDelete(profile) || !project?.id) return false;
+    if (unsupportedPlanChange(project)) return false;
     setSaving(true);
     setError('');
     const projectId = String(project.id);
@@ -5261,6 +5470,7 @@ function BuildTrackWebWorkspace() {
 
   async function createSitePlanWeb(draft: any, file: File | null) {
     if (!profile?.organization_id || !canCreate(profile)) return false;
+    if (unsupportedPlanChange(draft)) return false;
     const name = String(draft.name ?? '').trim();
     const chantierId = String(draft.chantier_id || (selectedProjectId !== 'all' ? selectedProjectId : '')).trim();
     if (!name || !chantierId) {
@@ -5295,6 +5505,7 @@ function BuildTrackWebWorkspace() {
 
   async function updateSitePlanWeb(plan: any, patch: Record<string, any>, file?: File | null) {
     if (!profile?.organization_id || !canCreate(profile) || !plan?.id) return false;
+    if (unsupportedPlanChange(plan)) return false;
     const fileType = file ? detectWebPlanFileType(file) : null;
     if (file && !fileType) {
       setError('Format plan non supporté. Utilisez PDF, image ou DXF.');
@@ -5316,6 +5527,7 @@ function BuildTrackWebWorkspace() {
 
   async function deleteSitePlanFileWeb(plan: any) {
     if (!profile || !canDelete(profile) || !plan?.id || !plan.uri) return false;
+    if (unsupportedPlanChange(plan)) return false;
     return enqueueFieldWrites('site_plans', [fieldUpdate(plan, {
       uri: null, file_type: null, dxf_name: null, size: null, pdf_page_count: null,
     })]);
@@ -5323,6 +5535,7 @@ function BuildTrackWebWorkspace() {
 
   async function deleteSitePlanWeb(plan: any) {
     if (!profile || !canDelete(profile) || !plan?.id) return false;
+    if (unsupportedPlanChange(plan)) return false;
     const confirmed = window.confirm(`Mettre le plan "${plan.name}" dans la corbeille ? Les réserves attachées bloqueront l'action tant qu'elles n'ont pas été migrées.`);
     if (!confirmed) return false;
     setSaving(true);
@@ -5355,6 +5568,7 @@ function BuildTrackWebWorkspace() {
   async function createSitePlanRevisionWeb(parentPlan: any, draft: any, file: File | null, migrateReserves: boolean) {
     const org = profile?.organization_id;
     if (!org || !canCreate(profile) || !parentPlan?.id) return false;
+    if (unsupportedPlanChange(parentPlan)) return false;
     if (outbox.rows.some(operation => operation.kind === 'plan_revision' && operation.payload.parentId === parentPlan.id)) {
       setError('Une révision de ce plan est déjà dans la file de synchronisation.');
       return false;
@@ -5716,8 +5930,40 @@ function BuildTrackWebWorkspace() {
     return data.chantiers.find(project => project.id === selectedProjectId)?.name ?? 'Chantier';
   }
 
+  function pilotReports() {
+    return webPlanWriteScope(profile?.organization_id) || visibleLists.delegates(profile);
+  }
+
+  async function downloadPilotReport(
+    type: 'individual_reserve' | 'global_reserves' | 'csv_reserves', rows: any[], language: TextLang,
+  ) {
+    const org = profile?.organization_id, user = authUser?.id;
+    const watcher = planWatcher.current;
+    if (!org || !profile || profile.role === 'super_admin' || supportOrg || !user || !planListLease ||
+        !watcher || !visibleLists.delegates(profile) || !canExport(profile)) {
+      throw new Error('Vérifiez votre compte et la synchronisation du chantier pilote.');
+    }
+    await downloadPlanReport({
+      org, user, type, rows, language, signal: planListLease.signal,
+      current: () => planListLease.isCurrent() && authUserIdRef.current === user &&
+        statusOwner.current === actionOwner && planWatcher.current === watcher &&
+        sameWorkspaceAuthority(workspaceSnapshotRef.current.profile, profile) &&
+        canExport(workspaceSnapshotRef.current.profile),
+      confirmed: () => workspaceSnapshotRef.current.data.reserves,
+      async getSession() {
+        const { data, error } = await supabaseBrowser.auth.getSession();
+        return error ? null : data.session;
+      },
+      download: downloadBlobFile,
+    });
+  }
+
   async function emailReservePdf(reserve: any, language: TextLang) {
     if (!canExport(profile) || !reserve?.id || generatingReport) return;
+    if (pilotReports()) {
+      setError('L’envoi par email est suspendu pour le chantier pilote. Vous pouvez télécharger la fiche.');
+      return;
+    }
     const input = await askTextDialog('Envoyer la fiche PDF par email', {
       label: 'Adresses de l’organisation, séparées par une virgule',
     });
@@ -5759,6 +6005,24 @@ function BuildTrackWebWorkspace() {
       const targetReserves = type === 'daily' || type === 'weekly' ? activeReserves
         : type === 'company_slip' ? activeReserves.filter(reserve => reserveMatchesCompanyIdOrName(reserve, options?.company))
         : options?.reserves ?? filteredReserves;
+      if (pilotReports()) {
+        if (options?.recipients || (type !== 'individual_reserve' && type !== 'global_reserves')) {
+          throw new Error('Seules les fiches et les listes de réserves actives sont disponibles pour le chantier pilote.');
+        }
+        if (type === 'individual_reserve' && targetReserve) {
+          const r = targetReserve;
+          const cover = r.photo_uri ?? r.photoUri;
+          const photos = Array.isArray(r.photos) ? r.photos : [];
+          const count = photos.length + (cover && !photos.some((p: any) => p?.uri === cover) ? 1 : 0);
+          if (!(r.plan_id ?? r.planId) && (count || r.photo_annotations?.length || r.photoAnnotations?.length)) {
+            throw new Error('Fiche indisponible. Les photos nécessitent un plan autorisé. La réserve reste dans la liste et le CSV.');
+          }
+          if (count > 24) throw new Error('La fiche dépasse la limite de 24 photos. Aucune photo n’a été retirée.');
+        }
+        await downloadPilotReport(type, type === 'individual_reserve' ? [targetReserve] : targetReserves, language);
+        setNotice(type === 'individual_reserve' ? 'Fiche générée sans aperçu du plan.' : 'Liste générée sans photos.');
+        return;
+      }
       const targetPlans = options?.plans ?? projectScoped.plans;
       const reservePlanId = targetReserve?.plan_id ?? targetReserve?.planId;
       const reservePlan = reservePlanId ? projectScoped.plans.find((plan: any) => String(plan.id) === String(reservePlanId)) : null;
@@ -5937,6 +6201,11 @@ function BuildTrackWebWorkspace() {
   async function downloadReservesCsv() {
     if (!canExport(profile)) return;
     try {
+      if (pilotReports()) {
+        await downloadPilotReport('csv_reserves', filteredReserves.filter(row =>
+          !isReserveArchived(row) && !isReserveDeleted(row)), reportLanguage);
+        return;
+      }
       const [{ buildCsvReport }, { toReserve }, { fieldReportTranslator }] = await Promise.all([
         import('../../../lib/reserveCsv'), import('../../../lib/mappers'), import('@/lib/field-report-translation'),
       ]);
@@ -5985,7 +6254,7 @@ function BuildTrackWebWorkspace() {
   }
 
   async function uploadMessagePhoto(file: File, channelId: string) {
-    return uploadRegisteredWebFile('photos', file, safeStorageName(`message_${channelId}_${crypto.randomUUID()}`));
+    return uploadRegisteredWebFile('photos', file, safeStorageName(`message_${channelId}_${crypto.randomUUID()}`), { destination: 'messages' });
   }
 
   function canManageMessageChannel(channel: MessageChannelRecord) {
@@ -6114,6 +6383,7 @@ function BuildTrackWebWorkspace() {
 
   async function enqueueVisitReserves(visitId: string, reserveIds: string[], action: 'link' | 'unlink') {
     if (!profile?.organization_id) return false;
+    if (unsupportedReserveWrite()) return false;
     try {
       await outbox.enqueue('visit_reserves', {
         id: crypto.randomUUID(), organization_id: profile.organization_id, visitId, reserveIds, action,
@@ -6129,6 +6399,7 @@ function BuildTrackWebWorkspace() {
 
   async function enqueueFieldWrites(table: FieldTable, writes: FieldWrite[], file?: File) {
     if (!profile?.organization_id || !writes.length) return false;
+    if (legacyPlanBatch('field_write', { table, writes }) && unsupportedPlanChange()) return false;
     setError('');
     try {
       await outbox.enqueue('field_write', {
@@ -6164,6 +6435,58 @@ function BuildTrackWebWorkspace() {
   }
 
   async function executeWebOperation(operation: WebQueuedOperation, stillOwned: () => boolean) {
+    if (operation.planStatus) {
+      const current = () => stillOwned() && operation.owner === outboxOwner &&
+        statusOwner.current === actionOwner && authUserIdRef.current === authUser?.id;
+      const active = !!profile && !supportOrg && profile.role !== 'super_admin' && visibleLists.delegates(profile);
+      const outcome = await sendWebPlanStatus(operation, {
+        owner: outboxOwner, org: profile?.organization_id ?? '', current,
+        role: profile?.role,
+        companyId: profile?.company_id,
+        assignedReserve(id) {
+          if (!planListLease?.isCurrent() || planListLease.signal.aborted || !planWatcher.current) return undefined;
+          return workspaceSnapshotRef.current.data.reserves.find(row => row.id === id) ?? null;
+        },
+        commentReserve(id) {
+          if (!planListLease?.isCurrent() || planListLease.signal.aborted || !planWatcher.current) return undefined;
+          const snapshot = workspaceSnapshotRef.current.data;
+          const row = snapshot.reserves.find(reserve => reserve.id === id);
+          if (!row || !snapshot.sitePlans.some(plan => plan.id === row.plan_id &&
+              plan.organization_id === row.organization_id && plan.chantier_id === row.chantier_id &&
+              !plan.deleted_at && !plan.file_deleted_at && !plan.replaced_by_plan_id && plan.is_latest_revision !== false))
+            return null;
+          return row;
+        },
+        canEdit: active && canEdit(profile), canMovePins: active && canMovePins(profile),
+        canEditOwn: active && resolveWebPermissions(profile).canEditOwn,
+        canCreate: active && canCreate(profile), canDelete: active && canDelete(profile),
+        async getSession() {
+          const { data, error } = await supabaseBrowser.auth.getSession();
+          return error ? null : data.session;
+        },
+      });
+      if (!current()) return;
+      if (outcome === 'published' || outcome === 'pending') {
+        const message = operation.kind === 'plan_annotation' ? 'Annotations enregistrées.' :
+          operation.kind === 'reserve_assigned_lift' ? 'Demande de levée enregistrée.' :
+          operation.kind === 'plan_progress' ? 'Avancement enregistré.' :
+          operation.kind === 'reserve_delete' ? 'Réserve mise en corbeille.' :
+          operation.kind === 'create_reserve' ? 'Réserve créée.' :
+          operation.kind === 'reserve_edit' ? 'Modification enregistrée.' : 'Statut enregistré.';
+        setNotice(message + (outcome === 'pending' ? ' La mise à jour du plan est en attente.' : ''));
+        if (operation.kind === 'reserve_delete') setSelectedReserveId(id => id === operation.payload.reserveId ? null : id);
+        if (outcome === 'published' && authUser && visibleLists.delegates(profile)) {
+          if (planWatcher.current) await planWatcher.current.refresh();
+          else await loadEverything(authUser,{ background:true });
+        }
+      } else if (outcome === 'unavailable') {
+        setError('Envoi suspendu. Vérifiez le compte et la disponibilité du service des plans.');
+      }
+      return;
+    }
+    if (holdLegacyPlanWrite(profile?.organization_id, operation)) {
+      throw new Error('Vérifiez cette ancienne opération avant toute reprise sur le plan.');
+    }
     const assertOwner = async () => {
       const { data: current } = await supabaseBrowser.auth.getSession();
       if (!stillOwned() || !current.session || current.session.user.id !== authUser?.id || operation.owner !== outboxOwner) {
@@ -6919,30 +7242,39 @@ function BuildTrackWebWorkspace() {
 
   // Secondary tables arrive independently. Keep the two expensive projections
   // stable until their own rows or pending edits change.
-  const projectedReserves = useMemo(() => projectPendingRowPatches(projectTerrainChanges(projectReserveComments(data.reserves, outbox.rows), outbox.rows, 'reserve_archive'), outbox.rows, 'reserve_pin'),
-    [data.reserves, outbox.rows]);
-  const projectedPhotos = useMemo(() => projectFieldRows(data.photos, 'photos', outbox.rows),
-    [data.photos, outbox.rows]);
-  const projectedSitePlans = useMemo(() => projectPlanAnnotations(data.sitePlans, outbox.rows),
-    [data.sitePlans, outbox.rows]);
+  // Retain quarantined drafts in the outbox without presenting a local pin
+  // move, visit removal or OPR change as a confirmed Cloudflare update.
+  const projectable = useMemo(() => outbox.rows.filter(row => !holdLegacyPlanWrite(profile?.organization_id, row)),
+    [profile?.organization_id, outbox.rows]);
+  const projectedReserves = useMemo(() => projectPendingRowPatches(projectTerrainChanges(projectReserveComments(data.reserves, projectable), projectable, 'reserve_archive'), projectable, 'reserve_pin'),
+    [data.reserves, projectable]);
+  const projectedPhotos = useMemo(() => projectFieldRows(data.photos, 'photos', projectable),
+    [data.photos, projectable]);
+  const projectedSitePlans = useMemo(() => {
+    // Keep confirmed drawings visible while a D1 command is unresolved,
+    // even if this tab reopened after the pilot was switched off.
+    if (webPlanWriteScope(profile?.organization_id) ||
+        outbox.rows.some(row => row.planStatus && row.kind === 'plan_annotation')) return data.sitePlans;
+    return projectPlanAnnotations(data.sitePlans, outbox.rows);
+  }, [data.sitePlans, outbox.rows, profile?.organization_id]);
   const fieldData = useMemo(() => ({
-    chantiers: projectFieldRows(data.chantiers, 'chantiers', outbox.rows),
+    chantiers: projectFieldRows(data.chantiers, 'chantiers', projectable),
     messages: projectMessageReactions(projectFieldRows(data.messages, 'messages', outbox.rows) as MessageRecord[], outbox.rows, profile && authUser ? userLabel(profile, authUser) : ''),
     timeEntries: projectFieldRows(data.timeEntries, 'time_entries', outbox.rows),
-    companies: projectFieldRows(data.companies, 'companies', outbox.rows),
+    companies: projectFieldRows(data.companies, 'companies', projectable),
     journalEntries: projectFieldRows(data.journalEntries, 'journal_entries', outbox.rows),
     checklists: projectFieldRows(data.checklists, 'checklists', outbox.rows),
     tasks: projectTerrainChanges(projectFieldRows(data.tasks, 'tasks', outbox.rows), outbox.rows, 'task_comment'),
-    visites: projectTerrainChanges(projectFieldRows(data.visites, 'visites', outbox.rows), outbox.rows, 'visit_checklist_item'),
+    visites: projectTerrainChanges(projectFieldRows(data.visites, 'visites', projectable), projectable, 'visit_checklist_item'),
     incidents: projectFieldRows(data.incidents, 'incidents', outbox.rows),
     regulatoryDocs: projectFieldRows(data.regulatoryDocs, 'regulatory_docs', outbox.rows),
     documents: projectFieldRows(data.documents, 'documents', outbox.rows),
     photos: projectedPhotos,
-    oprs: projectFieldRows(data.oprs, 'oprs', outbox.rows),
+    oprs: projectFieldRows(data.oprs, 'oprs', projectable),
     reserves: projectedReserves,
     inventoryProducts: projectPendingRowPatches(data.inventoryProducts, outbox.rows, 'inventory_product_edit'),
     sitePlans: projectedSitePlans,
-  }), [data, outbox.rows, profile, authUser, projectedReserves, projectedPhotos, projectedSitePlans]);
+  }), [data, outbox.rows, profile, authUser, projectedReserves, projectedPhotos, projectedSitePlans, projectable]);
 
   const reserveScope = useMemo(() => {
     const byProject = (item: any) => selectedProjectId === 'all' || item.chantier_id === selectedProjectId || item.chantierId === selectedProjectId;
@@ -6959,11 +7291,11 @@ function BuildTrackWebWorkspace() {
     const photosByReserve = buildReservePhotoIndex(photos);
     return {
       reserves: reserves.map((reserve: any) => {
-        const reservePhotos = reservePhotoItems(reserve, photos, photosByReserve);
+        const reservePhotos = reservePhotoItems(reserve, photos, photosByReserve, !!webPhotoTarget(profile, reserve));
         return reservePhotos.length ? { ...reserve, photos: reservePhotos, photo_uri: reserve.photo_uri ?? reservePhotos[0]?.uri ?? null } : reserve;
       }),
       deletedReserves: deletedReserves.map((reserve: any) => {
-        const reservePhotos = reservePhotoItems(reserve, photos, photosByReserve);
+        const reservePhotos = reservePhotoItems(reserve, photos, photosByReserve, !!webPhotoTarget(profile, reserve));
         return reservePhotos.length ? { ...reserve, photos: reservePhotos, photo_uri: reserve.photo_uri ?? reservePhotos[0]?.uri ?? null } : reserve;
       }),
       photos,
@@ -7291,6 +7623,14 @@ function BuildTrackWebWorkspace() {
     session?.user?.id,
   ]);
 
+  // Match the native tab counts using only rows already visible in this workspace.
+  const navigationCounts = useMemo(() => ({
+    reserves: projectScoped.reserves.filter(row =>
+      row.status === 'open' && !isReserveDeleted(row) && !isReserveArchived(row)).length,
+    terrain: isSubcontractor(profile) ? 0 : projectScoped.incidents.filter(row =>
+      !row.deleted_at && !row.deletedAt && row.status !== 'resolved' && row.status !== 'closed').length,
+  }), [profile, projectScoped.reserves, projectScoped.incidents]);
+
   // Compteur de messages non lus (tous canaux sauf celui affiché), pour le
   // badge de la sidebar et le titre de l'onglet navigateur.
   const unreadMessagesCount = useMemo(() => {
@@ -7426,6 +7766,8 @@ function BuildTrackWebWorkspace() {
   function closePageAction() {
     setPageAction(prev => prev && { ...prev, open: false });
   }
+  const activeDestination = visibleNavigationGroups.some(group => group.items.some(id => id === activeTab))
+    ? activeTab : TERRAIN_CHILD_TABS.has(activeTab) ? 'terrain' : activeTab;
   const actionProject = data.chantiers.find(row => row.id === pageAction?.projectId);
   const inProject = (row: any) => Boolean(actionProject && getChantierId(row) === actionProject.id);
   const previewMatch = previewMatchId && pageAction?.owner === actionOwner && data.reserves
@@ -7465,25 +7807,23 @@ function BuildTrackWebWorkspace() {
           id: group.label.toLowerCase(),
           label: t(`nav.group.${group.label.toLowerCase()}`),
           items: group.items.map(tabId => {
-            const tab = TABS.find(item => item.id === tabId)!;
-            const label = tabLabel(tab.id, t, profile?.role);
-            const navIsActive = activeTab === tab.id || (tab.id === 'terrain' && TERRAIN_CHILD_TABS.has(activeTab));
-            const messageBadge = tab.id === 'messages' && unreadMessagesCount > 0
-              ? (unreadMessagesCount > 9 ? '9+' : unreadMessagesCount)
-              : undefined;
+            const label = tabLabel(tabId, t, profile?.role);
+            const navIsActive = activeDestination === tabId;
+            const count = tabId === 'messages' ? unreadMessagesCount
+              : tabId === 'reserves' || tabId === 'terrain' ? navigationCounts[tabId] : 0;
             return {
-              id: tab.id,
+              id: tabId,
               label,
-              icon: <SidebarNavIcon name={tab.icon} active={navIsActive} />,
+              icon: <WorkspaceNavigationIcon name={workspaceIcons[tabId]} active={navIsActive} />,
               active: navIsActive,
-              badge: messageBadge,
-              badgeLabel: messageBadge === undefined ? undefined : `${unreadMessagesCount} ${label}`,
+              badge: count > 9 ? '9+' : count || undefined,
+              badgeLabel: count > 0 ? `${label} · ${count}` : undefined,
               onSelect: () => {
-                if (tab.id === 'reserves') {
+                if (tabId === 'reserves') {
                   setReserveDetailRequest(null);
                   setSelectedReserveId(null);
                 }
-                setActiveTab(tab.id);
+                setActiveTab(tabId);
                 setMobileNavOpen(false);
               },
             };
@@ -7506,6 +7846,24 @@ function BuildTrackWebWorkspace() {
         collapsed={sidebarCollapsed}
         mobileOpen={mobileNavOpen}
         actions={[
+          ...(desktopTools && activeTab === 'plans' && selectedPlan ? [
+            {
+              id: 'find-drawing',
+              label: webLang === 'en' ? 'Search' : webLang === 'es' ? 'Buscar' : 'Rechercher',
+              icon: 'search' as const,
+              variant: 'secondary' as const,
+              onClick: () => searchSheet.current?.(),
+            },
+            ...(canAssist ? [{
+              id: 'plan-assistant',
+              label: webLang === 'en' ? 'AI assistant' : webLang === 'es' ? 'Asistente IA' : 'Assistant IA',
+              icon: 'assistant' as const,
+              variant: 'quiet' as const,
+              onClick: () => openPageAction('chat', planChatContext({
+                id: String(selectedPlan.id), name: selectedPlan.name, building: getPlanBuildingName(selectedPlan), level: getPlanLevelName(selectedPlan),
+              }), getChantierId(selectedPlan)),
+            }] : []),
+          ] : []),
           ...(!isWarehouseWebUser && activeTab !== 'admin' ? [{
             id: 'notifications',
             label: unreadAlerts.length ? `${t('nav.notifications')} (${unreadAlerts.length})` : t('nav.notifications'),
@@ -7559,7 +7917,11 @@ function BuildTrackWebWorkspace() {
           {outbox.storageError ? <p role="alert">{outbox.storageError}</p> : null}
           {outbox.rows.length ? <><strong>{outbox.rows.length} opération(s) conservée(s) sur ce navigateur</strong>
             <ul>{outbox.rows.map(operation => <li key={operation.key}>
-              {operation.kind === 'create_chantier' ? 'Création de chantier' :
+              {operation.planStatus && operation.payload.reserveId != null && operation.kind !== 'reserve_status'
+                ? (operation.kind === 'create_reserve' ? 'Création' : operation.kind === 'reserve_delete' ? 'Mise en corbeille' :
+                    operation.kind === 'reserve_assigned_lift' ? 'Demande de levée' : 'Modification') +
+                  ' · ' + String(operation.payload.reserveId)
+                : operation.kind === 'create_chantier' ? 'Création de chantier' :
                 operation.kind === 'reserve_workflow' ? 'Action sur la réserve · ' + String(operation.payload.reserveId) :
                 operation.kind === 'terrain_action' ? terrainActionLabels[(operation.payload.change as WebTerrainChange).action] :
                 operation.kind === 'reserve_pin' ? 'Épingle · ' + String(operation.payload.rowId) :
@@ -7584,7 +7946,7 @@ function BuildTrackWebWorkspace() {
                 </button>
               </div>}
             </li>)}</ul>
-            {outbox.rows.some(operation => !isReserveEditConflict(operation)) && (
+            {outbox.rows.some(operation => !isReserveEditConflict(operation) && (!operation.planStatus || operation.planStatus === 'queued')) && (
               <button type="button" disabled={outbox.syncing} onClick={() => void outbox.flush(true)}>{outbox.syncing ? 'Synchronisation…' : 'Réessayer les envois'}</button>
             )}
           </> : null}
@@ -7727,8 +8089,12 @@ function BuildTrackWebWorkspace() {
                 onRestore={restoreReserveWeb}
                 onPermanentDelete={permanentlyDeleteReserveWeb}
                 onComment={saveReserveComment}
-                commentActor={{ id: authUser?.id ?? '', name: userLabel(profile, authUser) }}
-                canComment={canCreate(profile) || canUseReserveTunnel(profile)}
+                commentActor={{ id: authUser?.id ?? '', name: userLabel(profile, authUser),
+                  strict: webPlanWriteScope(profile?.organization_id) }}
+                canComment={webPlanWriteScope(profile?.organization_id)
+                  ? !supportOrg && visibleLists.delegates(profile) && planStatusEnabled(profile?.organization_id) &&
+                    canWritePlanComment(profile?.role,canEdit(profile),canCreate(profile))
+                  : canCreate(profile) || canUseReserveTunnel(profile)}
                 onCreate={() => openReserveCreate()}
                 onEdit={openReserveEdit}
                 onDuplicate={duplicateReserveWeb}
@@ -7757,18 +8123,29 @@ function BuildTrackWebWorkspace() {
             )}
             {activeTab === 'plans' && (
               <PlansView
+                searchSheet={searchSheet}
+                syncing={syncing}
+                chooseFirst={process.env.NEXT_PUBLIC_VERCEL_ENV==='preview' && searchParams.get('choose')==='split'}
+                timingEnabled={planTimingEnabled(process.env.NEXT_PUBLIC_VERCEL_ENV, searchParams.get('planTiming'))}
                 reportProjectName={projectName()}
                 inspectionOrganizationId={profile?.organization_id}
                 onInspectionCreated={() => { if (session.user) void loadEverything(session.user, { background: true }); }}
                 authUserId={authUser?.id ?? ''}
+                mediaProfile={profile}
+                mediaDelegated={!supportOrg && visibleLists.delegates(profile)}
                 progressContext={profile?.organization_id && outboxOwner ? {
                   owner: outboxOwner, userId: authUser?.id ?? '', organizationId: profile.organization_id,
                   companyId: profile.company_id, lots: data.lots,people:data.profiles.filter(p=>!p.membership_status||p.membership_status==='active').map(p=>({id:p.id,name:p.name||p.id,company_id:p.company_id})),
-                  permissions: { edit: canCreate(profile) && canEdit(profile), editOwn: resolveWebPermissions(profile).canEditOwn, delete: canDelete(profile), export: canExport(profile) },
+                  permissions: { edit: canCreate(profile) && canEdit(profile), editOwn: resolveWebPermissions(profile).canEditOwn, delete: canDelete(profile), export: !webPlanWriteScope(profile.organization_id) && canExport(profile) },
                   pendingCount: outbox.rows.filter(row => row.kind === 'plan_progress' && row.payload.planId === selectedPlan?.id && row.payload.sourceRef === selectedPlan?.uri).length,
                   syncError: outbox.rows.some(row => row.kind === 'plan_progress' && row.payload.planId === selectedPlan?.id && row.payload.sourceRef === selectedPlan?.uri && row.error),
                   enqueue: async (operation: ProgressOperation) => {
-                    await outbox.enqueue('plan_progress', operation as unknown as Record<string, unknown>);
+                    if (webPlanWriteScope(profile.organization_id) || webPlanWriteScope(selectedPlan?.organization_id)) {
+                      if (!selectedPlan || operation.planId !== selectedPlan.id || operation.sourceRef !== selectedPlan.uri)
+                        throw Error('Le plan a changé. Rechargez le suivi.');
+                      const {organization_id,chantier_id} = planReserveScope({...selectedPlan,plan_id:selectedPlan.id});
+                      await queueWebPlanWrite(outboxOwner,'plan_progress',{...operation,organization_id,chantier_id});
+                    } else await outbox.enqueue('plan_progress', operation as unknown as Record<string, unknown>);
                     void outbox.flush();
                   },
                 } : null}
@@ -8093,7 +8470,7 @@ function BuildTrackWebWorkspace() {
                 requestedId={linkedOprId || requestedOprId}
                 canEdit={canEdit(profile)}
                 canCreate={canCreate(profile) && Boolean(profile?.organization_id) && selectedProjectId !== 'all'}
-                canExport={canExport(profile)}
+                canExport={!pilotReports() && canExport(profile)}
                 onSave={saveOprWeb}
                 onDelete={canDelete(profile) ? deleteOprWeb : undefined}
                 isPending={hasPendingOpr}
@@ -8107,7 +8484,7 @@ function BuildTrackWebWorkspace() {
               />
             )}
             {activeTab === 'media' && (
-              <MediaView photos={projectScoped.photos} documents={projectScoped.documents} isSubcontractor={profile?.role === 'sous_traitant'}
+              <MediaView profile={profile} photos={projectScoped.photos} documents={projectScoped.documents} isSubcontractor={profile?.role === 'sous_traitant'}
                 channels={data.channels}
                 onAddPhoto={canCreate(profile) && selectedProjectId !== 'all' ? addGalleryPhoto : undefined}
                 onEditPhoto={canEdit(profile) ? editGalleryPhoto : undefined}
@@ -8264,12 +8641,13 @@ function BuildTrackWebWorkspace() {
           }}
           evidence={(id, index) => {
             const row = data.reserves.find(item => item.id === id && inProject(item) && !isReserveDeleted(item));
+            if (webPhotoTarget(profile, row)) return undefined;
             const photos = reservePhotoItems(row, data.photos.filter(item => !getChantierId(item) || inProject(item)))
               .filter(photo => isRegistryBackedRef(photo.uri) && (photo.kind === 'resolution') === (index === 1));
             return (index === 1 ? photos[photos.length - 1] : photos[0])?.uri;
           }}
           readPhoto={async (ref, signal) => {
-            if (!isRegistryBackedRef(ref)) throw Error('INPUT');
+            if (webPhotoTarget(profile) || !isRegistryBackedRef(ref)) throw Error('INPUT');
             const url = (await resolvePrivateMediaRefs([ref])).get(ref);
             if (!url?.startsWith('https://') || workspaceOwnerRef.current !== outboxOwner) throw Error('INPUT');
             const res = await fetch(url, { signal, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', redirect: 'error' });
@@ -8312,6 +8690,7 @@ function BuildTrackWebWorkspace() {
       )}
       {reserveModalMode && (
         <ReserveModal
+          profile={profile}
           mode={reserveModalMode}
           editingId={editingReserveId ?? undefined}
           reviewNotice={reviewNotice}
@@ -8426,7 +8805,7 @@ function ReservesView(props: {
   onRestore: (reserve: any) => Promise<void> | void;
   onPermanentDelete: (reserve: any) => Promise<void> | void;
   onComment: (reserve: any, action: 'add' | 'edit' | 'delete', content?: string, target?: Comment) => Promise<boolean>;
-  commentActor: { id: string; name: string };
+  commentActor: { id: string; name: string; strict: boolean };
   canComment: boolean;
   onCreate: () => void;
   onEdit: (reserve: any) => void;
@@ -8535,6 +8914,8 @@ function ReservesView(props: {
   const mobileDetailReserve = reserveDetailOpen ? explicitlySelectedReserve : null;
   const showMobileReserveDetail = isCompactReserveView && !!mobileDetailReserve;
   const detailReserve = showMobileReserveDetail ? mobileDetailReserve : selectedReserve;
+  const canCommentOnDetail = !isTrashView && props.canComment &&
+    (props.commentActor.strict || !webPlanWriteScope(detailReserve?.organization_id));
   const correctiveTask = detailReserve && (
     props.correctiveTasks.find(task => task.id === detailReserve.linked_task_id) ??
     props.correctiveTasks.find(task => task.reserve_id === detailReserve.id)
@@ -8590,11 +8971,12 @@ function ReservesView(props: {
       return reserveDetailHistoryIdRef.current ? showReserveNavigatorDetail(synced) : synced;
     });
   }, [reserveNavigatorScopeKey]);
-  const selectedPhotos = reservePhotoItems(detailReserve, props.photos);
+  const photoTarget = webPhotoTarget(props.profile, detailReserve);
+  const selectedPhotos = reservePhotoItems(detailReserve, props.photos, undefined, !!photoTarget);
   const selectedLocalOnlyPhotos = localOnlyPhotoCount(detailReserve, props.photos);
   const lightboxPhoto = photoLightboxIndex !== null ? selectedPhotos[photoLightboxIndex] : null;
-  const lightboxPhotoMedia = usePrivateMediaAccess(lightboxPhoto?.uri, {
-    enabled: Boolean(lightboxPhoto),
+  const lightboxPhotoMedia = usePrivateMediaAccess(photoTarget ? '' : lightboxPhoto?.uri, {
+    enabled: !photoTarget && Boolean(lightboxPhoto),
     priority: 'critical',
   });
   // A refresh of the same view keeps manual choices. An explicit change of
@@ -9255,7 +9637,7 @@ function ReservesView(props: {
               <div>
                 <p className={styles.eyebrow}>Demande de levée</p>
                 <h2>{liftRequestReserve.id}</h2>
-                <span>Commentaire et photo facultatifs.</span>
+                <span>{props.commentActor.strict ? 'Demande sans photo. Commentaire facultatif.' : 'Commentaire et photo facultatifs.'}</span>
               </div>
               <button type="button" onClick={closeLiftRequest} disabled={liftRequestBusy || props.saving}>Fermer</button>
             </div>
@@ -9269,7 +9651,7 @@ function ReservesView(props: {
                   disabled={liftRequestBusy || props.saving}
                 />
               </label>
-              <label>
+              {!props.commentActor.strict && <label>
                 <span>Photo facultative</span>
                 <input
                   type="file"
@@ -9277,7 +9659,7 @@ function ReservesView(props: {
                   disabled={liftRequestBusy || props.saving}
                   onChange={event => setLiftRequestFile(event.target.files?.[0] ?? null)}
                 />
-              </label>
+              </label>}
               {liftRequestFile && (
                 <div className={styles.reserveLiftFileWeb}>
                   <span>{liftRequestFile.name}</span>
@@ -9541,6 +9923,12 @@ function ReservesView(props: {
                   <div className={styles.reserveWorkflowBlock}>
                     <p>Équipe interne</p>
                     <div className={styles.reserveWorkflowActions}>
+                      {props.commentActor.strict && canCommentOnDetail &&
+                        ['open','in_progress','waiting'].includes(detailReserve.status) && (
+                        <button type="button" disabled={props.saving} onClick={() => openLiftRequest(detailReserve)}>
+                          Demander la levée
+                        </button>
+                      )}
                       {!detailReserveAckAt ? (
                         <button type="button" disabled={props.saving} onClick={() => props.onAcknowledge(detailReserve)}>
                           Accuser réception
@@ -9634,7 +10022,7 @@ function ReservesView(props: {
                       onClick={() => setPhotoLightboxIndex(index)}
                       aria-label={`Ouvrir la photo ${index + 1} sur ${selectedPhotos.length}`}
                     >
-                      <PrivatePhotoFrame photo={photo} compact fit="cover" immediate={index < 2} />
+                      <PrivatePhotoFrame target={photoTarget} photo={photo} compact fit="cover" immediate={index < 2} />
                       <span className={styles.reservePhotoKindBadge}>{photo.kind === 'resolution' ? 'Levée' : 'Constat'}</span>
                     </button>
                   ))}
@@ -9655,7 +10043,7 @@ function ReservesView(props: {
                   context={{ choice: detailReserve.id, label: reserveReference(detailReserve) }} />
               </PageActions>
             )}
-            {!isTrashView && props.canComment && <form
+            {canCommentOnDetail && <form
               className={styles.commentForm}
               onSubmit={async event => {
                 event.preventDefault();
@@ -9730,7 +10118,7 @@ function ReservesView(props: {
               </div>
             )}
             <ReserveCommentList key={detailReserve.id} comments={Array.isArray(detailReserve.comments) ? detailReserve.comments : []}
-              actor={props.commentActor} editable={!isTrashView && props.canComment}
+              actor={props.commentActor} editable={canCommentOnDetail}
               onChange={(action, comment, content) => props.onComment(detailReserve, action, content, comment)} />
             <HistoryBlock title="Historique" rows={detailReserve.history ?? []} />
             </div>
@@ -9765,6 +10153,7 @@ function ReservesView(props: {
                 </button>
               )}
               <PrivatePhotoFrame
+                target={photoTarget}
                 photo={lightboxPhoto}
                 className={styles.reservePhotoLightboxImageFrame}
                 fit="contain"
@@ -9779,7 +10168,7 @@ function ReservesView(props: {
 
             <footer className={styles.reservePhotoLightboxFooter}>
               <span>{lightboxPhoto.name ?? lightboxPhoto.comment ?? 'Photo réserve'}</span>
-              {photoCopyFeedback !== 'idle' && (
+              {!photoTarget && photoCopyFeedback !== 'idle' && (
                 <span
                   className={`${styles.reservePhotoLightboxCopyFeedback} ${photoCopyFeedback === 'error' ? styles.reservePhotoLightboxCopyFeedbackError : ''}`}
                   role="status"
@@ -9788,7 +10177,7 @@ function ReservesView(props: {
                   {photoCopyFeedback === 'copied' ? 'Lien copié' : 'Copie impossible'}
                 </span>
               )}
-              <div>
+              {!photoTarget && <div>
                 <button
                   type="button"
                   className={
@@ -9806,7 +10195,7 @@ function ReservesView(props: {
                 {lightboxPhotoMedia.url ? (
                   <a href={lightboxPhotoMedia.url} target="_blank" rel="noreferrer">Ouvrir dans un onglet</a>
                 ) : null}
-              </div>
+              </div>}
             </footer>
           </section>
         </div>
@@ -9817,7 +10206,7 @@ function ReservesView(props: {
 
 function ReserveCommentList({ comments, actor, editable, onChange }: {
   comments: Comment[];
-  actor: { id: string; name: string };
+  actor: { id: string; name: string; strict: boolean };
   editable: boolean;
   onChange: (action: 'edit' | 'delete', comment: Comment, content?: string) => Promise<boolean>;
 }) {
@@ -9839,11 +10228,12 @@ function ReserveCommentList({ comments, actor, editable, onChange }: {
     <section className={styles.historyBlock} aria-label="Commentaires de la réserve">
       <h3>Commentaires</h3>
       {comments.length ? comments.map((comment, index) => {
-        const own = editable && Boolean(actor.id) && (comment.authorId ? comment.authorId === actor.id : comment.author === actor.name);
+        const own = editable && Boolean(actor.id) && (comment.authorId ? comment.authorId === actor.id :
+          !actor.strict && comment.author === actor.name);
         return (
           <div key={comment.id ?? index} className={styles.timelineItem}>
             <strong>{comment.author}</strong>
-            {editing && editing.id === comment.id ? (
+            {editing && editing.id === comment.id && (!actor.strict || own) ? (
               <form className={styles.commentForm} onSubmit={event => { event.preventDefault(); void change('edit', editing); }}>
                 <input aria-label="Texte du commentaire" autoFocus value={content} onChange={event => setContent(event.target.value)} maxLength={500} />
                 <button type="submit" disabled={busy || !content.trim()}>Enregistrer le commentaire</button>
@@ -10062,6 +10452,7 @@ type LocalPlanPdf = Pick<import('pdfjs-dist/legacy/build/pdf.mjs').PDFDocumentPr
 
 function WebPdfPlan({
   planContext,
+  studio,
   uri,
   name,
   cachedPreview: firstPagePreview,
@@ -10070,6 +10461,8 @@ function WebPdfPlan({
   mediaStatus,
   onPreviewReady: reportPreview,
   onRetryMedia,
+  onManualMediaRetry,
+  allowExternalOpen = true,
   pins: allPins,
   focusedReserveId,
   canCreate: allowCreate,
@@ -10088,7 +10481,8 @@ function WebPdfPlan({
   onPinOpen,
   onClearFocus,
 }: {
-  planContext: { id: string; projectId: string };
+  planContext: { id: string; projectId: string; building?: string; level?: string };
+  studio?: StudioSelection;
   uri: string;
   name: string;
   isImage?: boolean;
@@ -10097,6 +10491,8 @@ function WebPdfPlan({
   mediaStatus?: 'empty' | 'idle' | 'resolving' | 'ready' | 'error';
   onPreviewReady?: (preview: PlanPreviewRecord) => void;
   onRetryMedia?: () => void;
+  onManualMediaRetry?: () => void;
+  allowExternalOpen?: boolean;
   pins: PlanPin[];
   focusedReserveId?: string | null;
   canCreate?: boolean;
@@ -10115,7 +10511,7 @@ function WebPdfPlan({
   onPinOpen: (reserveId: string) => void;
   onClearFocus?: () => void;
 }) {
-  const { t } = useWebI18n();
+  const { t, lang } = useWebI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const pageElementRef = useRef<HTMLDivElement | null>(null);
@@ -10166,13 +10562,24 @@ function WebPdfPlan({
   const [renderReady, setRenderReady] = useState(false);
   const [partialPaint, setPartialPaint] = useState(false);
   const [retryVersion, setRetryVersion] = useState(0);
+  useEffect(() => {
+    if (!uri || isImage || renderReady || error) return;
+    let release!: () => void;
+    void foregroundRead(() => new Promise<void>(resolve => { release = resolve; }));
+    const timer = setTimeout(release, 5000);
+    return () => { clearTimeout(timer); release(); };
+  }, [uri, isImage, renderReady, error, retryVersion]);
   const [pdfPageVersion, setPdfPageVersion] = useState(0);
   const [pdfDocument, setPdfDocument] = useState<any>(null);
   const completedPdf = useRef<{ pdf: LocalPlanPdf; length: number } | null>(null);
-  const mediaRecoveryRef = useRef({ key: previewCacheKey ?? name, attempts: 0 });
-  if (mediaRecoveryRef.current.key !== (previewCacheKey ?? name)) mediaRecoveryRef.current = { key: previewCacheKey ?? name, attempts: 0 };
   const [pageNumber, setPageNumber] = useState(1);
   const pageCount: number = pdfDocument?.numPages ?? 1;
+  const pdfPainted = studio?.mode === 'split' && !isImage && pageNumber === 1 && renderReady
+    && !partialPaint && !loading && !error ? studio.timing?.pdf : undefined;
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (pdfPainted && canvas && canvas.dataset.visible === 'true') return afterVisiblePaint(canvas, pdfPainted);
+  }, [pdfPainted, uri]);
   // Existing reserve coordinates are tied to the plan, without a page field.
   const pins = pageNumber === 1 ? allPins : [];
   const canCreate = pageNumber === 1 && allowCreate;
@@ -10410,8 +10817,12 @@ function WebPdfPlan({
     if (requestedPlacement || requestedCreateMode || focusedReserveId) setPageNumber(1);
   }, [requestedPlacement, requestedCreateMode, focusedReserveId]);
 
+  // This component is keyed by sheet. Changing tabs must not reload the PDF.
+  const timingRead = useRef(!!studio?.timing);
+  const firstPdf = useRef(studio?.launch?.pdf);
   useEffect(() => {
     let cancelled = false;
+    const transfer = timingRead.current ? new AbortController() : undefined;
     let pdfSession: ReturnType<typeof createDedicatedPdfLoadingTask> | null = null;
 
     async function loadPlan() {
@@ -10438,14 +10849,15 @@ function WebPdfPlan({
           return;
         }
         const pdf = await boundedRead(async signal => {
-          const pdfjs: any = await loadPdfJs();
+          const [pdfjs, source] = await Promise.all([
+            loadPdfJs(), transfer ? firstPdf.current?.takePdf(uri, signal) ?? readTimingPdf(uri, signal) : { url: uri },
+          ]);
           if (cancelled || signal.aborted) throw new Error('Ouverture annulée.');
-          pdfSession = createDedicatedPdfLoadingTask(pdfjs, { url: uri });
+          pdfSession = createDedicatedPdfLoadingTask(pdfjs, source, firstPdf.current?.takeWorker());
           signal.addEventListener('abort', () => { void pdfSession?.destroy()?.catch?.(() => {}); }, { once: true });
           return pdfSession.loadingTask.promise;
-        }, { timeoutMs: 20_000, retries: 0 });
+        }, { signal: transfer?.signal, timeoutMs: 20_000, retries: 0 });
         if (cancelled) return;
-        mediaRecoveryRef.current.attempts = 0;
         setPdfDocument(pdf);
         // PDF.js resolves this passive notification only after every range
         // is local. Never call getData() to complete a partial download.
@@ -10455,18 +10867,14 @@ function WebPdfPlan({
             completedPdf.current = { pdf: doc, length };
           }
         }).catch(() => undefined);
-      } catch (pdfError: any) {
+      } catch {
         if (cancelled) return;
-        console.warn('[web-pdf] plan loading failed', {
-          name: pdfError?.name,
-          message: pdfError?.message,
-        });
+        // A failed render is not an expired grant. Dropping the URL here
+        // unmounts the reader, resetting any component-local retry budget.
+        // Leave the grant alone until a deliberate retry. PDF.js errors can
+        // contain a full signed URL, so never log the raw exception.
         setError(true);
         setLoading(false);
-        if (onRetryMedia && mediaRecoveryRef.current.attempts < 1) {
-          mediaRecoveryRef.current.attempts++;
-          onRetryMedia();
-        }
       }
     }
 
@@ -10474,6 +10882,7 @@ function WebPdfPlan({
 
     return () => {
       cancelled = true;
+      transfer?.abort();
       completedPdf.current = null;
       pdfPageRef.current = null;
       imageRef.current = null;
@@ -10495,7 +10904,7 @@ function WebPdfPlan({
     setRenderReady(false);
     setLoading(true);
     setError(false);
-    void pdfDocument.getPage(pageNumber).then((page: any) => {
+    void boundedRead(() => pdfDocument.getPage(pageNumber), { timeoutMs: 20_000, retries: 0 }).then((page: any) => {
       if (cancelled) return;
       pdfPageRef.current = page;
       setPdfPageVersion(version => version + 1);
@@ -10602,7 +11011,7 @@ function WebPdfPlan({
         setRenderReady(true);
         setLoading(false);
         if (
-          pageNumber === 1 && !image && previewCacheKey
+          pageNumber === 1 && !image && previewCacheKey && reportPreviewRef.current
           && capturedPreviewKeyRef.current !== previewCacheKey
           && capturingPreviewKeyRef.current !== previewCacheKey
         ) {
@@ -10622,10 +11031,6 @@ function WebPdfPlan({
         }
       } catch (pdfError: any) {
         if (cancelled || pdfError?.name === 'RenderingCancelledException') return;
-        console.warn('[web-pdf] plan rendering failed', {
-          name: pdfError?.name,
-          message: pdfError?.message,
-        });
         if (!reuse) {
           setPartialPaint(false);
           setError(true);
@@ -10936,6 +11341,11 @@ function WebPdfPlan({
     setRetryVersion(value => value + 1);
   }
 
+  // A managed retry must acquire a new grant before opening the file.
+  // Never start a second PDF.js task on the old URL in parallel.
+  const retryFailedPlan = onManualMediaRetry ?? onRetryMedia ?? retryPdfLoad;
+  const openingFailed = error || (!uri && mediaStatus === 'error');
+
   // Only the mounted PDF.js reader may supply bytes, never a cached
   // thumbnail. The analysis reader still verifies access and file identity.
   async function currentPdf(): Promise<Blob | undefined> {
@@ -10983,9 +11393,17 @@ function WebPdfPlan({
     } catch { return; } // A protected canvas must not block the normal reader.
   }
 
+  // The scoped PDF is usable only inside this mounted reader. Opening
+  // a separate tab would detach it from expiry and account changes.
+  const externalUri = allowExternalOpen ? uri : '';
   const pdfShell = (
+    <PlanStudio selection={studio} mountedPdf={!studio?.timing && !isImage && renderReady ? currentPdf : undefined} lang={lang} planId={String(planContext.id)}
+      projectId={planContext.projectId} url={uri} page={pageNumber} fullscreen={isFullscreen}
+      locked={Boolean(annotationMode || moveMode || requestedPlacement || requestedCreateMode || error || pendingAnnotationWrites)}
+      onPin={onPinClick}>
+    {roomOverlay => (
     <div
-      className={`${styles.webPdfShell} ${isFullscreen ? styles.webPdfShellFullscreen : ''}`}
+      className={`${styles.webPdfShell} ${workspaceStyles.reader} ${isFullscreen ? styles.webPdfShellFullscreen : ''}`}
       role={isFullscreen ? 'dialog' : undefined}
       aria-modal={isFullscreen || undefined}
       aria-label={isFullscreen ? name : undefined}
@@ -10998,35 +11416,37 @@ function WebPdfPlan({
               aria-label={t('plans.zoomOut')}
               disabled={!zoomReady}
               onClick={() => changePlanZoom(-1)}
-            >−</button>
+            ><WorkspaceIcon name="minus" size={18} /></button>
             <strong aria-live="polite" aria-label={t('plans.zoomLevel')}>{zoomLabel}</strong>
             <button
               type="button"
               aria-label={t('plans.zoomIn')}
               disabled={!zoomReady}
               onClick={() => changePlanZoom(1)}
-            >+</button>
+            ><WorkspaceIcon name="plus" size={18} /></button>
           </div>
+          <PageAction task="plan" compact projectId={planContext.projectId}
+            context={{ choice: planContext.id, page: pageNumber, label: name, currentPage,
+              currentPdf: !isImage && renderReady ? currentPdf : undefined }} />
+          <PageAction task="chat" compact projectId={planContext.projectId}
+            context={{ ...planChatContext({ ...planContext, name }), page: pageCount > 1 ? pageNumber : undefined }} />
           {pageCount > 1 && (
             <div className={styles.webPdfZoomControls} role="group" aria-label={t('plans.pages')}>
               <button type="button" aria-label={t('plans.previousPage')} disabled={pageNumber <= 1 || loading} onClick={() => {
                 cancelLiveDrawing();
                 setMoveMode(false);
                 setPageNumber(value => value - 1);
-              }}>‹</button>
+              }}><WorkspaceIcon name="back" size={18} /></button>
               <strong aria-live="polite">{pageNumber}/{pageCount}</strong>
               <button type="button" aria-label={t('plans.nextPage')} disabled={pageNumber >= pageCount || loading} onClick={() => {
                 cancelLiveDrawing();
                 setMoveMode(false);
                 setPageNumber(value => value + 1);
-              }}>›</button>
+              }}><WorkspaceIcon name="chevron" size={18} /></button>
             </div>
           )}
-          <PageAction task="plan" compact projectId={planContext.projectId}
-            context={{ choice: planContext.id, page: pageNumber, label: name, currentPage,
-              currentPdf: !isImage && renderReady ? currentPdf : undefined }} />
-          <button type="button" disabled={!zoomReady} onClick={activatePdfFit} aria-label={t('plans.fit')}>
-            <span className={styles.webPdfToolbarIcon} aria-hidden="true">↔</span>
+          <button type="button" disabled={!zoomReady} onClick={activatePdfFit} title={t('plans.fit')} aria-label={t('plans.fit')}>
+            <span className={styles.webPdfToolbarIcon} aria-hidden="true"><WorkspaceIcon name="fit" size={18} /></span>
             <span className={styles.webPdfToolbarLabel}>{t('plans.fit')}</span>
           </button>
           <button
@@ -11037,9 +11457,10 @@ function WebPdfPlan({
               setIsFullscreen(value => !value);
             }}
             aria-pressed={isFullscreen}
+            title={isFullscreen ? t('plans.reduce') : t('plans.bigPlan')}
             aria-label={isFullscreen ? t('plans.reduce') : t('plans.bigPlan')}
           >
-            <span className={styles.webPdfToolbarIcon} aria-hidden="true">⛶</span>
+            <span className={styles.webPdfToolbarIcon} aria-hidden="true"><WorkspaceIcon name={isFullscreen ? 'shrink' : 'expand'} size={18} /></span>
             <span className={styles.webPdfToolbarLabel}>{isFullscreen ? t('plans.reduce') : t('plans.bigPlan')}</span>
           </button>
           {canMovePins && focusedPin && (
@@ -11069,13 +11490,13 @@ function WebPdfPlan({
               {t('plans.drawing')}
             </button>
           )}
-          {uri ? (
-            <a className={styles.webPdfToolbarDesktopAction} href={uri} target="_blank" rel="noreferrer">
+          {externalUri ? (
+            <a className={styles.webPdfToolbarDesktopAction} href={externalUri} target="_blank" rel="noreferrer">
               {t('plans.openPdf')} <span className={styles.srOnly}>({t('plans.newTab')})</span>
             </a>
           ) : null}
         </div>
-        {(uri || canAnnotate || (canMovePins && focusedPin)) && (
+        {(externalUri || canAnnotate || (canMovePins && focusedPin)) && (
           <div ref={actionMenuRef} className={styles.webPdfActionMenu}>
             <button
               ref={actionMenuButtonRef}
@@ -11083,10 +11504,12 @@ function WebPdfPlan({
               className={styles.webPdfActionMenuButton}
               aria-expanded={actionMenuOpen}
               aria-controls={actionMenuId}
+              aria-label={t('plans.moreActions')}
+              title={t('plans.moreActions')}
               aria-haspopup="true"
               onClick={() => setActionMenuOpen(value => !value)}
             >
-              <span aria-hidden="true">•••</span>
+              <span aria-hidden="true"><WorkspaceIcon name="more" size={18} /></span>
               <span className={styles.webPdfToolbarLabel}>{t('plans.moreActions')}</span>
             </button>
             {actionMenuOpen && (
@@ -11120,8 +11543,8 @@ function WebPdfPlan({
                     {t('plans.drawing')}
                   </button>
                 )}
-                {uri ? (
-                  <a className={styles.webPdfActionMenuCompactOnly} href={uri} target="_blank" rel="noreferrer" onClick={() => setActionMenuOpen(false)}>
+                {externalUri ? (
+                  <a className={styles.webPdfActionMenuCompactOnly} href={externalUri} target="_blank" rel="noreferrer" onClick={() => setActionMenuOpen(false)}>
                     {t('plans.openPdf')} <span className={styles.srOnly}>({t('plans.newTab')})</span>
                   </a>
                 ) : null}
@@ -11260,18 +11683,24 @@ function WebPdfPlan({
               <strong>{t('plans.loadingPdf')}</strong>
             </div>
           )}
-          {cachedPreview && !renderReady && mediaStatus !== 'ready' ? (
-            <div className={styles.webPdfPreviewBadge} role="status">
-              {mediaStatus === 'error' ? 'Aperçu hors ligne' : 'Aperçu instantané · synchronisation du plan'}
+          {cachedPreview && !renderReady && (openingFailed || mediaStatus !== 'ready') ? (
+            <div className={styles.webPdfPreviewBadge} role={openingFailed ? 'alert' : 'status'}
+              onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
+              {openingFailed ? <>
+                {lang === 'es' ? 'Vista previa · No se pudo abrir el archivo' :
+                  lang === 'en' ? 'Preview only · File failed to open' : 'Aperçu uniquement · Ouverture du fichier impossible'}
+                {' '}<button type="button" onClick={retryFailedPlan}>{t('plans.retry')}</button>
+              </> : lang === 'es' ? 'Sincronizando el plano…' : lang === 'en' ? 'Syncing drawing…' : 'Aperçu instantané · synchronisation du plan'}
             </div>
           ) : null}
-          {(error || (!uri && mediaStatus === 'error')) && !cachedPreview && (
-            <div className={styles.webPdfError} role="alert" aria-live="assertive">
+          {openingFailed && !cachedPreview && (
+            <div className={styles.webPdfError} role="alert" aria-live="assertive"
+              onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
               <div className={styles.webPdfErrorContent}>
                 <span className={styles.webPdfErrorIcon} aria-hidden="true">!</span>
                 <strong>{t('plans.pdfUnavailable')}</strong>
                 <span>{t('plans.pdfUnavailableBody')}</span>
-                <button type="button" onClick={() => { onRetryMedia?.(); retryPdfLoad(); }}>{t('plans.retry')}</button>
+                <button type="button" onClick={retryFailedPlan}>{t('plans.retry')}</button>
               </div>
             </div>
           )}
@@ -11295,6 +11724,7 @@ function WebPdfPlan({
             ))}
             {liveDrawing && renderWebPlanDrawing(liveDrawing, 'live-drawing')}
           </svg>
+          {renderReady && !annotationMode && roomOverlay}
           {activePreview && (
             <div
               key={activePreview.id}
@@ -11308,6 +11738,7 @@ function WebPdfPlan({
             <button
               key={pin.reserve.id}
               className={`${styles.pin} ${focusedReserveId === pin.reserve.id ? styles.pinFocused : ''}`}
+              data-volume-marker="" data-studio-selected={studio?.selectedId === pin.reserve.id || undefined}
               style={{ left: `${pin.x}%`, top: `${pin.y}%`, '--plan-pin-color': pin.color, '--plan-pin-foreground': pin.textColor } as CSSProperties}
               title={openPinOnSingleTap ? `${pin.reserve.title} · ouvrir la réserve` : `${pin.reserve.title} · double-clic pour ouvrir la réserve`}
               aria-label={openPinOnSingleTap ? `Ouvrir la réserve de l'épingle ${pin.number}.` : `Sélectionner l'épingle ${pin.number}. Double-clic pour ouvrir la réserve.`}
@@ -11327,6 +11758,8 @@ function WebPdfPlan({
         </div>
       </div>
     </div>
+    )}
+    </PlanStudio>
   );
 
   if (isFullscreen && typeof document !== 'undefined') {
@@ -11336,7 +11769,72 @@ function WebPdfPlan({
   return pdfShell;
 }
 
+// A stable ticket excludes stale results even when switching from A to B and
+// back to A. An expired or rejected request needs an explicit new attempt.
+function useWebPdfAccess(claim: WebPdfClaim | null) {
+  const { owner, site, id, ref, version } = claim ?? {};
+  const [attempt, setAttempt] = useState(0);
+  const ticket = useMemo(() => owner && site && id && ref && version
+    ? { owner, site, id, ref, version, attempt } : null, [owner, site, id, ref, version, attempt]);
+  const active = useRef<typeof ticket>(null);
+  const [last, setLast] = useState<{ ticket: typeof ticket; access: WebPdfAccess } | null>(null);
+  useEffect(() => {
+    setLast(null);
+    if (!ticket) return;
+    active.current = ticket;
+    const run = openWebPdf(ticket, async () => {
+      const { data, error } = await supabaseBrowser.auth.getSession();
+      return error ? null : data.session;
+    }, access => {
+      if (active.current === ticket) setLast({ ticket, access });
+    });
+    const { data: { subscription } } = supabaseBrowser.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT' || event === 'USER_UPDATED' || event === 'PASSWORD_RECOVERY' ||
+          session?.user.id !== ticket.owner || session.user.is_anonymous) run.deny();
+    });
+    const hide = () => { if (document.hidden) run.deny(); };
+    window.addEventListener('pagehide', run.deny);
+    document.addEventListener('visibilitychange', hide);
+    hide();
+    return () => {
+      active.current = null;
+      run.close();
+      subscription.unsubscribe();
+      window.removeEventListener('pagehide', run.deny);
+      document.removeEventListener('visibilitychange', hide);
+    };
+  }, [ticket]);
+  const access = ticket && last?.ticket === ticket ? last.access : null;
+  const media = !ticket || (access?.status === 'ready' && access.expiresAt <= Date.now())
+    ? { status: 'error' as const, url: '' } : access ?? { status: 'resolving' as const, url: '' };
+  function retry() {
+    if (!ticket || document.hidden || active.current !== ticket) return;
+    active.current = null;
+    setAttempt(attempt + 1);
+  }
+  return { media, retry };
+}
+
+// The legacy hook must stay mounted in the same order. No reference or
+// plan hint is passed to it for a delegated PDF.
+function useLegacyPlanMedia(planWorkspace: { shouldLoadDetailMedia: boolean }, selectedPlan: any,
+  opening?:ReturnType<typeof startVolumeRead>) {
+  const source = planWorkspace.shouldLoadDetailMedia
+    ? String(selectedPlan?.uri ?? selectedPlan?.url ?? '').trim()
+    : '';
+  const joint=useCloudflareSheet(source,selectedPlan?.id,opening);
+  const selectedPlanMediaSource = planWorkspace.shouldLoadDetailMedia && !joint ? source : '';
+  const selectedPlanMedia = usePrivateMediaAccess(selectedPlanMediaSource, { priority: 'critical', planId: selectedPlan?.id });
+  return {source,media:{...(joint??selectedPlanMedia),joint:!!joint}};
+}
+
 function PlansView({
+  searchSheet,
+  syncing,
+  timingEnabled,
+  chooseFirst,
+  mediaProfile,
+  mediaDelegated,
   reportProjectName,
   inspectionOrganizationId,
   onInspectionCreated,
@@ -11376,12 +11874,18 @@ function PlansView({
 }: any) {
   const { lang, locale, t } = useWebI18n();
   const workspaceCopy = PLAN_RESERVE_WORKSPACE_COPY[lang].plans;
-  const planWorkspace = useResponsiveWorkspaceNavigation({
+  const navigation = useResponsiveWorkspaceNavigation({
     hasDetail: Boolean(selectedPlan),
     initialDetailOpen: Boolean(openLinkedPlan && selectedPlan),
     preserveDetailOnResize: true,
     forceDetailOpen: Boolean(placementReserve && selectedPlan),
   });
+  // The direct chooser opens no unrelated private PDF, inspection
+  // catalog or reservation photos behind the selection dialog.
+  const [picked,setPicked]=useState(false);
+  const choosing=!!chooseFirst && !picked && !openLinkedPlan && !placementReserve &&
+    !navigation.isCompact && !!selectedPlan && navigation.showDetail;
+  const planWorkspace=choosing ? {...navigation,shouldLoadDetailMedia:false} : navigation;
   const isCompactPlanView = planWorkspace.isCompact;
   const mobilePlanOpen = planWorkspace.detailOpen;
   const [buildingQuery, setBuildingQuery] = useState('');
@@ -11394,8 +11898,34 @@ function PlansView({
   const [mobileBuildingLimit, setMobileBuildingLimit] = useState(WEB_PLAN_MOBILE_BUILDING_BATCH_SIZE);
   const [recentBuildingKeys, setRecentBuildingKeys] = useState<string[]>(() => readStoredStringList(WEB_RECENT_BUILDINGS_KEY));
   const [selectedPlanReserveId, setSelectedPlanReserveId] = useState<string | null>(null);
-  const [planReservePanelOpen, setPlanReservePanelOpen] = useState(false);
-  const [libraryCollapsed, setLibraryCollapsed] = useState(false);
+  const [studioMode, setStudioMode] = useState<StudioMode>('plan');
+  const [launch,setLaunch]=useState<ReturnType<typeof startVolumeRead>>();
+  const [splitTiming, setSplitTiming] = useState<PlanTiming>();
+  useEffect(()=>{
+    if(!launch)return;
+    const clear=()=>{launch.dispose();setLaunch(value=>value===launch?undefined:value);};
+    const hide=()=>{if(document.hidden)clear();};
+    window.addEventListener('pagehide',clear);
+    document.addEventListener('visibilitychange',hide);
+    hide();
+    return ()=>{
+      launch.dispose();
+      window.removeEventListener('pagehide',clear);
+      document.removeEventListener('visibilitychange',hide);
+    };
+  },[launch]);
+  const [panelPreference, setPlanReservePanelOpen] = useState<boolean | undefined>();
+  const [showLate, setShowLate] = useState(false);
+  const [issuePreview, setIssuePreview] = useState(false);
+  const compactStudio = useMediaQuery('(max-width: 959px) and (orientation: landscape), (max-width: 959px) and (max-height: 739px), (max-width: 359px), (max-height: 480px)');
+  // Avoid mounting all issue photos while opening both readers.
+  const planReservePanelOpen = panelPreference ?? (!choosing && !isCompactPlanView && studioMode !== 'split' && !(launch && studioMode==='plan'));
+  function changeStudioMode(next: StudioMode) {
+    if(next==='plan')setLaunch(undefined);
+    if (next === 'split' || studioMode === 'split') setPlanReservePanelOpen(undefined);
+    setStudioMode(next);
+  }
+  const [libraryCollapsed, setLibraryCollapsed] = useState(true);
   const planLibraryId = useId();
   const libraryHidden = Boolean(libraryCollapsed && selectedPlan && !isCompactPlanView);
   const [planReserveNavigatorState, setPlanReserveNavigatorState] = useState(() => createPlanReserveNavigatorState('none'));
@@ -11426,7 +11956,11 @@ function PlansView({
   const planCanCreate = Boolean(canCreatePlan ?? editable);
   const planCanDelete = Boolean(canDeletePlan);
   const planCanMovePins = Boolean(canMovePlanPins ?? editable);
-  const planCanExport = Boolean(canExportReports);
+  const mediaOrg = webPdfPilot(inspectionOrganizationId, selectedPlan?.organization_id);
+  const pilotPdf = mediaOrg && !!selectedPlan && (isPdfPlan(selectedPlan) ||
+    !['image','dxf'].includes(selectedPlan.file_type));
+  // Global reports may include a pilot PDF even with an image selected.
+  const planCanExport = Boolean(canExportReports) && !mediaOrg;
   const hasPlanActions = planCanCreate || planCanDelete;
 
   useEffect(() => {
@@ -11435,7 +11969,7 @@ function PlansView({
   }, [isCompactPlanView, mobilePlanOpen, plans.length]);
 
   useEffect(() => {
-    setLibraryCollapsed(false);
+    setLibraryCollapsed(true);
     setMobileBuildingLimit(WEB_PLAN_MOBILE_BUILDING_BATCH_SIZE);
     setCompactExpandedBuildingKey(null);
     setSelectedBuildingKey('all');
@@ -11449,19 +11983,36 @@ function PlansView({
   const draftBuildings = projectBuildings(projectForDraft);
   const draftBuilding = draftBuildings.find((building: any) => building.id === planDraft.building_id) ?? null;
   const draftLevels = Array.isArray(draftBuilding?.levels) ? draftBuilding.levels : [];
-  const selectedPlanMediaSource = planWorkspace.shouldLoadDetailMedia
-    ? String(selectedPlan?.uri ?? selectedPlan?.url ?? '').trim()
-    : '';
-  const selectedPlanMedia = usePrivateMediaAccess(selectedPlanMediaSource, { priority: 'critical', planId: selectedPlan?.id });
+  const splitRequest=launch && !pilotPdf && authUserId && selectedPlan?.file_type==='pdf' &&
+    !selectedPlan.deleted_at && !selectedPlan.file_deleted_at && selectedPlan.is_latest_revision!==false &&
+    !selectedPlan.replaced_by_plan_id && launch.matches({
+      userId:authUserId,lang,projectId:getChantierId(selectedPlan),planId:String(selectedPlan.id),page:1,
+      revision:String(selectedPlan.uri||selectedPlan.url),version:selectedPlan.uploaded_at ? JSON.stringify([selectedPlan.uploaded_at,selectedPlan.revision_number]) : undefined,
+    }) ? launch : undefined;
+  const jointRead = process.env.NEXT_PUBLIC_VERCEL_ENV==='preview' ? splitRequest : undefined;
+  const legacyMedia = useLegacyPlanMedia(planWorkspace, pilotPdf ? null : selectedPlan, jointRead);
+  const delegatedMedia = useWebPdfAccess(pilotPdf && planWorkspace.shouldLoadDetailMedia
+    ? webPdfClaim(authUserId, mediaProfile, selectedPlan, mediaDelegated) : null);
+  const hasMediaSource = pilotPdf ? planWorkspace.shouldLoadDetailMedia : !!legacyMedia.source;
+  const selectedPlanMedia = pilotPdf ? delegatedMedia.media : legacyMedia.media;
+  const retrySelectedMedia = pilotPdf ? delegatedMedia.retry
+    : jointRead && legacyMedia.media.joint ? () => {
+        if(!authUserId || !selectedPlan)return;
+        setLaunch(startVolumeRead({userId:authUserId,projectId:getChantierId(selectedPlan),planId:String(selectedPlan.id),lang,
+          revision:String(selectedPlan.uri||selectedPlan.url),version:JSON.stringify([selectedPlan.uploaded_at,selectedPlan.revision_number]),page:1}));
+      }
+    : isRegistryBackedRef(legacyMedia.source)
+      ? () => retryPrivateMedia(legacyMedia.source, { priority: 'critical' })
+      : undefined;
   const selectedPlanResolvedUri = selectedPlanMedia.url;
-  const selectedPlanPreviewKey = selectedPlan
-    ? [selectedPlan.id, selectedPlan.revision_code ?? selectedPlan.revisionCode ?? '', selectedPlanMediaSource].join(':')
+  const selectedPlanPreviewKey = selectedPlan && !pilotPdf
+    ? [selectedPlan.id, selectedPlan.revision_code ?? selectedPlan.revisionCode ?? '', legacyMedia.source].join(':')
     : '';
-  const selectedPlanReportSource = selectedPlan ? getPlanReportUri(selectedPlan) : '';
-  const selectedPlanReportSignature = selectedPlan
+  const selectedPlanReportSource = selectedPlan && !pilotPdf ? getPlanReportUri(selectedPlan) : '';
+  const selectedPlanReportSignature = selectedPlan && !pilotPdf
     ? getPlanReportCacheKey(selectedPlan, selectedPlanReportSource, 720)
     : '';
-  const activeCachedPlanPreview = cachedPlanPreview && cachedPlanPreview.ownerId === authUserId
+  const activeCachedPlanPreview = !pilotPdf && !timingEnabled && cachedPlanPreview && cachedPlanPreview.ownerId === authUserId
     && cachedPlanPreview.key === selectedPlanPreviewKey
     ? cachedPlanPreview
     : null;
@@ -11470,7 +12021,7 @@ function PlansView({
     let cancelled = false;
     let objectUrl = '';
     setCachedPlanPreview(null);
-    if (!authUserId || !selectedPlanPreviewKey || selectedPlan?.file_type !== 'pdf') return;
+    if (timingEnabled || !authUserId || !selectedPlanPreviewKey || selectedPlan?.file_type !== 'pdf') return;
     void readPlanPreview({ userId: authUserId, planKey: selectedPlanPreviewKey }).then(preview => {
       if (cancelled || !preview) return;
       primePlanReportCacheFromPreview(selectedPlan, selectedPlanReportSource, preview.blob, 720);
@@ -11481,9 +12032,9 @@ function PlansView({
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [authUserId, selectedPlan?.file_type, selectedPlanPreviewKey, selectedPlanReportSignature, selectedPlanReportSource]);
+  }, [timingEnabled, authUserId, selectedPlan?.file_type, selectedPlanPreviewKey, selectedPlanReportSignature, selectedPlanReportSource]);
 
-  const cacheSelectedPlanPreview = useCallback((preview: PlanPreviewRecord) => {
+  const savePlanPreview = useCallback((preview: PlanPreviewRecord) => {
     if (!authUserId || activePreviewOwnerRef.current !== authUserId || !selectedPlanPreviewKey) return;
     primePlanReportCacheFromPreview(selectedPlan, selectedPlanReportSource, preview.blob, 720);
     void writePlanPreview({
@@ -11492,6 +12043,7 @@ function PlansView({
       ...preview,
     });
   }, [authUserId, selectedPlanPreviewKey, selectedPlanReportSignature, selectedPlanReportSource]);
+  const cacheSelectedPlanPreview = timingEnabled ? undefined : savePlanPreview;
 
   function makePlanDraft(mode: 'create' | 'edit' | 'revision', plan?: any) {
     const baseProjectId = plan?.chantier_id ?? plan?.chantierId ?? (selectedProjectId !== 'all' ? selectedProjectId : selectedProject?.id ?? projects[0]?.id ?? '');
@@ -11639,12 +12191,15 @@ function PlansView({
           ...location, id: String(plan.id), project: String(getChantierId(plan)),
           building: location.building === 'Sans bâtiment' ? '' : location.building,
           name: String(plan.name ?? ''), revision: String(plan.revision_code ?? plan.revisionCode ?? ''),
-          source: plan.file_deleted_at ? '' : source,
+          version: plan.uploaded_at ? JSON.stringify([plan.uploaded_at, plan.revision_number]) : undefined,
+          source: plan.file_deleted_at || (webPdfPilot(inspectionOrganizationId, plan.organization_id) &&
+            (isPdfPlan(plan, source) || !['image','dxf'].includes(plan.file_type))) ? '' : source,
           type: isPdfPlan(plan, source) ? 'pdf' : String(plan.file_type ?? plan.fileType ?? ''),
           count: reserveCountByPlanId.get(String(plan.id)) ?? 0,
         };
       });
-  }, [plans, projects, selectedPlan, reserveCountByPlanId]);
+  }, [plans, projects, selectedPlan, reserveCountByPlanId, inspectionOrganizationId]);
+  const activeSheet = switchPlans.find((plan: { id: string }) => plan.id === String(selectedPlan?.id));
   const planLibrary = useMemo(
     () => buildPlanLibraryModel(plans, openPlanIssues, locale),
     [locale, plans, openPlanIssues],
@@ -11769,7 +12324,10 @@ function PlansView({
     : recentBuildingGroups;
   useEffect(() => {
     setSelectedPlanReserveId(null);
-    setPlanReservePanelOpen(false);
+    setPlanReservePanelOpen(undefined);
+    setStudioMode('plan');
+    setShowLate(false);
+    setIssuePreview(false);
     setFocusedPlanReserveId(null);
     setPinPlacementPreview(null);
     setPlanActionsOpen(false);
@@ -11881,7 +12439,7 @@ function PlansView({
       }
     }, 450);
   };
-  const planPins = displayPlanReserves
+  const planPins = useMemo(() => displayPlanReserves
     .map((reserve: any) => {
       const color = getReservePinColor(reserve, companies ?? []);
       return {
@@ -11893,18 +12451,23 @@ function PlansView({
         textColor: getPlanReserveMarkerTextColor(color),
       };
     })
-    .filter((pin: any) => pin.x != null && pin.y != null) as PlanPin[];
+    .filter((pin: any) => pin.x != null && pin.y != null) as PlanPin[], [displayPlanReserves, companies]);
   const activePlacementPreview = selectedPlan && pinPlacementPreview?.planId === selectedPlan.id
     ? pinPlacementPreview
     : null;
   function selectPlanReserve(reserveId: string) {
     setSelectedPlanReserveId(reserveId);
     setFocusedPlanReserveId(reserveId);
+    if (!isCompactPlanView && studioMode !== 'split') {
+      setPlanReservePanelOpen(true);
+      setIssuePreview(true);
+    }
   }
 
   function clearPlanReserveSelection() {
     setSelectedPlanReserveId(null);
     setFocusedPlanReserveId(null);
+    setIssuePreview(false);
   }
 
   function revealPlanReserveOnCanvas(reserveId: string) {
@@ -11929,6 +12492,69 @@ function PlansView({
       : (STATUS_LABELS[reserve.status] ?? reserve.status);
   }
 
+  function issueImage(reserve: any) {
+    const photo = reserve.photos?.[0];
+    if (!photo?.uri) return null;
+    return <PrivatePhotoFrame key={String(reserve.id)} photo={photo} compact fit="cover"
+      className={studioUi.thumb} target={webPhotoTarget(mediaProfile, reserve)} />;
+  }
+  const studioText = lang === 'en' ? ['All', 'Overdue', 'View details', 'Previous', 'Next', 'No overdue issues']
+    : lang === 'es' ? ['Todas', 'Atrasadas', 'Ver ficha', 'Anterior', 'Siguiente', 'Sin incidencias atrasadas']
+      : ['Toutes', 'En retard', 'Voir la fiche', 'Précédente', 'Suivante', 'Aucune réserve en retard'];
+  const studioPins = useMemo(() => planPins.flatMap(pin => typeof pin.number === 'number' ? [{
+    id: String(pin.reserve.id), number: pin.number, x: pin.x, y: pin.y, page: 1,
+    title: String(pin.reserve.title ?? ''), status: String(pin.reserve.status ?? ''),
+  }] : []), [planPins]);
+  const filterLate = showLate && !isCompactPlanView;
+  const filteredIssues = filterLate ? planReserveNavigator.orderedRows.filter(isReserveOverdue) : planReserveNavigator.orderedRows;
+  const activeIssueIndex = filteredIssues.findIndex((r: any) => r.id === selectedPlanReserveId);
+  const showIssueDetail = !isCompactPlanView && issuePreview && selectedPlanReserve && studioMode !== 'split';
+  const splitFooter = selectedPlanReserve && (
+    <div className={studioUi.footer}>
+      {issueImage(selectedPlanReserve)}
+      <div>
+        <strong>#{storedPlanNumber(selectedPlanReserve) ?? '…'} · {selectedPlanReserve.title}</strong>
+        <small>{getPlanReserveOperationalMeta(selectedPlanReserve)}</small>
+      </div>
+      {([-1, 1] as const).map(step => {
+        const row = filteredIssues[activeIssueIndex + step];
+        return <button type="button" className={studioUi.page} key={step} disabled={!row}
+          aria-label={studioText[step === -1 ? 3 : 4]} onClick={() => row && selectPlanReserve(row.id)}>
+          <WorkspaceIcon name={step === -1 ? 'back' : 'chevron'} size={17} />
+        </button>;
+      })}
+      <button type="button" onClick={() => {
+        if (isCompactPlanView) { onOpenReserve(selectedPlanReserve.id); return; }
+        changeStudioMode('volume'); setIssuePreview(true); setPlanReservePanelOpen(true);
+      }}>{studioText[2]}</button>
+    </div>
+  );
+  const jointError=!!jointRead && selectedPlanMedia.status==='error';
+  const keepSplit=jointError || keepSplitChoice(!!splitRequest,!!planWorkspace.showDetail,selectedPlanMedia.status,legacyMedia.media.reason);
+  const timing = timingEnabled && splitRequest && legacyMedia.media.joint ? splitTiming : undefined;
+  useEffect(() => {
+    if(launch&&!keepSplit)setLaunch(undefined);
+    if (!selectedPlanResolvedUri || selectedPlanMedia.status !== 'ready' || !planWorkspace.showDetail) {
+      setStudioMode('plan');
+    }else if(splitRequest){
+      setPlanReservePanelOpen(undefined);
+      setStudioMode('split');
+    }
+  }, [selectedPlanResolvedUri, selectedPlanMedia.status, planWorkspace.showDetail,launch,splitRequest,keepSplit]);
+  const studioSelection: StudioSelection | undefined = selectedPlan?.file_type === 'pdf'
+    && selectedPlanResolvedUri && selectedPlanMedia.status === 'ready' && authUserId
+    && !selectedPlan.deleted_at && !selectedPlan.file_deleted_at && selectedPlan.is_latest_revision !== false
+    && !selectedPlan.replaced_by_plan_id && (selectedPlan.uri || selectedPlan.url) ? {
+      mode: studioMode, change: changeStudioMode, compact: compactStudio, launch: splitRequest,
+      timing,
+      userId: authUserId, selectedId: selectedPlanReserveId ?? undefined,
+      revision: String(selectedPlan.uri || selectedPlan.url),
+      version: selectedPlan.uploaded_at ? JSON.stringify([selectedPlan.uploaded_at, selectedPlan.revision_number]) : undefined,
+      level: activeSheet?.level || selectedPlan.name, building: activeSheet?.buildingId,
+      choices: pilotPdf ? [] : companionSheets(activeSheet, switchPlans),
+      pins: studioPins, pilot: !!pilotPdf, footer: splitFooter,
+    } : undefined;
+
   function renderPlanReserveQuickCard(reserve: any) {
     const markerColor = getReservePinColor(reserve, companies ?? []);
     return (
@@ -11948,6 +12574,8 @@ function PlansView({
             ×
           </button>
         </div>
+        {!isCompactPlanView && issueImage(reserve)}
+        {isReserveOverdue(reserve) && <span className={studioUi.flair}>{studioText[1]}</span>}
         {reserve.description && <p>{reserve.description}</p>}
         <div className={styles.planReserveQuickActions}>
           <button type="button" onClick={() => onOpenReserve(reserve.id)}>
@@ -11956,7 +12584,7 @@ function PlansView({
           <button
             type="button"
             disabled={reserve.plan_x == null || reserve.plan_y == null}
-            onClick={() => revealPlanReserveOnCanvas(reserve.id)}
+            onClick={() => { changeStudioMode('plan'); revealPlanReserveOnCanvas(reserve.id); }}
           >
             {reserve.plan_x == null || reserve.plan_y == null
               ? t('plans.noPin')
@@ -11969,7 +12597,7 @@ function PlansView({
 
   return (
     <div
-      className={`${styles.twoCols} ${styles.plansLayout} ${workspaceStyles.planRoot}`}
+      className={`${styles.twoCols} ${styles.plansLayout} ${workspaceStyles.planRoot} ${studioUi.root}`}
       data-testid="web-plans-workspace"
       data-has-plan={Boolean(selectedPlan)}
       data-library-hidden={libraryHidden}
@@ -12007,7 +12635,7 @@ function PlansView({
         ) : null}
         compactDetail={isCompactPlanView && mobilePlanOpen}
       />
-        {progressOpen && selectedPlan && progressContext ? <PlanProgress
+        {!pilotPdf && progressOpen && selectedPlan && progressContext ? <PlanProgress
           key={selectedPlan.id} {...progressContext} plan={{...selectedPlan,building:getPlanBuildingName(selectedPlan),mepBuilding:selectedPlan.building||'',level:getPlanLevelName(selectedPlan)}} resolvedUri={selectedPlanResolvedUri ?? ''}
           initialMepAction={progressAction?.planId===selectedPlan.id?progressAction:null}
           onOpenMepAction={target=>{setProgressAction(target);setSelectedPlanId(target.planId);}}
@@ -12259,11 +12887,25 @@ function PlansView({
         {selectedPlan ? (
           <>
             <div className={`${styles.sectionHeader} ${styles.planPreviewHeader} ${planSwitcherStyles.header}`} data-prw-plan-preview-header data-plan-controls>
-              <PlanSwitcher lang={lang} owner={authUserId ?? ''} plans={switchPlans} selectedId={String(selectedPlan.id)}
+              <PlanSwitcher searchSheet={searchSheet} lang={lang} owner={authUserId ?? ''} plans={switchPlans} selectedId={String(selectedPlan.id)}
+                timingEnabled={timingEnabled}
+                chooseFirst={choosing} onChoiceEnd={()=>setPicked(true)}
                 disabled={Boolean(activePlacementPreview || planModalMode || progressOpen)}
-                onSelect={id => {
+                allowSplit={!!authUserId && !compactStudio && !pilotPdf}
+                onSelect={(id,split) => {
+                  const clock = timingEnabled && split ? startPlanTiming(syncing === true) : undefined;
                   const plan = plans.find((item: any) => String(item.id) === id);
                   if (!plan || getChantierId(plan) !== getChantierId(selectedPlan)) return;
+                  setSplitTiming(clock);
+                  // Only the explicit side-by-side action opens both readers.
+                  // The independent media grant is still required before rendering.
+                  const choice=split ? switchPlans.find((p: {id:string})=>p.id===id) : undefined;
+                  setLaunch(authUserId && choice?.source && !compactStudio && !pilotPdf &&
+                    plan.file_type==='pdf' && !plan.deleted_at && !plan.file_deleted_at &&
+                    !plan.replaced_by_plan_id && plan.is_latest_revision!==false
+                    ? startVolumeRead({userId:authUserId,projectId:getChantierId(plan),planId:id,lang,
+                      revision:choice.source,version:choice.version,page:1},
+                      {module:loadPdfJs(),download:clock ? readTimingPdf : undefined}) : undefined);
                   const key = getPlanBuildingKey(plan);
                   setSelectedBuildingKey(key);
                   rememberBuildingGroup(key);
@@ -12273,7 +12915,7 @@ function PlansView({
                   openPlanFromNavigator(id);
                 }} />
               <div className={styles.planHeaderActions} data-prw-plan-actions>
-                {planCanCreate && inspectionOrganizationId && authUserId && selectedPlanResolvedUri
+                {!pilotPdf && planCanCreate && inspectionOrganizationId && authUserId && selectedPlanResolvedUri
                   && ['pdf','image'].includes(selectedPlan.file_type) && selectedPlan.is_latest_revision !== false && (
                   <InspectionEntry
                     key={JSON.stringify([authUserId, inspectionOrganizationId, selectedPlan.id, selectedPlan.uri])}
@@ -12287,7 +12929,7 @@ function PlansView({
                     onRefresh={onInspectionCreated}
                   />
                 )}
-                {progressContext && canTrackPdfPlan(selectedPlan) ? (
+                {!pilotPdf && progressContext && canTrackPdfPlan(selectedPlan) ? (
                   <button type="button" className={styles.planActionPrimary} title={workspaceCopy.progress}
                     onClick={() => { setProgressAction(null); setProgressOpen(true); }}>
                     <WorkspaceIcon name="check" size={18} />
@@ -12326,7 +12968,7 @@ function PlansView({
                     </button>
                   </>
                 ) : null}
-                {selectedPlanResolvedUri ? (
+                {!pilotPdf && selectedPlanResolvedUri ? (
                   <a className={styles.planActionSecondary} title={t('plans.openFile')} href={selectedPlanResolvedUri} target="_blank" rel="noreferrer">
                     <WorkspaceIcon name="document" size={18} />
                     <span>{t('plans.openFile')}</span>
@@ -12396,6 +13038,7 @@ function PlansView({
                 </button>
               </div>
             )}
+            {timing && <PlanTimingLine timing={timing} lang={lang} />}
             <div
               className={`${styles.planWorkArea} ${planReservePanelOpen ? styles.planWorkAreaWithReservePanel : styles.planWorkAreaReserveCollapsed}`}
               data-prw-plan-workarea
@@ -12405,15 +13048,19 @@ function PlansView({
                 {['pdf', 'image'].includes(selectedPlan.file_type) && (selectedPlanResolvedUri || activeCachedPlanPreview) ? (
                   <WebPdfPlan
                     key={JSON.stringify([authUserId, getChantierId(selectedPlan), selectedPlanPreviewKey])}
-                    planContext={{ id: selectedPlan.id, projectId: getChantierId(selectedPlan) }}
+                    studio={studioSelection}
+                    planContext={{ id: selectedPlan.id, projectId: getChantierId(selectedPlan),
+                      building: activeSheet?.building, level: activeSheet?.level }}
                     isImage={selectedPlan.file_type === 'image'}
                     uri={selectedPlanResolvedUri}
                     name={selectedPlan.name}
                     cachedPreview={activeCachedPlanPreview}
                     previewCacheKey={selectedPlanPreviewKey}
                     mediaStatus={selectedPlanMedia.status}
-                    onPreviewReady={cacheSelectedPlanPreview}
-                    onRetryMedia={() => retryPrivateMedia(selectedPlanMediaSource, { priority: 'critical' })}
+                    onPreviewReady={pilotPdf ? undefined : cacheSelectedPlanPreview}
+                    onRetryMedia={pilotPdf ? undefined : retrySelectedMedia}
+                    onManualMediaRetry={pilotPdf ? retrySelectedMedia : undefined}
+                    allowExternalOpen={!pilotPdf}
                     pins={planPins}
                     focusedReserveId={focusedPlanReserveId}
                     canCreate={planCanCreate}
@@ -12436,22 +13083,22 @@ function PlansView({
                     onPinOpen={openReserveFromPin}
                     onClearFocus={() => setFocusedPlanReserveId(null)}
                   />
-                ) : selectedPlanMediaSource && selectedPlanMedia.status === 'resolving' ? (
-                  <div className={styles.planMediaState} role="status" aria-live="polite">
+                ) : hasMediaSource && selectedPlanMedia.status === 'resolving' ? (
+                  <div className={styles.planMediaState} role="status" aria-live="polite" style={{ color: '#14336a' }}>
                     <span className={styles.webPdfLoadingSpinner} aria-hidden="true" />
                     <strong>{t('plans.resolvingMedia')}</strong>
-                    <span>{t('plans.resolvingMediaBody')}</span>
-                    {selectedPlan.file_type === 'pdf' && (
+                    <span style={{ color: '#52647c' }}>{t('plans.resolvingMediaBody')}</span>
+                    {!pilotPdf && selectedPlan.file_type === 'pdf' && (
                       <PageAction task="plan" projectId={getChantierId(selectedPlan)}
                         context={{ choice: selectedPlan.id, page: 1, label: selectedPlan.name }} />
                     )}
                   </div>
-                ) : selectedPlanMediaSource && selectedPlanMedia.status === 'error' ? (
+                ) : hasMediaSource && selectedPlanMedia.status === 'error' ? (
                   <div className={styles.planMediaState} role="alert" aria-live="assertive">
                     <span className={styles.webPdfErrorIcon} aria-hidden="true">!</span>
                     <strong>{t('plans.pdfUnavailable')}</strong>
                     <span>{t('plans.pdfUnavailableBody')}</span>
-                    <button type="button" onClick={() => retryPrivateMedia(selectedPlanMediaSource, { priority: 'critical' })}>
+                    <button type="button" onClick={retrySelectedMedia}>
                       {t('plans.retry')}
                     </button>
                   </div>
@@ -12529,6 +13176,13 @@ function PlansView({
                             })
                           : t('plans.onPlanCount', { count: planReserveNavigator.totalCount })}
                       </span>
+                      {!isCompactPlanView && (
+                        <div className={studioUi.filters}>
+                          {[false, true].map((late, index) => <button key={index} type="button"
+                            onClick={() => { setShowLate(late); setIssuePreview(false); }}
+                            aria-pressed={late === filterLate}>{studioText[index]}</button>)}
+                        </div>
+                      )}
                     </div>
                     <div className={styles.planReserveHeaderActions}>
                       {planPins.length !== planReserveNavigator.totalCount && (
@@ -12547,8 +13201,12 @@ function PlansView({
                       </button>
                     </div>
                   </div>
+                  {showIssueDetail ? <div className={studioUi.detail}>
+                    {renderPlanReserveQuickCard(selectedPlanReserve)}
+                  </div> : <>
                   <div className={styles.planReserveList} role="list" aria-label={t('plans.reservesPanel')}>
                     {planReserveNavigator.visibleRows.map((reserve: any) => {
+                      if (filterLate && !isReserveOverdue(reserve)) return null;
                       const selected = selectedPlanReserveId === reserve.id;
                       const markerColor = getReservePinColor(reserve, companies ?? []);
                       return (
@@ -12559,21 +13217,25 @@ function PlansView({
                             aria-current={selected ? 'true' : undefined}
                             onClick={() => selectPlanReserve(reserve.id)}
                           >
+                            {(!isCompactPlanView && issueImage(reserve)) || (
                             <span
                               className={styles.planReserveNumber}
                               style={{ background: markerColor, color: getPlanReserveMarkerTextColor(markerColor) }}
                             >
                               {storedPlanNumber(reserve) ?? '…'}
-                            </span>
+                            </span>)}
                             <span>
-                              <strong>{reserve.title}</strong>
+                              <strong>{!isCompactPlanView && reserve.photos?.[0]?.uri ? '#' + (storedPlanNumber(reserve) ?? '…') + '  ' : ''}{reserve.title}</strong>
                               <small>{getPlanReserveOperationalMeta(reserve)}</small>
+                              {!isCompactPlanView && isReserveOverdue(reserve) && <span className={studioUi.flair}>{studioText[1]}</span>}
                             </span>
                           </button>
                           {isCompactPlanView && selected && renderPlanReserveQuickCard(reserve)}
                         </div>
                       );
                     })}
+                    {filterLate && !!planReserveNavigator.totalCount && !filteredIssues.length &&
+                      <p role="status">{studioText[5]}</p>}
                     {!planReserveNavigator.totalCount && (
                       <div className={styles.planReserveEmpty}>
                         <strong>{t('plans.noReserveOnPlan')}</strong>
@@ -12594,7 +13256,7 @@ function PlansView({
                       <span>{t('plans.remainingReserveCount', { count: planReserveNavigator.hiddenCount })}</span>
                     </button>
                   )}
-                  {!isCompactPlanView && selectedPlanReserve && renderPlanReserveQuickCard(selectedPlanReserve)}
+                  </>}
                 </aside>
               ) : (
                 <button
@@ -13879,8 +14541,8 @@ function GalleryPhotoForm({ title, details, busy, onSave, onCancel }: {
   );
 }
 
-function MediaView({ photos, documents, isSubcontractor, channels, onAddPhoto, onEditPhoto, onDeletePhoto, onSharePhoto, canExportPhoto }: {
-  photos: any[]; documents: any[]; isSubcontractor?: boolean; channels: MessageChannelRecord[];
+function MediaView({ profile, photos, documents, isSubcontractor, channels, onAddPhoto, onEditPhoto, onDeletePhoto, onSharePhoto, canExportPhoto }: {
+  profile: Profile | null; photos: any[]; documents: any[]; isSubcontractor?: boolean; channels: MessageChannelRecord[];
   onAddPhoto?: (file: File, details: GalleryPhotoDetails) => Promise<void>;
   onEditPhoto?: (photo: any, details: GalleryPhotoDetails) => Promise<void>;
   onDeletePhoto?: (photo: any) => Promise<void>;
@@ -13978,6 +14640,17 @@ function MediaView({ photos, documents, isSubcontractor, channels, onAddPhoto, o
         {feedback ? <p role="status">{feedback}</p> : null}
         <div className={styles.mediaGrid}>
           {filteredPhotos.map((photo: any) => {
+            const linked = photo.reserve_id ?? photo.reserveId;
+            const target = linked && webPhotoTarget(profile, { ...photo, id: linked });
+            if (target) return (
+              <article key={photo.id ?? photo.uri} className={styles.galleryPhoto}>
+                <div className={styles.mediaCard}>
+                  <PrivatePhotoFrame target={target} photo={photo} compact fit="cover" />
+                  <strong>{photo.comment ?? photo.title ?? photo.name ?? 'Photo de réserve'}</strong>
+                  <small>{photo.location || photo.building || 'Sans localisation'} · {prettyDate(photo.taken_at ?? photo.takenAt ?? photo.created_at, true)}</small>
+                </div>
+              </article>
+            );
             const ref = assetUrl(photo, 'photos');
             return (
               <article key={photo.id ?? ref} className={styles.galleryPhoto}><PrivateMediaLink className={styles.mediaCard} source={ref}>
@@ -16437,7 +17110,8 @@ function suggestionBuildings(project: any, visit: any) {
   });
 }
 
-function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, selectedProjectId, saving, recoveryNotice, onClose, onSubmit, onToggleCompany }: {
+function ReserveModal({ profile, mode, editingId, reviewNotice, draft, setDraft, data, selectedProjectId, saving, recoveryNotice, onClose, onSubmit, onToggleCompany }: {
+  profile: Profile | null;
   editingId?: string;
   reviewNotice?: boolean;
   mode: 'create' | 'edit';
@@ -16455,7 +17129,9 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
   const [formId] = useState(createPhotoAnnotationId);
   const current = currentFields(draft);
   const scopeKey = JSON.stringify([formId, current, draft.planId, draft.visiteId]);
-  const existingPhoto = draft.photos.find(photo => photo.kind !== 'resolution' && (photo.file || isRegistryBackedRef(photo.uri)));
+  const photoTarget = webPhotoTarget(profile, data.reserves.find(row => row.id === editingId));
+  const existingPhoto = draft.photos.find(photo => photo.kind !== 'resolution' &&
+    (photo.file || (!photoTarget && isRegistryBackedRef(photo.uri))));
   const [showTemplates, setShowTemplates] = useState(false);
   const [annotatingPhoto, setAnnotatingPhoto] = useState<WebPhotoDraft | null>(null);
   useEscapeClose(!saving && !annotatingPhoto, onClose);
@@ -16466,7 +17142,10 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
     .map(row => row.chantier_id ? row : { ...row, chantier_id: projectId }), [data.reserves, editingId, projectId]);
   const plans = data.sitePlans.filter(plan => getChantierId(plan) === projectId);
   const visits = data.visites.filter(visit => getChantierId(visit) === projectId);
+  const keepPlan = mode === 'edit' && webPlanWriteScope(profile?.organization_id);
   const lots = data.lots.filter(lot => {
+    const owner = lot.company_id ?? lot.companyId;
+    if (keepPlan && owner && !data.companies.some(c => c.id === owner && draft.companies.includes(c.name))) return false;
     const lotProjectId = getChantierId(lot);
     return !lotProjectId || lotProjectId === projectId;
   });
@@ -16497,6 +17176,7 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
       const inScope = (location.buildingId && visitScopedBuildingIds.has(location.buildingId)) || visitScopedBuildingNames.has(location.building);
       if (!inScope) return false;
     }
+    if (keepPlan && plan.id === draft.planId) return true;
     if (!draft.building && !draft.level) return true;
     const matchesBuilding = !location.building || !draft.building
       ? true
@@ -16586,9 +17266,7 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
       building: building?.name ?? '',
       level: '',
       levelId: '',
-      planId: '',
-      planX: null,
-      planY: null,
+      ...(keepPlan ? {} : {planId:'',planX:null,planY:null}),
     }));
   }
 
@@ -16598,9 +17276,7 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
       ...prev,
       levelId,
       level: level?.name ?? '',
-      planId: '',
-      planX: null,
-      planY: null,
+      ...(keepPlan ? {} : {planId:'',planX:null,planY:null}),
     }));
   }
 
@@ -16658,7 +17334,7 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
     setDraft(prev => ({
       ...prev,
       lotId,
-      companies: companyName ? [companyName] : prev.companies,
+      companies: companyName && !keepPlan ? [companyName] : prev.companies,
     }));
   }
 
@@ -16807,17 +17483,18 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
                       <button
                         type="button"
                         className={styles.reservePhotoPreviewButton}
+                        disabled={!!photoTarget && !photo.file}
                         onClick={() => setAnnotatingPhoto(photo)}
                       >
-                        <PrivatePhotoFrame photo={photo} compact fit="cover" />
+                        <PrivatePhotoFrame target={photo.file ? null : photoTarget} photo={photo} compact fit="cover" />
                       </button>
                       <div className={styles.reservePhotoActions}>
-                        {!saving && (photo.file || isRegistryBackedRef(photo.uri)) && (
+                        {!saving && (photo.file || (!photoTarget && isRegistryBackedRef(photo.uri))) && (
                           <PageAction task="photo" compact projectId={projectId}
                             context={{ current, scopeKey: scopeKey + ':' + photo.id,
                               file: photo.file, photoRef: photo.file ? undefined : photo.uri, label: photo.name }} />
                         )}
-                        <button type="button" onClick={() => setAnnotatingPhoto(photo)}>Annoter</button>
+                        {(!photoTarget || photo.file) && <button type="button" onClick={() => setAnnotatingPhoto(photo)}>Annoter</button>}
                         <button type="button" onClick={() => togglePhotoKind(photo.id)}>
                           {photo.kind === 'resolution' ? 'Levée' : 'Constat'}
                         </button>
@@ -17038,7 +17715,7 @@ function ReserveModal({ mode, editingId, reviewNotice, draft, setDraft, data, se
           <button type="button" onClick={onClose}>Annuler</button>
           <button type="submit" disabled={saving}>{saving ? 'Enregistrement...' : mode === 'edit' ? 'Enregistrer' : 'Créer'}</button>
         </div>
-        {annotatingPhoto ? (
+        {annotatingPhoto && (!photoTarget || annotatingPhoto.file) ? (
           <PhotoAnnotatorModal
             photo={annotatingPhoto}
             onClose={() => setAnnotatingPhoto(null)}

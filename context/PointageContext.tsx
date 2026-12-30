@@ -3,12 +3,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Alert, AppState, AppStateStatus, Platform } from 'react-native';
 import { TimeEntry } from '@/constants/types';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
+import { nativeSyncV2 } from '@/lib/nativeSyncV2';
+import { wakeSubscriptionRecovery } from '@/lib/wakeSubscriptions';
 import { useAuth } from '@/context/AuthContext';
 import { useNetwork } from '@/context/NetworkContext';
 import { genId } from '@/lib/utils';
 import { mergeWithCache, pendingIdsForTable, isSupabaseSessionValid } from '@/lib/offlineCache';
 
 const POINTAGE_PREFIX = 'buildtrack_pointage_v2_';
+const REALTIME_PREFIX = 'realtime-time-entries-v2-';
 
 interface PointageContextValue {
   entries: TimeEntry[];
@@ -64,6 +67,15 @@ export function PointageProvider({ children }: { children: React.ReactNode }) {
   const [entries, setEntries] = useState<TimeEntry[]>([]);
   const pointageKey = POINTAGE_PREFIX + (user?.id ?? 'anon');
   const [foregroundReloadSeq, setForegroundReloadSeq] = useState(0);
+  // Refresh rows on every eligible wake, even if this channel can stay joined.
+  const [reconnectSeq, setReconnectSeq] = useState(0);
+  const subscriptionSeq = nativeSyncV2 ? reconnectSeq : foregroundReloadSeq;
+  const subscriptionOwner = nativeSyncV2 ? user : undefined;
+  const wakeOwner = useRef(subscriptionOwner);
+  wakeOwner.current = subscriptionOwner;
+  const recovery = React.useMemo(() =>
+    wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1), [REALTIME_PREFIX]), []);
+
   const entriesRef = useRef(entries);
   const orgIdRef = useRef<string | null>(user?.organizationId ?? null);
   const isOnlineRef = useRef(isOnline);
@@ -122,19 +134,23 @@ export function PointageProvider({ children }: { children: React.ReactNode }) {
         if (sleptMs > 5000 && Date.now() - lastReloadAt > 2000) {
           lastReloadAt = Date.now();
           setForegroundReloadSeq(seq => seq + 1);
+          if (nativeSyncV2) recovery.resume(sleptMs <= 30_000 ? wakeOwner.current : undefined);
         }
       } else if (state === 'background' || state === 'inactive') {
+        recovery.cancel();
         backgroundAt = Date.now();
       }
     });
-    return () => sub.remove();
-  }, [user?.id, user?.role]);
+    return () => { recovery.cancel(); sub.remove(); };
+  }, [user?.id, user?.role, recovery]);
 
   useEffect(() => {
     if (!isSupabaseConfigured || !user || user.role === 'magasinier') return;
+    let listening = true;
     const sub = supabase
-      .channel(`realtime-time-entries-v2-${user.id}`)
+      .channel(REALTIME_PREFIX + user.id)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'time_entries' }, (payload: any) => {
+        if (!listening) return;
         const entry = toEntry(payload.new);
         setEntries(prev => {
           if (prev.find(e => e.id === entry.id)) return prev;
@@ -144,6 +160,7 @@ export function PointageProvider({ children }: { children: React.ReactNode }) {
         });
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'time_entries' }, (payload: any) => {
+        if (!listening) return;
         const entry = toEntry(payload.new);
         setEntries(prev => {
           const updated = prev.map(e => e.id === entry.id ? entry : e);
@@ -152,6 +169,7 @@ export function PointageProvider({ children }: { children: React.ReactNode }) {
         });
       })
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'time_entries' }, (payload: any) => {
+        if (!listening) return;
         const id = payload.old.id;
         setEntries(prev => {
           const updated = prev.filter(e => e.id !== id);
@@ -160,8 +178,12 @@ export function PointageProvider({ children }: { children: React.ReactNode }) {
         });
       })
       .subscribe();
-    return () => { supabase.removeChannel(sub); };
-  }, [user?.id, user?.role, foregroundReloadSeq]);
+    return () => {
+      listening = false;
+      recovery.cancel();
+      supabase.removeChannel(sub);
+    };
+  }, [user?.id, user?.role, subscriptionOwner, subscriptionSeq, recovery]);
 
   async function persistLocal(data: TimeEntry[]) {
     setEntries(data);

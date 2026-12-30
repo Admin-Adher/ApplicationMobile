@@ -1,3 +1,4 @@
+import { planFrame } from './plan-wire-server';
 import { NextResponse } from 'next/server';
 import { authenticateRequest, enforcePrivateMediaClient } from './server-auth';
 import { checkRateLimit } from './rateLimit';
@@ -22,7 +23,11 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
     if (early?.task==='plan' && early.planId) {
       const { openPlanBundle } = await import('./copilot-opening');
       const opened = await openPlanBundle(request,early,Number(page));
-      if (opened) return NextResponse.json(opened.data,{headers:{...headers,'Server-Timing':opened.timing}});
+      if (opened) {
+        const responseHeaders={...headers,'Server-Timing':opened.timing};
+        const frame=opened.transportV2 && planFrame(request,opened.data,responseHeaders);
+        return frame || NextResponse.json(opened.data,{headers:responseHeaders});
+      }
       counted = true; // paginated or indirect link, already counted against the caller
     }
     const auth = await authenticateRequest(request,undefined,{reportUnavailable:true,checkMediaClient:fileOnly || memoryOnly});
@@ -50,7 +55,8 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
     }
     const input=early ?? await readCopilotBody(request,fileOnly);
     const withPicker=fileOnly && input.task==='plan' && request.headers.get('x-buildtrack-plan-catalog')==='1';
-    const scope=await openScope(auth,input,fileOnly,withPicker);
+    const scope=input.task==='chat'?await openScope(auth,input,fileOnly,withPicker,request):
+      await openScope(auth,input,fileOnly,withPicker);
     if (fileOnly) {
       // The selected viewer needs one authenticated request. Older readers,
       // comparisons and document tools retain the original file contract.
@@ -121,7 +127,7 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
         check(enabled,'UNAVAILABLE');
         const records=await snapshot(scope,effective);
         check(!request.signal.aborted,'NETWORK');
-        const response=await answer(auth.supabase,effective,records,enabled);
+        const response=await (await import('./copilot-agent')).siteChat(request,auth,scope,effective,records,enabled);
         check(!request.signal.aborted,'NETWORK');
         return response;
       });
@@ -145,7 +151,8 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
         ()=>answer(auth.supabase,input,d,enabled,memory));
       return NextResponse.json(result,{headers});
     }
-    const result=await answer(auth.supabase,input,d,enabled);
+    const result=input.task==='chat'?await (await import('./copilot-agent')).siteChat(request,auth,scope,input,d,enabled):
+      await answer(auth.supabase,input,d,enabled);
     // A summary needs no full catalogue of records to render or to check export rights.
     if (input.task==='summary') return NextResponse.json({...result,
       siteName:scope.site.name,canExport:scope.canExport},{headers});

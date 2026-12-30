@@ -1,3 +1,4 @@
+import { runLegacyDispatch, legacyReserveNoticeAllowed, parseReminderDeadline } from '@/lib/plan-notice-legacy-v3';
 import { NextRequest, NextResponse } from 'next/server';
 import { sendEmail } from '@/lib/sender';
 import { reserveOverdueEmail, reserveOverdueEscalationEmail, APP_URL } from '@/lib/templates';
@@ -10,20 +11,15 @@ import { createServiceClient, getOrganizationUsers } from '@/lib/server-auth';
 // sur la réserve, double déclenchement) — la dédup en mémoire ne couvre
 // qu'une seule exécution.
 async function sentLogForToday(supabase: any, today: string): Promise<Set<string>> {
+  const { data, error, count } = await supabase
+    .from('email_notification_log')
+    .select('notification_type, recipient_email, reserve_id', { count: 'exact' })
+    .eq('event_key', today);
+  if (error || !Array.isArray(data) || data.length !== count) throw Error('NOTICE_HISTORY');
   const sent = new Set<string>();
-  try {
-    const { data, error } = await supabase
-      .from('email_notification_log')
-      .select('notification_type, recipient_email, reserve_id')
-      .eq('event_key', today);
-    if (error) {
-      console.warn('[cron overdue] lecture email_notification_log impossible:', error.message);
-      return sent;
-    }
-    for (const row of data ?? []) {
-      sent.add(`${row.notification_type}|${String(row.recipient_email ?? '').toLowerCase()}|${row.reserve_id ?? ''}`);
-    }
-  } catch {}
+  for (const row of data) {
+    sent.add(`${row.notification_type}|${String(row.recipient_email ?? '').trim().toLowerCase()}|${row.reserve_id ?? ''}`);
+  }
   return sent;
 }
 
@@ -34,31 +30,20 @@ async function recordSentLog(
   recipientEmail: string,
   reserveId: string,
 ) {
-  try {
-    const { error } = await supabase.from('email_notification_log').insert({
-      notification_type: notificationType,
-      recipient_email: recipientEmail.toLowerCase(),
-      reserve_id: reserveId,
-      event_key: today,
-    });
-    // Conflit d'index unique = déjà journalisé par une exécution concurrente : bénin.
-    if (error && !String(error.message ?? '').toLowerCase().includes('duplicate')) {
-      console.warn('[cron overdue] journalisation envoi impossible:', error.message);
-    }
-  } catch {}
+  const { error } = await supabase.from('email_notification_log').insert({
+    notification_type: notificationType,
+    recipient_email: recipientEmail.trim().toLowerCase(),
+    reserve_id: reserveId,
+    event_key: today,
+  });
+  // A conflict after sending may mean a concurrent submission. Flag it for reconciliation.
+  if (error) throw Error('NOTICE_HISTORY_WRITE');
 }
 
 async function optedOutEmails(supabase: any): Promise<Set<string>> {
-  const set = new Set<string>();
-  try {
-    const { data, error } = await supabase.from('email_optouts').select('email');
-    if (error) {
-      console.warn('[cron overdue] lecture email_optouts impossible:', error.message);
-      return set;
-    }
-    for (const row of data ?? []) set.add(String(row.email ?? '').toLowerCase());
-  } catch {}
-  return set;
+  const { data, error, count } = await supabase.from('email_optouts').select('email', { count: 'exact' });
+  if (error || !Array.isArray(data) || data.length !== count) throw Error('NOTICE_OPTOUTS');
+  return new Set(data.map(row => String(row.email ?? '').trim().toLowerCase()));
 }
 
 const SUBCONTRACTOR_REMINDER_LIMIT = 7; // après N rappels quotidiens, on escalade aux admins
@@ -81,31 +66,12 @@ function getServiceClient() {
 
 function todayISO(): string {
   const d = new Date();
-  d.setHours(0, 0, 0, 0);
+  d.setUTCHours(0, 0, 0, 0);
   return d.toISOString().split('T')[0];
 }
 
-// Les deadlines sont du texte dans 2 formats : ISO `yyyy-mm-dd` (web) et
-// FR `dd/mm/yyyy` (mobile), plus des sentinelles ('—', mojibake). On parse
-// les deux formats ; toute valeur non reconnue est ignorée.
-function parseDeadline(value: unknown): Date | null {
-  const raw = String(value ?? '').trim();
-  if (!raw || raw === '—' || raw === 'â€”') return null;
-  let m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (m) {
-    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-    return Number.isNaN(d.getTime()) ? null : d;
-  }
-  m = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-  if (m) {
-    const d = new Date(Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1])));
-    return Number.isNaN(d.getTime()) ? null : d;
-  }
-  return null;
-}
-
 function overdueEmailAllowed(pref: any, critical = false) {
-  if (!pref) return true;
+  if (!pref) return false;
   if (pref.email_enabled === false) return false;
   const criticalAllowed = critical && pref.reserve_critical_email !== false;
   if (pref.reserve_overdue_email === false && !criticalAllowed) return false;
@@ -116,15 +82,15 @@ async function preferencesForProfiles(supabase: any, profileIds: string[]) {
   const ids = Array.from(new Set((profileIds ?? []).filter(Boolean)));
   const map = new Map<string, any>();
   if (ids.length === 0) return map;
-  const { data, error } = await supabase
+  const { data, error, count } = await supabase
     .from('notification_preferences')
-    .select('user_id, email_enabled, reserve_overdue_email, reserve_critical_email')
+    .select('user_id, email_enabled, reserve_overdue_email, reserve_critical_email', { count: 'exact' })
     .in('user_id', ids);
-  if (error) {
-    console.warn('[cron overdue] preferences indisponibles:', error.message);
-    return map;
+  if (error || !Array.isArray(data) || count !== data.length) throw Error('NOTICE_PREFERENCES');
+  for (const row of data) {
+    if (map.has(row.user_id)) throw Error('NOTICE_PREFERENCES');
+    map.set(row.user_id, row);
   }
-  for (const row of data ?? []) map.set(row.user_id, row);
   return map;
 }
 
@@ -149,13 +115,14 @@ export async function GET(req: NextRequest) {
     // fiable possible, on récupère les réserves ouvertes et on filtre en JS.
     const { data: reserves, error: rErr } = await supabase
       .from('reserves')
-      .select('id, title, priority, status, deadline, companies, company, chantier_id, organization_id, overdue_last_notified_date, overdue_reminder_count')
+      .select('id, title, priority, status, deadline, companies, company, chantier_id, organization_id, archived_at, deleted_at, version, overdue_last_notified_date, overdue_reminder_count')
       .not('status', 'in', '(closed,verification)')
       .not('deadline', 'is', null);
     if (rErr) throw rErr;
 
     const list = (reserves ?? []).filter((r: any) => {
-      const deadlineDate = parseDeadline(r.deadline);
+      if (!legacyReserveNoticeAllowed(r)) return false;
+      const deadlineDate = parseReminderDeadline(r.deadline);
       return deadlineDate !== null && deadlineDate.getTime() < todayMs;
     });
     stats.scanned = list.length;
@@ -216,9 +183,7 @@ export async function GET(req: NextRequest) {
     ]);
 
     // Date d'hier (pour détecter les ruptures de série → reset compteur)
-    const yesterdayD = new Date();
-    yesterdayD.setHours(0, 0, 0, 0);
-    yesterdayD.setDate(yesterdayD.getDate() - 1);
+    const yesterdayD = new Date(todayMs - 86400000);
     const yesterday = yesterdayD.toISOString().split('T')[0];
 
     for (const r of list) {
@@ -235,7 +200,7 @@ export async function GET(req: NextRequest) {
         );
         if (matchedCompanies.length === 0) continue;
 
-        const deadlineDate = parseDeadline(r.deadline)!;
+        const deadlineDate = parseReminderDeadline(r.deadline)!;
         const daysLate = Math.max(1, Math.round((todayMs - deadlineDate.getTime()) / 86400000));
 
         // Si la réserve n'a pas été notifiée hier (ou jamais), on remet le compteur à 0
@@ -255,8 +220,9 @@ export async function GET(req: NextRequest) {
           for (const company of matchedCompanies) {
             const recipients = profilesByCompany.get(company.id) ?? [];
             for (const p of recipients) {
+              if (p.organization_id !== r.organization_id) continue;
               if (!overdueEmailAllowed(prefsByUser.get(p.id), r.priority === 'critical')) continue;
-              const emailLower = p.email.toLowerCase();
+              const emailLower = p.email.trim().toLowerCase();
               if (optouts.has(emailLower)) continue;
               if (alreadySent.has(`reserve-overdue|${emailLower}|${r.id}`)) continue;
               const key = `${emailLower}|${company.id}`;
@@ -277,15 +243,17 @@ export async function GET(req: NextRequest) {
                 language: p.preferred_language,
               } as any);
 
-              const sendRes = await sendEmail({
-                to: p.email,
-                subject: tpl.subject,
-                html: withUnsubscribeFooter(tpl.html, APP_URL, p.email, p.preferred_language),
-                headers: listUnsubscribeHeaders(APP_URL, p.email),
-              });
+              const sendRes = await runLegacyDispatch(supabase, r, 'reserve-overdue', 'email', p.email,
+                () => sendEmail({
+                  to: p.email,
+                  subject: tpl.subject,
+                  html: withUnsubscribeFooter(tpl.html, APP_URL, p.email, p.preferred_language),
+                  headers: listUnsubscribeHeaders(APP_URL, p.email),
+                }), result => result.success === true, today);
+              if (!sendRes) continue;
               if (!sendRes.success) {
                 stats.errors++;
-                console.warn('[cron overdue] envoi échoué', p.email, sendRes.error);
+                console.warn('[cron overdue] envoi échoué', sendRes.code);
               } else {
                 stats.emailsSent++;
                 sentForReserve++;
@@ -303,7 +271,7 @@ export async function GET(req: NextRequest) {
           const escalationCompanyName = matchedCompanies.map((c: any) => c.name).join(', ');
           for (const a of admins) {
             if (!overdueEmailAllowed(prefsByUser.get(a.id), r.priority === 'critical')) continue;
-            const key = a.email.toLowerCase();
+            const key = a.email.trim().toLowerCase();
             if (optouts.has(key)) continue;
             if (alreadySent.has(`reserve-overdue-escalation|${key}|${r.id}`)) continue;
             if (sentEmails.has(key)) continue;
@@ -324,15 +292,17 @@ export async function GET(req: NextRequest) {
               language: a.preferred_language,
             });
 
-            const sendRes = await sendEmail({
-              to: a.email,
-              subject: tpl.subject,
-              html: withUnsubscribeFooter(tpl.html, APP_URL, a.email, a.preferred_language),
-              headers: listUnsubscribeHeaders(APP_URL, a.email),
-            });
+            const sendRes = await runLegacyDispatch(supabase, r, 'reserve-overdue', 'email', a.email,
+              () => sendEmail({
+                to: a.email,
+                subject: tpl.subject,
+                html: withUnsubscribeFooter(tpl.html, APP_URL, a.email, a.preferred_language),
+                headers: listUnsubscribeHeaders(APP_URL, a.email),
+              }), result => result.success === true, today);
+            if (!sendRes) continue;
             if (!sendRes.success) {
               stats.errors++;
-              console.warn('[cron overdue] escalade échouée', a.email, sendRes.error);
+              console.warn('[cron overdue] escalade échouée', sendRes.code);
             } else {
               stats.emailsSent++;
               sentForReserve++;
@@ -366,8 +336,9 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    if (stats.errors) return NextResponse.json({ ok: false, retryable: false, stats }, { status: 502 });
     return NextResponse.json({ ok: true, stats });
-  } catch (err: any) {
-    return NextResponse.json({ ok: false, error: err?.message ?? String(err), stats }, { status: 500 });
+  } catch {
+    return NextResponse.json({ ok: false, retryable: false, error: 'NOTICE_UNAVAILABLE', stats }, { status: 500 });
   }
 }

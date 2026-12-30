@@ -54,12 +54,17 @@ export function usePlanTools(scope:PlanScope|undefined, analysis:PlanAnalysis|un
   // Keep the authorized review request identical. Only skip local work that
   // is never displayed when this page is the second side of a comparison.
   const activePins=mode==='comparison'?undefined:pins;
+  // B's images may mount immediately, but the diff needs the reviewed
+  // geometry. Avoid building a second, discarded copy before that read.
+  // Keep the original axis hints on an error and retry with fresh reviews.
+  const pendingComparison=mode==='comparison' && !memory && !current?.error;
   const {features,pinRooms}=useMemo(()=>{
+    if(pendingComparison)return {features:[],pinRooms:[]};
     const saved=memory??{version:0,revisions:[]};
     if(!analysis)return {features:mergeFeatures([],saved.revisions).map(f=>({...f,pins:[]})),pinRooms:[]};
     if(!activePins)return {features:comparisonFeatures(analysis,saved),pinRooms:[]};
     return locateWithPins(analysis,saved,activePins.filter(p=>(p.page??1)===scope?.page));
-  },[analysis,memory,activePins,scope?.page]);
+  },[analysis,memory,activePins,scope?.page,pendingComparison]);
   const suggestions=useMemo(()=>activePins&&analysis&&memory&&scope?suggestZones(analysis,memory,features,
     activePins.filter(p=>(p.page??1)===scope.page),scope.lang):[],[analysis,memory,features,activePins,scope]);
   const reviewRows=useMemo(()=>withLocalAreas(pinRooms,suggestions),[pinRooms,suggestions]);

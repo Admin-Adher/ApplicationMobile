@@ -4,7 +4,9 @@ import { syncPlansForOffline } from '../lib/planCache';
 
 const stubs = vi.hoisted(() => ({
   user: vi.fn(() => 'owner'),
-  resolve: vi.fn(async () => ({})),
+  resolve: vi.fn(async (refs:string[]) => Object.fromEntries(
+    refs.map(ref => [ref,'https://files.invalid/' + ref + '.pdf']),
+  )),
   download: vi.fn(async () => { throw Error('unavailable'); }),
 }));
 vi.mock('react-native', () => ({ Platform: { OS: 'android' } }));
@@ -26,6 +28,12 @@ afterEach(() => {
 });
 
 describe('Mobile preview and offline plan sync', () => {
+  it('does not turn a missing authorization into an individual transfer', async () => {
+    stubs.resolve.mockResolvedValueOnce({});
+    expect(await syncPlansForOffline(['a'])).toEqual({total:1,available:0,failed:1});
+    expect(stubs.download).not.toHaveBeenCalled();
+  });
+
   it('lets overlapping readers finish before the background batch can request links', async () => {
     vi.useFakeTimers();
     const first=startPlanRead(), last=startPlanRead();
@@ -86,6 +94,21 @@ describe('Mobile preview and offline plan sync', () => {
     expect(stubs.resolve).not.toHaveBeenCalled();
     expect(stubs.download).not.toHaveBeenCalled();
   });
+});
+
+it('does not spend the real transfer budget in the comparison picker', async () => {
+  vi.useFakeTimers();
+  const close=beginPlanChoice();
+  const waiting=pendingPlanRead();
+  await vi.advanceTimersByTimeAsync(1700);
+  const a=startPlanRead();
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(pendingPlanRead()).toBe(waiting);
+  const b=startPlanRead();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(pendingPlanRead()).toBeUndefined();
+  b();a();close();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it('reserves a bounded comparison handoff and leaves the real read in charge', async () => {

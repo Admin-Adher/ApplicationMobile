@@ -1,0 +1,846 @@
+import { wallEnds } from './volume-jamb-ends';
+import type { Point } from '../../../../lib/copilot/plan-intelligence';
+import { insideRoom, type ProjectedFloor } from './volume-geometry';
+
+type Face=Point & {z:number};
+type RGB=[number,number,number];
+const clamp=(v:number,lo:number,hi:number)=>Math.max(lo,Math.min(hi,v));
+
+// Coordinates in the fixture's projected frame. Keep the shadow in the
+// same frame as the porcelain even when the camera or the room is rotated.
+const tank={left:.05,right:.95,center:.13,depth:.235};
+const pan={center:.615,radius:.38,foot:.65};
+export function panContact([a,b,,d]:Point[],wc:boolean):Point[][]{
+  const at=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
+  const foot=Array.from({length:24},(_,i)=>{
+    const theta=i*Math.PI/12;
+    return at(.5+.49*pan.foot*Math.cos(theta),(wc?pan.center:.5)+(wc?pan.radius:.49)*pan.foot*Math.sin(theta));
+  });
+  if(!wc)return [foot];
+  const front=tank.center+tank.depth/2,back=tank.center-tank.depth/2;
+  return [foot,[at(tank.left,back),at(tank.right,back),at(tank.right,front),at(tank.left,front)]];
+}
+
+// Illustrative supports only. Resolve proximity in the basin's own axes
+// so yaw, foreshortening and zoom cannot change the pairing.
+export function vanityTops(f:ProjectedFloor):Point[][]{
+  if(!f.basins.length)return [];
+  const lines=[...f.walls,...f.openings,...f.doors,...f.passages,...f.jambs,...f.halls,
+    ...f.sideAccess,...f.suiteAccess,...f.slidingAccess,...f.sliders,...f.thresholds,...f.posts,...f.rails];
+  for(const path of f.footprints)path.forEach((a,i)=>lines.push({a,b:path[(i+1)%path.length]}));
+  const fixtures=[...f.basins,...f.baths,...f.toilets,...f.bidets,...f.stairs,...f.beds,
+    ...f.sofas,...f.armchairs,...f.lowTables,...f.sideTables,...f.tables,...f.chairs,...f.loungers,...f.coffeeTables,
+    ...f.wardrobes??[]];
+  const frames=f.basins.map((q,i)=>{
+    if(f.basinFaces?.[i])return;
+    if(f.insetCounters?.some(top=>insideRoom({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2},top)))return;
+    const [a,b,,d]=q,ux=b.x-a.x,uy=b.y-a.y,vx=d.x-a.x,vy=d.y-a.y;
+    const det=ux*vy-uy*vx;
+    if(!(Math.abs(det)>1e-8))return;
+    const local=(p:Point)=>({x:((p.x-a.x)*vy-(p.y-a.y)*vx)/det,y:((p.y-a.y)*ux-(p.x-a.x)*uy)/det});
+    const at=(u:number,v:number)=>({x:a.x+ux*u+vx*v,y:a.y+uy*u+vy*v});
+    const matches=f.basins.filter((other,j)=>{
+      if(f.basinFaces?.[j])return false;
+      if(q===other)return false;
+      const [p,r,s,t]=other.map(local);
+      const separation=Math.abs((p.x+s.x-1)/2);
+      return separation>1.08&&separation<2&&Math.abs((p.y+s.y-1)/2)<.12&&
+        Math.abs(Math.abs(r.x-p.x)-1)<.15&&Math.abs(t.y-p.y-1)<.15&&
+        Math.abs(r.y-p.y)<.08&&Math.abs(t.x-p.x)<.08;
+    });
+    return {q,local,at,mate:matches.length===1?matches[0]:undefined};
+  });
+  const tops:Point[][]=[];
+  const used=new Set<Point[]>();
+  for(const frame of frames){
+    if(!frame||used.has(frame.q))continue;
+    const {q,local,at,mate}=frame;
+    const pair=mate&&frames.some(t=>t?.q===mate&&t.mate===q)?mate:undefined;
+    const points=pair?pair.map(local):[];
+    const left=Math.min(0,...points.map(p=>p.x))-.12,right=Math.max(1,...points.map(p=>p.x))+.12;
+    const back=Math.min(0,...points.map(p=>p.y))-.18,front=Math.max(1,...points.map(p=>p.y))+.12;
+    // Test the whole slab, including short returns ending inside the gap.
+    // Check separating axes of the rectangle, then the line's normal.
+    const cross=lines.some(({a,b})=>{
+      const p=local(a),r=local(b);
+      if(Math.min(p.x,r.x)>right||Math.max(p.x,r.x)<left||Math.min(p.y,r.y)>front||Math.max(p.y,r.y)<back)return false;
+      const dx=r.x-p.x,dy=r.y-p.y;
+      return Math.abs(dx*(front+back-2*p.y)-dy*(left+right-2*p.x))<=Math.abs(dx)*(front-back)+Math.abs(dy)*(right-left);
+    });
+    const occupied=fixtures.some(other=>{
+      if(other===q||other===pair)return false;
+      const ring=other.map(local);
+      return !ring.every(p=>p.x<left)&&!ring.every(p=>p.x>right)&&!ring.every(p=>p.y<back)&&!ring.every(p=>p.y>front);
+    });
+    if(pair)used.add(pair);
+    if(cross||occupied){
+      tops.push(q);
+      if(pair)tops.push(pair);
+    }else tops.push([at(left,back),at(right,back),at(right,front),at(left,front)]);
+  }
+  return tops;
+}
+
+// Small orthographic depth buffer, independent of WebGL and remote assets.
+// At the same screen pixel a larger projected height is nearer the camera.
+// Resolve junctions per pixel instead of painting walls by centre depth.
+export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,rise:number,
+  tilt:number,blue:boolean,detail:boolean) {
+  const depth=new Float32Array(width*height);
+  const sine=Math.sin(tilt);
+  const white:RGB=blue?[225,233,255]:[246,242,237];
+  const crown:RGB=blue?[237,245,255]:[255,254,251];
+  function face(p:Face[],rgb:RGB,shade:number,top:boolean) {
+    const low=Math.max(0,Math.ceil(Math.min(...p.map(v=>v.y))-.5));
+    const high=Math.min(height,Math.ceil(Math.max(...p.map(v=>v.y))-.5));
+    for(let y=low;y<high;y++){
+      let x0=Infinity,x1=-Infinity,z0=0,z1=0;
+      for(let j=0;j<p.length;j++){
+        const a=p[j],b=p[(j+1)%p.length];
+        if((a.y>y+.5)===(b.y>y+.5))continue;
+        const t=(y+.5-a.y)/(b.y-a.y),x=a.x+(b.x-a.x)*t,z=a.z+(b.z-a.z)*t;
+        if(x<x0){x0=x;z0=z;}
+        if(x>x1){x1=x;z1=z;}
+      }
+      if(!(x0<x1))continue;
+      const dz=(z1-z0)/(x1-x0),end=Math.min(width,Math.ceil(x1-.5));
+      for(let x=Math.max(0,Math.ceil(x0-.5));x<end;x++){
+        const k=y*width+x,z=z0+(x+.5-x0)*dz;
+        if(depth[k]>z+.0001)continue;
+        depth[k]=z;
+        const h=z/rise;
+        const light=top?shade:shade*(.89+.14*h-.106/(1+h*16));
+        const i=k*4;
+        rgba[i]=rgb[0]*light;rgba[i+1]=rgb[1]*light;rgba[i+2]=rgb[2]*light;rgba[i+3]=255;
+      }
+    }
+  }
+  // Extrude a strip of fixed physical thickness, including the end returns.
+  function strip(a:Point,b:Point,gauge:number,from=0,to=1,body=white,lid=crown,extend=0,finish=extend) {
+    const dx=b.x-a.x,dy=(b.y-a.y)/sine,len=Math.hypot(dx,dy);
+    if(!(len>.01))return;
+    const u=dx/len,v=dy/len;
+    const point=(p:Point,side:number,end:number)=>({
+      x:p.x+u*end*(end<0?extend:finish)-v*side*gauge*.5,
+      y:p.y+(v*end*(end<0?extend:finish)+u*side*gauge*.5)*sine,
+    });
+    const ring=[point(a,-1,-1),point(b,-1,1),point(b,1,1),point(a,1,-1)];
+    prism(ring,from,to,body,lid);
+  }
+  // Fill the measured face only up to the visible side of the existing
+  // wall. Both edges can have different bearings in a tapered lining.
+  function lining([a,b,c,d]:Point[],gauge:number){
+    const toward=(p:Point,q:Point)=>{
+      const dx=q.x-p.x,dy=(q.y-p.y)/sine,t=Math.min(1,gauge*.5/Math.max(.001,Math.hypot(dx,dy)));
+      return {x:p.x+t*dx,y:p.y+t*dy*sine};
+    };
+    const ring=[a,b,toward(c,b),toward(d,a)];
+    if((b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x)<0)ring.reverse();
+    prism(ring,0,1,white,crown);
+  }
+  function prism(ring:Point[],from:number,to:number,body:RGB,lid:RGB){
+    const lift=(p:Point,f:number)=>({x:p.x,y:p.y-f*rise,z:f*rise});
+    const top=ring.map(p=>lift(p,to));
+    for(let i=0;i<4;i++){
+      const n=(i+1)%4, p=ring[i],q=ring[n];
+      if(q.x>=p.x)continue;
+      const nx=(q.y-p.y)/sine,ny=p.x-q.x;
+      // Cool light from the upper left and a diffuse bounce off the slab.
+      const light=.9+.124*(-nx*.93+ny*.38)/Math.max(.001,Math.hypot(nx,ny));
+      face([lift(p,from),lift(q,from),top[n],top[i]],body,light,false);
+    }
+    face(top,lid,1,true);
+  }
+  function post(a:Point,b:Point,gauge:number,square=false){
+    // Only a measured square has two equal dimensions. Undo the tilt
+    // on its printed edge before applying the same depth in plan.
+    const span=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
+    if(!square||!(span>0&&span<=4*gauge))return strip(a,b,gauge*.93);
+    strip(a,b,span,0,1,blue?[212,224,246]:[227,224,218],blue?[226,237,254]:[197,193,184]);
+  }
+  function opening(a:Point,b:Point,gauge:number) {
+    // Symbolic glazing only. Sill, head and mullion heights are illustrative.
+    const glass:RGB=blue?[208,220,246]:[233,235,239],frame:RGB=[150,151,154];
+    const along=(f:number)=>({x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f});
+    strip(a,b,gauge,0,.19);
+    strip(a,b,gauge*.58,.19,.91,glass,glass);
+    strip(a,b,gauge,.91,1);
+    strip(a,b,gauge*1.03,.185,.21,frame,[235,235,237]);
+    strip(a,b,gauge*.83,.88,.92,frame,frame);
+    const length=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
+    const post=Math.min(.09,Math.max(1,gauge*.16)/length);
+    for(const t of (length>gauge*6?[0,.5,1]:[0,1])){
+      strip(along(Math.max(0,t-post*.64)),along(Math.min(1,t+post*.64)),gauge*.81,.20,.89,frame,frame);
+    }
+  }
+  // The cutaway leaves the lintel off to keep the passage visible. The
+  // drawing supplies the width but not a reliable door height or finish.
+  const timber:RGB=blue?[148,178,224]:[179,154,124];
+  function jamb(a:Point,b:Point,gauge:number){
+    strip(a,b,gauge*1.04,0,.76,timber,timber);
+  }
+  function doorway(a:Point,b:Point,gauge:number){
+    const along=(f:number)=>({x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f});
+    strip(a,b,gauge*.89,0,.012,timber,blue?[192,211,243]:[218,204,182]);
+    for(const t of [0,1]){
+      const inside=t===0?.08:.92;
+      jamb(along(t),along(inside),gauge);
+    }
+  }
+  // An interior track is neither a facade bay nor a pair of solid
+  // walls. Draw both leaves at rest on separate, parallel guides.
+  function track(a:Point,b:Point,gauge:number){
+    const dx=b.x-a.x,dy=(b.y-a.y)/sine,span=Math.hypot(dx,dy);
+    if(!(span>.01))return;
+    const frame:RGB=blue?[104,142,191]:[128,140,146];
+    const panel:RGB=blue?[187,211,242]:[211,222,224];
+    const pos=(t:number,d:number)=>({x:a.x+dx*t-d*dy/span,y:a.y+sine*(dy*t+d*dx/span)});
+    // Keep the two staggered runners legible from directly above. A
+    // frame-coloured sill used to hide both offsets in the plan view.
+    strip(a,b,gauge*.58,0,.022,frame,blue?[192,211,243]:[223,224,220]);
+    for(const dir of [-1,1]){
+      const at=(t:number)=>pos((dir<0?0:.49)+.51*t,dir*gauge*.14);
+      strip(at(0),at(1),gauge*.15,.022,.82,panel,panel);
+      strip(at(0),at(1),gauge*.19,.82,.84,frame,frame);
+      const inset=Math.min(.09,.34*gauge/span);
+      for(const t of [0,1])strip(at(t),at(t===0?inset:1-inset),gauge*.19,.022,.84,frame,frame);
+      const end=dir<0?1:0;
+      strip(at(end),at(end===0?inset:1-inset),gauge*.28,.84,.845,frame,blue?[76,117,166]:[85,101,108]);
+    }
+  }
+  function swing(a:Point,b:Point,gauge:number){
+    const dx=b.x-a.x,dy=(b.y-a.y)/sine;
+    // Show one closed leaf. Its travel is a floor marking, not an
+    // extra door or another solid surface through the passage.
+    strip(a,b,gauge*.22,.025,.75,timber,timber);
+    const tint:RGB=blue?[139,165,203]:[174,164,146];
+    for(const sign of [-1,1]){
+      let last=b;
+      for(let j=1;j<=16;j++){
+        const angle=sign*j*Math.PI/32,u=Math.cos(angle),v=Math.sin(angle);
+        const point={x:a.x+dx*u-dy*v,y:a.y+(dy*u+dx*v)*sine};
+        strip(last,point,gauge*.045,0,.003,tint,tint);
+        last=point;
+      }
+    }
+  }
+  function slider(a:Point,b:Point,gauge:number,panels?:number) {
+    // Slider tracks, unlike a punched window, run down to the floor.
+    const glass:RGB=blue?[188,212,247]:[214,225,230],frame:RGB=[132,141,150];
+    const along=(f:number)=>({x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f});
+    strip(a,b,gauge*.28,0,.91,glass,glass);
+    strip(a,b,gauge*.84,0,.05,frame,frame);
+    strip(a,b,gauge*.7,.866,.91,frame,frame);
+    strip(a,b,gauge,.91,1);
+    const length=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
+    const post=Math.min(.09,Math.max(1,gauge*.15)/length);
+    const count=panels===5||panels===6?panels:3;
+    for(let i=0;i<=count;i++){
+      const t=i/count;
+      strip(along(Math.max(0,t-post*.6)),along(Math.min(1,t+post*.6)),gauge*.62,.045,.9,frame,frame);
+    }
+  }
+  // Local coordinates run from the headboard to the foot of a drawn bed.
+  // Only the footprint comes from the source. Linen is a visual convention.
+  function bed(r:Point[]) {
+    const [a,b,,d]=r;
+    const at=(x:number,y:number)=>({x:a.x+x*(b.x-a.x)+y*(d.x-a.x),y:a.y+x*(b.y-a.y)+y*(d.y-a.y)});
+    const length=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
+    const h=clamp(length*Math.cos(tilt)/rise,.46,1.15);
+    const box=(x0:number,x1:number,y0:number,y1:number,z0:number,z1:number,color:RGB,top:RGB)=>
+      strip(at(x0,(y0+y1)/2),at(x1,(y0+y1)/2),length*(y1-y0),z0*h,z1*h,color,top);
+    const linen:RGB=blue?[226,237,254]:[255,253,248],oat:RGB=blue?[187,202,233]:[175,151,126];
+    box(.02,.98,.02,.99,0,.137,oat,oat);
+    box(.025,.975,.06,.98,.136,.239,linen,linen);
+    box(.02,.98,.33,1,.195,.255,oat,blue?[215,226,249]:[210,189,167]);
+    box(.02,.98,.29,.36,.225,.273,linen,linen);
+    box(.062,.485,.08,.267,.233,.296,oat,linen);
+    box(.515,.938,.08,.267,.233,.296,oat,linen);
+    const runner:RGB=blue?[120,149,203]:[126,157,154];
+    box(.019,.981,.75,.91,.252,.263,runner,runner);
+    box(0,1,0,.048,0,.416,oat,linen);
+  }
+  // a–b follows the measured back edge. Heights, seams and upholstery
+  // are illustrative. Keep the whole assembly inside its printed extent.
+  function livingPiece([a,b,c,d]:Point[],kind:'sofas'|'armchairs'|'lowTables'){
+    if([a,b,c,d].every(p=>p.x<0)||[a,b,c,d].every(p=>p.x>width)||
+       [a,b,c,d].every(p=>p.y<0)||[a,b,c,d].every(p=>p.y>height+rise))return;
+    const at=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
+    const depth=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
+    const timber:RGB=blue?[135,155,192]:[149,117,90],oak:RGB=blue?[196,214,238]:[210,177,140];
+    if(kind==='lowTables'){
+      for(const v of [.17,.83])strip(at(.12,v),at(.88,v),depth*.075,0,.113,timber,timber);
+      strip(at(.04,.5),at(.96,.5),depth*.85,.045,.055,timber,oak);
+      strip(at(0,.5),at(1,.5),depth,.11,.13,timber,oak);
+      return;
+    }
+    const chair=kind==='armchairs';
+    const fabric:RGB=blue?[173,198,231]:chair?[133,164,159]:[210,194,177];
+    const linen:RGB=blue?[213,227,249]:chair?[166,192,185]:[242,230,212];
+    const accent:RGB=blue?[123,157,208]:[122,158,153];
+    // Taper the top of each upholstered part. A larger exponent rounds
+    // the armchair while preserving the straighter lines of the sofa.
+    const n=detail?20:8;
+    function cushion(u:number,v:number,w:number,h:number,bottom:number,top:number,r:number,color:RGB){
+      const shape=(x:number)=>Math.sign(x)*Math.abs(x)**r;
+      const rim=(scale:number,z:number)=>Array.from({length:n},(_,i)=>{
+        const angle=i*2*Math.PI/n;
+        const p=at(u+.5*w*shape(Math.cos(angle))*scale,v+.5*h*shape(Math.sin(angle))*scale);
+        return {x:p.x,y:p.y-z*rise,z:z*rise};
+      });
+      const base=rim(1,bottom),lip=rim(1,top-.014),cap=rim(.91,top);
+      for(let i=0;i<n;i++){
+        const j=(i+1)%n;
+        const dx=lip[j].x-lip[i].x,dy=(lip[j].y-lip[i].y)/sine;
+        const shade=.91+.105*dy/Math.max(.001,Math.hypot(dx,dy));
+        face([base[i],base[j],lip[j],lip[i]],color,shade,false);
+        face([lip[i],lip[j],cap[j],cap[i]],color,.51+.5*shade,true);
+      }
+      face(cap,color,1,true);
+    }
+    if(chair){
+      cushion(.5,.53,.74,.72,0,.12,1,timber);
+      cushion(.5,.55,.88,.88,.095,.16,.78,linen);
+      const arm=(i:number)=>at(.5+.445*Math.cos(i*Math.PI/14),.52-.46*Math.sin(i*Math.PI/14));
+      for(let i=0;i<14;i++)strip(arm(i),arm(i+1),depth*.105,.08,.28,fabric,linen,depth*.013);
+      for(const x of [.055,.945])strip(at(x,.51),at(x,.87),depth*.105,.08,.28,fabric,linen);
+      return;
+    }
+    strip(at(.07,.5),at(.93,.5),depth*.83,0,.06,timber,timber);
+    cushion(.5,.5,.995,.98,.045,.124,.23,fabric);
+    for(const x of [.044,.956])cushion(x,.5,.087,.98,.09,.221,.28,fabric);
+    for(let i=0;i<3;i++){
+      const x=.23+i*.27;
+      cushion(x,.61,.269,.755,.117,.164,.25,linen);
+      cushion(x,.17,.27,.325,.11,.297,.34,fabric);
+    }
+    if(detail){
+      cushion(.21,.39,.19,.205,.158,.255,.47,accent);
+      cushion(.79,.41,.19,.215,.158,.255,.47,accent);
+    }
+  }
+  function lounger([a,b,c,d]:Point[]) {
+    const span=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
+    const mid=(p:Point,q:Point)=>({x:(p.x+q.x)/2,y:(p.y+q.y)/2});
+    const frame:RGB=blue?[138,162,200]:[166,137,110];
+    const cushion:RGB=blue?[210,224,246]:[247,239,220];
+    strip(mid(a,b),mid(d,c),span,0,.105,frame,frame);
+    strip(mid(a,b),mid(d,c),span*.9,.10,.165,frame,cushion);
+    strip(a,d,span*.13,.09,.235,frame,frame);
+  }
+  // Recessed plinth, wood base and stone top. The estimated .25 height
+  // meets the ceramic shell while staying below the recessed bowl (.264).
+  function vanity([a,b,,d]:Point[],cabinet=false){
+    const at=(u:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*.5,y:a.y+(b.y-a.y)*u+(d.y-a.y)*.5});
+    const depth=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
+    const base:RGB=blue?[138,159,192]:[149,123,98],wood:RGB=blue?[182,202,229]:[215,190,161];
+    const stone:RGB=blue?[217,229,248]:[226,215,196];
+    strip(at(.08),at(.92),depth*.76,0,.033,base,base);
+    strip(at(.025),at(.975),depth*.91,.033,.228,wood,wood);
+    if(cabinet){
+      strip(at(.008),at(.992),depth*.98,.228,.306,wood,stone);
+      strip(at(.2),at(.8),depth*.05,.306,.312,base,wood);
+    }else strip(at(0),at(1),depth,.228,.25,stone,stone);
+  }
+  // The first edge faces the aisle. Keep the recessed base, illustrative
+  // door leaves and hardware inside the measured footprint, even for a
+  // tapered bay or a mirrored return. Only the plan outline is measured.
+  function wardrobe(points:Point[]){
+    if(points.length!==4||!points.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y))||
+       points.every(p=>p.x<0)||points.every(p=>p.x>width)||
+       points.every(p=>p.y<0)||points.every(p=>p.y>height+rise))return;
+    const [a,b,c,d]=points;
+    const span=(p:Point,q:Point)=>Math.hypot(p.x-q.x,(p.y-q.y)/sine);
+    const run=span(a,b),depth=(span(a,d)+span(b,c))*.5;
+    if(!(depth>.1&&run>.1&&Math.abs((b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x))>.01))return;
+    const count=clamp(Math.round(run/depth),1,10);
+    const edge:RGB=blue?[110,136,179]:[132,94,66];
+    const oak:RGB=blue?[173,195,228]:[207,167,119];
+    const cap:RGB=blue?[198,217,243]:[226,197,158];
+    const pull:RGB=blue?[102,126,161]:[110,88,60];
+    const at=(u:number,v:number,z:number):Face=>({
+      x:(a.x+(b.x-a.x)*u)*(1-v)+(d.x+(c.x-d.x)*u)*v,
+      y:(a.y+(b.y-a.y)*u)*(1-v)+(d.y+(c.y-d.y)*u)*v-z*rise,z:z*rise,
+    });
+    const plank=(left:number,right:number,front:number,back:number,lo:number,hi:number,
+      color:RGB,top:RGB,shade=1)=>{
+      const rect=(z:number)=>[at(left,front,z),at(right,front,z),at(right,back,z),at(left,back,z)];
+      const base=rect(lo),lid=rect(hi);
+      for(let i=0;i<4;i++){
+        const j=(i+1)%4;
+        face([base[i],base[j],lid[j],lid[i]],color,shade*(i===0?1:i===2?.86:.9),false);
+      }
+      face(lid,top,shade,true);
+    };
+    plank(.018,.982,.13,.98,0,.037,edge,edge);
+    plank(0,1,.085,1,.037,.81,oak,edge);
+    plank(.006,.994,.075,.086,.04,.81,edge,edge);
+    // Narrow shadow reveals separate the front edges from the continuous
+    // oak cap. A few subtle bands follow the grain along the long axis.
+    plank(0,1,.107,1,.81,.82,oak,cap);
+    if(detail&&depth>12){
+      for(const [v,w,shade] of [[.135,.018,1.055],[.21,.07,.98],[.39,.029,.97],[.54,.12,1.015],[.81,.031,.975]]){
+        face([at(0,v,.82),at(1,v,.82),at(1,v+w,.82),at(0,v+w,.82)],cap,shade,true);
+      }
+    }
+    for(let i=0;i<count;i++){
+      const left=(i+.014)/count,right=(i+.986)/count;
+      plank(left,right,.026,.086,.04,.816,oak,oak,i%2?.985:1.02);
+      if(i>0&&i%2===0&&run/count>12){
+        const x=i/count,g=.012/count;
+        face([at(x-g,.108,.82),at(x+g,.108,.82),at(x+g,1,.82),at(x-g,1,.82)],cap,.88,true);
+      }
+      if(detail&&run/count>6){
+        const x=i%2?left+.076/count:right-.076/count;
+        plank(x-.017/count,x+.017/count,.003,.027,.325,.474,pull,cap);
+        // Matching end grain at each door joint reads from directly above.
+        face([at(left,.026,.816),at(right,.026,.816),at(right,.053,.816),at(left,.053,.816)],cap,1,true);
+      }
+    }
+  }
+  // Local coordinates follow the printed fixture, including rotated units.
+  // Extrude rounded ceramic shells with a recessed bowl. Only horizontal
+  // dimensions come from the drawing; heights and fittings are illustrative.
+  function fixture([a,b,c,d]:Point[],kind:'baths'|'basins'|'toilets'|'bidets',tap?:{u:number;v:number},rectangular=false,hand=false){
+    if([a,b,c,d].every(p=>p.x<0)||[a,b,c,d].every(p=>p.x>width)||
+       [a,b,c,d].every(p=>p.y<0)||[a,b,c,d].every(p=>p.y>height+rise))return;
+    const wc=kind==='toilets',bidet=kind==='bidets',tub=kind==='baths';
+    const porcelain:RGB=blue?[191,210,239]:[225,233,235],bowl:RGB=blue?[163,192,226]:[175,196,202];
+    const chrome:RGB=blue?[105,140,188]:[121,146,153];
+    const pos=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
+    const depth=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
+    const top=wc||bidet?.154:tub?.20:.30;
+    const n=detail?32:12;
+    const ring=(radius:number,z:number,round:number)=>{
+      const power=(x:number)=>Math.sign(x)*Math.abs(x)**round;
+      return Array.from({length:n},(_,i)=>{
+        const t=2*Math.PI*i/n;
+        const p=pos(.5+.49*radius*power(Math.cos(t)),(wc?pan.center:.5)+(wc?pan.radius:.49)*radius*power(Math.sin(t)));
+        return {...p,y:p.y-z*rise,z:z*rise};
+      });
+    };
+    const join=(lower:Face[],upper:Face[],color:RGB,flat:boolean)=>{
+      for(let i=0;i<n;i++){
+        const j=(i+1)%n;
+        face([lower[i],lower[j],upper[j],upper[i]],color,flat?1:.91+.08*Math.sin(2*Math.PI*i/n),flat);
+      }
+    };
+    const rim=ring(1,top,wc?1:bidet?.82:hand?.21:.38);
+    const lip=ring(wc?.66:hand?.82:rectangular?.61:.79,top,tub?.57:rectangular?.32:1);
+    const well=ring(wc?.42:hand?.70:rectangular?.48:.66,top-.036,tub?.57:rectangular?.32:1);
+    join(ring(wc||bidet?pan.foot:.92,tub||wc||bidet?0:top-.075,wc||bidet?1:.38),rim,porcelain,false);
+    face(well,bowl,1,true);
+    join(well,lip,porcelain,false);
+    join(lip,rim,crown,true);
+    if(wc){
+      strip(pos(tank.left,tank.center),pos(tank.right,tank.center),depth*tank.depth,0,.285,porcelain,crown);
+      strip(pos(.44,tank.center),pos(.56,tank.center),depth*.05,.285,.289,chrome,chrome);
+    }else if(hand){
+      strip(pos(.46,.065),pos(.54,.065),depth*.10,top,top+.045,chrome,chrome);
+      strip(pos(.5,.065),pos(.5,.56),depth*.075,top+.035,top+.045,chrome,chrome);
+      strip(pos(.45,.32),pos(.55,.32),depth*.07,top-.036,top-.03,chrome,chrome);
+    }else if(tub&&tap){
+      const {u,v}=tap,unit=Math.min(depth,Math.hypot(a.x-b.x,(a.y-b.y)/sine));
+      const x=u<.5?.046:.954,y=v<.5?.046:.954;
+      strip(pos(x-.06,y),pos(x+.06,y),unit*.105,top-.03,top+.048,chrome,chrome);
+      strip(pos(x,y),pos(u,v),unit*.065,top+.038,top+.052,chrome,chrome);
+      strip(pos(.46,.5),pos(.54,.5),unit*.065,top-.036,top-.029,chrome,chrome);
+    }else{
+      strip(pos(.455,.085),pos(.545,.085),depth*.075,top,top+.035,chrome,chrome);
+      strip(pos(.47,.165),pos(.53,.165),depth*.19,top+.025,top+.035,chrome,chrome);
+      strip(pos(.46,.31),pos(.54,.31),depth*.04,top-.036,top-.03,chrome,chrome);
+    }
+  }
+  function patioPiece([a,b,c,d]:Point[],chair:boolean) {
+    const span=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
+    const mid=(p:Point,q:Point)=>({x:(p.x+q.x)/2,y:(p.y+q.y)/2});
+    const frame:RGB=blue?[129,152,188]:[138,110,85];
+    const top:RGB=blue?[199,216,240]:chair?[165,183,173]:[213,185,151];
+    const height=chair?.153:.12;
+    strip(mid(a,b),mid(d,c),span*.69,0,height-.02,frame,frame);
+    strip(mid(a,b),mid(d,c),span,height-.025,height,frame,top);
+    if(chair)strip(a,d,span*.16,height-.02,.27,frame,top);
+  }
+  function roundTable([a,b,c]:Point[]) {
+    const base={x:(a.x+c.x)/2,y:(a.y+c.y)/2};
+    const radius=Math.hypot(a.x-b.x,(a.y-b.y)/sine)/2;
+    const edge:RGB=blue?[127,154,202]:[141,112,85];
+    const top:RGB=blue?[204,221,245]:[216,188,153];
+    const pos=(x:number,y:number)=>({x:base.x+x*radius,y:base.y+y*radius*sine});
+    strip(pos(-.27,0),pos(.27,0),radius*.54,0,.156,edge,edge);
+    const slices=detail?36:14;
+    const ring=(z:number)=>Array.from({length:slices},(_,i)=>{
+      const angle=i*2*Math.PI/slices;
+      const p=pos(Math.cos(angle),Math.sin(angle));
+      return {x:p.x,y:p.y-z*rise,z:z*rise};
+    });
+    const rim=ring(.18),underside=ring(.148);
+    for(let i=0;i<slices;i++){
+      const j=(i+1)%slices;
+      face([underside[i],underside[j],rim[j],rim[i]],edge,.88+.1*Math.sin(i*2*Math.PI/slices),false);
+    }
+    face(rim,top,1,true);
+  }
+  // A numbered flight has an observed direction. Fit all treads inside
+  // the run and follow the upper floor when its spacing is known.
+  function stair(points:Point[],steps:number,ascent:1|-1,factor=1) {
+    if(points.length!==4 || !Number.isInteger(steps)||steps<2||steps>48 ||
+       (ascent!==1 && ascent!==-1))return;
+    const [a,b,c,d]=points;
+    const at=(p:Point,q:Point,t:number)=>({x:p.x+(q.x-p.x)*t,y:p.y+(q.y-p.y)*t});
+    const depth=Math.hypot(d.x-a.x,(d.y-a.y)/sine)/steps;
+    if(!(depth>0))return;
+    const riser:RGB=blue?[130,153,190]:[154,137,116];
+    const tread:RGB=blue?[212,228,251]:[228,213,191];
+    const lip:RGB=blue?[140,161,205]:[168,145,120];
+    for(let i=0;i<steps;i++){
+      const along=(i+.5)/steps, z=factor*(ascent===1?i+1:steps-i)/steps;
+      strip(at(a,d,along),at(b,c,along),depth*1.005,0,z,riser,tread);
+      const nose=along-ascent*.415/steps;
+      strip(at(a,d,nose),at(b,c,nose),depth*.165,z-.006,z,riser,lip);
+    }
+  }
+  // Short-range contact shadow where a near return meets a wall. Suppress
+  // sampling on the bright top cut and at distant, unrelated occluders.
+  function finish() {
+    if(!detail)return;
+    const steps=Array.from({length:9},(_,i)=>Math.round(1+rise*.0028*i*i));
+    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+      const k=y*width+x,z=depth[k];
+      if(z<=0||z>=rise-.001)continue;
+      let v=0;
+      for(let sample=0;sample<steps.length;sample++){
+        const r=steps[sample];
+        const left=x>=r?depth[k-r]-z:0,right=x+r<width?depth[k+r]-z:0;
+        if(left>r*.5&&left<rise*.85)v+=.008;
+        if(right>r*.5&&right<rise*.85)v+=.007;
+      }
+      if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
+    }
+  }
+  return {strip,lining,post,track,swing,vanity,wardrobe,fixture,opening,doorway,jamb,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
+}
+
+function rings(paths:Point[][]) {
+  const shape=new Path2D();
+  for(const path of paths){
+    if(path.length<3)continue;
+    shape.moveTo(path[0].x,path[0].y);
+    for(let i=1;i<path.length;i++)shape.lineTo(path[i].x,path[i].y);
+    shape.closePath();
+  }
+  return shape;
+}
+
+export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:number,h:number,
+  padX:number,padY:number,focus:string|undefined,assembled:boolean,moving:boolean) {
+  if(!(w>0 && h>0 && scene.length && typeof Path2D!=='undefined'))return false;
+  const scale=Math.min(moving ? .92 : 1.9,Math.sqrt((moving?600000:2100000)/(w*h)),4096/Math.max(w,h));
+  const width=Math.ceil(w*scale),height=Math.ceil(h*scale);
+  if(canvas.width!==width)canvas.width=width;
+  if(canvas.height!==height)canvas.height=height;
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
+  if(!ctx)return false;
+  ctx.setTransform(scale,0,0,scale,padX*scale,padY*scale);
+  ctx.clearRect(-padX,-padY,width/scale,height/scale);
+  const light=document.createElement('canvas');
+  const base=scene[0];
+  const anchor=base.guides;
+  if(anchor && !assembled){
+    ctx.save();
+    ctx.setLineDash([2,4]);ctx.lineWidth=1;
+    ctx.strokeStyle='rgba(77,83,115,.45)';
+    for(const level of scene.slice(1)){
+      if(!level.guides)continue;
+      // Registration guides are paper coordinates, never extra structure.
+      const dy=level.guides[0].y-anchor[0].y;
+      const ends=[0,1,2,3].map(i=>anchor[i]).sort((a,b)=>a.x-b.x);
+      for(const p of [ends[0],ends[3]]){
+        ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(p.x,p.y+dy);ctx.stroke();
+      }
+      if(!level.cover && level.footprints.length>1 && base.footprints.length){
+        ctx.save();ctx.translate(0,dy);
+        ctx.strokeStyle='rgba(80,94,129,.39)';ctx.setLineDash([4,3]);
+        ctx.stroke(rings(base.footprints));ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
+  for(const f of scene){
+    const paths=f.footprints.length?f.footprints:f.rooms.map(r=>r.points);
+    if(!paths.length)continue;
+    const slab=rings(paths);
+    const blue=scene.length>1&&f.active;
+    const {edge,rise}=f;
+    const vanities=[...vanityTops(f),...f.insetCounters,...f.serviceCounters];
+    const gauge=clamp(rise/Math.cos(f.tilt)*.078,1.8,16);
+    const thickness=clamp(rise*.105,2,13);
+    const walls=new Path2D();
+    for(const wall of f.walls){
+      walls.moveTo(wall.a.x,wall.a.y);
+      walls.lineTo(wall.b.x,wall.b.y);
+    }
+    ctx.save();
+    ctx.lineJoin='round';
+    if(f.cover){
+      // A low roof plane, not a walkable level. Never add a room, a
+      // vertical perimeter or a measurement. Keep stair voids independent.
+      const border=rings([f.cover.outer]);
+      const roof=rings([f.cover.outer,...f.stairs]);
+      ctx.save();
+      ctx.translate(0,thickness);
+      ctx.fillStyle=blue?'#8ea6ce':'#c3c0bd';
+      if(!moving){
+        ctx.shadowOffsetY=scale*(assembled?3:12);
+        ctx.shadowColor='rgba(44,40,47,.23)';ctx.shadowBlur=scale*(assembled?6:20);
+      }
+      ctx.fill(roof,'evenodd');
+      ctx.restore();
+      ctx.save();
+      const finish=ctx.createLinearGradient(edge.left,edge.top,edge.right,edge.bottom);
+      finish.addColorStop(0,blue?'#dce7fa':'#e6e7e6');
+      finish.addColorStop(.52,blue?'#e7edfc':'#f0eeea');
+      finish.addColorStop(1,blue?'#d5e0f6':'#dbdddb');
+      ctx.fillStyle=finish;
+      ctx.fill(roof,'evenodd');
+      ctx.strokeStyle=blue?'#456dde':'#aca69e';
+      ctx.lineWidth=blue?1.4:1;ctx.stroke(border);
+      ctx.strokeStyle=blue?'#a7bce2':'#cecac4';ctx.stroke(rings([f.cover.inner]));
+      if(!moving){
+        // Catch the shadows of the actual walls on this roof alone.
+        ctx.clip(roof,'evenodd');
+        ctx.shadowOffsetX=scale*Math.min(36,rise*.55);
+        ctx.shadowOffsetY=scale*Math.min(40,rise*.72);
+        ctx.shadowColor='rgba(53,50,45,.21)';
+        ctx.shadowBlur=scale*clamp(rise*.4,3,26);
+        ctx.fillStyle='rgba(72,66,59,.8)';
+        ctx.fill(slab,'evenodd');
+      }
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.translate(0,thickness);
+    ctx.fillStyle=blue?'#96ade0':'#bdb8b3';
+    if(!moving){
+      ctx.shadowOffsetY=(f.cover?thickness*.7:clamp(rise*.3,6,25))*scale;
+      ctx.shadowOffsetX=clamp(rise*.12,3,14)*scale;
+      ctx.shadowColor='rgba(40,34,41,.25)';
+      ctx.shadowBlur=scale*(f.cover?6:clamp(rise*.54,10,42));
+    }
+    ctx.fill(slab,'evenodd');
+    ctx.shadowColor='rgba(40,36,39,.2)';
+    ctx.shadowBlur=moving?0:scale*6;
+    ctx.shadowOffsetX=0;ctx.shadowOffsetY=moving?0:scale*3;
+    ctx.fill(slab,'evenodd');
+    if(blue&&!assembled){
+      ctx.shadowColor='transparent';
+      ctx.lineWidth=2;ctx.strokeStyle='#205eff';ctx.stroke(slab);
+    }
+    ctx.restore();
+    const stone=ctx.createLinearGradient(edge.left,edge.top,edge.right,edge.bottom);
+    stone.addColorStop(0,blue?'#dce7ff':'#ebe6df');
+    stone.addColorStop(.52,blue?'#eaf0ff':'#f6f1ed');
+    stone.addColorStop(1,blue?'#d4e2ff':'#ece6de');
+    ctx.fillStyle=stone;
+    ctx.fill(slab,'evenodd');
+    ctx.save();
+    ctx.clip(slab,'evenodd');
+    // A restrained finish distinguishes the measured outdoor side of
+    // a threshold. The colour and the parapet height are illustrative.
+    for(const deck of f.decks){
+      const [a,b]=deck;
+      const finish=ctx.createLinearGradient(a.x,a.y,b.x,b.y);
+      finish.addColorStop(0,blue?'#c2d5ee':'#d7c6b3');
+      finish.addColorStop(.28,blue?'#d1e1f7':'#eadac6');
+      finish.addColorStop(1,blue?'#d8e6fa':'#ede2d1');
+      ctx.fillStyle=finish;
+      ctx.fill(rings([deck]));
+    }
+    // A flat rug follows the slab, beneath contact shadows and furniture.
+    for(const rug of f.rugs){
+      const [a,b,c]=rug;
+      const textile=ctx.createLinearGradient(a.x,a.y,c.x,c.y);
+      textile.addColorStop(0,blue?'#c3d6f1':'#d6cebf');
+      textile.addColorStop(1,blue?'#dce8f8':'#e5ded2');
+      ctx.fillStyle=textile;
+      ctx.fill(rings([rug]));
+      if(!moving){
+        const center={x:(a.x+c.x)/2,y:(a.y+c.y)/2};
+        ctx.lineWidth=clamp(Math.hypot(a.x-b.x,a.y-b.y)*.006,.4,2);
+        ctx.strokeStyle=blue?'#b4cbe7':'#c3b9a7';
+        for(const scale of [.91,.955]){
+          const inset=rug.map(p=>({x:center.x+(p.x-center.x)*scale,y:center.y+(p.y-center.y)*scale}));
+          ctx.stroke(rings([inset]));
+        }
+      }
+    }
+    if(f.active && focus){
+      const selected=f.rooms.find(r=>r.id===focus);
+      if(selected){
+        const path=rings([selected.points]);
+        ctx.fillStyle='rgba(41,104,255,.39)';
+        ctx.fill(path);ctx.lineWidth=3;ctx.strokeStyle='#184af6';ctx.stroke(path);
+      }
+    }
+    if(!moving){
+      if(f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||vanities.length||f.toilets.length||f.bidets.length||f.wardrobes?.length){
+        ctx.save();
+        ctx.shadowColor='rgba(68,49,33,.42)';
+        ctx.shadowOffsetY=scale*rise*.055;
+        ctx.shadowBlur=scale*rise*.11;
+        // Keep contact shadows under the feet. A solid quadrilateral
+        // beneath a curved chair would look like a second plinth.
+        const inset=(r:Point[],scale:number)=>{
+          const center={x:(r[0].x+r[2].x)/2,y:(r[0].y+r[2].y)/2};
+          return r.map(p=>({x:center.x+(p.x-center.x)*scale,y:center.y+(p.y-center.y)*scale}));
+        };
+        const lounge=[...f.sofas,...f.lowTables].map(r=>inset(r,.85));
+        for(const cabinet of f.wardrobes??[])lounge.push(inset(cabinet,.93));
+        for(const chair of [...f.armchairs,...f.sideTables])lounge.push(inset(chair,.59));
+        ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...vanities.map(r=>inset(r,.8)),
+          ...f.toilets.flatMap(q=>panContact(q,true)),...f.bidets.flatMap(q=>panContact(q,false)),...f.beds,
+          ...lounge,...f.loungers,...f.chairs,...f.coffeeTables]));
+        ctx.restore();
+      }
+      // Low sun, broad sky and contact occlusion. Clip the shadows to the
+      // measured surface so light cannot create a bridge over a courtyard.
+      ctx.strokeStyle='#b9b4b1';
+      ctx.lineWidth=gauge*.91;
+      for(const [blur,dx,dy,color] of [[.33,.16,.095,.34],[.11,.02,.02,.32],[.052,0,0,.3]]){
+        ctx.shadowBlur=scale*Math.min(36,Math.max(1,blur*rise));
+        ctx.shadowOffsetX=scale*dx*rise;
+        ctx.shadowOffsetY=scale*dy*rise;
+        ctx.shadowColor='rgba(51,41,39,'+color+')';
+        ctx.stroke(walls);
+      }
+    }
+    ctx.restore();
+    // Without a direction on this sheet keep a recessed stair symbol.
+    // Count the visible intervals without guessing a second flight.
+    for(const [i,stair] of f.stairs.entries()){
+      const run=f.stairRuns[i];
+      if(run?.ascent)continue;
+      const shape=rings([stair]);
+      ctx.fillStyle=blue?'#c2d2ef':'#d9c9b4';ctx.fill(shape);
+      ctx.strokeStyle=blue?'#637da5':'#857057';ctx.lineWidth=.85;ctx.stroke(shape);
+      const [a,b,c,d]=stair;
+      const len=Math.hypot((a.x-d.x),(a.y-d.y)/Math.sin(f.tilt));
+      const span=Math.hypot(a.x-b.x,(a.y-b.y)/Math.sin(f.tilt));
+      const ticks=run?.steps??clamp(Math.round(4*len/Math.max(1,span)),5,24);
+      ctx.beginPath();
+      for(let j=1;j<ticks;j++){
+        ctx.moveTo(a.x+(d.x-a.x)*j/ticks,a.y+(d.y-a.y)*j/ticks);
+        ctx.lineTo(b.x+(c.x-b.x)*j/ticks,b.y+(c.y-b.y)*j/ticks);
+      }
+      ctx.stroke();
+    }
+    // Bound the depth and colour allocations to the visible floor.
+    const x0=Math.max(0,Math.floor((padX+edge.left-gauge*2)*scale));
+    const x1=Math.min(width,Math.ceil((padX+edge.right+gauge*2)*scale));
+    const y0=Math.max(0,Math.floor((padY+edge.top-rise*f.stairFactor-gauge*2)*scale));
+    const y1=Math.min(height,Math.ceil((padY+edge.bottom+gauge*2)*scale));
+    if(x1>x0 && y1>y0){
+      light.width=x1-x0;light.height=y1-y0;
+      const part=light.getContext('2d',{willReadFrequently:true});
+      if(!part)return false;
+      const pixels=part.createImageData(light.width,light.height);
+      const screen=(p:Point)=>({x:(padX+p.x)*scale-x0,y:(padY+p.y)*scale-y0});
+      const mesh=lightBuffer(light.width,light.height,pixels.data,rise*scale,f.tilt,blue,!moving);
+      for(const deck of f.decks)for(let j=0;j<3;j++){
+        const a=screen(deck[j]),b=screen(deck[j+1]),g=gauge*scale;
+        mesh.strip(a,b,g*.66,0,.24,undefined,undefined,g*.30);
+        mesh.strip(a,b,g*.75,.24,.27,blue?[164,182,214]:[194,182,163],undefined,g*.32);
+      }
+      for(const {a,b} of f.rails)mesh.strip(screen(a),screen(b),gauge*scale*.72,0,.12);
+      for(const {a,b,square} of f.posts)mesh.post(screen(a),screen(b),gauge*scale,square);
+      for(const {a,b,panels} of f.sliders)mesh.slider(screen(a),screen(b),gauge*scale,panels);
+      for(const {a,b} of f.thresholds)mesh.strip(screen(a),screen(b),gauge*scale,0,.022,[207,206,205],[222,221,219]);
+      for(const [i,stair] of f.stairs.entries()){
+        const run=f.stairRuns[i];
+        if(run?.ascent)mesh.stair(stair.map(screen),run.steps,run.ascent,f.stairFactor);
+      }
+      for(const q of f.wardrobes??[])mesh.wardrobe(q.map(screen));
+      for(const q of vanities)mesh.vanity(q.map(screen));
+      for(const q of f.serviceCabinets)mesh.vanity(q.map(screen),true);
+      for(const q of f.serviceSinks)mesh.fixture(q.map(screen),'basins');
+      for(const kind of ['baths','basins','toilets','bidets'] as const)
+        for(const [i,q] of f[kind].entries()){
+          const inset=kind==='basins'&&f.insetCounters.some(top=>
+            insideRoom({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2},top));
+          const backing=kind==='basins'?f.basinFaces?.[i]:undefined;
+          if(backing)mesh.lining(backing.map(screen),gauge*scale);
+          mesh.fixture(q.map(screen),kind,kind==='baths'?f.bathTaps[i]:undefined,inset||!!backing,!!backing);
+        }
+      for(const {a,b} of f.panelTracks)mesh.track(screen(a),screen(b),gauge*scale);
+      for(const {a,b} of f.swingPairs)mesh.swing(screen(a),screen(b),gauge*scale);
+      // A recessed approach stays passable. Its low sill identifies
+      // the observed line without asserting an unsupported door height.
+      for(const {a,b} of f.slidingAccess){
+        // Only show dressing runners when two distinct aisle fronts
+        // flank the measured opening. Leave the entire passage clear.
+        const sine=Math.sin(f.tilt);
+        const gap=(p:Point,q:Point)=>Math.hypot(p.x-q.x,(p.y-q.y)/sine);
+        const span=gap(a,b);
+        const nextTo=(v:Point)=>f.wardrobes?.find(([p,q])=>Math.min(gap(v,p),gap(v,q))<.46*span);
+        const first=nextTo(a),last=nextTo(b);
+        if(first&&last&&first!==last&&span>.01){
+          const dx=(b.x-a.x)/span,dy=(b.y-a.y)/sine/span;
+          for(const d of [-.16,.16]){
+            const rail=(p:Point)=>screen({x:p.x-d*dy*gauge,y:p.y+d*dx*gauge*sine});
+            mesh.strip(rail(a),rail(b),gauge*scale*.13,0,.005,[138,137,135],[165,163,158]);
+          }
+          continue;
+        }
+        if(!f.insetCounters.some(([p,q,,r])=>{
+          const dx=q.x-p.x,dy=(q.y-p.y)/Math.sin(f.tilt);
+          const length=Math.hypot(dx,dy),sin=Math.sin(f.tilt);
+          const along=(x:Point)=>((x.x-p.x)*dx+(x.y-p.y)*dy/sin)/(length*length);
+          const side=(x:Point)=>((x.y-p.y)*dx/sin-(x.x-p.x)*dy)/(length*length);
+          return length>0&&[a,b].every(v=>along(v)>.05&&along(v)<.95&&side(v)*side(r)>0&&
+            Math.abs(side(v))>.65&&Math.abs(side(v))<1.3)&&Math.abs(side(a)-side(b))<.04;
+        }))continue;
+        mesh.strip(screen(a),screen(b),gauge*scale*.32,0,.012,[184,178,171],[199,195,189]);
+      }
+      for(const bed of f.beds)mesh.bed(bed.map(screen));
+      for(const kind of ['sofas','armchairs','lowTables'] as const)
+        for(const item of f[kind])mesh.livingPiece(item.map(screen),kind);
+      for(const table of f.sideTables)mesh.roundTable(table.map(screen));
+      for(const seat of f.loungers)mesh.lounger(seat.map(screen));
+      for(const chair of f.chairs)mesh.patioPiece(chair.map(screen),true);
+      for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);
+      for(const table of f.tables)mesh.roundTable(table.map(screen));
+      for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
+      const cap=wallEnds([...f.doors,...f.passages,...f.halls,...f.sideAccess,...f.suiteAccess,...f.slidingAccess],f.tilt,gauge*scale);
+      for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,1,undefined,undefined,cap(a,b),cap(b,a));
+      for(const {a,b} of f.jambs)mesh.jamb(screen(a),screen(b),gauge*scale);
+      for(const {a,b} of [...f.doors,...f.passages])mesh.doorway(screen(a),screen(b),gauge*scale);
+      mesh.finish();
+      part.putImageData(pixels,0,0);
+      ctx.save();
+      ctx.resetTransform();
+      ctx.drawImage(light,x0,y0);
+      ctx.restore();
+      // The blue overlay is an interactive highlight, not a new wall.
+      // Carry it to the cut plane so that a small selected room is still
+      // visible when a partition hides its floor.
+      const selected=f.active && focus ? f.rooms.find(room=>room.id===focus) : undefined;
+      if(selected){
+        const points=selected.points;
+        const roof=points.map(p=>({x:p.x,y:p.y-rise}));
+        ctx.save();
+        ctx.fillStyle='rgba(25,92,255,.13)';
+        points.forEach((a,i)=>{
+          const j=(i+1)%points.length,b=points[j];
+          if(a.x<=b.x)return;
+          ctx.fill(rings([[a,b,roof[j],roof[i]]]));
+        });
+        const top=rings([roof]);
+        ctx.strokeStyle='#164cfc';ctx.lineWidth=1.6;
+        ctx.fillStyle='rgba(33,90,254,.24)';ctx.fill(top);ctx.stroke(top);
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+  }
+  return true;
+}

@@ -1,0 +1,378 @@
+'use client';
+
+import { useEffect, useMemo, useState, useRef } from 'react';
+import {afterPdfPaint,launchVolume,type VolumeLaunch,type VolumeRequest} from './volume-launch';
+import type {SplitPdfOptions} from './split-pdf';
+import {duringSplitGrant} from '../../../lib/progressive-workspace-load';
+import {requestPlanFile} from '../copilot/plan-file-client';
+import {connectChecks,initialCheckMask} from './volume-share';
+import { supabaseBrowser } from '../../../lib/supabase-browser';
+import type { Lang } from '../../../../lib/copilot/contracts';
+import {
+  acceptsSource, adjacentSheets, combineLevels, sheetGeometry, visibleLevel, legacyPlanRef,
+  type SheetGeometry, type VolumeInput, type VolumeSheet,
+} from './volume-source';
+
+type Ticket = VolumeSheet & { userId:string; lang:Lang; pilotUrl?:string; page:number };
+type Phase='access'|'retry'|'reading'|'geometry';
+type Receipt = { ticket:Ticket; phase?:Phase; result?:SheetGeometry; error?:string };
+
+async function sessionFor(owner: string, signal: AbortSignal) {
+  const { data:{session}, error } = await supabaseBrowser.auth.getSession();
+  signal.throwIfAborted();
+  if (error || !session?.access_token || session.user.id !== owner || session.user.is_anonymous) throw Error('SESSION');
+  return session;
+}
+
+// A neighbouring older sheet has no mounted URL and no asset UUID in
+// its reference. Resolve the visible registry link for this exact user,
+// then compare both the asset and signed path with the separate file grant.
+async function companionGrant(ticket:Ticket,token:string,signal:AbortSignal){
+  if(!legacyPlanRef(ticket.revision))throw Error('FORBIDDEN');
+  const {boundedRead}=await import('../../../lib/bounded-read');
+  const result=await boundedRead(async requestSignal=>{
+    const response=await fetch('/api/storage/resolve',{method:'POST',signal:requestSignal,
+      cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json',
+        Authorization:'Bearer '+token,'X-BuildTrack-Client':'web','X-BuildTrack-Client-Version':'web-current',
+        'X-BuildTrack-Media-Protocol':'1'},
+      body:JSON.stringify({refs:[ticket.revision],planHint:ticket.planId})});
+    if(response.status===408||response.status===504)throw Error('TIMEOUT');
+    if(!response.ok)throw Error('FORBIDDEN');
+    return await response.json();
+  },{signal,timeoutMs:12_000,retries:0});
+  const item=result?.assets?.[0];
+  if(!Array.isArray(result?.assets)||result.assets.length!==1||item?.ref!==ticket.revision||
+      typeof item?.url!=='string'||!item.url.startsWith('https://')||!item.assetId||
+      !Number.isSafeInteger(item.expiresAt)||item.expiresAt<=Date.now())throw Error('FORBIDDEN');
+  return {currentUrl:item.url as string,assetId:item.assetId as string};
+}
+
+// One viewer, one previously computed shape. No storage, URL, grant, PDF
+// bytes or pins. A fresh server-authorized payload is mandatory on every use.
+export function shapeMemo(){
+  let item:{key:string;shape:SheetGeometry;until:number}|undefined;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  function clear(){clearTimeout(timer);item=undefined;}
+  function save(key:string,shape:SheetGeometry){
+    clear();
+    if(!key||shape.level.pins.length||shape.level.quality?.share)return;
+    item={key,shape,until:performance.now()+90000};
+    timer=setTimeout(clear,90000);
+  }
+  async function get(key:string){
+    const row=item;
+    if(!row||row.key!==key||performance.now()>=row.until)return;
+    const review=row.shape.level.quality?.review;
+    if(review){
+      const {readReview}=await import('./volume-learning');
+      if(JSON.stringify(readReview(review))!==JSON.stringify(review))return;
+    }else if(row.shape.withChecks||row.shape.level.footprints?.length)return;
+    return item===row?row.shape:undefined;
+  }
+  return {save,get,clear,has:()=>!!item&&item.until>performance.now()};
+}
+async function shapeKey(input:unknown[]){
+  try{
+    const bytes=new TextEncoder().encode(JSON.stringify(input));
+    if(bytes.length>8000000)return '';
+    const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+    return Array.from(digest).join('.');
+  }catch{return '';}
+}
+
+async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,token:string,signal:AbortSignal,split=false){
+  signal.throwIfAborted();
+  const read=()=>requestPlanFile({task:'plan',projectId,planId,page,lang},{
+    Authorization:'Bearer '+token,'X-BuildTrack-Client':'web',
+    'X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
+    ...(split?{'X-BuildTrack-Split':'1','X-BuildTrack-Volume-Checks':'families-v1','X-BuildTrack-Binding':'r2-v3'}:{}),
+  },signal,false);
+  return split ? duringSplitGrant(read) : read();
+}
+
+export function startVolumeRead(scope:VolumeRequest,options?:SplitPdfOptions){
+  void import('./volume-tools').catch(()=>undefined);
+  void import('./VolumeViewer').catch(()=>undefined);
+  return launchVolume(scope,sessionFor,(target,token,signal)=>
+    requestVolumeFile(target,token,signal,process.env.NEXT_PUBLIC_VERCEL_ENV==='preview' && !!target.version),options);
+}
+
+export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:(step:Phase)=>void,
+  memo?:ReturnType<typeof shapeMemo>,launch?:VolumeLaunch):Promise<SheetGeometry & {initialMask?:number}> {
+  const { userId, projectId, planId, page, lang, pilotUrl } = ticket;
+  signal.throwIfAborted();
+  if (!projectId || !userId || !planId || !ticket.revision || !Number.isSafeInteger(page) ||
+      page < 1 || page > 9999) throw Error('FORBIDDEN');
+  phase?.('access');
+  const session = await sessionFor(userId,signal);
+  let result: SheetGeometry;
+  let initialMask:number|undefined;
+  let pending:{key:string;shape:SheetGeometry}|undefined;
+  if (pilotUrl !== undefined) {
+    // openWebPdf owns the grant and revocation. Read the mounted bytes
+    // locally only; never obtain a substitute URL through the legacy path.
+    if (!pilotUrl.startsWith('blob:' + location.origin + '/') || ticket.currentUrl !== pilotUrl) throw Error('FORBIDDEN');
+    const response = await fetch(pilotUrl,{signal,credentials:'omit',cache:'no-store',redirect:'error'});
+    if (response.status !== 200 || response.redirected) throw Error('FORBIDDEN');
+    const pdf = await response.blob();
+    if (pdf.type !== 'application/pdf' || pdf.size > 48*1024*1024 ||
+        (await pdf.slice(0,5).text()) !== '%PDF-') throw Error('INPUT');
+    signal.throwIfAborted();
+    const { readBlob } = await import('../copilot/read-file');
+    signal.throwIfAborted();
+    phase?.('reading');
+    const part = await readBlob(pdf,{page,plan:true,question:'',selectedPageText:true},signal);
+    signal.throwIfAborted();
+    phase?.('geometry');
+    result = await sheetGeometry(ticket,part.analysis,{version:0,revisions:[]},[],lang,undefined,part.images?.[0]);
+  } else {
+    const [{ preparedPart },{ initialReviews }] = await Promise.all([
+      import('../../../../lib/copilot/prepared-plan'),
+      import('../../../../lib/copilot/plan-initial-reviews'),
+    ]);
+    signal.throwIfAborted();
+    // One retry shared by the two grant steps for this selection only. Keep the
+    // original lifetime and signal, and never replay a successful file request.
+    let retried = false;
+    async function readGrant<T>(read:()=>Promise<T>):Promise<T> {
+      try { return await read(); }
+      catch (error) {
+        signal.throwIfAborted();
+        const transient = error instanceof Error && (error.message === 'TIMEOUT' ||
+          ('code' in error && (error.code === 'READ_TIMEOUT'||error.code === 'PLAN_GATEWAY')));
+        if (retried || !transient) throw error;
+        retried = true;
+        phase?.('retry');
+        if ((await sessionFor(userId,signal)).access_token !== session.access_token) throw Error('SESSION');
+        signal.throwIfAborted();
+        return read();
+      }
+    }
+    // Fetch only the reconstruction code while the file grant is pending.
+    // No PDF or analysis is read here. Retry the normal import on demand.
+    if(!memo?.has())void import('./volume-tools').catch(()=>undefined);
+    let fromLaunch=false;
+    const file=await readGrant(()=>{
+      const current=ticket.currentUrl?launch?.take(ticket,session.access_token,signal):undefined;
+      fromLaunch=!!current;
+      return current??requestVolumeFile(ticket,session.access_token,signal);
+    });
+    signal.throwIfAborted();
+    const registry=!ticket.currentUrl&&!ticket.revision.startsWith('btmedia://')
+      ? await readGrant(() => companionGrant(ticket,session.access_token,signal)):undefined;
+    signal.throwIfAborted();
+    if (registry && registry.assetId!==file.assetId ||
+        !acceptsSource(registry?{...ticket,currentUrl:registry.currentUrl}:ticket,file)) throw Error('FORBIDDEN');
+    phase?.('reading');
+    const {assetId} = file;
+    const scope = { projectId,planId,lang,page,assetId,pinLinks:true,roomExamples:true } as const;
+    const reviews = initialReviews(userId,scope,file.reviews);
+    const memory = reviews?.(userId,scope) ?? await (await import('../copilot/client')).requestPlanMemory(userId)(scope,signal);
+    signal.throwIfAborted();
+    const prepared = preparedPart(file.prepared,planId,assetId,page);
+    const part = prepared ?? await (await import('../copilot/read-file')).readSource(file.url,{plan:true,page,question:''},signal);
+    signal.throwIfAborted();
+    phase?.('geometry');
+    const image=part.images?.[0];
+    const key=memo&&prepared?await shapeKey([userId,projectId,planId,ticket.revision,ticket.version,
+      ticket.label,ticket.building,lang,assetId,page,part.analysis,image,memory]):'';
+    const cached=key?await memo?.get(key):undefined;
+    signal.throwIfAborted();
+    const shape=cached??await sheetGeometry(ticket,part.analysis,memory,[],lang,assetId,image,userId);
+    if(key&&!cached)pending={key,shape};
+    if(fromLaunch && file.url===ticket.currentUrl && reviews && prepared && shape.withChecks)
+      initialMask=initialCheckMask(file.volumeChecks,shape.level.quality?.review);
+    const pins=file.planPins??[];
+    const check=shape.withChecks;
+    result={...shape,level:{...shape.level,pins},withChecks:check?kinds=>({...check(kinds),pins}):undefined};
+  }
+  if ((await sessionFor(userId,signal)).access_token !== session.access_token) throw Error('SESSION');
+  if(pending)memo?.save(pending.key,pending.shape);
+  return initialMask===undefined?result:{...result,initialMask};
+}
+
+// A provisional rendition may use only the PDF that is already completely
+// loaded and painted in the reader. It never fetches a file or reads reviews.
+// Do not promote it if the authoritative check fails or the sheet changes.
+export async function mountedVolume(ticket:Ticket,read:()=>Promise<Blob|undefined>,signal:AbortSignal){
+  if(ticket.pilotUrl!==undefined||!ticket.currentUrl||ticket.page<1||!ticket.revision)return;
+  const session=await sessionFor(ticket.userId,signal);
+  const local=await read();
+  signal.throwIfAborted();
+  if(!local||local.type!=='application/pdf'||!local.size||local.size>8*1024*1024)return;
+  const {readBlob}=await import('../copilot/read-file');
+  signal.throwIfAborted();
+  const part=await readBlob(local,{page:ticket.page,plan:true,question:'',selectedPageText:true},signal);
+  signal.throwIfAborted();
+  if(!part.images?.[0]||!part.analysis)return;
+  const snapshot=await sheetGeometry(ticket,part.analysis,{version:0,revisions:[]},[],ticket.lang,undefined,part.images[0]);
+  signal.throwIfAborted();
+  if(!snapshot.level.footprints?.length||(await sessionFor(ticket.userId,signal)).access_token!==session.access_token)return;
+  return {...snapshot,uncertain:true,level:{...snapshot.level,quality:undefined,pins:[],texture:undefined}};
+}
+
+export async function syncChecks(owner:string,body:object,signal:AbortSignal){
+  const session=await sessionFor(owner,signal);
+  const {boundedRead}=await import('../../../lib/bounded-read');
+  const readOnly='add' in body&&body.add===0&&'remove' in body&&body.remove===0;
+  // A read may retry once. Never replay a mutation on an ambiguous reply.
+  const mask=await boundedRead(async requestSignal=>{
+    const response=await fetch('/api/volume-checks',{method:'POST',cache:'no-store',redirect:'error',
+      signal:requestSignal,headers:{
+        'Content-Type':'application/json',Authorization:'Bearer '+session.access_token,
+        'X-BuildTrack-Client':'web','X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
+      },body:JSON.stringify(body)});
+    if(!response.ok){
+      if([408,502,503,504].includes(response.status))throw Object.assign(Error('PROFILE'),{status:response.status});
+      throw Error('PROFILE');
+    }
+    return (await response.json()).mask;
+  },{signal,timeoutMs:readOnly?10000:16000,retries:readOnly?1:0});
+  if((await sessionFor(owner,signal)).access_token!==session.access_token)throw Error('SESSION');
+  return mask;
+}
+
+function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: number, extra: boolean,launch?:VolumeLaunch) {
+  const { userId, lang } = input;
+  const {projectId,planId,label,revision,version,building,currentUrl,page=1} = sheet ?? {};
+  const pilotUrl = extra ? undefined : input.pilotUrl;
+  const enabled = input.enabled && !!sheet;
+  // Include primary identity in the comparison scope, so a late second
+  // floor cannot follow the user into a different building or revision.
+  const owner = extra ? JSON.stringify([input.planId,input.revision,input.version,input.page]) : '';
+  const ticket = useMemo<Ticket|undefined>(() => enabled && userId && projectId && planId && revision
+    ? {userId,lang,projectId,planId,label:label ?? '',revision,version,building,currentUrl,pilotUrl,page}
+    : undefined,[enabled,userId,lang,projectId,planId,label,revision,version,building,currentUrl,pilotUrl,page,owner,attempt]);
+  const memo=useMemo(()=>!extra&&!pilotUrl&&userId&&currentUrl?shapeMemo():undefined,
+    [extra,pilotUrl,userId,projectId,planId,page,revision,version,currentUrl,lang,attempt]);
+  useEffect(()=>{
+    if(!memo)return;
+    const {data:{subscription}}=supabaseBrowser.auth.onAuthStateChange((event,session)=>{
+      if(event==='SIGNED_OUT'||event==='USER_UPDATED'||event==='PASSWORD_RECOVERY'||
+        session?.user.id!==userId||session?.user.is_anonymous)memo.clear();
+    });
+    const hide=()=>{if(document.hidden)memo.clear();};
+    window.addEventListener('pagehide',memo.clear);
+    document.addEventListener('visibilitychange',hide);
+    return ()=>{
+      memo.clear();subscription.unsubscribe();
+      window.removeEventListener('pagehide',memo.clear);
+      document.removeEventListener('visibilitychange',hide);
+    };
+  },[memo,userId]);
+  const [last,setLast] = useState<Receipt>();
+  const [local,setLocal]=useState<{ticket:Ticket;preview:SheetGeometry}>();
+  const mounted=useRef(input.mountedPdf);
+  const paintReady=useRef<((read:VolumeInput['mountedPdf'])=>void)|undefined>(undefined);
+  useEffect(()=>{
+    mounted.current=input.mountedPdf;
+    paintReady.current?.(input.mountedPdf);
+  },[input.mountedPdf]);
+  useEffect(() => {
+    setLast(undefined);setLocal(undefined);
+    if (!ticket) return;
+    const control = new AbortController();
+    const {signal} = control;
+    const draft=new AbortController();
+    const paint=!extra&&!ticket.pilotUrl?afterPdfPaint<NonNullable<VolumeInput['mountedPdf']>>(memo?.has()?1150:400,read=>{
+      if(signal.aborted||draft.signal.aborted)return;
+      void mountedVolume(ticket,read,draft.signal).then(preview=>{
+        if(preview&&!signal.aborted&&!draft.signal.aborted)setLocal({ticket,preview});
+      }).catch(()=>{ /* The standard read is independent of the local preview. */ });
+    }):undefined;
+    paintReady.current=paint?.update;
+    paint?.update(mounted.current);
+    const stopDraft=()=>{paint?.cancel();draft.abort();};
+    signal.addEventListener('abort',stopDraft,{once:true});
+    const deny = () => {
+      if (signal.aborted) return;
+      memo?.clear();control.abort();
+      setLast({ticket,error:'FORBIDDEN'});
+    };
+    const hide = () => { if (document.hidden) deny(); };
+    const {data:{subscription}} = supabaseBrowser.auth.onAuthStateChange((event,session) => {
+      if (event === 'SIGNED_OUT' || event === 'USER_UPDATED' || event === 'PASSWORD_RECOVERY' ||
+          !session || session.user.id !== userId || session.user.is_anonymous) deny();
+    });
+    window.addEventListener('pagehide',deny);
+    document.addEventListener('visibilitychange',hide);
+    const expires = setTimeout(deny,180_000);
+    hide();
+    queueMicrotask(() => {
+      if (signal.aborted) return;
+      void readVolumeSheet(ticket,signal,phase=>{
+        if(phase==='reading'||phase==='geometry')stopDraft();
+        if(!signal.aborted)setLast({ticket,phase});
+      },memo,attempt===0?launch:undefined).then(({initialMask,...result}) => {
+        stopDraft();
+        if(signal.aborted)return;
+        setLocal(undefined);setLast({ticket,result});
+        const review=result.level.quality?.review;
+        if(review&&result.withChecks){
+          let checked=result.level,previous='';
+          connectChecks(ticket,review,signal,(body,scope)=>syncChecks(userId,body,scope),share=>{
+            if(signal.aborted)return;
+            const key=share.shared.join(',');
+            if(previous!==key){
+              checked=result.withChecks!(share.shared);
+              previous=key;
+            }
+            if(!checked.quality)return;
+            const level={...checked,quality:{...checked.quality,share}};
+            setLast({ticket,result:{...result,level,uncertain:result.uncertain||!!checked.quality.report.remaining}});
+          },undefined,initialMask);
+        }
+      }).catch(e => {
+        stopDraft();
+        if (!signal.aborted){memo?.clear();setLocal(undefined);setLast({ticket,error:e instanceof Error ? e.message : 'UNAVAILABLE'});}
+      });
+    });
+    return () => {
+      paintReady.current=undefined;
+      clearTimeout(expires);
+      control.abort();
+      subscription.unsubscribe();
+      window.removeEventListener('pagehide',deny);
+      document.removeEventListener('visibilitychange',hide);
+    };
+  },[ticket,userId,extra,memo,launch,attempt]);
+  if (!ticket) return {loading:false,error:enabled ? 'FORBIDDEN' : undefined};
+  if (last?.ticket !== ticket) return {loading:true};
+  if (last.phase) return {loading:true,phase:last.phase,preview:local?.ticket===ticket?local.preview:undefined};
+  return {loading:false,result:last.result,error:last.error};
+}
+
+export function useVolumeSource(input:VolumeInput,launch?:VolumeLaunch) {
+  const {lang,other,pins,page=1,enabled} = input;
+  const [attempt,setAttempt] = useState(0);
+  const primary = useSheet(input,input,attempt,false,launch);
+  const pair = other && primary.result && input.pilotUrl === undefined && adjacentSheets(input,other)
+    ? other : undefined;
+  const secondary = useSheet(input,pair,attempt,true);
+  const t = (fr:string,en:string,es:string) => lang === 'en' ? en : lang === 'es' ? es : fr;
+  const base = useMemo(() => primary.result && visibleLevel(primary.result,pins,page),[primary.result,pins,page]);
+  const extra = useMemo(() => secondary.result && visibleLevel(secondary.result,other?.pins ?? [],other?.page ?? 1),
+    [secondary.result,other?.pins,other?.page]);
+  const provisional=!!primary.preview&&!base&&primary.loading;
+  const levels = useMemo(() => base ? combineLevels(base,extra) : primary.preview?[primary.preview.level]:[],[base,extra,primary.preview]);
+  const error = !enabled || !primary.error ? undefined :
+    primary.error === 'EMPTY' ? t('Aucun contour de pièce exploitable. Consultez le plan.',
+      'No usable room outlines. Open the plan.','No hay contornos utilizables. Consulte el plano.') :
+    ['SESSION','FORBIDDEN'].includes(primary.error) ? t('Accès au plan à vérifier. Rouvrez la feuille.',
+      'Check access by reopening the sheet.','Compruebe el acceso abriendo el plano de nuevo.') :
+    t('Lecture 3D indisponible.','3D view unavailable.','Vista 3D no disponible.');
+  const progress=primary.phase==='retry'
+    ? t('Délai dépassé. Nouvelle tentative…','Timed out. Trying again…','Tiempo agotado. Nuevo intento…')
+    : primary.phase==='reading'?t('Lecture du plan et des corrections…','Reading the plan and edits…','Leyendo el plano y las correcciones…')
+    : primary.phase==='geometry'?undefined
+    : t('Vérification de l’accès au plan…','Checking access to the plan…','Comprobando el acceso al plano…');
+  const warning = provisional?t('Aperçu du PDF ouvert · Vérification des accès et des corrections…',
+    'Open PDF preview · Checking access and edits…','Vista previa del PDF abierto · Comprobando acceso y cambios…'):!base ? undefined :
+    secondary.loading ? t('Chargement du niveau adjacent…','Loading adjacent level…','Cargando la planta contigua…') :
+    other && levels.length < 2 && !secondary.loading ? t('Second niveau non vérifié ou mal aligné. Seul le niveau actif est affiché.',
+      'Second level unavailable or unaligned. Showing the active level only.',
+      'Segundo nivel no disponible o desalineado. Solo se muestra el nivel activo.') :
+    base.uncertain || (levels.length > 1 && extra?.uncertain) ? t('Contours partiels ou à vérifier.',
+      'Partial or unverified outlines.','Contornos parciales o por verificar.') : undefined;
+  return {levels, provisional, loading:primary.loading&&!provisional, progress:primary.loading?progress:undefined, error, warning, retry:() => setAttempt((n:number) => n+1)};
+}

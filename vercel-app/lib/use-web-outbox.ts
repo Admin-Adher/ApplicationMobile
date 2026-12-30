@@ -3,8 +3,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { progressReplayBarrier } from '../../lib/plan-progress/replay-order';
 import {
-  canDiscardFieldOperation, changeQueuedReserveEdit, isReserveEditConflict, isWebNetworkFailure, listWebOperations,
-  listenWebOperations, removeWebOperation, ReserveEditConflict, saveWebOperation, type WebQueuedOperation,
+  canDiscardFieldOperation, changeQueuedReserveEdit, isReserveEditConflict, isWebNetworkFailure,
+  listWorkspaceOperations, listenWebOperations, removeWebOperation, ReserveEditConflict, saveWebOperation,
+  transitionPlanStatus, type WebQueuedOperation,
 } from './web-outbox';
 
 let lastEnqueueTime = 0;
@@ -23,7 +24,7 @@ export function useWebOutbox(owner: string, execute: (operation: WebQueuedOperat
   async function refresh(scope = ownerRef.current) {
     if (!scope) return;
     try {
-      const result = await listWebOperations(scope);
+      const result = await listWorkspaceOperations(scope);
       if (ownerRef.current === scope) { setRows(result); setStorageError(''); }
     } catch {
       if (ownerRef.current === scope) setStorageError('Le navigateur ne peut pas ouvrir la file hors connexion.');
@@ -42,10 +43,18 @@ export function useWebOutbox(owner: string, execute: (operation: WebQueuedOperat
     setSyncing(true);
     try {
       const drain = async () => {
-        const pending = await listWebOperations(scope);
+        const pending = await listWorkspaceOperations(scope);
+        const held = new Set(pending.filter(row => row.planStatus && row.payload.reserveId).map(row => row.payload.reserveId));
         const progressOrder = progressReplayBarrier(Date.now());
         for (const operation of pending) {
           if (!stillOwned() || !navigator.onLine) return;
+          if (operation.planStatus) {
+            // Dedicated storage owns the claim and acknowledgment. Never
+            // copy an ambiguous operation into the ordinary SQL queue.
+            if (operation.planStatus === 'queued') await executeRef.current(operation, stillOwned);
+            continue;
+          }
+          if (held.has(operation.payload.reserveId) || held.has(operation.payload.rowId)) continue;
           if (progressOrder.deadline(operation)) continue;
           if (isReserveEditConflict(operation) || (operation.error && !retryFailed)) { progressOrder.block(operation); continue; }
           try {
@@ -119,6 +128,12 @@ export function useWebOutbox(owner: string, execute: (operation: WebQueuedOperat
     }
     const write = async () => {
       if (ownerRef.current !== scope) throw new Error('La session de synchronisation a changé.');
+      if (previous?.planStatus) {
+        if (next || previous.planStatus !== 'denied' || !await transitionPlanStatus(previous,'discard')) {
+          throw new Error('Ce statut doit encore être vérifié.');
+        }
+        return;
+      }
       await changeQueuedReserveEdit(scope, next, previous?.key);
     };
     if (previous && navigator.locks) await navigator.locks.request('buildtrack-outbox:' + scope, write);
@@ -130,9 +145,10 @@ export function useWebOutbox(owner: string, execute: (operation: WebQueuedOperat
     const scope = ownerRef.current;
     if (!scope || busyRef.current) return;
     const discard = async () => {
-      const queued = (await listWebOperations(scope)).find(row => row.key === key);
+      const queued = (await listWorkspaceOperations(scope)).find(row => row.key === key);
       if (ownerRef.current === scope && queued && canDiscardFieldOperation(queued)) {
-        await removeWebOperation(key);
+        if (queued.planStatus) await transitionPlanStatus(queued,'discard');
+        else await removeWebOperation(key);
       }
     };
     if (navigator.locks) await navigator.locks.request('buildtrack-outbox:' + scope, discard);

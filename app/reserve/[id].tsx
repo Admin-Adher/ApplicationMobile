@@ -39,6 +39,11 @@ import DictationTextInput from '@/components/DictationTextInput';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { useNetwork } from '@/context/NetworkContext';
+import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
+import { useNativePlanReportsV3 } from '@/lib/useNativePlanReportsV3';
+import { canRequestAssignedLift, planCommandPending } from '@/lib/nativePlanCommandsV3';
+import BottomSheetPicker from '@/components/BottomSheetPicker';
+import { evidenceDrafts, persistEvidencePhoto, storedPhotos } from '@/lib/nativeReserveEvidenceV3';
 import { useSettings } from '@/context/SettingsContext';
 import { generateAndSendIndividualReserve } from '@/lib/email/client';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -68,7 +73,8 @@ import {
 import { getReserveDescriptionText } from '@/lib/reserveDescription';
 import LocationPicker from '@/components/LocationPicker';
 import SignaturePad, { SignaturePadRef } from '@/components/SignaturePad';
-import { PhotoAnnotationOverlay, PhotoWithAnnotations } from '@/components/PhotoAnnotator';
+import { PrivateReservePhotoV3, nativePhotoTarget } from '@/components/PrivateReservePhotoV3';
+import { PhotoAnnotationOverlay } from '@/components/PhotoAnnotator';
 import { requireAnnotatedPlanCapture } from '@/lib/plan-annotations/report-capture';
 
 const STATUS_ORDER: ReserveStatus[] = ['open', 'in_progress', 'waiting', 'verification', 'closed'];
@@ -643,10 +649,26 @@ export default function ReserveDetailScreen() {
   const { id, requestLift } = useLocalSearchParams<{ id: string; requestLift?: string }>();
   const router = useRouter();
   const { t, i18n } = useTranslation();
-  const { reserves, tasks, updateReserveStatus, updateReserveFields, deleteReserve, addComment, updateComment, deleteComment, companies, channels, addPhoto, sitePlans, activeChantierId, chantiers, photos } = useApp();
+  const { reserves, tasks, updateReserveStatus, updateReserveFields, deleteReserve, addComment, updateComment, deleteComment, companies, channels, addPhoto, sitePlans, activeChantierId, chantiers, photos, lots } = useApp();
   const { user, permissions } = useAuth();
   const { exportLanguage } = useLanguage();
-  const { isOnline } = useNetwork();
+  const { isOnline, queue } = useNetwork();
+  const planSqlBlocked = useNativePlanWriteScopeV3(user);
+  const storedReserve = reserves.find(r => r.id === id);
+  const photoTarget = nativePhotoTarget(user, storedReserve);
+  const reports = useNativePlanReportsV3(activeChantierId, reserves, exportLanguage, id);
+  const privateReport = reports.pilot || !!photoTarget;
+  const noPlanEvidence = !!storedReserve && !storedReserve.planId &&
+    !!(storedReserve.photoUri || storedReserve.photos?.length || storedReserve.photoAnnotations?.length);
+  const canShareSheet = reports.allowed && !!storedReserve && !noPlanEvidence && !storedReserve.archivedAt &&
+    !storedReserve.deletedAt && storedReserve.chantierId === activeChantierId;
+  const localCaptures = useRef(new Map<string, string>());
+  const ownerKey = JSON.stringify([user?.id, user?.organizationId, id]);
+  const liveOwner = useRef(ownerKey);
+  liveOwner.current = ownerKey;
+  const liveQueue = useRef(queue);
+  liveQueue.current = queue;
+  const localEvidence = () => !!photoTarget || planSqlBlocked() || planCommandPending(liveQueue.current, id);
   const { projectName } = useSettings();
   const [comment, setComment] = useState('');
   const [showCommentBox, setShowCommentBox] = useState(false);
@@ -724,7 +746,24 @@ export default function ReserveDetailScreen() {
     });
   }
 
-  const storedReserve = reserves.find(r => r.id === id);
+  useEffect(() => {
+    localCaptures.current.clear();
+    setEditModalVisible(false);
+    setEditPhotos([]);
+    setLiftModalVisible(false);
+    setLiftPhoto(null);
+    setLiftComment('');
+    setComment('');
+    setEditingCommentId(null);
+    setEditingCommentText('');
+    setShowRejectModal(false);
+    setRejectReason('');
+    setSignatureModalVisible(false);
+    setSigningForCompany(null);
+    setSignataireName('');
+  }, [ownerKey]);
+
+  const drafts = evidenceDrafts(queue, user, storedReserve);
   const reserve = useMemo(
     () => storedReserve ? enrichReserveForPdf(storedReserve, photos) : undefined,
     [storedReserve, photos],
@@ -746,6 +785,8 @@ export default function ReserveDetailScreen() {
   const [editBuilding, setEditBuilding] = useState<string>(reserve?.building ?? '');
   const [editZone, setEditZone] = useState<string>(reserve?.zone ?? '');
   const [editLevel, setEditLevel] = useState<string>(reserve?.level ?? '');
+  const [editLotId, setEditLotId] = useState('');
+  const editVersion = useRef<number | undefined>(undefined);
   const [editCompanies, setEditCompanies] = useState<string[]>([]);
   const [editPriority, setEditPriority] = useState<ReservePriority>('medium');
   const [editDeadline, setEditDeadline] = useState('');
@@ -767,7 +808,15 @@ export default function ReserveDetailScreen() {
     );
   }
 
-  const allPhotos: ReservePhoto[] = getReservePdfPhotos(reserve);
+  // A published photo must be present on the reserve itself. Gallery rows
+  // are not evidence of a current link, nor proof that a file URI is local.
+  const allPhotos: ReservePhoto[] = getReservePdfPhotos(photoTarget && storedReserve ? storedReserve : reserve);
+  const renderDraftPhoto = photoTarget ? (photo: ReservePhoto) => (
+    <PrivateReservePhotoV3
+      target={localCaptures.current.get(photo.id) === photo.uri ? null : photoTarget}
+      uri={photo.uri} annotations={photo.annotations ?? []} style={{width:'100%',height:84}} showBadge={false}
+    />
+  ) : undefined;
 
   const defectCount = allPhotos.filter(p => p.kind === 'defect').length;
   const resolutionCount = allPhotos.filter(p => p.kind === 'resolution').length;
@@ -794,17 +843,19 @@ export default function ReserveDetailScreen() {
     setEditBuilding(reserve.building);
     setEditZone(reserve.zone);
     setEditLevel(reserve.level);
+    setEditLotId(reserve.lotId ?? '');
+    editVersion.current = reserve.version;
     setEditCompanies(reserve.companies ?? (reserve.company ? [reserve.company] : []));
     setEditPriority(reserve.priority);
     setEditDeadline(reserve.deadline === '—' ? '' : formatDate(reserve.deadline));
     // Base d'édition = photos réellement stockées, jamais la version enrichie
     // pour PDF (qui matérialiserait la photo héritée et les copies de galerie).
-    setEditPhotos(storedReserve?.photos ?? (storedReserve?.photoUri ? [{ id: 'legacy', uri: storedReserve.photoUri, kind: 'defect', takenAt: storedReserve.createdAt, takenBy: '' }] : []));
+    setEditPhotos(storedReserve ? storedPhotos(storedReserve) : []);
     setEditModalVisible(true);
   }
 
-  function handleSignatureSave() {
-    if (!reserve || !storedReserve) return;
+  async function handleSignatureSave() {
+    if (!reserve || !storedReserve || liveOwner.current !== ownerKey) return;
     // Même règle que le web : l'accusé de réception doit être enregistré avant la signature.
     if (!reserve.enterpriseAcknowledgedAt) {
       Alert.alert(t('reserveDetail.acknowledgement'), t('reserveDetail.availableAfterAck'));
@@ -857,6 +908,12 @@ export default function ReserveDetailScreen() {
         }],
       };
     }
+    // The D1 command set cannot commit signatures. Keep the pad open even
+    // when the queue retained a draft, and never advertise a signed lift.
+    if (localEvidence()) {
+      await updateReserveFields(updated);
+      return;
+    }
     updateReserveFields(updated);
     setSignatureModalVisible(false);
     setSigningForCompany(null);
@@ -874,7 +931,8 @@ export default function ReserveDetailScreen() {
         { text: t('common.cancel'), style: 'cancel' },
         {
           text: t('reserveDetail.alerts.confirm'),
-          onPress: () => {
+          onPress: async () => {
+            if (liveOwner.current !== ownerKey) return;
             const today = new Date().toISOString().slice(0, 10);
             const author = user?.name ?? 'Entreprise';
             const updated: Reserve = {
@@ -887,6 +945,10 @@ export default function ReserveDetailScreen() {
                 createdAt: new Date().toISOString(),
               }],
             };
+            if (localEvidence()) {
+              await updateReserveFields(updated);
+              return;
+            }
             updateReserveFields(updated);
             setSaveSuccess(true);
             setTimeout(() => setSaveSuccess(false), 2500);
@@ -934,8 +996,28 @@ export default function ReserveDetailScreen() {
     }
   }
 
+  async function keepEvidencePhoto(uri: string, kind: ReservePhoto['kind']) {
+    try {
+      const saved = await persistEvidencePhoto(uri, persistLocalPhoto, FileSystem);
+      if (liveOwner.current !== ownerKey) return;
+      const photo: ReservePhoto = { id: genId(), uri: saved, kind, takenAt: formatDateFR(new Date()), takenBy: user?.name ?? '' };
+      localCaptures.current.set(photo.id, saved);
+      if (kind === 'resolution') setLiftPhoto(photo);
+      else setEditPhotos(prev => [...prev, photo]);
+      Alert.alert('Photo locale', 'Enregistrez le formulaire pour conserver un brouillon sur cet appareil. La photo ne sera pas envoyée.');
+    } catch {
+      if (liveOwner.current === ownerKey) Alert.alert('Photo non ajoutée', 'Impossible de conserver une copie sur cet appareil. Vérifiez le stockage et réessayez.');
+    }
+  }
+
   async function saveEditPhoto(uri: string) {
+    if (liveOwner.current !== ownerKey) return;
     setEditPhotoUploading(true);
+    if (localEvidence()) {
+      try { await keepEvidencePhoto(uri, 'defect'); }
+      finally { setEditPhotoUploading(false); }
+      return;
+    }
     try {
       const filename = `reserve_photo_${Date.now()}.jpg`;
       // Si hors-ligne, on évite le tour par le SDK Supabase (qui peut rester
@@ -952,6 +1034,7 @@ export default function ReserveDetailScreen() {
 
       // If upload failed, copy the temp photo to persistent storage so it won't be cleared by the OS
       const finalUri = storageUrl ?? await persistLocalPhoto(uri);
+      if (liveOwner.current !== ownerKey) return;
 
       if (!storageUrl) {
         Alert.alert(
@@ -968,6 +1051,7 @@ export default function ReserveDetailScreen() {
     } catch {
       const today = formatDateFR(new Date());
       const finalUri = await persistLocalPhoto(uri).catch(() => uri);
+      if (liveOwner.current !== ownerKey) return;
       const newPhoto: ReservePhoto = { id: genId(), uri: finalUri, kind: 'defect', takenAt: today, takenBy: user?.name ?? '' };
       setEditPhotos(prev => [...prev, newPhoto]);
       if (isSupabaseConfigured) {
@@ -1012,7 +1096,13 @@ export default function ReserveDetailScreen() {
   }
 
   async function saveLiftPhoto(uri: string) {
+    if (liveOwner.current !== ownerKey) return;
     setLiftPhotoUploading(true);
+    if (localEvidence()) {
+      try { await keepEvidencePhoto(uri, 'resolution'); }
+      finally { setLiftPhotoUploading(false); }
+      return;
+    }
     try {
       const filename = `reserve_lift_${Date.now()}.jpg`;
       let storageUrl: string | null = null;
@@ -1025,6 +1115,7 @@ export default function ReserveDetailScreen() {
       }
 
       const finalUri = storageUrl ?? await persistLocalPhoto(uri);
+      if (liveOwner.current !== ownerKey) return;
       if (!storageUrl) {
         Alert.alert(
           isOnline ? t('reserveDetail.alerts.deferredSyncTitle') : t('reserveDetail.alerts.offlineTitle'),
@@ -1039,6 +1130,7 @@ export default function ReserveDetailScreen() {
     } catch {
       const today = formatDateFR(new Date());
       const finalUri = await persistLocalPhoto(uri).catch(() => uri);
+      if (liveOwner.current !== ownerKey) return;
       setLiftPhoto({ id: genId(), uri: finalUri, kind: 'resolution', takenAt: today, takenBy: user?.name ?? '' });
       if (isSupabaseConfigured) {
         Alert.alert(
@@ -1052,7 +1144,7 @@ export default function ReserveDetailScreen() {
   }
 
   async function handleSubmitLiftRequest() {
-    if (!reserve || !storedReserve || liftSubmitting || liftPhotoUploading) return;
+    if (!reserve || !storedReserve || liftSubmitting || liftPhotoUploading || liveOwner.current !== ownerKey) return;
     if (!LIFT_REQUEST_STATUSES.includes(reserve.status)) return;
 
     setLiftSubmitting(true);
@@ -1102,6 +1194,25 @@ export default function ReserveDetailScreen() {
         closedBy: undefined,
       };
 
+      if (localEvidence()) {
+        // The D1 writer grants status changes only to staff with canEdit.
+        // A subcontractor's lift request cannot be reduced to that command.
+        if (liftPhoto || trimmedComment || user?.role === 'sous_traitant' || !permissions.canEdit) {
+          const result = !liftPhoto && trimmedComment && (user?.role === 'sous_traitant'
+              ? storedReserve.assignedLiftEligible && canRequestAssignedLift(user, permissions) : permissions.canEdit)
+            ? await updateReserveFields(storedReserve, { action: 'requestLift', reason: trimmedComment })
+            : await updateReserveFields(updated, 'liftRequest');
+          if ((result === 'draft' || result === 'queued') && liveOwner.current === ownerKey) {
+            setLiftModalVisible(false);
+            setLiftComment('');
+            setLiftPhoto(null);
+          }
+        } else {
+          await updateReserveStatus(reserve.id, 'verification', author);
+          if (liveOwner.current === ownerKey) setLiftModalVisible(false);
+        }
+        return;
+      }
       await Promise.resolve(updateReserveStatus(reserve.id, 'verification', author) as any);
       await Promise.resolve(updateReserveFields(updated) as any);
       if (liftPhoto) {
@@ -1143,8 +1254,8 @@ export default function ReserveDetailScreen() {
     return changes;
   }
 
-  function handleSaveEdit() {
-    if (!reserve || !storedReserve) return;
+  async function handleSaveEdit() {
+    if (!reserve || !storedReserve || liveOwner.current !== ownerKey || (localEvidence() && editPhotoUploading)) return;
     if (!editTitle.trim()) {
       Alert.alert(t('reserveDetail.alerts.requiredTitle'), t('reserveDetail.alerts.requiredTitleText'));
       return;
@@ -1168,6 +1279,29 @@ export default function ReserveDetailScreen() {
     const author = user?.name ?? t('reserveDetail.defaultAuthor');
     const today = formatDateFR(new Date());
     const changes = buildChangeSummary(reserve);
+    const links: Pick<Reserve,'buildingId'|'levelId'|'lotId'> = {};
+    if (localEvidence()) {
+      if (editVersion.current !== storedReserve.version) {
+        Alert.alert(t('reserveDetail.alerts.requiredTitle'), 'La fiche a changé. Rouvrez-la avant de continuer.');
+        return;
+      }
+      if (editBuilding.trim() !== storedReserve.building || editLevel.trim() !== storedReserve.level) {
+        const buildings = activeChantier?.buildings?.filter(b => b.name === editBuilding.trim()) ?? [];
+        const levels = buildings.length === 1 ? buildings[0].levels.filter(l => l.name === editLevel.trim()) : [];
+        if (levels.length === 1 && activeChantier?.id === storedReserve.chantierId) {
+          links.buildingId = buildings[0].id;
+          links.levelId = levels[0].id;
+        } else if (buildings.length || storedReserve.buildingId || storedReserve.levelId || activeChantier?.buildings?.length) {
+          Alert.alert(t('reserveDetail.alerts.requiredTitle'), 'Sélectionnez un bâtiment et un niveau sans ambiguïté sur ce chantier.');
+          return;
+        }
+      }
+      if ((storedReserve.lotId ?? '') !== editLotId) {
+        links.lotId = editLotId || undefined;
+        const lotName = (id?: string) => lots.find(lot => lot.id === id)?.name ?? (id || t('reserveNew.noLot'));
+        changes.push({label:t('reserveNew.lot'),oldVal:lotName(storedReserve.lotId),newVal:lotName(editLotId)});
+      }
+    }
     const historyEntry = {
       id: genId(),
       action: t('reserveDetail.historyReserveModified'),
@@ -1178,6 +1312,7 @@ export default function ReserveDetailScreen() {
     };
     const updated: Reserve = {
       ...storedReserve,
+      ...links,
       title: editTitle.trim(),
       description: getReserveDescriptionText(editDescription, editTitle, ''),
       building: editBuilding.trim(),
@@ -1191,6 +1326,18 @@ export default function ReserveDetailScreen() {
       photos: editPhotos.length > 0 ? editPhotos : undefined,
       history: changes.length > 0 ? [...storedReserve.history, historyEntry] : storedReserve.history,
     };
+    if (localEvidence()) {
+      if (JSON.stringify(editPhotos) !== JSON.stringify(storedPhotos(storedReserve))) {
+        const result = await updateReserveFields(updated, 'editPhotos');
+        if (result === 'draft' && liveOwner.current === ownerKey) setEditModalVisible(false);
+      } else {
+        // A legacy display placeholder is not a new photo. Preserve the exact
+        // stored values so an ordinary versioned edit remains dispatchable.
+        const result = await updateReserveFields({ ...updated, photoUri: storedReserve.photoUri, photos: storedReserve.photos });
+        if (result === 'queued' && liveOwner.current === ownerKey) setEditModalVisible(false);
+      }
+      return;
+    }
     updateReserveFields(updated);
     const existingPhotoIds = new Set(allPhotos.map(p => p.id));
     // startsWith couvre l'ancien id 'legacy' ET les entrées synthétiques
@@ -1218,6 +1365,11 @@ export default function ReserveDetailScreen() {
     if (!permissions.canExport) return;
     setPdfLoading(true);
     try {
+      if (privateReport) {
+        if (canShareSheet && storedReserve) await reports.share('individual_reserve', [storedReserve]);
+        return;
+      }
+      if (!reports.legacy()) return;
       const rawPhotos = getReservePdfPhotos(reserve);
       const resolvedSrcs = (await Promise.all(rawPhotos.slice(0, 3).map(p => loadPhotoAsDataUrlForPdf(p.uri))))
         .filter((src): src is string => typeof src === 'string');
@@ -1290,8 +1442,8 @@ export default function ReserveDetailScreen() {
       });
       await exportPDFHelper(html, buildPdfFilename('Reserve', [reserve.id, reserve.title, projectName, exportLanguage.toUpperCase()]));
     } catch (e: any) {
-      console.error('[exportPDF] Fiche réserve', e);
-      Alert.alert(t('common.error'), e?.message ?? t('reserveDetail.alerts.pdfError'));
+      if (!privateReport) console.error('[exportPDF] Fiche réserve', e);
+      Alert.alert(t('common.error'), !privateReport && e?.message ? e.message : t('reserveDetail.alerts.pdfError'));
     } finally {
       setPdfLoading(false);
     }
@@ -1299,7 +1451,7 @@ export default function ReserveDetailScreen() {
 
   async function handleSendByEmail() {
     if (!reserve) return;
-    if (!permissions.canExport) return;
+    if (privateReport || !reports.legacy() || !permissions.canExport) return;
     const emails = emailTo.split(/[,;\s]+/).map(e => e.trim()).filter(e => e.includes('@'));
     if (emails.length === 0) {
       Alert.alert(t('reserveDetail.alerts.emailRequiredTitle'), t('reserveDetail.alerts.emailRequiredText'));
@@ -1464,6 +1616,7 @@ export default function ReserveDetailScreen() {
     const companyCount = reserveCompanyNames.length;
     const doUpdate = () => {
       updateReserveStatus(reserve.id, newStatus, user?.name ?? t('reserveDetail.defaultAuthor'));
+      if (localEvidence()) return;
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2500);
     };
@@ -1496,6 +1649,7 @@ export default function ReserveDetailScreen() {
           text: t('reserveDetail.approve'),
           onPress: () => {
             updateReserveStatus(reserve.id, 'closed', user?.name ?? t('reserveDetail.defaultAuthor'));
+            if (localEvidence()) return;
             setSaveSuccess(true);
             setTimeout(() => setSaveSuccess(false), 2500);
           },
@@ -1508,7 +1662,27 @@ export default function ReserveDetailScreen() {
     if (!reserve || reserve.status !== 'verification' || !permissions.canEdit || user?.role === 'sous_traitant') return;
     const reason = rejectReason.trim();
     const companyCount = reserveCompanyNames.length;
-    const doReject = () => {
+    const doReject = async () => {
+      if (liveOwner.current !== ownerKey) return;
+      if (localEvidence()) {
+        // A refusal with a reason is one business action. Never send the
+        // status and the new individual comment as independent commands.
+        if (reason) {
+          if (!storedReserve) return;
+          const result = await updateReserveFields(storedReserve, { action: 'rejectLift', reason });
+          if (liveOwner.current !== ownerKey) return;
+          if (result !== 'draft' && result !== 'queued') {
+            setShowRejectModal(true);
+            return;
+          }
+        } else {
+          await updateReserveStatus(reserve.id, 'in_progress', user?.name ?? t('reserveDetail.defaultAuthor'));
+          if (liveOwner.current !== ownerKey) return;
+        }
+        setShowRejectModal(false);
+        setRejectReason('');
+        return;
+      }
       updateReserveStatus(reserve.id, 'in_progress', user?.name ?? t('reserveDetail.defaultAuthor'));
       if (reason) {
         addComment(reserve.id, t('reserveDetail.liftRejectedComment', { reason }));
@@ -1533,10 +1707,11 @@ export default function ReserveDetailScreen() {
     }
   }
 
-  function handleAddComment() {
-    if (!reserve) return;
+  async function handleAddComment() {
+    if (!reserve || liveOwner.current !== ownerKey) return;
     if (comment.trim().length === 0) return;
-    addComment(reserve.id, comment.trim());
+    const result = addComment(reserve.id, comment.trim());
+    if (localEvidence() && ((await result) === false || liveOwner.current !== ownerKey)) return;
     setComment('');
     setShowCommentBox(false);
   }
@@ -1551,18 +1726,19 @@ export default function ReserveDetailScreen() {
     setEditingCommentText('');
   }
 
-  function handleSaveEditComment() {
-    if (!reserve || !editingCommentId) return;
+  async function handleSaveEditComment() {
+    if (!reserve || !editingCommentId || liveOwner.current !== ownerKey) return;
     const trimmed = editingCommentText.trim();
     if (trimmed.length === 0) return;
-    updateComment(reserve.id, editingCommentId, trimmed);
+    const result = updateComment(reserve.id, editingCommentId, trimmed);
+    if (localEvidence() && ((await result) === false || liveOwner.current !== ownerKey)) return;
     setEditingCommentId(null);
     setEditingCommentText('');
   }
 
   function handleDeleteComment(commentId: string) {
     if (!reserve) return;
-    const doDelete = () => deleteComment(reserve.id, commentId);
+    const doDelete = () => { if (liveOwner.current === ownerKey) void deleteComment(reserve.id, commentId); };
     if (Platform.OS === 'web') {
       if (typeof window !== 'undefined' && window.confirm(t('reserveDetail.alerts.deleteCommentWeb'))) {
         doDelete();
@@ -1630,6 +1806,17 @@ export default function ReserveDetailScreen() {
       )}
 
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomInset + 24 }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        {drafts.map(draft => (
+          <View key={draft.operation} style={{ marginBottom: 12, padding: 12, borderWidth: 1, borderColor: C.textSub, borderRadius: 10 }}>
+            <Text style={{ color: C.text, fontFamily: 'Inter_600SemiBold' }}>
+              {draft.action === 'rejectLift' ? 'Refus de levée en brouillon' :
+                draft.action === 'liftRequest' ? 'Demande de levée en brouillon' : 'Modification des photos en brouillon'}
+            </Text>
+            <Text style={{ color: C.text }}>{draft.title}{draft.action === 'rejectLift' ? '' : ' · ' + draft.photos + ' photo(s)'}</Text>
+            {draft.comment ? <Text style={{ color: C.text }}>{draft.comment}</Text> : null}
+            <Text style={{ color: C.textSub }}>Sur cet appareil uniquement. Aucun envoi automatique.</Text>
+          </View>
+        ))}
         {overdue && (
           <View style={styles.overdueBanner}>
             <Ionicons name="warning" size={16} color={C.open} />
@@ -1644,23 +1831,39 @@ export default function ReserveDetailScreen() {
           <PriorityBadge priority={reserve.priority} />
         </View>
 
-        {permissions.canExport && (
+        {!reserve.planId && planSqlBlocked() && (
+          <Text style={styles.photoHintSmall}>{({
+            fr:'Réserve sans plan. Les modifications restent sur cet appareil et ne sont pas envoyées au chantier.',
+            en:'This issue has no plan. Changes stay on this device and are not sent to the site.',
+            es:'Esta reserva no tiene plano. Los cambios se guardan en este dispositivo y no se envían a la obra.',
+          })[exportLanguage]}</Text>
+        )}
+        {permissions.canExport && privateReport && (
+          <Text style={styles.photoHintSmall}>{reports.allowed && noPlanEvidence
+            ? ({fr:'Fiche indisponible. Les photos nécessitent un plan autorisé. La réserve reste dans la liste et le CSV.',
+                en:'A sheet with photos needs an authorized plan. This issue is still included in the list and CSV.',
+                es:'Se necesita un plano autorizado para la ficha con fotos. La reserva sigue en la lista y el CSV.'})[exportLanguage]
+            : canShareSheet
+            ? ({fr:'Fiche sans aperçu du plan, jusqu’à 24 photos.', en:'No plan preview, up to 24 photos.', es:'Sin vista del plano, hasta 24 fotos.'})[exportLanguage]
+            : t('common.accessDenied', {defaultValue:'Export indisponible pour cette réserve.'})}</Text>
+        )}
+        {permissions.canExport && (!privateReport || canShareSheet) && (
           <View style={styles.shareRow}>
             <TouchableOpacity accessibilityRole="button" style={styles.exportPdfBtn} onPress={handleExportPDF}
               accessibilityState={{ busy: pdfLoading }} disabled={pdfLoading || emailLoading}>
               {pdfLoading ? <ActivityIndicator size="small" color={C.primary} /> : <Ionicons name="share-outline" size={19} color={C.primary} />}
               <Text style={styles.exportPdfBtnText}>{t('reserveDetail.exportPdf')}</Text>
             </TouchableOpacity>
-            <TouchableOpacity accessibilityRole="button" style={styles.exportPdfBtn} disabled={pdfLoading || emailLoading} onPress={() => setEmailModalVisible(true)}>
+            {!privateReport && <TouchableOpacity accessibilityRole="button" style={styles.exportPdfBtn} disabled={pdfLoading || emailLoading} onPress={() => setEmailModalVisible(true)}>
               <Ionicons name="mail-outline" size={19} color={C.primary} />
               <Text style={styles.exportPdfBtnText}>{t('reserveDetail.sendEmail')}</Text>
-            </TouchableOpacity>
+            </TouchableOpacity>}
           </View>
         )}
 
         {activeChantier && reserve.chantierId===activeChantier.id && (
           <View style={{flexDirection:'row',flexWrap:'wrap',gap:8,marginBottom:12}}>
-            {permissions.canEdit && reserve.status!=='closed' && reserve.kind!=='observation' &&
+            {!photoTarget && permissions.canEdit && reserve.status!=='closed' && reserve.kind!=='observation' &&
               <SiteAction task="verify" accent projectId={activeChantier.id} targetId={reserve.id}
                 photos={allPhotos} contextLabel={reserve.title}/>}
             <SiteAction task="chat" projectId={activeChantier.id} focus={{kind:'reserve',id:reserve.id}} contextLabel={reserve.title}/>
@@ -1696,7 +1899,7 @@ export default function ReserveDetailScreen() {
                       onPress={() => { setSelectedPhotoIndex(idx); setPhotoFullScreen(true); }}
                       activeOpacity={0.85}
                     >
-                      <PhotoWithAnnotations
+                      <PrivateReservePhotoV3 target={photoTarget}
                         uri={photo.uri}
                         annotations={photo.annotations ?? []}
                         style={styles.photoThumbImg}
@@ -1706,7 +1909,7 @@ export default function ReserveDetailScreen() {
                         <Text style={styles.photoKindBadgeText}>{photo.kind === 'defect' ? t('reserveNew.photoDefect') : t('reserveNew.photoResolved')}</Text>
                       </View>
                     </TouchableOpacity>
-                    {permissions.canEdit && (
+                    {!photoTarget && permissions.canEdit && (
                       <TouchableOpacity style={styles.annotateBtn} onPress={() => setAnnotatorPhoto(photo)}
                         accessibilityRole="button" accessibilityLabel={t('photoAnnotator.titleEdit') + ' ' + (idx + 1)}>
                         <Ionicons name="pencil-outline" size={18} color={C.primary} />
@@ -2119,7 +2322,7 @@ export default function ReserveDetailScreen() {
 
           {[...reserve.comments].reverse().map(c => {
             const isOwner = (c.authorId && user?.id && c.authorId === user.id) ||
-                            (!c.authorId && c.author === user?.name);
+                            (!localEvidence() && !c.authorId && c.author === user?.name);
             const isEditing = editingCommentId === c.id;
             return (
               <View key={c.id} style={styles.commentCard}>
@@ -2316,6 +2519,7 @@ export default function ReserveDetailScreen() {
               <Text style={mStyles.label}>{t('reserveDetail.photosLabel', { count: editPhotos.length })}</Text>
               {editModalVisible && (
                 <DraftPhotoControls
+                  renderPreview={renderDraftPhoto}
                   photos={editPhotos} onChange={setEditPhotos} disabled={editPhotoUploading}
                   onToggleKind={toggleEditPhotoKind}
                 />
@@ -2349,6 +2553,13 @@ export default function ReserveDetailScreen() {
                 onLevelChange={setEditLevel}
                 onZoneChange={setEditZone}
               />
+              {localEvidence() && lots.length > 0 && (
+                <BottomSheetPicker label={t('reserveNew.lot')} value={editLotId} onChange={setEditLotId}
+                  options={lots.filter(lot => (!lot.chantierId || lot.chantierId === storedReserve?.chantierId) &&
+                    (!lot.companyId || companies.some(c => c.id === lot.companyId && editCompanies.includes(c.name))))
+                    .map(lot => ({label:lot.name, value:lot.id, color:lot.color}))}
+                  allowNone noneLabel={t('reserveNew.noLot')} />
+              )}
 
               <Text style={mStyles.label}>{t('reserveDetail.companies').toUpperCase()}</Text>
               <CompanySelector
@@ -2395,9 +2606,9 @@ export default function ReserveDetailScreen() {
           >
             <Ionicons name="close" size={22} color="#fff" />
           </TouchableOpacity>
-          {allPhotos.length > 0 && (
+          {photoFullScreen && allPhotos.length > 0 && (
             <>
-              <PhotoWithAnnotations
+              <PrivateReservePhotoV3 target={photoTarget}
                 uri={allPhotos[selectedPhotoIndex]?.uri ?? ''}
                 annotations={allPhotos[selectedPhotoIndex]?.annotations ?? []}
                 style={styles.photoFull}
@@ -2480,6 +2691,7 @@ export default function ReserveDetailScreen() {
               <Text style={mStyles.label}>{t('reserveDetail.liftRequest.photoOptional')}</Text>
               {liftModalVisible && (
                 <DraftPhotoControls
+                  renderPreview={renderDraftPhoto}
                   photos={liftPhoto ? [liftPhoto] : []} onChange={next => setLiftPhoto(next[0] ?? null)}
                   disabled={liftSubmitting || liftPhotoUploading} limit={1}
                 />
@@ -2587,7 +2799,7 @@ export default function ReserveDetailScreen() {
       </Modal>
 
       {/* Annotateur photo */}
-      {annotatorPhoto && (
+      {!photoTarget && annotatorPhoto && (
         <PhotoAnnotationOverlay
           photoUri={annotatorPhoto.uri}
           annotations={annotatorPhoto.annotations ?? []}

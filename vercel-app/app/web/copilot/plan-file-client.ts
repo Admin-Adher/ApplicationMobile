@@ -1,3 +1,4 @@
+import { decodePlanResponse, planMediaType } from '../../../../lib/copilot/plan-wire';
 import type { Input } from '../../../../lib/copilot/contracts';
 import type { PlanPinLayer } from '../../../../lib/copilot/planPinView';
 import { foregroundRead } from '../../../lib/plan-read-priority';
@@ -8,15 +9,23 @@ export async function requestFile(input: Input, headers: Record<string, string>,
   return foregroundRead(async () => {
     const res = await fetch('/api/copilot/file', { method:'POST', cache:'no-store', redirect:'error', signal,
       priority:task==='plan' ? 'high' : 'auto',
-      headers: {...headers, 'Content-Type':'application/json'},
+      headers: {...headers, 'Content-Type':'application/json',
+        ...(headers['X-BuildTrack-Prepared']==='1' ? {Accept:planMediaType} : {})},
       body: JSON.stringify({ projectId, task, documentId, planId, lang }) });
     if (res.status === 401) throw Error('SESSION');
     if (res.status === 403) throw Error('FORBIDDEN');
     if (res.status === 408 || res.status === 504) throw Error('TIMEOUT');
-    const result = await res.json().catch(() => null);
-    if (!res.ok) throw Error(result?.code || 'UNAVAILABLE');
+    const result = await decodePlanResponse(res).catch(() => null);
+    if (!res.ok) {
+      const error=Error(result?.code || 'UNAVAILABLE');
+      // Only a gateway failure without an application decision is
+      // eligible for the volume reader's one transport retry.
+      if (!result?.code && [502,522,524].includes(res.status))
+        Object.assign(error,{code:'PLAN_GATEWAY'});
+      throw error;
+    }
     if (typeof result?.url !== 'string' || typeof result.assetId !== 'string' || !result.assetId) throw Error('UNAVAILABLE');
-    return result as { url: string; assetId: string; catalog?:unknown; renderVersion?:unknown; reviews?:unknown; prepared?:unknown } & PlanPinLayer;
+    return result as { url: string; assetId: string; sheet?:unknown; volumeChecks?:unknown; catalog?:unknown; renderVersion?:unknown; reviews?:unknown; prepared?:unknown } & PlanPinLayer;
   });
 }
 

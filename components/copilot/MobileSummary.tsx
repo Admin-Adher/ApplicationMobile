@@ -9,6 +9,7 @@ import type { Input, Lang, Result, Source } from '../../lib/copilot/contracts';
 import type { ConversationReply } from '../../lib/copilot/conversations';
 import type { SummaryReport } from '../../lib/copilot/summary';
 import { useSummaryThread } from '../../lib/copilot/useSummaryThread';
+import { planChatSuggestions } from '../../lib/copilot/planChat';
 import { newForm } from '../../lib/copilot/mobileModel';
 import { callCopilot } from '../../lib/copilot/mobileService';
 import DictationTextInput from '../DictationTextInput';
@@ -18,7 +19,7 @@ import type { MobileCopy } from './mobileCopy';
 export type ThreadActions = { back(): void; close(): void };
 type Props = {
   actions: React.Ref<ThreadActions>; onClose(): void; onTitle(title: string): void;
-  focus?: Input['focus']; contextLabel?: string; initialDraft?: string; unavailable?: string;
+  focus?: Input['focus']; contextLabel?: string; initialDraft?: string; unavailable?: string; planPage?: number; initialRemaining?: number;
   report?: SummaryReport; projectId: string; owner: string; lang: Lang; copy: MobileCopy;
   canExport: boolean; online: boolean; compact: boolean; tiny: boolean;
   onSource(source: Source): void; onDenied(reason: Error): void; onRefresh(): void;
@@ -112,11 +113,13 @@ function Reply({ result, copy, onSource, canExport }: {
 }
 
 export function MobileSummary({ report, copy, projectId, owner, lang, canExport, online, compact, tiny,
-  onDenied, onRefresh, onSource, actions, onClose, onTitle, focus, contextLabel, initialDraft, unavailable }: Props) {
-  const { draft, setDraft, turns, busy, error, send, cancel, view, history } = useSummaryThread({
-    report, projectId, lang, focus, initialDraft, onDenied, newId: () => randomUUID(),
+  onDenied, onRefresh, onSource, actions, onClose, onTitle, focus, contextLabel, initialDraft, unavailable: blocked, planPage, initialRemaining }: Props) {
+  const { draft, setDraft, turns, busy, error, send, cancel, view, history, prompt, remaining: liveRemaining } = useSummaryThread({
+    report, projectId, lang, focus, initialDraft, onDenied, planPage, newId: () => randomUUID(),
     request: (input, controller) => callCopilot<ConversationReply>(owner, input, controller),
   }, React);
+  const remaining = liveRemaining ?? initialRemaining ?? report?.remaining;
+  const unavailable = blocked ?? (remaining === 0 ? copy.errors.LIMIT : undefined);
   const { width, fontScale } = useWindowDimensions();
   React.useEffect(() => {
     onTitle(history.panel ? '' : history.selected?.title ?? '');
@@ -131,7 +134,7 @@ export function MobileSummary({ report, copy, projectId, owner, lang, canExport,
   const revealDetails = useRef(false);
   const locked = busy || listening || history.loading;
   const stale = history.issue === 'conflict' || history.issue === 'missing';
-  const disabled = !online || locked || stale || !!unavailable || !draft.trim();
+  const disabled = !online || locked || stale || !!unavailable || !prompt.question || prompt.question.length > 4000;
   const maxHeight = tiny ? 54 : compact ? 86 : 114;
   const label = report && (!history.selected || history.selected.origin === 'summary') ? copy.briefAsk : copy.briefShort;
   const placeholder = (width - 140) / fontScale < 214 ? copy.briefShort : label;
@@ -242,11 +245,17 @@ export function MobileSummary({ report, copy, projectId, owner, lang, canExport,
         {(focus || suggest) && <View style={[s.panel, b.topics]}>
           {focus && <View style={b.row}>
             <Ionicons name="link-outline" size={18} color={C.primary} />
-            <Text style={[s.strong, s.grow]} numberOfLines={2}>{[copy.choices[focus.kind], contextLabel].filter(Boolean).join(' · ')}</Text>
+            <Text style={[s.strong, s.grow]} numberOfLines={2}>{[copy.choices[focus.kind], prompt.pageLabel, contextLabel].filter(Boolean).join(' · ')}</Text>
           </View>}
           {suggest && <>
             <Text style={s.eyebrow}>{copy.suggestions}</Text>
-            {[focus ? copy.contextQ : copy.hints.chat, copy.dueQ].map(question =>
+            {focus?.kind === 'plan' ? <View style={b.ideas}>
+              {planChatSuggestions[lang].map(({label, question}) =>
+                <TouchableOpacity key={question} accessibilityRole="button" accessibilityLabel={question}
+                  style={[b.idea, b.planSuggestion]} onPress={() => choose(question)}>
+                  <Text style={[b.sm, s.grow]}>{label}</Text>
+                </TouchableOpacity>)}
+            </View> : [focus ? copy.contextQ : copy.hints.chat, copy.dueQ].map(question =>
               <TouchableOpacity key={question} accessibilityRole="button" style={[b.row, s.border, b.link]}
                 onPress={() => choose(question)}>
                 <Ionicons name="chatbubble-outline" size={16} color={C.primary} />
@@ -284,8 +293,11 @@ export function MobileSummary({ report, copy, projectId, owner, lang, canExport,
         <Text selectable style={b.question}>{question}</Text>
         <Reply result={result} copy={copy} onSource={openSource} canExport={canExport} />
       </View>)}
+      {!busy && typeof remaining === 'number' && <Text style={b.caption} accessibilityLiveRegion="polite">
+        {remaining.toLocaleString(lang,{maximumFractionDigits:1})} {copy.neuronsLeft}
+      </Text>}
       {busy && <View onLayout={() => scroll.current?.scrollToEnd()}>
-        <Text style={b.question}>{draft.trim()}</Text>
+        <Text style={b.question}>{prompt.question}</Text>
       </View>}
       {!!history.issue && <View onLayout={() => scroll.current?.scrollToEnd()}>
         <HistoryIssue history={history} copy={copy} locked={locked} />
@@ -306,7 +318,7 @@ export function MobileSummary({ report, copy, projectId, owner, lang, canExport,
         </TouchableOpacity>
       </View> : <>
         <View style={b.composer}>
-          <DictationTextInput ref={field} value={draft} onChangeText={setDraft} maxLength={4000}
+          <DictationTextInput ref={field} value={draft} onChangeText={setDraft} maxLength={prompt.maxLength}
             compactControls multiline scrollEnabled dictationEnabled={!history.loading} composer={{ language: lang, onActive: setListening }}
             containerStyle={b.fieldBox} controlsStyle={b.mic} inputStyle={[b.field, { height: Math.min(maxHeight, Math.max(height, Math.ceil(fontScale * 21) + 22)) }]}
             placeholder={listening ? copy.briefListening : placeholder} placeholderTextColor="#51647c" accessibilityLabel={label}
@@ -332,6 +344,7 @@ const b = StyleSheet.create({
   copyButton: { width: 44, height: 44, marginRight: -8, alignItems: 'center', justifyContent: 'center' },
   shrink: { flexShrink: 1 },
   suggestion: { flex: 1, borderRadius: 13, paddingHorizontal: 10 },
+  planSuggestion: { flexGrow: 1, flexBasis: '46%', paddingHorizontal: 7, borderRadius: 13 },
   figures: { borderWidth: 1, borderColor: C.border, padding: 13, borderRadius: 16, backgroundColor: 'white', gap: 10 },
   chart: { flexDirection: 'row', height: 10, borderRadius: 5, overflow: 'hidden' },
   legend: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 5 },

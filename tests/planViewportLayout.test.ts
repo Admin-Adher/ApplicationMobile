@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { it, expect } from 'vitest';
+import { planChatSuggestions } from '../lib/copilot/planChat';
 import { calculatePdfFitScale } from '../vercel-app/app/web/plan-reserve-workspace/plan-interaction';
 
 const root = resolve(import.meta.dirname, '..');
@@ -21,6 +22,10 @@ const sheets = [
   ['app-', 'WorkspaceChrome.module.css'],
   ['bar-', 'plan-reserve-workspace/WorkspaceChrome.module.css'],
   ['prw-', 'plan-reserve-workspace/PlanReserveWorkspace.module.css'],
+  ['assistant-', 'copilot/Launcher.module.css'],
+  ['actions-', 'PageActions.module.css'],
+  ['panel-', 'copilot/Copilot.module.css'],
+  ['chat-', 'copilot/SummaryThread.module.css'],
   ['', 'web.module.css'],
 ].map(([prefix, file]) => ({
   prefix,
@@ -35,8 +40,20 @@ function layout(compact: boolean, libraryHidden: boolean, open: boolean) {
     <section class="app-workspace app-workspaceContained workspacePlans" data-operational-mobile="true">
       <header class="app-topbar">
         <div class="app-headingRow"><button class="app-mobileMenu">☰</button><div class="app-heading"><p>Chantier</p><h1>Plans</h1></div></div>
-        <div class="app-controls"><div class="app-projectPicker"><button class="app-projectTrigger">Chantier de démonstration</button></div>
-          <div class="app-actions"><button class="app-action">Synchroniser</button></div></div>
+        <div class="app-controls">
+          <div class="app-projectPicker"><button class="app-projectTrigger"><span class="app-projectIndicator"></span>
+            <span class="app-projectValue"><strong>Chantier de démonstration</strong><small>Chantier actif</small></span><span class="app-chevron"></span></button></div>
+          <div class="app-actions">
+            <button class="app-action" data-action="notification" aria-label="Notifications (203)">
+              <span class="app-actionIcon">${icon}</span><span class="app-actionLabel">Notifications</span><span class="app-unread">203</span></button>
+            <button class="app-action" data-action="reserve" aria-label="Nouvelle réserve">
+              <span class="app-actionIcon">${icon}</span><span class="app-actionLabel">Nouvelle réserve</span></button>
+            <button class="app-action" data-action="visit" aria-label="Nouvelle visite">
+              <span class="app-actionIcon">${icon}</span><span class="app-actionLabel">Nouvelle visite</span></button>
+            <button class="app-action" data-action="sync" aria-label="Synchroniser">
+              <span class="app-actionIcon">${icon}</span><span class="app-actionLabel">Synchroniser</span></button>
+          </div>
+        </div>
       </header>
       <div class="twoCols plansLayout prw-planRoot" data-testid="web-plans-workspace" data-has-plan="true"
         data-library-hidden="${libraryHidden}" data-compact-detail="${compact}">
@@ -64,11 +81,15 @@ function layout(compact: boolean, libraryHidden: boolean, open: boolean) {
           </div>
           <div class="planWorkArea ${open ? 'planWorkAreaWithReservePanel' : 'planWorkAreaReserveCollapsed'}" data-prw-plan-workarea data-reserves-open="${open}">
             <div class="planCanvas" data-prw-plan-canvas data-file-type="pdf">
-              <div class="webPdfShell">
+              <div class="webPdfShell prw-reader">
                 <div class="webPdfToolbar" data-web-pdf-toolbar><div class="webPdfToolbarPrimary" data-web-pdf-primary-actions>
                   <div class="webPdfZoomControls"><button>−</button><strong>100%</strong><button>+</button></div>
-                  <button>↔<span class="webPdfToolbarLabel">Adapter</span></button><button>⛶</button>
-                  <button class="webPdfToolbarDesktopAction">Annoter</button></div><div class="webPdfActionMenu"><button class="webPdfActionMenuButton">…</button></div>
+                  <button class="assistant-smart" data-task="plan" data-icon="true" aria-label="Lire le plan">${icon}</button>
+                  <button class="assistant-smart" data-task="chat" data-icon="true" aria-label="Poser une question">${icon}</button>
+                  ${open ? '<div class="webPdfZoomControls" role="group"><button>‹</button><strong>12/35</strong><button>›</button></div>' : ''}
+                  <button aria-label="Adapter"><span aria-hidden="true">${icon}</span><span class="webPdfToolbarLabel">Adapter</span></button>
+                  <button aria-label="Grand plan"><span aria-hidden="true">${icon}</span><span class="webPdfToolbarLabel">Grand plan</span></button>
+                  <button class="webPdfToolbarDesktopAction">Annoter</button></div><div class="webPdfActionMenu"><button class="webPdfActionMenuButton" aria-haspopup="true" aria-label="Plus d’actions"><span aria-hidden="true">${icon}</span><span class="webPdfToolbarLabel">Plus d’actions</span></button></div>
                 </div>
                 <div class="webPdfViewport"><div class="webPdfPage" style="box-sizing:content-box"><canvas class="webPdfCanvas" width="160" height="100" data-visible="true"></canvas></div></div>
               </div>
@@ -117,7 +138,7 @@ it.runIf(run)('fits the PDF viewport and reserve controls inside the visible wor
     }, sheets);
     for (const [width, height] of [
       [1181, 600], [1280, 540], [1280, 650], [1366, 768], [1440, 900], [1920, 1080],
-      [1024, 768], [844, 390], [740, 360], [568, 320], [390, 844], [320, 640],
+      [1024, 768], [921, 547], [844, 390], [740, 360], [568, 320], [390, 844], [320, 640],
     ]) {
       const compact = width <= 1180;
       await page.setViewport({ width, height });
@@ -126,12 +147,25 @@ it.runIf(run)('fits the PDF viewport and reserve controls inside the visible wor
           const label = `${width}×${height}, library=${!compact && !libraryHidden}, reserves=${open}`;
           const boxes = await page.evaluate((html: string) => {
             document.body.innerHTML = html;
+            const actions = Array.from(document.querySelectorAll<HTMLButtonElement>('.app-actions button'));
+            for (const [index, button] of actions.entries()) {
+              const box = button.getBoundingClientRect();
+              const label = button.querySelector<HTMLElement>('.app-actionLabel')!;
+              const previous = actions[index - 1]?.getBoundingClientRect();
+              if (box.width < 44 || box.height < 44 || button.scrollWidth > button.clientWidth + 1
+                || label.scrollWidth > label.clientWidth + 1 || box.right > innerWidth + 1
+                || (previous && previous.bottom > box.top && previous.right > box.left + 1)
+                || !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))) {
+                throw new Error(`Overlapping or clipped ${button.dataset.action} at ${innerWidth}×${innerHeight}`);
+              }
+            }
             const selectors = [
               '.webPdfViewport', '.webPdfShell',
               '[data-prw-plan-reserve-rail], [data-prw-plan-reserves] button[aria-expanded]',
               '[data-prw-plan-actions] > button:first-child', '[data-prw-export]',
               '[data-prw-plan-actions] > button:nth-child(3)', '[data-prw-plan-actions] > button[aria-pressed]',
               '[data-prw-plan-actions] > a', '[data-prw-more-action]',
+              '[data-task="plan"]', '[data-task="chat"]',
             ];
             if (document.querySelector('.bar-backButton')) selectors.push('.bar-backButton');
             const list = document.querySelector('.planReserveList');
@@ -206,6 +240,65 @@ it.runIf(run)('fits the PDF viewport and reserve controls inside the visible wor
           }
         }
       }
+    }
+    // The dashboard pair must adapt to its column, including with a sidebar.
+    for (const width of [320, 390, 508, 840, 1440]) {
+      await page.setViewport({ width, height: 600 });
+      const pair = await page.evaluate(() => {
+        document.body.innerHTML = '<div class="app-shell" style="display:block;padding:16px"><div class="actions-pair">' +
+          [['summary', 'Synthèse du chantier', 'Analyse IA via Cloudflare'], ['chat', 'Poser une question', 'Plans, réserves et visites']]
+            .map(([task, title, hint]) => `<button class="assistant-smart" data-task="${task}" data-site-shortcut>
+              <span class="assistant-shortcutIcon"><svg width="22" height="22"></svg></span>
+              <span>${title}<small class="assistant-notice">${hint}</small></span></button>`).join('') + '</div></div>';
+        const [summary, chat] = Array.from(document.querySelectorAll('button'));
+        const a = summary.getBoundingClientRect();
+        const b = chat.getBoundingClientRect();
+        return {
+          aligned: a.width === b.width && a.height === b.height && a.height >= 44,
+          readable: [summary, chat].every(button => button.scrollWidth <= button.clientWidth + 1
+            && button.getBoundingClientRect().right <= innerWidth && button.querySelector('small')!.clientHeight > 0),
+          separate: a.bottom < b.top || a.right < b.left,
+          stacked: a.bottom < b.top,
+        };
+      });
+      expect(pair, String(width)).toEqual({ aligned: true, readable: true, separate: true, stacked: width < 508 });
+    }
+
+    // The prompts must leave the composer visible on a narrow phone.
+    await page.setViewport({ width: 320, height: 568 });
+    for (const [lang, suggestions] of Object.entries(planChatSuggestions)) {
+      const usable = await page.evaluate((items: typeof suggestions) => {
+        document.body.innerHTML = '<dialog open class="panel-dialog"><header class="panel-header"><button>Fermer</button></header>' +
+          '<div class="panel-main chat-main"><div class="chat-historyBar"><button>Historique</button></div>' +
+          '<div class="panel-scroll chat-scroll"><div class="chat-chatIntro">Bâtiment B · RDC · Plan de niveau</div>' +
+          '<div class="chat-suggestions"></div></div>' +
+          '<footer class="chat-footer"><div class="chat-composer"><textarea rows="1"></textarea></div><small>Question privée</small></footer>' +
+          '</div></dialog>';
+        const group = document.querySelector<HTMLElement>('.chat-suggestions')!;
+        for (const item of items) {
+          const button = document.createElement('button');
+          button.textContent = item.label;
+          button.setAttribute('aria-label', item.question);
+          group.append(button);
+        }
+        const reachable = (element: Element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.height >= 44 && element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        };
+        const field = document.querySelector('textarea')!;
+        const buttons = Array.from(group.querySelectorAll('button'));
+        if (group.clientHeight > 180 || group.scrollWidth > group.clientWidth || !buttons.every(reachable) || !reachable(field)) return false;
+        const dialog = document.querySelector('dialog')!;
+        field.focus();
+        dialog.setAttribute('data-keyboard', '');
+        dialog.style.setProperty('--visible-top', '0px');
+        dialog.style.setProperty('--visible-height', '270px');
+        return buttons.every(button => {
+          button.scrollIntoView({ block: 'center' });
+          return reachable(button) && reachable(field) && field.getBoundingClientRect().bottom <= 270;
+        });
+      }, suggestions);
+      expect(usable, lang).toBe(true);
     }
   } finally {
     await browser.close();

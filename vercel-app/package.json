@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "prebuild": "node scripts/audit-email-runtime.cjs",
+    "prebuild": "node scripts/audit-email-runtime.cjs && node scripts/check-plan-storage.cjs && node scripts/verify-eu-read.cjs",
     "build": "next build",
     "start": "next start"
   },
@@ -23,6 +23,7 @@
     "nodemailer": "^9.0.5",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.2.108",
+    "pg": "8.16.3",
     "puppeteer-core": "^25.1.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",

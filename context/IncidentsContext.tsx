@@ -3,6 +3,8 @@ import { Alert, AppState, AppStateStatus, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Incident } from '@/constants/types';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
+import { nativeSyncV2 } from '@/lib/nativeSyncV2';
+import { wakeSubscriptionRecovery } from '@/lib/wakeSubscriptions';
 import { useAuth } from '@/context/AuthContext';
 import { useNetwork } from '@/context/NetworkContext';
 import { formatDateFR } from '@/lib/utils';
@@ -11,6 +13,7 @@ import { uploadLocalPhotosInPayload } from '@/lib/storage';
 import i18n from '@/lib/i18n';
 
 const INCIDENTS_PREFIX = 'buildtrack_incidents_v3_';
+const REALTIME_PREFIX = 'realtime-incidents-v2-';
 
 interface IncidentsContextValue {
   incidents: Incident[];
@@ -79,6 +82,15 @@ export function IncidentsProvider({ children }: { children: React.ReactNode }) {
   const incidentsKey = INCIDENTS_PREFIX + (user?.id ?? 'anon');
   const [isLoading, setIsLoading] = useState(true);
   const [foregroundReloadSeq, setForegroundReloadSeq] = useState(0);
+  // Refresh rows on every eligible wake, even if this channel can stay joined.
+  const [reconnectSeq, setReconnectSeq] = useState(0);
+  const subscriptionSeq = nativeSyncV2 ? reconnectSeq : foregroundReloadSeq;
+  const subscriptionOwner = nativeSyncV2 ? user : undefined;
+  const wakeOwner = useRef(subscriptionOwner);
+  wakeOwner.current = subscriptionOwner;
+  const recovery = React.useMemo(() =>
+    wakeSubscriptionRecovery(() => setReconnectSeq(seq => seq + 1), [REALTIME_PREFIX]), []);
+
   const incidentsRef = useRef(incidents);
   const orgIdRef = useRef<string | null>(user?.organizationId ?? null);
   const isOnlineRef = useRef(isOnline);
@@ -144,19 +156,23 @@ export function IncidentsProvider({ children }: { children: React.ReactNode }) {
         if (sleptMs > 5000 && Date.now() - lastReloadAt > 2000) {
           lastReloadAt = Date.now();
           setForegroundReloadSeq(seq => seq + 1);
+          if (nativeSyncV2) recovery.resume(sleptMs <= 30_000 ? wakeOwner.current : undefined);
         }
       } else if (state === 'background' || state === 'inactive') {
+        recovery.cancel();
         backgroundAt = Date.now();
       }
     });
-    return () => sub.remove();
-  }, [user?.id, user?.role]);
+    return () => { recovery.cancel(); sub.remove(); };
+  }, [user?.id, user?.role, recovery]);
 
   useEffect(() => {
     if (!isSupabaseConfigured || !user || user.role === 'magasinier') return;
+    let listening = true;
     const sub = supabase
-      .channel(`realtime-incidents-v2-${user.id}`)
+      .channel(REALTIME_PREFIX + user.id)
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'incidents' }, (payload: any) => {
+        if (!listening) return;
         const incident = toIncident(payload.new);
         setIncidents(prev => {
           if (prev.find(i => i.id === incident.id)) return prev;
@@ -164,16 +180,22 @@ export function IncidentsProvider({ children }: { children: React.ReactNode }) {
         });
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'incidents' }, (payload: any) => {
+        if (!listening) return;
         const incident = toIncident(payload.new);
         setIncidents(prev => prev.map(i => i.id === incident.id ? incident : i));
       })
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'incidents' }, (payload: any) => {
+        if (!listening) return;
         const id = payload.old.id;
         setIncidents(prev => prev.filter(i => i.id !== id));
       })
       .subscribe();
-    return () => { supabase.removeChannel(sub); };
-  }, [user?.id, user?.role, foregroundReloadSeq]);
+    return () => {
+      listening = false;
+      recovery.cancel();
+      supabase.removeChannel(sub);
+    };
+  }, [user?.id, user?.role, subscriptionOwner, subscriptionSeq, recovery]);
 
   async function persist(updated: Incident[]) {
     setIncidents(updated);
@@ -253,8 +275,13 @@ export function IncidentsProvider({ children }: { children: React.ReactNode }) {
     }
   }, [enqueueOperation, incidentsKey]);
 
+  function reloadIncidents() {
+    setForegroundReloadSeq(seq => seq + 1);
+    if (nativeSyncV2) recovery.resume();
+  }
+
   return (
-    <IncidentsContext.Provider value={{ incidents, isLoading, reloadIncidents: () => setForegroundReloadSeq(seq => seq + 1), addIncident, updateIncident, deleteIncident }}>
+    <IncidentsContext.Provider value={{ incidents, isLoading, reloadIncidents, addIncident, updateIncident, deleteIncident }}>
       {children}
     </IncidentsContext.Provider>
   );

@@ -1,3 +1,6 @@
+import type { SitePlan } from '../constants/types';
+import type { MediaOwner } from './nativePlanMediaV3';
+import { offlinePlanTransfer } from './offlinePlanTransfers';
 import { pendingPlanRead } from './planReadPriority';
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -11,6 +14,9 @@ const MAX_CACHE_SIZE = 500 * 1024 * 1024;
 const PLAN_DOWNLOAD_TIMEOUT_MS = 20_000;
 const inFlightDownloads = new Map<string, Promise<{ localUri: string; fromCache: boolean }>>();
 const manifestMutationQueues = new Map<string, Promise<void>>();
+// Only this process can own live transfers. A persisted pending marker
+// still denies offline access after a restart but cannot block a new sync.
+const activePilotBatches = new Set<string>();
 let legacyCleanup: Promise<void> | null = null;
 let cacheGeneration = 0;
 
@@ -19,6 +25,9 @@ type ManifestEntry = {
   size: number;
   lastAccess: number;
   filename: string;
+  pending?: string;
+  assetId?: string;
+  expiresAt?: number;
 };
 
 type Manifest = {
@@ -104,6 +113,7 @@ async function loadManifest(scope: string): Promise<Manifest> {
       return parsed as Manifest;
     }
   } catch (error) {
+    if (scope.startsWith('media3-')) throw Error('Cache indisponible.');
     console.warn('[planCache] loadManifest failed:', error);
   }
   return { version: 2, entries: {} };
@@ -115,6 +125,7 @@ async function saveManifest(scope: string, manifest: Manifest): Promise<void> {
     await ensureCacheDir(scope);
     await FileSystem.writeAsStringAsync(manifestPath(scope), JSON.stringify(manifest));
   } catch (error) {
+    if (scope.startsWith('media3-')) throw Error('Cache indisponible.');
     console.warn('[planCache] saveManifest failed:', error);
     throw error;
   }
@@ -149,6 +160,7 @@ async function evictIfNeeded(scope: string, manifest: Manifest): Promise<Manifes
     .sort((left, right) => left[1].lastAccess - right[1].lastAccess);
   for (const [key, entry] of oldestFirst) {
     if (total <= MAX_CACHE_SIZE) break;
+    if (scope.startsWith('media3-') && !/^[a-f0-9]{64}-[a-f0-9-]{36}\.pdf$/.test(entry.filename)) continue;
     await FileSystem.deleteAsync(`${cacheDir(scope)}${entry.filename}`, { idempotent: true }).catch(() => {});
     total -= entry.size;
     delete manifest.entries[key];
@@ -252,6 +264,29 @@ async function ensurePlanCachedForScope(
   }
 }
 
+/**
+ * Speculative thumbnails are local-only. Do not fetch a session, touch
+ * LRU timestamps, repair missing files or fall through to a remote URI.
+ */
+export async function peekPickerPlan(ref: string, owner?: string): Promise<string | null> {
+  if (Platform.OS === 'web' || !FileSystem.documentDirectory || !ref ||
+      !owner || currentMediaCacheUserId() !== owner) return null;
+  const generation = cacheGeneration;
+  const current = () => generation === cacheGeneration && currentMediaCacheUserId() === owner;
+  try {
+    const key = hashUrl(ref);
+    const entry = (await loadManifest(owner)).entries[key];
+    if (!current() || entry?.url !== ref || typeof entry.filename !== 'string' ||
+        !entry.filename.startsWith(key + '.') || !/^[0-9a-f]{8}\.[a-z0-9]{2,5}$/.test(entry.filename)) return null;
+    const path = cacheDir(owner) + entry.filename;
+    if (!path.startsWith('file:///')) return null;
+    const info = await FileSystem.getInfoAsync(path);
+    return current() && info.exists && !info.isDirectory && info.size > 0 ? path : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Returns a cached plan only inside the currently authenticated user's scope. */
 export async function getCachedPlanUri(remoteUrl: string): Promise<string | null> {
   if (Platform.OS === 'web' || !FileSystem.documentDirectory || !remoteUrl) return null;
@@ -286,12 +321,12 @@ export type OfflinePlanSyncResult = {
 
 /**
  * Makes a chantier's plan files durable with bounded network pressure. Managed
- * refs are authorized in one batch, then downloaded by at most `concurrency`
+ * refs are authorized in batches, then downloaded by at most `concurrency`
  * workers. The caller controls priority by ordering the input list.
  */
 export async function syncPlansForOffline(
   remoteUrls: string[],
-  options?: { concurrency?: number },
+  options?: { concurrency?: number; current?: () => boolean },
 ): Promise<OfflinePlanSyncResult> {
   if (Platform.OS === 'web' || !FileSystem.documentDirectory) {
     return { total: 0, available: 0, failed: 0 };
@@ -303,7 +338,11 @@ export async function syncPlansForOffline(
   async function canResume() {
     const reading = pendingPlanRead();
     if (reading) await reading;
-    return (await currentUserScope()) === accountScope && generation === cacheGeneration;
+    return (await currentUserScope()) === accountScope && generation === cacheGeneration &&
+      (!options?.current || options.current());
+  }
+  function automatic<T>(transfer: () => Promise<T>) {
+    return options?.current ? offlinePlanTransfer(canResume, transfer) : transfer();
   }
 
   const urls = Array.from(new Set(remoteUrls.filter(Boolean)));
@@ -340,9 +379,17 @@ export async function syncPlansForOffline(
   // ensurePlanCachedForScope will recheck disk and authorize any needed retry.
   const managedUrls = missing.filter(url => isManagedMediaRef(url)
     && !inFlightDownloads.has(accountScope + ':' + hashUrl(url)));
-  const preResolvedUrls = managedUrls.length > 0
-    ? await resolveMediaRefs(managedUrls, { cacheDisk: false }).catch(() => ({} as Record<string, string>))
-    : {};
+  // A failed batch must not fall through to a fresh per-file authorization.
+  // Leave unresolved files for the next sync or an explicit user selection.
+  const preResolvedUrls: Record<string, string> = {};
+  const requested = new Set(managedUrls);
+  for (let offset = 0; offset < managedUrls.length; offset += 100) {
+    if (offset > 0 && !(await canResume())) return interrupted;
+    try {
+      Object.assign(preResolvedUrls,
+        await automatic(() => resolveMediaRefs(managedUrls.slice(offset, offset + 100), { cacheDisk: false })));
+    } catch { break; }
+  }
   if (!(await canResume())) return interrupted;
   let cursor = 0;
   let available = hits.size;
@@ -350,11 +397,14 @@ export async function syncPlansForOffline(
 
   async function worker(): Promise<void> {
     while (cursor < missing.length) {
+      if (options?.current && !options.current()) return;
       const remoteUrl = missing[cursor++];
       try {
         const reading = pendingPlanRead();
         if ((reading && !(await canResume())) || generation !== cacheGeneration) return;
-        await ensurePlanCachedForScope(accountScope, remoteUrl, preResolvedUrls[remoteUrl]);
+        if (requested.has(remoteUrl) && !preResolvedUrls[remoteUrl] &&
+            !inFlightDownloads.has(accountScope + ':' + hashUrl(remoteUrl))) continue;
+        await automatic(() => ensurePlanCachedForScope(accountScope, remoteUrl, preResolvedUrls[remoteUrl]));
         available += 1;
       } catch { /* Count missing files, including interrupted workers, below. */ }
     }
@@ -371,6 +421,7 @@ export async function syncPlansForOffline(
  */
 export async function getPlanUriForDisplay(
   remoteUrl: string,
+  selected?: (owner: string, ref: string) => Promise<string | undefined>,
 ): Promise<{ uri: string; fromCache: boolean }> {
   if (Platform.OS === 'web' || !FileSystem.documentDirectory) {
     throw new Error('plan display resolver is mobile-only');
@@ -381,7 +432,14 @@ export async function getPlanUriForDisplay(
   if (!scope) throw new Error('authenticated session required for plan access');
   return resolvePlanDisplaySource(remoteUrl, {
     getCachedUri: () => getCachedPlanUriForScope(scope, remoteUrl).catch(() => null),
-    resolveRemoteUri: () => resolveMediaRef(remoteUrl, { cacheDisk: false }),
+    resolveRemoteUri: async () => {
+      if (selected) {
+        const url = await selected(scope, remoteUrl);
+        if (scope !== currentMediaCacheUserId()) throw new Error('plan owner changed');
+        if (url) return url;
+      }
+      return resolveMediaRef(remoteUrl, { cacheDisk: false });
+    },
   });
 }
 
@@ -391,13 +449,14 @@ export async function clearPlanCache(): Promise<number> {
   try {
     cacheGeneration += 1;
     inFlightDownloads.clear();
+    activePilotBatches.clear();
     await Promise.allSettled(Array.from(manifestMutationQueues.values()));
     manifestMutationQueues.clear();
     let total = 0;
     const scope = await currentUserScope();
     if (scope) {
-      const manifest = await loadManifest(scope);
-      total = Object.values(manifest.entries).reduce((sum, entry) => sum + entry.size, 0);
+      // Even a corrupted manifest must not prevent a logout purge.
+      total = (await storedPlanStats(scope).catch(() => ({bytes:0}))).bytes;
     }
     await FileSystem.deleteAsync(CACHE_ROOT, { idempotent: true }).catch(() => {});
     await FileSystem.deleteAsync(LEGACY_CACHE_DIR, { idempotent: true }).catch(() => {});
@@ -413,9 +472,209 @@ export async function getPlanCacheStats(): Promise<{ count: number; bytes: numbe
   if (Platform.OS === 'web') return { count: 0, bytes: 0 };
   const scope = await currentUserScope();
   if (!scope) return { count: 0, bytes: 0 };
-  const entries = Object.values((await loadManifest(scope)).entries);
-  return {
-    count: entries.length,
-    bytes: entries.reduce((sum, entry) => sum + entry.size, 0),
-  };
+  return storedPlanStats(scope);
+}
+
+async function storedPlanStats(scope: string) {
+  const manifests = await Promise.all([loadManifest(scope),loadManifest('media3-' + scope)]);
+  // A grant placeholder has no bytes. An expired file still occupies space.
+  const entries = manifests.flatMap(m => Object.values(m.entries))
+    .filter(entry => Number.isSafeInteger(entry?.size) && entry.size > 0);
+  return {count:entries.length, bytes:entries.reduce((sum,entry) => sum + entry.size,0)};
+}
+
+// A file failure is local to that item. An authorization failure applies
+// to the batch and stops the entire background sync.
+class PartialPlanTransfer extends Error {}
+
+// No legacy keys, local paths or signed URLs are accepted as input here.
+// Each authorization first invalidates any offline grant on disk. A failure,
+// restart, or a stale response cannot reinstate it.
+async function pilotBatch(
+  owner: MediaOwner, plans: SitePlan[], online: boolean, current: () => boolean, background: boolean,
+) {
+  const generation = cacheGeneration;
+  const [{ mediaRevision, resolvePilotPdfs, validPilotGrant }, Crypto] = await Promise.all([
+    import('./nativePlanMediaV3'), import('expo-crypto'),
+  ]);
+  const scope = 'media3-' + owner.id;
+  const active = () => generation === cacheGeneration && currentMediaCacheUserId() === owner.id && current();
+  const check = () => { if (!active() || !FileSystem.documentDirectory) throw Error('Session expirée.'); };
+  const automatic = async <T>(run: () => Promise<T>) => background
+    ? offlinePlanTransfer(async () => { await pendingPlanRead(); return active(); },run) : run();
+  check();
+  const items = await Promise.all(plans.map(async plan => {
+    const revision = mediaRevision(owner, plan);
+    const key = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, revision);
+    return { plan, revision, key };
+  }));
+  check();
+  const token = Crypto.randomUUID();
+  const directory = cacheDir(scope);
+  async function local(entry: ManifestEntry | undefined, key: string) {
+    if (!entry || entry.url !== key || typeof entry.filename !== 'string' || !entry.filename.startsWith(key + '-') ||
+        !/^[a-f0-9]{64}-[a-f0-9-]{36}\.pdf$/.test(entry.filename)) return;
+    const path = directory + entry.filename;
+    const info = await FileSystem.getInfoAsync(path);
+    if (info.exists && !info.isDirectory && info.size > 0 && info.size === entry.size) return path;
+  }
+
+  if (!online) {
+    const {plan, key, revision} = items[0];
+    const entry = (await loadManifest(scope)).entries[key];
+    const path = await local(entry,key);
+    await manifestMutationQueues.get(scope);
+    const fresh = (await loadManifest(scope)).entries[key];
+    check();
+    const now = Date.now();
+    if (!path || mediaRevision(owner,plan) !== revision || !fresh || fresh.pending !== undefined ||
+        !validPilotGrant(plan.uri ?? '',fresh.assetId,fresh.expiresAt,now) ||
+        !Number.isSafeInteger(fresh.lastAccess) || fresh.lastAccess > now ||
+        !fresh.expiresAt || fresh.expiresAt > fresh.lastAccess + 180_000 ||
+        fresh.url !== key || fresh.assetId !== entry.assetId || manifestMutationQueues.has(scope) ||
+        fresh.filename !== entry.filename || fresh.size !== entry.size ||
+        fresh.expiresAt !== entry.expiresAt) throw Error('Accès hors ligne expiré.');
+    return path;
+  }
+
+  const requested: typeof items = [];
+  activePilotBatches.add(token);
+  try {
+    const assets = await automatic(async () => {
+      await mutateManifest(scope, async manifest => {
+        check();
+        for (const item of items) {
+          const {key} = item;
+          const entry = manifest.entries[key];
+          // Never preempt an interactive authorization for speculative work.
+          if (background && ((entry?.pending && activePilotBatches.has(entry.pending)) ||
+              await local(entry,key))) continue;
+          requested.push(item);
+          const previous = entry ?? {url:key, size:0, filename:key + '-' + token + '.pdf'};
+          manifest.entries[key] = {...previous, lastAccess:Date.now(), pending:token, expiresAt:0};
+        }
+        check();
+      });
+      check();
+      if (!requested.length) return [];
+      return resolvePilotPdfs(owner,requested.map(item => item.plan),active);
+    });
+    let result = '';
+    let interrupted = false;
+    for (const [index, grant] of assets.entries()) {
+      const {plan, key, revision} = requested[index];
+      function verify(entry: ManifestEntry | undefined) {
+        check();
+        if (mediaRevision(owner,plan) !== revision || entry?.pending !== token ||
+            Date.now() >= grant.expiresAt) throw Error('Accès expiré.');
+      }
+      async function transfer() {
+        const entry = (await loadManifest(scope)).entries[key];
+        verify(entry);
+        const old = await local(entry,key);
+        const cached = entry.assetId === grant.assetId && old;
+        const filename = cached ? entry.filename : key + '-' + token + '.pdf';
+        const path = directory + filename;
+        let published = false;
+        try {
+          let size = entry.size;
+          if (!cached) {
+            verify(entry);
+            const transfer = FileSystem.downloadAsync(grant.url,path);
+            const downloaded = await withTimeout(transfer,'PDF').catch(error => {
+              // Expo may still complete after a timeout. Each attempt owns
+              // a distinct filename, so this cannot erase a later success.
+              const remove = () => FileSystem.deleteAsync(path,{idempotent:true});
+              void transfer.then(remove,remove).catch(() => {});
+              throw error;
+            });
+            if (downloaded.status !== 200 || downloaded.uri !== path) throw Error('PDF inaccessible.');
+            const info = await FileSystem.getInfoAsync(path);
+            if (!info.exists || info.isDirectory || !info.size || info.size > MAX_CACHE_SIZE) throw Error('PDF invalide.');
+            size = info.size;
+          }
+          await mutateManifest(scope, async manifest => {
+            verify(manifest.entries[key]);
+            manifest.entries[key] = { url:key, size, lastAccess:Date.now(), filename,
+              assetId:grant.assetId, expiresAt:grant.expiresAt };
+            await evictIfNeeded(scope,manifest);
+            check();
+          });
+          published = true;
+          if (old && old !== path) await FileSystem.deleteAsync(old,{idempotent:true}).catch(() => {});
+          check();
+          const committed = (await loadManifest(scope)).entries[key];
+          check();
+          if (committed?.filename !== filename || committed.pending ||
+              committed.expiresAt !== grant.expiresAt || Date.now() >= grant.expiresAt) throw Error('Accès expiré.');
+          return path;
+        } catch {
+          if (!cached && !published) await FileSystem.deleteAsync(path,{idempotent:true}).catch(() => {});
+          throw Error('Accès au PDF indisponible.');
+        }
+      }
+      try {
+        result = await automatic(transfer);
+      } catch (error) {
+        // Finish other already-authorized files. Never retry this one or ask
+        // for a fallback URL. A cancelled operation must leave immediately.
+        if (!background || !active()) throw error;
+        interrupted = true;
+      }
+    }
+    check();
+    if (interrupted) throw new PartialPlanTransfer('Transfert incomplet.');
+    return result;
+  } catch (error) {
+    // Drop only our own unfinished reservations. Keep invalidated grants
+    // invalid, even if an older PDF is still on disk. A new owner or purge
+    // must not cause a stale operation to recreate this directory.
+    if (requested.length && generation === cacheGeneration && currentMediaCacheUserId() === owner.id) {
+      await mutateManifest(scope, manifest => {
+        if (generation !== cacheGeneration || currentMediaCacheUserId() !== owner.id) throw Error('Session expirée.');
+        for (const {key} of requested) {
+          const entry = manifest.entries[key];
+          if (entry?.pending !== token) continue;
+          if (!entry.size) delete manifest.entries[key];
+          else {
+            delete entry.pending;
+            entry.expiresAt = 0;
+          }
+        }
+      }).catch(() => {});
+    }
+    throw error;
+  } finally {
+    activePilotBatches.delete(token);
+  }
+}
+
+export async function openPilotPdf(owner: MediaOwner, plan: SitePlan, online: boolean, current: () => boolean) {
+  try {
+    const localUri = await pilotBatch(owner,[plan],online,current,false);
+    if (!localUri || !current() || currentMediaCacheUserId() !== owner.id) throw Error();
+    return {localUri};
+  } catch {
+    throw Error('PDF indisponible. Vérifiez le compte et la connexion.');
+  }
+}
+
+export async function syncPilotPdfs(owner: MediaOwner, plans: SitePlan[], current: () => boolean) {
+  try {
+    const unique = [...new Map(plans.map(plan => [plan.id,plan])).values()];
+    const generation = cacheGeneration;
+    let incomplete = false;
+    for (let i=0; i<unique.length && current(); i+=10) {
+      if (generation !== cacheGeneration) throw Error('Cache effacé.');
+      try {
+        await pilotBatch(owner,unique.slice(i,i+10),true,current,true);
+      } catch (error) {
+        if (!(error instanceof PartialPlanTransfer)) throw error;
+        incomplete = true;
+      }
+    }
+    if (incomplete) throw Error('Transfert incomplet.');
+  } catch {
+    throw Error('Synchronisation des PDF indisponible.');
+  }
 }

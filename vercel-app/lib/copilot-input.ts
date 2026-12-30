@@ -59,6 +59,7 @@ export function parseInput(raw: unknown, fileOnly = false): Input {
   const task = tasks.find(t => t === raw.task) ?? (raw.task === 'catalog' ? 'catalog' : null);
   check(task);
   const input: Input = {task, lang:raw.lang, projectId:id(raw.projectId)};
+  if(task==='chat')check(raw.pages==null && raw.assetId==null && raw.planId==null && raw.documentId==null);
   if (raw.catalogFor !== undefined) {
     check(task === 'catalog' && !fileOnly && raw.catalogFor === 'plan');
     input.catalogFor = 'plan';

@@ -9,6 +9,8 @@ import { InspectionError, requireInspection as check, validId, readStart, readIt
 import type { InspectionStart, InspectionContext, InspectionSummary, InspectionDetail, InspectionItem, CreatedInspectionReserve, InspectionAIBudget } from './inspection-types';
 
 const bucket = 'inspection-videos';
+const uploadSeconds = 2 * 60 * 60; // Fixed by Supabase Storage for signed uploads.
+const signingMargin = 5; // Allow for subsecond rounding and the remote signing call.
 type AnyRow = Record<string, any>;
 type Row = {
   id:string; organization_id:string; owner_id:string; chantier_id:string; plan_id:string; revision:string; source_ref:string;
@@ -25,6 +27,11 @@ function unavailable(): never {
 }
 function conflict(): never {
   throw new InspectionError(409, 'CONFLICT', 'Inspection modifiée. Rouvrez-la avant de continuer.');
+}
+function remainingSeconds(row:Row) {
+  const seconds=Math.floor((Date.parse(row.expires_at)-Date.now())/1000);
+  check(Number.isFinite(seconds) && seconds>0,'FORBIDDEN',403,'Cette vidéo a expiré.');
+  return seconds;
 }
 function authorized(ok: unknown): asserts ok {
   check(ok, 'FORBIDDEN', 403, 'Accès à cette inspection indisponible.');
@@ -84,7 +91,7 @@ async function update(s:Scope,row:Row,patch:Partial<Row>,increment = true) {
     updated_at:new Date().toISOString(),version:row.version + (increment ? 1 : 0)})
     .eq('id',row.id).eq('organization_id',s.org).eq('owner_id',s.userId).eq('plan_id',s.plan.id)
     .eq('version',row.version).eq('updated_at',row.updated_at).eq('status',row.status)
-    .gt('expires_at',new Date().toISOString()).select('*').maybeSingle();
+    .gt('expires_at',new Date().toISOString()).is('video_deleted_at',null).select('*').maybeSingle();
   if (error) unavailable();
   if (!data) conflict();
   return data as Row;
@@ -192,8 +199,12 @@ async function start(s:Scope, capture:InspectionStart, resume?: Schedule) {
     const status=Number(failure.statusCode ?? failure.status);
     if (status!==404 && status!==400 && !['NoSuchKey','not_found'].includes(String(failure.code))) unavailable();
   }
+  // An existing object can still be acknowledged, even when there is too
+  // little time left to issue a fresh two-hour upload ticket.
+  check(remainingSeconds(row)>uploadSeconds+signingMargin,'UPLOAD',409,'Le délai d’envoi de cette vidéo est dépassé.');
   const {data,error}=await store.createSignedUploadUrl(path,{upsert:false});
   if(error || !data?.signedUrl) unavailable();
+  check(remainingSeconds(row)>uploadSeconds,'UPLOAD',409,'Le délai d’envoi de cette vidéo est dépassé.');
   return {...result,uploadUrl:data.signedUrl};
 }
 // The stored provenance is authoritative. Never infer the origin of old
@@ -273,6 +284,13 @@ async function runAnalysis(s:Scope, claimed:Row, explicit:boolean, reservation:s
     const [ctx,clip]=await Promise.all([context(current),s.admin.storage.from(bucket).download(storageKey(claimed))]);
     if(!clip.data || clip.data.size!==claimed.start_data.size) throw Error();
     const video=new Uint8Array(await clip.data.arrayBuffer());
+    // A slow download can cross expiry or a revocation. Check the original
+    // plan revision, lease and owner again before sending bytes to the model.
+    const [permitted,lease]=await Promise.all([scope(s,claimed.plan_id),load(s,claimed.id)]);
+    if(!permitted?.ai || !lease || lease.status!=='analyzing' || lease.version!==claimed.version ||
+       lease.updated_at!==claimed.updated_at || !(explicit || lease.start_data.allowAI)) throw Error();
+    unchanged(permitted,lease);
+    remainingSeconds(lease);
     // A one-time consent does not change the original upload receipt.
     const start={...claimed.start_data,allowAI:explicit || fresh.start_data.allowAI};
     const suggestions=await analyzeInspection({start,video,context:ctx},value=>{neurons=value;});
@@ -314,14 +332,24 @@ async function processClip(s:Scope, row:Row, schedule:Schedule, explicit:boolean
   return claimed;
 }
 
+async function signedVideo(s:Scope,row:Row) {
+  const ttl=Math.min(1800,remainingSeconds(row)-signingMargin);
+  authorized(ttl>0);
+  const video=await s.admin.storage.from(bucket).createSignedUrl(storageKey(row),ttl);
+  if(video.error || !video.data?.signedUrl) unavailable();
+  // The issuer's interval starts during the request, not when ttl was
+  // calculated. Never return the link if signing took the remaining margin.
+  authorized(remainingSeconds(row)>ttl);
+  return video.data.signedUrl;
+}
 async function detail(s:Scope,row:Row):Promise<InspectionDetail> {
   const [ctx,video,plans,budget]=await Promise.all([
-    context(s,true),s.admin.storage.from(bucket).createSignedUrl(storageKey(row),1800),
+    context(s,true),signedVideo(s,row),
     resolveAuthorizedMediaRefs(s.auth,[s.plan.uri],900),row.status==='committed'?undefined:dailyAllowance(s,row.start_data.duration),
   ]);
-  if(!video.data?.signedUrl) unavailable();
+  remainingSeconds(row);
   return {...info(row,budget),version:row.version,zones:row.start_data.zones,context:ctx,
-    items:row.items,videoUrl:video.data.signedUrl,planUrl:plans[0]?.url || '',error:currentError(row,budget),
+    items:row.items,videoUrl:video,planUrl:plans[0]?.url || '',error:currentError(row,budget),
     created:row.created_reserves,aiAvailable:s.ai && row.attempts<3 && budget?.blocked===false,
     aiBudget:budget,aiAttemptsRemaining:Math.max(0,3-row.attempts)};
 }

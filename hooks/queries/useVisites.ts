@@ -1,6 +1,9 @@
 import * as Crypto from 'expo-crypto';
+import { changesReserveLinks } from '@/lib/nativePlanCommandsV3';
+import { useNativePlanWriteScopeV3 } from '@/lib/useNativePlanWriteScopeV3';
 import { buildTerrainChanges, projectTerrainChanges, projectQueuedTerrainRows } from '@/lib/terrainPatch';
 import { showAlert } from '@/lib/appAlert';
+import { startupListRead } from '@/lib/androidWakeReceipt';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
 import { Alert } from 'react-native';
@@ -18,8 +21,11 @@ import { RESERVES_CACHE_KEY, VISITES_CACHE_KEY } from '@/lib/cacheKeys';
 import i18n from '@/lib/i18n';
 import { uploadLocalPhotosInPayload } from '@/lib/storage';
 
+const reserveLinkUnavailable = 'Les liens entre visites et réserves ne sont pas modifiables sur ce chantier.';
+
 export function useVisites() {
   const { user, permissions } = useAuth();
+  const planSqlBlocked = useNativePlanWriteScopeV3(user);
   const userId = user?.id;
   const { isOnline, enqueueOperation, enqueueOperationDurable, queue, queueLoaded } = useNetwork();
   const queryClient = useQueryClient();
@@ -57,12 +63,14 @@ export function useVisites() {
         if (user!.role !== 'super_admin' && user!.organizationId) {
           q = q.eq('organization_id', user!.organizationId);
         }
+        const confirm = startupListRead(queryClient, user, queryKeys.visites());
         const { data, error } = await q;
         if (error) throw error;
         const fresh = (data ?? []).map(toVisite);
         const pendingIds = pendingIdsForTable(queueRef.current ?? [], 'visites');
         const merged = projectQueuedTerrainRows(mergeWithCache<Visite>(fresh, cached, pendingIds, { queueLoaded }), 'visites', queueRef.current, row => fromVisite(row, user!.organizationId), toVisite);
         await writeCache(VISITES_CACHE_KEY, merged, userId);
+        if (Array.isArray(data) && !queueRef.current?.length) confirm?.();
         return merged;
       } catch (err) {
         console.warn(`[useVisites] fetch failed, using cache`, err);
@@ -82,16 +90,24 @@ export function useVisites() {
 
   const addVisite = useCallback(async (v: Visite) => {
     if (!permissions.canCreate) return;
+    if (v.reserveIds?.length && planSqlBlocked()) {
+      Alert.alert('Visite non créée', reserveLinkUnavailable);
+      return;
+    }
     if (isSupabaseConfigured) enqueueOperation({ table: 'visites', op: 'insert', data: fromVisite(v, user?.organizationId ?? null) }, { proveNeverStarted: true });
     queryClient.setQueryData<Visite[]>(queryKeys.visites(), old => (old ?? []).some(row => row.id === v.id) ? old : [v, ...(old ?? [])]);
     persist(queryClient.getQueryData<Visite[]>(queryKeys.visites()) ?? []);
-  }, [queryClient, user, permissions.canCreate, enqueueOperation, persist]);
+  }, [queryClient, user, permissions.canCreate, enqueueOperation, persist, planSqlBlocked]);
 
   const updateVisite = useCallback(async (next: Visite, previous: Visite) => {
     if (!permissions.canEdit || next.id !== previous.id) return;
     const orgId = user?.organizationId ?? null;
     const changes = buildTerrainChanges('visites', fromVisite(previous, orgId), fromVisite(next, orgId));
     if (!changes.length) return;
+    if (planSqlBlocked() && changes.some(change => changesReserveLinks('visites', change))) {
+      Alert.alert('Visite non modifiée', reserveLinkUnavailable);
+      return;
+    }
     if (isSupabaseConfigured) {
       try {
         await enqueueOperationDurable({ table: 'visites', op: 'rpc', data: { id: next.id }, rpc: {
@@ -105,9 +121,13 @@ export function useVisites() {
     queryClient.setQueryData<Visite[]>(queryKeys.visites(), old => (old ?? []).map(row =>
       row.id === next.id ? toVisite(projectTerrainChanges(fromVisite(row, orgId), changes)) : row));
     persist(queryClient.getQueryData<Visite[]>(queryKeys.visites()) ?? []);
-  }, [queryClient, user, permissions.canEdit, enqueueOperationDurable, persist]);
+  }, [queryClient, user, permissions.canEdit, enqueueOperationDurable, persist, planSqlBlocked]);
 
   const deleteVisite = useCallback(async (id: string) => {
+    if (planSqlBlocked()) {
+      Alert.alert('Suppression suspendue', reserveLinkUnavailable);
+      return;
+    }
     const prev = queryClient.getQueryData<Visite[]>(queryKeys.visites()) ?? [];
     const previous = prev.find(v => v.id === id);
     queryClient.setQueryData<Visite[]>(queryKeys.visites(), prev.filter(v => v.id !== id));
@@ -133,7 +153,7 @@ export function useVisites() {
         console.warn('[sync] deleteVisite: aucune ligne supprimée');
       }
     }
-  }, [queryClient, isOnlineRef, enqueueOperation, persist]);
+  }, [queryClient, isOnlineRef, enqueueOperation, persist, planSqlBlocked]);
 
   const attachReservesToVisite = useCallback(async (visiteId: string, reserveIds: string[]) => {
     const selectedIds = Array.from(new Set(
@@ -142,6 +162,7 @@ export function useVisites() {
     if (selectedIds.length === 0) {
       return { success: true, movedCount: 0 };
     }
+    if (planSqlBlocked()) return { success: false, error: reserveLinkUnavailable };
 
     const visites = queryClient.getQueryData<Visite[]>(queryKeys.visites()) ?? [];
     const target = visites.find(v => v.id === visiteId);
@@ -211,7 +232,7 @@ export function useVisites() {
     }
 
     return { success: true, movedCount: previousVisitIds.length };
-  }, [queryClient, isOnlineRef, enqueueOperation, persist, persistReserves]);
+  }, [queryClient, isOnlineRef, enqueueOperation, persist, persistReserves, planSqlBlocked]);
 
   const unlinkReservesFromVisite = useCallback(async (visiteId: string, reserveIds: string[]) => {
     const selectedIds = Array.from(new Set(
@@ -220,6 +241,7 @@ export function useVisites() {
     if (selectedIds.length === 0) {
       return { success: true, updatedCount: 0 };
     }
+    if (planSqlBlocked()) return { success: false, error: reserveLinkUnavailable };
 
     const visites = queryClient.getQueryData<Visite[]>(queryKeys.visites()) ?? [];
     const target = visites.find(v => v.id === visiteId);
@@ -274,10 +296,11 @@ export function useVisites() {
     }
 
     return { success: true, updatedCount: selectedIds.length };
-  }, [queryClient, isOnlineRef, enqueueOperation, persist, persistReserves]);
+  }, [queryClient, isOnlineRef, enqueueOperation, persist, persistReserves, planSqlBlocked]);
 
   const linkReserveToVisite = useCallback(async (reserveId: string, visiteId: string) => {
-    await attachReservesToVisite(visiteId, [reserveId]);
+    const result = await attachReservesToVisite(visiteId, [reserveId]);
+    if (!result.success && result.error === reserveLinkUnavailable) Alert.alert('Lien suspendu', result.error);
   }, [attachReservesToVisite]);
 
   return {

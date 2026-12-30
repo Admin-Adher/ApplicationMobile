@@ -19,6 +19,8 @@ import { useSubscription } from '@/context/SubscriptionContext';
 import { AttendanceRecord, NotificationPreferences } from '@/constants/types';
 import BottomNavBar from '@/components/BottomNavBar';
 import OtaUpdateControl from '@/components/OtaUpdateControl';
+import AndroidCoverDiagnostic from '../components/AndroidCoverDiagnostic';
+import { coverManager } from '../lib/reserveCoverDiagnostic';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { getSessionFromStorage } from '@/lib/offlineCache';
 import { supabaseRestSelect } from '@/lib/supabaseRest';
@@ -142,8 +144,9 @@ export default function SettingsScreen() {
   const { t } = useTranslation();
   const router = useRouter();
   const { projectName, projectDescription, setProjectName, setProjectDescription, attendanceHistory, saveAttendanceSnapshot, clearAttendanceHistory, defaultArrivalTime, setDefaultArrivalTime, standardDayHours, setStandardDayHours } = useSettings();
-  const { companies, chantiers } = useApp();
-  const { user, logout, permissions, reconnectExpiredSession } = useAuth();
+  const { companies, chantiers, reserves } = useApp();
+  const { user, logout, permissions, reconnectExpiredSession, isLoading: authLoading,
+    isSessionValidationPending, isOfflineSession, sessionExpired } = useAuth();
   const { organization, plan, subscription, seatUsed, seatMax } = useSubscription();
   const {
     queue,
@@ -1193,6 +1196,15 @@ export default function SettingsScreen() {
                         <Text style={styles.diagAlertTextOk}>{t('settings.diagnostic.profileSynced')}</Text>
                       </View>
                     )}
+
+                    {Platform.OS === 'android' && user && coverManager(user) && permissions.canEditChantier &&
+                      permissions.canEdit && isOnline && queueLoaded && !syncAuthBlocked && !authLoading &&
+                      !isSessionValidationPending && !isOfflineSession && !sessionExpired && !diag.error &&
+                      diag.sessionUserId === user.id && diag.serverOrgId === user.organizationId &&
+                      diag.serverRole === user.role && typeof diag.sessionExpiresAt === 'number' &&
+                      diag.sessionExpiresAt * 1000 > Date.now() && (
+                        <AndroidCoverDiagnostic owner={user} reserves={reserves} expires={diag.sessionExpiresAt * 1000} />
+                      )}
 
                     <TouchableOpacity
                       style={styles.technicalToggle}

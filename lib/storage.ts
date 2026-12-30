@@ -3,6 +3,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { supabase, isSupabaseConfigured, SUPABASE_URL, SUPABASE_KEY } from './supabase';
 import { canonicalApiBaseUrl } from './apiBase';
 import { privateMediaClientHeaders } from './clientVersion';
+import { reservePhotoRetention } from './reservePhotoRetention';
 
 // ── File reading ──────────────────────────────────────────────────────────────
 // On native, we use fetch(uri) to obtain a proper Blob that the Supabase
@@ -235,7 +236,9 @@ async function retryMediaStep<T>(attempt: () => Promise<T>): Promise<T> {
   }
 }
 
+type BusinessDestination = 'messages' | 'inventory_products';
 type PresignedUpload = {
+  createOnly?: boolean;
   provider: 'r2' | 'supabase';
   assetId: string;
   mediaRef: string;
@@ -256,6 +259,7 @@ async function requestPresignedUpload(
   accessToken: string,
   timeoutMs: number,
   signal?: AbortSignal | null,
+  destination?: BusinessDestination,
 ): Promise<PresignedUpload> {
   const label = 'réservation du média';
   return fetchMedia(async requestSignal => {
@@ -266,7 +270,7 @@ async function requestPresignedUpload(
         Authorization: `Bearer ${accessToken}`,
         ...privateMediaClientHeaders(),
       },
-      body: JSON.stringify({ kind, filename, contentType, size }),
+      body: JSON.stringify({ kind, filename, contentType, size, destination }),
       signal: requestSignal,
     });
     if (!response.ok) throw mediaApiError('Réservation du média refusée', response.status);
@@ -300,7 +304,7 @@ async function putFileToR2(
         {
           httpMethod: 'PUT',
           uploadType: FileSystem.FileSystemUploadType.BINARY_CONTENT,
-          headers: { 'Content-Type': contentType },
+          headers: { 'Content-Type': contentType, ...(presigned.createOnly === true && { 'If-None-Match': '*' }) },
         },
         timeoutMs,
         'envoi vers R2',
@@ -321,7 +325,7 @@ async function putFileToR2(
     const response = await fetch(uploadUrl, {
       method: 'PUT',
       body: blob,
-      headers: { 'Content-Type': contentType },
+      headers: { 'Content-Type': contentType, ...(presigned.createOnly === true && { 'If-None-Match': '*' }) },
       signal: requestSignal,
     });
     if (!response.ok) throw mediaHttpError('Envoi vers R2 refusé', response.status);
@@ -412,6 +416,7 @@ async function uploadRegisteredMedia(
   timeoutMs: number,
   tag: string,
   signal?: AbortSignal | null,
+  destination?: BusinessDestination,
 ): Promise<{ url: string | null; error: string | null }> {
   const deadline = Date.now() + timeoutMs;
   const remaining = (maximum = timeoutMs) => {
@@ -432,7 +437,7 @@ async function uploadRegisteredMedia(
     if (!Number.isFinite(size) || size <= 0) return { url: null, error: 'Taille de fichier invalide' };
     const token = await getAccessToken();
     const reservation = await requestPresignedUpload(
-      kind, filename, contentType, size, token, remaining(MEDIA_API_TIMEOUT_MS), signal,
+      kind, filename, contentType, size, token, remaining(MEDIA_API_TIMEOUT_MS), signal, destination,
     );
     if (reservation.provider === 'r2') {
       // Replay the same object key with the same file after a transient failure.
@@ -528,6 +533,7 @@ async function _uploadPhotoWithError(
   filename: string,
   timeoutMs: number = PHOTO_UPLOAD_TIMEOUT_MS,
   signal?: AbortSignal | null,
+  destination?: BusinessDestination,
 ): Promise<{ url: string | null; error: string | null }> {
   if (!isSupabaseConfigured) return { url: null, error: 'Supabase non configuré' };
   const startedAt = Date.now();
@@ -547,7 +553,7 @@ async function _uploadPhotoWithError(
     const remaining = remainingBudgetMs();
     if (remaining <= 0) return { url: null, error: timeoutMessage() };
     return await uploadRegisteredMedia(
-      'photo', uri, filename, contentType, remaining, '[uploadPhoto]', signal,
+      'photo', uri, filename, contentType, remaining, '[uploadPhoto]', signal, destination,
     );
 
   } catch (e) {
@@ -650,7 +656,7 @@ export async function persistLocalPhoto(uri: string): Promise<string> {
     }
     const ext = uri.split('.').pop()?.toLowerCase() ?? 'jpg';
     const safeExt = ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext) ? ext : 'jpg';
-    const destUri = `${dir}reserve_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${safeExt}`;
+    const destUri = `${dir}reserve_v2_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${safeExt}`;
     await FileSystem.copyAsync({ from: uri, to: destUri });
     return destUri;
   } catch (e) {
@@ -666,11 +672,10 @@ export async function initStorageBuckets(): Promise<void> {
 
 /**
  * Purge local photo files from documentDirectory/photos/ that are no longer
- * referenced by any pending offline operation.
- *
- * Call this after a successful sync pass (no failed ops) to reclaim device
- * storage. Files referenced in `referencedUris` are kept; everything else in
- * the photos folder that is older than `maxAgeMs` (default 7 days) is deleted.
+ * referenced by a pending operation. Restore device retention markers first.
+ * Preserve all legacy reserve captures, including when offline, while other
+ * unprotected images and new captures retain the usual age limit.
+ * A missing queue entry alone cannot establish that a cover is disposable.
  *
  * The age guard prevents accidentally deleting photos taken offline within the
  * current sync window (in case they weren't enqueued yet).
@@ -679,9 +684,9 @@ export async function purgeOrphanedPhotoFiles(
   referencedUris: Set<string>,
   maxAgeMs = 7 * 24 * 60 * 60 * 1000,
 ): Promise<void> {
-  if (Platform.OS === 'web') return;
+  if (Platform.OS === 'web' || !FileSystem.documentDirectory) return;
   try {
-    const dir = `${FileSystem.documentDirectory ?? ''}photos/`;
+    const dir = `${FileSystem.documentDirectory}photos/`;
     const dirInfo = await FileSystem.getInfoAsync(dir);
     if (!dirInfo.exists) return;
 
@@ -691,17 +696,17 @@ export async function purgeOrphanedPhotoFiles(
 
     for (const filename of files) {
       const fullPath = `${dir}${filename}`;
-      if (referencedUris.has(fullPath)) continue; // still needed by a queued op
+      if (referencedUris.has(fullPath) || !reservePhotoRetention.canPurge(filename)) continue;
       try {
         const info = await FileSystem.getInfoAsync(fullPath, { md5: false });
-        if (!info.exists) continue;
+        if (!info.exists || info.isDirectory) continue;
         // modificationTime is seconds since epoch on iOS/Android. If the
         // platform does not report it, KEEP the file: deleting a photo whose
         // age we cannot prove risks destroying the only copy of user data.
         const mtime = (info as any).modificationTime;
-        if (typeof mtime !== 'number') continue;
+        if (!Number.isFinite(mtime) || mtime <= 0) continue;
         const ageMs = now - mtime * 1000;
-        if (ageMs < maxAgeMs) continue; // too recent — keep
+        if (ageMs < maxAgeMs || !reservePhotoRetention.canPurge(filename)) continue;
         await FileSystem.deleteAsync(fullPath, { idempotent: true });
         deleted += 1;
       } catch {}
@@ -741,7 +746,8 @@ export async function uploadLocalPhotosInPayload(
   }
   // Tous les envois de cette charge utile partagent le signal d'annulation.
   const uploadPhotoWithSignal = (uri: string, filename: string) =>
-    _uploadPhotoWithError(uri, filename, undefined, options?.signal);
+    _uploadPhotoWithError(uri, filename, undefined, options?.signal,
+      table === 'messages' || table === 'inventory_products' ? table : undefined);
   const data = { ...payload };
   let allOk = true;
   let hadLocal = false;

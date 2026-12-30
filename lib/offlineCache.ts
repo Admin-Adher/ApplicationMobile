@@ -26,6 +26,16 @@ let sessionValidationPromise: Promise<boolean> | null = null;
 let sessionValidationCachedValue: boolean | null = null;
 let sessionValidationCachedUntil = 0;
 let forceRefreshPromise: Promise<string | null> | null = null;
+let sessionGeneration = 0;
+
+/** Never apply a pending refresh or cached validation to the next login. */
+export function invalidateOfflineSessionWork(): void {
+  sessionGeneration++;
+  forceRefreshPromise = null;
+  sessionValidationPromise = null;
+  sessionValidationCachedValue = null;
+  sessionValidationCachedUntil = 0;
+}
 
 /**
  * Derive the AsyncStorage key supabase-js v2 uses for the persisted session.
@@ -83,7 +93,7 @@ export async function getSessionFromStorage(): Promise<{
  *
  * @returns new access_token string, or null if the refresh failed.
  */
-async function runForceRefreshSession(): Promise<string | null> {
+async function runForceRefreshSession(generation: number): Promise<string | null> {
   const REFRESH_TIMEOUT_MS = 10_000;
   const tag = '[forceRefresh]';
   try {
@@ -92,11 +102,19 @@ async function runForceRefreshSession(): Promise<string | null> {
       return null;
     }
     const cached = await getSessionFromStorage();
+    if (generation !== sessionGeneration) return null;
     if (!cached?.refresh_token) {
       console.warn(`${tag} pas de refresh_token dans AsyncStorage`);
       return null;
     }
 
+    // The SDK may rotate the token independently while the fallback waits
+    // for the network. A late refusal cannot expire that newer session.
+    const stillCurrent = async () => {
+      const current = await getSessionFromStorage();
+      return generation === sessionGeneration && current?.user.id === cached.user.id &&
+        current.access_token === cached.access_token && current.refresh_token === cached.refresh_token;
+    };
     console.warn(`${tag} tentative refresh direct (bypass lock)…`);
     const url = `${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`;
     const controller = new AbortController();
@@ -117,8 +135,7 @@ async function runForceRefreshSession(): Promise<string | null> {
     }
 
     if (!resp.ok) {
-      const body = await resp.text().catch(() => '');
-      console.warn(`${tag} HTTP ${resp.status} — ${body.slice(0, 200)}`);
+      console.warn(`${tag} HTTP ${resp.status}`);
       // ── Terminal vs transient failure ──────────────────────────────────────
       // A 400/401 from the refresh endpoint means the refresh token itself is
       // rejected ("Refresh token is not valid", "invalid_grant", token revoked
@@ -126,14 +143,16 @@ async function runForceRefreshSession(): Promise<string | null> {
       // cure is a fresh login. Signal the React layer so it can prompt a clean
       // re-authentication instead of leaving the user with an unsyncable queue.
       // 5xx / 429 are transient (server hiccup) and must NOT trigger logout.
-      if (resp.status === 400 || resp.status === 401) {
+      if ((resp.status === 400 || resp.status === 401) && await stillCurrent() && generation === sessionGeneration) {
         notifySessionExpired(`refresh_rejected_${resp.status}`);
       }
       return null;
     }
 
     const newSession = await resp.json();
-    if (!newSession?.access_token) {
+    if (typeof newSession?.access_token !== 'string' || !newSession.access_token ||
+        newSession.access_token === SUPABASE_KEY ||
+        (newSession.user != null && newSession.user.id !== cached.user.id)) {
       console.warn(`${tag} réponse sans access_token`);
       return null;
     }
@@ -152,7 +171,10 @@ async function runForceRefreshSession(): Promise<string | null> {
         token_type: newSession.token_type ?? 'bearer',
         user: newSession.user ?? cached.user,
       };
+      if (!Number.isFinite(toStore.expires_at) || !sessionIsFresh(toStore) ||
+          !await stillCurrent() || generation !== sessionGeneration) return null;
       await AsyncStorage.setItem(key, JSON.stringify(toStore));
+      if (generation !== sessionGeneration) return null;
       clearSupabaseStoredAuthCache();
       // The raw fallback has just made a newer session durable. New auth work
       // must not queue behind the stale lease that forced this fallback.
@@ -179,10 +201,12 @@ async function runForceRefreshSession(): Promise<string | null> {
 /** One refresh request per process, even when reads and queue replay wake together. */
 export function forceRefreshSession(): Promise<string | null> {
   if (forceRefreshPromise) return forceRefreshPromise;
-  forceRefreshPromise = runForceRefreshSession().finally(() => {
-    forceRefreshPromise = null;
+  const generation = sessionGeneration;
+  const work = runForceRefreshSession(generation).finally(() => {
+    if (generation === sessionGeneration) forceRefreshPromise = null;
   });
-  return forceRefreshPromise;
+  forceRefreshPromise = work;
+  return work;
 }
 
 /**
@@ -224,10 +248,11 @@ function getClientSessionWithin(timeoutMs: number): Promise<any | null> {
   });
 }
 
-async function runSupabaseSessionValidation(): Promise<boolean> {
+async function runSupabaseSessionValidation(generation: number): Promise<boolean> {
   if (!isSupabaseConfigured) return false;
 
   const stored = await getSessionFromStorage();
+  if (generation !== sessionGeneration) return false;
   if (stored?.access_token && sessionIsFresh(stored)) {
     console.log('[offlineCache] AsyncStorage session valid, proceeding');
     return true;
@@ -250,7 +275,7 @@ async function runSupabaseSessionValidation(): Promise<boolean> {
     );
   }
 
-  if (!stored?.refresh_token) return false;
+  if (!stored?.refresh_token || generation !== sessionGeneration) return false;
 
   console.warn('[offlineCache] JWT expiré — forceRefreshSession() après délai de grâce');
   const newToken = await forceRefreshSession();
@@ -272,14 +297,16 @@ export async function isSupabaseSessionValid(): Promise<boolean> {
     return sessionValidationPromise;
   }
 
-  sessionValidationPromise = runSupabaseSessionValidation()
+  const generation = sessionGeneration;
+  sessionValidationPromise = runSupabaseSessionValidation(generation)
     .then(result => {
+      if (generation !== sessionGeneration) return false;
       sessionValidationCachedValue = result;
       sessionValidationCachedUntil = Date.now() + SESSION_VALIDATION_CACHE_MS;
       return result;
     })
     .finally(() => {
-      sessionValidationPromise = null;
+      if (generation === sessionGeneration) sessionValidationPromise = null;
     });
 
   return sessionValidationPromise;

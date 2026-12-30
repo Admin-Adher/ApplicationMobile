@@ -114,7 +114,14 @@ describe('plan preparation performance', () => {
     expect(rootLayout).toContain('void loadBundledPdfJsSources()');
     expect(appContext).not.toContain("from '@/lib/pdfjsAsset'");
     expect(appContext).toContain("resolveMediaRefs(refs.slice(0, 6), { cacheDisk: false })");
-    expect(appContext).toContain("syncPlansForOffline(refs, { concurrency: 1 })");
+    expect(appContext).toContain("syncPlansForOffline(refs, nativeSyncV2");
+    expect(appContext).toContain("? { concurrency: 1, current: warmup.active } : { concurrency: 1 }");
+    expect(appContext).toContain("if (refs.length && !nativeSyncV2) void warmup.run(() => resolveMediaRefs(");
+    expect(appContext).toContain("candidates.filter(p => !pilot || p.fileType === 'image')");
+    expect(appContext).toContain("if (!refs.length && !pdfs.length) return;");
+    expect(appContext).toContain("if (pdfs.length) void syncPilotPdfs(owner, pdfs, warmup.active)");
+    expect(read('app/(tabs)/plans.tsx')).toContain("syncPlansForOffline(refs, { concurrency: 1, current: warmup.active })");
+    expect(read('lib/planCache.ts')).toContain("offlinePlanTransfer(canResume, transfer)");
     expect(appContext).toContain('authH.isSessionValidationPending');
     expect(pdfJsAsset).toContain('getLoadedBundledPdfJsSources');
     expect(viewer).toContain('getLoadedBundledPdfJsSources()');

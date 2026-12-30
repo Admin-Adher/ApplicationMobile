@@ -28,6 +28,8 @@ export type PickerProps<T extends ReportSource> = {
   onSubmit: (rows: T[], scope: Scope, action: 'download' | 'share' | 'print' | 'email', email: string, meta: {company: string | null; statuses: Set<string> | null}) => void | Promise<void>;
   // mobile only. Do not send email automatically
   allowEmail?: 'global' | 'list';
+  // Native pilot exports a server-verified list, without plan images.
+  shareListOnly?: boolean;
   progress?: string;
 };
 

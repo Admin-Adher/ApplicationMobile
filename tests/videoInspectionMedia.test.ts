@@ -118,10 +118,13 @@ it('uses only Storage object fields for the JPEG size, MIME and ETag', async () 
   assert.deepEqual(valid.calls, ['server_begin_media_upload', 'upload', 'server_complete_media_upload']);
 });
 
-function collector(removeError = false, writeError = false) {
+function collector(removeError = false, writeError = false, listThrows = false) {
   const applied: string[] = [];
+  const removed: string[] = [];
+  const old = new Date(Date.now() - 3 * 60 * 60_000).toISOString();
   const rows = [inspection, item, asset, org].map((id, i) => ({
     id, owner_id: user, organization_id: org, status: i === 0 ? 'committed' : 'review',
+    expires_at: old, created_at: old, updated_at: old, video_deleted_at: null as string | null,
   }));
   const prefix = org + '/' + user + '/';
   const client = {
@@ -165,10 +168,11 @@ function collector(removeError = false, writeError = false) {
         assert.equal(bucket, 'inspection-videos');
         return {
           async remove(keys: string[]) {
-            assert.deepEqual(keys, rows.map(row => prefix + row.id + '/video'));
+            removed.push(...keys);
             return removeError ? { error: 'storage' } : { data: [{ name: keys[0] }] };
           },
           async list(dir: string) {
+            if (listThrows && dir === prefix + asset) throw new Error('network');
             if (dir === prefix + asset) return { error: 'network' };
             return { data: dir === prefix + item ? [] : [{ name: 'video' }] };
           },
@@ -176,15 +180,36 @@ function collector(removeError = false, writeError = false) {
       },
     },
   } as unknown as Parameters<typeof purgeInspectionVideos>[0];
-  return { client, applied };
+  return { client, applied, removed, rows, prefix };
 }
 
 it('preserves committed evidence, retries missing acknowledgements and never removes unverified rows', async () => {
-  const { client, applied } = collector();
+  const { client, applied, removed, rows, prefix } = collector();
   assert.deepEqual(await purgeInspectionVideos(client), { removed: 2, failed: 2 });
+  assert.deepEqual(removed, rows.map(row => prefix + row.id + '/video'));
   assert.deepEqual(applied, ['stamp:' + inspection, 'discard:' + item]);
   for (const scenario of [collector(true), collector(false, true)]) {
     assert.deepEqual(await purgeInspectionVideos(scenario.client), { removed: 0, failed: 4 });
     assert.deepEqual(scenario.applied, []);
   }
+});
+
+it('skips live videos, malformed dates, recent uploads and previously purged videos before deleting files', async () => {
+  const f=collector();
+  const now=new Date().toISOString();
+  f.rows[0].expires_at=new Date(Date.now()+60_000).toISOString();
+  f.rows[1].expires_at='invalid';
+  f.rows[2].updated_at=now;
+  f.rows[3].video_deleted_at=now;
+  assert.deepEqual(await purgeInspectionVideos(f.client),{removed:0,failed:4});
+  assert.deepEqual(f.removed,[]);
+  assert.deepEqual(f.applied,[]);
+});
+
+it('isolates unavailable storage checks and never purges a path outside the inspection scope', async () => {
+  const f=collector(false,false,true);
+  f.rows[3].owner_id='../other';
+  assert.deepEqual(await purgeInspectionVideos(f.client),{removed:2,failed:2});
+  assert.deepEqual(f.removed,f.rows.slice(0,3).map(row=>f.prefix+row.id+'/video'));
+  assert.deepEqual(f.applied,['stamp:'+inspection,'discard:'+item]);
 });

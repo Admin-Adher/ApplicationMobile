@@ -119,6 +119,22 @@
   border-color: transparent;
   border-bottom-color: #e5ebf5;
 }
+.row { display: flex; align-items: center; gap: 6px; }
+.row > button:first-child { flex: 1 1 0; min-width: 0; }
+.list button.split {
+  width: 82px;
+  min-height: 60px;
+  flex: 0 0 82px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  text-align: center;
+  padding: 5px 3px;
+  font-size: 11px;
+  font-weight: 700;
+  border-color: #cbdcf5;
+  background: #f3f7ff;
+}
 .list button[aria-current='true'] { background: #eff5fd; border-color: #9cbbe2; }
 .list p { color: #516681; text-align: center; }
 .preview {
@@ -153,4 +169,20 @@
   .card { grid-template-columns: 1fr 1.4fr; grid-template-rows: auto auto minmax(0, 1fr); }
   .search, .list { grid-column: 1 / -1; }
   .heading h3 { font-size: 15px; }
+}
+
+@container plan-preview (max-width: 980px) {
+  .header[data-plan-controls] .nav {
+    max-width: none;
+  }
+
+  .header[data-plan-controls] [data-prw-plan-actions] > :is(button, a),
+  .header[data-plan-controls] [data-prw-more-action] {
+    min-width: 44px;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border-radius: 9px;
+    justify-content: center;
+  }
 }

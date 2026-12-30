@@ -91,6 +91,7 @@ export async function storeInspectionFrame(
 
 type ExpiredInspection = {
   id: string; organization_id: string; owner_id: string; status: string;
+  expires_at: string; created_at: string; updated_at: string; video_deleted_at: string | null;
 };
 
 // Signed uploads are valid for two hours. Keep discarded rows long enough
@@ -102,7 +103,7 @@ export async function purgeInspectionVideos(client: SupabaseClient): Promise<{ r
   const table = 'video_inspections';
   const stats = { removed: 0, failed: 0 };
   const page = await client.from(table)
-    .select('id,organization_id,owner_id,status')
+    .select('id,organization_id,owner_id,status,expires_at,created_at,updated_at,video_deleted_at')
     .is('video_deleted_at', null).lte('expires_at', expired)
     .lte('created_at', stable).lte('updated_at', stable)
     .order('expires_at').limit(200);
@@ -114,21 +115,26 @@ export async function purgeInspectionVideos(client: SupabaseClient): Promise<{ r
     const paths = new Map<string, ExpiredInspection>();
     for (const row of batch) {
       if (!UUID.test(row.id) || !UUID.test(row.organization_id) || !UUID.test(row.owner_id)) continue;
+      // Recheck the returned rows before the irreversible Storage call.
+      // Missing or malformed timestamps also fail closed.
+      if (row.video_deleted_at !== null || !(Date.parse(row.expires_at) <= now)
+        || !(Date.parse(row.created_at) <= Date.parse(stable))
+        || !(Date.parse(row.updated_at) <= Date.parse(stable))) continue;
       paths.set(`${row.organization_id}/${row.owner_id}/${row.id}/video`, row);
     }
     stats.failed += batch.length;
     if (!paths.size) continue;
-    const result = await bucket.remove([...paths.keys()]);
-    if (result.error || !Array.isArray(result.data)) continue;
-    const deleted = new Set(result.data.map(file => file.name));
+    const result = await bucket.remove([...paths.keys()]).catch(() => undefined);
+    if (!result || result.error || !Array.isArray(result.data)) continue;
+    const deleted = new Set(result.data.map(file => file?.name));
     const unconfirmed = [...paths.keys()].filter(path => !deleted.has(path));
     // A partial response might indicate a previous successful removal, an
     // interrupted upload, or a real failure. Never discard the row on doubt.
     for (let j = 0; j < unconfirmed.length; j += 5) {
       await Promise.all(unconfirmed.slice(j, j + 5).map(async path => {
         const directory = path.slice(0, path.lastIndexOf('/'));
-        const listed = await bucket.list(directory, { limit: 1, search: 'video' });
-        if (!listed.error && listed.data?.length === 0) deleted.add(path);
+        const listed = await bucket.list(directory, { limit: 1, search: 'video' }).catch(() => undefined);
+        if (listed && !listed.error && Array.isArray(listed.data) && listed.data.length === 0) deleted.add(path);
       }));
     }
     for (const committed of [true, false]) {
