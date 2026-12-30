@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {doorSpans,openDoors} from '../vercel-app/app/web/plan-reserve-workspace/volume-doors';
+import {doorSpans,openDoors,parallelSpans} from '../vercel-app/app/web/plan-reserve-workspace/volume-doors';
 import {auditVolume} from '../vercel-app/app/web/plan-reserve-workspace/volume-audit';
 import {prepareVolumes,projectVolumes,initialCamera,type VolumeLevel} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
 import {lightBuffer} from '../vercel-app/app/web/plan-reserve-workspace/volume-light';
@@ -47,6 +47,18 @@ describe('Swing evidence on both open and closed wall traces',()=>{
       expect(Math.hypot((a.x-b.x)*16,(a.y-b.y)*5)).toBeCloseTo(18,-1);
     }
     expect(openDoors(sheet,[...walls,wall])).toEqual([]);
+  });
+  it('does not cut a second swing into a solid wall beside a clear opening',()=>{
+    const {sheet,pt}=symbol(0,'continuous',true);
+    for(let y=198;y<=202;y++){
+      sheet.pixels.fill(0xffffffff,y*sheet.width+375,y*sheet.width+400);
+      sheet.pixels.fill(0xff171717,y*sheet.width+400,y*sheet.width+480);
+    }
+    const a=pt(-1,0),b=pt(62,0);
+    for(const segment of [{a,b},{a:b,b:a}]){
+      expect(doorSpans(sheet,segment)).toEqual([]);
+      expect(parallelSpans(sheet,segment)).toEqual([]);
+    }
   });
   it.each(['arc','leaf','jamb'])('preserves unlabelled gaps missing the %s',mode=>{
     const {sheet,wall,pt}=symbol(.23,mode,true);

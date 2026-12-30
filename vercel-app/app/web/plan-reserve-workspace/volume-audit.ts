@@ -1,6 +1,7 @@
 import { outsideRuns } from './volume-exterior-stairs';
 import { markedArrivals } from './volume-marked-stairs';
 import { trackSlots } from './volume-track-slots';
+import { dimensionSlots } from './volume-dimension-slots';
 import { exteriorWalks } from './volume-exterior-walks';
 import { edgeReturns } from './volume-edge-returns';
 import { loungeGlazing } from './volume-lounge-glazing';
@@ -117,20 +118,44 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:Options
      !level.footprints||first.level.footprints!==level.footprints||
      sites.length!==report.remaining+report.repaired||sites.length>=32)return first;
   const gaps=sites.filter(s=>s.kind==='wall'&&s.status==='review');
-  const filled=trackSlots(sheet,{...first.level,rooms:options?.accessRooms??first.level.rooms},gaps);
+  const traced={...first.level,rooms:options?.accessRooms??first.level.rooms};
+  const filled=trackSlots(sheet,traced,gaps);
+  const dimensions=options?.lines?dimensionSlots(sheet,traced,options.lines,gaps):new Map<Point[],Point[]>();
+  for(const [ring,marks] of dimensions)filled.set(ring,marks);
   if(!filled.size)return first;
   // Rebuild every occupancy and access check from the source with the
   // corrected slab. No new or missing issue outside the repaired slots.
   const next=inspect(sheet,{...level,footprints:level.footprints.filter(r=>!filled.has(r))},options);
   const restored=new Set([...filled.values()].flat());
-  const kept=sites.filter(s=>!restored.has(s));
-  if(next.report.remaining+restored.size!==report.remaining||next.report.repaired!==report.repaired||
+  // A corrected room can extend past a dimension line on the original
+  // drawing. Only accept a concurrent outline repair when one of the
+  // original failing samples actually falls in the restored cell and the
+  // independent second audit no longer reports that room.
+  const outlines=dimensions.size&&options?.automatic?.includes('outline')?sites.filter(site=>{
+    if(site.kind!=='outline'||site.status!=='review'||
+       next.report.sites?.some(q=>q.x===site.x&&q.y===site.y&&q.kind==='outline'))return false;
+    const matches=level.rooms.filter(r=>!r.axis&&!r.reference&&r.kind==='room'&&r.x===site.x&&r.y===site.y);
+    const polygon=matches.length===1&&matches[0].polygon;
+    if(!polygon||!simple(polygon))return false;
+    for(let j=0;j<8;j++){
+      const point=mix(polygon[Math.floor(j*polygon.length/8)],site,.12);
+      if(insideRoom(point,polygon)&&[...dimensions.keys()].some(r=>insideRoom(point,r)))return true;
+    }
+    return false;
+  }):[];
+  const kept=sites.filter(s=>!restored.has(s)&&!outlines.includes(s));
+  if(next.report.remaining+restored.size+outlines.length!==report.remaining||next.report.repaired!==report.repaired||
      next.report.sites?.length!==kept.length||!kept.every(s=>next.report.sites?.some(q=>
        q.x===s.x&&q.y===s.y&&q.kind===s.kind&&q.status===s.status)))return first;
   const group=next.report.issues.find(i=>i.kind==='wall'&&i.status==='corrected');
   if(group)group.count+=restored.size;
   else next.report.issues.push({kind:'wall',status:'corrected',count:restored.size});
   for(const p of restored)next.report.sites.push({kind:'wall',status:'corrected',x:p.x,y:p.y});
+  if(outlines.length){
+    next.report.issues.push({kind:'outline',status:'corrected',count:outlines.length});
+    for(const point of outlines)next.report.sites.push({...point,status:'corrected'});
+    next.report.repaired+=outlines.length;
+  }
   next.report.checked+=restored.size;
   next.report.repaired+=restored.size;
   return next;

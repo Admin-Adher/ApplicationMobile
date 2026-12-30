@@ -477,7 +477,7 @@ function restoreFineDrawing(context:Support,raster:SheetPixels,analysis:PlanAnal
 // A wall can be legible on a local patch even if the sheet as a whole
 // did not qualify for the faint-line pass. Work only from explicit
 // measured rooms and the original slab, never from linked suggestions.
-function restoreMeasured(context:Support,raster:SheetPixels,analysis:PlanAnalysis,walls:Uint8Array) {
+function restoreMeasured(context:Support,raster:SheetPixels,analysis:PlanAnalysis,walls:Uint8Array,correction=false) {
   const {w,h,n,extent,rooms,slab,tmp,queue}=context;
   if(!Array.isArray(analysis.features)||analysis.features.length>4096)return false;
   const printed=new Set(analysis.features.filter(f=>f.kind==='room'&&!f.axis&&!f.reference&&
@@ -533,7 +533,9 @@ function restoreMeasured(context:Support,raster:SheetPixels,analysis:PlanAnalysi
         if(touch<=1)contact++;
       }
     }
-    return Math.abs(area)/2<n*.05&&count>=20&&line>=count*.75&&heavy>=count*.5&&
+    // A server adjustment is not an extracted rim. Require paired or
+    // heavy ink along most of its perimeter and never infer adjacent voids.
+    return Math.abs(area)/2<n*.05&&count>=20&&line>=count*.75&&heavy>=count*(correction ? .8 : .5)&&
       Math.max(longest,gap+first)<count*.15&&
       near>=count*.15&&(contact>=count*.04||heavy>=count*.85&&near>=count*.25);
   });
@@ -543,7 +545,7 @@ function restoreMeasured(context:Support,raster:SheetPixels,analysis:PlanAnalysi
   // Several names in the same open room can describe only parts of
   // the floor. Keep the unmeasured remainder only if strong wall ink
   // independently encloses one compact face dominated by these rooms.
-  if(verified.length>=2){
+  if(verified.length>=2&&!correction){
     const border=walls.slice();
     for(let i=0;i<n;i++)if(slab[i])border[i]=1;
     filter(border,tmp,w,distance,true);
@@ -582,12 +584,14 @@ function restoreMeasured(context:Support,raster:SheetPixels,analysis:PlanAnalysi
   return true;
 }
 
-export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[],bays:Bay[]=[],detail?:FineDetail):Point[][] {
+export type FloorDetail=FineDetail & { corrections?:PlanFeature[];restored?:Point[][] };
+
+export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[],bays:Bay[]=[],detail?:FloorDetail):Point[][] {
   return floorFromDrawing(raster,analysis,rooms,bays,detail,true);
 }
 
-function floorFromDrawing(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[],bays:Bay[],detail:FineDetail|undefined,allowPairs:boolean):Point[][] {
-  if(detail)delete detail.ink;
+function floorFromDrawing(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[],bays:Bay[],detail:FloorDetail|undefined,allowPairs:boolean):Point[][] {
+  if(detail){delete detail.ink;delete detail.restored;}
   if (!raster || !rooms.length || rooms.length>512 || (analysis.interiors?.length??0)>2048) return [];
   const {width:w,height:h,pixels}=raster, n=w*h, extent=Math.max(w,h);
   if (!validSize(w,h) || pixels.length!==n || !(analysis.width>0 && analysis.height>0) ||
@@ -738,9 +742,24 @@ function floorFromDrawing(raster:SheetPixels | undefined,analysis:PlanAnalysis,r
   if(!rings.length&&pairs.length)return floorFromDrawing(raster,analysis,rooms,bays,detail,false);
   if(rings.length)bays.push(...enclosures);
   const walkway=restoreWalkway(raster,slab,rings);
+  let result=rings;
   if(walkway||rings.length&&!oblique&&restoreMeasured({w,h,n,extent,support,slab,tmp,queue,rooms},raster,analysis,walls)){
     const recovered=boundaries(slab,w,h);
-    if(recovered.length)return recovered;
+    if(!recovered.length)return rings;
+    result=recovered;
   }
-  return rings;
+  const fixes=detail?.corrections;
+  // Keep the accepted floor unchanged for every detector. The optional
+  // patch is applied only after tracing, and only on an unmodified floor.
+  if(result.length&&detail&&fixes?.length&&fixes.length<=128&&!oblique){
+    const patch={w,h,n,extent,support,slab,tmp,queue,rooms:fixes};
+    const restore=()=>restoreMeasured(patch,raster,{...analysis,features:fixes},walls,true);
+    if(!restore())return result;
+    // One adjacent room may now meet the contact test. Do not iterate
+    // across a sequence of labels to a detached wing.
+    restore();
+    const corrected=boundaries(slab,w,h);
+    if(corrected.length)detail.restored=corrected;
+  }
+  return result;
 }
