@@ -21,8 +21,9 @@ export type VolumeLevel = {
   rails?: WallTrace[];
   sliders?: (WallTrace & {panels?:number})[];
   thresholds?: WallTrace[];
+  jambs?:WallTrace[]; // trim only, never a new wall or an extra opening
   suiteAccess?: WallTrace[]; // supported approach across a short return
-  slidingAccess?: WallTrace[]; // interior sliding passage, no glass inferred
+  slidingAccess?: WallTrace[]; // inferred interior passage, mechanism unknown
   halls?: WallTrace[]; // verified clear spans leading to a vestibule
   sideAccess?: WallTrace[]; // probable lateral access, no swing asserted
   passages?: WallTrace[]; // swing over an existing gap, no wall removed
@@ -61,7 +62,7 @@ type Floor = {
   id: string; label: string; rooms: Footprint[]; footprints: Point[][]; walls: Wall[];
   structural: boolean;
   cover?: Cover;
-  suiteAccess:WallTrace[]; slidingAccess:WallTrace[];
+  jambs:WallTrace[]; suiteAccess:WallTrace[]; slidingAccess:WallTrace[];
   halls:WallTrace[]; sideAccess:WallTrace[]; passages:WallTrace[];
   doors:WallTrace[]; posts:WallTrace[]; rails:WallTrace[]; sliders:(WallTrace & {panels?:number})[]; thresholds:WallTrace[];
   stairs:Point[][];
@@ -268,7 +269,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   const mapLines=(lines?: (WallTrace & {panels?:number})[])=>structural && footprints.length ? (lines??[]).slice(0,200)
     .filter(w=>w && onSheet(w.a) && onSheet(w.b) && !same(w.a,w.b)).map(w=>({a:world(w.a),b:world(w.b),panels:w.panels})) : [];
   const thresholds=mapLines(level.thresholds),doors=mapLines(level.doors),passages=mapLines(level.passages);
-  const suiteAccess=mapLines(level.suiteAccess),slidingAccess=mapLines(level.slidingAccess);
+  const jambs=mapLines(level.jambs),suiteAccess=mapLines(level.suiteAccess),slidingAccess=mapLines(level.slidingAccess);
   const halls=mapLines(level.halls),sideAccess=mapLines(level.sideAccess);
   const posts=mapLines(level.posts),rails=mapLines(level.rails),sliders=mapLines(level.sliders);
   const c=level.cover;
@@ -289,7 +290,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   const displayHeight=heightUnits(parseCeilingMeters(level.ceilingMeters)??2.7,breadth,calibrated);
   const pitch=heightUnits(level.floorToFloorMeters,breadth,calibrated);
   const displayPitch=displayHeight&&pitch&&pitch>=displayHeight?pitch:undefined;
-  return {id:level.id,displayHeight,displayPitch,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,suiteAccess,slidingAccess,baths,basins,toilets,bidets,cover,structural,surface,markers,partial};
+  return {id:level.id,displayHeight,displayPitch,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,cover,structural,surface,markers,partial};
 }
 
 export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
@@ -383,7 +384,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const footprints=floor.footprints.map(ring=>ring.map(project));
     const mapLines=(lines:(WallTrace & {panels?:number})[])=>lines.map(l=>({a:project(l.a),b:project(l.b),panels:l.panels}));
     const thresholds=mapLines(floor.thresholds),doors=mapLines(floor.doors),passages=mapLines(floor.passages);
-    const suiteAccess=mapLines(floor.suiteAccess),slidingAccess=mapLines(floor.slidingAccess);
+    const jambs=mapLines(floor.jambs),suiteAccess=mapLines(floor.suiteAccess),slidingAccess=mapLines(floor.slidingAccess);
     const halls=mapLines(floor.halls),sideAccess=mapLines(floor.sideAccess);
     const posts=mapLines(floor.posts),rails=mapLines(floor.rails),sliders=mapLines(floor.sliders);
     const cover=floor.cover?{outer:floor.cover.outer.map(project),inner:floor.cover.inner.map(project)}:undefined;
@@ -412,7 +413,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
     ].map(project) : undefined;
     const reference=texture ? guides : undefined;
-    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,suiteAccess,slidingAccess,baths,basins,toilets,bidets,cover,markers,rise,stairFactor,edge,texture,reference,tilt,
+    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,cover,markers,rise,stairFactor,edge,texture,reference,tilt,
       structural:floor.structural,active:floor.id===activeId};
   });
 }

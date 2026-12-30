@@ -265,6 +265,71 @@ export function openDoors(sheet:SheetPixels,walls:WallTrace[]):WallTrace[]{
   }
   return out.map(({a,b})=>({a,b}));
 }
+
+// The clear span of a swing may stop short of the wall axes. Join its
+// frame to existing returns only where the drawing supports the short
+// reveal. These are display details, never walls or wider thresholds.
+export function passageJambs(sheet:SheetPixels,passages:WallTrace[],walls:WallTrace[]):WallTrace[]{
+  const {pixels,width:w,height:h}=sheet,scale=Math.max(w,h)/2000;
+  const result:WallTrace[]=[];
+  if(!passages.length||passages.length>64||walls.length>512||scale<.75||scale>1.2||pixels.length!==w*h)return result;
+  const px=(p:WallTrace['a'])=>({x:p.x*w/100/scale,y:p.y*h/100/scale});
+  const lines=walls.map(({a,b})=>({a:px(a),b:px(b)}));
+  for(const [index,gap] of passages.entries()){
+    const a=px(gap.a),b=px(gap.b),length=Math.hypot(a.x-b.x,a.y-b.y);
+    if(!(length>=16&&length<=29))continue;
+    const u=(b.x-a.x)/length,v=(b.y-a.y)/length;
+    const along=(p:typeof a)=>(p.x-a.x)*u+(p.y-a.y)*v;
+    const across=(p:typeof a)=>(p.y-a.y)*u-(p.x-a.x)*v;
+    const limit=Math.min(7.5,length*.35);
+    const left:number[]=[],right:number[]=[];
+    let blocked=false;
+    for(const line of lines){
+      const y=across(line.a),z=across(line.b);
+      if(Math.min(y,z)>.01||Math.max(y,z)<-.01)continue;
+      const x=along(line.a),X=along(line.b);
+      if(Math.max(x,X)<-limit||Math.min(x,X)>length+limit)continue;
+      // Do not extend through a short stub, a divider or an oblique line.
+      if(Math.abs(y-z)<length*.8||Math.abs(x-X)>Math.abs(y-z)*.08){blocked=true;break;}
+      const t=x+(X-x)*y/(y-z);
+      if(t>=-limit&&t<=.5)left.push(-t);
+      else if(t>=length-.5&&t<=length+limit)right.push(t-length);
+      else if(t>.5&&t<length-.5){blocked=true;break;}
+    }
+    if(blocked||left.length!==1||right.length!==1)continue;
+    // Reject overlapping annotations, even when they share an endpoint.
+    if(passages.some((other,i)=>{
+      if(i===index)return false;
+      const p=px(other.a),q=px(other.b);
+      return Math.max(along(p),along(q))>=-left[0]&&Math.min(along(p),along(q))<=length+right[0]&&
+        Math.min(across(p),across(q))<=1&&Math.max(across(p),across(q))>=-1;
+    }))continue;
+    const dark=(t:number,d:number)=>{
+      const x=Math.floor((a.x+u*t-v*d)*scale),y=Math.floor((a.y+v*t+u*d)*scale);
+      if(x<0||x>=w||y<0||y>=h)return false;
+      const c=pixels[y*w+x];
+      return (c&255)+(c>>>8&255)+(c>>>16&255)<3*145;
+    };
+    for(const dir of [-1,1]){
+      const end=dir<0?0:length,reach=dir<0?left[0]:right[0];
+      if(reach<=1.75||!dark(end,0))continue;
+      // Require continuous ink across the tie and a second edge on
+      // the same side throughout. A lone dimension line is insufficient.
+      const n=Math.ceil(reach*1.5);
+      if(![-1,1].some(side=>{
+        for(let i=1;i<=n;i++){
+          const t=end+dir*reach*i/n;
+          if(!dark(t,0)||!dark(t,side)||!dark(t,2*side))return false;
+        }
+        return true;
+      }))continue;
+      const t=end+dir*reach;
+      result.push({a:dir<0?gap.a:gap.b,b:{x:(a.x+u*t)*scale*100/w,y:(a.y+v*t)*scale*100/h}});
+    }
+  }
+  return result;
+}
+
 // Some wall tracers follow the opposite face of a thick partition.
 // Probe a narrow parallel strip only when the entire initial pass found
 // no symbol. Two independent sample positions must agree on both jambs.

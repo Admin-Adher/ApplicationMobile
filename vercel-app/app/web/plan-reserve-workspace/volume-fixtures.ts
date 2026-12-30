@@ -86,13 +86,102 @@ export function fixtureWalls(sheet:SheetPixels,walls:WallTrace[],fixtures:Fixtur
       other.across(a.mid)*other.across(b.mid)<0&&[a,b].every(p=>
         Math.abs(other.across(p.mid))>p.len*.6&&other.along(p.mid)>p.width&&other.along(p.mid)<other.len-p.width));
   }
+  // Two inset bowls can contribute a front edge and a pair of short
+  // cross strokes. Require both wells, a hatched worktop and a separate
+  // continuous backing wall. An isolated outline is not enough.
+  const counter=new Set<Trace>();
+  const wells=basins.filter(({len,width,ink})=>{
+    if(len<7||len>10||width<10||width>14||ink(0,0)>135)return false;
+    return [-1,1].every(s=>[-1,0,1].every(k=>
+      ink(k*len*.2,s*width*.24)>175&&ink(k*len*.2,s*width*.5)<145&&
+      ink(s*len*.5,k*width*.23)<145));
+  });
+  let budget=100;
+  for(let i=0;i<wells.length;i++)for(const b of wells.slice(i+1)){
+    const a=wells[i],{len,width}=a;
+    if(a.u*b.u+a.v*b.v<.998||Math.abs(width-b.width)>1||Math.abs(len-b.len)>1)continue;
+    const x=(p:Point)=>a.along(p)-a.along(a.mid);
+    const sign=Math.sign(a.across(b.mid)-a.across(a.mid));
+    const y=(p:Point)=>sign*(a.across(p)-a.across(a.mid));
+    const gap=y(b.mid),mid=gap/2;
+    if(Math.abs(x(b.mid))>1||gap<width*1.5||gap>width*2.15||gap-width<8)continue;
+    if(--budget<0)return walls;
+    const ink=(t:number,d:number)=>a.ink(t,sign*d);
+    // Two short, parallel diagonal strokes, with light between them.
+    const hatched=[-1,1].some(slope=>{
+      const positions:number[]=[];
+      for(let t=-4;t<=4;t++){
+        let hits=0,light=0;
+        for(let j=-2;j<=2;j++){
+          const v=t+j*slope;
+          if(ink(v,mid+j)<155)hits++;
+          if(ink(v-2,mid+j)>175&&ink(v+2,mid+j)>175)light++;
+        }
+        if(hits>=4&&light>=3)positions.push(t);
+      }
+      return positions.some(t=>positions.some(z=>z-t>=4&&z-t<=7));
+    });
+    if(!hatched)continue;
+    const back=lines.filter(l=>Math.abs(x(l.a)-x(l.b))<2&&x(l.a)<-len&&x(l.a)>-len*2.4&&
+      Math.min(y(l.a),y(l.b))< -width&&Math.max(y(l.a),y(l.b))>gap+width&&l.len>gap*3);
+    if(back.length!==1)continue;
+    const axis=x(back[0].a);
+    let solid=0;
+    for(let k=0;k<32;k++){
+      const d=(gap+2*width)*k/31-width;
+      if([-1,0,1].every(j=>ink(axis+j,d)<155))solid++;
+    }
+    if(solid<29)continue;
+    const fronts=lines.filter(l=>Math.abs(x(l.a)-x(l.b))<1&&x(l.a)>len*.48&&x(l.a)<len*.8&&
+      Math.abs((y(l.a)+y(l.b))/2-mid)<1.5&&l.len>gap+width*1.5&&l.len<gap+width*2);
+    if(fronts.length!==1)continue;
+    const front=fronts[0],lip=x(front.a);
+    // The thin printed edge may continue. Both heavier front strokes must
+    // stop on each side before the surrounding partitions.
+    let face=0;
+    for(let k=1;k<24;k++){
+      const d=mid+front.len*(k/24-.5);
+      if([0,1,2].every(j=>ink(lip+j,d)<150))face++;
+    }
+    if(face<20||![-1,1].every(s=>[2,3,4,5].filter(k=>{
+      const d=mid+s*(front.len/2+k);
+      return ink(lip,d)<155&&ink(lip+1,d)>155&&ink(lip+2,d)>155;
+    }).length>=3))continue;
+    for(const center of [0,gap]){
+      const pair=[-1,1].map(s=>lines.filter(l=>{
+        const near=Math.max(x(l.a),x(l.b)),far=Math.min(x(l.a),x(l.b));
+        if(Math.abs(near-lip)>2.5||far>axis||far<axis-len||Math.abs(y(l.a)-y(l.b))>.9||
+           Math.abs(y(l.a)-center-s*width/2)>1.2)return false;
+        let blank=0,beyond=0;
+        for(let j=1;j<=9;j++){
+          if(ink(Math.max(near,lip+2)+j,y(l.a))>165)blank++;
+          if(ink(far-j,y(l.a))>165)beyond++;
+        }
+        return blank>=7&&beyond>=4;
+      }));
+      if(pair.some(group=>group.length!==1))continue;
+      const group=[front,...pair.flat()];
+      // Protect any joined axis, narrow floor void or incoming return.
+      if(group.some(line=>{
+        const overlaps=(p:Point,q:Point)=>Math.min(line.along(p),line.along(q))<line.len+2&&
+          Math.max(line.along(p),line.along(q))> -2&&Math.min(line.across(p),line.across(q))<2&&
+          Math.max(line.across(p),line.across(q))> -2;
+        return footprints.some(r=>r.some((p,k)=>overlaps(px(p),px(r[(k+1)%r.length]))))||
+          lines.some(l=>l!==back[0]&&!group.includes(l)&&overlaps(l.a,l.b)&&
+            !(line===front&&Math.abs(y(l.a)-y(l.b))<1&&
+              Math.abs(Math.abs(y(l.a)-(gap-center))-width/2)<1.2&&vanity(l)));
+      }))continue;
+      for(const line of group)counter.add(line);
+    }
+  }
   return walls.filter((_,i)=>{
     const line=lines[i],{len,a,u,v,at}=line;
-    if(len<14||len>48||(!tub(line)&&!vanity(line)))return true;
+    if(len<14||len>48||(!counter.has(line)&&!tub(line)&&!vanity(line)))return true;
     // Keep perimeter and courtyard edges, joined axes and any stroke
     // continuing in the raster beyond the short symbol on either side.
     for(const t of [0,len*.25,len/2,len*.75,len])for(const d of [-3,3])
       if(!supported(a.x+u*t-v*d,a.y+v*t+u*d))return true;
+    if(counter.has(line))return false;
     for(const side of [-1,1]){
       let dark=0,dense=0;
       for(let j=1;j<=9;j++){

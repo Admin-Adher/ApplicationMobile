@@ -105,3 +105,64 @@ describe('Short bathroom dividers',()=>{
     expect(bathroomReturns(sheet,walls,pieces,slab)).toEqual(walls);
   });
 });
+
+describe('Paired inset bowls on a hatched worktop',()=>{
+  function counter(mode='',turn=false){
+    const sheet={width:200,height:200,pixels:new Uint32Array(40000).fill(0xffffffff)};
+    const at=(u:number,v:number)=>turn?pt(112.5-v,90.5+u):pt(90.5+u,82.5+v);
+    const stroke=(u:number,v:number,x:number,y:number)=>({a:at(u,v),b:at(x,y)});
+    const mark=(x:number,y:number)=>{
+      const p=at(x,y);
+      sheet.pixels[Math.floor(2*p.y)*200+Math.floor(2*p.x)]=0xff090909;
+    };
+    const pieces={baths:[],toilets:[],basins:[0,23].map(d=>
+      [at(-4,d-6),at(-4,d+6),at(4,d+6),at(4,d-6)])};
+    for(const d of [0,23]){
+      for(let j=-6;j<=6;j++){mark(-4,d+j);mark(4,d+j);}
+      for(let k=-4;k<=4;k++){mark(k,d-6);mark(k,d+6);}
+      if(d===0||mode!=='drain')mark(0,d);
+    }
+    for(let k=-2;k<=2;k++){
+      mark(k-3,12+k);
+      if(mode!=='hatch')mark(k+2,12+k);
+    }
+    for(let v=-48;v<=82;v++){
+      if(mode!=='back')for(let x=-14;x<=-12;x++)mark(x,v);
+      mark(5,v);
+      if(mode==='extended'||v>=-10&&v<=33){mark(6,v);mark(7,v);}
+    }
+    if(mode==='joined')for(let i=8;i<17;i++)mark(i,-6);
+    if(mode==='far')for(let i=-27;i<-18;i++)mark(i,6);
+    const back=stroke(-13,-48,-13,82),face=stroke(5,-10,5,33);
+    const walls=[back,face,stroke(-17,-6,5,-6),stroke(5,6,-18,6)];
+    if(turn)for(const l of walls)[l.a,l.b]=[l.b,l.a];
+    return {sheet,walls,pieces,back,stroke};
+  }
+  it.each([false,true])('preserves the full divider, rotation %s',turn=>{
+    const {sheet,walls,pieces,back}=counter('',turn);
+    const active={id:'a',label:'L',width:200,height:200,rooms:[],pins:[],structuralWalls:walls,
+      footprints:slab,...pieces};
+    expect(fixtureWalls(sheet,walls,pieces,slab)).toEqual([back]);
+    const audited=auditVolume(sheet,active);
+    expect(audited.level.structuralWalls).toEqual([back]);
+    expect(audited.level.basins).toEqual(active.basins);
+    expect(audited.report.repaired).toBe(3);
+    expect(auditVolume(sheet,audited.level).report.repaired).toBe(0);
+    expect(auditVolume(sheet,active,{conservative:true}).level.structuralWalls).toBe(walls);
+    expect(auditVolume(sheet,active,{watch:['sanitary']}).level.structuralWalls).toBe(walls);
+    expect(auditVolume(sheet,active,{watch:['wall']}).level.structuralWalls).toBe(walls);
+  });
+  it.each(['drain','hatch','back','extended','joined','far'])('keeps every stroke with contradictory raster evidence (%s)',mode=>{
+    const {sheet,walls,pieces}=counter(mode);
+    expect(fixtureWalls(sheet,walls,pieces,slab)).toEqual(walls);
+  });
+  it('refuses incomplete pairs, a crossing partition and a narrow slab opening',()=>{
+    const {sheet,walls,pieces,stroke}=counter();
+    const joined=[...walls,stroke(5,14,39,14)];
+    expect(fixtureWalls(sheet,joined,pieces,slab)).toEqual(joined);
+    expect(fixtureWalls(sheet,walls,{...pieces,basins:pieces.basins.slice(0,1)},slab)).toEqual(walls);
+    for(const copy of [walls.slice(1),walls.slice(0,3),[walls[0],...walls.slice(2)]])
+      expect(fixtureWalls(sheet,copy,pieces,slab)).toEqual(copy);
+    expect(fixtureWalls(sheet,walls,pieces,[...slab,box(79,75,80,78)])).toEqual(walls);
+  });
+});

@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {connectedPassages,connectingDoors} from '../vercel-app/app/web/plan-reserve-workspace/volume-connecting';
-import {openDoors} from '../vercel-app/app/web/plan-reserve-workspace/volume-doors';
+import {openDoors,passageJambs} from '../vercel-app/app/web/plan-reserve-workspace/volume-doors';
 import {auditVolume} from '../vercel-app/app/web/plan-reserve-workspace/volume-audit';
 import type { VolumeLevel } from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
 
@@ -126,6 +126,47 @@ describe('Already open recess',()=>{
   it('rejects a solid partition across the opening',()=>{
     const {sheet,line,walls}=recessed();
     expect(openDoors(sheet,[...walls,line(-4,0,28,0)])).toHaveLength(0);
+  });
+});
+
+describe('Frame details outside the clear passage',()=>{
+  function frame(angle=0,mode=''){
+    const {sheet,point,line}=drawing(angle,(x,y)=>{
+      if(mode==='missing'&&Math.abs(x+2)<1)return false;
+      return x>=-6&&x<=31&&Math.abs(y)<(mode==='line'?.6:3);
+    });
+    const gap=line(0,0,24,0),walls=[line(-4,37,-4,-1),line(28,-2,28,40)];
+    return {sheet,point,line,gap,walls};
+  }
+  it.each([0,.37,Math.PI/2])('joins the frame to both returns without widening the gap at %s',angle=>{
+    const {sheet,point,line,gap,walls}=frame(angle);
+    for(const door of [gap,{a:gap.b,b:gap.a}]){
+      const jambs=passageJambs(sheet,[door],walls);
+      expect(jambs).toHaveLength(2);
+      for(const jamb of jambs){
+        const target=point(jamb.a===gap.a?-4:28,0);
+        expect(jamb.b.x).toBeCloseTo(target.x);
+        expect(jamb.b.y).toBeCloseTo(target.y);
+      }
+    }
+    expect(gap).toEqual(line(0,0,24,0));
+    expect(walls).toEqual([line(-4,37,-4,-1),line(28,-2,28,40)]);
+  });
+  it('skips missing strokes, an isolated hairline and already touching ends',()=>{
+    const {sheet,line,gap,walls}=frame();
+    expect(passageJambs(sheet,[gap],[line(0,0,0,32),walls[1]])).toHaveLength(1);
+    expect(passageJambs(frame(0,'line').sheet,[gap],walls)).toEqual([]);
+    const one=passageJambs(frame(0,'missing').sheet,[gap],walls);
+    expect(one).toHaveLength(1);
+    expect(one[0].a).toEqual(gap.b);
+  });
+  it('rejects uncertain supports, overlapping openings and barriers',()=>{
+    const {sheet,line,gap,walls}=frame();
+    for(const extra of [line(0,0,0,36),line(10,0,10,45),line(-2,-3,-5,25),line(-8,0,-1,0)])
+      expect(passageJambs(sheet,[gap],[...walls,extra])).toEqual([]);
+    for(const other of [line(-1,-18,-1,3),gap])expect(passageJambs(sheet,[gap,other],walls)).toEqual([]);
+    expect(passageJambs(sheet,[gap],[walls[1]])).toEqual([]);
+    expect(passageJambs(sheet,[gap],[line(-21,0,-21,32),walls[1]])).toEqual([]);
   });
 });
 

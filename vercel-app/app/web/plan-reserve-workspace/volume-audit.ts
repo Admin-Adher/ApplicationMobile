@@ -5,7 +5,9 @@ import type { WallTrace } from './volume-walls';
 import { fixtureVoids } from './volume-fixture-voids';
 import { swingVoids } from './volume-swing-voids';
 import { connectedPassages, connectingDoors } from './volume-connecting';
-import { doorSpans, openDoors, parallelSpans } from './volume-doors';
+import { basinWalls } from './volume-basin-walls';
+import { wcDoors } from './volume-wc-doors';
+import { doorSpans, openDoors, parallelSpans, passageJambs } from './volume-doors';
 import { bathroomReturns, fixtureWalls } from './volume-fixtures';
 import { restoreCorridors } from './volume-corridors';
 import { landingMarks } from './volume-landing';
@@ -510,7 +512,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
     }
   }
   // A bounded approach with printed steps is not an interior door.
-  // Its paired sliding opening must still pass the normal slab checks.
+  // Its paired interior opening must still pass the normal slab checks.
   if(!options?.conservative&&!['door','wall','glazing','stairs','slab'].some(k=>watch.has(k as Kind))&&
      !level.suiteAccess&&!level.slidingAccess&&final.level.structuralWalls&&!final.flags.size){
     const {walls:rest,gaps,sliding}=suiteAccess(sheet,final.level);
@@ -556,6 +558,49 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
         before.checked+=cuts.size;
       }
     }
+  }
+  // Check small sanitary enclosures only after the general repair. A
+  // short partial arc is insufficient without the opposite fixtures.
+  if(!options?.conservative&&!['door','wall','slab','sanitary','stairs','glazing','evidence'].some(k=>watch.has(k as Kind))&&
+     !final.flags.size&&final.level.structuralWalls){
+    const corrected=basinWalls(sheet,final.level);
+    const original=final.level.structuralWalls;
+    if(corrected!==original){
+      const adjusted={...final.level,structuralWalls:corrected};
+      if(corrected.length<=512&&corrected.every(s=>valid(s.a)&&valid(s.b)&&dist(s.a,s.b)>0)&&
+          !measure(adjusted,false).flags.size){
+        final.level=adjusted;
+        for(const wall of original)if(!corrected.includes(wall)){
+          const id='sanitary/return/'+spanId(wall.a,wall.b);
+          before.flags.set(id,'sanitary');
+          before.positions.set(id,mix(wall.a,wall.b,.5));
+          before.checked++;
+        }
+      }
+    }
+    const existing=final.level.doors??[];
+    const wc=wcDoors(sheet,final.level,connectingGate);
+    if(wc.gaps.length&&wc.gaps.length+existing.length<=64){
+      const updated={...final.level,structuralWalls:wc.walls,doors:[...existing,...wc.gaps]};
+      if(!measure(updated,false).flags.size){
+        final.level=updated;
+        coverage.interior+=wc.gaps.length;
+        coverage.symbols+=wc.gaps.length;
+        before.checked+=wc.gaps.length;
+        for(const gap of wc.gaps){
+          const id='door/'+spanId(gap.a,gap.b);
+          before.flags.set(id,'door');
+          before.positions.set(id,mix(gap.a,gap.b,.5));
+        }
+      }
+    }
+  }
+  if(!options?.conservative&&!watch.has('door')&&!watch.has('wall')&&!final.flags.size&&
+     final.level.passages?.length&&final.level.structuralWalls&&!level.jambs){
+    const jambs=passageJambs(sheet,final.level.passages,final.level.structuralWalls);
+    if(jambs.length&&jambs.every(l=>supported(mix(l.a,l.b,.5))&&
+      !quads.some(q=>insideRoom(l.a,q)||q.some((v,i)=>intersects(l.a,l.b,v,q[(i+1)%4])))))
+      final.level={...final.level,jambs};
   }
   const issues:VolumeIssue[]=[];
   for(const [id,kind] of before.flags){
