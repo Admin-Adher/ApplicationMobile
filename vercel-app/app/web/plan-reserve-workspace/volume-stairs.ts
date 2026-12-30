@@ -106,24 +106,35 @@ export function traceStairFlights(raster:SheetPixels,walls:WallTrace[],footprint
     const cols=vertical?w:h, rows=vertical?h:w, dx=vertical?1:w, dy=vertical?w:1;
     const min=Math.max(9,Math.round(extent*.007)),max=Math.max(35,extent*.033);
     const groups:{a:number;b:number;count:number;last:number}[]=[];
-    for (let y=2;y<rows-2;y++) {
-      let a=-1,b=-1;
-      for (let x=0,k=y*dy;x<cols;x++,k+=dx) {
-        if (gray[k]<224 && gray[k-2*dy]>230 && gray[k+2*dy]>230) {
-          if (a<0) a=x;
-          b=x;
-          continue;
+    // Build the projected groups in paper order while scanning the
+    // raster contiguously. Skip only rows and columns with no marks.
+    const marks=new Uint8Array(gray.length);
+    for(let i=2*dy;i<gray.length-2*dy;i++){
+      if(gray[i]<224&&gray[i-2*dy]>230&&gray[i+2*dy]>230){
+        if(vertical)marks[i]=1;
+        else{
+          const y=i%w;
+          if(y>=2&&y<w-2)marks[y*h+Math.floor(i/w)]=1;
         }
-        if (a<0 || x-b<=3) continue;
-        if (b-a>=min && b-a<=max) {
-          const g=groups.find(g=>Math.abs(g.a-a)<=3&&Math.abs(g.b-b)<=3);
-          if (!g) groups.push({a,b,count:1,last:y});
-          else if (y-g.last>2) {g.last=y;g.count++;}
-          if (groups.length>1500) return false;
-        }
-        a=-1;
       }
     }
+    let a=-1,b=-1,row=-1;
+    function finish(){
+      if(a<0||b-a<min||b-a>max||b+4>=cols)return true;
+      const g=groups.find(g=>Math.abs(g.a-a)<=3&&Math.abs(g.b-b)<=3);
+      if(!g)groups.push({a,b,count:1,last:row});
+      else if(row-g.last>2){g.last=row;g.count++;}
+      return groups.length<=1500;
+    }
+    for(let i=marks.indexOf(1);i>=0;i=marks.indexOf(1,i+1)){
+      const y=Math.floor(i/cols),x=i-y*cols;
+      if(row!==y||x-b>4){
+        if(!finish())return false;
+        row=y;a=x;
+      }
+      b=x;
+    }
+    if(!finish())return false;
     type Numbering=ReturnType<typeof numberedRuns>[number];
     const candidates:{a:number;b:number;numbering?:Numbering}[]=[];
     for(const numbering of numberedRuns(lines,vertical,cols,rows)){
@@ -330,6 +341,45 @@ export function traceStairFlights(raster:SheetPixels,walls:WallTrace[],footprint
             const edge=nextEdge(side<0?start:end,side,base+side*n*pitch);
             if(edge===undefined||!linked(edge))break;
             if(side<0)start=edge;else end=edge;
+          }
+        }
+      }
+      // A dimension across a projected flight can hide the clear space
+      // between treads. Continue only on the same printed dashed profile,
+      // with ink and white gaps independently repeated at each position.
+      // Never extrapolate across a blank or onto a solid landing.
+      if(!numbering&&flankWall&&start===run.start&&end===run.end){
+        const paper:number[]=[],ink:number[]=[];
+        for(let x=a;x<=b;x++){
+          let dark=0,light=0;
+          for(const row of measured){
+            const value=gray[row*dy+x*dx];
+            if(value<225)dark++;
+            if(value>230)light++;
+          }
+          if(dark>=measured.length*.8)ink.push(x);
+          if(light>=measured.length*.8)paper.push(x);
+        }
+        const gaps=paper.filter((x,i)=>paper[i-1]!==x-1&&paper[i+1]===x+1);
+        if(gaps.length>=2&&ink.length>=span*.55&&paper.length>=span*.12){
+          for(const side of [-1,1]){
+            const from=side<0?start:end;
+            let last=from,count=0;
+            for(let i=1;i<=8;i++){
+              const target=from+side*pitch*i;
+              const nominal=Math.round(target);
+              const edge=[nominal,nominal-1,nominal+1].find(row=>
+                row>1&&row<rows-2&&Math.abs(row-target)<pitch*.2&&linked(row)&&
+                gray[row*dy+left*dx]<220&&gray[row*dy+right*dx]<220&&
+                paper.filter(x=>gray[row*dy+x*dx]>230).length>=paper.length*.7&&
+                ink.filter(x=>gray[row*dy+x*dx]<225).length>=ink.length*.8&&
+                [.5,.33,.67].some(t=>ink.filter(x=>gray[Math.round(last+(row-last)*t)*dy+x*dx]>225).length>=ink.length*.65));
+              if(edge===undefined)break;
+              count++;last=edge;
+            }
+            if(count>=4&&(end-start)/pitch+count<=32){
+              if(side<0)start=last;else end=last;
+            }
           }
         }
       }

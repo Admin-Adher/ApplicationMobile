@@ -10,15 +10,19 @@ const radial=Array.from({length:16},(_,i)=>{
 export function pairedSwings(L:number,ink:Sample,gap:boolean):Span[]{
   const out:Span[]=gap?[]:adjacent(L,ink);
   let budget=220;
-  const cross=(t:number,d:number)=>Math.max(ink(t-.72,d),ink(t,d),ink(t+.72,d));
+  const cross=(t:number,d:number,limit:number)=>ink(t,d)>limit||ink(t-.72,d)>limit||ink(t+.72,d)>limit;
   for(let h=1;h<L-1;h++){
     // The rays should extend beyond the surrounding wall thickness.
     if(gap&&h>30)break;
-    if(cross(h,6)<76||cross(h,-6)<76)continue;
-    let left=0,right=0;
+    const leftRay=Math.max(ink(h,-6),ink(h-.72,-6),ink(h+.72,-6));
+    if(leftRay<76)continue;
+    const rightRay=Math.max(ink(h,6),ink(h-.72,6),ink(h+.72,6));
+    if(rightRay<76)continue;
+    let left=Number(leftRay>76),right=Number(rightRay>76);
     for(let d=4;d<=10;d+=2){
-      if(cross(h,-d)>76)left++;
-      if(cross(h,d)>76)right++;
+      if(d===6)continue;
+      if(cross(h,-d,76))left++;
+      if(cross(h,d,76))right++;
     }
     if(Math.min(left,right)<3)continue;
     for(const dir of [-1,1])for(let n=12;n<=19;n++){
@@ -30,7 +34,7 @@ export function pairedSwings(L:number,ink:Sample,gap:boolean):Span[]{
         let thin=0,clear=0;
         for(let i=1;i<=9;i++){
           const t=h+dir*n*i/10;
-          if(Math.max(ink(t,z),ink(t,z-1),ink(t,z+1))>112&&ink(t,z+3)<55&&ink(t,z-3)<55)thin++;
+          if(ink(t,z+3)<55&&ink(t,z-3)<55&&(ink(t,z)>112||ink(t,z-1)>112||ink(t,z+1)>112))thin++;
           // At most two of nine samples may fail. Test the surrounding
           // white space only after the thin line can actually qualify.
           if(i-thin>2)break;
@@ -49,7 +53,7 @@ export function pairedSwings(L:number,ink:Sample,gap:boolean):Span[]{
           let solid=0;
           for(let j=1;j<=4;j++){
             const t=tip+(tip===h?-dir:dir)*j;
-            if(Math.max(ink(t,z),ink(t,z-1),ink(t,z+1))>105)solid++;
+            if(ink(t,z)>105||ink(t,z-1)>105||ink(t,z+1)>105)solid++;
           }
           if(solid>=3)jambs++;
         }
@@ -59,7 +63,7 @@ export function pairedSwings(L:number,ink:Sample,gap:boolean):Span[]{
           let hits=0,ray=0,blank=0;
           for(let j=2;j<n;j++){
             const d=z+side*j;
-            if(cross(h,d)>75)ray++;
+            if(cross(h,d,75))ray++;
           }
           for(let j=n+2;j<=n+4;j++)if(ink(h,z+side*j)<60)blank++;
           if(ray<(n-2)*.82||blank<2)break;
@@ -84,8 +88,8 @@ function adjacent(L:number,ink:Sample):Span[]{
   const out:Span[]=[];
   let budget=60;
   for(const s of [-1,1])for(let m=15;m<=L-15;m++){
+    if(ink(m,s*7)<130||ink(m,s*11)<130||ink(m,s*17)<130||ink(m,s*19)<130)continue;
     const at=(t:number,d:number)=>ink(m+t,s*d);
-    if(at(0,7)<130||at(0,11)<130||at(0,17)<130||at(0,19)<130)continue;
     if(--budget<0)return out;
     let dark=0;
     for(let d=3;d<=13;d++)if(at(-1,d)>125&&at(1,d)>125)dark++;

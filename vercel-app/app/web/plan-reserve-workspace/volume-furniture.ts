@@ -1,3 +1,4 @@
+import { clearRegions } from './volume-clear-regions';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligence';
 import { insideRoom } from './volume-geometry';
@@ -23,35 +24,14 @@ function patches(ink:Uint8Array,w:number,h:number,polygons:Point[][],seen:Uint8A
   }
   const patches:Patch[]=[];
   const max=Math.min(4900,Math.max(w,h)**2*.0012);
-  function visit(k:number) {
-    if (!seen[k]) {seen[k]=1;queue[tail++]=k;}
-    else if(seen[k]===2) border=true;
-  }
-  let tail=0,border=false;
-  for(let k=0;k<seen.length;k++){
-    // Each closed patch has a top-left seed with ink immediately above
-    // and to the left. Do not flood the blank sheet just to find it.
-    if(seen[k] || !ink[k-w] || !ink[k-1])continue;
-    tail=0;visit(k);
-    border=false;
-    for(let i=0;i<tail;i++){
-      const n=queue[i];
-      visit(n-1);visit(n+1);visit(n-w);visit(n+w);
-    }
-    if(border||tail<24||tail>max)continue;
-    let x=0,y=0,xx=0,xy=0,yy=0;
-    for(let i=0;i<tail;i++){
-      const u=queue[i]%w,v=Math.floor(queue[i]/w);
-      x+=u;y+=v;xx+=u*u;xy+=u*v;yy+=v*v;
-    }
-    x/=tail;y/=tail;
-    xx=xx/tail-x*x;xy=xy/tail-x*y;yy=yy/tail-y*y;
+  for(const patch of clearRegions(seen,w,queue,24,max)){
+    const {xx,xy,yy,area:tail}=patch;
     const spread=Math.hypot(xx-yy,2*xy);
     const aspect=(xx+yy+spread)/Math.max(.01,xx+yy-spread);
     if(aspect<1.6 || aspect>8)continue;
     // A filled rectangle has area = 12 * sqrt(det(covariance)).
     if(12*Math.sqrt(xx*yy-xy*xy)>tail*1.12)continue;
-    patches.push({x:x+.5,y:y+.5,xx,xy,yy,area:tail});
+    patches.push(patch);
     if(patches.length>1600)return [];
   }
   return patches;

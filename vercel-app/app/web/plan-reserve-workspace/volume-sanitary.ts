@@ -1,3 +1,4 @@
+import { clearRegions } from './volume-clear-regions';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { closedPans } from './volume-sanitary-wc';
@@ -17,26 +18,19 @@ function bowls(tone:Uint8Array,w:number,h:number,limit:number,rings:Point[][],la
     left=Math.min(left,Math.floor(p.x*w/100));right=Math.max(right,Math.ceil(p.x*w/100));
     top=Math.min(top,Math.floor(p.y*h/100));bottom=Math.max(bottom,Math.ceil(p.y*h/100));
   }
-  let n=0;
-  function add(k:number){
-    if(!seen[k]&&tone[k]>limit){seen[k]=1;q[n++]=k;}
+  seen.fill(2);
+  for(let row=top;row<bottom;row++){
+    for(let k=row*w+left;k<row*w+right;k++)seen[k]=Number(tone[k]<=limit);
+    const start=row*w+left,end=row*w+right-1;
+    if(!seen[start])seen[start]=2;
+    if(!seen[end])seen[end]=2;
   }
-  for(let row=top+1;row<bottom-1;row++)for(let k=row*w+left+1;k<row*w+right-1;k++){
-    if(seen[k]||tone[k]<=limit||tone[k-1]>limit||tone[k-w]>limit)continue;
-    let edge=false,x=0,y=0,xx=0,yy=0,xy=0;
-    n=0;add(k);
-    for(let i=0;i<n;i++){
-      const s=q[i],a=s%w,b=Math.floor(s/w);
-      if(a<=left||b<=top||a>=right-1||b>=bottom-1){edge=true;continue;}
-      add(s-1);add(s+1);add(s-w);add(s+w);
-      x+=a;y+=b;xx+=a*a;xy+=a*b;yy+=b*b;
-    }
-    if(edge||n<8||n>(large?3400:1500))continue;
-    x/=n;y/=n;xx=xx/n-x*x;xy=xy/n-x*y;yy=yy/n-y*y;
+  for(const row of [top,bottom-1])for(let k=row*w+left;k<row*w+right;k++)if(!seen[k])seen[k]=2;
+  for(const {x,y,xx,xy,yy,area:n} of clearRegions(seen,w,q,8,large?3400:1500)){
     const spread=Math.hypot(xx-yy,2*xy),angle=.5*Math.atan2(2*xy,xx-yy);
     const length=Math.sqrt(6*(xx+yy+spread)),width=Math.sqrt(6*(xx+yy-spread));
     if(!(width>=1.55&&length<=(large?90:55)&&n>.8*width*length))continue;
-    found.push({x:x+.5,y:y+.5,length,width,u:Math.cos(angle),v:Math.sin(angle)});
+    found.push({x,y,length,width,u:Math.cos(angle),v:Math.sin(angle)});
     if(found.length>9000)return [];
   }
   return found;

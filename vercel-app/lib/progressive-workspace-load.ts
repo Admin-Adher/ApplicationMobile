@@ -79,7 +79,12 @@ export function createWorkspaceReadQueue(
       clearTimeout(handoff);
       handoff = undefined;
     }
-    while (running < (refreshingPlans ? 1 : concurrency) && pending.length) {
+    // On a cold restore, a fast first grant used to release four reads
+    // at once, even if the user was already switching drawings. Keep the
+    // two live identity reads parallel, then pace the rest while in Plans.
+    const restoringPlans = plans && restoreDrawing && !starting;
+    const capacity = refreshingPlans ? 1 : restoringPlans ? Math.min(2, concurrency) : concurrency;
+    while (running < capacity && pending.length) {
       if (starting) {
         // A slow project list must not release every background request
         // just as the viewer finally starts checking the document.
@@ -95,12 +100,9 @@ export function createWorkspaceReadQueue(
       // them with gallery, history and other unrelated tables.
       if (plans && !plansReady && priority(pending[0].table) <= 0 &&
           (essential > 0 || handoff !== undefined)) return;
-      // Keep the two current identity reads parallel on a cold restore.
-      // Once they have started, a slow startup also paces reserves, lots
-      // and companies. They otherwise all run at the first free slot.
-      const slowRestore = plans && restoreDrawing && Date.now()<slowUntil &&
-        !liveTables.has(pending[0].table);
-      if (refreshingPlans || slowRestore || priority(pending[0].table) <= 0) {
+      // A late mount or a new selection gets the same bounded pause for
+      // remaining dependencies, even after a fast first response.
+      if (refreshingPlans || restoringPlans || priority(pending[0].table) <= 0) {
         // Slow database responses can cause several secondary reads to
         // time out and retry together. Leave capacity for the PDF and pins
         // while the Plans tab is active. Navigation re-evaluates priorities.

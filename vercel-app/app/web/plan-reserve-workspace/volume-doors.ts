@@ -29,13 +29,18 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false,pai
     // Sample to either side of the stroke to tolerate a subpixel shift
     // in the PDF raster or a slightly different JPEG decoder.
     const marks:number[]=[];
-    for(let i=1;i<L;i++){
+    // The smaller endpoint in a gap is at most 11, and the longest
+    // opening has 30 samples. Keep one neighbour for the run test.
+    const stop=gap?Math.min(L,43):L;
+    for(let i=1;i<stop;i++){
+      if(gap&&i>11&&!marks.length)break;
       let hits=0;
       // A corner candidate uses only the first and last three pixels.
       // Keep one neighbour for the run boundary test.
       if(corner&&Math.min(i,L-i)>4)continue;
       for(let j=3;j<=10;j++){
-        if(ink(i,s*j)>100||ink(i-.55,s*j)>100||ink(i+.55,s*j)>100)hits++;
+        const d=s*j;
+        if(ink(i,d)>100||ink(i-.55,d)>100||ink(i+.55,d)>100)hits++;
         if(hits>=6||hits+10-j<6)break;
       }
       if(hits>=6)marks.push(i);
@@ -136,6 +141,9 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false,pai
             if(peak<60)gaps++;
             if(hit){hits++;bins[Math.floor(j/8)]++;if(!active)groups++;if(peak>127)dark++;}
             active=hit;
+            // Each admissible swing needs evidence in both initial
+            // sectors. Do not sample the tail of an impossible arc.
+            if(j===7&&bins[0]<(corner?3:2)||j===15&&bins[1]<3)break;
           }
           const continuous=hits>=16&&bins[0]>=5&&bins[1]>=5&&bins[2]>=3;
           const dashed=hits>=9&&gaps>=3&&groups>=2&&bins[0]>=2&&bins[1]>=3;
