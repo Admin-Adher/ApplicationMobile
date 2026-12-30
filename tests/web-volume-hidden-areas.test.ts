@@ -56,6 +56,26 @@ describe('Drawing support when linked suggestions cover every local interior',()
     expect(floors[0].markers[0].room).toBeUndefined();
   });
 
+  it('keeps the printed-rim check when linked suggestions hide the only tilted interior',async()=>{
+    const background={id:'grid',kind:'room' as const,label:'Title',x:82,y:76,
+      polygon:[{x:70,y:68},{x:94,y:68},{x:94,y:84},{x:70,y:84}]};
+    const tilted={clue:'closed' as const,x:54,y:25,
+      polygon:[{x:41,y:12},{x:67,y:13},{x:66,y:38},{x:41,y:37}]};
+    const drawing={...analysis,features:[background],interiors:[analysis.interiors![0],tilted]};
+    const references=[{...tilted,id:'overlay',label:'',kind:'room' as const,candidate:true as const,reference:'other'}];
+    const read=(memory:PlanMemory)=>sheetGeometry(sheet,drawing,memory,[],'en',undefined,'drawing');
+    const before=await read(empty),linked=await read({...empty,references});
+    expect(before.level.rooms).toHaveLength(2);
+    expect(linked.level.rooms).toHaveLength(1);
+    expect(linked.level.rooms).toEqual(before.level.rooms.filter(r=>r.polygon!==tilted.polygon));
+    expect(linked.level.rooms.some(r=>r.id===background.id)).toBe(false);
+    expect(linked.level.footprints).toEqual(before.level.footprints);
+    expect(linked.level.structuralWalls).toEqual(before.level.structuralWalls);
+    const approved=await read({...empty,references,revisions:[{action:'confirm',feature:background}]});
+    expect(approved.level.rooms.some(r=>r.id===background.id&&r.confirmed)).toBe(true);
+    expect(approved.level.quality?.report.issues.some(f=>f.kind==='outline')).toBe(true);
+  });
+
   it('uses the same evidence in the studio and the geometry reader',async()=>{
     const {level}=await render(linked,'drawing');
     expect(hasVolumeGeometry({...level,footprints:[]})).toBe(false);
