@@ -12538,6 +12538,7 @@ function PlansView({
                   && ['pdf','image'].includes(selectedPlan.file_type) && selectedPlan.is_latest_revision !== false && (
                   <InspectionEntry
                     key={JSON.stringify([authUserId, inspectionOrganizationId, selectedPlan.id, selectedPlan.uri])}
+                    catalogOnDemand
                     owner={authUserId + '/' + inspectionOrganizationId}
                     language={lang}
                     planId={String(selectedPlan.id)}

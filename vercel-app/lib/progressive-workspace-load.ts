@@ -58,6 +58,9 @@ export function createWorkspaceReadQueue(
   }
   function resumePending(){
     expiredTurn=pendingForegroundRead();
+    // A stalled identity lookup or viewer must not release a burst of
+    // optional reads at the deadline. Keep making progress one at a time.
+    slowUntil=Date.now()+10_000;
     endStartup();
     pump();
   }
@@ -92,11 +95,16 @@ export function createWorkspaceReadQueue(
       // them with gallery, history and other unrelated tables.
       if (plans && !plansReady && priority(pending[0].table) <= 0 &&
           (essential > 0 || handoff !== undefined)) return;
-      if (refreshingPlans || priority(pending[0].table) <= 0) {
+      // Keep the two current identity reads parallel on a cold restore.
+      // Once they have started, a slow startup also paces reserves, lots
+      // and companies. They otherwise all run at the first free slot.
+      const slowRestore = plans && restoreDrawing && Date.now()<slowUntil &&
+        !liveTables.has(pending[0].table);
+      if (refreshingPlans || slowRestore || priority(pending[0].table) <= 0) {
         // Slow database responses can cause several secondary reads to
         // time out and retry together. Leave capacity for the PDF and pins
         // while the Plans tab is active. Navigation re-evaluates priorities.
-        if (running && priority('site_plans') >= 10 && Date.now() < slowUntil) return;
+        if (running && plans && Date.now() < slowUntil) return;
         const idle = pendingForegroundRead();
         if (idle && idle !== expiredTurn) {
           if (waiting !== idle) {

@@ -241,3 +241,75 @@ describe('restoring the selected drawing on a cold workspace', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe('foreground priority under slow authorization',()=>{
+  afterEach(()=>vi.useRealTimers());
+  const priority=(name:string)=>workspaceTablesForTab('plans').includes(name)?10:0;
+  it('gives a fresh selection a bounded turn even when the expired request has not settled',async()=>{
+    vi.useFakeTimers();
+    const old=deferred();
+    const first=pendingForegroundRead();
+    await vi.advanceTimersByTimeAsync(8000);
+    const next=deferred();
+    const second=pendingForegroundRead();
+    expect(second).toBeDefined();
+    expect(second).not.toBe(first);
+    const sync=vi.fn(async()=>{});
+    const pending=createWorkspaceReadQueue(priority,4,true).run('photos',sync);
+    old.release();
+    await old.job;
+    await vi.advanceTimersByTimeAsync(400);
+    expect(pendingForegroundRead()).toBe(second);
+    expect(sync).not.toHaveBeenCalled();
+    next.release();
+    await Promise.all([next.job,pending]);
+    expect(sync).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each([80,4900])('paces pending dependencies after a stalled plan with %i ms live reads',async(latency)=>{
+    vi.useFakeTimers();
+    const queue=createWorkspaceReadQueue(priority,4,false,true);
+    const started:string[]=[];
+    const tables=['chantiers','site_plans','reserves','companies','lots','messages'];
+    const jobs=tables.map((name,i)=>queue.run(name,async()=>{
+      started.push(name);
+      await new Promise(done=>setTimeout(done,i<2?latency:900));
+    }));
+    await vi.advanceTimersByTimeAsync(latency);
+    const plan=deferred();
+    await vi.advanceTimersByTimeAsync(Math.min(4500,9000-latency));
+    expect(started).toEqual(tables.slice(0,3));
+    await vi.advanceTimersByTimeAsync(900);
+    expect(started).toEqual(tables.slice(0,4));
+    plan.release();
+    await plan.job;
+    const second=deferred();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(started).toEqual(tables.slice(0,4));
+    second.release();
+    await second.job;
+    await vi.runAllTimersAsync();
+    await Promise.all(jobs);
+    expect(started).toEqual(tables);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('restores full concurrency immediately on an explicit tab change during a slow restore',async()=>{
+    vi.useFakeTimers();
+    let tab='plans';
+    const queue=createWorkspaceReadQueue(name=>workspaceTablesForTab(tab).includes(name)?10:0,4,false,true);
+    const started:string[]=[];
+    const tables=['chantiers','site_plans','reserves','companies','lots','messages','channels','profiles'];
+    const jobs=tables.map(name=>queue.run(name,async()=>{
+      started.push(name);
+      await new Promise(done=>setTimeout(done,1000));
+    }));
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(started).toEqual(tables.slice(0,3));
+    tab='messages';
+    queue.pump();
+    expect(started.slice(3)).toEqual(['companies','messages','channels']);
+    await vi.runAllTimersAsync();
+    await Promise.all(jobs);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

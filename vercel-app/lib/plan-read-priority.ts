@@ -1,30 +1,32 @@
 // Scheduling only. Never share credentials, results or work across requests.
 // A burst of fast plan switches must not indefinitely starve other modules.
-let inFlight = 0;
-let idle: Promise<void> | undefined;
-let release: (() => void) | undefined;
+type Turn = { count:number; idle:Promise<void>; release:()=>void };
+let current:Turn | undefined;
+
+function beginTurn():Turn {
+  let resolve!:()=>void;
+  const idle=new Promise<void>(done=>{resolve=done;});
+  const turn:Turn={count:0,idle,release(){
+    clearTimeout(timer);
+    if(current===turn) current=undefined;
+    resolve();
+  }};
+  const timer=setTimeout(turn.release,8_000);
+  return turn;
+}
 
 export function foregroundRead<T>(request: () => Promise<T>): Promise<T> {
-  if (!inFlight) {
-    idle = new Promise<void>(resolve => {
-      const wake = () => {
-        clearTimeout(timer);
-        idle = undefined;
-        release = undefined;
-        resolve();
-      };
-      const timer = setTimeout(wake, 8_000);
-      release = wake;
-    });
-  }
-  inFlight++;
+  // An expired request can still be in flight when the next drawing is
+  // chosen. Its late completion must not release the new drawing's pause.
+  const turn = current ??= beginTurn();
+  turn.count++;
   return (async () => {
     try { return await request(); }
-    finally { if (--inFlight === 0) release?.(); }
+    finally { if (--turn.count === 0) turn.release(); }
   })();
 }
 
-export function pendingForegroundRead() { return idle; }
+export function pendingForegroundRead() { return current?.idle; }
 
 // Keep the gap between a drawing and the next tap free of speculative
 // requests. Joining the existing foreground burst keeps its 8 s ceiling.
