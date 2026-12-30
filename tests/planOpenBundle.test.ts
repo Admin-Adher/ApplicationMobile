@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const stubs = vi.hoisted(() => ({
   auth:vi.fn(), scoped:vi.fn(), server:vi.fn(), sign:vi.fn(), limit:vi.fn(), heights:vi.fn(),
+  store:vi.fn(), presign:vi.fn(), read:vi.fn(),
 }));
 // Expo and Next install separate copies of the SDK. Inject the transport at
 // the server boundary so neither dependency tree can make a network request.
@@ -21,6 +23,7 @@ vi.mock('../vercel-app/lib/copilot-model',()=>({modelConfigured:()=>true}));
 vi.mock('../vercel-app/lib/private-media-server',()=>({signAuthorizedObject:stubs.sign}));
 vi.mock('../vercel-app/lib/rateLimit',()=>({checkRateLimit:stubs.limit}));
 vi.mock('../vercel-app/lib/volume-elevation-store',()=>({initialElevation:stubs.heights}));
+vi.mock('../vercel-app/lib/volume-profile-store',()=>({volumeProfileStore:stubs.store}));
 
 const req = new Request('https://test.invalid/api/copilot/file',{headers:{
   Authorization:'Bearer session','x-buildtrack-client':'android','x-buildtrack-build':'3',
@@ -56,6 +59,7 @@ beforeEach(()=>{
   stubs.limit.mockReturnValue({allowed:true});
   stubs.sign.mockResolvedValue('https://test.invalid/signed');
 });
+afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
 describe('One authenticated plan opening',()=>{
   const model=()=>{
     const request=new Request(req);
@@ -65,6 +69,117 @@ describe('One authenticated plan opening',()=>{
     request.headers.set('x-buildtrack-client-version','web-current');
     return request;
   };
+  describe('Opening the web PDF and model together',()=>{
+    const joint=()=>{
+      const request=model();
+      request.headers.set('x-buildtrack-joint','1');
+      request.headers.set('x-buildtrack-prepared','1');
+      return request;
+    };
+    const stored=(mask:string)=>new Response(mask,{headers:{etag:'"v1"','content-length':'2'}});
+    beforeEach(()=>{
+      vi.stubGlobal('fetch',stubs.read);
+      stubs.store.mockReturnValue({
+        url:({family}: {family:string})=>'https://test.invalid/'+family,
+        client:{sign:stubs.presign},
+      });
+      stubs.presign.mockImplementation((url:string,options:RequestInit)=>new Request(url,options));
+      stubs.read.mockImplementation(async (request:Request)=>request.url.endsWith('/unit')?
+        new Response(null,{status:404}):stored(request.url.endsWith('/detached')?'ff':'12'));
+    });
+    it.each(['canonical','legacy'])('binds the signed %s PDF and reads all byte masks alongside heights',async kind=>{
+      const {service,visible}=fixture();
+      if(kind==='legacy'){
+        service.uri=visible.plan.uri=service.candidates[0].legacy_url+'?rev=1';
+        service.candidates[0].status='legacy';
+      }
+      let finish!:()=>void;
+      stubs.heights.mockImplementationOnce(()=>new Promise(resolve=>{finish=()=>resolve({revision:'tag'});}));
+      const pending=open(joint(),input,1);
+      await vi.waitFor(()=>expect(stubs.read).toHaveBeenCalledTimes(3));
+      expect(stubs.store).toHaveBeenCalledWith('o','u');
+      expect(stubs.sign.mock.invocationCallOrder[0]).toBeLessThan(stubs.store.mock.invocationCallOrder[0]);
+      expect(stubs.limit.mock.calls).toEqual([['copilot:u',45,60000],['volume-profile:u',45,60000]]);
+      for(const [request,options] of stubs.read.mock.calls){
+        expect(request.method).toBe('GET');
+        expect(request.headers.get('accept-encoding')).toBe('identity');
+        expect(options).toMatchObject({redirect:'error',cache:'no-store'});
+      }
+      finish();
+      const {data,timing}=await pending;
+      expect(timing).toMatch(/heights;dur=\d+;desc=bundled, checks;dur=\d+;desc=bundled/);
+      const digest=createHash('sha256').update(JSON.stringify(['u','s','p',visible.plan.uri,
+        JSON.stringify(['today',2]),'asset'])).digest('hex');
+      expect(data.sheet).toBe(digest);
+      expect(data.volumeElevation).toEqual({revision:'tag'});
+      expect(data.volumeChecks).toEqual({collective:18,unit:0,detached:255});
+      expect(JSON.stringify(data)).not.toContain('private-object');
+    });
+    it.each(['noFlag','noHeights','compare','catalog','nextPage','image','undated'])(
+      'skips both the handoff and preferences for %s',async mode=>{
+        const request=joint();
+        const {visible,service}=fixture();
+        if(mode==='noFlag')request.headers.delete('x-buildtrack-joint');
+        if(mode==='noHeights')request.headers.delete('x-buildtrack-elevation');
+        if(mode==='compare')request.headers.set('x-buildtrack-compare','1');
+        if(mode==='catalog')request.headers.set('x-buildtrack-plan-catalog','1');
+        if(mode==='image')visible.plans[0].file_type='image';
+        if(mode==='undated')service.uploaded_at=visible.plan.uploaded_at='';
+        const {data}=await open(request,input,mode==='nextPage'?2:1);
+        expect(data).not.toHaveProperty('sheet');
+        expect(data).not.toHaveProperty('volumeChecks');
+        expect(stubs.limit).toHaveBeenCalledTimes(1);
+        expect(stubs.store).not.toHaveBeenCalled();
+      });
+    it('never obtains preferences for an invalid link or an unsigned PDF',async()=>{
+      fixture().visible.plan.revision_number++;
+      await expect(open(joint(),input,1)).rejects.toThrow('FORBIDDEN');
+      fixture();
+      stubs.sign.mockResolvedValueOnce(null);
+      await expect(open(joint(),input,1)).rejects.toThrow('UNAVAILABLE');
+      expect(stubs.store).not.toHaveBeenCalled();
+      expect(stubs.read).not.toHaveBeenCalled();
+    });
+    it.each(['quota','unconfigured','corrupt','offline'])('omits all masks but keeps the PDF on %s',async mode=>{
+      fixture();
+      if(mode==='quota')stubs.limit.mockImplementation(key=>({allowed:!key.startsWith('volume-profile:')}));
+      if(mode==='unconfigured')stubs.store.mockReturnValueOnce(undefined);
+      if(mode==='corrupt')stubs.read.mockResolvedValueOnce(stored('!z'));
+      if(mode==='offline')stubs.read.mockRejectedValueOnce(Error('unavailable'));
+      const {data,timing}=await open(joint(),input,1);
+      expect(data.sheet).toMatch(/^[a-f0-9]{64}$/);
+      expect(timing).toMatch(/checks;dur=\d+;desc=fallback/);
+      expect(data).not.toHaveProperty('volumeChecks');
+      if(mode==='quota'||mode==='unconfigured')expect(stubs.read).not.toHaveBeenCalled();
+      else expect(stubs.read).toHaveBeenCalledTimes(3);
+    });
+    it('bounds the entire optional read to 800 ms even if the signer ignores abort',async()=>{
+      const url=pathToFileURL(resolve(import.meta.dirname,'../vercel-app/lib/volume-opening-checks.ts')).href;
+      const {openingChecks}=await import(/* @vite-ignore */ url);
+      vi.useFakeTimers();
+      stubs.presign.mockReturnValue(new Promise(()=>{}));
+      const done=vi.fn();
+      const pending=openingChecks('u','s','o',new AbortController().signal).then(done);
+      await vi.advanceTimersByTimeAsync(799);
+      expect(stubs.presign).toHaveBeenCalledTimes(3);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(done).toHaveBeenCalledWith(undefined);
+      expect(stubs.read).not.toHaveBeenCalled();
+      expect(stubs.presign.mock.calls.every(([,options])=>options.signal.aborted)).toBe(true);
+    });
+    it('cancels the optional GETs on a sheet switch without replying with an old plan',async()=>{
+      fixture();
+      const controller=new AbortController();
+      stubs.read.mockReturnValue(new Promise(()=>{}));
+      const pending=open(new Request(joint(),{signal:controller.signal}),input,1);
+      await vi.waitFor(()=>expect(stubs.read).toHaveBeenCalledTimes(3));
+      controller.abort();
+      await expect(pending).rejects.toThrow('NETWORK');
+      expect(stubs.read.mock.calls.every(([,options])=>options.signal.aborted)).toBe(true);
+    });
+  });
   it('only reads floor dimensions after an authorized and signed 3D opening',async()=>{
     const {service}=fixture();
     const request=model();

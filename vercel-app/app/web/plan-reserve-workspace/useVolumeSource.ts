@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState, useRef } from 'react';
 import {afterPdfPaint,launchVolume,type VolumeLaunch,type VolumeRequest} from './volume-launch';
 import {loadPdfJs} from './pdfjs-client';
+import {smallSheet} from './split-pdf';
+import {readTimingPdf,startPlanTiming} from './plan-timing';
 import {requestPlanFile} from '../copilot/plan-file-client';
 import {connectElevation,applyElevation,type ElevationSession} from './volume-elevation-session';
 import type {ShapeSession} from './volume-shape-session';
@@ -83,19 +85,31 @@ async function shapeKey(input:unknown[]){
 
 // The existing PDF reader resolves its own URL. The model always gets a
 // separate live grant and verifies its asset against that reader below.
-async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,token:string,signal:AbortSignal){
+async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,token:string,signal:AbortSignal,joint=false){
   signal.throwIfAborted();
   return requestPlanFile({task:'plan',projectId,planId,page,lang},{
     'X-BuildTrack-Elevation':'1',
+    ...(joint?{'X-BuildTrack-Joint':'1'}:{}),
     Authorization:'Bearer '+token,'X-BuildTrack-Client':'web',
     'X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
   },signal,false);
 }
 
-export function startVolumeRead(scope:VolumeRequest){
+export function startVolumeRead(scope:VolumeRequest,options:{resume?:boolean;size?:unknown;syncing?:boolean}={}){
+  const timing=startPlanTiming(!!options.syncing);
+  let unsubscribe:(()=>void)|undefined;
   void import('./volume-tools').catch(()=>undefined);
   void import('./VolumeViewer').catch(()=>undefined);
-  return launchVolume(scope,sessionFor,requestVolumeFile,{module:loadPdfJs()});
+  const launch=launchVolume(scope,sessionFor,(target,token,signal)=>requestVolumeFile(target,token,signal,true),{
+    module:loadPdfJs(),download:smallSheet(options.size)?readTimingPdf:undefined,
+    accepts:uri=>/^https:\/\/[a-z\d]+(?:\.eu)?\.r2\.cloudflarestorage\.com\//i.test(uri),
+  });
+  return {...launch,get pdf(){return launch.pdf;},timing,resume:!!options.resume,
+    media(){
+      unsubscribe??=timing.subscribe(()=>{});
+      return launch.media();
+    },
+    dispose(){unsubscribe?.();launch.dispose();}};
 }
 
 export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:(step:Phase)=>void,

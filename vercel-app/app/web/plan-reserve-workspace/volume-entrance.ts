@@ -31,13 +31,19 @@ export function entranceSpans(sheet:SheetPixels,wall:WallTrace,known:Interval[])
     const ray=(d:number)=>Math.max(ink(hinge,d*side),ink(hinge-.64,d*side),ink(hinge+.64,d*side));
     if(ray(7)<87||ray(15)<87)continue;
     let leaf=0;
-    for(let d=6;d<=19;d++)if(ray(d)>94)leaf++;
+    for(let d=6;d<=19;d++){
+      if(ray(d)>94)leaf++;
+      if(leaf+19-d<12)break;
+    }
     if(leaf<12)continue;
     for(const dir of [-1,1]){
       const read=(t:number,d:number)=>ink(hinge+dir*t,side*d);
       // The sweep must lie in open floor. A grid line can cross it.
       let clear=0;
-      for(let d=6;d<=17;d++)for(let t=3;t<=12;t+=3)if(read(t,d)<70)clear++;
+      for(let d=6;d<=17;d++){
+        for(let t=3;t<=12;t+=3)if(read(t,d)<70)clear++;
+        if(clear+4*(17-d)<35)break;
+      }
       if(clear<35)continue;
       let reverse=0;
       for(let d=8;d<=15;d+=2)for(let t=3;t<=16;t+=2)if(read(t,-d)<85)reverse++;

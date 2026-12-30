@@ -3,7 +3,19 @@ type Bytes = {data:Uint8Array};
 export type SplitPdfOptions = {
   module: Promise<{PDFWorker:new()=>Worker}>;
   download?: (uri:string,signal:AbortSignal)=>Promise<Bytes>;
+  accepts?: (uri:string)=>boolean;
 };
+
+// Hints from uploads can be absent or localized. Keep PDF.js range
+// loading for large sheets, legacy storage and unknown sizes.
+export function smallSheet(value:unknown){
+  const max=8*1024*1024;
+  if(typeof value==='number')return Number.isSafeInteger(value)&&value>0&&value<=max;
+  const match=typeof value==='string' && /^(\d+(?:[.,]\d+)?)\s*(ko|kb|kib|mo|mb|mib)$/i.exec(value.trim());
+  if(!match)return false;
+  const bytes=Number(match[1].replace(',','.'))*(/^m/i.test(match[2])?1024*1024:1024);
+  return bytes>0&&bytes<=max;
+}
 
 // Owned by one explicit click. The public worker can boot in parallel with
 // the two authorization checks, but it never sees the URL or any bytes here.
@@ -39,7 +51,7 @@ export function splitPdf(options:SplitPdfOptions) {
     // Called only after checking the exact sheet digest and active session.
     // The no-store reader can use the time until React mounts its canvas.
     authorized(uri:string){
-      if(started || closed || !options.download)return;
+      if(started || closed || !options.download || (options.accepts && !options.accepts(uri)))return;
       started=true;
       const control=new AbortController();
       const file=options.download(uri,control.signal);

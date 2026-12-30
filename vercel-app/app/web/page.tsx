@@ -103,9 +103,12 @@ import { companionSheets, type StudioMode } from './plan-reserve-workspace/studi
 import studioUi from './plan-reserve-workspace/PlanStudio.module.css';
 import { foregroundRead } from '../../lib/plan-read-priority';
 import { startVolumeRead } from './plan-reserve-workspace/useVolumeSource';
+import { useJointPlan } from './plan-reserve-workspace/useJointPlan';
+import { afterVisiblePaint } from './plan-reserve-workspace/plan-timing';
 import { completedReader, keepSplitChoice } from './plan-reserve-workspace/volume-launch';
 import { useResponsiveWorkspaceNavigation, useMediaQuery } from './plan-reserve-workspace/useResponsiveWorkspace';
 import { PlanSwitcher } from './plan-reserve-workspace/PlanSwitcher';
+import { canReadPlanDuringSync, preparePlanWorker } from './plan-reserve-workspace/plan-switch-priority';
 import planSwitcherStyles from './plan-reserve-workspace/PlanSwitcher.module.css';
 import { usePrivateMediaAccess, useVisiblePrivateMedia } from './plan-reserve-workspace/usePrivateMedia';
 import { hrefWithReserveId, reserveIdFromHref } from './plan-reserve-workspace/reserve-deep-link';
@@ -2873,6 +2876,7 @@ function BuildTrackWebWorkspace() {
   const workspaceSnapshotRef = useRef({ profile, data });
   workspaceSnapshotRef.current = { profile, data };
   const [loadedTables, setLoadedTables] = useState<string[]>([]);
+  const [livePlanKey, setLivePlanKey] = useState<string | null>(null);
   const [failedLoadTables, setFailedLoadTables] = useState<string[]>([]);
   const readQueueRef = useRef<ReturnType<typeof createWorkspaceReadQueue> | null>(null);
   const [offlineSnapshotAt, setOfflineSnapshotAt] = useState<number | null>(null);
@@ -3156,6 +3160,7 @@ function BuildTrackWebWorkspace() {
     commitPlan(null);
     commitProject('all');
     resetPrivateMedia();
+    setLivePlanKey(null);
     setLoadedTables([]); setFailedLoadTables([]);
 
     if (previousUserId !== undefined || !nextUserId) {
@@ -3328,6 +3333,7 @@ function BuildTrackWebWorkspace() {
     setError('');
     let loadT = t;
     const deadline = workspaceReadDeadline(loadLease.cancel);
+    setLivePlanKey(null);
     setFailedLoadTables([]);
     const failedTables: string[] = [];
     const onError = (table: string) => {
@@ -3485,9 +3491,10 @@ function BuildTrackWebWorkspace() {
       const request = pendingLocation.current;
       const plansReady = !request && workspaceTablesForTab('plans').every(table => readyTables.includes(table));
       const queue = createWorkspaceReadQueue(table =>
-        request && (table === 'chantiers' || table === 'site_plans') ? 20 :
+        request && activeTabRef.current === request.tab && (table === 'chantiers' || table === 'site_plans') ? 20 :
         workspaceTablesForTab(activeTabRef.current).includes(table) ? 10 :
-        ['chantiers', 'reserves', 'companies', 'site_plans'].includes(table) ? 5 : 0, 4, plansReady);
+        ['chantiers', 'reserves', 'companies', 'site_plans'].includes(table) ? 5 : 0, 4, plansReady,
+        Boolean(request?.tab==='plans' && request.planId && activeTabRef.current==='plans'));
       readQueueRef.current = queue;
       // Storage usage is informational and must never hold the workspace open.
       void queue.run('storage_usage', () => readSupabase(signal => (supabaseBrowser as any).rpc('get_storage_usage_guardrail', {
@@ -3516,9 +3523,10 @@ function BuildTrackWebWorkspace() {
         if (table === 'reserves' || failedTables.includes(table)) return;
         setData(previous => ({ ...previous, [key]: table === 'companies' ? companyRefreshGuard.merge(rows, companyReadRevision) : rows }));
         if (table !== 'chantiers' && table !== 'site_plans') return;
+        if (table === 'chantiers') projectsRead = rows;
+        else plansRead = rows;
+        if (projectsRead && plansRead) setLivePlanKey(locationKey(user.id, loadedProfile));
         if (request && pendingLocation.current === request) {
-          if (table === 'chantiers') projectsRead = rows;
-          else plansRead = rows;
           if (!projectsRead || !plansRead) return;
           const destination = resolveLocation(request, projectsRead, plansRead);
           commitProject(destination.projectId);
@@ -7302,7 +7310,15 @@ function BuildTrackWebWorkspace() {
 
   const waitingForTab = loading || (restoring && activeTab === 'plans') || (!profile && Boolean(error)) ||
     workspaceTablesForTab(activeTab).some(table => !loadedTables.includes(table) && (syncing || failedLoadTables.includes(table)));
-  const canAssist = Boolean(outboxOwner && data.chantiers.length && !loading && !supportOrg &&
+  // The scoped drawing and its independent media grant can be read while
+  // reservations are still paginating. Keep this same viewer mounted as
+  // pins arrive, with editing and reports unavailable until all data is ready.
+  const planDetailsPending = waitingForTab && activeTab === 'plans' && syncing && locationReady &&
+    !placementReserveId && canReadPlanDuringSync({
+      liveKey: livePlanKey, ownerKey: resumeKey, required: workspaceTablesForTab('plans'),
+      loaded: loadedTables, failed: failedLoadTables, plan: selectedPlan, projects: data.chantiers,
+    });
+  const canAssist = Boolean(!planDetailsPending && outboxOwner && data.chantiers.length && !loading && !supportOrg &&
     profile?.membership_status !== 'revoked' && ['admin', 'conducteur', 'chef_equipe', 'super_admin'].includes(profile?.role ?? ''));
   function openPageAction(task: PageTask, context: WebContext = {}, targetId?: string) {
     if (!canAssist || visitModalOpen || saving || workspaceOwnerRef.current !== outboxOwner) return;
@@ -7549,7 +7565,7 @@ function BuildTrackWebWorkspace() {
         {storageAlert ? <div className={styles.storageAlert}>{storageAlert}</div> : null}
 
         <WorkspaceLoadBoundary key={activeTab + outboxOwner} language={webLang} onBack={() => setActiveTab('terrain')}>
-        {waitingForTab ? (
+        {waitingForTab && !planDetailsPending ? (
           <div className={styles.loadingBlock} role="status" aria-live="polite">
             <p>{!profile && error ? error : failedLoadTables.some(table => workspaceTablesForTab(activeTab).includes(table)) ? t('sync.partialLoad', { tables: failedTableList(t, failedLoadTables) }) : t('common.loadingData')}</p>
             {failedLoadTables.length > 0 && <button type="button" onClick={() => authUser && void loadEverything(authUser, { background: true })}>{t('plans.retry')}</button>}
@@ -7693,13 +7709,15 @@ function BuildTrackWebWorkspace() {
             )}
             {activeTab === 'plans' && (
               <PlansView
+                syncing={syncing}
+                detailsPending={planDetailsPending}
                 searchSheet={searchSheet}
                 resumeKey={resumeKey}
                 reportProjectName={projectName()}
                 inspectionOrganizationId={profile?.organization_id}
                 onInspectionCreated={() => { if (session.user) void loadEverything(session.user, { background: true }); }}
                 authUserId={authUser?.id ?? ''}
-                progressContext={profile?.organization_id && outboxOwner ? {
+                progressContext={!planDetailsPending && profile?.organization_id && outboxOwner ? {
                   owner: outboxOwner, userId: authUser?.id ?? '', organizationId: profile.organization_id,
                   companyId: profile.company_id, lots: data.lots,people:data.profiles.filter(p=>!p.membership_status||p.membership_status==='active').map(p=>({id:p.id,name:p.name||p.id,company_id:p.company_id})),
                   permissions: { edit: canCreate(profile) && canEdit(profile), editOwn: resolveWebPermissions(profile).canEditOwn, delete: canDelete(profile), export: canExport(profile) },
@@ -7711,7 +7729,7 @@ function BuildTrackWebWorkspace() {
                   },
                 } : null}
                 plans={projectScoped.plans}
-                reserves={projectScoped.reserves}
+                reserves={planDetailsPending ? EMPTY_DATA.reserves : projectScoped.reserves}
                 companies={data.companies}
                 projects={data.chantiers}
                 selectedProject={selectedProjectId === 'all' ? (data.chantiers[0] ?? null) : (data.chantiers.find(project => project.id === selectedProjectId) ?? null)}
@@ -7737,12 +7755,12 @@ function BuildTrackWebWorkspace() {
                 generatingReport={generatingReport}
                 defaultReportLanguage={reportLanguage}
                 onReportLanguageChange={setReportLanguage}
-                editable={canEdit(profile)}
-                canCreatePlan={canCreate(profile)}
-                canDeletePlan={canDelete(profile)}
-                canMovePlanPins={canMovePins(profile)}
-                canExportReports={canExport(profile)}
-                saving={saving}
+                editable={!planDetailsPending && canEdit(profile)}
+                canCreatePlan={!planDetailsPending && canCreate(profile)}
+                canDeletePlan={!planDetailsPending && canDelete(profile)}
+                canMovePlanPins={!planDetailsPending && canMovePins(profile)}
+                canExportReports={!planDetailsPending && canExport(profile)}
+                saving={saving || planDetailsPending}
               />
             )}
             {activeTab === 'chantiers' && (
@@ -9999,6 +10017,7 @@ const MAX_LOCAL_PLAN_BYTES = 12 * 1024 * 1024;
 type LocalPlanPdf = Pick<import('pdfjs-dist/legacy/build/pdf.mjs').PDFDocumentProxy, 'getData' | 'getDownloadInfo'>;
 
 function WebPdfPlan({
+  preparedWorker,
   pdfOwner,
   onPdfOpen,
   pdfVersion,
@@ -10031,6 +10050,7 @@ function WebPdfPlan({
   onPinOpen,
   onClearFocus,
 }: {
+  preparedWorker: ReturnType<typeof preparePlanWorker>;
   pdfOwner: string | null;
   onPdfOpen: (planId: string) => void;
   pdfVersion: string;
@@ -10128,7 +10148,8 @@ function WebPdfPlan({
   const [pageNumber, setPageNumber] = useState(1);
   const positionSheet = useRef('');
   const pendingPosition = useRef<ReturnType<typeof readPdfPosition>>(null);
-  const explicitTarget = Boolean(linkedSheet || requestedPlacement || requestedCreateMode || focusedReserveId || studio?.launch);
+  const explicitTarget = Boolean(linkedSheet || requestedPlacement || requestedCreateMode || focusedReserveId ||
+    (studio?.launch && !studio.resuming));
   const skipResume = useRef(explicitTarget);
   useEffect(() => {
     if (explicitTarget) {
@@ -10375,9 +10396,10 @@ function WebPdfPlan({
   }, [requestedPlacement, requestedCreateMode, focusedReserveId]);
 
   // This component is keyed by sheet. Changing tabs must not reload the PDF.
-  const firstPdf = useRef(studio?.launch?.pdf);
+  const firstPdf = useRef(studio?.launch?.pdf ?? preparedWorker);
   useEffect(() => {
     let cancelled = false;
+    const opening=new AbortController();
     let pdfSession: ReturnType<typeof createDedicatedPdfLoadingTask> | null = null;
 
     async function loadPlan() {
@@ -10407,7 +10429,12 @@ function WebPdfPlan({
         const pdf = await boundedRead(async signal => {
           const pdfjs: any = await loadPdfJs();
           if (cancelled || signal.aborted) throw new Error('Ouverture annulée.');
-          pdfSession = createDedicatedPdfLoadingTask(pdfjs, { url: uri }, firstPdf.current?.takeWorker());
+          const starter=studio?.launch?.pdf;
+          signal.addEventListener('abort',()=>opening.abort(),{once:true});
+          const transfer=starter?.takePdf(uri,opening.signal);
+          const source=transfer ? await transfer : {url:uri};
+          if(cancelled || signal.aborted)throw new Error('Ouverture annulée.');
+          pdfSession = createDedicatedPdfLoadingTask(pdfjs, source, starter?.takeWorker() ?? firstPdf.current?.takeWorker());
           signal.addEventListener('abort', () => { void pdfSession?.destroy()?.catch?.(() => {}); }, { once: true });
           return pdfSession.loadingTask.promise;
         }, { timeoutMs: 20_000, retries: 0 });
@@ -10450,6 +10477,7 @@ function WebPdfPlan({
 
     return () => {
       cancelled = true;
+      opening.abort();
       completedPdf.current = null;
       pdfPageRef.current = null;
       imageRef.current = null;
@@ -10618,6 +10646,12 @@ function WebPdfPlan({
       renderTaskRef.current?.cancel?.();
     };
   }, [isFullscreen, onPreviewReady, pageNumber, pdfPageVersion, previewCacheKey, scale]);
+
+  useEffect(()=>{
+    if(!renderReady||!canvasRef.current||!studio?.timing||studio.mode!=='split'||pageNumber!==1||
+       partialPaint||error||!uri||paintedSheet.current?.source!==pdfPageRef.current)return;
+    return afterVisiblePaint(canvasRef.current,studio.timing.pdf);
+  },[renderReady,studio?.timing,studio?.mode,pageNumber,partialPaint,error,uri,scale,pdfPageVersion]);
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
@@ -11351,6 +11385,8 @@ function WebPdfPlan({
 }
 
 function PlansView({
+  syncing,
+  detailsPending,
   searchSheet,
   resumeKey,
   reportProjectName,
@@ -11420,6 +11456,8 @@ function PlansView({
   const [selectedPlanReserveId, setSelectedPlanReserveId] = useState<string | null>(null);
   const [studioMode, setStudioMode] = useState<StudioMode>('plan');
   const [launch,setLaunch]=useState<ReturnType<typeof startVolumeRead>>();
+  const [starting,setStarting]=useState(()=>!!entry?.detail && entry.mode!=='plan');
+  const openedChoice=useRef<typeof launch>(undefined);
   useEffect(()=>{
     if(!launch)return;
     const clear=()=>{launch.dispose();setLaunch(value=>value===launch?undefined:value);};
@@ -11511,7 +11549,25 @@ function PlansView({
   const selectedPlanMediaSource = planWorkspace.shouldLoadDetailMedia
     ? String(selectedPlan?.uri ?? selectedPlan?.url ?? '').trim()
     : '';
-  const selectedPlanMedia = usePrivateMediaAccess(selectedPlanMediaSource, { priority: 'critical', planId: selectedPlan?.id });
+  useEffect(()=>{
+    if(!starting)return;
+    setStarting(false);
+    if(!launch && pendingView.current && firstSheet.current===selectedPlan?.id && authUserId &&
+      selectedPlanMediaSource && selectedPlan?.file_type==='pdf' && selectedPlan.uploaded_at &&
+      currentSheet(selectedPlan) && !openLinkedPlan && !placementReserve){
+      setLaunch(startVolumeRead({userId:authUserId,projectId:getChantierId(selectedPlan),
+        planId:String(selectedPlan.id),lang,revision:selectedPlanMediaSource,
+        version:JSON.stringify([selectedPlan.uploaded_at,selectedPlan.revision_number]),page:1},
+        {size:selectedPlan.size,resume:true,syncing}));
+    }
+  },[starting,launch,selectedPlan,selectedPlanMediaSource,authUserId,openLinkedPlan,placementReserve,lang,syncing]);
+  const joint=useJointPlan(selectedPlanMediaSource && planWorkspace.showDetail ? splitRequest : undefined);
+  const ordinaryMedia = usePrivateMediaAccess(selectedPlanMediaSource, { enabled: !starting && !joint, priority: 'critical', planId: selectedPlan?.id });
+  const selectedPlanMedia=starting?{url:'',managed:true,status:'resolving' as const}:joint??ordinaryMedia;
+  const retrySelectedPlan=()=>{
+    if(joint)setLaunch(undefined);
+    retryPrivateMedia(selectedPlanMediaSource, { priority: 'critical' });
+  };
   const selectedPlanResolvedUri = selectedPlanMedia.url;
   const selectedPlanPreviewKey = selectedPlan
     ? [selectedPlan.id, selectedPlan.revision_code ?? selectedPlan.revisionCode ?? '', selectedPlanMediaSource].join(':')
@@ -11524,6 +11580,25 @@ function PlansView({
     && cachedPlanPreview.key === selectedPlanPreviewKey
     ? cachedPlanPreview
     : null;
+
+  // Start the public PDF.js code during the private grant, never a document
+  // request. Keep the worker alive through the transition to "ready".
+  const preparedWorker = useMemo(() => preparePlanWorker(loadPdfJs), [authUserId, selectedPlanPreviewKey]);
+  const mayPrepareWorker = Boolean(!starting && !splitRequest && authUserId && selectedPlanMediaSource &&
+    selectedPlan?.file_type === 'pdf' && selectedPlanMedia.status !== 'error');
+  useEffect(() => {
+    if (!mayPrepareWorker || selectedPlanResolvedUri || document.hidden || !('Worker' in window)) return;
+    preparedWorker.start();
+  }, [preparedWorker, mayPrepareWorker, selectedPlanResolvedUri]);
+  useEffect(() => {
+    if (!mayPrepareWorker) return;
+    const hide = () => { if (document.hidden) preparedWorker.close(); };
+    document.addEventListener('visibilitychange', hide);
+    return () => {
+      document.removeEventListener('visibilitychange', hide);
+      preparedWorker.close();
+    };
+  }, [preparedWorker, mayPrepareWorker]);
 
   useEffect(() => {
     let cancelled = false;
@@ -12040,7 +12115,8 @@ function PlansView({
   );
   const keepSplit=keepSplitChoice(!!splitRequest,!!planWorkspace.showDetail,selectedPlanMedia.status);
   useEffect(() => {
-    if(launch&&!keepSplit)setLaunch(undefined);
+    if(launch&&!keepSplit&&!(joint?.status==='error'&&splitRequest))setLaunch(undefined);
+    if(!launch)openedChoice.current=undefined;
     if (!selectedPlanResolvedUri || selectedPlanMedia.status !== 'ready' || !planWorkspace.showDetail) {
       // A signed URL renewal briefly removes the reader. Keep only the choice of
       // view for this sheet and wait for PDF.js to open the newly authorized file.
@@ -12050,7 +12126,8 @@ function PlansView({
       }
       setOpenedPdf(null);
       setStudioMode('plan');
-    } else if (splitRequest) {
+    } else if (splitRequest && !splitRequest.resume && openedChoice.current!==splitRequest) {
+      openedChoice.current=splitRequest;
       pendingView.current = null;
       setPlanReservePanelOpen(undefined);
       setStudioMode('split');
@@ -12059,7 +12136,7 @@ function PlansView({
       pendingView.current = null;
       if (currentSheet(selectedPlan) && selectedPlan.file_type === 'pdf' && !placementReserve) setStudioMode(mode);
     }
-  }, [selectedPlanResolvedUri, selectedPlanMedia.status, planWorkspace.showDetail, launch, splitRequest, keepSplit,
+  }, [selectedPlanResolvedUri, selectedPlanMedia.status, planWorkspace.showDetail, launch, splitRequest, keepSplit,joint?.status,
     selectedPlan?.id, placementReserve, openedPdf]);
   useEffect(() => {
     if (!resumeKey || !selectedPlan || placementReserve || openLinkedPlan || (planWorkspace.showDetail && pendingView.current)) return;
@@ -12074,6 +12151,7 @@ function PlansView({
     && !selectedPlan.deleted_at && !selectedPlan.file_deleted_at && selectedPlan.is_latest_revision !== false
     && !selectedPlan.replaced_by_plan_id && (selectedPlan.uri || selectedPlan.url) ? {
       mode: studioMode, change: changeStudioMode, compact: compactStudio, launch: splitRequest,
+      timing:splitRequest?.timing,resuming:splitRequest?.resume,
       userId: authUserId, selectedId: selectedPlanReserveId ?? undefined,
       revision: String(selectedPlan.uri || selectedPlan.url),
       version: selectedPlan.uploaded_at ? JSON.stringify([selectedPlan.uploaded_at, selectedPlan.revision_number]) : undefined,
@@ -12137,7 +12215,7 @@ function PlansView({
         metrics={[
           { label: workspaceCopy.plans, value: planLibrary.planCount, tone: 'blue' },
           { label: workspaceCopy.buildings, value: planLibrary.groups.length, tone: 'orange' },
-          { label: workspaceCopy.pins, value: planLibrary.pinnedCount, tone: 'green' },
+          ...(detailsPending ? [] : [{ label: workspaceCopy.pins, value: planLibrary.pinnedCount, tone: 'green' as const }]),
         ]}
         actions={(planCanCreate || (selectedPlan && !isCompactPlanView)) ? (
           <>
@@ -12281,7 +12359,7 @@ function PlansView({
         >
           <span><WorkspaceIcon name="building" size={19} /></span>
           <strong>{t('plans.allBuildings')}</strong>
-          <small>{t('plans.plansCount', { count: plans.length })} · {t('plans.reservesCount', { count: totalReserveCount })}</small>
+          <small>{t('plans.plansCount', { count: plans.length })} · {detailsPending ? t('common.loadingData') : t('plans.reservesCount', { count: totalReserveCount })}</small>
         </button>
         <p className={styles.buildingResultCountWeb} role="status" aria-live="polite" data-prw-building-result-count>
           {isCompactPlanView && visibleBuildingCount < filteredBuildingGroups.length ? (
@@ -12304,7 +12382,7 @@ function PlansView({
                   onClick={() => handleSelectBuildingGroup(group)}
                 >
                   <span>{group.name}</span>
-                  <em>{group.reserveCount}</em>
+                  <em>{detailsPending ? '…' : group.reserveCount}</em>
                 </button>
               ))}
             </div>
@@ -12339,7 +12417,7 @@ function PlansView({
                       {group.levels.length ? ` · ${group.levels.slice(0, 3).join(', ')}${group.levels.length > 3 ? '…' : ''}` : ''}
                     </small>
                   </div>
-                  <em>{group.reserveCount}</em>
+                  <em>{detailsPending ? '…' : group.reserveCount}</em>
                   <span className={styles.buildingGroupChevronWeb}><WorkspaceIcon name="chevron" size={18} /></span>
                 </button>
                 {isExpanded && (
@@ -12370,7 +12448,7 @@ function PlansView({
                             <strong>{plan.name}</strong>
                             <small>{[getPlanLevelName(plan), plan.revision_code].filter(Boolean).join(' · ') || 'Plan'}</small>
                           </div>
-                          <em>{planReserveCount}</em>
+                          <em>{detailsPending ? '…' : planReserveCount}</em>
                         </button>
                       );
                     })}
@@ -12415,19 +12493,20 @@ function PlansView({
           <>
             <div className={`${styles.sectionHeader} ${styles.planPreviewHeader} ${planSwitcherStyles.header}`} data-prw-plan-preview-header data-plan-controls>
               <PlanSwitcher searchSheet={searchSheet} lang={lang} owner={authUserId ?? ''} plans={switchPlans} selectedId={String(selectedPlan.id)}
+                issuesPending={detailsPending}
                 disabled={Boolean(activePlacementPreview || planModalMode || progressOpen)}
                 allowSplit={!!authUserId && !compactStudio}
                 onSelect={(id,split) => {
                   const plan = plans.find((item: any) => String(item.id) === id);
                   if (!plan || getChantierId(plan) !== getChantierId(selectedPlan)) return;
                   // Only the explicit side-by-side action opens both readers.
-                  // The independent media grant is still required before rendering.
+                  // The server binds a shared grant to this precise upload and revision.
                   const choice=split ? switchPlans.find((p: {id:string})=>p.id===id) : undefined;
                   setLaunch(authUserId && choice?.source && !compactStudio &&
                     plan.file_type==='pdf' && !plan.deleted_at && !plan.file_deleted_at &&
                     !plan.replaced_by_plan_id && plan.is_latest_revision!==false
                     ? startVolumeRead({userId:authUserId,projectId:getChantierId(plan),planId:id,lang,
-                      revision:choice.source,version:choice.version,page:1}) : undefined);
+                      revision:choice.source,version:choice.version,page:1},{size:plan.size,syncing}) : undefined);
                   const key = getPlanBuildingKey(plan);
                   setSelectedBuildingKey(key);
                   rememberBuildingGroup(key);
@@ -12569,6 +12648,7 @@ function PlansView({
                 {['pdf', 'image'].includes(selectedPlan.file_type) && (selectedPlanResolvedUri || activeCachedPlanPreview) ? (
                   <WebPdfPlan
                     key={JSON.stringify([authUserId, getChantierId(selectedPlan), selectedPlanPreviewKey])}
+                    preparedWorker={preparedWorker}
                     onPdfOpen={setOpenedPdf}
                     pdfOwner={selectedPlan.file_type === 'pdf' && currentSheet(selectedPlan) ? resumeKey : null}
                     linkedSheet={Boolean(openLinkedPlan || explicitLink.current === selectedPlan.id)}
@@ -12583,7 +12663,7 @@ function PlansView({
                     previewCacheKey={selectedPlanPreviewKey}
                     mediaStatus={selectedPlanMedia.status}
                     onPreviewReady={cacheSelectedPlanPreview}
-                    onRetryMedia={() => retryPrivateMedia(selectedPlanMediaSource, { priority: 'critical' })}
+                    onRetryMedia={retrySelectedPlan}
                     pins={planPins}
                     focusedReserveId={focusedPlanReserveId}
                     canCreate={planCanCreate}
@@ -12601,7 +12681,7 @@ function PlansView({
                       if (!reserve) return false;
                       return onMoveReservePin?.(reserve, selectedPlan, x, y) ?? false;
                     }}
-                    onAnnotationsChange={(next, previous) => onUpdatePlanAnnotations(selectedPlan, next, previous)}
+                    onAnnotationsChange={planCanCreate ? (next, previous) => onUpdatePlanAnnotations(selectedPlan, next, previous) : undefined}
                     onPinClick={selectPlanReserve}
                     onPinOpen={openReserveFromPin}
                     onClearFocus={() => setFocusedPlanReserveId(null)}
@@ -12621,7 +12701,7 @@ function PlansView({
                     <span className={styles.webPdfErrorIcon} aria-hidden="true">!</span>
                     <strong>{t('plans.pdfUnavailable')}</strong>
                     <span>{t('plans.pdfUnavailableBody')}</span>
-                    <button type="button" onClick={() => retryPrivateMedia(selectedPlanMediaSource, { priority: 'critical' })}>
+                    <button type="button" onClick={retrySelectedPlan}>
                       {t('plans.retry')}
                     </button>
                   </div>
@@ -12678,7 +12758,23 @@ function PlansView({
                   </div>
                 )}
               </div>
-              {planReservePanelOpen ? (
+              {detailsPending ? (
+                planReservePanelOpen ? (
+                  <aside className={styles.planReservePanel} data-prw-plan-reserves>
+                    <div className={styles.planReserveHeader}>
+                      <div>
+                        <h3>{t('plans.reservesPanel')}</h3>
+                        <span className={styles.planReserveProgress} role="status">{t('common.loadingData')}</span>
+                      </div>
+                    </div>
+                  </aside>
+                ) : (
+                  <button type="button" className={styles.planReserveCollapsedRail} data-prw-plan-reserve-rail
+                    disabled aria-label={t('plans.reservesPanel') + ' · ' + t('common.loadingData')}>
+                    <span>{t('plans.reservesPanel')}</span><strong>…</strong>
+                  </button>
+                )
+              ) : planReservePanelOpen ? (
                 <aside
                   id={planReservePanelId}
                   className={styles.planReservePanel}

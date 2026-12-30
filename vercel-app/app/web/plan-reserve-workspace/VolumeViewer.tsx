@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {defaultCeiling,heightChoice,type HeightChoice,type HeightError} from './volume-heights';
 import { pinLabels } from '../../../../lib/copilot/planPinView';
 import type { Lang } from '../../../../lib/copilot/contracts';
@@ -30,7 +30,15 @@ type Props = {
   showPins?: boolean;
   onRecheck?:()=>void;
   onPainted?:()=>void;
+  timing?:import('./plan-timing').PlanTiming;
 };
+
+function OpenTimes({timing,lang}:{timing:NonNullable<Props['timing']>;lang:Lang}){
+  const sample=useSyncExternalStore(timing.subscribe,timing.snapshot,timing.snapshot);
+  if(sample.total===undefined)return null;
+  const pdf=sample.r2===undefined?'PDF':lang==='fr'?'PDF sans cache':lang==='es'?'PDF sin caché':'Uncached PDF';
+  return <small>{pdf} {sample.pdf} ms · 3D {sample.volume} ms</small>;
+}
 
 const copy = {
   fr: {
@@ -217,7 +225,7 @@ function HeightControl({level,choice,change,lang}:{level:VolumeLevel;choice?:Hei
   </details>;
 }
 
-export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true,onRecheck,onPainted}:Props) {
+export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true,onRecheck,onPainted,timing}:Props) {
   const t=copy[lang], labels=pinLabels(lang);
   const uid=useId().replace(/:/g,'');
   const paint=useRef<HTMLCanvasElement>(null);
@@ -510,6 +518,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
             key={'elevation-'+activeId+'-'+quality.dimensions.revision} session={quality.dimensions}
             label={selectedSheet.label} lang={lang} manual={!!heights.get(activeId)?.ceilingMeters}
             scaled={!!(selectedSheet.metersPerWidth||selectedSheet.printScale||heights.get(activeId)?.scale)}/>}
+          {timing&&<OpenTimes timing={timing} lang={lang}/>}
           {quality&&<VolumeReview quality={quality} lang={lang} label={current.label} showing={showing}
             toggle={current.texture?locate:undefined} retry={onRecheck}/>}
           {!fallback&&inspectable.some(k=>current[k].length>0)&&

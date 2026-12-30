@@ -167,6 +167,6 @@ export function launchVolume(scope:VolumeRequest,auth:Parameters<typeof grant>[1
   }
   return {matches:active.matches,get pdf(){return active.pdf;},
     take:(...args:Parameters<typeof active.take>)=>active.take(...args),
-    dispose:()=>active.dispose(),media:()=>active.media(),renew};
+    dispose:()=>active.dispose(),media:()=>active.media(),canRenew:()=>active.canRenew(),renew};
 }
 export type VolumeLaunch=ReturnType<typeof launchVolume>;

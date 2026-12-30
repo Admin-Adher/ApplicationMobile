@@ -20,6 +20,7 @@ const labels = {
 
 export type StudioSelection = {
   launch?:import('./volume-launch').VolumeLaunch;
+  resuming?:boolean;
   timing?:import('./plan-timing').PlanTiming;
   mode:StudioMode;
   change:(mode:StudioMode)=>void;
@@ -154,6 +155,7 @@ export function PlanStudio({selection, cameraOwner, mountedPdf, projectId, planI
               cameraOwner={!provisional && !companion && !selection?.pilot ? cameraOwner : undefined}
               onRecheck={retry} levels={levels} activeId={activeId} selectedPinId={selected?.id} showPins={showPins}
               onPainted={split && !provisional && page===1 ? selection?.timing?.volume : undefined}
+              timing={split && !provisional && page===1 ? selection?.timing : undefined}
               onSelectPin={id=>{if(primary.pins.some(p=>p.id===id)){setFloor(planId);onPin(id);}}}
               onLevel={split ? undefined : setFloor} lang={lang} compact={split || !!selection?.compact}/>
           </Suspense></div>}

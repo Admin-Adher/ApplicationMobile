@@ -22,7 +22,9 @@ export function publishWhenCurrent<T>(
 }
 
 /** Limit database pressure; newly opened modules take the next free slot. */
-export function createWorkspaceReadQueue(priority: (table: string) => number, concurrency = 4, plansReady = false) {
+export function createWorkspaceReadQueue(
+  priority: (table: string) => number, concurrency = 4, plansReady = false, restoreDrawing = false,
+) {
   let running = 0;
   let slowUntil = 0;
   let essential = 0;
@@ -30,18 +32,58 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
   let handoff: ReturnType<typeof setTimeout> | undefined;
   const pending: { table: string; run: () => void }[] = [];
   let waiting: Promise<void> | undefined;
+  // Give an explicit return to a drawing its two live identity reads first.
+  // The actual PDF/3D grant starts in a React effect after both resolve.
+  // Reserve pagination and unrelated data must not flood the same database.
+  const liveTables = new Set(['chantiers', 'site_plans']);
+  let starting = restoreDrawing && !plansReady;
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  let escape: ReturnType<typeof setTimeout> | undefined;
+  let expiredTurn: Promise<void> | undefined;
+  function endStartup() {
+    starting = false;
+    clearTimeout(settle);
+    clearTimeout(escape);
+  }
+  function mounted() {
+    if (!starting) return;
+    const active = pendingForegroundRead();
+    if (active) {
+      void active.then(mounted);
+      return;
+    }
+    endStartup();
+    pump();
+  }
   const pump = () => {
-    pending.sort((a, b) => priority(b.table) - priority(a.table));
     // When Plans is already populated, even its dependencies are refreshes.
     // Avoid a burst before a click and let queued reads yield to the drawing.
     // A tab change calls pump() again and immediately restores normal capacity.
     const plans = priority('site_plans') >= 10;
+    if (starting && !plans) endStartup();
+    pending.sort((a, b) => {
+      if (starting && liveTables.has(a.table) !== liveTables.has(b.table)) return liveTables.has(a.table) ? -1 : 1;
+      return priority(b.table) - priority(a.table);
+    });
     const refreshingPlans = plansReady && plans;
     if (!plans && handoff !== undefined) {
       clearTimeout(handoff);
       handoff = undefined;
     }
     while (running < (refreshingPlans ? 1 : concurrency) && pending.length) {
+      if (starting) {
+        escape ??= setTimeout(() => {
+          // Don't pay the ordinary 8 s foreground pause for the same
+          // request a second time. Later drawings retain their priority.
+          expiredTurn = pendingForegroundRead();
+          endStartup();
+          pump();
+        }, 4_500);
+        if (!liveTables.has(pending[0].table)) {
+          if (!liveTables.size) settle ??= setTimeout(mounted, 160);
+          return;
+        }
+      }
       // A vacant slot is not spare capacity while opening Plans. Preserve
       // all four slots for its dependencies, including the full reserve
       // pagination. Let the mounted viewer request its media before filling
@@ -54,7 +96,7 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
         // while the Plans tab is active. Navigation re-evaluates priorities.
         if (running && priority('site_plans') >= 10 && Date.now() < slowUntil) return;
         const idle = pendingForegroundRead();
-        if (idle) {
+        if (idle && idle !== expiredTurn) {
           if (waiting !== idle) {
             waiting = idle;
             void idle.then(() => { waiting = undefined; pump(); });
@@ -78,9 +120,14 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
             if (table === 'reserves') reserveReadStarted = true;
           }
           void read().then(resolve, reject).finally(() => {
+            if (starting) {
+              liveTables.delete(table);
+              if (!liveTables.size && !pending.length) endStartup();
+            }
             if (Date.now() - started >= 750) slowUntil = Date.now() + 10_000;
             running--;
-            if (needed && --essential === 0 && reserveReadStarted && pending.length &&
+            // A restored reader already had its handoff before the reserves.
+            if (needed && --essential === 0 && !restoreDrawing && reserveReadStarted && pending.length &&
                 priority('site_plans') >= 10 && priority(pending[0].table) <= 0) {
               reserveReadStarted = false;
               handoff = setTimeout(() => { handoff = undefined; pump(); }, 1_000);

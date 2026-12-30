@@ -102,6 +102,7 @@ function adjacent(L:number,ink:Sample):Span[]{
           if(Math.max(read(x,0),read(x,-1),read(x,1))>125)base++;
           for(const d of [4,6,8,-4,-7])if(read(x,d)<65)clear++;
           if(Math.max(read(0,x),read(-.75,x))>110)tip++;
+          if(base+9-i<8||tip+9-i<8||clear+5*(9-i)<39)break;
         }
         if(base<8||tip<8||clear<39)continue;
         for(const z of [-1,0,1,2]){
