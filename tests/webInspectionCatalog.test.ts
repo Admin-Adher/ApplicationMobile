@@ -111,3 +111,16 @@ it('keeps the normal automatic check outside split, for pending uploads and on s
     view.close();
   }
 });
+
+it('only enables the explicit preview picker, including in browser bundles without process', () => {
+  const selector = source.slice(source.indexOf('function splitPicker()'), source.indexOf('export default function InspectionEntry'));
+  const check = (search: string, env?: string) => runInNewContext(selector + '\nsplitPicker();', {
+    URLSearchParams, window: { location: { search } },
+    ...(env ? { process: { env: { NEXT_PUBLIC_VERCEL_ENV: env } } } : {}),
+  });
+  expect(check('')).toBe(false);
+  expect(check('?choose=split')).toBe(false);
+  expect(check('?choose=split', 'production')).toBe(false);
+  expect(check('?choose=plan', 'preview')).toBe(false);
+  expect(check('?choose=split', 'preview')).toBe(true);
+});

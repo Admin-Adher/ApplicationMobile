@@ -22,12 +22,17 @@ const feedback={
 type Props = {language:InspectionLanguage; owner:string; planId:string; revision:string; planName:string; planUrl:string;
   fileType:string; onRefresh:()=>void};
 type Catalog = { enabled:boolean; aiAvailable:boolean; inspections:InspectionSummary[] };
+// The standalone inspection viewer is also bundled without Next.js.
+// An absent build-time environment can never opt that viewer in.
+function splitPicker(){
+  if(typeof window==='undefined'||new URLSearchParams(window.location.search).get('choose')!=='split')return false;
+  try{return process.env.NEXT_PUBLIC_VERCEL_ENV==='preview';}catch{return false;}
+}
 export default function InspectionEntry(props:Props) {
   const {language,owner,planId,revision,planName,planUrl,fileType}=props;
   // Only the explicit preview picker opts in. This hint changes scheduling
   // only. Even in that flow the catalog must authorize the actual click.
-  const catalogOnDemand=process.env.NEXT_PUBLIC_VERCEL_ENV==='preview' && typeof window!=='undefined' &&
-    new URLSearchParams(window.location.search).get('choose')==='split';
+  const catalogOnDemand=splitPicker();
   const c=labels[language];
   const call=useMemo(()=>webInspection(owner),[owner]);
   const [catalog,setCatalog]=useState<Catalog|null>(null);
