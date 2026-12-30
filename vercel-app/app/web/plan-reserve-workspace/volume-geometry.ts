@@ -124,9 +124,10 @@ export function insideRoom(p: Point, points: Point[]) {
   return inside;
 }
 
-function boxOf(points: Point[]): Box {
+function boxOf(points: Point[], transform?: (point:Point)=>Point): Box {
   const box = {left:Infinity, top:Infinity, right:-Infinity, bottom:-Infinity};
-  for (const p of points) {
+  for (const point of points) {
+    const p=transform?transform(point):point;
     box.left=Math.min(box.left,p.x); box.right=Math.max(box.right,p.x);
     box.top=Math.min(box.top,p.y); box.bottom=Math.max(box.bottom,p.y);
   }
@@ -359,11 +360,10 @@ function targetOf(floor:Floor,inspect:Inspection){
   }
 }
 
-export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:number,activeId:string,calibrated:boolean,assembled=false,inspect?:Inspection) {
-  if (!floors.length || !(height>0 && width>0)) return [];
-  const yaw=camera.yaw*Math.PI/180, tilt=camera.elevation*Math.PI/180;
-  const cos=Math.cos(yaw), sin=Math.sin(yaw);
-  const rotate=(p:Point)=>({x:p.x*cos-p.y*sin,y:(p.x*sin+p.y*cos)*Math.sin(tilt)});
+// Prepared levels are immutable for the lifetime of a viewer scene. Retain
+// just the input to the fit calculation, never a second projected scene.
+const fitInputs=new WeakMap<Floor[],ReturnType<typeof collectFit>>();
+function collectFit(floors:Floor[],activeId:string,calibrated:boolean) {
   const source=floors.flatMap(f=>[...f.rooms.flatMap(r=>r.points), ...f.footprints.flat(),...(f.cover?.outer??[]),
     ...f.walls.flatMap(wall=>[wall.a,wall.b])]);
   const frame=boxOf(source);
@@ -379,14 +379,29 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
   })).sort((a,b)=>a-b);
   const typical=spans[Math.floor(spans.length*.6)] ?? extent;
   const cut=Math.min(calibrated?2.7:extent*.148,extent*.2,typical*.81);
+  const activeIndex=floors.findIndex(f=>f.id===activeId);
+  const active=floors[activeIndex];
+  if(active)for(const marker of active.markers)source.push(marker.at);
+  return {source,frame,cut,activeIndex,activeId,calibrated};
+}
+
+function projection(floors:Floor[],camera:Camera,width:number,height:number,activeId:string,calibrated:boolean,assembled:boolean,inspect?:Inspection) {
+  if (!floors.length || !(height>0 && width>0)) return;
+  let fit=fitInputs.get(floors);
+  if(!fit || fit.activeId!==activeId || fit.calibrated!==calibrated) {
+    fit=collectFit(floors,activeId,calibrated);
+    fitInputs.set(floors,fit);
+  }
+  const {source,frame,cut,activeIndex}=fit;
+  const active=floors[activeIndex];
+  const yaw=camera.yaw*Math.PI/180, tilt=camera.elevation*Math.PI/180;
+  const cos=Math.cos(yaw), sin=Math.sin(yaw), foreshortening=Math.sin(tilt);
+  const rotate=(p:Point)=>({x:p.x*cos-p.y*sin,y:(p.x*sin+p.y*cos)*foreshortening});
   const rises=floors.map(f=>(f.displayHeight??cut)*Math.cos(tilt));
   const ceiling=Math.max(...rises);
-  const points=source.map(rotate);
-  const active=floors.find(f=>f.id===activeId);
-  if (active) for (const marker of active.markers) points.push(rotate(marker.at));
-  const box=boxOf(points);
+  const box=boxOf(source,rotate);
   const w=box.right-box.left, h=box.bottom-box.top+ceiling;
-  if (!Number.isFinite(w+h) || w<=0 || h<=0) return [];
+  if (!Number.isFinite(w+h) || w<=0 || h<=0) return;
   // Storey spacing is a separate measurement from visible wall height.
   // Never infer slab thickness or a common datum from a spot elevation.
   let stack=0;
@@ -402,7 +417,44 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
   // its pivot when the user orbits, zooms, or resizes the split view.
   const target=active&&inspect?.id===activeId?targetOf(active,inspect):undefined;
   const center=target?rotate(target):{x:(box.left+box.right)/2,y:(box.bottom+box.top-total)/2};
-  const origin=target&&active?bases[floors.indexOf(active)]:0;
+  const origin=target?bases[activeIndex]:0;
+  return {frame,tilt,rotate,cos,sin,foreshortening,rises,box,bases,scale,center,origin,activeIndex,target};
+}
+
+// Angles include the viewer's orientation offsets. Intersect the old centre
+// ray with a floor plane, then project just that point at the new angles.
+// The fit scale and the vertical spacing can both change during an orbit.
+export function orbitCamera(floors:Floor[],from:Camera,to:Camera,width:number,height:number,activeId:string,calibrated:boolean,assembled=false,inspect?:Inspection):Camera {
+  const centered=from.dx===0 && from.dy===0;
+  if ((centered && from.zoom<=1) ||
+      (from.yaw===to.yaw && from.elevation===to.elevation && from.zoom===to.zoom)) return to;
+  const before=projection(floors,from,width,height,activeId,calibrated,assembled,inspect);
+  if (!before || before.activeIndex<0 || !(before.scale>0) || Math.abs(before.foreshortening)<EPS ||
+      (centered && before.target)) return to;
+  const x=before.center.x-from.dx/before.scale;
+  const y=before.center.y-before.origin-from.dy/before.scale;
+  let index=before.activeIndex;
+  if(!assembled && floors.length>1 && !before.target) {
+    // Exploded levels occupy separate vertical bands. A pan may have
+    // brought a different storey to the centre without selecting it.
+    const visible=before.bases.findIndex(base=>y+base>=before.box.top && y+base<=before.box.bottom);
+    if(visible>=0)index=visible;
+    else if(centered)return to;
+  }
+  const depth=(y+before.bases[index])/before.foreshortening;
+  const pivot={x:before.cos*x+before.sin*depth,y:-before.sin*x+before.cos*depth};
+  const after=projection(floors,to,width,height,activeId,calibrated,assembled,inspect);
+  if (!after || !(after.scale>0)) return to;
+  const p=after.rotate(pivot);
+  const dx=(after.center.x-p.x)*after.scale;
+  const dy=(after.center.y+after.bases[index]-after.origin-p.y)*after.scale;
+  return Number.isFinite(dx) && Number.isFinite(dy)?{...to,dx,dy}:to;
+}
+
+export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:number,activeId:string,calibrated:boolean,assembled=false,inspect?:Inspection) {
+  const view=projection(floors,camera,width,height,activeId,calibrated,assembled,inspect);
+  if (!view) return [];
+  const {frame,tilt,rotate,rises,bases,scale,center,origin}=view;
   return floors.map((floor,index)=>{
     const rise=rises[index]*scale;
     const stairFactor=assembled&&index+1<floors.length&&floor.displayPitch&&floor.displayHeight

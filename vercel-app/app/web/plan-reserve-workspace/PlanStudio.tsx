@@ -2,6 +2,7 @@
 
 import { lazy, Suspense, useMemo, useState, useEffect, type ReactNode, type CSSProperties } from 'react';
 import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
+import type { CameraOwner } from './volume-position';
 import type { SwitchPlan } from './plan-switcher-model';
 import { useVolumeSource } from './useVolumeSource';
 import { volumeRoomAt } from './volume-source';
@@ -63,7 +64,8 @@ function Divider({width, update, label, stacked}:{width:number; update:(n:number
 
 // The original PDF stays mounted, retaining the current page, drafts, zoom and access lifetime.
 // Geometry is requested only after a deliberate switch; neither view edits the source file.
-export function PlanStudio({selection, mountedPdf, projectId, planId, page, lang, url, locked, fullscreen, onPin, children}:{
+export function PlanStudio({selection, cameraOwner, mountedPdf, projectId, planId, page, lang, url, locked, fullscreen, onPin, children}:{
+  cameraOwner?:CameraOwner;
   mountedPdf?:()=>Promise<Blob|undefined>;
   selection?:StudioSelection; projectId:string; planId:string; page:number; lang:Lang; url:string;
   locked:boolean; fullscreen:boolean; onPin:(id:string)=>void; children:(overlay:ReactNode)=>ReactNode;
@@ -148,7 +150,9 @@ export function PlanStudio({selection, mountedPdf, projectId, planId, page, lang
           <span>{error || t[9]}</span><div><button type="button" onClick={()=>selection?.change('plan')}>{t[7]}</button>
           <button type="button" onClick={retry}>{t[6]}</button></div></div> :
           <div className={ui.model}><Suspense fallback={pending}>
-            <Viewer onRecheck={retry} levels={levels} activeId={activeId} selectedPinId={selected?.id} showPins={showPins}
+            <Viewer key={JSON.stringify([planId,page,companion?.id])}
+              cameraOwner={!provisional && !companion && !selection?.pilot ? cameraOwner : undefined}
+              onRecheck={retry} levels={levels} activeId={activeId} selectedPinId={selected?.id} showPins={showPins}
               onPainted={split && !provisional && page===1 ? selection?.timing?.volume : undefined}
               onSelectPin={id=>{if(primary.pins.some(p=>p.id===id)){setFloor(planId);onPin(id);}}}
               onLevel={split ? undefined : setFloor} lang={lang} compact={split || !!selection?.compact}/>

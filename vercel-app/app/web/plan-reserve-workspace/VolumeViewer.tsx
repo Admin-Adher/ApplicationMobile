@@ -5,7 +5,10 @@ import {defaultCeiling,heightChoice,type HeightChoice,type HeightError} from './
 import { pinLabels } from '../../../../lib/copilot/planPinView';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
-import { initialCamera, prepareVolumes, projectVolumes, type Camera, type Inspection, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
+import { fitCamera, modelSpan, readCamera, rememberCamera, type CameraOwner } from './volume-position';
+import { cameraLimits, zoomAt, zoomMax, zoomMin } from './volume-navigation';
+import { useVolumeNavigation } from './use-volume-navigation';
+import { initialCamera, orbitCamera, prepareVolumes, projectVolumes, type Camera, type Inspection, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
 import { WorkspaceIcon } from './WorkspaceChrome';
 import { paintModel } from './volume-light';
 import { afterVisiblePaint } from './plan-timing';
@@ -15,6 +18,7 @@ import css from './VolumeViewer.module.css';
 export type { VolumeLevel } from './volume-geometry';
 
 type Props = {
+  cameraOwner?: CameraOwner;
   levels: VolumeLevel[];
   activeId: string;
   selectedPinId?: string;
@@ -32,21 +36,27 @@ const copy = {
     title:'Vue 3D de repérage', empty:'Aucun contour de pièce exploitable sur cette feuille.',
     note:'Hauteurs estimées', partial:'Contours partiels', single:'Un niveau', exploded:'Vue éclatée',
     reset:'Recentrer', left:'Tourner à gauche', right:'Tourner à droite', plus:'Agrandir', minus:'Réduire',
-    help:'Glisser pour tourner. Maj + glisser pour déplacer. Flèches pour orienter.',
+    pan:'Déplacer', orbit:'Pivoter', controls:'Navigation 3D', auto:'Automatique', mouse:'Souris', trackpad:'Pavé tactile',
+    help:'Glissez pour déplacer. Clic droit ou Alt + glisser pour pivoter. Molette ou pincement pour zoomer sur le pointeur.',
+    tips:['Double-cliquez sur un détail pour zoomer. Maj + double-clic pour dézoomer.','Balayez à deux doigts pour déplacer la vue.','Flèches pour pivoter, Maj + flèches pour déplacer, 0 pour recentrer.'],
     room:'Pièce', unknown:'Repère hors des contours', close:'Fermer', estimated:'Maquette indicative. Pour les métrés, utilisez le plan étalonné.',
   },
   en: {
     title:'3D location view', empty:'No usable room outlines on this sheet.',
     note:'Estimated heights', partial:'Partial outlines', single:'One floor', exploded:'Exploded view',
     reset:'Recenter', left:'Rotate left', right:'Rotate right', plus:'Zoom in', minus:'Zoom out',
-    help:'Drag to rotate. Shift + drag to pan. Arrow keys to turn.',
+    pan:'Pan', orbit:'Orbit', controls:'3D navigation', auto:'Automatic', mouse:'Mouse', trackpad:'Trackpad',
+    help:'Drag to pan. Right-drag or Alt + drag to orbit. Scroll or pinch to zoom at the pointer.',
+    tips:['Double-click a detail to zoom in. Shift + double-click to zoom out.','Swipe with two fingers to pan.','Arrow keys to orbit, Shift + arrows to pan, 0 to reset.'],
     room:'Room', unknown:'Marker outside the outlines', close:'Close', estimated:'Approximate model. Use the calibrated drawing for measurements.',
   },
   es: {
     title:'Vista de ubicación 3D', empty:'No hay contornos de habitaciones utilizables en esta hoja.',
     note:'Alturas estimadas', partial:'Contornos parciales', single:'Un nivel', exploded:'Vista desglosada',
     reset:'Centrar', left:'Girar a la izquierda', right:'Girar a la derecha', plus:'Ampliar', minus:'Reducir',
-    help:'Arrastra para girar. Mayús + arrastrar para mover. Flechas para orientar.',
+    pan:'Mover', orbit:'Girar', controls:'Navegación 3D', auto:'Automático', mouse:'Ratón', trackpad:'Panel táctil',
+    help:'Arrastra para mover. Arrastra con el botón derecho o Alt para girar. Usa la rueda o pellizca para ampliar sobre el puntero.',
+    tips:['Doble clic para acercar. Mayús + doble clic para alejar.','Desliza dos dedos para desplazar la vista.','Flechas para girar, Mayús + flechas para mover, 0 para centrar.'],
     room:'Habitación', unknown:'Marcador fuera de los contornos', close:'Cerrar', estimated:'Modelo indicativo. Utiliza el plano calibrado para las mediciones.',
   },
 };
@@ -206,7 +216,7 @@ function HeightControl({level,choice,change,lang}:{level:VolumeLevel;choice?:Hei
   </details>;
 }
 
-export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true,onRecheck,onPainted}:Props) {
+export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true,onRecheck,onPainted}:Props) {
   const t=copy[lang], labels=pinLabels(lang);
   const uid=useId().replace(/:/g,'');
   const paint=useRef<HTMLCanvasElement>(null);
@@ -215,15 +225,13 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const [showInfo,setShowInfo]=useState(false);
   const [siteLevel,setSiteLevel]=useState<string>();
   const [details,setDetails]=useState(true);
-  const [moving,setMoving]=useState(false);
+  const [guide,setGuide]=useState(false);
   const [fallback,setFallback]=useState(false);
   const box=useRef<HTMLDivElement>(null);
   const [size,setSize]=useState({w:0,h:0});
   const [exploded,setExploded]=useState(true);
-  const [camera,move]=useState(initialCamera);
   const [picked,setPicked]=useState<{floor:string;room?:string;pin?:string}>();
   const [popup,setPopup]=useState<string>();
-  const gesture=useRef<{pointer:number; x:number; y:number; pan:boolean; from:Camera; moved:boolean} | null>(null);
   useLayoutEffect(()=>{
     const el=box.current;
     if (!el) return;
@@ -267,12 +275,56 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   // cut surface within a fraction of a pixel without zeroing its depth.
   const inspectionAngle=89.98;
   const ceiling=inspection?.id===activeId?inspectionAngle:80;
+  function orbit(c:Camera,horizontal:number,vertical:number):Camera {
+    const from={...c,yaw:c.yaw+yawOffset,elevation:clamp(c.elevation+tiltOffset,14,ceiling)};
+    const to={...from,yaw:from.yaw+horizontal,elevation:clamp(from.elevation+vertical,14,ceiling)};
+    const result=orbitCamera(floors,from,to,width,height,activeId,calibrated,assembled,inspection);
+    return {...result,yaw:result.yaw-yawOffset,elevation:result.elevation-tiltOffset};
+  }
+  const nav=useVolumeNavigation(activeId,!!floors.length&&width>0&&height>0,{
+    orbit,limit:(c:Camera):Camera=>limitCamera(c),
+    dismiss:()=>{setPopup(undefined);setShowInfo(false);setGuide(false);},
+  });
+  const {camera,move,moving}=nav;
   const yaw=camera.yaw+yawOffset, elevation=clamp(camera.elevation+tiltOffset,14,ceiling);
   const overhead=yaw===0 && elevation>=80;
   const scene=useMemo(()=>projectVolumes(floors,{...camera,yaw,elevation},
     width,height,activeId,calibrated,assembled,inspection),
     [floors,camera,yaw,elevation,width,height,activeId,calibrated,assembled,inspection]);
+  const limitCamera=cameraLimits(scene,camera,width,height);
   const current=scene.find(f=>f.active);
+  const owner=cameraOwner?.owner, sheet=cameraOwner?.sheet;
+  const writer=useRef<ReturnType<typeof rememberCamera>|undefined>(undefined);
+  const resumed=useRef(false);
+  const firstView=useRef(initialCamera);
+  useLayoutEffect(()=>{
+    if(!owner || !sheet)return;
+    const tracker=rememberCamera({owner,sheet});
+    writer.current=tracker;
+    return ()=>{tracker.close();writer.current=undefined;};
+  },[owner,sheet]);
+  useLayoutEffect(()=>{
+    if(!current || !owner || !sheet || inspection || floors.length!==1)return;
+    if(!resumed.current){
+      resumed.current=true;
+      const saved=camera===initialCamera && readCamera({owner,sheet});
+      if(saved){
+        const [projected]=projectVolumes(floors,{...saved,yaw:saved.yaw+yawOffset,
+          elevation:clamp(saved.elevation+tiltOffset,14,ceiling)},width,height,activeId,calibrated);
+        if(projected){
+          const fit=fitCamera(saved,modelSpan(projected));
+          const bounded=cameraLimits([projected],saved,width,height)(fit);
+          firstView.current=bounded;
+          move(bounded);
+          return;
+        }
+      }
+    }
+    if(camera!==firstView.current){
+      firstView.current=camera;
+      writer.current?.record(camera,modelSpan(current));
+    }
+  },[owner,sheet,camera,current,inspection,floors,width,height,activeId,calibrated,yawOffset,tiltOffset,ceiling,move]);
   const inspect=inspection?.id===activeId&&current?.[inspection.kind][inspection.index]?inspection:undefined;
   const inspectable=(['doors','passages','halls','sideAccess','suiteAccess','slidingAccess','baths','basins','toilets','bidets','sofas','armchairs','serviceSinks','stairs','wardrobes',
     'nightstands','consoles','bayCabinets','benches','beds','sideTables','lowTables','tables','chairs','loungers','coffeeTables'] as const);
@@ -331,30 +383,36 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const opened=groups.find(g=>g.pins[0].pin.id===popup);
   const partial=floors.length<levels.length || floors.some(f=>f.partial);
   const floorName=current?.rooms.find(r=>r.id===focus)?.label;
-  const turn=(yaw:number,elevation=0)=>move(c=>({...c,yaw:c.yaw+yaw,elevation:clamp(c.elevation+elevation,14-tiltOffset,ceiling-tiltOffset)}));
-  const zoom=(factor:number)=>move(c=>({...c,zoom:clamp(c.zoom*factor,.48,12)}));
+  const turn=(yaw:number,elevation=0)=>move(c=>orbit(c,yaw,elevation));
+  const zoom=(factor:number)=>move(c=>limitCamera(zoomAt(c,factor)));
   function pick(id:string) {
     setPicked(undefined);
     setPopup(undefined);
     onSelectPin(id);
   }
   function choose(floor:ProjectedFloor,room?:string) {
-    if (gesture.current?.moved) return;
-    setPopup(undefined);
-    if (!floor.active) return onLevel?.(floor.id);
-    if (!room) return;
-    const matches=showPins ? floor.markers.filter(m=>m.room===room) : [];
-    if (matches.length===1) return pick(matches[0].pin.id);
-    setPicked({floor:activeId,room,pin:selectedPinId});
+    nav.choose(()=>{
+      setPopup(undefined);
+      if (!floor.active) return onLevel?.(floor.id);
+      if (!room) return;
+      const matches=showPins ? floor.markers.filter(m=>m.room===room) : [];
+      if (matches.length===1) return pick(matches[0].pin.id);
+      setPicked({floor:activeId,room,pin:selectedPinId});
+    });
   }
   return <div ref={box} className={css.stage} data-compact={!!compact} data-volume-viewer=""
     role="region" aria-label={t.title}>
     {!floors.length?<div className={css.empty} role="status">{t.empty}</div>:
       current && <>
         {!drawing && !fallback && <canvas className={css.light} ref={paint} aria-hidden="true"/>}
-        <svg className={css.model} width={size.w} height={size.h} tabIndex={0} aria-label={t.help}
+        <svg ref={nav.surface} {...nav.handlers} data-orbit={nav.rotating} className={css.model} width={size.w} height={size.h} tabIndex={0} aria-label={t.help}
           onKeyDown={event=>{
-            switch (event.key) {
+            if(event.ctrlKey||event.metaKey||event.altKey)return;
+            if(event.shiftKey && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)){
+              const dx=event.key==='ArrowLeft'?-48:event.key==='ArrowRight'?48:0;
+              const dy=event.key==='ArrowUp'?-48:event.key==='ArrowDown'?48:0;
+              move(c=>limitCamera({...c,dx:c.dx+dx,dy:c.dy+dy}));
+            }else switch (event.key) {
               case 'ArrowLeft': turn(-12); break;
               case 'ArrowRight': turn(12); break;
               case 'ArrowUp': turn(0,6); break;
@@ -362,32 +420,12 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
               case '+': case '=': zoom(1.2); break;
               case '-': zoom(1/1.2); break;
               case '0': closeInspection(); break;
-              case 'Escape': if(inspect)closeInspection(); setSiteLevel(undefined); setPopup(undefined); setPicked(undefined); setShowInfo(false); break;
+              case 'Escape': setGuide(false); if(inspect)closeInspection(); setSiteLevel(undefined); setPopup(undefined); setPicked(undefined); setShowInfo(false); break;
               default:return;
             }
             event.preventDefault();
             event.stopPropagation();
-          }}
-          onPointerDown={e=>{
-            if (e.button!==0 || !e.isPrimary) return;
-            gesture.current={pointer:e.pointerId,x:e.clientX,y:e.clientY,pan:e.shiftKey,from:camera,moved:false};
-            setPopup(undefined);
-            setShowInfo(false);
-          }}
-          onPointerMove={e=>{
-            const g=gesture.current;
-            if (!g || g.pointer!==e.pointerId || !e.buttons) return;
-            const x=e.clientX-g.x, y=e.clientY-g.y;
-            if (!g.moved && Math.abs(x)+Math.abs(y)<4) return;
-            if (!g.moved) { e.currentTarget.setPointerCapture(e.pointerId); setMoving(true); }
-            g.moved=true;
-            const c=g.from;
-            move(g.pan ? {...c,dx:c.dx+x,dy:c.dy+y} :
-              {...c,yaw:c.yaw+x*.33,elevation:clamp(c.elevation-y*.25,14-tiltOffset,ceiling-tiltOffset)});
-          }}
-          onPointerCancel={()=>{gesture.current=null;setMoving(false);}}
-          onLostPointerCapture={()=>setMoving(false)}
-          onPointerUp={()=>{setMoving(false);if(gesture.current)gesture.current.pointer=-1;}}>
+          }}>
           <defs>
             {([['normal','#dfdcd7','#faf9f5'],['active','#d5dce7','#f5f8fc'],['focus','#548afa','#bad2ff'],
                 ['slab','#faf9f6','#eae8e2'],
@@ -445,7 +483,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
             <path d="m2 8 10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/>
           </svg>{lang==='fr'?'Tracé PDF':lang==='es'?'Trazado PDF':'PDF overlay'}</button>}
         <button type="button" className={css.note} title={t.estimated} aria-expanded={showInfo}
-          onClick={()=>setShowInfo(v=>!v)}>
+          onClick={()=>{setGuide(false);setShowInfo(v=>!v);}}>
           <WorkspaceIcon name="warning" size={15}/>
           {lang==='fr'?'Modèle estimatif':lang==='es'?'Modelo estimado':'Estimated model'}
           {!!quality?.report.remaining&&<b aria-hidden="true">· {quality.report.remaining}</b>}
@@ -541,7 +579,30 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
               {clustered && !chosen?'×'+pins.length:lead.number}{clustered && chosen && <small>+{pins.length-1}</small>}
           </button>;
         })}
+        {guide && <section className={css.guide} aria-label={t.controls} onKeyDown={e=>{
+          if(e.key==='Escape'){e.stopPropagation();setGuide(false);}
+        }}>
+          <header><strong>{t.controls}</strong><button type="button" onClick={()=>setGuide(false)} aria-label={t.close}>×</button></header>
+          <div className={css.devices}>
+            {(['auto','mouse','trackpad'] as const).map(d=><button type="button" key={d}
+              onClick={()=>nav.setDevice(d)} aria-pressed={nav.device===d}>{t[d]}</button>)}
+          </div>
+          <p>{t.help}</p>
+          {t.tips.map(tip=><p key={tip}>{tip}</p>)}
+        </section>}
         <div className={css.dock}>
+          <button type="button" title={t.pan} aria-label={t.pan} aria-pressed={!nav.rotating} onClick={()=>nav.setRotating(false)}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>
+            </svg><span>{t.pan}</span>
+          </button>
+          <button type="button" title={t.orbit} aria-label={t.orbit} aria-pressed={nav.rotating} onClick={()=>nav.setRotating(true)}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 13c-5-4 0-8 8-8s12 4 9 7c-2 2-6 3-10 3m3-3-3 3 3 3"/><path d="M8 8c0-6 5-7 7-2m1 4c1 12-6 15-8 6"/>
+            </svg><span>{t.orbit}</span>
+          </button>
+          <i aria-hidden="true"/>
+
           {canExplode && <button type="button" aria-label={t.exploded} title={t.exploded} aria-pressed={all} onClick={()=>{setExploded(!exploded); closeInspection();}}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
               <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>
@@ -559,9 +620,15 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
               <path d="M20 5v6h-6M20 11a8 8 0 1 0-2 6" />
             </svg>
           </button>)}
-          <button type="button" title={t.minus} aria-label={t.minus} onClick={()=>zoom(1/1.2)}><WorkspaceIcon name="minus"/></button>
-          <button type="button" title={t.plus} aria-label={t.plus} onClick={()=>zoom(1.2)}><WorkspaceIcon name="plus"/></button>
+          <button type="button" disabled={camera.zoom<=zoomMin} title={t.minus} aria-label={t.minus} onClick={()=>zoom(1/1.2)}><WorkspaceIcon name="minus"/></button>
+          <button type="button" disabled={camera.zoom>=zoomMax} title={t.plus} aria-label={t.plus} onClick={()=>zoom(1.2)}><WorkspaceIcon name="plus"/></button>
           <button type="button" title={t.reset} aria-label={t.reset} onClick={closeInspection}><WorkspaceIcon name="expand" size={17}/></button>
+          <button type="button" aria-label={t.controls} title={t.controls} aria-expanded={guide}
+            onClick={()=>{setGuide(v=>!v);setShowInfo(false);}}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.5 2.5 0 1 1 3.8 2.2Q12 12 12 13.5m0 3h.01"/>
+            </svg>
+          </button>
         </div>
         {opened && <div className={css.popup} onKeyDown={e=>{if(e.key==='Escape'){ e.stopPropagation();setPopup(undefined); }}}>
           <button type="button" onClick={()=>setPopup(undefined)}>{t.close}<WorkspaceIcon name="close" size={16} /></button>

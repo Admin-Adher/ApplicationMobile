@@ -10968,7 +10968,11 @@ function WebPdfPlan({
   }
 
   const pdfShell = (
-    <PlanStudio selection={studio} mountedPdf={completedReader(!isImage && renderReady, pdfDocument, downloadedPdf, currentPdf)} lang={lang} planId={String(planContext.id)}
+    <PlanStudio selection={studio}
+      cameraOwner={pdfOwner && pdfDocument && positionSheet.current && mediaStatus === 'ready' && !error
+        && !(linkedSheet || requestedPlacement || requestedCreateMode || focusedReserveId)
+        ? {owner: pdfOwner, sheet: positionSheet.current + '.' + pageNumber} : undefined}
+      mountedPdf={completedReader(!isImage && renderReady, pdfDocument, downloadedPdf, currentPdf)} lang={lang} planId={String(planContext.id)}
       projectId={planContext.projectId} url={uri} page={pageNumber} fullscreen={isFullscreen}
       locked={Boolean(annotationMode || moveMode || requestedPlacement || requestedCreateMode || error || pendingAnnotationWrites)}
       onPin={onPinClick}>
@@ -11823,6 +11827,7 @@ function PlansView({
     if (firstSheet.current !== selectedPlan?.id || selectedPlan?.file_type !== 'pdf') pendingView.current = null;
     setSelectedPlanReserveId(null);
     setPlanReservePanelOpen(pendingView.current?.panel);
+    setOpenedPdf(null);
     setStudioMode('plan');
     setShowLate(false);
     setIssuePreview(false);
@@ -12031,6 +12036,13 @@ function PlansView({
   useEffect(() => {
     if(launch&&!keepSplit)setLaunch(undefined);
     if (!selectedPlanResolvedUri || selectedPlanMedia.status !== 'ready' || !planWorkspace.showDetail) {
+      // A signed URL renewal briefly removes the reader. Keep only the choice of
+      // view for this sheet and wait for PDF.js to open the newly authorized file.
+      if (planWorkspace.showDetail && selectedPlan?.id && openedPdf === selectedPlan.id &&
+          studioMode !== 'plan' && !placementReserve) {
+        pendingView.current = { mode: studioMode, detail: true, library: libraryCollapsed, panel: panelPreference };
+      }
+      setOpenedPdf(null);
       setStudioMode('plan');
     } else if (splitRequest) {
       pendingView.current = null;
