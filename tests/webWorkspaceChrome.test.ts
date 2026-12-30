@@ -33,6 +33,42 @@ describe('BuildTrack authenticated web workspace', () => {
     expect(css).not.toMatch(/\.sidebarCollapsed \.accountIdentity,\s*\.sidebarCollapsed \.accountAvatar \{\s*display: initial;/);
   });
 
+  it('uses the original BuildTrack mark in both sizes of the blue navigation rail', () => {
+    const chrome = read('vercel-app/app/web/WorkspaceChrome.tsx');
+    const css = read('vercel-app/app/web/WorkspaceChrome.module.css');
+    const mark = chrome.slice(chrome.indexOf('function RailMark()'), chrome.indexOf('function HeaderAction('));
+    expect(mark).toContain('<BuildTrackBrand variant="mark"');
+    expect(mark).not.toContain('<svg');
+    expect(chrome).toMatch(/className=\{styles\.brandWordmark\}>\s*<RailMark \/>/);
+    expect(chrome).toContain('collapsed ? <RailMark />');
+    expect(css).toContain('--chrome-rail: #0b182c');
+    expect(css).toMatch(/\.sidebar \{[^}]*background: var\(--chrome-rail\)/);
+  });
+
+  it('keeps desktop plan actions in context and respects assistant permissions', () => {
+    const page = read('vercel-app/app/web/page.tsx');
+    const actions = page.slice(page.indexOf('<WorkspaceChrome'), page.indexOf("id: 'notifications'", page.indexOf('<WorkspaceChrome')));
+    expect(actions).toContain('<WorkspaceNavigationIcon');
+    expect(actions).toMatch(/desktopTools && activeTab === 'plans' && selectedPlan[\s\S]*id: 'find-drawing'/);
+    expect(actions).toMatch(/canAssist \? \[\{[\s\S]*id: 'plan-assistant'[\s\S]*openPageAction\('chat', planChatContext\(/);
+    expect(actions).toContain("'Assistant IA'");
+  });
+
+  it('keeps the full names of compact header controls and uses scalable reader icons', () => {
+    const chrome = read('vercel-app/app/web/WorkspaceChrome.tsx');
+    const page = read('vercel-app/app/web/page.tsx');
+    expect(chrome).toContain('aria-label={action.label}');
+    expect(chrome).toContain('title={action.label}');
+    expect(chrome).toContain('data-action={action.icon}');
+    expect(chrome).toContain("unread[1].length > 3 ? '999+' : unread[1]");
+    const reader = page.slice(page.indexOf('const pdfShell = ('), page.indexOf('createPortal(pdfShell'));
+    expect(reader).toContain('workspaceStyles.reader');
+    expect(reader).toContain("aria-label={t('plans.moreActions')}");
+    expect(reader).toContain('<WorkspaceIcon name="fit"');
+    expect(reader).toContain("name={isFullscreen ? 'shrink' : 'expand'}");
+    expect(reader).not.toMatch(/>[↔⛶‹›]|>•••/);
+  });
+
   it('owns the Dashboard in a deep, localized and accessible feature module', () => {
     const page = read('vercel-app/app/web/page.tsx');
     const dashboard = read('vercel-app/app/web/dashboard/DashboardWebView.tsx');

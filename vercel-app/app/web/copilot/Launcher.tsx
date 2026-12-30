@@ -6,8 +6,8 @@ import { localSuggestions, visibleCandidates, type MatchProbe } from './model';
 import styles from './Launcher.module.css';
 
 const outlines: Record<Task,string> = {
-  chat: 'M6 17 3 21v-6a9 9 0 1 1 3 2ZM9 10a3 3 0 1 1 4 2.8v1M13 17h.01',
-  summary: 'M4 20V10m8 10V4m8 16v-7',
+  chat: 'M6.5 3.5h11a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4H11l-5.5 4v-4.1a4 4 0 0 1-3-3.9v-6a4 4 0 0 1 4-4Z',
+  summary: 'M6.5 2.5h11a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2ZM8.5 7h7m-7 10v-3m3.5 3v-6m3.5 6v-4',
   visit: 'M8 5H4v16h16V5h-4M9 3h6v4H9zM8 13l3 3 5-6',
   verify: 'M12 2v20M8 5H3v14h5M16 5h5v14h-5M8 10l-2 2 2 2m8-4 2 2-2 2',
   dictate: 'M9 5a3 3 0 1 1 6 0v7a3 3 0 1 1-6 0ZM5 10v2a7 7 0 0 0 14 0v-2m-7 9v3',
@@ -23,18 +23,27 @@ export function ActionIcon({ task }: { task: Task }) {
   return <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
     strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d={outlines[task]} />
+    {task === 'chat' && (
+      <g fill="currentColor" stroke="none">
+        <circle cx="8" cy="10.5" r="1.15" />
+        <circle cx="12" cy="10.5" r="1.15" />
+        <circle cx="16" cy="10.5" r="1.15" />
+      </g>
+    )}
   </svg>;
 }
 
-export function SmartAction({ lang, task, onClick, compact, label, disabled }: {
-  lang: Lang; task: Task; onClick: () => void; compact?: boolean; label?: string; disabled?: boolean;
+export function SmartAction({ lang, task, onClick, compact, label, disabled, siteShortcut }: {
+  lang: Lang; task: Task; onClick: () => void; compact?: boolean; label?: string; disabled?: boolean; siteShortcut?: boolean;
 }) {
   const title = label || local(lang, toolNames[task]);
-  const notice = task === 'summary' ? translate(lang)('summaryNotice') : '';
+  const notice = task === 'summary' ? translate(lang)('summaryNotice')
+    : siteShortcut && task === 'chat' ? translate(lang)('siteChatNotice') : '';
   return <button type="button" className={styles.smart} data-bt-i18n-skip="true" data-icon={compact || undefined}
-    data-task={task} title={title} aria-label={notice ? title + ' · ' + notice : title} disabled={disabled}
+    data-task={task} data-site-shortcut={siteShortcut || undefined} title={title} aria-label={notice ? title + ' · ' + notice : title} disabled={disabled}
     onClick={e => { e.stopPropagation(); onClick(); }}>
-    <ActionIcon task={task} />{!compact && (notice ? <span>{title}<small className={styles.notice}>{notice}</small></span> : title)}
+    {siteShortcut ? <span className={styles.shortcutIcon}><ActionIcon task={task} /></span> : <ActionIcon task={task} />}
+    {!compact && (notice ? <span>{title}<small className={styles.notice}>{notice}</small></span> : title)}
   </button>;
 }
 

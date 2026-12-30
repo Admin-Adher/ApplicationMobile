@@ -26,7 +26,8 @@ export function PageAction({ task, context, projectId, compact, label }: {
   if (task === 'plan' && context?.choice && projectId) {
     return <PlanAction tools={tools} context={context} projectId={projectId} compact={compact} label={label} />;
   }
-  return <SmartAction task={task} lang={tools.lang} compact={compact} label={label}
+  const siteShortcut = !compact && !context && projectId === undefined && (task === 'summary' || task === 'chat');
+  return <SmartAction task={task} lang={tools.lang} compact={compact} label={label} siteShortcut={siteShortcut}
     onClick={() => tools.open(task, context, projectId)} />;
 }
 

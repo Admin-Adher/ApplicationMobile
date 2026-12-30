@@ -18,3 +18,60 @@
 .hint button:first-child span:first-of-type { flex:1; }
 .hint button:last-child { font-size:12px; text-decoration:underline; text-underline-offset:3px; }
 .smart .notice { display: block; font-size: 11px; line-height: 1.4; font-weight: 550; color: #435b7b; }
+
+.smart.smart[data-site-shortcut] {
+  --shortcut-ink: #003082;
+  --shortcut-muted: #50627b;
+  --shortcut-tile: #eaf1ff;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 12px;
+  min-height: 68px;
+  padding: 12px 14px;
+  text-align: left;
+  text-wrap: balance;
+  color: #0c2343;
+  background: #fff;
+  border: 1px solid #d3deec;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 780;
+  line-height: 1.3;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.smart.smart[data-site-shortcut] .shortcutIcon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--shortcut-tile);
+  color: var(--shortcut-ink);
+}
+.smart.smart[data-site-shortcut] svg { width: 22px; height: 22px; }
+.smart[data-site-shortcut] .notice {
+  margin-top: 3px;
+  color: var(--shortcut-muted);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.35;
+}
+.smart.smart[data-site-shortcut]:hover:not(:disabled) {
+  background: #f5f9ff;
+  border-color: #93aed4;
+}
+.smart.smart[data-site-shortcut][data-task='chat'] {
+  --shortcut-ink: #fff;
+  --shortcut-muted: #dceaff;
+  --shortcut-tile: #234e99;
+  background: #003082;
+  border-color: #003082;
+  color: #fff;
+}
+.smart.smart[data-site-shortcut][data-task='chat']:hover:not(:disabled) {
+  background: #002567;
+  border-color: #002567;
+}
+@media (prefers-reduced-motion: reduce) {
+  .smart.smart[data-site-shortcut] { transition: none; }
+}
