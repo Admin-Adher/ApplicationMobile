@@ -113,3 +113,26 @@ it('stops only a verified double counter at the bath edge and keeps its backing 
     expect(result?.updated.structuralWalls?.[1].b.y).toBeCloseTo(point(592,161.5).y);
   }
 });
+
+it('matches a landing after a faint extra riser changes the stair clipping',()=>{
+  const base=sample();
+  const original=galleryLanding(base.sheet,base.level,()=>true)!;
+  for(const kind of ['embedded','blank','no-edge','barrier','off-pitch','wrong-end']){
+    const {sheet,paint,level,walls,tread,line}=sample();
+    const row=kind==='off-pitch'?220:217;
+    const remnant=line(kind==='wrong-end'?402:406,row,410,row);
+    const crop=walls.filter(w=>w!==tread).concat(remnant);
+    if(kind==='barrier')crop.push(line(380,213,408,213));
+    paint(382,210,24,1,kind==='no-edge'?0xffffffff:0xff9f9f9f);
+    if(kind==='blank')paint(406,211,5,14,0xffffffff);
+    const next=galleryLanding(sheet,{...level,structuralWalls:crop},()=>true)!;
+    if(kind==='embedded'){
+      expect(next.gaps).toEqual(original.gaps);
+      expect(next.repairs).toContain(remnant);
+      expect(next.updated.structuralWalls).toEqual(original.updated.structuralWalls);
+    }else{
+      expect(next.gaps,kind).toHaveLength(0);
+      expect(next.updated.structuralWalls).toContain(remnant);
+    }
+  }
+});

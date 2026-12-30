@@ -71,6 +71,39 @@ describe('Measured offset bathroom and lateral landing',()=>{
       expect(result.updated.structuralWalls).toEqual(expect.arrayContaining([face,divider]));
     }
   });
+  it('uses the same wall axis when two rasterizers stop on different faces',()=>{
+    const {sheet,level,structuralWalls,line,divider}=drawing();
+    const canonical=insetSuite(sheet,level,()=>true)!;
+    const extension=line(110,12,110,62),overlap=line(72,61,154,61);
+    const plan={...level,structuralWalls:[...structuralWalls.filter(l=>l!==divider),extension,overlap]};
+    // A real blank interval vetoes the join.
+    expect(insetSuite(sheet,plan,()=>true)).toBeUndefined();
+    for(let i=60;i<=62;i++)sheet.pixels[(80+i)*sheet.width+510]=0xff333333;
+    const alternate=insetSuite(sheet,plan,()=>true)!;
+    expect(alternate.access).toEqual(canonical.access);
+    expect(alternate.sliding).toEqual(canonical.sliding);
+    expect(alternate.add).toEqual(canonical.add);
+    expect(alternate.updated.structuralWalls).not.toContain(overlap);
+    expect(alternate.updated.structuralWalls).toHaveLength(canonical.updated.structuralWalls.length);
+    // A second candidate crossing the pivot leaves the wall axis ambiguous.
+    expect(insetSuite(sheet,{...plan,structuralWalls:[...plan.structuralWalls,line(46,61,110,61)]},()=>true)).toBeUndefined();
+  });
+  it('only trims a return through glazing with a printed turn and a break in the ink',()=>{
+    for(const solid of [true,false]){
+      const {sheet,level,structuralWalls,line}=drawing();
+      const mark=(x:number,y:number)=>{sheet.pixels[(80+y)*sheet.width+400+x]=0xff000000;};
+      for(const x of [152,156])for(let y=60;y<=232;y++)mark(x,y);
+      for(const y of [230,234])for(let x=154;x<=168;x++)mark(x,y);
+      if(solid)for(let y=232;y<=244;y++)mark(154,y);
+      const overrun=line(154,61,154,244);
+      const changed={...level,structuralWalls:[...structuralWalls,overrun]};
+      expect(insetSuite(sheet,changed,()=>true)!.updated.structuralWalls).toContain(overrun);
+      const sliders=[line(12,244,164,244)];
+      const {updated}=insetSuite(sheet,{...changed,sliders},()=>true)!;
+      expect(updated.structuralWalls.includes(overrun)).toBe(solid);
+      expect(updated.sliders).toBe(sliders);
+    }
+  });
   it('aligns the dressing return only when the two wall faces continue past the WC',()=>{
     for(const paired of [true,false]){
       const {sheet,level,structuralWalls,line}=drawing();

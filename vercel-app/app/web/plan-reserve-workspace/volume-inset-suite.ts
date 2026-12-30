@@ -103,10 +103,15 @@ export function insetSuite(sheet:SheetPixels,level:VolumeLevel,gate:(l:WallTrace
         l.y>y(tub)+7&&l.y<y(tub)+26);
       const divider=along.find(l=>l.x>x(tub)+16&&l.x<width-20&&l.y>6&&l.y<y(tub)-6&&l.Y>y(tub)+24);
       if(!pivot||!divider)continue;
-      const {y:rear,Y:front}=divider;
+      const rear=divider.y;
       const split=along.find(l=>Math.abs(l.x-pivot.x)<1&&Math.abs(l.y)<1&&Math.abs(l.Y-pivot.y)<1);
-      const host=across.find(l=>Math.abs(l.y-front)<1&&l.x<pivot.x&&Math.abs(l.X-divider.x)<1);
-      if(!split||!host||front-pivot.Y<2||front-pivot.Y>11)continue;
+      // Different rasterizers can stop the divider on either face of
+      // the same stroke. Use the line crossing the pivot as the datum.
+      const hosts=across.filter(l=>Math.abs(l.y-divider.Y)<2.6&&l.x<pivot.x&&Math.abs(l.X-divider.x)<1);
+      if(!split||hosts.length!==1)continue;
+      const host=hosts[0],front=host.y;
+      if(front-pivot.Y<2||front-pivot.Y>11)continue;
+      if(Math.abs(front-divider.Y)>=1&&count(t=>ink(divider.x,front+(divider.Y-front)*t)>112)<30)continue;
       const upright=(lo:number,hi:number)=>{
         let axis=0,best=27;
         for(let t=lo;t<=hi;t+=.5){
@@ -151,15 +156,25 @@ export function insetSuite(sheet:SheetPixels,level:VolumeLevel,gate:(l:WallTrace
         }
       }
       // Remove only the overlapping fragment at the foot of the divider.
-      for(const l of across)if(l!==host&&l.x>pivot.x&&l.x<divider.x&&l.X>divider.x&&l.X<right&&
+      for(const l of across)if(l!==host&&l.x>pivot.x&&l.x<divider.x&&l.X>divider.x&&l.X<right+1&&
         Math.abs(l.y-front)<3.5&&!collides(l.l))changes.set(l.l,[]);
       const edge=along.find(l=>Math.abs(l.x-width)<1&&l.y<1&&l.Y>front+width*.8&&l.Y<depth);
       if(edge&&pair(ink,right,front+2,edge.Y-22)>=29){
         for(let foot=edge.Y-10;foot>edge.Y-24;foot--){
           if(pair(horizontal,foot,right,width)<28)continue;
           const leg=line(right,front,right,foot),cap=line(right,foot,width,foot);
-          if(clear(leg)&&!collides(leg)&&!collides(cap)&&!along.some(l=>Math.abs(l.x-right)<3&&l.Y>front&&l.y<foot))
+          const traces=along.filter(l=>Math.abs(l.x-right)<3&&l.Y>front&&l.y<foot);
+          const trace=traces[0];
+          // A trace extrapolated through a curtain or a slider must not
+          // block the glazed facade. Require the printed turn, an ink
+          // break beyond it and a slider crossing the projected end.
+          const overrun=traces.length===1&&Math.abs(trace.x-right)<1.5&&Math.abs(trace.y-front)<2.6&&
+            Math.abs(trace.Y-edge.Y)<2&&count(t=>ink(trace.x,foot+2+t*(trace.Y-foot-6))<164)>=25&&
+            level.sliders?.map(local).some(l=>l.x<trace.x&&l.X>trace.x&&Math.abs(l.y-trace.Y)<2);
+          if(clear(leg)&&!collides(leg)&&!collides(cap)&&(!traces.length||overrun)){
+            if(overrun)changes.set(trace.l,[]);
             add.push(leg,cap);
+          }
           break;
         }
       }

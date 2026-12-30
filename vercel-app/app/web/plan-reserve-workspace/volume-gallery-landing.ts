@@ -158,10 +158,29 @@ function galleryRepairs(profile:Profile,level:VolumeLevel,gate:(gap:WallTrace)=>
       return Math.max(ink(i,lip.y),ink(i,lip.y+1))>160&&ink(i,lip.y-2)<76&&ink(i,lip.y+3)<76;
     })<12||lines.some(q=>q!==lip&&q.x<mark.X-5&&q.X>mark.x+5&&q.Y>lip.y-1&&q.y<y-2))continue;
     const tread=along.filter(l=>Math.abs(l.y-y)<1.5&&l.x>=a&&l.x<=x+8&&l.X>=X-8&&l.X<=b+1);
+    // Fine renderings can recover the preceding, faint riser. In that case
+    // the stair clip already removed the crossing; only the part embedded
+    // in the flank survives. Require that full flank on the sheet as well
+    // as a separate faint edge and the same repeated tread pattern.
+    if(!tread.length){
+      const stub=along.filter(l=>Math.abs(l.y-y-pitch)<1.25&&(
+        (Math.abs(l.x-X)<.6&&Math.abs(l.X-b)<.6)||(Math.abs(l.x-a)<.6&&Math.abs(l.X-x)<.6)));
+      if(stub.length!==1||lines.some(l=>l.x<X-1&&l.X>x+1&&l.y<y+pitch+2&&l.Y>y-2))continue;
+      const side=stub[0];
+      if(side.X-side.x<2||count(t=>{
+        const i=side.x+t*(side.X-side.x);
+        return [-3,0,3].every(d=>ink(i,side.y+d)>111);
+      })<15||count(t=>{
+        const i=x+(X-x)*(.3+.65*t);
+        return ink(i,y)>67&&ink(i,y+1)<57&&ink(i,y+3)<63;
+      })<10)continue;
+      tread.push(side);
+    }
+    const row=tread[0].y;
     if(tread.length!==1||count(t=>{
       const i=x+(X-x)*(.3+.65*t);
-      return ink(i,y)>88&&ink(i,y-2)<63&&ink(i,y+3)<63&&[1,2,3].every(n=>
-        Math.max(...[-1,0,1,2].map(d=>ink(i,y+pitch*n+d)))>82);
+      return ink(i,row)>88&&ink(i,row-2)<63&&ink(i,row+3)<63&&[1,2,3].every(n=>
+        Math.max(...[-1,0,1,2].map(d=>ink(i,row+pitch*n+d)))>82);
     })<12)continue;
     const ends=along.filter(l=>Math.abs(l.y-mark.y)<2.1&&l.x<=a&&l.X>mark.x&&l.X<=mark.x+5);
     if(ends.length!==1||changes.has(ends[0].line)||changes.has(tread[0].line))continue;
