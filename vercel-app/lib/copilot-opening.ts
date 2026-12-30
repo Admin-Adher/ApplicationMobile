@@ -120,26 +120,38 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     check(!request.signal.aborted,'NETWORK');
     const resolveName=comparison ? 'server_compare_prepared_plan' :
       preparedRequested ? 'server_open_prepared_plan' : 'server_plan_open';
-    const visibility=caller.rpc(comparison?'plan_compare_visible':'plan_open_visible',keys);
-    const params={...keys,p_actor:owner,p_page:page};
-    const resolver=split ? client.rpc('server_cloudflare_sheet_v1',{...keys,p_actor:owner})
-      : transportV2
-      ? client.rpc('server_plan_read_v2',{...params,p_compare:comparison})
-      : client.rpc(resolveName,params);
-    // A fast sheet change can abandon both requests. Let the upstream
-    // transport release them even while it is still receiving a large page.
-    const [visible,service] = await Promise.all([
-      Promise.resolve(visibility.abortSignal?.(request.signal) ?? visibility)
-        .then(result=>{ visibilityMs=Date.now()-authenticated;return result; }),
-      Promise.resolve(resolver.abortSignal?.(request.signal) ?? resolver)
-        .then(result=>{ resolverMs=Date.now()-authenticated;return result; }),
-    ]);
+    const readVisibility=async()=>{
+      const start=Date.now();
+      const visibility=caller.rpc(comparison?'plan_compare_visible':'plan_open_visible',keys);
+      const result=await (visibility.abortSignal?.(request.signal) ?? visibility);
+      visibilityMs=Date.now()-start;
+      return result;
+    };
+    const readRegistry=async()=>{
+      const start=Date.now();
+      const params={...keys,p_actor:owner,p_page:page};
+      const resolver=split ? client.rpc('server_cloudflare_sheet_v1',{...keys,p_actor:owner})
+        : transportV2
+        ? client.rpc('server_plan_read_v2',{...params,p_compare:comparison})
+        : client.rpc(resolveName,params);
+      const result=await (resolver.abortSignal?.(request.signal) ?? resolver);
+      resolverMs=Date.now()-start;
+      return result;
+    };
+    // Two competing transactions on the same small database can stall
+    // together for seconds. For the split preview give each a full slot.
+    // Re-check visibility with the actual bearer *after* the registry read.
+    const queuedSplit=async()=>{
+      const service=await readRegistry();
+      check(!request.signal.aborted,'NETWORK');
+      check(!service.error,'UNAVAILABLE');
+      check(service.data?.registryVerified===true,'FORBIDDEN');
+      return [await readVisibility(),service] as const;
+    };
+    const [visible,service] = await (split ? queuedSplit() : Promise.all([readVisibility(),readRegistry()]));
     check(!request.signal.aborted,'NETWORK');
     const errors = [visible.error,service.error].filter(Boolean);
-    if(split){
-      check(!errors.length,'UNAVAILABLE');
-      check(service.data?.registryVerified===true,'FORBIDDEN');
-    }
+    if(split) check(!errors.length,'UNAVAILABLE');
     if (transportV2 && !visible.error && service.error?.code==='PGRST202')
       return resolvePlanBundle(request,input,page,true,member);
     if (errors.length && errors.every(e => e?.code === 'PGRST202')) return;

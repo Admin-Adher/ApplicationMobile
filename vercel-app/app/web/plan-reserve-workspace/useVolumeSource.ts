@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, useRef } from 'react';
 import {afterPdfPaint,launchVolume,type VolumeLaunch,type VolumeRequest} from './volume-launch';
 import type {SplitPdfOptions} from './split-pdf';
+import {duringSplitGrant} from '../../../lib/progressive-workspace-load';
 import {requestPlanFile} from '../copilot/plan-file-client';
 import {connectChecks} from './volume-share';
 import { supabaseBrowser } from '../../../lib/supabase-browser';
@@ -81,11 +82,12 @@ async function shapeKey(input:unknown[]){
 
 async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,token:string,signal:AbortSignal,split=false){
   signal.throwIfAborted();
-  return requestPlanFile({task:'plan',projectId,planId,page,lang},{
+  const read=()=>requestPlanFile({task:'plan',projectId,planId,page,lang},{
     Authorization:'Bearer '+token,'X-BuildTrack-Client':'web',
     'X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
     ...(split?{'X-BuildTrack-Split':'1'}:{}),
   },signal,false);
+  return split ? duringSplitGrant(read) : read();
 }
 
 export function startVolumeRead(scope:VolumeRequest,options?:SplitPdfOptions){

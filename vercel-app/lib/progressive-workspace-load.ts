@@ -1,5 +1,29 @@
 import { pendingForegroundRead } from './plan-read-priority';
 
+// Share only scheduling state. Overlapping grants have one deadline,
+// including any further clicks while an expired grant is still in flight.
+let splitGrants = 0;
+let splitWait: Promise<void> | undefined;
+let resumeRefresh: (() => void) | undefined;
+
+export async function duringSplitGrant<T>(read: () => Promise<T>): Promise<T> {
+  if (!splitGrants) {
+    splitWait = new Promise<void>(resolve => {
+      const resume = () => {
+        clearTimeout(timer);
+        splitWait = undefined;
+        resumeRefresh = undefined;
+        resolve();
+      };
+      const timer = setTimeout(resume, 2500);
+      resumeRefresh = resume;
+    });
+  }
+  splitGrants++;
+  try { return await read(); }
+  finally { if (--splitGrants === 0) resumeRefresh?.(); }
+}
+
 export type ProgressiveLoadLease = {
   isCurrent: () => boolean;
 };
@@ -56,7 +80,9 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
         // time out and retry together. Leave capacity for the PDF and pins
         // while the Plans tab is active. Navigation re-evaluates priorities.
         if (running && priority('site_plans') >= 10 && Date.now() < slowUntil) return;
-        const idle = liveSync ? undefined : pendingForegroundRead();
+        // Never interrupt the running transfer. Only the next live Plans
+        // refresh waits for the short, bounded verification window.
+        const idle = !liveSync ? pendingForegroundRead() : refreshingPlans ? splitWait : undefined;
         if (idle) {
           if (waiting !== idle) {
             waiting = idle;

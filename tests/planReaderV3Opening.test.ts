@@ -277,10 +277,11 @@ it('requires both the exact registry decision and live caller visibility for the
   const verified={...fixture().service,registryVerified:true};
   await assert.rejects(run(request),/FORBIDDEN/);
   assert.deepEqual(s.service.mock.calls[0],['server_cloudflare_sheet_v1',{p_site:site,p_plan:plan,p_actor:actor}]);
-  assert.deepEqual(s.visible.mock.calls[0],['plan_open_visible',{p_site:site,p_plan:plan}]);
+  assert.equal(s.visible.mock.calls.length,0);
   s.service.mockResolvedValueOnce({data:verified});
   s.visible.mockResolvedValueOnce({data:null});
   await assert.rejects(run(request),/FORBIDDEN/);
+  assert.deepEqual(s.visible.mock.calls[0],['plan_open_visible',{p_site:site,p_plan:plan}]);
   s.service.mockResolvedValueOnce({error:{code:'PGRST202'}});
   await assert.rejects(run(request),/UNAVAILABLE/);
   s.service.mockResolvedValueOnce({data:verified});
@@ -289,4 +290,28 @@ it('requires both the exact registry decision and live caller visibility for the
   assert.equal(s.sign.mock.calls.length,0);
   assert.equal(s.v2.mock.calls.length,0);
   assert.equal(s.service.mock.calls.length,4);
+});
+
+it('keeps only one database read in flight in split preview and cancels before the next check',async()=>{
+  vi.stubEnv('PLAN_READER_V3_MODE','off');
+  vi.stubEnv('VERCEL_ENV','preview');
+  vi.stubEnv('VERCEL_GIT_COMMIT_REF','perf/mobile-drawing-refresh-pressure');
+  vi.stubEnv('BT_EU_MODE','preview');
+  const request={headers:{...headers,'x-buildtrack-client':'web','x-buildtrack-split':'1'}};
+  const verified={...fixture().service,registryVerified:true};
+  for (const cancel of [true,false]){
+    const controller=new AbortController();
+    let done!:()=>void;
+    s.service.mockReturnValueOnce(new Promise(resolve=>{done=()=>resolve({data:verified});}));
+    s.visible.mockResolvedValue({error:{code:'PGRST202'}});
+    const result=run({...request,signal:controller.signal});
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.equal(s.visible.mock.calls.length,0);
+    if(cancel)controller.abort();
+    done();
+    await assert.rejects(result,cancel?/NETWORK/:/UNAVAILABLE/);
+    assert.equal(s.visible.mock.calls.length,cancel?0:1);
+  }
+  assert.equal(s.sign.mock.calls.length,0);
+  assert.equal(s.v2.mock.calls.length,0);
 });
