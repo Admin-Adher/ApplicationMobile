@@ -6,6 +6,7 @@ import type { Lang } from '../../../../lib/copilot/contracts';
 import type { VolumeIssue } from './volume-audit';
 import { categories, exportProfile, importProfile, profileCategories, updateReview,
   type Quality, type Review, type Vote } from './volume-learning';
+import {VolumeShapeMemory} from './VolumeShapeMemory';
 import css from './VolumeViewer.module.css';
 
 const names={
@@ -160,6 +161,7 @@ export function VolumeReview({quality,lang,showing,toggle,retry,label}:{
       {showing?t.hide:t.locate} ({report.sites.length})
     </button>}
     {controls.length>0&&<div>{t.learned} · {controls.map(k=>names[lang][k]).join(', ')}</div>}
+    {quality.shapes&&<VolumeShapeMemory key={review?.revision} memory={quality.shapes} lang={lang}/>}
     {c&&<details className={css.feedback}>
       <summary>{lang==='fr'?'Lecture des passages':lang==='es'?'Lectura de pasos':'Doorway analysis'}</summary>
       <p>{c.width} × {c.height} px · {c.walls} {lang==='fr'?'segments de mur':lang==='es'?'segmentos de muro':'wall segments'} · {c.rooms} {lang==='fr'?'zones':lang==='es'?'zonas':'zones'}</p>

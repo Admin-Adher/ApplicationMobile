@@ -8,7 +8,7 @@ type Entry={page:string;revision:string;vote:Vote};
 const families={unit:'U',collective:'C',detached:'D'} as const;
 type Identity=Pick<Entry,'page'|'revision'> & {scope:string;family:keyof typeof families};
 export type Review=Identity & {vote?:Vote;history:boolean;watch:Category[];automatic:Category[];imported:Category[]};
-export type Quality={report:VolumeReport;review?:Review;share?:import('./volume-share').Share};
+export type Quality={report:VolumeReport;review?:Review;share?:import('./volume-share').Share;shapes?:import('./volume-shape-session').ShapeSession};
 type Store=Pick<Storage,'getItem'|'setItem'|'removeItem'>;
 const cap=32;
 const validKey=(key:unknown):key is string=>typeof key==='string' && /^[a-f0-9]{64}$/.test(key);
