@@ -6,6 +6,8 @@ import { fixtureVoids } from './volume-fixture-voids';
 import { swingVoids } from './volume-swing-voids';
 import { connectedPassages, connectingDoors } from './volume-connecting';
 import { basinWalls } from './volume-basin-walls';
+import { dressingPassages } from './volume-dressing';
+import { wcEntry } from './volume-wc-entry';
 import { wcDoors } from './volume-wc-doors';
 import { doorSpans, openDoors, parallelSpans, passageJambs } from './volume-doors';
 import { bathroomReturns, fixtureWalls } from './volume-fixtures';
@@ -584,15 +586,33 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       const updated={...final.level,structuralWalls:wc.walls,doors:[...existing,...wc.gaps]};
       if(!measure(updated,false).flags.size){
         final.level=updated;
-        coverage.interior+=wc.gaps.length;
-        coverage.symbols+=wc.gaps.length;
-        before.checked+=wc.gaps.length;
-        for(const gap of wc.gaps){
-          const id='door/'+spanId(gap.a,gap.b);
-          before.flags.set(id,'door');
-          before.positions.set(id,mix(gap.a,gap.b,.5));
+        const closet=dressingPassages(sheet,updated,wc.gaps,connectingGate);
+        if(closet.gaps.length){
+          const through={...updated,structuralWalls:closet.walls,slidingAccess:[...updated.slidingAccess??[],...closet.gaps]};
+          if(!measure(through,false).flags.size){
+            final.level=through;
+            before.checked+=closet.gaps.length;
+          }
         }
       }
+    }
+    // Check an adjoining entry separately. A verified swing can still
+    // be blocked by a second trace. Never count the same leaf twice.
+    const entry=wcEntry(sheet,final.level,connectingGate);
+    const previous=final.level.doors??[];
+    if(entry.walls!==final.level.structuralWalls&&entry.walls.length<=512&&previous.length+entry.gaps.length<=64&&
+       entry.walls.every(s=>valid(s.a)&&valid(s.b)&&dist(s.a,s.b)>0)){
+      const through={...final.level,structuralWalls:entry.walls,doors:[...previous,...entry.gaps]};
+      if(!measure(through,false).flags.size)final.level=through;
+    }
+    const restored=(final.level.doors??[]).slice(existing.length);
+    coverage.interior+=restored.length;
+    coverage.symbols+=restored.length;
+    before.checked+=restored.length;
+    for(const gap of restored){
+      const id='door/'+spanId(gap.a,gap.b);
+      before.flags.set(id,'door');
+      before.positions.set(id,mix(gap.a,gap.b,.5));
     }
   }
   if(!options?.conservative&&!watch.has('door')&&!watch.has('wall')&&!final.flags.size&&
