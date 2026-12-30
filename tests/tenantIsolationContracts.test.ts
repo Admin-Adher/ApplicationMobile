@@ -195,7 +195,13 @@ describe('private media architecture contract', () => {
 
     expect(nextMediaClient).toContain("return { managed: true, status: 'resolving', url: '' }");
     expect(nextMediaClient).toContain("return { managed: true, status: 'error', url: '', reason: failure.reason }");
-    expect(nextWeb).toContain("const selectedplanmedia = useprivatemediaaccess(selectedplanmediasource, { priority: 'critical', planid: selectedplan?.id })");
+    expect(nextWeb).toContain("const ordinarymedia = useprivatemediaaccess(selectedplanmediasource, { enabled: !starting && !joint, priority: 'critical', planid: selectedplan?.id })");
+    expect(nextWeb).toContain('const joint=usejointplan(selectedplanmediasource && planworkspace.showdetail ? splitrequest : undefined)');
+    expect(nextWeb).toContain("const selectedplanmedia=starting?{url:'',managed:true,status:'resolving' as const}:joint??ordinarymedia");
+    expect(nextWeb).toContain('const selectedplanresolveduri = selectedplanmedia.url');
+    const launch = source('vercel-app/app/web/plan-reserve-workspace/volume-launch.ts');
+    expect(launch).toContain("if(sheet!==digest)throw error('forbidden')");
+    expect(launch).toContain("if(!token || active.access_token!==token)throw error('session')");
     expect(nextWeb).toContain('uri={selectedplanresolveduri}');
     expect(nextWeb).not.toContain('href={selectedplan.uri}');
     expect(expoViewer).toContain("resolvemediaref(planuri, { cachedisk: false })");

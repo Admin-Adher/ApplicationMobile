@@ -1,6 +1,7 @@
-import {resolve} from 'node:path';
+import {createRequire} from 'node:module';
+import {dirname,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {afterEach,beforeAll,beforeEach,describe,expect,it,vi} from 'vitest';
+import {afterAll,afterEach,beforeAll,beforeEach,describe,expect,it,vi} from 'vitest';
 
 const mocks=vi.hoisted(()=>({
   client:vi.fn(),session:vi.fn(),rpc:vi.fn(),from:vi.fn(),visible:vi.fn(),rate:vi.fn(),sign:vi.fn(),
@@ -30,9 +31,16 @@ function read(body:unknown=input,signal?:AbortSignal,platform='web'){
 }
 function calls(){return mocks.rpc.mock.calls.map(([name])=>name);}
 beforeAll(async()=>{
+  // CI installs the web SDK separately from the Expo SDK. Resolve its ESM
+  // entry from the importing server module before loading the route.
+  const web=createRequire(resolve(import.meta.dirname,'../vercel-app/lib/server-auth.ts'));
+  const manifest=web.resolve('@supabase/supabase-js/package.json');
+  vi.doMock(resolve(dirname(manifest),web(manifest).module),()=>({createClient:mocks.client}));
+  vi.stubGlobal('fetch',()=>{throw Error('Unexpected network request');});
   const url=pathToFileURL(resolve(import.meta.dirname,'../vercel-app/app/api/storage/resolve/route.ts')).href;
   post=(await import(/* @vite-ignore */ url)).POST;
 });
+afterAll(()=>{vi.unstubAllGlobals();});
 beforeEach(()=>{
   vi.resetAllMocks();
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://test.invalid');
