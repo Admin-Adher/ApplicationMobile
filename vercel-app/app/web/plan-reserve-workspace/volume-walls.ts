@@ -129,7 +129,7 @@ function localDirections(rings:Point[][],w:number,h:number) {
   return [...new Set(hints.sort((a,b)=>b.area-a.area).map(h=>h.degree))].slice(0,6);
 }
 
-export function traceVolumeWalls(raster:SheetPixels, footprints:Point[][]):WallTrace[] {
+export function traceVolumeWalls(raster:SheetPixels, footprints:Point[][], fineInk?:Uint8Array):WallTrace[] {
   const {width:w,height:h,pixels}=raster,edge=Math.max(w,h);
   if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||w<32||h<32||edge>2400||
     w*h>4_000_000||w*h!==pixels.length||!footprints.length||footprints.length>1365||
@@ -140,7 +140,13 @@ export function traceVolumeWalls(raster:SheetPixels, footprints:Point[][]):WallT
   const ink=new Uint8Array(w*h);
   for(let i=0;i<ink.length;i++) {
     const p=pixels[i];
-    ink[i]=Number((p&255)+(p>>>8&255)+(p>>>16&255)<3*138);
+    const r=p&255,g=p>>>8&255,b=p>>>16&255;
+    // Ignore coloured markup when tracing pale technical drawings.
+    if(fineInk?.[i]===2){
+      // A thin leader wholly inside a verified frame is not a partition.
+      if(r+g+b>=3*92)continue;
+    }
+    ink[i]=Number(fineInk?.[i]===1 || (r+g+b<3*138 && (!fineInk||Math.max(r,g,b)-Math.min(r,g,b)<52)));
   }
   // Separate detached wings before voting on their wall directions. An
   // extra stretch of ink in one wing must not suppress a parallel line

@@ -1,3 +1,4 @@
+import { finePartitions, type FineDetail } from './volume-fine-walls';
 import { measuredBays, type Bay } from './volume-bays';
 import { restoreWalkway } from './volume-walkway';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
@@ -79,10 +80,11 @@ function tilted(rooms:PlanFeature[],w:number,h:number) {
   }).length>=2);
 }
 
-function supportedRim(polygon:Point[] | undefined,near:Uint8Array,w:number,h:number,ratio:number) {
+function supportedRim(polygon:Point[] | undefined,near:Uint8Array,w:number,h:number,ratio:number,closed=false) {
   if (!polygon || polygon.length<3 || polygon.length>512 ||
       polygon.some(p=>!(p.x>=0 && p.x<=100 && p.y>=0 && p.y<=100))) return false;
   let hits=0, count=0;
+  let gap=0,first=-1,maxGap=0;
   for (let i=0;i<polygon.length;i++) {
     const a=polygon[i], b=polygon[(i+1)%polygon.length];
     const n=Math.ceil(Math.hypot((b.x-a.x)*w,(b.y-a.y)*h)/200);
@@ -90,11 +92,15 @@ function supportedRim(polygon:Point[] | undefined,near:Uint8Array,w:number,h:num
     for (let j=0;j<n;j++) {
       const x=Math.floor((a.x+(b.x-a.x)*j/n)*w/100);
       const y=Math.floor((a.y+(b.y-a.y)*j/n)*h/100);
-      if (x<w && y<h && near[y*w+x]) hits++;
+      if (x<w && y<h && near[y*w+x]) {
+        if(first<0)first=count;
+        gap=0;
+        hits++;
+      } else if(closed)maxGap=Math.max(maxGap,++gap);
       count++;
     }
   }
-  return count>0 && hits>=count*ratio;
+  return count>0 && hits>=count*ratio && (!closed || Math.max(maxGap,gap+first)<count*.225);
 }
 
 // A label inside a rectangular drawing grid can be associated with an
@@ -115,7 +121,7 @@ export function volumeSupportedRooms(raster:SheetPixels | undefined,analysis:Pla
 // Rasterize in the original percent-of-page coordinate system. Only
 // accepted rooms can support a building. An independently detected
 // terrace may extend its slab but never becomes an enclosed room.
-function supportMask(w:number,h:number,analysis:PlanAnalysis,rooms:PlanFeature[],mask=new Uint8Array(w*h),weight=2) {
+function supportMask(w:number,h:number,analysis:PlanAnalysis,rooms:PlanFeature[],mask:Uint8Array=new Uint8Array(w*h),weight=2) {
   let work = 0;
   function paint(polygon:Point[] | undefined,weight:number) {
     if (!polygon || polygon.length < 3 || polygon.length > 512 ||
@@ -251,12 +257,28 @@ function boundaries(mask:Uint8Array,w:number,h:number) {
     // A compressed oblique drawing can exceed the vertex budget even
     // after the stair steps are paired. Drop exact in-line points only,
     // leaving the topology and the downstream limits unchanged.
-    const simple=corners.length<=512 ? corners : corners.filter((p,i)=>{
+    let simple=corners.length<=512 ? corners : corners.filter((p,i)=>{
       const a=corners[(i+corners.length-1)%corners.length],b=corners[(i+1)%corners.length];
       const dx=Math.round((p.x-a.x)*w/100),dy=Math.round((p.y-a.y)*h/100);
       const ux=Math.round((b.x-p.x)*w/100),uy=Math.round((b.y-p.y)*h/100);
       return dx*uy!==dy*ux || dx*ux+dy*uy<=0;
     });
+    // A long diagonal assembled from many little pixel steps can still
+    // exceed the ring budget. Shorten only monotone runs with a deviation
+    // strictly below one pixel. Never skip adjacent corners or a reversal
+    // (e.g. the two sides of a slot). Preserve the original point limits.
+    if(simple.length>512){
+      let keepAt=-1;
+      simple=simple.filter((p,i,path)=>{
+        if(!i||i===path.length-1||i===keepAt)return true;
+        const a=path[i-1],b=path[i+1];
+        const dx=Math.round((p.x-a.x)*w/100),dy=Math.round((p.y-a.y)*h/100);
+        const ux=Math.round((b.x-p.x)*w/100),uy=Math.round((b.y-p.y)*h/100);
+        if(dx*ux<0 || dy*uy<0 || Math.abs(dx*uy-dy*ux)>=Math.hypot(dx+ux,dy+uy))return true;
+        keepAt=i+1;
+        return false;
+      });
+    }
     total+=simple.length;
     if (simple.length<4 || simple.length>512 || total>4096) return [];
     rings.push(simple);
@@ -264,7 +286,158 @@ function boundaries(mask:Uint8Array,w:number,h:number) {
   return rings;
 }
 
-export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[],bays:Bay[]=[]):Point[][] {
+type Support = {
+  w:number; h:number; n:number; extent:number;
+  support:Uint8Array; slab:Uint8Array; tmp:Uint8Array; queue:Uint32Array;
+  rooms:PlanFeature[];
+};
+
+function restoreLabelledFloor(context:Support,anchors:Point[],paired:Uint8Array,near:Uint8Array,rim:Uint8Array){
+  // A room label alone cannot create a floor. When it falls in a
+  // closed pocket bordered by measured rooms and paired wall ink,
+  // restore the visible floor only, never a room or a pin binding.
+  if(!anchors.length||anchors.length>128)return;
+  const {w,h,n,extent,tmp,slab,queue}=context;
+  // A printed caption or a leader line may occupy the exact
+  // anchor. Require an actual patch, not a single adjacent pixel.
+  near.fill(0);
+  for(const p of anchors)if(p.x>0&&p.x<100&&p.y>0&&p.y<100)
+    near[Math.floor(p.x*w/100)+w*Math.floor(p.y*h/100)]=1;
+  filter(near,tmp,w,Math.round(extent*.015),true);
+  const buffer=Math.round(extent*.004);
+  const enclosed=new Uint8Array(n);
+  // A measured room ends at the far face of a shared wall.
+  const contactDepth=buffer+1+Math.ceil(extent*.008);
+  for(let i=0;i<n;i++)rim[i]=slab[i]||paired[i];
+  filter(rim,tmp,w,buffer,true);
+  components(rim,w,queue,(size,border,used)=>{
+    if(border||size<n*.001||size>n*.1)return;
+    let seed=0,contact=0;
+    let left=w,right=0,top=h,bottom=0;
+    for(let j=0;j<used;j+=2){
+      const y=Math.floor(queue[j]/w);
+      left=Math.min(left,queue[j]%w);right=Math.max(right,queue[j+1]%w);
+      top=Math.min(top,y);bottom=Math.max(bottom,y);
+      for(let k=queue[j];k<queue[j+1];k++){
+        seed+=near[k];
+        const x=k%w;
+        if((x>=contactDepth&&slab[k-contactDepth])||(x+contactDepth<w&&slab[k+contactDepth])||
+          slab[k-w*contactDepth]||slab[k+w*contactDepth])contact++;
+      }
+    }
+    if(seed<n*.00006||contact<Math.sqrt(size)*.7||size<(right-left)*(bottom-top)*.34)return;
+    for(let j=0;j<used;j+=2)enclosed.fill(1,queue[j],queue[j+1]);
+  });
+  if(enclosed.includes(1)){
+    filter(enclosed,tmp,w,buffer,true);
+    for(let i=0;i<n;i++)if(enclosed[i])slab[i]=1;
+  }
+}
+
+function verifyFrames(context:Support,long:Uint8Array,paired:Uint8Array){
+  const {w,h,n,extent,tmp,slab,support,queue,rooms}=context;
+  // On dimensioned plans, short leaders can cut notches into a
+  // measured room. Accept only nearly rectangular closed faces with
+  // four long printed sides, adjacent wall ink and interior support.
+  const frames=new Uint8Array(n);
+  filter(long,tmp,w,Math.max(1,Math.round(extent*.002)),true);
+  components(long,w,queue,(size,border,used)=>{
+    if(border||size<n*.015||size>n*.15)return;
+    let l=w,r=0,t=h,b=0,hits=0,seen=0;
+    for(let j=0;j<used;j+=2){
+      const y=Math.floor(queue[j]/w);
+      l=Math.min(l,queue[j]%w);r=Math.max(r,queue[j+1]%w);
+      t=Math.min(t,y);b=Math.max(b,y+1);
+      for(let k=queue[j];k<queue[j+1];k++){
+        if(support[k]===2)hits++;
+        if(slab[k])seen++;
+      }
+    }
+    if(size<(r-l)*(b-t)*.94||Math.min(r-l,b-t)<extent*.072)return;
+    if(hits<size*.58&&seen<size*.80){
+      // A tiny measured island is sometimes all that is left around
+      // a printed caption. Require another measured room beside the
+      // enclosure and long paired strokes on its perimeter.
+      if(hits<size*.005||seen<size*.04)return;
+      let inside=false,adjacent=false;
+      for(const room of rooms){
+        if(room.kind!=='room'||room.axis||room.reference||room.candidate||room.confirmed)continue;
+        const x=room.x*w/100,y=room.y*h/100;
+        if(x>l&&x<r&&y>t&&y<b)inside=true;
+        else if(x>l-extent*.12&&x<r+extent*.12&&y>t-extent*.12&&y<b+extent*.12)adjacent=true;
+      }
+      if(!inside||!adjacent)return;
+      let pairedEnds=0;
+      const margin=Math.ceil(extent*.011);
+      for(let y=t;y<b;y++)for(let d=0;d<=margin;d++){
+        if((l>=d&&paired[y*w+l-d])||(r+d<w&&paired[y*w+r+d])){pairedEnds++;break;}
+      }
+      for(let x=l;x<r;x++)for(let d=0;d<=margin;d++){
+        if(paired[(t-d)*w+x]||paired[(b+d)*w+x]){pairedEnds++;break;}
+      }
+      if(pairedEnds<(b-t+r-l)*.48)return;
+    }
+    // Suppress weak leaders across the verified interior, including
+    // those which themselves cut a slit in the observed face.
+    for(let y=t;y<b;y++)frames.fill(1,y*w+l,y*w+r);
+    for(let i=0;i<used;i+=2)slab.fill(1,queue[i],queue[i+1]);
+  });
+  if(frames.includes(1)){
+    filter(frames,tmp,w,Math.max(1,Math.round(extent*.004)),false);
+    const expanded=slab.slice();
+    filter(expanded,tmp,w,Math.max(1,Math.round(extent*.002)),true);
+    for(let i=0;i<n;i++)if(frames[i]&&expanded[i])slab[i]=1;
+  }
+  return frames;
+}
+
+// Only retry a poorly supported orthogonal sheet. Existing high-confidence
+// drawings do not pay for the additional scans or change their geometry.
+function restoreFineDrawing(context:Support,raster:SheetPixels,analysis:PlanAnalysis,walls:Uint8Array,detail?:FineDetail){
+  const {w,h,n,extent,support,slab,tmp,queue,rooms}=context;
+  let inside=0,present=0;
+  for(let k=0;k<n;k++)if(support[k]===2){inside++;present+=slab[k];}
+  if(inside<=n*.012 || present>=inside*.58)return;
+  const {straight,paired,cores,long}=finePartitions(raster);
+  const near=paired.slice();
+  filter(near,tmp,w,Math.max(3,Math.round(extent*.004)),true);
+  const rim=straight.slice();
+  filter(rim,tmp,w,Math.max(2,Math.round(extent*.002)),true);
+  const measured=rooms.filter(room=>room.kind==='room'&&!room.axis&&!room.reference &&
+    supportedRim(room.polygon,near,w,h,.26) && supportedRim(room.polygon,rim,w,h,.68,true));
+  if(!measured.length)return;
+  supportMask(w,h,{...analysis,interiors:[]},measured,slab,1);
+  for(let k=0;k<n;k++)if(paired[k])walls[k]=1;
+  // Some labels cover only part of a printed room. Recover enclosed
+  // regions with measured support, keeping unmarked voids open.
+  for(let k=0;k<n;k++)rim[k]=straight[k]||walls[k];
+  filter(rim,tmp,w,Math.max(1,Math.round(extent*.0015)),true);
+  filter(rim,tmp,w,Math.max(1,Math.round(extent*.0015)),false);
+  components(rim,w,queue,(size,border,used)=>{
+    if(border || size<8 || size>n*.17)return;
+    let hits=0,edge=0;
+    for(let j=0;j<used;j+=2)for(let k=queue[j];k<queue[j+1];k++){
+      if(support[k]===2)hits++;
+      if(near[k])edge++;
+    }
+    if(hits>=size*.23 && edge>Math.sqrt(size)*2)for(let i=0;i<used;i+=2)slab.fill(1,queue[i],queue[i+1]);
+  });
+  restoreLabelledFloor(context,detail?.anchors??[],paired,near,rim);
+  const frames=verifyFrames(context,long,paired);
+  if(!detail)return;
+  // Only add printed wall cores next to a measured room boundary.
+  // Exclude parallel dimensions crossing the middle of a room.
+  for(let i=0;i<n;i++)near[i]=support[i]===2?1:0;
+  const inner=near.slice();
+  filter(near,tmp,w,Math.round(extent*.009),true);
+  filter(inner,tmp,w,Math.round(extent*.006),false);
+  for(let i=0;i<n;i++)if(!near[i]||inner[i])cores[i]=0;
+  for(let i=0;i<n;i++)if(frames[i]&&!cores[i])cores[i]=2;
+  detail.ink=cores;
+}
+
+export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[],bays:Bay[]=[],detail?:FineDetail):Point[][] {
+  if(detail)delete detail.ink;
   if (!raster || !rooms.length || rooms.length>512 || (analysis.interiors?.length??0)>2048) return [];
   const {width:w,height:h,pixels}=raster, n=w*h, extent=Math.max(w,h);
   if (!validSize(w,h) || pixels.length!==n || !(analysis.width>0 && analysis.height>0) ||
@@ -357,6 +530,8 @@ export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnal
     }
     supportMask(w,h,{...analysis,interiors:[]},closed,slab,1);
   }
+  if(!oblique && rooms.length>=2)
+    restoreFineDrawing({w,h,n,extent,support,slab,tmp,queue,rooms},raster,analysis,walls,detail);
   const enclosures=measuredBays(raster,analysis,rooms);
   if(enclosures.length){
     const repairs:PlanFeature[]=enclosures.map(({outline})=>({

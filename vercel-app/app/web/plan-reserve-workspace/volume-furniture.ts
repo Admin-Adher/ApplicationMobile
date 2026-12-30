@@ -1,6 +1,8 @@
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligence';
 import { insideRoom } from './volume-geometry';
+import { fitBedFrames, type BedContext } from './volume-bed-frames';
+import { dashedMattress } from './volume-bed-dashes';
 
 type Patch=Point & { area:number; xx:number; xy:number; yy:number };
 
@@ -58,7 +60,15 @@ function patches(ink:Uint8Array,w:number,h:number,polygons:Point[][],seen:Uint8A
 // A mattress is not just a rectangle. Require two independently enclosed
 // pillows, matching side lines and foot, an oblique blanket fold beside the
 // pillows and a clear central fabric panel. No semantic labels or templates.
-export function traceBeds(raster:SheetPixels,rooms:PlanFeature[],footprints:Point[][]=[]):Point[][] {
+export function traceBeds(raster:SheetPixels,rooms:PlanFeature[],footprints?:Point[][]):Point[][];
+export function traceBeds(raster:SheetPixels,rooms:PlanFeature[],footprints:Point[][],context:BedContext):ReturnType<typeof fitBedFrames>;
+export function traceBeds(raster:SheetPixels,rooms:PlanFeature[],footprints:Point[][]=[],context?:BedContext) {
+  const frames:Point[][]|undefined=context?[]:undefined;
+  const beds=detectBeds(raster,rooms,footprints,frames);
+  return context&&frames?fitBedFrames(beds,frames,context):beds;
+}
+
+function detectBeds(raster:SheetPixels,rooms:PlanFeature[],footprints:Point[][],frames?:Point[][]):Point[][] {
   const {pixels,width:w,height:h}=raster;
   const polygons=rooms.filter(room=>room.kind==='room'&&!room.axis && room.polygon && room.polygon.length>=3 &&
     room.polygon.length<=512 && room.polygon.every(p=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100))
@@ -78,9 +88,9 @@ export function traceBeds(raster:SheetPixels,rooms:PlanFeature[],footprints:Poin
     ink[i]=Number(tone[i]<=226);
   }
   const accepted:Point[][]=[];
-  const budget={remaining:2200};
+  const budget={remaining:2200,frames:64,dashed:240};
   const scan=(mask:Uint8Array)=>matchBeds(patches(mask,w,h,areas,seen,queue),
-    w,h,ink,polygons,rings,accepted,budget);
+    w,h,ink,tone,polygons,rings,accepted,budget,frames);
   scan(ink);
   // A black dashed axis can split two pale pillows. Allow an independent
   // second segmentation across thin dark strokes flanked by clear paper.
@@ -118,11 +128,11 @@ export function traceBeds(raster:SheetPixels,rooms:PlanFeature[],footprints:Poin
   return accepted;
 }
 
-function matchBeds(pool:Patch[],w:number,h:number,ink:Uint8Array,polygons:Point[][],
-  rings:Point[][],accepted:Point[][],budget:{remaining:number}){
+function matchBeds(pool:Patch[],w:number,h:number,ink:Uint8Array,tone:Uint8Array,polygons:Point[][],
+  rings:Point[][],accepted:Point[][],budget:{remaining:number;frames:number;dashed:number},frames?:Point[][]){
   const insideSlab=(p:Point)=>rings.reduce((odd,r)=>odd!==insideRoom(p,r),false);
   const pct=(x:number,y:number)=>({x:x*100/w,y:y*100/h});
-  const found:{a:Patch;b:Patch;corners:Point[]}[]=[];
+  const found:{a:Patch;b:Patch;corners:Point[];frame:boolean}[]=[];
   for(let i=0;i<pool.length;i++)for(let j=i+1;j<pool.length;j++){
     const a=pool[i],b=pool[j];
     if(Math.min(a.area,b.area)<.76*Math.max(a.area,b.area))continue;
@@ -140,7 +150,13 @@ function matchBeds(pool:Patch[],w:number,h:number,ink:Uint8Array,polygons:Point[
     const cx=(a.x+b.x)/2,cy=(a.y+b.y)/2;
     const center=pct(cx,cy);
     const eligible=polygons.filter(poly=>insideRoom(center,poly));
-    if(!eligible.length&&!insideSlab(center))continue;
+    // At a larger drawing scale dark mattress borders can be classified as
+    // three walls around a hole. Keep this hypothesis separate from beds:
+    // it must also pass the wall, ring and surrounding floor checks.
+    const depth=eligible.length?1:rings.reduce((n,r)=>n+Number(insideRoom(center,r)),0);
+    const frame=depth===2;
+    if(depth%2===0&&(!frame||!frames||d<28||d>95||
+      Math.min(a.area,b.area)<.90*Math.max(a.area,b.area)||--budget.frames<0))continue;
     for(const dir of [-1,1]){
       const ax=x*dir,ay=y*dir;
       // u advances toward the foot, v goes from left to right at the head.
@@ -168,13 +184,19 @@ function matchBeds(pool:Patch[],w:number,h:number,ink:Uint8Array,polygons:Point[
         }
         return best;
       }
-      const foot=peak(1.95,3.35,u=>line(u,-.91,u,.91),.86);
+      const dashed=!frame&&rings.length&&d>=12&&d<=42&&budget.dashed-- > 0?dashedMattress(d,line,(u,v)=>{
+        const col=Math.floor(cx+v*ax-u*ay),row=Math.floor(cy+v*ay+u*ax);
+        return col>=0&&col<w&&row>=0&&row<h&&tone[row*w+col]<118;
+      }):undefined;
+      const foot=dashed?.foot??peak(frame?1.76:1.95,frame?2.16:3.35,u=>line(u,-.91,u,.91),frame ? .94 : .86);
       if(!foot)continue;
-      const left=peak(.90,1.31,v=>line(.12,-v,foot,-v),.69);
-      const right=peak(.90,1.31,v=>line(.12,v,foot,v),.69);
+      const left=dashed?.left??peak(.90,1.31,v=>line(.12,-v,foot,-v),.69);
+      const right=dashed?.right??peak(.90,1.31,v=>line(.12,v,foot,v),.69);
       if(!left||!right||Math.abs(left-right)>.28)continue;
-      const head=peak(.26,.64,u=>line(-u,-.9,-u,.9),.51);
+      const head=dashed?.head??peak(.26,.64,u=>line(-u,-.9,-u,.9),.51);
       if(!head || (foot+head)/(left+right)<.96 || (foot+head)/(left+right)>1.72)continue;
+      if(frame&&(Math.abs(left-right)>.08||head>.39||
+          line(.12,-left,foot,-left)<.94||line(.12,right,foot,right)<.94||line(-head,-.9,-head,.9)<.86))continue;
       // A room label may overlap the side of a bed. Keep the centre
       // clear if the overall panel contains more than a single grid line.
       let inner=0,core=0;
@@ -184,9 +206,19 @@ function matchBeds(pool:Patch[],w:number,h:number,ink:Uint8Array,polygons:Point[
         if(Math.abs(v)<.39)core+=hit;
       }
       const area=d2*(foot-1.08)*1.6;
-      if(inner>.16*area || (inner>.1*area && core>.03*area))continue;
-      let fold=false;
+      if(inner>.16*area || ((frame||dashed)?core>.10*area:inner>.1*area && core>.03*area))continue;
+      let fold=!!dashed;
       for(const side of [-1,1]) {
+        if(frame){
+          // A shallow oblique fold separates two pillow tops from the
+          // blanket. A straight cupboard shelf must not score as a fold.
+          for(let near=.19;near<=.31&&!fold;near+=.015)for(let drift=.15;drift<=.29;drift+=.015){
+            if(line(near,.77*side,near+drift,-.68*side)>.89 &&
+              line(near+.15,.77*side,near+drift+.15,-.68*side)<.15 &&
+              line(near,-.68*side,near+drift,.77*side)<.55){fold=true;break;}
+          }
+          continue;
+        }
         for(let near=.27;near<=.52&&!fold;near+=.055) for(let drift=.30;drift<=.60;drift+=.06) {
           if(line(near,.77*side,near+drift,-.68*side)>.81 &&
             line(near+.19,.77*side,near+drift+.19,-.68*side)<.25){fold=true;break;}
@@ -194,17 +226,18 @@ function matchBeds(pool:Patch[],w:number,h:number,ink:Uint8Array,polygons:Point[
       }
       if(!fold)continue;
       const samples=[[0,-.7],[0,.7],[foot-.08,-left+.1],[foot-.08,right-.1],[foot/2,0]];
-      const fits=(!eligible.length || eligible.some(poly=>samples.every(([u,v])=>insideRoom(point(u,v),poly)))) &&
-        (!rings.length || samples.every(([u,v])=>insideSlab(point(u,v))));
+      if(!frame && ((eligible.length && !eligible.some(poly=>samples.every(([u,v])=>insideRoom(point(u,v),poly)))) ||
+        (rings.length && !samples.every(([u,v])=>insideSlab(point(u,v))))))continue;
       const corners=[point(-head,-left),point(-head,right),point(foot,right),point(foot,-left)];
-      if(fits&&corners.every(p=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100))found.push({a,b,corners});
+      if(corners.every(p=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100))found.push({a,b,corners,frame});
     }
   }
   for(const hit of found){
-    if(found.some(other=>other!==hit &&
+    if(found.some(other=>other!==hit && other.frame===hit.frame &&
       (hit.a===other.a||hit.a===other.b||hit.b===other.a||hit.b===other.b)))continue;
     const [a,,c]=hit.corners;
     const center={x:(a.x+c.x)/2,y:(a.y+c.y)/2};
-    if(!accepted.some(r=>insideRoom(center,r)))accepted.push(hit.corners);
+    const target=hit.frame?frames:accepted;
+    if(target&&!target.some(r=>insideRoom(center,r)))target.push(hit.corners);
   }
 }

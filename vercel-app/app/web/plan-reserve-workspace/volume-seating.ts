@@ -2,13 +2,14 @@ import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { WallTrace } from './volume-walls';
 import { insideRoom } from './volume-geometry';
+import { sectionalCouches } from './volume-seat-couch';
 
 type Seating={sofas:Point[][];armchairs:Point[][];lowTables:Point[][];sideTables:Point[][];rugs:Point[][]};
 type Patch={x:number;y:number;cx:number;cy:number;w:number;h:number;area:number};
 
 // Connected clear patches are measured in the local glazing axes. A crop
 // edge or an arbitrary room boundary must never close an open symbol.
-function patches(pixels:Uint32Array,w:number,left:number,top:number,right:number,bottom:number,u:number,v:number) {
+function patches(pixels:Uint32Array,w:number,left:number,top:number,right:number,bottom:number,u:number,v:number,maxArea=2600) {
   const cols=right-left,rows=bottom-top,n=cols*rows;
   if(cols<20||rows<20||n>400000)return [];
   const mask=new Uint8Array(n),q=new Int32Array(n);
@@ -28,7 +29,7 @@ function patches(pixels:Uint32Array,w:number,left:number,top:number,right:number
       if(x===0||x===cols-1||p<cols||p>=n-cols){edge=true;continue;}
       add(p-1);add(p+1);add(p-cols);add(p+cols);
     }
-    if(edge||size<18||size>2600)continue;
+    if(edge||size<18||size>maxArea)continue;
     let l=Infinity,r=-Infinity,t=Infinity,b=-Infinity,sx=0,sy=0;
     for(let i=0;i<size;i++){
       const x=left+q[i]%cols+.5,y=top+Math.floor(q[i]/cols)+.5;
@@ -189,6 +190,11 @@ export function traceSeating(sheet:SheetPixels,footprints:Point[][],sliders:Wall
         break;
       }
     }
+  }
+  if(!out.sofas.length){
+    const groups=sectionalCouches(sheet,footprints,onSlab,(l,t,r,b,limit)=>patches(pixels,w,l,t,r,b,1,0,limit));
+    out.sofas=groups.sofas;
+    out.lowTables=groups.lowTables;
   }
   return out;
 }

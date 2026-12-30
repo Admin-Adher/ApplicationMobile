@@ -1,4 +1,5 @@
 import { printedHeights, printedScale } from './volume-heights';
+import type { FineDetail } from './volume-fine-walls';
 import type { Bay } from './volume-bays';
 import { corroboratedCover, traceCover } from './volume-cover';
 import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
@@ -201,12 +202,15 @@ export async function sheetGeometry(
     // Use this page's measured polygons (including its own rejections)
     // for the vestibule check only, never for labels or pin assignment.
     if(structure!==candidates)accessRooms=measured;
-    const footprints=volumeFootprint(raster,analysis,measured,bays);
+    const detail:FineDetail={
+      anchors:features.filter(f=>f.kind==='room'&&!f.axis&&!f.reference&&!f.polygon&&!f.candidate&&!f.confirmed),
+    };
+    const footprints=volumeFootprint(raster,analysis,measured,bays,detail);
     if(raster&&footprints.length){
       const {refineWallJoints,traceVolumeOpenings,traceBeds,traceStairFlights,clipStairWalls,traceGallery,
         traceSliders,traceTerraceEdges,tracePassage,lateralReturns,traceOutdoor,traceSanitary,traceSeating,
         completeReturns,refinePerimeters}=tools;
-      registrationWalls=traceVolumeWalls(raster,footprints);
+      registrationWalls=traceVolumeWalls(raster,footprints,detail.ink);
       const joined=refineWallJoints(completeReturns(raster,registrationWalls,bays),raster.width,raster.height);
       const gallery=traceGallery(raster,joined,footprints);
       const glass=traceSliders(raster,gallery.walls,footprints);
@@ -218,13 +222,15 @@ export async function sheetGeometry(
       const outdoor=traceOutdoor(raster,analysis.interiors,glass.sliders,footprints);
       const perimeter=refinePerimeters(raster,footprints,lateralReturns(raster,passage.walls,glass.sliders,footprints),
         glass.sliders,stairs,[...gallery.rails,...terraces.edges],measured,outdoor);
-      const structuralWalls=clipStairWalls(perimeter.walls,flights);
-      const openings=traceVolumeOpenings(raster,structuralWalls,perimeter.footprints);
-      const beds=traceBeds(raster,measured,footprints);
+      const walls=clipStairWalls(perimeter.walls,flights);
+      const openings=traceVolumeOpenings(raster,walls,perimeter.footprints);
+      const {beds,structuralWalls,footprints:floor}=traceBeds(raster,measured,footprints,{
+        structuralWalls:walls,footprints:perimeter.footprints,openings:[...openings,...glass.sliders],stairs,
+      });
       const cover=traceCover(raster,footprints,stairs);
       const fixtures=traceSanitary(raster,perimeter.footprints);
       const seating=traceSeating(raster,perimeter.footprints,glass.sliders);
-      surfaces={...outdoor,...fixtures,...seating,decks:perimeter.decks,footprints:perimeter.footprints,texture:image,structuralWalls,openings,beds,stairs,stairRuns,cover,
+      surfaces={...outdoor,...fixtures,...seating,decks:perimeter.decks,footprints:floor,texture:image,structuralWalls,openings,beds,stairs,stairRuns,cover,
         thresholds:passage.thresholds,posts:gallery.posts,rails:perimeter.rails,sliders:glass.sliders};
     }
   }
