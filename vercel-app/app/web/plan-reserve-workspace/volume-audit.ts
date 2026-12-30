@@ -1,3 +1,6 @@
+import { deckPairs } from './volume-deck-pairs';
+import { deckSeats } from './volume-deck-seats';
+import { terraceArmchairs } from './volume-seating';
 import { deskReturns } from './volume-desk-returns';
 import { bayCabinets } from './volume-bay-cabinets';
 import { bedsideFurniture } from './volume-bedside';
@@ -960,11 +963,12 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
   // settled. Never close a doorway or cut a wall to fit a guessed symbol.
   if(!options?.conservative&&!final.flags.size&&final.level.structuralWalls&&final.level.beds?.length&&
      !['wall','door','stairs','glazing','slab','sanitary','furniture','evidence'].some(k=>watch.has(k as Kind))){
-    type Item='nightstands'|'consoles'|'bayCabinets'|'benches'|'tables'|'armchairs';
+    type Item='nightstands'|'consoles'|'bayCabinets'|'benches'|'tables'|'armchairs'|'chairs'|'loungers';
     const accept=(groups:Partial<Record<Item,Point[][]>>,walls=final.level.structuralWalls!)=>{
       const source=final.level;
       if(!walls.length||walls.length>512||walls.some(l=>!valid(l.a)||!valid(l.b)||dist(l.a,l.b)===0))return;
       const adjusted={...source,structuralWalls:walls};
+      if(groups.chairs?.length&&!source.chairs?.length)adjusted.slattedSeating=true;
       const fixed=[...walls,...secondary(source).flatMap(g=>g??[]),...source.sliders??[],...source.jambs??[]];
       const occupied=[...furniture.flatMap(k=>k==='rugs'?[]:source[k]??[]),...source.stairs??[]];
       const added:Point[][]=[];
@@ -997,6 +1001,12 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       const kept=new Set(walls);
       for(const l of source.structuralWalls??[])if(!kept.has(l))mark('wall',l.a,l.b);
     };
+    const pairs=deckPairs(sheet,final.level);
+    if(pairs.loungers.length&&pairs.loungers.length===pairs.tables.length)accept(pairs);
+    const patio=deckSeats(sheet,final.level);
+    if(patio.chairs.length&&patio.chairs.length===patio.tables.length)accept(patio);
+    const armchairs=terraceArmchairs(sheet,final.level.coffeeTables??[],final.level.loungers??[],final.level.decks??[]);
+    if(armchairs.length)accept({armchairs});
     if(!final.level.bayCabinets?.length){
       const pair=bayCabinets(sheet,final.level);
       if(pair)accept({bayCabinets:pair.cabinets},pair.walls);

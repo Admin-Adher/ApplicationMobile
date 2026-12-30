@@ -483,7 +483,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       strip(pos(.46,.31),pos(.54,.31),depth*.04,top-.036,top-.03,chrome,chrome);
     }
   }
-  function patioPiece([a,b,c,d]:Point[],chair:boolean) {
+  function patioPiece([a,b,c,d]:Point[],chair:boolean,slats=false) {
     const span=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
     const mid=(p:Point,q:Point)=>({x:(p.x+q.x)/2,y:(p.y+q.y)/2});
     const frame:RGB=blue?[129,152,188]:[138,110,85];
@@ -491,6 +491,14 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const height=chair?.153:.12;
     strip(mid(a,b),mid(d,c),span*.69,0,height-.02,frame,frame);
     strip(mid(a,b),mid(d,c),span,height-.025,height,frame,top);
+    if(chair&&slats&&detail&&span>12){
+      const on=(p:Point,q:Point,u:number)=>({x:p.x+(q.x-p.x)*u,y:p.y+(q.y-p.y)*u});
+      const run=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
+      for(let j=0;j<7;j++){
+        const f=(j+.5)/7,start=on(a,d,f),end=on(b,c,f);
+        strip(on(start,end,.14),on(start,end,.98),run*.112,height,height+.006,frame,blue?[186,206,237]:[195,206,193]);
+      }
+    }
     if(chair)strip(a,d,span*.16,height-.02,.27,frame,top);
   }
   function roundTable([a,b,c]:Point[]) {
@@ -844,7 +852,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         for(const item of f[kind])mesh.livingPiece(item.map(screen),kind);
       for(const table of f.sideTables)mesh.roundTable(table.map(screen));
       for(const seat of f.loungers)mesh.lounger(seat.map(screen));
-      for(const chair of f.chairs)mesh.patioPiece(chair.map(screen),true);
+      for(const chair of f.chairs)mesh.patioPiece(chair.map(screen),true,f.slattedSeating);
       for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);
       for(const table of tables)mesh.roundTable(table);
       for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
