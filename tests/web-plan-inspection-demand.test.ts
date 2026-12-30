@@ -2,7 +2,7 @@ import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import * as React from 'react';
+import {createRequire} from 'node:module';
 
 const mocks=vi.hoisted(()=>({
   clips:vi.fn(),list:vi.fn(),wait:vi.fn(),portal:vi.fn(),state:[] as unknown[],index:0,
@@ -12,11 +12,14 @@ vi.mock('../vercel-app/app/inspection/client',()=>({webInspection:()=>mocks.list
 vi.mock('../vercel-app/app/inspection/web-queue',()=>({listClips:mocks.clips}));
 vi.mock('../vercel-app/app/inspection/session.module.css',()=>({default:{}}));
 vi.mock('../vercel-app/lib/plan-read-priority',()=>({waitForInspectionCatalog:mocks.wait}));
-vi.mock('react-dom',()=>({createPortal:mocks.portal}));
+// The Expo and web packages may have separate React installations.
+const webRequire=createRequire(resolve(import.meta.dirname,'../vercel-app/package.json'));
+const React=webRequire('react');
+vi.doMock(webRequire.resolve('react-dom'),()=>({createPortal:mocks.portal}));
 // The native test workspace has no browser. Exercise the real component's
 // mount effect and button with stable state slots, without mounting a camera.
-vi.mock('react',async original=>({
-  ...await original<typeof import('react')>(),
+vi.doMock(webRequire.resolve('react'),()=>({
+  ...React,
   useState(initial:unknown){
     const index=mocks.index++;
     if(index>=mocks.state.length)mocks.state[index]=initial;
