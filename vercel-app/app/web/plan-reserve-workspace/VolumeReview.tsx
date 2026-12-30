@@ -161,7 +161,7 @@ export function VolumeReview({quality,lang,showing,toggle,retry,label}:{
       {showing?t.hide:t.locate} ({report.sites.length})
     </button>}
     {controls.length>0&&<div>{t.learned} · {controls.map(k=>names[lang][k]).join(', ')}</div>}
-    {quality.shapes&&<VolumeShapeMemory key={review?.revision} memory={quality.shapes} lang={lang}/>}
+    {quality.shapes&&<VolumeShapeMemory key={'shapes-'+review?.revision} memory={quality.shapes} lang={lang}/>}
     {c&&<details className={css.feedback}>
       <summary>{lang==='fr'?'Lecture des passages':lang==='es'?'Lectura de pasos':'Doorway analysis'}</summary>
       <p>{c.width} × {c.height} px · {c.walls} {lang==='fr'?'segments de mur':lang==='es'?'segmentos de muro':'wall segments'} · {c.rooms} {lang==='fr'?'zones':lang==='es'?'zonas':'zones'}</p>
@@ -176,6 +176,6 @@ export function VolumeReview({quality,lang,showing,toggle,retry,label}:{
       {!c.interior&&<p>{lang==='fr'?'Aucun passage intérieur confirmé. Vérifiez le tracé PDF.':lang==='es'?'Sin pasos confirmados. Revise el PDF.':'No confirmed interior passages. Check the PDF.'}</p>}
     </details>}
     <small>{t.limits}</small>
-    {review&&<Feedback share={quality.share} key={review.revision} initial={review} lang={lang} retry={retry}/>}
+    {review&&<Feedback share={quality.share} key={'feedback-'+review.revision} initial={review} lang={lang} retry={retry}/>}
   </section>;
 }
