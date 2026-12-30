@@ -27,6 +27,7 @@ const request=(data:unknown,type='application/json; charset=utf-8',signal?:Abort
 
 describe('POST /api/volume-shapes',()=>{
   let post:(req:Request)=>Promise<Response>;
+  let openingShapes:(owner:string,projectId:string,org:string,signal:AbortSignal)=>Promise<unknown>;
   const send=vi.fn<typeof fetch>();
   const objects=new Map<string,{body:string;tag:string}>();
   const writes:string[]=[];
@@ -49,6 +50,8 @@ describe('POST /api/volume-shapes',()=>{
     // Keep the Next route out of Expo's static TypeScript graph.
     const url=pathToFileURL(resolve(import.meta.dirname,'../vercel-app/app/api/volume-shapes/route.ts')).href;
     post=(await import(/* @vite-ignore */ url)).POST;
+    const opening=pathToFileURL(resolve(import.meta.dirname,'../vercel-app/lib/volume-opening-shapes.ts')).href;
+    openingShapes=(await import(/* @vite-ignore */ opening)).openingShapes;
   });
   beforeEach(()=>{
     vi.stubGlobal('fetch',send);
@@ -78,11 +81,114 @@ describe('POST /api/volume-shapes',()=>{
     });
   });
   afterEach(()=>{
+    vi.useRealTimers();
     objects.clear();
     writes.length=0;
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.resetAllMocks();
+  });
+
+  describe('Optional authorized sheet opening',()=>{
+    const load=(identity=a,org='synthetic-org-a',signal=new AbortController().signal)=>
+      openingShapes(identity.owner,identity.projectId,org,signal);
+    it('uses the route object and returns only anonymous models plus the exact contributor flag',async()=>{
+      expect(await load()).toEqual(empty);
+      const model=await check(request(learn));
+      expect(model.contributed).toBe(true);
+      expect(model.models[0].values).not.toEqual(sample.values);
+      send.mockClear();
+      expect(await load()).toEqual(model);
+      for(const identity of [b,{...a,owner:b.owner},{...a,projectId:b.projectId}]){
+        expect(await load(identity)).toEqual({...model,contributed:false});
+      }
+      expect(await load(a,'synthetic-org-b')).toEqual({...model,contributed:false});
+      expect(send).toHaveBeenCalledTimes(5);
+      for(const [req,init] of send.mock.calls){
+        expect(req).toBeInstanceOf(Request);
+        const signed=req as Request;
+        expect(signed.method).toBe('GET');
+        expect(signed.body).toBeNull();
+        expect(signed.headers.get('accept-encoding')).toBe('identity');
+        expect(init).toMatchObject({redirect:'error',cache:'no-store'});
+        expect(objects.has(signed.url)).toBe(true);
+      }
+      expect(mocks.limit).toHaveBeenCalledTimes(1);
+      expect(mocks.auth).toHaveBeenCalledTimes(1);
+      expect(writes).toHaveLength(1);
+      await check(request(withdraw));
+      expect(await load()).toEqual(empty);
+      expect(writes).toHaveLength(2);
+    });
+    it('isolates preview branches and local data from production without a fallback key',async()=>{
+      const model=await check(request(learn));
+      vi.stubEnv('VERCEL_ENV','preview');
+      vi.stubEnv('VERCEL_GIT_COMMIT_REF','branch-a');
+      expect(await load()).toEqual(empty);
+      expect(await check(request(learn))).toEqual(model);
+      expect(await load()).toEqual(model);
+      vi.stubEnv('VERCEL_GIT_COMMIT_REF','branch-b');
+      expect(await load()).toEqual(empty);
+      vi.stubEnv('VERCEL_GIT_COMMIT_REF','  ');
+      expect(await load()).toBeUndefined();
+      vi.stubEnv('VERCEL_ENV','development');
+      expect(await load()).toEqual(empty);
+      vi.stubEnv('VERCEL_ENV','production');
+      expect(await load()).toEqual(model);
+      expect(writes).toHaveLength(2);
+    });
+    it('rejects invalid scopes, missing storage and a non-GET signature before fetching',async()=>{
+      mocks.configured.mockReturnValueOnce(false);
+      expect(await load()).toBeUndefined();
+      expect(await load({...a,owner:''})).toBeUndefined();
+      expect(await load({...a,projectId:' bad'})).toBeUndefined();
+      expect(await load(a,'')).toBeUndefined();
+      expect(mocks.sign).not.toHaveBeenCalled();
+      mocks.sign.mockResolvedValueOnce(new Request('https://test.invalid/',{method:'PUT'}));
+      expect(await load()).toBeUndefined();
+      expect(send).not.toHaveBeenCalled();
+    });
+    it('does not turn a failed or corrupt read into an empty model, retry or repair',async()=>{
+      send.mockResolvedValueOnce(status(403)).mockResolvedValueOnce(status(503))
+        .mockRejectedValueOnce(new TypeError('offline'))
+        .mockResolvedValueOnce(new Response('{}',{headers:{etag:'"v1"','content-length':'2'}}));
+      for(let i=0;i<4;i++)expect(await load()).toBeUndefined();
+      expect(send).toHaveBeenCalledTimes(4);
+      expect(writes).toHaveLength(0);
+    });
+    it('ignores a cancelled opening including cancellation while signing',async()=>{
+      const controller=new AbortController();
+      mocks.sign.mockImplementationOnce((url:string,init:RequestInit)=>{
+        controller.abort();
+        return new Request(url,init);
+      });
+      expect(await load(a,'org',controller.signal)).toBeUndefined();
+      expect(await load(a,'org',controller.signal)).toBeUndefined();
+      expect(mocks.sign).toHaveBeenCalledTimes(1);
+      expect(send).not.toHaveBeenCalled();
+    });
+    it.each(['sign','fetch','body'])('bounds the full read to 600 ms even if %s ignores abort',async phase=>{
+      vi.useFakeTimers();
+      let release!:()=>void;
+      if(phase==='sign')mocks.sign.mockImplementationOnce((url:string,init:RequestInit)=>
+        new Promise(resolve=>{release=()=>resolve(new Request(url,init));}));
+      if(phase==='fetch')send.mockImplementationOnce(()=>new Promise(resolve=>{release=()=>resolve(status(404));}));
+      if(phase==='body')send.mockResolvedValueOnce(new Response(new ReadableStream({
+        start(controller){release=()=>controller.close();},
+      }),{headers:{etag:'"v1"','content-length':'2'}}));
+      const done=vi.fn();
+      const pending=load().then(done);
+      await vi.advanceTimersByTimeAsync(599);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(done).toHaveBeenCalledWith(undefined);
+      expect(mocks.sign.mock.calls[0][1].signal.aborted).toBe(true);
+      release();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(send).toHaveBeenCalledTimes(phase==='sign'?0:1);
+      expect(writes).toHaveLength(0);
+    });
   });
 
   it('rejects malformed, oversized and noncanonical requests without authenticating or writing',async()=>{

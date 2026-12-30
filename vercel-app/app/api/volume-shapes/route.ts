@@ -3,10 +3,8 @@ import {authenticateRequest,createServiceClient,enforcePrivateMediaClient} from 
 import {openScope} from '../../../lib/copilot-scope';
 import {checkRateLimit} from '../../../lib/rateLimit';
 import {CopilotError} from '../../../lib/copilot-input';
-import {isR2Configured} from '../../../lib/r2';
-import {r2Client} from '../../../lib/r2-signing';
 import {community,parseCommunity} from '../../../lib/volume-community';
-import {createHash} from 'node:crypto';
+import {shapeStore} from '../../../lib/volume-opening-shapes';
 
 export const dynamic='force-dynamic';
 export const maxDuration=30;
@@ -33,19 +31,6 @@ async function parse(request:Request){
   }catch{return;}
 }
 
-// Separate private prefix, no caller-supplied key and no client R2 URL.
-// The only shared output is the set of coarsened category models.
-function storeURL(){
-  const account=process.env.R2_ACCOUNT_ID?.trim(),bucket=process.env.R2_BUCKET?.trim();
-  if(!isR2Configured()||!account||!bucket||!/^[a-f0-9]{32}$/i.test(account)||!/^[a-z0-9-]{3,63}$/.test(bucket))return;
-  const environment=process.env.VERCEL_ENV;
-  const branch=process.env.VERCEL_GIT_COMMIT_REF?.trim();
-  if(environment==='preview'&&!branch)return;
-  const name=environment==='production'?'production':environment==='preview'?'preview/'+branch:'local';
-  const key=createHash('sha256').update('volume-community-v1/'+name).digest('hex');
-  return 'https://'+account+'.r2.cloudflarestorage.com/'+bucket+'/private/volume-shapes-v1/'+key+'.json';
-}
-
 export async function POST(request:Request){
   try{
     const grant=await boundedRead(async signal=>{
@@ -69,16 +54,8 @@ export async function POST(request:Request){
       return {org:scope.org,change};
     },{signal:request.signal,timeoutMs:14000,retries:0});
     if(grant instanceof Response)return grant;
-    const url=storeURL();
-    if(!url)return respond(503);
-    const client=r2Client();
     const signal=AbortSignal.any([request.signal,AbortSignal.timeout(9500)]);
-    const result=await community(grant.change,grant.org,async args=>{
-      signal.throwIfAborted();
-      const signed=await client.sign(url,{...args,signal,redirect:'error',cache:'no-store'});
-      signal.throwIfAborted();
-      return fetch(signed,{signal,redirect:'error',cache:'no-store'});
-    });
+    const result=await community(grant.change,grant.org,shapeStore(signal));
     signal.throwIfAborted();
     return respond(200,{models:result.models,contributed:result.contributed});
   }catch(e){

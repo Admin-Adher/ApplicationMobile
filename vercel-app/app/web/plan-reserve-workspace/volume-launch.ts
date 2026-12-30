@@ -112,8 +112,8 @@ function grant(scope:VolumeRequest,
       if('error' in result)throw result.error;
       // Only hand off preferences after media() verified this exact sheet,
       // revision, owner and session. A direct take still works without them.
-      if(!matchedSheet && result.file.volumeChecks!==undefined){
-        const {volumeChecks,...ordinary}=result.file;
+      if(!matchedSheet && (result.file.volumeChecks!==undefined||result.file.volumeShapes!==undefined)){
+        const {volumeChecks,volumeShapes,...ordinary}=result.file;
         return ordinary;
       }
       delivered=matchedSheet;

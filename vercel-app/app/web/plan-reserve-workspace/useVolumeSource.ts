@@ -90,7 +90,7 @@ async function shapeKey(input:unknown[]){
 async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,token:string,signal:AbortSignal,joint=false){
   signal.throwIfAborted();
   return requestPlanFile({task:'plan',projectId,planId,page,lang},{
-    'X-BuildTrack-Elevation':'1',
+    'X-BuildTrack-Elevation':'1','X-BuildTrack-Volume-Extras':'1',
     ...(joint?{'X-BuildTrack-Joint':'1'}:{}),
     Authorization:'Bearer '+token,'X-BuildTrack-Client':'web',
     'X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
@@ -124,7 +124,7 @@ export function startVolumeRead(scope:VolumeRequest,options:{resume?:boolean;siz
 }
 
 export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:(step:Phase)=>void,
-  memo?:ReturnType<typeof shapeMemo>,launch?:VolumeLaunch):Promise<SheetGeometry & {initialMask?:number;initialHeights?:unknown}> {
+  memo?:ReturnType<typeof shapeMemo>,launch?:VolumeLaunch):Promise<SheetGeometry & {initialMask?:number;initialHeights?:unknown;initialShapes?:unknown}> {
   const { userId, projectId, planId, page, lang, pilotUrl } = ticket;
   signal.throwIfAborted();
   if (!projectId || !userId || !planId || !ticket.revision || !Number.isSafeInteger(page) ||
@@ -134,6 +134,7 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
   let result: SheetGeometry;
   let initialMask:number|undefined;
   let initialHeights:unknown;
+  let initialShapes:unknown;
   let pending:{key:string;shape:SheetGeometry}|undefined;
   if (pilotUrl !== undefined) {
     // openWebPdf owns the grant and revocation. Read the mounted bytes
@@ -208,8 +209,12 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
     signal.throwIfAborted();
     const shape=cached??await sheetGeometry(ticket,part.analysis,memory,[],lang,assetId,image,userId);
     if(key&&!cached)pending={key,shape};
-    if(fromLaunch && file.url===ticket.currentUrl && reviews && prepared && shape.withChecks)
+    // Match the live grant to this ticket, never to a memoized geometry or
+    // a different authorization returned for a concurrently selected PDF.
+    if((!fromLaunch||file.url===ticket.currentUrl) && reviews && prepared && shape.withChecks){
       initialMask=initialCheckMask(file.volumeChecks,shape.level.quality?.review);
+      initialShapes=file.volumeShapes;
+    }
     const pins=file.planPins??[];
     const check=shape.withChecks;
     result={...shape,level:{...shape.level,pins},withChecks:check?kinds=>({...check(kinds),pins}):undefined};
@@ -217,7 +222,8 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
   if ((await sessionFor(userId,signal)).access_token !== session.access_token) throw Error('SESSION');
   if(pending)memo?.save(pending.key,pending.shape);
   return {...result,...(initialMask===undefined?{}:{initialMask}),
-    ...(initialHeights===undefined?{}:{initialHeights})};
+    ...(initialHeights===undefined?{}:{initialHeights}),
+    ...(initialShapes===undefined?{}:{initialShapes})};
 }
 
 // A provisional rendition may use only the PDF that is already completely
@@ -376,7 +382,7 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
       void readVolumeSheet(ticket,signal,phase=>{
         if(phase==='reading'||phase==='geometry')stopDraft();
         if(!signal.aborted)setLast({ticket,phase});
-      },memo,attempt===0?launch:undefined).then(({initialMask,initialHeights,...result}) => {
+      },memo,attempt===0?launch:undefined).then(({initialMask,initialHeights,initialShapes,...result}) => {
         stopDraft();
         if(signal.aborted)return;
         setLocal(undefined);setLast({ticket,result});
@@ -419,7 +425,7 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
             study=await connectShapes(ticket,assetId,sheet,rooms,signal,
               (body,scope)=>exchangeShapes(userId,body,scope),(level,memory)=>{
                 selected=level;shapes=memory;show();
-              });
+              },undefined,initialShapes);
             if(!signal.aborted)study?.(checked);
           }).catch(()=>{ /* The standalone 3D view remains usable offline. */ });
         }

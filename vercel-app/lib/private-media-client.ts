@@ -34,6 +34,7 @@ const backgroundQueuedRefs = new Set<string>();
 // lane through two timeouts. Never abandon a shared or imperative demand.
 const watchOnly = new Set<string>();
 const resolvingRefs = new Map<string, AbortSignal>();
+let thumbnailBatch: {refs:string[]; controller:AbortController} | undefined;
 let watchedBatch: {ref:string; controller:AbortController} | undefined;
 const failureAttempts = new Map<string, number>();
 type MediaWatch = { ref:string; priority:PrivateMediaPriority; planId?:string };
@@ -170,7 +171,20 @@ async function runResolveLane(priority: PrivateMediaPriority) {
         if (watchedBatch?.controller === controller) watchedBatch = undefined;
       }
     } else if (priority === 'critical') await foregroundRead(() => resolveBatch(refs, generation, signal, priority));
-    else await resolveBatch(refs, generation, signal, priority);
+    else if (refs.every(ref=>watchOnly.has(ref))) {
+      // A closed picker must not keep retrying stale thumbnails alongside
+      // the new foreground drawing. Never cancel a batch still in demand.
+      const controller=new AbortController();
+      const cancel=()=>controller.abort();
+      signal.addEventListener('abort',cancel,{once:true});
+      thumbnailBatch={refs,controller};
+      for(const ref of refs)resolvingRefs.set(ref,controller.signal);
+      try { await resolveBatch(refs,generation,controller.signal,priority); }
+      finally {
+        signal.removeEventListener('abort',cancel);
+        if(thumbnailBatch?.controller===controller)thumbnailBatch=undefined;
+      }
+    } else await resolveBatch(refs, generation, signal, priority);
   }
 }
 
@@ -207,6 +221,7 @@ function queueResolve(ref: string, priority: PrivateMediaPriority = 'background'
     return;
   }
   if (criticalQueuedRefs.has(ref) || backgroundQueuedRefs.has(ref)) return;
+  if (watched) watchOnly.add(ref);
   backgroundQueuedRefs.add(ref);
   if (backgroundResolveScheduled) return;
   backgroundResolveScheduled = true;
@@ -251,14 +266,24 @@ export function resetPrivateMedia() {
   for (const timer of wakeTimers.values()) clearTimeout(timer);
   wakeTimers.clear(); resolvedUrls.clear(); retryAfter.clear(); failures.clear(); failureAttempts.clear();
   criticalQueuedRefs.clear(); backgroundQueuedRefs.clear(); resolvingRefs.clear();
-  watchedBatch = undefined; watchOnly.clear();
+  watchedBatch = undefined; thumbnailBatch=undefined; watchOnly.clear();
   criticalFlushPromise = null; backgroundFlushPromise = null;
   emitResolved();
 }
 
 function dropUnwatched(ref:string) {
   if (mediaWatches.has(ref) || !watchOnly.has(ref)) return;
-  if (criticalQueuedRefs.delete(ref)) { watchOnly.delete(ref); return; }
+  if (criticalQueuedRefs.delete(ref)||backgroundQueuedRefs.delete(ref)) { watchOnly.delete(ref); return; }
+  const group=thumbnailBatch;
+  if(group?.refs.includes(ref)){
+    if(group.refs.every(item=>watchOnly.has(item)&&!mediaWatches.has(item)&&
+        resolvingRefs.get(item)===group.controller.signal)){
+      for(const item of group.refs){watchOnly.delete(item);resolvingRefs.delete(item);}
+      thumbnailBatch=undefined;
+      group.controller.abort();
+    }
+    return;
+  }
   if (watchedBatch?.ref !== ref) return;
   // Detach before abort, so even a same-tick report can re-request it.
   // resolveBatch checks the individual signal before publishing/cleaning.
@@ -330,7 +355,7 @@ export function requestPrivateMedia(raw: unknown, options: PrivateMediaRequestOp
   if (!watched) watchOnly.delete(ref);
   const snapshot = peekPrivateMediaAccess(ref);
   if (snapshot.managed && options.priority === 'critical' && backgroundQueuedRefs.has(ref)) {
-    queueResolve(ref, 'critical');
+    queueResolve(ref, 'critical',watched);
     return { ...snapshot, status: 'resolving' as const };
   }
   if (snapshot.managed && snapshot.status === 'idle') {

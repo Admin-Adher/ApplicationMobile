@@ -69,13 +69,13 @@ function drawing(dx=0,faint=false){
   return {sheet,level};
 }
 
-async function open(scope:Scope,send:Send,fixture=drawing(),storage=device(),asset='private-asset-'+scope.planId){
+async function open(scope:Scope,send:Send,fixture=drawing(),storage=device(),asset='private-asset-'+scope.planId,initial?:unknown){
   const controller=new AbortController(),events:ShapeSession[]=[];
   let current!:ShapeSession,displayed!:VolumeLevel,done:(()=>void)|undefined;
   const show=await connectShapes(scope,asset,fixture.sheet,fixture.level.rooms,controller.signal,send,(level,memory)=>{
     current=memory;displayed=level;events.push(memory);
     if(memory.state==='ready'||memory.state==='local'){done?.();done=undefined;}
-  },storage);
+  },storage,initial);
   if(!show)throw Error('No shape session');
   show(fixture.level);
   const settled=async()=>{
@@ -86,6 +86,61 @@ async function open(scope:Scope,send:Send,fixture=drawing(),storage=device(),ass
 }
 
 describe('Shape learning in an authorized sheet session',()=>{
+  it('uses the authorised initial aggregate once and keeps learning, withdrawal and explicit refresh live',async()=>{
+    const api=service(),first=drawing(),storage=device();
+    const {sample}=shapeExamples(first.sheet,first.level).find(x=>x.sample.kind==='baths')!;
+    const identity={owner:a.userId,projectId:a.projectId};
+    const initial=await api.send({...identity,action:'learn',samples:[sample]},new AbortController().signal);
+    api.send.mockClear();
+    const reader=await open(a,api.send,first,storage,undefined,initial);
+    expect(api.send).not.toHaveBeenCalled();
+    expect(reader.events).toHaveLength(1);
+    expect(reader.session).toMatchObject({state:'ready',sharedCount:1,matches:1,contributed:true});
+    reader.session.validate(reader.session.items.indexOf('wardrobes'),true);
+    expect(await reader.settled()).toMatchObject({message:'shared',sharedCount:2,matches:2});
+    reader.session.action('withdraw');
+    expect(await reader.settled()).toMatchObject({message:'withdrawn',sharedCount:0,contributed:false});
+    reader.session.action('read');
+    expect(await reader.settled()).toMatchObject({state:'ready',sharedCount:0,matches:0});
+    expect(api.send.mock.calls.map(([body])=>body)).toEqual([
+      {...identity,action:'learn',samples:[expect.objectContaining({kind:'wardrobes'})]},
+      {...identity,action:'withdraw'},{...identity,action:'read'},
+    ]);
+    expect(storage.raw.size).toBe(0);
+  });
+
+  it('accepts an empty aggregate but does not cache it for another opening',async()=>{
+    const api=service(),storage=device();
+    const first=await open(a,api.send,drawing(),storage,undefined,empty);
+    expect(first.session).toMatchObject({state:'ready',sharedCount:0,contributed:false});
+    expect(api.send).not.toHaveBeenCalled();
+    first.controller.abort();
+    first.session.action('read');
+    const next=await open(a,api.send,drawing(),storage);
+    expect(await next.settled()).toMatchObject({state:'ready',sharedCount:0});
+    expect(api.send).toHaveBeenCalledOnce();
+    expect(storage.raw.size).toBe(0);
+  });
+
+  it('falls back to a normal read for malformed preloads without showing them or suppressing later writes',async()=>{
+    const api=service(),model={kind:'baths',values:Array<number>(24).fill(84)};
+    for(const bad of [null,{...empty,owner:'unexpected'},{...empty,contributed:1},
+      {...empty,models:[{...model,kind:'unknown'}]},{...empty,models:[{...model,x:5}]},
+      {...empty,models:[{...model,values:Array(24).fill(80)}]},{...empty,models:[model,model,model]}]){
+      api.send.mockClear();
+      const reader=await open(b,api.send,drawing(),device(),undefined,bad);
+      expect(await reader.settled()).toMatchObject({state:'ready',contributed:false,sharedCount:0});
+      expect(reader.events.every(s=>!s.sharedCount&&!s.contributed)).toBe(true);
+      expect(api.send).toHaveBeenCalledOnce();
+      expect(api.send.mock.calls[0][0]).toEqual({owner:b.userId,projectId:b.projectId,action:'read'});
+      reader.controller.abort();
+    }
+    const reader=await open(b,api.send,drawing(),device(),undefined,{models:[]});
+    await reader.settled();
+    reader.session.validate(reader.session.items.indexOf('baths'),true);
+    expect(await reader.settled()).toMatchObject({state:'ready',message:'shared',sharedCount:1});
+  });
+
   it('sends only the selected example and lets a different account match it immediately, then withdraws',async()=>{
     const api=service(),first=drawing(),second=drawing(40);
     const examples=shapeExamples(first.sheet,first.level);

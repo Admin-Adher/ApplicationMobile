@@ -118,9 +118,15 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   // Saves always go through the dedicated endpoint and recheck all rights.
   const withHeights=!comparison&&request.headers.get('x-buildtrack-elevation')==='1'
     && request.headers.get('x-buildtrack-plan-catalog')!=='1';
-  const joint=withHeights && page===1 && request.headers.get('x-buildtrack-joint')==='1' &&
+  const volumePdf=withHeights && page===1 &&
     typeof plan.uploaded_at==='string' && !!plan.uploaded_at &&
     v.plans.some((p:Row)=>p.id===planId && p.file_type==='pdf' && p.revision_number===plan.revision_number);
+  const joint=volumePdf && request.headers.get('x-buildtrack-joint')==='1';
+  // A read-only opening can consume the aggregate on the same live grant.
+  // A manual refresh, contribution, withdrawal or profile edit must go back
+  // through its own endpoint. Neither reviews nor actor metadata go to KV.
+  const extras=volumePdf && preparedRequested && request.headers.get('x-buildtrack-client')==='web' &&
+    request.headers.get('x-buildtrack-volume-extras')==='1';
   // Match the exact selection in volume-launch.media(), including a legacy
   // reference and the uploaded revision. No object key is sent to the viewer.
   const sheet=joint ? createHash('sha256').update(JSON.stringify([owner,projectId,planId,ref,
@@ -128,16 +134,20 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   const allowed=(flag:unknown)=>flag===undefined||flag===true;
   const editor=['admin','super_admin','conducteur'].includes(a.role)&&
     allowed(a.permissions_override?.canCreate)&&allowed(a.permissions_override?.canEdit);
-  let heightsMs=0, checksMs=0;
-  const [prepared,volumeElevation,volumeChecks]=await Promise.all([
+  let heightsMs=0, checksMs=0, shapesMs=0;
+  const [prepared,volumeElevation,volumeChecks,volumeShapes]=await Promise.all([
     preparedRead,
     withHeights?import('./volume-elevation-store').then(({initialElevation})=>
       initialElevation({owner,projectId,planId,assetId,page},v.org,editor,request.signal))
       .catch(()=>undefined).finally(()=>{heightsMs=Date.now()-signed;}):undefined,
-    sheet&&checkRateLimit('volume-profile:'+owner,45,60000).allowed
+    (extras||sheet)&&checkRateLimit('volume-profile:'+owner,45,60000).allowed
       ?import('./volume-opening-checks').then(({openingChecks})=>
         openingChecks(owner,projectId,v.org,request.signal))
         .catch(()=>undefined).finally(()=>{checksMs=Date.now()-signed;}):undefined,
+    extras&&checkRateLimit('volume-shapes:read:'+owner,30,60000).allowed
+      ?import('./volume-opening-shapes').then(({openingShapes})=>
+        openingShapes(owner,projectId,v.org,request.signal))
+        .catch(()=>undefined).finally(()=>{shapesMs=Date.now()-signed;}):undefined,
   ]);
   check(!request.signal.aborted,'NETWORK');
   const renderVersion = canonical && typeof plan.uploaded_at === 'string' && plan.uploaded_at
@@ -161,8 +171,10 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
     ', visibility;dur='+visibilityMs+', resolver;dur='+resolverMs+', sign;dur='+(signed-loaded)+
     (layers?', layers;dur='+layerMs+';desc='+(fromKV?(prepared?'kv':'original'):'unconverted'):'')+
     (withHeights?', heights;dur='+heightsMs+';desc='+(volumeElevation?'bundled':'fallback'):'')+
-    (sheet?', checks;dur='+checksMs+';desc='+(volumeChecks?'bundled':'fallback'):'');
+    ((extras||sheet)?', checks;dur='+checksMs+';desc='+(volumeChecks?'bundled':'fallback'):'')+
+    (extras?', shapes;dur='+shapesMs+';desc='+(volumeShapes?'bundled':'fallback'):'');
   if (prepared || Date.now()-started > 1000) console.info('plan-open-ms',comparison?'compare':prepared?'prepared':'original',timing);
   return {data:{assetId,url,renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews,prepared,
-    ...(volumeElevation?{volumeElevation}:{}),...(sheet?{sheet}:{}),...(volumeChecks?{volumeChecks}:{})},timing};
+    ...(volumeElevation?{volumeElevation}:{}),...(sheet?{sheet}:{}),...(volumeChecks?{volumeChecks}:{}),
+    ...(volumeShapes?{volumeShapes}:{})},timing};
 }
