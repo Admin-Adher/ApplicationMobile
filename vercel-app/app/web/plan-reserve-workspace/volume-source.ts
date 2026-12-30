@@ -1,0 +1,274 @@
+import { printedHeights, printedScale } from './volume-heights';
+import type { Bay } from './volume-bays';
+import { corroboratedCover, traceCover } from './volume-cover';
+import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
+import type { PlanAnalysis, PlanFeature, PlanMemory, Point } from '../../../../lib/copilot/plan-intelligence';
+import { gridRegistration } from './volume-registration';
+import { insideRoom, type VolumeLevel } from './volume-geometry';
+
+export type VolumeSheet = {
+  projectId: string;
+  planId: string;
+  revision: string;
+  version?: string;
+  currentUrl?: string;
+  label: string;
+  building?: string;
+  page?: number;
+};
+
+export type VolumeInput = VolumeSheet & {
+  userId: string;
+  lang: Lang;
+  pins: PlanPin[];
+  enabled: boolean;
+  mountedPdf?:()=>Promise<Blob|undefined>;
+  // Only an already mounted, revocable application blob is eligible.
+  pilotUrl?: string;
+  other?: VolumeSheet & { pins?: PlanPin[] };
+};
+
+type Axis = Point & {label: string};
+export type SheetGeometry = {
+  level: VolumeLevel;
+  withChecks?:(kinds:import('./volume-learning').Category[])=>VolumeLevel;
+  axes: Axis[];
+  // Keep the original measured lines independent from small corner joins.
+  registrationWalls?: VolumeLevel['structuralWalls'];
+  assetId?: string;
+  uncertain: boolean;
+};
+
+export function volumeRoomAt(rooms: PlanFeature[], pin?: Point) {
+  if (!pin) return;
+  const matches = rooms.filter(r => r.kind === 'room' && !r.axis && r.polygon && r.polygon.length >= 3 &&
+    insideRoom(pin, r.polygon));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+// These references are opaque registry identifiers. Never request a
+// legacy URL directly, even when the file is in the same project.
+export function legacyPlanRef(ref:string) {
+  return /^https:\/\/buildtrack-files\.[a-z0-9-]+\.workers\.dev\/[^?#\s\\]+$/i.test(ref);
+}
+
+export function acceptsSource(sheet: VolumeSheet, file: {assetId:string;url:string;renderVersion?:unknown}) {
+  if (!file.assetId || !file.url.startsWith('https://') || !sheet.revision) return false;
+  if (sheet.revision.startsWith('btmedia://')) {
+    return sheet.revision === 'btmedia://' + file.assetId &&
+      (!sheet.version || sheet.version === file.renderVersion);
+  }
+  // Old rows do not carry the asset UUID. Fail closed if the independently
+  // resolved current object and the fresh sheet grant no longer agree.
+  if (!sheet.currentUrl || !sheet.currentUrl.startsWith('https://')) return false;
+  try {
+    const current = new URL(sheet.currentUrl), granted = new URL(file.url);
+    return current.origin === granted.origin && current.pathname === granted.pathname &&
+      !current.username && !current.password && !granted.username && !granted.password;
+  } catch { return false; }
+}
+
+export function floorNumber(label: string) {
+  const name = label.trim().toUpperCase().replace(/\s+/g,'');
+  if (/^(RDC|REZ-DE-CHAUSSÉE|REZ-DE-CHAUSSEE|GROUND|GF|PB)$/.test(name)) return 0;
+  if (/^(?:R|NIVEAU|NIV\.?|LEVEL|NIVEL|ÉTAGE|ETAGE|L)?[+-]?\d{1,2}$/.test(name)) {
+    return Number(name.match(/[+-]?\d+$/)![0]);
+  }
+  if (/^(SS|B)\d{1,2}$/.test(name)) return -Number(name.match(/\d+$/)![0]);
+}
+
+export function adjacentSheets(a: VolumeSheet, b: VolumeSheet) {
+  const x = floorNumber(a.label), y = floorNumber(b.label);
+  return x !== undefined && y !== undefined && Math.abs(x-y) === 1 &&
+    !!a.projectId && a.projectId === b.projectId && !!a.building?.trim() &&
+    a.building === b.building && a.planId !== b.planId && a.revision !== b.revision &&
+    !/^(?:sans bâtiment|unknown|all|sin edificio|no building)$/i.test(a.building.trim());
+}
+
+// Require a non-collinear structural grid with unambiguous corresponding
+// bubbles. Never align levels by the view bounds, by labels of rooms, or
+// by the outlines of the paper. We support translation only.
+function sheetOffset(a: SheetGeometry, b: SheetGeometry): Point | undefined {
+  const left = a.level, right = b.level;
+  if (Math.abs((left.width / left.height) / (right.width / right.height) - 1) > .001) return;
+  if (left.metersPerWidth && right.metersPerWidth &&
+      Math.abs(left.metersPerWidth / right.metersPerWidth - 1) > .001) return;
+  const group = (axes: Axis[]) => {
+    const labels = new Map<string,Point[]>();
+    for (const axis of axes) {
+      const key = axis.label.trim().toUpperCase();
+      if (!/^(?:[A-Z]{1,2}|\d{1,3})$/.test(key)) continue;
+      const row = labels.get(key) ?? [];
+      row.push(axis);
+      labels.set(key,row);
+    }
+    return labels;
+  };
+  const labels = group(b.axes);
+  const matches: {left:Point;right:Point}[] = [];
+  let letters = 0, numbers = 0;
+  for (const [label, pts] of group(a.axes)) {
+    const others = labels.get(label);
+    if (!others || pts.length !== others.length || pts.length > 2) continue;
+    if (pts.length === 2) {
+      // Match opposite ends in physical order, including sheets where
+      // numbering originates from the opposite corner in the PDF stream.
+      const key = Math.abs(pts[1].x - pts[0].x) > Math.abs(pts[1].y - pts[0].y) ? 'x' : 'y';
+      if (Math.abs(pts[1][key] - pts[0][key]) < 8) return;
+      pts.sort((x,y) => x[key] - y[key]);
+      others.sort((x,y) => x[key] - y[key]);
+    }
+    if (/^\d/.test(label)) numbers++;
+    else letters++;
+    pts.forEach((point,i) => matches.push({left:point,right:others[i]}));
+  }
+  if (letters < 2 || numbers < 2) return;
+  const x = matches.reduce((n,m) => n + m.left.x - m.right.x, 0) / matches.length;
+  const y = matches.reduce((n,m) => n + m.left.y - m.right.y, 0) / matches.length;
+  if (!Number.isFinite(x+y) || Math.hypot(x,y) > 20 ||
+      matches.some(m => Math.hypot(m.left.x - m.right.x - x, m.left.y - m.right.y - y) > .15)) return gridRegistration(a,b);
+  const origin = matches[0].left;
+  // Twice the area of a triangle of grid points in page percentages.
+  if (!matches.some(({left:p}) => matches.some(({left:q}) =>
+    Math.abs((p.x-origin.x)*(q.y-origin.y) - (p.y-origin.y)*(q.x-origin.x)) >= 60))) return;
+  return {x,y};
+}
+
+export function combineLevels(base: SheetGeometry, extra?: SheetGeometry): VolumeLevel[] {
+  const current = [base.level];
+  if (!extra || !base.assetId || !extra.assetId || base.assetId === extra.assetId) return current;
+  const a = floorNumber(base.level.label), b = floorNumber(extra.level.label);
+  if (a === undefined || b === undefined || Math.abs(a-b) !== 1) return current;
+  const offset = sheetOffset(base,extra);
+  if (!offset) return current;
+  const next = {...extra.level,offset};
+  const [lower,upper]=a<b ? [base.level,next] : [next,base.level];
+  const matched=corroboratedCover(lower,upper);
+  return [lower, matched || !upper.cover ? upper : {...upper,cover:undefined}];
+}
+
+export async function volumeCandidates(analysis:PlanAnalysis,memory:PlanMemory,lang:Lang){
+  const { comparisonFeatures, suggestZones } = await import('../../../../lib/copilot/plan-intelligence');
+  const features=comparisonFeatures(analysis,memory);
+  function local(data:PlanMemory,features:ReturnType<typeof comparisonFeatures>){
+    const explicit = features.filter(f => f.kind === 'room' && !f.axis && !f.candidate &&
+      !!f.polygon && f.polygon.length >= 3);
+    // Preserve the reader's rejection and overlap checks. Inferred closed
+    // areas must coincide with an observed interior polygon on this sheet.
+    // Never extrude a pin radius, slope, open recess, learned label, or arc.
+    const observed = new Set(analysis.interiors?.filter(i => !i.fragment && !i.terrace && !i.sharedFor &&
+      i.polygon && i.polygon.length >= 3).map(i => i.polygon));
+    const outlines = observed.size ? suggestZones(analysis,data,features,[],lang).filter(f =>
+      f.kind === 'room' && !f.reference && f.polygon && observed.has(f.polygon)) : [];
+    return [...explicit,...outlines].map(({id,label,kind,x,y,polygon,confirmed,candidate}) =>
+      ({id,label,kind,x,y,polygon,confirmed,candidate}));
+  }
+  const candidates=local(memory,features);
+  // A registered room from another sheet can suppress several legitimate
+  // suggestions in the naming UI. It is not evidence of a void or a slab.
+  // Compute physical support independently, still applying every manual
+  // edit and rejection on this sheet. Never attach a pin to this extra pass.
+  if(!memory.references?.length)return {features,candidates,structure:candidates};
+  const source:PlanMemory={version:memory.version,revisions:memory.revisions};
+  const structure=local(source,comparisonFeatures(analysis,source));
+  return {features,candidates,structure};
+}
+
+export async function sheetGeometry(
+  sheet: VolumeSheet, analysis: PlanAnalysis | undefined, memory: PlanMemory,
+  pins: PlanPin[], lang: Lang, assetId?: string, image?: string, owner?: string,
+): Promise<SheetGeometry> {
+  if (!analysis || !Number.isFinite(analysis.width + analysis.height) ||
+      !(analysis.width > 0 && analysis.height > 0)) throw Error('EMPTY');
+  const {features,candidates,structure}=await volumeCandidates(analysis,memory,lang);
+  if (!candidates.length) throw Error('EMPTY');
+  let rooms:PlanFeature[]=candidates;
+  let accessRooms:PlanFeature[]|undefined;
+  let raster:import('../../../../lib/copilot/plan-extract-raster').SheetPixels|undefined;
+  let surfaces:Partial<VolumeLevel>={};
+  let registrationWalls:VolumeLevel['structuralWalls'];
+  if(image){
+    const tools=await import('./volume-tools');
+    const {readVolumeRaster,volumeFootprint,volumeSupportedRooms,traceVolumeWalls}=tools;
+    raster=await readVolumeRaster(image);
+    rooms=volumeSupportedRooms(raster,analysis,candidates);
+    if (!rooms.length) throw Error('EMPTY');
+    const bays:Bay[]=[];
+    const measured=structure===candidates?rooms:volumeSupportedRooms(raster,analysis,structure);
+    // Linked sheets can hide duplicate suggestions in the naming UI.
+    // Use this page's measured polygons (including its own rejections)
+    // for the vestibule check only, never for labels or pin assignment.
+    if(structure!==candidates)accessRooms=measured;
+    const footprints=volumeFootprint(raster,analysis,measured,bays);
+    if(raster&&footprints.length){
+      const {refineWallJoints,traceVolumeOpenings,traceBeds,traceStairFlights,clipStairWalls,traceGallery,
+        traceSliders,traceTerraceEdges,tracePassage,lateralReturns,traceOutdoor,traceSanitary,traceSeating,
+        completeReturns,refinePerimeters}=tools;
+      registrationWalls=traceVolumeWalls(raster,footprints);
+      const joined=refineWallJoints(completeReturns(raster,registrationWalls,bays),raster.width,raster.height);
+      const gallery=traceGallery(raster,joined,footprints);
+      const glass=traceSliders(raster,gallery.walls,footprints);
+      const terraces=traceTerraceEdges(raster,glass.walls,footprints,measured,glass.sliders,analysis.interiors);
+      const passage=tracePassage(raster,terraces.walls,footprints,glass.sliders);
+      const flights=traceStairFlights(raster,registrationWalls,footprints,analysis.lines);
+      const stairs=flights.map(f=>f.poly);
+      const stairRuns=flights.map(({steps,ascent})=>({steps,ascent}));
+      const outdoor=traceOutdoor(raster,analysis.interiors,glass.sliders,footprints);
+      const perimeter=refinePerimeters(raster,footprints,lateralReturns(raster,passage.walls,glass.sliders,footprints),
+        glass.sliders,stairs,[...gallery.rails,...terraces.edges],measured,outdoor);
+      const structuralWalls=clipStairWalls(perimeter.walls,flights);
+      const openings=traceVolumeOpenings(raster,structuralWalls,perimeter.footprints);
+      const beds=traceBeds(raster,measured,footprints);
+      const cover=traceCover(raster,footprints,stairs);
+      const fixtures=traceSanitary(raster,perimeter.footprints);
+      const seating=traceSeating(raster,perimeter.footprints,glass.sliders);
+      surfaces={...outdoor,...fixtures,...seating,decks:perimeter.decks,footprints:perimeter.footprints,texture:image,structuralWalls,openings,beds,stairs,stairRuns,cover,
+        thresholds:passage.thresholds,posts:gallery.posts,rails:perimeter.rails,sliders:glass.sliders};
+    }
+  }
+  const axes = features.filter(f => f.axis && f.kind === 'symbol' && !f.reference && !f.candidate)
+    .map(({x,y,label}) => ({x,y,label}));
+  const metersPerWidth = memory.metersPerWidth && Number.isFinite(memory.metersPerWidth) &&
+    memory.metersPerWidth > 0 ? memory.metersPerWidth : undefined;
+  let withChecks:SheetGeometry['withChecks'];
+  let level:VolumeLevel={...surfaces,id:sheet.planId,label:sheet.label,width:analysis.width,height:analysis.height,rooms,pins,metersPerWidth,printScale:printedScale(analysis),...printedHeights(analysis,true)};
+  if(raster&&level.footprints?.length){
+    const {auditVolume,reviewIdentity,readReview,observe}=await import('./volume-tools');
+    const id=owner&&assetId?await reviewIdentity(owner,sheet.projectId,sheet.planId,assetId,
+      sheet.version??'',sheet.page??1,level):undefined;
+    const review=id?readReview(id):undefined;
+    const watch=review?[...review.watch,...review.automatic]:[];
+    const original=level, pixels=raster;
+    const result=auditVolume(raster,original,{watch,accessRooms});
+    if(review)observe(review,result.report);
+    level={...result.level,quality:{report:result.report,review}};
+    // Revisit the original traces, never the geometry inferred by the first
+    // pass. An explicit local assessment takes precedence for this page.
+    if(review)withChecks=kinds=>{
+      const extra=kinds.filter(k=>!watch.includes(k));
+      if(!extra.length||review.vote)return level;
+      const second=auditVolume(pixels,original,{accessRooms,watch:[...watch,...extra]});
+      return {...second.level,quality:{report:second.report,review:{...review,watch:[...review.watch,...extra]}}};
+    };
+  }else{
+    // A room-only fallback cannot vouch for a slab, facade or opening.
+    level.quality={report:{checked:0,repaired:0,remaining:1,issues:[{kind:'evidence',status:'review',count:1}]}};
+  }
+  return {
+    assetId, axes, registrationWalls, withChecks, uncertain: !!level.quality?.report.remaining || rooms.length!==candidates.length || !!analysis.partial || candidates.some(f=>f.candidate) || structure!==candidates ||
+      features.some(f => f.kind === 'room' && !f.polygon?.length),
+    level,
+  };
+}
+
+export function visibleLevel(source: SheetGeometry, pins: PlanPin[], page: number): SheetGeometry {
+  const checked = new Map(source.level.pins.map(p => [p.id,p]));
+  const filtered = pins.filter(pin => {
+    if (!pin.id || (pin.page ?? 1) !== page || !Number.isSafeInteger(pin.number) || pin.number < 1 ||
+        ![pin.x,pin.y].every(n => Number.isFinite(n) && n >= 0 && n <= 100)) return false;
+    if (!source.assetId) return true; // Pilot input is scoped by the live plan workspace.
+    const live = checked.get(pin.id);
+    return !!live && live.x === pin.x && live.y === pin.y && live.number === pin.number && (live.page ?? 1) === page;
+  });
+  return {...source,level:{...source.level,pins:filtered}};
+}

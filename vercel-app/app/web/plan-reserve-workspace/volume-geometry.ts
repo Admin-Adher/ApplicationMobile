@@ -1,0 +1,459 @@
+import {defaultCeiling,heightUnits,metersAtScale,parseCeilingMeters,type VerticalMeasures} from './volume-heights';
+import type { Cover } from './volume-cover';
+import type { WallTrace } from './volume-walls';
+import type { PlanPin } from '../../../../lib/copilot/contracts';
+import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligence';
+
+// Input is already authorized for this exact revision, page and user. This
+// renderer never looks up an adjoining storey. Supply levels bottom to top.
+export type StairRun = {steps:number; ascent?:1|-1};
+type PostTrace=WallTrace & {square?:true};
+export type VolumeLevel = VerticalMeasures & {
+  quality?: import('./volume-learning').Quality;
+  id: string;
+  label: string;
+  width: number;
+  height: number;
+  rooms: PlanFeature[];
+  footprints?: Point[][]; // observed sheet rings; holes and detached outlines use even-odd fill
+  structuralWalls?: {a: Point; b: Point}[]; // detected segments, never close their gaps
+  cover?: Cover;
+  posts?: PostTrace[];
+  rails?: WallTrace[];
+  sliders?: (WallTrace & {panels?:number})[];
+  thresholds?: WallTrace[];
+  jambs?:WallTrace[]; // trim only, never a new wall or an extra opening
+  suiteAccess?: WallTrace[]; // supported approach across a short return
+  slidingAccess?: WallTrace[]; // inferred interior passage, mechanism unknown
+  halls?: WallTrace[]; // verified clear spans leading to a vestibule
+  sideAccess?: WallTrace[]; // probable lateral access, no swing asserted
+  passages?: WallTrace[]; // swing over an existing gap, no wall removed
+  doors?: WallTrace[]; // verified interior spans only, independent of glazed windows
+  stairs?: Point[][];
+  stairRuns?: StairRun[];
+  baths?: Point[][];
+  basins?: Point[][];
+  panelTracks?:WallTrace[];
+  swingPairs?:WallTrace[];
+  insetCounters?:Point[][];
+  basinFaces?:(Point[]|undefined)[];
+  bathTaps?:({u:number;v:number}|undefined)[];
+  serviceSinks?:Point[][];
+  serviceCounters?:Point[][];
+  serviceCabinets?:Point[][];
+  wardrobes?:Point[][];
+  toilets?: Point[][];
+  bidets?: Point[][];
+  beds?: Point[][];
+  sofas?:Point[][]; armchairs?:Point[][]; lowTables?:Point[][]; sideTables?:Point[][]; rugs?:Point[][];
+  decks?: Point[][];
+  chairs?: Point[][];
+  coffeeTables?: Point[][];
+  loungers?: Point[][];
+  tables?: Point[][];
+  openings?: {a:Point;b:Point}[]; // detected on this drawing only
+  texture?: string; // prevalidated inline JPEG of this sheet, clipped to observed rings
+  pins: PlanPin[];
+  metersPerWidth?: number;
+  printScale?:number;
+  offset?: Point; // registered translation, in percentages of the original sheet
+};
+
+type Box = { left: number; top: number; right: number; bottom: number };
+type Footprint = { id: string; label: string; points: Point[]; box: Box; area: number; verified: boolean };
+type Wall = { a: Point; b: Point; rooms: string[] };
+export type Marker = { pin: PlanPin & {id: string}; at: Point; room?: string };
+type Floor = {
+  displayHeight?:number;
+  displayPitch?:number;
+  id: string; label: string; rooms: Footprint[]; footprints: Point[][]; walls: Wall[];
+  structural: boolean;
+  cover?: Cover;
+  jambs:WallTrace[]; suiteAccess:WallTrace[]; slidingAccess:WallTrace[];
+  halls:WallTrace[]; sideAccess:WallTrace[]; passages:WallTrace[];
+  doors:WallTrace[]; posts:PostTrace[]; rails:WallTrace[]; sliders:(WallTrace & {panels?:number})[]; thresholds:WallTrace[];
+  stairs:Point[][];
+  stairRuns:(StairRun|undefined)[];
+  panelTracks:WallTrace[]; swingPairs:WallTrace[];
+  insetCounters:Point[][];
+  basinFaces:(Point[]|undefined)[];
+  bathTaps:({u:number;v:number}|undefined)[];
+  serviceSinks:Point[][]; serviceCounters:Point[][]; serviceCabinets:Point[][]; wardrobes:Point[][];
+  baths:Point[][]; basins:Point[][]; toilets:Point[][]; bidets:Point[][];
+  beds:Point[][];
+  sofas:Point[][]; armchairs:Point[][]; lowTables:Point[][]; sideTables:Point[][]; rugs:Point[][];
+  decks:Point[][];
+  chairs:Point[][];
+  coffeeTables:Point[][];
+  loungers:Point[][];
+  tables:Point[][];
+  openings:{a:Point;b:Point}[];
+  surface?: { source: string; origin: Point; right: Point; bottom: Point };
+  markers: Marker[]; partial: boolean;
+};
+const EPS = 1e-8;
+
+function onSheet(p: Point) {
+  return p && p.x >= 0 && p.x <= 100 && p.y >= 0 && p.y <= 100 &&
+    Number.isFinite(p.x) && Number.isFinite(p.y);
+}
+function same(a: Point, b: Point) { return a.x === b.x && a.y === b.y; }
+function orient(a: Point, b: Point, p: Point) {
+  return (b.x-a.x)*(p.y-a.y) - (b.y-a.y)*(p.x-a.x);
+}
+function onEdge(a: Point, b: Point, p: Point) {
+  return Math.abs(orient(a,b,p)) < EPS && (p.x-a.x)*(p.x-b.x) <= EPS && (p.y-a.y)*(p.y-b.y) <= EPS;
+}
+function cross(a: Point,b: Point,c: Point,d: Point) {
+  return orient(a,b,c)*orient(a,b,d) < -EPS && orient(c,d,a)*orient(c,d,b) < -EPS;
+}
+
+// No attribution by nearest centre. A reservation exactly on a partition
+// stays visible as a pin only, never silently assigned to an adjacent room.
+export function insideRoom(p: Point, points: Point[]) {
+  let inside = false;
+  for (let i=0, j=points.length-1;i<points.length;j=i++) {
+    const a=points[i], b=points[j];
+    if (onEdge(a,b,p)) return false;
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < a.x + (b.x-a.x)*(p.y-a.y)/(b.y-a.y)) inside=!inside;
+  }
+  return inside;
+}
+
+function boxOf(points: Point[]): Box {
+  const box = {left:Infinity, top:Infinity, right:-Infinity, bottom:-Infinity};
+  for (const p of points) {
+    box.left=Math.min(box.left,p.x); box.right=Math.max(box.right,p.x);
+    box.top=Math.min(box.top,p.y); box.bottom=Math.max(box.bottom,p.y);
+  }
+  return box;
+}
+
+function checkedRing(ring: Point[]) {
+  if (!Array.isArray(ring) || ring.length<3 || ring.length>512 || !ring.every(onSheet)) return;
+  const points=ring.filter((p,i)=>!i || !same(p,ring[i-1]));
+  if (same(points[0],points[points.length-1])) points.pop();
+  if (points.length<3) return;
+  // Remove redundant collinear vertices before the intersection check.
+  for (let i=points.length-1; i>=0 && points.length>=3; --i) {
+    const a=points[(i+points.length-1)%points.length], b=points[i], c=points[(i+1)%points.length];
+    if (Math.abs(orient(a,b,c))<EPS) {
+      if (!onEdge(a,c,b)) return;
+      points.splice(i,1);
+    }
+  }
+  if (points.length<3) return;
+  let area=0;
+  for (let i=0;i<points.length;i++) {
+    const a=points[i], b=points[(i+1)%points.length];
+    area += a.x*b.y - b.x*a.y;
+    for (let j=i+2;j<points.length;j++) {
+      if (!i && j===points.length-1) continue;
+      const c=points[j], d=points[(j+1)%points.length];
+      if (cross(a,b,c,d)||onEdge(a,b,c)||onEdge(a,b,d)||onEdge(c,d,a)||onEdge(c,d,b)) return;
+    }
+  }
+  if (Math.abs(area)<EPS) return;
+  if (area<0) points.reverse();
+  return {points, area:Math.abs(area)/2};
+}
+
+// Footprint extraction validates relationships between the rings. Recheck
+// sizes and individual geometry here, rejecting the entire set if any ring
+// is lost. Dropping just a bad courtyard could silently close a real void.
+function slabRings(rings: Point[][] = []) {
+  if (!Array.isArray(rings) || rings.length>1365) return [];
+  let budget=4096;
+  for (const ring of rings) {
+    if (!Array.isArray(ring) || (budget-=ring.length)<0 || !checkedRing(ring)) return [];
+  }
+  return rings;
+}
+
+function footprint(room: PlanFeature): Footprint | undefined {
+  const shape=room.id && room.polygon && checkedRing(room.polygon);
+  if (!shape) return;
+  return { id:room.id, label:room.label, ...shape, box:boxOf(shape.points), verified:!!room.confirmed };
+}
+
+function overlaps(a: Footprint,b: Footprint) {
+  if (a.box.left+EPS>=b.box.right || b.box.left+EPS>=a.box.right || a.box.top+EPS>=b.box.bottom || b.box.top+EPS>=a.box.bottom) return false;
+  for (let i=0;i<a.points.length;i++) {
+    const p=a.points[i], q=a.points[(i+1)%a.points.length];
+    if (insideRoom(p,b.points)) return true;
+    for (let j=0;j<b.points.length;j++) {
+      const r=b.points[j], s=b.points[(j+1)%b.points.length];
+      if (cross(p,q,r,s)) return true;
+      // Coincident edges in the same winding enclose intersecting interiors.
+      if (Math.abs(orient(p,q,r))<EPS && Math.abs(orient(p,q,s))<EPS &&
+        (s.x-r.x)*(q.x-p.x)+(s.y-r.y)*(q.y-p.y)>0) {
+        const axis = Math.abs(q.x-p.x)>Math.abs(q.y-p.y)?'x':'y';
+        if (Math.max(Math.min(p[axis],q[axis]),Math.min(r[axis],s[axis]))+EPS <
+            Math.min(Math.max(p[axis],q[axis]),Math.max(r[axis],s[axis]))) return true;
+      }
+    }
+  }
+  return b.points.some(p=>insideRoom(p,a.points));
+}
+
+function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefined {
+  const {width,height,offset={x:0,y:0}}=level;
+  const span=calibrated ? level.metersPerWidth! : 100;
+  const sy=span*height/width;
+  if (!(width>0 && height>0 && sy>0) || ![width,height,sy,offset.x,offset.y].every(Number.isFinite)) return;
+  const world=(p:Point)=>({x:(p.x+offset.x)*span/100, y:(p.y+offset.y)*sy/100});
+  const candidates:Footprint[]=[];
+  let budget=6000, partial=false;
+  for (const feature of level.rooms) {
+    if (feature.kind!=='room' || feature.axis) continue;
+    if (candidates.length>=400 || budget<=0) { partial=true; break; }
+    budget-=Math.min(512,feature.polygon?.length??0);
+    const shape=footprint(feature);
+    if (shape) candidates.push(shape);
+    else partial=true;
+  }
+  // Prefer confirmed contours, then the most local outline. Never fill gaps
+  // with a rectangular slab, inferred doors, or an enclosing convex hull.
+  candidates.sort((a,b)=>Number(b.verified)-Number(a.verified) || a.area-b.area);
+  const accepted:Footprint[]=[];
+  for (const room of candidates) {
+    if (accepted.some(other=>other.id===room.id || overlaps(room,other))) partial=true;
+    else accepted.push(room);
+  }
+  const footprints=slabRings(level.footprints).map(ring=>ring.map(world));
+  const structural=level.structuralWalls!==undefined;
+  if (!accepted.length || (level.footprints?.length && !footprints.length)) partial=true;
+  const markers:Marker[]=[];
+  const ids=new Set<string>();
+  for (const pin of level.pins) {
+    if (!pin.id || ids.has(pin.id) || !onSheet(pin) || !Number.isSafeInteger(pin.number) || pin.number<1) continue;
+    ids.add(pin.id);
+    const matches=candidates.filter(r=>pin.x>r.box.left && pin.x<r.box.right && pin.y>r.box.top &&
+      pin.y<r.box.bottom && insideRoom(pin,r.points));
+    const room=matches.length===1 && accepted.includes(matches[0]) ? matches[0] : undefined;
+    markers.push({pin:{...pin,id:pin.id},at:world(pin),room:room?.id});
+  }
+  const rooms=accepted.map(r=>({...r,points:r.points.map(world)}));
+  const edges=new Map<string,Wall>();
+  function addWall(a:Point,b:Point,roomId?:string) {
+    if (a.x>b.x || (a.x===b.x && a.y>b.y)) [a,b]=[b,a];
+    const key=[a.x,a.y,b.x,b.y].map(n=>n.toFixed(8)).join(',');
+    const edge=edges.get(key);
+    if (!edge) edges.set(key,{a,b,rooms:roomId?[roomId]:[]});
+    else if (roomId) edge.rooms.push(roomId);
+  }
+  if (structural) {
+    // An empty extraction is evidence to draw zero walls. Never substitute
+    // inferred room boundaries, close an opening or bridge a corridor.
+    for (const wall of level.structuralWalls ?? []) {
+      if (!wall || !onSheet(wall.a) || !onSheet(wall.b) || same(wall.a,wall.b)) { partial=true; continue; }
+      addWall(world(wall.a),world(wall.b));
+    }
+  } else {
+    for (const room of rooms) room.points.forEach((p,i)=>
+      addWall(p,room.points[(i+1)%room.points.length],room.id));
+  }
+  if (!rooms.length && !footprints.length && !edges.size) return;
+  const symbols=(items?:Point[][])=>structural && footprints.length ? (items??[]).slice(0,100)
+    .filter(r=>r.length===4 && r.every(onSheet)).map(r=>r.map(world)) : [];
+  const beds=symbols(level.beds);
+  // A symbol detected within a terrace outline must also sit on a
+  // retained slab. Reject detached objects and courtyard furniture.
+  const outdoor=(items?:Point[][])=>symbols(items).filter(quad=>{
+    const center=quad.reduce((c,p)=>({x:c.x+p.x/4,y:c.y+p.y/4}),{x:0,y:0});
+    return [center,...quad.map(p=>({x:p.x*.85+center.x*.15,y:p.y*.85+center.y*.15}))].every(p=>
+      footprints.reduce((hit,ring)=>hit!==insideRoom(p,ring),false));
+  });
+  const serviceCounters=outdoor(level.serviceCounters),serviceSinks=outdoor(level.serviceSinks),serviceCabinets=outdoor(level.serviceCabinets);
+  const insetCounters=outdoor(level.insetCounters),wardrobes=outdoor(level.wardrobes);
+  const toilets=outdoor(level.toilets),bidets=outdoor(level.bidets);
+  const basins:Point[][]=[],basinFaces:Floor['basinFaces']=[];
+  for(const [i,sink] of (level.basins??[]).slice(0,100).entries()){
+    const [quad]=outdoor([sink]);
+    if(!quad)continue;
+    basins.push(quad);
+    const face=level.basinFaces?.[i];
+    basinFaces.push(face?.length===4&&face.every(onSheet)?face.map(world):undefined);
+  }
+  const baths:Point[][]=[],bathTaps:Floor['bathTaps']=[];
+  for(const [i,tub] of (level.baths??[]).slice(0,100).entries()){
+    const [quad]=outdoor([tub]);
+    if(!quad)continue;
+    const tap=level.bathTaps?.[i];
+    baths.push(quad);
+    bathTaps.push(tap&&tap.u>=-.25&&tap.u<=1.25&&tap.v>=-.25&&tap.v<=1.25?tap:undefined);
+  }
+  const sofas=outdoor(level.sofas),armchairs=outdoor(level.armchairs),lowTables=outdoor(level.lowTables),sideTables=outdoor(level.sideTables),rugs=outdoor(level.rugs);
+  const chairs=outdoor(level.chairs),coffeeTables=outdoor(level.coffeeTables);
+  const decks=outdoor(level.decks),loungers=outdoor(level.loungers),tables=outdoor(level.tables);
+  // Validate footprints and their annotations together so a rejected
+  // symbol never moves a direction arrow to the following flight.
+  const stairs:Point[][]=[],stairRuns:(StairRun|undefined)[]=[];
+  if(structural && footprints.length) (level.stairs??[]).slice(0,100).forEach((r,i)=>{
+    if(r.length!==4 || !r.every(onSheet))return;
+    stairs.push(r.map(world));
+    const run=level.stairRuns?.[i];
+    stairRuns.push(run && Number.isInteger(run.steps) && run.steps>=2 && run.steps<=48
+      ? {steps:run.steps,ascent:run.ascent===1 || run.ascent===-1 ? run.ascent : undefined} : undefined);
+  });
+  const mapLines=(lines?: (PostTrace & {panels?:number})[])=>structural && footprints.length ? (lines??[]).slice(0,200)
+    .filter(w=>w && onSheet(w.a) && onSheet(w.b) && !same(w.a,w.b)).map(w=>({a:world(w.a),b:world(w.b),panels:w.panels,
+      ...(lines===level.posts&&w.square===true?{square:true as const}:{})})) : [];
+  const panelTracks=mapLines(level.panelTracks),swingPairs=mapLines(level.swingPairs);
+  const thresholds=mapLines(level.thresholds),doors=mapLines(level.doors),passages=mapLines(level.passages);
+  const jambs=mapLines(level.jambs),suiteAccess=mapLines(level.suiteAccess),slidingAccess=mapLines(level.slidingAccess);
+  const halls=mapLines(level.halls),sideAccess=mapLines(level.sideAccess);
+  const posts=mapLines(level.posts),rails=mapLines(level.rails),sliders=mapLines(level.sliders);
+  const c=level.cover;
+  const cover=c && c.inner.length===4 && c.outer.length===4 && [...c.inner,...c.outer].every(onSheet)
+    ? {outer:c.outer.map(world),inner:c.inner.map(world)} : undefined;
+  const openings=structural && footprints.length ? (level.openings ?? []).slice(0,100)
+    .filter(w=>w && onSheet(w.a) && onSheet(w.b) && !same(w.a,w.b)).map(w=>({a:world(w.a),b:world(w.b)})) : [];
+  const jpeg=level.texture;
+  // Never send an asset request from the renderer, even for an invalid
+  // caller. The image is the full sheet, not a crop of the building.
+  const surface=footprints.length && jpeg?.startsWith('data:image/jpeg;base64,/9j/') &&
+    !/[^a-zA-Z0-9+/=]/.test(jpeg.slice(23))
+    ? {source:jpeg,origin:world({x:0,y:0}),right:world({x:100,y:0}),bottom:world({x:0,y:100})}
+    : undefined;
+  // Printed scale is for display only. It never replaces a measured
+  // calibration for XY registration, annotations, exports or quantities.
+  const breadth=level.metersPerWidth&&level.metersPerWidth>0&&Number.isFinite(level.metersPerWidth)
+    ?level.metersPerWidth:metersAtScale(level.width,level.printScale);
+  const displayHeight=heightUnits(parseCeilingMeters(level.ceilingMeters)??defaultCeiling,breadth,calibrated);
+  const pitch=heightUnits(level.floorToFloorMeters,breadth,calibrated);
+  const displayPitch=displayHeight&&pitch&&pitch>=displayHeight?pitch:undefined;
+  return {id:level.id,displayHeight,displayPitch,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,insetCounters,basinFaces,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,cover,structural,surface,markers,partial};
+}
+
+export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
+  const active=levels.find(l=>l.id===activeId);
+  if (!active) return [];
+  const calibrated=levels.every(l=>Number.isFinite(l.metersPerWidth) && l.metersPerWidth!>0);
+  const floors:Floor[]=[];
+  for (const level of levels) {
+    if (floors.some(f=>f.id===level.id)) continue;
+    const floor=prepareFloor(level,calibrated);
+    if (floor) floors.push(floor);
+  }
+  if (!floors.some(f=>f.id===activeId)) return [];
+  return floors;
+}
+
+export type Camera = {yaw:number; elevation:number; zoom:number; dx:number; dy:number};
+export const initialCamera:Camera={yaw:-18,elevation:37,zoom:1,dx:0,dy:0};
+
+export type Inspection={id:string; kind:'doors'|'passages'|'halls'|'sideAccess'|'suiteAccess'|'slidingAccess'|'baths'|'basins'|'toilets'|'bidets'|'sofas'|'armchairs'|'serviceSinks'|'stairs'|'wardrobes'; index:number};
+function targetOf(floor:Floor,inspect:Inspection){
+  const {kind,index}=inspect;
+  if(kind==='doors'||kind==='passages'||kind==='halls'||kind==='sideAccess'||kind==='suiteAccess'||kind==='slidingAccess'){
+    const line=floor[kind][index];
+    if(line)return {x:(line.a.x+line.b.x)/2,y:(line.a.y+line.b.y)/2};
+  }else{
+    return floor[kind][index]?.reduce((s,p)=>({x:s.x+p.x/4,y:s.y+p.y/4}),{x:0,y:0});
+  }
+}
+
+export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:number,activeId:string,calibrated:boolean,assembled=false,inspect?:Inspection) {
+  if (!floors.length || !(height>0 && width>0)) return [];
+  const yaw=camera.yaw*Math.PI/180, tilt=camera.elevation*Math.PI/180;
+  const cos=Math.cos(yaw), sin=Math.sin(yaw);
+  const rotate=(p:Point)=>({x:p.x*cos-p.y*sin,y:(p.x*sin+p.y*cos)*Math.sin(tilt)});
+  const source=floors.flatMap(f=>[...f.rooms.flatMap(r=>r.points), ...f.footprints.flat(),...(f.cover?.outer??[]),
+    ...f.walls.flatMap(wall=>[wall.a,wall.b])]);
+  const frame=boxOf(source);
+  const extent=Math.max(frame.right-frame.left,frame.bottom-frame.top);
+  // 2.7 m is a drawing convention only. An uncalibrated model uses a purely
+  // relative height; cut walls low on small crops to preserve visibility.
+  // Neither participates in dimensions or exports.
+  // A very long building is not taller just because the sheet contains
+  // more rooms. Use the typical room span to keep the interiors readable.
+  const spans=floors.flatMap(f=>f.rooms.map(room=>{
+    const b=boxOf(room.points);
+    return Math.sqrt((b.right-b.left)*(b.bottom-b.top));
+  })).sort((a,b)=>a-b);
+  const typical=spans[Math.floor(spans.length*.6)] ?? extent;
+  const cut=Math.min(calibrated?2.7:extent*.148,extent*.2,typical*.81);
+  const rises=floors.map(f=>(f.displayHeight??cut)*Math.cos(tilt));
+  const ceiling=Math.max(...rises);
+  const points=source.map(rotate);
+  const active=floors.find(f=>f.id===activeId);
+  if (active) for (const marker of active.markers) points.push(rotate(marker.at));
+  const box=boxOf(points);
+  const w=box.right-box.left, h=box.bottom-box.top+ceiling;
+  if (!Number.isFinite(w+h) || w<=0 || h<=0) return [];
+  // Storey spacing is a separate measurement from visible wall height.
+  // Never infer slab thickness or a common datum from a spot elevation.
+  let stack=0;
+  const bases=floors.map((floor,i)=>{
+    const y=stack;
+    const pitch=floor.displayPitch;
+    stack+=assembled?(pitch?pitch*Math.cos(tilt):rises[i]):h*1.14;
+    return y;
+  });
+  const total=bases[bases.length-1]+rises[rises.length-1];
+  const scale=Math.min(width/w,height/(box.bottom-box.top+total))*camera.zoom;
+  // Anchor the entire registered scene on the selected object. Retain
+  // its pivot when the user orbits, zooms, or resizes the split view.
+  const target=active&&inspect?.id===activeId?targetOf(active,inspect):undefined;
+  const center=target?rotate(target):{x:(box.left+box.right)/2,y:(box.bottom+box.top-total)/2};
+  const origin=target&&active?bases[floors.indexOf(active)]:0;
+  return floors.map((floor,index)=>{
+    const rise=rises[index]*scale;
+    const stairFactor=assembled&&index+1<floors.length&&floor.displayPitch&&floor.displayHeight
+      ?floor.displayPitch/floor.displayHeight:1;
+    const x=width/2-center.x*scale+camera.dx;
+    const y=height/2+(origin-bases[index]-center.y)*scale+camera.dy;
+    function project(point:Point) {
+      const p=rotate(point);
+      return {x:x+p.x*scale,y:y+p.y*scale};
+    }
+    const rooms=floor.rooms.map(r=>({id:r.id,label:r.label,points:r.points.map(project)}));
+    const walls=floor.walls.map(wall=>{
+      const a=project(wall.a), b=project(wall.b);
+      return {a,b,rooms:wall.rooms,depth:(a.y+b.y)/2};
+    }).sort((a,b)=>a.depth-b.depth);
+    const markers=floor.id===activeId?floor.markers.map(m=>({...m,at:project(m.at)})):[];
+    const footprints=floor.footprints.map(ring=>ring.map(project));
+    const mapLines=(lines:(PostTrace & {panels?:number})[])=>lines.map(l=>({a:project(l.a),b:project(l.b),panels:l.panels,
+      ...(l.square===true?{square:true as const}:{})}));
+    const panelTracks=mapLines(floor.panelTracks),swingPairs=mapLines(floor.swingPairs);
+    const basinFaces=floor.basinFaces.map(r=>r?.map(project));
+    const insetCounters=floor.insetCounters.map(q=>q.map(project)),bathTaps=floor.bathTaps;
+    const thresholds=mapLines(floor.thresholds),doors=mapLines(floor.doors),passages=mapLines(floor.passages);
+    const jambs=mapLines(floor.jambs),suiteAccess=mapLines(floor.suiteAccess),slidingAccess=mapLines(floor.slidingAccess);
+    const halls=mapLines(floor.halls),sideAccess=mapLines(floor.sideAccess);
+    const posts=mapLines(floor.posts),rails=mapLines(floor.rails),sliders=mapLines(floor.sliders);
+    const cover=floor.cover?{outer:floor.cover.outer.map(project),inner:floor.cover.inner.map(project)}:undefined;
+    const stairs=floor.stairs.map(r=>r.map(project));
+    const beds=floor.beds.map(r=>r.map(project));
+    const sofas=floor.sofas.map(q=>q.map(project)),armchairs=floor.armchairs.map(q=>q.map(project)),lowTables=floor.lowTables.map(q=>q.map(project)),sideTables=floor.sideTables.map(q=>q.map(project)),rugs=floor.rugs.map(q=>q.map(project));
+    const serviceCounters=floor.serviceCounters.map(q=>q.map(project)),serviceSinks=floor.serviceSinks.map(q=>q.map(project)),
+      serviceCabinets=floor.serviceCabinets.map(q=>q.map(project)),wardrobes=(floor.wardrobes??[]).map(q=>q.map(project));
+    const baths=floor.baths.map(q=>q.map(project)),basins=floor.basins.map(q=>q.map(project)),toilets=floor.toilets.map(q=>q.map(project)),bidets=floor.bidets.map(q=>q.map(project));
+    const chairs=floor.chairs.map(r=>r.map(project)),coffeeTables=floor.coffeeTables.map(r=>r.map(project));
+    const decks=floor.decks.map(r=>r.map(project));
+    const loungers=floor.loungers.map(r=>r.map(project)),tables=floor.tables.map(r=>r.map(project));
+    const openings=floor.openings.map(w=>({a:project(w.a),b:project(w.b)}));
+    const edge=boxOf([...rooms.flatMap(r=>r.points),...footprints.flat(),...(cover?.outer??[]),...walls.flatMap(wall=>[wall.a,wall.b])]);
+    // Image coordinates are 0..100 along each axis. Project three basis
+    // points with the same registration, rotation and zoom as the walls.
+    let texture;
+    if (floor.surface) {
+      const o=project(floor.surface.origin), r=project(floor.surface.right), b=project(floor.surface.bottom);
+      texture={source:floor.surface.source,matrix:[(r.x-o.x)/100,(r.y-o.y)/100,
+        (b.x-o.x)/100,(b.y-o.y)/100,o.x,o.y]};
+    }
+    // A flat view of each sheet within the registered common drawing
+    // extent makes exterior links and setbacks visible. This is only
+    // sheet ink, never an additional slab, room, measurement or wall.
+    const guides=floors.length>1 && !assembled ? [
+      {x:frame.left,y:frame.top},{x:frame.right,y:frame.top},
+      {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
+    ].map(project) : undefined;
+    const reference=texture ? guides : undefined;
+    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,insetCounters,basinFaces,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,cover,markers,rise,stairFactor,edge,texture,reference,tilt,
+      structural:floor.structural,active:floor.id===activeId};
+  });
+}
+export type ProjectedFloor=ReturnType<typeof projectVolumes>[number];
