@@ -1,6 +1,7 @@
 import { withoutConsoleEdges } from './volume-sofa-groups';
 import { printedHeights, printedScale } from './volume-heights';
-import type { FineDetail } from './volume-fine-walls';
+import type { WallTrace as Wall } from './volume-walls';
+import type { FloorDetail } from './volume-footprint';
 import type { Bay } from './volume-bays';
 import { corroboratedCover, traceCover } from './volume-cover';
 import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
@@ -170,8 +171,8 @@ export async function volumeCandidates(analysis:PlanAnalysis,memory:PlanMemory,l
       i.polygon && i.polygon.length >= 3).map(i => i.polygon));
     const outlines = observed.size ? suggestZones(analysis,data,features,[],lang).filter(f =>
       f.kind === 'room' && !f.reference && f.polygon && observed.has(f.polygon)) : [];
-    return [...explicit,...outlines].map(({id,label,kind,x,y,polygon,confirmed,candidate}) =>
-      ({id,label,kind,x,y,polygon,confirmed,candidate}));
+    return [...explicit,...outlines].map(({id,label,kind,x,y,polygon,confirmed,candidate,reference}) =>
+      ({id,label,kind,x,y,polygon,confirmed,candidate,reference}));
   }
   const candidates=local(memory,features);
   // A registered room from another sheet can suppress several legitimate
@@ -182,6 +183,31 @@ export async function volumeCandidates(analysis:PlanAnalysis,memory:PlanMemory,l
   const source:PlanMemory={version:memory.version,revisions:memory.revisions};
   const structure=local(source,comparisonFeatures(analysis,source));
   return {features,candidates,structure};
+}
+
+// Only retain straight ink runs aligned with a corrected boundary.
+// Never generate a line from the outline itself, bridge a break, or
+// overlap an existing return, aperture, rail or flight.
+function patchWalls({width:w,height:h}:{width:number;height:number},fixes:PlanFeature[],added:Wall[],
+  walls:Wall[],protectedLines:Wall[],stairs:Point[][]){
+  if(added.length>128||walls.length+added.length>480||fixes.length>128)return [];
+  const reach=Math.max(3,Math.max(w,h)*.004);
+  if(fixes.some(f=>!f.polygon||f.polygon.length>128))return [];
+  const sides=fixes.flatMap(f=>f.polygon?.map((a,i,p)=>({a,b:p[(i+1)%p.length]}))??[]);
+  const guards=[...protectedLines,...stairs.flatMap(q=>q.map((a,i)=>({a,b:q[(i+1)%q.length]})))];
+  if(sides.length>2048||guards.length>512)return [];
+  return added.filter(({a,b})=>{
+    const horizontal=Math.abs(a.y-b.y)<1e-6;
+    if(!horizontal&&Math.abs(a.x-b.x)>1e-6)return false;
+    const along=(p:Point)=>horizontal?(p.x-a.x)*w/100:(p.y-a.y)*h/100;
+    const across=(p:Point)=>horizontal?(p.y-a.y)*h/100:(p.x-a.x)*w/100;
+    const len=along(b);
+    const overlap=(line:Wall)=>Math.min(len,Math.max(along(line.a),along(line.b)))-Math.max(0,Math.min(along(line.a),along(line.b)));
+    const near=(l:Wall)=>Math.max(Math.abs(across(l.a)),Math.abs(across(l.b)))<reach;
+    if(!(len>0)||!sides.some(l=>near(l)&&overlap(l)>.55*len))return false;
+    if(walls.some(l=>near(l)&&overlap(l)>1))return false;
+    return !guards.some(l=>overlap(l)>=-2&&Math.min(across(l.a),across(l.b))<reach&&Math.max(across(l.a),across(l.b))>-reach);
+  });
 }
 
 export async function sheetGeometry(
@@ -209,7 +235,16 @@ export async function sheetGeometry(
     // assignment. Require both a printed floor and walls in that case.
     if (!rooms.length && (!raster || !measured.length)) throw Error('EMPTY');
     if(structure!==candidates)accessRooms=measured;
-    const detail:FineDetail={
+    // comparisonFeatures checks the original contour, point and label,
+    // then applies the reader's rejections and edits. Require that exact
+    // polygon again, including the final raster-supported room selection.
+    const fixes=new Map(memory.references?.filter(f=>f.originalPolygon&&!f.reference&&!f.candidate&&
+      !f.confirmed&&!f.learned&&!f.inferred&&!f.axis)
+      .map(f=>[f.id,f.polygon]));
+    const accepted=fixes.size?new Set(rooms.map(r=>r.polygon)):undefined;
+    const detail:FloorDetail={
+      corrections:accepted?features.filter(f=>f.polygon&&fixes.get(f.id)===f.polygon&&
+        accepted.has(f.polygon)&&!f.reference&&!f.learned&&!f.inferred&&!f.confirmed&&!f.candidate):undefined,
       anchors:features.filter(f=>f.kind==='room'&&!f.axis&&!f.reference&&!f.polygon&&!f.candidate&&!f.confirmed),
     };
     const footprints=volumeFootprint(raster,analysis,measured,bays,detail);
@@ -239,7 +274,13 @@ export async function sheetGeometry(
       const seating=traceSeating(raster,perimeter.footprints,glass.sliders);
       const background=withoutConsoleEdges(structuralWalls,seating.consoles,
         [...openings,...glass.sliders,...passage.thresholds,...perimeter.rails],raster.width,raster.height);
-      surfaces={...outdoor,...fixtures,...seating,decks:perimeter.decks,footprints:floor,texture:image,structuralWalls:background,openings,beds,stairs,stairRuns,cover,
+      const restored=floor===footprints?detail.restored:undefined;
+      // Even-odd tracing of the two ring sets isolates the added floor.
+      // Never re-run wall alignment or registration on the larger slab.
+      const extra=restored&&detail.corrections?patchWalls(raster,detail.corrections,traceVolumeWalls(raster,[...footprints,...restored]),
+        background,[...openings,...glass.sliders,...passage.thresholds,...perimeter.rails,...gallery.posts],stairs):[];
+      surfaces={...outdoor,...fixtures,...seating,decks:perimeter.decks,footprints:restored??floor,texture:image,
+        structuralWalls:extra.length?[...background,...extra]:background,openings,beds,stairs,stairRuns,cover,
         thresholds:passage.thresholds,posts:gallery.posts,rails:perimeter.rails,sliders:glass.sliders};
     }
   }

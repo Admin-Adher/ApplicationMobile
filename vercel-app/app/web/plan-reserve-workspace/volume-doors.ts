@@ -82,6 +82,26 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false,pai
         if(clear+4*(9-i)<minClear)break;
       }
       if(clear<minClear||threshold<minSill)continue;
+      // A leaf parked at a jamb can reflect a swing into the solid
+      // partition behind its hinge. Veto only the filled side, where
+      // one thick core continues beyond the span and the other side
+      // of the jamb is an actual clear opening.
+      if(!gap&&Math.min(a,b,L-a,L-b)<=3){
+        const left=Math.min(a,b)<L-Math.max(a,b);
+        const start=left?Math.min(a,b):Math.max(a,b);
+        const step=left?1:-1;
+        let solid=false;
+        for(let d=-5;d<=1&&!solid;d++){
+          let clear=0,heavy=0;
+          for(let j=1;j<=9;j++){
+            const t=step*size*j/10;
+            if(ink(start-t,d+2)<70)clear++;
+            if([0,1,3,4].every(k=>ink(start+t,d+k)>95))heavy++;
+          }
+          solid=heavy===9&&clear>=8&&[0,1,3,4].every(k=>ink(start+step*(size+5),d+k)>95);
+        }
+        if(solid)continue;
+      }
       // Dense hatching on the reverse side suggests a cupboard or stair
       // annotation against a solid partition rather than a passage.
       let back=0;

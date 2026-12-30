@@ -16,6 +16,7 @@ import dynamic from 'next/dynamic';
 import { useSearchParams } from 'next/navigation';
 import { createContext, Suspense, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { supabaseUrl } from '@/lib/supabase-public-config';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
   WEB_LANGUAGES,
@@ -2843,10 +2844,15 @@ function TextPromptDialog({ request, onSubmit, onCancel }: {
 }
 
 export default function BuildTrackWebPage() {
+  // Start DNS and TLS in the initial document while the app downloads.
+  // This public origin hint sends neither a profile request nor a token.
   return (
-    <Suspense fallback={<BuildTrackAccessLoading language="fr" />}>
-      <BuildTrackWebWorkspace />
-    </Suspense>
+    <>
+      <link rel="preconnect" href={new URL(supabaseUrl).origin} crossOrigin="anonymous" />
+      <Suspense fallback={<BuildTrackAccessLoading language="fr" />}>
+        <BuildTrackWebWorkspace />
+      </Suspense>
+    </>
   );
 }
 
