@@ -10,7 +10,11 @@ import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligen
 // renderer never looks up an adjoining storey. Supply levels bottom to top.
 // Ascent is physical low-to-high in drawing order on both sheets.
 // Arrival denotes a stairwell going down from this level.
-export type StairRun = {steps:number; ascent?:1|-1; arrival?:true; inferred?:true; paired?:true};
+export type ExteriorStair = {entry:Point[]; bridge?:Point[]; tail?:Point[]; lowerSteps?:number; visibleFraction?:number};
+function mapExterior(e:ExteriorStair,fn:(p:Point)=>Point):ExteriorStair{
+  return {...e,entry:e.entry.map(fn),bridge:e.bridge?.map(fn),tail:e.tail?.map(fn)};
+}
+export type StairRun = {exterior?:ExteriorStair;steps:number; ascent?:1|-1; arrival?:true; inferred?:true; paired?:true};
 type PostTrace=WallTrace & {square?:true};
 export type VolumeLevel = VerticalMeasures & {
   elevation?:FloorElevation;
@@ -56,6 +60,7 @@ export type VolumeLevel = VerticalMeasures & {
   beds?: Point[][];
   sofas?:Point[][]; armchairs?:Point[][]; lowTables?:Point[][]; sideTables?:Point[][]; rugs?:Point[][];
   decks?: Point[][];
+  walkways?: Point[][];
   chairs?: Point[][];
   slattedSeating?:boolean;
   coffeeTables?: Point[][];
@@ -99,6 +104,7 @@ type Floor = {
   beds:Point[][];
   sofas:Point[][]; armchairs:Point[][]; lowTables:Point[][]; sideTables:Point[][]; rugs:Point[][];
   decks:Point[][];
+  walkways?:Point[][];
   slattedSeating?:boolean;
   chairs:Point[][];
   coffeeTables:Point[][];
@@ -307,16 +313,25 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   }
   const sofas=outdoor(level.sofas),armchairs=outdoor(level.armchairs),lowTables=outdoor(level.lowTables),sideTables=outdoor(level.sideTables),rugs=outdoor(level.rugs);
   const chairs=outdoor(level.chairs,120),coffeeTables=outdoor(level.coffeeTables);
+  const walkways=outdoor(level.walkways,16);
   const decks=outdoor(level.decks),loungers=outdoor(level.loungers),tables=outdoor(level.tables);
   // Validate footprints and their annotations together so a rejected
   // symbol never moves a direction arrow to the following flight.
   const stairs:Point[][]=[],stairRuns:(StairRun|undefined)[]=[];
   if(structural && footprints.length) (level.stairs??[]).slice(0,100).forEach((r,i)=>{
     if(r.length!==4 || !r.every(onSheet))return;
-    stairs.push(r.map(world));
     const run=level.stairRuns?.[i];
+    const outside=run?.exterior;
+    if(outside){
+      const quad=(r?:Point[])=>r?.length===4&&r.every(onSheet);
+      if(!quad(outside.entry)||!run.ascent||!run.inferred||!Number.isInteger(run.steps)||run.steps<2||run.steps>48)return;
+      if(run.arrival?(!quad(outside.tail)||!quad(outside.bridge)||!Number.isInteger(outside.lowerSteps)||
+        !(outside.lowerSteps!>=2&&outside.lowerSteps!<=run.steps-2)||run.ascent!==-1):
+        (!(outside.visibleFraction!>0&&outside.visibleFraction!<1)||outside.tail||outside.bridge||run.ascent!==1))return;
+    }
+    stairs.push(r.map(world));
     stairRuns.push(run && Number.isInteger(run.steps) && run.steps>=2 && run.steps<=48
-      ? {steps:run.steps,ascent:run.ascent===1 || run.ascent===-1 ? run.ascent : undefined,
+      ? {...(outside?{exterior:mapExterior(outside,world)}:{}),steps:run.steps,ascent:run.ascent===1 || run.ascent===-1 ? run.ascent : undefined,
         ...(run.arrival===true?{arrival:true as const}:{}),
         ...(run.arrival===true && run.paired===true?{paired:true as const}:{}),
         ...(run.inferred===true?{inferred:true as const}:{})} : undefined);
@@ -349,7 +364,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   const nominalHeight=heightUnits(defaultCeiling,breadth,calibrated);
   const pitch=heightUnits(level.floorToFloorMeters,breadth,calibrated);
   const displayPitch=displayHeight&&pitch&&pitch>=displayHeight?pitch:undefined;
-  return {id:level.id,...(level.elevation&&displayHeight?{elevation:level.elevation}:{}),displayHeight,nominalHeight,displayPitch,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,slattedSeating:level.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,structural,surface,markers,partial};
+  return {id:level.id,...(level.elevation&&displayHeight?{elevation:level.elevation}:{}),displayHeight,nominalHeight,displayPitch,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,walkways,chairs,slattedSeating:level.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,structural,surface,markers,partial};
 }
 
 export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
@@ -376,6 +391,11 @@ function targetOf(floor:Floor,inspect:Inspection){
     return points?.reduce((s,p)=>({x:s.x+p.x/points.length,y:s.y+p.y/points.length}),{x:0,y:0});
   }
   const {kind,index}=inspect;
+  if(kind==='stairs'&&floor.stairRuns[index]?.exterior?.tail){
+    const joints=[...floor.stairs[index],...floor.stairRuns[index]!.exterior!.tail!];
+    const box=boxOf(joints);
+    return {x:(box.left+box.right)/2,y:(box.top+box.bottom)/2};
+  }
   if(kind==='doors'||kind==='passages'||kind==='halls'||kind==='sideAccess'||kind==='suiteAccess'||kind==='slidingAccess'){
     const line=floor[kind][index];
     if(line)return {x:(line.a.x+line.b.x)/2,y:(line.a.y+line.b.y)/2};
@@ -442,7 +462,7 @@ function projection(floors:Floor[],camera:Camera,width:number,height:number,acti
   const target=active&&inspect?.id===activeId?targetOf(active,inspect):undefined;
   const center=target?rotate(target):{x:(box.left+box.right)/2,y:(box.bottom+box.top-total)/2};
   const flight=target && inspect?.kind==='stairs'?active.stairRuns[inspect.index]:undefined;
-  const middle=flight?.ascent ? (flight.arrival?-1:1)*rises[activeIndex]/2 : 0;
+  const middle=flight?.ascent ? (flight.arrival?-1:1)*(flight.exterior?.visibleFraction??1)*rises[activeIndex]/2 : 0;
   const origin=target?bases[activeIndex]+middle:0;
   return {frame,tilt,rotate,cos,sin,foreshortening,rises,box,bases,scale,center,origin,activeIndex,target};
 }
@@ -515,6 +535,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const posts=mapLines(floor.posts),rails=mapLines(floor.rails),sliders=mapLines(floor.sliders);
     const cover=floor.cover?{outer:floor.cover.outer.map(project),inner:floor.cover.inner.map(project)}:undefined;
     const stairs=floor.stairs.map(r=>r.map(project));
+    const stairRuns=floor.stairRuns.map(run=>run?.exterior?{...run,exterior:mapExterior(run.exterior,project)}:run);
     const nightstands=(floor.nightstands??[]).map(r=>r.map(project)),consoles=(floor.consoles??[]).map(r=>r.map(project)),
       bayCabinets=(floor.bayCabinets??[]).map(r=>r.map(project)),benches=(floor.benches??[]).map(r=>r.map(project));
     const beds=floor.beds.map(r=>r.map(project));
@@ -523,6 +544,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       serviceCabinets=floor.serviceCabinets.map(q=>q.map(project)),wardrobes=(floor.wardrobes??[]).map(q=>q.map(project));
     const baths=floor.baths.map(q=>q.map(project)),basins=floor.basins.map(q=>q.map(project)),toilets=floor.toilets.map(q=>q.map(project)),bidets=floor.bidets.map(q=>q.map(project));
     const chairs=floor.chairs.map(r=>r.map(project)),coffeeTables=floor.coffeeTables.map(r=>r.map(project));
+    const walkways=floor.walkways?.map(r=>r.map(project));
     const decks=floor.decks.map(r=>r.map(project));
     const loungers=floor.loungers.map(r=>r.map(project)),tables=floor.tables.map(r=>r.map(project));
     const openings=floor.openings.map(w=>({a:project(w.a),b:project(w.b)}));
@@ -543,7 +565,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
     ].map(project) : undefined;
     const reference=texture ? guides : undefined;
-    return {id:floor.id,...(floor.elevation?{elevation:floor.elevation}:{}),label:floor.label,guides,rooms,footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,slattedSeating:floor.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,markers,rise,nominalRise,stairFactor,edge,texture,reference,tilt,
+    return {id:floor.id,...(floor.elevation?{elevation:floor.elevation}:{}),label:floor.label,guides,rooms,footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,walkways,chairs,slattedSeating:floor.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,markers,rise,nominalRise,stairFactor,edge,texture,reference,tilt,
       structural:floor.structural,active:floor.id===activeId};
   });
 }

@@ -1,5 +1,7 @@
+import { outsideRuns } from './volume-exterior-stairs';
 import { markedArrivals } from './volume-marked-stairs';
 import { trackSlots } from './volume-track-slots';
+import { exteriorWalks } from './volume-exterior-walks';
 import { edgeReturns } from './volume-edge-returns';
 import { loungeGlazing } from './volume-lounge-glazing';
 import { deckPairs } from './volume-deck-pairs';
@@ -333,7 +335,18 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
   // An unchanged quad has identical inset points throughout one review.
   // Cache support only within this inspection, separately for both insets.
   const ordinary=new Map<Point[],boolean>(),detailedSupport=new Map<Point[],boolean>();
-  const measure=(source:VolumeLevel,propose:boolean,duplicatesOnly=false)=>{
+  // A repeated review must independently recover every displayed edge.
+  const priorWalks=level.walkways;
+  let existingWalks:Point[][]|undefined;
+  if(priorWalks?.length&&priorWalks.length<=16&&priorWalks.every(r=>r?.length===4&&simple(r))&&
+     options?.lines&&!watch.size&&!options.conservative){
+    const same=(a:Point,b:Point)=>a.x===b.x&&a.y===b.y;
+    const gaps=edges.filter(e=>priorWalks.some(q=>same(q[0],e.a)&&same(q[1],e.b)));
+    const verified=exteriorWalks(sheet,level,options.lines,gaps)?.walkways;
+    if(verified?.length===priorWalks.length&&verified.every((q,i)=>q.every((p,j)=>same(p,priorWalks[i][j]))))
+      existingWalks=priorWalks;
+  }
+  const measure=(source:VolumeLevel,propose:boolean,duplicatesOnly=false,verifiedWalks=existingWalks)=>{
     const flags=new Map<string,Kind>();
     const positions=new Map<string,Point>();
     function note(kind:Kind,id:string,at?:Point){
@@ -552,6 +565,13 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       if(++probes>160){note('evidence','budget');break;}
       checked++;
       if(parapets.has(spanId(edge.a,edge.b)))continue;
+      // Only a freshly measured, rendered walk can support its own edge.
+      // Demand the whole span, including the ends, within a single stroke.
+      if(verifiedWalks&&source.walkways===verifiedWalks&&verifiedWalks.some(q=>{
+        const a=px(q[0]),b=px(q[1]);
+        return Math.max(Math.abs(across(a)),Math.abs(across(b)))<=2&&
+          along(a)<=2&&along(b)>=length-2;
+      }))continue;
       if(all.some(line=>{
         const a=px(line.a),b=px(line.b);
         return Math.max(Math.abs(across(a)),Math.abs(across(b)))<Math.max(6,extent*.006)&&
@@ -1228,6 +1248,68 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
           before.positions.set(id,center(q));
           before.checked++;
         }
+      }
+    }
+  }
+  if(!options?.conservative&&options?.lines&&!watch.size&&final.flags.size>=3&&
+     final.level.structuralWalls&&!final.level.walkways){
+    const source=final.level;
+    const gaps=edges.filter(e=>final.flags.has('wall/edge/'+key(e.a)));
+    const paving=exteriorWalks(sheet,source,options.lines,gaps);
+    if(paving){
+      const adjusted={...source,structuralWalls:paving.walls,walkways:paving.walkways};
+      const next=measure(adjusted,false,false,paving.walkways);
+      if(next.flags.size<final.flags.size&&[...next.flags.keys()].every(id=>final.flags.has(id))){
+        final.level=adjusted;
+        final.flags=next.flags;
+        for(const {a,b} of paving.removed){
+          const id='wall/walkway/'+spanId(a,b);
+          before.flags.set(id,'wall');
+          before.positions.set(id,mix(a,b,.5));
+          before.checked++;
+        }
+      }
+    }
+  }
+  // Exterior stairs have no interior slab beneath them. A verified
+  // walkway connects the two banks. It is never a new room or footprint.
+  if(options?.lines&&!options.conservative&&!watch.size&&!final.level.stairs?.length&&
+     !final.level.stairRuns?.length&&!final.level.cover){
+    const outside=outsideRuns(sheet,options.lines,rings);
+    if(outside){
+      const source=final.level;
+      const occupied=[...source.decks??[],...source.walkways??[],...furniture.flatMap(k=>source[k]??[])];
+      const lines=[...source.structuralWalls??[],...source.sliders??[],...secondary(source).flatMap(a=>a??[])];
+      const clear=outside.every(({whole,partial,bridge})=>{
+        const turn=[whole.poly[3],whole.poly[2],whole.tail[1],whole.tail[0]];
+        const pieces=[whole.poly,turn,whole.tail,partial.poly,whole.entry,partial.entry,bridge];
+        return pieces.every(q=>{
+          if(!simple(q)||supported(center(q)))return false;
+          const crossed=(a:Point,b:Point)=>insideRoom(a,q)||insideRoom(b,q)||
+            q.some((v,i)=>intersects(a,b,v,q[(i+1)%4]));
+          if(q!==bridge&&edges.some(e=>crossed(e.a,e.b)))return false;
+          const span=q===bridge?q.map((v,i)=>mix(v,q[i<2?1-i:5-i],.10)):q;
+          return !lines.some(e=>insideRoom(e.a,span)||insideRoom(e.b,span)||
+              span.some((p,i)=>intersects(p,span[(i+1)%4],e.a,e.b)))&&
+            !occupied.some(r=>insideRoom(q[0],r)||r.some((v,i)=>crossed(v,r[(i+1)%4])));
+        });
+      });
+      if(clear){
+        const stairs=outside.flatMap(({whole,partial})=>[whole.poly,partial.poly]);
+        const stairRuns:NonNullable<VolumeLevel['stairRuns']>=outside.flatMap(({whole,partial,bridge})=>[
+          {steps:whole.steps,arrival:true,ascent:-1,inferred:true,
+            exterior:{entry:whole.entry,bridge,tail:whole.tail,lowerSteps:whole.lowerSteps}},
+          {steps:partial.steps,ascent:1,inferred:true,
+            exterior:{entry:partial.entry,visibleFraction:partial.steps/whole.steps}},
+        ]);
+        final.level={...source,stairs,stairRuns};
+        stairs.forEach((q,i)=>{
+          const id='stairs/exterior/'+key(q[0]);
+          before.flags.set(id,'stairs');
+          if(i%2)final.flags.set(id,'stairs');
+          before.positions.set(id,center(q));
+          before.checked++;
+        });
       }
     }
   }
