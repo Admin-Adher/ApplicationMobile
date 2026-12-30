@@ -9,9 +9,16 @@ import { basinWalls } from './volume-basin-walls';
 import { wcLinings } from './volume-wc-lining';
 import { dressingPassages } from './volume-dressing';
 import { entryGrid } from './volume-entry-grid';
+import { bathTap } from './volume-bath-tap';
+import { insetPiers } from './volume-inset-piers';
+import { alignedBasins, insetCounter } from './volume-inset-counter';
 import { insetSuite } from './volume-inset-suite';
 import { galleryLanding } from './volume-gallery-landing';
 import { wcBacking } from './volume-wc-backing';
+import { gallerySides } from './volume-gallery-sides';
+import { skewReturns } from './volume-skew-returns';
+import { reconcileWalls } from './volume-wall-overlap';
+import { serviceStair } from './volume-service-stair';
 import { isolatedWC } from './volume-wc-isolated';
 import { endBay } from './volume-end-bay';
 import { wetPartitions } from './volume-wet-partitions';
@@ -34,7 +41,7 @@ export type VolumeSite=Pick<VolumeIssue,'kind'|'status'>&{x:number;y:number};
 type Coverage={ink:number;edge:number;obstruction:number;overlap:number;width:number;height:number;walls:number;rooms:number;symbols:number;interior:number;secondPass:boolean};
 export type VolumeReport={coverage?:Coverage;checked:number;repaired:number;remaining:number;issues:VolumeIssue[];sites?:VolumeSite[]};
 type Kind=VolumeIssue['kind'];
-const furniture=['beds','chairs','loungers','tables','coffeeTables','sofas','armchairs','lowTables','sideTables','rugs','baths','basins','toilets','bidets'] as const;
+const furniture=['beds','chairs','loungers','tables','coffeeTables','sofas','armchairs','lowTables','sideTables','rugs','baths','basins','toilets','bidets','serviceSinks','serviceCounters','serviceCabinets','insetCounters'] as const;
 const valid=(p:Point)=>!!p && Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
 const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
 const mix=(a:Point,b:Point,k:number)=>({x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k});
@@ -84,8 +91,9 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
   if(level.rooms.length>512||level.rooms.some(r=>r.polygon&&
     (r.polygon.length>512||!r.polygon.every(valid))))return stop('outline');
   const walls=level.structuralWalls??[],glass=level.sliders??[],stairs=level.stairs??[];
-  const other=[level.halls,level.sideAccess,level.suiteAccess,level.slidingAccess,
-    level.passages,level.openings,level.doors,level.posts,level.rails,level.thresholds];
+  const secondary=(v:VolumeLevel)=>[v.halls,v.sideAccess,v.suiteAccess,v.slidingAccess,
+    v.passages,v.openings,v.doors,v.posts,v.rails,v.thresholds,v.panelTracks,v.swingPairs];
+  const other=secondary(level);
   if(walls.length>512||glass.length>100||stairs.length>100||other.some(x=>x&&x.length>200)||
     [...walls,...glass,...other.flatMap(a=>a??[])].some(s=>!s||!valid(s.a)||!valid(s.b))||
     furniture.some(k=>(level[k]?.length??0)>100)||(level.decks?.length??0)>100)return stop('evidence');
@@ -279,7 +287,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       }
     }
     for(const k of furniture){
-      const kind=k==='baths'||k==='toilets'||k==='basins'||k==='bidets'?'sanitary':'furniture';
+      const kind=k==='baths'||k==='toilets'||k==='basins'||k==='serviceSinks'||k==='bidets'?'sanitary':'furniture';
       const items=source[k];
       if(!items?.length)continue;
       const keep=items.filter(q=>{
@@ -439,7 +447,9 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
     if(doors.length!==(source.doors?.length??0))candidate.doors=doors;
     // A continuous heavy stroke at the rear edge can be a missed return
     // or a low parapet. Flag it, never close an opening on that basis.
-    const all=[...current,...glass,...other.flatMap(a=>a??[])];
+    // Check coverage against the candidate, including newly classified
+    // gallery rails, without accepting edges that were removed from it.
+    const all=[...current,...source.sliders??[],...secondary(source).flatMap(a=>a??[])];
     let probes=0;
     for(const edge of edges){
       const {length,along,across,ink}=frame(edge);
@@ -485,7 +495,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
   // duplicate-only pass. No iterative retries or unbounded recursion.
   const accepted=verify(before)??(before.changes>before.sensitive&&before.sensitive
     ?verify(measure(level,true,true)):undefined);
-  const final=accepted??{flags:before.flags,level};
+  const final=accepted??{flags:new Map(before.flags),level};
   // Inspect the uncut drawing so a new cut cannot validate itself.
   // Existing openings are annotations, never counted as repairs.
   if(!level.passages&&walls.length&&!(options?.conservative||watch.has('door'))){
@@ -758,12 +768,87 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       }
     }
   }
+  if(!options?.conservative&&!final.flags.size&&final.level.structuralWalls&&
+     !['wall','door','stairs','glazing','slab','sanitary','furniture','evidence'].some(k=>watch.has(k as Kind))){
+    const service=serviceStair(sheet,final.level,connectingGate);
+    if(service&&!measure(service.updated,false).flags.size){
+      final.level=service.updated;
+      const mark=(kind:Kind,{a,b}:WallTrace)=>{
+        const id=kind+'/service/'+spanId(a,b);
+        before.flags.set(id,kind);
+        before.positions.set(id,mix(a,b,.5));
+        before.checked++;
+      };
+      for(const line of service.repairs)mark('wall',line);
+      for(const q of service.sinks)mark('sanitary',{a:q[0],b:q[2]});
+      if(service.opening)mark('glazing',service.opening);
+    }
+  }
+  // Check again after all late repairs. Only the display copy changes,
+  // never the lines used to register two storeys or the source evidence.
+  if(!options?.conservative&&!final.flags.size&&final.level.structuralWalls&&
+     !['wall','door','stairs','glazing','slab','sanitary','evidence'].some(k=>watch.has(k as Kind))){
+    const sides=gallerySides(sheet,final.level);
+    if(sides&&!measure(sides.updated,false).flags.size){
+      final.level=sides.updated;
+      for(const {a,b} of sides.repairs){
+        const id='wall/galleryEnd/'+spanId(a,b);
+        before.flags.set(id,'wall');
+        before.positions.set(id,mix(a,b,.5));
+        before.checked++;
+      }
+    }
+    const source=final.level.structuralWalls??[];
+    const aligned=skewReturns(sheet,final.level);
+    const cleaned=reconcileWalls(sheet,{...final.level,structuralWalls:aligned});
+    if(cleaned.length&&cleaned!==source){
+      const adjusted={...final.level,structuralWalls:cleaned};
+      if(!measure(adjusted,false).flags.size){
+        final.level=adjusted;
+        const kept=new Set(cleaned);
+        for(const {a,b} of source.filter(l=>!kept.has(l))){
+          const id='wall/joint/'+spanId(a,b);
+          before.flags.set(id,'wall');
+          before.positions.set(id,mix(a,b,.5));
+          before.checked++;
+        }
+      }
+    }
+  }
+  if(!options?.conservative&&!final.flags.size&&final.level.structuralWalls&&
+     !['wall','door','stairs','glazing','slab','sanitary','furniture','evidence'].some(k=>watch.has(k as Kind))){
+    const extra=insetPiers(sheet,final.level);
+    const tops=final.level.insetCounters?.length?[]:insetCounter(sheet,final.level);
+    const basins=final.level.basins??[];
+    const aligned=tops.length?alignedBasins(basins,tops,sheet):basins;
+    if((tops.length||extra.length)&&(final.level.posts?.length??0)+extra.length<=200&&
+        aligned.every(r=>r.every(valid)&&simple(r))){
+      const adjusted={...final.level,...(tops.length?{insetCounters:tops,basins:aligned}:{}),
+        ...(extra.length?{posts:[...final.level.posts??[],...extra]}:{})};
+      if(!measure(adjusted,false).flags.size){
+        final.level=adjusted;
+        for(const [kind,lines] of [['wall',extra],['sanitary',tops.map(q=>({a:q[0],b:q[2]}))]] as const){
+          for(const {a,b} of lines){
+            const id=kind+'/recess/'+spanId(a,b);
+            before.flags.set(id,kind);
+            before.positions.set(id,mix(a,b,.5));
+            before.checked++;
+          }
+        }
+      }
+    }
+  }
   if(!options?.conservative&&!watch.has('door')&&!watch.has('wall')&&!final.flags.size&&
      final.level.passages?.length&&final.level.structuralWalls&&!level.jambs){
     const jambs=passageJambs(sheet,final.level.passages,final.level.structuralWalls);
     if(jambs.length&&jambs.every(l=>supported(mix(l.a,l.b,.5))&&
       !quads.some(q=>insideRoom(l.a,q)||q.some((v,i)=>intersects(l.a,l.b,v,q[(i+1)%4])))))
       final.level={...final.level,jambs};
+  }
+  if(!options?.conservative&&!final.flags.size&&!watch.has('sanitary')&&!watch.has('evidence')&&
+     final.level.baths?.length&&!final.level.bathTaps){
+    const bathTaps=final.level.baths.map(q=>bathTap(sheet,q));
+    if(bathTaps.some(Boolean))final.level={...final.level,bathTaps};
   }
   const issues:VolumeIssue[]=[];
   for(const [id,kind] of before.flags){

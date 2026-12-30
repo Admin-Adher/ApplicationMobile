@@ -55,6 +55,10 @@ describe('Measured offset bathroom and lateral landing',()=>{
       const {updated}=result;
       expect(updated.footprints).toBe(level.footprints);
       expect(updated.doors).toBe(level.doors);
+      expect(updated.panelTracks).toHaveLength(1);
+      expect(updated.panelTracks![0].a.x).toBeCloseTo(divider.a.x);
+      expect(updated.panelTracks![0].b.y).toBeCloseTo(divider.b.y);
+      expect(updated.swingPairs).toBeUndefined();
       expect(updated.baths).toBe(level.baths);
       expect(updated.structuralWalls).toEqual(expect.arrayContaining([side,rim]));
       for(const l of [face,divider,split])expect(updated.structuralWalls).not.toContain(l);
@@ -68,7 +72,22 @@ describe('Measured offset bathroom and lateral landing',()=>{
       const result=insetSuite(sheet,level,()=>true)!;
       expect(result.access).toBeUndefined();
       expect(result.sliding).toBeUndefined();
+      expect(result.updated.panelTracks).toBeUndefined();
       expect(result.updated.structuralWalls).toEqual(expect.arrayContaining([face,divider]));
+    }
+  });
+  it('keeps one verified doorway and distinguishes a double swing from a solitary arc',()=>{
+    for(const double of [false,true]){
+      const {sheet,level}=drawing();
+      for(let y=38;y<=52;y++)sheet.pixels[(80+y)*sheet.width+463]=0xff000000;
+      for(const sign of double?[-1,1]:[1])for(let i=0;i<100;i++){
+        const angle=i*Math.PI/200;
+        const x=Math.round(463+sign*14*Math.sin(angle)),y=Math.round(132-14*Math.cos(angle));
+        sheet.pixels[y*sheet.width+x]=0xff000000;
+      }
+      const result=insetSuite(sheet,level,()=>true)!;
+      expect(result.updated.doors).toBe(level.doors);
+      expect(result.updated.swingPairs?.length??0).toBe(double?1:0);
     }
   });
   it('uses the same wall axis when two rasterizers stop on different faces',()=>{

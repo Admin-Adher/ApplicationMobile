@@ -1,6 +1,6 @@
 import { wallEnds } from './volume-jamb-ends';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
-import type { ProjectedFloor } from './volume-geometry';
+import { insideRoom, type ProjectedFloor } from './volume-geometry';
 
 type Face=Point & {z:number};
 type RGB=[number,number,number];
@@ -31,6 +31,7 @@ export function vanityTops(f:ProjectedFloor):Point[][]{
   const fixtures=[...f.basins,...f.baths,...f.toilets,...f.bidets,...f.stairs,...f.beds,
     ...f.sofas,...f.armchairs,...f.lowTables,...f.sideTables,...f.tables,...f.chairs,...f.loungers,...f.coffeeTables];
   const frames=f.basins.map(q=>{
+    if(f.insetCounters?.some(top=>insideRoom({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2},top)))return;
     const [a,b,,d]=q,ux=b.x-a.x,uy=b.y-a.y,vx=d.x-a.x,vy=d.y-a.y;
     const det=ux*vy-uy*vx;
     if(!(Math.abs(det)>1e-8))return;
@@ -138,7 +139,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     // on its printed edge before applying the same depth in plan.
     const span=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
     if(!square||!(span>0&&span<=4*gauge))return strip(a,b,gauge*.93);
-    strip(a,b,span,0,1,blue?[212,224,246]:[227,224,218],blue?[226,237,254]:[243,239,231]);
+    strip(a,b,span,0,1,blue?[212,224,246]:[227,224,218],blue?[226,237,254]:[197,193,184]);
   }
   function opening(a:Point,b:Point,gauge:number) {
     // Symbolic glazing only. Sill, head and mullion heights are illustrative.
@@ -167,6 +168,39 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     for(const t of [0,1]){
       const inside=t===0?.08:.92;
       jamb(along(t),along(inside),gauge);
+    }
+  }
+  // An interior track is neither a facade bay nor a pair of solid
+  // walls. Draw both leaves at rest on separate, parallel guides.
+  function track(a:Point,b:Point,gauge:number){
+    const dx=b.x-a.x,dy=(b.y-a.y)/sine,span=Math.hypot(dx,dy);
+    if(!(span>.01))return;
+    const frame:RGB=blue?[104,142,191]:[128,140,146];
+    const panel:RGB=blue?[187,211,242]:[211,222,224];
+    const pos=(t:number,d:number)=>({x:a.x+dx*t-d*dy/span,y:a.y+sine*(dy*t+d*dx/span)});
+    strip(a,b,gauge*.58,0,.022,frame,frame);
+    for(const dir of [-1,1]){
+      const at=(t:number)=>pos((dir<0?0:.49)+.51*t,dir*gauge*.105);
+      strip(at(0),at(1),gauge*.15,.022,.82,panel,panel);
+      strip(at(0),at(1),gauge*.19,.82,.84,frame,frame);
+      const inset=Math.min(.09,.34*gauge/span);
+      for(const t of [0,1])strip(at(t),at(t===0?inset:1-inset),gauge*.19,.022,.84,frame,frame);
+    }
+  }
+  function swing(a:Point,b:Point,gauge:number){
+    const dx=b.x-a.x,dy=(b.y-a.y)/sine;
+    // Show one closed leaf. Its travel is a floor marking, not an
+    // extra door or another solid surface through the passage.
+    strip(a,b,gauge*.22,.025,.75,timber,timber);
+    const tint:RGB=blue?[139,165,203]:[174,164,146];
+    for(const sign of [-1,1]){
+      let last=b;
+      for(let j=1;j<=16;j++){
+        const angle=sign*j*Math.PI/32,u=Math.cos(angle),v=Math.sin(angle);
+        const point={x:a.x+dx*u-dy*v,y:a.y+(dy*u+dx*v)*sine};
+        strip(last,point,gauge*.045,0,.003,tint,tint);
+        last=point;
+      }
     }
   }
   function slider(a:Point,b:Point,gauge:number,panels?:number) {
@@ -275,19 +309,22 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   // Recessed plinth, wood base and stone top. The estimated .25 height
   // meets the ceramic shell while staying below the recessed bowl (.264).
-  function vanity([a,b,,d]:Point[]){
+  function vanity([a,b,,d]:Point[],cabinet=false){
     const at=(u:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*.5,y:a.y+(b.y-a.y)*u+(d.y-a.y)*.5});
     const depth=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
     const base:RGB=blue?[138,159,192]:[149,123,98],wood:RGB=blue?[182,202,229]:[215,190,161];
-    const stone:RGB=blue?[217,229,248]:[242,237,226];
+    const stone:RGB=blue?[217,229,248]:[226,215,196];
     strip(at(.08),at(.92),depth*.76,0,.033,base,base);
     strip(at(.025),at(.975),depth*.91,.033,.228,wood,wood);
-    strip(at(0),at(1),depth,.228,.25,stone,stone);
+    if(cabinet){
+      strip(at(.008),at(.992),depth*.98,.228,.306,wood,stone);
+      strip(at(.2),at(.8),depth*.05,.306,.312,base,wood);
+    }else strip(at(0),at(1),depth,.228,.25,stone,stone);
   }
   // Local coordinates follow the printed fixture, including rotated units.
   // Extrude rounded ceramic shells with a recessed bowl. Only horizontal
   // dimensions come from the drawing; heights and fittings are illustrative.
-  function fixture([a,b,c,d]:Point[],kind:'baths'|'basins'|'toilets'|'bidets'){
+  function fixture([a,b,c,d]:Point[],kind:'baths'|'basins'|'toilets'|'bidets',tap?:{u:number;v:number},rectangular=false){
     if([a,b,c,d].every(p=>p.x<0)||[a,b,c,d].every(p=>p.x>width)||
        [a,b,c,d].every(p=>p.y<0)||[a,b,c,d].every(p=>p.y>height+rise))return;
     const wc=kind==='toilets',bidet=kind==='bidets',tub=kind==='baths';
@@ -312,8 +349,8 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       }
     };
     const rim=ring(1,top,wc?1:bidet?.82:.38);
-    const lip=ring(wc?.66:.79,top,tub?.57:1);
-    const well=ring(wc?.42:.66,top-.036,tub?.57:1);
+    const lip=ring(wc?.66:rectangular?.61:.79,top,tub?.57:rectangular?.32:1);
+    const well=ring(wc?.42:rectangular?.48:.66,top-.036,tub?.57:rectangular?.32:1);
     join(ring(wc||bidet?pan.foot:.92,tub||wc||bidet?0:top-.075,wc||bidet?1:.38),rim,porcelain,false);
     face(well,bowl,1,true);
     join(well,lip,porcelain,false);
@@ -321,6 +358,12 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     if(wc){
       strip(pos(tank.left,tank.center),pos(tank.right,tank.center),depth*tank.depth,0,.285,porcelain,crown);
       strip(pos(.44,tank.center),pos(.56,tank.center),depth*.05,.285,.289,chrome,chrome);
+    }else if(tub&&tap){
+      const {u,v}=tap,unit=Math.min(depth,Math.hypot(a.x-b.x,(a.y-b.y)/sine));
+      const x=u<.5?.046:.954,y=v<.5?.046:.954;
+      strip(pos(x-.06,y),pos(x+.06,y),unit*.105,top-.03,top+.048,chrome,chrome);
+      strip(pos(x,y),pos(u,v),unit*.065,top+.038,top+.052,chrome,chrome);
+      strip(pos(.46,.5),pos(.54,.5),unit*.065,top-.036,top-.029,chrome,chrome);
     }else{
       strip(pos(.455,.085),pos(.545,.085),depth*.075,top,top+.035,chrome,chrome);
       strip(pos(.47,.165),pos(.53,.165),depth*.19,top+.025,top+.035,chrome,chrome);
@@ -394,7 +437,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {strip,post,vanity,fixture,opening,doorway,jamb,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
+  return {strip,post,track,swing,vanity,fixture,opening,doorway,jamb,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -448,7 +491,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     const slab=rings(paths);
     const blue=scene.length>1&&f.active;
     const {edge,rise}=f;
-    const vanities=vanityTops(f);
+    const vanities=[...vanityTops(f),...f.insetCounters,...f.serviceCounters];
     const gauge=clamp(rise/Math.cos(f.tilt)*.078,1.8,16);
     const thickness=clamp(rise*.105,2,13);
     const walls=new Path2D();
@@ -635,8 +678,29 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         if(run?.ascent)mesh.stair(stair.map(screen),run.steps,run.ascent,f.stairFactor);
       }
       for(const q of vanities)mesh.vanity(q.map(screen));
+      for(const q of f.serviceCabinets)mesh.vanity(q.map(screen),true);
+      for(const q of f.serviceSinks)mesh.fixture(q.map(screen),'basins');
       for(const kind of ['baths','basins','toilets','bidets'] as const)
-        for(const q of f[kind])mesh.fixture(q.map(screen),kind);
+        for(const [i,q] of f[kind].entries()){
+          const inset=kind==='basins'&&f.insetCounters.some(top=>
+            insideRoom({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2},top));
+          mesh.fixture(q.map(screen),kind,kind==='baths'?f.bathTaps[i]:undefined,inset);
+        }
+      for(const {a,b} of f.panelTracks)mesh.track(screen(a),screen(b),gauge*scale);
+      for(const {a,b} of f.swingPairs)mesh.swing(screen(a),screen(b),gauge*scale);
+      // A recessed approach stays passable. Its low sill identifies
+      // the observed line without asserting an unsupported door height.
+      for(const {a,b} of f.slidingAccess){
+        if(!f.insetCounters.some(([p,q,,r])=>{
+          const dx=q.x-p.x,dy=(q.y-p.y)/Math.sin(f.tilt);
+          const length=Math.hypot(dx,dy),sin=Math.sin(f.tilt);
+          const along=(x:Point)=>((x.x-p.x)*dx+(x.y-p.y)*dy/sin)/(length*length);
+          const side=(x:Point)=>((x.y-p.y)*dx/sin-(x.x-p.x)*dy)/(length*length);
+          return length>0&&[a,b].every(v=>along(v)>.05&&along(v)<.95&&side(v)*side(r)>0&&
+            Math.abs(side(v))>.65&&Math.abs(side(v))<1.3)&&Math.abs(side(a)-side(b))<.04;
+        }))continue;
+        mesh.strip(screen(a),screen(b),gauge*scale*.32,0,.012,[184,178,171],[199,195,189]);
+      }
       for(const bed of f.beds)mesh.bed(bed.map(screen));
       for(const kind of ['sofas','armchairs','lowTables'] as const)
         for(const item of f[kind])mesh.livingPiece(item.map(screen),kind);

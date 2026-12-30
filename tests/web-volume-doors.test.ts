@@ -135,9 +135,14 @@ describe('Close inspection of interior symbols',()=>{
   it('cuts coincident strokes without double-counting a door',()=>{
     const {sheet,level,wall,pt}=symbol();
     const out=auditVolume(sheet,{...level,structuralWalls:[wall,{a:pt(-20,0),b:pt(53,0)}]});
-    expect(out.level.structuralWalls).toHaveLength(4);
+    const single=auditVolume(sheet,level).level;
     expect(out.level.doors).toHaveLength(1);
-    expect(out.report.issues).toEqual([{kind:'door',status:'corrected',count:1}]);
+    expect(out.level.doors).toEqual(single.doors);
+    // Keep the entire measured opening and just one wall on either side.
+    expect(out.level.structuralWalls).toHaveLength(2);
+    expect(out.level.structuralWalls).toEqual(single.structuralWalls);
+    expect(out.report.issues).toEqual([{kind:'door',status:'corrected',count:1},
+      {kind:'wall',status:'corrected',count:2}]);
   });
   it('keeps an opening centered across rotation, zoom and split-view resizing',()=>{
     const {sheet,level}=symbol();

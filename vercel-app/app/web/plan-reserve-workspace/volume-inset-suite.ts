@@ -146,13 +146,17 @@ export function insetSuite(sheet:SheetPixels,level:VolumeLevel,gate:(l:WallTrace
       const changes=new Map<WallTrace,WallTrace[]>();
       changes.set(split.l,[line(split.x,rear,split.x,split.Y)]);
       const arrow=slide(ink,divider.x,rear,front);
-      let sliding:WallTrace|undefined;
+      let sliding:WallTrace|undefined,track:WallTrace|undefined;
       if(arrow){
         const gap=line(divider.x,arrow.start,divider.x,arrow.end);
         if(clear(gap)&&!collides(gap)&&!all.some(l=>l!==divider&&l.x<divider.x+1&&l.X>divider.x-1&&
           l.y<arrow.end-1&&l.Y>arrow.start+1)){
           sliding=gap;
-          changes.set(divider.l,[line(divider.x,rear,divider.x,arrow.start),line(divider.x,arrow.end,divider.x,front)]);
+          // The arrow describes the travel of one leaf, not an empty
+          // cut in a masonry wall. Keep the passable half separate from
+          // the full, closed track used by the viewer.
+          track=line(divider.x,rear,divider.x,front);
+          changes.set(divider.l,[]);
         }
       }
       // Remove only the overlapping fragment at the foot of the divider.
@@ -230,8 +234,39 @@ export function insetSuite(sheet:SheetPixels,level:VolumeLevel,gate:(l:WallTrace
         changes.set(face.l,[line(0,face.y,0,step.lo),line(0,step.hi,0,face.Y)]);
         break;
       }
+      // A single, double-acting door requires a closed leaf plus two
+      // independent quarter arcs centred at the very same hinge.
+      const radius=pivot.Y-pivot.y;
+      const sweep=(z:number,direction:number)=>[-1,1].every(s=>count(t=>{
+        const angle=.19+1.18*t;
+        return [-.55,0,.55].some(d=>ink(pivot.x+s*(radius+d)*Math.sin(angle),
+          z+direction*(radius+d)*Math.cos(angle))>85);
+      })>=28);
+      const hinge=radius>=11&&radius<=27&&count(t=>ink(pivot.x,pivot.y+radius*t)>115)>28&&
+        sweep(pivot.Y,-1)&&!sweep(pivot.y,1)?line(pivot.x,pivot.Y,pivot.x,pivot.y):undefined;
+      // A vector skin near an oval can pull its short axis off the
+      // measured track. Align only an almost parallel, inset tub that
+      // remains wholly between the two jambs. Keep its centre and span.
+      const fitted=track?level.baths.map(q=>{
+        const center=mid(q[0],q[2]);
+        if(Math.hypot(x(center)-x(tub),y(center)-y(tub))>1)return q;
+        const [p,r,,s]=q;
+        const dx=x(s)-x(p),dy=y(r)-y(p);
+        if(Math.abs(dx)<20||Math.abs(dy)<8||Math.abs(y(s)-y(p))<.1||Math.abs(y(s)-y(p))>.06*Math.abs(dx)||
+            Math.abs(x(r)-x(p))>.06*Math.abs(dy))return q;
+        const half=Math.sign(dx)*Math.hypot(dx,y(s)-y(p))/2;
+        const rise=Math.sign(dy)*Math.hypot(dy,x(r)-x(p))/2;
+        if(x(center)-Math.abs(half)<pivot.x+2||x(center)+Math.abs(half)>divider.x-2||
+           y(center)-Math.abs(rise)<rear+1||y(center)+Math.abs(rise)>pivot.y-1)return q;
+        const corner=(u:number,v:number)=>point(x(center)+u*half,y(center)+v*rise);
+        return [corner(-1,-1),corner(-1,1),corner(1,1),corner(1,-1)];
+      }):level.baths;
       const structuralWalls=[...walls.flatMap(l=>changes.get(l)??[l]),...add];
-      return {updated:{...level,structuralWalls,...(access?{suiteAccess:[...level.suiteAccess??[],access]}:{}),
+      return {updated:{...level,structuralWalls,
+        ...(track?{panelTracks:[...level.panelTracks??[],track],
+          ...(fitted.some((q,i)=>q!==level.baths![i])?{baths:fitted}:{})}:{}),
+        ...(hinge?{swingPairs:[...level.swingPairs??[],hinge]}:{}),
+        ...(access?{suiteAccess:[...level.suiteAccess??[],access]}:{}),
         ...(sliding?{slidingAccess:[...level.slidingAccess??[],sliding]}:{})},add,access,sliding};
     }
   }

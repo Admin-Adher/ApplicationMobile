@@ -152,6 +152,35 @@ export function refinePerimeters(sheet:SheetPixels, footprints:Point[][], walls:
         const returns=[{a:point(start,y),b:point(stop,y)},{a:point(x,y),b:point(x,0)},{a:point(u,y),b:point(u,0)}];
         const deck=[point(x,0),point(x,end),point(u,end),point(u,0)];
         const near=(v:Point)=>v.x>=x-margin&&v.x<=u+margin&&v.y>=y-margin&&v.y<=end+margin;
+        // A second wall may run just inside the perimeter. A one-pixel
+        // shift of the slab mask must not erase a separately printed run
+        // ending at a cross wall or the glazing line. Keep only the original
+        // trace, never extend it through a break or add a projected wall.
+        const independent=(line:WallTrace)=>{
+          const a=local(px(line.a)),d=local(px(line.b));
+          const axis=(a.x+d.x)*.5,edge=axis<(x+u)*.5?x:u;
+          const gap=Math.abs(edge-axis),lo=Math.min(a.y,d.y),hi=Math.max(a.y,d.y);
+          if(Math.abs(a.x-d.x)>1||axis<=x||axis>=u||gap<Math.max(5,buffer-radius)||gap>buffer||
+             hi-lo<buffer*6||lo<y-radius||hi>radius||Math.min(Math.abs(lo-y),Math.abs(hi))>radius||
+             (budget-=64*11)<0)return false;
+          let both=0,clear=0;
+          for(let i=0;i<64;i++){
+            const t=lo+(hi-lo)*(i+.5)/64;
+            const shade=(s:number)=>{
+              const p=at(s,t);
+              if(p.x<0||p.x>=w||p.y<0||p.y>=h)return 255;
+              const v=pixels[Math.floor(p.y)*w+Math.floor(p.x)];
+              return ((v&255)+(v>>>8&255)+(v>>>16&255))/3;
+            };
+            const stroke=(s:number)=>Math.min(shade(s-1),shade(s),shade(s+1))<145;
+            if(!stroke(edge)||!stroke(axis))continue;
+            both++;
+            let white=0;
+            for(let k=-2;k<=2;k++)if(shade(edge+(axis-edge)*(.5+.08*k))>190)white++;
+            if(white>=4)clear++;
+          }
+          return both>=60&&clear>=38;
+        };
         // Remove only duplicates on these measured edges. A perpendicular
         // partition, a short jamb or a real discontinuity must survive.
         const duplicate=(line:WallTrace)=>{
@@ -163,7 +192,7 @@ export function refinePerimeters(sheet:SheetPixels, footprints:Point[][], walls:
             (along(a.y,d.y,y)&&Math.min(a.x,d.x)>=start-margin&&Math.max(a.x,d.x)<=stop+margin);
           return false;
         };
-        const kept=structure.filter(line=>!duplicate(line));
+        const kept=structure.filter(line=>!duplicate(line)||independent(line));
         structure=[...kept,...returns];
         edges=edges.filter(line=>!duplicate(line));
         decks.push(deck);
