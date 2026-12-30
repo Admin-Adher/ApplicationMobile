@@ -1,10 +1,22 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {pendingForegroundRead} from '../vercel-app/lib/plan-read-priority';
 import {beginPlanChoice,stableThumbnail} from '../vercel-app/app/web/plan-reserve-workspace/plan-switch-priority';
-import {afterPdfPaint,keepSplitChoice} from '../vercel-app/app/web/plan-reserve-workspace/volume-launch';
+import {afterPdfPaint,completedReader,keepSplitChoice} from '../vercel-app/app/web/plan-reserve-workspace/volume-launch';
 
 afterEach(()=>vi.useRealTimers());
 describe('Plan selection under load',()=>{
+  it.each([true,false])('waits for the last range of the displayed PDF, paint first = %s',paintFirst=>{
+    vi.useFakeTimers();
+    const active={},previous={},read=vi.fn(),draft=afterPdfPaint<typeof read>(400,fn=>fn());
+    draft.update(completedReader(paintFirst,active,paintFirst?null:active,read));
+    vi.advanceTimersByTime(600);
+    draft.update(completedReader(true,active,previous,read));
+    draft.update(completedReader(true,null,null,read));
+    expect(read).not.toHaveBeenCalled();
+    draft.update(completedReader(true,active,active,read));
+    draft.update(completedReader(true,active,active,read));
+    expect(read).toHaveBeenCalledTimes(1);
+  });
   it('starts on a late paint, once, even if a resize repaints the sheet',()=>{
     vi.useFakeTimers();
     const render=vi.fn(),draft=afterPdfPaint<string>(400,render);

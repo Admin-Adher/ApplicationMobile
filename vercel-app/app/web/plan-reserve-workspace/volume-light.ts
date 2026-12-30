@@ -1,3 +1,4 @@
+import { deskCut } from './volume-desk-returns';
 import { wallEnds } from './volume-jamb-ends';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { insideRoom, type ProjectedFloor } from './volume-geometry';
@@ -30,7 +31,7 @@ export function vanityTops(f:ProjectedFloor):Point[][]{
   for(const path of f.footprints)path.forEach((a,i)=>lines.push({a,b:path[(i+1)%path.length]}));
   const fixtures=[...f.basins,...f.baths,...f.toilets,...f.bidets,...f.stairs,...f.beds,
     ...f.sofas,...f.armchairs,...f.lowTables,...f.sideTables,...f.tables,...f.chairs,...f.loungers,...f.coffeeTables,
-    ...f.wardrobes??[]];
+    ...f.wardrobes??[],...f.nightstands??[],...f.consoles??[],...f.bayCabinets??[],...f.benches??[]];
   const frames=f.basins.map((q,i)=>{
     if(f.basinFaces?.[i])return;
     if(f.insetCounters?.some(top=>insideRoom({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2},top)))return;
@@ -345,7 +346,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   // The first edge faces the aisle. Keep the recessed base, illustrative
   // door leaves and hardware inside the measured footprint, even for a
   // tapered bay or a mirrored return. Only the plan outline is measured.
-  function wardrobe(points:Point[]){
+  function wardrobe(points:Point[],kind:'wardrobes'|'nightstands'|'consoles'|'bayCabinets'|'benches'='wardrobes',tables:Point[][]=[]){
     if(points.length!==4||!points.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y))||
        points.every(p=>p.x<0)||points.every(p=>p.x>width)||
        points.every(p=>p.y<0)||points.every(p=>p.y>height+rise))return;
@@ -353,14 +354,17 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const span=(p:Point,q:Point)=>Math.hypot(p.x-q.x,(p.y-q.y)/sine);
     const run=span(a,b),depth=(span(a,d)+span(b,c))*.5;
     if(!(depth>.1&&run>.1&&Math.abs((b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x))>.01))return;
-    const count=clamp(Math.round(run/depth),1,10);
+    const count=kind==='nightstands'?1:clamp(Math.round(run/depth),1,10);
+    // Only the footprint comes from the plan. Heights and finishes are
+    // display conventions. A hatched surface alone never implies a wardrobe.
+    const vertical=kind==='nightstands'?.24:kind==='consoles'?.32:kind==='benches'?.20:kind==='bayCabinets'?.74:1;
     const edge:RGB=blue?[110,136,179]:[132,94,66];
     const oak:RGB=blue?[173,195,228]:[207,167,119];
     const cap:RGB=blue?[198,217,243]:[226,197,158];
     const pull:RGB=blue?[102,126,161]:[110,88,60];
     const at=(u:number,v:number,z:number):Face=>({
       x:(a.x+(b.x-a.x)*u)*(1-v)+(d.x+(c.x-d.x)*u)*v,
-      y:(a.y+(b.y-a.y)*u)*(1-v)+(d.y+(c.y-d.y)*u)*v-z*rise,z:z*rise,
+      y:(a.y+(b.y-a.y)*u)*(1-v)+(d.y+(c.y-d.y)*u)*v-z*rise*vertical,z:z*rise*vertical,
     });
     const plank=(left:number,right:number,front:number,back:number,lo:number,hi:number,
       color:RGB,top:RGB,shade=1)=>{
@@ -372,6 +376,34 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       }
       face(lid,top,shade,true);
     };
+    if(kind==='benches'){
+      plank(.03,.97,.07,.93,0,.62,edge,oak);
+      plank(.006,.994,.01,.99,.62,.86,oak,blue?[203,218,238]:[221,209,187]);
+      return;
+    }
+    if(kind==='nightstands'||kind==='consoles'){
+      const cut=kind==='consoles'&&deskCut(points,tables,sine);
+      if(cut){
+        // The circular table occupies the break in the fitted front.
+        for(const [lo,hi] of [[0,cut.l],[cut.h,1]]){
+          plank(lo+.005,hi-.005,.12,.98,0,.10,edge,edge);
+          plank(lo,hi,.05,1,.10,.65,oak,edge);
+          plank(lo,hi,0,1,.65,.71,oak,cap);
+        }
+        plank(cut.l,cut.h,cut.depth,1,0,.71,oak,cap);
+        return;
+      }
+      plank(.026,.974,.14,.95,0,.12,edge,edge);
+      plank(.006,.994,.073,.994,.12,.76,edge,oak);
+      const n=kind==='consoles'?Math.max(1,Math.round(count*.62)):1;
+      for(let j=0;j<n;j++){
+        const l=(j+.018)/n,r=(j+.982)/n;
+        plank(l,r,.024,.08,.14,.73,oak,oak,j%2?.99:1.04);
+        if(detail&&run/n>10)plank(l+.3/n,r-.3/n,.004,.03,.58,.619,pull,cap);
+      }
+      plank(0,1,0,1,.76,.82,oak,blue?[210,224,242]:[218,193,166]);
+      return;
+    }
     plank(.018,.982,.13,.98,0,.037,edge,edge);
     plank(0,1,.085,1,.037,.81,oak,edge);
     plank(.006,.994,.075,.086,.04,.81,edge,edge);
@@ -683,7 +715,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
     }
     if(!moving){
-      if(f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||vanities.length||f.toilets.length||f.bidets.length||f.wardrobes?.length){
+      if(f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||vanities.length||f.toilets.length||f.bidets.length||f.wardrobes?.length||f.nightstands?.length||f.consoles?.length||f.bayCabinets?.length||f.benches?.length){
         ctx.save();
         ctx.shadowColor='rgba(68,49,33,.42)';
         ctx.shadowOffsetY=scale*rise*.055;
@@ -695,7 +727,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
           return r.map(p=>({x:center.x+(p.x-center.x)*scale,y:center.y+(p.y-center.y)*scale}));
         };
         const lounge=[...f.sofas,...f.lowTables].map(r=>inset(r,.85));
-        for(const cabinet of f.wardrobes??[])lounge.push(inset(cabinet,.93));
+        for(const kind of ['wardrobes','nightstands','consoles','bayCabinets','benches'] as const)
+          for(const cabinet of f[kind]??[])lounge.push(inset(cabinet,.93));
         for(const chair of [...f.armchairs,...f.sideTables])lounge.push(inset(chair,.59));
         ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...vanities.map(r=>inset(r,.8)),
           ...f.toilets.flatMap(q=>panContact(q,true)),...f.bidets.flatMap(q=>panContact(q,false)),...f.beds,
@@ -760,6 +793,11 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         if(run?.ascent)mesh.stair(stair.map(screen),run.steps,run.ascent,f.stairFactor);
       }
       for(const q of f.wardrobes??[])mesh.wardrobe(q.map(screen));
+      // Cabinet detectors store the back first. The mesh models the
+      // front first, including its pull and the toe recess underneath.
+      const tables=f.tables.map(q=>q.map(screen));
+      for(const kind of ['nightstands','consoles','bayCabinets','benches'] as const)
+        for(const [a,b,c,d] of f[kind]??[])mesh.wardrobe([d,c,b,a].map(screen),kind,tables);
       for(const q of vanities)mesh.vanity(q.map(screen));
       for(const q of f.serviceCabinets)mesh.vanity(q.map(screen),true);
       for(const q of f.serviceSinks)mesh.fixture(q.map(screen),'basins');
@@ -808,7 +846,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const seat of f.loungers)mesh.lounger(seat.map(screen));
       for(const chair of f.chairs)mesh.patioPiece(chair.map(screen),true);
       for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);
-      for(const table of f.tables)mesh.roundTable(table.map(screen));
+      for(const table of tables)mesh.roundTable(table);
       for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
       const cap=wallEnds([...f.doors,...f.passages,...f.halls,...f.sideAccess,...f.suiteAccess,...f.slidingAccess],f.tilt,gauge*scale);
       for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,1,undefined,undefined,cap(a,b),cap(b,a));
