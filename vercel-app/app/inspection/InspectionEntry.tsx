@@ -14,11 +14,18 @@ const labels={
   en:['Video inspection','Record or import','My inspections','Close','Uploading video…','Saved locally','Upload','Delete','Delete this inspection and its recording?','Video saved on this device. Retry the upload when connected.','Analyzing','To review','Approved','Resume review','No inspections on this plan.','Videos are kept for 30 days after upload. Only approved issues are shared.','Connection unavailable.','Back online.','AI inspection'],
   es:['Inspección de vídeo','Grabar o importar','Mis inspecciones','Cerrar','Enviando vídeo…','Por enviar','Enviar','Eliminar','¿Eliminar la inspección y su grabación?','Vídeo guardado en este dispositivo. Reintenta el envío cuando tengas conexión.','En análisis','Por revisar','Validada','Retomar inspección','Sin inspecciones en este plano.','Los vídeos se conservan 30 días tras el envío. Solo se comparten las incidencias validadas.','Sin conexión.','Conexión restablecida.','Inspección IA'],
 };
+const feedback={
+  fr:{checking:'Vérification de l’accès…',denied:'Inspection indisponible sur ce plan.',retry:'Vérification impossible. Réessayer'},
+  en:{checking:'Checking access…',denied:'Inspection unavailable for this plan.',retry:'Access check failed. Retry'},
+  es:{checking:'Comprobando acceso…',denied:'Inspección no disponible para este plano.',retry:'No se pudo verificar. Reintentar'},
+};
 type Props = {language:InspectionLanguage; owner:string; planId:string; revision:string; planName:string; planUrl:string;
-  fileType:string; onRefresh:()=>void};
+  fileType:string; onRefresh:()=>void; catalogOnDemand?:boolean};
 type Catalog = { enabled:boolean; aiAvailable:boolean; inspections:InspectionSummary[] };
 export default function InspectionEntry(props:Props) {
-  const {language,owner,planId,revision,planName,planUrl,fileType}=props;
+  // Only the plan toolbar defers the initial inspection catalog. The
+  // standalone viewer still checks it automatically on mount.
+  const {language,owner,planId,revision,planName,planUrl,fileType,catalogOnDemand=false}=props;
   const c=labels[language];
   const call=useMemo(()=>webInspection(owner),[owner]);
   const [catalog,setCatalog]=useState<Catalog|null>(null);
@@ -28,26 +35,60 @@ export default function InspectionEntry(props:Props) {
   const [review,setReview]=useState('');
   const dialog=useRef<HTMLDialogElement>(null);
   const busy=useRef(false);
+  const [access,setAccess]=useState<'automatic'|'ready'|'checking'|'denied'|'retry'>('automatic');
+  const checking=useRef<AbortController|null>(null);
   const enabled=!!catalog?.enabled;
   const open=mode!=='closed';
-  const refresh=useCallback(async(initial?:AbortSignal)=>{
-    const clips=await listClips(owner,planId).catch(()=>[]);
-    if(initial?.aborted) return;
-    setLocal(clips);
-    if(initial){
-      await waitForInspectionCatalog(initial,clips.length>0);
-      if(initial.aborted) return;
+  const refresh=useCallback(async(signal?:AbortSignal,enter=false)=>{
+    const clips=await listClips(owner,planId).catch(()=>null);
+    if(signal?.aborted) return;
+    if(!enter) setLocal(clips??[]);
+    if(signal && !enter){
+      // Only a confirmed empty queue may skip the automatic server check.
+      if(catalogOnDemand && Array.isArray(clips) && clips.length===0){setAccess('ready'); return;}
+      setAccess('automatic');
+      await waitForInspectionCatalog(signal,!!clips?.length);
+      if(signal.aborted) return;
     }
     try {
-      const res:Catalog=await call({action:'list',planId},initial);
-      if(!initial?.aborted) setCatalog(res);
-    } catch { if(!initial?.aborted) setMessage(c[16]); }
-  },[owner,planId,call,c]);
+      const res:Catalog=await call({action:'list',planId},signal);
+      if(signal?.aborted) return;
+      if(enter){
+        if(res?.enabled!==true || !Array.isArray(res.inspections)){
+          setCatalog(null); setAccess('denied'); return;
+        }
+        setLocal(clips??[]);
+        setAccess('ready');
+        setMode('home');
+      }
+      setCatalog(res);
+    } catch(error) {
+      if(signal?.aborted) return;
+      if(enter){
+        setCatalog(null);
+        setAccess(error instanceof Error && ['SESSION','FORBIDDEN'].includes(error.message)?'denied':'retry');
+      } else setMessage(c[16]);
+    }
+  },[owner,planId,call,c,catalogOnDemand]);
   useEffect(()=>{
     const initial=new AbortController();
     void refresh(initial.signal);
-    return ()=>initial.abort();
+    return ()=>{initial.abort();checking.current?.abort();checking.current=null;};
   },[refresh]);
+  function openInspection(){
+    if(checking.current) return;
+    setMessage('');
+    if(!catalogOnDemand || access==='automatic' || local.length){
+      if(enabled){setMode('home');void refresh();}
+      return;
+    }
+    const controller=new AbortController();
+    checking.current=controller;
+    setAccess('checking');
+    void refresh(controller.signal,true).finally(()=>{
+      if(checking.current===controller) checking.current=null;
+    });
+  }
   useEffect(()=>{
     if(!open || !enabled) return;
     const modal=dialog.current;
@@ -77,9 +118,11 @@ export default function InspectionEntry(props:Props) {
     return ()=>window.removeEventListener('online',resume);
   },[local,revision,enabled,mode,submit]);
 
-  if(!enabled) return null;
+  const notice=feedback[language];
+  if(catalogOnDemand && access==='denied') return <span role="status">{notice.denied}</span>;
+  if(!enabled && (!catalogOnDemand || access==='automatic')) return null;
   const visible=(catalog?.inspections || []).filter(r=>r.planId===planId && !local.some(l=>l.start.id===r.id));
-  const title=catalog?.aiAvailable?c[18]:c[0];
+  const title=access==='checking'||access==='retry'?notice[access]:catalog?.aiAvailable===true?c[18]:c[0];
   const stamp=(date:string)=>new Date(date).toLocaleString(language,{dateStyle:'medium',timeStyle:'short'});
   async function discard(id:string,offline:boolean) {
     if(!window.confirm(c[8])) return;
@@ -93,12 +136,12 @@ export default function InspectionEntry(props:Props) {
   }
   return <>
     <button className={styles.trigger} data-inspection-button type="button" aria-label={title} title={title}
-      onClick={()=>{setMessage('');setMode('home');void refresh();}}>
+      aria-busy={access==='checking'} aria-disabled={access==='checking'} aria-live="polite" onClick={openInspection}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinejoin="round" strokeWidth="1.8" aria-hidden="true">
         <rect x="2" y="5" width="13" height="14" rx="3"/><path d="M15 10l7-4v12l-7-4z"/></svg>
       <span>{title}</span>
     </button>
-    {open && createPortal(<dialog data-bt-i18n-skip="true" ref={dialog} className={styles.dialog}
+    {open && enabled && createPortal(<dialog data-bt-i18n-skip="true" ref={dialog} className={styles.dialog}
       onCancel={e=>{e.preventDefault();if(mode==='home') setMode('closed');
         else if(mode==='review') window.dispatchEvent(new CustomEvent('inspection.back',{cancelable:true}));}} aria-label={c[0]} lang={language}>
       <div className={styles.body}>
