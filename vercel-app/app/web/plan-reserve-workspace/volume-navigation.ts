@@ -60,3 +60,42 @@ export function cameraLimits(scene:ProjectedFloor[],c:Camera,w:number,h:number) 
     return dx===next.dx&&dy===next.dy?next:{...next,dx,dy};
   };
 }
+
+// Projected bounding boxes can overlap the viewport even when a rotated
+// slab is completely outside it. Check only a settled frame. A single
+// centre row is enough in the common case. Otherwise check in
+// strips to avoid duplicating a high-resolution canvas in memory.
+export function hasModelInk(canvas:HTMLCanvasElement) {
+  const {width,height}=canvas;
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
+  if(!ctx || !width || !height || ctx.isContextLost?.())return false;
+  const row=ctx.getImageData(0,height>>1,width,1).data;
+  for(let i=3;i<row.length;i+=4)if(row[i])return true;
+  for(let y=0;y<height;y+=128){
+    const data=ctx.getImageData(0,y,width,Math.min(128,height-y)).data;
+    for(let i=3;i<data.length;i+=4)if(data[i])return true;
+  }
+  return false;
+}
+
+// Keep zoom and orbit. Bring the nearest real perimeter into reach
+// rather than aiming at the empty centre between separate buildings.
+export function recoverPan(scene:ProjectedFloor[],camera:Camera,w:number,h:number):Camera|undefined {
+  let best=Infinity, nearest:XY|undefined;
+  for(const floor of scene){
+    const paths=floor.footprints.length?floor.footprints:floor.rooms.map(r=>r.points);
+    for(const ring of paths)for(let i=0;i<ring.length;i++){
+      const a=ring[i], b=ring[(i+1)%ring.length], x=b.x-a.x, y=b.y-a.y;
+      const t=clamp(((w/2-a.x)*x+(h/2-a.y)*y)/(x*x+y*y||1),0,1);
+      const px=a.x+x*t, py=a.y+y*t, distance=(px-w/2)**2+(py-h/2)**2;
+      if(distance<best){best=distance;nearest={x:px,y:py};}
+    }
+  }
+  if(!nearest || w<=0 || h<=0)return;
+  const shift=(v:number,span:number)=>{
+    const inset=Math.min(72,span*.24);
+    return clamp(v,inset,span-inset)-v;
+  };
+  const dx=shift(nearest.x,w),dy=shift(nearest.y,h);
+  if(Math.abs(dx)+Math.abs(dy)>.5)return {...camera,dx:camera.dx+dx,dy:camera.dy+dy};
+}
