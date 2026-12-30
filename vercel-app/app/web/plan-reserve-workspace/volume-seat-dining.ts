@@ -6,7 +6,7 @@ type Ink=(x:number,y:number)=>boolean;
 
 // Join overlapping white runs on successive scanlines. Large empty areas
 // cost one run per row instead of requiring a second full raster and queue.
-function contours({left,top,right,bottom}:Bounds,ink:Ink){
+export function contours({left,top,right,bottom}:Bounds,ink:Ink){
   type Run={from:number;to:number;region:Region};
   const regions:Region[]=[];
   let previous:Run[]=[],budget=160000;
@@ -91,9 +91,8 @@ function divided(a:Shape,b:Shape,ink:Ink):Shape|undefined{
 // A round table can be identified without a room label or nearby glazing
 // when the drawing itself supplies a complete ring of matching seats.
 export function diningSets(bounds:Bounds,ink:Ink,
-  point:(x:number,y:number)=>Point,onSlab:(p:Point)=>boolean){
+  point:(x:number,y:number)=>Point,onSlab:(p:Point)=>boolean,shapes=contours(bounds,ink)){
   const tables:Point[][]=[],chairs:Point[][]=[];
-  const shapes=contours(bounds,ink);
   const measured:{x:number;y:number;r:number;side:number}[]=[];
   const used=new Set<Shape>();
   let start=0;
