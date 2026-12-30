@@ -690,3 +690,75 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* The reader also opens in a fullscreen portal, outside the plan workspace. */
+.reader {
+  container: prw-reader / inline-size;
+}
+
+.reader [data-web-pdf-primary-actions] > div > button,
+.reader [data-web-pdf-primary-actions] > button:has(> span[aria-hidden] + span) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.reader [data-web-pdf-toolbar] button > span[aria-hidden]:has(> svg) {
+  display: inline-grid;
+  place-items: center;
+  margin: 0;
+  line-height: 0;
+}
+
+.reader [data-web-pdf-primary-actions] > div > button {
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+}
+
+.reader [data-web-pdf-primary-actions] > div > button:hover:not(:disabled) {
+  background: #e8f0fb;
+}
+
+@container prw-reader (max-width: 810px) {
+  .reader [data-web-pdf-primary-actions] {
+    gap: 4px;
+  }
+
+  .reader [data-web-pdf-primary-actions] > div {
+    padding: 0;
+    gap: 0;
+  }
+
+  .reader [data-web-pdf-primary-actions] strong {
+    min-width: 44px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .reader [data-web-pdf-primary-actions] > button:has(> span[aria-hidden] + span),
+  .reader [data-web-pdf-toolbar] button[aria-haspopup] {
+    width: 44px;
+    padding-inline: 5px;
+  }
+
+  /* These three controls have an explicit translated aria-label and title. */
+  .reader [data-web-pdf-primary-actions] > button[aria-label] > span[aria-hidden]:has(> svg) + span,
+  .reader [data-web-pdf-toolbar] button[aria-haspopup] > span[aria-hidden] + span {
+    display: none;
+  }
+}
+
+@container prw-reader (max-width: 360px) {
+  .reader [data-web-pdf-primary-actions] {
+    gap: 2px;
+  }
+
+  .reader [data-web-pdf-primary-actions] strong {
+    min-width: 36px;
+  }
+}

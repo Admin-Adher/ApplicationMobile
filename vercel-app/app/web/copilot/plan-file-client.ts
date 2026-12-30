@@ -14,9 +14,16 @@ export async function requestFile(input: Input, headers: Record<string, string>,
     if (res.status === 403) throw Error('FORBIDDEN');
     if (res.status === 408 || res.status === 504) throw Error('TIMEOUT');
     const result = await res.json().catch(() => null);
-    if (!res.ok) throw Error(result?.code || 'UNAVAILABLE');
+    if (!res.ok) {
+      const error=Error(result?.code || 'UNAVAILABLE');
+      // Only a gateway failure without an application decision is
+      // eligible for the volume reader's one transport retry.
+      if (!result?.code && [502,522,524].includes(res.status))
+        Object.assign(error,{code:'PLAN_GATEWAY'});
+      throw error;
+    }
     if (typeof result?.url !== 'string' || typeof result.assetId !== 'string' || !result.assetId) throw Error('UNAVAILABLE');
-    return result as { url: string; assetId: string; catalog?:unknown; renderVersion?:unknown; reviews?:unknown; prepared?:unknown } & PlanPinLayer;
+    return result as { url: string; assetId: string; sheet?:unknown; volumeChecks?:unknown; catalog?:unknown; renderVersion?:unknown; reviews?:unknown; prepared?:unknown } & PlanPinLayer;
   });
 }
 

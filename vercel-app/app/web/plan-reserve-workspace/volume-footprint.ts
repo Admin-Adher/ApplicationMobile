@@ -1,0 +1,415 @@
+import { measuredBays, type Bay } from './volume-bays';
+import { restoreWalkway } from './volume-walkway';
+import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
+import type { PlanAnalysis, PlanFeature, Point } from '../../../../lib/copilot/plan-intelligence';
+import { usableRaster } from '../../../../lib/copilot/plan-page-cache';
+
+const validSize = (w:number,h:number) => Number.isInteger(w) && Number.isInteger(h) &&
+  w >= 32 && h >= 32 && Math.max(w,h) <= 2400 && w*h <= 4_000_000;
+
+// Only decode the JPEG returned by the authorized reader. No request,
+// persistence or URL fallback, even if a cached page is malformed.
+export async function readVolumeRaster(image?:string):Promise<SheetPixels | undefined> {
+  if (!usableRaster(image,1,1) || typeof document === 'undefined') return;
+  const canvas = document.createElement('canvas');
+  try {
+    const source = new Image();
+    source.src = image;
+    await source.decode();
+    const width = source.naturalWidth, height = source.naturalHeight;
+    if (!validSize(width,height)) return;
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    context.drawImage(source,0,0);
+    const {data} = context.getImageData(0,0,width,height);
+    return {width,height,pixels:new Uint32Array(data.buffer,data.byteOffset,width*height)};
+  } catch { return; }
+  finally { canvas.width = canvas.height = 0; }
+}
+
+// For orthogonal runs require two adjacent dark strokes for their whole
+// length. Reject isolated dimension lines along the sheet grid.
+// No interpolation across openings, even when both ends are aligned.
+function partitions({width:w,height:h,pixels}:SheetPixels,oblique:boolean) {
+  const dark = new Uint8Array(w*h), walls = new Uint8Array(w*h), limit=3*(oblique ? 125 : 155);
+  for (let i=0;i<dark.length;i++) {
+    const p = pixels[i];
+    if ((p & 255) + ((p >>> 8) & 255) + ((p >>> 16) & 255) < limit) dark[i]=1;
+  }
+  // Scan runs only from their first dark pixel. Orthogonal strokes
+  // require two adjacent rows or columns, oblique strokes do not.
+  const length=oblique?Math.max(9,Math.round(Math.max(w,h)*.01)):Math.max(6,Math.round(Math.max(w,h)*.0055));
+  const axes=oblique?new Uint8Array(w*h):walls;
+  for(let k=0;k<dark.length;k++){
+    if(!dark[k])continue;
+    const x=k%w;
+    // Retain two-by-two cores when oblique, then exclude thin grid
+    // lines from the remaining sloping strokes using the axes mask.
+    if(oblique&&x&&k>=w&&dark[k-1]&&dark[k-w]&&dark[k-w-1])
+      walls[k]=walls[k-1]=walls[k-w]=walls[k-w-1]=1;
+    if((oblique||k>=w&&dark[k-w])&&(!x||!dark[k-1]||!oblique&&!dark[k-w-1])){
+      const end=k+w-x;
+      let j=k+1;
+      while(j<end&&dark[j]&&(oblique||dark[j-w]))j++;
+      if(j-k>=length){
+        axes.fill(1,k,j);
+        if(!oblique)axes.fill(1,k-w,j-w);
+      }
+    }
+    if((oblique||x&&dark[k-1])&&(k<w||!dark[k-w]||!oblique&&!dark[k-w-1])){
+      let j=k+w;
+      while(j<dark.length&&dark[j]&&(oblique||dark[j-1]))j+=w;
+      if(j-k>=length*w)for(let i=k;i<j;i+=w){
+        axes[i]=1;
+        if(!oblique)axes[i-1]=1;
+      }
+    }
+  }
+  if(oblique)for(let i=0;i<dark.length;i++)if(dark[i]&&!axes[i])walls[i]=1;
+  return walls;
+}
+
+function tilted(rooms:PlanFeature[],w:number,h:number) {
+  return rooms.some(({polygon,kind,axis,reference})=>kind==='room' && !axis && !reference &&
+    polygon && polygon.length<=512 && polygon.filter((a,i)=>{
+    const b=polygon[(i+1)%polygon.length];
+    return Math.min(Math.abs(a.x-b.x)*w,Math.abs(a.y-b.y)*h)>Math.max(w,h)*.1;
+  }).length>=2);
+}
+
+function supportedRim(polygon:Point[] | undefined,near:Uint8Array,w:number,h:number,ratio:number) {
+  if (!polygon || polygon.length<3 || polygon.length>512 ||
+      polygon.some(p=>!(p.x>=0 && p.x<=100 && p.y>=0 && p.y<=100))) return false;
+  let hits=0, count=0;
+  for (let i=0;i<polygon.length;i++) {
+    const a=polygon[i], b=polygon[(i+1)%polygon.length];
+    const n=Math.ceil(Math.hypot((b.x-a.x)*w,(b.y-a.y)*h)/200);
+    if (count+n>8*Math.max(w,h)) return false;
+    for (let j=0;j<n;j++) {
+      const x=Math.floor((a.x+(b.x-a.x)*j/n)*w/100);
+      const y=Math.floor((a.y+(b.y-a.y)*j/n)*h/100);
+      if (x<w && y<h && near[y*w+x]) hits++;
+      count++;
+    }
+  }
+  return count>0 && hits>=count*ratio;
+}
+
+// A label inside a rectangular drawing grid can be associated with an
+// irrelevant background polygon. On mixed orientations do not extrude
+// such a zone without actual wall support. Retain all confirmed edits.
+export function volumeSupportedRooms(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[]) {
+  if (!raster || rooms.length>512) return rooms;
+  const {width:w,height:h,pixels}=raster;
+  if (!validSize(w,h) || pixels.length!==w*h || !tilted(rooms,w,h) ||
+    !(Math.abs(w*analysis.height/h/analysis.width-1)<.003)) return rooms;
+  const observed=new Set(analysis.interiors?.map(i=>i.polygon));
+  if (rooms.every(r=>r.confirmed || observed.has(r.polygon))) return rooms;
+  const near=partitions(raster,true);
+  filter(near,new Uint8Array(w*h),w,Math.max(2,Math.round(Math.max(w,h)*.002)),true);
+  return rooms.filter(r=>r.confirmed || observed.has(r.polygon) || supportedRim(r.polygon,near,w,h,.7));
+}
+
+// Rasterize in the original percent-of-page coordinate system. Only
+// accepted rooms can support a building. An independently detected
+// terrace may extend its slab but never becomes an enclosed room.
+function supportMask(w:number,h:number,analysis:PlanAnalysis,rooms:PlanFeature[],mask=new Uint8Array(w*h),weight=2) {
+  let work = 0;
+  function paint(polygon:Point[] | undefined,weight:number) {
+    if (!polygon || polygon.length < 3 || polygon.length > 512 ||
+      polygon.some(p=>!(p.x>=0 && p.x<=100 && p.y>=0 && p.y<=100))) return;
+    const pts = polygon.map(p=>({x:p.x*w/100,y:p.y*h/100}));
+    const top = Math.floor(Math.min(...pts.map(p=>p.y))), bottom = Math.ceil(Math.max(...pts.map(p=>p.y)));
+    work += (bottom-top)*pts.length;
+    if (work>4_000_000) return;
+    for (let y=top;y<bottom;y++) {
+      const xs:number[] = [];
+      let a = pts[pts.length-1];
+      for (const b of pts) {
+        if ((a.y>y+.5)!==(b.y>y+.5)) xs.push(Math.ceil(a.x+(y+.5-a.y)*(b.x-a.x)/(b.y-a.y)-.5));
+        a=b;
+      }
+      xs.sort((a,b)=>a-b);
+      for (let i=1;i<xs.length;i+=2) mask.fill(weight,y*w+xs[i-1],y*w+xs[i]);
+    }
+  }
+  for (const zone of analysis.interiors??[]) if (zone.terrace && !zone.fragment) paint(zone.polygon,1);
+  for (const room of rooms) if (room.kind==='room' && !room.axis && !room.reference) paint(room.polygon,weight);
+  return work<=4_000_000 ? mask : undefined;
+}
+
+// Four-connected cells. Queue pairs [left,right) instead of individual
+// pixels, so a blank exterior never needs a full sheet of queue writes.
+function components(mask:Uint8Array,w:number,queue:Uint32Array,visit:(size:number,border:boolean,used:number)=>void) {
+  const n=mask.length;
+  let size=0,used=0,border=false;
+  function add(k:number) {
+    const row=k-k%w,end=row+w;
+    let left=k,right=k+1;
+    while(left>row&&!mask[left-1])left--;
+    while(right<end&&!mask[right])right++;
+    if(left===row||right===end||row===0||end===n)border=true;
+    mask.fill(1,left,right);
+    queue[used++]=left;
+    queue[used++]=right;
+    size+=right-left;
+    return right;
+  }
+  // Inspect only the span above or below. Each newly reached row extends
+  // the full run at its first contact, without joining diagonal corners.
+  function adjacent(start:number,end:number){
+    for(let k=start;k<end;){
+      if(mask[k])k++;
+      else k=add(k);
+    }
+  }
+  for(let first=mask.indexOf(0);first>=0;first=mask.indexOf(0,first+1)){
+    size=0;used=0;border=false;
+    add(first);
+    for(let i=0;i<used;i+=2){
+      const a=queue[i],b=queue[i+1];
+      if(a>=w)adjacent(a-w,b-w);
+      if(a+w<n)adjacent(a+w,b+w);
+    }
+    visit(size,border,used);
+  }
+}
+
+// A square dilation expands each run by the radius in both dimensions.
+// Erosion is the same operation on zero runs, with zero padding outside
+// the sheet. Merge overlaps before writing to keep the total work linear.
+function filter(mask:Uint8Array,tmp:Uint8Array,w:number,r:number,grow:boolean) {
+  const h=mask.length/w, ink=grow?1:0, background=1-ink;
+  tmp.fill(background);
+  for(let y=0;y<h;y++){
+    const row=mask.subarray(y*w,(y+1)*w);
+    let start=row.indexOf(ink);
+    while(start>=0){
+      const left=Math.max(0,start-r);
+      let end:number;
+      do {
+        const stop=row.indexOf(background,start);
+        end=stop<0?w:stop;
+        start=row.indexOf(ink,end+1);
+      } while(start>=0 && start-end<=2*r);
+      const right=Math.min(w,end+r);
+      for(let j=Math.max(0,y-r);j<=Math.min(h-1,y+r);j++)
+        tmp.fill(ink,j*w+left,j*w+right);
+    }
+  }
+  if(!grow){
+    tmp.fill(0,0,r*w);
+    tmp.fill(0,(h-r)*w);
+    for(let i=1;i<h;i++)tmp.fill(0,i*w-r,i*w+r);
+  }
+  mask.set(tmp);
+}
+
+// Each exposed face is traversed with the occupied cell on its right.
+// Return outer rings and holes together for an even-odd path. Fail
+// closed on ambiguous topology or overflow instead of truncating holes.
+function boundaries(mask:Uint8Array,w:number,h:number) {
+  const stride=w+1, edges=new Uint8Array(stride*(h+1));
+  for (let k=0;k<mask.length;k++) if (mask[k]) {
+    const y=Math.floor(k/w), v=k+y;
+    if (!mask[k-w]) edges[v]|=1;
+    if (!mask[k+1]) edges[v+1]|=2;
+    if (!mask[k+w]) edges[v+stride+1]|=4;
+    if (!mask[k-1]) edges[v+stride]|=8;
+  }
+  const steps=[1,stride,-1,-stride], rings:Point[][]=[];
+  let total=0;
+  for (let start=0;start<edges.length;start++) {
+    if (!edges[start]) continue;
+    const ring:Point[]=[];
+    let at=start, previous=-1;
+    do {
+      const bits=edges[at];
+      if (!bits || (bits & (bits-1))) return [];
+      edges[at]=0;
+      const direction=31-Math.clz32(bits);
+      if (direction!==previous) {
+        ring.push({x:(at%stride)*100/w,y:Math.floor(at/stride)*100/h});
+        if (ring.length>2048) return [];
+      }
+      at+=steps[direction];
+      previous=direction;
+    } while (at!==start);
+    if (ring.length<4) return [];
+    // A diagonal stroke produces a stair-step on the pixel grid. Replace
+    // alternating single-pixel corners with their chords. The discarded
+    // triangle spans at most one pixel on its short side.
+    // A one-pixel rectangular opening has no diagonal staircase to simplify.
+    const corners=ring.length===4?ring:ring.filter((_,i)=>{
+      if (!(i%2)) return true;
+      const a=ring[i-1], c=ring[(i+1)%ring.length];
+      const dx=Math.abs(a.x-c.x)*w/100, dy=Math.abs(a.y-c.y)*h/100;
+      return Math.min(dx,dy)>1.001 || Math.max(dx,dy)>5.001;
+    });
+    // A compressed oblique drawing can exceed the vertex budget even
+    // after the stair steps are paired. Drop exact in-line points only,
+    // leaving the topology and the downstream limits unchanged.
+    const simple=corners.length<=512 ? corners : corners.filter((p,i)=>{
+      const a=corners[(i+corners.length-1)%corners.length],b=corners[(i+1)%corners.length];
+      const dx=Math.round((p.x-a.x)*w/100),dy=Math.round((p.y-a.y)*h/100);
+      const ux=Math.round((b.x-p.x)*w/100),uy=Math.round((b.y-p.y)*h/100);
+      return dx*uy!==dy*ux || dx*ux+dy*uy<=0;
+    });
+    total+=simple.length;
+    if (simple.length<4 || simple.length>512 || total>4096) return [];
+    rings.push(simple);
+  }
+  return rings;
+}
+
+export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[],bays:Bay[]=[]):Point[][] {
+  if (!raster || !rooms.length || rooms.length>512 || (analysis.interiors?.length??0)>2048) return [];
+  const {width:w,height:h,pixels}=raster, n=w*h, extent=Math.max(w,h);
+  if (!validSize(w,h) || pixels.length!==n || !(analysis.width>0 && analysis.height>0) ||
+    !(Math.abs(w*analysis.height/h/analysis.width-1)<.003)) return [];
+  const support=supportMask(w,h,analysis,rooms);
+  if (!support?.includes(2)) return [];
+  const oblique = tilted(rooms,w,h);
+  // At most ceil(w/2) disjoint runs per row, each with two endpoints.
+  const queue=new Uint32Array(2*Math.ceil(w/2)*h);
+  const walls=partitions(raster,oblique), slab=new Uint8Array(n);
+  function paintRuns(used:number,value:0|1){
+    for(let i=0;i<used;i+=2)slab.fill(value,queue[i],queue[i+1]);
+  }
+  const tmp=walls.slice();
+  // A second pass can recover a service area with lighter partitions.
+  // Only accept small closed faces with internal linework and structural
+  // borders. Blank courtyards, the sheet frame and exterior remain empty.
+  function serviceArea(size:number,used:number) {
+    if (size>n*.012) return false;
+    let ink=0, evidence=0, dark=0;
+    for(let i=0;i<used;i+=2)for(let k=queue[i];k<queue[i+1];k++){
+      const p=pixels[k];
+      const intensity=(p&255)+((p>>>8)&255)+((p>>>16)&255);
+      if (intensity<3*205) ink++;
+      if (walls[k-1]||walls[k+1]||walls[k-w]||walls[k+w]) evidence++;
+      if (intensity<3*155) dark++;
+    }
+    return ink>=size*.03 && evidence>=Math.sqrt(size)*.5 && dark<=size*.6;
+  }
+  components(tmp,w,queue,(size,border,used)=>{
+    if (border || size<8 || size>n*.65) return;
+    let rooms=0, terraces=0;
+    for(let i=0;i<used;i+=2)for(let k=queue[i];k<queue[i+1];k++){
+      const weight=support[k];
+      if (weight===2) rooms++;
+      else if (weight===1) terraces++;
+    }
+    if (rooms<size*.3 && terraces<size*.6 && !(oblique && serviceArea(size,used))) return;
+    paintRuns(used,1);
+  });
+  if (!oblique) {
+    for (let i=0;i<n;i++) {
+      const p=pixels[i];
+      tmp[i]=(p&255)+((p>>>8)&255)+((p>>>16)&255)<3*155 ? 1 : 0;
+    }
+    components(tmp,w,queue,(size,border,used)=>{
+      if (border || size<8 || !serviceArea(size,used)) return;
+      paintRuns(used,1);
+    });
+  } else {
+    // In a slanted suite the detection pass on the undistorted sheet
+    // may see walls that have subpixel gaps in the smaller JPEG.
+    // Reuse a measured polygon only where the drawing supports its rim.
+    // A rotated wing on the same page must not disqualify an upright
+    // room. Test its measured contour against paired orthogonal strokes
+    // as well, without filling unrelated components from a second mask.
+    const near=walls.slice();
+    const orthogonal=partitions(raster,false);
+    for(let i=0;i<near.length;i++) if(orthogonal[i])near[i]=1;
+    filter(near,tmp,w,Math.max(2,Math.round(extent*.003)),true);
+    const verified=rooms.filter(room=>supportedRim(room.polygon,near,w,h,.65));
+    supportMask(w,h,{...analysis,interiors:[]},verified,slab,1);
+    // A furniture symbol can notch a door-derived outline. Recover the
+    // floor only when a second closed outline on the same sheet agrees
+    // with its extents and its own walls. Never modify a room or a metric.
+    const interiors=analysis.interiors??[];
+    const doors=new Set(interiors.filter(i=>i.clue==='door'&&!i.fragment&&!i.terrace&&!i.sharedFor).map(i=>i.polygon));
+    const bounds=(ring:Point[])=>{
+      const xs=ring.map(p=>p.x),ys=ring.map(p=>p.y);
+      let area=0;
+      for(let i=0;i<ring.length;i++){
+        const a=ring[i],b=ring[(i+1)%ring.length];
+        area+=a.x*b.y-b.x*a.y;
+      }
+      const x=Math.min(...xs),y=Math.min(...ys),right=Math.max(...xs),end=Math.max(...ys);
+      return {x,y,right,end,area:Math.abs(area)/2};
+    };
+    const accepted=verified.filter(r=>!r.confirmed && r.polygon && doors.has(r.polygon)).map(r=>bounds(r.polygon!));
+    const closed:PlanFeature[]=[];
+    for(const i of interiors){
+      if(!accepted.length||closed.length>96)break;
+      if(i.clue!=='closed'||i.fragment||i.terrace||i.sharedFor||!i.polygon||i.polygon.length>512)continue;
+      const b=bounds(i.polygon),dx=(b.right-b.x)*.14,dy=(b.end-b.y)*.14;
+      if(!(b.area>0 && b.area>(b.end-b.y)*(b.right-b.x)*.82))continue;
+      if(!accepted.some(a=>b.area>a.area && b.area<1.38*a.area &&
+         Math.abs(a.x-b.x)<dx && Math.abs(a.right-b.right)<dx &&
+         Math.abs(a.y-b.y)<dy && Math.abs(a.end-b.end)<dy))continue;
+      if(!supportedRim(i.polygon,near,w,h,.86))continue;
+      closed.push({id:'slab',label:'',x:i.x,y:i.y,kind:'room',polygon:i.polygon});
+    }
+    supportMask(w,h,{...analysis,interiors:[]},closed,slab,1);
+  }
+  const enclosures=measuredBays(raster,analysis,rooms);
+  if(enclosures.length){
+    const repairs:PlanFeature[]=enclosures.map(({outline})=>({
+      id:'slab',label:'',kind:'room',x:outline[0].x,y:outline[0].y,polygon:outline,
+    }));
+    // Keep enclosed blank courtyards intact. The mask only restores
+    // floor connected to a verified interior or containing drawing ink.
+    tmp.fill(0);
+    supportMask(w,h,{...analysis,interiors:[]},repairs,tmp,1);
+    const outside=slab.slice();
+    components(outside,w,queue,(size,border,used)=>{
+      let touched=false;
+      for(let i=0;i<used&&!touched;i+=2){
+        for(let k=queue[i];k<queue[i+1];k++)if(tmp[k]){touched=true;break;}
+      }
+      if(!touched||(!border&&!serviceArea(size,used)))return;
+      for(let i=0;i<used;i+=2)for(let k=queue[i];k<queue[i+1];k++)if(tmp[k])slab[k]=1;
+    });
+  }
+  // Add only actual wall ink beside a verified cell. Closing is restricted
+  // to enclosed sub-wall-width seams, never across open space between wings.
+  const original=slab.slice();
+  filter(slab,tmp,w,Math.max(3,Math.round(extent*.004)),true);
+  for (let i=0;i<n;i++) {
+    const p=pixels[i];
+    const stroke=walls[i] || (!oblique && (p&255)+((p>>>8)&255)+((p>>>16)&255)<3*155);
+    slab[i]=original[i] || (stroke && slab[i]) ? 1 : 0;
+  }
+  const gap=Math.round(extent*.0015);
+  if (gap) {
+    original.set(slab);
+    filter(slab,tmp,w,gap,true);
+    filter(slab,tmp,w,gap,false);
+    components(original,w,queue,(_size,border,used)=>{
+      if(border)paintRuns(used,0);
+    });
+  }
+  // A diagonal support can have only a three-pixel core after projection.
+  const radius=oblique ? 1 : Math.max(1,Math.round(extent*.002));
+  filter(slab,tmp,w,radius,false);
+  filter(slab,tmp,w,radius,true);
+  // A terrace, a stamp or a detached run may not seed a second building.
+  for (let i=0;i<n;i++) tmp[i]=1-slab[i];
+  components(tmp,w,queue,(size,border,used)=>{
+    let count=0;
+    for(let i=0;i<used;i+=2)for(let k=queue[i];k<queue[i+1];k++)if(support[k]===2)count++;
+    if (border || count<Math.max(8,size*.1)) paintRuns(used,0);
+  });
+  const rings=boundaries(slab,w,h);
+  if(rings.length)bays.push(...enclosures);
+  if(restoreWalkway(raster,slab,rings)){
+    const recovered=boundaries(slab,w,h);
+    if(recovered.length)return recovered;
+  }
+  return rings;
+}

@@ -1,24 +1,25 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useImperativeHandle, type Ref, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { WorkspaceIcon } from './WorkspaceChrome';
 import { findSwitchPlans, planSequence, type SwitchPlan } from './plan-switcher-model';
 import { readPlanPreview } from './plan-preview-cache';
 import { loadPdfJs, createDedicatedPdfLoadingTask } from './pdfjs-client';
 import { usePrivateMediaAccess } from './usePrivateMedia';
+import { beginPlanChoice, stableThumbnail } from './plan-switch-priority';
 import css from './PlanSwitcher.module.css';
 
 const copy = {
   fr: {
-    plan: 'Plan', choose: 'Choisir un plan', previous: 'Plan précédent', next: 'Plan suivant',
+    split: 'Côte à côte', plan: 'Plan', choose: 'Choisir un plan', previous: 'Plan précédent', next: 'Plan suivant',
     floor: 'Ce niveau', all: 'Tout le chantier', search: 'Plan, bâtiment, niveau…',
     close: 'Fermer', empty: 'Aucun plan trouvé', issues: ['réserve ouverte', 'réserves ouvertes'],
   },
   en: {
-    plan: 'Plan', choose: 'Choose a plan', previous: 'Previous plan', next: 'Next plan',
+    split: 'Side by side', plan: 'Plan', choose: 'Choose a plan', previous: 'Previous plan', next: 'Next plan',
     floor: 'This level', all: 'Entire site', search: 'Plan, building, level…',
     close: 'Close', empty: 'No matching plans', issues: ['open issue', 'open issues'],
   },
   es: {
-    plan: 'Plano', choose: 'Elegir un plano', previous: 'Plano anterior', next: 'Plano siguiente',
+    split: 'En paralelo', plan: 'Plano', choose: 'Elegir un plano', previous: 'Plano anterior', next: 'Plano siguiente',
     floor: 'Este nivel', all: 'Toda la obra', search: 'Plano, edificio, nivel…',
     close: 'Cerrar', empty: 'No se encontraron planos', issues: ['incidencia abierta', 'incidencias abiertas'],
   },
@@ -71,10 +72,11 @@ function PlanThumbnail({ plan, owner }: { plan: SwitchPlan; owner: string }) {
   const { url, status } = usePrivateMediaAccess(source, { enabled });
   useEffect(() => {
     if (!box.current || !source) return;
-    if (typeof IntersectionObserver === 'undefined') { setVisible(true); return; }
-    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), { rootMargin: '56px' });
+    const row = stableThumbnail(setVisible);
+    if (typeof IntersectionObserver === 'undefined') { row.update(true); return row.close; }
+    const observer = new IntersectionObserver(([entry]) => row.update(entry.isIntersecting), { rootMargin: '56px' });
     observer.observe(box.current);
-    return () => observer.disconnect();
+    return () => { row.close(); observer.disconnect(); };
   }, [source]);
 
   useEffect(() => {
@@ -126,14 +128,19 @@ function locationLabel(plan: SwitchPlan) {
 
 type Props = {
   lang: keyof typeof copy;
+  searchSheet?: Ref<() => void>;
   selectedId: string;
   plans: SwitchPlan[];
   owner: string;
   disabled: boolean;
-  onSelect: (id: string) => void;
+  allowSplit?: boolean;
+  timingEnabled?: boolean;
+  chooseFirst?: boolean;
+  onChoiceEnd?: () => void;
+  onSelect: (id: string, split?:boolean) => void;
 };
 
-export function PlanSwitcher({ lang, selectedId, plans, owner, disabled, onSelect }: Props) {
+export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disabled, allowSplit, timingEnabled, chooseFirst, onChoiceEnd, onSelect }: Props) {
   const strings = copy[lang];
   const sequence = useMemo(() => planSequence(plans, selectedId, lang), [plans, selectedId, lang]);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -147,22 +154,32 @@ export function PlanSwitcher({ lang, selectedId, plans, owner, disabled, onSelec
     const node = dialog.current;
     if (!node || !open) return;
     node.showModal();
+    const release = beginPlanChoice();
+    node.querySelector<HTMLInputElement>('input[type=search]')?.focus({preventScroll:true});
     list.current?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'center' });
-    return () => node.close();
+    return () => { release(); node.close(); };
   }, [open]);
   useEffect(() => { if (list.current) list.current.scrollTop = 0; }, [query, all]);
-  useEffect(() => { setOpen(false); }, [selectedId, disabled, owner]);
+  useEffect(() => {
+    const start=!!chooseFirst && !disabled;
+    if(start){setAll(true);setQuery('');}
+    setOpen(start);
+  }, [selectedId, disabled, owner, chooseFirst]);
 
+  useImperativeHandle(searchSheet, () => () => {
+    if (!disabled && sequence) { setAll(true); setQuery(''); setOpen(true); }
+  }, [disabled, sequence]);
   if (!sequence) return null;
   const { selected, level, project, index, previous, next } = sequence;
   const rows = open ? findSwitchPlans(all ? project : level, query) : [];
   const title = strings.plan + ' ' + selected.name;
   const position = (index + 1) + '/' + level.length;
   const location = locationLabel(selected);
-  function choose(plan: SwitchPlan | undefined) {
+  function choose(plan: SwitchPlan | undefined,split=false) {
     if (disabled || !plan) return;
     setOpen(false);
-    if (plan.id !== selectedId) onSelect(plan.id);
+    if (chooseFirst) onChoiceEnd?.();
+    if (plan.id !== selectedId || split) onSelect(plan.id,split);
   }
 
   return <div className={css.nav} data-plan-switcher data-bt-i18n-skip="true">
@@ -183,7 +200,7 @@ export function PlanSwitcher({ lang, selectedId, plans, owner, disabled, onSelec
     </button>
 
     <dialog ref={dialog} className={css.dialog} aria-labelledby={titleId}
-      onClose={() => setOpen(false)} onClick={event => { if (event.target === dialog.current) setOpen(false); }}>
+      onClose={() => {setOpen(false); if(chooseFirst)onChoiceEnd?.();}} onClick={event => { if (event.target === dialog.current) setOpen(false); }}>
       {open && <div className={css.card}>
         <div className={css.heading}>
           <div><h3 id={titleId}>{strings.choose}</h3><small>{[selected.building, selected.level].filter(Boolean).join(' · ')}</small></div>
@@ -197,16 +214,27 @@ export function PlanSwitcher({ lang, selectedId, plans, owner, disabled, onSelec
           <input type="search" value={query} onChange={event => setQuery(event.target.value)} aria-label={strings.search} placeholder={strings.search} />
         </label>
         <div ref={list} className={css.list} data-plan-options>
-          {rows.map(plan => <button key={plan.id} type="button" aria-current={plan.id === selected.id}
+          {rows.map(plan => <div key={plan.id} className={css.row}>
+            <button type="button" aria-current={plan.id === selected.id}
             onClick={() => choose(plan)} disabled={disabled}>
-            <PlanThumbnail key={JSON.stringify([owner, plan.id, plan.source, plan.revision])} owner={owner} plan={plan} />
+            {timingEnabled ? <span className={css.preview} aria-hidden="true"><WorkspaceIcon name="plan" /></span>
+              : <PlanThumbnail key={JSON.stringify([owner, plan.id, plan.source, plan.revision])} owner={owner} plan={plan} />}
             <span className={css.description}>
               <strong>{plan.name}</strong>
               <small>{locationLabel(plan)}</small>
               <em>{plan.count} {strings.issues[plan.count === 1 ? 0 : 1]}</em>
             </span>
             {plan.id === selected.id && <WorkspaceIcon name="check" />}
-          </button>)}
+            </button>
+            {allowSplit && (chooseFirst || plan.id!==selectedId) && plan.type==='pdf' && plan.source &&
+              <button type="button" className={css.split} disabled={disabled}
+                aria-label={strings.split+' · '+plan.name+' · '+locationLabel(plan)}
+                onClick={()=>choose(plan,true)}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>
+                <span>{strings.split}</span>
+              </button>}
+          </div>)}
           {!rows.length && <p role="status">{strings.empty}</p>}
         </div>
       </div>}
