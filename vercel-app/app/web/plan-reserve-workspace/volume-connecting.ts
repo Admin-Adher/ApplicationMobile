@@ -35,6 +35,7 @@ function swing(ink:Ink,width:number,height:number){
         const d=r*j/13;
         if(Math.max(ink(x-1,y+d),ink(x,y+d),ink(x+1,y+d))>115)sill++;
         if(Math.max(ink(x+d,y-.75),ink(x+d,y),ink(x+d,y+.75))>90)leaf++;
+        if(sill+12-j<11||leaf+12-j<10)break;
       }
       if(sill<11||leaf<10)continue;
       let hits=0,strong=0,thin=0;
@@ -57,11 +58,24 @@ function swing(ink:Ink,width:number,height:number){
   return best;
 }
 
+// The ink in a fixed pair of returns does not change while checking
+// successive wall repairs. Keep just those readings for one sheet and
+// rerun the obstruction, alignment and ambiguity checks on every edit.
+type Sweeps={left:ReturnType<typeof swing>;right:ReturnType<typeof swing>};
+export function connectionChecks(sheet:SheetPixels){
+  const readings=new Map<string,Sweeps>();
+  return (walls:WallTrace[],gate:(gap:WallTrace)=>boolean)=>scan(sheet,walls,gate,undefined,readings);
+}
+
 // A single arc must never justify opening another room. Find two
 // transverse returns and two opposing swings, then check the full route
 // for dividers and call the floor and obstruction veto on both doors.
 export function connectingDoors(sheet:SheetPixels,walls:WallTrace[],gate:(gap:WallTrace)=>boolean,
   onPair?:(a:WallTrace,b:WallTrace)=>void){
+  return scan(sheet,walls,gate,onPair);
+}
+function scan(sheet:SheetPixels,walls:WallTrace[],gate:(gap:WallTrace)=>boolean,
+  onPair?:(a:WallTrace,b:WallTrace)=>void,readings?:Map<string,Sweeps>){
   const found=new Map<WallTrace,DoorCut[]>();
   const pairs:{gaps:WallTrace[];cuts:{wall:WallTrace;cut:DoorCut}[]}[]=[];
   const {pixels,width:w,height:h}=sheet,scale=Math.max(w,h)/2000;
@@ -113,10 +127,16 @@ export function connectingDoors(sheet:SheetPixels,walls:WallTrace[],gate:(gap:Wa
       }
       if(!clear)continue;
       for(const sign of [-1,1]){
-        const left=swing((x,y)=>ink(x,sign===1?y:height-y),width,height);
-        if(!left)continue;
-        const right=swing((x,y)=>ink(width-x,sign===1?height-y:y),width,height);
-        if(!right||Math.abs(left.r-right.r)>2)continue;
+        const key=readings?[a.x,a.y,b.x,b.y,height,side,sign].join('/'):'';
+        let pair=readings?.get(key);
+        if(!pair){
+          const left=swing((x,y)=>ink(x,sign===1?y:height-y),width,height);
+          const right=left&&swing((x,y)=>ink(width-x,sign===1?height-y:y),width,height);
+          pair={left,right};
+          readings?.set(key,pair);
+        }
+        const {left,right}=pair;
+        if(!left||!right||Math.abs(left.r-right.r)>2)continue;
         const distance=width-left.x-right.x;
         if(distance<1.53*Math.max(left.r,right.r)||distance>2.1*Math.min(left.r,right.r))continue;
         const cuts:{wall:WallTrace;cut:DoorCut}[]=[];

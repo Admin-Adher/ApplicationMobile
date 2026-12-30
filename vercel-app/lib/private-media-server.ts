@@ -45,16 +45,22 @@ export async function resolveAuthorizedMediaRefs(
   // The hint only predicts a query, never its result. Check visibility
   // with the current bearer while the registry resolves the resource link.
   const planId = refs.length === 1 ? planHint?.id : undefined;
-  const planVisible = planId
+  const plan = auth.mediaPlan;
+  if (plan && (auth.mediaGate?.allowed !== true || plan.owner !== auth.authority.userId ||
+      plan.id !== planId || plan.ref !== refs[0] || !plan.visible)) return [];
+  const planVisible = plan ? Promise.resolve(plan.visible) : planId
     ? Promise.resolve(userClient.from('site_plans').select('id').in('id', [planId]))
         .then(({ data, error }) => !error && data?.length === 1 && data[0].id === planId, () => false)
     : undefined;
-  const { data, error } = await auth.supabase.rpc('server_get_media_candidates', {
-    p_user_id: auth.authority.userId,
-    p_refs: refs,
-  });
-  if (error) throw error;
-  const candidates = Array.isArray(data) ? data : [];
+  let candidates = plan?.candidates;
+  if (!candidates) {
+    const { data, error } = await auth.supabase.rpc('server_get_media_candidates', {
+      p_user_id: auth.authority.userId,
+      p_refs: refs,
+    });
+    if (error) throw error;
+    candidates = Array.isArray(data) ? data : [];
+  }
   const direct = candidates.length === 1 ? candidates[0] : undefined;
   const path = refs[0].split('?')[0];
 
@@ -71,15 +77,19 @@ export async function resolveAuthorizedMediaRefs(
   await Promise.all(Array.from(linksByTable.entries()).map(async ([table, ids]) => {
     // Only the exact, unambiguous link may use the parallel read. Other
     // assets, indirect links and batches keep the normal per-table check.
-    if (planVisible && table === 'site_plans' && direct?.resource_id === planId
-        && direct.organization_id === auth.authority.organizationId
-        && (direct.status === 'ready' || direct.status === 'legacy')
+    if (planVisible && table === 'site_plans' && direct && direct.resource_id === planId) {
+      const matches = (direct.status === 'ready' || direct.status === 'legacy')
         && (!planHint?.assetId || planHint.assetId === direct.asset_id)
         && (refs[0].startsWith('btmedia://')
           ? refs[0] === `btmedia://${direct.asset_id}`
-          : path === direct.legacy_url || path.replace(/^\/?(photos|documents)\//i, '') === direct.object_key)) {
-      if (await planVisible) visibleLinks.add(`site_plans:${planId}`);
-      return;
+          : path === direct.legacy_url || path.replace(/^\/?(photos|documents)\//i, '') === direct.object_key);
+      if (matches && direct.organization_id === auth.authority.organizationId) {
+        if (await planVisible) visibleLinks.add(`site_plans:${planId}`);
+        return;
+      }
+      // Only a platform admin's cross-organization lookup can continue to
+      // the full per-table check. Never accept a conflicting direct record.
+      if (plan && (!matches || !auth.authority.isPlatformAdmin)) return;
     }
     const { data: visible, error: visibilityError } = await userClient
       .from(table)

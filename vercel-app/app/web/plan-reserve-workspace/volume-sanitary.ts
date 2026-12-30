@@ -329,8 +329,11 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
       const x=Math.floor(tub.x)+i+.5,y=Math.floor(tub.y)+j+.5;
       if(sample(x,y)>120||Math.abs(i)+Math.abs(j)<22)continue;
       for(const [u,v] of directions){
+        // Most dark pixels are not drains. Check the two clear pockets
+        // before allocating a local frame for a possible rim.
+        if((sample(x-3*u,y-3*v)<160&&sample(x-2*u,y-2*v)<160)||
+           (sample(x+3*u,y+3*v)<160&&sample(x+2*u,y+2*v)<160))continue;
         const at=frame({x,y},u,v);
-        if(Math.max(at(-3,0),at(-2,0))<160||Math.max(at(3,0),at(2,0))<160)continue;
         let score=0,good=true,obscured=false;
         for(const side of [-1,1]){
           let pocket=0,rim=0,lip=0;
@@ -338,6 +341,7 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
             if(at(side*3,t*.35)>145||at(side*2,t*.35)>160)pocket++;
             if(at(t,side*3)<130||at(t,side*4)<130)rim++;
             if(at(side*5,t*.65)<135||at(side*6,t*.65)<135)lip++;
+            if(rim+4-t<7||lip+4-t<6)break;
           }
           if(pocket<3||rim<7||lip<6){good=false;break;}
           if(pocket<4)obscured=true;

@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {connectedPassages,connectingDoors,joinDoorReturns} from '../vercel-app/app/web/plan-reserve-workspace/volume-connecting';
+import {connectedPassages,connectingDoors,connectionChecks,joinDoorReturns} from '../vercel-app/app/web/plan-reserve-workspace/volume-connecting';
 import {openDoors,passageJambs} from '../vercel-app/app/web/plan-reserve-workspace/volume-doors';
 import {auditVolume} from '../vercel-app/app/web/plan-reserve-workspace/volume-audit';
 import type { VolumeLevel } from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
@@ -38,6 +38,19 @@ function lobby(angle=0,omit=''){
 }
 
 describe('Opposite doors of a connecting lobby',()=>{
+  it('rechecks every veto, obstruction and shifted return when reusing the printed arcs',()=>{
+    const {sheet,walls,line,a,b,caps}=lobby(.31);
+    const check=connectionChecks(sheet),accept=()=>true;
+    expect(check(walls,accept).size).toBe(2);
+    expect(check(walls,()=>false).size).toBe(0);
+    for(const next of [[...walls,line(21,-30,21,60)],[...walls,a],[a,...caps],
+      [a,b,caps[0],line(0,27,42,27)],[...walls].reverse(),walls]){
+      expect(check(next,accept)).toEqual(connectingDoors(sheet,next,accept));
+    }
+    const other=lobby(.31,'arc');
+    expect(connectionChecks(other.sheet)(walls,accept).size).toBe(0);
+  });
+
   it.each([0,.31,-.42,Math.PI/2])('locates the two sills and keeps both transverse returns at angle %s',angle=>{
     const {sheet,walls,level,caps}=lobby(angle);
     for(const segments of [walls,walls.slice().reverse().map(({a,b})=>({a:b,b:a}))]){

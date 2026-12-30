@@ -34,7 +34,14 @@ export function galleryProfile(raster:SheetPixels,footprints:Point[][],outside:b
       const last=Math.min(rows-1,edge+Math.ceil(span*.08));
       const minimum=Math.max(150,cols*.34,span*.78);
       const candidates:{left:number;right:number;y:number}[]=[];
+      // A qualifying run covers at least floor(width / 8) samples and
+      // misses at most 5% of its width. Reject only impossible rows,
+      // then find the exact ends and density using all their pixels.
+      const required=Math.floor(minimum*(1/8-.05))-1;
       for(let y=first;y<=last;y++){
+        let hits=0;
+        for(let x=0;x<cols&&hits<required;x+=8)if(at(x,y)<165)hits++;
+        if(hits<required)continue;
         let start=0,miss=0,dark=0;
         for(let x=0;x<=cols;x++){
           if(x<cols&&at(x,y)<165){if(!dark)start=x;dark++;miss=0;continue;}
@@ -71,7 +78,11 @@ export function galleryProfile(raster:SheetPixels,footprints:Point[][],outside:b
         return count/span;
       }
       const limit=direct?165:135;
-      const strong=(y:number)=>ink(y,limit)>.92;
+      const strong=(y:number)=>{
+        let missed=0;
+        for(let x=left;x<=right;x++)if(at(x,y)>=limit&&++missed>span*.08)return false;
+        return (span-missed)/span>.92;
+      };
       const end=Math.min(rows-1,anchor+Math.max(22,Math.ceil(span*.047)));
       const bands:{start:number;end:number}[]=[];
       for(let y=direct?anchor:Math.max(0,anchor-(outside?Math.ceil(span*.14):2));y<=end;y++) {

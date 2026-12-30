@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { foregroundRead, pendingForegroundRead } from '../vercel-app/lib/plan-read-priority';
-import { createWorkspaceReadQueue } from '../vercel-app/lib/progressive-workspace-load';
+import { createWorkspaceReadQueue, workspaceTablesForTab } from '../vercel-app/lib/progressive-workspace-load';
 
 function deferred() {
   let release!: () => void;
@@ -131,6 +131,96 @@ describe('web workspace refresh with Plans already loaded', () => {
     expect(refresh).toHaveBeenCalledOnce();
     plan.release();
     await Promise.all([plan.job,initial,later]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('restoring the selected drawing on a cold workspace', () => {
+  afterEach(() => vi.useRealTimers());
+  const priority = (name: string) => workspaceTablesForTab('plans').includes(name) ? 10 : 0;
+  const live = ['chantiers', 'site_plans'];
+
+  it('starts both live reads first even with tied priorities and waits 160 ms after the slower one', async () => {
+    vi.useFakeTimers();
+    const queue = createWorkspaceReadQueue(priority, 4, false, true);
+    const order: string[] = [];
+    const jobs = ['reserves', 'chantiers', 'companies', 'site_plans', 'lots'].map(name =>
+      queue.run(name, async () => {
+        order.push(name);
+        if (live.includes(name)) await new Promise(done => setTimeout(done, name === 'chantiers' ? 220 : 40));
+      }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(order).toEqual(live);
+    await vi.advanceTimersByTimeAsync(379);
+    expect(order).toEqual(live);
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all(jobs);
+    expect(order).toEqual([...live, 'reserves', 'companies', 'lots']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('observes a foreground read started by the mounting reader and resumes immediately after it', async () => {
+    vi.useFakeTimers();
+    const queue = createWorkspaceReadQueue(priority, 4, false, true);
+    const order: string[] = [];
+    const jobs = [...live, 'reserves', 'storage_usage'].map(name =>
+      queue.run(name, async () => { order.push(name); }));
+    await vi.advanceTimersByTimeAsync(120);
+    const plan = deferred();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(order).toEqual(live);
+    plan.release();
+    await plan.job;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(order).toEqual([...live, 'reserves', 'storage_usage']);
+    await Promise.all(jobs);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('caps the entire startup pause at 4500 ms without disabling the next foreground turn', async () => {
+    vi.useFakeTimers();
+    const queue = createWorkspaceReadQueue(priority, 4, false, true);
+    const order: string[] = [];
+    const read = (name: string) => queue.run(name, async () => { order.push(name); });
+    const jobs = [...live, 'reserves', 'storage_usage'].map(read);
+    await vi.advanceTimersByTimeAsync(90);
+    const plan = deferred();
+    await vi.advanceTimersByTimeAsync(4_409);
+    expect(order).toEqual(live);
+    await vi.advanceTimersByTimeAsync(1);
+    const atLimit = [...order];
+    plan.release();
+    await plan.job;
+    expect(atLimit).toEqual([...live, 'reserves', 'storage_usage']);
+    await Promise.all(jobs);
+    const next = deferred();
+    const photo = read('photos');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(order).not.toContain('photos');
+    next.release();
+    await Promise.all([photo, next.job]);
+    expect(order.at(-1)).toBe('photos');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([[80, 'analytics'], [500, 'rapports']] as const)('cancels the startup pause at %i ms on switching to %s', async (elapsed, destination) => {
+    vi.useFakeTimers();
+    let tab = 'plans';
+    const queue = createWorkspaceReadQueue(name =>
+      tab === 'plans' && live.includes(name) ? 20 :
+      workspaceTablesForTab(tab).includes(name) ? 10 : 0, 4, false, true);
+    const order: string[] = [];
+    const next = workspaceTablesForTab(destination);
+    const jobs = [...live, ...next].map(name => queue.run(name, async () => { order.push(name); }));
+    const plan = deferred();
+    await vi.advanceTimersByTimeAsync(elapsed);
+    expect(order).toEqual(live);
+    tab = destination;
+    queue.pump();
+    const switched = [...order];
+    plan.release();
+    await Promise.all([plan.job, ...jobs]);
+    expect(switched).toEqual([...live, ...next]);
     expect(vi.getTimerCount()).toBe(0);
   });
 });

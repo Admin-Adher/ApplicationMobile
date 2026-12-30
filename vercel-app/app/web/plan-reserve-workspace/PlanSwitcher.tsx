@@ -133,6 +133,7 @@ type Props = {
   plans: SwitchPlan[];
   owner: string;
   disabled: boolean;
+  issuesPending?: boolean;
   allowSplit?: boolean;
   timingEnabled?: boolean;
   chooseFirst?: boolean;
@@ -140,7 +141,7 @@ type Props = {
   onSelect: (id: string, split?:boolean) => void;
 };
 
-export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disabled, allowSplit, timingEnabled, chooseFirst, onChoiceEnd, onSelect }: Props) {
+export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disabled, issuesPending, allowSplit, timingEnabled, chooseFirst, onChoiceEnd, onSelect }: Props) {
   const strings = copy[lang];
   const sequence = useMemo(() => planSequence(plans, selectedId, lang), [plans, selectedId, lang]);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -222,7 +223,7 @@ export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disa
             <span className={css.description}>
               <strong>{plan.name}</strong>
               <small>{locationLabel(plan)}</small>
-              <em>{plan.count} {strings.issues[plan.count === 1 ? 0 : 1]}</em>
+              <em>{issuesPending ? '…' : plan.count} {strings.issues[!issuesPending && plan.count === 1 ? 0 : 1]}</em>
             </span>
             {plan.id === selected.id && <WorkspaceIcon name="check" />}
             </button>

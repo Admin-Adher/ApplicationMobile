@@ -11,7 +11,7 @@ import type { VolumeLevel } from './volume-geometry';
 import type { WallTrace } from './volume-walls';
 import { fixtureVoids } from './volume-fixture-voids';
 import { swingVoids } from './volume-swing-voids';
-import { connectedPassages, connectingDoors, joinDoorReturns } from './volume-connecting';
+import { connectedPassages, connectionChecks, joinDoorReturns } from './volume-connecting';
 import { basinWalls } from './volume-basin-walls';
 import { wcLinings } from './volume-wc-lining';
 import { dressingPassages } from './volume-dressing';
@@ -278,6 +278,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
   const fixedItems=[...stairs,...decks];
   const protectedLines=[...glass,...other.flatMap(a=>a??[])];
   const spans=new Map<WallTrace,ReturnType<typeof doorSpans>>();
+  const checkConnections=connectionChecks(sheet);
   const measure=(source:VolumeLevel,propose:boolean,duplicatesOnly=false)=>{
     const flags=new Map<string,Kind>();
     const positions=new Map<string,Point>();
@@ -353,7 +354,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
     const seen=new Set<string>(),result:WallTrace[]=[],prior:WallTrace[]=[];
     const current=source.structuralWalls??[];
     const doors=[...source.doors??[]];
-    const linked=connectingDoors(sheet,current,connectingGate);
+    const linked=checkConnections(current,connectingGate);
     const returns:WallTrace[]=[];
     const keep=new Set(fixtureWalls(sheet,current,fixtures,rings));
     let probeBudget=50000;

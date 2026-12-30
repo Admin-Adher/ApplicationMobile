@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { traceGallery } from '../vercel-app/app/web/plan-reserve-workspace/volume-gallery';
+import { galleryProfile, traceGallery } from '../vercel-app/app/web/plan-reserve-workspace/volume-gallery';
 
 function fixture(reverse=false,vertical=false) {
   const size=480, pixels=new Uint32Array(size*size).fill(0xffffffff);
@@ -32,6 +32,24 @@ function fixture(reverse=false,vertical=false) {
 }
 
 describe('Perimeter detail in a gallery',()=>{
+  it('finds a displaced gallery when every missing pixel lands on a sampled column',()=>{
+    for(const vertical of [true,false])for(const reverse of [true,false]){
+      const {source,paint,point,position}=fixture(reverse,vertical);
+      const rings=[[point(40,120),point(444,120),point(444,385),point(40,385)]];
+      paint(40,63,1,35);
+      paint(443,63,1,35);
+      // The inner bands have 20 missing pixels out of 404, just within
+      // the allowed 5%. The uninterrupted outside rail is still visible.
+      for(let x=48;x<=200;x+=8){
+        paint(x,52,1,2,0xffffffff);
+        paint(x,62,1,1,0xffffffff);
+      }
+      const result=galleryProfile(source,rings,true);
+      expect(result?.posts).toHaveLength(position.length);
+      expect(result?.rails).toHaveLength(1);
+    }
+  });
+
   it('uses the printed piers, including a recess, without interpolating the gaps',()=>{
     for(const vertical of [true,false])for(const reverse of [true,false]){
       const {get,paint,point,walls,position}=fixture(reverse,vertical);
