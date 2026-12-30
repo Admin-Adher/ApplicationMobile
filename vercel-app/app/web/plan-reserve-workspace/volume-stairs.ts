@@ -4,9 +4,11 @@ import type { WallTrace } from './volume-walls';
 
 // poly[0]→poly[1] and poly[3]→poly[2] are the first and last printed
 // edges in paper order. The interval count is independent of projection.
-// The drawing's positive coordinate direction need not point upstairs.
-export type StairFlight = {poly:Point[]; steps:number; ascent?:1|-1};
-type Flight = StairFlight & {pitch:number; start:number; end:number; center:number; vertical:boolean; landing:boolean; flankWall:boolean; printed:boolean};
+// Ascent always points from the low to the high end. On an arrival the
+// high end is on this floor and the flight comes from the one below.
+export type StairFlight = {poly:Point[]; steps:number; ascent?:1|-1; arrival?:true; inferred?:true};
+type LowerEnd={side:1|-1;row:number;clipped:boolean};
+type Flight = StairFlight & {pitch:number; start:number; end:number; center:number; vertical:boolean; landing:boolean; flankWall:boolean; printed:boolean;lower?:LowerEnd};
 
 // A direction word on its own can also label a single doorstep. Require a
 // unique sequence of at least ten ascending, evenly spaced numbers and a
@@ -300,17 +302,116 @@ export function traceStairFlights(raster:SheetPixels,walls:WallTrace[],footprint
         }
         return blank>=length*.74;
       });
+      const wide=(row:number)=>{
+        let hits=0;
+        for(let x=left+1;x<right;x++)if(gray[row*dy+x*dx]<230)hits++;
+        return hits>=(right-left-1)*.79;
+      };
+      // Text on the first tread can hide its edge from the contrast
+      // scan. Only recover a line at the measured pitch, with a clear
+      // tread before it and two rails continuing to the line itself.
+      const nextEdge=(from:number,side:number,nominal=from+side*pitch)=>{
+        for(const y of [Math.round(nominal),Math.floor(nominal),Math.ceil(nominal)]){
+          if(y<1||y>=rows-1||Math.abs(y-nominal)>pitch*.21||!wide(y))continue;
+          let rails=0,clear=0;
+          for(let row=from+side;row!==y;row+=side){
+            if(gray[row*dy+left*dx]<220&&gray[row*dy+right*dx]<220)rails++;
+            if(!wide(row))clear++;
+          }
+          const n=Math.abs(y-from)-1;
+          if(rails>=n*.8&&clear>=n*.6)return y;
+        }
+      };
+      if(numbering){
+        for(const side of [-1,1]){
+          const base=side<0?start:end;
+          for(let n=1;n<=2;n++){
+            if(end-start>(numbering.steps+.2)*pitch)break;
+            const edge=nextEdge(side<0?start:end,side,base+side*n*pitch);
+            if(edge===undefined||!linked(edge))break;
+            if(side<0)start=edge;else end=edge;
+          }
+        }
+      }
+      // An upper plan may show the stair looking down through a well.
+      // A landing alone cannot establish that. Check the opposite end
+      // for a printed run behind the slab edge or a closed guard across
+      // the well, then require independent corroboration below.
+      let lower:LowerEnd|undefined;
+      if(!numbering&&printed&&flankWall&&Array.isArray(lines)&&lines.length<=12000&&!lines.some(line=>{
+        if(!Array.isArray(line))return true;
+        const [u,v,label]=line,col=(vertical?u:v)*cols/100,row=(vertical?v:u)*rows/100;
+        return col>=left-pitch&&col<=right+pitch&&row>=run.start-3*pitch&&row<=run.end+3*pitch&&
+          typeof label==='string'&&/^(?:\d{1,2}|UP|DOWN|SUBE|BAJA|MONT[EÉ]E?|DESCENTE)$/i.test(label.trim());
+      })){
+        for(const side of [-1,1] as const){
+          const low=side<0?start:end,high=side<0?end:start;
+          const original=side<0?run.start:run.end,trim=(original-low)*side;
+          const clipped=trim>pitch*1.7&&trim<pitch*4.2;
+          if(!clipped&&trim!==0)continue;
+          const row=clipped?original:nextEdge(low,side);
+          if(row===undefined||!inside(point(center,low-side*pitch))||
+             inside(point(center,row+side*pitch)))continue;
+          if(clipped){
+            if(!measured.includes(row)||!wide(row)||inside(point(center,low+side*pitch)))continue;
+          }else{
+            const stop=walls.some(w=>{
+              const s=y(w.a),t=y(w.b),u=x(w.a),v=x(w.b);
+              return Math.max(Math.abs(s-row),Math.abs(t-row))<pitch*.55&&Math.abs(s-t)<pitch*.25&&
+                Math.min(u,v)<left+pitch*.45&&Math.max(u,v)>right-pitch*.45;
+            });
+            if(!stop||!wide(row+side)||!wide(row+2*side))continue;
+          }
+          const length=Math.floor(pitch*2.35);
+          let clear=0,bounded=0;
+          for(let i=2;i<=length;i++){
+            const t=high-i*side;
+            if(t<0||t>=rows||!linked(t))continue;
+            let paper=0;
+            for(let u=left+1;u<right;u++)if(gray[t*dy+u*dx]>225)paper++;
+            if(paper>(right-left-1)*.75)clear++;
+            for(let j=0;j<=pitch*.55;j++){
+              if((left>=j&&gray[t*dy+(left-j)*dx]<150)||(right+j<cols&&gray[t*dy+(right+j)*dx]<150)){
+                bounded++;break;
+              }
+            }
+          }
+          if(clear<(length-1)*.75||bounded<(length-1)*.8)continue;
+          if(lower){lower=undefined;break;}
+          lower={side,row,clipped};
+        }
+      }
       const poly=[point(left,start),point(right,start),point(right,end),point(left,end)];
       flights.push({poly,steps:numbering?.steps??Math.round((end-start)/pitch),ascent:numbering?.ascent,
-        center,vertical,start,end,pitch,landing,flankWall,printed});
+        center,vertical,start,end,pitch,landing,flankWall,printed,lower});
     }
     return true;
   }
   if (!scan(true)||!scan(false)||flights.length>32) return [];
-  return flights.filter(f=>(f.flankWall && (f.ascent || f.landing)) || flights.some(g=>g!==f &&
+  const kept=flights.filter(f=>(f.flankWall && (f.ascent || f.landing)) || flights.some(g=>g!==f &&
     (f.flankWall || g.flankWall || (f.printed&&g.printed)) && g.vertical===f.vertical &&
     Math.abs(f.pitch-g.pitch)<f.pitch*.08 && Math.abs(f.center-g.center)>f.pitch*3 &&
-    Math.min(f.end,g.end)-Math.max(f.start,g.start)>f.pitch*6)).map(({poly,steps,ascent})=>({poly,steps,ascent}));
+    Math.min(f.end,g.end)-Math.max(f.start,g.start)>f.pitch*6));
+  // Two opposed wells must agree in pitch and length, with distinct
+  // evidence at the two low ends. Leave isolated or ambiguous runs flat.
+  type Arrival=Flight & {lower:LowerEnd};
+  const isArrival=(f:Flight):f is Arrival=>!!f.lower;
+  const candidates=kept.filter(isArrival);
+  const count=(f:Arrival)=>Math.round(Math.abs(f.lower.row-(f.lower.side<0?f.end:f.start))/f.pitch);
+  const mate=(f:Arrival)=>candidates.filter(g=>g.lower.side!==f.lower.side&&g.lower.clipped!==f.lower.clipped&&
+    g.vertical===f.vertical&&Math.abs(f.pitch-g.pitch)<Math.min(f.pitch,g.pitch)*.04&&
+    Math.abs(f.center-g.center)>Math.max(f.pitch,g.pitch)*8&&Math.abs(count(f)-count(g))<=1&&
+    Math.min(f.end,g.end)-Math.max(f.start,g.start)>Math.max(f.pitch,g.pitch)*8);
+  return kept.map(f=>{
+    const {poly,steps,ascent}=f;
+    if(!isArrival(f))return {poly,steps,ascent};
+    const other=mate(f);
+    if(other.length!==1||mate(other[0]).length!==1)return {poly,steps,ascent};
+    const {lower}=f;
+    const row=lower.row*100/(f.vertical?h:w);
+    const adjusted=poly.map((p,i)=>(i<2)===(lower.side<0)?f.vertical?{...p,y:row}:{...p,x:row}:p);
+    return {poly:adjusted,steps:count(f),ascent:lower.side<0?1:-1,arrival:true,inferred:true};
+  });
 }
 
 export function traceStairs(raster:SheetPixels,walls:WallTrace[],footprints:Point[][]):Point[][] {

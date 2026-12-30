@@ -7,7 +7,9 @@ import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligen
 
 // Input is already authorized for this exact revision, page and user. This
 // renderer never looks up an adjoining storey. Supply levels bottom to top.
-export type StairRun = {steps:number; ascent?:1|-1};
+// Ascent is physical low-to-high in drawing order on both sheets.
+// Arrival denotes a stairwell going down from this level.
+export type StairRun = {steps:number; ascent?:1|-1; arrival?:true; inferred?:true; paired?:true};
 type PostTrace=WallTrace & {square?:true};
 export type VolumeLevel = VerticalMeasures & {
   elevation?:FloorElevation;
@@ -313,7 +315,10 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     stairs.push(r.map(world));
     const run=level.stairRuns?.[i];
     stairRuns.push(run && Number.isInteger(run.steps) && run.steps>=2 && run.steps<=48
-      ? {steps:run.steps,ascent:run.ascent===1 || run.ascent===-1 ? run.ascent : undefined} : undefined);
+      ? {steps:run.steps,ascent:run.ascent===1 || run.ascent===-1 ? run.ascent : undefined,
+        ...(run.arrival===true?{arrival:true as const}:{}),
+        ...(run.arrival===true && run.paired===true?{paired:true as const}:{}),
+        ...(run.inferred===true?{inferred:true as const}:{})} : undefined);
   });
   const mapLines=(lines?: (PostTrace & {panels?:number})[])=>structural && footprints.length ? (lines??[]).slice(0,200)
     .filter(w=>w && onSheet(w.a) && onSheet(w.b) && !same(w.a,w.b)).map(w=>({a:world(w.a),b:world(w.b),panels:w.panels,
@@ -431,7 +436,9 @@ function projection(floors:Floor[],camera:Camera,width:number,height:number,acti
   // its pivot when the user orbits, zooms, or resizes the split view.
   const target=active&&inspect?.id===activeId?targetOf(active,inspect):undefined;
   const center=target?rotate(target):{x:(box.left+box.right)/2,y:(box.bottom+box.top-total)/2};
-  const origin=target?bases[activeIndex]:0;
+  const flight=target && inspect?.kind==='stairs'?active.stairRuns[inspect.index]:undefined;
+  const middle=flight?.ascent ? (flight.arrival?-1:1)*rises[activeIndex]/2 : 0;
+  const origin=target?bases[activeIndex]+middle:0;
   return {frame,tilt,rotate,cos,sin,foreshortening,rises,box,bases,scale,center,origin,activeIndex,target};
 }
 

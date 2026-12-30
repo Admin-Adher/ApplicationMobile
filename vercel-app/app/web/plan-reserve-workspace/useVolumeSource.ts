@@ -5,6 +5,7 @@ import {afterPdfPaint,launchVolume,type VolumeLaunch,type VolumeRequest} from '.
 import {loadPdfJs} from './pdfjs-client';
 import {smallSheet} from './split-pdf';
 import {readTimingPdf,startPlanTiming} from './plan-timing';
+import {foregroundRead} from '../../../lib/plan-read-priority';
 import {requestPlanFile} from '../copilot/plan-file-client';
 import {connectElevation,applyElevation,type ElevationSession} from './volume-elevation-session';
 import type {ShapeSession} from './volume-shape-session';
@@ -98,6 +99,7 @@ async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,toke
 export function startVolumeRead(scope:VolumeRequest,options:{resume?:boolean;size?:unknown;syncing?:boolean}={}){
   const timing=startPlanTiming(!!options.syncing);
   let unsubscribe:(()=>void)|undefined;
+  let release:(()=>void)|undefined;
   void import('./volume-tools').catch(()=>undefined);
   void import('./VolumeViewer').catch(()=>undefined);
   const launch=launchVolume(scope,sessionFor,(target,token,signal)=>requestVolumeFile(target,token,signal,true),{
@@ -106,10 +108,18 @@ export function startVolumeRead(scope:VolumeRequest,options:{resume?:boolean;siz
   });
   return {...launch,get pdf(){return launch.pdf;},timing,resume:!!options.resume,
     media(){
-      unsubscribe??=timing.subscribe(()=>{});
-      return launch.media();
+      if(!unsubscribe){
+        // Bridge the end of the grant through the PDF download and the
+        // first completed paints. This only defers speculative background work.
+        void foregroundRead(()=>new Promise<void>(resolve=>{
+          const timer=setTimeout(resolve,4500);
+          release=()=>{clearTimeout(timer);resolve();};
+        }));
+        unsubscribe=timing.subscribe(()=>{if(timing.snapshot().total!==undefined)release?.();});
+      }
+      return launch.media().then(url=>{if(!url)release?.();return url;},error=>{release?.();throw error;});
     },
-    dispose(){unsubscribe?.();launch.dispose();}};
+    dispose(){release?.();unsubscribe?.();launch.dispose();}};
 }
 
 export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:(step:Phase)=>void,

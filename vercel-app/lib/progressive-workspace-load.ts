@@ -39,6 +39,7 @@ export function createWorkspaceReadQueue(
   let starting = restoreDrawing && !plansReady;
   let settle: ReturnType<typeof setTimeout> | undefined;
   let escape: ReturnType<typeof setTimeout> | undefined;
+  const startedAt=Date.now();
   let expiredTurn: Promise<void> | undefined;
   function endStartup() {
     starting = false;
@@ -52,6 +53,11 @@ export function createWorkspaceReadQueue(
       void active.then(mounted);
       return;
     }
+    endStartup();
+    pump();
+  }
+  function resumePending(){
+    expiredTurn=pendingForegroundRead();
     endStartup();
     pump();
   }
@@ -72,13 +78,9 @@ export function createWorkspaceReadQueue(
     }
     while (running < (refreshingPlans ? 1 : concurrency) && pending.length) {
       if (starting) {
-        escape ??= setTimeout(() => {
-          // Don't pay the ordinary 8 s foreground pause for the same
-          // request a second time. Later drawings retain their priority.
-          expiredTurn = pendingForegroundRead();
-          endStartup();
-          pump();
-        }, 4_500);
+        // A slow project list must not release every background request
+        // just as the viewer finally starts checking the document.
+        escape ??= setTimeout(resumePending,9000);
         if (!liveTables.has(pending[0].table)) {
           if (!liveTables.size) settle ??= setTimeout(mounted, 160);
           return;
@@ -121,7 +123,10 @@ export function createWorkspaceReadQueue(
           }
           void read().then(resolve, reject).finally(() => {
             if (starting) {
-              liveTables.delete(table);
+              if(liveTables.delete(table)&&!liveTables.size){
+                clearTimeout(escape);
+                escape=setTimeout(resumePending,Math.max(0,Math.min(4500,9000-(Date.now()-startedAt))));
+              }
               if (!liveTables.size && !pending.length) endStartup();
             }
             if (Date.now() - started >= 750) slowUntil = Date.now() + 10_000;

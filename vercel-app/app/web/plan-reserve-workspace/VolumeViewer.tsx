@@ -11,6 +11,7 @@ import { useVolumeNavigation } from './use-volume-navigation';
 import { initialCamera, orbitCamera, prepareVolumes, projectVolumes, type Camera, type Inspection, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
 import { WorkspaceIcon } from './WorkspaceChrome';
 import { paintModel } from './volume-light';
+import {stairArrow,stairCamera} from './volume-stair-view';
 import { afterVisiblePaint } from './plan-timing';
 import {VolumeElevation} from './VolumeElevation';
 import { VolumeReview, siteLabel } from './VolumeReview';
@@ -345,13 +346,18 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     {doors:'Restored door',passages:'Existing passage',halls:'Vestibule opening',sideAccess:'Probable bathroom access',suiteAccess:'Probable entry threshold',slidingAccess:'Probable interior passage',baths:'Bathtub',basins:'Basin',toilets:'Toilet',bidets:'Bidet',sofas:'Sofa',armchairs:'Armchair',serviceSinks:'Sink',stairs:'Staircase',wardrobes:'Wardrobe',
       nightstands:'Bedside unit',consoles:'Long cabinet',bayCabinets:'Window-side cabinet',benches:'Footboard unit',beds:'Bed',sideTables:'Side table',lowTables:'Coffee table',tables:'Round table',chairs:'Chair',loungers:'Terrace seat',coffeeTables:'Patio table'};
   const target=inspect&&current?.[inspect.kind][inspect.index];
-  const targetPath=target&&(Array.isArray(target)?'M'+target.map(p=>pair(p)).join('L')+'Z':
+  const stairIndex=inspect?.kind==='stairs' && current?.stairRuns[inspect.index]?.ascent ? inspect.index:undefined;
+  const targetPath=target&&stairIndex===undefined&&(Array.isArray(target)?'M'+target.map(p=>pair(p)).join('L')+'Z':
     'M'+pair(target.a)+'L'+pair(target.b));
   const closeInspection=()=>{setInspection(undefined);move(initialCamera);};
   function examine(kind:Inspection['kind'],index=0){
     setInspection({id:activeId,kind,index});
     setDetails(true);setShowInfo(false);setSiteLevel(undefined);setInk(false);
     setPopup(undefined);setExploded(true);
+    if(kind==='stairs'){
+      const view=stairCamera(floors,{id:activeId,kind,index},width,height,calibrated,yawOffset,canExplode?-9:tiltOffset);
+      if(view){move(view);return;}
+    }
     move({yaw:-yawOffset,elevation:inspectionAngle-(canExplode?-9:tiltOffset),zoom:unit?3:kind==='stairs'?4:kind==='consoles'||kind==='beds'?3.6:kind==='wardrobes'||kind==='bayCabinets'?4.4:8,dx:0,dy:0});
   }
   const quality=levels.find(l=>l.id===activeId)?.quality;
@@ -380,14 +386,14 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     let cancelPaint:(()=>void)|undefined;
     function draw(target:HTMLCanvasElement,quick:boolean) {
       try {
-        if(!paintModel(target,rendered,size.w,size.h,padX,padY,focus,assembled,quick))setFallback(true);
+        if(!paintModel(target,rendered,size.w,size.h,padX,padY,focus,assembled,quick,stairIndex))setFallback(true);
         else if(!quick && onPainted && size.w>0 && size.h>0)cancelPaint=afterVisiblePaint(target,onPainted);
       } catch { setFallback(true); }
     }
     draw(canvas,moving||changing);
     const id=!moving&&changing ? window.setTimeout(()=>draw(canvas,false),145) : undefined;
     return ()=>{window.clearTimeout(id);cancelPaint?.();};
-  },[drawing,current,fallback,rendered,size.w,size.h,padX,padY,focus,assembled,moving,camera,onPainted]);
+  },[drawing,current,fallback,rendered,size.w,size.h,padX,padY,focus,assembled,moving,camera,onPainted,stairIndex]);
   const groups=pinGroups(showPins ? current?.markers??[] : selected?[selected]:[],selectedPinId);
   const opened=groups.find(g=>g.pins[0].pin.id===popup);
   const partial=floors.length<levels.length || floors.some(f=>f.partial);
@@ -462,6 +468,38 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
                     onClick={e=>{ e.stopPropagation(); choose(floor,room.id); }}><title>{room.label}</title></polygon>)}
                 </g>}
             </g>)}
+            {details&&!drawing&&!fallback&&!showing&&current.stairs.map((_,i)=>{
+              if(inspect && stairIndex!==i)return null;
+              const focus=stairIndex===i;
+              const arrow=stairArrow(current,i,focus);
+              if(!arrow||(!focus&&arrow.span<14))return null;
+              const {x,y,angle,down,estimated,steps}=arrow;
+              const color=down?'#98420d':'#00645e';
+              const label=(down?(lang==='fr'?'Descente':lang==='es'?'Baja':'Down'):
+                (lang==='fr'?'Montée':lang==='es'?'Sube':'Up'))+(estimated?' ?':'');
+              const count=estimated?(lang==='fr'?'Sens estimé':lang==='es'?'Sentido estimado':'Estimated direction'):
+                steps+(lang==='fr'?' marches':lang==='es'?' escalones':' steps');
+              const title=featureNames.stairs+' '+(i+1)+' · '+label+' · '+count;
+              const half=clamp(arrow.span*.23,7,focus?38:29);
+              const path='M'+(-half)+' 0H'+half+'M'+(half-6)+' -5L'+half+' 0L'+(half-6)+' 5';
+              const badge=focus?label+' · '+count:label;
+              const badgeWidth=badge.length*6.45+17;
+              const offset=focus?-(Math.min(height*.32,arrow.span*.5)+14):Math.abs(Math.sin(angle*Math.PI/180))*half+16;
+              return <g key={'flight'+i} transform={'translate('+x+','+y+')'} style={{cursor:focus?'default':'zoom-in'}}
+                onClick={event=>{event.stopPropagation();if(!focus)nav.choose(()=>examine('stairs',i));}}>
+                <title>{title}</title>
+                <g transform={'rotate('+angle+')'} strokeLinecap="round" strokeLinejoin="round" fill="none">
+                  <path d={path} stroke="transparent" strokeWidth={21}/>
+                  <path d={path} stroke="white" strokeWidth={6} opacity={.96}/>
+                  <path d={path} stroke={color} strokeWidth={2.8} strokeDasharray={estimated?'5 3':undefined}/>
+                  <circle cx={-half} cy={0} r={3.1} stroke={color} strokeWidth={2} fill="white"/>
+                </g>
+                {(focus||arrow.span>=48||(current.stairs.length<=2&&arrow.span>=21&&width>=285))&&<g transform={'translate(0,'+offset+')'}>
+                  <rect x={-badgeWidth/2} y={-10} width={badgeWidth} height={20} rx={6} fill={color} stroke="white"/>
+                  <text y={3.8} textAnchor="middle" fill="white" fontSize={11} fontWeight={650}>{badge}</text>
+                </g>}
+              </g>;
+            })}
             {targetPath&&<g pointerEvents="none" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d={targetPath} stroke="#fff" strokeWidth={4} opacity={.8}/>
               <path d={targetPath} stroke="#0059ce" strokeWidth={2} strokeDasharray="5 4"/>

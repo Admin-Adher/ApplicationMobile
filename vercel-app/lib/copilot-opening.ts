@@ -98,10 +98,9 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
     (canonical || (!ref.startsWith('btmedia://') && (path === asset.legacy_url ||
       path.replace(/^\/?(photos|documents)\//i,'') === asset.object_key))),'FORBIDDEN');
 
-  const [url,prepared]=await Promise.all([
-    signAuthorizedObject(client,asset,180),
-    preparedRequested ? readPrepared(client,s.prepared,asset,projectId,planId,canonical) : undefined,
-  ]);
+  const preparedRead=preparedRequested ? readPrepared(client,s.prepared,asset,projectId,planId,canonical)
+    .catch(()=>undefined) : undefined;
+  const url=await signAuthorizedObject(client,asset,180);
   check(url?.startsWith('https://'),'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
   const assetId = String(asset.asset_id);
@@ -122,7 +121,8 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   const editor=['admin','super_admin','conducteur'].includes(a.role)&&
     allowed(a.permissions_override?.canCreate)&&allowed(a.permissions_override?.canEdit);
   let heightsMs=0, checksMs=0;
-  const [volumeElevation,volumeChecks]=await Promise.all([
+  const [prepared,volumeElevation,volumeChecks]=await Promise.all([
+    preparedRead,
     withHeights?import('./volume-elevation-store').then(({initialElevation})=>
       initialElevation({owner,projectId,planId,assetId,page},v.org,editor,request.signal))
       .catch(()=>undefined).finally(()=>{heightsMs=Date.now()-signed;}):undefined,

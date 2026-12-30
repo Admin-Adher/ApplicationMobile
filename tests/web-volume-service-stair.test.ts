@@ -94,6 +94,17 @@ describe('Service room beside a numbered flight',()=>{
     expect(result.updated.thresholds).toBeUndefined();
     expect(result.updated.structuralWalls).toEqual(expect.arrayContaining([head,side]));
   });
+  it('recognises a clipped tread after recovering two lower treads, only at the same pitch',()=>{
+    const {sheet,level,notch,line}=utility();
+    const run=(foot:number)=>{
+      const {a,b}=line(7,foot,39,foot);
+      return serviceStair(sheet,{...level,stairs:[[...level.stairs![0].slice(0,2),a,b]],
+        stairRuns:[{steps:20,ascent:-1}]},()=>true)!.updated.structuralWalls;
+    };
+    expect(run(232)).not.toContain(notch);
+    expect(run(230)).toContain(notch);
+    expect(serviceStair(sheet,{...level,stairRuns:[{steps:18,ascent:-1,arrival:true}]},()=>true)).toBeUndefined();
+  });
   it('requires a hatched worktop and a distinct empty bowl with tap',()=>{
     for(const option of [{blank:true},{filled:true},{noTap:true}]){
       const {sheet,level}=utility(option);

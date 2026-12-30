@@ -4,6 +4,7 @@ import { corroboratedCover, traceCover } from './volume-cover';
 import type { Lang, PlanPin } from '../../../../lib/copilot/contracts';
 import type { PlanAnalysis, PlanFeature, PlanMemory, Point } from '../../../../lib/copilot/plan-intelligence';
 import { gridRegistration } from './volume-registration';
+import { pairStairRuns } from './volume-stair-pairing';
 import { insideRoom, type VolumeLevel } from './volume-geometry';
 
 export type VolumeSheet = {
@@ -145,7 +146,7 @@ export function combineLevels(base: SheetGeometry, extra?: SheetGeometry): Volum
   const next = {...extra.level,offset};
   const [lower,upper]=a<b ? [base.level,next] : [next,base.level];
   const matched=corroboratedCover(lower,upper);
-  return [lower, matched || !upper.cover ? upper : {...upper,cover:undefined}];
+  return [lower, pairStairRuns(lower, matched || !upper.cover ? upper : {...upper,cover:undefined})];
 }
 
 export async function volumeCandidates(analysis:PlanAnalysis,memory:PlanMemory,lang:Lang){
@@ -213,7 +214,7 @@ export async function sheetGeometry(
       const passage=tracePassage(raster,terraces.walls,footprints,glass.sliders);
       const flights=traceStairFlights(raster,registrationWalls,footprints,analysis.lines);
       const stairs=flights.map(f=>f.poly);
-      const stairRuns=flights.map(({steps,ascent})=>({steps,ascent}));
+      const stairRuns=flights.map(({poly: _poly, ...run}) => run);
       const outdoor=traceOutdoor(raster,analysis.interiors,glass.sliders,footprints);
       const perimeter=refinePerimeters(raster,footprints,lateralReturns(raster,passage.walls,glass.sliders,footprints),
         glass.sliders,stairs,[...gallery.rails,...terraces.edges],measured,outdoor);

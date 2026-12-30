@@ -60,6 +60,62 @@ describe('Printed stair flights',()=>{
       expect(flights[0].ascent).toBeUndefined();
     }
   });
+  it('only recovers numbered end edges when both rails and a clear tread reach a printed line',()=>{
+    const {flight,raster,slab,walls,stroke}=drawing();
+    flight(100,6,16);
+    const read=()=>traceStairFlights(raster,walls,[slab],numbers())[0];
+    expect(read().poly[3].y).toBe(46);
+    stroke(100,190,26,1);
+    expect(read()).toMatchObject({steps:14,ascent:1});
+    expect(read().poly[3].y).toBe(47.5);
+    stroke(100,185,26,5);
+    expect(read().poly[3].y).toBe(46);
+    const detached=drawing();
+    detached.flight(100);
+    detached.stroke(100,190,26,1);
+    expect(traceStairFlights(detached.raster,detached.walls,[detached.slab],numbers())[0].poly[3].y).toBe(46);
+  });
+  function opposed(){
+    const {flight,raster,stroke,walls}=drawing();
+    const point=(x:number,y:number)=>({x:x/5,y:y/4});
+    flight(100,6,20,17);
+    stroke(91,100,2,97);
+    flight(240,6,11,16);
+    stroke(231,100,2,91);
+    stroke(238,80,3,20);
+    stroke(265,80,3,20);
+    stroke(240,196,26,4);
+    walls.push({a:point(238,198),b:point(267,198)});
+    const rings=[[point(20,116),point(180,116),point(180,300),point(20,300)],
+      [point(200,40),point(350,40),point(350,199),point(200,199)]];
+    return {read:(lines:PlanAnalysis['lines']=[])=>traceStairFlights(raster,walls,rings,lines),
+      walls,raster,stroke,rings};
+  }
+  it('pairs opposed arrivals only with independent low ends and bounded, clear landings',()=>{
+    const {read,walls,raster,rings}=opposed();
+    const flights=read();
+    expect(flights).toMatchObject([{steps:16,ascent:1,arrival:true,inferred:true},
+      {steps:16,ascent:-1,arrival:true,inferred:true}]);
+    expect(flights.map(f=>[f.poly[0].y,f.poly[3].y])).toEqual([[25,49],[25,49]]);
+    const {width:w,height:h}=raster,pixels=new Uint32Array(w*h);
+    for(let i=0;i<w;i++)for(let j=0;j<h;j++)pixels[i*h+j]=raster.pixels[j*w+i];
+    const flip=(p:Point)=>({x:p.y,y:p.x});
+    const rotated=traceStairFlights({width:h,height:w,pixels},walls.map(l=>({a:flip(l.a),b:flip(l.b)})),
+      rings.map(r=>r.map(flip)));
+    expect(rotated).toEqual(flights.map(f=>({...f,poly:f.poly.map(flip)})));
+  });
+  it('does not infer an arrival from conflicting labels, missing returns or a blocked landing',()=>{
+    for(const mode of ['cue','return','blocked','single','ink']){
+      const {read,stroke,walls,raster}=opposed();
+      if(mode==='blocked')stroke(100,198,26,14);
+      if(mode==='return')walls.pop();
+      if(mode==='single')walls.shift();
+      if(mode==='ink')for(let j=196;j<200;j++)raster.pixels.fill(0xffffffff,j*500+242,j*500+264);
+      const flights=read(mode==='cue'?[[21,24,'UP']]:[]);
+      expect(flights.length).toBeGreaterThan(0);
+      expect(flights.every(f=>!f.arrival&&!f.ascent&&!f.inferred),mode).toBe(true);
+    }
+  });
   it('removes only transverse wall strokes inside stair treads, preserving registration',()=>{
     const {flight,raster,slab,walls}=drawing();
     flight(100,6,25);

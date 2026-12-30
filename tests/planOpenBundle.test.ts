@@ -211,6 +211,19 @@ describe('One authenticated plan opening',()=>{
     await expect(open(request,input,1)).rejects.toThrow('UNAVAILABLE');
     expect(stubs.heights).not.toHaveBeenCalled();
   });
+  it('keeps supplementary reads behind the completed signature even on a prepared request',async()=>{
+    fixture();
+    let release!:()=>void;
+    stubs.sign.mockImplementationOnce(()=>new Promise(resolve=>{release=()=>resolve('https://test.invalid/signed');}));
+    const request=model();
+    request.headers.set('x-buildtrack-prepared','1');
+    const pending=open(request,input,1);
+    await vi.waitFor(()=>expect(stubs.sign).toHaveBeenCalledOnce());
+    expect(stubs.heights).not.toHaveBeenCalled();
+    release();
+    await pending;
+    expect(stubs.heights).toHaveBeenCalledOnce();
+  });
   it('starts two independent reads, waits for both and exposes only visible sources',async()=>{
     const {visible}=fixture();
     let release!:()=>void;
