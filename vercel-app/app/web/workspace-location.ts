@@ -48,7 +48,7 @@ function write(key: string, value: unknown) {
 
 export function forgetLocation(key: string | null) {
   if (!key) return;
-  for (const suffix of ['', ':view', ':pdf']) {
+  for (const suffix of ['', ':view', ':pdf', ':camera']) {
     try { window.localStorage.removeItem(key + suffix); } catch { /* Storage unavailable. */ }
   }
 }

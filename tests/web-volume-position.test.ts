@@ -1,0 +1,62 @@
+import {afterEach, describe, expect, it, vi} from 'vitest';
+import {fitCamera,readCamera,rememberCamera} from '../vercel-app/app/web/plan-reserve-workspace/volume-position';
+import {forgetLocation} from '../vercel-app/app/web/workspace-location';
+
+const scope={owner:'workspace-test',sheet:'rev-a.3'};
+const camera={zoom:3.75,yaw:-97,elevation:35,dx:242,dy:-181};
+
+function environment(){
+  vi.useFakeTimers();
+  const values=new Map([[scope.owner,'{}']]);
+  const host=Object.assign(new EventTarget(),{setTimeout,clearTimeout,localStorage:{
+    getItem:(s:string)=>values.get(s)??null,
+    setItem:(s:string,v:string)=>values.set(s,v),
+    removeItem:(s:string)=>values.delete(s),
+  }});
+  vi.stubGlobal('window',host);
+  return {values,host};
+}
+afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
+
+describe('3D position in the authorized reader',()=>{
+  it('restores pan and orbit for the same scope and scales offsets with the model',()=>{
+    const {host,values}=environment();
+    const tracker=rememberCamera(scope);
+    tracker.record({...camera,dx:1},1510);
+    tracker.record({...camera,privateLabel:'ignored'} as typeof camera,1510);
+    expect(readCamera(scope)).toBeNull();
+    host.dispatchEvent(new Event('pagehide'));
+    const saved=readCamera(scope)!;
+    expect(fitCamera(saved,1510)).toEqual(camera);
+    expect(fitCamera(saved,755)).toEqual({...camera,dx:121,dy:-90.5});
+    expect(values.get(scope.owner+':camera')).not.toContain('ignored');
+    expect(readCamera({...scope,owner:'other'})).toBeNull();
+    expect(readCamera({...scope,sheet:'rev-a.2'})).toBeNull();
+    expect(readCamera({...scope,sheet:'rev-b.3'})).toBeNull();
+    tracker.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('flushes on reader unmount without recreating a logged-out session',()=>{
+    const {values}=environment();
+    const tracker=rememberCamera(scope);
+    tracker.record(camera,1400);
+    tracker.close();
+    expect(readCamera(scope)).toMatchObject(camera);
+    const later=rememberCamera(scope);
+    later.record({...camera,dx:10},1200);
+    forgetLocation(scope.owner);
+    later.close();
+    expect(values.size).toBe(0);
+  });
+
+  it('rejects invalid zoom, offsets and non-numeric values',()=>{
+    const {values}=environment();
+    for(const bad of [{zoom:50},{dx:null},{elevation:200},{dy:1e8},{span:0},{yaw:'12'}]){
+      values.set(scope.owner+':camera',JSON.stringify({...camera,sheet:scope.sheet,span:800,...bad}));
+      expect(readCamera(scope)).toBeNull();
+    }
+    vi.stubGlobal('window',{get localStorage(){throw Error('disabled');}});
+    expect(readCamera(scope)).toBeNull();
+  });
+});

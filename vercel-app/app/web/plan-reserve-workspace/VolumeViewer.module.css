@@ -254,3 +254,36 @@
 .measure input { width:82px; min-height:34px; padding:5px 8px; border:1px solid #bccde0; background:#fff; color:#182a44; border-radius:7px; font:inherit; }
 .measure button { margin:4px 5px 4px 0; }
 .measure small { display:block; line-height:1.45; }
+
+.model { overscroll-behavior:contain; -webkit-touch-callout:none; }
+.model[data-orbit=true] { cursor:crosshair; }
+.model[data-orbit=true]:active { cursor:grabbing; }
+.dock { width:max-content; flex-wrap:wrap; justify-content:center; }
+.dock i { height:20px; border-left:1px solid #dfe3ec; margin:0 3px; }
+.dock button:disabled { opacity:.4; cursor:default; }
+.dock button[aria-expanded=true], .devices button[aria-pressed=true] { color:#003bdf; background:#edf4ff; }
+.guide {
+  position:absolute; z-index:8; bottom:62px; left:50%; transform:translateX(-50%);
+  width:340px; max-width:calc(100% - 20px); max-height:calc(100% - 72px); overflow:auto;
+  overscroll-behavior:contain; padding:12px 16px; background:white;
+  border:1px solid #dfe3ec; border-radius:14px; box-sizing:border-box;
+  box-shadow:0 5px 22px rgb(10 25 62 / 12%); line-height:1.45;
+}
+.guide header, .devices { display:flex; align-items:center; justify-content:space-between; }
+.guide header button { font-size:21px; width:32px; height:32px; }
+.guide p { margin:8px 0; color:#344963; }
+.devices { margin:6px 0 12px; flex-wrap:wrap; border:1px solid #dfe3ec; border-radius:9px; padding:3px; }
+.devices button { flex:auto; font-size:12px; font-weight:550; padding:7px; border-radius:6px; }
+@container (max-width: 650px) {
+  .dock button span { display:none; }
+  .dock button { padding:0 7px; }
+  .dock i { display:none; }
+  .caption { top:48px; }
+}
+@container (max-width: 370px) {
+  .dock button { padding:0 4px; }
+  .dock { gap:1px; }
+}
+@container (max-width: 295px) {
+  .guide { bottom:98px; max-height:calc(100% - 108px); }
+}
