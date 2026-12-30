@@ -7,7 +7,7 @@ import {connectChecks,type Share} from '../vercel-app/app/web/plan-reserve-works
 import type {Review} from '../vercel-app/app/web/plan-reserve-workspace/volume-learning';
 import {launchVolume} from '../vercel-app/app/web/plan-reserve-workspace/volume-launch';
 
-const f=vi.hoisted(()=>({replica:vi.fn(),kv:vi.fn(),limit:vi.fn(),session:vi.fn(),shape:vi.fn()}));
+const f=vi.hoisted(()=>({manifest:vi.fn(),replica:vi.fn(),kv:vi.fn(),limit:vi.fn(),session:vi.fn(),shape:vi.fn()}));
 vi.mock('../vercel-app/lib/copilot-site-context',()=>({withSiteTools:vi.fn()}));
 vi.mock('../vercel-app/lib/copilot-site-progress',()=>({progressReader:vi.fn()}));
 vi.mock('./copilot-site-context',()=>({withSiteTools:vi.fn()}));
@@ -16,7 +16,7 @@ vi.mock('../vercel-app/lib/copilot-model',()=>({modelConfigured:()=>false}));
 vi.mock('../vercel-app/lib/private-media-server',()=>({signAuthorizedObject:f.replica,resolveAuthorizedMediaRefs:vi.fn()}));
 vi.mock('../vercel-app/lib/rateLimit',()=>({checkRateLimit:f.limit}));
 vi.mock('../vercel-app/lib/eu-replica',async importOriginal=>({
-  ...await importOriginal<typeof import('../vercel-app/lib/eu-replica')>(),readVerifiedReplica:f.replica,
+  ...await importOriginal<typeof import('../vercel-app/lib/eu-replica')>(),readVerifiedReplica:f.replica,readEuManifest:f.manifest,
 }));
 vi.mock('../vercel-app/lib/plan-storage-v2',()=>({planStorageV2Enabled:()=>true,readPreparedV2:f.kv}));
 vi.mock('../vercel-app/lib/r2-signing',()=>({r2Client:()=>({sign:async(url:string,init:RequestInit)=>new Request(url,init)})}));
@@ -97,7 +97,7 @@ beforeEach(()=>{
     const path=url.pathname.split('/').pop()!;
     supabase.push(path);
     if(path==='user')return Response.json(auth.user);
-    if(path==='server_cloudflare_sheet_v1'||path==='server_plan_read_v2')return Response.json(registry);
+    if(path==='server_cloudflare_binding_v2'||path==='server_cloudflare_sheet_v1'||path==='server_plan_read_v2')return Response.json(registry);
     if(path==='plan_open_visible')return Response.json(rls);
     if(path==='server_read_media_access')return Response.json({authority,control});
     if(path==='chantiers')return Response.json([{id:site}]);
@@ -206,5 +206,65 @@ describe('per-opening volume checks',()=>{
     await expect(readVolumeSheet({...request,currentUrl},signal,undefined,undefined,launch)).rejects.toThrow('SESSION');
     expect(f.shape).toHaveBeenCalledOnce();
     launch.dispose();
+  });
+});
+
+describe('immutable R2 binding, fresh authorization',()=>{
+  const opt={'x-buildtrack-binding':'r2-v2'};
+  const proof={live:'d'.repeat(64),digest:'e'.repeat(64)};
+  const bound={...rpc,prepared:{version:2,etag:rpc.prepared.etag,assetId:asset.asset_id,proof}};
+  beforeEach(()=>{registry=bound;f.manifest.mockResolvedValue({version:2,store:'kv'});});
+  it('hydrates from Cloudflare only after both live decisions and rechecks on revocation',async()=>{
+    const result=await open(opt);
+    expect(result.data.sheet).toMatch(/^[a-f0-9]{64}$/);
+    expect(supabase.slice().sort()).toEqual(['user','server_cloudflare_binding_v2','plan_open_visible'].sort());
+    expect(f.manifest.mock.calls[0][0]).toEqual(proof);
+    expect(f.kv.mock.calls[0][1].manifest).toEqual({version:2,store:'kv'});
+    expect(JSON.stringify(result.data)).not.toContain(proof.live);
+    expect(JSON.stringify(result.data)).not.toContain(proof.digest);
+    rls=null;
+    await expect(open(opt)).rejects.toThrow('FORBIDDEN');
+    rls=visible;
+    registry=null;
+    await expect(open(opt)).rejects.toThrow('FORBIDDEN');
+    expect(f.manifest).toHaveBeenCalledOnce();
+    expect(f.replica).toHaveBeenCalledOnce();
+    expect(f.kv).toHaveBeenCalledOnce();
+    expect(supabase.filter(v=>v==='user')).toHaveLength(3);
+  });
+  it('rejects membership, policy, account or resource drift before requesting private objects',async()=>{
+    for(const delta of [{registryVerified:false},{authority:{...authority,role:'other'}},
+      {authority:{...authority,membership_status:'inactive'}},{authority:{...authority,user_id:'wrong'}},
+      {control:{enabled:true,details:{minimum_media_protocol:2}}},{candidates:[asset,asset]},
+      {candidates:[{...asset,resource_id:'other'}]},{revision_number:2}]){
+      registry={...bound,...delta};
+      await expect(open(opt)).rejects.toThrow('FORBIDDEN');
+    }
+    expect(f.replica).not.toHaveBeenCalled();
+    expect(f.manifest).not.toHaveBeenCalled();
+    expect(f.kv).not.toHaveBeenCalled();
+    expect(reads).toEqual([]);
+  });
+  it('never retries stale, substituted or unverified technical metadata through the old RPC',async()=>{
+    for(const delta of [{manifest:{store:'kv'}},{proof:undefined},{assetId:'other'},{version:1}]){
+      registry={...bound,prepared:{...bound.prepared,...delta}};
+      await expect(open(opt)).rejects.toThrow('UNAVAILABLE');
+    }
+    expect(f.replica).not.toHaveBeenCalled();
+    registry=bound;
+    f.manifest.mockResolvedValueOnce(undefined);
+    await expect(open(opt)).rejects.toThrow('UNAVAILABLE');
+    expect(f.kv).not.toHaveBeenCalled();
+    f.kv.mockResolvedValueOnce(undefined);
+    await expect(open(opt)).rejects.toThrow('UNAVAILABLE');
+    expect(supabase.some(n=>n==='server_cloudflare_sheet_v1'||n==='server_plan_read_v2')).toBe(false);
+  });
+  it('retains the ordinary authorization path outside the named preview',async()=>{
+    vi.stubEnv('VERCEL_GIT_COMMIT_REF','other');
+    registry=rpc;
+    await open(opt);
+    expect(supabase).toContain('server_plan_read_v2');
+    expect(supabase).not.toContain('server_cloudflare_binding_v2');
+    expect(f.manifest).not.toHaveBeenCalled();
   });
 });

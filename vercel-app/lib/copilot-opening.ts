@@ -13,7 +13,7 @@ import { modelConfigured } from './copilot-model';
 import { readPrepared } from './prepared-response';
 import { previewPins } from './copilot-plan';
 import { signAuthorizedObject } from './private-media-server';
-import {euEnabled,readVerifiedReplica} from './eu-replica';
+import {euEnabled,readVerifiedReplica,readEuManifest} from './eu-replica';
 import {sheetDigest} from './cloudflare-sheet';
 import {beginVolumeChecks} from './volume-profile-store';
 import { checkRateLimit } from './rateLimit';
@@ -100,6 +100,8 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   const split=eu && transportV2 && !delegated && !comparison && !member && !recovering &&
     process.env.VERCEL_ENV==='preview' && process.env.VERCEL_GIT_COMMIT_REF==='perf/mobile-drawing-refresh-pressure' &&
     request.headers.get('x-buildtrack-client')==='web' && request.headers.get('x-buildtrack-split')==='1';
+  const bound=split && request.headers.get('x-buildtrack-binding')==='r2-v2' &&
+    !request.headers.has('x-buildtrack-plan-catalog') && !request.headers.has('x-buildtrack-compare');
   if(split){
     check(!('is_anonymous' in session.authUser && session.authUser.is_anonymous),'FORBIDDEN');
     check(checkRateLimit('storage-resolve:'+owner,180,60000).allowed,'RATE');
@@ -131,7 +133,8 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     const readRegistry=async()=>{
       const start=Date.now();
       const params={...keys,p_actor:owner,p_page:page};
-      const resolver=split ? client.rpc('server_cloudflare_sheet_v1',{...keys,p_actor:owner})
+      const resolver=bound ? client.rpc('server_cloudflare_binding_v2',{...keys,p_actor:owner})
+        : split ? client.rpc('server_cloudflare_sheet_v1',{...keys,p_actor:owner})
         : transportV2
         ? client.rpc('server_plan_read_v2',{...params,p_compare:comparison})
         : client.rpc(resolveName,params);
@@ -162,10 +165,13 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
       check(!request.signal.aborted,'NETWORK');
       return Promise.all([readVisibility(),registry]);
     };
-    const [visible,service] = await (split ? queuedSplit() : Promise.all([readVisibility(),readRegistry()]));
+    // The smaller registry resolver and live caller RLS can overlap after Auth.
+    // Neither response alone can release a file, an edge read or a signature.
+    const [visible,service] = await (split && !bound ? queuedSplit() : Promise.all([readVisibility(),readRegistry()]));
     check(!request.signal.aborted,'NETWORK');
     const errors = [visible.error,service.error].filter(Boolean);
     if(split) check(!errors.length,'UNAVAILABLE');
+    if(bound) check(service.data?.registryVerified===true,'FORBIDDEN');
     if (transportV2 && !visible.error && service.error?.code==='PGRST202')
       return resolvePlanBundle(request,input,page,true,member);
     if (errors.length && errors.every(e => e?.code === 'PGRST202')) return;
@@ -192,7 +198,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   check(v.site?.id === projectId && s.project === projectId && s.plan === planId,'FORBIDDEN');
   check(Array.isArray(v.plans) && Array.isArray(v.pins) && Array.isArray(s.candidates),'UNAVAILABLE');
   if (v.plans.length > 500 || v.pins.length > 500) {
-    check(!delegated,'UNAVAILABLE');
+    check(!delegated && !bound,'UNAVAILABLE');
     return;
   }
   const plan = v.plan;
@@ -201,7 +207,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     v.plans.some((p:Row) => p.id === planId && p.revision_number === plan.revision_number) &&
     v.pins.every((r:Row) => r.plan_id === planId),'FORBIDDEN');
   if (!s.candidates.length) {
-    check(!delegated,'UNAVAILABLE');
+    check(!delegated && !bound,'UNAVAILABLE');
     return;
   }
   const [asset] = s.candidates;
@@ -224,16 +230,28 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   // Single fresh read for the web split view. The approved EU inventory,
   // the live source and the KV manifest must all identify the same bytes.
   const joint=split && separate &&
-    asset.provider==='r2' && asset.bucket==='documents' && s.prepared.manifest?.store==='kv' &&
+    asset.provider==='r2' && asset.bucket==='documents' && (bound
+      ? s.prepared.assetId===assetId && !!s.prepared.proof && s.prepared.manifest===undefined
+      : s.prepared.manifest?.store==='kv') &&
     typeof plan.uploaded_at==='string' && !!plan.uploaded_at && typeof s.prepared.etag==='string' &&
     /^[a-f0-9]{32}$/.test(s.prepared.etag);
   const revision={...plan,organization_id:v.org,chantier_id:projectId};
+  if(bound)check(joint,'UNAVAILABLE');
+  const preparedPage=async()=>{
+    if(!separate)return preparedRequested ? readPrepared(client,s.prepared,asset,projectId,planId,canonical) : undefined;
+    let stored=s.prepared;
+    if(bound){
+      const manifest=await readEuManifest(stored.proof,request.signal);
+      check(manifest && !request.signal.aborted,'UNAVAILABLE');
+      stored={assetId,version:2,etag:stored.etag,manifest};
+    }
+    return readPreparedV2(delegated ? null : client,stored,asset,projectId,planId,canonical,comparison,request.signal);
+  };
   const objects=Promise.all([
     joint ? readVerifiedReplica(asset,180,revision,s.prepared.etag)
       : eu ? signAuthorizedObject(client,asset,180,{revision})
       : signAuthorizedObject(client,asset,180),
-    separate ? readPreparedV2(delegated ? null : client,s.prepared,asset,projectId,planId,canonical,comparison,request.signal)
-      : preparedRequested ? readPrepared(client,s.prepared,asset,projectId,planId,canonical) : undefined,
+    preparedPage(),
   ]);
   // The joint route has already verified the live bearer, membership, role,
   // media policy and caller-visible site. The service RPC also requires
@@ -274,7 +292,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   // Server-only identity for coverage reporting. Never include a storage
   // identifier in the client response or use it to bypass a plan lookup.
   const sheet=joint && prepared ? sheetDigest(owner,projectId,plan,assetId) : undefined;
-  if(sheet) console.info('plan-cloudflare','eu-r2+kv',timing,checks?.masks?'checks=joint':'checks=separate');
+  if(sheet) console.info('plan-cloudflare',bound?'eu-r2+kv binding=v2':'eu-r2+kv',timing,checks?.masks?'checks=joint':'checks=separate');
   const surveyIdentity=member&&prepared&&typeof s.prepared?.etag==='string'?
     s.prepared.etag.replaceAll('"',''):undefined;
   return {data:{assetId,url,...(sheet?{sheet}:{}),...(sheet&&checks?.masks?{volumeChecks:checks.masks}:{}),

@@ -85,6 +85,70 @@ export function readVerifiedReplica(asset:Row,ttl:number,plan?:Row,sourceEtag?:s
   cached??=euReader(process.env,verified);
   return cached(asset,ttl,plan,sourceEtag);
 }
+
+// Server-only metadata after live caller visibility and registry checks.
+// The proof selects one immutable object. Neither a cached digest nor the
+// presence of an R2 key can substitute for the live authorization.
+export async function readEuManifest(proof:{live:string;digest:string},signal:AbortSignal,
+    env=process.env):Promise<Row|undefined> {
+  const deadline=new AbortController();
+  const timer=setTimeout(()=>deadline.abort(),2000);
+  const start=performance.now();
+  try {
+    if(signal.aborted||env.VERCEL_ENV!=='preview'||
+        env.VERCEL_GIT_COMMIT_REF!=='perf/mobile-drawing-refresh-pressure'||!euEnabled('web',env))return;
+    const {live,digest}=proof;
+    if(typeof live!=='string'||typeof digest!=='string'||!hex.test(live)||!hex.test(digest))return;
+    const {host,plans,accessKeyId,secretAccessKey}=settings(env);
+    const client=new AwsClient({accessKeyId,secretAccessKey,service:'s3',region:'auto',retries:0});
+    const url='https://'+host+'/'+plans+'/private/pr197/bindings-v2/'+live+'/'+digest+'.json';
+    const active=AbortSignal.any([signal,deadline.signal]);
+    const expired=()=>active.aborted||performance.now()-start>=2000;
+    // Cover signing, transport and a stalled stream, even if a transport
+    // ignores cancellation. No retry through a different origin.
+    const cancelled=new Promise<undefined>(resolve=>{
+      active.addEventListener('abort',()=>resolve(undefined),{once:true});
+    });
+    const read=async()=>{
+      const request=await client.sign(url,{method:'GET',signal:active});
+      if(expired())return;
+      const r=await fetch(request,{signal:active,redirect:'error',cache:'no-store',credentials:'omit'});
+      const reader=r.body?.getReader();
+      if(!reader)return;
+      const cancel=()=>{void reader.cancel().catch(()=>{});};
+      active.addEventListener('abort',cancel,{once:true});
+      try {
+        const length=r.headers.get('content-length'),limit=2048;
+        if(expired()||r.redirected||r.status!==200||r.headers.has('content-range')||
+            r.headers.has('content-encoding')||(length!==null&&(!/^[1-9]\d{0,3}$/.test(length)||Number(length)>limit)))return;
+        const bytes=new Uint8Array(limit);
+        let size=0;
+        while(!expired()){
+          const {value,done}=await reader.read();
+          if(done)break;
+          if(!value.byteLength||value.byteLength>limit-size)return;
+          bytes.set(value,size);
+          size+=value.byteLength;
+        }
+        if(expired()||!size||(length!==null&&Number(length)!==size))return;
+        const body=bytes.subarray(0,size);
+        if(createHash('sha256').update(body).digest('hex')!==digest)return;
+        const raw=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(body);
+        const data=JSON.parse(raw);
+        // The authoritative hash covers PostgreSQL jsonb::text, including
+        // its spaces. Never reserialize before checking the digest.
+        if(!Array.isArray(data)||data.length!==3||data[0]!==2||data[1]!==live)return;
+        const manifest=data[2];
+        if(!expired()&&manifest?.store==='kv'&&manifest.version===2)return manifest;
+      } finally {
+        active.removeEventListener('abort',cancel);
+        cancel();
+      }
+    };
+    return await Promise.race([read(),cancelled]);
+  } catch {return;}
+  finally {clearTimeout(timer);deadline.abort();}
+}
 // Extra host in existing download allowlists. No arbitrary EU account,
 // bucket, unsigned URLs, redirects or unbounded lifetimes.
 export function isEuSignedRead(url:URL,env=process.env) {

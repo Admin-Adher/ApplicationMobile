@@ -33,13 +33,11 @@ export function afterPdfPaint<T>(delay:number,run:(read:T)=>void) {
   };
 }
 
-// Only the explicit combined action starts this read. Keep exactly one
-// in-flight response inside the current selection. No shared or persistent
-// cache, no render until the normal media grant has matched this file.
-export function launchVolume(scope:VolumeRequest,
+// One grant has its own token, deadline, cancellation and one-shot handoff.
+function grant(scope:VolumeRequest,
   auth:(owner:string,signal:AbortSignal)=>Promise<{access_token:string}>,
   request:(scope:VolumeRequest,token:string,signal:AbortSignal)=>Promise<PlanFile>,
-  options?:SplitPdfOptions){
+  options?:SplitPdfOptions,renewal=false){
   const pdf=options && splitPdf(options);
   const controller=new AbortController();
   const {signal}=controller;
@@ -47,7 +45,8 @@ export function launchVolume(scope:VolumeRequest,
   const matches=(target:VolumeRequest)=>scope.page===1&&target.page===1&&scope.planId===target.planId&&
     scope.projectId===target.projectId&&scope.userId===target.userId&&scope.lang===target.lang&&
     scope.version===target.version&&scope.revision===target.revision;
-  let watching=false,settled=false,matchedSheet=false;
+  let watching=false,settled=false,matchedSheet=false,delivered=false;
+  let renewalUrl:string|undefined;
   // Do not discard a live response at the unused-selection deadline. Keep
   // the grant hand-off short, independently of time spent waiting for SQL.
   function expire(){
@@ -89,12 +88,14 @@ export function launchVolume(scope:VolumeRequest,
     clearTimeout(deadline);
     controller.abort();
     pdf?.close();
-    token=undefined;task=undefined;
+    token=undefined;task=undefined;renewalUrl=undefined;
   }
-  function take(target:VolumeRequest,activeToken:string,reader:AbortSignal){
+  function take(target:VolumeRequest & {currentUrl?:string},activeToken:string,reader:AbortSignal){
     if(!task||reader.aborted||!matches(target))return;
+    // A render still holding the expired URL cannot consume the next grant.
+    if(renewal&&(!renewalUrl||target.currentUrl!==renewalUrl))return Promise.reject(Error('FORBIDDEN'));
     const pending=task;
-    task=undefined;
+    task=undefined;renewalUrl=undefined;
     // The mounted reader now owns the lifetime of the request.
     clearTimeout(deadline);
     reader.addEventListener('abort',dispose,{once:true});
@@ -109,6 +110,7 @@ export function launchVolume(scope:VolumeRequest,
         const {volumeChecks,...ordinary}=result.file;
         return ordinary;
       }
+      delivered=matchedSheet;
       return result.file;
     }).finally(()=>{token=undefined;reader.removeEventListener('abort',dispose);});
   }
@@ -122,7 +124,7 @@ export function launchVolume(scope:VolumeRequest,
     signal.throwIfAborted();
     if('error' in result)throw result.error;
     const {url,assetId,sheet}=result.file;
-    if(sheet===undefined)return; // ordinary authorized reader
+    if(sheet===undefined&&!renewal)return; // ordinary authorized reader
     if(!scope.version || !assetId || typeof sheet!=='string' || !url.startsWith('https://'))throw Error('FORBIDDEN');
     const bytes=new TextEncoder().encode(JSON.stringify([scope.userId,scope.projectId,scope.planId,
       scope.revision,scope.version,assetId]));
@@ -133,9 +135,32 @@ export function launchVolume(scope:VolumeRequest,
     signal.throwIfAborted();
     if(!token || active.access_token!==token)throw Error('SESSION');
     matchedSheet=true;
+    if(renewal)renewalUrl=url;
     pdf?.authorized(url);
     return url;
   }
-  return {matches,take,dispose,pdf,media:()=>media().catch(error=>{pdf?.close();throw error;})};
+  return {matches,take,dispose,pdf,canRenew:()=>delivered&&!signal.aborted,
+    media:()=>media().catch(error=>{pdf?.close();throw error;})};
+}
+
+// Keep the selection identity stable for the mounted reader. At the early
+// refresh deadline replace the entire grant, including the session check.
+// The worker and first-paint instrumentation belong to the initial click.
+export function launchVolume(scope:VolumeRequest,auth:Parameters<typeof grant>[1],
+  request:Parameters<typeof grant>[2],options?:SplitPdfOptions){
+  let active=grant(scope,auth,request,options);
+  async function renew(){
+    if(!active.canRenew())throw Error('FORBIDDEN');
+    active.dispose();
+    const fresh=active=grant(scope,auth,request,undefined,true);
+    try{
+      const url=await fresh.media();
+      if(!url)throw Error('FORBIDDEN');
+      return url;
+    }catch(error){fresh.dispose();throw error;}
+  }
+  return {matches:active.matches,get pdf(){return active.pdf;},
+    take:(...args:Parameters<typeof active.take>)=>active.take(...args),
+    dispose:()=>active.dispose(),media:()=>active.media(),renew};
 }
 export type VolumeLaunch=ReturnType<typeof launchVolume>;
