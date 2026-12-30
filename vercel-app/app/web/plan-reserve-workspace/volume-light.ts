@@ -29,7 +29,8 @@ export function vanityTops(f:ProjectedFloor):Point[][]{
     ...f.sideAccess,...f.suiteAccess,...f.slidingAccess,...f.sliders,...f.thresholds,...f.posts,...f.rails];
   for(const path of f.footprints)path.forEach((a,i)=>lines.push({a,b:path[(i+1)%path.length]}));
   const fixtures=[...f.basins,...f.baths,...f.toilets,...f.bidets,...f.stairs,...f.beds,
-    ...f.sofas,...f.armchairs,...f.lowTables,...f.sideTables,...f.tables,...f.chairs,...f.loungers,...f.coffeeTables];
+    ...f.sofas,...f.armchairs,...f.lowTables,...f.sideTables,...f.tables,...f.chairs,...f.loungers,...f.coffeeTables,
+    ...f.wardrobes??[]];
   const frames=f.basins.map(q=>{
     if(f.insetCounters?.some(top=>insideRoom({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2},top)))return;
     const [a,b,,d]=q,ux=b.x-a.x,uy=b.y-a.y,vx=d.x-a.x,vy=d.y-a.y;
@@ -325,6 +326,62 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       strip(at(.2),at(.8),depth*.05,.306,.312,base,wood);
     }else strip(at(0),at(1),depth,.228,.25,stone,stone);
   }
+  // The first edge faces the aisle. Keep the recessed base, illustrative
+  // door leaves and hardware inside the measured footprint, even for a
+  // tapered bay or a mirrored return. Only the plan outline is measured.
+  function wardrobe(points:Point[]){
+    if(points.length!==4||!points.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y))||
+       points.every(p=>p.x<0)||points.every(p=>p.x>width)||
+       points.every(p=>p.y<0)||points.every(p=>p.y>height+rise))return;
+    const [a,b,c,d]=points;
+    const span=(p:Point,q:Point)=>Math.hypot(p.x-q.x,(p.y-q.y)/sine);
+    const run=span(a,b),depth=(span(a,d)+span(b,c))*.5;
+    if(!(depth>.1&&run>.1&&Math.abs((b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x))>.01))return;
+    const count=clamp(Math.round(run/depth),1,10);
+    const edge:RGB=blue?[110,136,179]:[132,94,66];
+    const oak:RGB=blue?[173,195,228]:[207,167,119];
+    const cap:RGB=blue?[198,217,243]:[226,197,158];
+    const pull:RGB=blue?[102,126,161]:[110,88,60];
+    const at=(u:number,v:number,z:number):Face=>({
+      x:(a.x+(b.x-a.x)*u)*(1-v)+(d.x+(c.x-d.x)*u)*v,
+      y:(a.y+(b.y-a.y)*u)*(1-v)+(d.y+(c.y-d.y)*u)*v-z*rise,z:z*rise,
+    });
+    const plank=(left:number,right:number,front:number,back:number,lo:number,hi:number,
+      color:RGB,top:RGB,shade=1)=>{
+      const rect=(z:number)=>[at(left,front,z),at(right,front,z),at(right,back,z),at(left,back,z)];
+      const base=rect(lo),lid=rect(hi);
+      for(let i=0;i<4;i++){
+        const j=(i+1)%4;
+        face([base[i],base[j],lid[j],lid[i]],color,shade*(i===0?1:i===2?.86:.9),false);
+      }
+      face(lid,top,shade,true);
+    };
+    plank(.018,.982,.13,.98,0,.037,edge,edge);
+    plank(0,1,.085,1,.037,.81,oak,edge);
+    plank(.006,.994,.075,.086,.04,.81,edge,edge);
+    // Narrow shadow reveals separate the front edges from the continuous
+    // oak cap. A few subtle bands follow the grain along the long axis.
+    plank(0,1,.107,1,.81,.82,oak,cap);
+    if(detail&&depth>12){
+      for(const [v,w,shade] of [[.135,.018,1.055],[.21,.07,.98],[.39,.029,.97],[.54,.12,1.015],[.81,.031,.975]]){
+        face([at(0,v,.82),at(1,v,.82),at(1,v+w,.82),at(0,v+w,.82)],cap,shade,true);
+      }
+    }
+    for(let i=0;i<count;i++){
+      const left=(i+.014)/count,right=(i+.986)/count;
+      plank(left,right,.026,.086,.04,.816,oak,oak,i%2?.985:1.02);
+      if(i>0&&i%2===0&&run/count>12){
+        const x=i/count,g=.012/count;
+        face([at(x-g,.108,.82),at(x+g,.108,.82),at(x+g,1,.82),at(x-g,1,.82)],cap,.88,true);
+      }
+      if(detail&&run/count>6){
+        const x=i%2?left+.076/count:right-.076/count;
+        plank(x-.017/count,x+.017/count,.003,.027,.325,.474,pull,cap);
+        // Matching end grain at each door joint reads from directly above.
+        face([at(left,.026,.816),at(right,.026,.816),at(right,.053,.816),at(left,.053,.816)],cap,1,true);
+      }
+    }
+  }
   // Local coordinates follow the printed fixture, including rotated units.
   // Extrude rounded ceramic shells with a recessed bowl. Only horizontal
   // dimensions come from the drawing; heights and fittings are illustrative.
@@ -441,7 +498,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {strip,post,track,swing,vanity,fixture,opening,doorway,jamb,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
+  return {strip,post,track,swing,vanity,wardrobe,fixture,opening,doorway,jamb,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -606,7 +663,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
     }
     if(!moving){
-      if(f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||vanities.length||f.toilets.length||f.bidets.length){
+      if(f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||vanities.length||f.toilets.length||f.bidets.length||f.wardrobes?.length){
         ctx.save();
         ctx.shadowColor='rgba(68,49,33,.42)';
         ctx.shadowOffsetY=scale*rise*.055;
@@ -618,6 +675,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
           return r.map(p=>({x:center.x+(p.x-center.x)*scale,y:center.y+(p.y-center.y)*scale}));
         };
         const lounge=[...f.sofas,...f.lowTables].map(r=>inset(r,.85));
+        for(const cabinet of f.wardrobes??[])lounge.push(inset(cabinet,.93));
         for(const chair of [...f.armchairs,...f.sideTables])lounge.push(inset(chair,.59));
         ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...vanities.map(r=>inset(r,.8)),
           ...f.toilets.flatMap(q=>panContact(q,true)),...f.bidets.flatMap(q=>panContact(q,false)),...f.beds,
@@ -681,6 +739,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         const run=f.stairRuns[i];
         if(run?.ascent)mesh.stair(stair.map(screen),run.steps,run.ascent,f.stairFactor);
       }
+      for(const q of f.wardrobes??[])mesh.wardrobe(q.map(screen));
       for(const q of vanities)mesh.vanity(q.map(screen));
       for(const q of f.serviceCabinets)mesh.vanity(q.map(screen),true);
       for(const q of f.serviceSinks)mesh.fixture(q.map(screen),'basins');
@@ -695,6 +754,21 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       // A recessed approach stays passable. Its low sill identifies
       // the observed line without asserting an unsupported door height.
       for(const {a,b} of f.slidingAccess){
+        // Only show dressing runners when two distinct aisle fronts
+        // flank the measured opening. Leave the entire passage clear.
+        const sine=Math.sin(f.tilt);
+        const gap=(p:Point,q:Point)=>Math.hypot(p.x-q.x,(p.y-q.y)/sine);
+        const span=gap(a,b);
+        const nextTo=(v:Point)=>f.wardrobes?.find(([p,q])=>Math.min(gap(v,p),gap(v,q))<.46*span);
+        const first=nextTo(a),last=nextTo(b);
+        if(first&&last&&first!==last&&span>.01){
+          const dx=(b.x-a.x)/span,dy=(b.y-a.y)/sine/span;
+          for(const d of [-.16,.16]){
+            const rail=(p:Point)=>screen({x:p.x-d*dy*gauge,y:p.y+d*dx*gauge*sine});
+            mesh.strip(rail(a),rail(b),gauge*scale*.13,0,.005,[138,137,135],[165,163,158]);
+          }
+          continue;
+        }
         if(!f.insetCounters.some(([p,q,,r])=>{
           const dx=q.x-p.x,dy=(q.y-p.y)/Math.sin(f.tilt);
           const length=Math.hypot(dx,dy),sin=Math.sin(f.tilt);

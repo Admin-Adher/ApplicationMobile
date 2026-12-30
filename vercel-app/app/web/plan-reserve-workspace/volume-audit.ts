@@ -8,6 +8,9 @@ import { connectedPassages, connectingDoors, joinDoorReturns } from './volume-co
 import { basinWalls } from './volume-basin-walls';
 import { wcLinings } from './volume-wc-lining';
 import { dressingPassages } from './volume-dressing';
+import { pairedWardrobes } from './volume-paired-wardrobes';
+import { singleWardrobes } from './volume-single-wardrobe';
+import { hallWardrobes } from './volume-hall-wardrobe';
 import { entryGrid } from './volume-entry-grid';
 import { bathTap } from './volume-bath-tap';
 import { insetPiers } from './volume-inset-piers';
@@ -42,7 +45,7 @@ export type VolumeSite=Pick<VolumeIssue,'kind'|'status'>&{x:number;y:number};
 type Coverage={ink:number;edge:number;obstruction:number;overlap:number;width:number;height:number;walls:number;rooms:number;symbols:number;interior:number;secondPass:boolean};
 export type VolumeReport={coverage?:Coverage;checked:number;repaired:number;remaining:number;issues:VolumeIssue[];sites?:VolumeSite[]};
 type Kind=VolumeIssue['kind'];
-const furniture=['beds','chairs','loungers','tables','coffeeTables','sofas','armchairs','lowTables','sideTables','rugs','baths','basins','toilets','bidets','serviceSinks','serviceCounters','serviceCabinets','insetCounters'] as const;
+const furniture=['beds','chairs','loungers','tables','coffeeTables','sofas','armchairs','lowTables','sideTables','rugs','baths','basins','toilets','bidets','serviceSinks','serviceCounters','serviceCabinets','insetCounters','wardrobes'] as const;
 const valid=(p:Point)=>!!p && Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
 const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
 const mix=(a:Point,b:Point,k:number)=>({x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k});
@@ -839,6 +842,45 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
         }
       }
     }
+  }
+  // Classify casework only after the stair, sanitary fixtures and all
+  // existing door spans are stable. Keep the edits to fronts and openings
+  // atomic with the cabinet geometry that justifies them.
+  if(!options?.conservative&&!final.flags.size&&!final.level.wardrobes?.length&&final.level.structuralWalls&&
+     !['wall','door','stairs','glazing','slab','sanitary','furniture','evidence'].some(k=>watch.has(k as Kind))){
+    const accept=(result:{walls:WallTrace[];wardrobes:Point[][];gaps?:WallTrace[]}|undefined)=>{
+      if(!result?.wardrobes.length||result.walls.length>512||!result.walls.length)return;
+      const {walls,wardrobes,gaps=[]}=result,source=final.level;
+      const items=[...source.wardrobes??[],...wardrobes],access=[...source.slidingAccess??[],...gaps];
+      if(items.length>100||access.length>100||walls.some(l=>!valid(l.a)||!valid(l.b)||dist(l.a,l.b)<=0))return;
+      const occupied=[...furniture.flatMap(k=>source[k]??[]),...source.stairs??[],...source.decks??[]];
+      const fixed=[...secondary(source).flatMap(g=>g??[]),...source.sliders??[],...gaps];
+      for(const q of wardrobes){
+        if(q.length!==4||!simple(q)||!q.every(valid))return;
+        const c=center(q),inset=q.map(p=>mix(p,c,.12));
+        const through=({a,b}:WallTrace)=>insideRoom(a,inset)||insideRoom(b,inset)||
+          inset.some((v,i)=>intersects(v,inset[(i+1)%4],a,b));
+        if(!inset.every(supported)||fixed.some(through)||occupied.some(r=>insideRoom(c,r)||insideRoom(center(r),inset)||
+          r.some((a,i)=>through({a,b:r[(i+1)%4]}))))return;
+        occupied.push(q);
+      }
+      const adjusted={...source,structuralWalls:walls,wardrobes:items,...(gaps.length?{slidingAccess:access}:{})};
+      if(measure(adjusted,false).flags.size)return;
+      final.level=adjusted;
+      const mark=(kind:Kind,a:Point,b:Point)=>{
+        const id=kind+'/wardrobe/'+spanId(a,b);
+        before.flags.set(id,kind);
+        before.positions.set(id,mix(a,b,.5));
+        before.checked++;
+      };
+      for(const [a,,b] of wardrobes)mark('furniture',a,b);
+      for(const {a,b} of gaps)mark('door',a,b);
+      const kept=new Set(walls);
+      for(const l of source.structuralWalls??[])if(!kept.has(l))mark('wall',l.a,l.b);
+    };
+    accept(pairedWardrobes(sheet,final.level,connectingGate));
+    accept(singleWardrobes(sheet,final.level));
+    accept(hallWardrobes(sheet,final.level));
   }
   if(!options?.conservative&&!watch.has('door')&&!watch.has('wall')&&!final.flags.size&&
      final.level.passages?.length&&final.level.structuralWalls&&!level.jambs){

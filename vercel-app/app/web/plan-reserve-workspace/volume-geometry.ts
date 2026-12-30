@@ -40,6 +40,7 @@ export type VolumeLevel = VerticalMeasures & {
   serviceSinks?:Point[][];
   serviceCounters?:Point[][];
   serviceCabinets?:Point[][];
+  wardrobes?:Point[][];
   toilets?: Point[][];
   bidets?: Point[][];
   beds?: Point[][];
@@ -75,7 +76,7 @@ type Floor = {
   panelTracks:WallTrace[]; swingPairs:WallTrace[];
   insetCounters:Point[][];
   bathTaps:({u:number;v:number}|undefined)[];
-  serviceSinks:Point[][]; serviceCounters:Point[][]; serviceCabinets:Point[][];
+  serviceSinks:Point[][]; serviceCounters:Point[][]; serviceCabinets:Point[][]; wardrobes:Point[][];
   baths:Point[][]; basins:Point[][]; toilets:Point[][]; bidets:Point[][];
   beds:Point[][];
   sofas:Point[][]; armchairs:Point[][]; lowTables:Point[][]; sideTables:Point[][]; rugs:Point[][];
@@ -262,7 +263,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
       footprints.reduce((hit,ring)=>hit!==insideRoom(p,ring),false));
   });
   const serviceCounters=outdoor(level.serviceCounters),serviceSinks=outdoor(level.serviceSinks),serviceCabinets=outdoor(level.serviceCabinets);
-  const insetCounters=outdoor(level.insetCounters);
+  const insetCounters=outdoor(level.insetCounters),wardrobes=outdoor(level.wardrobes);
   const basins=outdoor(level.basins),toilets=outdoor(level.toilets),bidets=outdoor(level.bidets);
   const baths:Point[][]=[],bathTaps:Floor['bathTaps']=[];
   for(const [i,tub] of (level.baths??[]).slice(0,100).entries()){
@@ -312,7 +313,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   const displayHeight=heightUnits(parseCeilingMeters(level.ceilingMeters)??defaultCeiling,breadth,calibrated);
   const pitch=heightUnits(level.floorToFloorMeters,breadth,calibrated);
   const displayPitch=displayHeight&&pitch&&pitch>=displayHeight?pitch:undefined;
-  return {id:level.id,displayHeight,displayPitch,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,insetCounters,bathTaps,serviceSinks,serviceCounters,serviceCabinets,cover,structural,surface,markers,partial};
+  return {id:level.id,displayHeight,displayPitch,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,insetCounters,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,cover,structural,surface,markers,partial};
 }
 
 export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
@@ -332,7 +333,7 @@ export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
 export type Camera = {yaw:number; elevation:number; zoom:number; dx:number; dy:number};
 export const initialCamera:Camera={yaw:-18,elevation:37,zoom:1,dx:0,dy:0};
 
-export type Inspection={id:string; kind:'doors'|'passages'|'halls'|'sideAccess'|'suiteAccess'|'slidingAccess'|'baths'|'basins'|'toilets'|'bidets'|'sofas'|'armchairs'|'serviceSinks'|'stairs'; index:number};
+export type Inspection={id:string; kind:'doors'|'passages'|'halls'|'sideAccess'|'suiteAccess'|'slidingAccess'|'baths'|'basins'|'toilets'|'bidets'|'sofas'|'armchairs'|'serviceSinks'|'stairs'|'wardrobes'; index:number};
 function targetOf(floor:Floor,inspect:Inspection){
   const {kind,index}=inspect;
   if(kind==='doors'||kind==='passages'||kind==='halls'||kind==='sideAccess'||kind==='suiteAccess'||kind==='slidingAccess'){
@@ -417,7 +418,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const beds=floor.beds.map(r=>r.map(project));
     const sofas=floor.sofas.map(q=>q.map(project)),armchairs=floor.armchairs.map(q=>q.map(project)),lowTables=floor.lowTables.map(q=>q.map(project)),sideTables=floor.sideTables.map(q=>q.map(project)),rugs=floor.rugs.map(q=>q.map(project));
     const serviceCounters=floor.serviceCounters.map(q=>q.map(project)),serviceSinks=floor.serviceSinks.map(q=>q.map(project)),
-      serviceCabinets=floor.serviceCabinets.map(q=>q.map(project));
+      serviceCabinets=floor.serviceCabinets.map(q=>q.map(project)),wardrobes=(floor.wardrobes??[]).map(q=>q.map(project));
     const baths=floor.baths.map(q=>q.map(project)),basins=floor.basins.map(q=>q.map(project)),toilets=floor.toilets.map(q=>q.map(project)),bidets=floor.bidets.map(q=>q.map(project));
     const chairs=floor.chairs.map(r=>r.map(project)),coffeeTables=floor.coffeeTables.map(r=>r.map(project));
     const decks=floor.decks.map(r=>r.map(project));
@@ -440,7 +441,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
     ].map(project) : undefined;
     const reference=texture ? guides : undefined;
-    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,insetCounters,bathTaps,serviceSinks,serviceCounters,serviceCabinets,cover,markers,rise,stairFactor,edge,texture,reference,tilt,
+    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,insetCounters,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,cover,markers,rise,stairFactor,edge,texture,reference,tilt,
       structural:floor.structural,active:floor.id===activeId};
   });
 }
