@@ -256,9 +256,9 @@ export async function sheetGeometry(
     const id=owner&&assetId?await reviewIdentity(owner,sheet.projectId,sheet.planId,assetId,
       sheet.version??'',sheet.page??1,level):undefined;
     const review=id?readReview(id):undefined;
-    const watch=review?[...review.watch,...review.automatic]:[];
+    const watch=review?.watch??[],automatic=review?.automatic??[];
     const original=level, pixels=raster;
-    const result=auditVolume(raster,original,{watch,accessRooms});
+    const result=auditVolume(raster,original,{watch,automatic,accessRooms});
     if(review)observe(review,result.report);
     level={...result.level,quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
@@ -267,8 +267,12 @@ export async function sheetGeometry(
     if(review)withChecks=kinds=>{
       const extra=kinds.filter(k=>!watch.includes(k));
       if(!extra.length||review.vote)return level;
-      const second=auditVolume(pixels,original,{accessRooms,watch:[...watch,...extra]});
-      return {...second.level,quality:{report:second.report,review:{...review,watch:[...review.watch,...extra]}}};
+      // A shared check can arrive after the initial render and supersede
+      // an automatic hint. Keep its explicit veto and show it only once.
+      const explicit=[...watch,...extra];
+      const hints=automatic.filter(k=>!explicit.includes(k));
+      const second=auditVolume(pixels,original,{accessRooms,watch:explicit,automatic:hints});
+      return {...second.level,quality:{report:second.report,review:{...review,watch:explicit,automatic:hints}}};
     };
   }else{
     // A room-only fallback cannot vouch for a slab, facade or opening.
