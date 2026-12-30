@@ -18,6 +18,7 @@ const labels = {
 };
 
 export type StudioSelection = {
+  launch?:import('./volume-launch').VolumeLaunch;
   mode:StudioMode;
   change:(mode:StudioMode)=>void;
   selectedId?:string;
@@ -92,7 +93,7 @@ export function PlanStudio({selection, mountedPdf, projectId, planId, page, lang
     currentUrl:url, pilotUrl:selection?.pilot ? url : undefined, pins, building:selection?.building,
     other:companion && selection?.building ? {planId:companion.id,label:companion.level,
       revision:companion.source,version:companion.version,building:selection.building,projectId:companion.project,page:1} : undefined,
-  });
+  },selection?.launch);
   const primary=levels.find(level=>level.id===planId);
   const selected=selection?.selectedId ? primary?.pins.find(p=>p.id===selection.selectedId) : undefined;
   const room=split && primary && selected ? volumeRoomAt(primary.rooms,selected) : undefined;
@@ -110,9 +111,7 @@ export function PlanStudio({selection, mountedPdf, projectId, planId, page, lang
   useEffect(()=>{
     if(!spatial)return;
     void Promise.all([
-      import('./VolumeViewer'),import('./volume-footprint'),import('./volume-walls'),
-      import('./volume-audit'),import('./volume-learning'),import('./volume-sanitary'),import('./volume-seating'),
-      import('./volume-perimeter'),import('./volume-stairs'),import('./volume-outdoor'),
+      import('./VolumeViewer'),import('./volume-tools'),
     ]).catch(()=>undefined);
   },[spatial]);
   const pending=<div className={ui.state} role="status">{progress??t[5]}</div>;

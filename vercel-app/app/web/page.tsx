@@ -106,6 +106,7 @@ import { useResponsiveWorkspaceNavigation, useMediaQuery } from './plan-reserve-
 import { PlanStudio, type StudioSelection } from './plan-reserve-workspace/PlanStudio';
 import { companionSheets, type StudioMode } from './plan-reserve-workspace/studio-model';
 import studioUi from './plan-reserve-workspace/PlanStudio.module.css';
+import { startVolumeRead } from './plan-reserve-workspace/useVolumeSource';
 import { PlanSwitcher } from './plan-reserve-workspace/PlanSwitcher';
 import planSwitcherStyles from './plan-reserve-workspace/PlanSwitcher.module.css';
 import { usePrivateMediaAccess, useVisiblePrivateMedia } from './plan-reserve-workspace/usePrivateMedia';
@@ -11852,12 +11853,27 @@ function PlansView({
   const [recentBuildingKeys, setRecentBuildingKeys] = useState<string[]>(() => readStoredStringList(WEB_RECENT_BUILDINGS_KEY));
   const [selectedPlanReserveId, setSelectedPlanReserveId] = useState<string | null>(null);
   const [studioMode, setStudioMode] = useState<StudioMode>('plan');
+  const [launch,setLaunch]=useState<ReturnType<typeof startVolumeRead>>();
+  useEffect(()=>{
+    if(!launch)return;
+    const clear=()=>{launch.dispose();setLaunch(value=>value===launch?undefined:value);};
+    const hide=()=>{if(document.hidden)clear();};
+    window.addEventListener('pagehide',clear);
+    document.addEventListener('visibilitychange',hide);
+    hide();
+    return ()=>{
+      launch.dispose();
+      window.removeEventListener('pagehide',clear);
+      document.removeEventListener('visibilitychange',hide);
+    };
+  },[launch]);
   const [panelPreference, setPlanReservePanelOpen] = useState<boolean | undefined>();
   const [showLate, setShowLate] = useState(false);
   const [issuePreview, setIssuePreview] = useState(false);
   const compactStudio = useMediaQuery('(max-width: 959px) and (orientation: landscape), (max-width: 959px) and (max-height: 739px), (max-width: 359px), (max-height: 480px)');
   const planReservePanelOpen = panelPreference ?? (!isCompactPlanView && studioMode !== 'split');
   function changeStudioMode(next: StudioMode) {
+    if(next==='plan')setLaunch(undefined);
     if (next === 'split' || studioMode === 'split') setPlanReservePanelOpen(undefined);
     setStudioMode(next);
   }
@@ -12452,16 +12468,26 @@ function PlansView({
       }}>{studioText[2]}</button>
     </div>
   );
+  const splitRequest=launch && !pilotPdf && !compactStudio && authUserId && selectedPlan?.file_type==='pdf' &&
+    !selectedPlan.deleted_at && !selectedPlan.file_deleted_at && selectedPlan.is_latest_revision!==false &&
+    !selectedPlan.replaced_by_plan_id && launch.matches({
+      userId:authUserId,lang,projectId:getChantierId(selectedPlan),planId:String(selectedPlan.id),page:1,
+      revision:String(selectedPlan.uri||selectedPlan.url),version:activeSheet?.version,
+    }) ? launch : undefined;
   useEffect(() => {
+    if(launch&&(!splitRequest||!planWorkspace.showDetail||selectedPlanMedia.status==='error'))setLaunch(undefined);
     if (!selectedPlanResolvedUri || selectedPlanMedia.status !== 'ready' || !planWorkspace.showDetail) {
       setStudioMode('plan');
+    }else if(splitRequest){
+      setPlanReservePanelOpen(undefined);
+      setStudioMode('split');
     }
-  }, [selectedPlanResolvedUri, selectedPlanMedia.status, planWorkspace.showDetail]);
+  }, [selectedPlanResolvedUri, selectedPlanMedia.status, planWorkspace.showDetail,launch,splitRequest]);
   const studioSelection: StudioSelection | undefined = selectedPlan?.file_type === 'pdf'
     && selectedPlanResolvedUri && selectedPlanMedia.status === 'ready' && authUserId
     && !selectedPlan.deleted_at && !selectedPlan.file_deleted_at && selectedPlan.is_latest_revision !== false
     && !selectedPlan.replaced_by_plan_id && (selectedPlan.uri || selectedPlan.url) ? {
-      mode: studioMode, change: changeStudioMode, compact: compactStudio,
+      mode: studioMode, change: changeStudioMode, compact: compactStudio, launch: splitRequest,
       userId: authUserId, selectedId: selectedPlanReserveId ?? undefined,
       revision: String(selectedPlan.uri || selectedPlan.url),
       version: selectedPlan.uploaded_at ? JSON.stringify([selectedPlan.uploaded_at, selectedPlan.revision_number]) : undefined,
@@ -12804,9 +12830,18 @@ function PlansView({
             <div className={`${styles.sectionHeader} ${styles.planPreviewHeader} ${planSwitcherStyles.header}`} data-prw-plan-preview-header data-plan-controls>
               <PlanSwitcher searchSheet={searchSheet} lang={lang} owner={authUserId ?? ''} plans={switchPlans} selectedId={String(selectedPlan.id)}
                 disabled={Boolean(activePlacementPreview || planModalMode || progressOpen)}
-                onSelect={id => {
+                allowSplit={!!authUserId && !compactStudio && !pilotPdf}
+                onSelect={(id,split) => {
                   const plan = plans.find((item: any) => String(item.id) === id);
                   if (!plan || getChantierId(plan) !== getChantierId(selectedPlan)) return;
+                  // Only the explicit side-by-side action opens both readers.
+                  // The independent media grant is still required before rendering.
+                  const choice=split ? switchPlans.find((p: {id:string})=>p.id===id) : undefined;
+                  setLaunch(authUserId && choice?.source && !compactStudio && !pilotPdf &&
+                    plan.file_type==='pdf' && !plan.deleted_at && !plan.file_deleted_at &&
+                    !plan.replaced_by_plan_id && plan.is_latest_revision!==false
+                    ? startVolumeRead({userId:authUserId,projectId:getChantierId(plan),planId:id,lang,
+                      revision:choice.source,version:choice.version,page:1}) : undefined);
                   const key = getPlanBuildingKey(plan);
                   setSelectedBuildingKey(key);
                   rememberBuildingGroup(key);

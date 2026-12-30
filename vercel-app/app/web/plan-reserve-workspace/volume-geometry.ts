@@ -1,4 +1,4 @@
-import {heightUnits,metersAtScale,parseCeilingMeters} from './volume-heights';
+import {defaultCeiling,heightUnits,metersAtScale,parseCeilingMeters,type VerticalMeasures} from './volume-heights';
 import type { Cover } from './volume-cover';
 import type { WallTrace } from './volume-walls';
 import type { PlanPin } from '../../../../lib/copilot/contracts';
@@ -7,7 +7,7 @@ import type { PlanFeature, Point } from '../../../../lib/copilot/plan-intelligen
 // Input is already authorized for this exact revision, page and user. This
 // renderer never looks up an adjoining storey. Supply levels bottom to top.
 export type StairRun = {steps:number; ascent?:1|-1};
-export type VolumeLevel = {
+export type VolumeLevel = VerticalMeasures & {
   quality?: import('./volume-learning').Quality;
   id: string;
   label: string;
@@ -46,9 +46,6 @@ export type VolumeLevel = {
   pins: PlanPin[];
   metersPerWidth?: number;
   printScale?:number;
-  ceilingMeters?:number;
-  floorToFloorMeters?:number;
-  finishedFloorMeters?:number; // datum for display only
   offset?: Point; // registered translation, in percentages of the original sheet
 };
 
@@ -286,8 +283,9 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     : undefined;
   // Printed scale is for display only. It never replaces a measured
   // calibration for XY registration, annotations, exports or quantities.
-  const breadth=level.metersPerWidth??metersAtScale(level.width,level.printScale);
-  const displayHeight=heightUnits(parseCeilingMeters(level.ceilingMeters)??2.7,breadth,calibrated);
+  const breadth=level.metersPerWidth&&level.metersPerWidth>0&&Number.isFinite(level.metersPerWidth)
+    ?level.metersPerWidth:metersAtScale(level.width,level.printScale);
+  const displayHeight=heightUnits(parseCeilingMeters(level.ceilingMeters)??defaultCeiling,breadth,calibrated);
   const pitch=heightUnits(level.floorToFloorMeters,breadth,calibrated);
   const displayPitch=displayHeight&&pitch&&pitch>=displayHeight?pitch:undefined;
   return {id:level.id,displayHeight,displayPitch,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,cover,structural,surface,markers,partial};

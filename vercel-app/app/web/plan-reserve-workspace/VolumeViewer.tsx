@@ -1,7 +1,7 @@
 'use client';
 
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {parseCeilingMeters,parseScale} from './volume-heights';
+import {defaultCeiling,heightChoice,type HeightChoice,type HeightError} from './volume-heights';
 import { pinLabels } from '../../../../lib/copilot/planPinView';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
@@ -31,7 +31,7 @@ const copy = {
     note:'Hauteurs estimées', partial:'Contours partiels', single:'Un niveau', exploded:'Vue éclatée',
     reset:'Recentrer', left:'Tourner à gauche', right:'Tourner à droite', plus:'Agrandir', minus:'Réduire',
     help:'Glisser pour tourner. Maj + glisser pour déplacer. Flèches pour orienter.',
-    room:'Pièce', unknown:'Repère hors des contours', close:'Fermer', estimated:'Les hauteurs sont estimées. Pour les métrés, utilisez le plan étalonné.',
+    room:'Pièce', unknown:'Repère hors des contours', close:'Fermer', estimated:'Maquette indicative. Pour les métrés, utilisez le plan étalonné.',
   },
   en: {
     title:'3D location view', empty:'No usable room outlines on this sheet.',
@@ -147,42 +147,59 @@ function Floor({floor,focus,uid,choose}:{
   </g>;
 }
 
-type HeightChoice={ceilingMeters?:number;floorToFloorMeters?:number;scale?:number};
 function HeightControl({level,choice,change,lang}:{level:VolumeLevel;choice?:HeightChoice;change:(v?:HeightChoice)=>void;lang:Lang}){
   const t=(fr:string,en:string,es:string)=>lang==='fr'?fr:lang==='es'?es:en;
-  const fmt=(n:number)=>n.toLocaleString(lang,{minimumFractionDigits:2,maximumFractionDigits:3});
+  const fmt=(n:number)=>n.toLocaleString(lang,{minimumFractionDigits:2,maximumFractionDigits:6,useGrouping:false});
   const initial=level.ceilingMeters?fmt(level.ceilingMeters):'';
   const spacing=level.floorToFloorMeters?fmt(level.floorToFloorMeters):'';
   const [height,setHeight]=useState(choice?.ceilingMeters?fmt(choice.ceilingMeters):initial);
   const [pitch,setPitch]=useState(choice?(choice.floorToFloorMeters?fmt(choice.floorToFloorMeters):''):spacing);
   const shown=choice?.ceilingMeters??level.ceilingMeters;
-  const measured=!!(level.metersPerWidth||level.printScale||choice?.scale);
+  const calibrated=Number.isFinite(level.metersPerWidth)&&(level.metersPerWidth??0)>0;
+  const measured=!!(calibrated||level.printScale||choice?.scale);
+  const usedPitch=choice?choice.floorToFloorMeters:level.floorToFloorMeters;
+  const warnings=level.heightWarnings??{};
+  const warning=(kind:keyof typeof warnings)=>{
+    const code=warnings[kind];
+    const name=kind==='ceiling'?t('Hauteur libre','Clear height','Altura libre'):
+      kind==='pitch'?t('Sol à sol','Floor spacing','Entre pisos'):t('Sol fini','Finished floor','Piso terminado');
+    if(code==='partial')return t('Lecture PDF incomplète. Vérifiez les cotes.','Partial PDF reading. Check dimensions.','Lectura parcial del PDF. Comprueba las cotas.');
+    if(code==='incompatible')return t('Cotes écartées. Le sol à sol indiqué est inférieur à la hauteur libre.','Dimensions ignored. Floor spacing is less than ceiling height.','Medidas descartadas. La distancia entre pisos es menor que la altura libre.');
+    if(code==='local')return name+' · '+t('cote locale uniquement','local dimension only','solo cota local');
+    if(code==='conflict')return name+' · '+t('cotes contradictoires écartées','conflicting dimensions ignored','cotas contradictorias descartadas');
+    if(code==='ambiguous')return name+' · '+t('indication ambiguë écartée','ambiguous note ignored','indicación ambigua descartada');
+  };
   const [scale,setScale]=useState(String(choice?.scale??level.printScale??''));
-  const [invalid,setInvalid]=useState(false);
+  const [invalid,setInvalid]=useState<HeightError>();
   return <details className={css.measure}>
     <summary>{t('Hauteur des murs','Wall height','Altura de muros')} · {!measured?t('Relative','Relative','Relativa'):
       shown?fmt(shown)+' m · '+(choice?.ceilingMeters?t('saisie','manual','manual'):t('plan','drawing','plano')):
       t('2,70 m estimés','2.70 m estimated','2,70 m estimados')}</summary>
-    <p>{level.metersPerWidth?t('Plan étalonné','Calibrated plan','Plano calibrado'):
+    {(['ceiling','pitch','datum'] as const).map(kind=>warnings[kind]&&<p key={kind} role="status">{warning(kind)}</p>)}
+    <p>{calibrated?t('Plan étalonné','Calibrated plan','Plano calibrado'):
+      choice?.scale&&choice.scale!==level.printScale?t('Échelle saisie','Manual scale','Escala manual')+' 1/'+choice.scale:
       level.printScale?t('Échelle imprimée','Printed scale','Escala impresa')+' 1/'+level.printScale:
       t('Échelle à préciser','Enter the scale','Introduce la escala')}</p>
     {level.finishedFloorMeters!==undefined&&<p>{t('Repère du sol fini','Finished floor datum','Nivel de piso terminado')} · {fmt(level.finishedFloorMeters)} m</p>}
-    {level.floorToFloorMeters&&<p>{t('Sol à sol indiqué sur le plan','Floor spacing on drawing','Entre pisos según plano')} · {fmt(level.floorToFloorMeters)} m</p>}
-    {!level.metersPerWidth&&<label>{t('Échelle 1 /','Scale 1 /','Escala 1 /')}<input maxLength={14} inputMode="decimal" value={scale} onChange={e=>setScale(e.target.value)}/></label>}
-    <label>{t('Sous plafond (m)','Ceiling height (m)','Altura libre (m)')}<input maxLength={15} inputMode="decimal" placeholder={fmt(2.7)} value={height} onChange={e=>setHeight(e.target.value)}/></label>
+    {!shown&&<p>{t('Aucune hauteur libre globale vérifiée. Consultez la coupe du niveau.','No verified clear height for this floor. Check its section.','Sin altura libre general verificada. Consulta el corte de esta planta.')}</p>}
+    {shown&&!measured&&<p>{t('Hauteur libre','Clear height','Altura libre')} · {fmt(shown)} m</p>}
+    {usedPitch&&<p>{t('Sol à sol','Floor spacing','Entre pisos')} · {fmt(usedPitch)} m · {usedPitch===level.floorToFloorMeters?t('plan','drawing','plano'):t('saisie','manual','manual')}</p>}
+    {usedPitch&&usedPitch<(shown??defaultCeiling)&&<p role="status">{t('Sol à sol non appliqué. Précisez la hauteur libre.','Floor spacing not applied. Enter ceiling height.','Distancia entre pisos no aplicada. Indica la altura libre.')}</p>}
+    <small>{t('Unités acceptées · m, cm, mm','Accepted units · m, cm, mm','Unidades admitidas · m, cm, mm')}</small>
+    {!calibrated&&<label>{t('Échelle 1 /','Scale 1 /','Escala 1 /')}<input maxLength={14} inputMode="decimal" value={scale} onChange={e=>setScale(e.target.value)}/></label>}
+    <label>{t('Sous plafond (m)','Ceiling height (m)','Altura libre (m)')}<input maxLength={15} inputMode="decimal" placeholder={fmt(defaultCeiling)} value={height} onChange={e=>setHeight(e.target.value)}/></label>
     <label>{t('Sol à sol (m)','Floor to floor (m)','Entre pisos (m)')}<input maxLength={15} inputMode="decimal" placeholder={t('Facultatif','Optional','Opcional')} value={pitch} onChange={e=>setPitch(e.target.value)}/></label>
     <button type="button" onClick={()=>{
-      const h=height.trim()?parseCeilingMeters(height):level.ceilingMeters,s=parseScale(scale);
-      const p=parseCeilingMeters(pitch);
-      if((height.trim()&&!h)||(!s&&!level.metersPerWidth)||(pitch.trim()&&(!p||p<(h??2.7)))){
-        setInvalid(true);return;
-      }
-      change({ceilingMeters:h===level.ceilingMeters?undefined:h,floorToFloorMeters:p,
-        scale:level.metersPerWidth?undefined:s});setInvalid(false);
+      const edit=heightChoice(level,height,pitch,scale);
+      if(typeof edit==='string'){setInvalid(edit);return;}
+      change(edit);setInvalid(undefined);
     }}>{t('Appliquer à ce niveau','Apply to this level','Aplicar a esta planta')}</button>
-    {choice&&<button type="button" onClick={()=>{setInvalid(false);setHeight(initial);setPitch(spacing);setScale(String(level.printScale??''));change();}}>
+    {choice&&<button type="button" onClick={()=>{setInvalid(undefined);setHeight(initial);setPitch(spacing);setScale(String(level.printScale??''));change();}}>
       {t('Réinitialiser','Reset','Restablecer')}</button>}
-    {invalid&&<p role="alert">{t('Vérifiez les mesures. La hauteur sol à sol doit au moins égaler la hauteur sous plafond.','Check measurements. Floor spacing must be at least the ceiling height.','Comprueba las medidas. La distancia entre pisos debe alcanzar la altura libre.')}</p>}
+    {invalid&&<p role="alert">{invalid==='scale'?t('Précisez l’échelle.','Enter the scale.','Indica la escala.'):
+      invalid==='ceiling'?t('Vérifiez la hauteur libre et son unité.','Check ceiling height and units.','Comprueba la altura libre y la unidad.'):
+      invalid==='pitch'?t('Vérifiez la hauteur sol à sol et son unité.','Check floor spacing and units.','Comprueba la distancia entre pisos y la unidad.'):
+      t('Le sol à sol doit au moins égaler la hauteur libre affichée.','Floor spacing must be at least the displayed ceiling height.','La distancia entre pisos debe alcanzar la altura libre indicada.')}</p>}
     <small>{t('Réglage temporaire. Le sol à sol règle l’écart entre les niveaux superposés. L’épaisseur de dalle reste inconnue.','Temporary view. Floor spacing sets stacked levels apart. Slab thickness is unknown.','Ajuste temporal. La distancia entre pisos separa los niveles superpuestos. Espesor de losa desconocido.')}</small>
   </details>;
 }
@@ -244,7 +261,10 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
   const tiltOffset=all?-9:assembled?-4:unit?26:31;
   // A small bowl or a doorway along a partition can disappear behind
   // the cut wall in the normal overhead view. Keep a nonzero depth.
-  const ceiling=inspection?.id===activeId?88:80;
+  // In inspection mode the highlight is on the PDF plane. Keep the
+  // cut surface within a fraction of a pixel without zeroing its depth.
+  const inspectionAngle=89.98;
+  const ceiling=inspection?.id===activeId?inspectionAngle:80;
   const yaw=camera.yaw+yawOffset, elevation=clamp(camera.elevation+tiltOffset,14,ceiling);
   const overhead=yaw===0 && elevation>=80;
   const scene=useMemo(()=>projectVolumes(floors,{...camera,yaw,elevation},
@@ -264,7 +284,7 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
     setInspection({id:activeId,kind,index});
     setDetails(true);setShowInfo(false);setSiteLevel(undefined);setInk(false);
     setPopup(undefined);setExploded(true);
-    move({yaw:-yawOffset,elevation:88-(canExplode?-9:tiltOffset),zoom:unit?3:8,dx:0,dy:0});
+    move({yaw:-yawOffset,elevation:inspectionAngle-(canExplode?-9:tiltOffset),zoom:unit?3:8,dx:0,dy:0});
   }
   const quality=levels.find(l=>l.id===activeId)?.quality;
   const showing=siteLevel===activeId&&!!quality?.report.sites?.length&&!!current?.texture;

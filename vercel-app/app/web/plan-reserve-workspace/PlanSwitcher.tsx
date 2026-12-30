@@ -8,17 +8,17 @@ import css from './PlanSwitcher.module.css';
 
 const copy = {
   fr: {
-    plan: 'Plan', choose: 'Choisir un plan', previous: 'Plan précédent', next: 'Plan suivant',
+    split: 'Côte à côte', plan: 'Plan', choose: 'Choisir un plan', previous: 'Plan précédent', next: 'Plan suivant',
     floor: 'Ce niveau', all: 'Tout le chantier', search: 'Plan, bâtiment, niveau…',
     close: 'Fermer', empty: 'Aucun plan trouvé', issues: ['réserve ouverte', 'réserves ouvertes'],
   },
   en: {
-    plan: 'Plan', choose: 'Choose a plan', previous: 'Previous plan', next: 'Next plan',
+    split: 'Side by side', plan: 'Plan', choose: 'Choose a plan', previous: 'Previous plan', next: 'Next plan',
     floor: 'This level', all: 'Entire site', search: 'Plan, building, level…',
     close: 'Close', empty: 'No matching plans', issues: ['open issue', 'open issues'],
   },
   es: {
-    plan: 'Plano', choose: 'Elegir un plano', previous: 'Plano anterior', next: 'Plano siguiente',
+    split: 'En paralelo', plan: 'Plano', choose: 'Elegir un plano', previous: 'Plano anterior', next: 'Plano siguiente',
     floor: 'Este nivel', all: 'Toda la obra', search: 'Plano, edificio, nivel…',
     close: 'Cerrar', empty: 'No se encontraron planos', issues: ['incidencia abierta', 'incidencias abiertas'],
   },
@@ -131,10 +131,11 @@ type Props = {
   plans: SwitchPlan[];
   owner: string;
   disabled: boolean;
-  onSelect: (id: string) => void;
+  allowSplit?: boolean;
+  onSelect: (id: string, split?:boolean) => void;
 };
 
-export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disabled, onSelect }: Props) {
+export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disabled, allowSplit, onSelect }: Props) {
   const strings = copy[lang];
   const sequence = useMemo(() => planSequence(plans, selectedId, lang), [plans, selectedId, lang]);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -164,10 +165,10 @@ export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disa
   const title = strings.plan + ' ' + selected.name;
   const position = (index + 1) + '/' + level.length;
   const location = locationLabel(selected);
-  function choose(plan: SwitchPlan | undefined) {
+  function choose(plan: SwitchPlan | undefined,split=false) {
     if (disabled || !plan) return;
     setOpen(false);
-    if (plan.id !== selectedId) onSelect(plan.id);
+    if (plan.id !== selectedId) onSelect(plan.id,split);
   }
 
   return <div className={css.nav} data-plan-switcher data-bt-i18n-skip="true">
@@ -202,7 +203,8 @@ export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disa
           <input type="search" value={query} onChange={event => setQuery(event.target.value)} aria-label={strings.search} placeholder={strings.search} />
         </label>
         <div ref={list} className={css.list} data-plan-options>
-          {rows.map(plan => <button key={plan.id} type="button" aria-current={plan.id === selected.id}
+          {rows.map(plan => <div key={plan.id} className={css.row}>
+            <button type="button" aria-current={plan.id === selected.id}
             onClick={() => choose(plan)} disabled={disabled}>
             <PlanThumbnail key={JSON.stringify([owner, plan.id, plan.source, plan.revision])} owner={owner} plan={plan} />
             <span className={css.description}>
@@ -211,7 +213,16 @@ export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disa
               <em>{plan.count} {strings.issues[plan.count === 1 ? 0 : 1]}</em>
             </span>
             {plan.id === selected.id && <WorkspaceIcon name="check" />}
-          </button>)}
+            </button>
+            {allowSplit && plan.id!==selectedId && plan.type==='pdf' && plan.source &&
+              <button type="button" className={css.split} disabled={disabled}
+                aria-label={strings.split+' · '+plan.name+' · '+locationLabel(plan)}
+                onClick={()=>choose(plan,true)}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>
+                <span>{strings.split}</span>
+              </button>}
+          </div>)}
           {!rows.length && <p role="status">{strings.empty}</p>}
         </div>
       </div>}

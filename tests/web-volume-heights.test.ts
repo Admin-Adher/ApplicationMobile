@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {heightUnits,metersAtScale,parseCeilingMeters,parseScale,printedHeights,printedScale}
+import {heightChoice,heightUnits,metersAtScale,parseCeilingMeters,parseScale,printedHeights,printedScale}
   from '../vercel-app/app/web/plan-reserve-workspace/volume-heights';
 
 type Line=[number,number,string];
@@ -97,5 +97,71 @@ describe('Separate vertical dimensions',()=>{
     for(const text of ['Hauteur sol à sol type 3.20 m','Typical floor-to-floor height 320 cm','Altura de piso a piso general 3,20'])
       expect(printedHeights(sheet(ceiling,[50,60,text]))).toEqual({ceilingMeters:2.8,floorToFloorMeters:3.2});
     expect(printedHeights(sheet(ceiling,[50,60,'Hauteur sol à sol type 2.6 m']))).toEqual({});
+  });
+});
+
+describe('Vertical notes from the drawing and explicit edits',()=>{
+  it.each(['2m75','2 m 75','2 m 750','2,75 mètres','2,75mètres','275 centímetros','275 centimetres',
+    '2 750 MM','2\u202f750 milímetros','2750 millimeters'])('converts %s without guessing bare centimetres',text=>{
+    expect(parseCeilingMeters(text)).toBe(2.75);
+    expect(printedHeights(sheet([35,40,'Hauteur libre sous plafond générale '+text]))).toEqual({ceilingMeters:2.75});
+  });
+
+  it('associates split labels, dimensions and units in any reading order',()=>{
+    const source=sheet([12,40,'275'],[13,40,'cm'],[10,40,'H.S.P. générale :'],
+      [10,41,'Altura piso a piso tipo 3 200'],[12,41,'mm'],[34,55,'N.P.T.'],[36,55,'−'],[38,55,'1,20m']);
+    const expected={ceilingMeters:2.75,floorToFloorMeters:3.2,finishedFloorMeters:-1.2};
+    expect(printedHeights(source,true)).toEqual(expected);
+    expect(printedHeights({...source,lines:source.lines.slice().reverse()},true)).toEqual(expected);
+  });
+
+  it('rejects ties, off-row labels, ranges, tolerances and local notes',()=>{
+    const label:Line=[10,20,'Typical ceiling height'];
+    for(const lines of [
+      [[11,20,'275 cm'],[13,20,'295 cm']],[[11,20.28,'275 cm']],[[23,20,'2.90 m']],
+      [[11,20,'2.85'],[12,20,'m'],[13,20,'2.55']],[[11,20,'2.5–3.2 m']],
+      [[11,20,'2.8 ± 0.1 m']],[[11,20,'2,75 m²']],[[11,20,'2,75'],[12,20,'m²']],[[11,20,'275']],
+    ] as Line[][])expect(printedHeights(sheet(label,...lines))).toEqual({});
+    expect(printedHeights(sheet([10,20,'HSP 2.60 m']),true)).toEqual({heightWarnings:{ceiling:'local'}});
+    expect(printedHeights(sheet([10,20,'Hauteur de sol fini à sol fini type 3.2 m'],
+      [10,22,'HSP type 2.80 m'],[10,24,'Salle d’eau HSP 2.40 m']),true))
+      .toEqual({floorToFloorMeters:3.2,heightWarnings:{ceiling:'ambiguous'}});
+  });
+
+  it('keeps the datum separate and explains rejections without returning sheet text',()=>{
+    const accepted:Line=[13,26,'FFL +4.50 m'];
+    const h:Line=[12,10,'Typical clear ceiling height 2m80'];
+    expect(printedHeights(sheet(h,accepted,[11,12,'HSP 265 cm']),true))
+      .toEqual({finishedFloorMeters:4.5,heightWarnings:{ceiling:'conflict'}});
+    expect(printedHeights(sheet(h,[11,12,'Floor to floor height 2600mm']))).toEqual({});
+    expect(printedHeights(sheet([11,12,'HSP 3.25'],[11,14,'Typical floor-to-floor height 3,10']))).toEqual({});
+    expect(printedHeights(sheet([11,12,'HSP générale 2.80 m'],[13,12,'± 0.1 m']))).toEqual({});
+    expect(printedHeights(sheet(h,accepted,[11,12,'General floor to floor height 2700mm']),true))
+      .toEqual({finishedFloorMeters:4.5,heightWarnings:{pitch:'incompatible'}});
+    expect(printedHeights(sheet(h,accepted,[20,24,'NPT +6.20 m']),true))
+      .toEqual({ceilingMeters:2.8,heightWarnings:{datum:'conflict'}});
+    expect(printedHeights(sheet(h,[11,12,'Nivel piso terminado ±2.80 m']),true))
+      .toEqual({ceilingMeters:2.8,heightWarnings:{datum:'ambiguous'}});
+    expect(printedHeights({...sheet(accepted,h),partial:true},true)).toEqual({heightWarnings:{ceiling:'partial'}});
+  });
+
+  it('does not replace a low floor spacing by a default clearance',()=>{
+    expect(printedHeights(sheet([10,20,'Hauteur de sol à sol type 2,55 m']),true))
+      .toEqual({floorToFloorMeters:2.55});
+    expect(heightChoice({},'','2.55','100')).toBe('order');
+    expect(heightChoice({},'2.30','2.55','100')).toMatchObject({ceilingMeters:2.3,floorToFloorMeters:2.55});
+  });
+
+  it('validates edits atomically and round-trips measured precision',()=>{
+    const plan={metersPerWidth:18,ceilingMeters:2.8,finishedFloorMeters:7.6};
+    expect(heightChoice(plan,'2,80','325cm','')).toEqual({floorToFloorMeters:3.25});
+    expect(heightChoice(plan,'','2.75','')).toBe('order');
+    expect(heightChoice(plan,'NPT +7.60','3,25','')).toBe('ceiling');
+    expect(heightChoice(plan,'2.1','+710 cm','')).toBe('pitch');
+    expect(heightChoice({},'2.6','3.2','')).toBe('scale');
+    expect(heightChoice({metersPerWidth:NaN},'2.6','3.2','')).toBe('scale');
+    expect(heightChoice({},'2700.5 mm','3205 mm','1:25')).toEqual({scale:25,ceilingMeters:2.7005,floorToFloorMeters:3.205});
+    expect(parseCeilingMeters('2,7005')).toEqual(2.7005);
+    expect(plan).toEqual({metersPerWidth:18,ceilingMeters:2.8,finishedFloorMeters:7.6});
   });
 });

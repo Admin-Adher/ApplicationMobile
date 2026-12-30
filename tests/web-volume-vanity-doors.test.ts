@@ -66,3 +66,56 @@ describe('Doors at the ends of a double vanity',()=>{
     }
   });
 });
+
+describe('Register jambs to local sill, leaf and arc',()=>{
+  it.each([0,.27,-.41,Math.PI/2])('aligns a skewed new opening in both orientations at %s',angle=>{
+    for(const mirror of [-1,1]){
+      const {sheet,level,point,line}=sample('',angle,mirror);
+      const wall=line(43,-14.5,-2,-16.5);
+      const input={...level,structuralWalls:[wall]};
+      const {walls,gaps}=vanityDoors(sheet,input,()=>true);
+      expect(gaps).toHaveLength(1);
+      const near=(p:typeof wall.a,x:number)=>Math.hypot((p.x-point(x,-16).x)*20,(p.y-point(x,-16).y)*3);
+      expect(near(gaps[0].a,12)).toBeLessThan(.8);
+      expect(near(gaps[0].b,29)).toBeLessThan(.8);
+      expect(walls[0].b).toEqual(gaps[0].a);
+      expect(walls[1].a).toEqual(gaps[0].b);
+      expect(walls[0].a).toBe(wall.b);
+      expect(walls[1].b).toBe(wall.a);
+      expect(input.structuralWalls).toEqual([wall]);
+    }
+  });
+  it('only refines the generated span after a new floor check',()=>{
+    const {sheet,level,line,point}=sample();
+    const span=line(30,-15,11,-15),other=line(0,40,17,40);
+    const input={...level,doors:[other,span],structuralWalls:[line(-5,-15,11,-15),line(30,-15,44,-15)]};
+    expect(vanityDoors(sheet,input,()=>true).doors).toEqual(input.doors);
+    expect(vanityDoors(sheet,input,gap=>gap===span,[span]).walls).toBe(input.structuralWalls);
+    const result=vanityDoors(sheet,input,()=>true,[span]);
+    expect(result.gaps).toHaveLength(0);
+    expect(result.doors[0]).toBe(other);
+    expect(result.doors[1]).not.toBe(span);
+    expect(result.doors[1].a.y).toBeCloseTo(point(29,-16).y,1);
+    expect(result.doors[1].b).toEqual(result.walls[0].b);
+    expect(result.doors[1].a).toEqual(result.walls[1].a);
+    expect(input.doors).toEqual([other,span]);
+    expect(vanityDoors(sheet,{...input,doors:result.doors,structuralWalls:result.walls},()=>true).doors).toBe(result.doors);
+  });
+  it('leaves shared returns and ambiguous intersections in place',()=>{
+    const {sheet,level,line}=sample();
+    const span=line(11,-15,30,-15);
+    const walls=[line(-5,-15,11,-15),line(30,-15,44,-15)];
+    for(const patch of [
+      {structuralWalls:[...walls,line(11,-15,11,-26)]},
+      {structuralWalls:[walls[0],line(30,-15,31,-15)]},
+      {structuralWalls:[walls[0],line(30,-15,35,-8)]},
+      {posts:[line(30,-15,30,-11)]},
+      {sliders:[line(8,-16,11,-16)]},
+    ]){
+      const input={...level,doors:[span],structuralWalls:walls,...patch};
+      const result=vanityDoors(sheet,input,()=>true,[span]);
+      expect(result.walls).toBe(input.structuralWalls);
+      expect(result.doors).toEqual([span]);
+    }
+  });
+});

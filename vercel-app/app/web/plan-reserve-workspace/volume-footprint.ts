@@ -38,44 +38,36 @@ function partitions({width:w,height:h,pixels}:SheetPixels,oblique:boolean) {
     const p = pixels[i];
     if ((p & 255) + ((p >>> 8) & 255) + ((p >>> 16) & 255) < limit) dark[i]=1;
   }
-  if (oblique) {
-    // At an angle the same stroke occupies different rows on each
-    // column. Keep two-by-two cores regardless of their orientation.
-    for (let y=1;y<h;y++) for (let k=y*w+1;k<(y+1)*w;k++) {
-      if (dark[k] && dark[k-1] && dark[k-w] && dark[k-w-1])
-        walls[k]=walls[k-1]=walls[k-w]=walls[k-w-1]=1;
-    }
-    // Retain narrow sloping segments. Remove long one-pixel runs
-    // aligned with the sheet grid before combining the two masks.
-    const axes=new Uint8Array(w*h), length=Math.max(9,Math.round(Math.max(w,h)*.01));
-    function exclude(rows:number,cols:number,dy:number,dx:number) {
-      for (let row=0;row<rows;row++) {
-        let start=0, k=row*dy;
-        for (let x=0;x<=cols;x++,k+=dx) {
-          if (x<cols && dark[k]) continue;
-          if (x-start>=length) for (let j=k-dx;j>=k-(x-start)*dx;j-=dx) axes[j]=1;
-          start=x+1;
-        }
+  // Scan runs only from their first dark pixel. Orthogonal strokes
+  // require two adjacent rows or columns, oblique strokes do not.
+  const length=oblique?Math.max(9,Math.round(Math.max(w,h)*.01)):Math.max(6,Math.round(Math.max(w,h)*.0055));
+  const axes=oblique?new Uint8Array(w*h):walls;
+  for(let k=0;k<dark.length;k++){
+    if(!dark[k])continue;
+    const x=k%w;
+    // Retain two-by-two cores when oblique, then exclude thin grid
+    // lines from the remaining sloping strokes using the axes mask.
+    if(oblique&&x&&k>=w&&dark[k-1]&&dark[k-w]&&dark[k-w-1])
+      walls[k]=walls[k-1]=walls[k-w]=walls[k-w-1]=1;
+    if((oblique||k>=w&&dark[k-w])&&(!x||!dark[k-1]||!oblique&&!dark[k-w-1])){
+      const end=k+w-x;
+      let j=k+1;
+      while(j<end&&dark[j]&&(oblique||dark[j-w]))j++;
+      if(j-k>=length){
+        axes.fill(1,k,j);
+        if(!oblique)axes.fill(1,k-w,j-w);
       }
     }
-    exclude(h,w,w,1);
-    exclude(w,h,1,w);
-    for (let i=0;i<w*h;i++) if (dark[i] && !axes[i]) walls[i]=1;
-    return walls;
-  }
-  const min = Math.max(6,Math.round(Math.max(w,h)*.0055));
-  function runs(rows:number,cols:number,dy:number,dx:number) {
-    for (let row=1;row<rows;row++) {
-      let start=0, k=row*dy;
-      for (let x=0;x<=cols;x++,k+=dx) {
-        if (x<cols && dark[k] && dark[k-dy]) continue;
-        if (x-start>=min) for (let j=k-dx;j>=k-(x-start)*dx;j-=dx) walls[j]=walls[j-dy]=1;
-        start=x+1;
+    if((oblique||x&&dark[k-1])&&(k<w||!dark[k-w]||!oblique&&!dark[k-w-1])){
+      let j=k+w;
+      while(j<dark.length&&dark[j]&&(oblique||dark[j-1]))j+=w;
+      if(j-k>=length*w)for(let i=k;i<j;i+=w){
+        axes[i]=1;
+        if(!oblique)axes[i-1]=1;
       }
     }
   }
-  runs(h,w,w,1);
-  runs(w,h,1,w);
+  if(oblique)for(let i=0;i<dark.length;i++)if(dark[i]&&!axes[i])walls[i]=1;
   return walls;
 }
 
@@ -148,33 +140,40 @@ function supportMask(w:number,h:number,analysis:PlanAnalysis,rooms:PlanFeature[]
   return work<=4_000_000 ? mask : undefined;
 }
 
-// Four-connected cells, never joining diagonally touching components.
-// Reuse a single work buffer for the exterior and every interior cell.
-function components(mask:Uint8Array,w:number,queue:Uint32Array,visit:(size:number,border:boolean)=>void) {
+// Four-connected cells. Queue pairs [left,right) instead of individual
+// pixels, so a blank exterior never needs a full sheet of queue writes.
+function components(mask:Uint8Array,w:number,queue:Uint32Array,visit:(size:number,border:boolean,used:number)=>void) {
   const n=mask.length;
-  let size=0,border=false;
-  // Enqueue a complete horizontal run on first contact. The queue still
-  // contains every pixel exactly once, in contiguous stretches per row.
+  let size=0,used=0,border=false;
   function add(k:number) {
     const row=k-k%w,end=row+w;
     let left=k,right=k+1;
     while(left>row&&!mask[left-1])left--;
     while(right<end&&!mask[right])right++;
     if(left===row||right===end||row===0||end===n)border=true;
-    for(let i=left;i<right;i++){
-      mask[i]=1;
-      queue[size++]=i;
+    mask.fill(1,left,right);
+    queue[used++]=left;
+    queue[used++]=right;
+    size+=right-left;
+    return right;
+  }
+  // Inspect only the span above or below. Each newly reached row extends
+  // the full run at its first contact, without joining diagonal corners.
+  function adjacent(start:number,end:number){
+    for(let k=start;k<end;){
+      if(mask[k])k++;
+      else k=add(k);
     }
   }
   for(let first=mask.indexOf(0);first>=0;first=mask.indexOf(0,first+1)){
-    size=0;border=false;
+    size=0;used=0;border=false;
     add(first);
-    for(let i=0;i<size;i++){
-      const k=queue[i];
-      if(k>=w&&!mask[k-w])add(k-w);
-      if(k+w<n&&!mask[k+w])add(k+w);
+    for(let i=0;i<used;i+=2){
+      const a=queue[i],b=queue[i+1];
+      if(a>=w)adjacent(a-w,b-w);
+      if(a+w<n)adjacent(a+w,b+w);
     }
-    visit(size,border);
+    visit(size,border,used);
   }
 }
 
@@ -273,16 +272,21 @@ export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnal
   const support=supportMask(w,h,analysis,rooms);
   if (!support?.includes(2)) return [];
   const oblique = tilted(rooms,w,h);
-  const walls=partitions(raster,oblique), queue=new Uint32Array(n), slab=new Uint8Array(n);
+  // At most ceil(w/2) disjoint runs per row, each with two endpoints.
+  const queue=new Uint32Array(2*Math.ceil(w/2)*h);
+  const walls=partitions(raster,oblique), slab=new Uint8Array(n);
+  function paintRuns(used:number,value:0|1){
+    for(let i=0;i<used;i+=2)slab.fill(value,queue[i],queue[i+1]);
+  }
   const tmp=walls.slice();
   // A second pass can recover a service area with lighter partitions.
   // Only accept small closed faces with internal linework and structural
   // borders. Blank courtyards, the sheet frame and exterior remain empty.
-  function serviceArea(size:number) {
+  function serviceArea(size:number,used:number) {
     if (size>n*.012) return false;
     let ink=0, evidence=0, dark=0;
-    for (let i=0;i<size;i++) {
-      const k=queue[i], p=pixels[k];
+    for(let i=0;i<used;i+=2)for(let k=queue[i];k<queue[i+1];k++){
+      const p=pixels[k];
       const intensity=(p&255)+((p>>>8)&255)+((p>>>16)&255);
       if (intensity<3*205) ink++;
       if (walls[k-1]||walls[k+1]||walls[k-w]||walls[k+w]) evidence++;
@@ -290,25 +294,25 @@ export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnal
     }
     return ink>=size*.03 && evidence>=Math.sqrt(size)*.5 && dark<=size*.6;
   }
-  components(tmp,w,queue,(size,border)=>{
+  components(tmp,w,queue,(size,border,used)=>{
     if (border || size<8 || size>n*.65) return;
     let rooms=0, terraces=0;
-    for (let i=0;i<size;i++) {
-      const weight=support[queue[i]];
+    for(let i=0;i<used;i+=2)for(let k=queue[i];k<queue[i+1];k++){
+      const weight=support[k];
       if (weight===2) rooms++;
       else if (weight===1) terraces++;
     }
-    if (rooms<size*.3 && terraces<size*.6 && !(oblique && serviceArea(size))) return;
-    for (let i=0;i<size;i++) slab[queue[i]]=1;
+    if (rooms<size*.3 && terraces<size*.6 && !(oblique && serviceArea(size,used))) return;
+    paintRuns(used,1);
   });
   if (!oblique) {
     for (let i=0;i<n;i++) {
       const p=pixels[i];
       tmp[i]=(p&255)+((p>>>8)&255)+((p>>>16)&255)<3*155 ? 1 : 0;
     }
-    components(tmp,w,queue,(size,border)=>{
-      if (border || size<8 || !serviceArea(size)) return;
-      for (let i=0;i<size;i++) slab[queue[i]]=1;
+    components(tmp,w,queue,(size,border,used)=>{
+      if (border || size<8 || !serviceArea(size,used)) return;
+      paintRuns(used,1);
     });
   } else {
     // In a slanted suite the detection pass on the undistorted sheet
@@ -363,11 +367,13 @@ export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnal
     tmp.fill(0);
     supportMask(w,h,{...analysis,interiors:[]},repairs,tmp,1);
     const outside=slab.slice();
-    components(outside,w,queue,(size,border)=>{
+    components(outside,w,queue,(size,border,used)=>{
       let touched=false;
-      for(let i=0;i<size&&!touched;i++)touched=!!tmp[queue[i]];
-      if(!touched||(!border&&!serviceArea(size)))return;
-      for(let i=0;i<size;i++)if(tmp[queue[i]])slab[queue[i]]=1;
+      for(let i=0;i<used&&!touched;i+=2){
+        for(let k=queue[i];k<queue[i+1];k++)if(tmp[k]){touched=true;break;}
+      }
+      if(!touched||(!border&&!serviceArea(size,used)))return;
+      for(let i=0;i<used;i+=2)for(let k=queue[i];k<queue[i+1];k++)if(tmp[k])slab[k]=1;
     });
   }
   // Add only actual wall ink beside a verified cell. Closing is restricted
@@ -384,8 +390,8 @@ export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnal
     original.set(slab);
     filter(slab,tmp,w,gap,true);
     filter(slab,tmp,w,gap,false);
-    components(original,w,queue,(size,border)=>{
-      if (border) for (let i=0;i<size;i++) slab[queue[i]]=0;
+    components(original,w,queue,(_size,border,used)=>{
+      if(border)paintRuns(used,0);
     });
   }
   // A diagonal support can have only a three-pixel core after projection.
@@ -394,10 +400,10 @@ export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnal
   filter(slab,tmp,w,radius,true);
   // A terrace, a stamp or a detached run may not seed a second building.
   for (let i=0;i<n;i++) tmp[i]=1-slab[i];
-  components(tmp,w,queue,(size,border)=>{
+  components(tmp,w,queue,(size,border,used)=>{
     let count=0;
-    for (let i=0;i<size;i++) if (support[queue[i]]===2) count++;
-    if (border || count<Math.max(8,size*.1)) for (let i=0;i<size;i++) slab[queue[i]]=0;
+    for(let i=0;i<used;i+=2)for(let k=queue[i];k<queue[i+1];k++)if(support[k]===2)count++;
+    if (border || count<Math.max(8,size*.1)) paintRuns(used,0);
   });
   const rings=boundaries(slab,w,h);
   if(rings.length)bays.push(...enclosures);

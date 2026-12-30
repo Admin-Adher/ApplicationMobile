@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState, useRef } from 'react';
+import {launchVolume,type VolumeLaunch,type VolumeRequest} from './volume-launch';
 import {connectChecks} from './volume-share';
 import { supabaseBrowser } from '../../../lib/supabase-browser';
 import type { Lang } from '../../../../lib/copilot/contracts';
@@ -76,7 +77,22 @@ async function shapeKey(input:unknown[]){
   }catch{return '';}
 }
 
-export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:(step:Phase)=>void,memo?:ReturnType<typeof shapeMemo>):Promise<SheetGeometry> {
+async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,token:string,signal:AbortSignal){
+  const {requestPlanFile}=await import('../copilot/plan-file-client');
+  signal.throwIfAborted();
+  return requestPlanFile({task:'plan',projectId,planId,page,lang},{
+    Authorization:'Bearer '+token,'X-BuildTrack-Client':'web',
+    'X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
+  },signal,false);
+}
+
+export function startVolumeRead(scope:VolumeRequest){
+  void import('./volume-tools').catch(()=>undefined);
+  return launchVolume(scope,sessionFor,requestVolumeFile);
+}
+
+export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:(step:Phase)=>void,
+  memo?:ReturnType<typeof shapeMemo>,launch?:VolumeLaunch):Promise<SheetGeometry> {
   const { userId, projectId, planId, page, lang, pilotUrl } = ticket;
   signal.throwIfAborted();
   if (!projectId || !userId || !planId || !ticket.revision || !Number.isSafeInteger(page) ||
@@ -103,8 +119,8 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
     phase?.('geometry');
     result = await sheetGeometry(ticket,part.analysis,{version:0,revisions:[]},[],lang,undefined,part.images?.[0]);
   } else {
-    const [{ requestPlanFile },{ preparedPart },{ initialReviews }] = await Promise.all([
-      import('../copilot/plan-file-client'),import('../../../../lib/copilot/prepared-plan'),
+    const [{ preparedPart },{ initialReviews }] = await Promise.all([
+      import('../../../../lib/copilot/prepared-plan'),
       import('../../../../lib/copilot/plan-initial-reviews'),
     ]);
     signal.throwIfAborted();
@@ -128,10 +144,8 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
     // Fetch only the reconstruction code while the file grant is pending.
     // No PDF or analysis is read here. Retry the normal import on demand.
     if(!memo?.has())void import('./volume-tools').catch(()=>undefined);
-    const file = await readGrant(() => requestPlanFile({task:'plan',projectId,planId,page,lang},{
-      Authorization:'Bearer ' + session.access_token, 'X-BuildTrack-Client':'web',
-      'X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
-    },signal,false));
+    const file=await readGrant(()=>(ticket.currentUrl?launch?.take(ticket,session.access_token,signal):undefined)
+      ??requestVolumeFile(ticket,session.access_token,signal));
     signal.throwIfAborted();
     const registry=!ticket.currentUrl&&!ticket.revision.startsWith('btmedia://')
       ? await readGrant(() => companionGrant(ticket,session.access_token,signal)):undefined;
@@ -205,7 +219,7 @@ export async function syncChecks(owner:string,body:object,signal:AbortSignal){
   return mask;
 }
 
-function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: number, extra: boolean) {
+function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: number, extra: boolean,launch?:VolumeLaunch) {
   const { userId, lang } = input;
   const {projectId,planId,label,revision,version,building,currentUrl,page=1} = sheet ?? {};
   const pilotUrl = extra ? undefined : input.pilotUrl;
@@ -248,7 +262,7 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
       void mountedVolume(ticket,mounted.current,draft.signal).then(preview=>{
         if(preview&&!signal.aborted&&!draft.signal.aborted)setLocal({ticket,preview});
       }).catch(()=>{ /* The standard read is independent of the local preview. */ });
-    },memo?.has()?1150:400):undefined;
+    },memo?.has()?1150:launch&&!attempt?850:400):undefined;
     const stopDraft=()=>{clearTimeout(timer);draft.abort();};
     signal.addEventListener('abort',stopDraft,{once:true});
     const deny = () => {
@@ -270,7 +284,7 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
       void readVolumeSheet(ticket,signal,phase=>{
         if(phase==='reading'||phase==='geometry')stopDraft();
         if(!signal.aborted)setLast({ticket,phase});
-      },memo).then(result => {
+      },memo,attempt===0?launch:undefined).then(result => {
         stopDraft();
         if(signal.aborted)return;
         setLocal(undefined);setLast({ticket,result});
@@ -301,17 +315,17 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
       window.removeEventListener('pagehide',deny);
       document.removeEventListener('visibilitychange',hide);
     };
-  },[ticket,userId,extra,memo]);
+  },[ticket,userId,extra,memo,launch,attempt]);
   if (!ticket) return {loading:false,error:enabled ? 'FORBIDDEN' : undefined};
   if (last?.ticket !== ticket) return {loading:true};
   if (last.phase) return {loading:true,phase:last.phase,preview:local?.ticket===ticket?local.preview:undefined};
   return {loading:false,result:last.result,error:last.error};
 }
 
-export function useVolumeSource(input:VolumeInput) {
+export function useVolumeSource(input:VolumeInput,launch?:VolumeLaunch) {
   const {lang,other,pins,page=1,enabled} = input;
   const [attempt,setAttempt] = useState(0);
-  const primary = useSheet(input,input,attempt,false);
+  const primary = useSheet(input,input,attempt,false,launch);
   const pair = other && primary.result && input.pilotUrl === undefined && adjacentSheets(input,other)
     ? other : undefined;
   const secondary = useSheet(input,pair,attempt,true);

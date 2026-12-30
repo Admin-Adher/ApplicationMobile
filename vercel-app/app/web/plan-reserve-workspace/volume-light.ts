@@ -1,3 +1,4 @@
+import { wallEnds } from './volume-jamb-ends';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { ProjectedFloor } from './volume-geometry';
 
@@ -40,13 +41,13 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
   }
   // Extrude a strip of fixed physical thickness, including the end returns.
-  function strip(a:Point,b:Point,gauge:number,from=0,to=1,body=white,lid=crown,extend=0) {
+  function strip(a:Point,b:Point,gauge:number,from=0,to=1,body=white,lid=crown,extend=0,finish=extend) {
     const dx=b.x-a.x,dy=(b.y-a.y)/sine,len=Math.hypot(dx,dy);
     if(!(len>.01))return;
     const u=dx/len,v=dy/len;
     const point=(p:Point,side:number,end:number)=>({
-      x:p.x+u*end*extend-v*side*gauge*.5,
-      y:p.y+(v*end*extend+u*side*gauge*.5)*sine,
+      x:p.x+u*end*(end<0?extend:finish)-v*side*gauge*.5,
+      y:p.y+(v*end*(end<0?extend:finish)+u*side*gauge*.5)*sine,
     });
     const ring=[point(a,-1,-1),point(b,-1,1),point(b,1,1),point(a,1,-1)];
     const lift=(p:Point,f:number)=>({x:p.x,y:p.y-f*rise,z:f*rise});
@@ -553,7 +554,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);
       for(const table of f.tables)mesh.roundTable(table.map(screen));
       for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
-      for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,1,undefined,undefined,gauge*scale*.32);
+      const cap=wallEnds([...f.doors,...f.passages,...f.halls,...f.sideAccess,...f.suiteAccess,...f.slidingAccess],f.tilt,gauge*scale);
+      for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,1,undefined,undefined,cap(a,b),cap(b,a));
       for(const {a,b} of f.jambs)mesh.jamb(screen(a),screen(b),gauge*scale);
       for(const {a,b} of [...f.doors,...f.passages])mesh.doorway(screen(a),screen(b),gauge*scale);
       mesh.finish();

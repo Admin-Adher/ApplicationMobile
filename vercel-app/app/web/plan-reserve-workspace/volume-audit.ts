@@ -608,10 +608,22 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
     }
     // Check both ends of a double vanity independently. Access through
     // an adjacent dressing is not evidence that the next doorway is clear.
-    const vanity=vanityDoors(sheet,final.level,connectingGate);
+    const previousDoors=final.level.doors??[];
+    const generated=previousDoors.filter(d=>!level.doors?.includes(d));
+    const vanity=vanityDoors(sheet,final.level,connectingGate,generated);
     if(vanity.walls!==final.level.structuralWalls&&vanity.walls.every(s=>valid(s.a)&&valid(s.b)&&dist(s.a,s.b)>0)){
-      const through={...final.level,structuralWalls:vanity.walls,doors:[...final.level.doors??[],...vanity.gaps]};
-      if(!measure(through,false).flags.size)final.level=through;
+      const through={...final.level,structuralWalls:vanity.walls,doors:[...vanity.doors,...vanity.gaps]};
+      if(!measure(through,false).flags.size){
+        final.level=through;
+        // The review marker must follow the actual cut without recording
+        // another correction or moving a door supplied by the caller.
+        vanity.doors.forEach((door,i)=>{
+          const old=previousDoors[i];
+          if(old===door)return;
+          const id='door/'+spanId(old.a,old.b);
+          if(before.flags.has(id))before.positions.set(id,mix(door.a,door.b,.5));
+        });
+      }
     }
     const restored=(final.level.doors??[]).slice(existing.length);
     coverage.interior+=restored.length;

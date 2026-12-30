@@ -7,16 +7,12 @@ const length=(run:Run)=>run.end-run.start;
 
 // Scan only the even-odd slab. Exclude thin gridlines, furniture outlines,
 // dimension strings, plot borders and ink on other drawings of this page.
-function structuralInk({width:w,height:h,pixels}:SheetPixels,rings:Point[][],fine=false) {
+function structuralInk({width:w,height:h}:SheetPixels,rings:Point[][],ink:Uint8Array,fine=false) {
   const edges=rings.flatMap(ring=>ring.map((p,i)=>{
     const q=ring[(i+1)%ring.length];
     return {x:p.x*w/100,y:p.y*h/100,u:q.x*w/100,v:q.y*h/100};
   }));
-  const ink=new Uint8Array(w*h),coords:number[]=[];
-  for(let i=0;i<ink.length;i++) {
-    const p=pixels[i];
-    ink[i]=Number((p&255)+(p>>>8&255)+(p>>>16&255)<3*138);
-  }
+  const coords:number[]=[];
   for(let y=1;y<h-1;y++) {
     const cuts:number[]=[];
     for(const e of edges) if((e.y>y+.5)!==(e.v>y+.5))
@@ -33,6 +29,14 @@ function structuralInk({width:w,height:h,pixels}:SheetPixels,rings:Point[][],fin
   return coords;
 }
 
+// These projections are finite and bounded by twice the sheet extent.
+// Split the integer and fractional parts for exact ties towards +infinity.
+// Adding .5 before flooring would move the double just below .5 to bin 1.
+function nearestBin(value:number) {
+  const lower=Math.floor(value);
+  return lower+Number(value-lower>=.5);
+}
+
 // Vote for the sheet's own wall directions, including rotated wings.
 // A peak is only a direction hypothesis. A continuous run of heavy
 // ink must still be found at that angle before it becomes a wall.
@@ -42,9 +46,9 @@ function directions(xs:Int16Array,ys:Int16Array,extent:number) {
   for(let degree=0;degree<180;degree++) {
     const angle=Math.PI*degree/180,c=Math.cos(angle),s=Math.sin(angle);
     votes.fill(0);
-    for(let i=0;i<xs.length;i++) votes[2*extent+Math.round(ys[i]*c-xs[i]*s)]++;
+    for(let i=0;i<xs.length;i++) votes[2*extent+nearestBin(ys[i]*c-xs[i]*s)]++;
     let score=0;
-    for(const v of votes) score+=v*v;
+    for(let i=0;i<votes.length;i++)score+=votes[i]*votes[i];
     confidence.push(score);
   }
   const scores=confidence.slice(0,90).map((score,i)=>score+confidence[i+90]);
@@ -54,31 +58,38 @@ function directions(xs:Int16Array,ys:Int16Array,extent:number) {
   return [0,...best.map(p=>p.i)].flatMap(i=>[i,i+90]);
 }
 
-function lines(xs:Int16Array,ys:Int16Array,extent:number,degree:number,fine=false) {
+function lines(points:ReturnType<typeof coordinates>,extent:number,degree:number,fine=false) {
   const angle=Math.PI*degree/180,c=Math.cos(angle),s=Math.sin(angle);
-  const sorted=new Uint32Array(xs.length),origin=2*extent,stride=4*extent+3;
-  for(let i=0;i<xs.length;i++) {
-    const normal=origin+Math.round(ys[i]*c-xs[i]*s);
-    sorted[i]=normal*stride+origin+Math.round(xs[i]*c+ys[i]*s);
-  }
-  sorted.sort();
+  // Within a quantized normal, the along-wall coordinate t increases
+  // with the row: Δy = sin(angle) Δt + cos(angle) Δnormal, |Δnormal|<1.
+  // Read each row in the direction of increasing t. This keeps every bin
+  // ordered without allocating and sorting a projection for every pixel.
+  const xs=c<0?points.reversed:points.xs,ys=points.ys;
+  const origin=2*extent,stride=4*extent+3;
+  const starts=new Int16Array(stride),last=new Int16Array(stride),counts=new Uint16Array(stride);
   const candidates: Run[]=[];
   const minimum=Math.max(14,extent*(fine ? .011 : degree%90 ? .014 : .012));
-  let start=0,prev=-10,count=0;
-  for(let i=0;i<=sorted.length;i++) {
-    const v=i<sorted.length ? sorted[i] : Infinity;
-    if(v===prev)continue;
-    if(v-prev>2||Math.floor(prev/stride)!==Math.floor(v/stride)) {
-      if(prev-start>=minimum && count>=.9*(prev-start)) {
-        const normal=Math.floor(prev/stride)-origin;
-        candidates.push({normal,start:start%stride-origin,end:prev%stride-origin,score:count});
-      }
-      start=v;count=0;
-    }
-    prev=v;count++;
+  function finish(bin:number){
+    const len=last[bin]-starts[bin];
+    if(len>=minimum&&counts[bin]>=.9*len)
+      candidates.push({normal:bin-origin,start:starts[bin]-origin,end:last[bin]-origin,score:counts[bin]});
   }
+  for(let i=0;i<xs.length;i++) {
+    const bin=origin+nearestBin(ys[i]*c-xs[i]*s);
+    const t=origin+nearestBin(xs[i]*c+ys[i]*s);
+    if(last[bin]===t)continue;
+    if(t-last[bin]>2){
+      if(counts[bin])finish(bin);
+      starts[bin]=t;
+      counts[bin]=0;
+    }
+    last[bin]=t;
+    counts[bin]++;
+  }
+  for(let i=0;i<stride;i++)finish(i);
   const kept:Run[]=[];
-  for(const candidate of candidates.sort((a,b)=>b.score-a.score)) {
+  // Reproduce the original normal/start order on tied scores.
+  for(const candidate of candidates.sort((a,b)=>b.score-a.score||a.normal-b.normal||a.start-b.start)) {
     const duplicate=kept.some(line=>Math.abs(line.normal-candidate.normal)<Math.max(3,extent*.0055)&&
       Math.min(line.end,candidate.end)-Math.max(line.start,candidate.start)>=length(candidate)*.55);
     if(!duplicate)kept.push(candidate);
@@ -124,6 +135,13 @@ export function traceVolumeWalls(raster:SheetPixels, footprints:Point[][]):WallT
     w*h>4_000_000||w*h!==pixels.length||!footprints.length||footprints.length>1365||
     footprints.reduce((n,r)=>n+r.length,0)>4096||
     footprints.some(r=>r.length<3||r.some(p=>!(p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100))))return [];
+  // The combined sheet and every independent wing use exactly the same
+  // darkness threshold. Reuse this mask only during the current call.
+  const ink=new Uint8Array(w*h);
+  for(let i=0;i<ink.length;i++) {
+    const p=pixels[i];
+    ink[i]=Number((p&255)+(p>>>8&255)+(p>>>16&255)<3*138);
+  }
   // Separate detached wings before voting on their wall directions. An
   // extra stretch of ink in one wing must not suppress a parallel line
   // elsewhere. Retain every hole with its containing ring. Overlapping
@@ -145,7 +163,7 @@ export function traceVolumeWalls(raster:SheetPixels, footprints:Point[][]):WallT
       groups.push(group);
     }
     if(groups.length>1&&groups.length<=8){
-      const result=wallRuns(raster,footprints);
+      const result=wallRuns(raster,footprints,ink);
       // Preserve high-confidence strokes on the combined sheet and add
       // independent orientations only where the global vote missed them.
       const close=(p:Point,line:WallTrace)=>{
@@ -155,7 +173,7 @@ export function traceVolumeWalls(raster:SheetPixels, footprints:Point[][]):WallT
         return Math.hypot(x-u*t,y-v*t)<edge*.5;
       };
       for(const group of groups){
-        for(const line of wallRuns(raster,group.map(b=>b.ring))){
+        for(const line of wallRuns(raster,group.map(b=>b.ring),ink)){
           if(result.length>=480)break;
           if(!result.some(k=>close(line.a,k)&&close(line.b,k)))result.push(line);
         }
@@ -163,23 +181,39 @@ export function traceVolumeWalls(raster:SheetPixels, footprints:Point[][]):WallT
       return result;
     }
   }
-  return wallRuns(raster,footprints);
+  return wallRuns(raster,footprints,ink);
 }
 
-function wallRuns(raster:SheetPixels, footprints:Point[][]):WallTrace[] {
+function coordinates(indices:number[],width:number){
+  const xs=new Int16Array(indices.length),ys=new Int16Array(indices.length);
+  for(let i=0;i<indices.length;i++){
+    xs[i]=indices[i]%width;
+    ys[i]=Math.floor(indices[i]/width);
+  }
+  const reversed=new Int16Array(indices.length);
+  for(let start=0;start<xs.length;){
+    let end=start+1;
+    while(end<xs.length&&ys[end]===ys[start])end++;
+    for(let i=start;i<end;i++)reversed[i]=xs[end-1-(i-start)];
+    start=end;
+  }
+  return {xs,ys,reversed};
+}
+
+function wallRuns(raster:SheetPixels, footprints:Point[][],mask:Uint8Array):WallTrace[] {
   const {width:w,height:h,pixels}=raster,edge=Math.max(w,h);
-  const ink=structuralInk(raster,footprints);
+  const ink=structuralInk(raster,footprints,mask);
   if(!ink.length)return [];
-  const xs=Int16Array.from(ink,k=>k%w),ys=Int16Array.from(ink,k=>Math.floor(k/w));
-  const dominant=directions(xs,ys,edge);
+  const points=coordinates(ink,w);
+  const dominant=directions(points.xs,points.ys,edge);
   const local=localDirections(footprints,w,h).filter(d=>dominant.every(a=>Math.abs(a-d)>1));
   // Recover fine diagonal strokes separately. Never let a weak edge
   // displace the long structural lines used to register the other storey.
-  const candidates=dominant.flatMap(d=>lines(xs,ys,edge,d)).sort((a,b)=>b.len-a.len);
+  const candidates=dominant.flatMap(d=>lines(points,edge,d)).sort((a,b)=>b.len-a.len);
   if(local.length){
-    const faint=structuralInk(raster,footprints,true);
-    const fx=Int16Array.from(faint,k=>k%w),fy=Int16Array.from(faint,k=>Math.floor(k/w));
-    const extra=local.flatMap(d=>[d,d+90]).flatMap(d=>lines(fx,fy,edge,d,true)).sort((a,b)=>b.len-a.len);
+    const faint=structuralInk(raster,footprints,mask,true);
+    const fine=coordinates(faint,w);
+    const extra=local.flatMap(d=>[d,d+90]).flatMap(d=>lines(fine,edge,d,true)).sort((a,b)=>b.len-a.len);
     if(extra.length<600)candidates.push(...extra);
   }
   if(candidates.length>1200)return [];

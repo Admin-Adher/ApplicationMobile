@@ -346,3 +346,77 @@ describe('Reopening the current prepared sheet',()=>{
     }finally{memo.clear();}
   });
 });
+
+describe('Direct split selection',()=>{
+  const active={...sheet,currentUrl:'https://test.invalid/media'};
+  it('starts on selection, consumes one fresh grant and never reuses it on a second opening',async()=>{
+    const {startVolumeRead,readVolumeSheet}=await reader();
+    auth.mockResolvedValue(session);
+    const send=vi.fn(async(_url:string,_init:RequestInit)=>Response.json(file));
+    vi.stubGlobal('fetch',send);
+    const launch=startVolumeRead(active);
+    try{
+      await vi.waitFor(()=>expect(send).toHaveBeenCalledOnce());
+      expect(send.mock.calls[0][1].cache).toBe('no-store');
+      const opened=await readVolumeSheet(active,signal,undefined,undefined,launch);
+      expect(opened.level.rooms).toHaveLength(1);
+      expect(send).toHaveBeenCalledOnce();
+      await readVolumeSheet(active,signal,undefined,undefined,launch);
+      expect(send).toHaveBeenCalledTimes(2);
+    }finally{launch.dispose();}
+  });
+  it('rejects stale paths on legacy sheets even after the reader authorized an opening',async()=>{
+    const {startVolumeRead,readVolumeSheet}=await reader();
+    const legacy={...active,revision:'legacy',currentUrl:'https://test.invalid/not-the-media'};
+    auth.mockResolvedValue(session);
+    vi.stubGlobal('fetch',vi.fn(async()=>Response.json(file)));
+    const launch=startVolumeRead(legacy);
+    try{
+      await expect(readVolumeSheet(legacy,signal,undefined,undefined,launch)).rejects.toThrow('FORBIDDEN');
+      expect(raw).not.toHaveBeenCalled();
+    }finally{launch.dispose();}
+  });
+  it('does not retry a refused grant or continue across a token change',async()=>{
+    const {startVolumeRead,readVolumeSheet}=await reader();
+    auth.mockResolvedValue(session);
+    const send=vi.fn().mockResolvedValueOnce(new Response('',{status:403})).mockResolvedValueOnce(Response.json(file));
+    vi.stubGlobal('fetch',send);
+    const first=startVolumeRead(active);
+    await expect(readVolumeSheet(active,signal,undefined,undefined,first)).rejects.toThrow('FORBIDDEN');
+    expect(send).toHaveBeenCalledOnce();
+    first.dispose();
+    const second=startVolumeRead(active);
+    await vi.waitFor(()=>expect(send).toHaveBeenCalledTimes(2));
+    auth.mockResolvedValue({data:{session:{...session.data.session,access_token:'changed'}}});
+    await expect(readVolumeSheet(active,signal,undefined,undefined,second)).rejects.toThrow('SESSION');
+    second.dispose();
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+  it('only hands off the requested page, owner, project, revision and language',async()=>{
+    const {startVolumeRead}=await reader();
+    auth.mockResolvedValue(session);
+    vi.stubGlobal('fetch',vi.fn(async()=>Response.json(file)));
+    const launch=startVolumeRead(active);
+    for(const patch of [{planId:'other'},{userId:'other'},{projectId:'other'},{revision:'other'},
+      {version:'other'},{lang:'es' as const},{page:2}]){
+      expect(launch.take({...active,...patch},'test',signal)).toBeUndefined();
+    }
+    await expect(launch.take(active,'test',signal)).resolves.toMatchObject({assetId:'one'});
+    launch.dispose();
+  });
+  it('disposes of an abandoned selection and never keeps an unused response',async()=>{
+    const {startVolumeRead}=await reader();
+    auth.mockResolvedValue(session);
+    vi.useFakeTimers();
+    const send=vi.fn(async()=>Response.json(file));
+    vi.stubGlobal('fetch',send);
+    const abandoned=startVolumeRead(active);
+    abandoned.dispose();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send).not.toHaveBeenCalled();
+    const unused=startVolumeRead(active);
+    await vi.advanceTimersByTimeAsync(12001);
+    expect(unused.take(active,'test',signal)).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

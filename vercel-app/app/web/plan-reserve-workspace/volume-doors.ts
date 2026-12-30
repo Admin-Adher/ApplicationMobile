@@ -3,6 +3,11 @@ import type { WallTrace } from './volume-walls';
 import { entranceSpans } from './volume-entrance';
 import { pairedSwings } from './volume-door-pairs';
 
+const arc=Array.from({length:24},(_,j)=>{
+  const angle=.13+1.31*j/23;
+  return {sin:Math.sin(angle),cos:Math.cos(angle)};
+});
+
 // Normalize the scan to the PDF reader's longest side. Only short swing
 // symbols with a return, a leaf and a solid or dashed arc qualify.
 // These are image-relative bounds, never a physical width measurement.
@@ -44,7 +49,10 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false,pai
     if(corner)for(let i=1;i<L;i++){
       if(Math.min(i,L-i)>33)continue;
       let hits=0;
-      for(let j=3;j<=16;j++)if(ink(i,-s*j)>115)hits++;
+      for(let j=3;j<=16;j++){
+        if(ink(i,-s*j)>115)hits++;
+        if(hits>=12||hits+16-j<12)break;
+      }
       if(hits>=12)stops.push(i);
     }
     let trials=0;
@@ -53,33 +61,40 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false,pai
       const size=Math.abs(b-a),dir=Math.sign(b-a);
       if(size<16||size>30||(gap&&Math.abs(Math.min(a,b)-6)>5))continue;
       if(++trials>256)return select(pairs);
+      if(corner&&(Math.min(b,L-b)<5||!stops.includes(b+dir)||stops.includes(b-dir)))continue;
       // Check contrast inside the sweep, plus continuity of the closed leaf.
+      // Stop only after more failures than the original acceptance
+      // thresholds allow. A gap requires no extra sill evidence.
+      const minClear=corner?34:29,minSill=corner?9:gap?0:7;
       let clear=0,threshold=0;
       for(let i=1;i<=9;i++){
         const t=a+dir*size*i/10;
-        if(Math.max(ink(t,0),ink(t,1.3),ink(t,-1.3))>135)threshold++;
+        if(minSill){
+          if(ink(t,0)>135||ink(t,1.3)>135||ink(t,-1.3)>135)threshold++;
+          if(threshold+9-i<minSill)break;
+        }
         for(let j=1;j<=4;j++)if(ink(t,s*(2+j*size*.115))<55)clear++;
+        if(clear+4*(9-i)<minClear)break;
       }
-      if(corner&&(clear<34||threshold<9||Math.min(b,L-b)<5||!stops.includes(b+dir)||stops.includes(b-dir)))continue;
-      if(clear<29||(!gap&&threshold<7))continue;
+      if(clear<minClear||threshold<minSill)continue;
       // Dense hatching on the reverse side suggests a cupboard or stair
       // annotation against a solid partition rather than a passage.
       let back=0;
-      for(let d=3;d<=15;d+=2)for(let k=1;k<=11;k++)
+      for(let d=3;d<=15&&back<=14;d+=2)for(let k=1;k<=11;k++)
         if(ink(a+dir*size*k/12,-s*d)>100)back++;
       if(back>14)continue;
       // The end of an arc can itself look like a short return. Require
       // an independent straight segment on a fixed perpendicular line.
-      let returnInk=0;
-      for(const dt of [-1,0,1,2*dir,3*dir,4*dir]){
+      let supported=false;
+      if(!corner)for(const dt of [-1,0,1,2*dir,3*dir,4*dir]){
         let marks=0;
         for(let j=3;j<=11;j++)if(ink(b+dt,j*s)>112)marks++;
-        returnInk=Math.max(returnInk,marks);
+        if(marks>=6){supported=true;break;}
       }
       // The opposite end of the opening may meet a straight, filled
       // partition instead of a transverse return. Check for additional
       // thickness outside the symbol, independent of the thin sill.
-      if(!corner&&returnInk<6){
+      if(!corner&&!supported){
         let jamb=0;
         for(let i=2;i<=5;i++){
           let dark=0;
@@ -93,12 +108,12 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false,pai
         let leaf=0,tip=0,contrast=0;
         for(let j=3;j<opening-1;j++){
           const d=s*j;
-          if(Math.max(ink(hinge,d),ink(hinge+.8,d),ink(hinge-.8,d))<95)continue;
+          if(ink(hinge,d)<95&&ink(hinge+.8,d)<95&&ink(hinge-.8,d)<95)continue;
           leaf++;
           if(ink(hinge+dir*3,d)<60)contrast++;
           if(j>=opening*.7)tip++;
         }
-        if(leaf<(opening-4)*.8||tip<2||contrast<opening*.43)continue;
+        if(leaf<(opening-4)*.8||tip<2||contrast<opening*(corner ? .7 : .43))continue;
         // Check a thin quarter-circle in angular sectors. A leaf touching
         // the adjacent wall needs stronger evidence from a continuous arc.
         for(const z of [-2,-1,0,1,2])for(const correction of [-1,0,1]){
@@ -114,8 +129,7 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false,pai
           let hits=0,dark=0,gaps=0,groups=0,active=false;
           const bins=[0,0,0];
           for(let j=0;j<24;j++){
-            const angle=.13+1.31*j/23;
-            const c=dir*Math.sin(angle),d=s*Math.cos(angle);
+            const c=dir*arc[j].sin,d=s*arc[j].cos;
             const at=(dr:number)=>ink(hinge+c*(radius+dr),s*z+d*(radius+dr));
             const peak=Math.max(at(-.67),at(0),at(.67));
             const hit=peak>90&&at(-2.25)<80&&at(2.25)<80;
@@ -126,7 +140,7 @@ function findSwing(sheet:SheetPixels,wall:WallTrace,gap:boolean,corner=false,pai
           const continuous=hits>=16&&bins[0]>=5&&bins[1]>=5&&bins[2]>=3;
           const dashed=hits>=9&&gaps>=3&&groups>=2&&bins[0]>=2&&bins[1]>=3;
           if(corner){
-            if(hits<12||dark<10||groups<3||gaps<6||Math.min(...bins)<3||contrast<opening*.7)continue;
+            if(hits<12||dark<10||groups<3||gaps<6||Math.min(...bins)<3)continue;
           }else if(dark<4||(!continuous&&!dashed)||isolated<4&&(!continuous||hits<18))continue;
           const score=hits+dark+leaf*.3+contrast*.2-Math.abs(correction);
           spans.push({lo:Math.min(a,b)/L,hi:Math.max(a,b)/L,score});
