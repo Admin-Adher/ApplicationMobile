@@ -6,10 +6,12 @@ import { fixtureVoids } from './volume-fixture-voids';
 import { swingVoids } from './volume-swing-voids';
 import { connectedPassages, connectingDoors, joinDoorReturns } from './volume-connecting';
 import { basinWalls } from './volume-basin-walls';
+import { wcLinings } from './volume-wc-lining';
 import { dressingPassages } from './volume-dressing';
 import { entryGrid } from './volume-entry-grid';
 import { insetSuite } from './volume-inset-suite';
 import { galleryLanding } from './volume-gallery-landing';
+import { wcBacking } from './volume-wc-backing';
 import { endBay } from './volume-end-bay';
 import { wetPartitions } from './volume-wet-partitions';
 import { vanityDoors } from './volume-vanity-doors';
@@ -675,6 +677,19 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       }
       before.checked+=Number(!!suite.access)+Number(!!suite.sliding);
     }
+    const linings=wcLinings(sheet,final.level,connectingGate);
+    if(linings.length&&final.level.structuralWalls&&final.level.structuralWalls.length+linings.length<=512){
+      const updated={...final.level,structuralWalls:[...final.level.structuralWalls,...linings]};
+      if(!measure(updated,false).flags.size){
+        final.level=updated;
+        for(const wall of linings){
+          const id='wall/lining/'+spanId(wall.a,wall.b);
+          before.flags.set(id,'wall');
+          before.positions.set(id,mix(wall.a,wall.b,.5));
+          before.checked++;
+        }
+      }
+    }
     const restored=(final.level.doors??[]).slice(existing.length);
     coverage.interior+=restored.length;
     coverage.symbols+=restored.length;
@@ -717,6 +732,19 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       before.checked+=gallery.gaps.length;
       coverage.interior+=gallery.gaps.length;
       coverage.symbols+=gallery.gaps.length;
+    }
+  }
+  if(!options?.conservative&&!final.flags.size&&final.level.structuralWalls&&
+     !['wall','door','stairs','glazing','slab','sanitary','evidence'].some(k=>watch.has(k as Kind))){
+    const backing=wcBacking(sheet,final.level,connectingGate);
+    if(backing&&!measure(backing.updated,false).flags.size){
+      final.level=backing.updated;
+      for(const line of backing.add){
+        const id='wall/backing/'+spanId(line.a,line.b);
+        before.flags.set(id,'wall');
+        before.positions.set(id,mix(line.a,line.b,.5));
+        before.checked++;
+      }
     }
   }
   if(!options?.conservative&&!watch.has('door')&&!watch.has('wall')&&!final.flags.size&&

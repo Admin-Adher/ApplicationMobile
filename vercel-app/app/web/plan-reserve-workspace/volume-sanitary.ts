@@ -96,6 +96,58 @@ function handBasin(pan:Region,at:(t:number,d:number)=>number){
   return best;
 }
 
+// The clear well is only a few pixels wide. Its moments give the front
+// direction, but one antialiased pixel can skew the pan by several degrees.
+// Measure a longer edge behind the tank, independently on both shoulders.
+function backingNormal(x:number,y:number,u:number,v:number,sample:(x:number,y:number)=>number){
+  // Use integer rows (or columns) so each edge crossing is counted once.
+  // The fitted edge is free to be oblique in this frame.
+  const horizontal=Math.abs(u)>Math.abs(v);
+  const a=horizontal?Math.sign(u):0,b=horizontal?0:Math.sign(v);
+  const rough=(a*v-b*u)/(a*u+b*v),angle=Math.atan(rough);
+  const at=(i:number,j:number)=>sample(x+a*i-b*j,y+b*i+a*j);
+  let best:{slope:number;score:number}|undefined;
+  for(const side of [1,-1]){
+    const [left,right]=[-1,1].map(sign=>{
+      const points:{i:number;j:number}[]=[];
+      for(let n=5;n<=12;n++){
+        const j=sign*n,start=Math.round(-rough*j);
+        for(let i=start-9;i<=start+5;i++){
+          const light=at(i+side,j),dark=at(i,j);
+          if(dark<145&&light>=145&&light-dark>40)
+            points.push({i:i+side*((145-dark)/(light-dark)-.5),j});
+        }
+      }
+      return points;
+    });
+    const edges=[...left,...right];
+    for(const l of left)for(const r of right){
+      const m=(r.i-l.i)/(r.j-l.j),offset=l.i-m*l.j;
+      if(offset < -7||offset>3||Math.abs(Math.atan(m)+angle)>.21)continue;
+      // Reject short tank edges, crossings and gaps. Refit the consistent
+      // transitions so the result does not depend on two aliased endpoints.
+      let n=0,neg=0,iSum=0,jSum=0,ij=0,jj=0;
+      for(const {i,j} of edges){
+        if(Math.abs(offset+m*j-i)>=.4)continue;
+        if(j<0)neg++;
+        n++;iSum+=i;jSum+=j;ij+=i*j;jj+=j*j;
+      }
+      if(n<9||neg<3||n-neg<3)continue;
+      const slope=(n*ij-iSum*jSum)/(n*jj-jSum*jSum),mid=(iSum-slope*jSum)/n;
+      const error=Math.abs(Math.atan(slope)+angle);
+      if(mid < -6.5||mid>2.5||error>Math.PI/18)continue;
+      let ink=0;
+      for(let j=-12;j<=12;j++)if(at(Math.round(mid+slope*j),j)<145)ink++;
+      if(ink<22)continue;
+      const score=n+.25*ink-.12*Math.abs(mid)-error;
+      if(!best||score>best.score)best={slope,score};
+    }
+  }
+  if(!best)return;
+  const slope=Math.abs(best.slope)<.009?0:best.slope,len=Math.hypot(1,slope);
+  return {u:(a+b*slope)/len,v:(b-a*slope)/len};
+}
+
 export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
   const result:Sanitary={baths:[],basins:[],toilets:[],bidets:[]};
   const {pixels,width:w,height:h}=sheet;
@@ -124,7 +176,11 @@ export function traceSanitary(sheet:SheetPixels, footprints:Point[][]):Sanitary{
   }
   function place(kind:keyof Sanitary,p:Point,u:number,v:number,length:number,width:number){
     if(centers.some(q=>Math.hypot(p.x-q.x,p.y-q.y)<width*(kind==='basins' ? .96 : .65))||result[kind].length>=96)return;
-    const quad=footprint(p,u,v,length,width);
+    let quad=footprint(p,u,v,length,width);
+    if(quad&&kind==='toilets'){
+      const normal=backingNormal(p.x-u*length/2,p.y-v*length/2,u,v,sample);
+      if(normal)quad=footprint(p,normal.u,normal.v,length,width)??quad;
+    }
     if(quad){centers.push(p);result[kind].push(quad);}
   }
   const axes:Region[]=[];

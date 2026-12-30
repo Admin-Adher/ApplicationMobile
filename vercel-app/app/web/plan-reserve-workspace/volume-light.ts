@@ -6,6 +6,21 @@ type Face=Point & {z:number};
 type RGB=[number,number,number];
 const clamp=(v:number,lo:number,hi:number)=>Math.max(lo,Math.min(hi,v));
 
+// Coordinates in the fixture's projected frame. Keep the shadow in the
+// same frame as the porcelain even when the camera or the room is rotated.
+const tank={left:.05,right:.95,center:.13,depth:.235};
+const pan={center:.615,radius:.38,foot:.65};
+export function panContact([a,b,,d]:Point[],wc:boolean):Point[][]{
+  const at=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
+  const foot=Array.from({length:24},(_,i)=>{
+    const theta=i*Math.PI/12;
+    return at(.5+.49*pan.foot*Math.cos(theta),(wc?pan.center:.5)+(wc?pan.radius:.49)*pan.foot*Math.sin(theta));
+  });
+  if(!wc)return [foot];
+  const front=tank.center+tank.depth/2,back=tank.center-tank.depth/2;
+  return [foot,[at(tank.left,back),at(tank.right,back),at(tank.right,front),at(tank.left,front)]];
+}
+
 // Illustrative supports only. Resolve proximity in the basin's own axes
 // so yaw, foreshortening and zoom cannot change the pairing.
 export function vanityTops(f:ProjectedFloor):Point[][]{
@@ -286,7 +301,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       const power=(x:number)=>Math.sign(x)*Math.abs(x)**round;
       return Array.from({length:n},(_,i)=>{
         const t=2*Math.PI*i/n;
-        const p=pos(.5+.49*radius*power(Math.cos(t)),(wc?.615:.5)+(wc?.38:.49)*radius*power(Math.sin(t)));
+        const p=pos(.5+.49*radius*power(Math.cos(t)),(wc?pan.center:.5)+(wc?pan.radius:.49)*radius*power(Math.sin(t)));
         return {...p,y:p.y-z*rise,z:z*rise};
       });
     };
@@ -299,13 +314,13 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const rim=ring(1,top,wc?1:bidet?.82:.38);
     const lip=ring(wc?.66:.79,top,tub?.57:1);
     const well=ring(wc?.42:.66,top-.036,tub?.57:1);
-    join(ring(wc||bidet?.65:.92,tub||wc||bidet?0:top-.075,wc||bidet?1:.38),rim,porcelain,false);
+    join(ring(wc||bidet?pan.foot:.92,tub||wc||bidet?0:top-.075,wc||bidet?1:.38),rim,porcelain,false);
     face(well,bowl,1,true);
     join(well,lip,porcelain,false);
     join(lip,rim,crown,true);
     if(wc){
-      strip(pos(.05,.13),pos(.95,.13),depth*.235,0,.285,porcelain,crown);
-      strip(pos(.44,.13),pos(.56,.13),depth*.05,.285,.289,chrome,chrome);
+      strip(pos(tank.left,tank.center),pos(tank.right,tank.center),depth*tank.depth,0,.285,porcelain,crown);
+      strip(pos(.44,tank.center),pos(.56,tank.center),depth*.05,.285,.289,chrome,chrome);
     }else{
       strip(pos(.455,.085),pos(.545,.085),depth*.075,top,top+.035,chrome,chrome);
       strip(pos(.47,.165),pos(.53,.165),depth*.19,top+.025,top+.035,chrome,chrome);
@@ -557,7 +572,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         };
         const lounge=[...f.sofas,...f.lowTables].map(r=>inset(r,.85));
         for(const chair of [...f.armchairs,...f.sideTables])lounge.push(inset(chair,.59));
-        ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...vanities.map(r=>inset(r,.8)),...f.toilets,...f.bidets,...f.beds,
+        ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...vanities.map(r=>inset(r,.8)),
+          ...f.toilets.flatMap(q=>panContact(q,true)),...f.bidets.flatMap(q=>panContact(q,false)),...f.beds,
           ...lounge,...f.loungers,...f.chairs,...f.coffeeTables]));
         ctx.restore();
       }

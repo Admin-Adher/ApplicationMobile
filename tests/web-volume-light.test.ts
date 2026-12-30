@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lightBuffer } from '../vercel-app/app/web/plan-reserve-workspace/volume-light';
+import { lightBuffer, panContact } from '../vercel-app/app/web/plan-reserve-workspace/volume-light';
 import { prepareVolumes, projectVolumes, initialCamera, type VolumeLevel } from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
 import { traceVolumeWalls } from '../vercel-app/app/web/plan-reserve-workspace/volume-walls';
 
@@ -119,6 +119,18 @@ describe('Terrace furniture',()=>{
 });
 
 describe('Bathroom fixtures',()=>{
+  it.each([-1,1])('casts a curved foot and a separate tank on the correct side of the partition, sign %i',sign=>{
+    const at=(u:number,v:number)=>({x:100+sign*(v*60+u*5),y:25+u*22-v*6});
+    const outline=[at(0,0),at(1,0),at(1,1),at(0,1)];
+    const [foot,cistern]=panContact(outline,true);
+    expect(foot.length).toBeGreaterThan(12);
+    expect(cistern).toHaveLength(4);
+    const span=(ring:typeof foot)=>ring.map(p=>(p.x-100)*sign);
+    expect(Math.max(...span(cistern))).toBeLessThan(Math.min(...span(foot)));
+    expect(Math.min(...span(cistern))).toBeGreaterThan(0);
+    expect(Math.max(...span(foot))).toBeLessThan(60);
+    expect(panContact(outline,false)).toHaveLength(1);
+  });
   it.each(['baths','basins','toilets','bidets'] as const)('shows a recessed bowl and respects the measured width for %s',kind=>{
     const t=target();
     t.buffer.fixture([{x:25,y:24},{x:75,y:24},{x:75,y:80},{x:25,y:80}],kind);
