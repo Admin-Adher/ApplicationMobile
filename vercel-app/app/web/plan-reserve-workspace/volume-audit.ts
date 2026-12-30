@@ -8,6 +8,8 @@ import { connectedPassages, connectingDoors, joinDoorReturns } from './volume-co
 import { basinWalls } from './volume-basin-walls';
 import { dressingPassages } from './volume-dressing';
 import { entryGrid } from './volume-entry-grid';
+import { insetSuite } from './volume-inset-suite';
+import { galleryLanding } from './volume-gallery-landing';
 import { endBay } from './volume-end-bay';
 import { wetPartitions } from './volume-wet-partitions';
 import { vanityDoors } from './volume-vanity-doors';
@@ -662,6 +664,17 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
         }
       }
     }
+    const suite=insetSuite(sheet,final.level,connectingGate);
+    if(suite&&suite.updated.structuralWalls.length<=512&&!measure(suite.updated,false).flags.size){
+      final.level=suite.updated;
+      for(const wall of suite.add){
+        const id='wall/inset/'+spanId(wall.a,wall.b);
+        before.flags.set(id,'wall');
+        before.positions.set(id,mix(wall.a,wall.b,.5));
+        before.checked++;
+      }
+      before.checked+=Number(!!suite.access)+Number(!!suite.sliding);
+    }
     const restored=(final.level.doors??[]).slice(existing.length);
     coverage.interior+=restored.length;
     coverage.symbols+=restored.length;
@@ -688,6 +701,22 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       if(bay.bare)corrected('glazing',bay.bare);
       coverage.interior+=bay.gaps.length;
       coverage.symbols+=bay.gaps.length;
+    }
+  }
+  if(!options?.conservative&&!final.flags.size&&final.level.structuralWalls&&
+     !['wall','door','stairs','glazing','slab','sanitary','evidence'].some(k=>watch.has(k as Kind))){
+    const gallery=galleryLanding(sheet,final.level,connectingGate);
+    if(gallery&&!measure(gallery.updated,false).flags.size){
+      final.level=gallery.updated;
+      for(const line of gallery.repairs){
+        const id='wall/gallery/'+spanId(line.a,line.b);
+        before.flags.set(id,'wall');
+        before.positions.set(id,mix(line.a,line.b,.5));
+        before.checked++;
+      }
+      before.checked+=gallery.gaps.length;
+      coverage.interior+=gallery.gaps.length;
+      coverage.symbols+=gallery.gaps.length;
     }
   }
   if(!options?.conservative&&!watch.has('door')&&!watch.has('wall')&&!final.flags.size&&

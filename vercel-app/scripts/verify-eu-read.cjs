@@ -12,7 +12,24 @@ const tag = (s,k) => (s.split('<'+k+'>')[1]?.split('</'+k+'>')[0] || '')
   .replaceAll('&apos;', "'").replaceAll('&amp;', '&');
 const safe = key => !!key && !/[\\?#\x00-\x1f\x7f]/.test(key) &&
   key.split('/').every(s=>s && s!=='.' && s!=='..');
-async function collect(client,root,web,plan,active) {
+// The preview stores private, content-addressed manifests in the document
+// bucket. Pin their entire inventory separately. Never issue a browser URL
+// for metadata, treating even the smallest manifest as a sample PDF.
+const bindingPin='1f02a7147ed1f05d6d82ec42247813a0b97a625cd7796ae222ea5ccf55f9f316';
+function documentInventory(items,expected) {
+  const documents=[],metadata=[];
+  for(const item of items){
+    const {key,n,etag}=item;
+    if(!key.startsWith('private/pr197/')){documents.push(item);continue;}
+    check(/^private\/pr197\/bindings-v2\/[a-f0-9]{64}\/[a-f0-9]{64}\.json$/.test(key) && n<=2048);
+    metadata.push([sha(key),n,etag]);
+  }
+  metadata.sort(([a],[b])=>a<b?-1:a>b?1:0);
+  check(documents.length>0 && metadata.length>0 &&
+    new Set(metadata.map(m=>m[0])).size===metadata.length && sha(JSON.stringify(metadata))===expected);
+  return documents;
+}
+async function collect(client,root,web,plan,active,split=false) {
   const request = await client.sign(root+'?list-type=2&max-keys=1000');
   const response = await fetch(request,{redirect:'error',signal:AbortSignal.timeout(12000)});
   check(response.status===200);
@@ -25,7 +42,8 @@ async function collect(client,root,web,plan,active) {
     return {key,n,etag};
   });
   check(items.length>0 && items.length===Number(tag(xml,'KeyCount')));
-  const sample=items.reduce((a,b)=>a.n<b.n?a:b);
+  const media=plan && split ? documentInventory(items,bindingPin) : items;
+  const sample=media.reduce((a,b)=>a.n<b.n?a:b);
   const url = new URL(root+'/'+sample.key.split('/').map(encodeURIComponent).join('/'));
   // Exercise the same conditional request as the runtime reader. A
   // successful GET alone would not prove the If-Match precondition works.
@@ -56,7 +74,7 @@ async function collect(client,root,web,plan,active) {
   if(active && !plan)check(r.headers.get('content-type')?.split(';')[0].trim().toLowerCase()==='image/jpeg');
   const buffer=Buffer.from(await r.arrayBuffer());
   check(buffer.length===sample.n && createHash('md5').update(buffer).digest('hex')===sample.etag);
-  return items.map(({key,n,etag})=>[sha(key),n,etag,plan]);
+  return media.map(({key,n,etag})=>[sha(key),n,etag,plan]);
 }
 async function build(env=process.env) {
   const {BT_EU_ACCOUNT:account,BT_EU_PLANS:plans,BT_EU_MEDIA:media,
@@ -76,7 +94,8 @@ async function build(env=process.env) {
   const base='https://'+account+'.eu.r2.cloudflarestorage.com/';
   // Drain both probes even when one rejects. Do not leave an in-flight
   // signed request behind a failed build or a restored test transport.
-  const results=await Promise.allSettled([collect(client,base+plans,web,true,active),collect(client,base+media,web,false,active)]);
+  const split=env.VERCEL_ENV==='preview' && env.VERCEL_GIT_COMMIT_REF==='perf/mobile-drawing-refresh-pressure' && active;
+  const results=await Promise.allSettled([collect(client,base+plans,web,true,active,split),collect(client,base+media,web,false,active)]);
   check(results.every(r=>r.status==='fulfilled'));
   const [a,b]=results.map(r=>r.value);
   const list=a.concat(b).sort(([x],[y])=>x<y?-1:x>y?1:0);
@@ -101,4 +120,4 @@ if(require.main===module){
     }).catch(()=>{console.error('[eu-read] validation failed');process.exitCode=1;});
   }
 }
-module.exports={build};
+module.exports={build,documentInventory};
