@@ -21,7 +21,7 @@ export function serviceStair(sheet:SheetPixels,level:VolumeLevel,gate:(gap:WallT
   const px=(p:Point)=>({x:p.x*w/100/scale,y:p.y*h/100/scale});
   for(const [index,poly] of stairs.entries()){
     const run=level.stairRuns?.[index];
-    if(poly.length!==4||!run?.ascent||run.steps<12||run.steps>32)continue;
+    if(poly.length!==4||!run?.ascent||run.arrival||run.steps<12||run.steps>32)continue;
     for(const mirror of [false,true]){
       const start=run.ascent===1?(mirror?2:3):(mirror?1:0);
       const a=px(poly[start]),b=px(poly[start^1]),d=px(poly[3-start]);
@@ -227,7 +227,11 @@ export function serviceStair(sheet:SheetPixels,level:VolumeLevel,gate:(gap:WallT
       const beside=local.filter(l=>l.X-l.x<.6&&l.x<flank-2&&l.x>flank-10&&l.y<=headY&&l.Y>foot);
       if(beside.length===1){
         for(const tip of horizontal){
-          if(Math.abs(tip.x-beside[0].x)>.5||Math.abs(tip.X-flank)>.5||foot-tip.y<4||foot-tip.y>10||
+          // Up to two printed treads obscured by a label can now be
+          // recovered below this stroke. Require pitch agreement there.
+          const offset=foot-tip.y;
+          if(Math.abs(tip.x-beside[0].x)>.5||Math.abs(tip.X-flank)>.5||offset<4||
+             (offset>10&&![2,3].some(n=>Math.abs(offset-n*span/run.steps)<1.25))||
              blocked(tip)||count(k=>[-3,0,3].every(z=>dark(tip.x+k*(flank-tip.x),tip.y+z,170)))<18||
              count(k=>{
                const s=flank+2+k*width*.28;

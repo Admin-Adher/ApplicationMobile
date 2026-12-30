@@ -656,14 +656,45 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     const at=(p:Point,q:Point,t:number)=>({x:p.x+(q.x-p.x)*t,y:p.y+(q.y-p.y)*t});
     const depth=Math.hypot(d.x-a.x,(d.y-a.y)/sine)/steps;
     if(!(depth>0))return;
-    const riser:RGB=blue?[130,153,190]:[154,137,116];
-    const tread:RGB=blue?[212,228,251]:[228,213,191];
-    const lip:RGB=blue?[140,161,205]:[168,145,120];
+    const width=Math.hypot(b.x-a.x,(b.y-a.y)/sine);
+    if(!(width>0&&factor>0&&factor<=4))return;
+    const riser:RGB=blue?[111,134,170]:[155,130,101];
+    const lip:RGB=blue?[100,124,170]:[125,100,75];
+    const step=factor/steps;
     for(let i=0;i<steps;i++){
-      const along=(i+.5)/steps, z=factor*(ascent===1?i+1:steps-i)/steps;
-      strip(at(a,d,along),at(b,c,along),depth*1.005,0,z,riser,tread);
+      const along=(i+.5)/steps, z=step*(ascent===1?i+1:steps-i);
+      const shade=Math.round((1-z/factor)*50);
+      const tread:RGB=blue?[222-shade,236-shade,255-shade]:[247-shade,231-shade,210-shade];
+      // The stair slab follows the slope. A solid triangular block would
+      // close the entire space beneath a flight when seen from the side.
+      strip(at(a,d,along),at(b,c,along),depth*1.005,Math.max(0,z-step*2.15),z,riser,tread);
       const nose=along-ascent*.415/steps;
-      strip(at(a,d,nose),at(b,c,nose),depth*.165,z-.006,z,riser,lip);
+      strip(at(a,d,nose),at(b,c,nose),depth*.16,z-step*.15,z,riser,lip);
+    }
+    if(width<5 || steps<5)return;
+    // Illustrative slim handrails and supports, inside the detected width.
+    // All interpolations stay in the local frame even after a camera orbit.
+    const metal:RGB=blue?[49,78,125]:[78,75,69];
+    const glint:RGB=blue?[141,167,197]:[189,169,137];
+    const railHeight=Math.min(.32*unit,.36*factor), gauge=Math.min(width*.043,depth*.17);
+    for(const side of [.052,.948]){
+      const start=at(a,b,side),end=at(d,c,side);
+      const support=(i:number)=>{
+        const p=at(start,end,(i+.5)/steps);
+        const z=step*(ascent===1?i+1:steps-i);
+        const half=gauge/(2*width);
+        const v=at(a,d,(i+.5)/steps),w=at(b,c,(i+.5)/steps);
+        strip(at(v,w,side-half),at(v,w,side+half),gauge,z,z+railHeight,metal,glint);
+        return {...p,y:p.y-(z+railHeight)*rise,z:(z+railHeight)*rise};
+      };
+      const low=support(0),high=support(steps-1);
+      const pieces=Math.ceil((steps-1)/5);
+      for(let j=1;j<pieces;j++)support(Math.round(j*(steps-1)/pieces));
+      const dx=high.x-low.x,dy=high.y-low.y;
+      const h=Math.max(.001,Math.hypot(dx,dy));
+      const shift=(p:Face,s:number)=>({x:p.x-s*gauge*dy/h,y:p.y+s*gauge*dx/h,z:p.z});
+      face([shift(low,-.65),shift(high,-.65),shift(high,.65),shift(low,.65)],metal,1,true);
+      face([shift(low,-.53),shift(high,-.53),shift(high,-.16),shift(low,-.16)],glint,1,true);
     }
   }
   // Short-range contact shadow where a near return meets a wall. Suppress
@@ -699,7 +730,7 @@ function rings(paths:Point[][]) {
 }
 
 export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:number,h:number,
-  padX:number,padY:number,focus:string|undefined,assembled:boolean,moving:boolean) {
+  padX:number,padY:number,focus:string|undefined,assembled:boolean,moving:boolean,inspectStair?:number) {
   if(!(w>0 && h>0 && scene.length && typeof Path2D!=='undefined'))return false;
   const scale=Math.min(moving ? .92 : 1.9,Math.sqrt((moving?600000:2100000)/(w*h)),4096/Math.max(w,h));
   const width=Math.ceil(w*scale),height=Math.ceil(h*scale);
@@ -710,6 +741,39 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
   ctx.setTransform(scale,0,0,scale,padX*scale,padY*scale);
   ctx.clearRect(-padX,-padY,width/scale,height/scale);
   const light=document.createElement('canvas');
+  // Use a local depth origin at the foot of the stairs. In particular,
+  // descending treads sit below the floor's normal zero-depth plane.
+  function flightLayer(ctx:CanvasRenderingContext2D,f:ProjectedFloor,index:number,blue:boolean,cutaway:boolean){
+    const run=f.stairRuns[index],polygon=f.stairs[index];
+    if(!run?.ascent||!polygon)return;
+    const delta=run.arrival ? f.rise*f.stairFactor : 0;
+    const xs=polygon.map(p=>p.x),ys=polygon.map(p=>p.y);
+    const x0=Math.max(0,Math.floor((padX+Math.min(...xs)-2)*scale));
+    const y0=Math.max(0,Math.floor((padY+Math.min(...ys)+delta-f.rise*(f.stairFactor+.4)-2)*scale));
+    const x1=Math.min(width,Math.ceil((padX+Math.max(...xs)+2)*scale));
+    const y1=Math.min(height,Math.ceil((padY+Math.max(...ys)+delta+2)*scale));
+    if(x1<=x0||y1<=y0)return;
+    light.width=x1-x0;light.height=y1-y0;
+    const part=light.getContext('2d',{willReadFrequently:true});
+    if(!part)return;
+    const pixels=part.createImageData(light.width,light.height);
+    const mesh=lightBuffer(light.width,light.height,pixels.data,f.rise*scale,f.tilt,blue,!moving,
+      (f.nominalRise??f.rise)*scale);
+    mesh.stair(polygon.map(p=>({x:(padX+p.x)*scale-x0,y:(padY+p.y+delta)*scale-y0})),run.steps,run.ascent,f.stairFactor);
+    mesh.finish();
+    part.putImageData(pixels,0,0);
+    ctx.save();
+    if(!cutaway){
+      const opening=rings([polygon]);
+      ctx.fillStyle=blue?'#465f82':'#60584e';ctx.fill(opening);
+      ctx.clip(opening);
+    }else if(!moving){
+      ctx.shadowOffsetY=9*scale;ctx.shadowColor='rgba(28,38,53,.22)';ctx.shadowBlur=14*scale;
+    }
+    ctx.resetTransform();
+    ctx.drawImage(light,x0,y0);
+    ctx.restore();
+  }
   const base=scene[0];
   const anchor=base.guides;
   if(anchor && !assembled){
@@ -748,6 +812,15 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     }
     ctx.save();
     ctx.lineJoin='round';
+    const through=assembled?f.stairs.filter((_,i)=>f.stairRuns[i]?.paired):[];
+    ctx.save();
+    if(through.length){
+      // Reveal the existing lower flight through its registered opening.
+      // Clip the slab and its shadows together, including edge openings.
+      const visible=rings(through);
+      visible.rect(-padX,-padY,w,h);
+      ctx.clip(visible,'evenodd');
+    }
     if(f.cover){
       // A low roof plane, not a walkable level. Never add a room, a
       // vertical perimeter or a measurement. Keep stair voids independent.
@@ -882,11 +955,15 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
     }
     ctx.restore();
+    ctx.restore();
     // Without a direction on this sheet keep a recessed stair symbol.
     // Count the visible intervals without guessing a second flight.
     for(const [i,stair] of f.stairs.entries()){
       const run=f.stairRuns[i];
-      if(run?.ascent)continue;
+      if(run?.ascent){
+        if(run.arrival && !(assembled&&run.paired))flightLayer(ctx,f,i,blue,false);
+        continue;
+      }
       const shape=rings([stair]);
       ctx.fillStyle=blue?'#c2d2ef':'#d9c9b4';ctx.fill(shape);
       ctx.strokeStyle=blue?'#637da5':'#857057';ctx.lineWidth=.85;ctx.stroke(shape);
@@ -904,7 +981,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     // Bound the depth and colour allocations to the visible floor.
     const x0=Math.max(0,Math.floor((padX+edge.left-gauge*2)*scale));
     const x1=Math.min(width,Math.ceil((padX+edge.right+gauge*2)*scale));
-    const y0=Math.max(0,Math.floor((padY+edge.top-rise*f.stairFactor-gauge*2)*scale));
+    const upper=f.stairRuns.some(run=>run?.ascent&&!run.arrival)?f.stairFactor+.4:f.stairFactor;
+    const y0=Math.max(0,Math.floor((padY+edge.top-rise*upper-gauge*2)*scale));
     const y1=Math.min(height,Math.ceil((padY+edge.bottom+gauge*2)*scale));
     if(x1>x0 && y1>y0){
       light.width=x1-x0;light.height=y1-y0;
@@ -927,7 +1005,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const {a,b} of f.thresholds)mesh.strip(screen(a),screen(b),gauge*scale,0,.022,[207,206,205],[222,221,219]);
       for(const [i,stair] of f.stairs.entries()){
         const run=f.stairRuns[i];
-        if(run?.ascent)mesh.stair(stair.map(screen),run.steps,run.ascent,f.stairFactor);
+        if(run?.ascent&&!run.arrival)mesh.stair(stair.map(screen),run.steps,run.ascent,f.stairFactor);
       }
       for(const q of f.wardrobes??[])mesh.wardrobe(q.map(screen));
       // Cabinet detectors store the back first. The mesh models the
@@ -1030,6 +1108,15 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         ctx.restore();
       }
     }
+    ctx.restore();
+  }
+  const active=scene.find(f=>f.active);
+  if(active && inspectStair!==undefined && active.stairs[inspectStair] && active.stairRuns[inspectStair]?.ascent){
+    // A selected stair is a cutaway. Keep a faint context for orientation
+    // while showing the complete flight, even behind a wall or upper slab.
+    ctx.save();
+    ctx.fillStyle='rgba(245,247,250,.88)';ctx.fillRect(-padX,-padY,w,h);
+    flightLayer(ctx,active,inspectStair,false,true);
     ctx.restore();
   }
   return true;

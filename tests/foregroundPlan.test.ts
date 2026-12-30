@@ -177,7 +177,24 @@ describe('restoring the selected drawing on a cold workspace', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('caps the entire startup pause at 4500 ms without disabling the next foreground turn', async () => {
+  it('keeps the document turn when slow identity reads consume the first 4.5 seconds',async()=>{
+    vi.useFakeTimers();
+    const queue=createWorkspaceReadQueue(priority,4,false,true);
+    const issue=vi.fn(async()=>{});
+    const jobs=live.map(name=>queue.run(name,async()=>{await new Promise(r=>setTimeout(r,4800));}));
+    jobs.push(queue.run('reserves',issue));
+    await vi.advanceTimersByTimeAsync(4850);
+    const plan=deferred();
+    await vi.advanceTimersByTimeAsync(4149);
+    expect(issue).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(issue).toHaveBeenCalledOnce();
+    plan.release();
+    await Promise.all([...jobs,plan.job]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('caps the post-identity pause at 4500 ms without disabling the next foreground turn', async () => {
     vi.useFakeTimers();
     const queue = createWorkspaceReadQueue(priority, 4, false, true);
     const order: string[] = [];
