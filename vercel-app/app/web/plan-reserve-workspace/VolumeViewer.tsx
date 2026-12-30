@@ -7,7 +7,7 @@ import { volumeGuide, volumePins } from './volume-text';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { fitCamera, modelSpan, readCamera, rememberCamera, type CameraOwner } from './volume-position';
-import { cameraLimits, zoomAt, zoomMax, zoomMin } from './volume-navigation';
+import { cameraLimits, hasModelInk, recoverPan, zoomAt, zoomMax, zoomMin } from './volume-navigation';
 import { useVolumeNavigation } from './use-volume-navigation';
 import { initialCamera, orbitCamera, prepareVolumes, projectVolumes, type Camera, type Inspection, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
 import { WorkspaceIcon } from './WorkspaceChrome';
@@ -350,7 +350,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   const stairIndex=inspect?.kind==='stairs' && current?.stairRuns[inspect.index]?.ascent ? inspect.index:undefined;
   const targetPath=target&&stairIndex===undefined&&(Array.isArray(target)?'M'+target.map(p=>pair(p)).join('L')+'Z':
     'M'+pair(target.a)+'L'+pair(target.b));
-  const closeInspection=()=>{setInspection(undefined);move(initialCamera);};
+  const closeInspection=()=>{setInspection(undefined);setFallback(false);move({...initialCamera});};
   function examine(kind:Inspection['kind'],index=0){
     setInspection({id:activeId,kind,index});
     setDetails(true);setShowInfo(false);setSiteLevel(undefined);setInk(false);
@@ -379,6 +379,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   const canTrace=scene.some(f=>f.texture);
   const drawing=ink && canTrace;
   const previousCamera=useRef(camera);
+  const recovery=useRef<Camera|undefined>(undefined);
   useLayoutEffect(()=>{
     const canvas=paint.current;
     if(!canvas||drawing||!current||fallback)return;
@@ -387,14 +388,29 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     let cancelPaint:(()=>void)|undefined;
     function draw(target:HTMLCanvasElement,quick:boolean) {
       try {
-        if(!paintModel(target,rendered,size.w,size.h,padX,padY,focus,assembled,quick,stairIndex))setFallback(true);
-        else if(!quick && onPainted && size.w>0 && size.h>0)cancelPaint=afterVisiblePaint(target,onPainted);
+        if(!paintModel(target,rendered,size.w,size.h,padX,padY,focus,assembled,quick,stairIndex)){
+          setFallback(true);
+          return;
+        }
+        if(quick)return;
+        if((camera.dx!==0 || camera.dy!==0 || camera.zoom>1) && !hasModelInk(target)){
+          // One retry per empty view. Never count the empty frame as ready
+          // or pull an isolated stair inspection toward another building.
+          const next=!inspection && recovery.current!==camera && recoverPan(rendered,camera,width,height);
+          if(next){recovery.current=next;move(next);}
+          else setFallback(true);
+          return;
+        }
+        recovery.current=undefined;
+        if(onPainted)cancelPaint=afterVisiblePaint(target,onPainted);
       } catch { setFallback(true); }
     }
+    const lost=()=>{cancelPaint?.();setFallback(true);};
+    canvas.addEventListener('contextlost',lost);
     draw(canvas,moving||changing);
     const id=!moving&&changing ? window.setTimeout(()=>draw(canvas,false),145) : undefined;
-    return ()=>{window.clearTimeout(id);cancelPaint?.();};
-  },[drawing,current,fallback,rendered,size.w,size.h,padX,padY,focus,assembled,moving,camera,onPainted,stairIndex]);
+    return ()=>{canvas.removeEventListener('contextlost',lost);window.clearTimeout(id);cancelPaint?.();};
+  },[drawing,current,fallback,rendered,size.w,size.h,padX,padY,focus,assembled,moving,camera,onPainted,stairIndex,width,height,inspection]);
   const groups=pinGroups(showPins ? current?.markers??[] : selected?[selected]:[],selectedPinId);
   const opened=groups.find(g=>g.pins[0].pin.id===popup);
   const partial=floors.length<levels.length || floors.some(f=>f.partial);

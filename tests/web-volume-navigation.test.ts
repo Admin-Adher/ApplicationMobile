@@ -1,9 +1,9 @@
 import {describe,expect,it} from 'vitest';
 import {
-  initialCamera, prepareVolumes, projectVolumes, type Camera, type VolumeLevel,
+  initialCamera, insideRoom, prepareVolumes, projectVolumes, type Camera, type VolumeLevel,
 } from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
 import {
-  cameraLimits, pinch, wheelGesture, zoomAt, zoomMax, zoomMin,
+  cameraLimits, hasModelInk, recoverPan, pinch, wheelGesture, zoomAt, zoomMax, zoomMin,
 } from '../vercel-app/app/web/plan-reserve-workspace/volume-navigation';
 
 type Wheel=Parameters<typeof wheelGesture>[0];
@@ -160,5 +160,74 @@ describe('3D drag limits',()=>{
     expect(floor.edge.bottom).toBeCloseTo((floor.edge.bottom-floor.edge.top+floor.rise)/2,7);
     expect(cameraLimits([],c,160,90)(moved)).toEqual(moved);
     expect(cameraLimits(draw(c),c,0,90)(moved)).toEqual(moved);
+  });
+});
+
+describe('Recovery after a settled frame leaves the drawing outside the viewport',()=>{
+  it('distinguishes an empty bitmap from a small off-centre object and a lost context',()=>{
+    let ink=-1, lost=false, reads=0;
+    const canvas={width:64,height:259,getContext:()=>({
+      isContextLost:()=>lost,
+      getImageData:(x:number,y:number,w:number,h:number)=>{
+        expect(y+h).toBeLessThanOrEqual(259);
+        const data=new Uint8ClampedArray(w*h*4);
+        data[0]=255; // unpainted RGB must not count
+        if(ink>=y && ink<y+h)data[4*((ink-y)*w+5)+3]=255;
+        reads++;
+        return {data};
+      },
+    })} as unknown as HTMLCanvasElement;
+    expect(hasModelInk(canvas)).toBe(false);
+    ink=258;
+    expect(hasModelInk(canvas)).toBe(true);
+    reads=0;
+    ink=129;
+    expect(hasModelInk(canvas)).toBe(true);
+    expect(reads).toBe(1);
+    lost=true;
+    expect(hasModelInk(canvas)).toBe(false);
+    expect(reads).toBe(1);
+  });
+
+  it('restores a real edge of an oblique slab after a diagonal flick at high zoom',()=>{
+    const c={...initialCamera,yaw:-13,elevation:68};
+    const draw=(camera:Camera)=>projectVolumes(floors,camera,600,520,'a',false);
+    const visible=(camera:Camera)=>{
+      const ring=draw(camera)[0].footprints[0];
+      for(let y=5;y<520;y+=10)for(let x=5;x<600;x+=10){
+        if(insideRoom({x,y},ring))return true;
+      }
+      return false;
+    };
+    for(const dx of [-1e8,1e8])for(const dy of [-1e8,1e8]){
+      const outside=cameraLimits(draw(c),c,600,520)({...c,zoom:8,dx,dy});
+      expect(visible(outside)).toBe(false);
+      const next=recoverPan(draw(outside),outside,600,520)!;
+      expect(next).toMatchObject({yaw:c.yaw,elevation:c.elevation,zoom:8});
+      expect(visible(next)).toBe(true);
+    }
+  });
+
+  it('brings back an edge after the comparison divider shrinks the view',()=>{
+    const c={...initialCamera,yaw:-13,elevation:68};
+    const draw=(camera:Camera,w:number)=>projectVolumes(floors,camera,w,w,'a',false);
+    const outside=cameraLimits(draw(c,720),c,720,720)({...c,dx:1e6});
+    const next=recoverPan(draw(outside,240),outside,240,240)!;
+    expect(next.dx).toBeLessThan(outside.dx);
+    expect(next.dy).toBe(outside.dy);
+    expect(next.zoom).toBe(outside.zoom);
+    expect(recoverPan(draw(next,240),next,240,240)).toBeUndefined();
+    expect(recoverPan([],c,240,240)).toBeUndefined();
+  });
+
+  it('targets a nearby perimeter between detached wings and keeps the selected scale',()=>{
+    const wing=(x:number)=>[{x,y:5},{x:x+10,y:5},{x:x+10,y:90},{x,y:90}];
+    const pair=prepareVolumes([{...sheet,footprints:[wing(1),wing(87)]}],'a');
+    const c={...initialCamera,yaw:0,elevation:70,zoom:6};
+    const draw=(camera:Camera)=>projectVolumes(pair,camera,600,360,'a',false);
+    const next=recoverPan(draw(c),c,600,360)!;
+    expect(next.zoom).toBe(6);
+    expect(Math.abs(next.dx)).toBeGreaterThan(0);
+    expect(recoverPan(draw(next),next,600,360)).toBeUndefined();
   });
 });

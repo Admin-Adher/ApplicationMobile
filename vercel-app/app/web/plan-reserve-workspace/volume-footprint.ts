@@ -506,6 +506,7 @@ function restoreMeasured(context:Support,raster:SheetPixels,analysis:PlanAnalysi
     }
     if(marks<depth*3||paper<depth)return false;
     let count=0,line=0,heavy=0,near=0,contact=0,area=0;
+    const spans=[0,0,0,0];
     let gap=0,first=-1,longest=0;
     for(let i=0;i<ps.length;i++){
       const a=ps[i],b=ps[(i+1)%ps.length],dx=b.x-a.x,dy=b.y-a.y;
@@ -513,6 +514,10 @@ function restoreMeasured(context:Support,raster:SheetPixels,analysis:PlanAnalysi
       area+=a.x*b.y-b.x*a.y;
       const length=Math.ceil(Math.hypot(dx,dy)/2);
       if((budget-=length)<0)return false;
+      // The corrected boundary can follow the inner face of a thick
+      // partition. Test fixed parallel offsets over the whole side, never
+      // chase individual dark pixels along text or furniture.
+      const offsets=correction&&depth>2&&length>=extent*.045?new Uint16Array(2*depth+1):undefined;
       for(let j=0;j<length;j++){
         const t=(j+.5)/length,step=Math.abs(dx)>Math.abs(dy)?w:1;
         const k=Math.floor(a.y+t*dy)*w+Math.floor(a.x+t*dx);
@@ -523,7 +528,11 @@ function restoreMeasured(context:Support,raster:SheetPixels,analysis:PlanAnalysi
           if(Math.abs(d)>depth)continue;
           const v=tone(index);
           if(v<220)pale++;
-          if(v<195){dark++;if(Math.abs(d)<=2)edge=true;}
+          if(v<195){
+            dark++;
+            if(Math.abs(d)<=2)edge=true;
+            if(offsets)offsets[d+depth]++;
+          }
         }
         count++;
         if(edge){if(first<0)first=count-1;gap=0;line++;}
@@ -532,6 +541,19 @@ function restoreMeasured(context:Support,raster:SheetPixels,analysis:PlanAnalysi
         if(touch<=distance)near++;
         if(touch<=1)contact++;
       }
+      if(offsets?.some((hits,k)=>hits>=length*.55&&offsets[k+1]>=length*.55)){
+        const side=Math.abs(dx)>Math.abs(dy)?(dx>0?0:1):(dy>0?2:3);
+        spans[side]=Math.max(spans[side],length);
+      }
+    }
+    // Four substantial sides with independent adjacent ink, close floor
+    // support on most of the perimeter and direct contact are all required.
+    if(correction&&spans.every(Boolean)&&spans.reduce((a,b)=>a+b,0)>=.9*count&&
+       Math.abs(area)/2<n*.05&&heavy>=count*.8&&near>=count*.6&&contact>=count*.2&&line>=count*.5){
+      const voidMark=/\b(?:void|opening|vide|trémie|tremie|vac[ií]o|hueco|patio)\b/i;
+      if(voidMark.test(r.label)||analysis.lines?.some(l=>Array.isArray(l)&&typeof l[2]==='string'&&
+         voidMark.test(l[2])&&insideRoom({x:l[0],y:l[1]},r.polygon!)))return false;
+      return true;
     }
     // A server adjustment is not an extracted rim. Require paired or
     // heavy ink along most of its perimeter and never infer adjacent voids.

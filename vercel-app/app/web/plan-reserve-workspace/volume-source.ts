@@ -230,6 +230,15 @@ export async function sheetGeometry(
     rooms=volumeSupportedRooms(raster,analysis,candidates);
     const bays:Bay[]=[];
     const measured=structure===candidates?rooms:volumeSupportedRooms(raster,analysis,structure);
+    // Hiding the only tilted suggestions must not re-admit a background
+    // polygon that failed the printed-rim check on the full drawing.
+    // Apply the same veto only to that exact local polygon, never to a
+    // revised contour, linked label or explicit user confirmation.
+    if(measured.length!==structure.length&&structure!==candidates){
+      const accepted=new Set(measured);
+      const rejected=new Set(structure.filter(r=>!accepted.has(r)).map(r=>r.polygon));
+      rooms=rooms.filter(r=>r.confirmed||r.reference||!rejected.has(r.polygon));
+    }
     // Links may suppress every suggestion in the naming UI. Keep this
     // page's measured support for tracing and checks, never for pin
     // assignment. Require both a printed floor and walls in that case.
