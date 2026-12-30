@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {sheetDigest,exactSheetLink} from '../vercel-app/lib/cloudflare-sheet';
+import {sheetDigest,exactSheetLink,lookupSheetLinks} from '../vercel-app/lib/cloudflare-sheet';
 import {launchVolume} from '../vercel-app/app/web/plan-reserve-workspace/volume-launch';
 import {overlapsSync} from '../vercel-app/app/web/plan-reserve-workspace/plan-timing';
 import {supabaseUrl} from '../vercel-app/lib/supabase-public-config';
@@ -42,8 +42,8 @@ describe('fresh joint sheet grant',()=>{
   it('checks independent links including mixed resource classes, errors and stale objects',async()=>{
     const row={asset_id:'asset',resource_type:'site_plans',resource_id:plan.id,status:'ready',organization_id:'org',
       provider:'r2',bucket:'documents',object_key:'k',legacy_url:plan.uri};
-    const run=(data:unknown[],error=false)=>exactSheetLink({rpc:()=>({abortSignal:async()=>({data,error})})} as never,
-      'owner',plan.uri,row,signal);
+    const run=async(data:unknown[],error=false)=>exactSheetLink(await lookupSheetLinks({rpc:()=>({abortSignal:async()=>({data,error})})} as never,
+      'owner',plan.uri,signal),row);
     expect(await run([row])).toBe(true);
     expect(await run([row],true)).toBe(false);
     expect(await run([])).toBe(false);

@@ -3591,7 +3591,8 @@ function BuildTrackWebWorkspace() {
 
       const plansReady = workspaceTablesForTab('plans').every(table => readyTables.includes(table));
       const queue = createWorkspaceReadQueue(table => workspaceTablesForTab(activeTabRef.current).includes(table) ? 10 :
-        ['chantiers', 'reserves', 'companies', 'site_plans'].includes(table) ? 5 : 0, 4, plansReady, liveLists);
+        ['chantiers', 'reserves', 'companies', 'site_plans'].includes(table) ? 5 :
+        activeTabRef.current==='plans' && ['storage_usage','photos','messages'].includes(table) ? -1 : 0, 4, plansReady, liveLists);
       readQueueRef.current = queue;
       // Storage usage is informational and must never hold the workspace open.
       void queue.run('storage_usage', () => readSupabase(signal => (supabaseBrowser as any).rpc('get_storage_usage_guardrail', {
@@ -11815,11 +11816,13 @@ function useWebPdfAccess(claim: WebPdfClaim | null) {
 // plan hint is passed to it for a delegated PDF.
 function useLegacyPlanMedia(planWorkspace: { shouldLoadDetailMedia: boolean }, selectedPlan: any,
   opening?:ReturnType<typeof startVolumeRead>) {
-  const selectedPlanMediaSource = planWorkspace.shouldLoadDetailMedia
+  const source = planWorkspace.shouldLoadDetailMedia
     ? String(selectedPlan?.uri ?? selectedPlan?.url ?? '').trim()
     : '';
-  const selectedPlanMedia = useCloudflareSheet(selectedPlanMediaSource,selectedPlan?.id,opening);
-  return { source: selectedPlanMediaSource, media: selectedPlanMedia };
+  const joint=useCloudflareSheet(source,selectedPlan?.id,opening);
+  const selectedPlanMediaSource = planWorkspace.shouldLoadDetailMedia && !joint ? source : '';
+  const selectedPlanMedia = usePrivateMediaAccess(selectedPlanMediaSource, { priority: 'critical', planId: selectedPlan?.id });
+  return {source,media:{...(joint??selectedPlanMedia),joint:!!joint}};
 }
 
 function PlansView({

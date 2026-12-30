@@ -77,14 +77,15 @@ async function shapeKey(input:unknown[]){
   }catch{return '';}
 }
 
-async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,token:string,signal:AbortSignal,split=false){
+async function requestVolumeFile({projectId,planId,page,lang,revision}:VolumeRequest,token:string,signal:AbortSignal,split=false){
   const {requestPlanFile}=await import('../copilot/plan-file-client');
   signal.throwIfAborted();
   return requestPlanFile({task:'plan',projectId,planId,page,lang},{
     Authorization:'Bearer '+token,'X-BuildTrack-Client':'web',
     'X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
     ...(split?{'X-BuildTrack-Split':'1'}:{}),
-  },signal,false);
+  },signal,false,undefined,split && revision.length<=1024 &&
+    (legacyPlanRef(revision)||/^btmedia:\/\/[0-9a-f-]{36}$/i.test(revision)) ? revision : undefined);
 }
 
 export function startVolumeRead(scope:VolumeRequest){

@@ -1,6 +1,5 @@
 'use client';
 import {useEffect,useState} from 'react';
-import {usePrivateMediaAccess} from './usePrivateMedia';
 import type {PrivateMediaAccess} from '../../../lib/private-media-client';
 import type {VolumeLaunch} from './volume-launch';
 
@@ -11,8 +10,6 @@ export function useCloudflareSheet(source:string,planId:string|undefined,launch?
   const current=launch && source && planId ? launch : undefined;
   const settled=current && current===result?.launch ? result : undefined;
   const delegated=!!current && (!settled || !!settled.media);
-  const ordinary=usePrivateMediaAccess(delegated?'':source,
-    {priority:'critical',planId:delegated?undefined:planId});
   useEffect(()=>{
     if(!current){setResult(undefined);return;}
     let active=true;
@@ -28,5 +25,5 @@ export function useCloudflareSheet(source:string,planId:string|undefined,launch?
     return ()=>{active=false;clearTimeout(timer);};
   },[current]);
   const loading:PrivateMediaAccess={url:'',managed:true,status:'resolving'};
-  return {...(delegated ? settled?.media??loading : ordinary),joint:delegated};
+  return delegated ? settled?.media??loading : undefined;
 }

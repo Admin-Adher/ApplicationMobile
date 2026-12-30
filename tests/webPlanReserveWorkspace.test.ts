@@ -217,10 +217,10 @@ describe('BuildTrack web plan and reserve workspaces', () => {
     const sheet = read('vercel-app/app/web/plan-reserve-workspace/useCloudflareSheet.ts');
 
     expect(page).toContain('const selectedPlanMediaSource = planWorkspace.shouldLoadDetailMedia');
-    expect(page.replace(/\s/g, '')).toContain('useCloudflareSheet(selectedPlanMediaSource,selectedPlan?.id,opening)');
-    expect(sheet.replace(/\s/g, '')).toContain(
-      "usePrivateMediaAccess(delegated?'':source,{priority:'critical',planId:delegated?undefined:planId})",
-    );
+    expect(page).toContain("usePrivateMediaAccess(selectedPlanMediaSource, { priority: 'critical', planId: selectedPlan?.id })");
+    expect(page).toContain("useCloudflareSheet(source,selectedPlan?.id,opening)");
+    expect(page).toContain("shouldLoadDetailMedia && !joint ? source : ''");
+    expect(sheet).toContain("return delegated ? settled?.media??loading : undefined;");
     const pending = page.split("selectedPlanMedia.status === 'resolving' ? (")[1].split("selectedPlanMedia.status === 'error'")[0];
     expect(pending).toContain('projectId={getChantierId(selectedPlan)}');
     expect(pending).toContain('choice: selectedPlan.id, page: 1');

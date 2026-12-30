@@ -165,7 +165,16 @@ export function parseInput(raw: unknown, fileOnly = false): Input {
 }
 
 export async function readCopilotBody(req: Request, fileOnly = false) {
-  return parseInput(await readJson(req,fileOnly ? 4096 : 3_100_000),fileOnly);
+  const raw=await readJson(req,fileOnly ? 4096 : 3_100_000);
+  const input=parseInput(raw,fileOnly);
+  // A hint for the independent, actor-scoped registry query only. The
+  // service AND the caller-visible row must confirm the same reference.
+  if(fileOnly && input.task==='plan' && req.headers.get('x-buildtrack-split')==='1'
+      && record(raw) && typeof raw.splitRef==='string' && raw.splitRef.length<=1024 &&
+      /^(?:btmedia:\/\/[0-9a-f-]{36}|https:\/\/buildtrack-files\.[a-z0-9-]+\.workers\.dev\/[^?#\s\\]+)$/i.test(raw.splitRef)){
+    return Object.assign(input,{splitRef:raw.splitRef});
+  }
+  return input;
 }
 
 async function readJson(req:Request,limit:number){

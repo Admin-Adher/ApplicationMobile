@@ -14,7 +14,7 @@ import { readPrepared } from './prepared-response';
 import { previewPins } from './copilot-plan';
 import { signAuthorizedObject } from './private-media-server';
 import {euEnabled,readVerifiedReplica} from './eu-replica';
-import {exactSheetLink,sheetDigest} from './cloudflare-sheet';
+import {exactSheetLink,lookupSheetLinks,sheetDigest} from './cloudflare-sheet';
 import { checkRateLimit } from './rateLimit';
 import { checkPrivateMediaClient, createUserScopedClient, verifiedBearer } from './server-auth';
 
@@ -95,6 +95,16 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   if (mode==='active') check(site,'UNAVAILABLE');
   const delegated=mode==='active' && projectId===site;
   const org=process.env.PLAN_READER_V3_ORG;
+  const eu=euEnabled(request.headers.get('x-buildtrack-client'));
+  const refHint=(input as Input & {splitRef?:string}).splitRef;
+  const split=eu && transportV2 && !delegated && !comparison && !member && !recovering &&
+    process.env.VERCEL_ENV==='preview' && process.env.VERCEL_GIT_COMMIT_REF==='perf/mobile-drawing-refresh-pressure' &&
+    request.headers.get('x-buildtrack-client')==='web' && request.headers.get('x-buildtrack-split')==='1';
+  if(split){
+    check(!('is_anonymous' in session.authUser && session.authUser.is_anonymous),'FORBIDDEN');
+    check(checkRateLimit('storage-resolve:'+owner,180,60000).allowed,'RATE');
+  }
+  let links:Row[]|undefined;
   let v:Row, s:Row;
   let visibilityMs=0, resolverMs=0;
   if (delegated) {
@@ -119,12 +129,14 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
       : client.rpc(resolveName,params);
     // A fast sheet change can abandon both requests. Let the upstream
     // transport release them even while it is still receiving a large page.
-    const [visible,service] = await Promise.all([
+    const [visible,service,registry] = await Promise.all([
       Promise.resolve(visibility.abortSignal?.(request.signal) ?? visibility)
         .then(result=>{ visibilityMs=Date.now()-authenticated;return result; }),
       Promise.resolve(resolver.abortSignal?.(request.signal) ?? resolver)
         .then(result=>{ resolverMs=Date.now()-authenticated;return result; }),
+      split && refHint ? lookupSheetLinks(client,owner,refHint,request.signal) : undefined,
     ]);
+    links=registry;
     check(!request.signal.aborted,'NETWORK');
     const errors = [visible.error,service.error].filter(Boolean);
     if (transportV2 && !visible.error && service.error?.code==='PGRST202')
@@ -184,17 +196,15 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   }
   // Single fresh read for the web split view. The approved EU inventory,
   // the live source and the KV manifest must all identify the same bytes.
-  const eu=euEnabled(request.headers.get('x-buildtrack-client'));
-  const joint=eu && separate && !delegated && !comparison && !member && !recovering &&
-    process.env.VERCEL_ENV==='preview' && process.env.VERCEL_GIT_COMMIT_REF==='perf/mobile-drawing-refresh-pressure' &&
-    request.headers.get('x-buildtrack-client')==='web' && request.headers.get('x-buildtrack-split')==='1' &&
+  const joint=split && separate &&
     asset.provider==='r2' && asset.bucket==='documents' && s.prepared.manifest?.store==='kv' &&
     typeof plan.uploaded_at==='string' && !!plan.uploaded_at && typeof s.prepared.etag==='string' &&
     /^[a-f0-9]{32}$/.test(s.prepared.etag);
   const revision={...plan,organization_id:v.org,chantier_id:projectId};
-  if(joint){
-    check(!('is_anonymous' in session.authUser && session.authUser.is_anonymous),'FORBIDDEN');
-    check(checkRateLimit('storage-resolve:'+owner,180,60000).allowed,'RATE');
+  if(joint && refHint){
+    check(refHint===ref,'FORBIDDEN');
+    check(links,'UNAVAILABLE');
+    check(exactSheetLink(links,asset),'FORBIDDEN');
   }
   const [url,prepared,linked]=await Promise.all([
     joint ? readVerifiedReplica(asset,180,revision,s.prepared.etag)
@@ -202,7 +212,7 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
       : signAuthorizedObject(client,asset,180),
     separate ? readPreparedV2(delegated ? null : client,s.prepared,asset,projectId,planId,canonical,comparison,request.signal)
       : preparedRequested ? readPrepared(client,s.prepared,asset,projectId,planId,canonical) : undefined,
-    joint ? exactSheetLink(client,owner,ref,asset,request.signal) : true,
+    joint && !refHint ? lookupSheetLinks(client,owner,ref,request.signal).then(data=>exactSheetLink(data,asset)) : true,
   ]);
   check(linked,'FORBIDDEN');
   check(url?.startsWith('https://'),'UNAVAILABLE');

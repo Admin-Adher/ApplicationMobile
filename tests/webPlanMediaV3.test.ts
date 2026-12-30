@@ -204,8 +204,9 @@ it('routes the actual selection and retry to a single resolver, including dorman
       authUserId:owner,inspectionOrganizationId:org,mediaProfile:profile,mediaDelegated:delegated,
       selectedPlan:plan,isPdfPlan:()=>true,canExportReports:true,webPdfPilot,webPdfClaim,
       planWorkspace:{shouldLoadDetailMedia:visible},
-      jointRead:undefined, useCloudflareSheet:(ref:string,planId?:string)=>{
-        if(ref || planId)historical(ref,planId);
+      jointRead:undefined,useCloudflareSheet:()=>undefined,
+      usePrivateMediaAccess:(ref:string,opts:{planId?:string})=>{
+        if(ref || opts.planId)historical(ref,opts.planId);
         return {url:'legacy'};
       },retryPrivateMedia:legacyRetry,isRegistryBackedRef:(ref:string)=>ref===plan.uri,
       useWebPdfAccess:(value:unknown)=>{if(value)requested(value);return {media:{status:'error',url:''},retry:manual};},
