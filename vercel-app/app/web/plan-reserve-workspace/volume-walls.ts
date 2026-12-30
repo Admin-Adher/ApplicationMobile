@@ -1,3 +1,4 @@
+import { traceVolumeOpenings } from './volume-openings';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 
@@ -135,18 +136,38 @@ export function traceVolumeWalls(raster:SheetPixels, footprints:Point[][], fineI
     w*h>4_000_000||w*h!==pixels.length||!footprints.length||footprints.length>1365||
     footprints.reduce((n,r)=>n+r.length,0)>4096||
     footprints.some(r=>r.length<3||r.some(p=>!(p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100))))return [];
-  // The combined sheet and every independent wing use exactly the same
-  // darkness threshold. Reuse this mask only during the current call.
+  // Window frames also consist of two fine strokes. Protect apertures
+  // independently established from the original heavy jambs before
+  // introducing any fine wall cores. Do not edit the caller's mask.
+  let extra=fineInk?.length===w*h?fineInk:undefined;
+  if(extra){
+    const jambs=traceNetwork(raster,footprints);
+    const openings=traceVolumeOpenings(raster,jambs,footprints);
+    if(openings.length){
+      extra=extra.slice();
+      const reach=Math.max(5,Math.round(edge*.006));
+      for(const {a,b} of openings){
+        const x1=a.x*w/100,y1=a.y*h/100,x2=b.x*w/100,y2=b.y*h/100;
+        const steps=Math.max(1,Math.ceil(Math.hypot(x2-x1,y2-y1)));
+        for(let i=0;i<=steps;i++){
+          const x=Math.floor(x1+(x2-x1)*i/steps),y=Math.floor(y1+(y2-y1)*i/steps);
+          for(let row=Math.max(0,y-reach);row<=Math.min(h-1,y+reach);row++)
+            extra.fill(0,row*w+Math.max(0,x-reach),row*w+Math.min(w,x+reach+1));
+        }
+      }
+    }
+  }
+  return traceNetwork(raster,footprints,extra);
+}
+
+function traceNetwork(raster:SheetPixels,footprints:Point[][],fineInk?:Uint8Array):WallTrace[] {
+  const {width:w,height:h,pixels}=raster,edge=Math.max(w,h);
   const ink=new Uint8Array(w*h);
   for(let i=0;i<ink.length;i++) {
-    const p=pixels[i];
-    const r=p&255,g=p>>>8&255,b=p>>>16&255;
-    // Ignore coloured markup when tracing pale technical drawings.
-    if(fineInk?.[i]===2){
-      // A thin leader wholly inside a verified frame is not a partition.
-      if(r+g+b>=3*92)continue;
-    }
-    ink[i]=Number(fineInk?.[i]===1 || (r+g+b<3*138 && (!fineInk||Math.max(r,g,b)-Math.min(r,g,b)<52)));
+    const p=pixels[i],r=p&255,g=p>>>8&255,b=p>>>16&255;
+    // Ignore coloured markup and faint leaders inside verified frames.
+    const threshold=fineInk?.[i]===2?92:138;
+    ink[i]=Number(fineInk?.[i]===1 || (r+g+b<3*threshold && (!fineInk||Math.max(r,g,b)-Math.min(r,g,b)<52)));
   }
   // Separate detached wings before voting on their wall directions. An
   // extra stretch of ink in one wing must not suppress a parallel line

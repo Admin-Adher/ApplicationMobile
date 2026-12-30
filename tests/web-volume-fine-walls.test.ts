@@ -109,3 +109,21 @@ it('keeps an oblique envelope within the renderer budget without losing its slop
   expect(covers(paths,20,18)).toBe(true);
   expect(covers(paths,80,18)).toBe(false);
 });
+
+it('never promotes a double window track between heavy jambs to a solid wall',()=>{
+  const width=640,height=400;
+  const pixels=new Uint32Array(width*height).fill(0xffffffff);
+  const extra=new Uint8Array(width*height);
+  const point=(x:number,y:number)=>({x:x*100/width,y:y*100/height});
+  const footprint=[point(40,70),point(590,70),point(590,335),point(40,335)];
+  for(let y=70;y<74;y++){
+    pixels.fill(0xff000000,y*width+40,y*width+240);
+    pixels.fill(0xff000000,y*width+280,y*width+590);
+    if(y===70||y===73)pixels.fill(0xff000000,y*width+240,y*width+280);
+    if(y===71||y===72)extra.fill(1,y*width+240,y*width+280);
+  }
+  const lines=traceVolumeWalls({width,height,pixels},[footprint],extra);
+  expect(lines).toHaveLength(2);
+  expect(lines.every(l=>Math.max(l.a.x,l.b.x)<40 || Math.min(l.a.x,l.b.x)>41)).toBe(true);
+  expect(extra[width*71+260]).toBe(1);
+});
