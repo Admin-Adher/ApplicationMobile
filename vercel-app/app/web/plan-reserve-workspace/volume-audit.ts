@@ -45,7 +45,7 @@ function simple(r:Point[]){
 
 // Restrict every change to generated rendering primitives. Check the same
 // sheet twice. A new defect, even in a different category, vetoes the batch.
-export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conservative?:boolean;watch?:readonly VolumeIssue['kind'][]}):
+export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conservative?:boolean;watch?:readonly VolumeIssue['kind'][];accessRooms?:VolumeLevel['rooms']}):
   {level:VolumeLevel;report:VolumeReport}{
   // A watch list is local to this pass. It freezes only the affected
   // visual repair and increases sampling for the requested categories.
@@ -452,7 +452,8 @@ export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:{conser
   // unchanged neighbouring geometry and the absence of new flags.
   if(!options?.conservative&&!watch.has('wall')&&!watch.has('door')&&!watch.has('sanitary')&&
      !level.halls&&!level.sideAccess&&final.level.structuralWalls&&!final.flags.size){
-    const hall=restoreCorridors(sheet,final.level);
+    const hall=restoreCorridors(sheet,options?.accessRooms
+      ?{...final.level,rooms:options.accessRooms}:final.level);
     if(hall.gaps.length){
       const side=lateralAccess(sheet,{...final.level,structuralWalls:hall.walls},hall.gaps);
       const openings=hall.gaps.concat(side.gaps);

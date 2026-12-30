@@ -1,4 +1,5 @@
 import {describe,it,expect} from 'vitest';
+import {auditVolume} from '../vercel-app/app/web/plan-reserve-workspace/volume-audit';
 import {restoreCorridors} from '../vercel-app/app/web/plan-reserve-workspace/volume-corridors';
 import type {VolumeLevel} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
 
@@ -36,6 +37,17 @@ describe('Interior bedroom approaches',()=>{
       expect(restoreCorridors(sheet,{...level,structuralWalls:walls}).gaps).toEqual([]);
       expect(level).toEqual(before);
     }
+  });
+  it('uses local geometry when a linked label hides a vestibule, without reintroducing a room or a rejected contour',()=>{
+    const {sheet,level}=suite();
+    const visible={...level,rooms:level.rooms.slice(0,1)};
+    const {level:out}=auditVolume(sheet,visible,{accessRooms:level.rooms});
+    expect(out.halls).toHaveLength(1);
+    expect(out.rooms).toBe(visible.rooms);
+    expect(out.pins).toBe(visible.pins);
+    expect(auditVolume(sheet,visible,{accessRooms:visible.rooms}).level.halls).toBeUndefined();
+    expect(auditVolume(sheet,visible,{accessRooms:level.rooms,watch:['door']}).level.halls).toBeUndefined();
+    expect(auditVolume(sheet,visible,{accessRooms:level.rooms,conservative:true}).level.halls).toBeUndefined();
   });
   it.each(['partition','thin','missing'])('retains the original trace with %s evidence',mode=>{
     const {sheet,level}=suite(0,mode);

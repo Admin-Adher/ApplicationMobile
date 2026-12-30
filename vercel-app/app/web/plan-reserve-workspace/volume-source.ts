@@ -183,6 +183,7 @@ export async function sheetGeometry(
   const {features,candidates,structure}=await volumeCandidates(analysis,memory,lang);
   if (!candidates.length) throw Error('EMPTY');
   let rooms:PlanFeature[]=candidates;
+  let accessRooms:PlanFeature[]|undefined;
   let raster:import('../../../../lib/copilot/plan-extract-raster').SheetPixels|undefined;
   let surfaces:Partial<VolumeLevel>={};
   let registrationWalls:VolumeLevel['structuralWalls'];
@@ -195,6 +196,10 @@ export async function sheetGeometry(
     if (!rooms.length) throw Error('EMPTY');
     const bays:Bay[]=[];
     const measured=structure===candidates?rooms:volumeSupportedRooms(raster,analysis,structure);
+    // Linked sheets can hide duplicate suggestions in the naming UI.
+    // Use this page's measured polygons (including its own rejections)
+    // for the vestibule check only, never for labels or pin assignment.
+    if(structure!==candidates)accessRooms=measured;
     const footprints=volumeFootprint(raster,analysis,measured,bays);
     if(raster&&footprints.length){
       const [{refineWallJoints},{traceVolumeOpenings},{traceBeds},{traceStairFlights,clipStairWalls},{traceGallery},{traceSliders},{traceTerraceEdges},{tracePassage},{lateralReturns},{traceOutdoor},{traceSanitary},{traceSeating}]=await Promise.all([
@@ -240,7 +245,7 @@ export async function sheetGeometry(
     const review=id?readReview(id):undefined;
     const watch=review?[...review.watch,...review.automatic]:[];
     const original=level, pixels=raster;
-    const result=auditVolume(raster,original,{watch});
+    const result=auditVolume(raster,original,{watch,accessRooms});
     if(review)observe(review,result.report);
     level={...result.level,quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
@@ -248,7 +253,7 @@ export async function sheetGeometry(
     if(review)withChecks=kinds=>{
       const extra=kinds.filter(k=>!watch.includes(k));
       if(!extra.length||review.vote)return level;
-      const second=auditVolume(pixels,original,{watch:[...watch,...extra]});
+      const second=auditVolume(pixels,original,{accessRooms,watch:[...watch,...extra]});
       return {...second.level,quality:{report:second.report,review:{...review,watch:[...review.watch,...extra]}}};
     };
   }else{
