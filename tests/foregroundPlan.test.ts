@@ -313,3 +313,34 @@ describe('foreground priority under slow authorization',()=>{
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe('switching drawings during a healthy cold sync',()=>{
+  afterEach(()=>vi.useRealTimers());
+  it('lets a new grant interrupt pending dependencies before the first slow response',async()=>{
+    vi.useFakeTimers();
+    let tab='plans';
+    const queue=createWorkspaceReadQueue(name=>workspaceTablesForTab(tab).includes(name)?10:0,4,false,true);
+    const started:string[]=[];
+    const tables=['chantiers','site_plans','reserves','companies','lots','messages','channels','profiles','tasks'];
+    const jobs=tables.map((name,i)=>queue.run(name,async()=>{
+      started.push(name);
+      await new Promise(done=>setTimeout(done,i<2?50:250));
+    }));
+    await vi.advanceTimersByTimeAsync(220);
+    expect(started).toEqual(tables.slice(0,4));
+    const next=deferred();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(started).toEqual(tables.slice(0,4));
+    next.release();
+    await next.job;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started).toEqual(tables.slice(0,5));
+    tab='messages';
+    queue.pump();
+    expect(started).toEqual(tables.slice(0,8));
+    await vi.runAllTimersAsync();
+    await Promise.all(jobs);
+    expect(started).toEqual(tables);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

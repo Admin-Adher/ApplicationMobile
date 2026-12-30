@@ -1,3 +1,6 @@
+import { trackSlots } from './volume-track-slots';
+import { edgeReturns } from './volume-edge-returns';
+import { loungeGlazing } from './volume-lounge-glazing';
 import { deckPairs } from './volume-deck-pairs';
 import { deckSeats } from './volume-deck-seats';
 import { terraceArmchairs } from './volume-seating';
@@ -54,6 +57,7 @@ import { wcDoors } from './volume-wc-doors';
 import { doorSpans, openDoors, parallelSpans, passageJambs } from './volume-doors';
 import { bathroomReturns, fixtureWalls } from './volume-fixtures';
 import { restoreCorridors } from './volume-corridors';
+import { pairedThreshold } from './volume-paired-threshold';
 import { landingMarks } from './volume-landing';
 import { lateralAccess } from './volume-side-access';
 import { suiteAccess } from './volume-suite-access';
@@ -97,7 +101,30 @@ function simple(r:Point[]){
 // sheet twice. A new defect, even in a different category, vetoes the batch.
 type Options={conservative?:boolean;watch?:readonly VolumeIssue['kind'][];accessRooms?:VolumeLevel['rooms']};
 export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:Options){
-  return inspect(sheet,level,options);
+  const first=inspect(sheet,level,options);
+  const {report}=first;
+  const sites=report.sites??[];
+  if(!report.remaining||options?.conservative||options?.watch?.length||
+     !level.footprints||first.level.footprints!==level.footprints||
+     sites.length!==report.remaining+report.repaired||sites.length>=32)return first;
+  const gaps=sites.filter(s=>s.kind==='wall'&&s.status==='review');
+  const filled=trackSlots(sheet,{...first.level,rooms:options?.accessRooms??first.level.rooms},gaps);
+  if(!filled.size)return first;
+  // Rebuild every occupancy and access check from the source with the
+  // corrected slab. No new or missing issue outside the repaired slots.
+  const next=inspect(sheet,{...level,footprints:level.footprints.filter(r=>!filled.has(r))},options);
+  const restored=new Set([...filled.values()].flat());
+  const kept=sites.filter(s=>!restored.has(s));
+  if(next.report.remaining+restored.size!==report.remaining||next.report.repaired!==report.repaired||
+     next.report.sites?.length!==kept.length||!kept.every(s=>next.report.sites?.some(q=>
+       q.x===s.x&&q.y===s.y&&q.kind===s.kind&&q.status===s.status)))return first;
+  const group=next.report.issues.find(i=>i.kind==='wall'&&i.status==='corrected');
+  if(group)group.count+=restored.size;
+  else next.report.issues.push({kind:'wall',status:'corrected',count:restored.size});
+  for(const p of restored)next.report.sites.push({kind:'wall',status:'corrected',x:p.x,y:p.y});
+  next.report.checked+=restored.size;
+  next.report.repaired+=restored.size;
+  return next;
 }
 function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,pockets?:WallTrace[]):
   {level:VolumeLevel;report:VolumeReport}{
@@ -131,7 +158,20 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
     const c=pixels[Math.floor(y)*w+Math.floor(x)];
     return ((c&255)+(c>>>8&255)+(c>>>16&255))/3;
   };
-  const supported=(p:Point)=>rings.reduce((hit,ring)=>hit!==insideRoom(p,ring),false);
+  // Eliminate disjoint rings before repeated point tests. Still check
+  // every relevant outline, including nested holes and edge contacts.
+  const bounds=rings.map(ring=>{
+    let l=Infinity,r=-Infinity,t=Infinity,b=-Infinity;
+    for(const p of ring){l=Math.min(l,p.x);r=Math.max(r,p.x);t=Math.min(t,p.y);b=Math.max(b,p.y);}
+    return {ring,l,r,t,b};
+  });
+  const supported=(p:Point)=>{
+    let hit=false;
+    for(const {ring,l,r,t,b} of bounds){
+      if(p.x>=l&&p.x<=r&&p.y>=t&&p.y<=b&&insideRoom(p,ring))hit=!hit;
+    }
+    return hit;
+  };
   function frame(line:WallTrace){
     const a=px(line.a),b=px(line.b),length=dist(a,b);
     const u=(b.x-a.x)/(length||1),v=(b.y-a.y)/(length||1);
@@ -143,7 +183,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
   // An inferred pane alone is not evidence that a wall is wrong. Look
   // for two continuous tracks enclosing a changing, partly open channel.
   function proof(line:WallTrace & {panels?:number}){
-    if(![3,5,6].includes(line.panels??0)||![.2,.5,.8].every(t=>supported(mix(line.a,line.b,t))))return false;
+    if(![3,4,5,6].includes(line.panels??0)||![.2,.5,.8].every(t=>supported(mix(line.a,line.b,t))))return false;
     const {length,ink}=frame(line);
     if(length<40)return false;
     const rows=Array.from({length:17},(_,j)=>{
@@ -279,6 +319,9 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
   const protectedLines=[...glass,...other.flatMap(a=>a??[])];
   const spans=new Map<WallTrace,ReturnType<typeof doorSpans>>();
   const checkConnections=connectionChecks(sheet);
+  // An unchanged quad has identical inset points throughout one review.
+  // Cache support only within this inspection, separately for both insets.
+  const ordinary=new Map<Point[],boolean>(),detailedSupport=new Map<Point[],boolean>();
   const measure=(source:VolumeLevel,propose:boolean,duplicatesOnly=false)=>{
     const flags=new Map<string,Kind>();
     const positions=new Map<string,Point>();
@@ -320,7 +363,13 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       const keep=items.filter(q=>{
         checked++;
         const middle=center(q),inset=watch.has(kind) ? .03 : .1;
-        if([middle,...q.map(p=>mix(p,middle,inset))].every(supported))return true;
+        const checkedSupport=watch.has(kind)?detailedSupport:ordinary;
+        let inside=checkedSupport.get(q);
+        if(inside===undefined){
+          inside=supported(middle)&&q.every(p=>supported(mix(p,middle,inset)));
+          checkedSupport.set(q,inside);
+        }
+        if(inside)return true;
         note(kind,k+q.map(key).join('/'),middle);
         if(!canAdjust||options?.conservative||watch.has(kind)||!disjoint(q))return true;
         sensitive++;changes++;
@@ -461,6 +510,14 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
     }
     if(canAdjust&&!options?.conservative&&!watch.has('wall')&&!watch.has('door')&&
        !source.doors?.length&&doors.length){
+      // A crossing can be two traces of one independently detected swing.
+      // Split only the measured sill, before the usual full-sheet verification.
+      for(const door of doors){
+        const split=pairedThreshold(sheet,current,result,door,spans,connectingGate,intersects);
+        if(!split)continue;
+        result.splice(split.index,1,...split.parts);
+        sensitive++;changes++;
+      }
       for(const line of landingMarks(sheet,result,doors)){
         checked++;
         if(!internalDoor(line)||quads.some(q=>insideRoom(line.a,q)||q.some((v,i)=>
@@ -1093,6 +1150,44 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
         before.checked++;
       }
       final.level=adjusted;
+    }
+  }
+  if(!options?.conservative&&!['wall','glazing','slab','outline','evidence'].some(k=>watch.has(k as Kind))){
+    const source=final.level;
+    const tracks=loungeGlazing(sheet,source,supported);
+    if(tracks&&tracks.sliders.length+(source.sliders?.length??0)<=100){
+      const adjusted={...source,structuralWalls:tracks.walls,sliders:[...source.sliders??[],...tracks.sliders]};
+      const clear=tracks.sliders.every(({a,b})=>{
+        const p=mix(a,b,.02),q=mix(a,b,.98);
+        return !edges.some(e=>intersects(p,q,e.a,e.b))&&
+          ![...stairs,...furniture.flatMap(k=>source[k]??[])].some(r=>insideRoom(p,r)||insideRoom(q,r)||
+            r.some((v,i)=>intersects(p,q,v,r[(i+1)%4])));
+      });
+      const next=clear?measure(adjusted,false):undefined;
+      if(next&&next.flags.size===final.flags.size&&[...next.flags.keys()].every(id=>final.flags.has(id))){
+        final.level=adjusted;
+        for(const {a,b} of tracks.sliders){
+          const id='glazing/track/'+spanId(a,b);
+          before.flags.set(id,'glazing');
+          before.positions.set(id,mix(a,b,.5));
+          before.checked++;
+        }
+      }
+    }
+  }
+  if(!options?.conservative&&final.flags.size&&final.level.structuralWalls&&
+     !['wall','door','glazing','slab','evidence'].some(k=>watch.has(k as Kind))){
+    const source=final.level;
+    const gaps=edges.filter(e=>final.flags.has('wall/edge/'+key(e.a)));
+    const added=edgeReturns(sheet,{...source,rooms:options?.accessRooms??source.rooms},gaps,[...source.sliders??[],...secondary(source).flatMap(a=>a??[])],
+      [...stairs,...decks,...furniture.flatMap(k=>source[k]??[])]);
+    if(added.length&&source.structuralWalls!.length+added.length<=512){
+      const adjusted={...source,structuralWalls:[...source.structuralWalls!,...added]};
+      const after=measure(adjusted,false);
+      if(after.flags.size<final.flags.size&&[...after.flags.keys()].every(id=>final.flags.has(id))){
+        final.level=adjusted;
+        final.flags=after.flags;
+      }
     }
   }
   const joins=wardrobeJoinChecks(sheet,final.level);

@@ -1,3 +1,4 @@
+import { clearRegions } from './volume-clear-regions';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { WallTrace } from './volume-walls';
@@ -21,28 +22,11 @@ function narrowStrips(sheet:SheetPixels,footprints:Point[][]){
       seen[k]=Number((c&255)+(c>>>8&255)+(c>>>16&255)<=226*3);
     }
   }
-  let size=0,border=false;
-  function visit(k:number){
-    if(!seen[k]){seen[k]=1;queue[size++]=k;}
-    else if(seen[k]===2)border=true;
-  }
-  for(let k=seen.indexOf(0);k>=0;k=seen.indexOf(0,k+1)){
-    size=0;border=false;visit(k);
-    for(let j=0;j<size;j++){
-      const p=queue[j];
-      visit(p-1);visit(p+1);visit(p-w);visit(p+w);
-    }
-    if(border||size<120||size>4500)continue;
-    let x=0,y=0,xx=0,xy=0,yy=0;
-    for(let j=0;j<size;j++){
-      const a=queue[j]%w,b=Math.floor(queue[j]/w);
-      x+=a;y+=b;xx+=a*a;xy+=a*b;yy+=b*b;
-    }
-    x/=size;y/=size;xx=xx/size-x*x;xy=xy/size-x*y;yy=yy/size-y*y;
+  for(const {x,y,xx,xy,yy,area:size} of clearRegions(seen,w,queue,120,4500)){
     const spread=Math.hypot(xx-yy,2*xy);
     const length=Math.sqrt(6*(xx+yy+spread)),thickness=Math.sqrt(6*(xx+yy-spread));
     if(length<52||length>180||thickness<length*.055||thickness>length*.155||length*thickness>size*1.04)continue;
-    hits.push({x:x+.5,y:y+.5,length,angle:.5*Math.atan2(2*xy,xx-yy),thickness});
+    hits.push({x,y,length,angle:.5*Math.atan2(2*xy,xx-yy),thickness});
     if(hits.length>96)return [];
   }
   return hits;

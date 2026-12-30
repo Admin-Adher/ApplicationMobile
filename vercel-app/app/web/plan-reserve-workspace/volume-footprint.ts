@@ -1,3 +1,4 @@
+import { insideRoom } from './volume-geometry';
 import { finePartitions, type FineDetail } from './volume-fine-walls';
 import { measuredBays, type Bay } from './volume-bays';
 import { pairedBays } from './volume-paired-bays';
@@ -473,6 +474,114 @@ function restoreFineDrawing(context:Support,raster:SheetPixels,analysis:PlanAnal
   detail.ink=cores;
 }
 
+// A wall can be legible on a local patch even if the sheet as a whole
+// did not qualify for the faint-line pass. Work only from explicit
+// measured rooms and the original slab, never from linked suggestions.
+function restoreMeasured(context:Support,raster:SheetPixels,analysis:PlanAnalysis,walls:Uint8Array) {
+  const {w,h,n,extent,rooms,slab,tmp,queue}=context;
+  if(!Array.isArray(analysis.features)||analysis.features.length>4096)return false;
+  const printed=new Set(analysis.features.filter(f=>f.kind==='room'&&!f.axis&&!f.reference&&
+    !f.confirmed&&!f.candidate&&!f.learned&&!f.inferred&&typeof f.label==='string'&&f.label.trim()).map(f=>f.polygon));
+  const missing=rooms.filter(r=>r.kind==='room'&&!r.axis&&!r.reference&&!r.confirmed&&!r.candidate&&
+    r.polygon&&r.polygon.length>=4&&r.polygon.length<=128&&printed.has(r.polygon)&&
+    r.x>0&&r.x<100&&r.y>0&&r.y<100&&!slab[Math.floor(r.y*h/100)*w+Math.floor(r.x*w/100)]&&
+    insideRoom(r,r.polygon));
+  if(!missing.length||missing.length>32)return false;
+  const depth=Math.max(2,Math.round(extent*.0025)),distance=Math.max(3,Math.round(extent*.004));
+  const tone=(k:number)=>{
+    const p=raster.pixels[k];
+    return ((p&255)+(p>>>8&255)+(p>>>16&255))/3;
+  };
+  let budget=extent*20;
+  const verified=missing.filter(r=>{
+    const ps=r.polygon!.map(p=>({x:p.x*w/100,y:p.y*h/100}));
+    if(ps.some(p=>!(p.x>distance&&p.x<w-distance&&p.y>distance&&p.y<h-distance)))return false;
+    // A blank courtyard with a misplaced outline must remain open.
+    const center=Math.floor(r.y*h/100)*w+Math.floor(r.x*w/100);
+    let marks=0,paper=0;
+    for(let i=-depth;i<=depth;i++)for(let j=-depth;j<=depth;j++){
+      const v=tone(center+i*w+j);
+      if(v<185)marks++;
+      if(v>220)paper++;
+    }
+    if(marks<depth*3||paper<depth)return false;
+    let count=0,line=0,heavy=0,near=0,contact=0,area=0;
+    let gap=0,first=-1,longest=0;
+    for(let i=0;i<ps.length;i++){
+      const a=ps[i],b=ps[(i+1)%ps.length],dx=b.x-a.x,dy=b.y-a.y;
+      if(Math.min(Math.abs(dx),Math.abs(dy))>.5)return false;
+      area+=a.x*b.y-b.x*a.y;
+      const length=Math.ceil(Math.hypot(dx,dy)/2);
+      if((budget-=length)<0)return false;
+      for(let j=0;j<length;j++){
+        const t=(j+.5)/length,step=Math.abs(dx)>Math.abs(dy)?w:1;
+        const k=Math.floor(a.y+t*dy)*w+Math.floor(a.x+t*dx);
+        let dark=0,pale=0,edge=false,touch=Infinity;
+        for(let d=-distance;d<=distance;d++){
+          const index=k+d*step;
+          if(slab[index])touch=Math.min(touch,Math.abs(d));
+          if(Math.abs(d)>depth)continue;
+          const v=tone(index);
+          if(v<220)pale++;
+          if(v<195){dark++;if(Math.abs(d)<=2)edge=true;}
+        }
+        count++;
+        if(edge){if(first<0)first=count-1;gap=0;line++;}
+        else longest=Math.max(longest,++gap);
+        if(dark>=2||pale>=4)heavy++;
+        if(touch<=distance)near++;
+        if(touch<=1)contact++;
+      }
+    }
+    return Math.abs(area)/2<n*.05&&count>=20&&line>=count*.75&&heavy>=count*.5&&
+      Math.max(longest,gap+first)<count*.15&&
+      near>=count*.15&&(contact>=count*.04||heavy>=count*.85&&near>=count*.25);
+  });
+  if(!verified.length)return false;
+  const patch=supportMask(w,h,{...analysis,interiors:[]},verified,new Uint8Array(n),1);
+  if(!patch)return false;
+  // Several names in the same open room can describe only parts of
+  // the floor. Keep the unmeasured remainder only if strong wall ink
+  // independently encloses one compact face dominated by these rooms.
+  if(verified.length>=2){
+    const border=walls.slice();
+    for(let i=0;i<n;i++)if(slab[i])border[i]=1;
+    filter(border,tmp,w,distance,true);
+    filter(border,tmp,w,distance,false);
+    components(border,w,queue,(size,outside,used)=>{
+      if(outside||size<n*.012||size>n*.1)return;
+      let hits=0,ink=0,l=w,r=0,t=h,b=0;
+      for(let j=0;j<used;j+=2){
+        const y=Math.floor(queue[j]/w);
+        l=Math.min(l,queue[j]%w);r=Math.max(r,queue[j+1]%w);
+        t=Math.min(t,y);b=Math.max(b,y+1);
+        for(let i=queue[j];i<queue[j+1];i++){
+          if(patch[i])hits++;
+          else if(tone(i)<205)ink++;
+        }
+      }
+      if(hits<size*.45||size<(r-l)*(b-t)*.8)return;
+      const anchors=verified.filter(p=>p.x*w/100>l&&p.x*w/100<r&&p.y*h/100>t&&p.y*h/100<b);
+      // One caption cannot justify a blank extension. Require a second
+      // measured room or dense printed hatching throughout the remainder.
+      if(!anchors.length||(anchors.length<2&&ink<(size-hits)*.25))return;
+      for(let j=0;j<used;j+=2)patch.fill(1,queue[j],queue[j+1]);
+    });
+  }
+  // Restore adjoining wall ink, then close only small seams in the
+  // vicinity of the patch. Never rebuild a wall from the room polygon.
+  const expanded=patch.slice(),adjacent=slab.slice();
+  filter(expanded,tmp,w,depth,true);
+  filter(adjacent,tmp,w,depth,true);
+  for(let k=0;k<n;k++)if(slab[k]||expanded[k]&&(adjacent[k]||walls[k])&&tone(k)<220)patch[k]=1;
+  const seam=Math.max(1,Math.round(extent*.0015));
+  filter(patch,tmp,w,seam,true);
+  filter(patch,tmp,w,seam,false);
+  for(let i=0;i<n;i++)if(patch[i]&&expanded[i])slab[i]=1;
+
+  return true;
+}
+
 export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[],bays:Bay[]=[],detail?:FineDetail):Point[][] {
   return floorFromDrawing(raster,analysis,rooms,bays,detail,true);
 }
@@ -628,7 +737,8 @@ function floorFromDrawing(raster:SheetPixels | undefined,analysis:PlanAnalysis,r
   // these optional bays. A failed repair must never remove the original floor.
   if(!rings.length&&pairs.length)return floorFromDrawing(raster,analysis,rooms,bays,detail,false);
   if(rings.length)bays.push(...enclosures);
-  if(restoreWalkway(raster,slab,rings)){
+  const walkway=restoreWalkway(raster,slab,rings);
+  if(walkway||rings.length&&!oblique&&restoreMeasured({w,h,n,extent,support,slab,tmp,queue,rooms},raster,analysis,walls)){
     const recovered=boundaries(slab,w,h);
     if(recovered.length)return recovered;
   }
