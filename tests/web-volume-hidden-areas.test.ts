@@ -80,3 +80,24 @@ describe('Drawing support when linked suggestions cover every local interior',()
       .rejects.toThrow('EMPTY');
   });
 });
+
+it('separates cross-page observations from later explicit shared checks in the mounted reader',async()=>{
+  const {observe,readReview,reviewIdentity}=await import('../vercel-app/app/web/plan-reserve-workspace/volume-learning');
+  const storage={getItem:()=>null,setItem:vi.fn(),removeItem:vi.fn()};
+  vi.stubGlobal('window',{localStorage:storage});
+  try{
+    const open=()=>sheetGeometry(sheet,analysis,linked,[],'en','asset','drawing','viewer');
+    const original=await open();
+    const previous=await reviewIdentity('viewer',sheet.projectId,'other','previous','',1,original.level);
+    observe(readReview(previous!,storage)!,{checked:1,repaired:0,remaining:1,
+      issues:[{kind:'wall',status:'review',count:1}]});
+    const next=await open();
+    expect(next.level.quality?.review).toMatchObject({watch:[],automatic:['wall']});
+    expect(next.level.quality!.report.checked).toBeGreaterThan(original.level.quality!.report.checked);
+    expect(next.level.structuralWalls).toEqual(original.level.structuralWalls);
+    const shared=next.withChecks!(['wall']);
+    expect(shared.quality?.review).toMatchObject({watch:['wall'],automatic:[]});
+    expect(next.level.quality?.review).toMatchObject({watch:[],automatic:['wall']});
+    expect(storage.setItem).not.toHaveBeenCalled();
+  }finally{vi.unstubAllGlobals();}
+});

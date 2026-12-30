@@ -114,3 +114,25 @@ it('requires fresh stops, rails, overlap and movement before cutting an opposite
   level.doors=[line(-20,-157,15,-157)];
   expect(get()?.sliders).toHaveLength(1);
 });
+
+it('rechecks walls after another drawing without freezing independent printed sliders',()=>{
+  const {level,sheet,tracks,arrows}=sample(5);
+  tracks();arrows();
+  const ordinary=auditVolume(sheet,level);
+  const automatic=auditVolume(sheet,level,{automatic:['wall']});
+  expect(automatic.report.checked).toBeGreaterThan(ordinary.report.checked);
+  expect(automatic.level.sliders).toEqual(ordinary.level.sliders);
+  expect(automatic.level.structuralWalls).toEqual(ordinary.level.structuralWalls);
+  expect(automatic.level.sliders?.[0].panels).toBe(5);
+  const explicit=auditVolume(sheet,level,{watch:['wall'],automatic:['wall']});
+  expect(explicit.level.structuralWalls).toEqual(level.structuralWalls);
+  expect(explicit.level.sliders).toBeUndefined();
+});
+
+it('still reports closely spaced wall faces under automatic scrutiny',()=>{
+  const {level,sheet,line}=sample();
+  level.structuralWalls=[line(-40,50,45,50),line(45,50.75,-40,50.75)];
+  const result=auditVolume(sheet,level,{automatic:['wall']});
+  expect(result.report.issues).toContainEqual({kind:'wall',status:'review',count:1});
+  expect(result.level.structuralWalls).toEqual(level.structuralWalls);
+});

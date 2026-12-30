@@ -99,7 +99,12 @@ function simple(r:Point[]){
 
 // Restrict every change to generated rendering primitives. Check the same
 // sheet twice. A new defect, even in a different category, vetoes the batch.
-type Options={conservative?:boolean;watch?:readonly VolumeIssue['kind'][];accessRooms?:VolumeLevel['rooms']};
+type Options={
+  conservative?:boolean;
+  watch?:readonly VolumeIssue['kind'][];
+  automatic?:readonly VolumeIssue['kind'][];
+  accessRooms?:VolumeLevel['rooms'];
+};
 export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:Options){
   const first=inspect(sheet,level,options);
   const {report}=first;
@@ -132,6 +137,10 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
   // visual repair and increases sampling for the requested categories.
   // Exact duplicates remain removable regardless of the watch list.
   const watch=new Set(options?.watch?.slice(0,8));
+  // An observation from a different drawing requests extra measurements.
+  // Only an explicit assessment, import or shared check can freeze a whole
+  // category. New findings here still veto a repair in the usual second pass.
+  const checks=new Set([...watch,...options?.automatic?.slice(0,8)??[]]);
   const stop=(kind:Kind)=>({level,report:{checked:1,repaired:0,remaining:1,
     issues:[{kind,status:'review' as const,count:1}]}});
   const {width:w,height:h,pixels}=sheet,extent=Math.max(w,h);
@@ -333,7 +342,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
     const candidate={...source};
     let checked=rings.length,changes=0,sensitive=0;
     const canAdjust=propose&&!duplicatesOnly;
-    if(watch.has('slab')||watch.has('evidence')){
+    if(checks.has('slab')||watch.has('evidence')){
       for(const [index,ring] of rings.entries()){
         checked++;
         if(!rimEvidence(ring))note('slab',String(index),mix(ring[0],ring[1],.5));
@@ -344,7 +353,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       checked++;
       const polygon=r.polygon;
       if(!polygon?.length||!valid(r)||!supported(r)){note('outline',String(i),valid(r)?r:polygon?.[0]);continue;}
-      if(watch.has('outline')){
+      if(checks.has('outline')){
         // Corners inset from the printed boundary avoid judging the shared
         // line between rooms. Only inspect samples inside a concave room.
         checked++;
@@ -383,7 +392,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       const pts=q.map(px);
       // In detailed mode count separate transverse strokes rather than
       // accepting a broad dark patch as a sequence of treads.
-      const detailed=watch.has('stairs');
+      const detailed=checks.has('stairs');
       const n=detailed?Math.min(512,Math.max(32,Math.round(dist(pts[0],pts[3])))):25;
       let rows=0,bands=0,active=false;
       for(let k=1;k<=n;k++){
@@ -416,7 +425,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       }
       seen.add(id);
       const a=px(line.a),b=px(line.b);
-      if(watch.has('wall')&&dist(a,b)>=12){
+      if(checks.has('wall')&&dist(a,b)>=12){
         // Near duplicates may be the two faces of a real partition.
         // Compare both end points, including opposite drawing direction.
         checked++;
