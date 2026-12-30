@@ -107,6 +107,7 @@ import { PlanStudio, type StudioSelection } from './plan-reserve-workspace/PlanS
 import { companionSheets, type StudioMode } from './plan-reserve-workspace/studio-model';
 import studioUi from './plan-reserve-workspace/PlanStudio.module.css';
 import { startVolumeRead } from './plan-reserve-workspace/useVolumeSource';
+import { keepSplitChoice } from './plan-reserve-workspace/volume-launch';
 import { PlanSwitcher } from './plan-reserve-workspace/PlanSwitcher';
 import planSwitcherStyles from './plan-reserve-workspace/PlanSwitcher.module.css';
 import { usePrivateMediaAccess, useVisiblePrivateMedia } from './plan-reserve-workspace/usePrivateMedia';
@@ -11871,7 +11872,8 @@ function PlansView({
   const [showLate, setShowLate] = useState(false);
   const [issuePreview, setIssuePreview] = useState(false);
   const compactStudio = useMediaQuery('(max-width: 959px) and (orientation: landscape), (max-width: 959px) and (max-height: 739px), (max-width: 359px), (max-height: 480px)');
-  const planReservePanelOpen = panelPreference ?? (!isCompactPlanView && studioMode !== 'split');
+  // Avoid mounting all issue photos while opening both readers.
+  const planReservePanelOpen = panelPreference ?? (!isCompactPlanView && studioMode !== 'split' && !(launch && studioMode==='plan'));
   function changeStudioMode(next: StudioMode) {
     if(next==='plan')setLaunch(undefined);
     if (next === 'split' || studioMode === 'split') setPlanReservePanelOpen(undefined);
@@ -12474,15 +12476,16 @@ function PlansView({
       userId:authUserId,lang,projectId:getChantierId(selectedPlan),planId:String(selectedPlan.id),page:1,
       revision:String(selectedPlan.uri||selectedPlan.url),version:activeSheet?.version,
     }) ? launch : undefined;
+  const keepSplit=keepSplitChoice(!!splitRequest,!!planWorkspace.showDetail,selectedPlanMedia.status,legacyMedia.media.reason);
   useEffect(() => {
-    if(launch&&(!splitRequest||!planWorkspace.showDetail||selectedPlanMedia.status==='error'))setLaunch(undefined);
+    if(launch&&!keepSplit)setLaunch(undefined);
     if (!selectedPlanResolvedUri || selectedPlanMedia.status !== 'ready' || !planWorkspace.showDetail) {
       setStudioMode('plan');
     }else if(splitRequest){
       setPlanReservePanelOpen(undefined);
       setStudioMode('split');
     }
-  }, [selectedPlanResolvedUri, selectedPlanMedia.status, planWorkspace.showDetail,launch,splitRequest]);
+  }, [selectedPlanResolvedUri, selectedPlanMedia.status, planWorkspace.showDetail,launch,splitRequest,keepSplit]);
   const studioSelection: StudioSelection | undefined = selectedPlan?.file_type === 'pdf'
     && selectedPlanResolvedUri && selectedPlanMedia.status === 'ready' && authUserId
     && !selectedPlan.deleted_at && !selectedPlan.file_deleted_at && selectedPlan.is_latest_revision !== false

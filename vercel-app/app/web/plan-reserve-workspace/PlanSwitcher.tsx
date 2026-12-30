@@ -4,6 +4,7 @@ import { findSwitchPlans, planSequence, type SwitchPlan } from './plan-switcher-
 import { readPlanPreview } from './plan-preview-cache';
 import { loadPdfJs, createDedicatedPdfLoadingTask } from './pdfjs-client';
 import { usePrivateMediaAccess } from './usePrivateMedia';
+import { beginPlanChoice, stableThumbnail } from './plan-switch-priority';
 import css from './PlanSwitcher.module.css';
 
 const copy = {
@@ -71,10 +72,11 @@ function PlanThumbnail({ plan, owner }: { plan: SwitchPlan; owner: string }) {
   const { url, status } = usePrivateMediaAccess(source, { enabled });
   useEffect(() => {
     if (!box.current || !source) return;
-    if (typeof IntersectionObserver === 'undefined') { setVisible(true); return; }
-    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), { rootMargin: '56px' });
+    const row = stableThumbnail(setVisible);
+    if (typeof IntersectionObserver === 'undefined') { row.update(true); return row.close; }
+    const observer = new IntersectionObserver(([entry]) => row.update(entry.isIntersecting), { rootMargin: '56px' });
     observer.observe(box.current);
-    return () => observer.disconnect();
+    return () => { row.close(); observer.disconnect(); };
   }, [source]);
 
   useEffect(() => {
@@ -149,9 +151,10 @@ export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disa
     const node = dialog.current;
     if (!node || !open) return;
     node.showModal();
+    const release = beginPlanChoice();
     node.querySelector<HTMLInputElement>('input[type=search]')?.focus({preventScroll:true});
     list.current?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'center' });
-    return () => node.close();
+    return () => { release(); node.close(); };
   }, [open]);
   useEffect(() => { if (list.current) list.current.scrollTop = 0; }, [query, all]);
   useEffect(() => { setOpen(false); }, [selectedId, disabled, owner]);

@@ -5,6 +5,13 @@ export type VolumeRequest = Pick<VolumeSheet,'projectId'|'planId'|'version'|'rev
 type PlanFile=Awaited<ReturnType<typeof import('../copilot/plan-file-client').requestPlanFile>>;
 type Result={file:PlanFile}|{error:unknown};
 
+// Keep the *intent* while the existing private media resolver retries. A
+// new identity, a terminal denial or closing the reader clears it. This
+// never extends the lifetime of the response or grants access to the PDF.
+export function keepSplitChoice(matches:boolean,visible:boolean,status:string,reason?:unknown){
+  return matches && visible && (status!=='error'||reason==='temporary_failure');
+}
+
 // Only the explicit combined action starts this read. Keep exactly one
 // in-flight response inside the current selection. No shared or persistent
 // cache, no render until the normal media grant has matched this file.
@@ -43,8 +50,8 @@ export function launchVolume(scope:VolumeRequest,
     return pending.then(result=>{
       reader.throwIfAborted();
       signal.throwIfAborted();
-      if('error' in result)throw result.error;
       if(!token||activeToken!==token)throw Error('SESSION');
+      if('error' in result)throw result.error;
       return result.file;
     }).finally(()=>{token=undefined;reader.removeEventListener('abort',dispose);});
   }

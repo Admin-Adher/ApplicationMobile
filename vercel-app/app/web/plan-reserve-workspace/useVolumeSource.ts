@@ -88,6 +88,7 @@ async function requestVolumeFile({projectId,planId,page,lang}:VolumeRequest,toke
 
 export function startVolumeRead(scope:VolumeRequest){
   void import('./volume-tools').catch(()=>undefined);
+  void import('./VolumeViewer').catch(()=>undefined);
   return launchVolume(scope,sessionFor,requestVolumeFile);
 }
 
@@ -131,9 +132,9 @@ export async function readVolumeSheet(ticket:Ticket, signal:AbortSignal, phase?:
       try { return await read(); }
       catch (error) {
         signal.throwIfAborted();
-        const timedOut = error instanceof Error && (error.message === 'TIMEOUT' ||
-          ('code' in error && error.code === 'READ_TIMEOUT'));
-        if (retried || !timedOut) throw error;
+        const transient = error instanceof Error && (error.message === 'TIMEOUT' ||
+          ('code' in error && (error.code === 'READ_TIMEOUT'||error.code === 'PLAN_GATEWAY')));
+        if (retried || !transient) throw error;
         retried = true;
         phase?.('retry');
         if ((await sessionFor(userId,signal)).access_token !== session.access_token) throw Error('SESSION');

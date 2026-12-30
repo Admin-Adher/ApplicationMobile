@@ -349,6 +349,36 @@ describe('Reopening the current prepared sheet',()=>{
 
 describe('Direct split selection',()=>{
   const active={...sheet,currentUrl:'https://test.invalid/media'};
+  it.each([502,522,524])('recovers once from an upstream %i without replaying the rendered file',async status=>{
+    const {startVolumeRead,readVolumeSheet}=await reader();
+    auth.mockResolvedValue(session);
+    const send=vi.fn().mockResolvedValueOnce(new Response('gateway',{status})).mockResolvedValueOnce(Response.json(file));
+    vi.stubGlobal('fetch',send);
+    const launch=startVolumeRead(active);
+    try {
+      const phase=vi.fn();
+      const opened=await readVolumeSheet(active,signal,phase,undefined,launch);
+      expect(opened.level.rooms).toHaveLength(1);
+      expect(phase).toHaveBeenCalledWith('retry');
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {launch.dispose();}
+  });
+  it.each([401,403,429,502,503,522])('does not retry application decisions including %i',async status=>{
+    const {readVolumeSheet}=await reader();
+    auth.mockResolvedValue(session);
+    const send=vi.fn(async()=>Response.json({code:'UNAVAILABLE'},{status}));
+    vi.stubGlobal('fetch',send);
+    await expect(readVolumeSheet(active,signal)).rejects.toThrow();
+    expect(send).toHaveBeenCalledOnce();
+  });
+  it('does not loop when the gateway stays down',async()=>{
+    const {readVolumeSheet}=await reader();
+    auth.mockResolvedValue(session);
+    const send=vi.fn(async()=>new Response('gateway',{status:522}));
+    vi.stubGlobal('fetch',send);
+    await expect(readVolumeSheet(active,signal)).rejects.toThrow('UNAVAILABLE');
+    expect(send).toHaveBeenCalledTimes(2);
+  });
   it('starts on selection, consumes one fresh grant and never reuses it on a second opening',async()=>{
     const {startVolumeRead,readVolumeSheet}=await reader();
     auth.mockResolvedValue(session);
