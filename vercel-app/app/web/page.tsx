@@ -103,7 +103,7 @@ import { companionSheets, type StudioMode } from './plan-reserve-workspace/studi
 import studioUi from './plan-reserve-workspace/PlanStudio.module.css';
 import { foregroundRead } from '../../lib/plan-read-priority';
 import { startVolumeRead } from './plan-reserve-workspace/useVolumeSource';
-import { useJointPlan } from './plan-reserve-workspace/useJointPlan';
+import { allowJointPreview, retryJointPlan, useJointPlan } from './plan-reserve-workspace/useJointPlan';
 import { afterVisiblePaint } from './plan-reserve-workspace/plan-timing';
 import { completedReader, keepSplitChoice } from './plan-reserve-workspace/volume-launch';
 import { useResponsiveWorkspaceNavigation, useMediaQuery } from './plan-reserve-workspace/useResponsiveWorkspace';
@@ -11541,12 +11541,11 @@ function PlansView({
   const draftBuildings = projectBuildings(projectForDraft);
   const draftBuilding = draftBuildings.find((building: any) => building.id === planDraft.building_id) ?? null;
   const draftLevels = Array.isArray(draftBuilding?.levels) ? draftBuilding.levels : [];
-  const splitRequest=launch && authUserId && selectedPlan?.file_type==='pdf' &&
-    !selectedPlan.deleted_at && !selectedPlan.file_deleted_at && selectedPlan.is_latest_revision!==false &&
-    !selectedPlan.replaced_by_plan_id && launch.matches({
+  const splitTarget=authUserId && selectedPlan?.file_type==='pdf' && currentSheet(selectedPlan) ? {
       userId:authUserId,lang,projectId:getChantierId(selectedPlan),planId:String(selectedPlan.id),page:1,
       revision:String(selectedPlan.uri||selectedPlan.url),version:selectedPlan.uploaded_at ? JSON.stringify([selectedPlan.uploaded_at,selectedPlan.revision_number]) : undefined,
-    }) ? launch : undefined;
+    } : undefined;
+  const splitRequest=splitTarget && launch?.matches(splitTarget) ? launch : undefined;
   const selectedPlanMediaSource = planWorkspace.shouldLoadDetailMedia
     ? String(selectedPlan?.uri ?? selectedPlan?.url ?? '').trim()
     : '';
@@ -11566,7 +11565,20 @@ function PlansView({
   const ordinaryMedia = usePrivateMediaAccess(selectedPlanMediaSource, { enabled: !starting && !joint, priority: 'critical', planId: selectedPlan?.id });
   const selectedPlanMedia=starting?{url:'',managed:true,status:'resolving' as const}:joint??ordinaryMedia;
   const retrySelectedPlan=()=>{
-    if(joint)setLaunch(undefined);
+    if(joint){
+      // An explicit split choice opens both readers again. On a failed
+      // renewal, wait for the new PDF before restoring the active view.
+      if(!splitRequest || !splitTarget || !planWorkspace.showDetail || placementReserve ||
+        !selectedPlanMediaSource || splitTarget.revision!==selectedPlanMediaSource)return;
+      const restoreView=studioMode!=='plan'||(openedChoice.current===splitRequest && !!pendingView.current);
+      const fresh=retryJointPlan(splitRequest,splitTarget,joint,restoreView,
+        (target,resume)=>startVolumeRead(target,{size:selectedPlan.size,resume,syncing}));
+      if(fresh){
+        if(studioMode!=='plan')pendingView.current={mode:studioMode,detail:true,library:libraryCollapsed,panel:panelPreference};
+        setLaunch(fresh);
+      }
+      return;
+    }
     retryPrivateMedia(selectedPlanMediaSource, { priority: 'critical' });
   };
   const selectedPlanResolvedUri = selectedPlanMedia.url;
@@ -11577,7 +11589,7 @@ function PlansView({
   const selectedPlanReportSignature = selectedPlan
     ? getPlanReportCacheKey(selectedPlan, selectedPlanReportSource, 720)
     : '';
-  const activeCachedPlanPreview = cachedPlanPreview && cachedPlanPreview.ownerId === authUserId
+  const activeCachedPlanPreview = allowJointPreview(splitRequest,joint) && cachedPlanPreview && cachedPlanPreview.ownerId === authUserId
     && cachedPlanPreview.key === selectedPlanPreviewKey
     ? cachedPlanPreview
     : null;
@@ -12117,8 +12129,10 @@ function PlansView({
       }}>{studioText[2]}</button>
     </div>
   );
-  const keepSplit=keepSplitChoice(!!splitRequest,!!planWorkspace.showDetail,selectedPlanMedia.status);
+  const keepSplit=keepSplitChoice(!!splitRequest,!!planWorkspace.showDetail,selectedPlanMedia.status,joint?.reason);
   useEffect(() => {
+    // Keep a rejected joint reader blocked until an explicit new request.
+    // Clearing it here would silently enable an ordinary PDF lookup.
     if(launch&&!keepSplit&&!(joint?.status==='error'&&splitRequest))setLaunch(undefined);
     if(!launch)openedChoice.current=undefined;
     if (!selectedPlanResolvedUri || selectedPlanMedia.status !== 'ready' || !planWorkspace.showDetail) {

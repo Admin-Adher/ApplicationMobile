@@ -121,4 +121,41 @@ describe('selected plan resolution', () => {
     await tick();
     expect(peekPrivateMediaAccess(sheet)).toMatchObject({ status: 'idle', url: '' });
   });
+
+  it('cancels a dismissed picker without retrying its private thumbnails', async () => {
+    const blocked=vi.fn((_url:string,options:RequestInit)=>new Promise<Response>(()=>{}));
+    vi.stubGlobal('fetch',blocked);
+    const close=observe('background');
+    const closeOther=subscribePrivateMedia(()=>{}, {ref:other,priority:'background'});
+    requestPrivateMedia(other,{priority:'background',watched:true});
+    await tick();
+    const signal=blocked.mock.calls[0][1].signal!;
+    close();
+    await tick();
+    expect(signal.aborted).toBe(false);
+    closeOther();
+    await tick();
+    expect(signal.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(25000);
+    expect(blocked).toHaveBeenCalledOnce();
+    expect(peekPrivateMediaAccess(sheet).status).toBe('idle');
+    expect(peekPrivateMediaAccess(other).status).toBe('idle');
+  });
+  it('preserves a joined report when the picker closes and a later click joins',async()=>{
+    let finish!:(response:Response)=>void;
+    const pending=new Promise<Response>(resolve=>{finish=resolve;});
+    vi.mocked(fetch).mockReturnValueOnce(pending);
+    const close=observe('background');
+    await tick();
+    const request=resolvePrivateMediaRefs([sheet]);
+    close();
+    await tick();
+    observe('critical','P-1');
+    await tick();
+    expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(false);
+    finish(success([sheet]));
+    await tick();
+    expect((await request).get(sheet)).toContain('example.invalid');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
 });

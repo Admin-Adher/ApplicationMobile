@@ -40,7 +40,7 @@ function decode(value:unknown):Remote{
 // One connection per authorized reading. Geometry and the inspector use
 // closures so a thumbnail, a room or a revision cannot enter a wire sample.
 export async function connectShapes(scope:Sheet,asset:string,sheet:SheetPixels,rooms:PlanFeature[],
-  signal:AbortSignal,request:Request,update:Observer,storage?:Store){
+  signal:AbortSignal,request:Request,update:Observer,storage?:Store,initial?:unknown){
   const key=await shapeKey(scope.userId,scope.projectId,scope.planId,asset,scope.version??'',scope.page);
   if(!key||signal.aborted)return;
   const id=key;
@@ -149,7 +149,13 @@ export async function connectShapes(scope:Sheet,asset:string,sheet:SheetPixels,r
       if(!signal.aborted){local=readShapes(id,storage);apply();}
     }
   }
-  void sync('read');
+  // An authorised opening may already include the aggregate for this
+  // reader. Only skip the initial read, never a later refresh or write.
+  if(initial!==undefined){
+    try{remote=decode(initial);state='ready';}
+    catch{ /* Fall back to the independent read below. */ }
+  }
+  if(state==='pending')void sync('read');
   return (level:VolumeLevel)=>{
     if(signal.aborted||level===source)return;
     source=level;

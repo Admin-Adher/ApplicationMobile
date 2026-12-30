@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 const stubs = vi.hoisted(() => ({
   auth:vi.fn(), scoped:vi.fn(), server:vi.fn(), sign:vi.fn(), limit:vi.fn(), heights:vi.fn(),
-  store:vi.fn(), presign:vi.fn(), read:vi.fn(),
+  shapes:vi.fn(), store:vi.fn(), presign:vi.fn(), read:vi.fn(),
 }));
 // Expo and Next install separate copies of the SDK. Inject the transport at
 // the server boundary so neither dependency tree can make a network request.
@@ -23,6 +23,7 @@ vi.mock('../vercel-app/lib/copilot-model',()=>({modelConfigured:()=>true}));
 vi.mock('../vercel-app/lib/private-media-server',()=>({signAuthorizedObject:stubs.sign}));
 vi.mock('../vercel-app/lib/rateLimit',()=>({checkRateLimit:stubs.limit}));
 vi.mock('../vercel-app/lib/volume-elevation-store',()=>({initialElevation:stubs.heights}));
+vi.mock('../vercel-app/lib/volume-opening-shapes',()=>({openingShapes:stubs.shapes}));
 vi.mock('../vercel-app/lib/volume-profile-store',()=>({volumeProfileStore:stubs.store}));
 
 const req = new Request('https://test.invalid/api/copilot/file',{headers:{
@@ -115,6 +116,43 @@ describe('One authenticated plan opening',()=>{
       expect(data.volumeChecks).toEqual({collective:18,unit:0,detached:255});
       expect(JSON.stringify(data)).not.toContain('private-object');
     });
+    it.each([true,false])('loads the initial shape aggregate for a signed live model (joint=%s)',async shared=>{
+      fixture();
+      const request=joint();
+      if(!shared)request.headers.delete('x-buildtrack-joint');
+      request.headers.set('x-buildtrack-volume-extras','1');
+      const projection={models:[],contributed:false};
+      stubs.shapes.mockResolvedValue(projection);
+      const {data,timing}=await open(request,input,1);
+      expect(stubs.shapes).toHaveBeenCalledWith('u','s','o',request.signal);
+      expect(stubs.sign.mock.invocationCallOrder[0]).toBeLessThan(stubs.shapes.mock.invocationCallOrder[0]);
+      expect(stubs.limit).toHaveBeenCalledWith('volume-shapes:read:u',30,60000);
+      expect(data.volumeShapes).toEqual(projection);
+      expect(data.volumeChecks).toEqual({collective:18,unit:0,detached:255});
+      expect(!!data.sheet).toBe(shared);
+      expect(timing).toMatch(/shapes;dur=\d+;desc=bundled/);
+    });
+    it.each(['revoked','media','disabled','mobile','catalog','unsigned','quota','failed'])(
+      'keeps shape access restricted and optional (%s)',async mode=>{
+        const {visible}=fixture();
+        const request=joint();
+        if(mode!=='disabled')request.headers.set('x-buildtrack-volume-extras','1');
+        if(mode==='revoked')visible.org='other';
+        if(mode==='media')visible.plan.revision_number++;
+        if(mode==='mobile')request.headers.set('x-buildtrack-client','android');
+        if(mode==='catalog')request.headers.set('x-buildtrack-plan-catalog','1');
+        if(mode==='unsigned')stubs.sign.mockResolvedValueOnce(null);
+        if(mode==='quota')stubs.limit.mockImplementation(key=>({allowed:!key.startsWith('volume-shapes:')}));
+        stubs.shapes.mockRejectedValue(Error('Unavailable'));
+        const pending=open(request,input,1);
+        if(['revoked','media','unsigned'].includes(mode))await expect(pending).rejects.toThrow();
+        else{
+          const {data}=await pending;
+          expect(data).not.toHaveProperty('volumeShapes');
+          expect(data.url).toBe('https://test.invalid/signed');
+        }
+        expect(stubs.shapes).toHaveBeenCalledTimes(mode==='failed'?1:0);
+      });
     it.each(['noFlag','noHeights','compare','catalog','nextPage','image','undated'])(
       'skips both the handoff and preferences for %s',async mode=>{
         const request=joint();
