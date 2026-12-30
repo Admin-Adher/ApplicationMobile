@@ -38,9 +38,13 @@ export function pdfCenter(viewport: HTMLElement, sheet: HTMLElement) {
 }
 
 export function trackPdfPosition(owner: string, id: string, page: number, scale: number | null,
-  viewport: HTMLElement, sheet: HTMLElement) {
+  viewport: HTMLElement, sheet: HTMLElement, initial?: Pick<Position, 'x' | 'y'>) {
   let timer: number | undefined;
   let pending = '';
+  let center = initial;
+  let restoring = !!initial;
+  let visibleTab = typeof document === 'undefined' || !document.hidden;
+  let width = 0, height = 0;
   const flush = () => {
     window.clearTimeout(timer);
     timer = undefined;
@@ -51,17 +55,53 @@ export function trackPdfPosition(owner: string, id: string, page: number, scale:
     pending = '';
   };
   const capture = () => {
-    if (!sheet.clientWidth || !sheet.clientHeight || !viewport.clientWidth || !viewport.clientHeight) return;
-    const { x, y } = pdfCenter(viewport, sheet);
-    pending = JSON.stringify({ id, page, scale, x, y });
+    if (!visibleTab || !sheet.clientWidth || !sheet.clientHeight || !viewport.clientWidth || !viewport.clientHeight ||
+        viewport.isConnected === false || viewport.closest?.('[inert]')) return;
+    const resized = width !== viewport.clientWidth || height !== viewport.clientHeight;
+    width = viewport.clientWidth;
+    height = viewport.clientHeight;
+    const visible = pdfCenter(viewport, sheet);
+    // The split panel can settle after PDF.js has painted. Keep the intended
+    // point through a temporary fit or a late browser scroll restoration.
+    // A real interaction inside the PDF takes precedence immediately.
+    if (scale !== null && center && (restoring || resized)) {
+      const dx = (center.x - visible.x) * sheet.clientWidth;
+      const dy = (center.y - visible.y) * sheet.clientHeight;
+      if (Math.abs(dx) >= .5) viewport.scrollLeft += dx;
+      if (Math.abs(dy) >= .5) viewport.scrollTop += dy;
+    } else {
+      center = visible;
+    }
+    const next = JSON.stringify({ id, page, scale, x: center.x, y: center.y });
+    if (next === pending) return;
+    pending = next;
     if (timer === undefined) timer = window.setTimeout(flush, 200);
   };
+  const takeControl = () => { restoring = false; };
+  const input = ['pointerdown', 'wheel', 'touchstart', 'keydown'];
+  const leave = () => {
+    // A drag followed by a reload may precede the browser's last scroll event.
+    capture();
+    flush();
+  };
+  const visibility = () => {
+    if (document.hidden) leave();
+    visibleTab = !document.hidden;
+    if (visibleTab) capture();
+  };
   capture();
+  const observer = scale !== null && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(capture) : null;
+  observer?.observe(viewport);
+  if (initial) for (const event of input) viewport.addEventListener(event, takeControl, { capture: true, passive: true });
   viewport.addEventListener('scroll', capture, { passive: true });
-  window.addEventListener('pagehide', flush);
+  window.addEventListener('pagehide', leave);
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', visibility);
   return () => {
+    observer?.disconnect();
+    if (initial) for (const event of input) viewport.removeEventListener(event, takeControl, true);
     viewport.removeEventListener('scroll', capture);
-    window.removeEventListener('pagehide', flush);
+    window.removeEventListener('pagehide', leave);
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', visibility);
     flush();
   };
 }

@@ -25,13 +25,13 @@ export function pinch(a:XY,b:XY) {
 
 export function wheelGesture(e:Wheel,device:Device,previous?:ScrollBurst) {
   const {deltaMode:mode,deltaX:x,deltaY:y,timeStamp:time}=e;
-  // Chromium sends trackpad pinches as Ctrl+wheel. A gesture that starts
-  // with fine pixel deltas stays a pan through acceleration and inertia.
+  // A mouse notch may arrive as many tiny pixel deltas. Use direction,
+  // never amplitude, to separate vertical zoom from a two-axis swipe.
+  // Keep the pan through the vertical tail of an inertial diagonal gesture.
   const pinch=e.ctrlKey||e.metaKey;
   const continuing=previous && time>=previous.time && time-previous.time<180;
-  const coarse=mode!==0 || (!x && Math.abs(y)>=40 && Number.isInteger(y));
-  const action=pinch?'zoom':e.shiftKey?'pan':device==='trackpad'?'pan':
-    device==='mouse'?'zoom':continuing?previous.action:coarse?'zoom':'pan';
+  const swipe=device==='trackpad' || (device==='auto' && (x!==0 || (continuing && previous.action==='pan')));
+  const action=pinch?'zoom':e.shiftKey||swipe?'pan':'zoom';
   const unit=mode===1?32:mode===2?160:1;
   const burst:ScrollBurst|undefined=pinch||e.shiftKey?undefined:{time,action};
   if(action==='pan'){

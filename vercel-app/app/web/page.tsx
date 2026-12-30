@@ -14,7 +14,7 @@ import { projectMessageReactions } from '../../../lib/messageReactions';
 import NextImage from 'next/image';
 import dynamic from 'next/dynamic';
 import { useSearchParams } from 'next/navigation';
-import { createContext, Suspense, useCallback, useContext, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
+import { createContext, Suspense, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
@@ -10354,7 +10354,7 @@ function WebPdfPlan({
     });
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const anchor = zoomAnchorRef.current;
     if (!anchor || !pageSize.width || !pageSize.height) return;
     zoomAnchorRef.current = null;
@@ -10619,19 +10619,24 @@ function WebPdfPlan({
     };
   }, [isFullscreen, onPreviewReady, pageNumber, pdfPageVersion, previewCacheKey, scale]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const viewport = viewportRef.current;
     const sheet = pageElementRef.current;
     if (!pdfOwner || !viewport || !sheet || !renderReady || mediaStatus !== 'ready' || error ||
         !pdfDocument || !positionSheet.current || paintedSheet.current?.page !== pageNumber ||
+        paintedSheet.current.canvas !== canvasRef.current || paintedSheet.current.source !== pdfPageRef.current ||
         !scale || !pageSize.width || !pageSize.height || studio?.mode === 'volume') return;
+    // Scale changes one render before the sheet adopts its new CSS dimensions.
+    // Never combine the replacement scale with the previous raster's centre.
+    const target = pdfPageRef.current?.getViewport({ scale });
+    if (!target || target.width !== pageSize.width || target.height !== pageSize.height) return;
     const saved = pendingPosition.current;
     pendingPosition.current = null;
-    if (saved && !explicitTarget && saved.page === pageNumber) centerPlanPoint(saved.x, saved.y, false);
     return trackPdfPosition(pdfOwner, positionSheet.current, pageNumber,
-      fitModeRef.current === 'manual' ? scale : null, viewport, sheet);
+      fitModeRef.current === 'manual' ? scale : null, viewport, sheet,
+      saved && !explicitTarget && saved.page === pageNumber ? saved : undefined);
   }, [pdfOwner, pdfDocument, mediaStatus, renderReady, error, pageNumber, pageSize, scale,
-      explicitTarget, centerPlanPoint, isFullscreen, studio?.mode]);
+      explicitTarget, isFullscreen, studio?.mode]);
 
   function pagePointFromEvent(event: MouseEvent<HTMLDivElement> | PointerEvent<SVGSVGElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -11225,6 +11230,7 @@ function WebPdfPlan({
       <div
         ref={viewportRef}
         className={`${styles.webPdfViewport} ${isPanning ? styles.webPdfViewportPanning : ''}`}
+        style={{ overflowAnchor: 'none' }}
         data-web-pdf-viewport
         onPointerDown={handleViewportPointerDown}
         onPointerMove={handleViewportPointerMove}
