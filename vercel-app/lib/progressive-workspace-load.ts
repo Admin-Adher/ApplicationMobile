@@ -61,11 +61,13 @@ export function createWorkspaceReadQueue(priority: (table: string) => number, co
     // A tab change calls pump() again and immediately restores normal capacity.
     const plans = priority('site_plans') >= 10;
     const refreshingPlans = plansReady && plans;
-    // On reopening, restore the current site and sheet list ahead of the
-    // much larger reserve transfer. Company visibility is needed before
-    // publishing reserves anyway. Never reorder across tab priorities.
-    const rank = (table: string) => table === 'chantiers' ? 3 :
-      table === 'site_plans' ? 2 : table === 'companies' ? 1 : 0;
+    // On reopening, refresh the three lightweight context lists first.
+    // Otherwise an expensive full visible-list RPC can contend with the
+    // live session and sheet checks on the first click. No extra timer,
+    // request or cached authority. Keep plans ahead of reserves and never
+    // change the ordering between different tab priorities.
+    const rank = (table: string) => table === 'chantiers' ? 4 :
+      table === 'companies' ? 3 : table === 'lots' ? 2 : table === 'site_plans' ? 1 : 0;
     pending.sort((a, b) => priority(b.table) - priority(a.table) ||
       (splitSync && refreshingPlans ? rank(b.table) - rank(a.table) : 0));
     if (!plans && handoff !== undefined) {

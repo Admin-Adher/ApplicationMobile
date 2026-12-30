@@ -56,8 +56,34 @@ describe('split picker workspace priority',()=>{
     expect(sent).toEqual(['chantiers']);
     check.end();await grant;
     await expect(Promise.all(results)).resolves.toEqual(workspace);
-    expect(sent).toEqual(['chantiers','site_plans','companies','reserves','lots','organizations','visites','messages']);
+    expect(sent).toEqual(['chantiers','companies','lots','site_plans','reserves','organizations','visites','messages']);
     expect(vi.getTimerCount()).toBe(0);
+  });
+  it('finishes the running list and starts each visible-list RPC once, even when the grant fails',async()=>{
+    const queue=createWorkspaceReadQueue(priority,4,true,true);
+    const company=deferred(),access=deferred();
+    const sent:string[]=[];
+    const pending=['reserves','site_plans','lots','companies','chantiers'].map(table=>queue.run(table,async()=>{
+      sent.push(table);
+      if(table==='companies')await company.task;
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual(['chantiers','companies']);
+    const grant=duringSplitGrant(async()=>{await access.task;throw Error('FORBIDDEN');});
+    company.end();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sent).toEqual(['chantiers','companies']);
+    access.end();
+    await expect(grant).rejects.toThrow('FORBIDDEN');
+    await Promise.all(pending);
+    expect(sent).toEqual(['chantiers','companies','lots','site_plans','reserves']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('does not delay a higher-priority sheet for a lower-priority company or lot',async()=>{
+    const queue=createWorkspaceReadQueue(t=>t==='site_plans'?15:priority(t),4,true,true);
+    const sent:string[]=[];
+    await Promise.all(['companies','lots','site_plans'].map(t=>queue.run(t,async()=>sent.push(t))));
+    expect(sent).toEqual(['site_plans','companies','lots']);
   });
   it('releases other transfers on navigation and propagates a refusal unchanged',async()=>{
     let plans=true;
