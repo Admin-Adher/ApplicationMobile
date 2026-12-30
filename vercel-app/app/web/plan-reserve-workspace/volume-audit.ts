@@ -1,3 +1,4 @@
+import { markedArrivals } from './volume-marked-stairs';
 import { trackSlots } from './volume-track-slots';
 import { edgeReturns } from './volume-edge-returns';
 import { loungeGlazing } from './volume-lounge-glazing';
@@ -9,7 +10,7 @@ import { bayCabinets } from './volume-bay-cabinets';
 import { bedsideFurniture } from './volume-bedside';
 import { bedroomExtras } from './volume-bedroom-extras';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
-import type { Point } from '../../../../lib/copilot/plan-intelligence';
+import type { PlanAnalysis, Point } from '../../../../lib/copilot/plan-intelligence';
 import type { VolumeLevel } from './volume-geometry';
 import type { WallTrace } from './volume-walls';
 import { fixtureVoids } from './volume-fixture-voids';
@@ -103,6 +104,7 @@ type Options={
   conservative?:boolean;
   watch?:readonly VolumeIssue['kind'][];
   automatic?:readonly VolumeIssue['kind'][];
+  lines?:PlanAnalysis['lines'];
   accessRooms?:VolumeLevel['rooms'];
 };
 export function auditVolume(sheet:SheetPixels,level:VolumeLevel,options?:Options){
@@ -386,7 +388,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       });
       if(keep.length!==items.length)candidate[k]=keep;
     }
-    for(const [index,q] of stairs.entries()){
+    for(const [index,q] of (source.stairs??[]).entries()){
       checked++;
       const run=source.stairRuns?.[index];
       const pts=q.map(px);
@@ -1196,6 +1198,36 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       if(after.flags.size<final.flags.size&&[...after.flags.keys()].every(id=>final.flags.has(id))){
         final.level=adjusted;
         final.flags=after.flags;
+      }
+    }
+  }
+  // Read only original text positions. The landing and the whole run
+  // must be on the existing slab, without bridging a void or an object.
+  if(options?.lines&&!options.conservative&&!watch.size&&!stairs.length&&
+     !final.level.stairs?.length&&!final.level.stairRuns?.length&&final.level.structuralWalls){
+    const source=final.level;
+    const pair=markedArrivals(sheet,options.lines,final.level.structuralWalls);
+    if(pair){
+      const occupied=[...source.decks??[],...furniture.flatMap(k=>source[k]??[])];
+      const lines=[...source.sliders??[],...secondary(source).flatMap(a=>a??[])];
+      const clear=pair.pads.every(q=>{
+        const crossed=(a:Point,b:Point)=>insideRoom(a,q)||insideRoom(b,q)||
+          q.some((v,i)=>intersects(a,b,v,q[(i+1)%4]));
+        return simple(q)&&q.every(supported)&&!edges.some(e=>crossed(e.a,e.b))&&
+          !lines.some(e=>crossed(e.a,e.b))&&!occupied.some(r=>insideRoom(q[0],r)||
+            r.some((v,i)=>crossed(v,r[(i+1)%4])));
+      });
+      const adjusted={...source,structuralWalls:pair.walls,stairs:pair.runs.map(r=>r.poly),
+        stairRuns:pair.runs.map(({poly:_poly,...run})=>run)};
+      const next=clear?measure(adjusted,false):undefined;
+      if(next&&next.flags.size===final.flags.size&&[...next.flags.keys()].every(id=>final.flags.has(id))){
+        final.level=adjusted;
+        for(const q of adjusted.stairs){
+          const id='stairs/marked/'+key(q[0]);
+          before.flags.set(id,'stairs');
+          before.positions.set(id,center(q));
+          before.checked++;
+        }
       }
     }
   }
