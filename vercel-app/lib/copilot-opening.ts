@@ -138,15 +138,28 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
       resolverMs=Date.now()-start;
       return result;
     };
-    // Two competing transactions on the same small database can stall
-    // together for seconds. For the split preview give each a full slot.
-    // Re-check visibility with the actual bearer *after* the registry read.
+    // Let a fast registry check finish alone. A slow check gets a 400 ms
+    // head start, but the deadline never substitutes for either decision.
     const queuedSplit=async()=>{
-      const service=await readRegistry();
+      const registry=readRegistry().then(service=>{
+        check(!request.signal.aborted,'NETWORK');
+        check(!service.error,'UNAVAILABLE');
+        check(service.data?.registryVerified===true,'FORBIDDEN');
+        return service;
+      });
+      let wake!:()=>void;
+      const delay=new Promise<void>(resolve=>{wake=resolve;});
+      const timer=setTimeout(wake,400);
+      request.signal.addEventListener('abort',wake,{once:true});
+      try {
+        if(request.signal.aborted)wake();
+        await Promise.race([registry,delay]);
+      } finally {
+        clearTimeout(timer);
+        request.signal.removeEventListener('abort',wake);
+      }
       check(!request.signal.aborted,'NETWORK');
-      check(!service.error,'UNAVAILABLE');
-      check(service.data?.registryVerified===true,'FORBIDDEN');
-      return [await readVisibility(),service] as const;
+      return Promise.all([readVisibility(),registry]);
     };
     const [visible,service] = await (split ? queuedSplit() : Promise.all([readVisibility(),readRegistry()]));
     check(!request.signal.aborted,'NETWORK');

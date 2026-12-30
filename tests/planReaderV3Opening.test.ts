@@ -66,6 +66,7 @@ beforeEach(()=>{
   }));
 });
 afterEach(()=>{
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
@@ -292,12 +293,16 @@ it('requires both the exact registry decision and live caller visibility for the
   assert.equal(s.service.mock.calls.length,4);
 });
 
-it('keeps only one database read in flight in split preview and cancels before the next check',async()=>{
+function splitPreview(){
   vi.stubEnv('PLAN_READER_V3_MODE','off');
   vi.stubEnv('VERCEL_ENV','preview');
   vi.stubEnv('VERCEL_GIT_COMMIT_REF','perf/mobile-drawing-refresh-pressure');
   vi.stubEnv('BT_EU_MODE','preview');
-  const request={headers:{...headers,'x-buildtrack-client':'web','x-buildtrack-split':'1'}};
+  return {headers:{...headers,'x-buildtrack-client':'web','x-buildtrack-split':'1'}};
+}
+
+it('keeps fast checks sequential and cancels before the next check',async()=>{
+  const request=splitPreview();
   const verified={...fixture().service,registryVerified:true};
   for (const cancel of [true,false]){
     const controller=new AbortController();
@@ -314,4 +319,65 @@ it('keeps only one database read in flight in split preview and cancels before t
   }
   assert.equal(s.sign.mock.calls.length,0);
   assert.equal(s.v2.mock.calls.length,0);
+});
+
+it.each([[410,3720],[4162,1582],[85,32]])('bounds the head start with registry %i ms and visibility %i ms',async(reg,rls)=>{
+  const request=splitPreview();
+  vi.useFakeTimers();
+  const verified={...fixture().service,registryVerified:true};
+  s.service.mockImplementationOnce(()=>new Promise(resolve=>setTimeout(()=>resolve({data:verified}),reg)));
+  s.visible.mockImplementationOnce(()=>new Promise(resolve=>setTimeout(()=>resolve({data:fixture().visible}),rls)));
+  const result=run(request);
+  const headStart=Math.min(reg,400), total=Math.max(reg,headStart+rls);
+  await vi.advanceTimersByTimeAsync(headStart-1);
+  assert.equal(s.service.mock.calls.length,1);
+  assert.equal(s.visible.mock.calls.length,0);
+  await vi.advanceTimersByTimeAsync(1);
+  assert.deepEqual(s.visible.mock.calls,[['plan_open_visible',{p_site:site,p_plan:plan}]]);
+  await vi.advanceTimersByTimeAsync(total-headStart-1);
+  assert.equal(s.sign.mock.calls.length,0);
+  assert.equal(s.v2.mock.calls.length,0);
+  await vi.advanceTimersByTimeAsync(1);
+  const out=await result;
+  assert.equal(out.timing,`auth;dur=0, plan;dur=${total}, visibility;dur=${rls}, resolver;dur=${reg}, sign;dur=0`);
+  assert.equal(s.visible.mock.calls.length,1);
+  assert.equal(s.service.mock.calls.length,1);
+  assert.equal(s.sign.mock.calls.length,1);
+  assert.equal(vi.getTimerCount(),0);
+});
+
+it('clears the split timer on early errors, denials and disconnects even if the registry rejects later',async()=>{
+  const request=splitPreview();
+  vi.useFakeTimers();
+  s.service.mockResolvedValueOnce({error:{code:'PGRST202'}}).mockResolvedValueOnce({data:null});
+  await assert.rejects(run(request),/UNAVAILABLE/);
+  await assert.rejects(run(request),/FORBIDDEN/);
+  assert.equal(vi.getTimerCount(),0);
+  const controller=new AbortController();
+  let reject!:(error:Error)=>void;
+  s.service.mockImplementationOnce(()=>new Promise((_,fail)=>{reject=fail;}));
+  const denied=assert.rejects(run({...request,signal:controller.signal}),/NETWORK/);
+  await vi.advanceTimersByTimeAsync(399);
+  controller.abort();
+  await denied;
+  assert.equal(vi.getTimerCount(),0);
+  reject(Error('late failure'));
+  await vi.advanceTimersByTimeAsync(500);
+  assert.equal(s.visible.mock.calls.length,0);
+  assert.equal(s.service.mock.calls.length,3);
+  assert.equal(s.sign.mock.calls.length,0);
+});
+
+it('rejects late registry denial after visibility has succeeded without a retry',async()=>{
+  const request=splitPreview();
+  vi.useFakeTimers();
+  s.service.mockImplementationOnce(()=>new Promise(resolve=>setTimeout(()=>resolve({data:null}),410)));
+  const denied=assert.rejects(run(request),/FORBIDDEN/);
+  await vi.advanceTimersByTimeAsync(410);
+  await denied;
+  assert.equal(s.visible.mock.calls.length,1);
+  assert.equal(s.service.mock.calls.length,1);
+  assert.equal(s.sign.mock.calls.length,0);
+  assert.equal(s.v2.mock.calls.length,0);
+  assert.equal(vi.getTimerCount(),0);
 });

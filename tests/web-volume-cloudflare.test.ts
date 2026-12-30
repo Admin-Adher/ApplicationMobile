@@ -126,3 +126,57 @@ describe('overlap empty PDF worker with the two live checks',()=>{
     open.dispose();
   });
 });
+
+describe('slow or interrupted joint grants',()=>{
+  it('accepts a live late response with all guards and discards an unused response',async()=>{
+    vi.useFakeTimers();
+    try{
+      const slow=async()=>{await new Promise(resolve=>setTimeout(resolve,28500));return file;};
+      const open=launchVolume(request,auth,slow);
+      const pending=open.media();
+      const orphan=launchVolume(request,auth,slow);
+      await vi.advanceTimersByTimeAsync(28500);
+      expect(await pending).toBe(file.url);
+      expect(await open.take(request,'current',signal)).toBe(file);
+      expect(orphan.take(request,'current',signal)).toBeUndefined();
+      open.dispose();orphan.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    }finally{vi.useRealTimers();}
+  });
+  it('still cancels a hung server read and releases its worker',async()=>{
+    vi.useFakeTimers();
+    try{
+      const open=launchVolume(request,auth,(_,__,active)=>new Promise((_,reject)=>{
+        active.addEventListener('abort',()=>reject(active.reason),{once:true});
+      }));
+      const result=expect(open.media()).rejects.toMatchObject({name:'AbortError'});
+      await vi.advanceTimersByTimeAsync(32000);
+      await result;
+      expect(open.take(request,'current',signal)).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    }finally{vi.useRealTimers();}
+  });
+  it.each(['TIMEOUT','PLAN_GATEWAY'])('retries %s once with a live session, then shares that single result',async kind=>{
+    const send=vi.fn().mockRejectedValueOnce(Object.assign(Error(kind),{code:kind})).mockResolvedValue(file);
+    const open=launchVolume(request,auth,send);
+    expect(await Promise.all([open.media(),open.media()])).toEqual([file.url,file.url]);
+    expect(await open.take(request,'current',signal)).toBe(file);
+    expect(send).toHaveBeenCalledTimes(2);
+    open.dispose();
+  });
+  it.each(['FORBIDDEN','SESSION','UNAVAILABLE','RATE','TIMEOUT'])('never retries %s after refusal or across sessions',async code=>{
+    const send=vi.fn().mockRejectedValue(Error(code));
+    let calls=0;
+    const open=launchVolume(request,async()=>({access_token:String(calls++)}),send);
+    await expect(open.media()).rejects.toThrow(code==='TIMEOUT'?'SESSION':code);
+    expect(send).toHaveBeenCalledTimes(1);
+    open.dispose();
+  });
+  it('bounds a persistent transient error to one retry',async()=>{
+    const send=vi.fn().mockRejectedValue(Error('TIMEOUT'));
+    const open=launchVolume(request,auth,send);
+    await expect(open.media()).rejects.toThrow('TIMEOUT');
+    expect(send).toHaveBeenCalledTimes(2);
+    open.dispose();
+  });
+});

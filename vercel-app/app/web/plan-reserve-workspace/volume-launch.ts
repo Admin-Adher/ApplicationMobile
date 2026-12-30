@@ -47,23 +47,50 @@ export function launchVolume(scope:VolumeRequest,
   const matches=(target:VolumeRequest)=>scope.page===1&&target.page===1&&scope.planId===target.planId&&
     scope.projectId===target.projectId&&scope.userId===target.userId&&scope.lang===target.lang&&
     scope.version===target.version&&scope.revision===target.revision;
-  let task:Promise<Result>|undefined=(async():Promise<Result>=>{
+  let watching=false,settled=false;
+  // Do not discard a live response at the unused-selection deadline. Keep
+  // the grant hand-off short, independently of time spent waiting for SQL.
+  function expire(){
+    if(watching && !settled){deadline=setTimeout(dispose,20000);return;}
+    dispose();
+  }
+  let deadline=setTimeout(expire,12000);
+  let task:Promise<Result>|undefined;
+  task=(async():Promise<Result>=>{
     try{
       const current=await auth(scope.userId,signal);
       signal.throwIfAborted();
       token=current.access_token;
-      const file=await request(scope,token,signal);
+      let file:PlanFile;
+      try{file=await request(scope,token,signal);}
+      catch(error){
+        signal.throwIfAborted();
+        // Only the mounted joint viewer needs this retry. Other readers
+        // already own their retry budget in readVolumeSheet.
+        if(!watching || !(error instanceof Error) ||
+          !(error.message==='TIMEOUT' || ('code' in error && error.code==='PLAN_GATEWAY')))throw error;
+        const refreshed=await auth(scope.userId,signal);
+        signal.throwIfAborted();
+        if(!token || refreshed.access_token!==token)throw Error('SESSION');
+        file=await request(scope,token,signal);
+      }
       signal.throwIfAborted();
       return {file};
     }catch(error){pdf?.close();return {error};}
+    finally{
+      settled=true;
+      if(watching && !signal.aborted && task){
+        clearTimeout(deadline);
+        deadline=setTimeout(dispose,12000);
+      }
+    }
   })();
-  const dispose=()=>{
+  function dispose(){
     clearTimeout(deadline);
     controller.abort();
     pdf?.close();
     token=undefined;task=undefined;
-  };
-  const deadline=setTimeout(dispose,12000);
+  }
   function take(target:VolumeRequest,activeToken:string,reader:AbortSignal){
     if(!task||reader.aborted||!matches(target))return;
     const pending=task;
@@ -84,6 +111,7 @@ export function launchVolume(scope:VolumeRequest,
   // upload and revision before passing the signed URL to PDF.js.
   async function media(){
     if(!task)return;
+    watching=true;
     const result=await task;
     signal.throwIfAborted();
     if('error' in result)throw result.error;
