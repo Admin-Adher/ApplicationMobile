@@ -267,3 +267,26 @@ it('partial journal configuration never revives a local SQL or preview read',asy
   noSQL();
   assert.equal(s.worker.mock.calls.length,0);
 });
+
+it('requires both the exact registry decision and live caller visibility for the Cloudflare split route',async()=>{
+  vi.stubEnv('PLAN_READER_V3_MODE','off');
+  vi.stubEnv('VERCEL_ENV','preview');
+  vi.stubEnv('VERCEL_GIT_COMMIT_REF','perf/mobile-drawing-refresh-pressure');
+  vi.stubEnv('BT_EU_MODE','preview');
+  const request={headers:{...headers,'x-buildtrack-client':'web','x-buildtrack-split':'1'}};
+  const verified={...fixture().service,registryVerified:true};
+  await assert.rejects(run(request),/FORBIDDEN/);
+  assert.deepEqual(s.service.mock.calls[0],['server_cloudflare_sheet_v1',{p_site:site,p_plan:plan,p_actor:actor}]);
+  assert.deepEqual(s.visible.mock.calls[0],['plan_open_visible',{p_site:site,p_plan:plan}]);
+  s.service.mockResolvedValueOnce({data:verified});
+  s.visible.mockResolvedValueOnce({data:null});
+  await assert.rejects(run(request),/FORBIDDEN/);
+  s.service.mockResolvedValueOnce({error:{code:'PGRST202'}});
+  await assert.rejects(run(request),/UNAVAILABLE/);
+  s.service.mockResolvedValueOnce({data:verified});
+  s.visible.mockResolvedValueOnce({data:{...fixture().visible,actor:'wrong'}});
+  await assert.rejects(run(request),/FORBIDDEN/);
+  assert.equal(s.sign.mock.calls.length,0);
+  assert.equal(s.v2.mock.calls.length,0);
+  assert.equal(s.service.mock.calls.length,4);
+});

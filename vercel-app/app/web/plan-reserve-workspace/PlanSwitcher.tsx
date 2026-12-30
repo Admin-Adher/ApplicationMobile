@@ -135,10 +135,12 @@ type Props = {
   disabled: boolean;
   allowSplit?: boolean;
   timingEnabled?: boolean;
+  chooseFirst?: boolean;
+  onChoiceEnd?: () => void;
   onSelect: (id: string, split?:boolean) => void;
 };
 
-export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disabled, allowSplit, timingEnabled, onSelect }: Props) {
+export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disabled, allowSplit, timingEnabled, chooseFirst, onChoiceEnd, onSelect }: Props) {
   const strings = copy[lang];
   const sequence = useMemo(() => planSequence(plans, selectedId, lang), [plans, selectedId, lang]);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -158,7 +160,11 @@ export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disa
     return () => { release(); node.close(); };
   }, [open]);
   useEffect(() => { if (list.current) list.current.scrollTop = 0; }, [query, all]);
-  useEffect(() => { setOpen(false); }, [selectedId, disabled, owner]);
+  useEffect(() => {
+    const start=!!chooseFirst && !disabled;
+    if(start){setAll(true);setQuery('');}
+    setOpen(start);
+  }, [selectedId, disabled, owner, chooseFirst]);
 
   useImperativeHandle(searchSheet, () => () => {
     if (!disabled && sequence) { setAll(true); setQuery(''); setOpen(true); }
@@ -172,7 +178,8 @@ export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disa
   function choose(plan: SwitchPlan | undefined,split=false) {
     if (disabled || !plan) return;
     setOpen(false);
-    if (plan.id !== selectedId) onSelect(plan.id,split);
+    if (chooseFirst) onChoiceEnd?.();
+    if (plan.id !== selectedId || split) onSelect(plan.id,split);
   }
 
   return <div className={css.nav} data-plan-switcher data-bt-i18n-skip="true">
@@ -193,7 +200,7 @@ export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disa
     </button>
 
     <dialog ref={dialog} className={css.dialog} aria-labelledby={titleId}
-      onClose={() => setOpen(false)} onClick={event => { if (event.target === dialog.current) setOpen(false); }}>
+      onClose={() => {setOpen(false); if(chooseFirst)onChoiceEnd?.();}} onClick={event => { if (event.target === dialog.current) setOpen(false); }}>
       {open && <div className={css.card}>
         <div className={css.heading}>
           <div><h3 id={titleId}>{strings.choose}</h3><small>{[selected.building, selected.level].filter(Boolean).join(' · ')}</small></div>
@@ -219,7 +226,7 @@ export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disa
             </span>
             {plan.id === selected.id && <WorkspaceIcon name="check" />}
             </button>
-            {allowSplit && plan.id!==selectedId && plan.type==='pdf' && plan.source &&
+            {allowSplit && (chooseFirst || plan.id!==selectedId) && plan.type==='pdf' && plan.source &&
               <button type="button" className={css.split} disabled={disabled}
                 aria-label={strings.split+' · '+plan.name+' · '+locationLabel(plan)}
                 onClick={()=>choose(plan,true)}>

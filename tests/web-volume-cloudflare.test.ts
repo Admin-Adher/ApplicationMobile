@@ -1,5 +1,6 @@
 import {describe,expect,it,vi} from 'vitest';
-import {sheetDigest,exactSheetLink,lookupSheetLinks} from '../vercel-app/lib/cloudflare-sheet';
+import {readFileSync} from 'node:fs';
+import {sheetDigest} from '../vercel-app/lib/cloudflare-sheet';
 import {launchVolume} from '../vercel-app/app/web/plan-reserve-workspace/volume-launch';
 import {overlapsSync} from '../vercel-app/app/web/plan-reserve-workspace/plan-timing';
 import {supabaseUrl} from '../vercel-app/lib/supabase-public-config';
@@ -39,15 +40,17 @@ describe('fresh joint sheet grant',()=>{
     expect(await open.media()).toBeUndefined();
     open.dispose();
   });
-  it('checks independent links including mixed resource classes, errors and stale objects',async()=>{
-    const row={asset_id:'asset',resource_type:'site_plans',resource_id:plan.id,status:'ready',organization_id:'org',
-      provider:'r2',bucket:'documents',object_key:'k',legacy_url:plan.uri};
-    const run=async(data:unknown[],error=false)=>exactSheetLink(await lookupSheetLinks({rpc:()=>({abortSignal:async()=>({data,error})})} as never,
-      'owner',plan.uri,signal),row);
-    expect(await run([row])).toBe(true);
-    expect(await run([row],true)).toBe(false);
-    expect(await run([])).toBe(false);
-    for(const field of Object.keys(row))expect(await run([row,{...row,[field]:'other'}])).toBe(false);
+  it('keeps registry verification server-only and in the same snapshot as the linked revision',()=>{
+    const sql=readFileSync(new URL('../supabase/migrations/20261230084142_server_cloudflare_sheet_v1.sql',import.meta.url),'utf8');
+    expect(sql).toContain('stable security invoker');
+    expect(sql).toContain("set search_path = ''");
+    expect(sql).toContain('public.server_plan_read_v2(p_actor,p_site,p_plan,1,false)');
+    expect(sql).toContain("public.server_get_media_candidates(p_actor,array[sheet->>'uri'])");
+    expect(sql).toContain('bool_and(to_jsonb(x)=item)');
+    expect(sql).toContain('links not between 1 and 250 or identical is not true');
+    expect(sql).toContain('from public, anon, authenticated;');
+    expect(sql.match(/grant execute .* to .+;/g)).toEqual([
+      'grant execute on function public.server_cloudflare_sheet_v1(uuid,text,text) to service_role;']);
   });
   it('only counts sync reads actually overlapping a paint window',()=>{
     const read=(host:string,path:string,at:number)=>

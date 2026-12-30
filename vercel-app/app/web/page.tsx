@@ -2919,6 +2919,7 @@ function BuildTrackWebWorkspace() {
   const [storageUsage, setStorageUsage] = useState<StorageUsageGuardrail | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>(() => {
     if (typeof window === 'undefined') return 'dashboard';
+    if (process.env.NEXT_PUBLIC_VERCEL_ENV==='preview' && new URLSearchParams(window.location.search).get('choose')==='split') return 'plans';
     const saved = window.localStorage.getItem(WEB_LAST_TAB_KEY);
     if (saved && TABS.some(tab => tab.id === saved) && saved !== 'inventory') return saved as TabId;
     return 'dashboard';
@@ -8124,6 +8125,7 @@ function BuildTrackWebWorkspace() {
               <PlansView
                 searchSheet={searchSheet}
                 syncing={syncing}
+                chooseFirst={process.env.NEXT_PUBLIC_VERCEL_ENV==='preview' && searchParams.get('choose')==='split'}
                 timingEnabled={planTimingEnabled(process.env.NEXT_PUBLIC_VERCEL_ENV, searchParams.get('planTiming'))}
                 reportProjectName={projectName()}
                 inspectionOrganizationId={profile?.organization_id}
@@ -11829,6 +11831,7 @@ function PlansView({
   searchSheet,
   syncing,
   timingEnabled,
+  chooseFirst,
   mediaProfile,
   mediaDelegated,
   reportProjectName,
@@ -11870,12 +11873,18 @@ function PlansView({
 }: any) {
   const { lang, locale, t } = useWebI18n();
   const workspaceCopy = PLAN_RESERVE_WORKSPACE_COPY[lang].plans;
-  const planWorkspace = useResponsiveWorkspaceNavigation({
+  const navigation = useResponsiveWorkspaceNavigation({
     hasDetail: Boolean(selectedPlan),
     initialDetailOpen: Boolean(openLinkedPlan && selectedPlan),
     preserveDetailOnResize: true,
     forceDetailOpen: Boolean(placementReserve && selectedPlan),
   });
+  // The direct chooser opens no unrelated private PDF, inspection
+  // catalog or reservation photos behind the selection dialog.
+  const [picked,setPicked]=useState(false);
+  const choosing=!!chooseFirst && !picked && !openLinkedPlan && !placementReserve &&
+    !navigation.isCompact && !!selectedPlan && navigation.showDetail;
+  const planWorkspace=choosing ? {...navigation,shouldLoadDetailMedia:false} : navigation;
   const isCompactPlanView = planWorkspace.isCompact;
   const mobilePlanOpen = planWorkspace.detailOpen;
   const [buildingQuery, setBuildingQuery] = useState('');
@@ -11909,7 +11918,7 @@ function PlansView({
   const [issuePreview, setIssuePreview] = useState(false);
   const compactStudio = useMediaQuery('(max-width: 959px) and (orientation: landscape), (max-width: 959px) and (max-height: 739px), (max-width: 359px), (max-height: 480px)');
   // Avoid mounting all issue photos while opening both readers.
-  const planReservePanelOpen = panelPreference ?? (!isCompactPlanView && studioMode !== 'split' && !(launch && studioMode==='plan'));
+  const planReservePanelOpen = panelPreference ?? (!choosing && !isCompactPlanView && studioMode !== 'split' && !(launch && studioMode==='plan'));
   function changeStudioMode(next: StudioMode) {
     if(next==='plan')setLaunch(undefined);
     if (next === 'split' || studioMode === 'split') setPlanReservePanelOpen(undefined);
@@ -12879,6 +12888,7 @@ function PlansView({
             <div className={`${styles.sectionHeader} ${styles.planPreviewHeader} ${planSwitcherStyles.header}`} data-prw-plan-preview-header data-plan-controls>
               <PlanSwitcher searchSheet={searchSheet} lang={lang} owner={authUserId ?? ''} plans={switchPlans} selectedId={String(selectedPlan.id)}
                 timingEnabled={timingEnabled}
+                chooseFirst={choosing} onChoiceEnd={()=>setPicked(true)}
                 disabled={Boolean(activePlacementPreview || planModalMode || progressOpen)}
                 allowSplit={!!authUserId && !compactStudio && !pilotPdf}
                 onSelect={(id,split) => {
