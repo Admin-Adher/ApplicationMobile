@@ -18,6 +18,7 @@ import { wcBacking } from './volume-wc-backing';
 import { gallerySides } from './volume-gallery-sides';
 import { skewReturns } from './volume-skew-returns';
 import { reconcileWalls } from './volume-wall-overlap';
+import { alignShortReturns } from './volume-short-returns';
 import { serviceStair } from './volume-service-stair';
 import { isolatedWC } from './volume-wc-isolated';
 import { endBay } from './volume-end-bay';
@@ -800,7 +801,8 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
     }
     const source=final.level.structuralWalls??[];
     const aligned=skewReturns(sheet,final.level);
-    const cleaned=reconcileWalls(sheet,{...final.level,structuralWalls:aligned});
+    const merged=reconcileWalls(sheet,{...final.level,structuralWalls:aligned});
+    const cleaned=alignShortReturns(sheet,{...final.level,structuralWalls:merged});
     if(cleaned.length&&cleaned!==source){
       const adjusted={...final.level,structuralWalls:cleaned};
       if(!measure(adjusted,false).flags.size){
