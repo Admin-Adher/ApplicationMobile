@@ -77,6 +77,50 @@ describe('Unlabelled balconies',()=>{
     }
     expect(traceOutdoor(notched,[],[glass],[slab]).loungers).toEqual([]);
   });
+  function annotated(kind:'label'|'divider'|'inside'|'notch'){
+    const sheet=balcony();
+    // A diagonal line of type cuts through an otherwise closed table.
+    // The ink extends beyond one side and varies along the seating axis.
+    const from=kind==='inside'?110:103;
+    for(let x=from;x<=125;x++){
+      const y=kind==='divider'?200:199+Math.floor((x-110)/5);
+      sheet.pixels[y*sheet.width+x]=0xff333333;
+      if(x%3!==0)sheet.pixels[(y+1)*sheet.width+x]=0xff333333;
+    }
+    if(kind==='notch')for(let y=191;y<199;y++)sheet.pixels[y*sheet.width+110]=0xffffffff;
+    return sheet;
+  }
+  it('recovers the whole setting once when text divides the low table',()=>{
+    const found=traceOutdoor(annotated('label'),[],[glass,glass],[slab]);
+    expect(found.coffeeTables).toHaveLength(1);
+    expect(found.loungers).toHaveLength(1);
+    expect(found.tables).toHaveLength(1);
+    expect(found.chairs).toHaveLength(2);
+  });
+  it('measures a divided table in the rotated axes of the glazing',()=>{
+    const source=annotated('label'),{width,height}=source;
+    const angle=Math.PI/24,u=Math.cos(angle),v=Math.sin(angle);
+    const turn=({x,y}:{x:number;y:number})=>({
+      x:50+(x-50)*u-(y-50)*v,y:50+(x-50)*v+(y-50)*u,
+    });
+    const pixels=new Uint32Array(width*height).fill(0xffffffff);
+    for(let i=0;i<source.pixels.length;i++){
+      const x=i%width+.5-width/2,y=Math.floor(i/width)+.5-height/2;
+      const a=Math.floor(width/2+x*u+y*v),b=Math.floor(height/2+y*u-x*v);
+      if(a>=0&&a<width&&b>=0&&b<height)pixels[i]=source.pixels[b*width+a];
+    }
+    const edge={a:turn(glass.a),b:turn(glass.b)};
+    const found=traceOutdoor({width,height,pixels},[],[edge],[slab.map(turn)]);
+    expect(found.coffeeTables).toHaveLength(1);
+    const [a,b]=found.coffeeTables![0];
+    expect((b.y-a.y)/(b.x-a.x)).toBeCloseTo(v/u);
+    expect(found.loungers).toHaveLength(1);
+    expect(found.tables).toHaveLength(1);
+    expect(found.chairs).toHaveLength(2);
+  });
+  it.each(['inside','divider','notch'] as const)('does not rejoin a doubtful %s pattern',kind=>{
+    expect(traceOutdoor(annotated(kind),[],[glass],[slab])).toEqual({loungers:[],tables:[]});
+  });
   it('requires a projecting slab and separate supporting symbols',()=>{
     expect(traceOutdoor(balcony(),[],[],[slab]).loungers).toEqual([]);
     expect(traceOutdoor(balcony(),[],[glass],[]).loungers).toEqual([]);

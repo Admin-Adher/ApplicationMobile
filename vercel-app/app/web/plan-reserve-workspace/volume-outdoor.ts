@@ -134,8 +134,8 @@ export function traceOutdoor(sheet:SheetPixels,interiors:Interior[]=[],
     // A printed note can intrude into the clear centre of a low table.
     // For a partly occluded patch require ink along all four straight sides
     // in the glazing frame, independent of the bench and its backrest.
-    const tableOutline=(c:Item)=>{
-      if(c.area>.76*c.w*c.h)return true;
+    const tableOutline=(c:Item,requireEdges=false)=>{
+      if(!requireEdges&&c.area>.76*c.w*c.h)return true;
       if(c.area<.68*c.w*c.h)return false;
       for(const horizontal of [false,true])for(const side of [-1,1]){
         let hits=0;
@@ -155,9 +155,43 @@ export function traceOutdoor(sheet:SheetPixels,interiors:Interior[]=[],
       const {w:d,h:len,area}=seat,s=midX(seat),z=midY(seat),off=z-base;
       if(d<8||d>40||len<1.95*d||len>2.65*d||area<.83*d*len||
         Math.abs(off)<.6*len||Math.abs(off)>1.15*len||s<origin-len||s>origin+span+len)continue;
-      const front=items.find(c=>c.area>.4*area&&c.area<.8*area&&
+      const fits=(c:Item)=>c.area>.4*area&&c.area<.8*area&&
         c.w>.65*d&&c.w<1.15*d&&c.h>.54*len&&c.h<.87*len&&
-        Math.abs(midY(c)-z)<.18*len&&Math.abs(midX(c)-s)>1.2*d&&Math.abs(midX(c)-s)<1.9*d&&tableOutline(c));
+        Math.abs(midY(c)-z)<.18*len&&Math.abs(midX(c)-s)>1.2*d&&Math.abs(midX(c)-s)<1.9*d;
+      let front=items.find(c=>fits(c)&&tableOutline(c));
+      // An annotation across a low table can divide the paper into two
+      // patches. Rejoin only one pair with matching sides, a broken band
+      // of text crossing the outline, and all four external edges.
+      if(!front){
+        const parts=items.filter(c=>c.w>.65*d&&c.w<1.15*d&&c.h>.2*len&&c.h<.6*len&&
+          Math.abs(midY(c)-z)<.36*len&&Math.abs(midX(c)-s)>1.2*d&&Math.abs(midX(c)-s)<1.9*d);
+        if(parts.length<2||parts.length>8)continue;
+        const pairs:Item[]=[];
+        for(const a of parts)for(const b of parts){
+          const gap=b.y-(a.y+a.h);
+          if(midY(a)>=z||midY(b)<=z||gap< -1.5||gap>.13*len||
+            Math.abs(a.x-b.x)>.1*d||Math.abs(a.x+a.w-b.x-b.w)>.1*d)continue;
+          const c={x:(a.x+b.x)/2,y:a.y,w:(a.w+b.w)/2,h:b.y+b.h-a.y,area:a.area+b.area};
+          if(!fits(c)||!tableOutline(c,true))continue;
+          const seam=(a.y+a.h+b.y)/2;
+          let inner=0,left=0,right=0,solid=false;
+          for(let row=-2;row<=2;row++){
+            let run=0;
+            for(let col=-8;col<24;col++){
+              const along=c.x+(col+.5)*c.w/16,across=seam+row;
+              const px=Math.floor(along*u-across*v),py=Math.floor(along*v+across*u);
+              if(px<0||py<0||px>=w||py>=h)continue;
+              if(col>=0&&col<16&&ink(px,py))run++;
+              const color=pixels[py*w+px];
+              if((color&255)+(color>>>8&255)+(color>>>16&255)>3*150)continue;
+              if(col<0)left++;else if(col>=16)right++;else inner++;
+            }
+            if(run>=15)solid=true;
+          }
+          if(!solid&&inner>=8&&Math.max(left,right)>=4)pairs.push(c);
+        }
+        if(pairs.length===1)front=pairs[0];
+      }
       if(!front)continue;
       const face=Math.sign(midX(front)-s);
       const frame=items.some(c=>c.area>.1*area&&c.area<.4*area&&Math.abs(midY(c)-z)<.18*len&&

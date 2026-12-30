@@ -97,7 +97,7 @@ import { companionSheets, type StudioMode } from './plan-reserve-workspace/studi
 import studioUi from './plan-reserve-workspace/PlanStudio.module.css';
 import { foregroundRead } from '../../lib/plan-read-priority';
 import { startVolumeRead } from './plan-reserve-workspace/useVolumeSource';
-import { keepSplitChoice } from './plan-reserve-workspace/volume-launch';
+import { completedReader, keepSplitChoice } from './plan-reserve-workspace/volume-launch';
 import { useResponsiveWorkspaceNavigation, useMediaQuery } from './plan-reserve-workspace/useResponsiveWorkspace';
 import { PlanSwitcher } from './plan-reserve-workspace/PlanSwitcher';
 import planSwitcherStyles from './plan-reserve-workspace/PlanSwitcher.module.css';
@@ -10184,6 +10184,7 @@ function WebPdfPlan({
   const [pdfPageVersion, setPdfPageVersion] = useState(0);
   const [pdfDocument, setPdfDocument] = useState<any>(null);
   const completedPdf = useRef<{ pdf: LocalPlanPdf; length: number } | null>(null);
+  const [downloadedPdf, setDownloadedPdf] = useState<LocalPlanPdf | null>(null);
   const [pageNumber, setPageNumber] = useState(1);
   const pageCount: number = pdfDocument?.numPages ?? 1;
   // Existing reserve coordinates are tied to the plan, without a page field.
@@ -10431,6 +10432,7 @@ function WebPdfPlan({
 
     async function loadPlan() {
       paintedSheet.current = null;
+      setDownloadedPdf(null);
       setPartialPaint(false);
       if (!uri) {
         setLoading(false);
@@ -10467,6 +10469,7 @@ function WebPdfPlan({
         void doc.getDownloadInfo().then(({ length }) => {
           if (!cancelled && Number.isSafeInteger(length) && length > 0 && length <= MAX_LOCAL_PLAN_BYTES) {
             completedPdf.current = { pdf: doc, length };
+            setDownloadedPdf(doc);
           }
         }).catch(() => undefined);
       } catch {
@@ -10995,7 +10998,7 @@ function WebPdfPlan({
   }
 
   const pdfShell = (
-    <PlanStudio selection={studio} mountedPdf={!isImage && renderReady ? currentPdf : undefined} lang={lang} planId={String(planContext.id)}
+    <PlanStudio selection={studio} mountedPdf={completedReader(!isImage && renderReady, pdfDocument, downloadedPdf, currentPdf)} lang={lang} planId={String(planContext.id)}
       projectId={planContext.projectId} url={uri} page={pageNumber} fullscreen={isFullscreen}
       locked={Boolean(annotationMode || moveMode || requestedPlacement || requestedCreateMode || error || pendingAnnotationWrites)}
       onPin={onPinClick}>

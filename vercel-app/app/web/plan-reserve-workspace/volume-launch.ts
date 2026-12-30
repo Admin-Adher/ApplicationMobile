@@ -13,6 +13,12 @@ export function keepSplitChoice(matches:boolean,visible:boolean,status:string,re
   return matches && visible && (status!=='error'||reason==='temporary_failure');
 }
 
+// The first paint may precede the last PDF range. Keep the one-shot
+// preview pending until the displayed document itself is fully local.
+export function completedReader<T>(painted:boolean,current:object|null,downloaded:object|null,read:T){
+  return painted&&current&&current===downloaded?read:undefined;
+}
+
 // The first paint and the grace period can arrive in either order. The
 // callback only ever reads a fully painted PDF, at most once per opening.
 // Arrival of the authoritative analysis cancels the draft entirely.

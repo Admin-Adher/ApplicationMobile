@@ -1,3 +1,10 @@
+import { deckPairs } from './volume-deck-pairs';
+import { deckSeats } from './volume-deck-seats';
+import { terraceArmchairs } from './volume-seating';
+import { deskReturns } from './volume-desk-returns';
+import { bayCabinets } from './volume-bay-cabinets';
+import { bedsideFurniture } from './volume-bedside';
+import { bedroomExtras } from './volume-bedroom-extras';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { VolumeLevel } from './volume-geometry';
@@ -13,6 +20,8 @@ import { handBasins } from './volume-hand-basins';
 import { pairedWardrobes } from './volume-paired-wardrobes';
 import { singleWardrobes } from './volume-single-wardrobe';
 import { hallWardrobes } from './volume-hall-wardrobe';
+import { wcVestibule } from './volume-wc-vestibule';
+import { clearVestibule } from './volume-wc-clearance';
 import { wardrobeJoinChecks } from './volume-wardrobe-joins';
 import { insetWardrobes } from './volume-inset-wardrobe';
 import { entryGrid } from './volume-entry-grid';
@@ -49,7 +58,7 @@ export type VolumeSite=Pick<VolumeIssue,'kind'|'status'>&{x:number;y:number};
 type Coverage={ink:number;edge:number;obstruction:number;overlap:number;width:number;height:number;walls:number;rooms:number;symbols:number;interior:number;secondPass:boolean};
 export type VolumeReport={coverage?:Coverage;checked:number;repaired:number;remaining:number;issues:VolumeIssue[];sites?:VolumeSite[]};
 type Kind=VolumeIssue['kind'];
-const furniture=['beds','chairs','loungers','tables','coffeeTables','sofas','armchairs','lowTables','sideTables','rugs','baths','basins','toilets','bidets','serviceSinks','serviceCounters','serviceCabinets','insetCounters','wardrobes'] as const;
+const furniture=['beds','chairs','loungers','tables','coffeeTables','sofas','armchairs','lowTables','sideTables','rugs','baths','basins','toilets','bidets','serviceSinks','serviceCounters','serviceCabinets','insetCounters','wardrobes','nightstands','consoles','bayCabinets','benches'] as const;
 const valid=(p:Point)=>!!p && Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
 const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
 const mix=(a:Point,b:Point,k:number)=>({x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k});
@@ -892,6 +901,34 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
     accept(hallWardrobes(sheet,final.level));
     accept(insetWardrobes(sheet,final.level));
   }
+  // Resolve the wall behind the washbasin before deriving its inside face.
+  // Keep the entire repair atomic, including the adjoining sliding opening.
+  if(!options?.conservative&&!final.flags.size&&final.level.structuralWalls&&
+     !['wall','door','stairs','glazing','slab','sanitary','furniture','evidence'].some(k=>watch.has(k as Kind))){
+    const source=final.level;
+    const fit=wcVestibule(sheet,source);
+    if(fit&&clearVestibule(source,fit)){
+      const adjusted={...source,structuralWalls:fit.walls,doors:fit.doors,slidingAccess:fit.slidingAccess,
+        ...(fit.posts?{posts:fit.posts}:{})};
+      if(!measure(adjusted,false).flags.size){
+        const mark=(kind:Kind,{a,b}:WallTrace)=>{
+          const id=kind+'/vestibule/'+spanId(a,b);
+          before.flags.set(id,kind);
+          before.positions.set(id,mix(a,b,.5));
+          before.checked++;
+        };
+        const kept=new Set(fit.walls);
+        for(const l of source.structuralWalls??[])if(!kept.has(l))mark('wall',l);
+        for(const l of fit.doors)if(!source.doors?.includes(l))mark('door',l);
+        for(const l of fit.slidingAccess)if(!source.slidingAccess?.includes(l))mark('door',l);
+        for(const l of fit.posts??[])if(!source.posts?.includes(l))mark('wall',l);
+        const added=fit.doors.length-(source.doors?.length??0);
+        coverage.interior+=added;
+        coverage.symbols+=added;
+        final.level=adjusted;
+      }
+    }
+  }
   if(!options?.conservative&&!watch.has('door')&&!watch.has('wall')&&!final.flags.size&&
      final.level.passages?.length&&final.level.structuralWalls&&!level.jambs){
     const jambs=passageJambs(sheet,final.level.passages,final.level.structuralWalls);
@@ -920,6 +957,69 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
           before.checked++;
         }
       }
+    }
+  }
+  // Fit loose furniture last, after all walls, doors and fixtures have
+  // settled. Never close a doorway or cut a wall to fit a guessed symbol.
+  if(!options?.conservative&&!final.flags.size&&final.level.structuralWalls&&final.level.beds?.length&&
+     !['wall','door','stairs','glazing','slab','sanitary','furniture','evidence'].some(k=>watch.has(k as Kind))){
+    type Item='nightstands'|'consoles'|'bayCabinets'|'benches'|'tables'|'armchairs'|'chairs'|'loungers';
+    const accept=(groups:Partial<Record<Item,Point[][]>>,walls=final.level.structuralWalls!)=>{
+      const source=final.level;
+      if(!walls.length||walls.length>512||walls.some(l=>!valid(l.a)||!valid(l.b)||dist(l.a,l.b)===0))return;
+      const adjusted={...source,structuralWalls:walls};
+      if(groups.chairs?.length&&!source.chairs?.length)adjusted.slattedSeating=true;
+      const fixed=[...walls,...secondary(source).flatMap(g=>g??[]),...source.sliders??[],...source.jambs??[]];
+      const occupied=[...furniture.flatMap(k=>k==='rugs'?[]:source[k]??[]),...source.stairs??[]];
+      const added:Point[][]=[];
+      for(const field of Object.keys(groups) as Item[]){
+        const items=groups[field]??[];
+        if(!items.length)continue;
+        if(items.length+(source[field]?.length??0)>100)return;
+        for(const q of items){
+          if(q.length!==4||!simple(q))return;
+          const c=center(q),inset=q.map(p=>mix(p,c,.16));
+          if(![c,...inset].every(supported)||fixed.some(({a,b})=>
+            insideRoom(a,inset)||insideRoom(b,inset)||
+            inset.some((v,i)=>intersects(v,inset[(i+1)%4],a,b))))return;
+          // Adjacent chairs may tuck under a tabletop. Their centres
+          // must stay distinct from other pieces and the stair flights.
+          if(occupied.some(r=>insideRoom(c,r)||insideRoom(center(r),inset)))return;
+          occupied.push(q);added.push(q);
+        }
+        adjusted[field]=[...source[field]??[],...items];
+      }
+      if(!added.length||measure(adjusted,false).flags.size)return;
+      final.level=adjusted;
+      const mark=(kind:Kind,a:Point,b:Point)=>{
+        const id=kind+'/casework/'+spanId(a,b);
+        before.flags.set(id,kind);
+        before.positions.set(id,mix(a,b,.5));
+        before.checked++;
+      };
+      for(const [a,,b] of added)mark('furniture',a,b);
+      const kept=new Set(walls);
+      for(const l of source.structuralWalls??[])if(!kept.has(l))mark('wall',l.a,l.b);
+    };
+    const pairs=deckPairs(sheet,final.level);
+    if(pairs.loungers.length&&pairs.loungers.length===pairs.tables.length)accept(pairs);
+    const patio=deckSeats(sheet,final.level);
+    if(patio.chairs.length&&patio.chairs.length===patio.tables.length)accept(patio);
+    const armchairs=terraceArmchairs(sheet,final.level.coffeeTables??[],final.level.loungers??[],final.level.decks??[]);
+    if(armchairs.length)accept({armchairs});
+    if(!final.level.bayCabinets?.length){
+      const pair=bayCabinets(sheet,final.level);
+      if(pair)accept({bayCabinets:pair.cabinets},pair.walls);
+    }
+    const {nightstands,consoles}=bedsideFurniture(sheet,final.level);
+    if(!final.level.nightstands?.length)accept({nightstands});
+
+    const {benches,roundTables,seats}=bedroomExtras(sheet,final.level);
+    if(!final.level.benches?.length)accept({benches});
+    if(roundTables.length&&seats.length===2*roundTables.length)accept({tables:roundTables,armchairs:seats});
+    if(!final.level.consoles?.length){
+      const confirmed=roundTables.filter(q=>final.level.tables?.includes(q));
+      accept({consoles:[...consoles,...deskReturns(sheet,confirmed)]});
     }
   }
   const joins=wardrobeJoinChecks(sheet,final.level);

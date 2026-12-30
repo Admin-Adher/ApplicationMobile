@@ -192,3 +192,68 @@ export function traceSeating(sheet:SheetPixels,footprints:Point[][],sliders:Wall
   }
   return out;
 }
+
+// An additional curved seat sometimes faces the short side of a terrace
+// table. Require its own enclosed cushion and a separate, curved back.
+// A dining chair, note or outlined disk must not qualify on size alone.
+export function terraceArmchairs(sheet:SheetPixels,tables:Point[][],seats:Point[][],decks:Point[][]){
+  const found:Point[][]=[];
+  const {pixels,width:w,height:h}=sheet;
+  const valid=(r:Point[])=>r?.length===4&&r.every(p=>p&&p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100);
+  if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||Math.min(w,h)<96||w*h>4000000||w*h!==pixels?.length||
+    !tables.length||!seats.length||!decks.length||[tables,seats,decks].some(g=>g.length>64||!g.every(valid)))return found;
+  const px=(p:Point)=>({x:p.x*w/100,y:p.y*h/100});
+  const mid=([a,,b]:Point[])=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
+  const pt=(x:number,y:number)=>({x:x*100/w,y:y*100/h});
+  let budget=2e6;
+  for(const q of tables){
+    const deck=decks.filter(d=>insideRoom(mid(q),d));
+    if(deck.length!==1)continue;
+    const [a,b,,d]=q.map(px),o=px(mid(q));
+    const span=Math.hypot(a.x-b.x,a.y-b.y),len=Math.hypot(a.x-d.x,a.y-d.y);
+    if(span<11||span>28||len<1.6*span||len>2.3*span)continue;
+    const u=(b.x-a.x)/span,v=(b.y-a.y)/span;
+    const x=(p:Point)=>(p.x-o.x)*u+(p.y-o.y)*v,y=(p:Point)=>(p.y-o.y)*u-(p.x-o.x)*v;
+    const adjacent=seats.map(mid).filter(p=>insideRoom(p,deck[0])&&Math.abs(y(px(p)))<.25*len&&
+      Math.abs(x(px(p)))>1.1*span&&Math.abs(x(px(p)))<1.95*span);
+    if(adjacent.length!==1)continue;
+    const facing=-Math.sign(x(px(adjacent[0])));
+    const l=Math.max(0,Math.floor(o.x-1.6*len)),r=Math.min(w,Math.ceil(o.x+1.6*len));
+    const top=Math.max(0,Math.floor(o.y-1.6*len)),bottom=Math.min(h,Math.ceil(o.y+1.6*len));
+    if((budget-=(r-l)*(bottom-top))<0)return [];
+    const candidates:Point[][]=[];
+    for(const seat of patches(pixels,w,l,top,r,bottom,u,v)){
+      const center={x:seat.x*u-seat.y*v,y:seat.x*v+seat.y*u};
+      const along=x(center)*facing,across=Math.abs(y(center)),area=seat.area/(seat.w*seat.h);
+      if(along<span*1.35||along>span*2.15||across>len*.72||area<.58||area>.84||
+        Math.min(seat.w,seat.h)<.72*span||Math.max(seat.w,seat.h)>1.12*span)continue;
+      const bearing=Math.atan2(o.y-center.y,o.x-center.x);
+      let best=0,chair:Point[]=[];
+      for(let j=-5;j<=5;j++){
+        const cs=Math.cos(bearing+j*.085),sn=Math.sin(bearing+j*.085),rad=(seat.w+seat.h)*.28;
+        const at=(s:number,t:number)=>({x:center.x+rad*(cs*s-sn*t),y:center.y+rad*(sn*s+cs*t)});
+        const ink=(s:number,t:number)=>{
+          const p=at(s,t),i=Math.floor(p.x),k=Math.floor(p.y);
+          if(i<0||i>=w||k<0||k>=h)return false;
+          const z=pixels[k*w+i],luma=((z&255)+(z>>8&255)+(z>>16&255))/3;
+          return luma<235&&luma>100;
+        };
+        let arc=0,arms=0,front=0,free=0;
+        for(let i=-9;i<=9;i++){
+          const a=i*Math.PI/18;
+          if([.82,.94,1.06,1.18].some(t=>ink(-t*Math.cos(a),t*Math.sin(a))))arc++;
+          for(const sign of [-1,1])if([.82,.94,1.06].some(t=>ink((i+9)/21,t*sign)))arms++;
+          if([.74,.84,.94,1.04].some(t=>ink(t,i/11)))front++;
+          if(!ink(.45,i/14)&&!ink(i/14,.34))free++;
+        }
+        const score=arc+arms+front;
+        if(arc<16||arms<29||front<14||free<16||score<=best)continue;
+        const box=[at(-1,-1),at(-1,1),at(1,1),at(1,-1)].map(p=>pt(p.x,p.y));
+        if(box.every(p=>insideRoom(p,deck[0]))){chair=box;best=score;}
+      }
+      if(chair.length)candidates.push(chair);
+    }
+    if(candidates.length===1&&!found.some(q=>insideRoom(mid(q),candidates[0])))found.push(candidates[0]);
+  }
+  return found;
+}
