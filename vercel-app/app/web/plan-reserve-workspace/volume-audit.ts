@@ -8,6 +8,8 @@ import { connectedPassages, connectingDoors, joinDoorReturns } from './volume-co
 import { basinWalls } from './volume-basin-walls';
 import { wcLinings } from './volume-wc-lining';
 import { dressingPassages } from './volume-dressing';
+import { alignBasinPairs } from './volume-basin-pairs';
+import { handBasins } from './volume-hand-basins';
 import { pairedWardrobes } from './volume-paired-wardrobes';
 import { singleWardrobes } from './volume-single-wardrobe';
 import { hallWardrobes } from './volume-hall-wardrobe';
@@ -893,6 +895,24 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
      final.level.baths?.length&&!final.level.bathTaps){
     const bathTaps=final.level.baths.map(q=>bathTap(sheet,q));
     if(bathTaps.some(Boolean))final.level={...final.level,bathTaps};
+  }
+  if(!options?.conservative&&!final.flags.size&&final.level.basins?.length&&!final.level.basinFaces&&
+     !['wall','door','stairs','glazing','slab','sanitary','furniture','evidence'].some(k=>watch.has(k as Kind))){
+    const source=final.level,original=source.basins!;
+    const {basins,basinFaces}=handBasins(sheet,{...source,basins:alignBasinPairs(sheet,source)});
+    const changed=basins.filter((q,i)=>q!==original[i]);
+    if(changed.length&&changed.every(q=>simple(q)&&q.every(p=>valid(p)&&supported(p)))){
+      const adjusted={...source,basins,...(basinFaces.some(Boolean)?{basinFaces}:{})};
+      if(!measure(adjusted,false).flags.size){
+        final.level=adjusted;
+        for(const q of changed){
+          const id='sanitary/basin/'+spanId(q[0],q[2]);
+          before.flags.set(id,'sanitary');
+          before.positions.set(id,center(q));
+          before.checked++;
+        }
+      }
+    }
   }
   const issues:VolumeIssue[]=[];
   for(const [id,kind] of before.flags){

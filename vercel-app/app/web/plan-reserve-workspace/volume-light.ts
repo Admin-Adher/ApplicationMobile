@@ -31,14 +31,16 @@ export function vanityTops(f:ProjectedFloor):Point[][]{
   const fixtures=[...f.basins,...f.baths,...f.toilets,...f.bidets,...f.stairs,...f.beds,
     ...f.sofas,...f.armchairs,...f.lowTables,...f.sideTables,...f.tables,...f.chairs,...f.loungers,...f.coffeeTables,
     ...f.wardrobes??[]];
-  const frames=f.basins.map(q=>{
+  const frames=f.basins.map((q,i)=>{
+    if(f.basinFaces?.[i])return;
     if(f.insetCounters?.some(top=>insideRoom({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2},top)))return;
     const [a,b,,d]=q,ux=b.x-a.x,uy=b.y-a.y,vx=d.x-a.x,vy=d.y-a.y;
     const det=ux*vy-uy*vx;
     if(!(Math.abs(det)>1e-8))return;
     const local=(p:Point)=>({x:((p.x-a.x)*vy-(p.y-a.y)*vx)/det,y:((p.y-a.y)*ux-(p.x-a.x)*uy)/det});
     const at=(u:number,v:number)=>({x:a.x+ux*u+vx*v,y:a.y+uy*u+vy*v});
-    const matches=f.basins.filter(other=>{
+    const matches=f.basins.filter((other,j)=>{
+      if(f.basinFaces?.[j])return false;
       if(q===other)return false;
       const [p,r,s,t]=other.map(local);
       const separation=Math.abs((p.x+s.x-1)/2);
@@ -123,6 +125,20 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       y:p.y+(v*end*(end<0?extend:finish)+u*side*gauge*.5)*sine,
     });
     const ring=[point(a,-1,-1),point(b,-1,1),point(b,1,1),point(a,1,-1)];
+    prism(ring,from,to,body,lid);
+  }
+  // Fill the measured face only up to the visible side of the existing
+  // wall. Both edges can have different bearings in a tapered lining.
+  function lining([a,b,c,d]:Point[],gauge:number){
+    const toward=(p:Point,q:Point)=>{
+      const dx=q.x-p.x,dy=(q.y-p.y)/sine,t=Math.min(1,gauge*.5/Math.max(.001,Math.hypot(dx,dy)));
+      return {x:p.x+t*dx,y:p.y+t*dy*sine};
+    };
+    const ring=[a,b,toward(c,b),toward(d,a)];
+    if((b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x)<0)ring.reverse();
+    prism(ring,0,1,white,crown);
+  }
+  function prism(ring:Point[],from:number,to:number,body:RGB,lid:RGB){
     const lift=(p:Point,f:number)=>({x:p.x,y:p.y-f*rise,z:f*rise});
     const top=ring.map(p=>lift(p,to));
     for(let i=0;i<4;i++){
@@ -385,7 +401,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   // Local coordinates follow the printed fixture, including rotated units.
   // Extrude rounded ceramic shells with a recessed bowl. Only horizontal
   // dimensions come from the drawing; heights and fittings are illustrative.
-  function fixture([a,b,c,d]:Point[],kind:'baths'|'basins'|'toilets'|'bidets',tap?:{u:number;v:number},rectangular=false){
+  function fixture([a,b,c,d]:Point[],kind:'baths'|'basins'|'toilets'|'bidets',tap?:{u:number;v:number},rectangular=false,hand=false){
     if([a,b,c,d].every(p=>p.x<0)||[a,b,c,d].every(p=>p.x>width)||
        [a,b,c,d].every(p=>p.y<0)||[a,b,c,d].every(p=>p.y>height+rise))return;
     const wc=kind==='toilets',bidet=kind==='bidets',tub=kind==='baths';
@@ -409,9 +425,9 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
         face([lower[i],lower[j],upper[j],upper[i]],color,flat?1:.91+.08*Math.sin(2*Math.PI*i/n),flat);
       }
     };
-    const rim=ring(1,top,wc?1:bidet?.82:.38);
-    const lip=ring(wc?.66:rectangular?.61:.79,top,tub?.57:rectangular?.32:1);
-    const well=ring(wc?.42:rectangular?.48:.66,top-.036,tub?.57:rectangular?.32:1);
+    const rim=ring(1,top,wc?1:bidet?.82:hand?.21:.38);
+    const lip=ring(wc?.66:hand?.82:rectangular?.61:.79,top,tub?.57:rectangular?.32:1);
+    const well=ring(wc?.42:hand?.70:rectangular?.48:.66,top-.036,tub?.57:rectangular?.32:1);
     join(ring(wc||bidet?pan.foot:.92,tub||wc||bidet?0:top-.075,wc||bidet?1:.38),rim,porcelain,false);
     face(well,bowl,1,true);
     join(well,lip,porcelain,false);
@@ -419,6 +435,10 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     if(wc){
       strip(pos(tank.left,tank.center),pos(tank.right,tank.center),depth*tank.depth,0,.285,porcelain,crown);
       strip(pos(.44,tank.center),pos(.56,tank.center),depth*.05,.285,.289,chrome,chrome);
+    }else if(hand){
+      strip(pos(.46,.065),pos(.54,.065),depth*.10,top,top+.045,chrome,chrome);
+      strip(pos(.5,.065),pos(.5,.56),depth*.075,top+.035,top+.045,chrome,chrome);
+      strip(pos(.45,.32),pos(.55,.32),depth*.07,top-.036,top-.03,chrome,chrome);
     }else if(tub&&tap){
       const {u,v}=tap,unit=Math.min(depth,Math.hypot(a.x-b.x,(a.y-b.y)/sine));
       const x=u<.5?.046:.954,y=v<.5?.046:.954;
@@ -498,7 +518,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {strip,post,track,swing,vanity,wardrobe,fixture,opening,doorway,jamb,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
+  return {strip,lining,post,track,swing,vanity,wardrobe,fixture,opening,doorway,jamb,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -747,7 +767,9 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         for(const [i,q] of f[kind].entries()){
           const inset=kind==='basins'&&f.insetCounters.some(top=>
             insideRoom({x:(q[0].x+q[2].x)/2,y:(q[0].y+q[2].y)/2},top));
-          mesh.fixture(q.map(screen),kind,kind==='baths'?f.bathTaps[i]:undefined,inset);
+          const backing=kind==='basins'?f.basinFaces?.[i]:undefined;
+          if(backing)mesh.lining(backing.map(screen),gauge*scale);
+          mesh.fixture(q.map(screen),kind,kind==='baths'?f.bathTaps[i]:undefined,inset||!!backing,!!backing);
         }
       for(const {a,b} of f.panelTracks)mesh.track(screen(a),screen(b),gauge*scale);
       for(const {a,b} of f.swingPairs)mesh.swing(screen(a),screen(b),gauge*scale);

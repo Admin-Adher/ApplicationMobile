@@ -36,6 +36,7 @@ export type VolumeLevel = VerticalMeasures & {
   panelTracks?:WallTrace[];
   swingPairs?:WallTrace[];
   insetCounters?:Point[][];
+  basinFaces?:(Point[]|undefined)[];
   bathTaps?:({u:number;v:number}|undefined)[];
   serviceSinks?:Point[][];
   serviceCounters?:Point[][];
@@ -75,6 +76,7 @@ type Floor = {
   stairRuns:(StairRun|undefined)[];
   panelTracks:WallTrace[]; swingPairs:WallTrace[];
   insetCounters:Point[][];
+  basinFaces:(Point[]|undefined)[];
   bathTaps:({u:number;v:number}|undefined)[];
   serviceSinks:Point[][]; serviceCounters:Point[][]; serviceCabinets:Point[][]; wardrobes:Point[][];
   baths:Point[][]; basins:Point[][]; toilets:Point[][]; bidets:Point[][];
@@ -264,7 +266,15 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   });
   const serviceCounters=outdoor(level.serviceCounters),serviceSinks=outdoor(level.serviceSinks),serviceCabinets=outdoor(level.serviceCabinets);
   const insetCounters=outdoor(level.insetCounters),wardrobes=outdoor(level.wardrobes);
-  const basins=outdoor(level.basins),toilets=outdoor(level.toilets),bidets=outdoor(level.bidets);
+  const toilets=outdoor(level.toilets),bidets=outdoor(level.bidets);
+  const basins:Point[][]=[],basinFaces:Floor['basinFaces']=[];
+  for(const [i,sink] of (level.basins??[]).slice(0,100).entries()){
+    const [quad]=outdoor([sink]);
+    if(!quad)continue;
+    basins.push(quad);
+    const face=level.basinFaces?.[i];
+    basinFaces.push(face?.length===4&&face.every(onSheet)?face.map(world):undefined);
+  }
   const baths:Point[][]=[],bathTaps:Floor['bathTaps']=[];
   for(const [i,tub] of (level.baths??[]).slice(0,100).entries()){
     const [quad]=outdoor([tub]);
@@ -313,7 +323,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   const displayHeight=heightUnits(parseCeilingMeters(level.ceilingMeters)??defaultCeiling,breadth,calibrated);
   const pitch=heightUnits(level.floorToFloorMeters,breadth,calibrated);
   const displayPitch=displayHeight&&pitch&&pitch>=displayHeight?pitch:undefined;
-  return {id:level.id,displayHeight,displayPitch,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,insetCounters,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,cover,structural,surface,markers,partial};
+  return {id:level.id,displayHeight,displayPitch,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,insetCounters,basinFaces,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,cover,structural,surface,markers,partial};
 }
 
 export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
@@ -408,6 +418,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const mapLines=(lines:(PostTrace & {panels?:number})[])=>lines.map(l=>({a:project(l.a),b:project(l.b),panels:l.panels,
       ...(l.square===true?{square:true as const}:{})}));
     const panelTracks=mapLines(floor.panelTracks),swingPairs=mapLines(floor.swingPairs);
+    const basinFaces=floor.basinFaces.map(r=>r?.map(project));
     const insetCounters=floor.insetCounters.map(q=>q.map(project)),bathTaps=floor.bathTaps;
     const thresholds=mapLines(floor.thresholds),doors=mapLines(floor.doors),passages=mapLines(floor.passages);
     const jambs=mapLines(floor.jambs),suiteAccess=mapLines(floor.suiteAccess),slidingAccess=mapLines(floor.slidingAccess);
@@ -441,7 +452,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
     ].map(project) : undefined;
     const reference=texture ? guides : undefined;
-    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,insetCounters,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,cover,markers,rise,stairFactor,edge,texture,reference,tilt,
+    return {id:floor.id,label:floor.label,guides,rooms,footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,chairs,coffeeTables,loungers,tables,stairs,stairRuns:floor.stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,insetCounters,basinFaces,bathTaps,serviceSinks,serviceCounters,serviceCabinets,wardrobes,cover,markers,rise,stairFactor,edge,texture,reference,tilt,
       structural:floor.structural,active:floor.id===activeId};
   });
 }
