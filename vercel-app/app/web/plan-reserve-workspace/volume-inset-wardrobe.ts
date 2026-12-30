@@ -3,12 +3,14 @@ import type { VolumeLevel } from './volume-geometry';
 import type { WallTrace } from './volume-walls';
 
 type Point=WallTrace['a'];
+type Ink=(s:number,t:number)=>number;
+type Pier=WallTrace & {square:true};
 const valid=(p:Point)=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
 const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
 
 // Sample in the door's frame, where positive t runs into the room and
 // positive s runs away from the clear opening, on either hand of a door.
-function recess(ink:(s:number,t:number)=>number,offset:number){
+function recess(ink:Ink,offset:number){
   const ridge=(lo:number,hi:number,sample:(pos:number,f:number)=>number)=>{
     let best=0,pos=0;
     for(let i=lo;i<=hi;i+=.25){
@@ -58,11 +60,75 @@ function recess(ink:(s:number,t:number)=>number,offset:number){
   if(clear>=12)return {near,far,front,back};
 }
 
+// A return against a sofa can be shorter than the wall to which it
+// belongs. Find both printed faces of the lining and follow their own
+// bearing, independently of the door. Exclude interrupted runs.
+function lining(ink:Ink,seat:number,from:number,to:number){
+  let best=0,start=0,end=0;
+  for(let s=seat+2.25;s<=seat+5.75;s+=.25)for(let drift=-3;drift<=3;drift+=.5){
+    let score=0,marked=0,gap=0;
+    for(let i=0;i<80;i++){
+      const f=(i+.5)/80,t=from+(to-from)*f,x=s+drift*f;
+      const mark=(ink(x-1,t)+ink(x+1,t))/2;
+      if(mark>110){marked++;gap=0;}else if(++gap>2)break;
+      score+=mark;
+    }
+    if(marked<70||score<80*135)continue;
+    score-=80*(Math.abs(s-seat-3.75)*3+Math.abs(drift));
+    if(score>best){best=score;start=s;end=Math.abs(drift)<.75?s:s+drift;}
+  }
+  if(best)return {start,end};
+}
+
+// A heavy bedroom-side face can bias the initial trace toward the sofa.
+// Measure the two outside edges across the uninterrupted shoulder only.
+function shoulderAxis(ink:Ink,left:number,right:number,offset:number){
+  let first=Infinity,last=-Infinity;
+  for(let y=offset-4;y<=offset+1.5;y+=.25){
+    let marked=0,sum=0;
+    for(let i=0;i<24;i++){
+      const tone=ink(left+(right-left)*(i+.5)/24,y);
+      if(tone>115)marked++;
+      sum+=tone;
+    }
+    if(marked>=21&&sum>=24*160){first=Math.min(first,y);last=y;}
+  }
+  const axis=(first+last)/2;
+  return last-first>=2&&last-first<=4.25&&Math.abs(axis-offset)<=2.5?axis:offset;
+}
+
+// Require a filled square with four dark borders. A window frame, a
+// crossing grid or a continuation of the two faces alone is insufficient.
+function pillar(ink:Ink,x:number,start:number,stop:number){
+  let best=0,hit:{left:number;top:number;size:number}|undefined;
+  for(let size=9;size<=12;size+=.5)for(let left=x-2;left<=x+2;left+=.5)
+    for(let top=start;top<=stop;top+=.5){
+      if(ink(left+size*.25,top)<175||ink(left+size*.75,top)<175)continue;
+      let total=0,weak=0;
+      for(let j=1;j<=7;j++){
+        const d=size*j/8;
+        const edges=[ink(left+d,top),ink(left+d,top+size),ink(left,top+d),ink(left+size,top+d)];
+        total+=edges.reduce((a,b)=>a+b,0);
+        if(Math.min(...edges)<150)weak++;
+      }
+      if(weak>2||total<28*194||total<=best)continue;
+      let gray=0,empty=0;
+      for(let i=1;i<=5;i++)for(let j=1;j<=5;j++){
+        const mark=ink(left+size*i/6,top+size*j/6);
+        if(mark>=100&&mark<=170)gray++;
+        if(mark<84)empty++;
+      }
+      if(gray<10||empty>1)continue;
+      best=total;hit={left,top,size};
+    }
+  return hit;
+}
+
 // A short built-in case in a wall recess. A diagonal hatch on its own
 // also occurs in shafts, worktops and cladding. Require the returns,
 // the cabinet details and the adjacent clear entry independently.
 export function insetWardrobes(sheet:SheetPixels,level:VolumeLevel):
-  {walls:WallTrace[];wardrobes:Point[][]}|undefined{
+  {walls:WallTrace[];wardrobes:Point[][];posts?:Pier[]}|undefined{
   const {pixels,width:w,height:h}=sheet,scale=Math.max(w,h)/2000;
   const walls=level.structuralWalls??[],doors=level.doors??[];
   const lines=[level.sliders,doors,level.passages,level.halls,level.openings,level.slidingAccess,
@@ -78,7 +144,7 @@ export function insetWardrobes(sheet:SheetPixels,level:VolumeLevel):
      occupied.some(q=>q?.length!==4||!q.every(valid)))return;
   const px=(p:Point)=>({x:p.x*w/100/scale,y:p.y*h/100/scale});
   const anchors=walls.map(l=>[px(l.a),px(l.b)]).filter(([a,b])=>dist(a,b)>=39);
-  const changes=new Map<WallTrace,WallTrace[]>(),wardrobes:Point[][]=[];
+  const changes=new Map<WallTrace,WallTrace[]>(),wardrobes:Point[][]=[],posts:Pier[]=[];
   for(const door of doors)for(const [origin,end] of [[door.a,door.b],[door.b,door.a]]){
     const a=px(origin),b=px(end),len=dist(a,b);
     if(len<15||len>26||!anchors.some(([p,q])=>dist(p,a)<1.5||dist(q,a)<1.5))continue;
@@ -120,11 +186,110 @@ export function insetWardrobes(sheet:SheetPixels,level:VolumeLevel):
       return Math.max(...s)>near&&Math.min(...s)<far&&Math.max(...t)>0&&Math.min(...t)<depth+1;
     }))continue;
     const q=[at(near+1,front),at(far-1,front),at(far-1,back),at(near+1,back)];
-    const returns=[near,far].map(s=>({a:at(s,0),b:at(s,offset)}));
+    const returns=[near,far].map(s=>{
+      let blank=0;
+      for(let t=1.5;t<back;t+=.5)if(ink(s,t)<112)blank++;
+      return {a:at(s,blank>=2?back:0),b:at(s,offset)};
+    });
     if(!q.every(valid)||returns.some(l=>!valid(l.a)||!valid(l.b)))continue;
-    changes.set(lip.line,[{a:returns[1].b,b:lip.q},...returns]);
+    const shoulder={a:returns[1].b,b:lip.q};
+    const replacement=[shoulder,...returns];
+    const t=(p:Point)=>sign*across(p);
+    const low=(l:WallTrace)=>Math.min(t(l.a),t(l.b));
+    const high=(l:WallTrace)=>Math.max(t(l.a),t(l.b));
+    const piers=[...level.posts??[],...posts];
+    const addPier=({left,top,size}:{left:number;top:number;size:number})=>{
+      const y=top+size/2;
+      posts.push({a:at(left,y),b:at(left+size,y),square:true});
+    };
+    const align=()=>{
+      const seats=(level.sofas??[]).filter(r=>Math.min(...r.map(t))>offset+3&&Math.min(...r.map(t))<offset+24&&
+        Math.abs(Math.max(...r.map(along))-lip.hi)<10&&Math.abs(along(r[0])-along(r[1]))<2);
+      if(seats.length!==1)return;
+      const seat=Math.max(...seats[0].map(along));
+      const bays=(level.sliders??[]).map(project).filter(l=>Math.abs(l.hi-seat)<14&&l.hi-l.lo>55&&
+        low(l.line)>offset+125&&high(l.line)<offset+215&&Math.abs(l.start-l.stop)<3);
+      if(bays.length!==1)return;
+      const bay=low(bays[0].line);
+      const side=lining(ink,seat,offset,bay-25);
+      if(!side||Math.abs(side.start-lip.hi)>10)return;
+      const {start,end}=side;
+      const nearby=traces.filter(l=>l.hi>Math.min(start,end)-3&&l.lo<Math.max(start,end)+3&&
+        low(l.line)<bay-26&&high(l.line)>offset+2);
+      if(nearby.length>1)return;
+      const prior=nearby[0];
+      if(prior&&(changes.has(prior.line)||prior.hi-prior.lo>3||low(prior.line)>1||
+        Math.abs(high(prior.line)-bay)>3))return;
+      const column=pillar(ink,end,bay-32,bay-16);
+      if(!column||Math.abs(end-column.left)>2)return;
+      const {left,top,size}=column;
+      const existing=piers.filter(l=>high(l)>top-2&&low(l)<top+size+2&&Math.abs(project(l).lo-left)<5);
+      if(existing.length>1||existing.some(l=>!l.square||Math.abs(dist(px(l.a),px(l.b))-size)>2))return;
+      const protectedSpan=(l:WallTrace)=>{
+        const span=project(l);
+        return span.hi>Math.min(start,end)-2&&span.lo<Math.max(start,end)+2&&
+          high(l)>offset-1&&low(l)<top+1;
+      };
+      if(fixed.some(l=>!existing.includes(l)&&(protectedSpan(l)||
+          high(l)>top-1&&low(l)<top+size+1&&project(l).hi>left-1&&project(l).lo<left+size+1)))return;
+      if(occupied.some(r=>Math.max(...r.map(along))>Math.min(start,end)-.3&&
+        Math.min(...r.map(along))<Math.max(start,end)+1&&Math.min(...r.map(t))<top&&Math.max(...r.map(t))>offset))return;
+      // Check the whole short run, including any length missed by the
+      // initial wall detector. Snap an overshoot only to a proven corner.
+      const corner=prior?(prior.hi+prior.lo)/2:start;
+      if([...fixed,...walls].some(l=>l!==lip.line&&l!==prior?.line&&high(l)>offset-2&&low(l)<offset+2&&
+        project(l).lo<corner+1&&project(l).hi>far+1))return;
+      for(let s=far+1;s<corner-1;s+=.5)
+        if(Math.max(ink(s,offset-1),ink(s,offset),ink(s,offset+1))<110)return;
+      const bottom=existing.length?low(existing[0])-dist(px(existing[0].a),px(existing[0].b))/2:top;
+      const axis=shoulderAxis(ink,far+3,corner-2,offset);
+      shoulder.a=returns[1].b=at(far,axis);
+      shoulder.b=at(corner,axis);
+      if(!existing.length)addPier(column);
+      if(prior){
+        // The long trace already exists. Split it at the junction, and
+        // stop at the column face instead of running through the balcony.
+        const p=t(prior.line.a)<t(prior.line.b)?prior.line.a:prior.line.b;
+        const wall=at(corner,0);
+        changes.set(prior.line,[{a:p,b:wall},{a:wall,b:shoulder.b},{a:shoulder.b,b:at(end,bottom)}]);
+        const rear=support[0];
+        if(rear.hi>corner+3&&!changes.has(rear.line)){
+          const entry=rear.q===rear.line.a?rear.line.b:rear.line.a;
+          changes.set(rear.line,[{a:entry,b:wall},{a:wall,b:rear.q}]);
+        }
+      }else{
+        replacement.push({a:shoulder.b,b:at(end,bottom)});
+        // Behind a setback the corridor wall can turn away from the
+        // bedroom. Never close the open strip between these two lines.
+        const rear=support[0],x=rear.hi;
+        if(Math.abs(x-start)>3||traces.some(l=>l!==rear&&l.hi>x-2&&l.lo<x+2&&
+            low(l.line)<-2&&high(l.line)>-35))return;
+        const cap=pillar(ink,x,-41,-27);
+        if(!cap||Math.abs(x-cap.left)>1.5||piers.some(l=>Math.abs(project(l).lo-x)<6&&low(l)<0))return;
+        const stop=cap.top+cap.size;
+        for(let y=-1;y>stop;y-=1)if(ink(x,y)<105)return;
+        if(fixed.some(l=>project(l).hi>x-1&&project(l).lo<x+1&&high(l)>stop&&low(l)<0))return;
+        addPier(cap);
+        replacement.push({a:rear.q,b:at(x,stop)});
+      }
+    };
+    align();
+    // A recessed return can stop at the cabinet backing instead of the
+    // corridor wall. Only follow the separate, continuous printed line.
+    // Do not fill the setback between it and the corridor.
+    if(back>=5 && returns.some(r=>t(r.a)>back-.1)){
+      let hits=0;
+      for(let j=0;j<24;j++){
+        const s=near+1+(far-near-2)*(j+.5)/24;
+        if(Math.max(ink(s,back-.5),ink(s,back),ink(s,back+.5))>125)hits++;
+      }
+      if(hits>=22)replacement.push({a:at(near,back),b:at(far,back)});
+    }
+    changes.set(lip.line,replacement);
     wardrobes.push(q);
   }
-  if(wardrobes.length&&walls.length+2*changes.size<=512&&wardrobes.length+(level.wardrobes?.length??0)<=100)
-    return {walls:walls.flatMap(l=>changes.get(l)??l),wardrobes};
+  if(!wardrobes.length||wardrobes.length+(level.wardrobes?.length??0)>100||posts.length+(level.posts?.length??0)>200)return;
+  const result=walls.flatMap(l=>changes.get(l)??l);
+  if(result.length<=512&&[...result,...posts].every(l=>valid(l.a)&&valid(l.b)&&dist(l.a,l.b)>0))
+    return {walls:result,wardrobes,...(posts.length?{posts}:{})};
 }
