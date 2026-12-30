@@ -88,6 +88,15 @@ function revision(sheet: Sheet) {
   return JSON.stringify([sheet.revision_number ?? null, sheet.uploaded_at ?? null]);
 }
 
+// A hint for loading public JavaScript only. The actual view still needs
+// the current sheet and an exact revision match in readView below.
+export function readerCodeHint(key: string | null, location: WorkspaceLocation | null): ReaderView['mode'] | null {
+  if (!key || location?.tab !== 'plans' || !location.planId) return null;
+  const view = read(key + ':view');
+  if (view?.id !== location.planId || view.detail !== true || typeof view.revision !== 'string') return null;
+  return view.mode === 'plan' || view.mode === 'split' || view.mode === 'volume' ? view.mode : null;
+}
+
 export function readView(key: string | null, sheet: Sheet | null): ReaderView | null {
   if (!key || !sheet || !currentSheet(sheet)) return null;
   const view = read(key + ':view');

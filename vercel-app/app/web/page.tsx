@@ -47,7 +47,7 @@ import InspectionEntry from '../inspection/InspectionEntry';
 import { BuildTrackAccess, BuildTrackAccessLoading } from './BuildTrackAccess';
 import { useAuthenticatedWorkspaceSession } from './AuthenticatedWorkspaceSession';
 import {
-  currentSheet, forgetLocation, locationKey, readLocation, readView, resolveLocation, saveLocation, saveView,
+  currentSheet, forgetLocation, locationKey, readLocation, readerCodeHint, readView, resolveLocation, saveLocation, saveView,
   type WorkspaceLocation,
 } from './workspace-location';
 import { WorkspaceChrome } from './WorkspaceChrome';
@@ -98,6 +98,7 @@ import {
   warmPdfJsWhenIdle,
 } from './plan-reserve-workspace/pdfjs-client';
 import { pdfCenter, pdfSheetId, readPdfPosition, trackPdfPosition } from './plan-reserve-workspace/pdf-position';
+import { beginPlanStartup, warmRestoredReader, type PlanStartup } from './plan-reserve-workspace/plan-startup';
 import { PlanStudio, type StudioSelection } from './plan-reserve-workspace/PlanStudio';
 import { companionSheets, type StudioMode } from './plan-reserve-workspace/studio-model';
 import studioUi from './plan-reserve-workspace/PlanStudio.module.css';
@@ -3401,10 +3402,12 @@ function BuildTrackWebWorkspace() {
 
       // React may not have committed the restored table list when the queue starts.
       let readyTables = loadedTables;
+      let planStartup: PlanStartup | undefined;
       if (!sameWorkspaceAuthority(workspaceSnapshotRef.current.profile, loadedProfile)) {
         // Explicit destinations and support sessions take priority over browser preferences.
         const linked = portalCompanyId || requestedOprId || requestedChannelId || searchParams.has('reserve');
-        const saved = linked || supportOrg ? null : readLocation(locationKey(user.id, loadedProfile));
+        const ownerKey = linked || supportOrg ? null : locationKey(user.id, loadedProfile);
+        const saved = readLocation(ownerKey);
         const destination = TABS.find(tab => tab.id === saved?.tab && tab.id !== 'inventory' &&
           (tab.id !== 'admin' || loadedProfile.role === 'admin'));
         pendingLocation.current = saved;
@@ -3417,7 +3420,20 @@ function BuildTrackWebWorkspace() {
         }
         readyTables = [];
         setLoadedTables(readyTables); setData(EMPTY_DATA);
-        const cached = await cachedWorkspace;
+        // Overlap only the existing, profile-scoped reads with the offline snapshot.
+        // Leave selection and the private grant to the normal live-row path.
+        if (cachedWorkspace && destination?.id === 'plans') {
+          planStartup = beginPlanStartup(saved, loadLease, (table, onError) =>
+            fetchScopedTable(table, loadedProfile, { order: 'created_at', signal: loadLease.signal,
+              onProgress: deadline.progress, onError }));
+          if (planStartup) warmRestoredReader(readerCodeHint(ownerKey, saved), loadPdfJs, () => Promise.all([
+            import('./plan-reserve-workspace/VolumeViewer'), import('./plan-reserve-workspace/volume-tools'),
+            import('../../../lib/copilot/prepared-plan'), import('../../../lib/copilot/plan-initial-reviews'),
+            import('../../../lib/copilot/plan-intelligence'),
+          ]));
+        }
+        const cached = planStartup && cachedWorkspace
+          ? await planStartup.firstSnapshot(cachedWorkspace) : await cachedWorkspace;
         if (!loadLease.isCurrent()) return;
         if (cached && sameWorkspaceAuthority(cached.snapshot.profile, loadedProfile)) {
           const available = Object.fromEntries(Object.entries(cached.snapshot.workspace).filter(([, rows]) => Array.isArray(rows)));
@@ -3510,7 +3526,9 @@ function BuildTrackWebWorkspace() {
       const readTable = (table: string, key: keyof WebState, options: any = {}, enabled = true) => publishWhenCurrent(queue.run(table, async () => {
         let failed = false;
         const reportError = (name: string) => { failed = true; onError(name); };
-        const rows = !enabled ? [] : table === 'profiles'
+        const rows = !enabled ? [] : planStartup && (table === 'chantiers' || table === 'site_plans')
+          ? await planStartup.rows(table, reportError)
+          : table === 'profiles'
           ? await fetchOrgUsers(reportError, loadLease.signal)
           : await fetchScopedTable(table, loadedProfile, { ...options, onError: reportError, signal: loadLease.signal, onProgress: deadline.progress });
         if (failed) {
