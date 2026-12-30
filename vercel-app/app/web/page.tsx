@@ -2,7 +2,7 @@
 import ReportPicker from './ReportPicker';
 import type { Task as PageTask } from '../../../lib/copilot/contracts';
 import { DuplicateHint } from './copilot/Launcher';
-import type { WebContext } from './copilot/model';
+import { planChatContext, type WebContext } from './copilot/model';
 import { Assistance, PageAction, PageActions, ReservePreview, ScheduleReview } from './PageActions';
 import actionStyles from './PageActions.module.css';
 import { applySuggestion, currentFields, addConfirmedMarker } from './page-assistance';
@@ -46,7 +46,12 @@ import {
 import InspectionEntry from '../inspection/InspectionEntry';
 import { BuildTrackAccess, BuildTrackAccessLoading } from './BuildTrackAccess';
 import { useAuthenticatedWorkspaceSession } from './AuthenticatedWorkspaceSession';
+import {
+  currentSheet, forgetLocation, locationKey, readLocation, readView, resolveLocation, saveLocation, saveView,
+  type WorkspaceLocation,
+} from './workspace-location';
 import { WorkspaceChrome } from './WorkspaceChrome';
+import { WorkspaceNavigationIcon, workspaceIcons } from './WorkspaceNavigationIcon';
 import { WorkspaceLoadBoundary } from './WorkspaceLoadBoundary';
 import { DashboardWebView, type DashboardIntent, type DashboardSource } from './dashboard/DashboardWebView';
 import {
@@ -92,6 +97,7 @@ import {
   loadPdfJs,
   warmPdfJsWhenIdle,
 } from './plan-reserve-workspace/pdfjs-client';
+import { pdfCenter, pdfSheetId, readPdfPosition, trackPdfPosition } from './plan-reserve-workspace/pdf-position';
 import { PlanStudio, type StudioSelection } from './plan-reserve-workspace/PlanStudio';
 import { companionSheets, type StudioMode } from './plan-reserve-workspace/studio-model';
 import studioUi from './plan-reserve-workspace/PlanStudio.module.css';
@@ -418,7 +424,6 @@ const EMPTY_DATA: WebState = {
 
 const WEB_LANGUAGE_PREFERENCE_KEY = 'buildtrack-web-language-preference-v1';
 const WEB_LANGUAGE_LEGACY_KEY = 'buildtrack-web-language';
-const WEB_LAST_TAB_KEY = 'buildtrack-web-last-tab-v1';
 const WEB_EXPORT_LANGUAGE_KEY = 'buildtrack-export-language-v1';
 const WEB_RECENT_BUILDINGS_KEY = 'buildtrack-web-recent-buildings-v1';
 const WEB_RESERVE_HISTORY_STATE = '__buildtrackReserveDetail';
@@ -427,36 +432,36 @@ const PHOTO_ANNOTATION_COLORS = ['#EF4444', '#F59E0B', '#3B82F6', '#10B981', '#8
 const PHOTO_ANNOTATION_STROKES = [2, 8, 18];
 
 const TABS = [
-  { id: 'dashboard', label: 'Dashboard', icon: 'grid' },
-  { id: 'inventory', label: 'Stock', icon: 'grid' },
-  { id: 'chantiers', label: 'Chantiers', icon: 'hammer' },
-  { id: 'plans', label: 'Plans', icon: 'map' },
-  { id: 'reserves', label: 'Réserves', icon: 'warning' },
-  { id: 'messages', label: 'Messages', icon: 'chatbubbles' },
-  { id: 'notifications', label: 'Notifications', icon: 'alert-circle' },
-  { id: 'terrain', label: 'Terrain', icon: 'hammer' },
-  { id: 'journal', label: 'Journal', icon: 'document-text' },
-  { id: 'pointage', label: 'Pointage', icon: 'time' },
-  { id: 'analytics', label: 'Analytics', icon: 'grid' },
-  { id: 'documents', label: 'Documents', icon: 'document-text' },
-  { id: 'checklists', label: 'Checklists', icon: 'checkbox' },
-  { id: 'reglementaire', label: 'Réglementaire', icon: 'warning' },
-  { id: 'search', label: 'Recherche', icon: 'options' },
-  { id: 'incidents', label: 'Incidents', icon: 'alert-circle' },
-  { id: 'opr', label: 'OPR', icon: 'checkbox' },
-  { id: 'visites', label: 'Visites', icon: 'checkbox' },
-  { id: 'planning', label: 'Planning', icon: 'time' },
-  { id: 'media', label: 'Médias', icon: 'images' },
-  { id: 'rapports', label: 'Rapports', icon: 'document-text' },
-  { id: 'meetings', label: 'Réunions', icon: 'document-text' },
-  { id: 'equipes', label: 'Équipes', icon: 'people-circle' },
-  { id: 'settings', label: 'Paramètres', icon: 'options' },
-  { id: 'admin', label: 'Administration', icon: 'settings' },
+  { id: 'dashboard', label: 'Dashboard' },
+  { id: 'inventory', label: 'Stock' },
+  { id: 'chantiers', label: 'Chantiers' },
+  { id: 'plans', label: 'Plans' },
+  { id: 'reserves', label: 'Réserves' },
+  { id: 'messages', label: 'Messages' },
+  { id: 'notifications', label: 'Notifications' },
+  { id: 'terrain', label: 'Terrain' },
+  { id: 'journal', label: 'Journal' },
+  { id: 'pointage', label: 'Pointage' },
+  { id: 'analytics', label: 'Analytics' },
+  { id: 'documents', label: 'Documents' },
+  { id: 'checklists', label: 'Checklists' },
+  { id: 'reglementaire', label: 'Réglementaire' },
+  { id: 'search', label: 'Recherche' },
+  { id: 'incidents', label: 'Incidents' },
+  { id: 'opr', label: 'OPR' },
+  { id: 'visites', label: 'Visites' },
+  { id: 'planning', label: 'Planning' },
+  { id: 'media', label: 'Médias' },
+  { id: 'rapports', label: 'Rapports' },
+  { id: 'meetings', label: 'Réunions' },
+  { id: 'equipes', label: 'Équipes' },
+  { id: 'settings', label: 'Paramètres' },
+  { id: 'admin', label: 'Administration' },
 ] as const;
 
 type TabId = typeof TABS[number]['id'];
 type SearchResultTab = 'documents' | 'incidents' | 'visites' | 'planning' | 'reglementaire' | 'plans';
-type NavIconName = typeof TABS[number]['icon'];
+type NavigationTab = keyof typeof workspaceIcons;
 
 const NAV_GROUPS: { label: string; items: TabId[] }[] = [
   { label: 'Navigation', items: ['dashboard', 'plans', 'reserves', 'messages', 'terrain'] },
@@ -682,165 +687,6 @@ const TERRAIN_CHILD_TABS = new Set<TabId>([
   'equipes',
   'settings',
 ]);
-
-function SidebarNavIcon({ name, active = false }: { name: NavIconName; active?: boolean }) {
-  const strokeProps = {
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.9,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-  };
-  const outlineRect = (x: number, y: number) => <rect x={x} y={y} width="6.2" height="6.2" rx="1.35" {...strokeProps} />;
-  const filledRect = (x: number, y: number) => <rect x={x} y={y} width="6.5" height="6.5" rx="1.45" fill="currentColor" />;
-
-  const paths: Record<NavIconName, ReactNode> = {
-    grid: active ? (
-      <>
-        {filledRect(3.2, 3.2)}
-        {filledRect(14.3, 3.2)}
-        {filledRect(3.2, 14.3)}
-        {filledRect(14.3, 14.3)}
-      </>
-    ) : (
-      <>
-        {outlineRect(3.2, 3.2)}
-        {outlineRect(14.6, 3.2)}
-        {outlineRect(3.2, 14.6)}
-        {outlineRect(14.6, 14.6)}
-      </>
-    ),
-    map: active ? (
-      <>
-        <path d="M8.8 18.9 4.2 21A1.45 1.45 0 0 1 2.2 19.7V6.2c0-.56.32-1.08.82-1.32L8.8 2.2v16.7Z" fill="currentColor" opacity="0.9" />
-        <path d="m8.8 2.2 6.4 3v16.6l-6.4-2.9V2.2Z" fill="currentColor" opacity="0.72" />
-        <path d="m15.2 5.2 4.6-2.1a1.45 1.45 0 0 1 2 1.32v13.38c0 .57-.33 1.09-.84 1.33l-5.76 2.67V5.2Z" fill="currentColor" />
-      </>
-    ) : (
-      <>
-        <path d="M3 6.5 9 4l6 2.5 6-2.5v13.5l-6 2.5-6-2.5-6 2.5V6.5Z" {...strokeProps} />
-        <path d="M9 4v13.5" {...strokeProps} />
-        <path d="M15 6.5V20" {...strokeProps} />
-      </>
-    ),
-    warning: active ? (
-      <>
-        <path d="M10.25 4.35a2 2 0 0 1 3.5 0l8.15 14.2A2 2 0 0 1 20.15 21H3.85a2 2 0 0 1-1.75-2.45l8.15-14.2Z" fill="currentColor" />
-        <path d="M12 8.2v5.4" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
-        <circle cx="12" cy="17" r="1.05" fill="#fff" />
-      </>
-    ) : (
-      <>
-        <path d="M10.25 4.35a2 2 0 0 1 3.5 0l8.15 14.2A2 2 0 0 1 20.15 21H3.85a2 2 0 0 1-1.75-2.45l8.15-14.2Z" {...strokeProps} />
-        <path d="M12 8.2v5.4" {...strokeProps} />
-        <circle cx="12" cy="17" r="0.85" fill="currentColor" />
-      </>
-    ),
-    chatbubbles: active ? (
-      <>
-        <path d="M8.2 4.1h6.4a5.9 5.9 0 0 1 5.9 5.9 5.78 5.78 0 0 1-1.72 4.14l.67 3.06a.75.75 0 0 1-1.05.83l-3.22-1.48H8.2A5.9 5.9 0 1 1 8.2 4.1Z" fill="currentColor" />
-        <path d="M5.7 10.1a7.5 7.5 0 0 0 7.5 7.5h1.7a5.05 5.05 0 0 1-4.85 3.55H6.5l-2.48 1.16a.68.68 0 0 1-.96-.75l.52-2.44A5.05 5.05 0 0 1 5.7 10.1Z" fill="currentColor" opacity="0.58" />
-      </>
-    ) : (
-      <>
-        <path d="M8 4h6.5a6 6 0 0 1 6 6 5.9 5.9 0 0 1-1.72 4.16l.65 3.02-3.2-1.46H8a6 6 0 1 1 0-11.72Z" {...strokeProps} />
-        <path d="M5.6 10.4A5.1 5.1 0 0 0 6.45 19h3.65l2.58 1.2-.4-1.86" {...strokeProps} />
-      </>
-    ),
-    hammer: active ? (
-      <>
-        <path
-          d="M13.15 3.5a1.35 1.35 0 0 1 1.9 0l5.45 5.45a1.35 1.35 0 0 1 0 1.9l-1.05 1.05a1.35 1.35 0 0 1-1.9 0L12.1 6.45a1.35 1.35 0 0 1 0-1.9l1.05-1.05Z"
-          fill="currentColor"
-        />
-        <path
-          d="M12.8 8.6 4.35 17.05a2.05 2.05 0 0 0 2.9 2.9l8.45-8.45"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path d="m11.55 7.35 5.1 5.1" stroke="#fff" strokeWidth="1.7" strokeLinecap="round" opacity="0.85" />
-      </>
-    ) : (
-      <>
-        <path
-          d="M13.15 3.5a1.35 1.35 0 0 1 1.9 0l5.45 5.45a1.35 1.35 0 0 1 0 1.9l-1.05 1.05a1.35 1.35 0 0 1-1.9 0L12.1 6.45a1.35 1.35 0 0 1 0-1.9l1.05-1.05Z"
-          {...strokeProps}
-        />
-        <path d="M12.8 8.6 4.35 17.05a2.05 2.05 0 0 0 2.9 2.9l8.45-8.45" {...strokeProps} />
-        <path d="m11.55 7.35 5.1 5.1" {...strokeProps} />
-      </>
-    ),
-    'alert-circle': (
-      <>
-        <circle cx="12" cy="12" r="9" {...strokeProps} />
-        <path d="M12 7.5v5" {...strokeProps} />
-        <circle cx="12" cy="16.5" r="0.8" fill="currentColor" />
-      </>
-    ),
-    checkbox: (
-      <>
-        <rect x="4" y="4" width="16" height="16" rx="2.4" {...strokeProps} />
-        <path d="m8 12 2.6 2.6L16 9.2" {...strokeProps} />
-      </>
-    ),
-    time: (
-      <>
-        <circle cx="12" cy="12" r="8.8" {...strokeProps} />
-        <path d="M12 7v5l3.1 1.8" {...strokeProps} />
-      </>
-    ),
-    images: (
-      <>
-        <rect x="5" y="5" width="14" height="14" rx="2.2" {...strokeProps} />
-        <path d="m8 15 2.2-2.3a1.2 1.2 0 0 1 1.74.02L15.5 17" {...strokeProps} />
-        <circle cx="14.6" cy="9.2" r="1" fill="currentColor" />
-        <path d="M3 17V4a1 1 0 0 1 1-1h13" {...strokeProps} />
-      </>
-    ),
-    'document-text': (
-      <>
-        <path d="M6 3.8h7.2L18 8.6v11.6H6V3.8Z" {...strokeProps} />
-        <path d="M13 4v5h5" {...strokeProps} />
-        <path d="M9 12h6" {...strokeProps} />
-        <path d="M9 15.5h5" {...strokeProps} />
-      </>
-    ),
-    'people-circle': (
-      <>
-        <circle cx="12" cy="12" r="9" {...strokeProps} />
-        <circle cx="9.2" cy="10" r="2.1" {...strokeProps} />
-        <circle cx="15.1" cy="10.4" r="1.65" {...strokeProps} />
-        <path d="M5.7 16.7c.72-2.1 2.15-3.15 4.3-3.15s3.6 1.05 4.3 3.15" {...strokeProps} />
-        <path d="M13.6 14.4c1.55.1 2.7.85 3.42 2.22" {...strokeProps} />
-      </>
-    ),
-    options: (
-      <>
-        <path d="M5 7h14" {...strokeProps} />
-        <path d="M5 12h14" {...strokeProps} />
-        <path d="M5 17h14" {...strokeProps} />
-        <circle cx="9" cy="7" r="1.7" fill="currentColor" />
-        <circle cx="15" cy="12" r="1.7" fill="currentColor" />
-        <circle cx="10.8" cy="17" r="1.7" fill="currentColor" />
-      </>
-    ),
-    settings: (
-      <>
-        <path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z" {...strokeProps} />
-        <path d="M20.3 13.6v-3.2l-2.3-.45a6.7 6.7 0 0 0-.78-1.88l1.3-1.96-2.25-2.25-1.96 1.3a6.7 6.7 0 0 0-1.88-.78L12 2.1H8.8l-.45 2.3a6.7 6.7 0 0 0-1.88.78l-1.96-1.3L2.26 6.13l1.3 1.96a6.7 6.7 0 0 0-.78 1.88l-2.3.45v3.2l2.3.45c.18.66.44 1.29.78 1.88l-1.3 1.96 2.25 2.25 1.96-1.3c.59.34 1.22.6 1.88.78l.45 2.3H12l.45-2.3c.66-.18 1.29-.44 1.88-.78l1.96 1.3 2.25-2.25-1.3-1.96c.34-.59.6-1.22.78-1.88l2.28-.47Z" {...strokeProps} />
-      </>
-    ),
-  };
-
-  return (
-    <svg className={styles.navIconSvg} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-      {paths[name]}
-    </svg>
-  );
-}
 
 // Source unique des libellés/couleurs de statut : lib/reserveLabels.ts
 // (partagée avec les PDF, emails et la page publique réserve).
@@ -3039,12 +2885,15 @@ function BuildTrackWebWorkspace() {
   useEffect(() => { companyRefreshGuard.clear(); }, [companyRefreshGuard, outboxOwner]);
   const previewCacheOwnerRef = useRef<string | null>(null);
   const [storageUsage, setStorageUsage] = useState<StorageUsageGuardrail | null>(null);
-  const [activeTab, setActiveTab] = useState<TabId>(() => {
-    if (typeof window === 'undefined') return 'dashboard';
-    const saved = window.localStorage.getItem(WEB_LAST_TAB_KEY);
-    if (saved && TABS.some(tab => tab.id === saved) && saved !== 'inventory') return saved as TabId;
-    return 'dashboard';
-  });
+  const [activeTab, setActiveTab] = useState<TabId>('dashboard');
+  const resumeKey = supportOrg ? null : locationKey(authUser?.id, profile);
+  const pendingLocation = useRef<WorkspaceLocation | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const keepAllProjects = useRef(false);
+  const cancelRestore = useCallback(() => {
+    pendingLocation.current = null;
+    setRestoring(false);
+  }, []);
   const activeTabRef = useRef(activeTab); activeTabRef.current = activeTab;
   useEffect(() => { readQueueRef.current?.pump(); }, [activeTab]);
   useEffect(() => { refreshPrivateMediaSession(true); }, [session?.access_token]);
@@ -3052,7 +2901,13 @@ function BuildTrackWebWorkspace() {
   const reserveHistoryNavigationRef = useRef(false);
   const initialReserveDeepLinkHandledRef = useRef(false);
   const [journalIncident, setJournalIncident] = useState<{ id: string; description: string } | null>(null);
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('all');
+  const [selectedProjectId, commitProject] = useState<string>('all');
+  // Explicit navigation always wins a race against the two startup reads.
+  const setSelectedProjectId = useCallback((next: Parameters<typeof commitProject>[0]) => {
+    cancelRestore();
+    keepAllProjects.current = next === 'all';
+    commitProject(next);
+  }, [cancelRestore]);
   const actionOwner = JSON.stringify([outboxOwner, profile?.role, profile?.membership_status,
     profilePermissionsOverride(profile), supportOrg?.id]);
   // Keep denials beyond dialog, page, language and project changes. Only a
@@ -3097,7 +2952,11 @@ function BuildTrackWebWorkspace() {
   const [reserveDetailRequest, setReserveDetailRequest] = useState<{ id: string; token: number } | null>(null);
   const reserveDetailRequestTokenRef = useRef(0);
   const reserveFilterScopeRef = useRef<string>('all');
-  const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
+  const [selectedPlanId, commitPlan] = useState<string | null>(null);
+  const setSelectedPlanId = useCallback((next: Parameters<typeof commitPlan>[0]) => {
+    cancelRestore();
+    commitPlan(next);
+  }, [cancelRestore]);
   // Réserve (déjà créée, sans épingle) en cours de localisation : depuis sa
   // fiche, l'utilisateur bascule sur l'onglet Plans et le prochain clic sur le
   // plan pose sa pastille (via moveReservePinWeb). null = pas de placement.
@@ -3156,9 +3015,12 @@ function BuildTrackWebWorkspace() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [textPrompt, setTextPrompt] = useState<WebTextPromptRequest | null>(null);
+  const searchSheet = useRef<(() => void) | null>(null);
+  const desktopTools = useMediaQuery('(min-width: 1181px)', false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     if (typeof window === 'undefined') return false;
-    return window.localStorage.getItem('buildtrack-web-sidebar-collapsed') === '1';
+    try { return window.localStorage.getItem('buildtrack-web-rail-v2') !== 'expanded'; }
+    catch { return true; }
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   // Keep the first server and client render deterministic. Browser and stored
@@ -3253,7 +3115,7 @@ function BuildTrackWebWorkspace() {
   const isOrgAdminWebUser = String(profile?.role ?? '').toLowerCase() === 'admin';
   const isPlatformAdminWebUser = profile?.role === 'super_admin';
   const isConducteurWebUser = String(profile?.role ?? '').toLowerCase() === 'conducteur';
-  const visibleNavigationGroups: { label: string; items: TabId[] }[] = isWarehouseWebUser
+  const visibleNavigationGroups: { label: string; items: NavigationTab[] }[] = isWarehouseWebUser
     ? [{ label: 'Navigation', items: ['inventory', 'settings'] }]
     : isPlatformAdminWebUser && !supportOrg
       ? [{ label: 'Navigation', items: ['admin'] }]
@@ -3271,15 +3133,6 @@ function BuildTrackWebWorkspace() {
   }, [activeTab, isWarehouseWebUser]);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !isOrgAdminWebUser) return;
-    const saved = window.localStorage.getItem(WEB_LAST_TAB_KEY);
-    if (!saved) {
-      setActiveTab('admin');
-      setMobileNavOpen(false);
-    }
-  }, [isOrgAdminWebUser]);
-
-  useEffect(() => {
     if (!isPlatformAdminWebUser || supportOrg) return;
     setActiveTab('admin');
     setMobileNavOpen(false);
@@ -3287,14 +3140,9 @@ function BuildTrackWebWorkspace() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    window.localStorage.setItem('buildtrack-web-sidebar-collapsed', sidebarCollapsed ? '1' : '0');
+    try { window.localStorage.setItem('buildtrack-web-rail-v2', sidebarCollapsed ? 'compact' : 'expanded'); }
+    catch { /* The menu also works in ephemeral sessions. */ }
   }, [sidebarCollapsed]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    if (isWarehouseWebUser) return;
-    window.localStorage.setItem(WEB_LAST_TAB_KEY, activeTab);
-  }, [activeTab, isWarehouseWebUser]);
 
   const workspaceUserIdRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
@@ -3302,6 +3150,11 @@ function BuildTrackWebWorkspace() {
     const previousUserId = workspaceUserIdRef.current;
     if (previousUserId === nextUserId) return;
     workspaceUserIdRef.current = nextUserId;
+    cancelRestore();
+    keepAllProjects.current = false;
+    setActiveTab('dashboard');
+    commitPlan(null);
+    commitProject('all');
     resetPrivateMedia();
     setLoadedTables([]); setFailedLoadTables([]);
 
@@ -3480,6 +3333,7 @@ function BuildTrackWebWorkspace() {
     const onError = (table: string) => {
       if (!failedTables.includes(table)) failedTables.push(table);
       if (loadLease.isCurrent()) {
+        if (table === 'chantiers' || table === 'site_plans') cancelRestore();
         setFailedLoadTables([...failedTables]);
         setError(loadT('sync.partialLoad', { tables: failedTableList(loadT, failedTables) }));
       }
@@ -3498,6 +3352,7 @@ function BuildTrackWebWorkspace() {
     }
     try {
       if (!navigator.onLine) {
+        cancelRestore();
         const entry = await readWorkspaceSnapshot<{ profile: Profile; workspace: Partial<WebState> }>(user.id).catch(() => null);
         if (!loadLease.isCurrent()) return;
         if (!entry || entry.snapshot.profile.id !== user.id) {
@@ -3508,7 +3363,7 @@ function BuildTrackWebWorkspace() {
         const available = Object.fromEntries(Object.entries(workspace).filter(([, rows]) => Array.isArray(rows)));
         setProfile(savedProfile);
         setData({ ...EMPTY_DATA, ...available });
-        setSelectedProjectId(previous => workspace.chantiers?.some(project => project.id === previous) ? previous : workspace.chantiers?.[0]?.id ?? 'all');
+        commitProject(previous => workspace.chantiers?.some(project => project.id === previous) ? previous : workspace.chantiers?.[0]?.id ?? 'all');
         setOfflineSnapshotAt(entry.savedAt);
         return;
       }
@@ -3532,6 +3387,7 @@ function BuildTrackWebWorkspace() {
       }
       const loadedProfile = ((Array.isArray(profileRows) ? profileRows[0] : null) ?? null) as Profile | null;
       if (!loadedProfile) {
+        cancelRestore();
         setError(t('login.missingProfile'));
         setFailedLoadTables(['profiles']);
         return;
@@ -3540,6 +3396,19 @@ function BuildTrackWebWorkspace() {
       // React may not have committed the restored table list when the queue starts.
       let readyTables = loadedTables;
       if (!sameWorkspaceAuthority(workspaceSnapshotRef.current.profile, loadedProfile)) {
+        // Explicit destinations and support sessions take priority over browser preferences.
+        const linked = portalCompanyId || requestedOprId || requestedChannelId || searchParams.has('reserve');
+        const saved = linked || supportOrg ? null : readLocation(locationKey(user.id, loadedProfile));
+        const destination = TABS.find(tab => tab.id === saved?.tab && tab.id !== 'inventory' &&
+          (tab.id !== 'admin' || loadedProfile.role === 'admin'));
+        pendingLocation.current = saved;
+        setRestoring(!!saved);
+        keepAllProjects.current = saved?.projectId === 'all';
+        if (!linked && !supportOrg) {
+          const tab = destination?.id ?? (loadedProfile.role === 'admin' ? 'admin' : 'dashboard');
+          activeTabRef.current = tab;
+          setActiveTab(tab);
+        }
         readyTables = [];
         setLoadedTables(readyTables); setData(EMPTY_DATA);
         const cached = await cachedWorkspace;
@@ -3550,7 +3419,7 @@ function BuildTrackWebWorkspace() {
           const tableNames: Record<string, string> = { sitePlans: 'site_plans', timeEntries: 'time_entries', journalEntries: 'journal_entries', inventoryProducts: 'inventory_products', inventoryMovements: 'inventory_movements' };
           readyTables = Object.keys(available).map(key => tableNames[key] ?? key);
           setLoadedTables(readyTables);
-          setSelectedProjectId(previous => cached.snapshot.workspace.chantiers?.some(project => project.id === previous) ? previous : cached.snapshot.workspace.chantiers?.[0]?.id ?? 'all');
+          commitProject(previous => cached.snapshot.workspace.chantiers?.some(project => project.id === previous) ? previous : cached.snapshot.workspace.chantiers?.[0]?.id ?? 'all');
         }
       }
       const storedPreference = readStoredWebLanguagePreference();
@@ -3606,15 +3475,18 @@ function BuildTrackWebWorkspace() {
         setLoadedTables(Object.values(names).filter(table => !failedTables.includes(table)));
         setData(previous => Object.fromEntries(Object.entries(warehouseData).map(([key, value]) => [key, failedTables.includes(names[key]) ? previous[key as keyof WebState] : value])) as WebState);
         saveOfflineSnapshot(loadedProfile, warehouseData);
-        setSelectedProjectId(prev => prev !== 'all' && chantiers.some((chantier: any) => chantier.id === prev) ? prev : chantiers[0]?.id ?? 'all');
+        commitProject(prev => prev !== 'all' && chantiers.some((chantier: any) => chantier.id === prev) ? prev : chantiers[0]?.id ?? 'all');
         if (failedTables.length) {
           setError(loadT('sync.partialInventoryLoad', { tables: failedTableList(loadT, failedTables) }));
         }
         return;
       }
 
-      const plansReady = workspaceTablesForTab('plans').every(table => readyTables.includes(table));
-      const queue = createWorkspaceReadQueue(table => workspaceTablesForTab(activeTabRef.current).includes(table) ? 10 :
+      const request = pendingLocation.current;
+      const plansReady = !request && workspaceTablesForTab('plans').every(table => readyTables.includes(table));
+      const queue = createWorkspaceReadQueue(table =>
+        request && (table === 'chantiers' || table === 'site_plans') ? 20 :
+        workspaceTablesForTab(activeTabRef.current).includes(table) ? 10 :
         ['chantiers', 'reserves', 'companies', 'site_plans'].includes(table) ? 5 : 0, 4, plansReady);
       readQueueRef.current = queue;
       // Storage usage is informational and must never hold the workspace open.
@@ -3624,6 +3496,10 @@ function BuildTrackWebWorkspace() {
         if (loadLease.isCurrent()) setStorageUsage(value as StorageUsageGuardrail);
       }).catch(() => { if (loadLease.isCurrent()) setStorageUsage(null); });
 
+      // Match row IDs only after both current reads, never against a previous
+      // account's data or an offline list. The media reader still authorizes each file.
+      let projectsRead: any[] | undefined;
+      let plansRead: any[] | undefined;
       const readTable = (table: string, key: keyof WebState, options: any = {}, enabled = true) => publishWhenCurrent(queue.run(table, async () => {
         let failed = false;
         const reportError = (name: string) => { failed = true; onError(name); };
@@ -3639,8 +3515,23 @@ function BuildTrackWebWorkspace() {
       }), loadLease, rows => {
         if (table === 'reserves' || failedTables.includes(table)) return;
         setData(previous => ({ ...previous, [key]: table === 'companies' ? companyRefreshGuard.merge(rows, companyReadRevision) : rows }));
-        if (table === 'chantiers') setSelectedProjectId(previous => previous !== 'all' && rows.some((row: any) => row.id === previous) ? previous : rows[0]?.id ?? 'all');
-        if (table === 'site_plans') setSelectedPlanId(previous => previous && rows.some((row: any) => row.id === previous) ? previous : rows[0]?.id ?? null);
+        if (table !== 'chantiers' && table !== 'site_plans') return;
+        if (request && pendingLocation.current === request) {
+          if (table === 'chantiers') projectsRead = rows;
+          else plansRead = rows;
+          if (!projectsRead || !plansRead) return;
+          const destination = resolveLocation(request, projectsRead, plansRead);
+          commitProject(destination.projectId);
+          commitPlan(destination.planId);
+          cancelRestore();
+          return;
+        }
+        if (table === 'chantiers') {
+          const keepAll = keepAllProjects.current;
+          commitProject(previous => (previous === 'all' && keepAll) || rows.some((row: any) => row.id === previous)
+            ? previous : rows[0]?.id ?? 'all');
+        }
+        if (table === 'site_plans') commitPlan(previous => previous && rows.some((row: any) => row.id === previous) ? previous : rows[0]?.id ?? null);
       });
       const chantiersPromise = readTable('chantiers', 'chantiers', {"order":"created_at"}, true);
       const reservesPromise = readTable('reserves', 'reserves', {"order":"created_at"}, true);
@@ -3759,9 +3650,11 @@ function BuildTrackWebWorkspace() {
       };
       saveOfflineSnapshot(loadedProfile, nextData);
       // Datasets were published independently; do not overwrite later edits/realtime here.
-      setSelectedProjectId(prev => prev !== 'all' && chantiers.some((c: any) => c.id === prev) ? prev : chantiers[0]?.id ?? 'all');
+      const keepAll = keepAllProjects.current;
+      if (!failedTables.includes('chantiers')) commitProject(prev => (prev === 'all' && keepAll) ||
+        chantiers.some((c: any) => c.id === prev) ? prev : chantiers[0]?.id ?? 'all');
       setSelectedReserveId(prev => prev && scopedReserves.some((r: any) => r.id === prev) ? prev : null);
-      setSelectedPlanId(prev => prev && sitePlans.some((p: any) => p.id === prev) ? prev : sitePlans[0]?.id ?? null);
+      if (!failedTables.includes('site_plans')) commitPlan(prev => prev && sitePlans.some((p: any) => p.id === prev) ? prev : sitePlans[0]?.id ?? null);
       setSelectedChannelId(prev => prev && channels.some((c: any) => c.id === prev) ? prev : channels[0]?.id ?? null);
       setMessageHistoryRevision(revision => revision + 1);
       if (failedTables.length) {
@@ -3769,6 +3662,7 @@ function BuildTrackWebWorkspace() {
       }
     } catch (err: any) {
       if (loadLease.isCurrent()) {
+        cancelRestore();
         setFailedLoadTables(previous => previous.length ? previous : ['profiles']);
         if (offlineSnapshotAt && !isWebNetworkFailure(err)) {
           setProfile(null);
@@ -3800,6 +3694,7 @@ function BuildTrackWebWorkspace() {
     previewCacheOwnerRef.current = null;
     await stopBrowserPush().catch(() => undefined);
     await authenticatedWorkspace.signOut();
+    forgetLocation(resumeKey);
     if (ownerId) await Promise.allSettled([clearPlanPreviewsForUser(ownerId), clearWorkspaceSnapshot(ownerId)]);
   }
 
@@ -7205,10 +7100,19 @@ function BuildTrackWebWorkspace() {
   }, [reserveSelectionPool]);
   const selectedPlan = projectScoped.plans.find(p => p.id === selectedPlanId) ?? projectScoped.plans[0] ?? null;
   useEffect(() => {
-    setSelectedPlanId(previous => previous && projectScoped.plans.some((plan: any) => plan.id === previous)
+    commitPlan(previous => previous && projectScoped.plans.some((plan: any) => plan.id === previous)
       ? previous
       : projectScoped.plans[0]?.id ?? null);
   }, [projectScoped.plans]);
+  const locationReady = !loading && !restoring && !offlineSnapshotAt && !portalCompanyId &&
+    loadedTables.includes('chantiers') && loadedTables.includes('site_plans') &&
+    !failedLoadTables.some(table => ['profiles','chantiers','site_plans'].includes(table));
+  const rememberedPlan = currentSheet(selectedPlan) ? selectedPlan?.id ?? null : null;
+  useEffect(() => {
+    if (!resumeKey || !locationReady || pendingLocation.current) return;
+    saveLocation(resumeKey, {tab: activeTab, projectId: selectedProjectId, planId: rememberedPlan});
+  }, [activeTab, locationReady, rememberedPlan, resumeKey, selectedProjectId]);
+
   // Le mode « placement de pastille » ne vit que dans l'onglet Plans : dès que
   // l'utilisateur en sort, on l'annule pour éviter un placement fantôme au retour.
   useEffect(() => {
@@ -7296,6 +7200,14 @@ function BuildTrackWebWorkspace() {
     selectedChannelMessages,
     session?.user?.id,
   ]);
+
+  // Match the native tab counts using only rows already visible in this workspace.
+  const navigationCounts = useMemo(() => ({
+    reserves: projectScoped.reserves.filter(row =>
+      row.status === 'open' && !isReserveDeleted(row) && !isReserveArchived(row)).length,
+    terrain: isSubcontractor(profile) ? 0 : projectScoped.incidents.filter(row =>
+      !row.deleted_at && !row.deletedAt && row.status !== 'resolved' && row.status !== 'closed').length,
+  }), [profile, projectScoped.reserves, projectScoped.incidents]);
 
   // Compteur de messages non lus (tous canaux sauf celui affiché), pour le
   // badge de la sidebar et le titre de l'onglet navigateur.
@@ -7388,6 +7300,8 @@ function BuildTrackWebWorkspace() {
     />;
   }
 
+  const waitingForTab = loading || (restoring && activeTab === 'plans') || (!profile && Boolean(error)) ||
+    workspaceTablesForTab(activeTab).some(table => !loadedTables.includes(table) && (syncing || failedLoadTables.includes(table)));
   const canAssist = Boolean(outboxOwner && data.chantiers.length && !loading && !supportOrg &&
     profile?.membership_status !== 'revoked' && ['admin', 'conducteur', 'chef_equipe', 'super_admin'].includes(profile?.role ?? ''));
   function openPageAction(task: PageTask, context: WebContext = {}, targetId?: string) {
@@ -7432,6 +7346,8 @@ function BuildTrackWebWorkspace() {
   function closePageAction() {
     setPageAction(prev => prev && { ...prev, open: false });
   }
+  const activeDestination = visibleNavigationGroups.some(group => group.items.some(id => id === activeTab))
+    ? activeTab : TERRAIN_CHILD_TABS.has(activeTab) ? 'terrain' : activeTab;
   const actionProject = data.chantiers.find(row => row.id === pageAction?.projectId);
   const inProject = (row: any) => Boolean(actionProject && getChantierId(row) === actionProject.id);
   const previewMatch = previewMatchId && pageAction?.owner === actionOwner && data.reserves
@@ -7471,25 +7387,23 @@ function BuildTrackWebWorkspace() {
           id: group.label.toLowerCase(),
           label: t(`nav.group.${group.label.toLowerCase()}`),
           items: group.items.map(tabId => {
-            const tab = TABS.find(item => item.id === tabId)!;
-            const label = tabLabel(tab.id, t, profile?.role);
-            const navIsActive = activeTab === tab.id || (tab.id === 'terrain' && TERRAIN_CHILD_TABS.has(activeTab));
-            const messageBadge = tab.id === 'messages' && unreadMessagesCount > 0
-              ? (unreadMessagesCount > 9 ? '9+' : unreadMessagesCount)
-              : undefined;
+            const label = tabLabel(tabId, t, profile?.role);
+            const navIsActive = activeDestination === tabId;
+            const count = tabId === 'messages' ? unreadMessagesCount
+              : tabId === 'reserves' || tabId === 'terrain' ? navigationCounts[tabId] : 0;
             return {
-              id: tab.id,
+              id: tabId,
               label,
-              icon: <SidebarNavIcon name={tab.icon} active={navIsActive} />,
+              icon: <WorkspaceNavigationIcon name={workspaceIcons[tabId]} active={navIsActive} />,
               active: navIsActive,
-              badge: messageBadge,
-              badgeLabel: messageBadge === undefined ? undefined : `${unreadMessagesCount} ${label}`,
+              badge: count > 9 ? '9+' : count || undefined,
+              badgeLabel: count > 0 ? `${label} · ${count}` : undefined,
               onSelect: () => {
-                if (tab.id === 'reserves') {
+                if (tabId === 'reserves') {
                   setReserveDetailRequest(null);
                   setSelectedReserveId(null);
                 }
-                setActiveTab(tab.id);
+                setActiveTab(tabId);
                 setMobileNavOpen(false);
               },
             };
@@ -7512,6 +7426,24 @@ function BuildTrackWebWorkspace() {
         collapsed={sidebarCollapsed}
         mobileOpen={mobileNavOpen}
         actions={[
+          ...(!waitingForTab && desktopTools && activeTab === 'plans' && selectedPlan ? [
+            {
+              id: 'find-drawing',
+              label: webLang === 'en' ? 'Search' : webLang === 'es' ? 'Buscar' : 'Rechercher',
+              icon: 'search' as const,
+              variant: 'secondary' as const,
+              onClick: () => searchSheet.current?.(),
+            },
+            ...(canAssist ? [{
+              id: 'plan-assistant',
+              label: webLang === 'en' ? 'AI assistant' : webLang === 'es' ? 'Asistente IA' : 'Assistant IA',
+              icon: 'assistant' as const,
+              variant: 'quiet' as const,
+              onClick: () => openPageAction('chat', planChatContext({
+                id: String(selectedPlan.id), name: selectedPlan.name, building: getPlanBuildingName(selectedPlan), level: getPlanLevelName(selectedPlan),
+              }), getChantierId(selectedPlan)),
+            }] : []),
+          ] : []),
           ...(!isWarehouseWebUser && activeTab !== 'admin' ? [{
             id: 'notifications',
             label: unreadAlerts.length ? `${t('nav.notifications')} (${unreadAlerts.length})` : t('nav.notifications'),
@@ -7552,9 +7484,7 @@ function BuildTrackWebWorkspace() {
         containedWorkspace={activeTab === 'plans' || activeTab === 'reserves' || activeTab === 'visites' || activeTab === 'chantiers'}
         operationalMobile={activeTab === 'plans' || activeTab === 'reserves' || activeTab === 'chantiers'}
         workspaceClassName={`${activeTab === 'plans' ? styles.workspacePlans : ''} ${activeTab === 'reserves' ? styles.workspaceReserves : ''} ${activeTab === 'visites' ? styles.workspaceVisites : ''} ${activeTab === 'chantiers' ? styles.workspaceChantiers : ''}`}
-        onProjectSelect={projectId => {
-          setSelectedProjectId(projectId);
-        }}
+        onProjectSelect={setSelectedProjectId}
         onCollapsedChange={setSidebarCollapsed}
         onMobileOpenChange={setMobileNavOpen}
         onLogout={handleSignOut}
@@ -7619,7 +7549,7 @@ function BuildTrackWebWorkspace() {
         {storageAlert ? <div className={styles.storageAlert}>{storageAlert}</div> : null}
 
         <WorkspaceLoadBoundary key={activeTab + outboxOwner} language={webLang} onBack={() => setActiveTab('terrain')}>
-        {loading || (!profile && Boolean(error)) || workspaceTablesForTab(activeTab).some(table => !loadedTables.includes(table) && (syncing || failedLoadTables.includes(table))) ? (
+        {waitingForTab ? (
           <div className={styles.loadingBlock} role="status" aria-live="polite">
             <p>{!profile && error ? error : failedLoadTables.some(table => workspaceTablesForTab(activeTab).includes(table)) ? t('sync.partialLoad', { tables: failedTableList(t, failedLoadTables) }) : t('common.loadingData')}</p>
             {failedLoadTables.length > 0 && <button type="button" onClick={() => authUser && void loadEverything(authUser, { background: true })}>{t('plans.retry')}</button>}
@@ -7763,6 +7693,8 @@ function BuildTrackWebWorkspace() {
             )}
             {activeTab === 'plans' && (
               <PlansView
+                searchSheet={searchSheet}
+                resumeKey={resumeKey}
                 reportProjectName={projectName()}
                 inspectionOrganizationId={profile?.organization_id}
                 onInspectionCreated={() => { if (session.user) void loadEverything(session.user, { background: true }); }}
@@ -10067,6 +9999,10 @@ const MAX_LOCAL_PLAN_BYTES = 12 * 1024 * 1024;
 type LocalPlanPdf = Pick<import('pdfjs-dist/legacy/build/pdf.mjs').PDFDocumentProxy, 'getData' | 'getDownloadInfo'>;
 
 function WebPdfPlan({
+  pdfOwner,
+  onPdfOpen,
+  pdfVersion,
+  linkedSheet,
   planContext,
   studio,
   uri,
@@ -10095,6 +10031,10 @@ function WebPdfPlan({
   onPinOpen,
   onClearFocus,
 }: {
+  pdfOwner: string | null;
+  onPdfOpen: (planId: string) => void;
+  pdfVersion: string;
+  linkedSheet: boolean;
   planContext: { id: string; projectId: string; building?: string; level?: string };
   studio?: StudioSelection;
   uri: string;
@@ -10186,6 +10126,16 @@ function WebPdfPlan({
   const completedPdf = useRef<{ pdf: LocalPlanPdf; length: number } | null>(null);
   const [downloadedPdf, setDownloadedPdf] = useState<LocalPlanPdf | null>(null);
   const [pageNumber, setPageNumber] = useState(1);
+  const positionSheet = useRef('');
+  const pendingPosition = useRef<ReturnType<typeof readPdfPosition>>(null);
+  const explicitTarget = Boolean(linkedSheet || requestedPlacement || requestedCreateMode || focusedReserveId || studio?.launch);
+  const skipResume = useRef(explicitTarget);
+  useEffect(() => {
+    if (explicitTarget) {
+      skipResume.current = true;
+      pendingPosition.current = null;
+    }
+  }, [explicitTarget]);
   const pageCount: number = pdfDocument?.numPages ?? 1;
   // Existing reserve coordinates are tied to the plan, without a page field.
   const pins = pageNumber === 1 ? allPins : [];
@@ -10462,7 +10412,20 @@ function WebPdfPlan({
           return pdfSession.loadingTask.promise;
         }, { timeoutMs: 20_000, retries: 0 });
         if (cancelled) return;
+        // Restore only after access and the actual PDF revision have been
+        // verified. The document and its first requested page update together.
+        positionSheet.current = pdfSheetId(planContext.id, pdfVersion, pdf.fingerprints);
+        const saved = skipResume.current ? null : readPdfPosition(pdfOwner, positionSheet.current, pdf.numPages);
+        if (saved) {
+          setPageNumber(saved.page);
+          if (saved.scale !== null) {
+            fitModeRef.current = 'manual';
+            pendingPosition.current = saved;
+            setScale(saved.scale);
+          }
+        }
         setPdfDocument(pdf);
+        onPdfOpen(planContext.id);
         // PDF.js resolves this passive notification only after every range
         // is local. Never call getData() to complete a partial download.
         const doc: LocalPlanPdf = pdf;
@@ -10655,6 +10618,20 @@ function WebPdfPlan({
       renderTaskRef.current?.cancel?.();
     };
   }, [isFullscreen, onPreviewReady, pageNumber, pdfPageVersion, previewCacheKey, scale]);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    const sheet = pageElementRef.current;
+    if (!pdfOwner || !viewport || !sheet || !renderReady || mediaStatus !== 'ready' || error ||
+        !pdfDocument || !positionSheet.current || paintedSheet.current?.page !== pageNumber ||
+        !scale || !pageSize.width || !pageSize.height || studio?.mode === 'volume') return;
+    const saved = pendingPosition.current;
+    pendingPosition.current = null;
+    if (saved && !explicitTarget && saved.page === pageNumber) centerPlanPoint(saved.x, saved.y, false);
+    return trackPdfPosition(pdfOwner, positionSheet.current, pageNumber,
+      fitModeRef.current === 'manual' ? scale : null, viewport, sheet);
+  }, [pdfOwner, pdfDocument, mediaStatus, renderReady, error, pageNumber, pageSize, scale,
+      explicitTarget, centerPlanPoint, isFullscreen, studio?.mode]);
 
   function pagePointFromEvent(event: MouseEvent<HTMLDivElement> | PointerEvent<SVGSVGElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -10925,14 +10902,7 @@ function WebPdfPlan({
     const minimum = Math.min(0.08, (currentFitScale() ?? scale) / 2, scale);
     const next = direction === 1 ? Math.min(3, scale * 1.25) : Math.max(minimum, scale / 1.25);
     if (next === scale) return;
-    const box = viewport.getBoundingClientRect();
-    const sheet = page.getBoundingClientRect();
-    const cx = box.left + viewport.clientLeft + viewport.clientWidth / 2 - sheet.left - page.clientLeft;
-    const cy = box.top + viewport.clientTop + viewport.clientHeight / 2 - sheet.top - page.clientTop;
-    zoomAnchorRef.current = {
-      x: Math.max(0, Math.min(1, cx / page.clientWidth)),
-      y: Math.max(0, Math.min(1, cy / page.clientHeight)),
-    };
+    zoomAnchorRef.current = pdfCenter(viewport, page);
     fitModeRef.current = 'manual';
     setScale(next);
   }
@@ -11029,6 +10999,8 @@ function WebPdfPlan({
           <PageAction task="plan" compact projectId={planContext.projectId}
             context={{ choice: planContext.id, page: pageNumber, label: name, currentPage,
               currentPdf: !isImage && renderReady ? currentPdf : undefined }} />
+          <PageAction task="chat" compact projectId={planContext.projectId}
+            context={{ ...planChatContext({ ...planContext, name }), page: pageCount > 1 ? pageNumber : undefined }} />
           {pageCount > 1 && (
             <div className={styles.webPdfZoomControls} role="group" aria-label={t('plans.pages')}>
               <button type="button" aria-label={t('plans.previousPage')} disabled={pageNumber <= 1 || loading} onClick={() => {
@@ -11369,6 +11341,8 @@ function WebPdfPlan({
 }
 
 function PlansView({
+  searchSheet,
+  resumeKey,
   reportProjectName,
   inspectionOrganizationId,
   onInspectionCreated,
@@ -11408,9 +11382,16 @@ function PlansView({
 }: any) {
   const { lang, locale, t } = useWebI18n();
   const workspaceCopy = PLAN_RESERVE_WORKSPACE_COPY[lang].plans;
+  // Only restore the view on entry. Switching drawings deliberately starts a new view.
+  const [entry] = useState(() => openLinkedPlan || placementReserve ? null : readView(resumeKey, selectedPlan));
+  const pendingView = useRef(entry);
+  const [openedPdf, setOpenedPdf] = useState<string | null>(null);
+  const firstSheet = useRef(selectedPlan?.id);
+  const explicitLink = useRef(openLinkedPlan ? selectedPlan?.id : null);
+  const firstBuilding = entry && selectedPlan ? getPlanBuildingKey(selectedPlan) : 'all';
   const planWorkspace = useResponsiveWorkspaceNavigation({
     hasDetail: Boolean(selectedPlan),
-    initialDetailOpen: Boolean(openLinkedPlan && selectedPlan),
+    initialDetailOpen: Boolean((openLinkedPlan || entry?.detail) && selectedPlan),
     preserveDetailOnResize: true,
     forceDetailOpen: Boolean(placementReserve && selectedPlan),
   });
@@ -11421,7 +11402,8 @@ function PlansView({
   const [activeFamilyKey, setActiveFamilyKey] = useState('all');
   const [buildingFamilyMenuOpen, setBuildingFamilyMenuOpen] = useState(false);
   const [buildingFamilyMenuQuery, setBuildingFamilyMenuQuery] = useState('');
-  const [expandedBuildingKeys, setExpandedBuildingKeys] = useState<Set<string>>(() => new Set());
+  const [expandedBuildingKeys, setExpandedBuildingKeys] = useState<Set<string>>(() =>
+    new Set(firstBuilding === 'all' ? [] : [firstBuilding]));
   const [compactExpandedBuildingKey, setCompactExpandedBuildingKey] = useState<string | null>(null);
   const [mobileBuildingLimit, setMobileBuildingLimit] = useState(WEB_PLAN_MOBILE_BUILDING_BATCH_SIZE);
   const [recentBuildingKeys, setRecentBuildingKeys] = useState<string[]>(() => readStoredStringList(WEB_RECENT_BUILDINGS_KEY));
@@ -11448,11 +11430,12 @@ function PlansView({
   // Avoid mounting all issue photos while opening both readers.
   const planReservePanelOpen = panelPreference ?? (!isCompactPlanView && studioMode !== 'split' && !(launch && studioMode==='plan'));
   function changeStudioMode(next: StudioMode) {
+    pendingView.current = null;
     if(next==='plan')setLaunch(undefined);
     if (next === 'split' || studioMode === 'split') setPlanReservePanelOpen(undefined);
     setStudioMode(next);
   }
-  const [libraryCollapsed, setLibraryCollapsed] = useState(true);
+  const [libraryCollapsed, setLibraryCollapsed] = useState(entry?.library ?? true);
   const planLibraryId = useId();
   const libraryHidden = Boolean(libraryCollapsed && selectedPlan && !isCompactPlanView);
   const [planReserveNavigatorState, setPlanReserveNavigatorState] = useState(() => createPlanReserveNavigatorState('none'));
@@ -11491,8 +11474,11 @@ function PlansView({
     return warmPdfJsWhenIdle();
   }, [isCompactPlanView, mobilePlanOpen, plans.length]);
 
+  const libraryOwner = useRef(selectedProjectId);
   useEffect(() => {
-    setLibraryCollapsed(false);
+    if (libraryOwner.current === selectedProjectId) return;
+    libraryOwner.current = selectedProjectId;
+    setLibraryCollapsed(true);
     setMobileBuildingLimit(WEB_PLAN_MOBILE_BUILDING_BATCH_SIZE);
     setCompactExpandedBuildingKey(null);
     setSelectedBuildingKey('all');
@@ -11833,8 +11819,10 @@ function PlansView({
     ? compactBuildingOrder.recentGroups
     : recentBuildingGroups;
   useEffect(() => {
+    if (explicitLink.current !== selectedPlan?.id) explicitLink.current = null;
+    if (firstSheet.current !== selectedPlan?.id || selectedPlan?.file_type !== 'pdf') pendingView.current = null;
     setSelectedPlanReserveId(null);
-    setPlanReservePanelOpen(undefined);
+    setPlanReservePanelOpen(pendingView.current?.panel);
     setStudioMode('plan');
     setShowLate(false);
     setIssuePreview(false);
@@ -12044,11 +12032,25 @@ function PlansView({
     if(launch&&!keepSplit)setLaunch(undefined);
     if (!selectedPlanResolvedUri || selectedPlanMedia.status !== 'ready' || !planWorkspace.showDetail) {
       setStudioMode('plan');
-    }else if(splitRequest){
+    } else if (splitRequest) {
+      pendingView.current = null;
       setPlanReservePanelOpen(undefined);
       setStudioMode('split');
+    } else if (pendingView.current && openedPdf === selectedPlan?.id) {
+      const mode = pendingView.current.mode;
+      pendingView.current = null;
+      if (currentSheet(selectedPlan) && selectedPlan.file_type === 'pdf' && !placementReserve) setStudioMode(mode);
     }
-  }, [selectedPlanResolvedUri, selectedPlanMedia.status, planWorkspace.showDetail,launch,splitRequest,keepSplit]);
+  }, [selectedPlanResolvedUri, selectedPlanMedia.status, planWorkspace.showDetail, launch, splitRequest, keepSplit,
+    selectedPlan?.id, placementReserve, openedPdf]);
+  useEffect(() => {
+    if (!resumeKey || !selectedPlan || placementReserve || openLinkedPlan || (planWorkspace.showDetail && pendingView.current)) return;
+    if (planWorkspace.showDetail && selectedPlanMedia.status !== 'ready') return;
+    saveView(resumeKey, selectedPlan, {
+      mode: studioMode, detail: planWorkspace.showDetail, library: libraryCollapsed, panel: panelPreference,
+    });
+  }, [resumeKey, selectedPlan, selectedPlanMedia.status, planWorkspace.showDetail, studioMode, libraryCollapsed,
+    panelPreference, openLinkedPlan, placementReserve]);
   const studioSelection: StudioSelection | undefined = selectedPlan?.file_type === 'pdf'
     && selectedPlanResolvedUri && selectedPlanMedia.status === 'ready' && authUserId
     && !selectedPlan.deleted_at && !selectedPlan.file_deleted_at && selectedPlan.is_latest_revision !== false
@@ -12394,7 +12396,7 @@ function PlansView({
         {selectedPlan ? (
           <>
             <div className={`${styles.sectionHeader} ${styles.planPreviewHeader} ${planSwitcherStyles.header}`} data-prw-plan-preview-header data-plan-controls>
-              <PlanSwitcher lang={lang} owner={authUserId ?? ''} plans={switchPlans} selectedId={String(selectedPlan.id)}
+              <PlanSwitcher searchSheet={searchSheet} lang={lang} owner={authUserId ?? ''} plans={switchPlans} selectedId={String(selectedPlan.id)}
                 disabled={Boolean(activePlacementPreview || planModalMode || progressOpen)}
                 allowSplit={!!authUserId && !compactStudio}
                 onSelect={(id,split) => {
@@ -12549,6 +12551,10 @@ function PlansView({
                 {['pdf', 'image'].includes(selectedPlan.file_type) && (selectedPlanResolvedUri || activeCachedPlanPreview) ? (
                   <WebPdfPlan
                     key={JSON.stringify([authUserId, getChantierId(selectedPlan), selectedPlanPreviewKey])}
+                    onPdfOpen={setOpenedPdf}
+                    pdfOwner={selectedPlan.file_type === 'pdf' && currentSheet(selectedPlan) ? resumeKey : null}
+                    linkedSheet={Boolean(openLinkedPlan || explicitLink.current === selectedPlan.id)}
+                    pdfVersion={JSON.stringify([selectedPlan.uploaded_at, selectedPlan.revision_number, selectedPlan.revision_code])}
                     studio={studioSelection}
                     planContext={{ id: selectedPlan.id, projectId: getChantierId(selectedPlan),
                       building: activeSheet?.building, level: activeSheet?.level }}

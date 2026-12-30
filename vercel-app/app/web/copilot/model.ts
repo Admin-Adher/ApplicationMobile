@@ -182,3 +182,11 @@ export function localSuggestions(candidates: ReturnType<typeof visibleCandidates
   return results.sort((a,b) => b.score! - a.score!).slice(0,6);
 }
 
+// The label helps distinguish sheets with the same title. Only the ID goes
+// to the chat API, which checks access and loads the plan on the server.
+export function planChatContext(plan: { id: string; name: string; building?: string; level?: string }) {
+  return {
+    focus: { kind: 'plan' as const, id: plan.id },
+    label: [plan.building, plan.level, plan.name].map(value => value?.trim()).filter(Boolean).join(' · '),
+  };
+}

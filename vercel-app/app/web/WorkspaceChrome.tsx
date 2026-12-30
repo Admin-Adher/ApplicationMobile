@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { BuildTrackBrand } from '../_components/BuildTrackBrand';
 import styles from './WorkspaceChrome.module.css';
 
@@ -31,7 +31,7 @@ export type WorkspaceProject = {
 export type WorkspaceChromeAction = {
   id: string;
   label: string;
-  icon: 'reserve' | 'visit' | 'sync' | 'notification';
+  icon: 'reserve' | 'visit' | 'sync' | 'notification' | 'search' | 'assistant';
   variant?: 'primary' | 'secondary' | 'quiet';
   disabled?: boolean;
   busy?: boolean;
@@ -73,65 +73,68 @@ type WorkspaceChromeProps = {
 };
 
 function ChromeIcon({ name }: { name: WorkspaceChromeAction['icon'] | 'close' | 'logout' | 'menu' | 'check' }) {
-  const common = {
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.9,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
+  const paths = {
+    search: <><circle cx="10.5" cy="10.5" r="7" /><path d="m16 16 5 5"/></>,
+    assistant: <path d="m10 3 2.4 6.6L19 12l-6.6 2.4L10 21l-2.4-6.6L1 12l6.6-2.4L10 3ZM19 2v6m-3-3h6M20 17v4m-2-2h4"/>,
+    notification: <>
+      <path d="M18 9a6 6 0 1 0-12 0c0 3.6-.9 5.2-2 6.7a1 1 0 0 0 .8 1.6h14.4a1 1 0 0 0 .8-1.6c-1.1-1.5-2-3.1-2-6.7Z" />
+      <path d="M10 20.5a2.5 2.5 0 0 0 4 0M12 2v1" />
+    </>,
+    reserve: <path d="M12 4.5v15M4.5 12h15" />,
+    visit: <>
+      <rect x="4" y="5" width="16" height="16" rx="2.5" />
+      <path d="M8 3v4m8-4v4M4 10h16m-11 5.5 2 2 4-4" />
+    </>,
+    sync: <>
+      <path d="M20 5v5h-5M4 19v-5h5" />
+      <path d="M4.7 9a8 8 0 0 1 13.1-2.6L20 10M4 14l2.2 3.6A8 8 0 0 0 19.3 15" />
+    </>,
+    close: <path d="m6 6 12 12M18 6 6 18" />,
+    logout: <path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m6-13 5 5-5 5m5-5H9" />,
+    menu: <path d="M3.5 6h17M3.5 12h17M3.5 18h17" />,
+    check: <path d="m5 12 4.5 4.5L19 7" />,
   };
-
-  const paths: Record<string, ReactNode> = {
-    notification: (
-      <>
-        <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21h4" {...common} />
-      </>
-    ),
-    reserve: (
-      <>
-        <path d="M12 5v14M5 12h14" {...common} />
-      </>
-    ),
-    visit: (
-      <>
-        <path d="M7 3.8h10a2 2 0 0 1 2 2v14.4H5V5.8a2 2 0 0 1 2-2Z" {...common} />
-        <path d="M8.5 8h7M8.5 12h7M8.5 16h4" {...common} />
-      </>
-    ),
-    sync: (
-      <>
-        <path d="M19.2 8.2A7.7 7.7 0 0 0 5.4 6.6L3 9" {...common} />
-        <path d="M3 4.8V9h4.2M4.8 15.8a7.7 7.7 0 0 0 13.8 1.6L21 15" {...common} />
-        <path d="M21 19.2V15h-4.2" {...common} />
-      </>
-    ),
-    close: (
-      <>
-        <path d="m6 6 12 12M18 6 6 18" {...common} />
-      </>
-    ),
-    logout: (
-      <>
-        <path d="M10 5H5.5A1.5 1.5 0 0 0 4 6.5v11A1.5 1.5 0 0 0 5.5 19H10" {...common} />
-        <path d="m14.5 8 4 4-4 4M18.5 12H9" {...common} />
-      </>
-    ),
-    menu: (
-      <>
-        <path d="M4 7h16M4 12h16M4 17h16" {...common} />
-      </>
-    ),
-    check: (
-      <>
-        <path d="m5.5 12.5 4 4 9-9" {...common} />
-      </>
-    ),
-  };
-
   return (
-    <svg className={styles.icon} viewBox="0 0 24 24" aria-hidden="true">
+    <svg className={styles.icon} width="20" height="20" viewBox="0 0 24 24"
+      fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
+      strokeLinejoin="round" aria-hidden="true" focusable="false">
       {paths[name]}
     </svg>
+  );
+}
+
+function RailMark() {
+  return (
+    <span className={styles.railMark} aria-hidden="true">
+      <BuildTrackBrand variant="mark" size="sm" />
+    </span>
+  );
+}
+
+function HeaderAction({ action }: { action: WorkspaceChromeAction }) {
+  const unread = action.icon === 'notification' ? /\s+\(([0-9]+)\)$/.exec(action.label) : null;
+  const label = unread ? action.label.slice(0, unread.index) : action.label;
+  return (
+    <button
+      type="button"
+      className={`${styles.action} ${styles[`action_${action.variant ?? 'secondary'}`]}`}
+      data-action={action.icon}
+      aria-label={action.label}
+      title={action.label}
+      disabled={action.disabled}
+      aria-busy={action.busy || undefined}
+      onClick={action.onClick}
+    >
+      <span className={action.busy ? styles.spinning : styles.actionIcon}>
+        <ChromeIcon name={action.icon} />
+      </span>
+      <span className={styles.actionLabel}>{label}</span>
+      {unread && (
+        <span className={styles.unread} aria-hidden="true">
+          {unread[1].length > 3 ? '999+' : unread[1]}
+        </span>
+      )}
+    </button>
   );
 }
 
@@ -148,6 +151,8 @@ function WorkspaceProjectPicker({
 }) {
   const [open, setOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const listId = useId();
   const selectedProject = selectedProjectId === 'all'
     ? null
     : projects.find(project => String(project.id) === String(selectedProjectId)) ?? null;
@@ -164,25 +169,54 @@ function WorkspaceProjectPicker({
 
   useEffect(() => {
     if (!open) return undefined;
-    const closeOnOutside = (event: globalThis.MouseEvent) => {
-      if (!dropdownRef.current?.contains(event.target as Node)) setOpen(false);
+    const menu = dropdownRef.current;
+    const active = menu?.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]')
+      ?? menu?.querySelector<HTMLButtonElement>('[role="option"]');
+    active?.focus({ preventScroll: true });
+    active?.scrollIntoView({ block: 'nearest' });
+    const closeOnOutside = (event: PointerEvent) => {
+      if (!menu?.contains(event.target as Node)) setOpen(false);
     };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', closeOnOutside);
-    document.addEventListener('keydown', closeOnEscape);
-    return () => {
-      document.removeEventListener('mousedown', closeOnOutside);
-      document.removeEventListener('keydown', closeOnEscape);
-    };
+    document.addEventListener('pointerdown', closeOnOutside);
+    return () => document.removeEventListener('pointerdown', closeOnOutside);
   }, [open]);
 
+  function closePicker() {
+    setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
+  }
+
   return (
-    <div className={styles.projectPicker} ref={dropdownRef}>
+    <div
+      className={styles.projectPicker}
+      ref={dropdownRef}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
+      }}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && open) {
+          event.preventDefault();
+          event.stopPropagation();
+          closePicker();
+          return;
+        }
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+        if (!open && event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+        event.preventDefault();
+        if (!open) { setOpen(true); return; }
+        const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+        const current = items.indexOf(document.activeElement as HTMLButtonElement);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+          : current + (event.key === 'ArrowDown' ? 1 : -1);
+        items[(next + items.length) % items.length]?.focus();
+      }}
+    >
       <button
         type="button"
+        ref={triggerRef}
         className={styles.projectTrigger}
+        aria-controls={open ? listId : undefined}
+        title={selectedLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen(value => !value)}
@@ -195,7 +229,7 @@ function WorkspaceProjectPicker({
         <span className={`${styles.chevron} ${open ? styles.chevronOpen : ''}`} aria-hidden="true" />
       </button>
       {open ? (
-        <div className={styles.projectMenu} role="listbox" aria-label={labels.allProjects}>
+        <div id={listId} className={styles.projectMenu} role="listbox" aria-label={labels.allProjects}>
           {options.map(option => {
             const active = option.id === selectedProjectId;
             return (
@@ -203,11 +237,12 @@ function WorkspaceProjectPicker({
                 key={option.id}
                 type="button"
                 role="option"
+                tabIndex={-1}
                 aria-selected={active}
                 className={`${styles.projectOption} ${active ? styles.projectOptionActive : ''}`}
                 onClick={() => {
+                  closePicker();
                   onSelect(option.id);
-                  setOpen(false);
                 }}
               >
                 <span className={styles.projectIndicator} aria-hidden="true" />
@@ -259,13 +294,50 @@ export function WorkspaceChrome({
     .map(part => part.charAt(0).toUpperCase())
     .join('') || 'BT';
 
+  // Keep the keyboard sequence aligned with the visual one. The primary action
+  // stays at the right edge, even for roles with fewer available actions.
+  const orderedActions = [...actions.filter(item => item.variant !== 'primary'),
+    ...actions.filter(item => item.variant === 'primary')];
+  const sidebarId = useId();
+  const sidebarRef = useRef<HTMLElement>(null);
+  const openerRef = useRef<HTMLButtonElement>(null);
+
   useEffect(() => {
-    if (!mobileOpen) return undefined;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onMobileOpenChange(false);
+    const drawer = sidebarRef.current;
+    if (!mobileOpen || !drawer) return;
+    const compact = window.matchMedia('(max-width: 1180px)');
+    const onResize = () => {
+      if (!compact.matches) onMobileOpenChange(false);
     };
-    document.addEventListener('keydown', closeOnEscape);
-    return () => document.removeEventListener('keydown', closeOnEscape);
+    if (!compact.matches) { onResize(); return; }
+    const opener = openerRef.current;
+    const target = drawer.querySelector<HTMLButtonElement>('button[aria-current="page"]')
+      ?? drawer.querySelector<HTMLButtonElement>('nav button');
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onMobileOpenChange(false);
+      } else if (event.key === 'Tab') {
+        const items = Array.from(drawer.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+          .filter(button => button.getClientRects().length);
+        const first = items[0], last = items[items.length - 1];
+        if (!first || !last) return;
+        if (!drawer.contains(document.activeElement) ||
+            document.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    compact.addEventListener('change', onResize);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      compact.removeEventListener('change', onResize);
+      if (compact.matches && opener?.isConnected) opener.focus({ preventScroll: true });
+    };
   }, [mobileOpen, onMobileOpenChange]);
 
   return (
@@ -274,23 +346,36 @@ export function WorkspaceChrome({
         <button
           type="button"
           className={styles.scrim}
-          aria-label={closeMenuLabel}
+          tabIndex={-1}
+          aria-hidden="true"
           onClick={() => onMobileOpenChange(false)}
         />
       ) : null}
 
       <aside
+        id={sidebarId}
+        ref={sidebarRef}
+        role={mobileOpen ? 'dialog' : undefined}
+        aria-modal={mobileOpen || undefined}
+        aria-label={navigationLabel}
         className={`${styles.sidebar} ${collapsed ? styles.sidebarCollapsed : ''} ${mobileOpen ? styles.sidebarMobileOpen : ''}`}
         data-bt-i18n-skip="true"
       >
         <div className={styles.brandRow}>
           <div className={styles.brandWordmark}>
-            <BuildTrackBrand variant="wordmark" size="sm" />
-            <span>Web</span>
+            <RailMark />
+            <span>BuildTrack</span>
           </div>
-          <div className={styles.brandMark}>
-            <BuildTrackBrand variant="mark" size="sm" />
-          </div>
+          <button
+            type="button"
+            className={styles.collapseButton}
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? expandSidebarLabel : collapseSidebarLabel}
+            title={collapsed ? expandSidebarLabel : collapseSidebarLabel}
+            onClick={() => onCollapsedChange(!collapsed)}
+          >
+            {collapsed ? <RailMark /> : <span className={styles.collapseChevron} aria-hidden="true" />}
+          </button>
           <button
             type="button"
             className={styles.mobileClose}
@@ -300,16 +385,6 @@ export function WorkspaceChrome({
             <ChromeIcon name="close" />
           </button>
         </div>
-
-        <button
-          type="button"
-          className={styles.collapseButton}
-          aria-label={collapsed ? expandSidebarLabel : collapseSidebarLabel}
-          title={collapsed ? expandSidebarLabel : collapseSidebarLabel}
-          onClick={() => onCollapsedChange(!collapsed)}
-        >
-          <span className={`${styles.collapseChevron} ${collapsed ? styles.collapseChevronClosed : ''}`} aria-hidden="true" />
-        </button>
 
         <nav className={styles.navigation} aria-label={navigationLabel}>
           {navigationGroups.map(group => (
@@ -321,15 +396,15 @@ export function WorkspaceChrome({
                     type="button"
                     key={item.id}
                     className={`${styles.navigationItem} ${item.active ? styles.navigationItemActive : ''}`}
-                    title={collapsed ? item.label : undefined}
+                    title={item.badgeLabel || item.label}
                     aria-current={item.active ? 'page' : undefined}
-                    aria-label={item.label}
+                    aria-label={item.badgeLabel || item.label}
                     onClick={item.onSelect}
                   >
                     <span className={styles.navigationIcon}>{item.icon}</span>
                     <span className={styles.navigationText}>{item.label}</span>
                     {item.badge !== undefined ? (
-                      <span className={styles.navigationBadge} aria-label={item.badgeLabel}>
+                      <span className={styles.navigationBadge} aria-hidden="true">
                         {item.badge}
                       </span>
                     ) : null}
@@ -341,7 +416,7 @@ export function WorkspaceChrome({
         </nav>
 
         <div className={styles.accountCard}>
-          <span className={styles.accountAvatar} aria-hidden="true">{initials}</span>
+          <span className={styles.accountAvatar} title={userName} aria-hidden="true">{initials}</span>
           <span className={styles.accountIdentity}>
             <strong>{userName}</strong>
             <small>{userRole}</small>
@@ -355,21 +430,28 @@ export function WorkspaceChrome({
 
       <section
         className={`${styles.workspace} ${containedWorkspace ? styles.workspaceContained : ''} ${workspaceClassName}`}
+        inert={mobileOpen || undefined}
         data-operational-mobile={operationalMobile}
       >
         <header className={styles.topbar} data-bt-i18n-skip="true">
           <div className={styles.headingRow}>
             <button
               type="button"
+              ref={openerRef}
               className={styles.mobileMenu}
+              aria-controls={sidebarId}
+              aria-expanded={mobileOpen}
               aria-label={openMenuLabel}
               onClick={() => onMobileOpenChange(true)}
             >
               <ChromeIcon name="menu" />
             </button>
+            <div className={styles.desktopWordmark}>
+              <BuildTrackBrand variant="wordmark" size="sm" />
+            </div>
             <div className={styles.heading}>
               <p>{eyebrow}</p>
-              <h1>{title}</h1>
+              <h1 title={title}>{title}</h1>
             </div>
           </div>
 
@@ -381,21 +463,7 @@ export function WorkspaceChrome({
               onSelect={onProjectSelect}
             />
             <div className={styles.actions}>
-              {actions.map(action => (
-                <button
-                  type="button"
-                  key={action.id}
-                  className={`${styles.action} ${styles[`action_${action.variant ?? 'secondary'}`]}`}
-                  disabled={action.disabled}
-                  aria-busy={action.busy || undefined}
-                  onClick={action.onClick}
-                >
-                  <span className={action.busy ? styles.spinning : ''}>
-                    <ChromeIcon name={action.icon} />
-                  </span>
-                  <span>{action.label}</span>
-                </button>
-              ))}
+              {orderedActions.map(action => <HeaderAction action={action} key={action.id} />)}
             </div>
           </div>
         </header>
