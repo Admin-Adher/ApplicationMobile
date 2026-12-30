@@ -1,5 +1,5 @@
 import type { Camera, ProjectedFloor } from './volume-geometry';
-import { zoomMax, zoomMin } from './volume-navigation';
+import { zoomMax, zoomMin, type Device } from './volume-navigation';
 
 export type CameraOwner = {owner:string; sheet:string};
 type Saved = Camera & {span:number};
@@ -50,4 +50,20 @@ export function rememberCamera({owner,sheet}:CameraOwner) {
     },
     close(){window.removeEventListener('pagehide',flush);flush();},
   };
+}
+
+export function readDevice(owner?:string):Device {
+  if(!owner)return 'auto';
+  try {
+    const device=window.localStorage.getItem(owner+':input');
+    if(device==='mouse'||device==='trackpad')return device;
+  } catch { /* Storage is optional. */ }
+  return 'auto';
+}
+
+export function saveDevice(owner:string|undefined,device:Device) {
+  if(!owner)return;
+  try {
+    if(window.localStorage.getItem(owner))window.localStorage.setItem(owner+':input',device);
+  } catch { /* Storage is optional. */ }
 }

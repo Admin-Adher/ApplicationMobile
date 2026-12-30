@@ -1,6 +1,7 @@
 'use client';
 
 import { useLayoutEffect, useRef, useState, type PointerEvent as PointerInput } from 'react';
+import { readDevice, saveDevice } from './volume-position';
 import { initialCamera, type Camera } from './volume-geometry';
 import { pinch, wheelGesture, zoomAt, type Device, type ScrollBurst } from './volume-navigation';
 
@@ -18,12 +19,17 @@ function point(el:Surface,e:{clientX:number;clientY:number}):XY {
   return {x:e.clientX-box.left-box.width/2,y:e.clientY-box.top-box.height/2};
 }
 
-export function useVolumeNavigation(activeId:string,enabled:boolean,controls:Controls){
+export function useVolumeNavigation(activeId:string,enabled:boolean,controls:Controls,owner?:string){
   const surface=useRef<Surface>(null);
   const [camera,setCamera]=useState(initialCamera);
   const [rotating,setRotating]=useState(false);
   const [moving,setMoving]=useState(false);
-  const [device,setDevice]=useState<Device>('auto');
+  const [device,selectDevice]=useState<Device>('auto');
+  useLayoutEffect(()=>{selectDevice(readDevice(owner));},[owner]);
+  function setDevice(value:Device){
+    selectDevice(value);
+    saveDevice(owner,value);
+  }
   const current=useRef(initialCamera);
   const frame=useRef<number|undefined>(undefined);
   const selection=useRef<number|undefined>(undefined);

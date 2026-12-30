@@ -38,7 +38,7 @@ const copy = {
     reset:'Recentrer', left:'Tourner à gauche', right:'Tourner à droite', plus:'Agrandir', minus:'Réduire',
     pan:'Déplacer', orbit:'Pivoter', controls:'Navigation 3D', auto:'Automatique', mouse:'Souris', trackpad:'Pavé tactile',
     help:'Glissez pour déplacer. Clic droit ou Alt + glisser pour pivoter. Molette ou pincement pour zoomer sur le pointeur.',
-    tips:['Double-cliquez sur un détail pour zoomer. Maj + double-clic pour dézoomer.','Balayez à deux doigts pour déplacer la vue.','Flèches pour pivoter, Maj + flèches pour déplacer, 0 pour recentrer.'],
+    tips:['Double-cliquez sur un détail pour zoomer. Maj + double-clic pour dézoomer.','En automatique, défilez verticalement pour zoomer ou en diagonale pour déplacer. Choisissez Pavé tactile pour déplacer dans toutes les directions à deux doigts.','Flèches pour pivoter, Maj + flèches pour déplacer, 0 pour recentrer.'],
     room:'Pièce', unknown:'Repère hors des contours', close:'Fermer', estimated:'Maquette indicative. Pour les métrés, utilisez le plan étalonné.',
   },
   en: {
@@ -47,7 +47,7 @@ const copy = {
     reset:'Recenter', left:'Rotate left', right:'Rotate right', plus:'Zoom in', minus:'Zoom out',
     pan:'Pan', orbit:'Orbit', controls:'3D navigation', auto:'Automatic', mouse:'Mouse', trackpad:'Trackpad',
     help:'Drag to pan. Right-drag or Alt + drag to orbit. Scroll or pinch to zoom at the pointer.',
-    tips:['Double-click a detail to zoom in. Shift + double-click to zoom out.','Swipe with two fingers to pan.','Arrow keys to orbit, Shift + arrows to pan, 0 to reset.'],
+    tips:['Double-click a detail to zoom in. Shift + double-click to zoom out.','In automatic mode, scroll vertically to zoom and diagonally to pan. Choose Trackpad for two-finger panning in any direction.','Arrow keys to orbit, Shift + arrows to pan, 0 to reset.'],
     room:'Room', unknown:'Marker outside the outlines', close:'Close', estimated:'Approximate model. Use the calibrated drawing for measurements.',
   },
   es: {
@@ -56,7 +56,7 @@ const copy = {
     reset:'Centrar', left:'Girar a la izquierda', right:'Girar a la derecha', plus:'Ampliar', minus:'Reducir',
     pan:'Mover', orbit:'Girar', controls:'Navegación 3D', auto:'Automático', mouse:'Ratón', trackpad:'Panel táctil',
     help:'Arrastra para mover. Arrastra con el botón derecho o Alt para girar. Usa la rueda o pellizca para ampliar sobre el puntero.',
-    tips:['Doble clic para acercar. Mayús + doble clic para alejar.','Desliza dos dedos para desplazar la vista.','Flechas para girar, Mayús + flechas para mover, 0 para centrar.'],
+    tips:['Doble clic para acercar. Mayús + doble clic para alejar.','En automático, desplaza en vertical para ampliar y en diagonal para mover. Elige Panel táctil para mover con dos dedos en todas las direcciones.','Flechas para girar, Mayús + flechas para mover, 0 para centrar.'],
     room:'Habitación', unknown:'Marcador fuera de los contornos', close:'Cerrar', estimated:'Modelo indicativo. Utiliza el plano calibrado para las mediciones.',
   },
 };
@@ -284,7 +284,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   const nav=useVolumeNavigation(activeId,!!floors.length&&width>0&&height>0,{
     orbit,limit:(c:Camera):Camera=>limitCamera(c),
     dismiss:()=>{setPopup(undefined);setShowInfo(false);setGuide(false);},
-  });
+  },cameraOwner?.owner);
   const {camera,move,moving}=nav;
   const yaw=camera.yaw+yawOffset, elevation=clamp(camera.elevation+tiltOffset,14,ceiling);
   const overhead=yaw===0 && elevation>=80;

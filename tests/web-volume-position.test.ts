@@ -1,5 +1,5 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {fitCamera,readCamera,rememberCamera} from '../vercel-app/app/web/plan-reserve-workspace/volume-position';
+import {fitCamera,readCamera,rememberCamera,readDevice,saveDevice} from '../vercel-app/app/web/plan-reserve-workspace/volume-position';
 import {forgetLocation} from '../vercel-app/app/web/workspace-location';
 
 const scope={owner:'workspace-test',sheet:'rev-a.3'};
@@ -48,6 +48,18 @@ describe('3D position in the authorized reader',()=>{
     forgetLocation(scope.owner);
     later.close();
     expect(values.size).toBe(0);
+  });
+
+  it('keeps an explicit input preference for this account until logout',()=>{
+    const {values}=environment();
+    expect(readDevice(scope.owner)).toBe('auto');
+    saveDevice(scope.owner,'trackpad');
+    expect(readDevice(scope.owner)).toBe('trackpad');
+    expect(readDevice('other')).toBe('auto');
+    forgetLocation(scope.owner);
+    saveDevice(scope.owner,'mouse');
+    expect(values.size).toBe(0);
+    expect(readDevice(scope.owner)).toBe('auto');
   });
 
   it('rejects invalid zoom, offsets and non-numeric values',()=>{

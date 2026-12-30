@@ -57,6 +57,42 @@ describe('PDF position', () => {
     expect(values.size).toBe(0);
   });
 
+  it('keeps a manual centre through split layout, a late scroll and an immediate reload after dragging', () => {
+    vi.useFakeTimers();
+    const { host } = fakeWindow();
+    let resize!: () => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resize = callback; }
+      observe() {}
+      disconnect = disconnect;
+    });
+    const view = Object.assign(box(24, 16, 1200, 700), { scrollLeft: 0, scrollTop: 0 });
+    const sheet = box(0, 0, 2000, 1200);
+    sheet.getBoundingClientRect = () => ({
+      left: 24 + 14 - view.scrollLeft, top: 16 + 14 - view.scrollTop,
+    } as DOMRect);
+    const saved = { x: .6, y: .4 };
+    const stop = trackPdfPosition(owner, id, 1, .9, view, sheet, saved);
+    expect(pdfCenter(view, sheet)).toEqual(saved);
+    Object.assign(view, { clientWidth: 800, clientHeight: 600 });
+    resize();
+    expect(pdfCenter(view, sheet)).toEqual(saved);
+    view.scrollLeft = 100;
+    view.scrollTop = 500;
+    view.dispatchEvent(new Event('scroll'));
+    expect(pdfCenter(view, sheet)).toEqual(saved);
+    view.dispatchEvent(new Event('pointerdown'));
+    view.scrollLeft -= 70;
+    view.scrollTop += 30;
+    host.dispatchEvent(new Event('pagehide'));
+    const moved = readPdfPosition(owner, id, 1);
+    expect(moved).toEqual({ x: .565, y: .425, scale: .9, page: 1 });
+    stop();
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('ignores malformed data, unavailable storage and invalid positions', () => {
     const { values } = fakeWindow();
     for (const invalid of [{ page: 0 }, { scale: -1 }, { y: 1.1 }, { x: null }, { page: 1.5 }, { scale: 99 }]) {

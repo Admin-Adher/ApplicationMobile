@@ -40,7 +40,21 @@ describe('3D wheel and trackpad gestures',()=>{
     const tail=wheelGesture(wheel(-.55,{timeStamp:220}),'auto',start.burst);
     expect(tail.factor).toBeGreaterThan(1);
     expect(tail.dy).toBe(0);
-    expect(wheelGesture(wheel(-.55,{timeStamp:450}),'auto',tail.burst).dy).toBe(.55);
+    const swipe=wheelGesture(wheel(-.55,{deltaX:3,timeStamp:450}),'auto',tail.burst);
+    expect(swipe).toMatchObject({dx:-3,dy:.55,factor:1});
+  });
+
+  it('zooms identically when a browser splits a notch into fractional vertical events',()=>{
+    let burst:ReturnType<typeof wheelGesture>['burst'];
+    let factor=1;
+    for(let i=0;i<32;i++){
+      const step=wheelGesture(wheel(-3.75,{timeStamp:i*8}),'auto',burst);
+      expect(step.dy).toBe(0);
+      factor*=step.factor;
+      burst=step.burst;
+    }
+    expect(factor).toBeCloseTo(wheelGesture(wheel(-120),'auto').factor,12);
+    expect(wheelGesture(wheel(-3.75),'trackpad')).toMatchObject({dy:3.75,factor:1});
   });
 
   it('respects manual device choice, horizontal Shift scrolling and native pinch modifiers',()=>{
@@ -54,7 +68,7 @@ describe('3D wheel and trackpad gestures',()=>{
       const zoom=wheelGesture(wheel(-2,{[key]:true,timeStamp:110}),'trackpad',pan.burst);
       expect(zoom.factor).toBeGreaterThan(1);
       expect(zoom.burst).toBeUndefined();
-      expect(wheelGesture(wheel(1,{timeStamp:120}),'auto',zoom.burst).dy).toBe(-1);
+      expect(wheelGesture(wheel(1,{timeStamp:120}),'trackpad',zoom.burst).dy).toBe(-1);
     }
   });
 });
