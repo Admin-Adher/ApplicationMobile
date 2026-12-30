@@ -2,7 +2,7 @@
 
 import { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {defaultCeiling,heightChoice,type HeightChoice,type HeightError} from './volume-heights';
-import { pinLabels } from '../../../../lib/copilot/planPinView';
+import { volumeGuide, volumePins } from './volume-text';
 import type { Lang } from '../../../../lib/copilot/contracts';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { fitCamera, modelSpan, readCamera, rememberCamera, type CameraOwner } from './volume-position';
@@ -11,7 +11,7 @@ import { useVolumeNavigation } from './use-volume-navigation';
 import { initialCamera, orbitCamera, prepareVolumes, projectVolumes, type Camera, type Inspection, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
 import { WorkspaceIcon } from './WorkspaceChrome';
 import { paintModel } from './volume-light';
-import {stairArrow,stairCamera} from './volume-stair-view';
+import {stairCamera} from './volume-stair-view';
 import { afterVisiblePaint } from './plan-timing';
 import {VolumeElevation} from './VolumeElevation';
 import { VolumeReview, siteLabel } from './VolumeReview';
@@ -47,26 +47,20 @@ const copy = {
     note:'Hauteurs estimées', partial:'Contours partiels', single:'Un niveau', exploded:'Vue éclatée',
     reset:'Recentrer', left:'Tourner à gauche', right:'Tourner à droite', plus:'Agrandir', minus:'Réduire',
     pan:'Déplacer', orbit:'Pivoter', controls:'Navigation 3D', auto:'Automatique', mouse:'Souris', trackpad:'Pavé tactile',
-    help:'Glissez pour déplacer. Clic droit ou Alt + glisser pour pivoter. Molette ou pincement pour zoomer sur le pointeur.',
-    tips:['Double-cliquez sur un détail pour zoomer. Maj + double-clic pour dézoomer.','En automatique, défilez verticalement pour zoomer ou en diagonale pour déplacer. Choisissez Pavé tactile pour déplacer dans toutes les directions à deux doigts.','Flèches pour pivoter, Maj + flèches pour déplacer, 0 pour recentrer.'],
     room:'Pièce', unknown:'Repère hors des contours', close:'Fermer', estimated:'Maquette indicative. Pour les métrés, utilisez le plan étalonné.',
   },
   en: {
-    title:'3D location view', empty:'No usable room outlines on this sheet.',
+    title:'3D plan view', empty:'No usable room outlines on this sheet.',
     note:'Estimated heights', partial:'Partial outlines', single:'One floor', exploded:'Exploded view',
     reset:'Recenter', left:'Rotate left', right:'Rotate right', plus:'Zoom in', minus:'Zoom out',
     pan:'Pan', orbit:'Orbit', controls:'3D navigation', auto:'Automatic', mouse:'Mouse', trackpad:'Trackpad',
-    help:'Drag to pan. Right-drag or Alt + drag to orbit. Scroll or pinch to zoom at the pointer.',
-    tips:['Double-click a detail to zoom in. Shift + double-click to zoom out.','In automatic mode, scroll vertically to zoom and diagonally to pan. Choose Trackpad for two-finger panning in any direction.','Arrow keys to orbit, Shift + arrows to pan, 0 to reset.'],
     room:'Room', unknown:'Marker outside the outlines', close:'Close', estimated:'Approximate model. Use the calibrated drawing for measurements.',
   },
   es: {
-    title:'Vista de ubicación 3D', empty:'No hay contornos de habitaciones utilizables en esta hoja.',
-    note:'Alturas estimadas', partial:'Contornos parciales', single:'Un nivel', exploded:'Vista desglosada',
+    title:'Vista 3D del plano', empty:'No hay contornos de habitaciones utilizables en esta hoja.',
+    note:'Alturas estimadas', partial:'Contornos parciales', single:'Un nivel', exploded:'Vista explosionada',
     reset:'Centrar', left:'Girar a la izquierda', right:'Girar a la derecha', plus:'Ampliar', minus:'Reducir',
     pan:'Mover', orbit:'Girar', controls:'Navegación 3D', auto:'Automático', mouse:'Ratón', trackpad:'Panel táctil',
-    help:'Arrastra para mover. Arrastra con el botón derecho o Alt para girar. Usa la rueda o pellizca para ampliar sobre el puntero.',
-    tips:['Doble clic para acercar. Mayús + doble clic para alejar.','En automático, desplaza en vertical para ampliar y en diagonal para mover. Elige Panel táctil para mover con dos dedos en todas las direcciones.','Flechas para girar, Mayús + flechas para mover, 0 para centrar.'],
     room:'Habitación', unknown:'Marcador fuera de los contornos', close:'Cerrar', estimated:'Modelo indicativo. Utiliza el plano calibrado para las mediciones.',
   },
 };
@@ -172,6 +166,7 @@ function Floor({floor,focus,uid,choose}:{
 function HeightControl({level,choice,change,lang}:{level:VolumeLevel;choice?:HeightChoice;change:(v?:HeightChoice)=>void;lang:Lang}){
   const t=(fr:string,en:string,es:string)=>lang==='fr'?fr:lang==='es'?es:en;
   const fmt=(n:number)=>n.toLocaleString(lang,{minimumFractionDigits:2,maximumFractionDigits:6,useGrouping:false});
+  const fmtScale=(value?:number)=>value?.toLocaleString(lang,{maximumFractionDigits:3,useGrouping:false})??'';
   const initial=level.ceilingMeters?fmt(level.ceilingMeters):'';
   const spacing=level.floorToFloorMeters?fmt(level.floorToFloorMeters):'';
   const [height,setHeight]=useState(choice?.ceilingMeters?fmt(choice.ceilingMeters):initial);
@@ -183,51 +178,51 @@ function HeightControl({level,choice,change,lang}:{level:VolumeLevel;choice?:Hei
   const warnings=level.heightWarnings??{};
   const warning=(kind:keyof typeof warnings)=>{
     const code=warnings[kind];
-    const name=kind==='ceiling'?t('Hauteur libre','Clear height','Altura libre'):
-      kind==='pitch'?t('Sol à sol','Floor spacing','Entre pisos'):t('Sol fini','Finished floor','Piso terminado');
+    const name=kind==='ceiling'?t('Hauteur sous plafond','Ceiling height','Altura libre'):
+      kind==='pitch'?t('Sol à sol','Floor-to-floor height','Altura entre pisos'):t('Sol fini','Finished floor','Piso terminado');
     if(code==='partial')return t('Lecture PDF incomplète. Vérifiez les cotes.','Partial PDF reading. Check dimensions.','Lectura parcial del PDF. Comprueba las cotas.');
     if(code==='incompatible')return t('Cotes écartées. Le sol à sol indiqué est inférieur à la hauteur libre.','Dimensions ignored. Floor spacing is less than ceiling height.','Medidas descartadas. La distancia entre pisos es menor que la altura libre.');
     if(code==='local')return name+' · '+t('cote locale uniquement','local dimension only','solo cota local');
     if(code==='conflict')return name+' · '+t('cotes contradictoires écartées','conflicting dimensions ignored','cotas contradictorias descartadas');
     if(code==='ambiguous')return name+' · '+t('indication ambiguë écartée','ambiguous note ignored','indicación ambigua descartada');
   };
-  const [scale,setScale]=useState(String(choice?.scale??level.printScale??''));
+  const [scale,setScale]=useState(fmtScale(choice?.scale??level.printScale));
   const [invalid,setInvalid]=useState<HeightError>();
   return <details className={css.measure}>
     <summary>{t('Hauteur des murs','Wall height','Altura de muros')} · {!measured?t('Relative','Relative','Relativa'):
       shown?fmt(shown)+' m · '+(choice?.ceilingMeters?t('saisie','manual','manual'):level.elevation?t('niveau','level','planta'):t('plan','drawing','plano')):
-      t('2,70 m estimés','2.70 m estimated','2,70 m estimados')}</summary>
+      fmt(defaultCeiling)+' m · '+t('estimation','estimate','estimación')}</summary>
     {(['ceiling','pitch','datum'] as const).map(kind=>warnings[kind]&&<p key={kind} role="status">{warning(kind)}</p>)}
     <p>{calibrated?t('Plan étalonné','Calibrated plan','Plano calibrado'):
-      choice?.scale&&choice.scale!==level.printScale?t('Échelle saisie','Manual scale','Escala manual')+' 1/'+choice.scale:
-      level.printScale?t('Échelle imprimée','Printed scale','Escala impresa')+' 1/'+level.printScale:
+      choice?.scale&&choice.scale!==level.printScale?t('Échelle saisie','Manual scale','Escala manual')+' 1/'+fmtScale(choice.scale):
+      level.printScale?t('Échelle imprimée','Printed scale','Escala impresa')+' 1/'+fmtScale(level.printScale):
       t('Échelle à préciser','Enter the scale','Introduce la escala')}</p>
     {level.finishedFloorMeters!==undefined&&<p>{t('Repère du sol fini','Finished floor datum','Nivel de piso terminado')} · {fmt(level.finishedFloorMeters)} m</p>}
     {!shown&&<p>{t('Aucune hauteur libre globale vérifiée. Consultez la coupe du niveau.','No verified clear height for this floor. Check its section.','Sin altura libre general verificada. Consulta el corte de esta planta.')}</p>}
-    {shown&&!measured&&<p>{t('Hauteur libre','Clear height','Altura libre')} · {fmt(shown)} m</p>}
-    {usedPitch&&<p>{t('Sol à sol','Floor spacing','Entre pisos')} · {fmt(usedPitch)} m · {usedPitch===level.floorToFloorMeters?t('plan','drawing','plano'):t('saisie','manual','manual')}</p>}
-    {usedPitch&&usedPitch<(shown??defaultCeiling)&&<p role="status">{t('Sol à sol non appliqué. Précisez la hauteur libre.','Floor spacing not applied. Enter ceiling height.','Distancia entre pisos no aplicada. Indica la altura libre.')}</p>}
+    {shown&&!measured&&<p>{t('Hauteur sous plafond','Ceiling height','Altura libre')} · {fmt(shown)} m</p>}
+    {usedPitch&&<p>{t('Sol à sol','Floor-to-floor height','Altura entre pisos')} · {fmt(usedPitch)} m · {usedPitch===level.floorToFloorMeters?t('plan','drawing','plano'):t('saisie','manual','manual')}</p>}
+    {usedPitch&&usedPitch<(shown??defaultCeiling)&&<p role="status">{t('Hauteur sol à sol ignorée. Précisez la hauteur sous plafond.','Floor-to-floor height ignored. Enter the ceiling height.','Distancia entre pisos no aplicada. Indica la altura libre.')}</p>}
     <small>{t('Unités acceptées · m, cm, mm','Accepted units · m, cm, mm','Unidades admitidas · m, cm, mm')}</small>
     {!calibrated&&<label>{t('Échelle 1 /','Scale 1 /','Escala 1 /')}<input maxLength={14} inputMode="decimal" value={scale} onChange={e=>setScale(e.target.value)}/></label>}
     <label>{t('Sous plafond (m)','Ceiling height (m)','Altura libre (m)')}<input maxLength={15} inputMode="decimal" placeholder={fmt(defaultCeiling)} value={height} onChange={e=>setHeight(e.target.value)}/></label>
-    <label>{t('Sol à sol (m)','Floor to floor (m)','Entre pisos (m)')}<input maxLength={15} inputMode="decimal" placeholder={t('Facultatif','Optional','Opcional')} value={pitch} onChange={e=>setPitch(e.target.value)}/></label>
+    <label>{t('Sol à sol (m)','Floor-to-floor height (m)','Altura entre pisos (m)')}<input maxLength={15} inputMode="decimal" placeholder={t('Facultatif','Optional','Opcional')} value={pitch} onChange={e=>setPitch(e.target.value)}/></label>
     <button type="button" onClick={()=>{
       const edit=heightChoice(level,height,pitch,scale);
       if(typeof edit==='string'){setInvalid(edit);return;}
       change(edit);setInvalid(undefined);
     }}>{t('Appliquer à ce niveau','Apply to this level','Aplicar a esta planta')}</button>
-    {choice&&<button type="button" onClick={()=>{setInvalid(undefined);setHeight(initial);setPitch(spacing);setScale(String(level.printScale??''));change();}}>
+    {choice&&<button type="button" onClick={()=>{setInvalid(undefined);setHeight(initial);setPitch(spacing);setScale(fmtScale(level.printScale));change();}}>
       {t('Réinitialiser','Reset','Restablecer')}</button>}
-    {invalid&&<p role="alert">{invalid==='scale'?t('Précisez l’échelle.','Enter the scale.','Indica la escala.'):
+    {invalid&&<p role="alert">{invalid==='scale'?t('Indiquez une échelle comprise entre 1/1 et 1/10 000.','Enter a scale between 1/1 and 1/10,000.','Indica una escala entre 1/1 y 1/10 000.'):
       invalid==='ceiling'?t('Vérifiez la hauteur libre et son unité.','Check ceiling height and units.','Comprueba la altura libre y la unidad.'):
       invalid==='pitch'?t('Vérifiez la hauteur sol à sol et son unité.','Check floor spacing and units.','Comprueba la distancia entre pisos y la unidad.'):
-      t('Le sol à sol doit au moins égaler la hauteur libre affichée.','Floor spacing must be at least the displayed ceiling height.','La distancia entre pisos debe alcanzar la altura libre indicada.')}</p>}
-    <small>{t('Réglage temporaire. Le sol à sol règle l’écart entre les niveaux superposés. L’épaisseur de dalle reste inconnue.','Temporary view. Floor spacing sets stacked levels apart. Slab thickness is unknown.','Ajuste temporal. La distancia entre pisos separa los niveles superpuestos. Espesor de losa desconocido.')}</small>
+      t('La hauteur sol à sol doit être supérieure ou égale à la hauteur sous plafond.','Floor-to-floor height must be at least the ceiling height.','La altura entre pisos debe ser igual o superior a la altura libre.')}</p>}
+    <small>{t('Réglage temporaire. La hauteur sol à sol définit l’écart entre niveaux. L’épaisseur de dalle reste inconnue.','Temporary setting. Floor-to-floor height determines the spacing between levels. Slab thickness is unknown.','Ajuste temporal. La altura entre pisos determina la separación entre plantas. Se desconoce el espesor de la losa.')}</small>
   </details>;
 }
 
 export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true,onRecheck,onPainted,timing}:Props) {
-  const t=copy[lang], labels=pinLabels(lang);
+  const t=copy[lang], labels=volumePins(lang);
   const uid=useId().replace(/:/g,'');
   const paint=useRef<HTMLCanvasElement>(null);
   const [inspection,setInspection]=useState<Inspection>();
@@ -296,6 +291,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     dismiss:()=>{setPopup(undefined);setShowInfo(false);setGuide(false);},
   },cameraOwner?.owner);
   const {camera,move,moving}=nav;
+  const instructions=volumeGuide(lang,nav.device,nav.rotating);
   const yaw=camera.yaw+yawOffset, elevation=clamp(camera.elevation+tiltOffset,14,ceiling);
   const overhead=yaw===0 && elevation>=80;
   const scene=useMemo(()=>projectVolumes(floors,{...camera,yaw,elevation},
@@ -420,7 +416,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     {!floors.length?<div className={css.empty} role="status">{t.empty}</div>:
       current && <>
         {!drawing && !fallback && <canvas className={css.light} ref={paint} aria-hidden="true"/>}
-        <svg ref={nav.surface} {...nav.handlers} data-orbit={nav.rotating} className={css.model} width={size.w} height={size.h} tabIndex={0} aria-label={t.help}
+        <svg ref={nav.surface} {...nav.handlers} data-orbit={nav.rotating} className={css.model} width={size.w} height={size.h} tabIndex={0} aria-label={instructions.help+' '+instructions.gesture}
           onKeyDown={event=>{
             if(event.ctrlKey||event.metaKey||event.altKey)return;
             if(event.shiftKey && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)){
@@ -468,38 +464,6 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
                     onClick={e=>{ e.stopPropagation(); choose(floor,room.id); }}><title>{room.label}</title></polygon>)}
                 </g>}
             </g>)}
-            {details&&!drawing&&!fallback&&!showing&&current.stairs.map((_,i)=>{
-              if(inspect && stairIndex!==i)return null;
-              const focus=stairIndex===i;
-              const arrow=stairArrow(current,i,focus);
-              if(!arrow||(!focus&&arrow.span<14))return null;
-              const {x,y,angle,down,estimated,steps}=arrow;
-              const color=down?'#98420d':'#00645e';
-              const label=(down?(lang==='fr'?'Descente':lang==='es'?'Baja':'Down'):
-                (lang==='fr'?'Montée':lang==='es'?'Sube':'Up'))+(estimated?' ?':'');
-              const count=estimated?(lang==='fr'?'Sens estimé':lang==='es'?'Sentido estimado':'Estimated direction'):
-                steps+(lang==='fr'?' marches':lang==='es'?' escalones':' steps');
-              const title=featureNames.stairs+' '+(i+1)+' · '+label+' · '+count;
-              const half=clamp(arrow.span*.23,7,focus?38:29);
-              const path='M'+(-half)+' 0H'+half+'M'+(half-6)+' -5L'+half+' 0L'+(half-6)+' 5';
-              const badge=focus?label+' · '+count:label;
-              const badgeWidth=badge.length*6.45+17;
-              const offset=focus?-(Math.min(height*.32,arrow.span*.5)+14):Math.abs(Math.sin(angle*Math.PI/180))*half+16;
-              return <g key={'flight'+i} transform={'translate('+x+','+y+')'} style={{cursor:focus?'default':'zoom-in'}}
-                onClick={event=>{event.stopPropagation();if(!focus)nav.choose(()=>examine('stairs',i));}}>
-                <title>{title}</title>
-                <g transform={'rotate('+angle+')'} strokeLinecap="round" strokeLinejoin="round" fill="none">
-                  <path d={path} stroke="transparent" strokeWidth={21}/>
-                  <path d={path} stroke="white" strokeWidth={6} opacity={.96}/>
-                  <path d={path} stroke={color} strokeWidth={2.8} strokeDasharray={estimated?'5 3':undefined}/>
-                  <circle cx={-half} cy={0} r={3.1} stroke={color} strokeWidth={2} fill="white"/>
-                </g>
-                {(focus||arrow.span>=48||(current.stairs.length<=2&&arrow.span>=21&&width>=285))&&<g transform={'translate(0,'+offset+')'}>
-                  <rect x={-badgeWidth/2} y={-10} width={badgeWidth} height={20} rx={6} fill={color} stroke="white"/>
-                  <text y={3.8} textAnchor="middle" fill="white" fontSize={11} fontWeight={650}>{badge}</text>
-                </g>}
-              </g>;
-            })}
             {targetPath&&<g pointerEvents="none" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d={targetPath} stroke="#fff" strokeWidth={4} opacity={.8}/>
               <path d={targetPath} stroke="#0059ce" strokeWidth={2} strokeDasharray="5 4"/>
@@ -586,11 +550,11 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
             })}/>}
           <span>{t.estimated} {partial && t.partial+'.'}</span>
           {scene.some(f=>f.cover) && <span>{lang==='fr'?'Le contour double suggère une couverture. Il ne prouve ni la hauteur ni l’accès à cette surface.'
-            :lang==='es'?'La cubierta es indicativa. No se conocen su altura ni su accesibilidad.'
-            :'The roof outline is inferred. Height and access are unconfirmed.'}</span>}
+            :lang==='es'?'El doble contorno sugiere una cubierta. Su altura y su accesibilidad están por confirmar.'
+            :'The double outline suggests a roof. Height and access are unconfirmed.'}</span>}
           {optional && <span>{lang==='fr'?'Les baies, les poteaux, les rives, le mobilier et les escaliers sont des interprétations du dessin. Leur forme et leur nombre restent à vérifier.'
-            :lang==='es'?'Los vanos, los muebles y las escaleras son interpretaciones del plano. Comprueba su forma y cantidad.'
-            :'Openings, furniture and stairs are inferred from the drawing. Verify their shape and count.'}</span>}
+            :lang==='es'?'Los vanos, los pilares, los bordes, los muebles y las escaleras se deducen del plano. Comprueba su forma y cantidad.'
+            :'Openings, posts, edges, furniture and stairs are inferred from the plan. Verify their shape and count.'}</span>}
           {optional && !fallback && !drawing && details && <span className={css.inventory}>
             <strong>{current.label} · {lang==='fr'?'Éléments détectés':lang==='es'?'Elementos detectados':'Detected features'}</strong>
             {current.footprints.length>0&&<span>
@@ -601,7 +565,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
               },0)>0).length}</b>
             </span>}
             {(lang==='fr'?['Baies coulissantes','Lits','Volées d’escalier','Poteaux','Banquettes de terrasse','Tables rondes','Terrasses délimitées','Chaises','Tables de terrasse','Canapés','Fauteuils','Tables basses','Guéridons','Tapis']:
-              lang==='es'?['Correderas','Camas','Tramos de escalera','Pilares','Asientos de terraza','Mesas redondas','Terrazas delimitadas','Sillas','Mesas de terraza','Sofás','Sillones','Mesas de centro','Mesitas','Alfombras']:
+              lang==='es'?['Correderas','Camas','Tramos de escalera','Pilares','Asientos de terraza','Mesas redondas','Terrazas delimitadas','Sillas','Mesas de terraza','Sofás','Sillones','Mesas de centro','Mesas auxiliares','Alfombras']:
               ['Sliding doors','Beds','Stair flights','Posts','Terrace seats','Round tables','Outlined terraces','Chairs','Patio tables','Sofas','Armchairs','Coffee tables','Side tables','Rugs']).map((name,i)=>{
                 const count=[current.sliders,current.beds,current.stairs,current.posts,current.loungers,current.tables,current.decks,current.chairs,current.coffeeTables,current.sofas,current.armchairs,current.lowTables,current.sideTables,current.rugs][i].length;
                 if(!count)return null;
@@ -639,8 +603,10 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
             {(['auto','mouse','trackpad'] as const).map(d=><button type="button" key={d}
               onClick={()=>nav.setDevice(d)} aria-pressed={nav.device===d}>{t[d]}</button>)}
           </div>
-          <p>{t.help}</p>
-          {t.tips.map(tip=><p key={tip}>{tip}</p>)}
+          <p>{instructions.help}</p>
+          <p>{instructions.gesture}</p>
+          <p>{instructions.detail}</p>
+          <p>{instructions.keys}</p>
         </section>}
         <div className={css.dock}>
           <button type="button" title={t.pan} aria-label={t.pan} aria-pressed={!nav.rotating} onClick={()=>nav.setRotating(false)}>
@@ -659,7 +625,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
               <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/>
             </svg>
-            <span>{all ? t.exploded : lang==='fr'?'Assemblé':lang==='es'?'En conjunto':'Assembled'}</span>
+            <span>{all ? t.exploded : lang==='fr'?'Vue assemblée':lang==='es'?'Vista conjunta':'Assembled view'}</span>
           </button>}
           {!assembled && <button type="button" onClick={()=>{setInspection(undefined);move(c=>overhead ? initialCamera :
             {...c,yaw:-yawOffset,elevation:80-tiltOffset,dx:0,dy:0,zoom:1});}} aria-pressed={overhead} title={highView} aria-label={highView}>

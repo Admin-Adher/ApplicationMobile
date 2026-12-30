@@ -17,7 +17,7 @@ function labels(lang:Lang){
     bathSurrounds:t('Habillages de baignoire','Bath surrounds','Revestimientos de bañera'),
     headboardBackings:t('Têtes de lit','Headboards','Cabeceros'),stairs:t('Escaliers','Stairs','Escaleras'),
     tables:t('Tables','Tables','Mesas'),armchairs:t('Fauteuils','Armchairs','Sillones'),
-    chairs:t('Chaises','Chairs','Sillas'),loungers:t('Transats','Sun loungers','Tumbonas'),
+    chairs:t('Chaises','Chairs','Sillas'),loungers:t('Banquettes de terrasse','Terrace seats','Asientos de terraza'),
   };
   return {
     names,title:t('Mémoire des formes','Shape memory','Memoria de formas'),
@@ -29,7 +29,7 @@ function labels(lang:Lang){
     show:t('Afficher les ajouts','Show additions','Mostrar elementos nuevos'),
     hide:t('Masquer les ajouts','Hide additions','Ocultar elementos nuevos'),
     choose:t('Type de forme','Shape type','Tipo de forma'),
-    compare:t('Vérifie la forme sur le PDF avant de la valider.','Check the shape in the PDF before confirming it.',
+    compare:t('Vérifiez la forme sur le PDF avant de la valider.','Check the shape in the PDF before confirming it.',
       'Comprueba la forma en el PDF antes de validarla.'),
     previous:t('Forme précédente','Previous shape','Forma anterior'),
     next:t('Forme suivante','Next shape','Forma siguiente'),
@@ -51,16 +51,16 @@ function labels(lang:Lang){
     withdraw:t('Retirer mes partages','Withdraw my shared shapes','Retirar mis formas compartidas'),
     clearPrompt:t('Effacer les exemples de ce chantier sur cet appareil uniquement ?',
       'Clear this project’s examples on this device only?','¿Borrar los ejemplos de esta obra solo en este dispositivo?'),
-    withdrawPrompt:t('Retirer de BuildTrack toutes les formes partagées depuis ce chantier avec ton compte ?',
+    withdrawPrompt:t('Retirer de BuildTrack toutes les formes partagées depuis ce chantier avec votre compte ?',
       'Withdraw all shapes your account shared with BuildTrack from this project?',
       '¿Retirar de BuildTrack todas las formas que compartiste desde esta obra con tu cuenta?'),
     cancel:t('Annuler','Cancel','Cancelar'),confirm:t('Confirmer','Confirm','Confirmar'),
     messages:{
       saved:t('Forme enregistrée sur cet appareil.','Shape saved on this device.','Forma guardada en este dispositivo.'),
       shared:t('Signature partagée avec tout BuildTrack.','Signature shared across BuildTrack.','Firma compartida con todo BuildTrack.'),
-      withdrawn:t('Tes partages ont été retirés.','Your shared shapes were withdrawn.','Se han retirado tus formas compartidas.'),
+      withdrawn:t('Vos partages ont été retirés.','Your shared shapes were withdrawn.','Se han retirado tus formas compartidas.'),
       cleared:t('Exemples locaux effacés.','Local examples cleared.','Ejemplos locales borrados.'),
-      failed:t('Action impossible. Réessaie.','Action failed. Try again.','No se pudo completar la acción. Inténtalo de nuevo.'),
+      failed:t('Action impossible. Réessayez.','Action failed. Try again.','No se pudo completar la acción. Inténtalo de nuevo.'),
     },
   };
 }

@@ -16,7 +16,7 @@ const copy = {
   en: {
     split: 'Side by side', plan: 'Plan', choose: 'Choose a plan', previous: 'Previous plan', next: 'Next plan',
     floor: 'This level', all: 'Entire site', search: 'Plan, building, level…',
-    close: 'Close', empty: 'No matching plans', issues: ['open issue', 'open issues'],
+    close: 'Close', empty: 'No matching plans', issues: ['open punch item', 'open punch items'],
   },
   es: {
     split: 'En paralelo', plan: 'Plano', choose: 'Elegir un plano', previous: 'Plano anterior', next: 'Plano siguiente',

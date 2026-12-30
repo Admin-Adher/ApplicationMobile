@@ -1,28 +1,5 @@
-import {projectVolumes, type Inspection, type ProjectedFloor} from './volume-geometry';
+import {projectVolumes, type Inspection} from './volume-geometry';
 import {zoomMax} from './volume-navigation';
-
-type Frame=Pick<ProjectedFloor,'stairs'|'stairRuns'|'rise'|'stairFactor'>;
-
-// Use the direction of travel from the displayed floor. The two sheets
-// describe the same physical ascent but have opposite entry points.
-export function stairArrow(floor:Frame,index:number,cutaway=false){
-  const run=floor.stairRuns[index],quad=floor.stairs[index];
-  if(!run?.ascent||quad?.length!==4)return;
-  const [a,b,c,d]=quad;
-  const sign=run.arrival?-run.ascent:run.ascent;
-  const dx=(c.x+d.x-a.x-b.x)*sign/2,dy=(c.y+d.y-a.y-b.y)*sign/2;
-  const h=floor.rise*floor.stairFactor*(run.arrival?-1:1);
-  const len=Math.hypot(dx,dy);
-  if(!(len>1) || !Number.isFinite(len+h))return;
-  // The cutaway shows the complete slope. From above the exit can be
-  // hidden behind the slab. Follow the actual opening in that case.
-  const lifted=(!run.arrival||cutaway)&&dx*dx+dy*(dy-h)>.28*len*len;
-  const vy=lifted?dy-h:dy;
-  const span=Math.hypot(dx,vy);
-  const x=(a.x+b.x+c.x+d.x)/4,y=(a.y+b.y+c.y+d.y)/4-(lifted?h/2:0);
-  return {x,y,span,angle:Math.atan2(vy,dx)*180/Math.PI,down:!!run.arrival,
-    estimated:!!run.inferred && !run.paired,steps:run.steps};
-}
 
 export function stairCamera(floors:Parameters<typeof projectVolumes>[0],target:Inspection,width:number,height:number,
   calibrated:boolean,yawOffset:number,tiltOffset:number){

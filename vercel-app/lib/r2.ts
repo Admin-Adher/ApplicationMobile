@@ -60,12 +60,13 @@ export function r2EndpointHost(): string | null {
   }
 }
 
-function r2Client(): AwsClient {
+function r2Client(retries?:number): AwsClient {
   return new AwsClient({
     accessKeyId: env('R2_ACCESS_KEY_ID'),
     secretAccessKey: env('R2_SECRET_ACCESS_KEY'),
     service: 's3',
     region: 'auto',
+    ...(retries===undefined?{}:{retries}),
   });
 }
 
@@ -109,11 +110,12 @@ export async function presignR2Read(
 
 export async function headR2Object(
   key: string,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; size?: number; etag?: string; contentType?: string; status?: number; error?: string }> {
   try {
-    const response = await r2Client().fetch(
+    const response = await r2Client(signal?0:undefined).fetch(
       `${r2Endpoint()}/${env('R2_BUCKET')}/${encodeKey(key)}`,
-      { method: 'HEAD' },
+      { method: 'HEAD', signal, redirect: 'error', cache: 'no-store' },
     );
     if (!response.ok) return { ok: false, status: response.status, error: `HTTP ${response.status}` };
     const size = Number(response.headers.get('content-length') ?? '');

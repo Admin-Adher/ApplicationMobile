@@ -6,6 +6,7 @@ import type { CameraOwner } from './volume-position';
 import type { SwitchPlan } from './plan-switcher-model';
 import { useVolumeSource } from './useVolumeSource';
 import { volumeRoomAt } from './volume-source';
+import { volumePins } from './volume-text';
 import { clampMode, splitPercent, type StudioMode } from './studio-model';
 import { WorkspaceIcon } from './WorkspaceChrome';
 import ui from './PlanStudio.module.css';
@@ -14,7 +15,7 @@ const Viewer = lazy(() => import('./VolumeViewer').then(m => ({ default: m.Volum
 
 const labels = {
   fr: ['Affichage du plan','Plan','3D','Côte à côte','Répartition du plan et de la 3D','Lecture des contours…','Réessayer','Retour au plan','Ajouter un niveau','Cette feuille ne contient pas assez de contours fiables.','Fermez l’outil de modification pour voir la 3D.','Cette réserve n’a pas de position sur cette page.'],
-  en: ['Drawing view','Plan','3D','Side by side','Plan and 3D divider','Reading outlines…','Retry','Back to drawing','Add a floor','Not enough reliable outlines on this sheet.','Close the editing tool to view 3D.','This issue has no position on this page.'],
+  en: ['Plan view','Plan','3D','Side by side','Plan and 3D divider','Reading outlines…','Retry','Back to plan','Add a level','Not enough reliable outlines on this sheet.','Close the editing tool to view 3D.','This punch item has no pin on this page.'],
   es: ['Vista de plano','Plano','3D','En paralelo','Divisor de plano y 3D','Leyendo contornos…','Reintentar','Volver al plano','Añadir planta','No hay suficientes contornos fiables en esta hoja.','Cierra la herramienta de edición para ver el 3D.','La incidencia no tiene posición en esta página.'],
 };
 
@@ -90,7 +91,7 @@ export function PlanStudio({selection, cameraOwner, mountedPdf, projectId, planI
   const companion = selection && !selection.pilot && page===1 ? selection.choices.find(s=>s.id===compare) : undefined;
   const pins=useMemo(()=>page===1 ? selection?.pins ?? [] : [],[page,selection?.pins]);
   const showPins=!spatial || (markers ?? pins.length<=12);
-  const pinLabel=lang==='fr'?'Réserves':lang==='es'?'Incidencias':'Issues';
+  const pinText=volumePins(lang);
   const {levels,error,warning,loading,progress,retry,provisional}=useVolumeSource({
     enabled:spatial, mountedPdf, userId:selection?.userId ?? '',projectId,planId,lang,page,
     label:selection?.level || String(page), revision:selection?.revision ?? '', version:selection?.version,
@@ -122,7 +123,7 @@ export function PlanStudio({selection, cameraOwner, mountedPdf, projectId, planI
   },[spatial]);
   const pending=<div className={ui.state} role="status">{progress??t[5]}</div>;
   return <div className={ui.studio} data-mode={mode} data-enabled={available} data-plan-studio="" data-stacked={stacked} data-show-pins={showPins}>
-    {available && <div className={ui.bar}>
+    {available && <div className={ui.bar} data-bt-i18n-skip="true" lang={lang}>
       <div className={ui.tabs} role="group" aria-label={t[0]}>
         {(['plan','volume','split'] as const).map((value,index)=>
           (value!=='split'||!selection.compact) && <button key={value} type="button" disabled={locked && index>0}
@@ -135,16 +136,17 @@ export function PlanStudio({selection, cameraOwner, mountedPdf, projectId, planI
         {selection.choices.map(sheet=><option key={sheet.id} value={sheet.id}>{sheet.level} · {sheet.name}</option>)}
       </select>}
       {spatial && pins.length>0 && <button className={ui.markers} type="button" aria-pressed={showPins}
+        title={showPins?pinText.hide:pinText.show}
         onClick={()=>setMarkers(!showPins)}>
         <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="1.7" aria-hidden="true">
           <path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3.3"/>
           {!showPins && <path d="M3 3L21 21" strokeWidth="2.3" />}
-        </svg>{pinLabel} ({pins.length})</button>}
+        </svg>{pinText.button(pins.length)}</button>}
     </div>}
     <div className={ui.views} style={{'--plan-share':ratio+'%'} as CSSProperties}>
       <div className={ui.paper} inert={mode==='volume'}>{children(overlay)}</div>
       {split && <Divider width={ratio} update={setRatio} label={t[4]} stacked={stacked}/>}
-      {spatial && <section className={ui.volume} aria-label={t[2]}>
+      {spatial && <section className={ui.volume} aria-label={t[2]} data-bt-i18n-skip="true" lang={lang}>
         {warning && <div className={ui.note} role="status">{warning}</div>}
         {selection?.selectedId && primary && !selected && !provisional && <div className={ui.note} role="status">{t[11]}</div>}
         {loading ? pending : error || !primary?.rooms.length ? <div role="status" className={ui.state}>
