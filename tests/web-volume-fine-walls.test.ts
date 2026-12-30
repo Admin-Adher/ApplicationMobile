@@ -72,6 +72,21 @@ describe('Fine parallel strokes on lightly printed sheets',()=>{
     expect(covers(paths,48,15)).toBe(false);
     expect(rooms).toHaveLength(2);
   });
+  it('supports labelled rooms through open doors without filling doorways or detached patios',()=>{
+    const {frame,line,model}=drawing();
+    const rooms=[frame(100,300),frame(478,300)];
+    frame(289,300);
+    frame(290,35);
+    const anchors=[{x:48,y:48},{x:48,y:15},{x:20,y:80},{x:82,y:85}];
+    line(365,292,14,12,0xffffffff);
+    const {paths,walls}=model(rooms,{anchors});
+    expect(covers(paths,48,48)).toBe(true);
+    expect(covers(paths,48,15)).toBe(false);
+    expect(walls.some(l=>Math.abs(l.a.y-37)<1 && Math.abs(l.b.y-37)<1 &&
+      Math.min(l.a.x,l.b.x)<46 && Math.max(l.a.x,l.b.x)>47)).toBe(false);
+    line(329,292,108,12,0xffffffff);
+    expect(covers(model(rooms,{anchors}).paths,48,48)).toBe(false);
+  });
   it('does not treat a grid of single hairlines as structural support',()=>{
     const {room,line,model}=drawing();
     for(let d=40;d<=776;d+=184){

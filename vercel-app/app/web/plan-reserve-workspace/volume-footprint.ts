@@ -334,6 +334,41 @@ function restoreLabelledFloor(context:Support,anchors:Point[],paired:Uint8Array,
   }
 }
 
+// Wide openings can connect multiple rooms to the exterior flood.
+// Independently close paired outlines and heavy ink for floor support
+// only. A cell needs measured overlap or both a local caption and an
+// adjacent slab. The wall masks keep every interruption intact.
+function restoreConnectedFloors(context:Support, captions:Point[], paired:Uint8Array,
+  walls:Uint8Array, near:Uint8Array, rim:Uint8Array){
+  if(captions.length<4||captions.length>128)return;
+  const {w,h,n,extent,tmp,slab,support,queue}=context;
+  const fill=new Uint8Array(n),connection=slab.slice();
+  near.fill(0);
+  for(const p of captions)if(p.x>0&&p.x<100&&p.y>0&&p.y<100)
+    near[Math.floor(p.x*w/100)+w*Math.floor(p.y*h/100)]=1;
+  filter(near,tmp,w,Math.round(extent*.019),true);
+  filter(connection,tmp,w,Math.round(extent*.013),true);
+  for(const barriers of [paired,walls]){
+    const distance=Math.max(1,Math.round(extent*(barriers===paired ? .012 : .009)));
+    for(let i=0;i<n;i++)rim[i]=slab[i]||barriers[i];
+    filter(rim,tmp,w,distance,true);
+    filter(rim,tmp,w,distance,false);
+    components(rim,w,queue,(size,border,used)=>{
+      if(border||size<n*.0004||size>n*.18)return;
+      let hits=0,labels=0,close=0;
+      for(let j=0;j<used;j+=2)for(let k=queue[j];k<queue[j+1];k++){
+        labels+=near[k];
+        close+=connection[k];
+        if(support[k]===2)hits++;
+      }
+      if(hits<size*.1&&(labels<n*.00006||close<Math.sqrt(size)))return;
+      for(let j=0;j<used;j+=2)fill.fill(1,queue[j],queue[j+1]);
+    });
+  }
+  filter(fill,tmp,w,Math.max(1,Math.round(extent*.004)),true);
+  for(let i=0;i<n;i++)if(fill[i])slab[i]=1;
+}
+
 function verifyFrames(context:Support,long:Uint8Array,paired:Uint8Array){
   const {w,h,n,extent,tmp,slab,support,queue,rooms}=context;
   // On dimensioned plans, short leaders can cut notches into a
@@ -423,6 +458,7 @@ function restoreFineDrawing(context:Support,raster:SheetPixels,analysis:PlanAnal
     if(hits>=size*.23 && edge>Math.sqrt(size)*2)for(let i=0;i<used;i+=2)slab.fill(1,queue[i],queue[i+1]);
   });
   restoreLabelledFloor(context,detail?.anchors??[],paired,near,rim);
+  restoreConnectedFloors(context,detail?.anchors??[],paired,walls,near,rim);
   const frames=verifyFrames(context,long,paired);
   if(!detail)return;
   // Only add printed wall cores next to a measured room boundary.
