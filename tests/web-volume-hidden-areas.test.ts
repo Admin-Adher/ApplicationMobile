@@ -1,0 +1,72 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { PlanMemory, PlanAnalysis } from '../lib/copilot/plan-intelligence';
+import { prepareVolumes } from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
+import {
+  sheetGeometry, volumeCandidates, volumeRoomAt,
+} from '../vercel-app/app/web/plan-reserve-workspace/volume-source';
+
+const size=400;
+const starts=[10,39];
+
+function raster(blank:boolean) {
+  const pixels=new Uint32Array(size*size).fill(0xffffffff);
+  if (!blank) for (const left of starts) {
+    for(let y=40;y<160;y++) for(let x=left*4;x<(left+30)*4;x++) {
+      if(y<44||y>=156||x<left*4+4||x>=(left+29)*4) pixels[y*size+x]=0xff000000;
+    }
+  }
+  return {width:size,height:size,pixels};
+}
+
+vi.mock('../vercel-app/app/web/plan-reserve-workspace/volume-tools',async importOriginal=>({
+  ...await importOriginal<typeof import('../vercel-app/app/web/plan-reserve-workspace/volume-tools')>(),
+  readVolumeRaster:async (image:string)=>image==='broken'?undefined:raster(image==='blank'),
+}));
+
+const sheet={planId:'p',projectId:'s',label:'L',revision:'a'};
+const analysis:PlanAnalysis={width:size,height:size,features:[],lines:[],interiors:starts.map(x=>({
+  x:x+15,y:25,clue:'closed',polygon:[
+    {x:x+1,y:11},{x:x+29,y:11},{x:x+29,y:39},{x:x+1,y:39},
+  ],
+}))};
+const pin={x:25,y:25,id:'point',number:1,title:'Example',status:'open'};
+const empty:PlanMemory={version:0,revisions:[]};
+const linked:PlanMemory={...empty,references:analysis.interiors!.map(({x,y,polygon},i)=>({
+  x,y,polygon:polygon!.map(p=>({...p})),id:'other-'+i,label:'',kind:'room',candidate:true,reference:'detail',
+}))};
+const render=(data:PlanMemory,image?:string)=>sheetGeometry(sheet,analysis,data,[pin],'en',undefined,image);
+
+describe('Drawing support when linked suggestions cover every local interior',()=>{
+  it('retains the measured slab and walls without assigning a hidden room to a marker',async()=>{
+    const plain=await render(empty,'drawing');
+    expect(plain.level.rooms).toHaveLength(2);
+    const {level,uncertain}=await render(linked,'drawing');
+    expect(uncertain).toBe(true);
+    expect(level.rooms).toEqual([]);
+    expect(level.footprints?.length).toBeGreaterThan(0);
+    expect(level.structuralWalls?.length).toBeGreaterThan(0);
+    expect(level.footprints).toEqual(plain.level.footprints);
+    expect(level.structuralWalls).toEqual(plain.level.structuralWalls);
+    expect(volumeRoomAt(level.rooms,pin)).toBeUndefined();
+    const floors=prepareVolumes([level],sheet.planId);
+    expect(floors).toHaveLength(1);
+    expect(floors[0].markers).toHaveLength(1);
+    expect(floors[0].markers[0].room).toBeUndefined();
+  });
+
+  it('preserves local rejections even when every zone has a linked suggestion',async()=>{
+    const {structure}=await volumeCandidates(analysis,linked,'en');
+    const revisions=structure.map(feature=>({action:'reject' as const,feature}));
+    const partial=await volumeCandidates(analysis,{...linked,revisions:revisions.slice(1)},'en');
+    expect(partial.structure).toEqual(structure.slice(0,1));
+    await expect(render({...linked,revisions},'drawing')).rejects.toThrow('EMPTY');
+  });
+
+  it.each([undefined,'broken','blank'])('requires independent raster evidence (%s)',async image=>{
+    await expect(render(linked,image)).rejects.toThrow('EMPTY');
+  });
+  it('never substitutes an overlay for missing local evidence',async()=>{
+    await expect(sheetGeometry(sheet,{...analysis,interiors:[]},linked,[],'en',undefined,'drawing'))
+      .rejects.toThrow('EMPTY');
+  });
+});
