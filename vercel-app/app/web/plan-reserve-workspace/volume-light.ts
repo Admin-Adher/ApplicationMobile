@@ -1,5 +1,6 @@
 import { deskCut } from './volume-desk-returns';
-import { wallEnds } from './volume-jamb-ends';
+import { wallEnds, wallGauge } from './volume-jamb-ends';
+export { wallGauge } from './volume-jamb-ends';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { insideRoom, type ProjectedFloor } from './volume-geometry';
 
@@ -331,17 +332,29 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   // Recessed plinth, wood base and stone top. The estimated .25 height
   // meets the ceramic shell while staying below the recessed bowl (.264).
-  function vanity([a,b,,d]:Point[],cabinet=false){
-    const at=(u:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*.5,y:a.y+(b.y-a.y)*u+(d.y-a.y)*.5});
-    const depth=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
+  function panel(points:Point[],from:number,to:number,body:RGB,lid:RGB){
+    const [a,b,,d]=points;
+    prism((b.x-a.x)*(d.y-a.y)<(b.y-a.y)*(d.x-a.x)?points.slice().reverse():points,from,to,body,lid);
+  }
+  function wallPanel(points:Point[]){panel(points,0,1,white,crown);}
+  function backing(points:Point[]){
+    panel(points,0,.32,blue?[187,202,233]:[175,151,126],blue?[208,220,246]:[204,180,158]);
+  }
+  function vanity(points:Point[],cabinet=false){
+    const [a,b,c,d]=points;
+    const at=(u:number,v:number)=>({
+      x:(a.x+(b.x-a.x)*u)*(1-v)+(d.x+(c.x-d.x)*u)*v,
+      y:(a.y+(b.y-a.y)*u)*(1-v)+(d.y+(c.y-d.y)*u)*v,
+    });
+    const inset=(u:number,v:number)=>[at(u,v),at(1-u,v),at(1-u,1-v),at(u,1-v)];
     const base:RGB=blue?[138,159,192]:[149,123,98],wood:RGB=blue?[182,202,229]:[215,190,161];
     const stone:RGB=blue?[217,229,248]:[226,215,196];
-    strip(at(.08),at(.92),depth*.76,0,.033,base,base);
-    strip(at(.025),at(.975),depth*.91,.033,.228,wood,wood);
+    panel(inset(.08,.12),0,.033,base,base);
+    panel(inset(.025,.045),.033,.228,wood,wood);
     if(cabinet){
-      strip(at(.008),at(.992),depth*.98,.228,.306,wood,stone);
-      strip(at(.2),at(.8),depth*.05,.306,.312,base,wood);
-    }else strip(at(0),at(1),depth,.228,.25,stone,stone);
+      panel(inset(.008,.01),.228,.306,wood,stone);
+      panel(inset(.2,.475),.306,.312,base,wood);
+    }else panel(points,.228,.25,stone,stone);
   }
   // The first edge faces the aisle. Keep the recessed base, illustrative
   // door leaves and hardware inside the measured footprint, even for a
@@ -468,6 +481,8 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       strip(pos(tank.left,tank.center),pos(tank.right,tank.center),depth*tank.depth,0,.285,porcelain,crown);
       strip(pos(.44,tank.center),pos(.56,tank.center),depth*.05,.285,.289,chrome,chrome);
     }else if(hand){
+      // A wall-hung basin has a flat mounting flange behind the rounded rim.
+      strip(pos(.12,.031),pos(.88,.031),depth*.064,top-.071,top,porcelain,crown);
       strip(pos(.46,.065),pos(.54,.065),depth*.10,top,top+.045,chrome,chrome);
       strip(pos(.5,.065),pos(.5,.56),depth*.075,top+.035,top+.045,chrome,chrome);
       strip(pos(.45,.32),pos(.55,.32),depth*.07,top-.036,top-.03,chrome,chrome);
@@ -558,7 +573,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {strip,lining,post,track,swing,vanity,wardrobe,fixture,opening,doorway,jamb,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
+  return {strip,lining,wallPanel,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,slider,bed,stair,livingPiece,lounger,roundTable,patioPiece,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -613,7 +628,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     const blue=scene.length>1&&f.active;
     const {edge,rise}=f;
     const vanities=[...vanityTops(f),...f.insetCounters,...f.serviceCounters];
-    const gauge=clamp(rise/Math.cos(f.tilt)*.078,1.8,16);
+    const gauge=wallGauge(f.nominalRise??rise,f.tilt);
     const thickness=clamp(rise*.105,2,13);
     const walls=new Path2D();
     for(const wall of f.walls){
@@ -847,6 +862,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
         }))continue;
         mesh.strip(screen(a),screen(b),gauge*scale*.32,0,.012,[184,178,171],[199,195,189]);
       }
+      for(const q of f.caseworkLinings??[])mesh.wallPanel(q.map(screen));
+      for(const q of f.headboardBackings??[])mesh.backing(q.map(screen));
       for(const bed of f.beds)mesh.bed(bed.map(screen));
       for(const kind of ['sofas','armchairs','lowTables'] as const)
         for(const item of f[kind])mesh.livingPiece(item.map(screen),kind);
@@ -856,7 +873,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);
       for(const table of tables)mesh.roundTable(table);
       for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
-      const cap=wallEnds([...f.doors,...f.passages,...f.halls,...f.sideAccess,...f.suiteAccess,...f.slidingAccess],f.tilt,gauge*scale);
+      const cap=wallEnds([...f.doors,...f.passages,...f.halls,...f.sideAccess,...f.suiteAccess,...f.slidingAccess,
+        ...f.sliders,...f.openings,...f.panelTracks],f.tilt,gauge*scale,f.walls);
       for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,1,undefined,undefined,cap(a,b),cap(b,a));
       for(const {a,b} of f.jambs)mesh.jamb(screen(a),screen(b),gauge*scale);
       for(const {a,b} of [...f.doors,...f.passages])mesh.doorway(screen(a),screen(b),gauge*scale);

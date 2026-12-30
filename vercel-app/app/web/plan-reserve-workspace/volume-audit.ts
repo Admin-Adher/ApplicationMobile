@@ -39,6 +39,14 @@ import { serviceStair } from './volume-service-stair';
 import { isolatedWC } from './volume-wc-isolated';
 import { endBay } from './volume-end-bay';
 import { wetPartitions } from './volume-wet-partitions';
+import { stairLandingJoints } from './volume-stair-landing-joints';
+import { counterContact } from './volume-counter-contact';
+import { headboardBacking } from './volume-headboard-backing';
+import { seatPans } from './volume-pan-contacts';
+import { caseworkContact } from './volume-casework-contact';
+import { vanityJoints } from './volume-vanity-joints';
+import { bathCorners } from './volume-bath-corners';
+import { basinOverhang } from './volume-basin-overhang';
 import { vanityDoors } from './volume-vanity-doors';
 import { wcEntry } from './volume-wc-entry';
 import { wcDoors } from './volume-wc-doors';
@@ -58,7 +66,7 @@ export type VolumeSite=Pick<VolumeIssue,'kind'|'status'>&{x:number;y:number};
 type Coverage={ink:number;edge:number;obstruction:number;overlap:number;width:number;height:number;walls:number;rooms:number;symbols:number;interior:number;secondPass:boolean};
 export type VolumeReport={coverage?:Coverage;checked:number;repaired:number;remaining:number;issues:VolumeIssue[];sites?:VolumeSite[]};
 type Kind=VolumeIssue['kind'];
-const furniture=['beds','chairs','loungers','tables','coffeeTables','sofas','armchairs','lowTables','sideTables','rugs','baths','basins','toilets','bidets','serviceSinks','serviceCounters','serviceCabinets','insetCounters','wardrobes','nightstands','consoles','bayCabinets','benches'] as const;
+const furniture=['beds','chairs','loungers','tables','coffeeTables','sofas','armchairs','lowTables','sideTables','rugs','baths','basins','toilets','bidets','serviceSinks','serviceCounters','serviceCabinets','insetCounters','caseworkLinings','headboardBackings','wardrobes','nightstands','consoles','bayCabinets','benches'] as const;
 const valid=(p:Point)=>!!p && Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
 const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
 const mix=(a:Point,b:Point,k:number)=>({x:a.x+(b.x-a.x)*k,y:a.y+(b.y-a.y)*k});
@@ -1020,6 +1028,67 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
     if(!final.level.consoles?.length){
       const confirmed=roundTables.filter(q=>final.level.tables?.includes(q));
       accept({consoles:[...consoles,...deskReturns(sheet,confirmed)]});
+    }
+  }
+  // Check late joins on the final furniture layout. Nothing here edits
+  // a room polygon, an annotation or the original drawing.
+  if(!options?.conservative&&!final.flags.size&&final.level.structuralWalls&&
+     !['wall','door','stairs','glazing','slab','sanitary','furniture','outline','evidence'].some(k=>watch.has(k as Kind))){
+    const source=final.level;
+    const joints=vanityJoints(sheet,source);
+    let adjusted=joints?{...source,structuralWalls:joints.walls,
+      ...(joints.added.length?{posts:[...source.posts??[],...joints.added]}:{})}:source;
+    const corners=bathCorners(sheet,adjusted);
+    if(corners!==adjusted.structuralWalls)adjusted={...adjusted,structuralWalls:corners};
+    const trimmed=basinOverhang(sheet,adjusted);
+    if(trimmed!==adjusted.structuralWalls)adjusted={...adjusted,structuralWalls:trimmed};
+    const counters=counterContact(sheet,adjusted);
+    if(counters.tops.length)adjusted={...adjusted,structuralWalls:counters.walls,
+      insetCounters:[...adjusted.insetCounters??[],...counters.tops]};
+    const pans=seatPans(sheet,adjusted);
+    if(pans)adjusted={...adjusted,toilets:pans.toilets,bidets:pans.bidets};
+    adjusted=caseworkContact(sheet,adjusted);
+    const panels=adjusted.headboardBackings?.length?[]:headboardBacking(sheet,adjusted);
+    if(panels.length)adjusted={...adjusted,headboardBackings:panels};
+    const landing=stairLandingJoints(sheet,adjusted);
+    const openings=landing?[landing.gap,...landing.entry?[landing.entry]:[]]:[];
+    // Only the interior door can go through the ordinary interior gate.
+    // The entrance has its own swing and coincident slab-edge checks.
+    let verified=false;
+    if(landing&&landing.walls.length<=512&&(adjusted.doors?.length??0)+openings.length<=64&&
+       connectingGate(landing.gap)&&openings.every(l=>valid(l.a)&&valid(l.b))){
+      const withLanding={...adjusted,structuralWalls:landing.walls,doors:[...adjusted.doors??[],...openings]};
+      if(!measure(withLanding,false).flags.size){
+        adjusted=withLanding;
+        verified=true;
+      }
+    }
+    if(verified||adjusted!==source&&!measure(adjusted,false).flags.size){
+      if(verified)for(const opening of openings){
+        const {a,b}=opening,id='door/landing/'+spanId(a,b);
+        before.flags.set(id,'door');
+        before.positions.set(id,mix(a,b,.5));
+        before.checked++;
+        if(opening===landing?.gap)coverage.interior++;
+        coverage.symbols++;
+      }
+      const cabinets=(['wardrobes','consoles','bayCabinets'] as const)
+        .flatMap(k=>adjusted[k]?.filter(q=>!source[k]?.includes(q))??[]);
+      for(const q of [...panels,...adjusted.caseworkLinings??[],...counters.tops,...cabinets,...pans?.changed??[]]){
+        const kind=pans?.changed.includes(q)?'sanitary':'furniture';
+        const id=kind+'/contact/'+spanId(q[0],q[2]);
+        before.flags.set(id,kind);
+        before.positions.set(id,center(q));
+        before.checked++;
+      }
+      const kept=new Set(adjusted.structuralWalls);
+      for(const {a,b} of [...source.structuralWalls!.filter(l=>!kept.has(l)),...joints?.added??[]]){
+        const id='wall/joint/'+spanId(a,b);
+        before.flags.set(id,'wall');
+        before.positions.set(id,mix(a,b,.5));
+        before.checked++;
+      }
+      final.level=adjusted;
     }
   }
   const joins=wardrobeJoinChecks(sheet,final.level);
