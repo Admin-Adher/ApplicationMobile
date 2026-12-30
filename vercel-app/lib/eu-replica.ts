@@ -47,7 +47,7 @@ export function euReader(env:NodeJS.ProcessEnv,rows:unknown[]) {
     index.set(key,{proof,bytes,etag,plan});
   }
   const client=new AwsClient({accessKeyId,secretAccessKey,service:'s3',region:'auto',retries:0});
-  return async(a:Row,ttl:number,plan?:Row)=>{
+  return async(a:Row,ttl:number,plan?:Row,sourceEtag?:string)=>{
     if(!['r2','supabase'].includes(a.provider)||typeof a.object_key!=='string')return;
     const key=(a.provider==='supabase'?'supabase/'+a.bucket+'/':'')+a.object_key;
     const expected=index.get(sha(key));
@@ -55,6 +55,7 @@ export function euReader(env:NodeJS.ProcessEnv,rows:unknown[]) {
     if(!a.asset_id||!a.organization_id||!['ready','legacy'].includes(a.status)||
       !Number.isSafeInteger(ttl)||ttl<1||ttl>900||/[\\?#\x00-\x1f\x7f]/.test(key)||
       key.split('/').some(s=>!s||s==='.'||s==='..'))return reject();
+    if(sourceEtag!==undefined && (!expected.plan || expected.etag!==sourceEtag))return reject();
     if(expected.plan){
       if(a.provider!=='r2'||a.bucket!=='documents'||a.resource_type!=='site_plans'||
         !plan||plan.id!==a.resource_id||plan.organization_id!==a.organization_id||
@@ -80,9 +81,9 @@ export function euReader(env:NodeJS.ProcessEnv,rows:unknown[]) {
   };
 }
 let cached:ReturnType<typeof euReader>|undefined;
-export function readVerifiedReplica(asset:Row,ttl:number,plan?:Row) {
+export function readVerifiedReplica(asset:Row,ttl:number,plan?:Row,sourceEtag?:string) {
   cached??=euReader(process.env,verified);
-  return cached(asset,ttl,plan);
+  return cached(asset,ttl,plan,sourceEtag);
 }
 // Extra host in existing download allowlists. No arbitrary EU account,
 // bucket, unsigned URLs, redirects or unbounded lifetimes.

@@ -13,7 +13,8 @@ import { modelConfigured } from './copilot-model';
 import { readPrepared } from './prepared-response';
 import { previewPins } from './copilot-plan';
 import { signAuthorizedObject } from './private-media-server';
-import {euEnabled} from './eu-replica';
+import {euEnabled,readVerifiedReplica} from './eu-replica';
+import {exactSheetLink,sheetDigest} from './cloudflare-sheet';
 import { checkRateLimit } from './rateLimit';
 import { checkPrivateMediaClient, createUserScopedClient, verifiedBearer } from './server-auth';
 
@@ -181,13 +182,29 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
     check(asset.provider==='r2','FORBIDDEN');
     check(separate && reviews,'UNAVAILABLE');
   }
-  const [url,prepared]=await Promise.all([
-    euEnabled(request.headers.get('x-buildtrack-client'))
-      ? signAuthorizedObject(client,asset,180,{revision:{...plan,organization_id:v.org,chantier_id:projectId}})
+  // Single fresh read for the web split view. The approved EU inventory,
+  // the live source and the KV manifest must all identify the same bytes.
+  const eu=euEnabled(request.headers.get('x-buildtrack-client'));
+  const joint=eu && separate && !delegated && !comparison && !member && !recovering &&
+    process.env.VERCEL_ENV==='preview' && process.env.VERCEL_GIT_COMMIT_REF==='perf/mobile-drawing-refresh-pressure' &&
+    request.headers.get('x-buildtrack-client')==='web' && request.headers.get('x-buildtrack-split')==='1' &&
+    asset.provider==='r2' && asset.bucket==='documents' && s.prepared.manifest?.store==='kv' &&
+    typeof plan.uploaded_at==='string' && !!plan.uploaded_at && typeof s.prepared.etag==='string' &&
+    /^[a-f0-9]{32}$/.test(s.prepared.etag);
+  const revision={...plan,organization_id:v.org,chantier_id:projectId};
+  if(joint){
+    check(!('is_anonymous' in session.authUser && session.authUser.is_anonymous),'FORBIDDEN');
+    check(checkRateLimit('storage-resolve:'+owner,180,60000).allowed,'RATE');
+  }
+  const [url,prepared,linked]=await Promise.all([
+    joint ? readVerifiedReplica(asset,180,revision,s.prepared.etag)
+      : eu ? signAuthorizedObject(client,asset,180,{revision})
       : signAuthorizedObject(client,asset,180),
     separate ? readPreparedV2(delegated ? null : client,s.prepared,asset,projectId,planId,canonical,comparison,request.signal)
       : preparedRequested ? readPrepared(client,s.prepared,asset,projectId,planId,canonical) : undefined,
+    joint ? exactSheetLink(client,owner,ref,asset,request.signal) : true,
   ]);
+  check(linked,'FORBIDDEN');
   check(url?.startsWith('https://'),'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
   if (delegated) check(prepared,'UNAVAILABLE');
@@ -220,8 +237,10 @@ async function resolvePlanBundle(request:Request,input:Input,page:number,recover
   else if(transportV2) console.info('plan-v2-source',separate?'parts':prepared?'inline':'original');
   // Server-only identity for coverage reporting. Never include a storage
   // identifier in the client response or use it to bypass a plan lookup.
+  const sheet=joint && prepared ? sheetDigest(owner,projectId,plan,assetId) : undefined;
+  if(sheet) console.info('plan-cloudflare','eu-r2+kv',timing);
   const surveyIdentity=member&&prepared&&typeof s.prepared?.etag==='string'?
     s.prepared.etag.replaceAll('"',''):undefined;
-  return {data:{assetId,url,renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews,prepared},timing,transportV2,
+  return {data:{assetId,url,...(sheet?{sheet}:{}),renderVersion,...previewPins(v.pins,planId),catalog:picker,reviews,prepared},timing,transportV2,
     ...(surveyIdentity?{surveyIdentity}:{})};
 }

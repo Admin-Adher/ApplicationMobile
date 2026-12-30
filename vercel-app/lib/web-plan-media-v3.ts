@@ -57,7 +57,7 @@ function verifyGrant(body:unknown,ref:string) {
 }
 
 // Check the actual decoded byte count even when the response is chunked.
-async function boundedBlob(response:Response,limit:number,signal:AbortSignal,type:string) {
+export async function boundedBlob(response:Response,limit:number,signal:AbortSignal,type:string) {
   const declared=response.headers.get('content-length');
   requireValid(response.body && (declared===null || (/^\d+$/.test(declared) && Number(declared)<=limit)));
   const reader=response.body.getReader(), chunks:BlobPart[]=[];

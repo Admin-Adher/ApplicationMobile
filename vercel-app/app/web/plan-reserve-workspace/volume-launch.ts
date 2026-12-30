@@ -75,6 +75,27 @@ export function launchVolume(scope:VolumeRequest,
       return result.file;
     }).finally(()=>{token=undefined;reader.removeEventListener('abort',dispose);});
   }
-  return {matches,take,dispose};
+  // A split response may also carry a grant for the independently
+  // checked PDF. Match the user's exact original ref (including legacy),
+  // upload and revision before passing the signed URL to PDF.js.
+  async function media(){
+    if(!task)return;
+    const result=await task;
+    signal.throwIfAborted();
+    if('error' in result)throw result.error;
+    const {url,assetId,sheet}=result.file;
+    if(sheet===undefined)return; // ordinary authorized reader
+    if(!scope.version || !assetId || typeof sheet!=='string' || !url.startsWith('https://'))throw Error('FORBIDDEN');
+    const bytes=new TextEncoder().encode(JSON.stringify([scope.userId,scope.projectId,scope.planId,
+      scope.revision,scope.version,assetId]));
+    const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
+      b=>b.toString(16).padStart(2,'0')).join('');
+    if(sheet!==digest)throw Error('FORBIDDEN');
+    const active=await auth(scope.userId,signal);
+    signal.throwIfAborted();
+    if(!token || active.access_token!==token)throw Error('SESSION');
+    return url;
+  }
+  return {matches,take,dispose,media};
 }
 export type VolumeLaunch=ReturnType<typeof launchVolume>;

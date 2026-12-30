@@ -8,6 +8,7 @@ import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { initialCamera, prepareVolumes, projectVolumes, type Camera, type Inspection, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
 import { WorkspaceIcon } from './WorkspaceChrome';
 import { paintModel } from './volume-light';
+import { afterVisiblePaint } from './plan-timing';
 import { VolumeReview, siteLabel } from './VolumeReview';
 import css from './VolumeViewer.module.css';
 
@@ -23,6 +24,7 @@ type Props = {
   compact?: boolean;
   showPins?: boolean;
   onRecheck?:()=>void;
+  onPainted?:()=>void;
 };
 
 const copy = {
@@ -204,7 +206,7 @@ function HeightControl({level,choice,change,lang}:{level:VolumeLevel;choice?:Hei
   </details>;
 }
 
-export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true,onRecheck}:Props) {
+export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,lang,compact,showPins=true,onRecheck,onPainted}:Props) {
   const t=copy[lang], labels=pinLabels(lang);
   const uid=useId().replace(/:/g,'');
   const paint=useRef<HTMLCanvasElement>(null);
@@ -309,17 +311,17 @@ export function VolumeViewer({levels,activeId,selectedPinId,onSelectPin,onLevel,
     if(!canvas||drawing||!current||fallback)return;
     const changing=previousCamera.current!==camera;
     previousCamera.current=camera;
+    let cancelPaint:(()=>void)|undefined;
     function draw(target:HTMLCanvasElement,quick:boolean) {
       try {
         if(!paintModel(target,rendered,size.w,size.h,padX,padY,focus,assembled,quick))setFallback(true);
+        else if(!quick && onPainted && size.w>0 && size.h>0)cancelPaint=afterVisiblePaint(target,onPainted);
       } catch { setFallback(true); }
     }
     draw(canvas,moving||changing);
-    if(!moving&&changing){
-      const id=window.setTimeout(()=>draw(canvas,false),145);
-      return ()=>window.clearTimeout(id);
-    }
-  },[drawing,current,fallback,rendered,size.w,size.h,padX,padY,focus,assembled,moving,camera]);
+    const id=!moving&&changing ? window.setTimeout(()=>draw(canvas,false),145) : undefined;
+    return ()=>{window.clearTimeout(id);cancelPaint?.();};
+  },[drawing,current,fallback,rendered,size.w,size.h,padX,padY,focus,assembled,moving,camera,onPainted]);
   const groups=pinGroups(showPins ? current?.markers??[] : selected?[selected]:[],selectedPinId);
   const opened=groups.find(g=>g.pins[0].pin.id===popup);
   const partial=floors.length<levels.length || floors.some(f=>f.partial);

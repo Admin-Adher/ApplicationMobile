@@ -33,13 +33,14 @@ for (const mode of ['managed', 'delegated', 'local']) {
     const delegated = vi.fn(), resolve = vi.fn(), reopen = vi.fn();
     const pilotPdf = mode === 'delegated';
     const selected = runInNewContext(selection, {
-      pilotPdf, delegatedMedia: { retry: delegated }, legacyMedia: { source },
+      pilotPdf, jointRead: undefined, delegatedMedia: { retry: delegated }, legacyMedia: { source },
       isRegistryBackedRef: (ref: string) => ref.startsWith('btmedia://'), retryPrivateMedia: resolve,
     });
     const log = vi.fn(), setError = vi.fn(), setLoading = vi.fn();
     const open = vi.fn(() => ({ loadingTask: { promise: Promise.reject(failure) } }));
     const context = {
       uri: mode === 'local' ? source : uri, isImage: false, cancelled: false, allowExternalOpen: !pilotPdf,
+      transfer: undefined,
       onRetryMedia: pilotPdf ? undefined : selected, onManualMediaRetry: pilotPdf ? selected : undefined,
       console: { warn: log, error: log, log }, boundedRead, loadPdfJs: async () => ({}),
       createDedicatedPdfLoadingTask: open, pdfSession: null, paintedSheet: {}, pdfPageRef: {}, imageRef: {},
@@ -66,6 +67,25 @@ for (const mode of ['managed', 'delegated', 'local']) {
     assert.equal(log.mock.calls.length, 0);
   });
 }
+
+it('gives the worker only fresh bytes during a timed opening and never falls back to the URL', async () => {
+  const data = new TextEncoder().encode('%PDF-1.6');
+  const readTimingPdf = vi.fn().mockResolvedValueOnce({ data }).mockRejectedValueOnce(failure);
+  const open = vi.fn((_pdf: unknown, _source: unknown) => ({ loadingTask: { promise: Promise.reject(failure) } }));
+  const context = {
+    uri, isImage: false, cancelled: false, transfer: new AbortController(), readTimingPdf,
+    boundedRead, loadPdfJs: async () => ({}), createDedicatedPdfLoadingTask: open,
+    pdfSession: null, paintedSheet: {}, pdfPageRef: {}, imageRef: {}, setPartialPaint: vi.fn(),
+    setPdfDocument: vi.fn(), setLoading: vi.fn(), setError: vi.fn(),
+  };
+  await runInNewContext(load, context);
+  assert.equal(open.mock.calls.length, 1);
+  assert.deepEqual(open.mock.calls[0][1], { data });
+  await runInNewContext(load, { ...context, pdfSession: null });
+  assert.equal(readTimingPdf.mock.calls.length, 2);
+  assert.equal(open.mock.calls.length, 1);
+  assert.equal(context.setError.mock.lastCall?.[0], true);
+});
 
 it('offers the same retry with or without a cached preview and never logs signed PDF errors', () => {
   assert.equal(reader.match(/onClick=\{retryFailedPlan\}/g)?.length, 2);

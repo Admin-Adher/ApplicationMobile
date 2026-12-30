@@ -19,6 +19,7 @@ const labels = {
 
 export type StudioSelection = {
   launch?:import('./volume-launch').VolumeLaunch;
+  timing?:import('./plan-timing').PlanTiming;
   mode:StudioMode;
   change:(mode:StudioMode)=>void;
   selectedId?:string;
@@ -148,6 +149,7 @@ export function PlanStudio({selection, mountedPdf, projectId, planId, page, lang
           <button type="button" onClick={retry}>{t[6]}</button></div></div> :
           <div className={ui.model}><Suspense fallback={pending}>
             <Viewer onRecheck={retry} levels={levels} activeId={activeId} selectedPinId={selected?.id} showPins={showPins}
+              onPainted={split && !provisional && page===1 ? selection?.timing?.volume : undefined}
               onSelectPin={id=>{if(primary.pins.some(p=>p.id===id)){setFloor(planId);onPin(id);}}}
               onLevel={split ? undefined : setFloor} lang={lang} compact={split || !!selection?.compact}/>
           </Suspense></div>}

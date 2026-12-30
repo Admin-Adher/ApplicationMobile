@@ -104,8 +104,12 @@ import {
 } from './plan-reserve-workspace/pdfjs-client';
 import { useResponsiveWorkspaceNavigation, useMediaQuery } from './plan-reserve-workspace/useResponsiveWorkspace';
 import { PlanStudio, type StudioSelection } from './plan-reserve-workspace/PlanStudio';
+import { afterVisiblePaint, planTimingEnabled, readTimingPdf, startPlanTiming, type PlanTiming } from './plan-reserve-workspace/plan-timing';
+import { PlanTimingLine } from './plan-reserve-workspace/PlanTimingLine';
 import { companionSheets, type StudioMode } from './plan-reserve-workspace/studio-model';
 import studioUi from './plan-reserve-workspace/PlanStudio.module.css';
+import { foregroundRead, pendingForegroundRead } from '../../lib/plan-read-priority';
+import { useCloudflareSheet } from './plan-reserve-workspace/useCloudflareSheet';
 import { startVolumeRead } from './plan-reserve-workspace/useVolumeSource';
 import { keepSplitChoice } from './plan-reserve-workspace/volume-launch';
 import { PlanSwitcher } from './plan-reserve-workspace/PlanSwitcher';
@@ -3452,6 +3456,10 @@ function BuildTrackWebWorkspace() {
         messages, channels, lots, tasks, incidents, oprs, timeEntries, journalEntries, checklists, inventoryProducts, inventoryMovements } };
       void visibleLists.store(() => writeWorkspaceSnapshot(user.id, snapshot)).then(() => {
         if (authUserIdRef.current !== user.id) return visibleLists.store(() => clearWorkspaceSnapshot(user.id));
+        const pending = pendingForegroundRead();
+        if (pending) return pending.then(() => {
+          if (authUserIdRef.current === user.id) return warmOfflineWorkspace();
+        });
         return warmOfflineWorkspace();
       }).catch(() => undefined);
     }
@@ -8113,7 +8121,9 @@ function BuildTrackWebWorkspace() {
             )}
             {activeTab === 'plans' && (
               <PlansView
-              searchSheet={searchSheet}
+                searchSheet={searchSheet}
+                syncing={syncing}
+                timingEnabled={planTimingEnabled(process.env.NEXT_PUBLIC_VERCEL_ENV, searchParams.get('planTiming'))}
                 reportProjectName={projectName()}
                 inspectionOrganizationId={profile?.organization_id}
                 onInspectionCreated={() => { if (session.user) void loadEverything(session.user, { background: true }); }}
@@ -10549,11 +10559,24 @@ function WebPdfPlan({
   const [renderReady, setRenderReady] = useState(false);
   const [partialPaint, setPartialPaint] = useState(false);
   const [retryVersion, setRetryVersion] = useState(0);
+  useEffect(() => {
+    if (!uri || isImage || renderReady || error) return;
+    let release!: () => void;
+    void foregroundRead(() => new Promise<void>(resolve => { release = resolve; }));
+    const timer = setTimeout(release, 5000);
+    return () => { clearTimeout(timer); release(); };
+  }, [uri, isImage, renderReady, error, retryVersion]);
   const [pdfPageVersion, setPdfPageVersion] = useState(0);
   const [pdfDocument, setPdfDocument] = useState<any>(null);
   const completedPdf = useRef<{ pdf: LocalPlanPdf; length: number } | null>(null);
   const [pageNumber, setPageNumber] = useState(1);
   const pageCount: number = pdfDocument?.numPages ?? 1;
+  const pdfPainted = studio?.mode === 'split' && !isImage && pageNumber === 1 && renderReady
+    && !partialPaint && !loading && !error ? studio.timing?.pdf : undefined;
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (pdfPainted && canvas && canvas.dataset.visible === 'true') return afterVisiblePaint(canvas, pdfPainted);
+  }, [pdfPainted, uri]);
   // Existing reserve coordinates are tied to the plan, without a page field.
   const pins = pageNumber === 1 ? allPins : [];
   const canCreate = pageNumber === 1 && allowCreate;
@@ -10791,8 +10814,11 @@ function WebPdfPlan({
     if (requestedPlacement || requestedCreateMode || focusedReserveId) setPageNumber(1);
   }, [requestedPlacement, requestedCreateMode, focusedReserveId]);
 
+  // This component is keyed by sheet. Changing tabs must not reload the PDF.
+  const timingRead = useRef(!!studio?.timing);
   useEffect(() => {
     let cancelled = false;
+    const transfer = timingRead.current ? new AbortController() : undefined;
     let pdfSession: ReturnType<typeof createDedicatedPdfLoadingTask> | null = null;
 
     async function loadPlan() {
@@ -10819,12 +10845,14 @@ function WebPdfPlan({
           return;
         }
         const pdf = await boundedRead(async signal => {
-          const pdfjs: any = await loadPdfJs();
+          const [pdfjs, source] = await Promise.all([
+            loadPdfJs(), transfer ? readTimingPdf(uri, signal) : { url: uri },
+          ]);
           if (cancelled || signal.aborted) throw new Error('Ouverture annulée.');
-          pdfSession = createDedicatedPdfLoadingTask(pdfjs, { url: uri });
+          pdfSession = createDedicatedPdfLoadingTask(pdfjs, source);
           signal.addEventListener('abort', () => { void pdfSession?.destroy()?.catch?.(() => {}); }, { once: true });
           return pdfSession.loadingTask.promise;
-        }, { timeoutMs: 20_000, retries: 0 });
+        }, { signal: transfer?.signal, timeoutMs: 20_000, retries: 0 });
         if (cancelled) return;
         setPdfDocument(pdf);
         // PDF.js resolves this passive notification only after every range
@@ -10850,6 +10878,7 @@ function WebPdfPlan({
 
     return () => {
       cancelled = true;
+      transfer?.abort();
       completedPdf.current = null;
       pdfPageRef.current = null;
       imageRef.current = null;
@@ -10978,7 +11007,7 @@ function WebPdfPlan({
         setRenderReady(true);
         setLoading(false);
         if (
-          pageNumber === 1 && !image && previewCacheKey
+          pageNumber === 1 && !image && previewCacheKey && reportPreviewRef.current
           && capturedPreviewKeyRef.current !== previewCacheKey
           && capturingPreviewKeyRef.current !== previewCacheKey
         ) {
@@ -11364,7 +11393,7 @@ function WebPdfPlan({
   // a separate tab would detach it from expiry and account changes.
   const externalUri = allowExternalOpen ? uri : '';
   const pdfShell = (
-    <PlanStudio selection={studio} mountedPdf={!isImage && renderReady ? currentPdf : undefined} lang={lang} planId={String(planContext.id)}
+    <PlanStudio selection={studio} mountedPdf={!studio?.timing && !isImage && renderReady ? currentPdf : undefined} lang={lang} planId={String(planContext.id)}
       projectId={planContext.projectId} url={uri} page={pageNumber} fullscreen={isFullscreen}
       locked={Boolean(annotationMode || moveMode || requestedPlacement || requestedCreateMode || error || pendingAnnotationWrites)}
       onPin={onPinClick}>
@@ -11784,16 +11813,19 @@ function useWebPdfAccess(claim: WebPdfClaim | null) {
 
 // The legacy hook must stay mounted in the same order. No reference or
 // plan hint is passed to it for a delegated PDF.
-function useLegacyPlanMedia(planWorkspace: { shouldLoadDetailMedia: boolean }, selectedPlan: any) {
+function useLegacyPlanMedia(planWorkspace: { shouldLoadDetailMedia: boolean }, selectedPlan: any,
+  opening?:ReturnType<typeof startVolumeRead>) {
   const selectedPlanMediaSource = planWorkspace.shouldLoadDetailMedia
     ? String(selectedPlan?.uri ?? selectedPlan?.url ?? '').trim()
     : '';
-  const selectedPlanMedia = usePrivateMediaAccess(selectedPlanMediaSource, { priority: 'critical', planId: selectedPlan?.id });
+  const selectedPlanMedia = useCloudflareSheet(selectedPlanMediaSource,selectedPlan?.id,opening);
   return { source: selectedPlanMediaSource, media: selectedPlanMedia };
 }
 
 function PlansView({
   searchSheet,
+  syncing,
+  timingEnabled,
   mediaProfile,
   mediaDelegated,
   reportProjectName,
@@ -11855,6 +11887,7 @@ function PlansView({
   const [selectedPlanReserveId, setSelectedPlanReserveId] = useState<string | null>(null);
   const [studioMode, setStudioMode] = useState<StudioMode>('plan');
   const [launch,setLaunch]=useState<ReturnType<typeof startVolumeRead>>();
+  const [splitTiming, setSplitTiming] = useState<PlanTiming>();
   useEffect(()=>{
     if(!launch)return;
     const clear=()=>{launch.dispose();setLaunch(value=>value===launch?undefined:value);};
@@ -11937,12 +11970,24 @@ function PlansView({
   const draftBuildings = projectBuildings(projectForDraft);
   const draftBuilding = draftBuildings.find((building: any) => building.id === planDraft.building_id) ?? null;
   const draftLevels = Array.isArray(draftBuilding?.levels) ? draftBuilding.levels : [];
-  const legacyMedia = useLegacyPlanMedia(planWorkspace, pilotPdf ? null : selectedPlan);
+  const splitRequest=launch && !pilotPdf && authUserId && selectedPlan?.file_type==='pdf' &&
+    !selectedPlan.deleted_at && !selectedPlan.file_deleted_at && selectedPlan.is_latest_revision!==false &&
+    !selectedPlan.replaced_by_plan_id && launch.matches({
+      userId:authUserId,lang,projectId:getChantierId(selectedPlan),planId:String(selectedPlan.id),page:1,
+      revision:String(selectedPlan.uri||selectedPlan.url),version:selectedPlan.uploaded_at ? JSON.stringify([selectedPlan.uploaded_at,selectedPlan.revision_number]) : undefined,
+    }) ? launch : undefined;
+  const jointRead = process.env.NEXT_PUBLIC_VERCEL_ENV==='preview' ? splitRequest : undefined;
+  const legacyMedia = useLegacyPlanMedia(planWorkspace, pilotPdf ? null : selectedPlan, jointRead);
   const delegatedMedia = useWebPdfAccess(pilotPdf && planWorkspace.shouldLoadDetailMedia
     ? webPdfClaim(authUserId, mediaProfile, selectedPlan, mediaDelegated) : null);
   const hasMediaSource = pilotPdf ? planWorkspace.shouldLoadDetailMedia : !!legacyMedia.source;
   const selectedPlanMedia = pilotPdf ? delegatedMedia.media : legacyMedia.media;
   const retrySelectedMedia = pilotPdf ? delegatedMedia.retry
+    : jointRead && legacyMedia.media.joint ? () => {
+        if(!authUserId || !selectedPlan)return;
+        setLaunch(startVolumeRead({userId:authUserId,projectId:getChantierId(selectedPlan),planId:String(selectedPlan.id),lang,
+          revision:String(selectedPlan.uri||selectedPlan.url),version:JSON.stringify([selectedPlan.uploaded_at,selectedPlan.revision_number]),page:1}));
+      }
     : isRegistryBackedRef(legacyMedia.source)
       ? () => retryPrivateMedia(legacyMedia.source, { priority: 'critical' })
       : undefined;
@@ -11954,7 +11999,7 @@ function PlansView({
   const selectedPlanReportSignature = selectedPlan && !pilotPdf
     ? getPlanReportCacheKey(selectedPlan, selectedPlanReportSource, 720)
     : '';
-  const activeCachedPlanPreview = !pilotPdf && cachedPlanPreview && cachedPlanPreview.ownerId === authUserId
+  const activeCachedPlanPreview = !pilotPdf && !timingEnabled && cachedPlanPreview && cachedPlanPreview.ownerId === authUserId
     && cachedPlanPreview.key === selectedPlanPreviewKey
     ? cachedPlanPreview
     : null;
@@ -11963,7 +12008,7 @@ function PlansView({
     let cancelled = false;
     let objectUrl = '';
     setCachedPlanPreview(null);
-    if (!authUserId || !selectedPlanPreviewKey || selectedPlan?.file_type !== 'pdf') return;
+    if (timingEnabled || !authUserId || !selectedPlanPreviewKey || selectedPlan?.file_type !== 'pdf') return;
     void readPlanPreview({ userId: authUserId, planKey: selectedPlanPreviewKey }).then(preview => {
       if (cancelled || !preview) return;
       primePlanReportCacheFromPreview(selectedPlan, selectedPlanReportSource, preview.blob, 720);
@@ -11974,9 +12019,9 @@ function PlansView({
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [authUserId, selectedPlan?.file_type, selectedPlanPreviewKey, selectedPlanReportSignature, selectedPlanReportSource]);
+  }, [timingEnabled, authUserId, selectedPlan?.file_type, selectedPlanPreviewKey, selectedPlanReportSignature, selectedPlanReportSource]);
 
-  const cacheSelectedPlanPreview = useCallback((preview: PlanPreviewRecord) => {
+  const savePlanPreview = useCallback((preview: PlanPreviewRecord) => {
     if (!authUserId || activePreviewOwnerRef.current !== authUserId || !selectedPlanPreviewKey) return;
     primePlanReportCacheFromPreview(selectedPlan, selectedPlanReportSource, preview.blob, 720);
     void writePlanPreview({
@@ -11985,6 +12030,7 @@ function PlansView({
       ...preview,
     });
   }, [authUserId, selectedPlanPreviewKey, selectedPlanReportSignature, selectedPlanReportSource]);
+  const cacheSelectedPlanPreview = timingEnabled ? undefined : savePlanPreview;
 
   function makePlanDraft(mode: 'create' | 'edit' | 'revision', plan?: any) {
     const baseProjectId = plan?.chantier_id ?? plan?.chantierId ?? (selectedProjectId !== 'all' ? selectedProjectId : selectedProject?.id ?? projects[0]?.id ?? '');
@@ -12470,13 +12516,9 @@ function PlansView({
       }}>{studioText[2]}</button>
     </div>
   );
-  const splitRequest=launch && !pilotPdf && authUserId && selectedPlan?.file_type==='pdf' &&
-    !selectedPlan.deleted_at && !selectedPlan.file_deleted_at && selectedPlan.is_latest_revision!==false &&
-    !selectedPlan.replaced_by_plan_id && launch.matches({
-      userId:authUserId,lang,projectId:getChantierId(selectedPlan),planId:String(selectedPlan.id),page:1,
-      revision:String(selectedPlan.uri||selectedPlan.url),version:activeSheet?.version,
-    }) ? launch : undefined;
-  const keepSplit=keepSplitChoice(!!splitRequest,!!planWorkspace.showDetail,selectedPlanMedia.status,legacyMedia.media.reason);
+  const jointError=!!jointRead && selectedPlanMedia.status==='error';
+  const keepSplit=jointError || keepSplitChoice(!!splitRequest,!!planWorkspace.showDetail,selectedPlanMedia.status,legacyMedia.media.reason);
+  const timing = timingEnabled && splitRequest && legacyMedia.media.joint ? splitTiming : undefined;
   useEffect(() => {
     if(launch&&!keepSplit)setLaunch(undefined);
     if (!selectedPlanResolvedUri || selectedPlanMedia.status !== 'ready' || !planWorkspace.showDetail) {
@@ -12491,6 +12533,7 @@ function PlansView({
     && !selectedPlan.deleted_at && !selectedPlan.file_deleted_at && selectedPlan.is_latest_revision !== false
     && !selectedPlan.replaced_by_plan_id && (selectedPlan.uri || selectedPlan.url) ? {
       mode: studioMode, change: changeStudioMode, compact: compactStudio, launch: splitRequest,
+      timing,
       userId: authUserId, selectedId: selectedPlanReserveId ?? undefined,
       revision: String(selectedPlan.uri || selectedPlan.url),
       version: selectedPlan.uploaded_at ? JSON.stringify([selectedPlan.uploaded_at, selectedPlan.revision_number]) : undefined,
@@ -12832,14 +12875,18 @@ function PlansView({
           <>
             <div className={`${styles.sectionHeader} ${styles.planPreviewHeader} ${planSwitcherStyles.header}`} data-prw-plan-preview-header data-plan-controls>
               <PlanSwitcher searchSheet={searchSheet} lang={lang} owner={authUserId ?? ''} plans={switchPlans} selectedId={String(selectedPlan.id)}
+                timingEnabled={timingEnabled}
                 disabled={Boolean(activePlacementPreview || planModalMode || progressOpen)}
                 allowSplit={!!authUserId && !compactStudio && !pilotPdf}
                 onSelect={(id,split) => {
+                  const clock = timingEnabled && split ? startPlanTiming(syncing === true) : undefined;
                   const plan = plans.find((item: any) => String(item.id) === id);
                   if (!plan || getChantierId(plan) !== getChantierId(selectedPlan)) return;
+                  setSplitTiming(clock);
                   // Only the explicit side-by-side action opens both readers.
                   // The independent media grant is still required before rendering.
                   const choice=split ? switchPlans.find((p: {id:string})=>p.id===id) : undefined;
+                  if(choice?.source && !compactStudio && !pilotPdf && plan.file_type==='pdf') void loadPdfJs().catch(()=>undefined);
                   setLaunch(authUserId && choice?.source && !compactStudio && !pilotPdf &&
                     plan.file_type==='pdf' && !plan.deleted_at && !plan.file_deleted_at &&
                     !plan.replaced_by_plan_id && plan.is_latest_revision!==false
@@ -12977,6 +13024,7 @@ function PlansView({
                 </button>
               </div>
             )}
+            {timing && <PlanTimingLine timing={timing} lang={lang} />}
             <div
               className={`${styles.planWorkArea} ${planReservePanelOpen ? styles.planWorkAreaWithReservePanel : styles.planWorkAreaReserveCollapsed}`}
               data-prw-plan-workarea

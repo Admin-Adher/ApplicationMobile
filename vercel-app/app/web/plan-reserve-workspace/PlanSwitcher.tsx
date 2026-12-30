@@ -134,10 +134,11 @@ type Props = {
   owner: string;
   disabled: boolean;
   allowSplit?: boolean;
+  timingEnabled?: boolean;
   onSelect: (id: string, split?:boolean) => void;
 };
 
-export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disabled, allowSplit, onSelect }: Props) {
+export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disabled, allowSplit, timingEnabled, onSelect }: Props) {
   const strings = copy[lang];
   const sequence = useMemo(() => planSequence(plans, selectedId, lang), [plans, selectedId, lang]);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -209,7 +210,8 @@ export function PlanSwitcher({ searchSheet, lang, selectedId, plans, owner, disa
           {rows.map(plan => <div key={plan.id} className={css.row}>
             <button type="button" aria-current={plan.id === selected.id}
             onClick={() => choose(plan)} disabled={disabled}>
-            <PlanThumbnail key={JSON.stringify([owner, plan.id, plan.source, plan.revision])} owner={owner} plan={plan} />
+            {timingEnabled ? <span className={css.preview} aria-hidden="true"><WorkspaceIcon name="plan" /></span>
+              : <PlanThumbnail key={JSON.stringify([owner, plan.id, plan.source, plan.revision])} owner={owner} plan={plan} />}
             <span className={css.description}>
               <strong>{plan.name}</strong>
               <small>{locationLabel(plan)}</small>
