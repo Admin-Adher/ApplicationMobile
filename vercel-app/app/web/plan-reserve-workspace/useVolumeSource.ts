@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, useRef } from 'react';
 import {afterPdfPaint,launchVolume,type VolumeLaunch,type VolumeRequest} from './volume-launch';
 import {loadPdfJs} from './pdfjs-client';
 import {requestPlanFile} from '../copilot/plan-file-client';
+import {connectElevation,applyElevation,type ElevationSession} from './volume-elevation-session';
 import type {ShapeSession} from './volume-shape-session';
 import {connectChecks,initialCheckMask,type Share} from './volume-share';
 import { supabaseBrowser } from '../../../lib/supabase-browser';
@@ -233,18 +234,26 @@ export async function syncChecks(owner:string,body:object,signal:AbortSignal){
 
 // The first read begins after access, independently of the visible model.
 // A user's explicit change is never queued, copied to another session or retried.
-export async function exchangeShapes(owner:string,body:object,signal:AbortSignal){
+async function volumeExchange(endpoint:'/api/volume-shapes'|'/api/volume-elevation',
+  owner:string,body:object,signal:AbortSignal){
   const session=await sessionFor(owner,signal);
   const scope=AbortSignal.any([signal,AbortSignal.timeout(26000)]);
-  const response=await fetch('/api/volume-shapes',{method:'POST',cache:'no-store',redirect:'error',
+  const response=await fetch(endpoint,{method:'POST',cache:'no-store',redirect:'error',
     signal:scope,headers:{
       'Content-Type':'application/json',Authorization:'Bearer '+session.access_token,
       'X-BuildTrack-Client':'web','X-BuildTrack-Client-Version':'web-current','X-BuildTrack-Media-Protocol':'1',
     },body:JSON.stringify(body)});
-  if(!response.ok)throw Error('MODEL');
+  if(!response.ok)throw Error(response.status===409?'CONFLICT':'MODEL');
   const data:unknown=await response.json();
   if((await sessionFor(owner,scope)).access_token!==session.access_token)throw Error('SESSION');
   return data;
+}
+
+export function exchangeShapes(owner:string,body:object,signal:AbortSignal){
+  return volumeExchange('/api/volume-shapes',owner,body,signal);
+}
+export function exchangeElevation(owner:string,body:object,signal:AbortSignal){
+  return volumeExchange('/api/volume-elevation',owner,body,signal);
 }
 
 function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: number, extra: boolean,launch?:VolumeLaunch) {
@@ -323,16 +332,22 @@ function useSheet(input: VolumeInput, sheet: VolumeSheet | undefined, attempt: n
         if(signal.aborted)return;
         setLocal(undefined);setLast({ticket,result});
         const review=result.level.quality?.review;
+        let selected=result.level;
+        let share:Share|undefined,shapes:ShapeSession|undefined,dimensions:ElevationSession|undefined;
+        const show=()=>{
+          if(signal.aborted||!selected.quality)return;
+          const level=applyElevation({...selected,quality:{...selected.quality,share,shapes}},dimensions);
+          const uncertain=result.uncertain||!!selected.quality.report.remaining||!!(shapes?.enabled&&shapes.added.length);
+          setLast({ticket,result:{...result,level,uncertain}});
+        };
+        // Provisional views and pilot blobs must never expose or store a profile.
+        if(result.assetId&&result.level.quality&&!ticket.pilotUrl){
+          connectElevation(ticket,result.assetId,signal,
+            (body,scope)=>exchangeElevation(userId,body,scope),next=>{dimensions=next;show();});
+        }
         if(review&&result.withChecks){
-          let checked=result.level,previous='',selected=checked;
-          let share:Share|undefined,shapes:ShapeSession|undefined;
+          let checked=result.level,previous='';
           let study:((level:typeof checked)=>void)|undefined;
-          const show=()=>{
-            if(signal.aborted||!selected.quality)return;
-            const level={...selected,quality:{...selected.quality,share,shapes}};
-            const uncertain=result.uncertain||!!selected.quality.report.remaining||!!(shapes?.enabled&&shapes.added.length);
-            setLast({ticket,result:{...result,level,uncertain}});
-          };
           connectChecks(ticket,review,signal,(body,scope)=>syncChecks(userId,body,scope),next=>{
             if(signal.aborted)return;
             share=next;

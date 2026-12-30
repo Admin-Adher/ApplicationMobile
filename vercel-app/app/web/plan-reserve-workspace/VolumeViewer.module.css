@@ -324,3 +324,14 @@
   display:inline-block; margin-inline-start:8px; padding:2px 7px; border-radius:12px;
   background:#e9f8f3; color:#006657; font-size:11px; font-weight:600;
 }
+
+.heightGroup { display:grid; gap:5px; padding:9px; margin-block:7px; background:#f3f6fb; border-radius:8px; }
+.heightGroup strong { color:#234267; font-size:12px; }
+.heightGroup + .heightGroup { background:#faf6ee; }
+.heightGroup + .heightGroup strong { color:#84521d; }
+.heightGroup > div { display:flex; align-items:baseline; gap:8px; justify-content:space-between; }
+.heightGroup > div b { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.heightGroup label { margin:0; }
+.heightGroup input { flex-shrink:0; font-variant-numeric:tabular-nums; }
+.measure .publishHeights:enabled { color:white; background:#174ab2; }
+.measure button:disabled { opacity:.55; cursor:default; }

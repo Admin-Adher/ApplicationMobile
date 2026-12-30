@@ -12,6 +12,7 @@ import { initialCamera, orbitCamera, prepareVolumes, projectVolumes, type Camera
 import { WorkspaceIcon } from './WorkspaceChrome';
 import { paintModel } from './volume-light';
 import { afterVisiblePaint } from './plan-timing';
+import {VolumeElevation} from './VolumeElevation';
 import { VolumeReview, siteLabel } from './VolumeReview';
 import css from './VolumeViewer.module.css';
 
@@ -185,7 +186,7 @@ function HeightControl({level,choice,change,lang}:{level:VolumeLevel;choice?:Hei
   const [invalid,setInvalid]=useState<HeightError>();
   return <details className={css.measure}>
     <summary>{t('Hauteur des murs','Wall height','Altura de muros')} · {!measured?t('Relative','Relative','Relativa'):
-      shown?fmt(shown)+' m · '+(choice?.ceilingMeters?t('saisie','manual','manual'):t('plan','drawing','plano')):
+      shown?fmt(shown)+' m · '+(choice?.ceilingMeters?t('saisie','manual','manual'):level.elevation?t('niveau','level','planta'):t('plan','drawing','plano')):
       t('2,70 m estimés','2.70 m estimated','2,70 m estimados')}</summary>
     {(['ceiling','pitch','datum'] as const).map(kind=>warnings[kind]&&<p key={kind} role="status">{warning(kind)}</p>)}
     <p>{calibrated?t('Plan étalonné','Calibrated plan','Plano calibrado'):
@@ -505,6 +506,10 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
           {lang==='fr'?'Masquer les points':lang==='es'?'Ocultar puntos':'Hide locations'} ×
         </button>}
         {showInfo && <div className={css.info} onKeyDown={e=>{if(e.key==='Escape')setShowInfo(false);}}>
+          {selectedSheet&&quality?.dimensions&&<VolumeElevation
+            key={'elevation-'+activeId+'-'+quality.dimensions.revision} session={quality.dimensions}
+            label={selectedSheet.label} lang={lang} manual={!!heights.get(activeId)?.ceilingMeters}
+            scaled={!!(selectedSheet.metersPerWidth||selectedSheet.printScale||heights.get(activeId)?.scale)}/>}
           {quality&&<VolumeReview quality={quality} lang={lang} label={current.label} showing={showing}
             toggle={current.texture?locate:undefined} retry={onRecheck}/>}
           {!fallback&&inspectable.some(k=>current[k].length>0)&&
@@ -526,7 +531,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
               :lang==='es'?'Comprueba estos accesos en el PDF. No se cuentan como puertas abatibles.'
               :'Verify inferred access on the PDF. These openings are excluded from swing door counts.'}
           </span>}
-          {selectedSheet&&quality&&<HeightControl key={activeId} level={selectedSheet} lang={lang}
+          {selectedSheet&&quality&&<HeightControl key={'temporary-'+activeId+'-'+(quality.dimensions?.revision??'')} level={selectedSheet} lang={lang}
             choice={heights.get(activeId)} change={value=>setHeights(old=>{
               const next=new Map(old);
               if(value)next.set(activeId,value);else next.delete(activeId);
