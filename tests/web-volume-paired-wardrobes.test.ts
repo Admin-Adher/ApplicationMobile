@@ -7,10 +7,11 @@ function sample(mode='',rotated=false){
   const pt=(s:number,t:number)=>({x:(300.5+(rotated?-t:s))*100/width,y:(110.5+(rotated?s:t))*100/height});
   const line=(s:number,t:number,u:number,v:number)=>({a:pt(s,t),b:pt(u,v)});
   const box=(s:number,t:number)=>[pt(s-3,t-3),pt(s+3,t-3),pt(s+3,t+3),pt(s-3,t+3)];
-  for(let s=0;s<60;s++)for(let t=1;t<=71;t++){
+  for(let s=0;s<67;s++)for(let t=1;t<=71;t++){
     const slot=s>=17&&s<=38;
     const hatch=(s>=4&&s<13||s>44&&s<58&&mode!=='plain')&&(s+t)%6===0;
-    let shade=s<=3||s>=58||s===13||s===44||hatch?0:255;
+    const backing=s>=58&&s<=59||s===63&&['lined','branch'].includes(mode);
+    let shade=s<=3||backing||s===13||s===44||hatch?0:255;
     if(t<=4)shade=slot&&mode!=='solid'?70:0;
     if(t>=65)shade=slot&&mode!=='closed'&&t%3!==2?255:0;
     const p=pt(s,t);
@@ -19,6 +20,7 @@ function sample(mode='',rotated=false){
   const back=line(0,0,0,69),other=line(59,2,59,69),front=line(44,11,44,69);
   const walls=[back,other,line(-8,2,105,2),line(75,69,-14,69),front];
   if(mode==='cross')walls.push(line(0,30,59,30));
+  if(mode==='branch')walls.push(line(59,34,88,34));
   const level:VolumeLevel={id:'a',label:'',width,height,pins:[],rooms:[],structuralWalls:walls,
     basins:mode==='one'?[box(17,-32)]:[box(17,-32),box(39,-32)],beds:[box(0,132)],
     posts:mode==='post'?[line(25,2,28,2)]:[],chairs:mode==='chair'?[box(24,22)]:[]};
@@ -45,6 +47,20 @@ describe('Walk-through dressing',()=>{
   it.each(['one','plain','solid','closed','cross','post','chair'])('keeps walls intact on missing or conflicting evidence (%s)',mode=>{
     const {sheet,level}=sample(mode);
     expect(pairedWardrobes(sheet,level,()=>true)).toBeUndefined();
+  });
+  it('centres a double-stroke partition between its edges while protecting branch walls',()=>{
+    for(const mode of ['lined','branch']){
+      const {sheet,level,other}=sample(mode);
+      const r=pairedWardrobes(sheet,level,()=>true)!;
+      const wall=r.walls[1];
+      if(mode==='branch')expect(wall).toBe(other);
+      else{
+        expect((wall.a.x-other.a.x)*20).toBeCloseTo(2,1);
+        expect((wall.b.x-other.b.x)*20).toBeCloseTo(2,1);
+        expect(wall.a.y).toBeCloseTo(other.a.y);
+        expect(wall.b.y).toBeCloseTo(other.b.y);
+      }
+    }
   });
   it('does not make a one-sided opening if the other gate is denied',()=>{
     const {sheet,level}=sample();

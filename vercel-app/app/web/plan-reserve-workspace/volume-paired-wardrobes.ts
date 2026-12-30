@@ -144,6 +144,25 @@ export function pairedWardrobes(sheet:SheetPixels,level:VolumeLevel,gate:(l:Wall
     }
     if(gaps.length!==2)continue;
     for(const l of facing)cuts.set(l.line,[]);
+    // The strongest vertical stroke can be the inner edge of the
+    // backing, not its axis. Look for an independent outer stroke with
+    // a light channel between them. Adjust only a through-junction:
+    // leave free ends, side branches, openings and shared axes alone.
+    const side=opposite[0];
+    if(width-hi<1.6&&side.X-width<.6&&[top[0],bottom[0]].every(l=>l.X>width+5)&&
+      Math.abs(side.y-t0)<1&&Math.abs(side.Y-t1)<1&&
+      ![...all,...fixed.map(frame)].some(l=>l.line!==side.line&&l.line!==top[0].line&&l.line!==bottom[0].line&&
+        l.X>width-1&&l.x<width+6&&l.Y>t0-2&&l.y<t1+2)){
+      const ink=(d:number)=>hits(k=>tone(width+d,row(k))<160);
+      const outer:number[]=[];
+      for(let d=3;d<=5;d+=.25)if(ink(d)>=25)outer.push(d);
+      const offset=(outer[0]+outer[outer.length-1])/2;
+      if(offset>=3.5&&offset<=4.75&&ink(0)>=27&&ink(offset/2)<12&&ink(offset+2)<12){
+        const axis=width+Math.round(2*offset)/4;
+        const p=on(top[0],axis),q=on(bottom[0],axis);
+        cuts.set(side.line,[y(side.line.a)<y(side.line.b)?{a:p,b:q}:{a:q,b:p}]);
+      }
+    }
     const slope=(y(on(bottom[0],width))-y(on(bottom[0],0)))/width;
     const corner=(s:number,t:number)=>point(s-(t-(first+last)/2)*slope,t+(s-width/2)*slope);
     const panel=(s:number,e:number)=>[corner(s,first),corner(s,last),corner(e,last),corner(e,first)];
