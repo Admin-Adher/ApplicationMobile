@@ -1,3 +1,4 @@
+import {configuredJournalPort} from './plan-journal-channel-v3.mjs';
 // Fixed routing protocol. Scope, destinations and credentials only come
 // from the deployment. No generic relay or client-controlled signing URL.
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
@@ -18,15 +19,20 @@ const workerOrigin=/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:
 const keys=['READER','SYNC','PHOTO','MEDIA'];
 // The report reuses the sync signer. The actual service, not an operator,
 // must respond live using every key from the signed Vercel callers.
+const journalRoutes=env=>env.PLAN_JOURNAL_READ_MODE==='primary-v1'&&env.PLAN_JOURNAL_SYNC_MODE==='complete-v1'&&
+  env.PLAN_JOURNAL_PHOTO_MODE==='eu-v1'&&env.PLAN_PDF_EU_MODE==='inventory-v1'&&
+  env.PLAN_SUBCONTRACTOR_SYNC===undefined&&env.PLAN_SUBCONTRACTOR_LIFTS===undefined&&
+  env.PLAN_JOURNAL_PROJECT_PG===undefined&&env.PLAN_JOURNAL_AUTHORIZE_PG===undefined;
 const paths=['read','sync','reserve-report','photo','media'];
 const proof=(credentials,scope,r)=>{
   check(credentials.every(key)&&new Set(credentials).size===4);
   return digest(paths.map((path,i)=>mac(credentials[[0,1,1,2,3][i]],
-    ['route-live-v1','/private/plan-v3/'+path,scope.org,scope.site,scope.baseline,scope.reader,r.version,r.challenge,r.time])));
+    ['route-live-journal-v1','/private/plan-v3/'+path,scope.org,scope.site,scope.baseline,scope.reader,r.version,r.challenge,r.time])));
 };
 
 export function readerProof(env,r){
-  check(env.PLAN_ROUTE_PROBE_MODE==='locked-v1'&&env.PLAN_LIVE_READS_V3_MODE==='active'&&
+  check(journalRoutes(env)&&env.PLAN_JOURNAL_READ_PG===undefined&&env.PLAN_JOURNAL_READ_MINIMUM===undefined&&
+    env.PLAN_ROUTE_PROBE_MODE==='locked-v1'&&env.PLAN_LIVE_READS_V3_MODE==='active'&&
     uid(env.PLAN_ROUTE_VERSION?.id)&&env.PLAN_ACCOUNT_MODE==='projection-v1'&&typeof env.PLAN_FENCE?.verifyFence==='function'&&
     typeof env.PLAN_DB?.withSession==='function'&&typeof env.PLAN_ACCOUNTS?.connectionString==='string'&&
     /^postgres(?:ql)?:\/\//.test(env.PLAN_ACCOUNTS.connectionString)&&
@@ -55,9 +61,21 @@ export function routeConfig(env,resource,server=false){
   const valid=r=>env.PLAN_ROUTE_HOLD_MODE==='locked-v1'&&raw===env.PLAN_ROUTE_HOLD_SCOPE&&secret===env[field]&&
     revision===(server?env.VERCEL_GIT_COMMIT_SHA:env.PLAN_ROUTE_COMMIT)&&Number.isSafeInteger(r.time)&&
     Math.abs(Date.now()-r.time)<=10000&&uid(r.installation)&&(r.epoch===null||uid(r.epoch))&&nonce(r.challenge);
-  const sign=(verb,r,epoch,readers)=>mac(secret,['locked-v1',verb,routePath,raw,resource,revision,
+  const sign=(verb,r,epoch,readers)=>mac(secret,['locked-journal-v1',verb,routePath,raw,resource,revision,
     r.installation,r.epoch,r.challenge,r.time,r.version,epoch,readers]);
   const checkServer=r=>{
+    check(server&&journalRoutes(env)&&env.PLAN_JOURNAL_MODE==='independent-v1'&&
+      env.PLAN_NOTICE_V3_LEGACY==='fenced'&&typeof env.PLAN_JOURNAL_READ_PG==='string'&&
+      !!env.PLAN_JOURNAL_READ_PG&&typeof env.PLAN_JOURNAL_READ_MINIMUM==='string'&&
+      env.PLAN_JOURNAL_READ_MINIMUM.length<=2048);
+    const port=configuredJournalPort(env,'ingress');
+    check(typeof port?.record==='function'&&typeof port?.receipt==='function'&&
+      env.PLAN_STORAGE_DUAL_MODE==='eu-v1'&&key(env.PLAN_STORAGE_DUAL_PIN));
+    const head=JSON.parse(env.PLAN_JOURNAL_READ_MINIMUM);
+    check(exact(head,['org','site','epoch','revision','generation','digest'])&&
+      head.org===scope.org&&head.site===scope.site&&head.epoch===scope.baseline&&key(head.digest)&&
+      uid(head.generation)&&head.generation!==head.epoch&&typeof head.revision==='string'&&
+      /^(0|[1-9][0-9]{0,18})$/.test(head.revision)&&BigInt(head.revision)<=BigInt('9223372036854775807'));
     check(server&&(live?uid(r.version):r.version===null)&&env.VERCEL_ENV==='production'&&valid(r)&&scope.org===env.PLAN_READER_V3_ORG&&
       scope.site===env.PLAN_READER_V3_SITE&&scope.command===env.BUILDTRACK_PLAN_COMMAND_ORIGIN&&
       scope.reader===env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN&&

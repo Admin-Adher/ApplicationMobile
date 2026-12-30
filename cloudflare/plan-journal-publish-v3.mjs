@@ -6,8 +6,9 @@ import {isDeepStrictEqual as same} from 'node:util';
 import {id,uuid} from './plan-photo-types-v3.mjs';
 import {fullSyncProjection} from './plan-sync-reader-v3.mjs';
 import {publishJournalPhotoIndexes} from './plan-journal-photo-mirror-v3.mjs';
+import {progressSelection,progressViewFromMirror} from './plan-journal-progress-v3.mjs';
 import {syncSelection} from './plan-journal-sync-v3.mjs';
-import {readProjection} from './plan-projection-v3.mjs';
+import {readProjectionGroup} from './plan-projection-v3.mjs';
 import {buildPlanJournalManifest} from './plan-journal-projection-v3.mjs';
 import {createJournalProjector} from './plan-journal-control-v3.mjs';
 
@@ -49,7 +50,7 @@ function expected(candidate){
 
 // Keep one view in memory. A certificate may include optional approved
 // media leaves. Every one must be accounted for before the insert.
-async function stage(db,candidate,verifyHeld){
+async function stage(db,candidate,verifyHeld,ceiling){
   const {head,manifest,remaining}=expected(candidate);
   const {org,site,epoch,generation,revision}=head;
   const scope={org,site,epoch,generation,revision};
@@ -58,6 +59,7 @@ async function stage(db,candidate,verifyHeld){
   const scan=()=>primary(db).prepare(inventory).bind(org,site,generation,epoch).first();
   const row=await scan();
   check(live(row?.deadline)&&Number.isSafeInteger(row.n)&&row.n>=1&&row.n<=500);
+  if(ceiling!==undefined)check(live(ceiling)&&row.deadline<=ceiling);
   const plans=JSON.parse(row.plans),actors=JSON.parse(row.actors);
   check(Array.isArray(plans)&&plans.length===row.n&&plans.every(id)&&new Set(plans).size===plans.length&&
     Array.isArray(actors)&&actors.length>0&&actors.length*plans.length*2<=remaining.size&&
@@ -66,22 +68,36 @@ async function stage(db,candidate,verifyHeld){
   const consume=([key,value])=>check(remaining.get(key)===value&&remaining.delete(key));
   const syncKinds=['reserves','site_plans'];
   const sync=actors.some(([actor])=>syncKinds.some(kind=>remaining.has(syncSelection(scope,{actor,org,site,kind}))));
+  let progress;
   for(const [actor,until] of actors){
     if(sync)for(const kind of syncKinds){
       const query={actor,org,site,kind},payload=await fullSyncProjection(db,query,generation);
       consume(JSON.parse(buildPlanJournalManifest(scope,[{query,payload}]).manifest).at(-1)[0]);
     }
-    for(const plan of plans)for(const compare of [false,true]){
+    for(let i=0;i<plans.length;i+=8){
       check(live(until));
-      const query={actor,org,site,plan,compare};
-      const value=await readProjection(db,query,Date.now(),generation);
-      check(value);
-      const payload=JSON.stringify(value);
-      const view={query,payload};
-      if(!compare&&remaining.has(sha(JSON.stringify(['/private/plan-v3/media',actor,org,site,plan,value.visible.plan.uri]))))
-        view.mediaUntil=until;
-      const leaves=JSON.parse(buildPlanJournalManifest(scope,[view]).manifest).at(-1);
-      for(const entry of leaves)consume(entry);
+      const group=await readProjectionGroup(db,{actor,org,site,generation,plans:plans.slice(i,i+8)});
+      check(group&&live(until));
+      for(const {query,value} of group){
+        const {compare}=query;
+        if(!compare&&value.visible.plans.some(p=>p.id===query.plan&&p.file_type==='pdf')){
+          const key=progressSelection(scope,{actor,org,site,plan:query.plan,sourceRef:value.visible.plan.uri});
+          const enabled=remaining.has(key);
+          progress??=enabled;
+          check(progress===enabled);
+          if(enabled){
+            check(sync&&live(until));
+            const candidate=await progressViewFromMirror(db,query,value);
+            consume(JSON.parse(buildPlanJournalManifest(scope,[candidate]).manifest).at(-1)[0]);
+          }
+        }
+        const payload=JSON.stringify(value);
+        const view={query,payload};
+        if(!compare&&remaining.has(sha(JSON.stringify(['/private/plan-v3/media',actor,org,site,query.plan,value.visible.plan.uri]))))
+          view.mediaUntil=until;
+        const leaves=JSON.parse(buildPlanJournalManifest(scope,[view]).manifest).at(-1);
+        for(const entry of leaves)consume(entry);
+      }
     }
   }
   const photos=structuredClone(candidate.photoViews??[]);
@@ -126,7 +142,7 @@ export async function stageInitialPlanJournal({db,collectSource,verifyHeld}){
 // The independent source must replay the authorized command from its
 // last accepted checkpoint. It gets neither a digest nor the writer's
 // identity claim. Compare with the reserved operation BEFORE persisting.
-export function createVerifiedPlanProjector({pilot,db,projectPool,deriveTransition,verifyHeld}){
+export function createVerifiedPlanProjector({pilot,db,projectPool,deriveTransition,verifyHeld,ceiling}){
   const pinned=structuredClone(pilot);
   check(typeof deriveTransition==='function'&&typeof verifyHeld==='function'&&
     typeof projectPool?.query==='function'&&typeof db?.withSession==='function');
@@ -144,10 +160,20 @@ export function createVerifiedPlanProjector({pilot,db,projectPool,deriveTransiti
           return {...intent,digest:head.digest};
         },
         async publishManifest(proof){
-          const h=await stage(db,candidate,verifyHeld);
+          const h=await stage(db,candidate,verifyHeld,ceiling);
           return h.digest===proof.digest;
         }});
       return await verifier.confirmGeneration(input);
     }catch{deny();}
   }});
+}
+
+// Verifier-only. Reuse the full mirror comparison and append-once path.
+// The additional verifier checks the compact predecessor and exact deadlines
+// at each hold. A staged manifest cannot advance the independent SQL head.
+export async function stageRenewedPlanJournal({db,candidate,verifyHeld,validUntil}){
+  try{
+    check(live(validUntil)&&BigInt(candidate.head.revision)>0n);
+    return await stage(db,candidate,verifyHeld,validUntil);
+  }catch{deny();}
 }

@@ -1,6 +1,7 @@
 // Server-only D1 binding. Never route the import or projection reader to an
 // HTTP handler. The coordinator owns writer exclusion; the server must check
 // the authenticated principal, permissions and external fences for this nonce.
+import {businessTimestamp} from './plan-journal-time-v3.mjs';
 import {Buffer} from 'node:buffer';
 import {reduceReserve,reduceSiteLift} from './plan-state-v3.mjs';
 import {siteLiftTargetSql} from './plan-site-lift-v3.mjs';
@@ -186,7 +187,7 @@ async function apply(db,m,actorName,claim,subject) {
     const latest=await db.prepare(latestSql).bind(org,site,reserve).first();
     if(latest) latestEvent=JSON.parse(latest.body);
   }
-  return reduceReserve(m,previous,{now:new Date().toISOString(),planNumber:counter.high+1,latestEvent,actorName,
+  return reduceReserve(m,previous,{now:businessTimestamp(claim.timing),planNumber:counter.high+1,latestEvent,actorName,
     referencesChecked});
 }
 

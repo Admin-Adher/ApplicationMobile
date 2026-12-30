@@ -61,13 +61,7 @@ function supported(policy,{protocol,client,build}) {
     : build===null;
 }
 
-export function createPlanCommandHandler(options) {
-  const {db,commandSecret,readerSecret,syncSecret}=options;
-  const pilot=structuredClone(options.pilot);
-  if(pilot?.journal!==undefined&&options.assignedMode==='assigned-text-v1')throw Error('PLAN_JOURNAL_CLOSED');
-  if(pilot?.dataStore!=='d1'||pilot.enabled!==true||pilot.syncLists!==true||
-    typeof commandSecret!=='string'||!/^[a-f0-9]{64}$/.test(commandSecret)||
-    commandSecret===readerSecret||commandSecret===syncSecret)throw Error('DISABLED');
+function commandRoutes(options,pilot) {
   const {commands,readProgress,rebuild}=createPlanService({...options,pilot});
   // No caller-controlled property lookup on commands: membership operations,
   // publication and bootstrap are deliberately unreachable from this Worker.
@@ -84,6 +78,19 @@ export function createPlanCommandHandler(options) {
   add('progress','applyProgress',commands.applyProgress,['plan','sourceRef','changes'],1024000);
   if(options.assignedMode==='assigned-text-v1')
     add('assigned-lift','assignedLift',null,['reserve','baseVersion','fromStatus','reason'],4096);
+  return {routes,rebuild};
+}
+
+export function createPlanCommandHandler(options) {
+  const {db,commandSecret,readerSecret,syncSecret}=options;
+  const pilot=structuredClone(options.pilot);
+  if(pilot?.journal!==undefined&&options.assignedMode==='assigned-text-v1')throw Error('PLAN_JOURNAL_CLOSED');
+  if(pilot?.dataStore!=='d1'||pilot.enabled!==true||pilot.syncLists!==true||
+    typeof commandSecret!=='string'||!/^[a-f0-9]{64}$/.test(commandSecret)||
+    commandSecret===readerSecret||commandSecret===syncSecret)throw Error('DISABLED');
+  const {routes,rebuild}=commandRoutes(options,pilot);
+  const controlled=pilot.journal==='independent-v1';
+  const fields=controlled?[...envelope,'journal']:envelope;
   return async request=>{
     try {
       const path=new URL(request.url).pathname,route=routes.get(path);
@@ -97,10 +104,12 @@ export function createPlanCommandHandler(options) {
         const raw=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(mac.body);
         data=JSON.parse(raw);
         // Reject noncanonical JSON, including duplicate or escaped keys.
-        if(!exact(data,envelope)||JSON.stringify(data)!==raw)return reject(403);
+        if(!exact(data,fields)||JSON.stringify(data)!==raw)return reject(403);
       } catch {return reject(403);}
       const {actor,org,site,client,protocol,credential,input}=data;
-      if(pilot.journal!==undefined&&client!=='web'&&client!=='android')return reject(403);
+      if(controlled&&(!exact(data.journal,['mode','epoch','previous'])||data.journal.mode!==pilot.journal||
+         data.journal.epoch!==pilot.baseline||!uuid(data.journal.previous)||route.kind==='readProgress'||
+         (client!=='web'&&client!=='android')))return reject(403);
       if(createHash('sha256').update(token).digest('hex')!==credential||
          org!==pilot.org||site!==pilot.site||!uuid(actor)||!['web','ios','android'].includes(client)||
          typeof protocol!=='string'||!/^[1-9]\d{0,7}$/.test(protocol)||!permits(route,data))return reject(403);
@@ -122,6 +131,18 @@ export function createPlanCommandHandler(options) {
       if(route.kind==='readProgress') {
         const document=await route.send(request,input,actor);
         return Response.json({actor,org,site,...input,document},{headers});
+      }
+      // Pin the generation at the grant boundary, not just at the earlier
+      // account lookup. The primary also checks this generation before CAS.
+      if(controlled){
+        const journal={reserve(claim){
+          if(claim.generation!==data.journal.previous)throw Error('PLAN_JOURNAL_CLOSED');
+          return options.journal.reserve(claim);
+        }};
+        const bound=commandRoutes({...options,journal},pilot).routes.get(path);
+        const {result,refresh,generation}=await bound.send(request,input,actor);
+        if(refresh!=='published'||!uuid(generation)||generation===data.journal.previous)return reject();
+        return Response.json({operation:input.operation,actor,refresh,result,generation},{headers});
       }
       const {result,refresh}=await route.send(request,input,actor);
       return Response.json({operation:input.operation,actor,refresh,result},{headers});

@@ -71,7 +71,9 @@ export async function prepareInitialPlanImport({options,inventory,collection,ver
     const pdfIndex=createPdfIndex?.(scope);
     check(collection.pdfIndex===undefined&&(!createPdfIndex||
       typeof pdfIndex?.accept==='function'&&typeof pdfIndex?.finish==='function'));
-    const candidate=await collectInitialPlanViews({...collection,pdfIndex,source:{...input,generation}});
+    check(collection.progressSheets===undefined);
+    const candidate=await collectInitialPlanViews({...collection,pdfIndex,source:{...input,generation},
+      progressSheets:input.progress===true?frozen.sheets:undefined});
     const {digest,...actual}=candidate.head;
     check(same(actual,scope)&&/^[a-f0-9]{64}$/.test(digest)&&same(inventory,frozen));
     await held();

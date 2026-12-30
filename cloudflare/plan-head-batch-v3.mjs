@@ -2,6 +2,7 @@
 // Only the trusted command Worker calls the operator-pinned Vercel project.
 // It never receives PDF contents, reusable links, storage credentials or
 // permission to send arbitrary keys. The live writer fence is still required.
+import {dualStorage} from './plan-exclusion-storage-v3.dual.mjs';
 import {Buffer} from 'node:buffer';
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
 import {id,uuid,safeKey,validTag} from './plan-photo-types-v3.mjs';
@@ -73,7 +74,8 @@ function inventory(catalog,org,site,rows){
 }
 
 export function publicationHeads(env,pilot,send){
-  if(fields.every(k=>env[k]===undefined))return;
+  const dual=dualStorage(env,'publisher');
+  if(!dual&&fields.every(k=>env[k]===undefined))return;
   const {org,site,baseline}=pilot;
   const packed=env.PLAN_HEAD_BATCH_LAYERS==='packed-v1',version=packed?2:1;
   check(env.PLAN_HEAD_BATCH_LAYERS===undefined||packed&&env.PLAN_KV_LAYOUT==='packed-v1');
@@ -85,7 +87,7 @@ export function publicationHeads(env,pilot,send){
     ['PLAN_OBJECTS','PLAN_R2_ACCOUNT_ID','PLAN_R2_BUCKET','PLAN_R2_ACCESS_KEY_ID',
       'PLAN_R2_SECRET_ACCESS_KEY','PLAN_R2_JURISDICTION'].every(k=>env[k]===undefined));
   const target=origin+'/api/plan-head-batch-v3';
-  const mac=(label,body)=>createHmac('sha256',secret).update(label+'\n').update(body).digest('hex');
+  const mac=(label,body)=>createHmac('sha256',secret).update((dual?'eu-publish-v1:'+dual.pin+':':'')+label+'\n').update(body).digest('hex');
   const prefix=JSON.stringify([version,org,site,baseline]).slice(0,-1)+',';
   return async (catalog,nonce)=>{
     check(typeof nonce==='string'&&/^[a-f0-9]{32}$/.test(nonce)&&
@@ -105,7 +107,7 @@ export function publicationHeads(env,pilot,send){
     const result=await send(request);
     if(result.body){await result.body.cancel().catch(()=>{});throw Error('PLAN_HEAD_BATCH');}
     const proof=result.headers.get('x-bt-proof');
-    check(result.status===204&&!result.redirected&&(!result.url||result.url===target)&&
+    check(dualStorage(env,'publisher')?.pin===dual?.pin&&result.status===204&&!result.redirected&&(!result.url||result.url===target)&&
       !result.headers.has('location')&&hex(proof)&&timingSafeEqual(Buffer.from(proof),Buffer.from(mac('checked',body)))&&
       !request.signal.aborted&&Date.now()>=start&&Date.now()-start<=15000);
     if(packed){

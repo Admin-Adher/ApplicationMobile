@@ -36,7 +36,7 @@ function clientReady(build,platform,{org,site,sha,apiOrigin}){
   const {env}=build,native=platform!=='web';
   const prefix=native?'EXPO_PUBLIC_':'NEXT_PUBLIC_';
   // Only the public projection of a client's build environment is accepted.
-  if(!Object.keys(env).every(k=>k.startsWith(prefix)&&!/(?:SECRET|_TOKEN|SERVICE_ROLE|R2_ACCESS_KEY)/.test(k)))return false;
+  if(!Object.keys(env).every(k=>k.startsWith(prefix)&&!/(?:SECRET|_TOKEN|SERVICE_ROLE|R2_ACCESS_KEY|PLAN_(?:JOURNAL|INTENT|CHANNEL)_)/.test(k)))return false;
   const flags=prefix+'PLAN_';
   const groups=native?['WRITES','MEDIA','PHOTO','REPORT']:['WRITES','MEDIA','PHOTO'];
   if(env[flags+'SYNC_V3_ORG']!==org||!groups.every(k=>env[flags+k+'_V3_ORG']===org&&
@@ -133,7 +133,7 @@ function webOnlyRun(run,sha){
 const only=(value,keys)=>object(value)&&Object.keys(value).every(key=>keys.includes(key));
 function androidOnly(input){
   const {sha,push,dispatch,nativeChanged}=input;
-  if(!only(input,['org','site','sha','apiOrigin','server','web','android','batch','store','command','source',
+  if(!only(input,['org','site','sha','apiOrigin','server','web','android','batch','store','command','source','journal',
     'nativeChanged','push','dispatch','pushRun'])||
     !only(input.android,['sha','platform','env','channel','projectId','runtimeVersion']))return false;
   if(push?.ref!=='refs/heads/main'||push.after!==sha||push.head_commit?.id!==sha||
@@ -154,6 +154,48 @@ function androidOnly(input){
     dispatch.event==='workflow_dispatch'&&webOnlyRun(input.pushRun,sha);
 }
 
+// Compare the non-secret observations of the cron, reader and fence with
+// the pinned private endpoint. The signing keys stay on their own services.
+// An independent replay, durable promotion and rollback still need live tests.
+function scheduleReady({org,site,server:{env},command:c,store,journal,batch}){
+  try{
+    const observed=Object.keys({...env,...c,...store}).some(k=>/^PLAN_(?:JOURNAL_|CHANNEL_|INTENT_)/.test(k));
+    if(!observed&&journal===undefined)
+      return c.PLAN_RENEW_MODE==='active'&&c.PLAN_PRUNE_MODE==='active';
+    if(!only(journal,['reader','fence','origin','pin','cron'])||journal.cron!=='* * * * *'||
+      !object(journal.reader)||!object(journal.fence)||c.PLAN_RENEW_MODE!=='journal-v1'||
+      c.PLAN_PRUNE_MODE!==undefined||c.PLAN_WRITES_V3_MODE!=='active'||c.PLAN_ACCOUNT_MODE!=='projection-v1'||
+      c.PLAN_JOURNAL_MODE!=='independent-v1'||env.PLAN_JOURNAL_MODE!==c.PLAN_JOURNAL_MODE||
+      c.PLAN_HEAD_BATCH_MODE!=='active'||c.PLAN_HEAD_BATCH_LAYERS!=='packed-v1'||
+      c.PLAN_HEAD_BATCH_PIN!==batch.pin||c.PLAN_HEAD_BATCH_ORIGIN!==batch.origin||
+      c.PLAN_STORAGE_DUAL_MODE!=='eu-v1'||env.PLAN_STORAGE_DUAL_MODE!==c.PLAN_STORAGE_DUAL_MODE||
+      env.PLAN_PDF_EU_MODE!=='inventory-v1'||env.BT_EU_MODE!=='active'||
+      !/^[0-9a-f]{64}$/.test(env.PLAN_STORAGE_DUAL_PIN)||env.PLAN_STORAGE_DUAL_PIN!==c.PLAN_STORAGE_DUAL_PIN||
+      typeof env.PLAN_JOURNAL_READ_PG!=='string'||!env.PLAN_JOURNAL_READ_PG.trim())return false;
+    const {reader,fence,origin,pin}=journal;
+    if(typeof origin!=='string'||!/^https:\/\/[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.vercel\.app$/.test(origin)||
+      origin===batch.origin||createHash('sha256').update(origin).digest('hex')!==pin||
+      reader.PLAN_ACCOUNT_MODE!=='projection-v1'||reader.PLAN_LIVE_READS_V3_MODE!=='active')return false;
+    const link=(target,role)=>target.PLAN_CHANNEL_ROLE===role&&target.PLAN_CHANNEL_ORIGIN===origin&&
+      target.PLAN_CHANNEL_PIN===pin;
+    if(!link(env,'ingress')||!link(c,'writer')||!link(fence,'fence'))return false;
+    const floor=JSON.parse(env.PLAN_JOURNAL_READ_MINIMUM);
+    const pilot=JSON.parse(c.PLAN_COMMAND_PILOT),guard=JSON.parse(fence.PLAN_FENCE_SCOPE);
+    if(![floor,pilot,guard].every(x=>x.org===org&&x.site===site)||
+      guard.journal!=='independent-v1'||guard.baseline!==batch.baseline||pilot.baseline!==batch.baseline||
+      reader.PLAN_COMMAND_PILOT!==c.PLAN_COMMAND_PILOT||!Array.isArray(pilot.admissions)||!pilot.admissions.length||
+      floor.epoch!==batch.baseline||!uuid(floor.generation)||!/^[a-f0-9]{64}$/.test(floor.digest)||
+      typeof floor.revision!=='string'||!/^(0|[1-9][0-9]{0,18})$/.test(floor.revision)||
+      BigInt(floor.revision)>9223372036854775807n)return false;
+    if([env,c,reader,fence,store].some(x=>Object.keys(x).some(k=>
+      /^PLAN_(?:JOURNAL_PROJECT|INTENT_|SUBCONTRACTOR_)/.test(k)||
+      (x!==env&&/^PLAN_JOURNAL_READ_(?:PG|MINIMUM)$/.test(k)))))return false;
+    return [env,reader].every(x=>x.PLAN_JOURNAL_READ_MODE==='primary-v1'&&
+      x.PLAN_JOURNAL_SYNC_MODE==='complete-v1'&&x.PLAN_JOURNAL_PROGRESS_MODE==='sheet-v1'&&
+      x.PLAN_JOURNAL_PHOTO_MODE==='eu-v1');
+  }catch{return false;}
+}
+
 // Preflight only. This neither dispatches nor certifies delivery. For OTA
 // include pushRun with its GitHub jobs and the planned manual dispatch.
 export function inspectWebAndroidRelease(input){
@@ -165,7 +207,7 @@ export function inspectWebAndroidRelease(input){
       input.server.env.PLAN_READER_V3_KV_LAYOUT!=='packed-v1'||
       input.store?.PLAN_KV_LAYOUT!=='packed-v1'||input.command?.PLAN_KV_LAYOUT!=='packed-v1'||
       input.command?.PLAN_PROJECTION_MODE!=='compact'||input.command?.PLAN_PUBLICATION_MODE!=='directory'||
-      input.command?.PLAN_RENEW_MODE!=='active'||input.command?.PLAN_PRUNE_MODE!=='active')blocked.push('storage');
+      !scheduleReady(input))blocked.push('storage');
     // Public build flags are not permissions. Reject a partial rollout
     // before a client can enqueue work the authenticated server will refuse.
     // The operator verifies private actor pins independently on both Workers.

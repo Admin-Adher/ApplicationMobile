@@ -2,6 +2,8 @@ import { createHash,createHmac,randomBytes } from 'node:crypto';
 import { verifiedBearer } from './server-auth';
 import { planReaderSite,readPlanJson } from './plan-reader-v3';
 import { checkRateLimit } from './rateLimit';
+import {configuredJournalPort} from '../../cloudflare/plan-journal-channel-v3.mjs';
+import type { PlanCommandPort } from './plan-command-intent-v3';
 
 const keys={
   'assigned-lift':['operation','reserve','baseVersion','fromStatus','reason'],
@@ -44,7 +46,10 @@ function valid(kind:Command,data:Record<string,unknown>) {
 
 // Each server route has one fixed command and key set. Actor, client and scope come
 // from the authenticated request and server configuration. No mutation retry.
-async function send(kind:Command,request:Request):Promise<Response> {
+async function dispatch(kind:Command,request:Request,port?:PlanCommandPort):Promise<Response> {
+  const started=Date.now();
+  const configured=()=>port!==undefined||Object.keys(process.env).some(k=>k.startsWith('PLAN_JOURNAL_'));
+  const journal=configured();
   const path='/private/plan-v3/'+kind;
   const assigned=kind==='assigned-lift';
   const limit=kind==='read-progress'?16384:kind==='progress'?1024000:kind==='delete'||assigned?4096:65536;
@@ -56,6 +61,23 @@ async function send(kind:Command,request:Request):Promise<Response> {
     process.env.PLAN_SYNC_V3_MODE!=='active'||!org||!uuid.test(org)||!site||!origin||!endpoint.test(origin)||
     !secret||!/^([a-f0-9]{64})$/.test(secret)||secret===process.env.BUILDTRACK_PLAN_SYNC_SECRET||
     secret===process.env.BUILDTRACK_PLAN_READER_SECRET)return reject();
+  const progress=journal&&kind==='read-progress';
+  const ready=()=>configured()===journal&&(!journal||(
+    (progress?process.env.PLAN_JOURNAL_PROGRESS_MODE==='sheet-v1':
+      !!port&&typeof port.record==='function'&&typeof port.receipt==='function')&&
+    process.env.PLAN_JOURNAL_MODE==='independent-v1'&&process.env.PLAN_JOURNAL_READ_MODE==='primary-v1'&&
+    process.env.PLAN_JOURNAL_SYNC_MODE==='complete-v1'&&!!process.env.PLAN_JOURNAL_READ_PG&&
+    !!process.env.PLAN_JOURNAL_READ_MINIMUM&&process.env.PLAN_LIVE_READS_V3_MODE==='active'&&
+    process.env.PLAN_WRITES_V3_MODE==='active'&&process.env.PLAN_READER_V3_MODE==='active'&&
+    process.env.PLAN_SYNC_V3_MODE==='active'&&process.env.PLAN_READER_V3_ORG===org&&planReaderSite()===site&&
+    process.env.BUILDTRACK_PLAN_COMMAND_ORIGIN===origin&&process.env.BUILDTRACK_PLAN_COMMAND_SECRET===secret&&
+    process.env.PLAN_SUBCONTRACTOR_LIFTS===undefined&&process.env.PLAN_SUBCONTRACTOR_SYNC===undefined&&
+    endpoint.test(process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN??'')&&
+    process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN!==origin&&
+    process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN===process.env.BUILDTRACK_PLAN_SYNC_ORIGIN&&
+    process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN===process.env.BUILDTRACK_PLAN_READER_ORIGIN&&
+    Date.now()>=started&&Date.now()-started<55000));
+  if(!ready()||journal&&assigned)return reject();
   if(assigned){
     const live=process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN;
     const reader=process.env.BUILDTRACK_PLAN_READER_SECRET,sync=process.env.BUILDTRACK_PLAN_SYNC_SECRET;
@@ -67,10 +89,10 @@ async function send(kind:Command,request:Request):Promise<Response> {
   const type=request.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   const client=request.headers.get('x-buildtrack-client'),protocol=request.headers.get('x-buildtrack-media-protocol');
   const build=request.headers.get('x-buildtrack-build');
-  if(!client||!['android','ios','web'].includes(client)||(assigned&&client==='ios')||!protocol||!/^[1-9]\d{0,7}$/.test(protocol)||
+  if(!client||!['android','ios','web'].includes(client)||((assigned||journal)&&client==='ios')||!protocol||!/^[1-9]\d{0,7}$/.test(protocol)||
       (client==='android'&&(!build||!/^[1-9]\d{0,9}$/.test(build))))return reject(426);
   if(type!=='application/json'||!request.body||request.headers.has('content-encoding'))return reject(400);
-  const input=await readPlanJson(new Response(request.body,{headers:request.headers}),request.signal,limit,assigned)
+  const input=await readPlanJson(new Response(request.body,{headers:request.headers}),request.signal,limit,assigned||journal)
     .catch(()=>null);
   if(!record(input)||!valid(kind,input))return reject(400);
   try{
@@ -79,14 +101,25 @@ async function send(kind:Command,request:Request):Promise<Response> {
     if(!identity)return reject(401);
     const {authUser,token}=identity;
     const actor=authUser.id;
-    if(typeof actor!=='string'||!uuid.test(actor)||(assigned?authUser.is_anonymous!==false:authUser.is_anonymous)||
+    if(typeof actor!=='string'||!uuid.test(actor)||(assigned||journal?authUser.is_anonymous!==false:authUser.is_anonymous)||
        record(input.event)&&input.event.actor_id!=null&&input.event.actor_id!==actor)return reject(403);
     if(!checkRateLimit('plan-write:'+actor,30,60000).allowed)return reject(429);
     request.signal.throwIfAborted();
-    const body=JSON.stringify({org,site,actor,client,protocol,build:client==='android'?build:null,credential:digest(token),input});
+    if(!ready())return reject();
+    const signal=AbortSignal.timeout(journal?Math.max(1,started+55000-Date.now()):55000);
+    if(progress){
+      const {readJournalProgress}=await import('./plan-journal-progress-v3');
+      return await readJournalProgress({query:{actor,org,site,plan:input.plan as string,sourceRef:input.sourceRef as string},
+        client,protocol,build,token,ready,signal:AbortSignal.any([signal,request.signal])});
+    }
+    const intent=journal?await (await import('./plan-command-intent-v3')).beginCommandIntent(
+      port!,kind,org,site,actor,input,AbortSignal.any([signal,request.signal])):undefined;
+    request.signal.throwIfAborted();
+    if(!ready()||signal.aborted||journal!==!!intent)return reject();
+    const body=JSON.stringify({org,site,actor,client,protocol,build:client==='android'?build:null,credential:digest(token),input,
+      ...(intent?{journal:intent.journal}:{})});
     const time=String(Date.now()),nonce=randomBytes(16).toString('hex');
     const sig=createHmac('sha256',secret).update(['POST',path,time,nonce,digest(body)].join('\n')).digest('hex');
-    const signal=AbortSignal.timeout(55000);
     // After dispatch cancellation cannot establish whether the commit landed.
     const response=await fetch(origin+path,{method:'POST',cache:'no-store',redirect:'error',signal,body,
       headers:{'content-type':'application/json',authorization:'Bearer '+token,'x-bt-time':time,'x-bt-nonce':nonce,'x-bt-sig':sig}});
@@ -105,9 +138,14 @@ async function send(kind:Command,request:Request):Promise<Response> {
       return Response.json({actor,org,site,plan:input.plan,sourceRef:input.sourceRef,
         document:{elements,calibrations,billed:{}}},{headers});
     }
-    const ack=await readPlanJson(response,signal,4096,assigned);
+    const ack=await readPlanJson(response,signal,4096,assigned||journal);
     if(!record(ack)||!record(ack.result)||(ack.refresh!=='published'&&ack.refresh!=='pending')||
       ack.operation!==input.operation||ack.actor!==actor||typeof ack.result.status!=='string')return reject();
+    if(intent){
+      if(!ready()||signal.aborted||ack.refresh!=='published')return reject();
+      await intent.confirm(ack,signal);
+      if(!ready()||signal.aborted)return reject();
+    }
     const {refresh,result}=ack;
     const {status,replayed,version,current_version,plan_number}=result;
     if(assigned&&status==='ok'&&version!==Number(input.baseVersion)+2)return reject();
@@ -127,6 +165,17 @@ async function send(kind:Command,request:Request):Promise<Response> {
     return Response.json({refresh,result:{reserve_id:input.reserve,status,version,
       ...(kind==='create'&&status==='ok'?{plan_number}:{}),
       ...(status==='version_conflict'?{current_version}:{})}},{headers});
+  }catch{return reject();}
+}
+
+// Compose the port on the server only. A request or a route context cannot
+// select the private controller. Partial configuration always stays closed.
+export const createPlanCommandSender=(port?:PlanCommandPort)=>(kind:Command,request:Request)=>
+  dispatch(kind,request,port);
+async function send(kind:Command,request:Request){
+  try{
+    const port=configuredJournalPort(process.env,'ingress') as PlanCommandPort|undefined;
+    return await dispatch(kind,request,port);
   }catch{return reject();}
 }
 

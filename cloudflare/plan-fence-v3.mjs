@@ -1,5 +1,6 @@
 // Online readers and commands only. Import, maintenance and recovery require
 // separate operator controls. This service cannot create or release any hold.
+import {independentFence} from './plan-journal-fence-v3.mjs';
 import {randomBytes} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
 import {id,uuid} from './plan-photo-types-v3.mjs';
@@ -99,7 +100,7 @@ async function inspect(bindings,scope,claim,row) {
           'resources','drainedAt','protectedThrough','inFlight'])&&
           Object.entries(query).every(([k,v])=>result[k]===v)&&fresh(result.observed,start)&&
           result.hold===scope.holds[domain]&&result.status==='held'&&result.release==='quarantine-and-drain'&&
-          same(result.resources,resources[domain])&&result.inFlight===0&&
+          same(result.resources,scope.journal&&domain==='control'?resources.control.filter(x=>x!=='d1-ddl'):resources[domain])&&result.inFlight===0&&
           Number.isSafeInteger(result.drainedAt)&&result.drainedAt>0&&result.drainedAt<=Math.min(start,row.started*1000)&&
           Number.isSafeInteger(result.protectedThrough)&&result.protectedThrough>=row.deadline);
         return [result.hold,result.drainedAt,result.protectedThrough];
@@ -110,7 +111,7 @@ async function inspect(bindings,scope,claim,row) {
 
 export async function verifyPlanFence(env,claim,Pool) {
   const start=Date.now();
-  let pool,conn,validUntil,committed=false;
+  let pool,conn,validUntil,kind,committed=false;
   try {
     const raw=env.PLAN_FENCE_SCOPE;
     check(typeof raw==='string'&&raw.length<=2048);
@@ -118,11 +119,22 @@ export async function verifyPlanFence(env,claim,Pool) {
     const bindings={control:env.PLAN_CONTROL_GUARD,ingress:env.PLAN_INGRESS_GUARD,storage:env.PLAN_STORAGE_GUARD};
     const db=env.PLAN_DB,connectionString=env.PLAN_FENCE_PG?.connectionString;
     const remote=env.PLAN_FENCE_MODE==='epoch-v1';
+    const journal=scope.journal==='independent-v1';
+    const independent=env.PLAN_JOURNAL_FENCE;
+    check(journal?typeof independent?.observe==='function'&&!Object.values(bindings).includes(independent):
+      independent===undefined);
+    let permit=null;
+    if(journal&&claim?.operation!=='authorize'){
+      check(exact(claim,[...fields,'grant']));
+      permit=structuredClone(claim.grant);
+      const {grant,...base}=claim;
+      claim=base;
+    }
     check(remote?env.PLAN_FENCE_PG===undefined:
       env.PLAN_FENCE_MODE===undefined&&env.PLAN_FENCE_SECRET===undefined&&env.PLAN_FENCE_ORIGIN===undefined&&
       typeof connectionString==='string'&&/^postgres(?:ql)?:\/\//.test(connectionString)&&
       typeof scope.login==='string'&&/^[a-z][a-z0-9_]{0,62}$/.test(scope.login));
-    check(JSON.stringify(scope)===raw&&exact(scope,['org','site','baseline','holds',...(remote?[]:['login'])])&&
+    check(JSON.stringify(scope)===raw&&exact(scope,['org','site','baseline','holds',...(remote?[]:['login']),...(journal?['journal']:[])])&&
       uuid(scope.org)&&id(scope.site)&&uuid(scope.baseline)&&exact(scope.holds,domains)&&
       domains.every(d=>uuid(scope.holds[d])&&typeof bindings[d]?.inspectExclusion==='function')&&
       new Set(Object.values(scope.holds)).size===domains.length&&new Set(Object.values(bindings)).size===domains.length&&
@@ -141,10 +153,13 @@ export async function verifyPlanFence(env,claim,Pool) {
     // A revoke and re-enroll changes the epoch even for an identical scope.
     const witness=remote?await fenceObservation(env,scope):await primary(conn,scope);
     const first=await owner(db,claim);
+    const pin=journal?await independentFence(independent,claim,first.active,permit):null;
     const before=await inspect(bindings,scope,claim,first);
     check(same(before,await inspect(bindings,scope,claim,first)));
     if(!remote)check(await primary(conn,scope)===witness);
     check(same(first,await owner(db,claim)));
+    if(journal)check(same(pin,await independentFence(independent,claim,first.active,permit)));
+    kind=journal?{journalFenced:true}:{ddlFenced:true};
     if(remote)check(await fenceObservation(env,scope)===witness);
     else check((await conn.query('COMMIT'))?.command==='COMMIT');
     committed=true;
@@ -157,6 +172,6 @@ export async function verifyPlanFence(env,claim,Pool) {
   }
   const now=Date.now();
   check(now>=start&&now-start<8000&&validUntil>now);
-  return {...claim,validUntil,ddlFenced:true,legacyRoutesFenced:true,sourceWritesFenced:true,
+  return {...claim,validUntil,...kind,legacyRoutesFenced:true,sourceWritesFenced:true,
     mediaWritersFenced:true,membershipsFenced:true,reviewsFenced:true,liveReadersOnly:true};
 }

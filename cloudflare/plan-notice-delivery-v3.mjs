@@ -4,6 +4,7 @@ import {isDeepStrictEqual as same} from 'node:util';
 import {privateNoticePilot} from './plan-notice-runtime-v3.mjs';
 import {createConsentGuard} from './plan-consent-guard-v3.mjs';
 import {noticeEndpoints} from './plan-notice-authority-v3.mjs';
+import {withNoticeJournal,journalNoticeEnv} from './plan-journal-notice-runtime-v3.mjs';
 import {sendExpoBatch,templates} from './plan-notice-expo-send-v3.mjs';
 import {networkIsolated} from './plan-network-access-v3.mjs';
 
@@ -75,35 +76,43 @@ export async function deliveryRpc(Pool,env,args){
       attempt.org===pilot.org&&attempt.site===pilot.site&&attempt.baseline===pilot.baseline&&
       ready.every(k=>proof[k]===true)&&lease.claim===claim&&lease.expires>Date.now()&&
       Object.hasOwn(templates,template)&&template===(lease.summary?'summary':attempt.kind));
-    const connections=[env.PLAN_CONSENT_PRIMARY,env.PLAN_CONSENT_PROJECTION,env.PLAN_NOTICE_TICKETS]
-      .map(b=>b?.connectionString);
+    journalNoticeEnv(env,'delivery');
+    const connections=[env.PLAN_CONSENT_PRIMARY,env.PLAN_CONSENT_PROJECTION,env.PLAN_NOTICE_TICKETS,
+      env.PLAN_JOURNAL_READ].map(b=>b?.connectionString);
     check(connections.every(c=>typeof c==='string'&&/^postgres(?:ql)?:\/\//.test(c))&&
-      new Set(connections).size===3);
+      new Set(connections).size===connections.length);
     for(const connectionString of connections)pools.push(new Pool({connectionString,max:1,
       connectionTimeoutMillis:1000,query_timeout:1500}));
-    const [pool,projectionPool,tickets]=pools;
+    const [pool,projectionPool,tickets,journal]=pools;
+    journal.on?.('error',()=>{ /* pg discards a broken idle socket. */ });
     const guard=createConsentGuard({pool,projectionPool,pilot,endpointKey,db,fence});
     const scope=[claim,pilot.org,pilot.site,pilot.baseline,endpointSet,lease];
     ledger=await tickets.connect();
     const {rows}=await ledger.query(preflight,scope);
     check(rows.length===1&&rows[0].ok===1);
+    // Check once before irreversible consumption to avoid wasting a claim
+    // during an outage. Only the second transaction protects the handoff.
+    await withNoticeJournal(journal,attempt,lease.expires,AbortSignal.timeout(1500),()=>null);
     const report=await guard.consume(job,async handoff=>{
-      const {rows,signal}=handoff;
-      check(handoff.claim===claim&&handoff.template===template&&rows.length===proof.destinations&&
-        rows.every(r=>r.sole===true&&r.kind==='expo'));
-      const verified=noticeEndpoints(endpointKey,attempt,rows);
-      check(verified.endpointSet===endpointSet&&verified.target===attempt.target&&!signal.aborted);
-      const sealed=[...scope,JSON.stringify(verified.versions)];
-      const veto=await ledger.query(current,sealed);
-      check(veto.rows.length===1&&veto.rows[0].ok===1&&Date.now()<lease.expires);
-      const outcomes=await sendExpoBatch({tokens:rows.map(r=>r.address),template,signal,expo,expoAccessToken});
-      // Preserve even a partial outcome. An expired or lost acknowledgement
-      // can never release the consumed claim for a second submission.
-      const records=outcomes.map(r=>({ticket:r.ticket??null,invalid:r.invalid===true}));
-      const saved=await ledger.query(persist,[...sealed,JSON.stringify(records)]);
-      check(saved.rowCount===rows.length);
-      const declined=records.filter(r=>r.invalid).length;
-      return {claim,accepted:records.length-declined,declined};
+      const {rows}=handoff;
+      const deliver=async signal=>{
+        check(handoff.claim===claim&&handoff.template===template&&rows.length===proof.destinations&&
+          rows.every(r=>r.sole===true&&r.kind==='expo'));
+        const verified=noticeEndpoints(endpointKey,attempt,rows);
+        check(verified.endpointSet===endpointSet&&verified.target===attempt.target&&!signal.aborted);
+        const sealed=[...scope,JSON.stringify(verified.versions)];
+        const veto=await ledger.query(current,sealed);
+        check(veto.rows.length===1&&veto.rows[0].ok===1&&Date.now()<lease.expires);
+        const outcomes=await sendExpoBatch({tokens:rows.map(r=>r.address),template,signal,expo,expoAccessToken});
+        // Preserve even a partial outcome. An expired or lost acknowledgement
+        // can never release the consumed claim for a second submission.
+        const records=outcomes.map(r=>({ticket:r.ticket??null,invalid:r.invalid===true}));
+        const saved=await ledger.query(persist,[...sealed,JSON.stringify(records)]);
+        check(saved.rowCount===rows.length);
+        const declined=records.filter(r=>r.invalid).length;
+        return {claim,accepted:records.length-declined,declined};
+      };
+      return withNoticeJournal(journal,attempt,lease.expires,handoff.signal,deliver);
     });
     finished=true;
     return report;

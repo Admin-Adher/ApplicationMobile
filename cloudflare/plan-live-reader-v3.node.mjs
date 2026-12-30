@@ -33,7 +33,12 @@ async function setup(t,compact=false){
     PLAN_FENCE:{async verifyFence(claim){
       assert.equal(claim.operation,'authorize');
       calls.push('fence');
-      return {...await opts.verifyExternalFence(claim),liveReadersOnly:true,...mode.fence};
+      const proof={...await opts.verifyExternalFence(claim),liveReadersOnly:true};
+      if(env.PLAN_JOURNAL_READ_MODE==='primary-v1'){
+        delete proof.ddlFenced;
+        proof.journalFenced=true;
+      }
+      return {...proof,...mode.fence};
     }}};
   const secrets=[env.PLAN_READER_SECRET,env.PLAN_MEDIA_SECRET,env.PLAN_SYNC_SECRET,env.PLAN_SYNC_SECRET,env.PLAN_PHOTO_SECRET];
   const inputs=[{plan,compare:false},{plans:[{id:plan,ref:x.list('site_plans')[0][2].uri}]},
@@ -476,4 +481,50 @@ test('full journal sync omits no bodies, rejects hints at the Worker and binds p
   assert.equal(new Set(calls).size,calls.length);
   p.next=()=>null;p.releases.length=0;
   assert.notEqual((await x.run('photo')).status,200);
+});
+
+test('progress requires projected live rights on the same PDF and the exact independent document',async t=>{
+  const {createPlanJournalReader,buildPlanJournalManifest}=await import('./plan-journal-projection-v3.mjs');
+  const {progressViewFromMirror}=await import('./plan-journal-progress-v3.mjs');
+  const x=await setup(t,true),p=projection(x);
+  const generation=x.sql.prepare("SELECT gen FROM bt_generations WHERE state='active'").get().gen;
+  const scope={org,site,epoch:x.opts.pilot.baseline,revision:'0',generation};
+  const source=await progressViewFromMirror(x.opts.db,{actor,org,site,plan,compare:false},await x.open());
+  const {head,manifest}=buildPlanJournalManifest(scope,[source]);
+  x.sql.exec(readFileSync(new URL('./plan-journal-projection-v3.sql',import.meta.url),'utf8'));
+  x.sql.prepare('INSERT INTO bt_plan_journal_manifests(gen,epoch,revision,manifest) VALUES(?,?,?,?)')
+    .run(generation,scope.epoch,scope.revision,manifest);
+  Object.assign(x.env,{PLAN_JOURNAL_READ_MODE:'primary-v1',PLAN_JOURNAL_SYNC_MODE:'complete-v1',
+    PLAN_JOURNAL_PROGRESS_MODE:'sheet-v1'});
+  const request=(patch={},config={})=>{
+    const route='/private/plan-v3/read-progress',body=JSON.stringify({...source.query,...patch});
+    process.env.PLAN_LIVE_READS_V3_MODE='active';
+    process.env.BUILDTRACK_PLAN_LIVE_READER_ORIGIN=origin;
+    return x.send(new Request(origin+route,{method:'POST',body,
+      headers:signedReaderHeaders(origin,x.env.PLAN_READER_SECRET,route,body,token)}),config);
+  };
+  const reply=await request();
+  assert.equal(reply.status,200);
+  assert.deepEqual(p.releases,[false,false]);
+  assert.ok(Number(reply.headers.get('x-bt-journal-until'))>Date.now());
+  const envelope=await reply.json();
+  assert.equal(envelope.payload,source.payload);
+  const read=(item,query=source.query)=>createPlanJournalReader({minimum:head,pool:{
+    async query({values}){return {command:'SELECT',rowCount:1,
+      rows:[{proof:{...head,challenge:values[2],observedAt:Date.now()}}]};},
+  }}).read(query,()=>item,new AbortController().signal);
+  const document={elements:[],calibrations:{},billed:{}};
+  assert.deepEqual((await read(envelope)).document,document);
+  for(const field of ['PLAN_ACCOUNT_MODE','PLAN_JOURNAL_PROGRESS_MODE','PLAN_JOURNAL_READ_MODE','PLAN_JOURNAL_SYNC_MODE'])
+    assert.notEqual((await request({},{[field]:undefined})).status,200);
+  for(const edit of [{org:randomUUID()},{site:'other'},{actor:randomUUID()},{plan:'other'},
+      {sourceRef:'other'},{compare:false}]){
+    assert.notEqual((await request(edit)).status,200);
+    await assert.rejects(read(envelope,{...source.query,...edit}));
+  }
+  await assert.rejects(read({...envelope,generation:randomUUID()}));
+  await assert.rejects(read({...envelope,payload:envelope.payload.replace('"parts":null','"parts":{}')}));
+  p.releases.length=0;
+  p.next=()=>null;
+  assert.notEqual((await request()).status,200);
 });

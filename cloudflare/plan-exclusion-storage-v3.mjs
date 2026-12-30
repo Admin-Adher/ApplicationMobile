@@ -1,6 +1,7 @@
 // Deny-only private drivers for the pilot. Source locks, an immutable
 // packed snapshot and the primary job seals have distinct authorities.
 // Inventory hashes or elapsed PUT lifetimes alone never grant a hold.
+import {dualStorage} from './plan-exclusion-storage-v3.dual.mjs';
 import {sealParts} from './plan-exclusion-storage-v3.parts.mjs';
 import {storageHeadBatch} from './plan-exclusion-storage-v3.heads.mjs';
 import {probeUploads} from './plan-exclusion-storage-v3.uploads.mjs';
@@ -21,15 +22,18 @@ const exact=(v,keys)=>v&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.
 const resources=['r2-writers','kv-writers','signed-uploads','media-jobs'];
 const common=['org','site','domain','resource','adapter','installation','challenge'];
 
-const primary=`select private.plan_storage_source_v3($1,$2,$3,$4,$5) as source
+const primary=`select plan_storage_api_v3.plan_storage_source_v3($1,$2,$3,$4,$5) as source
   from pg_catalog.pg_roles r where r.rolname=session_user and current_user=session_user
     and r.rolname::text=$6 and r.rolcanlogin and not r.rolsuper and not r.rolbypassrls
     and not r.rolcreatedb and not r.rolcreaterole and not r.rolreplication
     and r.rolname not in ('anon','authenticated','service_role','authenticator','postgres')
     and not exists(select from pg_catalog.pg_auth_members m where m.member=r.oid)
-    and not exists(select from pg_catalog.pg_proc p where p.pronamespace='private'::regnamespace
-      and p.oid<>'private.plan_storage_source_v3(uuid,text,uuid,text,bigint)'::regprocedure
-      and has_function_privilege(r.oid,p.oid,'EXECUTE'))
+    and not has_schema_privilege(r.oid,'private','USAGE')
+    and not has_schema_privilege(r.oid,'plan_storage_api_v3','CREATE')
+    and not exists(select from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid=p.pronamespace
+      where left(n.nspname,3)<>'pg_' and n.nspname<>'information_schema'
+      and p.oid<>'plan_storage_api_v3.plan_storage_source_v3(uuid,text,uuid,text,bigint)'::regprocedure
+      and has_schema_privilege(r.oid,p.pronamespace,'USAGE') and has_function_privilege(r.oid,p.oid,'EXECUTE'))
     and not exists(select from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace
       where n.nspname in ('private','public','auth','storage') and c.relkind in ('r','p','v','f')
         and (has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
@@ -174,12 +178,50 @@ async function locks(env,objects,send){
   }finally{await response.body?.cancel().catch(()=>{});}
 }
 
-async function originals(env,scope,{objects,entries:catalog},AwsClient,send){
+// The three independently scoped service calls arrive at one custody DO.
+// Only their simultaneous, identical EU HEAD work is shared. Keep pending
+// waiters only. Remove the round before sending, never retain a proof,
+// and fail all participants on an incomplete or inconsistent observation.
+function headRounds(){
+  const waiting=new Map();
+  return async(round,q,seal,batch)=>{
+    let group=waiting.get(round);
+    if(!group){
+      group={seal,started:Date.now(),claims:new Map(),waiters:[]};
+      waiting.set(round,group);
+      group.timer=setTimeout(()=>{
+        waiting.delete(round);
+        for(const w of group.waiters)w.reject(Error('PLAN_STORAGE_CLOSED'));
+      },1800);
+    }
+    const remove=()=>{clearTimeout(group.timer);waiting.delete(round);};
+    try{
+      check(group.seal===seal&&!group.claims.has(q.resource)&&
+        ![...group.claims.values()].some(p=>p.challenge===q.challenge)&&
+        Date.now()>=group.started&&Date.now()-group.started<1800);
+      group.claims.set(q.resource,q);
+      if(group.claims.size<3)return new Promise((resolve,reject)=>group.waiters.push({resolve,reject}));
+      remove();
+      const claims=['r2-writers','signed-uploads','media-jobs'].map(name=>group.claims.get(name));
+      check(claims.every(Boolean));
+      await batch.verify(digest(JSON.stringify([round,seal,claims])));
+      for(const w of group.waiters)w.resolve();
+    }catch{
+      if(waiting.get(round)===group)remove();
+      for(const w of group.waiters)w.reject(Error('PLAN_STORAGE_CLOSED'));
+      deny();
+    }
+  };
+}
+
+async function originals(env,scope,{objects,entries:catalog},AwsClient,send,join){
   const batch=storageHeadBatch(env,scope,catalog,send);
   if(batch){
     const before=await locks(env,objects,send);
-    await batch.verify();
+    if(join)await join(before,batch);
+    else await batch.verify();
     check(await locks(env,objects,send)===before);
+    if(join)check(storageHeadBatch(env,scope,catalog,send)?.seal===batch.seal);
     return digest(JSON.stringify([before,batch.seal]));
   }
   // No local R2 binding: it would not prove identity with the API bucket.
@@ -199,7 +241,8 @@ async function originals(env,scope,{objects,entries:catalog},AwsClient,send){
 
 export function createStorageDriver(storage,env,Pool,AwsClient,send=globalThis.fetch){
   const sql=(stmt,...args)=>storage.sql.exec(stmt,...args).toArray();
-  const invoke=async(method,input)=>{
+  const together=headRounds();
+  const invoke=async(method,input,round)=>{
     let pool,quarantine;
     try{
       const start=Date.now(),{scope,raw,connectionString}=settings(env);
@@ -230,24 +273,29 @@ export function createStorageDriver(storage,env,Pool,AwsClient,send=globalThis.f
           sql('UPDATE originals SET closed=1 WHERE resource=? AND installation=?',q.resource,q.installation);
         });
       }
+      const dual=dualStorage(env,'driver');
       pool=new Pool({connectionString,max:1,connectionTimeoutMillis:1500,query_timeout:2500});
       const initial=await source(pool,scope,env);
       const packed=q.resource==='kv-writers',uploads=q.resource==='signed-uploads';
       const needsMedia=uploads||q.resource==='media-jobs';
+      if(round!==undefined)check(inspect&&!packed&&hex(round));
       if(needsMedia)check(initial.media&&!initial.pending);
       if(uploads)await probeUploads(env,scope,send);
-      const stamp=packed?await packedRoutes(env,send):await originals(env,scope,initial,AwsClient,send);
-      const fingerprint=digest(JSON.stringify([raw,stamp,initial.fingerprint]));
+      const join=dual&&round!==undefined?(before,batch)=>together(round,q,digest(JSON.stringify([
+        raw,q.hold,q.baseline,dual.pin,initial.fingerprint,initial.media,initial.pending,before,batch.seal])),batch):undefined;
+      const stamp=packed?await packedRoutes(env,send):await originals(env,scope,initial,AwsClient,send,join);
+      const fingerprint=digest(JSON.stringify([raw,stamp,initial.fingerprint,...(dual?[dual.pin]:[])]));
       if(packed)await sealParts(storage,env,initial.entries,fingerprint,take);
       if(packed&&take)check(await packedRoutes(env,send)===stamp);
       const current=await source(pool,scope,env);
-      check(current.fingerprint===initial.fingerprint&&
+      check(dualStorage(env,'driver')?.pin===dual?.pin&&current.fingerprint===initial.fingerprint&&
         (!needsMedia||current.media&&!current.pending)&&
         raw===settings(env).raw&&env.PLAN_STORAGE_PG?.connectionString===connectionString&&
         Date.now()>=start&&Date.now()-start<=10000);
       if(uploads){
-        // The provider lock blocks even completion of a PUT started
-        // before the rule. All keys exist and SQL forbids a new attachment.
+        // Native rules protect the selected bucket only. In dual mode
+        // old PUTs cannot change the EU copies. Legacy GETs (up to 900s)
+        // must also age out. SQL forbids new attachments in either case.
         // Also outlive the presigner TTL with a skew margin. The first
         // complete probe only starts a clock. It grants no receipt.
         const ready=storage.transactionSync(()=>{
@@ -258,7 +306,7 @@ export function createStorageDriver(storage,env,Pool,AwsClient,send=globalThis.f
           const [row]=sql('SELECT * FROM put_drain WHERE singleton=1');
           check(row?.seal===fingerprint&&row.installation===q.installation&&
             Number.isSafeInteger(row.started)&&row.started>0);
-          return start-row.started>610000;
+          return start-row.started>610000&&(!dual||start-row.started>910000);
         });
         check(ready);
       }
@@ -276,7 +324,7 @@ export function createStorageDriver(storage,env,Pool,AwsClient,send=globalThis.f
   };
   return Object.freeze({
     takeOwnership:q=>invoke('take',q),
-    inspectOwnership:q=>invoke('inspect',q),
+    inspectOwnership:(q,round)=>invoke('inspect',q,round),
     execute:q=>invoke('execute',q),
     resolve:q=>invoke('resolve',q),
   });

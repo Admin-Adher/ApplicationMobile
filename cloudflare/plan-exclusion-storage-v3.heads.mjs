@@ -2,6 +2,7 @@
 // alternate hosts, user-selected keys or exemptions from the source locks.
 import {Buffer} from 'node:buffer';
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
+import {dualStorage,euHeads} from './plan-exclusion-storage-v3.dual.mjs';
 import {jobHoldOrigin} from './plan-exclusion-jobs-v3.mjs';
 import {commandStorage} from './plan-storage-client-v3.mjs';
 import {id,uuid,safeKey,validTag} from './plan-photo-types-v3.mjs';
@@ -16,14 +17,15 @@ const short=s=>typeof s==='string'&&/^[a-f0-9]{32}$/.test(s);
 const same=(a,b)=>hex(a)&&hex(b)&&timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
 const independent=(env,k)=>!Object.keys(env).some(name=>name!==k&&env[name]===env[k]);
 
-function protocol(env,{org,site,baseline},account,bucket,source){
+function protocol(env,{org,site,baseline},account,bucket,source,dual){
   const pin=env.PLAN_HEAD_BATCH_PIN,secret=env.PLAN_STORAGE_HEAD_SECRET;
   check(env.PLAN_STORAGE_HEAD_MODE===mode&&uuid(org)&&id(site)&&uuid(baseline)&&
     short(account)&&typeof bucket==='string'&&/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket)&&
     hex(pin)&&hex(source)&&pin!==source&&hex(secret)&&independent(env,'PLAN_STORAGE_HEAD_SECRET')&&
-    env.PLAN_R2_JURISDICTION===undefined&&env.PLAN_OBJECTS===undefined&&
+    (!dual?env.PLAN_R2_JURISDICTION===undefined:source===env.PLAN_SOURCE_R2_PIN)&&env.PLAN_OBJECTS===undefined&&
     env.PLAN_R2_ACCESS_KEY_ID===undefined&&env.PLAN_R2_SECRET_ACCESS_KEY===undefined);
-  const scope=JSON.stringify([mode,path,org,site,baseline,account,bucket,source,pin]);
+  const scope=JSON.stringify([dual?'dual-heads-v1':mode,path,org,site,baseline,account,bucket,source,pin,
+    ...(dual?[dual.pin]:[])]);
   const sign=(verb,bytes)=>createHmac('sha256',Buffer.from(secret,'hex'))
     .update(scope).update('\n'+verb+'\n').update(bytes).digest('hex');
   const validate=entries=>{
@@ -48,16 +50,18 @@ function protocol(env,{org,site,baseline},account,bucket,source){
 
 // Only completely absent configuration leaves the legacy direct path selected.
 export function storageHeadBatch(env,scope,entries,send){
-  if(!Object.keys(env).some(k=>k.startsWith('PLAN_STORAGE_HEAD_')))return;
+  if(!dualStorage(env,'driver')&&!Object.keys(env).some(k=>k.startsWith('PLAN_STORAGE_HEAD_')))return;
   const origin=env.PLAN_STORAGE_HEAD_ORIGIN;
   check(jobHoldOrigin(origin)&&env.PLAN_STORAGE_HEAD_ACCESS_KEY_ID===undefined&&
     env.PLAN_STORAGE_HEAD_SECRET_ACCESS_KEY===undefined);
-  const current=()=>protocol(env,scope,env.PLAN_R2_ACCOUNT_ID,env.PLAN_R2_BUCKET,env.PLAN_SOURCE_R2_PIN);
+  const current=()=>protocol(env,scope,env.PLAN_R2_ACCOUNT_ID,env.PLAN_R2_BUCKET,env.PLAN_SOURCE_R2_PIN,dualStorage(env,'driver'));
   const config=current();
   config.validate(entries);
-  return {seal:config.seal,async verify(){
-    const start=Date.now();
-    const bytes=Buffer.from(JSON.stringify([2,start,randomBytes(16).toString('hex'),entries]));
+  return {seal:config.seal,async verify(round){
+    const start=Date.now(),random=randomBytes(16).toString('hex');
+    // Bind all participating challenges to the always-fresh request nonce.
+    const nonce=round===undefined?random:hash(JSON.stringify([random,round])).slice(0,32);
+    const bytes=Buffer.from(JSON.stringify([2,start,nonce,entries]));
     check(bytes.length<=maxBytes&&current().seal===config.seal&&origin===env.PLAN_STORAGE_HEAD_ORIGIN);
     const req=new Request(origin+path,{method:'POST',body:bytes,cache:'no-store',credentials:'omit',
       redirect:'manual',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(timeout),
@@ -92,7 +96,7 @@ async function body(req,signal){
   return data.subarray(0,n);
 }
 
-export async function inspectStorageHeads(req,env,readPin,AwsClient,send){
+export async function inspectStorageHeads(req,env,readPin,AwsClient,send,inventory){
   const reply=(status,extra={})=>new Response(null,{status,headers:{
     'cache-control':'private, no-store','cross-origin-resource-policy':'same-origin',...extra}});
   if(env.PLAN_STORAGE_HEAD_MODE!==mode)return reply(404);
@@ -104,8 +108,10 @@ export async function inspectStorageHeads(req,env,readPin,AwsClient,send){
       !['authorization','cookie','origin','referer','sec-fetch-site','access-control-request-method',
         'access-control-request-headers','x-storage-head-ack'].some(k=>h.has(k)));
     const signal=AbortSignal.any([req.signal,stop.signal,AbortSignal.timeout(timeout)]);
+    const dual=dualStorage(env,'server');
     const current=()=>protocol(env,{org:env.PLAN_READER_V3_ORG,site:env.PLAN_READER_V3_SITE,
-      baseline:env.PLAN_HEAD_BATCH_BASELINE},env.R2_ACCOUNT_ID,env.R2_BUCKET,readPin());
+      baseline:env.PLAN_HEAD_BATCH_BASELINE},dual?dual.reader:env.R2_ACCOUNT_ID,
+      dual?dual.plans:env.R2_BUCKET,readPin(),dualStorage(env,'server'));
     const config=current(),bytes=await body(req,signal);
     check(same(signature,config.sign('POST',bytes)));
     const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
@@ -121,7 +127,7 @@ export async function inspectStorageHeads(req,env,readPin,AwsClient,send){
     const access=env.PLAN_STORAGE_HEAD_ACCESS_KEY_ID,secret=env.PLAN_STORAGE_HEAD_SECRET_ACCESS_KEY;
     check(short(access)&&hex(secret)&&independent(env,'PLAN_STORAGE_HEAD_ACCESS_KEY_ID')&&
       independent(env,'PLAN_STORAGE_HEAD_SECRET_ACCESS_KEY')&&env.R2_JURISDICTION===undefined);
-    const storage=commandStorage({PLAN_R2_ACCOUNT_ID:env.R2_ACCOUNT_ID,PLAN_R2_BUCKET:env.R2_BUCKET,
+    const storage=dual?euHeads(env,dual,inventory,entries,false,AwsClient,send,signal,fresh):commandStorage({PLAN_R2_ACCOUNT_ID:env.R2_ACCOUNT_ID,PLAN_R2_BUCKET:env.R2_BUCKET,
       PLAN_R2_ACCESS_KEY_ID:access,PLAN_R2_SECRET_ACCESS_KEY:secret},AwsClient,request=>{
       fresh();
       const signed=request.headers.get('authorization')?.match(/SignedHeaders=([^, ]+)/)?.[1]?.split(';');
@@ -138,6 +144,7 @@ export async function inspectStorageHeads(req,env,readPin,AwsClient,send){
       }
     }
     await Promise.all(Array.from({length:Math.min(12,entries.length)},read));
+    if(dual)storage.finish();
     check(current().seal===config.seal&&env.VERCEL_ENV==='production'&&
       env.PLAN_STORAGE_HEAD_ACCESS_KEY_ID===access&&env.PLAN_STORAGE_HEAD_SECRET_ACCESS_KEY===secret);
     fresh();

@@ -2,6 +2,7 @@
 // primary. No journal credential or trusted minimum comes from the Worker.
 // The caller must still check the live user, grants, revocations and deadlines.
 import {createHash,randomBytes} from 'node:crypto';
+import {progressSelection,progressProjection} from './plan-journal-progress-v3.mjs';
 import {photoSelection,photoProjection} from './plan-journal-photo-v3.mjs';
 import {syncSelection,syncProjection,syncBounded} from './plan-journal-sync-v3.mjs';
 import {id,uuid} from './plan-photo-types-v3.mjs';
@@ -26,6 +27,7 @@ function head(h){
   return Object.freeze({...h});
 }
 function selection(h,q){
+  if(plain(q)&&Object.hasOwn(q,'sourceRef'))return progressSelection(h,q);
   if(plain(q)&&Object.hasOwn(q,'kind'))return syncSelection(h,q);
   if(plain(q)&&Object.hasOwn(q,'photos'))return photoSelection(h,q);
   check(exact(q,['actor','org','site','plan','compare'])&&q.org===h.org&&q.site===h.site&&
@@ -33,6 +35,7 @@ function selection(h,q){
   return sha(JSON.stringify(['/private/plan-v3/read',q.actor,q.org,q.site,q.plan,q.compare]));
 }
 function projection(q,payload,h){
+  if(Object.hasOwn(q,'sourceRef'))return progressProjection(q,payload);
   if(Object.hasOwn(q,'kind'))return syncProjection(q,payload);
   if(Object.hasOwn(q,'photos'))return photoProjection(h,q,payload);
   check(bounded(payload));
@@ -145,7 +148,7 @@ function verifyBytes(h,q,key,candidate){
   const document=JSON.parse(manifest),prefix=header(h);
   check(Array.isArray(document)&&document.length===prefix.length+1&&JSON.stringify(document)===manifest&&
     prefix.every((x,i)=>x===document[i])&&
-    (Object.hasOwn(q,'kind')?syncBounded(payload):bounded(payload)));
+    (Object.hasOwn(q,'kind')||Object.hasOwn(q,'sourceRef')?syncBounded(payload):bounded(payload)));
   const entries=index(document.at(-1));
   if(key===null)return verifyMedia(h,q,entries,payload);
   check(entries.get(key)===sha(payload));
@@ -220,6 +223,15 @@ export function createPlanJournalReader({minimum,pool}){
     }catch{deny();}
   }
   return Object.freeze({
+    // Server-only command control. This proof never authorizes a client read.
+    async readHead(signal){
+      try{
+        check(signal instanceof AbortSignal);
+        const {h}=await observe(signal);
+        check(!signal.aborted&&same(highest,h));
+        return h;
+      }catch{deny();}
+    },
     read:(q,load,signal)=>verified(q,load,signal,false),
     readMedia:(q,load,signal)=>verified(q,load,signal,true),
   });

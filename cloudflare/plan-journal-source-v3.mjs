@@ -1,3 +1,4 @@
+import {progressViewFromSource} from './plan-journal-progress-v3.mjs';
 // Private operator only. NO D1 source, client request, publication or write.
 // Creation of an initial candidate is not an approval to enroll a checkpoint.
 // The operator must keep the original snapshot frozen through independent
@@ -240,6 +241,10 @@ function pair(ctx,actor,approval,service,visible){
     const entries=JSON.parse(manifest).at(-1);
     check(entries.length===(pdf?2:1));
     ctx.entries.push(...entries);
+    if(!compare&&ctx.progressSheets&&inventory.get(plan).meta.file_type==='pdf'){
+      const view=progressViewFromSource(ctx.progressSheets,query,expected,approval);
+      ctx.entries.push(...JSON.parse(buildPlanJournalManifest(scope,[view]).manifest).at(-1));
+    }
   }
 }
 function finish({scope,entries},count){
@@ -298,7 +303,9 @@ async function mobile(c,ctx,identity,approval){
 export async function collectInitialPlanViews(options){
   try{
     const {pool,auth,verifyFrozenSource,verifyAsset,sessionsForSite}=options;
-    const {org,site,epoch,generation,snapshotId,approved,issuer,syncLists=false,photos=false}=structuredClone(options.source);
+    const {org,site,epoch,generation,snapshotId,approved,issuer,syncLists=false,photos=false,progress=false}=structuredClone(options.source);
+    check(typeof progress==='boolean'&&(progress?syncLists===true&&object(options.progressSheets):options.progressSheets===undefined));
+    const progressSheets=progress?structuredClone(options.progressSheets):undefined;
     check(typeof photos==='boolean'&&(!photos||syncLists===true&&typeof options.photoRegistry?.view==='function'
       &&typeof options.readPhotoEvidence==='function'));
     const scope=Object.freeze({org,site,epoch,revision:'0',generation});
@@ -322,7 +329,7 @@ export async function collectInitialPlanViews(options){
     }
     const freeze=async()=>{
       const pin=deferred?{deferredDigest:sha(JSON.stringify(deferred.entries)),expiry:deferred.expiry}:{};
-      check(await verifyFrozenSource(structuredClone({...scope,snapshotId,approved,syncLists,photos,...pin}))===true);
+      check(await verifyFrozenSource(structuredClone({...scope,snapshotId,approved,syncLists,photos,...(progress?{progress}:{}),...pin}))===true);
       check(!deferred||live(deferred.expiry));
     };
     await freeze();
@@ -340,10 +347,10 @@ export async function collectInitialPlanViews(options){
       const inventory=checkCatalog(scope,header,rows);
       const plans=[...inventory.keys()],pdfs=rows.filter(x=>x.meta.file_type==='pdf').length;
       const count=((plans.length+Number(syncLists))*2+Number(photos))*roster.size
-        +pdfs*approved.filter(x=>x.mediaUntil!==undefined).length;
+        +pdfs*Number(progress)*roster.size+pdfs*approved.filter(x=>x.mediaUntil!==undefined).length;
       check(count<=7500);
       if(deferred)check(deferred.entries.every(e=>inventory.has(e.plan)));
-      const ctx={scope,header,inventory,entries:[],pdfIndex:options.pdfIndex,deferred};
+      const ctx={scope,header,inventory,entries:[],pdfIndex:options.pdfIndex,deferred,progressSheets};
       const samples=[];
       for(const identity of identities){
         const {actor}=identity,approval=roster.get(actor);

@@ -1,4 +1,4 @@
-import {randomBytes,randomUUID} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {POST} from '../vercel-app/app/api/cron/plan-route-hold/route';
 
@@ -23,7 +23,15 @@ const epoch=randomUUID(),installation=randomUUID();
 const take=(resource:string)=>({org:pilot.org,site:pilot.site,domain:'ingress',resource,
   adapter:pilot.adapters[resource],installation,challenge:nonce()});
 const inspect=(resource:string)=>({...take(resource),epoch,baseline:pilot.baseline,hold:randomUUID()});
-const serverEnv={...root,PLAN_ROUTE_CONTROL_TOKEN:secret(),PLAN_ROUTE_INVENTORY:JSON.stringify(inv),PLAN_ROUTE_LIVE_SECRET:live,PLAN_ROUTE_LEGACY_SECRET:legacy,
+const journalRoutes={PLAN_JOURNAL_READ_MODE:'primary-v1',PLAN_JOURNAL_SYNC_MODE:'complete-v1',
+  PLAN_JOURNAL_PHOTO_MODE:'eu-v1',PLAN_PDF_EU_MODE:'inventory-v1'};
+const minimum={org:pilot.org,site:pilot.site,epoch:pilot.baseline,generation:randomUUID(),revision:'0',digest:secret()};
+const channelOrigin='https://controller-test-only.vercel.app';
+const serverEnv={PLAN_CHANNEL_ROLE:'ingress',PLAN_CHANNEL_ORIGIN:channelOrigin,
+  PLAN_CHANNEL_PIN:createHash('sha256').update(channelOrigin).digest('hex'),
+  PLAN_CHANNEL_KEY:secret(),PLAN_CHANNEL_PROTECTION:nonce(),PLAN_STORAGE_DUAL_MODE:'eu-v1',PLAN_STORAGE_DUAL_PIN:secret(),
+  ...root,...journalRoutes,PLAN_JOURNAL_MODE:'independent-v1',PLAN_JOURNAL_READ_PG:'fixture',
+  PLAN_JOURNAL_READ_MINIMUM:JSON.stringify(minimum),PLAN_NOTICE_V3_LEGACY:'fenced',PLAN_ROUTE_CONTROL_TOKEN:secret(),PLAN_ROUTE_INVENTORY:JSON.stringify(inv),PLAN_ROUTE_LIVE_SECRET:live,PLAN_ROUTE_LEGACY_SECRET:legacy,
   VERCEL_ENV:'production',VERCEL_GIT_COMMIT_SHA:root.PLAN_ROUTE_COMMIT,PLAN_READER_V3_ORG:pilot.org,
   PLAN_READER_V3_SITE:pilot.site,BUILDTRACK_PLAN_COMMAND_ORIGIN:command,BUILDTRACK_PLAN_COMMAND_SECRET:secret(),
   BUILDTRACK_PLAN_LIVE_READER_ORIGIN:reader,PLAN_REPORT_V3_NATIVE_MODE:'active',
@@ -40,7 +48,7 @@ async function setup(resource:string,intercept:Intercept=()=>{},change?:(req:Req
   const versions=[inv.reader,inv.command,inv.fence,pin('preview'),...Array.from({length:extra},(_,i)=>pin('other-'+i))];
   const workers=versions.map((p,i)=>({name:p.name,id:nonce(),references:{domains:[]},
     subdomain:{enabled:i<2,previews_enabled:false,url:'https://'+p.name+'.example.workers.dev'}}));
-  const liveReader:any={PLAN_ROUTE_VERSION:{id:inv.reader.version},PLAN_LIVE_READS_V3_MODE:'active',PLAN_ROUTE_PROBE_MODE:'locked-v1',
+  const liveReader:any={...journalRoutes,PLAN_ROUTE_VERSION:{id:inv.reader.version},PLAN_LIVE_READS_V3_MODE:'active',PLAN_ROUTE_PROBE_MODE:'locked-v1',
     PLAN_ACCOUNT_MODE:'projection-v1',PLAN_FENCE:{verifyFence:vi.fn()},PLAN_DB:{withSession:vi.fn()},
     PLAN_ACCOUNTS:{connectionString:'postgresql://test.invalid/db'},PLAN_AUTH_ISSUER:'https://test.invalid/auth/v1',
     PLAN_COMMAND_PILOT:JSON.stringify({...pilot,admissions:[{}],issuer:'https://test.invalid/auth/v1'}),
@@ -240,4 +248,28 @@ it('never accepts a redirected receipt with an otherwise valid route proof',asyn
     await expect(driver.takeOwnership(take(jobs[0]))).rejects.toThrow();
     expect(send).toHaveBeenCalledTimes(1);
   }
+});
+
+it('cannot close either old route with a mismatched journal scope, duplicate sender or partial EU reader',async()=>{
+  for(const name of jobs){
+    const {driver,liveReader}=await setup(name);
+    for(const env of [{PLAN_JOURNAL_MODE:'off'},{PLAN_JOURNAL_PROJECT_PG:'extra'},{PLAN_SUBCONTRACTOR_SYNC:'enabled'},
+      {PLAN_JOURNAL_READ_MINIMUM:JSON.stringify({...minimum,epoch:randomUUID()})},
+      {PLAN_NOTICE_V3_LEGACY:'guarded'},{PLAN_JOURNAL_READ_PG:''},
+      {PLAN_STORAGE_DUAL_MODE:'off'},{PLAN_STORAGE_DUAL_PIN:''},{PLAN_CHANNEL_ROLE:'writer'},
+      {PLAN_CHANNEL_PIN:secret()},{PLAN_CHANNEL_KEY:serverEnv.BUILDTRACK_PLAN_COMMAND_SECRET},{PLAN_CHANNEL_PROTECTION:''},
+      ...Object.keys(journalRoutes).map(k=>({[k]:'off'}))]){
+      const key=Object.keys(env)[0],previous=process.env[key];
+      vi.stubEnv(key,String(Object.values(env)[0]));
+      await expect(driver.takeOwnership(take(name))).rejects.toThrow();
+      vi.stubEnv(key,previous);
+    }
+    if(name===jobs[1])for(const field of Object.keys(journalRoutes)){
+      const old=liveReader[field];
+      liveReader[field]='off';
+      await expect(driver.takeOwnership(take(name))).rejects.toThrow();
+      liveReader[field]=old;
+    }
+  }
+  expect(mocks.rpc).not.toHaveBeenCalled();
 });

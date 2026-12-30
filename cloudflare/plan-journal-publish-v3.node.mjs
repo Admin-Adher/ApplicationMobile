@@ -89,3 +89,71 @@ test('a late loss of the source lock after the append leaves an inert row and no
   assert.equal(x.count(),1);
   await deny(stageInitialPlanJournal(x.params));
 });
+
+test('one primary query returns byte-identical open and compare views and refuses reordered or incomplete groups',async t=>{
+  const {readProjectionGroup}=await import('./plan-projection-v3.mjs');
+  const {db,views,scope}=await setup(t);
+  const input={org,site,actor,generation:scope.generation,plans:[plan]};
+  let calls=0,alter=x=>x;
+  const wrapped={withSession(mode){
+    const s=db.withSession(mode);
+    return {prepare(sql){return {bind(...args){return {all:async()=>{
+      calls++;
+      const r=await s.prepare(sql).bind(...args).all();
+      return {...r,results:alter(r.results)};
+    }}}}}};
+  }};
+  const group=await readProjectionGroup(wrapped,input);
+  assert.equal(calls,1);
+  assert.deepEqual(group.map(({query,value})=>({query,payload:JSON.stringify(value)})),views.slice(0,2));
+  for(const change of [r=>r.reverse(),r=>r.slice(0,1),r=>[...r,r[0]],r=>[r[0],r[0]],
+    r=>[r[0],{...r[1],deadline:Date.now()-1}]]){
+    alter=change;
+    assert.equal(await readProjectionGroup(wrapped,input),null);
+  }
+  for(const patch of [{plans:[]},{plans:[plan,plan]},{plans:[plan,'missing']},{generation:randomUUID()},{actor:randomUUID()}])
+    assert.equal(await readProjectionGroup(db,{...input,...patch}),null);
+});
+
+test('75 synthetic plans and nine readers keep every opening, comparison, role and personal review byte-for-byte',async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const {readProjectionGroup}=await import('./plan-projection-v3.mjs');
+  const sql=new DatabaseSync(':memory:');
+  t.after(()=>sql.close());
+  sql.exec(readFileSync(new URL('./plan-projection-v3.sql',import.meta.url),'utf8'));
+  const generation=randomUUID(),until=Date.now()+120000;
+  const plans=Array.from({length:75},(_,i)=>'sheet-'+i);
+  const actors=Array.from({length:9},()=>randomUUID());
+  sql.prepare("INSERT INTO bt_generations (gen,org,site,site_name,ai,expected_plans,expected_pins) VALUES (?,?,?,'Fixture',1,75,75)")
+    .run(generation,org,site);
+  for(const [i,user] of actors.entries())
+    sql.prepare("INSERT INTO bt_grants VALUES(?,?,?,?,?,?)")
+      .run(generation,user,i?'conducteur':'admin',JSON.stringify({canEdit:i%2===0}),JSON.stringify({enabled:true}),until);
+  for(const [i,plan] of plans.entries()){
+    const asset=randomUUID(),selection={id:plan,revision_number:1,uri:'btmedia://'+asset,uploaded_at:'t'};
+    const candidate={organization_id:org,asset_id:asset,resource_type:'site_plans',resource_id:plan,
+      provider:'r2',status:'ready',object_key:'private/'+plan};
+    const values=[{id:plan,revision_number:1,file_type:'pdf',name:'Sheet '+i},selection,candidate,
+      {version:2,assetId:asset,etag:'tag',manifest:{version:2}},[{plan_id:plan,id:'example-'+i}]];
+    sql.prepare('INSERT INTO bt_catalog(gen,plan,meta,selection,candidate,prepared,pins,menu_position) VALUES(?,?,?,?,?,?,?,?)')
+      .run(generation,plan,...values.map(v=>JSON.stringify(v)),74-i);
+    for(const [index,user] of actors.entries())
+      sql.prepare('INSERT INTO bt_review VALUES(?,?,?,?)').run(generation,user,plan,JSON.stringify({asset,page:1,
+        memory:{version:index,revisions:[]},examples:[{source_plan:plan,source_asset:asset}],references:[]}));
+  }
+  sql.prepare("UPDATE bt_generations SET valid_until=?,state='active' WHERE gen=?").run(until,generation);
+  let many=0,single=0;
+  const db={withSession(mode){
+    assert.equal(mode,'first-primary');
+    return {prepare(text){const query=sql.prepare(text);return {bind(...args){return {
+      first(){single++;return query.get(...args);},all(){many++;return {success:true,results:query.all(...args)};}
+    };}};}};
+  }};
+  for(const user of actors)for(let i=0;i<plans.length;i+=8){
+    const group=await readProjectionGroup(db,{actor:user,org,site,generation,plans:plans.slice(i,i+8)});
+    for(const {query,value} of group)assert.equal(JSON.stringify(value),
+      JSON.stringify(await readProjection(db,query,Date.now(),generation)));
+  }
+  assert.equal(many,90);
+  assert.equal(single,1350);
+});

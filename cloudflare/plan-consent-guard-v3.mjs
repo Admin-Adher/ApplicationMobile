@@ -81,11 +81,12 @@ const ready=`SELECT 1 AS ok FROM bt_notice_relay_ready r
     AND NOT EXISTS(SELECT 1 FROM bt_notice_relay_receipts WHERE id=r.id)
     AND NOT EXISTS(SELECT 1 FROM bt_notice_provider_reports WHERE id=r.id)`;
 
-async function fenceDeadline(fence,scope){
+async function fenceDeadline(fence,scope,journal){
+  check(journal===undefined||journal==='independent-v1');
   const q={...scope,operation:'authorize',nonce:randomBytes(16).toString('hex')};
   const proof=await fence.verifyFence({...q});
   const {validUntil}=proof;
-  check(same(proof,{...q,validUntil,ddlFenced:true,legacyRoutesFenced:true,sourceWritesFenced:true,
+  check(same(proof,{...q,validUntil,...(journal?{journalFenced:true}:{ddlFenced:true}),legacyRoutesFenced:true,sourceWritesFenced:true,
     mediaWritersFenced:true,membershipsFenced:true,reviewsFenced:true,liveReadersOnly:true})&&
     positive(validUntil)&&validUntil>Date.now()&&validUntil<=Date.now()+300000);
   return validUntil;
@@ -107,7 +108,7 @@ function projectionCheck({pool,pilot,fence}={}){
     const {actor,channel,revision,day}=request,pin=pins.get(actor);
     check(request.org===org&&request.site===site&&request.baseline===baseline&&pin&&
       pin.roleVersion===request.roleVersion&&['email','push'].includes(channel)&&positive(revision)&&day===today());
-    let expires=await fenceDeadline(fence,{org,site,baseline});
+    let expires=await fenceDeadline(fence,{org,site,baseline},cfg.journalFence);
     const conn=await pool.connect();
     let discard=true;
     try{
@@ -225,7 +226,7 @@ export function createConsentGuard({pool,pilot,endpointKey,fence,db,projectionPo
     validate(r);
     const {attempt:a,phase}=r;
     const start=Date.now();
-    const validUntil=await fenceDeadline(fence,scope);
+    const validUntil=await fenceDeadline(fence,scope,cfg.journalFence);
     const until=Math.min(start+60000,validUntil,Date.parse(a.day+'T00:00:00Z')+86400000);
     // Both external checks precede the transactions. Always lock the
     // projection first, then the primary. Only imports need an exclusive

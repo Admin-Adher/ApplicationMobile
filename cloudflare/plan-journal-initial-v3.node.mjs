@@ -193,3 +193,15 @@ test('a second D1 writer between import and publication prevents target activati
   assert.equal(x.count('bt_generations'),1);
   assert.equal(x.sql.prepare("select count(*) n from bt_plan_writers where status='uncertain'").get().n,1);
 });
+
+test('progress is opt-in and its baseline uses only the exact frozen transfer',async t=>{
+  const x=await setup(t);
+  x.params.collection.source.progress=true;
+  const wrong={...x.params,collection:{...x.params.collection,progressSheets:x.params.inventory.sheets}};
+  await assert.rejects(prepareInitialPlanImport(wrong),denied);
+  const ticket=await prepareInitialPlanImport(x.params);
+  x.flags.switched=true;
+  await ticket.importAndPublish();
+  const {manifest}=x.sql.prepare("SELECT manifest FROM bt_plan_journal_manifests WHERE gen=?").get(ticket.head.generation);
+  assert.equal(JSON.parse(manifest).at(-1).length,6);
+});

@@ -14,7 +14,7 @@ const resources={
   ingress:['legacy-routes','legacy-jobs','live-readers-only'],
   storage:['r2-writers','kv-writers','signed-uploads','media-jobs'],
 };
-async function setup(t,domain='ingress',baseline=randomUUID(),start=true){
+async function setup(t,domain='ingress',baseline=randomUUID(),start=true,journal=false){
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
   const storage={
@@ -25,8 +25,8 @@ async function setup(t,domain='ingress',baseline=randomUUID(),start=true){
       catch(e){db.exec('ROLLBACK');throw e;}
     },
   };
-  const names=resources[domain],adapters=Object.fromEntries(names.map(k=>[k,randomUUID()]));
-  const scope={org,site,domain},opts={...scope,adapters};
+  const names=journal?resources[domain].filter(k=>k!=='d1-ddl'):resources[domain],adapters=Object.fromEntries(names.map(k=>[k,randomUUID()]));
+  const scope={org,site,domain},opts={...scope,adapters,...(journal?{journal:'independent-v1'}:{})};
   const env={PLAN_GUARD_SCOPE:JSON.stringify(opts)};
   const calls=[],writes=[],cfg={},active=new Map(),receipts=new Map();
   for(const name of names){
@@ -369,4 +369,16 @@ test('a dropped reply is resolved against the same effect with no redispatch or 
   await g.drain(q);
   assert.equal(x.history.length,1);
   assert.equal((await g.inspectExclusion(x.query())).hold,hold);
+});
+
+test('explicit independent control still drains four producers and cannot be changed in place',async t=>{
+  const x=await setup(t,'control',randomUUID(),true,true);
+  const {hold}=await x.close();
+  await x.drain(hold);
+  const proof=await x.call('inspectExclusion',x.query());
+  assert.deepEqual(proof.resources,['postgres-ddl','cutover','membership-writers','review-writers']);
+  assert.equal(x.calls.length,12);
+  await deny(exclusionRpc(x.storage,{...x.env,GUARD_D1_DDL:x.env.GUARD_CUTOVER},'inspectExclusion',x.query()));
+  const old=await setup(t,'control',x.closeInput.baseline,false);
+  await deny(exclusionRpc(x.storage,old.env,'inspectExclusion',x.query()));
 });

@@ -5,6 +5,7 @@
 import {createHash} from 'node:crypto';
 import {Buffer} from 'node:buffer';
 import {isDeepStrictEqual as same} from 'node:util';
+import {fenceKind} from './plan-journal-fence-v3.mjs';
 import {readReserveD1} from './plan-journal-v3.mjs';
 import {readSheetsD1} from './plan-d1-sheet-v3.mjs';
 import {assertPublishedPhotoCoverage} from './plan-photo-import-v3.mjs';
@@ -101,12 +102,19 @@ export async function verifyPublicationAssets(catalog,site,readPreparedV2,validU
   current();
 }
 
-export function createD1Source({db,pilot,directory,sessionsForSite,publicationDirectory,readPreparedV2,ttlMs=300000,verifyExternalFence,renewFrom}) {
+export function createD1Source({db,pilot,directory,sessionsForSite,publicationDirectory,readPreparedV2,ttlMs=300000,verifyExternalFence,renewFrom,journalCeiling}) {
+  if(journalCeiling!==undefined)
+    check(pilot?.journal==='independent-v1'&&live(journalCeiling),'PLAN_JOURNAL_CLOSED');
   const {org,site,baseline,admissions,requirePhotoRegistry}=structuredClone(pilot);
   const direct=pilot.publication==='directory';
+  const journalFence=pilot.journalFence;
+  check(journalFence===undefined||journalFence==='independent-v1'&&pilot.journal===journalFence,'FENCE');
   const compact=pilot.compact===true;
   check(!compact||direct&&ttlMs<=300000,'DISABLED');
   check(renewFrom===undefined||compact&&uuid(renewFrom),'DISABLED');
+  const witnessedRenewal=renewFrom!==undefined&&pilot.journal!==undefined;
+  if(witnessedRenewal)check(pilot.journal==='independent-v1'&&live(journalCeiling)&&
+    journalCeiling<=Date.now()+ttlMs,'PLAN_JOURNAL_CLOSED');
   check(direct ? typeof publicationDirectory?.resolveAll==='function'&&sessionsForSite===undefined :
     pilot.publication===undefined&&publicationDirectory===undefined&&typeof sessionsForSite==='function','DISABLED');
   check(requirePhotoRegistry===true,'DISABLED');
@@ -123,7 +131,7 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
     check(o===org&&s===site&&['mutate','authorize','publish'].includes(operation)&&/^[a-f0-9]{32}$/.test(nonce),'FENCE');
     const proof=await verifyExternalFence(Object.freeze({org,site,operation,nonce,baseline}));
     check(proof?.operation===operation&&proof.nonce===nonce&&proof.org===org&&proof.site===site&&
-      proof.baseline===baseline&&proof.ddlFenced===true&&proof.legacyRoutesFenced===true&&
+      proof.baseline===baseline&&fenceKind(proof,journalFence)&&proof.legacyRoutesFenced===true&&
       proof.mediaWritersFenced===true&&proof.sourceWritesFenced===true&&proof.membershipsFenced===true&&
       proof.reviewsFenced===true&&live(proof.validUntil)&&(!direct||proof.liveReadersOnly===true),'FENCE');
     return proof.validUntil;
@@ -180,8 +188,13 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
   }
   async function preflight(claim) {
     const end=await fence(claim);
-    if(direct)await publicationOwners(claim.nonce);
+    const approvals=direct?await publicationOwners(claim.nonce):undefined;
     check(live(end),'FENCE');
+    // Authorization is bounded by the current generation. Only independent
+    // directory approvals can supply the next deadline, subject to all
+    // publication fences being observed anew under the pending grant.
+    if(direct&&pilot.journal==='independent-v1'&&claim.operation==='authorize')
+      return Math.min(...[...approvals.owners.values()].map(item=>item.deadline));
   }
   async function snapshot(claim) {
     const deadline=await fence(claim);
@@ -196,7 +209,7 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
       candidate:JSON.parse(initial[i].candidate),prepared:JSON.parse(initial[i].prepared)}));
     await assertPublishedPhotoCoverage(d,{org,site,baseline},reserve.reserves,catalog.map(r=>r.meta.id));
     const descriptor={siteName:base.site_name,ai:base.ai===1,expectedPlans:catalog.length,
-      expectedPins:catalog.reduce((n,r)=>n+r.pins.length,0),validUntil:Math.min(deadline,base.valid_until,Date.now()+ttlMs)};
+      expectedPins:catalog.reduce((n,r)=>n+r.pins.length,0),validUntil:Math.min(deadline,base.valid_until,Date.now()+ttlMs,journalCeiling??Infinity)};
     check(live(descriptor.validUntil),'FENCE');
     return {descriptor,catalog,reserve,sheet};
   }
@@ -211,7 +224,7 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
     const end=await fence(claim);
     const d=current();
     const row=await d.prepare(`SELECT g.site_name,g.ai,g.expected_plans,g.expected_pins,
-        l.payload,l.owner,b.valid_until AS hard_end
+        l.payload,l.owner,b.valid_until AS hard_end,g.valid_until AS previous_until
       FROM bt_generations g JOIN bt_compact_links l ON l.gen=g.gen
       JOIN bt_generations b ON b.gen=l.baseline AND b.org=g.org AND b.site=g.site
       JOIN bt_plan_writers w ON w.org=g.org AND w.site=g.site AND w.nonce=?
@@ -220,12 +233,14 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
       AND w.status='held' AND w.operation='publish' AND w.d1_baseline=b.gen`)
       .bind(claim.nonce,renewFrom,org,site,baseline,Date.now()).first();
     check(row&&live(row.hard_end),'FENCE');
+    if(witnessedRenewal)check(live(row.previous_until)&&row.previous_until<=Date.now()+80000&&
+      journalCeiling>row.previous_until,'PLAN_JOURNAL_CLOSED');
     const source=await all(d,'SELECT meta,candidate,prepared FROM bt_fixed_catalog WHERE gen=? ORDER BY menu_position',baseline);
     check(source.length===row.expected_plans,'INVENTORY');
     const catalog=source.map(c=>({meta:JSON.parse(c.meta),candidate:JSON.parse(c.candidate),prepared:JSON.parse(c.prepared)}));
     return {catalog,renewal:{previous:renewFrom,payload:row.payload,owner:row.owner},
       descriptor:{siteName:row.site_name,ai:row.ai===1,expectedPlans:row.expected_plans,expectedPins:row.expected_pins,
-        validUntil:Math.min(end,row.hard_end,Date.now()+ttlMs)}};
+        validUntil:Math.min(end,row.hard_end,Date.now()+ttlMs,journalCeiling??Infinity)}};
   }
   async function describeSite(claim) {
     check(claim.operation==='publish','FENCE');
@@ -233,6 +248,9 @@ export function createD1Source({db,pilot,directory,sessionsForSite,publicationDi
     const evidence=direct?await publicationOwners(claim.nonce):undefined;
     if(direct) data.descriptor.validUntil=Math.min(data.descriptor.validUntil,
       ...[...evidence.owners.values()].map(item=>item.deadline));
+    // Never silently shrink a witnessed extension. Its exact deadline
+    // must also fit the current fence and every fresh directory approval.
+    if(witnessedRenewal)check(data.descriptor.validUntil===journalCeiling,'PLAN_JOURNAL_CLOSED');
     reserved={nonce:claim.nonce,data,evidence};
     return Object.freeze({...data.descriptor});
   }

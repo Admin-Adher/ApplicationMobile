@@ -7,7 +7,10 @@ import {commandStorage} from './plan-storage-client-v3.mjs';
 import {createHash,randomBytes} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
 import {createPlanCommandHandler} from './plan-command-v3.mjs';
+import {fenceKind} from './plan-journal-fence-v3.mjs';
 import {createJournalControl} from './plan-journal-control-v3.mjs';
+import {createRenewalControl} from './plan-journal-renew-control-v3.mjs';
+import {renewCompactJournal} from './plan-journal-renew-worker-v3.mjs';
 import {createPlanCoordinator} from './plan-coordinator-v3.mjs';
 import {createPlanPublisher} from './plan-publisher-v3.mjs';
 import {createD1Source} from './plan-d1-source-v3.mjs';
@@ -24,7 +27,7 @@ const reject=()=>new Response(null,{status:503,headers:{'cache-control':'private
   'x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin'}});
 const text=bytes=>new TextDecoder('utf-8',{fatal:true}).decode(bytes);
 const layers={image:'image.jpg',geometry:'geometry.json.gz',detail:'detail.json.gz'};
-const guards=['ddlFenced','legacyRoutesFenced','sourceWritesFenced','mediaWritersFenced',
+const guards=['legacyRoutesFenced','sourceWritesFenced','mediaWritersFenced',
   'membershipsFenced','reviewsFenced'];
 
 async function bytes(body,limit) {
@@ -193,9 +196,10 @@ function dependencies(env,request,options,preparedPart,send,AwsClient){
   async function verifyExternalFence(claim){
     check(exact(claim,['org','site','baseline','nonce','operation'])&&
       claim.org===org&&claim.site===site&&claim.baseline===baseline);
-    const proof=await fence.verifyFence({...claim});
+    const pending=pilot.journalFence&&claim.operation!=='authorize';
+    const proof=await fence.verifyFence(pending?{...claim,grant:options.reservation()}:{...claim});
     check(Object.entries(claim).every(([k,v])=>proof?.[k]===v)&&expiry(proof.validUntil)&&
-      guards.every(k=>proof[k]===true)&&(!direct||proof.liveReadersOnly===true));
+      fenceKind(proof,pilot.journalFence)&&guards.every(k=>proof[k]===true)&&(!direct||proof.liveReadersOnly===true));
     // Catch a disconnected, incomplete or stale roster before invalidating
     // the active generation. Publication obtains a new nonce and live roster.
     if(!direct&&!single&&!progress&&claim.operation==='authorize') {
@@ -249,20 +253,32 @@ export function createPlanCommandWorker({Pool,preparedPart,send=globalThis.fetch
     try{
       const journalMode=env.PLAN_JOURNAL_MODE;
       const read=env.PLAN_JOURNAL_READ?.connectionString,authorize=env.PLAN_JOURNAL_AUTHORIZE?.connectionString;
-      if(journalMode!==undefined||env.PLAN_JOURNAL_READ!==undefined||env.PLAN_JOURNAL_AUTHORIZE!==undefined||
+      const renewing=env.PLAN_RENEW_MODE==='journal-v1';
+      if(renewing||journalMode!==undefined||env.PLAN_JOURNAL_READ!==undefined||env.PLAN_JOURNAL_AUTHORIZE!==undefined||
         env.PLAN_JOURNAL_PROJECTION!==undefined||env.PLAN_JOURNAL_PROJECT!==undefined){
         // Never install the SQL projection login on the command Worker.
-        // A time-based refresh cannot replace a witnessed generation.
-        check(journalMode==='independent-v1'&&request&&env.PLAN_JOURNAL_PROJECT===undefined&&
-          !env.PLAN_RENEW_MODE&&!config.assignedMode&&read!==authorize&&[read,authorize].every(address=>
+        // A legacy timer cannot replace a witnessed generation. The dedicated
+        // renewal capability is available only in the scheduled invocation.
+        check(journalMode==='independent-v1'&&env.PLAN_JOURNAL_PROJECT===undefined&&
+          env.PLAN_JOURNAL_PROJECT_PG===undefined&&env.PLAN_INTENT_PG===undefined&&env.PLAN_INTENT_KEY===undefined&&
+          (renewing?config.pilot.compact===true&&config.pilot.accountMode==='projection-v1'&&
+            typeof env.PLAN_JOURNAL_PROJECTION?.confirmRenewal==='function':
+            request&&env.PLAN_RENEW_MODE===undefined)&&
+          !config.assignedMode&&read!==authorize&&[read,authorize].every(address=>
             typeof address==='string'&&/^postgres(?:ql)?:\/\//.test(address)&&
             address!==connectionString&&address!==env.PLAN_PUBLICATION_ACCOUNTS?.connectionString));
         const connect=address=>new Pool({connectionString:address,max:1,connectionTimeoutMillis:3000,query_timeout:5000});
         journalRead=connect(read);
         journalAuthorize=connect(authorize);
         config.pilot.journal=journalMode;
-        config.journal=createJournalControl({pilot:config.pilot,readPool:journalRead,
-          authorizePool:journalAuthorize,projection:env.PLAN_JOURNAL_PROJECTION});
+        config.pilot.journalFence=journalMode;
+        let permit;
+        config.reservation=()=>{check(permit);return permit;};
+        const ports={pilot:config.pilot,readPool:journalRead,
+          authorizePool:journalAuthorize,projection:env.PLAN_JOURNAL_PROJECTION,
+          onReserved(grant){check(!permit);permit=grant;}};
+        if(request)config.journal=createJournalControl(ports);
+        else config.renewal=createRenewalControl(ports);
       }
       if(config.pilot.publication==='directory'){
         const address=env.PLAN_PUBLICATION_ACCOUNTS?.connectionString;
@@ -288,7 +304,7 @@ export function createPlanCommandWorker({Pool,preparedPart,send=globalThis.fetch
     async scheduled(event,env){
       try{
         const now=Date.now();
-        check(env.PLAN_RENEW_MODE==='active'&&event.cron==='* * * * *'&&
+        check(['active','journal-v1'].includes(env.PLAN_RENEW_MODE)&&event.cron==='* * * * *'&&
           Number.isSafeInteger(event.scheduledTime)&&event.scheduledTime<=now&&now-event.scheduledTime<60000);
         await run(env,null,async opts=>{
           const {org,site,baseline}=opts.pilot;
@@ -302,6 +318,7 @@ export function createPlanCommandWorker({Pool,preparedPart,send=globalThis.fetch
                AND NOT EXISTS(SELECT 1 FROM bt_plan_writers x WHERE x.org=g.org AND x.site=g.site AND x.status!='released')`
           ).bind(baseline,org,site).first();
           check(expiry(row?.expires));
+          if(opts.renewal)return renewCompactJournal(opts,row);
           // A tuned minute tick usually renews a five-minute compact
           // generation at minute four. Reserve at least a minute for
           // asset checks without increasing TTL or reviving an expiry.

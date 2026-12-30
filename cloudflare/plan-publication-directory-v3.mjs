@@ -8,7 +8,7 @@ const exact=(x,fields)=>x!==null&&typeof x==='object'&&Object.getPrototypeOf(x)=
   Object.keys(x).length===fields.length&&fields.every(k=>Object.hasOwn(x,k));
 const fields=['org','site','baseline','nonce','actor','actor_name','role','company_id','role_version',
   'permissions_override','permissions','approved_until_ms'];
-const sql=`select * from private.plan_v3_publication_directory($1::uuid,$2::text,$3::uuid,$4::text) where ${networkIsolated}`;
+const sql=`select * from plan_publication_api_v3.plan_v3_publication_directory($1::uuid,$2::text,$3::uuid,$4::text) where ${networkIsolated}`;
 
 export function createPublicationDirectory({pool,pilot}={}) {
   const {org,site,baseline,admissions}=pilot??{};

@@ -49,7 +49,16 @@ async function setup(t){
     return {...intent,previous:head.generation,priorDigest:head.digest,generation,
       digest:sha(JSON.stringify([generation,x.list('reserves'),x.list('site_plans')])),...mode.verify};
   }});
-  const journal=createJournalControl({pilot,projection,readPool,authorizePool});
+  const journal=createJournalControl({pilot,readPool,authorizePool,projection:{
+    approveTiming(claim){
+      const businessAt=Date.now();
+      return {...claim,timing:{businessAt,validUntil:businessAt+300000},...mode.timing};
+    },
+    confirmGeneration({timing,result,...claim}){
+      assert.ok(timing.validUntil>Date.now()&&result);
+      return projection.confirmGeneration(claim);
+    },
+  }});
   const opts={...x.opts,pilot,journal};
   return {...x,opts,active,mode,calls,used,head:()=>head,pending:()=>pending,cmd:createPlanService(opts).commands};
 }
@@ -116,4 +125,17 @@ test('intent binds the full validated payload, subject, command and epoch',()=>{
   for(const value of [commandDigest({...scope,epoch:randomUUID()},actor,'create',body),
     commandDigest(scope,randomUUID(),'create',body),commandDigest(scope,actor,'edit',body),
     commandDigest(scope,actor,'create',{...body,fields:{...body.fields,title:'Other'}})])assert.notEqual(value,hash);
+});
+
+test('missing verifier time or an approval for another reservation cannot invalidate the active generation',async t=>{
+  const pilot={org,site,baseline:randomUUID(),journal:'independent-v1'};
+  assert.throws(()=>createJournalControl({pilot,readPool:{query(){}},authorizePool:{query(){}},
+    projection:{confirmGeneration(){}}}),/PLAN_JOURNAL_CLOSED/);
+  for(const bad of [{timing:null},{previous:randomUUID()},{grant:{operation:randomUUID()}}]){
+    const x=await setup(t),before=x.active();
+    x.mode.timing=bad;
+    await assert.rejects(x.cmd.createReserve(req,fresh(create)),/PLAN_JOURNAL_CLOSED/);
+    assert.equal(x.active(),before);assert.equal(x.pending().kind,'create');
+    assert.equal(x.list('reserves').length,0);assert.ok(!x.calls.includes('project'));
+  }
 });

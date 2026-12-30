@@ -2,6 +2,7 @@
 // Only the separate verifier receives a connection with the projection grant.
 import {createHash,randomBytes} from 'node:crypto';
 import {isDeepStrictEqual as same} from 'node:util';
+import {journalTiming} from './plan-journal-time-v3.mjs';
 import {id,uuid} from './plan-photo-types-v3.mjs';
 
 const check=v=>{if(!v)throw Error('PLAN_JOURNAL_CLOSED');};
@@ -26,6 +27,11 @@ const pin=({org,site,baseline})=>{
 const grant=(q,scope)=>keys(q,fields)&&q.org===scope.org&&q.site===scope.site&&q.epoch===scope.epoch&&
   uuid(q.operation)&&uuid(q.actor)&&kinds.has(q.kind)&&hash(q.requestHash)&&rev(q.expectedRevision)&&
   rev(next(q.expectedRevision))&&nonce(q.nonce);
+export function checkJournalClaim(pilot,claim){
+  const scope=pin(pilot);
+  check(keys(claim,['grant','previous','priorDigest'])&&grant(claim.grant,scope)&&
+    uuid(claim.previous)&&claim.previous!==scope.epoch&&hash(claim.priorDigest));
+}
 function receipt(q,generation=null,digest=null){
   return {...q,revision:next(q.expectedRevision),state:generation?'projected':'pending',generation,digest};
 }
@@ -54,8 +60,9 @@ export function commandDigest(scope,actor,kind,input){
   check(uuid(scope.org)&&id(scope.site)&&uuid(scope.epoch)&&uuid(actor)&&kinds.has(kind)&&uuid(input.operation));
   return createHash('sha256').update(JSON.stringify([1,scope.org,scope.site,scope.epoch,actor,kind,input])).digest('hex');
 }
-export function createJournalControl({pilot,readPool,authorizePool,projection}){
-  const scope=pin(pilot);
+export function createJournalControl({pilot,readPool,authorizePool,projection,onReserved}){
+  const scope=pin(pilot),timed=pilot.journal==='independent-v1';
+  check(!timed||typeof projection?.approveTiming==='function');
   check(readPool!==authorizePool&&typeof readPool?.query==='function'&&typeof authorizePool?.query==='function'&&
     typeof projection?.confirmGeneration==='function');
   return Object.freeze({async reserve({actor,kind,input,generation}){
@@ -66,17 +73,27 @@ export function createJournalControl({pilot,readPool,authorizePool,projection}){
     check(grant(q,scope));
     const pending=await one(authorizePool,authorize,args(q));
     check(same(pending,receipt(q)));
+    if(onReserved!==undefined)onReserved(q);
+    const claim=Object.freeze({grant:q,previous:generation,priorDigest:head.digest});
+    let timing;
+    if(timed){
+      const approval=structuredClone(await projection.approveTiming(claim));
+      timing=journalTiming(approval?.timing,true);
+      check(same(approval,{...claim,timing}));
+    }
     let spent=false;
     // The operator may reconcile a missing acknowledgment separately. An
     // untrusted D1 result is never passed through as the accepted digest.
-    return Object.freeze({async confirm(nextGeneration){
+    return Object.freeze({timing,async confirm(nextGeneration,outcome){
       check(!spent&&uuid(nextGeneration)&&nextGeneration!==generation);
       spent=true;
-      const result=await projection.confirmGeneration({grant:q,previous:generation,priorDigest:head.digest,
-        generation:nextGeneration});
+      if(timed)journalTiming(timing);
+      const result=await projection.confirmGeneration({...claim,generation:nextGeneration,
+        ...(timed?{timing,result:structuredClone(outcome)}:{})});
       check(hash(result?.digest)&&same(result,receipt(q,nextGeneration,result.digest)));
       const after=await current(readPool,scope,nextGeneration);
       check(after.revision===result.revision&&after.digest===result.digest);
+      if(timed)journalTiming(timing);
     }});
   }});
 }

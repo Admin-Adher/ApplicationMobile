@@ -189,6 +189,48 @@ Include batch in the operator pin after the expected version digest. No
 credential or proof survives the process. This tests live storage reads,
 not HTTP routing from the Worker, concurrent writer exclusion or PDF display.
 
+### Optional full layer verification by the private batch service
+
+The default batch contract remains version 1. Its receipt covers the original
+PDF checks and the command Worker still reads and decodes each layer. For a
+frozen, independently verified inventory on the **isolated** packed store,
+version 2 moves that decoding and the three digest checks to the same trusted
+Node service that performs the conditional HEADs. It leaves every D1 claim,
+live account approval and writer exclusion check in place.
+
+1. Keep ingress closed and drain outstanding operations before switching
+   versions. Verify the isolated namespace against all approved manifests.
+   The command Worker requires `PLAN_KV_LAYOUT=packed-v1`. On Vercel leave
+   `PLAN_KV_LAYOUT` absent, set `PLAN_READER_V3_KV_LAYOUT=packed-v1` and
+   configure a separate `BUILDTRACK_PLAN_PACKED_SECRET` solely for the
+   read-only packed Worker. Keep the existing split store and shared queue.
+2. Independently compute version 2's `PLAN_HEAD_BATCH_PIN` on both systems.
+   It is the lowercase SHA-256 of UTF-8 compact JSON
+   `[2,org,site,baseline,rows]`. Preserve the exact sorting, identities and
+   limits above. Each row is now `[planId,assetId,objectKey,etag,tuple]`.
+   The tuple is `[2,"kv",groupId,binding,image,geometry,detail]`. Each layer
+   is `[byteCount,sha256]` for its stored bytes. The binding is the lowercase
+   SHA-256 of UTF-8 compact JSON `[2,org,site,planId,assetId,etag,1]`.
+   Require unique group IDs, assets and plans. Review all values privately.
+3. Use a fresh independent signing key. Set `PLAN_HEAD_BATCH_LAYERS=packed-v1`
+   on both sides only in the isolated deployment. Keep the other batch settings.
+   The MAC covers `[2,time,nonce,rows,pin]`, including the full scope pin.
+   The verifier checks the original and the exact packed object for every
+   row in groups of four. It verifies all three lengths and hashes, bounds
+   both decompressions and runs the shared page decoder. A successful bodyless
+   proof is usable once, by that publication only, within the 15 second window.
+   Missing, expired, corrupt, mixed-version or incomplete evidence fails closed.
+   There is no fallback to another key, verifier or a simulated page.
+4. Before release measure actual Worker CPU, KV reads, signed store requests,
+   Vercel CPU, memory time, transfer and concurrent production demand. At a
+   four-minute cadence, 75 plans require 27,000 packed GETs and 27,000 HEADs
+   per day before user actions, retries or manual publications. Shape tests
+   alone cannot establish that a deployment fits the free allowances.
+5. To revert, stop ingress, drain both systems, reconcile pending receipts,
+   remove the layer flag on both sides and restore the separately pinned v1
+   inventory and credentials. Retest the local decoder and CPU budget before
+   resuming traffic. Never replay a committed operation to republish a view.
+
 ## Optional compact publications on an isolated database
 
 Use only with directory approvals and the live readers. The command Worker
@@ -205,10 +247,7 @@ No client can select the storage layout.
    statement per entry including each entire trigger. A failed batch must
    roll back in full. Do not run individual trigger removals, reapply old
    schemas to this database or upgrade a live database in place.
-3. Install notification schemas only after the compact views. For this
-   layout build the single-use batch with `compactNoticeBatch` in
-   `plan-notice-install-v3.mjs` from the reviewed checkout. Follow the
-   [compact ledger procedure](plan-notice-provider-v3.md). Publish
+3. Install notification schemas only after the compact views. Publish
    using the trusted directory, private asset verifier and real interlock.
    Compare all accounts, per-user reviews, both mobile lists and their
    permissions before connecting any client. Include revocation, expired

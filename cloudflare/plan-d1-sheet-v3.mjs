@@ -1,6 +1,7 @@
 // Internal writer only. The caller verifies the exact live actor, effective
 // permissions and external writer/media exclusion before acquiring the claim.
 // The sealed company/lot catalogue and media bindings must remain fenced.
+import {businessTimestamp} from './plan-journal-time-v3.mjs';
 import {createHash} from 'node:crypto';
 import {Buffer} from 'node:buffer';
 import {isDeepStrictEqual as same} from 'node:util';
@@ -96,6 +97,31 @@ export function decodeSheetBody(parts) {
   check(digest(raw)===first.digest,'SNAPSHOT');
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
 }
+// The live journal path accepts a single bounded document only. Slice on
+// the same byte boundaries as pages(), require all parts of one sealed
+// revision and refuse alternative encodings, including JSON duplicate keys.
+export async function boundedSheetRow(d,c,kind,ref){
+  check(['scope','plan','progress'].includes(kind)&&id(ref,9000),'SCOPE');
+  const r=await d.prepare(`SELECT p.ref,p.part,p.parts,
+    CASE WHEN length(CAST(p.digest AS BLOB))=64 THEN p.digest END AS digest,
+    CASE WHEN length(CAST(p.payload AS BLOB)) BETWEEN 4 AND 65536 THEN p.payload END AS payload,
+    EXISTS(SELECT 1 FROM bt_sheet_commits j WHERE j.org=p.org AND j.site=p.site
+      AND j.revision=p.revision AND j.sealed=1) AS sealed
+    FROM bt_sheet_parts p WHERE p.org=? AND p.site=? AND p.kind=? AND p.ref=?
+    AND p.revision=(SELECT max(q.revision) FROM bt_sheet_parts q WHERE q.org=p.org AND
+      q.site=p.site AND q.kind=p.kind AND q.ref=p.ref) ORDER BY p.part LIMIT 81`)
+    .bind(c.org,c.site,kind,ref).all();
+  check(r?.success===true&&array(r.results,80),'SNAPSHOT');
+  const rows=r.results;
+  if(!rows.length&&kind==='progress')return null;
+  check(rows.length&&rows.every((x,i)=>x.sealed===1&&x.ref===ref&&typeof x.payload==='string'&&
+    x.payload.length<=65536&&x.payload.length>0&&
+    (i===rows.length-1||x.payload.length===65536&&!x.payload.includes('='))),'SNAPSHOT');
+  const value=decodeSheetBody(rows);
+  check(obj(value)&&digest(JSON.stringify(value))===rows[0].digest,'SNAPSHOT');
+  return value;
+}
+
 async function read(db,c,kind,ref) {
   const query=`SELECT ref,part,parts,digest,payload FROM bt_sheet_parts p
     WHERE p.org=? AND p.site=? AND p.kind=?`+(ref===undefined?'':' AND p.ref=?')+`
@@ -517,7 +543,7 @@ function canonical(x) {
     Array.isArray(x)?x.map(canonical):x;
 }
 const empty=()=>({elements:[],calibrations:{},billed:{}});
-async function decide(session,c,x,s,progress) {
+async function decide(session,c,x,s,progress,timing) {
   const info=await read(session,c,'scope',c.site);
   check(info,'INVENTORY');
   const p=await read(session,c,'plan',x.plan);
@@ -546,7 +572,7 @@ async function decide(session,c,x,s,progress) {
     valid(progress?same(old.changes,x.changes):same(old.added,x.added)&&same(old.removed,x.removed));
     return {docs:[],value:progress?{status:'ok',replayed:true}:{status:'ok'}};
   }
-  const now=new Date().toISOString();
+  const now=businessTimestamp(timing);
   const docs=[operationTag({id:op,user_id:s.actor,plan_id:p.id,source_ref:p.uri,...payload,created_at:now})];
   if(progress) {
     const prev=await read(session,c,'progress',key(p.id,p.uri));
@@ -566,7 +592,7 @@ export async function commitSheetD1(db,claim,kind,input,subject,capacity) {
   check(revision!==null,'NOT_SEEDED');
   let result;
   try {
-    result=await decide(session,c,x,s,kind==='applyProgress');
+    result=await decide(session,c,x,s,kind==='applyProgress',claim.timing);
     // A series of individually small additions may exceed a mobile page.
     // Reject the complete delta, including its operation record, atomically.
     const next=result.docs.find(x=>x.kind==='plan')?.body;
@@ -601,7 +627,7 @@ export async function readSheetProgressD1(db,claim,plan,sourceRef,subject) {
 // A normal editor read takes no writer claim. Use a single primary session
 // and bracket the document by the same live grant and sealed journal head.
 // A mutation blocks the old generation permanently before it can commit.
-export async function activeProgressD1(db,subject,{plan,sourceRef},deadline) {
+export async function activeProgressD1(db,subject,{plan,sourceRef},deadline,generation) {
   const {org,site,actor}=subject;
   const s=subjectOf(subject,{org,site}),d=db.withSession('first-primary');
   check(id(plan)&&id(sourceRef,4096)&&Number.isSafeInteger(deadline)&&deadline>Date.now(),'SCOPE');
@@ -617,23 +643,35 @@ export async function activeProgressD1(db,subject,{plan,sourceRef},deadline) {
     return row;
   }
   const start=await snapshot(),c={org,site};
-  const info=await read(d,c,'scope',site),p=await read(d,c,'plan',plan);
+  const pinned=generation!==undefined;
+  check(!pinned||uuid(generation)&&start.gen===generation,'SNAPSHOT');
+  const load=pinned?boundedSheetRow:read;
+  const info=await load(d,c,'scope',site),p=await load(d,c,'plan',plan);
   access(s,info,p,true);
   check(p.file_type==='pdf'&&p.uri===sourceRef,'SCOPE');
-  const current=await read(d,c,'progress',key(plan,sourceRef));
+  const current=await load(d,c,'progress',key(plan,sourceRef));
   if(current)check(current.plan_id===plan&&current.source_ref===sourceRef&&current.organization_id===org,'SCOPE');
-  const doc=current?.document??empty();
+  const result=editorProgressDocument(current,plan,info);
+  check(same(start,await snapshot()),'SNAPSHOT');
+  // Private to the live verifier. Never forward the source to a client.
+  return pinned?{document:result,row:current,revision:p.revision_number,uploaded:p.uploaded_at}:result;
+}
+
+export function editorProgressDocument(current,plan,info){
+  const doc=current?current.document:empty();
+  check(fields(doc,['elements','calibrations','billed'])&&array(doc.elements,10000)&&
+    obj(doc.calibrations)&&obj(doc.billed)&&new Set(doc.elements.map(e=>e.id)).size===doc.elements.length,'SNAPSHOT');
   const result={elements:[],calibrations:doc.calibrations,billed:{}};
   for(const [k,v] of Object.entries(doc.calibrations)){
     check(k.startsWith(plan+':')&&id(k,600)&&range(v,1e-9,1e9));
   }
   for(const el of doc.elements) {
     // Refuse rather than returning an incomplete, editable subset.
-    check(!el.blockers?.length&&!el.mep?.responsibleId&&!media(el)&&safeJson(el),'RESTRICTED');
+    check(id(el.id,600)&&!el.blockers?.length&&!el.mep?.responsibleId&&safeJson(el)&&!media(el),'RESTRICTED');
     validateElement(el,el,plan,el.id,info);
     const {price,...redacted}=el;
     result.elements.push(redacted);
   }
-  check(size(result)<=4000000&&same(start,await snapshot()),'SNAPSHOT');
+  check(size(result)<=4000000,'SNAPSHOT');
   return result;
 }
