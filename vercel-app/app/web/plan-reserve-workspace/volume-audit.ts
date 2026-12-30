@@ -13,6 +13,7 @@ import { handBasins } from './volume-hand-basins';
 import { pairedWardrobes } from './volume-paired-wardrobes';
 import { singleWardrobes } from './volume-single-wardrobe';
 import { hallWardrobes } from './volume-hall-wardrobe';
+import { wardrobeJoinChecks } from './volume-wardrobe-joins';
 import { insetWardrobes } from './volume-inset-wardrobe';
 import { entryGrid } from './volume-entry-grid';
 import { bathTap } from './volume-bath-tap';
@@ -851,13 +852,16 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
   // atomic with the cabinet geometry that justifies them.
   if(!options?.conservative&&!final.flags.size&&!final.level.wardrobes?.length&&final.level.structuralWalls&&
      !['wall','door','stairs','glazing','slab','sanitary','furniture','evidence'].some(k=>watch.has(k as Kind))){
-    const accept=(result:{walls:WallTrace[];wardrobes:Point[][];gaps?:WallTrace[]}|undefined)=>{
+    const accept=(result:{walls:WallTrace[];wardrobes:Point[][];gaps?:WallTrace[];posts?:VolumeLevel['posts']}|undefined)=>{
       if(!result?.wardrobes.length||result.walls.length>512||!result.walls.length)return;
-      const {walls,wardrobes,gaps=[]}=result,source=final.level;
+      const {walls,wardrobes,gaps=[],posts=[]}=result,source=final.level;
+      if((source.posts?.length??0)+posts.length>200||posts.some(p=>
+        !p.square||!valid(p.a)||!valid(p.b)||dist(p.a,p.b)<=0||
+        !supported(mix(p.a,p.b,.5))))return;
       const items=[...source.wardrobes??[],...wardrobes],access=[...source.slidingAccess??[],...gaps];
       if(items.length>100||access.length>100||walls.some(l=>!valid(l.a)||!valid(l.b)||dist(l.a,l.b)<=0))return;
       const occupied=[...furniture.flatMap(k=>source[k]??[]),...source.stairs??[],...source.decks??[]];
-      const fixed=[...secondary(source).flatMap(g=>g??[]),...source.sliders??[],...gaps];
+      const fixed=[...secondary(source).flatMap(g=>g??[]),...source.sliders??[],...gaps,...posts];
       for(const q of wardrobes){
         if(q.length!==4||!simple(q)||!q.every(valid))return;
         const c=center(q),inset=q.map(p=>mix(p,c,.12));
@@ -867,7 +871,8 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
           r.some((a,i)=>through({a,b:r[(i+1)%4]}))))return;
         occupied.push(q);
       }
-      const adjusted={...source,structuralWalls:walls,wardrobes:items,...(gaps.length?{slidingAccess:access}:{})};
+      const adjusted={...source,structuralWalls:walls,wardrobes:items,
+        ...(posts.length?{posts:[...source.posts??[],...posts]}:{}),...(gaps.length?{slidingAccess:access}:{})};
       if(measure(adjusted,false).flags.size)return;
       final.level=adjusted;
       const mark=(kind:Kind,a:Point,b:Point)=>{
@@ -878,6 +883,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
       };
       for(const [a,,b] of wardrobes)mark('furniture',a,b);
       for(const {a,b} of gaps)mark('door',a,b);
+      for(const {a,b} of posts)mark('wall',a,b);
       const kept=new Set(walls);
       for(const l of source.structuralWalls??[])if(!kept.has(l))mark('wall',l.a,l.b);
     };
@@ -915,6 +921,14 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
         }
       }
     }
+  }
+  const joins=wardrobeJoinChecks(sheet,final.level);
+  before.checked+=joins.checked;
+  for(const p of joins.gaps){
+    const id='wall/cabinet-end/'+key(p);
+    before.flags.set(id,'wall');
+    final.flags.set(id,'wall');
+    before.positions.set(id,p);
   }
   const issues:VolumeIssue[]=[];
   for(const [id,kind] of before.flags){
