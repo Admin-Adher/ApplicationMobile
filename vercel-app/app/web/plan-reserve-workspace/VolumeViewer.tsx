@@ -16,6 +16,8 @@ import { bedsideOutline, initialCamera, orbitCamera, prepareVolumes, projectVolu
 import { WorkspaceIcon } from './WorkspaceChrome';
 import {finishes} from './volume-floor-materials';
 import { paintModel } from './volume-light';
+import {bedsideCamera} from './volume-bedside-view';
+import {bedsideRise} from './volume-bedside-mesh';
 import {showerCamera} from './volume-shower-view';
 import {stairCamera} from './volume-stair-view';
 import { afterVisiblePaint } from './plan-timing';
@@ -361,8 +363,9 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     {serviceCabinets:'Service cabinet',serviceCounters:'Counter',rugs:'Rug',fittings:'Equipment',doors:'Restored door',passages:'Existing passage',halls:'Vestibule opening',sideAccess:'Probable bathroom access',suiteAccess:'Probable entry threshold',slidingAccess:'Probable interior passage',baths:'Bathtub',basins:'Basin',toilets:'Toilet',bidets:'Bidet',sofas:'Sofa',armchairs:'Armchair',serviceSinks:'Sink',stairs:'Staircase',wardrobes:'Wardrobe',
       nightstands:'Bedside unit',consoles:'Long cabinet',bayCabinets:'Window-side cabinet',benches:'Footboard unit',beds:'Bed',sideTables:'Side table',lowTables:'Coffee table',tables:'Table',chairs:'Chair',loungers:'Terrace seat',coffeeTables:'Patio table',islands:'Kitchen island',equipment:'Service unit',racks:'Shelving unit',recycling:'Recycling unit'};
   const hit=inspect&&current?.[inspect.kind][inspect.index];
+  const lift=inspect?.kind==='nightstands'&&current?bedsideRise(current):0;
   const target=hit&&'ring' in hit?(hit.showerFloor??hit.ring):
-    Array.isArray(hit)&&inspect?.kind==='nightstands'?bedsideOutline(hit,current?.bedsideShelves):hit;
+    Array.isArray(hit)&&inspect?.kind==='nightstands'?bedsideOutline(hit,current?.bedsideShelves).map(p=>({x:p.x,y:p.y-lift})):hit;
   const stairIndex=inspect?.kind==='stairs' && current?.stairRuns[inspect.index]?.ascent ? inspect.index:undefined;
   const targetPath=target&&stairIndex===undefined&&(Array.isArray(target)?'M'+target.map(p=>pair(p)).join('L')+'Z':
     'M'+pair(target.a)+'L'+pair(target.b));
@@ -371,6 +374,10 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     setInspection({id:activeId,kind,index});
     setDetails(true);setShowInfo(false);setSiteLevel(undefined);setInk(false);
     setPopup(undefined);setExploded(true);
+    if(kind==='nightstands'){
+      const view=bedsideCamera(floors,{id:activeId,kind,index},width,height,calibrated,yawOffset,canExplode?-9:tiltOffset);
+      if(view){move(view);return;}
+    }
     if(kind==='fittings'&&current?.fittings[index]?.kind==='shower'){
       const view=showerCamera(floors,{id:activeId,kind,index},width,height,calibrated,yawOffset,canExplode?-9:tiltOffset);
       if(view){move(view);return;}
