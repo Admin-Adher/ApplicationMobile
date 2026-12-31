@@ -30,7 +30,7 @@ export type VolumeLevel = VerticalMeasures & {
   height: number;
   rooms: PlanFeature[];
   footprints?: Point[][]; // observed sheet rings; holes and detached outlines use even-odd fill
-  structuralWalls?: {a: Point; b: Point}[]; // detected segments, never close their gaps
+  structuralWalls?: {a: Point; b: Point; widthPct?:number}[]; // detected segments, never close their gaps
   cover?: Cover;
   posts?: PostTrace[];
   rails?: WallTrace[];
@@ -86,7 +86,7 @@ export type VolumeLevel = VerticalMeasures & {
 
 type Box = { left: number; top: number; right: number; bottom: number };
 type Footprint = { id: string; label: string; points: Point[]; box: Box; area: number; verified: boolean };
-type Wall = { a: Point; b: Point; rooms: string[] };
+type Wall = { a: Point; b: Point; rooms: string[]; gauge?:number };
 export type Marker = { pin: PlanPin & {id: string}; at: Point; room?: string };
 type Floor = {
   ceilingMarks?:CeilingMark[];
@@ -274,11 +274,11 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   }
   const rooms=accepted.map(r=>({...r,points:r.points.map(world)}));
   const edges=new Map<string,Wall>();
-  function addWall(a:Point,b:Point,roomId?:string) {
+  function addWall(a:Point,b:Point,roomId?:string,gauge?:number) {
     if (a.x>b.x || (a.x===b.x && a.y>b.y)) [a,b]=[b,a];
     const key=[a.x,a.y,b.x,b.y].map(n=>n.toFixed(8)).join(',');
     const edge=edges.get(key);
-    if (!edge) edges.set(key,{a,b,rooms:roomId?[roomId]:[]});
+    if (!edge) edges.set(key,{a,b,rooms:roomId?[roomId]:[],...(gauge?{gauge}:{})});
     else if (roomId) edge.rooms.push(roomId);
   }
   if (structural) {
@@ -286,7 +286,8 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     // inferred room boundaries, close an opening or bridge a corridor.
     for (const wall of level.structuralWalls ?? []) {
       if (!wall || !onSheet(wall.a) || !onSheet(wall.b) || same(wall.a,wall.b)) { partial=true; continue; }
-      addWall(world(wall.a),world(wall.b));
+      const g=wall.widthPct;
+      addWall(world(wall.a),world(wall.b),undefined,g&&g>0&&g<1?g*span/100:undefined);
     }
   } else {
     for (const room of rooms) room.points.forEach((p,i)=>
@@ -562,7 +563,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const rooms=floor.rooms.map(r=>({id:r.id,label:r.label,points:r.points.map(project)}));
     const walls=floor.walls.map(wall=>{
       const a=project(wall.a), b=project(wall.b);
-      return {a,b,rooms:wall.rooms,depth:(a.y+b.y)/2};
+      return {a,b,rooms:wall.rooms,depth:(a.y+b.y)/2,...(wall.gauge?{gauge:wall.gauge*scale}:{})};
     }).sort((a,b)=>a.depth-b.depth);
     const markers=floor.id===activeId?floor.markers.map(m=>({...m,at:project(m.at)})):[];
     const ceilingMarks=floor.id===activeId?floor.ceilingMarks?.map(p=>({...project(p),kind:p.kind})):undefined;

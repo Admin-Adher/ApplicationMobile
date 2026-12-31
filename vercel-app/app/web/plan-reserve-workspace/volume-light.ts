@@ -1322,7 +1322,11 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       if(!cutaway)for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
       const cap=wallEnds([...f.doors,...f.passages,...f.halls,...f.sideAccess,...f.suiteAccess,...f.slidingAccess,
         ...f.sliders,...f.openings,...f.panelTracks],f.tilt,gauge*scale,f.walls);
-      for(const {a,b} of f.walls)mesh.strip(screen(a),screen(b),gauge*scale,0,cutaway?.12:1,undefined,undefined,cap(a,b),cap(b,a));
+      for(const {a,b,gauge:measured} of f.walls){
+        const thickness=measured?Math.max(.75,measured*scale):gauge*scale;
+        mesh.strip(screen(a),screen(b),thickness,0,cutaway?.12:1,undefined,undefined,
+          measured?0:cap(a,b),measured?0:cap(b,a));
+      }
       if(!cutaway)for(const {a,b} of f.jambs){
         mesh.jamb(screen(a),screen(b),gauge*scale);
         mesh.lintel(screen(a),screen(b),gauge*scale);

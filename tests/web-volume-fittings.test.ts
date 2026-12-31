@@ -58,6 +58,27 @@ describe('Context and footprint checks for optional service drawings',()=>{
       expect(after.structuralWalls).toBe(other.structuralWalls);
     }
   });
+  it('requires paired carts, actual stroke evidence, clear floor and a supporting wall',()=>{
+    const l=sheet();
+    const host={a:{x:5,y:30},b:{x:95,y:30}};
+    l.structuralWalls=[host];
+    const left=['cart',box(13.7,10)],right=['cart',box(20.3,10)];
+    const items=packet(left,right),full={...items,dividers:[[200,100,297,3]]};
+    const fitted=fitServiceSymbols(l,full);
+    expect(fitted.fittings).toHaveLength(2);
+    expect(fitted.structuralWalls).toHaveLength(2);
+    expect(fitted.structuralWalls?.[1].widthPct).toBeCloseTo(.3);
+    expect(fitted.structuralWalls?.[1].b.y).toBe(30);
+    expect(fitServiceSymbols(fitted,full).structuralWalls).toHaveLength(2);
+    expect(fitServiceSymbols(l,items).structuralWalls).toHaveLength(1);
+    expect(fitServiceSymbols(l,{...full,items:[left]}).structuralWalls).toHaveLength(1);
+    expect(fitServiceSymbols(l,{...items,dividers:[[200,100,280,3]]}).structuralWalls).toHaveLength(1);
+    for(const variant of [{structuralWalls:sheet().structuralWalls},
+      {openings:[{a:{x:19,y:22},b:{x:21,y:22}}]},
+      {footprints:[...l.footprints!,polygon(box(19,22,2,2))]}]){
+      expect(fitServiceSymbols({...l,...variant},full).structuralWalls).toHaveLength(1);
+    }
+  });
   it('accepts a screen on a work surface and rejects an unsupported screen',()=>{
     const l=sheet('Achats');
     const v=fitServiceSymbols(l,packet(['monitor',box(12,11,2,1)],['monitor',box(30,30,2,1)],

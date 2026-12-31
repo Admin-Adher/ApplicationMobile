@@ -9,6 +9,7 @@ from pathlib import Path
 import fitz
 import detect_laundry
 import detect_nearby
+from detect_dividers import find_dividers
 
 
 def prepare(page):
@@ -31,7 +32,11 @@ def prepare(page):
             symbols.append([obj['kind'], coords])
             if len(symbols) > 320:
                 raise ValueError('symbol limit')
-    return {'version': 1, 'width': width, 'height': height, 'items': symbols}
+    packet = {'version': 1, 'width': width, 'height': height, 'items': symbols}
+    dividers = find_dividers(page)
+    if dividers:
+        packet['dividers'] = dividers
+    return packet
 
 
 if __name__ == '__main__':

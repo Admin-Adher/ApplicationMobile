@@ -146,5 +146,45 @@ export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
   // A geometric fragment is not a second appliance. Retain all unaffected
   // service objects, including ones in the empty corner of the conveyor.
   const retain=(p:Point[])=>!fittings.some(f=>touches(p,f.ring));
-  return {...level,fittings,pendingFittings:pending,equipment:level.equipment?.filter(retain),racks:level.racks?.filter(retain)};
+  const equipment=level.equipment?.filter(retain),racks=level.racks?.filter(retain);
+  const updated={...level,fittings,pendingFittings:pending,equipment,racks};
+  const dividers=(raw as {dividers?:unknown}).dividers;
+  if(!Array.isArray(dividers)||dividers.length>24)return updated;
+  // A capped, paired black stroke is evidence of a partition only when
+  // its head sits between two matching carts and its foot lands on the
+  // observed host wall. Never extend across an opening or a slab void.
+  const walls=[...level.structuralWalls],sx=100/level.width,sy=100/level.height;
+  for(const entry of dividers){
+    if(!Array.isArray(entry)||entry.length!==4||!entry.every(Number.isFinite))continue;
+    const [center,head,end,thickness]=entry;
+    if(thickness<2||thickness>6||end-head<45||end-head>320||head<=0||
+       center<=thickness||center+thickness>=level.width||end>=level.height)continue;
+    const x=center*sx,y=head*sy,foot=end*sy,half=thickness*sx/2;
+    const owners=rooms.filter(r=>insideRoom({x,y},r.polygon));
+    if(owners.length!==1||!allowed('cart',owners[0].label))continue;
+    const owner=owners[0];
+    const sides=new Set<number>();
+    for(const f of fittings){
+      if(f.room!==owner.label||f.kind!=='cart')continue;
+      const top=Math.min(...f.ring.map(p=>p.y));
+      if(Math.abs(top-y)>4*sy)continue;
+      const left=Math.min(...f.ring.map(p=>p.x)),right=Math.max(...f.ring.map(p=>p.x));
+      if(right<=x-half&&x-half-right<3*sx)sides.add(-1);
+      if(left>=x+half&&left-x-half<3*sx)sides.add(1);
+    }
+    if(sides.size!==2)continue;
+    const hosts=walls.filter(w=>Math.abs(w.a.y-w.b.y)<.2*sy&&Math.min(w.a.x,w.b.x)<x-half&&
+      Math.max(w.a.x,w.b.x)>x+half&&w.a.y>=foot&&w.a.y-foot<=7*sy);
+    if(hosts.length!==1)continue;
+    const host=hosts[0],bottom=host.a.y+(host.b.y-host.a.y)*(x-host.a.x)/(host.b.x-host.a.x);
+    const rect=(stop:number)=>[{x:x-half,y},{x:x+half,y},{x:x+half,y:stop},{x:x-half,y:stop}];
+    const q=rect(bottom);
+    if(!within(rect(foot-2*sy),owner.polygon)||rooms.some(r=>r!==owner&&touches(q,r.polygon))||
+        !q.every(p=>slabs.reduce((yes,s)=>yes!==insideRoom(p,s),false))||
+        slabs.some(s=>edges(s,(a,b)=>crosses(q,a,b)))||
+        [...walls,...fixed].some(w=>w!==host&&crosses(q,w.a,w.b))||
+        [...occupied,...equipment??[],...racks??[],...fittings.map(f=>f.ring)].some(other=>touches(q,other)))continue;
+    walls.push({a:{x,y},b:{x,y:bottom},widthPct:half*2});
+  }
+  return walls.length===level.structuralWalls.length?updated:{...updated,structuralWalls:walls};
 }
