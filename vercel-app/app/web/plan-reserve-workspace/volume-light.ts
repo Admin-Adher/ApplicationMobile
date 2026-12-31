@@ -11,6 +11,24 @@ type Face=Point & {z:number};
 type RGB=[number,number,number];
 const clamp=(v:number,lo:number,hi:number)=>Math.max(lo,Math.min(hi,v));
 
+type Kitchen=NonNullable<ProjectedFloor['kitchens']>[number];
+function quadAt([a,b,c,d]:Point[],u:number,v:number){
+  return {
+    x:(a.x+(b.x-a.x)*u)*(1-v)+(d.x+(c.x-d.x)*u)*v,
+    y:(a.y+(b.y-a.y)*u)*(1-v)+(d.y+(c.y-d.y)*u)*v,
+  };
+}
+function subQuad(q:Point[],u:number,v:number,x:number,y:number){
+  return [quadAt(q,u,v),quadAt(q,x,v),quadAt(q,x,y),quadAt(q,u,y)];
+}
+// A signed area test stays unchanged under orbit and foreshortening.
+function kitchenBase(top:Point[],sink:Point[]){
+  const [a,b,,d]=top;
+  const side=(p:Point)=>(p.x-a.x)*(d.y-a.y)-(p.y-a.y)*(d.x-a.x);
+  return (side(sink[0])+side(sink[2]))/side(b)>1
+    ?subQuad(top,.345,.034,.986,.966):subQuad(top,.014,.034,.655,.966);
+}
+
 // Coordinates in the fixture's projected frame. Keep the shadow in the
 // same frame as the porcelain even when the camera or the room is rotated.
 const tank={left:.05,right:.95,center:.13,depth:.235};
@@ -35,6 +53,7 @@ export function vanityTops(f:ProjectedFloor):Point[][]{
   for(const path of f.footprints)path.forEach((a,i)=>lines.push({a,b:path[(i+1)%path.length]}));
   const fixtures=[...f.basins,...f.baths,...f.toilets,...f.bidets,...f.stairs,...f.beds,
     ...f.sofas,...f.armchairs,...f.lowTables,...f.sideTables,...f.tables,...f.chairs,...f.loungers,...f.coffeeTables,
+    ...(f.kitchens??[]).flatMap(k=>[k.top,...k.seats]),
     ...f.wardrobes??[],...f.nightstands??[],...f.consoles??[],...f.bayCabinets??[],...f.benches??[]];
   const frames=f.basins.map((q,i)=>{
     if(f.basinFaces?.[i])return;
@@ -626,6 +645,104 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       strip(pos(.46,.31),pos(.54,.31),depth*.04,top-recess,measured?Math.min(top,top-recess+.006*hardware):top-recess+.006,chrome,chrome);
     }
   }
+  // Illustrative heights in metres. Only the outlines supplied by the
+  // detector carry equipment or seats. Keep the dining end clear below.
+  function kitchen({top,sink,hob,seats,single}:Kitchen){
+    const points=[...top,...seats.flat()];
+    if(points.every(p=>p.x<0)||points.every(p=>p.x>width)||
+       points.every(p=>p.y<0)||points.every(p=>p.y>height+rise))return;
+    const m=Math.min(unit,1/1.26);
+    const timber:RGB=blue?[153,176,213]:[175,138,103],oak:RGB=blue?[187,204,233]:[218,188,153];
+    const dark:RGB=blue?[68,89,127]:[78,73,65],steel:RGB=blue?[138,165,203]:[149,163,168];
+    const silver:RGB=blue?[188,211,240]:[210,219,220],fabric:RGB=blue?[170,197,231]:[150,178,171];
+    const span=(p:Point,q:Point)=>Math.hypot(p.x-q.x,(p.y-q.y)/sine);
+    const fine=detail&&span(sink[0],sink[1])>20;
+    const box=(q:Point[],lo:number,hi:number,body:RGB,lid=body)=>panel(q,lo*m,hi*m,body,lid);
+    const lift=(p:Point,z:number)=>({x:p.x,y:p.y-z*m*rise,z:z*m*rise});
+    const disc=(q:Point[],u:number,v:number,rx:number,ry:number,z:number,round=1)=>{
+      const power=(x:number)=>Math.sign(x)*Math.abs(x)**round;
+      const n=fine?24:8;
+      return Array.from({length:n},(_,i)=>{
+        const t=i*2*Math.PI/n;
+        return lift(quadAt(q,u+rx*power(Math.cos(t)),v+ry*power(Math.sin(t))),z);
+      });
+    };
+    const base=seats.length?kitchenBase(top,sink):subQuad(top,.014,.034,.986,.966);
+    box(subQuad(base,.02,.08,.98,.92),0,.085,dark);
+    box(subQuad(base,.003,.022,.997,.978),.085,.855,timber);
+    // Flush wood fronts and a narrow shadow gap below the stone.
+    for(let i=0;i<5;i++){
+      const lo=i/5+.002,hi=(i+1)/5-.002;
+      box(subQuad(base,lo,.004,hi,.025),.092,.827,oak);
+      box(subQuad(base,lo,.975,hi,.996),.092,.827,oak);
+    }
+    // Leave a real opening through the slab. Filling the whole top first
+    // would occlude both inset bowls in the depth buffer.
+    for(let i=0;i<4;i++){
+      const j=(i+1)%4;
+      box([top[i],top[j],sink[j],sink[i]],.855,.90,stone);
+    }
+    box(sink,.855,.863,steel);
+    for(const u of single?[.5]:[.26,.74]){
+      const rim=disc(sink,u,.48,single?.47:.235,.475,.909,.2);
+      const lip=disc(sink,u,.48,single?.43:.208,.415,.909,.22);
+      const well=disc(sink,u,.48,single?.38:.176,.35,.865,.25);
+      face(well,steel,1,true);
+      for(let i=0;i<rim.length;i++){
+        const j=(i+1)%rim.length;
+        face([well[i],well[j],lip[j],lip[i]],silver,.81+.09*Math.sin(i*2*Math.PI/rim.length),true);
+        face([lip[i],lip[j],rim[j],rim[i]],silver,1,true);
+      }
+      face(disc(sink,u,.49,.038,.071,.868),dark,1,true);
+      if(fine)face(disc(sink,u,.49,.027,.049,.87),silver,1,true);
+    }
+    const tap=(u:number,v:number)=>quadAt(sink,u,v);
+    const gauge=span(sink[0],sink[3])*.07;
+    const mount=single?.5:.39,spout=single?.5:.29;
+    strip(tap(mount-.025,.94),tap(mount+.025,.94),gauge*1.35,.90*m,.94*m,dark,silver);
+    strip(tap(mount-.018,.94),tap(mount+.018,.94),gauge,.93*m,1.22*m,dark,steel);
+    strip(tap(mount,.96),tap(spout,.47),gauge,1.18*m,1.22*m,dark,steel);
+    strip(tap(spout-.018,.49),tap(spout+.018,.49),gauge,1.135*m,1.22*m,dark,silver);
+    if(hob){
+      const glass:RGB=blue?[48,70,111]:[55,61,64];
+      box(hob,.90,.915,steel,silver);
+      box(subQuad(hob,.02,.03,.98,.97),.915,.92,glass);
+      if(fine){
+        const grate:RGB=blue?[82,107,152]:[89,96,98];
+        for(let i=1;i<=9;i++)box(subQuad(hob,.02,i/10-.014,.98,i/10+.014),.92,.926,grate);
+        for(const x of [.34,.66])box(subQuad(hob,x-.006,.04,x+.006,.96),.92,.93,steel);
+      }
+      const ratio=Math.min(2.4,span(hob[0],hob[1])/span(hob[0],hob[3]));
+      for(const [x,y,r] of [[.18,.28,.086],[.18,.72,.093],[.5,.5,.122],[.82,.28,.093],[.82,.72,.086]]){
+        face(disc(hob,x,y,r,r*ratio,.934),silver,1,true);
+        face(disc(hob,x,y,r*.79,r*ratio*.79,.94),glass,1,true);
+        if(fine)face(disc(hob,x,y,r*.48,r*ratio*.48,.942),steel,1,true);
+      }
+    }
+    for(const q of seats){
+      // Edge 0–3 faces away from the worktop. Leave the space below
+      // the seat open, including in the low-detail orbit preview.
+      for(const u of [.12,.87])for(const v of [.14,.86])
+        box(subQuad(q,u-.04,v-.04,u+.04,v+.04),0,.61,timber);
+      box(subQuad(q,.84,.14,.90,.86),.20,.232,timber);
+      box(subQuad(q,.08,.065,.95,.935),.58,.616,timber,oak);
+      if(!fine){
+        box(subQuad(q,.09,.07,.94,.93),.616,.65,fabric);
+        box(subQuad(q,.015,.07,.13,.93),.60,.91,timber,fabric);
+        continue;
+      }
+      const edge=disc(q,.52,.5,.44,.45,.616,.35),pad=disc(q,.52,.5,.41,.42,.65,.35);
+      for(let i=0;i<edge.length;i++){
+        const j=(i+1)%edge.length;
+        face([edge[i],edge[j],pad[j],pad[i]],fabric,.92,true);
+      }
+      face(pad,fabric,1,true);
+      // The short curved back wraps the outside of the seat.
+      const back=(t:number)=>quadAt(q,.065+.14*(2*t-1)**2,.06+.88*t);
+      const thick=span(q[0],q[1])*.11;
+      for(let i=0;i<6;i++)strip(back(i/6),back((i+1)/6),thick,.60*m,.91*m,timber,oak,thick*.1);
+    }
+  }
   function patioPiece([a,b,c,d]:Point[],chair:boolean,slats=false) {
     const span=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
     const mid=(p:Point,q:Point)=>({x:(p.x+q.x)/2,y:(p.y+q.y)/2});
@@ -646,12 +763,12 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   // Circular symbols are stored in square bounds. Long dining tops
   // carry their four measured corners, with the long side first.
-  function diningTable(points:Point[]) {
+  function diningTable(points:Point[],square=false) {
     const [a,b,,d]=points;
     const length=Math.hypot(b.x-a.x,(b.y-a.y)/sine);
     const width=Math.hypot(d.x-a.x,(d.y-a.y)/sine);
     if(!(width>0&&length>0))return;
-    if(length<width*1.7)return roundTable(points);
+    if(!square&&length<width*1.7)return roundTable(points);
     const edge:RGB=blue?[127,154,202]:[141,112,85];
     const top:RGB=blue?[204,221,245]:[216,188,153];
     const at=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,
@@ -756,7 +873,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {platform,strip,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,finish};
+  return {platform,strip,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -980,7 +1097,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
     }
     if(!moving){
-      if(f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||vanities.length||f.toilets.length||f.bidets.length||f.wardrobes?.length||f.nightstands?.length||f.consoles?.length||f.bayCabinets?.length||f.benches?.length){
+      if(f.kitchens?.length||f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||vanities.length||f.toilets.length||f.bidets.length||f.wardrobes?.length||f.nightstands?.length||f.consoles?.length||f.bayCabinets?.length||f.benches?.length){
         ctx.save();
         ctx.shadowColor='rgba(68,49,33,.42)';
         ctx.shadowOffsetY=scale*rise*.055;
@@ -992,6 +1109,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
           return r.map(p=>({x:center.x+(p.x-center.x)*scale,y:center.y+(p.y-center.y)*scale}));
         };
         const lounge=[...f.sofas,...f.lowTables].map(r=>inset(r,.85));
+        for(const {top,sink,seats} of f.kitchens??[])lounge.push(inset(seats.length?kitchenBase(top,sink):top,.92));
         for(const kind of ['wardrobes','nightstands','consoles','bayCabinets','benches'] as const)
           for(const cabinet of f[kind]??[])lounge.push(inset(cabinet,.93));
         for(const chair of [...f.armchairs,...f.sideTables])lounge.push(inset(chair,.59));
@@ -1078,6 +1196,9 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
           [q[2],q[3]].some(r=>r.x===p.x&&r.y===p.y)):undefined;
         mesh.vanity(q.map(screen),false,fitted,deck?.map(screen),f.serviceCounters.includes(q));
       }
+      for(const {top,sink,hob,seats,single} of f.kitchens??[]){
+        mesh.kitchen({single,top:top.map(screen),sink:sink.map(screen),hob:hob?.map(screen),seats:seats.map(q=>q.map(screen))});
+      }
       for(const q of f.serviceCabinets)mesh.vanity(q.map(screen),true);
       for(const q of f.serviceSinks)mesh.fixture(q.map(screen),'serviceSinks');
       for(const kind of ['baths','basins','toilets','bidets'] as const)
@@ -1134,7 +1255,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const seat of f.loungers)mesh.lounger(seat.map(screen));
       for(const chair of f.chairs)mesh.patioPiece(chair.map(screen),true,f.slattedSeating);
       for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);
-      for(const table of tables)mesh.diningTable(table);
+      for(const [i,table] of tables.entries())mesh.diningTable(table,f.squareTables?.some(q=>
+        q.every((p,j)=>p.x===f.tables[i][j].x&&p.y===f.tables[i][j].y)));
       for(const {a,b} of f.openings)mesh.opening(screen(a),screen(b),gauge*scale);
       const cap=wallEnds([...f.doors,...f.passages,...f.halls,...f.sideAccess,...f.suiteAccess,...f.slidingAccess,
         ...f.sliders,...f.openings,...f.panelTracks],f.tilt,gauge*scale,f.walls);

@@ -338,14 +338,14 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   },[owner,sheet,camera,current,inspection,floors,width,height,activeId,calibrated,yawOffset,tiltOffset,ceiling,move]);
   const inspect=inspection?.id===activeId&&current?.[inspection.kind][inspection.index]?inspection:undefined;
   const inspectable=(['doors','passages','halls','sideAccess','suiteAccess','slidingAccess','baths','basins','toilets','bidets','sofas','armchairs','serviceSinks','stairs','wardrobes',
-    'nightstands','consoles','bayCabinets','benches','beds','sideTables','lowTables','tables','chairs','loungers','coffeeTables'] as const);
+    'nightstands','consoles','bayCabinets','benches','beds','sideTables','lowTables','tables','chairs','loungers','coffeeTables','islands'] as const);
   const featureNames=lang==='fr'?
     {doors:'Porte rétablie',passages:'Passage existant',halls:'Accès de vestibule',sideAccess:'Accès probable à la salle de bains',suiteAccess:'Seuil extérieur probable',slidingAccess:'Passage intérieur probable',baths:'Baignoire',basins:'Vasque',toilets:'WC',bidets:'Bidet',sofas:'Canapé',armchairs:'Fauteuil',serviceSinks:'Évier',stairs:'Escalier',wardrobes:'Armoire',
-      nightstands:'Chevet',consoles:'Meuble long',bayCabinets:'Rangement près de la baie',benches:'Meuble en pied de lit',beds:'Lit',sideTables:'Guéridon',lowTables:'Table basse',tables:'Table',chairs:'Chaise',loungers:'Banquette de terrasse',coffeeTables:'Table de terrasse'}:lang==='es'?
+      nightstands:'Chevet',consoles:'Meuble long',bayCabinets:'Rangement près de la baie',benches:'Meuble en pied de lit',beds:'Lit',sideTables:'Guéridon',lowTables:'Table basse',tables:'Table',chairs:'Chaise',loungers:'Banquette de terrasse',coffeeTables:'Table de terrasse',islands:'Îlot de cuisine'}:lang==='es'?
     {doors:'Puerta recuperada',passages:'Paso existente',halls:'Acceso de vestíbulo',sideAccess:'Acceso probable al baño',suiteAccess:'Umbral exterior probable',slidingAccess:'Paso interior probable',baths:'Bañera',basins:'Lavabo',toilets:'Inodoro',bidets:'Bidé',sofas:'Sofá',armchairs:'Sillón',serviceSinks:'Fregadero',stairs:'Escalera',wardrobes:'Armario',
-      nightstands:'Mesita de noche',consoles:'Mueble alargado',bayCabinets:'Mueble junto al ventanal',benches:'Mueble al pie de cama',beds:'Cama',sideTables:'Mesa auxiliar',lowTables:'Mesa de centro',tables:'Mesa',chairs:'Silla',loungers:'Asiento de terraza',coffeeTables:'Mesa de terraza'}:
+      nightstands:'Mesita de noche',consoles:'Mueble alargado',bayCabinets:'Mueble junto al ventanal',benches:'Mueble al pie de cama',beds:'Cama',sideTables:'Mesa auxiliar',lowTables:'Mesa de centro',tables:'Mesa',chairs:'Silla',loungers:'Asiento de terraza',coffeeTables:'Mesa de terraza',islands:'Isla de cocina'}:
     {doors:'Restored door',passages:'Existing passage',halls:'Vestibule opening',sideAccess:'Probable bathroom access',suiteAccess:'Probable entry threshold',slidingAccess:'Probable interior passage',baths:'Bathtub',basins:'Basin',toilets:'Toilet',bidets:'Bidet',sofas:'Sofa',armchairs:'Armchair',serviceSinks:'Sink',stairs:'Staircase',wardrobes:'Wardrobe',
-      nightstands:'Bedside unit',consoles:'Long cabinet',bayCabinets:'Window-side cabinet',benches:'Footboard unit',beds:'Bed',sideTables:'Side table',lowTables:'Coffee table',tables:'Table',chairs:'Chair',loungers:'Terrace seat',coffeeTables:'Patio table'};
+      nightstands:'Bedside unit',consoles:'Long cabinet',bayCabinets:'Window-side cabinet',benches:'Footboard unit',beds:'Bed',sideTables:'Side table',lowTables:'Coffee table',tables:'Table',chairs:'Chair',loungers:'Terrace seat',coffeeTables:'Patio table',islands:'Kitchen island'};
   const target=inspect&&current?.[inspect.kind][inspect.index];
   const stairIndex=inspect?.kind==='stairs' && current?.stairRuns[inspect.index]?.ascent ? inspect.index:undefined;
   const targetPath=target&&stairIndex===undefined&&(Array.isArray(target)?'M'+target.map(p=>pair(p)).join('L')+'Z':
@@ -359,7 +359,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
       const view=stairCamera(floors,{id:activeId,kind,index},width,height,calibrated,yawOffset,canExplode?-9:tiltOffset);
       if(view){move(view);return;}
     }
-    move({yaw:-yawOffset,elevation:inspectionAngle-(canExplode?-9:tiltOffset),zoom:unit?3:kind==='stairs'?4:kind==='consoles'||kind==='beds'?3.6:kind==='wardrobes'||kind==='bayCabinets'?4.4:8,dx:0,dy:0});
+    move({yaw:-yawOffset,elevation:inspectionAngle-(canExplode?-9:tiltOffset),zoom:unit?3:kind==='stairs'?4:kind==='consoles'||kind==='islands'||kind==='beds'?3.6:kind==='wardrobes'||kind==='bayCabinets'?4.4:8,dx:0,dy:0});
   }
   const quality=levels.find(l=>l.id===activeId)?.quality;
   const showing=siteLevel===activeId&&!!quality?.report.sites?.length&&!!current?.texture;
@@ -374,8 +374,8 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   };
   const selected=current?.markers.find(m=>m.pin.id===selectedPinId);
   const focus=picked?.floor===activeId && picked.pin===selectedPinId ? picked.room : selected?.room;
-  const optional=scene.some(f=>f.cover || f.wardrobes.length || f.nightstands.length || f.consoles.length || f.bayCabinets.length || f.benches.length || f.suiteAccess.length || f.slidingAccess.length || f.baths.length || f.toilets.length || f.bidets.length || f.basins.length || f.serviceSinks.length || f.passages.length || f.doors.length || f.openings.length || f.sofas.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
-  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],bidets:[],basins:[],panelTracks:[],swingPairs:[],insetCounters:[],bathSurrounds:[],caseworkLinings:[],headboardBackings:[],bathTaps:[],serviceSinks:[],serviceCabinets:[],wardrobes:[],nightstands:[],consoles:[],bayCabinets:[],benches:[],serviceCounters:[],beds:[],sofas:[],armchairs:[],lowTables:[],sideTables:[],rugs:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
+  const optional=scene.some(f=>f.cover || f.wardrobes.length || f.nightstands.length || f.consoles.length || f.bayCabinets.length || f.benches.length || f.suiteAccess.length || f.slidingAccess.length || f.baths.length || f.toilets.length || f.bidets.length || f.basins.length || f.islands.length || f.serviceSinks.length || f.passages.length || f.doors.length || f.openings.length || f.sofas.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
+  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],bidets:[],basins:[],panelTracks:[],swingPairs:[],insetCounters:[],bathSurrounds:[],caseworkLinings:[],headboardBackings:[],bathTaps:[],kitchens:[],islands:[],serviceSinks:[],serviceCabinets:[],wardrobes:[],nightstands:[],consoles:[],bayCabinets:[],benches:[],serviceCounters:[],beds:[],sofas:[],armchairs:[],lowTables:[],sideTables:[],rugs:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
   const canTrace=scene.some(f=>f.texture);
   const drawing=ink && canTrace;
   const previousCamera=useRef(camera);
@@ -550,11 +550,11 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
               {inspectable.map((kind,i)=>{
                 const n=current[kind].length;
                 const name=(lang==='fr'?['Portes rétablies','Passages existants','Accès des vestibules','Accès probables aux salles de bains','Seuils extérieurs probables','Passages intérieurs probables','Baignoires','Vasques','WC','Bidets','Canapés','Fauteuils','Éviers','Escaliers','Armoires',
-                  'Chevets','Meubles longs','Rangements près des baies','Meubles en pied de lit','Lits','Guéridons','Tables basses','Tables','Chaises','Banquettes de terrasse','Tables de terrasse']:
+                  'Chevets','Meubles longs','Rangements près des baies','Meubles en pied de lit','Lits','Guéridons','Tables basses','Tables','Chaises','Banquettes de terrasse','Tables de terrasse','Îlots de cuisine']:
                   lang==='es'?['Puertas recuperadas','Pasos existentes','Accesos de vestíbulos','Accesos probables a baños','Umbrales exteriores probables','Pasos interiores probables','Bañeras','Lavabos','Inodoros','Bidés','Sofás','Sillones','Fregaderos','Escaleras','Armarios',
-                  'Mesitas de noche','Muebles alargados','Muebles junto al ventanal','Muebles al pie de cama','Camas','Mesas auxiliares','Mesas de centro','Mesas','Sillas','Asientos de terraza','Mesas de terraza']:
+                  'Mesitas de noche','Muebles alargados','Muebles junto al ventanal','Muebles al pie de cama','Camas','Mesas auxiliares','Mesas de centro','Mesas','Sillas','Asientos de terraza','Mesas de terraza','Islas de cocina']:
                   ['Restored doors','Existing passages','Vestibule openings','Probable bathroom entrances','Probable entry thresholds','Probable interior passages','Bathtubs','Basins','Toilets','Bidets','Sofas','Armchairs','Sinks','Staircases','Wardrobes',
-                  'Bedside units','Long cabinets','Window-side cabinets','Footboard units','Beds','Side tables','Coffee tables','Tables','Chairs','Terrace seats','Patio tables'])[i];
+                  'Bedside units','Long cabinets','Window-side cabinets','Footboard units','Beds','Side tables','Coffee tables','Tables','Chairs','Terrace seats','Patio tables','Kitchen islands'])[i];
                 return n?<button key={kind} type="button" onClick={()=>examine(kind)}>{name} ({n})</button>:null;
               })}
             </section>}

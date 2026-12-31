@@ -1,3 +1,4 @@
+import { loungeArmchairs } from './volume-lounge-armchairs';
 import { clearRegions } from './volume-clear-regions';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
@@ -47,13 +48,13 @@ function intersects(a:Point,b:Point,l:number,t:number,r:number,d:number){
 }
 
 export function cornerLounge(sheet:SheetPixels,footprints:Point[][],onSlab:(p:Point)=>boolean,sliders:WallTrace[]){
-  const sofas:Point[][]=[],lowTables:Point[][]=[],consoles:Point[][]=[];
+  const armchairs:Point[][]=[],sofas:Point[][]=[],lowTables:Point[][]=[],consoles:Point[][]=[];
   const {pixels,width:w,height:h}=sheet;
   const valid=(p:Point)=>p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
   if(!Number.isInteger(w)||!Number.isInteger(h)||Math.min(w,h)<64||Math.max(w,h)>2400||
     w*h>4_000_000||w*h!==pixels.length||!footprints.length||footprints.length>128||
     footprints.reduce((n,r)=>n+r.length,0)>4096||footprints.some(r=>r.length<3||!r.every(valid))||
-    sliders.length>80||sliders.some(l=>!valid(l.a)||!valid(l.b)))return {sofas,lowTables,consoles};
+    sliders.length>80||sliders.some(l=>!valid(l.a)||!valid(l.b)))return {sofas,lowTables,consoles,...(armchairs.length?{armchairs}:{})};
   for(const {x,y,length:L,angle,thickness} of narrowStrips(sheet,footprints)){
     if(sofas.length>=32)break;
     const c=L*Math.cos(angle),s=L*Math.sin(angle);
@@ -155,7 +156,7 @@ export function cornerLounge(sheet:SheetPixels,footprints:Point[][],onSlab:(p:Po
         return intersects(a,b,rear,back,end,front)||intersects(a,b,rear,front,inner,foot)||
           intersects(a,b,tableL,near,tableR,far)||intersects(a,b,left,away,right,close);
       };
-      if([...footprints,...sofas,...lowTables,...consoles].some(r=>r.some((p,i)=>blocked(p,r[(i+1)%r.length])))||
+      if([...footprints,...sofas,...lowTables,...consoles,...armchairs].some(r=>r.some((p,i)=>blocked(p,r[(i+1)%r.length])))||
         sliders.some(s=>blocked(s.a,s.b)))continue;
       possible.push({main,side,table,consoleTop});
     }
@@ -164,7 +165,23 @@ export function cornerLounge(sheet:SheetPixels,footprints:Point[][],onSlab:(p:Po
       sofas.push(main,side);
       lowTables.push(table);
       consoles.push(consoleTop);
+      const allowed=(q:Point[])=>{
+        if(!q.every(p=>valid(p)&&onSlab(p)))return false;
+        const [a,b,,d]=q;
+        const project=(p:Point)=>{
+          const dx=(p.x-a.x)*w,dy=(p.y-a.y)*h;
+          const along=(end:Point)=>{
+            const u=(end.x-a.x)*w,v=(end.y-a.y)*h;
+            return (dx*u+dy*v)/(u*u+v*v);
+          };
+          return {x:along(b),y:along(d)};
+        };
+        const blocked=(p:Point,r:Point)=>intersects(project(p),project(r),0,0,1,1);
+        return !sliders.some(s=>blocked(s.a,s.b))&&
+          ![...footprints,...sofas,...lowTables,...consoles,...armchairs].some(r=>r.some((p,i)=>blocked(p,r[(i+1)%r.length])));
+      };
+      armchairs.push(...loungeArmchairs(sheet,table,allowed));
     }
   }
-  return {sofas,lowTables,consoles};
+  return {sofas,lowTables,consoles,...(armchairs.length?{armchairs}:{})};
 }

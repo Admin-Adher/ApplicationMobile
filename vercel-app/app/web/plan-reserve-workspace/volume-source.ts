@@ -251,15 +251,18 @@ export async function sheetGeometry(
       !f.confirmed&&!f.learned&&!f.inferred&&!f.axis)
       .map(f=>[f.id,f.polygon]));
     const accepted=fixes.size?new Set(rooms.map(r=>r.polygon)):undefined;
+    const anchors=features.filter(f=>f.kind==='room'&&!f.axis&&!f.reference&&!f.polygon&&!f.candidate&&!f.confirmed);
     const detail:FloorDetail={
       corrections:accepted?features.filter(f=>f.polygon&&fixes.get(f.id)===f.polygon&&
         accepted.has(f.polygon)&&!f.reference&&!f.learned&&!f.inferred&&!f.confirmed&&!f.candidate):undefined,
-      anchors:features.filter(f=>f.kind==='room'&&!f.axis&&!f.reference&&!f.polygon&&!f.candidate&&!f.confirmed),
+      anchors,
     };
-    const footprints=volumeFootprint(raster,analysis,measured,bays,detail);
+    const traced=volumeFootprint(raster,analysis,measured,bays,detail);
+    const footprints=raster&&!detail.restored&&!detail.corrections?.length
+      ?tools.recoverKitchenFloor(raster,tools.repairBoothSlab(raster,traced),anchors):traced;
     if(raster&&footprints.length){
       const {refineWallJoints,traceVolumeOpenings,traceBeds,traceStairFlights,clipStairWalls,traceGallery,
-        traceSliders,traceTerraceEdges,tracePassage,lateralReturns,traceOutdoor,traceSanitary,traceSeating,
+        traceSliders,traceTerraceEdges,tracePassage,lateralReturns,traceOutdoor,withoutBoothFronts,traceSanitary,traceSeating,
         completeReturns,refinePerimeters}=tools;
       registrationWalls=traceVolumeWalls(raster,footprints,detail.ink);
       const joined=refineWallJoints(completeReturns(raster,registrationWalls,bays),raster.width,raster.height);
@@ -270,7 +273,7 @@ export async function sheetGeometry(
       const flights=traceStairFlights(raster,registrationWalls,footprints,analysis.lines);
       const stairs=flights.map(f=>f.poly);
       const stairRuns=flights.map(({poly: _poly, ...run}) => run);
-      const outdoor=traceOutdoor(raster,analysis.interiors,glass.sliders,footprints);
+      const {boothSofas,boothFronts,pairedSofas,...outdoor}=traceOutdoor(raster,analysis.interiors,glass.sliders,footprints);
       const perimeter=refinePerimeters(raster,footprints,lateralReturns(raster,passage.walls,glass.sliders,footprints),
         glass.sliders,stairs,[...gallery.rails,...terraces.edges],measured,outdoor);
       const walls=clipStairWalls(perimeter.walls,flights);
@@ -281,8 +284,12 @@ export async function sheetGeometry(
       const cover=traceCover(raster,footprints,stairs);
       const fixtures=traceSanitary(raster,perimeter.footprints);
       const seating=traceSeating(raster,perimeter.footprints,glass.sliders);
-      const background=withoutConsoleEdges(structuralWalls,seating.consoles,
+      const cleaned=withoutConsoleEdges(structuralWalls,seating.consoles,
         [...openings,...glass.sliders,...passage.thresholds,...perimeter.rails],raster.width,raster.height);
+      const background=withoutBoothFronts(cleaned,boothFronts,raster.width,raster.height,
+        [...openings,...glass.sliders,...passage.thresholds,...perimeter.rails,...gallery.posts]);
+      if(pairedSofas&&!seating.sofas.length)seating.sofas.push(...pairedSofas);
+      if(boothSofas)seating.sofas.push(...boothSofas);
       const restored=floor===footprints?detail.restored:undefined;
       // Even-odd tracing of the two ring sets isolates the added floor.
       // Never re-run wall alignment or registration on the larger slab.

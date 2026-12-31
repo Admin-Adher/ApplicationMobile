@@ -4,6 +4,7 @@ import { trackSlots } from './volume-track-slots';
 import { dimensionSlots } from './volume-dimension-slots';
 import { exteriorWalks } from './volume-exterior-walks';
 import { edgeReturns } from './volume-edge-returns';
+import { bentReturn } from './volume-bent-return';
 import { loungeGlazing } from './volume-lounge-glazing';
 import { deckPairs } from './volume-deck-pairs';
 import { deckSeats } from './volume-deck-seats';
@@ -187,7 +188,7 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
   const other=secondary(level);
   if(walls.length>512||glass.length>100||stairs.length>100||other.some(x=>x&&x.length>200)||
     [...walls,...glass,...other.flatMap(a=>a??[])].some(s=>!s||!valid(s.a)||!valid(s.b))||
-    furniture.some(k=>(level[k]?.length??0)>(k==='chairs'?120:100))||(level.decks?.length??0)>100)return stop('evidence');
+    furniture.some(k=>(level[k]?.length??0)>(k==='chairs'?160:100))||(level.decks?.length??0)>100)return stop('evidence');
   const quads=[...furniture.flatMap(k=>level[k]??[]),...stairs,...level.decks??[]];
   if(quads.some(r=>r?.length!==4||!simple(r)))return stop('outline');
   const px=(p:Point)=>({x:p.x*w/100,y:p.y*h/100});
@@ -1235,12 +1236,30 @@ function inspect(sheet:SheetPixels,level:VolumeLevel,options:Options|undefined,p
      !['wall','door','glazing','slab','evidence'].some(k=>watch.has(k as Kind))){
     const source=final.level;
     const gaps=edges.filter(e=>final.flags.has('wall/edge/'+key(e.a)));
-    const added=edgeReturns(sheet,{...source,rooms:options?.accessRooms??source.rooms},gaps,[...source.sliders??[],...secondary(source).flatMap(a=>a??[])],
-      [...stairs,...decks,...furniture.flatMap(k=>source[k]??[])]);
+    const access=[...source.sliders??[],...secondary(source).flatMap(a=>a??[])];
+    const occupied=[...stairs,...decks,...furniture.flatMap(k=>source[k]??[])];
+    const added=edgeReturns(sheet,{...source,rooms:options?.accessRooms??source.rooms},gaps,access,occupied);
     if(added.length&&source.structuralWalls!.length+added.length<=512){
       const adjusted={...source,structuralWalls:[...source.structuralWalls!,...added]};
       const after=measure(adjusted,false);
       if(after.flags.size<final.flags.size&&[...after.flags.keys()].every(id=>final.flags.has(id))){
+        final.level=adjusted;
+        final.flags=after.flags;
+      }
+    }
+    const bend=bentReturn(sheet,final.level,gaps.filter(g=>final.flags.has('wall/edge/'+key(g.a))));
+    if(bend){
+      const {changed,corner,bar,post}=bend;
+      const clear=[...changed,{a:corner,b:changed[0].a}].every(({a,b})=>
+        supported(a)&&supported(b)&&!edges.some(l=>intersects(a,b,l.a,l.b))&&
+        ![...access,...source.jambs??[]].some(l=>intersects(a,b,l.a,l.b))&&
+        !occupied.some(r=>insideRoom(a,r)||r.some((p,i)=>intersects(a,b,p,r[(i+1)%r.length])))&&
+        !bend.adjusted.some(l=>l!==post&&!changed.includes(l)&&l!==bar&&
+          intersects(a,b,l.a,l.b)));
+      const adjusted={...final.level,structuralWalls:bend.adjusted};
+      const after=clear?measure(adjusted,false):undefined;
+      if(after&&after.flags.size===final.flags.size-1&&!after.flags.has('wall/edge/'+key(bend.gap.a))&&
+         [...after.flags.keys()].every(id=>final.flags.has(id))){
         final.level=adjusted;
         final.flags=after.flags;
       }
