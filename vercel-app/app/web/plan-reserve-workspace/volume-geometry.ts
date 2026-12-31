@@ -1,3 +1,4 @@
+import {guestFinishes} from './volume-guest-finishes';
 import {finishEdges} from './volume-finish-edges';
 import {roomFinish} from './volume-room-finish';
 import type {Fitting} from './volume-fittings';
@@ -31,6 +32,7 @@ export type VolumeLevel = VerticalMeasures & {
   width: number;
   height: number;
   rooms: PlanFeature[];
+  wetClips?:Point[][];
   footprints?: Point[][]; // observed sheet rings; holes and detached outlines use even-odd fill
   structuralWalls?: {a: Point; b: Point; widthPct?:number}[]; // detected segments, never close their gaps
   cover?: Cover;
@@ -64,6 +66,7 @@ export type VolumeLevel = VerticalMeasures & {
   serviceCounters?:Point[][];
   serviceCabinets?:Point[][];
   wardrobes?:Point[][];
+  bedsideShelves?:Point[][];
   nightstands?:Point[][]; consoles?:Point[][]; bayCabinets?:Point[][]; benches?:Point[][];
   toilets?: Point[][];
   bidets?: Point[][];
@@ -115,6 +118,7 @@ type Floor = {
   equipment:Point[][]; racks:Point[][]; recycling:Point[][];
   serviceSinks:Point[][]; serviceCounters:Point[][]; serviceCabinets:Point[][]; wardrobes:Point[][];
   baths:Point[][]; basins:Point[][]; toilets:Point[][]; bidets:Point[][];
+  wetZones?:Point[][]; bedsideShelves?:Point[][];
   nightstands:Point[][]; consoles:Point[][]; bayCabinets:Point[][]; benches:Point[][];
   beds:Point[][];
   sofas:Point[][]; armchairs:Point[][]; lowTables:Point[][]; sideTables:Point[][]; rugs:Point[][];
@@ -346,6 +350,10 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   const wet=[...level.basins??[],...level.baths??[],...level.toilets??[],...level.bidets??[],
     ...(level.fittings??[]).filter(f=>['vanitySingle','vanityRight','vanityDouble','wcBowl','shower','washBasin','bathTub','bidetBowl'].includes(f.kind)).map(f=>f.ring)];
   const outline=finishEdges(level);
+  const wetZones=footprints.length?[...guestFinishes(level),...(level.wetClips??[]).map(outline)].flatMap(q=>{
+    const shape=checkedRing(q);
+    return shape?[shape.points.map(world)]:[];
+  }):[];
   const rooms=accepted.map(r=>{
     if(!footprints.length)r.finish=undefined;
     if(r.finish==='bedroom'){
@@ -414,6 +422,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
     .filter(f=>f.ring.every(p=>footprints.reduce((hit,r)=>hit!==insideRoom(p,r),false))):[];
   const equipment=outdoor(level.equipment),racks=outdoor(level.racks),recycling=outdoor(level.recycling,12);
   const serviceCounters=outdoor(level.serviceCounters),serviceSinks=outdoor(level.serviceSinks),serviceCabinets=outdoor(level.serviceCabinets);
+  const bedsideShelves=outdoor(level.bedsideShelves);
   const nightstands=outdoor(level.nightstands),consoles=outdoor(level.consoles),bayCabinets=outdoor(level.bayCabinets),benches=outdoor(level.benches);
   const bathSurrounds=outdoor(level.bathSurrounds);
   const caseworkLinings=outdoor(level.caseworkLinings);
@@ -496,7 +505,7 @@ function prepareFloor(level: VolumeLevel, calibrated: boolean): Floor | undefine
   const nominalHeight=heightUnits(defaultCeiling,breadth,calibrated);
   const pitch=heightUnits(level.floorToFloorMeters,breadth,calibrated);
   const displayPitch=displayHeight&&pitch&&pitch>=displayHeight?pitch:undefined;
-  return {id:level.id,...(ceilingMarks.length?{ceilingMarks}:{}),...(level.elevation&&displayHeight?{elevation:level.elevation}:{}),displayHeight,nominalHeight,displayPitch,label:level.label,rooms,footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,walkways,squareTables:outdoor(level.squareTables),kitchens,islands:kitchens.map(k=>k.top),chairs,slattedSeating:level.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,fittings,equipment,racks,recycling,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,structural,surface,markers,partial};
+  return {id:level.id,...(ceilingMarks.length?{ceilingMarks}:{}),...(level.elevation&&displayHeight?{elevation:level.elevation}:{}),displayHeight,nominalHeight,displayPitch,label:level.label,rooms,...(wetZones.length?{wetZones}:{}),...(bedsideShelves.length?{bedsideShelves}:{}),footprints,walls:[...edges.values()],openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,walkways,squareTables:outdoor(level.squareTables),kitchens,islands:kitchens.map(k=>k.top),chairs,slattedSeating:level.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,fittings,equipment,racks,recycling,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,structural,surface,markers,partial};
 }
 
 export function prepareVolumes(levels: VolumeLevel[],activeId: string) {
@@ -677,6 +686,8 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const cover=floor.cover?{outer:floor.cover.outer.map(project),inner:floor.cover.inner.map(project)}:undefined;
     const stairs=floor.stairs.map(r=>r.map(project));
     const stairRuns=floor.stairRuns.map(run=>run?.exterior?{...run,exterior:mapExterior(run.exterior,project)}:run);
+    const wetZones=floor.wetZones?.map(q=>q.map(project));
+    const bedsideShelves=floor.bedsideShelves?.map(q=>q.map(project));
     const nightstands=(floor.nightstands??[]).map(r=>r.map(project)),consoles=(floor.consoles??[]).map(r=>r.map(project)),
       bayCabinets=(floor.bayCabinets??[]).map(r=>r.map(project)),benches=(floor.benches??[]).map(r=>r.map(project));
     const beds=floor.beds.map(r=>r.map(project));
@@ -711,7 +722,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
     ].map(project) : undefined;
     const reference=texture ? guides : undefined;
-    return {id:floor.id,...(ceilingMarks?{ceilingMarks}:{}),...(floor.elevation?{elevation:floor.elevation}:{}),label:floor.label,guides,rooms,finishUnit,finishAxis:{origin:project({x:0,y:0}),cos:view.cos,sin:view.sin},footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,walkways,squareTables:floor.squareTables.map(q=>q.map(project)),kitchens,islands:kitchens.map(k=>k.top),chairs,slattedSeating:floor.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,fittings,equipment,racks,recycling,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,markers,rise,nominalRise,stairFactor,edge,texture,reference,tilt,
+    return {id:floor.id,...(ceilingMarks?{ceilingMarks}:{}),...(floor.elevation?{elevation:floor.elevation}:{}),label:floor.label,guides,rooms,...(wetZones?{wetZones}:{}),...(bedsideShelves?{bedsideShelves}:{}),finishUnit,finishAxis:{origin:project({x:0,y:0}),cos:view.cos,sin:view.sin},footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,walkways,squareTables:floor.squareTables.map(q=>q.map(project)),kitchens,islands:kitchens.map(k=>k.top),chairs,slattedSeating:floor.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,fittings,equipment,racks,recycling,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,markers,rise,nominalRise,stairFactor,edge,texture,reference,tilt,
       structural:floor.structural,active:floor.id===activeId};
   });
 }

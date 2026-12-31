@@ -1,7 +1,12 @@
+import {wetLabels} from './volume-wet-labels';
+import {singlePanSymbols} from './volume-single-pan';
+import {liveWetAccess} from './volume-swing-pairs';
+import {dashedBedroomSets} from './volume-bed-sets';
+import {wetLinings} from './volume-wet-linings';
 import {wetJunctions} from './volume-wet-junctions';
 import {extraInteriors} from './volume-extra-interiors';
 import {fitServiceSymbols} from './volume-fittings';
-import {liveClosetSymbols,liveClosetFrames} from './volume-closet-symbols';
+import {liveClosetSymbols,liveClosetFrames,wetLabelFrames} from './volume-closet-symbols';
 import {livePanSymbols} from './volume-pan-symbols';
 import {liveTubSymbols} from './volume-tub-symbols';
 import {liveShowerSymbols} from './volume-shower-symbols';
@@ -334,15 +339,31 @@ export async function sheetGeometry(
       // New revisions may not yet have a prepared vector overlay. Read
       // their own pixels only, never reuse the previous revision's objects.
       let layer=symbols;
+      const source=v;let zones:PlanFeature[]=[];
       if(layer==null&&v.structuralWalls?.length&&v.footprints?.length&&v.purpose!=='ceiling'){
+        const edited=new Set(memory.references?.filter(r=>r.originalPoint||r.originalPolygon).map(r=>r.id));
+        zones=wetLabels(pixels,v,features.filter(f=>!edited.has(f.id)));
+        if(zones.length)v={...v,rooms:[...v.rooms.filter(r=>!zones.some(f=>r.id===f.id)),...zones]};
         const banks=liveClosetSymbols(pixels,v);
-        const items=[...liveShowerSymbols(pixels,v),...vanitySymbols(pixels,v),...liveTubSymbols(pixels,v),
-          ...livePanSymbols(pixels,v),...banks];
-        if(items.length)layer={version:1,width:v.width,height:v.height,items,
+        const showers=liveShowerSymbols(pixels,v),wetInteriors:[number,[number,number][]][]=[];
+        const items=[...showers,...vanitySymbols(pixels,v,wetInteriors,showers.length),...liveTubSymbols(pixels,v),
+          ...livePanSymbols(pixels,v),...singlePanSymbols(pixels,v),...banks];
+        if(items.length)layer={version:1,width:v.width,height:v.height,items,wetInteriors,
+          wetAccess:liveWetAccess(pixels,v),
+          wetFrames:wetLabelFrames(pixels,zones).map(q=>q.map((p,i)=>p*(i%2?v.height:v.width))),
           ...(banks.length?{closetFrames:liveClosetFrames(pixels,v)}:{})};
       }
       const core=fitServiceSymbols(v,layer),extra=extraInteriors(pixels,core);
-      return wetJunctions(pixels,extra.length?{...core,fittings:[...core.fittings??[],...extra].slice(0,320)}:core);
+      const lined=wetLinings(pixels,wetJunctions(pixels,extra.length?{...core,fittings:[...core.fittings??[],...extra].slice(0,320)}:core));
+      // Only a visual clip. Preserve the actual measured rooms for pins,
+      // quantities and subsequent reviews, including all manual decisions.
+      const aligned=zones.length?{...lined,rooms:source.rooms,wetClips:zones.map(r=>r.polygon!)}:lined;
+      const furniture=dashedBedroomSets(pixels,aligned);
+      if(!furniture.beds.length)return aligned;
+      const fronts=furniture.nightstands.map(([a,b,c,d])=>[d,c,b,a]);
+      return {...aligned,beds:[...aligned.beds??[],...furniture.beds],
+        bedsideShelves:furniture.shelves,nightstands:[...aligned.nightstands??[],...fronts],
+        consoles:[...aligned.consoles??[],...furniture.consoles??[]]};
     };
     level={...furnish(result.level),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first

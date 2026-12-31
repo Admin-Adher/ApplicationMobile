@@ -3,6 +3,7 @@ import type {VolumeLevel} from './volume-geometry';
 
 type Kind='vanitySingle'|'vanityRight'|'vanityDouble';
 type Item=[Kind,[number,number][]];
+type Interior=[number,[number,number][]];
 type Ink=(x:number,y:number)=>number;
 type Bowl={x:number;rim:number;front:number};
 const range=(a:number,b:number)=>Array.from({length:Math.max(0,b-a+1)},(_,i)=>a+i);
@@ -34,6 +35,21 @@ function bowl(ink:Ink,x:number,rim:number,right:boolean):Bowl|undefined{
     shoulder.every(i=>ink(x+i*k,y)+ink(x+i*k,y+1)>124)));
   if(front===undefined||!white(front-2))return;
   return {x,rim,front};
+}
+
+// A segmented void can be the white interior of a printed bowl. Trace it
+// independently of the slab. Require uninterrupted ink on all four sides
+// and a completely blank interior, not just the tap and the two shoulders.
+function closedRim(ink:Ink,{x,rim,front}:Bowl){
+  const y=Math.floor((rim+front)/2);
+  const edge=(dx:number,dy:number)=>range(1,14).find(i=>ink(x+dx*i,y+dy*i)>=48);
+  const l=x-(edge(-1,0)??0),r=x+(edge(1,0)??0),t=y-(edge(0,-1)??0),b=y+(edge(0,1)??0);
+  if(r-l<22||r-l>26||b-t<9||b-t>12||abs(t-rim)>1||abs(b-front)>1)return;
+  for(let u=l;u<=r;u++)for(let v=t;v<=b;v++){
+    const dark=ink(u,v);
+    if(u===l||u===r||v===t||v===b?dark<95:dark>=48)return;
+  }
+  return {l,r,t,b};
 }
 
 // Measure a light, continuous countertop face and back strip, separate
@@ -85,17 +101,18 @@ function counter(ink:Ink,length:number,right:boolean){
   // isolated appliance symbols and the reference grid behind a callout.
   const ratio=(front-rear)/(end-left);
   if(b?ratio<.18||ratio>.24:ratio<.23||ratio>.37)return;
-  return {kind,left,right:end,back:rear,front};
+  return {kind,left,right:end,back:rear,front,bowl:a};
 }
 
 /** Raster fallback only. Pass these candidates through fitServiceSymbols. */
-export function vanitySymbols(sheet:SheetPixels,level:VolumeLevel):Item[]{
+export function vanitySymbols(sheet:SheetPixels,level:VolumeLevel,wetInteriors?:Interior[],offset=0):Item[]{
   const {pixels,width:w,height:h}=sheet;
   if(!(level.width>0&&level.height>0)||level.purpose==='ceiling'||!level.structuralWalls?.length||!level.footprints?.length||
       !Number.isSafeInteger(w)||!Number.isSafeInteger(h)||Math.max(w,h)<1950||Math.max(w,h)>2050||
       Math.min(w,h)<800||w*h!==pixels.length||level.rooms.length>400||
       abs(w*level.height/(h*level.width)-1)>.006)return [];
   const out:Item[]=[];
+  const profiles:Interior[]=[];
   let budget=18000;
   for(const room of level.rooms){
     if(room.kind!=='room'||!room.polygon||room.polygon.length!==4||room.reference||room.candidate||
@@ -112,6 +129,7 @@ export function vanitySymbols(sheet:SheetPixels,level:VolumeLevel):Item[]{
     const l=Math.min(...xs),r=Math.max(...xs),t=Math.min(...ys),b=Math.max(...ys);
     if(Math.min(r-l,b-t)<48||Math.max(r-l,b-t)>300)continue;
     const options:Item[]=[];
+    let profile:[number,number][]|undefined;
     for(const [x,y,dx,dy] of [[l,t,1,0],[r,t,0,1],[r,b,-1,0],[l,b,0,-1]]){
       const length=dx?r-l:b-t;
       if(length<57||(length>80&&(length<110||right)))continue;
@@ -127,8 +145,24 @@ export function vanitySymbols(sheet:SheetPixels,level:VolumeLevel):Item[]{
       const at=(u:number,v:number):[number,number]=>[(x+dx*u-dy*v)*100/w,(y+dy*u+dx*v)*100/h];
       options.push([top.kind,[at(top.left,top.back),at(top.right,top.back),
         at(top.right,top.front),at(top.left,top.front)]]);
+      if(!wetInteriors||top.kind!=='vanitySingle'||level.footprints.length>64)continue;
+      const rim=closedRim(ink,top.bowl);
+      if(!rim)continue;
+      // The void must follow the exact pixel edges of this blank region.
+      // Supply the measured stroke centres for the independent fitting checks.
+      const {l:left,r:end,t:rear,b:front}=rim;
+      const blank=[at(left+1,rear+1),at(end,rear+1),at(end,front),at(left+1,front)];
+      if(level.footprints.some(q=>q.length===4&&blank.every(([u,v])=>
+        q.some(p=>abs(p.x-u)*w<1&&abs(p.y-v)*h<1)))){
+        profile=[at(left+.5,rear+.5),at(end+.5,rear+.5),at(end+.5,front+.5),at(left+.5,front+.5)];
+      }
     }
-    if(options.length===1)out.push(options[0]);
+    if(options.length===1){
+      if(profile)profiles.push([offset+out.length,profile]);
+      out.push(options[0]);
+    }
   }
-  return out.length<=32?out:[];
+  if(out.length>32)return [];
+  wetInteriors?.push(...profiles);
+  return out;
 }
