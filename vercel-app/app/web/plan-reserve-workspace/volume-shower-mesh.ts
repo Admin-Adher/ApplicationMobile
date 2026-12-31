@@ -1,3 +1,4 @@
+import {material} from './volume-furniture-materials';
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 
 type RGB=[number,number,number];
@@ -17,7 +18,8 @@ const norm=([x,y,z]:V):V=>{const s=Math.hypot(x,y,z)||1;return [x/s,y/s,z/s];};
 // rain head. Finishes and vertical dimensions are illustrative only.
 export function showerRenderer({sine,unit,rise,blue,detail,quadAt,subQuad,face,panel}:Tools){
   const span=(p:Point,q:Point)=>Math.hypot(p.x-q.x,(p.y-q.y)/sine);
-  const chrome:RGB=blue?[159,183,224]:[165,184,190],light:RGB=blue?[217,233,251]:[228,236,237];
+  const chrome=material(blue?[159,183,224]:[165,184,190],'metal');
+  const light=material(blue?[217,233,251]:[228,236,237],'metal');
   const shadow:RGB=blue?[69,104,161]:[71,95,104],joint:RGB=blue?[159,184,215]:[164,180,180];
   const m=Math.min(unit,.975/2.16);
   return function shower(q:Point[],floor?:Point[],backing?:[number,number],sharedFloor=false){
@@ -35,7 +37,7 @@ export function showerRenderer({sine,unit,rise,blue,detail,quadAt,subQuad,face,p
       panel(floor,0,.009*m,joint,joint);
       for(let i=0;i<n;i++)for(let j=0;j<k;j++){
         const d=(i*11+j*5)%7-3-(j===0||i===0?2:0);
-        const tile:RGB=blue?[207+d,222+d,242+d]:[208+d,219+d,217+d];
+        const tile=material(blue?[207+d,222+d,242+d]:[208+d,219+d,217+d],'ceramic');
         panel(subQuad(floor,(i+.006)/n,(j+.006)/k,(i+.994)/n,(j+.994)/k),.009*m,.012*m,joint,tile);
       }
     }
@@ -51,7 +53,7 @@ export function showerRenderer({sine,unit,rise,blue,detail,quadAt,subQuad,face,p
       mount(l,.001,r,.018,.012,2.13,trim,satin);
       for(let j=0;j<5;j++)for(let i=0;i<n;i++){
         const z=.018+j*.422,delta=((i*3+j*5)%8)+j*2;
-        const tile:RGB=blue?satin:[177+delta,195+delta,195+delta];
+        const tile=material(blue?satin:[177+delta,195+delta,195+delta],'stone');
         mount(l+(r-l)*(i+.005)/n,.017,l+(r-l)*(i+.995)/n,.036,z,z+.417,tile,satin);
       }
     }else{

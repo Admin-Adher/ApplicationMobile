@@ -1,3 +1,7 @@
+import {loungeRenderer,paintRug} from './volume-lounge-mesh';
+import {worktopRenderer} from './volume-worktop-mesh';
+import {bedRenderer} from './volume-bed-linen';
+import {material,surfaceBasis} from './volume-furniture-materials';
 import {bedsideRenderer,bedsideUnits,bedsideRise} from './volume-bedside-mesh';
 import {paintFinishes} from './volume-floor-materials';
 import {defaultCeiling} from './volume-heights';
@@ -9,13 +13,12 @@ export { wallGauge } from './volume-jamb-ends';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { insideRoom, type ProjectedFloor } from './volume-geometry';
 import { showerRenderer } from './volume-shower-mesh';
-import { fittingAtWall, fittingContacts, fittingRenderer } from './volume-service-mesh';
+import { serviceRenderer, fittingAtWall, fittingContacts, fittingRenderer } from './volume-service-mesh';
 
 type Face=Point & {z:number};
 type RGB=[number,number,number];
 const clamp=(v:number,lo:number,hi:number)=>Math.max(lo,Math.min(hi,v));
 
-type Kitchen=NonNullable<ProjectedFloor['kitchens']>[number];
 function quadAt([a,b,c,d]:Point[],u:number,v:number){
   return {
     x:(a.x+(b.x-a.x)*u)*(1-v)+(d.x+(c.x-d.x)*u)*v,
@@ -175,11 +178,13 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   const stone:RGB=blue?[217,229,248]:[226,215,196];
   const stoneScale=nominalRise/(defaultCeiling*Math.cos(tilt));
   const tile=detail&&datum&&stoneScale>45?limestone():undefined;
+  if(detail&&!tile&&stoneScale>80)material(stone,'stone');
   const dx=datum?.axis.x??1,dy=(datum?.axis.y??0)/sine;
   const density=144/(Math.max(1,stoneScale)*Math.max(.0001,Math.hypot(dx,dy)));
   const ux=dx*density,uy=dy*density;
   function face(p:Face[],rgb:RGB,shade:number,top:boolean) {
     const pattern=top&&rgb===stone?tile:undefined;
+    const surface=detail&&!pattern?surfaceBasis(p,rgb,top,sine,stoneScale):undefined;
     const low=Math.max(0,Math.ceil(Math.min(...p.map(v=>v.y))-.5));
     const high=Math.min(height,Math.ceil(Math.max(...p.map(v=>v.y))-.5));
     for(let y=low;y<high;y++){
@@ -208,6 +213,12 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
         if(pattern){
           const col=Math.floor(u+(x-start)*ux)&255,row=Math.floor(v-(x-start)*uy)&255;
           light+=pattern[(row<<8)+col]/225;
+        }
+        if(surface){
+          const dx=x+.5-surface.origin.x,dy=(y+.5+z-surface.origin.y-surface.origin.z)/sine;
+          const s=Math.floor(dx*surface.u+dy*surface.v)&255;
+          const t=Math.floor(top?dy*surface.u-dx*surface.v:(z-surface.origin.z)*surface.density)&255;
+          light+=surface.tile[(t<<8)+s]*surface.amplitude;
         }
         const i=k*4;
         rgba[i]=rgb[0]*light;rgba[i+1]=rgb[1]*light;rgba[i+2]=rgb[2]*light;rgba[i+3]=255;
@@ -347,197 +358,23 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       strip(along(Math.max(0,t-post*.6)),along(Math.min(1,t+post*.6)),gauge*.62,.045,.9,frame,frame);
     }
   }
-  // Local coordinates run from the headboard to the foot of a drawn bed.
-  // Only the footprint comes from the source. Linen is a visual convention.
-  function bed(r:Point[]) {
-    const [a,b,,d]=r;
-    const at=(x:number,y:number)=>({x:a.x+x*(b.x-a.x)+y*(d.x-a.x),y:a.y+x*(b.y-a.y)+y*(d.y-a.y)});
-    const length=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
-    const h=levels?Math.min(levels.headboard/.296,clamp(length*Math.cos(tilt)/nominalRise,.46,1.15)*nominalRise/rise)
-      :clamp(length*Math.cos(tilt)/rise,.46,1.15);
-    const box=(x0:number,x1:number,y0:number,y1:number,z0:number,z1:number,color:RGB,top:RGB)=>
-      strip(at(x0,(y0+y1)/2),at(x1,(y0+y1)/2),length*(y1-y0),z0*h,z1*h,color,top);
-    const linen:RGB=blue?[226,237,254]:[255,253,248],oat:RGB=blue?[187,202,233]:[175,151,126];
-    box(.02,.98,levels?.048:.02,.99,0,.137,oat,oat);
-    box(.025,.975,levels?.048:.06,.98,.136,.239,linen,linen);
-    box(.02,.98,.33,1,.195,.255,oat,blue?[215,226,249]:[210,189,167]);
-    box(.02,.98,.29,.36,.225,.273,linen,linen);
-    box(.062,.485,.08,.267,.233,.296,oat,linen);
-    box(.515,.938,.08,.267,.233,.296,oat,linen);
-    const runner:RGB=blue?[120,149,203]:[126,157,154];
-    box(.019,.981,.75,.91,.252,.263,runner,runner);
-    if(levels)strip(at(0,.024),at(1,.024),length*.048,levels.headboardBase,levels.headboard,oat,linen);
-    else box(0,1,0,.048,0,.416,oat,linen);
-  }
-  // a–b follows the measured back edge. Heights, seams and upholstery
-  // are illustrative. Keep the whole assembly inside its printed extent.
-  function livingPiece([a,b,c,d]:Point[],kind:'sofas'|'armchairs'|'lowTables',corner?:'main'|'side'){
-    if([a,b,c,d].every(p=>p.x<0)||[a,b,c,d].every(p=>p.x>width)||
-       [a,b,c,d].every(p=>p.y<0)||[a,b,c,d].every(p=>p.y>height+rise))return;
-    const at=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
-    const depth=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
-    const timber:RGB=blue?[135,155,192]:[149,117,90],oak:RGB=blue?[196,214,238]:[210,177,140];
-    if(kind==='lowTables'){
-      for(const v of [.17,.83])strip(at(.12,v),at(.88,v),depth*.075,0,.113,timber,timber);
-      strip(at(.04,.5),at(.96,.5),depth*.85,.045,.055,timber,oak);
-      strip(at(0,.5),at(1,.5),depth,.11,.13,timber,oak);
-      return;
-    }
-    const chair=kind==='armchairs';
-    const fabric:RGB=blue?[173,198,231]:chair?[133,164,159]:[210,194,177];
-    const linen:RGB=blue?[213,227,249]:chair?[166,192,185]:[242,230,212];
-    const accent:RGB=blue?[123,157,208]:[122,158,153];
-    // Taper the top of each upholstered part. A larger exponent rounds
-    // the armchair while preserving the straighter lines of the sofa.
-    const n=detail?20:8;
-    function cushion(u:number,v:number,w:number,h:number,bottom:number,top:number,r:number,color:RGB){
-      const shape=(x:number)=>Math.sign(x)*Math.abs(x)**r;
-      const rim=(scale:number,z:number)=>Array.from({length:n},(_,i)=>{
-        const angle=i*2*Math.PI/n;
-        const p=at(u+.5*w*shape(Math.cos(angle))*scale,v+.5*h*shape(Math.sin(angle))*scale);
-        return {x:p.x,y:p.y-z*rise,z:z*rise};
-      });
-      const base=rim(1,bottom),lip=rim(1,top-.014),cap=rim(.91,top);
-      for(let i=0;i<n;i++){
-        const j=(i+1)%n;
-        const dx=lip[j].x-lip[i].x,dy=(lip[j].y-lip[i].y)/sine;
-        const shade=.91+.105*dy/Math.max(.001,Math.hypot(dx,dy));
-        face([base[i],base[j],lip[j],lip[i]],color,shade,false);
-        face([lip[i],lip[j],cap[j],cap[i]],color,.51+.5*shade,true);
-      }
-      face(cap,color,1,true);
-    }
-    if(chair){
-      cushion(.5,.53,.74,.72,0,.12,1,timber);
-      cushion(.5,.55,.88,.88,.095,.16,.78,linen);
-      const arm=(i:number)=>at(.5+.445*Math.cos(i*Math.PI/14),.52-.46*Math.sin(i*Math.PI/14));
-      for(let i=0;i<14;i++)strip(arm(i),arm(i+1),depth*.105,.08,.28,fabric,linen,depth*.013);
-      for(const x of [.055,.945])strip(at(x,.51),at(x,.87),depth*.105,.08,.28,fabric,linen);
-      return;
-    }
-    strip(at(.07,.5),at(.93,.5),depth*.83,0,.06,timber,timber);
-    cushion(.5,.5,.995,.98,.045,.124,.23,fabric);
-    if(corner){
-      // The modules meet at the start of their back edges. Keep that
-      // seat open and continue the backrest around the outer corner.
-      const span=Math.hypot(b.x-a.x,(b.y-a.y)/sine);
-      const end=Math.min(.14,.20*depth/span),nSeats=clamp(Math.round(span/depth),1,6);
-      const pitch=(1-end)/nSeats;
-      cushion(1-end/2,.5,end,.98,.09,.221,.28,fabric);
-      for(let i=0;i<nSeats;i++){
-        const x=(i+.5)*pitch;
-        cushion(x,.61,pitch*.99,.755,.117,.164,.25,linen);
-        cushion(x,.145,pitch,.29,.11,.297,.34,fabric);
-      }
-      if(corner==='main')cushion(end*.5,.643,end,.71,.11,.297,.34,fabric);
-      if(detail&&nSeats>1)cushion(1-end-pitch*.5,.39,pitch*.69,.21,.158,.255,.47,accent);
-      return;
-    }
-    for(const x of [.044,.956])cushion(x,.5,.087,.98,.09,.221,.28,fabric);
-    for(let i=0;i<3;i++){
-      const x=.23+i*.27;
-      cushion(x,.61,.269,.755,.117,.164,.25,linen);
-      cushion(x,.17,.27,.325,.11,.297,.34,fabric);
-    }
-    if(detail){
-      cushion(.21,.39,.19,.205,.158,.255,.47,accent);
-      cushion(.79,.41,.19,.215,.158,.255,.47,accent);
-    }
-  }
-  function lounger([a,b,c,d]:Point[]) {
-    const span=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
-    const mid=(p:Point,q:Point)=>({x:(p.x+q.x)/2,y:(p.y+q.y)/2});
-    const frame:RGB=blue?[138,162,200]:[166,137,110];
-    const cushion:RGB=blue?[210,224,246]:[247,239,220];
-    strip(mid(a,b),mid(d,c),span,0,.105,frame,frame);
-    strip(mid(a,b),mid(d,c),span*.9,.10,.165,frame,cushion);
-    strip(a,d,span*.13,.09,.235,frame,frame);
-  }
+  const bed=bedRenderer({width,height,rise,nominalRise,tilt,blue,detail,levels,rgba,depth});
+  const {livingPiece,lounger,diningTable,patioPiece,roundTable,loungeFitting}=
+    loungeRenderer({width,height,rise,sine,unit,blue,detail,stone,quadAt,panel,face});
   // Extrude either winding of a fitted panel, including tapered ends.
   function panel(points:Point[],from:number,to:number,body:RGB,lid:RGB){
     const [a,b,,d]=points;
     prism((b.x-a.x)*(d.y-a.y)<(b.y-a.y)*(d.x-a.x)?points.slice().reverse():points,from,to,body,lid);
   }
-  // Keep the surround lower than both the bath rim and recessed well.
-  function bathDeck(points:Point[]){
-    const top=levels?.deck??.52*unit,base=levels?top-.035*levels.wetUnit:.485*unit;
-    panel(points,0,base,blue?[186,203,225]:[211,199,181],stone);
-    panel(points,base,top,stone,stone);
-  }
+  const {kitchen,vanity,bathDeck,basin,fittedVanity}=worktopRenderer({width,height,sine,rise,blue,detail,
+    unit,levels,stone,quadAt,subQuad,face,panel,strip,kitchenBase});
   const bedside=bedsideRenderer({sine,rise,blue,detail,width,height,stone,
     top:bedsideRise({rise,nominalRise,elevation:profile})/rise,quadAt,panel});
-  // The footprint comes from the drawing. The shelves and the low work
-  // surface are visual conventions and carry no measured elevation.
-  function serviceModule(q:Point[],shelf:boolean){
-    const dark:RGB=blue?[91,117,166]:[90,111,118];
-    const steel:RGB=blue?[161,186,222]:[164,180,180];
-    const top:RGB=blue?[204,218,244]:[212,222,221];
-    const h=Math.min(.76,(shelf?1.72:.88)*unit);
-    if(shelf){
-      for(const s of [.035,.88])for(const t of [.035,.88])
-        panel(subQuad(q,s,t,s+.085,t+.085),0,h,dark,steel);
-      for(const f of [.09,.37,.65,.93]){
-        panel(q,h*f,h*(f+.05),steel,top);
-      }
-    }else{
-      panel(subQuad(q,.08,.08,.92,.92),0,h*.14,dark,steel);
-      panel(subQuad(q,.025,.025,.975,.975),h*.14,h*.9,steel,top);
-      panel(q,h*.9,h*.96,dark,steel);
-      panel(q,h*.96,h,steel,top);
-    }
-  }
-  function recyclingUnit(q:Point[]){
-    const shell:RGB=blue?[121,150,197]:[114,141,139];
-    const trim:RGB=blue?[195,214,241]:[212,222,215];
-    const dark:RGB=blue?[51,76,108]:[50,72,76];
-    const h=Math.min(.57,unit*1.04);
-    panel(subQuad(q,.055,.06,.945,.94),0,h*.09,dark,dark);
-    panel(subQuad(q,.012,.015,.988,.985),h*.09,h*.92,shell,shell);
-    // Two recessed mouths. Draw the lid around the voids, not over them.
-    panel(subQuad(q,.006,.008,.994,.992),h*.92,h*.94,dark,dark);
-    for(const [u,v,x,y] of [[.006,.008,.994,.19],[.006,.72,.994,.992],
-      [.006,.19,.12,.72],[.44,.19,.52,.72],[.84,.19,.994,.72]]){
-      panel(subQuad(q,u,v,x,y),h*.94,h,trim,trim);
-    }
-    for(const u of [.12,.52]){
-      panel(subQuad(q,u,.19,u+.32,.72),h*.94,h*.952,dark,dark);
-      panel(subQuad(q,u+.045,.644,u+.275,.718),h*.952,h*.99,shell,shell);
-    }
-  }
+  const {serviceModule,recyclingUnit}=serviceRenderer({width,height,rise,sine,unit,blue,detail,panel,strip,quadAt,subQuad,face});
   function wallPanel(points:Point[]){panel(points,0,1,white,crown);}
   function backing(points:Point[]){
     panel(points,levels?.headboardBase??0,levels?.headboard??.32,
-      blue?[187,202,233]:[175,151,126],blue?[208,220,246]:[204,180,158]);
-  }
-  function vanity(points:Point[],cabinet=false,fitted=false,abutment?:Point[],service=false,flush=false){
-    const [a,b,c,d]=points;
-    const at=(u:number,v:number)=>({
-      x:(a.x+(b.x-a.x)*u)*(1-v)+(d.x+(c.x-d.x)*u)*v,
-      y:(a.y+(b.y-a.y)*u)*(1-v)+(d.y+(c.y-d.y)*u)*v,
-    });
-    const inset=(u:number,v:number)=>[at(u,flush?0:v),at(1-u,flush?0:v),at(1-u,1-v),at(u,1-v)];
-    const base:RGB=blue?[138,159,192]:[149,123,98],wood:RGB=blue?[182,202,229]:[215,190,161];
-    if(fitted||(levels&&!cabinet&&!service)){
-      const top=levels?.counter??.80*unit,under=levels?top-.035*levels.wetUnit:.765*unit;
-      const toe=.075*(levels?.wetUnit??unit);
-      panel(inset(.04,.11),0,toe,base,base);
-      panel(inset(.01,.035),toe,under,wood,wood);
-      if(abutment){
-        // Full side panel between the two tops, flush with the bath.
-        // Keep the ordinary toe recess on the rest of the vanity.
-        const [p,,,q]=abutment;
-        const behind=(r:Point)=>({x:r.x+(a.x-d.x)*.07,y:r.y+(a.y-d.y)*.07});
-        panel([p,q,behind(q),behind(p)],0,under,stone,stone);
-      }
-      panel(points,under,top,stone,stone);
-      return;
-    }
-    panel(inset(.08,.12),0,.033,base,base);
-    panel(inset(.025,.045),.033,.228,wood,wood);
-    if(cabinet){
-      panel(inset(.008,.01),.228,.306,wood,stone);
-      panel(inset(.2,.475),.306,.312,base,wood);
-    }else panel(points,.228,.25,stone,stone);
+      material(blue?[187,202,233]:[175,151,126],'fabric'),material(blue?[208,220,246]:[204,180,158],'wood'));
   }
   // The first edge faces the aisle. Keep the recessed base, illustrative
   // door leaves and hardware inside the measured footprint, even for a
@@ -555,10 +392,15 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     // Both models finish at z=.82, including their top board.
     const vertical=levels&&kind==='wardrobes'?levels.wardrobe/.82:
       kind==='consoles'?.32:kind==='benches'?.20:kind==='bayCabinets'?.74:1;
-    const edge:RGB=blue?[110,136,179]:[132,94,66];
-    const oak:RGB=blue?[173,195,228]:[207,167,119];
-    const cap:RGB=blue?[198,217,243]:[226,197,158];
-    const pull:RGB=blue?[102,126,161]:[110,88,60];
+    const edge=material(blue?[110,136,179]:[132,94,66],'wood');
+    const oak=material(blue?[173,195,228]:[202,157,110],'wood');
+    const cap=material(blue?[198,217,243]:[223,185,142],'wood');
+    const pull=material(blue?[136,165,204]:[181,132,67],'metal');
+    const gilded=material(blue?[206,222,247]:[251,216,148],'metal');
+    const leather=material(blue?[155,178,218]:[165,119,83],'leather');
+    const weave=material(blue?[184,204,238]:[202,169,129],'cane');
+    const cloth=material(blue?[192,210,239]:[211,193,164],'fabric');
+    const fine=detail&&depth>15&&run>21;
     const at=(u:number,v:number,z:number):Face=>({
       x:(a.x+(b.x-a.x)*u)*(1-v)+(d.x+(c.x-d.x)*u)*v,
       y:(a.y+(b.y-a.y)*u)*(1-v)+(d.y+(c.y-d.y)*u)*v-z*rise*vertical,z:z*rise*vertical,
@@ -569,62 +411,111 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       const base=rect(lo),lid=rect(hi);
       for(let i=0;i<4;i++){
         const j=(i+1)%4;
-        face([base[i],base[j],lid[j],lid[i]],color,shade*(i===0?1:i===2?.86:.9),false);
+        face([base[i],base[j],lid[j],lid[i]],i===2?[color[0],color[1],color[2]]:color,shade*(i===0?1:i===2?.86:.9),false);
       }
       face(lid,top,shade,true);
     };
     if(kind==='benches'){
-      plank(.03,.97,.07,.93,0,.62,edge,oak);
-      plank(.006,.994,.01,.99,.62,.86,oak,blue?[203,218,238]:[221,209,187]);
+      for(const x of [.058,.905])for(const v of [.081,.835]){
+        plank(x,x+.037,v,v+.084,0,.47,edge,oak);
+        plank(x,x+.037,v,v+.084,0,.056,pull,gilded);
+      }
+      plank(.021,.979,.055,.945,.394,.538,edge,oak);
+      plank(.012,.988,.029,.971,.535,.59,oak,cap);
+      const n=clamp(Math.round(run/(depth*1.28)),1,4);
+      for(let i=0;i<n;i++){
+        const left=(i+.02)/n,right=(i+.98)/n;
+        plank(left,right,.034,.966,.585,.711,leather,cloth);
+        plank(left,right,.026,.974,.71,.736,cap,cap);
+        plank(left,right,.034,.966,.732,.826,cloth,cloth);
+        plank(left+.012/n,right-.012/n,.058,.942,.825,.858,cloth,cloth);
+        if(fine)for(const v of [.105,.886])plank(left+.043/n,right-.043/n,v,v+.009,.858,.86,oak,oak);
+      }
       return;
     }
     if(kind==='consoles'){
       const cut=deskCut(points,tables,sine);
-      if(cut){
-        // The circular table occupies the break in the fitted front.
-        for(const [lo,hi] of [[0,cut.l],[cut.h,1]]){
-          plank(lo+.005,hi-.005,.12,.98,0,.10,edge,edge);
-          plank(lo,hi,.05,1,.10,.65,oak,edge);
-          plank(lo,hi,0,1,.65,.71,oak,cap);
+      const section=(lo:number,hi:number,top:number)=>{
+        const span=hi-lo;
+        if(span<=.002)return;
+        plank(lo+span*.025,hi-span*.025,.17,.97,0,.105,edge,edge);
+        const n=clamp(Math.round(run*span/(depth*1.37)),1,9);
+        // Only a long uninterrupted sideboard has room for an open shelf.
+        // Keep the entire desk cutout (including mirrored desks) unobstructed.
+        const shelf=!cut&&run*span>depth*7&&n>=5;
+        const a=lo+span*Math.floor((n-1)/2)/n,b=hi-(a-lo);
+        if(shelf){
+          const back=material(blue?[85,111,161]:[104,72,49],'wood');
+          plank(lo,a,.09,.996,.101,top-.037,edge,oak);
+          plank(b,hi,.09,.996,.101,top-.037,edge,oak);
+          plank(a,b,.939,.996,.101,top-.037,back,back);
+          plank(a,b,.057,.95,.101,.136,edge,oak);
+          plank(a,b,.081,.95,.408,.434,oak,cap);
+          plank(a,b,.061,.95,top-.075,top-.037,edge,oak);
+        }else plank(lo,hi,.09,.996,.101,top-.037,edge,oak);
+        for(let i=0;i<n;i++){
+          const l=lo+span*(i+.022)/n,r=lo+span*(i+.978)/n;
+          const w=r-l,m=(r+l)/2;
+          if(shelf&&m>a&&m<b)continue;
+          const drawers=n<=2||i===0||i===n-1;
+          if(drawers){
+            const mid=(top+.06)/2;
+            for(const [z,h] of [[.125,mid-.012],[mid+.013,top-.067]]){
+              plank(l,r,.045,.099,z,h,oak,cap);
+              const center=(z+h)*.5;
+              if(fine){
+                plank(l+w*.022,r-w*.022,.036,.048,z+.015,h-.015,oak,cap,1.035);
+                for(const x of [m-w*.122,m+w*.122])plank(x-w*.017,x+w*.017,.011,.05,center-.011,center+.011,pull,gilded);
+                plank(m-w*.154,m+w*.154,.002,.023,center-.014,center+.014,pull,gilded);
+              }
+            }
+          }else{
+            plank(l,r,.052,.11,.123,top-.062,oak,cap);
+            plank(l+w*.071,r-w*.071,.046,.065,.16,top-.103,weave,oak);
+            const x=i%2?r-w*.09:l+w*.09;
+            plank(x-w*.021,x+w*.021,.003,.055,.324,.491,pull,gilded);
+          }
         }
+        plank(lo,hi,.025,1,top-.044,top-.033,pull,gilded);
+        const stoneTop=material(blue?[202,219,241]:[225,211,188],'stone');
+        plank(lo,hi,0,1,top-.032,top,n<=2?oak:stoneTop,n<=2?cap:stoneTop);
+        if(fine&&cut&&span*run>depth*1.32){
+          const pad=Math.min(span*.75,.90*depth/run);
+          const x=lo+(span-pad)*.5;
+          plank(x,x+pad,.092,.936,top,top+.001,edge,edge);
+          plank(x+pad*.015,x+pad*.985,.109,.917,top+.001,top+.002,leather,leather);
+        }
+      };
+      if(cut){
+        // Leave the observed circular table recess open.
+        section(0,cut.l,.708);section(cut.h,1,.708);
         plank(cut.l,cut.h,cut.depth,1,0,.71,oak,cap);
-        return;
-      }
-      plank(.026,.974,.14,.95,0,.12,edge,edge);
-      plank(.006,.994,.073,.994,.12,.76,edge,oak);
-      const n=Math.max(1,Math.round(count*.62));
-      for(let j=0;j<n;j++){
-        const l=(j+.018)/n,r=(j+.982)/n;
-        plank(l,r,.024,.08,.14,.73,oak,oak,j%2?.99:1.04);
-        if(detail&&run/n>10)plank(l+.3/n,r-.3/n,.004,.03,.58,.619,pull,cap);
-      }
-      plank(0,1,0,1,.76,.816,oak,edge);
-      plank(.007,.993,.045,.995,.816,.82,edge,blue?[205,221,242]:[200,166,132]);
+      }else section(0,1,.818);
       return;
     }
-    plank(.018,.982,.13,.98,0,.037,edge,edge);
-    plank(0,1,.085,1,.037,.81,oak,edge);
-    plank(.006,.994,.075,.086,.04,.81,edge,edge);
-    // Narrow shadow reveals separate the front edges from the continuous
-    // oak cap. A few subtle bands follow the grain along the long axis.
-    plank(0,1,.107,1,.81,.82,oak,cap);
-    if(detail&&depth>12){
-      for(const [v,w,shade] of [[.135,.018,1.055],[.21,.07,.98],[.39,.029,.97],[.54,.12,1.015],[.81,.031,.975]]){
-        face([at(0,v,.82),at(1,v,.82),at(1,v+w,.82),at(0,v+w,.82)],cap,shade,true);
-      }
-    }
+    plank(.018,.982,.152,.991,0,.049,edge,edge);
+    plank(0,1,.095,1,.048,.81,oak,edge);
+    plank(.006,.994,.081,.099,.048,.805,edge,edge);
+    plank(0,1,.077,1,.805,.82,oak,cap);
     for(let i=0;i<count;i++){
-      const left=(i+.014)/count,right=(i+.986)/count;
-      plank(left,right,.026,.086,.04,.816,oak,oak,i%2?.985:1.02);
-      if(i>0&&i%2===0&&run/count>12){
-        const x=i/count,g=.012/count;
-        face([at(x-g,.108,.82),at(x+g,.108,.82),at(x+g,1,.82),at(x-g,1,.82)],cap,.88,true);
-      }
-      if(detail&&run/count>6){
-        const x=i%2?left+.076/count:right-.076/count;
-        plank(x-.017/count,x+.017/count,.003,.027,.325,.474,pull,cap);
-        // Matching end grain at each door joint reads from directly above.
-        face([at(left,.026,.816),at(right,.026,.816),at(right,.053,.816),at(left,.053,.816)],cap,1,true);
+      const left=(i+.016)/count,right=(i+.984)/count;
+      plank(left,right,.033,.086,.055,.807,oak,cap,i%2?.985:1.02);
+      const l=left+.072/count,r=right-.072/count;
+      if(fine){
+        const inset=kind==='bayCabinets'?weave:oak;
+        // Two recessed infill panels, rails and a continuous brass pull.
+        for(const [z,t] of [[.083,.295],[.333,.783]]){
+          plank(l,r,.026,.036,z,t,edge,oak);
+          plank(l+.014/count,r-.014/count,.024,.031,z+.006,t-.006,inset,cap,.96);
+        }
+        const x=i%2?left+.055/count:right-.055/count;
+        for(const z of [.361,.483])plank(x-.016/count,x+.016/count,.008,.035,z-.011,z+.011,pull,gilded);
+        plank(x-.019/count,x+.019/count,.002,.014,.337,.501,pull,gilded);
+        plank(left,right,.033,.087,.807,.816,oak,cap);
+        if(i>0&&i%2===0){
+          const x=i/count,g=.007/count;
+          face([at(x-g,.108,.82),at(x+g,.108,.82),at(x+g,1,.82),at(x-g,1,.82)],edge,.9,true);
+        }
       }
     }
   }
@@ -632,234 +523,171 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   // Extrude rounded ceramic shells with a recessed bowl. Only horizontal
   // dimensions come from the drawing. Keep utility sinks independent.
   function fixture([a,b,c,d]:Point[],kind:'baths'|'basins'|'toilets'|'bidets'|'serviceSinks',tap?:{u:number;v:number},rectangular=false,hand=false,fitted=false,wallTap=false){
-    if([a,b,c,d].every(p=>p.x<0)||[a,b,c,d].every(p=>p.x>width)||
-       [a,b,c,d].every(p=>p.y<0)||[a,b,c,d].every(p=>p.y>height+rise))return;
-    const wc=kind==='toilets',bidet=kind==='bidets',tub=kind==='baths';
-    const porcelain:RGB=blue?[191,210,239]:[225,233,235],bowl:RGB=blue?[163,192,226]:[175,196,202];
-    const chrome:RGB=blue?[105,140,188]:[121,146,153];
-    const pos=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
-    const depth=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
-    const measured=kind==='basins'||tub?levels:undefined;
-    const top=measured?(tub?measured.tubRim:measured.basinRim):fitted?(tub?.56:.88)*unit:wc||bidet?.154:tub?.20:.30;
-    // A counter is solid in the depth buffer. Keep the recessed well
-    // above its face even when a low-profile ceramic rim is specified.
-    const recess=measured?(tub?.03*measured.wetUnit:clamp((top-measured.counter)*.9,0,.055*measured.wetUnit)):
-      fitted?(tub?.03:.055)*unit:.036;
-    const base=tub||wc||bidet?0:measured?measured.counter-.03*measured.wetUnit:fitted?.77*unit:top-.075;
+    const q=[a,b,c,d];
+    if(q.some(p=>!p||!Number.isFinite(p.x+p.y))||!(sine>0&&rise>0)||
+       q.every(p=>p.x<0)||q.every(p=>p.x>width)||q.every(p=>p.y<0)||q.every(p=>p.y>height+rise)||
+       Math.abs((b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x))<.001)return;
+    if(kind==='basins'||kind==='serviceSinks')return basin(q,kind,rectangular,hand,fitted,wallTap);
+    const wc=kind==='toilets',tub=kind==='baths';
+    const porcelain=material(blue?[191,210,239]:[225,233,235],'ceramic');
+    const glaze=material(blue?[222,236,255]:[248,249,246],'ceramic');
+    const bowl:RGB=blue?[163,192,226]:[175,196,202];
+    const chrome=material(blue?[105,140,188]:[121,146,153],'metal');
+    const nickel=material(blue?[175,207,242]:[200,215,220],'metal');
+    const seal:RGB=blue?[73,99,148]:[76,91,99];
+    const span=(p:Point,r:Point)=>Math.hypot(p.x-r.x,(p.y-r.y)/sine);
+    const w=span(a,b),h=span(a,d),size=Math.min(w,h);
+    const fine=detail&&size>24,close=fine&&size>80;
+    const measured=tub?levels:undefined;
+    const top=measured?measured.tubRim:!tub?.154:fitted?.56*unit:.20;
+    // Keep the entire well above the surround, including at a low ceiling.
+    const recess=measured?measured.wetUnit*.03:fitted?.03*unit:.036;
     const hardware=measured?measured.wetUnit*defaultCeiling:1;
-    const above=(offset:number)=>measured?Math.min(1,top+offset*hardware):top+offset;
-    const n=detail?32:12;
-    const ring=(radius:number,z:number,round:number)=>{
-      const power=(x:number)=>Math.sign(x)*Math.abs(x)**round;
-      return Array.from({length:n},(_,i)=>{
-        const t=2*Math.PI*i/n;
-        const p=pos(.5+.49*radius*power(Math.cos(t)),(wc?pan.center:.5)+(wc?pan.radius:.49)*radius*power(Math.sin(t)));
-        return {...p,y:p.y-z*rise,z:z*rise};
-      });
-    };
-    const join=(lower:Face[],upper:Face[],color:RGB,flat:boolean)=>{
-      for(let i=0;i<n;i++){
-        const j=(i+1)%n;
-        face([lower[i],lower[j],upper[j],upper[i]],color,flat?1:.91+.08*Math.sin(2*Math.PI*i/n),flat);
-      }
-    };
-    const rim=ring(1,top,wc?1:bidet?.82:hand?.21:.38);
-    const lip=ring(wc?.66:hand?.82:rectangular?.61:.79,top,tub?.57:rectangular?.32:1);
-    const well=ring(wc?.42:hand?.70:rectangular?.48:.66,top-recess,tub?.57:rectangular?.32:1);
-    join(ring(wc||bidet?pan.foot:.92,base,wc||bidet?1:.38),rim,porcelain,false);
-    face(well,bowl,1,true);
-    join(well,lip,porcelain,false);
-    join(lip,rim,crown,true);
-    if(wc){
-      strip(pos(tank.left,tank.center),pos(tank.right,tank.center),depth*tank.depth,0,.285,porcelain,crown);
-      strip(pos(.44,tank.center),pos(.56,tank.center),depth*.05,.285,.289,chrome,chrome);
-    }else if(hand){
-      // A wall-hung basin has a flat mounting flange behind the rounded rim.
-      strip(pos(.12,.031),pos(.88,.031),depth*.064,above(-.071),top,porcelain,crown);
-      strip(pos(.46,.065),pos(.54,.065),depth*.10,top,above(.045),chrome,chrome);
-      strip(pos(.5,.065),pos(.5,.56),depth*.075,above(.035),above(.045),chrome,chrome);
-      strip(pos(.45,.32),pos(.55,.32),depth*.07,above(-.036),above(-.03),chrome,chrome);
-    }else if(tub&&tap){
-      const {u,v}=tap,unit=Math.min(depth,Math.hypot(a.x-b.x,(a.y-b.y)/sine));
-      const x=u<.5?.046:.954,y=v<.5?.046:.954;
-      strip(pos(x-.06,y),pos(x+.06,y),unit*.105,above(-.03),above(.048),chrome,chrome);
-      strip(pos(x,y),pos(u,v),unit*.065,above(.038),above(.052),chrome,chrome);
-      strip(pos(.46,.5),pos(.54,.5),unit*.065,top-recess,top-recess+.007*hardware,chrome,chrome);
-    }else{
-      if(!wallTap){
-        strip(pos(.455,.085),pos(.545,.085),depth*.075,top,above(.035),chrome,chrome);
-        strip(pos(.47,.165),pos(.53,.165),depth*.19,above(.025),above(.035),chrome,chrome);
-      }
-      strip(pos(.46,.31),pos(.54,.31),depth*.04,top-recess,measured?Math.min(top,top-recess+.006*hardware):top-recess+.006,chrome,chrome);
-    }
-  }
-  // Illustrative heights in metres. Only the outlines supplied by the
-  // detector carry equipment or seats. Keep the dining end clear below.
-  function kitchen({top,sink,hob,hobStyle,seats,single}:Kitchen){
-    const points=[...top,...seats.flat()];
-    if(points.every(p=>p.x<0)||points.every(p=>p.x>width)||
-       points.every(p=>p.y<0)||points.every(p=>p.y>height+rise))return;
-    const m=Math.min(unit,1/1.26);
-    const timber:RGB=blue?[153,176,213]:[175,138,103],oak:RGB=blue?[187,204,233]:[218,188,153];
-    const dark:RGB=blue?[68,89,127]:[78,73,65],steel:RGB=blue?[138,165,203]:[149,163,168];
-    const silver:RGB=blue?[188,211,240]:[210,219,220],fabric:RGB=blue?[170,197,231]:[150,178,171];
-    const span=(p:Point,q:Point)=>Math.hypot(p.x-q.x,(p.y-q.y)/sine);
-    const fine=detail&&span(sink[0],sink[1])>20;
-    const box=(q:Point[],lo:number,hi:number,body:RGB,lid=body)=>panel(q,lo*m,hi*m,body,lid);
-    const lift=(p:Point,z:number)=>({x:p.x,y:p.y-z*m*rise,z:z*m*rise});
-    const disc=(q:Point[],u:number,v:number,rx:number,ry:number,z:number,round=1)=>{
-      const power=(x:number)=>Math.sign(x)*Math.abs(x)**round;
-      const n=fine?24:8;
-      return Array.from({length:n},(_,i)=>{
-        const t=i*2*Math.PI/n;
-        return lift(quadAt(q,u+rx*power(Math.cos(t)),v+ry*power(Math.sin(t))),z);
-      });
-    };
-    const base=seats.length?kitchenBase(top,sink):subQuad(top,.014,.034,.986,.966);
-    box(subQuad(base,.02,.08,.98,.92),0,.085,dark);
-    box(subQuad(base,.003,.022,.997,.978),.085,.855,timber);
-    // Flush wood fronts and a narrow shadow gap below the stone.
-    for(let i=0;i<5;i++){
-      const lo=i/5+.002,hi=(i+1)/5-.002;
-      box(subQuad(base,lo,.004,hi,.025),.092,.827,oak);
-      box(subQuad(base,lo,.975,hi,.996),.092,.827,oak);
-    }
-    // Leave a real opening through the slab. Filling the whole top first
-    // would occlude both inset bowls in the depth buffer.
-    for(let i=0;i<4;i++){
-      const j=(i+1)%4;
-      box([top[i],top[j],sink[j],sink[i]],.855,.90,stone);
-    }
-    box(sink,.855,.863,steel);
-    for(const u of single?[.5]:[.26,.74]){
-      const rim=disc(sink,u,.48,single?.47:.235,.475,.909,.2);
-      const lip=disc(sink,u,.48,single?.43:.208,.415,.909,.22);
-      const well=disc(sink,u,.48,single?.38:.176,.35,.865,.25);
-      face(well,steel,1,true);
-      for(let i=0;i<rim.length;i++){
-        const j=(i+1)%rim.length;
-        face([well[i],well[j],lip[j],lip[i]],silver,.81+.09*Math.sin(i*2*Math.PI/rim.length),true);
-        face([lip[i],lip[j],rim[j],rim[i]],silver,1,true);
-      }
-      face(disc(sink,u,.49,.038,.071,.868),dark,1,true);
-      if(fine)face(disc(sink,u,.49,.027,.049,.87),silver,1,true);
-    }
-    const tap=(u:number,v:number)=>quadAt(sink,u,v);
-    const gauge=span(sink[0],sink[3])*.07;
-    const mount=single?.5:.39,spout=single?.5:.29;
-    strip(tap(mount-.025,.94),tap(mount+.025,.94),gauge*1.35,.90*m,.94*m,dark,silver);
-    strip(tap(mount-.018,.94),tap(mount+.018,.94),gauge,.93*m,1.22*m,dark,steel);
-    strip(tap(mount,.96),tap(spout,.47),gauge,1.18*m,1.22*m,dark,steel);
-    strip(tap(spout-.018,.49),tap(spout+.018,.49),gauge,1.135*m,1.22*m,dark,silver);
-    if(hob){
-      const glass:RGB=blue?[48,70,111]:[55,61,64];
-      box(hob,.90,.915,steel,silver);
-      box(subQuad(hob,.02,.03,.98,.97),.915,.92,glass);
-      if(hobStyle==='outlined'){
-        // A separate inset and four fine diagonals, without making
-        // assumptions about fuel, controls or individual burners.
-        const rim=subQuad(hob,.028,.044,.972,.956);
-        const centre=subQuad(hob,.33,.29,.67,.71);
-        for(let i=0;i<4;i++){
-          const j=(i+1)%4;
-          face([rim[i],rim[j],centre[j],centre[i]].map(p=>lift(p,.924)),
-            glass,[1.12,1.04,.92,.99][i],true);
-          if(fine)strip(rim[i],centre[i],Math.min(.9,span(hob[0],hob[1])*.009),.924*m,.926*m,steel,steel);
-        }
-        box(centre,.924,.928,steel);
-        box(subQuad(centre,.025,.04,.975,.96),.928,.93,glass);
-      }else{
-        if(fine){
-          const grate:RGB=blue?[82,107,152]:[89,96,98];
-          for(let i=1;i<=9;i++)box(subQuad(hob,.02,i/10-.014,.98,i/10+.014),.92,.926,grate);
-          for(const x of [.34,.66])box(subQuad(hob,x-.006,.04,x+.006,.96),.92,.93,steel);
-        }
-        const ratio=Math.min(2.4,span(hob[0],hob[1])/span(hob[0],hob[3]));
-        for(const [x,y,r] of [[.18,.28,.086],[.18,.72,.093],[.5,.5,.122],[.82,.28,.093],[.82,.72,.086]]){
-          face(disc(hob,x,y,r,r*ratio,.934),silver,1,true);
-          face(disc(hob,x,y,r*.79,r*ratio*.79,.94),glass,1,true);
-          if(fine)face(disc(hob,x,y,r*.48,r*ratio*.48,.942),steel,1,true);
-        }
-      }
-    }
-    for(const q of seats){
-      // Edge 0–3 faces away from the worktop. Leave the space below
-      // the seat open, including in the low-detail orbit preview.
-      for(const u of [.12,.87])for(const v of [.14,.86])
-        box(subQuad(q,u-.04,v-.04,u+.04,v+.04),0,.61,timber);
-      box(subQuad(q,.84,.14,.90,.86),.20,.232,timber);
-      box(subQuad(q,.08,.065,.95,.935),.58,.616,timber,oak);
-      if(!fine){
-        box(subQuad(q,.09,.07,.94,.93),.616,.65,fabric);
-        box(subQuad(q,.015,.07,.13,.93),.60,.91,timber,fabric);
-        continue;
-      }
-      const edge=disc(q,.52,.5,.44,.45,.616,.35),pad=disc(q,.52,.5,.41,.42,.65,.35);
-      for(let i=0;i<edge.length;i++){
-        const j=(i+1)%edge.length;
-        face([edge[i],edge[j],pad[j],pad[i]],fabric,.92,true);
-      }
-      face(pad,fabric,1,true);
-      // The short curved back wraps the outside of the seat.
-      const back=(t:number)=>quadAt(q,.065+.14*(2*t-1)**2,.06+.88*t);
-      const thick=span(q[0],q[1])*.11;
-      for(let i=0;i<6;i++)strip(back(i/6),back((i+1)/6),thick,.60*m,.91*m,timber,oak,thick*.1);
-    }
-  }
-  function patioPiece([a,b,c,d]:Point[],chair:boolean,slats=false) {
-    const span=Math.hypot(a.x-b.x,(a.y-b.y)/sine);
-    const mid=(p:Point,q:Point)=>({x:(p.x+q.x)/2,y:(p.y+q.y)/2});
-    const frame:RGB=blue?[129,152,188]:[138,110,85];
-    const top:RGB=blue?[199,216,240]:chair?[165,183,173]:[213,185,151];
-    const height=chair?.153:.12;
-    strip(mid(a,b),mid(d,c),span*.69,0,height-.02,frame,frame);
-    strip(mid(a,b),mid(d,c),span,height-.025,height,frame,top);
-    if(chair&&slats&&detail&&span>12){
-      const on=(p:Point,q:Point,u:number)=>({x:p.x+(q.x-p.x)*u,y:p.y+(q.y-p.y)*u});
-      const run=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
-      for(let j=0;j<7;j++){
-        const f=(j+.5)/7,start=on(a,d,f),end=on(b,c,f);
-        strip(on(start,end,.14),on(start,end,.98),run*.112,height,height+.006,frame,blue?[186,206,237]:[195,206,193]);
-      }
-    }
-    if(chair)strip(a,d,span*.16,height-.02,.27,frame,top);
-  }
-  // Circular symbols are stored in square bounds. Long dining tops
-  // carry their four measured corners, with the long side first.
-  function diningTable(points:Point[],square=false) {
-    const [a,b,,d]=points;
-    const length=Math.hypot(b.x-a.x,(b.y-a.y)/sine);
-    const width=Math.hypot(d.x-a.x,(d.y-a.y)/sine);
-    if(!(width>0&&length>0))return;
-    if(!square&&length<width*1.7)return roundTable(points);
-    const edge:RGB=blue?[127,154,202]:[141,112,85];
-    const top:RGB=blue?[204,221,245]:[216,188,153];
-    const at=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,
-      y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
-    // Illustrative pedestal supports and height, contained in the top.
-    for(const t of [.22,.78])strip(at(t,.21),at(t,.79),width*.14,0,.70*unit,edge,edge);
-    const cross=(b.x-a.x)*(d.y-a.y)-(b.y-a.y)*(d.x-a.x);
-    prism(cross<0?points.slice().reverse():points,.70*unit,.75*unit,edge,top);
-  }
-  function roundTable([a,b,c]:Point[]) {
-    const base={x:(a.x+c.x)/2,y:(a.y+c.y)/2};
-    const radius=Math.hypot(a.x-b.x,(a.y-b.y)/sine)/2;
-    const edge:RGB=blue?[127,154,202]:[141,112,85];
-    const top:RGB=blue?[204,221,245]:[216,188,153];
-    const pos=(x:number,y:number)=>({x:base.x+x*radius,y:base.y+y*radius*sine});
-    strip(pos(-.27,0),pos(.27,0),radius*.54,0,.156,edge,edge);
-    const slices=detail?36:14;
-    const ring=(z:number)=>Array.from({length:slices},(_,i)=>{
-      const angle=i*2*Math.PI/slices;
-      const p=pos(Math.cos(angle),Math.sin(angle));
+    const above=(offset:number)=>Math.min(1,top+offset*hardware);
+    const at=(u:number,v:number,z:number):Face=>{
+      const p=quadAt(q,u,v);
       return {x:p.x,y:p.y-z*rise,z:z*rise};
-    });
-    const rim=ring(.18),underside=ring(.148);
-    for(let i=0;i<slices;i++){
-      const j=(i+1)%slices;
-      face([underside[i],underside[j],rim[j],rim[i]],edge,.88+.1*Math.sin(i*2*Math.PI/slices),false);
+    };
+    const n=close?48:fine?32:12;
+    const oval=(u:number,v:number,rx:number,ry:number,z:number,power=1,count=n)=>{
+      const signed=(x:number)=>Math.sign(x)*Math.abs(x)**power;
+      return Array.from({length:count},(_,i)=>{
+        const t=i*2*Math.PI/count;
+        return at(u+rx*signed(Math.cos(t)),v+ry*signed(Math.sin(t)),z);
+      });
+    };
+    const join=(lower:Face[],upper:Face[],color:RGB,shade:number,contrast:number)=>{
+      for(let i=0;i<lower.length;i++){
+        const j=(i+1)%lower.length;
+        const t=(i+.5)*2*Math.PI/lower.length;
+        face([lower[i],lower[j],upper[j],upper[i]],color,shade+contrast*Math.sin(t-.73),true);
+      }
+    };
+    const disk=(u:number,v:number,r:number,z:number,c:RGB)=>
+      face(oval(u,v,r*size/w,r*size/h,z,1,fine?16:8),c,1,true);
+    const cylinder=(u:number,v:number,r:number,lo:number,hi:number)=>{
+      const section=(z:number)=>oval(u,v,r*size/w,r*size/h,z,1,fine?14:6);
+      const cap=section(hi);
+      join(section(lo),cap,chrome,1.08,.38);
+      face(cap,nickel,1,true);
+      if(fine)disk(u,v,r*.79,hi,glaze);
+    };
+    const outer=wc?1:tub?.38:.80;
+    const ring=(radius:number,z:number,power=outer)=>
+      oval(.5,wc?pan.center:.5,.49*radius,(wc?pan.radius:.49)*radius,z,power);
+    const foot=ring(tub?.91:pan.foot,0,tub?outer:1);
+    const base=ring(tub?.928:.66,top*.095,tub?outer:1);
+    const waist=ring(tub?.962:.69,top*(tub?.78:.49));
+    const shoulder=ring(.986,top*.86);
+    const rim=ring(1,top*.956),edge=ring(.986,top);
+    if(fine){
+      join(foot,base,porcelain,.76,.10);
+      join(base,waist,porcelain,.86,.10);
+      join(waist,shoulder,porcelain,.87,.12);
+      join(shoulder,rim,glaze,.91,.08);
+    }else join(foot,rim,porcelain,.85,.11);
+    join(rim,edge,glaze,.97,.07);
+    const lipRadius=wc?.66:tub?.79:.764;
+    const inside=(radius:number,z:number)=>tub||wc?ring(radius,z,tub?.57:1):
+      oval(.5,.568,.49*radius,.423*radius,z,.85);
+    const lip=inside(lipRadius,top),well=inside(wc?.42:.66,top-recess);
+    join(lip,edge,glaze,1,.026);
+    if(fine){
+      const cove=inside(lipRadius*.956,top-recess*.28);
+      join(lip,cove,porcelain,.93,.12);
+      join(cove,well,porcelain,.84,.12);
+      // A soft edge reflection leaves the middle of the water plane clear.
+      const surface=inside(wc?.378:.616,top-recess);
+      join(well,surface,bowl,.97,.11);
+      face(surface,bowl,1,true);
+      if(close){
+        const tint:RGB=blue?[182,207,238]:[202,219,222];
+        const halo=inside(wc?.385:.623,top-recess);
+        for(const start of [4,27])for(let i=start;i<start+6;i++){
+          face([surface[i],surface[i+1],halo[i+1],halo[i]],tint,.94+.067*Math.sin((i-start)*.59),true);
+        }
+      }
+    }else face(well,bowl,1,true);
+    if(!fine)join(lip,well,porcelain,.88,.09);
+    if(wc){
+      // A separate ring leaves the opening clear. The first edge backs
+      // onto the wall, so the hinges always sit next to the cistern.
+      // A low ceramic bridge ties the foot and hinge plate to the tank.
+      panel(subQuad(q,.339,.187,.661,.346),.026,.144,porcelain,porcelain);
+      panel(subQuad(q,.263,.206,.737,.334),.141,.154,porcelain,glaze);
+      const seat=(r:number,z:number)=>oval(.5,pan.center,.49*r,pan.radius*r,z,.96);
+      const bottom=seat(.944,.156),roll=seat(.953,.165),lid=seat(.927,.169);
+      const hole=seat(.69,.169);
+      join(seat(.90,.154),bottom,seal,.94,.06);
+      join(bottom,roll,porcelain,.86,.11);
+      join(roll,lid,glaze,.97,.08);
+      join(lid,hole,crown,1,.02);
+      join(hole,seat(.66,.156),porcelain,.89,.12);
+      if(fine){
+        for(const u of [.318,.682]){
+          cylinder(u,.272,.042,.154,.160);
+          strip(quadAt(q,u,.271),quadAt(q,u,.326),size*.044,.158,.164,chrome,nickel);
+        }
+      }
+      const cistern=(r:number,z:number)=>oval(.5,tank.center,(tank.right-tank.left)*.5*r,
+        tank.depth*.5*r,z,.31,fine?24:8);
+      join(cistern(.95,0),cistern(.92,.151),porcelain,.85,.09);
+      join(cistern(.92,.151),cistern(.98,.163),porcelain,.9,.09);
+      join(cistern(.98,.163),cistern(.985,.272),glaze,.91,.08);
+      join(cistern(.985,.272),cistern(.985,.275),chrome,.94,.08);
+      join(cistern(.985,.275),cistern(1,.282),porcelain,.93,.05);
+      const cap=cistern(.974,.285);
+      join(cistern(1,.282),cap,glaze,.96,.08);
+      face(cap,crown,1,true);
+      face(oval(.5,tank.center,.092,.04,.286,.65,16),chrome,1,true);
+      if(fine){
+        disk(.466,tank.center,.04,.288,nickel);
+        disk(.547,tank.center,.029,.289,glaze);
+      }
+      return;
     }
-    face(rim,top,1,true);
+    const corner=tub&&tap&&Number.isFinite(tap.u+tap.v)&&tap.u>.035&&tap.u<.965&&tap.v>.035&&tap.v<.965?tap:undefined;
+    const u=corner?(corner.u<.5?.09:.91):.5;
+    const v=corner?(corner.v<.5?.09:.91):tub?.074:.105;
+    const end=corner??{u:.5,v:tub?.265:.355};
+    const longU=w>h;
+    const side=corner&&(longU?u:v)>.5?1:-1;
+    const drainU=tub&&longU?.5+side*.208:.5;
+    const drainV=tub?(longU?.5:.5+side*.208):.417;
+    const water=top-recess;
+    disk(drainU,drainV,.048,water+recess*.025,seal);
+    disk(drainU,drainV,.039,water+recess*.046,nickel);
+    if(fine)disk(drainU,drainV,.029,water+recess*.06,chrome);
+    if(tub&&fine){
+      // Place the overflow just inside the sloped wall at the tap end.
+      // Its chrome flange follows the well, never the outer deck.
+      const notch=(r:number,t:number,z:number)=>longU?at(.5+side*r,.5+t,z):at(.5+t,.5+side*r,z);
+      const slot=(s:number,r:number,offset:number,color:RGB)=>{
+        const outline=Array.from({length:16},(_,i)=>{
+          const a=Math.PI*i/8,d=r*Math.sin(a);
+          return notch(.353+d*.013-offset,s*Math.cos(a),water+recess*(.65+d*.19));
+        });
+        face(outline,color,1,true);
+      };
+      slot(.05,1,0,nickel);
+      slot(.038,.6,.004,seal);
+    }
+    if(wallTap)return;
+    // Keep the mounting flange inside the printed outline, even at a
+    // corner. The end of the spout uses the original detected tip.
+    const r=tub?.021:.033,baseZ=above(tub?.042:.045),high=above(tub?.052:.054);
+    cylinder(u,v,r*1.65,top-.004,above(.006));
+    cylinder(u,v,r,above(.006),high);
+    const p=quadAt(q,u,v),tip=quadAt(q,end.u,end.v);
+    strip(p,tip,size*r*1.67,baseZ,high,chrome,nickel);
+    cylinder(end.u,end.v,r*.86,above(tub?.029:.031),high);
+    if(fine){
+      strip(p,tip,size*r*.94,high,above(tub?.053:.055),nickel,glaze);
+      if(!tub){
+        cylinder(.586,.105,.023,above(.021),above(.05));
+        strip(p,quadAt(q,.586,.105),size*.03,above(.029),above(.036),chrome,nickel);
+      }
+    }
   }
   // A numbered flight has an observed direction. Fit all treads inside
   // the run and follow the upper floor when its spacing is known.
@@ -936,44 +764,18 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  const furniture=fittingRenderer({width,height,rise,sine,unit,blue,detail,panel,strip,quadAt,subQuad,serviceModule});
+  const furniture=fittingRenderer({width,height,rise,sine,unit,blue,detail,panel,face,strip,quadAt,subQuad,serviceModule});
   const shower=showerRenderer({sine,unit,rise,blue,detail,quadAt,subQuad,face,panel});
   const fitting=(kind:Parameters<typeof furniture>[0],q:Point[],floor?:Point[],backing?:[number,number],cabinet?:Point[],sharedFloor=false)=>{
     if(q.length===4&&q.every(p=>Number.isFinite(p.x+p.y))){
+      if(loungeFitting(kind,q))return;
+      if(kind==='bedStand')return bedside({ring:q.slice().reverse(),drawer:.5,span:1});
       if(kind==='wcBowl'||kind==='washBasin')return fixture(q,kind==='wcBowl'?'toilets':'basins');
       if(kind==='shower')return shower(q,floor,backing,sharedFloor);
       if(kind==='closetBay')return wardrobe([q[2],q[3],q[0],q[1]],'wardrobes',[],true);
       if(kind==='bidetBowl')return fixture(q,'bidets');
       if(kind==='bathTub')return fixture(q,'baths',{u:.86,v:.72},false,false,true);
-      if(kind==='vanityDouble'||kind==='vanitySingle'||kind==='vanityRight'){
-        // One continuous cabinet. The first edge carries the wall taps,
-        // so the two bowls keep their spacing when the plan turns.
-        vanity(cabinet??q,false,true,undefined,false,!!cabinet);
-        const double=kind==='vanityDouble',right=kind==='vanityRight';
-        const centers=double?[.27,.77]:[right?.73:.5];
-        const radius=double?.10:right?.13:.18;
-        if(detail){
-          const n=double?4:2,scale=levels?.wetUnit??unit;
-          const lip=(levels?.counter??.80*unit)-.048*scale;
-          const wood:RGB=blue?[155,182,214]:[196,161,125],metal:RGB=blue?[99,141,197]:[112,120,119];
-          for(let i=0;i<n;i++){
-            const start=.014+i*.972/n,end=start+.972/n-.005;
-            panel(subQuad(q,start,.96,end,.98),.088*scale,lip,wood,wood);
-            const c=(start+end)/2,r=.10/n;
-            panel(subQuad(q,c-r,.98,c+r,.997),lip-.09*scale,lip-.063*scale,metal,metal);
-          }
-        }
-        for(const x of centers){
-          fixture(subQuad(q,x-radius,.36,x+radius,.89),'basins',undefined,true,false,true,true);
-          const base=levels?.counter??.80*unit,top=(levels?.basinRim??.88*unit)+.10*(levels?.wetUnit??unit);
-          const chrome:RGB=blue?[105,140,188]:[121,146,153];
-          const p=quadAt(q,x,.075),end=quadAt(q,x,.51);
-          const g=.09*Math.hypot(end.x-p.x,(end.y-p.y)/sine);
-          strip(p,quadAt(q,x,.12),g*1.5,base,top,chrome,chrome);
-          strip(p,end,g,top-.026*unit,top,chrome,chrome);
-        }
-        return;
-      }
+      if(kind==='vanityDouble'||kind==='vanitySingle'||kind==='vanityRight')return fittedVanity(q,kind,cabinet);
     }
     return furniture(kind,q);
   };
@@ -1178,23 +980,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       ctx.fill(rings([deck]));
     }
     // A flat rug follows the slab, beneath contact shadows and furniture.
-    for(const rug of f.rugs){
-      const [a,b,c]=rug;
-      const textile=ctx.createLinearGradient(a.x,a.y,c.x,c.y);
-      textile.addColorStop(0,blue?'#c3d6f1':'#d6cebf');
-      textile.addColorStop(1,blue?'#dce8f8':'#e5ded2');
-      ctx.fillStyle=textile;
-      ctx.fill(rings([rug]));
-      if(!moving){
-        const center={x:(a.x+c.x)/2,y:(a.y+c.y)/2};
-        ctx.lineWidth=clamp(Math.hypot(a.x-b.x,a.y-b.y)*.006,.4,2);
-        ctx.strokeStyle=blue?'#b4cbe7':'#c3b9a7';
-        for(const scale of [.91,.955]){
-          const inset=rug.map(p=>({x:center.x+(p.x-center.x)*scale,y:center.y+(p.y-center.y)*scale}));
-          ctx.stroke(rings([inset]));
-        }
-      }
-    }
+    for(const rug of f.rugs)paintRug(ctx,rug,blue,!moving);
     if(f.active && focus){
       const selected=f.rooms.find(r=>r.id===focus);
       if(selected){
@@ -1223,8 +1009,8 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
           for(const cabinet of f[kind]??[])lounge.push(inset(cabinet,.93));
         for(const chair of [...f.armchairs,...f.sideTables])lounge.push(inset(chair,.59));
         ctx.fillStyle='#cec8bc'; ctx.fill(rings([...f.baths,...vanities.map(r=>inset(r,.8)),
-          ...f.toilets.flatMap(q=>panContact(q,true)),...f.bidets.flatMap(q=>panContact(q,false)),...f.beds,
-          ...lounge,...f.recycling??[],...f.equipment??[],...f.racks??[],...f.loungers,...f.chairs,...f.coffeeTables]));
+          ...f.toilets.flatMap(q=>panContact(q,true)),...f.bidets.flatMap(q=>panContact(q,false)),...f.beds.map(q=>subQuad(q,.08,.096,.92,.92)),
+          ...lounge,...f.recycling??[],...f.equipment??[],...f.racks??[],...f.loungers.map(q=>inset(q,.79)),...f.chairs.map(q=>inset(q,.64)),...f.coffeeTables.map(q=>inset(q,.72))]));
         ctx.restore();
       }
       // Low sun, broad sky and contact occlusion. Clip the shadows to the
@@ -1278,7 +1064,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       const m=f.texture?.matrix;
       const datum=m?{origin:screen({x:m[4],y:m[5]}),axis:{x:m[0],y:m[1]}}:undefined;
       const mesh=lightBuffer(light.width,light.height,pixels.data,rise*scale,f.tilt,blue,!moving,
-        (f.nominalRise??rise)*scale,datum,f.elevation);
+        (f.furnitureRise??f.nominalRise??rise)*scale,datum,f.elevation);
       for(const deck of f.decks)for(let j=0;j<3;j++){
         const a=screen(deck[j]),b=screen(deck[j+1]),g=gauge*scale;
         mesh.strip(a,b,g*.66,0,.24,undefined,undefined,g*.30);
@@ -1371,7 +1157,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
       for(const kind of ['armchairs','lowTables'] as const)
         for(const item of f[kind])mesh.livingPiece(item.map(screen),kind);
-      for(const table of f.sideTables)mesh.roundTable(table.map(screen));
+      for(const table of f.sideTables)mesh.roundTable(table.map(screen),false);
       for(const seat of f.loungers)mesh.lounger(seat.map(screen));
       for(const chair of f.chairs)mesh.patioPiece(chair.map(screen),true,f.slattedSeating);
       for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);

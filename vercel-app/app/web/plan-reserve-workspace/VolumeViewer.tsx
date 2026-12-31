@@ -16,7 +16,7 @@ import { bedsideOutline, initialCamera, orbitCamera, prepareVolumes, projectVolu
 import { WorkspaceIcon } from './WorkspaceChrome';
 import {finishes} from './volume-floor-materials';
 import { paintModel } from './volume-light';
-import {bedsideCamera} from './volume-bedside-view';
+import {bedCamera,bedsideCamera} from './volume-bedside-view';
 import {bedsideRise} from './volume-bedside-mesh';
 import {showerCamera} from './volume-shower-view';
 import {stairCamera} from './volume-stair-view';
@@ -239,6 +239,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   const [siteLevel,setSiteLevel]=useState<string>();
   const [showCeiling,setShowCeiling]=useState(true);
   const [showFinishes,setShowFinishes]=useState(true);
+  const [inspectLow,setInspectLow]=useState(true);
   const [cut,setCut]=useState<{id:string;low:boolean}>();
   const [details,setDetails]=useState(true);
   const [guide,setGuide]=useState(false);
@@ -317,7 +318,8 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   const materials=Array.from(new Set(current?.rooms.flatMap(r=>r.finish?[r.finish]:[])));
   if(current?.wetZones?.length&&!materials.includes('bath'))materials.push('bath');
   const service=!!(current?.fittings.length||current?.equipment.length||current?.racks.length);
-  const cutaway=!assembled&&(cut?.id===activeId?cut.low:service);
+  const bedroomFocus=inspection?.id===activeId&&(inspection.kind==='beds'||inspection.kind==='nightstands');
+  const cutaway=!assembled&&(bedroomFocus?inspectLow:cut?.id===activeId?cut.low:service);
   const wallLabel=lang==='fr'?'Abaisser les murs':lang==='es'?'Bajar los muros':'Lower walls';
   const purposeNote=sheetPurposeNote(selectedSheet?.purpose,lang);
   const owner=cameraOwner?.owner, sheet=cameraOwner?.sheet;
@@ -367,15 +369,17 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   const target=hit&&'ring' in hit?(hit.showerFloor??hit.ring):
     Array.isArray(hit)&&inspect?.kind==='nightstands'?bedsideOutline(hit,current?.bedsideShelves).map(p=>({x:p.x,y:p.y-lift})):hit;
   const stairIndex=inspect?.kind==='stairs' && current?.stairRuns[inspect.index]?.ascent ? inspect.index:undefined;
-  const targetPath=target&&stairIndex===undefined&&(Array.isArray(target)?'M'+target.map(p=>pair(p)).join('L')+'Z':
+  const targetPath=target&&stairIndex===undefined&&(inspect?.kind!=='beds'||elevation>75)&&(Array.isArray(target)?'M'+target.map(p=>pair(p)).join('L')+'Z':
     'M'+pair(target.a)+'L'+pair(target.b));
   const closeInspection=()=>{setInspection(undefined);setFallback(false);move({...initialCamera});};
   function examine(kind:Inspection['kind'],index=0){
     setInspection({id:activeId,kind,index});
     setDetails(true);setShowInfo(false);setSiteLevel(undefined);setInk(false);
     setPopup(undefined);setExploded(true);
-    if(kind==='nightstands'){
-      const view=bedsideCamera(floors,{id:activeId,kind,index},width,height,calibrated,yawOffset,canExplode?-9:tiltOffset);
+    if(kind==='nightstands'||kind==='beds'){
+      setInspectLow(true);
+      const cameraFor=kind==='beds'?bedCamera:bedsideCamera;
+      const view=cameraFor(floors,{id:activeId,kind,index},width,height,calibrated,yawOffset,canExplode?-9:tiltOffset);
       if(view){move(view);return;}
     }
     if(kind==='fittings'&&current?.fittings[index]?.kind==='shower'){
@@ -693,7 +697,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
           <i aria-hidden="true"/>
 
           {!assembled&&!drawing&&!fallback&&<button type="button" aria-label={wallLabel} title={wallLabel} aria-pressed={cutaway}
-            onClick={()=>setCut({id:activeId,low:!cutaway})}>
+            onClick={()=>bedroomFocus?setInspectLow(!cutaway):setCut({id:activeId,low:!cutaway})}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
               <path d="M3 19v-5l10-3 8 3v5l-8-3zM13 11v5M12 2v6m-3-3 3 3 3-3"/>
             </svg><span>{lang==='fr'?'Murs bas':lang==='es'?'Muros bajos':'Low walls'}</span>
