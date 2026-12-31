@@ -54,11 +54,31 @@ async function unpack(response:Response,expected:number,signal:AbortSignal) {
   }finally{void reader.cancel().catch(()=>{});}
 }
 
+// The index contains only server-side bindings and checksums. A prepared
+// edition can append a compressed symbol packet to the detail stream.
+// Its original three prefixes must still pass every manifest check.
+type Edition={base:string;binding:string;id:string;bytes:number;sha256:string};
+export function fittedEdition(base:string,binding:string,env=process.env):Edition|undefined{
+  const value=env.BT_PLAN_FIT_INDEX;
+  if(env.VERCEL_ENV!=='production'||!value||value.length>24000||!group.test(base)||
+     !/^[0-9a-f]{64}$/.test(binding))return;
+  try{
+    const rows:unknown=JSON.parse(value);
+    if(!Array.isArray(rows)||rows.length>80)return;
+    const matches=rows.filter(v=>v?.base===base&&v.binding===binding);
+    if(matches.length!==1)return;
+    const row=matches[0];
+    if(typeof row.id==='string'&&group.test(row.id)&&row.id!==base&&
+       Number.isSafeInteger(row.bytes)&&row.bytes>0&&row.bytes<=32768&&
+       typeof row.sha256==='string'&&/^[a-f0-9]{64}$/.test(row.sha256))return row;
+  }catch{ /* Ignore an invalid optional index. */ }
+}
+
 // Called only after both live grants agree on the actor, organization, site,
 // revision and exact media candidate. The database supplies a manifest, not
 // the image or geometry. Corrections, pins and roles stay out of KV.
 export async function readPlanLayers(client:SupabaseClient,stored:Row,asset:Row,site:string,planId:string,
-    canonical:boolean,signal:AbortSignal,load:NonNullable<ReturnType<typeof layerReader>>):Promise<PreparedPlan|undefined>{
+    canonical:boolean,signal:AbortSignal,load:NonNullable<ReturnType<typeof layerReader>>,withSymbols=false):Promise<PreparedPlan|undefined>{
   const {manifest:m,etag}=stored;
   if(signal.aborted||stored.version!==2||stored.assetId!==asset.asset_id||!asset.asset_id||
       typeof etag!=='string'||!etag||asset.provider!=='r2'||!asset.organization_id||!asset.object_key||
@@ -88,7 +108,23 @@ export async function readPlanLayers(client:SupabaseClient,stored:Row,asset:Row,
       await (job.abortSignal?.(active)??job);
       return false;
     };
-    const [valid,bytes]=await Promise.all([current(),load(m.id,active).then(r=>unpack(r,length,active))]);
+    const read=async()=>{
+      const edition=withSymbols?fittedEdition(m.id,m.binding):undefined;
+      if(edition&&length+edition.bytes<=max){
+        try{
+          const scope=AbortSignal.any([active,AbortSignal.timeout(1400)]);
+          const bytes=await unpack(await load(edition.id,scope),length+edition.bytes,scope);
+          const packet=bytes.subarray(length);
+          if(digest(packet)===edition.sha256){
+            const symbols:unknown=JSON.parse(gunzipSync(packet,{maxOutputLength:65536}).toString('utf8'));
+            return {bytes,symbols};
+          }
+        }catch{active.throwIfAborted();}
+      }
+      active.throwIfAborted();
+      return {bytes:await unpack(await load(m.id,active),length,active),symbols:undefined};
+    };
+    const [valid,{bytes,symbols}]=await Promise.all([current(),read()]);
     if(!valid||active.aborted)return;
     let at=0;
     const [image,geometry,detail]=layers.map(k=>{
@@ -100,6 +136,8 @@ export async function readPlanLayers(client:SupabaseClient,stored:Row,asset:Row,
     const parse=(b:Buffer)=>JSON.parse(gunzipSync(b,{maxOutputLength:max}).toString('utf8'));
     const {pageCount,width,height,features,partial}=parse(geometry);
     const {pages,...extra}=parse(detail);
+    delete extra.serviceSymbols;
+    if(symbols)extra.serviceSymbols=symbols;
     const entry={version:1 as const,assetId:String(asset.asset_id),planId,page:1 as const};
     const raw={images:['data:image/jpeg;base64,'+image.toString('base64')],pages,pageCount,
       analysis:{...extra,width,height,features,partial}};

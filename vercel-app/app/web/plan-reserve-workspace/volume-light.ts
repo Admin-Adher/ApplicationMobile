@@ -6,6 +6,7 @@ import { wallEnds, wallGauge } from './volume-jamb-ends';
 export { wallGauge } from './volume-jamb-ends';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { insideRoom, type ProjectedFloor } from './volume-geometry';
+import { fittingAtWall, fittingContacts, fittingRenderer } from './volume-service-mesh';
 
 type Face=Point & {z:number};
 type RGB=[number,number,number];
@@ -926,7 +927,8 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(v>0)for(let i=k*4;i<k*4+3;i++)rgba[i]*=1-v;
     }
   }
-  return {platform,strip,serviceModule,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
+  const fitting=fittingRenderer({width,height,rise,sine,unit,blue,detail,panel,strip,quadAt,subQuad,serviceModule});
+  return {platform,strip,serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -1031,6 +1033,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     const {edge,rise}=f;
     const vanities=[...vanityTops(f),...f.insetCounters,...f.serviceCounters];
     const gauge=wallGauge(f.nominalRise??rise,f.tilt);
+    const fittings=f.fittings?.map(q=>fittingAtWall(q,f.walls,Math.sin(f.tilt),gauge));
     const thickness=clamp(rise*.105,2,13);
     const walls=new Path2D();
     for(const wall of f.walls){
@@ -1150,7 +1153,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
     }
     if(!moving){
-      if(f.recycling?.length||f.equipment?.length||f.racks?.length||f.kitchens?.length||f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||vanities.length||f.toilets.length||f.bidets.length||f.wardrobes?.length||f.nightstands?.length||f.consoles?.length||f.bayCabinets?.length||f.benches?.length){
+      if(f.fittings?.length||f.recycling?.length||f.equipment?.length||f.racks?.length||f.kitchens?.length||f.sofas.length||f.beds.length||f.loungers.length||f.tables.length||f.baths.length||vanities.length||f.toilets.length||f.bidets.length||f.wardrobes?.length||f.nightstands?.length||f.consoles?.length||f.bayCabinets?.length||f.benches?.length){
         ctx.save();
         ctx.shadowColor='rgba(68,49,33,.42)';
         ctx.shadowOffsetY=scale*rise*.055;
@@ -1162,6 +1165,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
           return r.map(p=>({x:center.x+(p.x-center.x)*scale,y:center.y+(p.y-center.y)*scale}));
         };
         const lounge=[...f.sofas,...f.lowTables].map(r=>inset(r,.85));
+        for(const q of fittings??[])lounge.push(...fittingContacts(q,Math.sin(f.tilt),subQuad));
         for(const {top,sink,seats} of f.kitchens??[])lounge.push(inset(seats.length?kitchenBase(top,sink):top,.92));
         for(const kind of ['wardrobes','nightstands','consoles','bayCabinets','benches'] as const)
           for(const cabinet of f[kind]??[])lounge.push(inset(cabinet,.93));
@@ -1232,6 +1236,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const q of f.recycling??[])mesh.recyclingUnit(q.map(screen));
       for(const q of f.equipment??[])mesh.serviceModule(q.map(screen),false);
       for(const q of f.racks??[])mesh.serviceModule(q.map(screen),true);
+      for(const q of fittings??[])mesh.fitting(q.kind,q.ring.map(screen));
       if(!cutaway)for(const {a,b,square} of f.posts)mesh.post(screen(a),screen(b),gauge*scale,square);
       if(cutaway)for(const {a,b} of [...f.sliders,...f.posts])mesh.strip(screen(a),screen(b),gauge*scale*.72,0,.12);
       else for(const {a,b,panels} of f.sliders)mesh.slider(screen(a),screen(b),gauge*scale,panels);

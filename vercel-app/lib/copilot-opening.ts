@@ -122,19 +122,6 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
     await access.confirm({visible:v,service:s});
     if(access.data)console.info('plan-reader-acl',comparison?'compare':'volume','granted','live');
   }
-  const fromKV=layers && s.prepared?.version===2;
-  let layerMs=0;
-  // A new plan may still have a v1 page before conversion. An unavailable or
-  // damaged KV page uses the original PDF, never another registry lookup.
-  const preparedRead=preparedRequested ? (layers && fromKV
-    ? readPlanLayers(client,s.prepared,asset,projectId,planId,canonical,request.signal,layers)
-    : readPrepared(client,s.prepared,asset,projectId,planId,canonical))
-    .catch(()=>undefined).finally(()=>{layerMs=Date.now()-loaded;}) : undefined;
-  const url=await signAuthorizedObject(client,asset,180);
-  check(typeof url==='string' && url.startsWith('https://'),'UNAVAILABLE');
-  check(!request.signal.aborted,'NETWORK');
-  const assetId = String(asset.asset_id);
-  const signed=Date.now();
   // Only an explicit 3D open needs this optional read. Reuse the live
   // user-scoped plan and exact asset grant above, never a cached decision.
   // Saves always go through the dedicated endpoint and recheck all rights.
@@ -149,6 +136,19 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   // through its own endpoint. Neither reviews nor actor metadata go to KV.
   const extras=volumePdf && preparedRequested && request.headers.get('x-buildtrack-client')==='web' &&
     request.headers.get('x-buildtrack-volume-extras')==='1';
+  const fromKV=layers && s.prepared?.version===2;
+  let layerMs=0;
+  // A new plan may still have a v1 page before conversion. An unavailable or
+  // damaged KV page uses the original PDF, never another registry lookup.
+  const preparedRead=preparedRequested ? (layers && fromKV
+    ? readPlanLayers(client,s.prepared,asset,projectId,planId,canonical,request.signal,layers,extras)
+    : readPrepared(client,s.prepared,asset,projectId,planId,canonical))
+    .catch(()=>undefined).finally(()=>{layerMs=Date.now()-loaded;}) : undefined;
+  const url=await signAuthorizedObject(client,asset,180);
+  check(typeof url==='string' && url.startsWith('https://'),'UNAVAILABLE');
+  check(!request.signal.aborted,'NETWORK');
+  const assetId = String(asset.asset_id);
+  const signed=Date.now();
   // Match the exact selection in volume-launch.media(), including a legacy
   // reference and the uploaded revision. No object key is sent to the viewer.
   const sheet=joint ? createHash('sha256').update(JSON.stringify([owner,projectId,planId,ref,

@@ -1,3 +1,4 @@
+import {fitServiceSymbols} from './volume-fittings';
 import { ceilingSymbols, sheetPurpose } from './volume-sheet-purpose';
 import { withoutConsoleEdges } from './volume-sofa-groups';
 import { printedHeights, printedScale } from './volume-heights';
@@ -321,7 +322,9 @@ export async function sheetGeometry(
     const original=level, pixels=raster;
     const result=auditVolume(raster,original,{watch,automatic,accessRooms,lines:analysis.lines});
     if(review)observe(review,result.report);
-    level={...result.level,quality:{report:result.report,review}};
+    const symbols=(analysis as PlanAnalysis&{serviceSymbols?:unknown}).serviceSymbols;
+    const furnish=(v:VolumeLevel)=>fitServiceSymbols(v,symbols);
+    level={...furnish(result.level),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
     // pass. An explicit local assessment takes precedence for this page.
     if(review)study=()=>({sheet:pixels,rooms:accessRooms??rooms});
@@ -333,7 +336,7 @@ export async function sheetGeometry(
       const explicit=[...watch,...extra];
       const hints=automatic.filter(k=>!explicit.includes(k));
       const second=auditVolume(pixels,original,{accessRooms,watch:explicit,automatic:hints,lines:analysis.lines});
-      return {...second.level,quality:{report:second.report,review:{...review,watch:explicit,automatic:hints}}};
+      return {...furnish(second.level),quality:{report:second.report,review:{...review,watch:explicit,automatic:hints}}};
     };
   }else{
     // A room-only fallback cannot vouch for a slab, facade or opening.
