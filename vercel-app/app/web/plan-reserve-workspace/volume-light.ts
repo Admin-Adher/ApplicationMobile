@@ -624,7 +624,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   // Local coordinates follow the printed fixture, including rotated units.
   // Extrude rounded ceramic shells with a recessed bowl. Only horizontal
   // dimensions come from the drawing. Keep utility sinks independent.
-  function fixture([a,b,c,d]:Point[],kind:'baths'|'basins'|'toilets'|'bidets'|'serviceSinks',tap?:{u:number;v:number},rectangular=false,hand=false,fitted=false){
+  function fixture([a,b,c,d]:Point[],kind:'baths'|'basins'|'toilets'|'bidets'|'serviceSinks',tap?:{u:number;v:number},rectangular=false,hand=false,fitted=false,wallTap=false){
     if([a,b,c,d].every(p=>p.x<0)||[a,b,c,d].every(p=>p.x>width)||
        [a,b,c,d].every(p=>p.y<0)||[a,b,c,d].every(p=>p.y>height+rise))return;
     const wc=kind==='toilets',bidet=kind==='bidets',tub=kind==='baths';
@@ -679,8 +679,10 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       strip(pos(x,y),pos(u,v),unit*.065,above(.038),above(.052),chrome,chrome);
       strip(pos(.46,.5),pos(.54,.5),unit*.065,top-recess,top-recess+.007*hardware,chrome,chrome);
     }else{
-      strip(pos(.455,.085),pos(.545,.085),depth*.075,top,above(.035),chrome,chrome);
-      strip(pos(.47,.165),pos(.53,.165),depth*.19,above(.025),above(.035),chrome,chrome);
+      if(!wallTap){
+        strip(pos(.455,.085),pos(.545,.085),depth*.075,top,above(.035),chrome,chrome);
+        strip(pos(.47,.165),pos(.53,.165),depth*.19,above(.025),above(.035),chrome,chrome);
+      }
       strip(pos(.46,.31),pos(.54,.31),depth*.04,top-recess,measured?Math.min(top,top-recess+.006*hardware):top-recess+.006,chrome,chrome);
     }
   }
@@ -929,8 +931,39 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   const furniture=fittingRenderer({width,height,rise,sine,unit,blue,detail,panel,strip,quadAt,subQuad,serviceModule});
   const fitting=(kind:Parameters<typeof furniture>[0],q:Point[])=>{
-    if((kind==='wcBowl'||kind==='washBasin')&&q.length===4&&q.every(p=>Number.isFinite(p.x+p.y))){
-      return fixture(q,kind==='wcBowl'?'toilets':'basins');
+    if(q.length===4&&q.every(p=>Number.isFinite(p.x+p.y))){
+      if(kind==='wcBowl'||kind==='washBasin')return fixture(q,kind==='wcBowl'?'toilets':'basins');
+      if(kind==='bidetBowl')return fixture(q,'bidets');
+      if(kind==='bathTub')return fixture(q,'baths',{u:.86,v:.72},false,false,true);
+      if(kind==='vanityDouble'||kind==='vanitySingle'||kind==='vanityRight'){
+        // One continuous cabinet. The first edge carries the wall taps,
+        // so the two bowls keep their spacing when the plan turns.
+        vanity(q,false,true);
+        const double=kind==='vanityDouble',right=kind==='vanityRight';
+        const centers=double?[.27,.77]:[right?.73:.5];
+        const radius=double?.10:right?.13:.18;
+        if(detail){
+          const n=double?4:2,scale=levels?.wetUnit??unit;
+          const lip=(levels?.counter??.80*unit)-.048*scale;
+          const wood:RGB=blue?[155,182,214]:[196,161,125],metal:RGB=blue?[99,141,197]:[112,120,119];
+          for(let i=0;i<n;i++){
+            const start=.014+i*.972/n,end=start+.972/n-.005;
+            panel(subQuad(q,start,.96,end,.98),.088*scale,lip,wood,wood);
+            const c=(start+end)/2,r=.10/n;
+            panel(subQuad(q,c-r,.98,c+r,.997),lip-.09*scale,lip-.063*scale,metal,metal);
+          }
+        }
+        for(const x of centers){
+          fixture(subQuad(q,x-radius,.36,x+radius,.89),'basins',undefined,true,false,true,true);
+          const base=levels?.counter??.80*unit,top=(levels?.basinRim??.88*unit)+.10*(levels?.wetUnit??unit);
+          const chrome:RGB=blue?[105,140,188]:[121,146,153];
+          const p=quadAt(q,x,.075),end=quadAt(q,x,.51);
+          const g=.09*Math.hypot(end.x-p.x,(end.y-p.y)/sine);
+          strip(p,quadAt(q,x,.12),g*1.5,base,top,chrome,chrome);
+          strip(p,end,g,top-.026*unit,top,chrome,chrome);
+        }
+        return;
+      }
     }
     return furniture(kind,q);
   };

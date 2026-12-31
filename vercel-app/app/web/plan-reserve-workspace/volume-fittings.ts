@@ -2,9 +2,10 @@ import type {PlanFeature, Point} from '../../../../lib/copilot/plan-intelligence
 import type {VolumeLevel} from './volume-geometry';
 import {insideRoom} from './volume-geometry';
 
+import {wetStructure} from './volume-wet-structure';
 import {resolveServiceConflicts} from './volume-service-conflicts';
 
-const kinds=['wcBowl','washBasin','shirtPress','collarPress','formFinisher','trouserFinisher','frontUnit',
+const kinds=['bathTub','vanitySingle','vanityDouble','vanityRight','shower','bidetBowl','wcBowl','washBasin','shirtPress','collarPress','formFinisher','trouserFinisher','frontUnit',
   'diningRound','diningRect','paddedSeat','diningSquare','diningChair','deckSeat','deckChair','roundStand','bedStand','conveyor','cart','stand','desk','press','machine','drain','sink','worktop','monitor','chair','rack'] as const;
 export type FittingKind=typeof kinds[number];
 export type Fitting={kind:FittingKind;ring:Point[];room:string};
@@ -80,9 +81,18 @@ function allowed(kind:FittingKind,label:string){
   const prep=/\b(COMIDAS FRIAS|FRUTAS (?:& |Y )?VEGE|CARNES ROJAS|CUARTO DE BASURA|COLD PREP|MEAT PREP|WASTE ROOM|LOCAL DECHETS)\b/.test(s);
   const bedroom=/\b(DORMITORIO|HABITACION|BEDROOM|CHAMBRE|SUITE)\b/.test(s)&&!cold;
   const terrace=/\b(TERRAZA|TERRASSE|TERRACE|PATIO|BALCON|BALCONY)\b/.test(s);
+  const bathroom=/\b(S\.?\s*S|BANOS?|BATHROOMS?|SALLE DE BAINS?|WASHROOM)\b/.test(s);
+  const toilet=/\b(INODORO|WC|TOILETS?|SERVICIOS? SANITARIOS?|SANITAIRES?|LAVABOS?|TOCADOR)\b/.test(s);
+  const shower=/\b(DUCHAS?|DOUCHES?|SHOWERS?)\b/.test(s);
   switch(kind){
+    case 'shower':return !terrace&&shower&&!toilet;
+    case 'bathTub':case 'vanityDouble':case 'vanitySingle':
+      return !terrace&&bathroom&&!toilet&&!shower;
+    case 'vanityRight':
+      return !terrace&&/\bTOCADOR\b/.test(s);
+    case 'bidetBowl':return !terrace&&toilet&&!shower;
     case 'wcBowl':case 'washBasin':
-      return /\b(BANOS?|SERVICIOS? SANITARIOS?|WC|TOILETS?|BATHROOMS?|SALLE DE BAINS?|SANITAIRES?|LAVABOS?|INODORO|WASHROOM)\b/.test(s);
+      return !terrace&&(toilet||bathroom)&&!shower;
     case 'diningRound':case 'diningRect':case 'diningSquare':case 'diningChair':
       return /\b(COMEDOR|RESTAURANTE?|DINING|CAFETERIA|CANTINE|SALLE A MANGER)\b/.test(s);
     case 'deckSeat':case 'deckChair':return terrace;
@@ -109,6 +119,29 @@ function inset(q:Point[],width:number,height:number,pen:number){
   return q.map(p=>({x:p.x+(2*l+w-2*p.x)*u,y:p.y+(2*t+h-2*p.y)*v}));
 }
 
+const area=(q:Point[])=>q.reduce((total,a,i)=>{
+  const b=q[(i+1)%q.length];
+  return total+a.x*b.y-b.x*a.y;
+},0)/2;
+function wetInteriors(raw:unknown,objects:Item[]){
+  const v=raw as {items?:unknown;wetInteriors?:unknown};
+  const out=new Map<Point[],Point[]>();
+  if(!Array.isArray(v.items)||objects.length!==v.items.length||
+     !Array.isArray(v.wetInteriors)||v.wetInteriors.length>32)return out;
+  for(const entry of v.wetInteriors){
+    if(!Array.isArray(entry)||entry.length!==2||!Number.isSafeInteger(entry[0]))continue;
+    const o=objects[entry[0]],q=entry[1];
+    if(!o||!Array.isArray(q)||!(o.kind==='wcBowl'&&q.length>=50&&q.length<=56||
+        o.kind==='vanitySingle'&&q.length===4))continue;
+    if(!q.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)))continue;
+    const profile=q.map(([x,y]:number[])=>({x,y}));
+    const fraction=Math.abs(area(profile)/area(o.ring));
+    if(!within(profile,o.ring)||!(o.kind==='wcBowl'?fraction>.55&&fraction<.86:fraction>.13&&fraction<.26))continue;
+    out.set(o.ring,profile);
+  }
+  return out;
+}
+
 export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
   if(!raw||level.purpose==='ceiling'||!level.structuralWalls?.length||!level.footprints?.length)return level;
   const objects=decode(raw,level);
@@ -117,10 +150,12 @@ export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
     typeof r.label==='string'&&!!r.polygon&&r.polygon.length>=3&&r.polygon.length<=256);
   const resolved=resolveServiceConflicts(level,(raw as {support?:unknown}).support,objects,rooms,allowed);
   if(resolved!==level)return fitServiceSymbols(resolved,{...raw as object,support:undefined});
-  const slabs=level.footprints;
-  const fixed=[level.structuralWalls,level.openings,level.passages,level.doors,level.sliders,
+  let slabs=level.footprints;
+  const interior=wetInteriors(raw,objects);
+  const barriers=[level.openings,level.passages,level.doors,level.sliders,
     level.posts,level.jambs,level.rails,level.thresholds,level.halls,level.suiteAccess,level.sideAccess,
     level.slidingAccess,level.panelTracks,level.swingPairs].flatMap(a=>a??[]);
+  const fixed=[...level.structuralWalls,...barriers];
   const occupied=[level.beds,level.chairs,level.tables,level.loungers,level.coffeeTables,level.sofas,
     level.armchairs,level.lowTables,level.sideTables,level.rugs,level.baths,level.basins,level.toilets,
     level.bidets,level.serviceSinks,level.serviceCounters,level.serviceCabinets,level.insetCounters,
@@ -128,8 +163,8 @@ export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
     level.consoles,level.bayCabinets,level.benches,level.stairs,level.decks,level.recycling,
     level.kitchens?.map(k=>k.top)].flatMap(a=>a??[]);
   const fittings:Fitting[]=[],pending:{room:string;kind:FittingKind}[]=[];
-  const keep=(q:Point[])=>q.every(p=>slabs.reduce((yes,s)=>yes!==insideRoom(p,s),false))&&
-      !slabs.some(s=>edges(s,(a,b)=>crosses(q,a,b)))&&!fixed.some(l=>crosses(q,l.a,l.b))&&
+  const keep=(q:Point[],floor:Point[][])=>q.every(p=>floor.reduce((yes,s)=>yes!==insideRoom(p,s),false))&&
+      !floor.some(s=>edges(s,(a,b)=>crosses(q,a,b)))&&!fixed.some(l=>crosses(q,l.a,l.b))&&
       !occupied.some(other=>touches(q,other));
   // A square bounding box would collide with the chair next to a round top.
   function footprint(kind:FittingKind,p:Point[]){
@@ -173,7 +208,20 @@ export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
       }
       if(rooms.some(r=>r!==owner&&touches(ring,r.polygon)))continue;
       const shape=footprint(kind,ring);
-      if(!keep(shape)){blocked=true;continue;}
+      let floor=slabs;
+      if(!keep(shape,floor)){
+        blocked=true;
+        const profile=interior.get(src);
+        if(!profile||slabs.length>64)continue;
+        // A raster void must follow the actual, closed inner rim of this
+        // exact fixture. Never patch a floor based on a bounding box.
+        const holes=slabs.filter(s=>s.length>=4&&s.length<=24&&area(s)<0&&
+          within(s,profile)&&Math.abs(area(s)/area(profile))>.72&&
+          Math.abs(area(s)/area(profile))<1&&within(s,src));
+        if(holes.length!==1||slabs.some(s=>s!==holes[0]&&insideRoom(s[0],holes[0])))continue;
+        floor=slabs.filter(s=>s!==holes[0]);
+        if(floor.filter(s=>insideRoom(sample,s)).length!==1||!keep(shape,floor))continue;
+      }
       const overlap=fittings.filter(f=>touches(shape,footprint(f.kind,f.ring)));
       if(kind==='monitor'){
         if(overlap.length!==1||overlap[0].kind!=='worktop'||!within(ring,overlap[0].ring))continue;
@@ -185,6 +233,7 @@ export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
         if(touches(mid,top))continue;
       }else if(overlap.length)continue;
       blocked=false;
+      slabs=floor;
       fittings.push({kind,ring,room:owner.label.slice(0,100)});
       break;
     }
@@ -195,13 +244,13 @@ export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
   // service objects, including ones in the empty corner of the conveyor.
   const retain=(p:Point[])=>!fittings.some(f=>touches(p,footprint(f.kind,f.ring)));
   const equipment=level.equipment?.filter(retain),racks=level.racks?.filter(retain);
-  const updated={...level,fittings,pendingFittings:pending,equipment,racks};
+  const updated=wetStructure({...level,footprints:slabs,fittings,pendingFittings:pending,equipment,racks},raw,barriers,occupied,crosses,touches);
   const dividers=(raw as {dividers?:unknown}).dividers;
   if(!Array.isArray(dividers)||dividers.length>24)return updated;
   // A capped, paired black stroke is evidence of a partition only when
   // its head sits between two matching carts and its foot lands on the
   // observed host wall. Never extend across an opening or a slab void.
-  const walls=[...level.structuralWalls],sx=100/level.width,sy=100/level.height;
+  const walls=[...updated.structuralWalls!],sx=100/level.width,sy=100/level.height;
   for(const entry of dividers){
     if(!Array.isArray(entry)||entry.length!==4||!entry.every(Number.isFinite))continue;
     const [center,head,end,thickness]=entry;
@@ -234,5 +283,5 @@ export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
         [...occupied,...equipment??[],...racks??[],...fittings.map(f=>f.ring)].some(other=>touches(q,other)))continue;
     walls.push({a:{x,y},b:{x,y:bottom},widthPct:half*2});
   }
-  return walls.length===level.structuralWalls.length?updated:{...updated,structuralWalls:walls};
+  return walls.length===updated.structuralWalls!.length?updated:{...updated,structuralWalls:walls};
 }

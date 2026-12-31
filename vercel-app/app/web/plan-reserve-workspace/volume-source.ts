@@ -1,5 +1,9 @@
 import {extraInteriors} from './volume-extra-interiors';
 import {fitServiceSymbols} from './volume-fittings';
+import {livePanSymbols} from './volume-pan-symbols';
+import {liveTubSymbols} from './volume-tub-symbols';
+import {liveShowerSymbols} from './volume-shower-symbols';
+import {vanitySymbols} from './volume-vanity-symbols';
 import { ceilingSymbols, sheetPurpose } from './volume-sheet-purpose';
 import { withoutConsoleEdges } from './volume-sofa-groups';
 import { printedHeights, printedScale } from './volume-heights';
@@ -325,7 +329,14 @@ export async function sheetGeometry(
     if(review)observe(review,result.report);
     const symbols=(analysis as PlanAnalysis&{serviceSymbols?:unknown}).serviceSymbols;
     const furnish=(v:VolumeLevel)=>{
-      const core=fitServiceSymbols(v,symbols),extra=extraInteriors(pixels,core);
+      // New revisions may not yet have a prepared vector overlay. Read
+      // their own pixels only, never reuse the previous revision's objects.
+      let layer=symbols;
+      if(layer==null&&v.structuralWalls?.length&&v.footprints?.length&&v.purpose!=='ceiling'){
+        const items=[...liveShowerSymbols(pixels,v),...vanitySymbols(pixels,v),...liveTubSymbols(pixels,v),...livePanSymbols(pixels,v)];
+        if(items.length)layer={version:1,width:v.width,height:v.height,items};
+      }
+      const core=fitServiceSymbols(v,layer),extra=extraInteriors(pixels,core);
       return extra.length?{...core,fittings:[...core.fittings??[],...extra].slice(0,320)}:core;
     };
     level={...furnish(result.level),quality:{report:result.report,review}};

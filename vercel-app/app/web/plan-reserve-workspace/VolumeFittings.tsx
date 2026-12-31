@@ -1,7 +1,7 @@
 import type {Lang} from '../../../../lib/copilot/contracts';
 import type {FittingKind} from './volume-fittings';
 import type {Inspection,ProjectedFloor,VolumeLevel} from './volume-geometry';
-import {inventory} from './volume-room-inventory';
+import {inventory,wetRoomChecks} from './volume-room-inventory';
 import css from './VolumeViewer.module.css';
 
 const label:Record<FittingKind,[string,string,string]>={
@@ -9,6 +9,12 @@ const label:Record<FittingKind,[string,string,string]>={
   cart:['Bac à linge probable','Likely laundry bin','Carro de ropa probable'],
   stand:['Portant mobile','Rolling garment rack','Perchero móvil'],
   desk:['Bureau équipé','Computer desk','Escritorio con equipo'],
+  bathTub:['Baignoire','Bathtub','Bañera'],
+  vanityDouble:['Meuble avec 2 vasques','Double vanity with 2 basins','Mueble con 2 lavabos'],
+  vanitySingle:['Meuble avec vasque','Vanity with basin','Mueble con lavabo'],
+  vanityRight:['Meuble avec vasque décentrée','Offset vanity with basin','Mueble con lavabo lateral'],
+  shower:['Douche','Shower','Ducha'],
+  bidetBowl:['Bidet','Bidet','Bidé'],
   wcBowl:['WC','Toilet','Inodoro'],
   washBasin:['Vasque','Basin','Lavabo'],
   shirtPress:['Presse à chemises probable','Likely shirt press','Probable prensa de camisas'],
@@ -50,11 +56,19 @@ export function VolumeFittings({lang,floor,sheet,names,show}:Props){
   const rank=(name:string)=>!name?3:items.some(f=>f.room===name&&f.kind==='fittings'&&f.symbol==='conveyor')?0:
     items.some(f=>f.room===name&&f.kind==='fittings'&&f.symbol!=='rack')?1:2;
   const check=unmatched.filter(n=>!pending.some(f=>f.room===n));
+  const missing=wetRoomChecks(items,check).filter(n=>!pending.some(f=>f.room===n));
   return <section className={css.examine}>
     <strong>{t('Équipements par pièce','Equipment by room','Equipos por espacio')}</strong>
     <span>{t('Interprétation du tracé et du nom de la pièce. Fonctions et hauteurs à confirmer.',
       'Based on symbols and room names. Verify functions and heights.',
       'Interpretación del trazado y del nombre del espacio. Comprueba las funciones y alturas.')}</span>
+    {!!missing.length&&<details className={css.measure} style={{width:'100%'}}>
+      <summary>{t('Sanitaires à vérifier','Check bathroom fixtures','Revisar sanitarios')} · {missing.length}</summary>
+      <p>{t('Le nom de la pièce suggère un équipement que la 3D n’a pas identifié. Vérifie le symbole sur le PDF.',
+        'The room name suggests a fixture that was not identified in 3D. Check the symbol on the PDF.',
+        'El nombre sugiere un sanitario que no se identificó en 3D. Comprueba el símbolo en el PDF.')}</p>
+      {missing.join(' · ')}
+    </details>}
     {rooms.sort((a,b)=>rank(a)-rank(b)).map(room=>{
       const list=items.filter(f=>f.room===room),blocked=pending.filter(f=>f.room===room);
       return <details className={css.measure} key={room} style={{width:'100%'}}>
