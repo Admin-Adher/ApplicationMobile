@@ -1,5 +1,6 @@
 import type {Point} from '../../../../lib/copilot/plan-intelligence';
 import {bedsideOutline,type ProjectedFloor} from './volume-geometry';
+import {material} from './volume-furniture-materials';
 import {defaultCeiling} from './volume-heights';
 
 export function bedsideRise({rise,nominalRise,elevation}:Pick<ProjectedFloor,'rise'|'nominalRise'|'elevation'>){
@@ -42,11 +43,11 @@ export function bedsideUnits(bases:Point[][],tops:Point[][]=[]):Unit[]{
 // plinth, hardware and finishes are illustrative, never inventory items.
 export function bedsideRenderer({sine,rise,top,blue,detail,width,height,stone,quadAt,panel}:Tools){
   const tone=(c:Color,t:number):Color=>[c[0]*t,c[1]*t,c[2]*t];
-  const walnut:Color=blue?[129,155,201]:[156,107,73];
-  const oak:Color=blue?[170,193,227]:[201,153,110];
-  const maple:Color=blue?[191,210,239]:[225,182,134];
+  const walnut=material(blue?[129,155,201]:[156,107,73],'wood');
+  const oak=material(blue?[170,193,227]:[201,153,110],'wood');
+  const maple=material(blue?[191,210,239]:[225,182,134],'wood');
   const recess:Color=blue?[72,95,141]:[81,55,43];
-  const brass:Color=blue?[152,183,220]:[189,140,75];
+  const brass=material(blue?[152,183,220]:[189,140,75],'metal');
   const glint:Color=blue?[230,239,254]:[255,226,161];
   const stoneEdge:Color=blue?[188,203,230]:[201,178,151];
   return function bedside({ring,drawer,span}:Unit){
@@ -165,7 +166,7 @@ export function bedsideRenderer({sine,rise,top,blue,detail,width,height,stone,qu
       inlay(0,.996,.997,walnut,walnut);
       inlay(.012,.997,.998,brass,glint);
       inlay(.026,.998,.999,walnut,walnut);
-      inlay(.045,.999,1,oak,blue?[160,184,222]:[186,142,103]);
+      inlay(.045,.999,1,oak,material(blue?[160,184,222]:[186,142,103],'leather'));
     }
   };
 }

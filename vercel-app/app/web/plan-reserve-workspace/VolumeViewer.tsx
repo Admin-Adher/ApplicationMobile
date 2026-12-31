@@ -16,7 +16,7 @@ import { bedsideOutline, initialCamera, orbitCamera, prepareVolumes, projectVolu
 import { WorkspaceIcon } from './WorkspaceChrome';
 import {finishes} from './volume-floor-materials';
 import { paintModel } from './volume-light';
-import {bedsideCamera} from './volume-bedside-view';
+import {bedCamera,bedsideCamera} from './volume-bedside-view';
 import {bedsideRise} from './volume-bedside-mesh';
 import {showerCamera} from './volume-shower-view';
 import {stairCamera} from './volume-stair-view';
@@ -367,15 +367,16 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   const target=hit&&'ring' in hit?(hit.showerFloor??hit.ring):
     Array.isArray(hit)&&inspect?.kind==='nightstands'?bedsideOutline(hit,current?.bedsideShelves).map(p=>({x:p.x,y:p.y-lift})):hit;
   const stairIndex=inspect?.kind==='stairs' && current?.stairRuns[inspect.index]?.ascent ? inspect.index:undefined;
-  const targetPath=target&&stairIndex===undefined&&(Array.isArray(target)?'M'+target.map(p=>pair(p)).join('L')+'Z':
+  const targetPath=target&&stairIndex===undefined&&(inspect?.kind!=='beds'||elevation>75)&&(Array.isArray(target)?'M'+target.map(p=>pair(p)).join('L')+'Z':
     'M'+pair(target.a)+'L'+pair(target.b));
   const closeInspection=()=>{setInspection(undefined);setFallback(false);move({...initialCamera});};
   function examine(kind:Inspection['kind'],index=0){
     setInspection({id:activeId,kind,index});
     setDetails(true);setShowInfo(false);setSiteLevel(undefined);setInk(false);
     setPopup(undefined);setExploded(true);
-    if(kind==='nightstands'){
-      const view=bedsideCamera(floors,{id:activeId,kind,index},width,height,calibrated,yawOffset,canExplode?-9:tiltOffset);
+    if(kind==='nightstands'||kind==='beds'){
+      const cameraFor=kind==='beds'?bedCamera:bedsideCamera;
+      const view=cameraFor(floors,{id:activeId,kind,index},width,height,calibrated,yawOffset,canExplode?-9:tiltOffset);
       if(view){move(view);return;}
     }
     if(kind==='fittings'&&current?.fittings[index]?.kind==='shower'){
