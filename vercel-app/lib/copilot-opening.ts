@@ -111,7 +111,7 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
     : readPrepared(client,s.prepared,asset,projectId,planId,canonical))
     .catch(()=>undefined).finally(()=>{layerMs=Date.now()-loaded;}) : undefined;
   const url=await signAuthorizedObject(client,asset,180);
-  check(url?.startsWith('https://'),'UNAVAILABLE');
+  check(typeof url==='string' && url.startsWith('https://'),'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
   const assetId = String(asset.asset_id);
   const signed=Date.now();
