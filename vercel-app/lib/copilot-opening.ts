@@ -12,7 +12,8 @@ import { readPrepared } from './prepared-response';
 import { previewPins } from './copilot-plan';
 import { signAuthorizedObject } from './private-media-server';
 import { checkRateLimit } from './rateLimit';
-import { checkPrivateMediaClient, createUserScopedClient, verifiedBearer } from './server-auth';
+import { planIdentity, planReader } from './plan-reader-acl';
+import { bearerToken, checkPrivateMediaClient, createServiceClient, createUserScopedClient, verifiedBearer } from './server-auth';
 
 // Only the caller's current menu establishes visibility of other plans.
 // A missing/oversize review uses the usual separately authorized read.
@@ -42,7 +43,17 @@ function firstReviews(raw: Row | undefined, plans: Row[], owner: string, input: 
 export async function openPlanBundle(request: Request, input: Input, page: number,
   ready?:(file:JointFile,timing:string)=>void) {
   const started = Date.now();
-  const session = await verifiedBearer(request,undefined,{reportUnavailable:true});
+  const preparedRequested=page===1 && request.headers.get('x-buildtrack-prepared')==='1';
+  const layers=preparedRequested && request.headers.get('x-buildtrack-client')==='web' ? layerReader() : undefined;
+  const reader=layers && planReader();
+  // PostgREST verifies the bearer. This narrow RPC checks auth.users AND
+  // auth.sessions before any actor, stamp or service call can be used.
+  const bearer=reader && bearerToken(request);
+  const scoped=bearer ? createUserScopedClient(bearer) : undefined;
+  const ticket=scoped ? await planIdentity(scoped,request.signal) : undefined;
+  if(reader)check(ticket,'SESSION');
+  const session = ticket && bearer ? {client:createServiceClient(),token:bearer,authUser:{id:ticket.actor}}
+    : await verifiedBearer(request,undefined,{reportUnavailable:true});
   check(session,'SESSION');
   const {client,token,authUser:{id:owner}} = session;
   const authenticated = Date.now();
@@ -50,27 +61,32 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   const {projectId,planId,lang} = input;
   check(input.task === 'plan' && planId && !input.assetId && !input.ductScanRef &&
     Number.isSafeInteger(page) && page >= 1 && page <= 9999);
-  const caller = createUserScopedClient(token);
+  check(client,'UNAVAILABLE');
+  const caller = scoped ?? createUserScopedClient(token);
   check(caller,'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
   const keys = {p_site:projectId,p_plan:planId};
-  const preparedRequested=page===1 && request.headers.get('x-buildtrack-prepared')==='1';
   const comparison=preparedRequested && request.headers.get('x-buildtrack-compare')==='1' &&
     request.headers.get('x-buildtrack-plan-catalog')!=='1';
-  const layers=preparedRequested && request.headers.get('x-buildtrack-client')==='web' ? layerReader() : undefined;
+  const access=ticket && reader ? await reader(ticket,
+    {kind:comparison?'compare':'volume',scope:projectId,plan:planId},caller,request.signal) : undefined;
   const resolveName=layers ? 'server_plan_read_v2' : comparison ? 'server_compare_prepared_plan' :
     preparedRequested ? 'server_open_prepared_plan' : 'server_plan_open';
-  const visibility=caller.rpc(comparison?'plan_compare_visible':'plan_open_visible',keys);
-  const resolver=client.rpc(resolveName,{...keys,p_actor:owner,p_page:page,...(layers?{p_compare:comparison}:{})});
-  // A fast sheet change can abandon both requests. Let the upstream
-  // transport release them even while it is still receiving a large page.
   let visibilityMs=0, resolverMs=0;
-  const [visible,service] = await Promise.all([
-    Promise.resolve(visibility.abortSignal?.(request.signal) ?? visibility)
-      .then(result=>{ visibilityMs=Date.now()-authenticated;return result; }),
-    Promise.resolve(resolver.abortSignal?.(request.signal) ?? resolver)
-      .then(result=>{ resolverMs=Date.now()-authenticated;return result; }),
-  ]);
+  const source=async()=>{
+    const visibility=caller.rpc(comparison?'plan_compare_visible':'plan_open_visible',keys);
+    const resolver=client.rpc(resolveName,{...keys,p_actor:owner,p_page:page,...(layers?{p_compare:comparison}:{})});
+    // A fast sheet change can abandon both requests. Let the upstream
+    // transport release them even while it is still receiving a large page.
+    return Promise.all([
+      Promise.resolve(visibility.abortSignal?.(request.signal) ?? visibility)
+        .then(result=>{ visibilityMs=Date.now()-authenticated;return result; }),
+      Promise.resolve(resolver.abortSignal?.(request.signal) ?? resolver)
+        .then(result=>{ resolverMs=Date.now()-authenticated;return result; }),
+    ]);
+  };
+  const [visible,service]=access?.data ?
+    [{data:access.data.visible,error:null},{data:access.data.service,error:null}] : await source();
   const loaded = Date.now();
   check(!request.signal.aborted,'NETWORK');
   const errors = [visible.error,service.error].filter(Boolean);
@@ -102,6 +118,10 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
     (canonical || (!ref.startsWith('btmedia://') && (path === asset.legacy_url ||
       path.replace(/^\/?(photos|documents)\//i,'') === asset.object_key))),'FORBIDDEN');
 
+  if(access){
+    await access.confirm({visible:v,service:s});
+    if(access.data)console.info('plan-reader-acl',comparison?'compare':'volume','granted','live');
+  }
   const fromKV=layers && s.prepared?.version===2;
   let layerMs=0;
   // A new plan may still have a v1 page before conversion. An unavailable or

@@ -55,6 +55,9 @@ jobs:
       - name: Run application and tenant-isolation contracts
         run: npm test
 
+      - name: Check signed drawing permissions against a disposable SQLite database
+        run: node --experimental-strip-types --test cloudflare/plan-reader-acl/*-test.mjs
+
       - name: Verify shared PDF progress editor assets
         run: node scripts/build-plan-progress.cjs --check
 
@@ -223,3 +226,10 @@ jobs:
         run: |
           createdb inspection_tests
           psql -X -v ON_ERROR_STOP=1 -d inspection_tests -f supabase/tests/video_inspections.sql
+
+      - name: Verify session revocation and drawing permission changes in isolation
+        run: |
+          createdb reader_acl_tests
+          psql -X -v ON_ERROR_STOP=1 -d reader_acl_tests -f cloudflare/plan-reader-acl/fixture.sql
+          psql -X -v ON_ERROR_STOP=1 -d reader_acl_tests --single-transaction -f cloudflare/plan-reader-acl/epoch.sql
+          psql -X -v ON_ERROR_STOP=1 -d reader_acl_tests -f cloudflare/plan-reader-acl/test_epoch.sql -f cloudflare/plan-reader-acl/test_epoch_sessions.sql
