@@ -2,7 +2,7 @@
 import unittest
 
 from detect_laundry import Stroke
-from detect_wetroom import _read
+from detect_wetroom import _read, _fragmented
 
 
 def orient(p,turn):
@@ -44,3 +44,25 @@ class WetRoomTest(unittest.TestCase):
         paths = basin()[:-1]+[Stroke('l'*15,0,-.32,1.13,.64)]
         self.assertEqual(_read([orient(p,2) for p in paths])[0]['kind'],'washBasin')
         self.assertEqual(_read([orient(p,2) for p in paths[:3]+paths[-1:]]),[])
+
+    def test_fragmented_curves_need_both_sides_and_rear_edge(self):
+        from math import pi,cos,sin
+        rim = [Stroke('l',.5*cos(j*pi/12),.92+.5*sin(j*pi/12),.08,.08) for j in range(13)]
+        frame = [Stroke('l',0,0,1,0),Stroke('l',0,.03,.99,0),
+                 Stroke('l',.51,.45,0,.85),Stroke('l',-.51,.45,0,.85)]
+        for turn in range(4):
+            strokes = [orient(p,turn) for p in frame+rim]
+            self.assertEqual([x['kind'] for x in _fragmented(strokes)],['wcBowl'])
+            for incomplete in [strokes[:4],strokes[1:],strokes[:3]+strokes[4:]]:
+                self.assertEqual(_fragmented(incomplete),[])
+
+    def test_fragmented_basin_needs_inner_and_outer_sides_with_split(self):
+        paths = [Stroke('l',0,0,1,0),Stroke('l',0,-.72,1.1,0)]
+        for sign in (-1,1):
+            paths.extend([Stroke('l',sign*.55,-.35,0,.65),Stroke('l',sign*.39,-.3,0,.4),
+                          Stroke('l',sign*.18,-.54,.33,0)])
+        for turn in range(4):
+            strokes = [orient(p,turn) for p in paths]
+            self.assertEqual([x['kind'] for x in _fragmented(strokes)],['washBasin'])
+            for j in range(len(paths)):
+                self.assertEqual(_fragmented(strokes[:j]+strokes[j+1:]),[])

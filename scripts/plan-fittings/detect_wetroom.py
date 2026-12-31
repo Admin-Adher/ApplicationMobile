@@ -76,5 +76,62 @@ def _read(paths):
     return list(found.values())
 
 
+def _fragments(page):
+    # Some exports explode each curved outline into separate black strokes.
+    # Work from the same PDF coordinates, without treating solid fills as ink.
+    for path in page.get_cdrawings():
+        ink, items = path.get('color'), path['items']
+        if (path['type']!='s' or not ink or max(ink)>.05 or
+                not .16<path.get('width',0)<.31 or len(items)!=1 or items[0][0]!='l'):
+            continue
+        l,t,r,b = path['rect']
+        if all(map(isfinite,(l,t,r,b))) and .25<max(r-l,b-t)<48:
+            yield Stroke('l',(l+r)/2,(t+b)/2,r-l,b-t)
+
+
+def _fragmented(paths):
+    if len(paths)>120000:
+        return []
+    index = _Index(paths)
+    found = {}
+    budget = 2200000
+    for p in paths:
+        d = max(p.w,p.h)
+        if not 14<d<43 or min(p.w,p.h)>.01:
+            continue
+        origin = p.x,p.y
+        near = index.near(origin,1.52*d)
+        budget -= len(near)
+        if budget<0:
+            return []
+        for turn in (int(p.h>p.w),int(p.h>p.w)+2):
+            parts = [_local(z,origin,turn,d) for z in near]
+            # Require a parallel rear edge before evaluating both side
+            # returns and the tangential line segments of the rounded nose.
+            if any(abs(x)<.012 and .018<y<.045 and .96<w<1.01 and h<.01
+                   for _,x,y,w,h in parts):
+                sides = {x>0 for _,x,y,w,h in parts if .48<abs(x)<.54 and
+                         .42<y<.52 and .81<h<.93 and w<.012}
+                arc = {(round(x,2),round(y,2)) for _,x,y,w,h in parts
+                       if .05<max(w,h)<.155 and y>.97 and
+                       .46<(x*x+(y-.92)**2)**.5<.56}
+                if (len(sides)==2 and len(arc)>=10 and
+                        all(any(abs(x-u)<.086 for x,y in arc) for u in (-.46,-.27,0,.27,.46))):
+                    found['wcBowl',round(p.x),round(p.y)] = _box(
+                        'wcBowl',origin,turn,-.515*d,0,.515*d,d*(max(y for x,y in arc)+.006))
+            # The counter front is continuous, the opposite end of the
+            # internal basin is split symmetrically around the tap.
+            if not any(abs(x)<.025 and -.76<y<-.68 and 1.05<w<1.14 and h<.012
+                       for _,x,y,w,h in parts):
+                continue
+            outer = {x>0 for _,x,y,w,h in parts if .52<abs(x)<.6 and -.4<y<-.3 and .62<h<.71 and w<.01}
+            inner = {x>0 for _,x,y,w,h in parts if .36<abs(x)<.42 and -.34<y<-.26 and .35<h<.43 and w<.01}
+            split = {x>0 for _,x,y,w,h in parts if .155<abs(x)<.22 and -.57<y<-.5 and .30<w<.37 and h<.01}
+            if len(outer)==len(inner)==len(split)==2:
+                found['washBasin',round(p.x),round(p.y)] = _box(
+                    'washBasin',origin,turn,-.56*d,-.72*d,.56*d,0)
+    return list(found.values())
+
+
 def detect(page):
-    return _read(list(_strokes(page)))
+    return _read(list(_strokes(page))) + _fragmented(list(_fragments(page)))
