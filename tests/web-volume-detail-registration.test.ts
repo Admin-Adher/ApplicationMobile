@@ -26,7 +26,7 @@ function plan(upper=false){
     lines.push([x,y+15*k+4,k===1?'ESC: 1 : 75':'ESC: 1 : 50']);
     if(k>1)lines.push([x+3,y+15*k+3,'VISTA AMPLIADA']);
     level.rooms.push({id:'r'+x,label:'room',kind:'room',...pt(3,3),polygon:rect(1,1,3,3),
-      ...(upper&&k===1?{candidate:true}:{})});
+      ...(upper&&k===1?{candidate:true as const}:{})});
   }
   if(upper){block(10,25,1);block(50,45,1.5);}
   else block(25,40,1);
@@ -80,7 +80,7 @@ describe('One floor printed in two different scales on the same sheet',()=>{
     const annotated={...b,level:{...b.level,pins:[pin]}};
     expect(combineLevels(a,annotated)).toHaveLength(1);
     expect(combineLevels(annotated,a)).toEqual([annotated.level]);
-    b.level.rooms[0].candidate=false;
+    delete b.level.rooms[0].candidate;
     expect(combineLevels(a,b)).toHaveLength(1);
   });
 });

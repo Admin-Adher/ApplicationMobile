@@ -104,7 +104,7 @@ function commonWalls(first:SheetGeometry['registrationWalls'],second:SheetGeomet
   if(!first?.length||!second?.length||first.length>480||second.length>480)return false;
   for(const d of ['x','y'] as const){
     const k=d==='x'?'y':'x';
-    const runs=(walls:typeof first,scale:number,shift:Point)=>walls
+    const runs=(walls:NonNullable<typeof first>,scale:number,shift:Point)=>walls
       .filter(w=>Math.abs(w.a[d]-w.b[d])<.05)
       .map(w=>({c:((w.a[d]+w.b[d])/2+shift[d])*scale,
         lo:(Math.min(w.a[k],w.b[k])+shift[k])*scale,hi:(Math.max(w.a[k],w.b[k])+shift[k])*scale}));
