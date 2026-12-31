@@ -162,7 +162,7 @@ export function detailRegistration(lower:SheetGeometry,upper:SheetGeometry):Volu
   for(const [key,items] of Object.entries(b)){
     if(!Array.isArray(items)||!items.length||fields.has(key))continue;
     if(items.some(item=>{
-      const ring=Array.isArray(item)?item:item?.ring;
+      const ring=Array.isArray(item)?item:item&&typeof item==='object'&&'ring' in item?item.ring:undefined;
       return !Array.isArray(ring)||!ring.length||!ring.every(right);
     }))return;
   }

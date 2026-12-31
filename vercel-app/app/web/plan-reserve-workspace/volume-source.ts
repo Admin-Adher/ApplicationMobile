@@ -394,7 +394,14 @@ export async function sheetGeometry(
         bedroomOwners:{beds:owners('beds'),nightstands:owners('nightstands'),consoles:owners('consoles')},
         consoles:[...singles.consoles??[],...pairs.flatMap(q=>q.consoles??[])]};
     };
-    level={...recoverTerraces(pixels,sideBoundaries(pixels,furnish(result.level)),analysis.interiors),quality:{report:result.report,review}};
+    // Apply the same exclusions to the initial render and any later review.
+    // Display repairs never become control points for level registration.
+    const finish=(input:VolumeLevel,checks:readonly string[])=>{
+      const furnished=furnish(input);
+      if(analysis.partial||checks.some(k=>['slab','wall','glazing','door','stairs','outline','evidence'].includes(k)))return furnished;
+      return recoverTerraces(pixels,sideBoundaries(pixels,furnished),analysis.interiors);
+    };
+    level={...finish(result.level,watch),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
     // pass. An explicit local assessment takes precedence for this page.
     if(review)study=()=>({sheet:pixels,rooms:accessRooms??rooms});
@@ -406,7 +413,7 @@ export async function sheetGeometry(
       const explicit=[...watch,...extra];
       const hints=automatic.filter(k=>!explicit.includes(k));
       const second=auditVolume(pixels,original,{accessRooms,watch:explicit,automatic:hints,lines:analysis.lines});
-      return {...recoverTerraces(pixels,sideBoundaries(pixels,furnish(second.level)),analysis.interiors),quality:{report:second.report,review:{...review,watch:explicit,automatic:hints}}};
+      return {...finish(second.level,explicit),quality:{report:second.report,review:{...review,watch:explicit,automatic:hints}}};
     };
   }else{
     // A room-only fallback cannot vouch for a slab, facade or opening.
