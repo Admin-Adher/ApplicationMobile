@@ -17,6 +17,43 @@ function labels(lang:Lang){
     bathSurrounds:t('Habillages de baignoire','Bath surrounds','Revestimientos de bañera'),
     headboardBackings:t('Têtes de lit','Headboards','Cabeceros'),stairs:t('Escaliers','Stairs','Escaleras'),
     tables:t('Tables','Tables','Mesas'),armchairs:t('Fauteuils','Armchairs','Sillones'),
+    serviceCounters:t('Plans de travail de service','Utility counters','Encimeras de servicio'),
+    caseworkLinings:t('Habillages de meubles','Cabinet linings','Revestimientos de muebles'),
+    rugs:t('Tapis','Rugs','Alfombras'),
+    decks:t('Terrasses','Decks','Terrazas'),
+    walkways:t('Cheminements','Walkways','Pasarelas'),
+    tapDetails:t('Robinetterie de baignoire','Bathtub taps','Grifos de bañera'),
+    basinBacks:t('Dosserets de vasque','Basin back panels','Respaldos de lavabo'),
+    postDetails:t('Poteaux','Posts','Pilares'),
+    railDetails:t('Garde-corps','Guardrails','Barandillas'),
+    thresholdDetails:t('Seuils','Thresholds','Umbrales'),
+    jambDetails:t('Jambages','Jambs','Jambas'),
+    trackDetails:t('Rails de panneaux','Panel tracks','Guías de paneles'),
+    swingDetails:t('Doubles battants','Double swing doors','Puertas de doble hoja'),
+    openingDetails:t('Ouvertures','Openings','Huecos'),
+    passageDetails:t('Passages','Passages','Pasos'),
+    hallDetails:t('Accès de vestibule','Vestibule entrances','Accesos de vestíbulo'),
+    sideEntries:t('Accès latéraux','Side entrances','Accesos laterales'),
+    suiteEntries:t('Entrées de suite','Suite entrances','Entradas de suite'),
+    sliderEntries:t('Passages coulissants','Sliding passages','Pasos correderos'),
+    coverEdges:t('Rives de toiture','Roof edges','Bordes de cubierta'),
+    slabEdges:t('Bords de dalle','Slab edges','Bordes de losa'),
+    islands:t('Îlots de cuisine','Kitchen islands','Islas de cocina'),
+    cooktops:t('Plaques de cuisson','Cooktops','Placas de cocción'),
+    singleSinks:t('Éviers simples','Single sinks','Fregaderos simples'),
+    doubleSinks:t('Éviers doubles','Double sinks','Fregaderos dobles'),
+    counterSeats:t('Chaises hautes','Counter stools','Taburetes de cocina'),
+    lowTables:t('Tables basses','Coffee tables','Mesas de centro'),
+    sideTables:t('Guéridons','Side tables','Mesas auxiliares'),
+    coffeeTables:t('Tables de terrasse','Patio tables','Mesas de terraza'),
+    benches:t('Bancs','Benches','Bancos'),
+    bayCabinets:t('Rangements près des baies','Window-side cabinets','Muebles junto al ventanal'),
+    serviceSinks:t('Éviers de service','Utility sinks','Fregaderos de servicio'),
+    serviceCabinets:t('Meubles de service','Utility cabinets','Muebles de servicio'),
+    wallFaces:t('Murs','Walls','Muros'),
+    partitionFaces:t('Cloisons intérieures','Interior partitions','Tabiques interiores'),
+    glazingFaces:t('Fenêtres et baies vitrées','Windows and glazing','Ventanas y ventanales'),
+    doorFrames:t('Portes','Doors','Puertas'),
     chairs:t('Chaises','Chairs','Sillas'),loungers:t('Banquettes de terrasse','Terrace seats','Asientos de terraza'),
   };
   return {
@@ -29,6 +66,8 @@ function labels(lang:Lang){
     show:t('Afficher les ajouts','Show additions','Mostrar elementos nuevos'),
     hide:t('Masquer les ajouts','Hide additions','Ocultar elementos nuevos'),
     choose:t('Type de forme','Shape type','Tipo de forma'),
+    similar:t('Forme similaire déjà en mémoire','Similar shape in memory','Forma similar en memoria'),
+    unreviewed:t('Voir la prochaine forme sans correspondance','Next unmatched shape','Siguiente forma sin coincidencia'),
     compare:t('Vérifiez la forme sur le PDF avant de la valider.','Check the shape in the PDF before confirming it.',
       'Comprueba la forma en el PDF antes de validarla.'),
     previous:t('Forme précédente','Previous shape','Forma anterior'),
@@ -78,6 +117,8 @@ export function VolumeShapeMemory({memory,lang}:{memory:ShapeSession;lang:Lang})
   const index=items[picked]?picked:0,kind=items[index];
   const indices=items.flatMap((k,i)=>k===kind?[i]:[]);
   const position=indices.indexOf(index);
+  const known=new Set(memory.known??[]);
+  const next=indices.slice(position+1).concat(indices.slice(0,position)).find(i=>!known.has(i));
   const current=preview?.index===index&&preview.paint===paint?preview:undefined;
   useEffect(()=>{
     const node=canvas.current;
@@ -124,6 +165,9 @@ export function VolumeShapeMemory({memory,lang}:{memory:ShapeSession;lang:Lang})
             aria-label={t.preview+' · '+t.names[kind]+' '+(position+1)+' / '+indices.length}/>
           <button type="button" aria-label={t.next} disabled={indices.length<2} onClick={()=>move(1)}>›</button>
         </div>
+        {known.has(index)&&<span role="status">{t.similar}</span>}
+        {known.size>0&&next!==undefined&&<button type="button" disabled={busy}
+          onClick={()=>setPicked(next)}>{t.unreviewed}</button>}
         {current&&!current.ok&&<span role="alert">{t.missing}</span>}
         <small>{t.privacy}</small>
         <button className={css.shapeShare} type="button" disabled={state!=='ready'||!current?.ok}

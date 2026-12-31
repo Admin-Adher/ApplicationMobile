@@ -1,12 +1,14 @@
 import {createHash} from 'node:crypto';
 import type {StoreCall} from './volume-profile';
+import {kinds} from './volume-shape-kinds';
 
-export const kinds=['basins','baths','toilets','bidets','beds','sofas','wardrobes','nightstands','consoles',
-  'insetCounters','bathSurrounds','headboardBackings','stairs','tables','armchairs','chairs','loungers'] as const;
+export {kinds};
 export type Sample={kind:typeof kinds[number];values:number[]};
 export type CommunityRequest={owner:string;projectId:string;action:'read'|'contribute'|'learn'|'withdraw';samples?:Sample[]};
 type Entry={account:string;site:string;times:number[];samples:Sample[]};
-const lifetime=180*24*60*60*1000,maxEntries=256,maxSites=16,maxBytes=1280*1024;
+// At most 108 fixed-width numeric samples per row. Sixteen KiB includes
+// timestamps and both digests. The API request limit is independent.
+const lifetime=180*24*60*60*1000,maxEntries=256,maxSites=16,maxBytes=maxEntries*16*1024;
 const id=(s:unknown):s is string=>typeof s==='string'&&s.length>0&&s.length<=255&&s.trim()===s&&
   !/[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(s);
 const digest=(...parts:string[])=>createHash('sha256').update(JSON.stringify(['volume-community-v1',...parts])).digest('hex');
@@ -22,7 +24,7 @@ function compare(a:number[],b:number[]){
 // Only two normalized sizes and 22 ratios fit the wire format. Canonical
 // order makes a reordered validation a no-op, including for expiration.
 function samples(raw:unknown):Sample[]|undefined{
-  if(!Array.isArray(raw)||!raw.length||raw.length>34)return;
+  if(!Array.isArray(raw)||!raw.length||raw.length>2*kinds.length)return;
   const result:Sample[]=[],counts=new Map<string,number>();
   for(const sample of raw){
     if(!exact(sample,['kind','values']))return;

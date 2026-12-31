@@ -1,3 +1,4 @@
+import { insideRoom } from './volume-geometry';
 import type { SheetPixels } from '../../../../lib/copilot/plan-extract-raster';
 import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import type { VolumeLevel } from './volume-geometry';
@@ -44,21 +45,28 @@ export function shapeSignature(sheet:SheetPixels,quad:Point[]):number[]|undefine
   for(const band of bands)stats.push(mean(band),deviation(band)*2);
   // Pool reflection, transitions and projection contrast along each axis.
   function profile(transpose:boolean){
-    const mass:number[]=[],delta:number[]=[],mirror:number[]=[],turns:number[]=[];
+    // Accumulate in the same row order as the v1 descriptor. Avoid
+    // building a row and two 400-value arrays for every observed symbol.
+    const mass:number[]=[],turns:number[]=[];
+    let delta=0,mirror=0,peak=0;
     for(let i=0;i<n;i++){
-      const row=Array.from({length:n},(_,j)=>values[transpose?i+n*j:i*n+j]);
-      mass.push(mean(row));
-      let crossings=0;
+      const start=transpose?i:n*i,stride=transpose?n:1;
+      let crossings=0,sum=0;
       for(let j=0;j<n;j++){
-        mirror.push(Math.abs(row[j]-row[n-1-j]));
+        const k=start+j*stride,v=values[k];
+        sum+=v;
+        mirror+=Math.abs(v-values[start+(n-1-j)*stride]);
         if(j>0){
-          delta.push(Math.abs(row[j]-row[j-1]));
-          if((row[j]>.4)!==(row[j-1]>.4))crossings++;
+          const previous=values[k-stride];
+          delta+=Math.abs(v-previous);
+          if((v>.4)!==(previous>.4))crossings++;
         }
       }
+      mass.push(sum/n);
+      peak=Math.max(peak,sum/n);
       turns.push(crossings/(n-1));
     }
-    return [mean(mirror),mean(delta)*2,deviation(mass)*2,Math.max(...mass),mean(turns)*2,deviation(turns)*2];
+    return [mirror/(n*n),delta/(n*(n-1))*2,deviation(mass)*2,peak,mean(turns)*2,deviation(turns)*2];
   }
   const first=profile(true),second=profile(false);
   for(let i=0;i<first.length;i++)stats.push(Math.min(first[i],second[i]),Math.max(first[i],second[i]));
@@ -66,11 +74,119 @@ export function shapeSignature(sheet:SheetPixels,quad:Point[]):number[]|undefine
   return [size(Math.min(l,s)),size(Math.max(l,s)),...stats.map(r=>pack(r*248))];
 }
 
+// Capture a narrow strip in a segment's own frame. Keep the centre
+// section clear of corners and omit lines without supporting strokes.
+// A thin interior line is only a partition candidate for inspection;
+// the signature says nothing about structural load or real thickness.
+function architecturalExamples(sheet:SheetPixels,level:VolumeLevel) {
+  const {width:w,height:h,pixels}=sheet;
+  const wallFaces:Point[][]=[],partitionFaces:Point[][]=[],glazingFaces:Point[][]=[],doorFrames:Point[][]=[];
+  const traces={
+    postDetails:level.posts,railDetails:level.rails,thresholdDetails:level.thresholds,
+    jambDetails:level.jambs,trackDetails:level.panelTracks,swingDetails:level.swingPairs,
+    openingDetails:level.openings,passageDetails:level.passages,hallDetails:level.halls,
+    sideEntries:level.sideAccess,suiteEntries:level.suiteAccess,sliderEntries:level.slidingAccess,
+  };
+  const extent=Math.max(w,h);
+  const rings=level.footprints??[];
+  const validRings=rings.length>0&&rings.length<=64&&rings.reduce((sum,r)=>sum+r.length,0)<=4096;
+  function collect(lines:{a:Point;b:Point}[]|undefined,dest:Point[][],limit:number){
+    for(const {a,b} of (lines??[]).slice(0,limit)){
+      const dx=(b.x-a.x)*w/100,dy=(b.y-a.y)*h/100,len=Math.hypot(dx,dy);
+      if(!Number.isFinite(len)||len<4)continue;
+      const u=dx/len,v=dy/len,cx=(a.x+b.x)*w/200,cy=(a.y+b.y)*h/200;
+      const point=(s:number,t:number)=>({x:100*(cx+u*s-v*t)/w,y:100*(cy+v*s+u*t)/h});
+      const pad=Math.max(4,Math.min(11,extent*.0045));
+      const half=Math.max(2,Math.min(.44*len,4*pad));
+      let supported=0,narrow=0;
+      for(let j=0;j<12;j++){
+        const s=(j-5.5)*half/6;
+        let hits=0;
+        for(let i=-4;i<=4;i++){
+          const x=Math.floor(cx+u*s-v*i),y=Math.floor(cy+v*s+u*i);
+          if(x<0||x>=w||y<0||y>=h)continue;
+          const c=pixels[y*w+x];
+          if((c&255)+(c>>>8&255)+(c>>>16&255)<3*202)hits++;
+        }
+        if(hits>0)supported++;
+        if(hits>0&&hits<=Math.max(2,extent*.0015))narrow++;
+      }
+      // Openings are blank by nature. Include the two printed ends and
+      // retain the usual contrast check on the whole candidate below.
+      const gap=dest!==wallFaces&&dest!==glazingFaces;
+      if(!gap&&supported<8)continue;
+      const span=gap&&len<=6*pad?len*.5+2:half;
+      const inner=dest===wallFaces&&len>=10&&narrow>=9&&validRings&&[-1,1].every(d=>
+        rings.reduce((inside,r)=>inside!==insideRoom(point(0,d*pad),r),false));
+      (inner?partitionFaces:dest).push([point(-span,-pad),point(span,-pad),point(span,pad),point(-span,pad)]);
+    }
+  }
+  collect(level.structuralWalls,wallFaces,512);
+  collect(level.sliders,glazingFaces,160);
+  collect(level.doors,doorFrames,128);
+  const detail={} as Record<keyof typeof traces,Point[][]>;
+  for(const key of Object.keys(traces) as (keyof typeof traces)[]){
+    const strips:Point[][]=[];
+    collect(traces[key],strips,100);
+    detail[key]=strips;
+  }
+  const coverEdges:Point[][]=[],slabEdges:Point[][]=[];
+  const edges=(q:Point[])=>q.map((a,i)=>({a,b:q[(i+1)%q.length]}));
+  if(level.cover?.outer?.length&&level.cover.outer.length<=128)collect(edges(level.cover.outer),coverEdges,100);
+  if(validRings){
+    const long=rings.flatMap(edges).filter(({a,b})=>Math.hypot((b.x-a.x)*w,(b.y-a.y)*h)>extent*2);
+    collect(long,slabEdges,100);
+  }
+  const tapDetails:Point[][]=[];
+  for(const [i,tap] of (level.bathTaps??[]).slice(0,100).entries()){
+    const q=level.baths?.[i];
+    if(!tap||!q||q.length!==4||!(tap.u>=0&&tap.u<=1&&tap.v>=0&&tap.v<=1))continue;
+    const [a,b,,d]=q;
+    const x=a.x+(b.x-a.x)*tap.u+(d.x-a.x)*tap.v;
+    const y=a.y+(b.y-a.y)*tap.u+(d.y-a.y)*tap.v;
+    const dx=Math.max(4,extent*.004)*100/w,dy=dx*w/h;
+    tapDetails.push([{x:x-dx,y:y-dy},{x:x+dx,y:y-dy},{x:x+dx,y:y+dy},{x:x-dx,y:y+dy}]);
+  }
+  const basinBacks=(level.basinFaces??[]).slice(0,100).filter((q):q is Point[]=>!!q);
+  return {...detail,wallFaces,partitionFaces,glazingFaces,doorFrames,coverEdges,slabEdges,tapDetails,basinBacks};
+}
+
 export function shapeExamples(sheet:SheetPixels,level:VolumeLevel):Example[]{
   const out:Example[]=[];
-  for(const kind of shapeKinds)for(const quad of (level[kind]??[]).slice(0,100)){
-    const values=shapeSignature(sheet,quad);
-    if(values)out.push({sample:{kind,values},quad});
+  if(!Number.isSafeInteger(sheet.width)||!Number.isSafeInteger(sheet.height)||
+     Math.min(sheet.width,sheet.height)<8||sheet.width*sheet.height!==sheet.pixels.length)return out;
+  const units=(level.kitchens??[]).slice(0,24);
+  // A solid black cooktop needs its rim for contrast. Retain the small
+  // context margin only in the preview and numeric measurement.
+  const cooktops=units.flatMap(k=>{
+    if(k.hob?.length!==4)return [];
+    const [a,,c]=k.hob;
+    return [k.hob.map(p=>({x:p.x+.28*(p.x-(a.x+c.x)/2),y:p.y+.28*(p.y-(a.y+c.y)/2)}))];
+  });
+  const groups={...level,...architecturalExamples(sheet,level),cooktops,
+    islands:units.map(k=>k.top),singleSinks:units.filter(k=>k.single).map(k=>k.sink),
+    doubleSinks:units.filter(k=>!k.single).map(k=>k.sink),counterSeats:units.flatMap(k=>k.seats.slice(0,4))};
+  for(const kind of shapeKinds){
+    const limit=kind==='wallFaces'||kind==='partitionFaces'?512:
+      kind==='chairs'||kind==='glazingFaces'?160:kind==='doorFrames'?128:100;
+    for(const quad of (groups[kind]??[]).slice(0,limit)){
+      let values=shapeSignature(sheet,quad),region=quad;
+      // A thin lining or the clear centre of a cushion may not contain
+      // its own outline. Include at most two drawing pixels on each side.
+      if(!values&&quad?.length===4&&['caseworkLinings','basinBacks','headboardBackings','loungers'].includes(kind)){
+        const [a,b,,d]=quad;
+        const outward=(p:Point)=>{
+          const dx=p.x-a.x,dy=p.y-a.y,len=Math.hypot(dx*sheet.width,dy*sheet.height)/100;
+          const margin=len>1?Math.min(.6,2/len):0;
+          return {x:dx*margin,y:dy*margin};
+        };
+        const u=outward(b),v=outward(d);
+        region=quad.map((p,i)=>({x:p.x+(i===0||i===3?-u.x:u.x)+(i<2?-v.x:v.x),
+          y:p.y+(i===0||i===3?-u.y:u.y)+(i<2?-v.y:v.y)}));
+        values=shapeSignature(sheet,region);
+      }
+      if(values)out.push({sample:{kind,values},quad:region});
+    }
   }
   return out;
 }

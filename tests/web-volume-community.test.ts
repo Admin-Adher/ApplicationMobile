@@ -35,7 +35,7 @@ describe('Strict numeric contribution schema',()=>{
   const valid=submit('editor','site',shape(0),shape(248));
   it('accepts both endpoints and exactly two examples of each known kind',()=>{
     const batch=kinds.flatMap(k=>[shape(0,k),shape(248,k)]);
-    expect(batch).toHaveLength(34);
+    expect(batch).toHaveLength(2*kinds.length);
     const full=submit('a','s',...batch);
     for(const request of [full,valid,learn('a','s',shape()),read(),withdraw('a','s')])expect(parseCommunity(request)).toEqual(request);
     expect(parseCommunity({...valid,action:'learn'})).toBeUndefined();
@@ -60,6 +60,62 @@ describe('Strict numeric contribution schema',()=>{
     await expect(community({...valid,samples:[]},'org',call)).rejects.toThrow('INPUT');
     await expect(community(valid,'',call)).rejects.toThrow('INPUT');
     expect(call).not.toHaveBeenCalled();
+  });
+});
+
+describe('Append-only shape vocabulary',()=>{
+  const legacy=['basins','baths','toilets','bidets','beds','sofas','wardrobes','nightstands','consoles',
+    'insetCounters','bathSurrounds','headboardBackings','stairs','tables','armchairs','chairs','loungers'] as const;
+  const added=['islands','cooktops','singleSinks','doubleSinks','counterSeats','lowTables','sideTables',
+    'coffeeTables','benches','bayCabinets','serviceSinks','serviceCabinets','wallFaces','glazingFaces',
+    'doorFrames','partitionFaces',
+  'serviceCounters','caseworkLinings','rugs','decks','walkways',
+  'tapDetails','basinBacks','postDetails','railDetails','thresholdDetails',
+  'jambDetails','trackDetails','swingDetails','openingDetails','passageDetails',
+  'hallDetails','sideEntries','suiteEntries','sliderEntries','coverEdges',
+  'slabEdges'] as const;
+  it('reads canonical v1 rows without rewriting them and retains them after a contribution and withdrawal',async()=>{
+    expect(kinds).toEqual([...legacy,...added]);
+    const now=Date.now();
+    const entry={account:'a'.repeat(64),site:'b'.repeat(64),times:legacy.map(()=>now),
+      samples:legacy.map((kind,i)=>shape(i?144:16,kind))};
+    const original=JSON.stringify({version:1,entries:[entry]});
+    let body=original,writes=0;
+    const call:StoreCall=async args=>{
+      if(args.method==='GET')return stored(body);
+      expect(args.headers?.['If-Match']).toBe('"v1"');
+      writes++;body=args.body!;return status(200);
+    };
+    const run=(request:CommunityRequest)=>community(request,'org',call);
+    const prior=await run(read());
+    expect(prior.models).toEqual([shape(20,'basins')]);
+    expect(writes).toBe(0);
+    await run(learn('editor','site',shape(224,'islands')));
+    expect((await run(read())).models).toEqual([...prior.models,shape(228,'islands')]);
+    expect(JSON.parse(body).entries[0]).toEqual(entry);
+    expect(await run(withdraw('editor','site'))).toEqual(prior);
+    expect(body).toBe(original);
+  });
+  it.each(added)('shares and revokes %s across organisations using only numeric prototypes',async kind=>{
+    const db=store(),reader=()=>db.run(read('second','site-b'),'org-b');
+    const vote=learn('first','site-a',shape(80,kind));
+    expect(parseCommunity({...vote,samples:[{...shape(80,kind),x:1}]})).toBeUndefined();
+    const saved=await db.run(vote,'org-a');
+    expect(saved).toEqual({models:[shape(84,kind)],contributed:true});
+    expect(await reader()).toEqual({...saved,contributed:false});
+    await db.run(withdraw('second','site-b'),'org-b');
+    expect(await reader()).toEqual({...saved,contributed:false});
+    await db.run(withdraw('first','site-a'),'org-a');
+    expect(await reader()).toEqual({models:[],contributed:false});
+  });
+  it('preserves a full row when a third style replaces only one peer',async()=>{
+    const db=store(),batch=kinds.flatMap(k=>[shape(24,k),shape(224,k)]);
+    await db.run(submit('editor','site',...batch));
+    await db.run(learn('editor','site',shape(160,'slabEdges')));
+    const row=JSON.parse(db.body()).entries[0];
+    expect(row.samples).toEqual([...batch.slice(0,-2),shape(160,'slabEdges'),shape(224,'slabEdges')]);
+    expect(row.times).toHaveLength(2*kinds.length);
+    expect((await db.run(read('editor','site'))).contributed).toBe(true);
   });
 });
 
@@ -219,7 +275,7 @@ describe('Bounded conditional object updates',()=>{
     const text=db.body(),entry=JSON.parse(text).entries[0];
     const damaged=(patch:object)=>stored(JSON.stringify({version:1,entries:[{...entry,...patch}]}));
     for(const response of [status(500),status(206),stored('{'),stored('null'),stored('{}'),new Response(text),
-      stored(text,'W/"weak"'),stored(text,'"ok"','1'),stored(text,'"ok"','2000000'),
+      stored(text,'W/"weak"'),stored(text,'"ok"','1'),stored(text,'"ok"','2000000'),stored(text,'"ok"','2621441'),
       stored(text.replace('"version":1','"version":2,"version":1')),
       stored(JSON.stringify({version:1,entries:[entry,entry]})),damaged({account:'a'}),damaged({extra:1}),
       damaged({site:'A'.repeat(64)}),damaged({times:[Date.now()+86400000]}),damaged({samples:[shape(1)]})]){

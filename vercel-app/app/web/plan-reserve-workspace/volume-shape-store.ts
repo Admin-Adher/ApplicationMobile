@@ -1,5 +1,5 @@
-export const shapeKinds=['basins','baths','toilets','bidets','beds','sofas','wardrobes','nightstands',
-  'consoles','insetCounters','bathSurrounds','headboardBackings','stairs','tables','armchairs','chairs','loungers'] as const;
+import { kinds as shapeKinds } from '../../../lib/volume-shape-kinds';
+export { shapeKinds };
 export type ShapeKind=typeof shapeKinds[number];
 export type ShapeKey={scope:string;page:string;revision:string};
 export type ShapeSample={kind:ShapeKind;values:number[]};
