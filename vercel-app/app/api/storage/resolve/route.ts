@@ -30,7 +30,7 @@ export async function POST(req: NextRequest) {
   const headers = { ...corsHeaders(req), 'Cache-Control': 'private, no-store' };
   if (req.signal.aborted) return new NextResponse(null,{status:499});
 
-  // Only after getUser. Both the combined plan read and the ordinary path
+  // Only after getUser. Both the combined web read and the ordinary path
   // consume the same parsed body and a single charge for this request.
   async function parse(owner: string) {
     const rate = checkRateLimit(`storage-resolve:${owner}`, 180, 60_000);
@@ -42,19 +42,21 @@ export async function POST(req: NextRequest) {
     )).slice(0, 100);
     const hint = refs.length === 1 && typeof body?.planHint === 'string' &&
       /^[a-zA-Z0-9_-]{1,128}$/.test(body.planHint) ? {id:body.planHint} : undefined;
-    return {owner, rate, refs, hint};
+    const webBatch = body?.webBatch === true && body.planHint === undefined && refs.length > 0;
+    return {owner, rate, refs, hint, webBatch};
   }
   let batch: ReturnType<typeof parse> | undefined;
   const getBatch = (owner: string) => batch ??= parse(owner);
-  const readWebPlan = async (owner: string) => {
-    const { hint, refs } = await getBatch(owner);
-    return hint && { id: hint.id, ref: refs[0] };
+  const readWebMedia = async (owner: string) => {
+    const { hint, refs, webBatch } = await getBatch(owner);
+    if (hint) return { id: hint.id, ref: refs[0] };
+    if (webBatch) return { refs };
   };
   let auth: Awaited<ReturnType<typeof authenticateRequest>>;
   try {
     auth = await authenticateRequest(req, undefined, {
       checkMediaClient: true,
-      ...(req.headers.get('x-buildtrack-client') === 'web' ? { readWebPlan, reportUnavailable: true } : {}),
+      ...(req.headers.get('x-buildtrack-client') === 'web' ? { readWebMedia, reportUnavailable: true } : {}),
     });
   } catch {
     if (req.signal.aborted) return new NextResponse(null,{status:499});
@@ -87,6 +89,7 @@ export async function POST(req: NextRequest) {
     if (req.signal.aborted) return new NextResponse(null,{status:499});
     return NextResponse.json({ assets }, { headers });
   } catch (error: any) {
+    if (req.signal.aborted) return new NextResponse(null,{status:499});
     return NextResponse.json({ error: error?.message ?? 'Résolution impossible' }, { status: 400, headers });
   }
 }

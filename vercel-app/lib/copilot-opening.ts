@@ -1,3 +1,4 @@
+import type { JointFile } from './joint-transfer';
 import { createHash } from 'node:crypto';
 import type { Input } from '../../lib/copilot/contracts';
 import type { PlanMemory } from '../../lib/copilot/plan-intelligence';
@@ -38,7 +39,8 @@ function firstReviews(raw: Row | undefined, plans: Row[], owner: string, input: 
 
 // Returns undefined only for the existing paginated/indirect reader or a
 // rolling migration. Authorization failures never fall back to another file.
-export async function openPlanBundle(request: Request, input: Input, page: number) {
+export async function openPlanBundle(request: Request, input: Input, page: number,
+  ready?:(file:JointFile,timing:string)=>void) {
   const started = Date.now();
   const session = await verifiedBearer(request,undefined,{reportUnavailable:true});
   check(session,'SESSION');
@@ -109,7 +111,7 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
     : readPrepared(client,s.prepared,asset,projectId,planId,canonical))
     .catch(()=>undefined).finally(()=>{layerMs=Date.now()-loaded;}) : undefined;
   const url=await signAuthorizedObject(client,asset,180);
-  check(url?.startsWith('https://'),'UNAVAILABLE');
+  check(typeof url==='string' && url.startsWith('https://'),'UNAVAILABLE');
   check(!request.signal.aborted,'NETWORK');
   const assetId = String(asset.asset_id);
   const signed=Date.now();
@@ -131,6 +133,11 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
   // reference and the uploaded revision. No object key is sent to the viewer.
   const sheet=joint ? createHash('sha256').update(JSON.stringify([owner,projectId,planId,ref,
     JSON.stringify([plan.uploaded_at,plan.revision_number]),assetId])).digest('hex') : undefined;
+  const accessTiming = 'auth;dur='+(authenticated-started)+', plan;dur='+(loaded-authenticated)+
+    ', visibility;dur='+visibilityMs+', resolver;dur='+resolverMs+', sign;dur='+(signed-loaded);
+  // Only release the exact private URL after both current access checks,
+  // client policy, registry match, signature and revision binding.
+  if(sheet && extras && asset.provider==='r2')ready?.({url,assetId,sheet},accessTiming);
   const allowed=(flag:unknown)=>flag===undefined||flag===true;
   const editor=['admin','super_admin','conducteur'].includes(a.role)&&
     allowed(a.permissions_override?.canCreate)&&allowed(a.permissions_override?.canEdit);
@@ -167,8 +174,7 @@ export async function openPlanBundle(request: Request, input: Input, page: numbe
     const {images,pageCount,analysis:{width,height,features,partial}}=prepared.part;
     prepared.part={images,pageCount,pages:[],analysis:{width,height,features,partial,lines:[]}};
   }
-  const timing = 'auth;dur='+(authenticated-started)+', plan;dur='+(loaded-authenticated)+
-    ', visibility;dur='+visibilityMs+', resolver;dur='+resolverMs+', sign;dur='+(signed-loaded)+
+  const timing = accessTiming+
     (layers?', layers;dur='+layerMs+';desc='+(fromKV?(prepared?'kv':'original'):'unconverted'):'')+
     (withHeights?', heights;dur='+heightsMs+';desc='+(volumeElevation?'bundled':'fallback'):'')+
     ((extras||sheet)?', checks;dur='+checksMs+';desc='+(volumeChecks?'bundled':'fallback'):'')+

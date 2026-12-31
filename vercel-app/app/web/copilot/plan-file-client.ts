@@ -1,8 +1,9 @@
 import type { Input } from '../../../../lib/copilot/contracts';
 import type { PlanPinLayer } from '../../../../lib/copilot/planPinView';
+import { jointType, readJointTransfer, type OnJointFile } from '../../../lib/joint-transfer';
 import { foregroundRead } from '../../../lib/plan-read-priority';
 
-export async function requestFile(input: Input, headers: Record<string, string>, signal?: AbortSignal) {
+export async function requestFile(input: Input, headers: Record<string, string>, signal?: AbortSignal, ready?: OnJointFile) {
   const { projectId, task, documentId, planId, lang } = input;
   // Keep the transfer of the prepared image ahead of heavy background pages.
   return foregroundRead(async () => {
@@ -13,7 +14,8 @@ export async function requestFile(input: Input, headers: Record<string, string>,
     if (res.status === 401) throw Error('SESSION');
     if (res.status === 403) throw Error('FORBIDDEN');
     if (res.status === 408 || res.status === 504) throw Error('TIMEOUT');
-    const result = await res.json().catch(() => null);
+    const result = res.ok && ready && res.headers.get('content-type')?.split(';')[0]===jointType
+      ? await readJointTransfer(res,ready,signal) : await res.json().catch(() => null);
     if (!res.ok) {
       const error=Error(result?.code || 'UNAVAILABLE');
       // Only a gateway failure without an application decision is
@@ -29,14 +31,15 @@ export async function requestFile(input: Input, headers: Record<string, string>,
 
 // Only an explicit reader opening requests the first page of personal
 // reviews. File-only tasks and model submissions keep their original body.
-export function requestPlanFile(input: Input, headers: Record<string, string>, signal: AbortSignal, picker:boolean, mode?:'comparison') {
+export function requestPlanFile(input: Input, headers: Record<string, string>, signal: AbortSignal, picker:boolean, mode?:'comparison', ready?:OnJointFile) {
   const page=input.page ?? 1;
   return requestFile(input, {
     ...headers,
+    ...(ready ? {'X-BuildTrack-Transfer':'1'} : {}),
     ...(picker ? {'X-BuildTrack-Plan-Catalog':'1'} : {}),
     ...(mode==='comparison' && !picker && input.task==='plan' && page===1 ? {'X-BuildTrack-Compare':'1'} : {}),
     ...(input.task==='plan' && page===1 ? {'X-BuildTrack-Prepared':'1'} : {}),
     ...(input.task==='plan' && Number.isSafeInteger(page) && page>=1 && page<=9999
       ? {'X-BuildTrack-Plan-Reviews':String(page)} : {}),
-  },signal);
+  },signal,ready);
 }

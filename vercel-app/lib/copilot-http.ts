@@ -1,3 +1,4 @@
+import { beginJointTransfer } from './joint-transfer';
 import { NextResponse } from 'next/server';
 import { authenticateRequest, enforcePrivateMediaClient } from './server-auth';
 import { checkRateLimit } from './rateLimit';
@@ -21,7 +22,12 @@ export async function copilotRequest(request:Request,fileOnly=false,memoryOnly=f
     let counted = false;
     if (early?.task==='plan' && early.planId) {
       const { openPlanBundle } = await import('./copilot-opening');
-      const opened = await openPlanBundle(request,early,Number(page));
+      const stream=page==='1' && request.headers.get('x-buildtrack-joint')==='1' &&
+        request.headers.get('x-buildtrack-transfer')==='1';
+      const opened = stream
+        ? await beginJointTransfer(ready=>openPlanBundle(request,early,1,ready),headers)
+        : await openPlanBundle(request,early,Number(page));
+      if(opened instanceof Response)return opened;
       if (opened) return NextResponse.json(opened.data,{headers:{...headers,'Server-Timing':opened.timing}});
       counted = true; // paginated or indirect link, already counted against the caller
     }

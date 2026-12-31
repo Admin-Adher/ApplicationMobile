@@ -35,7 +35,7 @@ const backgroundQueuedRefs = new Set<string>();
 const watchOnly = new Set<string>();
 const resolvingRefs = new Map<string, AbortSignal>();
 let thumbnailBatch: {refs:string[]; controller:AbortController} | undefined;
-let watchedBatch: {ref:string; controller:AbortController} | undefined;
+const watchedBatches = new Map<string, AbortController>();
 const failureAttempts = new Map<string, number>();
 type MediaWatch = { ref:string; priority:PrivateMediaPriority; planId?:string };
 const mediaWatches = new Map<string, Map<() => void, MediaWatch>>();
@@ -47,6 +47,7 @@ const watchedListeners = new Set<() => void>();
 let criticalResolveScheduled = false;
 let backgroundResolveScheduled = false;
 let criticalFlushPromise: Promise<void> | null = null;
+let selectedFlushPromise: Promise<void> | null = null;
 let backgroundFlushPromise: Promise<void> | null = null;
 
 const PRIVATE_MEDIA_HEADERS = {
@@ -105,8 +106,9 @@ async function resolveBatch(refs: string[], generation: number, signal: AbortSig
       const planHint = priority === 'critical' && refs.length === 1 ? selectedPlanHint(refs[0]) : undefined;
       const response = await fetch('/api/storage/resolve', {
         method: 'POST', signal: requestSignal,
+        cache: 'no-store', redirect: 'error', priority: planHint ? 'high' : 'auto',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, ...PRIVATE_MEDIA_HEADERS },
-        body: JSON.stringify({ refs, planHint }),
+        body: JSON.stringify(planHint ? { refs, planHint } : { refs, webBatch: true }),
       });
       if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), { status: response.status });
       return response.json();
@@ -135,7 +137,7 @@ async function resolveBatch(refs: string[], generation: number, signal: AbortSig
   }
 }
 
-async function runResolveLane(priority: PrivateMediaPriority) {
+async function runResolveLane(priority: PrivateMediaPriority, selectedOnly = false) {
   const queue = priority === 'critical' ? criticalQueuedRefs : backgroundQueuedRefs;
   const batchSize = priority === 'critical' ? 10 : 100;
   const generation = mediaGeneration, signal = mediaController.signal;
@@ -151,8 +153,9 @@ async function runResolveLane(priority: PrivateMediaPriority) {
     // Let a selected sheet use the single-plan endpoint path even when
     // unrelated critical work arrived in the same tick. Keep other batches.
     const queued = Array.from(queue);
-    const selected = priority === 'critical' && queued.length > 1
+    const selected = priority === 'critical' && (selectedOnly || queued.length > 1)
       ? queued.filter(ref => selectedPlanHint(ref)) : [];
+    if (selectedOnly && selected.length !== 1) return;
     const refs = selected.length === 1 ? selected : queued.slice(0, batchSize);
     refs.forEach(ref => {
       queue.delete(ref);
@@ -162,13 +165,13 @@ async function runResolveLane(priority: PrivateMediaPriority) {
       const ref = refs[0], controller = new AbortController();
       const cancel = () => controller.abort();
       signal.addEventListener('abort',cancel,{once:true});
-      watchedBatch = {ref,controller};
+      watchedBatches.set(ref,controller);
       resolvingRefs.set(ref,controller.signal);
       try {
         await foregroundRead(() => resolveBatch(refs, generation, controller.signal, priority));
       } finally {
         signal.removeEventListener('abort',cancel);
-        if (watchedBatch?.controller === controller) watchedBatch = undefined;
+        if (watchedBatches.get(ref) === controller) watchedBatches.delete(ref);
       }
     } else if (priority === 'critical') await foregroundRead(() => resolveBatch(refs, generation, signal, priority));
     else if (refs.every(ref=>watchOnly.has(ref))) {
@@ -191,6 +194,15 @@ async function runResolveLane(priority: PrivateMediaPriority) {
 async function flushResolveLane(priority: PrivateMediaPriority) {
   const queue = priority === 'critical' ? criticalQueuedRefs : backgroundQueuedRefs;
   let lanePromise = priority === 'critical' ? criticalFlushPromise : backgroundFlushPromise;
+  // A report, photo or shared lookup can still be waiting on its own grant.
+  // Admit one selected drawing alongside it. Both readers claim queued refs
+  // synchronously and join any transfer already started for the same object.
+  if (priority === 'critical' && lanePromise && !selectedFlushPromise) {
+    const selected = runResolveLane(priority,true).finally(() => {
+      if (selectedFlushPromise === selected) selectedFlushPromise = null;
+    });
+    selectedFlushPromise = selected;
+  }
   if (!lanePromise) {
     const work = runResolveLane(priority).finally(() => {
       if (priority === 'critical' && criticalFlushPromise === work) criticalFlushPromise = null;
@@ -266,8 +278,8 @@ export function resetPrivateMedia() {
   for (const timer of wakeTimers.values()) clearTimeout(timer);
   wakeTimers.clear(); resolvedUrls.clear(); retryAfter.clear(); failures.clear(); failureAttempts.clear();
   criticalQueuedRefs.clear(); backgroundQueuedRefs.clear(); resolvingRefs.clear();
-  watchedBatch = undefined; thumbnailBatch=undefined; watchOnly.clear();
-  criticalFlushPromise = null; backgroundFlushPromise = null;
+  watchedBatches.clear(); thumbnailBatch=undefined; watchOnly.clear();
+  criticalFlushPromise = null; selectedFlushPromise = null; backgroundFlushPromise = null;
   emitResolved();
 }
 
@@ -284,12 +296,14 @@ function dropUnwatched(ref:string) {
     }
     return;
   }
-  if (watchedBatch?.ref !== ref) return;
+  const controller = watchedBatches.get(ref);
+  if (!controller || resolvingRefs.get(ref) !== controller.signal) return;
   // Detach before abort, so even a same-tick report can re-request it.
   // resolveBatch checks the individual signal before publishing/cleaning.
   watchOnly.delete(ref);
   resolvingRefs.delete(ref);
-  watchedBatch.controller.abort();
+  watchedBatches.delete(ref);
+  controller.abort();
 }
 
 export function subscribePrivateMedia(listener: () => void, watch?: MediaWatch) {

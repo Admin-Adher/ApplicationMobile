@@ -46,20 +46,38 @@ export async function resolveAuthorizedMediaRefs(
   // with the current bearer while the registry resolves the resource link.
   const planId = refs.length === 1 ? planHint?.id : undefined;
   const plan = auth.mediaPlan;
+  const batch = auth.mediaBatch;
+  // The service snapshot is private to this owner and exact ordered request.
+  // It only replaces the registry lookup, never the caller's row checks.
+  if (batch && (plan || planHint || batch.signal.aborted || auth.mediaGate?.allowed !== true ||
+      batch.owner !== auth.authority.userId || batch.refs.length !== refs.length ||
+      refs.some((ref, i) => ref !== batch.refs[i]))) return [];
   if (plan && (auth.mediaGate?.allowed !== true || plan.owner !== auth.authority.userId ||
       plan.id !== planId || plan.ref !== refs[0] || !plan.visible)) return [];
   const planVisible = plan ? Promise.resolve(plan.visible) : planId
     ? Promise.resolve(userClient.from('site_plans').select('id').in('id', [planId]))
         .then(({ data, error }) => !error && data?.length === 1 && data[0].id === planId, () => false)
     : undefined;
-  let candidates = plan?.candidates;
+  let candidates = plan?.candidates ?? batch?.candidates;
   if (!candidates) {
-    const { data, error } = await auth.supabase.rpc('server_get_media_candidates', {
+    // A successful explicit overflow still uses the capped registry query.
+    const lookup = auth.supabase.rpc('server_get_media_candidates', {
       p_user_id: auth.authority.userId,
       p_refs: refs,
     });
+    const { data, error } = await (batch ? lookup.abortSignal?.(batch.signal) ?? lookup : lookup);
     if (error) throw error;
     candidates = Array.isArray(data) ? data : [];
+  }
+  const referenceFor = (asset: Record<string, any>) => refs.find(ref =>
+    ref === `btmedia://${asset.asset_id}`
+    || ref.split('?')[0] === asset.legacy_url
+    || ref.replace(/^\/?(photos|documents)\//i, '').split('?')[0] === asset.object_key,
+  );
+  if (batch) {
+    batch.signal.throwIfAborted();
+    candidates = candidates.filter(row =>
+      (row.organization_id === auth.authority.organizationId || auth.authority.isPlatformAdmin) && referenceFor(row));
   }
   const direct = candidates.length === 1 ? candidates[0] : undefined;
   const path = refs[0].split('?')[0];
@@ -91,14 +109,16 @@ export async function resolveAuthorizedMediaRefs(
       // the full per-table check. Never accept a conflicting direct record.
       if (plan && (!matches || !auth.authority.isPlatformAdmin)) return;
     }
-    const { data: visible, error: visibilityError } = await userClient
+    const visibility = userClient
       .from(table)
       .select('id')
       .in('id', Array.from(ids));
+    const { data: visible, error: visibilityError } = await (batch ? visibility.abortSignal?.(batch.signal) ?? visibility : visibility);
     if (visibilityError) return;
     for (const row of visible ?? []) visibleLinks.add(`${table}:${String(row.id)}`);
   }));
 
+  batch?.signal.throwIfAborted();
   const byAsset = new Map<string, any[]>();
   for (const row of candidates) {
     if (row.status !== 'ready' && row.status !== 'legacy') continue;
@@ -112,11 +132,7 @@ export async function resolveAuthorizedMediaRefs(
     if (!rows.some(row => visibleLinks.has(`${row.resource_type}:${row.resource_id}`))) return null;
     const url = await signAuthorizedObject(auth.supabase, asset, expiresIn);
     if (!url) return null;
-    const requestedRef = refs.find(ref =>
-      ref === `btmedia://${asset.asset_id}`
-      || ref.split('?')[0] === asset.legacy_url
-      || ref.replace(/^\/?(photos|documents)\//i, '').split('?')[0] === asset.object_key,
-    ) ?? `btmedia://${asset.asset_id}`;
+    const requestedRef = referenceFor(asset) ?? `btmedia://${asset.asset_id}`;
     return {
       ref: requestedRef,
       assetId: String(asset.asset_id),

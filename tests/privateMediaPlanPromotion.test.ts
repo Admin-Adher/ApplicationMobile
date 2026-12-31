@@ -11,7 +11,7 @@ const sheet = 'btmedia://11111111-1111-4111-8111-111111111111';
 const photo = 'btmedia://22222222-2222-4222-8222-222222222222';
 const other = 'btmedia://33333333-3333-4333-8333-333333333333';
 const session = { data: { session: { access_token: 'fixture' } } };
-const requests: { refs: string[]; planHint?: string }[] = [];
+const requests: { refs: string[]; planHint?: string; webBatch?: boolean }[] = [];
 const unsubscribe: (() => void)[] = [];
 const tick = () => vi.advanceTimersByTimeAsync(1);
 const success = (refs: string[]) => Response.json({
@@ -51,7 +51,7 @@ describe('selected plan resolution', () => {
     observe('critical', 'P-1');
     await tick();
     expect(requests).toEqual(expect.arrayContaining([
-      { refs: [sheet], planHint: 'P-1' }, { refs: [photo, other] },
+      { refs: [sheet], planHint: 'P-1' }, { refs: [photo, other], webBatch: true },
     ]));
     expect(requests).toHaveLength(2);
     expect(peekPrivateMediaAccess(sheet).status).toBe('ready');
@@ -65,7 +65,7 @@ describe('selected plan resolution', () => {
     retryPrivateMedia(sheet, { priority: 'critical' });
     await tick();
     expect(requests).toEqual([
-      { refs: [sheet], planHint: 'P-1' }, { refs: [photo, other] }, { refs: [sheet], planHint: 'P-1' },
+      { refs: [sheet], planHint: 'P-1' }, { refs: [photo, other], webBatch: true }, { refs: [sheet], planHint: 'P-1' },
     ]);
   });
 
@@ -76,7 +76,49 @@ describe('selected plan resolution', () => {
     observe('critical', 'P-2');
     retryPrivateMedia(sheet, { priority: 'critical' });
     await tick();
-    expect(requests).toEqual([{ refs: [sheet] }, { refs: [sheet] }]);
+    expect(requests).toEqual([{ refs: [sheet], webBatch: true }, { refs: [sheet], webBatch: true }]);
+  });
+
+  it('opens the current drawing while an earlier critical report is still waiting, with no duplicate grant', async () => {
+    let finish!: (response:Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const report = resolvePrivateMediaRefs([photo, other]);
+    await tick();
+    expect(vi.mocked(fetch)).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body)))
+      .toEqual({refs:[photo,other],webBatch:true});
+    observe('critical','P-1');
+    observe('critical','P-1');
+    await tick();
+    expect(peekPrivateMediaAccess(sheet).status).toBe('ready');
+    expect(peekPrivateMediaAccess(photo).status).toBe('resolving');
+    expect(requests).toEqual([{refs:[sheet],planHint:'P-1'}]);
+    expect(vi.mocked(fetch).mock.calls[1][1]).toMatchObject({cache:'no-store',redirect:'error',priority:'high'});
+    finish(success([photo,other]));
+    await tick();
+    expect((await report).size).toBe(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels the selected drawing independently from another critical viewer and ignores late replies',async()=>{
+    const blocked=vi.fn((_url:string,_init:RequestInit)=>new Promise<Response>(()=>{}));
+    vi.stubGlobal('fetch',blocked);
+    const closePhoto=subscribePrivateMedia(()=>{}, {ref:photo,priority:'critical'});
+    unsubscribe.push(closePhoto);
+    requestPrivateMedia(photo,{priority:'critical',watched:true});
+    await tick();
+    const close=observe('critical','P-1');
+    await tick();
+    expect(blocked).toHaveBeenCalledTimes(2);
+    const [photoCall,planCall]=blocked.mock.calls;
+    close();
+    await tick();
+    expect(planCall[1].signal?.aborted).toBe(true);
+    expect(photoCall[1].signal?.aborted).toBe(false);
+    expect(peekPrivateMediaAccess(sheet).status).toBe('idle');
+    closePhoto();
+    await tick();
+    expect(photoCall[1].signal?.aborted).toBe(true);
   });
 
   it('drops the prediction when the viewer closes during session lookup but keeps a shared read alive', async () => {
@@ -89,7 +131,7 @@ describe('selected plan resolution', () => {
     resume(session);
     await tick();
     expect((await report).get(sheet)).toBe('https://example.invalid/1111');
-    expect(requests).toEqual([{ refs: [sheet] }]);
+    expect(requests).toEqual([{ refs: [sheet], webBatch: true }]);
   });
 
   it('joins a background batch already sent instead of duplicating its transfer', async () => {
