@@ -1,4 +1,4 @@
-import {serviceFloor} from '../vercel-app/app/web/plan-reserve-workspace/volume-footprint';
+import {serviceFloor,trimAddedCorners} from '../vercel-app/app/web/plan-reserve-workspace/volume-footprint';
 import {describe,expect,it} from 'vitest';
 import {serviceEquipment} from '../vercel-app/app/web/plan-reserve-workspace/volume-service-equipment';
 import {prepareVolumes,projectVolumes,initialCamera} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
@@ -99,5 +99,28 @@ describe('a service room between aligned wall bands',()=>{
     expect(serviceFloor(layout(true).sheet,slab,labels,units)).toBeUndefined();
     expect(serviceFloor(sheet,slab,[...labels,[45,49,'SHAFT']],units)).toBeUndefined();
     expect(serviceFloor(sheet,slab,labels,units.map(q=>q.map(p=>({...p,y:p.y>50?p.y-8:p.y}))))).toBeUndefined();
+  });
+});
+
+describe('contact between equipment repairs and existing room references',()=>{
+  it('withdraws only the inferred corner in each orientation without mutating either mask',()=>{
+    for(const [prior,added] of [[5,10],[10,5],[6,9],[9,6]]){
+      const slab=new Uint8Array(16);
+      slab[prior]=1;
+      const result=slab.slice();
+      result[added]=1;
+      expect(trimAddedCorners(result,slab,4)).toEqual(slab);
+      expect(result[added]).toBe(1);
+      expect(slab[prior]).toBe(1);
+    }
+  });
+  it('preserves pre-existing corners, shared edges and row breaks',()=>{
+    const slab=Uint8Array.from([0,0,0,1,1,0,0,0,0,0,0,1]);
+    expect(trimAddedCorners(slab,slab,4)).toBeUndefined();
+    const edge=slab.slice();
+    edge[5]=1;
+    expect(trimAddedCorners(edge,slab,4)).toBeUndefined();
+    const many=Uint8Array.from({length:400},(_,i)=>(i+Math.floor(i/20))%2);
+    expect(trimAddedCorners(many,new Uint8Array(400),20)).toBeUndefined();
   });
 });
