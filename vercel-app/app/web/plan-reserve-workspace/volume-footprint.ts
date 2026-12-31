@@ -607,14 +607,14 @@ function restoreMeasured(context:Support,raster:SheetPixels,analysis:PlanAnalysi
   return true;
 }
 
-export type FloorDetail=FineDetail & { corrections?:PlanFeature[];restored?:Point[][] };
+export type FloorDetail=FineDetail & { corrections?:PlanFeature[];restored?:Point[][]; equipped?:Point[][] };
 
 export function volumeFootprint(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[],bays:Bay[]=[],detail?:FloorDetail):Point[][] {
   return floorFromDrawing(raster,analysis,rooms,bays,detail,true);
 }
 
 function floorFromDrawing(raster:SheetPixels | undefined,analysis:PlanAnalysis,rooms:PlanFeature[],bays:Bay[],detail:FloorDetail|undefined,allowPairs:boolean):Point[][] {
-  if(detail){delete detail.ink;delete detail.restored;}
+  if(detail){delete detail.ink;delete detail.restored;delete detail.equipped;}
   if (!raster || !rooms.length || rooms.length>512 || (analysis.interiors?.length??0)>2048) return [];
   const {width:w,height:h,pixels}=raster, n=w*h, extent=Math.max(w,h);
   if (!validSize(w,h) || pixels.length!==n || !(analysis.width>0 && analysis.height>0) ||
@@ -777,18 +777,25 @@ function floorFromDrawing(raster:SheetPixels | undefined,analysis:PlanAnalysis,r
   if(result.length&&detail&&fixes?.length&&fixes.length<=128&&!oblique){
     const patch={w,h,n,extent,support,slab,tmp,queue,rooms:fixes};
     const restore=()=>restoreMeasured(patch,raster,{...analysis,features:fixes},walls,true);
-    if(!restore())return result;
-    // One adjacent room may now meet the contact test. Do not iterate
-    // across a sequence of labels to a detached wing.
-    restore();
-    const corrected=boundaries(slab,w,h);
-    if(corrected.length)detail.restored=corrected;
+    if(restore()){
+      // One adjacent room may meet the contact test after this repair.
+      restore();
+      const corrected=boundaries(slab,w,h);
+      if(!corrected.length)return result;
+      detail.restored=corrected;
+    }
   }
-  if(detail&&!oblique&&result.length&&!detail.restored&&!fixes?.length&&analysis.lines?.length){
+  // The measured reference remains the sole input to wall recovery.
+  // Compute an additive display layer from that corrected slab, without
+  // modifying any stored contour or opening a new registration path.
+  if(detail&&!oblique&&result.length&&(fixes?.length??0)<=128&&analysis.lines?.length){
     const sample=serviceEquipment(raster,analysis.lines,()=>true);
     if(sample.racks.length>=6&&sample.equipment.length>=6){
       const adjusted=serviceFloor(raster,slab,analysis.lines,[...sample.racks,...sample.equipment]);
-      if(adjusted)detail.restored=adjusted;
+      if(adjusted){
+        if(fixes?.length)detail.equipped=adjusted;
+        else detail.restored=adjusted;
+      }
     }
   }
   return result;
@@ -856,6 +863,24 @@ export function serviceFloor(sheet:SheetPixels,slab:Uint8Array,lines:PlanAnalysi
   });
   const corrected=boundaries(result,w,h);
   if(corrected.length)return corrected;
+  // A new cell can touch an existing corner at one pixel. Withdraw
+  // only the new pixel, never extend the slab across that diagonal.
+  const clipped=trimAddedCorners(result,slab,w);
+  if(clipped){
+    const checked=boundaries(clipped,w,h);
+    if(checked.length)return checked;
+  }
+  // A diagonal contact with a previous correction can make the union
+  // ambiguous. Retry only the independently verified frames on the
+  // unchanged input, with the same strict topology check.
+  if(frames.length){
+    const framed=slab.slice();
+    for(const {left,right,top,bottom} of frames){
+      for(let y=top;y<=bottom;y++)framed.fill(1,y*w+left,y*w+right+1);
+    }
+    const clean=boundaries(framed,w,h);
+    if(clean.length)return clean;
+  }
 }
 
 // Confirm a room independently of the thin lines around machines. Two
@@ -918,4 +943,19 @@ function serviceFrames(sheet:SheetPixels,slab:Uint8Array,evidence:Uint8Array,mas
       frames.push({left,right,top,bottom});
   }
   return frames;
+}
+
+export function trimAddedCorners(result:Uint8Array,slab:Uint8Array,w:number){
+  if(result.length!==slab.length||!Number.isInteger(w)||w<2||result.length%w)return;
+  const copy=result.slice();
+  let trimmed=0;
+  for(let i=0;i<result.length-w-1;i++){
+    if(i%w===w-1||result[i]===result[i+1]||result[i]!==result[i+w+1]||result[i+1]!==result[i+w])continue;
+    for(const k of result[i]?[i,i+w+1]:[i+1,i+w]){
+      if(slab[k])continue;
+      if(++trimmed>8)return;
+      copy[k]=0;
+    }
+  }
+  return trimmed?copy:undefined;
 }

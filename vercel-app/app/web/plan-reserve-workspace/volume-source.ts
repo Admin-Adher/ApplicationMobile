@@ -292,11 +292,12 @@ export async function sheetGeometry(
       if(pairedSofas&&!seating.sofas.length)seating.sofas.push(...pairedSofas);
       if(boothSofas)seating.sofas.push(...boothSofas);
       const restored=floor===footprints?detail.restored:undefined;
+      const equipped=floor===footprints?detail.equipped:undefined;
       // Even-odd tracing of the two ring sets isolates the added floor.
       // Never re-run wall alignment or registration on the larger slab.
       const extra=restored&&detail.corrections?patchWalls(raster,detail.corrections,traceVolumeWalls(raster,[...footprints,...restored]),
         background,[...openings,...glass.sliders,...passage.thresholds,...perimeter.rails,...gallery.posts],stairs):[];
-      surfaces={...outdoor,...fixtures,...seating,decks:perimeter.decks,footprints:restored??floor,texture:image,
+      surfaces={...outdoor,...fixtures,...seating,decks:perimeter.decks,footprints:equipped??restored??floor,texture:image,
         structuralWalls:extra.length?[...background,...extra]:background,openings,beds,stairs,stairRuns,cover,
         thresholds:passage.thresholds,posts:gallery.posts,rails:perimeter.rails,sliders:glass.sliders};
     }
