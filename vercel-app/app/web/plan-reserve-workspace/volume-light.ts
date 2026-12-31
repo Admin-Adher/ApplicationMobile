@@ -1,3 +1,4 @@
+import {paintFinishes} from './volume-floor-materials';
 import {defaultCeiling} from './volume-heights';
 import { sofaGroups } from './volume-sofa-groups';
 import type { FloorElevation } from './volume-elevation';
@@ -505,13 +506,13 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     panel(points,levels?.headboardBase??0,levels?.headboard??.32,
       blue?[187,202,233]:[175,151,126],blue?[208,220,246]:[204,180,158]);
   }
-  function vanity(points:Point[],cabinet=false,fitted=false,abutment?:Point[],service=false){
+  function vanity(points:Point[],cabinet=false,fitted=false,abutment?:Point[],service=false,flush=false){
     const [a,b,c,d]=points;
     const at=(u:number,v:number)=>({
       x:(a.x+(b.x-a.x)*u)*(1-v)+(d.x+(c.x-d.x)*u)*v,
       y:(a.y+(b.y-a.y)*u)*(1-v)+(d.y+(c.y-d.y)*u)*v,
     });
-    const inset=(u:number,v:number)=>[at(u,v),at(1-u,v),at(1-u,1-v),at(u,1-v)];
+    const inset=(u:number,v:number)=>[at(u,flush?0:v),at(1-u,flush?0:v),at(1-u,1-v),at(u,1-v)];
     const base:RGB=blue?[138,159,192]:[149,123,98],wood:RGB=blue?[182,202,229]:[215,190,161];
     if(fitted||(levels&&!cabinet&&!service)){
       const top=levels?.counter??.80*unit,under=levels?top-.035*levels.wetUnit:.765*unit;
@@ -932,7 +933,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   }
   const furniture=fittingRenderer({width,height,rise,sine,unit,blue,detail,panel,strip,quadAt,subQuad,serviceModule});
   const shower=showerRenderer({sine,unit,rise,blue,detail,quadAt,subQuad,face,panel});
-  const fitting=(kind:Parameters<typeof furniture>[0],q:Point[],floor?:Point[],backing?:[number,number])=>{
+  const fitting=(kind:Parameters<typeof furniture>[0],q:Point[],floor?:Point[],backing?:[number,number],cabinet?:Point[])=>{
     if(q.length===4&&q.every(p=>Number.isFinite(p.x+p.y))){
       if(kind==='wcBowl'||kind==='washBasin')return fixture(q,kind==='wcBowl'?'toilets':'basins');
       if(kind==='shower')return shower(q,floor,backing);
@@ -942,7 +943,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       if(kind==='vanityDouble'||kind==='vanitySingle'||kind==='vanityRight'){
         // One continuous cabinet. The first edge carries the wall taps,
         // so the two bowls keep their spacing when the plan turns.
-        vanity(q,false,true);
+        vanity(cabinet??q,false,true,undefined,false,!!cabinet);
         const double=kind==='vanityDouble',right=kind==='vanityRight';
         const centers=double?[.27,.77]:[right?.73:.5];
         const radius=double?.10:right?.13:.18;
@@ -986,7 +987,7 @@ function rings(paths:Point[][]) {
 }
 
 export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:number,h:number,
-  padX:number,padY:number,focus:string|undefined,assembled:boolean,moving:boolean,inspectStair?:number,cutaway=false) {
+  padX:number,padY:number,focus:string|undefined,assembled:boolean,moving:boolean,inspectStair?:number,cutaway=false,showFinishes=true) {
   if(!(w>0 && h>0 && scene.length && typeof Path2D!=='undefined'))return false;
   const scale=Math.min(moving ? .92 : 1.9,Math.sqrt((moving?600000:2100000)/(w*h)),4096/Math.max(w,h));
   const width=Math.ceil(w*scale),height=Math.ceil(h*scale);
@@ -1076,7 +1077,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     const {edge,rise}=f;
     const vanities=[...vanityTops(f),...f.insetCounters,...f.serviceCounters];
     const gauge=wallGauge(f.nominalRise??rise,f.tilt);
-    const fittings=f.fittings?.map(q=>fittingAtWall(q,f.walls,Math.sin(f.tilt),gauge));
+    const fittings=f.fittings?.map(q=>fittingAtWall(q,f.walls,Math.sin(f.tilt),gauge,scale));
     const thickness=clamp(rise*.105,2,13);
     const walls=new Path2D();
     for(const wall of f.walls){
@@ -1157,6 +1158,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
     ctx.fill(slab,'evenodd');
     ctx.save();
     ctx.clip(slab,'evenodd');
+    if(showFinishes)paintFinishes(ctx,f,rings,moving,blue);
     // A restrained finish distinguishes the measured outdoor side of
     // a threshold. The colour and the parapet height are illustrative.
     // Exterior paving shares only this finish. The walk remains level and open.
@@ -1279,7 +1281,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const q of f.recycling??[])mesh.recyclingUnit(q.map(screen));
       for(const q of f.equipment??[])mesh.serviceModule(q.map(screen),false);
       for(const q of f.racks??[])mesh.serviceModule(q.map(screen),true);
-      for(const q of fittings??[])mesh.fitting(q.kind,q.ring.map(screen),q.showerFloor?.map(screen),q.showerBacking);
+      for(const q of fittings??[])mesh.fitting(q.kind,q.ring.map(screen),q.showerFloor?.map(screen),q.showerBacking,q.cabinet?.map(screen));
       if(!cutaway)for(const {a,b,square} of f.posts)mesh.post(screen(a),screen(b),gauge*scale,square);
       if(cutaway)for(const {a,b} of [...f.sliders,...f.posts])mesh.strip(screen(a),screen(b),gauge*scale*.72,0,.12);
       else for(const {a,b,panels} of f.sliders)mesh.slider(screen(a),screen(b),gauge*scale,panels);

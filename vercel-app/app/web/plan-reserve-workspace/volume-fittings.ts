@@ -10,7 +10,7 @@ import {resolveServiceConflicts} from './volume-service-conflicts';
 const kinds=['closetBay','bathTub','vanitySingle','vanityDouble','vanityRight','shower','bidetBowl','wcBowl','washBasin','shirtPress','collarPress','formFinisher','trouserFinisher','frontUnit',
   'diningRound','diningRect','paddedSeat','diningSquare','diningChair','deckSeat','deckChair','roundStand','bedStand','conveyor','cart','stand','desk','press','machine','drain','sink','worktop','monitor','chair','rack'] as const;
 export type FittingKind=typeof kinds[number];
-export type Fitting={kind:FittingKind;ring:Point[];room:string;showerFloor?:Point[];showerBacking?:[number,number]};
+export type Fitting={kind:FittingKind;ring:Point[];room:string;backReach?:number;showerFloor?:Point[];showerBacking?:[number,number]};
 type Room=PlanFeature&{polygon:Point[]};
 type Item=Omit<Fitting,'room'>;
 const dist=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -254,6 +254,33 @@ export function fitServiceSymbols(level:VolumeLevel,raw:unknown):VolumeLevel{
   const aligned=wetStructure({...level,structuralWalls:structure,footprints:slabs,fittings,
     pendingFittings:pending,equipment,racks},raw,barriers,occupied,crosses,touches);
   const updated=proof.wetAccess?wetAccess(aligned,proof.wetAccess,occupied,crosses,touches):aligned;
+  // AB carries the taps. Only bridge a short service gap behind a
+  // validated vanity, up to a single continuous parallel wall. The
+  // outline used for measurements, picking and plumbing stays intact.
+  for(const f of fittings){
+    if(f.kind!=='vanityDouble'&&f.kind!=='vanitySingle'&&f.kind!=='vanityRight')continue;
+    const [a,b,,d]=f.ring,normal=a.x===b.x?'x':'y',run=normal==='x'?'y':'x';
+    const depth=d[normal]-a[normal],unit=(normal==='x'?level.width:level.height)/100;
+    const reach=(p:Point)=>(a[normal]-p[normal])/depth;
+    const u=(p:Point)=>(p[run]-a[run])/(b[run]-a[run]);
+    const hosts=(updated.structuralWalls??[]).filter(w=>Math.abs(w.a[normal]-w.b[normal])<1e-8&&
+      reach(w.a)>0&&reach(w.a)<=1&&Math.abs(w.a[normal]-a[normal])*unit<=
+        Math.min(24,.29*Math.abs(b[run]-a[run])*(run==='x'?level.width:level.height)/100)&&
+      Math.min(u(w.a),u(w.b))<=0&&Math.max(u(w.a),u(w.b))>=1);
+    if(hosts.length!==1)continue;
+    const host=hosts[0],back=host.a[normal];
+    const band=[a,b,{...b,[normal]:back},{...a,[normal]:back}];
+    const owners=rooms.filter(r=>insideRoom(mix(a,b,.5),r.polygon));
+    if(owners.length!==1||owners[0].label.slice(0,100)!==f.room||
+       rooms.some(r=>r!==owners[0]&&touches(band,r.polygon))||
+       !band.every(p=>slabs.reduce((yes,s)=>yes!==insideRoom(p,s),false))||
+       slabs.some(s=>edges(s,(a,b)=>crosses(band,a,b)))||
+       [...updated.structuralWalls??[],...barriers,...updated.doors??[],...updated.passages??[],...updated.slidingAccess??[]]
+         .some(w=>w!==host&&crosses(band,w.a,w.b))||
+       [...occupied,...equipment??[],...racks??[]].some(q=>touches(band,q))||
+       fittings.some(o=>o!==f&&touches(band,o.ring)))continue;
+    f.backReach=reach(host.a);
+  }
   // A floor finish is possible only inside a single measured shower.
   // Never create a slab, threshold or partition from a shower symbol.
   for(const f of fittings){
