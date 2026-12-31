@@ -11,6 +11,7 @@ function drawing(rotation:number,size:number,omit=''){
     const index=(200+a*x-d*y)+(200+d*x+a*y)*width;
     if((ring(.594,.456)<1.12&&omit!=='outer')||(ring(.378,.246)<.84&&omit!=='inner')||
        (Math.hypot(x,y)<2.6&&omit!=='drain'))pixels[index]=0xffc7c7c7;
+    if(omit==='broken'&&Math.hypot(x,y)<2.6&&Math.abs(x)===2)pixels[index]=0xffe2e2e2;
     if(u>.81&&u<1.07&&Math.abs(u-v-.627)*size<1.38&&omit!=='mixer')pixels[index]=0xff343434;
   }
   const polygon=[{x:10,y:10},{x:90,y:10},{x:90,y:90},{x:10,y:90}];
@@ -26,6 +27,9 @@ describe('Tub symbol on an unprepared sheet',()=>{
       const [x,y]=matches[0][1][2];
       expect([x>50,y>50]).toEqual([[true,true],[false,true],[false,false],[true,false]][turn]);
     }
+  });
+  it('preserves a drain with two pale edges after raster compression',()=>{
+    for(const turn of [0,1,2,3])expect(drawing(turn,37,'broken')).toHaveLength(1);
   });
   it('requires both rims, the drain and mixer',()=>{
     for(const part of ['drain','inner','outer','mixer'])expect(drawing(0,35,part)).toEqual([]);

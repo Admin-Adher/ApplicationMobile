@@ -31,17 +31,21 @@ export function liveTubSymbols(s:SheetPixels,level:VolumeLevel):Tub[]{
     const matches:Tub[]=[];
     for(let y=t;y<=b;y++)for(let x=l;x<=r;x++){
       const ink=light(x,y);
-      if(ink>219||ink<130||light(x-1,y)<=219||light(x,y-1)<=219)continue;
+      if(ink>227||ink<130||light(x-5,y)<=227||light(x+5,y)<=227||
+        light(x,y-5)<=227||light(x,y+5)<=227)continue;
+      // Use the centroid of an isolated mark rather than the top row.
+      // JPEG antialiasing can split that row after a quarter turn.
       let sum=0,cx=0,cy=0,outer=0;
-      for(let j=-2;j<8;j++)for(let i=-5;i<=5;i++){
+      for(let j=-5;j<=5;j++)for(let i=-5;i<=5;i++){
         const c=light(x+i,y+j);
         if(c>227)continue;
-        if(Math.abs(i)>3||j<0||j>5||c<115)outer++;
+        if(Math.abs(i)>4||Math.abs(j)>4||c<115)outer++;
         sum++;cx+=x+i;cy+=y+j;
       }
       if(outer||sum<7||sum>27)continue;
-      if(--centers<0)return [];
       const u=cx/sum,v=cy/sum;
+      if(Math.round(u)!==x||Math.round(v)!==y)continue;
+      if(--centers<0)return [];
       let best=0,hit:Tub|undefined;
       for(const [a,d] of axes)for(let size=27;size<=56;size++){
         const point=(i:number,j:number)=>[u+size*(i*a-j*d),v+size*(i*d+j*a)];
