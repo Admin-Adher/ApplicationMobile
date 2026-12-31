@@ -405,8 +405,8 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   };
   const selected=current?.markers.find(m=>m.pin.id===selectedPinId);
   const focus=picked?.floor===activeId && picked.pin===selectedPinId ? picked.room : selected?.room;
-  const optional=scene.some(f=>f.fittings.length || f.recycling.length || f.equipment.length || f.racks.length || f.cover || f.wardrobes.length || f.nightstands.length || f.consoles.length || f.bayCabinets.length || f.benches.length || f.suiteAccess.length || f.slidingAccess.length || f.baths.length || f.toilets.length || f.bidets.length || f.basins.length || f.islands.length || f.serviceSinks.length || f.passages.length || f.doors.length || f.openings.length || f.sofas.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
-  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],bidets:[],basins:[],panelTracks:[],swingPairs:[],insetCounters:[],bathSurrounds:[],caseworkLinings:[],headboardBackings:[],bedsideShelves:[],bathTaps:[],kitchens:[],islands:[],fittings:[],equipment:[],racks:[],recycling:[],serviceSinks:[],serviceCabinets:[],wardrobes:[],nightstands:[],consoles:[],bayCabinets:[],benches:[],serviceCounters:[],beds:[],sofas:[],armchairs:[],lowTables:[],sideTables:[],rugs:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
+  const optional=scene.some(f=>f.fittings.length || f.recycling.length || f.equipment.length || f.racks.length || f.cover || f.roofPatches?.length || f.wardrobes.length || f.nightstands.length || f.consoles.length || f.bayCabinets.length || f.benches.length || f.suiteAccess.length || f.slidingAccess.length || f.baths.length || f.toilets.length || f.bidets.length || f.basins.length || f.islands.length || f.serviceSinks.length || f.passages.length || f.doors.length || f.openings.length || f.sofas.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
+  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],bidets:[],basins:[],panelTracks:[],swingPairs:[],insetCounters:[],bathSurrounds:[],caseworkLinings:[],headboardBackings:[],bedsideShelves:[],bathTaps:[],kitchens:[],islands:[],fittings:[],equipment:[],racks:[],recycling:[],serviceSinks:[],serviceCabinets:[],wardrobes:[],nightstands:[],consoles:[],bayCabinets:[],benches:[],serviceCounters:[],beds:[],sofas:[],armchairs:[],lowTables:[],sideTables:[],rugs:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,roofPatches:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
   const canTrace=scene.some(f=>f.texture);
   const drawing=ink && canTrace;
   const previousCamera=useRef(camera);
@@ -624,6 +624,9 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
               return next;
             })}/>}
           <span>{t.estimated} {partial && t.partial+'.'}</span>
+          {details && !drawing && !fallback && scene.some(f=>f.roofPatches?.length) && <span>{lang==='fr'?'Les zones grisées en pente suggèrent des toitures en retrait. Hauteur de rive et accès à vérifier en coupe.'
+            :lang==='es'?'Las zonas grises con pendiente sugieren cubiertas retranqueadas. Verifica la altura del borde y el acceso en sección.'
+            :'Sloped grey areas suggest setback roofs. Check edge heights and access in section.'}</span>}
           {scene.some(f=>f.cover) && <span>{lang==='fr'?'Le contour double suggère une couverture. Il ne prouve ni la hauteur ni l’accès à cette surface.'
             :lang==='es'?'El doble contorno sugiere una cubierta. Su altura y su accesibilidad están por confirmar.'
             :'The double outline suggests a roof. Height and access are unconfirmed.'}</span>}

@@ -868,7 +868,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const p of [ends[0],ends[3]]){
         ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(p.x,p.y+dy);ctx.stroke();
       }
-      if(!level.cover && level.footprints.length>1 && base.footprints.length){
+      if(!level.cover && !level.roofPatches?.length && level.footprints.length>1 && base.footprints.length){
         ctx.save();ctx.translate(0,dy);
         ctx.strokeStyle='rgba(80,94,129,.39)';ctx.setLineDash([4,3]);
         ctx.stroke(rings(base.footprints));ctx.restore();
@@ -902,6 +902,35 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       const visible=rings(through);
       visible.rect(-padX,-padY,w,h);
       ctx.clip(visible,'evenodd');
+    }
+    if(f.roofPatches?.length){
+      // A low, separate finish on the exposed roof only. Preserve all
+      // breaks between fragments and leave the underlying access visible.
+      const surface=rings(f.roofPatches);
+      ctx.save();
+      const depth=Math.min(6,thickness*.63);
+      ctx.save();
+      ctx.translate(0,depth);
+      ctx.fillStyle='#849395';
+      if(!moving){
+        ctx.shadowOffsetY=scale*(assembled?2:5);
+        ctx.shadowColor='rgba(36,51,60,.18)';
+        ctx.shadowBlur=scale*6;
+      }
+      ctx.fill(surface,'evenodd');
+      ctx.restore();
+      const wash=ctx.createLinearGradient(edge.left,edge.top,edge.right,edge.bottom);
+      wash.addColorStop(0,'#c8d3d4');wash.addColorStop(.52,'#e1e7e7');wash.addColorStop(1,'#b3c0c3');
+      ctx.fillStyle=wash;ctx.fill(surface,'evenodd');
+      ctx.lineWidth=1;ctx.strokeStyle='#8c9fa2';ctx.stroke(surface);
+      if(!moving){
+        ctx.clip(surface,'evenodd');
+        ctx.shadowOffsetX=scale*Math.min(20,rise*.4);
+        ctx.shadowOffsetY=scale*Math.min(26,rise*.55);
+        ctx.shadowBlur=scale*clamp(rise*.3,3,18);
+        ctx.shadowColor='rgba(36,48,54,.24)';ctx.fillStyle='#8b9698';ctx.fill(slab,'evenodd');
+      }
+      ctx.restore();
     }
     if(f.cover){
       // A low roof plane, not a walkable level. Never add a room, a

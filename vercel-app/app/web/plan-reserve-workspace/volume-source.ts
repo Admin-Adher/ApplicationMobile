@@ -1,3 +1,8 @@
+import {recoverTerraces} from './volume-recess-terrace';
+import {detailFrame,detailRegistration} from './volume-detail-registration';
+import {sideBoundaries} from './volume-side-boundaries';
+import {traceShadedRoofs,supportedRoofs} from './volume-shaded-roofs';
+import {sectionFrame,sectionRegistration} from './volume-section-registration';
 import {bedroomSupport} from './volume-bedroom-support';
 import {twinSets} from './volume-twin-sets';
 import {wetLabels} from './volume-wet-labels';
@@ -54,6 +59,8 @@ export type SheetGeometry = {
   study?:()=>{sheet:import('../../../../lib/copilot/plan-extract-raster').SheetPixels;rooms:PlanFeature[]};
   withChecks?:(kinds:import('./volume-learning').Category[])=>VolumeLevel;
   axes: Axis[];
+  sections?: ReturnType<typeof sectionFrame>;
+  detail?: ReturnType<typeof detailFrame>;
   // Keep the original measured lines independent from small corner joins.
   registrationWalls?: VolumeLevel['structuralWalls'];
   assetId?: string;
@@ -149,7 +156,7 @@ function sheetOffset(a: SheetGeometry, b: SheetGeometry): Point | undefined {
     else letters++;
     pts.forEach((point,i) => matches.push({left:point,right:others[i]}));
   }
-  if (letters < 2 || numbers < 2) return;
+  if (letters < 2 || numbers < 2) return sectionRegistration(a,b);
   const x = matches.reduce((n,m) => n + m.left.x - m.right.x, 0) / matches.length;
   const y = matches.reduce((n,m) => n + m.left.y - m.right.y, 0) / matches.length;
   if (!Number.isFinite(x+y) || Math.hypot(x,y) > 20 ||
@@ -167,11 +174,18 @@ export function combineLevels(base: SheetGeometry, extra?: SheetGeometry): Volum
   const a = floorNumber(base.level.label), b = floorNumber(extra.level.label);
   if (a === undefined || b === undefined || Math.abs(a-b) !== 1) return current;
   const offset = sheetOffset(base,extra);
-  if (!offset) return current;
+  if (!offset) {
+    // A detail is eligible only with independent printed and structural
+    // controls for both drawings. Keep the two original levels immutable.
+    const [below,above]=a<b?[base,extra]:[extra,base];
+    const aligned=detailRegistration(below,above);
+    return aligned?[below.level,aligned]:current;
+  }
   const next = {...extra.level,offset};
   const [lower,upper]=a<b ? [base.level,next] : [next,base.level];
   const matched=corroboratedCover(lower,upper);
-  return [lower, pairStairRuns(lower, matched || !upper.cover ? upper : {...upper,cover:undefined})];
+  const aligned=supportedRoofs(lower,upper);
+  return [lower, pairStairRuns(lower, matched || !aligned.cover ? aligned : {...aligned,cover:undefined})];
 }
 
 export async function volumeCandidates(analysis:PlanAnalysis,memory:PlanMemory,lang:Lang){
@@ -328,6 +342,10 @@ export async function sheetGeometry(
   const ceilingMarks=purpose==='ceiling'?ceilingSymbols(analysis.features,features):undefined;
   let level:VolumeLevel={...surfaces,...(purpose?{purpose}:{}),...(ceilingMarks?.length?{ceilingMarks}:{}),id:sheet.planId,label:sheet.label,width:analysis.width,height:analysis.height,rooms,pins,metersPerWidth,printScale:printedScale(analysis),...printedHeights(analysis,true)};
   if(raster&&level.footprints?.length){
+    if(!level.cover&&purpose!=='ceiling'&&!analysis.partial){
+      const patches=traceShadedRoofs(raster,analysis.lines,level.footprints);
+      if(patches.length)level={...level,roofPatches:patches};
+    }
     const {auditVolume,reviewIdentity,readReview,observe}=await import('./volume-tools');
     const id=owner&&assetId?await reviewIdentity(owner,sheet.projectId,sheet.planId,assetId,
       sheet.version??'',sheet.page??1,level):undefined;
@@ -376,7 +394,7 @@ export async function sheetGeometry(
         bedroomOwners:{beds:owners('beds'),nightstands:owners('nightstands'),consoles:owners('consoles')},
         consoles:[...singles.consoles??[],...pairs.flatMap(q=>q.consoles??[])]};
     };
-    level={...furnish(result.level),quality:{report:result.report,review}};
+    level={...recoverTerraces(pixels,sideBoundaries(pixels,furnish(result.level)),analysis.interiors),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
     // pass. An explicit local assessment takes precedence for this page.
     if(review)study=()=>({sheet:pixels,rooms:accessRooms??rooms});
@@ -388,14 +406,14 @@ export async function sheetGeometry(
       const explicit=[...watch,...extra];
       const hints=automatic.filter(k=>!explicit.includes(k));
       const second=auditVolume(pixels,original,{accessRooms,watch:explicit,automatic:hints,lines:analysis.lines});
-      return {...furnish(second.level),quality:{report:second.report,review:{...review,watch:explicit,automatic:hints}}};
+      return {...recoverTerraces(pixels,sideBoundaries(pixels,furnish(second.level)),analysis.interiors),quality:{report:second.report,review:{...review,watch:explicit,automatic:hints}}};
     };
   }else{
     // A room-only fallback cannot vouch for a slab, facade or opening.
     level.quality={report:{checked:0,repaired:0,remaining:1,issues:[{kind:'evidence',status:'review',count:1}]}};
   }
   return {
-    assetId, axes, registrationWalls, withChecks, study, uncertain: !!level.quality?.report.remaining || rooms.length!==candidates.length || !!analysis.partial || candidates.some(f=>f.candidate) || structure!==candidates ||
+    assetId, axes, detail:axes.length?detailFrame(analysis):undefined, sections:axes.length?undefined:sectionFrame(analysis,raster), registrationWalls, withChecks, study, uncertain: !!level.quality?.report.remaining || rooms.length!==candidates.length || !!analysis.partial || candidates.some(f=>f.candidate) || structure!==candidates ||
       features.some(f => f.kind === 'room' && !f.polygon?.length),
     level,
   };
