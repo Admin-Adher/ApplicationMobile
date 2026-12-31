@@ -260,19 +260,86 @@ def _door_machine(group):
             continue
         start = h-body[0].h
         # Two door strokes meeting a complete segmented quadrant, two
-        # seams, an octagonal control and a handle attached to the front.
+        # seams, a round rear fitting and a handle attached to the front.
         panel = [p for p in pts if p.shape=='l' and p.w<.1 and abs(p.h-start)<.15 and p.x<.05*w]
         arc = sorted((p for p in pts if p.shape=='l' and p.w>.3 and p.h>.3 and p.y<start),key=lambda p:p.x)
         seams = [p for p in pts if p.shape=='l' and p.w>w*.98 and p.h<.1 and p.y>start]
-        control = any(len(p.shape)>=8 and .12*w<p.w<.25*w and abs(p.w-p.h)<.2 and p.y>start for p in pts)
+        fitting = [p for p in pts if len(p.shape)>=8 and .12*w<p.w<.25*w and
+                   abs(p.w-p.h)<.2 and p.y>start and p.x<.25*w]
         handle = any(p.shape=='lll' and abs(p.x-w/2)<.3 and .2*w<p.w<.35*w and abs(p.y+p.h/2-start)<.2 for p in pts)
-        if len(panel)!=2 or len(arc)<5 or len(seams)!=2 or not (handle and control):
+        if len(panel)!=2 or len(arc)<5 or len(seams)!=2 or not handle or len(fitting)!=1:
+            continue
+        if not min(p.y for p in seams)<fitting[0].y<max(p.y for p in seams):
             continue
         if any(abs(a.x+a.w/2-b.x+b.w/2)>.15 or abs(a.y+a.h/2-b.y+b.h/2)>.15
                for a,b in zip(arc,arc[1:])):
             continue
-        if arc[0].x-arc[0].w/2<.05*w and abs(arc[-1].y+arc[-1].h/2-start)<.2:
-            yield _box('machine',origin,q,0,start,w,h)
+        hinge = max(p.x for p in panel)
+        radius = arc[-1].x+arc[-1].w/2-hinge
+        if not (.65*w < radius < .95*w and abs(arc[0].x-arc[0].w/2-hinge)<.2
+                and abs(arc[-1].y+arc[-1].h/2-start)<.2):
+            continue
+        if all(abs((p.x+p.w/2-hinge)**2 + (p.y+p.h/2-start)**2 - radius**2)
+               < .05*radius**2 for p in arc):
+            # The opening is at the top in this working frame. Return
+            # the closed body, with the working face on edge 2 -> 3.
+            yield _box('frontUnit',origin,q+2,-w,-h,0,-start)
+
+
+def _finishers(group):
+    """Classify articulated stations in their own frame, operator at the bottom."""
+    for origin,q,w,h,pts in _frames(group):
+        def features(test):
+            return [p for p in pts if test(len(p.shape),p.x/w,p.y/h,p.w/w,p.h/h)]
+
+        def paired(parts):
+            if len(parts)!=2:
+                return False
+            a,b = parts
+            return (a.x-w/2)*(b.x-w/2)<0 and abs(a.x+b.x-w)<.06*w and \
+                abs(a.y-b.y)<.04*h and abs(a.w-b.w)<.04*w and abs(a.h-b.h)<.04*h
+
+        if 1.7*h<w<2.3*h:
+            # Two bed profiles at the same depth, a central shaped buck
+            # and an offset, overhanging sleeve assembly at the front.
+            beds = features(lambda n,x,y,u,v: .31<u<.46 and .30<v<.46)
+            buck = features(lambda n,x,y,u,v: n>=5 and .29<x<.5 and .35<y<.56
+                            and .1<u<.21 and .16<v<.3)
+            wing = features(lambda n,x,y,u,v: n>=4 and x>.6 and y+v/2>.98
+                            and .18<u<.3 and .04<v<.15)
+            if len(beds)==2 and abs(beds[0].y-beds[1].y)<.10*h and len(buck)==len(wing)==1:
+                left,_,right,_ = _extents(beds)
+                if right-left>.7*w:
+                    yield _box('shirtPress',origin,q,left,0,right,h)
+        elif 1.2*w<h<1.7*w:
+            # Collar head between two tall lateral holders, above a
+            # full-width foot. The trouser station instead has a long
+            # central mast flanked by two short transverse grips.
+            head = features(lambda n,x,y,u,v: n>=8 and abs(x-.5)<.05 and y<.38
+                            and .2<u<.36 and .33<v<.5)
+            holders = features(lambda n,x,y,u,v: n>=6 and abs(x-.5)>.35 and .5<y<.75
+                               and .05<u<.14 and .2<v<.32)
+            foot = features(lambda n,x,y,u,v: n>=3 and u>.9 and y>.9 and .04<v<.15)
+            if len(head)==len(foot)==1 and paired(holders):
+                yield _box('collarPress',origin,q,0,0,w,h)
+            mast = features(lambda n,x,y,u,v: n>=3 and .08<abs(x-.5)<.2 and y<.5
+                            and u<.05 and .55<v<.75)
+            grips = features(lambda n,x,y,u,v: n>=10 and .2<abs(x-.5)<.4 and .39<y<.61
+                             and .18<u<.31 and .05<v<.15)
+            if paired(mast) and paired(grips):
+                yield _box('trouserFinisher',origin,q,0,0,w,h)
+        elif .85*h<w<1.15*h:
+            # Mannequin. Opposing curved pads around an oval neck,
+            # asymmetric right housing and a projecting front plinth.
+            pads = features(lambda n,x,y,u,v: n>=7 and .29<x<.56 and .11<abs(y-.5)<.23
+                            and .17<u<.31 and .02<v<.09)
+            neck = features(lambda n,x,y,u,v: n>=20 and .25<x<.55 and .35<y<.65
+                            and .12<u<.22 and .16<v<.29)
+            case = features(lambda n,x,y,u,v: n>=5 and x>.7 and .28<u<.45 and .5<v<.72)
+            foot = features(lambda n,x,y,u,v: n>=5 and y>.82 and .45<u<.65 and .1<v<.26)
+            if (len(pads)==2 and abs(pads[0].x-pads[1].x)<.05*w and
+                    abs(pads[0].y+pads[1].y-h)<.05*h and len(neck)==len(case)==len(foot)==1):
+                yield _box('formFinisher',origin,q,0,0,w,h)
 
 
 def _platen(group):
@@ -373,23 +440,9 @@ def _read(paths):
             continue
         if any(p.shape=='R' and p.w*p.h>.5*(r-l)*(b-t) for p in group):
             continue
-        # A tandem unit has two aligned beds. Bound its body by those
-        # end faces rather than extruding its offset levers into the aisle.
-        if max(r-l,b-t)>min(r-l,b-t)*1.7:
-            horizontal = r-l>b-t
-            size,width = sorted((r-l,b-t),reverse=True)
-            tandem = [_local(p,(0,0),int(horizontal)) for p in group]
-            beds = [p for p in tandem if .30*width<p.w<.46*width and .31*size<p.h<.46*size]
-            if len(beds)!=2 or abs(beds[0].x-beds[1].x)>.10*width:
-                continue
-            _,near,_,far = _extents(beds)
-            if far-near<size*.7:
-                continue
-            if horizontal:
-                l,r=-far,-near
-            else:
-                t,b=near,far
-        devices.append((l,t,r,b))
+        station = _unique(_finishers(group))
+        if station or max(r-l,b-t)<=min(r-l,b-t)*1.7:
+            devices.append((station,l,t,r,b))
     objects.extend(loops)
     # A pair of independently measured, adjacent door machines. The two
     # bodies must present their openings to the same side.
@@ -407,9 +460,9 @@ def _read(paths):
         if len(local_irons)<2 or not any(p['kind']=='stand' and _distance(p,loop)<reach**2*.25 for p in objects):
             continue
         objects.extend(local_irons)
-        for l,t,r,d in devices:
+        for station,l,t,r,d in devices:
             ring = [[l,t],[r,t],[r,d],[l,d]]
-            dev = dict(kind='machine',ring=[[round(v,4) for v in p] for p in ring[q:]+ring[:q]])
+            dev = station or dict(kind='machine',ring=[[round(v,4) for v in p] for p in ring[q:]+ring[:q]])
             side = loop['ring'][2]
             gauge = max(abs(side[0]-b[0]),abs(side[1]-b[1]))
             distance = sorted(_distance(dev,p) for p in local_irons)

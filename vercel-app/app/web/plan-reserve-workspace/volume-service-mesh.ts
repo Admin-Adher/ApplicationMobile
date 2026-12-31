@@ -194,7 +194,105 @@ export function fittingRenderer({width,height,rise,sine,unit,blue,detail,
       const n=fine?6:3;
       for(let i=0;i<n;i++)bar(back(i/n),back((i+1)/n),size,.60,.92,fabric,steel);
     };
-    if(kind==='chair')return chair(q);
+    if(kind==='chair'||kind==='diningChair')return chair(q);
+    if(kind==='diningRound'||kind==='roundStand'){
+      const top=kind==='roundStand'?.51:.75;
+      const disk=(r:number,z:number,t:number,body:RGB,lid:RGB)=>{
+        const n=fine?24:12;
+        solid(Array.from({length:n},(_,i)=>at(.5+r*Math.cos(i*Math.PI*2/n),.5+r*Math.sin(i*Math.PI*2/n))),z,t,body,lid);
+      };
+      disk(.24,0,.04,dark,steel);
+      disk(.064,.04,top-.05,steel,silver);
+      disk(.5,top-.05,top,wood,oak);
+      return;
+    }
+    if(kind==='diningSquare'||kind==='diningRect'){
+      legs(.7);
+      box(0,0,1,1,.7,.75,wood,oak);
+      return;
+    }
+    if(kind==='bedStand'){
+      box(.05,.05,.95,.95,0,.09,dark);
+      box(.015,.015,.985,.985,.09,.49,wood);
+      box(0,0,1,1,.49,.53,wood,oak);
+      box(.38,.96,.62,1,.34,.365,copper);
+      return;
+    }
+    if(kind==='paddedSeat'){
+      legs(.28);
+      box(.03,0,.97,.99,.28,.375,wood,oak);
+      box(.06,.015,.94,.75,.375,.49,linen);
+      box(.06,.76,.94,.97,.375,.86,fabric,linen);
+      for(const x of [.01,.88])box(x,.41,x+.11,.98,.37,.62,fabric);
+      return;
+    }
+    if(kind==='deckSeat'||kind==='deckChair'){
+      legs(.34);
+      box(0,0,1,1,.32,.38,wood,oak);
+      if(kind==='deckSeat'){
+        for(let i=0;i<2;i++)box(.015+i*.495,.01,.49+i*.495,.78,.38,.48,linen);
+        box(.01,.79,.99,.98,.38,.77,fabric,linen);
+      }else{
+        const n=fine?14:7;
+        for(let j=0;j<n;j++){
+          const y=j/n,z=.38+Math.max(0,y-.62)*.84;
+          box(.02,y,.98,y+.90/n,z,z+.055,wood,oak);
+        }
+      }
+      return;
+    }
+    if(kind==='frontUnit'){
+      // The swing and control side are visible, the cycle and door glazing are unknown.
+      box(.045,.03,.955,.94,0,.105,dark);
+      box(.01,.01,.99,.95,.105,1.22,steel,silver);
+      box(.09,.95,.91,.985,.19,.95,dark);
+      box(.125,.985,.875,.992,.225,.915,steel);
+      box(.785,.99,.84,1,.48,.68,dark);
+      box(.04,.95,.96,.976,1.01,1.17,dark);
+      box(.1,.976,.43,.98,1.04,1.14,ink);
+      box(.74,.976,.85,.98,1.045,1.125,glint);
+      return;
+    }
+    if(kind==='shirtPress'||kind==='collarPress'||kind==='formFinisher'||kind==='trouserFinisher'){
+      box(.09,.055,.91,.80,0,.10,dark,steel);
+      box(.32,.08,.68,.35,.10,1.13,steel,silver);
+      box(.42,.82,.58,.98,0,.06,dark,steel);
+      if(kind==='collarPress'){
+        box(.04,.08,.96,.70,.1,.79,steel,silver);
+        for(const [a,b] of [[.025,.24],[.28,.72],[.76,.975]]){
+          box(a,.16,b,.835,.79,.91,copper,linen);
+          box(a,.145,b,.625,1.02,1.10,steel,rim);
+        }
+      }else if(kind==='trouserFinisher'){
+        box(.36,.085,.64,.31,1.13,1.76,steel);
+        box(.30,.21,.70,.67,1.56,1.7,dark,linen);
+        for(const x of [.21,.79]){
+          box(x-.04,.32,x+.04,.93,.1,.18,dark,steel);
+          box(x-.025,.74,x+.025,.86,.18,.49,steel);
+          box(x-.15,.72,x+.15,.88,.49,.57,copper,linen);
+        }
+      }else{
+        box(.45,.32,.55,.72,.10,.95,dark);
+        box(.32,.42,.68,.75,.91,1.49,copper,linen);
+        solid([at(.16,.53),at(.37,.4),at(.63,.4),at(.84,.53),at(.76,.70),at(.24,.70)],1.49,1.61,copper,linen);
+        box(.42,.5,.58,.64,1.61,1.74,steel,rim);
+        if(kind==='shirtPress'){
+          for(const x of [.08,.92]){
+            box(x-.07,.14,x+.07,.79,.1,1.48,steel,silver);
+            box(x-.06,.73,x+.06,.9,.81,1.46,slate,sky);
+          }
+          box(.2,.07,.8,.29,1.13,1.66,steel,silver);
+          box(.23,.74,.77,.84,.82,1.48,steel,rim);
+        }else{
+          for(const x of [.10,.90]){
+            box(x-.03,.28,x+.03,.8,.1,.17,dark);
+            box(x-.025,.65,x+.025,.75,.17,.97,steel);
+            box(x-.06,.6,x+.06,.78,.97,1.05,copper,linen);
+          }
+        }
+      }
+      return;
+    }
     if(kind==='monitor')return screen(q,work);
     if(kind==='desk'){
       legs(.72,.56);

@@ -1,3 +1,4 @@
+import {extraInteriors} from './volume-extra-interiors';
 import {fitServiceSymbols} from './volume-fittings';
 import { ceilingSymbols, sheetPurpose } from './volume-sheet-purpose';
 import { withoutConsoleEdges } from './volume-sofa-groups';
@@ -323,7 +324,10 @@ export async function sheetGeometry(
     const result=auditVolume(raster,original,{watch,automatic,accessRooms,lines:analysis.lines});
     if(review)observe(review,result.report);
     const symbols=(analysis as PlanAnalysis&{serviceSymbols?:unknown}).serviceSymbols;
-    const furnish=(v:VolumeLevel)=>fitServiceSymbols(v,symbols);
+    const furnish=(v:VolumeLevel)=>{
+      const core=fitServiceSymbols(v,symbols),extra=extraInteriors(pixels,core);
+      return extra.length?{...core,fittings:[...core.fittings??[],...extra].slice(0,320)}:core;
+    };
     level={...furnish(result.level),quality:{report:result.report,review}};
     // Revisit the original traces, never the geometry inferred by the first
     // pass. An explicit local assessment takes precedence for this page.
