@@ -81,7 +81,7 @@ export function wetRoomChecks(items:Row[],unmatched:string[]){
   }
   return missing;
 }
-export function inventory(floor:Floor,sheet?:Pick<VolumeLevel,'rooms'|'purpose'>){
+export function inventory(floor:Floor,sheet?:Pick<VolumeLevel,'rooms'|'purpose'|'bedroomOwners'>){
   const items:Row[]=[];
   if(sheet?.purpose==='ceiling')return {items,unmatched:[] as string[]};
   const unreliable=new Set(sheet?.rooms.filter(r=>r.axis||r.candidate||r.learned||r.inferred||r.reference).map(r=>r.id));
@@ -104,6 +104,16 @@ export function inventory(floor:Floor,sheet?:Pick<VolumeLevel,'rooms'|'purpose'>
   const bays=guestBays(floor,rooms);
   for(const kind of groups)floor[kind].forEach((q,index)=>{
     let room=owner(q);
+    // A clipped contour can exclude a fitted unit. Keep the unambiguous
+    // source-room association from the complete set only while all of
+    // its indices survive projection. Never redirect a geometric match.
+    if(!room&&sheet?.bedroomOwners&&(kind==='beds'||kind==='nightstands'||kind==='consoles')){
+      const ids=sheet.bedroomOwners[kind];
+      if(ids.length===floor[kind].length&&ids[index]){
+        const matches=rooms.filter(r=>r.id===ids[index]&&r.finish==='bedroom');
+        if(matches.length===1)room=matches[0].label;
+      }
+    }
     // Resolve a grouped dashed bed set inside a single wall-supported
     // bedroom when only the label was segmented. No nearest-room fallback.
     if(!room&&floor.bedsideShelves?.length&&['beds','nightstands','consoles'].includes(kind)){

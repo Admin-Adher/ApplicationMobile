@@ -12,7 +12,7 @@ import type { Point } from '../../../../lib/copilot/plan-intelligence';
 import { fitCamera, modelSpan, readCamera, rememberCamera, type CameraOwner } from './volume-position';
 import { cameraLimits, hasModelInk, recoverPan, zoomAt, zoomMax, zoomMin } from './volume-navigation';
 import { useVolumeNavigation } from './use-volume-navigation';
-import { initialCamera, orbitCamera, prepareVolumes, projectVolumes, type Camera, type Inspection, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
+import { bedsideOutline, initialCamera, orbitCamera, prepareVolumes, projectVolumes, type Camera, type Inspection, type ProjectedFloor, type VolumeLevel } from './volume-geometry';
 import { WorkspaceIcon } from './WorkspaceChrome';
 import {finishes} from './volume-floor-materials';
 import { paintModel } from './volume-light';
@@ -361,7 +361,8 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     {serviceCabinets:'Service cabinet',serviceCounters:'Counter',rugs:'Rug',fittings:'Equipment',doors:'Restored door',passages:'Existing passage',halls:'Vestibule opening',sideAccess:'Probable bathroom access',suiteAccess:'Probable entry threshold',slidingAccess:'Probable interior passage',baths:'Bathtub',basins:'Basin',toilets:'Toilet',bidets:'Bidet',sofas:'Sofa',armchairs:'Armchair',serviceSinks:'Sink',stairs:'Staircase',wardrobes:'Wardrobe',
       nightstands:'Bedside unit',consoles:'Long cabinet',bayCabinets:'Window-side cabinet',benches:'Footboard unit',beds:'Bed',sideTables:'Side table',lowTables:'Coffee table',tables:'Table',chairs:'Chair',loungers:'Terrace seat',coffeeTables:'Patio table',islands:'Kitchen island',equipment:'Service unit',racks:'Shelving unit',recycling:'Recycling unit'};
   const hit=inspect&&current?.[inspect.kind][inspect.index];
-  const target=hit&&'ring' in hit?(hit.showerFloor??hit.ring):hit;
+  const target=hit&&'ring' in hit?(hit.showerFloor??hit.ring):
+    Array.isArray(hit)&&inspect?.kind==='nightstands'?bedsideOutline(hit,current?.bedsideShelves):hit;
   const stairIndex=inspect?.kind==='stairs' && current?.stairRuns[inspect.index]?.ascent ? inspect.index:undefined;
   const targetPath=target&&stairIndex===undefined&&(Array.isArray(target)?'M'+target.map(p=>pair(p)).join('L')+'Z':
     'M'+pair(target.a)+'L'+pair(target.b));
@@ -378,7 +379,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
       const view=stairCamera(floors,{id:activeId,kind,index},width,height,calibrated,yawOffset,canExplode?-9:tiltOffset);
       if(view){move(view);return;}
     }
-    move({yaw:-yawOffset,elevation:inspectionAngle-(canExplode?-9:tiltOffset),zoom:kind==='fittings'?(current?.fittings[index]?.kind==='conveyor'?4:9):unit?3:kind==='stairs'?4:kind==='consoles'||kind==='islands'||kind==='beds'?3.6:kind==='wardrobes'||kind==='bayCabinets'?4.4:8,dx:0,dy:0});
+    move({yaw:-yawOffset,elevation:inspectionAngle-(canExplode?-9:tiltOffset),zoom:kind==='fittings'?(current?.fittings[index]?.kind==='conveyor'?4:9):unit?3:kind==='stairs'?4:kind==='consoles'||kind==='islands'||kind==='beds'||kind==='nightstands'&&current?.bedsideShelves?.length?3.6:kind==='wardrobes'||kind==='bayCabinets'?4.4:8,dx:0,dy:0});
   }
   const quality=levels.find(l=>l.id===activeId)?.quality;
   const showing=siteLevel===activeId&&!!quality?.report.sites?.length&&!!current?.texture;
