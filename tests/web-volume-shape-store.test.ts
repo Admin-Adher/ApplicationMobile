@@ -116,11 +116,11 @@ describe('Local shape signatures',()=>{
 
   it('caps unique samples by round-robin, including a rare class appearing last',async()=>{
     const s=local(),id=await key();
-    const examples=shapeKinds.flatMap(k=>Array.from({length:80},(_,i)=>sample(k,i)));
+    const examples=shapeKinds.flatMap(k=>Array.from({length:Math.floor(2048/shapeKinds.length)},(_,i)=>sample(k,i)));
     const full=saveShapes(id,'all',examples,s)!;
     const list=full.rows[0].samples;
     expect(list).toHaveLength(64);
-    for(const k of shapeKinds)expect([3,4]).toContain(list.filter(v=>v.kind===k).length);
+    for(const k of shapeKinds)expect([Math.floor(64/shapeKinds.length),Math.ceil(64/shapeKinds.length)]).toContain(list.filter(v=>v.kind===k).length);
     expect(saveShapes(id,'all',examples,s)).toEqual(full);
     const many=Array.from({length:160},(_,i)=>sample('chairs',i));
     const last=sample('loungers',255);

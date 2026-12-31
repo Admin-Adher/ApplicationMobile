@@ -5,14 +5,15 @@ import type { ShapeSample } from './volume-shape-store';
 import { shapeExamples,shapeMatcher,shapeSignature } from './volume-shape-signatures';
 import { recoverShapes } from './volume-shape-recovery';
 
-export type Work={sheet:SheetPixels;level:VolumeLevel;rooms:PlanFeature[];training:ShapeSample[];locked:boolean};
-export function evaluateShapes({sheet,level,rooms,training,locked}:Work){
-  const examples=shapeExamples(sheet,level);
+type Examples=ReturnType<typeof shapeExamples>;
+export type Work={sheet:SheetPixels;level:VolumeLevel;rooms:PlanFeature[];training:ShapeSample[];locked:boolean;examples?:Examples};
+export function evaluateShapes({sheet,level,rooms,training,locked,examples=shapeExamples(sheet,level)}:Work){
   const {matches,enabled}=shapeMatcher(training);
-  const matched=examples.filter(x=>matches(x.sample.kind,x.sample.values)).length;
+  const known:number[]=[];
+  examples.forEach(({sample},index)=>{if(matches(sample.kind,sample.values))known.push(index);});
   const added=enabled.size&&!locked
     ?recoverShapes(sheet,level,rooms,(kind,q)=>matches(kind,shapeSignature(sheet,q)),enabled).added:[];
-  return {examples,matched,added};
+  return {examples,matched:known.length,known,added};
 }
 export type Evaluation=ReturnType<typeof evaluateShapes>;
 

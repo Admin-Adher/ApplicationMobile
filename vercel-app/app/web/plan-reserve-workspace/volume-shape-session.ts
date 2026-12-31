@@ -9,7 +9,7 @@ export type ShapeSession={
   state:'pending'|'ready'|'local'|'saving';
   items:ShapeKind[];
   paint:(index:number,canvas:HTMLCanvasElement)=>void;
-  localCount:number;sharedCount:number;matches:number;added:ShapeKind[];
+  localCount:number;sharedCount:number;matches:number;known?:number[];added:ShapeKind[];
   enabled:boolean;contributed:boolean;
   message?:'saved'|'shared'|'withdrawn'|'cleared'|'failed';
   validate:(index:number,share:boolean)=>void;
@@ -24,7 +24,7 @@ type Observer=(level:VolumeLevel,memory:ShapeSession)=>void;
 function decode(value:unknown):Remote{
   const result=value as Remote;
   if(!result||Object.keys(result).sort().join()!=='contributed,models'||typeof result.contributed!=='boolean'||
-    !Array.isArray(result.models)||result.models.length>34)throw Error('MODEL');
+    !Array.isArray(result.models)||result.models.length>2*shapeKinds.length)throw Error('MODEL');
   const counts=new Map<ShapeKind,number>();
   for(const s of result.models){
     if(!s||Object.keys(s).sort().join()!=='kind,values'||!shapeKinds.includes(s.kind)||
@@ -35,6 +35,21 @@ function decode(value:unknown):Remote{
     counts.set(s.kind,count);
   }
   return result;
+}
+
+// Do not freeze any object owned by the renderer in the synchronous
+// fallback. Cache only the numeric measurements and their preview boxes.
+function snapshot(examples:Evaluation['examples']){
+  const copy=examples.map(({quad,sample:{kind,values}})=>{
+    const sample={kind,values:[...values]};
+    const corners=quad.map(({x,y})=>Object.freeze({x,y}));
+    Object.freeze(corners);
+    Object.freeze(sample.values);
+    Object.freeze(sample);
+    return Object.freeze({sample,quad:corners});
+  });
+  Object.freeze(copy);
+  return copy;
 }
 
 // One connection per authorized reading. Geometry and the inspector use
@@ -49,9 +64,12 @@ export async function connectShapes(scope:Sheet,asset:string,sheet:SheetPixels,r
   let state:ShapeSession['state']='pending',message:ShapeSession['message'];
   let local=readShapes(id,storage),busy=false,enabled=true;
   let source:VolumeLevel|undefined;
-  let examples:Evaluation['examples']=[];
-  let matched=0,added:ShapeKind[]=[],candidate:VolumeLevel|undefined;
+  let examples:Evaluation['examples']|undefined;
+  let known:number[]=[],added:ShapeKind[]=[],candidate:VolumeLevel|undefined;
   let epoch=0;
+  function resetMatches(){
+    known=[];added=[];candidate=undefined;
+  }
   function refresh(){
     if(!source||signal.aborted)return;
     const token=++epoch;
@@ -68,7 +86,7 @@ export async function connectShapes(scope:Sheet,asset:string,sheet:SheetPixels,r
       void sync(mode);
     }
     function validate(index:number,share:boolean){
-      if(token!==epoch||busy||signal.aborted||!Number.isSafeInteger(index)||!examples[index])return;
+      if(token!==epoch||busy||signal.aborted||!Number.isSafeInteger(index)||!examples?.[index])return;
       const {kind,values}=examples[index].sample;
       if(share){
         if(state==='ready')void sync('learn',{kind,values:[...values]});
@@ -80,12 +98,12 @@ export async function connectShapes(scope:Sheet,asset:string,sheet:SheetPixels,r
       refresh();
     }
     const paint=(index:number,canvas:HTMLCanvasElement)=>{
-      if(!signal.aborted&&token===epoch&&examples[index])paintShape(sheet,examples[index].quad,canvas);
+      if(!signal.aborted&&token===epoch&&examples?.[index])paintShape(sheet,examples[index].quad,canvas);
     };
     update(enabled&&candidate?candidate:before,{
-      state,message,contributed:remote.contributed,items:examples.map(x=>x.sample.kind),paint,action,validate,
+      state,message,contributed:remote.contributed,items:examples?.map(x=>x.sample.kind)??[],paint,action,validate,
       localCount:local?.rows.reduce((n,r)=>n+r.samples.length,0)??0,sharedCount:remote.models.length,
-      matches:matched,added,enabled,
+      matches:known.length,known:[...known],added,enabled,
     });
   }
   let worker:Worker|undefined;
@@ -94,23 +112,35 @@ export async function connectShapes(scope:Sheet,asset:string,sheet:SheetPixels,r
     clearTimeout(timer);
     worker?.terminate();worker=undefined;
   }
-  signal.addEventListener('abort',stop,{once:true});
+  signal.addEventListener('abort',()=>{
+    stop();epoch++;resetMatches();
+    examples=undefined;source=undefined;local=undefined;
+    remote={models:[],contributed:false};
+  },{once:true});
   function apply(){
     stop();
     if(!source||signal.aborted)return;
     const before=source;
-    candidate=undefined;matched=0;added=[];
+    resetMatches();
     if(busy){refresh();return;}
     const history=local?.rows.filter(r=>r.page!==id.page&&r.revision!==id.revision).flatMap(r=>r.samples)??[];
+    // The audited source stays immutable within one authorized reading.
+    // On withdrawal with no local training, even the raster copy can go.
+    if(examples&&!history.length&&!remote.models.length){refresh();return;}
     const work=workFor(sheet,source,rooms,[...history,...remote.models]);
+    if(examples)work.examples=examples;
     function finish(output:Evaluation){
       stop();
       if(signal.aborted||source!==before)return;
-      examples=output.examples;matched=output.matched;
+      examples??=snapshot(output.examples);
+      known=output.known;
       added=output.added.map(a=>a.kind);
       if(added.length){
         candidate={...before};
-        for(const {kind,quad} of output.added)candidate[kind]=[...candidate[kind]??[],quad];
+        for(const item of output.added){
+          if(item.kind==='islands')candidate.kitchens=[...candidate.kitchens??[],item.kitchen];
+          else candidate[item.kind]=[...candidate[item.kind]??[],item.quad];
+        }
       }
       refresh();
     }
@@ -132,7 +162,7 @@ export async function connectShapes(scope:Sheet,asset:string,sheet:SheetPixels,r
   }
   async function sync(action:'read'|'learn'|'withdraw',sample?:ShapeSample){
     if(busy||signal.aborted)return;
-    stop();busy=true;message=undefined;
+    stop();resetMatches();busy=true;message=undefined;
     state=action==='read'?'pending':'saving';refresh();
     try{
       const data=await request({...identity,action,...(sample?{samples:[sample]}:{})},signal);
@@ -159,7 +189,7 @@ export async function connectShapes(scope:Sheet,asset:string,sheet:SheetPixels,r
   return (level:VolumeLevel)=>{
     if(signal.aborted||level===source)return;
     source=level;
-    examples=[];epoch++;
+    examples=undefined;epoch++;
     apply();
   };
 }
