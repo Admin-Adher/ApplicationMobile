@@ -34,7 +34,7 @@ export function worktopRenderer({width,height,sine,rise,unit,detail,blue,levels,
   const fabric=material(blue?[163,189,228]:[144,169,158],'fabric');
   const porcelain=material(blue?[194,215,239]:[230,236,237],'ceramic');
   const ivory=material(blue?[222,237,254]:[253,252,247],'ceramic');
-  const pool=material(blue?[151,180,220]:[177,197,200],'ceramic');
+  const pool:RGB=blue?[163,192,226]:[175,196,202];
   const fascia=material(blue?[189,205,232]:[210,191,167],'stone');
   const span=(a:Point,b:Point)=>Math.hypot(a.x-b.x,(a.y-b.y)/sine);
   const valid=(q:Point[])=>q.length===4&&sine>0&&rise>0&&q.every(p=>Number.isFinite(p.x+p.y))&&

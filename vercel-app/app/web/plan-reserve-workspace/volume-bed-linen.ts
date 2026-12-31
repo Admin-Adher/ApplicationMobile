@@ -71,8 +71,8 @@ function tailor(single:boolean,lod:number){
       return point(v?p.x:x+w/2,v?p.y:y+h/2,top);
     },board,false);
   }
-  padded(.081,.095,.838,.827,0,.037,.021,0);
-  padded(.029,.053,.942,.92,.032,.136,.036,1);
+  padded(.081,.095,.838,.882,0,.037,.021,0);
+  padded(.029,.053,.942,.931,.032,.136,.036,1);
   padded(.034,.052,.932,.919,.137,.221,.042,3);
   padded(.002,.001,.996,.041,0,1,.012,9,true);
   // Padded headboard channels are attached to the measured backing.
@@ -204,7 +204,7 @@ export function bedRenderer({width,height,rgba,depth,tilt,levels,detail,rise,nom
     const [a,b,,d]=r,ux=b.x-a.x,uy=b.y-a.y,vx=d.x-a.x,vy=d.y-a.y;
     const span=Math.hypot(ux,uy/sine),length=Math.hypot(vx,vy/sine);
     if(!(length>1&&span>1&&Math.abs(ux*vy-uy*vx)>.001))return;
-    const reference=levels?nominalRise:rise;
+    const reference=levels?nominalRise:Math.min(rise,nominalRise);
     const h=clamp(length*cosine/reference,.46,1.15)*reference;
     const body=levels?Math.min(levels.headboard*rise/.31,h):h;
     const head=levels?levels.headboard*rise:.416*h;

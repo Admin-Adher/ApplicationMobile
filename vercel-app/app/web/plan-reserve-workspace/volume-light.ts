@@ -175,9 +175,10 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
   // ceiling control. Unscaled drawings retain the nominal storey ratio.
   const unit=nominalRise/(rise*defaultCeiling);
   const levels=renderElevation(profile,rise,nominalRise);
-  const stone=material(blue?[217,229,248]:[226,215,196],'stone');
+  const stone:RGB=blue?[217,229,248]:[226,215,196];
   const stoneScale=nominalRise/(defaultCeiling*Math.cos(tilt));
   const tile=detail&&datum&&stoneScale>45?limestone():undefined;
+  if(detail&&!tile&&stoneScale>80)material(stone,'stone');
   const dx=datum?.axis.x??1,dy=(datum?.axis.y??0)/sine;
   const density=144/(Math.max(1,stoneScale)*Math.max(.0001,Math.hypot(dx,dy)));
   const ux=dx*density,uy=dy*density;
@@ -410,7 +411,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
       const base=rect(lo),lid=rect(hi);
       for(let i=0;i<4;i++){
         const j=(i+1)%4;
-        face([base[i],base[j],lid[j],lid[i]],color,shade*(i===0?1:i===2?.86:.9),false);
+        face([base[i],base[j],lid[j],lid[i]],i===2?[color[0],color[1],color[2]]:color,shade*(i===0?1:i===2?.86:.9),false);
       }
       face(lid,top,shade,true);
     };
@@ -510,7 +511,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     if(kind==='basins'||kind==='serviceSinks')return basin([a,b,c,d],kind,rectangular,hand,fitted,wallTap);
     const wc=kind==='toilets',bidet=kind==='bidets',tub=kind==='baths';
     const porcelain=material(blue?[191,210,239]:[225,233,235],'ceramic');
-    const bowl=material(blue?[163,192,226]:[175,196,202],'ceramic');
+    const bowl:RGB=blue?[163,192,226]:[175,196,202];
     const chrome=material(blue?[105,140,188]:[121,146,153],'metal');
     const pos=(u:number,v:number)=>({x:a.x+(b.x-a.x)*u+(d.x-a.x)*v,y:a.y+(b.y-a.y)*u+(d.y-a.y)*v});
     const depth=Math.hypot(a.x-d.x,(a.y-d.y)/sine);
@@ -934,7 +935,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       const m=f.texture?.matrix;
       const datum=m?{origin:screen({x:m[4],y:m[5]}),axis:{x:m[0],y:m[1]}}:undefined;
       const mesh=lightBuffer(light.width,light.height,pixels.data,rise*scale,f.tilt,blue,!moving,
-        (f.nominalRise??rise)*scale,datum,f.elevation);
+        (f.furnitureRise??f.nominalRise??rise)*scale,datum,f.elevation);
       for(const deck of f.decks)for(let j=0;j<3;j++){
         const a=screen(deck[j]),b=screen(deck[j+1]),g=gauge*scale;
         mesh.strip(a,b,g*.66,0,.24,undefined,undefined,g*.30);
@@ -1027,7 +1028,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       }
       for(const kind of ['armchairs','lowTables'] as const)
         for(const item of f[kind])mesh.livingPiece(item.map(screen),kind);
-      for(const table of f.sideTables)mesh.roundTable(table.map(screen));
+      for(const table of f.sideTables)mesh.roundTable(table.map(screen),false);
       for(const seat of f.loungers)mesh.lounger(seat.map(screen));
       for(const chair of f.chairs)mesh.patioPiece(chair.map(screen),true,f.slattedSeating);
       for(const table of f.coffeeTables)mesh.patioPiece(table.map(screen),false);

@@ -3,8 +3,8 @@ import {bedsideOutline,type ProjectedFloor} from './volume-geometry';
 import {material} from './volume-furniture-materials';
 import {defaultCeiling} from './volume-heights';
 
-export function bedsideRise({rise,nominalRise,elevation}:Pick<ProjectedFloor,'rise'|'nominalRise'|'elevation'>){
-  return Math.min(rise,(elevation?.nightstand??.54)*(nominalRise??rise)/defaultCeiling);
+export function bedsideRise({rise,nominalRise,elevation,furnitureRise}:Pick<ProjectedFloor,'rise'|'nominalRise'|'elevation'|'furnitureRise'>){
+  return Math.min(rise,(elevation?.nightstand??.54)*(furnitureRise??nominalRise??rise)/defaultCeiling);
 }
 
 type Color=[number,number,number];

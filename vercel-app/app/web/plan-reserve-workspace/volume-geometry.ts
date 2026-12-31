@@ -657,6 +657,32 @@ export function orbitCamera(floors:Floor[],from:Camera,to:Camera,width:number,he
   return Number.isFinite(dx) && Number.isFinite(dy)?{...to,dx,dy}:to;
 }
 
+// Room extents on a very large, unscaled sheet can dwarf the furniture.
+// Restrict the illustration to a consistent family of bed lengths, or to
+// a fitted island with a long axis and a sink. Do not calibrate the floor,
+// modify structural heights, or derive dimensions for measurement tools.
+function furnitureCut(f:Floor,cut:number){
+  if(f.nominalHeight||!cut)return;
+  const span=(a:Point,b:Point)=>Math.hypot(a.x-b.x,a.y-b.y);
+  const sizes=f.beds.filter(([a,b,,d])=>{
+    const ratio=span(a,b)/span(a,d);
+    return ratio>=.46&&ratio<=1.18;
+  }).map(([a,,,d])=>span(a,d)/2);
+  if(sizes.length<2){
+    sizes.length=0;
+    for(const {top:[a,b,,d],sink} of f.kitchens){
+      const ratio=span(a,b)/span(a,d);
+      if(ratio>2.65&&ratio<5&&sink.length===4)sizes.push(span(a,d)/1.2);
+    }
+  }
+  if(!sizes.length)return;
+  sizes.sort((a,b)=>a-b);
+  const typical=sizes[Math.floor(sizes.length/2)];
+  if(sizes.filter(x=>Math.abs(x-typical)<typical*.21).length<sizes.length*.66)return;
+  const estimate=typical*defaultCeiling;
+  if(estimate>0&&estimate<cut*.62)return Math.max(.25*cut,estimate);
+}
+
 export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:number,activeId:string,calibrated:boolean,assembled=false,inspect?:Inspection) {
   const view=projection(floors,camera,width,height,activeId,calibrated,assembled,inspect);
   if (!view) return [];
@@ -665,6 +691,8 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
     const rise=rises[index]*scale;
     // A height correction changes the vertical extrusion alone. Retain
     // the same wall footprint and fitted furniture on scaled drawings.
+    const relative=furnitureCut(floor,view.cut);
+    const furnitureRise=relative?relative*scale*Math.cos(tilt):undefined;
     const nominalRise=floor.nominalHeight?floor.nominalHeight*scale*Math.cos(tilt):rise;
     const stairFactor=assembled&&index+1<floors.length&&floor.displayPitch&&floor.displayHeight
       ?floor.displayPitch/floor.displayHeight:1;
@@ -735,7 +763,7 @@ export function projectVolumes(floors:Floor[],camera:Camera,width:number,height:
       {x:frame.right,y:frame.bottom},{x:frame.left,y:frame.bottom},
     ].map(project) : undefined;
     const reference=texture ? guides : undefined;
-    return {id:floor.id,...(ceilingMarks?{ceilingMarks}:{}),...(floor.elevation?{elevation:floor.elevation}:{}),label:floor.label,guides,rooms,...(wetZones?{wetZones}:{}),...(bedsideShelves?{bedsideShelves}:{}),finishUnit,finishAxis:{origin:project({x:0,y:0}),cos:view.cos,sin:view.sin},footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,walkways,squareTables:floor.squareTables.map(q=>q.map(project)),kitchens,islands:kitchens.map(k=>k.top),chairs,slattedSeating:floor.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,fittings,equipment,racks,recycling,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,markers,rise,nominalRise,stairFactor,edge,texture,reference,tilt,
+    return {id:floor.id,...(furnitureRise?{furnitureRise}:{}),...(ceilingMarks?{ceilingMarks}:{}),...(floor.elevation?{elevation:floor.elevation}:{}),label:floor.label,guides,rooms,...(wetZones?{wetZones}:{}),...(bedsideShelves?{bedsideShelves}:{}),finishUnit,finishAxis:{origin:project({x:0,y:0}),cos:view.cos,sin:view.sin},footprints,walls,openings,beds,sofas,armchairs,lowTables,sideTables,rugs,decks,walkways,squareTables:floor.squareTables.map(q=>q.map(project)),kitchens,islands:kitchens.map(k=>k.top),chairs,slattedSeating:floor.slattedSeating,coffeeTables,loungers,tables,stairs,stairRuns,posts,rails,sliders,thresholds,doors,passages,halls,sideAccess,jambs,suiteAccess,slidingAccess,baths,basins,toilets,bidets,panelTracks,swingPairs,bathSurrounds,caseworkLinings,headboardBackings,insetCounters,basinFaces,bathTaps,fittings,equipment,racks,recycling,serviceSinks,serviceCounters,serviceCabinets,wardrobes,nightstands,consoles,bayCabinets,benches,cover,markers,rise,nominalRise,stairFactor,edge,texture,reference,tilt,
       structural:floor.structural,active:floor.id===activeId};
   });
 }

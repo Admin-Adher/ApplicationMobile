@@ -68,6 +68,18 @@ describe('Upholstered beds and furniture finishes',()=>{
     mesh.bed(rect(80,72,320,350));
     expect(rgba.slice(i,i+4)).toEqual(before);
   });
+  it('limits oversized furniture on large sheets without changing the cut or a known scale',()=>{
+    const level:VolumeLevel={id:'a',label:'L',width:1000,height:1000,pins:[],footprints:[rect(5,5,85,85)],
+      rooms:[],structuralWalls:[],beds:[rect(24,22,26,25),rect(35,22,37,25)]};
+    const camera={yaw:15,elevation:44,zoom:1,dx:0,dy:0};
+    const project=(l:VolumeLevel)=>projectVolumes(prepareVolumes([l],l.id),camera,760,590,l.id,!!l.metersPerWidth)[0];
+    const f=project(level);
+    expect(f.furnitureRise!).toBeLessThan(f.rise*.62);
+    expect(f.rise).toBe(project({...level,beds:[]}).rise);
+    expect(project({...level,beds:level.beds!.slice(0,1)}).furnitureRise).toBeUndefined();
+    expect(project({...level,metersPerWidth:18}).furnitureRise).toBeUndefined();
+  });
+
   it('frames both bedding and headboard from the foot with view offsets',()=>{
     const level:VolumeLevel={id:'a',label:'L',width:1000,height:1000,pins:[],footprints:[rect(5,5,85,85)],
       rooms:[{kind:'room',id:'s',x:25,y:23,label:'Bedroom',polygon:rect(20,20,60,55)}],

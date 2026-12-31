@@ -235,9 +235,9 @@ export function loungeRenderer({width,height,rise,sine,unit,blue,detail,stone,qu
       disk(.454,top-.001,top,oak,oak);
     }
   }
-  function roundTable(q:Point[]){
+  function roundTable(q:Point[],dining=true){
     const f=frame(q);
-    if(f)circular(f,false);
+    if(f)circular(f,dining);
   }
   function diningTable(q:Point[],square=false){
     const f=frame(q);

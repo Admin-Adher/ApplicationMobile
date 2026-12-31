@@ -16,7 +16,7 @@ export function bedCamera(floors:Parameters<typeof projectVolumes>[0],target:Ins
   const q=floor.beds[target.index];
   if(!q)return;
   const xs=q.map(p=>p.x-width/2),ys=q.map(p=>p.y-height/2);
-  const head=floor.elevation?floor.elevation.headboard*floor.rise/floor.elevation.ceiling:.48*floor.rise;
+  const head=floor.elevation?floor.elevation.headboard*floor.rise/floor.elevation.ceiling:.48*(floor.furnitureRise??floor.rise);
   const left=Math.min(...xs),right=Math.max(...xs),top=Math.min(...ys)-head,bottom=Math.max(...ys);
   const clear=Math.min(height*.21,84);
   const zoom=Math.max(1,Math.min(zoomMax,width*.78/Math.max(1,right-left),
