@@ -18,7 +18,7 @@ const distance=(a:Point,b:Point,sine:number)=>Math.hypot(b.x-a.x,(b.y-a.y)/sine)
 // on the room side of a parallel stroke. Never move a fitting outside its
 // printed outline or change the shared datum of a counter and its screen.
 export function fittingAtWall(f:Fitting,walls:readonly {a:Point;b:Point}[],sine:number,gauge:number):Fitting{
-  if(!['rack','sink','stand','desk','cart','vanityDouble','vanitySingle','vanityRight','shower'].includes(f.kind)||f.ring.length!==4)return f;
+  if(!['rack','sink','stand','desk','cart','closetBay','vanityDouble','vanitySingle','vanityRight','shower'].includes(f.kind)||f.ring.length!==4)return f;
   const [a,b,,d]=f.ring,w=distance(a,b,sine),h=distance(a,d,sine),r=gauge*.5;
   if(!(w>.01&&h>.01))return f;
   const ux=(b.x-a.x)/w,uy=(b.y-a.y)/(sine*w),vx=(d.x-a.x)/h,vy=(d.y-a.y)/(sine*h);
@@ -168,28 +168,6 @@ export function fittingRenderer({width,height,rise,sine,unit,blue,detail,
       for(const x of [.064,.936])for(const y of [.08*depth,.92*depth])
         box(x-dx,y-dy,x+dx,y+dy,0,top,steel,silver);
     };
-    if(kind==='shower'){
-      // The visible grouping spans the two supply plates and the round
-      // overhead symbol. It provides no evidence of a tray or glass screen.
-      const radius=.20*g,n=fine?32:12;
-      const disk=(r:number,z:number,t:number,body:RGB,lid:RGB)=>{
-        solid(Array.from({length:n},(_,i)=>{
-          const a=Math.PI*2*i/n;
-          return at(.5+r*Math.cos(a)/w,.5+r*Math.sin(a)/h);
-        }),z,t,body,lid);
-      };
-      for(const x of [.28,.72]){
-        box(x-.06,.005,x+.06,.045,1.02,1.13,steel,silver);
-        box(x-.038,.04,x+.038,.084,1.04,1.11,dark,steel);
-      }
-      bar(at(.26,.08),at(.74,.08),g*.065,1.04,1.12,steel,silver);
-      bar(at(.49,.08),at(.51,.08),g*.046,1.11,2.06,steel,silver);
-      bar(at(.50,.08),at(.50,.50),g*.046,2.02,2.06,steel,silver);
-      disk(radius,1.965,2.005,dark,steel);
-      disk(.92*radius,2.005,2.013,steel,silver);
-      disk(.22*radius,2.013,2.04,dark,steel);
-      return;
-    }
     if(kind==='rack'){
       const dx=.038*g/w,dy=.038*g/h;
       for(const x of [dx*1.25,1-dx*1.25])for(const y of [dy*1.25,1-dy*1.25])

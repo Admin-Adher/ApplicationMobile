@@ -1,5 +1,6 @@
 import {extraInteriors} from './volume-extra-interiors';
 import {fitServiceSymbols} from './volume-fittings';
+import {liveClosetSymbols,liveClosetFrames} from './volume-closet-symbols';
 import {livePanSymbols} from './volume-pan-symbols';
 import {liveTubSymbols} from './volume-tub-symbols';
 import {liveShowerSymbols} from './volume-shower-symbols';
@@ -333,8 +334,11 @@ export async function sheetGeometry(
       // their own pixels only, never reuse the previous revision's objects.
       let layer=symbols;
       if(layer==null&&v.structuralWalls?.length&&v.footprints?.length&&v.purpose!=='ceiling'){
-        const items=[...liveShowerSymbols(pixels,v),...vanitySymbols(pixels,v),...liveTubSymbols(pixels,v),...livePanSymbols(pixels,v)];
-        if(items.length)layer={version:1,width:v.width,height:v.height,items};
+        const banks=liveClosetSymbols(pixels,v);
+        const items=[...liveShowerSymbols(pixels,v),...vanitySymbols(pixels,v),...liveTubSymbols(pixels,v),
+          ...livePanSymbols(pixels,v),...banks];
+        if(items.length)layer={version:1,width:v.width,height:v.height,items,
+          ...(banks.length?{closetFrames:liveClosetFrames(pixels,v)}:{})};
       }
       const core=fitServiceSymbols(v,layer),extra=extraInteriors(pixels,core);
       return extra.length?{...core,fittings:[...core.fittings??[],...extra].slice(0,320)}:core;

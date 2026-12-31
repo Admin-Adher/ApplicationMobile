@@ -15,6 +15,8 @@ import detect_wetroom
 import detect_residential_wet
 import detect_shower
 import detect_wet_frames
+import detect_wet_access
+import detect_closet
 from detect_support import support
 from detect_dividers import find_dividers
 
@@ -26,9 +28,10 @@ def prepare(page):
         raise ValueError('unsupported page')
     symbols = []
     interiors = []
+    closet_frames = []
     used = set()
     for detector in (detect_laundry, detect_nearby, detect_dining, detect_suite, detect_wetroom,
-                     detect_residential_wet, detect_shower):
+                     detect_residential_wet, detect_shower, detect_closet):
         for obj in detector.detect(page):
             pts = obj['ring']
             if any(not (0 <= x <= width and 0 <= y <= height) for x, y in pts):
@@ -41,10 +44,14 @@ def prepare(page):
             if obj.get('interior') and len(obj['interior']) <= 64:
                 interiors.append([len(symbols), [[round(x * 100 / width, 6), round(y * 100 / height, 6)]
                                                  for x, y in obj['interior']]])
+            if obj['kind'] == 'closetBay' and obj.get('frame') and obj['frame'] not in closet_frames:
+                closet_frames.append(obj['frame'])
             symbols.append([obj['kind'], coords])
             if len(symbols) > 320:
                 raise ValueError('symbol limit')
     packet = {'version': 1, 'width': width, 'height': height, 'items': symbols}
+    if closet_frames and len(closet_frames) <= 24:
+        packet['closetFrames'] = closet_frames
     if interiors and len(interiors) <= 32:
         packet['wetInteriors'] = interiors
     if any(kind in ('shower', 'wcBowl', 'bidetBowl', 'bathTub', 'vanityDouble',
@@ -59,6 +66,9 @@ def prepare(page):
             openings.append([left, right, top, end, obj['returnTo'][1]])
         if frames and len(frames) <= 64:
             packet['wetFrames'] = frames
+        access = detect_wet_access.detect(page)
+        if access and len(access) <= 32:
+            packet['wetAccess'] = access
         niches = detect_wet_frames.niches(page)
         if niches:
             packet['wetNiches'] = niches
