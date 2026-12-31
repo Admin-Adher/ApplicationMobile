@@ -20,7 +20,7 @@ export function inkReturns(sheet:SheetPixels,level:VolumeLevel,gaps:WallTrace[],
       return {x:Math.min(...x),r:Math.max(...x),y:Math.min(...y),b:Math.max(...y)};
     };
     const box=(line:WallTrace)=>rect([line.a,line.b]);
-    const g=box(gap),near=walls.map(box).filter(p=>p.y<=g.y+8&&p.b>=g.y-8);
+    const g=box(gap),near=walls.map(box).filter(p=>p.y<=g.y+10&&p.b>=g.y-10);
     if(!(g.r-g.x>=48&&g.r-g.x<=220))continue;
     const bars=near.filter(p=>p.b-p.y<.2&&p.r-p.x>=24);
     const posts=near.filter(p=>p.r-p.x<.2&&p.b-p.y>=28&&Math.min(Math.abs(p.y-g.y),Math.abs(p.b-g.y))<=7);
@@ -46,7 +46,7 @@ export function inkReturns(sheet:SheetPixels,level:VolumeLevel,gaps:WallTrace[],
       if(candidates.length!==1)continue;
       const a=candidates[0],b=last[0];
       start=a.r;end=b.x;axis=a.y;corner=b.y;
-      if(!(corner-axis>=2&&corner-axis<=8&&Math.abs(corner-g.y)<2))continue;
+      if(!(corner-axis>=2&&corner-axis<=10&&Math.abs(corner-g.y)<2))continue;
     }else continue;
     const top=Math.min(axis,g.y)-4,bottom=Math.max(axis,g.y)+4;
     if(!Number.isFinite(start+end+axis+corner)||start<10||end>scale[u]*100-10||top<8||bottom>scale[v]*100-8)continue;

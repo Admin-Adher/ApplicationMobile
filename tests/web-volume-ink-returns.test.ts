@@ -31,6 +31,15 @@ describe('Ink and two independently measured wall junctions',()=>{
     expect(inkReturns(sheet,level,gaps,[],[])).toHaveLength(2);
     expect(inkReturns(sheet,level,gaps.slice(1),[],[])).toHaveLength(0);
   });
+  it('allows a small raster shift only with a continuous printed return',()=>{
+    const {sheet,level,line}=fixture('facade');
+    level.structuralWalls![1]=line(420,309,420,360);
+    const spans=[line(223,303,295,303),line(360,309,420,309)];
+    sheet.pixels[309000+420]=0xff000000;
+    expect(inkReturns(sheet,level,spans,[],[])).toHaveLength(2);
+    sheet.pixels[308000+420]=0xffffffff;
+    expect(inkReturns(sheet,level,spans,[],[])).toHaveLength(0);
+  });
   it('only extends a seam when the continuous printed hatch agrees',()=>{
     const {sheet,level,gaps}=fixture('seam');
     expect(inkReturns(sheet,level,gaps,[],[])).toHaveLength(1);
