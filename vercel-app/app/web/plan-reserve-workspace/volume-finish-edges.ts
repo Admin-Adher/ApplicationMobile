@@ -3,7 +3,7 @@ import type {VolumeLevel} from './volume-geometry';
 
 type Axis='x'|'y';
 const eps=1e-7;
-const other=(axis:Axis)=>axis==='x'?'y':'x';
+const other=(axis:Axis):Axis=>axis==='x'?'y':'x';
 const point=(axis:Axis,value:number,t:number)=>axis==='x'?{x:value,y:t}:{x:t,y:value};
 
 // The analysis polygon stops at the clear side of a wall. A material
