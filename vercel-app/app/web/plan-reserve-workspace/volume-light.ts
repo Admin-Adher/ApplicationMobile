@@ -463,6 +463,10 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     panel(points,0,base,blue?[186,203,225]:[211,199,181],stone);
     panel(points,base,top,stone,stone);
   }
+  function bedsideShelf(q:Point[]){
+    const top=levels?.nightstand??.24*.82;
+    panel(q,top-.004,top+.011,blue?[168,188,219]:[163,128,95],blue?[210,224,242]:[218,193,166]);
+  }
   // The footprint comes from the drawing. The shelves and the low work
   // surface are visual conventions and carry no measured elevation.
   function serviceModule(q:Point[],shelf:boolean){
@@ -972,7 +976,7 @@ export function lightBuffer(width:number,height:number,rgba:Uint8ClampedArray,ri
     }
     return furniture(kind,q);
   };
-  return {platform,strip,serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
+  return {platform,strip,bedsideShelf,serviceModule,fitting,recyclingUnit,lining,wallPanel,bathDeck,post,track,swing,vanity,backing,wardrobe,fixture,opening,doorway,jamb,lintel,slider,bed,stair,livingPiece,lounger,roundTable,diningTable,patioPiece,kitchen,finish};
 }
 
 function rings(paths:Point[][]) {
@@ -1282,8 +1286,9 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       for(const q of f.equipment??[])mesh.serviceModule(q.map(screen),false);
       for(const q of f.racks??[])mesh.serviceModule(q.map(screen),true);
       for(const q of fittings??[]){
-        const shared=showFinishes&&q.kind==='shower'&&f.rooms.some(r=>r.finish==='bath'&&
-          q.ring.every(p=>insideRoom(p,r.finishPoints??r.points)));
+        const shared=showFinishes&&q.kind==='shower'&&(f.rooms.some(r=>r.finish==='bath'&&
+          q.ring.every(p=>insideRoom(p,r.finishPoints??r.points)))||
+          !!f.wetZones?.some(z=>q.ring.every(p=>insideRoom(p,z))));
         mesh.fitting(q.kind,q.ring.map(screen),q.showerFloor?.map(screen),q.showerBacking,q.cabinet?.map(screen),shared);
       }
       if(!cutaway)for(const {a,b,square} of f.posts)mesh.post(screen(a),screen(b),gauge*scale,square);
@@ -1300,6 +1305,7 @@ export function paintModel(canvas:HTMLCanvasElement,scene:ProjectedFloor[],w:num
       const tables=f.tables.map(q=>q.map(screen));
       for(const kind of ['nightstands','consoles','bayCabinets','benches'] as const)
         for(const [a,b,c,d] of f[kind]??[])mesh.wardrobe([d,c,b,a].map(screen),kind,tables);
+      for(const q of f.bedsideShelves??[])mesh.bedsideShelf(q.map(screen));
       for(const q of f.bathSurrounds??[])mesh.bathDeck(q.map(screen));
       for(const q of vanities){
         const fitted=f.insetCounters.includes(q);

@@ -8,7 +8,7 @@ const groups=['beds','nightstands','benches','wardrobes','consoles','bayCabinets
   'baths','basins','toilets','bidets','recycling','racks','equipment'] as const;
 type Group=typeof groups[number];
 type Row={room:string;index:number;annex?:boolean}&({kind:'fittings';symbol:FittingKind}|{kind:Group});
-type Floor=Pick<ProjectedFloor,Group|'rooms'|'fittings'|'walls'|'tilt'>;
+type Floor=Pick<ProjectedFloor,Group|'rooms'|'bedsideShelves'|'fittings'|'walls'|'tilt'>;
 const center=(q:Point[])=>q.reduce((a,p)=>({x:a.x+p.x/q.length,y:a.y+p.y/q.length}),{x:0,y:0});
 
 // A bedroom contour often stops at the glass or at the bathroom door.
@@ -104,6 +104,13 @@ export function inventory(floor:Floor,sheet?:Pick<VolumeLevel,'rooms'|'purpose'>
   const bays=guestBays(floor,rooms);
   for(const kind of groups)floor[kind].forEach((q,index)=>{
     let room=owner(q);
+    // Resolve a grouped dashed bed set inside a single wall-supported
+    // bedroom when only the label was segmented. No nearest-room fallback.
+    if(!room&&floor.bedsideShelves?.length&&['beds','nightstands','consoles'].includes(kind)){
+      const matches=rooms.filter(r=>r.finish==='bedroom'&&r.finishPoints&&
+        q.every(p=>insideRoom(p,r.finishPoints!)));
+      if(matches.length===1)room=matches[0].label;
+    }
     if(!room&&kind==='recycling'&&recycling.length===1&&floor.recycling.length===3){
       const front=center([q[2],q[3]]),back=center([q[0],q[1]]);
       const aisle={x:front.x+.25*(front.x-back.x),y:front.y+.25*(front.y-back.y)};

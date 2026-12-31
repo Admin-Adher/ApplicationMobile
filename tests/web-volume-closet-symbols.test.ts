@@ -1,7 +1,7 @@
 import {describe,expect,it} from 'vitest';
 import type {VolumeLevel} from '../vercel-app/app/web/plan-reserve-workspace/volume-geometry';
 import {fitServiceSymbols} from '../vercel-app/app/web/plan-reserve-workspace/volume-fittings';
-import {liveClosetFrames,liveClosetSymbols} from '../vercel-app/app/web/plan-reserve-workspace/volume-closet-symbols';
+import {liveClosetFrames,liveClosetSymbols,wetLabelFrames} from '../vercel-app/app/web/plan-reserve-workspace/volume-closet-symbols';
 
 const width=2000,height=1400;
 function sample(turn=0,omit=''){
@@ -124,4 +124,23 @@ describe('Live closet rows',()=>{
     expect(liveClosetSymbols(sheet,{...level,height:880})).toEqual([]);
     expect(liveClosetSymbols({...sheet,width:1200},level)).toEqual([]);
   });
+});
+
+it('recognises a softened shower number frame but never masks a plain rectangle',()=>{
+  const pixels=new Uint32Array(width*height).fill(0xffffffff);
+  const mark=(x:number,y:number,gray=0)=>{pixels[y*width+x]=0xff000000+gray*0x010101;};
+  for(let i=482;i<=517;i++)for(const y of [424,433]){
+    mark(i,y,72);mark(i,y+1,125);
+  }
+  for(const x of [482,517])for(let y=424;y<=433;y++)mark(x,y);
+  const room:VolumeLevel['rooms'][number]={kind:'room',label:'Shower',id:'s',x:25,y:30,
+    polygon:[{x:23,y:29},{x:27,y:29},{x:27,y:33},{x:23,y:33}]};
+  const page={width,height,pixels};
+  expect(wetLabelFrames(page,[room])).toHaveLength(0);
+  for(const x of [494,495,499,500,504,505])for(let y=427;y<=430;y++)mark(x,y);
+  expect(wetLabelFrames(page,[room])).toHaveLength(1);
+  expect(wetLabelFrames(page,[{...room,confirmed:true}])).toHaveLength(0);
+  expect(wetLabelFrames(page,[{...room,label:'Office'}])).toHaveLength(0);
+  mark(482,428,255);
+  expect(wetLabelFrames(page,[room])).toHaveLength(0);
 });

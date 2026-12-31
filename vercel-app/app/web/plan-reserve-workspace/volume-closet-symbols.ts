@@ -10,7 +10,7 @@ const fraction=(rows:number[],ok:(i:number)=>boolean)=>rows.filter(ok).length/ro
 // A room number obscures a short portion of a sliding leaf in some plans.
 // Require the full printed border, clear margins, and small central glyphs
 // directly below the registered label. A blank rectangle is not a mask.
-function numberFrame(ink:Ink,x:number,y:number):Frame|undefined{
+function numberFrame(ink:Ink,x:number,y:number,soft=false):Frame|undefined{
   const columns=span(x-13,x+13);
   const border=(row:number)=>columns.every(i=>ink(i,row)>160&&
     Math.max(ink(i,row-1),ink(i,row+1))>65);
@@ -18,7 +18,7 @@ function numberFrame(ink:Ink,x:number,y:number):Frame|undefined{
   if(top.length!==1)return;
   const t=top[0],bottom=span(t+8,t+11).filter(border);
   if(bottom.length!==1)return;
-  const b=bottom[0],rows=span(t+1,b-2);
+  const b=bottom[0],rows=span(t+(soft?2:1),b-2);
   const edge=(col:number)=>rows.every(i=>ink(col,i)>177);
   const left=span(x-20,x-15).filter(edge),right=span(x+15,x+20).filter(edge);
   if(left.length!==1||right.length!==1)return;
@@ -27,8 +27,28 @@ function numberFrame(ink:Ink,x:number,y:number):Frame|undefined{
   if(![l+3,r-7].every(u=>span(u,u+4).every(i=>rows.every(j=>ink(i,j)<42))))return;
   const text=span(x-7,x+7).filter(i=>rows.some(j=>ink(i,j)>130));
   if(text.length<6||!text.some(i=>i<x-3)||!text.some(i=>i>x+3)||
-    ![rows[0],rows[rows.length-1]].every(j=>columns.every(i=>ink(i,j)<42)))return;
+    ![rows[0],rows[rows.length-1]].every(j=>columns.every(i=>ink(i,j)<(soft&&j===rows[0]?128:42))))return;
   return [l+.5,t,r+.5,b];
+}
+
+// A JPEG can soften the first line of the digits. Use this only for
+// measured sanitary bays, with the additional wall and fitting checks
+// in wetStructure. Never mask a room solely by its name.
+export function wetLabelFrames(sheet:SheetPixels,zones:VolumeLevel['rooms']){
+  const {width:w,height:h,pixels}=sheet;
+  if(w*h!==pixels.length||zones.length>72)return [];
+  const ink=(x:number,y:number)=>{
+    const p=pixels[y*w+x];
+    return 255-((p&255)+(p>>>8&255)+(p>>>16&255))/3;
+  };
+  return zones.flatMap(r=>{
+    if(r.kind!=='room'||r.confirmed||r.reference||r.candidate||r.inferred||r.learned||r.axis||
+        !r.polygon?.length||!/^(DUCHA|DOUCHE|SHOWER)\b/i.test(r.label))return [];
+    const x=Math.round(r.x*w/100),y=Math.round(r.y*h/100);
+    if(!(x>20&&x<w-21&&y>0&&y<h-20))return [];
+    const b=numberFrame(ink,x,y,true);
+    return b?[b.map((p,i)=>(p+(i%2?.5:0))/(i%2?h:w))]:[];
+  });
 }
 
 // In local raster coordinates u follows the back wall and v points into

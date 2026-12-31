@@ -313,6 +313,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
     return {...view,sofas:sofaGroups(view.sofas).map(g=>g.outline)};
   },[scene]);
   const materials=Array.from(new Set(current?.rooms.flatMap(r=>r.finish?[r.finish]:[])));
+  if(current?.wetZones?.length&&!materials.includes('bath'))materials.push('bath');
   const service=!!(current?.fittings.length||current?.equipment.length||current?.racks.length);
   const cutaway=!assembled&&(cut?.id===activeId?cut.low:service);
   const wallLabel=lang==='fr'?'Abaisser les murs':lang==='es'?'Bajar los muros':'Lower walls';
@@ -393,7 +394,7 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
   const selected=current?.markers.find(m=>m.pin.id===selectedPinId);
   const focus=picked?.floor===activeId && picked.pin===selectedPinId ? picked.room : selected?.room;
   const optional=scene.some(f=>f.fittings.length || f.recycling.length || f.equipment.length || f.racks.length || f.cover || f.wardrobes.length || f.nightstands.length || f.consoles.length || f.bayCabinets.length || f.benches.length || f.suiteAccess.length || f.slidingAccess.length || f.baths.length || f.toilets.length || f.bidets.length || f.basins.length || f.islands.length || f.serviceSinks.length || f.passages.length || f.doors.length || f.openings.length || f.sofas.length || f.beds.length || f.loungers.length || f.tables.length || f.stairs.length || f.posts.length || f.rails.length || f.sliders.length || f.thresholds.length);
-  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],bidets:[],basins:[],panelTracks:[],swingPairs:[],insetCounters:[],bathSurrounds:[],caseworkLinings:[],headboardBackings:[],bathTaps:[],kitchens:[],islands:[],fittings:[],equipment:[],racks:[],recycling:[],serviceSinks:[],serviceCabinets:[],wardrobes:[],nightstands:[],consoles:[],bayCabinets:[],benches:[],serviceCounters:[],beds:[],sofas:[],armchairs:[],lowTables:[],sideTables:[],rugs:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
+  const rendered=useMemo(()=>details ? scene : scene.map(f=>({...f,passages:[],baths:[],toilets:[],bidets:[],basins:[],panelTracks:[],swingPairs:[],insetCounters:[],bathSurrounds:[],caseworkLinings:[],headboardBackings:[],bedsideShelves:[],bathTaps:[],kitchens:[],islands:[],fittings:[],equipment:[],racks:[],recycling:[],serviceSinks:[],serviceCabinets:[],wardrobes:[],nightstands:[],consoles:[],bayCabinets:[],benches:[],serviceCounters:[],beds:[],sofas:[],armchairs:[],lowTables:[],sideTables:[],rugs:[],decks:[],chairs:[],coffeeTables:[],loungers:[],tables:[],doors:[],openings:[],stairs:[],cover:undefined,posts:[],rails:[],sliders:[],thresholds:[]})),[details,scene]);
   const canTrace=scene.some(f=>f.texture);
   const drawing=ink && canTrace;
   const previousCamera=useRef(camera);
@@ -571,9 +572,9 @@ export function VolumeViewer({cameraOwner,levels,activeId,selectedPinId,onSelect
             {showFinishes&&materials.map(kind=><span key={kind}>
               <i aria-hidden="true" style={{width:13,height:13,borderRadius:3,background:finishes[kind].color,
                 border:'1px solid rgba(22,39,65,.14)'}}/>{finishes[kind][lang]}</span>)}
-            {showFinishes&&<small>{lang==='fr'?'Revêtements indicatifs selon le nom des pièces.':
-              lang==='es'?'Acabados orientativos según el nombre de cada estancia.':
-              'Illustrative finishes based on room names.'}</small>}
+            {showFinishes&&<small>{lang==='fr'?'Revêtements indicatifs selon les pièces et les équipements.':
+              lang==='es'?'Acabados orientativos según las estancias y los equipos.':
+              'Illustrative finishes based on rooms and fixtures.'}</small>}
           </div>}
           {!!current.ceilingMarks?.length&&<div className={css.symbols}>
             <label><input type="checkbox" checked={showCeiling} onChange={e=>setShowCeiling(e.currentTarget.checked)}/>

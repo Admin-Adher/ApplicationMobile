@@ -103,4 +103,43 @@ describe('Live vanity candidates from the printed basin and tap',()=>{
       expect(updated.pendingFittings).toHaveLength(1);
     }
   });
+  it('proves a segmented bowl only from the closed inner ink boundary in each orientation',()=>{
+    for(const turn of [0,1,2,3]){
+      const {sheet,level,point}=sample('single',turn);
+      const hole=[point(21,9),point(21,18),point(44,18),point(44,9)];
+      const plan={...level,footprints:[...level.footprints!,hole]};
+      const wetInteriors:[number,[number,number][]][]=[];
+      const candidates=vanitySymbols(sheet,plan,wetInteriors,1);
+      const items=[['chair',candidates[0][1]],...candidates];
+      expect(wetInteriors).toEqual([[1,[point(20.5,8.5),point(44.5,8.5),point(44.5,18.5),point(20.5,18.5)]
+        .map(p=>[p.x,p.y])]]);
+      const layer={version:1,width,height,items};
+      expect(fitServiceSymbols(plan,layer).fittings).toBeUndefined();
+      const result=fitServiceSymbols(plan,{...layer,wetInteriors});
+      expect(result.fittings?.[0].kind).toBe('vanitySingle');
+      expect(result.footprints).toEqual(level.footprints);
+      expect(plan.footprints).toHaveLength(2);
+      const doors=[{a:point(30,0),b:point(30,70)}];
+      const blocked=fitServiceSymbols({...plan,doors},{...layer,wetInteriors});
+      expect(blocked.footprints).toBe(plan.footprints);
+      expect(blocked.fittings).toBeUndefined();
+    }
+  });
+  it('rejects near matches, a broken stroke or a mark inside the basin even if the cabinet is readable',()=>{
+    for(const fault of ['short','notch','gap','ink']){
+      const {sheet,level,point}=sample();
+      const hole=[point(21,9),point(21,18),point(fault==='short'?43:44,18),point(fault==='short'?43:44,9)];
+      if(fault==='notch')hole.splice(2,0,point(32,16));
+      if(fault==='gap')sheet.pixels[(400+18)*width+400+24]=0xffffffff;
+      if(fault==='ink')sheet.pixels[(400+12)*width+400+32]=0xff000000;
+      const plan={...level,footprints:[...level.footprints!,hole]};
+      const wetInteriors:[number,[number,number][]][]=[];
+      const items=vanitySymbols(sheet,plan,wetInteriors);
+      expect(items).toHaveLength(1);
+      expect(wetInteriors).toEqual([]);
+      const result=fitServiceSymbols(plan,{version:1,width,height,items,wetInteriors});
+      expect(result.fittings).toBeUndefined();
+      expect(result.footprints).toBe(plan.footprints);
+    }
+  });
 });

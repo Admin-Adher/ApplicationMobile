@@ -98,7 +98,7 @@ export function paintFinishes(ctx:CanvasRenderingContext2D,f:ProjectedFloor,
   // edges cancel at doorways, so no anti-aliased hairline or phase jump
   // appears between the bathroom, the WC and the shower. Disjoint paths
   // remain disjoint, including technical gaps between two rooms.
-  const baths:Point[][]=[];
+  const baths:Point[][]=[...f.wetZones??[]];
   const paint=(paths:Point[][],finish:Finish)=>{
     const style=finishes[finish],shape=rings(paths);
     ctx.save();
